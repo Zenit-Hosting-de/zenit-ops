@@ -89,6 +89,10 @@ func newTestEngine(t *testing.T, layers []config.LayerConfig, sp *scriptedProvid
 	eng.SetBranchEnsurer(func(ctx context.Context, repoPath, prefix, suffix string) (gitops.BranchResult, error) {
 		return gitops.BranchResult{Branch: prefix + suffix, Created: true}, nil
 	})
+	t.Cleanup(func() {
+		// Wait briefly for final async bus/persist writes before TempDir RemoveAll runs (LIFO).
+		time.Sleep(60 * time.Millisecond)
+	})
 	return eng, ws
 }
 

@@ -24,8 +24,8 @@ import (
 
 func TestCatalogAndBuildInfo(t *testing.T) {
 	catalog := Catalog()
-	if len(catalog) != 33 {
-		t.Fatalf("expected 33 tools in catalog, got %d", len(catalog))
+	if len(catalog) != 38 {
+		t.Fatalf("expected 38 tools in catalog, got %d", len(catalog))
 	}
 
 	expectedTools := map[string]string{
@@ -39,6 +39,11 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 		"zenit_graph_analytics":    "Code-Graph",
 		"zenit_graph_symbol":       "Code-Graph",
 		"zenit_graph_hotspots":     "Code-Graph",
+		"zenit_graph_subgraph":     "Code-Graph",
+		"zenit_graph_arch_check":   "Code-Graph",
+		"zenit_graph_communities":  "Code-Graph",
+		"zenit_graph_history":      "Code-Graph",
+		"zenit_graph_export":       "Code-Graph",
 		"zenit_memory_search":      "Langzeit-Speicher",
 		"zenit_memory_save":        "Langzeit-Speicher",
 		"zenit_handoff_latest":     "Handoff",
@@ -98,8 +103,8 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 	if len(info.Args) != 3 || info.Args[0] != "mcp" || info.Args[1] != "--workspace" || info.Args[2] != "/srv/projects/my app" {
 		t.Fatalf("unexpected args: %#v", info.Args)
 	}
-	if len(info.Tools) != 33 {
-		t.Fatalf("expected 33 tools in Info, got %d", len(info.Tools))
+	if len(info.Tools) != 38 {
+		t.Fatalf("expected 38 tools in Info, got %d", len(info.Tools))
 	}
 
 	requiredKeys := []string{"antigravity", "claude-code", "codex", "gemini-cli", "cursor"}
@@ -403,8 +408,8 @@ func TestServeStdioEndToEnd(t *testing.T) {
 	listResp := readResp()
 	listRes := listResp["result"].(map[string]any)
 	toolsSlice := listRes["tools"].([]any)
-	if len(toolsSlice) != 33 {
-		t.Fatalf("expected 33 tools from tools/list, got %d", len(toolsSlice))
+	if len(toolsSlice) != 38 {
+		t.Fatalf("expected 38 tools from tools/list, got %d", len(toolsSlice))
 	}
 	listedNames := make(map[string]bool, len(toolsSlice))
 	for _, rawTool := range toolsSlice {
@@ -444,6 +449,11 @@ func TestServeStdioEndToEnd(t *testing.T) {
 		"zenit_graph_analytics",
 		"zenit_graph_symbol",
 		"zenit_graph_hotspots",
+		"zenit_graph_subgraph",
+		"zenit_graph_arch_check",
+		"zenit_graph_communities",
+		"zenit_graph_history",
+		"zenit_graph_export",
 	} {
 		if !listedNames[wantTool] {
 			t.Fatalf("tools/list missing expected tool %q", wantTool)
@@ -1481,7 +1491,7 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 		t.Fatalf("os.Executable: %v", err)
 	}
 
-	// 1. ProbeWorkspaceConfigs without .agents/mcp.json -> auto-includes native zenit-ops and performs real JSON-RPC 2.0 handshake returning 33 tools
+	// 1. ProbeWorkspaceConfigs without .agents/mcp.json -> auto-includes native zenit-ops and performs real JSON-RPC 2.0 handshake returning 38 tools
 	results := ProbeWorkspaceConfigs(context.Background(), repoDir, testBin, nil)
 	if len(results) != 1 {
 		t.Fatalf("expected 1 default probe result (zenit-ops), got %d: %+v", len(results), results)
@@ -1496,8 +1506,8 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 	if native.ProtocolVersion != protocolVersion {
 		t.Fatalf("expected protocolVersion %q, got %q", protocolVersion, native.ProtocolVersion)
 	}
-	if native.ToolCount != 33 || len(native.Tools) != 33 {
-		t.Fatalf("expected 33 tools from live JSON-RPC handshake, got toolCount=%d len=%d", native.ToolCount, len(native.Tools))
+	if native.ToolCount != 38 || len(native.Tools) != 38 {
+		t.Fatalf("expected 38 tools from live JSON-RPC handshake, got toolCount=%d len=%d", native.ToolCount, len(native.Tools))
 	}
 
 	// 2. Write .agents/mcp.json with zenit-ops + a broken server + an HTTP server, and test filterIDs
@@ -1532,8 +1542,8 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 	for _, r := range allRes {
 		byID[r.ID] = r
 	}
-	if !byID["zenit-ops"].OK || byID["zenit-ops"].ToolCount != 33 {
-		t.Fatalf("expected zenit-ops OK with 33 tools, got %+v", byID["zenit-ops"])
+	if !byID["zenit-ops"].OK || byID["zenit-ops"].ToolCount != 38 {
+		t.Fatalf("expected zenit-ops OK with 38 tools, got %+v", byID["zenit-ops"])
 	}
 	if byID["missing-bin"].OK || byID["missing-bin"].Error == "" || byID["missing-bin"].Tools == nil {
 		t.Fatalf("expected missing-bin failure with non-nil Tools slice, got %+v", byID["missing-bin"])
@@ -2176,6 +2186,282 @@ func (s *Store) FindUser(id string) string {
 		if cc, _ := hotMap["coChanges"].([]any); len(cc) == 0 {
 			t.Fatalf("expected co-change pairs for co-committed auth/db files, got %#v", hotMap)
 		}
+	}
+}
+
+func TestCallLocalTool_GraphV3Tools(t *testing.T) {
+	dataDir := t.TempDir()
+	repoDir := t.TempDir()
+
+	writeFile := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(repoDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+
+	writeFile("go.mod", "module example.com/graphv3fixture\n\ngo 1.24.0\n")
+	writeFile("internal/db/store.go", `package db
+
+type Store struct{}
+
+func NewStore() *Store { return &Store{} }
+
+func (s *Store) FindUser(id string) string {
+	return "user:" + id
+}
+`)
+	writeFile("internal/auth/service.go", `package auth
+
+import "example.com/graphv3fixture/internal/db"
+
+type Service struct {
+	store *db.Store
+}
+
+func NewService(store *db.Store) *Service {
+	return &Service{store: store}
+}
+
+func (s *Service) Authenticate(userID string) bool {
+	return s.store.FindUser(userID) != ""
+}
+`)
+	writeFile("internal/api/routes.go", `package api
+
+import (
+	"net/http"
+	"example.com/graphv3fixture/internal/auth"
+)
+
+func Register(mux *http.ServeMux, svc *auth.Service) {
+	mux.HandleFunc("POST /api/login", func(w http.ResponseWriter, r *http.Request) {
+		_ = svc.Authenticate("1")
+	})
+}
+`)
+	writeFile("cmd/app/main.go", `package main
+
+import (
+	"net/http"
+	"example.com/graphv3fixture/internal/api"
+	"example.com/graphv3fixture/internal/auth"
+	"example.com/graphv3fixture/internal/db"
+)
+
+func main() {
+	mux := http.NewServeMux()
+	api.Register(mux, auth.NewService(db.NewStore()))
+}
+`)
+
+	opts := Options{
+		DataDir:       dataDir,
+		WorkspacePath: repoDir,
+		Version:       "1.5.0-test",
+	}
+
+	// 1. zenit_graph_subgraph
+	subRes := CallLocalTool(context.Background(), opts, "zenit_graph_subgraph", map[string]any{
+		"seeds":     []string{"internal/auth/service.go"},
+		"direction": "both",
+		"maxHops":   2,
+		"maxNodes":  25,
+	})
+	if !subRes.OK || subRes.Error != "" {
+		t.Fatalf("zenit_graph_subgraph failed: %+v", subRes)
+	}
+	subMap, ok := subRes.Output.(map[string]any)
+	if !ok {
+		t.Fatalf("expected JSON object from zenit_graph_subgraph, got %T", subRes.Output)
+	}
+	if nodes, _ := subMap["nodes"].([]any); len(nodes) < 2 {
+		t.Fatalf("expected >= 2 nodes in subgraph, got %#v", subMap["nodes"])
+	}
+	if edges, _ := subMap["edges"].([]any); len(edges) == 0 {
+		t.Fatalf("expected non-empty edges in subgraph, got %#v", subMap["edges"])
+	}
+	if _, ok := subMap["entryPoints"].([]any); !ok {
+		t.Fatalf("expected entryPoints array in subgraph, got %#v", subMap["entryPoints"])
+	}
+	if _, ok := subMap["leafNodes"].([]any); !ok {
+		t.Fatalf("expected leafNodes array in subgraph, got %#v", subMap["leafNodes"])
+	}
+	if mermaid, _ := subMap["mermaid"].(string); !strings.Contains(mermaid, "flowchart LR") {
+		t.Fatalf("expected Mermaid flowchart in subgraph, got:\n%s", mermaid)
+	}
+	if summary, _ := subMap["summary"].(string); strings.TrimSpace(summary) == "" {
+		t.Fatalf("expected non-empty summary in subgraph")
+	}
+
+	// Subgraph validation errors
+	badSubMissing := CallLocalTool(context.Background(), opts, "zenit_graph_subgraph", map[string]any{})
+	if badSubMissing.OK || !strings.Contains(badSubMissing.Error, "seeds") {
+		t.Fatalf("expected error for missing seeds, got %+v", badSubMissing)
+	}
+	badSubDir := CallLocalTool(context.Background(), opts, "zenit_graph_subgraph", map[string]any{
+		"seeds":     []string{"internal/auth/service.go"},
+		"direction": "sideways",
+	})
+	if badSubDir.OK || !strings.Contains(badSubDir.Error, "direction") {
+		t.Fatalf("expected error for invalid direction, got %+v", badSubDir)
+	}
+
+	// 2. zenit_graph_arch_check (default without rules, with includeRules=true, and with custom forbidden edge)
+	archRes := CallLocalTool(context.Background(), opts, "zenit_graph_arch_check", map[string]any{})
+	if !archRes.OK || archRes.Error != "" {
+		t.Fatalf("zenit_graph_arch_check failed: %+v", archRes)
+	}
+	archMap, ok := archRes.Output.(map[string]any)
+	if !ok {
+		t.Fatalf("expected JSON object from zenit_graph_arch_check, got %T", archRes.Output)
+	}
+	if grade, _ := archMap["grade"].(string); grade == "" {
+		t.Fatalf("expected non-empty grade in arch_check, got %#v", archMap)
+	}
+	if archMap["passed"] != true {
+		t.Fatalf("expected clean fixture to pass smart defaults, got %#v", archMap)
+	}
+	if _, hasRules := archMap["rules"]; hasRules {
+		t.Fatalf("expected rules to be omitted when includeRules=false, got %#v", archMap["rules"])
+	}
+
+	archWithRules := CallLocalTool(context.Background(), opts, "zenit_graph_arch_check", map[string]any{
+		"includeRules": true,
+	})
+	if !archWithRules.OK || archWithRules.Error != "" {
+		t.Fatalf("zenit_graph_arch_check(includeRules=true) failed: %+v", archWithRules)
+	}
+	archRulesMap := archWithRules.Output.(map[string]any)
+	if rulesSlice, _ := archRulesMap["rules"].([]any); len(rulesSlice) == 0 {
+		t.Fatalf("expected rules array when includeRules=true, got %#v", archRulesMap["rules"])
+	}
+
+	// Add custom rule forbidding auth -> db and confirm critical violation is detected
+	writeFile(".agents/arch-rules.json", `{
+  "version": "1",
+  "rules": [
+    {
+      "id": "no-auth-to-db",
+      "name": "Auth darf nicht direkt auf DB zugreifen",
+      "kind": "forbid_edge",
+      "severity": "critical",
+      "fromPattern": "internal/auth/**",
+      "toPattern": "internal/db/**",
+      "enabled": true
+    }
+  ]
+}`)
+	archFailRes := CallLocalTool(context.Background(), opts, "zenit_graph_arch_check", map[string]any{
+		"includeRules": true,
+	})
+	if !archFailRes.OK || archFailRes.Error != "" {
+		t.Fatalf("zenit_graph_arch_check with custom rule failed: %+v", archFailRes)
+	}
+	archFailMap := archFailRes.Output.(map[string]any)
+	if archFailMap["passed"] != false {
+		t.Fatalf("expected passed=false on forbidden edge violation, got %#v", archFailMap)
+	}
+	if viols, _ := archFailMap["violations"].([]any); len(viols) == 0 {
+		t.Fatalf("expected violations for forbidden auth->db edge, got %#v", archFailMap)
+	}
+
+	// 3. zenit_graph_communities
+	commRes := CallLocalTool(context.Background(), opts, "zenit_graph_communities", map[string]any{})
+	if !commRes.OK || commRes.Error != "" {
+		t.Fatalf("zenit_graph_communities failed: %+v", commRes)
+	}
+	commMap, ok := commRes.Output.(map[string]any)
+	if !ok {
+		t.Fatalf("expected JSON object from zenit_graph_communities, got %T", commRes.Output)
+	}
+	if _, ok := commMap["modularity"].(float64); !ok {
+		t.Fatalf("expected numeric modularity Q, got %#v", commMap["modularity"])
+	}
+	if comms, _ := commMap["communities"].([]any); len(comms) == 0 {
+		t.Fatalf("expected non-empty communities, got %#v", commMap)
+	}
+	if _, ok := commMap["bridgeNodes"].([]any); !ok {
+		t.Fatalf("expected bridgeNodes array, got %#v", commMap["bridgeNodes"])
+	}
+	if _, ok := commMap["misplacedFiles"].([]any); !ok {
+		t.Fatalf("expected misplacedFiles array, got %#v", commMap["misplacedFiles"])
+	}
+	if summary, _ := commMap["summary"].(string); strings.TrimSpace(summary) == "" {
+		t.Fatalf("expected non-empty summary in CommunityReport")
+	}
+
+	// 4. zenit_graph_history
+	histRes := CallLocalTool(context.Background(), opts, "zenit_graph_history", map[string]any{
+		"limit": 10,
+	})
+	if !histRes.OK || histRes.Error != "" {
+		t.Fatalf("zenit_graph_history failed: %+v", histRes)
+	}
+	histMap, ok := histRes.Output.(map[string]any)
+	if !ok {
+		t.Fatalf("expected JSON object from zenit_graph_history, got %T", histRes.Output)
+	}
+	if pts, _ := histMap["points"].([]any); len(pts) == 0 {
+		t.Fatalf("expected at least 1 recorded checkpoint in history, got %#v", histMap)
+	}
+	if _, ok := histMap["latest"].(map[string]any); !ok {
+		t.Fatalf("expected latest checkpoint object, got %#v", histMap["latest"])
+	}
+	if _, ok := histMap["delta"].(map[string]any); !ok {
+		t.Fatalf("expected delta object, got %#v", histMap["delta"])
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, ".zenit-graph", "history.jsonl")); err != nil {
+		t.Fatalf("expected .zenit-graph/history.jsonl to be written: %v", err)
+	}
+
+	badHist := CallLocalTool(context.Background(), opts, "zenit_graph_history", map[string]any{
+		"limit": -1,
+	})
+	if badHist.OK || !strings.Contains(badHist.Error, "limit") {
+		t.Fatalf("expected error for negative limit, got %+v", badHist)
+	}
+
+	// 5. zenit_graph_export (mermaid, dot, markdown)
+	for _, tc := range []struct {
+		format      string
+		clusterBy   string
+		wantContain string
+	}{
+		{format: "mermaid", clusterBy: "subsystem", wantContain: "flowchart LR"},
+		{format: "dot", clusterBy: "community", wantContain: "digraph ZenitCodeGraph"},
+		{format: "markdown", clusterBy: "none", wantContain: "# Architecture Digest"},
+	} {
+		expRes := CallLocalTool(context.Background(), opts, "zenit_graph_export", map[string]any{
+			"format":    tc.format,
+			"maxHops":   2,
+			"maxNodes":  30,
+			"clusterBy": tc.clusterBy,
+		})
+		if !expRes.OK || expRes.Error != "" {
+			t.Fatalf("zenit_graph_export(%s) failed: %+v", tc.format, expRes)
+		}
+		expMap, ok := expRes.Output.(map[string]any)
+		if !ok {
+			t.Fatalf("expected JSON object from zenit_graph_export(%s), got %T", tc.format, expRes.Output)
+		}
+		if gotFmt, _ := expMap["format"].(string); gotFmt != tc.format {
+			t.Fatalf("expected format %q, got %q", tc.format, gotFmt)
+		}
+		if content, _ := expMap["content"].(string); !strings.Contains(content, tc.wantContain) {
+			t.Fatalf("export(%s) content missing %q:\n%s", tc.format, tc.wantContain, content)
+		}
+	}
+
+	badExpFmt := CallLocalTool(context.Background(), opts, "zenit_graph_export", map[string]any{
+		"format": "svg",
+	})
+	if badExpFmt.OK || !strings.Contains(badExpFmt.Error, "Format") {
+		t.Fatalf("expected error for invalid export format, got %+v", badExpFmt)
 	}
 }
 

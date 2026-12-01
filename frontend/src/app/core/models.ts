@@ -1998,4 +1998,143 @@ export interface FederatedGraphSummary {
   unified?: CodeGraphSummary;
 }
 
+// --- v1.5.0: Graph Engine v3 — Communities, Arch Guardrails, History/Drift, K-Hop Subgraph & Mermaid/DOT Export ---
+
+export interface GraphCommunity {
+  id: string;
+  label: string;
+  dominantSubsystem: string;
+  nodeCount: number;
+  internalEdges: number;
+  externalEdges: number;
+  cohesion: number;
+  topNodes: string[];
+  bridgeNodes: string[];
+  subsystems: string[];
+}
+
+export interface MisplacedFile {
+  nodeId: string;
+  file: string;
+  currentSubsystem: string;
+  suggestedSubsystem: string;
+  communityId: string;
+  externalAffinity: number;
+  reason: string;
+}
+
+export interface GraphCommunityReport {
+  modularity: number;
+  communityCount: number;
+  communities: GraphCommunity[];
+  bridgeNodes: GraphNode[];
+  misplacedFiles: MisplacedFile[];
+  summary: string;
+}
+
+export interface ArchRule {
+  id: string;
+  name: string;
+  description?: string;
+  kind: 'forbid_edge' | 'max_cycles' | 'max_fan_out' | 'max_complexity' | 'require_tests' | string;
+  severity: 'critical' | 'warning' | 'info' | string;
+  fromPattern?: string;
+  toPattern?: string;
+  relations?: string[];
+  threshold?: number;
+  enabled: boolean;
+}
+
+export interface ArchViolation {
+  ruleId: string;
+  ruleName: string;
+  severity: string;
+  from: string;
+  to?: string;
+  relation?: string;
+  message: string;
+  suggestion?: string;
+}
+
+export interface ArchGuardReport {
+  source: 'project_file' | 'smart_defaults' | string;
+  configPath: string;
+  complianceScore: number;
+  grade: string;
+  passed: boolean;
+  totalRules: number;
+  passedRules: number;
+  failedRules: number;
+  criticalCount: number;
+  warningCount: number;
+  rules: ArchRule[];
+  violations: ArchViolation[];
+  summary: string;
+  checkedAt: string;
+}
+
+export interface GraphHistoryPoint {
+  timestamp: string;
+  headSha?: string;
+  branch?: string;
+  fileCount: number;
+  nodeCount: number;
+  edgeCount: number;
+  subsystemCount: number;
+  healthScore: number;
+  healthGrade: string;
+  cycleCount: number;
+  orphanCount: number;
+  hotspotCount: number;
+  testCoverageHint: number;
+  modularity?: number;
+  violationCount?: number;
+  buildMs?: number;
+  cacheHitRate?: number;
+  topHubIds?: string[];
+}
+
+export interface GraphHistoryDelta {
+  hasBaseline: boolean;
+  fromSha?: string;
+  toSha?: string;
+  filesDelta: number;
+  nodesDelta: number;
+  edgesDelta: number;
+  healthDelta: number;
+  cyclesDelta: number;
+  orphansDelta: number;
+  violationsDelta: number;
+  newHubs: string[];
+  trend: 'improving' | 'stable' | 'degrading' | string;
+  summary: string;
+}
+
+export interface GraphHistoryReport {
+  points: GraphHistoryPoint[];
+  latest?: GraphHistoryPoint;
+  delta: GraphHistoryDelta;
+}
+
+export interface GraphSubgraphResult {
+  seeds: GraphNode[];
+  direction: string;
+  maxHops: number;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  entryPoints: string[];
+  leafNodes: string[];
+  mermaid: string;
+  summary: string;
+}
+
+export interface GraphExportResult {
+  format: string;
+  nodeCount: number;
+  edgeCount: number;
+  content: string;
+  truncated: boolean;
+}
+
+
 

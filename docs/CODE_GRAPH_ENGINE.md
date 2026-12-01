@@ -1,23 +1,25 @@
-# Code Knowledge Graph Engine v2 Architektur-Guide (`v1.4.0`)
+# Code Knowledge Graph Engine v3 Architektur-Guide (`v1.5.0`)
 
-Mit **`v1.4.0`** führt **Zenit Ops** die **Code Knowledge Graph Engine v2** (`internal/codegraph`) ein: eine vollständig lokal laufende, multi-core-parallele und inkrementell gecachte Architektur- und Code-Intelligenz-Engine (**0 LLM-Calls**, keine Python- oder externen Abhängigkeiten). Sie verbindet statische AST-/Multi-Language-Analyse, Git-Historien-Intelligenz, Graphentheorie (PageRank, Tarjan SCC, Robert C. Martin Kopplungsmetriken), Blast-Radius-Simulation, token-budgetiertes **Smart Context Packing (70–90 % Token-Ersparnis)**, einen **Live Background Graph Watcher Daemon** sowie **Federated Multi-Repo Graphen**. Gleichzeitig wächst der native MCP-Server von **27 auf 33 Live-Tools** (+6 neue Graph-v2-Tools).
+Mit **`v1.5.0`** hebt **Zenit Ops** die vollständig lokal laufende **Code Knowledge Graph Engine (`internal/codegraph`)** auf **Version v3** (**0 LLM-Calls**, keine Python- oder externen Abhängigkeiten). Auf Basis des multi-core-parallelen, inkrementell gecachten v2-Fundaments (AST-/Multi-Language-Analyse, Git-Historien-Intelligenz, PageRank, Tarjan SCC, Blast-Radius, Smart Context Packer mit **70–90 % Token-Ersparnis**, Live Background Watcher & Federated Multi-Repo) ergänzt **Graph Engine v3** emergente **Community-Detection (Modularity $Q$ & Misplaced-File-Erkennung)**, deklarative **Architektur-Guardrails (`.agents/arch-rules.json` + CI `--strict` Gate)**, **zeitlichen Architektur-Verlauf & Drift-Diff (`.zenit-graph/history.jsonl`)**, einen **K-Hop Subgraph-Extraktor & Mermaid/DOT/Markdown-Export** sowie einen persistenten **Hot `GraphIndex` (<0,1 ms Queries) mit Background Startup Pre-Warm**. Der native MCP-Server wächst damit auf **38 Live-Tools** (**15 Code-Graph-Tools**: 4 Core + 6 v2 + 5 neue v3-Tools).
 
 ```text
   ┌─────────────────────────────────────────────────────────────────────────────────┐
-  │                    ZENIT OPS v1.4.0 — CODE GRAPH ENGINE v2                      │
+  │                    ZENIT OPS v1.5.0 — CODE GRAPH ENGINE v3                      │
   │                                                                                 │
   │  1. Multi-Core Parser   → Parallel Worker-Pool + SHA-256/mtime Cache (.json)    │
   │  2. Deep Call-Graph     → CALLS, IMPORTS, INJECTS (Angular DI), USES_TYPE, TEST │
-  │  3. In-Memory Index     → Sub-ms Inverted Index, BM25 + PageRank Hybrid Search  │
+  │  3. Hot GraphIndex      → Persistent <0,1 ms Index + Startup Pre-Warm (bgCtx)   │
   │  4. Graph Analytics     → PageRank, Tarjan SCC Zyklen, Ca/Ce/I, Orphans, A–F    │
   │  5. Git-Intelligenz     → Churn × PageRank Hotspots & Co-Change Coupling        │
   │  6. Impact & Packer     → Blast-Radius / Git-Diff Impact & Smart Context Packer │
-  │  7. Live Daemon & Multi → Engine.StartWatcher (EventBus SSE) & Federated Graph  │
-  │  8. Interfaces          → /graph UI · 10 Graph MCP-Tools (33 gesamt) · 4 CLIs   │
+  │  7. Communities & Guard → LPAm Modularity Q, Misplaced Files & .agents/arch-rules│
+  │  8. History & Export    → .zenit-graph/history.jsonl Drift · K-Hop · Mermaid/DOT│
+  │  9. Live Daemon & Multi → Engine.StartWatcher (EventBus SSE) & Federated Graph  │
+  │ 10. Interfaces          → /graph UI (5 Tabs) · 15 Graph MCPs (38 ges.) · 7 CLIs │
   └─────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-> **Strikte Schutzgarantie:** Die gesamte Graph Engine v2 (Parser, inkrementeller Cache, Background Watcher, Context Packer, Federated Builder, REST-API, MCP-Tools und CLI) respektiert `config.IsProtectedClaudePath` strikt. Bestehende **`.claude/`-Verzeichnisse und `CLAUDE.md`-Dateien** werden niemals gelesen, indiziert oder verändert. Eigene Artefakte landen ausschließlich in `.zenit-graph/` (`graph.json`, `GRAPH_REPORT.md`, `cache.json`).
+> **Strikte Schutzgarantie:** Die gesamte Graph Engine v3 (Parser, inkrementeller Cache, Background Watcher, Startup Pre-Warm, Context Packer, Community-Detector, Architektur-Guardrails, History-Tracker, Diagramm-Exporter, Federated Builder, REST-API, MCP-Tools und CLI) respektiert `config.IsProtectedClaudePath` strikt. Bestehende **`.claude/`-Verzeichnisse und `CLAUDE.md`-Dateien** werden niemals gelesen, indiziert oder verändert. Eigene Artefakte landen ausschließlich in `.zenit-graph/` (`graph.json`, `GRAPH_REPORT.md`, `cache.json`, `history.jsonl`) sowie optional `.agents/arch-rules.json`.
 
 ---
 
@@ -156,9 +158,75 @@ Für **Multi-Repo Solutions** (z. B. `Backend + Frontend + UI-Lib + Daemon`) agg
 
 ---
 
-## 9. WebUI (`/graph`) im Überblick
+## 9. Emergente Community-Detection & Misplaced File Detector (`v1.5.0`)
 
-Die Oberfläche unter **`/graph`** bündelt alle Engine-v2-Funktionen in 4 aufgeräumten Tabs:
+Während Ordner- und Paketstrukturen die *geplante* Architektur abbilden, deckt **`DetectCommunities`** (`internal/codegraph/communities.go`) die *tatsächlich gewachsene* Architektur direkt aus dem Abhängigkeitsgraphen auf:
+
+- **Weighted Label Propagation (modularity-guided LPAm)**: Gruppiert Code-, Datei-, Paket- und Routen-Knoten deterministisch (sortierte Knotenreihenfolge, bis zu `25` Iterationen) anhand gewichteter Kanten in emergente `GraphCommunity`-Cluster — inklusive `dominantSubsystem`, `nodeCount`, `internalEdges`, `externalEdges`, **Kohäsion (`cohesion`)** und `topNodes`.
+- **Newman-Girvan Modularity $Q$ (`-0.5` bis `1.0`)**: Objektive Kennzahl dafür, wie sauber die Codebasis in lose gekoppelte Module zerfällt ($Q \ge 0{,}45$ = stark modularisiert, $Q \ge 0{,}25$ = solide Cluster-Struktur, $Q \le 0$ = hohe Querkopplung).
+- **Bridge Nodes (`bridgeNodes`)**: Identifiziert bis zu `12` strukturelle Brückenknoten, die Verbindungen zwischen mehreren Communities vermitteln — ideale Ansatzpunkte für saubere Interfaces oder Entkopplung.
+- **Misplaced File Detector (`misplacedFiles`)**: Meldet Dateien, deren aktuelles Verzeichnis/Subsystem (`currentSubsystem`) vom dominanten Subsystem der Community abweicht, in der mindestens **`65 %`** ihrer Abhängigkeiten liegen (`externalAffinity >= 0.65`, mind. `2` Kanten) — inklusive konkretem `suggestedSubsystem` und nachvollziehbarer Begründung.
+
+---
+
+## 10. Deklarative Architektur-Guardrails & CI `--strict` Gate (`v1.5.0`)
+
+Mit **`internal/codegraph/arch_guard.go`** prüft Zenit Ops verbindliche Architektur-Grenzen und Qualitäts-Schwellenwerte deterministisch gegen den Code Knowledge Graph — lokal in `/graph`, per MCP-Tool (`zenit_graph_arch_check`) und als CI-Gate per CLI (`zenit-ops graph-guard --strict`):
+
+- **Regelquelle (`.agents/arch-rules.json` vs. Smart-Defaults)**: Regeln werden im Schema-Version-`1`-JSON unter **`.agents/arch-rules.json`** gespeichert (`.claude/` bleibt strikt gesperrt). Fehlt die Datei, greift automatisch **`DefaultArchRules(g)`** mit projektspezifischen Smart-Defaults (u. a. `no-circular-deps`, `max-file-fan-out`, `max-file-complexity` sowie erkannte Layer-Grenzen wie `internal/config/** → internal/server/**` oder `frontend/src/app/core/** → frontend/src/app/features/**`).
+- **5 deklarative Regel-Typen (`kind`)**:
+
+| Regel-Typ (`kind`) | Funktion | Typische Parameter |
+| --- | --- | --- |
+| `forbid_edge` | Verbietet strukturelle Kanten (`IMPORTS`, `CALLS`, `INJECTS`, `USES_TYPE`, `REFERENCES` oder gefilterte `relations`) zwischen Quell- und Ziel-Muster | `fromPattern`, `toPattern`, optional `relations` |
+| `max_cycles` | Begrenzt zirkuläre Abhängigkeiten (Tarjan SCC) im Graph | `threshold` (z. B. `0`) |
+| `max_fan_out` | Begrenzt den maximalen ausgehenden Fan-Out pro Datei | `threshold` (Standard `35`), optional `fromPattern` |
+| `max_complexity` | Begrenzt die zyklomatische Komplexität einzelner Dateien | `threshold` (Standard `80`), optional `fromPattern` |
+| `require_tests` | Fordert eine erkannte `TESTS`-Kante für passende Produktionsmodule | `fromPattern` (Scope-Muster) |
+
+- **Compliance-Bewertung & CI-Gate**: `EvaluateArchRules` liefert `complianceScore` (`0–100`), Note (`A–F`), `passed` (`true` bei `0` kritischen Verstößen), `criticalCount`, `warningCount` sowie konkrete `ArchViolation`-Einträge (`from`, `to`, `relation`, `message`, `suggestion`). Mit **`zenit-ops graph-guard --strict`** bricht eine CI-Pipeline automatisch mit **Exit-Code `1`** ab, sobald ein kritischer Regelverstoß vorliegt; **`--init`** erzeugt `.agents/arch-rules.json` aus den Smart-Defaults.
+
+---
+
+## 11. Zeitlicher Architektur-Verlauf & Drift-Diff (`v1.5.0`)
+
+`internal/codegraph/history.go` macht Architektur-Qualität über die Zeit messbar und warnt frühzeitig vor schleichendem Architektur-Drift:
+
+- **Leichtgewichtige JSONL-Checkpoints (`.zenit-graph/history.jsonl`)**: Jeder `GraphHistoryPoint` protokolliert Zeitstempel, Git-`headSha` (8-stellig) & `branch`, `fileCount`, `nodeCount`, `edgeCount`, `subsystemCount`, `healthScore`/`healthGrade`, `cycleCount`, `orphanCount`, `hotspotCount`, `testCoverageHint`, `modularity`, `violationCount`, `buildMs`, `cacheHitRate` sowie die `topHubIds` (Ringpuffer bis max. `100` Checkpoints, thread-sicher pro Repo).
+- **Automatische Erfassung**: Checkpoints werden automatisch bei `Engine.Rebuild`, `Engine.PreWarmWorkspaces`, `GET /api/workspaces/{id}/graph/history`, `zenit_graph_history` sowie `zenit-ops graph-history` geschrieben.
+- **Drift-Diff (`GraphHistoryDelta`)**: Vergleicht den aktuellen Stand mit der Baseline und berechnet `healthDelta`, `cyclesDelta`, `filesDelta`, `nodesDelta`, `edgesDelta`, `orphansDelta`, `violationsDelta`, neu entstandene Architektur-Hubs (`newHubs`) sowie den Gesamttrend (**`improving`**, **`stable`** oder **`degrading`**).
+
+---
+
+## 12. K-Hop Subgraph-Extraktor & Diagramm-Export (`v1.5.0`)
+
+### K-Hop Subgraph-Extraktor (`internal/codegraph/subgraph.go`)
+`ExtractSubgraph` extrahiert per Level-by-Level-BFS eine fokussierte K-Hop-Umgebung rund um einen oder mehrere Startknoten (`seeds`):
+- **Richtungen (`direction`)**: `both` (Standard), `callers` (nur eingehende Aufrufer/Nutzer) oder `callees` (nur ausgehende Abhängigkeiten).
+- **Grenzen & Filter**: Konfigurierbare Hop-Tiefe (`maxHops` `1–4`, Standard `2`), Knoten-Deckel (`maxNodes` `5–120`, Standard `40`, priorisiert nach PageRank/Grad) und optionaler `relations`-Filter.
+- **Sofort verwertbare Struktur**: Berechnet `entryPoints` (Knoten ohne interne Vorgänger), `leafNodes` (Knoten ohne interne Nachfolger) und generiert direkt ein eingebettetes **`mermaid`**-Diagramm samt deutscher Zusammenfassung.
+
+### Diagramm- & Digest-Export (`internal/codegraph/export.go`)
+`ExportGraph` rendert den gesamten Code Knowledge Graph, ein einzelnes Subsystem (`subsystem`) oder eine fokussierte K-Hop-Umgebung (`focus`) in drei Formaten:
+- **`mermaid`**: Sauberes `flowchart LR` mit optionalen `subgraph`-Clustern — direkt einbettbar in GitHub, GitLab, Notion oder PR-Beschreibungen.
+- **`dot`**: Standardkonformes **Graphviz DOT** (`digraph ZenitCodeGraph`) für SVG/PNG-Rendering in Dokumentations-Pipelines.
+- **`markdown`**: Kompakter, KI-fertiger **Markdown Architecture Digest** inkl. Kennzahlen, Top-Hubs, emergenten Communities und Schlüsselkanten.
+- **Cluster-Modi (`clusterBy`)**: `subsystem` (Standard), `community` (emergente LPAm-Cluster) oder `none`.
+
+---
+
+## 13. Persistent Hot `GraphIndex` (<0,1 ms Queries) & Startup Pre-Warm (`v1.5.0`)
+
+In `internal/codegraph/engine_bg.go` eliminiert Graph Engine v3 Kaltstart-Latenzen und wiederholtes Index-Aufbauen vollständig:
+
+- **Persistent Hot `GraphIndex` (`Engine.GetIndexed`)**: Speichert den gebauten `*GraphIndex` pro `(*Engine, canonicalRoot)` in einem lock-freien `sync.Map`-Cache (`engineIndexCache`) und validiert Cache-Hits über Graph-Instanz, `GeneratedAt`, `NodeCount` und `EdgeCount`. Alle wiederholten Abfragen (`SearchBM25`, `LookupSymbol`, `ShortestPath`, `ExtractSubgraph`) laufen dadurch in **< 0,1 ms** ohne Re-Indexing — bei jedem `Rebuild` wird der Index automatisch frisch aufgebaut.
+- **Background Startup Pre-Warm (`Engine.PreWarmWorkspaces`)**: Beim Start von `zenit-ops` läuft `go graphEngine.PreWarmWorkspaces(bgCtx)` automatisch im Hintergrund (respektiert `ctx`-Abbruch), lädt und indiziert alle aktiven Workspaces & Multi-Repo-Layer via `GetIndexed`, sichert pro Repo einen initialen History-Checkpoint in `.zenit-graph/history.jsonl` und publiziert eine kompakte Zusammenfassung (Anzahl Repos, Knoten, Kanten, Dauer in `ms`) auf den Zenit Event-Bus.
+
+---
+
+## 14. WebUI (`/graph`) im Überblick (5 Tabs)
+
+Die Oberfläche unter **`/graph`** bündelt alle Engine-v2- und Engine-v3-Funktionen in **5 aufgeräumten Tabs**:
 
 1. **Code Knowledge Graph**:
    - **Live-Watcher & Build-Stats Strip**: Zeigt Live-Status (`Live-Watcher aktiv` / `Pausiert`), Cache-Hit-Rate (`%`), letzte Build-Dauer (`ms` + `Inkrementell`-Hinweis), Architektur-Note (`A–F`), **Watcher An/Aus**, **Jetzt synchronisieren** und bei Multi-Repo-Workspaces den **Federated Multi-Repo Drawer** (inkl. Cross-Layer Links & Unified-Canvas-Umschalter).
@@ -168,14 +236,19 @@ Die Oberfläche unter **`/graph`** bündelt alle Engine-v2-Funktionen in 4 aufge
    - **Architektur & Hotspots**: Health-Note `A–F`, Tarjan-Zyklen, Architektur-Findings inkl. **1-Klick „Mit KI refactoren“**, Git Churn × PageRank Danger-Hotspots, Temporale Co-Change-Kopplung, Orphans und Robert-C.-Martin-Subsystem-Tabelle.
    - **Blast-Radius & Impact**: Ziel-basierter Simulator + **1-Klick „Aktuellen Git-Diff prüfen“**, Risiko-Bewertung, betroffene Routen/Tests/Co-Changes, kopierbare Test-Befehle und direkte Canvas-Synchronisation.
    - **Smart Context Packer & Symbol-Lookup**: Token-Budget-Auswahl (`1.500`–`16.000` Tokens), Token-Ersparnis-Anzeige, kopierbares Prompt-Markdown sowie exakte Symbol-Suche mit `file:line`, Callers, Callees und Tests.
-3. **Optimales AI-Repo-Setup**: AI-Readiness-Audit (`0–100 %`), Checkliste & 1-Klick nicht-destruktive Repo-Optimierung.
-4. **Context-Guard & Handoff**: Live-Kontext-Druck-Monitor, Handoff-Erstellung & 1-Klick-Fortsetzen in frischer Session.
+3. **Guardrails, Communities & Export (`<app-graph-v3-studio>` — neu in `v1.5.0`)**:
+   - **Architektur-Guardrails**: Compliance-Note (`A–F`, `0–100`), Regelquelle (`.agents/arch-rules.json` vs. Smart-Defaults), Verstöße-Tabelle mit **„Im Graph zeigen“** & direktem Knoten-Sprung, Inline-Regel-Editor für alle 5 Regel-Typen + 1-Klick Speichern in `.agents/arch-rules.json`.
+   - **Communities & Fehlplatzierung**: Modularity-$Q$-Score, emergente Cluster-Karten mit Kohäsions-Meter, Bridge-Nodes und Misplaced-File-Tabelle inkl. Umzugs-Empfehlung (`suggestedSubsystem`) und Canvas-Highlight.
+   - **Verlauf & Drift**: Chronologisches Health-Trend-Balkendiagramm aus `.zenit-graph/history.jsonl`, Drift-Delta-Badges (`Health`, `Zyklen`, `Knoten`, `Kanten`, `Neue Hubs`) und Checkpoint-Tabelle.
+   - **Subgraph & Export**: K-Hop Subgraph-Extraktor (`both`/`callers`/`callees`, `1–4` Hops, direkte Canvas-Markierung) sowie Diagramm-Exporter (**Mermaid**, **Graphviz DOT**, **Markdown Digest**) mit Cluster-Wahl, Kopieren & Datei-Download (`.mmd`, `.dot`, `.md`).
+4. **Optimales AI-Repo-Setup**: AI-Readiness-Audit (`0–100 %`), Checkliste & 1-Klick nicht-destruktive Repo-Optimierung.
+5. **Context-Guard & Handoff**: Live-Kontext-Druck-Monitor, Handoff-Erstellung & 1-Klick-Fortsetzen in frischer Session.
 
 ---
 
-## 10. Alle 10 Graph MCP-Tools (33 Live-MCP-Tools gesamt)
+## 15. Alle 15 Code-Graph MCP-Tools (38 Live-MCP-Tools gesamt)
 
-Über `zenit-ops mcp` stehen externen AI-Agenten (**Antigravity, Claude Code, Codex, Gemini CLI, Cursor**) alle **10 Code-Graph-Tools** (4 Core + 6 neue Engine-v2-Tools) als native JSON-RPC-2.0-Tools zur Verfügung:
+Über `zenit-ops mcp` stehen externen AI-Agenten (**Antigravity, Claude Code, Codex, Gemini CLI, Cursor**) alle **15 Code-Graph-Tools** (4 Core + 6 Engine v2 + 5 neue Engine-v3-Tools) als native JSON-RPC-2.0-Tools zur Verfügung:
 
 ### 4 Core-Graph-Tools
 | MCP-Tool | Zweck | Parameter |
@@ -185,7 +258,7 @@ Die Oberfläche unter **`/graph`** bündelt alle Engine-v2-Funktionen in 4 aufge
 | `zenit_graph_explain` | Vollständige Nachbarschaft (eingehend, ausgehend, Nachbarn, Symbole) eines Knotens | `node` (erforderlich) |
 | `zenit_graph_report` | Strukturierter Architektur-Überblick (God Nodes, Subsysteme, Sprachen, Token-Ersparnis) | `rebuild` (optional) |
 
-### 6 Neue Engine-v2-Tools (`v1.4.0`)
+### 6 Engine-v2-Tools (`v1.4.0`)
 | MCP-Tool | Zweck | Parameter |
 | --- | --- | --- |
 | `zenit_graph_impact` | Blast-Radius für Änderungen an Dateien, Symbolen oder Routen inkl. Risiko-Score, Tests & empfohlenen Befehlen | `targets` (`string[]`, erforderlich), `maxHops` (`1–5`, optional) |
@@ -195,8 +268,17 @@ Die Oberfläche unter **`/graph`** bündelt alle Engine-v2-Funktionen in 4 aufge
 | `zenit_graph_symbol` | Exakte Symbol-Definitionen (`file:line`, Kind, Signatur) inkl. Owner-Knoten, Callers, Callees & Tests | `symbol` (erforderlich) |
 | `zenit_graph_hotspots` | Git Churn × PageRank Danger-Hotspots und temporale Co-Change-Paare aus der lokalen Git-Historie | `limit` (`int`, optional) |
 
-### Gesamtübersicht aller 33 nativen MCP-Tools (`v1.4.0`)
-- **Code Knowledge Graph (10)**: `zenit_graph_query`, `zenit_graph_path`, `zenit_graph_explain`, `zenit_graph_report`, **`zenit_graph_impact`**, **`zenit_graph_diff_impact`**, **`zenit_graph_context_pack`**, **`zenit_graph_analytics`**, **`zenit_graph_symbol`**, **`zenit_graph_hotspots`**
+### 5 Neue Engine-v3-Tools (`v1.5.0`)
+| MCP-Tool | Zweck | Parameter |
+| --- | --- | --- |
+| `zenit_graph_subgraph` | Fokussierte K-Hop Subgraph-Extraktion (`both`/`callers`/`callees`) inkl. Entrypoints, Leaves & Mermaid-Diagramm | `seeds` (`string[]`, erforderlich), `direction` (`both`\|`callers`\|`callees`), `maxHops` (`1–4`), `maxNodes` (`5–120`), `relations` (`string[]`) |
+| `zenit_graph_arch_check` | Prüft deklarative Architektur-Guardrails (`.agents/arch-rules.json` oder Smart-Defaults) inkl. Compliance-Score, Note `A–F` & Verstößen | `includeRules` (`bool`, optional) |
+| `zenit_graph_communities` | Emergente Community-Detection (LPAm), Newman-Girvan Modularity $Q$, Bridge-Nodes & Misplaced-File-Erkennung | *(keine)* |
+| `zenit_graph_history` | Protokolliert aktuellen Checkpoint in `.zenit-graph/history.jsonl` und liefert chronologischen Verlauf + Drift-Delta (`improving`/`stable`/`degrading`) | `limit` (`int`, optional, Standard `30`) |
+| `zenit_graph_export` | Exportiert Gesamtgraph, Subsystem oder K-Hop-Fokus als Mermaid, Graphviz DOT oder Markdown Architecture Digest | `format` (`mermaid`\|`dot`\|`markdown`), `focus`, `subsystem`, `maxHops`, `maxNodes`, `clusterBy` (`subsystem`\|`community`\|`none`), `relations` |
+
+### Gesamtübersicht aller 38 nativen MCP-Tools (`v1.5.0`)
+- **Code Knowledge Graph (15)**: `zenit_graph_query`, `zenit_graph_path`, `zenit_graph_explain`, `zenit_graph_report`, `zenit_graph_impact`, `zenit_graph_diff_impact`, `zenit_graph_context_pack`, `zenit_graph_analytics`, `zenit_graph_symbol`, `zenit_graph_hotspots`, **`zenit_graph_subgraph`**, **`zenit_graph_arch_check`**, **`zenit_graph_communities`**, **`zenit_graph_history`**, **`zenit_graph_export`**
 - **Browser, E2E-QA & Audits (9)**: `zenit_browser_navigate`, `zenit_browser_dom`, `zenit_browser_click`, `zenit_browser_type`, `zenit_browser_eval`, `zenit_browser_screenshot`, `zenit_browser_console`, `zenit_browser_test`, `zenit_browser_audit`
 - **DevStack, Worktrees & EnvVault (5)**: `zenit_service_list`, `zenit_service_logs`, `zenit_worktree_list`, `zenit_worktree_create`, `zenit_env_check`
 - **API Endpoint Studio (2)**: `zenit_api_routes`, `zenit_api_request`
@@ -207,13 +289,13 @@ Die Oberfläche unter **`/graph`** bündelt alle Engine-v2-Funktionen in 4 aufge
 
 ---
 
-## 11. REST-API-Referenz (Graph Engine v2)
+## 16. REST-API-Referenz (Graph Engine v2 & v3)
 
 | Methode & Pfad | Funktion |
 | --- | --- |
 | `GET /api/workspaces/{id}/graph` | Lädt (oder baut) den aktuellen Knowledge Graph inkl. `buildStats` & `analytics` (`?layer=...`) |
-| `POST /api/workspaces/{id}/graph/build` | Erzwingt einen inkrementellen Graph-Rebuild und aktualisiert `.zenit-graph/` |
-| `GET /api/workspaces/{id}/graph/query?q=...` | BM25 + PageRank Hybrid-Abfrage inkl. kompaktem AI-Kontext-Snippet |
+| `POST /api/workspaces/{id}/graph/build` | Erzwingt einen inkrementellen Graph-Rebuild, aktualisiert `.zenit-graph/` & schreibt einen History-Checkpoint |
+| `GET /api/workspaces/{id}/graph/query?q=...` | BM25 + PageRank Hybrid-Abfrage über Hot `GraphIndex` inkl. kompaktem AI-Kontext-Snippet |
 | `GET /api/workspaces/{id}/graph/path?from=...&to=...` | Kürzester Abhängigkeits-Pfad zwischen zwei Knoten |
 | `GET /api/workspaces/{id}/graph/explain?node=...` | Detaillierte eingehende/ausgehende Kanten & Nachbarn eines Knotens |
 | `GET /api/workspaces/{id}/graph/analytics` | Vollständige `GraphAnalytics` (Note `A–F`, Zyklen, Hotspots, Co-Changes, Subsysteme, Orphans) |
@@ -222,15 +304,21 @@ Die Oberfläche unter **`/graph`** bündelt alle Engine-v2-Funktionen in 4 aufge
 | `GET /api/workspaces/{id}/graph/symbol?q=...` | Exaktes Symbol-Lookup inkl. Definitionen, Callers, Callees & Tests |
 | `GET /api/workspaces/{id}/graph/federated` | Aggregierter Federated Multi-Repo Graph inkl. `crossLayerLinks` & `unified`-Graph |
 | `POST /api/workspaces/{id}/graph/ai-refactor` | Startet einen KI-Refactoring-Job in `/mission-control` auf Basis der Architektur-Findings |
+| `GET /api/workspaces/{id}/graph/communities` | **(v3)** Emergente Communities (LPAm), Modularity $Q$, Bridge-Nodes & Misplaced Files (`?layer=...`) |
+| `GET /api/workspaces/{id}/graph/arch-guard` | **(v3)** Bewertet Architektur-Guardrails aus `.agents/arch-rules.json` oder Smart-Defaults (`?layer=...`) |
+| `PUT /api/workspaces/{id}/graph/arch-guard/rules` | **(v3)** Validiert & speichert Regeln in `.agents/arch-rules.json` und liefert den aktualisierten Guard-Report zurück |
+| `GET /api/workspaces/{id}/graph/history?limit=30` | **(v3)** Zeichnet aktuellen Checkpoint auf und liefert chronologischen Verlauf inkl. Drift-Delta (`?layer=...`) |
+| `POST /api/workspaces/{id}/graph/subgraph` | **(v3)** K-Hop Subgraph-Extraktion über Hot `GraphIndex` (`seeds`, `direction`, `maxHops`, `maxNodes`, `relations`, `layer`) |
+| `POST /api/workspaces/{id}/graph/export` | **(v3)** Diagramm-/Digest-Export (`format`: `mermaid`\|`dot`\|`markdown`, `focus`, `subsystem`, `maxHops`, `maxNodes`, `clusterBy`, `layer`) |
 | `GET /api/graph/watcher/status` | Live-Status des Background Graph Watchers (Repos, Auto-Builds, Cache-Hit-Rate, Laufzeit) |
 | `POST /api/graph/watcher/toggle` | Aktiviert oder pausiert den Background Graph Watcher (`{ "enabled": true\|false }`) |
 | `POST /api/workspaces/{id}/graph/watcher/sync` | Löst sofort eine inkrementelle Synchronisation des Workspace-Graphen aus |
 
 ---
 
-## 12. CLI-Referenz (`graph`, `graph-impact`, `graph-health`, `graph-pack`)
+## 17. CLI-Referenz (`graph`, `graph-impact`, `graph-health`, `graph-pack`, `graph-guard`, `graph-export`, `graph-history`)
 
-Alle Kernfunktionen der Graph Engine v2 stehen direkt im Terminal, in CI-Pipelines und für Git-Hooks bereit:
+Alle Kernfunktionen der Graph Engine v2 & v3 stehen direkt im Terminal, in CI-Pipelines und für Git-Hooks bereit:
 
 ```bash
 # 1. Knowledge Graph lokal bauen / aktualisieren (inkrementell via .zenit-graph/cache.json)
@@ -251,4 +339,16 @@ zenit-ops graph-pack /pfad/zum/repo \
   --tokens 4000 \
   --snippets \
   --tests
+
+# 5. (v3) Deklarative Architektur-Guardrails initialisieren & als CI-Gate prüfen
+zenit-ops graph-guard /pfad/zum/repo --init       # schreibt Smart-Defaults nach .agents/arch-rules.json
+zenit-ops graph-guard /pfad/zum/repo --strict     # Exit-Code 1 bei kritischen Verstößen (ideal für CI)
+
+# 6. (v3) Diagramme & Architecture Digest pipe-fähig exportieren (Mermaid, DOT, Markdown)
+zenit-ops graph-export /pfad/zum/repo --format mermaid --cluster community --max-nodes 50 > arch.mmd
+zenit-ops graph-export /pfad/zum/repo --format dot --focus internal/server/server.go --hops 2 > server.dot
+zenit-ops graph-export /pfad/zum/repo --format markdown --subsystem internal/codegraph > DIGEST.md
+
+# 7. (v3) Zeitlichen Architektur-Verlauf & Drift-Delta im Terminal prüfen
+zenit-ops graph-history /pfad/zum/repo --limit 20
 ```

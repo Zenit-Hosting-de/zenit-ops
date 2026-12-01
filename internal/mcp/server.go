@@ -792,9 +792,131 @@ var toolCatalog = []toolDefinition{
 			},
 		},
 	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_graph_subgraph",
+			Category:    "Code-Graph",
+			Description: "Extrahiert einen fokussierten k-Hop-Abhängigkeits-Subgraph (Callers, Callees oder beides) um einen oder mehrere Startknoten inkl. Entry-Points, Leaf-Nodes und Mermaid-Diagramm als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"seeds": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Liste der Startknoten (Dateipfade, Knoten-IDs, Pakete, Symbole oder Routen).",
+				},
+				"direction": map[string]any{
+					"type":        "string",
+					"description": "Optionale Traversierungsrichtung: both (Standard), callers oder callees.",
+					"enum":        []string{"both", "callers", "callees"},
+				},
+				"maxHops": map[string]any{
+					"type":        "integer",
+					"description": "Optionale maximale Hop-Tiefe (1–4, Standard: 2).",
+				},
+				"maxNodes": map[string]any{
+					"type":        "integer",
+					"description": "Optionale maximale Knotenzahl im Subgraph (5–120, Standard: 40).",
+				},
+				"relations": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Optionaler Kanten-Relationen-Filter (z. B. [\"IMPORTS\", \"CALLS\"]).",
+				},
+			},
+			"required": []string{"seeds"},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_graph_arch_check",
+			Category:    "Code-Graph",
+			Description: "Prüft deklarative Architektur-Regeln (.agents/arch-rules.json oder Smart Defaults) gegen den Code-Graph und liefert Compliance-Score (0–100), Note (A–F), Pass/Fail-Status, Verstöße sowie optional die Regeldefinitionen als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"includeRules": map[string]any{
+					"type":        "boolean",
+					"description": "Optional: true gibt zusätzlich die vollständige Liste der geprüften Architektur-Regeln zurück (Standard: false).",
+				},
+			},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_graph_communities",
+			Category:    "Code-Graph",
+			Description: "Erkennt emergente Architektur-Communities per deterministischer gewichteter Label-Propagation inkl. Modularität Q, Kohäsion, Brücken-Knoten und potenziell falsch platzierten Dateien als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_graph_history",
+			Category:    "Code-Graph",
+			Description: "Zeichnet den aktuellen Architektur-Checkpoint auf und liefert die zeitliche Architektur-Historie (.zenit-graph/history.jsonl) inkl. neuestem Stand und Delta-Trend (Health, Zyklen, Knoten/Kanten, neue Hubs) als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"limit": map[string]any{
+					"type":        "integer",
+					"description": "Optionale maximale Anzahl zurückgegebener Checkpoints (Standard: 30, max. 100).",
+				},
+			},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_graph_export",
+			Category:    "Code-Graph",
+			Description: "Exportiert den Code Knowledge Graph (oder einen Fokus-/Subsystem-Ausschnitt) als Mermaid-Flowchart, Graphviz-DOT-Digraph oder kompakten Markdown-Architecture-Digest als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"format": map[string]any{
+					"type":        "string",
+					"description": "Optionales Export-Format: mermaid (Standard), dot oder markdown.",
+					"enum":        []string{"mermaid", "dot", "markdown"},
+				},
+				"focus": map[string]any{
+					"type":        "string",
+					"description": "Optionaler Fokus-Knoten (Datei, Paket, Symbol oder Route) für einen k-Hop-Export.",
+				},
+				"subsystem": map[string]any{
+					"type":        "string",
+					"description": "Optionaler Subsystem-Filter (z. B. internal/mcp oder frontend).",
+				},
+				"maxHops": map[string]any{
+					"type":        "integer",
+					"description": "Optionale maximale Hop-Tiefe bei Fokus-Export (1–4, Standard: 2).",
+				},
+				"maxNodes": map[string]any{
+					"type":        "integer",
+					"description": "Optionale maximale Knotenzahl im Export (5–150, Standard: 50).",
+				},
+				"clusterBy": map[string]any{
+					"type":        "string",
+					"description": "Optionale Gruppierung: subsystem (Standard), community oder none.",
+					"enum":        []string{"subsystem", "community", "none"},
+				},
+				"relations": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Optionaler Kanten-Relationen-Filter (z. B. [\"IMPORTS\", \"CALLS\"]).",
+				},
+			},
+		},
+	},
 }
 
-// Catalog returns metadata for all 33 native Zenit Ops MCP tools.
+// Catalog returns metadata for all 38 native Zenit Ops MCP tools.
 func Catalog() []ToolInfo {
 	out := make([]ToolInfo, len(toolCatalog))
 	for i, def := range toolCatalog {
@@ -1359,6 +1481,16 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 		return s.toolGraphSymbol(rawArgs)
 	case "zenit_graph_hotspots":
 		return s.toolGraphHotspots(rawArgs)
+	case "zenit_graph_subgraph":
+		return s.toolGraphSubgraph(rawArgs)
+	case "zenit_graph_arch_check":
+		return s.toolGraphArchCheck(rawArgs)
+	case "zenit_graph_communities":
+		return s.toolGraphCommunities(rawArgs)
+	case "zenit_graph_history":
+		return s.toolGraphHistory(rawArgs)
+	case "zenit_graph_export":
+		return s.toolGraphExport(rawArgs)
 	default:
 		return toolError(fmt.Sprintf("Unbekanntes Tool: %s", name))
 	}

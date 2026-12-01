@@ -180,6 +180,7 @@ func (e *Engine) Rebuild(rootPath string) (*CodeGraphSummary, error) {
 		flight.err = err
 		return nil, err
 	}
+	_, _ = RecordHistoryPoint(cleanRoot, g)
 
 	elapsedMs := time.Since(start).Milliseconds()
 	normalizeGraphSlices(g)

@@ -6,6 +6,8 @@ import {
   APIExecuteRequest,
   APIExecuteResponse,
   APIStudioState,
+  ArchGuardReport,
+  ArchRule,
   AutomationKind,
   BrowserConsoleEntry,
   BrowserDOMSnapshot,
@@ -46,12 +48,16 @@ import {
   GitHubIssue,
   GitHubRun,
   GraphAnalytics,
+  GraphCommunityReport,
   GraphContextPackRequest,
   GraphContextPackResult,
+  GraphExportResult,
+  GraphHistoryReport,
   GraphImpactReport,
   GraphNodeExplain,
   GraphPathResult,
   GraphQueryResult,
+  GraphSubgraphResult,
   GraphSymbolLookupResult,
   GraphWatcherStatus,
   HandoffRecord,
@@ -1603,7 +1609,76 @@ export class ApiService {
       ),
     );
   }
+
+  // --- v1.5.0: Graph Engine v3 — Communities, Arch Guardrails, History, Subgraph & Export ---
+
+  getGraphCommunities(workspaceId: string, layer = ''): Promise<GraphCommunityReport> {
+    const q = layer ? `?layer=${encodeURIComponent(layer)}` : '';
+    return firstValueFrom(
+      this.http.get<GraphCommunityReport>(`/api/workspaces/${workspaceId}/graph/communities${q}`),
+    );
+  }
+
+  getGraphArchGuard(workspaceId: string, layer = ''): Promise<ArchGuardReport> {
+    const q = layer ? `?layer=${encodeURIComponent(layer)}` : '';
+    return firstValueFrom(
+      this.http.get<ArchGuardReport>(`/api/workspaces/${workspaceId}/graph/arch-guard${q}`),
+    );
+  }
+
+  saveGraphArchRules(
+    workspaceId: string,
+    payload: { rules: ArchRule[]; layer?: string },
+  ): Promise<ArchGuardReport> {
+    return firstValueFrom(
+      this.http.put<ArchGuardReport>(`/api/workspaces/${workspaceId}/graph/arch-guard/rules`, payload),
+    );
+  }
+
+  getGraphHistory(workspaceId: string, layer = '', limit = 30): Promise<GraphHistoryReport> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (layer) params.set('layer', layer);
+    return firstValueFrom(
+      this.http.get<GraphHistoryReport>(
+        `/api/workspaces/${workspaceId}/graph/history?${params.toString()}`,
+      ),
+    );
+  }
+
+  extractGraphSubgraph(
+    workspaceId: string,
+    payload: {
+      seeds: string[];
+      direction?: 'both' | 'callers' | 'callees';
+      maxHops?: number;
+      maxNodes?: number;
+      relations?: string[];
+      layer?: string;
+    },
+  ): Promise<GraphSubgraphResult> {
+    return firstValueFrom(
+      this.http.post<GraphSubgraphResult>(`/api/workspaces/${workspaceId}/graph/subgraph`, payload),
+    );
+  }
+
+  exportGraphDiagram(
+    workspaceId: string,
+    payload: {
+      format: 'mermaid' | 'dot' | 'markdown';
+      focus?: string;
+      subsystem?: string;
+      maxHops?: number;
+      maxNodes?: number;
+      clusterBy?: 'subsystem' | 'community' | 'none';
+      layer?: string;
+    },
+  ): Promise<GraphExportResult> {
+    return firstValueFrom(
+      this.http.post<GraphExportResult>(`/api/workspaces/${workspaceId}/graph/export`, payload),
+    );
+  }
 }
+
 
 
 

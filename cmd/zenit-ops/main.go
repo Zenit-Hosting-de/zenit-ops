@@ -270,6 +270,7 @@ func main() {
 	go server.StartMetricsLoop(bgCtx, wsRunner, eventBus, 5*time.Second)
 	schedEngine.Start(bgCtx)
 	graphEngine.StartWatcher(bgCtx, 6*time.Second)
+	go graphEngine.PreWarmWorkspaces(bgCtx)
 
 	// Launch frameless desktop app window unless --headless
 	if !*headless {
