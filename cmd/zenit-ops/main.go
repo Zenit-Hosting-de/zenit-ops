@@ -17,6 +17,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/k8s"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/pipeline"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/releases"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
@@ -71,6 +72,7 @@ func main() {
 	discCancel()
 
 	wsRunner := runner.New(eventBus, registry, store, tracker, guardian, collector)
+	pipeEngine := pipeline.NewEngine(eventBus, registry, store, tracker, guardian)
 
 	relService, err := releases.NewService(dataDir)
 	if err != nil {
@@ -96,6 +98,7 @@ func main() {
 		Bus:        eventBus,
 		Registry:   registry,
 		Runner:     wsRunner,
+		Pipeline:   pipeEngine,
 		Tracker:    tracker,
 		Guardian:   guardian,
 		Releases:   relService,

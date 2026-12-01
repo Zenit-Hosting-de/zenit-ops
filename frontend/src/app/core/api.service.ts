@@ -13,6 +13,8 @@ import {
   Job,
   K8sOverview,
   K8sPodInfo,
+  LayerConfig,
+  PipelineRun,
   ProviderStatus,
   ReleasePlan,
   RepoStatus,
@@ -204,5 +206,54 @@ export class ApiService {
 
   deleteSSHHost(hostId: string): Promise<{ deleted: string }> {
     return firstValueFrom(this.http.delete<{ deleted: string }>(`/api/ssh/hosts/${hostId}`));
+  }
+
+  getLayers(workspaceId: string): Promise<{ layers: LayerConfig[] }> {
+    return firstValueFrom(this.http.get<{ layers: LayerConfig[] }>(`/api/workspaces/${workspaceId}/layers`));
+  }
+
+  setLayers(workspaceId: string, layers: LayerConfig[]): Promise<{ layers: LayerConfig[] }> {
+    return firstValueFrom(
+      this.http.put<{ layers: LayerConfig[] }>(`/api/workspaces/${workspaceId}/layers`, { layers }),
+    );
+  }
+
+  listPipelineRuns(workspaceId: string): Promise<{ runs: PipelineRun[] }> {
+    return firstValueFrom(this.http.get<{ runs: PipelineRun[] }>(`/api/workspaces/${workspaceId}/pipeline/runs`));
+  }
+
+  startPipeline(
+    workspaceId: string,
+    payload: { startLayer: string; ticket: string; autoRetry: boolean },
+  ): Promise<{ run: PipelineRun }> {
+    return firstValueFrom(
+      this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/start`, payload),
+    );
+  }
+
+  approvePipeline(
+    workspaceId: string,
+    runId: string,
+    approved: boolean,
+    reason = '',
+  ): Promise<{ run: PipelineRun }> {
+    return firstValueFrom(
+      this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/approve`, {
+        approved,
+        reason,
+      }),
+    );
+  }
+
+  retryPipeline(workspaceId: string, runId: string, layerId = ''): Promise<{ run: PipelineRun }> {
+    return firstValueFrom(
+      this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/retry`, { layerId }),
+    );
+  }
+
+  abortPipeline(workspaceId: string, runId: string): Promise<{ run: PipelineRun }> {
+    return firstValueFrom(
+      this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/abort`, {}),
+    );
   }
 }

@@ -80,6 +80,16 @@
               </a>
               <a
                 zSidebarItem
+                icon="alt_route"
+                routerLink="/pipelines"
+                routerLinkActive
+                #rPipelines="routerLinkActive"
+                [active]="rPipelines.isActive"
+              >
+                Pipelines &amp; Ebenen
+              </a>
+              <a
+                zSidebarItem
                 icon="monitoring"
                 routerLink="/telemetry"
                 routerLinkActive

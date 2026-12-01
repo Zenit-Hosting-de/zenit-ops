@@ -15,6 +15,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/k8s"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/pipeline"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/releases"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
@@ -34,6 +35,7 @@ type Dependencies struct {
 	Bus        *bus.Bus
 	Registry   *providers.Registry
 	Runner     *runner.Runner
+	Pipeline   *pipeline.Engine
 	Tracker    *telemetry.Tracker
 	Guardian   *telemetry.Guardian
 	Releases   releases.Planner
@@ -110,6 +112,15 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/stop", s.handleStopWorkspace)
 	api.HandleFunc("DELETE /api/workspaces/{id}/queue/{jobId}", s.handleCancelQueuedJob)
 	api.HandleFunc("GET /api/workspaces/{id}/events", s.handleWorkspaceEvents)
+
+	// Multi-Layer Pipeline Engine
+	api.HandleFunc("GET /api/workspaces/{id}/layers", s.handleGetLayers)
+	api.HandleFunc("PUT /api/workspaces/{id}/layers", s.handleSetLayers)
+	api.HandleFunc("GET /api/workspaces/{id}/pipeline/runs", s.handleListPipelineRuns)
+	api.HandleFunc("POST /api/workspaces/{id}/pipeline/start", s.handleStartPipeline)
+	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/approve", s.handleApprovePipeline)
+	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/retry", s.handleRetryPipeline)
+	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/abort", s.handleAbortPipeline)
 
 	// Git Operations
 	api.HandleFunc("GET /api/workspaces/{id}/git/status", s.handleGitStatus)

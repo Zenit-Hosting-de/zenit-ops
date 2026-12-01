@@ -14,6 +14,13 @@ export const routes: Routes = [
       ),
   },
   {
+    path: 'pipelines',
+    loadComponent: () =>
+      import('./features/pipelines/pipelines.component').then(
+        (m) => m.PipelinesComponent,
+      ),
+  },
+  {
     path: 'telemetry',
     loadComponent: () =>
       import('./features/telemetry/telemetry.component').then((m) => m.TelemetryComponent),

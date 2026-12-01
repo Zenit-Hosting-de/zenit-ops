@@ -3,6 +3,7 @@ import { ApiService } from './api.service';
 import { AuthService } from './auth.service';
 import {
   BusEvent,
+  PipelineRun,
   ProviderStatus,
   SystemInfo,
   SystemMetrics,
@@ -23,6 +24,7 @@ export class WorkstationStateService {
   readonly usageSummary = signal<UsageSummary | null>(null);
   readonly systemMetrics = signal<SystemMetrics | null>(null);
   readonly eventsByWorkspace = signal<Record<string, BusEvent[]>>({});
+  readonly pipelineRunsByWorkspace = signal<Record<string, PipelineRun[]>>({});
   readonly wsConnected = signal<boolean>(false);
 
   readonly selectedWorkspace = computed<Workspace | null>(() => {
@@ -36,6 +38,12 @@ export class WorkstationStateService {
     const ws = this.selectedWorkspace();
     if (!ws) return [];
     return this.eventsByWorkspace()[ws.id] ?? [];
+  });
+
+  readonly activePipelineRuns = computed<PipelineRun[]>(() => {
+    const ws = this.selectedWorkspace();
+    if (!ws) return [];
+    return this.pipelineRunsByWorkspace()[ws.id] ?? [];
   });
 
   readonly weeklyBudgetPercent = computed<number>(() => {
@@ -142,6 +150,29 @@ export class WorkstationStateService {
   selectWorkspace(id: string): void {
     this.selectedWorkspaceId.set(id);
     void this.loadWorkspaceHistory(id);
+    void this.loadPipelineRuns(id);
+  }
+
+  async loadPipelineRuns(workspaceId: string): Promise<void> {
+    if (!workspaceId) return;
+    try {
+      const res = await this.api.listPipelineRuns(workspaceId);
+      this.pipelineRunsByWorkspace.update((map) => ({
+        ...map,
+        [workspaceId]: res.runs ?? [],
+      }));
+    } catch {
+      // ignore
+    }
+  }
+
+  upsertPipelineRun(run: PipelineRun): void {
+    this.pipelineRunsByWorkspace.update((map) => {
+      const existing = map[run.workspaceId] ?? [];
+      const idx = existing.findIndex((r) => r.id === run.id);
+      const next = idx >= 0 ? existing.map((r, i) => (i === idx ? run : r)) : [run, ...existing];
+      return { ...map, [run.workspaceId]: next };
+    });
   }
 
   async loadWorkspaceHistory(workspaceId: string): Promise<void> {
@@ -189,6 +220,9 @@ export class WorkstationStateService {
         if (ev.workspaceId === 'global' && ev.type === 'metric' && ev.data?.['metrics']) {
           this.systemMetrics.set(ev.data['metrics'] as SystemMetrics);
           return;
+        }
+        if (ev.data?.['pipelineRun']) {
+          this.upsertPipelineRun(ev.data['pipelineRun'] as PipelineRun);
         }
         this.eventsByWorkspace.update((map) => {
           const prev = map[ev.workspaceId] ?? [];

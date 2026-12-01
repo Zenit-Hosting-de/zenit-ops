@@ -39,7 +39,8 @@ type RunRequest struct {
 	WorkspacePath string            `json:"workspacePath"`
 	Prompt        string            `json:"prompt"`
 	AgentName     string            `json:"agentName"`
-	Mode          string            `json:"mode"` // chat, round, verifier, release_notes
+	Mode          string            `json:"mode"` // chat, round, verifier, release_notes, pipeline
+	Model         string            `json:"model,omitempty"`
 	ExtraArgs     []string          `json:"extraArgs,omitempty"`
 	Env           map[string]string `json:"env,omitempty"`
 }

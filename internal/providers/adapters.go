@@ -32,6 +32,9 @@ func (a *AntigravityAdapter) Discover(ctx context.Context) ProviderStatus {
 
 func (a *AntigravityAdapter) BuildCommand(ctx context.Context, req RunRequest) (*exec.Cmd, error) {
 	args := []string{"run", "--non-interactive", "--prompt", req.Prompt}
+	if strings.TrimSpace(req.Model) != "" {
+		args = append(args, "--model", strings.TrimSpace(req.Model))
+	}
 	args = append(args, req.ExtraArgs...)
 	return exec.CommandContext(ctx, a.binary, args...), nil
 }
@@ -68,6 +71,9 @@ func (c *ClaudeCodeAdapter) BuildCommand(ctx context.Context, req RunRequest) (*
 		"--output-format", "stream-json",
 		"--verbose",
 		"--dangerously-skip-permissions",
+	}
+	if strings.TrimSpace(req.Model) != "" {
+		args = append(args, "--model", strings.TrimSpace(req.Model))
 	}
 	args = append(args, req.ExtraArgs...)
 	return exec.CommandContext(ctx, c.binary, args...), nil
@@ -264,7 +270,11 @@ func (c *CodexAdapter) Discover(ctx context.Context) ProviderStatus {
 }
 
 func (c *CodexAdapter) BuildCommand(ctx context.Context, req RunRequest) (*exec.Cmd, error) {
-	args := []string{"exec", "--json", "--full-auto", req.Prompt}
+	args := []string{"exec", "--json", "--full-auto"}
+	if strings.TrimSpace(req.Model) != "" {
+		args = append(args, "--model", strings.TrimSpace(req.Model))
+	}
+	args = append(args, req.Prompt)
 	args = append(args, req.ExtraArgs...)
 	return exec.CommandContext(ctx, c.binary, args...), nil
 }
@@ -297,6 +307,9 @@ func (g *GeminiCLIAdapter) Discover(ctx context.Context) ProviderStatus {
 
 func (g *GeminiCLIAdapter) BuildCommand(ctx context.Context, req RunRequest) (*exec.Cmd, error) {
 	args := []string{"-p", req.Prompt, "--output-format", "stream-json", "--yolo"}
+	if strings.TrimSpace(req.Model) != "" {
+		args = append(args, "--model", strings.TrimSpace(req.Model))
+	}
 	args = append(args, req.ExtraArgs...)
 	return exec.CommandContext(ctx, g.binary, args...), nil
 }

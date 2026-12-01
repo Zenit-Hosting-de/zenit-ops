@@ -1,0 +1,111 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/pipeline"
+)
+
+func (s *Server) handleGetLayers(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	layers, err := s.deps.Store.GetLayers(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"layers": layers})
+}
+
+func (s *Server) handleSetLayers(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Layers []config.LayerConfig `json:"layers"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	updated, err := s.deps.Store.SetLayers(id, body.Layers)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"layers": updated})
+}
+
+func (s *Server) handleListPipelineRuns(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, ok := s.deps.Store.GetWorkspace(id); !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	runs := s.deps.Pipeline.ListRuns(id)
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+}
+
+func (s *Server) handleStartPipeline(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ws, ok := s.deps.Store.GetWorkspace(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	var req pipeline.StartRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	run, err := s.deps.Pipeline.StartRun(ws, req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"run": run})
+}
+
+func (s *Server) handleApprovePipeline(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	runID := r.PathValue("runId")
+	var body struct {
+		Approved bool   `json:"approved"`
+		Reason   string `json:"reason"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	run, err := s.deps.Pipeline.Approve(id, runID, body.Approved, body.Reason)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"run": run})
+}
+
+func (s *Server) handleRetryPipeline(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	runID := r.PathValue("runId")
+	var body struct {
+		LayerID string `json:"layerId"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	run, err := s.deps.Pipeline.Retry(id, runID, body.LayerID)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"run": run})
+}
+
+func (s *Server) handleAbortPipeline(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	runID := r.PathValue("runId")
+	run, err := s.deps.Pipeline.Abort(id, runID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"run": run})
+}

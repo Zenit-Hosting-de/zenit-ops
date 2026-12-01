@@ -11,7 +11,7 @@ Sie orchestriert lokale Git-Repositories, steuert CLI-Coding-Agenten (**Antigrav
 ```text
 +-----------------------------------------------------------------------+
 |  Angular 22 + @zenit-hosting/zenit-ui (Dark Mode, Standalone, PWA)    |
-|  Mission Control | Telemetrie | Repos & Git | Releases | K8s | SSH    |
+|  Mission Control | Pipelines | Telemetrie | Repos | Releases | K8s    |
 +----------------------------------+------------------------------------+
                                    | REST / WebSocket / SSE (Token-Auth)
                                    v
@@ -20,6 +20,7 @@ Sie orchestriert lokale Git-Repositories, steuert CLI-Coding-Agenten (**Antigrav
 |  - internal/server/     Auth-Middleware, REST, WS/SSE, App-Launcher   |
 |  - internal/bus/        Typisierter Event-Bus + JSONL-Persistenz      |
 |  - internal/runner/     Per-Workspace Mutex-Lock, Queue & Kill-Switch |
+|  - internal/pipeline/   Multi-Layer-Orchestrierung & Approval-Gates   |
 |  - internal/providers/  AgentProvider (agy, claude, codex, gemini)    |
 |  - internal/telemetry/  Token-/Kosten-Parser, Budget-Wächter, CPU/RAM |
 |  - internal/config/     ~/.zenit-ops/config.json & 1-Klick Harness    |

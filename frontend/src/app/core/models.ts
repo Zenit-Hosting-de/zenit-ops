@@ -63,6 +63,99 @@ export interface WorkspaceRuntimeState {
   queue: Job[];
 }
 
+export interface LayerConfig {
+  id: string;
+  name: string;
+  path: string;
+  provider?: string;
+  model?: string;
+  postHook?: string;
+  contractFile?: string;
+  triggers: string[];
+  canRequest: string[];
+  requireApproval: boolean;
+  autoBranchPrefix?: string;
+  maxHops: number;
+}
+
+export type LayerState =
+  | 'IDLE'
+  | 'QUEUED'
+  | 'RUNNING'
+  | 'HOOK_RUNNING'
+  | 'WAITING_UPSTREAM'
+  | 'AWAITING_APPROVAL'
+  | 'DONE'
+  | 'FAILED'
+  | 'FAILED_HOOK'
+  | 'BLOCKED'
+  | 'ABORTED';
+
+export type RunStatus =
+  | 'RUNNING'
+  | 'AWAITING_APPROVAL'
+  | 'BLOCKED'
+  | 'DONE'
+  | 'FAILED'
+  | 'ABORTED';
+
+export interface ApprovalRequest {
+  id: string;
+  fromLayer: string;
+  targetLayer: string;
+  request: string;
+  targetBranch?: string;
+  createdAt: string;
+}
+
+export interface TransitionRecord {
+  timestamp: string;
+  layerId: string;
+  state: LayerState;
+  message: string;
+}
+
+export interface LayerExecution {
+  layerId: string;
+  layerName: string;
+  status: LayerState;
+  provider: string;
+  model?: string;
+  branch?: string;
+  dirtyWarning?: boolean;
+  startedAt?: string;
+  finishedAt?: string;
+  runtimeSec: number;
+  hookStatus?: string;
+  hookOutput?: string;
+  summary?: string;
+  lastError?: string;
+  retryCount: number;
+  upstreamRequest?: string;
+  contractSnippet?: string;
+}
+
+export interface PipelineRun {
+  id: string;
+  workspaceId: string;
+  ticket: string;
+  startLayer: string;
+  status: RunStatus;
+  hopCount: number;
+  maxHops: number;
+  autoRetry: boolean;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+  layerOrder: string[];
+  layers: Record<string, LayerExecution>;
+  pendingApproval?: ApprovalRequest;
+  blockedLayer?: string;
+  blockedReason?: string;
+  abortReason?: string;
+  history: TransitionRecord[];
+}
+
 export interface Workspace {
   id: string;
   name: string;
@@ -72,6 +165,7 @@ export interface Workspace {
   createdAt: string;
   hasHarness: boolean;
   hasClaudeDir: boolean;
+  layers?: LayerConfig[];
   runtime: WorkspaceRuntimeState;
 }
 

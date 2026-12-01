@@ -366,3 +366,95 @@
   flex: 1 1 auto;
   min-width: 0;
 }
+
+/* Multi-Layer Pipeline Graph & Approval Banner (zenit-ui tokens only) */
+.ops-approval-banner {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--warning-subtle);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--warning);
+  border-radius: var(--radius-md);
+}
+
+.ops-pipe-chain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: var(--space-3);
+}
+
+.ops-pipe-step {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.ops-pipe-node {
+  flex: 1 1 auto;
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-control);
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
+
+.ops-pipe-node--running {
+  border-left-color: var(--info);
+  background: var(--surface-raised);
+}
+
+.ops-pipe-node--approval {
+  border-left-color: var(--warning);
+  background: var(--warning-subtle);
+}
+
+.ops-pipe-node--done {
+  border-left-color: var(--success);
+}
+
+.ops-pipe-node--failed {
+  border-left-color: var(--danger);
+  background: var(--danger-subtle);
+}
+
+.ops-pipe-node__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.ops-pipe-connector {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-subtle);
+  font-family: var(--font-mono);
+  flex-shrink: 0;
+}
+
+.ops-pipe-meta {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.ops-pipe-log {
+  margin: 0;
+  padding: var(--space-3);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  max-height: calc(var(--space-9) * 2);
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+

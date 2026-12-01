@@ -248,3 +248,87 @@ func CommitsSince(ctx context.Context, repoPath, sinceTag string, limit int) ([]
 	}
 	return commits, nil
 }
+
+// BranchResult reports the outcome of EnsureFeatureBranch before an ephemeral pipeline session.
+type BranchResult struct {
+	Branch       string `json:"branch"`
+	Created      bool   `json:"created"`
+	DirtyWarning bool   `json:"dirtyWarning"`
+	Message      string `json:"message,omitempty"`
+}
+
+// EnsureFeatureBranch switches to or creates a feature branch with the given prefix
+// so main/master stays protected. If the working tree is dirty, it preserves work and returns a warning.
+func EnsureFeatureBranch(ctx context.Context, repoPath, prefix, suffix string) (BranchResult, error) {
+	prefix = strings.TrimSpace(prefix)
+	st := Status(ctx, repoPath)
+	if !st.IsGitRepo {
+		return BranchResult{Message: "kein Git-Repository"}, nil
+	}
+	if prefix == "" {
+		return BranchResult{
+			Branch:       st.Branch,
+			DirtyWarning: !st.Clean,
+		}, nil
+	}
+
+	// Already on a feature branch matching the prefix
+	if strings.HasPrefix(st.Branch, prefix) {
+		return BranchResult{
+			Branch:       st.Branch,
+			DirtyWarning: !st.Clean,
+			Message:      "bereits auf Feature-Branch " + st.Branch,
+		}, nil
+	}
+
+	// Never blindly checkout over a dirty working tree
+	if !st.Clean {
+		return BranchResult{
+			Branch:       st.Branch,
+			DirtyWarning: true,
+			Message:      fmt.Sprintf("Working Tree auf Branch %s ist dirty — Auto-Branch %s übersprungen", st.Branch, prefix),
+		}, nil
+	}
+
+	target := prefix + sanitizeBranchSuffix(suffix)
+	if _, err := runGit(ctx, repoPath, "checkout", "-b", target); err == nil {
+		return BranchResult{
+			Branch:  target,
+			Created: true,
+			Message: "Feature-Branch erstellt: " + target,
+		}, nil
+	}
+	// Branch may already exist -> switch to it
+	if _, err := runGit(ctx, repoPath, "checkout", target); err != nil {
+		return BranchResult{Branch: st.Branch, Message: err.Error()}, err
+	}
+	return BranchResult{
+		Branch:  target,
+		Created: false,
+		Message: "Auf bestehenden Feature-Branch gewechselt: " + target,
+	}, nil
+}
+
+func sanitizeBranchSuffix(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var sb strings.Builder
+	lastDash := false
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			sb.WriteRune(r)
+			lastDash = false
+		} else if !lastDash && sb.Len() > 0 {
+			sb.WriteByte('-')
+			lastDash = true
+		}
+		if sb.Len() >= 36 {
+			break
+		}
+	}
+	out := strings.Trim(sb.String(), "-")
+	if out == "" {
+		return "session"
+	}
+	return out
+}
+

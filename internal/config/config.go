@@ -13,16 +13,33 @@ import (
 	"time"
 )
 
+// LayerConfig defines an architectural layer in a workspace's multi-layer pipeline.
+type LayerConfig struct {
+	ID               string   `json:"id"`
+	Name             string   `json:"name"`
+	Path             string   `json:"path"`
+	Provider         string   `json:"provider,omitempty"`
+	Model            string   `json:"model,omitempty"`
+	PostHook         string   `json:"postHook,omitempty"`
+	ContractFile     string   `json:"contractFile,omitempty"`
+	Triggers         []string `json:"triggers"`
+	CanRequest       []string `json:"canRequest"`
+	RequireApproval  bool     `json:"requireApproval"`
+	AutoBranchPrefix string   `json:"autoBranchPrefix,omitempty"`
+	MaxHops          int      `json:"maxHops"`
+}
+
 // Workspace represents a managed local Git repository or project directory.
 type Workspace struct {
-	ID              string    `json:"id"`
-	Name            string    `json:"name"`
-	Path            string    `json:"path"`
-	Group           string    `json:"group"`
-	DefaultProvider string    `json:"defaultProvider"`
-	CreatedAt       time.Time `json:"createdAt"`
-	HasHarness      bool      `json:"hasHarness"`
-	HasClaudeDir    bool      `json:"hasClaudeDir"`
+	ID              string        `json:"id"`
+	Name            string        `json:"name"`
+	Path            string        `json:"path"`
+	Group           string        `json:"group"`
+	DefaultProvider string        `json:"defaultProvider"`
+	CreatedAt       time.Time     `json:"createdAt"`
+	HasHarness      bool          `json:"hasHarness"`
+	HasClaudeDir    bool          `json:"hasClaudeDir"`
+	Layers          []LayerConfig `json:"layers"`
 }
 
 // CustomProviderConfig defines a user-configurable CLI agent provider.
@@ -328,6 +345,75 @@ func (s *Store) GetBudget(provider string) BudgetLimit {
 	}
 }
 
+// GetLayers returns the configured pipeline layers for a workspace.
+func (s *Store) GetLayers(workspaceID string) ([]LayerConfig, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, ws := range s.cfg.Workspaces {
+		if ws.ID == workspaceID {
+			out := make([]LayerConfig, len(ws.Layers))
+			copy(out, ws.Layers)
+			return out, nil
+		}
+	}
+	return nil, errors.New("workspace not found")
+}
+
+// SetLayers validates and persists the pipeline layer graph for a workspace.
+func (s *Store) SetLayers(workspaceID string, layers []LayerConfig) ([]LayerConfig, error) {
+	seen := make(map[string]bool)
+	normalized := make([]LayerConfig, 0, len(layers))
+	for _, l := range layers {
+		l.ID = strings.TrimSpace(l.ID)
+		if l.ID == "" {
+			return nil, errors.New("layer id is required")
+		}
+		if seen[l.ID] {
+			return nil, fmt.Errorf("duplicate layer id: %s", l.ID)
+		}
+		seen[l.ID] = true
+
+		l.Name = strings.TrimSpace(l.Name)
+		if l.Name == "" {
+			l.Name = l.ID
+		}
+		l.Path = strings.TrimSpace(l.Path)
+		l.Provider = strings.TrimSpace(l.Provider)
+		l.Model = strings.TrimSpace(l.Model)
+		l.PostHook = strings.TrimSpace(l.PostHook)
+		l.ContractFile = strings.TrimSpace(l.ContractFile)
+		l.AutoBranchPrefix = strings.TrimSpace(l.AutoBranchPrefix)
+		if IsProtectedClaudePath(l.ContractFile) || IsProtectedClaudePath(l.Path) {
+			return nil, ErrProtectedPath
+		}
+		if l.MaxHops <= 0 {
+			l.MaxHops = 2
+		}
+		if l.Triggers == nil {
+			l.Triggers = []string{}
+		}
+		if l.CanRequest == nil {
+			l.CanRequest = []string{}
+		}
+		normalized = append(normalized, l)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.cfg.Workspaces {
+		if s.cfg.Workspaces[i].ID == workspaceID {
+			s.cfg.Workspaces[i].Layers = normalized
+			if err := s.saveLocked(); err != nil {
+				return nil, err
+			}
+			out := make([]LayerConfig, len(normalized))
+			copy(out, normalized)
+			return out, nil
+		}
+	}
+	return nil, errors.New("workspace not found")
+}
+
 func enrichWorkspace(ws Workspace) Workspace {
 	if _, err := os.Stat(filepath.Join(ws.Path, "AGENTS.md")); err == nil {
 		ws.HasHarness = true
@@ -336,6 +422,9 @@ func enrichWorkspace(ws Workspace) Workspace {
 		ws.HasClaudeDir = true
 	} else if _, err := os.Stat(filepath.Join(ws.Path, "CLAUDE.md")); err == nil {
 		ws.HasClaudeDir = true
+	}
+	if ws.Layers == nil {
+		ws.Layers = []LayerConfig{}
 	}
 	return ws
 }
