@@ -1,0 +1,356 @@
+package config
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Workspace represents a managed local Git repository or project directory.
+type Workspace struct {
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	Path            string    `json:"path"`
+	Group           string    `json:"group"`
+	DefaultProvider string    `json:"defaultProvider"`
+	CreatedAt       time.Time `json:"createdAt"`
+	HasHarness      bool      `json:"hasHarness"`
+	HasClaudeDir    bool      `json:"hasClaudeDir"`
+}
+
+// CustomProviderConfig defines a user-configurable CLI agent provider.
+type CustomProviderConfig struct {
+	Label               string            `json:"label"`
+	Command             string            `json:"command"`
+	Args                []string          `json:"args"`
+	NonInteractiveFlags []string          `json:"nonInteractiveFlags"`
+	Env                 map[string]string `json:"env,omitempty"`
+}
+
+// BudgetLimit defines daily/weekly token & cost thresholds for a provider.
+type BudgetLimit struct {
+	DailyTokenLimit  int64   `json:"dailyTokenLimit"`
+	WeeklyTokenLimit int64   `json:"weeklyTokenLimit"`
+	DailyCostUSD     float64 `json:"dailyCostUsd"`
+	WeeklyCostUSD    float64 `json:"weeklyCostUsd"`
+	AutoPauseAt95    bool    `json:"autoPauseAt95"`
+}
+
+// Config is the central persisted configuration (~/.zenit-ops/config.json).
+type Config struct {
+	Workspaces      []Workspace            `json:"workspaces"`
+	DefaultProvider string                 `json:"defaultProvider"`
+	CustomProvider  CustomProviderConfig   `json:"customProvider"`
+	Budgets         map[string]BudgetLimit `json:"budgets"`
+}
+
+// Store provides thread-safe access and persistence for Config.
+type Store struct {
+	mu      sync.RWMutex
+	dataDir string
+	cfgPath string
+	cfg     Config
+}
+
+// DefaultDataDir resolves ~/.zenit-ops (or ZENIT_OPS_HOME if set).
+func DefaultDataDir() (string, error) {
+	if custom := strings.TrimSpace(os.Getenv("ZENIT_OPS_HOME")); custom != "" {
+		return custom, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".zenit-ops"), nil
+}
+
+// NewStore opens or initializes the configuration store inside dataDir.
+func NewStore(dataDir string) (*Store, error) {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create data dir: %w", err)
+	}
+	s := &Store{
+		dataDir: dataDir,
+		cfgPath: filepath.Join(dataDir, "config.json"),
+		cfg:     defaultConfig(),
+	}
+	if err := s.load(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func defaultConfig() Config {
+	return Config{
+		Workspaces:      []Workspace{},
+		DefaultProvider: "claude-code",
+		CustomProvider: CustomProviderConfig{
+			Label:               "Custom CLI",
+			Command:             "",
+			Args:                []string{},
+			NonInteractiveFlags: []string{},
+		},
+		Budgets: map[string]BudgetLimit{
+			"antigravity": {DailyTokenLimit: 2_000_000, WeeklyTokenLimit: 10_000_000, DailyCostUSD: 25, WeeklyCostUSD: 120, AutoPauseAt95: false},
+			"claude-code": {DailyTokenLimit: 2_000_000, WeeklyTokenLimit: 10_000_000, DailyCostUSD: 30, WeeklyCostUSD: 150, AutoPauseAt95: true},
+			"codex":       {DailyTokenLimit: 2_000_000, WeeklyTokenLimit: 10_000_000, DailyCostUSD: 25, WeeklyCostUSD: 120, AutoPauseAt95: true},
+			"gemini-cli":  {DailyTokenLimit: 3_000_000, WeeklyTokenLimit: 15_000_000, DailyCostUSD: 20, WeeklyCostUSD: 100, AutoPauseAt95: false},
+			"custom":      {DailyTokenLimit: 1_000_000, WeeklyTokenLimit: 5_000_000, DailyCostUSD: 20, WeeklyCostUSD: 100, AutoPauseAt95: false},
+		},
+	}
+}
+
+// DataDir returns the base directory (~/.zenit-ops).
+func (s *Store) DataDir() string {
+	return s.dataDir
+}
+
+func (s *Store) load() error {
+	raw, err := os.ReadFile(s.cfgPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return s.saveLocked()
+		}
+		return err
+	}
+	var loaded Config
+	if err := json.Unmarshal(raw, &loaded); err != nil {
+		return fmt.Errorf("parse config.json: %w", err)
+	}
+	if loaded.Workspaces == nil {
+		loaded.Workspaces = []Workspace{}
+	}
+	if loaded.DefaultProvider == "" {
+		loaded.DefaultProvider = "claude-code"
+	}
+	if loaded.Budgets == nil {
+		loaded.Budgets = defaultConfig().Budgets
+	}
+	s.cfg = loaded
+	return nil
+}
+
+func (s *Store) saveLocked() error {
+	raw, err := json.MarshalIndent(s.cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.cfgPath + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.cfgPath)
+}
+
+// Snapshot returns a copy of the current configuration with live workspace metadata.
+func (s *Store) Snapshot() Config {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	cp := s.cfg
+	cp.Workspaces = make([]Workspace, len(s.cfg.Workspaces))
+	for i, ws := range s.cfg.Workspaces {
+		cp.Workspaces[i] = enrichWorkspace(ws)
+	}
+	cp.Budgets = make(map[string]BudgetLimit, len(s.cfg.Budgets))
+	for k, v := range s.cfg.Budgets {
+		cp.Budgets[k] = v
+	}
+	return cp
+}
+
+// ListWorkspaces returns all configured workspaces with live harness/claude markers.
+func (s *Store) ListWorkspaces() []Workspace {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Workspace, len(s.cfg.Workspaces))
+	for i, ws := range s.cfg.Workspaces {
+		out[i] = enrichWorkspace(ws)
+	}
+	return out
+}
+
+// GetWorkspace returns a single workspace by ID.
+func (s *Store) GetWorkspace(id string) (Workspace, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, ws := range s.cfg.Workspaces {
+		if ws.ID == id {
+			return enrichWorkspace(ws), true
+		}
+	}
+	return Workspace{}, false
+}
+
+// AddWorkspace validates and adds a local directory as a workspace.
+func (s *Store) AddWorkspace(name, rawPath, group, defaultProvider string) (Workspace, error) {
+	rawPath = strings.TrimSpace(rawPath)
+	if rawPath == "" {
+		return Workspace{}, errors.New("workspace path is required")
+	}
+	absPath, err := filepath.Abs(expandHome(rawPath))
+	if err != nil {
+		return Workspace{}, fmt.Errorf("invalid path: %w", err)
+	}
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return Workspace{}, fmt.Errorf("path not accessible: %w", err)
+	}
+	if !info.IsDir() {
+		return Workspace{}, errors.New("workspace path must be a directory")
+	}
+
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = filepath.Base(absPath)
+	}
+	group = strings.TrimSpace(group)
+	if group == "" {
+		group = "Default"
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, existing := range s.cfg.Workspaces {
+		if filepath.Clean(existing.Path) == filepath.Clean(absPath) {
+			return Workspace{}, fmt.Errorf("workspace already exists for path %s", absPath)
+		}
+	}
+
+	if defaultProvider == "" {
+		defaultProvider = s.cfg.DefaultProvider
+	}
+
+	ws := Workspace{
+		ID:              newID("ws"),
+		Name:            name,
+		Path:            absPath,
+		Group:           group,
+		DefaultProvider: defaultProvider,
+		CreatedAt:       time.Now().UTC(),
+	}
+	s.cfg.Workspaces = append(s.cfg.Workspaces, ws)
+	if err := s.saveLocked(); err != nil {
+		return Workspace{}, err
+	}
+	return enrichWorkspace(ws), nil
+}
+
+// UpdateWorkspace updates mutable workspace fields (name, group, defaultProvider).
+func (s *Store) UpdateWorkspace(id, name, group, defaultProvider string) (Workspace, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.cfg.Workspaces {
+		if s.cfg.Workspaces[i].ID == id {
+			if strings.TrimSpace(name) != "" {
+				s.cfg.Workspaces[i].Name = strings.TrimSpace(name)
+			}
+			if strings.TrimSpace(group) != "" {
+				s.cfg.Workspaces[i].Group = strings.TrimSpace(group)
+			}
+			if strings.TrimSpace(defaultProvider) != "" {
+				s.cfg.Workspaces[i].DefaultProvider = strings.TrimSpace(defaultProvider)
+			}
+			if err := s.saveLocked(); err != nil {
+				return Workspace{}, err
+			}
+			return enrichWorkspace(s.cfg.Workspaces[i]), nil
+		}
+	}
+	return Workspace{}, errors.New("workspace not found")
+}
+
+// DeleteWorkspace removes a workspace from config (does NOT delete files on disk).
+func (s *Store) DeleteWorkspace(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := -1
+	for i, ws := range s.cfg.Workspaces {
+		if ws.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		return errors.New("workspace not found")
+	}
+	s.cfg.Workspaces = append(s.cfg.Workspaces[:idx], s.cfg.Workspaces[idx+1:]...)
+	return s.saveLocked()
+}
+
+// SetDefaultProvider updates the global default provider.
+func (s *Store) SetDefaultProvider(provider string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg.DefaultProvider = strings.TrimSpace(provider)
+	return s.saveLocked()
+}
+
+// SetCustomProvider updates the custom CLI provider configuration.
+func (s *Store) SetCustomProvider(cp CustomProviderConfig) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg.CustomProvider = cp
+	return s.saveLocked()
+}
+
+// SetBudget updates the daily/weekly budget settings for a provider.
+func (s *Store) SetBudget(provider string, limit BudgetLimit) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cfg.Budgets == nil {
+		s.cfg.Budgets = make(map[string]BudgetLimit)
+	}
+	s.cfg.Budgets[provider] = limit
+	return s.saveLocked()
+}
+
+// GetBudget returns the configured budget limit for a provider.
+func (s *Store) GetBudget(provider string) BudgetLimit {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if b, ok := s.cfg.Budgets[provider]; ok {
+		return b
+	}
+	return BudgetLimit{
+		DailyTokenLimit:  2_000_000,
+		WeeklyTokenLimit: 10_000_000,
+		DailyCostUSD:     25,
+		WeeklyCostUSD:    120,
+	}
+}
+
+func enrichWorkspace(ws Workspace) Workspace {
+	if _, err := os.Stat(filepath.Join(ws.Path, "AGENTS.md")); err == nil {
+		ws.HasHarness = true
+	}
+	if _, err := os.Stat(filepath.Join(ws.Path, ".claude")); err == nil {
+		ws.HasClaudeDir = true
+	} else if _, err := os.Stat(filepath.Join(ws.Path, "CLAUDE.md")); err == nil {
+		ws.HasClaudeDir = true
+	}
+	return ws
+}
+
+func expandHome(p string) string {
+	if strings.HasPrefix(p, "~/") || p == "~" {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, strings.TrimPrefix(p, "~"))
+		}
+	}
+	return p
+}
+
+func newID(prefix string) string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return prefix + "-" + hex.EncodeToString(b[:])
+}

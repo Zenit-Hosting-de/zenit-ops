@@ -1,0 +1,843 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/k8s"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/releases"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/telemetry"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/webui"
+)
+
+// Dependencies bundles all core services wired into the HTTP server.
+type Dependencies struct {
+	Version    string
+	Port       int
+	LocalURL   string
+	LANURL     string
+	Auth       *Authenticator
+	Store      *config.Store
+	Bus        *bus.Bus
+	Registry   *providers.Registry
+	Runner     *runner.Runner
+	Tracker    *telemetry.Tracker
+	Guardian   *telemetry.Guardian
+	Releases   releases.Planner
+	Kubernetes k8s.Inspector
+	SSH        *sshclient.Store
+}
+
+// Server exposes the Zenit Ops REST API, WebSocket/SSE streams, and embedded Angular SPA.
+type Server struct {
+	deps Dependencies
+	mux  *http.ServeMux
+}
+
+var eventWSUpgrader = websocket.Upgrader{
+	ReadBufferSize:  1024,
+	WriteBufferSize: 4096,
+	CheckOrigin:     func(r *http.Request) bool { return true },
+}
+
+// New constructs the configured HTTP handler tree.
+func New(deps Dependencies) *Server {
+	s := &Server{
+		deps: deps,
+		mux:  http.NewServeMux(),
+	}
+	s.registerRoutes()
+	return s
+}
+
+// Handler returns the root http.Handler with CORS/security headers.
+func (s *Server) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		if origin := r.Header.Get("Origin"); origin != "" {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Zenit-Token")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		s.mux.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) registerRoutes() {
+	// Public endpoints
+	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("POST /api/auth/verify", s.handleAuthVerify)
+
+	// Protected API router
+	api := http.NewServeMux()
+
+	// System & Providers
+	api.HandleFunc("GET /api/system/info", s.handleSystemInfo)
+	api.HandleFunc("GET /api/providers", s.handleListProviders)
+	api.HandleFunc("POST /api/providers/discover", s.handleDiscoverProviders)
+	api.HandleFunc("PUT /api/providers/default", s.handleSetDefaultProvider)
+	api.HandleFunc("PUT /api/providers/custom", s.handleSetCustomProvider)
+
+	// Workspaces, Harness, Docs, Subagents, Runner & Queue
+	api.HandleFunc("GET /api/workspaces", s.handleListWorkspaces)
+	api.HandleFunc("POST /api/workspaces", s.handleAddWorkspace)
+	api.HandleFunc("PUT /api/workspaces/{id}", s.handleUpdateWorkspace)
+	api.HandleFunc("DELETE /api/workspaces/{id}", s.handleDeleteWorkspace)
+	api.HandleFunc("POST /api/workspaces/{id}/harness", s.handleSetupHarness)
+	api.HandleFunc("GET /api/workspaces/{id}/docs/{name}", s.handleReadDoc)
+	api.HandleFunc("PUT /api/workspaces/{id}/docs/{name}", s.handleWriteDoc)
+	api.HandleFunc("GET /api/workspaces/{id}/agents", s.handleListSubagents)
+	api.HandleFunc("PUT /api/workspaces/{id}/agents/{name}", s.handleSaveSubagent)
+	api.HandleFunc("POST /api/workspaces/{id}/run", s.handleRunJob)
+	api.HandleFunc("POST /api/workspaces/{id}/stop", s.handleStopWorkspace)
+	api.HandleFunc("DELETE /api/workspaces/{id}/queue/{jobId}", s.handleCancelQueuedJob)
+	api.HandleFunc("GET /api/workspaces/{id}/events", s.handleWorkspaceEvents)
+
+	// Git Operations
+	api.HandleFunc("GET /api/workspaces/{id}/git/status", s.handleGitStatus)
+	api.HandleFunc("GET /api/workspaces/{id}/git/diff", s.handleGitDiff)
+	api.HandleFunc("POST /api/workspaces/{id}/git/wip", s.handleGitWIP)
+	api.HandleFunc("POST /api/workspaces/{id}/git/pull", s.handleGitPull)
+	api.HandleFunc("POST /api/workspaces/{id}/git/push", s.handleGitPush)
+
+	// Live Event Bus Streams (WebSocket + SSE)
+	api.HandleFunc("GET /api/events/ws", s.handleEventsWS)
+	api.HandleFunc("GET /api/events/stream", s.handleEventsSSE)
+
+	// Telemetry & Budgets
+	api.HandleFunc("GET /api/telemetry/summary", s.handleTelemetrySummary)
+	api.HandleFunc("GET /api/telemetry/metrics", s.handleSystemMetrics)
+	api.HandleFunc("PUT /api/telemetry/budgets/{provider}", s.handleUpdateBudget)
+
+	// DevOps Module 1: Release Planning
+	api.HandleFunc("GET /api/releases/{workspaceId}", s.handleReleasePlan)
+	api.HandleFunc("PUT /api/releases/{workspaceId}/checklist", s.handleUpdateReleaseChecklist)
+	api.HandleFunc("POST /api/releases/{workspaceId}/refine", s.handleRefineReleaseNotes)
+
+	// DevOps Module 2: Kubernetes (Read-Only Inspector)
+	api.HandleFunc("GET /api/k8s/overview", s.handleK8sOverview)
+	api.HandleFunc("GET /api/k8s/namespaces", s.handleK8sNamespaces)
+	api.HandleFunc("GET /api/k8s/pods", s.handleK8sPods)
+
+	// DevOps Module 3: SSH Client & WebSocket Terminal
+	api.HandleFunc("GET /api/ssh/hosts", s.handleListSSHHosts)
+	api.HandleFunc("POST /api/ssh/hosts", s.handleAddSSHHost)
+	api.HandleFunc("DELETE /api/ssh/hosts/{hostId}", s.handleDeleteSSHHost)
+	api.HandleFunc("GET /api/ssh/{hostId}/ws", s.handleSSHTerminalWS)
+
+	s.mux.Handle("/api/", s.deps.Auth.Middleware(api))
+	s.mux.Handle("/", webui.Handler())
+}
+
+// --- Public handlers ---
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"name":    "zenit-ops",
+		"version": s.deps.Version,
+	})
+}
+
+func (s *Server) handleAuthVerify(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	tok := body.Token
+	if tok == "" {
+		tok = ExtractToken(r)
+	}
+	if !s.deps.Auth.Verify(tok) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"valid": false, "error": "Ungültiger Zugangscode"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"valid": true})
+}
+
+// --- System & Providers ---
+
+func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
+	cfg := s.deps.Store.Snapshot()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name":            "Zenit Ops",
+		"version":         s.deps.Version,
+		"port":            s.deps.Port,
+		"localUrl":        s.deps.LocalURL,
+		"lanUrl":          s.deps.LANURL,
+		"dataDir":         s.deps.Store.DataDir(),
+		"tokenPath":       s.deps.Auth.TokenPath(),
+		"defaultProvider": cfg.DefaultProvider,
+		"customProvider":  cfg.CustomProvider,
+	})
+}
+
+func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
+	cfg := s.deps.Store.Snapshot()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"providers":       s.deps.Registry.Statuses(),
+		"defaultProvider": cfg.DefaultProvider,
+		"customProvider":  cfg.CustomProvider,
+	})
+}
+
+func (s *Server) handleDiscoverProviders(w http.ResponseWriter, r *http.Request) {
+	statuses := s.deps.Registry.DiscoverAll(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"providers": statuses,
+	})
+}
+
+func (s *Server) handleSetDefaultProvider(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Provider string `json:"provider"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Provider) == "" {
+		writeErr(w, http.StatusBadRequest, "provider is required")
+		return
+	}
+	if _, ok := s.deps.Registry.Get(body.Provider); !ok {
+		writeErr(w, http.StatusBadRequest, "unknown provider")
+		return
+	}
+	if err := s.deps.Store.SetDefaultProvider(body.Provider); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"defaultProvider": body.Provider})
+}
+
+func (s *Server) handleSetCustomProvider(w http.ResponseWriter, r *http.Request) {
+	var body config.CustomProviderConfig
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if err := s.deps.Store.SetCustomProvider(body); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.deps.Registry.UpdateCustom(body)
+	statuses := s.deps.Registry.DiscoverAll(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"customProvider": body,
+		"providers":      statuses,
+	})
+}
+
+// --- Workspaces, Harness, Docs, Subagents, Runner ---
+
+type workspaceView struct {
+	config.Workspace
+	Runtime runner.WorkspaceRuntimeState `json:"runtime"`
+}
+
+func (s *Server) handleListWorkspaces(w http.ResponseWriter, r *http.Request) {
+	list := s.deps.Store.ListWorkspaces()
+	views := make([]workspaceView, len(list))
+	for i, ws := range list {
+		views[i] = workspaceView{
+			Workspace: ws,
+			Runtime:   s.deps.Runner.State(ws.ID),
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"workspaces": views})
+}
+
+func (s *Server) handleAddWorkspace(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name            string `json:"name"`
+		Path            string `json:"path"`
+		Group           string `json:"group"`
+		DefaultProvider string `json:"defaultProvider"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request payload")
+		return
+	}
+	ws, err := s.deps.Store.AddWorkspace(body.Name, body.Path, body.Group, body.DefaultProvider)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, workspaceView{
+		Workspace: ws,
+		Runtime:   s.deps.Runner.State(ws.ID),
+	})
+}
+
+func (s *Server) handleUpdateWorkspace(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Name            string `json:"name"`
+		Group           string `json:"group"`
+		DefaultProvider string `json:"defaultProvider"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request payload")
+		return
+	}
+	ws, err := s.deps.Store.UpdateWorkspace(id, body.Name, body.Group, body.DefaultProvider)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, workspaceView{
+		Workspace: ws,
+		Runtime:   s.deps.Runner.State(ws.ID),
+	})
+}
+
+func (s *Server) handleDeleteWorkspace(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.deps.Runner.StopWorkspace(id, true)
+	if err := s.deps.Store.DeleteWorkspace(id); err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
+}
+
+func (s *Server) handleSetupHarness(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ws, ok := s.deps.Store.GetWorkspace(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	res, err := config.SetupHarness(ws.Path)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.deps.Bus.Publish(bus.Event{
+		WorkspaceID: ws.ID,
+		Provider:    "zenit-ops",
+		AgentName:   "harness",
+		Type:        bus.EventTask,
+		Message:     fmt.Sprintf("1-Klick Harness-Setup abgeschlossen: %d erstellt, %d aktualisiert, %d geschützt/übersprungen (.claude/ & CLAUDE.md unberührt).", len(res.Created), len(res.Updated), len(res.Skipped)),
+		Data:        map[string]any{"result": res},
+	})
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleReadDoc(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	name := r.PathValue("name")
+	ws, ok := s.deps.Store.GetWorkspace(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	content, err := config.ReadDoc(ws.Path, name)
+	if err != nil {
+		writeErr(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"name": name, "content": content})
+}
+
+func (s *Server) handleWriteDoc(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	name := r.PathValue("name")
+	ws, ok := s.deps.Store.GetWorkspace(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	var body struct {
+		Content string `json:"content"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if err := config.WriteDoc(ws.Path, name, body.Content); err != nil {
+		writeErr(w, http.StatusForbidden, err.Error())
+		return
+	}
+	s.deps.Bus.Publish(bus.Event{
+		WorkspaceID: ws.ID,
+		Provider:    "zenit-ops",
+		AgentName:   "user",
+		Type:        bus.EventHandoff,
+		Message:     fmt.Sprintf("%s gespeichert.", name),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"name": name, "saved": true})
+}
+
+func (s *Server) handleListSubagents(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ws, ok := s.deps.Store.GetWorkspace(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	agents, err := config.ListSubagents(ws.Path)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"agents": agents})
+}
+
+func (s *Server) handleSaveSubagent(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	name := r.PathValue("name")
+	ws, ok := s.deps.Store.GetWorkspace(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	var body struct {
+		Content string `json:"content"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if err := config.SaveSubagent(ws.Path, name, body.Content); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"name": name, "saved": true})
+}
+
+func (s *Server) handleRunJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ws, ok := s.deps.Store.GetWorkspace(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	var body struct {
+		Provider  string `json:"provider"`
+		Mode      string `json:"mode"`
+		Prompt    string `json:"prompt"`
+		AgentName string `json:"agentName"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	job, err := s.deps.Runner.Enqueue(ws, body.Provider, body.Mode, body.Prompt, body.AgentName)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"job":     job,
+		"runtime": s.deps.Runner.State(ws.ID),
+	})
+}
+
+func (s *Server) handleStopWorkspace(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, ok := s.deps.Store.GetWorkspace(id); !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	var body struct {
+		ClearQueue bool `json:"clearQueue"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	stopped, cleared := s.deps.Runner.StopWorkspace(id, body.ClearQueue)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"stoppedActive": stopped,
+		"clearedQueue":  cleared,
+		"runtime":       s.deps.Runner.State(id),
+	})
+}
+
+func (s *Server) handleCancelQueuedJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	jobID := r.PathValue("jobId")
+	ok := s.deps.Runner.CancelQueuedJob(id, jobID)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "queued job not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"canceled": jobID,
+		"runtime":  s.deps.Runner.State(id),
+	})
+}
+
+func (s *Server) handleWorkspaceEvents(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 {
+		limit = 200
+	}
+	events := s.deps.Bus.History(id, limit)
+	writeJSON(w, http.StatusOK, map[string]any{"events": events})
+}
+
+// --- Git Operations ---
+
+func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, gitops.Status(r.Context(), ws.Path))
+}
+
+func (s *Server) handleGitDiff(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	file := r.URL.Query().Get("file")
+	diff, err := gitops.Diff(r.Context(), ws.Path, file)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"diff": diff, "file": file})
+}
+
+func (s *Server) handleGitWIP(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	var body struct {
+		Message string `json:"message"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	res, err := gitops.WIPCommit(r.Context(), ws.Path, body.Message)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, res)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGitPull(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	res, err := gitops.Pull(r.Context(), ws.Path)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, res)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGitPush(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	res, err := gitops.Push(r.Context(), ws.Path)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, res)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// --- Live Event Bus Streams (WebSocket + SSE) ---
+
+func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
+	wsID := r.URL.Query().Get("workspaceId")
+	conn, err := eventWSUpgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+
+	ch, unsub := s.deps.Bus.Subscribe(wsID)
+	defer unsub()
+
+	// Drain client pings / detect disconnect
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+
+	ticker := time.NewTicker(25 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-closed:
+			return
+		case <-r.Context().Done():
+			return
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := conn.WriteJSON(ev); err != nil {
+				return
+			}
+		case <-ticker.C:
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeErr(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+
+	wsID := r.URL.Query().Get("workspaceId")
+	ch, unsub := s.deps.Bus.Subscribe(wsID)
+	defer unsub()
+
+	ticker := time.NewTicker(20 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			data, err := json.Marshal(ev)
+			if err != nil {
+				continue
+			}
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, data)
+			flusher.Flush()
+		case <-ticker.C:
+			_, _ = fmt.Fprint(w, ": keepalive\n\n")
+			flusher.Flush()
+		}
+	}
+}
+
+// --- Telemetry & Budgets ---
+
+func (s *Server) handleTelemetrySummary(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.deps.Guardian.Summary())
+}
+
+func (s *Server) handleSystemMetrics(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.deps.Runner.SystemMetrics())
+}
+
+func (s *Server) handleUpdateBudget(w http.ResponseWriter, r *http.Request) {
+	provider := r.PathValue("provider")
+	var limit config.BudgetLimit
+	if err := json.NewDecoder(r.Body).Decode(&limit); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if err := s.deps.Store.SetBudget(provider, limit); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.deps.Guardian.Check(provider))
+}
+
+// --- DevOps Module 1: Releases ---
+
+func (s *Server) handleReleasePlan(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("workspaceId"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	plan, err := s.deps.Releases.Plan(r.Context(), ws.ID, ws.Name, ws.Path)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, plan)
+}
+
+func (s *Server) handleUpdateReleaseChecklist(w http.ResponseWriter, r *http.Request) {
+	wsID := r.PathValue("workspaceId")
+	var body struct {
+		Checklist []releases.ChecklistItem `json:"checklist"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	updated, err := s.deps.Releases.UpdateChecklist(wsID, body.Checklist)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"checklist": updated})
+}
+
+func (s *Server) handleRefineReleaseNotes(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("workspaceId"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	var body struct {
+		Provider string `json:"provider"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	plan, err := s.deps.Releases.Plan(r.Context(), ws.ID, ws.Name, ws.Path)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	prompt := s.deps.Releases.BuildRefinePrompt(plan)
+	job, err := s.deps.Runner.Enqueue(ws, body.Provider, "release_notes", prompt, "master->release")
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+}
+
+// --- DevOps Module 2: Kubernetes ---
+
+func (s *Server) handleK8sOverview(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.deps.Kubernetes.Overview(r.Context()))
+}
+
+func (s *Server) handleK8sNamespaces(w http.ResponseWriter, r *http.Request) {
+	ctxName := r.URL.Query().Get("context")
+	ns, err := s.deps.Kubernetes.Namespaces(r.Context(), ctxName)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"namespaces": ns})
+}
+
+func (s *Server) handleK8sPods(w http.ResponseWriter, r *http.Request) {
+	ctxName := r.URL.Query().Get("context")
+	ns := r.URL.Query().Get("namespace")
+	pods, err := s.deps.Kubernetes.Pods(r.Context(), ctxName, ns)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"pods": pods})
+}
+
+// --- DevOps Module 3: SSH Client ---
+
+func (s *Server) handleListSSHHosts(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"hosts": s.deps.SSH.List()})
+}
+
+func (s *Server) handleAddSSHHost(w http.ResponseWriter, r *http.Request) {
+	// Strictly decode only allowed fields (never accept passwords)
+	var body struct {
+		Name        string `json:"name"`
+		Host        string `json:"host"`
+		Port        int    `json:"port"`
+		User        string `json:"user"`
+		KeyPath     string `json:"keyPath"`
+		Description string `json:"description"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	h, err := s.deps.SSH.Add(sshclient.Host{
+		Name:        body.Name,
+		Host:        body.Host,
+		Port:        body.Port,
+		User:        body.User,
+		KeyPath:     body.KeyPath,
+		Description: body.Description,
+	})
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, h)
+}
+
+func (s *Server) handleDeleteSSHHost(w http.ResponseWriter, r *http.Request) {
+	hostID := r.PathValue("hostId")
+	if err := s.deps.SSH.Delete(hostID); err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": hostID})
+}
+
+func (s *Server) handleSSHTerminalWS(w http.ResponseWriter, r *http.Request) {
+	hostID := r.PathValue("hostId")
+	s.deps.SSH.HandleTerminalWS(w, r, hostID)
+}
+
+// --- Helpers ---
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeErr(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]any{"error": msg})
+}
+
+// StartMetricsLoop periodically broadcasts live system metrics over the central EventBus.
+func StartMetricsLoop(ctx context.Context, r *runner.Runner, b *bus.Bus, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			m := r.SystemMetrics()
+			b.Publish(bus.Event{
+				WorkspaceID: "global",
+				Provider:    "zenit-ops",
+				AgentName:   "metrics",
+				Type:        bus.EventMetric,
+				Message:     fmt.Sprintf("CPU %.1f%% | RAM %.0fMB | Active %d | Queue %d", m.CPUPercent, m.HostMemUsedMB, m.ActiveProcesses, m.QueueLength),
+				Data:        map[string]any{"metrics": m},
+			})
+		}
+	}
+}

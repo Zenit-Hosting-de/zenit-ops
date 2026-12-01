@@ -1,0 +1,208 @@
+import { Injectable, inject } from '@angular/core';
+import { HttpClient } from '@angular/common/http';
+import { firstValueFrom } from 'rxjs';
+import {
+  AgentFile,
+  BudgetLimitInput,
+  BudgetStatus,
+  BusEvent,
+  ChecklistItem,
+  CustomProviderConfig,
+  GitActionResult,
+  HarnessResult,
+  Job,
+  K8sOverview,
+  K8sPodInfo,
+  ProviderStatus,
+  ReleasePlan,
+  RepoStatus,
+  SSHHost,
+  SystemInfo,
+  SystemMetrics,
+  UsageSummary,
+  Workspace,
+  WorkspaceRuntimeState,
+} from './models';
+
+@Injectable({ providedIn: 'root' })
+export class ApiService {
+  private readonly http = inject(HttpClient);
+
+  getSystemInfo(): Promise<SystemInfo> {
+    return firstValueFrom(this.http.get<SystemInfo>('/api/system/info'));
+  }
+
+  getProviders(): Promise<{
+    providers: ProviderStatus[];
+    defaultProvider: string;
+    customProvider: CustomProviderConfig;
+  }> {
+    return firstValueFrom(
+      this.http.get<{
+        providers: ProviderStatus[];
+        defaultProvider: string;
+        customProvider: CustomProviderConfig;
+      }>('/api/providers'),
+    );
+  }
+
+  discoverProviders(): Promise<{ providers: ProviderStatus[] }> {
+    return firstValueFrom(this.http.post<{ providers: ProviderStatus[] }>('/api/providers/discover', {}));
+  }
+
+  setDefaultProvider(provider: string): Promise<{ defaultProvider: string }> {
+    return firstValueFrom(this.http.put<{ defaultProvider: string }>('/api/providers/default', { provider }));
+  }
+
+  setCustomProvider(cfg: CustomProviderConfig): Promise<{ customProvider: CustomProviderConfig; providers: ProviderStatus[] }> {
+    return firstValueFrom(
+      this.http.put<{ customProvider: CustomProviderConfig; providers: ProviderStatus[] }>('/api/providers/custom', cfg),
+    );
+  }
+
+  listWorkspaces(): Promise<{ workspaces: Workspace[] }> {
+    return firstValueFrom(this.http.get<{ workspaces: Workspace[] }>('/api/workspaces'));
+  }
+
+  addWorkspace(payload: { name: string; path: string; group: string; defaultProvider?: string }): Promise<Workspace> {
+    return firstValueFrom(this.http.post<Workspace>('/api/workspaces', payload));
+  }
+
+  deleteWorkspace(id: string): Promise<{ deleted: string }> {
+    return firstValueFrom(this.http.delete<{ deleted: string }>(`/api/workspaces/${id}`));
+  }
+
+  setupHarness(id: string): Promise<HarnessResult> {
+    return firstValueFrom(this.http.post<HarnessResult>(`/api/workspaces/${id}/harness`, {}));
+  }
+
+  readDoc(workspaceId: string, name: 'HANDOFF.md' | 'CONTRACTS.md' | 'AGENTS.md'): Promise<{ name: string; content: string }> {
+    return firstValueFrom(this.http.get<{ name: string; content: string }>(`/api/workspaces/${workspaceId}/docs/${name}`));
+  }
+
+  writeDoc(workspaceId: string, name: 'HANDOFF.md' | 'CONTRACTS.md' | 'AGENTS.md', content: string): Promise<{ saved: boolean }> {
+    return firstValueFrom(this.http.put<{ saved: boolean }>(`/api/workspaces/${workspaceId}/docs/${name}`, { content }));
+  }
+
+  listSubagents(workspaceId: string): Promise<{ agents: AgentFile[] }> {
+    return firstValueFrom(this.http.get<{ agents: AgentFile[] }>(`/api/workspaces/${workspaceId}/agents`));
+  }
+
+  saveSubagent(workspaceId: string, name: string, content: string): Promise<{ saved: boolean }> {
+    return firstValueFrom(
+      this.http.put<{ saved: boolean }>(`/api/workspaces/${workspaceId}/agents/${encodeURIComponent(name)}`, { content }),
+    );
+  }
+
+  runJob(
+    workspaceId: string,
+    payload: { provider?: string; mode: string; prompt: string; agentName?: string },
+  ): Promise<{ job: Job; runtime: WorkspaceRuntimeState }> {
+    return firstValueFrom(
+      this.http.post<{ job: Job; runtime: WorkspaceRuntimeState }>(`/api/workspaces/${workspaceId}/run`, payload),
+    );
+  }
+
+  stopWorkspace(workspaceId: string, clearQueue = false): Promise<{ stoppedActive: boolean; clearedQueue: number; runtime: WorkspaceRuntimeState }> {
+    return firstValueFrom(
+      this.http.post<{ stoppedActive: boolean; clearedQueue: number; runtime: WorkspaceRuntimeState }>(
+        `/api/workspaces/${workspaceId}/stop`,
+        { clearQueue },
+      ),
+    );
+  }
+
+  cancelQueuedJob(workspaceId: string, jobId: string): Promise<{ canceled: string; runtime: WorkspaceRuntimeState }> {
+    return firstValueFrom(
+      this.http.delete<{ canceled: string; runtime: WorkspaceRuntimeState }>(`/api/workspaces/${workspaceId}/queue/${jobId}`),
+    );
+  }
+
+  getWorkspaceEvents(workspaceId: string, limit = 200): Promise<{ events: BusEvent[] }> {
+    return firstValueFrom(this.http.get<{ events: BusEvent[] }>(`/api/workspaces/${workspaceId}/events?limit=${limit}`));
+  }
+
+  getGitStatus(workspaceId: string): Promise<RepoStatus> {
+    return firstValueFrom(this.http.get<RepoStatus>(`/api/workspaces/${workspaceId}/git/status`));
+  }
+
+  getGitDiff(workspaceId: string, file = ''): Promise<{ diff: string; file: string }> {
+    const q = file ? `?file=${encodeURIComponent(file)}` : '';
+    return firstValueFrom(this.http.get<{ diff: string; file: string }>(`/api/workspaces/${workspaceId}/git/diff${q}`));
+  }
+
+  gitWipCommit(workspaceId: string, message = ''): Promise<GitActionResult> {
+    return firstValueFrom(this.http.post<GitActionResult>(`/api/workspaces/${workspaceId}/git/wip`, { message }));
+  }
+
+  gitPull(workspaceId: string): Promise<GitActionResult> {
+    return firstValueFrom(this.http.post<GitActionResult>(`/api/workspaces/${workspaceId}/git/pull`, {}));
+  }
+
+  gitPush(workspaceId: string): Promise<GitActionResult> {
+    return firstValueFrom(this.http.post<GitActionResult>(`/api/workspaces/${workspaceId}/git/push`, {}));
+  }
+
+  getTelemetrySummary(): Promise<UsageSummary> {
+    return firstValueFrom(this.http.get<UsageSummary>('/api/telemetry/summary'));
+  }
+
+  getSystemMetrics(): Promise<SystemMetrics> {
+    return firstValueFrom(this.http.get<SystemMetrics>('/api/telemetry/metrics'));
+  }
+
+  updateBudget(provider: string, limit: BudgetLimitInput): Promise<BudgetStatus> {
+    return firstValueFrom(this.http.put<BudgetStatus>(`/api/telemetry/budgets/${encodeURIComponent(provider)}`, limit));
+  }
+
+  getReleasePlan(workspaceId: string): Promise<ReleasePlan> {
+    return firstValueFrom(this.http.get<ReleasePlan>(`/api/releases/${workspaceId}`));
+  }
+
+  updateReleaseChecklist(workspaceId: string, checklist: ChecklistItem[]): Promise<{ checklist: ChecklistItem[] }> {
+    return firstValueFrom(
+      this.http.put<{ checklist: ChecklistItem[] }>(`/api/releases/${workspaceId}/checklist`, { checklist }),
+    );
+  }
+
+  refineReleaseNotes(workspaceId: string, provider?: string): Promise<{ job: Job }> {
+    return firstValueFrom(this.http.post<{ job: Job }>(`/api/releases/${workspaceId}/refine`, { provider }));
+  }
+
+  getK8sOverview(): Promise<K8sOverview> {
+    return firstValueFrom(this.http.get<K8sOverview>('/api/k8s/overview'));
+  }
+
+  getK8sNamespaces(context: string): Promise<{ namespaces: string[] }> {
+    return firstValueFrom(
+      this.http.get<{ namespaces: string[] }>(`/api/k8s/namespaces?context=${encodeURIComponent(context)}`),
+    );
+  }
+
+  getK8sPods(context: string, namespace: string): Promise<{ pods: K8sPodInfo[] }> {
+    return firstValueFrom(
+      this.http.get<{ pods: K8sPodInfo[] }>(
+        `/api/k8s/pods?context=${encodeURIComponent(context)}&namespace=${encodeURIComponent(namespace)}`,
+      ),
+    );
+  }
+
+  listSSHHosts(): Promise<{ hosts: SSHHost[] }> {
+    return firstValueFrom(this.http.get<{ hosts: SSHHost[] }>('/api/ssh/hosts'));
+  }
+
+  addSSHHost(payload: {
+    name: string;
+    host: string;
+    port: number;
+    user: string;
+    keyPath: string;
+    description?: string;
+  }): Promise<SSHHost> {
+    return firstValueFrom(this.http.post<SSHHost>('/api/ssh/hosts', payload));
+  }
+
+  deleteSSHHost(hostId: string): Promise<{ deleted: string }> {
+    return firstValueFrom(this.http.delete<{ deleted: string }>(`/api/ssh/hosts/${hostId}`));
+  }
+}

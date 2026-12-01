@@ -1,0 +1,250 @@
+package gitops
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// CommitInfo summarizes a single git commit.
+type CommitInfo struct {
+	Hash    string `json:"hash"`
+	Short   string `json:"short"`
+	Subject string `json:"subject"`
+	Author  string `json:"author"`
+	Date    string `json:"date"`
+}
+
+// FileChange represents a single line from `git status -s`.
+type FileChange struct {
+	Status string `json:"status"`
+	Path   string `json:"path"`
+}
+
+// RepoStatus summarizes live git state for a workspace.
+type RepoStatus struct {
+	IsGitRepo    bool         `json:"isGitRepo"`
+	Branch       string       `json:"branch"`
+	LastCommit   *CommitInfo  `json:"lastCommit,omitempty"`
+	ShortStatus  string       `json:"shortStatus"`
+	ChangedFiles []FileChange `json:"changedFiles"`
+	Clean        bool         `json:"clean"`
+	RemoteURL    string       `json:"remoteUrl,omitempty"`
+	Error        string       `json:"error,omitempty"`
+}
+
+// ActionResult reports the output of a git quick action (WIP commit, pull, push).
+type ActionResult struct {
+	Action  string `json:"action"`
+	Success bool   `json:"success"`
+	Output  string `json:"output"`
+}
+
+func runGit(ctx context.Context, repoPath string, args ...string) (string, error) {
+	runCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(runCtx, "git", args...)
+	cmd.Dir = repoPath
+	cmd.Stdin = strings.NewReader("")
+	cmd.Env = append(os.Environ(),
+		"GIT_TERMINAL_PROMPT=0",
+		"LC_ALL=C",
+	)
+	var out bytes.Buffer
+	var stderr bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	combined := strings.TrimSpace(out.String())
+	if stderr.Len() > 0 {
+		if combined != "" {
+			combined += "\n"
+		}
+		combined += strings.TrimSpace(stderr.String())
+	}
+	if err != nil {
+		return combined, fmt.Errorf("git %s: %w (%s)", strings.Join(args, " "), err, combined)
+	}
+	return out.String(), nil
+}
+
+// Status inspects branch, status -s, last commit, and remote for repoPath.
+func Status(ctx context.Context, repoPath string) RepoStatus {
+	st := RepoStatus{
+		ChangedFiles: []FileChange{},
+	}
+	if _, err := os.Stat(filepath.Join(repoPath, ".git")); err != nil {
+		// Also check inside worktree / nested git repo
+		if _, err2 := runGit(ctx, repoPath, "rev-parse", "--is-inside-work-tree"); err2 != nil {
+			st.IsGitRepo = false
+			return st
+		}
+	}
+	st.IsGitRepo = true
+
+	if branch, err := runGit(ctx, repoPath, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
+		st.Branch = strings.TrimSpace(branch)
+	} else {
+		// Unborn branch (no commits yet)
+		if sym, err2 := runGit(ctx, repoPath, "symbolic-ref", "--short", "HEAD"); err2 == nil {
+			st.Branch = strings.TrimSpace(sym)
+		} else {
+			st.Branch = "main"
+		}
+	}
+
+	if remote, err := runGit(ctx, repoPath, "remote", "get-url", "origin"); err == nil {
+		st.RemoteURL = strings.TrimSpace(remote)
+	}
+
+	if logOut, err := runGit(ctx, repoPath, "log", "-1", "--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%aI"); err == nil {
+		parts := strings.Split(strings.TrimSpace(logOut), "\x1f")
+		if len(parts) == 5 {
+			st.LastCommit = &CommitInfo{
+				Hash:    parts[0],
+				Short:   parts[1],
+				Subject: parts[2],
+				Author:  parts[3],
+				Date:    parts[4],
+			}
+		}
+	}
+
+	if statusOut, err := runGit(ctx, repoPath, "status", "-s"); err == nil {
+		st.ShortStatus = strings.TrimRight(statusOut, "\n")
+		for _, line := range strings.Split(st.ShortStatus, "\n") {
+			if len(line) < 4 {
+				continue
+			}
+			code := strings.TrimSpace(line[:2])
+			path := strings.TrimSpace(line[3:])
+			st.ChangedFiles = append(st.ChangedFiles, FileChange{
+				Status: code,
+				Path:   path,
+			})
+		}
+		st.Clean = len(st.ChangedFiles) == 0
+	} else {
+		st.Error = err.Error()
+	}
+
+	return st
+}
+
+// Diff returns the unified diff for the repo or an optional single file.
+func Diff(ctx context.Context, repoPath, filePath string) (string, error) {
+	args := []string{"diff", "HEAD"}
+	if strings.TrimSpace(filePath) != "" {
+		args = append(args, "--", filePath)
+	}
+	out, err := runGit(ctx, repoPath, args...)
+	if err != nil {
+		// Fallback for repos without HEAD yet
+		argsNoHead := []string{"diff"}
+		if strings.TrimSpace(filePath) != "" {
+			argsNoHead = append(argsNoHead, "--", filePath)
+		}
+		out2, err2 := runGit(ctx, repoPath, argsNoHead...)
+		if err2 != nil {
+			return "", err2
+		}
+		return out2, nil
+	}
+	return out, nil
+}
+
+// WIPCommit stages all changes and creates a WIP commit.
+func WIPCommit(ctx context.Context, repoPath, message string) (ActionResult, error) {
+	if strings.TrimSpace(message) == "" {
+		message = fmt.Sprintf("wip: snapshot (%s)", time.Now().Format("2006-01-02 15:04"))
+	}
+	if _, err := runGit(ctx, repoPath, "add", "-A"); err != nil {
+		return ActionResult{Action: "wip-commit", Success: false, Output: err.Error()}, err
+	}
+	out, err := runGit(ctx, repoPath, "commit", "-m", message)
+	if err != nil {
+		return ActionResult{Action: "wip-commit", Success: false, Output: out}, err
+	}
+	return ActionResult{Action: "wip-commit", Success: true, Output: strings.TrimSpace(out)}, nil
+}
+
+// Pull runs a non-interactive fast-forward git pull.
+func Pull(ctx context.Context, repoPath string) (ActionResult, error) {
+	out, err := runGit(ctx, repoPath, "pull", "--ff-only")
+	if err != nil {
+		return ActionResult{Action: "pull", Success: false, Output: out}, err
+	}
+	return ActionResult{Action: "pull", Success: true, Output: strings.TrimSpace(out)}, nil
+}
+
+// Push runs a non-interactive git push.
+func Push(ctx context.Context, repoPath string) (ActionResult, error) {
+	out, err := runGit(ctx, repoPath, "push")
+	if err != nil {
+		return ActionResult{Action: "push", Success: false, Output: out}, err
+	}
+	return ActionResult{Action: "push", Success: true, Output: strings.TrimSpace(out)}, nil
+}
+
+// ListTags returns git tags sorted by newest creation/commit date first.
+func ListTags(ctx context.Context, repoPath string) ([]string, error) {
+	out, err := runGit(ctx, repoPath, "tag", "--sort=-creatordate")
+	if err != nil {
+		return []string{}, err
+	}
+	var tags []string
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			tags = append(tags, t)
+		}
+	}
+	if tags == nil {
+		return []string{}, nil
+	}
+	return tags, nil
+}
+
+// CommitsSince returns commits from sinceTag..HEAD (or recent commits if sinceTag is empty).
+func CommitsSince(ctx context.Context, repoPath, sinceTag string, limit int) ([]CommitInfo, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rangeArg := "HEAD"
+	if strings.TrimSpace(sinceTag) != "" {
+		rangeArg = fmt.Sprintf("%s..HEAD", strings.TrimSpace(sinceTag))
+	}
+	out, err := runGit(ctx, repoPath, "log", rangeArg, fmt.Sprintf("-n%d", limit), "--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%aI")
+	if err != nil {
+		if strings.Contains(err.Error(), "does not have any commits yet") || strings.Contains(err.Error(), "unknown revision") {
+			return []CommitInfo{}, nil
+		}
+		return nil, errors.New(err.Error())
+	}
+	var commits []CommitInfo
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		parts := strings.Split(line, "\x1f")
+		if len(parts) == 5 {
+			commits = append(commits, CommitInfo{
+				Hash:    parts[0],
+				Short:   parts[1],
+				Subject: parts[2],
+				Author:  parts[3],
+				Date:    parts[4],
+			})
+		}
+	}
+	if commits == nil {
+		return []CommitInfo{}, nil
+	}
+	return commits, nil
+}

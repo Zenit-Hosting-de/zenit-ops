@@ -1,0 +1,17 @@
+{
+  "name": "Zenit Ops — DevOps & AI Workstation",
+  "short_name": "Zenit Ops",
+  "description": "Lokale DevOps- & Multi-Agent-Workstation für Git-Repos, AI-Orchestrierung, Live-Telemetrie, Releases, Kubernetes & SSH.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#060608",
+  "theme_color": "#0e0e11",
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

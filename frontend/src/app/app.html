@@ -1,0 +1,188 @@
+@if (!auth.authenticated()) {
+  <app-login (loggedIn)="onLoggedIn()" />
+} @else {
+  <a zSkipLink href="#inhalt">Zum Hauptinhalt springen</a>
+
+  <div class="ops-shell">
+    <header class="ops-topbar">
+      <div class="z-container ops-topbar__inner">
+        <a routerLink="/mission-control" class="ops-brand">
+          <span class="ops-brand__mark">Z</span>
+          <span class="heading-2">Zenit Ops</span>
+          @if (state.wsConnected()) {
+            <z-badge status="success" [dot]="true">Live</z-badge>
+          } @else {
+            <z-badge status="warning" [dot]="true">Verbinde</z-badge>
+          }
+        </a>
+
+        <div class="ops-topbar__stats">
+          <div class="z-cluster">
+            <z-badge [status]="(state.systemMetrics()?.activeProcesses ?? 0) > 0 ? 'info' : 'neutral'" [dot]="true">
+              {{ state.systemMetrics()?.activeProcesses ?? 0 }} aktiv
+            </z-badge>
+            @if ((state.systemMetrics()?.queueLength ?? 0) > 0) {
+              <z-badge status="warning">{{ state.systemMetrics()?.queueLength }} Queue</z-badge>
+            }
+          </div>
+
+          <z-select size="sm">
+            <select
+              aria-label="Aktiver AI-Provider"
+              [value]="state.activeProvider()"
+              (change)="onProviderChange($event)"
+            >
+              <option value="antigravity">Antigravity (agy)</option>
+              <option value="claude-code">Claude Code (claude)</option>
+              <option value="codex">Codex CLI (codex)</option>
+              <option value="gemini-cli">Gemini CLI (gemini)</option>
+              <option value="custom">Custom CLI</option>
+            </select>
+          </z-select>
+
+          <div class="ops-budget-pill">
+            <div class="ops-budget-pill__row caption">
+              <span class="z-mono">{{ formattedTodayTokens() }}&nbsp;Tok</span>
+              <span class="z-mono z-muted">${{ formattedTodayCost() }}</span>
+              <span class="z-mono">{{ state.weeklyBudgetPercent() }}&nbsp;% Woche</span>
+            </div>
+            <div class="ops-bar" role="progressbar" [attr.aria-valuenow]="state.weeklyBudgetPercent()" aria-valuemin="0" aria-valuemax="100">
+              <div
+                class="ops-bar__fill"
+                [class.ops-bar__fill--warning]="state.weeklyBudgetPercent() >= 75 && state.weeklyBudgetPercent() < 95"
+                [class.ops-bar__fill--danger]="state.weeklyBudgetPercent() >= 95"
+                [style.width]="weeklyBudgetWidth()"
+              ></div>
+            </div>
+          </div>
+
+          <button zBtn="ghost" size="sm" (click)="logout()" title="Abmelden">
+            <z-icon name="logout" size="sm" />
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="z-container ops-workspace-frame">
+      <div class="ops-layout">
+        <aside class="ops-sidebar-col">
+          <z-sidebar ariaLabel="Module">
+            <z-sidebar-group label="Workstation">
+              <a
+                zSidebarItem
+                icon="hub"
+                routerLink="/mission-control"
+                routerLinkActive
+                #rMission="routerLinkActive"
+                [active]="rMission.isActive"
+              >
+                Mission Control
+              </a>
+              <a
+                zSidebarItem
+                icon="monitoring"
+                routerLink="/telemetry"
+                routerLinkActive
+                #rTelemetry="routerLinkActive"
+                [active]="rTelemetry.isActive"
+              >
+                Telemetrie
+              </a>
+              <a
+                zSidebarItem
+                icon="account_tree"
+                routerLink="/repos"
+                routerLinkActive
+                #rRepos="routerLinkActive"
+                [active]="rRepos.isActive"
+                [count]="state.workspaces().length"
+              >
+                Repos &amp; Git
+              </a>
+            </z-sidebar-group>
+
+            <z-sidebar-group label="Infrastruktur">
+              <a
+                zSidebarItem
+                icon="new_releases"
+                routerLink="/releases"
+                routerLinkActive
+                #rReleases="routerLinkActive"
+                [active]="rReleases.isActive"
+              >
+                Releases
+              </a>
+              <a
+                zSidebarItem
+                icon="dns"
+                routerLink="/kubernetes"
+                routerLinkActive
+                #rK8s="routerLinkActive"
+                [active]="rK8s.isActive"
+              >
+                Kubernetes
+              </a>
+              <a
+                zSidebarItem
+                icon="terminal"
+                routerLink="/ssh"
+                routerLinkActive
+                #rSsh="routerLinkActive"
+                [active]="rSsh.isActive"
+              >
+                SSH
+              </a>
+            </z-sidebar-group>
+
+            <z-sidebar-group label="System">
+              <a
+                zSidebarItem
+                icon="tune"
+                routerLink="/providers"
+                routerLinkActive
+                #rProviders="routerLinkActive"
+                [active]="rProviders.isActive"
+              >
+                Provider &amp; Setup
+              </a>
+            </z-sidebar-group>
+          </z-sidebar>
+
+          <z-panel title="Workspaces">
+            <a zBtn="ghost" size="sm" routerLink="/repos" zPanelActions>Verwalten</a>
+            @if (state.workspaces().length === 0) {
+              <p class="body-sm z-muted" style="margin: 0;">
+                Noch kein Workspace angelegt. Füge unter „Repos &amp; Git“ ein lokales Git-Repository hinzu.
+              </p>
+            } @else {
+              <div class="ops-ws-list">
+                @for (ws of state.workspaces(); track ws.id) {
+                  <button
+                    type="button"
+                    class="ops-ws-item"
+                    [class.ops-ws-item--active]="state.selectedWorkspace()?.id === ws.id"
+                    (click)="selectWorkspace(ws)"
+                  >
+                    <span class="ops-ws-item__meta">
+                      <span class="ops-ws-item__name body-sm">{{ ws.name }}</span>
+                      <span class="caption z-subtle">{{ ws.group }}</span>
+                    </span>
+                    <z-badge [status]="statusBadge(ws.runtime.status)" [dot]="true">
+                      {{ ws.runtime.status }}
+                    </z-badge>
+                  </button>
+                }
+              </div>
+            }
+          </z-panel>
+        </aside>
+
+        <main id="inhalt" tabindex="-1" class="ops-page">
+          <router-outlet />
+        </main>
+      </div>
+    </div>
+  </div>
+}
+
+<z-toast-outlet />

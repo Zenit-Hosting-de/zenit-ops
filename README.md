@@ -1,0 +1,119 @@
+# Zenit Ops (`zenit-ops`)
+
+**Zenit Ops** ist die zentrale Open-Source **DevOps- & Multi-Agent-Workstation** aus dem **Zenit-Hosting**-Ökosystem: eine eigenständige, als Single-Binary (`//go:embed`) kompilierte Go-Desktop-App (rahmenloses App-Fenster + installierbare PWA) und netzwerkfähige Remote-WebUI (`0.0.0.0:3333`).
+
+Sie orchestriert lokale Git-Repositories, steuert CLI-Coding-Agenten (**Antigravity**, **Claude Code**, **Codex CLI**, **Gemini CLI** & Custom CLIs) über einen typisierten Go-Event-Bus, überwacht Live-Telemetrie & Budgets und bietet erweiterbare Infrastruktur-Module für **Release-Planung**, **Kubernetes** und **SSH**.
+
+---
+
+## Architektur
+
+```text
++-----------------------------------------------------------------------+
+|  Angular 22 + @zenit-hosting/zenit-ui (Dark Mode, Standalone, PWA)    |
+|  Mission Control | Telemetrie | Repos & Git | Releases | K8s | SSH    |
++----------------------------------+------------------------------------+
+                                   | REST / WebSocket / SSE (Token-Auth)
+                                   v
++-----------------------------------------------------------------------+
+|  Go Single Binary (cmd/zenit-ops + //go:embed internal/webui/dist)    |
+|  - internal/server/     Auth-Middleware, REST, WS/SSE, App-Launcher   |
+|  - internal/bus/        Typisierter Event-Bus + JSONL-Persistenz      |
+|  - internal/runner/     Per-Workspace Mutex-Lock, Queue & Kill-Switch |
+|  - internal/providers/  AgentProvider (agy, claude, codex, gemini)    |
+|  - internal/telemetry/  Token-/Kosten-Parser, Budget-Wächter, CPU/RAM |
+|  - internal/config/     ~/.zenit-ops/config.json & 1-Klick Harness    |
+|  - internal/gitops/     Branch, Status, Diff, WIP-Commit, Pull/Push   |
+|  - internal/releases/   Tags, Changelog-Draft, Checklisten, KI-Refine |
+|  - internal/k8s/        Read-only ~/.kube/config & kubectl Inspector  |
+|  - internal/sshclient/  Key-only hosts.json & WebSocket-PTY-Endpunkt  |
++-----------------------------------------------------------------------+
+```
+
+### Leitplanken & Schutzmechanismen
+- **Harter Claude-Schutz:** Das 1-Klick Harness-Setup legt `.agents/rules/`, `.agents/agents/`, `AGENTS.md`, `CONTRACTS.md`, `HANDOFF.md`, `state/`, `.gitignore`, `.geminiignore` und `.agentignore` an — bestehende `.claude/`-Ordner, `CLAUDE.md`, Skripte und Produktivcode werden **niemals** überschrieben oder gelöscht.
+- **Single-Point-of-Contact (SPOC):** Subagents kommunizieren niemals direkt mit dem Nutzer; alle Aufträge, Tool-Calls und Rückfragen laufen strukturiert über den Master-Orchestrator und den zentralen Go-Event-Bus.
+- **Mutex-Lock & Kill-Switch:** Pro Workspace läuft maximal ein schreibender Master-Prozess gleichzeitig; weitere Aufträge landen in einer sichtbaren Warteschlange. `POST /api/workspaces/{id}/stop` beendet zuverlässig die gesamte Prozessgruppe unter Linux, macOS und Windows.
+
+---
+
+## Screenshots (Platzhalter)
+
+| Mission Control & Live-Comms-Stream | Telemetrie & Budget-Wächter |
+| --- | --- |
+| `docs/screenshots/mission-control.png` _(Platzhalter)_ | `docs/screenshots/telemetry.png` _(Platzhalter)_ |
+
+| Repos, 1-Klick Harness & Git-Diff | Releases, Kubernetes & SSH |
+| --- | --- |
+| `docs/screenshots/repos-git.png` _(Platzhalter)_ | `docs/screenshots/devops-modules.png` _(Platzhalter)_ |
+
+---
+
+## Quickstart
+
+### Voraussetzungen
+- **Go 1.24+**
+- **Node.js 22+** & **npm**
+
+### Build (Single Binary inkl. Angular + `zenit-ui`)
+
+**macOS / Linux:**
+```bash
+chmod +x build.sh
+./build.sh
+```
+
+**Windows (PowerShell):**
+```powershell
+.\build.ps1
+```
+
+**Oder per `make`:**
+```bash
+make build
+```
+
+### Starten
+
+```bash
+# Standard: Bindet auf 0.0.0.0:3333 und öffnet das rahmenlose Desktop-App-Fenster
+./zenit-ops
+
+# Eigener Port oder Headless-Betrieb (z. B. Server / Remote-Devbox)
+./zenit-ops --port 3333 --headless
+
+# Zugangscode per Umgebungsvariable überschreiben
+ZENIT_OPS_TOKEN=MEINCODE ./zenit-ops --port 3333
+```
+
+Beim ersten Start erzeugt `zenit-ops` automatisch einen 8-stelligen Zugangscode in `~/.zenit-ops/.access_token` und gibt die lokale URL, die ermittelte LAN-URL sowie den Zugangscode in der Konsole aus.
+
+---
+
+## Persistente Dateien (`~/.zenit-ops/`)
+
+| Datei / Ordner | Zweck |
+| --- | --- |
+| `~/.zenit-ops/.access_token` | 8-stelliger Zugangscode (Dateirechte `0600`) |
+| `~/.zenit-ops/config.json` | Workspaces, Standard-Provider, Custom-CLI & Budgets |
+| `~/.zenit-ops/usage.json` | Erfasste Token- & Kosten-Metriken (exakt & geschätzt) |
+| `~/.zenit-ops/logs/<workspace-id>.jsonl` | Persistente Event-Bus-Protokolle pro Workspace |
+| `~/.zenit-ops/releases.json` | Persistente Release-Checklisten pro Workspace |
+| `~/.zenit-ops/hosts.json` | SSH-Host-Profile (ausschließlich Key-Pfade, niemals Passwörter) |
+
+---
+
+## Sicherheits-Hinweis für den LAN-Betrieb
+
+`zenit-ops` bindet standardmäßig auf `0.0.0.0:3333`, damit du bequem von Notebook, Tablet oder Smartphone (als installierte PWA) im lokalen Netzwerk darauf zugreifen kannst:
+- Alle API-Endpunkte, WebSocket-Streams und SSH-Terminal-Sessions sind durch den 8-stelligen Zugangscode (`Authorization: Bearer <token>` bzw. `?token=`) geschützt.
+- **Kein ungeschütztes Internet-Exposure:** Exponiere Port `3333` niemals direkt ins öffentliche Internet. Nutze für Remote-Zugriff außerhalb des LAN zwingend ein VPN (z. B. WireGuard / Tailscale) oder einen TLS-terminierenden Reverse-Proxy.
+- **Keine Klartext-Passwörter:** Das SSH-Modul speichert ausschließlich lokale SSH-Key-Pfade (`~/.ssh/id_ed25519` etc.) und akzeptiert keine Passwörter.
+- Setze bei Bedarf `--host 127.0.0.1`, wenn die Workstation ausschließlich lokal erreichbar sein soll.
+
+---
+
+## Lizenz
+
+MIT — siehe [LICENSE](LICENSE).  
+Verwendet [`@zenit-hosting/zenit-ui`](https://github.com/KianHelmrich12/zenit-ui) unter MIT-Lizenz.

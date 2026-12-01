@@ -1,0 +1,280 @@
+export type EventType =
+  | 'chat'
+  | 'task'
+  | 'handoff'
+  | 'tool_call'
+  | 'stdout'
+  | 'stderr'
+  | 'error'
+  | 'metric';
+
+export interface BusEvent {
+  id: string;
+  timestamp: string;
+  workspaceId: string;
+  provider: string;
+  agentName: string;
+  type: EventType;
+  message: string;
+  data?: Record<string, unknown>;
+}
+
+export interface ProviderStatus {
+  id: string;
+  name: string;
+  binary: string;
+  found: boolean;
+  resolvedPath?: string;
+  version?: string;
+  flags: string[];
+  helpExcerpt?: string;
+  error?: string;
+  checkedAt?: string;
+}
+
+export interface CustomProviderConfig {
+  label: string;
+  command: string;
+  args: string[];
+  nonInteractiveFlags: string[];
+  env?: Record<string, string>;
+}
+
+export interface Job {
+  id: string;
+  workspaceId: string;
+  workspacePath: string;
+  provider: string;
+  agentName: string;
+  mode: string;
+  prompt: string;
+  status: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'CANCELED' | 'FAILED';
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  error?: string;
+}
+
+export interface WorkspaceRuntimeState {
+  workspaceId: string;
+  status: 'IDLE' | 'RUNNING' | 'BLOCKED';
+  blockReason?: string;
+  activeJob?: Job;
+  queue: Job[];
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  path: string;
+  group: string;
+  defaultProvider: string;
+  createdAt: string;
+  hasHarness: boolean;
+  hasClaudeDir: boolean;
+  runtime: WorkspaceRuntimeState;
+}
+
+export interface HarnessResult {
+  workspacePath: string;
+  created: string[];
+  updated: string[];
+  skipped: string[];
+  claudeProtected: boolean;
+}
+
+export interface AgentFile {
+  name: string;
+  path: string;
+  content: string;
+}
+
+export interface CommitInfo {
+  hash: string;
+  short: string;
+  subject: string;
+  author: string;
+  date: string;
+}
+
+export interface FileChange {
+  status: string;
+  path: string;
+}
+
+export interface RepoStatus {
+  isGitRepo: boolean;
+  branch: string;
+  lastCommit?: CommitInfo;
+  shortStatus: string;
+  changedFiles: FileChange[];
+  clean: boolean;
+  remoteUrl?: string;
+  error?: string;
+}
+
+export interface GitActionResult {
+  action: string;
+  success: boolean;
+  output: string;
+}
+
+export interface UsageRecord {
+  timestamp: string;
+  workspaceId: string;
+  provider: string;
+  model?: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  costUsd: number;
+  estimated: boolean;
+  source: string;
+}
+
+export interface ProviderAggregate {
+  provider: string;
+  dailyTokens: number;
+  dailyInput: number;
+  dailyOutput: number;
+  dailyCache: number;
+  dailyCostUsd: number;
+  weeklyTokens: number;
+  weeklyCostUsd: number;
+  totalTokens: number;
+  totalCostUsd: number;
+  estimatedCount: number;
+  exactCount: number;
+}
+
+export interface BudgetStatus {
+  provider: string;
+  dailyTokens: number;
+  dailyTokenLimit: number;
+  dailyCostUsd: number;
+  dailyCostLimit: number;
+  dailyPercent: number;
+  weeklyTokens: number;
+  weeklyTokenLimit: number;
+  weeklyCostUsd: number;
+  weeklyCostLimit: number;
+  weeklyPercent: number;
+  maxPercent: number;
+  warning: boolean;
+  paused: boolean;
+  autoPauseAt95: boolean;
+  reason?: string;
+}
+
+export interface BudgetLimitInput {
+  dailyTokenLimit: number;
+  weeklyTokenLimit: number;
+  dailyCostUsd: number;
+  weeklyCostUsd: number;
+  autoPauseAt95: boolean;
+}
+
+export interface UsageSummary {
+  todayTokens: number;
+  todayCostUsd: number;
+  weeklyTokens: number;
+  weeklyCostUsd: number;
+  byProvider: Record<string, ProviderAggregate>;
+  recentRecords: UsageRecord[];
+  budgets: Record<string, BudgetStatus>;
+}
+
+export interface ActiveRunMetric {
+  workspaceId: string;
+  jobId: string;
+  provider: string;
+  agentName: string;
+  mode: string;
+  runtimeSec: number;
+}
+
+export interface SystemMetrics {
+  timestamp: string;
+  uptimeSeconds: number;
+  activeProcesses: number;
+  queueLength: number;
+  goRoutines: number;
+  numCpu: number;
+  cpuPercent: number;
+  processMemMb: number;
+  hostMemUsedMb: number;
+  hostMemTotalMb: number;
+  hostMemPercent: number;
+  activeRuns: ActiveRunMetric[];
+}
+
+export interface SystemInfo {
+  name: string;
+  version: string;
+  port: number;
+  localUrl: string;
+  lanUrl: string;
+  dataDir: string;
+  tokenPath: string;
+  defaultProvider: string;
+  customProvider: CustomProviderConfig;
+}
+
+export interface ChecklistItem {
+  id: string;
+  label: string;
+  done: boolean;
+}
+
+export interface ReleasePlan {
+  workspaceId: string;
+  workspaceName: string;
+  latestTag: string;
+  tags: string[];
+  suggestedNext: string;
+  commits: CommitInfo[];
+  draftMarkdown: string;
+  checklist: ChecklistItem[];
+}
+
+export interface K8sContextInfo {
+  name: string;
+  cluster: string;
+  server?: string;
+  user?: string;
+  namespace?: string;
+  current: boolean;
+}
+
+export interface K8sOverview {
+  kubeconfigPath: string;
+  kubeconfigFound: boolean;
+  currentContext: string;
+  contexts: K8sContextInfo[];
+  kubectlAvailable: boolean;
+  kubectlVersion?: string;
+  error?: string;
+}
+
+export interface K8sPodInfo {
+  name: string;
+  namespace: string;
+  phase: string;
+  ready: string;
+  restarts: number;
+  node?: string;
+  createdAt?: string;
+}
+
+export interface SSHHost {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  keyPath: string;
+  description?: string;
+  createdAt: string;
+}
