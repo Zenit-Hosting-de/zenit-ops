@@ -13,20 +13,24 @@ import (
 	"time"
 )
 
-// LayerConfig defines an architectural layer in a workspace's multi-layer pipeline.
+// LayerConfig defines an architectural layer (often its own Git repository with its own agent)
+// within a multi-repo workspace/solution.
 type LayerConfig struct {
-	ID               string   `json:"id"`
-	Name             string   `json:"name"`
-	Path             string   `json:"path"`
-	Provider         string   `json:"provider,omitempty"`
-	Model            string   `json:"model,omitempty"`
-	PostHook         string   `json:"postHook,omitempty"`
-	ContractFile     string   `json:"contractFile,omitempty"`
-	Triggers         []string `json:"triggers"`
-	CanRequest       []string `json:"canRequest"`
-	RequireApproval  bool     `json:"requireApproval"`
-	AutoBranchPrefix string   `json:"autoBranchPrefix,omitempty"`
-	MaxHops          int      `json:"maxHops"`
+	ID                          string   `json:"id"`
+	Name                        string   `json:"name"`
+	Role                        string   `json:"role,omitempty"` // backend, frontend, ui-lib, infra, service
+	Path                        string   `json:"path"`
+	Provider                    string   `json:"provider,omitempty"`
+	Model                       string   `json:"model,omitempty"`
+	PostHook                    string   `json:"postHook,omitempty"`
+	ContractFile                string   `json:"contractFile,omitempty"`
+	WatchPatterns               []string `json:"watchPatterns,omitempty"`
+	TriggerOnlyOnContractChange bool     `json:"triggerOnlyOnContractChange,omitempty"`
+	Triggers                    []string `json:"triggers"`
+	CanRequest                  []string `json:"canRequest"`
+	RequireApproval             bool     `json:"requireApproval"`
+	AutoBranchPrefix            string   `json:"autoBranchPrefix,omitempty"`
+	MaxHops                     int      `json:"maxHops"`
 }
 
 // Workspace represents a managed local Git repository or project directory.
@@ -378,7 +382,11 @@ func (s *Store) SetLayers(workspaceID string, layers []LayerConfig) ([]LayerConf
 		if l.Name == "" {
 			l.Name = l.ID
 		}
+		l.Role = strings.TrimSpace(l.Role)
 		l.Path = strings.TrimSpace(l.Path)
+		if l.Path != "" {
+			l.Path = expandHome(l.Path)
+		}
 		l.Provider = strings.TrimSpace(l.Provider)
 		l.Model = strings.TrimSpace(l.Model)
 		l.PostHook = strings.TrimSpace(l.PostHook)
@@ -396,6 +404,7 @@ func (s *Store) SetLayers(workspaceID string, layers []LayerConfig) ([]LayerConf
 		if l.CanRequest == nil {
 			l.CanRequest = []string{}
 		}
+		l.WatchPatterns = cleanStringList(l.WatchPatterns)
 		normalized = append(normalized, l)
 	}
 
@@ -413,6 +422,82 @@ func (s *Store) SetLayers(workspaceID string, layers []LayerConfig) ([]LayerConf
 		}
 	}
 	return nil, errors.New("workspace not found")
+}
+
+// AddSolutionWorkspace creates a multi-repo workspace (one logical project spanning multiple
+// local Git repositories such as Backend, Frontend, and zenit-ui) in a single atomic call.
+func (s *Store) AddSolutionWorkspace(name, group, defaultProvider string, layers []LayerConfig) (Workspace, error) {
+	if len(layers) == 0 {
+		return Workspace{}, errors.New("at least one repository layer is required")
+	}
+	rootPath := strings.TrimSpace(layers[0].Path)
+	if rootPath == "" {
+		return Workspace{}, errors.New("first repository layer must specify a valid local path")
+	}
+	absRoot, err := filepath.Abs(expandHome(rootPath))
+	if err != nil {
+		return Workspace{}, fmt.Errorf("invalid root path: %w", err)
+	}
+	info, err := os.Stat(absRoot)
+	if err != nil || !info.IsDir() {
+		return Workspace{}, fmt.Errorf("repository path not accessible: %s", absRoot)
+	}
+
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = filepath.Base(absRoot)
+	}
+	group = strings.TrimSpace(group)
+	if group == "" {
+		group = "Solutions"
+	}
+
+	// Validate each layer path exists
+	for i := range layers {
+		p := strings.TrimSpace(layers[i].Path)
+		if p == "" {
+			layers[i].Path = absRoot
+			continue
+		}
+		absP, err := filepath.Abs(expandHome(p))
+		if err != nil {
+			return Workspace{}, fmt.Errorf("invalid path for layer %s: %w", layers[i].ID, err)
+		}
+		st, err := os.Stat(absP)
+		if err != nil || !st.IsDir() {
+			return Workspace{}, fmt.Errorf("layer %s path not accessible: %s", layers[i].ID, absP)
+		}
+		layers[i].Path = absP
+	}
+
+	s.mu.Lock()
+	if defaultProvider == "" {
+		defaultProvider = s.cfg.DefaultProvider
+	}
+	defPol := DefaultPolicy()
+	ws := Workspace{
+		ID:              newID("ws"),
+		Name:            name,
+		Path:            absRoot,
+		Group:           group,
+		DefaultProvider: defaultProvider,
+		CreatedAt:       time.Now().UTC(),
+		Policy:          &defPol,
+	}
+	s.cfg.Workspaces = append(s.cfg.Workspaces, ws)
+	if err := s.saveLocked(); err != nil {
+		s.mu.Unlock()
+		return Workspace{}, err
+	}
+	s.mu.Unlock()
+
+	savedLayers, err := s.SetLayers(ws.ID, layers)
+	if err != nil {
+		_ = s.DeleteWorkspace(ws.ID)
+		return Workspace{}, err
+	}
+	ws.Layers = savedLayers
+	return enrichWorkspace(ws), nil
 }
 
 // GetPolicy returns the normalized workspace PolicyConfig (falling back to DefaultPolicy).

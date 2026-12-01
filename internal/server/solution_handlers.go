@@ -1,0 +1,210 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
+)
+
+// LayerRepoStatus combines a layer's configuration with its live Git status and harness flags.
+type LayerRepoStatus struct {
+	Layer        config.LayerConfig `json:"layer"`
+	ResolvedPath string             `json:"resolvedPath"`
+	HasHarness   bool               `json:"hasHarness"`
+	HasClaudeDir bool               `json:"hasClaudeDir"`
+	Git          gitops.RepoStatus  `json:"git"`
+}
+
+func (s *Server) handleCreateSolution(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name            string               `json:"name"`
+		Group           string               `json:"group"`
+		DefaultProvider string               `json:"defaultProvider"`
+		SetupHarnessAll bool                 `json:"setupHarnessAll"`
+		Layers          []config.LayerConfig `json:"layers"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+
+	ws, err := s.deps.Store.AddSolutionWorkspace(body.Name, body.Group, body.DefaultProvider, body.Layers)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	harnessResults := make(map[string]*config.HarnessResult)
+	if body.SetupHarnessAll {
+		seen := make(map[string]bool)
+		for _, l := range ws.Layers {
+			p := resolveWorkspaceLayerPath(ws.Path, l.Path)
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			if res, err := config.SetupHarness(p); err == nil {
+				harnessResults[l.ID] = res
+			}
+		}
+		ws, _ = s.deps.Store.GetWorkspace(ws.ID)
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"workspace": workspaceView{
+			Workspace: ws,
+			Runtime:   s.deps.Runner.State(ws.ID),
+		},
+		"harnessResults": harnessResults,
+	})
+}
+
+func (s *Server) handleMultiGitStatus(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ws, ok := s.deps.Store.GetWorkspace(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+
+	layers := ws.Layers
+	if len(layers) == 0 {
+		layers = []config.LayerConfig{
+			{
+				ID:       "main",
+				Name:     ws.Name,
+				Role:     "repo",
+				Path:     ws.Path,
+				Provider: ws.DefaultProvider,
+			},
+		}
+	}
+
+	repos := make([]LayerRepoStatus, 0, len(layers))
+	for _, l := range layers {
+		p := resolveWorkspaceLayerPath(ws.Path, l.Path)
+		_, hErr := os.Stat(filepath.Join(p, "AGENTS.md"))
+		_, cDirErr := os.Stat(filepath.Join(p, ".claude"))
+		_, cFileErr := os.Stat(filepath.Join(p, "CLAUDE.md"))
+		repos = append(repos, LayerRepoStatus{
+			Layer:        l,
+			ResolvedPath: p,
+			HasHarness:   hErr == nil,
+			HasClaudeDir: cDirErr == nil || cFileErr == nil,
+			Git:          gitops.Status(r.Context(), p),
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"repos": repos})
+}
+
+func (s *Server) handleLayerHarness(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	layerID := r.PathValue("layerId")
+	ws, ok := s.deps.Store.GetWorkspace(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	layer, found := findLayer(ws, layerID)
+	if !found {
+		writeErr(w, http.StatusNotFound, "layer not found")
+		return
+	}
+	targetDir := resolveWorkspaceLayerPath(ws.Path, layer.Path)
+	res, err := config.SetupHarness(targetDir)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if pol, err := s.deps.Store.GetPolicy(ws.ID); err == nil {
+		_ = config.SyncPolicyRuleFile(targetDir, pol)
+	}
+	s.deps.Bus.Publish(bus.Event{
+		WorkspaceID: ws.ID,
+		Provider:    "zenit-ops",
+		AgentName:   "harness:" + layer.ID,
+		Type:        bus.EventTask,
+		Message:     fmt.Sprintf("Harness für Repo-Ebene %s eingerichtet (%d erstellt, .claude/ geschützt).", layer.Name, len(res.Created)),
+	})
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleRunLayerJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	layerID := r.PathValue("layerId")
+	ws, ok := s.deps.Store.GetWorkspace(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	layer, found := findLayer(ws, layerID)
+	if !found {
+		writeErr(w, http.StatusNotFound, "layer not found")
+		return
+	}
+
+	var body struct {
+		Provider string `json:"provider"`
+		Mode     string `json:"mode"`
+		Prompt   string `json:"prompt"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+
+	prov := strings.TrimSpace(body.Provider)
+	if prov == "" {
+		prov = layer.Provider
+	}
+	if prov == "" {
+		prov = ws.DefaultProvider
+	}
+
+	// Build scoped workspace view pointing directly at the selected layer's own Git repo
+	scopedWS := ws
+	scopedWS.Path = resolveWorkspaceLayerPath(ws.Path, layer.Path)
+	job, err := s.deps.Runner.Enqueue(scopedWS, prov, body.Mode, body.Prompt, "agent:"+layer.ID)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"job":     job,
+		"layer":   layer,
+		"runtime": s.deps.Runner.State(ws.ID),
+	})
+}
+
+func findLayer(ws config.Workspace, layerID string) (config.LayerConfig, bool) {
+	for _, l := range ws.Layers {
+		if l.ID == layerID {
+			return l, true
+		}
+	}
+	return config.LayerConfig{}, false
+}
+
+func resolveWorkspaceLayerPath(wsPath, layerPath string) string {
+	p := strings.TrimSpace(layerPath)
+	if p == "" {
+		return wsPath
+	}
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			p = filepath.Join(home, strings.TrimPrefix(p, "~/"))
+		}
+	}
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return filepath.Clean(filepath.Join(wsPath, p))
+}

@@ -392,3 +392,152 @@ func TestPipelineFailedPostHookAndRetry(t *testing.T) {
 		t.Fatal("expected retried ephemeral session prompt to contain previous postHook error log")
 	}
 }
+
+// 5. Multi-Repo API-Change: Backend repo edits api/ -> Frontend gets real API diff; internal edit skips Frontend
+func TestPipelineMultiRepoAPIChangeAndSmartSkip(t *testing.T) {
+	backendRepo := t.TempDir()
+	frontendRepo := t.TempDir()
+
+	gitRun := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@zenit.local",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@zenit.local",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, string(out))
+		}
+	}
+
+	gitRun(backendRepo, "init")
+	_ = os.MkdirAll(filepath.Join(backendRepo, "api"), 0o755)
+	_ = os.MkdirAll(filepath.Join(backendRepo, "internal"), 0o755)
+	_ = os.WriteFile(filepath.Join(backendRepo, "api", "servers.go"), []byte("package api\ntype Server struct { ID string }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(backendRepo, "internal", "cache.go"), []byte("package internal\nvar Size = 10\n"), 0o644)
+	gitRun(backendRepo, "add", "-A")
+	gitRun(backendRepo, "commit", "-m", "init backend")
+
+	var frontendPrompt string
+	var mu sync.Mutex
+	changeAPI := false
+
+	sp := &scriptedProvider{
+		handler: func(layerID string, callNum int, req providers.RunRequest) (string, error) {
+			if layerID == "backend" {
+				if changeAPI {
+					_ = os.WriteFile(filepath.Join(backendRepo, "api", "servers.go"), []byte("package api\ntype Server struct { ID string; Region string }\n"), 0o644)
+					return "STATUS: DONE\nSUMMARY: Region-Feld zur Server-API ergänzt", nil
+				}
+				_ = os.WriteFile(filepath.Join(backendRepo, "internal", "cache.go"), []byte("package internal\nvar Size = 20\n"), 0o644)
+				return "STATUS: DONE\nSUMMARY: Internen Cache optimiert", nil
+			}
+			if layerID == "frontend" {
+				mu.Lock()
+				frontendPrompt = req.Prompt
+				mu.Unlock()
+				return "STATUS: DONE\nSUMMARY: Region-Spalte im Frontend angebunden", nil
+			}
+			return "STATUS: DONE", nil
+		},
+	}
+
+	layers := []config.LayerConfig{
+		{
+			ID:                          "backend",
+			Name:                        "Zenit Backend",
+			Role:                        "backend",
+			Path:                        backendRepo,
+			Provider:                    "scripted",
+			WatchPatterns:               []string{"api/"},
+			TriggerOnlyOnContractChange: true,
+			Triggers:                    []string{"frontend"},
+			CanRequest:                  []string{}, // Backend does NOT depend on zenit-ui
+			MaxHops:                     2,
+		},
+		{
+			ID:         "frontend",
+			Name:       "Zenit Frontend",
+			Role:       "frontend",
+			Path:       frontendRepo,
+			Provider:   "scripted",
+			CanRequest: []string{"zenit-ui"},
+			MaxHops:    2,
+		},
+	}
+
+	eng, ws := newTestEngine(t, layers, sp)
+
+	// Run 1: Internal backend change only -> Frontend must be SKIPPED
+	r1, err := eng.StartRun(ws, StartRequest{StartLayer: "backend", Ticket: "Cache-Tuning"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done1 := waitForStatus(t, eng, r1.ID, RunDone)
+	if done1.Layers["frontend"].Status != StateSkipped {
+		t.Fatalf("expected frontend SKIPPED when no API changed, got %s", done1.Layers["frontend"].Status)
+	}
+
+	// Run 2: API file modified in Backend repo -> Frontend MUST run and receive real git API diff
+	changeAPI = true
+	r2, err := eng.StartRun(ws, StartRequest{StartLayer: "backend", Ticket: "Region-Feld ergänzen"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done2 := waitForStatus(t, eng, r2.ID, RunDone)
+	if done2.Layers["frontend"].Status != StateDone {
+		t.Fatalf("expected frontend DONE after API change, got %s", done2.Layers["frontend"].Status)
+	}
+	if !done2.Layers["backend"].ContractChanged || len(done2.Layers["backend"].ChangedAPIFiles) != 1 {
+		t.Fatalf("expected backend ContractChanged=true with api/servers.go, got %+v", done2.Layers["backend"])
+	}
+	mu.Lock()
+	gotPrompt := frontendPrompt
+	mu.Unlock()
+	if !strings.Contains(gotPrompt, "Region string") {
+		t.Fatalf("expected frontend agent to receive exact API diff, got prompt:\n%s", gotPrompt)
+	}
+}
+
+// 6. Strict dependency isolation: Backend cannot request zenit-ui when only Frontend has zenit-ui in canRequest
+func TestPipelineStrictDependencyIsolationBackendCannotRequestUI(t *testing.T) {
+	sp := &scriptedProvider{
+		handler: func(layerID string, callNum int, req providers.RunRequest) (string, error) {
+			return "STATUS: NEEDS_UPSTREAM\nTARGET_LAYER: zenit-ui\nREQUEST: Unzulässige UI-Anforderung vom Backend", nil
+		},
+	}
+
+	layers := []config.LayerConfig{
+		{
+			ID:         "backend",
+			Name:       "Backend",
+			Role:       "backend",
+			Path:       t.TempDir(),
+			Provider:   "scripted",
+			CanRequest: []string{},
+			MaxHops:    2,
+		},
+		{
+			ID:         "zenit-ui",
+			Name:       "zenit-ui",
+			Role:       "ui-lib",
+			Path:       t.TempDir(),
+			Provider:   "scripted",
+			MaxHops:    2,
+		},
+	}
+
+	eng, ws := newTestEngine(t, layers, sp)
+	run, err := eng.StartRun(ws, StartRequest{StartLayer: "backend", Ticket: "Isolation testen"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := waitForStatus(t, eng, run.ID, RunFailed)
+	if !strings.Contains(failed.Layers["backend"].LastError, "nicht erlaubt") {
+		t.Fatalf("expected policy rejection for unauthorized upstream request, got %q", failed.Layers["backend"].LastError)
+	}
+}
+

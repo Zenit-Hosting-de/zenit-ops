@@ -133,9 +133,13 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("PUT /api/workspaces/{id}/rules/{name}", s.handleSaveRuleFile)
 	api.HandleFunc("DELETE /api/workspaces/{id}/rules/{name}", s.handleDeleteRuleFile)
 
-	// Multi-Layer Pipeline Engine
+	// Multi-Repo Solutions & Multi-Layer Pipeline Engine
+	api.HandleFunc("POST /api/workspaces/solution", s.handleCreateSolution)
+	api.HandleFunc("GET /api/workspaces/{id}/multi-git", s.handleMultiGitStatus)
 	api.HandleFunc("GET /api/workspaces/{id}/layers", s.handleGetLayers)
 	api.HandleFunc("PUT /api/workspaces/{id}/layers", s.handleSetLayers)
+	api.HandleFunc("POST /api/workspaces/{id}/layers/{layerId}/harness", s.handleLayerHarness)
+	api.HandleFunc("POST /api/workspaces/{id}/layers/{layerId}/run", s.handleRunLayerJob)
 	api.HandleFunc("GET /api/workspaces/{id}/pipeline/runs", s.handleListPipelineRuns)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/start", s.handleStartPipeline)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/approve", s.handleApprovePipeline)

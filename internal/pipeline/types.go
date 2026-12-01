@@ -17,6 +17,7 @@ const (
 	StateFailedHook       LayerState = "FAILED_HOOK"
 	StateBlocked          LayerState = "BLOCKED"
 	StateAborted          LayerState = "ABORTED"
+	StateSkipped          LayerState = "SKIPPED"
 )
 
 // RunStatus enumerates the aggregate status of a PipelineRun.
@@ -68,10 +69,12 @@ type TransitionRecord struct {
 	Message   string     `json:"message"`
 }
 
-// LayerExecution tracks runtime telemetry, git branch, hook output, and status for one layer.
+// LayerExecution tracks runtime telemetry, git branch, hook output, and API/Contract changes for one layer repo.
 type LayerExecution struct {
 	LayerID         string     `json:"layerId"`
 	LayerName       string     `json:"layerName"`
+	Role            string     `json:"role,omitempty"`
+	RepoPath        string     `json:"repoPath,omitempty"`
 	Status          LayerState `json:"status"`
 	Provider        string     `json:"provider"`
 	Model           string     `json:"model,omitempty"`
@@ -86,6 +89,8 @@ type LayerExecution struct {
 	LastError       string     `json:"lastError,omitempty"`
 	RetryCount      int        `json:"retryCount"`
 	UpstreamRequest string     `json:"upstreamRequest,omitempty"`
+	ContractChanged bool       `json:"contractChanged,omitempty"`
+	ChangedAPIFiles []string   `json:"changedApiFiles,omitempty"`
 	ContractSnippet string     `json:"contractSnippet,omitempty"`
 }
 

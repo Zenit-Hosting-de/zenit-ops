@@ -7,7 +7,7 @@ import {
   signal,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import {
   ZAlert,
   ZBadge,
@@ -164,6 +164,24 @@ import { AgentFile, BusEvent } from '../../core/models';
               </div>
 
               <div class="ops-form-row">
+                @if ((ws.layers?.length ?? 0) > 0) {
+                  <z-field label="Ziel-Repo / Agent" for="mc-layer">
+                    <z-select>
+                      <select
+                        id="mc-layer"
+                        name="targetLayer"
+                        [(ngModel)]="targetLayerId"
+                        (ngModelChange)="onTargetLayerChange($event)"
+                      >
+                        <option value="">Gesamt-Projekt ({{ ws.name }})</option>
+                        @for (l of ws.layers!; track l.id) {
+                          <option [value]="l.id">{{ l.name }} ({{ l.role || l.id }} · eigenes Repo)</option>
+                        }
+                      </select>
+                    </z-select>
+                  </z-field>
+                }
+
                 <z-field label="Provider für Auftrag" for="mc-provider">
                   <z-select>
                     <select id="mc-provider" name="chatProvider" [(ngModel)]="chatProvider">
@@ -188,7 +206,7 @@ import { AgentFile, BusEvent } from '../../core/models';
               </div>
 
               <z-field
-                label="Auftrag an den Master-Agenten"
+                label="Auftrag an den Agenten"
                 for="mc-prompt"
                 hint="Subagents antworten niemals direkt an den Nutzer — alle Rückfragen konsolidiert der Master."
               >
@@ -198,15 +216,21 @@ import { AgentFile, BusEvent } from '../../core/models';
                   name="chatPrompt"
                   rows="3"
                   [(ngModel)]="chatPrompt"
-                  placeholder="Beschreibe den nächsten Entwicklungsschritt oder eine Analyse..."
+                  placeholder="Beschreibe den nächsten Entwicklungsschritt oder ein Cross-Repo-Feature..."
                 ></textarea>
               </z-field>
 
               <div class="z-cluster">
                 <button zBtn="primary" type="submit" [loading]="sending()">
                   <z-icon name="send" size="sm" />
-                  Session starten
+                  {{ targetLayerId ? 'Auf Repo-Agent starten' : 'Session starten' }}
                 </button>
+                @if ((ws.layers?.length ?? 0) > 1) {
+                  <button zBtn="secondary" type="button" [loading]="sending()" (click)="startCrossRepoPipeline()">
+                    <z-icon name="alt_route" size="sm" />
+                    Als Cross-Repo-Pipeline starten
+                  </button>
+                }
                 <button zBtn="ghost" type="button" (click)="chatPrompt = ''">Leeren</button>
               </div>
             </form>
@@ -351,11 +375,13 @@ export class MissionControlComponent {
   readonly state = inject(WorkstationStateService);
   private readonly api = inject(ApiService);
   private readonly toast = inject(ZToast);
+  private readonly router = inject(Router);
 
   readonly typeFilter = signal<string>('all');
   readonly searchQuery = signal<string>('');
   readonly sending = signal<boolean>(false);
 
+  targetLayerId = '';
   chatProvider = 'claude-code';
   chatMode = 'chat';
   chatPrompt = '';
@@ -389,9 +415,18 @@ export class MissionControlComponent {
     effect(() => {
       const ws = this.state.selectedWorkspace();
       if (ws) {
+        this.targetLayerId = '';
         void this.loadDocs(ws.id);
       }
     });
+  }
+
+  onTargetLayerChange(layerId: string): void {
+    const ws = this.state.selectedWorkspace();
+    const layer = ws?.layers?.find((l) => l.id === layerId);
+    if (layer?.provider) {
+      this.chatProvider = layer.provider;
+    }
   }
 
   async loadDocs(workspaceId: string): Promise<void> {
@@ -468,16 +503,55 @@ export class MissionControlComponent {
     if (!ws || !this.chatPrompt.trim()) return;
     this.sending.set(true);
     try {
-      await this.api.runJob(ws.id, {
-        provider: this.chatProvider,
-        mode: this.chatMode,
-        prompt: this.chatPrompt.trim(),
-      });
+      if (this.targetLayerId) {
+        await this.api.runLayerJob(ws.id, this.targetLayerId, {
+          provider: this.chatProvider,
+          mode: this.chatMode,
+          prompt: this.chatPrompt.trim(),
+        });
+        this.toast.success(`Auftrag direkt an Repo-Agent „${this.targetLayerId}“ übergeben.`);
+      } else {
+        await this.api.runJob(ws.id, {
+          provider: this.chatProvider,
+          mode: this.chatMode,
+          prompt: this.chatPrompt.trim(),
+        });
+        this.toast.success('Auftrag an Master-Orchestrator übergeben.');
+      }
       this.chatPrompt = '';
       await this.state.refreshWorkspaces();
-      this.toast.success('Auftrag an Master-Orchestrator übergeben.');
     } catch (err: unknown) {
       const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Auftrag konnte nicht gestartet werden.';
+      this.toast.error(msg);
+    } finally {
+      this.sending.set(false);
+    }
+  }
+
+  async startCrossRepoPipeline(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || !this.chatPrompt.trim()) {
+      this.toast.error('Bitte zuerst ein Feature oder eine Aufgabe im Textfeld beschreiben.');
+      return;
+    }
+    this.sending.set(true);
+    try {
+      const startLayer =
+        this.targetLayerId ||
+        ws.layers?.find((l) => l.role === 'backend')?.id ||
+        ws.layers?.[0]?.id ||
+        '';
+      const res = await this.api.startPipeline(ws.id, {
+        startLayer,
+        ticket: this.chatPrompt.trim(),
+        autoRetry: true,
+      });
+      this.state.upsertPipelineRun(res.run);
+      this.chatPrompt = '';
+      this.toast.success(`Cross-Repo-Pipeline ${res.run.id} gestartet!`);
+      await this.router.navigateByUrl('/pipelines');
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Pipeline konnte nicht gestartet werden.';
       this.toast.error(msg);
     } finally {
       this.sending.set(false);

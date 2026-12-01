@@ -12,6 +12,8 @@ import {
   ZPageHeader,
   ZPanel,
   ZPanelActions,
+  ZSegment,
+  ZSegmentOption,
   ZSelect,
   ZStepper,
   ZToast,
@@ -19,6 +21,17 @@ import {
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
 import { DirEntry, FSBrowseResult, LayerConfig } from '../../core/models';
+
+interface DraftSolutionRepo {
+  id: string;
+  name: string;
+  path: string;
+  role: 'backend' | 'frontend' | 'ui-lib' | 'service';
+  provider: string;
+  postHook: string;
+  hasClaudeDir: boolean;
+  techStack: string[];
+}
 
 interface SessionTemplate {
   id: string;
@@ -40,6 +53,7 @@ interface SessionTemplate {
     ZCheckbox,
     ZField,
     ZInput,
+    ZSegment,
     ZSelect,
     ZStepper,
     ZAlert,
@@ -49,14 +63,30 @@ interface SessionTemplate {
   template: `
     <z-page-header
       title="Projekt einrichten &amp; Session starten"
-      sub="Geführte Einrichtung in 3 Schritten — ohne Pfad-Abtippen, mit automatischem Claude-Schutz"
+      sub="Verbinde mehrere Git-Repos (z. B. Backend, Frontend &amp; zenit-ui) zu EINEM Projekt mit separaten Agenten &amp; automatischer API-Synchronisation"
     />
 
     <z-stepper [steps]="steps" [current]="step()" />
 
-    <!-- STEP 0: Choose Project / Folder -->
+    <!-- STEP 0: Choose Mode + Repos -->
     @if (step() === 0) {
       <div class="z-stack">
+        <div class="z-cluster">
+          <z-segment
+            [options]="modeOptions"
+            [value]="wizardMode()"
+            (valueChange)="wizardMode.set($event)"
+            ariaLabel="Projekt-Modus wählen"
+          />
+          <span class="caption z-muted">
+            @if (wizardMode() === 'solution') {
+              Mehrere separate Git-Repos (z. B. Backend + Frontend + UI-Lib) gehören zusammen zu einem Projekt — jedes mit eigenem Agenten!
+            } @else {
+              Ein einzelnes Git-Repository schnell einrichten.
+            }
+          </span>
+        </div>
+
         @if (state.workspaces().length > 0) {
           <z-panel title="Schnellstart: Session für bestehendes Projekt">
             <div class="ops-repo-grid">
@@ -68,18 +98,68 @@ interface SessionTemplate {
                 >
                   <div class="ops-pipe-node__head">
                     <span class="title-sm">{{ ws.name }}</span>
-                    <z-badge status="info">Bereits eingerichtet</z-badge>
+                    @if ((ws.layers?.length ?? 0) > 1) {
+                      <z-badge status="info">{{ ws.layers!.length }} Repos</z-badge>
+                    } @else {
+                      <z-badge status="neutral">Bereits eingerichtet</z-badge>
+                    }
                   </div>
                   <span class="caption z-mono z-subtle">{{ ws.path }}</span>
-                  <div class="z-cluster">
-                    @if (ws.hasHarness) {
-                      <z-badge status="success">Harness aktiv</z-badge>
-                    }
-                    @if (ws.hasClaudeDir) {
-                      <z-badge status="neutral">.claude geschützt</z-badge>
-                    }
-                  </div>
                 </button>
+              }
+            </div>
+          </z-panel>
+        }
+
+        <!-- Selected Multi-Repo Cart -->
+        @if (wizardMode() === 'solution' && solutionRepos().length > 0) {
+          <z-panel [title]="'Ausgewählte Repos für dieses Projekt (' + solutionRepos().length + ')'">
+            <button zBtn="primary" size="sm" zPanelActions (click)="proceedToIntegration()">
+              Weiter zu Schritt 2: Abhängigkeiten prüfen
+              <z-icon name="arrow_forward" size="sm" />
+            </button>
+            <div class="ops-check-list">
+              @for (repo of solutionRepos(); track repo.path; let idx = $index) {
+                <div class="ops-check-row">
+                  <div class="z-stack" style="gap: var(--space-1); flex: 1; min-width: 0;">
+                    <div class="z-cluster">
+                      <span class="title-sm">{{ repo.name }}</span>
+                      <span class="caption z-mono z-subtle">{{ repo.path }}</span>
+                      @if (repo.hasClaudeDir) {
+                        <z-badge status="info">.claude geschützt</z-badge>
+                      }
+                    </div>
+                  </div>
+
+                  <div class="z-cluster">
+                    <z-select size="sm">
+                      <select
+                        aria-label="Rolle"
+                        [ngModel]="repo.role"
+                        (ngModelChange)="updateRepoRole(idx, $event)"
+                      >
+                        <option value="backend">Backend (API)</option>
+                        <option value="frontend">Frontend (App)</option>
+                        <option value="ui-lib">UI-Library (Shared, Freigabe)</option>
+                        <option value="service">Service / Infra</option>
+                      </select>
+                    </z-select>
+
+                    <z-select size="sm">
+                      <select
+                        aria-label="Agent-Provider"
+                        [ngModel]="repo.provider"
+                        (ngModelChange)="updateRepoProvider(idx, $event)"
+                      >
+                        @for (p of state.providers(); track p.id) {
+                          <option [value]="p.id">{{ p.name }}</option>
+                        }
+                      </select>
+                    </z-select>
+
+                    <button zBtn="danger" size="sm" type="button" (click)="removeSolutionRepo(idx)">Entfernen</button>
+                  </div>
+                </div>
               }
             </div>
           </z-panel>
@@ -93,7 +173,7 @@ interface SessionTemplate {
 
           @if (scannedRepos().length === 0) {
             <p class="body-sm z-muted" style="margin: 0;">
-              {{ scanningRepos() ? 'Durchsuche typische Projekt-Ordner…' : 'Keine neuen Git-Repos automatisch gefunden — nutze einfach den Ordner-Browser darunter.' }}
+              {{ scanningRepos() ? 'Durchsuche typische Projekt-Ordner…' : 'Keine Git-Repos automatisch gefunden — nutze einfach den Ordner-Browser darunter.' }}
             </p>
           } @else {
             <div class="ops-repo-grid">
@@ -101,15 +181,15 @@ interface SessionTemplate {
                 <button
                   type="button"
                   class="ops-repo-card"
-                  [class.ops-repo-card--selected]="selectedPath === repo.path"
-                  (click)="selectDirEntry(repo)"
+                  [class.ops-repo-card--selected]="isPathSelected(repo.path)"
+                  (click)="onPickDirEntry(repo)"
                 >
                   <div class="ops-pipe-node__head">
                     <span class="title-sm">{{ repo.name }}</span>
-                    @if (repo.registered) {
-                      <z-badge status="info">Schon angelegt</z-badge>
+                    @if (isPathSelected(repo.path)) {
+                      <z-badge status="success" [dot]="true">Hinzugefügt</z-badge>
                     } @else {
-                      <z-badge status="success">Git-Repo</z-badge>
+                      <z-badge status="neutral">Git-Repo</z-badge>
                     }
                   </div>
                   <span class="caption z-mono z-subtle">{{ repo.path }}</span>
@@ -136,8 +216,8 @@ interface SessionTemplate {
               </button>
             }
             @if (browseResult()?.current; as curr) {
-              <button zBtn="primary" size="sm" (click)="selectDirEntry(curr)">
-                Diesen Ordner wählen
+              <button zBtn="primary" size="sm" (click)="onPickDirEntry(curr)">
+                {{ wizardMode() === 'solution' ? '+ Diesen Ordner zum Projekt hinzufügen' : 'Diesen Ordner wählen' }}
               </button>
             }
           </div>
@@ -158,7 +238,7 @@ interface SessionTemplate {
               <div class="caption z-mono z-muted">Aktuell: {{ br.currentPath }}</div>
               <div class="ops-repo-grid">
                 @for (dir of br.directories; track dir.path) {
-                  <div class="ops-repo-card" [class.ops-repo-card--selected]="selectedPath === dir.path">
+                  <div class="ops-repo-card" [class.ops-repo-card--selected]="isPathSelected(dir.path)">
                     <div class="ops-pipe-node__head">
                       <span class="title-sm">{{ dir.name }}</span>
                       @if (dir.isGitRepo) {
@@ -172,7 +252,9 @@ interface SessionTemplate {
                     </div>
                     <div class="z-cluster">
                       <button zBtn="ghost" size="sm" type="button" (click)="browse(dir.path)">Öffnen</button>
-                      <button zBtn="secondary" size="sm" type="button" (click)="selectDirEntry(dir)">Auswählen</button>
+                      <button zBtn="secondary" size="sm" type="button" (click)="onPickDirEntry(dir)">
+                        {{ wizardMode() === 'solution' ? '+ Hinzufügen' : 'Auswählen' }}
+                      </button>
                     </div>
                   </div>
                 }
@@ -180,38 +262,28 @@ interface SessionTemplate {
             }
           </div>
         </z-panel>
-
-        @if (selectedPath) {
-          <div class="z-cluster">
-            <button zBtn="primary" (click)="step.set(1)">
-              Weiter zu Schritt 2: Integration prüfen
-              <z-icon name="arrow_forward" size="sm" />
-            </button>
-            <span class="caption z-mono z-muted">Gewählt: {{ selectedPath }}</span>
-          </div>
-        }
       </div>
     }
 
-    <!-- STEP 1: Project Integration & Guide -->
+    <!-- STEP 1: Project Integration, Dependency Graph & Protection -->
     @if (step() === 1) {
       <div class="z-stack">
-        <z-panel title="Schritt 2: Projekt-Integration &amp; Schutz-Check">
+        <z-panel title="Schritt 2: Projekt-Architektur, Abhängigkeiten &amp; Schutz-Check">
           <div class="z-stack">
-            <z-alert status="info" title="Was Zenit Ops in deinem Projekt anlegt (und was geschützt bleibt)">
-              Zenit Ops erstellt nur leichtgewichtige Koordinationsdateien (<span class="z-mono">AGENTS.md</span>,
-              <span class="z-mono">HANDOFF.md</span>, <span class="z-mono">CONTRACTS.md</span>,
-              <span class="z-mono">.agents/</span>) und ergänzt Ignore-Einträge. Bestehende
-              <span class="z-mono">.claude/</span>-Ordner, <span class="z-mono">CLAUDE.md</span> und dein Quellcode werden
-              <strong>niemals überschrieben oder gelöscht</strong>.
+            <z-alert status="info" title="Saubere Trennung mit automatischer API-Synchronisation">
+              Jedes Repo bekommt seinen eigenen Agenten und behält seinen eigenen Quellcode. Ändert z. B. das
+              <strong>Backend</strong> eine API, übergibt Zenit Ops automatisch nur den kompakten API-Diff ans
+              <strong>Frontend</strong>. Nur das Frontend darf bei Bedarf die Shared UI-Lib (z. B. <strong>zenit-ui</strong>)
+              anfordern — und erst nach deiner Freigabe. Bestehende <span class="z-mono">.claude/</span>-Dateien bleiben
+              überall 100&nbsp;% unberührt.
             </z-alert>
 
             <div class="ops-form-row">
-              <z-field label="Projektname" for="wiz-name">
-                <input zInput id="wiz-name" name="projectName" [(ngModel)]="projectName" />
+              <z-field label="Projektname (z. B. Zenit-Hosting)" for="wiz-name">
+                <input zInput id="wiz-name" name="projectName" [(ngModel)]="projectName" placeholder="Zenit-Hosting" />
               </z-field>
               <z-field label="Gruppe" for="wiz-group">
-                <input zInput id="wiz-group" name="projectGroup" [(ngModel)]="projectGroup" placeholder="Core / Kunden / Infra" />
+                <input zInput id="wiz-group" name="projectGroup" [(ngModel)]="projectGroup" placeholder="Produkte / Kunden" />
               </z-field>
               <z-field label="Standard AI-Provider" for="wiz-provider">
                 <z-select>
@@ -224,32 +296,73 @@ interface SessionTemplate {
               </z-field>
             </div>
 
+            @if (wizardMode() === 'solution') {
+              <div class="z-stack">
+                <div class="title-sm">Automatisch verdrahteter Abhängigkeits-Graph</div>
+                <div class="ops-pipe-chain">
+                  @for (l of computedSolutionLayers(); track l.id; let last = $last) {
+                    <div class="ops-pipe-step">
+                      <article class="ops-pipe-node">
+                        <div class="ops-pipe-node__head">
+                          <span class="title-sm">{{ l.name }}</span>
+                          <z-badge status="info">{{ l.role || 'repo' }}</z-badge>
+                        </div>
+                        <span class="caption z-mono z-subtle">{{ l.path }}</span>
+                        <div class="z-cluster caption z-mono">
+                          <z-badge status="neutral">Agent: {{ l.provider }}</z-badge>
+                          @if (l.requireApproval) {
+                            <z-badge status="warning">Freigabe nötig</z-badge>
+                          }
+                        </div>
+                        <div class="caption z-mono z-muted">
+                          @if (l.triggers.length > 0) {
+                            <div>→ Triggert bei API-Änderung: {{ l.triggers.join(', ') }}</div>
+                          }
+                          @if (l.canRequest.length > 0) {
+                            <div>↔ Darf anfordern: {{ l.canRequest.join(', ') }}</div>
+                          }
+                          @if (l.triggers.length === 0 && l.canRequest.length === 0) {
+                            <div>Isolierte Shared-Ebene (reagiert nur auf Freigabe)</div>
+                          }
+                        </div>
+                      </article>
+                      @if (!last) {
+                        <span class="ops-pipe-connector" aria-hidden="true">→</span>
+                      }
+                    </div>
+                  }
+                </div>
+              </div>
+            }
+
             <div class="ops-check-list">
               <div class="ops-check-row">
                 <div class="z-cluster">
-                  <z-checkbox [(checked)]="runHarness" ariaLabel="1-Klick Harness automatisch anlegen" />
+                  <z-checkbox [(checked)]="runHarness" ariaLabel="1-Klick Harness in allen Repos anlegen" />
                   <div>
-                    <div class="title-sm">1-Klick Harness automatisch anlegen (Empfohlen)</div>
+                    <div class="title-sm">1-Klick Harness in allen beteiligten Repos anlegen</div>
                     <div class="caption z-muted">
-                      Erstellt AGENTS.md, HANDOFF.md, CONTRACTS.md, .agents/agents/*.md &amp; .geminiignore/.agentignore.
+                      Erstellt AGENTS.md, HANDOFF.md, CONTRACTS.md &amp; .agents/ — schützt .claude/ &amp; CLAUDE.md.
                     </div>
                   </div>
                 </div>
                 <z-badge status="success">.claude geschützt</z-badge>
               </div>
 
-              <div class="ops-check-row">
-                <div class="z-cluster">
-                  <z-checkbox [(checked)]="applyPipelinePreset" ariaLabel="Multi-Layer Pipeline-Preset anlegen" />
-                  <div>
-                    <div class="title-sm">Multi-Layer Pipeline-Preset vorbelegen</div>
-                    <div class="caption z-muted">
-                      Richtet automatisch Ebenen (Backend → Frontend ↔ zenit-ui) inkl. Auto-Branch &amp; Zyklusschutz ein.
+              @if (wizardMode() === 'solution') {
+                <div class="ops-check-row">
+                  <div class="z-cluster">
+                    <z-checkbox [(checked)]="triggerOnlyOnAPI" ariaLabel="Frontend nur bei echten API-Änderungen triggern" />
+                    <div>
+                      <div class="title-sm">Smart-Trigger: Nachgelagerte Repos nur bei API-/Contract-Änderungen starten</div>
+                      <div class="caption z-muted">
+                        Bei internen Backend-Refaktorings ohne API-Änderung wird das Frontend automatisch übersprungen (spart Tokens).
+                      </div>
                     </div>
                   </div>
+                  <z-badge status="info">Smart API-Diff</z-badge>
                 </div>
-                <z-badge status="neutral">Optional</z-badge>
-              </div>
+              }
             </div>
 
             <div class="z-cluster">
@@ -267,18 +380,16 @@ interface SessionTemplate {
       </div>
     }
 
-    <!-- STEP 2: Start First Session -->
+    <!-- STEP 2: Start First Session or Cross-Repo Pipeline -->
     @if (step() === 2) {
       <div class="z-stack">
         @if (!hasAnyAvailableProvider()) {
           <z-alert status="warning" title="Hinweis: Noch keine AI-CLI im PATH erkannt">
-            Du kannst das Projekt trotzdem jetzt vollständig einrichten. Installiere danach z. B.
-            <span class="z-mono">claude</span>, <span class="z-mono">codex</span>, <span class="z-mono">gemini</span>
-            oder konfiguriere unter „Provider &amp; Setup“ eine Custom CLI.
+            Du kannst das Projekt trotzdem vollständig einrichten und später unter „Provider &amp; Setup“ eine CLI hinzufügen.
           </z-alert>
         }
 
-        <z-panel title="Schritt 3: Session-Vorlage wählen oder eigenen Auftrag eingeben">
+        <z-panel title="Schritt 3: Erste Session oder Cross-Repo-Feature starten">
           <div class="z-stack">
             <div class="ops-repo-grid">
               @for (tpl of templates; track tpl.id) {
@@ -297,30 +408,8 @@ interface SessionTemplate {
               }
             </div>
 
-            <div class="ops-form-row">
-              <z-field label="Provider für diese Session" for="wiz-s-prov">
-                <z-select>
-                  <select id="wiz-s-prov" name="sessionProvider" [(ngModel)]="selectedProvider">
-                    @for (p of state.providers(); track p.id) {
-                      <option [value]="p.id">{{ p.name }} ({{ p.found ? 'verfügbar' : 'nicht gefunden' }})</option>
-                    }
-                  </select>
-                </z-select>
-              </z-field>
-
-              <z-field label="Session-Modus" for="wiz-s-mode">
-                <z-select>
-                  <select id="wiz-s-mode" name="sessionMode" [(ngModel)]="sessionMode">
-                    <option value="chat">Master-Chat</option>
-                    <option value="round">Arbeitsrunde (HANDOFF.md)</option>
-                    <option value="verifier">Verifier (Build &amp; Tests)</option>
-                  </select>
-                </z-select>
-              </z-field>
-            </div>
-
             <z-field
-              label="Auftrag an den Master-Agenten (leer lassen, um Projekt nur einzurichten)"
+              label="Auftrag / Feature-Ticket (leer lassen, um Projekt nur einzurichten)"
               for="wiz-prompt"
             >
               <textarea
@@ -329,7 +418,7 @@ interface SessionTemplate {
                 name="sessionPrompt"
                 rows="3"
                 [(ngModel)]="sessionPrompt"
-                placeholder="Beschreibe kurz, was der Agent als Erstes tun soll..."
+                placeholder="z. B. Neuen API-Endpunkt für Server-Snapshots im Backend ergänzen und im Frontend anbinden"
               ></textarea>
             </z-field>
 
@@ -346,15 +435,24 @@ interface SessionTemplate {
                 </button>
               }
 
-              <button zBtn="primary" [loading]="submitting()" (click)="finishAndStart(true)">
-                <z-icon name="rocket_launch" size="sm" />
-                {{ existingWorkspaceId ? 'Session jetzt starten' : 'Projekt einrichten & Session starten' }}
-              </button>
-
-              @if (!existingWorkspaceId) {
-                <button zBtn="secondary" [loading]="submitting()" (click)="finishAndStart(false)">
-                  Nur Projekt einrichten
+              @if (wizardMode() === 'solution' && !existingWorkspaceId) {
+                <button zBtn="primary" [loading]="submitting()" (click)="finishAndStart('pipeline')">
+                  <z-icon name="alt_route" size="sm" />
+                  Multi-Repo Projekt anlegen &amp; Pipeline starten
                 </button>
+                <button zBtn="secondary" [loading]="submitting()" (click)="finishAndStart('none')">
+                  Nur Multi-Repo Projekt anlegen
+                </button>
+              } @else {
+                <button zBtn="primary" [loading]="submitting()" (click)="finishAndStart('chat')">
+                  <z-icon name="rocket_launch" size="sm" />
+                  {{ existingWorkspaceId ? 'Session jetzt starten' : 'Projekt einrichten & Session starten' }}
+                </button>
+                @if (!existingWorkspaceId) {
+                  <button zBtn="secondary" [loading]="submitting()" (click)="finishAndStart('none')">
+                    Nur Projekt einrichten
+                  </button>
+                }
               }
             </div>
           </div>
@@ -369,63 +467,151 @@ export class ProjectWizardComponent implements OnInit {
   private readonly toast = inject(ZToast);
   private readonly router = inject(Router);
 
-  readonly steps = ['1. Projekt wählen', '2. Integration & Schutz', '3. Session starten'];
+  readonly modeOptions: ZSegmentOption[] = [
+    { value: 'solution', label: 'Multi-Repo Projekt (Backend + Frontend + UI-Lib)' },
+    { value: 'single', label: 'Einzelnes Repository' },
+  ];
+
+  readonly wizardMode = signal<string>('solution');
+  readonly steps = ['1. Repos wählen', '2. Abhängigkeiten & Schutz', '3. Starten'];
   readonly step = signal<number>(0);
   readonly scanningRepos = signal<boolean>(false);
   readonly scannedRepos = signal<DirEntry[]>([]);
   readonly browseResult = signal<FSBrowseResult | null>(null);
   readonly submitting = signal<boolean>(false);
 
+  readonly solutionRepos = signal<DraftSolutionRepo[]>([]);
+
   manualPath = '';
-  selectedPath = '';
+  selectedSinglePath = '';
   existingWorkspaceId = '';
   projectName = '';
-  projectGroup = 'Core';
+  projectGroup = 'Produkte';
   selectedProvider = 'claude-code';
   runHarness = true;
-  applyPipelinePreset = false;
+  triggerOnlyOnAPI = true;
 
-  selectedTemplateId = 'analyze';
+  selectedTemplateId = 'cross-repo';
   sessionMode: 'chat' | 'round' | 'verifier' = 'chat';
   sessionPrompt =
-    'Analysiere die Projektstruktur, lies AGENTS.md/CONTRACTS.md/HANDOFF.md und schlage einen klaren Plan für die nächsten Schritte vor.';
+    'Analysiere die Projekt-Repos, prüfe bestehende API-Contracts und schlage einen klaren Umsetzungsplan für das nächste Feature vor.';
 
   readonly templates: SessionTemplate[] = [
+    {
+      id: 'cross-repo',
+      label: 'Cross-Repo API + UI Feature',
+      mode: 'chat',
+      description: 'Startet im Backend, erkennt geänderte API-Dateien automatisch und triggert den separaten Frontend-Agenten.',
+      prompt: 'Erweitere die Backend-API um folgendes Feature und aktualisiere anschließend das Frontend inkl. Tests: ',
+    },
     {
       id: 'analyze',
       label: 'Codebase analysieren & Plan',
       mode: 'chat',
-      description: 'Ideal für den Einstieg: Überblick verschaffen, Architektur erfassen & nächste Aufgaben planen.',
-      prompt:
-        'Analysiere die Projektstruktur, lies AGENTS.md/CONTRACTS.md/HANDOFF.md und schlage einen klaren Plan für die nächsten Schritte vor.',
+      description: 'Verschafft Überblick über Struktur, Contracts und schlägt die nächsten Aufgaben vor.',
+      prompt: 'Analysiere die Projektstruktur, lies AGENTS.md/CONTRACTS.md/HANDOFF.md und erstelle einen klaren Plan.',
     },
     {
       id: 'round',
       label: 'Nächste Runde (HANDOFF.md)',
       mode: 'round',
-      description: 'Liest HANDOFF.md & CONTRACTS.md, setzt den nächsten offenen Punkt um und aktualisiert HANDOFF.md.',
+      description: 'Bearbeitet den nächsten offenen Punkt aus HANDOFF.md sauber und aktualisiert den Handoff.',
       prompt: 'Lies HANDOFF.md und CONTRACTS.md, bearbeite den nächsten offenen Punkt sauber und aktualisiere HANDOFF.md.',
     },
     {
       id: 'verifier',
       label: 'Verifier: Build & Tests prüfen',
       mode: 'verifier',
-      description: 'Prüft Build, Tests und git status/diff und liefert einen kompakten PASS/FAIL-Bericht.',
+      description: 'Prüft Build, Test-Suite und git diff und liefert einen klaren PASS/FAIL-Bericht.',
       prompt: 'Prüfe Build, Test-Suite und git status/diff und liefere einen strukturierten PASS/FAIL-Bericht.',
-    },
-    {
-      id: 'feature',
-      label: 'Feature / Bugfix umsetzen',
-      mode: 'chat',
-      description: 'Direkte Aufgabe für den Master-Orchestrator (Auftrag unten frei anpassen).',
-      prompt: 'Setze folgende Änderung sauber und mit Unit-Tests um: ',
     },
   ];
 
   readonly hasAnyAvailableProvider = computed(() => this.state.providers().some((p) => p.found));
 
+  /**
+   * Automatically wires multi-repo dependencies based on role:
+   * - backend  -> triggers frontend (watching API/contract files), canRequest: [] (NO zenit-ui dependency!)
+   * - frontend -> canRequest: [ui-libs..., backends...] (ONLY frontend depends on ui-lib!)
+   * - ui-lib   -> requireApproval: true, autoBranchPrefix: feat/agent-
+   */
+  readonly computedSolutionLayers = computed<LayerConfig[]>(() => {
+    const repos = this.solutionRepos();
+    const frontendIds = repos.filter((r) => r.role === 'frontend').map((r) => r.id);
+    const uiLibIds = repos.filter((r) => r.role === 'ui-lib').map((r) => r.id);
+    const backendIds = repos.filter((r) => r.role === 'backend').map((r) => r.id);
+
+    return repos.map((r) => {
+      if (r.role === 'backend') {
+        return {
+          id: r.id,
+          name: r.name,
+          role: 'backend',
+          path: r.path,
+          provider: r.provider || this.selectedProvider,
+          postHook: r.postHook || 'go test ./...',
+          contractFile: 'CONTRACTS.md',
+          watchPatterns: ['CONTRACTS.md', 'openapi', 'swagger', 'api/', 'routes/', 'handlers/', 'dto/', 'schema'],
+          triggerOnlyOnContractChange: this.triggerOnlyOnAPI,
+          triggers: [...frontendIds],
+          canRequest: [],
+          requireApproval: false,
+          autoBranchPrefix: 'feat/agent-',
+          maxHops: 2,
+        };
+      }
+      if (r.role === 'frontend') {
+        return {
+          id: r.id,
+          name: r.name,
+          role: 'frontend',
+          path: r.path,
+          provider: r.provider || this.selectedProvider,
+          postHook: r.postHook || 'npm run build',
+          contractFile: 'CONTRACTS.md',
+          watchPatterns: ['CONTRACTS.md', 'models', 'api.service'],
+          triggers: [],
+          canRequest: [...uiLibIds, ...backendIds],
+          requireApproval: false,
+          autoBranchPrefix: 'feat/agent-',
+          maxHops: 2,
+        };
+      }
+      if (r.role === 'ui-lib') {
+        return {
+          id: r.id,
+          name: r.name,
+          role: 'ui-lib',
+          path: r.path,
+          provider: r.provider || this.selectedProvider,
+          postHook: r.postHook || 'npm run build:lib',
+          contractFile: 'README.md',
+          watchPatterns: ['public-api', 'tokens.css', 'README.md'],
+          triggers: [],
+          canRequest: [],
+          requireApproval: true,
+          autoBranchPrefix: 'feat/agent-',
+          maxHops: 2,
+        };
+      }
+      return {
+        id: r.id,
+        name: r.name,
+        role: 'service',
+        path: r.path,
+        provider: r.provider || this.selectedProvider,
+        postHook: r.postHook || '',
+        contractFile: 'CONTRACTS.md',
+        triggers: [],
+        canRequest: [...backendIds],
+        requireApproval: false,
+        autoBranchPrefix: 'feat/agent-',
+        maxHops: 2,
+      };
+    });
+  });
+
   async ngOnInit(): Promise<void> {
-    // Pick first available provider automatically
     const available = this.state.providers().find((p) => p.found);
     this.selectedProvider = available?.id ?? this.state.activeProvider() ?? 'claude-code';
     await Promise.all([this.scanRepos(), this.browse('')]);
@@ -453,12 +639,83 @@ export class ProjectWizardComponent implements OnInit {
     }
   }
 
-  selectDirEntry(entry: DirEntry): void {
+  isPathSelected(path: string): boolean {
+    if (this.wizardMode() === 'solution') {
+      return this.solutionRepos().some((r) => r.path === path);
+    }
+    return this.selectedSinglePath === path;
+  }
+
+  onPickDirEntry(entry: DirEntry): void {
     this.existingWorkspaceId = '';
-    this.selectedPath = entry.path;
-    this.projectName = entry.name;
-    this.applyPipelinePreset = entry.techStack.includes('Go') && entry.techStack.includes('Angular');
+    if (this.wizardMode() === 'single') {
+      this.selectedSinglePath = entry.path;
+      this.projectName = entry.name;
+      this.step.set(1);
+      return;
+    }
+
+    // Multi-Repo Solution Mode: toggle/add repo with smart role inference
+    if (this.solutionRepos().some((r) => r.path === entry.path)) {
+      this.solutionRepos.update((list) => list.filter((r) => r.path !== entry.path));
+      return;
+    }
+
+    const role = this.guessRole(entry);
+    const baseId = this.makeLayerId(entry.name, role);
+    const defaultHook =
+      role === 'backend'
+        ? entry.techStack.includes('Go')
+          ? 'go test ./...'
+          : 'npm test'
+        : role === 'ui-lib'
+          ? 'npm run build:lib'
+          : 'npm run build';
+
+    this.solutionRepos.update((list) => [
+      ...list,
+      {
+        id: baseId,
+        name: entry.name,
+        path: entry.path,
+        role,
+        provider: this.selectedProvider,
+        postHook: defaultHook,
+        hasClaudeDir: entry.hasClaudeDir,
+        techStack: entry.techStack,
+      },
+    ]);
+
+    if (!this.projectName) {
+      this.projectName = this.guessSolutionName(entry.name);
+    }
+  }
+
+  proceedToIntegration(): void {
+    if (this.solutionRepos().length === 0) {
+      this.toast.error('Bitte mindestens ein Repository auswählen.');
+      return;
+    }
+    if (!this.projectName.trim()) {
+      this.projectName = this.guessSolutionName(this.solutionRepos()[0].name);
+    }
     this.step.set(1);
+  }
+
+  updateRepoRole(idx: number, role: DraftSolutionRepo['role']): void {
+    this.solutionRepos.update((list) =>
+      list.map((item, i) => (i === idx ? { ...item, role } : item)),
+    );
+  }
+
+  updateRepoProvider(idx: number, provider: string): void {
+    this.solutionRepos.update((list) =>
+      list.map((item, i) => (i === idx ? { ...item, provider } : item)),
+    );
+  }
+
+  removeSolutionRepo(idx: number): void {
+    this.solutionRepos.update((list) => list.filter((_, i) => i !== idx));
   }
 
   pickExistingWorkspace(wsId: string): void {
@@ -466,7 +723,7 @@ export class ProjectWizardComponent implements OnInit {
     const ws = this.state.workspaces().find((w) => w.id === wsId);
     if (ws) {
       this.projectName = ws.name;
-      this.selectedPath = ws.path;
+      this.selectedSinglePath = ws.path;
       this.state.selectWorkspace(ws.id);
     }
     this.step.set(2);
@@ -478,94 +735,101 @@ export class ProjectWizardComponent implements OnInit {
     this.sessionPrompt = tpl.prompt;
   }
 
-  async finishAndStart(startSession: boolean): Promise<void> {
+  async finishAndStart(action: 'none' | 'chat' | 'pipeline'): Promise<void> {
     this.submitting.set(true);
     try {
       let wsId = this.existingWorkspaceId;
 
       if (!wsId) {
-        // Check if path is already registered
-        const existing = this.state.workspaces().find((w) => w.path === this.selectedPath);
-        if (existing) {
-          wsId = existing.id;
-        } else {
-          const ws = await this.api.addWorkspace({
-            name: this.projectName.trim(),
-            path: this.selectedPath.trim(),
-            group: this.projectGroup.trim() || 'Core',
+        if (this.wizardMode() === 'solution') {
+          const layers = this.computedSolutionLayers();
+          if (layers.length === 0) {
+            this.toast.error('Bitte mindestens ein Repository auswählen.');
+            return;
+          }
+          const res = await this.api.createSolution({
+            name: this.projectName.trim() || layers[0].name,
+            group: this.projectGroup.trim() || 'Produkte',
             defaultProvider: this.selectedProvider,
+            setupHarnessAll: this.runHarness,
+            layers,
           });
-          wsId = ws.id;
-        }
-
-        if (this.runHarness) {
-          await this.api.setupHarness(wsId);
-        }
-
-        if (this.applyPipelinePreset) {
-          const preset: LayerConfig[] = [
-            {
-              id: 'backend',
-              name: 'Backend',
-              path: '.',
-              postHook: 'go test ./...',
-              contractFile: 'CONTRACTS.md',
-              triggers: ['frontend'],
-              canRequest: [],
-              requireApproval: false,
-              autoBranchPrefix: 'feat/agent-',
-              maxHops: 2,
-            },
-            {
-              id: 'frontend',
-              name: 'Frontend',
-              path: 'frontend',
-              postHook: 'npm run build',
-              contractFile: 'CONTRACTS.md',
-              triggers: [],
-              canRequest: ['zenit-ui'],
-              requireApproval: false,
-              autoBranchPrefix: 'feat/agent-',
-              maxHops: 2,
-            },
-            {
-              id: 'zenit-ui',
-              name: 'zenit-ui',
-              path: '../zenit-ui',
-              postHook: 'npm run build:lib',
-              contractFile: 'projects/zenit-ui/README.md',
-              triggers: [],
-              canRequest: [],
-              requireApproval: true,
-              autoBranchPrefix: 'feat/agent-',
-              maxHops: 2,
-            },
-          ];
-          await this.api.setLayers(wsId, preset);
+          wsId = res.workspace.id;
+        } else {
+          const existing = this.state.workspaces().find((w) => w.path === this.selectedSinglePath);
+          if (existing) {
+            wsId = existing.id;
+          } else {
+            const ws = await this.api.addWorkspace({
+              name: this.projectName.trim(),
+              path: this.selectedSinglePath.trim(),
+              group: this.projectGroup.trim() || 'Core',
+              defaultProvider: this.selectedProvider,
+            });
+            wsId = ws.id;
+          }
+          if (this.runHarness) {
+            await this.api.setupHarness(wsId);
+          }
         }
 
         await this.state.refreshWorkspaces();
         this.state.selectWorkspace(wsId);
       }
 
-      if (startSession && this.sessionPrompt.trim()) {
+      if (action === 'pipeline' && this.sessionPrompt.trim()) {
+        const layers = this.computedSolutionLayers();
+        const start = layers.find((l) => l.role === 'backend')?.id ?? layers[0]?.id ?? '';
+        const runRes = await this.api.startPipeline(wsId, {
+          startLayer: start,
+          ticket: this.sessionPrompt.trim(),
+          autoRetry: true,
+        });
+        this.state.upsertPipelineRun(runRes.run);
+        this.toast.success('Multi-Repo Projekt angelegt & Cross-Repo-Pipeline gestartet!');
+        await this.router.navigateByUrl('/pipelines');
+        return;
+      }
+
+      if (action === 'chat' && this.sessionPrompt.trim()) {
         await this.api.runJob(wsId, {
           provider: this.selectedProvider,
           mode: this.sessionMode,
           prompt: this.sessionPrompt.trim(),
         });
         await this.state.refreshWorkspaces();
-        this.toast.success('Projekt eingerichtet & Agent-Session gestartet!');
+        this.toast.success('Session gestartet!');
       } else {
         this.toast.success('Projekt erfolgreich eingerichtet!');
       }
 
       await this.router.navigateByUrl('/mission-control');
     } catch (err: unknown) {
-      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Einrichtung oder Session-Start fehlgeschlagen.';
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Einrichtung fehlgeschlagen.';
       this.toast.error(msg);
     } finally {
       this.submitting.set(false);
     }
+  }
+
+  private guessRole(entry: DirEntry): DraftSolutionRepo['role'] {
+    const n = entry.name.toLowerCase();
+    if (n.includes('ui') || n.includes('design') || n.includes('components')) return 'ui-lib';
+    if (n.includes('front') || n.includes('web') || n.includes('app') || entry.techStack.includes('Angular')) return 'frontend';
+    if (n.includes('back') || n.includes('api') || n.includes('server') || entry.techStack.includes('Go') || entry.techStack.includes('Rust')) return 'backend';
+    return 'service';
+  }
+
+  private makeLayerId(name: string, role: string): string {
+    const existing = new Set(this.solutionRepos().map((r) => r.id));
+    let candidate = name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '') || role;
+    if (!existing.has(candidate)) return candidate;
+    let n = 2;
+    while (existing.has(`${candidate}-${n}`)) n++;
+    return `${candidate}-${n}`;
+  }
+
+  private guessSolutionName(repoName: string): string {
+    return repoName.replace(/-(backend|frontend|api|web|ui)$/i, '') || repoName;
   }
 }

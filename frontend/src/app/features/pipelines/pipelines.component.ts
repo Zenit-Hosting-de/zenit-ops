@@ -225,8 +225,14 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                       <article class="ops-pipe-node" [class]="nodeClass(exec?.status ?? 'IDLE')">
                         <div class="ops-pipe-node__head">
                           <div>
-                            <div class="title-sm">{{ l.name }}</div>
+                            <div class="z-cluster">
+                              <span class="title-sm">{{ l.name }}</span>
+                              @if (l.role || exec?.role) {
+                                <z-badge status="neutral">{{ exec?.role || l.role }}</z-badge>
+                              }
+                            </div>
                             <div class="caption z-mono z-subtle">{{ l.id }} · {{ exec?.provider || l.provider || ws.defaultProvider }}</div>
+                            <div class="caption z-mono z-subtle">{{ exec?.repoPath || l.path }}</div>
                           </div>
                           <z-badge [status]="layerBadgeStatus(exec?.status ?? 'IDLE')" [dot]="true">
                             {{ exec?.status ?? 'IDLE' }}
@@ -245,6 +251,12 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                             }
                             @if (l.requireApproval) {
                               <z-badge status="warning">Freigabe nötig</z-badge>
+                            }
+                            @if (l.triggerOnlyOnContractChange) {
+                              <z-badge status="neutral">Nur bei API-Änderung</z-badge>
+                            }
+                            @if (exec?.contractChanged) {
+                              <z-badge status="info">API geändert ({{ exec!.changedApiFiles?.length ?? 0 }})</z-badge>
                             }
                           </div>
 
@@ -273,6 +285,16 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                             </div>
                           }
                         </div>
+
+                        @if (exec?.changedApiFiles && exec!.changedApiFiles!.length > 0) {
+                          <div class="caption z-mono z-muted">
+                            API-Dateien: {{ exec!.changedApiFiles!.join(', ') }}
+                          </div>
+                        }
+
+                        @if (exec?.contractChanged && exec?.contractSnippet) {
+                          <pre class="ops-pipe-log mono-sm">{{ exec!.contractSnippet }}</pre>
+                        }
 
                         @if (exec?.summary) {
                           <p class="caption z-muted" style="margin: 0;">{{ exec!.summary }}</p>
@@ -381,7 +403,12 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                       @for (l of layers(); track l.id; let idx = $index) {
                         <tr>
                           <td>
-                            <div class="title-sm">{{ l.name }}</div>
+                            <div class="z-cluster">
+                              <span class="title-sm">{{ l.name }}</span>
+                              @if (l.role) {
+                                <z-badge status="info">{{ l.role }}</z-badge>
+                              }
+                            </div>
                             <div class="caption z-mono z-subtle">{{ l.id }}</div>
                           </td>
                           <td class="z-mono caption">{{ l.path || '.' }}</td>
@@ -395,6 +422,9 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                             <div class="z-cluster">
                               @if (l.requireApproval) {
                                 <z-badge status="warning">Approval</z-badge>
+                              }
+                              @if (l.triggerOnlyOnContractChange) {
+                                <z-badge status="info">API-Trigger</z-badge>
                               }
                               <z-badge status="neutral">Hops {{ l.maxHops }}</z-badge>
                             </div>
@@ -422,13 +452,25 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                   <z-field label="Anzeigename" for="lc-name">
                     <input zInput id="lc-name" name="name" [(ngModel)]="formName" placeholder="z. B. Backend API" />
                   </z-field>
+                  <z-field label="Rolle im Projekt" for="lc-role">
+                    <z-select>
+                      <select id="lc-role" name="role" [(ngModel)]="formRole">
+                        <option value="">Keine spezifische Rolle</option>
+                        <option value="backend">Backend / API</option>
+                        <option value="frontend">Frontend / Web-App</option>
+                        <option value="ui-lib">UI-Bibliothek (z. B. zenit-ui)</option>
+                        <option value="service">Microservice / Worker</option>
+                        <option value="infra">Infrastruktur / DevOps</option>
+                      </select>
+                    </z-select>
+                  </z-field>
                   <z-field label="Lokaler Pfad (relativ oder absolut)" for="lc-path">
-                    <input zInput id="lc-path" name="path" [mono]="true" [(ngModel)]="formPath" placeholder="z. B. . oder ../zenit-ui" />
+                    <input zInput id="lc-path" name="path" [mono]="true" [(ngModel)]="formPath" placeholder="z. B. /pfad/zu/backend oder ../zenit-ui" />
                   </z-field>
                 </div>
 
                 <div class="ops-form-row">
-                  <z-field label="Provider-Override (optional)" for="lc-provider">
+                  <z-field label="Provider-Override (eigener Agent)" for="lc-provider">
                     <z-select>
                       <select id="lc-provider" name="provider" [(ngModel)]="formProvider">
                         <option value="">Workspace-Standard verwenden</option>
@@ -464,14 +506,23 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                   <z-field label="triggers (kommagetrennte Layer-IDs)" for="lc-triggers" hint="Startet diese Ebenen automatisch nach DONE + grünem postHook.">
                     <input zInput id="lc-triggers" name="triggers" [mono]="true" [(ngModel)]="formTriggers" placeholder="frontend" />
                   </z-field>
-                  <z-field label="canRequest (kommagetrennte Upstream-IDs)" for="lc-req" hint="Upstream-Ebenen, die diese Ebene anfordern darf.">
-                    <input zInput id="lc-req" name="canRequest" [mono]="true" [(ngModel)]="formCanRequest" placeholder="zenit-ui" />
+                  <z-field label="canRequest (kommagetrennte Upstream-IDs)" for="lc-req" hint="Upstream-Ebenen, die diese Ebene anfordern darf (z. B. Frontend → zenit-ui, aber Backend nicht).">
+                    <input zInput id="lc-req" name="canRequest" [mono]="true" [(ngModel)]="formCanRequest" placeholder="zenit-ui, backend" />
+                  </z-field>
+                  <z-field label="watchPatterns (API-/Contract-Pfade)" for="lc-watch" hint="Kommagetrennte Pfade/Muster für automatische API-Diff-Erkennung (z. B. api/, openapi, dto).">
+                    <input zInput id="lc-watch" name="watchPatterns" [mono]="true" [(ngModel)]="formWatchPatterns" placeholder="api/, routes/, openapi, dto, CONTRACTS.md" />
                   </z-field>
                 </div>
 
-                <div class="z-cluster">
-                  <z-toggle [(checked)]="formRequireApproval" ariaLabel="Freigabe vor Start erforderlich" />
-                  <span class="body-sm">Freigabe vor Start erforderlich (<code>requireApproval</code> — empfohlen für Shared Libraries)</span>
+                <div class="z-stack">
+                  <div class="z-cluster">
+                    <z-toggle [(checked)]="formTriggerOnlyOnContractChange" ariaLabel="Downstream nur bei API-Änderung starten" />
+                    <span class="body-sm">Downstream nur bei API-/Contract-Änderung triggern (<code>triggerOnlyOnContractChange</code> — spart Tokens bei rein internen Refactorings)</span>
+                  </div>
+                  <div class="z-cluster">
+                    <z-toggle [(checked)]="formRequireApproval" ariaLabel="Freigabe vor Start erforderlich" />
+                    <span class="body-sm">Freigabe vor Start erforderlich (<code>requireApproval</code> — empfohlen für Shared Libraries wie zenit-ui)</span>
+                  </div>
                 </div>
 
                 <div class="z-cluster">
@@ -508,11 +559,14 @@ export class PipelinesComponent {
   // Layer editor form fields
   formId = '';
   formName = '';
+  formRole = '';
   formPath = '.';
   formProvider = '';
   formModel = '';
   formPostHook = '';
   formContractFile = 'CONTRACTS.md';
+  formWatchPatterns = '';
+  formTriggerOnlyOnContractChange = false;
   formTriggers = '';
   formCanRequest = '';
   formRequireApproval = false;
@@ -655,11 +709,14 @@ export class PipelinesComponent {
       {
         id: 'backend',
         name: 'Backend',
+        role: 'backend',
         path: '.',
         provider: '',
         model: '',
         postHook: 'go test ./...',
         contractFile: 'CONTRACTS.md',
+        watchPatterns: ['api/', 'internal/server/', 'routes/', 'handlers/', 'dto/', 'openapi', 'swagger', 'CONTRACTS.md'],
+        triggerOnlyOnContractChange: true,
         triggers: ['frontend'],
         canRequest: [],
         requireApproval: false,
@@ -669,13 +726,16 @@ export class PipelinesComponent {
       {
         id: 'frontend',
         name: 'Frontend',
+        role: 'frontend',
         path: 'frontend',
         provider: '',
         model: '',
         postHook: 'npm run build',
         contractFile: 'CONTRACTS.md',
+        watchPatterns: ['src/app/core/', 'CONTRACTS.md'],
+        triggerOnlyOnContractChange: false,
         triggers: [],
-        canRequest: ['zenit-ui'],
+        canRequest: ['zenit-ui', 'backend'],
         requireApproval: false,
         autoBranchPrefix: 'feat/agent-',
         maxHops: 2,
@@ -683,11 +743,14 @@ export class PipelinesComponent {
       {
         id: 'zenit-ui',
         name: 'zenit-ui',
+        role: 'ui-lib',
         path: '../zenit-ui',
         provider: '',
         model: '',
         postHook: 'npm run build:lib',
         contractFile: 'projects/zenit-ui/README.md',
+        watchPatterns: ['projects/zenit-ui/', 'src/', 'styles/'],
+        triggerOnlyOnContractChange: false,
         triggers: [],
         canRequest: [],
         requireApproval: true,
@@ -704,11 +767,14 @@ export class PipelinesComponent {
     this.editingExisting.set(true);
     this.formId = l.id;
     this.formName = l.name;
+    this.formRole = l.role ?? '';
     this.formPath = l.path;
     this.formProvider = l.provider ?? '';
     this.formModel = l.model ?? '';
     this.formPostHook = l.postHook ?? '';
     this.formContractFile = l.contractFile ?? '';
+    this.formWatchPatterns = (l.watchPatterns ?? []).join(', ');
+    this.formTriggerOnlyOnContractChange = Boolean(l.triggerOnlyOnContractChange);
     this.formTriggers = (l.triggers ?? []).join(', ');
     this.formCanRequest = (l.canRequest ?? []).join(', ');
     this.formRequireApproval = l.requireApproval;
@@ -725,11 +791,14 @@ export class PipelinesComponent {
     const cfg: LayerConfig = {
       id,
       name: this.formName.trim() || id,
+      role: this.formRole.trim(),
       path: this.formPath.trim() || '.',
       provider: this.formProvider.trim(),
       model: this.formModel.trim(),
       postHook: this.formPostHook.trim(),
       contractFile: this.formContractFile.trim(),
+      watchPatterns: this.splitCSV(this.formWatchPatterns),
+      triggerOnlyOnContractChange: this.formTriggerOnlyOnContractChange,
       triggers: this.splitCSV(this.formTriggers),
       canRequest: this.splitCSV(this.formCanRequest),
       requireApproval: this.formRequireApproval,
@@ -760,11 +829,14 @@ export class PipelinesComponent {
     this.editingExisting.set(false);
     this.formId = '';
     this.formName = '';
+    this.formRole = '';
     this.formPath = '.';
     this.formProvider = '';
     this.formModel = '';
     this.formPostHook = '';
     this.formContractFile = 'CONTRACTS.md';
+    this.formWatchPatterns = '';
+    this.formTriggerOnlyOnContractChange = false;
     this.formTriggers = '';
     this.formCanRequest = '';
     this.formRequireApproval = false;
@@ -812,6 +884,7 @@ export class PipelinesComponent {
       case 'FAILED_HOOK':
       case 'ABORTED':
         return 'ops-pipe-node--failed';
+      case 'SKIPPED':
       default:
         return '';
     }
@@ -833,6 +906,7 @@ export class PipelinesComponent {
       case 'FAILED_HOOK':
       case 'ABORTED':
         return 'danger';
+      case 'SKIPPED':
       default:
         return 'neutral';
     }

@@ -17,6 +17,7 @@ import {
   K8sOverview,
   K8sPodInfo,
   LayerConfig,
+  LayerRepoStatus,
   PipelineRun,
   PolicyConfig,
   ProviderStatus,
@@ -327,6 +328,41 @@ export class ApiService {
   deleteRuleFile(workspaceId: string, name: string): Promise<{ deleted: string }> {
     return firstValueFrom(
       this.http.delete<{ deleted: string }>(`/api/workspaces/${workspaceId}/rules/${encodeURIComponent(name)}`),
+    );
+  }
+
+  createSolution(payload: {
+    name: string;
+    group: string;
+    defaultProvider: string;
+    setupHarnessAll: boolean;
+    layers: LayerConfig[];
+  }): Promise<{ workspace: Workspace }> {
+    return firstValueFrom(this.http.post<{ workspace: Workspace }>('/api/workspaces/solution', payload));
+  }
+
+  getMultiGitStatus(workspaceId: string): Promise<{ repos: LayerRepoStatus[] }> {
+    return firstValueFrom(
+      this.http.get<{ repos: LayerRepoStatus[] }>(`/api/workspaces/${workspaceId}/multi-git`),
+    );
+  }
+
+  setupLayerHarness(workspaceId: string, layerId: string): Promise<HarnessResult> {
+    return firstValueFrom(
+      this.http.post<HarnessResult>(`/api/workspaces/${workspaceId}/layers/${encodeURIComponent(layerId)}/harness`, {}),
+    );
+  }
+
+  runLayerJob(
+    workspaceId: string,
+    layerId: string,
+    payload: { provider?: string; mode: string; prompt: string },
+  ): Promise<{ job: Job; layer: LayerConfig; runtime: WorkspaceRuntimeState }> {
+    return firstValueFrom(
+      this.http.post<{ job: Job; layer: LayerConfig; runtime: WorkspaceRuntimeState }>(
+        `/api/workspaces/${workspaceId}/layers/${encodeURIComponent(layerId)}/run`,
+        payload,
+      ),
     );
   }
 }

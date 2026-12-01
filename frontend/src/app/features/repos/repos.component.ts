@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, effect, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import {
   ZAlert,
   ZBadge,
@@ -17,12 +18,13 @@ import {
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
-import { HarnessResult, RepoStatus, Workspace } from '../../core/models';
+import { HarnessResult, LayerRepoStatus, RepoStatus, Workspace } from '../../core/models';
 
 @Component({
   selector: 'app-repos',
   imports: [
     FormsModule,
+    RouterLink,
     ZPageHeader,
     ZPanel,
     ZPanelActions,
@@ -40,10 +42,15 @@ import { HarnessResult, RepoStatus, Workspace } from '../../core/models';
   template: `
     <z-page-header
       title="Repos, Workspaces & Harness"
-      sub="Lokale Git-Repositories verwalten, 1-Klick Harness einrichten (Claude-Dateien geschützt) und Git-Aktionen ausführen"
-    />
+      sub="Lokale Git-Repositories & Multi-Repo-Projekte verwalten, 1-Klick Harness einrichten (Claude-Dateien geschützt) und Git-Aktionen ausführen"
+    >
+      <a zBtn="primary" size="sm" routerLink="/setup">
+        <z-icon name="account_tree" size="sm" />
+        Multi-Repo-Projekt einrichten
+      </a>
+    </z-page-header>
 
-    <z-panel title="Lokales Repository / Workspace hinzufügen">
+    <z-panel title="Einzelnes Repository / Workspace schnell hinzufügen">
       <form class="z-stack" (ngSubmit)="addWorkspace()">
         <div class="ops-form-row">
           <z-field label="Name" for="ws-name">
@@ -76,14 +83,14 @@ import { HarnessResult, RepoStatus, Workspace } from '../../core/models';
       </form>
     </z-panel>
 
-    <z-panel title="Registrierte Workspaces">
+    <z-panel title="Registrierte Projekte & Workspaces">
       <z-table-container ariaLabel="Workspaces">
         <table zTable>
           <thead>
             <tr>
-              <th>Workspace</th>
+              <th>Projekt / Workspace</th>
               <th>Gruppe</th>
-              <th>Pfad</th>
+              <th>Pfad / Repos</th>
               <th>Harness / Schutz</th>
               <th>Aktionen</th>
             </tr>
@@ -97,9 +104,14 @@ import { HarnessResult, RepoStatus, Workspace } from '../../core/models';
               @for (ws of state.workspaces(); track ws.id) {
                 <tr>
                   <td>
-                    <button zBtn="ghost" size="sm" (click)="state.selectWorkspace(ws.id)">
-                      {{ ws.name }}
-                    </button>
+                    <div class="z-cluster">
+                      <button zBtn="ghost" size="sm" (click)="state.selectWorkspace(ws.id)">
+                        {{ ws.name }}
+                      </button>
+                      @if (ws.layers && ws.layers.length > 1) {
+                        <z-badge status="info">{{ ws.layers.length }} Repos</z-badge>
+                      }
+                    </div>
                   </td>
                   <td>{{ ws.group }}</td>
                   <td class="z-mono caption">{{ ws.path }}</td>
@@ -135,12 +147,112 @@ import { HarnessResult, RepoStatus, Workspace } from '../../core/models';
 
     @if (lastHarnessResult(); as res) {
       <z-alert status="success" title="1-Klick Harness-Setup abgeschlossen (.claude/ & CLAUDE.md unberührt)">
-        Erstellt: {{ res.created.join(', ') || 'keine' }} · Aktualisiert: {{ res.updated.join(', ') || 'keine' }} · Übersprungen: {{ res.skipped.length }}
+        Pfad: {{ res.workspacePath }} · Erstellt: {{ res.created.join(', ') || 'keine' }} · Aktualisiert: {{ res.updated.join(', ') || 'keine' }} · Übersprungen: {{ res.skipped.length }}
       </z-alert>
     }
 
     @if (state.selectedWorkspace(); as activeWs) {
-      <z-panel [title]="'Git-Integration — ' + activeWs.name">
+      @if (multiRepos().length > 0) {
+        <z-panel [title]="'Verknüpfte Repos im Projekt — ' + activeWs.name + ' (' + multiRepos().length + ' Ebenen)'">
+          <div class="z-cluster" zPanelActions>
+            <button zBtn="secondary" size="sm" [loading]="loadingMulti()" (click)="loadMultiGit(activeWs.id)">
+              Alle Repos aktualisieren
+            </button>
+            <a zBtn="ghost" size="sm" routerLink="/pipelines">Abhängigkeiten bearbeiten</a>
+          </div>
+
+          <z-table-container ariaLabel="Verknüpfte Repositories im Multi-Repo-Projekt">
+            <table zTable>
+              <thead>
+                <tr>
+                  <th>Repo / Rolle</th>
+                  <th>Eigener Agent</th>
+                  <th>Abhängigkeiten</th>
+                  <th>Git-Status</th>
+                  <th>Harness / Schutz</th>
+                  <th>Aktion</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (repo of multiRepos(); track repo.layer.id) {
+                  <tr>
+                    <td>
+                      <div class="z-cluster">
+                        <span class="title-sm">{{ repo.layer.name }}</span>
+                        @if (repo.layer.role) {
+                          <z-badge status="info">{{ repo.layer.role }}</z-badge>
+                        }
+                      </div>
+                      <div class="caption z-mono z-subtle">{{ repo.resolvedPath }}</div>
+                    </td>
+                    <td class="z-mono caption">
+                      {{ repo.layer.provider || activeWs.defaultProvider }}
+                      @if (repo.layer.model) {
+                        <div class="z-subtle">{{ repo.layer.model }}</div>
+                      }
+                    </td>
+                    <td class="z-mono caption">
+                      @if (repo.layer.triggers.length > 0) {
+                        <div>→ {{ repo.layer.triggers.join(', ') }}</div>
+                      }
+                      @if (repo.layer.canRequest.length > 0) {
+                        <div>↔ req: {{ repo.layer.canRequest.join(', ') }}</div>
+                      }
+                      @if (repo.layer.triggerOnlyOnContractChange) {
+                        <z-badge status="neutral">Nur bei API-Änderung</z-badge>
+                      }
+                      @if (repo.layer.requireApproval) {
+                        <z-badge status="warning">Freigabe nötig</z-badge>
+                      }
+                    </td>
+                    <td>
+                      @if (!repo.git.isGitRepo) {
+                        <z-badge status="warning">Kein Git</z-badge>
+                      } @else {
+                        <div class="z-cluster">
+                          <z-badge status="info">{{ repo.git.branch }}</z-badge>
+                          @if (repo.git.clean) {
+                            <z-badge status="success" [dot]="true">Sauber</z-badge>
+                          } @else {
+                            <z-badge status="warning" [dot]="true">{{ repo.git.changedFiles.length }} geändert</z-badge>
+                          }
+                        </div>
+                        @if (repo.git.lastCommit; as c) {
+                          <div class="caption z-mono z-subtle">{{ c.short }} — {{ c.subject }}</div>
+                        }
+                      }
+                    </td>
+                    <td>
+                      <div class="z-cluster">
+                        @if (repo.hasHarness) {
+                          <z-badge status="success">Harness OK</z-badge>
+                        } @else {
+                          <z-badge status="neutral">Ohne Harness</z-badge>
+                        }
+                        @if (repo.hasClaudeDir) {
+                          <z-badge status="info">.claude geschützt</z-badge>
+                        }
+                      </div>
+                    </td>
+                    <td>
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        [loading]="settingUpLayer() === repo.layer.id"
+                        (click)="runLayerHarnessSetup(activeWs.id, repo.layer.id, repo.layer.name)"
+                      >
+                        Harness
+                      </button>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </z-table-container>
+        </z-panel>
+      }
+
+      <z-panel [title]="'Primäres Git-Repository — ' + activeWs.name">
         <div class="z-cluster" zPanelActions>
           <button zBtn="secondary" size="sm" (click)="loadGit(activeWs.id)">Status laden</button>
           <button zBtn="primary" size="sm" (click)="runGitAction('wip')">WIP-Commit</button>
@@ -218,6 +330,9 @@ export class ReposComponent {
   readonly adding = signal(false);
 
   readonly gitStatus = signal<RepoStatus | null>(null);
+  readonly multiRepos = signal<LayerRepoStatus[]>([]);
+  readonly loadingMulti = signal(false);
+  readonly settingUpLayer = signal<string | null>(null);
   readonly diffOutput = signal<string>('');
   readonly lastHarnessResult = signal<HarnessResult | null>(null);
 
@@ -226,8 +341,10 @@ export class ReposComponent {
       const ws = this.state.selectedWorkspace();
       if (ws) {
         void this.loadGit(ws.id);
+        void this.loadMultiGit(ws.id);
       } else {
         this.gitStatus.set(null);
+        this.multiRepos.set([]);
         this.diffOutput.set('');
       }
     });
@@ -274,10 +391,39 @@ export class ReposComponent {
       const res = await this.api.setupHarness(ws.id);
       this.lastHarnessResult.set(res);
       await this.state.refreshWorkspaces();
+      await this.loadMultiGit(ws.id);
       this.toast.success(`Harness für „${ws.name}“ eingerichtet (.claude/ geschützt).`);
     } catch (err: unknown) {
       const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Harness-Setup fehlgeschlagen.';
       this.toast.error(msg);
+    }
+  }
+
+  async runLayerHarnessSetup(workspaceId: string, layerId: string, layerName: string): Promise<void> {
+    this.settingUpLayer.set(layerId);
+    try {
+      const res = await this.api.setupLayerHarness(workspaceId, layerId);
+      this.lastHarnessResult.set(res);
+      await this.loadMultiGit(workspaceId);
+      await this.state.refreshWorkspaces();
+      this.toast.success(`Harness für Repo „${layerName}“ eingerichtet (.claude/ geschützt).`);
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Layer-Harness fehlgeschlagen.';
+      this.toast.error(msg);
+    } finally {
+      this.settingUpLayer.set(null);
+    }
+  }
+
+  async loadMultiGit(workspaceId: string): Promise<void> {
+    this.loadingMulti.set(true);
+    try {
+      const res = await this.api.getMultiGitStatus(workspaceId);
+      this.multiRepos.set(res.repos ?? []);
+    } catch {
+      this.multiRepos.set([]);
+    } finally {
+      this.loadingMulti.set(false);
     }
   }
 
@@ -312,6 +458,7 @@ export class ReposComponent {
             : await this.api.gitPush(ws.id);
       this.toast.success(`Git ${res.action}: ${res.output || 'OK'}`);
       await this.loadGit(ws.id);
+      await this.loadMultiGit(ws.id);
     } catch (err: unknown) {
       const msg = (err as { error?: { output?: string; error?: string } })?.error?.output ?? 'Git-Aktion fehlgeschlagen.';
       this.toast.error(msg);

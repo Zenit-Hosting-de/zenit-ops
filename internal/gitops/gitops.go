@@ -332,3 +332,109 @@ func sanitizeBranchSuffix(s string) string {
 	return out
 }
 
+// ContractDiffResult summarizes detected API/contract file changes in a repository.
+type ContractDiffResult struct {
+	HasContractChange bool     `json:"hasContractChange"`
+	ChangedFiles      []string `json:"changedFiles"`
+	DiffExcerpt       string   `json:"diffExcerpt"`
+}
+
+// ContractDiff inspects working-tree and HEAD changes in repoPath and extracts a compact
+// unified diff limited strictly to contractFile and files matching watchPatterns.
+// This lets downstream repos (e.g. Frontend) receive exact API changes from Backend
+// without exposing unrelated internal source code.
+func ContractDiff(ctx context.Context, repoPath, contractFile string, watchPatterns []string) ContractDiffResult {
+	res := ContractDiffResult{
+		ChangedFiles: []string{},
+	}
+	st := Status(ctx, repoPath)
+	if !st.IsGitRepo {
+		return res
+	}
+
+	// Build normalized match patterns
+	patterns := make([]string, 0, len(watchPatterns)+1)
+	if cf := strings.TrimSpace(contractFile); cf != "" {
+		patterns = append(patterns, strings.ToLower(filepath.ToSlash(cf)))
+	}
+	for _, p := range watchPatterns {
+		if v := strings.ToLower(strings.TrimSpace(filepath.ToSlash(p))); v != "" {
+			patterns = append(patterns, v)
+		}
+	}
+	if len(patterns) == 0 {
+		patterns = []string{"contracts.md", "openapi", "swagger", "api/", "dto/", "routes/", "schema"}
+	}
+
+	matchesPattern := func(path string) bool {
+		lp := strings.ToLower(filepath.ToSlash(strings.TrimSpace(path)))
+		for _, pat := range patterns {
+			if lp == pat || strings.Contains(lp, pat) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Collect changed files from working tree (git status -s)
+	seen := make(map[string]bool)
+	for _, fc := range st.ChangedFiles {
+		if matchesPattern(fc.Path) && !seen[fc.Path] {
+			seen[fc.Path] = true
+			res.ChangedFiles = append(res.ChangedFiles, fc.Path)
+		}
+	}
+
+	// Also inspect the latest commit diff if working tree is clean (agent may have committed!)
+	usedLastCommit := false
+	if len(res.ChangedFiles) == 0 {
+		if namesOut, err := runGit(ctx, repoPath, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"); err == nil {
+			for _, line := range strings.Split(strings.TrimSpace(namesOut), "\n") {
+				f := strings.TrimSpace(line)
+				if f != "" && matchesPattern(f) && !seen[f] {
+					seen[f] = true
+					res.ChangedFiles = append(res.ChangedFiles, f)
+					usedLastCommit = true
+				}
+			}
+		}
+	}
+
+	if len(res.ChangedFiles) == 0 {
+		return res
+	}
+	res.HasContractChange = true
+
+	var diffBuf strings.Builder
+	for _, f := range res.ChangedFiles {
+		var chunk string
+		if usedLastCommit {
+			if out, err := runGit(ctx, repoPath, "show", "--format=", "HEAD", "--", f); err == nil {
+				chunk = out
+			}
+		} else {
+			if out, err := Diff(ctx, repoPath, f); err == nil && strings.TrimSpace(out) != "" {
+				chunk = out
+			} else if raw, err := os.ReadFile(filepath.Join(repoPath, f)); err == nil {
+				// Untracked newly created API/contract file
+				chunk = fmt.Sprintf("+++ new file: %s\n%s\n", f, string(raw))
+			}
+		}
+		if strings.TrimSpace(chunk) != "" {
+			diffBuf.WriteString(chunk)
+			diffBuf.WriteString("\n")
+		}
+		if diffBuf.Len() >= 3200 {
+			break
+		}
+	}
+
+	excerpt := strings.TrimSpace(diffBuf.String())
+	if len(excerpt) > 3200 {
+		excerpt = excerpt[:3200] + "\n... [API-Diff gekürzt]"
+	}
+	res.DiffExcerpt = excerpt
+	return res
+}
+
+

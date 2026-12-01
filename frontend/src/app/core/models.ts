@@ -66,16 +66,27 @@ export interface WorkspaceRuntimeState {
 export interface LayerConfig {
   id: string;
   name: string;
+  role?: string;
   path: string;
   provider?: string;
   model?: string;
   postHook?: string;
   contractFile?: string;
+  watchPatterns?: string[];
+  triggerOnlyOnContractChange?: boolean;
   triggers: string[];
   canRequest: string[];
   requireApproval: boolean;
   autoBranchPrefix?: string;
   maxHops: number;
+}
+
+export interface LayerRepoStatus {
+  layer: LayerConfig;
+  resolvedPath: string;
+  hasHarness: boolean;
+  hasClaudeDir: boolean;
+  git: RepoStatus;
 }
 
 export type LayerState =
@@ -89,7 +100,8 @@ export type LayerState =
   | 'FAILED'
   | 'FAILED_HOOK'
   | 'BLOCKED'
-  | 'ABORTED';
+  | 'ABORTED'
+  | 'SKIPPED';
 
 export type RunStatus =
   | 'RUNNING'
@@ -118,6 +130,8 @@ export interface TransitionRecord {
 export interface LayerExecution {
   layerId: string;
   layerName: string;
+  role?: string;
+  repoPath?: string;
   status: LayerState;
   provider: string;
   model?: string;
@@ -132,6 +146,8 @@ export interface LayerExecution {
   lastError?: string;
   retryCount: number;
   upstreamRequest?: string;
+  contractChanged?: boolean;
+  changedApiFiles?: string[];
   contractSnippet?: string;
 }
 

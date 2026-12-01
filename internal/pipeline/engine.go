@@ -140,6 +140,8 @@ func (e *Engine) StartRun(ws config.Workspace, req StartRequest) (*PipelineRun, 
 		execMap[l.ID] = &LayerExecution{
 			LayerID:   l.ID,
 			LayerName: l.Name,
+			Role:      l.Role,
+			RepoPath:  resolveLayerDir(ws.Path, l.Path),
 			Status:    StateIdle,
 			Provider:  prov,
 			Model:     l.Model,
@@ -725,8 +727,16 @@ func (e *Engine) handleDone(
 		e.mu.Unlock()
 	}
 
-	// Read contract snippet for compact downstream handoff (never foreign source code)
-	contractExcerpt := outcome.ContractDiff
+	// Extract real git API/Contract diff from this repository (never passing foreign internal source code)
+	diffRes := gitops.ContractDiff(runCtx, layerDir, layerCfg.ContractFile, layerCfg.WatchPatterns)
+	contractChanged := diffRes.HasContractChange || strings.TrimSpace(outcome.ContractDiff) != ""
+	contractExcerpt := strings.TrimSpace(outcome.ContractDiff)
+	if diffRes.DiffExcerpt != "" {
+		if contractExcerpt != "" {
+			contractExcerpt += "\n\n"
+		}
+		contractExcerpt += fmt.Sprintf("Geänderte API-/Contract-Dateien (%s):\n%s", strings.Join(diffRes.ChangedFiles, ", "), diffRes.DiffExcerpt)
+	}
 	if contractExcerpt == "" {
 		contractExcerpt = readContractExcerpt(layerDir, layerCfg.ContractFile)
 	}
@@ -735,8 +745,14 @@ func (e *Engine) handleDone(
 	e.mu.Lock()
 	le.FinishedAt = time.Now().UTC()
 	le.RuntimeSec = le.FinishedAt.Sub(le.StartedAt).Seconds()
+	le.ContractChanged = contractChanged
+	le.ChangedAPIFiles = append([]string(nil), diffRes.ChangedFiles...)
 	le.ContractSnippet = contractExcerpt
-	e.transitionLocked(rt, layerCfg.ID, StateDone, fmt.Sprintf("Ebene %s abgeschlossen", layerCfg.Name))
+	doneMsg := fmt.Sprintf("Ebene %s abgeschlossen", layerCfg.Name)
+	if len(diffRes.ChangedFiles) > 0 {
+		doneMsg = fmt.Sprintf("Ebene %s abgeschlossen — API-/Contract-Änderung erkannt (%s)", layerCfg.Name, strings.Join(diffRes.ChangedFiles, ", "))
+	}
+	e.transitionLocked(rt, layerCfg.ID, StateDone, doneMsg)
 
 	// Case A: Was this layer fulfilling a NEEDS_UPSTREAM request? Resume caller!
 	if n := len(rt.resumeStack); n > 0 && rt.resumeStack[n-1].TargetLayerID == layerCfg.ID {
@@ -752,12 +768,27 @@ func (e *Engine) handleDone(
 		snap := cloneRun(rt.run)
 		e.mu.Unlock()
 
-		e.emitPipelineEvent(wsID, layerCfg.ID, le.Provider, StateDone, fmt.Sprintf("%s abgeschlossen — starte frische Session für %s", layerCfg.Name, frame.CallerLayerID), snap)
+		e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateDone, fmt.Sprintf("%s abgeschlossen — starte frische Session für %s", layerCfg.Name, frame.CallerLayerID), snap)
 		go e.runLayer(rt, frame.CallerLayerID)
 		return
 	}
 
-	// Case B: Fire configured downstream triggers
+	// Case B: Optional smart skip when TriggerOnlyOnContractChange is active and no API/contract files changed
+	if layerCfg.TriggerOnlyOnContractChange && !contractChanged && len(layerCfg.Triggers) > 0 {
+		for _, trigID := range layerCfg.Triggers {
+			if _, exists := rt.layerConfigs[trigID]; exists {
+				e.transitionLocked(rt, trigID, StateSkipped, fmt.Sprintf("Übersprungen: Keine API-/Contract-Änderung in %s erkannt", layerCfg.Name))
+			}
+		}
+		rt.run.Status = RunDone
+		rt.run.FinishedAt = time.Now().UTC()
+		snap := cloneRun(rt.run)
+		e.mu.Unlock()
+		e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateDone, fmt.Sprintf("Keine API-/Contract-Änderung in %s — nachgelagerte Ebenen übersprungen.", layerCfg.Name), snap)
+		return
+	}
+
+	// Case C: Fire configured downstream triggers
 	var nextTriggers []string
 	for _, trigID := range layerCfg.Triggers {
 		if _, exists := rt.layerConfigs[trigID]; !exists {
@@ -773,7 +804,7 @@ func (e *Engine) handleDone(
 				e.transitionLocked(rt, trigID, StateAborted, msg)
 				snap := cloneRun(rt.run)
 				e.mu.Unlock()
-				e.emitPipelineEvent(wsID, trigID, le.Provider, StateAborted, msg, snap)
+				e.emitPipelineEvent(wsID, trigID, prov, StateAborted, msg, snap)
 				return
 			}
 			rt.run.HopCount++
@@ -792,14 +823,14 @@ func (e *Engine) handleDone(
 		rt.run.FinishedAt = time.Now().UTC()
 		snap := cloneRun(rt.run)
 		e.mu.Unlock()
-		e.emitPipelineEvent(wsID, layerCfg.ID, le.Provider, StateDone, fmt.Sprintf("Pipeline %s erfolgreich abgeschlossen.", rt.run.ID), snap)
+		e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateDone, fmt.Sprintf("Pipeline %s erfolgreich abgeschlossen.", rt.run.ID), snap)
 		return
 	}
 
 	snap := cloneRun(rt.run)
 	e.mu.Unlock()
 
-	e.emitPipelineEvent(wsID, layerCfg.ID, le.Provider, StateDone, fmt.Sprintf("%s abgeschlossen — triggere %s", layerCfg.Name, strings.Join(nextTriggers, ", ")), snap)
+	e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateDone, fmt.Sprintf("%s abgeschlossen — triggere %s", layerCfg.Name, strings.Join(nextTriggers, ", ")), snap)
 
 	// Run triggered downstream layers sequentially to guarantee deterministic state
 	go func() {
@@ -967,6 +998,9 @@ func cloneRun(src *PipelineRun) *PipelineRun {
 	cp.Layers = make(map[string]*LayerExecution, len(src.Layers))
 	for k, v := range src.Layers {
 		lcp := *v
+		if v.ChangedAPIFiles != nil {
+			lcp.ChangedAPIFiles = append([]string(nil), v.ChangedAPIFiles...)
+		}
 		cp.Layers[k] = &lcp
 	}
 	if src.PendingApproval != nil {
