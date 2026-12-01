@@ -3,11 +3,15 @@ import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import {
   AgentFile,
+  APIExecuteRequest,
+  APIExecuteResponse,
+  APIStudioState,
   AutomationKind,
   BrowserConsoleEntry,
   BrowserDOMSnapshot,
   BrowserNavigateResult,
   BrowserNetworkError,
+  BrowserPageAuditReport,
   BrowserStatusInfo,
   BrowserTestRunResult,
   BrowserTestScenario,
@@ -73,6 +77,7 @@ import {
   RepoStatus,
   RuleFile,
   RuleItem,
+  SavedAPIRequest,
   ScheduledTask,
   ScriptRunResult,
   ServiceLogLine,
@@ -91,6 +96,8 @@ import {
   WorkflowTemplate,
   Workspace,
   WorkspaceAuditReport,
+  WorkspaceBundle,
+  WorkspaceBundleImportResult,
   WorkspaceMemory,
   WorkspaceOptimizeReport,
   WorkspaceRuntimeState,
@@ -1417,5 +1424,97 @@ export class ApiService {
       this.http.post<MCPToolCallResult>(`/api/workspaces/${workspaceId}/mcp/call`, payload),
     );
   }
+
+  // --- v1.3.0: API Studio, Browser A11y/Perf Audits & Team Blueprints ---
+
+  getAPIStudioState(workspaceId: string): Promise<APIStudioState> {
+    return firstValueFrom(
+      this.http.get<APIStudioState>(`/api/workspaces/${workspaceId}/api-studio/state`),
+    );
+  }
+
+  executeAPIRequest(workspaceId: string, payload: APIExecuteRequest): Promise<APIExecuteResponse> {
+    return firstValueFrom(
+      this.http.post<APIExecuteResponse>(`/api/workspaces/${workspaceId}/api-studio/execute`, payload),
+    );
+  }
+
+  saveAPIRequest(workspaceId: string, payload: Partial<SavedAPIRequest>): Promise<{ request: SavedAPIRequest }> {
+    return firstValueFrom(
+      this.http.post<{ request: SavedAPIRequest }>(`/api/workspaces/${workspaceId}/api-studio/saved`, payload),
+    );
+  }
+
+  deleteSavedAPIRequest(workspaceId: string, requestId: string): Promise<{ deleted: string }> {
+    return firstValueFrom(
+      this.http.delete<{ deleted: string }>(
+        `/api/workspaces/${workspaceId}/api-studio/saved/${encodeURIComponent(requestId)}`,
+      ),
+    );
+  }
+
+  debugAPIResponseWithAI(
+    workspaceId: string,
+    payload: {
+      method: string;
+      url: string;
+      statusCode: number;
+      responseBody?: string;
+      routeFile?: string;
+      routeLine?: number;
+      focus?: string;
+    },
+  ): Promise<{ job: Job; runtime: WorkspaceRuntimeState }> {
+    return firstValueFrom(
+      this.http.post<{ job: Job; runtime: WorkspaceRuntimeState }>(
+        `/api/workspaces/${workspaceId}/api-studio/ai-debug`,
+        payload,
+      ),
+    );
+  }
+
+  runBrowserAudit(url = ''): Promise<BrowserPageAuditReport> {
+    return firstValueFrom(
+      this.http.post<BrowserPageAuditReport>('/api/browser/audit', { url }),
+    );
+  }
+
+  fixBrowserAuditWithAI(
+    workspaceId: string,
+    payload: { report: BrowserPageAuditReport; focus?: string; provider?: string; model?: string },
+  ): Promise<{ job: Job; runtime: WorkspaceRuntimeState }> {
+    return firstValueFrom(
+      this.http.post<{ job: Job; runtime: WorkspaceRuntimeState }>(
+        `/api/workspaces/${workspaceId}/browser/audit-fix`,
+        payload,
+      ),
+    );
+  }
+
+  exportWorkspaceSnapshot(workspaceId: string): Promise<WorkspaceBundle> {
+    return firstValueFrom(
+      this.http.get<WorkspaceBundle>(`/api/workspaces/${workspaceId}/snapshot/export`),
+    );
+  }
+
+  importWorkspaceSnapshot(
+    workspaceId: string,
+    payload: {
+      bundle: WorkspaceBundle;
+      importPolicy: boolean;
+      importMemory: boolean;
+      importServices: boolean;
+      importApiRequests: boolean;
+      dryRun?: boolean;
+    },
+  ): Promise<WorkspaceBundleImportResult> {
+    return firstValueFrom(
+      this.http.post<WorkspaceBundleImportResult>(
+        `/api/workspaces/${workspaceId}/snapshot/import`,
+        payload,
+      ),
+    );
+  }
 }
+
 

@@ -1606,3 +1606,172 @@ export interface MCPToolCallResult {
   output: unknown;
   error?: string;
 }
+
+// --- v1.3.0: API Endpoint Studio, Browser A11y/Perf Audit & Secret-Free Team Blueprints ---
+
+export interface DiscoveredRoute {
+  id: string;
+  method: string;
+  path: string;
+  framework: string;
+  handler?: string;
+  file: string;
+  line: number;
+  layerName?: string;
+  description?: string;
+}
+
+export interface APIAssertionSpec {
+  type: 'status_eq' | 'status_2xx' | 'body_contains' | 'json_field_eq' | 'latency_lt_ms' | 'header_exists' | string;
+  target?: string;
+  expected?: string;
+}
+
+export interface APIAssertionResult {
+  spec: APIAssertionSpec;
+  passed: boolean;
+  actual: string;
+  message: string;
+}
+
+export interface APIExecuteRequest {
+  name?: string;
+  method: string;
+  url: string;
+  headers?: Record<string, string>;
+  body?: string;
+  timeoutMs?: number;
+  assertions?: APIAssertionSpec[];
+  saveToHistory?: boolean;
+}
+
+export interface APIExecuteResponse {
+  id: string;
+  timestamp: string;
+  method: string;
+  url: string;
+  statusCode: number;
+  statusText: string;
+  latencyMs: number;
+  sizeBytes: number;
+  headers: Record<string, string>;
+  body: string;
+  bodyTruncated: boolean;
+  isJson: boolean;
+  assertions: APIAssertionResult[];
+  allPassed: boolean;
+  error?: string;
+}
+
+export interface SavedAPIRequest {
+  id: string;
+  name: string;
+  group?: string;
+  method: string;
+  url: string;
+  headers?: Record<string, string>;
+  body?: string;
+  assertions?: APIAssertionSpec[];
+  updatedAt: string;
+}
+
+export interface APIHistoryEntry {
+  id: string;
+  timestamp: string;
+  method: string;
+  url: string;
+  statusCode: number;
+  latencyMs: number;
+  allPassed: boolean;
+  error?: string;
+}
+
+export interface APIStudioState {
+  workspaceId: string;
+  baseUrlHint: string;
+  routes: DiscoveredRoute[];
+  saved: SavedAPIRequest[];
+  history: APIHistoryEntry[];
+}
+
+export interface BrowserAuditFinding {
+  id: string;
+  category: 'a11y' | 'performance' | 'seo' | 'hygiene' | string;
+  severity: 'critical' | 'warning' | 'info' | string;
+  title: string;
+  detail: string;
+  selector?: string;
+  count?: number;
+}
+
+export interface BrowserAuditMetrics {
+  ttfbMs: number;
+  domContentLoadedMs: number;
+  loadTimeMs: number;
+  domNodeCount: number;
+  resourceCount: number;
+  imageCount: number;
+  missingAltImages: number;
+  unlabeledControls: number;
+  duplicateIdCount: number;
+  headingCount: number;
+  h1Count: number;
+  consoleErrors: number;
+  networkErrors: number;
+}
+
+export interface BrowserPageAuditReport {
+  url: string;
+  title: string;
+  lang: string;
+  hasViewport: boolean;
+  auditedAt: string;
+  durationMs: number;
+  overallScore: number;
+  a11yScore: number;
+  perfScore: number;
+  hygieneScore: number;
+  grade: string;
+  metrics: BrowserAuditMetrics;
+  findings: BrowserAuditFinding[];
+  summary: string;
+}
+
+export interface PortableLayer {
+  id: string;
+  name: string;
+  role: string;
+  relativePath: string;
+  provider?: string;
+  model?: string;
+  effort?: string;
+  defaultBranch?: string;
+}
+
+export interface WorkspaceBundle {
+  schemaVersion: string;
+  exportedAt: string;
+  sourceVersion: string;
+  workspaceName: string;
+  group?: string;
+  description?: string;
+  defaultProvider?: string;
+  policy: PolicyConfig;
+  layers: PortableLayer[];
+  pinnedMemory: MemoryEntry[];
+  customServices: CreateServiceRequest[];
+  savedRequests: SavedAPIRequest[];
+  redactedNotes: string[];
+}
+
+export interface WorkspaceBundleImportResult {
+  dryRun: boolean;
+  policyUpdated: boolean;
+  memoryImported: number;
+  memorySkipped: number;
+  servicesAdded: number;
+  requestsAdded: number;
+  warnings: string[];
+  message: string;
+}
+

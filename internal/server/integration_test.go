@@ -700,11 +700,11 @@ func TestIntegrationFullWorkstationAPI(t *testing.T) {
 		t.Fatalf("expected 0 automation schedules after delete, got %d", len(listAutoAfter.Schedules))
 	}
 
-	// 11. GET /api/mcp/info -> returns all 24 MCP tools (including browser, envarch, devstack, worktree & envvault tools) and all 5 client config snippets
+	// 11. GET /api/mcp/info -> returns all 27 MCP tools (including browser, envarch, devstack, worktree, envvault, api-studio & browser-audit tools) and all 5 client config snippets
 	mcpRaw := env.doJSON(t, http.MethodGet, "/api/mcp/info?workspaceId="+wsID, nil, http.StatusOK)
 	mcpInfo := decodeJSON[mcp.Info](t, mcpRaw)
-	if len(mcpInfo.Tools) != 24 {
-		t.Fatalf("expected 24 MCP tools, got %d", len(mcpInfo.Tools))
+	if len(mcpInfo.Tools) != 27 {
+		t.Fatalf("expected 27 MCP tools, got %d", len(mcpInfo.Tools))
 	}
 	toolSet := make(map[string]bool, len(mcpInfo.Tools))
 	for _, tool := range mcpInfo.Tools {
@@ -719,6 +719,7 @@ func TestIntegrationFullWorkstationAPI(t *testing.T) {
 		"zenit_browser_screenshot",
 		"zenit_browser_console",
 		"zenit_browser_test",
+		"zenit_browser_audit",
 		"zenit_env_analyze",
 		"zenit_env_status",
 		"zenit_service_list",
@@ -726,6 +727,8 @@ func TestIntegrationFullWorkstationAPI(t *testing.T) {
 		"zenit_worktree_list",
 		"zenit_worktree_create",
 		"zenit_env_check",
+		"zenit_api_routes",
+		"zenit_api_request",
 	}
 	for _, name := range wantTools {
 		if !toolSet[name] {

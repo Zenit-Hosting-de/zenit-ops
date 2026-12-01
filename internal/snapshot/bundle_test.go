@@ -1,0 +1,597 @@
+package snapshot
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/apistudio"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/devstack"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
+)
+
+func TestExportWorkspace_SecretFreeAndPortable(t *testing.T) {
+	baseDir := t.TempDir()
+	dataDir := filepath.Join(baseDir, "data")
+	wsRoot := filepath.Join(baseDir, "my-workspace")
+	backendDir := filepath.Join(wsRoot, "backend")
+	externalRepoDir := filepath.Join(baseDir, "external-ui")
+
+	for _, dir := range []string{wsRoot, backendDir, externalRepoDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+
+	// Create a package.json so devstack auto-discovers a service — export must exclude auto-discovered services.
+	pkgJSON := `{"name":"demo-app","scripts":{"dev":"vite --port 5173"}}`
+	if err := os.WriteFile(filepath.Join(wsRoot, "package.json"), []byte(pkgJSON), 0o644); err != nil {
+		t.Fatalf("write package.json: %v", err)
+	}
+
+	memStore, err := memory.NewStore(dataDir)
+	if err != nil {
+		t.Fatalf("memory.NewStore: %v", err)
+	}
+	devMgr := devstack.NewManager(dataDir, nil)
+	apiStore := apistudio.NewStore(dataDir)
+
+	policy := config.DefaultPolicy()
+	policy.ResponseLanguage = "en"
+	policy.AllowDirectPush = false
+	policy.CustomRules = []config.RuleItem{
+		{
+			ID:          "rule-1",
+			Title:       "Use strict mode",
+			Category:    "code-quality",
+			Severity:    "must",
+			Enabled:     true,
+			Instruction: "Always run go test -race before merge.",
+		},
+	}
+
+	ws := config.Workspace{
+		ID:              "ws-export-1",
+		Name:            "Zenit Platform",
+		Path:            wsRoot,
+		Group:           "Core",
+		Description:     "Multi-repo test workspace",
+		DefaultProvider: "claude-code",
+		Policy:          &policy,
+		Layers: []config.LayerConfig{
+			{
+				ID:       "root",
+				Name:     "Root",
+				Role:     "infra",
+				Path:     wsRoot,
+				Provider: "claude-code",
+			},
+			{
+				ID:       "backend",
+				Name:     "Backend API",
+				Role:     "backend",
+				Path:     backendDir,
+				Provider: "codex",
+				Model:    "gpt-5",
+				Effort:   "high",
+			},
+			{
+				ID:       "external",
+				Name:     "External UI",
+				Role:     "frontend",
+				Path:     externalRepoDir,
+				Provider: "gemini-cli",
+			},
+		},
+	}
+
+	// Add pinned memory (containing secret patterns that must be redacted) + unpinned memory (must be excluded).
+	secretGH := "ghp_SuperSecretGitHubToken987654321"
+	secretSK := "sk-ant-api03-SuperSecretAnthropicKey12345"
+	secretAWS := "AKIAIOSFODNN7EXAMPLE"
+	secretPEM := "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1234567890\n-----END RSA PRIVATE KEY-----"
+
+	if _, err := memStore.Create(ws.ID, memory.Entry{
+		Type:    memory.TypeADR,
+		Title:   "ADR-001 Auth Architecture",
+		Content: "Never commit " + secretGH + " or " + secretSK + " or " + secretAWS + "\n" + secretPEM,
+		Tags:    []string{"security", "auth"},
+		Pinned:  true,
+		Source:  "manual",
+	}); err != nil {
+		t.Fatalf("memStore.Create pinned: %v", err)
+	}
+	if _, err := memStore.Create(ws.ID, memory.Entry{
+		Type:    memory.TypeGotcha,
+		Title:   "Transient Note",
+		Content: "Not pinned, should not be exported",
+		Pinned:  false,
+	}); err != nil {
+		t.Fatalf("memStore.Create unpinned: %v", err)
+	}
+
+	// Add a custom service with secret env vars and an absolute working directory inside wsRoot.
+	serviceSecret := "SUPER_SECRET_DB_PASSWORD_VALUE"
+	if _, err := devMgr.SaveCustomService(ws, devstack.CreateServiceRequest{
+		ID:         "custom-worker",
+		Name:       "Background Worker",
+		Category:   "worker",
+		Command:    "go run ./cmd/worker",
+		WorkingDir: backendDir,
+		Port:       8091,
+		HealthURL:  "http://127.0.0.1:8091/health",
+		Env: map[string]string{
+			"DATABASE_PASSWORD": serviceSecret,
+			"OPENAI_API_KEY":    "sk-live-secret999999",
+		},
+	}); err != nil {
+		t.Fatalf("devMgr.SaveCustomService: %v", err)
+	}
+
+	// Add a saved API Studio request with sensitive headers and a normal header.
+	authSecret := "Bearer ultra-secret-jwt-token"
+	apiKeySecret := "secret-api-key-value"
+	if _, err := apiStore.SaveRequest(ws.ID, apistudio.SavedRequest{
+		ID:     "req-health",
+		Name:   "Health Check",
+		Group:  "Core",
+		Method: "POST",
+		URL:    "http://127.0.0.1:8091/api/v1/check",
+		Headers: map[string]string{
+			"Accept":        "application/json",
+			"Authorization": authSecret,
+			"X-API-Key":     apiKeySecret,
+			"Cookie":        "session=secret-cookie",
+		},
+		Body: `{"ping":true}`,
+	}); err != nil {
+		t.Fatalf("apiStore.SaveRequest: %v", err)
+	}
+
+	bundle := ExportWorkspace(ws, "1.3.0", memStore, devMgr, apiStore)
+
+	// Validate core schema metadata.
+	if bundle.SchemaVersion != BundleSchemaVersion {
+		t.Fatalf("SchemaVersion = %q, want %q", bundle.SchemaVersion, BundleSchemaVersion)
+	}
+	if bundle.ExportedAt.IsZero() {
+		t.Fatal("ExportedAt should be set")
+	}
+	if bundle.SourceVersion != "1.3.0" {
+		t.Fatalf("SourceVersion = %q, want %q", bundle.SourceVersion, "1.3.0")
+	}
+	if bundle.WorkspaceName != "Zenit Platform" || bundle.Group != "Core" {
+		t.Fatalf("unexpected workspace metadata: %+v", bundle)
+	}
+
+	// Validate portable relative layer paths.
+	if len(bundle.Layers) != 3 {
+		t.Fatalf("len(Layers) = %d, want 3", len(bundle.Layers))
+	}
+	wantPaths := map[string]string{
+		"root":     ".",
+		"backend":  "backend",
+		"external": "external-ui",
+	}
+	for _, layer := range bundle.Layers {
+		want, ok := wantPaths[layer.ID]
+		if !ok {
+			t.Fatalf("unexpected layer ID %q", layer.ID)
+		}
+		if layer.RelativePath != want {
+			t.Errorf("layer %q RelativePath = %q, want %q", layer.ID, layer.RelativePath, want)
+		}
+		if filepath.IsAbs(layer.RelativePath) {
+			t.Errorf("layer %q leaked absolute path: %q", layer.ID, layer.RelativePath)
+		}
+	}
+
+	// Validate pinned memory only + secret redaction.
+	if len(bundle.PinnedMemory) != 1 {
+		t.Fatalf("len(PinnedMemory) = %d, want 1", len(bundle.PinnedMemory))
+	}
+	if bundle.PinnedMemory[0].Title != "ADR-001 Auth Architecture" {
+		t.Errorf("unexpected pinned memory title: %q", bundle.PinnedMemory[0].Title)
+	}
+	if !strings.Contains(bundle.PinnedMemory[0].Content, "[REDACTED]") {
+		t.Errorf("expected redacted placeholder in memory content, got: %q", bundle.PinnedMemory[0].Content)
+	}
+
+	// Validate custom services only (auto-discovered excluded), env nil, relative workingDir.
+	if len(bundle.CustomServices) != 1 {
+		t.Fatalf("len(CustomServices) = %d, want 1 (auto-discovered must be excluded)", len(bundle.CustomServices))
+	}
+	svc := bundle.CustomServices[0]
+	if svc.Name != "Background Worker" {
+		t.Errorf("service name = %q, want Background Worker", svc.Name)
+	}
+	if svc.WorkingDir != "backend" {
+		t.Errorf("service WorkingDir = %q, want %q", svc.WorkingDir, "backend")
+	}
+	if svc.Env != nil {
+		t.Errorf("service Env must be nil in exported bundle, got %+v", svc.Env)
+	}
+
+	// Validate saved API Studio requests + header redaction.
+	if len(bundle.SavedRequests) != 1 {
+		t.Fatalf("len(SavedRequests) = %d, want 1", len(bundle.SavedRequests))
+	}
+	savedReq := bundle.SavedRequests[0]
+	if savedReq.Headers["Accept"] != "application/json" {
+		t.Errorf("Accept header = %q, want application/json", savedReq.Headers["Accept"])
+	}
+	for _, sensitive := range []string{"Authorization", "X-API-Key", "Cookie"} {
+		if savedReq.Headers[sensitive] != "[REDACTED]" {
+			t.Errorf("header %q = %q, want [REDACTED]", sensitive, savedReq.Headers[sensitive])
+		}
+	}
+
+	// Validate RedactedNotes non-empty and in German.
+	if len(bundle.RedactedNotes) == 0 {
+		t.Fatal("RedactedNotes must not be empty")
+	}
+
+	// Marshal entire bundle to JSON and assert ZERO temp-dir or secret leakage anywhere!
+	rawJSON, err := json.Marshal(bundle)
+	if err != nil {
+		t.Fatalf("json.Marshal(bundle): %v", err)
+	}
+	jsonStr := string(rawJSON)
+	forbidden := []string{
+		baseDir,
+		wsRoot,
+		secretGH,
+		secretSK,
+		secretAWS,
+		"MIIEpAIBAAKCAQEA1234567890",
+		serviceSecret,
+		"sk-live-secret999999",
+		authSecret,
+		apiKeySecret,
+		"secret-cookie",
+	}
+	for _, needle := range forbidden {
+		if strings.Contains(jsonStr, needle) {
+			t.Errorf("exported bundle JSON leaked forbidden string %q", needle)
+		}
+	}
+}
+
+func TestExportWorkspace_NilStoresGuaranteesNonNilSlices(t *testing.T) {
+	ws := config.Workspace{
+		ID:   "ws-empty",
+		Name: "Empty",
+		Path: t.TempDir(),
+	}
+	bundle := ExportWorkspace(ws, "1.3.0", nil, nil, nil)
+
+	if bundle.Layers == nil || bundle.PinnedMemory == nil || bundle.CustomServices == nil ||
+		bundle.SavedRequests == nil || bundle.RedactedNotes == nil {
+		t.Fatalf("all bundle slices must be non-nil: %+v", bundle)
+	}
+}
+
+func TestImportWorkspace_DryRunRealAndIdempotentReImport(t *testing.T) {
+	baseDir := t.TempDir()
+	dataDir := filepath.Join(baseDir, "data")
+	wsRoot := filepath.Join(baseDir, "target-ws")
+	backendDir := filepath.Join(wsRoot, "backend")
+	if err := os.MkdirAll(backendDir, 0o755); err != nil {
+		t.Fatalf("mkdir backend: %v", err)
+	}
+
+	cfgStore, err := config.NewStore(dataDir)
+	if err != nil {
+		t.Fatalf("config.NewStore: %v", err)
+	}
+	ws, err := cfgStore.AddWorkspace("Target WS", wsRoot, "Team", "claude-code")
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	memStore, err := memory.NewStore(dataDir)
+	if err != nil {
+		t.Fatalf("memory.NewStore: %v", err)
+	}
+	devMgr := devstack.NewManager(dataDir, nil)
+	apiStore := apistudio.NewStore(dataDir)
+
+	importedPolicy := config.DefaultPolicy()
+	importedPolicy.ResponseLanguage = "en"
+	importedPolicy.CommitStyle = "freeform"
+	importedPolicy.CustomRules = []config.RuleItem{
+		{
+			ID:          "rule-team-1",
+			Title:       "Team Lint",
+			Category:    "code-quality",
+			Severity:    "must",
+			Enabled:     true,
+			Instruction: "Run go vet before every commit.",
+		},
+	}
+
+	bundle := WorkspaceBundle{
+		SchemaVersion: BundleSchemaVersion,
+		WorkspaceName: "Source WS",
+		Policy:        importedPolicy,
+		PinnedMemory: []memory.Entry{
+			{
+				Type:    memory.TypeADR,
+				Title:   "ADR-010 Event Bus",
+				Content: "All async modules communicate over internal/bus.",
+				Tags:    []string{"architecture"},
+				Pinned:  true,
+				Source:  "manual",
+			},
+			{
+				Type:    memory.TypeConvention,
+				Title:   "API Versioning",
+				Content: "All REST endpoints live under /api/.",
+				Tags:    []string{"api"},
+				Pinned:  true,
+			},
+		},
+		CustomServices: []devstack.CreateServiceRequest{
+			{
+				ID:         "custom-api",
+				Name:       "API Server",
+				Category:   "backend",
+				Command:    "go run ./cmd/api",
+				WorkingDir: "backend",
+				Port:       8088,
+				Env: map[string]string{
+					"INJECTED_SECRET": "must-be-ignored",
+				},
+			},
+		},
+		SavedRequests: []apistudio.SavedRequest{
+			{
+				ID:     "sr-1",
+				Name:   "Status",
+				Method: "GET",
+				URL:    "http://127.0.0.1:8088/health",
+				Headers: map[string]string{
+					"Authorization": "Bearer raw-token-should-be-redacted",
+					"Accept":        "application/json",
+				},
+			},
+		},
+	}
+
+	req := ImportRequest{
+		Bundle:            bundle,
+		ImportPolicy:      true,
+		ImportMemory:      true,
+		ImportServices:    true,
+		ImportAPIRequests: true,
+		DryRun:            true,
+	}
+
+	// 1. Dry-Run must report exact counts and perform ZERO side effects.
+	dryRes, err := ImportWorkspace(ws, req, cfgStore, memStore, devMgr, apiStore)
+	if err != nil {
+		t.Fatalf("ImportWorkspace(dryRun) error: %v", err)
+	}
+	if !dryRes.DryRun {
+		t.Error("expected dryRes.DryRun == true")
+	}
+	if !dryRes.PolicyUpdated {
+		t.Error("expected dryRes.PolicyUpdated == true")
+	}
+	if dryRes.MemoryImported != 2 || dryRes.MemorySkipped != 0 {
+		t.Errorf("dryRun memory counts = (%d, %d), want (2, 0)", dryRes.MemoryImported, dryRes.MemorySkipped)
+	}
+	if dryRes.ServicesAdded != 1 {
+		t.Errorf("dryRun ServicesAdded = %d, want 1", dryRes.ServicesAdded)
+	}
+	if dryRes.RequestsAdded != 1 {
+		t.Errorf("dryRun RequestsAdded = %d, want 1", dryRes.RequestsAdded)
+	}
+	if dryRes.Warnings == nil {
+		t.Fatal("dryRes.Warnings must be non-nil")
+	}
+	if !strings.Contains(dryRes.Message, "Trockenlauf") {
+		t.Errorf("expected German dry-run message, got %q", dryRes.Message)
+	}
+
+	// Assert ZERO side effects after Dry-Run.
+	gotPolicy, err := cfgStore.GetPolicy(ws.ID)
+	if err != nil {
+		t.Fatalf("GetPolicy after dry-run: %v", err)
+	}
+	if gotPolicy.ResponseLanguage != "de" || len(gotPolicy.CustomRules) != 0 {
+		t.Errorf("dry-run modified policy! got: %+v", gotPolicy)
+	}
+	if len(memStore.List(ws.ID, "")) != 0 {
+		t.Errorf("dry-run wrote memory entries!")
+	}
+	if len(devMgr.Snapshot(ws).Services) != 0 {
+		t.Errorf("dry-run wrote custom services!")
+	}
+	if len(apiStore.ListSaved(ws.ID)) != 0 {
+		t.Errorf("dry-run wrote saved API requests!")
+	}
+
+	// 2. Real Import applies all changes cleanly.
+	req.DryRun = false
+	realRes, err := ImportWorkspace(ws, req, cfgStore, memStore, devMgr, apiStore)
+	if err != nil {
+		t.Fatalf("ImportWorkspace(real) error: %v", err)
+	}
+	if realRes.DryRun {
+		t.Error("expected realRes.DryRun == false")
+	}
+	if !realRes.PolicyUpdated || realRes.MemoryImported != 2 || realRes.MemorySkipped != 0 ||
+		realRes.ServicesAdded != 1 || realRes.RequestsAdded != 1 {
+		t.Fatalf("unexpected real import result: %+v", realRes)
+	}
+	if realRes.Warnings == nil || len(realRes.Warnings) == 0 {
+		t.Errorf("expected warning about ignored service env map, got %+v", realRes.Warnings)
+	}
+
+	// Verify persisted state.
+	gotPolicy, err = cfgStore.GetPolicy(ws.ID)
+	if err != nil {
+		t.Fatalf("GetPolicy after real import: %v", err)
+	}
+	if gotPolicy.ResponseLanguage != "en" || len(gotPolicy.CustomRules) != 1 {
+		t.Errorf("policy not persisted properly: %+v", gotPolicy)
+	}
+
+	gotMem := memStore.List(ws.ID, "")
+	if len(gotMem) != 2 {
+		t.Fatalf("memStore count = %d, want 2", len(gotMem))
+	}
+
+	gotServices := devMgr.Snapshot(ws).Services
+	if len(gotServices) != 1 {
+		t.Fatalf("devMgr services count = %d, want 1", len(gotServices))
+	}
+	if gotServices[0].Spec.WorkingDir != backendDir {
+		t.Errorf("service WorkingDir = %q, want %q", gotServices[0].Spec.WorkingDir, backendDir)
+	}
+	if len(gotServices[0].Spec.Env) != 0 {
+		t.Errorf("imported service Env must be ignored/empty, got %+v", gotServices[0].Spec.Env)
+	}
+
+	gotReqs := apiStore.ListSaved(ws.ID)
+	if len(gotReqs) != 1 {
+		t.Fatalf("apiStore saved count = %d, want 1", len(gotReqs))
+	}
+	if gotReqs[0].Headers["Authorization"] != "[REDACTED]" {
+		t.Errorf("Authorization header = %q, want [REDACTED]", gotReqs[0].Headers["Authorization"])
+	}
+	if gotReqs[0].Headers["Accept"] != "application/json" {
+		t.Errorf("Accept header = %q, want application/json", gotReqs[0].Headers["Accept"])
+	}
+
+	// 3. Idempotent Re-Import deduplicates memory by normalized lowercase title.
+	// Also vary casing/spacing of titles to verify normalized deduplication.
+	req.Bundle.PinnedMemory[0].Title = "  adr-010   event bus  "
+	reRes, err := ImportWorkspace(ws, req, cfgStore, memStore, devMgr, apiStore)
+	if err != nil {
+		t.Fatalf("ImportWorkspace(re-import) error: %v", err)
+	}
+	if reRes.MemoryImported != 0 || reRes.MemorySkipped != 2 {
+		t.Errorf("re-import memory counts = (%d, %d), want (0, 2)", reRes.MemoryImported, reRes.MemorySkipped)
+	}
+	if len(memStore.List(ws.ID, "")) != 2 {
+		t.Errorf("re-import duplicated memory entries; count = %d", len(memStore.List(ws.ID, "")))
+	}
+}
+
+func TestImportWorkspace_InvalidSchemaRejected(t *testing.T) {
+	ws := config.Workspace{
+		ID:   "ws-schema-test",
+		Name: "Schema Test",
+		Path: t.TempDir(),
+	}
+
+	cases := []struct {
+		name   string
+		schema string
+	}{
+		{name: "empty schema", schema: ""},
+		{name: "whitespace schema", schema: "   "},
+		{name: "unsupported version", schema: "zenit-ops-blueprint/v99"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ImportWorkspace(ws, ImportRequest{
+				Bundle: WorkspaceBundle{SchemaVersion: tc.schema},
+			}, nil, nil, nil, nil)
+			if err == nil {
+				t.Fatalf("expected error for schema %q, got nil", tc.schema)
+			}
+		})
+	}
+}
+
+func TestImportWorkspace_PathTraversalAndProtectedClaudePathRejected(t *testing.T) {
+	baseDir := t.TempDir()
+	dataDir := filepath.Join(baseDir, "data")
+	wsRoot := filepath.Join(baseDir, "ws")
+	validSub := filepath.Join(wsRoot, "services", "api")
+	if err := os.MkdirAll(validSub, 0o755); err != nil {
+		t.Fatalf("mkdir validSub: %v", err)
+	}
+
+	ws := config.Workspace{
+		ID:   "ws-sec-test",
+		Name: "Security Test",
+		Path: wsRoot,
+	}
+	devMgr := devstack.NewManager(dataDir, nil)
+
+	bundle := WorkspaceBundle{
+		SchemaVersion: BundleSchemaVersion,
+		CustomServices: []devstack.CreateServiceRequest{
+			{
+				Name:       "Traversal Parent",
+				Command:    "echo evil",
+				WorkingDir: "../../etc",
+			},
+			{
+				Name:       "Traversal Nested",
+				Command:    "echo evil",
+				WorkingDir: "services/../../outside",
+			},
+			{
+				Name:       "Traversal Windows Style",
+				Command:    "echo evil",
+				WorkingDir: `..\..\etc`,
+			},
+			{
+				Name:       "Absolute Path Injection",
+				Command:    "echo evil",
+				WorkingDir: "/etc",
+			},
+			{
+				Name:       "Claude Dir Protected",
+				Command:    "echo evil",
+				WorkingDir: ".claude/hooks",
+			},
+			{
+				Name:       "Claude File Protected",
+				Command:    "echo evil",
+				WorkingDir: "sub/CLAUDE.md",
+			},
+			{
+				Name:       "Valid API Service",
+				Command:    "go run ./cmd/api",
+				WorkingDir: "services/api",
+				Port:       8080,
+			},
+		},
+	}
+
+	res, err := ImportWorkspace(ws, ImportRequest{
+		Bundle:         bundle,
+		ImportServices: true,
+		DryRun:         false,
+	}, nil, nil, devMgr, nil)
+	if err != nil {
+		t.Fatalf("ImportWorkspace unexpected error: %v", err)
+	}
+
+	if res.ServicesAdded != 1 {
+		t.Fatalf("ServicesAdded = %d, want 1 (all 6 unsafe services must be blocked)", res.ServicesAdded)
+	}
+	if len(res.Warnings) != 6 {
+		t.Fatalf("len(Warnings) = %d, want 6; warnings = %#v", len(res.Warnings), res.Warnings)
+	}
+
+	snap := devMgr.Snapshot(ws)
+	if len(snap.Services) != 1 {
+		t.Fatalf("persisted services count = %d, want 1", len(snap.Services))
+	}
+	if snap.Services[0].Spec.Name != "Valid API Service" {
+		t.Errorf("persisted service = %q, want Valid API Service", snap.Services[0].Spec.Name)
+	}
+	if snap.Services[0].Spec.WorkingDir != validSub {
+		t.Errorf("persisted WorkingDir = %q, want %q", snap.Services[0].Spec.WorkingDir, validSub)
+	}
+}

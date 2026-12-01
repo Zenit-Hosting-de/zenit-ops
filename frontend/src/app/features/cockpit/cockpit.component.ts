@@ -7,6 +7,7 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import {
   ZAlert,
@@ -15,10 +16,13 @@ import {
   ZBadge,
   ZBadgeStatus,
   ZButton,
+  ZCheckbox,
   ZDisclosure,
   ZEmptyAction,
   ZEmptyState,
+  ZField,
   ZIcon,
+  ZInput,
   ZMetric,
   ZMetrics,
   ZPageHeader,
@@ -38,6 +42,8 @@ import {
   QualityCheckResult,
   QualityReport,
   WorkspaceAuditReport,
+  WorkspaceBundle,
+  WorkspaceBundleImportResult,
   WorkspaceOptimizeReport,
 } from '../../core/models';
 
@@ -186,6 +192,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
 @Component({
   selector: 'app-cockpit',
   imports: [
+    FormsModule,
     RouterLink,
     ZPageHeader,
     ZPanel,
@@ -194,6 +201,9 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
     ZMetric,
     ZBadge,
     ZButton,
+    ZCheckbox,
+    ZField,
+    ZInput,
     ZAlert,
     ZAlertAction,
     ZEmptyState,
@@ -480,6 +490,98 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
 
     .cp-quality-output {
       padding-top: var(--space-2);
+    }
+
+    .cp-blueprint-grid {
+      display: grid;
+      gap: var(--space-4);
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    @media (min-width: 960px) {
+      .cp-blueprint-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    .cp-blueprint-card {
+      display: grid;
+      gap: var(--space-3);
+      padding: var(--space-4);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      align-content: start;
+      min-width: 0;
+    }
+
+    .cp-blueprint-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+    }
+
+    .cp-blueprint-notes {
+      display: grid;
+      gap: var(--space-1);
+      margin: 0;
+      padding-left: var(--space-4);
+      color: var(--text-muted);
+    }
+
+    .cp-blueprint-checks {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-3);
+    }
+
+    .cp-blueprint-file-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-2);
+    }
+
+    .cp-blueprint-file-input {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .cp-blueprint-pre {
+      margin: 0;
+      padding: var(--space-3);
+      max-height: calc(var(--space-9) * 3.8);
+      overflow: auto;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--text);
+      white-space: pre;
+    }
+
+    .cp-blueprint-result {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--success-subtle);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--success);
+      border-radius: var(--radius-sm);
+    }
+
+    .cp-blueprint-result--dry {
+      background: var(--accent-subtle);
+      border-left-color: var(--info);
     }
   `,
   template: `
@@ -1065,7 +1167,252 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
           }
         </z-panel>
 
-        <!-- 5. Kompakter Schnellstart-Guide & Terminal-Befehle -->
+        <!-- 6. Team-Blueprint (Export & Import) -->
+        <z-panel title="Team-Blueprint (Export &amp; Import)" headingLevel="2">
+          <div class="z-cluster" zPanelActions>
+            <z-badge status="success" [dot]="true">100&nbsp;% secret-frei</z-badge>
+            <z-badge status="neutral">JSON · Portabel</z-badge>
+          </div>
+
+          <div class="z-stack">
+            <p class="body-sm cp-muted-p">
+              Teile dein komplettes Workspace-Setup sauber im Team oder als Backup: exportierte Bundles enthalten ausschließlich
+              <strong>Policies, gepinnte ADRs/Memory, Custom-Services, gespeicherte API-Requests und relative Layer-Strukturen</strong>
+              — garantiert <strong>ohne</strong> Tokens, API-Keys, Passwörter, SSH-Schlüssel oder <code class="mono-sm">.env</code>-Werte.
+            </p>
+
+            <div class="cp-blueprint-grid">
+              <!-- Export Card -->
+              <section class="cp-blueprint-card" aria-label="Team-Blueprint exportieren">
+                <div class="cp-blueprint-head">
+                  <div class="z-cluster">
+                    <z-icon name="download" size="sm" />
+                    <h3 class="title-sm" style="margin: 0;">Blueprint exportieren</h3>
+                  </div>
+                  @if (exportedBundle(); as eb) {
+                    <z-badge status="info">{{ eb.schemaVersion }}</z-badge>
+                  }
+                </div>
+
+                <p class="body-sm cp-muted-p">
+                  Erzeugt einen portablen Snapshot für <code class="mono-sm">{{ ws.name }}</code> und lädt ihn direkt als
+                  <code class="mono-sm">{{ blueprintDownloadFilename() }}</code> herunter.
+                </p>
+
+                <div class="z-cluster">
+                  <button
+                    zBtn="primary"
+                    size="sm"
+                    type="button"
+                    [loading]="exportingBlueprint()"
+                    [disabled]="exportingBlueprint()"
+                    (click)="exportBlueprint()"
+                  >
+                    <z-icon name="download" size="sm" />
+                    Blueprint exportieren (JSON)
+                  </button>
+                  @if (exportedBlueprintJson()) {
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      (click)="copyExportedBlueprint()"
+                    >
+                      <z-icon name="content_copy" size="sm" />
+                      JSON kopieren
+                    </button>
+                  }
+                </div>
+
+                @if (blueprintExportError(); as expErr) {
+                  <z-alert status="danger" title="Export fehlgeschlagen" icon="error">
+                    {{ expErr }}
+                  </z-alert>
+                }
+
+                @if (exportedBundle(); as eb) {
+                  <div class="z-cluster">
+                    <z-badge status="neutral">{{ eb.layers.length }} Layer</z-badge>
+                    <z-badge status="neutral">{{ eb.pinnedMemory.length }} gepinnte ADRs</z-badge>
+                    <z-badge status="neutral">{{ eb.customServices.length }} Services</z-badge>
+                    <z-badge status="neutral">{{ eb.savedRequests.length }} API-Requests</z-badge>
+                  </div>
+
+                  @if (eb.redactedNotes && eb.redactedNotes.length > 0) {
+                    <z-alert status="info" title="Automatisch geschwärzte / ausgeschlossene Daten" icon="shield">
+                      <ul class="cp-blueprint-notes body-sm">
+                        @for (note of eb.redactedNotes; track $index) {
+                          <li>{{ note }}</li>
+                        }
+                      </ul>
+                    </z-alert>
+                  }
+
+                  <z-disclosure
+                    title="Exportierte JSON-Vorschau"
+                    [summary]="blueprintDownloadFilename()"
+                    [open]="exportPreviewOpen()"
+                    (openChange)="exportPreviewOpen.set($event)"
+                  >
+                    <pre class="cp-blueprint-pre mono-sm">{{ exportedBlueprintJson() }}</pre>
+                  </z-disclosure>
+                }
+              </section>
+
+              <!-- Import Card -->
+              <section class="cp-blueprint-card" aria-label="Team-Blueprint importieren">
+                <div class="cp-blueprint-head">
+                  <div class="z-cluster">
+                    <z-icon name="upload" size="sm" />
+                    <h3 class="title-sm" style="margin: 0;">Blueprint importieren</h3>
+                  </div>
+                  @if (importFileName()) {
+                    <z-badge status="info">{{ importFileName() }}</z-badge>
+                  }
+                </div>
+
+                <div class="cp-blueprint-file-row">
+                  <input
+                    #blueprintFileInput
+                    type="file"
+                    accept=".json,application/json"
+                    class="cp-blueprint-file-input"
+                    aria-label="Blueprint JSON-Datei auswählen"
+                    (change)="onBlueprintFileSelected($event)"
+                  />
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    (click)="blueprintFileInput.click()"
+                  >
+                    <z-icon name="upload_file" size="sm" />
+                    JSON-Datei wählen
+                  </button>
+                  @if (importJsonText().trim()) {
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      (click)="clearBlueprintImport()"
+                    >
+                      Zurücksetzen
+                    </button>
+                  }
+                </div>
+
+                <z-field
+                  label="Blueprint-JSON (Datei laden oder direkt einfügen)"
+                  hint="Vor dem Anwenden kannst du jederzeit einen risikofreien Trockenlauf (Vorschau) starten."
+                >
+                  <textarea
+                    zInput
+                    rows="5"
+                    class="mono-sm"
+                    placeholder='{"schemaVersion": "zenit-ops-blueprint/v1", ...}'
+                    [ngModel]="importJsonText()"
+                    (ngModelChange)="onImportJsonTextChange($event)"
+                  ></textarea>
+                </z-field>
+
+                <div class="cp-blueprint-checks" role="group" aria-label="Zu importierende Bestandteile">
+                  <z-checkbox
+                    [checked]="importPolicy()"
+                    (checkedChange)="importPolicy.set($event)"
+                  >
+                    Policies
+                  </z-checkbox>
+                  <z-checkbox
+                    [checked]="importMemory()"
+                    (checkedChange)="importMemory.set($event)"
+                  >
+                    Memory-ADRs
+                  </z-checkbox>
+                  <z-checkbox
+                    [checked]="importServices()"
+                    (checkedChange)="importServices.set($event)"
+                  >
+                    Services
+                  </z-checkbox>
+                  <z-checkbox
+                    [checked]="importApiRequests()"
+                    (checkedChange)="importApiRequests.set($event)"
+                  >
+                    API-Requests
+                  </z-checkbox>
+                </div>
+
+                <div class="z-cluster">
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [disabled]="!canRunBlueprintImport() || importingBlueprint()"
+                    [loading]="importingBlueprint() && importingDryRun()"
+                    (click)="runBlueprintImport(true)"
+                  >
+                    <z-icon name="visibility" size="sm" />
+                    Trockenlauf (Vorschau)
+                  </button>
+                  <button
+                    zBtn="primary"
+                    size="sm"
+                    type="button"
+                    [disabled]="!canRunBlueprintImport() || importingBlueprint()"
+                    [loading]="importingBlueprint() && !importingDryRun()"
+                    (click)="runBlueprintImport(false)"
+                  >
+                    <z-icon name="publish" size="sm" />
+                    Jetzt importieren
+                  </button>
+                </div>
+
+                @if (blueprintImportError(); as impErr) {
+                  <z-alert status="danger" title="Import-Fehler" icon="error">
+                    {{ impErr }}
+                  </z-alert>
+                }
+
+                @if (importResult(); as res) {
+                  <div
+                    class="cp-blueprint-result"
+                    [class.cp-blueprint-result--dry]="res.dryRun"
+                    role="status"
+                  >
+                    <div class="z-cluster">
+                      <z-badge [status]="res.dryRun ? 'info' : 'success'" [dot]="true">
+                        {{ res.dryRun ? 'Trockenlauf (Vorschau)' : 'Import angewendet' }}
+                      </z-badge>
+                      <z-badge [status]="res.policyUpdated ? 'success' : 'neutral'">
+                        Policies: {{ res.policyUpdated ? 'aktualisiert' : 'unverändert' }}
+                      </z-badge>
+                    </div>
+
+                    <div class="z-cluster">
+                      <z-badge status="neutral">ADRs: +{{ res.memoryImported }} ({{ res.memorySkipped }} übersprungen)</z-badge>
+                      <z-badge status="neutral">Services: +{{ res.servicesAdded }}</z-badge>
+                      <z-badge status="neutral">API-Requests: +{{ res.requestsAdded }}</z-badge>
+                    </div>
+
+                    @if (res.message) {
+                      <p class="body-sm cp-muted-p">{{ res.message }}</p>
+                    }
+
+                    @if (res.warnings && res.warnings.length > 0) {
+                      <ul class="cp-blueprint-notes caption">
+                        @for (warn of res.warnings; track $index) {
+                          <li>{{ warn }}</li>
+                        }
+                      </ul>
+                    }
+                  </div>
+                }
+              </section>
+            </div>
+          </div>
+        </z-panel>
+
+        <!-- 7. Kompakter Schnellstart-Guide & Terminal-Befehle -->
         <z-panel title="Schnellstart-Guide &amp; Terminal-Befehle" headingLevel="2">
           <div class="z-cluster" zPanelActions>
             <z-badge status="neutral">4-Schritte Daily Loop</z-badge>
@@ -1146,6 +1493,24 @@ export class CockpitComponent {
   readonly cliDisclosureOpen = signal<boolean>(true);
   readonly copiedCommand = signal<string>('');
 
+  // Team-Blueprint (Export & Import) state
+  readonly exportingBlueprint = signal<boolean>(false);
+  readonly exportedBundle = signal<WorkspaceBundle | null>(null);
+  readonly exportedBlueprintJson = signal<string>('');
+  readonly exportPreviewOpen = signal<boolean>(false);
+  readonly blueprintExportError = signal<string>('');
+
+  readonly importJsonText = signal<string>('');
+  readonly importFileName = signal<string>('');
+  readonly importPolicy = signal<boolean>(true);
+  readonly importMemory = signal<boolean>(true);
+  readonly importServices = signal<boolean>(true);
+  readonly importApiRequests = signal<boolean>(true);
+  readonly importingBlueprint = signal<boolean>(false);
+  readonly importingDryRun = signal<boolean>(true);
+  readonly blueprintImportError = signal<string>('');
+  readonly importResult = signal<WorkspaceBundleImportResult | null>(null);
+
   private readonly numberFmt = new Intl.NumberFormat('de-DE');
   private readonly decimalFmt = new Intl.NumberFormat('de-DE', {
     minimumFractionDigits: 0,
@@ -1168,6 +1533,21 @@ export class CockpitComponent {
     const repoLabel = repoCount === 1 ? '1 Repository' : `${repoCount} Repositories`;
     const groupLabel = ws.group?.trim() || 'Standard';
     return `${ws.name} · ${groupLabel} · ${repoLabel}`;
+  });
+
+  readonly blueprintDownloadFilename = computed<string>(() => {
+    const wsName = this.state.selectedWorkspace()?.name || 'workspace';
+    return `${this.slugifyFilename(wsName)}-blueprint.json`;
+  });
+
+  readonly canRunBlueprintImport = computed<boolean>(() => {
+    const hasJson = this.importJsonText().trim().length > 0;
+    const anySection =
+      this.importPolicy() ||
+      this.importMemory() ||
+      this.importServices() ||
+      this.importApiRequests();
+    return Boolean(this.state.selectedWorkspace()) && hasJson && anySection;
   });
 
   readonly openTasksCount = computed<number>(
@@ -1245,6 +1625,12 @@ export class CockpitComponent {
     this.lastOptimizeResult.set(null);
     this.lastHandoff.set(null);
     this.expandedQualityChecks.set({});
+    this.exportedBundle.set(null);
+    this.exportedBlueprintJson.set('');
+    this.exportPreviewOpen.set(false);
+    this.blueprintExportError.set('');
+    this.blueprintImportError.set('');
+    this.importResult.set(null);
 
     if (!wsId) {
       this.auditAll.set(null);
@@ -1474,6 +1860,156 @@ export class CockpitComponent {
     } catch {
       this.toast.error('Kopieren in die Zwischenablage fehlgeschlagen.');
     }
+  }
+
+  // --- Team-Blueprint (Export & Import) ---
+
+  async exportBlueprint(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || this.exportingBlueprint()) return;
+
+    this.exportingBlueprint.set(true);
+    this.blueprintExportError.set('');
+    try {
+      const bundle = await this.api.exportWorkspaceSnapshot(ws.id);
+      const prettyJson = JSON.stringify(bundle, null, 2);
+      this.exportedBundle.set(bundle);
+      this.exportedBlueprintJson.set(prettyJson);
+      this.exportPreviewOpen.set(false);
+
+      const filename = `${this.slugifyFilename(bundle.workspaceName || ws.name)}-blueprint.json`;
+      const blob = new Blob([prettyJson], { type: 'application/json;charset=utf-8' });
+      const blobUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = blobUrl;
+      anchor.download = filename;
+      anchor.rel = 'noopener';
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+
+      this.toast.success(`Secret-freies Team-Blueprint „${filename}“ heruntergeladen.`);
+    } catch (err: unknown) {
+      const msg = this.extractError(err, 'Team-Blueprint konnte nicht exportiert werden.');
+      this.blueprintExportError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.exportingBlueprint.set(false);
+    }
+  }
+
+  async copyExportedBlueprint(): Promise<void> {
+    const json = this.exportedBlueprintJson();
+    if (!json) return;
+    try {
+      await navigator.clipboard.writeText(json);
+      this.toast.success('Team-Blueprint JSON in die Zwischenablage kopiert.');
+    } catch {
+      this.toast.error('Kopieren in die Zwischenablage fehlgeschlagen.');
+    }
+  }
+
+  onBlueprintFileSelected(event: Event): void {
+    const input = event.target as HTMLInputElement | null;
+    const file = input?.files?.[0];
+    if (!file) return;
+
+    this.importFileName.set(file.name);
+    this.blueprintImportError.set('');
+    this.importResult.set(null);
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = typeof reader.result === 'string' ? reader.result : '';
+      this.importJsonText.set(content);
+      this.toast.info(`Datei „${file.name}“ geladen — bereit für Trockenlauf oder Import.`);
+    };
+    reader.onerror = () => {
+      this.blueprintImportError.set(`Datei „${file.name}“ konnte nicht gelesen werden.`);
+    };
+    reader.readAsText(file);
+    input.value = '';
+  }
+
+  onImportJsonTextChange(value: string): void {
+    this.importJsonText.set(value);
+    if (!value.trim()) {
+      this.importFileName.set('');
+    }
+    this.blueprintImportError.set('');
+  }
+
+  clearBlueprintImport(): void {
+    this.importJsonText.set('');
+    this.importFileName.set('');
+    this.blueprintImportError.set('');
+    this.importResult.set(null);
+  }
+
+  async runBlueprintImport(dryRun: boolean): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || this.importingBlueprint()) return;
+
+    const raw = this.importJsonText().trim();
+    if (!raw) {
+      this.blueprintImportError.set('Bitte lade eine Blueprint-JSON-Datei oder füge JSON ein.');
+      return;
+    }
+
+    let bundle: WorkspaceBundle;
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Ungültiges JSON-Objekt.');
+      }
+      bundle = parsed as WorkspaceBundle;
+    } catch (err: unknown) {
+      const msg = this.extractError(err, 'Ungültiges JSON-Format im Team-Blueprint.');
+      this.blueprintImportError.set(`JSON konnte nicht geparst werden: ${msg}`);
+      this.toast.error('Ungültiges Team-Blueprint JSON.');
+      return;
+    }
+
+    this.importingBlueprint.set(true);
+    this.importingDryRun.set(dryRun);
+    this.blueprintImportError.set('');
+    try {
+      const result = await this.api.importWorkspaceSnapshot(ws.id, {
+        bundle,
+        importPolicy: this.importPolicy(),
+        importMemory: this.importMemory(),
+        importServices: this.importServices(),
+        importApiRequests: this.importApiRequests(),
+        dryRun,
+      });
+      this.importResult.set(result);
+      if (dryRun) {
+        this.toast.info(result.message || 'Trockenlauf abgeschlossen — prüfe die Vorschau.');
+      } else {
+        this.toast.success(result.message || 'Team-Blueprint erfolgreich importiert.');
+        await this.refreshCockpit();
+      }
+    } catch (err: unknown) {
+      const msg = this.extractError(
+        err,
+        dryRun
+          ? 'Trockenlauf für Team-Blueprint fehlgeschlagen.'
+          : 'Import des Team-Blueprints fehlgeschlagen.',
+      );
+      this.blueprintImportError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.importingBlueprint.set(false);
+    }
+  }
+
+  private slugifyFilename(name: string): string {
+    const slug = (name || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    return slug || 'workspace';
   }
 
   readinessBadgeStatus(score: number): ZBadgeStatus {

@@ -22,7 +22,7 @@ import (
 
 const defaultDaemonPort = 3333
 
-// Run dispatches Zenit Ops CLI subcommands (doctor, graph, optimize, init-ai, handoff, env-check, worktree, mcp, mcp-config, mcp-probe, help / --help-cli).
+// Run dispatches Zenit Ops CLI subcommands (doctor, graph, optimize, init-ai, handoff, env-check, worktree, api-routes, audit, mcp, mcp-config, mcp-probe, help / --help-cli).
 // If args is empty, starts with an unrecognized flag (-...), or uses an unknown subcommand,
 // Run returns (false, 0) so cmd/zenit-ops/main.go can fall through to standard flag parsing.
 func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (handled bool, exitCode int) {
@@ -56,6 +56,10 @@ func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (hand
 		return true, runEnvCheck(args[1:], stdout, stderr, dataDir)
 	case "worktree":
 		return true, runWorktree(args[1:], stdout, stderr, dataDir)
+	case "api-routes":
+		return true, runAPIRoutes(args[1:], stdout, stderr, dataDir)
+	case "audit":
+		return true, runAudit(args[1:], stdout, stderr, dataDir)
 	case "mcp":
 		return true, runMCP(args[1:], os.Stdin, stdout, stderr, version, dataDir)
 	case "mcp-config":
@@ -653,10 +657,20 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       Verwaltet isolierte Git-Worktree-Sandboxes für parallele KI-Agenten
       (listet Status/Dirty-Counts, erstellt neue Worktrees, bereinigt alte).
 
+  zenit-ops api-routes [pfad] [--method GET|POST|...] [--filter <text>]
+      Erkennt HTTP-API-Routen statisch im Workspace (Go, Express, NestJS,
+      FastAPI, Flask, OpenAPI) und gibt eine übersichtliche Tabelle inkl.
+      Basis-URL-Hinweis aus.
+
+  zenit-ops audit <url>
+      Führt ein Lighthouse-inspiriertes Live-Audit (Barrierefreiheit/A11y,
+      Performance & DOM-Hygiene) im Headless-Browser aus und zeigt Scores,
+      Note (A–F), Kennzahlen sowie Findings mit CSS-Selektoren an.
+
   zenit-ops mcp [--workspace <pfad>]
-      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (24 Tools für
-      Code-Graph, Langzeit-Speicher, Handoffs, Kanban, Browser-QA,
-      KI-Umgebung, DevStack, Git-Worktrees & Secret-Hygiene).
+      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (27 Tools für
+      Code-Graph, Langzeit-Speicher, Handoffs, Kanban, Browser-QA & Audit,
+      API-Studio, KI-Umgebung, DevStack, Git-Worktrees & Secret-Hygiene).
 
   zenit-ops mcp-config [pfad] [--client antigravity|claude-code|codex|gemini-cli|cursor]
       Gibt fertige MCP-Konfigurations-Snippets zum Einfügen aus.

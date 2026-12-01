@@ -24,8 +24,8 @@ import (
 
 func TestCatalogAndBuildInfo(t *testing.T) {
 	catalog := Catalog()
-	if len(catalog) != 24 {
-		t.Fatalf("expected 24 tools in catalog, got %d", len(catalog))
+	if len(catalog) != 27 {
+		t.Fatalf("expected 27 tools in catalog, got %d", len(catalog))
 	}
 
 	expectedTools := map[string]string{
@@ -53,6 +53,9 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 		"zenit_worktree_list":      "Git-Worktrees",
 		"zenit_worktree_create":    "Git-Worktrees",
 		"zenit_env_check":          "Secret-Hygiene",
+		"zenit_api_routes":         "API-Studio",
+		"zenit_api_request":        "API-Studio",
+		"zenit_browser_audit":      "Browser-QA",
 	}
 	seen := make(map[string]bool, len(catalog))
 	for _, item := range catalog {
@@ -89,8 +92,8 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 	if len(info.Args) != 3 || info.Args[0] != "mcp" || info.Args[1] != "--workspace" || info.Args[2] != "/srv/projects/my app" {
 		t.Fatalf("unexpected args: %#v", info.Args)
 	}
-	if len(info.Tools) != 24 {
-		t.Fatalf("expected 24 tools in Info, got %d", len(info.Tools))
+	if len(info.Tools) != 27 {
+		t.Fatalf("expected 27 tools in Info, got %d", len(info.Tools))
 	}
 
 	requiredKeys := []string{"antigravity", "claude-code", "codex", "gemini-cli", "cursor"}
@@ -394,8 +397,8 @@ func TestServeStdioEndToEnd(t *testing.T) {
 	listResp := readResp()
 	listRes := listResp["result"].(map[string]any)
 	toolsSlice := listRes["tools"].([]any)
-	if len(toolsSlice) != 24 {
-		t.Fatalf("expected 24 tools from tools/list, got %d", len(toolsSlice))
+	if len(toolsSlice) != 27 {
+		t.Fatalf("expected 27 tools from tools/list, got %d", len(toolsSlice))
 	}
 	listedNames := make(map[string]bool, len(toolsSlice))
 	for _, rawTool := range toolsSlice {
@@ -426,6 +429,9 @@ func TestServeStdioEndToEnd(t *testing.T) {
 		"zenit_worktree_list",
 		"zenit_worktree_create",
 		"zenit_env_check",
+		"zenit_api_routes",
+		"zenit_api_request",
+		"zenit_browser_audit",
 	} {
 		if !listedNames[wantTool] {
 			t.Fatalf("tools/list missing expected tool %q", wantTool)
@@ -1463,7 +1469,7 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 		t.Fatalf("os.Executable: %v", err)
 	}
 
-	// 1. ProbeWorkspaceConfigs without .agents/mcp.json -> auto-includes native zenit-ops and performs real JSON-RPC 2.0 handshake returning 24 tools
+	// 1. ProbeWorkspaceConfigs without .agents/mcp.json -> auto-includes native zenit-ops and performs real JSON-RPC 2.0 handshake returning 27 tools
 	results := ProbeWorkspaceConfigs(context.Background(), repoDir, testBin, nil)
 	if len(results) != 1 {
 		t.Fatalf("expected 1 default probe result (zenit-ops), got %d: %+v", len(results), results)
@@ -1478,8 +1484,8 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 	if native.ProtocolVersion != protocolVersion {
 		t.Fatalf("expected protocolVersion %q, got %q", protocolVersion, native.ProtocolVersion)
 	}
-	if native.ToolCount != 24 || len(native.Tools) != 24 {
-		t.Fatalf("expected 24 tools from live JSON-RPC handshake, got toolCount=%d len=%d", native.ToolCount, len(native.Tools))
+	if native.ToolCount != 27 || len(native.Tools) != 27 {
+		t.Fatalf("expected 27 tools from live JSON-RPC handshake, got toolCount=%d len=%d", native.ToolCount, len(native.Tools))
 	}
 
 	// 2. Write .agents/mcp.json with zenit-ops + a broken server + an HTTP server, and test filterIDs
@@ -1514,8 +1520,8 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 	for _, r := range allRes {
 		byID[r.ID] = r
 	}
-	if !byID["zenit-ops"].OK || byID["zenit-ops"].ToolCount != 24 {
-		t.Fatalf("expected zenit-ops OK with 24 tools, got %+v", byID["zenit-ops"])
+	if !byID["zenit-ops"].OK || byID["zenit-ops"].ToolCount != 27 {
+		t.Fatalf("expected zenit-ops OK with 27 tools, got %+v", byID["zenit-ops"])
 	}
 	if byID["missing-bin"].OK || byID["missing-bin"].Error == "" || byID["missing-bin"].Tools == nil {
 		t.Fatalf("expected missing-bin failure with non-nil Tools slice, got %+v", byID["missing-bin"])
@@ -1574,5 +1580,215 @@ printf '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"mock_ping"},{"name":
 		}
 	}
 }
+
+func TestCallLocalTool_APIStudioAndBrowserAudit(t *testing.T) {
+	dataDir := t.TempDir()
+	repoDir := t.TempDir()
+
+	fixtureFiles := map[string]string{
+		"go.mod": "module example.com/apistudiofixture\n\ngo 1.24.0\n",
+		"internal/http/routes.go": `package httpapi
+
+import "net/http"
+
+func Register(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/health", handleHealth)
+	mux.HandleFunc("POST /api/users", handleCreateUser)
+}
+
+func handleHealth(w http.ResponseWriter, r *http.Request) {}
+func handleCreateUser(w http.ResponseWriter, r *http.Request) {}
+`,
+		"web/routes.js": `const express = require('express');
+const router = express.Router();
+router.get('/api/users', listUsers);
+router.delete('/api/users/:id', deleteUser);
+module.exports = router;
+`,
+	}
+	for rel, content := range fixtureFiles {
+		full := filepath.Join(repoDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+
+	opts := Options{
+		DataDir:       dataDir,
+		WorkspacePath: repoDir,
+		Version:       "1.3.0-test",
+	}
+
+	// 1. zenit_api_routes (unfiltered)
+	routesRes := CallLocalTool(context.Background(), opts, "zenit_api_routes", nil)
+	if !routesRes.OK || routesRes.Error != "" {
+		t.Fatalf("zenit_api_routes failed: %+v", routesRes)
+	}
+	routesMap, ok := routesRes.Output.(map[string]any)
+	if !ok {
+		t.Fatalf("expected JSON object from zenit_api_routes, got %T", routesRes.Output)
+	}
+	if hint, _ := routesMap["baseUrlHint"].(string); !strings.HasPrefix(hint, "http://") {
+		t.Fatalf("expected http:// baseUrlHint, got %#v", routesMap["baseUrlHint"])
+	}
+	totalCount, _ := routesMap["totalCount"].(float64)
+	routesSlice, _ := routesMap["routes"].([]any)
+	if int(totalCount) != 4 || len(routesSlice) != 4 {
+		t.Fatalf("expected 4 discovered routes, got totalCount=%v len=%d (%#v)", totalCount, len(routesSlice), routesSlice)
+	}
+
+	// 2. zenit_api_routes filtered by method + path substring
+	filteredRes := CallLocalTool(context.Background(), opts, "zenit_api_routes", map[string]any{
+		"method": "post",
+		"filter": "/users",
+	})
+	if !filteredRes.OK || filteredRes.Error != "" {
+		t.Fatalf("zenit_api_routes filtered failed: %+v", filteredRes)
+	}
+	filteredMap := filteredRes.Output.(map[string]any)
+	filteredRoutes := filteredMap["routes"].([]any)
+	if filteredMap["totalCount"] != float64(1) || len(filteredRoutes) != 1 {
+		t.Fatalf("expected 1 POST /users route, got %#v", filteredMap)
+	}
+	onlyRoute := filteredRoutes[0].(map[string]any)
+	if onlyRoute["method"] != "POST" || onlyRoute["path"] != "/api/users" {
+		t.Fatalf("unexpected filtered route: %#v", onlyRoute)
+	}
+
+	// 3. zenit_api_request against local httptest.NewServer on 127.0.0.1 with headers, body & assertions
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/users" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("X-Zenit-Test") != "v1.3" {
+			http.Error(w, "missing header", http.StatusBadRequest)
+			return
+		}
+		bodyBytes, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Trace-Id", "trace-130")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"ok":true,"service":"zenit-api","echo":`+string(bodyBytes)+`}`)
+	}))
+	defer apiSrv.Close()
+
+	reqRes := CallLocalTool(context.Background(), opts, "zenit_api_request", map[string]any{
+		"method": "POST",
+		"url":    apiSrv.URL + "/api/users",
+		"headers": map[string]string{
+			"X-Zenit-Test": "v1.3",
+		},
+		"body": `{"name":"Ada"}`,
+		"assertions": []map[string]any{
+			{"type": "status_eq", "expected": "201"},
+			{"type": "json_field_eq", "target": "service", "expected": "zenit-api"},
+			{"type": "json_field_eq", "target": "echo.name", "expected": "Ada"},
+			{"type": "header_exists", "target": "X-Trace-Id"},
+			{"type": "body_contains", "expected": "zenit-api"},
+		},
+	})
+	if !reqRes.OK || reqRes.Error != "" {
+		t.Fatalf("zenit_api_request failed: %+v", reqRes)
+	}
+	reqMap, ok := reqRes.Output.(map[string]any)
+	if !ok {
+		t.Fatalf("expected JSON object from zenit_api_request, got %T", reqRes.Output)
+	}
+	if reqMap["statusCode"] != float64(http.StatusCreated) {
+		t.Fatalf("expected statusCode 201, got %#v", reqMap["statusCode"])
+	}
+	if reqMap["allPassed"] != true {
+		t.Fatalf("expected allPassed=true, got %#v (assertions=%#v)", reqMap["allPassed"], reqMap["assertions"])
+	}
+	if preview, _ := reqMap["bodyPreview"].(string); !strings.Contains(preview, "zenit-api") {
+		t.Fatalf("expected bodyPreview to contain zenit-api, got %q", preview)
+	}
+	if assertions, _ := reqMap["assertions"].([]any); len(assertions) != 5 {
+		t.Fatalf("expected 5 assertion results, got %d", len(assertions))
+	}
+
+	// 4. zenit_api_request MUST block external non-loopback URLs (strict localOnly SSRF protection)
+	ssrfRes := CallLocalTool(context.Background(), opts, "zenit_api_request", map[string]any{
+		"method": "GET",
+		"url":    "https://example.com/api/health",
+	})
+	if ssrfRes.OK || ssrfRes.Error == "" {
+		t.Fatalf("expected external URL to be blocked by localOnly SSRF policy, got %+v", ssrfRes)
+	}
+	if !strings.Contains(strings.ToLower(ssrfRes.Error), "localonly") && !strings.Contains(strings.ToLower(ssrfRes.Error), "blocked") {
+		t.Fatalf("expected localOnly SSRF error message, got %q", ssrfRes.Error)
+	}
+
+	// Missing url must fail cleanly
+	missingURLRes := CallLocalTool(context.Background(), opts, "zenit_api_request", map[string]any{
+		"method": "GET",
+	})
+	if missingURLRes.OK || !strings.Contains(missingURLRes.Error, "url") {
+		t.Fatalf("expected missing url error, got %+v", missingURLRes)
+	}
+
+	// 5. zenit_browser_audit (live audit against httptest.NewServer when Chrome is available)
+	noPageAudit := CallLocalTool(context.Background(), opts, "zenit_browser_audit", map[string]any{})
+	if noPageAudit.OK || noPageAudit.Error == "" {
+		t.Fatalf("expected error when calling zenit_browser_audit with no url and no loaded page, got %+v", noPageAudit)
+	}
+
+	if browser.FindBrowserBinary() != "" {
+		auditSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Audit Test Page</title></head>
+<body>
+  <main>
+    <h1>Audit Test</h1>
+    <img id="hero-img" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">
+  </main>
+</body>
+</html>`)
+		}))
+		defer auditSrv.Close()
+
+		auditCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		auditRes := CallLocalTool(auditCtx, opts, "zenit_browser_audit", map[string]any{
+			"url": auditSrv.URL,
+		})
+		if !auditRes.OK || auditRes.Error != "" {
+			t.Fatalf("zenit_browser_audit failed: %+v", auditRes)
+		}
+		auditMap, ok := auditRes.Output.(map[string]any)
+		if !ok {
+			t.Fatalf("expected JSON object from zenit_browser_audit, got %T", auditRes.Output)
+		}
+		grade, _ := auditMap["grade"].(string)
+		if grade == "" {
+			t.Fatalf("expected non-empty grade in PageAuditReport, got %#v", auditMap)
+		}
+		if _, ok := auditMap["metrics"].(map[string]any); !ok {
+			t.Fatalf("expected metrics object in PageAuditReport, got %#v", auditMap["metrics"])
+		}
+		findings, _ := auditMap["findings"].([]any)
+		if len(findings) == 0 {
+			t.Fatalf("expected at least 1 finding (missing alt / lang) in PageAuditReport, got none")
+		}
+		foundHeroSelector := false
+		for _, raw := range findings {
+			f, _ := raw.(map[string]any)
+			if sel, _ := f["selector"].(string); sel == "#hero-img" {
+				foundHeroSelector = true
+				break
+			}
+		}
+		if !foundHeroSelector {
+			t.Fatalf("expected finding with CSS selector #hero-img, got %#v", findings)
+		}
+	}
+}
+
 
 

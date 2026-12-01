@@ -259,6 +259,16 @@
               </a>
               <a
                 zSidebarItem
+                icon="api"
+                routerLink="/api-studio"
+                routerLinkActive
+                #rApiStudio="routerLinkActive"
+                [active]="rApiStudio.isActive"
+              >
+                API-Studio
+              </a>
+              <a
+                zSidebarItem
                 icon="new_releases"
                 routerLink="/releases"
                 routerLinkActive

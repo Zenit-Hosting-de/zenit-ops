@@ -520,6 +520,15 @@ export class CommandPaletteComponent {
         keywords: ['worktree', 'worktrees', 'sandbox', 'git', 'branch', 'parallel', 'agent', 'merge'],
         run: () => void this.router.navigateByUrl('/worktrees'),
       },
+      {
+        id: 'nav-api-studio',
+        label: 'API-Studio & Endpoint-Tester',
+        subtitle: 'Auto-Route-Erkennung (Go, Express, FastAPI, OpenAPI), Live-HTTP-Runner, Assertions & KI-Debug',
+        category: 'Navigation',
+        icon: 'api',
+        keywords: ['api', 'http', 'rest', 'endpoint', 'routes', 'postman', 'curl', 'assertions', 'openapi'],
+        run: () => void this.router.navigateByUrl('/api-studio'),
+      },
     ];
 
     const workspaceCommands: PaletteCommand[] = this.state.workspaces().map((ws) => ({

@@ -120,6 +120,11 @@ export const routes: Routes = [
       import('./features/worktrees/worktrees.component').then((m) => m.WorktreesComponent),
   },
   {
+    path: 'api-studio',
+    loadComponent: () =>
+      import('./features/api-studio/api-studio.component').then((m) => m.ApiStudioComponent),
+  },
+  {
     path: 'providers',
     loadComponent: () =>
       import('./features/providers/providers.component').then((m) => m.ProvidersComponent),

@@ -577,9 +577,99 @@ var toolCatalog = []toolDefinition{
 			"properties": map[string]any{},
 		},
 	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_api_routes",
+			Category:    "API-Studio",
+			Description: "Erkennt HTTP-API-Routen statisch im Workspace (Go net/http, Gin, Echo, Chi, Express, NestJS, FastAPI, Flask, OpenAPI) und liefert Basis-URL-Hinweis sowie gefilterte Routen als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"method": map[string]any{
+					"type":        "string",
+					"description": "Optionaler HTTP-Methoden-Filter (z. B. GET, POST, PUT, PATCH, DELETE).",
+				},
+				"filter": map[string]any{
+					"type":        "string",
+					"description": "Optionaler Pfad-Teilstring-Filter (Groß-/Kleinschreibung ignoriert, z. B. /api/users).",
+				},
+			},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_api_request",
+			Category:    "API-Studio",
+			Description: "Führt einen lokalen HTTP-API-Request gegen localhost/127.0.0.1 (strikter localOnly-SSRF-Schutz) inkl. optionaler Assertions aus und liefert Status, Latenz, Header, Body-Vorschau und Assertion-Ergebnisse als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"method": map[string]any{
+					"type":        "string",
+					"description": "HTTP-Methode: GET, POST, PUT, PATCH, DELETE, HEAD oder OPTIONS (Standard: GET).",
+					"enum":        []string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"},
+				},
+				"url": map[string]any{
+					"type":        "string",
+					"description": "Lokale Ziel-URL (nur http(s)://127.0.0.1, localhost oder ::1 erlaubt).",
+				},
+				"headers": map[string]any{
+					"type":                 "object",
+					"additionalProperties": map[string]any{"type": "string"},
+					"description":          "Optionale HTTP-Request-Header als Schlüssel-Wert-Objekt.",
+				},
+				"body": map[string]any{
+					"type":        "string",
+					"description": "Optionaler Request-Body (z. B. JSON-Payload).",
+				},
+				"assertions": map[string]any{
+					"type":        "array",
+					"description": "Optionale automatische Antwort-Prüfungen (status_eq, status_2xx, body_contains, json_field_eq, latency_lt_ms, header_exists).",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"type": map[string]any{
+								"type":        "string",
+								"description": "Assertion-Typ.",
+								"enum":        []string{"status_eq", "status_2xx", "body_contains", "json_field_eq", "latency_lt_ms", "header_exists"},
+							},
+							"target": map[string]any{
+								"type":        "string",
+								"description": "Optionales Ziel (JSON-Dot-Pfad für json_field_eq oder Header-Name für header_exists).",
+							},
+							"expected": map[string]any{
+								"type":        "string",
+								"description": "Erwarteter Wert oder Schwellenwert.",
+							},
+						},
+						"required": []string{"type"},
+					},
+				},
+			},
+			"required": []string{"url"},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_browser_audit",
+			Category:    "Browser-QA",
+			Description: "Führt ein Lighthouse-inspiriertes Live-Audit (Barrierefreiheit/A11y, Performance & DOM-Hygiene) im Headless-Browser aus und liefert Scores, Note (A–F), Metriken sowie konkrete Findings inkl. CSS-Selektoren als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"url": map[string]any{
+					"type":        "string",
+					"description": "Optionale Ziel-URL (http:// oder https://); wenn leer, wird die aktuell geladene Seite auditiert.",
+				},
+			},
+		},
+	},
 }
 
-// Catalog returns metadata for all 24 native Zenit Ops MCP tools.
+// Catalog returns metadata for all 27 native Zenit Ops MCP tools.
 func Catalog() []ToolInfo {
 	out := make([]ToolInfo, len(toolCatalog))
 	for i, def := range toolCatalog {
@@ -1126,6 +1216,12 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 		return s.toolWorktreeCreate(ctx, rawArgs)
 	case "zenit_env_check":
 		return s.toolEnvCheck(rawArgs)
+	case "zenit_api_routes":
+		return s.toolAPIRoutes(rawArgs)
+	case "zenit_api_request":
+		return s.toolAPIRequest(ctx, rawArgs)
+	case "zenit_browser_audit":
+		return s.toolBrowserAudit(ctx, rawArgs)
 	default:
 		return toolError(fmt.Sprintf("Unbekanntes Tool: %s", name))
 	}
