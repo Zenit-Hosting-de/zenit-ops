@@ -156,6 +156,16 @@ import {
                 (ngModelChange)="searchQuery.set($event)"
                 placeholder="Stream filtern..."
               />
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                (click)="exportSessionMarkdown()"
+                title="Aktuellen Session-Stream als Markdown-Report exportieren"
+              >
+                <z-icon name="download" size="sm" />
+                Markdown-Export
+              </button>
             </div>
 
             <div class="ops-stream" aria-live="polite">
@@ -1339,6 +1349,111 @@ export class MissionControlComponent {
     } catch {
       this.toast.error('Job konnte nicht aus der Warteschlange entfernt werden.');
     }
+  }
+
+  exportSessionMarkdown(): void {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) {
+      this.toast.error('Kein aktiver Workspace für den Markdown-Export ausgewählt.');
+      return;
+    }
+
+    const now = new Date();
+    const dateDisplay = now.toLocaleString('de-DE', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    const dateSlug = now.toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const wsSlug =
+      ws.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'workspace';
+    const filename = `zenit-ops-session-${wsSlug}-${dateSlug}.md`;
+
+    const provider = this.effectiveProvider();
+    const model = this.selectedModel() || 'Auto';
+    const effort = !this.effortDisabled() && this.selectedEffort() ? ` (${this.selectedEffort()})` : '';
+    const events = this.filteredEvents();
+    const activeFilter = this.typeFilter();
+    const query = this.searchQuery().trim();
+
+    const lines: string[] = [
+      `# Zenit Ops Session-Report: ${ws.name}`,
+      '',
+      `- **Datum:** ${dateDisplay} (${now.toISOString()})`,
+      `- **Workspace-Pfad:** \`${ws.path}\``,
+      `- **Gruppe:** ${ws.group || 'Standard'}`,
+      `- **Aktiver Provider / Modell:** \`${provider}\` · \`${model}\`${effort}`,
+      `- **Runtime-Status:** ${ws.runtime.status}`,
+      `- **Gefilterte Events:** ${events.length} (Typ-Filter: \`${activeFilter}\`${query ? `, Suche: \`${query}\`` : ''})`,
+      '',
+      '## Live-Comms-Stream (Events)',
+      '',
+    ];
+
+    if (events.length === 0) {
+      lines.push('_Keine gefilterten Events in dieser Session vorhanden._', '');
+    } else {
+      const grouped = new Map<string, BusEvent[]>();
+      for (const ev of events) {
+        const key = `${ev.type || 'event'} · ${ev.agentName || 'master'}`;
+        const bucket = grouped.get(key);
+        if (bucket) {
+          bucket.push(ev);
+        } else {
+          grouped.set(key, [ev]);
+        }
+      }
+
+      for (const [groupLabel, groupEvents] of grouped.entries()) {
+        lines.push(`### ${groupLabel} (${groupEvents.length})`, '');
+        for (const ev of groupEvents) {
+          const ts = this.formatTime(ev.timestamp);
+          const agent = ev.agentName || 'master';
+          const evProvider = ev.provider || provider;
+          const cleanMessage = (ev.message || '').replace(/\r\n/g, '\n').trim();
+          lines.push(`- **[${ts}]** \`${ev.type}\` · **${agent}** (\`${evProvider}\`)`);
+          if (cleanMessage) {
+            for (const msgLine of cleanMessage.split('\n')) {
+              lines.push(`  > ${msgLine}`);
+            }
+          }
+        }
+        lines.push('');
+      }
+    }
+
+    const handoffRaw = this.handoffContent().trim();
+    if (handoffRaw) {
+      const maxChars = 4000;
+      const snippet =
+        handoffRaw.length > maxChars
+          ? `${handoffRaw.slice(0, maxChars)}\n\n... (gekürzt, vollständig in HANDOFF.md)`
+          : handoffRaw;
+      lines.push('## Aktuelles HANDOFF.md (Auszug)', '', snippet, '');
+    }
+
+    const markdown = lines.join('\n');
+    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(markdown).catch(() => undefined);
+    }
+
+    this.toast.success(`Session-Report exportiert (${filename}) & in Zwischenablage kopiert.`);
   }
 
   eventClass(ev: BusEvent): string {

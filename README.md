@@ -1,52 +1,128 @@
-# Zenit Ops (`zenit-ops`)
+# Zenit Ops `v1.0.0` (`zenit-ops`)
 
-**Zenit Ops** ist die zentrale Open-Source **DevOps- & Multi-Agent-Workstation** aus dem **Zenit-Hosting**-Ökosystem: eine eigenständige, als Single-Binary (`//go:embed`) kompilierte Go-Desktop-App (rahmenloses App-Fenster + installierbare PWA) und netzwerkfähige Remote-WebUI (`0.0.0.0:3333`).
+**Zenit Ops** ist die zentrale Open-Source **AI-Orchestration- & DevOps-Workstation** aus dem **Zenit-Hosting**-Ökosystem: eine eigenständige, als Single-Binary (`//go:embed`) kompilierte Go-Desktop-App (rahmenloses App-Fenster + installierbare PWA) mit netzwerkfähiger Remote-WebUI (`0.0.0.0:3333`) und nativem **17-Tool MCP-Server**.
 
-Sie orchestriert lokale Git-Repositories, steuert CLI-Coding-Agenten (**Antigravity**, **Claude Code**, **Codex CLI**, **Gemini CLI** & Custom CLIs) über einen typisierten Go-Event-Bus, überwacht Live-Telemetrie & Budgets und bietet erweiterbare Infrastruktur-Module für **Release-Planung**, **Kubernetes** und **SSH**.
+Zenit Ops orchestriert Single- und Multi-Repo-Projekte, steuert CLI-Coding-Agenten (**Google Antigravity**, **Claude Code**, **Codex CLI**, **Gemini CLI** & Custom CLIs) über isolierte Git Worktrees und einen typisierten Go-Event-Bus, testet Web-Apps live im eingebauten **Headless-CDP-Browser** und bündelt Wissensgraph, Langzeit-Speicher, Qualitäts-Gates, Diff-Review, Kubernetes, SSH und Release-Planung in einer Oberfläche.
+
+> **Weiterführender Entwickler-Guide:** Einrichtung von **Antigravity (`agy`) mit Gemini 4 Neon + Hydrogen**, Anbindung externer Clients an den **17-Tool MCP-Server** sowie **E2E-Browser-Tests & autonomer `qa-browser`-Agent** → [docs/ANTIGRAVITY_MCP_BROWSER.md](docs/ANTIGRAVITY_MCP_BROWSER.md).
 
 ---
 
-## Architektur
+## Kernfunktionen (`v1.0.0`)
+
+### 1. Multi-Provider AI Orchestration & Smart Routing
+- **Google Antigravity (`agy -p`)**: Live-Erkennung installierter Modelle via `agy models` (kombiniert mit kuratierten Metadaten), **Gemini 4 Neon + Hydrogen Smart Routing** und automatische **Retry-Eskalation**:
+  - Planner-/Architektur-/QA-Rollen (`backend`, `ui-lib`, `architect`, `api`, `infra`, `qa-browser`, `qa`, `e2e`) laufen standardmäßig auf `gemini-4-neon` (`high`) und eskalieren bei Retries automatisch auf `gemini-4-neon-xhigh`.
+  - Execution-Rollen (`frontend`, `daemon`, `worker`, `service`, `cli`, `docs`, `tests`) laufen ~4× quota-effizienter auf `gemini-4-hydrogen` (`high`) und eskalieren bei Retries auf `gemini-4-neon` (`high`).
+- **Weitere Provider**: **Claude Code** (`claude --output-format stream-json`), **OpenAI Codex CLI** (`codex`), **Gemini CLI** (`gemini`) sowie beliebige **Custom CLIs** — jederzeit pro Workspace, Session oder Pipeline-Layer umschaltbar.
+
+### 2. Multi-Repo Solutions & 4-/5-Agenten-Pipelines (`/pipelines`, `/setup`)
+- Verbinde beliebig viele Git-Repositories zu einer zusammenhängenden **Multi-Repo Solution** (z. B. **4-Agenten-Preset** `Backend → Frontend + Daemon ↔ zenit-ui` + optionaler **5. Agent `qa-browser`** für automatische Browser-QA + skalierbare Worker).
+- **Isolierte Git Worktrees**: Jeder Pipeline-Layer arbeitet auf seinem eigenen Branch & Worktree (`~/.zenit-ops/worktrees/<run-id>/`) ohne Konflikte im Haupt-Checkout.
+- **API-Contract-Diff-Gating**: Downstream-Layer (`frontend`, `daemon`) werden optional nur dann ausgelöst, wenn definierte Contract-/API-Dateien (`CONTRACTS.md`, `watchPatterns`) tatsächlich geändert wurden.
+- **Human-in-the-Loop Q&A & Approval-Gates**: Explizite Freigaben für geschützte Upstream-Repos (z. B. `zenit-ui`) sowie strukturierte Rückfragen bei `BLOCKED`-Agenten.
+- **Cross-Repo Diff Review & 1-Klick Linked PRs**: Einheitliche Diff-Prüfung über alle geänderten Repositories eines Pipeline-Laufs und verknüpfte Pull Requests über `gh`.
+
+### 3. Eingebauter CDP-Browser & Autonome Browser-QA-Test-Agenten (`/browser`)
+- Direkte Steuerung eines lokal installierten **Headless Chrome / Chromium / Edge / Brave** über das Chrome DevTools Protocol (CDP, optional per `ZENIT_BROWSER_BIN` steuerbar): Navigate, kompakter DOM-Snapshot, Click, Type, JavaScript-Eval, Viewport-Wechsel, PNG-Screenshots sowie Live-Sammlung von Konsolenfehlern, JS-Exceptions und HTTP-4xx/5xx-Netzwerkfehlern.
+- **Deklarative E2E-Szenarien**: 3 fertige Presets (`smoke`, `responsive`, `ui`) plus eigener Schritt-Editor (`navigate`, `wait`, `click`, `type`, `assert_text`, `assert_selector`, `assert_no_console_errors`, `assert_no_network_errors`, `screenshot`, `eval`, `viewport`) mit persistenter Laufhistorie.
+- **Autonomer `qa-browser`-Agent**: Closed-Loop-Workflow (**Testen → Code-Fix → Live-Re-Verifikation**). Startbar über `/browser` (inkl. optionalem Vorab-Smoke-Test und 1-Klick-Übernahme fehlgeschlagener E2E-Schritte) oder als 5. Layer in Multi-Repo-Pipelines.
+
+### 4. Nativer MCP-Server (`zenit-ops mcp` — 17 Live-Tools)
+- Implementiert das **Model Context Protocol (JSON-RPC 2.0 über Stdio)** ohne externe Laufzeitabhängigkeiten und macht Zenit Ops direkt für externe AI-Clients nutzbar:
+  - **4 Code-Graph-Tools**: `zenit_graph_query`, `zenit_graph_path`, `zenit_graph_explain`, `zenit_graph_report`
+  - **2 Langzeit-Speicher-Tools**: `zenit_memory_search`, `zenit_memory_save`
+  - **1 Handoff-Tool**: `zenit_handoff_latest`
+  - **2 Task-Board-Tools**: `zenit_tasks_list`, `zenit_task_update`
+  - **8 Live-Browser-Tools**: `zenit_browser_navigate`, `zenit_browser_dom`, `zenit_browser_click`, `zenit_browser_type`, `zenit_browser_eval`, `zenit_browser_screenshot`, `zenit_browser_console`, `zenit_browser_test`
+- Fertige Copy-Paste-Konfigurationen für **Antigravity, Claude Code, Codex, Gemini CLI & Cursor** per `zenit-ops mcp-config` oder direkt in `/providers`. Details siehe [docs/ANTIGRAVITY_MCP_BROWSER.md](docs/ANTIGRAVITY_MCP_BROWSER.md).
+
+### 5. Code Knowledge Graph (Graphify-Prinzip) & 1-Klick AI-Repo-Optimizer (`/graph`)
+- **Lokale Graph-Engine (~0,2 s, 0 LLM-Calls)**: Analysiert Go-ASTs und Multi-Language-Repositories rein lokal, erzeugt `.zenit-graph/graph.json` & `.zenit-graph/GRAPH_REPORT.md` und identifiziert **God Nodes**, **Subsysteme**, Nachbarschaften (`Query`) und Abhängigkeitsketten (**Pfad-Tracer `A → B`**).
+- **Readiness-Score (0–100 %) & 1-Klick AI-Repo-Optimizer**: Bewertet die AI-Tauglichkeit einzelner Repos oder ganzer Multi-Repo-Solutions und richtet nicht-destruktiv Harness, Regeln, Ignore-Dateien, Graph und optionalen `post-commit`-Refresh-Hook ein. **`.claude/` und `CLAUDE.md` bleiben dabei jederzeit strikt geschützt.**
+
+### 6. Context-Guard, Handoff-System & Token-Attribution (`/mission-control`, `/telemetry`)
+- **Live-Kontext-Druck-Monitor**: Überwacht den aktuellen Token-Verbrauch gegen das praxisnahe Arbeitsfenster des Modells (Warnung ab 65 %, Handoff-Empfehlung ab 75 %, kritisch ab 80 %).
+- **Automatischer Sicherheits-Handoff ab 80 %**: Erstellt automatisch (mit 10-Minuten-Cooldown) ein kompaktes Session-Handoff inkl. Git-Status & Graph-Hotspots, synchronisiert `.agents/HANDOFF.md` und erlaubt nahtloses Fortsetzen in einer frischen Session.
+- **Live-Kontext-Vorschau mit Toggles**: Vor dem Absenden eines Prompts lassen sich Kontext-Module (Policies, Langzeit-Speicher, Code-Graph, SSH-Kontext) gezielt zuschalten oder abwählen inkl. Token-Vorschau.
+- **Token-Attribution („Wofür wurden Tokens verbraucht?“)**: Aufschlüsselung nach Zweck (Pipeline, Chat, Verifier, Autofix etc.), Agent/Layer, Workspace und Top-Runs — ergänzt durch Tages-/Wochen-Budgets mit automatischem Budget-Wächter.
+
+### 7. Tages-Cockpit, Automationen, Qualitäts-Gate, Diff-Reviewer & DevOps
+- **Tages-Cockpit (`/cockpit`)**: Kompakte Startansicht mit aktiven Workspaces, Schnellstarts, Status-Übersicht und Command-Palette (`Ctrl+K`).
+- **Hintergrund-Automationen (`/automations`)**: Zeitgesteuerte Jobs & wiederkehrende Checks (Graph-Refresh, Quality-Gate, Handoffs, Agent-Runs) über den eingebauten Go-Scheduler.
+- **Qualitäts-Gate & 1-Klick AI-Autofix (`/repos`)**: Automatische Stack-Erkennung (Go, Angular, Node, Rust, Python), Cross-Repo Build-/Test-Prüfung und 1-Klick-Autofix-Übergabe bei Fehlern.
+- **Pre-Commit Diff- & Secret-Scanner (`/repos`)**: Prüft geänderte Dateien vor dem Commit auf Secrets, Risiko-Muster und bietet ein optionales KI-Diff-Review.
+- **Projekt-Skript-Runner (`/repos`)**: Erkennt `package.json`-, `Makefile`- und Projekt-Skripte und führt sie direkt mit Live-Output aus.
+- **Wissen & Organisation**: Kanban-Task-Board (`/tasks`), Langzeit-Speicher für ADRs/Konventionen/Gotchas/API-Contracts (`/memory`), Cross-Repo Code-Suche & TODO-Scanner (`/code`), Regeln & Policy-Presets (`/rules`).
+- **DevOps-Module**:
+  - **SSH (`/ssh`)**: Key-only `hosts.json`, lokaler SSH Key Vault, SSH-Gruppen für Workspaces/Agent-SSH-Exec und WebSocket-PTY-Terminal.
+  - **Kubernetes (`/kubernetes`)**: Read-only `~/.kube/config` & `kubectl`-Inspector, Live-Pod-Logs und 1-Klick AI-Debug.
+  - **GitHub & Releases (`/repos`, `/releases`)**: GitHub Issues & CI-Run-Analyse (inkl. AI-Debug), Release-Planer mit Tags, Changelog-Draft, Checklisten und KI-Refine.
+
+---
+
+## Architektur (`v1.0.0`)
 
 ```text
-+-----------------------------------------------------------------------+
-|  Angular 22 + @zenit-hosting/zenit-ui (Dark Mode, Standalone, PWA)    |
-|  Mission Control | Pipelines | Telemetrie | Repos | Releases | K8s    |
-+----------------------------------+------------------------------------+
-                                   | REST / WebSocket / SSE (Token-Auth)
-                                   v
-+-----------------------------------------------------------------------+
-|  Go Single Binary (cmd/zenit-ops + //go:embed internal/webui/dist)    |
-|  - internal/server/     Auth-Middleware, REST, WS/SSE, App-Launcher   |
-|  - internal/bus/        Typisierter Event-Bus + JSONL-Persistenz      |
-|  - internal/runner/     Per-Workspace Mutex-Lock, Queue & Kill-Switch |
-|  - internal/pipeline/   Multi-Layer-Orchestrierung & Approval-Gates   |
-|  - internal/providers/  AgentProvider (agy, claude, codex, gemini)    |
-|  - internal/telemetry/  Token-/Kosten-Parser, Budget-Wächter, CPU/RAM |
-|  - internal/config/     ~/.zenit-ops/config.json & 1-Klick Harness    |
-|  - internal/gitops/     Branch, Status, Diff, WIP-Commit, Pull/Push   |
-|  - internal/releases/   Tags, Changelog-Draft, Checklisten, KI-Refine |
-|  - internal/k8s/        Read-only ~/.kube/config & kubectl Inspector  |
-|  - internal/sshclient/  Key-only hosts.json & WebSocket-PTY-Endpunkt  |
-+-----------------------------------------------------------------------+
++------------------------------------------------------------------------------+
+|  Angular 22 + @zenit-hosting/zenit-ui (Dark Mode, Standalone, PWA, Ctrl+K)   |
+|  Alltag:       /cockpit | /mission-control | /pipelines | /tasks             |
+|                /automations | /browser | /setup                              |
+|  Wissen:       /graph | /memory | /code | /rules | /telemetry | /repos       |
+|  DevOps/Sys:   /releases | /kubernetes | /ssh | /providers                   |
++--------------------------------------+---------------------------------------+
+                                       | REST / WebSocket / SSE (Lokal / LAN-Token)
+                                       v
++------------------------------------------------------------------------------+
+|  Go Single Binary (cmd/zenit-ops + //go:embed internal/webui/dist)           |
+|  25 Go-Backend-Pakete:                                                       |
+|                                                                              |
+|  [Core, API & CLI]                                                           |
+|  - internal/server/      Auth-Middleware, REST, WS/SSE, Desktop-App-Launcher |
+|  - internal/cli/         CLI-Subcommands (doctor, graph, optimize, handoff,  |
+|                          mcp, mcp-config, help)                              |
+|  - internal/bus/         Typisierter Event-Bus + JSONL-Persistenz            |
+|  - internal/config/      config.json, Multi-Repo Solutions, Harness, Schutz  |
+|  - internal/daemon/      Hintergrund-Daemon, PID/Logs & OS-Autostart         |
+|  - internal/updater/     SHA256-verifizierter GitHub-Release-Updater         |
+|                                                                              |
+|  [AI-Orchestrierung, MCP & Browser-QA]                                       |
+|  - internal/providers/   Antigravity (agy + agy models), Claude, Codex,      |
+|                          Gemini CLI & Custom CLI                             |
+|  - internal/runner/      Workspace-Mutex, Queue, Kill-Switch, Job-Historie,  |
+|                          Kontext-Vorschau & Auto-Handoff (>= 80 %)           |
+|  - internal/pipeline/    Multi-Layer-Engine, Neon+Hydrogen Routing, Retries, |
+|                          Worktrees, Contract-Gating, Review & Linked PRs     |
+|  - internal/mcp/         Nativer MCP JSON-RPC 2.0 Stdio-Server (17 Tools)    |
+|  - internal/browser/     Headless CDP-Browser, E2E-Test-Runner & qa-browser  |
+|  - internal/telemetry/   Token-/Kosten-Parser, Budgets, Attribution, CPU/RAM |
+|                                                                              |
+|  [Code-Intelligenz, Wissen & Qualität]                                       |
+|  - internal/codegraph/   Go-AST/Multi-Lang Knowledge Graph & Repo-Optimizer  |
+|  - internal/codeindex/   Cross-Repo Code-Suche & TODO/FIXME-Scanner          |
+|  - internal/handoff/     Context-Guard, Session-Handoffs & HANDOFF.md-Sync   |
+|  - internal/memory/      Langzeit-Speicher (ADRs/Contracts) & memory.md-Sync |
+|  - internal/tasks/       Persistentes Kanban-Task-Board                      |
+|  - internal/quality/     Cross-Repo Quality Gate & AI-Autofix                |
+|  - internal/reviewer/    Pre-Commit Diff-/Secret-Scanner & AI-Review         |
+|  - internal/scheduler/   Hintergrund-Automationen & Zeitpläne                |
+|  - internal/scripts/     Projekt-Skript-Discovery & Live-Runner              |
+|                                                                              |
+|  [Git & Infrastruktur]                                                       |
+|  - internal/gitops/      Status, Diff, Worktrees, Hooks, GitHub Issues/PRs   |
+|  - internal/releases/    Tags, Changelog-Draft, Checklisten & KI-Refine      |
+|  - internal/k8s/         Read-only ~/.kube/config, Pod-Logs & AI-Debug       |
+|  - internal/sshclient/   SSH Key Vault, Gruppen, hosts.json & WS-PTY         |
++------------------------------------------------------------------------------+
 ```
-
-### Leitplanken & Schutzmechanismen
-- **Harter Claude-Schutz:** Das 1-Klick Harness-Setup legt `.agents/rules/`, `.agents/agents/`, `AGENTS.md`, `CONTRACTS.md`, `HANDOFF.md`, `state/`, `.gitignore`, `.geminiignore` und `.agentignore` an — bestehende `.claude/`-Ordner, `CLAUDE.md`, Skripte und Produktivcode werden **niemals** überschrieben oder gelöscht.
-- **Single-Point-of-Contact (SPOC):** Subagents kommunizieren niemals direkt mit dem Nutzer; alle Aufträge, Tool-Calls und Rückfragen laufen strukturiert über den Master-Orchestrator und den zentralen Go-Event-Bus.
-- **Mutex-Lock & Kill-Switch:** Pro Workspace läuft maximal ein schreibender Master-Prozess gleichzeitig; weitere Aufträge landen in einer sichtbaren Warteschlange. `POST /api/workspaces/{id}/stop` beendet zuverlässig die gesamte Prozessgruppe unter Linux, macOS und Windows.
 
 ---
 
-## Screenshots (Platzhalter)
+## Leitplanken & Schutzmechanismen
 
-| Mission Control & Live-Comms-Stream | Telemetrie & Budget-Wächter |
-| --- | --- |
-| `docs/screenshots/mission-control.png` _(Platzhalter)_ | `docs/screenshots/telemetry.png` _(Platzhalter)_ |
-
-| Repos, 1-Klick Harness & Git-Diff | Releases, Kubernetes & SSH |
-| --- | --- |
-| `docs/screenshots/repos-git.png` _(Platzhalter)_ | `docs/screenshots/devops-modules.png` _(Platzhalter)_ |
+- **Strikte `.claude/`-Schutzgarantie:** Weder der 1-Klick AI-Repo-Optimizer (`zenit-ops optimize` / `/graph`) noch das Harness-Setup, der Memory-Sync, der Handoff-Sync oder der MCP-Server verändern jemals `.claude/`-Verzeichnisse oder `CLAUDE.md`. Zenit Ops arbeitet ausschließlich mit eigenen Dateien (`.agents/`, `.zenit-graph/`, `AGENTS.md`, `CONTRACTS.md`, `HANDOFF.md`, `.gitignore`, `.geminiignore`, `.agentignore`) und lehnt Schreibzugriffe auf geschützte Claude-Pfade hart ab (`config.IsProtectedClaudePath`).
+- **Single-Point-of-Contact (SPOC):** Subagents kommunizieren strukturiert über den zentralen Go-Event-Bus und den Master-/Pipeline-Orchestrator — inklusive nachvollziehbarer Approval- und `BLOCKED`-Gates.
+- **Mutex-Lock & Kill-Switch:** Pro Workspace läuft maximal ein schreibender Master-Prozess gleichzeitig; weitere Jobs landen in einer sichtbaren Warteschlange. Über den Kill-Switch (`POST /api/workspaces/{id}/stop`) wird die gesamte Prozessgruppe plattformübergreifend sauber beendet.
 
 ---
 
@@ -67,68 +143,85 @@ curl -fsSL https://raw.githubusercontent.com/Zenit-Hosting-de/zenit-ops/main/ins
 ```
 
 ### Direkte Updates (SHA256-verifiziert)
-- **In der WebUI:** Sobald ein neues GitHub Release erscheint, zeigt die Top-Bar ein Update-Badge; unter **Provider & Setup → Updates & Versionen** lässt sich das Update per 1-Klick installieren.
+- **In der WebUI:** Bei neuen GitHub Releases erscheint ein Update-Badge in der Top-Bar; unter **Provider & Setup (`/providers`)** lässt sich das Update per 1-Klick einspielen.
 - **Per CLI:**
   ```bash
   zenit-ops --check-update
   zenit-ops --update
   ```
 
-### Neues Release automatisch bauen
+### Selbst bauen (Entwicklung)
+
+**Voraussetzungen:** Go **1.24+** & Node.js **22+** (inkl. `npm`).
+
 ```bash
-git tag v0.2.0
-git push origin v0.2.0
-```
-GitHub Actions (`.github/workflows/release.yml`) baut dann automatisch das Angular-Frontend (`zenit-ui`), führt `go test -race ./...` aus, cross-kompiliert alle 5 Plattform-Binaries inkl. `checksums.txt` und erstellt das GitHub Release.
-
----
-
-## Selbst bauen (Entwicklung)
-
-### Voraussetzungen
-- **Go 1.24+**
-- **Node.js 22+** & **npm**
-
-### Build (Single Binary inkl. Angular + `zenit-ui`)
-
-**macOS / Linux:**
-```bash
+# macOS / Linux
 chmod +x build.sh
 ./build.sh
-```
 
-**Windows (PowerShell):**
-```powershell
-.\build.ps1
-```
-
-**Oder per `make`:**
-```bash
+# Oder per Makefile
 make build
 ```
 
-### Starten, Hintergrund-Daemon & Autostart
+```powershell
+# Windows (PowerShell)
+.\build.ps1
+```
+
+---
+
+## CLI-Referenz
+
+### Subcommands (Terminal, Automationen & Git-Hooks)
+
+| Befehl | Beschreibung |
+| --- | --- |
+| `zenit-ops doctor [--port <port>]` | Prüft installierte AI-CLIs (`agy`, `claude`, `codex`, `gemini`), DevOps-Tools (`git`, `gh`, `kubectl`, `graphify`), `~/.zenit-ops/`-DataDir, Daemon- und Autostart-Status inkl. Empfehlungen. |
+| `zenit-ops graph [pfad] [--quiet]` | Erzeugt `.zenit-graph/graph.json` und `.zenit-graph/GRAPH_REPORT.md` lokal (ohne LLM-Calls). Mit `--quiet` / `-q` ohne Ausgabe bei Erfolg — ideal für `.git/hooks/post-commit`. |
+| `zenit-ops optimize [pfad] [--hook] [--no-rebuild]` | Führt die nicht-destruktive 1-Klick AI-Repo-Optimierung aus, zeigt Readiness-Score vorher/nachher und schützt `.claude/` & `CLAUDE.md` strikt. Mit `--hook` wird zusätzlich der `post-commit` Graph-Refresh-Hook installiert. |
+| `zenit-ops handoff [pfad] [--title "..."] [--summary "..."]` | Sammelt Live-Git-Status & Code-Graph-Hotspots, speichert ein kompaktes Session-Handoff und synchronisiert `.agents/HANDOFF.md`. |
+| `zenit-ops mcp [--workspace <pfad>] [--workspace-id <id>]` | Startet den nativen **MCP JSON-RPC 2.0 Stdio-Server** mit allen **17 Live-Tools** (Code-Graph, Langzeit-Speicher, Handoffs, Task-Board, Headless-Browser & E2E-QA). |
+| `zenit-ops mcp-config [pfad] [--client antigravity\|claude-code\|codex\|gemini-cli\|cursor]` | Gibt fertige MCP-Konfigurations-Snippets für alle 5 Clients (oder gezielt per `--client` / `-c`) zum Kopieren aus. |
+| `zenit-ops help` / `zenit-ops --help-cli` | Zeigt die integrierte CLI-Kurzreferenz an. |
+
+### Server-, Daemon-, Autostart- & Update-Flags
+
+| Flag | Standard | Beschreibung |
+| --- | --- | --- |
+| `--port <port>` | `3333` | HTTP-Port der WebUI und API. |
+| `--host <adresse>` | `0.0.0.0` | Bind-Adresse (für rein lokalen Betrieb `--host 127.0.0.1`). |
+| `--headless` | `false` | Startet den Server ohne das Desktop-App-Fenster automatisch zu öffnen. |
+| `--daemon` | — | Startet Zenit Ops entkoppelt im Hintergrund (Logs in `~/.zenit-ops/daemon.log`). |
+| `--daemon-status` | — | Zeigt Status, PID, Log-Pfad und OS-Autostart-Konfiguration an. |
+| `--stop-daemon` | — | Beendet den laufenden Hintergrund-Daemon sauber. |
+| `--install-autostart` | — | Richtet automatischen Hintergrund-Start beim Login ein (Windows Startup-VBS, macOS LaunchAgent, Linux `systemd --user`). |
+| `--uninstall-autostart` | — | Entfernt den eingerichteten OS-Autostart wieder. |
+| `--check-update` | — | Prüft GitHub Releases auf eine neuere Version. |
+| `--update` | — | Lädt das neueste GitHub Release herunter, prüft die SHA256-Checksumme und ersetzt die Binary. |
+| `--version` | — | Gibt die installierte Version aus und beendet sich. |
+
+### Schnellstart-Beispiele
 
 ```bash
-# Standard: Bindet auf 0.0.0.0:3333 und öffnet das rahmenlose Desktop-App-Fenster
+# Standard: startet auf 0.0.0.0:3333 und öffnet das Desktop-App-Fenster
 # Lokal unter http://127.0.0.1:3333 ist KEIN Zugangscode erforderlich!
 zenit-ops
 
-# Im Hintergrund als Daemon starten & verwalten (Logs in ~/.zenit-ops/daemon.log)
+# System-Check & Hintergrund-Daemon inkl. Autostart einrichten
+zenit-ops doctor
 zenit-ops --daemon
-zenit-ops --daemon-status
-zenit-ops --stop-daemon
-
-# Automatischer Hintergrund-Start beim System-Login (Windows / macOS / Linux)
-# Auch per 1-Klick in der WebUI unter „Provider & Setup → Hintergrund-Daemon & Autostart“
 zenit-ops --install-autostart
-zenit-ops --uninstall-autostart
 
-# Optional: eigener Port oder Zugangscode fürs LAN überschreiben
+# Repository in 1 Befehl für AI-Agenten optimieren (inkl. Graph & Git-Hook)
+zenit-ops optimize /pfad/zum/repo --hook
+
+# MCP-Konfiguration für Antigravity oder Claude Code ausgeben
+zenit-ops mcp-config /pfad/zum/repo --client antigravity
+zenit-ops mcp-config /pfad/zum/repo --client claude-code
+
+# Optional: eigener Port, Headless-Modus & fester LAN-Zugangscode
 ZENIT_OPS_TOKEN=MEINCODE zenit-ops --port 3333 --headless
 ```
-
-Lokal unter `127.0.0.1` startet Zenit Ops direkt ohne Login-Screen und bietet über **„Projekt & Session starten“** einen geführten 3-Schritte-Assistenten (inkl. automatischem Git-Repo-Scanner, Ordner-Browser, Claude-Schutz und Session-Vorlagen). Über das LAN-Netzwerk (`http://<LAN-IP>:3333`) bleibt der 8-stellige Zugangscode aus `~/.zenit-ops/.access_token` zwingend erforderlich.
 
 ---
 
@@ -136,22 +229,45 @@ Lokal unter `127.0.0.1` startet Zenit Ops direkt ohne Login-Screen und bietet ü
 
 | Datei / Ordner | Zweck |
 | --- | --- |
-| `~/.zenit-ops/.access_token` | 8-stelliger Zugangscode (Dateirechte `0600`) |
-| `~/.zenit-ops/config.json` | Workspaces, Standard-Provider, Custom-CLI & Budgets |
-| `~/.zenit-ops/usage.json` | Erfasste Token- & Kosten-Metriken (exakt & geschätzt) |
+| `~/.zenit-ops/.access_token` | 8-stelliger LAN-Zugangscode (Dateirechte `0600`; alternativ per `ZENIT_OPS_TOKEN`) |
+| `~/.zenit-ops/config.json` | Workspaces, Multi-Repo Solutions/Layers, Standard-Provider, Custom-CLI, Policies & Budgets |
+| `~/.zenit-ops/usage.json` | Erfasste Token-, Kosten- & Attribution-Metriken (exakt & geschätzt) |
 | `~/.zenit-ops/logs/<workspace-id>.jsonl` | Persistente Event-Bus-Protokolle pro Workspace |
+| `~/.zenit-ops/jobs/<workspace-id>.json` | Persistente Job-Historie (inkl. Replay & Neon-Eskalation) pro Workspace |
+| `~/.zenit-ops/pipelines/<workspace-id>.json` | Persistierte Pipeline-Runs, Statusübergänge & Review-Daten |
+| `~/.zenit-ops/worktrees/<run-id>/` | Isolierte Git Worktrees laufender Multi-Repo-Pipelines |
+| `~/.zenit-ops/memory/<workspace-id>.json` | Strukturierter Langzeit-Speicher (ADRs, Konventionen, Gotchas, Contracts; gespiegelt nach `.agents/memory.md`) |
+| `~/.zenit-ops/handoffs/<workspace-id>.json` | Session-Handoffs & Context-Guard-Snapshots (gespiegelt nach `.agents/HANDOFF.md`) |
+| `~/.zenit-ops/tasks/<workspace-id>.json` | Persistente Kanban-Aufgaben pro Workspace |
+| `~/.zenit-ops/quality/<workspace-id>.json` | Gespeicherte Cross-Repo Quality-Gate-Prüfberichte |
+| `~/.zenit-ops/browser-tests/<workspace-id>.json` | Letzte 30 Browser-E2E-Testläufe inkl. Schritt-Ergebnissen & Fehlerlogs |
+| `~/.zenit-ops/screenshots/` | Gespeicherte PNG-Screenshots aus Live-Browser, E2E-Tests & MCP-Aufrufen |
+| `~/.zenit-ops/schedules.json` | Konfigurierte Hintergrund-Automationen & Ausführungsprotokolle |
 | `~/.zenit-ops/releases.json` | Persistente Release-Checklisten pro Workspace |
 | `~/.zenit-ops/hosts.json` | SSH-Host-Profile (ausschließlich Key-Pfade, niemals Passwörter) |
+| `~/.zenit-ops/ssh_keys.json` & `~/.zenit-ops/keys/` | SSH Key Vault Metadaten & lokal verwaltete SSH-Schlüssel |
+| `~/.zenit-ops/ssh_groups.json` | SSH-Host-Gruppen für Workspace-Zuordnungen & Agent-SSH-Exec |
+| `~/.zenit-ops/backups/<workspace-id>.json` | Automatische Konfigurations-Backups für Multi-Repo-Projekte |
+| `~/.zenit-ops/daemon.log` & `~/.zenit-ops/zenit-ops.pid` | Log- und PID-Datei des Hintergrund-Daemons |
+
+Zusätzlich legt Zenit Ops im jeweiligen Repository (erst nach expliziter Optimierung / Synchronisation) ausschließlich eigene, klar abgegrenzte Artefakte an: `.zenit-graph/graph.json`, `.zenit-graph/GRAPH_REPORT.md`, `.agents/rules/`, `.agents/agents/`, `.agents/memory.md`, `.agents/HANDOFF.md`, `AGENTS.md` und `CONTRACTS.md`.
 
 ---
 
-## Sicherheits-Hinweis für den LAN-Betrieb
+## Sicherheit & LAN-Betrieb
 
 `zenit-ops` bindet standardmäßig auf `0.0.0.0:3333`, damit du bequem von Notebook, Tablet oder Smartphone (als installierte PWA) im lokalen Netzwerk darauf zugreifen kannst:
-- Alle API-Endpunkte, WebSocket-Streams und SSH-Terminal-Sessions sind durch den 8-stelligen Zugangscode (`Authorization: Bearer <token>` bzw. `?token=`) geschützt.
-- **Kein ungeschütztes Internet-Exposure:** Exponiere Port `3333` niemals direkt ins öffentliche Internet. Nutze für Remote-Zugriff außerhalb des LAN zwingend ein VPN (z. B. WireGuard / Tailscale) oder einen TLS-terminierenden Reverse-Proxy.
-- **Keine Klartext-Passwörter:** Das SSH-Modul speichert ausschließlich lokale SSH-Key-Pfade (`~/.ssh/id_ed25519` etc.) und akzeptiert keine Passwörter.
-- Setze bei Bedarf `--host 127.0.0.1`, wenn die Workstation ausschließlich lokal erreichbar sein soll.
+- **Lokal vs. LAN:** Direkt unter `http://127.0.0.1:3333` ist kein Login-Code nötig. Bei jedem Zugriff über das LAN (`http://<LAN-IP>:3333`) sind alle REST-Endpunkte, WebSocket-/SSE-Streams und SSH-Terminal-Sessions zwingend durch den 8-stelligen Zugangscode (`Authorization: Bearer <token>` bzw. `?token=`) geschützt.
+- **Kein ungeschütztes Internet-Exposure:** Exponiere Port `3333` niemals direkt ins öffentliche Internet. Nutze für Remote-Zugriff außerhalb des LAN zwingend ein VPN (z. B. WireGuard oder Tailscale) oder einen TLS-terminierenden Reverse-Proxy.
+- **Keine Klartext-Passwörter:** Das SSH-Modul speichert ausschließlich lokale SSH-Key-Pfade (`~/.ssh/id_ed25519` etc.) bzw. Vault-Schlüssel und akzeptiert keine Passwörter.
+- **Rein lokaler Modus:** Starte mit `zenit-ops --host 127.0.0.1`, wenn die Workstation ausschließlich auf dem lokalen Rechner erreichbar sein soll.
+- **`.claude/`-Schutz:** Bestehende `.claude/`-Ordner und `CLAUDE.md`-Dateien werden von Zenit Ops zu keinem Zeitpunkt verändert oder überschrieben.
+
+---
+
+## Dokumentation
+
+- **[Antigravity, 17-Tool MCP-Server & Browser-QA Guide](docs/ANTIGRAVITY_MCP_BROWSER.md)** — Schritt-für-Schritt-Anleitung für Gemini 4 Neon + Hydrogen, 4-/5-Agenten-Pipelines, MCP-Anbindung (Antigravity, Claude Code, Codex, Gemini CLI, Cursor) und lokale E2E-/QA-Browser-Agenten.
 
 ---
 

@@ -14,6 +14,9 @@ on:
 permissions:
   contents: write
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -48,10 +51,25 @@ jobs:
           go-version: '1.24'
           cache: true
 
+      - name: CSS & zenit-ui Token Compliance Audit
+        run: |
+          if grep -rnE "#[0-9a-fA-F]{3,8}|rgba?\(|hsla?\(|linear-gradient|radial-gradient|backdrop-filter|text-shadow|!important|@angular/material" frontend/src/styles.css frontend/src/app/; then
+            echo "::error::CSS & zenit-ui token compliance violation detected. Use zenit-ui semantic tokens only."
+            exit 1
+          else
+            rc=$?
+            if [ "$rc" -ne 1 ]; then
+              echo "::error::CSS compliance audit grep failed with exit code ${rc}."
+              exit "$rc"
+            fi
+          fi
+          echo "CSS & zenit-ui token compliance audit passed."
+
       - name: Build Angular frontend (zenit-ui)
         working-directory: frontend
         run: |
           npm ci
+          npx ngc -p tsconfig.app.json --noEmit
           npm run build
 
       - name: Embed frontend into Go binary assets
@@ -61,8 +79,11 @@ jobs:
           cp -R frontend/dist/zenit-ops/. internal/webui/dist/
           touch internal/webui/dist/.gitkeep
 
+      - name: Run Go vet
+        run: go vet ./...
+
       - name: Run Go unit tests
-        run: go test -race ./...
+        run: go test -count=1 -race ./...
 
       - name: Cross-compile release binaries
         env:

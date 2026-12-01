@@ -83,6 +83,10 @@ import {
           <z-icon name="bolt" size="sm" />
           Antigravity Neon + Hydrogen (Zenit-Hosting 4 Agenten)
         </button>
+        <button zBtn="secondary" size="sm" (click)="applyAntigravityWithBrowserQAPreset()">
+          <z-icon name="travel_explore" size="sm" />
+          5 Agenten inkl. Browser QA-Test-Agent
+        </button>
         <button zBtn="secondary" size="sm" (click)="applyZenitHostingPreset()">
           <z-icon name="auto_fix_high" size="sm" />
           Preset: Zenit-Hosting (4 Agenten: Backend → Frontend + Daemon ↔ zenit-ui)
@@ -604,6 +608,10 @@ import {
                   <z-icon name="bolt" size="sm" />
                   Antigravity Neon + Hydrogen (Zenit-Hosting 4 Agenten)
                 </button>
+                <button zBtn="secondary" size="sm" (click)="applyAntigravityWithBrowserQAPreset()">
+                  <z-icon name="travel_explore" size="sm" />
+                  5 Agenten inkl. Browser QA-Test-Agent
+                </button>
                 <button zBtn="secondary" size="sm" (click)="applyZenitHostingPreset()">
                   1-Klick-Preset: Zenit-Hosting (4 Agenten)
                 </button>
@@ -719,6 +727,7 @@ import {
                         <option value="daemon">Daemon / Node-Agent</option>
                         <option value="worker">Worker / Background-Service</option>
                         <option value="ui-lib">UI-Bibliothek (z. B. zenit-ui)</option>
+                        <option value="qa-browser">Browser QA-Test-Agent (E2E / CDP)</option>
                         <option value="service">Microservice / Sonstiges</option>
                         <option value="infra">Infrastruktur / DevOps</option>
                       </select>
@@ -1393,6 +1402,135 @@ export class PipelinesComponent {
     this.startLayer = 'backend';
     await this.saveLayers();
     this.toast.success('Antigravity Neon + Hydrogen Preset (4 Agenten) angewendet.');
+  }
+
+  /**
+   * 1-Click Antigravity Neon + Hydrogen + Browser QA-Test-Agent (5 Agenten) Preset:
+   * - backend    -> antigravity / gemini-4-neon (high, retry: gemini-4-neon-xhigh), triggers ["frontend", "daemon"]
+   * - frontend   -> antigravity / gemini-4-hydrogen (high, retry: gemini-4-neon), triggers ["qa-browser"], canRequest ["zenit-ui"]
+   * - qa-browser -> antigravity / gemini-4-neon (high, retry: gemini-4-neon-xhigh), triggered by frontend, E2E Browser QA via MCP
+   * - zenit-ui   -> antigravity / gemini-4-neon (high, retry: gemini-4-neon-xhigh), requireApproval: true
+   * - daemon     -> antigravity / gemini-4-hydrogen (high, retry: gemini-4-neon), canRequest ["backend"]
+   */
+  async applyAntigravityWithBrowserQAPreset(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    const preset: LayerConfig[] = [
+      {
+        id: 'backend',
+        name: 'Zenit Backend',
+        role: 'backend',
+        rolePrompt:
+          'Du bist der Backend-API-Agent für Zenit-Hosting. Implementiere Endpunkte, DTOs und Business-Logik sauber, pflege CONTRACTS.md bei API-Änderungen und halte alle Tests grün. Greife niemals auf Frontend- oder zenit-ui-Code zu.',
+        path: '.',
+        provider: 'antigravity',
+        model: 'gemini-4-neon',
+        effort: 'high',
+        retryModel: 'gemini-4-neon-xhigh',
+        postHook: 'go test ./...',
+        contractFile: 'CONTRACTS.md',
+        watchPatterns: ['api/', 'internal/server/', 'routes/', 'handlers/', 'dto/', 'proto/', 'openapi', 'swagger', 'CONTRACTS.md'],
+        triggerOnlyOnContractChange: true,
+        useWorktree: true,
+        triggers: ['frontend', 'daemon'],
+        canRequest: [],
+        requireApproval: false,
+        autoBranchPrefix: 'feat/agent-',
+        maxHops: 2,
+      },
+      {
+        id: 'frontend',
+        name: 'Zenit Frontend',
+        role: 'frontend',
+        rolePrompt:
+          'Du bist der Angular-Frontend-Agent für Zenit-Hosting. Binde geänderte Backend-APIs typsicher an und nutze konsequent @zenit-hosting/zenit-ui-Komponenten & CSS-Tokens. Fehlt eine UI-Komponente/Variante, melde STATUS: NEEDS_UPSTREAM an zenit-ui.',
+        path: '../zenit-frontend',
+        provider: 'antigravity',
+        model: 'gemini-4-hydrogen',
+        effort: 'high',
+        retryModel: 'gemini-4-neon',
+        postHook: 'npm run build',
+        contractFile: 'CONTRACTS.md',
+        watchPatterns: ['src/app/core/', 'CONTRACTS.md'],
+        triggerOnlyOnContractChange: false,
+        useWorktree: true,
+        triggers: ['qa-browser'],
+        canRequest: ['zenit-ui'],
+        requireApproval: false,
+        autoBranchPrefix: 'feat/agent-',
+        maxHops: 2,
+      },
+      {
+        id: 'qa-browser',
+        name: 'Browser QA-Agent',
+        role: 'qa-browser',
+        rolePrompt:
+          'Du bist der autonome Browser QA-Test-Agent für Zenit-Hosting. Verifiziere die laufende Frontend-UI End-to-End mithilfe der Zenit-Browser-MCP-Tools zenit_browser_navigate, zenit_browser_dom, zenit_browser_test und zenit_browser_console: navigiere relevante Routen, prüfe DOM-Struktur und Sichtbarkeit der neuen UI-Elemente, führe interaktive E2E-Testschritte aus und stelle sicher, dass zenit_browser_console keine Laufzeit- oder Netzwerkfehler meldet. Dokumentiere das Ergebnis als klaren PASS/FAIL-Bericht und melde bei reproduzierbaren UI-Fehlern STATUS: NEEDS_UPSTREAM an frontend.',
+        path: '../zenit-frontend',
+        provider: 'antigravity',
+        model: 'gemini-4-neon',
+        effort: 'high',
+        retryModel: 'gemini-4-neon-xhigh',
+        postHook: '',
+        contractFile: 'CONTRACTS.md',
+        watchPatterns: [],
+        triggerOnlyOnContractChange: false,
+        useWorktree: true,
+        triggers: [],
+        canRequest: ['frontend'],
+        requireApproval: false,
+        autoBranchPrefix: 'feat/agent-',
+        maxHops: 2,
+      },
+      {
+        id: 'zenit-ui',
+        name: 'zenit-ui',
+        role: 'ui-lib',
+        rolePrompt:
+          'Du bist der Maintainer von zenit-ui. Implementiere angeforderte Komponenten/Props strikt Design-System-konform (nur Tokens, keine Hex-Farben, Gradients oder CSS-Overrides), dokumentiere Exports und baue die Library grün.',
+        path: '../zenit-ui',
+        provider: 'antigravity',
+        model: 'gemini-4-neon',
+        effort: 'high',
+        retryModel: 'gemini-4-neon-xhigh',
+        postHook: 'npm run build:lib',
+        contractFile: 'projects/zenit-ui/README.md',
+        watchPatterns: ['projects/zenit-ui/', 'src/', 'styles/'],
+        triggerOnlyOnContractChange: false,
+        useWorktree: true,
+        triggers: [],
+        canRequest: [],
+        requireApproval: true,
+        autoBranchPrefix: 'feat/agent-',
+        maxHops: 2,
+      },
+      {
+        id: 'daemon',
+        name: 'Zenit Daemon',
+        role: 'daemon',
+        rolePrompt:
+          'Du bist der Node-Daemon-Agent für Zenit-Hosting. Halte Host-/Container-Protokolle, Events und API-Calls synchron mit dem Backend, achte auf Stabilität & Tests. Keine Abhängigkeit zu zenit-ui.',
+        path: '../zenit-daemon',
+        provider: 'antigravity',
+        model: 'gemini-4-hydrogen',
+        effort: 'high',
+        retryModel: 'gemini-4-neon',
+        postHook: 'go test ./...',
+        contractFile: 'CONTRACTS.md',
+        watchPatterns: ['proto/', 'rpc/', 'api/', 'CONTRACTS.md'],
+        triggerOnlyOnContractChange: false,
+        useWorktree: true,
+        triggers: [],
+        canRequest: ['backend'],
+        requireApproval: false,
+        autoBranchPrefix: 'feat/agent-',
+        maxHops: 2,
+      },
+    ];
+    this.layers.set(preset);
+    this.startLayer = 'backend';
+    await this.saveLayers();
+    this.toast.success('Antigravity Preset (5 Agenten inkl. Browser QA-Test-Agent) angewendet.');
   }
 
   /**

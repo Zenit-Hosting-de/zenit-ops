@@ -29,8 +29,8 @@ const (
 	defaultMaxSnapChars   = 4000
 	maxLogEntries         = 200
 	maxTrackedRequests    = 500
-	cdpStartupTimeout     = 12 * time.Second
-	cdpDefaultCallTimeout = 20 * time.Second
+	cdpStartupTimeout     = 35 * time.Second
+	cdpDefaultCallTimeout = 30 * time.Second
 )
 
 var reDevToolsWS = regexp.MustCompile(`DevTools listening on (ws://[^\s]+)`)
@@ -1371,8 +1371,8 @@ func startCDPSession(
 
 func discoverPageTargetWS(ctx context.Context, host string) (string, error) {
 	listURL := fmt.Sprintf("http://%s/json/list", host)
-	client := &http.Client{Timeout: 2 * time.Second}
-	deadline := time.Now().Add(5 * time.Second)
+	client := &http.Client{Timeout: 3 * time.Second}
+	deadline := time.Now().Add(15 * time.Second)
 
 	type targetInfo struct {
 		Type                 string `json:"type"`

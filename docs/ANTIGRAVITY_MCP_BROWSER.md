@@ -1,0 +1,351 @@
+# Antigravity, 17-Tool MCP-Server & Browser-QA Guide (`v1.0.0`)
+
+Dieser Entwickler-Guide zeigt Schritt für Schritt, wie du in **Zenit Ops `v1.0.0`**:
+1. **Google Antigravity (`agy`)** mit **Gemini 4 Neon + Hydrogen Smart Routing** und den **4-/5-Agenten-Pipelines** einrichtest,
+2. externe AI-Clients (**Antigravity, Claude Code, Codex, Gemini CLI & Cursor**) an den nativen **17-Tool MCP-Server (`zenit-ops mcp`)** anbindest, und
+3. **E2E-Browser-Tests** sowie den autonomen **Browser-QA-Test-Agenten (`qa-browser`)** lokal gegen Angular-, React- oder Go-Web-Apps ausführst.
+
+---
+
+## 1. Google Antigravity (`agy`) mit Gemini 4 Neon + Hydrogen einrichten
+
+### Schritt 1: Umgebung & CLI prüfen
+Prüfe zuerst im Terminal, ob `agy` im `PATH` liegt und von Zenit Ops erkannt wird:
+
+```bash
+zenit-ops doctor
+agy models
+```
+
+Zenit Ops startet beim Hochfahren (und bei Refresh in `/providers`) automatisch `agy models`, erkennt deine lokal freigeschalteten Modelle live und führt sie mit kuratierten Metadaten zusammen:
+
+| Modell-ID | Rolle / Tier | Effort-Flag (`--effort`) | Typischer Einsatz |
+| --- | --- | --- | --- |
+| `gemini-4-neon` | `planner` | unterstützt (`low`/`medium`/`high`) | Architektur, Planung, API-Contracts, Backend, `zenit-ui` & Browser-QA |
+| `gemini-4-neon-xhigh` | `deep` | im Slug enthalten *(kein `--effort`)* | Maximale Reasoning-Tiefe für komplexe Bugs, Reviews & Retry-Eskalation |
+| `gemini-4-hydrogen` | `fast` | unterstützt (`low`/`medium`/`high`) | Schnelle Ausführung & Implementation (~4× sparsamer im Quota) |
+| `gemini-4-hydrogen-high` | `fast` | im Slug enthalten *(kein `--effort`)* | Schnelle Ausführung mit erhöhtem Reasoning für UI & Worker |
+| `gemini-4-carbon` | `deep` | unterstützt | Schwergewicht für tiefes System- & Codebase-Reasoning |
+
+> **Hinweis zu Effort-Flags:** Bei Suffix-Modellen (`-xhigh`, `-high`, `-medium`, `-low`) lässt Zenit Ops `--effort` beim `agy -p`-Aufruf automatisch weg, damit keine doppelten Effort-Parameter entstehen.
+
+### Schritt 2: Antigravity als Standard-Provider aktivieren
+1. Öffne Zenit Ops (`http://127.0.0.1:3333`) und wechsle zu **Provider & Setup (`/providers`)** oder wähle oben in der Top-Bar **„Antigravity (agy)“**.
+2. Prüfe im Panel **„Antigravity Orchestrator (Gemini 4 Neon + Hydrogen)“**, dass `agy` als verfügbar angezeigt wird und die Live-Modellliste geladen ist.
+3. In **Mission Control (`/mission-control`)** stehen dir zusätzlich Schnell-Presets für `gemini-4-neon (high)` und `gemini-4-hydrogen (high)` sowie 1-Klick-Eskalation fehlgeschlagener Jobs auf `gemini-4-neon (high)` zur Verfügung.
+
+### Schritt 3: Wie Smart Routing & Auto-Retry-Eskalation funktionieren
+Wenn für einen Pipeline-Layer der Provider `antigravity` aktiv ist (oder als Workspace-Standard gilt), wählt `ResolveExecutionModel` automatisch das optimale Modell:
+
+- **Planner-/Architektur-/QA-Rollen** (`backend`, `ui-lib`, `architect`, `api`, `infra`, `qa-browser`, `qa`, `e2e`)  
+  → Startet mit **`gemini-4-neon` (`high`)**  
+  → Eskaliert bei Retry (`retryCount > 0`) automatisch auf **`gemini-4-neon-xhigh`**
+- **Execution-Rollen** (`frontend`, `daemon`, `worker`, `service`, `cli`, `docs`, `tests`)  
+  → Startet mit **`gemini-4-hydrogen` (`high`)** (~4× quota-effizienter)  
+  → Eskaliert bei Retry (`retryCount > 0`) automatisch auf **`gemini-4-neon` (`high`)**
+- **Explizite Konfiguration:** Ein individuell gesetztes `model` / `retryModel` im Layer hat immer Vorrang.
+
+### Schritt 4: Das 4-Agenten-Preset anwenden (`Backend → Frontend + Daemon ↔ zenit-ui`)
+1. Lege unter **Projekt & Session starten (`/setup`)** ein Multi-Repo-Projekt an (oder öffne ein bestehendes Projekt).
+2. Wechsle zu **Pipelines & Ebenen (`/pipelines`)** und klicke oben auf **„Antigravity Neon + Hydrogen (Zenit-Hosting 4 Agenten)“**.
+3. Passe bei Bedarf die Repository-Pfade der 4 vorkonfigurierten Layer an:
+
+| Layer-ID | Rolle | Provider & Start-Modell | Retry-Eskalation | Zusammenspiel & Schutz |
+| --- | --- | --- | --- | --- |
+| `backend` | `backend` | `antigravity` / `gemini-4-neon` (`high`) | `gemini-4-neon-xhigh` | Post-Hook `go test ./...`, isolierter Worktree, triggert `frontend` & `daemon` parallel nur bei Contract-Änderung (`CONTRACTS.md`, `watchPatterns`) |
+| `frontend` | `frontend` | `antigravity` / `gemini-4-hydrogen` (`high`) | `gemini-4-neon` | Post-Hook `npm run build`, isolierter Worktree, darf via `NEEDS_UPSTREAM` Komponenten bei `zenit-ui` anfordern |
+| `zenit-ui` | `ui-lib` | `antigravity` / `gemini-4-neon` (`high`) | `gemini-4-neon-xhigh` | Post-Hook `npm run build:lib`, isolierter Worktree, **`requireApproval: true`** (menschliche Freigabe vor Upstream-Änderung) |
+| `daemon` | `daemon` | `antigravity` / `gemini-4-hydrogen` (`high`) | `gemini-4-neon` | Post-Hook `go test ./...`, isolierter Worktree, läuft parallel zu `frontend`, darf `backend` anfragen |
+
+### Schritt 5: Das 5-Agenten-Preset inkl. Browser-QA-Test-Agent (`qa-browser`)
+Für ein vollständiges **5-Agenten-Setup** (`Backend → Frontend + Daemon ↔ zenit-ui`, gefolgt von `Frontend → Browser QA-Agent`) bietet Zenit Ops zwei Wege:
+
+**Option A — 1-Klick 5-Agenten-Preset in `/pipelines`:**
+1. Klicke in **Pipelines & Ebenen (`/pipelines`)** auf **„5 Agenten inkl. Browser QA-Test-Agent“**.
+2. Zenit Ops ergänzt das 4-Agenten-Preset automatisch um den 5. Layer `qa-browser` und verdrahtet `frontend` → `triggers: ["qa-browser"]`:
+   - **ID / Rolle:** `qa-browser` / `qa-browser` (*Browser QA-Test-Agent (E2E / CDP)*)
+   - **Provider & Modell:** `antigravity` / `gemini-4-neon` (`high`), Retry-Eskalation auf `gemini-4-neon-xhigh`
+   - **Pfad & Isolation:** Frontend-Repo (z. B. `../zenit-frontend`), isolierter Git Worktree (`useWorktree: true`)
+   - **Rückkopplung:** Prüft die laufende UI End-to-End über `zenit_browser_navigate`, `zenit_browser_dom`, `zenit_browser_test` und `zenit_browser_console` und meldet reproduzierbare UI-Fehler über `canRequest: ["frontend"]` (`STATUS: NEEDS_UPSTREAM`) direkt zurück an den Frontend-Agenten.
+
+**Option B — On-Demand als dedizierter `qa-browser`-Agent (`/browser`):**
+- Starte den Agenten nach einem Pipeline-Lauf (oder jederzeit direkt) unter **Browser & QA-Agent (`/browser`) → Tab „Autonomer Browser-Test-Agent (qa-browser)“**. Details dazu folgen in [Abschnitt 4](#4-e2e-browser-tests--autonomer-browser-qa-test-agent-qa-browser).
+
+---
+
+## 2. Nativen 17-Tool MCP-Server (`zenit-ops mcp`) verbinden
+
+Zenit Ops bringt einen nativen **MCP JSON-RPC 2.0 Stdio-Server** (Protokollversion `2024-11-05`) direkt in der Single-Binary mit. Er benötigt weder Node.js noch Python zur Laufzeit und verbindet externe Coding-Agenten direkt mit:
+- dem lokalen **Code Knowledge Graph** (`.zenit-graph/`),
+- dem **Langzeit-Speicher** (`~/.zenit-ops/memory/` + `.agents/memory.md`),
+- den **Session-Handoffs** (`~/.zenit-ops/handoffs/` + `.agents/HANDOFF.md`),
+- dem **Kanban-Task-Board** (`~/.zenit-ops/tasks/`), und
+- dem eingebauten **Headless-CDP-Browser** (inkl. Lazy-Start & automatischem Cleanup beim Beenden).
+
+### Konfigurations-Snippets automatisch erzeugen
+Statt Pfade manuell abzutippen, erzeugt Zenit Ops fertige Snippets mit exakt aufgelöstem Binary- und Workspace-Pfad:
+
+```bash
+# Alle 5 Clients auf einmal ausgeben
+zenit-ops mcp-config /pfad/zum/projekt
+
+# Oder gezielt für einen Client:
+zenit-ops mcp-config /pfad/zum/projekt --client antigravity
+zenit-ops mcp-config /pfad/zum/projekt --client claude-code
+zenit-ops mcp-config /pfad/zum/projekt --client codex
+zenit-ops mcp-config /pfad/zum/projekt --client gemini-cli
+zenit-ops mcp-config /pfad/zum/projekt --client cursor
+```
+
+Die gleichen Copy-Paste-Snippets findest du auch in der WebUI unter **Provider & Setup (`/providers`)**.
+
+### Client-Konfigurationen (Copy-Paste)
+
+Ersetze `/pfad/zu/zenit-ops` (falls `zenit-ops` im `PATH` liegt, genügt `"zenit-ops"`) und `/pfad/zum/projekt` durch deine lokalen Pfade.
+
+#### 1. Google Antigravity
+In der MCP-Konfiguration von Antigravity eintragen:
+
+```json
+{
+  "mcpServers": {
+    "zenit-ops": {
+      "command": "zenit-ops",
+      "args": [
+        "mcp",
+        "--workspace",
+        "/pfad/zum/projekt"
+      ]
+    }
+  }
+}
+```
+
+#### 2. Claude Code
+Direkt per CLI registrieren:
+
+```bash
+claude mcp add zenit-ops -- zenit-ops mcp --workspace /pfad/zum/projekt
+```
+
+Oder projektlokal als `.mcp.json` im Repository-Root:
+
+```json
+{
+  "mcpServers": {
+    "zenit-ops": {
+      "command": "zenit-ops",
+      "args": [
+        "mcp",
+        "--workspace",
+        "/pfad/zum/projekt"
+      ]
+    }
+  }
+}
+```
+
+#### 3. OpenAI Codex CLI
+In `~/.codex/config.toml` hinzufügen:
+
+```toml
+[mcp_servers.zenit-ops]
+command = "zenit-ops"
+args = ["mcp", "--workspace", "/pfad/zum/projekt"]
+```
+
+#### 4. Gemini CLI
+In `~/.gemini/settings.json` (bzw. `.gemini/settings.json` im Projekt):
+
+```json
+{
+  "mcpServers": {
+    "zenit-ops": {
+      "command": "zenit-ops",
+      "args": [
+        "mcp",
+        "--workspace",
+        "/pfad/zum/projekt"
+      ]
+    }
+  }
+}
+```
+
+#### 5. Cursor
+In `.cursor/mcp.json` (projektlokal) oder `~/.cursor/mcp.json` (global):
+
+```json
+{
+  "mcpServers": {
+    "zenit-ops": {
+      "command": "zenit-ops",
+      "args": [
+        "mcp",
+        "--workspace",
+        "/pfad/zum/projekt"
+      ]
+    }
+  }
+}
+```
+
+> **Optionales Flag `--workspace-id`:** Wenn du einen spezifischen Zenit-Ops-Workspace explizit adressieren möchtest, kannst du zusätzlich `"--workspace-id", "<workspace-id>"` an `args` anhängen. Standardmäßig ordnet Zenit Ops den Workspace automatisch anhand des `--workspace`-Pfads zu.
+
+---
+
+## 3. Vollständige Referenz aller 17 nativen MCP-Tools
+
+Alle 17 Tools werden von `zenit-ops mcp` exakt unter diesen Namen bereitgestellt (`internal/mcp/server.go`):
+
+### Code-Graph (4 Tools)
+
+| Tool-Name | Parameter *(Pflicht **fett**)* | Funktion |
+| --- | --- | --- |
+| `zenit_graph_query` | **`query`** *(string)*, `maxNodes` *(integer, Standard: 20)* | Durchsucht den lokalen Code Knowledge Graph nach Dateien, Symbolen, Routen oder Subsystemen inkl. 1-Hop-Nachbarschaft. |
+| `zenit_graph_path` | **`from`** *(string)*, **`to`** *(string)* | Verfolgt den kürzesten Abhängigkeits- oder Aufrufpfad zwischen zwei Knoten im Code Knowledge Graph. |
+| `zenit_graph_explain` | **`node`** *(string)* | Erklärt einen Knoten (Datei, Symbol, Paket oder Route) mit eingehenden und ausgehenden Kanten sowie Nachbarn. |
+| `zenit_graph_report` | `refresh` *(boolean, optional)* | Liefert die Architektur-Übersicht des Repositories mit God Nodes, Subsystemen, Sprachen und Kennzahlen (`refresh: true` erzwingt einen frischen Scan). |
+
+### Langzeit-Speicher (2 Tools)
+
+| Tool-Name | Parameter *(Pflicht **fett**)* | Funktion |
+| --- | --- | --- |
+| `zenit_memory_search` | `query` *(string)*, `type` *(`adr` \| `convention` \| `gotcha` \| `api_contract` \| `infra` \| `snippet`)* | Durchsucht den strukturierten Langzeit-Speicher des Workspaces per Volltext-, Tag- und Typ-Filter. |
+| `zenit_memory_save` | **`type`** *(enum)*, **`title`** *(string)*, **`content`** *(string)*, `tags` *(string[])*, `pinned` *(boolean)* | Speichert eine neue Entscheidung (ADR), Konvention, Gotcha oder API-Contract dauerhaft und synchronisiert `.agents/memory.md`. |
+
+### Handoff (1 Tool)
+
+| Tool-Name | Parameter *(Pflicht **fett**)* | Funktion |
+| --- | --- | --- |
+| `zenit_handoff_latest` | *(keine)* | Liefert das aktuellste kompakte Session-Handoff des Workspaces als Markdown für einen nahtlosen Kontext-Einstieg. |
+
+### Task-Board (2 Tools)
+
+| Tool-Name | Parameter *(Pflicht **fett**)* | Funktion |
+| --- | --- | --- |
+| `zenit_tasks_list` | `status` *(`backlog` \| `in_progress` \| `review` \| `done`)* | Listet Aufgaben aus dem Kanban-Task-Board des Workspaces (optional nach Status gefiltert). |
+| `zenit_task_update` | **`taskId`** *(string)*, `status` *(`backlog` \| `in_progress` \| `review` \| `done`)*, `priority` *(`low` \| `medium` \| `high` \| `critical`)* | Aktualisiert Status und/oder Priorität einer bestehenden Kanban-Aufgabe. |
+
+### Browser & QA (8 Tools)
+
+| Tool-Name | Parameter *(Pflicht **fett**)* | Funktion |
+| --- | --- | --- |
+| `zenit_browser_navigate` | **`url`** *(http/https)*, `viewportWidth` *(int ≥ 100)*, `viewportHeight` *(int ≥ 100)* | Öffnet eine URL im eingebauten Headless-Browser (optional mit Viewport-Größe) und liefert URL, Titel, HTTP-Status, Fehlerzähler und Ladezeit. |
+| `zenit_browser_dom` | `maxChars` *(integer, Standard: 4000)* | Erstellt einen kompakten DOM-Snapshot der aktuellen Seite mit Überschriften, interaktiven Elementen (Tag, Text, Selektor, Placeholder/Aria-Label) und Textvorschau. |
+| `zenit_browser_click` | **`selector`** *(string)* | Klickt ein sichtbares Element per CSS-Selektor oder sichtbarem Text-Label und liefert eine Beschreibung des geklickten Elements. |
+| `zenit_browser_type` | **`selector`** *(string)*, **`text`** *(string)*, `clear` *(boolean, Standard: true)* | Gibt Text in ein Eingabefeld (CSS-Selektor, Placeholder, Aria-Label, Name oder Label) ein und löst `input`-/`change`-Events aus. |
+| `zenit_browser_eval` | **`expression`** *(string)* | Wertet einen JavaScript-Ausdruck im Seitenkontext aus (inkl. Promise-Await) und gibt das Ergebnis als JSON zurück. |
+| `zenit_browser_screenshot` | `fullPage` *(boolean, Standard: false)* | Erstellt einen PNG-Screenshot der aktuellen Seite, speichert ihn unter `~/.zenit-ops/screenshots/` und liefert Dateipfad, Byte-Größe und URL. |
+| `zenit_browser_console` | *(keine)* | Liefert alle erfassten Live-Browser-Konsolenmeldungen (inkl. JS-Exceptions) sowie HTTP-4xx/5xx- und Netzwerkfehler. |
+| `zenit_browser_test` | **`url`** *(http/https)*, `name` *(string)*, `preset` *(`smoke` \| `responsive` \| `ui`)*, `steps` *(TestStep[])* | Führt ein deklaratives E2E-Szenario (entweder Preset oder benutzerdefinierte Schritte) aus und liefert einen strukturierten Pass/Fail-Bericht inkl. Fehlerlogs und Screenshot-Pfaden. |
+
+---
+
+## 4. E2E-Browser-Tests & Autonomer Browser-QA-Test-Agent (`qa-browser`)
+
+### Schritt 1: Headless-Browser prüfen
+Zenit Ops sucht automatisch nach einer lokal installierten Chromium-Engine (`google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`, `microsoft-edge`, `brave` bzw. Standard-Installationspfade unter Linux, macOS und Windows).
+
+Falls dein Browser an einem benutzerdefinierten Pfad liegt, setze vor dem Start die Umgebungsvariable `ZENIT_BROWSER_BIN`:
+
+```bash
+export ZENIT_BROWSER_BIN=/usr/bin/chromium
+zenit-ops
+```
+
+Den aktuellen Erkennungsstatus siehst du sofort oben unter **Browser & QA-Agent (`/browser`)** (oder per `GET /api/browser/status`).
+
+### Schritt 2: Lokale Web-App starten
+Starte deine zu testende Anwendung wie gewohnt lokal (oder über den integrierten **Projekt-Skript-Runner** unter `/repos`):
+
+```bash
+# Beispiel Angular
+npm start                 # -> http://127.0.0.1:4200
+
+# Beispiel React / Vite
+npm run dev               # -> http://127.0.0.1:5173
+
+# Beispiel Go Web-App
+go run ./cmd/server       # -> http://127.0.0.1:8080
+```
+
+### Schritt 3: Interaktive Prüfung & deklarative E2E-Tests ausführen
+
+#### Option A — Direkt in der WebUI (`/browser`)
+1. **Tab „Live-Browser & Inspector“**: Öffne deine lokale URL, wechsle Viewports (Desktop `1440×900`, Mobile `390×844` etc.), inspiziere interaktive DOM-Elemente per Klick, führe Klicks/Eingaben/JS-Eval aus und prüfe Konsolen- sowie Netzwerkfehler live neben dem Screenshot.
+2. **Tab „E2E-Tests & Szenarien“**:
+   - Starte eines der **3 integrierten Presets** per 1-Klick:
+     - **`smoke` (`smoke-zero-error`)** — *Smoke-Test & Zero-Error Audit*: lädt die Ziel-URL, prüft auf nicht-leeres DOM, 0 Konsolenfehler, 0 HTTP-4xx/5xx-Fehler + Screenshot.
+     - **`responsive` (`responsive-desktop-mobile`)** — *Responsive Check*: prüft Desktop (`1440×900`) und Mobile (`390×844`) auf horizontalen Overflow (`scrollWidth <= innerWidth + 4`) und Konsolenfehler inkl. Screenshots beider Viewports.
+     - **`ui` (`interactive-ui-health`)** — *Interaktiver UI-Health-Check*: prüft sichtbare Überschriften, interaktive Bedienelemente, Konsolen- und Netzwerkfreiheit + Screenshot.
+   - Oder erstelle im Szenario-Editor eigene mehrstufige E2E-Flows aus allen **11 unterstützten Schritt-Aktionen**:
+     `navigate`, `wait`, `click`, `type`, `assert_text`, `assert_selector`, `assert_no_console_errors`, `assert_no_network_errors`, `screenshot`, `eval`, `viewport`.
+3. Bei einem fehlgeschlagenen Schritt speichert Zenit Ops automatisch einen Fehler-Screenshot, protokolliert den Lauf unter `~/.zenit-ops/browser-tests/<workspace-id>.json` (bis zu 30 Läufe) und bietet einen **1-Klick-Button**, um alle Fehler direkt an den autonomen `qa-browser`-Agenten zu übergeben.
+
+#### Option B — Per MCP direkt aus Antigravity / Claude Code / Codex / Cursor
+Sobald `zenit-ops mcp` verbunden ist, kann dein Agent E2E-Tests direkt selbst auslösen — z. B. mit einem Preset:
+
+```json
+{
+  "name": "zenit_browser_test",
+  "arguments": {
+    "url": "http://127.0.0.1:4200",
+    "preset": "responsive"
+  }
+}
+```
+
+Oder mit benutzerdefinierten E2E-Schritten (z. B. Login- oder Formular-Flow gegen eine Angular-/React-/Go-App):
+
+```json
+{
+  "name": "zenit_browser_test",
+  "arguments": {
+    "url": "http://127.0.0.1:4200",
+    "name": "Login & Dashboard Flow",
+    "steps": [
+      { "action": "viewport", "value": "1440x900" },
+      { "action": "navigate", "target": "http://127.0.0.1:4200/login" },
+      { "action": "type", "target": "input[name='email']", "value": "dev@zenit-hosting.de" },
+      { "action": "type", "target": "input[name='password']", "value": "secret-dev-pw" },
+      { "action": "click", "target": "Anmelden" },
+      { "action": "wait", "timeoutMs": 600 },
+      { "action": "assert_selector", "target": "main h1" },
+      { "action": "assert_no_console_errors" },
+      { "action": "assert_no_network_errors" },
+      { "action": "screenshot", "value": "full" }
+    ]
+  }
+}
+```
+
+### Schritt 4: Autonomen Browser-QA-Test-Agenten (`qa-browser`) starten
+Der autonome `qa-browser`-Agent kombiniert Live-Browser-Inspektion mit direktem Code-Zugriff im Workspace (**Closed-Loop: Testen → Fixen → Verifizieren**):
+
+1. Öffne **Browser & QA-Agent (`/browser`) → Tab „Autonomer Browser-Test-Agent (qa-browser)“**.
+2. Trage die **Ziel-URL** deiner laufenden Web-App ein (z. B. `http://127.0.0.1:4200` oder `http://127.0.0.1:5173`).
+3. Bei Multi-Repo-Projekten kannst du optional den **Ziel-Layer** eingrenzen (z. B. `frontend`), damit der Agent gezielt im Frontend-Repository arbeitet.
+4. Wähle einen **Schnell-Fokus-Chip** oder beschreibe konkrete Flows/Bugs im Feld **Test-Fokus & Auftrag**. *(Wenn du aus einem fehlgeschlagenen E2E-Test hierher wechselst, werden fehlgeschlagene Schritte, Console- und Netzwerkfehler automatisch vorausgefüllt.)*
+5. Wähle Provider & Modell — bei **Antigravity** nutzt Zenit Ops standardmäßig **`gemini-4-neon` (`high`)** für hohe Analyse- und Debugging-Qualität.
+6. Optional bleibt **„Vorab Smoke-Test ausführen“** (`runSmokeFirst: true`) aktiv: Zenit Ops fährt zuerst den `smoke`-Check gegen deine URL und übergibt das Ergebnis direkt als Kontext an `qa-browser`.
+7. Klicke auf Start — Zenit Ops startet den Agenten (`POST /api/workspaces/{id}/browser/qa-agent`, Modus `verifier`, Agent `qa-browser`) und öffnet den Live-Stream in **Mission Control (`/mission-control`)**.
+
+Der Agent arbeitet dann eigenständig die 5 QA-Phasen durch:
+1. Initialer Audit (Seite laden, DOM-Snapshot, Konsolen- & Netzwerkfehler prüfen)
+2. Interaktive User-Flows (Navigation, Buttons, Formulare, Zustandsübergänge)
+3. Responsive- & Layout-Prüfung (Desktop `1440×900` & Mobile `390×844` auf Overflow und Lesbarkeit)
+4. Ursachenanalyse & minimalinvasiver Fix direkt im Quellcode des Workspaces
+5. Live-Re-Verifikation im Browser, bis alle Checks grün sind
+
+---
+
+## 5. Kurzes Troubleshooting
+
+| Problem | Lösung |
+| --- | --- |
+| *„no Chrome/Chromium/Edge browser binary found“* | Installiere Chrome/Chromium/Edge oder setze `ZENIT_BROWSER_BIN=/pfad/zu/chromium` vor dem Start von `zenit-ops`. |
+| MCP-Client findet `zenit-ops` nicht | Führe `zenit-ops mcp-config /pfad/zum/projekt` aus — das Snippet trägt automatisch den absoluten Pfad der laufenden `zenit-ops`-Binary ein. |
+| `zenit_browser_test` meldet Fehler wegen `preset` + `steps` | Gib bei `zenit_browser_test` **entweder** `preset` (`smoke` / `responsive` / `ui`) **oder** benutzerdefinierte `steps` an, nicht beides gleichzeitig. |
+| Keine Verbindung zur lokalen Web-App | Stelle sicher, dass der Dev-Server auf `127.0.0.1` / `localhost` läuft und die URL mit `http://` oder `https://` beginnt. |
+| Werden `.claude/`-Dateien beim Optimieren verändert? | Nein. Zenit Ops schützt `.claude/` und `CLAUDE.md` hart auf Code-Ebene (`config.IsProtectedClaudePath`) und schreibt ausschließlich eigene Artefakte unter `.agents/` und `.zenit-graph/`. |

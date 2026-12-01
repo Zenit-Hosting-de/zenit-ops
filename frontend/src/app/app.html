@@ -21,6 +21,10 @@
             <z-icon name="search" size="sm" />
             <span class="caption z-mono">Ctrl+K</span>
           </button>
+          <button zBtn="ghost" size="sm" type="button" (click)="shortcuts.open()" title="Tastenkürzel anzeigen (Shift+?)">
+            <z-icon name="keyboard" size="sm" />
+            <span class="caption z-mono">?</span>
+          </button>
           <button
             zBtn="ghost"
             size="sm"
@@ -306,6 +310,7 @@
   </div>
 
   <app-command-palette #palette />
+  <app-shortcuts-modal #shortcuts />
 }
 
 <z-toast-outlet />

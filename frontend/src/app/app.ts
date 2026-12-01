@@ -17,6 +17,7 @@ import {
 import { AuthService } from './core/auth.service';
 import { CommandPaletteComponent } from './core/command-palette.component';
 import { NotificationsService } from './core/notifications.service';
+import { ShortcutsModalComponent } from './core/shortcuts-modal.component';
 import { WorkstationStateService } from './core/stream.service';
 import { Workspace } from './core/models';
 import { LoginComponent } from './features/login/login.component';
@@ -40,6 +41,7 @@ import { LoginComponent } from './features/login/login.component';
     ZToastOutlet,
     LoginComponent,
     CommandPaletteComponent,
+    ShortcutsModalComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './app.html',
