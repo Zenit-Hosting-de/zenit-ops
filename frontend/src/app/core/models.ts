@@ -372,3 +372,26 @@ export interface SSHHost {
   description?: string;
   createdAt: string;
 }
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  assetName: string;
+  downloadUrl?: string;
+  checksumsUrl?: string;
+  releaseUrl?: string;
+  releaseNotes?: string;
+  publishedAt?: string;
+  error?: string;
+}
+
+export interface UpdateApplyResult {
+  applied: boolean;
+  previousVersion: string;
+  installedVersion: string;
+  binaryPath: string;
+  sha256: string;
+  restartRequired: boolean;
+  message: string;
+}

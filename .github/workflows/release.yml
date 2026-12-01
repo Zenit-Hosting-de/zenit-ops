@@ -1,0 +1,98 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine release version
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: true
+
+      - name: Build Angular frontend (zenit-ui)
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Embed frontend into Go binary assets
+        run: |
+          rm -rf internal/webui/dist
+          mkdir -p internal/webui/dist
+          cp -R frontend/dist/zenit-ops/. internal/webui/dist/
+          touch internal/webui/dist/.gitkeep
+
+      - name: Run Go unit tests
+        run: go test -race ./...
+
+      - name: Cross-compile release binaries
+        env:
+          CGO_ENABLED: '0'
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p release-dist
+          LDFLAGS="-s -w -X main.version=${VERSION}"
+
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o release-dist/zenit-ops-windows-amd64.exe ./cmd/zenit-ops
+          GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o release-dist/zenit-ops-linux-amd64 ./cmd/zenit-ops
+          GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS}" -o release-dist/zenit-ops-linux-arm64 ./cmd/zenit-ops
+          GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o release-dist/zenit-ops-darwin-amd64 ./cmd/zenit-ops
+          GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS}" -o release-dist/zenit-ops-darwin-arm64 ./cmd/zenit-ops
+
+          (
+            cd release-dist
+            sha256sum zenit-ops-* > checksums.txt
+            cat checksums.txt
+          )
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-dist/* --clobber
+          else
+            gh release create "${TAG}" release-dist/* \
+              --title "Zenit Ops ${TAG}" \
+              --generate-notes
+          fi

@@ -50,7 +50,40 @@ Sie orchestriert lokale Git-Repositories, steuert CLI-Coding-Agenten (**Antigrav
 
 ---
 
-## Quickstart
+## Installation & Updates (ohne Go/Node lokal)
+
+Fertige Single-Binaries (Windows, macOS, Linux inkl. SHA256-Prüfsummen) werden automatisch über **GitHub Actions** bei jedem Release-Tag (`v*`) gebaut und veröffentlicht.
+
+### 1-Zeilen-Installation
+
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/Zenit-Hosting-de/zenit-ops/main/install.ps1 | iex
+```
+
+**macOS / Linux:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/Zenit-Hosting-de/zenit-ops/main/install.sh | bash
+```
+
+### Direkte Updates (SHA256-verifiziert)
+- **In der WebUI:** Sobald ein neues GitHub Release erscheint, zeigt die Top-Bar ein Update-Badge; unter **Provider & Setup → Updates & Versionen** lässt sich das Update per 1-Klick installieren.
+- **Per CLI:**
+  ```bash
+  zenit-ops --check-update
+  zenit-ops --update
+  ```
+
+### Neues Release automatisch bauen
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+GitHub Actions (`.github/workflows/release.yml`) baut dann automatisch das Angular-Frontend (`zenit-ui`), führt `go test -race ./...` aus, cross-kompiliert alle 5 Plattform-Binaries inkl. `checksums.txt` und erstellt das GitHub Release.
+
+---
+
+## Selbst bauen (Entwicklung)
 
 ### Voraussetzungen
 - **Go 1.24+**

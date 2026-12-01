@@ -21,6 +21,8 @@ import {
   SSHHost,
   SystemInfo,
   SystemMetrics,
+  UpdateApplyResult,
+  UpdateCheckResult,
   UsageSummary,
   Workspace,
   WorkspaceRuntimeState,
@@ -32,6 +34,14 @@ export class ApiService {
 
   getSystemInfo(): Promise<SystemInfo> {
     return firstValueFrom(this.http.get<SystemInfo>('/api/system/info'));
+  }
+
+  checkUpdate(): Promise<UpdateCheckResult> {
+    return firstValueFrom(this.http.get<UpdateCheckResult>('/api/system/update'));
+  }
+
+  applyUpdate(): Promise<UpdateApplyResult> {
+    return firstValueFrom(this.http.post<UpdateApplyResult>('/api/system/update/apply', {}));
   }
 
   getProviders(): Promise<{

@@ -21,6 +21,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/telemetry"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/updater"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/webui"
 )
 
@@ -41,6 +42,7 @@ type Dependencies struct {
 	Releases   releases.Planner
 	Kubernetes k8s.Inspector
 	SSH        *sshclient.Store
+	Updater    *updater.Updater
 }
 
 // Server exposes the Zenit Ops REST API, WebSocket/SSE streams, and embedded Angular SPA.
@@ -91,8 +93,10 @@ func (s *Server) registerRoutes() {
 	// Protected API router
 	api := http.NewServeMux()
 
-	// System & Providers
+	// System, Updates & Providers
 	api.HandleFunc("GET /api/system/info", s.handleSystemInfo)
+	api.HandleFunc("GET /api/system/update", s.handleCheckUpdate)
+	api.HandleFunc("POST /api/system/update/apply", s.handleApplyUpdate)
 	api.HandleFunc("GET /api/providers", s.handleListProviders)
 	api.HandleFunc("POST /api/providers/discover", s.handleDiscoverProviders)
 	api.HandleFunc("PUT /api/providers/default", s.handleSetDefaultProvider)

@@ -24,6 +24,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/server"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/telemetry"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/updater"
 )
 
 var version = "0.1.0"
@@ -33,10 +34,43 @@ func main() {
 	host := flag.String("host", "0.0.0.0", "HTTP listen bind address")
 	headless := flag.Bool("headless", false, "Do not open desktop app window automatically")
 	showVersion := flag.Bool("version", false, "Print version and exit")
+	checkUpdate := flag.Bool("check-update", false, "Check GitHub Releases for a newer version and exit")
+	applyUpdate := flag.Bool("update", false, "Download and install the latest GitHub Release (SHA256 verified) and exit")
 	flag.Parse()
+
+	updater.CleanupOldBinary()
 
 	if *showVersion {
 		fmt.Printf("zenit-ops %s\n", version)
+		return
+	}
+
+	selfUpdater := updater.New(version)
+
+	if *checkUpdate {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		chk := selfUpdater.Check(ctx)
+		if chk.Error != "" {
+			log.Fatalf("Update-Prüfung fehlgeschlagen: %s", chk.Error)
+		}
+		if chk.UpdateAvailable {
+			fmt.Printf("Update verfügbar: v%s -> v%s\nRelease: %s\nInstallieren mit: zenit-ops --update\n", chk.CurrentVersion, chk.LatestVersion, chk.ReleaseURL)
+		} else {
+			fmt.Printf("Zenit Ops v%s ist bereits aktuell.\n", chk.CurrentVersion)
+		}
+		return
+	}
+
+	if *applyUpdate {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		fmt.Printf("Prüfe und installiere Update für Zenit Ops v%s...\n", version)
+		res, err := selfUpdater.Apply(ctx, "")
+		if err != nil {
+			log.Fatalf("Update fehlgeschlagen: %v", err)
+		}
+		fmt.Println(res.Message)
 		return
 	}
 
@@ -104,6 +138,7 @@ func main() {
 		Releases:   relService,
 		Kubernetes: k8sService,
 		SSH:        sshStore,
+		Updater:    selfUpdater,
 	})
 
 	httpServer := &http.Server{

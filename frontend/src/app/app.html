@@ -17,6 +17,12 @@
         </a>
 
         <div class="ops-topbar__stats">
+          @if (state.updateStatus()?.updateAvailable; as upd) {
+            <a zBtn="secondary" size="sm" routerLink="/providers">
+              <z-icon name="system_update_alt" size="sm" />
+              Update v{{ state.updateStatus()!.latestVersion }}
+            </a>
+          }
           <div class="z-cluster">
             <z-badge [status]="(state.systemMetrics()?.activeProcesses ?? 0) > 0 ? 'info' : 'neutral'" [dot]="true">
               {{ state.systemMetrics()?.activeProcesses ?? 0 }} aktiv

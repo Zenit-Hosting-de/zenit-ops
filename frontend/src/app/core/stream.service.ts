@@ -7,6 +7,7 @@ import {
   ProviderStatus,
   SystemInfo,
   SystemMetrics,
+  UpdateCheckResult,
   UsageSummary,
   Workspace,
 } from './models';
@@ -21,6 +22,7 @@ export class WorkstationStateService {
   readonly providers = signal<ProviderStatus[]>([]);
   readonly activeProvider = signal<string>('claude-code');
   readonly systemInfo = signal<SystemInfo | null>(null);
+  readonly updateStatus = signal<UpdateCheckResult | null>(null);
   readonly usageSummary = signal<UsageSummary | null>(null);
   readonly systemMetrics = signal<SystemMetrics | null>(null);
   readonly eventsByWorkspace = signal<Record<string, BusEvent[]>>({});
@@ -61,6 +63,7 @@ export class WorkstationStateService {
 
   async init(): Promise<void> {
     await this.refreshAll();
+    void this.refreshUpdateStatus();
     this.connectStream();
     if (this.pollTimer) clearInterval(this.pollTimer);
     this.pollTimer = setInterval(() => {
@@ -69,6 +72,16 @@ export class WorkstationStateService {
         void this.refreshTelemetry();
       }
     }, 6000);
+  }
+
+  async refreshUpdateStatus(): Promise<UpdateCheckResult | null> {
+    try {
+      const res = await this.api.checkUpdate();
+      this.updateStatus.set(res);
+      return res;
+    } catch {
+      return null;
+    }
   }
 
   disconnect(): void {
