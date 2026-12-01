@@ -28,6 +28,23 @@ export const routes: Routes = [
       ),
   },
   {
+    path: 'tasks',
+    loadComponent: () =>
+      import('./features/tasks/tasks.component').then((m) => m.TasksComponent),
+  },
+  {
+    path: 'memory',
+    loadComponent: () =>
+      import('./features/memory/memory.component').then((m) => m.MemoryComponent),
+  },
+  {
+    path: 'code',
+    loadComponent: () =>
+      import('./features/code-explorer/code-explorer.component').then(
+        (m) => m.CodeExplorerComponent,
+      ),
+  },
+  {
     path: 'rules',
     loadComponent: () =>
       import('./features/rules/rules.component').then(

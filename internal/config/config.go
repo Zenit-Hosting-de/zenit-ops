@@ -36,14 +36,19 @@ type LayerConfig struct {
 	MaxHops                     int      `json:"maxHops"`
 }
 
-// Workspace represents a managed local Git repository or project directory.
+// Workspace represents a managed local Git repository or multi-repo project.
 type Workspace struct {
 	ID              string        `json:"id"`
 	Name            string        `json:"name"`
 	Path            string        `json:"path"`
 	Group           string        `json:"group"`
+	Description     string        `json:"description,omitempty"`
+	Tags            []string      `json:"tags,omitempty"`
+	Pinned          bool          `json:"pinned,omitempty"`
+	Archived        bool          `json:"archived,omitempty"`
 	DefaultProvider string        `json:"defaultProvider"`
 	CreatedAt       time.Time     `json:"createdAt"`
+	UpdatedAt       time.Time     `json:"updatedAt,omitempty"`
 	HasHarness      bool          `json:"hasHarness"`
 	HasClaudeDir    bool          `json:"hasClaudeDir"`
 	SSHGroups       []string      `json:"sshGroups,omitempty"`

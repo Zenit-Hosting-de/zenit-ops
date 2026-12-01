@@ -18,12 +18,14 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/daemon"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/k8s"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/pipeline"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/releases"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/server"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/tasks"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/telemetry"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/updater"
 )
@@ -170,8 +172,22 @@ func main() {
 	if err != nil {
 		log.Fatalf("init ssh store: %v", err)
 	}
+	memStore, err := memory.NewStore(dataDir)
+	if err != nil {
+		log.Fatalf("init long-term memory store: %v", err)
+	}
+	taskStore, err := tasks.NewStore(dataDir)
+	if err != nil {
+		log.Fatalf("init task board store: %v", err)
+	}
+
 	wsRunner.SetSSHStore(sshStore)
+	wsRunner.SetMemoryStore(memStore)
 	pipeEngine.SetSSHStore(sshStore)
+	pipeEngine.SetMemoryStore(memStore)
+	if err := pipeEngine.LoadPersistedRuns(); err != nil {
+		log.Printf("[zenit-ops] Hinweis: Persistierte Pipeline-Runs konnten nicht vollständig geladen werden: %v", err)
+	}
 
 	lanIP := server.DetectLANIP()
 	localURL := fmt.Sprintf("http://127.0.0.1:%d", *port)
@@ -193,6 +209,8 @@ func main() {
 		Releases:   relService,
 		Kubernetes: k8sService,
 		SSH:        sshStore,
+		Memory:     memStore,
+		Tasks:      taskStore,
 		Updater:    selfUpdater,
 	})
 

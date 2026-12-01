@@ -1,0 +1,340 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/pipeline"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/tasks"
+)
+
+// handleListTasks handles GET /api/workspaces/{id}/tasks.
+func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, ok := s.deps.Store.GetWorkspace(id); !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	if s.deps.Tasks == nil {
+		writeErr(w, http.StatusServiceUnavailable, "task store not configured")
+		return
+	}
+	list := s.deps.Tasks.List(id)
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": list})
+}
+
+// handleCreateTask handles POST /api/workspaces/{id}/tasks.
+func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ws, ok := s.deps.Store.GetWorkspace(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	if s.deps.Tasks == nil {
+		writeErr(w, http.StatusServiceUnavailable, "task store not configured")
+		return
+	}
+
+	var body struct {
+		Title         string         `json:"title"`
+		Description   string         `json:"description"`
+		Status        tasks.Status   `json:"status"`
+		Priority      tasks.Priority `json:"priority"`
+		TargetLayer   string         `json:"targetLayer"`
+		Tags          []string       `json:"tags"`
+		GitHubIssue   int            `json:"githubIssue"`
+		PipelineRunID string         `json:"pipelineRunId"`
+		PRURLs        []string       `json:"prUrls"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+
+	created, err := s.deps.Tasks.Create(ws.ID, tasks.Task{
+		Title:         body.Title,
+		Description:   body.Description,
+		Status:        body.Status,
+		Priority:      body.Priority,
+		TargetLayer:   body.TargetLayer,
+		Tags:          body.Tags,
+		GitHubIssue:   body.GitHubIssue,
+		PipelineRunID: body.PipelineRunID,
+		PRURLs:        body.PRURLs,
+	})
+	if err != nil {
+		if errors.Is(err, tasks.ErrInvalidTask) {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	if s.deps.Bus != nil {
+		s.deps.Bus.Publish(bus.Event{
+			WorkspaceID: ws.ID,
+			Provider:    "zenit-ops",
+			AgentName:   "tasks",
+			Type:        bus.EventTask,
+			Message:     fmt.Sprintf("Task erstellt: %s [%s]", created.Title, created.Priority),
+			Data:        map[string]any{"task": created},
+		})
+	}
+	writeJSON(w, http.StatusCreated, created)
+}
+
+// handleUpdateTask handles PUT /api/workspaces/{id}/tasks/{taskId}.
+func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	taskID := r.PathValue("taskId")
+	ws, ok := s.deps.Store.GetWorkspace(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	if s.deps.Tasks == nil {
+		writeErr(w, http.StatusServiceUnavailable, "task store not configured")
+		return
+	}
+
+	var patch tasks.TaskPatch
+	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+
+	updated, err := s.deps.Tasks.Update(ws.ID, taskID, patch)
+	if err != nil {
+		if errors.Is(err, tasks.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, err.Error())
+			return
+		}
+		if errors.Is(err, tasks.ErrInvalidTask) {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, updated)
+}
+
+// handleDeleteTask handles DELETE /api/workspaces/{id}/tasks/{taskId}.
+func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	taskID := r.PathValue("taskId")
+	if _, ok := s.deps.Store.GetWorkspace(id); !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	if s.deps.Tasks == nil {
+		writeErr(w, http.StatusServiceUnavailable, "task store not configured")
+		return
+	}
+
+	if err := s.deps.Tasks.Delete(id, taskID); err != nil {
+		if errors.Is(err, tasks.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": taskID})
+}
+
+// handleLaunchTask handles POST /api/workspaces/{id}/tasks/{taskId}/launch.
+func (s *Server) handleLaunchTask(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	taskID := r.PathValue("taskId")
+	ws, ok := s.deps.Store.GetWorkspace(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	if s.deps.Tasks == nil {
+		writeErr(w, http.StatusServiceUnavailable, "task store not configured")
+		return
+	}
+
+	task, ok := s.deps.Tasks.Get(ws.ID, taskID)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "task not found")
+		return
+	}
+
+	var body struct {
+		Mode         string `json:"mode"`
+		LayerID      string `json:"layerId"`
+		UseWorktrees *bool  `json:"useWorktrees,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(body.Mode))
+	if mode == "" {
+		mode = "agent"
+	}
+	if mode != "pipeline" && mode != "agent" {
+		writeErr(w, http.StatusBadRequest, "mode must be 'pipeline' or 'agent'")
+		return
+	}
+
+	prompt := buildTaskTicketPrompt(task)
+	inProgress := tasks.StatusInProgress
+
+	if mode == "pipeline" && len(ws.Layers) > 0 {
+		if s.deps.Pipeline == nil {
+			writeErr(w, http.StatusServiceUnavailable, "pipeline engine not configured")
+			return
+		}
+		startLayer := selectTaskPipelineLayer(ws, body.LayerID, task.TargetLayer)
+		run, err := s.deps.Pipeline.StartRun(ws, pipeline.StartRequest{
+			StartLayer:   startLayer,
+			Ticket:       prompt,
+			AutoRetry:    true,
+			UseWorktrees: body.UseWorktrees,
+		})
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+
+		runID := run.ID
+		updated, err := s.deps.Tasks.Update(ws.ID, task.ID, tasks.TaskPatch{
+			Status:        &inProgress,
+			PipelineRunID: &runID,
+		})
+		if err != nil {
+			task.Status = inProgress
+			task.PipelineRunID = runID
+			updated = task
+		}
+
+		if s.deps.Bus != nil {
+			s.deps.Bus.Publish(bus.Event{
+				WorkspaceID: ws.ID,
+				Provider:    "zenit-ops",
+				AgentName:   "tasks",
+				Type:        bus.EventTask,
+				Message:     fmt.Sprintf("Task via Pipeline (%s) gestartet: %s", startLayer, updated.Title),
+				Data:        map[string]any{"task": updated, "runId": run.ID, "startLayer": startLayer},
+			})
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"task": updated,
+			"run":  run,
+		})
+		return
+	}
+
+	// Single-agent execution (targeted at a specific layer if matched, else root workspace).
+	if s.deps.Runner == nil {
+		writeErr(w, http.StatusServiceUnavailable, "runner not configured")
+		return
+	}
+
+	scopedWS := ws
+	prov := ws.DefaultProvider
+	agentName := "master"
+
+	targetLayerID := strings.TrimSpace(body.LayerID)
+	if targetLayerID == "" {
+		targetLayerID = strings.TrimSpace(task.TargetLayer)
+	}
+	if targetLayerID != "" {
+		if layer, found := findLayer(ws, targetLayerID); found {
+			scopedWS.Path = resolveWorkspaceLayerPath(ws.Path, layer.Path)
+			if strings.TrimSpace(layer.Provider) != "" {
+				prov = layer.Provider
+			}
+			agentName = "agent:" + layer.ID
+		}
+	}
+
+	job, err := s.deps.Runner.Enqueue(scopedWS, prov, "round", prompt, agentName)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+
+	updated, err := s.deps.Tasks.Update(ws.ID, task.ID, tasks.TaskPatch{
+		Status: &inProgress,
+	})
+	if err != nil {
+		task.Status = inProgress
+		updated = task
+	}
+
+	if s.deps.Bus != nil {
+		s.deps.Bus.Publish(bus.Event{
+			WorkspaceID: ws.ID,
+			Provider:    job.Provider,
+			AgentName:   agentName,
+			Type:        bus.EventTask,
+			Message:     fmt.Sprintf("Task an Agent (%s) übergeben: %s", agentName, updated.Title),
+			Data:        map[string]any{"task": updated, "jobId": job.ID},
+		})
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"task": updated,
+		"job":  job,
+	})
+}
+
+func buildTaskTicketPrompt(task tasks.Task) string {
+	var sb strings.Builder
+	if task.GitHubIssue > 0 {
+		fmt.Fprintf(&sb, "Task (#%d): %s\n", task.GitHubIssue, task.Title)
+		fmt.Fprintf(&sb, "GitHub Issue: #%d\n", task.GitHubIssue)
+	} else {
+		fmt.Fprintf(&sb, "Task: %s\n", task.Title)
+	}
+	if task.Priority != "" {
+		fmt.Fprintf(&sb, "Priority: %s\n", task.Priority)
+	}
+	if strings.TrimSpace(task.TargetLayer) != "" {
+		fmt.Fprintf(&sb, "Target Layer: %s\n", strings.TrimSpace(task.TargetLayer))
+	}
+	if len(task.Tags) > 0 {
+		fmt.Fprintf(&sb, "Tags: %s\n", strings.Join(task.Tags, ", "))
+	}
+	if desc := strings.TrimSpace(task.Description); desc != "" {
+		sb.WriteString("\nDescription:\n")
+		sb.WriteString(desc)
+		sb.WriteString("\n")
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+func selectTaskPipelineLayer(ws config.Workspace, explicitLayerID, taskTargetLayer string) string {
+	if id := strings.TrimSpace(explicitLayerID); id != "" {
+		return id
+	}
+	if id := strings.TrimSpace(taskTargetLayer); id != "" {
+		if _, found := findLayer(ws, id); found {
+			return id
+		}
+	}
+	for _, l := range ws.Layers {
+		if strings.EqualFold(l.Role, "backend") || strings.EqualFold(l.ID, "backend") {
+			return l.ID
+		}
+	}
+	if len(ws.Layers) > 0 {
+		return ws.Layers[0].ID
+	}
+	return ""
+}

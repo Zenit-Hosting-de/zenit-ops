@@ -15,11 +15,13 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/k8s"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/pipeline"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/releases"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/tasks"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/telemetry"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/updater"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/webui"
@@ -42,6 +44,8 @@ type Dependencies struct {
 	Releases   releases.Planner
 	Kubernetes k8s.Inspector
 	SSH        *sshclient.Store
+	Memory     *memory.Store
+	Tasks      *tasks.Store
 	Updater    *updater.Updater
 }
 
@@ -160,10 +164,27 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("GET /api/workspaces/{id}/github/runs", s.handleListGitHubRuns)
 	api.HandleFunc("POST /api/workspaces/{id}/github/runs/{runId}/debug", s.handleDebugGitHubRun)
 
-	// Workspace Persistent Memory (.agents/memory.md) & Scoped Agent SSH Access
+	// Workspace Persistent Memory (.agents/memory.md & LTM), Blueprints, Tasks, Code Search & Scoped Agent SSH Access
+	api.HandleFunc("GET /api/workspaces/{id}/export", s.handleExportWorkspace)
+	api.HandleFunc("POST /api/workspaces/import", s.handleImportWorkspace)
+	api.HandleFunc("PATCH /api/workspaces/{id}/meta", s.handleUpdateWorkspaceMeta)
 	api.HandleFunc("GET /api/workspaces/{id}/memory", s.handleGetWorkspaceMemory)
 	api.HandleFunc("PUT /api/workspaces/{id}/memory", s.handleSaveWorkspaceMemory)
 	api.HandleFunc("POST /api/workspaces/{id}/memory/append", s.handleAppendWorkspaceMemory)
+	api.HandleFunc("GET /api/workspaces/{id}/ltm", s.handleListLTM)
+	api.HandleFunc("GET /api/workspaces/{id}/ltm/search", s.handleSearchLTM)
+	api.HandleFunc("POST /api/workspaces/{id}/ltm", s.handleCreateLTM)
+	api.HandleFunc("PUT /api/workspaces/{id}/ltm/{entryId}", s.handleUpdateLTM)
+	api.HandleFunc("DELETE /api/workspaces/{id}/ltm/{entryId}", s.handleDeleteLTM)
+	api.HandleFunc("POST /api/workspaces/{id}/ltm/extract", s.handleExtractLTM)
+	api.HandleFunc("GET /api/workspaces/{id}/tasks", s.handleListTasks)
+	api.HandleFunc("POST /api/workspaces/{id}/tasks", s.handleCreateTask)
+	api.HandleFunc("PUT /api/workspaces/{id}/tasks/{taskId}", s.handleUpdateTask)
+	api.HandleFunc("DELETE /api/workspaces/{id}/tasks/{taskId}", s.handleDeleteTask)
+	api.HandleFunc("POST /api/workspaces/{id}/tasks/{taskId}/launch", s.handleLaunchTask)
+	api.HandleFunc("GET /api/workspaces/{id}/code/search", s.handleCodeSearch)
+	api.HandleFunc("GET /api/workspaces/{id}/code/file", s.handleCodeFilePreview)
+	api.HandleFunc("GET /api/workspaces/{id}/code/todos", s.handleCodeTodos)
 	api.HandleFunc("PUT /api/workspaces/{id}/ssh-groups", s.handleSetWorkspaceSSHGroups)
 	api.HandleFunc("POST /api/workspaces/{id}/ssh-exec", s.handleAgentSSHExec)
 	api.HandleFunc("POST /api/workspaces/{id}/layers/{layerId}/ssh-exec", s.handleAgentSSHExec)

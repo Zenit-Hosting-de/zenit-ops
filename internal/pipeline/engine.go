@@ -19,6 +19,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/telemetry"
@@ -71,6 +72,7 @@ type Engine struct {
 	tracker         *telemetry.Tracker
 	guardian        *telemetry.Guardian
 	sshStore        *sshclient.Store
+	memoryStore     *memory.Store
 	hookRunner      HookRunner
 	branchEnsurer   BranchEnsurer
 	worktreeEnsurer WorktreeEnsurer
@@ -105,6 +107,13 @@ func (e *Engine) SetSSHStore(s *sshclient.Store) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.sshStore = s
+}
+
+// SetMemoryStore attaches the structured Long-Term Memory store for relevance-ranked prompt injection.
+func (e *Engine) SetMemoryStore(m *memory.Store) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.memoryStore = m
 }
 
 // SetHookRunner overrides the shell postHook executor (primarily for unit tests).
@@ -572,6 +581,7 @@ func (e *Engine) onWorkerExit(rt *runRuntime, layerID string) {
 		case !hasInFlight:
 			rt.run.Status = RunDone
 			rt.run.FinishedAt = time.Now().UTC()
+			e.persistRunLocked(rt)
 			emitFinal = true
 			finalStatus = RunDone
 			finalState = StateDone
@@ -731,10 +741,17 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 	if polErr != nil {
 		pol = config.DefaultPolicy()
 	}
-	memBlock := config.RenderMemoryPromptBlock(rt.workspace.Path)
 	e.mu.RLock()
 	sshStore := e.sshStore
+	memStore := e.memoryStore
 	e.mu.RUnlock()
+	memBlock := ""
+	if memStore != nil {
+		memBlock = memStore.RenderRelevantPromptBlock(wsID, ticket, 3000)
+	}
+	if memBlock == "" {
+		memBlock = config.RenderMemoryPromptBlock(rt.workspace.Path)
+	}
 	sshBlock := ""
 	if sshStore != nil {
 		groups := layerCfg.SSHGroups
@@ -1185,6 +1202,7 @@ func (e *Engine) transitionLocked(rt *runRuntime, layerID string, state LayerSta
 		State:     state,
 		Message:   msg,
 	})
+	e.persistRunLocked(rt)
 }
 
 func refreshActiveLayersLocked(rt *runRuntime) {

@@ -118,6 +118,36 @@
               </a>
               <a
                 zSidebarItem
+                icon="view_kanban"
+                routerLink="/tasks"
+                routerLinkActive
+                #rTasks="routerLinkActive"
+                [active]="rTasks.isActive"
+              >
+                Task-Board
+              </a>
+              <a
+                zSidebarItem
+                icon="psychology"
+                routerLink="/memory"
+                routerLinkActive
+                #rMemory="routerLinkActive"
+                [active]="rMemory.isActive"
+              >
+                Langzeit-Speicher
+              </a>
+              <a
+                zSidebarItem
+                icon="code"
+                routerLink="/code"
+                routerLinkActive
+                #rCode="routerLinkActive"
+                [active]="rCode.isActive"
+              >
+                Code-Suche &amp; TODOs
+              </a>
+              <a
+                zSidebarItem
                 icon="gavel"
                 routerLink="/rules"
                 routerLinkActive

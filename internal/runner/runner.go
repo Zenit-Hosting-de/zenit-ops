@@ -12,6 +12,7 @@ import (
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/telemetry"
@@ -82,8 +83,9 @@ type Runner struct {
 	store     *config.Store
 	tracker   *telemetry.Tracker
 	guardian  *telemetry.Guardian
-	collector *telemetry.MetricsCollector
-	sshStore  *sshclient.Store
+	collector   *telemetry.MetricsCollector
+	sshStore    *sshclient.Store
+	memoryStore *memory.Store
 }
 
 // New creates a Runner connected to the central EventBus, Provider Registry, and Telemetry.
@@ -111,6 +113,13 @@ func (r *Runner) SetSSHStore(s *sshclient.Store) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.sshStore = s
+}
+
+// SetMemoryStore attaches the structured Long-Term Memory store so agents receive pinned + relevant learnings.
+func (r *Runner) SetMemoryStore(m *memory.Store) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.memoryStore = m
 }
 
 func (r *Runner) getLane(workspaceID string) *workspaceLane {
@@ -183,12 +192,17 @@ func (r *Runner) Enqueue(ws config.Workspace, providerID, mode, prompt, agentNam
 		pol = config.DefaultPolicy()
 	}
 	fullPrompt := buildSPOCPrompt(pol, mode, prompt)
-	if memBlock := config.RenderMemoryPromptBlock(ws.Path); memBlock != "" {
-		fullPrompt = memBlock + "\n" + fullPrompt
-	}
 	r.mu.Lock()
 	sshStore := r.sshStore
+	memStore := r.memoryStore
 	r.mu.Unlock()
+	if memStore != nil {
+		if ltmBlock := memStore.RenderRelevantPromptBlock(ws.ID, prompt, 3000); ltmBlock != "" {
+			fullPrompt = ltmBlock + "\n" + fullPrompt
+		}
+	} else if memBlock := config.RenderMemoryPromptBlock(ws.Path); memBlock != "" {
+		fullPrompt = memBlock + "\n" + fullPrompt
+	}
 	if sshStore != nil && len(ws.SSHGroups) > 0 {
 		if sshBlock := sshStore.RenderAgentSSHContext(ws.SSHGroups, ws.ID, ""); sshBlock != "" {
 			fullPrompt = sshBlock + "\n" + fullPrompt

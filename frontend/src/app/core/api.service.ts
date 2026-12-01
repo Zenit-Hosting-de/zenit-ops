@@ -7,6 +7,9 @@ import {
   BudgetStatus,
   BusEvent,
   ChecklistItem,
+  CodeFilePreview,
+  CodeSearchMatch,
+  CodeTodoItem,
   CustomProviderConfig,
   DaemonStatus,
   DirEntry,
@@ -23,9 +26,13 @@ import {
   LayerConfig,
   LayerRepoStatus,
   LinkedPRsResult,
+  MemoryEntry,
+  MemoryEntryType,
   PipelineReview,
   PipelineRun,
   PolicyConfig,
+  ProjectBlueprint,
+  ProjectTask,
   ProviderStatus,
   ReleasePlan,
   RepoStatus,
@@ -37,6 +44,8 @@ import {
   SSHKey,
   SystemInfo,
   SystemMetrics,
+  TaskPriority,
+  TaskStatus,
   UpdateApplyResult,
   UpdateCheckResult,
   UsageSummary,
@@ -566,6 +575,155 @@ export class ApiService {
   appendWorkspaceMemory(workspaceId: string, category: string, entry: string): Promise<WorkspaceMemory> {
     return firstValueFrom(
       this.http.post<WorkspaceMemory>(`/api/workspaces/${workspaceId}/memory/append`, { category, entry }),
+    );
+  }
+
+  // --- v0.7.0: Durable Project Blueprints & Meta ---
+
+  exportProjectBlueprint(workspaceId: string): Promise<ProjectBlueprint> {
+    return firstValueFrom(this.http.get<ProjectBlueprint>(`/api/workspaces/${workspaceId}/export`));
+  }
+
+  importProjectBlueprint(blueprint: ProjectBlueprint): Promise<{ workspace: Workspace; importedMemories: number }> {
+    return firstValueFrom(
+      this.http.post<{ workspace: Workspace; importedMemories: number }>('/api/workspaces/import', blueprint),
+    );
+  }
+
+  updateProjectMeta(
+    workspaceId: string,
+    payload: { description?: string; tags?: string[]; pinned?: boolean; archived?: boolean; group?: string },
+  ): Promise<Workspace> {
+    return firstValueFrom(this.http.patch<Workspace>(`/api/workspaces/${workspaceId}/meta`, payload));
+  }
+
+  // --- v0.7.0: Structured Long-Term Memory (LTM) ---
+
+  listLTM(workspaceId: string, type = ''): Promise<{ entries: MemoryEntry[] }> {
+    const q = type ? `?type=${encodeURIComponent(type)}` : '';
+    return firstValueFrom(
+      this.http.get<{ entries: MemoryEntry[] }>(`/api/workspaces/${workspaceId}/ltm${q}`),
+    );
+  }
+
+  searchLTM(workspaceId: string, query: string, type = ''): Promise<{ entries: MemoryEntry[] }> {
+    const params = new URLSearchParams({ q: query });
+    if (type) params.set('type', type);
+    return firstValueFrom(
+      this.http.get<{ entries: MemoryEntry[] }>(`/api/workspaces/${workspaceId}/ltm/search?${params.toString()}`),
+    );
+  }
+
+  createLTM(
+    workspaceId: string,
+    payload: { type: MemoryEntryType; title: string; content: string; tags?: string[]; pinned?: boolean; source?: string },
+  ): Promise<MemoryEntry> {
+    return firstValueFrom(this.http.post<MemoryEntry>(`/api/workspaces/${workspaceId}/ltm`, payload));
+  }
+
+  updateLTM(
+    workspaceId: string,
+    entryId: string,
+    payload: Partial<{ type: MemoryEntryType; title: string; content: string; tags: string[]; pinned: boolean }>,
+  ): Promise<MemoryEntry> {
+    return firstValueFrom(
+      this.http.put<MemoryEntry>(`/api/workspaces/${workspaceId}/ltm/${encodeURIComponent(entryId)}`, payload),
+    );
+  }
+
+  deleteLTM(workspaceId: string, entryId: string): Promise<{ deleted: string }> {
+    return firstValueFrom(
+      this.http.delete<{ deleted: string }>(`/api/workspaces/${workspaceId}/ltm/${encodeURIComponent(entryId)}`),
+    );
+  }
+
+  extractLTM(workspaceId: string, runId = ''): Promise<{ created: MemoryEntry[]; count: number }> {
+    return firstValueFrom(
+      this.http.post<{ created: MemoryEntry[]; count: number }>(`/api/workspaces/${workspaceId}/ltm/extract`, { runId }),
+    );
+  }
+
+  // --- v0.7.0: Persistent Project Kanban Task Board ---
+
+  listTasks(workspaceId: string): Promise<{ tasks: ProjectTask[] }> {
+    return firstValueFrom(this.http.get<{ tasks: ProjectTask[] }>(`/api/workspaces/${workspaceId}/tasks`));
+  }
+
+  createTask(
+    workspaceId: string,
+    payload: {
+      title: string;
+      description?: string;
+      priority?: TaskPriority;
+      status?: TaskStatus;
+      targetLayer?: string;
+      tags?: string[];
+      githubIssue?: number;
+    },
+  ): Promise<ProjectTask> {
+    return firstValueFrom(this.http.post<ProjectTask>(`/api/workspaces/${workspaceId}/tasks`, payload));
+  }
+
+  updateTask(
+    workspaceId: string,
+    taskId: string,
+    payload: Partial<{
+      title: string;
+      description: string;
+      status: TaskStatus;
+      priority: TaskPriority;
+      targetLayer: string;
+      tags: string[];
+      pipelineRunId: string;
+      prUrls: string[];
+    }>,
+  ): Promise<ProjectTask> {
+    return firstValueFrom(
+      this.http.put<ProjectTask>(`/api/workspaces/${workspaceId}/tasks/${encodeURIComponent(taskId)}`, payload),
+    );
+  }
+
+  deleteTask(workspaceId: string, taskId: string): Promise<{ deleted: string }> {
+    return firstValueFrom(
+      this.http.delete<{ deleted: string }>(`/api/workspaces/${workspaceId}/tasks/${encodeURIComponent(taskId)}`),
+    );
+  }
+
+  launchTask(
+    workspaceId: string,
+    taskId: string,
+    payload: { mode: 'pipeline' | 'agent'; layerId?: string; useWorktrees?: boolean },
+  ): Promise<{ task: ProjectTask; run?: PipelineRun; job?: Job }> {
+    return firstValueFrom(
+      this.http.post<{ task: ProjectTask; run?: PipelineRun; job?: Job }>(
+        `/api/workspaces/${workspaceId}/tasks/${encodeURIComponent(taskId)}/launch`,
+        payload,
+      ),
+    );
+  }
+
+  // --- v0.7.0: Cross-Repo Code Explorer & TODO Radar ---
+
+  searchCode(workspaceId: string, query: string, layer = '', limit = 100): Promise<{ matches: CodeSearchMatch[] }> {
+    const params = new URLSearchParams({ q: query, limit: String(limit) });
+    if (layer) params.set('layer', layer);
+    return firstValueFrom(
+      this.http.get<{ matches: CodeSearchMatch[] }>(`/api/workspaces/${workspaceId}/code/search?${params.toString()}`),
+    );
+  }
+
+  previewCodeFile(workspaceId: string, file: string, layer = ''): Promise<CodeFilePreview> {
+    const params = new URLSearchParams({ path: file });
+    if (layer) params.set('layer', layer);
+    return firstValueFrom(
+      this.http.get<CodeFilePreview>(`/api/workspaces/${workspaceId}/code/file?${params.toString()}`),
+    );
+  }
+
+  scanCodeTodos(workspaceId: string, layer = ''): Promise<{ todos: CodeTodoItem[] }> {
+    const q = layer ? `?layer=${encodeURIComponent(layer)}` : '';
+    return firstValueFrom(
+      this.http.get<{ todos: CodeTodoItem[] }>(`/api/workspaces/${workspaceId}/code/todos${q}`),
     );
   }
 }

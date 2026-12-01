@@ -238,8 +238,13 @@ export interface Workspace {
   name: string;
   path: string;
   group: string;
+  description?: string;
+  tags?: string[];
+  pinned?: boolean;
+  archived?: boolean;
   defaultProvider: string;
   createdAt: string;
+  updatedAt?: string;
   hasHarness: boolean;
   hasClaudeDir: boolean;
   sshGroups?: string[];
@@ -619,4 +624,82 @@ export interface RuleFile {
   path: string;
   content: string;
   protected: boolean;
+}
+
+export type MemoryEntryType = 'adr' | 'convention' | 'gotcha' | 'api_contract' | 'infra' | 'snippet';
+
+export interface MemoryEntry {
+  id: string;
+  workspaceId: string;
+  type: MemoryEntryType;
+  title: string;
+  content: string;
+  tags: string[];
+  pinned: boolean;
+  source?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectBlueprint {
+  schemaVersion: string;
+  exportedAt: string;
+  workspace: {
+    name: string;
+    path: string;
+    group: string;
+    description?: string;
+    tags?: string[];
+    pinned?: boolean;
+    defaultProvider: string;
+    sshGroups?: string[];
+    layers: LayerConfig[];
+    policy?: PolicyConfig;
+  };
+  memoryEntries?: MemoryEntry[];
+}
+
+export type TaskStatus = 'backlog' | 'in_progress' | 'review' | 'done';
+export type TaskPriority = 'low' | 'medium' | 'high' | 'critical';
+
+export interface ProjectTask {
+  id: string;
+  workspaceId: string;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  targetLayer?: string;
+  tags: string[];
+  githubIssue?: number;
+  pipelineRunId?: string;
+  prUrls?: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CodeSearchMatch {
+  layerId: string;
+  layerName: string;
+  repoPath: string;
+  file: string;
+  line: number;
+  text: string;
+}
+
+export interface CodeTodoItem {
+  layerId: string;
+  layerName: string;
+  file: string;
+  line: number;
+  kind: 'TODO' | 'FIXME' | 'HACK' | 'BUG';
+  text: string;
+}
+
+export interface CodeFilePreview {
+  layerId: string;
+  file: string;
+  content: string;
+  lines: number;
+  truncated: boolean;
 }
