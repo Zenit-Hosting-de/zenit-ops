@@ -196,6 +196,7 @@ func (r *Runner) Enqueue(ws config.Workspace, providerID, mode, prompt, agentNam
 		lane.workerBusy = true
 	}
 	queuePos := len(lane.queue)
+	cp := *job
 	lane.mu.Unlock()
 
 	r.bus.Publish(bus.Event{
@@ -204,7 +205,7 @@ func (r *Runner) Enqueue(ws config.Workspace, providerID, mode, prompt, agentNam
 		AgentName:   "user",
 		Type:        bus.EventChat,
 		Message:     prompt,
-		Data:        map[string]any{"jobId": job.ID, "mode": mode, "queuePosition": queuePos},
+		Data:        map[string]any{"jobId": cp.ID, "mode": mode, "queuePosition": queuePos},
 	})
 
 	if shouldStart {
@@ -215,12 +216,11 @@ func (r *Runner) Enqueue(ws config.Workspace, providerID, mode, prompt, agentNam
 			Provider:    providerID,
 			AgentName:   "runner",
 			Type:        bus.EventTask,
-			Message:     fmt.Sprintf("Auftrag %s in Warteschlange eingereiht (Position %d)", job.ID, queuePos),
-			Data:        map[string]any{"jobId": job.ID, "queuePosition": queuePos},
+			Message:     fmt.Sprintf("Auftrag %s in Warteschlange eingereiht (Position %d)", cp.ID, queuePos),
+			Data:        map[string]any{"jobId": cp.ID, "queuePosition": queuePos},
 		})
 	}
 
-	cp := *job
 	return &cp, nil
 }
 
