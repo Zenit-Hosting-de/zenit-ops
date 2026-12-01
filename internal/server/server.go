@@ -150,12 +150,23 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/prs", s.handleCreateLinkedPRs)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/cleanup", s.handleCleanupPipelineWorktrees)
 
-	// Git Operations
+	// Git Operations & GitHub Issues/CI Diagnostics
 	api.HandleFunc("GET /api/workspaces/{id}/git/status", s.handleGitStatus)
 	api.HandleFunc("GET /api/workspaces/{id}/git/diff", s.handleGitDiff)
 	api.HandleFunc("POST /api/workspaces/{id}/git/wip", s.handleGitWIP)
 	api.HandleFunc("POST /api/workspaces/{id}/git/pull", s.handleGitPull)
 	api.HandleFunc("POST /api/workspaces/{id}/git/push", s.handleGitPush)
+	api.HandleFunc("GET /api/workspaces/{id}/github/issues", s.handleListGitHubIssues)
+	api.HandleFunc("GET /api/workspaces/{id}/github/runs", s.handleListGitHubRuns)
+	api.HandleFunc("POST /api/workspaces/{id}/github/runs/{runId}/debug", s.handleDebugGitHubRun)
+
+	// Workspace Persistent Memory (.agents/memory.md) & Scoped Agent SSH Access
+	api.HandleFunc("GET /api/workspaces/{id}/memory", s.handleGetWorkspaceMemory)
+	api.HandleFunc("PUT /api/workspaces/{id}/memory", s.handleSaveWorkspaceMemory)
+	api.HandleFunc("POST /api/workspaces/{id}/memory/append", s.handleAppendWorkspaceMemory)
+	api.HandleFunc("PUT /api/workspaces/{id}/ssh-groups", s.handleSetWorkspaceSSHGroups)
+	api.HandleFunc("POST /api/workspaces/{id}/ssh-exec", s.handleAgentSSHExec)
+	api.HandleFunc("POST /api/workspaces/{id}/layers/{layerId}/ssh-exec", s.handleAgentSSHExec)
 
 	// Live Event Bus Streams (WebSocket + SSE)
 	api.HandleFunc("GET /api/events/ws", s.handleEventsWS)
@@ -171,16 +182,31 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("PUT /api/releases/{workspaceId}/checklist", s.handleUpdateReleaseChecklist)
 	api.HandleFunc("POST /api/releases/{workspaceId}/refine", s.handleRefineReleaseNotes)
 
-	// DevOps Module 2: Kubernetes (Read-Only Inspector)
+	// DevOps Module 2: Kubernetes (Read-Only Inspector + Logs & AI Debug)
 	api.HandleFunc("GET /api/k8s/overview", s.handleK8sOverview)
 	api.HandleFunc("GET /api/k8s/namespaces", s.handleK8sNamespaces)
 	api.HandleFunc("GET /api/k8s/pods", s.handleK8sPods)
+	api.HandleFunc("GET /api/k8s/logs", s.handleK8sPodLogs)
+	api.HandleFunc("POST /api/k8s/debug", s.handleK8sDebugPod)
 
-	// DevOps Module 3: SSH Client & WebSocket Terminal
+	// DevOps Module 3: SSH Key Vault, SSH Groups, Host Exec & WebSocket Terminal
 	api.HandleFunc("GET /api/ssh/hosts", s.handleListSSHHosts)
 	api.HandleFunc("POST /api/ssh/hosts", s.handleAddSSHHost)
+	api.HandleFunc("PUT /api/ssh/hosts/{hostId}", s.handleUpdateSSHHost)
 	api.HandleFunc("DELETE /api/ssh/hosts/{hostId}", s.handleDeleteSSHHost)
+	api.HandleFunc("POST /api/ssh/hosts/{hostId}/test", s.handleTestSSHHost)
+	api.HandleFunc("POST /api/ssh/hosts/{hostId}/exec", s.handleExecSSHHost)
 	api.HandleFunc("GET /api/ssh/{hostId}/ws", s.handleSSHTerminalWS)
+	api.HandleFunc("GET /api/ssh/keys", s.handleListSSHKeys)
+	api.HandleFunc("GET /api/ssh/keys/discover", s.handleDiscoverSSHKeys)
+	api.HandleFunc("POST /api/ssh/keys/generate", s.handleGenerateSSHKey)
+	api.HandleFunc("POST /api/ssh/keys/import", s.handleImportSSHKey)
+	api.HandleFunc("DELETE /api/ssh/keys/{keyId}", s.handleDeleteSSHKey)
+	api.HandleFunc("GET /api/ssh/groups", s.handleListSSHGroups)
+	api.HandleFunc("POST /api/ssh/groups", s.handleCreateSSHGroup)
+	api.HandleFunc("PUT /api/ssh/groups/{groupId}", s.handleUpdateSSHGroup)
+	api.HandleFunc("DELETE /api/ssh/groups/{groupId}", s.handleDeleteSSHGroup)
+	api.HandleFunc("POST /api/ssh/groups/{groupId}/exec", s.handleExecSSHGroup)
 
 	s.mux.Handle("/api/", s.deps.Auth.Middleware(api))
 	s.mux.Handle("/", webui.Handler())
@@ -818,12 +844,14 @@ func (s *Server) handleListSSHHosts(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAddSSHHost(w http.ResponseWriter, r *http.Request) {
 	// Strictly decode only allowed fields (never accept passwords)
 	var body struct {
-		Name        string `json:"name"`
-		Host        string `json:"host"`
-		Port        int    `json:"port"`
-		User        string `json:"user"`
-		KeyPath     string `json:"keyPath"`
-		Description string `json:"description"`
+		Name        string   `json:"name"`
+		Host        string   `json:"host"`
+		Port        int      `json:"port"`
+		User        string   `json:"user"`
+		KeyID       string   `json:"keyId"`
+		KeyPath     string   `json:"keyPath"`
+		GroupIDs    []string `json:"groupIds"`
+		Description string   `json:"description"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -834,7 +862,9 @@ func (s *Server) handleAddSSHHost(w http.ResponseWriter, r *http.Request) {
 		Host:        body.Host,
 		Port:        body.Port,
 		User:        body.User,
+		KeyID:       body.KeyID,
 		KeyPath:     body.KeyPath,
+		GroupIDs:    body.GroupIDs,
 		Description: body.Description,
 	})
 	if err != nil {

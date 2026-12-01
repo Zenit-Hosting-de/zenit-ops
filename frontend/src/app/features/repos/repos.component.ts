@@ -1,9 +1,10 @@
 import { ChangeDetectionStrategy, Component, effect, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import {
   ZAlert,
   ZBadge,
+  ZBadgeStatus,
   ZButton,
   ZField,
   ZIcon,
@@ -18,7 +19,7 @@ import {
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
-import { HarnessResult, LayerRepoStatus, RepoStatus, Workspace } from '../../core/models';
+import { GitHubIssue, GitHubRun, HarnessResult, LayerRepoStatus, RepoStatus, Workspace } from '../../core/models';
 
 @Component({
   selector: 'app-repos',
@@ -315,6 +316,180 @@ import { HarnessResult, LayerRepoStatus, RepoStatus, Workspace } from '../../cor
           }
         }
       </z-panel>
+
+      <z-panel [title]="'GitHub Issues & CI-Diagnose — ' + activeWs.name">
+        <div class="z-cluster" zPanelActions>
+          <button zBtn="secondary" size="sm" [loading]="loadingGitHub()" (click)="loadGitHub(activeWs.id)">
+            Laden
+          </button>
+        </div>
+
+        <div class="z-stack">
+          @if (githubIssuesError() && githubRunsError() && githubIssuesError() === githubRunsError()) {
+            <z-alert status="warning" title="GitHub-Abfrage nicht verfügbar">
+              {{ githubIssuesError() }}
+            </z-alert>
+          } @else {
+            @if (githubIssuesError()) {
+              <z-alert status="warning" title="GitHub Issues nicht verfügbar">
+                {{ githubIssuesError() }}
+              </z-alert>
+            }
+            @if (githubRunsError()) {
+              <z-alert status="warning" title="GitHub Actions Runs nicht verfügbar">
+                {{ githubRunsError() }}
+              </z-alert>
+            }
+          }
+
+          <div class="z-stack">
+            <div class="title-sm">Offene GitHub Issues</div>
+            <z-table-container ariaLabel="Offene GitHub Issues">
+              <table zTable>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Titel &amp; Labels</th>
+                    <th>Autor</th>
+                    <th>Aktion</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @if (githubIssues().length === 0) {
+                    <tr>
+                      <td colspan="4" class="z-muted">
+                        @if (loadingGitHub()) {
+                          Lade offene GitHub Issues…
+                        } @else {
+                          Keine offenen Issues gefunden.
+                        }
+                      </td>
+                    </tr>
+                  } @else {
+                    @for (issue of githubIssues(); track issue.number) {
+                      <tr>
+                        <td class="z-mono">#{{ issue.number }}</td>
+                        <td>
+                          <div class="z-stack">
+                            <a [href]="issue.url" target="_blank" rel="noopener noreferrer">
+                              {{ issue.title }}
+                            </a>
+                            @if (issue.labels.length > 0) {
+                              <div class="z-cluster">
+                                @for (label of issue.labels; track label) {
+                                  <z-badge status="neutral">{{ label }}</z-badge>
+                                }
+                              </div>
+                            }
+                          </div>
+                        </td>
+                        <td class="z-mono caption">{{ issue.author || '—' }}</td>
+                        <td>
+                          <div class="z-cluster">
+                            @if (activeWs.layers && activeWs.layers.length > 0) {
+                              <button
+                                zBtn="primary"
+                                size="sm"
+                                [loading]="workingIssue() === issue.number"
+                                (click)="startIssueAsPipeline(activeWs, issue)"
+                              >
+                                Als Pipeline starten
+                              </button>
+                              <button
+                                zBtn="ghost"
+                                size="sm"
+                                [loading]="workingIssue() === issue.number"
+                                (click)="sendIssueToAgent(activeWs, issue)"
+                              >
+                                An Agent senden
+                              </button>
+                            } @else {
+                              <button
+                                zBtn="primary"
+                                size="sm"
+                                [loading]="workingIssue() === issue.number"
+                                (click)="sendIssueToAgent(activeWs, issue)"
+                              >
+                                An Agent senden
+                              </button>
+                            }
+                          </div>
+                        </td>
+                      </tr>
+                    }
+                  }
+                </tbody>
+              </table>
+            </z-table-container>
+          </div>
+
+          <hr class="ops-divider" />
+
+          <div class="z-stack">
+            <div class="title-sm">Letzte GitHub Actions Runs</div>
+            <z-table-container ariaLabel="GitHub Actions Runs">
+              <table zTable>
+                <thead>
+                  <tr>
+                    <th>Workflow / Titel</th>
+                    <th>Branch</th>
+                    <th>Status</th>
+                    <th>Aktion</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @if (githubRuns().length === 0) {
+                    <tr>
+                      <td colspan="4" class="z-muted">
+                        @if (loadingGitHub()) {
+                          Lade GitHub Actions Runs…
+                        } @else {
+                          Keine GitHub Actions Runs vorhanden.
+                        }
+                      </td>
+                    </tr>
+                  } @else {
+                    @for (run of githubRuns(); track run.databaseId) {
+                      <tr>
+                        <td>
+                          <div class="z-stack">
+                            <a [href]="run.url" target="_blank" rel="noopener noreferrer">
+                              {{ run.displayTitle || run.workflowName }}
+                            </a>
+                            <span class="caption z-subtle z-mono">
+                              {{ run.workflowName }} · #{{ run.databaseId }}
+                            </span>
+                          </div>
+                        </td>
+                        <td class="z-mono caption">{{ run.headBranch || '—' }}</td>
+                        <td>
+                          <z-badge [status]="runBadgeStatus(run)" [dot]="true">
+                            {{ run.conclusion || run.status }}
+                          </z-badge>
+                        </td>
+                        <td>
+                          @if (isFailedRun(run)) {
+                            <button
+                              zBtn="danger"
+                              size="sm"
+                              [loading]="fixingRunId() === run.databaseId"
+                              (click)="fixFailedRun(activeWs, run)"
+                            >
+                              CI-Fehler mit KI fixen
+                            </button>
+                          } @else {
+                            <span class="caption z-subtle">—</span>
+                          }
+                        </td>
+                      </tr>
+                    }
+                  }
+                </tbody>
+              </table>
+            </z-table-container>
+          </div>
+        </div>
+      </z-panel>
     }
   `,
 })
@@ -322,6 +497,7 @@ export class ReposComponent {
   readonly state = inject(WorkstationStateService);
   private readonly api = inject(ApiService);
   private readonly toast = inject(ZToast);
+  private readonly router = inject(Router);
 
   newName = '';
   newPath = '';
@@ -336,16 +512,29 @@ export class ReposComponent {
   readonly diffOutput = signal<string>('');
   readonly lastHarnessResult = signal<HarnessResult | null>(null);
 
+  readonly githubIssues = signal<GitHubIssue[]>([]);
+  readonly githubRuns = signal<GitHubRun[]>([]);
+  readonly githubIssuesError = signal<string>('');
+  readonly githubRunsError = signal<string>('');
+  readonly loadingGitHub = signal<boolean>(false);
+  readonly workingIssue = signal<number | null>(null);
+  readonly fixingRunId = signal<number | null>(null);
+
   constructor() {
     effect(() => {
       const ws = this.state.selectedWorkspace();
       if (ws) {
         void this.loadGit(ws.id);
         void this.loadMultiGit(ws.id);
+        void this.loadGitHub(ws.id);
       } else {
         this.gitStatus.set(null);
         this.multiRepos.set([]);
         this.diffOutput.set('');
+        this.githubIssues.set([]);
+        this.githubRuns.set([]);
+        this.githubIssuesError.set('');
+        this.githubRunsError.set('');
       }
     });
   }
@@ -464,4 +653,119 @@ export class ReposComponent {
       this.toast.error(msg);
     }
   }
+
+  async loadGitHub(workspaceId: string): Promise<void> {
+    this.loadingGitHub.set(true);
+    this.githubIssuesError.set('');
+    this.githubRunsError.set('');
+    try {
+      const [issuesRes, runsRes] = await Promise.all([
+        this.api.listGitHubIssues(workspaceId, 20),
+        this.api.listGitHubRuns(workspaceId, 15),
+      ]);
+      if (this.state.selectedWorkspace()?.id !== workspaceId) {
+        return;
+      }
+      this.githubIssues.set(issuesRes.issues ?? []);
+      this.githubIssuesError.set(issuesRes.error ?? '');
+      this.githubRuns.set(runsRes.runs ?? []);
+      this.githubRunsError.set(runsRes.error ?? '');
+    } catch (err: unknown) {
+      if (this.state.selectedWorkspace()?.id !== workspaceId) {
+        return;
+      }
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'GitHub-Daten konnten nicht geladen werden.';
+      this.githubIssues.set([]);
+      this.githubRuns.set([]);
+      this.githubIssuesError.set(msg);
+      this.githubRunsError.set(msg);
+    } finally {
+      if (this.state.selectedWorkspace()?.id === workspaceId) {
+        this.loadingGitHub.set(false);
+      }
+    }
+  }
+
+  async startIssueAsPipeline(ws: Workspace, issue: GitHubIssue): Promise<void> {
+    const startLayer = ws.layers?.[0]?.id;
+    if (!startLayer) {
+      await this.sendIssueToAgent(ws, issue);
+      return;
+    }
+    this.workingIssue.set(issue.number);
+    try {
+      const labelsText = issue.labels.length > 0 ? ` [${issue.labels.join(', ')}]` : '';
+      const ticket = `GitHub Issue #${issue.number}: ${issue.title}${labelsText}\nURL: ${issue.url}\n\nBitte analysiere und löse dieses GitHub Issue sauber inkl. Tests und Verifizierung.`;
+      const res = await this.api.startPipeline(ws.id, {
+        startLayer,
+        ticket,
+        autoRetry: true,
+      });
+      this.state.upsertPipelineRun(res.run);
+      this.toast.success(`Pipeline für Issue #${issue.number} gestartet.`);
+      await this.router.navigate(['/pipelines']);
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Pipeline konnte nicht gestartet werden.';
+      this.toast.error(msg);
+    } finally {
+      this.workingIssue.set(null);
+    }
+  }
+
+  async sendIssueToAgent(ws: Workspace, issue: GitHubIssue): Promise<void> {
+    this.workingIssue.set(issue.number);
+    try {
+      const labelsText = issue.labels.length > 0 ? `\nLabels: ${issue.labels.join(', ')}` : '';
+      const prompt = `GitHub Issue #${issue.number}: ${issue.title}${labelsText}\nURL: ${issue.url}\n\nAnalysiere die Anforderungen aus diesem GitHub Issue, implementiere die Lösung sauber im Repository und verifiziere die Änderungen mit lokalen Tests.`;
+      await this.api.runJob(ws.id, {
+        mode: 'task',
+        prompt,
+        agentName: `github-issue-#${issue.number}`,
+      });
+      await this.state.refreshWorkspaces();
+      this.toast.success(`Issue #${issue.number} an Agent gesendet.`);
+      await this.router.navigate(['/mission-control']);
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Agent-Job konnte nicht gestartet werden.';
+      this.toast.error(msg);
+    } finally {
+      this.workingIssue.set(null);
+    }
+  }
+
+  async fixFailedRun(ws: Workspace, run: GitHubRun): Promise<void> {
+    this.fixingRunId.set(run.databaseId);
+    try {
+      const usePipeline = (ws.layers?.length ?? 0) > 1;
+      const res = await this.api.debugGitHubRun(ws.id, String(run.databaseId), { usePipeline });
+      if (res.run) {
+        this.state.upsertPipelineRun(res.run);
+        this.toast.success(`CI-Fix-Pipeline für Run #${run.databaseId} gestartet.`);
+        await this.router.navigate(['/pipelines']);
+      } else {
+        await this.state.refreshWorkspaces();
+        this.toast.success(`KI-CI-Diagnose für Run #${run.databaseId} gestartet.`);
+        await this.router.navigate(['/mission-control']);
+      }
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'CI-Fehler-Diagnose konnte nicht gestartet werden.';
+      this.toast.error(msg);
+    } finally {
+      this.fixingRunId.set(null);
+    }
+  }
+
+  isFailedRun(run: GitHubRun): boolean {
+    const c = (run.conclusion || '').toLowerCase();
+    return c === 'failure' || c === 'timed_out' || c === 'startup_failure';
+  }
+
+  runBadgeStatus(run: GitHubRun): ZBadgeStatus {
+    const c = (run.conclusion || '').toLowerCase();
+    if (c === 'success') return 'success';
+    if (c === 'failure' || c === 'timed_out' || c === 'startup_failure') return 'danger';
+    if (c === 'cancelled' || c === 'skipped') return 'neutral';
+    return 'info';
+  }
 }
+

@@ -15,6 +15,8 @@ import {
   ZToastOutlet,
 } from 'zenit-ui';
 import { AuthService } from './core/auth.service';
+import { CommandPaletteComponent } from './core/command-palette.component';
+import { NotificationsService } from './core/notifications.service';
 import { WorkstationStateService } from './core/stream.service';
 import { Workspace } from './core/models';
 import { LoginComponent } from './features/login/login.component';
@@ -37,6 +39,7 @@ import { LoginComponent } from './features/login/login.component';
     ZSidebarItem,
     ZToastOutlet,
     LoginComponent,
+    CommandPaletteComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './app.html',
@@ -44,6 +47,7 @@ import { LoginComponent } from './features/login/login.component';
 export class App implements OnInit, OnDestroy {
   readonly auth = inject(AuthService);
   readonly state = inject(WorkstationStateService);
+  readonly notifications = inject(NotificationsService);
   private readonly router = inject(Router);
 
   readonly formattedTodayTokens = computed(() => {

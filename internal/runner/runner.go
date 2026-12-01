@@ -13,6 +13,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/telemetry"
 )
 
@@ -82,6 +83,7 @@ type Runner struct {
 	tracker   *telemetry.Tracker
 	guardian  *telemetry.Guardian
 	collector *telemetry.MetricsCollector
+	sshStore  *sshclient.Store
 }
 
 // New creates a Runner connected to the central EventBus, Provider Registry, and Telemetry.
@@ -102,6 +104,13 @@ func New(
 		guardian:  guardian,
 		collector: collector,
 	}
+}
+
+// SetSSHStore attaches the SSH store so agents receive their scoped SSH group context.
+func (r *Runner) SetSSHStore(s *sshclient.Store) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sshStore = s
 }
 
 func (r *Runner) getLane(workspaceID string) *workspaceLane {
@@ -174,6 +183,17 @@ func (r *Runner) Enqueue(ws config.Workspace, providerID, mode, prompt, agentNam
 		pol = config.DefaultPolicy()
 	}
 	fullPrompt := buildSPOCPrompt(pol, mode, prompt)
+	if memBlock := config.RenderMemoryPromptBlock(ws.Path); memBlock != "" {
+		fullPrompt = memBlock + "\n" + fullPrompt
+	}
+	r.mu.Lock()
+	sshStore := r.sshStore
+	r.mu.Unlock()
+	if sshStore != nil && len(ws.SSHGroups) > 0 {
+		if sshBlock := sshStore.RenderAgentSSHContext(ws.SSHGroups, ws.ID, ""); sshBlock != "" {
+			fullPrompt = sshBlock + "\n" + fullPrompt
+		}
+	}
 	job := &Job{
 		ID:            newJobID(),
 		WorkspaceID:   ws.ID,

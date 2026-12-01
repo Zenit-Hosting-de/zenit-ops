@@ -17,6 +17,19 @@
         </a>
 
         <div class="ops-topbar__stats">
+          <button zBtn="ghost" size="sm" type="button" (click)="palette.open()" title="Command-Palette öffnen (Strg+K)">
+            <z-icon name="search" size="sm" />
+            <span class="caption z-mono">Ctrl+K</span>
+          </button>
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="notifications.toggle()"
+            [title]="notifications.enabled() ? 'Benachrichtigungen aktiv (klicken zum Deaktivieren)' : 'Browser-Benachrichtigungen aktivieren'"
+          >
+            <z-icon [name]="notifications.enabled() ? 'notifications_active' : 'notifications_off'" size="sm" />
+          </button>
           @if (state.updateStatus()?.updateAvailable; as upd) {
             <a zBtn="secondary" size="sm" routerLink="/providers">
               <z-icon name="system_update_alt" size="sm" />
@@ -218,6 +231,8 @@
       </div>
     </div>
   </div>
+
+  <app-command-palette #palette />
 }
 
 <z-toast-outlet />

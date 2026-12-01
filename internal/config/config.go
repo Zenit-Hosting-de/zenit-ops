@@ -28,6 +28,7 @@ type LayerConfig struct {
 	WatchPatterns               []string `json:"watchPatterns,omitempty"`
 	TriggerOnlyOnContractChange bool     `json:"triggerOnlyOnContractChange,omitempty"`
 	UseWorktree                 bool     `json:"useWorktree,omitempty"`
+	SSHGroups                   []string `json:"sshGroups,omitempty"`
 	Triggers                    []string `json:"triggers"`
 	CanRequest                  []string `json:"canRequest"`
 	RequireApproval             bool     `json:"requireApproval"`
@@ -45,6 +46,7 @@ type Workspace struct {
 	CreatedAt       time.Time     `json:"createdAt"`
 	HasHarness      bool          `json:"hasHarness"`
 	HasClaudeDir    bool          `json:"hasClaudeDir"`
+	SSHGroups       []string      `json:"sshGroups,omitempty"`
 	Layers          []LayerConfig `json:"layers"`
 	Policy          *PolicyConfig `json:"policy,omitempty"`
 }
@@ -408,6 +410,7 @@ func (s *Store) SetLayers(workspaceID string, layers []LayerConfig) ([]LayerConf
 			l.CanRequest = []string{}
 		}
 		l.WatchPatterns = cleanStringList(l.WatchPatterns)
+		l.SSHGroups = cleanStringList(l.SSHGroups)
 		normalized = append(normalized, l)
 	}
 
@@ -421,6 +424,25 @@ func (s *Store) SetLayers(workspaceID string, layers []LayerConfig) ([]LayerConf
 			}
 			out := make([]LayerConfig, len(normalized))
 			copy(out, normalized)
+			return out, nil
+		}
+	}
+	return nil, errors.New("workspace not found")
+}
+
+// SetWorkspaceSSHGroups updates the SSH group IDs granted to a workspace's direct agent sessions.
+func (s *Store) SetWorkspaceSSHGroups(workspaceID string, groups []string) ([]string, error) {
+	cleaned := cleanStringList(groups)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.cfg.Workspaces {
+		if s.cfg.Workspaces[i].ID == workspaceID {
+			s.cfg.Workspaces[i].SSHGroups = cleaned
+			if err := s.saveLocked(); err != nil {
+				return nil, err
+			}
+			out := make([]string, len(cleaned))
+			copy(out, cleaned)
 			return out, nil
 		}
 	}

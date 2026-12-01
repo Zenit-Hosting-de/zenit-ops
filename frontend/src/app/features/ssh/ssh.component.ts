@@ -1,34 +1,60 @@
-import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  OnDestroy,
+  OnInit,
+  computed,
+  effect,
+  inject,
+  signal,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import {
   ZAlert,
   ZBadge,
   ZButton,
+  ZCheckbox,
   ZField,
   ZIcon,
   ZInput,
   ZPageHeader,
   ZPanel,
   ZPanelActions,
+  ZSelect,
+  ZTabGroup,
+  ZTabPanel,
   ZTable,
   ZTableContainer,
   ZToast,
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
-import { SSHHost } from '../../core/models';
+import { WorkstationStateService } from '../../core/stream.service';
+import {
+  DiscoveredSSHKey,
+  SSHExecResult,
+  SSHGroup,
+  SSHHost,
+  SSHKey,
+} from '../../core/models';
 
 @Component({
   selector: 'app-ssh',
   imports: [
     FormsModule,
+    RouterLink,
     ZPageHeader,
+    ZTabGroup,
+    ZTabPanel,
     ZPanel,
     ZPanelActions,
     ZButton,
     ZBadge,
+    ZCheckbox,
     ZField,
     ZInput,
+    ZSelect,
     ZTableContainer,
     ZTable,
     ZAlert,
@@ -37,160 +63,1110 @@ import { SSHHost } from '../../core/models';
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <z-page-header
-      title="SSH-Client & Host-Verwaltung"
-      sub="Persistente Server-Profile in ~/.zenit-ops/hosts.json (ausschließlich SSH-Key-Authentifizierung) + WebSocket-Terminal-Basis"
-    />
+      title="SSH-Center, Key-Vault &amp; Agent-Gruppen"
+      sub="Zentrale Verwaltung für Key-only SSH-Hosts, Ed25519 Key-Vault (0600), SSH-Gruppen mit Zugriffs-Policies und WebSocket-Terminal"
+    >
+      <button zBtn="secondary" size="sm" [loading]="loadingAll()" (click)="loadAll()">
+        <z-icon name="refresh" size="sm" />
+        Aktualisieren
+      </button>
+    </z-page-header>
 
-    <z-alert status="info" title="Nur SSH-Key-Authentifizierung">
-      Zenit Ops speichert niemals Passwörter im Klartext. Gib den lokalen Pfad zu deinem privaten SSH-Key an (z. B. ~/.ssh/id_ed25519).
-    </z-alert>
+    <z-tab-group ariaLabel="SSH-Center Bereiche" [(value)]="activeTab">
+      <!-- ================================================================= -->
+      <!-- TAB 1: HOSTS & TERMINAL                                           -->
+      <!-- ================================================================= -->
+      <z-tab-panel value="hosts" label="Hosts &amp; Terminal">
+        <div class="z-stack" style="padding-top: var(--space-4);">
+          <z-alert status="info" title="Nur SSH-Key-Authentifizierung (Key-only)">
+            Zenit Ops speichert niemals Passwörter im Klartext. Wähle einen Key aus dem Key-Vault, erbe den Standard-Key
+            über eine SSH-Gruppe oder gib einen lokalen Key-Pfad an (z. B. <span class="z-mono">~/.ssh/id_ed25519</span>).
+          </z-alert>
 
-    <z-panel title="Neuen SSH-Host anlegen">
-      <form class="z-stack" (ngSubmit)="addHost()">
-        <div class="ops-form-row">
-          <z-field label="Anzeigename" for="ssh-name">
-            <input zInput id="ssh-name" name="name" [(ngModel)]="name" placeholder="Prod Node 01" />
-          </z-field>
-          <z-field label="Host / IP" for="ssh-host">
-            <input zInput id="ssh-host" name="host" [mono]="true" [(ngModel)]="host" placeholder="10.0.10.5" />
-          </z-field>
-          <z-field label="Port" for="ssh-port">
-            <input zInput id="ssh-port" name="port" type="number" [mono]="true" [(ngModel)]="port" />
-          </z-field>
-          <z-field label="Benutzer" for="ssh-user">
-            <input zInput id="ssh-user" name="user" [mono]="true" [(ngModel)]="user" placeholder="deploy" />
-          </z-field>
-          <z-field label="SSH-Key-Pfad" for="ssh-key">
-            <input zInput id="ssh-key" name="keyPath" [mono]="true" [(ngModel)]="keyPath" placeholder="~/.ssh/id_ed25519" />
-          </z-field>
-        </div>
-        <div>
-          <button zBtn="primary" type="submit">
-            <z-icon name="add" size="sm" />
-            Host speichern
-          </button>
-        </div>
-      </form>
-    </z-panel>
-
-    <z-panel title="Gespeicherte Hosts">
-      <z-table-container ariaLabel="SSH Hosts">
-        <table zTable>
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Verbindung</th>
-              <th>Key-Pfad</th>
-              <th>Aktionen</th>
-            </tr>
-          </thead>
-          <tbody>
-            @if (hosts().length === 0) {
-              <tr>
-                <td colspan="4" class="z-muted">Noch keine SSH-Hosts gespeichert.</td>
-              </tr>
-            } @else {
-              @for (h of hosts(); track h.id) {
-                <tr>
-                  <td class="title-sm">{{ h.name }}</td>
-                  <td class="z-mono">{{ h.user }}&#64;{{ h.host }}:{{ h.port }}</td>
-                  <td class="z-mono caption">{{ h.keyPath }}</td>
-                  <td>
-                    <div class="z-cluster">
-                      <button zBtn="primary" size="sm" (click)="connectTerminal(h)">Terminal öffnen</button>
-                      <button zBtn="danger" size="sm" (click)="deleteHost(h)">Entfernen</button>
-                    </div>
-                  </td>
-                </tr>
-              }
+          <z-panel [title]="editingHostId() ? 'SSH-Host bearbeiten' : 'Neuen SSH-Host anlegen'">
+            @if (editingHostId()) {
+              <button zBtn="ghost" size="sm" zPanelActions type="button" (click)="cancelEditHost()">
+                Abbrechen
+              </button>
             }
-          </tbody>
-        </table>
-      </z-table-container>
-    </z-panel>
+            <form class="z-stack" (ngSubmit)="saveHost()">
+              <div class="ops-form-row">
+                <z-field label="Anzeigename" for="ssh-name">
+                  <input zInput id="ssh-name" name="name" [(ngModel)]="hostName" placeholder="Prod Node 01" />
+                </z-field>
+                <z-field label="Host / IP" for="ssh-host">
+                  <input zInput id="ssh-host" name="host" [mono]="true" [(ngModel)]="hostAddress" placeholder="10.0.10.5" />
+                </z-field>
+                <z-field label="Port" for="ssh-port">
+                  <input zInput id="ssh-port" name="port" type="number" [mono]="true" [(ngModel)]="hostPort" />
+                </z-field>
+                <z-field label="Benutzer" for="ssh-user">
+                  <input zInput id="ssh-user" name="user" [mono]="true" [(ngModel)]="hostUser" placeholder="deploy" />
+                </z-field>
+              </div>
 
-    @if (activeHost(); as ah) {
-      <z-panel [title]="'WebSocket-Terminal — ' + ah.name + ' (' + ah.user + '@' + ah.host + ')'">
-        <div class="z-cluster" zPanelActions>
-          <z-badge [status]="connected() ? 'success' : 'neutral'" [dot]="true">
-            {{ connected() ? 'Verbunden' : 'Getrennt' }}
-          </z-badge>
-          <button zBtn="danger" size="sm" (click)="disconnectTerminal()">Trennen</button>
-        </div>
+              <div class="ops-form-row">
+                <z-field label="Key aus Key-Vault (optional)" for="ssh-key-id">
+                  <z-select>
+                    <select id="ssh-key-id" name="hostKeyId" [(ngModel)]="hostKeyId">
+                      <option value="">Kein Vault-Key (Gruppen-Key oder Pfad nutzen)</option>
+                      @for (k of keys(); track k.id) {
+                        <option [value]="k.id">{{ k.name }} ({{ k.algorithm }})</option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
 
-        <div class="ops-terminal">
-          <pre class="ops-terminal__out mono-sm">{{ terminalOutput() }}</pre>
-          <form class="ops-inline-input" (ngSubmit)="sendCommand()">
-            <input
-              zInput
-              [mono]="true"
-              name="cmdInput"
-              [(ngModel)]="cmdInput"
-              [disabled]="!connected()"
-              placeholder="Befehl eingeben und Enter drücken..."
-            />
-            <button zBtn="primary" size="sm" type="submit" [disabled]="!connected()">Senden</button>
-          </form>
+                <z-field label="Fallback SSH-Key-Pfad" for="ssh-key-path">
+                  <input
+                    zInput
+                    id="ssh-key-path"
+                    name="keyPath"
+                    [mono]="true"
+                    [(ngModel)]="hostKeyPath"
+                    placeholder="~/.ssh/id_ed25519"
+                  />
+                </z-field>
+
+                <z-field label="Beschreibung (optional)" for="ssh-desc">
+                  <input
+                    zInput
+                    id="ssh-desc"
+                    name="hostDescription"
+                    [(ngModel)]="hostDescription"
+                    placeholder="z. B. EU-West Game Daemon"
+                  />
+                </z-field>
+              </div>
+
+              @if (groups().length > 0) {
+                <div class="z-stack" style="gap: var(--space-2);">
+                  <span class="caption z-muted">SSH-Gruppen zuweisen</span>
+                  <div class="z-cluster">
+                    @for (g of groups(); track g.id) {
+                      <z-checkbox
+                        [checked]="hostGroupIds().includes(g.id)"
+                        (checkedChange)="toggleHostGroup(g.id, $event)"
+                        [ariaLabel]="'Gruppe ' + g.name"
+                      >
+                        {{ g.name }}
+                      </z-checkbox>
+                    }
+                  </div>
+                </div>
+              }
+
+              <div class="z-cluster">
+                <button zBtn="primary" type="submit" [loading]="savingHost()">
+                  <z-icon [name]="editingHostId() ? 'save' : 'add'" size="sm" />
+                  {{ editingHostId() ? 'Host aktualisieren' : 'Host speichern' }}
+                </button>
+                @if (editingHostId()) {
+                  <button zBtn="secondary" type="button" (click)="cancelEditHost()">Abbrechen</button>
+                }
+              </div>
+            </form>
+          </z-panel>
+
+          @if (lastHostTest(); as res) {
+            <z-panel [title]="'Verbindungstest — ' + (res.hostName || res.hostId)">
+              <div class="z-cluster" zPanelActions>
+                <z-badge [status]="res.ok ? 'success' : 'danger'" [dot]="true">
+                  {{ res.ok ? 'Erfolgreich' : 'Fehlgeschlagen' }}
+                </z-badge>
+                <z-badge status="neutral">{{ res.latencyMs }} ms</z-badge>
+                <button zBtn="ghost" size="sm" (click)="lastHostTest.set(null)">Schließen</button>
+              </div>
+              <div class="z-stack">
+                <div class="caption z-muted">
+                  Ziel: <span class="z-mono">{{ res.address }}</span> · Befehl: <span class="z-mono">{{ res.command }}</span>
+                </div>
+                @if (res.error) {
+                  <z-alert status="danger" title="Verbindungsfehler">{{ res.error }}</z-alert>
+                }
+                @if (res.output) {
+                  <pre class="ops-code-box mono-sm">{{ res.output }}</pre>
+                }
+              </div>
+            </z-panel>
+          }
+
+          <z-panel [title]="'Gespeicherte Hosts (' + hosts().length + ')'">
+            <z-table-container ariaLabel="SSH Hosts">
+              <table zTable>
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Verbindung</th>
+                    <th>Aktiver SSH-Key</th>
+                    <th>Gruppen</th>
+                    <th>Aktionen</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @if (hosts().length === 0) {
+                    <tr>
+                      <td colspan="5" class="z-muted">Noch keine SSH-Hosts gespeichert.</td>
+                    </tr>
+                  } @else {
+                    @for (h of hosts(); track h.id) {
+                      <tr>
+                        <td>
+                          <div class="title-sm">{{ h.name }}</div>
+                          @if (h.description) {
+                            <div class="caption z-muted">{{ h.description }}</div>
+                          }
+                        </td>
+                        <td class="z-mono">{{ h.user }}&#64;{{ h.host }}:{{ h.port }}</td>
+                        <td class="z-mono caption">{{ resolveHostKeyLabel(h) }}</td>
+                        <td>
+                          <div class="z-cluster">
+                            @if (!h.groupIds || h.groupIds.length === 0) {
+                              <span class="caption z-muted">—</span>
+                            } @else {
+                              @for (gid of h.groupIds; track gid) {
+                                <z-badge status="info">{{ groupNameById(gid) }}</z-badge>
+                              }
+                            }
+                          </div>
+                        </td>
+                        <td>
+                          <div class="z-cluster">
+                            <button
+                              zBtn="secondary"
+                              size="sm"
+                              [loading]="testingHostId() === h.id"
+                              (click)="testHost(h)"
+                            >
+                              <z-icon name="network_check" size="sm" />
+                              Test
+                            </button>
+                            <button zBtn="primary" size="sm" (click)="connectTerminal(h)">
+                              Terminal öffnen
+                            </button>
+                            <button zBtn="ghost" size="sm" (click)="startEditHost(h)">
+                              Bearbeiten
+                            </button>
+                            <button zBtn="danger" size="sm" (click)="deleteHost(h)">
+                              Entfernen
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    }
+                  }
+                </tbody>
+              </table>
+            </z-table-container>
+          </z-panel>
+
+          @if (activeHost(); as ah) {
+            <z-panel [title]="'WebSocket-Terminal — ' + ah.name + ' (' + ah.user + '@' + ah.host + ')'">
+              <div class="z-cluster" zPanelActions>
+                <z-badge [status]="connected() ? 'success' : 'neutral'" [dot]="true">
+                  {{ connected() ? 'Verbunden' : 'Getrennt' }}
+                </z-badge>
+                <button zBtn="danger" size="sm" (click)="disconnectTerminal()">Trennen</button>
+              </div>
+
+              <div class="ops-terminal">
+                <pre class="ops-terminal__out mono-sm">{{ terminalOutput() }}</pre>
+                <form class="ops-inline-input" (ngSubmit)="sendCommand()">
+                  <input
+                    zInput
+                    [mono]="true"
+                    name="cmdInput"
+                    [(ngModel)]="cmdInput"
+                    [disabled]="!connected()"
+                    placeholder="Befehl eingeben und Enter drücken..."
+                  />
+                  <button zBtn="primary" size="sm" type="submit" [disabled]="!connected()">Senden</button>
+                </form>
+              </div>
+            </z-panel>
+          }
         </div>
-      </z-panel>
-    }
+      </z-tab-panel>
+
+      <!-- ================================================================= -->
+      <!-- TAB 2: SSH-KEYS (VAULT)                                           -->
+      <!-- ================================================================= -->
+      <z-tab-panel value="keys" label="SSH-Keys (Vault)">
+        <div class="z-stack" style="padding-top: var(--space-4);">
+          <z-alert status="info" title="Sicherer Key-Vault (0600, keine Passwörter)">
+            Verwaltete Private Keys werden mit <span class="z-mono">0600</span>-Rechten lokal unter
+            <span class="z-mono">~/.zenit-ops/keys/</span> abgelegt und niemals in JSON-Dateien serialisiert oder über
+            die API ausgeliefert.
+          </z-alert>
+
+          <div class="ops-grid-equal">
+            <!-- 1-Click Ed25519 Generator -->
+            <z-panel title="Ed25519 Key generieren (1-Klick)">
+              <form class="z-stack" (ngSubmit)="generateKey()">
+                <div class="ops-form-row">
+                  <z-field label="Key-Name" for="gen-key-name">
+                    <input
+                      zInput
+                      id="gen-key-name"
+                      name="genKeyName"
+                      [(ngModel)]="genKeyName"
+                      placeholder="z. B. Zenit Daemon Deploy"
+                    />
+                  </z-field>
+                  <z-field label="Kommentar (optional)" for="gen-key-comment">
+                    <input
+                      zInput
+                      id="gen-key-comment"
+                      name="genKeyComment"
+                      [mono]="true"
+                      [(ngModel)]="genKeyComment"
+                      placeholder="zenit-ops:daemon"
+                    />
+                  </z-field>
+                </div>
+                <div>
+                  <button zBtn="primary" type="submit" [loading]="generatingKey()">
+                    <z-icon name="vpn_key" size="sm" />
+                    Ed25519 Key generieren
+                  </button>
+                </div>
+              </form>
+
+              @if (lastGeneratedKey(); as gk) {
+                <hr class="ops-divider" style="margin-block: var(--space-4);" />
+                <div class="z-stack" style="gap: var(--space-2);">
+                  <div class="z-cluster">
+                    <z-badge status="success" [dot]="true">Key erstellt: {{ gk.name }}</z-badge>
+                    <z-badge status="neutral">{{ gk.fingerprint }}</z-badge>
+                  </div>
+                  <span class="caption z-muted">
+                    Public Key für <span class="z-mono">~/.ssh/authorized_keys</span> auf dem Zielserver:
+                  </span>
+                  <pre class="ops-code-box mono-sm">{{ gk.publicKey }}</pre>
+                  <div class="z-cluster">
+                    <button zBtn="primary" size="sm" type="button" (click)="copyToClipboard(gk.publicKey, 'Public Key')">
+                      <z-icon name="content_copy" size="sm" />
+                      Public Key kopieren
+                    </button>
+                    <button zBtn="ghost" size="sm" type="button" (click)="lastGeneratedKey.set(null)">
+                      Ausblenden
+                    </button>
+                  </div>
+                </div>
+              }
+            </z-panel>
+
+            <!-- Import Private Key (PEM or Path) -->
+            <z-panel title="Private Key importieren (PEM oder Pfad)">
+              <form class="z-stack" (ngSubmit)="importKey()">
+                <div class="ops-form-row">
+                  <z-field label="Key-Name" for="imp-key-name">
+                    <input
+                      zInput
+                      id="imp-key-name"
+                      name="importKeyName"
+                      [(ngModel)]="importKeyName"
+                      placeholder="z. B. Bestehender Prod-Key"
+                    />
+                  </z-field>
+                  <z-field label="Lokaler Dateipfad (optional)" for="imp-key-path">
+                    <input
+                      zInput
+                      id="imp-key-path"
+                      name="importKeyPath"
+                      [mono]="true"
+                      [(ngModel)]="importKeyPath"
+                      placeholder="~/.ssh/id_ed25519"
+                    />
+                  </z-field>
+                </div>
+
+                <z-field
+                  label="Oder OpenSSH/PEM Private-Key-Inhalt (passwortfrei, wird mit 0600 im Vault gespeichert)"
+                  for="imp-key-pem"
+                >
+                  <textarea
+                    zInput
+                    id="imp-key-pem"
+                    name="importKeyPem"
+                    class="ops-editor"
+                    [(ngModel)]="importKeyPem"
+                    placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;..."
+                  ></textarea>
+                </z-field>
+
+                <div>
+                  <button zBtn="primary" type="submit" [loading]="importingKey()">
+                    <z-icon name="upload" size="sm" />
+                    Private Key importieren
+                  </button>
+                </div>
+              </form>
+            </z-panel>
+          </div>
+
+          <!-- Discover Local ~/.ssh Keys -->
+          <z-panel title="Lokale ~/.ssh Keys scannen">
+            <button
+              zBtn="secondary"
+              size="sm"
+              zPanelActions
+              [loading]="discoveringKeys()"
+              (click)="discoverKeys()"
+            >
+              <z-icon name="search" size="sm" />
+              Lokale ~/.ssh Keys scannen
+            </button>
+
+            @if (discoveredKeys().length === 0) {
+              <p class="caption z-muted" style="margin: 0;">
+                Klicke auf „Lokale ~/.ssh Keys scannen“, um vorhandene Schlüssel aus <span class="z-mono">~/.ssh</span>
+                zu finden und per 1-Klick im Key-Vault zu registrieren.
+              </p>
+            } @else {
+              <z-table-container ariaLabel="Entdeckte lokale SSH-Keys">
+                <table zTable>
+                  <thead>
+                    <tr>
+                      <th>Datei</th>
+                      <th>Algorithmus</th>
+                      <th>Fingerprint</th>
+                      <th>Status</th>
+                      <th>Aktion</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (dk of discoveredKeys(); track dk.privateKeyPath) {
+                      <tr>
+                        <td>
+                          <div class="title-sm">{{ dk.name }}</div>
+                          <div class="caption z-mono z-muted">{{ dk.privateKeyPath }}</div>
+                        </td>
+                        <td class="z-mono">{{ dk.algorithm || '—' }}</td>
+                        <td class="z-mono caption">{{ dk.fingerprint || '—' }}</td>
+                        <td>
+                          @if (dk.encrypted) {
+                            <z-badge status="warning">Passphrase-geschützt</z-badge>
+                          } @else if (isKeyPathRegistered(dk.privateKeyPath)) {
+                            <z-badge status="neutral">Registriert</z-badge>
+                          } @else {
+                            <z-badge status="success" [dot]="true">Bereit</z-badge>
+                          }
+                        </td>
+                        <td>
+                          <button
+                            zBtn="primary"
+                            size="sm"
+                            [disabled]="dk.encrypted || isKeyPathRegistered(dk.privateKeyPath)"
+                            [loading]="registeringKeyPath() === dk.privateKeyPath"
+                            (click)="registerDiscoveredKey(dk)"
+                          >
+                            Registrieren
+                          </button>
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </z-table-container>
+            }
+          </z-panel>
+
+          <!-- Vault Keys Table -->
+          <z-panel [title]="'Key-Vault (' + keys().length + ')'">
+            <z-table-container ariaLabel="Registrierte SSH-Keys">
+              <table zTable>
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Algorithmus</th>
+                    <th>Fingerprint</th>
+                    <th>Pfad</th>
+                    <th>Aktionen</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @if (keys().length === 0) {
+                    <tr>
+                      <td colspan="5" class="z-muted">
+                        Noch keine SSH-Keys im Vault. Generiere einen neuen Ed25519-Key oder scanne <span class="z-mono">~/.ssh</span>.
+                      </td>
+                    </tr>
+                  } @else {
+                    @for (k of keys(); track k.id) {
+                      <tr>
+                        <td>
+                          <div class="z-cluster">
+                            <span class="title-sm">{{ k.name }}</span>
+                            <z-badge [status]="k.managed ? 'info' : 'neutral'">
+                              {{ k.managed ? 'Vault (0600)' : 'Extern' }}
+                            </z-badge>
+                          </div>
+                        </td>
+                        <td class="z-mono">{{ k.algorithm }}</td>
+                        <td class="z-mono caption">{{ k.fingerprint }}</td>
+                        <td class="z-mono caption">{{ k.privateKeyPath }}</td>
+                        <td>
+                          <div class="z-cluster">
+                            <button
+                              zBtn="secondary"
+                              size="sm"
+                              (click)="copyToClipboard(k.publicKey, 'Public Key (' + k.name + ')')"
+                            >
+                              <z-icon name="content_copy" size="sm" />
+                              Public Key
+                            </button>
+                            <button zBtn="danger" size="sm" (click)="deleteKey(k)">Löschen</button>
+                          </div>
+                        </td>
+                      </tr>
+                    }
+                  }
+                </tbody>
+              </table>
+            </z-table-container>
+          </z-panel>
+        </div>
+      </z-tab-panel>
+
+      <!-- ================================================================= -->
+      <!-- TAB 3: SSH-GRUPPEN & AGENT-ZUGRIFF                                -->
+      <!-- ================================================================= -->
+      <z-tab-panel value="groups" label="SSH-Gruppen &amp; Agent-Zugriff">
+        <div class="z-stack" style="padding-top: var(--space-4);">
+          <!-- Create / Edit SSH Group Form -->
+          <z-panel [title]="editingGroupId() ? 'SSH-Gruppe bearbeiten' : 'Neue SSH-Gruppe erstellen'">
+            @if (editingGroupId()) {
+              <button zBtn="ghost" size="sm" zPanelActions type="button" (click)="cancelEditGroup()">
+                Abbrechen
+              </button>
+            }
+            <form class="z-stack" (ngSubmit)="saveGroup()">
+              <div class="ops-form-row">
+                <z-field label="Gruppenname" for="grp-name">
+                  <input
+                    zInput
+                    id="grp-name"
+                    name="groupName"
+                    [(ngModel)]="groupName"
+                    placeholder="z. B. Daemon-Nodes Prod"
+                  />
+                </z-field>
+
+                <z-field label="Beschreibung (optional)" for="grp-desc">
+                  <input
+                    zInput
+                    id="grp-desc"
+                    name="groupDescription"
+                    [(ngModel)]="groupDescription"
+                    placeholder="z. B. Produktive Game-Server Nodes"
+                  />
+                </z-field>
+
+                <z-field label="Standard-Key (Vault)" for="grp-key">
+                  <z-select>
+                    <select id="grp-key" name="groupDefaultKeyId" [(ngModel)]="groupDefaultKeyId">
+                      <option value="">Kein Standard-Key</option>
+                      @for (k of keys(); track k.id) {
+                        <option [value]="k.id">{{ k.name }} ({{ k.algorithm }})</option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+
+                <z-field label="Zugriffsmodus" for="grp-mode">
+                  <z-select>
+                    <select id="grp-mode" name="groupAccessMode" [(ngModel)]="groupAccessMode">
+                      <option value="read-only">read-only (Diagnose / sicher)</option>
+                      <option value="read-write">read-write (Deploy / Restart erlaubt)</option>
+                    </select>
+                  </z-select>
+                </z-field>
+              </div>
+
+              <div class="ops-form-row">
+                <z-field
+                  label="Erlaubte Befehl-Präfixe (CSV, optional — leer = alle gemäß Modus)"
+                  for="grp-allowed"
+                >
+                  <input
+                    zInput
+                    id="grp-allowed"
+                    name="groupAllowedCsv"
+                    [mono]="true"
+                    [(ngModel)]="groupAllowedCsv"
+                    placeholder="uname, uptime, journalctl, docker ps"
+                  />
+                </z-field>
+
+                <z-field label="Verbotene Befehle / Muster (CSV, optional)" for="grp-blocked">
+                  <input
+                    zInput
+                    id="grp-blocked"
+                    name="groupBlockedCsv"
+                    [mono]="true"
+                    [(ngModel)]="groupBlockedCsv"
+                    placeholder="reboot, shutdown, drop database"
+                  />
+                </z-field>
+              </div>
+
+              <div class="z-stack" style="gap: var(--space-2);">
+                <span class="caption z-muted">Zugehörige SSH-Hosts</span>
+                @if (hosts().length === 0) {
+                  <span class="caption z-muted">
+                    Noch keine Hosts angelegt. Erstelle zuerst Hosts im Tab „Hosts &amp; Terminal“.
+                  </span>
+                } @else {
+                  <div class="ops-check-list">
+                    @for (h of hosts(); track h.id) {
+                      <div class="ops-check-row">
+                        <z-checkbox
+                          [checked]="groupHostIds().includes(h.id)"
+                          (checkedChange)="toggleGroupHost(h.id, $event)"
+                          [ariaLabel]="'Host ' + h.name"
+                        >
+                          {{ h.name }}
+                        </z-checkbox>
+                        <span class="z-mono caption z-muted">{{ h.user }}&#64;{{ h.host }}:{{ h.port }}</span>
+                      </div>
+                    }
+                  </div>
+                }
+              </div>
+
+              <div class="z-cluster">
+                <button zBtn="primary" type="submit" [loading]="savingGroup()">
+                  <z-icon [name]="editingGroupId() ? 'save' : 'add'" size="sm" />
+                  {{ editingGroupId() ? 'Gruppe speichern' : 'SSH-Gruppe anlegen' }}
+                </button>
+                @if (editingGroupId()) {
+                  <button zBtn="secondary" type="button" (click)="cancelEditGroup()">Abbrechen</button>
+                }
+              </div>
+            </form>
+          </z-panel>
+
+          <!-- SSH Groups Table -->
+          <z-panel [title]="'SSH-Gruppen (' + groups().length + ')'">
+            <z-table-container ariaLabel="SSH-Gruppen">
+              <table zTable>
+                <thead>
+                  <tr>
+                    <th>Gruppe</th>
+                    <th>Hosts</th>
+                    <th>Modus</th>
+                    <th>Zugewiesene Agent-Layer</th>
+                    <th>Aktionen</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @if (groups().length === 0) {
+                    <tr>
+                      <td colspan="5" class="z-muted">Noch keine SSH-Gruppen konfiguriert.</td>
+                    </tr>
+                  } @else {
+                    @for (g of groups(); track g.id) {
+                      <tr>
+                        <td>
+                          <div class="title-sm">{{ g.name }}</div>
+                          @if (g.description) {
+                            <div class="caption z-muted">{{ g.description }}</div>
+                          }
+                          @if (g.defaultKeyId) {
+                            <div class="caption z-mono z-muted">Key: {{ keyNameById(g.defaultKeyId) }}</div>
+                          }
+                        </td>
+                        <td>
+                          <z-badge status="neutral">{{ g.hostIds.length }} Host(s)</z-badge>
+                        </td>
+                        <td>
+                          <z-badge [status]="g.accessMode === 'read-only' ? 'success' : 'warning'" [dot]="true">
+                            {{ g.accessMode }}
+                          </z-badge>
+                        </td>
+                        <td>
+                          <div class="z-cluster">
+                            @if (groupAssignmentsMap()[g.id]?.length) {
+                              @for (label of groupAssignmentsMap()[g.id]; track label) {
+                                <z-badge status="info">{{ label }}</z-badge>
+                              }
+                            } @else {
+                              <span class="caption z-muted">Kein Agent zugewiesen</span>
+                            }
+                          </div>
+                        </td>
+                        <td>
+                          <div class="z-cluster">
+                            <button zBtn="secondary" size="sm" (click)="startEditGroup(g)">Bearbeiten</button>
+                            <button zBtn="primary" size="sm" (click)="selectGroupForTester(g)">
+                              <z-icon name="terminal" size="sm" />
+                              Befehl testen
+                            </button>
+                            <button zBtn="danger" size="sm" (click)="deleteGroup(g)">Löschen</button>
+                          </div>
+                        </td>
+                      </tr>
+                    }
+                  }
+                </tbody>
+              </table>
+            </z-table-container>
+          </z-panel>
+
+          <!-- Parallel Multi-Host Command Tester -->
+          <z-panel title="Paralleler Multi-Host Befehlstester">
+            @if (selectedTestGroup(); as tg) {
+              <z-badge [status]="tg.accessMode === 'read-only' ? 'success' : 'warning'" zPanelActions>
+                {{ tg.name }} · {{ tg.accessMode }}
+              </z-badge>
+            }
+            <form class="z-stack" (ngSubmit)="runGroupCommand()">
+              <div class="ops-form-row">
+                <z-field label="Ziel-SSH-Gruppe" for="exec-group">
+                  <z-select>
+                    <select
+                      id="exec-group"
+                      name="testGroupId"
+                      [ngModel]="testGroupId()"
+                      (ngModelChange)="onTestGroupChange($event)"
+                    >
+                      <option value="">-- Gruppe wählen --</option>
+                      @for (g of groups(); track g.id) {
+                        <option [value]="g.id">{{ g.name }} ({{ g.hostIds.length }} Hosts · {{ g.accessMode }})</option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+
+                <z-field label="Host-Filter (optional)" for="exec-host">
+                  <z-select>
+                    <select id="exec-host" name="testHostFilter" [(ngModel)]="testHostFilter">
+                      <option value="">Alle Hosts der Gruppe (parallel)</option>
+                      @for (hid of selectedTestGroup()?.hostIds ?? []; track hid) {
+                        <option [value]="hid">{{ hostNameById(hid) }}</option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+
+                <z-field label="SSH-Befehl" for="exec-cmd">
+                  <input
+                    zInput
+                    id="exec-cmd"
+                    name="testCommand"
+                    [mono]="true"
+                    [(ngModel)]="testCommand"
+                    placeholder="uptime"
+                  />
+                </z-field>
+              </div>
+
+              <div class="z-cluster">
+                <button
+                  zBtn="primary"
+                  type="submit"
+                  [disabled]="!testGroupId()"
+                  [loading]="execRunning()"
+                >
+                  <z-icon name="play_arrow" size="sm" />
+                  Parallel ausführen
+                </button>
+                <button zBtn="ghost" size="sm" type="button" (click)="testCommand = 'uptime'">uptime</button>
+                <button zBtn="ghost" size="sm" type="button" (click)="testCommand = 'uname -a'">uname -a</button>
+                <button zBtn="ghost" size="sm" type="button" (click)="testCommand = 'df -h'">df -h</button>
+              </div>
+            </form>
+
+            @if (execError()) {
+              <div style="padding-top: var(--space-3);">
+                <z-alert status="danger" title="Ausführung abgelehnt / fehlgeschlagen">{{ execError() }}</z-alert>
+              </div>
+            }
+
+            @if (execResults().length > 0) {
+              <div class="z-stack" style="padding-top: var(--space-4);">
+                @for (r of execResults(); track r.hostId) {
+                  <div class="z-stack" style="gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-raised);">
+                    <div class="z-cluster">
+                      <span class="title-sm">{{ r.hostName || r.hostId }}</span>
+                      <span class="z-mono caption z-muted">{{ r.address }}</span>
+                      <z-badge [status]="r.ok ? 'success' : 'danger'" [dot]="true">
+                        {{ r.ok ? 'OK' : 'Fehler' }}
+                      </z-badge>
+                      <z-badge status="neutral">{{ r.latencyMs }} ms</z-badge>
+                    </div>
+                    @if (r.error) {
+                      <div class="caption" style="color: var(--danger);">{{ r.error }}</div>
+                    }
+                    @if (r.output) {
+                      <pre class="ops-code-box mono-sm">{{ r.output }}</pre>
+                    }
+                  </div>
+                }
+              </div>
+            }
+          </z-panel>
+
+          <!-- Quick Agent Access Assignment for Selected Workspace -->
+          <z-panel
+            [title]="
+              state.selectedWorkspace()
+                ? 'Schnell-Freigabe für Workspace: ' + state.selectedWorkspace()!.name
+                : 'Agent-Zugriff für aktuelles Projekt'
+            "
+          >
+            <a zBtn="secondary" size="sm" zPanelActions routerLink="/pipelines">
+              <z-icon name="account_tree" size="sm" />
+              Per-Layer Zuweisung (/pipelines)
+            </a>
+
+            @if (state.selectedWorkspace(); as ws) {
+              <div class="z-stack">
+                <p class="caption z-muted" style="margin: 0;">
+                  Lege fest, auf welche SSH-Gruppen direkte Agent-Sessions im Workspace
+                  <strong>{{ ws.name }}</strong> zugreifen dürfen. Für strikte Layer-Isolation (z. B. nur
+                  <span class="z-mono">daemon</span> oder <span class="z-mono">backend</span>) konfiguriere die
+                  SSH-Gruppen pro Ebene in <a routerLink="/pipelines">/pipelines</a>.
+                </p>
+
+                @if (groups().length === 0) {
+                  <p class="caption z-muted" style="margin: 0;">
+                    Erstelle zuerst eine SSH-Gruppe oben, um Agent-Freigaben zu vergeben.
+                  </p>
+                } @else {
+                  <div class="ops-check-list">
+                    @for (g of groups(); track g.id) {
+                      <div class="ops-check-row">
+                        <z-checkbox
+                          [checked]="wsSelectedGroupIds().includes(g.id)"
+                          (checkedChange)="toggleWorkspaceGroup(g.id, $event)"
+                          [ariaLabel]="'Workspace-Freigabe ' + g.name"
+                        >
+                          {{ g.name }}
+                        </z-checkbox>
+                        <div class="z-cluster">
+                          <z-badge [status]="g.accessMode === 'read-only' ? 'success' : 'warning'">
+                            {{ g.accessMode }}
+                          </z-badge>
+                          <z-badge status="neutral">{{ g.hostIds.length }} Hosts</z-badge>
+                        </div>
+                      </div>
+                    }
+                  </div>
+
+                  <div class="z-cluster">
+                    <button
+                      zBtn="primary"
+                      size="sm"
+                      [loading]="savingWsGroups()"
+                      (click)="saveWorkspaceGroups()"
+                    >
+                      <z-icon name="save" size="sm" />
+                      Workspace-SSH-Freigaben speichern
+                    </button>
+                    <a zBtn="ghost" size="sm" routerLink="/pipelines">
+                      Layer-spezifische SSH-Gruppen (daemon / backend) in Pipelines verwalten
+                    </a>
+                  </div>
+                }
+
+                @if (ws.layers && ws.layers.length > 0) {
+                  <hr class="ops-divider" />
+                  <div class="z-stack" style="gap: var(--space-2);">
+                    <span class="caption z-muted">Aktive Layer-Freigaben in {{ ws.name }}:</span>
+                    <div class="z-cluster">
+                      @for (layer of ws.layers; track layer.id) {
+                        <z-badge [status]="layer.sshGroups && layer.sshGroups.length > 0 ? 'info' : 'neutral'">
+                          {{ layer.name }}:
+                          {{
+                            layer.sshGroups && layer.sshGroups.length > 0
+                              ? formatGroupNames(layer.sshGroups)
+                              : 'keine Layer-Gruppen'
+                          }}
+                        </z-badge>
+                      }
+                    </div>
+                  </div>
+                }
+              </div>
+            } @else {
+              <p class="caption z-muted" style="margin: 0;">
+                Kein Workspace ausgewählt. Wähle in der Seitenleiste ein Projekt aus oder öffne
+                <a routerLink="/pipelines">/pipelines</a>, um SSH-Gruppen zuzuweisen.
+              </p>
+            }
+          </z-panel>
+        </div>
+      </z-tab-panel>
+    </z-tab-group>
   `,
 })
 export class SshComponent implements OnInit, OnDestroy {
+  readonly state = inject(WorkstationStateService);
   private readonly api = inject(ApiService);
   private readonly auth = inject(AuthService);
   private readonly toast = inject(ZToast);
 
+  readonly activeTab = signal<string>('hosts');
+  readonly loadingAll = signal<boolean>(false);
+
+  // Core data signals
   readonly hosts = signal<SSHHost[]>([]);
+  readonly keys = signal<SSHKey[]>([]);
+  readonly discoveredKeys = signal<DiscoveredSSHKey[]>([]);
+  readonly groups = signal<SSHGroup[]>([]);
+
+  // Tab 1: Host form, Test & Terminal
+  readonly editingHostId = signal<string | null>(null);
+  readonly savingHost = signal<boolean>(false);
+  readonly testingHostId = signal<string | null>(null);
+  readonly lastHostTest = signal<SSHExecResult | null>(null);
+  readonly hostGroupIds = signal<string[]>([]);
+  hostName = '';
+  hostAddress = '';
+  hostPort = 22;
+  hostUser = 'root';
+  hostKeyId = '';
+  hostKeyPath = '~/.ssh/id_ed25519';
+  hostDescription = '';
+
   readonly activeHost = signal<SSHHost | null>(null);
   readonly connected = signal<boolean>(false);
   readonly terminalOutput = signal<string>('');
-
-  name = '';
-  host = '';
-  port = 22;
-  user = 'root';
-  keyPath = '~/.ssh/id_ed25519';
   cmdInput = '';
-
   private socket: WebSocket | null = null;
 
+  // Tab 2: Key Vault
+  readonly generatingKey = signal<boolean>(false);
+  readonly lastGeneratedKey = signal<SSHKey | null>(null);
+  readonly discoveringKeys = signal<boolean>(false);
+  readonly registeringKeyPath = signal<string | null>(null);
+  readonly importingKey = signal<boolean>(false);
+  genKeyName = '';
+  genKeyComment = '';
+  importKeyName = '';
+  importKeyPath = '';
+  importKeyPem = '';
+
+  // Tab 3: SSH Groups, Multi-Host Tester & Workspace Assignment
+  readonly editingGroupId = signal<string | null>(null);
+  readonly savingGroup = signal<boolean>(false);
+  readonly groupHostIds = signal<string[]>([]);
+  groupName = '';
+  groupDescription = '';
+  groupDefaultKeyId = '';
+  groupAccessMode: 'read-only' | 'read-write' = 'read-only';
+  groupAllowedCsv = '';
+  groupBlockedCsv = '';
+
+  readonly testGroupId = signal<string>('');
+  testHostFilter = '';
+  testCommand = 'uptime';
+  readonly execRunning = signal<boolean>(false);
+  readonly execError = signal<string>('');
+  readonly execResults = signal<SSHExecResult[]>([]);
+
+  readonly wsSelectedGroupIds = signal<string[]>([]);
+  readonly savingWsGroups = signal<boolean>(false);
+
+  readonly selectedTestGroup = computed<SSHGroup | null>(() => {
+    const id = this.testGroupId();
+    if (!id) return null;
+    return this.groups().find((g) => g.id === id) ?? null;
+  });
+
+  // Computes which workspaces & agent layers reference each SSH group ID
+  readonly groupAssignmentsMap = computed<Record<string, string[]>>(() => {
+    const map: Record<string, string[]> = {};
+    const add = (gid: string, label: string) => {
+      if (!map[gid]) map[gid] = [];
+      if (!map[gid].includes(label)) map[gid].push(label);
+    };
+    for (const ws of this.state.workspaces()) {
+      for (const gid of ws.sshGroups ?? []) {
+        add(gid, `${ws.name} (Workspace)`);
+      }
+      for (const layer of ws.layers ?? []) {
+        for (const gid of layer.sshGroups ?? []) {
+          add(gid, `${ws.name} / ${layer.name || layer.id}`);
+        }
+      }
+    }
+    return map;
+  });
+
+  constructor() {
+    effect(() => {
+      const ws = this.state.selectedWorkspace();
+      this.wsSelectedGroupIds.set([...(ws?.sshGroups ?? [])]);
+    });
+  }
+
   ngOnInit(): void {
-    void this.loadHosts();
+    void this.loadAll();
   }
 
   ngOnDestroy(): void {
     this.disconnectTerminal();
   }
 
-  async loadHosts(): Promise<void> {
+  async loadAll(): Promise<void> {
+    this.loadingAll.set(true);
     try {
-      const res = await this.api.listSSHHosts();
-      this.hosts.set(res.hosts ?? []);
+      const [hRes, kRes, gRes] = await Promise.all([
+        this.api.listSSHHosts(),
+        this.api.listSSHKeys(),
+        this.api.listSSHGroups(),
+      ]);
+      this.hosts.set(hRes.hosts ?? []);
+      this.keys.set(kRes.keys ?? []);
+      const grps = gRes.groups ?? [];
+      this.groups.set(grps);
+
+      // Keep tester selection valid or auto-select first group
+      const curTest = this.testGroupId();
+      if (curTest && !grps.some((g) => g.id === curTest)) {
+        this.testGroupId.set(grps[0]?.id ?? '');
+        this.testHostFilter = '';
+      } else if (!curTest && grps.length > 0) {
+        this.testGroupId.set(grps[0].id);
+      }
     } catch {
-      this.toast.error('SSH-Hosts konnten nicht geladen werden.');
+      this.toast.error('SSH-Daten konnten nicht geladen werden.');
+    } finally {
+      this.loadingAll.set(false);
     }
   }
 
-  async addHost(): Promise<void> {
-    if (!this.name.trim() || !this.host.trim() || !this.user.trim()) {
+  // --- Helpers ---
+
+  keyNameById(keyId: string): string {
+    return this.keys().find((k) => k.id === keyId)?.name ?? keyId;
+  }
+
+  groupNameById(groupId: string): string {
+    return this.groups().find((g) => g.id === groupId)?.name ?? groupId;
+  }
+
+  hostNameById(hostId: string): string {
+    const h = this.hosts().find((x) => x.id === hostId);
+    return h ? `${h.name} (${h.user}@${h.host}:${h.port})` : hostId;
+  }
+
+  formatGroupNames(groupIds: string[]): string {
+    return groupIds.map((id) => this.groupNameById(id)).join(', ');
+  }
+
+  resolveHostKeyLabel(h: SSHHost): string {
+    if (h.keyId) {
+      const k = this.keys().find((x) => x.id === h.keyId);
+      if (k) return `${k.name} (Vault)`;
+    }
+    for (const gid of h.groupIds ?? []) {
+      const g = this.groups().find((x) => x.id === gid);
+      if (g?.defaultKeyId) {
+        const k = this.keys().find((x) => x.id === g.defaultKeyId);
+        if (k) return `${k.name} (Gruppe ${g.name})`;
+      }
+    }
+    return h.keyPath || '~/.ssh/id_ed25519';
+  }
+
+  isKeyPathRegistered(path: string): boolean {
+    return this.keys().some((k) => k.privateKeyPath === path);
+  }
+
+  async copyToClipboard(text: string, label: string): Promise<void> {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      this.toast.success(`${label} in die Zwischenablage kopiert.`);
+    } catch {
+      this.toast.error('Kopieren in die Zwischenablage fehlgeschlagen.');
+    }
+  }
+
+  // --- Tab 1: Hosts & Terminal ---
+
+  toggleHostGroup(groupId: string, checked: boolean): void {
+    this.hostGroupIds.update((prev) =>
+      checked ? (prev.includes(groupId) ? prev : [...prev, groupId]) : prev.filter((id) => id !== groupId),
+    );
+  }
+
+  startEditHost(h: SSHHost): void {
+    this.editingHostId.set(h.id);
+    this.hostName = h.name;
+    this.hostAddress = h.host;
+    this.hostPort = h.port;
+    this.hostUser = h.user;
+    this.hostKeyId = h.keyId ?? '';
+    this.hostKeyPath = h.keyPath || '~/.ssh/id_ed25519';
+    this.hostDescription = h.description ?? '';
+    this.hostGroupIds.set([...(h.groupIds ?? [])]);
+  }
+
+  cancelEditHost(): void {
+    this.editingHostId.set(null);
+    this.hostName = '';
+    this.hostAddress = '';
+    this.hostPort = 22;
+    this.hostUser = 'root';
+    this.hostKeyId = '';
+    this.hostKeyPath = '~/.ssh/id_ed25519';
+    this.hostDescription = '';
+    this.hostGroupIds.set([]);
+  }
+
+  async saveHost(): Promise<void> {
+    if (!this.hostName.trim() || !this.hostAddress.trim() || !this.hostUser.trim()) {
       this.toast.error('Name, Host und Benutzer sind Pflichtfelder.');
       return;
     }
+    this.savingHost.set(true);
     try {
-      await this.api.addSSHHost({
-        name: this.name.trim(),
-        host: this.host.trim(),
-        port: Number(this.port) || 22,
-        user: this.user.trim(),
-        keyPath: this.keyPath.trim() || '~/.ssh/id_ed25519',
-      });
-      this.name = '';
-      this.host = '';
-      await this.loadHosts();
-      this.toast.success('SSH-Host gespeichert.');
-    } catch {
-      this.toast.error('Host konnte nicht gespeichert werden.');
+      const payload = {
+        name: this.hostName.trim(),
+        host: this.hostAddress.trim(),
+        port: Number(this.hostPort) || 22,
+        user: this.hostUser.trim(),
+        keyId: this.hostKeyId.trim(),
+        keyPath: this.hostKeyPath.trim() || '~/.ssh/id_ed25519',
+        groupIds: this.hostGroupIds(),
+        description: this.hostDescription.trim(),
+      };
+      const editId = this.editingHostId();
+      if (editId) {
+        await this.api.updateSSHHost(editId, payload);
+        this.toast.success('SSH-Host aktualisiert.');
+      } else {
+        await this.api.addSSHHost(payload);
+        this.toast.success('SSH-Host gespeichert.');
+      }
+      this.cancelEditHost();
+      await this.loadAll();
+    } catch (err) {
+      this.toast.error(this.extractErr(err, 'Host konnte nicht gespeichert werden.'));
+    } finally {
+      this.savingHost.set(false);
+    }
+  }
+
+  async testHost(h: SSHHost): Promise<void> {
+    this.testingHostId.set(h.id);
+    try {
+      const res = await this.api.testSSHHost(h.id);
+      this.lastHostTest.set(res);
+      if (res.ok) {
+        this.toast.success(`Verbindung zu „${h.name}“ OK (${res.latencyMs} ms).`);
+      } else {
+        this.toast.error(`Test für „${h.name}“ fehlgeschlagen: ${res.error || 'Unbekannter Fehler'}`);
+      }
+    } catch (err) {
+      this.toast.error(this.extractErr(err, `Test für „${h.name}“ fehlgeschlagen.`));
+    } finally {
+      this.testingHostId.set(null);
     }
   }
 
@@ -199,9 +1175,12 @@ export class SshComponent implements OnInit, OnDestroy {
       this.disconnectTerminal();
       this.activeHost.set(null);
     }
+    if (this.editingHostId() === h.id) {
+      this.cancelEditHost();
+    }
     try {
       await this.api.deleteSSHHost(h.id);
-      await this.loadHosts();
+      await this.loadAll();
       this.toast.show(`SSH-Host „${h.name}“ entfernt.`);
     } catch {
       this.toast.error('Entfernen fehlgeschlagen.');
@@ -257,5 +1236,255 @@ export class SshComponent implements OnInit, OnDestroy {
       this.socket = null;
     }
     this.connected.set(false);
+  }
+
+  // --- Tab 2: SSH Key Vault ---
+
+  async generateKey(): Promise<void> {
+    if (!this.genKeyName.trim()) {
+      this.toast.error('Bitte gib einen Namen für den neuen SSH-Key an.');
+      return;
+    }
+    this.generatingKey.set(true);
+    try {
+      const created = await this.api.generateSSHKey(this.genKeyName.trim(), this.genKeyComment.trim());
+      this.lastGeneratedKey.set(created);
+      this.genKeyName = '';
+      this.genKeyComment = '';
+      await this.loadAll();
+      this.toast.success(`Ed25519 Key „${created.name}“ erstellt (0600).`);
+    } catch (err) {
+      this.toast.error(this.extractErr(err, 'Key-Generierung fehlgeschlagen.'));
+    } finally {
+      this.generatingKey.set(false);
+    }
+  }
+
+  async discoverKeys(): Promise<void> {
+    this.discoveringKeys.set(true);
+    try {
+      const res = await this.api.discoverSSHKeys();
+      const found = res.keys ?? [];
+      this.discoveredKeys.set(found);
+      this.toast.show(`${found.length} lokale(r) Key(s) in ~/.ssh gefunden.`);
+    } catch {
+      this.toast.error('Lokale ~/.ssh Keys konnten nicht gescannt werden.');
+    } finally {
+      this.discoveringKeys.set(false);
+    }
+  }
+
+  async registerDiscoveredKey(dk: DiscoveredSSHKey): Promise<void> {
+    this.registeringKeyPath.set(dk.privateKeyPath);
+    try {
+      const created = await this.api.importSSHKey({
+        name: dk.name,
+        privateKeyPath: dk.privateKeyPath,
+      });
+      await this.loadAll();
+      this.toast.success(`Key „${created.name}“ im Vault registriert.`);
+    } catch (err) {
+      this.toast.error(this.extractErr(err, 'Key konnte nicht registriert werden.'));
+    } finally {
+      this.registeringKeyPath.set(null);
+    }
+  }
+
+  async importKey(): Promise<void> {
+    const name = this.importKeyName.trim();
+    const pem = this.importKeyPem.trim();
+    const path = this.importKeyPath.trim();
+    if (!name) {
+      this.toast.error('Bitte gib einen Key-Namen an.');
+      return;
+    }
+    if (!pem && !path) {
+      this.toast.error('Gib entweder einen lokalen Dateipfad oder einen PEM Private Key an.');
+      return;
+    }
+    this.importingKey.set(true);
+    try {
+      const created = await this.api.importSSHKey({
+        name,
+        privateKey: pem || undefined,
+        privateKeyPath: pem ? undefined : path,
+      });
+      this.importKeyName = '';
+      this.importKeyPath = '';
+      this.importKeyPem = '';
+      await this.loadAll();
+      this.toast.success(`SSH-Key „${created.name}“ importiert.`);
+    } catch (err) {
+      this.toast.error(this.extractErr(err, 'Key-Import fehlgeschlagen.'));
+    } finally {
+      this.importingKey.set(false);
+    }
+  }
+
+  async deleteKey(k: SSHKey): Promise<void> {
+    try {
+      await this.api.deleteSSHKey(k.id);
+      if (this.lastGeneratedKey()?.id === k.id) {
+        this.lastGeneratedKey.set(null);
+      }
+      await this.loadAll();
+      this.toast.show(`SSH-Key „${k.name}“ gelöscht.`);
+    } catch {
+      this.toast.error('SSH-Key konnte nicht gelöscht werden.');
+    }
+  }
+
+  // --- Tab 3: SSH Groups & Multi-Host Exec ---
+
+  toggleGroupHost(hostId: string, checked: boolean): void {
+    this.groupHostIds.update((prev) =>
+      checked ? (prev.includes(hostId) ? prev : [...prev, hostId]) : prev.filter((id) => id !== hostId),
+    );
+  }
+
+  startEditGroup(g: SSHGroup): void {
+    this.editingGroupId.set(g.id);
+    this.groupName = g.name;
+    this.groupDescription = g.description ?? '';
+    this.groupDefaultKeyId = g.defaultKeyId ?? '';
+    this.groupAccessMode = g.accessMode === 'read-write' ? 'read-write' : 'read-only';
+    this.groupHostIds.set([...(g.hostIds ?? [])]);
+    this.groupAllowedCsv = (g.allowedCommands ?? []).join(', ');
+    this.groupBlockedCsv = (g.blockedCommands ?? []).join(', ');
+  }
+
+  cancelEditGroup(): void {
+    this.editingGroupId.set(null);
+    this.groupName = '';
+    this.groupDescription = '';
+    this.groupDefaultKeyId = '';
+    this.groupAccessMode = 'read-only';
+    this.groupHostIds.set([]);
+    this.groupAllowedCsv = '';
+    this.groupBlockedCsv = '';
+  }
+
+  async saveGroup(): Promise<void> {
+    if (!this.groupName.trim()) {
+      this.toast.error('Bitte gib einen Gruppennamen an.');
+      return;
+    }
+    this.savingGroup.set(true);
+    try {
+      const saved = await this.api.saveSSHGroup({
+        id: this.editingGroupId() ?? undefined,
+        name: this.groupName.trim(),
+        description: this.groupDescription.trim(),
+        defaultKeyId: this.groupDefaultKeyId.trim() || undefined,
+        hostIds: this.groupHostIds(),
+        accessMode: this.groupAccessMode,
+        allowedCommands: this.parseCsv(this.groupAllowedCsv),
+        blockedCommands: this.parseCsv(this.groupBlockedCsv),
+      });
+      this.cancelEditGroup();
+      await this.loadAll();
+      this.toast.success(`SSH-Gruppe „${saved.name}“ gespeichert.`);
+    } catch (err) {
+      this.toast.error(this.extractErr(err, 'SSH-Gruppe konnte nicht gespeichert werden.'));
+    } finally {
+      this.savingGroup.set(false);
+    }
+  }
+
+  async deleteGroup(g: SSHGroup): Promise<void> {
+    if (this.editingGroupId() === g.id) {
+      this.cancelEditGroup();
+    }
+    try {
+      await this.api.deleteSSHGroup(g.id);
+      await this.loadAll();
+      this.toast.show(`SSH-Gruppe „${g.name}“ gelöscht.`);
+    } catch {
+      this.toast.error('SSH-Gruppe konnte nicht gelöscht werden.');
+    }
+  }
+
+  selectGroupForTester(g: SSHGroup): void {
+    this.testGroupId.set(g.id);
+    this.testHostFilter = '';
+    this.execError.set('');
+    this.execResults.set([]);
+    this.toast.show(`Gruppe „${g.name}“ für den Befehlstester ausgewählt.`);
+  }
+
+  onTestGroupChange(groupId: string): void {
+    this.testGroupId.set(groupId);
+    this.testHostFilter = '';
+    this.execError.set('');
+  }
+
+  async runGroupCommand(): Promise<void> {
+    const gid = this.testGroupId();
+    const cmd = this.testCommand.trim();
+    if (!gid) {
+      this.toast.error('Bitte wähle zuerst eine SSH-Gruppe aus.');
+      return;
+    }
+    if (!cmd) {
+      this.toast.error('Bitte gib einen Befehl ein.');
+      return;
+    }
+    this.execRunning.set(true);
+    this.execError.set('');
+    this.execResults.set([]);
+    try {
+      const res = await this.api.execSSHGroup(gid, cmd, this.testHostFilter);
+      const list = res.results ?? [];
+      this.execResults.set(list);
+      const okCount = list.filter((r) => r.ok).length;
+      if (list.length === 0) {
+        this.toast.show('Diese SSH-Gruppe enthält noch keine Hosts.');
+      } else if (okCount === list.length) {
+        this.toast.success(`Befehl auf ${okCount}/${list.length} Hosts erfolgreich ausgeführt.`);
+      } else {
+        this.toast.show(`Ausführung abgeschlossen: ${okCount}/${list.length} Hosts OK.`);
+      }
+    } catch (err) {
+      const msg = this.extractErr(err, 'Gruppen-Befehl fehlgeschlagen.');
+      this.execError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.execRunning.set(false);
+    }
+  }
+
+  // --- Workspace SSH Group Assignment ---
+
+  toggleWorkspaceGroup(groupId: string, checked: boolean): void {
+    this.wsSelectedGroupIds.update((prev) =>
+      checked ? (prev.includes(groupId) ? prev : [...prev, groupId]) : prev.filter((id) => id !== groupId),
+    );
+  }
+
+  async saveWorkspaceGroups(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    this.savingWsGroups.set(true);
+    try {
+      await this.api.setWorkspaceSSHGroups(ws.id, this.wsSelectedGroupIds());
+      await this.state.refreshWorkspaces();
+      this.toast.success(`SSH-Freigaben für „${ws.name}“ gespeichert.`);
+    } catch (err) {
+      this.toast.error(this.extractErr(err, 'Workspace-Freigaben konnten nicht gespeichert werden.'));
+    } finally {
+      this.savingWsGroups.set(false);
+    }
+  }
+
+  private parseCsv(raw: string): string[] {
+    return raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+  }
+
+  private extractErr(err: unknown, fallback: string): string {
+    const e = err as { error?: { error?: string }; message?: string };
+    return e?.error?.error || e?.message || fallback;
   }
 }

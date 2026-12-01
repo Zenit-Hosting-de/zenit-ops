@@ -170,6 +170,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("init ssh store: %v", err)
 	}
+	wsRunner.SetSSHStore(sshStore)
+	pipeEngine.SetSSHStore(sshStore)
 
 	lanIP := server.DetectLANIP()
 	localURL := fmt.Sprintf("http://127.0.0.1:%d", *port)

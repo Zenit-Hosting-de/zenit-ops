@@ -76,6 +76,7 @@ export interface LayerConfig {
   watchPatterns?: string[];
   triggerOnlyOnContractChange?: boolean;
   useWorktree?: boolean;
+  sshGroups?: string[];
   triggers: string[];
   canRequest: string[];
   requireApproval: boolean;
@@ -241,6 +242,7 @@ export interface Workspace {
   createdAt: string;
   hasHarness: boolean;
   hasClaudeDir: boolean;
+  sshGroups?: string[];
   layers?: LayerConfig[];
   runtime: WorkspaceRuntimeState;
 }
@@ -481,9 +483,90 @@ export interface SSHHost {
   host: string;
   port: number;
   user: string;
+  keyId?: string;
   keyPath: string;
+  groupIds?: string[];
   description?: string;
   createdAt: string;
+}
+
+export interface SSHKey {
+  id: string;
+  name: string;
+  algorithm: string;
+  privateKeyPath: string;
+  publicKey: string;
+  fingerprint: string;
+  managed: boolean;
+  createdAt: string;
+}
+
+export interface DiscoveredSSHKey {
+  name: string;
+  privateKeyPath: string;
+  algorithm: string;
+  publicKey: string;
+  fingerprint: string;
+  encrypted: boolean;
+}
+
+export interface SSHGroup {
+  id: string;
+  name: string;
+  description?: string;
+  defaultKeyId?: string;
+  hostIds: string[];
+  accessMode: 'read-only' | 'read-write';
+  allowedCommands?: string[];
+  blockedCommands?: string[];
+  createdAt: string;
+}
+
+export interface SSHExecResult {
+  hostId: string;
+  hostName: string;
+  address: string;
+  command: string;
+  ok: boolean;
+  output: string;
+  latencyMs: number;
+  error?: string;
+}
+
+export interface K8sPodLogs {
+  context: string;
+  namespace: string;
+  pod: string;
+  logs: string;
+  events: string;
+}
+
+export interface GitHubIssue {
+  number: number;
+  title: string;
+  state: string;
+  url: string;
+  author: string;
+  labels: string[];
+  updatedAt: string;
+}
+
+export interface GitHubRun {
+  databaseId: number;
+  displayTitle: string;
+  workflowName: string;
+  status: string;
+  conclusion: string;
+  headBranch: string;
+  url: string;
+  createdAt: string;
+}
+
+export interface WorkspaceMemory {
+  workspaceId: string;
+  path: string;
+  content: string;
+  exists: boolean;
 }
 
 export interface UpdateCheckResult {

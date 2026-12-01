@@ -13,6 +13,7 @@ import {
   ZBadge,
   ZBadgeStatus,
   ZButton,
+  ZCheckbox,
   ZEmptyState,
   ZField,
   ZIcon,
@@ -37,6 +38,7 @@ import {
   LinkedPRsResult,
   PipelineReview,
   PipelineRun,
+  SSHGroup,
 } from '../../core/models';
 
 @Component({
@@ -49,6 +51,7 @@ import {
     ZPanelActions,
     ZButton,
     ZBadge,
+    ZCheckbox,
     ZField,
     ZInput,
     ZSelect,
@@ -626,6 +629,9 @@ import {
                               @if (l.triggerOnlyOnContractChange) {
                                 <z-badge status="info">API-Trigger</z-badge>
                               }
+                              @if (l.sshGroups && l.sshGroups.length > 0) {
+                                <z-badge status="info">SSH: {{ sshGroupNames(l.sshGroups) }}</z-badge>
+                              }
                               <z-badge status="neutral">Hops {{ l.maxHops }}</z-badge>
                             </div>
                           </td>
@@ -733,6 +739,30 @@ import {
 
                 <div class="z-stack">
                   <div class="z-cluster">
+                    <span class="title-sm">Freigegebene SSH-Gruppen für diesen Agenten</span>
+                    <a zBtn="ghost" size="sm" routerLink="/ssh">SSH-Gruppen verwalten</a>
+                  </div>
+                  @if (sshGroups().length === 0) {
+                    <span class="caption z-muted">Noch keine SSH-Gruppen angelegt — erstelle unter „SSH“ Gruppen, um sie gezielt Agenten (z. B. Daemon/Backend) freizugeben.</span>
+                  } @else {
+                    <div class="z-cluster">
+                      @for (g of sshGroups(); track g.id) {
+                        <label class="z-cluster body-sm">
+                          <z-checkbox
+                            [checked]="formSSHGroups().includes(g.id)"
+                            (checkedChange)="toggleFormSSHGroup(g.id, $event)"
+                            [ariaLabel]="'SSH-Gruppe ' + g.name + ' freigeben'"
+                          />
+                          <span>{{ g.name }}</span>
+                          <z-badge [status]="g.accessMode === 'read-write' ? 'warning' : 'success'">{{ g.accessMode }}</z-badge>
+                        </label>
+                      }
+                    </div>
+                  }
+                </div>
+
+                <div class="z-stack">
+                  <div class="z-cluster">
                     <z-toggle [(checked)]="formUseWorktree" ariaLabel="Isolierten git worktree verwenden" />
                     <span class="body-sm">Isolierten <code>git worktree</code> verwenden (<code>useWorktree</code> — Editor bleibt sauber, echte Parallelität)</span>
                   </div>
@@ -767,6 +797,8 @@ export class PipelinesComponent {
 
   activeTab = 'live';
   readonly layers = signal<LayerConfig[]>([]);
+  readonly sshGroups = signal<SSHGroup[]>([]);
+  readonly formSSHGroups = signal<string[]>([]);
   readonly selectedRunId = signal<string>('');
   readonly starting = signal<boolean>(false);
   readonly acting = signal<boolean>(false);
@@ -832,10 +864,12 @@ export class PipelinesComponent {
 
   async loadWorkspacePipelineData(workspaceId: string): Promise<void> {
     try {
-      const [layerRes] = await Promise.all([
+      const [layerRes, sshRes] = await Promise.all([
         this.api.getLayers(workspaceId),
+        this.api.listSSHGroups().catch(() => ({ groups: [] as SSHGroup[] })),
         this.state.loadPipelineRuns(workspaceId),
       ]);
+      this.sshGroups.set(sshRes.groups ?? []);
       const list = layerRes.layers ?? [];
       this.layers.set(list);
       if (list.length > 0 && !list.some((l) => l.id === this.startLayer)) {
@@ -844,6 +878,22 @@ export class PipelinesComponent {
     } catch {
       this.layers.set([]);
     }
+  }
+
+  toggleFormSSHGroup(groupId: string, checked: boolean): void {
+    this.formSSHGroups.update((list) => {
+      if (checked) {
+        return list.includes(groupId) ? list : [...list, groupId];
+      }
+      return list.filter((id) => id !== groupId);
+    });
+  }
+
+  sshGroupNames(ids: string[]): string {
+    const groups = this.sshGroups();
+    return ids
+      .map((id) => groups.find((g) => g.id === id)?.name ?? id)
+      .join(', ');
   }
 
   onTabChange(tab: string): void {
@@ -1198,6 +1248,7 @@ export class PipelinesComponent {
     this.formWatchPatterns = (l.watchPatterns ?? []).join(', ');
     this.formTriggerOnlyOnContractChange = Boolean(l.triggerOnlyOnContractChange);
     this.formUseWorktree = l.useWorktree !== false;
+    this.formSSHGroups.set([...(l.sshGroups ?? [])]);
     this.formTriggers = (l.triggers ?? []).join(', ');
     this.formCanRequest = (l.canRequest ?? []).join(', ');
     this.formRequireApproval = l.requireApproval;
@@ -1224,6 +1275,7 @@ export class PipelinesComponent {
       watchPatterns: this.splitCSV(this.formWatchPatterns),
       triggerOnlyOnContractChange: this.formTriggerOnlyOnContractChange,
       useWorktree: this.formUseWorktree,
+      sshGroups: [...this.formSSHGroups()],
       triggers: this.splitCSV(this.formTriggers),
       canRequest: this.splitCSV(this.formCanRequest),
       requireApproval: this.formRequireApproval,
@@ -1264,6 +1316,7 @@ export class PipelinesComponent {
     this.formWatchPatterns = '';
     this.formTriggerOnlyOnContractChange = false;
     this.formUseWorktree = true;
+    this.formSSHGroups.set([]);
     this.formTriggers = '';
     this.formCanRequest = '';
     this.formRequireApproval = false;

@@ -47,11 +47,13 @@ type PodInfo struct {
 }
 
 // Inspector is the clean interface for read-only Kubernetes discovery,
-// extensible later for log streaming and deployment management.
+// pod diagnostics, and event inspection.
 type Inspector interface {
 	Overview(ctx context.Context) Overview
 	Namespaces(ctx context.Context, kubeContext string) ([]string, error)
 	Pods(ctx context.Context, kubeContext, namespace string) ([]PodInfo, error)
+	PodLogs(ctx context.Context, kubeContext, namespace, podName string, tailLines int) (string, error)
+	PodEvents(ctx context.Context, kubeContext, namespace, podName string) (string, error)
 }
 
 // Service implements Inspector using ~/.kube/config and kubectl when present in PATH.
@@ -249,6 +251,96 @@ func (s *Service) Pods(ctx context.Context, kubeContext, namespace string) ([]Po
 		})
 	}
 	return pods, nil
+}
+
+const (
+	defaultPodLogTail = 150
+	minPodLogTail     = 10
+	maxPodLogTail     = 1000
+)
+
+func clampTailLines(tailLines int) int {
+	if tailLines <= 0 {
+		return defaultPodLogTail
+	}
+	if tailLines < minPodLogTail {
+		return minPodLogTail
+	}
+	if tailLines > maxPodLogTail {
+		return maxPodLogTail
+	}
+	return tailLines
+}
+
+func buildPodLogsArgs(kubeContext, namespace, podName string, tailLines int) ([]string, error) {
+	pod := strings.TrimSpace(podName)
+	if pod == "" {
+		return nil, &KubectlError{Message: "pod name is required"}
+	}
+	if strings.HasPrefix(pod, "-") {
+		return nil, &KubectlError{Message: "invalid pod name"}
+	}
+
+	args := []string{}
+	if ctxName := strings.TrimSpace(kubeContext); ctxName != "" {
+		args = append(args, "--context", ctxName)
+	}
+	if ns := strings.TrimSpace(namespace); ns != "" && ns != "_all" {
+		args = append(args, "-n", ns)
+	}
+	args = append(
+		args,
+		"logs",
+		pod,
+		fmt.Sprintf("--tail=%d", clampTailLines(tailLines)),
+		"--all-containers=true",
+	)
+	return args, nil
+}
+
+func buildPodEventsArgs(kubeContext, namespace, podName string) ([]string, error) {
+	pod := strings.TrimSpace(podName)
+	if pod == "" {
+		return nil, &KubectlError{Message: "pod name is required"}
+	}
+	if strings.HasPrefix(pod, "-") {
+		return nil, &KubectlError{Message: "invalid pod name"}
+	}
+
+	args := []string{}
+	if ctxName := strings.TrimSpace(kubeContext); ctxName != "" {
+		args = append(args, "--context", ctxName)
+	}
+	if ns := strings.TrimSpace(namespace); ns != "" && ns != "_all" {
+		args = append(args, "-n", ns)
+	}
+	args = append(
+		args,
+		"get",
+		"events",
+		"--field-selector",
+		"involvedObject.name="+pod,
+		"--sort-by=.lastTimestamp",
+	)
+	return args, nil
+}
+
+// PodLogs fetches recent read-only logs across all containers of a pod via kubectl.
+func (s *Service) PodLogs(ctx context.Context, kubeContext, namespace, podName string, tailLines int) (string, error) {
+	args, err := buildPodLogsArgs(kubeContext, namespace, podName, tailLines)
+	if err != nil {
+		return "", err
+	}
+	return runKubectl(ctx, args...)
+}
+
+// PodEvents fetches read-only Kubernetes events associated with a pod sorted by lastTimestamp.
+func (s *Service) PodEvents(ctx context.Context, kubeContext, namespace, podName string) (string, error) {
+	args, err := buildPodEventsArgs(kubeContext, namespace, podName)
+	if err != nil {
+		return "", err
+	}
+	return runKubectl(ctx, args...)
 }
 
 func formatReady(ready, total int) string {

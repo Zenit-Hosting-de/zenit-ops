@@ -20,6 +20,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/telemetry"
 )
 
@@ -69,6 +70,7 @@ type Engine struct {
 	store           *config.Store
 	tracker         *telemetry.Tracker
 	guardian        *telemetry.Guardian
+	sshStore        *sshclient.Store
 	hookRunner      HookRunner
 	branchEnsurer   BranchEnsurer
 	worktreeEnsurer WorktreeEnsurer
@@ -96,6 +98,13 @@ func NewEngine(
 		worktreeEnsurer: gitops.EnsureWorktree,
 		prCreator:       gitops.CreateLinkedPR,
 	}
+}
+
+// SetSSHStore attaches the SSH store so each pipeline layer receives ONLY its granted SSH groups.
+func (e *Engine) SetSSHStore(s *sshclient.Store) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.sshStore = s
 }
 
 // SetHookRunner overrides the shell postHook executor (primarily for unit tests).
@@ -722,7 +731,21 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 	if polErr != nil {
 		pol = config.DefaultPolicy()
 	}
-	prompt := buildEphemeralPrompt(layerCfg, ticket, pol, inputCtx)
+	memBlock := config.RenderMemoryPromptBlock(rt.workspace.Path)
+	e.mu.RLock()
+	sshStore := e.sshStore
+	e.mu.RUnlock()
+	sshBlock := ""
+	if sshStore != nil {
+		groups := layerCfg.SSHGroups
+		if len(groups) == 0 && len(rt.workspace.Layers) <= 1 {
+			groups = rt.workspace.SSHGroups
+		}
+		if len(groups) > 0 {
+			sshBlock = sshStore.RenderAgentSSHContext(groups, wsID, layerID)
+		}
+	}
+	prompt := buildEphemeralPrompt(layerCfg, ticket, pol, memBlock, sshBlock, inputCtx)
 	var outputBuf strings.Builder
 	recordedExactUsage := false
 
@@ -1201,11 +1224,19 @@ func (e *Engine) emitPipelineEvent(wsID, layerID, provider string, state LayerSt
 	})
 }
 
-func buildEphemeralPrompt(layer config.LayerConfig, ticket string, policy config.PolicyConfig, ctx layerInputContext) string {
+func buildEphemeralPrompt(layer config.LayerConfig, ticket string, policy config.PolicyConfig, memoryBlock, sshBlock string, ctx layerInputContext) string {
 	var sb strings.Builder
 	sb.WriteString("[Zenit Ops Multi-Layer Ephemeral Session]\n")
 	sb.WriteString(config.RenderPolicyPromptBlock(policy))
 	sb.WriteString("\n")
+	if strings.TrimSpace(memoryBlock) != "" {
+		sb.WriteString(memoryBlock)
+		sb.WriteString("\n")
+	}
+	if strings.TrimSpace(sshBlock) != "" {
+		sb.WriteString(sshBlock)
+		sb.WriteString("\n")
+	}
 	fmt.Fprintf(&sb, "## Ebene: %s (%s)", layer.Name, layer.ID)
 	if layer.Role != "" {
 		fmt.Fprintf(&sb, " [Rolle: %s]", layer.Role)

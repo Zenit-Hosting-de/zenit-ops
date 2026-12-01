@@ -345,6 +345,66 @@ import { PolicyConfig, RuleFile, RuleItem } from '../../core/models';
             </z-panel>
           </div>
         </z-tab-panel>
+
+        <!-- TAB 4: Persistent Project Memory (.agents/memory.md) -->
+        <z-tab-panel value="memory" label="Projekt-Gedächtnis (Memory)">
+          <div class="z-stack" style="padding-top: var(--space-4);">
+            <z-alert status="info" title="Persistentes Wissen für ephemere Agent-Sessions">
+              Alle Einträge in <span class="z-mono">.agents/memory.md</span> werden automatisch kompakt in jede
+              Session und Multi-Repo-Pipeline injiziert — so vergessen ephemere Agenten keine Architektur-Entscheidungen
+              oder Build-Besonderheiten. <span class="z-mono">.claude/</span> bleibt vollständig unberührt.
+            </z-alert>
+
+            <z-panel title="Schnell-Learning merken">
+              <form class="z-stack" (ngSubmit)="appendMemory()">
+                <div class="ops-form-row">
+                  <z-field label="Kategorie" for="mem-cat">
+                    <z-select>
+                      <select id="mem-cat" name="memCategory" [(ngModel)]="memCategory">
+                        <option value="Architektur">Architektur</option>
+                        <option value="API-Contract">API-Contract</option>
+                        <option value="Build & Tests">Build &amp; Tests</option>
+                        <option value="UI / zenit-ui">UI / zenit-ui</option>
+                        <option value="Infrastruktur / SSH">Infrastruktur / SSH</option>
+                      </select>
+                    </z-select>
+                  </z-field>
+                  <z-field label="Erkenntnis / Konvention" for="mem-entry">
+                    <input
+                      zInput
+                      id="mem-entry"
+                      name="memEntry"
+                      [(ngModel)]="memEntry"
+                      placeholder="z. B. Daemon-API nutzt gRPC auf Port 9090, immer mit go test -race prüfen"
+                    />
+                  </z-field>
+                </div>
+                <div>
+                  <button zBtn="primary" size="sm" type="submit" [loading]="savingMemory()">
+                    <z-icon name="add" size="sm" />
+                    Ins Projekt-Gedächtnis übernehmen
+                  </button>
+                </div>
+              </form>
+            </z-panel>
+
+            <z-panel title=".agents/memory.md bearbeiten">
+              <div class="z-cluster" zPanelActions>
+                <button zBtn="secondary" size="sm" (click)="loadMemory()">Neu laden</button>
+                <button zBtn="primary" size="sm" [loading]="savingMemory()" (click)="saveMemory()">
+                  Memory speichern
+                </button>
+              </div>
+              <textarea
+                zInput
+                class="ops-editor"
+                [ngModel]="memoryContent()"
+                (ngModelChange)="memoryContent.set($event)"
+                placeholder="# Projekt-Gedächtnis&#10;&#10;- Wichtige Architektur-Entscheidungen, Build-Tipps und Konventionen..."
+              ></textarea>
+            </z-panel>
+          </div>
+        </z-tab-panel>
       </z-tab-group>
     }
   `,
@@ -356,12 +416,14 @@ export class RulesComponent {
 
   activeTab = 'policies';
   readonly saving = signal(false);
+  readonly savingMemory = signal(false);
   readonly presets = signal<RuleItem[]>([]);
   readonly promptPreview = signal<string>('');
   readonly ruleFiles = signal<RuleFile[]>([]);
   readonly selectedFileName = signal<string>('');
   readonly selectedFileContent = signal<string>('');
   readonly selectedFileProtected = signal<boolean>(false);
+  readonly memoryContent = signal<string>('');
 
   readonly policy = signal<PolicyConfig>({
     protectClaudeFiles: true,
@@ -384,6 +446,8 @@ export class RulesComponent {
   newSeverity: 'must' | 'should' = 'must';
   newInstruction = '';
   newRuleFileName = '';
+  memCategory = 'Architektur';
+  memEntry = '';
 
   constructor() {
     void this.loadPresets();
@@ -409,10 +473,56 @@ export class RulesComponent {
       const [polRes] = await Promise.all([
         this.api.getPolicies(workspaceId),
         this.loadRuleFiles(workspaceId),
+        this.loadMemory(workspaceId),
       ]);
       this.applyLoadedPolicy(polRes.policy, polRes.promptPreview);
     } catch {
       // ignore
+    }
+  }
+
+  async loadMemory(workspaceId?: string): Promise<void> {
+    const id = workspaceId ?? this.state.selectedWorkspace()?.id;
+    if (!id) return;
+    try {
+      const mem = await this.api.getWorkspaceMemory(id);
+      this.memoryContent.set(mem.content ?? '');
+    } catch {
+      this.memoryContent.set('');
+    }
+  }
+
+  async saveMemory(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    this.savingMemory.set(true);
+    try {
+      const mem = await this.api.saveWorkspaceMemory(ws.id, this.memoryContent());
+      this.memoryContent.set(mem.content ?? '');
+      this.toast.success('Projekt-Gedächtnis (.agents/memory.md) gespeichert.');
+    } catch {
+      this.toast.error('Memory konnte nicht gespeichert werden.');
+    } finally {
+      this.savingMemory.set(false);
+    }
+  }
+
+  async appendMemory(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || !this.memEntry.trim()) {
+      this.toast.error('Bitte eine Erkenntnis eingeben.');
+      return;
+    }
+    this.savingMemory.set(true);
+    try {
+      const mem = await this.api.appendWorkspaceMemory(ws.id, this.memCategory, this.memEntry.trim());
+      this.memoryContent.set(mem.content ?? '');
+      this.memEntry = '';
+      this.toast.success('Learning im Projekt-Gedächtnis gespeichert.');
+    } catch {
+      this.toast.error('Eintrag konnte nicht hinzugefügt werden.');
+    } finally {
+      this.savingMemory.set(false);
     }
   }
 

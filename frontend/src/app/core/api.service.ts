@@ -10,12 +10,16 @@ import {
   CustomProviderConfig,
   DaemonStatus,
   DirEntry,
+  DiscoveredSSHKey,
   FSBrowseResult,
   GitActionResult,
+  GitHubIssue,
+  GitHubRun,
   HarnessResult,
   Job,
   K8sOverview,
   K8sPodInfo,
+  K8sPodLogs,
   LayerConfig,
   LayerRepoStatus,
   LinkedPRsResult,
@@ -27,13 +31,17 @@ import {
   RepoStatus,
   RuleFile,
   RuleItem,
+  SSHExecResult,
+  SSHGroup,
   SSHHost,
+  SSHKey,
   SystemInfo,
   SystemMetrics,
   UpdateApplyResult,
   UpdateCheckResult,
   UsageSummary,
   Workspace,
+  WorkspaceMemory,
   WorkspaceRuntimeState,
 } from './models';
 
@@ -242,14 +250,97 @@ export class ApiService {
     host: string;
     port: number;
     user: string;
+    keyId?: string;
     keyPath: string;
+    groupIds?: string[];
     description?: string;
   }): Promise<SSHHost> {
     return firstValueFrom(this.http.post<SSHHost>('/api/ssh/hosts', payload));
   }
 
+  updateSSHHost(
+    hostId: string,
+    payload: Partial<{
+      name: string;
+      host: string;
+      port: number;
+      user: string;
+      keyId: string;
+      keyPath: string;
+      groupIds: string[];
+      description: string;
+    }>,
+  ): Promise<SSHHost> {
+    return firstValueFrom(this.http.put<SSHHost>(`/api/ssh/hosts/${encodeURIComponent(hostId)}`, payload));
+  }
+
   deleteSSHHost(hostId: string): Promise<{ deleted: string }> {
     return firstValueFrom(this.http.delete<{ deleted: string }>(`/api/ssh/hosts/${hostId}`));
+  }
+
+  testSSHHost(hostId: string): Promise<SSHExecResult> {
+    return firstValueFrom(this.http.post<SSHExecResult>(`/api/ssh/hosts/${encodeURIComponent(hostId)}/test`, {}));
+  }
+
+  execSSHHost(hostId: string, command: string): Promise<SSHExecResult> {
+    return firstValueFrom(
+      this.http.post<SSHExecResult>(`/api/ssh/hosts/${encodeURIComponent(hostId)}/exec`, { command }),
+    );
+  }
+
+  listSSHKeys(): Promise<{ keys: SSHKey[] }> {
+    return firstValueFrom(this.http.get<{ keys: SSHKey[] }>('/api/ssh/keys'));
+  }
+
+  discoverSSHKeys(): Promise<{ keys: DiscoveredSSHKey[] }> {
+    return firstValueFrom(this.http.get<{ keys: DiscoveredSSHKey[] }>('/api/ssh/keys/discover'));
+  }
+
+  generateSSHKey(name: string, comment = ''): Promise<SSHKey> {
+    return firstValueFrom(this.http.post<SSHKey>('/api/ssh/keys/generate', { name, comment }));
+  }
+
+  importSSHKey(payload: { name: string; privateKey?: string; privateKeyPath?: string }): Promise<SSHKey> {
+    return firstValueFrom(this.http.post<SSHKey>('/api/ssh/keys/import', payload));
+  }
+
+  deleteSSHKey(keyId: string): Promise<{ deleted: string }> {
+    return firstValueFrom(this.http.delete<{ deleted: string }>(`/api/ssh/keys/${encodeURIComponent(keyId)}`));
+  }
+
+  listSSHGroups(): Promise<{ groups: SSHGroup[] }> {
+    return firstValueFrom(this.http.get<{ groups: SSHGroup[] }>('/api/ssh/groups'));
+  }
+
+  saveSSHGroup(payload: {
+    id?: string;
+    name: string;
+    description?: string;
+    defaultKeyId?: string;
+    hostIds: string[];
+    accessMode: 'read-only' | 'read-write';
+    allowedCommands?: string[];
+    blockedCommands?: string[];
+  }): Promise<SSHGroup> {
+    if (payload.id) {
+      return firstValueFrom(
+        this.http.put<SSHGroup>(`/api/ssh/groups/${encodeURIComponent(payload.id)}`, payload),
+      );
+    }
+    return firstValueFrom(this.http.post<SSHGroup>('/api/ssh/groups', payload));
+  }
+
+  deleteSSHGroup(groupId: string): Promise<{ deleted: string }> {
+    return firstValueFrom(this.http.delete<{ deleted: string }>(`/api/ssh/groups/${encodeURIComponent(groupId)}`));
+  }
+
+  execSSHGroup(groupId: string, command: string, hostId = ''): Promise<{ results: SSHExecResult[] }> {
+    return firstValueFrom(
+      this.http.post<{ results: SSHExecResult[] }>(`/api/ssh/groups/${encodeURIComponent(groupId)}/exec`, {
+        command,
+        hostId,
+      }),
+    );
   }
 
   getLayers(workspaceId: string): Promise<{ layers: LayerConfig[] }> {
@@ -401,6 +492,80 @@ export class ApiService {
         `/api/workspaces/${workspaceId}/layers/${encodeURIComponent(layerId)}/run`,
         payload,
       ),
+    );
+  }
+
+  setWorkspaceSSHGroups(workspaceId: string, sshGroups: string[]): Promise<{ sshGroups: string[] }> {
+    return firstValueFrom(
+      this.http.put<{ sshGroups: string[] }>(`/api/workspaces/${workspaceId}/ssh-groups`, { sshGroups }),
+    );
+  }
+
+  getK8sPodLogs(context: string, namespace: string, pod: string, tail = 150): Promise<K8sPodLogs> {
+    const q = new URLSearchParams({
+      context,
+      namespace,
+      pod,
+      tail: String(tail),
+    });
+    return firstValueFrom(this.http.get<K8sPodLogs>(`/api/k8s/logs?${q.toString()}`));
+  }
+
+  debugK8sPod(payload: {
+    context: string;
+    namespace: string;
+    pod: string;
+    workspaceId: string;
+    layerId?: string;
+    tail?: number;
+  }): Promise<{ job: Job; runtime: WorkspaceRuntimeState }> {
+    return firstValueFrom(
+      this.http.post<{ job: Job; runtime: WorkspaceRuntimeState }>('/api/k8s/debug', payload),
+    );
+  }
+
+  listGitHubIssues(workspaceId: string, limit = 20): Promise<{ issues: GitHubIssue[]; error?: string }> {
+    return firstValueFrom(
+      this.http.get<{ issues: GitHubIssue[]; error?: string }>(
+        `/api/workspaces/${workspaceId}/github/issues?limit=${limit}`,
+      ),
+    );
+  }
+
+  listGitHubRuns(workspaceId: string, limit = 15): Promise<{ runs: GitHubRun[]; error?: string }> {
+    return firstValueFrom(
+      this.http.get<{ runs: GitHubRun[]; error?: string }>(
+        `/api/workspaces/${workspaceId}/github/runs?limit=${limit}`,
+      ),
+    );
+  }
+
+  debugGitHubRun(
+    workspaceId: string,
+    runId: string,
+    payload: { layerId?: string; usePipeline?: boolean } = {},
+  ): Promise<{ job?: Job; run?: PipelineRun }> {
+    return firstValueFrom(
+      this.http.post<{ job?: Job; run?: PipelineRun }>(
+        `/api/workspaces/${workspaceId}/github/runs/${encodeURIComponent(runId)}/debug`,
+        payload,
+      ),
+    );
+  }
+
+  getWorkspaceMemory(workspaceId: string): Promise<WorkspaceMemory> {
+    return firstValueFrom(this.http.get<WorkspaceMemory>(`/api/workspaces/${workspaceId}/memory`));
+  }
+
+  saveWorkspaceMemory(workspaceId: string, content: string): Promise<WorkspaceMemory> {
+    return firstValueFrom(
+      this.http.put<WorkspaceMemory>(`/api/workspaces/${workspaceId}/memory`, { content }),
+    );
+  }
+
+  appendWorkspaceMemory(workspaceId: string, category: string, entry: string): Promise<WorkspaceMemory> {
+    return firstValueFrom(
+      this.http.post<WorkspaceMemory>(`/api/workspaces/${workspaceId}/memory/append`, { category, entry }),
     );
   }
 }

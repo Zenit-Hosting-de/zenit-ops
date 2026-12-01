@@ -1,6 +1,7 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { ApiService } from './api.service';
 import { AuthService } from './auth.service';
+import { NotificationsService } from './notifications.service';
 import {
   BusEvent,
   PipelineRun,
@@ -16,6 +17,7 @@ import {
 export class WorkstationStateService {
   private readonly api = inject(ApiService);
   private readonly auth = inject(AuthService);
+  private readonly notifications = inject(NotificationsService);
 
   readonly workspaces = signal<Workspace[]>([]);
   readonly selectedWorkspaceId = signal<string>('');
@@ -237,6 +239,7 @@ export class WorkstationStateService {
         }
         if (ev.data?.['pipelineRun']) {
           this.upsertPipelineRun(ev.data['pipelineRun'] as PipelineRun);
+          this.notifications.notifyPipelineEvent(ev);
         }
         this.eventsByWorkspace.update((map) => {
           const prev = map[ev.workspaceId] ?? [];

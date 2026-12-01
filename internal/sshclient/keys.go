@@ -1,0 +1,356 @@
+package sshclient
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// SSHKey represents metadata for a managed or externally referenced SSH private key.
+// Private key bytes are NEVER serialized into JSON or returned by any API endpoint.
+type SSHKey struct {
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Algorithm      string    `json:"algorithm"`
+	PrivateKeyPath string    `json:"privateKeyPath"`
+	PublicKey      string    `json:"publicKey"`
+	Fingerprint    string    `json:"fingerprint"`
+	Managed        bool      `json:"managed"`
+	CreatedAt      time.Time `json:"createdAt"`
+}
+
+// DiscoveredKey describes a local SSH key found in ~/.ssh during auto-discovery.
+type DiscoveredKey struct {
+	Name           string `json:"name"`
+	PrivateKeyPath string `json:"privateKeyPath"`
+	Algorithm      string `json:"algorithm"`
+	PublicKey      string `json:"publicKey"`
+	Fingerprint    string `json:"fingerprint"`
+	Encrypted      bool   `json:"encrypted"`
+}
+
+func (s *Store) loadKeys() error {
+	raw, err := os.ReadFile(s.keysFile)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return s.saveKeysLocked()
+		}
+		return err
+	}
+	var loaded []SSHKey
+	if err := json.Unmarshal(raw, &loaded); err != nil {
+		return err
+	}
+	if loaded == nil {
+		loaded = []SSHKey{}
+	}
+	s.keys = loaded
+	return nil
+}
+
+func (s *Store) saveKeysLocked() error {
+	raw, err := json.MarshalIndent(s.keys, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.keysFile + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.keysFile)
+}
+
+// ListKeys returns all registered SSH keys (public metadata only).
+func (s *Store) ListKeys() []SSHKey {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]SSHKey, len(s.keys))
+	copy(out, s.keys)
+	return out
+}
+
+// GetKey retrieves an SSH key by ID.
+func (s *Store) GetKey(id string) (SSHKey, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, k := range s.keys {
+		if k.ID == id {
+			return k, true
+		}
+	}
+	return SSHKey{}, false
+}
+
+// GenerateEd25519Key generates a new OpenSSH Ed25519 key pair natively in Go, stores the private key
+// with 0600 permissions inside ~/.zenit-ops/keys/, and returns the key metadata + public key.
+func (s *Store) GenerateEd25519Key(name, comment string) (SSHKey, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return SSHKey{}, errors.New("key name is required")
+	}
+	comment = strings.TrimSpace(comment)
+	if comment == "" {
+		comment = "zenit-ops:" + sanitizeKeyName(name)
+	}
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return SSHKey{}, fmt.Errorf("generate ed25519 key: %w", err)
+	}
+	pemBlock, err := ssh.MarshalPrivateKey(priv, comment)
+	if err != nil {
+		return SSHKey{}, fmt.Errorf("marshal openssh private key: %w", err)
+	}
+	privBytes := pem.EncodeToMemory(pemBlock)
+
+	sshPub, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		return SSHKey{}, fmt.Errorf("derive ssh public key: %w", err)
+	}
+	pubLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub))) + " " + comment
+	fp := ssh.FingerprintSHA256(sshPub)
+
+	keyID := newKeyID()
+	if err := os.MkdirAll(s.keysDir, 0o700); err != nil {
+		return SSHKey{}, fmt.Errorf("create keys dir: %w", err)
+	}
+	privPath := filepath.Join(s.keysDir, keyID)
+	pubPath := privPath + ".pub"
+	if err := os.WriteFile(privPath, privBytes, 0o600); err != nil {
+		return SSHKey{}, fmt.Errorf("write private key: %w", err)
+	}
+	_ = os.WriteFile(pubPath, []byte(pubLine+"\n"), 0o644)
+
+	k := SSHKey{
+		ID:             keyID,
+		Name:           name,
+		Algorithm:      "ssh-ed25519",
+		PrivateKeyPath: privPath,
+		PublicKey:      pubLine,
+		Fingerprint:    fp,
+		Managed:        true,
+		CreatedAt:      time.Now().UTC(),
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keys = append(s.keys, k)
+	if err := s.saveKeysLocked(); err != nil {
+		return SSHKey{}, err
+	}
+	return k, nil
+}
+
+// ImportKey registers either an existing local key path (e.g. ~/.ssh/id_ed25519) or imports
+// raw OpenSSH/PEM private key content securely into ~/.zenit-ops/keys/ with 0600 permissions.
+func (s *Store) ImportKey(name, rawPrivateKey, existingPath string) (SSHKey, error) {
+	name = strings.TrimSpace(name)
+	rawPrivateKey = strings.TrimSpace(rawPrivateKey)
+	existingPath = strings.TrimSpace(existingPath)
+	if name == "" {
+		return SSHKey{}, errors.New("key name is required")
+	}
+	if rawPrivateKey == "" && existingPath == "" {
+		return SSHKey{}, errors.New("either privateKey content or privateKeyPath is required")
+	}
+
+	keyID := newKeyID()
+	var privBytes []byte
+	var finalPath string
+	var managed bool
+
+	if rawPrivateKey != "" {
+		privBytes = []byte(rawPrivateKey + "\n")
+		signer, err := ssh.ParsePrivateKey(privBytes)
+		if err != nil {
+			return SSHKey{}, fmt.Errorf("invalid SSH private key (passphrase-protected keys must be unencrypted for non-interactive agents): %w", err)
+		}
+		if err := os.MkdirAll(s.keysDir, 0o700); err != nil {
+			return SSHKey{}, fmt.Errorf("create keys dir: %w", err)
+		}
+		finalPath = filepath.Join(s.keysDir, keyID)
+		if err := os.WriteFile(finalPath, privBytes, 0o600); err != nil {
+			return SSHKey{}, fmt.Errorf("write imported private key: %w", err)
+		}
+		pubLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))
+		_ = os.WriteFile(finalPath+".pub", []byte(pubLine+"\n"), 0o644)
+		managed = true
+	} else {
+		resolved := expandKeyPath(existingPath)
+		raw, err := os.ReadFile(resolved)
+		if err != nil {
+			return SSHKey{}, fmt.Errorf("read key file %s: %w", resolved, err)
+		}
+		privBytes = raw
+		finalPath = resolved
+		managed = false
+	}
+
+	signer, err := ssh.ParsePrivateKey(privBytes)
+	if err != nil {
+		if managed && finalPath != "" {
+			_ = os.Remove(finalPath)
+			_ = os.Remove(finalPath + ".pub")
+		}
+		return SSHKey{}, fmt.Errorf("parse SSH private key: %w", err)
+	}
+
+	pubKey := signer.PublicKey()
+	pubLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pubKey)))
+	// Try reading comment from companion .pub file if external
+	if !managed {
+		if pubRaw, pErr := os.ReadFile(finalPath + ".pub"); pErr == nil && strings.TrimSpace(string(pubRaw)) != "" {
+			pubLine = strings.TrimSpace(string(pubRaw))
+		}
+	}
+
+	k := SSHKey{
+		ID:             keyID,
+		Name:           name,
+		Algorithm:      pubKey.Type(),
+		PrivateKeyPath: finalPath,
+		PublicKey:      pubLine,
+		Fingerprint:    ssh.FingerprintSHA256(pubKey),
+		Managed:        managed,
+		CreatedAt:      time.Now().UTC(),
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keys = append(s.keys, k)
+	if err := s.saveKeysLocked(); err != nil {
+		return SSHKey{}, err
+	}
+	return k, nil
+}
+
+// DeleteKey removes a key from the store (and deletes its managed private key file on disk).
+func (s *Store) DeleteKey(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, k := range s.keys {
+		if k.ID == id {
+			if k.Managed && k.PrivateKeyPath != "" {
+				_ = os.Remove(k.PrivateKeyPath)
+				_ = os.Remove(k.PrivateKeyPath + ".pub")
+			}
+			s.keys = append(s.keys[:i], s.keys[i+1:]...)
+			// Clear references on hosts and groups
+			for hi := range s.hosts {
+				if s.hosts[hi].KeyID == id {
+					s.hosts[hi].KeyID = ""
+				}
+			}
+			for gi := range s.groups {
+				if s.groups[gi].DefaultKeyID == id {
+					s.groups[gi].DefaultKeyID = ""
+				}
+			}
+			_ = s.saveLocked()
+			_ = s.saveGroupsLocked()
+			return s.saveKeysLocked()
+		}
+	}
+	return errors.New("ssh key not found")
+}
+
+// DiscoverLocalKeys scans ~/.ssh for usable private keys so users can register them in 1 click.
+func DiscoverLocalKeys() []DiscoveredKey {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return []DiscoveredKey{}
+	}
+	sshDir := filepath.Join(home, ".ssh")
+	entries, err := os.ReadDir(sshDir)
+	if err != nil {
+		return []DiscoveredKey{}
+	}
+
+	out := make([]DiscoveredKey, 0)
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		lower := strings.ToLower(name)
+		if strings.HasSuffix(lower, ".pub") || lower == "known_hosts" || lower == "known_hosts.old" || lower == "config" || lower == "authorized_keys" {
+			continue
+		}
+		fullPath := filepath.Join(sshDir, name)
+		raw, err := os.ReadFile(fullPath)
+		if err != nil || len(raw) > 32768 {
+			continue
+		}
+		if !strings.Contains(string(raw), "PRIVATE KEY") {
+			continue
+		}
+		dk := DiscoveredKey{
+			Name:           name,
+			PrivateKeyPath: fullPath,
+		}
+		signer, parseErr := ssh.ParsePrivateKey(raw)
+		if parseErr != nil {
+			var passErr *ssh.PassphraseMissingError
+			if errors.As(parseErr, &passErr) {
+				dk.Encrypted = true
+				dk.Algorithm = "encrypted"
+				if pubRaw, pErr := os.ReadFile(fullPath + ".pub"); pErr == nil {
+					dk.PublicKey = strings.TrimSpace(string(pubRaw))
+					if pk, _, _, _, pkErr := ssh.ParseAuthorizedKey(pubRaw); pkErr == nil {
+						dk.Algorithm = pk.Type()
+						dk.Fingerprint = ssh.FingerprintSHA256(pk)
+					}
+				}
+				out = append(out, dk)
+			}
+			continue
+		}
+		pk := signer.PublicKey()
+		dk.Algorithm = pk.Type()
+		dk.Fingerprint = ssh.FingerprintSHA256(pk)
+		dk.PublicKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pk)))
+		out = append(out, dk)
+	}
+	return out
+}
+
+func expandKeyPath(rawPath string) string {
+	p := strings.TrimSpace(rawPath)
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, strings.TrimPrefix(p, "~/"))
+		}
+	}
+	return p
+}
+
+func sanitizeKeyName(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else if r == ' ' {
+			b.WriteByte('-')
+		}
+	}
+	if b.Len() == 0 {
+		return "key"
+	}
+	return b.String()
+}
+
+func newKeyID() string {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return "key-" + hex.EncodeToString(b[:])
+}
