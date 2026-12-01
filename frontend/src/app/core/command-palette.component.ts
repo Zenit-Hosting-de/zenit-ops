@@ -493,6 +493,15 @@ export class CommandPaletteComponent {
         keywords: ['browser', 'chrome', 'cdp', 'e2e', 'qa', 'test', 'screenshot', 'dom', 'mcp', 'console'],
         run: () => void this.router.navigateByUrl('/browser'),
       },
+      {
+        id: 'nav-env-setup',
+        label: 'KI-Umgebungs-Architekt & Auto-MCP',
+        subtitle: 'Automatische Stack-Erkennung (Angular, React, Go, Python), passende MCP-Server, Regeln & autonomer KI-Architekt',
+        category: 'Navigation',
+        icon: 'auto_awesome',
+        keywords: ['env', 'umgebung', 'architekt', 'mcp', 'angular', 'react', 'stack', 'init-ai', 'kontext', 'regeln'],
+        run: () => void this.router.navigateByUrl('/env-setup'),
+      },
     ];
 
     const workspaceCommands: PaletteCommand[] = this.state.workspaces().map((ws) => ({

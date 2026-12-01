@@ -41,6 +41,23 @@ interface SessionTemplate {
   prompt: string;
 }
 
+interface WizardStackChip {
+  id: string;
+  label: string;
+}
+
+const WIZARD_STACK_CHIPS: readonly WizardStackChip[] = [
+  { id: 'angular', label: 'Angular' },
+  { id: 'angular-zenit-ui', label: 'Angular + zenit-ui' },
+  { id: 'react', label: 'React' },
+  { id: 'nextjs', label: 'Next.js' },
+  { id: 'vue', label: 'Vue' },
+  { id: 'go', label: 'Go' },
+  { id: 'node', label: 'Node/TS' },
+  { id: 'python', label: 'Python' },
+  { id: 'rust', label: 'Rust' },
+];
+
 @Component({
   selector: 'app-project-wizard',
   imports: [
@@ -60,6 +77,46 @@ interface SessionTemplate {
     ZIcon,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  styles: `
+    .wiz-chip-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-2);
+    }
+
+    .wiz-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-1);
+      padding: var(--space-1) var(--space-3);
+      min-height: var(--control-sm);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-full);
+      background: var(--surface-raised);
+      color: var(--text-muted);
+      font-family: var(--font-body);
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+    }
+
+    .wiz-chip:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-control);
+      color: var(--text);
+    }
+
+    .wiz-chip--active {
+      background: var(--accent-subtle);
+      border-color: var(--accent);
+      color: var(--text);
+    }
+
+    .wiz-check-row--disabled {
+      opacity: 0.65;
+    }
+  `,
   template: `
     <z-page-header
       title="Projekt einrichten &amp; Session starten"
@@ -400,13 +457,99 @@ interface SessionTemplate {
                 </div>
               }
             </div>
+          </div>
+        </z-panel>
+
+        <z-panel title="KI-Umgebung &amp; Projekt-Stack">
+          <div class="z-cluster" zPanelActions>
+            @if (selectedWizardStacks().length > 0) {
+              <z-badge status="info">{{ selectedWizardStacks().length }} gewählt</z-badge>
+              <button zBtn="ghost" size="sm" type="button" (click)="clearWizardStacks()">
+                Zurücksetzen
+              </button>
+            } @else {
+              <z-badge status="neutral">Auto-Erkennung aktiv</z-badge>
+            }
+          </div>
+
+          <div class="z-stack">
+            <div class="z-stack" style="gap: var(--space-2);">
+              <div class="caption z-muted">
+                Optional Projekt-Stack markieren (oder leer lassen für automatische Erkennung aus deinen Repositories):
+              </div>
+              <div class="wiz-chip-group" role="group" aria-label="Projekt-Stack auswählen">
+                @for (chip of wizardStackChips; track chip.id) {
+                  <button
+                    type="button"
+                    class="wiz-chip body-sm"
+                    [class.wiz-chip--active]="isWizardStackSelected(chip.id)"
+                    [attr.aria-pressed]="isWizardStackSelected(chip.id)"
+                    (click)="toggleWizardStack(chip.id)"
+                  >
+                    @if (isWizardStackSelected(chip.id)) {
+                      <z-icon name="check" size="sm" />
+                    }
+                    <span>{{ chip.label }}</span>
+                  </button>
+                }
+              </div>
+            </div>
+
+            <z-field label="Projekt-Hinweis (optional)" for="wiz-project-hint">
+              <input
+                zInput
+                id="wiz-project-hint"
+                name="projectHint"
+                [(ngModel)]="projectHint"
+                placeholder="z. B. Angular 22 Frontend + Go REST API + Postgres — leer lassen für Auto-Erkennung"
+              />
+            </z-field>
+
+            <div class="ops-check-list">
+              <div class="ops-check-row">
+                <div class="z-cluster">
+                  <z-checkbox
+                    [(checked)]="autoProvisionAIEnv"
+                    ariaLabel="Passende MCP-Server, Stack-Regeln, Subagents und Kontext automatisch einrichten"
+                  />
+                  <div>
+                    <div class="title-sm">
+                      Passende MCP-Server, Stack-Regeln, Subagents &amp; Kontext automatisch einrichten
+                    </div>
+                    <div class="caption z-muted">
+                      Richtet passende MCP-Server (.agents/ &amp; Cursor), stack-spezifische Regeln, Subagents, Code-Graph &amp; Memory-Seed ein — schützt .claude/ &amp; CLAUDE.md.
+                    </div>
+                  </div>
+                </div>
+                <z-badge status="success">Auto-MCP</z-badge>
+              </div>
+
+              <div class="ops-check-row" [class.wiz-check-row--disabled]="!autoProvisionAIEnv">
+                <div class="z-cluster">
+                  <z-checkbox
+                    [(checked)]="launchAIArchitect"
+                    [disabled]="!autoProvisionAIEnv"
+                    ariaLabel="Zusätzlich autonomen KI-Architekt (env-architect) starten"
+                  />
+                  <div>
+                    <div class="title-sm">
+                      Zusätzlich autonomen KI-Architekt (<span class="z-mono">env-architect</span>) starten, der Codebase tief analysiert &amp; CONTRACTS/Regeln verfeinert
+                    </div>
+                    <div class="caption z-muted">
+                      Startet nach dem Anlegen direkt den KI-Architekt-Agenten zur tiefen Kalibrierung von CONTRACTS.md, Stack-Regeln und Architektur-Kontext.
+                    </div>
+                  </div>
+                </div>
+                <z-badge status="info">KI-Architekt</z-badge>
+              </div>
+            </div>
 
             <div class="z-cluster">
-              <button zBtn="secondary" (click)="step.set(0)">
+              <button zBtn="secondary" type="button" (click)="step.set(0)">
                 <z-icon name="arrow_back" size="sm" />
                 Zurück
               </button>
-              <button zBtn="primary" (click)="step.set(2)">
+              <button zBtn="primary" type="button" (click)="step.set(2)">
                 Weiter zu Schritt 3: Erste Session
                 <z-icon name="arrow_forward" size="sm" />
               </button>
@@ -517,6 +660,8 @@ export class ProjectWizardComponent implements OnInit {
   readonly submitting = signal<boolean>(false);
 
   readonly solutionRepos = signal<DraftSolutionRepo[]>([]);
+  readonly wizardStackChips: readonly WizardStackChip[] = WIZARD_STACK_CHIPS;
+  readonly selectedWizardStacks = signal<string[]>([]);
 
   manualPath = '';
   selectedSinglePath = '';
@@ -528,6 +673,9 @@ export class ProjectWizardComponent implements OnInit {
   autoOptimizeRepos = true;
   useWorktrees = true;
   triggerOnlyOnAPI = true;
+  projectHint = '';
+  autoProvisionAIEnv = true;
+  launchAIArchitect = false;
 
   selectedTemplateId = 'cross-repo';
   sessionMode: 'chat' | 'round' | 'verifier' = 'chat';
@@ -826,11 +974,28 @@ export class ProjectWizardComponent implements OnInit {
     this.sessionPrompt = tpl.prompt;
   }
 
+  isWizardStackSelected(stackId: string): boolean {
+    return this.selectedWizardStacks().includes(stackId);
+  }
+
+  toggleWizardStack(stackId: string): void {
+    this.selectedWizardStacks.update((current) =>
+      current.includes(stackId)
+        ? current.filter((id) => id !== stackId)
+        : [...current, stackId],
+    );
+  }
+
+  clearWizardStacks(): void {
+    this.selectedWizardStacks.set([]);
+  }
+
   async finishAndStart(action: 'none' | 'chat' | 'pipeline'): Promise<void> {
     this.submitting.set(true);
     try {
       let wsId = this.existingWorkspaceId;
       let optimizeSuffix = '';
+      let envArchSuffix = '';
 
       if (!wsId) {
         if (this.wizardMode() === 'solution') {
@@ -879,9 +1044,46 @@ export class ProjectWizardComponent implements OnInit {
           }
         }
 
+        if (this.autoProvisionAIEnv) {
+          const envPayload = {
+            projectHint: this.projectHint.trim() || undefined,
+            selectedStacks: this.selectedWizardStacks(),
+            targetClients: ['agents', 'cursor'],
+            buildCodeGraph: true,
+            seedMemory: true,
+            applyPolicyPreset: true,
+          };
+          try {
+            if (this.launchAIArchitect) {
+              const res = await this.api.launchAIEnvSetup(wsId, envPayload);
+              const detectedStack =
+                res.apply?.profile?.projectType || res.apply?.profile?.summary || '';
+              const mcpCount = res.apply?.appliedMcps?.length ?? 0;
+              const parts: string[] = [];
+              if (detectedStack) parts.push(`Stack: ${detectedStack}`);
+              parts.push(`${mcpCount} MCP-Server`);
+              parts.push('KI-Architekt (env-architect) gestartet');
+              envArchSuffix = ` · ${parts.join(' · ')}`;
+            } else {
+              const res = await this.api.applyEnvArch(wsId, envPayload);
+              const detectedStack =
+                res.profile?.projectType || res.profile?.summary || '';
+              const mcpCount = res.appliedMcps?.length ?? 0;
+              const parts: string[] = [];
+              if (detectedStack) parts.push(`Stack: ${detectedStack}`);
+              parts.push(`${mcpCount} MCP-Server`);
+              envArchSuffix = ` · ${parts.join(' · ')}`;
+            }
+          } catch {
+            // Setup succeeds even if AI environment provisioning encounters an unusual repository
+          }
+        }
+
         await this.state.refreshWorkspaces();
         this.state.selectWorkspace(wsId);
       }
+
+      const summarySuffix = `${optimizeSuffix}${envArchSuffix}`;
 
       if (action === 'pipeline' && this.sessionPrompt.trim()) {
         const layers = this.computedSolutionLayers();
@@ -893,7 +1095,7 @@ export class ProjectWizardComponent implements OnInit {
           useWorktrees: this.useWorktrees,
         });
         this.state.upsertPipelineRun(runRes.run);
-        this.toast.success(`Multi-Repo Projekt angelegt & Cross-Repo-Pipeline gestartet!${optimizeSuffix}`);
+        this.toast.success(`Multi-Repo Projekt angelegt & Cross-Repo-Pipeline gestartet!${summarySuffix}`);
         await this.router.navigateByUrl('/pipelines');
         return;
       }
@@ -905,9 +1107,9 @@ export class ProjectWizardComponent implements OnInit {
           prompt: this.sessionPrompt.trim(),
         });
         await this.state.refreshWorkspaces();
-        this.toast.success(`Session gestartet!${optimizeSuffix}`);
+        this.toast.success(`Session gestartet!${summarySuffix}`);
       } else {
-        this.toast.success(`Projekt erfolgreich eingerichtet!${optimizeSuffix}`);
+        this.toast.success(`Projekt erfolgreich eingerichtet!${summarySuffix}`);
       }
 
       await this.router.navigateByUrl('/mission-control');

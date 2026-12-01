@@ -1,53 +1,64 @@
-# Zenit Ops `v1.0.0` (`zenit-ops`)
+# Zenit Ops `v1.1.0` (`zenit-ops`)
 
-**Zenit Ops** ist die zentrale Open-Source **AI-Orchestration- & DevOps-Workstation** aus dem **Zenit-Hosting**-Ökosystem: eine eigenständige, als Single-Binary (`//go:embed`) kompilierte Go-Desktop-App (rahmenloses App-Fenster + installierbare PWA) mit netzwerkfähiger Remote-WebUI (`0.0.0.0:3333`) und nativem **17-Tool MCP-Server**.
+**Zenit Ops** ist die zentrale Open-Source **AI-Orchestration- & DevOps-Workstation** aus dem **Zenit-Hosting**-Ökosystem: eine eigenständige, als Single-Binary (`//go:embed`) kompilierte Go-Desktop-App (rahmenloses App-Fenster + installierbare PWA) mit netzwerkfähiger Remote-WebUI (`0.0.0.0:3333`), **KI-Umgebungs-Architekt (`/env-setup` & `zenit-ops init-ai`)** und nativem **19-Tool MCP-Server**.
 
-Zenit Ops orchestriert Single- und Multi-Repo-Projekte, steuert CLI-Coding-Agenten (**Google Antigravity**, **Claude Code**, **Codex CLI**, **Gemini CLI** & Custom CLIs) über isolierte Git Worktrees und einen typisierten Go-Event-Bus, testet Web-Apps live im eingebauten **Headless-CDP-Browser** und bündelt Wissensgraph, Langzeit-Speicher, Qualitäts-Gates, Diff-Review, Kubernetes, SSH und Release-Planung in einer Oberfläche.
+Zenit Ops richtet komplette AI-Entwicklungsumgebungen für beliebige Repositories vollautomatisch ein (Deep Stack Fingerprinting, 12 kuratierte MCP-Server, sicheres Multi-Client-Merging, Stack-Regeln, Subagents & autonomer `env-architect`), orchestriert Single- und Multi-Repo-Projekte mit CLI-Coding-Agenten (**Google Antigravity**, **Claude Code**, **Codex CLI**, **Gemini CLI** & Custom CLIs) über isolierte Git Worktrees und einen typisierten Go-Event-Bus, testet Web-Apps live im eingebauten **Headless-CDP-Browser** und bündelt Wissensgraph, Langzeit-Speicher, Qualitäts-Gates, Diff-Review, Kubernetes, SSH und Release-Planung in einer Oberfläche.
 
-> **Weiterführender Entwickler-Guide:** Einrichtung von **Antigravity (`agy`) mit Gemini 4 Neon + Hydrogen**, Anbindung externer Clients an den **17-Tool MCP-Server** sowie **E2E-Browser-Tests & autonomer `qa-browser`-Agent** → [docs/ANTIGRAVITY_MCP_BROWSER.md](docs/ANTIGRAVITY_MCP_BROWSER.md).
+> **Weiterführende Entwickler-Guides:**
+> - **KI-Umgebungs-Architekt (`/env-setup`), Smart MCP-Provisioner & `zenit-ops init-ai`** → [docs/AI_ENVIRONMENT_ARCHITECT.md](docs/AI_ENVIRONMENT_ARCHITECT.md)
+> - **Antigravity (`agy`) mit Gemini 4 Neon + Hydrogen, 19-Tool MCP-Server & Browser-QA (`qa-browser`)** → [docs/ANTIGRAVITY_MCP_BROWSER.md](docs/ANTIGRAVITY_MCP_BROWSER.md)
 
 ---
 
-## Kernfunktionen (`v1.0.0`)
+## Kernfunktionen (`v1.1.0`)
 
-### 1. Multi-Provider AI Orchestration & Smart Routing
+### 1. KI-Umgebungs-Architekt & Smart MCP-Provisioner (`/env-setup` & `zenit-ops init-ai`)
+- **2-stufiger Einrichtungs-Workflow**:
+  1. **Stufe 1 (Deterministisch, 0 LLM-Calls, Dry-Run-fähig):** Analysiert beliebige Single- oder Multi-Repo-Projekte per **Deep Stack Fingerprinting** (Angular, Angular + `zenit-ui`, React, Next.js, Vue, Svelte, Go, Node/TS, Python, Rust, PostgreSQL/SQLite/Mongo/Redis, Docker/Kubernetes, Playwright + eigene Projekt-Hinweise & Stack-Overrides).
+  2. **Stufe 2 (Autonomer `env-architect`-Agent auf `gemini-4-neon`):** Inspiziert optional das reale Repository inkl. Code Knowledge Graph und verfeinert `AGENTS.md`, `CONTRACTS.md`, Stack-Regeln, Subagents und Langzeit-Speicher-ADRs gezielt auf das Projektziel.
+- **Kuratierter 12-Server-MCP-Katalog + Custom-MCPs**: Empfiehlt und konfiguriert automatisch passende MCP-Server (`zenit-ops` 19-Tool-Core, `@angular/cli mcp`, `context7`, `playwright`, `github`, `postgres`, `sqlite`, `docker`, `kubernetes`, `sequential-thinking`, `fetch`, `filesystem`) sowie eigene `stdio`-/`http`-Server inkl. Live-Vorschau.
+- **Sicheres Multi-Client-Merging ohne Überschreiben**: Schreibt und mergt nicht-destruktiv in bis zu **7 Client-Ziele** (`.agents/mcp.json`, Cursor `.cursor/mcp.json`, VS Code `.vscode/mcp.json`, `.mcp.json`, Antigravity `~/.gemini/antigravity/mcp_config.json`, Gemini CLI `~/.gemini/settings.json`, Codex `~/.codex/config.toml`) — **`.claude/` und `CLAUDE.md` bleiben strikt geschützt**.
+- **Maßgeschneiderter Kontext & Subagents**: Erzeugt Stack-Regeln (`.agents/rules/`), spezialisierte Subagents (`angular-engineer`, `backend-engineer`, `qa-browser-tester`, `code-reviewer`), Code Knowledge Graph, optionalen `post-commit`-Hook und initiale Architektur-ADRs im Langzeit-Speicher. Details siehe [docs/AI_ENVIRONMENT_ARCHITECT.md](docs/AI_ENVIRONMENT_ARCHITECT.md).
+
+### 2. Multi-Provider AI Orchestration & Smart Routing
 - **Google Antigravity (`agy -p`)**: Live-Erkennung installierter Modelle via `agy models` (kombiniert mit kuratierten Metadaten), **Gemini 4 Neon + Hydrogen Smart Routing** und automatische **Retry-Eskalation**:
   - Planner-/Architektur-/QA-Rollen (`backend`, `ui-lib`, `architect`, `api`, `infra`, `qa-browser`, `qa`, `e2e`) laufen standardmäßig auf `gemini-4-neon` (`high`) und eskalieren bei Retries automatisch auf `gemini-4-neon-xhigh`.
   - Execution-Rollen (`frontend`, `daemon`, `worker`, `service`, `cli`, `docs`, `tests`) laufen ~4× quota-effizienter auf `gemini-4-hydrogen` (`high`) und eskalieren bei Retries auf `gemini-4-neon` (`high`).
 - **Weitere Provider**: **Claude Code** (`claude --output-format stream-json`), **OpenAI Codex CLI** (`codex`), **Gemini CLI** (`gemini`) sowie beliebige **Custom CLIs** — jederzeit pro Workspace, Session oder Pipeline-Layer umschaltbar.
 
-### 2. Multi-Repo Solutions & 4-/5-Agenten-Pipelines (`/pipelines`, `/setup`)
+### 3. Multi-Repo Solutions & 4-/5-Agenten-Pipelines (`/pipelines`, `/setup`)
 - Verbinde beliebig viele Git-Repositories zu einer zusammenhängenden **Multi-Repo Solution** (z. B. **4-Agenten-Preset** `Backend → Frontend + Daemon ↔ zenit-ui` + optionaler **5. Agent `qa-browser`** für automatische Browser-QA + skalierbare Worker).
 - **Isolierte Git Worktrees**: Jeder Pipeline-Layer arbeitet auf seinem eigenen Branch & Worktree (`~/.zenit-ops/worktrees/<run-id>/`) ohne Konflikte im Haupt-Checkout.
 - **API-Contract-Diff-Gating**: Downstream-Layer (`frontend`, `daemon`) werden optional nur dann ausgelöst, wenn definierte Contract-/API-Dateien (`CONTRACTS.md`, `watchPatterns`) tatsächlich geändert wurden.
 - **Human-in-the-Loop Q&A & Approval-Gates**: Explizite Freigaben für geschützte Upstream-Repos (z. B. `zenit-ui`) sowie strukturierte Rückfragen bei `BLOCKED`-Agenten.
 - **Cross-Repo Diff Review & 1-Klick Linked PRs**: Einheitliche Diff-Prüfung über alle geänderten Repositories eines Pipeline-Laufs und verknüpfte Pull Requests über `gh`.
 
-### 3. Eingebauter CDP-Browser & Autonome Browser-QA-Test-Agenten (`/browser`)
+### 4. Eingebauter CDP-Browser & Autonome Browser-QA-Test-Agenten (`/browser`)
 - Direkte Steuerung eines lokal installierten **Headless Chrome / Chromium / Edge / Brave** über das Chrome DevTools Protocol (CDP, optional per `ZENIT_BROWSER_BIN` steuerbar): Navigate, kompakter DOM-Snapshot, Click, Type, JavaScript-Eval, Viewport-Wechsel, PNG-Screenshots sowie Live-Sammlung von Konsolenfehlern, JS-Exceptions und HTTP-4xx/5xx-Netzwerkfehlern.
 - **Deklarative E2E-Szenarien**: 3 fertige Presets (`smoke`, `responsive`, `ui`) plus eigener Schritt-Editor (`navigate`, `wait`, `click`, `type`, `assert_text`, `assert_selector`, `assert_no_console_errors`, `assert_no_network_errors`, `screenshot`, `eval`, `viewport`) mit persistenter Laufhistorie.
 - **Autonomer `qa-browser`-Agent**: Closed-Loop-Workflow (**Testen → Code-Fix → Live-Re-Verifikation**). Startbar über `/browser` (inkl. optionalem Vorab-Smoke-Test und 1-Klick-Übernahme fehlgeschlagener E2E-Schritte) oder als 5. Layer in Multi-Repo-Pipelines.
 
-### 4. Nativer MCP-Server (`zenit-ops mcp` — 17 Live-Tools)
+### 5. Nativer MCP-Server (`zenit-ops mcp` — 19 Live-Tools)
 - Implementiert das **Model Context Protocol (JSON-RPC 2.0 über Stdio)** ohne externe Laufzeitabhängigkeiten und macht Zenit Ops direkt für externe AI-Clients nutzbar:
   - **4 Code-Graph-Tools**: `zenit_graph_query`, `zenit_graph_path`, `zenit_graph_explain`, `zenit_graph_report`
   - **2 Langzeit-Speicher-Tools**: `zenit_memory_search`, `zenit_memory_save`
   - **1 Handoff-Tool**: `zenit_handoff_latest`
   - **2 Task-Board-Tools**: `zenit_tasks_list`, `zenit_task_update`
   - **8 Live-Browser-Tools**: `zenit_browser_navigate`, `zenit_browser_dom`, `zenit_browser_click`, `zenit_browser_type`, `zenit_browser_eval`, `zenit_browser_screenshot`, `zenit_browser_console`, `zenit_browser_test`
-- Fertige Copy-Paste-Konfigurationen für **Antigravity, Claude Code, Codex, Gemini CLI & Cursor** per `zenit-ops mcp-config` oder direkt in `/providers`. Details siehe [docs/ANTIGRAVITY_MCP_BROWSER.md](docs/ANTIGRAVITY_MCP_BROWSER.md).
+  - **2 KI-Umgebungs-Architekt-Tools (`v1.1.0`)**: `zenit_env_analyze`, `zenit_env_status`
+- Automatische Provisionierung in bis zu 7 Clients über `/env-setup` & `zenit-ops init-ai` oder als Copy-Paste-Snippets für **Antigravity, Claude Code, Codex, Gemini CLI & Cursor** per `zenit-ops mcp-config` und in `/providers`. Details siehe [docs/AI_ENVIRONMENT_ARCHITECT.md](docs/AI_ENVIRONMENT_ARCHITECT.md) und [docs/ANTIGRAVITY_MCP_BROWSER.md](docs/ANTIGRAVITY_MCP_BROWSER.md).
 
-### 5. Code Knowledge Graph (Graphify-Prinzip) & 1-Klick AI-Repo-Optimizer (`/graph`)
+### 6. Code Knowledge Graph (Graphify-Prinzip) & 1-Klick AI-Repo-Optimizer (`/graph`)
 - **Lokale Graph-Engine (~0,2 s, 0 LLM-Calls)**: Analysiert Go-ASTs und Multi-Language-Repositories rein lokal, erzeugt `.zenit-graph/graph.json` & `.zenit-graph/GRAPH_REPORT.md` und identifiziert **God Nodes**, **Subsysteme**, Nachbarschaften (`Query`) und Abhängigkeitsketten (**Pfad-Tracer `A → B`**).
 - **Readiness-Score (0–100 %) & 1-Klick AI-Repo-Optimizer**: Bewertet die AI-Tauglichkeit einzelner Repos oder ganzer Multi-Repo-Solutions und richtet nicht-destruktiv Harness, Regeln, Ignore-Dateien, Graph und optionalen `post-commit`-Refresh-Hook ein. **`.claude/` und `CLAUDE.md` bleiben dabei jederzeit strikt geschützt.**
 
-### 6. Context-Guard, Handoff-System & Token-Attribution (`/mission-control`, `/telemetry`)
+### 7. Context-Guard, Handoff-System & Token-Attribution (`/mission-control`, `/telemetry`)
 - **Live-Kontext-Druck-Monitor**: Überwacht den aktuellen Token-Verbrauch gegen das praxisnahe Arbeitsfenster des Modells (Warnung ab 65 %, Handoff-Empfehlung ab 75 %, kritisch ab 80 %).
 - **Automatischer Sicherheits-Handoff ab 80 %**: Erstellt automatisch (mit 10-Minuten-Cooldown) ein kompaktes Session-Handoff inkl. Git-Status & Graph-Hotspots, synchronisiert `.agents/HANDOFF.md` und erlaubt nahtloses Fortsetzen in einer frischen Session.
 - **Live-Kontext-Vorschau mit Toggles**: Vor dem Absenden eines Prompts lassen sich Kontext-Module (Policies, Langzeit-Speicher, Code-Graph, SSH-Kontext) gezielt zuschalten oder abwählen inkl. Token-Vorschau.
 - **Token-Attribution („Wofür wurden Tokens verbraucht?“)**: Aufschlüsselung nach Zweck (Pipeline, Chat, Verifier, Autofix etc.), Agent/Layer, Workspace und Top-Runs — ergänzt durch Tages-/Wochen-Budgets mit automatischem Budget-Wächter.
 
-### 7. Tages-Cockpit, Automationen, Qualitäts-Gate, Diff-Reviewer & DevOps
+### 8. Tages-Cockpit, Automationen, Qualitäts-Gate, Diff-Reviewer & DevOps
 - **Tages-Cockpit (`/cockpit`)**: Kompakte Startansicht mit aktiven Workspaces, Schnellstarts, Status-Übersicht und Command-Palette (`Ctrl+K`).
 - **Hintergrund-Automationen (`/automations`)**: Zeitgesteuerte Jobs & wiederkehrende Checks (Graph-Refresh, Quality-Gate, Handoffs, Agent-Runs) über den eingebauten Go-Scheduler.
 - **Qualitäts-Gate & 1-Klick AI-Autofix (`/repos`)**: Automatische Stack-Erkennung (Go, Angular, Node, Rust, Python), Cross-Repo Build-/Test-Prüfung und 1-Klick-Autofix-Übergabe bei Fehlern.
@@ -61,13 +72,14 @@ Zenit Ops orchestriert Single- und Multi-Repo-Projekte, steuert CLI-Coding-Agent
 
 ---
 
-## Architektur (`v1.0.0`)
+## Architektur (`v1.1.0`)
 
 ```text
 +------------------------------------------------------------------------------+
 |  Angular 22 + @zenit-hosting/zenit-ui (Dark Mode, Standalone, PWA, Ctrl+K)   |
+|  18 Angular-Routen:                                                          |
 |  Alltag:       /cockpit | /mission-control | /pipelines | /tasks             |
-|                /automations | /browser | /setup                              |
+|                /automations | /browser | /env-setup | /setup                 |
 |  Wissen:       /graph | /memory | /code | /rules | /telemetry | /repos       |
 |  DevOps/Sys:   /releases | /kubernetes | /ssh | /providers                   |
 +--------------------------------------+---------------------------------------+
@@ -75,25 +87,28 @@ Zenit Ops orchestriert Single- und Multi-Repo-Projekte, steuert CLI-Coding-Agent
                                        v
 +------------------------------------------------------------------------------+
 |  Go Single Binary (cmd/zenit-ops + //go:embed internal/webui/dist)           |
-|  25 Go-Backend-Pakete:                                                       |
+|  26 Go-Backend-Pakete:                                                       |
 |                                                                              |
 |  [Core, API & CLI]                                                           |
 |  - internal/server/      Auth-Middleware, REST, WS/SSE, Desktop-App-Launcher |
-|  - internal/cli/         CLI-Subcommands (doctor, graph, optimize, handoff,  |
-|                          mcp, mcp-config, help)                              |
+|  - internal/cli/         CLI-Subcommands (doctor, init-ai, graph, optimize,  |
+|                          handoff, mcp, mcp-config, help)                     |
 |  - internal/bus/         Typisierter Event-Bus + JSONL-Persistenz            |
 |  - internal/config/      config.json, Multi-Repo Solutions, Harness, Schutz  |
 |  - internal/daemon/      Hintergrund-Daemon, PID/Logs & OS-Autostart         |
 |  - internal/updater/     SHA256-verifizierter GitHub-Release-Updater         |
 |                                                                              |
-|  [AI-Orchestrierung, MCP & Browser-QA]                                       |
+|  [AI-Orchestrierung, Environment Architect, MCP & Browser-QA]                |
+|  - internal/envarch/     Deep Stack Fingerprinting, 12-MCP-Katalog,          |
+|                          Multi-Client-Merger (7 Clients) & env-architect     |
 |  - internal/providers/   Antigravity (agy + agy models), Claude, Codex,      |
 |                          Gemini CLI & Custom CLI                             |
 |  - internal/runner/      Workspace-Mutex, Queue, Kill-Switch, Job-Historie,  |
 |                          Kontext-Vorschau & Auto-Handoff (>= 80 %)           |
 |  - internal/pipeline/    Multi-Layer-Engine, Neon+Hydrogen Routing, Retries, |
 |                          Worktrees, Contract-Gating, Review & Linked PRs     |
-|  - internal/mcp/         Nativer MCP JSON-RPC 2.0 Stdio-Server (17 Tools)    |
+|  - internal/mcp/         Nativer MCP JSON-RPC 2.0 Stdio-Server (19 Tools     |
+|                          inkl. zenit_env_analyze & zenit_env_status)         |
 |  - internal/browser/     Headless CDP-Browser, E2E-Test-Runner & qa-browser  |
 |  - internal/telemetry/   Token-/Kosten-Parser, Budgets, Attribution, CPU/RAM |
 |                                                                              |
@@ -120,7 +135,7 @@ Zenit Ops orchestriert Single- und Multi-Repo-Projekte, steuert CLI-Coding-Agent
 
 ## Leitplanken & Schutzmechanismen
 
-- **Strikte `.claude/`-Schutzgarantie:** Weder der 1-Klick AI-Repo-Optimizer (`zenit-ops optimize` / `/graph`) noch das Harness-Setup, der Memory-Sync, der Handoff-Sync oder der MCP-Server verändern jemals `.claude/`-Verzeichnisse oder `CLAUDE.md`. Zenit Ops arbeitet ausschließlich mit eigenen Dateien (`.agents/`, `.zenit-graph/`, `AGENTS.md`, `CONTRACTS.md`, `HANDOFF.md`, `.gitignore`, `.geminiignore`, `.agentignore`) und lehnt Schreibzugriffe auf geschützte Claude-Pfade hart ab (`config.IsProtectedClaudePath`).
+- **Strikte `.claude/`-Schutzgarantie:** Weder der **KI-Umgebungs-Architekt** (`/env-setup`, `zenit-ops init-ai`, Multi-Client-MCP-Merger & `env-architect`) noch der 1-Klick AI-Repo-Optimizer (`zenit-ops optimize` / `/graph`), das Harness-Setup, der Memory-Sync, der Handoff-Sync oder der MCP-Server verändern jemals `.claude/`-Verzeichnisse oder `CLAUDE.md`. Zenit Ops arbeitet ausschließlich mit eigenen Dateien (`.agents/`, `.agents/mcp.json`, `.zenit-graph/`, `AGENTS.md`, `CONTRACTS.md`, `HANDOFF.md`, `.gitignore`, `.geminiignore`, `.agentignore`) sowie explizit ausgewählten Client-MCP-Zielen und lehnt Schreibzugriffe auf geschützte Claude-Pfade hart ab (`config.IsProtectedClaudePath`).
 - **Single-Point-of-Contact (SPOC):** Subagents kommunizieren strukturiert über den zentralen Go-Event-Bus und den Master-/Pipeline-Orchestrator — inklusive nachvollziehbarer Approval- und `BLOCKED`-Gates.
 - **Mutex-Lock & Kill-Switch:** Pro Workspace läuft maximal ein schreibender Master-Prozess gleichzeitig; weitere Jobs landen in einer sichtbaren Warteschlange. Über den Kill-Switch (`POST /api/workspaces/{id}/stop`) wird die gesamte Prozessgruppe plattformübergreifend sauber beendet.
 
@@ -177,10 +192,11 @@ make build
 | Befehl | Beschreibung |
 | --- | --- |
 | `zenit-ops doctor [--port <port>]` | Prüft installierte AI-CLIs (`agy`, `claude`, `codex`, `gemini`), DevOps-Tools (`git`, `gh`, `kubectl`, `graphify`), `~/.zenit-ops/`-DataDir, Daemon- und Autostart-Status inkl. Empfehlungen. |
+| `zenit-ops init-ai [pfad] [--stack angular,go] [--clients agents,cursor,antigravity] [--dry-run]` | Führt den **KI-Umgebungs-Architekt** (Stufe 1) im Terminal aus: Deep Stack Fingerprinting, automatische Auswahl aus 12 kuratierten MCP-Servern, nicht-destruktives Multi-Client-Merging (`agents`, `cursor`, `vscode`, `project_mcp`, `antigravity`, `gemini_cli`, `codex`), Stack-Regeln, Subagents, Code-Graph & Memory-ADRs — mit `--dry-run` als sicherer Vorschau und striktem `.claude/`-Schutz. |
 | `zenit-ops graph [pfad] [--quiet]` | Erzeugt `.zenit-graph/graph.json` und `.zenit-graph/GRAPH_REPORT.md` lokal (ohne LLM-Calls). Mit `--quiet` / `-q` ohne Ausgabe bei Erfolg — ideal für `.git/hooks/post-commit`. |
 | `zenit-ops optimize [pfad] [--hook] [--no-rebuild]` | Führt die nicht-destruktive 1-Klick AI-Repo-Optimierung aus, zeigt Readiness-Score vorher/nachher und schützt `.claude/` & `CLAUDE.md` strikt. Mit `--hook` wird zusätzlich der `post-commit` Graph-Refresh-Hook installiert. |
 | `zenit-ops handoff [pfad] [--title "..."] [--summary "..."]` | Sammelt Live-Git-Status & Code-Graph-Hotspots, speichert ein kompaktes Session-Handoff und synchronisiert `.agents/HANDOFF.md`. |
-| `zenit-ops mcp [--workspace <pfad>] [--workspace-id <id>]` | Startet den nativen **MCP JSON-RPC 2.0 Stdio-Server** mit allen **17 Live-Tools** (Code-Graph, Langzeit-Speicher, Handoffs, Task-Board, Headless-Browser & E2E-QA). |
+| `zenit-ops mcp [--workspace <pfad>] [--workspace-id <id>]` | Startet den nativen **MCP JSON-RPC 2.0 Stdio-Server** mit allen **19 Live-Tools** (Code-Graph, Langzeit-Speicher, Handoffs, Task-Board, Headless-Browser & E2E-QA sowie `zenit_env_analyze` & `zenit_env_status`). |
 | `zenit-ops mcp-config [pfad] [--client antigravity\|claude-code\|codex\|gemini-cli\|cursor]` | Gibt fertige MCP-Konfigurations-Snippets für alle 5 Clients (oder gezielt per `--client` / `-c`) zum Kopieren aus. |
 | `zenit-ops help` / `zenit-ops --help-cli` | Zeigt die integrierte CLI-Kurzreferenz an. |
 
@@ -206,6 +222,10 @@ make build
 # Standard: startet auf 0.0.0.0:3333 und öffnet das Desktop-App-Fenster
 # Lokal unter http://127.0.0.1:3333 ist KEIN Zugangscode erforderlich!
 zenit-ops
+
+# Komplette AI-Umgebung (MCP-Server, Stack-Regeln, Subagents, Graph) per 1 Befehl einrichten
+zenit-ops init-ai /pfad/zum/repo --dry-run
+zenit-ops init-ai /pfad/zum/repo --stack angular,go --clients agents,cursor,antigravity
 
 # System-Check & Hintergrund-Daemon inkl. Autostart einrichten
 zenit-ops doctor
@@ -250,7 +270,7 @@ ZENIT_OPS_TOKEN=MEINCODE zenit-ops --port 3333 --headless
 | `~/.zenit-ops/backups/<workspace-id>.json` | Automatische Konfigurations-Backups für Multi-Repo-Projekte |
 | `~/.zenit-ops/daemon.log` & `~/.zenit-ops/zenit-ops.pid` | Log- und PID-Datei des Hintergrund-Daemons |
 
-Zusätzlich legt Zenit Ops im jeweiligen Repository (erst nach expliziter Optimierung / Synchronisation) ausschließlich eigene, klar abgegrenzte Artefakte an: `.zenit-graph/graph.json`, `.zenit-graph/GRAPH_REPORT.md`, `.agents/rules/`, `.agents/agents/`, `.agents/memory.md`, `.agents/HANDOFF.md`, `AGENTS.md` und `CONTRACTS.md`.
+Zusätzlich legt Zenit Ops im jeweiligen Repository (erst nach expliziter Optimierung, Provisionierung oder Synchronisation) ausschließlich eigene, klar abgegrenzte Artefakte an: `.zenit-graph/graph.json`, `.zenit-graph/GRAPH_REPORT.md`, `.agents/mcp.json`, `.agents/rules/`, `.agents/agents/`, `.agents/memory.md`, `.agents/HANDOFF.md`, `AGENTS.md` und `CONTRACTS.md` (sowie optional vom Benutzer gewählte Client-MCP-Dateien im nicht-destruktiven Merge-Modus).
 
 ---
 
@@ -267,7 +287,8 @@ Zusätzlich legt Zenit Ops im jeweiligen Repository (erst nach expliziter Optimi
 
 ## Dokumentation
 
-- **[Antigravity, 17-Tool MCP-Server & Browser-QA Guide](docs/ANTIGRAVITY_MCP_BROWSER.md)** — Schritt-für-Schritt-Anleitung für Gemini 4 Neon + Hydrogen, 4-/5-Agenten-Pipelines, MCP-Anbindung (Antigravity, Claude Code, Codex, Gemini CLI, Cursor) und lokale E2E-/QA-Browser-Agenten.
+- **[KI-Umgebungs-Architekt & Smart MCP-Provisioner Guide (`v1.1.0`)](docs/AI_ENVIRONMENT_ARCHITECT.md)** — Vollständige Anleitung zum 2-stufigen `/env-setup`-Workflow, Deep Stack Fingerprinting, allen 12 kuratierten MCP-Servern (+ Custom-MCPs), sicherem Multi-Client-Merging für 7 Clients, autonomem `env-architect`-Agenten (`gemini-4-neon`) und `zenit-ops init-ai`.
+- **[Antigravity, 19-Tool MCP-Server & Browser-QA Guide](docs/ANTIGRAVITY_MCP_BROWSER.md)** — Schritt-für-Schritt-Anleitung für Gemini 4 Neon + Hydrogen, 4-/5-Agenten-Pipelines, MCP-Anbindung (Antigravity, Claude Code, Codex, Gemini CLI, Cursor) und lokale E2E-/QA-Browser-Agenten.
 
 ---
 

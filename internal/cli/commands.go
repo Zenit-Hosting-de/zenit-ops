@@ -22,7 +22,7 @@ import (
 
 const defaultDaemonPort = 3333
 
-// Run dispatches Zenit Ops CLI subcommands (doctor, graph, optimize, handoff, mcp, mcp-config, help / --help-cli).
+// Run dispatches Zenit Ops CLI subcommands (doctor, graph, optimize, init-ai, handoff, mcp, mcp-config, help / --help-cli).
 // If args is empty, starts with an unrecognized flag (-...), or uses an unknown subcommand,
 // Run returns (false, 0) so cmd/zenit-ops/main.go can fall through to standard flag parsing.
 func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (handled bool, exitCode int) {
@@ -48,6 +48,8 @@ func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (hand
 		return true, runGraph(args[1:], stdout, stderr)
 	case "optimize":
 		return true, runOptimize(args[1:], stdout, stderr)
+	case "init-ai":
+		return true, runInitAI(args[1:], stdout, stderr, dataDir)
 	case "handoff":
 		return true, runHandoff(args[1:], stdout, stderr, dataDir)
 	case "mcp":
@@ -626,13 +628,19 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       Readiness-Score vorher/nachher und schützt .claude/ & CLAUDE.md strikt.
       Mit --hook wird zusätzlich der post-commit Refresh-Hook installiert.
 
+  zenit-ops init-ai [pfad] [--stack <csv>] [--hint "..."] [--dev-url <url>]
+      [--clients <csv>] [--mcps <csv>] [--hook] [--dry-run]
+      Erkennt den Projekt-Stack, generiert .agents/-Regeln, Subagents,
+      Multi-Client MCP-Konfigurationen (Standard: agents,cursor) sowie den
+      Code Knowledge Graph und schützt .claude/ & CLAUDE.md strikt.
+
   zenit-ops handoff [pfad] [--title "..."] [--summary "..."]
       Sammelt Live-Git-Status & Code-Graph-Hotspots, speichert ein kompaktes
       Session-Handoff und synchronisiert .agents/HANDOFF.md.
 
   zenit-ops mcp [--workspace <pfad>]
-      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (9 Tools für
-      Code-Graph, Langzeit-Speicher, Handoffs & Kanban-Tasks).
+      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (19 Tools für
+      Code-Graph, Langzeit-Speicher, Handoffs, Kanban, Browser-QA & KI-Umgebung).
 
   zenit-ops mcp-config [pfad] [--client antigravity|claude-code|codex|gemini-cli|cursor]
       Gibt fertige MCP-Konfigurations-Snippets zum Einfügen aus.

@@ -71,6 +71,13 @@ export const routes: Routes = [
       ),
   },
   {
+    path: 'env-setup',
+    loadComponent: () =>
+      import('./features/env-setup/env-setup.component').then(
+        (m) => m.EnvSetupComponent,
+      ),
+  },
+  {
     path: 'rules',
     loadComponent: () =>
       import('./features/rules/rules.component').then(

@@ -23,8 +23,8 @@ import (
 
 func TestCatalogAndBuildInfo(t *testing.T) {
 	catalog := Catalog()
-	if len(catalog) != 17 {
-		t.Fatalf("expected 17 tools in catalog, got %d", len(catalog))
+	if len(catalog) != 19 {
+		t.Fatalf("expected 19 tools in catalog, got %d", len(catalog))
 	}
 
 	expectedTools := map[string]string{
@@ -45,6 +45,8 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 		"zenit_browser_screenshot": "Browser & QA",
 		"zenit_browser_console":    "Browser & QA",
 		"zenit_browser_test":       "Browser & QA",
+		"zenit_env_analyze":        "KI-Umgebung",
+		"zenit_env_status":         "KI-Umgebung",
 	}
 	seen := make(map[string]bool, len(catalog))
 	for _, item := range catalog {
@@ -81,8 +83,8 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 	if len(info.Args) != 3 || info.Args[0] != "mcp" || info.Args[1] != "--workspace" || info.Args[2] != "/srv/projects/my app" {
 		t.Fatalf("unexpected args: %#v", info.Args)
 	}
-	if len(info.Tools) != 17 {
-		t.Fatalf("expected 17 tools in Info, got %d", len(info.Tools))
+	if len(info.Tools) != 19 {
+		t.Fatalf("expected 19 tools in Info, got %d", len(info.Tools))
 	}
 
 	requiredKeys := []string{"antigravity", "claude-code", "codex", "gemini-cli", "cursor"}
@@ -386,8 +388,8 @@ func TestServeStdioEndToEnd(t *testing.T) {
 	listResp := readResp()
 	listRes := listResp["result"].(map[string]any)
 	toolsSlice := listRes["tools"].([]any)
-	if len(toolsSlice) != 17 {
-		t.Fatalf("expected 17 tools from tools/list, got %d", len(toolsSlice))
+	if len(toolsSlice) != 19 {
+		t.Fatalf("expected 19 tools from tools/list, got %d", len(toolsSlice))
 	}
 	listedNames := make(map[string]bool, len(toolsSlice))
 	for _, rawTool := range toolsSlice {
@@ -402,7 +404,7 @@ func TestServeStdioEndToEnd(t *testing.T) {
 			t.Fatalf("tool %v missing properties object in inputSchema", toolObj["name"])
 		}
 	}
-	for _, wantBrowserTool := range []string{
+	for _, wantTool := range []string{
 		"zenit_browser_navigate",
 		"zenit_browser_dom",
 		"zenit_browser_click",
@@ -411,9 +413,11 @@ func TestServeStdioEndToEnd(t *testing.T) {
 		"zenit_browser_screenshot",
 		"zenit_browser_console",
 		"zenit_browser_test",
+		"zenit_env_analyze",
+		"zenit_env_status",
 	} {
-		if !listedNames[wantBrowserTool] {
-			t.Fatalf("tools/list missing expected browser tool %q", wantBrowserTool)
+		if !listedNames[wantTool] {
+			t.Fatalf("tools/list missing expected tool %q", wantTool)
 		}
 	}
 
@@ -541,6 +545,56 @@ func TestServeStdioEndToEnd(t *testing.T) {
 	gotTask, ok := reloadedTasks.Get(ws.ID, taskA.ID)
 	if !ok || gotTask.Status != tasks.StatusInProgress || gotTask.Priority != tasks.PriorityHigh {
 		t.Fatalf("task update not persisted on disk: ok=%v task=%+v", ok, gotTask)
+	}
+
+	// 13b. zenit_env_analyze over stdio
+	analyzeText, isErr := callTool(130, "zenit_env_analyze", map[string]any{
+		"projectHint":    "Go Backend Service mit PostgreSQL",
+		"selectedStacks": []string{"go", "postgres"},
+	})
+	if isErr {
+		t.Fatalf("zenit_env_analyze unexpected error: %s", analyzeText)
+	}
+	var analyzeRes envAnalyzeResponse
+	if err := json.Unmarshal([]byte(analyzeText), &analyzeRes); err != nil {
+		t.Fatalf("unmarshal zenit_env_analyze result: %v\n%s", err, analyzeText)
+	}
+	if analyzeRes.ProjectType == "" || len(analyzeRes.Languages) == 0 || len(analyzeRes.Databases) == 0 {
+		t.Fatalf("unexpected zenit_env_analyze profile: %+v", analyzeRes)
+	}
+	if len(analyzeRes.RecommendedMCPs) == 0 || len(analyzeRes.RecommendedMCPIDs) == 0 {
+		t.Fatalf("expected recommended MCPs from zenit_env_analyze: %+v", analyzeRes)
+	}
+	if !strings.Contains(analyzeText, "zenit-ops") || !strings.Contains(analyzeText, "postgres") {
+		t.Fatalf("expected zenit-ops and postgres recommendations, got:\n%s", analyzeText)
+	}
+	if len(analyzeRes.RecommendedRules) == 0 || len(analyzeRes.RecommendedAgents) == 0 {
+		t.Fatalf("expected recommended rules and subagents, got: %+v", analyzeRes)
+	}
+	if !analyzeRes.ClaudeProtected {
+		t.Fatalf("expected claudeProtected=true in zenit_env_analyze")
+	}
+
+	// 13c. zenit_env_status over stdio
+	statusText, isErr := callTool(131, "zenit_env_status", nil)
+	if isErr {
+		t.Fatalf("zenit_env_status unexpected error: %s", statusText)
+	}
+	var statusRes envStatusResponse
+	if err := json.Unmarshal([]byte(statusText), &statusRes); err != nil {
+		t.Fatalf("unmarshal zenit_env_status result: %v\n%s", err, statusText)
+	}
+	if statusRes.ReadinessGrade == "" || len(statusRes.MCPClients) < 7 {
+		t.Fatalf("unexpected zenit_env_status response: %+v", statusRes)
+	}
+	if !statusRes.Agents.HasMemory {
+		t.Fatalf("expected hasMemoryMd=true after zenit_memory_save, got: %+v", statusRes.Agents)
+	}
+	if len(statusRes.Recommendations) == 0 {
+		t.Fatalf("expected actionable recommendations in zenit_env_status, got none")
+	}
+	if !statusRes.ClaudeProtected {
+		t.Fatalf("expected claudeProtected=true in zenit_env_status")
 	}
 
 	// 14. Tool validation errors return isError: true
@@ -1054,3 +1108,179 @@ func (s *Store) FindUser(user string) bool {
 	}
 	return root
 }
+
+func TestServeStdioEnvToolsEndToEnd(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	dataDir := t.TempDir()
+	repoDir := t.TempDir()
+
+	fixtureFiles := map[string]string{
+		"frontend/package.json": `{
+  "name": "zenit-web",
+  "dependencies": {
+    "@angular/core": "^22.0.0",
+    "@zenit-hosting/zenit-ui": "^1.2.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0"
+  }
+}`,
+		"backend/go.mod":                   "module example.com/zenit-api\n\ngo 1.24.0\n\nrequire github.com/jackc/pgx/v5 v5.7.0\n",
+		".agents/AGENTS.md":                "# Agents\n",
+		".agents/CONTRACTS.md":             "# Contracts\n",
+		".agents/HANDOFF.md":               "# Handoff\n",
+		".agents/memory.md":                "# Memory\n",
+		".agents/mcp.json":                 `{"mcpServers":{"zenit-ops":{"command":"zenit-ops","args":["mcp"]}}}` + "\n",
+		".agents/rules/angular-zenit.md":   "# Angular Zenit UI\n",
+		".agents/rules/go-backend.md":      "# Go Backend\n",
+		".agents/agents/frontend-dev.md":   "# Frontend Dev\n",
+		".agents/agents/backend-dev.md":    "# Backend Dev\n",
+		".agents/agents/qa-browser.md":     "# QA Browser\n",
+		".claude/settings.json":            `{"keep":"strictly-untouched"}` + "\n",
+		"CLAUDE.md":                        "# Protected\n",
+	}
+	for rel, content := range fixtureFiles {
+		full := filepath.Join(repoDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+
+	srv, err := NewServer(Options{
+		DataDir:       dataDir,
+		WorkspacePath: repoDir,
+		Version:       "0.12.0-test",
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	inReader, inWriter := io.Pipe()
+	outReader, outWriter := io.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	serveErrCh := make(chan error, 1)
+	go func() {
+		serveErrCh <- srv.ServeStdio(ctx, inReader, outWriter)
+		_ = outWriter.Close()
+	}()
+
+	scanner := bufio.NewScanner(outReader)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxScanToken)
+
+	callTool := func(id int, name string, args map[string]any) (string, bool) {
+		t.Helper()
+		params := map[string]any{"name": name}
+		if args != nil {
+			params["arguments"] = args
+		}
+		raw, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id,
+			"method":  "tools/call",
+			"params":  params,
+		})
+		if _, err := io.WriteString(inWriter, string(raw)+"\n"); err != nil {
+			t.Fatalf("write request: %v", err)
+		}
+		if !scanner.Scan() {
+			t.Fatalf("scanner ended: %v", scanner.Err())
+		}
+		var resp map[string]any
+		if err := json.Unmarshal(scanner.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal resp: %v", err)
+		}
+		res := resp["result"].(map[string]any)
+		content := res["content"].([]any)
+		first := content[0].(map[string]any)
+		return first["text"].(string), res["isError"].(bool)
+	}
+
+	analyzeText, isErr := callTool(1, "zenit_env_analyze", map[string]any{
+		"projectHint": "Angular Frontend mit Go API",
+	})
+	if isErr {
+		t.Fatalf("zenit_env_analyze failed: %s", analyzeText)
+	}
+	var analyzeRes envAnalyzeResponse
+	if err := json.Unmarshal([]byte(analyzeText), &analyzeRes); err != nil {
+		t.Fatalf("unmarshal analyze: %v\n%s", err, analyzeText)
+	}
+	if !strings.Contains(analyzeRes.ProjectType, "Angular") || !strings.Contains(analyzeRes.ProjectType, "Go") {
+		t.Fatalf("expected Angular+Go projectType, got %q", analyzeRes.ProjectType)
+	}
+	if analyzeRes.DevServerURL == "" {
+		t.Fatalf("expected detected devServerUrl, got empty")
+	}
+	hasAngularCLI := false
+	hasZenitOps := false
+	for _, m := range analyzeRes.RecommendedMCPs {
+		if m.ID == "angular-cli" && m.Reason != "" {
+			hasAngularCLI = true
+		}
+		if m.ID == "zenit-ops" && m.Reason != "" {
+			hasZenitOps = true
+		}
+	}
+	if !hasAngularCLI || !hasZenitOps {
+		t.Fatalf("expected zenit-ops and angular-cli with reasons, got: %+v", analyzeRes.RecommendedMCPs)
+	}
+
+	statusText, isErr := callTool(2, "zenit_env_status", map[string]any{})
+	if isErr {
+		t.Fatalf("zenit_env_status failed: %s", statusText)
+	}
+	var statusRes envStatusResponse
+	if err := json.Unmarshal([]byte(statusText), &statusRes); err != nil {
+		t.Fatalf("unmarshal status: %v\n%s", err, statusText)
+	}
+	if statusRes.Agents.RulesCount != 2 || statusRes.Agents.AgentsCount != 3 {
+		t.Fatalf("expected 2 rules and 3 agents, got: %+v", statusRes.Agents)
+	}
+	if !statusRes.Agents.HasAgentsMD || !statusRes.Agents.HasContracts || !statusRes.Agents.HasHandoff || !statusRes.Agents.HasMemory || !statusRes.Agents.HasMCPConfig {
+		t.Fatalf("expected all core .agents files detected, got: %+v", statusRes.Agents)
+	}
+	if statusRes.ConfiguredClients != 1 {
+		t.Fatalf("expected exactly 1 configured MCP client (.agents/mcp.json), got %d (%+v)", statusRes.ConfiguredClients, statusRes.MCPClients)
+	}
+	agentsExists := false
+	cursorExists := true
+	for _, c := range statusRes.MCPClients {
+		if c.ID == "agents" {
+			agentsExists = c.Exists
+		}
+		if c.ID == "cursor" {
+			cursorExists = c.Exists
+		}
+	}
+	if !agentsExists || cursorExists {
+		t.Fatalf("expected agents.exists=true and cursor.exists=false, got: %+v", statusRes.MCPClients)
+	}
+
+	// Verify .claude/ and CLAUDE.md remain completely untouched
+	claudeSettings, err := os.ReadFile(filepath.Join(repoDir, ".claude", "settings.json"))
+	if err != nil || string(claudeSettings) != "{\"keep\":\"strictly-untouched\"}\n" {
+		t.Fatalf(".claude/settings.json was modified: %q (err=%v)", string(claudeSettings), err)
+	}
+	claudeMD, err := os.ReadFile(filepath.Join(repoDir, "CLAUDE.md"))
+	if err != nil || string(claudeMD) != "# Protected\n" {
+		t.Fatalf("CLAUDE.md was modified: %q (err=%v)", string(claudeMD), err)
+	}
+
+	_ = inWriter.Close()
+	select {
+	case err := <-serveErrCh:
+		if err != nil {
+			t.Fatalf("ServeStdio returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ServeStdio did not exit cleanly")
+	}
+}
+

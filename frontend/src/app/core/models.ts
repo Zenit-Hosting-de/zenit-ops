@@ -1213,6 +1213,160 @@ export interface BrowserTestRunResult {
   createdAt: string;
 }
 
+// --- v1.1.0: Autonomous AI Environment Architect & Smart MCP Provisioner ---
+
+export interface EnvStackPreset {
+  id: string;
+  label: string;
+  category: string;
+  description: string;
+  frameworks: string[];
+  languages: string[];
+  defaultDevUrl?: string;
+  defaultBuild?: string;
+  defaultTest?: string;
+  recommendedMcp: string[];
+}
+
+export interface DetectedTech {
+  id: string;
+  name: string;
+  category: string;
+  version?: string;
+  confidence: 'high' | 'medium' | 'user_override';
+  evidence?: string;
+}
+
+export interface LayerProfile {
+  layerId: string;
+  layerName: string;
+  role?: string;
+  repoPath: string;
+  primaryStack: string;
+  languages: string[];
+  frameworks: string[];
+  databases: string[];
+  devops: string[];
+  testing: string[];
+  packageManager?: string;
+  devServerUrl?: string;
+  buildCommand?: string;
+  testCommand?: string;
+  techs: DetectedTech[];
+}
+
+export interface ProjectProfile {
+  workspaceId: string;
+  workspaceName: string;
+  rootPath: string;
+  summary: string;
+  projectType: string;
+  userDescription?: string;
+  selectedStacks: string[];
+  languages: string[];
+  frameworks: string[];
+  databases: string[];
+  devops: string[];
+  testing: string[];
+  hasFrontend: boolean;
+  hasBackend: boolean;
+  hasGitHub: boolean;
+  hasDocker: boolean;
+  hasKubernetes: boolean;
+  devServerUrl?: string;
+  techs: DetectedTech[];
+  layers: LayerProfile[];
+  detectedAt: string;
+}
+
+export interface MCPServerSpec {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  reason?: string;
+  transport: 'stdio' | 'http';
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+  requiredEnv?: string[];
+  url?: string;
+  triggers?: string[];
+  selectedByDefault: boolean;
+  requiresNode?: boolean;
+  installedLocally?: boolean;
+}
+
+export interface MCPClientTarget {
+  id: string;
+  label: string;
+  scope: 'workspace' | 'user';
+  configPath: string;
+  format: 'json' | 'toml';
+  exists: boolean;
+  safeDefault: boolean;
+  description: string;
+}
+
+export interface PlannedFile {
+  path: string;
+  action: 'create' | 'merge' | 'update' | 'skip';
+  category: string;
+  summary: string;
+  preview?: string;
+  protected?: boolean;
+}
+
+export interface EnvArchAnalyzeResult {
+  profile: ProjectProfile;
+  recommendedMcps: MCPServerSpec[];
+  availableClients: MCPClientTarget[];
+  plannedFiles: PlannedFile[];
+  recommendedRules: string[];
+  recommendedAgents: string[];
+  recommendedLayers?: LayerConfig[];
+  stackPresets: EnvStackPreset[];
+  claudeProtectedMsg: string;
+}
+
+export interface EnvArchApplyRequest {
+  projectHint?: string;
+  selectedStacks?: string[];
+  devServerUrl?: string;
+  selectedMcpIds?: string[];
+  customMcps?: MCPServerSpec[];
+  targetClients?: string[];
+  buildCodeGraph?: boolean;
+  installGitHook?: boolean;
+  seedMemory?: boolean;
+  applyPolicyPreset?: boolean;
+  dryRun?: boolean;
+}
+
+export interface EnvArchApplyResult {
+  workspaceId: string;
+  profile: ProjectProfile;
+  dryRun: boolean;
+  appliedMcps: MCPServerSpec[];
+  writtenClients: string[];
+  files: PlannedFile[];
+  createdCount: number;
+  updatedCount: number;
+  skippedCount: number;
+  memorySeededCount: number;
+  graphNodes: number;
+  graphEdges: number;
+  readinessScore: number;
+  readinessGrade: string;
+  message: string;
+}
+
+export interface EnvArchCatalog {
+  stacks: EnvStackPreset[];
+  mcpServers: MCPServerSpec[];
+}
+
+
 
 
 

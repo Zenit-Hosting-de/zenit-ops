@@ -27,6 +27,10 @@ import {
   DiffReviewReport,
   DirEntry,
   DiscoveredSSHKey,
+  EnvArchAnalyzeResult,
+  EnvArchApplyRequest,
+  EnvArchApplyResult,
+  EnvArchCatalog,
   FSBrowseResult,
   GitActionResult,
   GitHubIssue,
@@ -44,10 +48,12 @@ import {
   LayerRepoStatus,
   LinkedPRsResult,
   MCPInfo,
+  MCPServerSpec,
   MemoryEntry,
   MemoryEntryType,
   PipelineReview,
   PipelineRun,
+  PlannedFile,
   PolicyConfig,
   ProjectBlueprint,
   ProjectScript,
@@ -1124,6 +1130,57 @@ export class ApiService {
     return firstValueFrom(
       this.http.post<{ job: Job; smokeRun?: BrowserTestRunResult; runtime: WorkspaceRuntimeState }>(
         `/api/workspaces/${workspaceId}/browser/qa-agent`,
+        payload,
+      ),
+    );
+  }
+
+  // --- v1.1.0: Autonomous AI Environment Architect & Smart MCP Provisioner ---
+
+  getEnvArchCatalog(): Promise<EnvArchCatalog> {
+    return firstValueFrom(this.http.get<EnvArchCatalog>('/api/envarch/catalog'));
+  }
+
+  analyzeEnvArch(
+    workspaceId: string,
+    payload: { projectHint?: string; selectedStacks?: string[]; devServerUrl?: string } = {},
+  ): Promise<EnvArchAnalyzeResult> {
+    return firstValueFrom(
+      this.http.post<EnvArchAnalyzeResult>(`/api/workspaces/${workspaceId}/envarch/analyze`, payload),
+    );
+  }
+
+  applyEnvArch(workspaceId: string, payload: EnvArchApplyRequest): Promise<EnvArchApplyResult> {
+    return firstValueFrom(
+      this.http.post<EnvArchApplyResult>(`/api/workspaces/${workspaceId}/envarch/apply`, payload),
+    );
+  }
+
+  launchAIEnvSetup(
+    workspaceId: string,
+    payload: EnvArchApplyRequest & { goal?: string; provider?: string; model?: string; effort?: string },
+  ): Promise<{ apply: EnvArchApplyResult; job: Job; runtime: WorkspaceRuntimeState }> {
+    return firstValueFrom(
+      this.http.post<{ apply: EnvArchApplyResult; job: Job; runtime: WorkspaceRuntimeState }>(
+        `/api/workspaces/${workspaceId}/envarch/ai-setup`,
+        payload,
+      ),
+    );
+  }
+
+  previewEnvArchMCP(
+    workspaceId: string,
+    payload: {
+      selectedMcpIds?: string[];
+      customMcps?: MCPServerSpec[];
+      targetClients?: string[];
+      selectedStacks?: string[];
+      projectHint?: string;
+    },
+  ): Promise<{ files: PlannedFile[]; mcps: MCPServerSpec[] }> {
+    return firstValueFrom(
+      this.http.post<{ files: PlannedFile[]; mcps: MCPServerSpec[] }>(
+        `/api/workspaces/${workspaceId}/envarch/mcp-preview`,
         payload,
       ),
     );

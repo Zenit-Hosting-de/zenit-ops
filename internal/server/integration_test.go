@@ -695,17 +695,17 @@ func TestIntegrationFullWorkstationAPI(t *testing.T) {
 		t.Fatalf("expected 0 automation schedules after delete, got %d", len(listAutoAfter.Schedules))
 	}
 
-	// 11. GET /api/mcp/info -> returns all 17 MCP tools (including all 8 zenit_browser_* tools) and all 5 client config snippets
+	// 11. GET /api/mcp/info -> returns all 19 MCP tools (including all 8 zenit_browser_* + 2 zenit_env_* tools) and all 5 client config snippets
 	mcpRaw := env.doJSON(t, http.MethodGet, "/api/mcp/info?workspaceId="+wsID, nil, http.StatusOK)
 	mcpInfo := decodeJSON[mcp.Info](t, mcpRaw)
-	if len(mcpInfo.Tools) != 17 {
-		t.Fatalf("expected 17 MCP tools, got %d", len(mcpInfo.Tools))
+	if len(mcpInfo.Tools) != 19 {
+		t.Fatalf("expected 19 MCP tools, got %d", len(mcpInfo.Tools))
 	}
 	toolSet := make(map[string]bool, len(mcpInfo.Tools))
 	for _, tool := range mcpInfo.Tools {
 		toolSet[tool.Name] = true
 	}
-	wantBrowserTools := []string{
+	wantTools := []string{
 		"zenit_browser_navigate",
 		"zenit_browser_dom",
 		"zenit_browser_click",
@@ -714,10 +714,12 @@ func TestIntegrationFullWorkstationAPI(t *testing.T) {
 		"zenit_browser_screenshot",
 		"zenit_browser_console",
 		"zenit_browser_test",
+		"zenit_env_analyze",
+		"zenit_env_status",
 	}
-	for _, name := range wantBrowserTools {
+	for _, name := range wantTools {
 		if !toolSet[name] {
-			t.Fatalf("missing expected MCP browser tool %q in /api/mcp/info", name)
+			t.Fatalf("missing expected MCP tool %q in /api/mcp/info", name)
 		}
 	}
 	wantSnippetClients := []string{"antigravity", "claude-code", "codex", "gemini-cli", "cursor"}

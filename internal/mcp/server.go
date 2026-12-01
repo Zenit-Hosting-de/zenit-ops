@@ -458,9 +458,41 @@ var toolCatalog = []toolDefinition{
 			"required": []string{"url"},
 		},
 	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_env_analyze",
+			Category:    "KI-Umgebung",
+			Description: "Analysiert den Workspace-Stack (Frameworks, Sprachen, Datenbanken, Dev-Server) und liefert passende MCP-Server-Empfehlungen, .agents/-Regeln und Subagent-Personas als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"projectHint": map[string]any{
+					"type":        "string",
+					"description": "Optionale Freitext-Beschreibung des Projekts oder Ziel-Stacks (z. B. \"Angular Frontend mit Go API und PostgreSQL\").",
+				},
+				"selectedStacks": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Optionale explizite Stack-IDs (z. B. [\"angular\", \"go\", \"postgres\"]).",
+				},
+			},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_env_status",
+			Category:    "KI-Umgebung",
+			Description: "Prüft den aktuellen AI-Readiness-Status des Workspaces (Score/Note, konfigurierte MCP-Client-Dateien, .agents/-Regeln & Subagents sowie konkrete Empfehlungen) als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{},
+		},
+	},
 }
 
-// Catalog returns metadata for all 17 native Zenit Ops MCP tools.
+// Catalog returns metadata for all 19 native Zenit Ops MCP tools.
 func Catalog() []ToolInfo {
 	out := make([]ToolInfo, len(toolCatalog))
 	for i, def := range toolCatalog {
@@ -993,6 +1025,10 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 		return s.toolBrowserConsole(rawArgs)
 	case "zenit_browser_test":
 		return s.toolBrowserTest(ctx, rawArgs)
+	case "zenit_env_analyze":
+		return s.toolEnvAnalyze(rawArgs)
+	case "zenit_env_status":
+		return s.toolEnvStatus(rawArgs)
 	default:
 		return toolError(fmt.Sprintf("Unbekanntes Tool: %s", name))
 	}

@@ -24,6 +24,7 @@ const NAVIGATION_ROUTES: Readonly<Record<string, string>> = {
   '5': '/graph',
   '6': '/automations',
   '7': '/telemetry',
+  '8': '/env-setup',
 };
 
 @Component({
@@ -425,6 +426,13 @@ export class ShortcutsModalComponent {
       route: '/telemetry',
       icon: 'monitoring',
     },
+    {
+      keys: ['Alt', '8'],
+      label: 'KI-Umgebungs-Architekt',
+      description: 'Stack-Erkennung, Auto-MCP-Provisionierung & KI-Architekt (/env-setup)',
+      route: '/env-setup',
+      icon: 'auto_awesome',
+    },
   ];
 
   open(): void {
@@ -490,12 +498,12 @@ export class ShortcutsModalComponent {
   }
 
   private extractShortcutDigit(event: KeyboardEvent): string | null {
-    if (event.key >= '1' && event.key <= '7') {
+    if (event.key >= '1' && event.key <= '8') {
       return event.key;
     }
     if (event.code.startsWith('Digit') && event.code.length === 6) {
       const ch = event.code.charAt(5);
-      if (ch >= '1' && ch <= '7') {
+      if (ch >= '1' && ch <= '8') {
         return ch;
       }
     }

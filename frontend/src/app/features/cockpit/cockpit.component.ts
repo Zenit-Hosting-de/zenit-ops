@@ -42,7 +42,7 @@ import {
 } from '../../core/models';
 
 interface CockpitPlaybook {
-  id: 'pipeline' | 'chat' | 'graph' | 'optimize' | 'handoff' | 'telemetry';
+  id: 'env-setup' | 'pipeline' | 'chat' | 'graph' | 'optimize' | 'handoff' | 'telemetry';
   icon: string;
   title: string;
   description: string;
@@ -64,6 +64,17 @@ interface DailyLoopStep {
 }
 
 const PLAYBOOKS: readonly CockpitPlaybook[] = [
+  {
+    id: 'env-setup',
+    icon: 'auto_awesome',
+    title: 'KI-Umgebung & MCPs automatisch einrichten',
+    description:
+      'Erkennt Angular, React, Go, Python usw., trägt passende MCP-Server ein und lässt eine KI Kontext, Regeln & Subagents kalibrieren.',
+    badge: 'Auto-MCP + KI',
+    badgeStatus: 'info',
+    ctaLabel: 'KI-Umgebungs-Architekt öffnen',
+    route: '/env-setup',
+  },
   {
     id: 'pipeline',
     icon: 'alt_route',
@@ -485,6 +496,11 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
           Aktualisieren
         </button>
 
+        <a zBtn="secondary" size="sm" routerLink="/env-setup">
+          <z-icon name="auto_awesome" size="sm" />
+          KI-Umgebungs-Architekt
+        </a>
+
         <a zBtn="secondary" size="sm" routerLink="/setup">
           <z-icon name="add_circle" size="sm" />
           + Projekt &amp; Session
@@ -670,10 +686,10 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
           </div>
         }
 
-        <!-- 3. Was möchtest du jetzt tun? — 6 fertige 1-Klick Playbooks -->
+        <!-- 3. Was möchtest du jetzt tun? — fertige 1-Klick Playbooks -->
         <z-panel title="Was möchtest du jetzt tun?" headingLevel="2">
           <div class="z-cluster" zPanelActions>
-            <z-badge status="neutral">6 Schnellaktionen · {{ ws.name }}</z-badge>
+            <z-badge status="neutral">{{ playbooks.length }} Schnellaktionen · {{ ws.name }}</z-badge>
           </div>
 
           <div class="cp-playbook-grid">
