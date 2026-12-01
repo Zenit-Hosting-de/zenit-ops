@@ -30,7 +30,14 @@ import {
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
-import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core/models';
+import {
+  LayerConfig,
+  LayerExecution,
+  LayerState,
+  LinkedPRsResult,
+  PipelineReview,
+  PipelineRun,
+} from '../../core/models';
 
 @Component({
   selector: 'app-pipelines',
@@ -57,13 +64,17 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <z-page-header
-      title="Pipelines & Ebenen"
-      [sub]="state.selectedWorkspace() ? 'Multi-Layer-Orchestrierung für ' + state.selectedWorkspace()!.name + ' (ephemere Agent-Sessions)' : 'Konfigurierbarer Layer-Graph & ephemere Multi-Agent-Pipelines'"
+      title="Pipelines &amp; Multi-Agent-Workflow"
+      [sub]="state.selectedWorkspace() ? 'Parallele Multi-Repo-Orchestrierung für ' + state.selectedWorkspace()!.name + ' (isolierte git worktrees + Cross-Repo PRs)' : 'Konfigurierbarer Layer-Graph & ephemere Multi-Agent-Pipelines'"
     >
       @if (state.selectedWorkspace(); as ws) {
-        <button zBtn="secondary" size="sm" (click)="applyFullstackPreset()">
+        <button zBtn="secondary" size="sm" (click)="applyZenitHostingPreset()">
           <z-icon name="auto_fix_high" size="sm" />
-          Preset: Fullstack + UI-Lib (Backend → Frontend ↔ zenit-ui)
+          Preset: Zenit-Hosting (4 Agenten: Backend → Frontend + Daemon ↔ zenit-ui)
+        </button>
+        <button zBtn="ghost" size="sm" (click)="addQuickWorker()">
+          <z-icon name="add" size="sm" />
+          + Worker hinzufügen
         </button>
         @if (activeRun(); as run) {
           @if (isRunActive(run)) {
@@ -78,15 +89,15 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
 
     @if (!state.selectedWorkspace()) {
       <z-empty-state title="Kein Workspace ausgewählt">
-        Wähle links einen Workspace aus oder lege unter „Repos &amp; Git“ ein lokales Repository an.
-        <a zBtn="primary" routerLink="/repos" zEmptyAction>Workspace hinzufügen</a>
+        Wähle links einen Workspace aus oder richte ein Multi-Repo-Projekt im Assistenten ein.
+        <a zBtn="primary" routerLink="/setup" zEmptyAction>Multi-Repo Projekt einrichten</a>
       </z-empty-state>
     } @else {
       @let ws = state.selectedWorkspace()!;
 
       <!-- Prominent Approval Banner when a layer awaits explicit approval -->
       @if (activeRun(); as run) {
-        @if (run.status === 'AWAITING_APPROVAL' && run.pendingApproval; as ap) {
+        @if (run.pendingApproval; as ap) {
           <section class="ops-approval-banner" role="region" aria-label="Upstream-Freigabe erforderlich">
             <div class="ops-pipe-node__head">
               <div class="z-cluster">
@@ -108,7 +119,7 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
             <div class="z-cluster">
               <button zBtn="primary" size="sm" [loading]="acting()" (click)="decideApproval(run.id, true)">
                 <z-icon name="check_circle" size="sm" />
-                Auf Feature-Branch starten
+                Auf Feature-Branch / Worktree starten
               </button>
               <button zBtn="danger" size="sm" [loading]="acting()" (click)="decideApproval(run.id, false)">
                 <z-icon name="cancel" size="sm" />
@@ -118,10 +129,43 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
           </section>
         }
 
+        <!-- Interactive Human-in-the-Loop Banner when an agent is BLOCKED with a question -->
         @if (run.status === 'BLOCKED' && run.blockedReason) {
-          <z-alert status="warning" [title]="'Pipeline blockiert auf Ebene ' + (run.blockedLayer || '')">
-            {{ run.blockedReason }}
-          </z-alert>
+          <section class="ops-approval-banner" role="region" aria-label="Agent-Rückfrage beantworten">
+            <div class="ops-pipe-node__head">
+              <div class="z-cluster">
+                <z-badge status="warning" [dot]="true">RÜCKFRAGE (HUMAN-IN-THE-LOOP)</z-badge>
+                <span class="title-sm">Ebene: {{ run.blockedLayer || 'Agent' }}</span>
+              </div>
+              <span class="caption z-muted">Antwort senden → Session läuft nahtlos weiter</span>
+            </div>
+
+            <p class="body-sm" style="margin: 0;">
+              <strong>Frage des Agenten:</strong> {{ run.blockedReason }}
+            </p>
+
+            <form class="z-stack" (ngSubmit)="submitHumanAnswer(run.id, run.blockedLayer || '')">
+              <z-field label="Deine Antwort / Entscheidung" for="hitl-answer">
+                <textarea
+                  zInput
+                  id="hitl-answer"
+                  name="humanAnswer"
+                  rows="2"
+                  [(ngModel)]="humanAnswer"
+                  placeholder="z. B. Nutze 5s Heartbeat-Intervall mit Exponential Backoff und dokumentiere das Feld in CONTRACTS.md"
+                ></textarea>
+              </z-field>
+              <div class="z-cluster">
+                <button zBtn="primary" size="sm" type="submit" [loading]="acting()">
+                  <z-icon name="send" size="sm" />
+                  Antwort senden &amp; Agent fortsetzen
+                </button>
+                <button zBtn="secondary" size="sm" type="button" [loading]="acting()" (click)="retryLayer(run.id, run.blockedLayer || '')">
+                  Ohne Antwort neu versuchen
+                </button>
+              </div>
+            </form>
+          </section>
         }
 
         @if (run.status === 'ABORTED' && run.abortReason) {
@@ -131,7 +175,7 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
         }
       }
 
-      <z-tab-group ariaLabel="Pipeline Ansichten" [(value)]="activeTab">
+      <z-tab-group ariaLabel="Pipeline Ansichten" [(value)]="activeTab" (valueChange)="onTabChange($event)">
         <!-- TAB 1: Live Pipeline View -->
         <z-tab-panel value="live" label="Live-Pipeline-View">
           <div class="z-stack" style="padding-top: var(--space-4);">
@@ -139,7 +183,7 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
             <z-panel title="Neue Multi-Layer-Pipeline starten">
               @if (layers().length === 0) {
                 <z-alert status="info" title="Noch keine Ebenen konfiguriert">
-                  Nutze oben das 1-Klick-Preset „Fullstack + UI-Lib (Backend → Frontend ↔ zenit-ui)“ oder wechsle zum Tab „Layer-Konfigurator“.
+                  Nutze oben das 1-Klick-Preset „Zenit-Hosting (4 Agenten: Backend → Frontend + Daemon ↔ zenit-ui)“ oder wechsle zum Tab „Layer-Konfigurator“.
                 </z-alert>
               } @else {
                 <form class="z-stack" (ngSubmit)="startPipeline()">
@@ -148,7 +192,7 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                       <z-select>
                         <select id="pipe-start-layer" name="startLayer" [(ngModel)]="startLayer">
                           @for (l of layers(); track l.id) {
-                            <option [value]="l.id">{{ l.name }} ({{ l.id }})</option>
+                            <option [value]="l.id">{{ l.name }} ({{ l.role || l.id }})</option>
                           }
                         </select>
                       </z-select>
@@ -159,7 +203,7 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                         <select
                           id="pipe-run-select"
                           [ngModel]="selectedRunId()"
-                          (ngModelChange)="selectedRunId.set($event)"
+                          (ngModelChange)="onSelectRun($event)"
                           name="selectedRun"
                         >
                           @if (state.activePipelineRuns().length === 0) {
@@ -177,7 +221,7 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                   <z-field
                     label="Ticket / Aufgabenbeschreibung"
                     for="pipe-ticket"
-                    hint="Jede Ebene startet eine frische, isolierte Agent-Session nur mit Ticket + kompaktem Contract-Diff."
+                    hint="Nachgelagerte Repos (Frontend, Daemon & alle Worker) starten nach API-Änderung automatisch PARALLEL in eigenen Worktrees."
                   >
                     <textarea
                       zInput
@@ -185,7 +229,7 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                       name="ticket"
                       rows="2"
                       [(ngModel)]="ticketPrompt"
-                      placeholder="z. B. Neuen Endpunkt für Server-Snapshots im Backend bauen und im Frontend mit Danger-Dialog anbinden"
+                      placeholder="z. B. Neuen Endpunkt für Server-Snapshots im Backend bauen, im Node-Daemon umsetzen und im Frontend mit zenit-ui anzeigen"
                     ></textarea>
                   </z-field>
 
@@ -194,23 +238,34 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                       <z-icon name="play_arrow" size="sm" />
                       Pipeline starten
                     </button>
+                    <z-toggle [(checked)]="useWorktrees" ariaLabel="Isolierte git worktrees verwenden" />
+                    <span class="body-sm z-muted">Isolierte <code>git worktree</code>s (Editor bleibt sauber)</span>
                     <z-toggle [(checked)]="autoRetry" ariaLabel="Automatischer Retry bei postHook-Fehler" />
-                    <span class="body-sm z-muted">Optional: 1× Auto-Retry bei fehlgeschlagenem postHook</span>
+                    <span class="body-sm z-muted">1× Auto-Retry bei Hook-Fehler</span>
                   </div>
                 </form>
               }
             </z-panel>
 
             <!-- Visual Connected Layer Chain -->
-            <z-panel title="Visuelle Ebenen-Kette">
+            <z-panel title="Visueller Multi-Agent-Graph (Parallel-Ausführung)">
               @if (activeRun(); as run) {
                 <div class="z-cluster" zPanelActions>
                   <z-badge [status]="runBadgeStatus(run.status)" [dot]="true">{{ run.status }}</z-badge>
+                  @if (run.activeLayers && run.activeLayers.length > 1) {
+                    <z-badge status="info">{{ run.activeLayers.length }} parallel aktiv</z-badge>
+                  }
+                  @if (run.useWorktrees) {
+                    <z-badge status="success">Worktrees aktiv</z-badge>
+                  }
                   <z-badge status="neutral">Hops: {{ run.hopCount }}/{{ run.maxHops }}</z-badge>
-                  <span class="caption z-mono z-muted">{{ run.id }}</span>
+                  <button zBtn="secondary" size="sm" (click)="openReviewTab()">
+                    Review &amp; PRs öffnen
+                  </button>
                 </div>
               } @else {
                 <div class="z-cluster" zPanelActions>
+                  <z-badge status="neutral">{{ layers().length }} Agenten konfiguriert</z-badge>
                   <z-badge status="neutral">Hops: 0/{{ maxHopsPreview() }}</z-badge>
                 </div>
               }
@@ -228,7 +283,7 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                             <div class="z-cluster">
                               <span class="title-sm">{{ l.name }}</span>
                               @if (l.role || exec?.role) {
-                                <z-badge status="neutral">{{ exec?.role || l.role }}</z-badge>
+                                <z-badge status="info">{{ exec?.role || l.role }}</z-badge>
                               }
                             </div>
                             <div class="caption z-mono z-subtle">{{ l.id }} · {{ exec?.provider || l.provider || ws.defaultProvider }}</div>
@@ -246,6 +301,9 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                             } @else if (l.autoBranchPrefix) {
                               <span class="z-mono z-subtle">Auto-Branch: {{ l.autoBranchPrefix }}*</span>
                             }
+                            @if (exec?.usingWorktree || l.useWorktree) {
+                              <z-badge status="success">Worktree</z-badge>
+                            }
                             @if (exec?.dirtyWarning) {
                               <z-badge status="warning">Dirty Tree</z-badge>
                             }
@@ -257,6 +315,9 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                             }
                             @if (exec?.contractChanged) {
                               <z-badge status="info">API geändert ({{ exec!.changedApiFiles?.length ?? 0 }})</z-badge>
+                            }
+                            @if (exec?.prUrl) {
+                              <a [href]="exec!.prUrl" target="_blank" rel="noopener noreferrer" class="caption z-mono">PR öffnen ↗</a>
                             }
                           </div>
 
@@ -277,7 +338,7 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                           @if (l.triggers.length > 0 || l.canRequest.length > 0) {
                             <div class="z-cluster z-subtle z-mono">
                               @if (l.triggers.length > 0) {
-                                <span>→ {{ l.triggers.join(', ') }}</span>
+                                <span>→ parallel: {{ l.triggers.join(', ') }}</span>
                               }
                               @if (l.canRequest.length > 0) {
                                 <span>↔ req: {{ l.canRequest.join(', ') }}</span>
@@ -313,7 +374,7 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                             @if (exec && (exec.status === 'FAILED_HOOK' || exec.status === 'FAILED' || exec.status === 'BLOCKED')) {
                               <button zBtn="primary" size="sm" [loading]="acting()" (click)="retryLayer(run.id, l.id)">
                                 <z-icon name="replay" size="sm" />
-                                Mit Fehler-Log neu versuchen (Retry)
+                                Retry mit Fehler-Log
                               </button>
                             }
                             @if (exec && (exec.status === 'RUNNING' || exec.status === 'HOOK_RUNNING' || exec.status === 'WAITING_UPSTREAM')) {
@@ -334,8 +395,36 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
               }
             </z-panel>
 
-            <!-- Transition History -->
+            <!-- Human-in-the-Loop Q&A Log -->
             @if (activeRun(); as run) {
+              @if (run.humanAnswers && run.humanAnswers.length > 0) {
+                <z-panel title="Beantwortete Agent-Rückfragen (Human-in-the-Loop)">
+                  <z-table-container ariaLabel="Beantwortete Rückfragen">
+                    <table zTable>
+                      <thead>
+                        <tr>
+                          <th>Zeit</th>
+                          <th>Ebene</th>
+                          <th>Rückfrage</th>
+                          <th>Deine Antwort</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        @for (qa of run.humanAnswers; track qa.timestamp + qa.layerId) {
+                          <tr>
+                            <td class="z-mono caption">{{ formatTime(qa.timestamp) }}</td>
+                            <td class="z-mono">{{ qa.layerId }}</td>
+                            <td>{{ qa.question }}</td>
+                            <td><strong>{{ qa.answer }}</strong></td>
+                          </tr>
+                        }
+                      </tbody>
+                    </table>
+                  </z-table-container>
+                </z-panel>
+              }
+
+              <!-- Transition History -->
               @if (run.history.length > 0) {
                 <z-panel title="Zustandsübergänge (Event-Bus-Protokoll)">
                   <z-table-container ariaLabel="Pipeline Zustandsübergänge">
@@ -368,13 +457,121 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
           </div>
         </z-tab-panel>
 
-        <!-- TAB 2: No-Code Layer Configurator -->
+        <!-- TAB 2: Cross-Repo Review Center & 1-Click Linked PRs -->
+        <z-tab-panel value="review" label="Cross-Repo Review & PRs">
+          <div class="z-stack" style="padding-top: var(--space-4);">
+            @if (!activeRun()) {
+              <z-alert status="info" title="Noch kein Pipeline-Run ausgewählt">
+                Starte zuerst eine Pipeline im Tab „Live-Pipeline-View“, um hier alle geänderten Repos gemeinsam zu prüfen und verknüpfte GitHub-PRs zu erstellen.
+              </z-alert>
+            } @else {
+              @let run = activeRun()!;
+              <z-panel [title]="'Cross-Repo Review-Center — ' + run.id">
+                <div class="z-cluster" zPanelActions>
+                  <button zBtn="secondary" size="sm" [loading]="loadingReview()" (click)="loadReview(run.id)">
+                    Diffs aktualisieren
+                  </button>
+                  <button zBtn="ghost" size="sm" [loading]="cleaningWorktrees()" (click)="cleanupWorktrees(run.id)">
+                    Worktrees aufräumen
+                  </button>
+                </div>
+
+                <div class="z-stack">
+                  <div class="ops-form-row">
+                    <z-field label="Optionales PR-Titel-Präfix" for="pr-prefix">
+                      <input zInput id="pr-prefix" name="prTitlePrefix" [(ngModel)]="prTitlePrefix" placeholder="z. B. feat(zenit-hosting):" />
+                    </z-field>
+                    <div class="z-cluster" style="align-self: end;">
+                      <z-toggle [(checked)]="prDraft" ariaLabel="Als Draft-PR erstellen" />
+                      <span class="body-sm">Als Draft-PR erstellen</span>
+                      <button zBtn="primary" [loading]="creatingPRs()" (click)="createLinkedPRs(run.id)">
+                        <z-icon name="call_merge" size="sm" />
+                        Verknüpfte GitHub-PRs erstellen ({{ reviewData()?.changedRepos ?? 0 }} Repos)
+                      </button>
+                    </div>
+                  </div>
+
+                  @if (lastPRResults(); as prRes) {
+                    <z-alert status="success" title="Cross-Repo PR-Ergebnis">
+                      <div class="z-stack" style="gap: var(--space-1);">
+                        @for (item of prRes.results; track item.layerId) {
+                          <div class="z-cluster caption z-mono">
+                            <z-badge [status]="item.error ? 'danger' : item.skipped ? 'neutral' : 'success'">
+                              {{ item.layerId }}
+                            </z-badge>
+                            @if (item.url) {
+                              <a [href]="item.url" target="_blank" rel="noopener noreferrer">{{ item.url }}</a>
+                            } @else {
+                              <span>{{ item.error || item.message }}</span>
+                            }
+                          </div>
+                        }
+                      </div>
+                    </z-alert>
+                  }
+                </div>
+              </z-panel>
+
+              @if (reviewData(); as rev) {
+                @for (lr of rev.layers; track lr.layerId) {
+                  <z-panel [title]="lr.layerName + ' (' + (lr.role || lr.layerId) + ')'">
+                    <div class="z-cluster" zPanelActions>
+                      @if (lr.branch) {
+                        <z-badge status="info">{{ lr.branch }}</z-badge>
+                      }
+                      @if (lr.usingWorktree) {
+                        <z-badge status="success">Worktree</z-badge>
+                      }
+                      @if (lr.hasChanges) {
+                        <z-badge status="warning">{{ lr.changedFiles.length }} Dateien · {{ lr.commitCount }} Commits</z-badge>
+                      } @else {
+                        <z-badge status="neutral">Keine Änderungen</z-badge>
+                      }
+                      @if (lr.prUrl) {
+                        <a zBtn="secondary" size="sm" [href]="lr.prUrl" target="_blank" rel="noopener noreferrer">
+                          PR auf GitHub ↗
+                        </a>
+                      }
+                    </div>
+
+                    <div class="z-stack">
+                      <div class="caption z-mono z-subtle">
+                        Repo: {{ lr.repoPath }}
+                        @if (lr.usingWorktree) {
+                          · Worktree: {{ lr.workDir }}
+                        }
+                      </div>
+
+                      @if (lr.error) {
+                        <p class="caption z-muted" style="margin: 0;">{{ lr.error }}</p>
+                      } @else if (!lr.hasChanges) {
+                        <p class="caption z-muted" style="margin: 0;">In diesem Repository wurden bisher keine Änderungen vorgenommen.</p>
+                      } @else {
+                        @if (lr.diffStat) {
+                          <pre class="ops-pipe-log mono-sm">{{ lr.diffStat }}</pre>
+                        }
+                        @if (lr.diff) {
+                          <pre class="ops-code-box mono-sm">{{ lr.diff }}</pre>
+                        }
+                      }
+                    </div>
+                  </z-panel>
+                }
+              }
+            }
+          </div>
+        </z-tab-panel>
+
+        <!-- TAB 3: No-Code Layer Configurator -->
         <z-tab-panel value="config" label="Layer-Konfigurator">
           <div class="z-stack" style="padding-top: var(--space-4);">
-            <z-panel title="Konfigurierte Ebenen (~/.zenit-ops/config.json)">
+            <z-panel title="Konfigurierte Agent-Ebenen (~/.zenit-ops/config.json)">
               <div class="z-cluster" zPanelActions>
-                <button zBtn="secondary" size="sm" (click)="applyFullstackPreset()">
-                  1-Klick-Preset: Fullstack + UI-Lib
+                <button zBtn="secondary" size="sm" (click)="applyZenitHostingPreset()">
+                  1-Klick-Preset: Zenit-Hosting (4 Agenten)
+                </button>
+                <button zBtn="secondary" size="sm" (click)="addQuickWorker()">
+                  + Weiteren Worker hinzufügen
                 </button>
                 <button zBtn="primary" size="sm" [loading]="savingLayers()" (click)="saveLayers()">
                   Änderungen speichern
@@ -385,12 +582,12 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                 <table zTable>
                   <thead>
                     <tr>
-                      <th>ID / Name</th>
+                      <th>ID / Rolle</th>
                       <th>Pfad</th>
-                      <th>Provider / Modell</th>
+                      <th>Eigener Agent</th>
                       <th>postHook</th>
                       <th>Triggers / canRequest</th>
-                      <th>Schutz</th>
+                      <th>Schutz &amp; Isolation</th>
                       <th>Aktion</th>
                     </tr>
                   </thead>
@@ -420,6 +617,9 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                           </td>
                           <td>
                             <div class="z-cluster">
+                              @if (l.useWorktree) {
+                                <z-badge status="success">Worktree</z-badge>
+                              }
                               @if (l.requireApproval) {
                                 <z-badge status="warning">Approval</z-badge>
                               }
@@ -443,14 +643,14 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
               </z-table-container>
             </z-panel>
 
-            <z-panel [title]="editingExisting() ? 'Ebene bearbeiten: ' + formId : 'Neue Ebene hinzufügen'">
+            <z-panel [title]="editingExisting() ? 'Ebene bearbeiten: ' + formId : 'Neue Ebene / weiteren Worker hinzufügen'">
               <form class="z-stack" (ngSubmit)="upsertLayerFromForm()">
                 <div class="ops-form-row">
                   <z-field label="Layer-ID" for="lc-id">
-                    <input zInput id="lc-id" name="id" [mono]="true" [(ngModel)]="formId" placeholder="z. B. backend, frontend, zenit-ui" />
+                    <input zInput id="lc-id" name="id" [mono]="true" [(ngModel)]="formId" placeholder="z. B. backend, frontend, daemon, worker-billing, zenit-ui" />
                   </z-field>
                   <z-field label="Anzeigename" for="lc-name">
-                    <input zInput id="lc-name" name="name" [(ngModel)]="formName" placeholder="z. B. Backend API" />
+                    <input zInput id="lc-name" name="name" [(ngModel)]="formName" placeholder="z. B. Zenit Node-Daemon" />
                   </z-field>
                   <z-field label="Rolle im Projekt" for="lc-role">
                     <z-select>
@@ -458,14 +658,16 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                         <option value="">Keine spezifische Rolle</option>
                         <option value="backend">Backend / API</option>
                         <option value="frontend">Frontend / Web-App</option>
+                        <option value="daemon">Daemon / Node-Agent</option>
+                        <option value="worker">Worker / Background-Service</option>
                         <option value="ui-lib">UI-Bibliothek (z. B. zenit-ui)</option>
-                        <option value="service">Microservice / Worker</option>
+                        <option value="service">Microservice / Sonstiges</option>
                         <option value="infra">Infrastruktur / DevOps</option>
                       </select>
                     </z-select>
                   </z-field>
                   <z-field label="Lokaler Pfad (relativ oder absolut)" for="lc-path">
-                    <input zInput id="lc-path" name="path" [mono]="true" [(ngModel)]="formPath" placeholder="z. B. /pfad/zu/backend oder ../zenit-ui" />
+                    <input zInput id="lc-path" name="path" [mono]="true" [(ngModel)]="formPath" placeholder="z. B. /pfad/zu/zenit-daemon oder ../zenit-ui" />
                   </z-field>
                 </div>
 
@@ -503,21 +705,40 @@ import { LayerConfig, LayerExecution, LayerState, PipelineRun } from '../../core
                 </div>
 
                 <div class="ops-form-row">
-                  <z-field label="triggers (kommagetrennte Layer-IDs)" for="lc-triggers" hint="Startet diese Ebenen automatisch nach DONE + grünem postHook.">
-                    <input zInput id="lc-triggers" name="triggers" [mono]="true" [(ngModel)]="formTriggers" placeholder="frontend" />
+                  <z-field label="triggers (kommagetrennte Layer-IDs)" for="lc-triggers" hint="Alle aufgeführten Ebenen starten nach DONE + grünem postHook PARALLEL.">
+                    <input zInput id="lc-triggers" name="triggers" [mono]="true" [(ngModel)]="formTriggers" placeholder="frontend, daemon" />
                   </z-field>
-                  <z-field label="canRequest (kommagetrennte Upstream-IDs)" for="lc-req" hint="Upstream-Ebenen, die diese Ebene anfordern darf (z. B. Frontend → zenit-ui, aber Backend nicht).">
+                  <z-field label="canRequest (kommagetrennte Upstream-IDs)" for="lc-req" hint="Upstream-Ebenen, die diese Ebene anfordern darf (z. B. Frontend → zenit-ui, aber Backend/Daemon nicht).">
                     <input zInput id="lc-req" name="canRequest" [mono]="true" [(ngModel)]="formCanRequest" placeholder="zenit-ui, backend" />
                   </z-field>
-                  <z-field label="watchPatterns (API-/Contract-Pfade)" for="lc-watch" hint="Kommagetrennte Pfade/Muster für automatische API-Diff-Erkennung (z. B. api/, openapi, dto).">
-                    <input zInput id="lc-watch" name="watchPatterns" [mono]="true" [(ngModel)]="formWatchPatterns" placeholder="api/, routes/, openapi, dto, CONTRACTS.md" />
+                  <z-field label="watchPatterns (API-/Contract-Pfade)" for="lc-watch" hint="Kommagetrennte Pfade/Muster für automatische API-Diff-Erkennung.">
+                    <input zInput id="lc-watch" name="watchPatterns" [mono]="true" [(ngModel)]="formWatchPatterns" placeholder="api/, routes/, openapi, proto/, CONTRACTS.md" />
                   </z-field>
                 </div>
 
+                <z-field
+                  label="Rollen-System-Prompt für diesen Agenten (optional)"
+                  for="lc-role-prompt"
+                  hint="Wird bei jeder Session dieser Ebene direkt als spezifische Rollenanweisung injiziert."
+                >
+                  <textarea
+                    zInput
+                    id="lc-role-prompt"
+                    name="rolePrompt"
+                    rows="2"
+                    [(ngModel)]="formRolePrompt"
+                    placeholder="z. B. Du bist der Node-Daemon-Agent. Achte auf Ausfallsicherheit, Protokoll-Kompatibilität zum Backend und saubere Unit-Tests."
+                  ></textarea>
+                </z-field>
+
                 <div class="z-stack">
                   <div class="z-cluster">
+                    <z-toggle [(checked)]="formUseWorktree" ariaLabel="Isolierten git worktree verwenden" />
+                    <span class="body-sm">Isolierten <code>git worktree</code> verwenden (<code>useWorktree</code> — Editor bleibt sauber, echte Parallelität)</span>
+                  </div>
+                  <div class="z-cluster">
                     <z-toggle [(checked)]="formTriggerOnlyOnContractChange" ariaLabel="Downstream nur bei API-Änderung starten" />
-                    <span class="body-sm">Downstream nur bei API-/Contract-Änderung triggern (<code>triggerOnlyOnContractChange</code> — spart Tokens bei rein internen Refactorings)</span>
+                    <span class="body-sm">Downstream nur bei API-/Contract-Änderung triggern (<code>triggerOnlyOnContractChange</code>)</span>
                   </div>
                   <div class="z-cluster">
                     <z-toggle [(checked)]="formRequireApproval" ariaLabel="Freigabe vor Start erforderlich" />
@@ -551,15 +772,25 @@ export class PipelinesComponent {
   readonly acting = signal<boolean>(false);
   readonly savingLayers = signal<boolean>(false);
   readonly editingExisting = signal<boolean>(false);
+  readonly loadingReview = signal<boolean>(false);
+  readonly creatingPRs = signal<boolean>(false);
+  readonly cleaningWorktrees = signal<boolean>(false);
+  readonly reviewData = signal<PipelineReview | null>(null);
+  readonly lastPRResults = signal<LinkedPRsResult | null>(null);
 
   startLayer = '';
   ticketPrompt = '';
   autoRetry = false;
+  useWorktrees = true;
+  humanAnswer = '';
+  prTitlePrefix = '';
+  prDraft = false;
 
   // Layer editor form fields
   formId = '';
   formName = '';
   formRole = '';
+  formRolePrompt = '';
   formPath = '.';
   formProvider = '';
   formModel = '';
@@ -567,6 +798,7 @@ export class PipelinesComponent {
   formContractFile = 'CONTRACTS.md';
   formWatchPatterns = '';
   formTriggerOnlyOnContractChange = false;
+  formUseWorktree = true;
   formTriggers = '';
   formCanRequest = '';
   formRequireApproval = false;
@@ -593,6 +825,7 @@ export class PipelinesComponent {
         void this.loadWorkspacePipelineData(ws.id);
       } else {
         this.layers.set([]);
+        this.reviewData.set(null);
       }
     });
   }
@@ -610,6 +843,32 @@ export class PipelinesComponent {
       }
     } catch {
       this.layers.set([]);
+    }
+  }
+
+  onTabChange(tab: string): void {
+    this.activeTab = tab;
+    if (tab === 'review') {
+      const run = this.activeRun();
+      if (run) {
+        void this.loadReview(run.id);
+      }
+    }
+  }
+
+  onSelectRun(runId: string): void {
+    this.selectedRunId.set(runId);
+    this.lastPRResults.set(null);
+    if (this.activeTab === 'review' && runId) {
+      void this.loadReview(runId);
+    }
+  }
+
+  openReviewTab(): void {
+    this.activeTab = 'review';
+    const run = this.activeRun();
+    if (run) {
+      void this.loadReview(run.id);
     }
   }
 
@@ -643,10 +902,12 @@ export class PipelinesComponent {
         startLayer: this.startLayer || this.layers()[0]?.id || '',
         ticket: this.ticketPrompt.trim(),
         autoRetry: this.autoRetry,
+        useWorktrees: this.useWorktrees,
       });
       this.state.upsertPipelineRun(res.run);
       this.selectedRunId.set(res.run.id);
-      this.toast.success(`Pipeline ${res.run.id} gestartet.`);
+      this.lastPRResults.set(null);
+      this.toast.success(`Pipeline ${res.run.id} gestartet${this.useWorktrees ? ' (isolierte Worktrees)' : ''}.`);
     } catch (err: unknown) {
       const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Pipeline konnte nicht gestartet werden.';
       this.toast.error(msg);
@@ -667,6 +928,27 @@ export class PipelinesComponent {
       });
     } catch {
       this.toast.error('Freigabe-Aktion fehlgeschlagen.');
+    } finally {
+      this.acting.set(false);
+    }
+  }
+
+  async submitHumanAnswer(runId: string, layerId: string): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    if (!this.humanAnswer.trim()) {
+      this.toast.error('Bitte eine Antwort für den blockierten Agenten eingeben.');
+      return;
+    }
+    this.acting.set(true);
+    try {
+      const res = await this.api.respondPipeline(ws.id, runId, layerId, this.humanAnswer.trim());
+      this.state.upsertPipelineRun(res.run);
+      this.humanAnswer = '';
+      this.toast.success('Antwort gesendet — Agent läuft nahtlos weiter.');
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Antwort konnte nicht übermittelt werden.';
+      this.toast.error(msg);
     } finally {
       this.acting.set(false);
     }
@@ -702,22 +984,85 @@ export class PipelinesComponent {
     }
   }
 
-  async applyFullstackPreset(): Promise<void> {
+  async loadReview(runId: string): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    this.loadingReview.set(true);
+    try {
+      const rev = await this.api.getPipelineReview(ws.id, runId);
+      this.reviewData.set(rev);
+    } catch {
+      this.toast.error('Cross-Repo-Diffs konnten nicht geladen werden.');
+    } finally {
+      this.loadingReview.set(false);
+    }
+  }
+
+  async createLinkedPRs(runId: string): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    this.creatingPRs.set(true);
+    try {
+      const res = await this.api.createLinkedPRs(ws.id, runId, {
+        titlePrefix: this.prTitlePrefix.trim(),
+        draft: this.prDraft,
+      });
+      this.lastPRResults.set(res);
+      await this.loadReview(runId);
+      await this.state.loadPipelineRuns(ws.id);
+      const okCount = res.results.filter((r) => !r.error && !r.skipped).length;
+      this.toast.success(`${okCount} verknüpfte GitHub-PR(s) verarbeitet.`);
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'PR-Erstellung fehlgeschlagen.';
+      this.toast.error(msg);
+    } finally {
+      this.creatingPRs.set(false);
+    }
+  }
+
+  async cleanupWorktrees(runId: string): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    this.cleaningWorktrees.set(true);
+    try {
+      const res = await this.api.cleanupPipelineWorktrees(ws.id, runId);
+      this.toast.success(`${res.removed} isolierte Worktree(s) aufgeräumt.`);
+      await this.loadReview(runId);
+      await this.state.loadPipelineRuns(ws.id);
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Aufräumen fehlgeschlagen.';
+      this.toast.error(msg);
+    } finally {
+      this.cleaningWorktrees.set(false);
+    }
+  }
+
+  /**
+   * 1-Click Zenit-Hosting 4-Agent Workflow Preset:
+   * - backend  -> triggers ["frontend", "daemon"] in TRUE PARALLEL on API/contract change (NO zenit-ui!)
+   * - frontend -> canRequest ["zenit-ui", "backend"] (ONLY frontend depends on zenit-ui!)
+   * - daemon   -> canRequest ["backend"] (runs parallel with frontend, NO zenit-ui!)
+   * - zenit-ui -> requireApproval: true, isolated feature branch & worktree
+   */
+  async applyZenitHostingPreset(): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
     const preset: LayerConfig[] = [
       {
         id: 'backend',
-        name: 'Backend',
+        name: 'Zenit Backend',
         role: 'backend',
+        rolePrompt:
+          'Du bist der Backend-API-Agent für Zenit-Hosting. Implementiere Endpunkte, DTOs und Business-Logik sauber, pflege CONTRACTS.md bei API-Änderungen und halte alle Tests grün. Greife niemals auf Frontend- oder zenit-ui-Code zu.',
         path: '.',
         provider: '',
         model: '',
         postHook: 'go test ./...',
         contractFile: 'CONTRACTS.md',
-        watchPatterns: ['api/', 'internal/server/', 'routes/', 'handlers/', 'dto/', 'openapi', 'swagger', 'CONTRACTS.md'],
+        watchPatterns: ['api/', 'internal/server/', 'routes/', 'handlers/', 'dto/', 'proto/', 'openapi', 'swagger', 'CONTRACTS.md'],
         triggerOnlyOnContractChange: true,
-        triggers: ['frontend'],
+        useWorktree: true,
+        triggers: ['frontend', 'daemon'],
         canRequest: [],
         requireApproval: false,
         autoBranchPrefix: 'feat/agent-',
@@ -725,17 +1070,40 @@ export class PipelinesComponent {
       },
       {
         id: 'frontend',
-        name: 'Frontend',
+        name: 'Zenit Frontend',
         role: 'frontend',
-        path: 'frontend',
+        rolePrompt:
+          'Du bist der Angular-Frontend-Agent für Zenit-Hosting. Binde geänderte Backend-APIs typsicher an und nutze konsequent @zenit-hosting/zenit-ui-Komponenten & CSS-Tokens. Fehlt eine UI-Komponente/Variante, melde STATUS: NEEDS_UPSTREAM an zenit-ui.',
+        path: '../zenit-frontend',
         provider: '',
         model: '',
         postHook: 'npm run build',
         contractFile: 'CONTRACTS.md',
         watchPatterns: ['src/app/core/', 'CONTRACTS.md'],
         triggerOnlyOnContractChange: false,
+        useWorktree: true,
         triggers: [],
         canRequest: ['zenit-ui', 'backend'],
+        requireApproval: false,
+        autoBranchPrefix: 'feat/agent-',
+        maxHops: 2,
+      },
+      {
+        id: 'daemon',
+        name: 'Zenit Daemon',
+        role: 'daemon',
+        rolePrompt:
+          'Du bist der Node-Daemon-Agent für Zenit-Hosting. Halte Host-/Container-Protokolle, Events und API-Calls synchron mit dem Backend, achte auf Stabilität & Tests. Keine Abhängigkeit zu zenit-ui.',
+        path: '../zenit-daemon',
+        provider: '',
+        model: '',
+        postHook: 'go test ./...',
+        contractFile: 'CONTRACTS.md',
+        watchPatterns: ['proto/', 'rpc/', 'api/', 'CONTRACTS.md'],
+        triggerOnlyOnContractChange: false,
+        useWorktree: true,
+        triggers: [],
+        canRequest: ['backend'],
         requireApproval: false,
         autoBranchPrefix: 'feat/agent-',
         maxHops: 2,
@@ -744,6 +1112,8 @@ export class PipelinesComponent {
         id: 'zenit-ui',
         name: 'zenit-ui',
         role: 'ui-lib',
+        rolePrompt:
+          'Du bist der Maintainer von zenit-ui. Implementiere angeforderte Komponenten/Props strikt Design-System-konform (nur Tokens, kein Hex/Gradient/!important), dokumentiere Exports und baue die Library grün.',
         path: '../zenit-ui',
         provider: '',
         model: '',
@@ -751,6 +1121,7 @@ export class PipelinesComponent {
         contractFile: 'projects/zenit-ui/README.md',
         watchPatterns: ['projects/zenit-ui/', 'src/', 'styles/'],
         triggerOnlyOnContractChange: false,
+        useWorktree: true,
         triggers: [],
         canRequest: [],
         requireApproval: true,
@@ -763,11 +1134,62 @@ export class PipelinesComponent {
     await this.saveLayers();
   }
 
+  /**
+   * Scales dynamically to N workers: adds a new parallel worker wired into backend.triggers.
+   */
+  async addQuickWorker(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    const current = this.layers();
+    let idx = 1;
+    while (current.some((l) => l.id === `worker-${idx}`)) {
+      idx++;
+    }
+    const newId = `worker-${idx}`;
+    const backendLayer = current.find((l) => l.role === 'backend' || l.id === 'backend');
+
+    const newWorker: LayerConfig = {
+      id: newId,
+      name: `Worker ${idx}`,
+      role: 'worker',
+      rolePrompt:
+        'Du bist ein paralleler Background-Worker-Agent. Halte Jobs, Queues und API-Payloads konsistent zum Backend-Contract und sichere alle Änderungen mit Tests ab.',
+      path: `../zenit-${newId}`,
+      provider: '',
+      model: '',
+      postHook: 'go test ./...',
+      contractFile: 'CONTRACTS.md',
+      watchPatterns: ['CONTRACTS.md'],
+      triggerOnlyOnContractChange: false,
+      useWorktree: true,
+      triggers: [],
+      canRequest: backendLayer ? [backendLayer.id] : [],
+      requireApproval: false,
+      autoBranchPrefix: 'feat/agent-',
+      maxHops: 2,
+    };
+
+    const updated = current.map((l) => {
+      if (backendLayer && l.id === backendLayer.id && !l.triggers.includes(newId)) {
+        return { ...l, triggers: [...l.triggers, newId] };
+      }
+      return l;
+    });
+    updated.push(newWorker);
+
+    this.layers.set(updated);
+    this.activeTab = 'config';
+    this.editLayer(newWorker);
+    await this.saveLayers();
+    this.toast.success(`Worker „${newId}“ hinzugefügt & parallel an Backend verdrahtet (Pfad bitte anpassen).`);
+  }
+
   editLayer(l: LayerConfig): void {
     this.editingExisting.set(true);
     this.formId = l.id;
     this.formName = l.name;
     this.formRole = l.role ?? '';
+    this.formRolePrompt = l.rolePrompt ?? '';
     this.formPath = l.path;
     this.formProvider = l.provider ?? '';
     this.formModel = l.model ?? '';
@@ -775,6 +1197,7 @@ export class PipelinesComponent {
     this.formContractFile = l.contractFile ?? '';
     this.formWatchPatterns = (l.watchPatterns ?? []).join(', ');
     this.formTriggerOnlyOnContractChange = Boolean(l.triggerOnlyOnContractChange);
+    this.formUseWorktree = l.useWorktree !== false;
     this.formTriggers = (l.triggers ?? []).join(', ');
     this.formCanRequest = (l.canRequest ?? []).join(', ');
     this.formRequireApproval = l.requireApproval;
@@ -792,6 +1215,7 @@ export class PipelinesComponent {
       id,
       name: this.formName.trim() || id,
       role: this.formRole.trim(),
+      rolePrompt: this.formRolePrompt.trim(),
       path: this.formPath.trim() || '.',
       provider: this.formProvider.trim(),
       model: this.formModel.trim(),
@@ -799,6 +1223,7 @@ export class PipelinesComponent {
       contractFile: this.formContractFile.trim(),
       watchPatterns: this.splitCSV(this.formWatchPatterns),
       triggerOnlyOnContractChange: this.formTriggerOnlyOnContractChange,
+      useWorktree: this.formUseWorktree,
       triggers: this.splitCSV(this.formTriggers),
       canRequest: this.splitCSV(this.formCanRequest),
       requireApproval: this.formRequireApproval,
@@ -830,6 +1255,7 @@ export class PipelinesComponent {
     this.formId = '';
     this.formName = '';
     this.formRole = '';
+    this.formRolePrompt = '';
     this.formPath = '.';
     this.formProvider = '';
     this.formModel = '';
@@ -837,6 +1263,7 @@ export class PipelinesComponent {
     this.formContractFile = 'CONTRACTS.md';
     this.formWatchPatterns = '';
     this.formTriggerOnlyOnContractChange = false;
+    this.formUseWorktree = true;
     this.formTriggers = '';
     this.formCanRequest = '';
     this.formRequireApproval = false;

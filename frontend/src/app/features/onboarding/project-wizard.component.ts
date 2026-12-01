@@ -26,7 +26,7 @@ interface DraftSolutionRepo {
   id: string;
   name: string;
   path: string;
-  role: 'backend' | 'frontend' | 'ui-lib' | 'service';
+  role: 'backend' | 'frontend' | 'daemon' | 'worker' | 'ui-lib' | 'service';
   provider: string;
   postHook: string;
   hasClaudeDir: boolean;
@@ -63,7 +63,7 @@ interface SessionTemplate {
   template: `
     <z-page-header
       title="Projekt einrichten &amp; Session starten"
-      sub="Verbinde mehrere Git-Repos (z. B. Backend, Frontend &amp; zenit-ui) zu EINEM Projekt mit separaten Agenten &amp; automatischer API-Synchronisation"
+      sub="Verbinde beliebig viele Git-Repos (z. B. Backend, Frontend, Daemon, Worker &amp; zenit-ui) zu EINEM Projekt — mit parallelen Agenten &amp; isolierten Worktrees"
     />
 
     <z-stepper [steps]="steps" [current]="step()" />
@@ -80,7 +80,7 @@ interface SessionTemplate {
           />
           <span class="caption z-muted">
             @if (wizardMode() === 'solution') {
-              Mehrere separate Git-Repos (z. B. Backend + Frontend + UI-Lib) gehören zusammen zu einem Projekt — jedes mit eigenem Agenten!
+              Beliebig viele Git-Repos (Backend + Frontend + Daemon + N Worker + UI-Lib) als EIN zusammenhängendes Projekt mit parallelen Agenten!
             } @else {
               Ein einzelnes Git-Repository schnell einrichten.
             }
@@ -138,9 +138,11 @@ interface SessionTemplate {
                         [ngModel]="repo.role"
                         (ngModelChange)="updateRepoRole(idx, $event)"
                       >
-                        <option value="backend">Backend (API)</option>
-                        <option value="frontend">Frontend (App)</option>
-                        <option value="ui-lib">UI-Library (Shared, Freigabe)</option>
+                        <option value="backend">Backend (API / Control Plane)</option>
+                        <option value="frontend">Frontend (Web-App)</option>
+                        <option value="daemon">Daemon (Node-Agent)</option>
+                        <option value="worker">Worker (Background / Queue)</option>
+                        <option value="ui-lib">UI-Library (zenit-ui, Freigabe)</option>
                         <option value="service">Service / Infra</option>
                       </select>
                     </z-select>
@@ -270,12 +272,12 @@ interface SessionTemplate {
       <div class="z-stack">
         <z-panel title="Schritt 2: Projekt-Architektur, Abhängigkeiten &amp; Schutz-Check">
           <div class="z-stack">
-            <z-alert status="info" title="Saubere Trennung mit automatischer API-Synchronisation">
-              Jedes Repo bekommt seinen eigenen Agenten und behält seinen eigenen Quellcode. Ändert z. B. das
-              <strong>Backend</strong> eine API, übergibt Zenit Ops automatisch nur den kompakten API-Diff ans
-              <strong>Frontend</strong>. Nur das Frontend darf bei Bedarf die Shared UI-Lib (z. B. <strong>zenit-ui</strong>)
-              anfordern — und erst nach deiner Freigabe. Bestehende <span class="z-mono">.claude/</span>-Dateien bleiben
-              überall 100&nbsp;% unberührt.
+            <z-alert status="info" title="Saubere Trennung mit parallelen Agenten &amp; isolierten Worktrees">
+              Jedes Repo bekommt seinen eigenen Agenten in einem isolierten <span class="z-mono">git worktree</span> (dein
+              Editor bleibt sauber). Ändert das <strong>Backend</strong> eine API, starten <strong>Frontend</strong>,
+              <strong>Daemon</strong> und alle weiteren <strong>Worker</strong> automatisch <strong>parallel</strong> mit
+              dem kompakten API-Diff. Nur das Frontend darf <strong>zenit-ui</strong> anfordern (erst nach Freigabe).
+              Bestehende <span class="z-mono">.claude/</span>-Dateien bleiben überall 100&nbsp;% unberührt.
             </z-alert>
 
             <div class="ops-form-row">
@@ -298,7 +300,7 @@ interface SessionTemplate {
 
             @if (wizardMode() === 'solution') {
               <div class="z-stack">
-                <div class="title-sm">Automatisch verdrahteter Abhängigkeits-Graph</div>
+                <div class="title-sm">Automatisch verdrahteter Abhängigkeits-Graph (skaliert für N Worker)</div>
                 <div class="ops-pipe-chain">
                   @for (l of computedSolutionLayers(); track l.id; let last = $last) {
                     <div class="ops-pipe-step">
@@ -310,13 +312,16 @@ interface SessionTemplate {
                         <span class="caption z-mono z-subtle">{{ l.path }}</span>
                         <div class="z-cluster caption z-mono">
                           <z-badge status="neutral">Agent: {{ l.provider }}</z-badge>
+                          @if (l.useWorktree) {
+                            <z-badge status="success">Worktree</z-badge>
+                          }
                           @if (l.requireApproval) {
                             <z-badge status="warning">Freigabe nötig</z-badge>
                           }
                         </div>
                         <div class="caption z-mono z-muted">
                           @if (l.triggers.length > 0) {
-                            <div>→ Triggert bei API-Änderung: {{ l.triggers.join(', ') }}</div>
+                            <div>→ Triggert parallel bei API-Änderung: {{ l.triggers.join(', ') }}</div>
                           }
                           @if (l.canRequest.length > 0) {
                             <div>↔ Darf anfordern: {{ l.canRequest.join(', ') }}</div>
@@ -352,11 +357,24 @@ interface SessionTemplate {
               @if (wizardMode() === 'solution') {
                 <div class="ops-check-row">
                   <div class="z-cluster">
-                    <z-checkbox [(checked)]="triggerOnlyOnAPI" ariaLabel="Frontend nur bei echten API-Änderungen triggern" />
+                    <z-checkbox [(checked)]="useWorktrees" ariaLabel="Isolierte git worktrees pro Agent aktivieren" />
+                    <div>
+                      <div class="title-sm">Isolierte git worktrees + echte Parallelität pro Repo</div>
+                      <div class="caption z-muted">
+                        Jeder Agent arbeitet in einem eigenen Worktree unter ~/.zenit-ops/worktrees/ — dein lokaler Editor bleibt unberührt und Frontend, Daemon &amp; Worker laufen gleichzeitig.
+                      </div>
+                    </div>
+                  </div>
+                  <z-badge status="success">Parallel &amp; Sicher</z-badge>
+                </div>
+
+                <div class="ops-check-row">
+                  <div class="z-cluster">
+                    <z-checkbox [(checked)]="triggerOnlyOnAPI" ariaLabel="Downstream nur bei echten API-Änderungen triggern" />
                     <div>
                       <div class="title-sm">Smart-Trigger: Nachgelagerte Repos nur bei API-/Contract-Änderungen starten</div>
                       <div class="caption z-muted">
-                        Bei internen Backend-Refaktorings ohne API-Änderung wird das Frontend automatisch übersprungen (spart Tokens).
+                        Bei internen Backend-Refaktorings ohne API-Änderung werden Frontend, Daemon &amp; Worker automatisch übersprungen (spart Tokens).
                       </div>
                     </div>
                   </div>
@@ -468,7 +486,7 @@ export class ProjectWizardComponent implements OnInit {
   private readonly router = inject(Router);
 
   readonly modeOptions: ZSegmentOption[] = [
-    { value: 'solution', label: 'Multi-Repo Projekt (Backend + Frontend + UI-Lib)' },
+    { value: 'solution', label: 'Multi-Repo Projekt (Backend + Frontend + Daemon/Worker + UI-Lib)' },
     { value: 'single', label: 'Einzelnes Repository' },
   ];
 
@@ -489,6 +507,7 @@ export class ProjectWizardComponent implements OnInit {
   projectGroup = 'Produkte';
   selectedProvider = 'claude-code';
   runHarness = true;
+  useWorktrees = true;
   triggerOnlyOnAPI = true;
 
   selectedTemplateId = 'cross-repo';
@@ -499,10 +518,10 @@ export class ProjectWizardComponent implements OnInit {
   readonly templates: SessionTemplate[] = [
     {
       id: 'cross-repo',
-      label: 'Cross-Repo API + UI Feature',
+      label: 'Cross-Repo API + Daemon + UI Feature',
       mode: 'chat',
-      description: 'Startet im Backend, erkennt geänderte API-Dateien automatisch und triggert den separaten Frontend-Agenten.',
-      prompt: 'Erweitere die Backend-API um folgendes Feature und aktualisiere anschließend das Frontend inkl. Tests: ',
+      description: 'Startet im Backend, erkennt API-Änderungen und triggert Frontend, Daemon & alle Worker parallel im eigenen Worktree.',
+      prompt: 'Erweitere die Backend-API um folgendes Feature und aktualisiere anschließend Frontend, Daemon und betroffene Worker inkl. Tests: ',
     },
     {
       id: 'analyze',
@@ -530,14 +549,17 @@ export class ProjectWizardComponent implements OnInit {
   readonly hasAnyAvailableProvider = computed(() => this.state.providers().some((p) => p.found));
 
   /**
-   * Automatically wires multi-repo dependencies based on role:
-   * - backend  -> triggers frontend (watching API/contract files), canRequest: [] (NO zenit-ui dependency!)
-   * - frontend -> canRequest: [ui-libs..., backends...] (ONLY frontend depends on ui-lib!)
-   * - ui-lib   -> requireApproval: true, autoBranchPrefix: feat/agent-
+   * Automatically wires multi-repo dependencies based on role (scales cleanly to N workers/daemons):
+   * - backend        -> triggers ALL frontends, daemons, workers, services IN PARALLEL; canRequest: [] (NO zenit-ui!)
+   * - frontend       -> canRequest: [ui-libs..., backends...] (ONLY frontend depends on ui-lib!)
+   * - daemon/worker  -> canRequest: [backends...] (runs parallel with frontend, NO zenit-ui!)
+   * - ui-lib         -> requireApproval: true, autoBranchPrefix: feat/agent-
    */
   readonly computedSolutionLayers = computed<LayerConfig[]>(() => {
     const repos = this.solutionRepos();
-    const frontendIds = repos.filter((r) => r.role === 'frontend').map((r) => r.id);
+    const downstreamIds = repos
+      .filter((r) => r.role === 'frontend' || r.role === 'daemon' || r.role === 'worker' || r.role === 'service')
+      .map((r) => r.id);
     const uiLibIds = repos.filter((r) => r.role === 'ui-lib').map((r) => r.id);
     const backendIds = repos.filter((r) => r.role === 'backend').map((r) => r.id);
 
@@ -547,13 +569,16 @@ export class ProjectWizardComponent implements OnInit {
           id: r.id,
           name: r.name,
           role: 'backend',
+          rolePrompt:
+            'Du bist der Backend-API-Agent. Implementiere Endpunkte, DTOs und Business-Logik sauber, aktualisiere CONTRACTS.md bei API-Änderungen und halte alle Tests grün. Greife niemals auf Frontend- oder UI-Lib-Code zu.',
           path: r.path,
           provider: r.provider || this.selectedProvider,
           postHook: r.postHook || 'go test ./...',
           contractFile: 'CONTRACTS.md',
-          watchPatterns: ['CONTRACTS.md', 'openapi', 'swagger', 'api/', 'routes/', 'handlers/', 'dto/', 'schema'],
+          watchPatterns: ['CONTRACTS.md', 'openapi', 'swagger', 'api/', 'routes/', 'handlers/', 'dto/', 'schema', 'proto/'],
           triggerOnlyOnContractChange: this.triggerOnlyOnAPI,
-          triggers: [...frontendIds],
+          useWorktree: this.useWorktrees,
+          triggers: [...downstreamIds],
           canRequest: [],
           requireApproval: false,
           autoBranchPrefix: 'feat/agent-',
@@ -565,13 +590,55 @@ export class ProjectWizardComponent implements OnInit {
           id: r.id,
           name: r.name,
           role: 'frontend',
+          rolePrompt:
+            'Du bist der Frontend-Agent. Binde geänderte Backend-APIs typsicher an und nutze konsequent zenit-ui-Komponenten & CSS-Tokens. Fehlt eine UI-Komponente/Variante, melde STATUS: NEEDS_UPSTREAM an die UI-Lib.',
           path: r.path,
           provider: r.provider || this.selectedProvider,
           postHook: r.postHook || 'npm run build',
           contractFile: 'CONTRACTS.md',
           watchPatterns: ['CONTRACTS.md', 'models', 'api.service'],
+          useWorktree: this.useWorktrees,
           triggers: [],
           canRequest: [...uiLibIds, ...backendIds],
+          requireApproval: false,
+          autoBranchPrefix: 'feat/agent-',
+          maxHops: 2,
+        };
+      }
+      if (r.role === 'daemon') {
+        return {
+          id: r.id,
+          name: r.name,
+          role: 'daemon',
+          rolePrompt:
+            'Du bist der Node-Daemon-Agent (System/Host-Agent). Synchronisiere Protokoll-, Event- und API-Änderungen aus dem Backend sauber, achte auf Ausfallsicherheit, Ressourcenlimits und Tests. Keine UI-Abhängigkeiten.',
+          path: r.path,
+          provider: r.provider || this.selectedProvider,
+          postHook: r.postHook || 'go test ./...',
+          contractFile: 'CONTRACTS.md',
+          watchPatterns: ['CONTRACTS.md', 'proto/', 'rpc/', 'api/'],
+          useWorktree: this.useWorktrees,
+          triggers: [],
+          canRequest: [...backendIds],
+          requireApproval: false,
+          autoBranchPrefix: 'feat/agent-',
+          maxHops: 2,
+        };
+      }
+      if (r.role === 'worker') {
+        return {
+          id: r.id,
+          name: r.name,
+          role: 'worker',
+          rolePrompt:
+            'Du bist ein spezialisierter Background-Worker-Agent. Halte Jobs, Queues und Payload-Schemas synchron mit den Backend-Contracts und sichere Idempotenz sowie Fehlerbehandlung mit Tests ab.',
+          path: r.path,
+          provider: r.provider || this.selectedProvider,
+          postHook: r.postHook || 'go test ./...',
+          contractFile: 'CONTRACTS.md',
+          useWorktree: this.useWorktrees,
+          triggers: [],
+          canRequest: [...backendIds],
           requireApproval: false,
           autoBranchPrefix: 'feat/agent-',
           maxHops: 2,
@@ -582,11 +649,14 @@ export class ProjectWizardComponent implements OnInit {
           id: r.id,
           name: r.name,
           role: 'ui-lib',
+          rolePrompt:
+            'Du bist der Maintainer der Shared UI-Library (zenit-ui). Setze angeforderte Komponenten/Props strikt Design-System-konform (nur Tokens, keine Breaking Changes) auf dem Feature-Branch um und baue die Library grün.',
           path: r.path,
           provider: r.provider || this.selectedProvider,
           postHook: r.postHook || 'npm run build:lib',
           contractFile: 'README.md',
           watchPatterns: ['public-api', 'tokens.css', 'README.md'],
+          useWorktree: this.useWorktrees,
           triggers: [],
           canRequest: [],
           requireApproval: true,
@@ -598,10 +668,12 @@ export class ProjectWizardComponent implements OnInit {
         id: r.id,
         name: r.name,
         role: 'service',
+        rolePrompt: 'Du bist der Service-Agent für dieses Repository. Halte Schnittstellen konsistent zum Backend-Contract.',
         path: r.path,
         provider: r.provider || this.selectedProvider,
         postHook: r.postHook || '',
         contractFile: 'CONTRACTS.md',
+        useWorktree: this.useWorktrees,
         triggers: [],
         canRequest: [...backendIds],
         requireApproval: false,
@@ -784,6 +856,7 @@ export class ProjectWizardComponent implements OnInit {
           startLayer: start,
           ticket: this.sessionPrompt.trim(),
           autoRetry: true,
+          useWorktrees: this.useWorktrees,
         });
         this.state.upsertPipelineRun(runRes.run);
         this.toast.success('Multi-Repo Projekt angelegt & Cross-Repo-Pipeline gestartet!');
@@ -815,6 +888,8 @@ export class ProjectWizardComponent implements OnInit {
   private guessRole(entry: DirEntry): DraftSolutionRepo['role'] {
     const n = entry.name.toLowerCase();
     if (n.includes('ui') || n.includes('design') || n.includes('components')) return 'ui-lib';
+    if (n.includes('daemon') || n.includes('agent') || n.includes('wings') || n.includes('node')) return 'daemon';
+    if (n.includes('worker') || n.includes('queue') || n.includes('job') || n.includes('cron') || n.includes('billing')) return 'worker';
     if (n.includes('front') || n.includes('web') || n.includes('app') || entry.techStack.includes('Angular')) return 'frontend';
     if (n.includes('back') || n.includes('api') || n.includes('server') || entry.techStack.includes('Go') || entry.techStack.includes('Rust')) return 'backend';
     return 'service';
@@ -830,6 +905,6 @@ export class ProjectWizardComponent implements OnInit {
   }
 
   private guessSolutionName(repoName: string): string {
-    return repoName.replace(/-(backend|frontend|api|web|ui)$/i, '') || repoName;
+    return repoName.replace(/-(backend|frontend|daemon|worker|api|web|ui)$/i, '') || repoName;
   }
 }

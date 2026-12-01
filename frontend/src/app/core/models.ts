@@ -67,6 +67,7 @@ export interface LayerConfig {
   id: string;
   name: string;
   role?: string;
+  rolePrompt?: string;
   path: string;
   provider?: string;
   model?: string;
@@ -74,6 +75,7 @@ export interface LayerConfig {
   contractFile?: string;
   watchPatterns?: string[];
   triggerOnlyOnContractChange?: boolean;
+  useWorktree?: boolean;
   triggers: string[];
   canRequest: string[];
   requireApproval: boolean;
@@ -120,6 +122,13 @@ export interface ApprovalRequest {
   createdAt: string;
 }
 
+export interface HumanAnswerRecord {
+  timestamp: string;
+  layerId: string;
+  question: string;
+  answer: string;
+}
+
 export interface TransitionRecord {
   timestamp: string;
   layerId: string;
@@ -132,6 +141,10 @@ export interface LayerExecution {
   layerName: string;
   role?: string;
   repoPath?: string;
+  workDir?: string;
+  worktreeRoot?: string;
+  usingWorktree?: boolean;
+  baseBranch?: string;
   status: LayerState;
   provider: string;
   model?: string;
@@ -149,6 +162,7 @@ export interface LayerExecution {
   contractChanged?: boolean;
   changedApiFiles?: string[];
   contractSnippet?: string;
+  prUrl?: string;
 }
 
 export interface PipelineRun {
@@ -157,6 +171,8 @@ export interface PipelineRun {
   ticket: string;
   startLayer: string;
   status: RunStatus;
+  useWorktrees: boolean;
+  activeLayers?: string[];
   hopCount: number;
   maxHops: number;
   autoRetry: boolean;
@@ -168,8 +184,52 @@ export interface PipelineRun {
   pendingApproval?: ApprovalRequest;
   blockedLayer?: string;
   blockedReason?: string;
+  humanAnswers?: HumanAnswerRecord[];
   abortReason?: string;
   history: TransitionRecord[];
+}
+
+export interface LayerReviewDiff {
+  layerId: string;
+  layerName: string;
+  role?: string;
+  repoPath: string;
+  workDir: string;
+  usingWorktree: boolean;
+  branch: string;
+  baseBranch?: string;
+  commitCount: number;
+  changedFiles: FileChange[];
+  diffStat?: string;
+  diff?: string;
+  hasChanges: boolean;
+  prUrl?: string;
+  error?: string;
+}
+
+export interface PipelineReview {
+  runId: string;
+  workspaceId: string;
+  ticket: string;
+  layers: LayerReviewDiff[];
+  changedRepos: number;
+}
+
+export interface PRResult {
+  layerId: string;
+  repoPath: string;
+  branch: string;
+  title?: string;
+  url?: string;
+  created: boolean;
+  skipped?: boolean;
+  message?: string;
+  error?: string;
+}
+
+export interface LinkedPRsResult {
+  runId: string;
+  results: PRResult[];
 }
 
 export interface Workspace {

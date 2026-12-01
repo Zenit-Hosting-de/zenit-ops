@@ -541,3 +541,311 @@ func TestPipelineStrictDependencyIsolationBackendCannotRequestUI(t *testing.T) {
 	}
 }
 
+// 7. Zenit-Hosting 4+ Agent Workflow: Backend triggers Frontend + Daemon + Worker-2 in TRUE PARALLEL
+// inside isolated git worktrees, while Frontend requests zenit-ui (Approval), followed by Cross-Repo Review & Linked PRs.
+func TestPipelineZenitHostingParallelWorkersWorktreeAndLinkedPRs(t *testing.T) {
+	initGitRepo := func(name string, files map[string]string) string {
+		dir := t.TempDir()
+		runGit := func(args ...string) {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(),
+				"GIT_AUTHOR_NAME=Test",
+				"GIT_AUTHOR_EMAIL=test@zenit.local",
+				"GIT_COMMITTER_NAME=Test",
+				"GIT_COMMITTER_EMAIL=test@zenit.local",
+			)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v (%s) failed: %v (%s)", args, name, err, string(out))
+			}
+		}
+		runGit("init")
+		for rel, content := range files {
+			full := filepath.Join(dir, rel)
+			_ = os.MkdirAll(filepath.Dir(full), 0o755)
+			_ = os.WriteFile(full, []byte(content), 0o644)
+		}
+		runGit("add", "-A")
+		runGit("commit", "-m", "init "+name)
+		return dir
+	}
+
+	backendRepo := initGitRepo("backend", map[string]string{"api/nodes.go": "package api\ntype NodeDTO struct { ID string }\n"})
+	frontendRepo := initGitRepo("frontend", map[string]string{"src/nodes.ts": "export interface NodeDTO { id: string }\n"})
+	daemonRepo := initGitRepo("daemon", map[string]string{"cmd/daemon.go": "package main\nfunc main() {}\n"})
+	workerRepo := initGitRepo("worker-billing", map[string]string{"worker.go": "package main\nfunc sync() {}\n"})
+	uiRepo := initGitRepo("zenit-ui", map[string]string{"src/badge.ts": "export const badge = 1;\n"})
+
+	// Verify parallel execution across frontend + daemon + worker-billing via concurrency counter
+	var concMu sync.Mutex
+	inFlight := 0
+	maxParallel := 0
+
+	sp := &scriptedProvider{
+		handler: func(layerID string, callNum int, req providers.RunRequest) (string, error) {
+			switch layerID {
+			case "backend":
+				_ = os.WriteFile(filepath.Join(req.WorkspacePath, "api", "nodes.go"), []byte("package api\ntype NodeDTO struct { ID string; Region string }\n"), 0o644)
+				return "STATUS: DONE\nSUMMARY: Region-Feld im Backend API ergänzt", nil
+
+			case "daemon", "worker-billing":
+				concMu.Lock()
+				inFlight++
+				if inFlight > maxParallel {
+					maxParallel = inFlight
+				}
+				concMu.Unlock()
+				time.Sleep(60 * time.Millisecond)
+				concMu.Lock()
+				inFlight--
+				concMu.Unlock()
+
+				if layerID == "daemon" {
+					_ = os.WriteFile(filepath.Join(req.WorkspacePath, "cmd", "daemon.go"), []byte("package main\nfunc main() { println(\"region\") }\n"), 0o644)
+				} else {
+					_ = os.WriteFile(filepath.Join(req.WorkspacePath, "worker.go"), []byte("package main\nfunc sync() { println(\"region\") }\n"), 0o644)
+				}
+				return "STATUS: DONE\nSUMMARY: " + layerID + " auf Region umgestellt", nil
+
+			case "frontend":
+				concMu.Lock()
+				inFlight++
+				if inFlight > maxParallel {
+					maxParallel = inFlight
+				}
+				concMu.Unlock()
+				time.Sleep(60 * time.Millisecond)
+				concMu.Lock()
+				inFlight--
+				concMu.Unlock()
+
+				if callNum == 1 {
+					return "STATUS: NEEDS_UPSTREAM\nTARGET_LAYER: zenit-ui\nREQUEST: RegionBadge-Variante in zenit-ui ergänzen", nil
+				}
+				_ = os.WriteFile(filepath.Join(req.WorkspacePath, "src", "nodes.ts"), []byte("export interface NodeDTO { id: string; region: string }\n"), 0o644)
+				return "STATUS: DONE\nSUMMARY: Frontend nutzt Region + RegionBadge", nil
+
+			case "zenit-ui":
+				_ = os.WriteFile(filepath.Join(req.WorkspacePath, "src", "badge.ts"), []byte("export const badge = 'region';\n"), 0o644)
+				return "STATUS: DONE\nSUMMARY: RegionBadge in zenit-ui ergänzt", nil
+			}
+			return "STATUS: DONE\nSUMMARY: ok", nil
+		},
+	}
+
+	layers := []config.LayerConfig{
+		{
+			ID:                          "backend",
+			Name:                        "Zenit Backend",
+			Role:                        "backend",
+			RolePrompt:                  "Du bist der Backend-API-Spezialist.",
+			Path:                        backendRepo,
+			Provider:                    "scripted",
+			WatchPatterns:               []string{"api/"},
+			TriggerOnlyOnContractChange: true,
+			UseWorktree:                 true,
+			Triggers:                    []string{"frontend", "daemon", "worker-billing"},
+			CanRequest:                  []string{},
+			AutoBranchPrefix:            "feat/agent-",
+			MaxHops:                     2,
+		},
+		{
+			ID:               "frontend",
+			Name:             "Zenit Frontend",
+			Role:             "frontend",
+			Path:             frontendRepo,
+			Provider:         "scripted",
+			UseWorktree:      true,
+			CanRequest:       []string{"zenit-ui", "backend"},
+			AutoBranchPrefix: "feat/agent-",
+			MaxHops:          2,
+		},
+		{
+			ID:               "daemon",
+			Name:             "Zenit Daemon",
+			Role:             "daemon",
+			Path:             daemonRepo,
+			Provider:         "scripted",
+			UseWorktree:      true,
+			CanRequest:       []string{"backend"},
+			AutoBranchPrefix: "feat/agent-",
+			MaxHops:          2,
+		},
+		{
+			ID:               "worker-billing",
+			Name:             "Billing Worker",
+			Role:             "worker",
+			Path:             workerRepo,
+			Provider:         "scripted",
+			UseWorktree:      true,
+			CanRequest:       []string{"backend"},
+			AutoBranchPrefix: "feat/agent-",
+			MaxHops:          2,
+		},
+		{
+			ID:               "zenit-ui",
+			Name:             "zenit-ui",
+			Role:             "ui-lib",
+			Path:             uiRepo,
+			Provider:         "scripted",
+			UseWorktree:      true,
+			RequireApproval:  true,
+			AutoBranchPrefix: "feat/agent-",
+			MaxHops:          2,
+		},
+	}
+
+	eng, ws := newTestEngine(t, layers, sp)
+	// Use real gitops.EnsureWorktree so isolated worktrees are actually created and verified!
+	eng.SetWorktreeEnsurer(gitops.EnsureWorktree)
+
+	useWT := true
+	run, err := eng.StartRun(ws, StartRequest{
+		StartLayer:   "backend",
+		Ticket:       "Region-Support über Backend, Frontend, Daemon & Worker ausrollen",
+		UseWorktrees: &useWT,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Wait until frontend requests zenit-ui approval (daemon & worker-billing run in parallel!)
+	awaiting := waitForStatus(t, eng, run.ID, RunAwaitingApproval)
+	if awaiting.PendingApproval == nil || awaiting.PendingApproval.TargetLayer != "zenit-ui" {
+		t.Fatalf("expected pending approval for zenit-ui, got %+v", awaiting.PendingApproval)
+	}
+
+	// Approve zenit-ui
+	if _, err := eng.Approve(ws.ID, run.ID, true, ""); err != nil {
+		t.Fatalf("Approve failed: %v", err)
+	}
+
+	done := waitForStatus(t, eng, run.ID, RunDone)
+	for _, id := range []string{"backend", "frontend", "daemon", "worker-billing", "zenit-ui"} {
+		le := done.Layers[id]
+		if le.Status != StateDone {
+			t.Fatalf("expected layer %s DONE, got %s", id, le.Status)
+		}
+		if !le.UsingWorktree {
+			t.Fatalf("expected layer %s to execute in isolated git worktree", id)
+		}
+	}
+
+	concMu.Lock()
+	gotMaxParallel := maxParallel
+	concMu.Unlock()
+	if gotMaxParallel < 2 {
+		t.Fatalf("expected true parallel execution (maxParallel >= 2) across frontend/daemon/worker, got %d", gotMaxParallel)
+	}
+
+	// Verify user's primary backend working tree remained 100% untouched!
+	origBackend, _ := os.ReadFile(filepath.Join(backendRepo, "api", "nodes.go"))
+	if strings.Contains(string(origBackend), "Region string") {
+		t.Fatalf("agent edit leaked into user's primary backend repo!")
+	}
+
+	// Verify Cross-Repo Review Center aggregates all 5 changed repos
+	rev, err := eng.ReviewRun(context.Background(), ws.ID, run.ID)
+	if err != nil {
+		t.Fatalf("ReviewRun failed: %v", err)
+	}
+	if rev.ChangedRepos != 5 {
+		t.Fatalf("expected 5 changed repos in review, got %d", rev.ChangedRepos)
+	}
+
+	// Verify 1-click Linked GitHub PR creation orders upstream (zenit-ui, backend) first and cross-links downstream PRs
+	var prOrder []string
+	var frontendPRBody string
+	eng.SetPRCreator(func(ctx context.Context, workDir, branch, title, body, commitMsg string, draft bool) (gitops.PRResult, error) {
+		prOrder = append(prOrder, title)
+		if strings.Contains(title, "Zenit Frontend") {
+			frontendPRBody = body
+		}
+		return gitops.PRResult{
+			RepoPath: workDir,
+			Branch:   branch,
+			Title:    title,
+			URL:      "https://github.com/Zenit-Hosting-de/mock/pull/" + branch,
+			Created:  true,
+		}, nil
+	})
+
+	prs, err := eng.CreateLinkedPRs(context.Background(), ws.ID, run.ID, CreatePRsRequest{Draft: true})
+	if err != nil {
+		t.Fatalf("CreateLinkedPRs failed: %v", err)
+	}
+	if len(prs.Results) != 5 {
+		t.Fatalf("expected 5 PR results, got %d", len(prs.Results))
+	}
+	if !strings.Contains(prOrder[0], "zenit-ui") || !strings.Contains(prOrder[1], "Zenit Backend") {
+		t.Fatalf("expected upstream PRs (zenit-ui, backend) to be created first, got order: %v", prOrder)
+	}
+	if !strings.Contains(frontendPRBody, "Verknüpfte Upstream-PRs") || !strings.Contains(frontendPRBody, "zenit-ui") {
+		t.Fatalf("expected frontend PR body to link upstream PRs, got:\n%s", frontendPRBody)
+	}
+
+	// Verify worktree cleanup works cleanly
+	removed, err := eng.CleanupWorktrees(context.Background(), ws.ID, run.ID)
+	if err != nil || removed != 5 {
+		t.Fatalf("expected 5 worktrees cleaned up, got removed=%d err=%v", removed, err)
+	}
+}
+
+// 8. Interactive Human-in-the-Loop: BLOCKED agent asks a question, user responds via RespondBlocked, agent resumes & completes.
+func TestPipelineHumanInTheLoopRespondBlocked(t *testing.T) {
+	var mu sync.Mutex
+	resumedPrompt := ""
+
+	sp := &scriptedProvider{
+		handler: func(layerID string, callNum int, req providers.RunRequest) (string, error) {
+			if callNum == 1 {
+				return "STATUS: BLOCKED\nREASON: Soll der Daemon-Heartbeat alle 5s oder 10s laufen?", nil
+			}
+			mu.Lock()
+			resumedPrompt = req.Prompt
+			mu.Unlock()
+			return "STATUS: DONE\nSUMMARY: Heartbeat auf 5s mit Backoff implementiert", nil
+		},
+	}
+
+	layers := []config.LayerConfig{
+		{
+			ID:         "daemon",
+			Name:       "Zenit Daemon",
+			Role:       "daemon",
+			RolePrompt: "Du bist der Node-Daemon-Agent.",
+			Path:       t.TempDir(),
+			Provider:   "scripted",
+			MaxHops:    2,
+		},
+	}
+
+	eng, ws := newTestEngine(t, layers, sp)
+	run, err := eng.StartRun(ws, StartRequest{StartLayer: "daemon", Ticket: "Heartbeat konfigurieren"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	blocked := waitForStatus(t, eng, run.ID, RunBlocked)
+	if blocked.BlockedLayer != "daemon" || !strings.Contains(blocked.BlockedReason, "Heartbeat") {
+		t.Fatalf("expected blocked daemon with heartbeat question, got %+v", blocked)
+	}
+
+	if _, err := eng.RespondBlocked(ws.ID, run.ID, "daemon", "Nutze 5s mit exponential backoff"); err != nil {
+		t.Fatalf("RespondBlocked failed: %v", err)
+	}
+
+	done := waitForStatus(t, eng, run.ID, RunDone)
+	if len(done.HumanAnswers) != 1 || done.HumanAnswers[0].Answer != "Nutze 5s mit exponential backoff" {
+		t.Fatalf("expected HumanAnswers audit record, got %+v", done.HumanAnswers)
+	}
+
+	mu.Lock()
+	gotPrompt := resumedPrompt
+	mu.Unlock()
+	if !strings.Contains(gotPrompt, "Nutze 5s mit exponential backoff") || !strings.Contains(gotPrompt, "Node-Daemon-Agent") {
+		t.Fatalf("expected resumed prompt to contain human answer and rolePrompt, got:\n%s", gotPrompt)
+	}
+}
+
+

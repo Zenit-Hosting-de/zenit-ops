@@ -143,8 +143,12 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("GET /api/workspaces/{id}/pipeline/runs", s.handleListPipelineRuns)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/start", s.handleStartPipeline)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/approve", s.handleApprovePipeline)
+	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/respond", s.handleRespondPipeline)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/retry", s.handleRetryPipeline)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/abort", s.handleAbortPipeline)
+	api.HandleFunc("GET /api/workspaces/{id}/pipeline/{runId}/review", s.handleReviewPipeline)
+	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/prs", s.handleCreateLinkedPRs)
+	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/cleanup", s.handleCleanupPipelineWorktrees)
 
 	// Git Operations
 	api.HandleFunc("GET /api/workspaces/{id}/git/status", s.handleGitStatus)

@@ -1,0 +1,251 @@
+package pipeline
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
+)
+
+// ReviewRun inspects git diffs across all repos/worktrees touched by a pipeline run.
+func (e *Engine) ReviewRun(ctx context.Context, workspaceID, runID string) (*PipelineReview, error) {
+	e.mu.RLock()
+	rt, ok := e.runs[runID]
+	if !ok || rt.run.WorkspaceID != workspaceID {
+		e.mu.RUnlock()
+		return nil, errors.New("pipeline run not found")
+	}
+	snap := cloneRun(rt.run)
+	e.mu.RUnlock()
+
+	review := &PipelineReview{
+		RunID:       snap.ID,
+		WorkspaceID: snap.WorkspaceID,
+		Ticket:      snap.Ticket,
+		Layers:      make([]gitops.LayerReviewDiff, 0, len(snap.LayerOrder)),
+	}
+
+	for _, id := range snap.LayerOrder {
+		le := snap.Layers[id]
+		if le == nil {
+			continue
+		}
+		targetDir := le.WorkDir
+		if targetDir == "" {
+			targetDir = le.RepoPath
+		}
+		diff := gitops.InspectReviewDiff(ctx, targetDir, le.BaseBranch)
+		diff.LayerID = le.LayerID
+		diff.LayerName = le.LayerName
+		diff.Role = le.Role
+		diff.RepoPath = le.RepoPath
+		diff.UsingWorktree = le.UsingWorktree
+		diff.PRURL = le.PRURL
+		if diff.Branch == "" {
+			diff.Branch = le.Branch
+		}
+		if diff.HasChanges {
+			review.ChangedRepos++
+		}
+		review.Layers = append(review.Layers, diff)
+	}
+
+	return review, nil
+}
+
+// CreateLinkedPRs pushes branches and creates cross-referenced GitHub Pull Requests across all
+// changed repos in a pipeline run, ordered so upstream dependencies (e.g. zenit-ui, backend)
+// are opened first and linked from downstream PRs (frontend, daemon, workers).
+func (e *Engine) CreateLinkedPRs(ctx context.Context, workspaceID, runID string, req CreatePRsRequest) (*LinkedPRsResult, error) {
+	review, err := e.ReviewRun(ctx, workspaceID, runID)
+	if err != nil {
+		return nil, err
+	}
+
+	e.mu.RLock()
+	rt, ok := e.runs[runID]
+	if !ok || rt.run.WorkspaceID != workspaceID {
+		e.mu.RUnlock()
+		return nil, errors.New("pipeline run not found")
+	}
+	snap := cloneRun(rt.run)
+	prFn := e.prCreator
+	e.mu.RUnlock()
+
+	if prFn == nil {
+		return nil, errors.New("PR creator not configured")
+	}
+
+	filterSet := make(map[string]bool)
+	for _, id := range req.LayerIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			filterSet[trimmed] = true
+		}
+	}
+
+	// Order upstream layers first (ui-lib, backend, then frontend/daemon/worker/other)
+	ordered := make([]gitops.LayerReviewDiff, 0, len(review.Layers))
+	roleRank := func(role string) int {
+		switch strings.ToLower(strings.TrimSpace(role)) {
+		case "ui-lib":
+			return 0
+		case "backend":
+			return 1
+		case "daemon", "worker", "service":
+			return 2
+		case "frontend":
+			return 3
+		default:
+			return 4
+		}
+	}
+	for _, lr := range review.Layers {
+		if len(filterSet) > 0 && !filterSet[lr.LayerID] {
+			continue
+		}
+		ordered = append(ordered, lr)
+	}
+	for i := 0; i < len(ordered); i++ {
+		for j := i + 1; j < len(ordered); j++ {
+			if roleRank(ordered[j].Role) < roleRank(ordered[i].Role) {
+				ordered[i], ordered[j] = ordered[j], ordered[i]
+			}
+		}
+	}
+
+	out := &LinkedPRsResult{
+		RunID:   runID,
+		Results: make([]gitops.PRResult, 0, len(ordered)),
+	}
+	createdURLs := make(map[string]string)
+
+	shortTicket := strings.TrimSpace(snap.Ticket)
+	if len(shortTicket) > 72 {
+		shortTicket = shortTicket[:72] + "..."
+	}
+	prefix := strings.TrimSpace(req.TitlePrefix)
+
+	for _, lr := range ordered {
+		if !lr.HasChanges {
+			out.Results = append(out.Results, gitops.PRResult{
+				LayerID:  lr.LayerID,
+				RepoPath: lr.RepoPath,
+				Branch:   lr.Branch,
+				Skipped:  true,
+				Message:  "Keine Änderungen vorhanden",
+			})
+			continue
+		}
+
+		title := fmt.Sprintf("[%s] %s", lr.LayerName, shortTicket)
+		if prefix != "" {
+			title = fmt.Sprintf("%s [%s] %s", prefix, lr.LayerName, shortTicket)
+		}
+
+		le := snap.Layers[lr.LayerID]
+		var body strings.Builder
+		fmt.Fprintf(&body, "## Zenit Ops Multi-Repo Pipeline (`%s`)\n\n", runID)
+		fmt.Fprintf(&body, "- **Ebene / Rolle:** `%s` (%s)\n", lr.LayerName, lr.Role)
+		fmt.Fprintf(&body, "- **Ticket:** %s\n", snap.Ticket)
+		if le != nil && le.Summary != "" {
+			fmt.Fprintf(&body, "- **Zusammenfassung:** %s\n", le.Summary)
+		}
+		if le != nil && le.HookStatus != "" {
+			fmt.Fprintf(&body, "- **postHook:** `%s`\n", le.HookStatus)
+		}
+		if len(createdURLs) > 0 {
+			body.WriteString("\n### Verknüpfte Upstream-PRs\n")
+			for upID, upURL := range createdURLs {
+				fmt.Fprintf(&body, "- `%s`: %s\n", upID, upURL)
+			}
+		}
+		if lr.DiffStat != "" {
+			fmt.Fprintf(&body, "\n### Änderungen\n```\n%s\n```\n", lr.DiffStat)
+		}
+
+		commitMsg := fmt.Sprintf("feat(%s): %s", lr.LayerID, shortTicket)
+		prRes, prErr := prFn(ctx, lr.WorkDir, lr.Branch, title, body.String(), commitMsg, req.Draft)
+		prRes.LayerID = lr.LayerID
+		if prErr != nil && prRes.Error == "" {
+			prRes.Error = prErr.Error()
+		}
+		if prRes.URL != "" {
+			createdURLs[lr.LayerID] = prRes.URL
+			e.mu.Lock()
+			if curRT, exists := e.runs[runID]; exists {
+				if curLE, ok := curRT.run.Layers[lr.LayerID]; ok {
+					curLE.PRURL = prRes.URL
+				}
+			}
+			e.mu.Unlock()
+		}
+		out.Results = append(out.Results, prRes)
+	}
+
+	e.mu.RLock()
+	var updatedSnap *PipelineRun
+	if curRT, exists := e.runs[runID]; exists {
+		updatedSnap = cloneRun(curRT.run)
+	}
+	e.mu.RUnlock()
+
+	if updatedSnap != nil {
+		e.bus.Publish(bus.Event{
+			WorkspaceID: workspaceID,
+			Provider:    "pipeline",
+			AgentName:   "master",
+			Type:        bus.EventHandoff,
+			Message:     fmt.Sprintf("Cross-Repo PR-Erstellung abgeschlossen (%d PRs verknüpft)", len(createdURLs)),
+			Data:        map[string]any{"pipelineRun": updatedSnap, "prResults": out.Results},
+		})
+	}
+
+	return out, nil
+}
+
+// CleanupWorktrees removes all isolated git worktrees created for a pipeline run.
+func (e *Engine) CleanupWorktrees(ctx context.Context, workspaceID, runID string) (int, error) {
+	e.mu.Lock()
+	rt, ok := e.runs[runID]
+	if !ok || rt.run.WorkspaceID != workspaceID {
+		e.mu.Unlock()
+		return 0, errors.New("pipeline run not found")
+	}
+	if rt.activeCount > 0 {
+		e.mu.Unlock()
+		return 0, errors.New("cannot cleanup worktrees while layers are still running")
+	}
+	type target struct {
+		layerID string
+		repo    string
+		wtRoot  string
+	}
+	var targets []target
+	for _, id := range rt.run.LayerOrder {
+		le := rt.run.Layers[id]
+		if le != nil && le.UsingWorktree && le.WorktreeRoot != "" {
+			targets = append(targets, target{layerID: id, repo: le.RepoPath, wtRoot: le.WorktreeRoot})
+		}
+	}
+	e.mu.Unlock()
+
+	removed := 0
+	for _, t := range targets {
+		if err := gitops.RemoveWorktree(ctx, t.repo, t.wtRoot); err == nil {
+			removed++
+			e.mu.Lock()
+			if curRT, exists := e.runs[runID]; exists {
+				if le := curRT.run.Layers[t.layerID]; le != nil {
+					le.UsingWorktree = false
+					le.WorktreeRoot = ""
+					le.WorkDir = le.RepoPath
+				}
+			}
+			e.mu.Unlock()
+		}
+	}
+	return removed, nil
+}

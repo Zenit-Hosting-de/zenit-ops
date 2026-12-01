@@ -1,6 +1,10 @@
 package pipeline
 
-import "time"
+import (
+	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
+)
 
 // LayerState enumerates all lifecycle states of an individual pipeline layer.
 type LayerState string
@@ -61,6 +65,14 @@ type ApprovalRequest struct {
 	CreatedAt    time.Time `json:"createdAt"`
 }
 
+// HumanAnswerRecord stores a user's answer to a BLOCKED agent question so the session can resume.
+type HumanAnswerRecord struct {
+	Timestamp time.Time `json:"timestamp"`
+	LayerID   string    `json:"layerId"`
+	Question  string    `json:"question"`
+	Answer    string    `json:"answer"`
+}
+
 // TransitionRecord logs a timestamped state transition within a pipeline run.
 type TransitionRecord struct {
 	Timestamp time.Time  `json:"timestamp"`
@@ -69,12 +81,16 @@ type TransitionRecord struct {
 	Message   string     `json:"message"`
 }
 
-// LayerExecution tracks runtime telemetry, git branch, hook output, and API/Contract changes for one layer repo.
+// LayerExecution tracks runtime telemetry, git branch/worktree, hook output, and API/Contract changes for one layer repo.
 type LayerExecution struct {
 	LayerID         string     `json:"layerId"`
 	LayerName       string     `json:"layerName"`
 	Role            string     `json:"role,omitempty"`
 	RepoPath        string     `json:"repoPath,omitempty"`
+	WorkDir         string     `json:"workDir,omitempty"`
+	WorktreeRoot    string     `json:"worktreeRoot,omitempty"`
+	UsingWorktree   bool       `json:"usingWorktree,omitempty"`
+	BaseBranch      string     `json:"baseBranch,omitempty"`
 	Status          LayerState `json:"status"`
 	Provider        string     `json:"provider"`
 	Model           string     `json:"model,omitempty"`
@@ -92,6 +108,7 @@ type LayerExecution struct {
 	ContractChanged bool       `json:"contractChanged,omitempty"`
 	ChangedAPIFiles []string   `json:"changedApiFiles,omitempty"`
 	ContractSnippet string     `json:"contractSnippet,omitempty"`
+	PRURL           string     `json:"prUrl,omitempty"`
 }
 
 // resumeFrame remembers which downstream layer is waiting on an upstream layer to finish.
@@ -108,6 +125,8 @@ type PipelineRun struct {
 	Ticket          string                     `json:"ticket"`
 	StartLayer      string                     `json:"startLayer"`
 	Status          RunStatus                  `json:"status"`
+	UseWorktrees    bool                       `json:"useWorktrees"`
+	ActiveLayers    []string                   `json:"activeLayers,omitempty"`
 	HopCount        int                        `json:"hopCount"`
 	MaxHops         int                        `json:"maxHops"`
 	AutoRetry       bool                       `json:"autoRetry"`
@@ -119,13 +138,37 @@ type PipelineRun struct {
 	PendingApproval *ApprovalRequest           `json:"pendingApproval,omitempty"`
 	BlockedLayer    string                     `json:"blockedLayer,omitempty"`
 	BlockedReason   string                     `json:"blockedReason,omitempty"`
+	HumanAnswers    []HumanAnswerRecord        `json:"humanAnswers,omitempty"`
 	AbortReason     string                     `json:"abortReason,omitempty"`
 	History         []TransitionRecord         `json:"history"`
 }
 
 // StartRequest defines the payload to start a new pipeline run.
 type StartRequest struct {
-	StartLayer string `json:"startLayer"`
-	Ticket     string `json:"ticket"`
-	AutoRetry  bool   `json:"autoRetry"`
+	StartLayer   string `json:"startLayer"`
+	Ticket       string `json:"ticket"`
+	AutoRetry    bool   `json:"autoRetry"`
+	UseWorktrees *bool  `json:"useWorktrees,omitempty"`
+}
+
+// PipelineReview aggregates unified diffs across all repos touched in a pipeline run.
+type PipelineReview struct {
+	RunID        string                   `json:"runId"`
+	WorkspaceID  string                   `json:"workspaceId"`
+	Ticket       string                   `json:"ticket"`
+	Layers       []gitops.LayerReviewDiff `json:"layers"`
+	ChangedRepos int                      `json:"changedRepos"`
+}
+
+// CreatePRsRequest configures 1-click linked Pull Request creation across a pipeline run.
+type CreatePRsRequest struct {
+	TitlePrefix string   `json:"titlePrefix,omitempty"`
+	Draft       bool     `json:"draft,omitempty"`
+	LayerIDs    []string `json:"layerIds,omitempty"`
+}
+
+// LinkedPRsResult reports the created/reused Pull Requests for all changed repos in a run.
+type LinkedPRsResult struct {
+	RunID   string            `json:"runId"`
+	Results []gitops.PRResult `json:"results"`
 }

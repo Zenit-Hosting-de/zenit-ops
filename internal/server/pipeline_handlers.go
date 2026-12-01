@@ -109,3 +109,57 @@ func (s *Server) handleAbortPipeline(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"run": run})
 }
+
+func (s *Server) handleRespondPipeline(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	runID := r.PathValue("runId")
+	var body struct {
+		LayerID string `json:"layerId"`
+		Answer  string `json:"answer"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	run, err := s.deps.Pipeline.RespondBlocked(id, runID, body.LayerID, body.Answer)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"run": run})
+}
+
+func (s *Server) handleReviewPipeline(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	runID := r.PathValue("runId")
+	rev, err := s.deps.Pipeline.ReviewRun(r.Context(), id, runID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, rev)
+}
+
+func (s *Server) handleCreateLinkedPRs(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	runID := r.PathValue("runId")
+	var req pipeline.CreatePRsRequest
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	res, err := s.deps.Pipeline.CreateLinkedPRs(r.Context(), id, runID, req)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleCleanupPipelineWorktrees(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	runID := r.PathValue("runId")
+	removed, err := s.deps.Pipeline.CleanupWorktrees(r.Context(), id, runID)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"removed": removed})
+}

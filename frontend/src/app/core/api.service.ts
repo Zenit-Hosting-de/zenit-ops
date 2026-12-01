@@ -18,6 +18,8 @@ import {
   K8sPodInfo,
   LayerConfig,
   LayerRepoStatus,
+  LinkedPRsResult,
+  PipelineReview,
   PipelineRun,
   PolicyConfig,
   ProviderStatus,
@@ -266,7 +268,7 @@ export class ApiService {
 
   startPipeline(
     workspaceId: string,
-    payload: { startLayer: string; ticket: string; autoRetry: boolean },
+    payload: { startLayer: string; ticket: string; autoRetry: boolean; useWorktrees?: boolean },
   ): Promise<{ run: PipelineRun }> {
     return firstValueFrom(
       this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/start`, payload),
@@ -287,6 +289,20 @@ export class ApiService {
     );
   }
 
+  respondPipeline(
+    workspaceId: string,
+    runId: string,
+    layerId: string,
+    answer: string,
+  ): Promise<{ run: PipelineRun }> {
+    return firstValueFrom(
+      this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/respond`, {
+        layerId,
+        answer,
+      }),
+    );
+  }
+
   retryPipeline(workspaceId: string, runId: string, layerId = ''): Promise<{ run: PipelineRun }> {
     return firstValueFrom(
       this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/retry`, { layerId }),
@@ -296,6 +312,28 @@ export class ApiService {
   abortPipeline(workspaceId: string, runId: string): Promise<{ run: PipelineRun }> {
     return firstValueFrom(
       this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/abort`, {}),
+    );
+  }
+
+  getPipelineReview(workspaceId: string, runId: string): Promise<PipelineReview> {
+    return firstValueFrom(
+      this.http.get<PipelineReview>(`/api/workspaces/${workspaceId}/pipeline/${runId}/review`),
+    );
+  }
+
+  createLinkedPRs(
+    workspaceId: string,
+    runId: string,
+    payload: { titlePrefix?: string; draft?: boolean; layerIds?: string[] } = {},
+  ): Promise<LinkedPRsResult> {
+    return firstValueFrom(
+      this.http.post<LinkedPRsResult>(`/api/workspaces/${workspaceId}/pipeline/${runId}/prs`, payload),
+    );
+  }
+
+  cleanupPipelineWorktrees(workspaceId: string, runId: string): Promise<{ removed: number }> {
+    return firstValueFrom(
+      this.http.post<{ removed: number }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/cleanup`, {}),
     );
   }
 

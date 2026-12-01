@@ -18,7 +18,8 @@ import (
 type LayerConfig struct {
 	ID                          string   `json:"id"`
 	Name                        string   `json:"name"`
-	Role                        string   `json:"role,omitempty"` // backend, frontend, ui-lib, infra, service
+	Role                        string   `json:"role,omitempty"` // backend, frontend, daemon, worker, ui-lib, infra, service
+	RolePrompt                  string   `json:"rolePrompt,omitempty"`
 	Path                        string   `json:"path"`
 	Provider                    string   `json:"provider,omitempty"`
 	Model                       string   `json:"model,omitempty"`
@@ -26,6 +27,7 @@ type LayerConfig struct {
 	ContractFile                string   `json:"contractFile,omitempty"`
 	WatchPatterns               []string `json:"watchPatterns,omitempty"`
 	TriggerOnlyOnContractChange bool     `json:"triggerOnlyOnContractChange,omitempty"`
+	UseWorktree                 bool     `json:"useWorktree,omitempty"`
 	Triggers                    []string `json:"triggers"`
 	CanRequest                  []string `json:"canRequest"`
 	RequireApproval             bool     `json:"requireApproval"`
@@ -383,6 +385,7 @@ func (s *Store) SetLayers(workspaceID string, layers []LayerConfig) ([]LayerConf
 			l.Name = l.ID
 		}
 		l.Role = strings.TrimSpace(l.Role)
+		l.RolePrompt = strings.TrimSpace(l.RolePrompt)
 		l.Path = strings.TrimSpace(l.Path)
 		if l.Path != "" {
 			l.Path = expandHome(l.Path)
