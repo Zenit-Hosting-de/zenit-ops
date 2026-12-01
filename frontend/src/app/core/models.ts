@@ -759,6 +759,29 @@ export interface CodeFilePreview {
 
 // --- Code Knowledge Graph (Graphify-inspired) & Repo Optimizer ---
 
+export interface GraphSymbolDef {
+  name: string;
+  kind: string;
+  file: string;
+  line: number;
+  receiver?: string;
+  exported: boolean;
+  complexity?: number;
+  signature?: string;
+}
+
+export interface GraphBuildStats {
+  durationMs: number;
+  incremental: boolean;
+  cacheHits: number;
+  cacheMisses: number;
+  cacheHitRate: number;
+  workersUsed: number;
+  gitIntelMs?: number;
+  analyticsMs?: number;
+  engineVersion: string;
+}
+
 export interface GraphNode {
   id: string;
   label: string;
@@ -770,14 +793,31 @@ export interface GraphNode {
   inDegree: number;
   outDegree: number;
   degree: number;
+  pageRank?: number;
+  commitCount?: number;
+  authorCount?: number;
+  byteSize?: number;
+  complexity?: number;
   symbols?: string[];
+  symbolDefs?: GraphSymbolDef[];
 }
 
 export interface GraphEdge {
   from: string;
   to: string;
-  relation: 'IMPORTS' | 'DEFINES' | 'CALLS' | 'ROUTES_TO' | 'DOCUMENTS' | 'REFERENCES';
+  relation:
+    | 'IMPORTS'
+    | 'DEFINES'
+    | 'CALLS'
+    | 'ROUTES_TO'
+    | 'DOCUMENTS'
+    | 'REFERENCES'
+    | 'TESTS'
+    | 'INJECTS'
+    | 'USES_TYPE'
+    | 'CO_CHANGES_WITH';
   confidence: 'EXTRACTED' | 'INFERRED';
+  weight?: number;
 }
 
 export interface GraphSubsystem {
@@ -804,6 +844,8 @@ export interface CodeGraphSummary {
   reportPath?: string;
   graphPath?: string;
   estimatedTokenSavings: string;
+  buildStats?: GraphBuildStats;
+  analytics?: GraphAnalytics;
 }
 
 export interface GraphQueryResult {
@@ -1774,4 +1816,186 @@ export interface WorkspaceBundleImportResult {
   warnings: string[];
   message: string;
 }
+
+// --- v1.4.0: Next-Gen Code Knowledge Graph Engine v2 (Analytics, Impact, Context Packer, Watcher, Federated) ---
+
+export interface DependencyCycle {
+  id: string;
+  length: number;
+  severity: 'high' | 'medium' | string;
+  nodes: string[];
+  summary: string;
+}
+
+export interface SubsystemMetric {
+  name: string;
+  nodeCount: number;
+  internalEdges: number;
+  afferentCoupling: number;
+  efferentCoupling: number;
+  instability: number;
+  cohesion: number;
+  avgPageRank: number;
+  topHub?: string;
+}
+
+export interface OrphanCandidate {
+  nodeId: string;
+  file: string;
+  language: string;
+  subsystem: string;
+  outDegree: number;
+  reason: string;
+}
+
+export interface GitHotspot {
+  nodeId: string;
+  file: string;
+  subsystem: string;
+  commitCount: number;
+  authorCount: number;
+  pageRank: number;
+  degree: number;
+  hotspotScore: number;
+  riskLevel: 'critical' | 'high' | 'medium' | string;
+  lastChanged?: string;
+}
+
+export interface CoChangePair {
+  fileA: string;
+  fileB: string;
+  coCommits: number;
+  confidence: number;
+  hasCodeEdge: boolean;
+}
+
+export interface ArchitectureFinding {
+  severity: 'critical' | 'warning' | 'info' | string;
+  category: 'cycle' | 'hotspot' | 'coupling' | 'orphan' | 'god_node' | string;
+  title: string;
+  detail: string;
+  nodes?: string[];
+}
+
+export interface GraphAnalytics {
+  healthScore: number;
+  healthGrade: string;
+  cycleCount: number;
+  cycles: DependencyCycle[];
+  subsystems: SubsystemMetric[];
+  orphans: OrphanCandidate[];
+  topPageRank: GraphNode[];
+  hotspots: GitHotspot[];
+  coChanges: CoChangePair[];
+  findings: ArchitectureFinding[];
+  testCoverageHint: number;
+  computedAt: string;
+}
+
+export interface ImpactedNode {
+  node: GraphNode;
+  distance: number;
+  via: string;
+  impactKind: 'direct' | 'transitive' | 'test' | 'route' | 'co_change' | string;
+  score: number;
+}
+
+export interface GraphImpactReport {
+  targets: string[];
+  resolvedSeeds: GraphNode[];
+  maxHops: number;
+  riskLevel: 'low' | 'medium' | 'high' | 'critical' | string;
+  riskScore: number;
+  directCount: number;
+  transitiveCount: number;
+  affectedNodes: ImpactedNode[];
+  affectedRoutes: GraphNode[];
+  affectedTests: GraphNode[];
+  coChangeFiles: string[];
+  affectedSubsystems: string[];
+  summary: string;
+  recommendedCommands: string[];
+}
+
+export interface GraphContextPackRequest {
+  task: string;
+  focusFiles?: string[];
+  maxTokens?: number;
+  maxFiles?: number;
+  includeSnippets?: boolean;
+  includeTests?: boolean;
+  layer?: string;
+}
+
+export interface PackedFileExcerpt {
+  nodeId: string;
+  file: string;
+  kind: string;
+  subsystem: string;
+  relevanceScore: number;
+  reason: string;
+  estimatedTokens: number;
+  symbols?: string[];
+  excerpt?: string;
+}
+
+export interface GraphContextPackResult {
+  task: string;
+  tokenBudget: number;
+  estimatedTokens: number;
+  fullRepoTokens: number;
+  savingsPercent: number;
+  files: PackedFileExcerpt[];
+  relatedRoutes: string[];
+  relatedTests: string[];
+  coChangeWarnings: string[];
+  promptMarkdown: string;
+}
+
+export interface GraphSymbolLookupResult {
+  query: string;
+  found: boolean;
+  matches: GraphSymbolDef[];
+  ownerNodes: GraphNode[];
+  callers: GraphNode[];
+  callees: GraphNode[];
+  tests: GraphNode[];
+}
+
+export interface GraphWatcherStatus {
+  running: boolean;
+  enabled: boolean;
+  watchedRepos: number;
+  pollIntervalSec: number;
+  totalAutoBuilds: number;
+  lastCheckAt?: string;
+  lastRebuildAt?: string;
+  lastRebuildMs?: number;
+  lastChangedCount?: number;
+  lastError?: string;
+  cacheHitRate: number;
+}
+
+export interface CrossLayerLink {
+  fromLayer: string;
+  fromNode: string;
+  toLayer: string;
+  toNode: string;
+  relation: string;
+  route?: string;
+}
+
+export interface FederatedGraphSummary {
+  workspaceId: string;
+  workspaceName: string;
+  generatedAt: string;
+  layerCount: number;
+  totalFiles: number;
+  totalNodes: number;
+  totalEdges: number;
+  crossLayerLinks: CrossLayerLink[];
+  layers: CodeGraphSummary[];
+  unified?: CodeGraphSummary;
+}
+
 

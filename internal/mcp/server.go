@@ -667,9 +667,134 @@ var toolCatalog = []toolDefinition{
 			},
 		},
 	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_graph_impact",
+			Category:    "Code-Graph",
+			Description: "Berechnet den Blast-Radius für Änderungen an einer oder mehreren Dateien, Symbolen oder Routen (Risiko-Score, direkte/transitive Abhängigkeiten, betroffene Routen, Tests, Co-Changes und empfohlene Test-Befehle) als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"targets": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Liste der Zieldateien, Knoten-IDs, Symbole oder Routen für die Impact-Analyse.",
+				},
+				"maxHops": map[string]any{
+					"type":        "integer",
+					"description": "Optionale maximale Hop-Tiefe für transitive Abhängigkeiten (1–5, Standard: 3).",
+				},
+			},
+			"required": []string{"targets"},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_graph_diff_impact",
+			Category:    "Code-Graph",
+			Description: "Analysiert den Live-Pre-Commit-Blast-Radius aller uncommitteten Git-Änderungen im Workspace inkl. Risiko-Bewertung, betroffener Routen, Tests und empfohlener Verifikationsbefehle als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"maxHops": map[string]any{
+					"type":        "integer",
+					"description": "Optionale maximale Hop-Tiefe für transitive Abhängigkeiten (1–5, Standard: 3).",
+				},
+			},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_graph_context_pack",
+			Category:    "Code-Graph",
+			Description: "Erstellt ein token-budgetiertes, graph-geranktes Kontext-Paket (Dateien, Code-Ausschnitte, Token-Ersparnis %, Routen, Tests, Co-Change-Warnungen & Prompt-Markdown) für eine konkrete KI-Aufgabe.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"task": map[string]any{
+					"type":        "string",
+					"description": "Aufgabenbeschreibung oder Suchfokus für das intelligente Context-Packing.",
+				},
+				"focusFiles": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Optionale Fokus-Dateien, die stark priorisiert in das Kontext-Bündel aufgenommen werden.",
+				},
+				"maxTokens": map[string]any{
+					"type":        "integer",
+					"description": "Optionales Token-Budget (500–32000, Standard: 4000).",
+				},
+				"maxFiles": map[string]any{
+					"type":        "integer",
+					"description": "Optionale maximale Anzahl gepackter Dateien (1–40, Standard: 12).",
+				},
+				"includeSnippets": map[string]any{
+					"type":        "boolean",
+					"description": "Optional: true bindet relevante Code-Ausschnitte direkt ein (Standard: false).",
+				},
+				"includeTests": map[string]any{
+					"type":        "boolean",
+					"description": "Optional: true bezieht zugehörige Test-Dateien ein (Standard: false).",
+				},
+			},
+			"required": []string{"task"},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_graph_analytics",
+			Category:    "Code-Graph",
+			Description: "Liefert Architektur-Analytik (Health-Score 0–100 & Note A–F, Tarjan-Zyklen, Top-PageRank-Hubs, Subsystem-Instabilität/Kopplung, Findings sowie optional ungenutzte Orphans) als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"includeOrphans": map[string]any{
+					"type":        "boolean",
+					"description": "Optional: true gibt zusätzlich die Liste potenziell ungenutzter Dateien (Orphans) aus (Standard: false).",
+				},
+			},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_graph_symbol",
+			Category:    "Code-Graph",
+			Description: "Sucht exakte Symbol-Definitionen (Datei:Zeile, Typ, Export-Status) inkl. Owner-Knoten, Aufrufern (Callers), Aufgerufenen (Callees) und zugehörigen Tests im Code-Graph-Index.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"symbol": map[string]any{
+					"type":        "string",
+					"description": "Symbolname (Funktion, Methode, Struct, Interface, Klasse, Komponente, Service oder Route).",
+				},
+			},
+			"required": []string{"symbol"},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_graph_hotspots",
+			Category:    "Code-Graph",
+			Description: "Analysiert Git-Churn-Hotspots (Änderungshäufigkeit × Architektur-Zentralität) und temporale Co-Change-Paare aus der lokalen Git-Historie als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"limit": map[string]any{
+					"type":        "integer",
+					"description": "Optionale maximale Anzahl zurückgegebener Hotspots und Co-Change-Paare.",
+				},
+			},
+		},
+	},
 }
 
-// Catalog returns metadata for all 27 native Zenit Ops MCP tools.
+// Catalog returns metadata for all 33 native Zenit Ops MCP tools.
 func Catalog() []ToolInfo {
 	out := make([]ToolInfo, len(toolCatalog))
 	for i, def := range toolCatalog {
@@ -1222,6 +1347,18 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 		return s.toolAPIRequest(ctx, rawArgs)
 	case "zenit_browser_audit":
 		return s.toolBrowserAudit(ctx, rawArgs)
+	case "zenit_graph_impact":
+		return s.toolGraphImpact(rawArgs)
+	case "zenit_graph_diff_impact":
+		return s.toolGraphDiffImpact(rawArgs)
+	case "zenit_graph_context_pack":
+		return s.toolGraphContextPack(rawArgs)
+	case "zenit_graph_analytics":
+		return s.toolGraphAnalytics(rawArgs)
+	case "zenit_graph_symbol":
+		return s.toolGraphSymbol(rawArgs)
+	case "zenit_graph_hotspots":
+		return s.toolGraphHotspots(rawArgs)
 	default:
 		return toolError(fmt.Sprintf("Unbekanntes Tool: %s", name))
 	}

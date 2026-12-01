@@ -22,7 +22,7 @@ import (
 
 const defaultDaemonPort = 3333
 
-// Run dispatches Zenit Ops CLI subcommands (doctor, graph, optimize, init-ai, handoff, env-check, worktree, api-routes, audit, mcp, mcp-config, mcp-probe, help / --help-cli).
+// Run dispatches Zenit Ops CLI subcommands (doctor, graph, graph-impact, graph-health, graph-pack, optimize, init-ai, handoff, env-check, worktree, api-routes, audit, mcp, mcp-config, mcp-probe, help / --help-cli).
 // If args is empty, starts with an unrecognized flag (-...), or uses an unknown subcommand,
 // Run returns (false, 0) so cmd/zenit-ops/main.go can fall through to standard flag parsing.
 func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (handled bool, exitCode int) {
@@ -46,6 +46,12 @@ func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (hand
 		return true, runDoctor(args[1:], stdout, stderr, version, dataDir, exec.LookPath)
 	case "graph":
 		return true, runGraph(args[1:], stdout, stderr)
+	case "graph-impact":
+		return true, runGraphImpact(args[1:], stdout, stderr)
+	case "graph-health":
+		return true, runGraphHealth(args[1:], stdout, stderr)
+	case "graph-pack":
+		return true, runGraphPack(args[1:], stdout, stderr)
 	case "optimize":
 		return true, runOptimize(args[1:], stdout, stderr)
 	case "init-ai":
@@ -633,6 +639,20 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       Erzeugt .zenit-graph/graph.json und .zenit-graph/GRAPH_REPORT.md.
       Mit --quiet ohne Ausgabe bei Erfolg (ideal für .git/hooks/post-commit).
 
+  zenit-ops graph-impact [pfad] [--target <csv> | --diff] [--hops 3]
+      Berechnet den Blast-Radius für Änderungen an Dateien/Symbolen oder am
+      uncommitteten Git-Diff inkl. Risiko-Score, Routen, Tests, Co-Changes
+      und empfohlenen Verifikationsbefehlen.
+
+  zenit-ops graph-health [pfad]
+      Analysiert die Architektur-Gesundheit (Graph v2): Health-Note (A–F,
+      0–100), Tarjan-Zyklen, Top-PageRank-Hubs, Git-Churn-Hotspots,
+      Co-Change-Paare, Subsystem-Kopplung und potenzielle Orphans.
+
+  zenit-ops graph-pack [pfad] --task "<aufgabe>" [--tokens 4000] [--snippets] [--tests]
+      Packt ein token-budgetiertes, graph-geranktes Kontext-Bündel für KI-
+      Aufgaben inkl. Token-Ersparnis (%%) und fertigem Prompt-Markdown.
+
   zenit-ops optimize [pfad] [--hook]
       Führt die nicht-destruktive 1-Klick AI-Repo-Optimierung aus, zeigt
       Readiness-Score vorher/nachher und schützt .claude/ & CLAUDE.md strikt.
@@ -668,9 +688,10 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       Note (A–F), Kennzahlen sowie Findings mit CSS-Selektoren an.
 
   zenit-ops mcp [--workspace <pfad>]
-      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (27 Tools für
-      Code-Graph, Langzeit-Speicher, Handoffs, Kanban, Browser-QA & Audit,
-      API-Studio, KI-Umgebung, DevStack, Git-Worktrees & Secret-Hygiene).
+      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (33 Tools für
+      Code-Graph & Graph Intelligence v2, Langzeit-Speicher, Handoffs, Kanban,
+      Browser-QA & Audit, API-Studio, KI-Umgebung, DevStack, Git-Worktrees &
+      Secret-Hygiene).
 
   zenit-ops mcp-config [pfad] [--client antigravity|claude-code|codex|gemini-cli|cursor]
       Gibt fertige MCP-Konfigurations-Snippets zum Einfügen aus.

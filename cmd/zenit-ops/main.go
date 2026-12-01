@@ -17,6 +17,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/browser"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/cli"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/codegraph"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/daemon"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/devstack"
@@ -209,6 +210,8 @@ func main() {
 	defer func() { _ = browserMgr.Close() }()
 	devstackMgr := devstack.NewManager(dataDir, eventBus)
 	defer devstackMgr.StopAllGlobal()
+	graphEngine := codegraph.NewEngine(store, eventBus)
+	defer graphEngine.StopWatcher()
 
 	wsRunner.SetSSHStore(sshStore)
 	wsRunner.SetMemoryStore(memStore)
@@ -224,29 +227,30 @@ func main() {
 	lanURL := fmt.Sprintf("http://%s:%d", lanIP, *port)
 
 	srv := server.New(server.Dependencies{
-		Version:    version,
-		DataDir:    dataDir,
-		Port:       *port,
-		LocalURL:   localURL,
-		LANURL:     lanURL,
-		Auth:       auth,
-		Store:      store,
-		Bus:        eventBus,
-		Registry:   registry,
-		Runner:     wsRunner,
-		Pipeline:   pipeEngine,
-		Tracker:    tracker,
-		Guardian:   guardian,
-		Releases:   relService,
-		Kubernetes: k8sService,
-		SSH:        sshStore,
-		Memory:     memStore,
-		Tasks:      taskStore,
-		Handoff:    handoffStore,
-		Scheduler:  schedEngine,
-		Browser:    browserMgr,
-		DevStack:   devstackMgr,
-		Updater:    selfUpdater,
+		Version:     version,
+		DataDir:     dataDir,
+		Port:        *port,
+		LocalURL:    localURL,
+		LANURL:      lanURL,
+		Auth:        auth,
+		Store:       store,
+		Bus:         eventBus,
+		Registry:    registry,
+		Runner:      wsRunner,
+		Pipeline:    pipeEngine,
+		Tracker:     tracker,
+		Guardian:    guardian,
+		Releases:    relService,
+		Kubernetes:  k8sService,
+		SSH:         sshStore,
+		Memory:      memStore,
+		Tasks:       taskStore,
+		Handoff:     handoffStore,
+		Scheduler:   schedEngine,
+		Browser:     browserMgr,
+		DevStack:    devstackMgr,
+		GraphEngine: graphEngine,
+		Updater:     selfUpdater,
 	})
 
 	httpServer := &http.Server{
@@ -260,11 +264,12 @@ func main() {
 
 	printStartupBanner(localURL, lanURL, auth, discovered)
 
-	// Start periodic live metrics broadcast and scheduled automations
+	// Start periodic live metrics broadcast, scheduled automations, and live Code Graph watcher
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	defer bgCancel()
 	go server.StartMetricsLoop(bgCtx, wsRunner, eventBus, 5*time.Second)
 	schedEngine.Start(bgCtx)
+	graphEngine.StartWatcher(bgCtx, 6*time.Second)
 
 	// Launch frameless desktop app window unless --headless
 	if !*headless {

@@ -40,13 +40,20 @@ import {
   EnvArchCatalog,
   EnvVaultReport,
   EnvVaultSyncResult,
+  FederatedGraphSummary,
   FSBrowseResult,
   GitActionResult,
   GitHubIssue,
   GitHubRun,
+  GraphAnalytics,
+  GraphContextPackRequest,
+  GraphContextPackResult,
+  GraphImpactReport,
   GraphNodeExplain,
   GraphPathResult,
   GraphQueryResult,
+  GraphSymbolLookupResult,
+  GraphWatcherStatus,
   HandoffRecord,
   HarnessResult,
   Job,
@@ -1515,6 +1522,88 @@ export class ApiService {
       ),
     );
   }
+
+  // --- v1.4.0: Next-Gen Code Knowledge Graph Engine v2 ---
+
+  getGraphAnalytics(workspaceId: string, layer = ''): Promise<GraphAnalytics> {
+    const q = layer ? `?layer=${encodeURIComponent(layer)}` : '';
+    return firstValueFrom(
+      this.http.get<GraphAnalytics>(`/api/workspaces/${workspaceId}/graph/analytics${q}`),
+    );
+  }
+
+  analyzeGraphImpact(
+    workspaceId: string,
+    payload: { targets?: string[]; useGitDiff?: boolean; maxHops?: number; layer?: string },
+  ): Promise<GraphImpactReport> {
+    return firstValueFrom(
+      this.http.post<GraphImpactReport>(`/api/workspaces/${workspaceId}/graph/impact`, payload),
+    );
+  }
+
+  packGraphContext(
+    workspaceId: string,
+    payload: GraphContextPackRequest,
+  ): Promise<GraphContextPackResult> {
+    return firstValueFrom(
+      this.http.post<GraphContextPackResult>(
+        `/api/workspaces/${workspaceId}/graph/context-pack`,
+        payload,
+      ),
+    );
+  }
+
+  lookupGraphSymbol(
+    workspaceId: string,
+    symbol: string,
+    layer = '',
+  ): Promise<GraphSymbolLookupResult> {
+    const params = new URLSearchParams({ q: symbol });
+    if (layer) params.set('layer', layer);
+    return firstValueFrom(
+      this.http.get<GraphSymbolLookupResult>(
+        `/api/workspaces/${workspaceId}/graph/symbol?${params.toString()}`,
+      ),
+    );
+  }
+
+  getGraphFederated(workspaceId: string): Promise<FederatedGraphSummary> {
+    return firstValueFrom(
+      this.http.get<FederatedGraphSummary>(`/api/workspaces/${workspaceId}/graph/federated`),
+    );
+  }
+
+  getGraphWatcherStatus(): Promise<GraphWatcherStatus> {
+    return firstValueFrom(this.http.get<GraphWatcherStatus>('/api/graph/watcher/status'));
+  }
+
+  toggleGraphWatcher(enabled: boolean): Promise<GraphWatcherStatus> {
+    return firstValueFrom(
+      this.http.post<GraphWatcherStatus>('/api/graph/watcher/toggle', { enabled }),
+    );
+  }
+
+  triggerGraphWatcherSync(workspaceId: string): Promise<{ status: GraphWatcherStatus; graph: CodeGraphSummary }> {
+    return firstValueFrom(
+      this.http.post<{ status: GraphWatcherStatus; graph: CodeGraphSummary }>(
+        `/api/workspaces/${workspaceId}/graph/watcher/sync`,
+        {},
+      ),
+    );
+  }
+
+  refactorGraphFindingsWithAI(
+    workspaceId: string,
+    payload: { focus?: string; layer?: string; provider?: string; model?: string } = {},
+  ): Promise<{ job: Job; runtime: WorkspaceRuntimeState }> {
+    return firstValueFrom(
+      this.http.post<{ job: Job; runtime: WorkspaceRuntimeState }>(
+        `/api/workspaces/${workspaceId}/graph/ai-refactor`,
+        payload,
+      ),
+    );
+  }
 }
+
 
 

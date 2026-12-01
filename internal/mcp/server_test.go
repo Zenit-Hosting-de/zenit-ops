@@ -24,8 +24,8 @@ import (
 
 func TestCatalogAndBuildInfo(t *testing.T) {
 	catalog := Catalog()
-	if len(catalog) != 27 {
-		t.Fatalf("expected 27 tools in catalog, got %d", len(catalog))
+	if len(catalog) != 33 {
+		t.Fatalf("expected 33 tools in catalog, got %d", len(catalog))
 	}
 
 	expectedTools := map[string]string{
@@ -33,6 +33,12 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 		"zenit_graph_path":         "Code-Graph",
 		"zenit_graph_explain":      "Code-Graph",
 		"zenit_graph_report":       "Code-Graph",
+		"zenit_graph_impact":       "Code-Graph",
+		"zenit_graph_diff_impact":  "Code-Graph",
+		"zenit_graph_context_pack": "Code-Graph",
+		"zenit_graph_analytics":    "Code-Graph",
+		"zenit_graph_symbol":       "Code-Graph",
+		"zenit_graph_hotspots":     "Code-Graph",
 		"zenit_memory_search":      "Langzeit-Speicher",
 		"zenit_memory_save":        "Langzeit-Speicher",
 		"zenit_handoff_latest":     "Handoff",
@@ -92,8 +98,8 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 	if len(info.Args) != 3 || info.Args[0] != "mcp" || info.Args[1] != "--workspace" || info.Args[2] != "/srv/projects/my app" {
 		t.Fatalf("unexpected args: %#v", info.Args)
 	}
-	if len(info.Tools) != 27 {
-		t.Fatalf("expected 27 tools in Info, got %d", len(info.Tools))
+	if len(info.Tools) != 33 {
+		t.Fatalf("expected 33 tools in Info, got %d", len(info.Tools))
 	}
 
 	requiredKeys := []string{"antigravity", "claude-code", "codex", "gemini-cli", "cursor"}
@@ -397,8 +403,8 @@ func TestServeStdioEndToEnd(t *testing.T) {
 	listResp := readResp()
 	listRes := listResp["result"].(map[string]any)
 	toolsSlice := listRes["tools"].([]any)
-	if len(toolsSlice) != 27 {
-		t.Fatalf("expected 27 tools from tools/list, got %d", len(toolsSlice))
+	if len(toolsSlice) != 33 {
+		t.Fatalf("expected 33 tools from tools/list, got %d", len(toolsSlice))
 	}
 	listedNames := make(map[string]bool, len(toolsSlice))
 	for _, rawTool := range toolsSlice {
@@ -432,6 +438,12 @@ func TestServeStdioEndToEnd(t *testing.T) {
 		"zenit_api_routes",
 		"zenit_api_request",
 		"zenit_browser_audit",
+		"zenit_graph_impact",
+		"zenit_graph_diff_impact",
+		"zenit_graph_context_pack",
+		"zenit_graph_analytics",
+		"zenit_graph_symbol",
+		"zenit_graph_hotspots",
 	} {
 		if !listedNames[wantTool] {
 			t.Fatalf("tools/list missing expected tool %q", wantTool)
@@ -1469,7 +1481,7 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 		t.Fatalf("os.Executable: %v", err)
 	}
 
-	// 1. ProbeWorkspaceConfigs without .agents/mcp.json -> auto-includes native zenit-ops and performs real JSON-RPC 2.0 handshake returning 27 tools
+	// 1. ProbeWorkspaceConfigs without .agents/mcp.json -> auto-includes native zenit-ops and performs real JSON-RPC 2.0 handshake returning 33 tools
 	results := ProbeWorkspaceConfigs(context.Background(), repoDir, testBin, nil)
 	if len(results) != 1 {
 		t.Fatalf("expected 1 default probe result (zenit-ops), got %d: %+v", len(results), results)
@@ -1484,8 +1496,8 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 	if native.ProtocolVersion != protocolVersion {
 		t.Fatalf("expected protocolVersion %q, got %q", protocolVersion, native.ProtocolVersion)
 	}
-	if native.ToolCount != 27 || len(native.Tools) != 27 {
-		t.Fatalf("expected 27 tools from live JSON-RPC handshake, got toolCount=%d len=%d", native.ToolCount, len(native.Tools))
+	if native.ToolCount != 33 || len(native.Tools) != 33 {
+		t.Fatalf("expected 33 tools from live JSON-RPC handshake, got toolCount=%d len=%d", native.ToolCount, len(native.Tools))
 	}
 
 	// 2. Write .agents/mcp.json with zenit-ops + a broken server + an HTTP server, and test filterIDs
@@ -1520,8 +1532,8 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 	for _, r := range allRes {
 		byID[r.ID] = r
 	}
-	if !byID["zenit-ops"].OK || byID["zenit-ops"].ToolCount != 27 {
-		t.Fatalf("expected zenit-ops OK with 27 tools, got %+v", byID["zenit-ops"])
+	if !byID["zenit-ops"].OK || byID["zenit-ops"].ToolCount != 33 {
+		t.Fatalf("expected zenit-ops OK with 33 tools, got %+v", byID["zenit-ops"])
 	}
 	if byID["missing-bin"].OK || byID["missing-bin"].Error == "" || byID["missing-bin"].Tools == nil {
 		t.Fatalf("expected missing-bin failure with non-nil Tools slice, got %+v", byID["missing-bin"])
@@ -1786,6 +1798,383 @@ module.exports = router;
 		}
 		if !foundHeroSelector {
 			t.Fatalf("expected finding with CSS selector #hero-img, got %#v", findings)
+		}
+	}
+}
+
+func TestCallLocalTool_GraphV2Tools(t *testing.T) {
+	dataDir := t.TempDir()
+	repoDir := t.TempDir()
+
+	writeFile := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(repoDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+
+	writeFile("go.mod", "module example.com/graphv2fixture\n\ngo 1.24.0\n")
+	writeFile("internal/db/store.go", `package db
+
+type Store struct{}
+
+func NewStore() *Store { return &Store{} }
+
+func (s *Store) FindUser(id string) string {
+	return "user:" + id
+}
+`)
+	writeFile("internal/auth/service.go", `package auth
+
+import "example.com/graphv2fixture/internal/db"
+
+type Service struct {
+	store *db.Store
+}
+
+func NewService(store *db.Store) *Service {
+	return &Service{store: store}
+}
+
+func (s *Service) Authenticate(userID string) bool {
+	return s.store.FindUser(userID) != ""
+}
+`)
+	writeFile("internal/auth/service_test.go", `package auth
+
+import (
+	"testing"
+	"example.com/graphv2fixture/internal/db"
+)
+
+func TestAuthenticate(t *testing.T) {
+	svc := NewService(db.NewStore())
+	if !svc.Authenticate("42") {
+		t.Fatal("expected auth success")
+	}
+}
+`)
+	writeFile("internal/api/routes.go", `package api
+
+import (
+	"net/http"
+	"example.com/graphv2fixture/internal/auth"
+)
+
+func Register(mux *http.ServeMux, svc *auth.Service) {
+	mux.HandleFunc("POST /api/login", func(w http.ResponseWriter, r *http.Request) {
+		_ = svc.Authenticate("1")
+	})
+}
+`)
+	writeFile("cmd/app/main.go", `package main
+
+import (
+	"net/http"
+	"example.com/graphv2fixture/internal/api"
+	"example.com/graphv2fixture/internal/auth"
+	"example.com/graphv2fixture/internal/db"
+)
+
+func main() {
+	mux := http.NewServeMux()
+	api.Register(mux, auth.NewService(db.NewStore()))
+}
+`)
+	writeFile("internal/unused/orphan.go", `package unused
+
+func UnusedHelper() string {
+	return "orphan"
+}
+`)
+
+	hasGit := false
+	if _, err := exec.LookPath("git"); err == nil {
+		hasGit = true
+		runGit := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", append([]string{"-C", repoDir}, args...)...)
+			cmd.Env = append(os.Environ(),
+				"GIT_AUTHOR_NAME=Zenit Tester",
+				"GIT_AUTHOR_EMAIL=tester@zenit.local",
+				"GIT_COMMITTER_NAME=Zenit Tester",
+				"GIT_COMMITTER_EMAIL=tester@zenit.local",
+			)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+			}
+		}
+
+		runGit("init")
+		runGit("add", ".")
+		runGit("commit", "-m", "initial commit")
+
+		// Two co-change commits modifying db/store.go and auth/service.go together
+		writeFile("internal/db/store.go", `package db
+
+type Store struct{}
+
+func NewStore() *Store { return &Store{} }
+
+func (s *Store) FindUser(id string) string {
+	// v2 lookup
+	return "user:" + id
+}
+`)
+		writeFile("internal/auth/service.go", `package auth
+
+import "example.com/graphv2fixture/internal/db"
+
+type Service struct {
+	store *db.Store
+}
+
+func NewService(store *db.Store) *Service {
+	return &Service{store: store}
+}
+
+func (s *Service) Authenticate(userID string) bool {
+	// v2 auth check
+	return s.store.FindUser(userID) != ""
+}
+`)
+		runGit("add", "internal/db/store.go", "internal/auth/service.go")
+		runGit("commit", "-m", "update auth and store v2")
+
+		writeFile("internal/db/store.go", `package db
+
+type Store struct{}
+
+func NewStore() *Store { return &Store{} }
+
+func (s *Store) FindUser(id string) string {
+	// v3 lookup
+	return "user:" + id
+}
+`)
+		writeFile("internal/auth/service.go", `package auth
+
+import "example.com/graphv2fixture/internal/db"
+
+type Service struct {
+	store *db.Store
+}
+
+func NewService(store *db.Store) *Service {
+	return &Service{store: store}
+}
+
+func (s *Service) Authenticate(userID string) bool {
+	// v3 auth check
+	return s.store.FindUser(userID) != ""
+}
+`)
+		runGit("add", "internal/db/store.go", "internal/auth/service.go")
+		runGit("commit", "-m", "update auth and store v3")
+	}
+
+	opts := Options{
+		DataDir:       dataDir,
+		WorkspacePath: repoDir,
+		Version:       "1.4.0-test",
+	}
+
+	// 1. zenit_graph_impact
+	impactRes := CallLocalTool(context.Background(), opts, "zenit_graph_impact", map[string]any{
+		"targets": []string{"internal/db/store.go"},
+		"maxHops": 3,
+	})
+	if !impactRes.OK || impactRes.Error != "" {
+		t.Fatalf("zenit_graph_impact failed: %+v", impactRes)
+	}
+	impactMap, ok := impactRes.Output.(map[string]any)
+	if !ok {
+		t.Fatalf("expected JSON object from zenit_graph_impact, got %T", impactRes.Output)
+	}
+	if level, _ := impactMap["riskLevel"].(string); level == "" {
+		t.Fatalf("expected non-empty riskLevel, got %#v", impactMap)
+	}
+	if seeds, _ := impactMap["resolvedSeeds"].([]any); len(seeds) != 1 {
+		t.Fatalf("expected 1 resolvedSeed, got %#v", impactMap["resolvedSeeds"])
+	}
+	if affected, _ := impactMap["affectedNodes"].([]any); len(affected) == 0 {
+		t.Fatalf("expected downstream affectedNodes for internal/db/store.go, got none: %#v", impactMap)
+	}
+	if cmds, _ := impactMap["recommendedCommands"].([]any); len(cmds) == 0 {
+		t.Fatalf("expected recommendedCommands for Go impact, got none: %#v", impactMap)
+	}
+
+	// Missing targets must error cleanly
+	badImpact := CallLocalTool(context.Background(), opts, "zenit_graph_impact", map[string]any{})
+	if badImpact.OK || !strings.Contains(badImpact.Error, "targets") {
+		t.Fatalf("expected validation error for missing targets, got %+v", badImpact)
+	}
+
+	// 2. zenit_graph_diff_impact (modify internal/db/store.go without committing)
+	if hasGit {
+		writeFile("internal/db/store.go", `package db
+
+type Store struct{}
+
+func NewStore() *Store { return &Store{} }
+
+func (s *Store) FindUser(id string) string {
+	// uncommitted live diff
+	return "user:" + id
+}
+`)
+		diffRes := CallLocalTool(context.Background(), opts, "zenit_graph_diff_impact", map[string]any{
+			"maxHops": 3,
+		})
+		if !diffRes.OK || diffRes.Error != "" {
+			t.Fatalf("zenit_graph_diff_impact failed: %+v", diffRes)
+		}
+		diffMap, ok := diffRes.Output.(map[string]any)
+		if !ok {
+			t.Fatalf("expected JSON object from zenit_graph_diff_impact, got %T", diffRes.Output)
+		}
+		if seeds, _ := diffMap["resolvedSeeds"].([]any); len(seeds) == 0 {
+			t.Fatalf("expected resolvedSeeds from uncommitted git diff, got %#v", diffMap)
+		}
+		if affected, _ := diffMap["affectedNodes"].([]any); len(affected) == 0 {
+			t.Fatalf("expected affectedNodes from uncommitted git diff, got %#v", diffMap)
+		}
+	}
+
+	// 3. zenit_graph_context_pack
+	packRes := CallLocalTool(context.Background(), opts, "zenit_graph_context_pack", map[string]any{
+		"task":            "Fix Authenticate user lookup",
+		"focusFiles":      []string{"internal/auth/service.go"},
+		"maxTokens":       2500,
+		"maxFiles":        5,
+		"includeSnippets": true,
+		"includeTests":    true,
+	})
+	if !packRes.OK || packRes.Error != "" {
+		t.Fatalf("zenit_graph_context_pack failed: %+v", packRes)
+	}
+	packMap, ok := packRes.Output.(map[string]any)
+	if !ok {
+		t.Fatalf("expected JSON object from zenit_graph_context_pack, got %T", packRes.Output)
+	}
+	if files, _ := packMap["files"].([]any); len(files) == 0 {
+		t.Fatalf("expected packed files, got %#v", packMap)
+	}
+	if md, _ := packMap["promptMarkdown"].(string); !strings.Contains(md, "internal/auth/service.go") {
+		t.Fatalf("expected promptMarkdown containing internal/auth/service.go, got:\n%s", md)
+	}
+	if budget, _ := packMap["tokenBudget"].(float64); int(budget) != 2500 {
+		t.Fatalf("expected tokenBudget 2500, got %v", budget)
+	}
+
+	// Missing task must error cleanly
+	badPack := CallLocalTool(context.Background(), opts, "zenit_graph_context_pack", map[string]any{})
+	if badPack.OK || !strings.Contains(badPack.Error, "task") {
+		t.Fatalf("expected validation error for missing task, got %+v", badPack)
+	}
+
+	// 4. zenit_graph_analytics (without orphans and with orphans)
+	anNoOrphans := CallLocalTool(context.Background(), opts, "zenit_graph_analytics", map[string]any{})
+	if !anNoOrphans.OK || anNoOrphans.Error != "" {
+		t.Fatalf("zenit_graph_analytics failed: %+v", anNoOrphans)
+	}
+	anMap, ok := anNoOrphans.Output.(map[string]any)
+	if !ok {
+		t.Fatalf("expected JSON object from zenit_graph_analytics, got %T", anNoOrphans.Output)
+	}
+	if grade, _ := anMap["healthGrade"].(string); grade == "" {
+		t.Fatalf("expected non-empty healthGrade, got %#v", anMap)
+	}
+	if _, hasOrphans := anMap["orphans"]; hasOrphans {
+		t.Fatalf("expected orphans to be omitted when includeOrphans=false, got %#v", anMap["orphans"])
+	}
+	if topPR, _ := anMap["topPageRank"].([]any); len(topPR) == 0 {
+		t.Fatalf("expected non-empty topPageRank, got %#v", anMap)
+	}
+	if subs, _ := anMap["subsystems"].([]any); len(subs) == 0 {
+		t.Fatalf("expected non-empty subsystems, got %#v", anMap)
+	}
+
+	anWithOrphans := CallLocalTool(context.Background(), opts, "zenit_graph_analytics", map[string]any{
+		"includeOrphans": true,
+	})
+	if !anWithOrphans.OK || anWithOrphans.Error != "" {
+		t.Fatalf("zenit_graph_analytics(includeOrphans=true) failed: %+v", anWithOrphans)
+	}
+	anOrphMap := anWithOrphans.Output.(map[string]any)
+	orphansSlice, ok := anOrphMap["orphans"].([]any)
+	if !ok {
+		t.Fatalf("expected orphans array when includeOrphans=true, got %#v", anOrphMap["orphans"])
+	}
+	foundUnused := false
+	for _, raw := range orphansSlice {
+		o, _ := raw.(map[string]any)
+		if f, _ := o["file"].(string); strings.Contains(f, "internal/unused/orphan.go") {
+			foundUnused = true
+			break
+		}
+	}
+	if !foundUnused {
+		t.Fatalf("expected internal/unused/orphan.go in orphans, got %#v", orphansSlice)
+	}
+
+	// 5. zenit_graph_symbol
+	symRes := CallLocalTool(context.Background(), opts, "zenit_graph_symbol", map[string]any{
+		"symbol": "Authenticate",
+	})
+	if !symRes.OK || symRes.Error != "" {
+		t.Fatalf("zenit_graph_symbol failed: %+v", symRes)
+	}
+	symMap, ok := symRes.Output.(map[string]any)
+	if !ok {
+		t.Fatalf("expected JSON object from zenit_graph_symbol, got %T", symRes.Output)
+	}
+	if symMap["found"] != true {
+		t.Fatalf("expected symbol Authenticate to be found, got %#v", symMap)
+	}
+	if matches, _ := symMap["matches"].([]any); len(matches) == 0 {
+		t.Fatalf("expected non-empty matches for Authenticate, got %#v", symMap)
+	}
+	if owners, _ := symMap["ownerNodes"].([]any); len(owners) == 0 {
+		t.Fatalf("expected non-empty ownerNodes for Authenticate, got %#v", symMap)
+	}
+
+	// Missing symbol must error cleanly
+	badSym := CallLocalTool(context.Background(), opts, "zenit_graph_symbol", map[string]any{})
+	if badSym.OK || !strings.Contains(badSym.Error, "symbol") {
+		t.Fatalf("expected validation error for missing symbol, got %+v", badSym)
+	}
+
+	// 6. zenit_graph_hotspots
+	hotRes := CallLocalTool(context.Background(), opts, "zenit_graph_hotspots", map[string]any{
+		"limit": 5,
+	})
+	if !hotRes.OK || hotRes.Error != "" {
+		t.Fatalf("zenit_graph_hotspots failed: %+v", hotRes)
+	}
+	hotMap, ok := hotRes.Output.(map[string]any)
+	if !ok {
+		t.Fatalf("expected JSON object from zenit_graph_hotspots, got %T", hotRes.Output)
+	}
+	if _, ok := hotMap["hotspots"].([]any); !ok {
+		t.Fatalf("expected hotspots array, got %#v", hotMap)
+	}
+	if _, ok := hotMap["coChanges"].([]any); !ok {
+		t.Fatalf("expected coChanges array, got %#v", hotMap)
+	}
+	if hasGit {
+		if commits, _ := hotMap["totalCommitsAnalyzed"].(float64); int(commits) < 3 {
+			t.Fatalf("expected totalCommitsAnalyzed >= 3, got %v", commits)
+		}
+		if hs, _ := hotMap["hotspots"].([]any); len(hs) == 0 {
+			t.Fatalf("expected git churn hotspots for repeatedly committed files, got %#v", hotMap)
+		}
+		if cc, _ := hotMap["coChanges"].([]any); len(cc) == 0 {
+			t.Fatalf("expected co-change pairs for co-committed auth/db files, got %#v", hotMap)
 		}
 	}
 }

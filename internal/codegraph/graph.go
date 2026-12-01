@@ -25,25 +25,32 @@ const (
 
 // GraphNode represents a code artifact, package, symbol, route, doc, or schema in the repository graph.
 type GraphNode struct {
-	ID        string   `json:"id"`
-	Label     string   `json:"label"`
-	Kind      string   `json:"kind"` // file, package, symbol, route, doc, schema
-	Language  string   `json:"language,omitempty"`
-	File      string   `json:"file,omitempty"`
-	Line      int      `json:"line,omitempty"`
-	Subsystem string   `json:"subsystem"`
-	InDegree  int      `json:"inDegree"`
-	OutDegree int      `json:"outDegree"`
-	Degree    int      `json:"degree"`
-	Symbols   []string `json:"symbols,omitempty"`
+	ID          string      `json:"id"`
+	Label       string      `json:"label"`
+	Kind        string      `json:"kind"` // file, package, symbol, route, doc, schema
+	Language    string      `json:"language,omitempty"`
+	File        string      `json:"file,omitempty"`
+	Line        int         `json:"line,omitempty"`
+	Subsystem   string      `json:"subsystem"`
+	InDegree    int         `json:"inDegree"`
+	OutDegree   int         `json:"outDegree"`
+	Degree      int         `json:"degree"`
+	PageRank    float64     `json:"pageRank,omitempty"`
+	CommitCount int         `json:"commitCount,omitempty"`
+	AuthorCount int         `json:"authorCount,omitempty"`
+	ByteSize    int         `json:"byteSize,omitempty"`
+	Complexity  int         `json:"complexity,omitempty"`
+	Symbols     []string    `json:"symbols,omitempty"`
+	SymbolDefs  []SymbolDef `json:"symbolDefs,omitempty"`
 }
 
 // GraphEdge represents a directed relationship between two GraphNodes.
 type GraphEdge struct {
-	From       string `json:"from"`
-	To         string `json:"to"`
-	Relation   string `json:"relation"`   // IMPORTS, DEFINES, CALLS, ROUTES_TO, DOCUMENTS, REFERENCES
-	Confidence string `json:"confidence"` // EXTRACTED, INFERRED
+	From       string  `json:"from"`
+	To         string  `json:"to"`
+	Relation   string  `json:"relation"`   // IMPORTS, DEFINES, CALLS, ROUTES_TO, DOCUMENTS, REFERENCES, TESTS, INJECTS, USES_TYPE, CO_CHANGES_WITH
+	Confidence string  `json:"confidence"` // EXTRACTED, INFERRED
+	Weight     float64 `json:"weight,omitempty"`
 }
 
 // GraphSubsystem summarizes an architectural cluster/directory in the graph.
@@ -72,6 +79,8 @@ type CodeGraphSummary struct {
 	ReportPath            string           `json:"reportPath,omitempty"`
 	GraphPath             string           `json:"graphPath,omitempty"`
 	EstimatedTokenSavings string           `json:"estimatedTokenSavings"`
+	BuildStats            *BuildStats      `json:"buildStats,omitempty"`
+	Analytics             *GraphAnalytics  `json:"analytics,omitempty"`
 }
 
 // GraphQueryResult returns nodes matching a query plus 1-hop neighborhood and a prompt-ready snippet.
@@ -102,6 +111,7 @@ type GraphNodeExplain struct {
 
 // BuildGraph scans rootPath locally (no LLM or external binaries) and builds a deterministic Code Knowledge Graph.
 func BuildGraph(rootPath string) (*CodeGraphSummary, error) {
+	buildStart := time.Now()
 	cleanRoot := filepath.Clean(strings.TrimSpace(rootPath))
 	if cleanRoot == "" || cleanRoot == "." {
 		abs, err := filepath.Abs(cleanRoot)
@@ -113,7 +123,7 @@ func BuildGraph(rootPath string) (*CodeGraphSummary, error) {
 		return nil, config.ErrProtectedPath
 	}
 
-	files, goModule, err := scanRepository(cleanRoot)
+	files, goModule, buildStats, err := scanRepositoryIncremental(cleanRoot)
 	if err != nil {
 		return nil, fmt.Errorf("scan repository %s: %w", cleanRoot, err)
 	}
@@ -133,13 +143,16 @@ func BuildGraph(rootPath string) (*CodeGraphSummary, error) {
 		basenameIndex[base] = append(basenameIndex[base], pf.RelPath)
 
 		nodeMap[pf.RelPath] = GraphNode{
-			ID:        pf.RelPath,
-			Label:     base,
-			Kind:      pf.Kind,
-			Language:  pf.Language,
-			File:      pf.RelPath,
-			Subsystem: pf.Subsystem,
-			Symbols:   pf.Symbols,
+			ID:         pf.RelPath,
+			Label:      base,
+			Kind:       pf.Kind,
+			Language:   pf.Language,
+			File:       pf.RelPath,
+			Subsystem:  pf.Subsystem,
+			ByteSize:   pf.ByteSize,
+			Complexity: pf.Complexity,
+			Symbols:    pf.Symbols,
+			SymbolDefs: pf.SymbolDefs,
 		}
 
 		if pf.Language == "go" && pf.PackageName != "" {
@@ -318,6 +331,9 @@ func BuildGraph(rootPath string) (*CodeGraphSummary, error) {
 		}
 	}
 
+	// Pass 4 (Engine v2): Resolve deep CALLS, INJECTS, USES_TYPE, and TESTS edges.
+	resolveCallAndTestEdges(files, goModule, nodeMap, addEdge)
+
 	// Collect edges and compute in/out/total degrees.
 	edges := make([]GraphEdge, 0, len(edgeMap))
 	for _, e := range edgeMap {
@@ -333,15 +349,7 @@ func BuildGraph(rootPath string) (*CodeGraphSummary, error) {
 		nodeMap[e.To] = toNode
 	}
 
-	sort.Slice(edges, func(i, j int) bool {
-		if edges[i].From != edges[j].From {
-			return edges[i].From < edges[j].From
-		}
-		if edges[i].To != edges[j].To {
-			return edges[i].To < edges[j].To
-		}
-		return edges[i].Relation < edges[j].Relation
-	})
+	sortGraphEdges(edges)
 
 	nodes := make([]GraphNode, 0, len(nodeMap))
 	for _, n := range nodeMap {
@@ -356,33 +364,6 @@ func BuildGraph(rootPath string) (*CodeGraphSummary, error) {
 		}
 		return nodes[i].ID < nodes[j].ID
 	})
-
-	// Rank top 15 God Nodes (most-connected hubs).
-	godNodes := make([]GraphNode, 0, min(maxGodNodes, len(nodes)))
-	for _, n := range nodes {
-		if len(godNodes) >= maxGodNodes {
-			break
-		}
-		if n.Degree > 0 {
-			godNodes = append(godNodes, n)
-		}
-	}
-	if len(godNodes) == 0 && len(nodes) > 0 {
-		// Fallback for small/disconnected repos: pick nodes with most symbols
-		fallback := append([]GraphNode(nil), nodes...)
-		sort.Slice(fallback, func(i, j int) bool {
-			if len(fallback[i].Symbols) != len(fallback[j].Symbols) {
-				return len(fallback[i].Symbols) > len(fallback[j].Symbols)
-			}
-			return fallback[i].ID < fallback[j].ID
-		})
-		for _, n := range fallback {
-			if len(godNodes) >= maxGodNodes {
-				break
-			}
-			godNodes = append(godNodes, n)
-		}
-	}
 
 	// Build Subsystems summary.
 	subNodes := make(map[string][]GraphNode)
@@ -438,12 +419,145 @@ func BuildGraph(rootPath string) (*CodeGraphSummary, error) {
 		SubsystemCount:        len(subsystems),
 		Languages:             languages,
 		Subsystems:            subsystems,
-		GodNodes:              godNodes,
+		GodNodes:              []GraphNode{},
 		Nodes:                 nodes,
 		Edges:                 edges,
 		EstimatedTokenSavings: estimateTokenSavings(len(files)),
 	}
+
+	// Engine v2 Phase 1: Iterative PageRank over structural dependency edges.
+	ComputePageRank(summary, 20, 0.85)
+
+	// Engine v2 Phase 2: Git Churn & Temporal Co-Change Intelligence.
+	prevEdgeCount := len(summary.Edges)
+	gitIntel := CollectGitIntel(cleanRoot, 200)
+	hotspots, coChanges := ApplyGitIntel(summary, gitIntel)
+	buildStats.GitIntelMs = gitIntel.DurationMs
+	if len(summary.Edges) != prevEdgeCount {
+		recomputeGraphDegrees(summary)
+		sortGraphEdges(summary.Edges)
+		summary.EdgeCount = len(summary.Edges)
+	}
+
+	// Rank top 15 God Nodes using hybrid PageRank + Degree so real architectural hubs rise to the top.
+	summary.GodNodes = rankGodNodesHybrid(summary.Nodes, maxGodNodes)
+
+	// Engine v2 Phase 3: Architecture Analytics (Tarjan SCC cycles, coupling, orphans, health score).
+	analyticsStart := time.Now()
+	summary.Analytics = AnalyzeArchitecture(summary, hotspots, coChanges)
+	buildStats.AnalyticsMs = time.Since(analyticsStart).Milliseconds()
+
+	buildStats.DurationMs = time.Since(buildStart).Milliseconds()
+	summary.BuildStats = &buildStats
+	normalizeGraphSlices(summary)
+
 	return summary, nil
+}
+
+func sortGraphEdges(edges []GraphEdge) {
+	sort.Slice(edges, func(i, j int) bool {
+		if edges[i].From != edges[j].From {
+			return edges[i].From < edges[j].From
+		}
+		if edges[i].To != edges[j].To {
+			return edges[i].To < edges[j].To
+		}
+		return edges[i].Relation < edges[j].Relation
+	})
+}
+
+func recomputeGraphDegrees(g *CodeGraphSummary) {
+	if g == nil {
+		return
+	}
+	idxByID := make(map[string]int, len(g.Nodes))
+	for i := range g.Nodes {
+		g.Nodes[i].InDegree = 0
+		g.Nodes[i].OutDegree = 0
+		g.Nodes[i].Degree = 0
+		idxByID[g.Nodes[i].ID] = i
+	}
+	for _, e := range g.Edges {
+		if fi, ok := idxByID[e.From]; ok {
+			g.Nodes[fi].OutDegree++
+			g.Nodes[fi].Degree++
+		}
+		if ti, ok := idxByID[e.To]; ok {
+			g.Nodes[ti].InDegree++
+			g.Nodes[ti].Degree++
+		}
+	}
+	sort.Slice(g.Nodes, func(i, j int) bool {
+		if g.Nodes[i].Degree != g.Nodes[j].Degree {
+			return g.Nodes[i].Degree > g.Nodes[j].Degree
+		}
+		if g.Nodes[i].InDegree != g.Nodes[j].InDegree {
+			return g.Nodes[i].InDegree > g.Nodes[j].InDegree
+		}
+		return g.Nodes[i].ID < g.Nodes[j].ID
+	})
+}
+
+func rankGodNodesHybrid(nodes []GraphNode, limit int) []GraphNode {
+	if len(nodes) == 0 || limit <= 0 {
+		return []GraphNode{}
+	}
+	maxPR := 0.0
+	maxDeg := 0
+	connected := make([]GraphNode, 0, len(nodes))
+	for _, n := range nodes {
+		if n.PageRank > maxPR {
+			maxPR = n.PageRank
+		}
+		if n.Degree > maxDeg {
+			maxDeg = n.Degree
+		}
+		if n.Degree > 0 {
+			connected = append(connected, n)
+		}
+	}
+	if len(connected) > 0 {
+		scoreOf := func(n GraphNode) float64 {
+			var prNorm, degNorm float64
+			if maxPR > 0 {
+				prNorm = n.PageRank / maxPR
+			}
+			if maxDeg > 0 {
+				degNorm = float64(n.Degree) / float64(maxDeg)
+			}
+			return 0.55*prNorm + 0.45*degNorm
+		}
+		sort.Slice(connected, func(i, j int) bool {
+			si, sj := scoreOf(connected[i]), scoreOf(connected[j])
+			if si != sj {
+				return si > sj
+			}
+			if connected[i].PageRank != connected[j].PageRank {
+				return connected[i].PageRank > connected[j].PageRank
+			}
+			if connected[i].Degree != connected[j].Degree {
+				return connected[i].Degree > connected[j].Degree
+			}
+			return connected[i].ID < connected[j].ID
+		})
+		if len(connected) > limit {
+			connected = connected[:limit]
+		}
+		return connected
+	}
+
+	// Fallback for small/disconnected repos: pick nodes with most symbols.
+	fallback := append([]GraphNode(nil), nodes...)
+	sort.Slice(fallback, func(i, j int) bool {
+		if len(fallback[i].Symbols) != len(fallback[j].Symbols) {
+			return len(fallback[i].Symbols) > len(fallback[j].Symbols)
+		}
+		return fallback[i].ID < fallback[j].ID
+	})
+	if len(fallback) > limit {
+		fallback = fallback[:limit]
+	}
+	return fallback
 }
 
 // WriteArtifacts persists .zenit-graph/graph.json and .zenit-graph/GRAPH_REPORT.md atomically.
@@ -550,10 +664,38 @@ func normalizeGraphSlices(g *CodeGraphSummary) {
 	if g.Edges == nil {
 		g.Edges = []GraphEdge{}
 	}
+	if g.Analytics != nil {
+		if g.Analytics.Cycles == nil {
+			g.Analytics.Cycles = []DependencyCycle{}
+		}
+		for i := range g.Analytics.Cycles {
+			if g.Analytics.Cycles[i].Nodes == nil {
+				g.Analytics.Cycles[i].Nodes = []string{}
+			}
+		}
+		if g.Analytics.Subsystems == nil {
+			g.Analytics.Subsystems = []SubsystemMetric{}
+		}
+		if g.Analytics.Orphans == nil {
+			g.Analytics.Orphans = []OrphanCandidate{}
+		}
+		if g.Analytics.TopPageRank == nil {
+			g.Analytics.TopPageRank = []GraphNode{}
+		}
+		if g.Analytics.Hotspots == nil {
+			g.Analytics.Hotspots = []GitHotspot{}
+		}
+		if g.Analytics.CoChanges == nil {
+			g.Analytics.CoChanges = []CoChangePair{}
+		}
+		if g.Analytics.Findings == nil {
+			g.Analytics.Findings = []ArchitectureFinding{}
+		}
+	}
 }
 
-// Query searches the graph by case-insensitive token matching on ID, Label, File, Subsystem, and Symbols,
-// expands 1-hop neighbors, and builds a compact prompt-ready ContextSnippet.
+// Query searches the graph using BM25 + camelCase/snake_case + PageRank ranking via GraphIndex,
+// expands 1-hop neighbors in O(1) per node via adjacency lists, and builds a compact prompt-ready ContextSnippet.
 func Query(g *CodeGraphSummary, query string, maxNodes int) GraphQueryResult {
 	res := GraphQueryResult{
 		Query:        strings.TrimSpace(query),
@@ -567,41 +709,24 @@ func Query(g *CodeGraphSummary, query string, maxNodes int) GraphQueryResult {
 		maxNodes = 20
 	}
 
-	nodeByID := make(map[string]GraphNode, len(g.Nodes))
-	for _, n := range g.Nodes {
-		nodeByID[n.ID] = n
-	}
+	idx := BuildIndex(g)
 
-	qLower := strings.ToLower(res.Query)
-	tokens := tokenizeQuery(qLower)
-
-	type scoredNode struct {
-		node  GraphNode
-		score int
-	}
-
-	var direct []scoredNode
-	if len(tokens) == 0 {
-		// Empty query: return top GodNodes
-		for _, n := range g.GodNodes {
-			direct = append(direct, scoredNode{node: n, score: 10 + n.Degree})
+	var directNodes []GraphNode
+	if res.Query == "" {
+		// Empty query: return top GodNodes (or PageRank hubs if GodNodes is empty)
+		if len(g.GodNodes) > 0 {
+			directNodes = append(directNodes, g.GodNodes...)
+		} else {
+			for _, hit := range idx.SearchBM25("", maxNodes) {
+				directNodes = append(directNodes, hit.Node)
+			}
 		}
 	} else {
-		for _, n := range g.Nodes {
-			sc := scoreNodeMatch(n, qLower, tokens)
-			if sc > 0 {
-				direct = append(direct, scoredNode{node: n, score: sc})
-			}
+		hits := idx.SearchBM25(res.Query, maxNodes+1)
+		directNodes = make([]GraphNode, 0, len(hits))
+		for _, h := range hits {
+			directNodes = append(directNodes, h.Node)
 		}
-		sort.Slice(direct, func(i, j int) bool {
-			if direct[i].score != direct[j].score {
-				return direct[i].score > direct[j].score
-			}
-			if direct[i].node.Degree != direct[j].node.Degree {
-				return direct[i].node.Degree > direct[j].node.Degree
-			}
-			return direct[i].node.ID < direct[j].node.ID
-		})
 	}
 
 	selected := make(map[string]GraphNode, maxNodes)
@@ -610,31 +735,42 @@ func Query(g *CodeGraphSummary, query string, maxNodes int) GraphQueryResult {
 	// Keep space for 1-hop expansion when direct matches are fewer than maxNodes,
 	// or reserve up to ~40% of slots for neighbors when direct matches overflow maxNodes.
 	directCap := maxNodes
-	if len(direct) > maxNodes && maxNodes >= 5 {
+	if len(directNodes) > maxNodes && maxNodes >= 5 {
 		directCap = max(3, (maxNodes*6)/10)
 	}
 	directSet := make(map[string]bool, directCap)
-	for i := 0; i < len(direct) && len(selectedOrder) < directCap; i++ {
-		n := direct[i].node
+	for i := 0; i < len(directNodes) && len(selectedOrder) < directCap; i++ {
+		n := directNodes[i]
+		if _, exists := selected[n.ID]; exists {
+			continue
+		}
 		selected[n.ID] = n
 		selectedOrder = append(selectedOrder, n.ID)
 		directSet[n.ID] = true
 	}
 
-	// Expand 1-hop neighbors of direct matches prioritized by degree.
+	// Expand 1-hop neighbors of direct matches in O(1) per node via idx.Outgoing / idx.Incoming.
 	if len(selectedOrder) < maxNodes && len(directSet) > 0 {
-		neighborScores := make(map[string]int)
-		for _, e := range g.Edges {
-			if directSet[e.From] && !selected[e.To].isPresent() {
-				neighborScores[e.To] += 10 + nodeByID[e.To].Degree
+		neighborScores := make(map[string]float64)
+		for id := range directSet {
+			for _, e := range idx.Outgoing(id) {
+				if _, exists := selected[e.To]; !exists {
+					if n, ok := idx.Node(e.To); ok {
+						neighborScores[e.To] += 10.0 + float64(n.Degree) + n.PageRank*100.0
+					}
+				}
 			}
-			if directSet[e.To] && !selected[e.From].isPresent() {
-				neighborScores[e.From] += 10 + nodeByID[e.From].Degree
+			for _, e := range idx.Incoming(id) {
+				if _, exists := selected[e.From]; !exists {
+					if n, ok := idx.Node(e.From); ok {
+						neighborScores[e.From] += 10.0 + float64(n.Degree) + n.PageRank*100.0
+					}
+				}
 			}
 		}
 		type nCand struct {
 			id    string
-			score int
+			score float64
 		}
 		cands := make([]nCand, 0, len(neighborScores))
 		for id, sc := range neighborScores {
@@ -652,11 +788,21 @@ func Query(g *CodeGraphSummary, query string, maxNodes int) GraphQueryResult {
 			if len(selectedOrder) >= maxNodes {
 				break
 			}
-			if n, ok := nodeByID[c.id]; ok {
+			if n, ok := idx.Node(c.id); ok {
 				selected[c.id] = n
 				selectedOrder = append(selectedOrder, c.id)
 			}
 		}
+	}
+
+	// If slots remain and direct matches exceeded directCap, top up with remaining direct hits.
+	for i := directCap; i < len(directNodes) && len(selectedOrder) < maxNodes; i++ {
+		n := directNodes[i]
+		if _, exists := selected[n.ID]; exists {
+			continue
+		}
+		selected[n.ID] = n
+		selectedOrder = append(selectedOrder, n.ID)
 	}
 
 	matched := make([]GraphNode, 0, len(selectedOrder))
@@ -664,17 +810,23 @@ func Query(g *CodeGraphSummary, query string, maxNodes int) GraphQueryResult {
 		matched = append(matched, selected[id])
 	}
 
-	var related []GraphEdge
-	for _, e := range g.Edges {
-		_, okFrom := selected[e.From]
-		_, okTo := selected[e.To]
-		if okFrom && okTo {
-			related = append(related, e)
+	type relKey struct {
+		from, to, relation string
+	}
+	seenRel := make(map[relKey]bool)
+	related := make([]GraphEdge, 0)
+	for _, id := range selectedOrder {
+		for _, e := range idx.Outgoing(id) {
+			if _, okTo := selected[e.To]; okTo {
+				k := relKey{from: e.From, to: e.To, relation: e.Relation}
+				if !seenRel[k] {
+					seenRel[k] = true
+					related = append(related, e)
+				}
+			}
 		}
 	}
-	if related == nil {
-		related = []GraphEdge{}
-	}
+	sortGraphEdges(related)
 
 	res.MatchedNodes = matched
 	res.RelatedEdges = related
@@ -682,118 +834,28 @@ func Query(g *CodeGraphSummary, query string, maxNodes int) GraphQueryResult {
 	return res
 }
 
-func (n GraphNode) isPresent() bool {
-	return n.ID != ""
-}
-
 // TracePath resolves fromQuery and toQuery to nodes in g and runs directed (falling back to undirected) BFS
 // to return the shortest dependency path between them.
 func TracePath(g *CodeGraphSummary, fromQuery, toQuery string) GraphPathResult {
-	res := GraphPathResult{
-		From:  strings.TrimSpace(fromQuery),
-		To:    strings.TrimSpace(toQuery),
-		Found: false,
-		Hops:  0,
-		Nodes: []GraphNode{},
-		Edges: []GraphEdge{},
-	}
-	if g == nil || res.From == "" || res.To == "" || len(g.Nodes) == 0 {
-		return res
-	}
-
-	startNode, okFrom := resolveNode(g, res.From)
-	endNode, okTo := resolveNode(g, res.To)
-	if !okFrom || !okTo {
-		return res
-	}
-
-	res.From = startNode.ID
-	res.To = endNode.ID
-
-	if startNode.ID == endNode.ID {
-		res.Found = true
-		res.Hops = 0
-		res.Nodes = []GraphNode{startNode}
-		res.Edges = []GraphEdge{}
-		return res
-	}
-
-	nodeByID := make(map[string]GraphNode, len(g.Nodes))
-	for _, n := range g.Nodes {
-		nodeByID[n.ID] = n
-	}
-
-	// First try directed BFS (following dependency direction From -> To)
-	if pathNodes, pathEdges, ok := bfsPath(nodeByID, g.Edges, startNode.ID, endNode.ID, true); ok {
-		res.Found = true
-		res.Hops = len(pathEdges)
-		res.Nodes = pathNodes
-		res.Edges = pathEdges
-		return res
-	}
-
-	// Fallback to undirected BFS so sibling/architectural paths are still discoverable
-	if pathNodes, pathEdges, ok := bfsPath(nodeByID, g.Edges, startNode.ID, endNode.ID, false); ok {
-		res.Found = true
-		res.Hops = len(pathEdges)
-		res.Nodes = pathNodes
-		res.Edges = pathEdges
-		return res
-	}
-
-	return res
+	return BuildIndex(g).ShortestPath(fromQuery, toQuery)
 }
 
-// Explain resolves a node by ID or best substring match and returns its incoming/outgoing edges and neighbors.
+// Explain resolves a node by ID or best match and returns its incoming/outgoing edges and neighbors in O(1).
 func Explain(g *CodeGraphSummary, nodeQuery string) (GraphNodeExplain, bool) {
 	if g == nil || strings.TrimSpace(nodeQuery) == "" || len(g.Nodes) == 0 {
 		return GraphNodeExplain{}, false
 	}
-	target, ok := resolveNode(g, nodeQuery)
+	idx := BuildIndex(g)
+	target, ok := idx.resolveNode(nodeQuery)
 	if !ok {
 		return GraphNodeExplain{}, false
 	}
 
-	nodeByID := make(map[string]GraphNode, len(g.Nodes))
-	for _, n := range g.Nodes {
-		nodeByID[n.ID] = n
-	}
-
-	incoming := []GraphEdge{}
-	outgoing := []GraphEdge{}
-	neighborSet := make(map[string]GraphNode)
-
-	for _, e := range g.Edges {
-		if e.To == target.ID {
-			incoming = append(incoming, e)
-			if n, exists := nodeByID[e.From]; exists {
-				neighborSet[n.ID] = n
-			}
-		}
-		if e.From == target.ID {
-			outgoing = append(outgoing, e)
-			if n, exists := nodeByID[e.To]; exists {
-				neighborSet[n.ID] = n
-			}
-		}
-	}
-
-	neighbors := make([]GraphNode, 0, len(neighborSet))
-	for _, n := range neighborSet {
-		neighbors = append(neighbors, n)
-	}
-	sort.Slice(neighbors, func(i, j int) bool {
-		if neighbors[i].Degree != neighbors[j].Degree {
-			return neighbors[i].Degree > neighbors[j].Degree
-		}
-		return neighbors[i].ID < neighbors[j].ID
-	})
-
 	return GraphNodeExplain{
 		Node:      target,
-		Incoming:  incoming,
-		Outgoing:  outgoing,
-		Neighbors: neighbors,
+		Incoming:  idx.Incoming(target.ID),
+		Outgoing:  idx.Outgoing(target.ID),
+		Neighbors: idx.Neighbors(target.ID),
 	}, true
 }
 
@@ -810,42 +872,87 @@ func RenderPromptGraphBlock(rootPath, query string, maxChars int) string {
 
 	var sb strings.Builder
 	sb.WriteString("## Code Knowledge Graph (lokaler Architektur-Index)\n")
-	sb.WriteString(fmt.Sprintf("- Umfang: %d Dateien, %d Knoten, %d Kanten, %d Subsysteme (%s)\n",
-		g.FileCount, g.NodeCount, g.EdgeCount, g.SubsystemCount, g.EstimatedTokenSavings))
+	if g.Analytics != nil && g.Analytics.HealthGrade != "" {
+		sb.WriteString(fmt.Sprintf("- Umfang: %d Dateien, %d Knoten, %d Kanten, %d Subsysteme | Architektur-Note: **%s** (%d/100) (%s)\n",
+			g.FileCount, g.NodeCount, g.EdgeCount, g.SubsystemCount,
+			g.Analytics.HealthGrade, g.Analytics.HealthScore, g.EstimatedTokenSavings))
+	} else {
+		sb.WriteString(fmt.Sprintf("- Umfang: %d Dateien, %d Knoten, %d Kanten, %d Subsysteme (%s)\n",
+			g.FileCount, g.NodeCount, g.EdgeCount, g.SubsystemCount, g.EstimatedTokenSavings))
+	}
 	sb.WriteString("- Vollbericht: `.zenit-graph/GRAPH_REPORT.md` (zuerst konsultieren statt Blind-Grep)\n")
 
-	if len(g.GodNodes) > 0 {
-		sb.WriteString("\n### Zentrale Architektur-Hubs (God Nodes)\n")
-		limit := min(6, len(g.GodNodes))
+	hubs := g.GodNodes
+	if g.Analytics != nil && len(g.Analytics.TopPageRank) > 0 {
+		hubs = g.Analytics.TopPageRank
+	}
+	if len(hubs) > 0 {
+		sb.WriteString("\n### Zentrale Architektur-Hubs (PageRank)\n")
+		limit := min(5, len(hubs))
 		for i := 0; i < limit; i++ {
-			n := g.GodNodes[i]
-			syms := formatTopSymbols(n.Symbols, 4)
+			n := hubs[i]
+			syms := formatTopSymbols(n.Symbols, 3)
+			meta := fmt.Sprintf("%s, deg=%d", n.Subsystem, n.Degree)
+			if n.PageRank > 0 {
+				meta = fmt.Sprintf("%s, pr=%.4f, deg=%d", n.Subsystem, n.PageRank, n.Degree)
+			}
 			if syms != "" {
-				sb.WriteString(fmt.Sprintf("- `%s` [%s, deg=%d] — %s\n", n.ID, n.Subsystem, n.Degree, syms))
+				sb.WriteString(fmt.Sprintf("- `%s` [%s] — %s\n", n.ID, meta, syms))
 			} else {
-				sb.WriteString(fmt.Sprintf("- `%s` [%s, deg=%d]\n", n.ID, n.Subsystem, n.Degree))
+				sb.WriteString(fmt.Sprintf("- `%s` [%s]\n", n.ID, meta))
 			}
 		}
 	}
 
 	if q := strings.TrimSpace(query); q != "" {
-		qr := Query(g, q, 8)
-		if len(qr.MatchedNodes) > 0 {
-			sb.WriteString("\n### Relevanter Subgraph zur Aufgabe\n")
-			for _, n := range qr.MatchedNodes {
-				syms := formatTopSymbols(n.Symbols, 4)
+		pack := PackContext(g, rootPath, ContextPackRequest{
+			Task:            q,
+			MaxTokens:       max(300, maxChars/4),
+			MaxFiles:        8,
+			IncludeSnippets: false,
+			IncludeTests:    true,
+		})
+		if len(pack.Files) > 0 {
+			sb.WriteString("\n### Relevante Dateien zur Aufgabe\n")
+			for _, f := range pack.Files {
+				syms := formatTopSymbols(f.Symbols, 4)
 				if syms != "" {
-					sb.WriteString(fmt.Sprintf("- `%s` (%s, %s): %s\n", n.ID, n.Kind, n.Subsystem, syms))
+					sb.WriteString(fmt.Sprintf("- `%s` [%s | %s] — %s\n", f.File, f.Subsystem, f.Reason, syms))
 				} else {
-					sb.WriteString(fmt.Sprintf("- `%s` (%s, %s)\n", n.ID, n.Kind, n.Subsystem))
+					sb.WriteString(fmt.Sprintf("- `%s` [%s | %s]\n", f.File, f.Subsystem, f.Reason))
 				}
 			}
-			if len(qr.RelatedEdges) > 0 {
-				sb.WriteString("Verbindungen:\n")
-				edgeLimit := min(10, len(qr.RelatedEdges))
-				for i := 0; i < edgeLimit; i++ {
-					e := qr.RelatedEdges[i]
-					sb.WriteString(fmt.Sprintf("- `%s` --%s--> `%s`\n", e.From, e.Relation, e.To))
+			if len(pack.RelatedRoutes) > 0 {
+				limit := min(6, len(pack.RelatedRoutes))
+				sb.WriteString("- **Verwandte Routen:** `" + strings.Join(pack.RelatedRoutes[:limit], "`, `") + "`\n")
+			}
+			if len(pack.RelatedTests) > 0 {
+				limit := min(6, len(pack.RelatedTests))
+				sb.WriteString("- **Verwandte Tests:** `" + strings.Join(pack.RelatedTests[:limit], "`, `") + "`\n")
+			}
+			if len(pack.CoChangeWarnings) > 0 {
+				limit := min(4, len(pack.CoChangeWarnings))
+				sb.WriteString("- **Co-Change-Warnungen:** " + strings.Join(pack.CoChangeWarnings[:limit], "; ") + "\n")
+			}
+		} else {
+			qr := Query(g, q, 8)
+			if len(qr.MatchedNodes) > 0 {
+				sb.WriteString("\n### Relevanter Subgraph zur Aufgabe\n")
+				for _, n := range qr.MatchedNodes {
+					syms := formatTopSymbols(n.Symbols, 4)
+					if syms != "" {
+						sb.WriteString(fmt.Sprintf("- `%s` (%s, %s): %s\n", n.ID, n.Kind, n.Subsystem, syms))
+					} else {
+						sb.WriteString(fmt.Sprintf("- `%s` (%s, %s)\n", n.ID, n.Kind, n.Subsystem))
+					}
+				}
+				if len(qr.RelatedEdges) > 0 {
+					sb.WriteString("Verbindungen:\n")
+					edgeLimit := min(10, len(qr.RelatedEdges))
+					for i := 0; i < edgeLimit; i++ {
+						e := qr.RelatedEdges[i]
+						sb.WriteString(fmt.Sprintf("- `%s` --%s--> `%s`\n", e.From, e.Relation, e.To))
+					}
 				}
 			}
 		}
@@ -862,61 +969,6 @@ func RenderPromptGraphBlock(rootPath, query string, maxChars int) string {
 }
 
 // --- Internal helpers ---
-
-type adjStep struct {
-	next string
-	edge GraphEdge
-}
-
-func bfsPath(nodeByID map[string]GraphNode, edges []GraphEdge, startID, endID string, directed bool) ([]GraphNode, []GraphEdge, bool) {
-	adj := make(map[string][]adjStep, len(nodeByID))
-	for _, e := range edges {
-		adj[e.From] = append(adj[e.From], adjStep{next: e.To, edge: e})
-		if !directed {
-			adj[e.To] = append(adj[e.To], adjStep{next: e.From, edge: e})
-		}
-	}
-
-	visited := map[string]bool{startID: true}
-	parentNode := make(map[string]string)
-	parentEdge := make(map[string]GraphEdge)
-	queue := []string{startID}
-
-	for len(queue) > 0 {
-		curr := queue[0]
-		queue = queue[1:]
-		if curr == endID {
-			// Reconstruct path
-			var revNodes []GraphNode
-			var revEdges []GraphEdge
-			for cur := endID; cur != startID; cur = parentNode[cur] {
-				revNodes = append(revNodes, nodeByID[cur])
-				revEdges = append(revEdges, parentEdge[cur])
-			}
-			revNodes = append(revNodes, nodeByID[startID])
-
-			nodes := make([]GraphNode, len(revNodes))
-			for i := range revNodes {
-				nodes[i] = revNodes[len(revNodes)-1-i]
-			}
-			pathEdges := make([]GraphEdge, len(revEdges))
-			for i := range revEdges {
-				pathEdges[i] = revEdges[len(revEdges)-1-i]
-			}
-			return nodes, pathEdges, true
-		}
-		for _, step := range adj[curr] {
-			if visited[step.next] {
-				continue
-			}
-			visited[step.next] = true
-			parentNode[step.next] = curr
-			parentEdge[step.next] = step.edge
-			queue = append(queue, step.next)
-		}
-	}
-	return nil, nil, false
-}
 
 func resolveNode(g *CodeGraphSummary, query string) (GraphNode, bool) {
 	q := strings.TrimSpace(query)
@@ -1117,6 +1169,30 @@ func renderGraphReportMarkdown(g *CodeGraphSummary) string {
 	sb.WriteString(fmt.Sprintf("- **Knoten:** %d | **Kanten:** %d | **Subsysteme:** %d\n", g.NodeCount, g.EdgeCount, g.SubsystemCount))
 	sb.WriteString(fmt.Sprintf("- **Geschätzte Token-Ersparnis:** %s\n", g.EstimatedTokenSavings))
 
+	if g.BuildStats != nil || g.Analytics != nil {
+		sb.WriteString("\n## Engine v2 Metriken\n")
+		if g.BuildStats != nil {
+			incLabel := "nein"
+			if g.BuildStats.Incremental {
+				incLabel = "ja"
+			}
+			version := g.BuildStats.EngineVersion
+			if version == "" {
+				version = "v2.0"
+			}
+			sb.WriteString(fmt.Sprintf("- **Engine:** `%s` | **Build-Zeit:** %d ms (Inkrementell: %s, Cache-Hit-Rate: %d%%, Worker: %d)\n",
+				version, g.BuildStats.DurationMs, incLabel, g.BuildStats.CacheHitRate, g.BuildStats.WorkersUsed))
+			if g.BuildStats.GitIntelMs > 0 || g.BuildStats.AnalyticsMs > 0 {
+				sb.WriteString(fmt.Sprintf("- **Phasen-Timing:** Git-Intel %d ms | Analytics %d ms\n",
+					g.BuildStats.GitIntelMs, g.BuildStats.AnalyticsMs))
+			}
+		}
+		if g.Analytics != nil {
+			sb.WriteString(fmt.Sprintf("- **Architektur-Note:** **%s** (%d/100) | **Zyklen:** %d | **Test-Abdeckung (Graph):** %.1f%%\n",
+				g.Analytics.HealthGrade, g.Analytics.HealthScore, g.Analytics.CycleCount, g.Analytics.TestCoverageHint))
+		}
+	}
+
 	if len(g.Languages) > 0 {
 		sb.WriteString("\n## Sprachen\n")
 		langs := make([]string, 0, len(g.Languages))
@@ -1151,12 +1227,73 @@ func renderGraphReportMarkdown(g *CodeGraphSummary) string {
 		sb.WriteString("\n## God Nodes (Zentrale Architektur-Hubs)\n")
 		for i, n := range g.GodNodes {
 			syms := formatTopSymbols(n.Symbols, 6)
+			prPart := ""
+			if n.PageRank > 0 {
+				prPart = fmt.Sprintf(", pr=%.4f", n.PageRank)
+			}
 			if syms != "" {
-				sb.WriteString(fmt.Sprintf("%d. `%s` (`%s`, Subsystem `%s`, in=%d / out=%d / deg=%d) — Symbole: %s\n",
-					i+1, n.ID, n.Kind, n.Subsystem, n.InDegree, n.OutDegree, n.Degree, syms))
+				sb.WriteString(fmt.Sprintf("%d. `%s` (`%s`, Subsystem `%s`, in=%d / out=%d / deg=%d%s) — Symbole: %s\n",
+					i+1, n.ID, n.Kind, n.Subsystem, n.InDegree, n.OutDegree, n.Degree, prPart, syms))
 			} else {
-				sb.WriteString(fmt.Sprintf("%d. `%s` (`%s`, Subsystem `%s`, in=%d / out=%d / deg=%d)\n",
-					i+1, n.ID, n.Kind, n.Subsystem, n.InDegree, n.OutDegree, n.Degree))
+				sb.WriteString(fmt.Sprintf("%d. `%s` (`%s`, Subsystem `%s`, in=%d / out=%d / deg=%d%s)\n",
+					i+1, n.ID, n.Kind, n.Subsystem, n.InDegree, n.OutDegree, n.Degree, prPart))
+			}
+		}
+	}
+
+	if g.Analytics != nil {
+		if len(g.Analytics.Cycles) > 0 {
+			sb.WriteString("\n## Zirkuläre Abhängigkeiten (Tarjan SCC)\n")
+			limit := min(15, len(g.Analytics.Cycles))
+			for i := 0; i < limit; i++ {
+				c := g.Analytics.Cycles[i]
+				sb.WriteString(fmt.Sprintf("- **[%s]** `%s` (%d Knoten): %s\n",
+					strings.ToUpper(c.Severity), c.ID, c.Length, c.Summary))
+			}
+		}
+
+		if len(g.Analytics.Hotspots) > 0 {
+			sb.WriteString("\n## Git-Churn × PageRank Danger-Hotspots\n")
+			sb.WriteString("| Datei | Risiko | Score | Commits | Autoren | PageRank | Degree |\n")
+			sb.WriteString("|---|---|---:|---:|---:|---:|---:|\n")
+			limit := min(15, len(g.Analytics.Hotspots))
+			for i := 0; i < limit; i++ {
+				h := g.Analytics.Hotspots[i]
+				sb.WriteString(fmt.Sprintf("| `%s` | %s | %.1f | %d | %d | %.4f | %d |\n",
+					h.File, strings.ToUpper(h.RiskLevel), h.HotspotScore, h.CommitCount, h.AuthorCount, h.PageRank, h.Degree))
+			}
+		}
+
+		if len(g.Analytics.CoChanges) > 0 {
+			sb.WriteString("\n## Temporale Kopplungen (`CO_CHANGES_WITH`)\n")
+			limit := min(15, len(g.Analytics.CoChanges))
+			for i := 0; i < limit; i++ {
+				cc := g.Analytics.CoChanges[i]
+				codeEdge := "nein"
+				if cc.HasCodeEdge {
+					codeEdge = "ja"
+				}
+				sb.WriteString(fmt.Sprintf("- `%s` ↔ `%s` (%d Co-Commits, Konfidenz %.0f%%, direkte Code-Kante: %s)\n",
+					cc.FileA, cc.FileB, cc.CoCommits, cc.Confidence*100, codeEdge))
+			}
+		}
+
+		if len(g.Analytics.Findings) > 0 || len(g.Analytics.Orphans) > 0 {
+			sb.WriteString("\n## Architektur-Hinweise & Orphans\n")
+			findingLimit := min(15, len(g.Analytics.Findings))
+			for i := 0; i < findingLimit; i++ {
+				f := g.Analytics.Findings[i]
+				sb.WriteString(fmt.Sprintf("- **[%s]** (`%s`) %s — %s\n",
+					strings.ToUpper(f.Severity), f.Category, f.Title, f.Detail))
+			}
+			if len(g.Analytics.Orphans) > 0 {
+				sb.WriteString(fmt.Sprintf("\n### Potenzielle Orphans (%d)\n", len(g.Analytics.Orphans)))
+				orphanLimit := min(15, len(g.Analytics.Orphans))
+				for i := 0; i < orphanLimit; i++ {
+					o := g.Analytics.Orphans[i]
+					sb.WriteString(fmt.Sprintf("- `%s` (`%s`, out=%d) — %s\n",
+						o.File, o.Subsystem, o.OutDegree, o.Reason))
+				}
 			}
 		}
 	}

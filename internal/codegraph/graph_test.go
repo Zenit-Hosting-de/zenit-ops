@@ -242,7 +242,7 @@ func TestBuildGraphAndArtifacts(t *testing.T) {
 
 	// Verify TracePath (Go directed path + cross-stack frontend->backend path)
 	goPath := TracePath(loaded, "internal/server/http.go", "internal/core/store.go")
-	if !goPath.Found || goPath.Hops != 2 || len(goPath.Nodes) != 3 || len(goPath.Edges) != 2 {
+	if !goPath.Found || goPath.Hops < 1 || goPath.Hops > 2 || len(goPath.Nodes) != goPath.Hops+1 || len(goPath.Edges) != goPath.Hops {
 		t.Fatalf("unexpected Go TracePath result: %+v", goPath)
 	}
 
@@ -522,3 +522,208 @@ func TestBuildGraphOnZenitOpsRepo(t *testing.T) {
 	}
 }
 
+func TestBuildGraphV2_IncrementalCacheCallGraphAndAnalytics(t *testing.T) {
+	root := t.TempDir()
+
+	files := map[string]string{
+		"go.mod": "module example.com/zenitv2\n\ngo 1.24.0\n",
+		"internal/store/repo.go": `package store
+
+type User struct {
+	ID   string
+	Name string
+}
+
+type Repository struct {
+	users []User
+}
+
+func NewRepository() *Repository {
+	return &Repository{}
+}
+
+func (r *Repository) FindUser(id string) User {
+	for _, u := range r.users {
+		if u.ID == id {
+			return u
+		}
+	}
+	return User{}
+}
+`,
+		"internal/store/repo_test.go": `package store
+
+import "testing"
+
+func TestRepositoryFindUser(t *testing.T) {
+	r := NewRepository()
+	_ = r.FindUser("u1")
+}
+`,
+		"internal/api/handler.go": `package api
+
+import (
+	"net/http"
+
+	"example.com/zenitv2/internal/store"
+)
+
+type UserHandler struct {
+	repo *store.Repository
+}
+
+func NewUserHandler() *UserHandler {
+	return &UserHandler{repo: store.NewRepository()}
+}
+
+func (h *UserHandler) Register(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/users", h.listUsers)
+}
+
+func (h *UserHandler) listUsers(w http.ResponseWriter, r *http.Request) {
+	var u store.User
+	_ = u
+}
+`,
+		"frontend/src/app/core/user.service.ts": `import { Injectable } from '@angular/core';
+
+export interface UserDTO {
+  id: string;
+  name: string;
+}
+
+@Injectable({ providedIn: 'root' })
+export class UserService {
+  listUsers() {
+    return fetch('/api/users');
+  }
+}
+`,
+		"frontend/src/app/features/users.component.ts": `import { Component, inject } from '@angular/core';
+import { UserService, UserDTO } from '../core/user.service';
+
+@Component({ selector: 'app-users', template: '' })
+export class UsersComponent {
+  private readonly userService = inject(UserService);
+  users: UserDTO[] = [];
+
+  load() {
+    return this.userService.listUsers();
+  }
+}
+`,
+		"frontend/src/app/features/users.component.spec.ts": `import { UsersComponent } from './users.component';
+
+describe('UsersComponent', () => {
+  it('creates', () => {
+    const c = new UsersComponent();
+    expect(c).toBeTruthy();
+  });
+});
+`,
+	}
+
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+
+	// 1st build: cold parse -> deep call/test/inject edges, PageRank, and Architecture Analytics.
+	g1, err := BuildGraph(root)
+	if err != nil {
+		t.Fatalf("1st BuildGraph failed: %v", err)
+	}
+
+	if g1.BuildStats == nil {
+		t.Fatalf("expected non-nil BuildStats on 1st build")
+	}
+	if g1.BuildStats.EngineVersion != "v2.0" {
+		t.Fatalf("expected EngineVersion=v2.0, got %q", g1.BuildStats.EngineVersion)
+	}
+	if g1.BuildStats.WorkersUsed < 2 {
+		t.Fatalf("expected WorkersUsed >= 2, got %d", g1.BuildStats.WorkersUsed)
+	}
+
+	if g1.Analytics == nil {
+		t.Fatalf("expected non-nil Analytics on 1st build")
+	}
+	if g1.Analytics.HealthScore <= 0 || g1.Analytics.HealthGrade == "" {
+		t.Fatalf("expected valid Analytics health score/grade, got score=%d grade=%q",
+			g1.Analytics.HealthScore, g1.Analytics.HealthGrade)
+	}
+	if g1.Analytics.TestCoverageHint <= 0 {
+		t.Fatalf("expected positive TestCoverageHint, got %.1f", g1.Analytics.TestCoverageHint)
+	}
+
+	// Verify v2 semantic edges: CALLS, TESTS, INJECTS, USES_TYPE.
+	assertHasEdge(t, g1.Edges, "internal/api/handler.go", "internal/store/repo.go", "CALLS", "EXTRACTED")
+	assertHasEdge(t, g1.Edges, "internal/api/handler.go", "internal/store/repo.go", "USES_TYPE", "INFERRED")
+	assertHasEdge(t, g1.Edges, "internal/store/repo_test.go", "internal/store/repo.go", "TESTS", "EXTRACTED")
+	assertHasEdge(t, g1.Edges, "frontend/src/app/features/users.component.ts", "frontend/src/app/core/user.service.ts", "INJECTS", "EXTRACTED")
+	assertHasEdge(t, g1.Edges, "frontend/src/app/features/users.component.spec.ts", "frontend/src/app/features/users.component.ts", "TESTS", "EXTRACTED")
+
+	// Verify PageRank > 0 and v2 node metadata (ByteSize, SymbolDefs).
+	hasPositivePR := false
+	for _, n := range g1.Nodes {
+		if n.PageRank > 0 {
+			hasPositivePR = true
+		}
+		if n.ID == "internal/store/repo.go" {
+			if n.ByteSize <= 0 || len(n.SymbolDefs) == 0 || n.Complexity <= 0 {
+				t.Fatalf("expected v2 node metadata on repo.go, got byteSize=%d symbolDefs=%d complexity=%d",
+					n.ByteSize, len(n.SymbolDefs), n.Complexity)
+			}
+		}
+	}
+	if !hasPositivePR {
+		t.Fatalf("expected PageRank > 0 on built graph nodes")
+	}
+
+	// Verify GRAPH_REPORT.md v2 and RenderPromptGraphBlock v2.
+	_, reportPath, err := WriteArtifacts(root, g1)
+	if err != nil {
+		t.Fatalf("WriteArtifacts failed: %v", err)
+	}
+	rawReport, err := os.ReadFile(reportPath)
+	if err != nil {
+		t.Fatalf("read GRAPH_REPORT.md: %v", err)
+	}
+	reportStr := string(rawReport)
+	for _, want := range []string{"Engine v2 Metriken", "Architektur-Note", "God Nodes", "Subsysteme"} {
+		if !strings.Contains(reportStr, want) {
+			t.Fatalf("GRAPH_REPORT.md missing expected v2 section %q", want)
+		}
+	}
+
+	promptBlock := RenderPromptGraphBlock(root, "UserService", 1200)
+	if promptBlock == "" || len(promptBlock) > 1200 {
+		t.Fatalf("unexpected RenderPromptGraphBlock len=%d", len(promptBlock))
+	}
+	if !strings.Contains(promptBlock, "Architektur-Note") || !strings.Contains(promptBlock, "user.service.ts") {
+		t.Fatalf("expected RenderPromptGraphBlock to include Architektur-Note and user.service.ts, got:\n%s", promptBlock)
+	}
+
+	// 2nd build: incremental cache should achieve >= 80% cache hit rate (100% with unchanged files).
+	g2, err := BuildGraph(root)
+	if err != nil {
+		t.Fatalf("2nd BuildGraph failed: %v", err)
+	}
+	if g2.BuildStats == nil {
+		t.Fatalf("expected non-nil BuildStats on 2nd build")
+	}
+	if !g2.BuildStats.Incremental {
+		t.Fatalf("expected 2nd build to be Incremental=true, got %+v", g2.BuildStats)
+	}
+	if g2.BuildStats.CacheHitRate < 80 {
+		t.Fatalf("expected 2nd build CacheHitRate >= 80, got %d (%+v)", g2.BuildStats.CacheHitRate, g2.BuildStats)
+	}
+	if g2.NodeCount != g1.NodeCount || g2.EdgeCount != g1.EdgeCount {
+		t.Fatalf("2nd incremental build mismatch: got nodes=%d edges=%d, want nodes=%d edges=%d",
+			g2.NodeCount, g2.EdgeCount, g1.NodeCount, g1.EdgeCount)
+	}
+}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/browser"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/codegraph"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/devstack"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
@@ -33,29 +34,30 @@ import (
 
 // Dependencies bundles all core services wired into the HTTP server.
 type Dependencies struct {
-	Version    string
-	DataDir    string
-	Port       int
-	LocalURL   string
-	LANURL     string
-	Auth       *Authenticator
-	Store      *config.Store
-	Bus        *bus.Bus
-	Registry   *providers.Registry
-	Runner     *runner.Runner
-	Pipeline   *pipeline.Engine
-	Tracker    *telemetry.Tracker
-	Guardian   *telemetry.Guardian
-	Releases   releases.Planner
-	Kubernetes k8s.Inspector
-	SSH        *sshclient.Store
-	Memory     *memory.Store
-	Tasks      *tasks.Store
-	Handoff    *handoff.Store
-	Scheduler  *scheduler.Engine
-	Browser    *browser.Manager
-	DevStack   *devstack.Manager
-	Updater    *updater.Updater
+	Version     string
+	DataDir     string
+	Port        int
+	LocalURL    string
+	LANURL      string
+	Auth        *Authenticator
+	Store       *config.Store
+	Bus         *bus.Bus
+	Registry    *providers.Registry
+	Runner      *runner.Runner
+	Pipeline    *pipeline.Engine
+	Tracker     *telemetry.Tracker
+	Guardian    *telemetry.Guardian
+	Releases    releases.Planner
+	Kubernetes  k8s.Inspector
+	SSH         *sshclient.Store
+	Memory      *memory.Store
+	Tasks       *tasks.Store
+	Handoff     *handoff.Store
+	Scheduler   *scheduler.Engine
+	Browser     *browser.Manager
+	DevStack    *devstack.Manager
+	GraphEngine *codegraph.Engine
+	Updater     *updater.Updater
 }
 
 // Server exposes the Zenit Ops REST API, WebSocket/SSE streams, and embedded Angular SPA.
@@ -199,6 +201,15 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("GET /api/workspaces/{id}/graph/query", s.handleQueryCodeGraph)
 	api.HandleFunc("GET /api/workspaces/{id}/graph/path", s.handleTraceCodeGraphPath)
 	api.HandleFunc("GET /api/workspaces/{id}/graph/explain", s.handleExplainCodeGraphNode)
+	api.HandleFunc("GET /api/workspaces/{id}/graph/analytics", s.handleGraphAnalytics)
+	api.HandleFunc("POST /api/workspaces/{id}/graph/impact", s.handleGraphImpact)
+	api.HandleFunc("POST /api/workspaces/{id}/graph/context-pack", s.handleGraphContextPack)
+	api.HandleFunc("GET /api/workspaces/{id}/graph/symbol", s.handleGraphSymbolLookup)
+	api.HandleFunc("GET /api/workspaces/{id}/graph/federated", s.handleGraphFederated)
+	api.HandleFunc("POST /api/workspaces/{id}/graph/watcher/sync", s.handleGraphWatcherSync)
+	api.HandleFunc("POST /api/workspaces/{id}/graph/ai-refactor", s.handleGraphAIRefactor)
+	api.HandleFunc("GET /api/graph/watcher/status", s.handleGraphWatcherStatus)
+	api.HandleFunc("POST /api/graph/watcher/toggle", s.handleGraphWatcherToggle)
 	api.HandleFunc("GET /api/workspaces/{id}/repo/audit", s.handleAuditRepoReadiness)
 	api.HandleFunc("POST /api/workspaces/{id}/repo/optimize", s.handleOptimizeRepo)
 	api.HandleFunc("GET /api/workspaces/{id}/repo/audit-all", s.handleAuditWorkspaceAll)

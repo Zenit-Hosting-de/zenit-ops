@@ -12,8 +12,12 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
@@ -21,10 +25,14 @@ import (
 )
 
 const (
-	maxScanFiles    = 2500
-	maxFileBytes    = 512 * 1024 // 512 KB
-	binarySniffSize = 8192
-	maxSymbolsFile  = 30
+	maxScanFiles      = 10000
+	maxFileBytes      = 512 * 1024 // 512 KB
+	binarySniffSize   = 8192
+	maxSymbolsFile    = 30
+	maxSymbolDefsFile = 120
+	maxCallsFile      = 80
+	maxInjectsFile    = 40
+	maxTypeRefsFile   = 40
 )
 
 var defaultSkipDirs = map[string]bool{
@@ -77,25 +85,34 @@ var binaryExtensions = map[string]bool{
 }
 
 type parsedRoute struct {
-	Method  string
-	Path    string
-	Handler string
-	Line    int
+	Method  string `json:"method,omitempty"`
+	Path    string `json:"path"`
+	Handler string `json:"handler,omitempty"`
+	Line    int    `json:"line,omitempty"`
 }
 
 type parsedFile struct {
-	RelPath     string
-	Language    string
-	Kind        string // file, doc, schema
-	Subsystem   string
-	PackageName string
-	PackageDir  string
-	Symbols     []string
-	Imports     []string // raw import paths or module specs
-	Routes      []parsedRoute
-	APIURLs     []string // e.g. /api/workspaces
-	DocLinks    []string // explicit markdown links
-	Mentions    []string // inferred path/table mentions
+	RelPath       string            `json:"relPath"`
+	Language      string            `json:"language"`
+	Kind          string            `json:"kind"` // file, doc, schema
+	Subsystem     string            `json:"subsystem"`
+	PackageName   string            `json:"packageName,omitempty"`
+	PackageDir    string            `json:"packageDir,omitempty"`
+	Symbols       []string          `json:"symbols,omitempty"`
+	Imports       []string          `json:"imports,omitempty"`       // raw import paths or module specs
+	ImportAliases map[string]string `json:"importAliases,omitempty"` // explicit import alias -> raw import path
+	Routes        []parsedRoute     `json:"routes,omitempty"`
+	APIURLs       []string          `json:"apiUrls,omitempty"`  // e.g. /api/workspaces
+	DocLinks      []string          `json:"docLinks,omitempty"` // explicit markdown links
+	Mentions      []string          `json:"mentions,omitempty"` // inferred path/table mentions
+	// Graph Engine v2 additive fields
+	ByteSize   int         `json:"byteSize,omitempty"`
+	Complexity int         `json:"complexity,omitempty"`
+	SymbolDefs []SymbolDef `json:"symbolDefs,omitempty"`
+	Calls      []string    `json:"calls,omitempty"`
+	Injects    []string    `json:"injects,omitempty"`
+	TypeRefs   []string    `json:"typeRefs,omitempty"`
+	IsTest     bool        `json:"isTest,omitempty"`
 }
 
 type ignoreMatcher struct {
@@ -202,28 +219,60 @@ func readGoModulePath(rootPath string) string {
 	return ""
 }
 
+type scanCandidate struct {
+	relPath         string
+	absPath         string
+	size            int64
+	modTimeUnixNano int64
+	lang            string
+	kind            string
+}
+
+type scanWorkerResult struct {
+	parsed       *parsedFile
+	entry        cachedFileEntry
+	hasEntry     bool
+	cacheHit     bool
+	mtimeUpdated bool
+	skipped      bool
+}
+
 func scanRepository(rootPath string) ([]*parsedFile, string, error) {
-	info, err := os.Stat(rootPath)
-	if err != nil {
-		return nil, "", err
+	files, goModule, _, err := scanRepositoryIncremental(rootPath)
+	return files, goModule, err
+}
+
+func scanRepositoryIncremental(rootPath string) (files []*parsedFile, goModule string, stats BuildStats, err error) {
+	start := time.Now()
+	workers := max(2, min(runtime.GOMAXPROCS(0), 8))
+	stats = BuildStats{
+		WorkersUsed:   workers,
+		EngineVersion: "v2.0",
+	}
+
+	info, statErr := os.Stat(rootPath)
+	if statErr != nil {
+		return nil, "", stats, statErr
 	}
 	if !info.IsDir() {
-		return nil, "", fs.ErrInvalid
+		return nil, "", stats, fs.ErrInvalid
 	}
 
 	ignores := loadIgnoreMatcher(rootPath)
-	goModule := readGoModulePath(rootPath)
+	goModule = readGoModulePath(rootPath)
+	oldCache := loadParseCache(rootPath)
 
-	var files []*parsedFile
-	walkErr := filepath.WalkDir(rootPath, func(fullPath string, d fs.DirEntry, err error) error {
-		if err != nil {
+	// Phase 1: Walk directory sequentially collecting candidate file metadata.
+	var candidates []scanCandidate
+	walkErr := filepath.WalkDir(rootPath, func(fullPath string, d fs.DirEntry, walkItemErr error) error {
+		if walkItemErr != nil {
 			return nil
 		}
 		if fullPath == rootPath {
 			return nil
 		}
-		rel, err := filepath.Rel(rootPath, fullPath)
-		if err != nil {
+		rel, relErr := filepath.Rel(rootPath, fullPath)
+		if relErr != nil {
 			return nil
 		}
 		relSlash := filepath.ToSlash(rel)
@@ -248,7 +297,7 @@ func scanRepository(rootPath string) ([]*parsedFile, string, error) {
 			return nil
 		}
 
-		if len(files) >= maxScanFiles {
+		if len(candidates) >= maxScanFiles {
 			return fs.SkipAll
 		}
 
@@ -273,33 +322,166 @@ func scanRepository(rootPath string) ([]*parsedFile, string, error) {
 			return nil
 		}
 
-		fi, err := d.Info()
-		if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxFileBytes {
+		fi, infoErr := d.Info()
+		if infoErr != nil || !fi.Mode().IsRegular() || fi.Size() > maxFileBytes {
 			return nil
 		}
 
-		raw, err := os.ReadFile(fullPath)
-		if err != nil {
-			return nil
-		}
-		if isLikelyBinary(raw) {
-			return nil
-		}
-
-		pf := parseSourceFile(fullPath, relSlash, lang, kind, raw)
-		if pf != nil {
-			files = append(files, pf)
-		}
+		candidates = append(candidates, scanCandidate{
+			relPath:         relSlash,
+			absPath:         fullPath,
+			size:            fi.Size(),
+			modTimeUnixNano: fi.ModTime().UnixNano(),
+			lang:            lang,
+			kind:            kind,
+		})
 		return nil
 	})
 	if walkErr != nil && walkErr != fs.SkipAll {
-		return nil, goModule, walkErr
+		stats.DurationMs = time.Since(start).Milliseconds()
+		return nil, goModule, stats, walkErr
+	}
+
+	// Phase 2: Bounded parallel worker pool writing to pre-allocated result slice by index (race-free).
+	results := make([]scanWorkerResult, len(candidates))
+	if len(candidates) > 0 {
+		workerCount := min(workers, len(candidates))
+		var nextIdx atomic.Int64
+		var wg sync.WaitGroup
+		wg.Add(workerCount)
+		for w := 0; w < workerCount; w++ {
+			go func() {
+				defer wg.Done()
+				for {
+					idx := int(nextIdx.Add(1) - 1)
+					if idx >= len(candidates) {
+						return
+					}
+					results[idx] = parseCandidateWithCache(candidates[idx], oldCache)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	files = make([]*parsedFile, 0, len(candidates))
+	newCache := newParseCache()
+	cacheHits := 0
+	cacheMisses := 0
+	cacheDirty := false
+
+	for i := range results {
+		res := results[i]
+		if res.skipped || res.parsed == nil {
+			continue
+		}
+		files = append(files, res.parsed)
+		if res.cacheHit {
+			cacheHits++
+			if res.mtimeUpdated {
+				cacheDirty = true
+			}
+		} else {
+			cacheMisses++
+			cacheDirty = true
+		}
+		if res.hasEntry {
+			newCache.Entries[res.entry.RelPath] = res.entry
+		}
+	}
+
+	if len(newCache.Entries) != len(oldCache.Entries) {
+		cacheDirty = true
 	}
 
 	sort.Slice(files, func(i, j int) bool {
 		return files[i].RelPath < files[j].RelPath
 	})
-	return files, goModule, nil
+
+	// Best-effort persistence of incremental parse cache into .zenit-graph/cache.json.
+	if cacheDirty && len(newCache.Entries) > 0 {
+		_ = saveParseCache(rootPath, newCache)
+	}
+
+	total := cacheHits + cacheMisses
+	hitRate := 0
+	if total > 0 {
+		hitRate = (cacheHits * 100) / total
+	}
+	stats = BuildStats{
+		DurationMs:    time.Since(start).Milliseconds(),
+		Incremental:   cacheHits > 0,
+		CacheHits:     cacheHits,
+		CacheMisses:   cacheMisses,
+		CacheHitRate:  hitRate,
+		WorkersUsed:   workers,
+		EngineVersion: "v2.0",
+	}
+
+	return files, goModule, stats, nil
+}
+
+func parseCandidateWithCache(c scanCandidate, oldCache *parseCache) scanWorkerResult {
+	var oldEntry cachedFileEntry
+	var found bool
+	if oldCache != nil && oldCache.Entries != nil {
+		oldEntry, found = oldCache.Entries[c.relPath]
+	}
+
+	// Fast-path: identical size + mtime -> instant cache hit without reading file bytes.
+	if found && isCacheFastPathHit(oldEntry, c.size, c.modTimeUnixNano) {
+		return scanWorkerResult{
+			parsed:   oldEntry.Parsed,
+			entry:    oldEntry,
+			hasEntry: true,
+			cacheHit: true,
+		}
+	}
+
+	raw, err := os.ReadFile(c.absPath)
+	if err != nil {
+		return scanWorkerResult{skipped: true}
+	}
+	if isLikelyBinary(raw) {
+		return scanWorkerResult{skipped: true}
+	}
+
+	// Secondary cache validation: mtime changed, compare SHA-256 content hash.
+	hash, hashMatched := checkCacheContentHash(oldEntry, raw)
+	if found && hashMatched {
+		updated := cachedFileEntry{
+			RelPath:         c.relPath,
+			Size:            c.size,
+			ModTimeUnixNano: c.modTimeUnixNano,
+			SHA256:          hash,
+			Parsed:          oldEntry.Parsed,
+		}
+		return scanWorkerResult{
+			parsed:       oldEntry.Parsed,
+			entry:        updated,
+			hasEntry:     true,
+			cacheHit:     true,
+			mtimeUpdated: true,
+		}
+	}
+
+	pf := parseSourceFile(c.absPath, c.relPath, c.lang, c.kind, raw)
+	if pf == nil {
+		return scanWorkerResult{skipped: true}
+	}
+
+	return scanWorkerResult{
+		parsed: pf,
+		entry: cachedFileEntry{
+			RelPath:         c.relPath,
+			Size:            c.size,
+			ModTimeUnixNano: c.modTimeUnixNano,
+			SHA256:          hash,
+			Parsed:          pf,
+		},
+		hasEntry: true,
+		cacheHit: false,
+	}
 }
 
 func detectLanguage(relSlash, ext string) (lang, kind string, supported bool) {
@@ -332,6 +514,30 @@ func detectLanguage(relSlash, ext string) (lang, kind string, supported bool) {
 		return "yaml", "file", true
 	default:
 		return "", "", false
+	}
+}
+
+func isTestFile(relSlash string) bool {
+	base := strings.ToLower(path.Base(relSlash))
+	switch {
+	case strings.HasSuffix(base, "_test.go"):
+		return true
+	case strings.HasSuffix(base, ".spec.ts"),
+		strings.HasSuffix(base, ".spec.tsx"),
+		strings.HasSuffix(base, ".spec.js"),
+		strings.HasSuffix(base, ".spec.jsx"),
+		strings.HasSuffix(base, ".test.ts"),
+		strings.HasSuffix(base, ".test.tsx"),
+		strings.HasSuffix(base, ".test.js"),
+		strings.HasSuffix(base, ".test.jsx"):
+		return true
+	case strings.HasSuffix(base, "_test.py"),
+		(strings.HasPrefix(base, "test_") && strings.HasSuffix(base, ".py")):
+		return true
+	case strings.HasSuffix(base, "_test.rs"):
+		return true
+	default:
+		return false
 	}
 }
 
@@ -391,6 +597,8 @@ func parseSourceFile(fullPath, relSlash, lang, kind string, raw []byte) *parsedF
 		Language:  lang,
 		Kind:      kind,
 		Subsystem: computeSubsystem(relSlash),
+		ByteSize:  len(raw),
+		IsTest:    isTestFile(relSlash),
 	}
 
 	switch lang {
@@ -426,6 +634,12 @@ func parseSourceFile(fullPath, relSlash, lang, kind string, raw []byte) *parsedF
 	pf.APIURLs = dedupeLimitStrings(pf.APIURLs, 50)
 	pf.DocLinks = dedupeLimitStrings(pf.DocLinks, 100)
 	pf.Mentions = dedupeLimitStrings(pf.Mentions, 100)
+	pf.Calls = dedupeLimitStrings(pf.Calls, maxCallsFile)
+	pf.Injects = dedupeLimitStrings(pf.Injects, maxInjectsFile)
+	pf.TypeRefs = dedupeLimitStrings(pf.TypeRefs, maxTypeRefsFile)
+	if len(pf.SymbolDefs) > maxSymbolDefsFile {
+		pf.SymbolDefs = pf.SymbolDefs[:maxSymbolDefsFile]
+	}
 	return pf
 }
 
@@ -447,6 +661,20 @@ var goRouteMethods = map[string]string{
 	"OPTIONS":    "OPTIONS",
 	"HEAD":       "HEAD",
 	"Any":        "ANY",
+}
+
+var goBuiltinCalls = map[string]bool{
+	"append": true, "cap": true, "clear": true, "close": true, "complex": true,
+	"copy": true, "delete": true, "imag": true, "len": true, "make": true,
+	"max": true, "min": true, "new": true, "panic": true, "print": true,
+	"println": true, "real": true, "recover": true,
+	// Built-in type conversions
+	"any": true, "bool": true, "byte": true, "comparable": true,
+	"complex64": true, "complex128": true, "error": true,
+	"float32": true, "float64": true, "int": true, "int8": true,
+	"int16": true, "int32": true, "int64": true, "rune": true,
+	"string": true, "uint": true, "uint8": true, "uint16": true,
+	"uint32": true, "uint64": true, "uintptr": true,
 }
 
 func parseGoFile(fullPath, relSlash string, raw []byte, pf *parsedFile) {
@@ -471,9 +699,16 @@ func parseGoFile(fullPath, relSlash string, raw []byte, pf *parsedFile) {
 		p := strings.Trim(imp.Path.Value, `"`)
 		if p != "" {
 			pf.Imports = append(pf.Imports, p)
+			if imp.Name != nil && imp.Name.Name != "" && imp.Name.Name != "_" && imp.Name.Name != "." {
+				if pf.ImportAliases == nil {
+					pf.ImportAliases = make(map[string]string)
+				}
+				pf.ImportAliases[imp.Name.Name] = p
+			}
 		}
 	}
 
+	fileComplexity := 0
 	for _, decl := range file.Decls {
 		switch d := decl.(type) {
 		case *ast.GenDecl:
@@ -485,31 +720,95 @@ func parseGoFile(fullPath, relSlash string, raw []byte, pf *parsedFile) {
 				if !ok || ts.Name == nil {
 					continue
 				}
-				if ast.IsExported(ts.Name.Name) {
+				kind := "type"
+				switch ts.Type.(type) {
+				case *ast.StructType:
+					kind = "struct"
+				case *ast.InterfaceType:
+					kind = "interface"
+				}
+				exported := ast.IsExported(ts.Name.Name)
+				pf.SymbolDefs = append(pf.SymbolDefs, SymbolDef{
+					Name:     ts.Name.Name,
+					Kind:     kind,
+					File:     relSlash,
+					Line:     fset.Position(ts.Pos()).Line,
+					Exported: exported,
+				})
+				if exported {
 					pf.Symbols = append(pf.Symbols, ts.Name.Name)
 				}
+				collectGoTypeRefs(ts.Type, &pf.TypeRefs)
 			}
 		case *ast.FuncDecl:
 			if d.Name == nil {
 				continue
 			}
-			if !ast.IsExported(d.Name.Name) && d.Name.Name != "main" {
+			exported := ast.IsExported(d.Name.Name)
+			kind := "func"
+			recvName := ""
+			if d.Recv != nil && len(d.Recv.List) > 0 {
+				kind = "method"
+				recvName = extractReceiverTypeName(d.Recv.List[0].Type)
+				collectGoFieldListTypeRefs(d.Recv, &pf.TypeRefs)
+			}
+			if d.Type != nil {
+				collectGoFieldListTypeRefs(d.Type.Params, &pf.TypeRefs)
+				collectGoFieldListTypeRefs(d.Type.Results, &pf.TypeRefs)
+			}
+
+			comp := estimateGoFuncComplexity(d.Body)
+			fileComplexity += comp
+
+			pf.SymbolDefs = append(pf.SymbolDefs, SymbolDef{
+				Name:       d.Name.Name,
+				Kind:       kind,
+				File:       relSlash,
+				Line:       fset.Position(d.Pos()).Line,
+				Receiver:   recvName,
+				Exported:   exported,
+				Complexity: comp,
+			})
+
+			if !exported && d.Name.Name != "main" {
 				continue
 			}
-			if d.Recv != nil && len(d.Recv.List) > 0 {
-				recvName := extractReceiverTypeName(d.Recv.List[0].Type)
-				if recvName != "" {
-					pf.Symbols = append(pf.Symbols, recvName+"."+d.Name.Name)
-					continue
-				}
+			if recvName != "" {
+				pf.Symbols = append(pf.Symbols, recvName+"."+d.Name.Name)
+			} else {
+				pf.Symbols = append(pf.Symbols, d.Name.Name)
 			}
-			pf.Symbols = append(pf.Symbols, d.Name.Name)
 		}
 	}
+	if fileComplexity == 0 && len(file.Decls) > 0 {
+		fileComplexity = 1
+	}
+	pf.Complexity = fileComplexity
 
 	ast.Inspect(file, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
-		if !ok || len(call.Args) == 0 {
+		if !ok {
+			return true
+		}
+
+		// Record call target (qualified pkg.Func, receiver.Method, or local Func).
+		switch fn := call.Fun.(type) {
+		case *ast.SelectorExpr:
+			if fn.Sel != nil {
+				if id, ok := fn.X.(*ast.Ident); ok {
+					pf.Calls = append(pf.Calls, id.Name+"."+fn.Sel.Name)
+				} else if innerSel, ok := fn.X.(*ast.SelectorExpr); ok && innerSel.Sel != nil {
+					pf.Calls = append(pf.Calls, innerSel.Sel.Name+"."+fn.Sel.Name)
+				}
+			}
+		case *ast.Ident:
+			if fn.Name != "" && !goBuiltinCalls[fn.Name] {
+				pf.Calls = append(pf.Calls, fn.Name)
+			}
+		}
+
+		// HTTP route extraction
+		if len(call.Args) == 0 {
 			return true
 		}
 		sel, ok := call.Fun.(*ast.SelectorExpr)
@@ -542,6 +841,86 @@ func parseGoFile(fullPath, relSlash string, raw []byte, pf *parsedFile) {
 		})
 		return true
 	})
+}
+
+func estimateGoFuncComplexity(body *ast.BlockStmt) int {
+	if body == nil {
+		return 1
+	}
+	comp := 1
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt:
+			comp++
+		case *ast.CaseClause:
+			if len(x.List) > 0 {
+				comp++
+			}
+		case *ast.CommClause:
+			if x.Comm != nil {
+				comp++
+			}
+		case *ast.BinaryExpr:
+			if x.Op == token.LAND || x.Op == token.LOR {
+				comp++
+			}
+		}
+		return true
+	})
+	return comp
+}
+
+func collectGoFieldListTypeRefs(fl *ast.FieldList, out *[]string) {
+	if fl == nil {
+		return
+	}
+	for _, f := range fl.List {
+		if f != nil && f.Type != nil {
+			collectGoTypeRefs(f.Type, out)
+		}
+	}
+}
+
+func collectGoTypeRefs(expr ast.Expr, out *[]string) {
+	if expr == nil {
+		return
+	}
+	switch t := expr.(type) {
+	case *ast.Ident:
+		if ast.IsExported(t.Name) {
+			*out = append(*out, t.Name)
+		}
+	case *ast.SelectorExpr:
+		if id, ok := t.X.(*ast.Ident); ok && t.Sel != nil && ast.IsExported(t.Sel.Name) {
+			*out = append(*out, id.Name+"."+t.Sel.Name)
+		}
+	case *ast.StarExpr:
+		collectGoTypeRefs(t.X, out)
+	case *ast.ArrayType:
+		collectGoTypeRefs(t.Elt, out)
+	case *ast.MapType:
+		collectGoTypeRefs(t.Key, out)
+		collectGoTypeRefs(t.Value, out)
+	case *ast.ChanType:
+		collectGoTypeRefs(t.Value, out)
+	case *ast.Ellipsis:
+		collectGoTypeRefs(t.Elt, out)
+	case *ast.IndexExpr:
+		collectGoTypeRefs(t.X, out)
+		collectGoTypeRefs(t.Index, out)
+	case *ast.IndexListExpr:
+		collectGoTypeRefs(t.X, out)
+		for _, idx := range t.Indices {
+			collectGoTypeRefs(idx, out)
+		}
+	case *ast.FuncType:
+		collectGoFieldListTypeRefs(t.Params, out)
+		collectGoFieldListTypeRefs(t.Results, out)
+	case *ast.StructType:
+		collectGoFieldListTypeRefs(t.Fields, out)
+	case *ast.InterfaceType:
+		collectGoFieldListTypeRefs(t.Methods, out)
+	}
 }
 
 func extractReceiverTypeName(expr ast.Expr) string {
@@ -600,14 +979,65 @@ func isHTTPMethod(s string) bool {
 // --- TypeScript / JavaScript / Angular Parser ---
 
 var (
-	reTSImportFrom   = regexp.MustCompile(`(?m)^\s*(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]`)
-	reTSRequire      = regexp.MustCompile(`(?:require|import)\(\s*['"]([^'"]+)['"]\s*\)`)
-	reTSExportDecl   = regexp.MustCompile(`(?m)^\s*export\s+(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:class|interface|type|enum|function|const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
-	reTSNgDecorator  = regexp.MustCompile(`@(Component|Injectable|Directive|Pipe|NgModule)\s*\(`)
-	reTSClassAfterNg = regexp.MustCompile(`(?s)@(?:Component|Injectable|Directive|Pipe|NgModule)\s*\(.*?\bclass\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
-	reTSNgRoute      = regexp.MustCompile(`path\s*:\s*['"]([^'"]+)['"]`)
-	reTSAPIURL       = regexp.MustCompile("['\"`](/api/[A-Za-z0-9_./:${}-]+)['\"`]")
+	reTSImportFrom     = regexp.MustCompile(`(?m)^\s*(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]`)
+	reTSRequire        = regexp.MustCompile(`(?:require|import)\(\s*['"]([^'"]+)['"]\s*\)`)
+	reTSExportDecl     = regexp.MustCompile(`(?m)^\s*export\s+(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:class|interface|type|enum|function|const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
+	reTSNgDecorator    = regexp.MustCompile(`@(Component|Injectable|Directive|Pipe|NgModule)\s*\(`)
+	reTSClassAfterNg   = regexp.MustCompile(`(?s)@(?:Component|Injectable|Directive|Pipe|NgModule)\s*\(.*?\bclass\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
+	reTSNgRoute        = regexp.MustCompile(`path\s*:\s*['"]([^'"]+)['"]`)
+	reTSAPIURL         = regexp.MustCompile("['\"`](/api/[A-Za-z0-9_./:${}-]+)['\"`]")
+	reTSLineClass      = regexp.MustCompile(`^\s*(export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
+	reTSLineInterface  = regexp.MustCompile(`^\s*(export\s+)?(?:declare\s+)?interface\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
+	reTSLineType       = regexp.MustCompile(`^\s*(export\s+)?(?:declare\s+)?(?:type|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
+	reTSLineFunction   = regexp.MustCompile(`^\s*(export\s+)?(?:default\s+)?(?:declare\s+)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
+	reTSInjectFn       = regexp.MustCompile(`\binject\s*\(\s*([A-Z][A-Za-z0-9_]*)\s*(?:,|\))`)
+	reTSConstructor    = regexp.MustCompile(`(?s)\bconstructor\s*\(([^)]*)\)`)
+	reTSParamType      = regexp.MustCompile(`:\s*([A-Z][A-Za-z0-9_]*)`)
+	reTSThisMemberCall = regexp.MustCompile(`\bthis\.([A-Za-z_$][A-Za-z0-9_$]*)\.([A-Za-z_$][A-Za-z0-9_$]*)\s*\(`)
+	reTSMemberCall     = regexp.MustCompile(`\b([A-Za-z_$][A-Za-z0-9_$]*)\.([A-Za-z_$][A-Za-z0-9_$]*)\s*\(`)
+	reTSFuncCall       = regexp.MustCompile(`\b([A-Za-z_$][A-Za-z0-9_$]*)\s*\(`)
+	reTSTypeAnnot      = regexp.MustCompile(`(?::\s*|\bextends\s+|\bimplements\s+|<\s*)([A-Z][A-Za-z0-9_]*)`)
+	reTSComplexityTok  = regexp.MustCompile(`\b(?:if|for|while|switch|case|catch)\b|&&|\|\|`)
 )
+
+var tsIgnoredCallers = map[string]bool{
+	"this": true, "console": true, "Math": true, "Object": true, "Array": true,
+	"JSON": true, "Promise": true, "window": true, "document": true, "Date": true,
+	"Number": true, "String": true, "Boolean": true, "Set": true, "Map": true,
+	"RegExp": true, "Error": true, "Symbol": true, "Reflect": true, "Intl": true,
+	"localStorage": true, "sessionStorage": true, "navigator": true, "location": true,
+}
+
+var tsIgnoredFuncs = map[string]bool{
+	"if": true, "for": true, "while": true, "switch": true, "catch": true,
+	"return": true, "typeof": true, "new": true, "super": true, "constructor": true,
+	"function": true, "import": true, "require": true, "inject": true,
+	"signal": true, "computed": true, "effect": true, "input": true, "output": true,
+	"viewChild": true, "viewChildren": true, "model": true,
+	"describe": true, "it": true, "test": true, "expect": true,
+	"beforeEach": true, "afterEach": true, "beforeAll": true, "afterAll": true,
+	"setTimeout": true, "setInterval": true, "clearTimeout": true, "clearInterval": true,
+	"parseInt": true, "parseFloat": true, "isNaN": true, "Number": true, "String": true,
+	"Boolean": true, "Array": true, "Object": true, "Error": true, "Promise": true,
+	"fetch": true, "encodeURIComponent": true, "decodeURIComponent": true,
+	"Component": true, "Injectable": true, "Directive": true, "Pipe": true, "NgModule": true,
+}
+
+var tsBuiltinTypes = map[string]bool{
+	"Object": true, "String": true, "Number": true, "Boolean": true, "Date": true,
+	"Array": true, "ReadonlyArray": true, "Map": true, "Set": true, "WeakMap": true,
+	"WeakSet": true, "Promise": true, "Record": true, "Partial": true, "Required": true,
+	"Readonly": true, "Pick": true, "Omit": true, "Exclude": true, "Extract": true,
+	"NonNullable": true, "ReturnType": true, "Parameters": true, "Error": true,
+	"Event": true, "MouseEvent": true, "KeyboardEvent": true, "HTMLElement": true,
+	"HTMLInputElement": true, "HTMLCanvasElement": true, "Element": true, "Node": true,
+	"Observable": true, "Subject": true, "BehaviorSubject": true, "Subscription": true,
+	"Signal": true, "WritableSignal": true, "ElementRef": true, "ChangeDetectorRef": true,
+	"DestroyRef": true, "Injector": true, "HttpClient": true, "HttpParams": true,
+	"HttpHeaders": true, "ActivatedRoute": true, "Router": true, "Routes": true,
+	"FormGroup": true, "FormControl": true, "FormBuilder": true, "OnInit": true,
+	"OnDestroy": true, "AfterViewInit": true, "OnChanges": true, "SimpleChanges": true,
+}
 
 func parseTSJSFile(raw []byte, pf *parsedFile) {
 	text := string(raw)
@@ -635,11 +1065,114 @@ func parseTSJSFile(raw []byte, pf *parsedFile) {
 		}
 	}
 
-	// Extract Angular routes only from files that look like route definitions
+	// Extract Angular DI via inject(FooService) and constructor(...: FooService)
+	for _, m := range reTSInjectFn.FindAllStringSubmatch(text, -1) {
+		if len(m) > 1 && !tsBuiltinTypes[m[1]] {
+			pf.Injects = append(pf.Injects, m[1])
+		}
+	}
+	for _, cm := range reTSConstructor.FindAllStringSubmatch(text, -1) {
+		if len(cm) > 1 {
+			for _, pm := range reTSParamType.FindAllStringSubmatch(cm[1], -1) {
+				if len(pm) > 1 && !tsBuiltinTypes[pm[1]] {
+					pf.Injects = append(pf.Injects, pm[1])
+				}
+			}
+		}
+	}
+
+	// Line-by-line SymbolDefs, routes, calls, type refs, and complexity estimation
+	lines := strings.Split(text, "\n")
+	pendingNgKind := ""
+	pendingNgLine := 0
 	lowerPath := strings.ToLower(pf.RelPath)
-	if strings.Contains(lowerPath, "route") || strings.Contains(text, "Routes") || strings.Contains(text, "loadComponent") || strings.Contains(text, "loadChildren") {
-		lines := strings.Split(text, "\n")
-		for idx, line := range lines {
+	isRouteFile := strings.Contains(lowerPath, "route") ||
+		strings.Contains(text, "Routes") ||
+		strings.Contains(text, "loadComponent") ||
+		strings.Contains(text, "loadChildren")
+
+	complexity := 1
+	inBlockComment := false
+
+	for idx, line := range lines {
+		lineNum := idx + 1
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if inBlockComment {
+			if end := strings.Index(trimmed, "*/"); end >= 0 {
+				inBlockComment = false
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "/*") {
+			if !strings.Contains(trimmed, "*/") {
+				inBlockComment = true
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "//") {
+			continue
+		}
+
+		// Track @Component / @Injectable decorators preceding a class declaration.
+		if dm := reTSNgDecorator.FindStringSubmatch(trimmed); len(dm) > 1 {
+			switch dm[1] {
+			case "Component":
+				pendingNgKind = "component"
+				pendingNgLine = lineNum
+			case "Injectable":
+				pendingNgKind = "service"
+				pendingNgLine = lineNum
+			}
+		}
+
+		isDeclLine := false
+		if m := reTSLineClass.FindStringSubmatch(line); len(m) > 2 {
+			kind := "class"
+			if pendingNgKind != "" && lineNum-pendingNgLine <= 160 {
+				kind = pendingNgKind
+			}
+			pendingNgKind = ""
+			pf.SymbolDefs = append(pf.SymbolDefs, SymbolDef{
+				Name:     m[2],
+				Kind:     kind,
+				File:     pf.RelPath,
+				Line:     lineNum,
+				Exported: strings.TrimSpace(m[1]) != "",
+			})
+			isDeclLine = true
+		} else if m := reTSLineInterface.FindStringSubmatch(line); len(m) > 2 {
+			pf.SymbolDefs = append(pf.SymbolDefs, SymbolDef{
+				Name:     m[2],
+				Kind:     "interface",
+				File:     pf.RelPath,
+				Line:     lineNum,
+				Exported: strings.TrimSpace(m[1]) != "",
+			})
+			isDeclLine = true
+		} else if m := reTSLineType.FindStringSubmatch(line); len(m) > 2 {
+			pf.SymbolDefs = append(pf.SymbolDefs, SymbolDef{
+				Name:     m[2],
+				Kind:     "type",
+				File:     pf.RelPath,
+				Line:     lineNum,
+				Exported: strings.TrimSpace(m[1]) != "",
+			})
+			isDeclLine = true
+		} else if m := reTSLineFunction.FindStringSubmatch(line); len(m) > 2 {
+			pf.SymbolDefs = append(pf.SymbolDefs, SymbolDef{
+				Name:     m[2],
+				Kind:     "func",
+				File:     pf.RelPath,
+				Line:     lineNum,
+				Exported: strings.TrimSpace(m[1]) != "",
+			})
+			isDeclLine = true
+		}
+
+		if isRouteFile {
 			for _, m := range reTSNgRoute.FindAllStringSubmatch(line, -1) {
 				if len(m) > 1 {
 					rp := strings.TrimSpace(m[1])
@@ -652,18 +1185,72 @@ func parseTSJSFile(raw []byte, pf *parsedFile) {
 					pf.Routes = append(pf.Routes, parsedRoute{
 						Method: "UI",
 						Path:   rp,
-						Line:   idx + 1,
+						Line:   lineNum,
 					})
 				}
 			}
 		}
+
+		// Skip import/export-from lines for calls & type refs
+		if !strings.HasPrefix(trimmed, "import ") && !strings.HasPrefix(trimmed, "export ") {
+			complexity += len(reTSComplexityTok.FindAllString(trimmed, -1))
+		}
+
+		if !strings.HasPrefix(trimmed, "import ") {
+			// Extract TypeRefs (skip self-defining type declarations unless extends/implements)
+			for _, tm := range reTSTypeAnnot.FindAllStringSubmatch(trimmed, -1) {
+				if len(tm) > 1 && !tsBuiltinTypes[tm[1]] {
+					pf.TypeRefs = append(pf.TypeRefs, tm[1])
+				}
+			}
+
+			// Extract calls (skip class/function/method signature definition lines)
+			if !isDeclLine && !looksLikeTSMethodDef(trimmed) {
+				for _, cm := range reTSThisMemberCall.FindAllStringSubmatch(trimmed, -1) {
+					if len(cm) > 2 {
+						pf.Calls = append(pf.Calls, cm[1]+"."+cm[2])
+					}
+				}
+				for _, cm := range reTSMemberCall.FindAllStringSubmatch(trimmed, -1) {
+					if len(cm) > 2 && !tsIgnoredCallers[cm[1]] {
+						pf.Calls = append(pf.Calls, cm[1]+"."+cm[2])
+					}
+				}
+				for _, cm := range reTSFuncCall.FindAllStringSubmatch(trimmed, -1) {
+					if len(cm) > 1 && !tsIgnoredFuncs[cm[1]] && len(cm[1]) > 1 {
+						// Avoid matching method names already captured as obj.method(
+						idxPos := strings.Index(trimmed, cm[1]+"(")
+						if idxPos > 0 && trimmed[idxPos-1] == '.' {
+							continue
+						}
+						pf.Calls = append(pf.Calls, cm[1])
+					}
+				}
+			}
+		}
 	}
+
+	pf.Complexity = complexity
 
 	for _, m := range reTSAPIURL.FindAllStringSubmatch(text, -1) {
 		if len(m) > 1 {
 			pf.APIURLs = append(pf.APIURLs, normalizeAPIPath(m[1]))
 		}
 	}
+}
+
+var reTSMethodDefLine = regexp.MustCompile(`^(?:(?:public|private|protected|readonly|static|async|override|get|set)\s+)*[A-Za-z_$][A-Za-z0-9_$]*\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::.*)?\{\s*$`)
+
+func looksLikeTSMethodDef(trimmed string) bool {
+	if len(trimmed) > 300 || !strings.HasSuffix(trimmed, "{") {
+		return false
+	}
+	for _, kw := range []string{"if ", "if(", "for ", "for(", "while ", "while(", "switch ", "switch(", "catch ", "catch(", "return ", "throw ", "const ", "let ", "var ", "await ", "new "} {
+		if strings.HasPrefix(trimmed, kw) {
+			return false
+		}
+	}
+	return reTSMethodDefLine.MatchString(trimmed)
 }
 
 var reTemplateVar = regexp.MustCompile(`\$\{[^}]+\}`)
@@ -685,12 +1272,28 @@ func normalizeAPIPath(raw string) string {
 // --- Python Parser ---
 
 var (
-	rePyImport     = regexp.MustCompile(`(?m)^\s*import\s+([A-Za-z0-9_.,\s]+)`)
-	rePyFromImport = regexp.MustCompile(`(?m)^\s*from\s+(\.+[A-Za-z0-9_.]*|[A-Za-z0-9_.]+)\s+import\s+`)
-	rePyDef        = regexp.MustCompile(`(?m)^(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)`)
-	rePyClass      = regexp.MustCompile(`(?m)^class\s+([A-Za-z_][A-Za-z0-9_]*)`)
-	rePyRoute      = regexp.MustCompile(`@(?:app|router|bp)\.(get|post|put|delete|patch|route)\(\s*['"]([^'"]+)['"]`)
+	rePyImport        = regexp.MustCompile(`(?m)^\s*import\s+([A-Za-z0-9_.,\s]+)`)
+	rePyFromImport    = regexp.MustCompile(`(?m)^\s*from\s+(\.+[A-Za-z0-9_.]*|[A-Za-z0-9_.]+)\s+import\s+`)
+	rePyDef           = regexp.MustCompile(`(?m)^(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	rePyClass         = regexp.MustCompile(`(?m)^class\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	rePyLineClass     = regexp.MustCompile(`^(\s*)class\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	rePyLineDef       = regexp.MustCompile(`^(\s*)(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	rePyRoute         = regexp.MustCompile(`@(?:app|router|bp)\.(get|post|put|delete|patch|route)\(\s*['"]([^'"]+)['"]`)
+	rePyCall          = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?)\s*\(`)
+	rePyComplexityTok = regexp.MustCompile(`\b(?:if|elif|for|while|except|and|or)\b`)
 )
+
+var pyIgnoredCalls = map[string]bool{
+	"def": true, "class": true, "if": true, "elif": true, "while": true, "for": true,
+	"return": true, "print": true, "len": true, "range": true, "str": true, "int": true,
+	"float": true, "bool": true, "list": true, "dict": true, "set": true, "tuple": true,
+	"isinstance": true, "issubclass": true, "super": true, "type": true, "open": true,
+	"enumerate": true, "zip": true, "map": true, "filter": true, "sorted": true,
+	"min": true, "max": true, "sum": true, "any": true, "all": true, "abs": true,
+	"hasattr": true, "getattr": true, "setattr": true, "delattr": true, "repr": true,
+	"Exception": true, "ValueError": true, "TypeError": true, "KeyError": true,
+	"RuntimeError": true, "NotImplementedError": true, "OSError": true, "IOError": true,
+}
 
 func parsePythonFile(raw []byte, pf *parsedFile) {
 	text := string(raw)
@@ -719,8 +1322,57 @@ func parsePythonFile(raw []byte, pf *parsedFile) {
 			pf.Symbols = append(pf.Symbols, m[1])
 		}
 	}
+
 	lines := strings.Split(text, "\n")
+	currentClass := ""
+	currentClassIndent := -1
+	complexity := 1
+
 	for idx, line := range lines {
+		lineNum := idx + 1
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		if currentClass != "" && indent <= currentClassIndent && !strings.HasPrefix(trimmed, "@") {
+			currentClass = ""
+			currentClassIndent = -1
+		}
+
+		isDefLine := false
+		if m := rePyLineClass.FindStringSubmatch(line); len(m) > 2 {
+			name := m[2]
+			currentClass = name
+			currentClassIndent = len(m[1])
+			pf.SymbolDefs = append(pf.SymbolDefs, SymbolDef{
+				Name:     name,
+				Kind:     "class",
+				File:     pf.RelPath,
+				Line:     lineNum,
+				Exported: !strings.HasPrefix(name, "_"),
+			})
+			isDefLine = true
+		} else if m := rePyLineDef.FindStringSubmatch(line); len(m) > 2 {
+			name := m[2]
+			kind := "func"
+			recv := ""
+			if currentClass != "" && len(m[1]) > currentClassIndent {
+				kind = "method"
+				recv = currentClass
+			}
+			pf.SymbolDefs = append(pf.SymbolDefs, SymbolDef{
+				Name:     name,
+				Kind:     kind,
+				File:     pf.RelPath,
+				Line:     lineNum,
+				Receiver: recv,
+				Exported: !strings.HasPrefix(name, "_"),
+			})
+			isDefLine = true
+		}
+
 		for _, m := range rePyRoute.FindAllStringSubmatch(line, -1) {
 			if len(m) > 2 && strings.HasPrefix(m[2], "/") {
 				method := strings.ToUpper(m[1])
@@ -730,20 +1382,54 @@ func parsePythonFile(raw []byte, pf *parsedFile) {
 				pf.Routes = append(pf.Routes, parsedRoute{
 					Method: method,
 					Path:   m[2],
-					Line:   idx + 1,
+					Line:   lineNum,
 				})
 			}
 		}
+
+		complexity += len(rePyComplexityTok.FindAllString(trimmed, -1))
+
+		if !isDefLine && !strings.HasPrefix(trimmed, "import ") && !strings.HasPrefix(trimmed, "from ") {
+			for _, cm := range rePyCall.FindAllStringSubmatch(trimmed, -1) {
+				if len(cm) > 1 {
+					target := cm[1]
+					if pyIgnoredCalls[target] || strings.HasPrefix(target, "self.") {
+						if strings.HasPrefix(target, "self.") {
+							short := strings.TrimPrefix(target, "self.")
+							if !pyIgnoredCalls[short] {
+								pf.Calls = append(pf.Calls, short)
+							}
+						}
+						continue
+					}
+					pf.Calls = append(pf.Calls, target)
+				}
+			}
+		}
 	}
+	pf.Complexity = complexity
 }
 
 // --- Rust Parser ---
 
 var (
-	reRsMod  = regexp.MustCompile(`(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;`)
-	reRsUse  = regexp.MustCompile(`(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+((?:crate|super|self)::[A-Za-z0-9_:]+)`)
-	reRsDecl = regexp.MustCompile(`(?m)^\s*pub(?:\([^)]*\))?\s+(?:async\s+)?(?:unsafe\s+)?(?:fn|struct|enum|trait|type)\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	reRsMod           = regexp.MustCompile(`(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;`)
+	reRsUse           = regexp.MustCompile(`(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+((?:crate|super|self)::[A-Za-z0-9_:]+)`)
+	reRsDecl          = regexp.MustCompile(`(?m)^\s*pub(?:\([^)]*\))?\s+(?:async\s+)?(?:unsafe\s+)?(?:fn|struct|enum|trait|type)\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	reRsLineDecl      = regexp.MustCompile(`^\s*(pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(fn|struct|trait|enum|type)\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	reRsLineImpl      = regexp.MustCompile(`^\s*(?:unsafe\s+)?impl(?:<[^>]*>)?\s+(?:[A-Za-z0-9_:<>]+\s+for\s+)?([A-Za-z_][A-Za-z0-9_]*)`)
+	reRsCall          = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*|\.[A-Za-z_][A-Za-z0-9_]*)?)\s*\(`)
+	reRsComplexityTok = regexp.MustCompile(`\b(?:if|for|while|match)\b|=>|&&|\|\|`)
 )
+
+var rsIgnoredCalls = map[string]bool{
+	"fn": true, "if": true, "while": true, "for": true, "match": true, "loop": true,
+	"return": true, "Some": true, "None": true, "Ok": true, "Err": true,
+	"Box": true, "Vec": true, "String": true, "Arc": true, "Rc": true,
+	"println": true, "eprintln": true, "format": true, "vec": true,
+	"assert": true, "assert_eq": true, "assert_ne": true, "panic": true,
+	"todo": true, "unimplemented": true, "unreachable": true,
+}
 
 func parseRustFile(raw []byte, pf *parsedFile) {
 	text := string(raw)
@@ -762,6 +1448,81 @@ func parseRustFile(raw []byte, pf *parsedFile) {
 			pf.Symbols = append(pf.Symbols, m[1])
 		}
 	}
+
+	lines := strings.Split(text, "\n")
+	currentImpl := ""
+	braceDepth := 0
+	implStartDepth := -1
+	complexity := 1
+
+	for idx, line := range lines {
+		lineNum := idx + 1
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "//") {
+			continue
+		}
+
+		isDefLine := false
+		if m := reRsLineImpl.FindStringSubmatch(line); len(m) > 1 {
+			currentImpl = m[1]
+			implStartDepth = braceDepth
+			pf.SymbolDefs = append(pf.SymbolDefs, SymbolDef{
+				Name:     m[1],
+				Kind:     "impl",
+				File:     pf.RelPath,
+				Line:     lineNum,
+				Exported: true,
+			})
+			isDefLine = true
+		} else if m := reRsLineDecl.FindStringSubmatch(line); len(m) > 3 {
+			exported := strings.TrimSpace(m[1]) != ""
+			rawKind := m[2]
+			name := m[3]
+			kind := rawKind
+			recv := ""
+			if rawKind == "fn" {
+				if currentImpl != "" && braceDepth > implStartDepth {
+					kind = "method"
+					recv = currentImpl
+				} else {
+					kind = "func"
+				}
+			}
+			pf.SymbolDefs = append(pf.SymbolDefs, SymbolDef{
+				Name:     name,
+				Kind:     kind,
+				File:     pf.RelPath,
+				Line:     lineNum,
+				Receiver: recv,
+				Exported: exported,
+			})
+			isDefLine = true
+		}
+
+		complexity += len(reRsComplexityTok.FindAllString(trimmed, -1))
+
+		if !isDefLine && !strings.HasPrefix(trimmed, "use ") && !strings.HasPrefix(trimmed, "mod ") {
+			for _, cm := range reRsCall.FindAllStringSubmatch(trimmed, -1) {
+				if len(cm) > 1 {
+					target := cm[1]
+					if rsIgnoredCalls[target] {
+						continue
+					}
+					pf.Calls = append(pf.Calls, target)
+				}
+			}
+		}
+
+		braceDepth += strings.Count(trimmed, "{") - strings.Count(trimmed, "}")
+		if braceDepth < 0 {
+			braceDepth = 0
+		}
+		if currentImpl != "" && braceDepth <= implStartDepth {
+			currentImpl = ""
+			implStartDepth = -1
+		}
+	}
+	pf.Complexity = complexity
 }
 
 // --- SQL Parser ---
@@ -773,10 +1534,20 @@ var (
 
 func parseSQLFile(raw []byte, pf *parsedFile) {
 	text := string(raw)
-	for _, m := range reSQLCreate.FindAllStringSubmatch(text, -1) {
-		if len(m) > 1 {
-			name := strings.Trim(m[1], "\"`")
-			pf.Symbols = append(pf.Symbols, name)
+	lines := strings.Split(text, "\n")
+	for idx, line := range lines {
+		for _, m := range reSQLCreate.FindAllStringSubmatch(line, -1) {
+			if len(m) > 1 {
+				name := strings.Trim(m[1], "\"`")
+				pf.Symbols = append(pf.Symbols, name)
+				pf.SymbolDefs = append(pf.SymbolDefs, SymbolDef{
+					Name:     name,
+					Kind:     "table",
+					File:     pf.RelPath,
+					Line:     idx + 1,
+					Exported: true,
+				})
+			}
 		}
 	}
 	for _, m := range reSQLRef.FindAllStringSubmatch(text, -1) {

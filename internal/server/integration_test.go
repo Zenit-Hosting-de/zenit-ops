@@ -106,6 +106,7 @@ func newIntegrationEnv(t *testing.T, token string) *integrationEnv {
 
 	browserMgr := browser.NewManager(dataDir)
 	devstackMgr := devstack.NewManager(dataDir, eventBus)
+	graphEngine := codegraph.NewEngine(store, eventBus)
 	selfUpdater := updater.New("0.9.0-test")
 
 	wsRunner.SetSSHStore(sshStore)
@@ -115,29 +116,30 @@ func newIntegrationEnv(t *testing.T, token string) *integrationEnv {
 	pipeEngine.SetMemoryStore(memStore)
 
 	srv := New(Dependencies{
-		Version:    "0.9.0-test",
-		DataDir:    dataDir,
-		Port:       3333,
-		LocalURL:   "http://127.0.0.1:3333",
-		LANURL:     "http://192.168.1.50:3333",
-		Auth:       auth,
-		Store:      store,
-		Bus:        eventBus,
-		Registry:   registry,
-		Runner:     wsRunner,
-		Pipeline:   pipeEngine,
-		Tracker:    tracker,
-		Guardian:   guardian,
-		Releases:   relService,
-		Kubernetes: k8sService,
-		SSH:        sshStore,
-		Memory:     memStore,
-		Tasks:      taskStore,
-		Handoff:    handoffStore,
-		Scheduler:  schedEngine,
-		Browser:    browserMgr,
-		DevStack:   devstackMgr,
-		Updater:    selfUpdater,
+		Version:     "0.9.0-test",
+		DataDir:     dataDir,
+		Port:        3333,
+		LocalURL:    "http://127.0.0.1:3333",
+		LANURL:      "http://192.168.1.50:3333",
+		Auth:        auth,
+		Store:       store,
+		Bus:         eventBus,
+		Registry:    registry,
+		Runner:      wsRunner,
+		Pipeline:    pipeEngine,
+		Tracker:     tracker,
+		Guardian:    guardian,
+		Releases:    relService,
+		Kubernetes:  k8sService,
+		SSH:         sshStore,
+		Memory:      memStore,
+		Tasks:       taskStore,
+		Handoff:     handoffStore,
+		Scheduler:   schedEngine,
+		Browser:     browserMgr,
+		DevStack:    devstackMgr,
+		GraphEngine: graphEngine,
+		Updater:     selfUpdater,
 	})
 
 	ts := httptest.NewServer(srv.Handler())
@@ -158,6 +160,7 @@ func newIntegrationEnv(t *testing.T, token string) *integrationEnv {
 		for _, ws := range store.ListWorkspaces() {
 			wsRunner.StopWorkspace(ws.ID, true)
 		}
+		graphEngine.StopWatcher()
 		devstackMgr.StopAllGlobal()
 		ts.Close()
 		_ = browserMgr.Close()
@@ -700,11 +703,11 @@ func TestIntegrationFullWorkstationAPI(t *testing.T) {
 		t.Fatalf("expected 0 automation schedules after delete, got %d", len(listAutoAfter.Schedules))
 	}
 
-	// 11. GET /api/mcp/info -> returns all 27 MCP tools (including browser, envarch, devstack, worktree, envvault, api-studio & browser-audit tools) and all 5 client config snippets
+	// 11. GET /api/mcp/info -> returns all 33 MCP tools (including 6 new Graph Engine v2 tools) and all 5 client config snippets
 	mcpRaw := env.doJSON(t, http.MethodGet, "/api/mcp/info?workspaceId="+wsID, nil, http.StatusOK)
 	mcpInfo := decodeJSON[mcp.Info](t, mcpRaw)
-	if len(mcpInfo.Tools) != 27 {
-		t.Fatalf("expected 27 MCP tools, got %d", len(mcpInfo.Tools))
+	if len(mcpInfo.Tools) != 33 {
+		t.Fatalf("expected 33 MCP tools, got %d", len(mcpInfo.Tools))
 	}
 	toolSet := make(map[string]bool, len(mcpInfo.Tools))
 	for _, tool := range mcpInfo.Tools {
@@ -729,6 +732,12 @@ func TestIntegrationFullWorkstationAPI(t *testing.T) {
 		"zenit_env_check",
 		"zenit_api_routes",
 		"zenit_api_request",
+		"zenit_graph_impact",
+		"zenit_graph_context_pack",
+		"zenit_graph_analytics",
+		"zenit_graph_symbol",
+		"zenit_graph_hotspots",
+		"zenit_graph_diff_impact",
 	}
 	for _, name := range wantTools {
 		if !toolSet[name] {

@@ -38,11 +38,13 @@ import { WorkstationStateService } from '../../core/stream.service';
 import {
   CodeGraphSummary,
   ContextPressure,
+  FederatedGraphSummary,
   GraphEdge,
   GraphNode,
   GraphNodeExplain,
   GraphPathResult,
   GraphQueryResult,
+  GraphWatcherStatus,
   HandoffRecord,
   LayerConfig,
   ModelOption,
@@ -51,63 +53,17 @@ import {
   RepoOptimizeResult,
   RepoReadinessCheck,
 } from '../../core/models';
+import { GraphCanvasComponent } from './graph-canvas.component';
+import { GraphAnalyticsComponent } from './graph-analytics.component';
 
-type GraphHubTab = 'graph' | 'optimizer' | 'handoff';
-
-interface SvgClusterHalo {
-  name: string;
-  cx: number;
-  cy: number;
-  r: number;
-  labelX: number;
-  labelY: number;
-  colorVar: string;
-  count: number;
-}
-
-interface SvgGraphNode {
-  node: GraphNode;
-  x: number;
-  y: number;
-  r: number;
-  shortLabel: string;
-  colorVar: string;
-  isGodNode: boolean;
-}
-
-interface SvgGraphEdge {
-  key: string;
-  from: string;
-  to: string;
-  relation: GraphEdge['relation'];
-  confidence: GraphEdge['confidence'];
-  pathD: string;
-}
-
-interface SvgGraphModel {
-  clusters: SvgClusterHalo[];
-  nodes: SvgGraphNode[];
-  edges: SvgGraphEdge[];
-  legendSubsystems: { name: string; colorVar: string }[];
-}
+type GraphHubTab = 'graph' | 'analytics' | 'optimizer' | 'handoff';
 
 const TAB_OPTIONS: readonly ZSegmentOption[] = [
   { value: 'graph', label: 'Code Knowledge Graph' },
+  { value: 'analytics', label: 'Architektur, Impact & Packer' },
   { value: 'optimizer', label: 'Optimales AI-Repo-Setup' },
   { value: 'handoff', label: 'Context-Guard & Handoff' },
 ];
-
-const SUBSYSTEM_COLORS: readonly string[] = [
-  'var(--chart-1)',
-  'var(--chart-2)',
-  'var(--chart-3)',
-  'var(--chart-4)',
-  'var(--accent)',
-  'var(--info)',
-];
-
-const SVG_WIDTH = 820;
-const SVG_HEIGHT = 380;
 
 @Component({
   selector: 'app-graph',
@@ -132,6 +88,8 @@ const SVG_HEIGHT = 380;
     ZMetric,
     ZDisclosure,
     ZIcon,
+    GraphCanvasComponent,
+    GraphAnalyticsComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
@@ -174,60 +132,77 @@ const SVG_HEIGHT = 380;
       gap: var(--space-3);
     }
 
-    .gh-svg-wrap {
-      width: 100%;
-      overflow-x: auto;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-md);
-      padding: var(--space-2);
-    }
-
-    .gh-svg {
-      display: block;
-      width: 100%;
-      height: auto;
-      min-width: 620px;
-      user-select: none;
-    }
-
-    .gh-svg-node {
-      cursor: pointer;
-    }
-
-    .gh-svg-node:focus {
-      outline: none;
-    }
-
-    .gh-svg-legend {
+    .gh-watcher-strip {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: var(--space-3);
-      padding-top: var(--space-2);
+      padding: var(--space-3) var(--space-4);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: var(--radius-md);
     }
 
-    .gh-legend-items {
+    .gh-watcher-strip__meta {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: var(--space-3);
+      gap: var(--space-2);
+      min-width: 0;
     }
 
-    .gh-legend-item {
-      display: inline-flex;
+    .gh-watcher-strip__actions {
+      display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: var(--space-1);
-      color: var(--text-muted);
+      gap: var(--space-2);
     }
 
-    .gh-legend-dot {
-      display: inline-block;
-      width: var(--space-2);
-      height: var(--space-2);
-      border-radius: var(--radius-full);
-      flex-shrink: 0;
+    .gh-highlight-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-3);
+      padding: var(--space-2) var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--warning);
+      border-radius: var(--radius-md);
+    }
+
+    .gh-federated-panel {
+      border-left: 3px solid var(--info);
+    }
+
+    .gh-cross-link-list {
+      display: grid;
+      gap: var(--space-2);
+      max-height: calc(var(--space-9) * 3.5);
+      overflow-y: auto;
+    }
+
+    .gh-cross-link-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding: var(--space-2) var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .gh-cross-link-endpoints {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-2);
+      min-width: 0;
+      word-break: break-word;
     }
 
     .gh-chip-list {
@@ -656,10 +631,215 @@ const SVG_HEIGHT = 380;
         </div>
 
         <!-- ================================================================= -->
-        <!-- TAB 1: CODE KNOWLEDGE GRAPH (GRAPHIFY-STIL)                        -->
+        <!-- TAB 1: CODE KNOWLEDGE GRAPH (GRAPH ENGINE v2)                      -->
         <!-- ================================================================= -->
         @if (activeTab() === 'graph') {
           <div class="z-stack">
+            <!-- Live Background Graph Watcher & Build-Stats Strip -->
+            <section
+              class="gh-watcher-strip"
+              aria-label="Live Background Graph Watcher und Build-Statistiken"
+            >
+              <div class="gh-watcher-strip__meta">
+                @if (isWatcherActive()) {
+                  <z-badge status="success" [dot]="true">Live-Watcher aktiv</z-badge>
+                } @else {
+                  <z-badge status="neutral" [dot]="true">Pausiert</z-badge>
+                }
+
+                @if (displayCacheHitRate() !== null) {
+                  <z-badge [status]="cacheHitBadgeStatus(displayCacheHitRate()!)">
+                    Cache-Hit: {{ displayCacheHitRate() }}&nbsp;%
+                  </z-badge>
+                }
+
+                @if (displayBuildDurationMs() !== null) {
+                  <z-badge status="neutral">
+                    Build: {{ formatNumber(displayBuildDurationMs()) }}&nbsp;ms{{ graph()?.buildStats?.incremental ? ' · Inkrementell' : '' }}
+                  </z-badge>
+                }
+
+                @if (graph()?.analytics; as ga) {
+                  <button
+                    type="button"
+                    class="gh-node-chip caption"
+                    (click)="setActiveTab('analytics')"
+                  >
+                    <z-badge [status]="healthBadgeStatus(ga.healthScore)" [dot]="true">
+                      Architektur: {{ ga.healthGrade }} ({{ ga.healthScore }}/100)
+                    </z-badge>
+                  </button>
+                }
+
+                @if (watcherStatus(); as wStat) {
+                  @if (wStat.watchedRepos > 0) {
+                    <span class="caption z-muted">
+                      {{ formatNumber(wStat.watchedRepos) }} Repos überwacht · {{ formatNumber(wStat.totalAutoBuilds) }} Auto-Builds
+                    </span>
+                  }
+                }
+              </div>
+
+              <div class="gh-watcher-strip__actions">
+                @if (layers().length > 1) {
+                  <button
+                    [zBtn]="federatedOpen() ? 'primary' : 'secondary'"
+                    size="sm"
+                    type="button"
+                    [loading]="loadingFederated()"
+                    (click)="toggleFederatedView()"
+                  >
+                    <z-icon name="hub" size="sm" />
+                    Federated Multi-Repo ({{ layers().length }})
+                  </button>
+                }
+
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [loading]="togglingWatcher()"
+                  (click)="toggleWatcher()"
+                >
+                  <z-icon [name]="watcherStatus()?.enabled ? 'pause_circle' : 'play_circle'" size="sm" />
+                  {{ watcherStatus()?.enabled ? 'Watcher Aus' : 'Watcher An' }}
+                </button>
+
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [loading]="syncingWatcher()"
+                  (click)="triggerWatcherSync()"
+                >
+                  <z-icon name="sync" size="sm" />
+                  Jetzt synchronisieren
+                </button>
+              </div>
+            </section>
+
+            @if (watcherStatus()?.lastError; as wErr) {
+              <z-alert status="warning" title="Live-Watcher Hinweis" icon="warning">
+                {{ wErr }}
+              </z-alert>
+            }
+
+            <!-- Federated Multi-Repo Graph Drawer / Panel -->
+            @if (federatedOpen() && layers().length > 1) {
+              <z-panel
+                class="gh-federated-panel"
+                title="Federated Multi-Repo Graph &amp; Cross-Layer Links"
+                headingLevel="2"
+              >
+                <div class="z-cluster" zPanelActions>
+                  @if (federatedGraph()?.unified) {
+                    <button
+                      [zBtn]="useUnifiedCanvas() ? 'primary' : 'secondary'"
+                      size="sm"
+                      type="button"
+                      (click)="toggleUnifiedCanvas()"
+                    >
+                      <z-icon name="lan" size="sm" />
+                      {{ useUnifiedCanvas() ? 'Unified-Graph aktiv' : 'Im Canvas anzeigen' }}
+                    </button>
+                  }
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    [loading]="loadingFederated()"
+                    (click)="loadFederatedGraph()"
+                  >
+                    <z-icon name="refresh" size="sm" />
+                    Aktualisieren
+                  </button>
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    (click)="closeFederatedView()"
+                  >
+                    Schließen
+                  </button>
+                </div>
+
+                @if (federatedError(); as fErr) {
+                  <z-alert status="danger" title="Federated Graph konnte nicht geladen werden" icon="error">
+                    {{ fErr }}
+                  </z-alert>
+                } @else if (loadingFederated() && !federatedGraph()) {
+                  <p class="body-sm z-muted" style="margin: 0;">
+                    Aggregiere Multi-Repo Layer-Graphen und Cross-Layer API-Verknüpfungen…
+                  </p>
+                } @else if (federatedGraph(); as fg) {
+                  <div class="z-stack">
+                    <z-metrics>
+                      <z-metric label="Layer" [value]="formatNumber(fg.layerCount)" />
+                      <z-metric label="Dateien gesamt" [value]="formatNumber(fg.totalFiles)" />
+                      <z-metric label="Knoten gesamt" [value]="formatNumber(fg.totalNodes)" />
+                      <z-metric label="Kanten gesamt" [value]="formatNumber(fg.totalEdges)" />
+                      <z-metric
+                        label="Cross-Layer Links"
+                        [value]="formatNumber(fg.crossLayerLinks.length)"
+                        sub="API- &amp; Modul-Brücken"
+                      />
+                    </z-metrics>
+
+                    <div class="z-stack" style="gap: var(--space-2);">
+                      <span class="title-sm">
+                        Cross-Layer API- &amp; Abhängigkeits-Links ({{ fg.crossLayerLinks.length }})
+                      </span>
+                      @if (fg.crossLayerLinks.length === 0) {
+                        <p class="body-sm z-muted" style="margin: 0;">
+                          Keine direkten Cross-Layer API- oder Paket-Brücken zwischen den Layern erkannt.
+                        </p>
+                      } @else {
+                        <div class="gh-cross-link-list">
+                          @for (link of fg.crossLayerLinks; track crossLinkKey(link, $index)) {
+                            <div class="gh-cross-link-row">
+                              <div class="gh-cross-link-endpoints mono-sm">
+                                <z-badge status="info">{{ link.fromLayer }}</z-badge>
+                                <span>{{ shortNodeId(link.fromNode) }}</span>
+                                <span class="z-muted">→</span>
+                                <z-badge status="success">{{ link.toLayer }}</z-badge>
+                                <span>{{ shortNodeId(link.toNode) }}</span>
+                              </div>
+                              <div class="z-cluster">
+                                <z-badge status="neutral">{{ link.relation }}</z-badge>
+                                @if (link.route) {
+                                  <z-badge status="info">{{ link.route }}</z-badge>
+                                }
+                              </div>
+                            </div>
+                          }
+                        </div>
+                      }
+                    </div>
+
+                    @if (fg.layers && fg.layers.length > 0) {
+                      <div class="z-stack" style="gap: var(--space-2);">
+                        <span class="title-sm">Enthaltene Layer-Graphen ({{ fg.layers.length }})</span>
+                        <div class="gh-chip-list">
+                          @for (lg of fg.layers; track lg.layerId || lg.rootPath) {
+                            <button
+                              type="button"
+                              class="gh-node-chip caption"
+                              [class.gh-node-chip--active]="selectedLayer() === (lg.layerId || '')"
+                              (click)="focusFederatedLayer(lg.layerId || '')"
+                            >
+                              <span class="z-mono">{{ lg.layerName || lg.layerId || 'Root' }}</span>
+                              <z-badge status="neutral">{{ formatNumber(lg.nodeCount) }} Nodes</z-badge>
+                              <z-badge status="neutral">{{ formatNumber(lg.edgeCount) }} Edges</z-badge>
+                            </button>
+                          }
+                        </div>
+                      </div>
+                    }
+                  </div>
+                }
+              </z-panel>
+            }
+
             @if (graphError(); as gErr) {
               <z-alert status="danger" title="Code Knowledge Graph konnte nicht geladen werden" icon="error">
                 {{ gErr }}
@@ -713,11 +893,27 @@ const SVG_HEIGHT = 380;
                 </z-metrics>
               </z-panel>
 
-              <!-- Interactive SVG Cluster / Radial Hub Map -->
-              <z-panel title="Interaktive Architektur-Karte (Top Hubs &amp; Subsystem-Cluster)" headingLevel="2">
+              <!-- Interactive Graph Canvas (Graph Engine v2) -->
+              <z-panel
+                [title]="useUnifiedCanvas() && federatedGraph()?.unified ? 'Interaktive Architektur-Karte (Federated Unified Graph)' : 'Interaktive Architektur-Karte (Zoom, Pan, PageRank &amp; Filter)'"
+                headingLevel="2"
+              >
                 <div class="z-cluster" zPanelActions>
-                  <z-badge status="info">{{ svgGraph().nodes.length }} Top-Knoten sichtbar</z-badge>
-                  <z-badge status="neutral">{{ svgGraph().edges.length }} Kanten</z-badge>
+                  @if (useUnifiedCanvas() && federatedGraph()?.unified) {
+                    <z-badge status="info" [dot]="true">Federated Unified</z-badge>
+                    <button zBtn="ghost" size="sm" type="button" (click)="useUnifiedCanvas.set(false)">
+                      Einzel-Graph zeigen
+                    </button>
+                  }
+                  @if (hasCanvasHighlights()) {
+                    <z-badge status="warning" [dot]="true">
+                      {{ highlightSourceLabel() }}: {{ effectiveSeedNodeIds().length }} Seeds · {{ effectiveHighlightedNodeIds().length }} markiert
+                    </z-badge>
+                    <button zBtn="ghost" size="sm" type="button" (click)="clearCanvasHighlights()">
+                      <z-icon name="layers_clear" size="sm" />
+                      Markierung leeren
+                    </button>
+                  }
                   @if (selectedNodeId()) {
                     <button zBtn="ghost" size="sm" type="button" (click)="closeInspector()">
                       Auswahl aufheben
@@ -725,134 +921,13 @@ const SVG_HEIGHT = 380;
                   }
                 </div>
 
-                @if (svgGraph().nodes.length === 0) {
-                  <p class="body-sm z-muted" style="margin: 0;">
-                    Keine Knoten zum Visualisieren vorhanden. Baue den Graph neu, nachdem Code-Dateien vorhanden sind.
-                  </p>
-                } @else {
-                  <div class="gh-svg-wrap">
-                    <svg
-                      class="gh-svg"
-                      viewBox="0 0 820 380"
-                      role="img"
-                      aria-label="Interaktive Subsystem-Cluster und Hub-Visualisierung des Code Knowledge Graphs"
-                    >
-                      <!-- Subsystem Cluster Halos -->
-                      @for (cluster of svgGraph().clusters; track cluster.name) {
-                        <g>
-                          <circle
-                            [attr.cx]="cluster.cx"
-                            [attr.cy]="cluster.cy"
-                            [attr.r]="cluster.r"
-                            fill="var(--surface-raised)"
-                            fill-opacity="0.55"
-                            stroke="var(--border)"
-                            stroke-width="1"
-                            stroke-dasharray="4 4"
-                          />
-                          <text
-                            [attr.x]="cluster.labelX"
-                            [attr.y]="cluster.labelY"
-                            text-anchor="middle"
-                            fill="var(--text-subtle)"
-                            font-family="var(--font-mono)"
-                            font-size="11"
-                          >
-                            {{ cluster.name }} ({{ cluster.count }})
-                          </text>
-                        </g>
-                      }
-
-                      <!-- Graph Edges -->
-                      @for (edge of svgGraph().edges; track edge.key) {
-                        @let isConnected =
-                          selectedNodeId() !== '' &&
-                          (edge.from === selectedNodeId() || edge.to === selectedNodeId());
-                        <path
-                          [attr.d]="edge.pathD"
-                          fill="none"
-                          [attr.stroke]="isConnected ? 'var(--accent)' : 'var(--border-control)'"
-                          [attr.stroke-width]="isConnected ? 2 : 1.1"
-                          [attr.stroke-opacity]="isConnected ? 0.95 : 0.45"
-                          [attr.stroke-dasharray]="edge.confidence === 'INFERRED' ? '4 3' : null"
-                        >
-                          <title>{{ edge.from }} —[{{ edge.relation }} · {{ edge.confidence }}]→ {{ edge.to }}</title>
-                        </path>
-                      }
-
-                      <!-- Graph Nodes -->
-                      @for (item of svgGraph().nodes; track item.node.id) {
-                        @let isSelected = selectedNodeId() === item.node.id;
-                        <g
-                          class="gh-svg-node"
-                          role="button"
-                          tabindex="0"
-                          [attr.aria-label]="'Knoten inspizieren: ' + item.node.label + ' (' + item.node.subsystem + ')'"
-                          (click)="explainNode(item.node.id)"
-                          (keydown.enter)="explainNode(item.node.id)"
-                          (keydown.space)="$event.preventDefault(); explainNode(item.node.id)"
-                        >
-                          <title>{{ item.node.label }} · Subsystem: {{ item.node.subsystem }} · Grad: {{ item.node.degree }} (In {{ item.node.inDegree }} / Out {{ item.node.outDegree }})</title>
-
-                          @if (isSelected) {
-                            <circle
-                              [attr.cx]="item.x"
-                              [attr.cy]="item.y"
-                              [attr.r]="item.r + 6"
-                              fill="var(--accent-subtle)"
-                              stroke="var(--focus)"
-                              stroke-width="2"
-                            />
-                          } @else if (item.isGodNode) {
-                            <circle
-                              [attr.cx]="item.x"
-                              [attr.cy]="item.y"
-                              [attr.r]="item.r + 3.5"
-                              fill="none"
-                              stroke="var(--accent)"
-                              stroke-width="1.5"
-                              stroke-opacity="0.7"
-                            />
-                          }
-
-                          <circle
-                            [attr.cx]="item.x"
-                            [attr.cy]="item.y"
-                            [attr.r]="item.r"
-                            [attr.fill]="isSelected ? 'var(--accent)' : item.colorVar"
-                            stroke="var(--bg)"
-                            stroke-width="1.5"
-                          />
-
-                          <text
-                            [attr.x]="item.x"
-                            [attr.y]="item.y + item.r + 13"
-                            text-anchor="middle"
-                            [attr.fill]="isSelected ? 'var(--text)' : 'var(--text-muted)'"
-                            font-family="var(--font-mono)"
-                            font-size="10"
-                          >
-                            {{ item.shortLabel }}
-                          </text>
-                        </g>
-                      }
-                    </svg>
-                  </div>
-
-                  <div class="gh-svg-legend caption">
-                    <div class="gh-legend-items">
-                      @for (sub of svgGraph().legendSubsystems; track sub.name) {
-                        <span class="gh-legend-item">
-                          <span class="gh-legend-dot" [style.background]="sub.colorVar"></span>
-                          {{ sub.name }}
-                        </span>
-                      }
-                      <span class="gh-legend-item">· Doppelring = God Node (Architektur-Hub)</span>
-                      <span class="gh-legend-item">· Gestrichelt = INFERRED</span>
-                    </div>
-                    <span class="z-subtle">Klicke auf einen Knoten für den Inline-Node-Inspector</span>
-                  </div>
-                }
+                <app-graph-canvas
+                  [graph]="activeCanvasGraph()"
+                  [selectedNodeId]="selectedNodeId() || null"
+                  [highlightedNodeIds]="effectiveHighlightedNodeIds()"
+                  [seedNodeIds]="effectiveSeedNodeIds()"
+                  (nodeSelected)="onSelectNode($event)"
+                />
               </z-panel>
 
               <!-- Inline Node-Inspector -->
@@ -1306,7 +1381,55 @@ const SVG_HEIGHT = 380;
         }
 
         <!-- ================================================================= -->
-        <!-- TAB 2: OPTIMALES AI-REPO-SETUP                                     -->
+        <!-- TAB 2: ARCHITEKTUR, IMPACT & SMART CONTEXT PACKER (ENGINE v2)      -->
+        <!-- ================================================================= -->
+        @if (activeTab() === 'analytics') {
+          <div class="z-stack">
+            @if (hasCanvasHighlights()) {
+              <section class="gh-highlight-bar" aria-label="Synchronisierte Graph-Markierungen">
+                <div class="z-cluster">
+                  <z-badge status="warning" [dot]="true">
+                    {{ effectiveSeedNodeIds().length }} Seeds · {{ effectiveHighlightedNodeIds().length }} Knoten im Canvas markiert
+                  </z-badge>
+                  <span class="caption z-muted">
+                    Springe direkt zur interaktiven Karte, um Blast-Radius, Zyklen oder gepackte Dateien visuell zu prüfen.
+                  </span>
+                </div>
+                <div class="z-cluster">
+                  <button
+                    zBtn="primary"
+                    size="sm"
+                    type="button"
+                    (click)="setActiveTab('graph')"
+                  >
+                    <z-icon name="account_tree" size="sm" />
+                    Im visuellen Graph anzeigen
+                  </button>
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    (click)="clearCanvasHighlights()"
+                  >
+                    <z-icon name="layers_clear" size="sm" />
+                    Leeren
+                  </button>
+                </div>
+              </section>
+            }
+
+            <app-graph-analytics
+              [workspaceId]="ws.id"
+              [layerId]="selectedLayer()"
+              [graph]="graph()"
+              (highlightNodes)="onAnalyticsHighlight($event)"
+              (inspectNode)="onAnalyticsInspectNode($event)"
+            />
+          </div>
+        }
+
+        <!-- ================================================================= -->
+        <!-- TAB 3: OPTIMALES AI-REPO-SETUP                                     -->
         <!-- ================================================================= -->
         @if (activeTab() === 'optimizer') {
           <div class="z-stack">
@@ -1911,11 +2034,25 @@ export class GraphComponent {
   readonly selectedLayer = signal<string>('');
   readonly refreshingAll = signal(false);
 
-  // Tab 1: Code Knowledge Graph
+  // Tab 1: Code Knowledge Graph & Engine v2 Watcher / Federated state
   readonly graph = signal<CodeGraphSummary | null>(null);
   readonly loadingGraph = signal(false);
   readonly buildingGraph = signal(false);
   readonly graphError = signal('');
+
+  readonly watcherStatus = signal<GraphWatcherStatus | null>(null);
+  readonly togglingWatcher = signal(false);
+  readonly syncingWatcher = signal(false);
+
+  readonly federatedOpen = signal(false);
+  readonly loadingFederated = signal(false);
+  readonly federatedError = signal('');
+  readonly federatedGraph = signal<FederatedGraphSummary | null>(null);
+  readonly useUnifiedCanvas = signal(false);
+
+  readonly analyticsSeedIds = signal<string[]>([]);
+  readonly analyticsHighlightedIds = signal<string[]>([]);
+  readonly highlightSource = signal<'analytics' | 'path' | null>(null);
 
   graphQueryInput = '';
   readonly queryingGraph = signal(false);
@@ -1933,7 +2070,7 @@ export class GraphComponent {
   readonly explainedNode = signal<GraphNodeExplain | null>(null);
   readonly explainError = signal('');
 
-  // Tab 2: Optimales AI-Repo-Setup
+  // Tab 3: Optimales AI-Repo-Setup
   readonly audit = signal<RepoAuditResult | null>(null);
   readonly loadingAudit = signal(false);
   readonly auditError = signal('');
@@ -1941,7 +2078,7 @@ export class GraphComponent {
   readonly optimizing = signal(false);
   readonly optimizeResult = signal<RepoOptimizeResult | null>(null);
 
-  // Tab 3: Context-Guard & Handoff-System
+  // Tab 4: Context-Guard & Handoff-System
   readonly pressureModel = signal('');
   readonly pressure = signal<ContextPressure | null>(null);
   readonly loadingPressure = signal(false);
@@ -1983,9 +2120,74 @@ export class GraphComponent {
   readonly headerSubtitle = computed<string>(() => {
     const ws = this.state.selectedWorkspace();
     if (!ws) {
-      return 'Architektur-Graph, AI-Repo-Readiness & Context-Guard Handoff-System';
+      return 'Architektur-Graph, Analytics, AI-Repo-Readiness & Context-Guard Handoff-System';
     }
-    return `Architektur-Graph, AI-Repo-Setup & Context-Guard Handoffs für ${this.activeScopeLabel()}`;
+    return `Graph Engine v2, Architektur-Analytics, AI-Repo-Setup & Handoffs für ${this.activeScopeLabel()}`;
+  });
+
+  readonly isWatcherActive = computed<boolean>(() => {
+    const st = this.watcherStatus();
+    return Boolean(st?.enabled && st?.running);
+  });
+
+  readonly displayCacheHitRate = computed<number | null>(() => {
+    const bs = this.graph()?.buildStats;
+    if (bs !== undefined) return bs.cacheHitRate;
+    const st = this.watcherStatus();
+    return st ? st.cacheHitRate : null;
+  });
+
+  readonly displayBuildDurationMs = computed<number | null>(() => {
+    const bs = this.graph()?.buildStats;
+    if (bs !== undefined) return bs.durationMs;
+    const st = this.watcherStatus();
+    return st?.lastRebuildMs ?? null;
+  });
+
+  readonly activeCanvasGraph = computed<CodeGraphSummary | null>(() => {
+    if (this.useUnifiedCanvas() && this.federatedGraph()?.unified) {
+      return this.federatedGraph()!.unified!;
+    }
+    return this.graph();
+  });
+
+  readonly effectiveSeedNodeIds = computed<string[]>(() => {
+    const src = this.highlightSource();
+    if (src === 'path') {
+      const pr = this.pathResult();
+      if (!pr?.found || !pr.nodes || pr.nodes.length === 0) return [];
+      const first = pr.nodes[0].id;
+      const last = pr.nodes[pr.nodes.length - 1].id;
+      return first === last ? [first] : [first, last];
+    }
+    if (src === 'analytics') {
+      return this.analyticsSeedIds();
+    }
+    return [];
+  });
+
+  readonly effectiveHighlightedNodeIds = computed<string[]>(() => {
+    const src = this.highlightSource();
+    if (src === 'path') {
+      const pr = this.pathResult();
+      if (!pr?.found || !pr.nodes) return [];
+      return pr.nodes.map((n) => n.id);
+    }
+    if (src === 'analytics') {
+      return this.analyticsHighlightedIds();
+    }
+    return [];
+  });
+
+  readonly hasCanvasHighlights = computed<boolean>(() => {
+    return (
+      this.effectiveSeedNodeIds().length > 0 ||
+      this.effectiveHighlightedNodeIds().length > 0
+    );
+  });
+
+  readonly highlightSourceLabel = computed<string>(() => {
+    return this.highlightSource() === 'path' ? 'Pfad-Tracer' : 'Impact / Analyse';
   });
 
   readonly languageEntries = computed<{ name: string; count: number }[]>(() => {
@@ -2027,8 +2229,6 @@ export class GraphComponent {
     return match?.models ?? this.allKnownModels();
   });
 
-  readonly svgGraph = computed<SvgGraphModel>(() => this.computeSvgGraph(this.graph()));
-
   constructor() {
     effect(() => {
       const ws = this.state.selectedWorkspace();
@@ -2039,6 +2239,10 @@ export class GraphComponent {
       untracked(() => {
         this.selectedLayer.set('');
         this.resetGraphSubViews();
+        this.federatedOpen.set(false);
+        this.federatedGraph.set(null);
+        this.federatedError.set('');
+        this.useUnifiedCanvas.set(false);
         this.optimizeResult.set(null);
         this.pressureModel.set('');
         this.resumeProvider.set('');
@@ -2058,7 +2262,12 @@ export class GraphComponent {
   }
 
   onSegmentChange(value: string): void {
-    if (value === 'graph' || value === 'optimizer' || value === 'handoff') {
+    if (
+      value === 'graph' ||
+      value === 'analytics' ||
+      value === 'optimizer' ||
+      value === 'handoff'
+    ) {
       this.setActiveTab(value);
     }
   }
@@ -2069,6 +2278,7 @@ export class GraphComponent {
 
   onLayerChange(layerId: string): void {
     this.selectedLayer.set(layerId);
+    this.useUnifiedCanvas.set(false);
     this.resetGraphSubViews();
     this.optimizeResult.set(null);
     void Promise.all([this.loadGraph(), this.loadAudit()]);
@@ -2091,13 +2301,158 @@ export class GraphComponent {
     try {
       await Promise.all([
         this.loadGraph(),
+        this.loadWatcherStatus(),
         this.loadAudit(),
         this.loadPressure(),
         this.loadHandoffs(),
       ]);
+      if (this.federatedOpen() && this.layers().length > 1) {
+        void this.loadFederatedGraph();
+      }
     } finally {
       this.refreshingAll.set(false);
     }
+  }
+
+  // --- Live Background Graph Watcher & Federated Multi-Repo ---
+
+  async loadWatcherStatus(): Promise<void> {
+    try {
+      const status = await this.api.getGraphWatcherStatus();
+      this.watcherStatus.set(status);
+    } catch {
+      // Watcher status is optional during startup; keep current state silently.
+    }
+  }
+
+  async toggleWatcher(): Promise<void> {
+    const nextEnabled = !(this.watcherStatus()?.enabled ?? true);
+    this.togglingWatcher.set(true);
+    try {
+      const status = await this.api.toggleGraphWatcher(nextEnabled);
+      this.watcherStatus.set(status);
+      this.toast.success(
+        status.enabled
+          ? 'Live-Background-Watcher aktiviert'
+          : 'Live-Background-Watcher pausiert',
+      );
+    } catch (err: unknown) {
+      this.toast.error(
+        this.extractError(err, 'Live-Watcher konnte nicht umgeschaltet werden.'),
+      );
+    } finally {
+      this.togglingWatcher.set(false);
+    }
+  }
+
+  async triggerWatcherSync(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+
+    this.syncingWatcher.set(true);
+    try {
+      const res = await this.api.triggerGraphWatcherSync(ws.id);
+      if (res.status) {
+        this.watcherStatus.set(res.status);
+      }
+      if (!this.selectedLayer() && res.graph) {
+        this.graph.set(res.graph);
+      } else {
+        await this.loadGraph();
+      }
+      const stats = res.graph?.buildStats;
+      const detail = stats
+        ? ` (${this.formatNumber(stats.durationMs)} ms · Cache-Hit ${stats.cacheHitRate} %)`
+        : '';
+      this.toast.success(`Graph erfolgreich synchronisiert${detail}`);
+      if (this.federatedOpen() && this.layers().length > 1) {
+        void this.loadFederatedGraph();
+      }
+    } catch (err: unknown) {
+      this.toast.error(
+        this.extractError(err, 'Live-Graph-Synchronisation fehlgeschlagen.'),
+      );
+    } finally {
+      this.syncingWatcher.set(false);
+    }
+  }
+
+  toggleFederatedView(): void {
+    const next = !this.federatedOpen();
+    this.federatedOpen.set(next);
+    if (!next) {
+      this.useUnifiedCanvas.set(false);
+      return;
+    }
+    if (!this.federatedGraph()) {
+      void this.loadFederatedGraph();
+    }
+  }
+
+  closeFederatedView(): void {
+    this.federatedOpen.set(false);
+    this.useUnifiedCanvas.set(false);
+  }
+
+  toggleUnifiedCanvas(): void {
+    if (!this.federatedGraph()?.unified) return;
+    this.useUnifiedCanvas.update((v) => !v);
+  }
+
+  focusFederatedLayer(layerId: string): void {
+    this.useUnifiedCanvas.set(false);
+    if (this.selectedLayer() !== layerId) {
+      this.onLayerChange(layerId);
+    }
+  }
+
+  async loadFederatedGraph(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+
+    this.loadingFederated.set(true);
+    this.federatedError.set('');
+    try {
+      const res = await this.api.getGraphFederated(ws.id);
+      this.federatedGraph.set(res);
+    } catch (err: unknown) {
+      this.federatedError.set(
+        this.extractError(err, 'Federated Multi-Repo Graph konnte nicht geladen werden.'),
+      );
+    } finally {
+      this.loadingFederated.set(false);
+    }
+  }
+
+  // --- Canvas & Analytics Event Handlers ---
+
+  onSelectNode(node: GraphNode): void {
+    if (!node?.id) return;
+    void this.explainNode(node.id);
+  }
+
+  onAnalyticsHighlight(evt: { seeds: string[]; affected: string[] }): void {
+    const seeds = evt.seeds ?? [];
+    const affected = evt.affected ?? [];
+    this.analyticsSeedIds.set(seeds);
+    this.analyticsHighlightedIds.set(affected);
+    if (seeds.length > 0 || affected.length > 0) {
+      this.highlightSource.set('analytics');
+    } else if (this.highlightSource() === 'analytics') {
+      this.highlightSource.set(null);
+    }
+  }
+
+  onAnalyticsInspectNode(nodeId: string): void {
+    if (!nodeId) return;
+    this.activeTab.set('graph');
+    void this.explainNode(nodeId);
+  }
+
+  clearCanvasHighlights(): void {
+    this.analyticsSeedIds.set([]);
+    this.analyticsHighlightedIds.set([]);
+    this.highlightSource.set(null);
   }
 
   // --- Tab 1: Graph Loading, Building, Query, Path, Explain ---
@@ -2144,6 +2499,7 @@ export class GraphComponent {
         `Knowledge Graph gebaut (${this.formatNumber(res.nodeCount)} Knoten, ${this.formatNumber(res.edgeCount)} Kanten)`,
       );
       void this.loadAudit();
+      void this.loadWatcherStatus();
     } catch (err: unknown) {
       const msg = this.extractError(err, 'Knowledge Graph konnte nicht gebaut werden.');
       this.graphError.set(msg);
@@ -2189,6 +2545,11 @@ export class GraphComponent {
     try {
       const res = await this.api.traceCodeGraphPath(ws.id, from, to, this.selectedLayer());
       this.pathResult.set(res);
+      if (res.found && res.nodes && res.nodes.length > 0) {
+        this.highlightSource.set('path');
+      } else if (this.highlightSource() === 'path') {
+        this.highlightSource.set(null);
+      }
     } catch (err: unknown) {
       this.pathError.set(this.extractError(err, 'Pfad-Verfolgung fehlgeschlagen.'));
     } finally {
@@ -2423,192 +2784,27 @@ export class GraphComponent {
     }
   }
 
-  // --- Visual Layout for Interactive SVG Cluster / Radial Hub Map ---
+  // --- Formatting & Status Helpers ---
 
-  private computeSvgGraph(summary: CodeGraphSummary | null): SvgGraphModel {
-    if (!summary || !summary.nodes || summary.nodes.length === 0) {
-      return { clusters: [], nodes: [], edges: [], legendSubsystems: [] };
-    }
-
-    const MAX_VISIBLE = 24;
-    const godIds = new Set((summary.godNodes ?? []).map((n) => n.id));
-    const chosenMap = new Map<string, GraphNode>();
-
-    for (const gn of summary.godNodes ?? []) {
-      if (chosenMap.size < MAX_VISIBLE) {
-        chosenMap.set(gn.id, gn);
-      }
-    }
-
-    const sortedByDegree = [...summary.nodes].sort((a, b) => b.degree - a.degree);
-    for (const node of sortedByDegree) {
-      if (chosenMap.size >= MAX_VISIBLE) break;
-      if (!chosenMap.has(node.id)) {
-        chosenMap.set(node.id, node);
-      }
-    }
-
-    const chosen = Array.from(chosenMap.values());
-    const bySubsystem = new Map<string, GraphNode[]>();
-    for (const node of chosen) {
-      const sub = node.subsystem || 'core';
-      const bucket = bySubsystem.get(sub) ?? [];
-      bucket.push(node);
-      bySubsystem.set(sub, bucket);
-    }
-
-    const subsystemEntries = Array.from(bySubsystem.entries()).sort(
-      (a, b) => b[1].length - a[1].length,
-    );
-
-    const subsystemColorMap = new Map<string, string>();
-    const legendSubsystems: { name: string; colorVar: string }[] = [];
-    subsystemEntries.forEach(([name], idx) => {
-      const colorVar = SUBSYSTEM_COLORS[idx % SUBSYSTEM_COLORS.length];
-      subsystemColorMap.set(name, colorVar);
-      legendSubsystems.push({ name, colorVar });
-    });
-
-    const maxDegree = Math.max(1, ...chosen.map((n) => n.degree));
-    const centerX = SVG_WIDTH / 2;
-    const centerY = SVG_HEIGHT / 2;
-
-    const clusters: SvgClusterHalo[] = [];
-    const positionedNodes: SvgGraphNode[] = [];
-    const posById = new Map<string, { x: number; y: number }>();
-
-    if (subsystemEntries.length === 1) {
-      const [subName, members] = subsystemEntries[0];
-      const colorVar = subsystemColorMap.get(subName) ?? SUBSYSTEM_COLORS[0];
-      const sortedMembers = [...members].sort((a, b) => b.degree - a.degree);
-
-      clusters.push({
-        name: subName,
-        cx: centerX,
-        cy: centerY,
-        r: 145,
-        labelX: centerX,
-        labelY: 26,
-        colorVar,
-        count: sortedMembers.length,
-      });
-
-      sortedMembers.forEach((node, idx) => {
-        let x = centerX;
-        let y = centerY;
-        if (idx > 0) {
-          const ringIndex = idx <= 8 ? 0 : 1;
-          const ringTotal = ringIndex === 0 ? Math.min(8, sortedMembers.length - 1) : sortedMembers.length - 9;
-          const posInRing = ringIndex === 0 ? idx - 1 : idx - 9;
-          const angle = (2 * Math.PI * posInRing) / Math.max(1, ringTotal) - Math.PI / 2;
-          const rx = ringIndex === 0 ? 140 : 270;
-          const ry = ringIndex === 0 ? 78 : 132;
-          x = this.clamp(centerX + rx * Math.cos(angle), 58, SVG_WIDTH - 58);
-          y = this.clamp(centerY + ry * Math.sin(angle), 42, SVG_HEIGHT - 38);
-        }
-        const r = this.nodeRadius(node.degree, maxDegree, godIds.has(node.id));
-        posById.set(node.id, { x, y });
-        positionedNodes.push({
-          node,
-          x,
-          y,
-          r,
-          shortLabel: this.truncateLabel(node.label, 18),
-          colorVar,
-          isGodNode: godIds.has(node.id),
-        });
-      });
-    } else {
-      const clusterCount = subsystemEntries.length;
-      const orbitRx = clusterCount <= 3 ? 235 : 275;
-      const orbitRy = clusterCount <= 3 ? 96 : 112;
-
-      subsystemEntries.forEach(([subName, members], cIdx) => {
-        const colorVar = subsystemColorMap.get(subName) ?? SUBSYSTEM_COLORS[0];
-        const cAngle = (2 * Math.PI * cIdx) / clusterCount - Math.PI / 2;
-        const cx = this.clamp(centerX + orbitRx * Math.cos(cAngle), 110, SVG_WIDTH - 110);
-        const cy = this.clamp(centerY + orbitRy * Math.sin(cAngle), 74, SVG_HEIGHT - 74);
-        const sortedMembers = [...members].sort((a, b) => b.degree - a.degree);
-        const haloR = sortedMembers.length <= 2 ? 52 : sortedMembers.length <= 5 ? 68 : 82;
-
-        clusters.push({
-          name: subName,
-          cx,
-          cy,
-          r: haloR,
-          labelX: cx,
-          labelY: this.clamp(cy - haloR - 6, 18, SVG_HEIGHT - 12),
-          colorVar,
-          count: sortedMembers.length,
-        });
-
-        sortedMembers.forEach((node, mIdx) => {
-          let x = cx;
-          let y = cy;
-          if (sortedMembers.length > 1) {
-            if (mIdx === 0 && sortedMembers.length >= 4) {
-              x = cx;
-              y = cy;
-            } else {
-              const ringCount = sortedMembers.length >= 4 ? sortedMembers.length - 1 : sortedMembers.length;
-              const ringIdx = sortedMembers.length >= 4 ? mIdx - 1 : mIdx;
-              const mAngle = (2 * Math.PI * ringIdx) / Math.max(1, ringCount) + cAngle;
-              const dist = Math.min(haloR - 18, sortedMembers.length <= 2 ? 26 : 44);
-              x = this.clamp(cx + dist * Math.cos(mAngle), 56, SVG_WIDTH - 56);
-              y = this.clamp(cy + dist * Math.sin(mAngle), 38, SVG_HEIGHT - 36);
-            }
-          }
-          const r = this.nodeRadius(node.degree, maxDegree, godIds.has(node.id));
-          posById.set(node.id, { x, y });
-          positionedNodes.push({
-            node,
-            x,
-            y,
-            r,
-            shortLabel: this.truncateLabel(node.label, 16),
-            colorVar,
-            isGodNode: godIds.has(node.id),
-          });
-        });
-      });
-    }
-
-    const svgEdges: SvgGraphEdge[] = [];
-    const seenEdges = new Set<string>();
-    for (const edge of summary.edges ?? []) {
-      const fromPos = posById.get(edge.from);
-      const toPos = posById.get(edge.to);
-      if (!fromPos || !toPos || edge.from === edge.to) continue;
-      const key = `${edge.from}->${edge.to}:${edge.relation}`;
-      if (seenEdges.has(key)) continue;
-      seenEdges.add(key);
-
-      const midX = (fromPos.x + toPos.x) / 2;
-      const midY = (fromPos.y + toPos.y) / 2;
-      const ctrlX = midX + (centerX - midX) * 0.16;
-      const ctrlY = midY + (centerY - midY) * 0.16;
-      const pathD = `M ${fromPos.x.toFixed(1)} ${fromPos.y.toFixed(1)} Q ${ctrlX.toFixed(1)} ${ctrlY.toFixed(1)} ${toPos.x.toFixed(1)} ${toPos.y.toFixed(1)}`;
-
-      svgEdges.push({
-        key,
-        from: edge.from,
-        to: edge.to,
-        relation: edge.relation,
-        confidence: edge.confidence,
-        pathD,
-      });
-      if (svgEdges.length >= 90) break;
-    }
-
-    return {
-      clusters,
-      nodes: positionedNodes,
-      edges: svgEdges,
-      legendSubsystems,
-    };
+  healthBadgeStatus(score: number): ZBadgeStatus {
+    if (score >= 80) return 'success';
+    if (score >= 60) return 'info';
+    if (score >= 40) return 'warning';
+    return 'danger';
   }
 
-  // --- Formatting & Status Helpers ---
+  cacheHitBadgeStatus(rate: number): ZBadgeStatus {
+    if (rate >= 70) return 'success';
+    if (rate >= 30) return 'info';
+    return 'neutral';
+  }
+
+  crossLinkKey(
+    link: FederatedGraphSummary['crossLayerLinks'][number],
+    idx: number,
+  ): string {
+    return `${link.fromLayer}:${link.fromNode}->${link.toLayer}:${link.toNode}:${link.relation}:${idx}`;
+  }
 
   readinessBadgeStatus(score: number): ZBadgeStatus {
     if (score >= 80) return 'success';
@@ -2718,22 +2914,7 @@ export class GraphComponent {
     this.selectedNodeId.set('');
     this.explainedNode.set(null);
     this.explainError.set('');
-  }
-
-  private nodeRadius(degree: number, maxDegree: number, isGodNode: boolean): number {
-    const ratio = Math.min(1, degree / Math.max(1, maxDegree));
-    const base = 7 + ratio * 9;
-    return Math.round(isGodNode ? Math.max(base, 12) : base);
-  }
-
-  private truncateLabel(label: string, maxLen: number): string {
-    const cleaned = label.split('/').pop() || label;
-    if (cleaned.length <= maxLen) return cleaned;
-    return `${cleaned.slice(0, maxLen - 1)}…`;
-  }
-
-  private clamp(val: number, min: number, max: number): number {
-    return Math.max(min, Math.min(max, val));
+    this.clearCanvasHighlights();
   }
 
   private isNotFoundError(err: unknown): boolean {
