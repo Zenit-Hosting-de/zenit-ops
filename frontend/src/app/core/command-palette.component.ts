@@ -458,6 +458,15 @@ export class CommandPaletteComponent {
         run: () => void this.router.navigateByUrl('/ssh'),
       },
       {
+        id: 'nav-cockpit',
+        label: 'Projekt-Cockpit (Start)',
+        subtitle: 'Tages-Übersicht, AI-Readiness-Score, 6 Playbooks & 1-Klick Repo-Optimierung',
+        category: 'Navigation',
+        icon: 'dashboard',
+        keywords: ['cockpit', 'start', 'home', 'dashboard', 'playbooks', 'übersicht', 'guide'],
+        run: () => void this.router.navigateByUrl('/cockpit'),
+      },
+      {
         id: 'nav-graph',
         label: 'Graph, Repo-Setup & Handoff',
         subtitle: 'Code Knowledge Graph (Graphify-Stil), 1-Klick AI-Repo-Setup & Context-Guard Handoffs',

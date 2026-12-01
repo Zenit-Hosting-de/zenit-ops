@@ -897,3 +897,77 @@ export interface HandoffRecord {
   createdAt: string;
 }
 
+// --- v0.9.0: Daily Usability — Context Preview, Multi-Repo Optimization & Playbooks ---
+
+export interface ContextOptions {
+  includePolicies?: boolean;
+  includeMemory?: boolean;
+  includeGraph?: boolean;
+  includeSSH?: boolean;
+}
+
+export interface ContextSection {
+  id: string;
+  label: string;
+  enabled: boolean;
+  tokens: number;
+  chars: number;
+  preview?: string;
+}
+
+export interface ContextBreakdown {
+  workspaceId: string;
+  layerId?: string;
+  policyTokens: number;
+  memoryTokens: number;
+  graphTokens: number;
+  sshTokens: number;
+  promptTokens: number;
+  totalTokens: number;
+  sections: ContextSection[];
+}
+
+export interface LayerAuditEntry {
+  layerId: string;
+  layerName: string;
+  role?: string;
+  repoPath: string;
+  audit: RepoAuditResult;
+}
+
+export interface WorkspaceAuditReport {
+  workspaceId: string;
+  workspaceName: string;
+  averageScore: number;
+  grade: string;
+  totalRepos: number;
+  readyRepos: number;
+  layers: LayerAuditEntry[];
+}
+
+export interface WorkspaceOptimizeReport {
+  workspaceId: string;
+  workspaceName: string;
+  averageScoreBefore: number;
+  averageScoreAfter: number;
+  gradeAfter: string;
+  totalCreated: number;
+  totalUpdated: number;
+  totalNodes: number;
+  totalEdges: number;
+  results: RepoOptimizeResult[];
+  message: string;
+}
+
+export interface WorkflowTemplate {
+  id: string;
+  title: string;
+  category: 'feature' | 'debug' | 'review' | 'refactor' | 'architecture' | 'handoff';
+  mode: string;
+  recommendedModel?: string;
+  recommendedEffort?: string;
+  description: string;
+  prompt: string;
+}
+
+

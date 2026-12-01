@@ -354,6 +354,24 @@ interface SessionTemplate {
                 <z-badge status="success">.claude geschützt</z-badge>
               </div>
 
+              <div class="ops-check-row">
+                <div class="z-cluster">
+                  <z-checkbox
+                    [(checked)]="autoOptimizeRepos"
+                    ariaLabel="Code Knowledge Graph und optimales AI-Repo-Setup direkt mit einrichten"
+                  />
+                  <div>
+                    <div class="title-sm">
+                      Code Knowledge Graph &amp; optimales AI-Repo-Setup direkt mit einrichten (.zenit-graph/, .agentsignore, HANDOFF.md)
+                    </div>
+                    <div class="caption z-muted">
+                      Erstellt den Code-Knowledge-Graph und fehlende AI-Readiness-Dateien in allen Repos automatisch nach dem Anlegen — schützt .claude/ &amp; CLAUDE.md.
+                    </div>
+                  </div>
+                </div>
+                <z-badge status="info">AI-Readiness</z-badge>
+              </div>
+
               @if (wizardMode() === 'solution') {
                 <div class="ops-check-row">
                   <div class="z-cluster">
@@ -507,6 +525,7 @@ export class ProjectWizardComponent implements OnInit {
   projectGroup = 'Produkte';
   selectedProvider = 'claude-code';
   runHarness = true;
+  autoOptimizeRepos = true;
   useWorktrees = true;
   triggerOnlyOnAPI = true;
 
@@ -811,6 +830,7 @@ export class ProjectWizardComponent implements OnInit {
     this.submitting.set(true);
     try {
       let wsId = this.existingWorkspaceId;
+      let optimizeSuffix = '';
 
       if (!wsId) {
         if (this.wizardMode() === 'solution') {
@@ -845,6 +865,20 @@ export class ProjectWizardComponent implements OnInit {
           }
         }
 
+        if (this.autoOptimizeRepos) {
+          try {
+            const report = await this.api.optimizeWorkspaceAll(wsId, {
+              rebuildGraph: true,
+              installGitHook: false,
+            });
+            const score = Math.round(report.averageScoreAfter);
+            const grade = report.gradeAfter ? ` (${report.gradeAfter})` : '';
+            optimizeSuffix = ` · AI-Readiness ${score}/100${grade}, ${report.totalNodes} Graph-Knoten`;
+          } catch {
+            // Setup succeeds even if graph/optimizer encounters an unusual directory
+          }
+        }
+
         await this.state.refreshWorkspaces();
         this.state.selectWorkspace(wsId);
       }
@@ -859,7 +893,7 @@ export class ProjectWizardComponent implements OnInit {
           useWorktrees: this.useWorktrees,
         });
         this.state.upsertPipelineRun(runRes.run);
-        this.toast.success('Multi-Repo Projekt angelegt & Cross-Repo-Pipeline gestartet!');
+        this.toast.success(`Multi-Repo Projekt angelegt & Cross-Repo-Pipeline gestartet!${optimizeSuffix}`);
         await this.router.navigateByUrl('/pipelines');
         return;
       }
@@ -871,9 +905,9 @@ export class ProjectWizardComponent implements OnInit {
           prompt: this.sessionPrompt.trim(),
         });
         await this.state.refreshWorkspaces();
-        this.toast.success('Session gestartet!');
+        this.toast.success(`Session gestartet!${optimizeSuffix}`);
       } else {
-        this.toast.success('Projekt erfolgreich eingerichtet!');
+        this.toast.success(`Projekt erfolgreich eingerichtet!${optimizeSuffix}`);
       }
 
       await this.router.navigateByUrl('/mission-control');

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/cli"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/daemon"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/handoff"
@@ -34,6 +35,14 @@ import (
 var version = "0.1.0"
 
 func main() {
+	if len(os.Args) > 1 {
+		if dataDir, err := config.DefaultDataDir(); err == nil {
+			if handled, code := cli.Run(os.Args[1:], os.Stdout, os.Stderr, version, dataDir); handled {
+				os.Exit(code)
+			}
+		}
+	}
+
 	port := flag.Int("port", 3333, "HTTP listen port")
 	host := flag.String("host", "0.0.0.0", "HTTP listen bind address")
 	headless := flag.Bool("headless", false, "Do not open desktop app window automatically")

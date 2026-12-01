@@ -14,6 +14,7 @@ import {
   ZBadge,
   ZBadgeStatus,
   ZButton,
+  ZCheckbox,
   ZEmptyState,
   ZField,
   ZIcon,
@@ -28,7 +29,15 @@ import {
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
-import { AgentFile, BusEvent, ContextPressure, ModelOption } from '../../core/models';
+import {
+  AgentFile,
+  BusEvent,
+  ContextBreakdown,
+  ContextOptions,
+  ContextPressure,
+  ModelOption,
+  WorkflowTemplate,
+} from '../../core/models';
 
 @Component({
   selector: 'app-mission-control',
@@ -40,6 +49,7 @@ import { AgentFile, BusEvent, ContextPressure, ModelOption } from '../../core/mo
     ZPanelActions,
     ZButton,
     ZBadge,
+    ZCheckbox,
     ZField,
     ZInput,
     ZSelect,
@@ -308,6 +318,25 @@ import { AgentFile, BusEvent, ContextPressure, ModelOption } from '../../core/mo
                 </div>
               }
 
+              @if (workflowTemplates().length > 0) {
+                <div class="mc-template-bar">
+                  <span class="caption z-muted mc-template-bar__label">Vorlagen:</span>
+                  <div class="mc-template-chips">
+                    @for (t of workflowTemplates(); track t.id) {
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        [title]="t.description"
+                        (click)="applyWorkflowTemplate(t)"
+                      >
+                        {{ t.title }}
+                      </button>
+                    }
+                  </div>
+                </div>
+              }
+
               <z-field
                 label="Auftrag an den Agenten"
                 for="mc-prompt"
@@ -323,6 +352,62 @@ import { AgentFile, BusEvent, ContextPressure, ModelOption } from '../../core/mo
                 ></textarea>
               </z-field>
 
+              <div class="mc-context-strip">
+                <div class="mc-context-strip__head">
+                  <div class="z-cluster">
+                    <span class="caption z-muted">Kontext prüfen:</span>
+                    <z-checkbox
+                      [checked]="ctxPolicies()"
+                      (checkedChange)="toggleContextOption('policies', $event)"
+                    >
+                      Policies
+                    </z-checkbox>
+                    <z-checkbox
+                      [checked]="ctxMemory()"
+                      (checkedChange)="toggleContextOption('memory', $event)"
+                    >
+                      Memory
+                    </z-checkbox>
+                    <z-checkbox
+                      [checked]="ctxGraph()"
+                      (checkedChange)="toggleContextOption('graph', $event)"
+                    >
+                      Code-Graph
+                    </z-checkbox>
+                    <z-checkbox
+                      [checked]="ctxSSH()"
+                      (checkedChange)="toggleContextOption('ssh', $event)"
+                    >
+                      SSH
+                    </z-checkbox>
+                  </div>
+
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [loading]="loadingPreview()"
+                    (click)="loadContextPreview()"
+                  >
+                    <z-icon name="visibility" size="sm" />
+                    Token-Vorschau
+                  </button>
+                </div>
+
+                @if (contextPreview(); as cp) {
+                  <div class="z-cluster mc-context-preview" aria-live="polite">
+                    <z-badge [status]="cp.totalTokens >= 12000 ? 'warning' : 'info'">
+                      Gesamt ~{{ cp.totalTokens }} Tok
+                    </z-badge>
+                    <z-badge status="neutral">Policies ~{{ cp.policyTokens }}</z-badge>
+                    <z-badge status="neutral">Memory ~{{ cp.memoryTokens }}</z-badge>
+                    <z-badge status="neutral">Graph ~{{ cp.graphTokens }}</z-badge>
+                    <z-badge status="neutral">SSH ~{{ cp.sshTokens }}</z-badge>
+                    <z-badge status="neutral">Prompt ~{{ cp.promptTokens }}</z-badge>
+                  </div>
+                }
+              </div>
+
               <div class="z-cluster">
                 <button zBtn="primary" type="submit" [loading]="sending()">
                   <z-icon name="send" size="sm" />
@@ -334,7 +419,7 @@ import { AgentFile, BusEvent, ContextPressure, ModelOption } from '../../core/mo
                     Als Cross-Repo-Pipeline starten
                   </button>
                 }
-                <button zBtn="ghost" type="button" (click)="chatPrompt = ''">Leeren</button>
+                <button zBtn="ghost" type="button" (click)="clearComposer()">Leeren</button>
               </div>
             </form>
           </z-panel>
@@ -501,6 +586,52 @@ import { AgentFile, BusEvent, ContextPressure, ModelOption } from '../../core/mo
       border-radius: var(--radius-sm);
     }
 
+    .mc-template-bar {
+      display: flex;
+      align-items: center;
+      gap: var(--space-2);
+      min-width: 0;
+    }
+
+    .mc-template-bar__label {
+      flex-shrink: 0;
+    }
+
+    .mc-template-chips {
+      display: flex;
+      align-items: center;
+      gap: var(--space-2);
+      overflow-x: auto;
+      padding-bottom: var(--space-1);
+      min-width: 0;
+    }
+
+    .mc-template-chips > button {
+      flex-shrink: 0;
+    }
+
+    .mc-context-strip {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-2) var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .mc-context-strip__head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+    }
+
+    .mc-context-preview {
+      padding-top: var(--space-2);
+      border-top: 1px solid var(--border);
+    }
+
     .mc-job-meta {
       display: grid;
       gap: var(--space-1);
@@ -519,6 +650,14 @@ export class MissionControlComponent {
   readonly sending = signal<boolean>(false);
   readonly contextPressure = signal<ContextPressure | null>(null);
   readonly creatingHandoff = signal<boolean>(false);
+
+  readonly workflowTemplates = signal<WorkflowTemplate[]>([]);
+  readonly ctxPolicies = signal<boolean>(true);
+  readonly ctxMemory = signal<boolean>(true);
+  readonly ctxGraph = signal<boolean>(true);
+  readonly ctxSSH = signal<boolean>(true);
+  readonly contextPreview = signal<ContextBreakdown | null>(null);
+  readonly loadingPreview = signal<boolean>(false);
 
   readonly selectedProvider = signal<string>('claude-code');
   readonly selectedModel = signal<string>('');
@@ -581,6 +720,8 @@ export class MissionControlComponent {
   });
 
   constructor() {
+    void this.loadWorkflowTemplates();
+
     effect(() => {
       const prov = this.state.activeProvider();
       if (prov) {
@@ -592,9 +733,19 @@ export class MissionControlComponent {
       const ws = this.state.selectedWorkspace();
       if (ws) {
         this.targetLayerId = '';
+        untracked(() => this.contextPreview.set(null));
         void this.loadDocs(ws.id);
       }
     });
+  }
+
+  private async loadWorkflowTemplates(): Promise<void> {
+    try {
+      const res = await this.api.getWorkflowTemplates();
+      this.workflowTemplates.set(res.templates ?? []);
+    } catch {
+      this.workflowTemplates.set([]);
+    }
   }
 
   onProviderChange(providerId: string): void {
@@ -752,6 +903,78 @@ export class MissionControlComponent {
   applyQuickPrompt(mode: string, prompt: string): void {
     this.chatMode = mode;
     this.chatPrompt = prompt;
+    this.contextPreview.set(null);
+  }
+
+  applyWorkflowTemplate(t: WorkflowTemplate): void {
+    this.chatPrompt = t.prompt;
+    if (t.mode) {
+      this.chatMode = t.mode;
+    }
+    if (this.effectiveProvider() === 'antigravity' && t.recommendedModel) {
+      this.selectedModel.set(t.recommendedModel);
+      if (this.effortDisabled()) {
+        this.selectedEffort.set('');
+      } else if (t.recommendedEffort) {
+        this.selectedEffort.set(t.recommendedEffort);
+      }
+    }
+    this.contextPreview.set(null);
+    this.toast.info(`Vorlage geladen: ${t.title}`);
+  }
+
+  buildContextOptions(): ContextOptions {
+    return {
+      includePolicies: this.ctxPolicies(),
+      includeMemory: this.ctxMemory(),
+      includeGraph: this.ctxGraph(),
+      includeSSH: this.ctxSSH(),
+    };
+  }
+
+  toggleContextOption(which: 'policies' | 'memory' | 'graph' | 'ssh', checked: boolean): void {
+    switch (which) {
+      case 'policies':
+        this.ctxPolicies.set(checked);
+        break;
+      case 'memory':
+        this.ctxMemory.set(checked);
+        break;
+      case 'graph':
+        this.ctxGraph.set(checked);
+        break;
+      case 'ssh':
+        this.ctxSSH.set(checked);
+        break;
+    }
+    if (this.contextPreview()) {
+      void this.loadContextPreview();
+    }
+  }
+
+  async loadContextPreview(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || this.loadingPreview()) return;
+    this.loadingPreview.set(true);
+    try {
+      const breakdown = await this.api.previewContext(ws.id, {
+        prompt: this.chatPrompt,
+        mode: this.chatMode,
+        layerId: this.targetLayerId || undefined,
+        context: this.buildContextOptions(),
+      });
+      this.contextPreview.set(breakdown);
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Token-Vorschau konnte nicht geladen werden.';
+      this.toast.error(msg);
+    } finally {
+      this.loadingPreview.set(false);
+    }
+  }
+
+  clearComposer(): void {
+    this.chatPrompt = '';
+    this.contextPreview.set(null);
   }
 
   async sendChat(): Promise<void> {
@@ -762,6 +985,7 @@ export class MissionControlComponent {
       const provider = this.effectiveProvider();
       const model = this.selectedModel() || undefined;
       const effort = this.effortDisabled() ? undefined : (this.selectedEffort() || undefined);
+      const context = this.buildContextOptions();
 
       if (this.targetLayerId) {
         await this.api.runLayerJob(ws.id, this.targetLayerId, {
@@ -770,6 +994,7 @@ export class MissionControlComponent {
           effort,
           mode: this.chatMode,
           prompt: this.chatPrompt.trim(),
+          context,
         });
         this.toast.success(`Auftrag direkt an Repo-Agent „${this.targetLayerId}“ übergeben.`);
       } else {
@@ -779,10 +1004,12 @@ export class MissionControlComponent {
           effort,
           mode: this.chatMode,
           prompt: this.chatPrompt.trim(),
+          context,
         });
         this.toast.success('Auftrag an Master-Orchestrator übergeben.');
       }
       this.chatPrompt = '';
+      this.contextPreview.set(null);
       await this.state.refreshWorkspaces();
     } catch (err: unknown) {
       const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Auftrag konnte nicht gestartet werden.';
@@ -812,6 +1039,7 @@ export class MissionControlComponent {
       });
       this.state.upsertPipelineRun(res.run);
       this.chatPrompt = '';
+      this.contextPreview.set(null);
       this.toast.success(`Cross-Repo-Pipeline ${res.run.id} gestartet!`);
       await this.router.navigateByUrl('/pipelines');
     } catch (err: unknown) {
@@ -832,6 +1060,7 @@ export class MissionControlComponent {
         effort: this.effortDisabled() ? undefined : (this.selectedEffort() || undefined),
         mode,
         prompt: '',
+        context: this.buildContextOptions(),
       });
       await this.state.refreshWorkspaces();
       this.toast.success(`Aktion „${mode}“ eingereiht.`);

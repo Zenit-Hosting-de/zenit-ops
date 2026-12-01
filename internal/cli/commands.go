@@ -1,0 +1,633 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/codegraph"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/daemon"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/handoff"
+)
+
+const defaultDaemonPort = 3333
+
+// Run dispatches Zenit Ops CLI subcommands (doctor, graph, optimize, handoff, help / --help-cli).
+// If args is empty, starts with an unrecognized flag (-...), or uses an unknown subcommand,
+// Run returns (false, 0) so cmd/zenit-ops/main.go can fall through to standard flag parsing.
+func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (handled bool, exitCode int) {
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	if len(args) == 0 {
+		return false, 0
+	}
+
+	subcmd := strings.TrimSpace(args[0])
+	if subcmd == "" {
+		return false, 0
+	}
+
+	switch subcmd {
+	case "doctor":
+		return true, runDoctor(args[1:], stdout, stderr, version, dataDir, exec.LookPath)
+	case "graph":
+		return true, runGraph(args[1:], stdout, stderr)
+	case "optimize":
+		return true, runOptimize(args[1:], stdout, stderr)
+	case "handoff":
+		return true, runHandoff(args[1:], stdout, stderr, dataDir)
+	case "help", "--help-cli":
+		return true, runHelp(stdout, version)
+	default:
+		return false, 0
+	}
+}
+
+type toolCheck struct {
+	Binary      string
+	Label       string
+	Optional    bool
+	Found       bool
+	Path        string
+	InstallHint string
+}
+
+func runDoctor(args []string, stdout, stderr io.Writer, version, dataDir string, lookPath func(string) (string, error)) int {
+	port := defaultDaemonPort
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--port" || arg == "-port":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "Fehler: --port benötigt eine Portnummer.")
+				return 2
+			}
+			i++
+			p, err := strconv.Atoi(args[i])
+			if err != nil || p <= 0 || p > 65535 {
+				fmt.Fprintf(stderr, "Fehler: ungültiger Port %q.\n", args[i])
+				return 2
+			}
+			port = p
+		case strings.HasPrefix(arg, "--port="):
+			raw := strings.TrimPrefix(arg, "--port=")
+			p, err := strconv.Atoi(raw)
+			if err != nil || p <= 0 || p > 65535 {
+				fmt.Fprintf(stderr, "Fehler: ungültiger Port %q.\n", raw)
+				return 2
+			}
+			port = p
+		case arg == "--help" || arg == "-h":
+			fmt.Fprintln(stdout, "Verwendung: zenit-ops doctor [--port <port>]")
+			return 0
+		default:
+			fmt.Fprintf(stderr, "Fehler: unbekanntes Argument für doctor: %s\n", arg)
+			return 2
+		}
+	}
+
+	resolvedDataDir := resolveDataDir(dataDir)
+	ver := displayVersion(version)
+
+	aiTools := []toolCheck{
+		{Binary: "agy", Label: "Antigravity CLI"},
+		{Binary: "claude", Label: "Claude Code CLI"},
+		{Binary: "codex", Label: "OpenAI Codex CLI"},
+		{Binary: "gemini", Label: "Gemini CLI"},
+	}
+	devOpsTools := []toolCheck{
+		{
+			Binary:      "git",
+			Label:       "Git VCS",
+			InstallHint: "Git installieren (z.B. `sudo apt install git`, `brew install git` oder `winget install Git.Git`) — erforderlich für Git-Status, Worktrees & Hooks.",
+		},
+		{
+			Binary:      "gh",
+			Label:       "GitHub CLI",
+			InstallHint: "GitHub CLI (`gh`) installieren (https://cli.github.com/) und mit `gh auth login` anmelden für PRs, Issues & CI-Status.",
+		},
+		{
+			Binary:      "kubectl",
+			Label:       "Kubernetes CLI",
+			Optional:    true,
+			InstallHint: "`kubectl` installieren, falls Kubernetes-Cluster, Pods und Logs über Zenit Ops verwaltet werden sollen.",
+		},
+		{
+			Binary:      "graphify",
+			Label:       "Graphify CLI",
+			Optional:    true,
+			InstallHint: "`graphify` ist optional — Zenit Ops bringt eine native Go Code-Knowledge-Graph-Engine mit (lokal & ohne LLM-Kosten).",
+		},
+	}
+
+	foundAICount := 0
+	for i := range aiTools {
+		if p, err := lookPath(aiTools[i].Binary); err == nil {
+			aiTools[i].Found = true
+			aiTools[i].Path = p
+			foundAICount++
+		}
+	}
+	for i := range devOpsTools {
+		if p, err := lookPath(devOpsTools[i].Binary); err == nil {
+			devOpsTools[i].Found = true
+			devOpsTools[i].Path = p
+		}
+	}
+
+	fmt.Fprintf(stdout, "Zenit Ops Doctor (v%s)\n", ver)
+	fmt.Fprintln(stdout, "================================================================")
+
+	fmt.Fprintln(stdout, "\nAI-Agent CLIs:")
+	for _, t := range aiTools {
+		if t.Found {
+			fmt.Fprintf(stdout, "  [OK]       %-10s %-20s %s\n", t.Binary, t.Label, t.Path)
+		} else {
+			fmt.Fprintf(stdout, "  [FEHLT]    %-10s %-20s nicht im PATH gefunden\n", t.Binary, t.Label)
+		}
+	}
+
+	fmt.Fprintln(stdout, "\nDevOps & Graph Tools:")
+	for _, t := range devOpsTools {
+		if t.Found {
+			fmt.Fprintf(stdout, "  [OK]       %-10s %-20s %s\n", t.Binary, t.Label, t.Path)
+		} else if t.Optional {
+			fmt.Fprintf(stdout, "  [OPTIONAL] %-10s %-20s nicht installiert\n", t.Binary, t.Label)
+		} else {
+			fmt.Fprintf(stdout, "  [FEHLT]    %-10s %-20s nicht im PATH gefunden\n", t.Binary, t.Label)
+		}
+	}
+
+	st := daemon.GetStatus(resolvedDataDir, port)
+	dataDirState := "vorhanden"
+	if info, err := os.Stat(resolvedDataDir); err != nil || !info.IsDir() {
+		dataDirState = "noch nicht angelegt (wird beim Start erstellt)"
+	}
+
+	fmt.Fprintln(stdout, "\nSystem & Daemon-Status:")
+	fmt.Fprintf(stdout, "  DataDir:     %s (%s)\n", resolvedDataDir, dataDirState)
+	if st.Running {
+		fmt.Fprintf(stdout, "  Daemon:      läuft (PID %d, Port %d)\n", st.PID, st.Port)
+	} else {
+		fmt.Fprintf(stdout, "  Daemon:      gestoppt (Start mit: zenit-ops --daemon)\n")
+	}
+	fmt.Fprintf(stdout, "  Log-Datei:   %s\n", st.LogPath)
+	if st.AutostartEnabled {
+		fmt.Fprintf(stdout, "  Autostart:   aktiv (%s)\n", st.AutostartMethod)
+	} else {
+		fmt.Fprintf(stdout, "  Autostart:   inaktiv (Aktivieren mit: zenit-ops --install-autostart)\n")
+	}
+
+	var tips []string
+	if foundAICount == 0 {
+		tips = append(tips, "Keine AI-CLI (agy, claude, codex, gemini) im PATH gefunden — installiere mindestens eine Coding-Agent-CLI oder konfiguriere eine Custom-CLI in den Zenit Ops Einstellungen.")
+	}
+	for _, t := range devOpsTools {
+		if !t.Found && t.InstallHint != "" {
+			tips = append(tips, t.InstallHint)
+		}
+	}
+
+	fmt.Fprintln(stdout, "\nHinweise & Empfehlungen:")
+	if len(tips) == 0 {
+		fmt.Fprintln(stdout, "  Alle wichtigen AI- & DevOps-Werkzeuge sind einsatzbereit.")
+	} else {
+		for _, tip := range tips {
+			fmt.Fprintf(stdout, "  - %s\n", tip)
+		}
+	}
+	return 0
+}
+
+func runGraph(args []string, stdout, stderr io.Writer) int {
+	repoArg := "."
+	pathSet := false
+	quiet := false
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--quiet" || arg == "-q":
+			quiet = true
+		case strings.HasPrefix(arg, "--quiet="):
+			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--quiet="))
+			if err != nil {
+				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --quiet: %s\n", arg)
+				return 2
+			}
+			quiet = v
+		case arg == "--help" || arg == "-h":
+			fmt.Fprintln(stdout, "Verwendung: zenit-ops graph [pfad] [--quiet]")
+			return 0
+		case strings.HasPrefix(arg, "-"):
+			fmt.Fprintf(stderr, "Fehler: unbekannte Option für graph: %s\n", arg)
+			return 2
+		default:
+			if pathSet {
+				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
+				return 2
+			}
+			repoArg = arg
+			pathSet = true
+		}
+	}
+
+	absPath, err := resolveExistingDir(repoArg)
+	if err != nil {
+		fmt.Fprintf(stderr, "Fehler: %v\n", err)
+		return 1
+	}
+
+	summary, err := codegraph.BuildGraph(absPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "Fehler beim Aufbau des Code Knowledge Graph: %v\n", err)
+		return 1
+	}
+
+	graphPath, reportPath, err := codegraph.WriteArtifacts(absPath, summary)
+	if err != nil {
+		fmt.Fprintf(stderr, "Fehler beim Schreiben der Graph-Artefakte: %v\n", err)
+		return 1
+	}
+
+	if quiet {
+		return 0
+	}
+
+	fmt.Fprintf(stdout, "Code Knowledge Graph erstellt für: %s\n", absPath)
+	fmt.Fprintf(stdout, "  Dateien:     %d\n", summary.FileCount)
+	fmt.Fprintf(stdout, "  Knoten:      %d\n", summary.NodeCount)
+	fmt.Fprintf(stdout, "  Kanten:      %d\n", summary.EdgeCount)
+	fmt.Fprintf(stdout, "  Subsysteme:  %d\n", summary.SubsystemCount)
+	if summary.EstimatedTokenSavings != "" {
+		fmt.Fprintf(stdout, "  Ersparnis:   %s\n", summary.EstimatedTokenSavings)
+	}
+	if len(summary.GodNodes) > 0 {
+		fmt.Fprintln(stdout, "  Top God Nodes:")
+		limit := min(5, len(summary.GodNodes))
+		for i := 0; i < limit; i++ {
+			n := summary.GodNodes[i]
+			fmt.Fprintf(stdout, "    - %s (%s · Grad %d)\n", n.Label, n.Subsystem, n.Degree)
+		}
+	}
+	fmt.Fprintf(stdout, "  Graph JSON:  %s\n", graphPath)
+	fmt.Fprintf(stdout, "  Report MD:   %s\n", reportPath)
+	return 0
+}
+
+func runOptimize(args []string, stdout, stderr io.Writer) int {
+	repoArg := "."
+	pathSet := false
+	installHook := false
+	rebuildGraph := true
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--hook":
+			installHook = true
+		case strings.HasPrefix(arg, "--hook="):
+			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--hook="))
+			if err != nil {
+				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --hook: %s\n", arg)
+				return 2
+			}
+			installHook = v
+		case arg == "--no-rebuild":
+			rebuildGraph = false
+		case arg == "--help" || arg == "-h":
+			fmt.Fprintln(stdout, "Verwendung: zenit-ops optimize [pfad] [--hook]")
+			return 0
+		case strings.HasPrefix(arg, "-"):
+			fmt.Fprintf(stderr, "Fehler: unbekannte Option für optimize: %s\n", arg)
+			return 2
+		default:
+			if pathSet {
+				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
+				return 2
+			}
+			repoArg = arg
+			pathSet = true
+		}
+	}
+
+	absPath, err := resolveExistingDir(repoArg)
+	if err != nil {
+		fmt.Fprintf(stderr, "Fehler: %v\n", err)
+		return 1
+	}
+
+	before := codegraph.AuditRepo("", "", absPath)
+	res, err := codegraph.OptimizeRepo("", "", absPath, codegraph.OptimizeOptions{
+		InstallGitHook: installHook,
+		RebuildGraph:   rebuildGraph,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "Fehler bei der Repository-Optimierung: %v\n", err)
+		return 1
+	}
+
+	fmt.Fprintf(stdout, "Zenit Ops AI-Repo-Optimierung: %s\n", absPath)
+	fmt.Fprintf(stdout, "  Readiness Score: %d/100 (Note %s) -> %d/100 (Note %s)\n",
+		before.Score, before.Grade, res.Audit.Score, res.Audit.Grade)
+
+	if len(res.Created) > 0 {
+		fmt.Fprintf(stdout, "  Erstellt (%d):\n", len(res.Created))
+		for _, f := range res.Created {
+			fmt.Fprintf(stdout, "    + %s\n", f)
+		}
+	}
+	if len(res.Updated) > 0 {
+		fmt.Fprintf(stdout, "  Aktualisiert (%d):\n", len(res.Updated))
+		for _, f := range res.Updated {
+			fmt.Fprintf(stdout, "    ~ %s\n", f)
+		}
+	}
+	if len(res.Skipped) > 0 {
+		fmt.Fprintf(stdout, "  Unverändert:     %d Datei(en)\n", len(res.Skipped))
+	}
+	if res.Graph != nil {
+		fmt.Fprintf(stdout, "  Code Graph:      %d Knoten, %d Kanten, %d Subsysteme\n",
+			res.Graph.NodeCount, res.Graph.EdgeCount, res.Graph.SubsystemCount)
+	}
+	fmt.Fprintln(stdout, "  Claude-Schutz:   .claude/ und CLAUDE.md blieben strikt geschützt und unverändert.")
+	if res.Message != "" {
+		fmt.Fprintf(stdout, "  Status:          %s\n", res.Message)
+	}
+	return 0
+}
+
+func runHandoff(args []string, stdout, stderr io.Writer, dataDir string) int {
+	repoArg := "."
+	pathSet := false
+	title := ""
+	summary := ""
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--title":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "Fehler: --title benötigt einen Wert.")
+				return 2
+			}
+			i++
+			title = args[i]
+		case strings.HasPrefix(arg, "--title="):
+			title = strings.TrimPrefix(arg, "--title=")
+		case arg == "--summary":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "Fehler: --summary benötigt einen Wert.")
+				return 2
+			}
+			i++
+			summary = args[i]
+		case strings.HasPrefix(arg, "--summary="):
+			summary = strings.TrimPrefix(arg, "--summary=")
+		case arg == "--help" || arg == "-h":
+			fmt.Fprintln(stdout, `Verwendung: zenit-ops handoff [pfad] [--title "..."] [--summary "..."]`)
+			return 0
+		case strings.HasPrefix(arg, "-"):
+			fmt.Fprintf(stderr, "Fehler: unbekannte Option für handoff: %s\n", arg)
+			return 2
+		default:
+			if pathSet {
+				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
+				return 2
+			}
+			repoArg = arg
+			pathSet = true
+		}
+	}
+
+	absPath, err := resolveExistingDir(repoArg)
+	if err != nil {
+		fmt.Fprintf(stderr, "Fehler: %v\n", err)
+		return 1
+	}
+
+	resolvedDataDir := resolveDataDir(dataDir)
+	store, err := handoff.NewStore(resolvedDataDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "Fehler beim Öffnen des Handoff-Stores: %v\n", err)
+		return 1
+	}
+
+	wsID, wsName := resolveWorkspaceIdentity(resolvedDataDir, absPath)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	gitSt := gitops.Status(ctx, absPath)
+
+	changedFiles := make([]string, 0, len(gitSt.ChangedFiles))
+	for _, ch := range gitSt.ChangedFiles {
+		changedFiles = append(changedFiles, fmt.Sprintf("%s (%s)", ch.Path, ch.Status))
+		if len(changedFiles) >= 25 {
+			break
+		}
+	}
+
+	var recentEvents []string
+	if gitSt.LastCommit != nil && gitSt.LastCommit.Short != "" {
+		recentEvents = append(recentEvents, fmt.Sprintf("Letzter Commit (%s): %s", gitSt.LastCommit.Short, gitSt.LastCommit.Subject))
+	}
+
+	var graphHighlights []string
+	if g, gErr := codegraph.LoadOrBuild(absPath); gErr == nil && g != nil {
+		for i, node := range g.GodNodes {
+			if i >= 8 {
+				break
+			}
+			graphHighlights = append(graphHighlights, fmt.Sprintf("%s (%s · Grad %d)", node.Label, node.Subsystem, node.Degree))
+		}
+	}
+
+	rec, err := store.Create(handoff.CreateInput{
+		WorkspaceID:       wsID,
+		WorkspaceName:     wsName,
+		RepoPath:          absPath,
+		Title:             title,
+		Trigger:           handoff.TriggerManual,
+		Branch:            gitSt.Branch,
+		Summary:           summary,
+		ChangedFiles:      changedFiles,
+		RecentEvents:      recentEvents,
+		GraphHighlights:   graphHighlights,
+		SyncToRepoHandoff: true,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "Fehler beim Erstellen des Session-Handoffs: %v\n", err)
+		return 1
+	}
+
+	handoffFile := filepath.Join(absPath, ".agents", "HANDOFF.md")
+	fmt.Fprintf(stdout, "Session-Handoff erstellt:\n")
+	fmt.Fprintf(stdout, "  Handoff-ID:      %s\n", rec.ID)
+	fmt.Fprintf(stdout, "  Titel:           %s\n", rec.Title)
+	if rec.Branch != "" {
+		fmt.Fprintf(stdout, "  Branch:          %s\n", rec.Branch)
+	}
+	fmt.Fprintf(stdout, "  Geändert:        %d Datei(en)\n", len(rec.ChangedFiles))
+	fmt.Fprintf(stdout, "  Graph-Hotspots:  %d Knoten\n", len(rec.GraphHighlights))
+	fmt.Fprintf(stdout, "  Token-Schätzung: ~%d Tokens\n", rec.TokenEstimate)
+	fmt.Fprintf(stdout, "  Synchronisiert:  %s\n", handoffFile)
+	return 0
+}
+
+func runHelp(stdout io.Writer, version string) int {
+	ver := displayVersion(version)
+	fmt.Fprintf(stdout, `Zenit Ops v%s — CLI-Kurzreferenz
+================================================================
+
+CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
+  zenit-ops doctor [--port <port>]
+      Prüft installierte AI-CLIs (agy, claude, codex, gemini), DevOps-Tools
+      (git, gh, kubectl, graphify), DataDir und Daemon-Status.
+
+  zenit-ops graph [pfad] [--quiet]
+      Erzeugt .zenit-graph/graph.json und .zenit-graph/GRAPH_REPORT.md.
+      Mit --quiet ohne Ausgabe bei Erfolg (ideal für .git/hooks/post-commit).
+
+  zenit-ops optimize [pfad] [--hook]
+      Führt die nicht-destruktive 1-Klick AI-Repo-Optimierung aus, zeigt
+      Readiness-Score vorher/nachher und schützt .claude/ & CLAUDE.md strikt.
+      Mit --hook wird zusätzlich der post-commit Refresh-Hook installiert.
+
+  zenit-ops handoff [pfad] [--title "..."] [--summary "..."]
+      Sammelt Live-Git-Status & Code-Graph-Hotspots, speichert ein kompaktes
+      Session-Handoff und synchronisiert .agents/HANDOFF.md.
+
+  zenit-ops help | zenit-ops --help-cli
+      Zeigt diese CLI-Kurzreferenz an.
+
+Server- & Daemon-Flags:
+  --port <port>          HTTP-Port (Standard: 3333)
+  --host <adresse>       Bind-Adresse (Standard: 0.0.0.0)
+  --headless             Kein Desktop-Fenster automatisch öffnen
+  --daemon               Zenit Ops entkoppelt im Hintergrund starten
+  --stop-daemon          Laufenden Hintergrund-Daemon beenden
+  --daemon-status        Status von Hintergrund-Daemon & Autostart anzeigen
+  --install-autostart    OS-Autostart beim Login einrichten
+  --uninstall-autostart  OS-Autostart wieder entfernen
+  --check-update         Auf neue GitHub-Releases prüfen
+  --update               Neuestes Release (SHA256-geprüft) installieren
+  --version              Version ausgeben
+`, ver)
+	return 0
+}
+
+func resolveExistingDir(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		p = "."
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" {
+				p = home
+			} else {
+				p = filepath.Join(home, p[2:])
+			}
+		}
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", fmt.Errorf("ungültiger Pfad %q: %w", raw, err)
+	}
+	clean := filepath.Clean(abs)
+	if config.IsProtectedClaudePath(clean) {
+		return "", config.ErrProtectedPath
+	}
+	info, err := os.Stat(clean)
+	if err != nil {
+		return "", fmt.Errorf("Verzeichnis nicht erreichbar (%s): %w", clean, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("Pfad ist kein Verzeichnis: %s", clean)
+	}
+	return clean, nil
+}
+
+func resolveDataDir(dataDir string) string {
+	if trimmed := strings.TrimSpace(dataDir); trimmed != "" {
+		return trimmed
+	}
+	if def, err := config.DefaultDataDir(); err == nil && strings.TrimSpace(def) != "" {
+		return def
+	}
+	return filepath.Join(".", ".zenit-ops")
+}
+
+func resolveWorkspaceIdentity(dataDir, repoPath string) (wsID, wsName string) {
+	cleanRepo := filepath.Clean(repoPath)
+
+	// Best-effort match against existing Zenit Ops config without creating config.json as a side effect.
+	cfgPath := filepath.Join(dataDir, "config.json")
+	if _, err := os.Stat(cfgPath); err == nil {
+		if cfgStore, err := config.NewStore(dataDir); err == nil {
+			for _, ws := range cfgStore.ListWorkspaces() {
+				if filepath.Clean(ws.Path) == cleanRepo {
+					return ws.ID, ws.Name
+				}
+				for _, layer := range ws.Layers {
+					lp := strings.TrimSpace(layer.Path)
+					if lp == "" {
+						continue
+					}
+					if !filepath.IsAbs(lp) {
+						lp = filepath.Join(ws.Path, lp)
+					}
+					if filepath.Clean(lp) == cleanRepo {
+						return ws.ID, ws.Name
+					}
+				}
+			}
+		}
+	}
+
+	base := filepath.Base(cleanRepo)
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		base = "workspace"
+	}
+	return "cli-" + sanitizeWorkspaceSlug(base), base
+}
+
+func sanitizeWorkspaceSlug(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	slug := strings.Trim(b.String(), "-_")
+	if slug == "" || slug == "." || slug == ".." {
+		return "workspace"
+	}
+	if len(slug) > 48 {
+		slug = slug[:48]
+	}
+	return slug
+}
+
+func displayVersion(version string) string {
+	v := strings.TrimSpace(version)
+	if v == "" {
+		return "dev"
+	}
+	return v
+}

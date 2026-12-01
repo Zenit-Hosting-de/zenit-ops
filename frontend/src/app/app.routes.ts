@@ -3,8 +3,15 @@ import { Routes } from '@angular/router';
 export const routes: Routes = [
   {
     path: '',
-    redirectTo: 'mission-control',
+    redirectTo: 'cockpit',
     pathMatch: 'full',
+  },
+  {
+    path: 'cockpit',
+    loadComponent: () =>
+      import('./features/cockpit/cockpit.component').then(
+        (m) => m.CockpitComponent,
+      ),
   },
   {
     path: 'mission-control',

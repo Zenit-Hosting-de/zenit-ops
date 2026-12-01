@@ -11,6 +11,8 @@ import {
   CodeGraphSummary,
   CodeSearchMatch,
   CodeTodoItem,
+  ContextBreakdown,
+  ContextOptions,
   ContextPressure,
   CustomProviderConfig,
   DaemonStatus,
@@ -57,8 +59,11 @@ import {
   UpdateApplyResult,
   UpdateCheckResult,
   UsageSummary,
+  WorkflowTemplate,
   Workspace,
+  WorkspaceAuditReport,
   WorkspaceMemory,
+  WorkspaceOptimizeReport,
   WorkspaceRuntimeState,
 } from './models';
 
@@ -167,7 +172,15 @@ export class ApiService {
 
   runJob(
     workspaceId: string,
-    payload: { provider?: string; model?: string; effort?: string; mode: string; prompt: string; agentName?: string },
+    payload: {
+      provider?: string;
+      model?: string;
+      effort?: string;
+      mode: string;
+      prompt: string;
+      agentName?: string;
+      context?: ContextOptions;
+    },
   ): Promise<{ job: Job; runtime: WorkspaceRuntimeState }> {
     return firstValueFrom(
       this.http.post<{ job: Job; runtime: WorkspaceRuntimeState }>(`/api/workspaces/${workspaceId}/run`, payload),
@@ -502,7 +515,7 @@ export class ApiService {
   runLayerJob(
     workspaceId: string,
     layerId: string,
-    payload: { provider?: string; model?: string; effort?: string; mode: string; prompt: string },
+    payload: { provider?: string; model?: string; effort?: string; mode: string; prompt: string; context?: ContextOptions },
   ): Promise<{ job: Job; layer: LayerConfig; runtime: WorkspaceRuntimeState }> {
     return firstValueFrom(
       this.http.post<{ job: Job; layer: LayerConfig; runtime: WorkspaceRuntimeState }>(
@@ -836,6 +849,38 @@ export class ApiService {
         `/api/workspaces/${workspaceId}/handoffs/${encodeURIComponent(handoffId)}/resume`,
         payload,
       ),
+    );
+  }
+
+  // --- v0.9.0: Daily Usability — Context Preview, Multi-Repo Optimize & Workflow Playbooks ---
+
+  previewContext(
+    workspaceId: string,
+    payload: { prompt: string; mode?: string; layerId?: string; context?: ContextOptions },
+  ): Promise<ContextBreakdown> {
+    return firstValueFrom(
+      this.http.post<ContextBreakdown>(`/api/workspaces/${workspaceId}/context/preview`, payload),
+    );
+  }
+
+  auditWorkspaceAll(workspaceId: string): Promise<WorkspaceAuditReport> {
+    return firstValueFrom(
+      this.http.get<WorkspaceAuditReport>(`/api/workspaces/${workspaceId}/repo/audit-all`),
+    );
+  }
+
+  optimizeWorkspaceAll(
+    workspaceId: string,
+    payload: { installGitHook?: boolean; rebuildGraph?: boolean } = {},
+  ): Promise<WorkspaceOptimizeReport> {
+    return firstValueFrom(
+      this.http.post<WorkspaceOptimizeReport>(`/api/workspaces/${workspaceId}/repo/optimize-all`, payload),
+    );
+  }
+
+  getWorkflowTemplates(): Promise<{ templates: WorkflowTemplate[] }> {
+    return firstValueFrom(
+      this.http.get<{ templates: WorkflowTemplate[] }>('/api/workflows/templates'),
     );
   }
 }

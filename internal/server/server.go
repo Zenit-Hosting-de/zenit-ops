@@ -194,7 +194,11 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("GET /api/workspaces/{id}/graph/explain", s.handleExplainCodeGraphNode)
 	api.HandleFunc("GET /api/workspaces/{id}/repo/audit", s.handleAuditRepoReadiness)
 	api.HandleFunc("POST /api/workspaces/{id}/repo/optimize", s.handleOptimizeRepo)
+	api.HandleFunc("GET /api/workspaces/{id}/repo/audit-all", s.handleAuditWorkspaceAll)
+	api.HandleFunc("POST /api/workspaces/{id}/repo/optimize-all", s.handleOptimizeWorkspaceAll)
 	api.HandleFunc("GET /api/workspaces/{id}/context/pressure", s.handleGetContextPressure)
+	api.HandleFunc("POST /api/workspaces/{id}/context/preview", s.handlePreviewContext)
+	api.HandleFunc("GET /api/workflows/templates", s.handleWorkflowTemplates)
 	api.HandleFunc("GET /api/workspaces/{id}/handoffs", s.handleListHandoffs)
 	api.HandleFunc("POST /api/workspaces/{id}/handoffs", s.handleCreateHandoff)
 	api.HandleFunc("DELETE /api/workspaces/{id}/handoffs/{handoffId}", s.handleDeleteHandoff)
@@ -540,12 +544,13 @@ func (s *Server) handleRunJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Provider  string `json:"provider"`
-		Model     string `json:"model"`
-		Effort    string `json:"effort"`
-		Mode      string `json:"mode"`
-		Prompt    string `json:"prompt"`
-		AgentName string `json:"agentName"`
+		Provider  string                `json:"provider"`
+		Model     string                `json:"model"`
+		Effort    string                `json:"effort"`
+		Mode      string                `json:"mode"`
+		Prompt    string                `json:"prompt"`
+		AgentName string                `json:"agentName"`
+		Context   runner.ContextOptions `json:"context"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -559,6 +564,7 @@ func (s *Server) handleRunJob(w http.ResponseWriter, r *http.Request) {
 		Prompt:      body.Prompt,
 		AgentName:   body.AgentName,
 		TaskSummary: body.Prompt,
+		Context:     body.Context,
 	})
 	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())

@@ -6,7 +6,7 @@
   <div class="ops-shell">
     <header class="ops-topbar">
       <div class="z-container ops-topbar__inner">
-        <a routerLink="/mission-control" class="ops-brand">
+        <a routerLink="/cockpit" class="ops-brand">
           <span class="ops-brand__mark">Z</span>
           <span class="heading-2">Zenit Ops</span>
           @if (state.wsConnected()) {
@@ -95,7 +95,17 @@
           </a>
 
           <z-sidebar ariaLabel="Module">
-            <z-sidebar-group label="Workstation">
+            <z-sidebar-group label="Alltag">
+              <a
+                zSidebarItem
+                icon="dashboard"
+                routerLink="/cockpit"
+                routerLinkActive
+                #rCockpit="routerLinkActive"
+                [active]="rCockpit.isActive"
+              >
+                Projekt-Cockpit
+              </a>
               <a
                 zSidebarItem
                 icon="hub"
@@ -126,6 +136,19 @@
               >
                 Task-Board
               </a>
+            </z-sidebar-group>
+
+            <z-sidebar-group label="Wissen &amp; Kontext">
+              <a
+                zSidebarItem
+                icon="account_tree"
+                routerLink="/graph"
+                routerLinkActive
+                #rGraph="routerLinkActive"
+                [active]="rGraph.isActive"
+              >
+                Graph, Setup &amp; Handoff
+              </a>
               <a
                 zSidebarItem
                 icon="psychology"
@@ -148,16 +171,6 @@
               </a>
               <a
                 zSidebarItem
-                icon="account_tree"
-                routerLink="/graph"
-                routerLinkActive
-                #rGraph="routerLinkActive"
-                [active]="rGraph.isActive"
-              >
-                Graph, Setup &amp; Handoff
-              </a>
-              <a
-                zSidebarItem
                 icon="gavel"
                 routerLink="/rules"
                 routerLinkActive
@@ -174,11 +187,11 @@
                 #rTelemetry="routerLinkActive"
                 [active]="rTelemetry.isActive"
               >
-                Telemetrie
+                Tokens &amp; Kosten
               </a>
               <a
                 zSidebarItem
-                icon="account_tree"
+                icon="folder_copy"
                 routerLink="/repos"
                 routerLinkActive
                 #rRepos="routerLinkActive"

@@ -153,11 +153,12 @@ func (s *Server) handleRunLayerJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Provider string `json:"provider"`
-		Model    string `json:"model"`
-		Effort   string `json:"effort"`
-		Mode     string `json:"mode"`
-		Prompt   string `json:"prompt"`
+		Provider string                `json:"provider"`
+		Model    string                `json:"model"`
+		Effort   string                `json:"effort"`
+		Mode     string                `json:"mode"`
+		Prompt   string                `json:"prompt"`
+		Context  runner.ContextOptions `json:"context"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json payload")
@@ -192,6 +193,7 @@ func (s *Server) handleRunLayerJob(w http.ResponseWriter, r *http.Request) {
 		AgentName:   "agent:" + layer.ID,
 		LayerID:     layer.ID,
 		TaskSummary: body.Prompt,
+		Context:     body.Context,
 	})
 	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())

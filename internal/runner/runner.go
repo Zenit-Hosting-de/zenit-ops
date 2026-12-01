@@ -60,7 +60,22 @@ type Job struct {
 	Error         string    `json:"error,omitempty"`
 }
 
-// EnqueueOptions configures optional model, effort, layer, and task metadata for a queued job.
+// ContextOptions lets callers selectively toggle injected context layers to save tokens intentionally.
+type ContextOptions struct {
+	IncludePolicies *bool `json:"includePolicies,omitempty"`
+	IncludeMemory   *bool `json:"includeMemory,omitempty"`
+	IncludeGraph    *bool `json:"includeGraph,omitempty"`
+	IncludeSSH      *bool `json:"includeSSH,omitempty"`
+}
+
+func boolOrTrue(b *bool) bool {
+	if b == nil {
+		return true
+	}
+	return *b
+}
+
+// EnqueueOptions configures optional model, effort, layer, context toggles, and task metadata for a queued job.
 type EnqueueOptions struct {
 	Provider    string
 	Model       string
@@ -70,6 +85,7 @@ type EnqueueOptions struct {
 	AgentName   string
 	LayerID     string
 	TaskSummary string
+	Context     ContextOptions
 }
 
 // WorkspaceRuntimeState exposes the live status, active job, and queue of a workspace.
@@ -231,25 +247,34 @@ func (r *Runner) EnqueueWithOptions(ws config.Workspace, opts EnqueueOptions) (*
 	if err != nil {
 		pol = config.DefaultPolicy()
 	}
-	fullPrompt := buildSPOCPrompt(pol, mode, prompt)
+	var fullPrompt string
+	if boolOrTrue(opts.Context.IncludePolicies) {
+		fullPrompt = buildSPOCPrompt(pol, mode, prompt)
+	} else {
+		fullPrompt = prompt
+	}
 	r.mu.Lock()
 	sshStore := r.sshStore
 	memStore := r.memoryStore
 	r.mu.Unlock()
-	if memStore != nil {
-		if ltmBlock := memStore.RenderRelevantPromptBlock(ws.ID, prompt, 3000); ltmBlock != "" {
-			fullPrompt = ltmBlock + "\n" + fullPrompt
+	if boolOrTrue(opts.Context.IncludeMemory) {
+		if memStore != nil {
+			if ltmBlock := memStore.RenderRelevantPromptBlock(ws.ID, prompt, 3000); ltmBlock != "" {
+				fullPrompt = ltmBlock + "\n" + fullPrompt
+			}
+		} else if memBlock := config.RenderMemoryPromptBlock(ws.Path); memBlock != "" {
+			fullPrompt = memBlock + "\n" + fullPrompt
 		}
-	} else if memBlock := config.RenderMemoryPromptBlock(ws.Path); memBlock != "" {
-		fullPrompt = memBlock + "\n" + fullPrompt
 	}
-	if sshStore != nil && len(ws.SSHGroups) > 0 {
+	if boolOrTrue(opts.Context.IncludeSSH) && sshStore != nil && len(ws.SSHGroups) > 0 {
 		if sshBlock := sshStore.RenderAgentSSHContext(ws.SSHGroups, ws.ID, ""); sshBlock != "" {
 			fullPrompt = sshBlock + "\n" + fullPrompt
 		}
 	}
-	if graphBlock := codegraph.RenderPromptGraphBlock(ws.Path, prompt, 1800); graphBlock != "" {
-		fullPrompt = graphBlock + "\n" + fullPrompt
+	if boolOrTrue(opts.Context.IncludeGraph) {
+		if graphBlock := codegraph.RenderPromptGraphBlock(ws.Path, prompt, 1800); graphBlock != "" {
+			fullPrompt = graphBlock + "\n" + fullPrompt
+		}
 	}
 	contextChars := len(fullPrompt) - len(prompt)
 	var contextTokens int64
