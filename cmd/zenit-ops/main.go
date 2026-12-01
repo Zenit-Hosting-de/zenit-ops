@@ -197,6 +197,7 @@ func main() {
 
 	wsRunner.SetSSHStore(sshStore)
 	wsRunner.SetMemoryStore(memStore)
+	wsRunner.SetHandoffStore(handoffStore)
 	pipeEngine.SetSSHStore(sshStore)
 	pipeEngine.SetMemoryStore(memStore)
 	if err := pipeEngine.LoadPersistedRuns(); err != nil {

@@ -1,4 +1,13 @@
-import { ChangeDetectionStrategy, Component, OnInit, computed, inject, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  OnInit,
+  computed,
+  effect,
+  inject,
+  signal,
+  untracked,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   ZAlert,
@@ -18,7 +27,27 @@ import {
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
-import { DaemonStatus, ModelOption, ProviderStatus, UpdateApplyResult } from '../../core/models';
+import {
+  DaemonStatus,
+  MCPInfo,
+  ModelOption,
+  ProviderStatus,
+  UpdateApplyResult,
+} from '../../core/models';
+
+interface MCPClientOption {
+  id: string;
+  label: string;
+  aliases: readonly string[];
+}
+
+const MCP_CLIENTS: readonly MCPClientOption[] = [
+  { id: 'antigravity', label: 'Antigravity', aliases: ['antigravity', 'agy'] },
+  { id: 'claude-code', label: 'Claude Code', aliases: ['claude-code', 'claude', 'claude_code'] },
+  { id: 'codex', label: 'Codex', aliases: ['codex', 'openai-codex'] },
+  { id: 'gemini-cli', label: 'Gemini CLI', aliases: ['gemini-cli', 'gemini', 'gemini_cli'] },
+  { id: 'cursor', label: 'Cursor', aliases: ['cursor'] },
+];
 
 @Component({
   selector: 'app-providers',
@@ -58,6 +87,52 @@ import { DaemonStatus, ModelOption, ProviderStatus, UpdateApplyResult } from '..
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
       align-content: start;
+    }
+
+    .ops-mcp-tools-grid {
+      display: grid;
+      gap: var(--space-2);
+      grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    }
+
+    .ops-mcp-tool-card {
+      display: grid;
+      gap: var(--space-1);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      align-content: start;
+      min-width: 0;
+    }
+
+    .ops-mcp-tool-card__head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+    }
+
+    .ops-mcp-tool-name {
+      color: var(--text);
+      font-weight: 600;
+      word-break: break-all;
+    }
+
+    .ops-mcp-snippet-box {
+      display: grid;
+      gap: var(--space-2);
+      padding-top: var(--space-2);
+      border-top: 1px solid var(--border);
+    }
+
+    .ops-mcp-snippet-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
     }
 
     .ops-provider-grid {
@@ -215,6 +290,108 @@ import { DaemonStatus, ModelOption, ProviderStatus, UpdateApplyResult } from '..
             </p>
           </div>
         </div>
+      </div>
+    </z-panel>
+
+    <!-- Native MCP-Server Integration -->
+    <z-panel title="Native MCP-Server Integration (zenit-ops mcp)">
+      <div class="z-cluster" zPanelActions>
+        @if (mcpInfo(); as info) {
+          <z-badge status="info">{{ info.tools.length }} MCP-Tools</z-badge>
+        }
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          [loading]="loadingMcp()"
+          (click)="loadMcpInfo()"
+        >
+          <z-icon name="refresh" size="sm" />
+          Aktualisieren
+        </button>
+      </div>
+
+      <div class="z-stack">
+        <p class="body-sm z-muted ops-text-reset">
+          Antigravity, Claude Code, Codex, Gemini CLI und Cursor können den Code Knowledge Graph, den
+          Langzeit-Speicher, Handoffs und das Task-Board von Zenit Ops direkt als native MCP-Tools aufrufen.
+        </p>
+
+        @if (mcpInfo(); as info) {
+          <div class="z-cluster">
+            <span class="caption z-mono z-subtle">
+              Befehl: {{ info.command }} {{ info.args.join(' ') }}
+            </span>
+            @if (info.workspacePath) {
+              <span class="caption z-mono z-muted">· {{ info.workspacePath }}</span>
+            }
+          </div>
+
+          @if (info.tools.length > 0) {
+            <div class="ops-mcp-tools-grid">
+              @for (tool of info.tools; track tool.name) {
+                <article class="ops-mcp-tool-card">
+                  <div class="ops-mcp-tool-card__head">
+                    <code class="mono-sm ops-mcp-tool-name">{{ tool.name }}</code>
+                    <z-badge [status]="mcpCategoryStatus(tool.category)">
+                      {{ mcpCategoryLabel(tool.category) }}
+                    </z-badge>
+                  </div>
+                  <p class="caption z-muted ops-text-reset">{{ tool.description }}</p>
+                </article>
+              }
+            </div>
+          }
+
+          <div class="ops-mcp-snippet-box">
+            <div class="ops-mcp-snippet-head">
+              <div class="z-cluster" role="tablist" aria-label="MCP-Client auswählen">
+                @for (client of mcpClients; track client.id) {
+                  <button
+                    [zBtn]="selectedMcpClient() === client.id ? 'primary' : 'secondary'"
+                    size="sm"
+                    type="button"
+                    role="tab"
+                    [attr.aria-selected]="selectedMcpClient() === client.id"
+                    (click)="selectMcpClient(client.id)"
+                  >
+                    {{ client.label }}
+                  </button>
+                }
+              </div>
+
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [disabled]="!selectedMcpSnippet()"
+                (click)="copyMcpSnippet()"
+              >
+                <z-icon
+                  [name]="copiedMcpSnippet() ? 'check_circle' : 'content_copy'"
+                  size="sm"
+                />
+                {{ copiedMcpSnippet() ? 'Kopiert' : 'Konfiguration kopieren' }}
+              </button>
+            </div>
+
+            @if (selectedMcpSnippet(); as snippet) {
+              <pre class="ops-code-box mono-sm">{{ snippet }}</pre>
+            } @else {
+              <p class="caption z-muted ops-text-reset">
+                Für diesen Client ist kein Konfigurations-Snippet hinterlegt.
+              </p>
+            }
+          </div>
+        } @else {
+          <p class="body-sm z-muted ops-text-reset">
+            @if (loadingMcp()) {
+              Lade MCP-Server-Konfiguration und verfügbare Tools…
+            } @else {
+              MCP-Konfiguration konnte noch nicht geladen werden. Klicke oben auf „Aktualisieren“.
+            }
+          </p>
+        }
       </div>
     </z-panel>
 
@@ -442,6 +619,12 @@ export class ProvidersComponent implements OnInit {
   private readonly api = inject(ApiService);
   private readonly toast = inject(ZToast);
 
+  readonly mcpClients = MCP_CLIENTS;
+  readonly mcpInfo = signal<MCPInfo | null>(null);
+  readonly loadingMcp = signal<boolean>(false);
+  readonly selectedMcpClient = signal<string>('antigravity');
+  readonly copiedMcpSnippet = signal<boolean>(false);
+
   readonly scanning = signal(false);
   readonly switchingDefault = signal(false);
   readonly savingCustom = signal(false);
@@ -452,6 +635,29 @@ export class ProvidersComponent implements OnInit {
   readonly updateApplied = signal<UpdateApplyResult | null>(null);
   readonly promptArgsLabel = 'Argumente (nutze {{prompt}} als Platzhalter)';
   readonly promptPlaceholder = '--message {{prompt}}';
+
+  private mcpLoadSeq = 0;
+  private mcpCopyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  readonly selectedMcpSnippet = computed<string>(() => {
+    const info = this.mcpInfo();
+    if (!info?.snippets) return '';
+    const selectedId = this.selectedMcpClient();
+    const direct = info.snippets[selectedId];
+    if (direct) return direct;
+
+    const client = this.mcpClients.find((c) => c.id === selectedId);
+    if (client) {
+      for (const alias of client.aliases) {
+        if (info.snippets[alias]) return info.snippets[alias];
+      }
+      const lowerAliases = new Set(client.aliases.map((a) => a.toLowerCase()));
+      for (const [key, val] of Object.entries(info.snippets)) {
+        if (lowerAliases.has(key.toLowerCase())) return val;
+      }
+    }
+    return '';
+  });
 
   readonly antigravityProvider = computed<ProviderStatus | null>(
     () => this.state.providers().find((p) => p.id === 'antigravity') ?? null,
@@ -468,14 +674,91 @@ export class ProvidersComponent implements OnInit {
   customFlags = '';
   customArgs = '{{prompt}}';
 
+  constructor() {
+    effect(() => {
+      const wsId = this.state.selectedWorkspaceId();
+      untracked(() => {
+        void this.loadMcpInfo(wsId);
+      });
+    });
+  }
+
   async ngOnInit(): Promise<void> {
-    await Promise.all([this.state.refreshProviders(), this.loadDaemon()]);
+    await Promise.all([
+      this.state.refreshProviders(),
+      this.loadDaemon(),
+      this.loadMcpInfo(this.state.selectedWorkspaceId()),
+    ]);
     const info = this.state.systemInfo();
     if (info?.customProvider) {
       this.customLabel = info.customProvider.label || 'Custom CLI';
       this.customCommand = info.customProvider.command || '';
       this.customFlags = (info.customProvider.nonInteractiveFlags ?? []).join(' ');
       this.customArgs = (info.customProvider.args ?? []).join(' ');
+    }
+  }
+
+  async loadMcpInfo(workspaceId = this.state.selectedWorkspaceId()): Promise<void> {
+    const seq = ++this.mcpLoadSeq;
+    this.loadingMcp.set(true);
+    try {
+      const info = await this.api.getMCPInfo(workspaceId);
+      if (seq !== this.mcpLoadSeq) return;
+      this.mcpInfo.set(info);
+    } catch {
+      if (seq !== this.mcpLoadSeq) return;
+      this.mcpInfo.set(null);
+    } finally {
+      if (seq === this.mcpLoadSeq) {
+        this.loadingMcp.set(false);
+      }
+    }
+  }
+
+  selectMcpClient(clientId: string): void {
+    this.selectedMcpClient.set(clientId);
+    this.copiedMcpSnippet.set(false);
+  }
+
+  mcpCategoryLabel(category: string): string {
+    const lower = (category ?? '').toLowerCase();
+    if (lower.includes('graph')) return 'Code-Graph';
+    if (lower.includes('speicher') || lower.includes('memory') || lower.includes('ltm')) {
+      return 'Langzeit-Speicher';
+    }
+    if (lower.includes('handoff')) return 'Handoff';
+    if (lower.includes('task') || lower.includes('board')) return 'Task-Board';
+    return category || 'MCP';
+  }
+
+  mcpCategoryStatus(category: string): ZBadgeStatus {
+    const lower = (category ?? '').toLowerCase();
+    if (lower.includes('graph')) return 'info';
+    if (lower.includes('speicher') || lower.includes('memory') || lower.includes('ltm')) {
+      return 'success';
+    }
+    if (lower.includes('handoff')) return 'warning';
+    return 'neutral';
+  }
+
+  async copyMcpSnippet(): Promise<void> {
+    const snippet = this.selectedMcpSnippet();
+    if (!snippet) return;
+    const clientLabel =
+      this.mcpClients.find((c) => c.id === this.selectedMcpClient())?.label ??
+      this.selectedMcpClient();
+    try {
+      await navigator.clipboard.writeText(snippet);
+      this.copiedMcpSnippet.set(true);
+      if (this.mcpCopyTimer) {
+        clearTimeout(this.mcpCopyTimer);
+      }
+      this.mcpCopyTimer = setTimeout(() => {
+        this.copiedMcpSnippet.set(false);
+      }, 2000);
+      this.toast.success(`MCP-Konfiguration für ${clientLabel} kopiert.`);
+    } catch {
+      this.toast.error('Konfiguration konnte nicht in die Zwischenablage kopiert werden.');
     }
   }
 

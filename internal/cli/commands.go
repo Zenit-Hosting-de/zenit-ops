@@ -17,11 +17,12 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/daemon"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/handoff"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/mcp"
 )
 
 const defaultDaemonPort = 3333
 
-// Run dispatches Zenit Ops CLI subcommands (doctor, graph, optimize, handoff, help / --help-cli).
+// Run dispatches Zenit Ops CLI subcommands (doctor, graph, optimize, handoff, mcp, mcp-config, help / --help-cli).
 // If args is empty, starts with an unrecognized flag (-...), or uses an unknown subcommand,
 // Run returns (false, 0) so cmd/zenit-ops/main.go can fall through to standard flag parsing.
 func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (handled bool, exitCode int) {
@@ -49,6 +50,10 @@ func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (hand
 		return true, runOptimize(args[1:], stdout, stderr)
 	case "handoff":
 		return true, runHandoff(args[1:], stdout, stderr, dataDir)
+	case "mcp":
+		return true, runMCP(args[1:], os.Stdin, stdout, stderr, version, dataDir)
+	case "mcp-config":
+		return true, runMCPConfig(args[1:], stdout, stderr)
 	case "help", "--help-cli":
 		return true, runHelp(stdout, version)
 	default:
@@ -487,6 +492,121 @@ func runHandoff(args []string, stdout, stderr io.Writer, dataDir string) int {
 	return 0
 }
 
+func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, version, dataDir string) int {
+	var workspacePath, workspaceID string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--workspace" || arg == "-w":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "Fehler: --workspace benötigt einen Pfad.")
+				return 2
+			}
+			i++
+			workspacePath = args[i]
+		case strings.HasPrefix(arg, "--workspace="):
+			workspacePath = strings.TrimPrefix(arg, "--workspace=")
+		case arg == "--workspace-id":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "Fehler: --workspace-id benötigt eine ID.")
+				return 2
+			}
+			i++
+			workspaceID = args[i]
+		case strings.HasPrefix(arg, "--workspace-id="):
+			workspaceID = strings.TrimPrefix(arg, "--workspace-id=")
+		case arg == "--help" || arg == "-h":
+			fmt.Fprintln(stdout, "Verwendung: zenit-ops mcp [--workspace <pfad>] [--workspace-id <id>]")
+			return 0
+		case !strings.HasPrefix(arg, "-") && workspacePath == "":
+			workspacePath = arg
+		default:
+			fmt.Fprintf(stderr, "Fehler: unbekanntes Argument %q für 'mcp'.\n", arg)
+			return 2
+		}
+	}
+	if strings.TrimSpace(workspacePath) == "" {
+		workspacePath = "."
+	}
+	absPath, err := filepath.Abs(workspacePath)
+	if err != nil {
+		fmt.Fprintf(stderr, "Fehler: ungültiger Workspace-Pfad: %v\n", err)
+		return 1
+	}
+
+	srv, err := mcp.NewServer(mcp.Options{
+		DataDir:       resolveDataDir(dataDir),
+		WorkspacePath: absPath,
+		WorkspaceID:   workspaceID,
+		Version:       displayVersion(version),
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "Fehler beim Starten des MCP-Servers: %v\n", err)
+		return 1
+	}
+	if err := srv.ServeStdio(context.Background(), stdin, stdout); err != nil {
+		fmt.Fprintf(stderr, "MCP-Server Fehler: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func runMCPConfig(args []string, stdout, stderr io.Writer) int {
+	var targetPath, client string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--client" || arg == "-c":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "Fehler: --client benötigt einen Namen (antigravity, claude-code, codex, gemini-cli, cursor).")
+				return 2
+			}
+			i++
+			client = strings.ToLower(strings.TrimSpace(args[i]))
+		case strings.HasPrefix(arg, "--client="):
+			client = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(arg, "--client=")))
+		case arg == "--help" || arg == "-h":
+			fmt.Fprintln(stdout, "Verwendung: zenit-ops mcp-config [pfad] [--client antigravity|claude-code|codex|gemini-cli|cursor]")
+			return 0
+		case !strings.HasPrefix(arg, "-") && targetPath == "":
+			targetPath = arg
+		default:
+			fmt.Fprintf(stderr, "Fehler: unbekanntes Argument %q für 'mcp-config'.\n", arg)
+			return 2
+		}
+	}
+	if strings.TrimSpace(targetPath) == "" {
+		targetPath = "."
+	}
+	absPath, err := filepath.Abs(targetPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "Fehler: ungültiger Pfad: %v\n", err)
+		return 1
+	}
+	exePath, err := os.Executable()
+	if err != nil || strings.TrimSpace(exePath) == "" {
+		exePath = "zenit-ops"
+	}
+	info := mcp.BuildInfo(exePath, absPath)
+	if client != "" {
+		snippet, ok := info.Snippets[client]
+		if !ok {
+			fmt.Fprintf(stderr, "Fehler: unbekannter Client %q (verfügbar: antigravity, claude-code, codex, gemini-cli, cursor).\n", client)
+			return 2
+		}
+		fmt.Fprintln(stdout, snippet)
+		return 0
+	}
+	fmt.Fprintf(stdout, "Zenit Ops MCP-Server Konfiguration für %s\n", absPath)
+	fmt.Fprintln(stdout, "================================================================")
+	for _, key := range []string{"antigravity", "claude-code", "codex", "gemini-cli", "cursor"} {
+		if snippet, ok := info.Snippets[key]; ok {
+			fmt.Fprintf(stdout, "\n[%s]\n%s\n", key, snippet)
+		}
+	}
+	return 0
+}
+
 func runHelp(stdout io.Writer, version string) int {
 	ver := displayVersion(version)
 	fmt.Fprintf(stdout, `Zenit Ops v%s — CLI-Kurzreferenz
@@ -509,6 +629,13 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
   zenit-ops handoff [pfad] [--title "..."] [--summary "..."]
       Sammelt Live-Git-Status & Code-Graph-Hotspots, speichert ein kompaktes
       Session-Handoff und synchronisiert .agents/HANDOFF.md.
+
+  zenit-ops mcp [--workspace <pfad>]
+      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (9 Tools für
+      Code-Graph, Langzeit-Speicher, Handoffs & Kanban-Tasks).
+
+  zenit-ops mcp-config [pfad] [--client antigravity|claude-code|codex|gemini-cli|cursor]
+      Gibt fertige MCP-Konfigurations-Snippets zum Einfügen aus.
 
   zenit-ops help | zenit-ops --help-cli
       Zeigt diese CLI-Kurzreferenz an.

@@ -7,7 +7,7 @@ import {
   signal,
   untracked,
 } from '@angular/core';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import {
   ZAlert,
   ZAlertAction,
@@ -35,6 +35,8 @@ import {
   HandoffRecord,
   LayerAuditEntry,
   ProjectTask,
+  QualityCheckResult,
+  QualityReport,
   WorkspaceAuditReport,
   WorkspaceOptimizeReport,
 } from '../../core/models';
@@ -402,6 +404,72 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
       margin: 0;
       color: var(--text-muted);
     }
+
+    .cp-quality-summary {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-3);
+      padding: var(--space-3) var(--space-4);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--success);
+      border-radius: var(--radius-md);
+      margin-bottom: var(--space-4);
+    }
+
+    .cp-quality-summary--failed {
+      background: var(--danger-subtle);
+      border-left-color: var(--danger);
+    }
+
+    .cp-quality-list {
+      display: grid;
+      gap: var(--space-3);
+    }
+
+    .cp-quality-row {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3) var(--space-4);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--success);
+      border-radius: var(--radius-md);
+      min-width: 0;
+    }
+
+    .cp-quality-row--failed {
+      background: var(--danger-subtle);
+      border-left-color: var(--danger);
+    }
+
+    .cp-quality-row__head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: var(--space-3);
+    }
+
+    .cp-quality-row__info {
+      display: grid;
+      gap: var(--space-1);
+      min-width: 0;
+    }
+
+    .cp-quality-row__actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-2);
+      flex-shrink: 0;
+    }
+
+    .cp-quality-output {
+      padding-top: var(--space-2);
+    }
   `,
   template: `
     <div class="ops-page">
@@ -661,7 +729,173 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
           </div>
         </z-panel>
 
-        <!-- 4. Multi-Repo Readiness Matrix -->
+        <!-- 4. Qualitäts-Check (Tests & Builds über alle Repos) -->
+        <z-panel title="Qualitäts-Check (Tests &amp; Builds über alle Repos)" headingLevel="2">
+          <div class="z-cluster" zPanelActions>
+            @if (qualityReport(); as qr) {
+              <z-badge [status]="qr.passed ? 'success' : 'danger'" [dot]="true">
+                {{ qr.passed ? 'Bestanden' : 'Fehlgeschlagen' }}
+              </z-badge>
+              <z-badge [status]="qr.failedChecks > 0 ? 'danger' : 'success'">
+                {{ qr.passedChecks }} / {{ qr.totalChecks }}
+              </z-badge>
+            }
+            <button
+              zBtn="primary"
+              size="sm"
+              type="button"
+              [loading]="runningQuality()"
+              [disabled]="runningQuality()"
+              (click)="runQualityChecks()"
+            >
+              <z-icon name="fact_check" size="sm" />
+              Alle Checks starten
+            </button>
+          </div>
+
+          @if (qualityError(); as qErr) {
+            <div style="margin-bottom: var(--space-3);">
+              <z-alert status="danger" title="Qualitäts-Check fehlgeschlagen" icon="error">
+                {{ qErr }}
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  zAlertAction
+                  [loading]="runningQuality()"
+                  (click)="runQualityChecks()"
+                >
+                  Erneut versuchen
+                </button>
+              </z-alert>
+            </div>
+          }
+
+          @if (qualityReport(); as qr) {
+            <div
+              class="cp-quality-summary"
+              [class.cp-quality-summary--failed]="!qr.passed"
+              role="status"
+            >
+              <div class="z-cluster">
+                <z-badge [status]="qr.passed ? 'success' : 'danger'" [dot]="true">
+                  {{ qr.passed ? 'Bestanden' : 'Fehlgeschlagen' }}
+                </z-badge>
+                <z-badge [status]="qr.failedChecks > 0 ? 'warning' : 'success'">
+                  {{ qr.passedChecks }} / {{ qr.totalChecks }} bestanden
+                </z-badge>
+                @if (qr.failedChecks > 0) {
+                  <z-badge status="danger">
+                    {{ qr.failedChecks }} fehlgeschlagen
+                  </z-badge>
+                }
+                <z-badge status="neutral">
+                  Laufzeit {{ formatDurationSec(qr.durationSec) }}
+                </z-badge>
+              </div>
+              <span class="caption z-mono z-muted">
+                Stand: {{ formatTimestamp(qr.createdAt) }}
+              </span>
+            </div>
+
+            @if (qr.checks.length === 0) {
+              <z-empty-state title="Keine automatischen Checks erkannt">
+                In den verbundenen Repositories wurden keine unterstützten Test- oder Build-Skripte gefunden.
+                <button
+                  zBtn="secondary"
+                  type="button"
+                  zEmptyAction
+                  [loading]="runningQuality()"
+                  (click)="runQualityChecks()"
+                >
+                  Erneut prüfen
+                </button>
+              </z-empty-state>
+            } @else {
+              <div class="cp-quality-list">
+                @for (check of qr.checks; track check.id) {
+                  <article
+                    class="cp-quality-row"
+                    [class.cp-quality-row--failed]="!check.passed"
+                  >
+                    <div class="cp-quality-row__head">
+                      <div class="cp-quality-row__info">
+                        <div class="z-cluster">
+                          <span class="title-sm">{{ check.layerName }}</span>
+                          @if (check.stack) {
+                            <z-badge status="info">{{ check.stack }}</z-badge>
+                          }
+                          <z-badge [status]="check.passed ? 'success' : 'danger'" [dot]="true">
+                            {{ check.passed ? 'Bestanden' : 'Fehlgeschlagen' }}
+                          </z-badge>
+                          <span class="caption z-mono z-muted">
+                            {{ formatDurationSec(check.durationSec) }}
+                          </span>
+                          @if (!check.passed) {
+                            <span class="caption z-mono z-subtle">
+                              Exit {{ check.exitCode }}
+                            </span>
+                          }
+                        </div>
+
+                        <div class="z-cluster">
+                          <span class="body-sm">{{ check.name }}</span>
+                          <code class="mono-sm cp-cli-cmd">{{ check.command }}</code>
+                        </div>
+                      </div>
+
+                      <div class="cp-quality-row__actions">
+                        @if (!check.passed) {
+                          <button
+                            zBtn="primary"
+                            size="sm"
+                            type="button"
+                            [loading]="autofixingCheckId() === check.id"
+                            [disabled]="autofixingCheckId() !== ''"
+                            (click)="autofixCheck(check)"
+                          >
+                            <z-icon name="auto_fix_high" size="sm" />
+                            Mit KI fixen
+                          </button>
+                        }
+                      </div>
+                    </div>
+
+                    @if (check.output || !check.passed) {
+                      <z-disclosure
+                        [title]="check.passed ? 'Ausgabe anzeigen' : 'Fehlerausgabe anzeigen'"
+                        [summary]="check.command"
+                        [open]="isQualityCheckOpen(check)"
+                        (openChange)="setQualityCheckOpen(check.id, $event)"
+                      >
+                        <div class="cp-quality-output">
+                          <pre class="ops-pipe-log mono-sm">{{ check.output || '(Keine Konsolenausgabe erfasst)' }}</pre>
+                        </div>
+                      </z-disclosure>
+                    }
+                  </article>
+                }
+              </div>
+            }
+          } @else {
+            <z-empty-state title="Noch kein Qualitäts-Check ausgeführt">
+              Starte einen übergreifenden Test- &amp; Build-Lauf über alle verknüpften Repositories, um Fehler sofort zu erkennen und per 1-Klick mit KI zu beheben.
+              <button
+                zBtn="primary"
+                type="button"
+                zEmptyAction
+                [loading]="runningQuality()"
+                [disabled]="runningQuality()"
+                (click)="runQualityChecks()"
+              >
+                <z-icon name="fact_check" size="sm" />
+                Alle Checks starten
+              </button>
+            </z-empty-state>
+          }
+        </z-panel>
+
+        <!-- 5. Multi-Repo Readiness Matrix -->
         <z-panel title="Multi-Repo Readiness Matrix" headingLevel="2">
           <div class="z-cluster" zPanelActions>
             @if (auditAll(); as a) {
@@ -871,6 +1105,7 @@ export class CockpitComponent {
   readonly state = inject(WorkstationStateService);
   private readonly api = inject(ApiService);
   private readonly toast = inject(ZToast);
+  private readonly router = inject(Router);
 
   readonly playbooks = PLAYBOOKS;
   readonly dailyLoopSteps = DAILY_LOOP_STEPS;
@@ -879,6 +1114,7 @@ export class CockpitComponent {
   readonly auditAll = signal<WorkspaceAuditReport | null>(null);
   readonly pressure = signal<ContextPressure | null>(null);
   readonly tasks = signal<ProjectTask[]>([]);
+  readonly qualityReport = signal<QualityReport | null>(null);
   readonly lastOptimizeResult = signal<WorkspaceOptimizeReport | null>(null);
   readonly lastHandoff = signal<HandoffRecord | null>(null);
 
@@ -886,7 +1122,11 @@ export class CockpitComponent {
   readonly optimizingAll = signal<boolean>(false);
   readonly optimizingLayerId = signal<string>('');
   readonly creatingHandoff = signal<boolean>(false);
+  readonly runningQuality = signal<boolean>(false);
+  readonly autofixingCheckId = signal<string>('');
   readonly auditError = signal<string>('');
+  readonly qualityError = signal<string>('');
+  readonly expandedQualityChecks = signal<Record<string, boolean>>({});
   readonly cliDisclosureOpen = signal<boolean>(true);
   readonly copiedCommand = signal<string>('');
 
@@ -985,13 +1225,16 @@ export class CockpitComponent {
 
   private onWorkspaceChanged(wsId: string): void {
     this.auditError.set('');
+    this.qualityError.set('');
     this.lastOptimizeResult.set(null);
     this.lastHandoff.set(null);
+    this.expandedQualityChecks.set({});
 
     if (!wsId) {
       this.auditAll.set(null);
       this.pressure.set(null);
       this.tasks.set([]);
+      this.qualityReport.set(null);
       return;
     }
 
@@ -1012,10 +1255,11 @@ export class CockpitComponent {
     this.loadingDashboard.set(true);
     this.auditError.set('');
 
-    const [auditRes, pressureRes, tasksRes] = await Promise.allSettled([
+    const [auditRes, pressureRes, tasksRes, qualityRes] = await Promise.allSettled([
       this.api.auditWorkspaceAll(workspaceId),
       this.api.getContextPressure(workspaceId),
       this.api.listTasks(workspaceId),
+      this.api.getLatestQuality(workspaceId),
     ]);
 
     if (seq !== this.loadSeq) {
@@ -1043,7 +1287,87 @@ export class CockpitComponent {
       this.tasks.set([]);
     }
 
+    if (qualityRes.status === 'fulfilled') {
+      this.applyQualityReport(qualityRes.value.report ?? null);
+    } else {
+      this.qualityReport.set(null);
+    }
+
     this.loadingDashboard.set(false);
+  }
+
+  private applyQualityReport(report: QualityReport | null): void {
+    this.qualityReport.set(report);
+    if (!report) {
+      this.expandedQualityChecks.set({});
+      return;
+    }
+    const nextOpen: Record<string, boolean> = {};
+    for (const check of report.checks ?? []) {
+      if (!check.passed) {
+        nextOpen[check.id] = true;
+      }
+    }
+    this.expandedQualityChecks.set(nextOpen);
+  }
+
+  async runQualityChecks(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || this.runningQuality()) return;
+
+    this.runningQuality.set(true);
+    this.qualityError.set('');
+    try {
+      const res = await this.api.runQualityChecks(ws.id);
+      this.applyQualityReport(res.report);
+      if (res.report.passed) {
+        this.toast.success(
+          `Alle ${res.report.passedChecks}/${res.report.totalChecks} Checks bestanden (${this.formatDurationSec(res.report.durationSec)}).`,
+        );
+      } else {
+        this.toast.error(
+          `${res.report.failedChecks} von ${res.report.totalChecks} Checks fehlgeschlagen.`,
+        );
+      }
+    } catch (err: unknown) {
+      const msg = this.extractError(err, 'Qualitäts-Checks konnten nicht ausgeführt werden.');
+      this.qualityError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.runningQuality.set(false);
+    }
+  }
+
+  async autofixCheck(check: QualityCheckResult): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || this.autofixingCheckId()) return;
+
+    this.autofixingCheckId.set(check.id);
+    try {
+      await this.api.autofixQualityCheck(ws.id, {
+        checkId: check.id,
+        layerId: check.layerId,
+      });
+      this.toast.success(
+        `KI-Autofix für „${check.layerName} · ${check.name}“ gestartet — weiter zur Mission Control.`,
+      );
+      void this.state.refreshWorkspaces();
+      await this.router.navigateByUrl('/mission-control');
+    } catch (err: unknown) {
+      this.toast.error(
+        this.extractError(err, `KI-Autofix für „${check.name}“ konnte nicht gestartet werden.`),
+      );
+    } finally {
+      this.autofixingCheckId.set('');
+    }
+  }
+
+  isQualityCheckOpen(check: QualityCheckResult): boolean {
+    return Boolean(this.expandedQualityChecks()[check.id]);
+  }
+
+  setQualityCheckOpen(checkId: string, open: boolean): void {
+    this.expandedQualityChecks.update((prev) => ({ ...prev, [checkId]: open }));
   }
 
   async optimizeAll(): Promise<void> {
@@ -1179,6 +1503,31 @@ export class CockpitComponent {
       return `${mins}\u00a0Min.`;
     }
     return `${this.decimalFmt.format(hours)}\u00a0Std.`;
+  }
+
+  formatDurationSec(seconds: number | undefined | null): string {
+    if (seconds === undefined || seconds === null || !Number.isFinite(seconds) || seconds < 0) {
+      return '0\u00a0s';
+    }
+    if (seconds < 60) {
+      return `${this.decimalFmt.format(seconds)}\u00a0s`;
+    }
+    const mins = Math.floor(seconds / 60);
+    const rem = Math.round(seconds % 60);
+    return rem > 0 ? `${mins}\u00a0m\u00a0${rem}\u00a0s` : `${mins}\u00a0m`;
+  }
+
+  formatTimestamp(ts: string | undefined | null): string {
+    if (!ts) return '—';
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return ts;
+    return d.toLocaleString('de-DE', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
   }
 
   clampPercent(value: number): number {

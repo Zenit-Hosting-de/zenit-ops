@@ -34,6 +34,7 @@ import {
   LayerConfig,
   LayerRepoStatus,
   LinkedPRsResult,
+  MCPInfo,
   MemoryEntry,
   MemoryEntryType,
   PipelineReview,
@@ -42,6 +43,7 @@ import {
   ProjectBlueprint,
   ProjectTask,
   ProviderStatus,
+  QualityReport,
   ReleasePlan,
   RepoAuditResult,
   RepoOptimizeResult,
@@ -881,6 +883,46 @@ export class ApiService {
   getWorkflowTemplates(): Promise<{ templates: WorkflowTemplate[] }> {
     return firstValueFrom(
       this.http.get<{ templates: WorkflowTemplate[] }>('/api/workflows/templates'),
+    );
+  }
+
+  // --- v0.10.0: Cross-Repo Quality Gate, Native MCP Info & Persistent Job History ---
+
+  getLatestQuality(workspaceId: string): Promise<{ report: QualityReport | null }> {
+    return firstValueFrom(
+      this.http.get<{ report: QualityReport | null }>(`/api/workspaces/${workspaceId}/quality/latest`),
+    );
+  }
+
+  runQualityChecks(
+    workspaceId: string,
+    payload: { layerId?: string } = {},
+  ): Promise<{ report: QualityReport }> {
+    return firstValueFrom(
+      this.http.post<{ report: QualityReport }>(`/api/workspaces/${workspaceId}/quality/run`, payload),
+    );
+  }
+
+  autofixQualityCheck(
+    workspaceId: string,
+    payload: { checkId?: string; layerId?: string; provider?: string; model?: string; effort?: string },
+  ): Promise<{ job: Job; runtime: WorkspaceRuntimeState }> {
+    return firstValueFrom(
+      this.http.post<{ job: Job; runtime: WorkspaceRuntimeState }>(
+        `/api/workspaces/${workspaceId}/quality/autofix`,
+        payload,
+      ),
+    );
+  }
+
+  getMCPInfo(workspaceId = ''): Promise<MCPInfo> {
+    const q = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : '';
+    return firstValueFrom(this.http.get<MCPInfo>(`/api/mcp/info${q}`));
+  }
+
+  getJobHistory(workspaceId: string, limit = 30): Promise<{ jobs: Job[] }> {
+    return firstValueFrom(
+      this.http.get<{ jobs: Job[] }>(`/api/workspaces/${workspaceId}/jobs/history?limit=${limit}`),
     );
   }
 }

@@ -276,6 +276,9 @@ func (r *Runner) EnqueueWithOptions(ws config.Workspace, opts EnqueueOptions) (*
 			fullPrompt = graphBlock + "\n" + fullPrompt
 		}
 	}
+	if mode != "handoff" {
+		_, _ = r.MaybeAutoHandoff(ws, model)
+	}
 	contextChars := len(fullPrompt) - len(prompt)
 	var contextTokens int64
 	if contextChars > 0 {
@@ -385,9 +388,12 @@ func (r *Runner) processLane(workspaceID string, lane *workspaceLane) {
 		job.Status = status
 		job.Error = errMsg
 		job.FinishedAt = finishedAt
+		finishedSnap := *job
 		lane.active = nil
 		lane.activeCancel = nil
 		lane.mu.Unlock()
+
+		r.RecordJobHistory(finishedSnap)
 	}
 }
 

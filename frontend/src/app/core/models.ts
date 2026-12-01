@@ -970,4 +970,48 @@ export interface WorkflowTemplate {
   prompt: string;
 }
 
+// --- v0.10.0: Cross-Repo Quality Gate & Native MCP Server ---
+
+export interface QualityCheckResult {
+  id: string;
+  layerId: string;
+  layerName: string;
+  repoPath: string;
+  stack: string;
+  name: string;
+  command: string;
+  passed: boolean;
+  exitCode: number;
+  durationSec: number;
+  output: string;
+}
+
+export interface QualityReport {
+  id: string;
+  workspaceId: string;
+  workspaceName: string;
+  passed: boolean;
+  totalChecks: number;
+  passedChecks: number;
+  failedChecks: number;
+  durationSec: number;
+  createdAt: string;
+  checks: QualityCheckResult[];
+}
+
+export interface MCPToolInfo {
+  name: string;
+  category: string;
+  description: string;
+}
+
+export interface MCPInfo {
+  command: string;
+  args: string[];
+  workspacePath: string;
+  tools: MCPToolInfo[];
+  snippets: Record<string, string>;
+}
+
+
 

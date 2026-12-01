@@ -35,6 +35,7 @@ import {
   ContextBreakdown,
   ContextOptions,
   ContextPressure,
+  Job,
   ModelOption,
   WorkflowTemplate,
 } from '../../core/models';
@@ -488,10 +489,10 @@ import {
             </div>
           </z-panel>
 
-          <z-panel title="Harness-Dateien & Subagents">
+          <z-panel title="Harness-Dateien, Subagents &amp; Job-Historie">
             <button zBtn="ghost" size="sm" zPanelActions (click)="loadDocs(ws.id)">Neu laden</button>
 
-            <z-tab-group ariaLabel="Harness-Dokumente" [(value)]="activeDocTab">
+            <z-tab-group ariaLabel="Harness-Dokumente und Job-Historie" [(value)]="activeDocTab">
               <z-tab-panel value="handoff" label="HANDOFF.md">
                 <div class="z-stack" style="padding-top: var(--space-3);">
                   <textarea
@@ -568,6 +569,101 @@ import {
                   }
                 </div>
               </z-tab-panel>
+
+              <z-tab-panel value="history" label="Job-Historie">
+                <div class="z-stack" style="padding-top: var(--space-3);">
+                  <div class="mc-history-head">
+                    <div class="z-cluster">
+                      <span class="caption z-muted">Letzte gespeicherte Läufe</span>
+                      <z-badge status="neutral">{{ jobHistory().length }}</z-badge>
+                    </div>
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      [loading]="loadingJobHistory()"
+                      (click)="refreshJobHistory()"
+                    >
+                      <z-icon name="refresh" size="sm" />
+                      Aktualisieren
+                    </button>
+                  </div>
+
+                  @if (jobHistory().length === 0) {
+                    <p class="body-sm z-muted" style="margin: 0;">
+                      Noch keine gespeicherten Jobs in diesem Workspace. Starte links eine Session oder Arbeitsrunde.
+                    </p>
+                  } @else {
+                    <div class="mc-history-list">
+                      @for (job of jobHistory(); track job.id) {
+                        <article
+                          class="mc-history-item"
+                          [class.mc-history-item--failed]="job.status === 'FAILED'"
+                        >
+                          <div class="mc-history-item__top">
+                            <div class="z-cluster">
+                              <z-badge [status]="jobStatusBadge(job.status)" [dot]="true">
+                                {{ job.status }}
+                              </z-badge>
+                              <z-badge status="neutral">{{ job.mode || 'chat' }}</z-badge>
+                              <span class="title-sm">{{ job.agentName || 'master' }}</span>
+                              <span class="caption z-mono z-subtle">{{ job.provider }}</span>
+                            </div>
+                            <span class="caption z-mono z-muted">
+                              {{ formatDateTime(job.createdAt) }}
+                              @if (formatJobDuration(job); as dur) {
+                                · {{ dur }}
+                              }
+                            </span>
+                          </div>
+
+                          @if (job.model || job.effort) {
+                            <div class="z-cluster">
+                              @if (job.model) {
+                                <z-badge [status]="modelBadgeStatus(job.model)">{{ job.model }}</z-badge>
+                              }
+                              @if (job.effort) {
+                                <z-badge status="neutral">{{ job.effort }}</z-badge>
+                              }
+                            </div>
+                          }
+
+                          @if (jobSummary(job); as summary) {
+                            <p class="body-sm mc-history-summary" [title]="summary">
+                              {{ summary }}
+                            </p>
+                          }
+
+                          @if (job.error) {
+                            <p class="caption mc-history-error">{{ job.error }}</p>
+                          }
+
+                          <div class="z-cluster">
+                            <button
+                              zBtn="secondary"
+                              size="sm"
+                              type="button"
+                              (click)="replayJob(job)"
+                            >
+                              <z-icon name="replay" size="sm" />
+                              Wiederholen
+                            </button>
+                            <button
+                              zBtn="primary"
+                              size="sm"
+                              type="button"
+                              (click)="escalateJobWithNeon(job)"
+                            >
+                              <z-icon name="bolt" size="sm" />
+                              Mit Neon eskalieren
+                            </button>
+                          </div>
+                        </article>
+                      }
+                    </div>
+                  }
+                </div>
+              </z-tab-panel>
             </z-tab-group>
           </z-panel>
         </div>
@@ -637,6 +733,63 @@ import {
       gap: var(--space-1);
       min-width: 0;
     }
+
+    .mc-history-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+    }
+
+    .mc-history-list {
+      display: grid;
+      gap: var(--space-2);
+      max-height: calc(var(--space-9) * 5.2);
+      overflow-y: auto;
+    }
+
+    .mc-history-item {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      min-width: 0;
+    }
+
+    .mc-history-item--failed {
+      border-left: 3px solid var(--danger);
+    }
+
+    .mc-history-item__top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+    }
+
+    .mc-history-summary {
+      margin: 0;
+      color: var(--text);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      word-break: break-word;
+    }
+
+    .mc-history-error {
+      margin: 0;
+      padding: var(--space-2);
+      background: var(--danger-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--danger);
+      word-break: break-word;
+    }
   `,
 })
 export class MissionControlComponent {
@@ -673,6 +826,8 @@ export class MissionControlComponent {
   readonly subagents = signal<AgentFile[]>([]);
   readonly selectedAgentName = signal<string>('');
   readonly selectedAgentContent = signal<string>('');
+  readonly jobHistory = signal<Job[]>([]);
+  readonly loadingJobHistory = signal<boolean>(false);
   newAgentName = '';
 
   readonly effectiveProvider = computed<string>(() => {
@@ -813,16 +968,19 @@ export class MissionControlComponent {
   }
 
   async loadDocs(workspaceId: string): Promise<void> {
+    this.loadingJobHistory.set(true);
     try {
-      const [h, c, a, pressure] = await Promise.all([
-        this.api.readDoc(workspaceId, 'HANDOFF.md'),
-        this.api.readDoc(workspaceId, 'CONTRACTS.md'),
-        this.api.listSubagents(workspaceId),
+      const [h, c, a, pressure, history] = await Promise.all([
+        this.api.readDoc(workspaceId, 'HANDOFF.md').catch(() => ({ name: 'HANDOFF.md', content: '' })),
+        this.api.readDoc(workspaceId, 'CONTRACTS.md').catch(() => ({ name: 'CONTRACTS.md', content: '' })),
+        this.api.listSubagents(workspaceId).catch(() => ({ agents: [] })),
         this.api.getContextPressure(workspaceId, this.selectedModel() || '').catch(() => null),
+        this.api.getJobHistory(workspaceId, 25).catch(() => ({ jobs: [] })),
       ]);
       this.handoffContent.set(h.content ?? '');
       this.contractsContent.set(c.content ?? '');
       this.contextPressure.set(pressure);
+      this.jobHistory.set(history.jobs ?? []);
       const list = a.agents ?? [];
       this.subagents.set(list);
       if (list.length > 0) {
@@ -832,9 +990,94 @@ export class MissionControlComponent {
         this.selectedAgentName.set('');
         this.selectedAgentContent.set('');
       }
-    } catch {
-      // ignore if workspace not initialized yet
+    } finally {
+      this.loadingJobHistory.set(false);
     }
+  }
+
+  async refreshJobHistory(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || this.loadingJobHistory()) return;
+    this.loadingJobHistory.set(true);
+    try {
+      const res = await this.api.getJobHistory(ws.id, 25);
+      this.jobHistory.set(res.jobs ?? []);
+    } catch {
+      this.toast.error('Job-Historie konnte nicht aktualisiert werden.');
+    } finally {
+      this.loadingJobHistory.set(false);
+    }
+  }
+
+  jobStatusBadge(status: Job['status']): ZBadgeStatus {
+    switch (status) {
+      case 'COMPLETED':
+        return 'success';
+      case 'FAILED':
+        return 'danger';
+      case 'CANCELED':
+        return 'warning';
+      default:
+        return 'info';
+    }
+  }
+
+  jobSummary(job: Job): string {
+    const withSummary = job as Job & { taskSummary?: string };
+    const summary = (withSummary.taskSummary ?? '').trim();
+    if (summary) return summary;
+    return (job.prompt ?? '').trim();
+  }
+
+  formatJobDuration(job: Job): string {
+    const startRaw = job.startedAt || job.createdAt;
+    if (!startRaw || !job.finishedAt) return '';
+    const startMs = new Date(startRaw).getTime();
+    const endMs = new Date(job.finishedAt).getTime();
+    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) return '';
+    const sec = Math.max(0, Math.round((endMs - startMs) / 1000));
+    if (sec < 60) return `${sec}\u00a0s`;
+    const mins = Math.floor(sec / 60);
+    const rem = sec % 60;
+    return rem > 0 ? `${mins}\u00a0m\u00a0${rem}\u00a0s` : `${mins}\u00a0m`;
+  }
+
+  formatDateTime(ts: string): string {
+    if (!ts) return '—';
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return ts;
+    return d.toLocaleString('de-DE', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+
+  replayJob(job: Job): void {
+    const promptText = this.jobSummary(job);
+    this.chatMode = job.mode || 'chat';
+    this.chatPrompt = promptText;
+    if (job.provider) {
+      this.onProviderChange(job.provider);
+    }
+    this.selectedModel.set(job.model ?? '');
+    this.selectedEffort.set(this.effortDisabled() ? '' : (job.effort ?? ''));
+    this.contextPreview.set(null);
+    this.toast.info('Job-Auftrag im Composer übernommen — bereit zum Wiederholen.');
+  }
+
+  escalateJobWithNeon(job: Job): void {
+    const promptText = this.jobSummary(job);
+    this.selectedProvider.set('antigravity');
+    this.selectedModel.set('gemini-4-neon');
+    this.selectedEffort.set('high');
+    this.chatMode = job.mode || 'chat';
+    this.chatPrompt = promptText;
+    this.contextPreview.set(null);
+    this.toast.info(
+      'Auf Antigravity (gemini-4-neon · high) eskaliert — Auftrag im Composer bereit zum Starten.',
+    );
   }
 
   async createQuickHandoff(): Promise<void> {
@@ -1011,6 +1254,7 @@ export class MissionControlComponent {
       this.chatPrompt = '';
       this.contextPreview.set(null);
       await this.state.refreshWorkspaces();
+      void this.refreshJobHistory();
     } catch (err: unknown) {
       const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Auftrag konnte nicht gestartet werden.';
       this.toast.error(msg);
@@ -1063,6 +1307,7 @@ export class MissionControlComponent {
         context: this.buildContextOptions(),
       });
       await this.state.refreshWorkspaces();
+      void this.refreshJobHistory();
       this.toast.success(`Aktion „${mode}“ eingereiht.`);
     } catch (err: unknown) {
       const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Fehler beim Starten.';
@@ -1076,6 +1321,7 @@ export class MissionControlComponent {
     try {
       await this.api.stopWorkspace(ws.id, clearQueue);
       await this.state.refreshWorkspaces();
+      void this.refreshJobHistory();
       this.toast.show(clearQueue ? 'Prozess & Warteschlange gestoppt.' : 'Aktiver Prozess gestoppt.', {
         status: 'warning',
       });
