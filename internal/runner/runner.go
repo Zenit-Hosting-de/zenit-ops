@@ -169,7 +169,11 @@ func (r *Runner) Enqueue(ws config.Workspace, providerID, mode, prompt, agentNam
 		mode = "chat"
 	}
 
-	fullPrompt := buildSPOCPrompt(mode, prompt)
+	pol, err := r.store.GetPolicy(ws.ID)
+	if err != nil {
+		pol = config.DefaultPolicy()
+	}
+	fullPrompt := buildSPOCPrompt(pol, mode, prompt)
 	job := &Job{
 		ID:            newJobID(),
 		WorkspaceID:   ws.ID,
@@ -485,8 +489,8 @@ func (r *Runner) SystemMetrics() telemetry.SystemMetrics {
 	return r.collector.Collect(active, totalQueue)
 }
 
-func buildSPOCPrompt(mode, userPrompt string) string {
-	preamble := "[Zenit Ops Rules: Single-Point-of-Contact via Master Orchestrator. Subagents NEVER contact the user directly. NEVER overwrite or delete .claude/, CLAUDE.md, or existing Claude scripts. Run strictly non-interactively.]\n"
+func buildSPOCPrompt(policy config.PolicyConfig, mode, userPrompt string) string {
+	preamble := config.RenderPolicyPromptBlock(policy) + "\n"
 	switch mode {
 	case "round":
 		if strings.TrimSpace(userPrompt) == "" {

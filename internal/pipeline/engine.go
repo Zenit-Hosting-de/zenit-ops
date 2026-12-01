@@ -444,7 +444,11 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 		return
 	}
 
-	prompt := buildEphemeralPrompt(layerCfg, ticket, inputCtx)
+	pol, polErr := e.store.GetPolicy(wsID)
+	if polErr != nil {
+		pol = config.DefaultPolicy()
+	}
+	prompt := buildEphemeralPrompt(layerCfg, ticket, pol, inputCtx)
 	var outputBuf strings.Builder
 	recordedExactUsage := false
 
@@ -656,8 +660,16 @@ func (e *Engine) handleDone(
 	prov := le.Provider
 	e.mu.Unlock()
 
-	// Run postHook if configured
+	// Run postHook if configured (enforcing workspace blockedCommands policy first)
 	if strings.TrimSpace(layerCfg.PostHook) != "" && hookFn != nil {
+		pol, polErr := e.store.GetPolicy(wsID)
+		if polErr != nil {
+			pol = config.DefaultPolicy()
+		}
+		if blockErr := config.CheckCommandAllowed(pol, layerCfg.PostHook); blockErr != nil {
+			e.failLayer(rt, layerCfg.ID, StateFailedHook, RunFailed, blockErr.Error())
+			return
+		}
 		e.mu.Lock()
 		le.HookStatus = "RUNNING"
 		e.transitionLocked(rt, layerCfg.ID, StateHookRunning, fmt.Sprintf("Führe postHook aus: %s", layerCfg.PostHook))
@@ -867,10 +879,11 @@ func (e *Engine) emitPipelineEvent(wsID, layerID, provider string, state LayerSt
 	})
 }
 
-func buildEphemeralPrompt(layer config.LayerConfig, ticket string, ctx layerInputContext) string {
+func buildEphemeralPrompt(layer config.LayerConfig, ticket string, policy config.PolicyConfig, ctx layerInputContext) string {
 	var sb strings.Builder
 	sb.WriteString("[Zenit Ops Multi-Layer Ephemeral Session]\n")
-	sb.WriteString("Regeln: Single-Point-of-Contact über den Master-Bus. NIEMALS .claude/ oder CLAUDE.md verändern/löschen. Strikt nicht-interaktiv arbeiten.\n\n")
+	sb.WriteString(config.RenderPolicyPromptBlock(policy))
+	sb.WriteString("\n")
 	fmt.Fprintf(&sb, "## Ebene: %s (%s)\n", layer.Name, layer.ID)
 	fmt.Fprintf(&sb, "## Ticket\n%s\n\n", ticket)
 

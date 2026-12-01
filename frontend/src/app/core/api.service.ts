@@ -18,9 +18,12 @@ import {
   K8sPodInfo,
   LayerConfig,
   PipelineRun,
+  PolicyConfig,
   ProviderStatus,
   ReleasePlan,
   RepoStatus,
+  RuleFile,
+  RuleItem,
   SSHHost,
   SystemInfo,
   SystemMetrics,
@@ -292,6 +295,38 @@ export class ApiService {
   abortPipeline(workspaceId: string, runId: string): Promise<{ run: PipelineRun }> {
     return firstValueFrom(
       this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/abort`, {}),
+    );
+  }
+
+  getRulePresets(): Promise<{ presets: RuleItem[] }> {
+    return firstValueFrom(this.http.get<{ presets: RuleItem[] }>('/api/rules/presets'));
+  }
+
+  getPolicies(workspaceId: string): Promise<{ policy: PolicyConfig; promptPreview: string }> {
+    return firstValueFrom(
+      this.http.get<{ policy: PolicyConfig; promptPreview: string }>(`/api/workspaces/${workspaceId}/policies`),
+    );
+  }
+
+  setPolicies(workspaceId: string, policy: PolicyConfig): Promise<{ policy: PolicyConfig; promptPreview: string }> {
+    return firstValueFrom(
+      this.http.put<{ policy: PolicyConfig; promptPreview: string }>(`/api/workspaces/${workspaceId}/policies`, policy),
+    );
+  }
+
+  listRuleFiles(workspaceId: string): Promise<{ rules: RuleFile[] }> {
+    return firstValueFrom(this.http.get<{ rules: RuleFile[] }>(`/api/workspaces/${workspaceId}/rules`));
+  }
+
+  saveRuleFile(workspaceId: string, name: string, content: string): Promise<{ saved: boolean }> {
+    return firstValueFrom(
+      this.http.put<{ saved: boolean }>(`/api/workspaces/${workspaceId}/rules/${encodeURIComponent(name)}`, { content }),
+    );
+  }
+
+  deleteRuleFile(workspaceId: string, name: string): Promise<{ deleted: string }> {
+    return firstValueFrom(
+      this.http.delete<{ deleted: string }>(`/api/workspaces/${workspaceId}/rules/${encodeURIComponent(name)}`),
     );
   }
 }

@@ -125,6 +125,14 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("DELETE /api/workspaces/{id}/queue/{jobId}", s.handleCancelQueuedJob)
 	api.HandleFunc("GET /api/workspaces/{id}/events", s.handleWorkspaceEvents)
 
+	// Rules & Policies
+	api.HandleFunc("GET /api/rules/presets", s.handleListRulePresets)
+	api.HandleFunc("GET /api/workspaces/{id}/policies", s.handleGetPolicies)
+	api.HandleFunc("PUT /api/workspaces/{id}/policies", s.handleSetPolicies)
+	api.HandleFunc("GET /api/workspaces/{id}/rules", s.handleListRuleFiles)
+	api.HandleFunc("PUT /api/workspaces/{id}/rules/{name}", s.handleSaveRuleFile)
+	api.HandleFunc("DELETE /api/workspaces/{id}/rules/{name}", s.handleDeleteRuleFile)
+
 	// Multi-Layer Pipeline Engine
 	api.HandleFunc("GET /api/workspaces/{id}/layers", s.handleGetLayers)
 	api.HandleFunc("PUT /api/workspaces/{id}/layers", s.handleSetLayers)

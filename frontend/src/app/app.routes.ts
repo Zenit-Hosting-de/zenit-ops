@@ -28,6 +28,13 @@ export const routes: Routes = [
       ),
   },
   {
+    path: 'rules',
+    loadComponent: () =>
+      import('./features/rules/rules.component').then(
+        (m) => m.RulesComponent,
+      ),
+  },
+  {
     path: 'telemetry',
     loadComponent: () =>
       import('./features/telemetry/telemetry.component').then((m) => m.TelemetryComponent),

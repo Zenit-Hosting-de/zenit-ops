@@ -40,6 +40,7 @@ type Workspace struct {
 	HasHarness      bool          `json:"hasHarness"`
 	HasClaudeDir    bool          `json:"hasClaudeDir"`
 	Layers          []LayerConfig `json:"layers"`
+	Policy          *PolicyConfig `json:"policy,omitempty"`
 }
 
 // CustomProviderConfig defines a user-configurable CLI agent provider.
@@ -414,6 +415,48 @@ func (s *Store) SetLayers(workspaceID string, layers []LayerConfig) ([]LayerConf
 	return nil, errors.New("workspace not found")
 }
 
+// GetPolicy returns the normalized workspace PolicyConfig (falling back to DefaultPolicy).
+func (s *Store) GetPolicy(workspaceID string) (PolicyConfig, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, ws := range s.cfg.Workspaces {
+		if ws.ID == workspaceID {
+			if ws.Policy == nil {
+				return DefaultPolicy(), nil
+			}
+			return NormalizePolicy(*ws.Policy), nil
+		}
+	}
+	return PolicyConfig{}, errors.New("workspace not found")
+}
+
+// SetPolicy validates, normalizes, persists, and syncs a workspace's PolicyConfig.
+func (s *Store) SetPolicy(workspaceID string, policy PolicyConfig) (PolicyConfig, error) {
+	norm := NormalizePolicy(policy)
+	s.mu.Lock()
+	var wsPath string
+	found := false
+	for i := range s.cfg.Workspaces {
+		if s.cfg.Workspaces[i].ID == workspaceID {
+			cp := norm
+			s.cfg.Workspaces[i].Policy = &cp
+			wsPath = s.cfg.Workspaces[i].Path
+			found = true
+			if err := s.saveLocked(); err != nil {
+				s.mu.Unlock()
+				return PolicyConfig{}, err
+			}
+			break
+		}
+	}
+	s.mu.Unlock()
+	if !found {
+		return PolicyConfig{}, errors.New("workspace not found")
+	}
+	_ = SyncPolicyRuleFile(wsPath, norm)
+	return norm, nil
+}
+
 func enrichWorkspace(ws Workspace) Workspace {
 	if _, err := os.Stat(filepath.Join(ws.Path, "AGENTS.md")); err == nil {
 		ws.HasHarness = true
@@ -425,6 +468,13 @@ func enrichWorkspace(ws Workspace) Workspace {
 	}
 	if ws.Layers == nil {
 		ws.Layers = []LayerConfig{}
+	}
+	if ws.Policy == nil {
+		def := DefaultPolicy()
+		ws.Policy = &def
+	} else {
+		norm := NormalizePolicy(*ws.Policy)
+		ws.Policy = &norm
 	}
 	return ws
 }

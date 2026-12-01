@@ -432,3 +432,32 @@ export interface UpdateApplyResult {
   restartRequired: boolean;
   message: string;
 }
+
+export interface RuleItem {
+  id: string;
+  title: string;
+  category: string;
+  severity: 'must' | 'should';
+  enabled: boolean;
+  instruction: string;
+}
+
+export interface PolicyConfig {
+  protectClaudeFiles: boolean;
+  enforceSpoc: boolean;
+  responseLanguage: 'de' | 'en';
+  commitStyle: 'conventional' | 'freeform';
+  requireTestsBeforeDone: boolean;
+  requireHandoffUpdate: boolean;
+  allowDirectPush: boolean;
+  protectedPaths: string[];
+  blockedCommands: string[];
+  customRules: RuleItem[];
+}
+
+export interface RuleFile {
+  name: string;
+  path: string;
+  content: string;
+  protected: boolean;
+}

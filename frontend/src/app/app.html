@@ -105,6 +105,16 @@
               </a>
               <a
                 zSidebarItem
+                icon="gavel"
+                routerLink="/rules"
+                routerLinkActive
+                #rRules="routerLinkActive"
+                [active]="rRules.isActive"
+              >
+                Regeln &amp; Policies
+              </a>
+              <a
+                zSidebarItem
                 icon="monitoring"
                 routerLink="/telemetry"
                 routerLinkActive
