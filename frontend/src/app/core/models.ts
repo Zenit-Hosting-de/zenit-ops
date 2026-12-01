@@ -2136,5 +2136,125 @@ export interface GraphExportResult {
   truncated: boolean;
 }
 
+// --- v1.6.0: Graph Engine v4 — GQL-Lite, API Contract Drift, Graph Task Planner, Call-Chain & Background Intel ---
+
+export interface GQLPreset {
+  id: string;
+  name: string;
+  query: string;
+  description: string;
+  category: string;
+}
+
+export interface GQLResult {
+  query: string;
+  parsedTerms: string[];
+  sortBy: string;
+  totalMatch: number;
+  durationUs: number;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  summary: string;
+  error?: string;
+}
+
+export interface ContractLink {
+  status: 'matched' | 'broken_frontend_call' | 'unused_backend_route' | string;
+  method?: string;
+  route: string;
+  frontendFile?: string;
+  backendRoute?: string;
+  backendFile?: string;
+  backendLine?: number;
+  handler?: string;
+  detail?: string;
+}
+
+export interface ContractDriftReport {
+  totalBackendRoutes: number;
+  totalFrontendCalls: number;
+  matchedCount: number;
+  brokenCallCount: number;
+  unusedRouteCount: number;
+  coveragePercent: number;
+  healthGrade: string;
+  brokenCalls: ContractLink[];
+  unusedRoutes: ContractLink[];
+  matchedContracts: ContractLink[];
+  summary: string;
+}
+
+export interface TaskPlanStep {
+  order: number;
+  phase: string;
+  nodeId: string;
+  file: string;
+  subsystem: string;
+  action: string;
+  reason: string;
+  risk: string;
+  keySymbols?: string[];
+}
+
+export interface TaskExecutionPlan {
+  task: string;
+  riskLevel: string;
+  riskScore: number;
+  estimatedFiles: number;
+  steps: TaskPlanStep[];
+  affectedRoutes: string[];
+  affectedTests: string[];
+  coChangeChecklist: string[];
+  recommendedCommands: string[];
+  planMarkdown: string;
+  summary: string;
+}
+
+export interface CallChainPath {
+  hops: number;
+  directed: boolean;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  summary: string;
+}
+
+export interface CallChainReport {
+  from: string;
+  to: string;
+  fromNode?: GraphNode;
+  toNode?: GraphNode;
+  found: boolean;
+  pathCount: number;
+  paths: CallChainPath[];
+  mermaid?: string;
+  summary: string;
+}
+
+export interface BackgroundAlert {
+  id: string;
+  severity: 'critical' | 'warning' | 'info' | string;
+  category: string;
+  title: string;
+  detail: string;
+  nodes?: string[];
+  detectedAt: string;
+}
+
+export interface BackgroundIntelReport {
+  rootPath: string;
+  updatedAt: string;
+  sweepDurationMs: number;
+  totalSweeps: number;
+  healthScore: number;
+  healthGrade: string;
+  modularity: number;
+  guardCompliance: number;
+  contractCoverage: number;
+  untestedHotspots: GraphNode[];
+  alerts: BackgroundAlert[];
+  summary: string;
+}
+
+
 
 

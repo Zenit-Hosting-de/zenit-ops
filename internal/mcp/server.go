@@ -914,9 +914,107 @@ var toolCatalog = []toolDefinition{
 			},
 		},
 	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_graph_gql",
+			Category:    "Code-Graph",
+			Description: "Führt eine strukturierte Graph-Query-Language-Abfrage (GQL v4, z. B. kind:file !has:TESTS degree:>4 sort:pagerank limit:20) aus und liefert Treffer, induzierte Kanten, Laufzeit (µs) sowie alle 8 GQL-Presets als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"query": map[string]any{
+					"type":        "string",
+					"description": "Optionale GQL-Abfrage (z. B. \"kind:file complexity:>20 sort:complexity limit:15\"). Leer liefert Top-Knoten nach PageRank plus alle Presets.",
+				},
+			},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_graph_contracts",
+			Category:    "Code-Graph",
+			Description: "Erkennt API-Contract-Drift zwischen Frontend-Aufrufen (TS/JS fetch/http) und Backend-HTTP-Routen inkl. gematchter Contracts, defekter Frontend-Aufrufe, ungenutzter Backend-Routen, Coverage (%) und Note (A–F) als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_graph_plan",
+			Category:    "Code-Graph",
+			Description: "Erstellt einen deterministischen, abhängigkeitsgeordneten Implementierungs- & Verifikationsplan (Schritte nach Phasen, Risiko-Score, betroffene Routen & Tests, Co-Change-Checkliste und PlanMarkdown) direkt aus dem Code Knowledge Graph.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"task": map[string]any{
+					"type":        "string",
+					"description": "Beschreibung der geplanten Aufgabe oder Änderung.",
+				},
+				"focusFiles": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Optionale Fokus-Dateien, die vorrangig in den Ausführungsplan einbezogen werden.",
+				},
+				"maxSteps": map[string]any{
+					"type":        "integer",
+					"description": "Optionale maximale Anzahl von Plan-Schritten (3–20, Standard: 10).",
+				},
+			},
+			"required": []string{"task"},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_graph_alerts",
+			Category:    "Code-Graph",
+			Description: "Führt einen vereinheitlichten Background-Intelligence-Sweep aus und liefert proaktive Architektur-Warnungen (Zyklen, Contract-Drift, ungetestete Hotspots, Guardrail-Verstöße) sowie Health-, Guard- und Contract-Scores als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"refresh": map[string]any{
+					"type":        "boolean",
+					"description": "Optional: true erzwingt vor dem Sweep einen frischen Graph-Rebuild (Standard: false).",
+				},
+			},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_graph_callchain",
+			Category:    "Code-Graph",
+			Description: "Verfolgt bis zu N kürzeste und alternative Call-Chains zwischen zwei Dateien, Symbolen oder Routen im Code Knowledge Graph inkl. Mermaid-Diagramm als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"from": map[string]any{
+					"type":        "string",
+					"description": "Startknoten (Datei, Symbol, Paket oder Route).",
+				},
+				"to": map[string]any{
+					"type":        "string",
+					"description": "Zielknoten (Datei, Symbol, Paket oder Route).",
+				},
+				"maxPaths": map[string]any{
+					"type":        "integer",
+					"description": "Optionale maximale Anzahl alternativer Pfade (1–5, Standard: 3).",
+				},
+				"maxHops": map[string]any{
+					"type":        "integer",
+					"description": "Optionale maximale Hop-Tiefe pro Pfad (1–10, Standard: 6).",
+				},
+			},
+			"required": []string{"from", "to"},
+		},
+	},
 }
 
-// Catalog returns metadata for all 38 native Zenit Ops MCP tools.
+// Catalog returns metadata for all 43 native Zenit Ops MCP tools.
 func Catalog() []ToolInfo {
 	out := make([]ToolInfo, len(toolCatalog))
 	for i, def := range toolCatalog {
@@ -1491,6 +1589,16 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 		return s.toolGraphHistory(rawArgs)
 	case "zenit_graph_export":
 		return s.toolGraphExport(rawArgs)
+	case "zenit_graph_gql":
+		return s.toolGraphGQL(rawArgs)
+	case "zenit_graph_contracts":
+		return s.toolGraphContracts(rawArgs)
+	case "zenit_graph_plan":
+		return s.toolGraphPlan(rawArgs)
+	case "zenit_graph_alerts":
+		return s.toolGraphAlerts(rawArgs)
+	case "zenit_graph_callchain":
+		return s.toolGraphCallchain(rawArgs)
 	default:
 		return toolError(fmt.Sprintf("Unbekanntes Tool: %s", name))
 	}

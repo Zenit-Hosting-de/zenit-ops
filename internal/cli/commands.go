@@ -22,7 +22,7 @@ import (
 
 const defaultDaemonPort = 3333
 
-// Run dispatches Zenit Ops CLI subcommands (doctor, graph, graph-impact, graph-health, graph-pack, graph-guard, graph-export, graph-history, optimize, init-ai, handoff, env-check, worktree, api-routes, audit, mcp, mcp-config, mcp-probe, help / --help-cli).
+// Run dispatches Zenit Ops CLI subcommands (doctor, graph, graph-impact, graph-health, graph-pack, graph-guard, graph-export, graph-history, graph-query, graph-contracts, graph-plan, optimize, init-ai, handoff, env-check, worktree, api-routes, audit, mcp, mcp-config, mcp-probe, help / --help-cli).
 // If args is empty, starts with an unrecognized flag (-...), or uses an unknown subcommand,
 // Run returns (false, 0) so cmd/zenit-ops/main.go can fall through to standard flag parsing.
 func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (handled bool, exitCode int) {
@@ -58,6 +58,12 @@ func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (hand
 		return true, runGraphExport(args[1:], stdout, stderr)
 	case "graph-history":
 		return true, runGraphHistory(args[1:], stdout, stderr)
+	case "graph-query":
+		return true, runGraphQuery(args[1:], stdout, stderr)
+	case "graph-contracts":
+		return true, runGraphContracts(args[1:], stdout, stderr)
+	case "graph-plan":
+		return true, runGraphPlan(args[1:], stdout, stderr)
 	case "optimize":
 		return true, runOptimize(args[1:], stdout, stderr)
 	case "init-ai":
@@ -675,6 +681,21 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       Architektur-Trend- & Delta-Tabelle (Zeitpunkt, SHA, Health, Zyklen,
       Knoten/Kanten, Cache-Hit %%).
 
+  zenit-ops graph-query [pfad] "<gql>" [--presets]
+      Führt strukturierte GQL-v4-Abfragen gegen den Code-Graph aus (z. B.
+      kind:file !has:TESTS degree:>4 sort:pagerank limit:20) und zeigt eine
+      ausgerichtete Tabelle (NODE, KIND, SUBSYSTEM, PR, DEG, COMPLEXITY) inkl.
+      Laufzeit in µs. Mit --presets werden alle 8 GQL-Presets gelistet.
+
+  zenit-ops graph-contracts [pfad] [--strict]
+      Prüft API-Contract-Drift zwischen Frontend-Aufrufen und Backend-Routen
+      (Coverage %%, Note, defekte Aufrufe, ungenutzte Routen, gematchte
+      Contracts). Mit --strict liefert jeder defekte Aufruf Exit-Code 1.
+
+  zenit-ops graph-plan [pfad] --task "<aufgabe>" [--focus <csv>] [--steps 10]
+      Erzeugt einen deterministischen, abhängigkeitsgeordneten Ausführungs- &
+      Testplan (PlanMarkdown) direkt aus dem Code Knowledge Graph.
+
   zenit-ops optimize [pfad] [--hook]
       Führt die nicht-destruktive 1-Klick AI-Repo-Optimierung aus, zeigt
       Readiness-Score vorher/nachher und schützt .claude/ & CLAUDE.md strikt.
@@ -710,10 +731,10 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       Note (A–F), Kennzahlen sowie Findings mit CSS-Selektoren an.
 
   zenit-ops mcp [--workspace <pfad>]
-      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (38 Tools für
-      Code-Graph & Graph Intelligence v2/v3, Langzeit-Speicher, Handoffs, Kanban,
-      Browser-QA & Audit, API-Studio, KI-Umgebung, DevStack, Git-Worktrees &
-      Secret-Hygiene).
+      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (43 Tools für
+      Code-Graph & Graph Intelligence v2/v3/v4, Langzeit-Speicher, Handoffs,
+      Kanban, Browser-QA & Audit, API-Studio, KI-Umgebung, DevStack,
+      Git-Worktrees & Secret-Hygiene).
 
   zenit-ops mcp-config [pfad] [--client antigravity|claude-code|codex|gemini-cli|cursor]
       Gibt fertige MCP-Konfigurations-Snippets zum Einfügen aus.

@@ -271,6 +271,7 @@ func main() {
 	schedEngine.Start(bgCtx)
 	graphEngine.StartWatcher(bgCtx, 6*time.Second)
 	go graphEngine.PreWarmWorkspaces(bgCtx)
+	graphEngine.StartBackgroundIntelLoop(bgCtx, 60*time.Second)
 
 	// Launch frameless desktop app window unless --headless
 	if !*headless {

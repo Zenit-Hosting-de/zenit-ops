@@ -56,13 +56,15 @@ import {
 import { GraphCanvasComponent } from './graph-canvas.component';
 import { GraphAnalyticsComponent } from './graph-analytics.component';
 import { GraphV3StudioComponent } from './graph-v3-studio.component';
+import { GraphV4IntelComponent } from './graph-v4-intel.component';
 
-type GraphHubTab = 'graph' | 'analytics' | 'guardrails' | 'optimizer' | 'handoff';
+type GraphHubTab = 'graph' | 'analytics' | 'guardrails' | 'intel' | 'optimizer' | 'handoff';
 
 const TAB_OPTIONS: readonly ZSegmentOption[] = [
   { value: 'graph', label: 'Code Knowledge Graph' },
   { value: 'analytics', label: 'Architektur, Impact & Packer' },
   { value: 'guardrails', label: 'Guardrails, Communities & Export' },
+  { value: 'intel', label: 'GQL, Contracts & Planer' },
   { value: 'optimizer', label: 'Optimales AI-Repo-Setup' },
   { value: 'handoff', label: 'Context-Guard & Handoff' },
 ];
@@ -93,6 +95,7 @@ const TAB_OPTIONS: readonly ZSegmentOption[] = [
     GraphCanvasComponent,
     GraphAnalyticsComponent,
     GraphV3StudioComponent,
+    GraphV4IntelComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
@@ -1480,7 +1483,55 @@ const TAB_OPTIONS: readonly ZSegmentOption[] = [
         }
 
         <!-- ================================================================= -->
-        <!-- TAB 4: OPTIMALES AI-REPO-SETUP                                     -->
+        <!-- TAB 4: GQL, CONTRACTS, PLANER & CALL-CHAINS (ENGINE v4)            -->
+        <!-- ================================================================= -->
+        @if (activeTab() === 'intel') {
+          <div class="z-stack">
+            @if (hasCanvasHighlights()) {
+              <section class="gh-highlight-bar" aria-label="Synchronisierte Graph-Markierungen">
+                <div class="z-cluster">
+                  <z-badge status="warning" [dot]="true">
+                    {{ effectiveSeedNodeIds().length }} Seeds · {{ effectiveHighlightedNodeIds().length }} Knoten im Canvas markiert
+                  </z-badge>
+                  <span class="caption z-muted">
+                    Springe direkt zur interaktiven Karte, um GQL-Treffer, Contract-Drift, Plan-Schritte oder Call-Chains visuell zu prüfen.
+                  </span>
+                </div>
+                <div class="z-cluster">
+                  <button
+                    zBtn="primary"
+                    size="sm"
+                    type="button"
+                    (click)="setActiveTab('graph')"
+                  >
+                    <z-icon name="account_tree" size="sm" />
+                    Im visuellen Graph anzeigen
+                  </button>
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    (click)="clearCanvasHighlights()"
+                  >
+                    <z-icon name="layers_clear" size="sm" />
+                    Leeren
+                  </button>
+                </div>
+              </section>
+            }
+
+            <app-graph-v4-intel
+              [workspaceId]="ws.id"
+              [layerId]="selectedLayer()"
+              [graph]="graph()"
+              (highlightNodes)="onAnalyticsHighlight($event)"
+              (inspectNode)="onAnalyticsInspectNode($event)"
+            />
+          </div>
+        }
+
+        <!-- ================================================================= -->
+        <!-- TAB 5: OPTIMALES AI-REPO-SETUP                                     -->
         <!-- ================================================================= -->
         @if (activeTab() === 'optimizer') {
           <div class="z-stack">
@@ -2171,9 +2222,9 @@ export class GraphComponent {
   readonly headerSubtitle = computed<string>(() => {
     const ws = this.state.selectedWorkspace();
     if (!ws) {
-      return 'Architektur-Graph, Analytics, Guardrails, AI-Repo-Readiness & Context-Guard Handoff-System';
+      return 'Architektur-Graph, Analytics, Guardrails, GQL, Contracts, Planer, AI-Repo-Readiness & Handoffs';
     }
-    return `Graph Engine v3, Analytics, Guardrails, AI-Repo-Setup & Handoffs für ${this.activeScopeLabel()}`;
+    return `Graph Engine v4, GQL, Contracts, Planer, Guardrails & Handoffs für ${this.activeScopeLabel()}`;
   });
 
   readonly isWatcherActive = computed<boolean>(() => {
@@ -2317,6 +2368,7 @@ export class GraphComponent {
       value === 'graph' ||
       value === 'analytics' ||
       value === 'guardrails' ||
+      value === 'intel' ||
       value === 'optimizer' ||
       value === 'handoff'
     ) {

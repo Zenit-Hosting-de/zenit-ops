@@ -411,8 +411,8 @@ func TestV12MCPProbeAndPlaygroundHandlers(t *testing.T) {
 	if !zenitRes.OK {
 		t.Fatalf("expected zenit-ops probe ok=true, got error=%q (%+v)", zenitRes.Error, *zenitRes)
 	}
-	if zenitRes.ToolCount != 38 {
-		t.Fatalf("expected zenit-ops toolCount == 38, got %d (tools=%v)", zenitRes.ToolCount, zenitRes.Tools)
+	if zenitRes.ToolCount != 43 {
+		t.Fatalf("expected zenit-ops toolCount == 43, got %d (tools=%v)", zenitRes.ToolCount, zenitRes.Tools)
 	}
 
 	// 2. Direct MCP Playground tool call: zenit_env_check

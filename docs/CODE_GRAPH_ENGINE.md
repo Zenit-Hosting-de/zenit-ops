@@ -1,10 +1,10 @@
-# Code Knowledge Graph Engine v3 Architektur-Guide (`v1.5.0`)
+# Code Knowledge Graph Engine v4 Architektur-Guide (`v1.6.0`)
 
-Mit **`v1.5.0`** hebt **Zenit Ops** die vollständig lokal laufende **Code Knowledge Graph Engine (`internal/codegraph`)** auf **Version v3** (**0 LLM-Calls**, keine Python- oder externen Abhängigkeiten). Auf Basis des multi-core-parallelen, inkrementell gecachten v2-Fundaments (AST-/Multi-Language-Analyse, Git-Historien-Intelligenz, PageRank, Tarjan SCC, Blast-Radius, Smart Context Packer mit **70–90 % Token-Ersparnis**, Live Background Watcher & Federated Multi-Repo) ergänzt **Graph Engine v3** emergente **Community-Detection (Modularity $Q$ & Misplaced-File-Erkennung)**, deklarative **Architektur-Guardrails (`.agents/arch-rules.json` + CI `--strict` Gate)**, **zeitlichen Architektur-Verlauf & Drift-Diff (`.zenit-graph/history.jsonl`)**, einen **K-Hop Subgraph-Extraktor & Mermaid/DOT/Markdown-Export** sowie einen persistenten **Hot `GraphIndex` (<0,1 ms Queries) mit Background Startup Pre-Warm**. Der native MCP-Server wächst damit auf **38 Live-Tools** (**15 Code-Graph-Tools**: 4 Core + 6 v2 + 5 neue v3-Tools).
+Mit **`v1.6.0`** hebt **Zenit Ops** die vollständig lokal laufende **Code Knowledge Graph Engine (`internal/codegraph`)** auf **Version v4** (**0 LLM-Calls**, keine Python- oder externen Abhängigkeiten). Auf Basis des multi-core-parallelen, inkrementell gecachten v2-/v3-Fundaments (AST-/Multi-Language-Analyse, Git-Historien-Intelligenz, PageRank, Tarjan SCC, Blast-Radius, Smart Context Packer mit **70–90 % Token-Ersparnis**, emergente Communities mit Modularity $Q$, deklarative Architektur-Guardrails in `.agents/arch-rules.json`, zeitlicher Verlauf/Drift in `.zenit-graph/history.jsonl`, K-Hop Subgraph- & Mermaid/DOT/Markdown-Export, Hot `GraphIndex` `<0,1 ms`, Live Background Watcher & Federated Multi-Repo) führt **Graph Engine v4** fünf neue Architektur-Intelligenz-Module ein: **GQL-Lite Structured Graph Query Language** (Mikrosekunden-Abfragen inkl. 8 Presets), **Frontend↔Backend API Contract Drift Radar**, den **Zero-LLM Graph-Powered Implementation & Test Planner** (5 topologische Phasen), den **Multi-Path Call-Chain Tracer** (bis zu 5 distinkte Pfade + Mermaid) sowie den **Autonomous Background Graph Intelligence Sweep Daemon** (`.zenit-graph/intel_digest.json`, proaktive Alerts & ungetestete Hotspots). Der native MCP-Server wächst damit auf **43 Live-Tools** (**20 Code-Graph-Tools**: 4 Core + 6 v2 + 5 v3 + 5 neue v4-Tools).
 
 ```text
   ┌─────────────────────────────────────────────────────────────────────────────────┐
-  │                    ZENIT OPS v1.5.0 — CODE GRAPH ENGINE v3                      │
+  │                    ZENIT OPS v1.6.0 — CODE GRAPH ENGINE v4                      │
   │                                                                                 │
   │  1. Multi-Core Parser   → Parallel Worker-Pool + SHA-256/mtime Cache (.json)    │
   │  2. Deep Call-Graph     → CALLS, IMPORTS, INJECTS (Angular DI), USES_TYPE, TEST │
@@ -14,12 +14,14 @@ Mit **`v1.5.0`** hebt **Zenit Ops** die vollständig lokal laufende **Code Knowl
   │  6. Impact & Packer     → Blast-Radius / Git-Diff Impact & Smart Context Packer │
   │  7. Communities & Guard → LPAm Modularity Q, Misplaced Files & .agents/arch-rules│
   │  8. History & Export    → .zenit-graph/history.jsonl Drift · K-Hop · Mermaid/DOT│
-  │  9. Live Daemon & Multi → Engine.StartWatcher (EventBus SSE) & Federated Graph  │
-  │ 10. Interfaces          → /graph UI (5 Tabs) · 15 Graph MCPs (38 ges.) · 7 CLIs │
+  │  9. GQL & Contracts     → GQL-Lite (µs, 8 Presets) & FE↔BE API Contract Radar   │
+  │ 10. Planner & Chains    → Zero-LLM 5-Phasen-Planer & Multi-Path Call-Chains     │
+  │ 11. Live Daemons & Multi→ Watcher, Bg Intel Sweep (intel_digest) & Federated    │
+  │ 12. Interfaces          → /graph UI (6 Tabs) · 20 Graph MCPs (43 ges.) · 10 CLIs│
   └─────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-> **Strikte Schutzgarantie:** Die gesamte Graph Engine v3 (Parser, inkrementeller Cache, Background Watcher, Startup Pre-Warm, Context Packer, Community-Detector, Architektur-Guardrails, History-Tracker, Diagramm-Exporter, Federated Builder, REST-API, MCP-Tools und CLI) respektiert `config.IsProtectedClaudePath` strikt. Bestehende **`.claude/`-Verzeichnisse und `CLAUDE.md`-Dateien** werden niemals gelesen, indiziert oder verändert. Eigene Artefakte landen ausschließlich in `.zenit-graph/` (`graph.json`, `GRAPH_REPORT.md`, `cache.json`, `history.jsonl`) sowie optional `.agents/arch-rules.json`.
+> **Strikte Schutzgarantie:** Die gesamte Graph Engine v4 (Parser, inkrementeller Cache, Background Watcher, Startup Pre-Warm, Background Intel Sweep Daemon, GQL-Lite, Contract-Drift-Radar, Task-Planer, Call-Chain-Tracer, Context Packer, Community-Detector, Architektur-Guardrails, History-Tracker, Diagramm-Exporter, Federated Builder, REST-API, MCP-Tools und CLI) respektiert `config.IsProtectedClaudePath` strikt. Bestehende **`.claude/`-Verzeichnisse und `CLAUDE.md`-Dateien** werden niemals gelesen, indiziert oder verändert. Eigene Artefakte landen ausschließlich in `.zenit-graph/` (`graph.json`, `GRAPH_REPORT.md`, `cache.json`, `history.jsonl`, `intel_digest.json`) sowie optional `.agents/arch-rules.json`.
 
 ---
 
@@ -224,9 +226,85 @@ In `internal/codegraph/engine_bg.go` eliminiert Graph Engine v3 Kaltstart-Latenz
 
 ---
 
-## 14. WebUI (`/graph`) im Überblick (5 Tabs)
+## 14. GQL-Lite Structured Graph Query Language (`v1.6.0`)
 
-Die Oberfläche unter **`/graph`** bündelt alle Engine-v2- und Engine-v3-Funktionen in **5 aufgeräumten Tabs**:
+Mit **`ExecuteGQL`** (`internal/codegraph/gql.go`) bietet Graph Engine v4 eine kompakte, strukturierte Abfragesprache direkt über den speicherresidenten Hot `GraphIndex` — ausgeführt in **Mikrosekunden (`durationUs`, µs)** ganz ohne externe Datenbank oder LLM-Aufruf:
+
+### Syntax, Operatoren & Sortierung
+Jede GQL-Abfrage kombiniert beliebig viele Leerzeichen-getrennte Filterterme per logischem **UND** (Negation über führendes `!`):
+
+| Kategorie | Filter / Operatoren | Beispiele |
+| --- | --- | --- |
+| **Metadaten** | `kind:`, `language:`/`lang:`, `subsystem:`/`sub:` (CSV & Wildcards `*`) | `kind:file lang:go,ts subsystem:internal/*` |
+| **Numerische Metriken** | `degree:`, `indegree:`/`in_degree:`, `outdegree:`/`out_degree:`, `complexity:`, `commits:`/`churn:`, `pagerank:` mit `=`, `!=`, `>`, `>=`, `<`, `<=` | `degree:>4 complexity:>=35 commits:>3 pagerank:>0.02` |
+| **Relationen & Nachbarschaft** | `has:<REL>`, `!has:<REL>`, `calls:<target>`, `called_by:<target>`, `imports:<target>`, `imported_by:<target>`, `co_changes_with:<target>` | `!has:TESTS`, `kind:route !called_by:*`, `imports:config` |
+| **Graph-Intelligenz-Flags** | `cycle:true\|false`, `orphan:true\|false`, `test:true\|false`, `hotspot:critical\|high\|medium` | `cycle:true`, `orphan:true`, `hotspot:critical` |
+| **Sortierung & Limit** | `sort:pagerank\|degree\|indegree\|outdegree\|complexity\|churn\|name`, `limit:<1–150>` (Standard `30`), plus Freitext-Terme | `sort:pagerank limit:20` |
+
+### 8 Kuratierte Schnell-Presets (`DefaultGQLPresets`)
+- **`untested-hotspots`** (`quality`): `kind:file !has:TESTS degree:>4 sort:pagerank limit:20` — zentrale ungetestete Dateien
+- **`unused-routes`** (`security`): `kind:route !called_by:* limit:30` — Backend-Routen ohne erkannten Frontend-Aufruf
+- **`complex-files`** (`quality`): `kind:file complexity:>35 sort:complexity limit:20` — Komplexitäts-Ausreißer
+- **`top-pagerank`** (`navigation`): `kind:file sort:pagerank limit:15` — wichtigste PageRank-Hubs
+- **`cycle-nodes`** (`architecture`): `cycle:true sort:degree limit:30` — Knoten in Tarjan-SCC-Zyklen
+- **`churn-hotspots`** (`quality`): `commits:>3 degree:>5 sort:churn limit:20` — High-Churn × High-Degree Risikodateien
+- **`orphans`** (`architecture`): `orphan:true sort:outdegree limit:30` — potenziell verwaiste Dateien
+- **`api-callers`** (`navigation`): `has:CALLS kind:file sort:outdegree limit:25` — stark vernetzte Aufrufer-Module
+
+Das Ergebnis (`GQLResult`) liefert neben `nodes`, `totalMatch`, `parsedTerms`, `sortBy` und `durationUs` auch alle **induzierten Kanten (`edges`)** zwischen den Treffern für direkte Canvas-Visualisierung.
+
+---
+
+## 15. Frontend↔Backend API Contract Drift Radar (`v1.6.0`)
+
+`AnalyzeContractDrift` (`internal/codegraph/contract_drift.go`) verhindert stumm brechende Full-Stack-APIs deterministisch aus dem Code Knowledge Graph:
+
+- **Statische Vollabdeckung**: Extrahiert Backend-HTTP-Routen (`route`-Knoten inkl. HTTP-Methode, Pfadparametern und Handler-Datei/Zeile) und gleicht sie gegen alle Frontend-TS/JS-API-Aufrufe (`http.*`, `axios.*`, `api.*`, `fetch('/api/...')`, Template-Literals mit `${...}`) ab — geschützte `.claude/`-Pfade werden strikt ignoriert.
+- **Präzise Drift-Klassifikation (`ContractDriftReport`)**:
+  - **`brokenCalls` (`broken_frontend_call`)**: Defekte Frontend-API-Aufrufe, für die kein passender Backend-Handler existiert (häufigste Ursache für 404/405-Regressionen).
+  - **`unusedRoutes` (`unused_backend_route`)**: Erkannte Backend-Routen ohne referenzierenden Frontend-Aufruf (Dead-API-Kandidaten oder reine CLI-/Webhook-Endpunkte).
+  - **`matchedContracts` (`matched`)**: Verifizierte 1:1-Zuordnungen (`Frontend-Datei` ↔ `Methode + Route` ↔ `Backend-Datei:Zeile + Handler`).
+- **Contract Coverage & Health Grade**: Berechnet **`coveragePercent` (`0–100 %`)** sowie **`healthGrade` (`A–F`)** und unterstützt per `zenit-ops graph-contracts --strict` den direkten Einsatz als CI-Gate (Exit-Code `1` bei defekten Frontend-Aufrufen).
+
+---
+
+## 16. Zero-LLM Graph-Powered Implementation & Test Planner (`v1.6.0`)
+
+`PlanTaskFromGraph` (`internal/codegraph/task_planner.go`) erzeugt vor dem ersten Prompt oder Code-Edit einen deterministischen, **abhängigkeitsgeordneten Ausführungs- und Testplan** — mit **0 LLM-Calls**:
+
+- **Kombinierte Graph-Signale**: Verbindet `PackContext` (BM25 + PageRank + Symbol-Relevanz + `focusFiles`) mit `AnalyzeImpact` (Blast-Radius, Hotspots, God Nodes & Co-Change-Kopplung) und ordnet die gewählten Schritte (`maxSteps` `3–20`, Standard `10`) topologisch über **5 feste Implementierungsphasen**:
+  1. **`types_contracts`** — Typen, Modelle, Schemas & API-Contracts
+  2. **`backend_domain`** — Kernlogik, Services & Engine-Pakete
+  3. **`backend_api`** — HTTP-Handler, Router & MCP-/CLI-Schnittstellen
+  4. **`frontend_ui`** — Frontend-Services, Komponenten & State
+  5. **`verification`** — Unit-/Integrationstests & abschließende Verifikation
+- **Handlungsfähiger Output (`TaskExecutionPlan`)**: Jeder `TaskPlanStep` enthält `order`, `phase`, `file`, `subsystem`, `action`, `reason`, Risikoeinstufung (`low` / `medium` / `high`) und `keySymbols`. Ergänzt wird der Plan durch Gesamt-`riskScore`/`riskLevel`, `affectedRoutes`, `affectedTests`, eine **`coChangeChecklist`** (Dateien, die historisch mitgeändert werden), sofort ausführbare **`recommendedCommands`** sowie fertiges **`planMarkdown`** zum direkten Einfügen in Prompts oder Tickets.
+
+---
+
+## 17. Multi-Path Call-Chain Tracer (`v1.6.0`)
+
+`TraceCallChains` (`internal/codegraph/callchain.go`) erweitert die einfache Kürzeste-Pfad-Suche um echte **Multi-Path-Aufrufketten-Analyse** zwischen beliebigen Dateien, Symbolen, Paketen oder Routen:
+
+- **Bis zu 5 distinkte zyklenfreie Pfade**: Findet bis zu `maxPaths` (`1–5`, Standard `3`) alternative, zyklenfreie Pfade bis `maxHops` (`1–10`, Standard `6`) über den Hot `GraphIndex`.
+- **Struktur-Priorisierung mit Fallback**: Bevorzugt gerichtete Strukturkanten in der Prioritätsreihenfolge `CALLS` → `ROUTES_TO` → `INJECTS` → `IMPORTS` → `USES_TYPE` → `REFERENCES` → `DEFINES`; existiert kein rein gerichteter Pfad, fällt der Tracer automatisch auf ungerichtete Architektur-Verbindungen zurück (`directed: false`).
+- **Mermaid & Canvas-Integration**: Liefert pro Pfad alle Zwischenknoten, Kanten-Relationen und eine kompakte Zusammenfassung sowie ein direkt kopier- und herunterladbares **Mermaid-Flowchart (`flowchart LR`, `.mmd`)**.
+
+---
+
+## 18. Autonomous Background Graph Intelligence Sweep Daemon (`v1.6.0`)
+
+In `internal/codegraph/bg_intel.go` arbeitet Graph Engine v4 proaktiv im Hintergrund, sodass Architektur-Probleme bereits sichtbar sind, bevor ein Agent oder Entwickler überhaupt danach fragt:
+
+- **Leerlauf-freier Background-Loop (`Engine.StartBackgroundIntelLoop`)**: Läuft als abbrechbare Background-Goroutine im Server (Standard-Intervall `60 s`) über alle aktiven Workspaces & Layer aus `collectWatchTargets()`. Ein Sweep wird nur ausgelöst, wenn sich der Graph-Zeitstempel (`GeneratedAt`) seit dem letzten Durchlauf geändert hat — **0 % verschwendete CPU im Leerlauf**.
+- **Einheitlicher Intel-Digest (`.zenit-graph/intel_digest.json`)**: `Engine.RunBackgroundIntelSweep` bündelt Architektur-Health (`A–F`), Community-Modularity $Q$, Guardrail-Compliance (`%`), API-Contract-Coverage (`%`), History-Drift der letzten Checkpoints und bis zu `10` **ungetestete zentrale Hotspots (`untestedHotspots`)** im Arbeitsspeicher (**O(1)-Lookup** via `Engine.GetBackgroundIntel`) und persistiert das Ergebnis atomar nach **`.zenit-graph/intel_digest.json`** (mit striktem `.claude/`-Schutz).
+- **Proaktive Alerts (`BackgroundAlert`)**: Meldet automatisch priorisierte Warnungen (`critical`, `warning`, `info`) für die Kategorien **`cycle`**, **`contract_drift`**, **`untested_hotspot`**, **`guardrail`** und **`health_drop`** — kritische Alerts werden zusätzlich live auf den Zenit Event-Bus publiziert.
+
+---
+
+## 19. WebUI (`/graph`) im Überblick (6 Tabs)
+
+Die Oberfläche unter **`/graph`** bündelt alle Funktionen der Graph Engine v2, v3 und v4 in **6 aufgeräumten Tabs**:
 
 1. **Code Knowledge Graph**:
    - **Live-Watcher & Build-Stats Strip**: Zeigt Live-Status (`Live-Watcher aktiv` / `Pausiert`), Cache-Hit-Rate (`%`), letzte Build-Dauer (`ms` + `Inkrementell`-Hinweis), Architektur-Note (`A–F`), **Watcher An/Aus**, **Jetzt synchronisieren** und bei Multi-Repo-Workspaces den **Federated Multi-Repo Drawer** (inkl. Cross-Layer Links & Unified-Canvas-Umschalter).
@@ -236,19 +314,24 @@ Die Oberfläche unter **`/graph`** bündelt alle Engine-v2- und Engine-v3-Funkti
    - **Architektur & Hotspots**: Health-Note `A–F`, Tarjan-Zyklen, Architektur-Findings inkl. **1-Klick „Mit KI refactoren“**, Git Churn × PageRank Danger-Hotspots, Temporale Co-Change-Kopplung, Orphans und Robert-C.-Martin-Subsystem-Tabelle.
    - **Blast-Radius & Impact**: Ziel-basierter Simulator + **1-Klick „Aktuellen Git-Diff prüfen“**, Risiko-Bewertung, betroffene Routen/Tests/Co-Changes, kopierbare Test-Befehle und direkte Canvas-Synchronisation.
    - **Smart Context Packer & Symbol-Lookup**: Token-Budget-Auswahl (`1.500`–`16.000` Tokens), Token-Ersparnis-Anzeige, kopierbares Prompt-Markdown sowie exakte Symbol-Suche mit `file:line`, Callers, Callees und Tests.
-3. **Guardrails, Communities & Export (`<app-graph-v3-studio>` — neu in `v1.5.0`)**:
+3. **Guardrails, Communities & Export (`<app-graph-v3-studio>`)**:
    - **Architektur-Guardrails**: Compliance-Note (`A–F`, `0–100`), Regelquelle (`.agents/arch-rules.json` vs. Smart-Defaults), Verstöße-Tabelle mit **„Im Graph zeigen“** & direktem Knoten-Sprung, Inline-Regel-Editor für alle 5 Regel-Typen + 1-Klick Speichern in `.agents/arch-rules.json`.
    - **Communities & Fehlplatzierung**: Modularity-$Q$-Score, emergente Cluster-Karten mit Kohäsions-Meter, Bridge-Nodes und Misplaced-File-Tabelle inkl. Umzugs-Empfehlung (`suggestedSubsystem`) und Canvas-Highlight.
    - **Verlauf & Drift**: Chronologisches Health-Trend-Balkendiagramm aus `.zenit-graph/history.jsonl`, Drift-Delta-Badges (`Health`, `Zyklen`, `Knoten`, `Kanten`, `Neue Hubs`) und Checkpoint-Tabelle.
    - **Subgraph & Export**: K-Hop Subgraph-Extraktor (`both`/`callers`/`callees`, `1–4` Hops, direkte Canvas-Markierung) sowie Diagramm-Exporter (**Mermaid**, **Graphviz DOT**, **Markdown Digest**) mit Cluster-Wahl, Kopieren & Datei-Download (`.mmd`, `.dot`, `.md`).
-4. **Optimales AI-Repo-Setup**: AI-Readiness-Audit (`0–100 %`), Checkliste & 1-Klick nicht-destruktive Repo-Optimierung.
-5. **Context-Guard & Handoff**: Live-Kontext-Druck-Monitor, Handoff-Erstellung & 1-Klick-Fortsetzen in frischer Session.
+4. **GQL, Contracts & Planer (`<app-graph-v4-intel>` — neu in `v1.6.0`)**:
+   - **GQL-Abfrage**: Strukturierte GQL-Lite-Eingabezeile, alle **8 kuratierten Backend-Presets**, Mikrosekunden-Latenz-Badge (`µs`), geparste Terme, Ergebnistabelle mit Klick-Inspektion und synchronisierter Canvas-Markierung (`gh-highlight-bar`).
+   - **API-Contract-Drift**: Contract-Note (`A–F`), Abdeckung (`%`), hervorgehobene Tabelle defekter Frontend-API-Calls mit **„Im Graph zeigen“**, aufklappbare ungenutzte Backend-Routen und durchsuchbare Matched-Contracts-Matrix.
+   - **KI-Aufgaben-Planer**: Zero-LLM 5-Phasen-Ausführungsplan mit Risiko-Bewertung, Co-Change-Checkliste, kopierbaren Verifikationsbefehlen und Plan-Markdown-Export.
+   - **Background-Intel & Call-Chains**: Kontinuierlicher Background-Intel-Digest (`.zenit-graph/intel_digest.json`, proaktive Alerts, ungetestete Hotspots, Sofort-Sweep) sowie **Multi-Path Call-Chain Tracer** (1–5 Pfade, Pfad-Flow-Visualisierung, Canvas-Highlight & `.mmd`-Mermaid-Export).
+5. **Optimales AI-Repo-Setup**: AI-Readiness-Audit (`0–100 %`), Checkliste & 1-Klick nicht-destruktive Repo-Optimierung.
+6. **Context-Guard & Handoff**: Live-Kontext-Druck-Monitor, Handoff-Erstellung & 1-Klick-Fortsetzen in frischer Session.
 
 ---
 
-## 15. Alle 15 Code-Graph MCP-Tools (38 Live-MCP-Tools gesamt)
+## 20. Alle 20 Code-Graph MCP-Tools (43 Live-MCP-Tools gesamt)
 
-Über `zenit-ops mcp` stehen externen AI-Agenten (**Antigravity, Claude Code, Codex, Gemini CLI, Cursor**) alle **15 Code-Graph-Tools** (4 Core + 6 Engine v2 + 5 neue Engine-v3-Tools) als native JSON-RPC-2.0-Tools zur Verfügung:
+Über `zenit-ops mcp` stehen externen AI-Agenten (**Antigravity, Claude Code, Codex, Gemini CLI, Cursor**) alle **20 Code-Graph-Tools** (4 Core + 6 Engine v2 + 5 Engine v3 + 5 neue Engine-v4-Tools) als native JSON-RPC-2.0-Tools zur Verfügung:
 
 ### 4 Core-Graph-Tools
 | MCP-Tool | Zweck | Parameter |
@@ -268,7 +351,7 @@ Die Oberfläche unter **`/graph`** bündelt alle Engine-v2- und Engine-v3-Funkti
 | `zenit_graph_symbol` | Exakte Symbol-Definitionen (`file:line`, Kind, Signatur) inkl. Owner-Knoten, Callers, Callees & Tests | `symbol` (erforderlich) |
 | `zenit_graph_hotspots` | Git Churn × PageRank Danger-Hotspots und temporale Co-Change-Paare aus der lokalen Git-Historie | `limit` (`int`, optional) |
 
-### 5 Neue Engine-v3-Tools (`v1.5.0`)
+### 5 Engine-v3-Tools (`v1.5.0`)
 | MCP-Tool | Zweck | Parameter |
 | --- | --- | --- |
 | `zenit_graph_subgraph` | Fokussierte K-Hop Subgraph-Extraktion (`both`/`callers`/`callees`) inkl. Entrypoints, Leaves & Mermaid-Diagramm | `seeds` (`string[]`, erforderlich), `direction` (`both`\|`callers`\|`callees`), `maxHops` (`1–4`), `maxNodes` (`5–120`), `relations` (`string[]`) |
@@ -277,8 +360,17 @@ Die Oberfläche unter **`/graph`** bündelt alle Engine-v2- und Engine-v3-Funkti
 | `zenit_graph_history` | Protokolliert aktuellen Checkpoint in `.zenit-graph/history.jsonl` und liefert chronologischen Verlauf + Drift-Delta (`improving`/`stable`/`degrading`) | `limit` (`int`, optional, Standard `30`) |
 | `zenit_graph_export` | Exportiert Gesamtgraph, Subsystem oder K-Hop-Fokus als Mermaid, Graphviz DOT oder Markdown Architecture Digest | `format` (`mermaid`\|`dot`\|`markdown`), `focus`, `subsystem`, `maxHops`, `maxNodes`, `clusterBy` (`subsystem`\|`community`\|`none`), `relations` |
 
-### Gesamtübersicht aller 38 nativen MCP-Tools (`v1.5.0`)
-- **Code Knowledge Graph (15)**: `zenit_graph_query`, `zenit_graph_path`, `zenit_graph_explain`, `zenit_graph_report`, `zenit_graph_impact`, `zenit_graph_diff_impact`, `zenit_graph_context_pack`, `zenit_graph_analytics`, `zenit_graph_symbol`, `zenit_graph_hotspots`, **`zenit_graph_subgraph`**, **`zenit_graph_arch_check`**, **`zenit_graph_communities`**, **`zenit_graph_history`**, **`zenit_graph_export`**
+### 5 Neue Engine-v4-Tools (`v1.6.0`)
+| MCP-Tool | Zweck | Parameter |
+| --- | --- | --- |
+| `zenit_graph_gql` | Führt strukturierte GQL-Lite-Abfragen in Mikrosekunden aus inkl. Trefferknoten, induzierter Kanten & allen 8 kuratierten Presets | `query` (`string`, optional — leer liefert Top-PageRank-Knoten + Presets) |
+| `zenit_graph_contracts` | Frontend↔Backend API Contract Drift Radar (defekte Frontend-Aufrufe, ungenutzte Backend-Routen, gematchte Contracts, Coverage `%` & Note `A–F`) | *(keine)* |
+| `zenit_graph_plan` | Zero-LLM abhängigkeitsgeordneter 5-Phasen-Implementierungs- & Testplan inkl. Risiko-Score, Co-Change-Checkliste, Befehlen & `planMarkdown` | `task` (erforderlich), `focusFiles` (`string[]`, optional), `maxSteps` (`3–20`, Standard `10`) |
+| `zenit_graph_alerts` | Führt einen vereinheitlichten Background-Intel-Sweep aus und liefert proaktive Architektur-Alerts, ungetestete Hotspots sowie Health-, Guard- & Contract-Scores | `refresh` (`bool`, optional, Standard `false`) |
+| `zenit_graph_callchain` | Verfolgt bis zu `5` distinkte kürzeste/alternative Call-Chains zwischen zwei Dateien, Symbolen oder Routen inkl. Mermaid-Diagramm | `from`, `to` (erforderlich), `maxPaths` (`1–5`, Standard `3`), `maxHops` (`1–10`, Standard `6`) |
+
+### Gesamtübersicht aller 43 nativen MCP-Tools (`v1.6.0`)
+- **Code Knowledge Graph (20)**: `zenit_graph_query`, `zenit_graph_path`, `zenit_graph_explain`, `zenit_graph_report`, `zenit_graph_impact`, `zenit_graph_diff_impact`, `zenit_graph_context_pack`, `zenit_graph_analytics`, `zenit_graph_symbol`, `zenit_graph_hotspots`, `zenit_graph_subgraph`, `zenit_graph_arch_check`, `zenit_graph_communities`, `zenit_graph_history`, `zenit_graph_export`, **`zenit_graph_gql`**, **`zenit_graph_contracts`**, **`zenit_graph_plan`**, **`zenit_graph_alerts`**, **`zenit_graph_callchain`**
 - **Browser, E2E-QA & Audits (9)**: `zenit_browser_navigate`, `zenit_browser_dom`, `zenit_browser_click`, `zenit_browser_type`, `zenit_browser_eval`, `zenit_browser_screenshot`, `zenit_browser_console`, `zenit_browser_test`, `zenit_browser_audit`
 - **DevStack, Worktrees & EnvVault (5)**: `zenit_service_list`, `zenit_service_logs`, `zenit_worktree_list`, `zenit_worktree_create`, `zenit_env_check`
 - **API Endpoint Studio (2)**: `zenit_api_routes`, `zenit_api_request`
@@ -289,7 +381,7 @@ Die Oberfläche unter **`/graph`** bündelt alle Engine-v2- und Engine-v3-Funkti
 
 ---
 
-## 16. REST-API-Referenz (Graph Engine v2 & v3)
+## 21. REST-API-Referenz (Graph Engine v2, v3 & v4)
 
 | Methode & Pfad | Funktion |
 | --- | --- |
@@ -310,15 +402,20 @@ Die Oberfläche unter **`/graph`** bündelt alle Engine-v2- und Engine-v3-Funkti
 | `GET /api/workspaces/{id}/graph/history?limit=30` | **(v3)** Zeichnet aktuellen Checkpoint auf und liefert chronologischen Verlauf inkl. Drift-Delta (`?layer=...`) |
 | `POST /api/workspaces/{id}/graph/subgraph` | **(v3)** K-Hop Subgraph-Extraktion über Hot `GraphIndex` (`seeds`, `direction`, `maxHops`, `maxNodes`, `relations`, `layer`) |
 | `POST /api/workspaces/{id}/graph/export` | **(v3)** Diagramm-/Digest-Export (`format`: `mermaid`\|`dot`\|`markdown`, `focus`, `subsystem`, `maxHops`, `maxNodes`, `clusterBy`, `layer`) |
+| `POST /api/workspaces/{id}/graph/gql` | **(v4)** Strukturierte GQL-Lite-Abfrage über Hot `GraphIndex` (`query`, optional `layer`) inkl. `result` (`durationUs`) & `presets` |
+| `GET /api/workspaces/{id}/graph/contracts` | **(v4)** Frontend↔Backend API Contract Drift Radar (`brokenCalls`, `unusedRoutes`, `matchedContracts`, `coveragePercent`, `healthGrade`, `?layer=...`) |
+| `POST /api/workspaces/{id}/graph/plan` | **(v4)** Zero-LLM 5-Phasen-Implementierungs- & Testplan (`task`, `focusFiles`, `maxSteps`, optional `layer`) |
+| `POST /api/workspaces/{id}/graph/callchain` | **(v4)** Multi-Path Call-Chain Tracer (`from`, `to`, `maxPaths`, `maxHops`, optional `layer`) inkl. Mermaid |
+| `GET /api/workspaces/{id}/graph/intel` | **(v4)** Liefert den Background-Intel-Digest aus dem Cache oder erzwingt einen frischen Sweep (`?refresh=true&layer=...`) |
 | `GET /api/graph/watcher/status` | Live-Status des Background Graph Watchers (Repos, Auto-Builds, Cache-Hit-Rate, Laufzeit) |
 | `POST /api/graph/watcher/toggle` | Aktiviert oder pausiert den Background Graph Watcher (`{ "enabled": true\|false }`) |
 | `POST /api/workspaces/{id}/graph/watcher/sync` | Löst sofort eine inkrementelle Synchronisation des Workspace-Graphen aus |
 
 ---
 
-## 17. CLI-Referenz (`graph`, `graph-impact`, `graph-health`, `graph-pack`, `graph-guard`, `graph-export`, `graph-history`)
+## 22. CLI-Referenz (10 Graph-Kommandos: v2, v3 & v4)
 
-Alle Kernfunktionen der Graph Engine v2 & v3 stehen direkt im Terminal, in CI-Pipelines und für Git-Hooks bereit:
+Alle Kernfunktionen der Graph Engine v2, v3 und v4 stehen direkt im Terminal, in CI-Pipelines und für Git-Hooks bereit:
 
 ```bash
 # 1. Knowledge Graph lokal bauen / aktualisieren (inkrementell via .zenit-graph/cache.json)
@@ -351,4 +448,19 @@ zenit-ops graph-export /pfad/zum/repo --format markdown --subsystem internal/cod
 
 # 7. (v3) Zeitlichen Architektur-Verlauf & Drift-Delta im Terminal prüfen
 zenit-ops graph-history /pfad/zum/repo --limit 20
+
+# 8. (v4) Strukturierte GQL-Lite-Abfrage in Mikrosekunden & alle 8 Presets anzeigen
+zenit-ops graph-query /pfad/zum/repo "kind:file !has:TESTS degree:>4 sort:pagerank limit:20"
+zenit-ops graph-query /pfad/zum/repo --presets
+
+# 9. (v4) Frontend↔Backend API Contract Drift prüfen (mit --strict als CI-Gate)
+zenit-ops graph-contracts /pfad/zum/repo
+zenit-ops graph-contracts /pfad/zum/repo --strict # Exit-Code 1 bei defekten Frontend-API-Aufrufen
+
+# 10. (v4) Zero-LLM 5-Phasen-Implementierungs- & Testplan direkt aus dem Graph erzeugen
+zenit-ops graph-plan /pfad/zum/repo \
+  --task "OAuth2 PKCE Login und Token-Refresh einführen" \
+  --focus internal/server/auth.go \
+  --steps 12
 ```
+

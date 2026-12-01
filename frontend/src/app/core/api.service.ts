@@ -9,6 +9,7 @@ import {
   ArchGuardReport,
   ArchRule,
   AutomationKind,
+  BackgroundIntelReport,
   BrowserConsoleEntry,
   BrowserDOMSnapshot,
   BrowserNavigateResult,
@@ -20,6 +21,7 @@ import {
   BudgetLimitInput,
   BudgetStatus,
   BusEvent,
+  CallChainReport,
   ChecklistItem,
   CodeFilePreview,
   CodeGraphSummary,
@@ -28,6 +30,7 @@ import {
   ContextBreakdown,
   ContextOptions,
   ContextPressure,
+  ContractDriftReport,
   CreateServiceRequest,
   CustomProviderConfig,
   DaemonStatus,
@@ -47,6 +50,8 @@ import {
   GitActionResult,
   GitHubIssue,
   GitHubRun,
+  GQLPreset,
+  GQLResult,
   GraphAnalytics,
   GraphCommunityReport,
   GraphContextPackRequest,
@@ -101,6 +106,7 @@ import {
   SSHKey,
   SystemInfo,
   SystemMetrics,
+  TaskExecutionPlan,
   TaskPriority,
   TaskStatus,
   UpdateApplyResult,
@@ -1677,7 +1683,57 @@ export class ApiService {
       this.http.post<GraphExportResult>(`/api/workspaces/${workspaceId}/graph/export`, payload),
     );
   }
+
+  // --- v1.6.0: Graph Engine v4 — GQL-Lite, Contract Drift, Task Planner, Call-Chain & Background Intel ---
+
+  runGraphGQL(
+    workspaceId: string,
+    payload: { query: string; layer?: string },
+  ): Promise<{ result: GQLResult; presets: GQLPreset[] }> {
+    return firstValueFrom(
+      this.http.post<{ result: GQLResult; presets: GQLPreset[] }>(
+        `/api/workspaces/${workspaceId}/graph/gql`,
+        payload,
+      ),
+    );
+  }
+
+  getGraphContractDrift(workspaceId: string, layer = ''): Promise<ContractDriftReport> {
+    const q = layer ? `?layer=${encodeURIComponent(layer)}` : '';
+    return firstValueFrom(
+      this.http.get<ContractDriftReport>(`/api/workspaces/${workspaceId}/graph/contracts${q}`),
+    );
+  }
+
+  planTaskFromGraph(
+    workspaceId: string,
+    payload: { task: string; focusFiles?: string[]; maxSteps?: number; layer?: string },
+  ): Promise<TaskExecutionPlan> {
+    return firstValueFrom(
+      this.http.post<TaskExecutionPlan>(`/api/workspaces/${workspaceId}/graph/plan`, payload),
+    );
+  }
+
+  traceGraphCallChain(
+    workspaceId: string,
+    payload: { from: string; to: string; maxPaths?: number; maxHops?: number; layer?: string },
+  ): Promise<CallChainReport> {
+    return firstValueFrom(
+      this.http.post<CallChainReport>(`/api/workspaces/${workspaceId}/graph/callchain`, payload),
+    );
+  }
+
+  getGraphBackgroundIntel(workspaceId: string, layer = '', refresh = false): Promise<BackgroundIntelReport> {
+    const params = new URLSearchParams();
+    if (layer) params.set('layer', layer);
+    if (refresh) params.set('refresh', 'true');
+    const q = params.toString() ? `?${params.toString()}` : '';
+    return firstValueFrom(
+      this.http.get<BackgroundIntelReport>(`/api/workspaces/${workspaceId}/graph/intel${q}`),
+    );
+  }
 }
+
 
 
 

@@ -26,6 +26,7 @@ frontend/out-tsc/
 .env
 .env.local
 .env.*.local
+.zenit-graph/
 logs/
 state/
 *.jsonl
