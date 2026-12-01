@@ -57,14 +57,16 @@ import { GraphCanvasComponent } from './graph-canvas.component';
 import { GraphAnalyticsComponent } from './graph-analytics.component';
 import { GraphV3StudioComponent } from './graph-v3-studio.component';
 import { GraphV4IntelComponent } from './graph-v4-intel.component';
+import { GraphV5LabComponent } from './graph-v5-lab.component';
 
-type GraphHubTab = 'graph' | 'analytics' | 'guardrails' | 'intel' | 'optimizer' | 'handoff';
+type GraphHubTab = 'graph' | 'analytics' | 'guardrails' | 'intel' | 'lab' | 'optimizer' | 'handoff';
 
 const TAB_OPTIONS: readonly ZSegmentOption[] = [
   { value: 'graph', label: 'Code Knowledge Graph' },
   { value: 'analytics', label: 'Architektur, Impact & Packer' },
   { value: 'guardrails', label: 'Guardrails, Communities & Export' },
   { value: 'intel', label: 'GQL, Contracts & Planer' },
+  { value: 'lab', label: 'Similarity, Diff & Bench' },
   { value: 'optimizer', label: 'Optimales AI-Repo-Setup' },
   { value: 'handoff', label: 'Context-Guard & Handoff' },
 ];
@@ -96,6 +98,7 @@ const TAB_OPTIONS: readonly ZSegmentOption[] = [
     GraphAnalyticsComponent,
     GraphV3StudioComponent,
     GraphV4IntelComponent,
+    GraphV5LabComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
@@ -1531,7 +1534,19 @@ const TAB_OPTIONS: readonly ZSegmentOption[] = [
         }
 
         <!-- ================================================================= -->
-        <!-- TAB 5: OPTIMALES AI-REPO-SETUP                                     -->
+        <!-- TAB 5: SIMILARITY, GIT-DIFF, REFACTOR & BENCHMARK (ENGINE v5)      -->
+        <!-- ================================================================= -->
+        @if (activeTab() === 'lab') {
+          <app-graph-v5-lab
+            [workspaceId]="ws.id"
+            [layer]="selectedLayer()"
+            [selectedNode]="selectedNode()"
+            (nodeSelected)="onAnalyticsInspectNode($event)"
+          />
+        }
+
+        <!-- ================================================================= -->
+        <!-- TAB 6: OPTIMALES AI-REPO-SETUP                                     -->
         <!-- ================================================================= -->
         @if (activeTab() === 'optimizer') {
           <div class="z-stack">
@@ -2222,9 +2237,9 @@ export class GraphComponent {
   readonly headerSubtitle = computed<string>(() => {
     const ws = this.state.selectedWorkspace();
     if (!ws) {
-      return 'Architektur-Graph, Analytics, Guardrails, GQL, Contracts, Planer, AI-Repo-Readiness & Handoffs';
+      return 'Architektur-Graph, Analytics, Guardrails, GQL, Similarity, Diff, Bench, AI-Repo-Readiness & Handoffs';
     }
-    return `Graph Engine v4, GQL, Contracts, Planer, Guardrails & Handoffs für ${this.activeScopeLabel()}`;
+    return `Graph Engine v5, Similarity, Diff, Bench, GQL, Guardrails & Handoffs für ${this.activeScopeLabel()}`;
   });
 
   readonly isWatcherActive = computed<boolean>(() => {
@@ -2251,6 +2266,15 @@ export class GraphComponent {
       return this.federatedGraph()!.unified!;
     }
     return this.graph();
+  });
+
+  readonly selectedNode = computed<GraphNode | null>(() => {
+    const explained = this.explainedNode()?.node;
+    if (explained) return explained;
+    const id = this.selectedNodeId();
+    if (!id) return null;
+    const nodes = this.activeCanvasGraph()?.nodes ?? this.graph()?.nodes ?? [];
+    return nodes.find((n) => n.id === id || n.file === id) ?? null;
   });
 
   readonly effectiveSeedNodeIds = computed<string[]>(() => {
@@ -2369,6 +2393,7 @@ export class GraphComponent {
       value === 'analytics' ||
       value === 'guardrails' ||
       value === 'intel' ||
+      value === 'lab' ||
       value === 'optimizer' ||
       value === 'handoff'
     ) {

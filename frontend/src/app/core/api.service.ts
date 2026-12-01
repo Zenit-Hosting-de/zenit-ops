@@ -39,6 +39,7 @@ import {
   DiscoveredSSHKey,
   DockerActionResult,
   DockerOverview,
+  DuplicateReport,
   EnvArchAnalyzeResult,
   EnvArchApplyRequest,
   EnvArchApplyResult,
@@ -48,11 +49,13 @@ import {
   FederatedGraphSummary,
   FSBrowseResult,
   GitActionResult,
+  GitArchDiffReport,
   GitHubIssue,
   GitHubRun,
   GQLPreset,
   GQLResult,
   GraphAnalytics,
+  GraphBenchmarkReport,
   GraphCommunityReport,
   GraphContextPackRequest,
   GraphContextPackResult,
@@ -80,6 +83,7 @@ import {
   MCPToolCallResult,
   MemoryEntry,
   MemoryEntryType,
+  MemorySyncReport,
   PipelineReview,
   PipelineRun,
   PlannedFile,
@@ -100,10 +104,12 @@ import {
   ScriptRunResult,
   ServiceLogLine,
   ServiceRuntime,
+  SimilarityReport,
   SSHExecResult,
   SSHGroup,
   SSHHost,
   SSHKey,
+  SymbolRefactorPreview,
   SystemInfo,
   SystemMetrics,
   TaskExecutionPlan,
@@ -1730,6 +1736,78 @@ export class ApiService {
     const q = params.toString() ? `?${params.toString()}` : '';
     return firstValueFrom(
       this.http.get<BackgroundIntelReport>(`/api/workspaces/${workspaceId}/graph/intel${q}`),
+    );
+  }
+
+  // --- v1.7.0: Graph Engine v5 — Similarity/Clones, Git-Ref Arch Diff, Symbol Refactor Preview, Memory Sync & Benchmarks ---
+
+  findSimilarGraphFiles(
+    workspaceId: string,
+    file: string,
+    limit = 10,
+    layer = '',
+  ): Promise<SimilarityReport> {
+    const params = new URLSearchParams({ file, limit: String(limit) });
+    if (layer) params.set('layer', layer);
+    return firstValueFrom(
+      this.http.get<SimilarityReport>(`/api/workspaces/${workspaceId}/graph/similar?${params.toString()}`),
+    );
+  }
+
+  detectGraphDuplicates(
+    workspaceId: string,
+    minSimilarity = 0.5,
+    limit = 25,
+    layer = '',
+  ): Promise<DuplicateReport> {
+    const params = new URLSearchParams({
+      minSimilarity: String(minSimilarity),
+      limit: String(limit),
+    });
+    if (layer) params.set('layer', layer);
+    return firstValueFrom(
+      this.http.get<DuplicateReport>(`/api/workspaces/${workspaceId}/graph/duplicates?${params.toString()}`),
+    );
+  }
+
+  getGraphGitArchDiff(
+    workspaceId: string,
+    baseRef = 'HEAD~1',
+    layer = '',
+  ): Promise<GitArchDiffReport> {
+    const params = new URLSearchParams();
+    if (baseRef) params.set('base', baseRef);
+    if (layer) params.set('layer', layer);
+    const q = params.toString() ? `?${params.toString()}` : '';
+    return firstValueFrom(
+      this.http.get<GitArchDiffReport>(`/api/workspaces/${workspaceId}/graph/git-diff${q}`),
+    );
+  }
+
+  previewGraphSymbolRefactor(
+    workspaceId: string,
+    payload: { symbol: string; newName?: string; layer?: string },
+  ): Promise<SymbolRefactorPreview> {
+    return firstValueFrom(
+      this.http.post<SymbolRefactorPreview>(`/api/workspaces/${workspaceId}/graph/refactor-preview`, payload),
+    );
+  }
+
+  syncGraphToMemory(
+    workspaceId: string,
+    payload: { layer?: string } = {},
+  ): Promise<MemorySyncReport> {
+    return firstValueFrom(
+      this.http.post<MemorySyncReport>(`/api/workspaces/${workspaceId}/graph/memory-sync`, payload),
+    );
+  }
+
+  runGraphBenchmark(
+    workspaceId: string,
+    payload: { layer?: string } = {},
+  ): Promise<GraphBenchmarkReport> {
+    return firstValueFrom(
+      this.http.post<GraphBenchmarkReport>(`/api/workspaces/${workspaceId}/graph/benchmark`, payload),
     );
   }
 }

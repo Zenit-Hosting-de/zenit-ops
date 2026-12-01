@@ -24,54 +24,58 @@ import (
 
 func TestCatalogAndBuildInfo(t *testing.T) {
 	catalog := Catalog()
-	if len(catalog) != 43 {
-		t.Fatalf("expected 43 tools in catalog, got %d", len(catalog))
+	if len(catalog) != 47 {
+		t.Fatalf("expected 47 tools in catalog, got %d", len(catalog))
 	}
 
 	expectedTools := map[string]string{
-		"zenit_graph_query":        "Code-Graph",
-		"zenit_graph_path":         "Code-Graph",
-		"zenit_graph_explain":      "Code-Graph",
-		"zenit_graph_report":       "Code-Graph",
-		"zenit_graph_impact":       "Code-Graph",
-		"zenit_graph_diff_impact":  "Code-Graph",
-		"zenit_graph_context_pack": "Code-Graph",
-		"zenit_graph_analytics":    "Code-Graph",
-		"zenit_graph_symbol":       "Code-Graph",
-		"zenit_graph_hotspots":     "Code-Graph",
-		"zenit_graph_subgraph":     "Code-Graph",
-		"zenit_graph_arch_check":   "Code-Graph",
-		"zenit_graph_communities":  "Code-Graph",
-		"zenit_graph_history":      "Code-Graph",
-		"zenit_graph_export":       "Code-Graph",
-		"zenit_graph_gql":          "Code-Graph",
-		"zenit_graph_contracts":    "Code-Graph",
-		"zenit_graph_plan":         "Code-Graph",
-		"zenit_graph_alerts":       "Code-Graph",
-		"zenit_graph_callchain":    "Code-Graph",
-		"zenit_memory_search":      "Langzeit-Speicher",
-		"zenit_memory_save":        "Langzeit-Speicher",
-		"zenit_handoff_latest":     "Handoff",
-		"zenit_tasks_list":         "Task-Board",
-		"zenit_task_update":        "Task-Board",
-		"zenit_browser_navigate":   "Browser & QA",
-		"zenit_browser_dom":        "Browser & QA",
-		"zenit_browser_click":      "Browser & QA",
-		"zenit_browser_type":       "Browser & QA",
-		"zenit_browser_eval":       "Browser & QA",
-		"zenit_browser_screenshot": "Browser & QA",
-		"zenit_browser_console":    "Browser & QA",
-		"zenit_browser_test":       "Browser & QA",
-		"zenit_env_analyze":        "KI-Umgebung",
-		"zenit_env_status":         "KI-Umgebung",
-		"zenit_service_list":       "DevStack",
-		"zenit_service_logs":       "DevStack",
-		"zenit_worktree_list":      "Git-Worktrees",
-		"zenit_worktree_create":    "Git-Worktrees",
-		"zenit_env_check":          "Secret-Hygiene",
-		"zenit_api_routes":         "API-Studio",
-		"zenit_api_request":        "API-Studio",
-		"zenit_browser_audit":      "Browser-QA",
+		"zenit_graph_query":            "Code-Graph",
+		"zenit_graph_path":             "Code-Graph",
+		"zenit_graph_explain":          "Code-Graph",
+		"zenit_graph_report":           "Code-Graph",
+		"zenit_graph_impact":           "Code-Graph",
+		"zenit_graph_diff_impact":      "Code-Graph",
+		"zenit_graph_context_pack":     "Code-Graph",
+		"zenit_graph_analytics":        "Code-Graph",
+		"zenit_graph_symbol":           "Code-Graph",
+		"zenit_graph_hotspots":         "Code-Graph",
+		"zenit_graph_subgraph":         "Code-Graph",
+		"zenit_graph_arch_check":       "Code-Graph",
+		"zenit_graph_communities":      "Code-Graph",
+		"zenit_graph_history":          "Code-Graph",
+		"zenit_graph_export":           "Code-Graph",
+		"zenit_graph_gql":              "Code-Graph",
+		"zenit_graph_contracts":        "Code-Graph",
+		"zenit_graph_plan":             "Code-Graph",
+		"zenit_graph_alerts":           "Code-Graph",
+		"zenit_graph_callchain":        "Code-Graph",
+		"zenit_graph_similar":          "Code-Graph",
+		"zenit_graph_git_diff":         "Code-Graph",
+		"zenit_graph_refactor_preview": "Code-Graph",
+		"zenit_graph_benchmark":        "Code-Graph",
+		"zenit_memory_search":          "Langzeit-Speicher",
+		"zenit_memory_save":            "Langzeit-Speicher",
+		"zenit_handoff_latest":         "Handoff",
+		"zenit_tasks_list":             "Task-Board",
+		"zenit_task_update":            "Task-Board",
+		"zenit_browser_navigate":       "Browser & QA",
+		"zenit_browser_dom":            "Browser & QA",
+		"zenit_browser_click":          "Browser & QA",
+		"zenit_browser_type":           "Browser & QA",
+		"zenit_browser_eval":           "Browser & QA",
+		"zenit_browser_screenshot":     "Browser & QA",
+		"zenit_browser_console":        "Browser & QA",
+		"zenit_browser_test":           "Browser & QA",
+		"zenit_env_analyze":            "KI-Umgebung",
+		"zenit_env_status":             "KI-Umgebung",
+		"zenit_service_list":           "DevStack",
+		"zenit_service_logs":           "DevStack",
+		"zenit_worktree_list":          "Git-Worktrees",
+		"zenit_worktree_create":        "Git-Worktrees",
+		"zenit_env_check":              "Secret-Hygiene",
+		"zenit_api_routes":             "API-Studio",
+		"zenit_api_request":            "API-Studio",
+		"zenit_browser_audit":          "Browser-QA",
 	}
 	seen := make(map[string]bool, len(catalog))
 	for _, item := range catalog {
@@ -108,8 +112,8 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 	if len(info.Args) != 3 || info.Args[0] != "mcp" || info.Args[1] != "--workspace" || info.Args[2] != "/srv/projects/my app" {
 		t.Fatalf("unexpected args: %#v", info.Args)
 	}
-	if len(info.Tools) != 43 {
-		t.Fatalf("expected 43 tools in Info, got %d", len(info.Tools))
+	if len(info.Tools) != 47 {
+		t.Fatalf("expected 47 tools in Info, got %d", len(info.Tools))
 	}
 
 	requiredKeys := []string{"antigravity", "claude-code", "codex", "gemini-cli", "cursor"}
@@ -413,8 +417,8 @@ func TestServeStdioEndToEnd(t *testing.T) {
 	listResp := readResp()
 	listRes := listResp["result"].(map[string]any)
 	toolsSlice := listRes["tools"].([]any)
-	if len(toolsSlice) != 43 {
-		t.Fatalf("expected 43 tools from tools/list, got %d", len(toolsSlice))
+	if len(toolsSlice) != 47 {
+		t.Fatalf("expected 47 tools from tools/list, got %d", len(toolsSlice))
 	}
 	listedNames := make(map[string]bool, len(toolsSlice))
 	for _, rawTool := range toolsSlice {
@@ -464,6 +468,10 @@ func TestServeStdioEndToEnd(t *testing.T) {
 		"zenit_graph_plan",
 		"zenit_graph_alerts",
 		"zenit_graph_callchain",
+		"zenit_graph_similar",
+		"zenit_graph_git_diff",
+		"zenit_graph_refactor_preview",
+		"zenit_graph_benchmark",
 	} {
 		if !listedNames[wantTool] {
 			t.Fatalf("tools/list missing expected tool %q", wantTool)
@@ -1501,7 +1509,7 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 		t.Fatalf("os.Executable: %v", err)
 	}
 
-	// 1. ProbeWorkspaceConfigs without .agents/mcp.json -> auto-includes native zenit-ops and performs real JSON-RPC 2.0 handshake returning 43 tools
+	// 1. ProbeWorkspaceConfigs without .agents/mcp.json -> auto-includes native zenit-ops and performs real JSON-RPC 2.0 handshake returning 47 tools
 	results := ProbeWorkspaceConfigs(context.Background(), repoDir, testBin, nil)
 	if len(results) != 1 {
 		t.Fatalf("expected 1 default probe result (zenit-ops), got %d: %+v", len(results), results)
@@ -1516,8 +1524,8 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 	if native.ProtocolVersion != protocolVersion {
 		t.Fatalf("expected protocolVersion %q, got %q", protocolVersion, native.ProtocolVersion)
 	}
-	if native.ToolCount != 43 || len(native.Tools) != 43 {
-		t.Fatalf("expected 43 tools from live JSON-RPC handshake, got toolCount=%d len=%d", native.ToolCount, len(native.Tools))
+	if native.ToolCount != 47 || len(native.Tools) != 47 {
+		t.Fatalf("expected 47 tools from live JSON-RPC handshake, got toolCount=%d len=%d", native.ToolCount, len(native.Tools))
 	}
 
 	// 2. Write .agents/mcp.json with zenit-ops + a broken server + an HTTP server, and test filterIDs
@@ -1552,8 +1560,8 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 	for _, r := range allRes {
 		byID[r.ID] = r
 	}
-	if !byID["zenit-ops"].OK || byID["zenit-ops"].ToolCount != 43 {
-		t.Fatalf("expected zenit-ops OK with 43 tools, got %+v", byID["zenit-ops"])
+	if !byID["zenit-ops"].OK || byID["zenit-ops"].ToolCount != 47 {
+		t.Fatalf("expected zenit-ops OK with 47 tools, got %+v", byID["zenit-ops"])
 	}
 	if byID["missing-bin"].OK || byID["missing-bin"].Error == "" || byID["missing-bin"].Tools == nil {
 		t.Fatalf("expected missing-bin failure with non-nil Tools slice, got %+v", byID["missing-bin"])
@@ -2708,6 +2716,382 @@ export async function loadMissing() {
 	})
 	if badChain.OK || !strings.Contains(badChain.Error, "to") {
 		t.Fatalf("expected validation error for missing 'to', got %+v", badChain)
+	}
+}
+
+func TestServeStdio_GraphV5ToolsJSONRPC(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary required for Graph Engine v5 MCP test")
+	}
+
+	dataDir := t.TempDir()
+	repoDir := t.TempDir()
+
+	writeFile := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(repoDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Zenit Test",
+			"GIT_AUTHOR_EMAIL=test@zenit.local",
+			"GIT_COMMITTER_NAME=Zenit Test",
+			"GIT_COMMITTER_EMAIL=test@zenit.local",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+
+	writeFile("go.mod", "module example.com/graphv5mcp\n\ngo 1.24.0\n")
+	writeFile("internal/billing/invoice.go", `package billing
+
+import "strings"
+
+type InvoiceRecord struct {
+	CustomerID string
+	Currency   string
+	AmountCents int64
+	Reference  string
+}
+
+func FormatInvoiceReference(rec InvoiceRecord) string {
+	customer := strings.TrimSpace(strings.ToUpper(rec.CustomerID))
+	currency := strings.TrimSpace(strings.ToUpper(rec.Currency))
+	reference := strings.TrimSpace(rec.Reference)
+	if customer == "" {
+		customer = "UNKNOWN"
+	}
+	if currency == "" {
+		currency = "EUR"
+	}
+	if reference == "" {
+		reference = "INV-DEFAULT"
+	}
+	return customer + "-" + currency + "-" + reference
+}
+
+func CalculateInvoiceTotal(items []int64, taxPercent int64) int64 {
+	var subtotal int64
+	for _, item := range items {
+		if item > 0 {
+			subtotal += item
+		}
+	}
+	tax := (subtotal * taxPercent) / 100
+	return subtotal + tax
+}
+`)
+	// Near-duplicate file (>= 20 non-empty lines, high token & shingle overlap)
+	writeFile("internal/billing/receipt.go", `package billing
+
+import "strings"
+
+type ReceiptRecord struct {
+	CustomerID  string
+	Currency    string
+	AmountCents int64
+	Reference   string
+}
+
+func FormatReceiptReference(rec ReceiptRecord) string {
+	customer := strings.TrimSpace(strings.ToUpper(rec.CustomerID))
+	currency := strings.TrimSpace(strings.ToUpper(rec.Currency))
+	reference := strings.TrimSpace(rec.Reference)
+	if customer == "" {
+		customer = "UNKNOWN"
+	}
+	if currency == "" {
+		currency = "EUR"
+	}
+	if reference == "" {
+		reference = "RCP-DEFAULT"
+	}
+	return customer + "-" + currency + "-" + reference
+}
+
+func CalculateReceiptTotal(items []int64, taxPercent int64) int64 {
+	var subtotal int64
+	for _, item := range items {
+		if item > 0 {
+			subtotal += item
+		}
+	}
+	tax := (subtotal * taxPercent) / 100
+	return subtotal + tax
+}
+`)
+	writeFile("internal/billing/invoice_test.go", `package billing
+
+import "testing"
+
+func TestFormatInvoiceReference(t *testing.T) {
+	got := FormatInvoiceReference(InvoiceRecord{CustomerID: "acme", Currency: "eur", Reference: "001"})
+	if got != "ACME-EUR-001" {
+		t.Fatalf("unexpected ref: %s", got)
+	}
+}
+`)
+	writeFile("internal/api/routes.go", `package api
+
+import (
+	"net/http"
+	"example.com/graphv5mcp/internal/billing"
+)
+
+func Register(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/invoices", func(w http.ResponseWriter, r *http.Request) {
+		_ = billing.FormatInvoiceReference(billing.InvoiceRecord{CustomerID: "c1"})
+		w.WriteHeader(http.StatusOK)
+	})
+}
+`)
+	writeFile("cmd/app/main.go", `package main
+
+import (
+	"net/http"
+	"example.com/graphv5mcp/internal/api"
+)
+
+func main() {
+	mux := http.NewServeMux()
+	api.Register(mux)
+}
+`)
+
+	runGit("init")
+	runGit("add", ".")
+	runGit("commit", "-m", "initial billing architecture")
+
+	// Second commit adding a new symbol & route so HEAD~1 architectural diff has concrete deltas.
+	writeFile("internal/api/routes.go", `package api
+
+import (
+	"net/http"
+	"example.com/graphv5mcp/internal/billing"
+)
+
+func Register(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/invoices", func(w http.ResponseWriter, r *http.Request) {
+		_ = billing.FormatInvoiceReference(billing.InvoiceRecord{CustomerID: "c1"})
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("POST /api/invoices/recalculate", handleRecalculate)
+}
+
+func handleRecalculate(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		_ = billing.CalculateInvoiceTotal([]int64{100, 200}, 19)
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+`)
+	runGit("add", "internal/api/routes.go")
+	runGit("commit", "-m", "add recalculate endpoint")
+
+	srv, err := NewServer(Options{
+		DataDir:       dataDir,
+		WorkspacePath: repoDir,
+		Version:       "1.7.0-test",
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	inReader, inWriter := io.Pipe()
+	outReader, outWriter := io.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	serveErrCh := make(chan error, 1)
+	go func() {
+		serveErrCh <- srv.ServeStdio(ctx, inReader, outWriter)
+		_ = outWriter.Close()
+	}()
+
+	outScanner := bufio.NewScanner(outReader)
+	outScanner.Buffer(make([]byte, 0, 64*1024), maxScanToken)
+
+	callToolJSON := func(id int, name string, args map[string]any) (map[string]any, string, bool) {
+		t.Helper()
+		params := map[string]any{"name": name}
+		if args != nil {
+			params["arguments"] = args
+		}
+		raw, err := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id,
+			"method":  "tools/call",
+			"params":  params,
+		})
+		if err != nil {
+			t.Fatalf("marshal request: %v", err)
+		}
+		if _, err := io.WriteString(inWriter, string(raw)+"\n"); err != nil {
+			t.Fatalf("write request: %v", err)
+		}
+		if !outScanner.Scan() {
+			t.Fatalf("expected response for %s, scanner ended (err=%v)", name, outScanner.Err())
+		}
+		var resp map[string]any
+		if err := json.Unmarshal(outScanner.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal response for %s: %v", name, err)
+		}
+		if resp["error"] != nil {
+			t.Fatalf("tool %s returned JSON-RPC error: %#v", name, resp["error"])
+		}
+		result := resp["result"].(map[string]any)
+		isErr := result["isError"].(bool)
+		content := result["content"].([]any)
+		text := content[0].(map[string]any)["text"].(string)
+		if isErr {
+			return nil, text, true
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(text), &parsed); err != nil {
+			t.Fatalf("tool %s returned non-JSON text: %v\n%s", name, err, text)
+		}
+		return parsed, text, false
+	}
+
+	// 1a. zenit_graph_similar (file mode)
+	simMap, simRaw, isErr := callToolJSON(1, "zenit_graph_similar", map[string]any{
+		"file":  "internal/billing/invoice.go",
+		"limit": 5,
+	})
+	if isErr {
+		t.Fatalf("zenit_graph_similar(file) failed: %s", simRaw)
+	}
+	if target, _ := simMap["targetFile"].(string); target != "internal/billing/invoice.go" {
+		t.Fatalf("expected targetFile internal/billing/invoice.go, got %#v", simMap["targetFile"])
+	}
+	matches, _ := simMap["matches"].([]any)
+	if len(matches) == 0 {
+		t.Fatalf("expected similar matches for invoice.go, got %#v", simMap)
+	}
+	firstMatch := matches[0].(map[string]any)
+	if firstMatch["file"] != "internal/billing/receipt.go" {
+		t.Fatalf("expected top similar file internal/billing/receipt.go, got %#v", firstMatch)
+	}
+
+	// 1b. zenit_graph_similar (duplicates mode)
+	dupMap, dupRaw, isErr := callToolJSON(2, "zenit_graph_similar", map[string]any{
+		"duplicates":     true,
+		"min_similarity": 0.40,
+		"limit":          10,
+	})
+	if isErr {
+		t.Fatalf("zenit_graph_similar(duplicates) failed: %s", dupRaw)
+	}
+	pairs, _ := dupMap["pairs"].([]any)
+	if len(pairs) == 0 {
+		t.Fatalf("expected near-duplicate pair between invoice.go and receipt.go, got %#v", dupMap)
+	}
+	if dupCount, _ := dupMap["duplicateCount"].(float64); int(dupCount) < 1 {
+		t.Fatalf("expected duplicateCount >= 1, got %#v", dupMap["duplicateCount"])
+	}
+
+	// 1c. zenit_graph_similar validation error
+	_, simErrText, isErr := callToolJSON(3, "zenit_graph_similar", map[string]any{
+		"min_similarity": 1.5,
+	})
+	if !isErr || !strings.Contains(simErrText, "min_similarity") {
+		t.Fatalf("expected validation error for min_similarity=1.5, got isErr=%v text=%q", isErr, simErrText)
+	}
+
+	// 2. zenit_graph_git_diff
+	diffMap, diffRaw, isErr := callToolJSON(4, "zenit_graph_git_diff", map[string]any{
+		"base_ref": "HEAD~1",
+	})
+	if isErr {
+		t.Fatalf("zenit_graph_git_diff failed: %s", diffRaw)
+	}
+	if diffMap["baseRef"] != "HEAD~1" {
+		t.Fatalf("expected baseRef HEAD~1, got %#v", diffMap["baseRef"])
+	}
+	if changed, _ := diffMap["changedFiles"].(float64); int(changed) < 1 {
+		t.Fatalf("expected changedFiles >= 1, got %#v", diffMap)
+	}
+	if addedSyms, _ := diffMap["addedSymbols"].(float64); int(addedSyms) < 1 {
+		t.Fatalf("expected addedSymbols >= 1, got %#v", diffMap)
+	}
+	if newRoutes, _ := diffMap["newRoutes"].([]any); len(newRoutes) == 0 {
+		t.Fatalf("expected newRoutes to include POST /api/invoices/recalculate, got %#v", diffMap)
+	}
+	if _, ok := diffMap["riskScore"].(float64); !ok {
+		t.Fatalf("expected numeric riskScore, got %#v", diffMap["riskScore"])
+	}
+
+	// 3a. zenit_graph_refactor_preview
+	refMap, refRaw, isErr := callToolJSON(5, "zenit_graph_refactor_preview", map[string]any{
+		"symbol":   "FormatInvoiceReference",
+		"new_name": "BuildInvoiceCode",
+	})
+	if isErr {
+		t.Fatalf("zenit_graph_refactor_preview failed: %s", refRaw)
+	}
+	if refMap["symbol"] != "FormatInvoiceReference" || refMap["newName"] != "BuildInvoiceCode" {
+		t.Fatalf("unexpected symbol/newName in refactor preview: %#v", refMap)
+	}
+	if totalRefs, _ := refMap["totalReferences"].(float64); int(totalRefs) < 3 {
+		t.Fatalf("expected >= 3 references across invoice.go, invoice_test.go, routes.go; got %#v", refMap)
+	}
+	if occs, _ := refMap["occurrences"].([]any); len(occs) < 3 {
+		t.Fatalf("expected occurrences array with >= 3 items, got %#v", refMap["occurrences"])
+	}
+	if refMap["nameConflict"] != false {
+		t.Fatalf("expected nameConflict=false for BuildInvoiceCode, got %#v", refMap["nameConflict"])
+	}
+
+	// 3b. zenit_graph_refactor_preview missing symbol -> error
+	_, refErrText, isErr := callToolJSON(6, "zenit_graph_refactor_preview", map[string]any{})
+	if !isErr || !strings.Contains(refErrText, "symbol") {
+		t.Fatalf("expected validation error for missing symbol, got isErr=%v text=%q", isErr, refErrText)
+	}
+
+	// 4. zenit_graph_benchmark
+	benchMap, benchRaw, isErr := callToolJSON(7, "zenit_graph_benchmark", map[string]any{})
+	if isErr {
+		t.Fatalf("zenit_graph_benchmark failed: %s", benchRaw)
+	}
+	grade, _ := benchMap["grade"].(string)
+	if grade != "S" && grade != "A" && grade != "B" && grade != "C" {
+		t.Fatalf("expected grade S/A/B/C, got %#v", benchMap["grade"])
+	}
+	for _, field := range []string{
+		"totalFiles", "totalNodes", "totalEdges",
+		"coldBuildMs", "warmBuildMs", "speedupFactor", "cacheHitRate",
+		"indexBuildUs", "bm25SearchUs", "gqlQueryUs", "impactBFSUs", "contextPackUs",
+		"similarityMs", "memoryAllocKB",
+	} {
+		if _, ok := benchMap[field].(float64); !ok {
+			t.Fatalf("expected numeric field %q in benchmark report, got %#v", field, benchMap[field])
+		}
+	}
+	if summary, _ := benchMap["summary"].(string); strings.TrimSpace(summary) == "" {
+		t.Fatalf("expected non-empty summary in benchmark report")
+	}
+
+	_ = inWriter.Close()
+	select {
+	case err := <-serveErrCh:
+		if err != nil {
+			t.Fatalf("ServeStdio returned error on EOF: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ServeStdio did not exit after closing stdin pipe")
+	}
+	if err := srv.Close(); err != nil {
+		t.Fatalf("srv.Close() returned error: %v", err)
 	}
 }
 

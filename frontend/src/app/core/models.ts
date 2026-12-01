@@ -2255,6 +2255,156 @@ export interface BackgroundIntelReport {
   summary: string;
 }
 
+// --- v1.7.0: Graph Engine v5 — Semantic Similarity/Clones, Git-Ref Arch Diff, Symbol Refactor Preview, Memory Sync & Benchmarks ---
+
+export interface SimilarFileMatch {
+  file: string;
+  subsystem: string;
+  language: string;
+  similarity: number;
+  similarityPct: number;
+  sharedTokens: string[];
+  sharedShingles: number;
+  lineCount: number;
+  reason: string;
+}
+
+export interface SimilarityReport {
+  targetFile: string;
+  analyzedFiles: number;
+  durationMs: number;
+  matches: SimilarFileMatch[];
+  summary: string;
+}
+
+export interface DuplicatePair {
+  fileA: string;
+  fileB: string;
+  subsystemA: string;
+  subsystemB: string;
+  similarity: number;
+  similarityPct: number;
+  sharedShingles: number;
+  sharedTokens: string[];
+  severity: 'high' | 'medium' | 'low' | string;
+  suggestion: string;
+}
+
+export interface DuplicateReport {
+  minSimilarity: number;
+  analyzedFiles: number;
+  duplicateCount: number;
+  durationMs: number;
+  pairs: DuplicatePair[];
+  summary: string;
+}
+
+export interface ArchDiffFileDelta {
+  file: string;
+  status: 'added' | 'modified' | 'deleted' | string;
+  subsystem: string;
+  complexityBefore: number;
+  complexityAfter: number;
+  complexityDelta: number;
+  addedSymbols: string[];
+  removedSymbols: string[];
+  addedImports: string[];
+  removedImports: string[];
+  pageRank: number;
+}
+
+export interface GitArchDiffReport {
+  baseRef: string;
+  headRef: string;
+  baseCommit?: string;
+  headCommit?: string;
+  changedFiles: number;
+  addedFiles: number;
+  modifiedFiles: number;
+  deletedFiles: number;
+  addedSymbols: number;
+  removedSymbols: number;
+  addedEdges: number;
+  removedEdges: number;
+  complexityDelta: number;
+  newCycles: number;
+  resolvedCycles: number;
+  newRoutes: string[];
+  removedRoutes: string[];
+  riskLevel: 'low' | 'medium' | 'high' | string;
+  riskScore: number;
+  fileDeltas: ArchDiffFileDelta[];
+  summary: string;
+}
+
+export interface SymbolOccurrence {
+  file: string;
+  line: number;
+  column: number;
+  snippet: string;
+  isDefinition: boolean;
+  isTest: boolean;
+  previewLine?: string;
+}
+
+export interface SymbolRefactorPreview {
+  symbol: string;
+  newName?: string;
+  kind: string;
+  definedIn: string;
+  definedLine: number;
+  subsystem: string;
+  totalReferences: number;
+  affectedFiles: number;
+  affectedTestFiles: number;
+  riskLevel: 'low' | 'medium' | 'high' | string;
+  riskScore: number;
+  nameConflict: boolean;
+  conflictDetail?: string;
+  occurrences: SymbolOccurrence[];
+  blastRadiusFiles: string[];
+  recommendedTests: string[];
+  summary: string;
+}
+
+export interface MemorySyncItem {
+  type: string;
+  title: string;
+  action: 'created' | 'updated' | 'unchanged' | string;
+  tags: string[];
+}
+
+export interface MemorySyncReport {
+  workspaceId: string;
+  syncedAt: string;
+  created: number;
+  updated: number;
+  unchanged: number;
+  items: MemorySyncItem[];
+  summary: string;
+}
+
+export interface GraphBenchmarkReport {
+  rootPath: string;
+  measuredAt: string;
+  totalFiles: number;
+  totalNodes: number;
+  totalEdges: number;
+  coldBuildMs: number;
+  warmBuildMs: number;
+  speedupFactor: number;
+  cacheHitRate: number;
+  indexBuildUs: number;
+  bm25SearchUs: number;
+  gqlQueryUs: number;
+  impactBFSUs: number;
+  contextPackUs: number;
+  similarityMs: number;
+  memoryAllocKB: number;
+  grade: string;
+  summary: string;
+}
+
 
 
 
