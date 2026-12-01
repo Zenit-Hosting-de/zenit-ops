@@ -502,6 +502,24 @@ export class CommandPaletteComponent {
         keywords: ['env', 'umgebung', 'architekt', 'mcp', 'angular', 'react', 'stack', 'init-ai', 'kontext', 'regeln'],
         run: () => void this.router.navigateByUrl('/env-setup'),
       },
+      {
+        id: 'nav-services',
+        label: 'Services, Docker & .env Hygiene',
+        subtitle: 'Lokale Dev-Server starten/überwachen, Live-Logs, Port-Radar, Docker Compose & maskierte .env-Prüfung',
+        category: 'Navigation',
+        icon: 'deployed_code',
+        keywords: ['services', 'devstack', 'server', 'docker', 'compose', 'env', 'secret', 'ports', 'logs'],
+        run: () => void this.router.navigateByUrl('/services'),
+      },
+      {
+        id: 'nav-worktrees',
+        label: 'Git Worktree-Sandboxes',
+        subtitle: 'Isolierte Parallel-Arbeitsverzeichnisse für KI-Agenten, Live-Diff, Prune & sicherer Merge',
+        category: 'Navigation',
+        icon: 'fork_right',
+        keywords: ['worktree', 'worktrees', 'sandbox', 'git', 'branch', 'parallel', 'agent', 'merge'],
+        run: () => void this.router.navigateByUrl('/worktrees'),
+      },
     ];
 
     const workspaceCommands: PaletteCommand[] = this.state.workspaces().map((ws) => ({

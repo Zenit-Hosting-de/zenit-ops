@@ -234,9 +234,29 @@
               >
                 Repos &amp; Git
               </a>
+              <a
+                zSidebarItem
+                icon="fork_right"
+                routerLink="/worktrees"
+                routerLinkActive
+                #rWorktrees="routerLinkActive"
+                [active]="rWorktrees.isActive"
+              >
+                Git Worktrees
+              </a>
             </z-sidebar-group>
 
             <z-sidebar-group label="Infrastruktur">
+              <a
+                zSidebarItem
+                icon="deployed_code"
+                routerLink="/services"
+                routerLinkActive
+                #rServices="routerLinkActive"
+                [active]="rServices.isActive"
+              >
+                Services, Docker &amp; .env
+              </a>
               <a
                 zSidebarItem
                 icon="new_releases"

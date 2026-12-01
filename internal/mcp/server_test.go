@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -23,8 +24,8 @@ import (
 
 func TestCatalogAndBuildInfo(t *testing.T) {
 	catalog := Catalog()
-	if len(catalog) != 19 {
-		t.Fatalf("expected 19 tools in catalog, got %d", len(catalog))
+	if len(catalog) != 24 {
+		t.Fatalf("expected 24 tools in catalog, got %d", len(catalog))
 	}
 
 	expectedTools := map[string]string{
@@ -47,6 +48,11 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 		"zenit_browser_test":       "Browser & QA",
 		"zenit_env_analyze":        "KI-Umgebung",
 		"zenit_env_status":         "KI-Umgebung",
+		"zenit_service_list":       "DevStack",
+		"zenit_service_logs":       "DevStack",
+		"zenit_worktree_list":      "Git-Worktrees",
+		"zenit_worktree_create":    "Git-Worktrees",
+		"zenit_env_check":          "Secret-Hygiene",
 	}
 	seen := make(map[string]bool, len(catalog))
 	for _, item := range catalog {
@@ -83,8 +89,8 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 	if len(info.Args) != 3 || info.Args[0] != "mcp" || info.Args[1] != "--workspace" || info.Args[2] != "/srv/projects/my app" {
 		t.Fatalf("unexpected args: %#v", info.Args)
 	}
-	if len(info.Tools) != 19 {
-		t.Fatalf("expected 19 tools in Info, got %d", len(info.Tools))
+	if len(info.Tools) != 24 {
+		t.Fatalf("expected 24 tools in Info, got %d", len(info.Tools))
 	}
 
 	requiredKeys := []string{"antigravity", "claude-code", "codex", "gemini-cli", "cursor"}
@@ -388,8 +394,8 @@ func TestServeStdioEndToEnd(t *testing.T) {
 	listResp := readResp()
 	listRes := listResp["result"].(map[string]any)
 	toolsSlice := listRes["tools"].([]any)
-	if len(toolsSlice) != 19 {
-		t.Fatalf("expected 19 tools from tools/list, got %d", len(toolsSlice))
+	if len(toolsSlice) != 24 {
+		t.Fatalf("expected 24 tools from tools/list, got %d", len(toolsSlice))
 	}
 	listedNames := make(map[string]bool, len(toolsSlice))
 	for _, rawTool := range toolsSlice {
@@ -415,6 +421,11 @@ func TestServeStdioEndToEnd(t *testing.T) {
 		"zenit_browser_test",
 		"zenit_env_analyze",
 		"zenit_env_status",
+		"zenit_service_list",
+		"zenit_service_logs",
+		"zenit_worktree_list",
+		"zenit_worktree_create",
+		"zenit_env_check",
 	} {
 		if !listedNames[wantTool] {
 			t.Fatalf("tools/list missing expected tool %q", wantTool)
@@ -1283,4 +1294,285 @@ func TestServeStdioEnvToolsEndToEnd(t *testing.T) {
 		t.Fatal("ServeStdio did not exit cleanly")
 	}
 }
+
+func runTestGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s failed: %v\n%s", strings.Join(args, " "), err, string(out))
+	}
+}
+
+func TestCallLocalTool_DevStackWorktreeAndEnvCheck(t *testing.T) {
+	dataDir := t.TempDir()
+	repoDir := createSampleGoRepo(t)
+
+	// Add .gitignore, .env.example, and local .env with a real-looking secret value.
+	rawSecret := "sk-supersecret1234567890abcdef"
+	files := map[string]string{
+		".gitignore":   ".env\n.env.local\n",
+		".env.example": "APP_ENV=development\nOPENAI_API_KEY=\nMISSING_REQUIRED_VAR=\n",
+		".env":         "APP_ENV=development\nOPENAI_API_KEY=" + rawSecret + "\n",
+		"CLAUDE.md":    "# Keep Untouched\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(repoDir, filepath.FromSlash(rel))
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+
+	// Initialize Git repo for worktree tools
+	runTestGit(t, repoDir, "init")
+	runTestGit(t, repoDir, "config", "user.name", "Zenit Test")
+	runTestGit(t, repoDir, "config", "user.email", "test@zenit-hosting.de")
+	runTestGit(t, repoDir, "add", "go.mod", "cmd/app/main.go", "internal/auth/service.go", "internal/db/store.go", ".gitignore", ".env.example")
+	runTestGit(t, repoDir, "commit", "-m", "feat: initial commit")
+
+	opts := Options{
+		DataDir:       dataDir,
+		WorkspacePath: repoDir,
+		Version:       "1.2.0-test",
+	}
+
+	// 1. zenit_env_check via CallLocalTool -> 100% masked VaultReport
+	envRes := CallLocalTool(context.Background(), opts, "zenit_env_check", nil)
+	if !envRes.OK || envRes.Error != "" {
+		t.Fatalf("zenit_env_check failed: %+v", envRes)
+	}
+	envJSON, err := json.Marshal(envRes.Output)
+	if err != nil {
+		t.Fatalf("marshal envRes.Output: %v", err)
+	}
+	if strings.Contains(string(envJSON), rawSecret) {
+		t.Fatalf("zenit_env_check leaked raw secret value in output:\n%s", string(envJSON))
+	}
+	envMap, ok := envRes.Output.(map[string]any)
+	if !ok {
+		t.Fatalf("expected parsed JSON object from CallLocalTool(zenit_env_check), got %T", envRes.Output)
+	}
+	if envMap["claudeProtected"] != true {
+		t.Fatalf("expected claudeProtected=true, got %#v", envMap["claudeProtected"])
+	}
+	if envMap["gitIgnoreSafe"] != true {
+		t.Fatalf("expected gitIgnoreSafe=true, got %#v", envMap["gitIgnoreSafe"])
+	}
+	if missingCount, _ := envMap["missingCount"].(float64); missingCount < 1 {
+		t.Fatalf("expected at least 1 missing var (MISSING_REQUIRED_VAR), got %#v", envMap["missingCount"])
+	}
+
+	// 2. zenit_service_list via CallLocalTool -> discovers cmd/app/main.go Go service
+	svcRes := CallLocalTool(context.Background(), opts, "zenit_service_list", map[string]any{"checkHealth": false})
+	if !svcRes.OK || svcRes.Error != "" {
+		t.Fatalf("zenit_service_list failed: %+v", svcRes)
+	}
+	svcMap, ok := svcRes.Output.(map[string]any)
+	if !ok {
+		t.Fatalf("expected parsed JSON object from zenit_service_list, got %T", svcRes.Output)
+	}
+	services, ok := svcMap["services"].([]any)
+	if !ok || len(services) == 0 {
+		t.Fatalf("expected discovered services for Go repo, got %#v", svcMap["services"])
+	}
+	ports, ok := svcMap["ports"].([]any)
+	if !ok {
+		t.Fatalf("expected non-nil ports array, got %#v", svcMap["ports"])
+	}
+	if len(ports) == 0 {
+		t.Fatalf("expected at least 1 port entry for discovered Go service")
+	}
+
+	// 3. zenit_service_logs via CallLocalTool with live httptest healthUrl
+	healthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer healthSrv.Close()
+
+	firstSvc := services[0].(map[string]any)["spec"].(map[string]any)
+	firstSvcID := firstSvc["id"].(string)
+
+	logsRes := CallLocalTool(context.Background(), opts, "zenit_service_logs", map[string]any{
+		"serviceId": firstSvcID,
+		"healthUrl": healthSrv.URL,
+	})
+	if !logsRes.OK || logsRes.Error != "" {
+		t.Fatalf("zenit_service_logs failed: %+v", logsRes)
+	}
+	logsMap := logsRes.Output.(map[string]any)
+	if logsMap["healthOk"] != true || logsMap["httpStatus"] != float64(http.StatusOK) {
+		t.Fatalf("expected healthy HTTP 200 probe, got %#v", logsMap)
+	}
+
+	// 4. zenit_worktree_list via CallLocalTool
+	wtListRes := CallLocalTool(context.Background(), opts, "zenit_worktree_list", nil)
+	if !wtListRes.OK || wtListRes.Error != "" {
+		t.Fatalf("zenit_worktree_list failed: %+v", wtListRes)
+	}
+	wtListMap := wtListRes.Output.(map[string]any)
+	wts := wtListMap["worktrees"].([]any)
+	if len(wts) != 1 {
+		t.Fatalf("expected 1 main worktree initially, got %d", len(wts))
+	}
+
+	// 5. zenit_worktree_create via CallLocalTool + verify .claude rejection
+	wtCreateRes := CallLocalTool(context.Background(), opts, "zenit_worktree_create", map[string]any{
+		"name":   "agent-qa",
+		"branch": "feat/agent-qa",
+	})
+	if !wtCreateRes.OK || wtCreateRes.Error != "" {
+		t.Fatalf("zenit_worktree_create failed: %+v", wtCreateRes)
+	}
+	wtCreated := wtCreateRes.Output.(map[string]any)
+	if wtCreated["branch"] != "feat/agent-qa" || wtCreated["isManaged"] != true {
+		t.Fatalf("unexpected created worktree: %#v", wtCreated)
+	}
+
+	// Verify list now shows 2 worktrees (1 managed)
+	wtListAfter := CallLocalTool(context.Background(), opts, "zenit_worktree_list", nil)
+	if !wtListAfter.OK {
+		t.Fatalf("zenit_worktree_list after create failed: %+v", wtListAfter)
+	}
+	wtListAfterMap := wtListAfter.Output.(map[string]any)
+	if len(wtListAfterMap["worktrees"].([]any)) != 2 || wtListAfterMap["managedCount"] != float64(1) {
+		t.Fatalf("expected 2 worktrees (1 managed), got %#v", wtListAfterMap)
+	}
+
+	// Protected .claude worktree name must be rejected
+	protectedRes := CallLocalTool(context.Background(), opts, "zenit_worktree_create", map[string]any{
+		"name": ".claude",
+	})
+	if protectedRes.OK || protectedRes.Error == "" {
+		t.Fatalf("expected error for protected .claude worktree name, got %+v", protectedRes)
+	}
+
+	// Unknown tool returns OK=false and clean Error
+	unknownRes := CallLocalTool(context.Background(), opts, "zenit_does_not_exist", nil)
+	if unknownRes.OK || !strings.Contains(unknownRes.Error, "Unbekanntes Tool") {
+		t.Fatalf("expected unknown tool error, got %+v", unknownRes)
+	}
+}
+
+func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
+	repoDir := createSampleGoRepo(t)
+	testBin, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+
+	// 1. ProbeWorkspaceConfigs without .agents/mcp.json -> auto-includes native zenit-ops and performs real JSON-RPC 2.0 handshake returning 24 tools
+	results := ProbeWorkspaceConfigs(context.Background(), repoDir, testBin, nil)
+	if len(results) != 1 {
+		t.Fatalf("expected 1 default probe result (zenit-ops), got %d: %+v", len(results), results)
+	}
+	native := results[0]
+	if !native.OK {
+		t.Fatalf("expected native zenit-ops probe OK=true, got error=%q (%+v)", native.Error, native)
+	}
+	if native.ID != "zenit-ops" || native.ServerName != "zenit-ops" {
+		t.Fatalf("unexpected server identity: %+v", native)
+	}
+	if native.ProtocolVersion != protocolVersion {
+		t.Fatalf("expected protocolVersion %q, got %q", protocolVersion, native.ProtocolVersion)
+	}
+	if native.ToolCount != 24 || len(native.Tools) != 24 {
+		t.Fatalf("expected 24 tools from live JSON-RPC handshake, got toolCount=%d len=%d", native.ToolCount, len(native.Tools))
+	}
+
+	// 2. Write .agents/mcp.json with zenit-ops + a broken server + an HTTP server, and test filterIDs
+	if err := os.MkdirAll(filepath.Join(repoDir, ".agents"), 0o755); err != nil {
+		t.Fatalf("mkdir .agents: %v", err)
+	}
+	mcpJSON := `{
+  "mcpServers": {
+    "zenit-ops": {
+      "command": "zenit-ops",
+      "args": ["mcp", "--workspace", "` + filepath.ToSlash(repoDir) + `"]
+    },
+    "missing-bin": {
+      "command": "/nonexistent/zenit-missing-mcp-binary",
+      "args": []
+    },
+    "remote-http": {
+      "type": "http",
+      "url": "https://example.invalid/mcp"
+    }
+  }
+}`
+	if err := os.WriteFile(filepath.Join(repoDir, ".agents", "mcp.json"), []byte(mcpJSON), 0o644); err != nil {
+		t.Fatalf("write .agents/mcp.json: %v", err)
+	}
+
+	allRes := ProbeWorkspaceConfigs(context.Background(), repoDir, testBin, nil)
+	if len(allRes) != 3 {
+		t.Fatalf("expected 3 probe results, got %d: %+v", len(allRes), allRes)
+	}
+	byID := make(map[string]ProbeResult, len(allRes))
+	for _, r := range allRes {
+		byID[r.ID] = r
+	}
+	if !byID["zenit-ops"].OK || byID["zenit-ops"].ToolCount != 24 {
+		t.Fatalf("expected zenit-ops OK with 24 tools, got %+v", byID["zenit-ops"])
+	}
+	if byID["missing-bin"].OK || byID["missing-bin"].Error == "" || byID["missing-bin"].Tools == nil {
+		t.Fatalf("expected missing-bin failure with non-nil Tools slice, got %+v", byID["missing-bin"])
+	}
+	if byID["remote-http"].OK || byID["remote-http"].Error == "" {
+		t.Fatalf("expected remote-http non-stdio message, got %+v", byID["remote-http"])
+	}
+
+	// Filter to zenit-ops only
+	filtered := ProbeWorkspaceConfigs(context.Background(), repoDir, testBin, []string{"zenit-ops"})
+	if len(filtered) != 1 || filtered[0].ID != "zenit-ops" || !filtered[0].OK {
+		t.Fatalf("expected filtered single OK zenit-ops result, got %+v", filtered)
+	}
+
+	// Non-matching filter returns non-nil empty slice
+	empty := ProbeWorkspaceConfigs(context.Background(), repoDir, testBin, []string{"does-not-exist"})
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("expected non-nil empty slice for unmatched filter, got %#v", empty)
+	}
+
+	// 3. ProbeStdioServer against a real external subprocess (sh script implementing JSON-RPC 2.0)
+	if shPath, lookErr := exec.LookPath("sh"); lookErr == nil {
+		mockScript := `
+read line1
+printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"mock-mcp","version":"0.1.0"}}}\n'
+read line2
+read line3
+printf '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"mock_ping"},{"name":"mock_echo"}]}}\n'
+`
+		subRes := ProbeStdioServer(context.Background(), ProbeTarget{
+			ID:      "mock-sh",
+			Name:    "Mock Shell MCP",
+			Command: shPath,
+			Args:    []string{"-c", mockScript},
+			Env:     map[string]string{"MOCK_SECRET": "super-secret-value-999"},
+			WorkDir: repoDir,
+		})
+		if !subRes.OK {
+			t.Fatalf("expected mock subprocess probe OK=true, got %+v", subRes)
+		}
+		if subRes.ServerName != "mock-mcp" || subRes.ServerVersion != "0.1.0" || subRes.ToolCount != 2 {
+			t.Fatalf("unexpected mock subprocess probe result: %+v", subRes)
+		}
+
+		// Verify timeout terminates hanging subprocess cleanly without blocking
+		shortCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		defer cancel()
+		hangRes := ProbeStdioServer(shortCtx, ProbeTarget{
+			ID:      "hang-sh",
+			Name:    "Hanging MCP",
+			Command: shPath,
+			Args:    []string{"-c", "sleep 30"},
+		})
+		if hangRes.OK || hangRes.Error == "" {
+			t.Fatalf("expected timeout failure for hanging subprocess, got %+v", hangRes)
+		}
+	}
+}
+
 

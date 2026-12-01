@@ -22,7 +22,7 @@ import (
 
 const defaultDaemonPort = 3333
 
-// Run dispatches Zenit Ops CLI subcommands (doctor, graph, optimize, init-ai, handoff, mcp, mcp-config, help / --help-cli).
+// Run dispatches Zenit Ops CLI subcommands (doctor, graph, optimize, init-ai, handoff, env-check, worktree, mcp, mcp-config, mcp-probe, help / --help-cli).
 // If args is empty, starts with an unrecognized flag (-...), or uses an unknown subcommand,
 // Run returns (false, 0) so cmd/zenit-ops/main.go can fall through to standard flag parsing.
 func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (handled bool, exitCode int) {
@@ -52,10 +52,16 @@ func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (hand
 		return true, runInitAI(args[1:], stdout, stderr, dataDir)
 	case "handoff":
 		return true, runHandoff(args[1:], stdout, stderr, dataDir)
+	case "env-check":
+		return true, runEnvCheck(args[1:], stdout, stderr, dataDir)
+	case "worktree":
+		return true, runWorktree(args[1:], stdout, stderr, dataDir)
 	case "mcp":
 		return true, runMCP(args[1:], os.Stdin, stdout, stderr, version, dataDir)
 	case "mcp-config":
 		return true, runMCPConfig(args[1:], stdout, stderr)
+	case "mcp-probe":
+		return true, runMCPProbe(args[1:], stdout, stderr)
 	case "help", "--help-cli":
 		return true, runHelp(stdout, version)
 	default:
@@ -638,12 +644,26 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       Sammelt Live-Git-Status & Code-Graph-Hotspots, speichert ein kompaktes
       Session-Handoff und synchronisiert .agents/HANDOFF.md.
 
+  zenit-ops env-check [pfad] [--sync]
+      Prüft .env-Drift, benötigte MCP-Umgebungsvariablen, .gitignore-Schutz und
+      potenzielle Secret-Leaks (100%% maskiert). Mit --sync werden fehlende Keys
+      sicher in die lokale .env übernommen.
+
+  zenit-ops worktree [list|create <name> [--branch ...] [--base ...]|prune] [pfad]
+      Verwaltet isolierte Git-Worktree-Sandboxes für parallele KI-Agenten
+      (listet Status/Dirty-Counts, erstellt neue Worktrees, bereinigt alte).
+
   zenit-ops mcp [--workspace <pfad>]
-      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (19 Tools für
-      Code-Graph, Langzeit-Speicher, Handoffs, Kanban, Browser-QA & KI-Umgebung).
+      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (24 Tools für
+      Code-Graph, Langzeit-Speicher, Handoffs, Kanban, Browser-QA,
+      KI-Umgebung, DevStack, Git-Worktrees & Secret-Hygiene).
 
   zenit-ops mcp-config [pfad] [--client antigravity|claude-code|codex|gemini-cli|cursor]
       Gibt fertige MCP-Konfigurations-Snippets zum Einfügen aus.
+
+  zenit-ops mcp-probe [pfad] [--server <id>]
+      Prüft konfigurierte MCP-Server per Live-JSON-RPC-2.0-Handshake
+      (initialize + tools/list) und zeigt Latenz, Protokoll & Tool-Anzahl.
 
   zenit-ops help | zenit-ops --help-cli
       Zeigt diese CLI-Kurzreferenz an.

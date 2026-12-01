@@ -1366,8 +1366,243 @@ export interface EnvArchCatalog {
   mcpServers: MCPServerSpec[];
 }
 
+// --- v1.2.0: Closed-Loop DevStack, Docker Quick-Ops, Git Worktrees, EnvVault & Live MCP Prober ---
 
+export interface ServiceSpec {
+  id: string;
+  workspaceId: string;
+  name: string;
+  category: 'frontend' | 'backend' | 'database' | 'worker' | 'custom' | string;
+  command: string;
+  workingDir: string;
+  layerId?: string;
+  port?: number;
+  healthUrl?: string;
+  env?: Record<string, string>;
+  autoDiscovered: boolean;
+  evidence?: string;
+}
 
+export interface ServiceLogLine {
+  timestamp: string;
+  stream: 'stdout' | 'stderr' | 'system' | string;
+  text: string;
+  level: 'info' | 'warn' | 'error' | string;
+}
 
+export interface ServiceRuntime {
+  spec: ServiceSpec;
+  status: 'stopped' | 'starting' | 'running' | 'healthy' | 'crashed' | string;
+  pid?: number;
+  startedAt?: string;
+  stoppedAt?: string;
+  exitCode?: number;
+  lastError?: string;
+  healthOk: boolean;
+  healthLatencyMs?: number;
+  portInUse: boolean;
+  portConflict: boolean;
+  errorCount: number;
+  warnCount: number;
+  logCount: number;
+}
 
+export interface PortInfo {
+  port: number;
+  serviceId?: string;
+  serviceName?: string;
+  inUse: boolean;
+  managed: boolean;
+}
 
+export interface WorkspaceServicesSnapshot {
+  workspaceId: string;
+  services: ServiceRuntime[];
+  ports: PortInfo[];
+  runningCount: number;
+  healthyCount: number;
+  errorCount: number;
+}
+
+export interface CreateServiceRequest {
+  id?: string;
+  name: string;
+  category?: string;
+  command: string;
+  workingDir?: string;
+  port?: number;
+  healthUrl?: string;
+  env?: Record<string, string>;
+}
+
+export interface DockerStatus {
+  available: boolean;
+  composeV2: boolean;
+  clientVersion?: string;
+  serverVersion?: string;
+  runningCount: number;
+  totalCount: number;
+  message?: string;
+}
+
+export interface DockerContainerInfo {
+  id: string;
+  name: string;
+  image: string;
+  state: string;
+  status: string;
+  ports: string;
+  project?: string;
+  service?: string;
+}
+
+export interface ComposeStackInfo {
+  id: string;
+  name: string;
+  filePath: string;
+  workingDir: string;
+  layerName?: string;
+  services: string[];
+  runningHint: number;
+}
+
+export interface DockerOverview {
+  status: DockerStatus;
+  containers: DockerContainerInfo[];
+  stacks: ComposeStackInfo[];
+}
+
+export interface DockerActionResult {
+  ok: boolean;
+  action: string;
+  target: string;
+  output: string;
+  message?: string;
+}
+
+export interface WorktreeInfo {
+  id: string;
+  path: string;
+  branch: string;
+  headSha: string;
+  isMain: boolean;
+  isManaged: boolean;
+  isDetached: boolean;
+  locked: boolean;
+  prunable: boolean;
+  dirtyCount: number;
+  untracked: number;
+  ahead: number;
+  behind: number;
+  lastCommitMsg?: string;
+  updatedAt?: string;
+}
+
+export interface WorktreeListResponse {
+  repoPath: string;
+  worktrees: WorktreeInfo[];
+  managedCount: number;
+  dirtyCount: number;
+}
+
+export interface WorktreeCreateRequest {
+  name: string;
+  branch?: string;
+  baseRef?: string;
+  existing?: boolean;
+  layerId?: string;
+}
+
+export interface WorktreeDiffSummary {
+  path: string;
+  branch: string;
+  changedFiles: string[];
+  stat: string;
+  diff: string;
+  truncated: boolean;
+}
+
+export interface WorktreeMergeResult {
+  merged: boolean;
+  sourceBranch: string;
+  targetBranch: string;
+  commitSha?: string;
+  output: string;
+  message: string;
+}
+
+export interface EnvVarEntry {
+  key: string;
+  status: 'present' | 'missing' | 'empty' | 'process_only' | 'extra' | string;
+  maskedValue?: string;
+  isSecret: boolean;
+  sources: string[];
+  definedIn: string[];
+  defaultHint?: string;
+  repoPath: string;
+  layerName?: string;
+}
+
+export interface EnvFileSummary {
+  relPath: string;
+  repoPath: string;
+  exists: boolean;
+  isExample: boolean;
+  isGitIgnored: boolean;
+  isTracked: boolean;
+  keyCount: number;
+}
+
+export interface EnvSecretFinding {
+  file: string;
+  line: number;
+  rule: string;
+  severity: 'high' | 'medium' | string;
+  snippet: string;
+}
+
+export interface EnvVaultReport {
+  workspaceId: string;
+  repoPath: string;
+  files: EnvFileSummary[];
+  variables: EnvVarEntry[];
+  secretFindings: EnvSecretFinding[];
+  gitIgnoreSafe: boolean;
+  missingCount: number;
+  emptyCount: number;
+  presentCount: number;
+  healthScore: number;
+  recommendations: string[];
+  claudeProtected: boolean;
+}
+
+export interface EnvVaultSyncResult {
+  targetFile: string;
+  addedKeys: string[];
+  skippedKeys: string[];
+  gitIgnoreUpdated: boolean;
+  message: string;
+}
+
+export interface MCPProbeResult {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  ok: boolean;
+  latencyMs: number;
+  serverName?: string;
+  serverVersion?: string;
+  protocolVersion?: string;
+  toolCount: number;
+  tools: string[];
+  error?: string;
+}
+
+export interface MCPToolCallResult {
+  tool: string;
+  ok: boolean;
+  durationMs: number;
+  output: unknown;
+  error?: string;
+}

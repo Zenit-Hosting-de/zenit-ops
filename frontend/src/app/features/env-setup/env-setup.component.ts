@@ -38,7 +38,11 @@ import {
   EnvArchApplyResult,
   EnvStackPreset,
   MCPClientTarget,
+  MCPInfo,
+  MCPProbeResult,
   MCPServerSpec,
+  MCPToolCallResult,
+  MCPToolInfo,
   ModelOption,
   PlannedFile,
   ProviderStatus,
@@ -56,6 +60,33 @@ const EFFORT_OPTIONS: readonly EffortOption[] = [
   { value: 'high', label: 'Hoch (empfohlen für Architektur)' },
   { value: 'xhigh', label: 'Maximal (tiefe Analyse)' },
 ];
+
+const MCP_TOOL_DEFAULT_ARGS: Record<string, string> = {
+  zenit_graph_query: '{\n  "query": "server"\n}',
+  zenit_graph_path: '{\n  "from": "server",\n  "to": "runner"\n}',
+  zenit_graph_explain: '{\n  "node": "internal/server"\n}',
+  zenit_graph_report: '{}',
+  zenit_memory_search: '{\n  "query": "architecture"\n}',
+  zenit_memory_save: '{\n  "type": "convention",\n  "title": "Beispiel-Notiz",\n  "content": "Kurze Beschreibung der Entscheidung"\n}',
+  zenit_handoff_latest: '{}',
+  zenit_tasks_list: '{}',
+  zenit_task_update: '{\n  "taskId": "",\n  "status": "in_progress"\n}',
+  zenit_browser_navigate: '{\n  "url": "http://127.0.0.1:4200"\n}',
+  zenit_browser_dom: '{\n  "maxChars": 4000\n}',
+  zenit_browser_click: '{\n  "selector": "button"\n}',
+  zenit_browser_type: '{\n  "selector": "input",\n  "text": "hello"\n}',
+  zenit_browser_eval: '{\n  "expression": "document.title"\n}',
+  zenit_browser_screenshot: '{\n  "fullPage": false\n}',
+  zenit_browser_console: '{}',
+  zenit_browser_test: '{\n  "preset": "smoke",\n  "baseUrl": "http://127.0.0.1:4200"\n}',
+  zenit_env_analyze: '{}',
+  zenit_env_status: '{}',
+  zenit_service_list: '{}',
+  zenit_service_logs: '{\n  "serviceId": "",\n  "limit": 50\n}',
+  zenit_worktree_list: '{}',
+  zenit_worktree_create: '{\n  "name": "sandbox-demo",\n  "baseRef": "HEAD"\n}',
+  zenit_env_check: '{}',
+};
 
 @Component({
   selector: 'app-env-setup',
@@ -337,6 +368,61 @@ const EFFORT_OPTIONS: readonly EffortOption[] = [
       background: var(--surface-raised);
       border: 1px solid var(--border);
       border-left: 3px solid var(--success);
+      border-radius: var(--radius-md);
+    }
+
+    .es-probe-grid {
+      display: grid;
+      gap: var(--space-3);
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    @media (min-width: 820px) {
+      .es-probe-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    .es-probe-card {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--border-control);
+      border-radius: var(--radius-md);
+      align-content: start;
+      min-width: 0;
+    }
+
+    .es-probe-card--ok {
+      border-left-color: var(--success);
+    }
+
+    .es-probe-card--err {
+      border-left-color: var(--danger);
+    }
+
+    .es-playground-box {
+      display: grid;
+      gap: var(--space-3);
+      padding: var(--space-4);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: var(--radius-md);
+    }
+
+    .es-mono-textarea {
+      font-family: var(--font-mono);
+    }
+
+    .es-playground-out {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--surface);
+      border: 1px solid var(--border);
       border-radius: var(--radius-md);
     }
   `,
@@ -1183,6 +1269,263 @@ const EFFORT_OPTIONS: readonly EffortOption[] = [
             </div>
           </z-panel>
         }
+
+        <!-- ================================================================= -->
+        <!-- LIVE-MCP-GESUNDHEITSCHECK & TOOL-PLAYGROUND                       -->
+        <!-- ================================================================= -->
+        <z-panel title="Live-MCP-Gesundheitscheck &amp; Tool-Playground" headingLevel="2">
+          <div class="z-cluster" zPanelActions>
+            @if (probeResults().length > 0) {
+              <z-badge status="success" [dot]="true">{{ probeOkCount() }} OK</z-badge>
+              @if (probeErrorCount() > 0) {
+                <z-badge status="danger" [dot]="true">{{ probeErrorCount() }} Fehler</z-badge>
+              }
+            }
+            @if (mcpTools().length > 0) {
+              <z-badge status="info">{{ mcpTools().length }} native Tools</z-badge>
+            }
+            <button
+              zBtn="primary"
+              size="sm"
+              type="button"
+              [loading]="probingMcp()"
+              (click)="runMcpProbe()"
+            >
+              <z-icon name="monitor_heart" size="sm" />
+              Konfigurierte MCP-Server live testen
+            </button>
+          </div>
+
+          <div class="z-stack">
+            <!-- Live MCP Prober -->
+            <div class="z-stack" style="gap: var(--space-2);">
+              <div class="es-section-heading">
+                <span class="title-sm">Live MCP Prober (JSON-RPC Handshake &amp; Tool-Discovery)</span>
+                <span class="caption z-muted">
+                  Startet konfigurierte MCP-Server kurz an, führt <span class="z-mono">initialize</span> &amp; <span class="z-mono">tools/list</span> aus und misst die Antwortzeit.
+                </span>
+              </div>
+
+              @if (probeError(); as pErr) {
+                <z-alert status="danger" icon="error" title="MCP-Probing fehlgeschlagen">
+                  {{ pErr }}
+                </z-alert>
+              }
+
+              @if (probingMcp() && probeResults().length === 0) {
+                <p class="body-sm z-muted" style="margin: 0;">
+                  Führe Live-JSON-RPC-Handshake gegen konfigurierte MCP-Server aus…
+                </p>
+              } @else if (probeResults().length === 0) {
+                <p class="body-sm z-muted" style="margin: 0;">
+                  Noch kein Live-Check durchgeführt. Klicke oben auf „Konfigurierte MCP-Server live testen“, um Erreichbarkeit, Latenz, Protokollversion und verfügbare Tools zu prüfen.
+                </p>
+              } @else {
+                <div class="es-probe-grid">
+                  @for (probe of probeResults(); track probe.id) {
+                    <article
+                      class="es-probe-card"
+                      [class.es-probe-card--ok]="probe.ok"
+                      [class.es-probe-card--err]="!probe.ok"
+                    >
+                      <div class="es-row-between">
+                        <div class="z-cluster">
+                          <span class="title-sm">{{ probe.name || probe.id }}</span>
+                          @if (probe.id && probe.name && probe.id !== probe.name) {
+                            <span class="mono-sm z-subtle">{{ probe.id }}</span>
+                          }
+                        </div>
+
+                        <div class="z-cluster">
+                          <z-badge [status]="probe.ok ? 'success' : 'danger'" [dot]="true">
+                            {{ probe.ok ? 'OK' : 'Fehler' }}
+                          </z-badge>
+                          <z-badge status="neutral">{{ formatNumber(probe.latencyMs) }}&nbsp;ms</z-badge>
+                        </div>
+                      </div>
+
+                      <div class="z-cluster">
+                        @if (probe.protocolVersion) {
+                          <z-badge status="info">MCP {{ probe.protocolVersion }}</z-badge>
+                        }
+                        @if (probe.serverName) {
+                          <z-badge status="neutral">
+                            {{ probe.serverName }}{{ probe.serverVersion ? ' v' + probe.serverVersion : '' }}
+                          </z-badge>
+                        }
+                        <z-badge [status]="probe.toolCount > 0 ? 'success' : 'neutral'">
+                          {{ formatNumber(probe.toolCount) }} Tools entdeckt
+                        </z-badge>
+                      </div>
+
+                      <pre class="es-cmd-line mono-sm">{{ formatProbeCommand(probe) }}</pre>
+
+                      @if (probe.error) {
+                        <z-alert status="danger" icon="error" title="Handshake-Fehler">
+                          {{ probe.error }}
+                        </z-alert>
+                      }
+
+                      @if ((probe.tools ?? []).length > 0) {
+                        <z-disclosure
+                          title="Entdeckte Tools anzeigen"
+                          [summary]="formatNumber(probe.tools.length) + '\u00a0Tools'"
+                        >
+                          <div class="es-chip-list" style="padding-top: var(--space-2);">
+                            @for (toolName of probe.tools; track toolName) {
+                              <z-badge status="neutral">{{ toolName }}</z-badge>
+                            }
+                          </div>
+                        </z-disclosure>
+                      }
+                    </article>
+                  }
+                </div>
+              }
+            </div>
+
+            <hr class="ops-divider" />
+
+            <!-- Interaktiver MCP Tool-Playground -->
+            <div class="es-playground-box">
+              <div class="es-section-heading">
+                <div class="z-cluster">
+                  <z-icon name="terminal" size="sm" />
+                  <span class="title-sm">Interaktiver MCP Tool-Playground</span>
+                  @if (mcpTools().length > 0) {
+                    <z-badge status="info" [dot]="true">{{ mcpTools().length }} Tools bereit</z-badge>
+                  }
+                </div>
+
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  [loading]="loadingMcpInfo()"
+                  (click)="loadMcpTools()"
+                >
+                  <z-icon name="refresh" size="sm" />
+                  Tool-Liste laden
+                </button>
+              </div>
+
+              @if (mcpTools().length === 0 && !loadingMcpInfo()) {
+                <p class="body-sm z-muted" style="margin: 0;">
+                  Keine nativen Zenit-Ops-MCP-Tools geladen. Klicke auf „Tool-Liste laden“, um den aktuellen Tool-Katalog abzurufen.
+                </p>
+              } @else {
+                <div class="ops-grid-2">
+                  <z-field
+                    label="Natives Zenit Ops MCP-Tool auswählen"
+                    for="es-playground-tool"
+                    [hint]="selectedPlaygroundToolInfo()?.description || 'Wähle eines der nativen MCP-Tools für einen Live-Test im aktuellen Workspace.'"
+                  >
+                    <z-select size="sm">
+                      <select
+                        id="es-playground-tool"
+                        name="playgroundTool"
+                        [ngModel]="selectedPlaygroundTool()"
+                        (ngModelChange)="onPlaygroundToolChange($event)"
+                      >
+                        @for (tool of mcpTools(); track tool.name) {
+                          <option [value]="tool.name">
+                            {{ tool.name }} [{{ tool.category }}]
+                          </option>
+                        }
+                      </select>
+                    </z-select>
+                  </z-field>
+
+                  <div class="z-stack" style="gap: var(--space-2); align-content: end;">
+                    @if (selectedPlaygroundToolInfo(); as info) {
+                      <div class="z-cluster">
+                        <z-badge status="info">{{ info.category }}</z-badge>
+                        <span class="mono-sm z-subtle">{{ info.name }}</span>
+                      </div>
+                    }
+                    <div class="z-cluster">
+                      <button
+                        zBtn="primary"
+                        size="sm"
+                        type="button"
+                        [loading]="runningPlaygroundTool()"
+                        [disabled]="!selectedPlaygroundTool()"
+                        (click)="runPlaygroundTool()"
+                      >
+                        <z-icon name="play_arrow" size="sm" />
+                        Tool ausführen
+                      </button>
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        [disabled]="!selectedPlaygroundTool()"
+                        (click)="resetPlaygroundArgs()"
+                      >
+                        Standard-JSON einsetzen
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <z-field
+                  label="JSON-Argumente"
+                  for="es-playground-args"
+                  hint="Gültiges JSON-Objekt für den Tool-Aufruf (z. B. {} oder tool-spezifische Parameter)."
+                >
+                  <textarea
+                    zInput
+                    class="es-mono-textarea"
+                    id="es-playground-args"
+                    name="playgroundArgs"
+                    rows="4"
+                    [ngModel]="playgroundArgsJson()"
+                    (ngModelChange)="playgroundArgsJson.set($event)"
+                    placeholder="{}"
+                  ></textarea>
+                </z-field>
+
+                @if (playgroundError(); as pgErr) {
+                  <z-alert status="danger" icon="error" title="Tool-Aufruf fehlgeschlagen">
+                    {{ pgErr }}
+                  </z-alert>
+                }
+
+                @if (playgroundResult(); as pgRes) {
+                  <div class="es-playground-out">
+                    <div class="es-row-between">
+                      <div class="z-cluster">
+                        <z-badge [status]="pgRes.ok ? 'success' : 'danger'" [dot]="true">
+                          {{ pgRes.ok ? 'OK' : 'Fehler' }}
+                        </z-badge>
+                        <span class="mono-sm">{{ pgRes.tool }}</span>
+                        <z-badge status="neutral">{{ formatNumber(pgRes.durationMs) }}&nbsp;ms</z-badge>
+                      </div>
+
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        (click)="copyText(formatToolOutput(pgRes.output), pgRes.tool + ' Ausgabe')"
+                      >
+                        <z-icon name="content_copy" size="sm" />
+                        Ausgabe kopieren
+                      </button>
+                    </div>
+
+                    @if (pgRes.error) {
+                      <z-alert status="danger" icon="error" title="Fehlerantwort">
+                        {{ pgRes.error }}
+                      </z-alert>
+                    }
+
+                    <pre class="ops-code-box mono-sm es-wrap-code">{{ formatToolOutput(pgRes.output) }}</pre>
+                  </div>
+                }
+              }
+            </div>
+          </div>
+        </z-panel>
       }
     </div>
   `,
@@ -1233,8 +1576,21 @@ export class EnvSetupComponent {
   readonly applyError = signal('');
   readonly applyResult = signal<EnvArchApplyResult | null>(null);
 
+  // Live MCP Prober & Tool-Playground State
+  readonly probingMcp = signal(false);
+  readonly probeError = signal('');
+  readonly probeResults = signal<MCPProbeResult[]>([]);
+  readonly loadingMcpInfo = signal(false);
+  readonly mcpInfo = signal<MCPInfo | null>(null);
+  readonly selectedPlaygroundTool = signal('');
+  readonly playgroundArgsJson = signal('{}');
+  readonly runningPlaygroundTool = signal(false);
+  readonly playgroundError = signal('');
+  readonly playgroundResult = signal<MCPToolCallResult | null>(null);
+
   private lastWorkspaceId = '';
   private analyzeEpoch = 0;
+  private mcpInfoEpoch = 0;
   private providerDefaultsInitialized = false;
 
   private readonly numberFmt = new Intl.NumberFormat('de-DE');
@@ -1296,6 +1652,22 @@ export class EnvSetupComponent {
 
   readonly availableProviders = computed<ProviderStatus[]>(() => this.state.providers());
 
+  readonly probeOkCount = computed<number>(
+    () => this.probeResults().filter((r) => r.ok).length,
+  );
+
+  readonly probeErrorCount = computed<number>(
+    () => this.probeResults().filter((r) => !r.ok).length,
+  );
+
+  readonly mcpTools = computed<MCPToolInfo[]>(() => this.mcpInfo()?.tools ?? []);
+
+  readonly selectedPlaygroundToolInfo = computed<MCPToolInfo | null>(() => {
+    const name = this.selectedPlaygroundTool();
+    if (!name) return null;
+    return this.mcpTools().find((t) => t.name === name) ?? null;
+  });
+
   readonly activeModelOptions = computed<ModelOption[]>(() => {
     const selectedProv =
       this.aiProvider() ||
@@ -1343,9 +1715,14 @@ export class EnvSetupComponent {
         this.applyResult.set(null);
         this.applyError.set('');
         this.aiGoal.set('');
+        this.probeResults.set([]);
+        this.probeError.set('');
+        this.playgroundResult.set(null);
+        this.playgroundError.set('');
 
         if (ws) {
           void this.analyze(true);
+          void this.loadMcpTools();
         }
       });
     });
@@ -1639,6 +2016,132 @@ export class EnvSetupComponent {
       this.toast.error(msg);
     } finally {
       this.launchingAI.set(false);
+    }
+  }
+
+  // --- Live MCP Prober & Tool-Playground Actions ---
+
+  async loadMcpTools(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+
+    const epoch = ++this.mcpInfoEpoch;
+    this.loadingMcpInfo.set(true);
+    try {
+      const info = await this.api.getMCPInfo(ws.id);
+      if (epoch !== this.mcpInfoEpoch) return;
+
+      this.mcpInfo.set(info);
+      const tools = info.tools ?? [];
+      const current = this.selectedPlaygroundTool();
+      if (tools.length > 0 && !tools.some((t) => t.name === current)) {
+        const firstTool = tools[0].name;
+        this.selectedPlaygroundTool.set(firstTool);
+        this.playgroundArgsJson.set(MCP_TOOL_DEFAULT_ARGS[firstTool] ?? '{}');
+      }
+    } catch (err: unknown) {
+      if (epoch !== this.mcpInfoEpoch) return;
+      this.toast.error(this.extractError(err, 'MCP-Tool-Katalog konnte nicht geladen werden.'));
+    } finally {
+      if (epoch === this.mcpInfoEpoch) {
+        this.loadingMcpInfo.set(false);
+      }
+    }
+  }
+
+  async runMcpProbe(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+
+    this.probingMcp.set(true);
+    this.probeError.set('');
+    try {
+      const res = await this.api.probeMCPServers(ws.id, {});
+      const results = res.results ?? [];
+      this.probeResults.set(results);
+      const okCount = results.filter((r) => r.ok).length;
+      if (results.length === 0) {
+        this.toast.warning('Keine konfigurierten MCP-Server für diesen Workspace gefunden.');
+      } else if (okCount === results.length) {
+        this.toast.success(`Alle ${okCount} MCP-Server haben den Live-Handshake bestanden.`);
+      } else {
+        this.toast.warning(`${okCount} von ${results.length} MCP-Servern erreichbar.`);
+      }
+    } catch (err: unknown) {
+      const msg = this.extractError(err, 'Live-MCP-Check fehlgeschlagen.');
+      this.probeError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.probingMcp.set(false);
+    }
+  }
+
+  onPlaygroundToolChange(toolName: string): void {
+    this.selectedPlaygroundTool.set(toolName);
+    this.playgroundArgsJson.set(MCP_TOOL_DEFAULT_ARGS[toolName] ?? '{}');
+    this.playgroundError.set('');
+  }
+
+  resetPlaygroundArgs(): void {
+    const tool = this.selectedPlaygroundTool();
+    if (!tool) return;
+    this.playgroundArgsJson.set(MCP_TOOL_DEFAULT_ARGS[tool] ?? '{}');
+    this.playgroundError.set('');
+  }
+
+  async runPlaygroundTool(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    const tool = this.selectedPlaygroundTool();
+    if (!ws || !tool) return;
+
+    let parsedArgs: Record<string, unknown> = {};
+    const rawJson = this.playgroundArgsJson().trim();
+    if (rawJson) {
+      try {
+        const parsed: unknown = JSON.parse(rawJson);
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+          this.playgroundError.set('JSON-Argumente müssen ein JSON-Objekt sein (z. B. {"query": "server"}).');
+          return;
+        }
+        parsedArgs = parsed as Record<string, unknown>;
+      } catch (parseErr: unknown) {
+        const detail = parseErr instanceof Error ? parseErr.message : 'Ungültige JSON-Syntax';
+        this.playgroundError.set(`Ungültiges JSON in den Argumenten: ${detail}`);
+        return;
+      }
+    }
+
+    this.runningPlaygroundTool.set(true);
+    this.playgroundError.set('');
+    try {
+      const result = await this.api.callMCPTool(ws.id, { tool, args: parsedArgs });
+      this.playgroundResult.set(result);
+      if (result.ok) {
+        this.toast.success(`${tool} in ${this.formatNumber(result.durationMs)}\u00a0ms ausgeführt.`);
+      } else {
+        this.toast.warning(`${tool} meldete einen Fehler.`);
+      }
+    } catch (err: unknown) {
+      const msg = this.extractError(err, `Ausführung von ${tool} fehlgeschlagen.`);
+      this.playgroundError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.runningPlaygroundTool.set(false);
+    }
+  }
+
+  formatProbeCommand(probe: MCPProbeResult): string {
+    const args = (probe.args ?? []).join(' ');
+    return args ? `${probe.command} ${args}` : probe.command;
+  }
+
+  formatToolOutput(output: unknown): string {
+    if (output === null || output === undefined) return 'null';
+    if (typeof output === 'string') return output;
+    try {
+      return JSON.stringify(output, null, 2);
+    } catch {
+      return String(output);
     }
   }
 

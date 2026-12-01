@@ -17,6 +17,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/codegraph"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/devstack"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/handoff"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/k8s"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/mcp"
@@ -104,6 +105,7 @@ func newIntegrationEnv(t *testing.T, token string) *integrationEnv {
 	}
 
 	browserMgr := browser.NewManager(dataDir)
+	devstackMgr := devstack.NewManager(dataDir, eventBus)
 	selfUpdater := updater.New("0.9.0-test")
 
 	wsRunner.SetSSHStore(sshStore)
@@ -114,6 +116,7 @@ func newIntegrationEnv(t *testing.T, token string) *integrationEnv {
 
 	srv := New(Dependencies{
 		Version:    "0.9.0-test",
+		DataDir:    dataDir,
 		Port:       3333,
 		LocalURL:   "http://127.0.0.1:3333",
 		LANURL:     "http://192.168.1.50:3333",
@@ -133,6 +136,7 @@ func newIntegrationEnv(t *testing.T, token string) *integrationEnv {
 		Handoff:    handoffStore,
 		Scheduler:  schedEngine,
 		Browser:    browserMgr,
+		DevStack:   devstackMgr,
 		Updater:    selfUpdater,
 	})
 
@@ -154,6 +158,7 @@ func newIntegrationEnv(t *testing.T, token string) *integrationEnv {
 		for _, ws := range store.ListWorkspaces() {
 			wsRunner.StopWorkspace(ws.ID, true)
 		}
+		devstackMgr.StopAllGlobal()
 		ts.Close()
 		_ = browserMgr.Close()
 	})
@@ -695,11 +700,11 @@ func TestIntegrationFullWorkstationAPI(t *testing.T) {
 		t.Fatalf("expected 0 automation schedules after delete, got %d", len(listAutoAfter.Schedules))
 	}
 
-	// 11. GET /api/mcp/info -> returns all 19 MCP tools (including all 8 zenit_browser_* + 2 zenit_env_* tools) and all 5 client config snippets
+	// 11. GET /api/mcp/info -> returns all 24 MCP tools (including browser, envarch, devstack, worktree & envvault tools) and all 5 client config snippets
 	mcpRaw := env.doJSON(t, http.MethodGet, "/api/mcp/info?workspaceId="+wsID, nil, http.StatusOK)
 	mcpInfo := decodeJSON[mcp.Info](t, mcpRaw)
-	if len(mcpInfo.Tools) != 19 {
-		t.Fatalf("expected 19 MCP tools, got %d", len(mcpInfo.Tools))
+	if len(mcpInfo.Tools) != 24 {
+		t.Fatalf("expected 24 MCP tools, got %d", len(mcpInfo.Tools))
 	}
 	toolSet := make(map[string]bool, len(mcpInfo.Tools))
 	for _, tool := range mcpInfo.Tools {
@@ -716,6 +721,11 @@ func TestIntegrationFullWorkstationAPI(t *testing.T) {
 		"zenit_browser_test",
 		"zenit_env_analyze",
 		"zenit_env_status",
+		"zenit_service_list",
+		"zenit_service_logs",
+		"zenit_worktree_list",
+		"zenit_worktree_create",
+		"zenit_env_check",
 	}
 	for _, name := range wantTools {
 		if !toolSet[name] {

@@ -19,6 +19,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/cli"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/daemon"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/devstack"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/handoff"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/k8s"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
@@ -206,6 +207,8 @@ func main() {
 	}
 	browserMgr := browser.NewManager(dataDir)
 	defer func() { _ = browserMgr.Close() }()
+	devstackMgr := devstack.NewManager(dataDir, eventBus)
+	defer devstackMgr.StopAllGlobal()
 
 	wsRunner.SetSSHStore(sshStore)
 	wsRunner.SetMemoryStore(memStore)
@@ -222,6 +225,7 @@ func main() {
 
 	srv := server.New(server.Dependencies{
 		Version:    version,
+		DataDir:    dataDir,
 		Port:       *port,
 		LocalURL:   localURL,
 		LANURL:     lanURL,
@@ -241,6 +245,7 @@ func main() {
 		Handoff:    handoffStore,
 		Scheduler:  schedEngine,
 		Browser:    browserMgr,
+		DevStack:   devstackMgr,
 		Updater:    selfUpdater,
 	})
 

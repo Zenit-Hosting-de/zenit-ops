@@ -22,15 +22,20 @@ import {
   ContextBreakdown,
   ContextOptions,
   ContextPressure,
+  CreateServiceRequest,
   CustomProviderConfig,
   DaemonStatus,
   DiffReviewReport,
   DirEntry,
   DiscoveredSSHKey,
+  DockerActionResult,
+  DockerOverview,
   EnvArchAnalyzeResult,
   EnvArchApplyRequest,
   EnvArchApplyResult,
   EnvArchCatalog,
+  EnvVaultReport,
+  EnvVaultSyncResult,
   FSBrowseResult,
   GitActionResult,
   GitHubIssue,
@@ -48,7 +53,9 @@ import {
   LayerRepoStatus,
   LinkedPRsResult,
   MCPInfo,
+  MCPProbeResult,
   MCPServerSpec,
+  MCPToolCallResult,
   MemoryEntry,
   MemoryEntryType,
   PipelineReview,
@@ -68,6 +75,8 @@ import {
   RuleItem,
   ScheduledTask,
   ScriptRunResult,
+  ServiceLogLine,
+  ServiceRuntime,
   SSHExecResult,
   SSHGroup,
   SSHHost,
@@ -85,6 +94,12 @@ import {
   WorkspaceMemory,
   WorkspaceOptimizeReport,
   WorkspaceRuntimeState,
+  WorkspaceServicesSnapshot,
+  WorktreeCreateRequest,
+  WorktreeDiffSummary,
+  WorktreeInfo,
+  WorktreeListResponse,
+  WorktreeMergeResult,
 } from './models';
 
 @Injectable({ providedIn: 'root' })
@@ -1185,4 +1200,222 @@ export class ApiService {
       ),
     );
   }
+
+  // --- v1.2.0: Closed-Loop DevStack, Docker Quick-Ops, Worktrees, EnvVault & Live MCP Prober ---
+
+  listServices(workspaceId: string): Promise<WorkspaceServicesSnapshot> {
+    return firstValueFrom(
+      this.http.get<WorkspaceServicesSnapshot>(`/api/workspaces/${workspaceId}/services`),
+    );
+  }
+
+  createService(workspaceId: string, payload: CreateServiceRequest): Promise<{ service: ServiceRuntime }> {
+    return firstValueFrom(
+      this.http.post<{ service: ServiceRuntime }>(`/api/workspaces/${workspaceId}/services`, payload),
+    );
+  }
+
+  deleteService(workspaceId: string, serviceId: string): Promise<{ deleted: string }> {
+    return firstValueFrom(
+      this.http.delete<{ deleted: string }>(
+        `/api/workspaces/${workspaceId}/services/${encodeURIComponent(serviceId)}`,
+      ),
+    );
+  }
+
+  controlService(
+    workspaceId: string,
+    serviceId: string,
+    action: 'start' | 'stop' | 'restart',
+  ): Promise<{ service: ServiceRuntime }> {
+    return firstValueFrom(
+      this.http.post<{ service: ServiceRuntime }>(
+        `/api/workspaces/${workspaceId}/services/${encodeURIComponent(serviceId)}/${action}`,
+        {},
+      ),
+    );
+  }
+
+  controlAllServices(
+    workspaceId: string,
+    action: 'start-all' | 'stop-all',
+  ): Promise<WorkspaceServicesSnapshot> {
+    return firstValueFrom(
+      this.http.post<WorkspaceServicesSnapshot>(`/api/workspaces/${workspaceId}/services/${action}`, {}),
+    );
+  }
+
+  getServiceLogs(
+    workspaceId: string,
+    serviceId: string,
+    limit = 200,
+  ): Promise<{ serviceId: string; lines: ServiceLogLine[] }> {
+    return firstValueFrom(
+      this.http.get<{ serviceId: string; lines: ServiceLogLine[] }>(
+        `/api/workspaces/${workspaceId}/services/${encodeURIComponent(serviceId)}/logs?limit=${limit}`,
+      ),
+    );
+  }
+
+  debugServiceWithAI(
+    workspaceId: string,
+    serviceId: string,
+    payload: { provider?: string; model?: string; focus?: string } = {},
+  ): Promise<{ job: Job; runtime: WorkspaceRuntimeState }> {
+    return firstValueFrom(
+      this.http.post<{ job: Job; runtime: WorkspaceRuntimeState }>(
+        `/api/workspaces/${workspaceId}/services/${encodeURIComponent(serviceId)}/ai-debug`,
+        payload,
+      ),
+    );
+  }
+
+  getDockerOverview(workspaceId: string): Promise<DockerOverview> {
+    return firstValueFrom(
+      this.http.get<DockerOverview>(`/api/workspaces/${workspaceId}/docker/overview`),
+    );
+  }
+
+  controlDockerContainer(
+    workspaceId: string,
+    containerId: string,
+    action: 'start' | 'stop' | 'restart',
+  ): Promise<DockerActionResult> {
+    return firstValueFrom(
+      this.http.post<DockerActionResult>(
+        `/api/workspaces/${workspaceId}/docker/containers/${encodeURIComponent(containerId)}/${action}`,
+        {},
+      ),
+    );
+  }
+
+  getDockerContainerLogs(
+    workspaceId: string,
+    containerId: string,
+    tail = 120,
+  ): Promise<{ containerId: string; logs: string }> {
+    return firstValueFrom(
+      this.http.get<{ containerId: string; logs: string }>(
+        `/api/workspaces/${workspaceId}/docker/containers/${encodeURIComponent(containerId)}/logs?tail=${tail}`,
+      ),
+    );
+  }
+
+  controlComposeStack(
+    workspaceId: string,
+    payload: { filePath: string; action: 'up' | 'down' | 'restart' | 'ps' },
+  ): Promise<DockerActionResult> {
+    return firstValueFrom(
+      this.http.post<DockerActionResult>(`/api/workspaces/${workspaceId}/docker/compose`, payload),
+    );
+  }
+
+  scanEnvVault(workspaceId: string): Promise<EnvVaultReport> {
+    return firstValueFrom(
+      this.http.get<EnvVaultReport>(`/api/workspaces/${workspaceId}/env/report`),
+    );
+  }
+
+  syncEnvVault(
+    workspaceId: string,
+    payload: { targetFile?: string; keys?: string[]; ensureGitIgnore?: boolean } = {},
+  ): Promise<EnvVaultSyncResult> {
+    return firstValueFrom(
+      this.http.post<EnvVaultSyncResult>(`/api/workspaces/${workspaceId}/env/sync`, payload),
+    );
+  }
+
+  setEnvVaultVariable(
+    workspaceId: string,
+    payload: { targetFile?: string; key: string; value: string },
+  ): Promise<{ saved: boolean; key: string; targetFile: string }> {
+    return firstValueFrom(
+      this.http.post<{ saved: boolean; key: string; targetFile: string }>(
+        `/api/workspaces/${workspaceId}/env/set`,
+        payload,
+      ),
+    );
+  }
+
+  listWorktrees(workspaceId: string, layerId = ''): Promise<WorktreeListResponse> {
+    const q = layerId ? `?layerId=${encodeURIComponent(layerId)}` : '';
+    return firstValueFrom(
+      this.http.get<WorktreeListResponse>(`/api/workspaces/${workspaceId}/worktrees${q}`),
+    );
+  }
+
+  createWorktree(
+    workspaceId: string,
+    payload: WorktreeCreateRequest,
+  ): Promise<{ worktree: WorktreeInfo }> {
+    return firstValueFrom(
+      this.http.post<{ worktree: WorktreeInfo }>(`/api/workspaces/${workspaceId}/worktrees`, payload),
+    );
+  }
+
+  getWorktreeDiff(workspaceId: string, wtPath: string): Promise<WorktreeDiffSummary> {
+    return firstValueFrom(
+      this.http.get<WorktreeDiffSummary>(
+        `/api/workspaces/${workspaceId}/worktrees/diff?path=${encodeURIComponent(wtPath)}`,
+      ),
+    );
+  }
+
+  removeWorktree(
+    workspaceId: string,
+    payload: { path: string; force?: boolean; layerId?: string },
+  ): Promise<{ removed: string }> {
+    return firstValueFrom(
+      this.http.post<{ removed: string }>(`/api/workspaces/${workspaceId}/worktrees/remove`, payload),
+    );
+  }
+
+  pruneWorktrees(workspaceId: string, layerId = ''): Promise<{ output: string }> {
+    return firstValueFrom(
+      this.http.post<{ output: string }>(`/api/workspaces/${workspaceId}/worktrees/prune`, { layerId }),
+    );
+  }
+
+  mergeWorktree(
+    workspaceId: string,
+    payload: { branch: string; layerId?: string },
+  ): Promise<WorktreeMergeResult> {
+    return firstValueFrom(
+      this.http.post<WorktreeMergeResult>(`/api/workspaces/${workspaceId}/worktrees/merge`, payload),
+    );
+  }
+
+  launchWorktreeAgent(
+    workspaceId: string,
+    payload: { worktreePath: string; branch: string; prompt: string; provider?: string; model?: string },
+  ): Promise<{ job: Job; runtime: WorkspaceRuntimeState }> {
+    return firstValueFrom(
+      this.http.post<{ job: Job; runtime: WorkspaceRuntimeState }>(
+        `/api/workspaces/${workspaceId}/worktrees/launch-agent`,
+        payload,
+      ),
+    );
+  }
+
+  probeMCPServers(
+    workspaceId: string,
+    payload: { serverIds?: string[] } = {},
+  ): Promise<{ results: MCPProbeResult[] }> {
+    return firstValueFrom(
+      this.http.post<{ results: MCPProbeResult[] }>(
+        `/api/workspaces/${workspaceId}/mcp/probe`,
+        payload,
+      ),
+    );
+  }
+
+  callMCPTool(
+    workspaceId: string,
+    payload: { tool: string; args?: Record<string, unknown> },
+  ): Promise<MCPToolCallResult> {
+    return firstValueFrom(
+      this.http.post<MCPToolCallResult>(`/api/workspaces/${workspaceId}/mcp/call`, payload),
+    );
+  }
 }
+

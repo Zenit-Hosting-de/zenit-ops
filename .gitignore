@@ -23,6 +23,9 @@ frontend/out-tsc/
 
 # Runtime state, secrets & logs
 .access_token
+.env
+.env.local
+.env.*.local
 logs/
 state/
 *.jsonl

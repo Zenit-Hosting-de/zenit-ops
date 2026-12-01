@@ -110,6 +110,16 @@ export const routes: Routes = [
       import('./features/ssh/ssh.component').then((m) => m.SshComponent),
   },
   {
+    path: 'services',
+    loadComponent: () =>
+      import('./features/services/services.component').then((m) => m.ServicesComponent),
+  },
+  {
+    path: 'worktrees',
+    loadComponent: () =>
+      import('./features/worktrees/worktrees.component').then((m) => m.WorktreesComponent),
+  },
+  {
     path: 'providers',
     loadComponent: () =>
       import('./features/providers/providers.component').then((m) => m.ProvidersComponent),

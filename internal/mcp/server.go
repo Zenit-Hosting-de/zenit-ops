@@ -490,9 +490,96 @@ var toolCatalog = []toolDefinition{
 			"properties": map[string]any{},
 		},
 	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_service_list",
+			Category:    "DevStack",
+			Description: "Erkennt lokale Dev-Services im Workspace, prüft offene Ports sowie optionale Health-URLs und liefert Services & Port-Status als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"checkHealth": map[string]any{
+					"type":        "boolean",
+					"description": "Optional: true prüft zusätzlich die Health-URL erreichbarer Services per HTTP GET (Standard: true).",
+				},
+			},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_service_logs",
+			Category:    "DevStack",
+			Description: "Prüft den Live-Status eines lokalen Dev-Services oder einer Health-URL (Port-Check, HTTP-Status, Latenz & Diagnose-Infos) als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"serviceId": map[string]any{
+					"type":        "string",
+					"description": "Optionale Service-ID aus zenit_service_list.",
+				},
+				"healthUrl": map[string]any{
+					"type":        "string",
+					"description": "Optionale HTTP/HTTPS Health-URL für einen direkten Live-Health-Check.",
+				},
+			},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_worktree_list",
+			Category:    "Git-Worktrees",
+			Description: "Listet alle Git-Worktrees des Workspaces inklusive Branch, Dirty-Anzahl, Ahead/Behind und letztem Commit als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_worktree_create",
+			Category:    "Git-Worktrees",
+			Description: "Erstellt ein neues isoliertes Git-Worktree-Sandbox-Verzeichnis (schützt .claude/ strikt) und liefert die Worktree-Infos als JSON.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"name": map[string]any{
+					"type":        "string",
+					"description": "Name/Slug für das neue Worktree (z. B. feature-auth oder agent-qa).",
+				},
+				"branch": map[string]any{
+					"type":        "string",
+					"description": "Optionaler Branch-Name (Standard: agent/<name>).",
+				},
+				"baseRef": map[string]any{
+					"type":        "string",
+					"description": "Optionale Basis-Ref/Branch/Commit (Standard: HEAD).",
+				},
+				"existing": map[string]any{
+					"type":        "boolean",
+					"description": "Optional: true checkt einen bestehenden Branch aus statt einen neuen anzulegen.",
+				},
+			},
+			"required": []string{"name"},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_env_check",
+			Category:    "Secret-Hygiene",
+			Description: "Prüft .env-Drift, benötigte MCP-Umgebungsvariablen, .gitignore-Schutz und potenzielle Secret-Leaks im Workspace (100% maskiert, niemals Klartext-Secrets).",
+		},
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{},
+		},
+	},
 }
 
-// Catalog returns metadata for all 19 native Zenit Ops MCP tools.
+// Catalog returns metadata for all 24 native Zenit Ops MCP tools.
 func Catalog() []ToolInfo {
 	out := make([]ToolInfo, len(toolCatalog))
 	for i, def := range toolCatalog {
@@ -1029,6 +1116,16 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 		return s.toolEnvAnalyze(rawArgs)
 	case "zenit_env_status":
 		return s.toolEnvStatus(rawArgs)
+	case "zenit_service_list":
+		return s.toolServiceList(ctx, rawArgs)
+	case "zenit_service_logs":
+		return s.toolServiceLogs(ctx, rawArgs)
+	case "zenit_worktree_list":
+		return s.toolWorktreeList(ctx, rawArgs)
+	case "zenit_worktree_create":
+		return s.toolWorktreeCreate(ctx, rawArgs)
+	case "zenit_env_check":
+		return s.toolEnvCheck(rawArgs)
 	default:
 		return toolError(fmt.Sprintf("Unbekanntes Tool: %s", name))
 	}

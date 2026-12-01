@@ -14,6 +14,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/browser"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/devstack"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/handoff"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/k8s"
@@ -33,6 +34,7 @@ import (
 // Dependencies bundles all core services wired into the HTTP server.
 type Dependencies struct {
 	Version    string
+	DataDir    string
 	Port       int
 	LocalURL   string
 	LANURL     string
@@ -52,6 +54,7 @@ type Dependencies struct {
 	Handoff    *handoff.Store
 	Scheduler  *scheduler.Engine
 	Browser    *browser.Manager
+	DevStack   *devstack.Manager
 	Updater    *updater.Updater
 }
 
@@ -235,6 +238,32 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/envarch/apply", s.handleEnvArchApply)
 	api.HandleFunc("POST /api/workspaces/{id}/envarch/ai-setup", s.handleEnvArchAISetup)
 	api.HandleFunc("POST /api/workspaces/{id}/envarch/mcp-preview", s.handleEnvArchMCPPreview)
+	api.HandleFunc("POST /api/workspaces/{id}/mcp/probe", s.handleProbeMCPServers)
+	api.HandleFunc("POST /api/workspaces/{id}/mcp/call", s.handleCallMCPTool)
+	api.HandleFunc("GET /api/workspaces/{id}/services", s.handleListServices)
+	api.HandleFunc("POST /api/workspaces/{id}/services", s.handleCreateService)
+	api.HandleFunc("DELETE /api/workspaces/{id}/services/{serviceId}", s.handleDeleteService)
+	api.HandleFunc("POST /api/workspaces/{id}/services/start-all", s.handleStartAllServices)
+	api.HandleFunc("POST /api/workspaces/{id}/services/stop-all", s.handleStopAllServices)
+	api.HandleFunc("POST /api/workspaces/{id}/services/{serviceId}/start", s.handleStartService)
+	api.HandleFunc("POST /api/workspaces/{id}/services/{serviceId}/stop", s.handleStopService)
+	api.HandleFunc("POST /api/workspaces/{id}/services/{serviceId}/restart", s.handleRestartService)
+	api.HandleFunc("GET /api/workspaces/{id}/services/{serviceId}/logs", s.handleGetServiceLogs)
+	api.HandleFunc("POST /api/workspaces/{id}/services/{serviceId}/ai-debug", s.handleAIDebugService)
+	api.HandleFunc("GET /api/workspaces/{id}/docker/overview", s.handleDockerOverview)
+	api.HandleFunc("POST /api/workspaces/{id}/docker/containers/{containerId}/{action}", s.handleDockerContainerAction)
+	api.HandleFunc("GET /api/workspaces/{id}/docker/containers/{containerId}/logs", s.handleDockerContainerLogs)
+	api.HandleFunc("POST /api/workspaces/{id}/docker/compose", s.handleDockerComposeAction)
+	api.HandleFunc("GET /api/workspaces/{id}/env/report", s.handleEnvVaultReport)
+	api.HandleFunc("POST /api/workspaces/{id}/env/sync", s.handleEnvVaultSync)
+	api.HandleFunc("POST /api/workspaces/{id}/env/set", s.handleEnvVaultSet)
+	api.HandleFunc("GET /api/workspaces/{id}/worktrees", s.handleListWorktrees)
+	api.HandleFunc("POST /api/workspaces/{id}/worktrees", s.handleCreateWorktree)
+	api.HandleFunc("GET /api/workspaces/{id}/worktrees/diff", s.handleDiffWorktree)
+	api.HandleFunc("POST /api/workspaces/{id}/worktrees/remove", s.handleRemoveWorktree)
+	api.HandleFunc("POST /api/workspaces/{id}/worktrees/prune", s.handlePruneWorktrees)
+	api.HandleFunc("POST /api/workspaces/{id}/worktrees/merge", s.handleMergeWorktree)
+	api.HandleFunc("POST /api/workspaces/{id}/worktrees/launch-agent", s.handleLaunchWorktreeAgent)
 	api.HandleFunc("GET /api/workspaces/{id}/handoffs", s.handleListHandoffs)
 	api.HandleFunc("POST /api/workspaces/{id}/handoffs", s.handleCreateHandoff)
 	api.HandleFunc("DELETE /api/workspaces/{id}/handoffs/{handoffId}", s.handleDeleteHandoff)

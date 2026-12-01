@@ -25,6 +25,8 @@ const NAVIGATION_ROUTES: Readonly<Record<string, string>> = {
   '6': '/automations',
   '7': '/telemetry',
   '8': '/env-setup',
+  '9': '/services',
+  '0': '/worktrees',
 };
 
 @Component({
@@ -97,7 +99,7 @@ const NAVIGATION_ROUTES: Readonly<Record<string, string>> = {
 
             <section class="sm-section" aria-label="Direkte Bereichs-Navigation">
               <div class="sm-section__head">
-                <span class="caption sm-section__title">Direkt-Navigation (Alt+1 bis Alt+7)</span>
+                <span class="caption sm-section__title">Direkt-Navigation (Alt+1 bis Alt+0)</span>
                 <z-badge status="info">{{ navigationShortcuts.length }} Bereiche</z-badge>
               </div>
               <div class="sm-list">
@@ -432,6 +434,20 @@ export class ShortcutsModalComponent {
       description: 'Stack-Erkennung, Auto-MCP-Provisionierung & KI-Architekt (/env-setup)',
       route: '/env-setup',
       icon: 'auto_awesome',
+    },
+    {
+      keys: ['Alt', '9'],
+      label: 'Services, Docker & .env',
+      description: 'Lokale Dev-Server, Port-Radar, Docker Compose & Secret-Hygiene (/services)',
+      route: '/services',
+      icon: 'deployed_code',
+    },
+    {
+      keys: ['Alt', '0'],
+      label: 'Git Worktrees',
+      description: 'Isolierte Parallel-Sandboxes für Agenten, Diff & sicherer Merge (/worktrees)',
+      route: '/worktrees',
+      icon: 'fork_right',
     },
   ];
 
