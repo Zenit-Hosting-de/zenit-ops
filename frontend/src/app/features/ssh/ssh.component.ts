@@ -214,7 +214,9 @@ export class SshComponent implements OnInit, OnDestroy {
     this.terminalOutput.set(`# Öffne WebSocket zu /api/ssh/${h.id}/ws ...\n`);
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${proto}//${window.location.host}/api/ssh/${encodeURIComponent(h.id)}/ws?token=${encodeURIComponent(this.auth.token())}`;
+    const tok = this.auth.token();
+    const qs = tok ? `?token=${encodeURIComponent(tok)}` : '';
+    const url = `${proto}//${window.location.host}/api/ssh/${encodeURIComponent(h.id)}/ws${qs}`;
     const ws = new WebSocket(url);
     this.socket = ws;
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,7 +15,8 @@ import (
 
 const tokenAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // unambiguous 8-char code
 
-// Authenticator manages the 8-character access token and protects API/stream routes.
+// Authenticator manages the 8-character access token and protects network API/stream routes.
+// Direct loopback requests (127.0.0.1 / ::1 without proxy headers) are trusted locally without a token.
 type Authenticator struct {
 	token     string
 	tokenPath string
@@ -76,6 +78,23 @@ func (a *Authenticator) TokenPath() string {
 	return a.tokenPath
 }
 
+// IsLocalRequest returns true only when the TCP peer is a loopback address (127.0.0.1 / ::1)
+// and no reverse-proxy forwarding headers are present.
+func IsLocalRequest(r *http.Request) bool {
+	if strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" ||
+		strings.TrimSpace(r.Header.Get("X-Real-IP")) != "" ||
+		strings.TrimSpace(r.Header.Get("Forwarded")) != "" {
+		return false
+	}
+	host := strings.TrimSpace(r.RemoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 // Verify checks whether candidate matches the configured token using constant-time comparison.
 func (a *Authenticator) Verify(candidate string) bool {
 	c := strings.TrimSpace(candidate)
@@ -104,11 +123,16 @@ func ExtractToken(r *http.Request) string {
 	return ""
 }
 
-// Middleware protects API and WebSocket/SSE routes with token authentication.
+// Middleware protects network API and WebSocket/SSE routes with token authentication,
+// while allowing direct local loopback access without requiring an access code.
 func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if IsLocalRequest(r) {
+			next.ServeHTTP(w, r)
 			return
 		}
 		tok := ExtractToken(r)
@@ -116,7 +140,7 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"error": "unauthorized: valid access token required",
+				"error": "unauthorized: valid access token required for network access",
 			})
 			return
 		}

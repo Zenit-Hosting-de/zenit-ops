@@ -62,9 +62,13 @@
             </div>
           </div>
 
-          <button zBtn="ghost" size="sm" (click)="logout()" title="Abmelden">
-            <z-icon name="logout" size="sm" />
-          </button>
+          @if (auth.isLocal()) {
+            <z-badge status="success" [dot]="true">Lokal</z-badge>
+          } @else {
+            <button zBtn="ghost" size="sm" (click)="logout()" title="Abmelden">
+              <z-icon name="logout" size="sm" />
+            </button>
+          }
         </div>
       </div>
     </header>
@@ -72,6 +76,11 @@
     <div class="z-container ops-workspace-frame">
       <div class="ops-layout">
         <aside class="ops-sidebar-col">
+          <a zBtn="primary" [block]="true" routerLink="/setup">
+            <z-icon name="add_circle" size="sm" />
+            Projekt &amp; Session starten
+          </a>
+
           <z-sidebar ariaLabel="Module">
             <z-sidebar-group label="Workstation">
               <a
@@ -165,10 +174,10 @@
           </z-sidebar>
 
           <z-panel title="Workspaces">
-            <a zBtn="ghost" size="sm" routerLink="/repos" zPanelActions>Verwalten</a>
+            <a zBtn="ghost" size="sm" routerLink="/setup" zPanelActions>+ Neu</a>
             @if (state.workspaces().length === 0) {
               <p class="body-sm z-muted" style="margin: 0;">
-                Noch kein Workspace angelegt. Füge unter „Repos &amp; Git“ ein lokales Git-Repository hinzu.
+                Noch kein Projekt eingerichtet. Klicke oben auf „Projekt &amp; Session starten“.
               </p>
             } @else {
               <div class="ops-ws-list">

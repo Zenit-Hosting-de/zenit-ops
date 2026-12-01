@@ -1,6 +1,7 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { HttpClient, HttpInterceptorFn } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
+import { AuthStatus } from './models';
 
 const STORAGE_KEY = 'zenit_ops_access_token';
 
@@ -10,6 +11,7 @@ export class AuthService {
 
   readonly token = signal<string>(this.readStoredToken());
   readonly authenticated = signal<boolean>(false);
+  readonly isLocal = signal<boolean>(false);
   readonly checking = signal<boolean>(false);
 
   private readStoredToken(): string {
@@ -20,7 +22,25 @@ export class AuthService {
     }
   }
 
+  /**
+   * Checks /api/auth/status first: direct localhost/127.0.0.1 sessions are authenticated
+   * immediately without needing an access code. LAN sessions require the 8-char code.
+   */
   async verifyStoredToken(): Promise<boolean> {
+    this.checking.set(true);
+    try {
+      const st = await firstValueFrom(this.http.get<AuthStatus>('/api/auth/status'));
+      this.isLocal.set(Boolean(st.local));
+      if (st.local || st.authenticated) {
+        this.authenticated.set(true);
+        return true;
+      }
+    } catch {
+      // Fall back to token check if status check failed
+    } finally {
+      this.checking.set(false);
+    }
+
     const tok = this.token();
     if (!tok) {
       this.authenticated.set(false);
@@ -38,9 +58,10 @@ export class AuthService {
     this.checking.set(true);
     try {
       const res = await firstValueFrom(
-        this.http.post<{ valid: boolean }>('/api/auth/verify', { token: trimmed }),
+        this.http.post<{ valid: boolean; local?: boolean }>('/api/auth/verify', { token: trimmed }),
       );
       if (res?.valid) {
+        if (res.local) this.isLocal.set(true);
         this.token.set(trimmed);
         this.authenticated.set(true);
         try {
@@ -62,7 +83,9 @@ export class AuthService {
 
   logout(): void {
     this.token.set('');
-    this.authenticated.set(false);
+    if (!this.isLocal()) {
+      this.authenticated.set(false);
+    }
     try {
       localStorage.removeItem(STORAGE_KEY);
     } catch {

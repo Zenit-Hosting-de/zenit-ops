@@ -314,6 +314,43 @@ export interface SystemInfo {
   tokenPath: string;
   defaultProvider: string;
   customProvider: CustomProviderConfig;
+  localSession?: boolean;
+  lanAccessToken?: string;
+}
+
+export interface AuthStatus {
+  local: boolean;
+  authenticated: boolean;
+  tokenRequired: boolean;
+}
+
+export interface DaemonStatus {
+  os: string;
+  running: boolean;
+  pid?: number;
+  logPath: string;
+  pidPath: string;
+  autostartEnabled: boolean;
+  autostartMethod: string;
+  autostartPath: string;
+  port: number;
+}
+
+export interface DirEntry {
+  name: string;
+  path: string;
+  isGitRepo: boolean;
+  hasHarness: boolean;
+  hasClaudeDir: boolean;
+  techStack: string[];
+  registered: boolean;
+}
+
+export interface FSBrowseResult {
+  currentPath: string;
+  parentPath: string;
+  current: DirEntry;
+  directories: DirEntry[];
 }
 
 export interface ChecklistItem {

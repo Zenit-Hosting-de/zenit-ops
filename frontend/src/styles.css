@@ -458,3 +458,34 @@
   word-break: break-word;
 }
 
+/* Guided Onboarding Wizard Repo Cards (zenit-ui tokens only) */
+.ops-repo-grid {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+}
+
+.ops-repo-card {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.ops-repo-card:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-control);
+}
+
+.ops-repo-card--selected {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+}
+
+

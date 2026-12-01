@@ -107,20 +107,28 @@ chmod +x build.sh
 make build
 ```
 
-### Starten
+### Starten, Hintergrund-Daemon & Autostart
 
 ```bash
 # Standard: Bindet auf 0.0.0.0:3333 und öffnet das rahmenlose Desktop-App-Fenster
-./zenit-ops
+# Lokal unter http://127.0.0.1:3333 ist KEIN Zugangscode erforderlich!
+zenit-ops
 
-# Eigener Port oder Headless-Betrieb (z. B. Server / Remote-Devbox)
-./zenit-ops --port 3333 --headless
+# Im Hintergrund als Daemon starten & verwalten (Logs in ~/.zenit-ops/daemon.log)
+zenit-ops --daemon
+zenit-ops --daemon-status
+zenit-ops --stop-daemon
 
-# Zugangscode per Umgebungsvariable überschreiben
-ZENIT_OPS_TOKEN=MEINCODE ./zenit-ops --port 3333
+# Automatischer Hintergrund-Start beim System-Login (Windows / macOS / Linux)
+# Auch per 1-Klick in der WebUI unter „Provider & Setup → Hintergrund-Daemon & Autostart“
+zenit-ops --install-autostart
+zenit-ops --uninstall-autostart
+
+# Optional: eigener Port oder Zugangscode fürs LAN überschreiben
+ZENIT_OPS_TOKEN=MEINCODE zenit-ops --port 3333 --headless
 ```
 
-Beim ersten Start erzeugt `zenit-ops` automatisch einen 8-stelligen Zugangscode in `~/.zenit-ops/.access_token` und gibt die lokale URL, die ermittelte LAN-URL sowie den Zugangscode in der Konsole aus.
+Lokal unter `127.0.0.1` startet Zenit Ops direkt ohne Login-Screen und bietet über **„Projekt & Session starten“** einen geführten 3-Schritte-Assistenten (inkl. automatischem Git-Repo-Scanner, Ordner-Browser, Claude-Schutz und Session-Vorlagen). Über das LAN-Netzwerk (`http://<LAN-IP>:3333`) bleibt der 8-stellige Zugangscode aus `~/.zenit-ops/.access_token` zwingend erforderlich.
 
 ---
 

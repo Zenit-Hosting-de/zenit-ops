@@ -54,6 +54,10 @@ import { AgentFile, BusEvent } from '../../core/models';
       title="Mission Control"
       [sub]="state.selectedWorkspace() ? state.selectedWorkspace()!.name + ' — ' + state.selectedWorkspace()!.path : 'Multi-Agent-Orchestrierung & Live-Comms-Bus'"
     >
+      <a zBtn="secondary" size="sm" routerLink="/setup">
+        <z-icon name="add_circle" size="sm" />
+        Projekt &amp; Session
+      </a>
       @if (state.selectedWorkspace(); as ws) {
         <button zBtn="primary" size="sm" (click)="triggerQuickAction('round')">
           <z-icon name="play_arrow" size="sm" />
@@ -80,9 +84,9 @@ import { AgentFile, BusEvent } from '../../core/models';
     </z-page-header>
 
     @if (!state.selectedWorkspace()) {
-      <z-empty-state title="Kein Workspace ausgewählt">
-        Füge zuerst ein lokales Git-Repository hinzu, um Multi-Agent-Runden und Live-Kommunikation zu starten.
-        <a zBtn="primary" routerLink="/repos" zEmptyAction>Workspace hinzufügen</a>
+      <z-empty-state title="Willkommen bei Zenit Ops">
+        Richte dein erstes Projekt in 3 geführten Schritten ein — inkl. automatischer Git-Repo-Suche, Harness-Setup (ohne Claude-Dateien anzufassen) und fertiger Session-Vorlagen.
+        <a zBtn="primary" routerLink="/setup" zEmptyAction>Geführte Einrichtung starten</a>
       </z-empty-state>
     } @else {
       @let ws = state.selectedWorkspace()!;
@@ -121,7 +125,7 @@ import { AgentFile, BusEvent } from '../../core/models';
             <div class="ops-stream" aria-live="polite">
               @if (filteredEvents().length === 0) {
                 <p class="body-sm z-muted" style="margin: 0;">
-                  Noch keine Events in diesem Workspace. Starte eine Runde oder sende eine Anweisung an den Master-Orchestrator.
+                  Noch keine Events in diesem Workspace. Wähle unten eine Schnell-Vorlage oder sende eine Anweisung an den Master-Orchestrator.
                 </p>
               } @else {
                 @for (ev of filteredEvents(); track ev.id) {
@@ -141,8 +145,24 @@ import { AgentFile, BusEvent } from '../../core/models';
             </div>
           </z-panel>
 
-          <z-panel title="Master-Orchestrator (Single-Point-of-Contact)">
+          <z-panel title="Neue Session / Master-Orchestrator">
             <form class="z-stack" (ngSubmit)="sendChat()">
+              <div class="z-cluster">
+                <span class="caption z-muted">Schnell-Vorlagen:</span>
+                <button zBtn="ghost" size="sm" type="button" (click)="applyQuickPrompt('chat', 'Analysiere den aktuellen Projektstand und schlage die nächsten 3 sinnvollen Aufgaben vor.')">
+                  Codebase-Check
+                </button>
+                <button zBtn="ghost" size="sm" type="button" (click)="applyQuickPrompt('round', 'Lies HANDOFF.md und CONTRACTS.md, bearbeite den nächsten offenen Punkt sauber und aktualisiere HANDOFF.md.')">
+                  Nächste Runde
+                </button>
+                <button zBtn="ghost" size="sm" type="button" (click)="applyQuickPrompt('verifier', 'Prüfe Build, Tests und git diff und melde einen klaren PASS/FAIL-Bericht.')">
+                  Tests &amp; Review
+                </button>
+                <button zBtn="ghost" size="sm" type="button" (click)="applyQuickPrompt('chat', 'Behebe folgenden Bug sauber inklusive Unit-Test: ')">
+                  Bugfix
+                </button>
+              </div>
+
               <div class="ops-form-row">
                 <z-field label="Provider für Auftrag" for="mc-provider">
                   <z-select>
@@ -185,7 +205,7 @@ import { AgentFile, BusEvent } from '../../core/models';
               <div class="z-cluster">
                 <button zBtn="primary" type="submit" [loading]="sending()">
                   <z-icon name="send" size="sm" />
-                  In Warteschlange senden
+                  Session starten
                 </button>
                 <button zBtn="ghost" type="button" (click)="chatPrompt = ''">Leeren</button>
               </div>
@@ -436,6 +456,11 @@ export class MissionControlComponent {
     } catch (err) {
       this.toast.error(`Fehler beim Speichern: ${String(err)}`);
     }
+  }
+
+  applyQuickPrompt(mode: string, prompt: string): void {
+    this.chatMode = mode;
+    this.chatPrompt = prompt;
   }
 
   async sendChat(): Promise<void> {

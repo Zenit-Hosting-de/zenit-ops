@@ -53,24 +53,28 @@ func TestAuthMiddleware(t *testing.T) {
 
 	cases := []struct {
 		name       string
+		remoteAddr string
 		target     string
-		headerKey  string
-		headerVal  string
+		headers    map[string]string
 		wantStatus int
 	}{
-		{"missing token", "/api/workspaces", "", "", http.StatusUnauthorized},
-		{"wrong bearer", "/api/workspaces", "Authorization", "Bearer WRONG000", http.StatusUnauthorized},
-		{"valid bearer", "/api/workspaces", "Authorization", "Bearer ABCD1234", http.StatusOK},
-		{"valid custom header", "/api/workspaces", "X-Zenit-Token", "ABCD1234", http.StatusOK},
-		{"valid query token for WS/SSE", "/api/events/ws?token=ABCD1234", "", "", http.StatusOK},
-		{"invalid query token", "/api/events/ws?token=BAD", "", "", http.StatusUnauthorized},
+		{"local ipv4 loopback no token", "127.0.0.1:54321", "/api/workspaces", nil, http.StatusOK},
+		{"local ipv6 loopback no token", "[::1]:54321", "/api/workspaces", nil, http.StatusOK},
+		{"loopback with X-Forwarded-For requires token", "127.0.0.1:54321", "/api/workspaces", map[string]string{"X-Forwarded-For": "192.168.1.99"}, http.StatusUnauthorized},
+		{"lan missing token", "192.168.1.42:54321", "/api/workspaces", nil, http.StatusUnauthorized},
+		{"lan wrong bearer", "192.168.1.42:54321", "/api/workspaces", map[string]string{"Authorization": "Bearer WRONG000"}, http.StatusUnauthorized},
+		{"lan valid bearer", "192.168.1.42:54321", "/api/workspaces", map[string]string{"Authorization": "Bearer ABCD1234"}, http.StatusOK},
+		{"lan valid custom header", "192.168.1.42:54321", "/api/workspaces", map[string]string{"X-Zenit-Token": "ABCD1234"}, http.StatusOK},
+		{"lan valid query token for WS/SSE", "192.168.1.42:54321", "/api/events/ws?token=ABCD1234", nil, http.StatusOK},
+		{"lan invalid query token", "192.168.1.42:54321", "/api/events/ws?token=BAD", nil, http.StatusUnauthorized},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, tc.target, nil)
-			if tc.headerKey != "" {
-				req.Header.Set(tc.headerKey, tc.headerVal)
+			req.RemoteAddr = tc.remoteAddr
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
 			}
 			rec := httptest.NewRecorder()
 			protected.ServeHTTP(rec, req)

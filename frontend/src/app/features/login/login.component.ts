@@ -18,10 +18,11 @@ import { AuthService } from '../../core/auth.service';
           </div>
         </div>
 
-        <z-panel title="Zugangscode erforderlich">
+        <z-panel title="Netzwerk-Zugangscode erforderlich">
           <form class="z-stack" (ngSubmit)="submit()">
             <p class="body-sm z-muted" style="margin: 0;">
-              Gib den 8-stelligen Zugangscode aus der Konsole oder
+              Du greifst über das Netzwerk zu. Gib den 8-stelligen LAN-Code aus Zenit Ops (lokal unter
+              <span class="z-mono">127.0.0.1</span> ist kein Code nötig) oder aus
               <span class="z-mono">~/.zenit-ops/.access_token</span> ein.
             </p>
 

@@ -16,6 +16,7 @@ import (
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/daemon"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/k8s"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/pipeline"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
@@ -36,12 +37,69 @@ func main() {
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	checkUpdate := flag.Bool("check-update", false, "Check GitHub Releases for a newer version and exit")
 	applyUpdate := flag.Bool("update", false, "Download and install the latest GitHub Release (SHA256 verified) and exit")
+	runDaemon := flag.Bool("daemon", false, "Start Zenit Ops detached in the background")
+	stopDaemon := flag.Bool("stop-daemon", false, "Stop a running background Zenit Ops daemon")
+	daemonStatus := flag.Bool("daemon-status", false, "Show background daemon and autostart status")
+	installAutostart := flag.Bool("install-autostart", false, "Register Zenit Ops to start automatically in background on login")
+	uninstallAutostart := flag.Bool("uninstall-autostart", false, "Remove Zenit Ops from OS login autostart")
 	flag.Parse()
 
 	updater.CleanupOldBinary()
 
 	if *showVersion {
 		fmt.Printf("zenit-ops %s\n", version)
+		return
+	}
+
+	dataDir, err := config.DefaultDataDir()
+	if err != nil {
+		log.Fatalf("resolve data dir: %v", err)
+	}
+
+	if *installAutostart {
+		p, err := daemon.InstallAutostart("", *host, *port)
+		if err != nil {
+			log.Fatalf("Autostart einrichten fehlgeschlagen: %v", err)
+		}
+		fmt.Printf("Autostart aktiviert (%s).\nZenit Ops startet künftig automatisch im Hintergrund auf Port %d.\n", p, *port)
+		return
+	}
+
+	if *uninstallAutostart {
+		if err := daemon.UninstallAutostart(); err != nil {
+			log.Fatalf("Autostart entfernen fehlgeschlagen: %v", err)
+		}
+		fmt.Println("Autostart entfernt.")
+		return
+	}
+
+	if *daemonStatus {
+		st := daemon.GetStatus(dataDir, *port)
+		fmt.Printf("Daemon läuft:      %v (PID: %d)\n", st.Running, st.PID)
+		fmt.Printf("Daemon-Log:        %s\n", st.LogPath)
+		fmt.Printf("Autostart aktiv:   %v (%s)\n", st.AutostartEnabled, st.AutostartMethod)
+		fmt.Printf("Autostart-Datei:   %s\n", st.AutostartPath)
+		return
+	}
+
+	if *stopDaemon {
+		pid, err := daemon.StopBackground(dataDir)
+		if err != nil {
+			log.Fatalf("Stoppen fehlgeschlagen: %v", err)
+		}
+		fmt.Printf("Zenit Ops Daemon (PID %d) gestoppt.\n", pid)
+		return
+	}
+
+	if *runDaemon {
+		pid, logPath, err := daemon.StartBackground(dataDir, "", *host, *port)
+		if err != nil {
+			log.Fatalf("Hintergrund-Start fehlgeschlagen: %v", err)
+		}
+		fmt.Printf("Zenit Ops läuft jetzt im Hintergrund (PID %d).\n", pid)
+		fmt.Printf("Local URL (ohne Code): http://127.0.0.1:%d\n", *port)
+		fmt.Printf("LAN URL (mit Code):    http://%s:%d\n", server.DetectLANIP(), *port)
+		fmt.Printf("Log-Datei:             %s\n", logPath)
 		return
 	}
 
@@ -72,11 +130,6 @@ func main() {
 		}
 		fmt.Println(res.Message)
 		return
-	}
-
-	dataDir, err := config.DefaultDataDir()
-	if err != nil {
-		log.Fatalf("resolve data dir: %v", err)
 	}
 
 	store, err := config.NewStore(dataDir)
@@ -147,6 +200,9 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	_ = daemon.WritePID(dataDir, os.Getpid())
+	defer daemon.ClearPID(dataDir, os.Getpid())
+
 	printStartupBanner(localURL, lanURL, auth, discovered)
 
 	// Start periodic live metrics broadcast
@@ -199,14 +255,14 @@ func printStartupBanner(localURL, lanURL string, auth *server.Authenticator, dis
 	fmt.Println("================================================================")
 	fmt.Printf("  Zenit Ops v%s — DevOps & AI Workstation\n", version)
 	fmt.Println("================================================================")
-	fmt.Printf("  Local URL:     %s\n", localURL)
-	fmt.Printf("  LAN URL:       %s\n", lanURL)
-	fmt.Printf("  Zugangscode:   %s\n", auth.Token())
+	fmt.Printf("  Lokal (direkt): %s  (kein Zugangscode nötig)\n", localURL)
+	fmt.Printf("  LAN-Netzwerk:   %s  (Zugangscode erforderlich)\n", lanURL)
+	fmt.Printf("  LAN-Code:       %s\n", auth.Token())
 	if auth.TokenPath() != "" {
-		fmt.Printf("  Token-Datei:   %s\n", auth.TokenPath())
+		fmt.Printf("  Token-Datei:    %s\n", auth.TokenPath())
 	} else {
-		fmt.Println("  Token-Quelle:  ZENIT_OPS_TOKEN (Umgebungsvariable)")
+		fmt.Println("  Token-Quelle:   ZENIT_OPS_TOKEN (Umgebungsvariable)")
 	}
-	fmt.Printf("  CLI-Provider:  %s\n", provLine)
+	fmt.Printf("  CLI-Provider:   %s\n", provLine)
 	fmt.Println("================================================================")
 }

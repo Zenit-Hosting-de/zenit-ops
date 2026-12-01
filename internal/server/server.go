@@ -88,19 +88,27 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) registerRoutes() {
 	// Public endpoints
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
 	s.mux.HandleFunc("POST /api/auth/verify", s.handleAuthVerify)
 
 	// Protected API router
 	api := http.NewServeMux()
 
-	// System, Updates & Providers
+	// System, Daemon, Updates & Providers
 	api.HandleFunc("GET /api/system/info", s.handleSystemInfo)
+	api.HandleFunc("GET /api/system/daemon", s.handleDaemonStatus)
+	api.HandleFunc("POST /api/system/autostart/enable", s.handleEnableAutostart)
+	api.HandleFunc("POST /api/system/autostart/disable", s.handleDisableAutostart)
 	api.HandleFunc("GET /api/system/update", s.handleCheckUpdate)
 	api.HandleFunc("POST /api/system/update/apply", s.handleApplyUpdate)
 	api.HandleFunc("GET /api/providers", s.handleListProviders)
 	api.HandleFunc("POST /api/providers/discover", s.handleDiscoverProviders)
 	api.HandleFunc("PUT /api/providers/default", s.handleSetDefaultProvider)
 	api.HandleFunc("PUT /api/providers/custom", s.handleSetCustomProvider)
+
+	// Local Filesystem Browser & Git Repo Scanner (Guided Setup)
+	api.HandleFunc("GET /api/fs/browse", s.handleFSBrowse)
+	api.HandleFunc("GET /api/fs/scan-repos", s.handleFSScanRepos)
 
 	// Workspaces, Harness, Docs, Subagents, Runner & Queue
 	api.HandleFunc("GET /api/workspaces", s.handleListWorkspaces)
@@ -173,6 +181,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuthVerify(w http.ResponseWriter, r *http.Request) {
+	if IsLocalRequest(r) {
+		writeJSON(w, http.StatusOK, map[string]any{"valid": true, "local": true})
+		return
+	}
 	var body struct {
 		Token string `json:"token"`
 	}
@@ -192,7 +204,8 @@ func (s *Server) handleAuthVerify(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 	cfg := s.deps.Store.Snapshot()
-	writeJSON(w, http.StatusOK, map[string]any{
+	local := IsLocalRequest(r)
+	info := map[string]any{
 		"name":            "Zenit Ops",
 		"version":         s.deps.Version,
 		"port":            s.deps.Port,
@@ -202,7 +215,13 @@ func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 		"tokenPath":       s.deps.Auth.TokenPath(),
 		"defaultProvider": cfg.DefaultProvider,
 		"customProvider":  cfg.CustomProvider,
-	})
+		"localSession":    local,
+	}
+	// Expose LAN access code in UI only to verified local loopback sessions so user can pair phone/tablet easily
+	if local {
+		info["lanAccessToken"] = s.deps.Auth.Token()
+	}
+	writeJSON(w, http.StatusOK, info)
 }
 
 func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {

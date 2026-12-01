@@ -8,6 +8,9 @@ import {
   BusEvent,
   ChecklistItem,
   CustomProviderConfig,
+  DaemonStatus,
+  DirEntry,
+  FSBrowseResult,
   GitActionResult,
   HarnessResult,
   Job,
@@ -34,6 +37,31 @@ export class ApiService {
 
   getSystemInfo(): Promise<SystemInfo> {
     return firstValueFrom(this.http.get<SystemInfo>('/api/system/info'));
+  }
+
+  getDaemonStatus(): Promise<DaemonStatus> {
+    return firstValueFrom(this.http.get<DaemonStatus>('/api/system/daemon'));
+  }
+
+  enableAutostart(): Promise<{ status: DaemonStatus; path: string; message: string }> {
+    return firstValueFrom(
+      this.http.post<{ status: DaemonStatus; path: string; message: string }>('/api/system/autostart/enable', {}),
+    );
+  }
+
+  disableAutostart(): Promise<{ status: DaemonStatus; message: string }> {
+    return firstValueFrom(
+      this.http.post<{ status: DaemonStatus; message: string }>('/api/system/autostart/disable', {}),
+    );
+  }
+
+  browseDirectory(path = ''): Promise<FSBrowseResult> {
+    const q = path ? `?path=${encodeURIComponent(path)}` : '';
+    return firstValueFrom(this.http.get<FSBrowseResult>(`/api/fs/browse${q}`));
+  }
+
+  scanLocalRepos(): Promise<{ repos: DirEntry[] }> {
+    return firstValueFrom(this.http.get<{ repos: DirEntry[] }>('/api/fs/scan-repos'));
   }
 
   checkUpdate(): Promise<UpdateCheckResult> {

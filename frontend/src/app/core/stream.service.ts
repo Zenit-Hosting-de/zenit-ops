@@ -216,10 +216,11 @@ export class WorkstationStateService {
       this.ws = null;
     }
     const tok = this.auth.token();
-    if (!tok) return;
+    if (!tok && !this.auth.isLocal()) return;
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${proto}//${window.location.host}/api/events/ws?token=${encodeURIComponent(tok)}`;
+    const qs = tok ? `?token=${encodeURIComponent(tok)}` : '';
+    const url = `${proto}//${window.location.host}/api/events/ws${qs}`;
     const socket = new WebSocket(url);
     this.ws = socket;
 

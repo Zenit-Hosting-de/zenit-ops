@@ -67,5 +67,7 @@ if [[ ":$PATH:" != *":${INSTALL_DIR}:"* ]]; then
   echo "  export PATH=\"${INSTALL_DIR}:\$PATH\""
 fi
 echo ""
-echo "Starten:  zenit-ops"
-echo "Updates:  zenit-ops --update  (oder 1-Klick in der WebUI unter 'Provider & Setup')"
+echo "Direkt starten:       zenit-ops"
+echo "Im Hintergrund:       zenit-ops --daemon"
+echo "Autostart aktivieren: zenit-ops --install-autostart"
+echo "Updates:              zenit-ops --update  (oder 1-Klick in der WebUI)"

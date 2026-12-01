@@ -14,6 +14,13 @@ export const routes: Routes = [
       ),
   },
   {
+    path: 'setup',
+    loadComponent: () =>
+      import('./features/onboarding/project-wizard.component').then(
+        (m) => m.ProjectWizardComponent,
+      ),
+  },
+  {
     path: 'pipelines',
     loadComponent: () =>
       import('./features/pipelines/pipelines.component').then(

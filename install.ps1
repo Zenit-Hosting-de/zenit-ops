@@ -56,8 +56,10 @@ try {
 
     Write-Host ""
     Write-Host "Zenit Ops erfolgreich installiert: $Target"
-    Write-Host "Starten:  zenit-ops"
-    Write-Host "Updates:  zenit-ops --update  (oder 1-Klick in der WebUI unter 'Provider & Setup')"
+    Write-Host "Direkt starten:      zenit-ops"
+    Write-Host "Im Hintergrund:      zenit-ops --daemon"
+    Write-Host "Autostart aktivieren: zenit-ops --install-autostart"
+    Write-Host "Updates:             zenit-ops --update  (oder 1-Klick in der WebUI)"
 } finally {
     Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue
 }
