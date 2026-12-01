@@ -23,6 +23,8 @@ type LayerConfig struct {
 	Path                        string   `json:"path"`
 	Provider                    string   `json:"provider,omitempty"`
 	Model                       string   `json:"model,omitempty"`
+	Effort                      string   `json:"effort,omitempty"` // low, medium, high, xhigh
+	RetryModel                  string   `json:"retryModel,omitempty"`
 	PostHook                    string   `json:"postHook,omitempty"`
 	ContractFile                string   `json:"contractFile,omitempty"`
 	WatchPatterns               []string `json:"watchPatterns,omitempty"`
@@ -399,6 +401,8 @@ func (s *Store) SetLayers(workspaceID string, layers []LayerConfig) ([]LayerConf
 		}
 		l.Provider = strings.TrimSpace(l.Provider)
 		l.Model = strings.TrimSpace(l.Model)
+		l.Effort = strings.TrimSpace(l.Effort)
+		l.RetryModel = strings.TrimSpace(l.RetryModel)
 		l.PostHook = strings.TrimSpace(l.PostHook)
 		l.ContractFile = strings.TrimSpace(l.ContractFile)
 		l.AutoBranchPrefix = strings.TrimSpace(l.AutoBranchPrefix)

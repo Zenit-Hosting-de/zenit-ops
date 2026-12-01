@@ -1,9 +1,10 @@
-import { ChangeDetectionStrategy, Component, OnInit, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   ZAlert,
   ZAlertAction,
   ZBadge,
+  ZBadgeStatus,
   ZButton,
   ZField,
   ZIcon,
@@ -13,13 +14,11 @@ import {
   ZPanelActions,
   ZSpecItem,
   ZSpecList,
-  ZTable,
-  ZTableContainer,
   ZToast,
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
-import { DaemonStatus, UpdateApplyResult } from '../../core/models';
+import { DaemonStatus, ModelOption, ProviderStatus, UpdateApplyResult } from '../../core/models';
 
 @Component({
   selector: 'app-providers',
@@ -32,14 +31,97 @@ import { DaemonStatus, UpdateApplyResult } from '../../core/models';
     ZBadge,
     ZField,
     ZInput,
-    ZTableContainer,
-    ZTable,
     ZSpecList,
     ZAlert,
     ZAlertAction,
     ZIcon,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  styles: `
+    .ops-agy-routing-grid {
+      display: grid;
+      gap: var(--space-3);
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    @media (min-width: 820px) {
+      .ops-agy-routing-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+    }
+
+    .ops-agy-tier-box {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      align-content: start;
+    }
+
+    .ops-provider-grid {
+      display: grid;
+      gap: var(--space-3);
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    @media (min-width: 960px) {
+      .ops-provider-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    .ops-provider-card {
+      display: grid;
+      gap: var(--space-3);
+      padding: var(--space-4);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      align-content: start;
+    }
+
+    .ops-provider-card--active {
+      border-color: var(--info);
+    }
+
+    .ops-provider-card__head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: var(--space-2);
+    }
+
+    .ops-provider-models {
+      display: grid;
+      gap: var(--space-2);
+      padding-top: var(--space-2);
+      border-top: 1px solid var(--border);
+    }
+
+    .ops-model-row {
+      display: grid;
+      gap: var(--space-1);
+      padding: var(--space-2) var(--space-3);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .ops-model-row__head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+    }
+
+    .ops-text-reset {
+      margin: 0;
+    }
+  `,
   template: `
     <z-page-header
       title="Provider-Discovery, Daemon &amp; Setup"
@@ -50,6 +132,182 @@ import { DaemonStatus, UpdateApplyResult } from '../../core/models';
         PATH neu scannen
       </button>
     </z-page-header>
+
+    <!-- Dedicated Antigravity Orchestrator Control Panel -->
+    <z-panel title="Antigravity Orchestrator (Gemini 4 Neon + Hydrogen)">
+      <div class="z-cluster" zPanelActions>
+        <button zBtn="secondary" size="sm" [loading]="scanning()" (click)="rescan()">
+          <z-icon name="refresh" size="sm" />
+          Modelle neu scannen
+        </button>
+        @if (antigravityProvider(); as agy) {
+          @if (state.activeProvider() === 'antigravity') {
+            <z-badge status="success" [dot]="true">Standard-Provider aktiv</z-badge>
+          } @else if (agy.found) {
+            <button zBtn="primary" size="sm" [loading]="switchingDefault()" (click)="setAntigravityDefault()">
+              <z-icon name="bolt" size="sm" />
+              Antigravity als Standard setzen
+            </button>
+          } @else {
+            <z-badge status="neutral" [dot]="true">agy nicht installiert</z-badge>
+          }
+        }
+      </div>
+
+      <div class="z-stack">
+        @if (antigravityProvider(); as agy) {
+          <div class="z-cluster">
+            <z-badge [status]="agy.found ? 'success' : 'neutral'" [dot]="true">
+              {{ agy.found ? 'CLI bereit (agy)' : 'CLI nicht im PATH gefunden' }}
+            </z-badge>
+            @if (agy.version) {
+              <z-badge status="neutral">{{ agy.version }}</z-badge>
+            }
+            @if (agy.models && agy.models.length > 0) {
+              <z-badge status="info">{{ agy.models.length }} Modelle verfügbar</z-badge>
+            }
+            @if (antigravityLiveModelCount() > 0) {
+              <z-badge status="success" [dot]="true">{{ antigravityLiveModelCount() }} via agy models Live erkannt</z-badge>
+            }
+          </div>
+        }
+
+        <p class="body-sm z-muted ops-text-reset">
+          Zenit Ops steuert lokale Antigravity-Sessions non-interaktiv über
+          <span class="z-mono">agy -p</span> und liest verfügbare Modell-Slugs automatisch per Live-Discovery
+          (<span class="z-mono">agy models</span>) aus. Im Multi-Agent-Workflow greift das automatische
+          <strong>Neon + Hydrogen Rollen-Routing</strong>:
+        </p>
+
+        <div class="ops-agy-routing-grid">
+          <div class="ops-agy-tier-box">
+            <div class="z-cluster">
+              <z-badge status="info">Planner</z-badge>
+              <span class="title-sm">Gemini 4 Neon</span>
+            </div>
+            <div class="caption z-mono z-subtle">gemini-4-neon</div>
+            <p class="caption z-muted ops-text-reset">
+              Für Architektur, Backend-APIs, <span class="z-mono">CONTRACTS.md</span> und
+              <span class="z-mono">zenit-ui</span> Design-System-Komponenten.
+            </p>
+          </div>
+
+          <div class="ops-agy-tier-box">
+            <div class="z-cluster">
+              <z-badge status="success">Fast · 4x Quota</z-badge>
+              <span class="title-sm">Gemini 4 Hydrogen</span>
+            </div>
+            <div class="caption z-mono z-subtle">gemini-4-hydrogen</div>
+            <p class="caption z-muted ops-text-reset">
+              ~4× günstiger im Quota — ideal für parallele Frontend-, Daemon- und Worker-Agenten.
+            </p>
+          </div>
+
+          <div class="ops-agy-tier-box">
+            <div class="z-cluster">
+              <z-badge status="warning">Deep · Eskalation</z-badge>
+              <span class="title-sm">Auto-Retry-Eskalation</span>
+            </div>
+            <div class="caption z-mono z-subtle">gemini-4-neon / gemini-4-neon-xhigh</div>
+            <p class="caption z-muted ops-text-reset">
+              Bei fehlgeschlagenen Hooks oder Retries eskaliert Hydrogen automatisch auf Neon
+              (und Neon bei Bedarf auf <span class="z-mono">xhigh</span>).
+            </p>
+          </div>
+        </div>
+      </div>
+    </z-panel>
+
+    <!-- Discovered CLI Providers & Models -->
+    <z-panel title="Erkannte CLI-Agenten &amp; Modelle">
+      <div class="z-cluster" zPanelActions>
+        <button zBtn="ghost" size="sm" [loading]="scanning()" (click)="rescan()">
+          <z-icon name="refresh" size="sm" />
+          Modelle neu scannen
+        </button>
+      </div>
+
+      <div class="z-stack">
+        <div class="ops-provider-grid">
+          @for (p of state.providers(); track p.id) {
+            <article class="ops-provider-card" [class.ops-provider-card--active]="state.activeProvider() === p.id">
+              <div class="ops-provider-card__head">
+                <div>
+                  <div class="z-cluster">
+                    <span class="title-sm">{{ p.name }}</span>
+                    @if (p.found) {
+                      <z-badge status="success" [dot]="true">Verfügbar</z-badge>
+                    } @else {
+                      <z-badge status="neutral" [dot]="true">Nicht gefunden</z-badge>
+                    }
+                    @if (state.activeProvider() === p.id) {
+                      <z-badge status="info">Aktiv</z-badge>
+                    }
+                  </div>
+                  <div class="caption z-mono z-subtle">
+                    {{ p.binary || '—' }}
+                    @if (p.version) {
+                      · {{ p.version }}
+                    }
+                  </div>
+                </div>
+
+                @if (state.activeProvider() !== p.id) {
+                  <button zBtn="ghost" size="sm" (click)="selectDefaultProvider(p.id)">
+                    Auswählen
+                  </button>
+                }
+              </div>
+
+              @if (p.error && !p.found) {
+                <p class="caption z-muted ops-text-reset">{{ p.error }}</p>
+              }
+
+              @if (p.flags && p.flags.length > 0) {
+                <div class="caption z-mono z-subtle">
+                  Flags: {{ p.flags.slice(0, 6).join(' ') }}
+                </div>
+              }
+
+              @if (p.models && p.models.length > 0) {
+                <div class="ops-provider-models">
+                  <div class="caption z-muted">Verfügbare Modelle ({{ p.models.length }})</div>
+                  @for (m of p.models; track m.id) {
+                    <div class="ops-model-row">
+                      <div class="ops-model-row__head">
+                        <div class="z-cluster">
+                          <span class="body-sm">{{ m.label }}</span>
+                          <span class="caption z-mono z-subtle">{{ m.id }}</span>
+                        </div>
+                        <div class="z-cluster">
+                          @if (m.tier) {
+                            <z-badge [status]="modelTierStatus(m.tier)">{{ modelTierLabel(m.tier) }}</z-badge>
+                          }
+                          @if (isModelDiscovered(m)) {
+                            <z-badge status="success" [dot]="true">Live</z-badge>
+                          }
+                        </div>
+                      </div>
+                      @if (m.description) {
+                        <p class="caption z-muted ops-text-reset">{{ m.description }}</p>
+                      }
+                    </div>
+                  }
+                </div>
+              }
+            </article>
+          }
+        </div>
+
+        <p class="caption z-muted ops-text-reset">
+          Schnell-Installation fehlender CLIs:
+          <strong>Antigravity:</strong> <span class="z-mono">agy</span> ·
+          <strong>Claude Code:</strong> <span class="z-mono">npm i -g &#64;anthropic-ai/claude-code</span> ·
+          <strong>Codex CLI:</strong> <span class="z-mono">npm i -g &#64;openai/codex</span> ·
+          <strong>Gemini CLI:</strong> <span class="z-mono">npm i -g &#64;google/gemini-cli</span>
+        </p>
+      </div>
+    </z-panel>
 
     <!-- Background Daemon & Autostart -->
     <z-panel title="Hintergrund-Daemon &amp; Autostart">
@@ -81,7 +339,7 @@ import { DaemonStatus, UpdateApplyResult } from '../../core/models';
 
           <z-spec-list [items]="daemonSpecs(d)" />
 
-          <p class="caption z-muted" style="margin: 0;">
+          <p class="caption z-muted ops-text-reset">
             CLI-Steuerung im Hintergrund:
             <span class="z-mono">zenit-ops --daemon</span> ·
             <span class="z-mono">zenit-ops --stop-daemon</span> ·
@@ -129,67 +387,16 @@ import { DaemonStatus, UpdateApplyResult } from '../../core/models';
             }
           </div>
           @if (st.error) {
-            <p class="caption z-muted" style="margin: 0;">{{ st.error }}</p>
+            <p class="caption z-muted ops-text-reset">{{ st.error }}</p>
           }
           @if (st.releaseNotes) {
             <pre class="ops-pipe-log mono-sm">{{ st.releaseNotes }}</pre>
           }
         } @else {
-          <p class="body-sm z-muted" style="margin: 0;">
+          <p class="body-sm z-muted ops-text-reset">
             Klicke auf „Auf Updates prüfen“, um GitHub Releases nach einer neueren Version zu durchsuchen. Per CLI ist dies jederzeit auch mit <span class="z-mono">zenit-ops --update</span> möglich.
           </p>
         }
-      </div>
-    </z-panel>
-
-    <!-- Discovered CLI Providers -->
-    <z-panel title="Erkannte CLI-Agenten">
-      <div class="z-stack">
-        <z-table-container ariaLabel="CLI Provider Status">
-          <table zTable>
-            <thead>
-              <tr>
-                <th>Provider</th>
-                <th>Binary</th>
-                <th>Status</th>
-                <th>Version</th>
-                <th>Erkannte Flags</th>
-                <th>Standard</th>
-              </tr>
-            </thead>
-            <tbody>
-              @for (p of state.providers(); track p.id) {
-                <tr>
-                  <td class="title-sm">{{ p.name }}</td>
-                  <td class="z-mono">{{ p.binary || '—' }}</td>
-                  <td>
-                    @if (p.found) {
-                      <z-badge status="success" [dot]="true">Verfügbar</z-badge>
-                    } @else {
-                      <z-badge status="neutral" [dot]="true">Nicht gefunden</z-badge>
-                    }
-                  </td>
-                  <td class="z-mono caption">{{ p.version || p.error || '—' }}</td>
-                  <td class="z-mono caption">{{ p.flags.slice(0, 6).join(' ') || '—' }}</td>
-                  <td>
-                    @if (state.activeProvider() === p.id) {
-                      <z-badge status="info">Aktiv</z-badge>
-                    } @else {
-                      <button zBtn="ghost" size="sm" (click)="state.switchProvider(p.id)">Auswählen</button>
-                    }
-                  </td>
-                </tr>
-              }
-            </tbody>
-          </table>
-        </z-table-container>
-
-        <p class="caption z-muted" style="margin: 0;">
-          Schnell-Installation fehlender CLIs:
-          <strong>Claude Code:</strong> <span class="z-mono">npm i -g &#64;anthropic-ai/claude-code</span> ·
-          <strong>Codex CLI:</strong> <span class="z-mono">npm i -g &#64;openai/codex</span> ·
-          <strong>Gemini CLI:</strong> <span class="z-mono">npm i -g &#64;google/gemini-cli</span>
-        </p>
       </div>
     </z-panel>
 
@@ -236,6 +443,7 @@ export class ProvidersComponent implements OnInit {
   private readonly toast = inject(ZToast);
 
   readonly scanning = signal(false);
+  readonly switchingDefault = signal(false);
   readonly savingCustom = signal(false);
   readonly checkingUpdate = signal(false);
   readonly applyingUpdate = signal(false);
@@ -244,6 +452,16 @@ export class ProvidersComponent implements OnInit {
   readonly updateApplied = signal<UpdateApplyResult | null>(null);
   readonly promptArgsLabel = 'Argumente (nutze {{prompt}} als Platzhalter)';
   readonly promptPlaceholder = '--message {{prompt}}';
+
+  readonly antigravityProvider = computed<ProviderStatus | null>(
+    () => this.state.providers().find((p) => p.id === 'antigravity') ?? null,
+  );
+
+  readonly antigravityLiveModelCount = computed<number>(() => {
+    const agy = this.antigravityProvider();
+    if (!agy?.models) return 0;
+    return agy.models.filter((m) => this.isModelDiscovered(m)).length;
+  });
 
   customLabel = 'Custom CLI';
   customCommand = '';
@@ -259,6 +477,58 @@ export class ProvidersComponent implements OnInit {
       this.customFlags = (info.customProvider.nonInteractiveFlags ?? []).join(' ');
       this.customArgs = (info.customProvider.args ?? []).join(' ');
     }
+  }
+
+  modelTierStatus(tier?: string): ZBadgeStatus {
+    switch ((tier ?? '').toLowerCase()) {
+      case 'planner':
+        return 'info';
+      case 'fast':
+        return 'success';
+      case 'deep':
+        return 'warning';
+      case 'orchestrator':
+        return 'info';
+      case 'standard':
+      default:
+        return 'neutral';
+    }
+  }
+
+  modelTierLabel(tier?: string): string {
+    switch ((tier ?? '').toLowerCase()) {
+      case 'planner':
+        return 'Planner';
+      case 'fast':
+        return 'Fast · 4x Quota';
+      case 'deep':
+        return 'Deep';
+      case 'orchestrator':
+        return 'Orchestrator';
+      case 'standard':
+        return 'Standard';
+      default:
+        return tier || 'Standard';
+    }
+  }
+
+  isModelDiscovered(m: ModelOption): boolean {
+    return Boolean((m as ModelOption & { discovered?: boolean }).discovered);
+  }
+
+  async setAntigravityDefault(): Promise<void> {
+    this.switchingDefault.set(true);
+    try {
+      await this.state.switchProvider('antigravity');
+      this.toast.success('Antigravity (agy) als Standard-Provider gesetzt.');
+    } finally {
+      this.switchingDefault.set(false);
+    }
+  }
+
+  async selectDefaultProvider(providerId: string): Promise<void> {
+    await this.state.switchProvider(providerId);
+    this.toast.success(`Standard-Provider auf „${providerId}“ umgestellt.`);
   }
 
   async loadDaemon(): Promise<void> {
@@ -349,7 +619,7 @@ export class ProvidersComponent implements OnInit {
     try {
       const res = await this.api.discoverProviders();
       this.state.providers.set(res.providers ?? []);
-      this.toast.success('Provider Auto-Discovery abgeschlossen.');
+      this.toast.success('Provider & Modelle neu gescannt.');
     } catch {
       this.toast.error('Auto-Discovery fehlgeschlagen.');
     } finally {

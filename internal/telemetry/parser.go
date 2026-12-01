@@ -21,6 +21,12 @@ type UsageRecord struct {
 	WorkspaceID      string    `json:"workspaceId"`
 	Provider         string    `json:"provider"`
 	Model            string    `json:"model,omitempty"`
+	Purpose          string    `json:"purpose,omitempty"`       // chat, pipeline, round, verifier, ci_debug, k8s_debug, release_notes, handoff, task
+	AgentName        string    `json:"agentName,omitempty"`     // master, pipeline:backend, agent:frontend, etc.
+	LayerID          string    `json:"layerId,omitempty"`       // backend, frontend, zenit-ui, daemon, etc.
+	TaskSummary      string    `json:"taskSummary,omitempty"`   // short human-readable label (max ~100 chars)
+	JobID            string    `json:"jobId,omitempty"`         // job or pipeline run ID
+	ContextTokens    int64     `json:"contextTokens,omitempty"` // estimated injected context tokens (policy+memory+graph+handoff)
 	InputTokens      int64     `json:"inputTokens"`
 	OutputTokens     int64     `json:"outputTokens"`
 	CacheReadTokens  int64     `json:"cacheReadTokens"`
@@ -29,6 +35,17 @@ type UsageRecord struct {
 	CostUSD          float64   `json:"costUsd"`
 	Estimated        bool      `json:"estimated"`
 	Source           string    `json:"source"`
+}
+
+// UsageMeta carries optional attribution metadata applied to UsageRecord instances.
+type UsageMeta struct {
+	Model         string
+	Purpose       string
+	AgentName     string
+	LayerID       string
+	TaskSummary   string
+	JobID         string
+	ContextTokens int64
 }
 
 // ProviderAggregate summarizes usage for a provider over a time window.
@@ -49,13 +66,17 @@ type ProviderAggregate struct {
 
 // UsageSummary is returned to the UI for top-bar & telemetry dashboard.
 type UsageSummary struct {
-	TodayTokens     int64                        `json:"todayTokens"`
-	TodayCostUSD    float64                      `json:"todayCostUsd"`
-	WeeklyTokens    int64                        `json:"weeklyTokens"`
-	WeeklyCostUSD   float64                      `json:"weeklyCostUsd"`
-	ByProvider      map[string]ProviderAggregate `json:"byProvider"`
-	RecentRecords   []UsageRecord                `json:"recentRecords"`
-	Budgets         map[string]BudgetStatus      `json:"budgets"`
+	TodayTokens   int64                        `json:"todayTokens"`
+	TodayCostUSD  float64                      `json:"todayCostUsd"`
+	WeeklyTokens  int64                        `json:"weeklyTokens"`
+	WeeklyCostUSD float64                      `json:"weeklyCostUsd"`
+	ByProvider    map[string]ProviderAggregate `json:"byProvider"`
+	ByPurpose     []PurposeUsage               `json:"byPurpose,omitempty"`
+	ByAgent       []AgentUsage                 `json:"byAgent,omitempty"`
+	ByWorkspace   []WorkspaceUsage             `json:"byWorkspace,omitempty"`
+	TopRuns       []UsageRecord                `json:"topRuns,omitempty"`
+	RecentRecords []UsageRecord                `json:"recentRecords"`
+	Budgets       map[string]BudgetStatus      `json:"budgets"`
 }
 
 // Tracker persists usage records in ~/.zenit-ops/usage.json and computes summaries.
@@ -116,11 +137,14 @@ func (t *Tracker) Record(rec UsageRecord) UsageRecord {
 	if rec.Timestamp.IsZero() {
 		rec.Timestamp = time.Now().UTC()
 	}
+	if rec.Purpose != "" {
+		rec.Purpose = NormalizePurpose(rec.Purpose)
+	}
 	if rec.TotalTokens == 0 {
 		rec.TotalTokens = rec.InputTokens + rec.OutputTokens + rec.CacheReadTokens + rec.CacheWriteTokens
 	}
 	if rec.CostUSD == 0 && rec.TotalTokens > 0 {
-		rec.CostUSD = EstimateCostUSD(rec.Provider, rec.InputTokens, rec.OutputTokens, rec.CacheReadTokens)
+		rec.CostUSD = EstimateCostUSDForModel(rec.Provider, rec.Model, rec.InputTokens, rec.OutputTokens, rec.CacheReadTokens)
 	}
 
 	t.mu.Lock()
@@ -132,6 +156,51 @@ func (t *Tracker) Record(rec UsageRecord) UsageRecord {
 	}
 	_ = t.saveLocked()
 	return rec
+}
+
+// ApplyMeta enriches a UsageRecord with optional attribution metadata.
+// It sets Model only if rec.Model is empty, normalizes Purpose, and collapses/truncates
+// TaskSummary to at most 100 runes of clean single-line text.
+func ApplyMeta(rec *UsageRecord, meta UsageMeta) {
+	if rec == nil {
+		return
+	}
+	if strings.TrimSpace(rec.Model) == "" && strings.TrimSpace(meta.Model) != "" {
+		rec.Model = strings.TrimSpace(meta.Model)
+	}
+	if strings.TrimSpace(meta.Purpose) != "" {
+		rec.Purpose = NormalizePurpose(meta.Purpose)
+	}
+	if s := strings.TrimSpace(meta.AgentName); s != "" {
+		rec.AgentName = s
+	}
+	if s := strings.TrimSpace(meta.LayerID); s != "" {
+		rec.LayerID = s
+	}
+	if s := strings.TrimSpace(meta.JobID); s != "" {
+		rec.JobID = s
+	}
+	if meta.ContextTokens > 0 {
+		rec.ContextTokens = meta.ContextTokens
+	}
+	if summary := sanitizeTaskSummary(meta.TaskSummary, 100); summary != "" {
+		rec.TaskSummary = summary
+	}
+}
+
+func sanitizeTaskSummary(raw string, maxRunes int) string {
+	singleLine := strings.Join(strings.Fields(raw), " ")
+	if singleLine == "" || maxRunes <= 0 {
+		return singleLine
+	}
+	runes := []rune(singleLine)
+	if len(runes) <= maxRunes {
+		return singleLine
+	}
+	if maxRunes == 1 {
+		return "…"
+	}
+	return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
 }
 
 // RecordFromHint converts a structured providers.UsageHint into a UsageRecord.
@@ -152,6 +221,31 @@ func (t *Tracker) RecordFromHint(workspaceID, provider string, hint *providers.U
 	if rec.Source == "" {
 		rec.Source = "stream-json"
 	}
+	return t.Record(rec)
+}
+
+// RecordFromHintWithMeta converts a structured providers.UsageHint into a UsageRecord
+// enriched with attribution metadata and persists it.
+func (t *Tracker) RecordFromHintWithMeta(workspaceID, provider string, hint *providers.UsageHint, meta UsageMeta) UsageRecord {
+	rec := UsageRecord{
+		Timestamp:   time.Now().UTC(),
+		WorkspaceID: workspaceID,
+		Provider:    provider,
+		Estimated:   false,
+		Source:      "stream-json",
+	}
+	if hint != nil {
+		rec.Model = hint.Model
+		rec.InputTokens = hint.InputTokens
+		rec.OutputTokens = hint.OutputTokens
+		rec.CacheReadTokens = hint.CacheReadTokens
+		rec.CacheWriteTokens = hint.CacheWriteTokens
+		rec.CostUSD = hint.CostUSD
+		if hint.Source != "" {
+			rec.Source = hint.Source
+		}
+	}
+	ApplyMeta(&rec, meta)
 	return t.Record(rec)
 }
 
@@ -179,21 +273,59 @@ func EstimateFallback(workspaceID, provider, inputText, outputText string) Usage
 	}
 }
 
+// EstimateFallbackWithMeta creates a character-based fallback usage record enriched
+// with attribution metadata and model-aware cost estimation.
+func EstimateFallbackWithMeta(workspaceID, provider, inputText, outputText string, meta UsageMeta) UsageRecord {
+	rec := EstimateFallback(workspaceID, provider, inputText, outputText)
+	ApplyMeta(&rec, meta)
+	rec.CostUSD = EstimateCostUSDForModel(rec.Provider, rec.Model, rec.InputTokens, rec.OutputTokens, rec.CacheReadTokens)
+	return rec
+}
+
 // EstimateCostUSD calculates approximate USD cost using blended per-1M-token rates.
 func EstimateCostUSD(provider string, input, output, cacheRead int64) float64 {
+	return EstimateCostUSDForModel(provider, "", input, output, cacheRead)
+}
+
+// EstimateCostUSDForModel calculates approximate USD cost using model-aware per-1M-token rates.
+// gemini-4-hydrogen is priced at ~4x lower cost/quota than gemini-4-neon.
+func EstimateCostUSDForModel(provider, model string, input, output, cacheRead int64) float64 {
 	var inRate, outRate, cacheRate float64 // USD per 1M tokens
-	switch provider {
-	case "claude-code":
-		inRate, outRate, cacheRate = 3.0, 15.0, 0.30
-	case "codex":
-		inRate, outRate, cacheRate = 2.5, 10.0, 0.625
-	case "gemini-cli":
-		inRate, outRate, cacheRate = 1.25, 5.0, 0.31
-	case "antigravity":
+	m := strings.ToLower(strings.TrimSpace(model))
+
+	switch {
+	case strings.Contains(m, "hydrogen"):
+		// gemini-4-hydrogen: 0.25x of gemini-4-neon baseline (1.5 / 6.0 / 0.35)
+		inRate, outRate, cacheRate = 0.375, 1.5, 0.0875
+	case (strings.Contains(m, "neon") && strings.Contains(m, "xhigh")) || strings.Contains(m, "carbon"):
+		// gemini-4-neon-xhigh / carbon: 1.5x of gemini-4-neon baseline
+		inRate, outRate, cacheRate = 2.25, 9.0, 0.525
+	case strings.Contains(m, "neon"):
+		// gemini-4-neon: 1.0x Antigravity baseline
 		inRate, outRate, cacheRate = 1.5, 6.0, 0.35
+	case strings.Contains(m, "haiku"):
+		inRate, outRate, cacheRate = 0.80, 4.0, 0.08
+	case strings.Contains(m, "opus"):
+		inRate, outRate, cacheRate = 15.0, 75.0, 1.50
+	case strings.Contains(m, "flash"):
+		inRate, outRate, cacheRate = 0.30, 1.20, 0.075
+	case strings.Contains(m, "mini"):
+		inRate, outRate, cacheRate = 0.40, 1.60, 0.10
 	default:
-		inRate, outRate, cacheRate = 2.0, 8.0, 0.40
+		switch provider {
+		case "claude-code":
+			inRate, outRate, cacheRate = 3.0, 15.0, 0.30
+		case "codex":
+			inRate, outRate, cacheRate = 2.5, 10.0, 0.625
+		case "gemini-cli":
+			inRate, outRate, cacheRate = 1.25, 5.0, 0.31
+		case "antigravity":
+			inRate, outRate, cacheRate = 1.5, 6.0, 0.35
+		default:
+			inRate, outRate, cacheRate = 2.0, 8.0, 0.40
+		}
 	}
+
 	cost := (float64(input)*inRate + float64(output)*outRate + float64(cacheRead)*cacheRate) / 1_000_000.0
 	return math.Round(cost*100000) / 100000
 }
@@ -314,7 +446,7 @@ func parseUsageJSON(workspaceID, provider string, obj map[string]any) *UsageReco
 		return nil
 	}
 	if cost == 0 {
-		cost = EstimateCostUSD(provider, inTok, outTok, cacheRead)
+		cost = EstimateCostUSDForModel(provider, model, inTok, outTok, cacheRead)
 	}
 	return &UsageRecord{
 		Timestamp:        time.Now().UTC(),
@@ -410,6 +542,40 @@ func (t *Tracker) Aggregate(now time.Time) (int64, float64, int64, float64, map[
 	}
 
 	return todayTok, roundUSD(todayCost), weekTok, roundUSD(weekCost), byProv, recent
+}
+
+// TokensSince returns total tokens and distinct job count accumulated for workspaceID
+// on or after since (all workspaces if workspaceID is empty; all time if since is zero).
+func (t *Tracker) TokensSince(workspaceID string, since time.Time) (tokens int64, jobCount int) {
+	if t == nil {
+		return 0, 0
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
+	wsFilter := strings.TrimSpace(workspaceID)
+	hasSince := !since.IsZero()
+	sinceUTC := since.UTC()
+	seenJobs := make(map[string]struct{})
+
+	for _, r := range t.records {
+		if wsFilter != "" && r.WorkspaceID != wsFilter {
+			continue
+		}
+		if hasSince && r.Timestamp.UTC().Before(sinceUTC) {
+			continue
+		}
+		tokens += effectiveTotalTokens(r)
+		if r.JobID != "" {
+			if _, ok := seenJobs[r.JobID]; !ok {
+				seenJobs[r.JobID] = struct{}{}
+				jobCount++
+			}
+		} else {
+			jobCount++
+		}
+	}
+	return tokens, jobCount
 }
 
 func roundUSD(v float64) float64 {

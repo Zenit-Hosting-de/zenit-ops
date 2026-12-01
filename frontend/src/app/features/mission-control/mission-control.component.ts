@@ -5,6 +5,7 @@ import {
   effect,
   inject,
   signal,
+  untracked,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
@@ -27,7 +28,7 @@ import {
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
-import { AgentFile, BusEvent } from '../../core/models';
+import { AgentFile, BusEvent, ContextPressure, ModelOption } from '../../core/models';
 
 @Component({
   selector: 'app-mission-control',
@@ -59,6 +60,18 @@ import { AgentFile, BusEvent } from '../../core/models';
         Projekt &amp; Session
       </a>
       @if (state.selectedWorkspace(); as ws) {
+        @if (contextPressure(); as cp) {
+          <a
+            zBtn="ghost"
+            size="sm"
+            routerLink="/graph"
+            [title]="cp.message"
+          >
+            <z-badge [status]="cp.level === 'critical' ? 'danger' : cp.level === 'warning' ? 'warning' : 'success'" [dot]="true">
+              Kontext {{ cp.percentUsed }}&nbsp;%
+            </z-badge>
+          </a>
+        }
         <button zBtn="primary" size="sm" (click)="triggerQuickAction('round')">
           <z-icon name="play_arrow" size="sm" />
           Runde starten
@@ -67,9 +80,9 @@ import { AgentFile, BusEvent } from '../../core/models';
           <z-icon name="verified" size="sm" />
           Verifier prüfen
         </button>
-        <button zBtn="secondary" size="sm" (click)="triggerQuickAction('new_round')">
-          <z-icon name="restart_alt" size="sm" />
-          Neue Runde
+        <button zBtn="secondary" size="sm" (click)="createQuickHandoff()" [disabled]="creatingHandoff()">
+          <z-icon name="summarize" size="sm" />
+          Handoff
         </button>
         <button
           zBtn="danger"
@@ -94,6 +107,18 @@ import { AgentFile, BusEvent } from '../../core/models';
       @if (ws.runtime.status === 'BLOCKED' && ws.runtime.blockReason) {
         <z-alert status="danger" title="Workspace pausiert (Budget-Wächter)">
           {{ ws.runtime.blockReason }}
+        </z-alert>
+      }
+
+      @if (contextPressure()?.recommendHandoff) {
+        <z-alert status="warning" [title]="'Kontext-Limit naht (' + contextPressure()!.percentUsed + ' %) — Handoff empfohlen'">
+          <div class="z-cluster">
+            <span>{{ contextPressure()!.message }}</span>
+            <button zBtn="primary" size="sm" (click)="createQuickHandoff()" [disabled]="creatingHandoff()">
+              Kontext jetzt als Handoff komprimieren
+            </button>
+            <a zBtn="secondary" size="sm" routerLink="/graph">Handoff-Hub öffnen</a>
+          </div>
         </z-alert>
       }
 
@@ -184,7 +209,12 @@ import { AgentFile, BusEvent } from '../../core/models';
 
                 <z-field label="Provider für Auftrag" for="mc-provider">
                   <z-select>
-                    <select id="mc-provider" name="chatProvider" [(ngModel)]="chatProvider">
+                    <select
+                      id="mc-provider"
+                      name="chatProvider"
+                      [ngModel]="selectedProvider()"
+                      (ngModelChange)="onProviderChange($event)"
+                    >
                       <option value="claude-code">Claude Code (claude)</option>
                       <option value="antigravity">Antigravity (agy)</option>
                       <option value="codex">Codex CLI (codex)</option>
@@ -203,7 +233,80 @@ import { AgentFile, BusEvent } from '../../core/models';
                     </select>
                   </z-select>
                 </z-field>
+
+                <z-field label="Modell" for="mc-model">
+                  <z-select>
+                    <select
+                      id="mc-model"
+                      name="selectedModel"
+                      [ngModel]="selectedModel()"
+                      (ngModelChange)="onModelChange($event)"
+                    >
+                      <option value="">Modell: Auto</option>
+                      @if (!hasSelectedModelInList()) {
+                        <option [value]="selectedModel()">{{ selectedModel() }}</option>
+                      }
+                      @for (m of availableModels(); track m.id) {
+                        <option [value]="m.id">{{ formatModelOption(m) }}</option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+
+                <z-field
+                  label="Effort"
+                  for="mc-effort"
+                  [class.mc-field--dimmed]="effortDisabled()"
+                >
+                  <z-select>
+                    <select
+                      id="mc-effort"
+                      name="selectedEffort"
+                      [disabled]="effortDisabled()"
+                      [ngModel]="effortDisabled() ? '' : selectedEffort()"
+                      (ngModelChange)="selectedEffort.set($event)"
+                    >
+                      <option value="">Effort: Auto</option>
+                      <option value="low">Low</option>
+                      <option value="medium">Medium</option>
+                      <option value="high">High</option>
+                      <option value="xhigh">XHigh</option>
+                    </select>
+                  </z-select>
+                </z-field>
               </div>
+
+              @if (effectiveProvider() === 'antigravity') {
+                <div class="z-cluster mc-preset-bar">
+                  <span class="caption z-muted">Antigravity-Schnellwahl:</span>
+                  <button
+                    [zBtn]="selectedModel() === 'gemini-4-neon' ? 'primary' : 'secondary'"
+                    size="sm"
+                    type="button"
+                    (click)="applyAntigravityPreset('gemini-4-neon', 'high')"
+                  >
+                    Neon (Planner)
+                  </button>
+                  <button
+                    [zBtn]="selectedModel() === 'gemini-4-hydrogen' ? 'primary' : 'secondary'"
+                    size="sm"
+                    type="button"
+                    (click)="applyAntigravityPreset('gemini-4-hydrogen', 'high')"
+                  >
+                    Hydrogen (Fast 4x)
+                  </button>
+                  @if (selectedModel()) {
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      (click)="applyAntigravityPreset('', '')"
+                    >
+                      Auto
+                    </button>
+                  }
+                </div>
+              }
 
               <z-field
                 label="Auftrag an den Agenten"
@@ -256,9 +359,17 @@ import { AgentFile, BusEvent } from '../../core/models';
 
               @if (ws.runtime.activeJob; as job) {
                 <div class="ops-check-row">
-                  <div>
+                  <div class="mc-job-meta">
                     <div class="title-sm z-mono">{{ job.id }} · {{ job.provider }}</div>
-                    <div class="caption z-muted">{{ job.mode }} ({{ job.agentName }})</div>
+                    <div class="z-cluster">
+                      <span class="caption z-muted">{{ job.mode }} ({{ job.agentName }})</span>
+                      @if (job.model) {
+                        <z-badge [status]="modelBadgeStatus(job.model)">{{ job.model }}</z-badge>
+                      }
+                      @if (job.effort) {
+                        <z-badge status="neutral">{{ job.effort }}</z-badge>
+                      }
+                    </div>
                   </div>
                   <button zBtn="danger" size="sm" (click)="stopKill(false)">Kill</button>
                 </div>
@@ -272,9 +383,17 @@ import { AgentFile, BusEvent } from '../../core/models';
                   <div class="title-sm">Warteschlange ({{ ws.runtime.queue.length }})</div>
                   @for (q of ws.runtime.queue; track q.id) {
                     <div class="ops-check-row">
-                      <div>
+                      <div class="mc-job-meta">
                         <div class="body-sm z-mono">{{ q.id }} · {{ q.provider }}</div>
-                        <div class="caption z-muted">{{ q.mode }}</div>
+                        <div class="z-cluster">
+                          <span class="caption z-muted">{{ q.mode }}</span>
+                          @if (q.model) {
+                            <z-badge [status]="modelBadgeStatus(q.model)">{{ q.model }}</z-badge>
+                          }
+                          @if (q.effort) {
+                            <z-badge status="neutral">{{ q.effort }}</z-badge>
+                          }
+                        </div>
                       </div>
                       <button zBtn="ghost" size="sm" (click)="cancelQueued(q.id)">Entfernen</button>
                     </div>
@@ -370,6 +489,24 @@ import { AgentFile, BusEvent } from '../../core/models';
       </div>
     }
   `,
+  styles: `
+    .mc-field--dimmed {
+      opacity: 0.55;
+    }
+
+    .mc-preset-bar {
+      padding: var(--space-2) var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .mc-job-meta {
+      display: grid;
+      gap: var(--space-1);
+      min-width: 0;
+    }
+  `,
 })
 export class MissionControlComponent {
   readonly state = inject(WorkstationStateService);
@@ -380,9 +517,14 @@ export class MissionControlComponent {
   readonly typeFilter = signal<string>('all');
   readonly searchQuery = signal<string>('');
   readonly sending = signal<boolean>(false);
+  readonly contextPressure = signal<ContextPressure | null>(null);
+  readonly creatingHandoff = signal<boolean>(false);
+
+  readonly selectedProvider = signal<string>('claude-code');
+  readonly selectedModel = signal<string>('');
+  readonly selectedEffort = signal<string>('');
 
   targetLayerId = '';
-  chatProvider = 'claude-code';
   chatMode = 'chat';
   chatPrompt = '';
 
@@ -393,6 +535,38 @@ export class MissionControlComponent {
   readonly selectedAgentName = signal<string>('');
   readonly selectedAgentContent = signal<string>('');
   newAgentName = '';
+
+  readonly effectiveProvider = computed<string>(() => {
+    return (
+      this.selectedProvider() ||
+      this.state.selectedWorkspace()?.defaultProvider ||
+      this.state.providers()[0]?.id ||
+      'claude-code'
+    );
+  });
+
+  readonly availableModels = computed<ModelOption[]>(() => {
+    const provId = this.effectiveProvider();
+    const provider = this.state.providers().find((p) => p.id === provId);
+    return provider?.models ?? [];
+  });
+
+  readonly hasSelectedModelInList = computed<boolean>(() => {
+    const id = this.selectedModel();
+    return !id || this.availableModels().some((m) => m.id === id);
+  });
+
+  readonly effortDisabled = computed<boolean>(() => {
+    const id = this.selectedModel();
+    if (!id) return false;
+    const found = this.availableModels().find((m) => m.id === id) as
+      | (ModelOption & { supportsEffort?: boolean })
+      | undefined;
+    if (found && typeof found.supportsEffort === 'boolean') {
+      return !found.supportsEffort;
+    }
+    return id === 'gemini-4-neon-xhigh';
+  });
 
   readonly filteredEvents = computed(() => {
     const type = this.typeFilter();
@@ -409,7 +583,9 @@ export class MissionControlComponent {
   constructor() {
     effect(() => {
       const prov = this.state.activeProvider();
-      if (prov) this.chatProvider = prov;
+      if (prov) {
+        untracked(() => this.onProviderChange(prov));
+      }
     });
 
     effect(() => {
@@ -421,23 +597,81 @@ export class MissionControlComponent {
     });
   }
 
+  onProviderChange(providerId: string): void {
+    this.selectedProvider.set(providerId);
+    const currentModel = this.selectedModel();
+    if (currentModel) {
+      const nextProvider = this.state.providers().find((p) => p.id === providerId);
+      const nextModels = nextProvider?.models ?? [];
+      if (!nextModels.some((m) => m.id === currentModel)) {
+        this.selectedModel.set('');
+      }
+    }
+  }
+
+  onModelChange(modelId: string): void {
+    this.selectedModel.set(modelId);
+    if (this.effortDisabled()) {
+      this.selectedEffort.set('');
+    }
+  }
+
+  applyAntigravityPreset(modelId: string, effort: string): void {
+    this.selectedProvider.set('antigravity');
+    this.selectedModel.set(modelId);
+    this.selectedEffort.set(effort);
+  }
+
+  formatModelOption(m: ModelOption): string {
+    const tier = this.formatTierHint(m.tier);
+    return tier ? `${m.label} [${tier}]` : m.label;
+  }
+
+  private formatTierHint(tier?: string): string {
+    if (!tier) return '';
+    switch (tier.toLowerCase()) {
+      case 'fast':
+        return 'Fast';
+      case 'planner':
+        return 'Planner';
+      case 'deep':
+        return 'Deep';
+      case 'balanced':
+        return 'Balanced';
+      case 'standard':
+        return 'Standard';
+      default:
+        return tier.charAt(0).toUpperCase() + tier.slice(1);
+    }
+  }
+
+  modelBadgeStatus(model: string): ZBadgeStatus {
+    const lower = model.toLowerCase();
+    if (lower.includes('hydrogen')) return 'success';
+    if (lower.includes('neon')) return 'info';
+    if (lower.includes('carbon') || lower.includes('opus')) return 'warning';
+    return 'neutral';
+  }
+
   onTargetLayerChange(layerId: string): void {
     const ws = this.state.selectedWorkspace();
     const layer = ws?.layers?.find((l) => l.id === layerId);
     if (layer?.provider) {
-      this.chatProvider = layer.provider;
+      this.onProviderChange(layer.provider);
     }
   }
 
   async loadDocs(workspaceId: string): Promise<void> {
     try {
-      const [h, c, a] = await Promise.all([
+      const [h, c, a, pressure] = await Promise.all([
         this.api.readDoc(workspaceId, 'HANDOFF.md'),
         this.api.readDoc(workspaceId, 'CONTRACTS.md'),
         this.api.listSubagents(workspaceId),
+        this.api.getContextPressure(workspaceId, this.selectedModel() || '').catch(() => null),
       ]);
       this.handoffContent.set(h.content ?? '');
       this.contractsContent.set(c.content ?? '');
+      this.contextPressure.set(pressure);
       const list = a.agents ?? [];
       this.subagents.set(list);
       if (list.length > 0) {
@@ -449,6 +683,28 @@ export class MissionControlComponent {
       }
     } catch {
       // ignore if workspace not initialized yet
+    }
+  }
+
+  async createQuickHandoff(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || this.creatingHandoff()) return;
+    this.creatingHandoff.set(true);
+    try {
+      const res = await this.api.createHandoff(ws.id, {
+        layerId: this.targetLayerId || undefined,
+        trigger: this.contextPressure()?.recommendHandoff ? 'context_threshold' : 'manual',
+      });
+      this.handoffContent.set(res.handoff.markdown);
+      const updatedPressure = await this.api.getContextPressure(ws.id, this.selectedModel() || '').catch(() => null);
+      this.contextPressure.set(updatedPressure);
+      this.toast.success(
+        `Handoff erstellt (~${res.handoff.tokenEstimate} Tokens). Öffne den Graph-/Handoff-Hub zum Fortsetzen in einer frischen Session.`,
+      );
+    } catch {
+      this.toast.error('Handoff konnte nicht erstellt werden.');
+    } finally {
+      this.creatingHandoff.set(false);
     }
   }
 
@@ -503,16 +759,24 @@ export class MissionControlComponent {
     if (!ws || !this.chatPrompt.trim()) return;
     this.sending.set(true);
     try {
+      const provider = this.effectiveProvider();
+      const model = this.selectedModel() || undefined;
+      const effort = this.effortDisabled() ? undefined : (this.selectedEffort() || undefined);
+
       if (this.targetLayerId) {
         await this.api.runLayerJob(ws.id, this.targetLayerId, {
-          provider: this.chatProvider,
+          provider,
+          model,
+          effort,
           mode: this.chatMode,
           prompt: this.chatPrompt.trim(),
         });
         this.toast.success(`Auftrag direkt an Repo-Agent „${this.targetLayerId}“ übergeben.`);
       } else {
         await this.api.runJob(ws.id, {
-          provider: this.chatProvider,
+          provider,
+          model,
+          effort,
           mode: this.chatMode,
           prompt: this.chatPrompt.trim(),
         });
@@ -563,7 +827,9 @@ export class MissionControlComponent {
     if (!ws) return;
     try {
       await this.api.runJob(ws.id, {
-        provider: this.chatProvider || this.state.activeProvider(),
+        provider: this.effectiveProvider(),
+        model: this.selectedModel() || undefined,
+        effort: this.effortDisabled() ? undefined : (this.selectedEffort() || undefined),
         mode,
         prompt: '',
       });

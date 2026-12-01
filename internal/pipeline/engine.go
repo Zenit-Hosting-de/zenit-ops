@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/codegraph"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
@@ -612,6 +613,10 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 	}
 	le := rt.run.Layers[layerID]
 	providerID := le.Provider
+	resolvedModel, resolvedEffort, routingReason := ResolveExecutionModel(layerCfg, providerID, le.RetryCount)
+	le.Model = resolvedModel
+	le.Effort = resolvedEffort
+	le.RoutingReason = routingReason
 	repoDir := resolveLayerDir(rt.workspace.Path, layerCfg.Path)
 	inputCtx := rt.pendingContext[layerID]
 	delete(rt.pendingContext, layerID)
@@ -628,7 +633,14 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 	le.HookStatus = ""
 	le.HookOutput = ""
 	rt.visitCount[layerID]++
-	e.transitionLocked(rt, layerID, StateRunning, fmt.Sprintf("Starte ephemere Session für %s (%s)", layerCfg.Name, providerID))
+	startLabel := providerID
+	if resolvedModel != "" {
+		startLabel = providerID + "/" + resolvedModel
+		if resolvedEffort != "" {
+			startLabel += "·" + resolvedEffort
+		}
+	}
+	e.transitionLocked(rt, layerID, StateRunning, fmt.Sprintf("Starte ephemere Session für %s (%s)", layerCfg.Name, startLabel))
 	refreshActiveLayersLocked(rt)
 	snapStart := cloneRun(rt.run)
 	branchFn := e.branchEnsurer
@@ -763,8 +775,19 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 		}
 	}
 	prompt := buildEphemeralPrompt(layerCfg, ticket, pol, memBlock, sshBlock, inputCtx)
+	if graphBlock := codegraph.RenderPromptGraphBlock(execDir, ticket, 1800); graphBlock != "" {
+		prompt = graphBlock + "\n" + prompt
+	}
 	var outputBuf strings.Builder
 	recordedExactUsage := false
+	usageMeta := telemetry.UsageMeta{
+		Model:       resolvedModel,
+		Purpose:     "pipeline",
+		AgentName:   "pipeline:" + layerID,
+		LayerID:     layerID,
+		TaskSummary: ticket,
+		JobID:       runID,
+	}
 
 	err := prov.Run(runCtx, providers.RunRequest{
 		WorkspaceID:   wsID,
@@ -772,15 +795,17 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 		Prompt:        prompt,
 		AgentName:     "pipeline:" + layerID,
 		Mode:          "pipeline",
-		Model:         layerCfg.Model,
+		Model:         resolvedModel,
+		Effort:        resolvedEffort,
 	}, func(line providers.ParsedLine) {
 		outputBuf.WriteString(line.Message)
 		outputBuf.WriteByte('\n')
 
 		if line.Usage != nil {
-			e.tracker.RecordFromHint(wsID, providerID, line.Usage)
+			e.tracker.RecordFromHintWithMeta(wsID, providerID, line.Usage, usageMeta)
 			recordedExactUsage = true
 		} else if parsedRec, ok := telemetry.ParseUsageLine(wsID, providerID, line.Raw); ok {
+			telemetry.ApplyMeta(parsedRec, usageMeta)
 			e.tracker.Record(*parsedRec)
 			recordedExactUsage = true
 		}
@@ -796,7 +821,7 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 	})
 
 	if !recordedExactUsage && (len(prompt) > 0 || outputBuf.Len() > 0) {
-		fallback := telemetry.EstimateFallback(wsID, providerID, prompt, outputBuf.String())
+		fallback := telemetry.EstimateFallbackWithMeta(wsID, providerID, prompt, outputBuf.String(), usageMeta)
 		e.tracker.Record(fallback)
 	}
 

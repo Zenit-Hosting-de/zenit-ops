@@ -17,6 +17,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/daemon"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/handoff"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/k8s"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/pipeline"
@@ -180,6 +181,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("init task board store: %v", err)
 	}
+	handoffStore, err := handoff.NewStore(dataDir)
+	if err != nil {
+		log.Fatalf("init handoff store: %v", err)
+	}
 
 	wsRunner.SetSSHStore(sshStore)
 	wsRunner.SetMemoryStore(memStore)
@@ -211,6 +216,7 @@ func main() {
 		SSH:        sshStore,
 		Memory:     memStore,
 		Tasks:      taskStore,
+		Handoff:    handoffStore,
 		Updater:    selfUpdater,
 	})
 

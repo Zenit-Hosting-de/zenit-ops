@@ -148,6 +148,16 @@
               </a>
               <a
                 zSidebarItem
+                icon="account_tree"
+                routerLink="/graph"
+                routerLinkActive
+                #rGraph="routerLinkActive"
+                [active]="rGraph.isActive"
+              >
+                Graph, Setup &amp; Handoff
+              </a>
+              <a
+                zSidebarItem
                 icon="gavel"
                 routerLink="/rules"
                 routerLinkActive

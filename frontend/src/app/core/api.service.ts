@@ -8,8 +8,10 @@ import {
   BusEvent,
   ChecklistItem,
   CodeFilePreview,
+  CodeGraphSummary,
   CodeSearchMatch,
   CodeTodoItem,
+  ContextPressure,
   CustomProviderConfig,
   DaemonStatus,
   DirEntry,
@@ -18,6 +20,10 @@ import {
   GitActionResult,
   GitHubIssue,
   GitHubRun,
+  GraphNodeExplain,
+  GraphPathResult,
+  GraphQueryResult,
+  HandoffRecord,
   HarnessResult,
   Job,
   K8sOverview,
@@ -35,6 +41,8 @@ import {
   ProjectTask,
   ProviderStatus,
   ReleasePlan,
+  RepoAuditResult,
+  RepoOptimizeResult,
   RepoStatus,
   RuleFile,
   RuleItem,
@@ -159,7 +167,7 @@ export class ApiService {
 
   runJob(
     workspaceId: string,
-    payload: { provider?: string; mode: string; prompt: string; agentName?: string },
+    payload: { provider?: string; model?: string; effort?: string; mode: string; prompt: string; agentName?: string },
   ): Promise<{ job: Job; runtime: WorkspaceRuntimeState }> {
     return firstValueFrom(
       this.http.post<{ job: Job; runtime: WorkspaceRuntimeState }>(`/api/workspaces/${workspaceId}/run`, payload),
@@ -494,7 +502,7 @@ export class ApiService {
   runLayerJob(
     workspaceId: string,
     layerId: string,
-    payload: { provider?: string; mode: string; prompt: string },
+    payload: { provider?: string; model?: string; effort?: string; mode: string; prompt: string },
   ): Promise<{ job: Job; layer: LayerConfig; runtime: WorkspaceRuntimeState }> {
     return firstValueFrom(
       this.http.post<{ job: Job; layer: LayerConfig; runtime: WorkspaceRuntimeState }>(
@@ -724,6 +732,110 @@ export class ApiService {
     const q = layer ? `?layer=${encodeURIComponent(layer)}` : '';
     return firstValueFrom(
       this.http.get<{ todos: CodeTodoItem[] }>(`/api/workspaces/${workspaceId}/code/todos${q}`),
+    );
+  }
+
+  // --- v0.8.0: Code Knowledge Graph (Graphify-inspired) & Optimal Repo Setup ---
+
+  getCodeGraph(workspaceId: string, layer = ''): Promise<CodeGraphSummary> {
+    const q = layer ? `?layer=${encodeURIComponent(layer)}` : '';
+    return firstValueFrom(
+      this.http.get<CodeGraphSummary>(`/api/workspaces/${workspaceId}/graph${q}`),
+    );
+  }
+
+  buildCodeGraph(workspaceId: string, layer = ''): Promise<CodeGraphSummary> {
+    return firstValueFrom(
+      this.http.post<CodeGraphSummary>(`/api/workspaces/${workspaceId}/graph/build`, { layer }),
+    );
+  }
+
+  queryCodeGraph(workspaceId: string, query: string, layer = ''): Promise<GraphQueryResult> {
+    const params = new URLSearchParams({ q: query });
+    if (layer) params.set('layer', layer);
+    return firstValueFrom(
+      this.http.get<GraphQueryResult>(`/api/workspaces/${workspaceId}/graph/query?${params.toString()}`),
+    );
+  }
+
+  traceCodeGraphPath(workspaceId: string, from: string, to: string, layer = ''): Promise<GraphPathResult> {
+    const params = new URLSearchParams({ from, to });
+    if (layer) params.set('layer', layer);
+    return firstValueFrom(
+      this.http.get<GraphPathResult>(`/api/workspaces/${workspaceId}/graph/path?${params.toString()}`),
+    );
+  }
+
+  explainCodeGraphNode(workspaceId: string, nodeId: string, layer = ''): Promise<GraphNodeExplain> {
+    const params = new URLSearchParams({ node: nodeId });
+    if (layer) params.set('layer', layer);
+    return firstValueFrom(
+      this.http.get<GraphNodeExplain>(`/api/workspaces/${workspaceId}/graph/explain?${params.toString()}`),
+    );
+  }
+
+  auditRepoReadiness(workspaceId: string, layer = ''): Promise<RepoAuditResult> {
+    const q = layer ? `?layer=${encodeURIComponent(layer)}` : '';
+    return firstValueFrom(
+      this.http.get<RepoAuditResult>(`/api/workspaces/${workspaceId}/repo/audit${q}`),
+    );
+  }
+
+  optimizeRepo(
+    workspaceId: string,
+    payload: { layer?: string; installGitHook?: boolean; rebuildGraph?: boolean } = {},
+  ): Promise<RepoOptimizeResult> {
+    return firstValueFrom(
+      this.http.post<RepoOptimizeResult>(`/api/workspaces/${workspaceId}/repo/optimize`, payload),
+    );
+  }
+
+  // --- v0.8.0: Context-Guard & Handoff / Handout System ---
+
+  getContextPressure(workspaceId: string, model = ''): Promise<ContextPressure> {
+    const q = model ? `?model=${encodeURIComponent(model)}` : '';
+    return firstValueFrom(
+      this.http.get<ContextPressure>(`/api/workspaces/${workspaceId}/context/pressure${q}`),
+    );
+  }
+
+  listHandoffs(workspaceId: string): Promise<{ handoffs: HandoffRecord[] }> {
+    return firstValueFrom(
+      this.http.get<{ handoffs: HandoffRecord[] }>(`/api/workspaces/${workspaceId}/handoffs`),
+    );
+  }
+
+  createHandoff(
+    workspaceId: string,
+    payload: {
+      layerId?: string;
+      title?: string;
+      summary?: string;
+      nextSteps?: string[];
+      trigger?: 'manual' | 'context_threshold' | 'pipeline_checkpoint';
+    } = {},
+  ): Promise<{ handoff: HandoffRecord }> {
+    return firstValueFrom(
+      this.http.post<{ handoff: HandoffRecord }>(`/api/workspaces/${workspaceId}/handoffs`, payload),
+    );
+  }
+
+  deleteHandoff(workspaceId: string, handoffId: string): Promise<{ deleted: string }> {
+    return firstValueFrom(
+      this.http.delete<{ deleted: string }>(`/api/workspaces/${workspaceId}/handoffs/${encodeURIComponent(handoffId)}`),
+    );
+  }
+
+  resumeFromHandoff(
+    workspaceId: string,
+    handoffId: string,
+    payload: { provider?: string; model?: string; effort?: string; layerId?: string; extraPrompt?: string } = {},
+  ): Promise<{ job: Job; handoff: HandoffRecord; runtime: WorkspaceRuntimeState }> {
+    return firstValueFrom(
+      this.http.post<{ job: Job; handoff: HandoffRecord; runtime: WorkspaceRuntimeState }>(
+        `/api/workspaces/${workspaceId}/handoffs/${encodeURIComponent(handoffId)}/resume`,
+        payload,
+      ),
     );
   }
 }

@@ -19,18 +19,29 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 )
 
+// ModelOption describes an available model preset or live-discovered model for a provider.
+type ModelOption struct {
+	ID             string `json:"id"`
+	Label          string `json:"label"`
+	Tier           string `json:"tier,omitempty"` // "planner", "fast", "deep", "orchestrator", "standard"
+	Description    string `json:"description,omitempty"`
+	SupportsEffort bool   `json:"supportsEffort,omitempty"`
+	Discovered     bool   `json:"discovered,omitempty"`
+}
+
 // ProviderStatus reports auto-discovery metadata for a CLI provider.
 type ProviderStatus struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Binary       string   `json:"binary"`
-	Found        bool     `json:"found"`
-	ResolvedPath string   `json:"resolvedPath,omitempty"`
-	Version      string   `json:"version,omitempty"`
-	Flags        []string `json:"flags"`
-	HelpExcerpt  string   `json:"helpExcerpt,omitempty"`
-	Error        string   `json:"error,omitempty"`
-	CheckedAt    string   `json:"checkedAt"`
+	ID           string        `json:"id"`
+	Name         string        `json:"name"`
+	Binary       string        `json:"binary"`
+	Found        bool          `json:"found"`
+	ResolvedPath string        `json:"resolvedPath,omitempty"`
+	Version      string        `json:"version,omitempty"`
+	Flags        []string      `json:"flags"`
+	Models       []ModelOption `json:"models,omitempty"`
+	HelpExcerpt  string        `json:"helpExcerpt,omitempty"`
+	Error        string        `json:"error,omitempty"`
+	CheckedAt    string        `json:"checkedAt"`
 }
 
 // RunRequest describes a non-interactive agent execution request.
@@ -41,6 +52,7 @@ type RunRequest struct {
 	AgentName     string            `json:"agentName"`
 	Mode          string            `json:"mode"` // chat, round, verifier, release_notes, pipeline
 	Model         string            `json:"model,omitempty"`
+	Effort        string            `json:"effort,omitempty"` // "", "low", "medium", "high", "xhigh"
 	ExtraArgs     []string          `json:"extraArgs,omitempty"`
 	Env           map[string]string `json:"env,omitempty"`
 }
@@ -167,6 +179,7 @@ func (r *Registry) Statuses() []ProviderStatus {
 				Name:   p.Name(),
 				Binary: p.Binary(),
 				Flags:  []string{},
+				Models: curatedModelsForProvider(p.ID()),
 			})
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/codegraph"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
@@ -44,14 +45,31 @@ type Job struct {
 	WorkspaceID   string    `json:"workspaceId"`
 	WorkspacePath string    `json:"workspacePath"`
 	Provider      string    `json:"provider"`
+	Model         string    `json:"model,omitempty"`
+	Effort        string    `json:"effort,omitempty"`
 	AgentName     string    `json:"agentName"`
-	Mode          string    `json:"mode"` // chat, round, verifier, new_round, release_notes
+	LayerID       string    `json:"layerId,omitempty"`
+	Mode          string    `json:"mode"` // chat, round, verifier, new_round, release_notes, handoff, ci_debug, k8s_debug
 	Prompt        string    `json:"prompt"`
+	TaskSummary   string    `json:"taskSummary,omitempty"`
+	ContextTokens int64     `json:"contextTokens,omitempty"`
 	Status        JobStatus `json:"status"`
 	CreatedAt     time.Time `json:"createdAt"`
 	StartedAt     time.Time `json:"startedAt,omitempty"`
 	FinishedAt    time.Time `json:"finishedAt,omitempty"`
 	Error         string    `json:"error,omitempty"`
+}
+
+// EnqueueOptions configures optional model, effort, layer, and task metadata for a queued job.
+type EnqueueOptions struct {
+	Provider    string
+	Model       string
+	Effort      string
+	Mode        string
+	Prompt      string
+	AgentName   string
+	LayerID     string
+	TaskSummary string
 }
 
 // WorkspaceRuntimeState exposes the live status, active job, and queue of a workspace.
@@ -136,7 +154,29 @@ func (r *Runner) getLane(workspaceID string) *workspaceLane {
 // Enqueue submits a new job for a workspace. If the workspace is idle, execution begins immediately;
 // otherwise the job waits in the workspace's FIFO queue.
 func (r *Runner) Enqueue(ws config.Workspace, providerID, mode, prompt, agentName string) (*Job, error) {
-	if strings.TrimSpace(providerID) == "" {
+	return r.EnqueueWithOptions(ws, EnqueueOptions{
+		Provider:  providerID,
+		Mode:      mode,
+		Prompt:    prompt,
+		AgentName: agentName,
+	})
+}
+
+// EnqueueWithOptions submits a job with optional model, effort, layer, and task attribution metadata.
+func (r *Runner) EnqueueWithOptions(ws config.Workspace, opts EnqueueOptions) (*Job, error) {
+	providerID := strings.TrimSpace(opts.Provider)
+	mode := strings.TrimSpace(opts.Mode)
+	prompt := opts.Prompt
+	agentName := strings.TrimSpace(opts.AgentName)
+	model := strings.TrimSpace(opts.Model)
+	effort := strings.TrimSpace(opts.Effort)
+	layerID := strings.TrimSpace(opts.LayerID)
+	taskSummary := strings.TrimSpace(opts.TaskSummary)
+	if taskSummary == "" {
+		taskSummary = strings.TrimSpace(prompt)
+	}
+
+	if providerID == "" {
 		providerID = ws.DefaultProvider
 	}
 	if strings.TrimSpace(providerID) == "" {
@@ -176,14 +216,14 @@ func (r *Runner) Enqueue(ws config.Workspace, providerID, mode, prompt, agentNam
 		})
 	}
 
-	if strings.TrimSpace(agentName) == "" {
+	if agentName == "" {
 		if mode == "verifier" {
 			agentName = "master->verifier"
 		} else {
 			agentName = "master"
 		}
 	}
-	if strings.TrimSpace(mode) == "" {
+	if mode == "" {
 		mode = "chat"
 	}
 
@@ -208,14 +248,27 @@ func (r *Runner) Enqueue(ws config.Workspace, providerID, mode, prompt, agentNam
 			fullPrompt = sshBlock + "\n" + fullPrompt
 		}
 	}
+	if graphBlock := codegraph.RenderPromptGraphBlock(ws.Path, prompt, 1800); graphBlock != "" {
+		fullPrompt = graphBlock + "\n" + fullPrompt
+	}
+	contextChars := len(fullPrompt) - len(prompt)
+	var contextTokens int64
+	if contextChars > 0 {
+		contextTokens = int64((contextChars + 3) / 4)
+	}
 	job := &Job{
 		ID:            newJobID(),
 		WorkspaceID:   ws.ID,
 		WorkspacePath: ws.Path,
 		Provider:      providerID,
+		Model:         model,
+		Effort:        effort,
 		AgentName:     agentName,
+		LayerID:       layerID,
 		Mode:          mode,
 		Prompt:        fullPrompt,
+		TaskSummary:   taskSummary,
+		ContextTokens: contextTokens,
 		Status:        JobQueued,
 		CreatedAt:     time.Now().UTC(),
 	}
@@ -330,6 +383,15 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (JobStatus, string, ti
 
 	var outputBuf strings.Builder
 	recordedExactUsage := false
+	usageMeta := telemetry.UsageMeta{
+		Model:         job.Model,
+		Purpose:       job.Mode,
+		AgentName:     job.AgentName,
+		LayerID:       job.LayerID,
+		TaskSummary:   job.TaskSummary,
+		JobID:         job.ID,
+		ContextTokens: job.ContextTokens,
+	}
 
 	err := prov.Run(ctx, providers.RunRequest{
 		WorkspaceID:   job.WorkspaceID,
@@ -337,12 +399,14 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (JobStatus, string, ti
 		Prompt:        job.Prompt,
 		AgentName:     job.AgentName,
 		Mode:          job.Mode,
+		Model:         job.Model,
+		Effort:        job.Effort,
 	}, func(line providers.ParsedLine) {
 		outputBuf.WriteString(line.Message)
 		outputBuf.WriteByte('\n')
 
 		if line.Usage != nil {
-			rec := r.tracker.RecordFromHint(job.WorkspaceID, job.Provider, line.Usage)
+			rec := r.tracker.RecordFromHintWithMeta(job.WorkspaceID, job.Provider, line.Usage, usageMeta)
 			recordedExactUsage = true
 			r.bus.Publish(bus.Event{
 				WorkspaceID: job.WorkspaceID,
@@ -353,6 +417,7 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (JobStatus, string, ti
 				Data:        map[string]any{"usage": rec, "jobId": job.ID},
 			})
 		} else if parsedRec, ok := telemetry.ParseUsageLine(job.WorkspaceID, job.Provider, line.Raw); ok {
+			telemetry.ApplyMeta(parsedRec, usageMeta)
 			rec := r.tracker.Record(*parsedRec)
 			recordedExactUsage = true
 			r.bus.Publish(bus.Event{
@@ -377,7 +442,7 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (JobStatus, string, ti
 
 	// Character-based fallback if provider emitted no structured usage figures
 	if !recordedExactUsage && (len(job.Prompt) > 0 || outputBuf.Len() > 0) {
-		fallback := telemetry.EstimateFallback(job.WorkspaceID, job.Provider, job.Prompt, outputBuf.String())
+		fallback := telemetry.EstimateFallbackWithMeta(job.WorkspaceID, job.Provider, job.Prompt, outputBuf.String(), usageMeta)
 		rec := r.tracker.Record(fallback)
 		r.bus.Publish(bus.Event{
 			WorkspaceID: job.WorkspaceID,

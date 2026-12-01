@@ -457,6 +457,15 @@ export class CommandPaletteComponent {
         keywords: ['ssh', 'keys', 'terminal', 'server', 'hosts', 'shell'],
         run: () => void this.router.navigateByUrl('/ssh'),
       },
+      {
+        id: 'nav-graph',
+        label: 'Graph, Repo-Setup & Handoff',
+        subtitle: 'Code Knowledge Graph (Graphify-Stil), 1-Klick AI-Repo-Setup & Context-Guard Handoffs',
+        category: 'Navigation',
+        icon: 'account_tree',
+        keywords: ['graph', 'graphify', 'knowledge', 'handoff', 'handout', 'context', 'optimize', 'setup', 'god nodes'],
+        run: () => void this.router.navigateByUrl('/graph'),
+      },
     ];
 
     const workspaceCommands: PaletteCommand[] = this.state.workspaces().map((ws) => ({

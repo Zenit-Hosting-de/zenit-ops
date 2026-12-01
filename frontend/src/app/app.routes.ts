@@ -45,6 +45,11 @@ export const routes: Routes = [
       ),
   },
   {
+    path: 'graph',
+    loadComponent: () =>
+      import('./features/graph/graph.component').then((m) => m.GraphComponent),
+  },
+  {
     path: 'rules',
     loadComponent: () =>
       import('./features/rules/rules.component').then(

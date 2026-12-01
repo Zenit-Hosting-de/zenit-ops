@@ -82,12 +82,18 @@ func (g *Guardian) Summary() UsageSummary {
 		budgets[p] = EvaluateBudget(p, byProv[p], limit)
 	}
 
+	byPurpose, byAgent, byWorkspace, topRuns := g.tracker.ComputeAttribution()
+
 	return UsageSummary{
 		TodayTokens:   todayTok,
 		TodayCostUSD:  todayCost,
 		WeeklyTokens:  weekTok,
 		WeeklyCostUSD: weekCost,
 		ByProvider:    byProv,
+		ByPurpose:     byPurpose,
+		ByAgent:       byAgent,
+		ByWorkspace:   byWorkspace,
+		TopRuns:       topRuns,
 		RecentRecords: recent,
 		Budgets:       budgets,
 	}

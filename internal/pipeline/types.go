@@ -94,6 +94,8 @@ type LayerExecution struct {
 	Status          LayerState `json:"status"`
 	Provider        string     `json:"provider"`
 	Model           string     `json:"model,omitempty"`
+	Effort          string     `json:"effort,omitempty"`
+	RoutingReason   string     `json:"routingReason,omitempty"`
 	Branch          string     `json:"branch,omitempty"`
 	DirtyWarning    bool       `json:"dirtyWarning,omitempty"`
 	StartedAt       time.Time  `json:"startedAt,omitempty"`

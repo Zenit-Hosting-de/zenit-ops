@@ -36,8 +36,10 @@ import {
   LayerExecution,
   LayerState,
   LinkedPRsResult,
+  ModelOption,
   PipelineReview,
   PipelineRun,
+  ProviderStatus,
   SSHGroup,
 } from '../../core/models';
 
@@ -65,12 +67,22 @@ import {
     ZIcon,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  styles: `
+    .ops-model-combo {
+      display: grid;
+      gap: var(--space-2);
+    }
+  `,
   template: `
     <z-page-header
       title="Pipelines &amp; Multi-Agent-Workflow"
       [sub]="state.selectedWorkspace() ? 'Parallele Multi-Repo-Orchestrierung für ' + state.selectedWorkspace()!.name + ' (isolierte git worktrees + Cross-Repo PRs)' : 'Konfigurierbarer Layer-Graph & ephemere Multi-Agent-Pipelines'"
     >
       @if (state.selectedWorkspace(); as ws) {
+        <button zBtn="primary" size="sm" (click)="applyAntigravityNeonHydrogenPreset()">
+          <z-icon name="bolt" size="sm" />
+          Antigravity Neon + Hydrogen (Zenit-Hosting 4 Agenten)
+        </button>
         <button zBtn="secondary" size="sm" (click)="applyZenitHostingPreset()">
           <z-icon name="auto_fix_high" size="sm" />
           Preset: Zenit-Hosting (4 Agenten: Backend → Frontend + Daemon ↔ zenit-ui)
@@ -279,6 +291,8 @@ import {
                 <div class="ops-pipe-chain">
                   @for (l of layers(); track l.id; let idx = $index; let last = $last) {
                     @let exec = layerExec(l.id);
+                    @let activeModel = exec?.model || l.model || '';
+                    @let activeEffort = exec?.effort || l.effort || '';
                     <div class="ops-pipe-step">
                       <article class="ops-pipe-node" [class]="nodeClass(exec?.status ?? 'IDLE')">
                         <div class="ops-pipe-node__head">
@@ -288,9 +302,22 @@ import {
                               @if (l.role || exec?.role) {
                                 <z-badge status="info">{{ exec?.role || l.role }}</z-badge>
                               }
+                              @if (activeModel || activeEffort) {
+                                <z-badge
+                                  [status]="modelBadgeStatus(activeModel)"
+                                  [title]="exec?.routingReason || ''"
+                                >
+                                  {{ formatModelEffort(activeModel, activeEffort) }}
+                                </z-badge>
+                              }
                             </div>
                             <div class="caption z-mono z-subtle">{{ l.id }} · {{ exec?.provider || l.provider || ws.defaultProvider }}</div>
                             <div class="caption z-mono z-subtle">{{ exec?.repoPath || l.path }}</div>
+                            @if (exec?.routingReason) {
+                              <div class="caption z-subtle" [title]="exec!.routingReason">
+                                Routing: {{ exec!.routingReason }}
+                              </div>
+                            }
                           </div>
                           <z-badge [status]="layerBadgeStatus(exec?.status ?? 'IDLE')" [dot]="true">
                             {{ exec?.status ?? 'IDLE' }}
@@ -330,6 +357,9 @@ import {
                             }
                             @if (l.postHook) {
                               <span class="z-mono">Hook: {{ l.postHook }}</span>
+                            }
+                            @if (l.retryModel) {
+                              <span class="z-mono">Retry → {{ l.retryModel }}</span>
                             }
                             @if (exec?.hookStatus) {
                               <z-badge [status]="exec!.hookStatus === 'PASSED' ? 'success' : exec!.hookStatus === 'FAILED' ? 'danger' : 'info'">
@@ -570,6 +600,10 @@ import {
           <div class="z-stack" style="padding-top: var(--space-4);">
             <z-panel title="Konfigurierte Agent-Ebenen (~/.zenit-ops/config.json)">
               <div class="z-cluster" zPanelActions>
+                <button zBtn="primary" size="sm" (click)="applyAntigravityNeonHydrogenPreset()">
+                  <z-icon name="bolt" size="sm" />
+                  Antigravity Neon + Hydrogen (Zenit-Hosting 4 Agenten)
+                </button>
                 <button zBtn="secondary" size="sm" (click)="applyZenitHostingPreset()">
                   1-Klick-Preset: Zenit-Hosting (4 Agenten)
                 </button>
@@ -612,7 +646,19 @@ import {
                             <div class="caption z-mono z-subtle">{{ l.id }}</div>
                           </td>
                           <td class="z-mono caption">{{ l.path || '.' }}</td>
-                          <td class="z-mono caption">{{ l.provider || 'Standard' }}{{ l.model ? ' / ' + l.model : '' }}</td>
+                          <td>
+                            <div class="z-cluster">
+                              <span class="z-mono caption">{{ l.provider || 'Standard' }}</span>
+                              @if (l.model || l.effort) {
+                                <z-badge [status]="modelBadgeStatus(l.model)">
+                                  {{ formatModelEffort(l.model, l.effort) }}
+                                </z-badge>
+                              }
+                            </div>
+                            @if (l.retryModel) {
+                              <div class="caption z-mono z-subtle">Retry → {{ l.retryModel }}</div>
+                            }
+                          </td>
                           <td class="z-mono caption">{{ l.postHook || '—' }}</td>
                           <td class="z-mono caption">
                             → {{ l.triggers.join(', ') || '—' }}<br />
@@ -651,6 +697,12 @@ import {
 
             <z-panel [title]="editingExisting() ? 'Ebene bearbeiten: ' + formId : 'Neue Ebene / weiteren Worker hinzufügen'">
               <form class="z-stack" (ngSubmit)="upsertLayerFromForm()">
+                <datalist id="lc-model-datalist">
+                  @for (m of modelsForProvider(formProvider); track m.id) {
+                    <option [value]="m.id">{{ m.label }}</option>
+                  }
+                </datalist>
+
                 <div class="ops-form-row">
                   <z-field label="Layer-ID" for="lc-id">
                     <input zInput id="lc-id" name="id" [mono]="true" [(ngModel)]="formId" placeholder="z. B. backend, frontend, daemon, worker-billing, zenit-ui" />
@@ -690,18 +742,95 @@ import {
                       </select>
                     </z-select>
                   </z-field>
-                  <z-field label="Modell-Override (optional)" for="lc-model">
-                    <input zInput id="lc-model" name="model" [mono]="true" [(ngModel)]="formModel" placeholder="z. B. claude-sonnet-4-5" />
+
+                  <z-field
+                    label="Modell"
+                    for="lc-model"
+                    hint="Preset wählen oder beliebigen agy-models-Slug direkt eingeben."
+                  >
+                    <div class="ops-model-combo">
+                      <z-select>
+                        <select id="lc-model" name="modelPreset" [(ngModel)]="formModel">
+                          <option value="">Auto (Smart Routing)</option>
+                          @for (m of modelsForProvider(formProvider); track m.id) {
+                            <option [value]="m.id">{{ m.label }} ({{ m.id }})</option>
+                          }
+                          @if (formModel && !hasPresetModel(formProvider, formModel)) {
+                            <option [value]="formModel">Custom: {{ formModel }}</option>
+                          }
+                        </select>
+                      </z-select>
+                      <input
+                        zInput
+                        id="lc-model-custom"
+                        name="model"
+                        aria-label="Eigener Modell-Slug"
+                        list="lc-model-datalist"
+                        [mono]="true"
+                        [(ngModel)]="formModel"
+                        placeholder="Auto (Smart Routing) oder eigener Slug, z. B. gemini-4-neon"
+                      />
+                    </div>
                   </z-field>
-                  <z-field label="Contract-Datei (optional)" for="lc-contract">
-                    <input zInput id="lc-contract" name="contractFile" [mono]="true" [(ngModel)]="formContractFile" placeholder="CONTRACTS.md" />
+
+                  <z-field
+                    label="Effort"
+                    for="lc-effort"
+                    hint="Reasoning-Tiefe für Antigravity / unterstützte CLIs."
+                  >
+                    <z-select>
+                      <select id="lc-effort" name="effort" [(ngModel)]="formEffort">
+                        <option value="">Auto</option>
+                        <option value="low">low</option>
+                        <option value="medium">medium</option>
+                        <option value="high">high</option>
+                        <option value="xhigh">xhigh</option>
+                      </select>
+                    </z-select>
                   </z-field>
                 </div>
 
                 <div class="ops-form-row">
+                  <z-field
+                    label="Retry-Eskalationsmodell"
+                    for="lc-retry-model"
+                    hint="Wird bei Hook-/Lauf-Retries verwendet (z. B. Hydrogen → Neon)."
+                  >
+                    <div class="ops-model-combo">
+                      <z-select>
+                        <select id="lc-retry-model" name="retryModelPreset" [(ngModel)]="formRetryModel">
+                          <option value="">Auto (Neon / xhigh)</option>
+                          @for (m of modelsForProvider(formProvider); track m.id) {
+                            <option [value]="m.id">{{ m.label }} ({{ m.id }})</option>
+                          }
+                          @if (formRetryModel && !hasPresetModel(formProvider, formRetryModel)) {
+                            <option [value]="formRetryModel">Custom: {{ formRetryModel }}</option>
+                          }
+                        </select>
+                      </z-select>
+                      <input
+                        zInput
+                        id="lc-retry-model-custom"
+                        name="retryModel"
+                        aria-label="Eigener Retry-Eskalationsmodell-Slug"
+                        list="lc-model-datalist"
+                        [mono]="true"
+                        [(ngModel)]="formRetryModel"
+                        placeholder="Auto (Neon / xhigh) oder Slug, z. B. gemini-4-neon-xhigh"
+                      />
+                    </div>
+                  </z-field>
+
+                  <z-field label="Contract-Datei (optional)" for="lc-contract">
+                    <input zInput id="lc-contract" name="contractFile" [mono]="true" [(ngModel)]="formContractFile" placeholder="CONTRACTS.md" />
+                  </z-field>
+
                   <z-field label="postHook Shell-Befehl" for="lc-hook">
                     <input zInput id="lc-hook" name="postHook" [mono]="true" [(ngModel)]="formPostHook" placeholder="go test ./... oder npm run build" />
                   </z-field>
+                </div>
+
+                <div class="ops-form-row">
                   <z-field label="Auto-Branch-Prefix (schützt main)" for="lc-branch">
                     <input zInput id="lc-branch" name="autoBranchPrefix" [mono]="true" [(ngModel)]="formAutoBranchPrefix" placeholder="feat/agent-" />
                   </z-field>
@@ -797,6 +926,7 @@ export class PipelinesComponent {
 
   activeTab = 'live';
   readonly layers = signal<LayerConfig[]>([]);
+  readonly providers = signal<ProviderStatus[]>([]);
   readonly sshGroups = signal<SSHGroup[]>([]);
   readonly formSSHGroups = signal<string[]>([]);
   readonly selectedRunId = signal<string>('');
@@ -826,6 +956,8 @@ export class PipelinesComponent {
   formPath = '.';
   formProvider = '';
   formModel = '';
+  formEffort = '';
+  formRetryModel = '';
   formPostHook = '';
   formContractFile = 'CONTRACTS.md';
   formWatchPatterns = '';
@@ -851,6 +983,7 @@ export class PipelinesComponent {
   });
 
   constructor() {
+    void this.loadProviders();
     effect(() => {
       const ws = this.state.selectedWorkspace();
       if (ws) {
@@ -862,12 +995,81 @@ export class PipelinesComponent {
     });
   }
 
+  async loadProviders(): Promise<void> {
+    try {
+      const res = await this.api.getProviders();
+      this.providers.set(res.providers ?? []);
+    } catch {
+      const cached = this.state.providers();
+      if (cached.length > 0) {
+        this.providers.set(cached);
+      }
+    }
+  }
+
+  modelsForProvider(providerId?: string): ModelOption[] {
+    const effectiveId =
+      providerId?.trim() ||
+      this.state.selectedWorkspace()?.defaultProvider ||
+      this.state.activeProvider() ||
+      '';
+    const list = this.providers().length > 0 ? this.providers() : this.state.providers();
+    const match = list.find((p) => p.id === effectiveId);
+    if (match?.models && match.models.length > 0) {
+      return match.models;
+    }
+    if (effectiveId === 'antigravity') {
+      return [
+        {
+          id: 'gemini-4-neon',
+          label: 'Gemini 4 Neon',
+          tier: 'planner',
+          description: 'Architektur, Backend & Contracts',
+        },
+        {
+          id: 'gemini-4-neon-xhigh',
+          label: 'Gemini 4 Neon (xhigh)',
+          tier: 'deep',
+          description: 'Deep Reasoning & Eskalation',
+        },
+        {
+          id: 'gemini-4-hydrogen',
+          label: 'Gemini 4 Hydrogen',
+          tier: 'fast',
+          description: 'Schnell & ~4x Quota für Frontend/Daemon/Worker',
+        },
+      ];
+    }
+    return [];
+  }
+
+  hasPresetModel(providerId: string, modelId: string): boolean {
+    const target = modelId.trim();
+    if (!target) return true;
+    return this.modelsForProvider(providerId).some((m) => m.id === target);
+  }
+
+  modelBadgeStatus(model?: string): ZBadgeStatus {
+    const m = (model ?? '').toLowerCase();
+    if (m.includes('hydrogen')) return 'success';
+    if (m.includes('neon')) return 'info';
+    return 'neutral';
+  }
+
+  formatModelEffort(model?: string, effort?: string): string {
+    if (model && effort) return `${model} · ${effort}`;
+    if (model) return model;
+    if (effort) return `Auto · ${effort}`;
+    return '';
+  }
+
   async loadWorkspacePipelineData(workspaceId: string): Promise<void> {
     try {
       const [layerRes, sshRes] = await Promise.all([
         this.api.getLayers(workspaceId),
         this.api.listSSHGroups().catch(() => ({ groups: [] as SSHGroup[] })),
         this.state.loadPipelineRuns(workspaceId),
+        this.providers().length === 0 ? this.loadProviders() : Promise.resolve(),
       ]);
       this.sshGroups.set(sshRes.groups ?? []);
       const list = layerRes.layers ?? [];
@@ -1088,6 +1290,112 @@ export class PipelinesComponent {
   }
 
   /**
+   * 1-Click Antigravity Neon + Hydrogen (Zenit-Hosting 4 Agenten) Preset:
+   * - backend  -> antigravity / gemini-4-neon (high, retry: gemini-4-neon-xhigh), triggers ["frontend", "daemon"]
+   * - frontend -> antigravity / gemini-4-hydrogen (high, retry: gemini-4-neon), canRequest ["zenit-ui"]
+   * - zenit-ui -> antigravity / gemini-4-neon (high, retry: gemini-4-neon-xhigh), requireApproval: true
+   * - daemon   -> antigravity / gemini-4-hydrogen (high, retry: gemini-4-neon), canRequest ["backend"]
+   */
+  async applyAntigravityNeonHydrogenPreset(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    const preset: LayerConfig[] = [
+      {
+        id: 'backend',
+        name: 'Zenit Backend',
+        role: 'backend',
+        rolePrompt:
+          'Du bist der Backend-API-Agent für Zenit-Hosting. Implementiere Endpunkte, DTOs und Business-Logik sauber, pflege CONTRACTS.md bei API-Änderungen und halte alle Tests grün. Greife niemals auf Frontend- oder zenit-ui-Code zu.',
+        path: '.',
+        provider: 'antigravity',
+        model: 'gemini-4-neon',
+        effort: 'high',
+        retryModel: 'gemini-4-neon-xhigh',
+        postHook: 'go test ./...',
+        contractFile: 'CONTRACTS.md',
+        watchPatterns: ['api/', 'internal/server/', 'routes/', 'handlers/', 'dto/', 'proto/', 'openapi', 'swagger', 'CONTRACTS.md'],
+        triggerOnlyOnContractChange: true,
+        useWorktree: true,
+        triggers: ['frontend', 'daemon'],
+        canRequest: [],
+        requireApproval: false,
+        autoBranchPrefix: 'feat/agent-',
+        maxHops: 2,
+      },
+      {
+        id: 'frontend',
+        name: 'Zenit Frontend',
+        role: 'frontend',
+        rolePrompt:
+          'Du bist der Angular-Frontend-Agent für Zenit-Hosting. Binde geänderte Backend-APIs typsicher an und nutze konsequent @zenit-hosting/zenit-ui-Komponenten & CSS-Tokens. Fehlt eine UI-Komponente/Variante, melde STATUS: NEEDS_UPSTREAM an zenit-ui.',
+        path: '../zenit-frontend',
+        provider: 'antigravity',
+        model: 'gemini-4-hydrogen',
+        effort: 'high',
+        retryModel: 'gemini-4-neon',
+        postHook: 'npm run build',
+        contractFile: 'CONTRACTS.md',
+        watchPatterns: ['src/app/core/', 'CONTRACTS.md'],
+        triggerOnlyOnContractChange: false,
+        useWorktree: true,
+        triggers: [],
+        canRequest: ['zenit-ui'],
+        requireApproval: false,
+        autoBranchPrefix: 'feat/agent-',
+        maxHops: 2,
+      },
+      {
+        id: 'zenit-ui',
+        name: 'zenit-ui',
+        role: 'ui-lib',
+        rolePrompt:
+          'Du bist der Maintainer von zenit-ui. Implementiere angeforderte Komponenten/Props strikt Design-System-konform (nur Tokens, keine Hex-Farben, Gradients oder CSS-Overrides), dokumentiere Exports und baue die Library grün.',
+        path: '../zenit-ui',
+        provider: 'antigravity',
+        model: 'gemini-4-neon',
+        effort: 'high',
+        retryModel: 'gemini-4-neon-xhigh',
+        postHook: 'npm run build:lib',
+        contractFile: 'projects/zenit-ui/README.md',
+        watchPatterns: ['projects/zenit-ui/', 'src/', 'styles/'],
+        triggerOnlyOnContractChange: false,
+        useWorktree: true,
+        triggers: [],
+        canRequest: [],
+        requireApproval: true,
+        autoBranchPrefix: 'feat/agent-',
+        maxHops: 2,
+      },
+      {
+        id: 'daemon',
+        name: 'Zenit Daemon',
+        role: 'daemon',
+        rolePrompt:
+          'Du bist der Node-Daemon-Agent für Zenit-Hosting. Halte Host-/Container-Protokolle, Events und API-Calls synchron mit dem Backend, achte auf Stabilität & Tests. Keine Abhängigkeit zu zenit-ui.',
+        path: '../zenit-daemon',
+        provider: 'antigravity',
+        model: 'gemini-4-hydrogen',
+        effort: 'high',
+        retryModel: 'gemini-4-neon',
+        postHook: 'go test ./...',
+        contractFile: 'CONTRACTS.md',
+        watchPatterns: ['proto/', 'rpc/', 'api/', 'CONTRACTS.md'],
+        triggerOnlyOnContractChange: false,
+        useWorktree: true,
+        triggers: [],
+        canRequest: ['backend'],
+        requireApproval: false,
+        autoBranchPrefix: 'feat/agent-',
+        maxHops: 2,
+      },
+    ];
+    this.layers.set(preset);
+    this.startLayer = 'backend';
+    await this.saveLayers();
+    this.toast.success('Antigravity Neon + Hydrogen Preset (4 Agenten) angewendet.');
+  }
+
+  /**
    * 1-Click Zenit-Hosting 4-Agent Workflow Preset:
    * - backend  -> triggers ["frontend", "daemon"] in TRUE PARALLEL on API/contract change (NO zenit-ui!)
    * - frontend -> canRequest ["zenit-ui", "backend"] (ONLY frontend depends on zenit-ui!)
@@ -1163,7 +1471,7 @@ export class PipelinesComponent {
         name: 'zenit-ui',
         role: 'ui-lib',
         rolePrompt:
-          'Du bist der Maintainer von zenit-ui. Implementiere angeforderte Komponenten/Props strikt Design-System-konform (nur Tokens, kein Hex/Gradient/!important), dokumentiere Exports und baue die Library grün.',
+          'Du bist der Maintainer von zenit-ui. Implementiere angeforderte Komponenten/Props strikt Design-System-konform (nur Tokens, keine Hex-Farben, Gradients oder CSS-Overrides), dokumentiere Exports und baue die Library grün.',
         path: '../zenit-ui',
         provider: '',
         model: '',
@@ -1243,6 +1551,8 @@ export class PipelinesComponent {
     this.formPath = l.path;
     this.formProvider = l.provider ?? '';
     this.formModel = l.model ?? '';
+    this.formEffort = l.effort ?? '';
+    this.formRetryModel = l.retryModel ?? '';
     this.formPostHook = l.postHook ?? '';
     this.formContractFile = l.contractFile ?? '';
     this.formWatchPatterns = (l.watchPatterns ?? []).join(', ');
@@ -1270,6 +1580,8 @@ export class PipelinesComponent {
       path: this.formPath.trim() || '.',
       provider: this.formProvider.trim(),
       model: this.formModel.trim(),
+      effort: this.formEffort.trim(),
+      retryModel: this.formRetryModel.trim(),
       postHook: this.formPostHook.trim(),
       contractFile: this.formContractFile.trim(),
       watchPatterns: this.splitCSV(this.formWatchPatterns),
@@ -1311,6 +1623,8 @@ export class PipelinesComponent {
     this.formPath = '.';
     this.formProvider = '';
     this.formModel = '';
+    this.formEffort = '';
+    this.formRetryModel = '';
     this.formPostHook = '';
     this.formContractFile = 'CONTRACTS.md';
     this.formWatchPatterns = '';

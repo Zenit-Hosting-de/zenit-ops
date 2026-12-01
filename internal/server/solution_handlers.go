@@ -11,6 +11,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
 )
 
 // LayerRepoStatus combines a layer's configuration with its live Git status and harness flags.
@@ -153,6 +154,8 @@ func (s *Server) handleRunLayerJob(w http.ResponseWriter, r *http.Request) {
 
 	var body struct {
 		Provider string `json:"provider"`
+		Model    string `json:"model"`
+		Effort   string `json:"effort"`
 		Mode     string `json:"mode"`
 		Prompt   string `json:"prompt"`
 	}
@@ -168,11 +171,28 @@ func (s *Server) handleRunLayerJob(w http.ResponseWriter, r *http.Request) {
 	if prov == "" {
 		prov = ws.DefaultProvider
 	}
+	model := strings.TrimSpace(body.Model)
+	if model == "" {
+		model = layer.Model
+	}
+	effort := strings.TrimSpace(body.Effort)
+	if effort == "" {
+		effort = layer.Effort
+	}
 
 	// Build scoped workspace view pointing directly at the selected layer's own Git repo
 	scopedWS := ws
 	scopedWS.Path = resolveWorkspaceLayerPath(ws.Path, layer.Path)
-	job, err := s.deps.Runner.Enqueue(scopedWS, prov, body.Mode, body.Prompt, "agent:"+layer.ID)
+	job, err := s.deps.Runner.EnqueueWithOptions(scopedWS, runner.EnqueueOptions{
+		Provider:    prov,
+		Model:       model,
+		Effort:      effort,
+		Mode:        body.Mode,
+		Prompt:      body.Prompt,
+		AgentName:   "agent:" + layer.ID,
+		LayerID:     layer.ID,
+		TaskSummary: body.Prompt,
+	})
 	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return

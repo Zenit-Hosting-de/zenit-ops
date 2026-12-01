@@ -14,6 +14,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/handoff"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/k8s"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/pipeline"
@@ -46,6 +47,7 @@ type Dependencies struct {
 	SSH        *sshclient.Store
 	Memory     *memory.Store
 	Tasks      *tasks.Store
+	Handoff    *handoff.Store
 	Updater    *updater.Updater
 }
 
@@ -185,6 +187,18 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("GET /api/workspaces/{id}/code/search", s.handleCodeSearch)
 	api.HandleFunc("GET /api/workspaces/{id}/code/file", s.handleCodeFilePreview)
 	api.HandleFunc("GET /api/workspaces/{id}/code/todos", s.handleCodeTodos)
+	api.HandleFunc("GET /api/workspaces/{id}/graph", s.handleGetCodeGraph)
+	api.HandleFunc("POST /api/workspaces/{id}/graph/build", s.handleBuildCodeGraph)
+	api.HandleFunc("GET /api/workspaces/{id}/graph/query", s.handleQueryCodeGraph)
+	api.HandleFunc("GET /api/workspaces/{id}/graph/path", s.handleTraceCodeGraphPath)
+	api.HandleFunc("GET /api/workspaces/{id}/graph/explain", s.handleExplainCodeGraphNode)
+	api.HandleFunc("GET /api/workspaces/{id}/repo/audit", s.handleAuditRepoReadiness)
+	api.HandleFunc("POST /api/workspaces/{id}/repo/optimize", s.handleOptimizeRepo)
+	api.HandleFunc("GET /api/workspaces/{id}/context/pressure", s.handleGetContextPressure)
+	api.HandleFunc("GET /api/workspaces/{id}/handoffs", s.handleListHandoffs)
+	api.HandleFunc("POST /api/workspaces/{id}/handoffs", s.handleCreateHandoff)
+	api.HandleFunc("DELETE /api/workspaces/{id}/handoffs/{handoffId}", s.handleDeleteHandoff)
+	api.HandleFunc("POST /api/workspaces/{id}/handoffs/{handoffId}/resume", s.handleResumeFromHandoff)
 	api.HandleFunc("PUT /api/workspaces/{id}/ssh-groups", s.handleSetWorkspaceSSHGroups)
 	api.HandleFunc("POST /api/workspaces/{id}/ssh-exec", s.handleAgentSSHExec)
 	api.HandleFunc("POST /api/workspaces/{id}/layers/{layerId}/ssh-exec", s.handleAgentSSHExec)
@@ -527,6 +541,8 @@ func (s *Server) handleRunJob(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Provider  string `json:"provider"`
+		Model     string `json:"model"`
+		Effort    string `json:"effort"`
 		Mode      string `json:"mode"`
 		Prompt    string `json:"prompt"`
 		AgentName string `json:"agentName"`
@@ -535,7 +551,15 @@ func (s *Server) handleRunJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	job, err := s.deps.Runner.Enqueue(ws, body.Provider, body.Mode, body.Prompt, body.AgentName)
+	job, err := s.deps.Runner.EnqueueWithOptions(ws, runner.EnqueueOptions{
+		Provider:    body.Provider,
+		Model:       body.Model,
+		Effort:      body.Effort,
+		Mode:        body.Mode,
+		Prompt:      body.Prompt,
+		AgentName:   body.AgentName,
+		TaskSummary: body.Prompt,
+	})
 	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return

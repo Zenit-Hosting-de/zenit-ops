@@ -19,6 +19,13 @@ export interface BusEvent {
   data?: Record<string, unknown>;
 }
 
+export interface ModelOption {
+  id: string;
+  label: string;
+  tier?: string;
+  description?: string;
+}
+
 export interface ProviderStatus {
   id: string;
   name: string;
@@ -27,6 +34,7 @@ export interface ProviderStatus {
   resolvedPath?: string;
   version?: string;
   flags: string[];
+  models?: ModelOption[];
   helpExcerpt?: string;
   error?: string;
   checkedAt?: string;
@@ -45,6 +53,8 @@ export interface Job {
   workspaceId: string;
   workspacePath: string;
   provider: string;
+  model?: string;
+  effort?: string;
   agentName: string;
   mode: string;
   prompt: string;
@@ -71,6 +81,8 @@ export interface LayerConfig {
   path: string;
   provider?: string;
   model?: string;
+  effort?: string;
+  retryModel?: string;
   postHook?: string;
   contractFile?: string;
   watchPatterns?: string[];
@@ -149,6 +161,8 @@ export interface LayerExecution {
   status: LayerState;
   provider: string;
   model?: string;
+  effort?: string;
+  routingReason?: string;
   branch?: string;
   dirtyWarning?: boolean;
   startedAt?: string;
@@ -301,6 +315,12 @@ export interface UsageRecord {
   workspaceId: string;
   provider: string;
   model?: string;
+  purpose?: string;
+  agentName?: string;
+  layerId?: string;
+  taskSummary?: string;
+  jobId?: string;
+  contextTokens?: number;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -309,6 +329,35 @@ export interface UsageRecord {
   costUsd: number;
   estimated: boolean;
   source: string;
+}
+
+export interface PurposeUsage {
+  purpose: string;
+  label: string;
+  runs: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheTokens: number;
+  totalTokens: number;
+  costUsd: number;
+  sharePct: number;
+}
+
+export interface AgentUsage {
+  agentName: string;
+  layerId?: string;
+  runs: number;
+  totalTokens: number;
+  costUsd: number;
+  sharePct: number;
+}
+
+export interface WorkspaceUsage {
+  workspaceId: string;
+  runs: number;
+  totalTokens: number;
+  costUsd: number;
+  sharePct: number;
 }
 
 export interface ProviderAggregate {
@@ -359,6 +408,10 @@ export interface UsageSummary {
   weeklyTokens: number;
   weeklyCostUsd: number;
   byProvider: Record<string, ProviderAggregate>;
+  byPurpose?: PurposeUsage[];
+  byAgent?: AgentUsage[];
+  byWorkspace?: WorkspaceUsage[];
+  topRuns?: UsageRecord[];
   recentRecords: UsageRecord[];
   budgets: Record<string, BudgetStatus>;
 }
@@ -703,3 +756,144 @@ export interface CodeFilePreview {
   lines: number;
   truncated: boolean;
 }
+
+// --- Code Knowledge Graph (Graphify-inspired) & Repo Optimizer ---
+
+export interface GraphNode {
+  id: string;
+  label: string;
+  kind: 'file' | 'package' | 'symbol' | 'route' | 'doc' | 'schema';
+  language?: string;
+  file?: string;
+  line?: number;
+  subsystem: string;
+  inDegree: number;
+  outDegree: number;
+  degree: number;
+  symbols?: string[];
+}
+
+export interface GraphEdge {
+  from: string;
+  to: string;
+  relation: 'IMPORTS' | 'DEFINES' | 'CALLS' | 'ROUTES_TO' | 'DOCUMENTS' | 'REFERENCES';
+  confidence: 'EXTRACTED' | 'INFERRED';
+}
+
+export interface GraphSubsystem {
+  name: string;
+  nodeCount: number;
+  edgeCount: number;
+  topNodes: string[];
+}
+
+export interface CodeGraphSummary {
+  rootPath: string;
+  layerId?: string;
+  layerName?: string;
+  generatedAt: string;
+  fileCount: number;
+  nodeCount: number;
+  edgeCount: number;
+  subsystemCount: number;
+  languages: Record<string, number>;
+  subsystems: GraphSubsystem[];
+  godNodes: GraphNode[];
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  reportPath?: string;
+  graphPath?: string;
+  estimatedTokenSavings: string;
+}
+
+export interface GraphQueryResult {
+  query: string;
+  matchedNodes: GraphNode[];
+  relatedEdges: GraphEdge[];
+  contextSnippet: string;
+}
+
+export interface GraphPathResult {
+  from: string;
+  to: string;
+  found: boolean;
+  hops: number;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+}
+
+export interface GraphNodeExplain {
+  node: GraphNode;
+  incoming: GraphEdge[];
+  outgoing: GraphEdge[];
+  neighbors: GraphNode[];
+}
+
+export interface RepoReadinessCheck {
+  id: string;
+  title: string;
+  category: 'graph' | 'handoff' | 'ignore' | 'contracts' | 'hooks';
+  passed: boolean;
+  weight: number;
+  detail: string;
+  filePath?: string;
+}
+
+export interface RepoAuditResult {
+  workspaceId: string;
+  layerId?: string;
+  repoPath: string;
+  score: number;
+  grade: string;
+  checks: RepoReadinessCheck[];
+  graphifyInstalled: boolean;
+  graphExists: boolean;
+  graphAgeHours?: number;
+  recommendations: string[];
+}
+
+export interface RepoOptimizeResult {
+  repoPath: string;
+  created: string[];
+  updated: string[];
+  skipped: string[];
+  graph?: CodeGraphSummary;
+  audit: RepoAuditResult;
+  message: string;
+}
+
+// --- Context-Guard & Handoff / Handout System ---
+
+export interface ContextPressure {
+  workspaceId: string;
+  model: string;
+  contextWindow: number;
+  estimatedTokens: number;
+  percentUsed: number;
+  level: 'healthy' | 'warning' | 'critical';
+  recommendHandoff: boolean;
+  message: string;
+  recentJobCount: number;
+  lastHandoffAt?: string;
+}
+
+export interface HandoffRecord {
+  id: string;
+  workspaceId: string;
+  layerId?: string;
+  title: string;
+  trigger: 'manual' | 'context_threshold' | 'pipeline_checkpoint';
+  branch?: string;
+  summary: string;
+  changedFiles: string[];
+  openTasks: string[];
+  keyDecisions: string[];
+  graphHighlights: string[];
+  nextSteps: string[];
+  resumePrompt: string;
+  markdown: string;
+  tokenEstimate: number;
+  savedTokensEstimate: number;
+  createdAt: string;
+}
+
