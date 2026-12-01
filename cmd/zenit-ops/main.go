@@ -218,6 +218,7 @@ func main() {
 	wsRunner.SetHandoffStore(handoffStore)
 	pipeEngine.SetSSHStore(sshStore)
 	pipeEngine.SetMemoryStore(memStore)
+	graphEngine.SetMemoryStore(memStore)
 	if err := pipeEngine.LoadPersistedRuns(); err != nil {
 		log.Printf("[zenit-ops] Hinweis: Persistierte Pipeline-Runs konnten nicht vollständig geladen werden: %v", err)
 	}

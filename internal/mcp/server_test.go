@@ -24,8 +24,8 @@ import (
 
 func TestCatalogAndBuildInfo(t *testing.T) {
 	catalog := Catalog()
-	if len(catalog) != 47 {
-		t.Fatalf("expected 47 tools in catalog, got %d", len(catalog))
+	if len(catalog) != 48 {
+		t.Fatalf("expected 48 tools in catalog, got %d", len(catalog))
 	}
 
 	expectedTools := map[string]string{
@@ -53,6 +53,7 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 		"zenit_graph_git_diff":         "Code-Graph",
 		"zenit_graph_refactor_preview": "Code-Graph",
 		"zenit_graph_benchmark":        "Code-Graph",
+		"zenit_graph_brief":            "Code-Graph",
 		"zenit_memory_search":          "Langzeit-Speicher",
 		"zenit_memory_save":            "Langzeit-Speicher",
 		"zenit_handoff_latest":         "Handoff",
@@ -112,8 +113,8 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 	if len(info.Args) != 3 || info.Args[0] != "mcp" || info.Args[1] != "--workspace" || info.Args[2] != "/srv/projects/my app" {
 		t.Fatalf("unexpected args: %#v", info.Args)
 	}
-	if len(info.Tools) != 47 {
-		t.Fatalf("expected 47 tools in Info, got %d", len(info.Tools))
+	if len(info.Tools) != 48 {
+		t.Fatalf("expected 48 tools in Info, got %d", len(info.Tools))
 	}
 
 	requiredKeys := []string{"antigravity", "claude-code", "codex", "gemini-cli", "cursor"}
@@ -417,8 +418,8 @@ func TestServeStdioEndToEnd(t *testing.T) {
 	listResp := readResp()
 	listRes := listResp["result"].(map[string]any)
 	toolsSlice := listRes["tools"].([]any)
-	if len(toolsSlice) != 47 {
-		t.Fatalf("expected 47 tools from tools/list, got %d", len(toolsSlice))
+	if len(toolsSlice) != 48 {
+		t.Fatalf("expected 48 tools from tools/list, got %d", len(toolsSlice))
 	}
 	listedNames := make(map[string]bool, len(toolsSlice))
 	for _, rawTool := range toolsSlice {
@@ -472,6 +473,7 @@ func TestServeStdioEndToEnd(t *testing.T) {
 		"zenit_graph_git_diff",
 		"zenit_graph_refactor_preview",
 		"zenit_graph_benchmark",
+		"zenit_graph_brief",
 	} {
 		if !listedNames[wantTool] {
 			t.Fatalf("tools/list missing expected tool %q", wantTool)
@@ -1509,7 +1511,7 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 		t.Fatalf("os.Executable: %v", err)
 	}
 
-	// 1. ProbeWorkspaceConfigs without .agents/mcp.json -> auto-includes native zenit-ops and performs real JSON-RPC 2.0 handshake returning 47 tools
+	// 1. ProbeWorkspaceConfigs without .agents/mcp.json -> auto-includes native zenit-ops and performs real JSON-RPC 2.0 handshake returning 48 tools
 	results := ProbeWorkspaceConfigs(context.Background(), repoDir, testBin, nil)
 	if len(results) != 1 {
 		t.Fatalf("expected 1 default probe result (zenit-ops), got %d: %+v", len(results), results)
@@ -1524,8 +1526,8 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 	if native.ProtocolVersion != protocolVersion {
 		t.Fatalf("expected protocolVersion %q, got %q", protocolVersion, native.ProtocolVersion)
 	}
-	if native.ToolCount != 47 || len(native.Tools) != 47 {
-		t.Fatalf("expected 47 tools from live JSON-RPC handshake, got toolCount=%d len=%d", native.ToolCount, len(native.Tools))
+	if native.ToolCount != 48 || len(native.Tools) != 48 {
+		t.Fatalf("expected 48 tools from live JSON-RPC handshake, got toolCount=%d len=%d", native.ToolCount, len(native.Tools))
 	}
 
 	// 2. Write .agents/mcp.json with zenit-ops + a broken server + an HTTP server, and test filterIDs
@@ -1560,8 +1562,8 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 	for _, r := range allRes {
 		byID[r.ID] = r
 	}
-	if !byID["zenit-ops"].OK || byID["zenit-ops"].ToolCount != 47 {
-		t.Fatalf("expected zenit-ops OK with 47 tools, got %+v", byID["zenit-ops"])
+	if !byID["zenit-ops"].OK || byID["zenit-ops"].ToolCount != 48 {
+		t.Fatalf("expected zenit-ops OK with 48 tools, got %+v", byID["zenit-ops"])
 	}
 	if byID["missing-bin"].OK || byID["missing-bin"].Error == "" || byID["missing-bin"].Tools == nil {
 		t.Fatalf("expected missing-bin failure with non-nil Tools slice, got %+v", byID["missing-bin"])
@@ -3079,6 +3081,60 @@ func handleRecalculate(w http.ResponseWriter, r *http.Request) {
 	}
 	if summary, _ := benchMap["summary"].(string); strings.TrimSpace(summary) == "" {
 		t.Fatalf("expected non-empty summary in benchmark report")
+	}
+
+	// 5a. zenit_graph_brief (default read-only mode)
+	briefMap, briefRaw, isErr := callToolJSON(8, "zenit_graph_brief", map[string]any{
+		"max_tokens": 650,
+	})
+	if isErr {
+		t.Fatalf("zenit_graph_brief failed: %s", briefRaw)
+	}
+	if md, _ := briefMap["briefMarkdown"].(string); !strings.Contains(md, "# Code Knowledge Graph") || !strings.Contains(md, "Architektur-Gesundheit") {
+		t.Fatalf("unexpected briefMarkdown: %q", md)
+	}
+	if grade, _ := briefMap["healthGrade"].(string); grade == "" {
+		t.Fatalf("expected non-empty healthGrade, got %#v", briefMap)
+	}
+	if estTokens, _ := briefMap["estimatedTokens"].(float64); int(estTokens) <= 0 {
+		t.Fatalf("expected positive estimatedTokens, got %#v", briefMap["estimatedTokens"])
+	}
+	if written, _ := briefMap["writtenPath"].(string); written != "" {
+		t.Fatalf("expected empty writtenPath when write_file=false, got %q", written)
+	}
+	briefFile := filepath.Join(repoDir, ".zenit-graph", "agent-brief.md")
+	if _, err := os.Stat(briefFile); !os.IsNotExist(err) {
+		t.Fatalf("expected %s not to exist when write_file=false", briefFile)
+	}
+
+	// 5b. zenit_graph_brief with write_file=true
+	briefWriteMap, briefWriteRaw, isErr := callToolJSON(9, "zenit_graph_brief", map[string]any{
+		"max_tokens": 800,
+		"write_file": true,
+	})
+	if isErr {
+		t.Fatalf("zenit_graph_brief(write_file=true) failed: %s", briefWriteRaw)
+	}
+	if written, _ := briefWriteMap["writtenPath"].(string); written != briefFile {
+		t.Fatalf("expected writtenPath=%q, got %q", briefFile, written)
+	}
+	diskBrief, err := os.ReadFile(briefFile)
+	if err != nil {
+		t.Fatalf("expected %s to exist after write_file=true: %v", briefFile, err)
+	}
+	if string(diskBrief) != briefWriteMap["briefMarkdown"].(string) {
+		t.Fatalf("written agent-brief.md does not match briefMarkdown")
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, ".claude")); !os.IsNotExist(err) {
+		t.Fatalf(".claude directory must NEVER be created")
+	}
+
+	// 5c. zenit_graph_brief validation error for negative max_tokens
+	_, briefErrText, isErr := callToolJSON(10, "zenit_graph_brief", map[string]any{
+		"max_tokens": -10,
+	})
+	if !isErr || !strings.Contains(briefErrText, "max_tokens") {
+		t.Fatalf("expected validation error for negative max_tokens, got isErr=%v text=%q", isErr, briefErrText)
 	}
 
 	_ = inWriter.Close()

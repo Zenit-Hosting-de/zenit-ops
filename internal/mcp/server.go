@@ -1018,7 +1018,7 @@ func init() {
 	toolCatalog = append(toolCatalog, graphV5Tools()...)
 }
 
-// Catalog returns metadata for all 47 native Zenit Ops MCP tools.
+// Catalog returns metadata for all 48 native Zenit Ops MCP tools.
 func Catalog() []ToolInfo {
 	out := make([]ToolInfo, len(toolCatalog))
 	for i, def := range toolCatalog {
@@ -1611,6 +1611,8 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 		return s.toolGraphRefactorPreview(rawArgs)
 	case "zenit_graph_benchmark":
 		return s.toolGraphBenchmark(rawArgs)
+	case "zenit_graph_brief":
+		return s.toolGraphBrief(rawArgs)
 	default:
 		return toolError(fmt.Sprintf("Unbekanntes Tool: %s", name))
 	}

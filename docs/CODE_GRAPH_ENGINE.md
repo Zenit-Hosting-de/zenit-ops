@@ -1,10 +1,10 @@
-# Code Knowledge Graph Engine v5 Architektur-Guide (`v1.7.0`)
+# Code Knowledge Graph Engine v5 Architektur-Guide (`v1.8.0`)
 
-Mit **`v1.7.0`** hebt **Zenit Ops** die vollständig lokal laufende **Code Knowledge Graph Engine (`internal/codegraph`)** auf **Version v5** (**0 LLM-Calls**, keine Python- oder externen Abhängigkeiten). Auf Basis des multi-core-parallelen, inkrementell gecachten v2-/v3-/v4-Fundaments (AST-/Multi-Language-Analyse, Git-Historien-Intelligenz, PageRank, Tarjan SCC, Blast-Radius, Smart Context Packer mit **70–90 % Token-Ersparnis**, emergente Communities mit Modularity $Q$, deklarative Architektur-Guardrails in `.agents/arch-rules.json`, zeitlicher Verlauf/Drift in `.zenit-graph/history.jsonl`, K-Hop Subgraph- & Mermaid/DOT/Markdown-Export, Hot `GraphIndex` `<0,1 ms`, GQL-Lite inkl. 8 Presets, Frontend↔Backend API Contract Drift Radar, Zero-LLM 5-Phasen-Planer, Multi-Path Call-Chain Tracer, Live Background Watcher, Background Intel Sweep Daemon & Federated Multi-Repo) führt **Graph Engine v5** fünf weitere Code-Intelligenz- & Performance-Module ein: **Semantische Code-Ähnlichkeit & Clone-Radar** (pure-Go TF-IDF + 5-Gramm FNV-1a Token-Shingles mit Inverted-Index Upper-Bound Pruning), **Git-Ref Architektur-Diff** (in-memory `git show <ref>:<file>` ohne Working-Tree-Checkout), **Symbol-Level Refactor-Vorschau** (Word-Boundary-Referenzkarte, Namenskonflikt-Detektor & Dry-Run-Umbenennung), **Autonomes Graph-to-Memory Auto-Learning** (idempotente Upserts in `internal/memory/Store` mit `source: "codegraph-auto"`) sowie den **Live Graph Engine Performance Benchmark** (Cold vs. Warm Incremental Build, Speedup, Cache-Hit-Rate, µs-Latenzen & Note `S–C`). Der native MCP-Server wächst damit auf **47 Live-Tools** (**24 Code-Graph-Tools**: 4 Core + 6 v2 + 5 v3 + 5 v4 + 4 neue v5-Tools).
+Mit **`v1.8.0`** erweitert **Zenit Ops** die vollständig lokal laufende **Code Knowledge Graph Engine (`internal/codegraph`)** um die **Autonomous Background Pipeline** sowie den token-budgetierten **Agent Brief** (**0 LLM-Calls**, keine Python- oder externen Abhängigkeiten). Auf Basis des multi-core-parallelen, inkrementell gecachten v2-/v3-/v4-/v5-Fundaments (AST-/Multi-Language-Analyse, Git-Historien-Intelligenz, PageRank, Tarjan SCC, Blast-Radius, Smart Context Packer mit **70–90 % Token-Ersparnis**, emergente Communities mit Modularity $Q$, deklarative Architektur-Guardrails in `.agents/arch-rules.json`, zeitlicher Verlauf/Drift in `.zenit-graph/history.jsonl`, K-Hop Subgraph- & Mermaid/DOT/Markdown-Export, Hot `GraphIndex` `<0,1 ms`, GQL-Lite inkl. 8 Presets, Frontend↔Backend API Contract Drift Radar, Zero-LLM 5-Phasen-Planer, Multi-Path Call-Chain Tracer, Semantische Code-Ähnlichkeit & Clone-Radar, In-Memory Git-Ref Architektur-Diff, Symbol-Level Refactor-Vorschau, Graph-to-Memory Auto-Learning, Live Performance Benchmark & Federated Multi-Repo) orchestriert die **Autonomous Background Pipeline** ab `v1.8.0` bei jedem Background-Sweep vollautomatisch: **Auto-Duplicate Clone Alerts**, **Auto-History-Snapshots** (`.zenit-graph/history.jsonl`), **Auto-Refresh von `.zenit-graph/agent-brief.md`** (~500–800 Tokens Sofort-Onboarding für AI-Agenten) und **automatisches idempotentes Graph-to-Memory LTM-Learning** (`source: "codegraph-auto"`). Der native MCP-Server wächst damit auf **48 Live-Tools** (**25 Code-Graph-Tools**: 4 Core + 6 v2 + 5 v3 + 5 v4 + 4 v5 + `zenit_graph_brief`).
 
 ```text
   ┌─────────────────────────────────────────────────────────────────────────────────┐
-  │                    ZENIT OPS v1.7.0 — CODE GRAPH ENGINE v5                      │
+  │                    ZENIT OPS v1.8.0 — CODE GRAPH ENGINE v5+                     │
   │                                                                                 │
   │  1. Multi-Core Parser   → Parallel Worker-Pool + SHA-256/mtime Cache (.json)    │
   │  2. Deep Call-Graph     → CALLS, IMPORTS, INJECTS (Angular DI), USES_TYPE, TEST │
@@ -18,12 +18,12 @@ Mit **`v1.7.0`** hebt **Zenit Ops** die vollständig lokal laufende **Code Knowl
   │ 10. Planner & Chains    → Zero-LLM 5-Phasen-Planer & Multi-Path Call-Chains     │
   │ 11. Similarity & Diff   → TF-IDF + 5-Gramm Clones & In-Memory Git-Ref Arch Diff │
   │ 12. Refactor, Mem, Bench→ Symbol-Refactor-Preview, Auto-Memory & Live Benchmark │
-  │ 13. Live Daemons & Multi→ Watcher, Bg Intel Sweep (intel_digest) & Federated    │
-  │ 14. Interfaces          → /graph UI (7 Tabs) · 24 Graph MCPs (47 ges.) · 13 CLIs│
+  │ 13. Autonomous Pipeline → Auto-Clones, Auto-History, agent-brief.md & Auto-LTM  │
+  │ 14. Interfaces          → /graph UI (7 Tabs) · 25 Graph MCPs (48 ges.) · 14 CLIs│
   └─────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-> **Strikte Schutzgarantie:** Die gesamte Graph Engine v5 (Parser, inkrementeller Cache, Background Watcher, Startup Pre-Warm, Background Intel Sweep Daemon, GQL-Lite, Contract-Drift-Radar, Task-Planer, Call-Chain-Tracer, Semantic Similarity & Clone-Radar, In-Memory Git-Ref Architektur-Diff, Symbol-Refactor-Preview, Graph-to-Memory Auto-Learning, Live Performance Benchmark, Context Packer, Community-Detector, Architektur-Guardrails, History-Tracker, Diagramm-Exporter, Federated Builder, REST-API, MCP-Tools und CLI) respektiert `config.IsProtectedClaudePath` strikt. Bestehende **`.claude/`-Verzeichnisse und `CLAUDE.md`-Dateien** werden niemals gelesen, indiziert oder verändert. Eigene Artefakte landen ausschließlich in `.zenit-graph/` (`graph.json`, `GRAPH_REPORT.md`, `cache.json`, `history.jsonl`, `intel_digest.json`) sowie optional `.agents/arch-rules.json` und `.agents/memory.md`.
+> **Strikte Schutzgarantie:** Die gesamte Graph Engine (Parser, inkrementeller Cache, Background Watcher, Startup Pre-Warm, Autonomous Background Pipeline inkl. Auto-Duplicate-Alerts, Auto-History, Auto-`agent-brief.md` & Auto-LTM-Learning, GQL-Lite, Contract-Drift-Radar, Task-Planer, Call-Chain-Tracer, Semantic Similarity & Clone-Radar, In-Memory Git-Ref Architektur-Diff, Symbol-Refactor-Preview, Graph-to-Memory Auto-Learning, Live Performance Benchmark, Agent Brief, Context Packer, Community-Detector, Architektur-Guardrails, History-Tracker, Diagramm-Exporter, Federated Builder, REST-API, MCP-Tools und CLI) respektiert `config.IsProtectedClaudePath` strikt. Bestehende **`.claude/`-Verzeichnisse und `CLAUDE.md`-Dateien** werden niemals gelesen, indiziert oder verändert. Eigene Artefakte landen ausschließlich in `.zenit-graph/` (`graph.json`, `GRAPH_REPORT.md`, `cache.json`, `history.jsonl`, `intel_digest.json`, `agent-brief.md`) sowie optional `.agents/arch-rules.json` und `.agents/memory.md`.
 
 ---
 
@@ -294,13 +294,18 @@ Das Ergebnis (`GQLResult`) liefert neben `nodes`, `totalMatch`, `parsedTerms`, `
 
 ---
 
-## 18. Autonomous Background Graph Intelligence Sweep Daemon (`v1.6.0`)
+## 18. Autonomous Background Pipeline & Graph Intelligence Sweep Daemon (`v1.6.0` → `v1.8.0`)
 
-In `internal/codegraph/bg_intel.go` arbeitet Graph Engine v4 proaktiv im Hintergrund, sodass Architektur-Probleme bereits sichtbar sind, bevor ein Agent oder Entwickler überhaupt danach fragt:
+In `internal/codegraph/bg_intel.go` arbeitet die Graph Engine proaktiv im Hintergrund, sodass Architektur-Probleme, Clone-Risiken, Drift-Verläufe, Agent-Orientierung und Langzeit-Speicher bereits aktuell sind, bevor ein Agent oder Entwickler danach fragt:
 
 - **Leerlauf-freier Background-Loop (`Engine.StartBackgroundIntelLoop`)**: Läuft als abbrechbare Background-Goroutine im Server (Standard-Intervall `60 s`) über alle aktiven Workspaces & Layer aus `collectWatchTargets()`. Ein Sweep wird nur ausgelöst, wenn sich der Graph-Zeitstempel (`GeneratedAt`) seit dem letzten Durchlauf geändert hat — **0 % verschwendete CPU im Leerlauf**.
 - **Einheitlicher Intel-Digest (`.zenit-graph/intel_digest.json`)**: `Engine.RunBackgroundIntelSweep` bündelt Architektur-Health (`A–F`), Community-Modularity $Q$, Guardrail-Compliance (`%`), API-Contract-Coverage (`%`), History-Drift der letzten Checkpoints und bis zu `10` **ungetestete zentrale Hotspots (`untestedHotspots`)** im Arbeitsspeicher (**O(1)-Lookup** via `Engine.GetBackgroundIntel`) und persistiert das Ergebnis atomar nach **`.zenit-graph/intel_digest.json`** (mit striktem `.claude/`-Schutz).
-- **Proaktive Alerts (`BackgroundAlert`)**: Meldet automatisch priorisierte Warnungen (`critical`, `warning`, `info`) für die Kategorien **`cycle`**, **`contract_drift`**, **`untested_hotspot`**, **`guardrail`** und **`health_drop`** — kritische Alerts werden zusätzlich live auf den Zenit Event-Bus publiziert.
+- **Proaktive Alerts (`BackgroundAlert`)**: Meldet automatisch priorisierte Warnungen (`critical`, `warning`, `info`) für die Kategorien **`cycle`**, **`contract_drift`**, **`untested_hotspot`**, **`guardrail`**, **`health_drop`** und neu ab `v1.8.0` **`duplicate_clone`** — kritische Alerts werden zusätzlich live auf den Zenit Event-Bus publiziert.
+- **4-stufige Autonomous Background Pipeline (`v1.8.0`)**: Bei jedem ausgelösten Background-Sweep automatisiert die Engine zusätzlich vier zentrale Hygiene- & Agent-Onboarding-Schritte (allesamt mit **0 LLM-Calls** und striktem `.claude/`-Schutz):
+  1. **Auto-Duplicate Clone Alerts**: Führt den pure-Go Duplikat-/Clone-Scanner (`DetectDuplicates`) im Sweep aus und erzeugt automatisch proaktive Clone-Alerts bei neu erkannten Near-Duplicate-/Copy-Paste-Paaren.
+  2. **Auto-History-Snapshots**: Schreibt automatisch einen konsistenten Architektur-Checkpoint in **`.zenit-graph/history.jsonl`**, damit Drift-Trends und Health-Regressionen lückenlos über die Zeit verfolgt werden.
+  3. **Auto-Refresh von `.zenit-graph/agent-brief.md`**: Generiert und aktualisiert atomar den kompakten, token-budgetierten Agent-Orientierungs-Brief (~500–800 Tokens), sodass jeder neue KI-Agent beim Start sofort aktuelle Architektur-Fakten vorfindet.
+  4. **Automatisches idempotentes Graph-to-Memory LTM-Learning**: Synchronisiert strukturelle Erkenntnisse (God Nodes, Subsystem-Kopplung, API-Contracts, Hotspots/Testlücken, Zyklen & Guardrails) vollautomatisch und **100 % idempotent** (`source: "codegraph-auto"`) in den Workspace-Langzeit-Speicher (`internal/memory/Store` + `.agents/memory.md`).
 
 ---
 
@@ -366,9 +371,19 @@ Mit **`SyncGraphToMemory`** (`internal/codegraph/memory_sync.go`) schließt Grap
 
 ---
 
-## 24. WebUI (`/graph`) im Überblick (7 Tabs)
+## 24. Token-Budgeted Agent Brief (`.zenit-graph/agent-brief.md` — `v1.8.0`)
 
-Die Oberfläche unter **`/graph`** bündelt alle Funktionen der Graph Engine v2, v3, v4 und v5 in **7 aufgeräumten Tabs**:
+Mit **`GenerateAgentBrief`** & **`WriteAgentBriefFile`** (`internal/codegraph/agent_brief.go`) destilliert Zenit Ops den gesamten Code Knowledge Graph mit **0 LLM-Calls** in ein ultrakompaktes Markdown-Orientierungs-Briefing für den sofortigen Einstieg von KI-Coding-Agenten:
+
+- **Konfigurierbares Token-Budget (`250–4.000` Tokens, Standard `800`)**: Kompakt genug (~500–800 Tokens), um direkt in jeden System-/Task-Prompt geladen zu werden, ohne das Kontextfenster zu belasten.
+- **Vollständige Architektur-Essenz (`AgentBriefReport`)**: Enthält Umfang (`totalFiles`, `totalNodes`, `totalEdges`), Architektur-Gesundheit (`healthScore`/`healthGrade`), Modularity $Q$, Zyklenzahl, API-Contract-Coverage (`%`), Guardrail-Compliance, **Top-6 God Nodes** (inkl. PageRank, Grad & Subsystem), **wichtigste Subsysteme** (`Ca`/`Ce`/`I` & Top-Hub), **aktive Architektur-Warnungen** (Zyklen, defekte API-Calls, Guardrail-Verstöße, ungetestete Hotspots) sowie empfohlene Graph-MCP-Tools (`zenit_graph_context_pack`, `zenit_graph_plan`, `zenit_graph_impact`, `zenit_graph_refactor_preview`).
+- **Atomare Persistierung & Auto-Refresh**: Optional per `--write` (CLI), `?write=true` (REST), `write: true` (MCP) sowie vollautomatisch in jedem Durchlauf der **Autonomous Background Pipeline** atomar nach **`.zenit-graph/agent-brief.md`** geschrieben — geschützte `.claude/`-Pfade werden strikt mit `403 Forbidden` / `ErrProtectedPath` abgewiesen.
+
+---
+
+## 25. WebUI (`/graph`) im Überblick (7 Tabs)
+
+Die Oberfläche unter **`/graph`** bündelt alle Funktionen der Graph Engine v2, v3, v4, v5 und `v1.8.0` in **7 aufgeräumten Tabs**:
 
 1. **Code Knowledge Graph**:
    - **Live-Watcher & Build-Stats Strip**: Zeigt Live-Status (`Live-Watcher aktiv` / `Pausiert`), Cache-Hit-Rate (`%`), letzte Build-Dauer (`ms` + `Inkrementell`-Hinweis), Architektur-Note (`A–F`), **Watcher An/Aus**, **Jetzt synchronisieren** und bei Multi-Repo-Workspaces den **Federated Multi-Repo Drawer** (inkl. Cross-Layer Links & Unified-Canvas-Umschalter).
@@ -387,8 +402,8 @@ Die Oberfläche unter **`/graph`** bündelt alle Funktionen der Graph Engine v2,
    - **GQL-Abfrage**: Strukturierte GQL-Lite-Eingabezeile, alle **8 kuratierten Backend-Presets**, Mikrosekunden-Latenz-Badge (`µs`), geparste Terme, Ergebnistabelle mit Klick-Inspektion und synchronisierter Canvas-Markierung (`gh-highlight-bar`).
    - **API-Contract-Drift**: Contract-Note (`A–F`), Abdeckung (`%`), hervorgehobene Tabelle defekter Frontend-API-Calls mit **„Im Graph zeigen“**, aufklappbare ungenutzte Backend-Routen und durchsuchbare Matched-Contracts-Matrix.
    - **KI-Aufgaben-Planer**: Zero-LLM 5-Phasen-Ausführungsplan mit Risiko-Bewertung, Co-Change-Checkliste, kopierbaren Verifikationsbefehlen und Plan-Markdown-Export.
-   - **Background-Intel & Call-Chains**: Kontinuierlicher Background-Intel-Digest (`.zenit-graph/intel_digest.json`, proaktive Alerts, ungetestete Hotspots, Sofort-Sweep) sowie **Multi-Path Call-Chain Tracer** (1–5 Pfade, Pfad-Flow-Visualisierung, Canvas-Highlight & `.mmd`-Mermaid-Export).
-5. **Similarity, Diff & Bench (`<app-graph-v5-lab>` — neu in `v1.7.0`)**:
+   - **Background-Intel & Call-Chains**: Kontinuierlicher Background-Intel-Digest (`.zenit-graph/intel_digest.json`, proaktive Alerts inkl. Auto-Clone-Alerts, ungetestete Hotspots, Sofort-Sweep) sowie **Multi-Path Call-Chain Tracer** (1–5 Pfade, Pfad-Flow-Visualisierung, Canvas-Highlight & `.mmd`-Mermaid-Export).
+5. **Similarity, Diff & Bench (`<app-graph-v5-lab>` — `v1.7.0`)**:
    - **Ähnlichkeit & Clone-Radar**: Semantische Dateisuche (Auto-Fokus aus ausgewähltem Graph-Knoten, Ähnlichkeits-Meter, gemeinsame Tokens & Shingles, 1-Klick-Sprung in den Graph) sowie Workspace-weiter Duplikat-/Clone-Scanner mit konfigurierbarem Schwellenwert (`45 %–75 %`).
    - **Git-Ref Architektur-Diff**: Schnell-Presets (`HEAD~1`, `HEAD~5`, `HEAD`, `main`) + beliebige Git-Refs/Tags, Symbol-/Komplexitäts-/Zyklus-/Routen-Deltas und Risiko-Score ohne Working-Tree-Änderung.
    - **Symbol-Refactor-Vorschau**: Word-Boundary-Referenzkarte, Namenskonflikt-Alarm, zeilenweise Vorher-/Nachher-Dry-Run-Snippets, Blast-Radius-Dateien & empfohlene Tests.
@@ -398,9 +413,9 @@ Die Oberfläche unter **`/graph`** bündelt alle Funktionen der Graph Engine v2,
 
 ---
 
-## 25. Alle 24 Code-Graph MCP-Tools (47 Live-MCP-Tools gesamt)
+## 26. Alle 25 Code-Graph MCP-Tools (48 Live-MCP-Tools gesamt)
 
-Über `zenit-ops mcp` stehen externen AI-Agenten (**Antigravity, Claude Code, Codex, Gemini CLI, Cursor**) alle **24 Code-Graph-Tools** (4 Core + 6 Engine v2 + 5 Engine v3 + 5 Engine v4 + 4 neue Engine-v5-Tools) als native JSON-RPC-2.0-Tools zur Verfügung:
+Über `zenit-ops mcp` stehen externen AI-Agenten (**Antigravity, Claude Code, Codex, Gemini CLI, Cursor**) alle **25 Code-Graph-Tools** (4 Core + 6 Engine v2 + 5 Engine v3 + 5 Engine v4 + 4 Engine v5 + 1 `v1.8.0` Agent Brief) als native JSON-RPC-2.0-Tools zur Verfügung:
 
 ### 4 Core-Graph-Tools
 | MCP-Tool | Zweck | Parameter |
@@ -435,19 +450,20 @@ Die Oberfläche unter **`/graph`** bündelt alle Funktionen der Graph Engine v2,
 | `zenit_graph_gql` | Führt strukturierte GQL-Lite-Abfragen in Mikrosekunden aus inkl. Trefferknoten, induzierter Kanten & allen 8 kuratierten Presets | `query` (`string`, optional — leer liefert Top-PageRank-Knoten + Presets) |
 | `zenit_graph_contracts` | Frontend↔Backend API Contract Drift Radar (defekte Frontend-Aufrufe, ungenutzte Backend-Routen, gematchte Contracts, Coverage `%` & Note `A–F`) | *(keine)* |
 | `zenit_graph_plan` | Zero-LLM abhängigkeitsgeordneter 5-Phasen-Implementierungs- & Testplan inkl. Risiko-Score, Co-Change-Checkliste, Befehlen & `planMarkdown` | `task` (erforderlich), `focusFiles` (`string[]`, optional), `maxSteps` (`3–20`, Standard `10`) |
-| `zenit_graph_alerts` | Führt einen vereinheitlichten Background-Intel-Sweep aus und liefert proaktive Architektur-Alerts, ungetestete Hotspots sowie Health-, Guard- & Contract-Scores | `refresh` (`bool`, optional, Standard `false`) |
+| `zenit_graph_alerts` | Führt einen vereinheitlichten Background-Intel-Sweep aus und liefert proaktive Architektur-Alerts (inkl. Clone-Alerts), ungetestete Hotspots sowie Health-, Guard- & Contract-Scores | `refresh` (`bool`, optional, Standard `false`) |
 | `zenit_graph_callchain` | Verfolgt bis zu `5` distinkte kürzeste/alternative Call-Chains zwischen zwei Dateien, Symbolen oder Routen inkl. Mermaid-Diagramm | `from`, `to` (erforderlich), `maxPaths` (`1–5`, Standard `3`), `maxHops` (`1–10`, Standard `6`) |
 
-### 4 Neue Engine-v5-Tools (`v1.7.0`)
+### 4 Engine-v5-Tools (`v1.7.0`) + Agent Brief (`v1.8.0`)
 | MCP-Tool | Zweck | Parameter |
 | --- | --- | --- |
 | `zenit_graph_similar` | Semantische Code-Ähnlichkeit (TF-IDF + 5-Gramm FNV-1a Token-Shingles) für eine Zieldatei **oder** Repository-weiter Near-Duplicate-/Clone-Scan | `file` (`string`, optional), `duplicates` (`bool`, optional), `min_similarity` (`0.0–1.0`, Standard `0.50`), `limit` (`int`, Standard `15`) |
 | `zenit_graph_git_diff` | Struktureller In-Memory Git-Architektur-Diff gegen eine beliebige Git-Referenz (Symbole, Komplexität, Zyklen, API-Routen & Risiko-Score ohne Checkout) | `base_ref` (`string`, optional, Standard `HEAD~1`) |
 | `zenit_graph_refactor_preview` | Repository-weite Word-Boundary-Referenzkarte, Namenskonflikt-Detektor, Dry-Run-Umbenennungsvorschau, Blast-Radius & empfohlene Tests | `symbol` (`string`, erforderlich), `new_name` (`string`, optional) |
 | `zenit_graph_benchmark` | Live End-to-End Performance-Benchmark (Cold- vs. Warm-Build-ms, Speedup, Cache-Hit-Rate, µs-Abfragelatenzen, Heap-KB & Note `S–C`) | *(keine)* |
+| `zenit_graph_brief` | **(`v1.8.0`)** Erzeugt den kompakten, token-budgetierten Agent-Orientierungs-Brief (0 LLM-Calls) inkl. Health, God Nodes, Subsystemen & Warnungen und schreibt optional `.zenit-graph/agent-brief.md` | `max_tokens` (`int`, optional, `250–4000`, Standard `800`), `write` (`bool`, optional, Standard `false`) |
 
-### Gesamtübersicht aller 47 nativen MCP-Tools (`v1.7.0`)
-- **Code Knowledge Graph (24)**: `zenit_graph_query`, `zenit_graph_path`, `zenit_graph_explain`, `zenit_graph_report`, `zenit_graph_impact`, `zenit_graph_diff_impact`, `zenit_graph_context_pack`, `zenit_graph_analytics`, `zenit_graph_symbol`, `zenit_graph_hotspots`, `zenit_graph_subgraph`, `zenit_graph_arch_check`, `zenit_graph_communities`, `zenit_graph_history`, `zenit_graph_export`, `zenit_graph_gql`, `zenit_graph_contracts`, `zenit_graph_plan`, `zenit_graph_alerts`, `zenit_graph_callchain`, **`zenit_graph_similar`**, **`zenit_graph_git_diff`**, **`zenit_graph_refactor_preview`**, **`zenit_graph_benchmark`**
+### Gesamtübersicht aller 48 nativen MCP-Tools (`v1.8.0`)
+- **Code Knowledge Graph (25)**: `zenit_graph_query`, `zenit_graph_path`, `zenit_graph_explain`, `zenit_graph_report`, `zenit_graph_impact`, `zenit_graph_diff_impact`, `zenit_graph_context_pack`, `zenit_graph_analytics`, `zenit_graph_symbol`, `zenit_graph_hotspots`, `zenit_graph_subgraph`, `zenit_graph_arch_check`, `zenit_graph_communities`, `zenit_graph_history`, `zenit_graph_export`, `zenit_graph_gql`, `zenit_graph_contracts`, `zenit_graph_plan`, `zenit_graph_alerts`, `zenit_graph_callchain`, `zenit_graph_similar`, `zenit_graph_git_diff`, `zenit_graph_refactor_preview`, `zenit_graph_benchmark`, **`zenit_graph_brief`**
 - **Browser, E2E-QA & Audits (9)**: `zenit_browser_navigate`, `zenit_browser_dom`, `zenit_browser_click`, `zenit_browser_type`, `zenit_browser_eval`, `zenit_browser_screenshot`, `zenit_browser_console`, `zenit_browser_test`, `zenit_browser_audit`
 - **DevStack, Worktrees & EnvVault (5)**: `zenit_service_list`, `zenit_service_logs`, `zenit_worktree_list`, `zenit_worktree_create`, `zenit_env_check`
 - **API Endpoint Studio (2)**: `zenit_api_routes`, `zenit_api_request`
@@ -458,7 +474,7 @@ Die Oberfläche unter **`/graph`** bündelt alle Funktionen der Graph Engine v2,
 
 ---
 
-## 26. REST-API-Referenz (Graph Engine v2, v3, v4 & v5)
+## 27. REST-API-Referenz (Graph Engine v2, v3, v4, v5 & `v1.8.0`)
 
 | Methode & Pfad | Funktion |
 | --- | --- |
@@ -483,22 +499,23 @@ Die Oberfläche unter **`/graph`** bündelt alle Funktionen der Graph Engine v2,
 | `GET /api/workspaces/{id}/graph/contracts` | **(v4)** Frontend↔Backend API Contract Drift Radar (`brokenCalls`, `unusedRoutes`, `matchedContracts`, `coveragePercent`, `healthGrade`, `?layer=...`) |
 | `POST /api/workspaces/{id}/graph/plan` | **(v4)** Zero-LLM 5-Phasen-Implementierungs- & Testplan (`task`, `focusFiles`, `maxSteps`, optional `layer`) |
 | `POST /api/workspaces/{id}/graph/callchain` | **(v4)** Multi-Path Call-Chain Tracer (`from`, `to`, `maxPaths`, `maxHops`, optional `layer`) inkl. Mermaid |
-| `GET /api/workspaces/{id}/graph/intel` | **(v4)** Liefert den Background-Intel-Digest aus dem Cache oder erzwingt einen frischen Sweep (`?refresh=true&layer=...`) |
+| `GET /api/workspaces/{id}/graph/intel` | **(v4/v1.8.0)** Liefert den Background-Intel-Digest aus dem Cache oder erzwingt einen frischen Autonomous-Pipeline-Sweep (`?refresh=true&layer=...`) |
 | `GET /api/workspaces/{id}/graph/similar?file=...&limit=10` | **(v5)** Semantische & strukturelle Datei-Ähnlichkeit (TF-IDF + 5-Gramm FNV-1a Token-Shingles, `?layer=...`) |
 | `GET /api/workspaces/{id}/graph/duplicates?minSimilarity=0.50&limit=25` | **(v5)** Workspace-weiter Duplikat- & Clone-Radar mit Inverted-Index Upper-Bound Pruning (`?layer=...`) |
 | `GET /api/workspaces/{id}/graph/git-diff?base=HEAD~1` | **(v5)** In-Memory Git-Ref Architektur-Diff (`git show <ref>:<file>`) mit Symbol-, Komplexitäts-, Zyklus- & Routen-Deltas (`?layer=...`) |
 | `POST /api/workspaces/{id}/graph/refactor-preview` | **(v5)** Symbol-Level Refactor-Vorschau (`symbol`, optional `newName`, `layer`) inkl. Word-Boundary-Referenzen, Namenskonflikt-Prüfung & Dry-Run |
 | `POST /api/workspaces/{id}/graph/memory-sync` | **(v5)** Idempotentes Graph-to-Memory Auto-Learning in `internal/memory/Store` (`source: "codegraph-auto"`, optional `layer`) |
 | `POST /api/workspaces/{id}/graph/benchmark` | **(v5)** Live End-to-End Graph Engine Benchmark (Cold vs. Warm Build, Speedup, µs-Latenzen, Heap-KB & Note `S–C`, optional `layer`) |
+| `GET /api/workspaces/{id}/graph/brief?maxTokens=800&write=true` | **(`v1.8.0`)** Erzeugt den kompakten `AgentBriefReport` (`?maxTokens=800`, `?write=true\|1` schreibt `.zenit-graph/agent-brief.md`, `?layer=...`, `403 Forbidden` bei `.claude/`) |
 | `GET /api/graph/watcher/status` | Live-Status des Background Graph Watchers (Repos, Auto-Builds, Cache-Hit-Rate, Laufzeit) |
 | `POST /api/graph/watcher/toggle` | Aktiviert oder pausiert den Background Graph Watcher (`{ "enabled": true\|false }`) |
 | `POST /api/workspaces/{id}/graph/watcher/sync` | Löst sofort eine inkrementelle Synchronisation des Workspace-Graphen aus |
 
 ---
 
-## 27. CLI-Referenz (13 Graph-Kommandos: v2, v3, v4 & v5)
+## 28. CLI-Referenz (14 Graph-Kommandos: v2, v3, v4, v5 & `v1.8.0`)
 
-Alle Kernfunktionen der Graph Engine v2, v3, v4 und v5 stehen direkt im Terminal, in CI-Pipelines und für Git-Hooks bereit:
+Alle Kernfunktionen der Graph Engine stehen direkt im Terminal, in CI-Pipelines und für Git-Hooks bereit:
 
 ```bash
 # 1. Knowledge Graph lokal bauen / aktualisieren (inkrementell via .zenit-graph/cache.json)
@@ -557,5 +574,9 @@ zenit-ops graph-diff /pfad/zum/repo --base main --json
 # 13. (v5) Live End-to-End Performance-Benchmark der Graph Engine (Cold vs. Warm, µs, Note S–C)
 zenit-ops graph-bench /pfad/zum/repo
 zenit-ops graph-bench /pfad/zum/repo --json
+
+# 14. (v1.8.0) Token-budgetierten Agent-Brief erzeugen & optional nach .zenit-graph/agent-brief.md schreiben
+zenit-ops graph-brief /pfad/zum/repo --tokens 800 --write
+zenit-ops graph-brief /pfad/zum/repo --tokens 600 --json
 ```
 

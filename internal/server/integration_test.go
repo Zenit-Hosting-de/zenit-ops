@@ -703,11 +703,11 @@ func TestIntegrationFullWorkstationAPI(t *testing.T) {
 		t.Fatalf("expected 0 automation schedules after delete, got %d", len(listAutoAfter.Schedules))
 	}
 
-	// 11. GET /api/mcp/info -> returns all 47 MCP tools (including 4 new Graph Engine v5 tools) and all 5 client config snippets
+	// 11. GET /api/mcp/info -> returns all 48 MCP tools (including Graph Engine v5 & v1.8.0 brief tools) and all 5 client config snippets
 	mcpRaw := env.doJSON(t, http.MethodGet, "/api/mcp/info?workspaceId="+wsID, nil, http.StatusOK)
 	mcpInfo := decodeJSON[mcp.Info](t, mcpRaw)
-	if len(mcpInfo.Tools) != 47 {
-		t.Fatalf("expected 47 MCP tools, got %d", len(mcpInfo.Tools))
+	if len(mcpInfo.Tools) != 48 {
+		t.Fatalf("expected 48 MCP tools, got %d", len(mcpInfo.Tools))
 	}
 	toolSet := make(map[string]bool, len(mcpInfo.Tools))
 	for _, tool := range mcpInfo.Tools {
@@ -748,6 +748,7 @@ func TestIntegrationFullWorkstationAPI(t *testing.T) {
 		"zenit_graph_plan",
 		"zenit_graph_alerts",
 		"zenit_graph_callchain",
+		"zenit_graph_brief",
 	}
 	for _, name := range wantTools {
 		if !toolSet[name] {

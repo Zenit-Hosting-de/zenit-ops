@@ -232,3 +232,53 @@ func (s *Server) handleGraphBenchmark(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, report)
 }
+
+// --- v1.8.0: Autonomous Agent Brief ---
+
+func (s *Server) handleGraphBrief(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+
+	maxTokens := 800
+	if rawTokens := strings.TrimSpace(r.URL.Query().Get("maxTokens")); rawTokens != "" {
+		if parsed, err := strconv.Atoi(rawTokens); err == nil && parsed > 0 {
+			maxTokens = parsed
+		}
+	}
+
+	rawWrite := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("write")))
+	shouldWrite := rawWrite == "true" || rawWrite == "1"
+
+	layerID := strings.TrimSpace(r.URL.Query().Get("layer"))
+	rootPath, err := resolveGraphRepoPath(ws, layerID)
+	if err != nil {
+		writeGraphLoadErr(w, err)
+		return
+	}
+	if config.IsProtectedClaudePath(filepath.Join(rootPath, ".zenit-graph")) {
+		writeGraphLoadErr(w, config.ErrProtectedPath)
+		return
+	}
+
+	g, idx, err := s.graphEngine().GetIndexed(rootPath)
+	if err != nil {
+		writeGraphLoadErr(w, err)
+		return
+	}
+
+	report := codegraph.GenerateAgentBrief(g, idx, rootPath, maxTokens)
+	if shouldWrite {
+		writtenPath, err := codegraph.WriteAgentBriefFile(rootPath, report)
+		if err != nil {
+			writeGraphLoadErr(w, err)
+			return
+		}
+		report.WrittenPath = writtenPath
+	}
+
+	writeJSON(w, http.StatusOK, report)
+}
+

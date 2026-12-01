@@ -406,9 +406,101 @@ func TestRun_GraphV5Bench(t *testing.T) {
 	}
 }
 
-func TestRun_GraphV5HelpDocumentsCommandsAnd47Tools(t *testing.T) {
+func TestRun_GraphV5Brief(t *testing.T) {
+	repo := createGraphV5TestRepo(t, false)
+	dataDir := t.TempDir()
+
+	// 1. Human-readable Markdown brief output
+	var out, errBuf bytes.Buffer
+	handled, code := Run([]string{"graph-brief", repo, "--tokens", "700"}, &out, &errBuf, "1.8.0", dataDir)
+	if !handled || code != 0 {
+		t.Fatalf("graph-brief failed: handled=%v code=%d stderr=%q", handled, code, errBuf.String())
+	}
+	text := out.String()
+	for _, want := range []string{
+		"# Code Knowledge Graph",
+		"Architektur-Gesundheit",
+		"Guardrails",
+		"zenit_graph_context_pack",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("graph-brief human output missing %q:\n%s", want, text)
+		}
+	}
+
+	// Ensure --write was NOT set so .zenit-graph/agent-brief.md does not exist yet
+	briefPath := filepath.Join(repo, ".zenit-graph", "agent-brief.md")
+	if _, err := os.Stat(briefPath); !os.IsNotExist(err) {
+		t.Fatalf("expected %s not to exist without --write", briefPath)
+	}
+
+	// 2. JSON output without --write
+	var jsonOut, jsonErr bytes.Buffer
+	handled, code = Run([]string{"graph-brief", repo, "--tokens=600", "--json"}, &jsonOut, &jsonErr, "1.8.0", dataDir)
+	if !handled || code != 0 {
+		t.Fatalf("graph-brief --json failed: handled=%v code=%d stderr=%q", handled, code, jsonErr.String())
+	}
+	var briefReport codegraph.AgentBriefReport
+	if err := json.Unmarshal(jsonOut.Bytes(), &briefReport); err != nil {
+		t.Fatalf("unmarshal AgentBriefReport JSON: %v\n%s", err, jsonOut.String())
+	}
+	if briefReport.TotalFiles == 0 || briefReport.TotalNodes == 0 || briefReport.HealthGrade == "" || briefReport.EstimatedTokens <= 0 {
+		t.Fatalf("unexpected AgentBriefReport: %+v", briefReport)
+	}
+	if strings.TrimSpace(briefReport.BriefMarkdown) == "" || strings.TrimSpace(briefReport.Summary) == "" {
+		t.Fatalf("expected non-empty briefMarkdown and summary: %+v", briefReport)
+	}
+	if briefReport.WrittenPath != "" {
+		t.Fatalf("expected empty writtenPath without --write, got %q", briefReport.WrittenPath)
+	}
+
+	// 3. --write + --json writes .zenit-graph/agent-brief.md and sets writtenPath
+	var writeOut, writeErr bytes.Buffer
+	handled, code = Run([]string{"graph-brief", repo, "--tokens", "800", "--write", "--json"}, &writeOut, &writeErr, "1.8.0", dataDir)
+	if !handled || code != 0 {
+		t.Fatalf("graph-brief --write --json failed: handled=%v code=%d stderr=%q", handled, code, writeErr.String())
+	}
+	var writtenReport codegraph.AgentBriefReport
+	if err := json.Unmarshal(writeOut.Bytes(), &writtenReport); err != nil {
+		t.Fatalf("unmarshal written AgentBriefReport JSON: %v\n%s", err, writeOut.String())
+	}
+	if writtenReport.WrittenPath != briefPath {
+		t.Fatalf("expected writtenPath=%q, got %q", briefPath, writtenReport.WrittenPath)
+	}
+	diskBytes, err := os.ReadFile(briefPath)
+	if err != nil {
+		t.Fatalf("expected %s to be written on disk: %v", briefPath, err)
+	}
+	if string(diskBytes) != writtenReport.BriefMarkdown {
+		t.Fatalf("disk agent-brief.md does not match report BriefMarkdown")
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".claude")); !os.IsNotExist(err) {
+		t.Fatalf(".claude directory must NEVER be created")
+	}
+
+	// 4. Help & validation errors
+	var helpOut, helpErr bytes.Buffer
+	handled, code = Run([]string{"graph-brief", "--help"}, &helpOut, &helpErr, "1.8.0", dataDir)
+	if !handled || code != 0 || !strings.Contains(helpOut.String(), "zenit-ops graph-brief") {
+		t.Fatalf("graph-brief --help unexpected: handled=%v code=%d out=%q", handled, code, helpOut.String())
+	}
+
+	var badTokOut, badTokErr bytes.Buffer
+	handled, code = Run([]string{"graph-brief", repo, "--tokens", "0"}, &badTokOut, &badTokErr, "1.8.0", dataDir)
+	if !handled || code != 2 {
+		t.Fatalf("expected exit 2 for --tokens 0, got handled=%v code=%d", handled, code)
+	}
+
+	var badFlagOut, badFlagErr bytes.Buffer
+	handled, code = Run([]string{"graph-brief", "--unknown-flag"}, &badFlagOut, &badFlagErr, "1.8.0", dataDir)
+	if !handled || code != 2 {
+		t.Fatalf("expected exit 2 for unknown flag, got handled=%v code=%d", handled, code)
+	}
+}
+
+func TestRun_GraphV5HelpDocumentsCommandsAnd48Tools(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	handled, code := Run([]string{"help"}, &stdout, &stderr, "1.7.0", t.TempDir())
+	handled, code := Run([]string{"help"}, &stdout, &stderr, "1.8.0", t.TempDir())
 	if !handled || code != 0 {
 		t.Fatalf("help failed: handled=%v code=%d stderr=%q", handled, code, stderr.String())
 	}
@@ -417,7 +509,8 @@ func TestRun_GraphV5HelpDocumentsCommandsAnd47Tools(t *testing.T) {
 		"zenit-ops graph-similar",
 		"zenit-ops graph-diff",
 		"zenit-ops graph-bench",
-		"47 Tools",
+		"zenit-ops graph-brief",
+		"48 Tools",
 		"Graph Intelligence v2/v3/v4/v5",
 	} {
 		if !strings.Contains(out, want) {

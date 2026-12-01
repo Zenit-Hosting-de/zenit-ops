@@ -22,7 +22,7 @@ import (
 
 const defaultDaemonPort = 3333
 
-// Run dispatches Zenit Ops CLI subcommands (doctor, graph, graph-impact, graph-health, graph-pack, graph-guard, graph-export, graph-history, graph-query, graph-contracts, graph-plan, graph-similar, graph-diff, graph-bench, optimize, init-ai, handoff, env-check, worktree, api-routes, audit, mcp, mcp-config, mcp-probe, help / --help-cli).
+// Run dispatches Zenit Ops CLI subcommands (doctor, graph, graph-impact, graph-health, graph-pack, graph-guard, graph-export, graph-history, graph-query, graph-contracts, graph-plan, graph-similar, graph-diff, graph-bench, graph-brief, optimize, init-ai, handoff, env-check, worktree, api-routes, audit, mcp, mcp-config, mcp-probe, help / --help-cli).
 // If args is empty, starts with an unrecognized flag (-...), or uses an unknown subcommand,
 // Run returns (false, 0) so cmd/zenit-ops/main.go can fall through to standard flag parsing.
 func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (handled bool, exitCode int) {
@@ -70,6 +70,8 @@ func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (hand
 		return true, runGraphDiff(args[1:], stdout, stderr)
 	case "graph-bench":
 		return true, runGraphBench(args[1:], stdout, stderr)
+	case "graph-brief":
+		return true, runGraphBrief(args[1:], stdout, stderr)
 	case "optimize":
 		return true, runOptimize(args[1:], stdout, stderr)
 	case "init-ai":
@@ -717,6 +719,11 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       Scorecard mit Note (S/A/B/C), Cold vs. Warm ms, Speedup, Cache-Hit %%,
       Sub-Millisekunden-µs-Latenzen und Speicherverbrauch (KB).
 
+  zenit-ops graph-brief [pfad] [--tokens 800] [--write] [--json]
+      Erzeugt ein kompaktes, token-budgetiertes Architektur-Briefing (~500–800
+      Tokens, 0 LLM-Calls) mit Health-Note, God Nodes, Subsystemen, API-Contracts,
+      Guardrails und Warnungen. Mit --write wird .zenit-graph/agent-brief.md erzeugt.
+
   zenit-ops optimize [pfad] [--hook]
       Führt die nicht-destruktive 1-Klick AI-Repo-Optimierung aus, zeigt
       Readiness-Score vorher/nachher und schützt .claude/ & CLAUDE.md strikt.
@@ -752,7 +759,7 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       Note (A–F), Kennzahlen sowie Findings mit CSS-Selektoren an.
 
   zenit-ops mcp [--workspace <pfad>]
-      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (47 Tools für
+      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (48 Tools für
       Code-Graph & Graph Intelligence v2/v3/v4/v5, Langzeit-Speicher, Handoffs,
       Kanban, Browser-QA & Audit, API-Studio, KI-Umgebung, DevStack,
       Git-Worktrees & Secret-Hygiene).

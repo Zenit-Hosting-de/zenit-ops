@@ -566,6 +566,55 @@ func TestGraphV5EndpointsEndToEnd(t *testing.T) {
 	if bench.Summary == "" {
 		t.Fatalf("expected non-empty benchmark summary")
 	}
+
+	// -------------------------------------------------------------------------
+	// 7. GET /api/workspaces/{id}/graph/brief (v1.8.0: Agent Brief + ?maxTokens & ?write=true)
+	// -------------------------------------------------------------------------
+	env.doJSON(t, http.MethodGet, "/api/workspaces/missing-ws/graph/brief", nil, http.StatusNotFound)
+	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/brief?layer=nonexistent", nil, http.StatusNotFound)
+
+	// Default brief (read-only, no file write)
+	rawBriefDefault := env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/brief", nil, http.StatusOK)
+	briefDefault := decodeJSON[codegraph.AgentBriefReport](t, rawBriefDefault)
+	if briefDefault.TotalFiles < 5 || briefDefault.TotalNodes < 5 {
+		t.Fatalf("expected totalFiles >= 5 and totalNodes >= 5 in brief, got %+v", briefDefault)
+	}
+	if strings.TrimSpace(briefDefault.BriefMarkdown) == "" {
+		t.Fatalf("expected non-empty briefMarkdown")
+	}
+	if briefDefault.EstimatedTokens <= 0 {
+		t.Fatalf("expected estimatedTokens > 0, got %d", briefDefault.EstimatedTokens)
+	}
+	if briefDefault.WrittenPath != "" {
+		t.Fatalf("expected empty writtenPath when write is omitted, got %q", briefDefault.WrittenPath)
+	}
+	if briefDefault.Summary == "" {
+		t.Fatalf("expected non-empty brief summary")
+	}
+	if strings.Contains(briefDefault.BriefMarkdown, "CLAUDE.md") || strings.Contains(briefDefault.BriefMarkdown, ".claude/") {
+		t.Fatalf("agent brief leaked protected Claude path: %s", briefDefault.BriefMarkdown)
+	}
+
+	// Token-budgeted brief WITH write=true -> persists .zenit-graph/agent-brief.md
+	rawBriefWrite := env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/brief?maxTokens=600&write=true", nil, http.StatusOK)
+	briefWrite := decodeJSON[codegraph.AgentBriefReport](t, rawBriefWrite)
+	if strings.TrimSpace(briefWrite.BriefMarkdown) == "" {
+		t.Fatalf("expected non-empty briefMarkdown with maxTokens=600&write=true")
+	}
+	expectedBriefPath := filepath.Join(fix.repoDir, ".zenit-graph", "agent-brief.md")
+	if filepath.Clean(briefWrite.WrittenPath) != filepath.Clean(expectedBriefPath) {
+		t.Fatalf("expected writtenPath=%q, got %q", expectedBriefPath, briefWrite.WrittenPath)
+	}
+	briefFileBytes, err := os.ReadFile(expectedBriefPath)
+	if err != nil {
+		t.Fatalf("expected %s to exist after write=true: %v", expectedBriefPath, err)
+	}
+	if strings.TrimSpace(string(briefFileBytes)) == "" {
+		t.Fatalf("expected non-empty %s content", expectedBriefPath)
+	}
+	if string(briefFileBytes) != briefWrite.BriefMarkdown {
+		t.Fatalf("disk brief content mismatch with response briefMarkdown")
+	}
 }
 
 func TestGraphV5MemorySyncUnavailableWhenMemoryNil(t *testing.T) {
@@ -627,6 +676,8 @@ func TestGraphV5ProtectedClaudePathRejected(t *testing.T) {
 	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/similar?file=settings.json&layer=secret", nil, http.StatusForbidden)
 	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/duplicates?layer=secret", nil, http.StatusForbidden)
 	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/git-diff?layer=secret", nil, http.StatusForbidden)
+	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/brief?layer=secret", nil, http.StatusForbidden)
+	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/brief?layer=secret&write=true", nil, http.StatusForbidden)
 	env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/graph/refactor-preview", map[string]any{
 		"layer":  "secret",
 		"symbol": "protected",

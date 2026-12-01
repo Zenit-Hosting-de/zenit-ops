@@ -12,6 +12,7 @@ const (
 	graphV5DefaultMinSimilarity = 0.50
 	graphV5DefaultSimilarLimit  = 15
 	graphV5DefaultDiffBaseRef   = "HEAD~1"
+	graphV5DefaultBriefTokens   = 800
 )
 
 func graphV5Tools() []toolDefinition {
@@ -90,6 +91,26 @@ func graphV5Tools() []toolDefinition {
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
+			},
+		},
+		{
+			Info: ToolInfo{
+				Name:        "zenit_graph_brief",
+				Category:    "Code-Graph",
+				Description: "Generates a dense, token-budgeted architectural orientation brief (~500-800 tokens, zero LLM calls) covering Health Grade, God Nodes, Subsystems, API Contracts, Guardrails, and Active Warnings — ideal as the very first call in any AI coding session.",
+			},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"max_tokens": map[string]any{
+						"type":        "integer",
+						"description": "Optionales Token-Budget für den Agent-Brief (Standard: 800).",
+					},
+					"write_file": map[string]any{
+						"type":        "boolean",
+						"description": "Optional: true schreibt zusätzlich .zenit-graph/agent-brief.md in den Workspace (Standard: false).",
+					},
+				},
 			},
 		},
 	}
@@ -259,5 +280,56 @@ func (s *Server) toolGraphBenchmark(rawArgs json.RawMessage) callToolResult {
 	if err != nil {
 		return toolError(fmt.Sprintf("Graph-Engine-Benchmark fehlgeschlagen: %v", err))
 	}
+	return toolSuccessJSON(report)
+}
+
+func (s *Server) toolGraphBrief(rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		MaxTokens    int  `json:"max_tokens"`
+		MaxTokensAlt int  `json:"maxTokens"`
+		WriteFile    bool `json:"write_file"`
+		WriteFileAlt bool `json:"writeFile"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_graph_brief: %v", err))
+	}
+
+	maxTokens := args.MaxTokens
+	if maxTokens == 0 && args.MaxTokensAlt != 0 {
+		maxTokens = args.MaxTokensAlt
+	}
+	if maxTokens < 0 {
+		return toolError("Parameter 'max_tokens' darf nicht negativ sein.")
+	}
+	if maxTokens == 0 {
+		maxTokens = graphV5DefaultBriefTokens
+	}
+	writeFile := args.WriteFile || args.WriteFileAlt
+
+	g, err := s.loadGraphV2()
+	if err != nil {
+		return toolError(err.Error())
+	}
+
+	idx := codegraph.BuildIndex(g)
+	report := codegraph.GenerateAgentBrief(g, idx, s.workspacePath, maxTokens)
+	if report.TopGodNodes == nil {
+		report.TopGodNodes = []string{}
+	}
+	if report.KeySubsystems == nil {
+		report.KeySubsystems = []string{}
+	}
+	if report.ActiveWarnings == nil {
+		report.ActiveWarnings = []string{}
+	}
+
+	if writeFile {
+		writtenPath, err := codegraph.WriteAgentBriefFile(s.workspacePath, report)
+		if err != nil {
+			return toolError(fmt.Sprintf("Agent-Brief konnte nicht geschrieben werden: %v", err))
+		}
+		report.WrittenPath = writtenPath
+	}
+
 	return toolSuccessJSON(report)
 }

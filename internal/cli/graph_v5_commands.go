@@ -15,6 +15,7 @@ const (
 	cliGraphV5DefaultMinSimilarity = 0.50
 	cliGraphV5DefaultSimilarLimit  = 15
 	cliGraphV5DefaultBaseRef       = "HEAD~1"
+	cliGraphV5DefaultBriefTokens   = 800
 )
 
 func writeCLIJSON(stdout io.Writer, v any) int {
@@ -499,6 +500,122 @@ func printGraphBenchScorecard(stdout io.Writer, absPath string, report codegraph
 	if strings.TrimSpace(report.Summary) != "" {
 		fmt.Fprintf(stdout, "\nZusammenfassung:     %s\n", report.Summary)
 	}
+}
+
+func runGraphBrief(args []string, stdout, stderr io.Writer) int {
+	repoArg := "."
+	pathSet := false
+	maxTokens := cliGraphV5DefaultBriefTokens
+	writeFile := false
+	asJSON := false
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--tokens" || arg == "--max-tokens" || arg == "-t":
+			if i+1 >= len(args) {
+				fmt.Fprintf(stderr, "Fehler: %s benötigt eine positive Ganzzahl (z. B. 800).\n", arg)
+				return 2
+			}
+			i++
+			n, err := strconv.Atoi(args[i])
+			if err != nil || n <= 0 {
+				fmt.Fprintf(stderr, "Fehler: ungültiges Token-Budget %q (erwartet >= 1).\n", args[i])
+				return 2
+			}
+			maxTokens = n
+		case strings.HasPrefix(arg, "--tokens="):
+			raw := strings.TrimPrefix(arg, "--tokens=")
+			n, err := strconv.Atoi(raw)
+			if err != nil || n <= 0 {
+				fmt.Fprintf(stderr, "Fehler: ungültiges Token-Budget %q (erwartet >= 1).\n", raw)
+				return 2
+			}
+			maxTokens = n
+		case strings.HasPrefix(arg, "--max-tokens="):
+			raw := strings.TrimPrefix(arg, "--max-tokens=")
+			n, err := strconv.Atoi(raw)
+			if err != nil || n <= 0 {
+				fmt.Fprintf(stderr, "Fehler: ungültiges Token-Budget %q (erwartet >= 1).\n", raw)
+				return 2
+			}
+			maxTokens = n
+		case arg == "--write" || arg == "-w":
+			writeFile = true
+		case strings.HasPrefix(arg, "--write="):
+			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--write="))
+			if err != nil {
+				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --write: %s\n", arg)
+				return 2
+			}
+			writeFile = v
+		case arg == "--json":
+			asJSON = true
+		case strings.HasPrefix(arg, "--json="):
+			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
+			if err != nil {
+				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
+				return 2
+			}
+			asJSON = v
+		case arg == "--help" || arg == "-h":
+			fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-brief [pfad] [--tokens 800] [--write] [--json]")
+			return 0
+		case strings.HasPrefix(arg, "-"):
+			fmt.Fprintf(stderr, "Fehler: unbekannte Option für graph-brief: %s\n", arg)
+			return 2
+		default:
+			if pathSet {
+				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
+				return 2
+			}
+			repoArg = arg
+			pathSet = true
+		}
+	}
+
+	absPath, err := resolveExistingDir(repoArg)
+	if err != nil {
+		fmt.Fprintf(stderr, "Fehler: %v\n", err)
+		return 1
+	}
+
+	g, err := codegraph.BuildGraph(absPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "Fehler beim Aufbau des Code Knowledge Graph: %v\n", err)
+		return 1
+	}
+
+	idx := codegraph.BuildIndex(g)
+	rep := codegraph.GenerateAgentBrief(g, idx, absPath, maxTokens)
+	if rep.TopGodNodes == nil {
+		rep.TopGodNodes = []string{}
+	}
+	if rep.KeySubsystems == nil {
+		rep.KeySubsystems = []string{}
+	}
+	if rep.ActiveWarnings == nil {
+		rep.ActiveWarnings = []string{}
+	}
+
+	if writeFile {
+		writtenPath, err := codegraph.WriteAgentBriefFile(absPath, rep)
+		if err != nil {
+			fmt.Fprintf(stderr, "Fehler beim Schreiben des Agent-Briefs: %v\n", err)
+			return 1
+		}
+		rep.WrittenPath = writtenPath
+	}
+
+	if asJSON {
+		return writeCLIJSON(stdout, rep)
+	}
+	if strings.HasSuffix(rep.BriefMarkdown, "\n") {
+		fmt.Fprint(stdout, rep.BriefMarkdown)
+	} else {
+		fmt.Fprintln(stdout, rep.BriefMarkdown)
+	}
+	return 0
 }
 
 func formatSignedDelta(delta int) string {

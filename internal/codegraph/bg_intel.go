@@ -14,13 +14,17 @@ import (
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
 )
 
 const (
-	intelDigestFileName  = "intel_digest.json"
-	defaultIntelInterval = 60 * time.Second
-	maxUntestedHotspots  = 10
-	maxIntelAlertNodes   = 10
+	intelDigestFileName   = "intel_digest.json"
+	defaultIntelInterval  = 60 * time.Second
+	maxUntestedHotspots   = 10
+	maxIntelAlertNodes    = 10
+	intelDupMinSimilarity = 0.78
+	intelDupLimit         = 5
+	intelBriefMaxTokens   = 800
 )
 
 type engineIntelKey struct {
@@ -49,6 +53,34 @@ var engineIntelLocks sync.Map // engineIntelKey -> *sync.Mutex
 
 // engineIntelLoops tracks active StartBackgroundIntelLoop goroutines per *Engine.
 var engineIntelLoops sync.Map // *Engine -> *intelLoopState
+
+// engineMemoryStores stores optional Long-Term Memory stores attached to each *Engine.
+var engineMemoryStores sync.Map // *Engine -> *memory.Store
+
+// SetMemoryStore attaches (or detaches when mem is nil) a Long-Term Memory store on Engine
+// so background intelligence sweeps can autonomously sync architectural knowledge.
+func (e *Engine) SetMemoryStore(mem *memory.Store) {
+	if e == nil {
+		return
+	}
+	if mem == nil {
+		engineMemoryStores.Delete(e)
+		return
+	}
+	engineMemoryStores.Store(e, mem)
+}
+
+func (e *Engine) loadMemoryStore() *memory.Store {
+	if e == nil {
+		return nil
+	}
+	raw, ok := engineMemoryStores.Load(e)
+	if !ok {
+		return nil
+	}
+	mem, _ := raw.(*memory.Store)
+	return mem
+}
 
 func emptyBackgroundIntelReport(rootPath string) BackgroundIntelReport {
 	return BackgroundIntelReport{
@@ -200,14 +232,23 @@ func (e *Engine) RunBackgroundIntelSweep(rootPath string) (BackgroundIntelReport
 	// 4. Frontend<->Backend API contract drift.
 	contract := AnalyzeContractDrift(g, cleanRoot)
 
-	// 5. Architecture history delta (last 5 checkpoints).
+	// 5. Temporal architecture history snapshot (best-effort, deduplicated, respects .claude/ guard)
+	// and delta over the last 5 checkpoints.
+	recordHistoryPointBestEffort(cleanRoot, g)
 	history := LoadHistory(cleanRoot, 5)
 
 	// 6. Untested high-centrality / high-churn file hotspots.
 	untestedHotspots := findUntestedHotspots(g, idx)
 
-	// 7. Proactive German alerts.
+	// 7. High-severity duplicate clone radar (>= 78% similarity, top 5 pairs).
+	dups := detectDuplicatesBestEffort(g, cleanRoot)
+
+	// 8. Proactive German alerts (including high-severity duplicate clone radar).
 	alerts := buildBackgroundAlerts(now, analytics, guard, contract, history.Delta, untestedHotspots)
+	if dupAlert, ok := buildDuplicateBackgroundAlert(now, dups); ok {
+		alerts = append(alerts, dupAlert)
+		sortBackgroundAlerts(alerts)
+	}
 
 	totalSweeps := 1
 	if prev, ok := e.loadCachedIntel(key); ok && prev.report.TotalSweeps > 0 {
@@ -242,6 +283,13 @@ func (e *Engine) RunBackgroundIntelSweep(rootPath string) (BackgroundIntelReport
 
 	e.storeCachedIntel(key, g.GeneratedAt, report)
 	persistIntelDigestBestEffort(cleanRoot, report)
+
+	// 9. Zero-config .zenit-graph/agent-brief.md atomic refresh (skips .claude/ paths).
+	refreshAgentBriefBestEffort(g, idx, cleanRoot)
+
+	// 10. Autonomous idempotent Long-Term Memory auto-learning for registered workspaces.
+	e.syncWorkspaceMemoryBestEffort(g, idx, cleanRoot, key)
+
 	e.publishCriticalIntelAlerts(cleanRoot, report)
 
 	return cloneBackgroundIntelReport(report), nil
@@ -612,6 +660,12 @@ func buildBackgroundAlerts(
 		})
 	}
 
+	sortBackgroundAlerts(alerts)
+
+	return alerts
+}
+
+func sortBackgroundAlerts(alerts []BackgroundAlert) {
 	sort.Slice(alerts, func(i, j int) bool {
 		ri := archSeverityRank(alerts[i].Severity)
 		rj := archSeverityRank(alerts[j].Severity)
@@ -620,8 +674,132 @@ func buildBackgroundAlerts(
 		}
 		return alerts[i].ID < alerts[j].ID
 	})
+}
 
-	return alerts
+func detectDuplicatesBestEffort(g *CodeGraphSummary, cleanRoot string) DuplicateReport {
+	if g == nil || cleanRoot == "" || config.IsProtectedClaudePath(cleanRoot) {
+		return DuplicateReport{Pairs: []DuplicatePair{}}
+	}
+	return DetectDuplicates(g, cleanRoot, intelDupMinSimilarity, intelDupLimit)
+}
+
+func buildDuplicateBackgroundAlert(now time.Time, dups DuplicateReport) (BackgroundAlert, bool) {
+	if len(dups.Pairs) == 0 {
+		return BackgroundAlert{}, false
+	}
+
+	nodes := make([]string, 0, min(maxIntelAlertNodes, len(dups.Pairs)*2))
+	seen := make(map[string]struct{}, len(dups.Pairs)*2)
+	examples := make([]string, 0, min(3, len(dups.Pairs)))
+
+	for _, pair := range dups.Pairs {
+		if len(examples) < 3 {
+			examples = append(examples, fmt.Sprintf("%s ↔ %s (%d%%)", pair.FileA, pair.FileB, pair.SimilarityPct))
+		}
+		for _, candidate := range []string{pair.FileA, pair.FileB} {
+			candidate = strings.TrimSpace(candidate)
+			if candidate == "" {
+				continue
+			}
+			if _, dup := seen[candidate]; !dup && len(nodes) < maxIntelAlertNodes {
+				seen[candidate] = struct{}{}
+				nodes = append(nodes, candidate)
+			}
+		}
+	}
+
+	detail := fmt.Sprintf("%d hochgradig ähnliche Code-Duplikat-Paar(e) (≥%d%% Ähnlichkeit) erkannt.",
+		len(dups.Pairs), int(intelDupMinSimilarity*100))
+	if len(examples) > 0 {
+		detail = fmt.Sprintf("%s Top-Klone: %s.", detail, strings.Join(examples, ", "))
+	}
+
+	return BackgroundAlert{
+		ID:         "duplicate-code-clones",
+		Severity:   "warning",
+		Category:   "duplicate",
+		Title:      fmt.Sprintf("%d hochgradige Code-Duplikat-Paare erkannt", len(dups.Pairs)),
+		Detail:     detail,
+		Nodes:      nodes,
+		DetectedAt: now,
+	}, true
+}
+
+func recordHistoryPointBestEffort(cleanRoot string, g *CodeGraphSummary) {
+	if cleanRoot == "" || g == nil || config.IsProtectedClaudePath(cleanRoot) {
+		return
+	}
+	dir := filepath.Join(cleanRoot, graphDirName)
+	target := filepath.Join(dir, historyFileName)
+	if config.IsProtectedClaudePath(dir) || config.IsProtectedClaudePath(target) {
+		return
+	}
+	_, _ = RecordHistoryPoint(cleanRoot, g)
+}
+
+func refreshAgentBriefBestEffort(g *CodeGraphSummary, idx *GraphIndex, cleanRoot string) {
+	if g == nil || cleanRoot == "" || config.IsProtectedClaudePath(cleanRoot) {
+		return
+	}
+	dir := filepath.Join(cleanRoot, graphDirName)
+	target := filepath.Join(dir, "agent-brief.md")
+	if config.IsProtectedClaudePath(dir) || config.IsProtectedClaudePath(target) {
+		return
+	}
+	brief := GenerateAgentBrief(g, idx, cleanRoot, intelBriefMaxTokens)
+	_, _ = WriteAgentBriefFile(cleanRoot, brief)
+}
+
+func (e *Engine) syncWorkspaceMemoryBestEffort(g *CodeGraphSummary, idx *GraphIndex, cleanRoot, rootKey string) {
+	if e == nil || g == nil || cleanRoot == "" || config.IsProtectedClaudePath(cleanRoot) {
+		return
+	}
+	memStore := e.loadMemoryStore()
+	if memStore == nil || e.store == nil {
+		return
+	}
+	wsID := e.resolveWorkspaceIDForRoot(cleanRoot, rootKey)
+	if wsID == "" {
+		return
+	}
+	_, _ = SyncGraphToMemory(g, idx, cleanRoot, wsID, memStore)
+}
+
+func (e *Engine) resolveWorkspaceIDForRoot(cleanRoot, rootKey string) string {
+	if e == nil || e.store == nil || cleanRoot == "" {
+		return ""
+	}
+	if rootKey == "" {
+		rootKey = canonicalPathKey(cleanRoot)
+	}
+	snap := e.store.Snapshot()
+	for _, ws := range snap.Workspaces {
+		if ws.Archived || strings.TrimSpace(ws.ID) == "" {
+			continue
+		}
+		wsBase := resolveRepoPath("", ws.Path)
+		if wsBase != "" {
+			if _, wsKey, err := normalizeEngineRoot(wsBase); err == nil && wsKey == rootKey {
+				return ws.ID
+			}
+			if canonicalPathKey(wsBase) == rootKey {
+				return ws.ID
+			}
+		}
+		for _, layer := range ws.Layers {
+			layerPath := resolveRepoPath(wsBase, layer.Path)
+			if layerPath == "" {
+				continue
+			}
+			if _, layerKey, err := normalizeEngineRoot(layerPath); err == nil && layerKey == rootKey {
+				return ws.ID
+			}
+			if canonicalPathKey(layerPath) == rootKey {
+				return ws.ID
+			}
+		}
+	}
+	return ""
 }
 
 func buildBackgroundIntelSummary(

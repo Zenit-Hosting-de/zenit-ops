@@ -225,6 +225,7 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/graph/refactor-preview", s.handleGraphRefactorPreview)
 	api.HandleFunc("POST /api/workspaces/{id}/graph/memory-sync", s.handleGraphMemorySync)
 	api.HandleFunc("POST /api/workspaces/{id}/graph/benchmark", s.handleGraphBenchmark)
+	api.HandleFunc("GET /api/workspaces/{id}/graph/brief", s.handleGraphBrief)
 	api.HandleFunc("GET /api/graph/watcher/status", s.handleGraphWatcherStatus)
 	api.HandleFunc("POST /api/graph/watcher/toggle", s.handleGraphWatcherToggle)
 	api.HandleFunc("GET /api/workspaces/{id}/repo/audit", s.handleAuditRepoReadiness)
