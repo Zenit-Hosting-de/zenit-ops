@@ -162,7 +162,7 @@ func AntigravityPresetLayers(backendPath, frontendPath, uiPath, daemonPath strin
 
 func isPlannerRole(role string) bool {
 	switch role {
-	case "backend", "ui-lib", "architect", "api", "infra":
+	case "backend", "ui-lib", "architect", "api", "infra", "qa-browser", "qa", "e2e":
 		return true
 	default:
 		return false

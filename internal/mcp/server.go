@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/browser"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/codegraph"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/handoff"
@@ -58,8 +59,9 @@ type Options struct {
 	Version       string
 }
 
-// Server implements a zero-dependency MCP (Model Context Protocol) JSON-RPC 2.0 stdio server
-// exposing Zenit Ops's Code Knowledge Graph, Long-Term Memory, Session Handoffs, and Task Board.
+// Server implements a native MCP (Model Context Protocol) JSON-RPC 2.0 stdio server
+// exposing Zenit Ops's Code Knowledge Graph, Long-Term Memory, Session Handoffs, Task Board,
+// and live Headless Browser Automation & QA tools.
 type Server struct {
 	dataDir       string
 	workspacePath string
@@ -69,6 +71,7 @@ type Server struct {
 	memStore     *memory.Store
 	handoffStore *handoff.Store
 	taskStore    *tasks.Store
+	browser      *browser.Manager
 }
 
 type toolDefinition struct {
@@ -263,9 +266,201 @@ var toolCatalog = []toolDefinition{
 			"required": []string{"taskId"},
 		},
 	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_browser_navigate",
+			Category:    "Browser & QA",
+			Description: "Öffnet eine HTTP/HTTPS-URL im eingebauten Headless-Browser (optional mit Viewport-Größe) und liefert URL, Titel, HTTP-Status, Fehlerzähler und Ladezeit.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"url": map[string]any{
+					"type":        "string",
+					"description": "Ziel-URL (http:// oder https://), die im Headless-Browser geladen werden soll.",
+				},
+				"viewportWidth": map[string]any{
+					"type":        "integer",
+					"description": "Optionale Viewport-Breite in Pixeln (mindestens 100, z. B. 1440 oder 390).",
+				},
+				"viewportHeight": map[string]any{
+					"type":        "integer",
+					"description": "Optionale Viewport-Höhe in Pixeln (mindestens 100, z. B. 900 oder 844).",
+				},
+			},
+			"required": []string{"url"},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_browser_dom",
+			Category:    "Browser & QA",
+			Description: "Erstellt einen kompakten DOM-Snapshot der aktuell geladenen Seite mit Überschriften, interaktiven Elementen (Tag, Text, Selektor, Placeholder/Aria-Label) und Textvorschau.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"maxChars": map[string]any{
+					"type":        "integer",
+					"description": "Optionale maximale Zeichenanzahl für die Textvorschau (Standard: 4000).",
+				},
+			},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_browser_click",
+			Category:    "Browser & QA",
+			Description: "Klickt ein sichtbares Element per CSS-Selektor oder Text-Label auf der aktuellen Seite und liefert eine Beschreibung des geklickten Elements.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"selector": map[string]any{
+					"type":        "string",
+					"description": "CSS-Selektor oder sichtbares Text-Label des anzuklickenden Elements.",
+				},
+			},
+			"required": []string{"selector"},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_browser_type",
+			Category:    "Browser & QA",
+			Description: "Gibt Text in ein Eingabefeld (CSS-Selektor, Placeholder, Aria-Label, Name oder Label) ein und löst Input-/Change-Events aus.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"selector": map[string]any{
+					"type":        "string",
+					"description": "CSS-Selektor, Placeholder, Aria-Label, Name oder Label des Eingabefelds.",
+				},
+				"text": map[string]any{
+					"type":        "string",
+					"description": "Einzugebender Text.",
+				},
+				"clear": map[string]any{
+					"type":        "boolean",
+					"description": "Optional: Feld vor der Eingabe leeren (Standard: true).",
+				},
+			},
+			"required": []string{"selector", "text"},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_browser_eval",
+			Category:    "Browser & QA",
+			Description: "Wertet einen JavaScript-Ausdruck im Seitenkontext aus (inkl. Promise-Await) und gibt das Ergebnis als JSON zurück.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"expression": map[string]any{
+					"type":        "string",
+					"description": "Auszuführender JavaScript-Ausdruck.",
+				},
+			},
+			"required": []string{"expression"},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_browser_screenshot",
+			Category:    "Browser & QA",
+			Description: "Erstellt einen PNG-Screenshot der aktuellen Seite, speichert ihn lokal und gibt Dateipfad, Byte-Größe und aktuelle URL zurück.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"fullPage": map[string]any{
+					"type":        "boolean",
+					"description": "Optional: true erfasst die gesamte Seitenhöhe statt nur des Viewports (Standard: false).",
+				},
+			},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_browser_console",
+			Category:    "Browser & QA",
+			Description: "Liefert die erfassten Live-Browser-Konsolenmeldungen (inkl. JS-Exceptions) sowie HTTP-4xx/5xx- und Netzwerkfehler.",
+		},
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_browser_test",
+			Category:    "Browser & QA",
+			Description: "Führt ein E2E-Browser-Testszenario (Preset smoke/responsive/ui oder benutzerdefinierte Schritte) aus und liefert einen strukturierten Pass/Fail-Bericht inkl. Schritt-Ergebnissen, Fehlerlogs und gespeicherten Screenshots.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"url": map[string]any{
+					"type":        "string",
+					"description": "Basis-URL (http:// oder https://) für den E2E-Testlauf.",
+				},
+				"name": map[string]any{
+					"type":        "string",
+					"description": "Optionaler Name des Testszenarios.",
+				},
+				"preset": map[string]any{
+					"type":        "string",
+					"description": "Optionales vordefiniertes Szenario: smoke, responsive oder ui.",
+					"enum":        []string{"smoke", "responsive", "ui"},
+				},
+				"steps": map[string]any{
+					"type":        "array",
+					"description": "Optionale benutzerdefinierte Testschritte (navigate, wait, click, type, assert_text, assert_selector, assert_no_console_errors, assert_no_network_errors, screenshot, eval, viewport).",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"action": map[string]any{
+								"type":        "string",
+								"description": "Aktionstyp des Testschritts.",
+								"enum": []string{
+									"navigate",
+									"wait",
+									"click",
+									"type",
+									"assert_text",
+									"assert_selector",
+									"assert_no_console_errors",
+									"assert_no_network_errors",
+									"screenshot",
+									"eval",
+									"viewport",
+								},
+							},
+							"target": map[string]any{
+								"type":        "string",
+								"description": "Ziel-URL, CSS-Selektor, JS-Ausdruck oder Text je nach Aktion.",
+							},
+							"value": map[string]any{
+								"type":        "string",
+								"description": "Eingabewert, erwarteter Text, Viewport-Größe (z. B. 1440x900) oder Option (z. B. full).",
+							},
+							"timeoutMs": map[string]any{
+								"type":        "integer",
+								"description": "Optionales Timeout bzw. Wartezeit in Millisekunden.",
+							},
+						},
+						"required": []string{"action"},
+					},
+				},
+			},
+			"required": []string{"url"},
+		},
+	},
 }
 
-// Catalog returns metadata for all 9 native Zenit Ops MCP tools.
+// Catalog returns metadata for all 17 native Zenit Ops MCP tools.
 func Catalog() []ToolInfo {
 	out := make([]ToolInfo, len(toolCatalog))
 	for i, def := range toolCatalog {
@@ -455,7 +650,16 @@ func NewServer(opts Options) (*Server, error) {
 		memStore:      memStore,
 		handoffStore:  handoffStore,
 		taskStore:     taskStore,
+		browser:       browser.NewManager(dataDir),
 	}, nil
+}
+
+// Close releases resources held by the MCP server, including any lazily-launched headless browser.
+func (s *Server) Close() error {
+	if s == nil || s.browser == nil {
+		return nil
+	}
+	return s.browser.Close()
 }
 
 // WorkspaceID returns the resolved workspace identifier used for store queries.
@@ -542,6 +746,11 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if s.browser != nil {
+		defer func() {
+			_ = s.browser.Close()
+		}()
+	}
 
 	type scanResult struct {
 		line string
@@ -580,7 +789,7 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 				continue
 			}
 
-			resp := s.handleRawMessage([]byte(trimmed))
+			resp := s.handleRawMessage(ctx, []byte(trimmed))
 			if resp == nil {
 				continue
 			}
@@ -601,7 +810,7 @@ func writeRPCResponse(w io.Writer, resp *rpcResponse) error {
 	return err
 }
 
-func (s *Server) handleRawMessage(raw []byte) *rpcResponse {
+func (s *Server) handleRawMessage(ctx context.Context, raw []byte) *rpcResponse {
 	var req rpcRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return &rpcResponse{
@@ -714,7 +923,7 @@ func (s *Server) handleRawMessage(raw []byte) *rpcResponse {
 				},
 			}
 		}
-		result := s.dispatchTool(strings.TrimSpace(params.Name), params.Arguments)
+		result := s.dispatchTool(ctx, strings.TrimSpace(params.Name), params.Arguments)
 		return &rpcResponse{
 			JSONRPC: "2.0",
 			ID:      normalizeID(req.ID),
@@ -748,7 +957,7 @@ func (s *Server) buildToolsList() toolsListResult {
 	return toolsListResult{Tools: tools}
 }
 
-func (s *Server) dispatchTool(name string, rawArgs json.RawMessage) callToolResult {
+func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.RawMessage) callToolResult {
 	switch name {
 	case "zenit_graph_query":
 		return s.toolGraphQuery(rawArgs)
@@ -768,6 +977,22 @@ func (s *Server) dispatchTool(name string, rawArgs json.RawMessage) callToolResu
 		return s.toolTasksList(rawArgs)
 	case "zenit_task_update":
 		return s.toolTaskUpdate(rawArgs)
+	case "zenit_browser_navigate":
+		return s.toolBrowserNavigate(ctx, rawArgs)
+	case "zenit_browser_dom":
+		return s.toolBrowserDOM(ctx, rawArgs)
+	case "zenit_browser_click":
+		return s.toolBrowserClick(ctx, rawArgs)
+	case "zenit_browser_type":
+		return s.toolBrowserType(ctx, rawArgs)
+	case "zenit_browser_eval":
+		return s.toolBrowserEval(ctx, rawArgs)
+	case "zenit_browser_screenshot":
+		return s.toolBrowserScreenshot(ctx, rawArgs)
+	case "zenit_browser_console":
+		return s.toolBrowserConsole(rawArgs)
+	case "zenit_browser_test":
+		return s.toolBrowserTest(ctx, rawArgs)
 	default:
 		return toolError(fmt.Sprintf("Unbekanntes Tool: %s", name))
 	}
@@ -1255,6 +1480,450 @@ func (s *Server) toolTaskUpdate(rawArgs json.RawMessage) callToolResult {
 	return toolSuccess(strings.TrimSpace(sb.String()))
 }
 
+// --- Browser & QA Tool Implementations ---
+
+func (s *Server) toolBrowserNavigate(ctx context.Context, rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		URL            string `json:"url"`
+		ViewportWidth  int    `json:"viewportWidth"`
+		ViewportHeight int    `json:"viewportHeight"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_browser_navigate: %v", err))
+	}
+
+	targetURL := strings.TrimSpace(args.URL)
+	if targetURL == "" {
+		return toolError("Parameter 'url' ist erforderlich.")
+	}
+	if s.browser == nil {
+		return toolError("Browser-Manager ist nicht initialisiert.")
+	}
+	if args.ViewportWidth < 0 || args.ViewportHeight < 0 {
+		return toolError("Parameter 'viewportWidth' und 'viewportHeight' müssen positiv sein.")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	if args.ViewportWidth > 0 || args.ViewportHeight > 0 {
+		st := s.browser.Status()
+		w, h := args.ViewportWidth, args.ViewportHeight
+		if w == 0 {
+			w = st.ViewportWidth
+			if w <= 0 {
+				w = 1440
+			}
+		}
+		if h == 0 {
+			h = st.ViewportHeight
+			if h <= 0 {
+				h = 900
+			}
+		}
+		if err := s.browser.SetViewport(ctx, w, h); err != nil {
+			return toolError(fmt.Sprintf("Viewport konnte nicht gesetzt werden: %v", err))
+		}
+	}
+
+	res, err := s.browser.Navigate(ctx, targetURL)
+	if err != nil {
+		return toolError(fmt.Sprintf("Navigation fehlgeschlagen: %v", err))
+	}
+	return toolSuccessJSON(res)
+}
+
+func (s *Server) toolBrowserDOM(ctx context.Context, rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		MaxChars int `json:"maxChars"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_browser_dom: %v", err))
+	}
+	if args.MaxChars < 0 {
+		return toolError("Parameter 'maxChars' darf nicht negativ sein.")
+	}
+	if s.browser == nil {
+		return toolError("Browser-Manager ist nicht initialisiert.")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	snap, err := s.browser.DOMSnapshot(ctx, args.MaxChars)
+	if err != nil {
+		return toolError(fmt.Sprintf("DOM-Snapshot fehlgeschlagen: %v", err))
+	}
+	return toolSuccessJSON(snap)
+}
+
+func (s *Server) toolBrowserClick(ctx context.Context, rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		Selector string `json:"selector"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_browser_click: %v", err))
+	}
+
+	selector := strings.TrimSpace(args.Selector)
+	if selector == "" {
+		return toolError("Parameter 'selector' ist erforderlich.")
+	}
+	if s.browser == nil {
+		return toolError("Browser-Manager ist nicht initialisiert.")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	desc, err := s.browser.Click(ctx, selector)
+	if err != nil {
+		return toolError(fmt.Sprintf("Klick fehlgeschlagen: %v", err))
+	}
+	st := s.browser.Status()
+	return toolSuccessJSON(map[string]any{
+		"clicked": desc,
+		"url":     st.CurrentURL,
+		"title":   st.Title,
+	})
+}
+
+func (s *Server) toolBrowserType(ctx context.Context, rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		Selector string  `json:"selector"`
+		Text     *string `json:"text"`
+		Clear    *bool   `json:"clear"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_browser_type: %v", err))
+	}
+
+	selector := strings.TrimSpace(args.Selector)
+	if selector == "" {
+		return toolError("Parameter 'selector' ist erforderlich.")
+	}
+	if args.Text == nil {
+		return toolError("Parameter 'text' ist erforderlich.")
+	}
+	if s.browser == nil {
+		return toolError("Browser-Manager ist nicht initialisiert.")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	clearFirst := true
+	if args.Clear != nil {
+		clearFirst = *args.Clear
+	}
+
+	if err := s.browser.Type(ctx, selector, *args.Text, clearFirst); err != nil {
+		return toolError(fmt.Sprintf("Texteingabe fehlgeschlagen: %v", err))
+	}
+	return toolSuccessJSON(map[string]any{
+		"ok":       true,
+		"selector": selector,
+		"text":     *args.Text,
+		"clear":    clearFirst,
+	})
+}
+
+func (s *Server) toolBrowserEval(ctx context.Context, rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		Expression string `json:"expression"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_browser_eval: %v", err))
+	}
+
+	expr := strings.TrimSpace(args.Expression)
+	if expr == "" {
+		return toolError("Parameter 'expression' ist erforderlich.")
+	}
+	if s.browser == nil {
+		return toolError("Browser-Manager ist nicht initialisiert.")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	val, err := s.browser.Eval(ctx, expr)
+	if err != nil {
+		return toolError(fmt.Sprintf("JavaScript-Auswertung fehlgeschlagen: %v", err))
+	}
+	return toolSuccessJSON(val)
+}
+
+func (s *Server) toolBrowserScreenshot(ctx context.Context, rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		FullPage bool `json:"fullPage"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_browser_screenshot: %v", err))
+	}
+	if s.browser == nil {
+		return toolError("Browser-Manager ist nicht initialisiert.")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	pngBytes, savedPath, dataURL, err := s.browser.Screenshot(ctx, args.FullPage)
+	if err != nil {
+		return toolError(fmt.Sprintf("Screenshot fehlgeschlagen: %v", err))
+	}
+	st := s.browser.Status()
+	payload := map[string]any{
+		"path":           savedPath,
+		"bytes":          len(pngBytes),
+		"url":            st.CurrentURL,
+		"title":          st.Title,
+		"fullPage":       args.FullPage,
+		"viewportWidth":  st.ViewportWidth,
+		"viewportHeight": st.ViewportHeight,
+	}
+	if savedPath == "" && len(dataURL) > 0 && len(dataURL) <= 8192 {
+		payload["dataUrl"] = dataURL
+	}
+	return toolSuccessJSON(payload)
+}
+
+func (s *Server) toolBrowserConsole(rawArgs json.RawMessage) callToolResult {
+	var args struct{}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_browser_console: %v", err))
+	}
+	if s.browser == nil {
+		return toolError("Browser-Manager ist nicht initialisiert.")
+	}
+
+	logs := s.browser.ConsoleLogs()
+	netErrs := s.browser.NetworkErrors()
+	consoleErrs := 0
+	for _, entry := range logs {
+		if entry.Level == "error" {
+			consoleErrs++
+		}
+	}
+	st := s.browser.Status()
+	return toolSuccessJSON(map[string]any{
+		"url":               st.CurrentURL,
+		"consoleCount":      len(logs),
+		"consoleErrorCount": consoleErrs,
+		"networkErrorCount": len(netErrs),
+		"consoleLogs":       logs,
+		"networkErrors":     netErrs,
+	})
+}
+
+type browserTestStepReport struct {
+	Index         int    `json:"index"`
+	Action        string `json:"action"`
+	Target        string `json:"target,omitempty"`
+	Value         string `json:"value,omitempty"`
+	Passed        bool   `json:"passed"`
+	Message       string `json:"message"`
+	DurationMs    int64  `json:"durationMs"`
+	HasScreenshot bool   `json:"hasScreenshot,omitempty"`
+}
+
+type browserTestReport struct {
+	ID                  string                  `json:"id"`
+	WorkspaceID         string                  `json:"workspaceId"`
+	ScenarioName        string                  `json:"scenarioName"`
+	BaseURL             string                  `json:"baseUrl"`
+	Passed              bool                    `json:"passed"`
+	TotalSteps          int                     `json:"totalSteps"`
+	PassedSteps         int                     `json:"passedSteps"`
+	FailedSteps         int                     `json:"failedSteps"`
+	DurationSec         float64                 `json:"durationSec"`
+	Steps               []browserTestStepReport `json:"steps"`
+	ConsoleErrors       []browser.ConsoleEntry  `json:"consoleErrors"`
+	NetworkErrors       []browser.NetworkError  `json:"networkErrors"`
+	SavedScreenshots    []string                `json:"savedScreenshots"`
+	FinalScreenshotPath string                  `json:"finalScreenshotPath,omitempty"`
+	CreatedAt           time.Time               `json:"createdAt"`
+}
+
+func (s *Server) toolBrowserTest(ctx context.Context, rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		URL    string             `json:"url"`
+		Name   string             `json:"name"`
+		Preset string             `json:"preset"`
+		Steps  []browser.TestStep `json:"steps"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_browser_test: %v", err))
+	}
+
+	targetURL := strings.TrimSpace(args.URL)
+	if targetURL == "" {
+		return toolError("Parameter 'url' ist erforderlich.")
+	}
+	if s.browser == nil {
+		return toolError("Browser-Manager ist nicht initialisiert.")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	preset := strings.ToLower(strings.TrimSpace(args.Preset))
+	if preset != "" && len(args.Steps) > 0 {
+		return toolError("Bitte entweder 'preset' oder benutzerdefinierte 'steps' angeben, nicht beides.")
+	}
+
+	var scenario browser.TestScenario
+	if len(args.Steps) > 0 {
+		name := strings.TrimSpace(args.Name)
+		if name == "" {
+			name = "Custom Browser E2E Test"
+		}
+		scenario = browser.TestScenario{
+			Name:    name,
+			BaseURL: targetURL,
+			Steps:   args.Steps,
+		}
+	} else {
+		if preset == "" {
+			preset = "smoke"
+		}
+		sc, ok := resolvePresetScenario(targetURL, preset)
+		if !ok {
+			return toolError(fmt.Sprintf("Unbekanntes Browser-Test-Preset %q (erlaubt: smoke, responsive, ui).", args.Preset))
+		}
+		if customName := strings.TrimSpace(args.Name); customName != "" {
+			sc.Name = customName
+		}
+		scenario = sc
+	}
+
+	screenshotsDir := ""
+	if s.dataDir != "" {
+		screenshotsDir = filepath.Join(s.dataDir, "screenshots")
+	}
+	beforeShots := listScreenshotFiles(screenshotsDir)
+
+	runRes, err := s.browser.RunTest(ctx, s.workspaceID, scenario)
+	if err != nil {
+		return toolError(fmt.Sprintf("Browser-Test konnte nicht ausgeführt werden: %v", err))
+	}
+
+	savedShots := newScreenshotPaths(screenshotsDir, beforeShots)
+	finalShotPath := ""
+	if len(savedShots) > 0 {
+		finalShotPath = savedShots[len(savedShots)-1]
+	}
+
+	steps := make([]browserTestStepReport, len(runRes.Steps))
+	for i, st := range runRes.Steps {
+		steps[i] = browserTestStepReport{
+			Index:         st.Index,
+			Action:        st.Action,
+			Target:        st.Target,
+			Value:         st.Value,
+			Passed:        st.Passed,
+			Message:       st.Message,
+			DurationMs:    st.DurationMs,
+			HasScreenshot: st.ScreenshotDataURL != "",
+		}
+	}
+
+	consoleErrs := runRes.ConsoleErrors
+	if consoleErrs == nil {
+		consoleErrs = []browser.ConsoleEntry{}
+	}
+	netErrs := runRes.NetworkErrors
+	if netErrs == nil {
+		netErrs = []browser.NetworkError{}
+	}
+
+	report := browserTestReport{
+		ID:                  runRes.ID,
+		WorkspaceID:         runRes.WorkspaceID,
+		ScenarioName:        runRes.ScenarioName,
+		BaseURL:             runRes.BaseURL,
+		Passed:              runRes.Passed,
+		TotalSteps:          runRes.TotalSteps,
+		PassedSteps:         runRes.PassedSteps,
+		FailedSteps:         runRes.FailedSteps,
+		DurationSec:         runRes.DurationSec,
+		Steps:               steps,
+		ConsoleErrors:       consoleErrs,
+		NetworkErrors:       netErrs,
+		SavedScreenshots:    savedShots,
+		FinalScreenshotPath: finalShotPath,
+		CreatedAt:           runRes.CreatedAt,
+	}
+	return toolSuccessJSON(report)
+}
+
+func resolvePresetScenario(baseURL, preset string) (browser.TestScenario, bool) {
+	var wantID string
+	switch strings.ToLower(strings.TrimSpace(preset)) {
+	case "smoke", "smoke-zero-error":
+		wantID = "smoke-zero-error"
+	case "responsive", "responsive-desktop-mobile":
+		wantID = "responsive-desktop-mobile"
+	case "ui", "interactive-ui-health":
+		wantID = "interactive-ui-health"
+	default:
+		return browser.TestScenario{}, false
+	}
+
+	for _, sc := range browser.PresetScenarios(baseURL) {
+		if sc.ID == wantID {
+			return sc, true
+		}
+	}
+	return browser.TestScenario{}, false
+}
+
+func listScreenshotFiles(dir string) map[string]struct{} {
+	existing := make(map[string]struct{})
+	if dir == "" {
+		return existing
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return existing
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			existing[entry.Name()] = struct{}{}
+		}
+	}
+	return existing
+}
+
+func newScreenshotPaths(dir string, before map[string]struct{}) []string {
+	if dir == "" {
+		return []string{}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return []string{}
+	}
+	names := make([]string, 0)
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(strings.ToLower(name), ".png") {
+			continue
+		}
+		if _, existed := before[name]; !existed {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	paths := make([]string, len(names))
+	for i, name := range names {
+		paths[i] = filepath.Join(dir, name)
+	}
+	return paths
+}
+
 // --- Helpers ---
 
 func toolSuccess(text string) callToolResult {
@@ -1262,6 +1931,14 @@ func toolSuccess(text string) callToolResult {
 		Content: []toolContent{{Type: "text", Text: text}},
 		IsError: false,
 	}
+}
+
+func toolSuccessJSON(v any) callToolResult {
+	raw, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return toolError(fmt.Sprintf("JSON-Kodierung fehlgeschlagen: %v", err))
+	}
+	return toolSuccess(string(raw))
 }
 
 func toolError(message string) callToolResult {

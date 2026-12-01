@@ -2,16 +2,20 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/browser"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/handoff"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/tasks"
@@ -19,32 +23,47 @@ import (
 
 func TestCatalogAndBuildInfo(t *testing.T) {
 	catalog := Catalog()
-	if len(catalog) != 9 {
-		t.Fatalf("expected 9 tools in catalog, got %d", len(catalog))
+	if len(catalog) != 17 {
+		t.Fatalf("expected 17 tools in catalog, got %d", len(catalog))
 	}
 
 	expectedTools := map[string]string{
-		"zenit_graph_query":    "Code-Graph",
-		"zenit_graph_path":     "Code-Graph",
-		"zenit_graph_explain":  "Code-Graph",
-		"zenit_graph_report":   "Code-Graph",
-		"zenit_memory_search":  "Langzeit-Speicher",
-		"zenit_memory_save":    "Langzeit-Speicher",
-		"zenit_handoff_latest": "Handoff",
-		"zenit_tasks_list":     "Task-Board",
-		"zenit_task_update":    "Task-Board",
+		"zenit_graph_query":        "Code-Graph",
+		"zenit_graph_path":         "Code-Graph",
+		"zenit_graph_explain":      "Code-Graph",
+		"zenit_graph_report":       "Code-Graph",
+		"zenit_memory_search":      "Langzeit-Speicher",
+		"zenit_memory_save":        "Langzeit-Speicher",
+		"zenit_handoff_latest":     "Handoff",
+		"zenit_tasks_list":         "Task-Board",
+		"zenit_task_update":        "Task-Board",
+		"zenit_browser_navigate":   "Browser & QA",
+		"zenit_browser_dom":        "Browser & QA",
+		"zenit_browser_click":      "Browser & QA",
+		"zenit_browser_type":       "Browser & QA",
+		"zenit_browser_eval":       "Browser & QA",
+		"zenit_browser_screenshot": "Browser & QA",
+		"zenit_browser_console":    "Browser & QA",
+		"zenit_browser_test":       "Browser & QA",
 	}
+	seen := make(map[string]bool, len(catalog))
 	for _, item := range catalog {
 		wantCat, ok := expectedTools[item.Name]
 		if !ok {
 			t.Errorf("unexpected tool in catalog: %s", item.Name)
 			continue
 		}
+		seen[item.Name] = true
 		if item.Category != wantCat {
 			t.Errorf("tool %s: expected category %q, got %q", item.Name, wantCat, item.Category)
 		}
 		if strings.TrimSpace(item.Description) == "" {
 			t.Errorf("tool %s: expected non-empty description", item.Name)
+		}
+	}
+	for name := range expectedTools {
+		if !seen[name] {
+			t.Errorf("missing expected tool in catalog: %s", name)
 		}
 	}
 
@@ -62,8 +81,8 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 	if len(info.Args) != 3 || info.Args[0] != "mcp" || info.Args[1] != "--workspace" || info.Args[2] != "/srv/projects/my app" {
 		t.Fatalf("unexpected args: %#v", info.Args)
 	}
-	if len(info.Tools) != 9 {
-		t.Fatalf("expected 9 tools in Info, got %d", len(info.Tools))
+	if len(info.Tools) != 17 {
+		t.Fatalf("expected 17 tools in Info, got %d", len(info.Tools))
 	}
 
 	requiredKeys := []string{"antigravity", "claude-code", "codex", "gemini-cli", "cursor"}
@@ -367,17 +386,34 @@ func TestServeStdioEndToEnd(t *testing.T) {
 	listResp := readResp()
 	listRes := listResp["result"].(map[string]any)
 	toolsSlice := listRes["tools"].([]any)
-	if len(toolsSlice) != 9 {
-		t.Fatalf("expected 9 tools from tools/list, got %d", len(toolsSlice))
+	if len(toolsSlice) != 17 {
+		t.Fatalf("expected 17 tools from tools/list, got %d", len(toolsSlice))
 	}
+	listedNames := make(map[string]bool, len(toolsSlice))
 	for _, rawTool := range toolsSlice {
 		toolObj := rawTool.(map[string]any)
+		name, _ := toolObj["name"].(string)
+		listedNames[name] = true
 		schema, ok := toolObj["inputSchema"].(map[string]any)
 		if !ok || schema["type"] != "object" {
 			t.Fatalf("tool %v has invalid inputSchema: %#v", toolObj["name"], toolObj["inputSchema"])
 		}
 		if _, ok := schema["properties"].(map[string]any); !ok {
 			t.Fatalf("tool %v missing properties object in inputSchema", toolObj["name"])
+		}
+	}
+	for _, wantBrowserTool := range []string{
+		"zenit_browser_navigate",
+		"zenit_browser_dom",
+		"zenit_browser_click",
+		"zenit_browser_type",
+		"zenit_browser_eval",
+		"zenit_browser_screenshot",
+		"zenit_browser_console",
+		"zenit_browser_test",
+	} {
+		if !listedNames[wantBrowserTool] {
+			t.Fatalf("tools/list missing expected browser tool %q", wantBrowserTool)
 		}
 	}
 
@@ -516,6 +552,14 @@ func TestServeStdioEndToEnd(t *testing.T) {
 	if !isErr || !strings.Contains(errText, "Unbekanntes Tool") {
 		t.Fatalf("expected isError=true for unknown tool, got isErr=%v text=%s", isErr, errText)
 	}
+	errText, isErr = callTool(16, "zenit_browser_navigate", map[string]any{})
+	if !isErr || !strings.Contains(errText, "url") {
+		t.Fatalf("expected isError=true for missing url, got isErr=%v text=%s", isErr, errText)
+	}
+	errText, isErr = callTool(17, "zenit_browser_test", map[string]any{"url": "http://127.0.0.1:9999", "preset": "unknown"})
+	if !isErr || !strings.Contains(errText, "Preset") {
+		t.Fatalf("expected isError=true for unknown browser test preset, got isErr=%v text=%s", isErr, errText)
+	}
 
 	// 15. Unknown JSON-RPC method -> -32601
 	sendReq(map[string]any{
@@ -549,6 +593,372 @@ func TestServeStdioEndToEnd(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("ServeStdio did not exit after closing stdin pipe")
+	}
+	if err := srv.Close(); err != nil {
+		t.Fatalf("srv.Close() returned error: %v", err)
+	}
+}
+
+func TestServeStdioBrowserToolsEndToEnd(t *testing.T) {
+	if browser.FindBrowserBinary() == "" {
+		t.Skip("no Chrome/Chromium/Edge binary available for live browser MCP stdio test")
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Zenit Browser MCP Test</title>
+  <style>
+    body { font-family: sans-serif; margin: 16px; }
+    .spacer { height: 1200px; }
+  </style>
+</head>
+<body>
+  <h1>Zenit QA Playground</h1>
+  <h2>Interactive Form</h2>
+  <input id="username" name="username" type="text" placeholder="Enter username" aria-label="Username" />
+  <button id="greet-btn" type="button">Greet</button>
+  <button id="err-btn" type="button">Trigger Error</button>
+  <p id="greeting">Waiting...</p>
+  <div class="spacer"></div>
+  <script>
+    document.getElementById('greet-btn').addEventListener('click', function () {
+      const name = document.getElementById('username').value;
+      document.getElementById('greeting').textContent = 'Hello, ' + name;
+      console.log('greeted:' + name);
+    });
+    document.getElementById('err-btn').addEventListener('click', function () {
+      console.error('simulated console error');
+      fetch('/missing-404').catch(function () {});
+    });
+  </script>
+</body>
+</html>`)
+	})
+	mux.HandleFunc("/clean", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Clean Responsive Page</title>
+  <style>
+    body { margin: 0; padding: 16px; max-width: 100%; box-sizing: border-box; font-family: sans-serif; }
+  </style>
+</head>
+<body>
+  <h1>Clean Page Heading</h1>
+  <button id="ok-btn" type="button">Continue</button>
+</body>
+</html>`)
+	})
+	mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/missing-404", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "not found", http.StatusNotFound)
+	})
+
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	dataDir := t.TempDir()
+	repoDir := t.TempDir()
+	srv, err := NewServer(Options{
+		DataDir:       dataDir,
+		WorkspacePath: repoDir,
+		Version:       "0.11.0-test",
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	// Browser must remain lazily unstarted until the first browser tool call.
+	if srv.browser.Status().Running {
+		t.Fatal("expected browser to be lazily launched, not running on NewServer")
+	}
+
+	inReader, inWriter := io.Pipe()
+	outReader, outWriter := io.Pipe()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	serveErrCh := make(chan error, 1)
+	go func() {
+		serveErrCh <- srv.ServeStdio(ctx, inReader, outWriter)
+		_ = outWriter.Close()
+	}()
+
+	outScanner := bufio.NewScanner(outReader)
+	outScanner.Buffer(make([]byte, 0, 64*1024), maxScanToken)
+
+	callTool := func(id int, name string, args map[string]any) (string, bool) {
+		t.Helper()
+		params := map[string]any{"name": name}
+		if args != nil {
+			params["arguments"] = args
+		}
+		rawReq, err := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id,
+			"method":  "tools/call",
+			"params":  params,
+		})
+		if err != nil {
+			t.Fatalf("marshal request: %v", err)
+		}
+		if _, err := io.WriteString(inWriter, string(rawReq)+"\n"); err != nil {
+			t.Fatalf("write request: %v", err)
+		}
+		if !outScanner.Scan() {
+			t.Fatalf("tool %s: scanner ended unexpectedly (err=%v)", name, outScanner.Err())
+		}
+		var resp map[string]any
+		if err := json.Unmarshal(outScanner.Bytes(), &resp); err != nil {
+			t.Fatalf("tool %s: invalid JSON response %q: %v", name, outScanner.Text(), err)
+		}
+		if resp["error"] != nil {
+			t.Fatalf("tool %s: unexpected JSON-RPC error: %#v", name, resp["error"])
+		}
+		result := resp["result"].(map[string]any)
+		isErr := result["isError"].(bool)
+		content := result["content"].([]any)
+		first := content[0].(map[string]any)
+		txt, _ := first["text"].(string)
+		return txt, isErr
+	}
+
+	// 1. zenit_browser_navigate (with viewport)
+	navText, isErr := callTool(1, "zenit_browser_navigate", map[string]any{
+		"url":            ts.URL + "/",
+		"viewportWidth":  1280,
+		"viewportHeight": 800,
+	})
+	if isErr {
+		t.Fatalf("zenit_browser_navigate failed: %s", navText)
+	}
+	var navRes browser.NavigateResult
+	if err := json.Unmarshal([]byte(navText), &navRes); err != nil {
+		t.Fatalf("unmarshal navigate result: %v\n%s", err, navText)
+	}
+	if navRes.Title != "Zenit Browser MCP Test" || navRes.Status != http.StatusOK || navRes.ConsoleErrors != 0 || navRes.NetworkErrors != 0 {
+		t.Fatalf("unexpected navigate result: %+v", navRes)
+	}
+	if !srv.browser.Status().Running {
+		t.Fatal("expected browser to be running after zenit_browser_navigate")
+	}
+
+	// 2. zenit_browser_dom
+	domText, isErr := callTool(2, "zenit_browser_dom", map[string]any{"maxChars": 1500})
+	if isErr {
+		t.Fatalf("zenit_browser_dom failed: %s", domText)
+	}
+	var snap browser.DOMSnapshot
+	if err := json.Unmarshal([]byte(domText), &snap); err != nil {
+		t.Fatalf("unmarshal dom snapshot: %v\n%s", err, domText)
+	}
+	if snap.Title != "Zenit Browser MCP Test" || len(snap.Headings) < 2 || snap.Headings[0] != "Zenit QA Playground" {
+		t.Fatalf("unexpected dom headings/title: %+v", snap)
+	}
+	foundInput := false
+	foundButton := false
+	for _, el := range snap.Elements {
+		if el.Selector == "#username" && el.Placeholder == "Enter username" && el.AriaLabel == "Username" {
+			foundInput = true
+		}
+		if el.Selector == "#greet-btn" && el.Text == "Greet" {
+			foundButton = true
+		}
+	}
+	if !foundInput || !foundButton {
+		t.Fatalf("expected #username and #greet-btn in DOM elements, got: %+v", snap.Elements)
+	}
+	if !strings.Contains(snap.TextPreview, "Zenit QA Playground") {
+		t.Fatalf("expected textPreview to contain heading, got: %q", snap.TextPreview)
+	}
+
+	// 3. zenit_browser_type (default clear=true, then clear=false append)
+	typeText, isErr := callTool(3, "zenit_browser_type", map[string]any{
+		"selector": "#username",
+		"text":     "Ada",
+	})
+	if isErr || !strings.Contains(typeText, "Ada") {
+		t.Fatalf("zenit_browser_type initial failed: isErr=%v text=%s", isErr, typeText)
+	}
+	typeAppendText, isErr := callTool(4, "zenit_browser_type", map[string]any{
+		"selector": "#username",
+		"text":     " Lovelace",
+		"clear":    false,
+	})
+	if isErr || !strings.Contains(typeAppendText, "Lovelace") {
+		t.Fatalf("zenit_browser_type append failed: isErr=%v text=%s", isErr, typeAppendText)
+	}
+
+	// 4. zenit_browser_click
+	clickText, isErr := callTool(5, "zenit_browser_click", map[string]any{
+		"selector": "#greet-btn",
+	})
+	if isErr {
+		t.Fatalf("zenit_browser_click failed: %s", clickText)
+	}
+	if !strings.Contains(clickText, "button#greet-btn") || !strings.Contains(clickText, "Greet") {
+		t.Fatalf("unexpected click response: %s", clickText)
+	}
+
+	// 5. zenit_browser_eval
+	evalText, isErr := callTool(6, "zenit_browser_eval", map[string]any{
+		"expression": `({ greeting: document.getElementById('greeting').textContent, width: window.innerWidth })`,
+	})
+	if isErr {
+		t.Fatalf("zenit_browser_eval failed: %s", evalText)
+	}
+	var evalRes struct {
+		Greeting string `json:"greeting"`
+		Width    int    `json:"width"`
+	}
+	if err := json.Unmarshal([]byte(evalText), &evalRes); err != nil {
+		t.Fatalf("unmarshal eval result: %v\n%s", err, evalText)
+	}
+	if evalRes.Greeting != "Hello, Ada Lovelace" || evalRes.Width != 1280 {
+		t.Fatalf("unexpected eval result: %+v", evalRes)
+	}
+
+	// 6. zenit_browser_screenshot
+	shotText, isErr := callTool(7, "zenit_browser_screenshot", map[string]any{
+		"fullPage": true,
+	})
+	if isErr {
+		t.Fatalf("zenit_browser_screenshot failed: %s", shotText)
+	}
+	if strings.Contains(shotText, "data:image/png;base64,") {
+		t.Fatalf("zenit_browser_screenshot should not dump base64 PNG data when saved to disk: %s", shotText)
+	}
+	var shotRes struct {
+		Path     string `json:"path"`
+		Bytes    int    `json:"bytes"`
+		URL      string `json:"url"`
+		FullPage bool   `json:"fullPage"`
+	}
+	if err := json.Unmarshal([]byte(shotText), &shotRes); err != nil {
+		t.Fatalf("unmarshal screenshot result: %v\n%s", err, shotText)
+	}
+	if shotRes.Path == "" || shotRes.Bytes <= 0 || !shotRes.FullPage || !strings.HasPrefix(shotRes.URL, ts.URL) {
+		t.Fatalf("unexpected screenshot result: %+v", shotRes)
+	}
+	pngData, err := os.ReadFile(shotRes.Path)
+	if err != nil {
+		t.Fatalf("read saved screenshot %q: %v", shotRes.Path, err)
+	}
+	if len(pngData) != shotRes.Bytes || !bytes.HasPrefix(pngData, []byte{0x89, 'P', 'N', 'G'}) {
+		t.Fatalf("saved screenshot %q is not a valid PNG (len=%d, reported=%d)", shotRes.Path, len(pngData), shotRes.Bytes)
+	}
+
+	// 7. Trigger console error + 404 network error, then inspect via zenit_browser_console
+	_, isErr = callTool(8, "zenit_browser_click", map[string]any{"selector": "#err-btn"})
+	if isErr {
+		t.Fatal("failed clicking #err-btn")
+	}
+	// Wait briefly for the async fetch("/missing-404") response event to arrive via CDP.
+	_, _ = callTool(9, "zenit_browser_eval", map[string]any{
+		"expression": `new Promise(r => setTimeout(() => r(true), 250))`,
+	})
+	consoleText, isErr := callTool(10, "zenit_browser_console", nil)
+	if isErr {
+		t.Fatalf("zenit_browser_console failed: %s", consoleText)
+	}
+	var consoleRes struct {
+		ConsoleCount      int                    `json:"consoleCount"`
+		ConsoleErrorCount int                    `json:"consoleErrorCount"`
+		NetworkErrorCount int                    `json:"networkErrorCount"`
+		ConsoleLogs       []browser.ConsoleEntry `json:"consoleLogs"`
+		NetworkErrors     []browser.NetworkError `json:"networkErrors"`
+	}
+	if err := json.Unmarshal([]byte(consoleText), &consoleRes); err != nil {
+		t.Fatalf("unmarshal console result: %v\n%s", err, consoleText)
+	}
+	if consoleRes.ConsoleErrorCount < 1 || consoleRes.NetworkErrorCount < 1 {
+		t.Fatalf("expected >=1 console error and >=1 network error, got: %+v", consoleRes)
+	}
+	if !strings.Contains(consoleText, "greeted:Ada Lovelace") || !strings.Contains(consoleText, "simulated console error") {
+		t.Fatalf("console output missing expected messages:\n%s", consoleText)
+	}
+	if !strings.Contains(consoleText, "/missing-404") {
+		t.Fatalf("console output missing 404 network error:\n%s", consoleText)
+	}
+
+	// 8a. zenit_browser_test with named preset ("smoke")
+	smokeText, isErr := callTool(11, "zenit_browser_test", map[string]any{
+		"url":    ts.URL + "/clean",
+		"preset": "smoke",
+	})
+	if isErr {
+		t.Fatalf("zenit_browser_test smoke preset failed: %s", smokeText)
+	}
+	if strings.Contains(smokeText, "data:image/png;base64,") {
+		t.Fatalf("zenit_browser_test should not dump base64 screenshots into text response")
+	}
+	var smokeReport browserTestReport
+	if err := json.Unmarshal([]byte(smokeText), &smokeReport); err != nil {
+		t.Fatalf("unmarshal smoke test report: %v\n%s", err, smokeText)
+	}
+	if !smokeReport.Passed || smokeReport.TotalSteps == 0 || smokeReport.FailedSteps != 0 {
+		t.Fatalf("expected smoke test to pass, got: %+v", smokeReport)
+	}
+	if len(smokeReport.SavedScreenshots) == 0 || smokeReport.FinalScreenshotPath == "" {
+		t.Fatalf("expected saved screenshot path in smoke test report, got: %+v", smokeReport)
+	}
+	if _, err := os.Stat(smokeReport.FinalScreenshotPath); err != nil {
+		t.Fatalf("expected final screenshot file to exist at %q: %v", smokeReport.FinalScreenshotPath, err)
+	}
+
+	// 8b. zenit_browser_test with custom steps
+	customText, isErr := callTool(12, "zenit_browser_test", map[string]any{
+		"url":  ts.URL + "/",
+		"name": "Custom Greeting Flow",
+		"steps": []map[string]any{
+			{"action": "navigate", "target": ts.URL + "/"},
+			{"action": "type", "target": "#username", "value": "Grace"},
+			{"action": "click", "target": "#greet-btn"},
+			{"action": "assert_text", "target": "#greeting", "value": "Hello, Grace"},
+			{"action": "assert_no_console_errors"},
+			{"action": "assert_no_network_errors"},
+			{"action": "screenshot"},
+		},
+	})
+	if isErr {
+		t.Fatalf("zenit_browser_test custom steps failed: %s", customText)
+	}
+	var customReport browserTestReport
+	if err := json.Unmarshal([]byte(customText), &customReport); err != nil {
+		t.Fatalf("unmarshal custom test report: %v\n%s", err, customText)
+	}
+	if !customReport.Passed || customReport.ScenarioName != "Custom Greeting Flow" || customReport.PassedSteps != 7 || customReport.FailedSteps != 0 {
+		t.Fatalf("unexpected custom test report: %+v", customReport)
+	}
+
+	// Close stdin -> ServeStdio must exit cleanly AND defer-close headless Chrome!
+	_ = inWriter.Close()
+	select {
+	case err := <-serveErrCh:
+		if err != nil {
+			t.Fatalf("ServeStdio returned error on EOF: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ServeStdio did not exit after closing stdin pipe")
+	}
+	if srv.browser.Status().Running {
+		t.Fatal("expected headless browser to be closed automatically when ServeStdio exited")
 	}
 }
 

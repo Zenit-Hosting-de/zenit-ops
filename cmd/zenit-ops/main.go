@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/browser"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/cli"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
@@ -25,6 +26,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/releases"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/scheduler"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/server"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/tasks"
@@ -194,6 +196,16 @@ func main() {
 	if err != nil {
 		log.Fatalf("init handoff store: %v", err)
 	}
+	schedEngine, err := scheduler.NewEngine(
+		dataDir,
+		eventBus,
+		scheduler.DefaultExecutor(store, wsRunner, handoffStore, tracker),
+	)
+	if err != nil {
+		log.Fatalf("init scheduler engine: %v", err)
+	}
+	browserMgr := browser.NewManager(dataDir)
+	defer func() { _ = browserMgr.Close() }()
 
 	wsRunner.SetSSHStore(sshStore)
 	wsRunner.SetMemoryStore(memStore)
@@ -227,6 +239,8 @@ func main() {
 		Memory:     memStore,
 		Tasks:      taskStore,
 		Handoff:    handoffStore,
+		Scheduler:  schedEngine,
+		Browser:    browserMgr,
 		Updater:    selfUpdater,
 	})
 
@@ -241,10 +255,11 @@ func main() {
 
 	printStartupBanner(localURL, lanURL, auth, discovered)
 
-	// Start periodic live metrics broadcast
+	// Start periodic live metrics broadcast and scheduled automations
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	defer bgCancel()
 	go server.StartMetricsLoop(bgCtx, wsRunner, eventBus, 5*time.Second)
+	schedEngine.Start(bgCtx)
 
 	// Launch frameless desktop app window unless --headless
 	if !*headless {

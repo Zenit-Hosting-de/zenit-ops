@@ -3,6 +3,14 @@ import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import {
   AgentFile,
+  AutomationKind,
+  BrowserConsoleEntry,
+  BrowserDOMSnapshot,
+  BrowserNavigateResult,
+  BrowserNetworkError,
+  BrowserStatusInfo,
+  BrowserTestRunResult,
+  BrowserTestScenario,
   BudgetLimitInput,
   BudgetStatus,
   BusEvent,
@@ -16,6 +24,7 @@ import {
   ContextPressure,
   CustomProviderConfig,
   DaemonStatus,
+  DiffReviewReport,
   DirEntry,
   DiscoveredSSHKey,
   FSBrowseResult,
@@ -41,6 +50,7 @@ import {
   PipelineRun,
   PolicyConfig,
   ProjectBlueprint,
+  ProjectScript,
   ProjectTask,
   ProviderStatus,
   QualityReport,
@@ -50,6 +60,8 @@ import {
   RepoStatus,
   RuleFile,
   RuleItem,
+  ScheduledTask,
+  ScriptRunResult,
   SSHExecResult,
   SSHGroup,
   SSHHost,
@@ -923,6 +935,197 @@ export class ApiService {
   getJobHistory(workspaceId: string, limit = 30): Promise<{ jobs: Job[] }> {
     return firstValueFrom(
       this.http.get<{ jobs: Job[] }>(`/api/workspaces/${workspaceId}/jobs/history?limit=${limit}`),
+    );
+  }
+
+  // --- v0.11.0: Scheduled Automations, Pre-Commit Diff Reviewer & Project Scripts ---
+
+  listAutomations(workspaceId: string): Promise<{ schedules: ScheduledTask[] }> {
+    return firstValueFrom(
+      this.http.get<{ schedules: ScheduledTask[] }>(`/api/workspaces/${workspaceId}/automations`),
+    );
+  }
+
+  createAutomation(
+    workspaceId: string,
+    payload: {
+      name: string;
+      kind: AutomationKind;
+      intervalMinutes: number;
+      enabled?: boolean;
+      layerId?: string;
+      prompt?: string;
+      provider?: string;
+      model?: string;
+      effort?: string;
+    },
+  ): Promise<{ schedule: ScheduledTask }> {
+    return firstValueFrom(
+      this.http.post<{ schedule: ScheduledTask }>(`/api/workspaces/${workspaceId}/automations`, payload),
+    );
+  }
+
+  updateAutomation(
+    workspaceId: string,
+    scheduleId: string,
+    payload: Partial<{
+      name: string;
+      intervalMinutes: number;
+      enabled: boolean;
+      layerId: string;
+      prompt: string;
+      provider: string;
+      model: string;
+      effort: string;
+    }>,
+  ): Promise<{ schedule: ScheduledTask }> {
+    return firstValueFrom(
+      this.http.put<{ schedule: ScheduledTask }>(
+        `/api/workspaces/${workspaceId}/automations/${encodeURIComponent(scheduleId)}`,
+        payload,
+      ),
+    );
+  }
+
+  deleteAutomation(workspaceId: string, scheduleId: string): Promise<{ deleted: string }> {
+    return firstValueFrom(
+      this.http.delete<{ deleted: string }>(
+        `/api/workspaces/${workspaceId}/automations/${encodeURIComponent(scheduleId)}`,
+      ),
+    );
+  }
+
+  runAutomationNow(workspaceId: string, scheduleId: string): Promise<{ schedule: ScheduledTask }> {
+    return firstValueFrom(
+      this.http.post<{ schedule: ScheduledTask }>(
+        `/api/workspaces/${workspaceId}/automations/${encodeURIComponent(scheduleId)}/run`,
+        {},
+      ),
+    );
+  }
+
+  scanDiffReview(workspaceId: string, layerId = ''): Promise<DiffReviewReport> {
+    const q = layerId ? `?layer=${encodeURIComponent(layerId)}` : '';
+    return firstValueFrom(
+      this.http.get<DiffReviewReport>(`/api/workspaces/${workspaceId}/review/diff${q}`),
+    );
+  }
+
+  launchAIDiffReview(
+    workspaceId: string,
+    payload: { layerId?: string; provider?: string; model?: string; effort?: string } = {},
+  ): Promise<{ job: Job; report: DiffReviewReport; runtime: WorkspaceRuntimeState }> {
+    return firstValueFrom(
+      this.http.post<{ job: Job; report: DiffReviewReport; runtime: WorkspaceRuntimeState }>(
+        `/api/workspaces/${workspaceId}/review/ai`,
+        payload,
+      ),
+    );
+  }
+
+  listProjectScripts(workspaceId: string): Promise<{ scripts: ProjectScript[] }> {
+    return firstValueFrom(
+      this.http.get<{ scripts: ProjectScript[] }>(`/api/workspaces/${workspaceId}/scripts`),
+    );
+  }
+
+  runProjectScript(
+    workspaceId: string,
+    payload: { scriptId: string },
+  ): Promise<ScriptRunResult> {
+    return firstValueFrom(
+      this.http.post<ScriptRunResult>(`/api/workspaces/${workspaceId}/scripts/run`, payload),
+    );
+  }
+
+  // --- Built-in CDP Browser Automation, DevTools & Browser QA Test-Agents ---
+
+  getBrowserStatus(): Promise<BrowserStatusInfo> {
+    return firstValueFrom(this.http.get<BrowserStatusInfo>('/api/browser/status'));
+  }
+
+  browserNavigate(payload: { url: string; viewportWidth?: number; viewportHeight?: number }): Promise<BrowserNavigateResult> {
+    return firstValueFrom(this.http.post<BrowserNavigateResult>('/api/browser/navigate', payload));
+  }
+
+  browserScreenshot(fullPage = false): Promise<{ dataUrl: string; savedPath?: string }> {
+    return firstValueFrom(
+      this.http.post<{ dataUrl: string; savedPath?: string }>('/api/browser/screenshot', { fullPage }),
+    );
+  }
+
+  browserDOM(maxChars = 4000): Promise<BrowserDOMSnapshot> {
+    return firstValueFrom(this.http.get<BrowserDOMSnapshot>(`/api/browser/dom?maxChars=${maxChars}`));
+  }
+
+  browserClick(selector: string): Promise<{ clicked: string; screenshot?: string }> {
+    return firstValueFrom(
+      this.http.post<{ clicked: string; screenshot?: string }>('/api/browser/click', { selector }),
+    );
+  }
+
+  browserType(selector: string, text: string, clear = true): Promise<{ typed: boolean; screenshot?: string }> {
+    return firstValueFrom(
+      this.http.post<{ typed: boolean; screenshot?: string }>('/api/browser/type', { selector, text, clear }),
+    );
+  }
+
+  browserEval(expression: string): Promise<{ result: unknown }> {
+    return firstValueFrom(this.http.post<{ result: unknown }>('/api/browser/eval', { expression }));
+  }
+
+  browserLogs(): Promise<{ console: BrowserConsoleEntry[]; networkErrors: BrowserNetworkError[] }> {
+    return firstValueFrom(
+      this.http.get<{ console: BrowserConsoleEntry[]; networkErrors: BrowserNetworkError[] }>('/api/browser/logs'),
+    );
+  }
+
+  browserClose(): Promise<{ closed: boolean }> {
+    return firstValueFrom(this.http.post<{ closed: boolean }>('/api/browser/close', {}));
+  }
+
+  getBrowserPresets(baseUrl = 'http://127.0.0.1:4200'): Promise<{ scenarios: BrowserTestScenario[] }> {
+    return firstValueFrom(
+      this.http.get<{ scenarios: BrowserTestScenario[] }>(
+        `/api/browser/presets?baseUrl=${encodeURIComponent(baseUrl)}`,
+      ),
+    );
+  }
+
+  listBrowserTests(workspaceId: string, limit = 20): Promise<{ runs: BrowserTestRunResult[] }> {
+    return firstValueFrom(
+      this.http.get<{ runs: BrowserTestRunResult[] }>(
+        `/api/workspaces/${workspaceId}/browser/tests?limit=${limit}`,
+      ),
+    );
+  }
+
+  runBrowserTest(workspaceId: string, scenario: BrowserTestScenario): Promise<{ run: BrowserTestRunResult }> {
+    return firstValueFrom(
+      this.http.post<{ run: BrowserTestRunResult }>(
+        `/api/workspaces/${workspaceId}/browser/test`,
+        scenario,
+      ),
+    );
+  }
+
+  launchBrowserTestAgent(
+    workspaceId: string,
+    payload: {
+      url: string;
+      focus?: string;
+      layerId?: string;
+      provider?: string;
+      model?: string;
+      effort?: string;
+      runSmokeFirst?: boolean;
+    },
+  ): Promise<{ job: Job; smokeRun?: BrowserTestRunResult; runtime: WorkspaceRuntimeState }> {
+    return firstValueFrom(
+      this.http.post<{ job: Job; smokeRun?: BrowserTestRunResult; runtime: WorkspaceRuntimeState }>(
+        `/api/workspaces/${workspaceId}/browser/qa-agent`,
+        payload,
+      ),
     );
   }
 }

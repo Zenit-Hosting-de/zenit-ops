@@ -11,6 +11,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/browser"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
@@ -21,6 +22,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/releases"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/scheduler"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/tasks"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/telemetry"
@@ -48,6 +50,8 @@ type Dependencies struct {
 	Memory     *memory.Store
 	Tasks      *tasks.Store
 	Handoff    *handoff.Store
+	Scheduler  *scheduler.Engine
+	Browser    *browser.Manager
 	Updater    *updater.Updater
 }
 
@@ -204,6 +208,28 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/quality/autofix", s.handleAutofixQuality)
 	api.HandleFunc("GET /api/mcp/info", s.handleGetMCPInfo)
 	api.HandleFunc("GET /api/workspaces/{id}/jobs/history", s.handleGetJobHistory)
+	api.HandleFunc("GET /api/workspaces/{id}/automations", s.handleListAutomations)
+	api.HandleFunc("POST /api/workspaces/{id}/automations", s.handleCreateAutomation)
+	api.HandleFunc("PUT /api/workspaces/{id}/automations/{scheduleId}", s.handleUpdateAutomation)
+	api.HandleFunc("DELETE /api/workspaces/{id}/automations/{scheduleId}", s.handleDeleteAutomation)
+	api.HandleFunc("POST /api/workspaces/{id}/automations/{scheduleId}/run", s.handleRunAutomationNow)
+	api.HandleFunc("GET /api/workspaces/{id}/review/diff", s.handleScanDiffReview)
+	api.HandleFunc("POST /api/workspaces/{id}/review/ai", s.handleLaunchAIDiffReview)
+	api.HandleFunc("GET /api/workspaces/{id}/scripts", s.handleListProjectScripts)
+	api.HandleFunc("POST /api/workspaces/{id}/scripts/run", s.handleRunProjectScript)
+	api.HandleFunc("GET /api/browser/status", s.handleBrowserStatus)
+	api.HandleFunc("POST /api/browser/navigate", s.handleBrowserNavigate)
+	api.HandleFunc("POST /api/browser/screenshot", s.handleBrowserScreenshot)
+	api.HandleFunc("GET /api/browser/dom", s.handleBrowserDOM)
+	api.HandleFunc("POST /api/browser/click", s.handleBrowserClick)
+	api.HandleFunc("POST /api/browser/type", s.handleBrowserType)
+	api.HandleFunc("POST /api/browser/eval", s.handleBrowserEval)
+	api.HandleFunc("GET /api/browser/logs", s.handleBrowserLogs)
+	api.HandleFunc("POST /api/browser/close", s.handleBrowserClose)
+	api.HandleFunc("GET /api/browser/presets", s.handleBrowserPresets)
+	api.HandleFunc("GET /api/workspaces/{id}/browser/tests", s.handleListBrowserTests)
+	api.HandleFunc("POST /api/workspaces/{id}/browser/test", s.handleRunBrowserTest)
+	api.HandleFunc("POST /api/workspaces/{id}/browser/qa-agent", s.handleLaunchBrowserTestAgent)
 	api.HandleFunc("GET /api/workspaces/{id}/handoffs", s.handleListHandoffs)
 	api.HandleFunc("POST /api/workspaces/{id}/handoffs", s.handleCreateHandoff)
 	api.HandleFunc("DELETE /api/workspaces/{id}/handoffs/{handoffId}", s.handleDeleteHandoff)

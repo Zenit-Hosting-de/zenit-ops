@@ -136,6 +136,26 @@
               >
                 Task-Board
               </a>
+              <a
+                zSidebarItem
+                icon="schedule"
+                routerLink="/automations"
+                routerLinkActive
+                #rAutomations="routerLinkActive"
+                [active]="rAutomations.isActive"
+              >
+                Automationen
+              </a>
+              <a
+                zSidebarItem
+                icon="travel_explore"
+                routerLink="/browser"
+                routerLinkActive
+                #rBrowser="routerLinkActive"
+                [active]="rBrowser.isActive"
+              >
+                Browser &amp; QA-Agent
+              </a>
             </z-sidebar-group>
 
             <z-sidebar-group label="Wissen &amp; Kontext">

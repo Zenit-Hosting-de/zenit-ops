@@ -1013,5 +1013,207 @@ export interface MCPInfo {
   snippets: Record<string, string>;
 }
 
+// --- v0.11.0: Scheduled Automations, Pre-Commit Diff Reviewer & Project Script Runner ---
+
+export type AutomationKind = 'graph_refresh' | 'quality_gate' | 'repo_audit' | 'safety_handoff' | 'custom_prompt';
+
+export interface AutomationRunLog {
+  timestamp: string;
+  ok: boolean;
+  summary: string;
+  durationSec: number;
+}
+
+export interface ScheduledTask {
+  id: string;
+  workspaceId: string;
+  name: string;
+  kind: AutomationKind;
+  intervalMinutes: number;
+  enabled: boolean;
+  layerId?: string;
+  prompt?: string;
+  provider?: string;
+  model?: string;
+  effort?: string;
+  lastRunAt?: string;
+  nextRunAt?: string;
+  lastStatus?: 'ok' | 'error' | 'running';
+  lastSummary?: string;
+  runCount: number;
+  history?: AutomationRunLog[];
+  createdAt: string;
+}
+
+export interface DiffFinding {
+  severity: 'critical' | 'warning' | 'info';
+  category: 'secret' | 'debug' | 'large_file' | 'protection' | 'quality';
+  repo: string;
+  file: string;
+  line?: number;
+  message: string;
+  snippet?: string;
+}
+
+export interface DiffReviewReport {
+  workspaceId: string;
+  layerId?: string;
+  scannedRepos: number;
+  changedFiles: number;
+  additions: number;
+  deletions: number;
+  criticalCount: number;
+  warningCount: number;
+  infoCount: number;
+  safeToCommit: boolean;
+  suggestedCommit: string;
+  findings: DiffFinding[];
+  scannedAt: string;
+}
+
+export interface ProjectScript {
+  id: string;
+  layerId: string;
+  layerName: string;
+  repoPath: string;
+  source: 'npm' | 'make' | 'go' | 'cargo' | 'python' | 'docker' | 'hook';
+  name: string;
+  command: string;
+  description?: string;
+}
+
+export interface ScriptRunResult {
+  scriptId: string;
+  name: string;
+  command: string;
+  repoPath: string;
+  ok: boolean;
+  exitCode: number;
+  durationSec: number;
+  output: string;
+}
+
+// --- Built-in CDP Browser Automation, MCP Browser Tools & QA Test-Agent ---
+
+export interface BrowserConsoleEntry {
+  level: string;
+  text: string;
+  url?: string;
+  line?: number;
+  timestamp: string;
+}
+
+export interface BrowserNetworkError {
+  url: string;
+  method?: string;
+  status?: number;
+  errorText?: string;
+  resourceType?: string;
+  timestamp: string;
+}
+
+export interface BrowserInteractiveElement {
+  tag: string;
+  role?: string;
+  text?: string;
+  selector: string;
+  type?: string;
+  name?: string;
+  href?: string;
+  placeholder?: string;
+  ariaLabel?: string;
+}
+
+export interface BrowserDOMSnapshot {
+  url: string;
+  title: string;
+  headings: string[];
+  elements: BrowserInteractiveElement[];
+  textPreview: string;
+  elementCount: number;
+}
+
+export interface BrowserStatusInfo {
+  available: boolean;
+  binaryPath?: string;
+  running: boolean;
+  currentUrl?: string;
+  title?: string;
+  viewportWidth: number;
+  viewportHeight: number;
+  consoleCount: number;
+  consoleErrors: number;
+  networkErrors: number;
+  lastScreenshot?: string;
+}
+
+export interface BrowserNavigateResult {
+  url: string;
+  title: string;
+  status: number;
+  consoleErrors: number;
+  networkErrors: number;
+  durationMs: number;
+  screenshot?: string;
+}
+
+export interface BrowserTestStep {
+  action:
+    | 'navigate'
+    | 'wait'
+    | 'click'
+    | 'type'
+    | 'assert_text'
+    | 'assert_selector'
+    | 'assert_no_console_errors'
+    | 'assert_no_network_errors'
+    | 'screenshot'
+    | 'eval'
+    | 'viewport';
+  target?: string;
+  value?: string;
+  timeoutMs?: number;
+}
+
+export interface BrowserTestScenario {
+  id: string;
+  name: string;
+  description?: string;
+  baseUrl: string;
+  viewportWidth?: number;
+  viewportHeight?: number;
+  steps: BrowserTestStep[];
+}
+
+export interface BrowserStepResult {
+  index: number;
+  action: string;
+  target?: string;
+  value?: string;
+  passed: boolean;
+  message: string;
+  durationMs: number;
+  screenshotDataUrl?: string;
+}
+
+export interface BrowserTestRunResult {
+  id: string;
+  workspaceId: string;
+  scenarioName: string;
+  baseUrl: string;
+  passed: boolean;
+  totalSteps: number;
+  passedSteps: number;
+  failedSteps: number;
+  durationSec: number;
+  steps: BrowserStepResult[];
+  consoleErrors: BrowserConsoleEntry[];
+  networkErrors: BrowserNetworkError[];
+  finalScreenshot?: string;
+  createdAt: string;
+}
+
+
+
 
 

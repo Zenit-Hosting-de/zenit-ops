@@ -19,7 +19,18 @@ import {
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
-import { GitHubIssue, GitHubRun, HarnessResult, LayerRepoStatus, RepoStatus, Workspace } from '../../core/models';
+import {
+  DiffFinding,
+  DiffReviewReport,
+  GitHubIssue,
+  GitHubRun,
+  HarnessResult,
+  LayerRepoStatus,
+  ProjectScript,
+  RepoStatus,
+  ScriptRunResult,
+  Workspace,
+} from '../../core/models';
 
 @Component({
   selector: 'app-repos',
@@ -40,6 +51,120 @@ import { GitHubIssue, GitHubRun, HarnessResult, LayerRepoStatus, RepoStatus, Wor
     ZIcon,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  styles: `
+    .repos-summary-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-3);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+    }
+
+    .repos-diff-add {
+      color: var(--success);
+    }
+
+    .repos-diff-del {
+      color: var(--danger);
+    }
+
+    .repos-commit-box {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+    }
+
+    .repos-commit-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+    }
+
+    .repos-commit-msg {
+      margin: 0;
+      padding: var(--space-2) var(--space-3);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--text);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .repos-findings {
+      display: grid;
+      gap: var(--space-2);
+    }
+
+    .repos-finding {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--border-control);
+      border-radius: var(--radius-md);
+    }
+
+    .repos-finding--critical {
+      border-left-color: var(--danger);
+      background: var(--danger-subtle);
+    }
+
+    .repos-finding--warning {
+      border-left-color: var(--warning);
+    }
+
+    .repos-finding--info {
+      border-left-color: var(--info);
+    }
+
+    .repos-snippet {
+      margin: 0;
+      padding: var(--space-2) var(--space-3);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: var(--text);
+    }
+
+    .repos-script-out {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+    }
+
+    .repos-script-out--ok {
+      border-left: 3px solid var(--success);
+    }
+
+    .repos-script-out--fail {
+      border-left: 3px solid var(--danger);
+    }
+
+    .repos-script-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+    }
+  `,
   template: `
     <z-page-header
       title="Repos, Workspaces & Harness"
@@ -280,6 +405,24 @@ import { GitHubIssue, GitHubRun, HarnessResult, LayerRepoStatus, RepoStatus, Wor
                 }
               </div>
 
+              <z-field label="Commit-Nachricht (optional für WIP-Commit)" for="git-wip-message">
+                <div class="ops-inline-input">
+                  <input
+                    zInput
+                    id="git-wip-message"
+                    name="wipMessage"
+                    [mono]="true"
+                    [ngModel]="wipMessage()"
+                    (ngModelChange)="wipMessage.set($event)"
+                    placeholder="feat(scope): kurze Beschreibung (leer = automatische WIP-Nachricht)"
+                  />
+                  @if (wipMessage()) {
+                    <button zBtn="ghost" size="sm" type="button" (click)="wipMessage.set('')">Leeren</button>
+                  }
+                  <button zBtn="primary" size="sm" type="button" (click)="runGitAction('wip')">Commit</button>
+                </div>
+              </z-field>
+
               @if (st.changedFiles.length > 0) {
                 <z-table-container ariaLabel="Geänderte Dateien">
                   <table zTable>
@@ -315,6 +458,228 @@ import { GitHubIssue, GitHubRun, HarnessResult, LayerRepoStatus, RepoStatus, Wor
             </div>
           }
         }
+      </z-panel>
+
+      <z-panel [title]="'Pre-Commit Sicherheits- & Diff-Review — ' + activeWs.name">
+        <div class="z-cluster" zPanelActions>
+          <button zBtn="secondary" size="sm" [loading]="scanningDiff()" (click)="scanDiffReview(activeWs.id)">
+            <z-icon name="fact_check" size="sm" />
+            Diff prüfen
+          </button>
+          <button zBtn="primary" size="sm" [loading]="launchingAIReview()" (click)="launchAIDiffReview(activeWs.id)">
+            <z-icon name="smart_toy" size="sm" />
+            KI Deep-Review starten
+          </button>
+        </div>
+
+        <div class="z-stack">
+          @if (diffReviewError()) {
+            <z-alert status="warning" title="Pre-Commit-Prüfung fehlgeschlagen">
+              {{ diffReviewError() }}
+            </z-alert>
+          }
+
+          @if (diffReview(); as review) {
+            <div class="repos-summary-bar">
+              <div class="z-cluster">
+                @if (review.safeToCommit) {
+                  <z-badge status="success" [dot]="true">Bereit für Commit</z-badge>
+                } @else {
+                  <z-badge status="danger" [dot]="true">Kritische Funde!</z-badge>
+                }
+                <span class="caption z-muted z-mono">
+                  {{ review.scannedRepos }} Repos · {{ review.changedFiles }} geänderte Dateien
+                </span>
+                <span class="caption z-mono">
+                  <span class="repos-diff-add">+{{ review.additions }}</span>
+                  /
+                  <span class="repos-diff-del">-{{ review.deletions }}</span>
+                </span>
+              </div>
+              <div class="z-cluster">
+                <z-badge [status]="review.criticalCount > 0 ? 'danger' : 'neutral'">
+                  Kritisch: {{ review.criticalCount }}
+                </z-badge>
+                <z-badge [status]="review.warningCount > 0 ? 'warning' : 'neutral'">
+                  Warnungen: {{ review.warningCount }}
+                </z-badge>
+                <z-badge [status]="review.infoCount > 0 ? 'info' : 'neutral'">
+                  Hinweise: {{ review.infoCount }}
+                </z-badge>
+              </div>
+            </div>
+
+            @if (review.suggestedCommit) {
+              <div class="repos-commit-box">
+                <div class="repos-commit-head">
+                  <span class="title-sm">Vorgeschlagene Conventional Commit-Message</span>
+                  <div class="z-cluster">
+                    <button
+                      zBtn="primary"
+                      size="sm"
+                      type="button"
+                      (click)="applySuggestedCommit(review.suggestedCommit)"
+                    >
+                      <z-icon name="check_circle" size="sm" />
+                      In Commit-Feld übernehmen
+                    </button>
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      (click)="copySuggestedCommit(review.suggestedCommit)"
+                    >
+                      <z-icon name="content_copy" size="sm" />
+                      Kopieren
+                    </button>
+                  </div>
+                </div>
+                <pre class="repos-commit-msg mono-sm">{{ review.suggestedCommit }}</pre>
+              </div>
+            }
+
+            @if (review.findings.length === 0) {
+              <z-alert status="success" title="Keine Sicherheits- oder Qualitätsfunde im Diff">
+                Alle geprüften Repositories sind frei von erkannten Secret-Leaks, Debug-Resten und .claude/-Schutzverletzungen.
+              </z-alert>
+            } @else {
+              <div class="repos-findings">
+                @for (finding of review.findings; track $index) {
+                  <div
+                    class="repos-finding"
+                    [class.repos-finding--critical]="finding.severity === 'critical'"
+                    [class.repos-finding--warning]="finding.severity === 'warning'"
+                    [class.repos-finding--info]="finding.severity === 'info'"
+                  >
+                    <div class="z-cluster">
+                      <z-badge [status]="findingSeverityStatus(finding.severity)">
+                        {{ findingSeverityLabel(finding.severity) }}
+                      </z-badge>
+                      <z-badge [status]="findingCategoryStatus(finding.category)">
+                        {{ findingCategoryLabel(finding.category) }}
+                      </z-badge>
+                      <span class="caption z-mono z-muted">
+                        {{ finding.repo }} · {{ finding.file }}@if (finding.line) {:{{ finding.line }}}
+                      </span>
+                    </div>
+                    <div class="body-sm">{{ finding.message }}</div>
+                    @if (finding.snippet) {
+                      <pre class="repos-snippet mono-sm">{{ finding.snippet }}</pre>
+                    }
+                  </div>
+                }
+              </div>
+            }
+          } @else if (!scanningDiff()) {
+            <p class="body-sm z-muted">
+              Prüft alle Repositories des Workspaces lokal (0 Tokens) auf Secret-Leaks, Debug-Reste, große Dateien und
+              geschützte <span class="z-mono">.claude/</span>-Pfade und erstellt eine passende Conventional Commit-Message.
+            </p>
+          }
+        </div>
+      </z-panel>
+
+      <z-panel [title]="'Projekt-Skripte (1-Klick-Runner) — ' + activeWs.name">
+        <div class="z-cluster" zPanelActions>
+          @if (projectScripts().length > 0) {
+            <z-badge status="neutral">{{ projectScripts().length }} Skripte</z-badge>
+          }
+          <button zBtn="secondary" size="sm" [loading]="loadingScripts()" (click)="loadProjectScripts(activeWs.id)">
+            <z-icon name="refresh" size="sm" />
+            Aktualisieren
+          </button>
+        </div>
+
+        <div class="z-stack">
+          @if (scriptsError()) {
+            <z-alert status="warning" title="Projekt-Skripte konnten nicht geladen werden">
+              {{ scriptsError() }}
+            </z-alert>
+          }
+
+          <z-table-container ariaLabel="Projekt-Skripte">
+            <table zTable>
+              <thead>
+                <tr>
+                  <th>Ebene</th>
+                  <th>Quelle</th>
+                  <th>Skript</th>
+                  <th>Befehl</th>
+                  <th>Aktion</th>
+                </tr>
+              </thead>
+              <tbody>
+                @if (projectScripts().length === 0) {
+                  <tr>
+                    <td colspan="5" class="z-muted">
+                      @if (loadingScripts()) {
+                        Suche Projekt-Skripte…
+                      } @else {
+                        Keine Projekt-Skripte (npm, make, go, cargo, python, docker, hook) erkannt.
+                      }
+                    </td>
+                  </tr>
+                } @else {
+                  @for (s of projectScripts(); track s.id) {
+                    <tr>
+                      <td>
+                        <span class="title-sm">{{ s.layerName }}</span>
+                      </td>
+                      <td>
+                        <z-badge [status]="scriptSourceBadgeStatus(s.source)">{{ s.source }}</z-badge>
+                      </td>
+                      <td>
+                        <div class="title-sm">{{ s.name }}</div>
+                        @if (s.description) {
+                          <div class="caption z-subtle">{{ s.description }}</div>
+                        }
+                      </td>
+                      <td class="z-mono mono-sm">{{ s.command }}</td>
+                      <td>
+                        <button
+                          zBtn="primary"
+                          size="sm"
+                          [loading]="runningScriptId() === s.id"
+                          [disabled]="runningScriptId() !== null && runningScriptId() !== s.id"
+                          (click)="runProjectScript(activeWs.id, s)"
+                        >
+                          <z-icon name="play_arrow" size="sm" />
+                          Starten
+                        </button>
+                      </td>
+                    </tr>
+                  }
+                }
+              </tbody>
+            </table>
+          </z-table-container>
+
+          @if (scriptResult(); as res) {
+            <div
+              class="repos-script-out"
+              [class.repos-script-out--ok]="res.ok"
+              [class.repos-script-out--fail]="!res.ok"
+            >
+              <div class="repos-script-head">
+                <div class="z-cluster">
+                  @if (res.ok) {
+                    <z-badge status="success" [dot]="true">Erfolgreich</z-badge>
+                  } @else {
+                    <z-badge status="danger" [dot]="true">Fehlgeschlagen</z-badge>
+                  }
+                  <span class="title-sm">{{ res.name }}</span>
+                  <span class="caption z-mono z-muted">{{ res.command }}</span>
+                </div>
+                <div class="z-cluster">
+                  <z-badge [status]="res.exitCode === 0 ? 'success' : 'danger'">Exit {{ res.exitCode }}</z-badge>
+                  <z-badge status="neutral">{{ formatDuration(res.durationSec) }}</z-badge>
+                  <button zBtn="ghost" size="sm" type="button" (click)="scriptResult.set(null)">Schließen</button>
+                </div>
+              </div>
+              <pre class="ops-code-box mono-sm">{{ res.output || '(Keine Ausgabe)' }}</pre>
+            </div>
+          }
+        </div>
       </z-panel>
 
       <z-panel [title]="'GitHub Issues & CI-Diagnose — ' + activeWs.name">
@@ -510,7 +875,19 @@ export class ReposComponent {
   readonly loadingMulti = signal(false);
   readonly settingUpLayer = signal<string | null>(null);
   readonly diffOutput = signal<string>('');
+  readonly wipMessage = signal<string>('');
   readonly lastHarnessResult = signal<HarnessResult | null>(null);
+
+  readonly diffReview = signal<DiffReviewReport | null>(null);
+  readonly scanningDiff = signal<boolean>(false);
+  readonly launchingAIReview = signal<boolean>(false);
+  readonly diffReviewError = signal<string>('');
+
+  readonly projectScripts = signal<ProjectScript[]>([]);
+  readonly loadingScripts = signal<boolean>(false);
+  readonly scriptsError = signal<string>('');
+  readonly runningScriptId = signal<string | null>(null);
+  readonly scriptResult = signal<ScriptRunResult | null>(null);
 
   readonly githubIssues = signal<GitHubIssue[]>([]);
   readonly githubRuns = signal<GitHubRun[]>([]);
@@ -524,13 +901,29 @@ export class ReposComponent {
     effect(() => {
       const ws = this.state.selectedWorkspace();
       if (ws) {
+        this.wipMessage.set('');
+        this.diffReview.set(null);
+        this.diffReviewError.set('');
+        this.scanningDiff.set(false);
+        this.scriptResult.set(null);
+        this.runningScriptId.set(null);
         void this.loadGit(ws.id);
         void this.loadMultiGit(ws.id);
+        void this.loadProjectScripts(ws.id);
         void this.loadGitHub(ws.id);
       } else {
         this.gitStatus.set(null);
         this.multiRepos.set([]);
         this.diffOutput.set('');
+        this.wipMessage.set('');
+        this.diffReview.set(null);
+        this.diffReviewError.set('');
+        this.scanningDiff.set(false);
+        this.projectScripts.set([]);
+        this.scriptsError.set('');
+        this.loadingScripts.set(false);
+        this.runningScriptId.set(null);
+        this.scriptResult.set(null);
         this.githubIssues.set([]);
         this.githubRuns.set([]);
         this.githubIssuesError.set('');
@@ -641,10 +1034,13 @@ export class ReposComponent {
     try {
       const res =
         action === 'wip'
-          ? await this.api.gitWipCommit(ws.id)
+          ? await this.api.gitWipCommit(ws.id, this.wipMessage().trim())
           : action === 'pull'
             ? await this.api.gitPull(ws.id)
             : await this.api.gitPush(ws.id);
+      if (action === 'wip') {
+        this.wipMessage.set('');
+      }
       this.toast.success(`Git ${res.action}: ${res.output || 'OK'}`);
       await this.loadGit(ws.id);
       await this.loadMultiGit(ws.id);
@@ -652,6 +1048,174 @@ export class ReposComponent {
       const msg = (err as { error?: { output?: string; error?: string } })?.error?.output ?? 'Git-Aktion fehlgeschlagen.';
       this.toast.error(msg);
     }
+  }
+
+  async scanDiffReview(workspaceId: string): Promise<void> {
+    this.scanningDiff.set(true);
+    this.diffReviewError.set('');
+    try {
+      const report = await this.api.scanDiffReview(workspaceId);
+      if (this.state.selectedWorkspace()?.id !== workspaceId) {
+        return;
+      }
+      this.diffReview.set({ ...report, findings: report.findings ?? [] });
+      if (report.safeToCommit) {
+        this.toast.success('Diff geprüft — bereit für Commit.');
+      } else {
+        this.toast.error(`Diff geprüft — ${report.criticalCount} kritische Funde erkannt!`);
+      }
+    } catch (err: unknown) {
+      if (this.state.selectedWorkspace()?.id !== workspaceId) {
+        return;
+      }
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Diff-Prüfung fehlgeschlagen.';
+      this.diffReviewError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      if (this.state.selectedWorkspace()?.id === workspaceId) {
+        this.scanningDiff.set(false);
+      }
+    }
+  }
+
+  async launchAIDiffReview(workspaceId: string): Promise<void> {
+    this.launchingAIReview.set(true);
+    this.diffReviewError.set('');
+    try {
+      const res = await this.api.launchAIDiffReview(workspaceId);
+      if (res.report && this.state.selectedWorkspace()?.id === workspaceId) {
+        this.diffReview.set({ ...res.report, findings: res.report.findings ?? [] });
+      }
+      await this.state.refreshWorkspaces();
+      this.toast.success('KI Deep-Review gestartet — Weiterleitung zu Mission Control.');
+      await this.router.navigate(['/mission-control']);
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'KI Deep-Review konnte nicht gestartet werden.';
+      this.diffReviewError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.launchingAIReview.set(false);
+    }
+  }
+
+  applySuggestedCommit(message: string): void {
+    const trimmed = message.trim();
+    if (!trimmed) return;
+    this.wipMessage.set(trimmed);
+    this.toast.success('Commit-Nachricht ins Commit-Feld übernommen.');
+  }
+
+  async copySuggestedCommit(message: string): Promise<void> {
+    const trimmed = message.trim();
+    if (!trimmed) return;
+    try {
+      await navigator.clipboard.writeText(trimmed);
+      this.toast.success('Commit-Message in die Zwischenablage kopiert.');
+    } catch {
+      this.toast.error('Kopieren in die Zwischenablage fehlgeschlagen.');
+    }
+  }
+
+  findingSeverityStatus(severity: DiffFinding['severity']): ZBadgeStatus {
+    if (severity === 'critical') return 'danger';
+    if (severity === 'warning') return 'warning';
+    return 'info';
+  }
+
+  findingSeverityLabel(severity: DiffFinding['severity']): string {
+    if (severity === 'critical') return 'Kritisch';
+    if (severity === 'warning') return 'Warnung';
+    return 'Hinweis';
+  }
+
+  findingCategoryStatus(category: DiffFinding['category']): ZBadgeStatus {
+    if (category === 'secret' || category === 'protection') return 'danger';
+    if (category === 'debug' || category === 'large_file') return 'warning';
+    return 'info';
+  }
+
+  findingCategoryLabel(category: DiffFinding['category']): string {
+    switch (category) {
+      case 'secret':
+        return 'Secret';
+      case 'protection':
+        return '.claude-Schutz';
+      case 'debug':
+        return 'Debug';
+      case 'large_file':
+        return 'Große Datei';
+      case 'quality':
+        return 'Qualität';
+    }
+  }
+
+  async loadProjectScripts(workspaceId: string): Promise<void> {
+    this.loadingScripts.set(true);
+    this.scriptsError.set('');
+    try {
+      const res = await this.api.listProjectScripts(workspaceId);
+      if (this.state.selectedWorkspace()?.id !== workspaceId) {
+        return;
+      }
+      this.projectScripts.set(res.scripts ?? []);
+    } catch (err: unknown) {
+      if (this.state.selectedWorkspace()?.id !== workspaceId) {
+        return;
+      }
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Projekt-Skripte konnten nicht geladen werden.';
+      this.projectScripts.set([]);
+      this.scriptsError.set(msg);
+    } finally {
+      if (this.state.selectedWorkspace()?.id === workspaceId) {
+        this.loadingScripts.set(false);
+      }
+    }
+  }
+
+  async runProjectScript(workspaceId: string, script: ProjectScript): Promise<void> {
+    this.runningScriptId.set(script.id);
+    try {
+      const res = await this.api.runProjectScript(workspaceId, { scriptId: script.id });
+      if (this.state.selectedWorkspace()?.id !== workspaceId) {
+        return;
+      }
+      this.scriptResult.set(res);
+      if (res.ok) {
+        this.toast.success(`Skript „${script.name}“ erfolgreich (${this.formatDuration(res.durationSec)}).`);
+      } else {
+        this.toast.error(`Skript „${script.name}“ fehlgeschlagen (Exit ${res.exitCode}).`);
+      }
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Skript-Ausführung fehlgeschlagen.';
+      this.toast.error(msg);
+    } finally {
+      if (this.runningScriptId() === script.id) {
+        this.runningScriptId.set(null);
+      }
+    }
+  }
+
+  scriptSourceBadgeStatus(source: ProjectScript['source']): ZBadgeStatus {
+    switch (source) {
+      case 'npm':
+      case 'go':
+      case 'docker':
+        return 'info';
+      case 'cargo':
+      case 'hook':
+        return 'warning';
+      case 'python':
+        return 'success';
+      case 'make':
+        return 'neutral';
+    }
+  }
+
+  formatDuration(seconds: number): string {
+    if (!Number.isFinite(seconds) || seconds < 0) {
+      return '0,00\u00a0s';
+    }
+    return `${seconds.toFixed(2).replace('.', ',')}\u00a0s`;
   }
 
   async loadGitHub(workspaceId: string): Promise<void> {

@@ -57,6 +57,20 @@ export const routes: Routes = [
       import('./features/graph/graph.component').then((m) => m.GraphComponent),
   },
   {
+    path: 'automations',
+    loadComponent: () =>
+      import('./features/automations/automations.component').then(
+        (m) => m.AutomationsComponent,
+      ),
+  },
+  {
+    path: 'browser',
+    loadComponent: () =>
+      import('./features/browser/browser.component').then(
+        (m) => m.BrowserComponent,
+      ),
+  },
+  {
     path: 'rules',
     loadComponent: () =>
       import('./features/rules/rules.component').then(

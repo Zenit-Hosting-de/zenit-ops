@@ -475,6 +475,24 @@ export class CommandPaletteComponent {
         keywords: ['graph', 'graphify', 'knowledge', 'handoff', 'handout', 'context', 'optimize', 'setup', 'god nodes'],
         run: () => void this.router.navigateByUrl('/graph'),
       },
+      {
+        id: 'nav-automations',
+        label: 'Automationen & Zeitpläne',
+        subtitle: 'Periodischer Graph-Refresh, Qualitäts-Gate, Sicherheits-Handoffs & geplante KI-Checks',
+        category: 'Navigation',
+        icon: 'schedule',
+        keywords: ['automations', 'zeitplan', 'cron', 'schedule', 'hintergrund', 'daemon', 'automatisch'],
+        run: () => void this.router.navigateByUrl('/automations'),
+      },
+      {
+        id: 'nav-browser',
+        label: 'Browser & QA-Test-Agent',
+        subtitle: 'Eingebauter Headless-Chromium (CDP), Live-DevTools, E2E-Tests & autonomer Browser-Test-Agent',
+        category: 'Navigation',
+        icon: 'travel_explore',
+        keywords: ['browser', 'chrome', 'cdp', 'e2e', 'qa', 'test', 'screenshot', 'dom', 'mcp', 'console'],
+        run: () => void this.router.navigateByUrl('/browser'),
+      },
     ];
 
     const workspaceCommands: PaletteCommand[] = this.state.workspaces().map((ws) => ({
