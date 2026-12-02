@@ -21,10 +21,17 @@ type CommitInfo struct {
 	Date    string `json:"date"`
 }
 
-// FileChange represents a single line from `git status -s`.
+// FileChange represents a single file entry from `git status -s` or `git status --porcelain=v1`.
 type FileChange struct {
-	Status string `json:"status"`
-	Path   string `json:"path"`
+	Status         string `json:"status,omitempty"`
+	Path           string `json:"path"`
+	OldPath        string `json:"oldPath,omitempty"`
+	IndexStatus    string `json:"indexStatus,omitempty"`    // "M","A","D","R","C","U","?"," "
+	WorktreeStatus string `json:"worktreeStatus,omitempty"` // "M","D","U","?"," "
+	Staged         bool   `json:"staged,omitempty"`
+	Unstaged       bool   `json:"unstaged,omitempty"`
+	Untracked      bool   `json:"untracked,omitempty"`
+	Conflicted     bool   `json:"conflicted,omitempty"`
 }
 
 // RepoStatus summarizes live git state for a workspace.
@@ -436,5 +443,3 @@ func ContractDiff(ctx context.Context, repoPath, contractFile string, watchPatte
 	res.DiffExcerpt = excerpt
 	return res
 }
-
-

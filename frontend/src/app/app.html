@@ -246,6 +246,16 @@
               </a>
               <a
                 zSidebarItem
+                icon="commit"
+                routerLink="/git-client"
+                routerLinkActive
+                #rGitClient="routerLinkActive"
+                [active]="rGitClient.isActive"
+              >
+                Git-Client
+              </a>
+              <a
+                zSidebarItem
                 icon="fork_right"
                 routerLink="/worktrees"
                 routerLinkActive

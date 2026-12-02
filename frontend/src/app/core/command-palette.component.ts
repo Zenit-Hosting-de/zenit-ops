@@ -377,6 +377,15 @@ export class CommandPaletteComponent {
         run: () => void this.router.navigateByUrl('/git-forge'),
       },
       {
+        id: 'nav-git-client',
+        label: 'Git-Client (Klonen, Staging, Diff, Historie & Stash)',
+        subtitle: 'Kompletter Git-Client: Klonen mit Ordner-Browser, git init, Stage/Unstage/Commit/Amend, Historie, Merge/Rebase, Konflikte, Stash & Remotes',
+        category: 'Navigation',
+        icon: 'commit',
+        keywords: ['git', 'client', 'clone', 'klonen', 'init', 'stage', 'unstage', 'commit', 'amend', 'diff', 'log', 'historie', 'branch', 'merge', 'rebase', 'konflikt', 'stash', 'cherry-pick', 'revert', 'reset', 'remote', 'submodule'],
+        run: () => void this.router.navigateByUrl('/git-client'),
+      },
+      {
         id: 'nav-pipelines',
         label: 'Pipelines & Ebenen',
         subtitle: 'Multi-Layer-Pipelines, Freigaben & Linked PRs',

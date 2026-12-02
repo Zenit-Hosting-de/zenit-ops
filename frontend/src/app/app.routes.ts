@@ -102,6 +102,13 @@ export const routes: Routes = [
       ),
   },
   {
+    path: 'git-client',
+    loadComponent: () =>
+      import('./features/git-client/git-client.component').then(
+        (m) => m.GitClientComponent,
+      ),
+  },
+  {
     path: 'releases',
     loadComponent: () =>
       import('./features/releases/releases.component').then((m) => m.ReleasesComponent),

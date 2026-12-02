@@ -86,6 +86,8 @@ func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (hand
 		return true, runWorktree(args[1:], stdout, stderr, dataDir)
 	case "forge":
 		return true, runForgeCommand(args[1:], stdout, stderr, dataDir)
+	case "git":
+		return true, runGitCommand(args[1:], stdout, stderr, dataDir)
 	case "api-routes":
 		return true, runAPIRoutes(args[1:], stdout, stderr, dataDir)
 	case "audit":
@@ -762,6 +764,10 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       + Custom Self-Hosted Instances) Integration inkl. Token-Pull/Push, Tags,
       Changelog & 1-Klick-Release-Publishing.
 
+  zenit-ops git [clone|init|status|stage|unstage|commit|log|show|branches|merge|rebase|cherry-pick|revert|stash|remotes]
+      Vollständiger Git-Client im Terminal (Klonen mit Token/Branch/Depth/Submodules,
+      git init, Staging, Commits/Amend, Historie, Merge/Rebase, Stash & Remotes).
+
   zenit-ops api-routes [pfad] [--method GET|POST|...] [--filter <text>]
       Erkennt HTTP-API-Routen statisch im Workspace (Go, Express, NestJS,
       FastAPI, Flask, OpenAPI) und gibt eine übersichtliche Tabelle inkl.
@@ -773,9 +779,9 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       Note (A–F), Kennzahlen sowie Findings mit CSS-Selektoren an.
 
   zenit-ops mcp [--workspace <pfad>]
-      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (64 Tools für
-      Code-Graph & Graph Intelligence v2/v3/v4/v5, GitHub & GitLab Custom
-      Instances inkl. Token-Sync & Release-Publishing, Subagent-Orchestrierung,
+      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (68 Tools für
+      Code-Graph & Graph Intelligence v2/v3/v4/v5, Git-Client, GitHub & GitLab
+      Custom Instances inkl. Token-Sync & Release-Publishing, Subagent-Orchestrierung,
       Langzeit-Speicher, Handoffs, Kanban, Browser-QA & Audit, API-Studio,
       KI-Umgebung & Migration, DevStack, Git-Worktrees & Secret-Hygiene).
 
