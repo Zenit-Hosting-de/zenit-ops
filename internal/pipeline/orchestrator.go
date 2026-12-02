@@ -20,9 +20,9 @@ import (
 )
 
 const (
-	defaultLayerTimeoutSec    = 1200 // 20 minutes safety bound
-	defaultPlannerTimeoutSec  = 180  // 3 minutes for orchestrator decomposition
-	defaultVerifierTimeoutSec = 360  // 6 minutes for post-run read-only verifier
+	defaultLayerTimeoutSec    = 1200 // 20 minutes inactivity/stall watchdog (resets on any stream or file activity)
+	defaultPlannerTimeoutSec  = 300  // 5 minutes inactivity/stall watchdog for orchestrator decomposition
+	defaultVerifierTimeoutSec = 600  // 10 minutes inactivity/stall watchdog for post-run read-only verifier
 )
 
 // BuildGraphPrePlan builds a deterministic Zero-LLM execution plan across all configured
@@ -162,8 +162,8 @@ func (e *Engine) runOrchestratorPlan(rt *runRuntime) *OrchestratorPlan {
 	})
 
 	prompt := buildOrchestratorPlanPrompt(ws, ticket, prePlan, masterSpec)
-	planCtx, cancel := context.WithTimeout(runCtx, time.Duration(defaultPlannerTimeoutSec)*time.Second)
-	defer cancel()
+	planWatchdog := providers.NewIdleWatchdog(runCtx, time.Duration(defaultPlannerTimeoutSec)*time.Second, ws.Path)
+	defer planWatchdog.Stop()
 
 	var outBuf strings.Builder
 	recordedUsage := false
@@ -175,7 +175,7 @@ func (e *Engine) runOrchestratorPlan(rt *runRuntime) *OrchestratorPlan {
 		JobID:       runID,
 	}
 
-	err := prov.Run(planCtx, providers.RunRequest{
+	err := prov.Run(planWatchdog.Context(), providers.RunRequest{
 		WorkspaceID:   ws.ID,
 		WorkspacePath: ws.Path,
 		Prompt:        prompt,
@@ -185,6 +185,7 @@ func (e *Engine) runOrchestratorPlan(rt *runRuntime) *OrchestratorPlan {
 		Effort:        effort,
 		ReadOnly:      true,
 	}, func(line providers.ParsedLine) {
+		planWatchdog.Touch()
 		outBuf.WriteString(line.Message)
 		outBuf.WriteByte('\n')
 		if line.Usage != nil {
@@ -468,7 +469,7 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 				fmt.Fprintf(&vPrompt, "## Ticket\n%s\n\n## Abgeschlossene Ebenen\n%s\n", snap.Ticket, diffSummaryBuf.String())
 				vPrompt.WriteString("\nPrüfe die Änderungen strikt im Read-Only-Modus und beginne dein Urteil mit `VERDICT: PASS` oder `VERDICT: CHANGES_REQUESTED`.\n")
 
-				vCtx, cancel := context.WithTimeout(runCtx, time.Duration(defaultVerifierTimeoutSec)*time.Second)
+				vWatchdog := providers.NewIdleWatchdog(runCtx, time.Duration(defaultVerifierTimeoutSec)*time.Second, ws.Path)
 				var vOut strings.Builder
 				vMeta := telemetry.UsageMeta{
 					Model:       model,
@@ -478,7 +479,7 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 					JobID:       snap.ID,
 				}
 				recorded := false
-				_ = prov.Run(vCtx, providers.RunRequest{
+				_ = prov.Run(vWatchdog.Context(), providers.RunRequest{
 					WorkspaceID:   ws.ID,
 					WorkspacePath: ws.Path,
 					Prompt:        vPrompt.String(),
@@ -488,6 +489,7 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 					Effort:        effort,
 					ReadOnly:      true,
 				}, func(line providers.ParsedLine) {
+					vWatchdog.Touch()
 					vOut.WriteString(line.Message)
 					vOut.WriteByte('\n')
 					if line.Usage != nil {
@@ -495,7 +497,7 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 						recorded = true
 					}
 				})
-				cancel()
+				vWatchdog.Stop()
 				if !recorded && vOut.Len() > 0 {
 					e.tracker.Record(telemetry.EstimateFallbackWithMeta(ws.ID, providerID, vPrompt.String(), vOut.String(), vMeta))
 				}

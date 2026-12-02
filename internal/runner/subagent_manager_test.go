@@ -215,14 +215,14 @@ func TestSpawnSubagentPersonaReadOnlyAndTimeout(t *testing.T) {
 		t.Fatalf("expected Read-Only violation failure, got status=%s err=%q", badRun.Status, badRun.Error)
 	}
 
-	// 3. Timeout enforcement
+	// 3. Stuck/idle timeout enforcement (no output -> cancelled)
 	prov.runFn = func(ctx context.Context, req providers.RunRequest, onLine func(providers.ParsedLine)) error {
 		<-ctx.Done()
 		return ctx.Err()
 	}
 	timeoutRun, err := r.SpawnSubagent(context.Background(), ws, SpawnSubagentRequest{
 		Subagent:   "builder",
-		Prompt:     "Slow task",
+		Prompt:     "Stuck silent task",
 		TimeoutSec: 1,
 		Wait:       true,
 	})
@@ -231,5 +231,30 @@ func TestSpawnSubagentPersonaReadOnlyAndTimeout(t *testing.T) {
 	}
 	if timeoutRun.Status != JobFailed || !strings.Contains(timeoutRun.Error, "Timeout") {
 		t.Fatalf("expected Timeout failure, got status=%s err=%q", timeoutRun.Status, timeoutRun.Error)
+	}
+
+	// 4. Active agent emitting output survives past idle TimeoutSec (1s) without false timeout
+	prov.runFn = func(ctx context.Context, req providers.RunRequest, onLine func(providers.ParsedLine)) error {
+		for i := 0; i < 6; i++ {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(250 * time.Millisecond):
+				onLine(providers.ParsedLine{EventType: bus.EventStdout, Message: "working..."})
+			}
+		}
+		return nil
+	}
+	activeRun, err := r.SpawnSubagent(context.Background(), ws, SpawnSubagentRequest{
+		Subagent:   "builder",
+		Prompt:     "Active long task",
+		TimeoutSec: 1,
+		Wait:       true,
+	})
+	if err != nil {
+		t.Fatalf("SpawnSubagent activeRun: %v", err)
+	}
+	if activeRun.Status != JobCompleted {
+		t.Fatalf("active subagent should survive past 1s idle timeout while emitting output, got status=%s err=%q", activeRun.Status, activeRun.Error)
 	}
 }

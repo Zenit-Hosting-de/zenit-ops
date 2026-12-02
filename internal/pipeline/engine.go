@@ -741,14 +741,17 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 	le.RoutingReason = routingReason
 
 	timeoutSec := layerCfg.TimeoutSec
-	if timeoutSec <= 0 && subagentSpec != nil && subagentSpec.TimeoutSec > 0 {
+	if timeoutSec == 0 && subagentSpec != nil && subagentSpec.TimeoutSec != 0 {
 		timeoutSec = subagentSpec.TimeoutSec
 	}
-	if timeoutSec <= 0 && rt.run.TimeoutSec > 0 {
+	if timeoutSec == 0 && rt.run.TimeoutSec != 0 {
 		timeoutSec = rt.run.TimeoutSec
 	}
-	if timeoutSec <= 0 {
+	if timeoutSec == 0 {
 		timeoutSec = defaultLayerTimeoutSec
+	}
+	if timeoutSec < 0 {
+		timeoutSec = 0 // explicitly disabled
 	}
 	le.TimeoutSec = timeoutSec
 
@@ -981,8 +984,13 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 		JobID:       runID,
 	}
 
-	layerCtx, layerTimeoutCancel := context.WithTimeout(runCtx, time.Duration(timeoutSec)*time.Second)
-	defer layerTimeoutCancel()
+	var layerWatchdog *providers.IdleWatchdog
+	layerCtx := runCtx
+	if timeoutSec > 0 {
+		layerWatchdog = providers.NewIdleWatchdog(runCtx, time.Duration(timeoutSec)*time.Second, execDir)
+		layerCtx = layerWatchdog.Context()
+		defer layerWatchdog.Stop()
+	}
 
 	err := prov.Run(layerCtx, providers.RunRequest{
 		WorkspaceID:   wsID,
@@ -995,6 +1003,7 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 		ReadOnly:      isReadOnly,
 		AllowedTools:  allowedTools,
 	}, func(line providers.ParsedLine) {
+		layerWatchdog.Touch()
 		outputBuf.WriteString(line.Message)
 		outputBuf.WriteByte('\n')
 
@@ -1038,8 +1047,8 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 		e.mu.Unlock()
 	}
 
-	if errors.Is(err, context.DeadlineExceeded) || (errors.Is(layerCtx.Err(), context.DeadlineExceeded) && runCtx.Err() == nil) {
-		e.failLayer(rt, layerID, StateFailed, RunFailed, fmt.Sprintf("Ebene %s hat Timeout (%ds) überschritten", layerCfg.Name, timeoutSec))
+	if layerWatchdog.TimedOut() || errors.Is(err, context.DeadlineExceeded) {
+		e.failLayer(rt, layerID, StateFailed, RunFailed, fmt.Sprintf("Ebene %s ist inaktiv/stuck (Timeout nach %ds ohne Output oder Datei-Aktivität)", layerCfg.Name, timeoutSec))
 		return
 	}
 

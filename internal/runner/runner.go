@@ -627,11 +627,12 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (JobStatus, string, st
 		return JobFailed, "provider not found", "", time.Now().UTC()
 	}
 
+	var watchdog *providers.IdleWatchdog
 	execCtx := ctx
-	var timeoutCancel context.CancelFunc
 	if job.TimeoutSec > 0 {
-		execCtx, timeoutCancel = context.WithTimeout(ctx, time.Duration(job.TimeoutSec)*time.Second)
-		defer timeoutCancel()
+		watchdog = providers.NewIdleWatchdog(ctx, time.Duration(job.TimeoutSec)*time.Second, job.WorkspacePath)
+		execCtx = watchdog.Context()
+		defer watchdog.Stop()
 	}
 
 	// Capture git status baseline for read-only subagent enforcement.
@@ -677,6 +678,7 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (JobStatus, string, st
 		ReadOnly:      isReadOnly,
 		AllowedTools:  job.AllowedTools,
 	}, func(line providers.ParsedLine) {
+		watchdog.Touch()
 		outputBuf.WriteString(line.Message)
 		outputBuf.WriteByte('\n')
 
@@ -758,8 +760,8 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (JobStatus, string, st
 	}
 
 	finishedAt := time.Now().UTC()
-	if errors.Is(err, context.DeadlineExceeded) || (timeoutCancel != nil && errors.Is(execCtx.Err(), context.DeadlineExceeded)) {
-		msg := fmt.Sprintf("Job %s nach Timeout (%ds) abgebrochen.", job.ID, job.TimeoutSec)
+	if watchdog.TimedOut() || errors.Is(err, context.DeadlineExceeded) {
+		msg := fmt.Sprintf("Job %s nach Inaktivitäts-Timeout (%ds ohne Output/Aktivität) abgebrochen.", job.ID, job.TimeoutSec)
 		r.bus.Publish(bus.Event{
 			WorkspaceID:  job.WorkspaceID,
 			Provider:     job.Provider,
@@ -770,7 +772,7 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (JobStatus, string, st
 			Subagent:     job.Subagent,
 			Type:         bus.EventError,
 			Message:      msg,
-			Data:         map[string]any{"jobId": job.ID, "status": JobFailed, "timeoutSec": job.TimeoutSec},
+			Data:         map[string]any{"jobId": job.ID, "status": JobFailed, "timeoutSec": job.TimeoutSec, "idleTimeout": true},
 		})
 		return JobFailed, msg, capturedOut, finishedAt
 	}
