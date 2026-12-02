@@ -3,13 +3,25 @@ package gitops
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
+
+var managedWorktreeBases sync.Map // canonical baseDir string -> struct{}
+
+// RegisterManagedWorktreeBase registers baseDir as an authorized managed worktree root
+// so RemoveWorktree can safely clean up pruned worktrees strictly inside it.
+func RegisterManagedWorktreeBase(baseDir string) {
+	if trimmed := strings.TrimSpace(baseDir); trimmed != "" {
+		managedWorktreeBases.Store(canonicalizePath(trimmed), struct{}{})
+	}
+}
 
 // WorktreeResult describes an isolated git worktree prepared for an ephemeral agent session.
 type WorktreeResult struct {
@@ -23,21 +35,21 @@ type WorktreeResult struct {
 
 // LayerReviewDiff captures all changes (working tree + commits ahead of baseBranch) for review.
 type LayerReviewDiff struct {
-	LayerID      string       `json:"layerId"`
-	LayerName    string       `json:"layerName"`
-	Role         string       `json:"role,omitempty"`
-	RepoPath     string       `json:"repoPath"`
-	WorkDir      string       `json:"workDir"`
-	UsingWorktree bool        `json:"usingWorktree"`
-	Branch       string       `json:"branch"`
-	BaseBranch   string       `json:"baseBranch,omitempty"`
-	CommitCount  int          `json:"commitCount"`
-	ChangedFiles []FileChange `json:"changedFiles"`
-	DiffStat     string       `json:"diffStat,omitempty"`
-	Diff         string       `json:"diff,omitempty"`
-	HasChanges   bool         `json:"hasChanges"`
-	PRURL        string       `json:"prUrl,omitempty"`
-	Error        string       `json:"error,omitempty"`
+	LayerID       string       `json:"layerId"`
+	LayerName     string       `json:"layerName"`
+	Role          string       `json:"role,omitempty"`
+	RepoPath      string       `json:"repoPath"`
+	WorkDir       string       `json:"workDir"`
+	UsingWorktree bool         `json:"usingWorktree"`
+	Branch        string       `json:"branch"`
+	BaseBranch    string       `json:"baseBranch,omitempty"`
+	CommitCount   int          `json:"commitCount"`
+	ChangedFiles  []FileChange `json:"changedFiles"`
+	DiffStat      string       `json:"diffStat,omitempty"`
+	Diff          string       `json:"diff,omitempty"`
+	HasChanges    bool         `json:"hasChanges"`
+	PRURL         string       `json:"prUrl,omitempty"`
+	Error         string       `json:"error,omitempty"`
 }
 
 // PRResult reports the outcome of creating or reusing a GitHub Pull Request for one repo layer.
@@ -58,6 +70,30 @@ type PRResult struct {
 func EnsureWorktree(ctx context.Context, repoPath, worktreeBaseDir, branchPrefix, suffix string) (WorktreeResult, error) {
 	res := WorktreeResult{}
 
+	baseDirTrimmed := strings.TrimSpace(worktreeBaseDir)
+	if baseDirTrimmed == "" {
+		return res, errors.New("worktreeBaseDir must not be empty")
+	}
+	if strings.HasPrefix(baseDirTrimmed, "-") {
+		return res, fmt.Errorf("invalid worktreeBaseDir %q: cannot start with '-'", worktreeBaseDir)
+	}
+
+	prefix := strings.TrimSpace(branchPrefix)
+	if prefix == "" {
+		prefix = "feat/agent-"
+	}
+	if strings.HasPrefix(prefix, "-") || hbHasControlOrSpace(prefix, false) {
+		return res, fmt.Errorf("invalid branchPrefix %q", branchPrefix)
+	}
+
+	safeSuffix := sanitizeBranchSuffix(suffix)
+	targetBranch := prefix + safeSuffix
+	cleanBranch, bErr := hbValidateBranchName(targetBranch, "branch")
+	if bErr != nil {
+		return res, bErr
+	}
+	targetBranch = cleanBranch
+
 	topRaw, err := runGit(ctx, repoPath, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return res, fmt.Errorf("not a git repository: %w", err)
@@ -75,25 +111,30 @@ func EnsureWorktree(ctx context.Context, repoPath, worktreeBaseDir, branchPrefix
 		baseBranch = strings.TrimSpace(b)
 	}
 	res.BaseBranch = baseBranch
-
-	prefix := strings.TrimSpace(branchPrefix)
-	if prefix == "" {
-		prefix = "feat/agent-"
-	}
-	safeSuffix := sanitizeBranchSuffix(suffix)
-	targetBranch := prefix + safeSuffix
 	res.Branch = targetBranch
 
-	if err := os.MkdirAll(worktreeBaseDir, 0o755); err != nil {
+	absBaseDir, err := filepath.Abs(baseDirTrimmed)
+	if err != nil {
+		return res, fmt.Errorf("resolve worktree base dir: %w", err)
+	}
+	if err := os.MkdirAll(absBaseDir, 0o755); err != nil {
 		return res, fmt.Errorf("create worktree base dir: %w", err)
 	}
-	wtRoot := filepath.Join(worktreeBaseDir, safeSuffix)
+	RegisterManagedWorktreeBase(absBaseDir)
+
+	wtRoot := filepath.Join(absBaseDir, safeSuffix)
+	if !isStrictSubpath(canonicalizePath(absBaseDir), canonicalizePath(wtRoot)) {
+		return res, errors.New("invalid worktree path outside worktreeBaseDir")
+	}
 	res.WorktreeRoot = wtRoot
 	if relSubdir != "" {
 		res.WorkDir = filepath.Join(wtRoot, relSubdir)
 	} else {
 		res.WorkDir = wtRoot
 	}
+
+	ctx, unlock := LockRepo(ctx, repoRoot)
+	defer unlock()
 
 	// If worktree already exists from an earlier step/retry in the same run, reuse it cleanly
 	if info, statErr := os.Stat(wtRoot); statErr == nil && info.IsDir() {
@@ -107,15 +148,15 @@ func EnsureWorktree(ctx context.Context, repoPath, worktreeBaseDir, branchPrefix
 	}
 
 	// Prune any stale worktree metadata first
-	_, _ = runGit(ctx, repoRoot, "worktree", "prune")
+	_, _ = runGitMutating(ctx, repoRoot, "worktree", "prune")
 
 	// Check if target branch already exists in git
 	if _, revErr := runGit(ctx, repoRoot, "rev-parse", "--verify", "refs/heads/"+targetBranch); revErr == nil {
-		if _, addErr := runGit(ctx, repoRoot, "worktree", "add", wtRoot, targetBranch); addErr != nil {
+		if _, addErr := runGitMutating(ctx, repoRoot, "worktree", "add", wtRoot, targetBranch); addErr != nil {
 			return res, fmt.Errorf("git worktree add existing branch: %w", addErr)
 		}
 	} else {
-		if _, addErr := runGit(ctx, repoRoot, "worktree", "add", "-b", targetBranch, wtRoot, "HEAD"); addErr != nil {
+		if _, addErr := runGitMutating(ctx, repoRoot, "worktree", "add", "-b", targetBranch, wtRoot, "HEAD"); addErr != nil {
 			return res, fmt.Errorf("git worktree add -b: %w", addErr)
 		}
 	}
@@ -146,7 +187,7 @@ func linkWorktreeDependencies(ctx context.Context, repoRoot, wtRoot string) {
 			continue
 		}
 		// Only link if git ignores this path so git status stays completely clean
-		if _, ignErr := runGit(ctx, wtRoot, "check-ignore", "-q", filepath.ToSlash(rel)); ignErr != nil {
+		if _, ignErr := runGit(ctx, wtRoot, "check-ignore", "-q", "--", filepath.ToSlash(rel)); ignErr != nil {
 			continue
 		}
 		_ = os.Symlink(src, dst)
@@ -154,23 +195,113 @@ func linkWorktreeDependencies(ctx context.Context, repoRoot, wtRoot string) {
 }
 
 // RemoveWorktree removes an isolated worktree directory cleanly without touching the main repo.
+// Before any os.RemoveAll fallback, worktreeRoot is strictly verified to resolve inside a managed
+// worktree base directory so arbitrary filesystem paths can never be deleted.
 func RemoveWorktree(ctx context.Context, repoPath, worktreeRoot string) error {
-	if strings.TrimSpace(worktreeRoot) == "" {
+	trimmedWT := strings.TrimSpace(worktreeRoot)
+	if trimmedWT == "" {
 		return nil
 	}
-	// Unlink any auto-linked dependency symlinks before removal
+	if strings.HasPrefix(trimmedWT, "-") {
+		return fmt.Errorf("invalid worktree path %q: cannot start with '-'", worktreeRoot)
+	}
+
+	canonWT := canonicalizePath(trimmedWT)
+	if canonWT == "" || canonWT == string(filepath.Separator) || canonWT == "." {
+		return fmt.Errorf("refusing to remove unsafe worktree path: %q", worktreeRoot)
+	}
+	if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+		if canonWT == canonicalizePath(home) {
+			return fmt.Errorf("refusing to remove home directory: %q", worktreeRoot)
+		}
+	}
+
+	canonRepo := ""
+	if strings.TrimSpace(repoPath) != "" {
+		if topRaw, err := runGit(ctx, repoPath, "rev-parse", "--show-toplevel"); err == nil && strings.TrimSpace(topRaw) != "" {
+			canonRepo = canonicalizePath(strings.TrimSpace(topRaw))
+		} else {
+			canonRepo = canonicalizePath(repoPath)
+		}
+	}
+	if canonRepo != "" && (canonWT == canonRepo || isStrictSubpath(canonWT, canonRepo)) {
+		return fmt.Errorf("refusing to remove main repository or its ancestor: %q", worktreeRoot)
+	}
+
+	ctx, unlock := LockRepo(ctx, repoPath)
+	defer unlock()
+
+	// Unlink any auto-linked dependency symlinks before removal (only if safe path).
 	for _, rel := range []string{"node_modules", filepath.Join("frontend", "node_modules"), filepath.Join("web", "node_modules")} {
-		dst := filepath.Join(worktreeRoot, rel)
+		dst := filepath.Join(canonWT, rel)
 		if info, err := os.Lstat(dst); err == nil && info.Mode()&os.ModeSymlink != 0 {
 			_ = os.Remove(dst)
 		}
 	}
-	if _, err := runGit(ctx, repoPath, "worktree", "remove", "--force", worktreeRoot); err != nil {
-		// Fallback removal if git metadata was already pruned
-		_ = os.RemoveAll(worktreeRoot)
+
+	if _, err := runGitMutating(ctx, repoPath, "worktree", "remove", "--force", canonWT); err != nil {
+		// Fallback removal ONLY if worktreeRoot resolves strictly inside a managed worktree base directory.
+		if !isManagedWorktreeFallbackTarget(canonRepo, canonWT) {
+			return fmt.Errorf("refusing fallback removal of path %q outside managed worktree directories: %w", canonWT, err)
+		}
+		if rmErr := os.RemoveAll(canonWT); rmErr != nil {
+			return fmt.Errorf("remove managed worktree %q: %w", canonWT, rmErr)
+		}
 	}
-	_, _ = runGit(ctx, repoPath, "worktree", "prune")
+	_, _ = runGitMutating(ctx, repoPath, "worktree", "prune")
 	return nil
+}
+
+func isManagedWorktreeFallbackTarget(canonRepo, canonWT string) bool {
+	if canonWT == "" || canonWT == string(filepath.Separator) {
+		return false
+	}
+	// Never os.RemoveAll a main git repository (which has a .git directory rather than a linked .git file).
+	if dotGitInfo, err := os.Lstat(filepath.Join(canonWT, ".git")); err == nil && dotGitInfo.IsDir() {
+		return false
+	}
+
+	// 1. Strictly inside <repo>/.zenit-worktrees
+	if canonRepo != "" {
+		repoWTBase := canonicalizePath(filepath.Join(canonRepo, ".zenit-worktrees"))
+		if isStrictSubpath(repoWTBase, canonWT) {
+			return true
+		}
+	}
+
+	// 2. Strictly inside any base directory registered by EnsureWorktree / RegisterManagedWorktreeBase
+	matched := false
+	managedWorktreeBases.Range(func(key, _ any) bool {
+		if base, ok := key.(string); ok && isStrictSubpath(base, canonWT) {
+			matched = true
+			return false
+		}
+		return true
+	})
+	if matched {
+		return true
+	}
+
+	// 3. Strictly inside ~/.zenit-ops/worktrees (handles post-restart cleanup of managed worktrees)
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		defaultBase := canonicalizePath(filepath.Join(home, ".zenit-ops", "worktrees"))
+		if isStrictSubpath(defaultBase, canonWT) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func isStrictSubpath(base, target string) bool {
+	if base == "" || target == "" {
+		return false
+	}
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 // InspectReviewDiff collects all changes made in workDir (uncommitted files plus commits ahead of baseBranch).
@@ -180,6 +311,11 @@ func InspectReviewDiff(ctx context.Context, workDir, baseBranch string) LayerRev
 		BaseBranch:   strings.TrimSpace(baseBranch),
 		ChangedFiles: []FileChange{},
 	}
+	if out.BaseBranch != "" && (strings.HasPrefix(out.BaseBranch, "-") || hbHasControlOrSpace(out.BaseBranch, false)) {
+		out.Error = fmt.Sprintf("ungültiger Base-Branch: %q", baseBranch)
+		return out
+	}
+
 	st := Status(ctx, workDir)
 	if !st.IsGitRepo {
 		out.Error = "Kein Git-Repository"
@@ -198,25 +334,22 @@ func InspectReviewDiff(ctx context.Context, workDir, baseBranch string) LayerRev
 	// Count commits ahead of baseBranch and gather committed changed files
 	compareRef := ""
 	if out.BaseBranch != "" && out.BaseBranch != out.Branch {
-		if cntOut, err := runGit(ctx, workDir, "rev-list", "--count", out.BaseBranch+"..HEAD"); err == nil {
+		if cntOut, err := runGit(ctx, workDir, "rev-list", "--count", out.BaseBranch+"..HEAD", "--"); err == nil {
 			var n int
 			_, _ = fmt.Sscanf(strings.TrimSpace(cntOut), "%d", &n)
 			out.CommitCount = n
 		}
 		if out.CommitCount > 0 {
 			compareRef = out.BaseBranch
-			if nameStatus, err := runGit(ctx, workDir, "diff", "--name-status", out.BaseBranch+"...HEAD"); err == nil {
-				for _, line := range strings.Split(strings.TrimSpace(nameStatus), "\n") {
-					fields := strings.Fields(line)
-					if len(fields) >= 2 {
-						p := fields[len(fields)-1]
-						if !seen[p] {
-							seen[p] = true
-							out.ChangedFiles = append(out.ChangedFiles, FileChange{
-								Status: fields[0],
-								Path:   p,
-							})
-						}
+			if nameStatus, err := runGit(ctx, workDir, "diff", "--name-status", "-z", out.BaseBranch+"...HEAD", "--"); err == nil {
+				for _, stat := range hbParseNameStatusZ(nameStatus) {
+					if stat.Path != "" && !seen[stat.Path] {
+						seen[stat.Path] = true
+						out.ChangedFiles = append(out.ChangedFiles, FileChange{
+							Status:  stat.Status,
+							Path:    stat.Path,
+							OldPath: stat.OldPath,
+						})
 					}
 				}
 			}
@@ -228,13 +361,13 @@ func InspectReviewDiff(ctx context.Context, workDir, baseBranch string) LayerRev
 	if compareRef != "" {
 		diffTarget = compareRef
 	}
-	if statOut, err := runGit(ctx, workDir, "diff", "--stat", diffTarget); err == nil {
+	if statOut, err := runGit(ctx, workDir, "diff", "--stat", diffTarget, "--"); err == nil {
 		out.DiffStat = strings.TrimSpace(statOut)
 	}
-	if diffOut, err := runGit(ctx, workDir, "diff", diffTarget); err == nil {
+	if diffOut, err := runGit(ctx, workDir, "diff", diffTarget, "--"); err == nil {
 		trimmed := strings.TrimSpace(diffOut)
 		if len(trimmed) > 24000 {
-			trimmed = trimmed[:24000] + "\n... [Diff gekürzt auf 24 KB]"
+			trimmed = TruncateUTF8(trimmed, 24000) + "\n... [Diff gekürzt auf 24 KB]"
 		}
 		out.Diff = trimmed
 	}
@@ -257,7 +390,7 @@ func InspectReviewDiff(ctx context.Context, workDir, baseBranch string) LayerRev
 func CreateLinkedPR(ctx context.Context, workDir, branch, title, body, commitMsg string, draft bool) (PRResult, error) {
 	res := PRResult{
 		RepoPath: workDir,
-		Branch:   branch,
+		Branch:   strings.TrimSpace(branch),
 		Title:    title,
 	}
 
@@ -269,19 +402,28 @@ func CreateLinkedPR(ctx context.Context, workDir, branch, title, body, commitMsg
 	if res.Branch == "" {
 		res.Branch = st.Branch
 	}
+	cleanBranch, bErr := hbValidateBranchName(res.Branch, "branch")
+	if bErr != nil {
+		res.Error = bErr.Error()
+		return res, bErr
+	}
+	res.Branch = cleanBranch
+
+	ctx, unlock := LockRepo(ctx, workDir)
+	defer unlock()
 
 	// Stage and commit uncommitted changes if present
 	if !st.Clean {
 		if strings.TrimSpace(commitMsg) == "" {
 			commitMsg = title
 		}
-		if _, err := runGit(ctx, workDir, "add", "-A"); err != nil {
+		if _, err := runGitMutating(ctx, workDir, "add", "-A"); err != nil {
 			res.Error = err.Error()
 			return res, err
 		}
 		// Never commit temporary pipeline state files if unignored
-		_, _ = runGit(ctx, workDir, "reset", "HEAD", "--", "state/done_*.md")
-		if _, err := runGit(ctx, workDir, "commit", "-m", commitMsg); err != nil {
+		unstagePipelineDoneFiles(ctx, workDir)
+		if _, err := runGitMutating(ctx, workDir, "commit", "-m", commitMsg); err != nil {
 			// Ignore "nothing to commit" if only state files existed
 			if !strings.Contains(strings.ToLower(err.Error()), "nothing to commit") {
 				res.Error = err.Error()
@@ -291,7 +433,7 @@ func CreateLinkedPR(ctx context.Context, workDir, branch, title, body, commitMsg
 	}
 
 	// Push feature branch with upstream tracking
-	if pushOut, err := runGit(ctx, workDir, "push", "-u", "origin", res.Branch); err != nil {
+	if pushOut, err := runGitMutating(ctx, workDir, "push", "-u", "origin", res.Branch); err != nil {
 		res.Error = fmt.Sprintf("git push fehlgeschlagen: %s", strings.TrimSpace(pushOut))
 		return res, fmt.Errorf("%s: %w", res.Error, err)
 	}
@@ -336,10 +478,16 @@ func runGH(ctx context.Context, dir string, args ...string) (string, error) {
 
 	cmd := exec.CommandContext(runCtx, "gh", args...)
 	cmd.Dir = dir
-	cmd.Stdin = strings.NewReader("")
-	var out, stderr bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &stderr
+	cmd.Stdin = bytes.NewReader(nil)
+	cmd.Env = append(os.Environ(),
+		"GH_PROMPT_DISABLED=1",
+		"GIT_TERMINAL_PROMPT=0",
+		"NO_COLOR=1",
+	)
+	out := NewLimitedBuffer(DefaultMaxGitOutputBytes)
+	stderr := NewLimitedBuffer(DefaultMaxGitOutputBytes)
+	cmd.Stdout = out
+	cmd.Stderr = stderr
 	err := cmd.Run()
 	combined := strings.TrimSpace(out.String())
 	if stderr.Len() > 0 {

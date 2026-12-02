@@ -1,12 +1,11 @@
 package gitops
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,7 +20,7 @@ type CommitInfo struct {
 	Date    string `json:"date"`
 }
 
-// FileChange represents a single file entry from `git status -s` or `git status --porcelain=v1`.
+// FileChange represents a single file entry from `git status --porcelain=v2`.
 type FileChange struct {
 	Status         string `json:"status,omitempty"`
 	Path           string `json:"path"`
@@ -54,92 +53,76 @@ type ActionResult struct {
 }
 
 func runGit(ctx context.Context, repoPath string, args ...string) (string, error) {
-	runCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-
-	cmd := exec.CommandContext(runCtx, "git", args...)
-	cmd.Dir = repoPath
-	cmd.Stdin = strings.NewReader("")
-	cmd.Env = append(os.Environ(),
-		"GIT_TERMINAL_PROMPT=0",
-		"LC_ALL=C",
-	)
-	var out bytes.Buffer
-	var stderr bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	combined := strings.TrimSpace(out.String())
-	if stderr.Len() > 0 {
-		if combined != "" {
-			combined += "\n"
-		}
-		combined += strings.TrimSpace(stderr.String())
-	}
+	res, err := RunGit(ctx, RunOptions{
+		Dir:     repoPath,
+		Timeout: DefaultGitTimeout,
+	}, args...)
 	if err != nil {
-		return combined, fmt.Errorf("git %s: %w (%s)", strings.Join(args, " "), err, combined)
+		return res.Combined(), err
 	}
-	return out.String(), nil
+	return res.Stdout, nil
 }
 
-// Status inspects branch, status -s, last commit, and remote for repoPath.
+func runGitMutating(ctx context.Context, repoPath string, args ...string) (string, error) {
+	res, err := RunGit(ctx, RunOptions{
+		Dir:      repoPath,
+		Timeout:  DefaultGitTimeout,
+		Mutating: true,
+	}, args...)
+	if err != nil {
+		return res.Combined(), err
+	}
+	return res.Stdout, nil
+}
+
+// Status inspects branch, status, last commit, and sanitized remote URL for repoPath
+// using a single porcelain v2 NUL-delimited git status invocation.
 func Status(ctx context.Context, repoPath string) RepoStatus {
 	st := RepoStatus{
 		ChangedFiles: []FileChange{},
 	}
-	if _, err := os.Stat(filepath.Join(repoPath, ".git")); err != nil {
-		// Also check inside worktree / nested git repo
-		if _, err2 := runGit(ctx, repoPath, "rev-parse", "--is-inside-work-tree"); err2 != nil {
-			st.IsGitRepo = false
-			return st
-		}
+	dir := strings.TrimSpace(repoPath)
+	if dir == "" {
+		return st
+	}
+	info, statErr := os.Stat(dir)
+	if statErr != nil || !info.IsDir() {
+		return st
+	}
+
+	statusOut, err := runGit(ctx, dir, "status", "--porcelain=v2", "--branch", "-uall", "-z")
+	if err != nil {
+		st.IsGitRepo = false
+		return st
 	}
 	st.IsGitRepo = true
 
-	if branch, err := runGit(ctx, repoPath, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
-		st.Branch = strings.TrimSpace(branch)
-	} else {
-		// Unborn branch (no commits yet)
-		if sym, err2 := runGit(ctx, repoPath, "symbolic-ref", "--short", "HEAD"); err2 == nil {
-			st.Branch = strings.TrimSpace(sym)
-		} else {
-			st.Branch = "main"
-		}
+	parsed := parsePorcelainV2Z(statusOut)
+	st.Branch = parsed.Branch
+	if st.Branch == "" {
+		st.Branch = "main"
+	}
+	st.ChangedFiles = parsed.Files
+	st.ShortStatus = strings.Join(parsed.ShortLines, "\n")
+	st.Clean = len(st.ChangedFiles) == 0
+
+	if remote, rErr := runGit(ctx, dir, "remote", "get-url", "origin"); rErr == nil {
+		st.RemoteURL = SanitizeURL(remote)
 	}
 
-	if remote, err := runGit(ctx, repoPath, "remote", "get-url", "origin"); err == nil {
-		st.RemoteURL = strings.TrimSpace(remote)
-	}
-
-	if logOut, err := runGit(ctx, repoPath, "log", "-1", "--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%aI"); err == nil {
-		parts := strings.Split(strings.TrimSpace(logOut), "\x1f")
-		if len(parts) == 5 {
-			st.LastCommit = &CommitInfo{
-				Hash:    parts[0],
-				Short:   parts[1],
-				Subject: parts[2],
-				Author:  parts[3],
-				Date:    parts[4],
+	if !parsed.Unborn {
+		if logOut, lErr := runGit(ctx, dir, "log", "-1", "--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%aI"); lErr == nil {
+			parts := strings.Split(strings.TrimSpace(logOut), "\x1f")
+			if len(parts) == 5 {
+				st.LastCommit = &CommitInfo{
+					Hash:    parts[0],
+					Short:   parts[1],
+					Subject: parts[2],
+					Author:  parts[3],
+					Date:    parts[4],
+				}
 			}
 		}
-	}
-
-	if statusOut, err := runGit(ctx, repoPath, "status", "-s"); err == nil {
-		st.ShortStatus = strings.TrimRight(statusOut, "\n")
-		for _, line := range strings.Split(st.ShortStatus, "\n") {
-			if len(line) < 4 {
-				continue
-			}
-			code := strings.TrimSpace(line[:2])
-			path := strings.TrimSpace(line[3:])
-			st.ChangedFiles = append(st.ChangedFiles, FileChange{
-				Status: code,
-				Path:   path,
-			})
-		}
-		st.Clean = len(st.ChangedFiles) == 0
-	} else {
-		st.Error = err.Error()
 	}
 
 	return st
@@ -167,24 +150,58 @@ func Diff(ctx context.Context, repoPath, filePath string) (string, error) {
 	return out, nil
 }
 
-// WIPCommit stages all changes and creates a WIP commit.
+// WIPCommit stages all changes (excluding ephemeral state/done_*.md files) and creates a WIP commit.
 func WIPCommit(ctx context.Context, repoPath, message string) (ActionResult, error) {
 	if strings.TrimSpace(message) == "" {
 		message = fmt.Sprintf("wip: snapshot (%s)", time.Now().Format("2006-01-02 15:04"))
 	}
-	if _, err := runGit(ctx, repoPath, "add", "-A"); err != nil {
+
+	ctx, unlock := LockRepo(ctx, repoPath)
+	defer unlock()
+
+	if _, err := runGitMutating(ctx, repoPath, "add", "-A"); err != nil {
 		return ActionResult{Action: "wip-commit", Success: false, Output: err.Error()}, err
 	}
-	out, err := runGit(ctx, repoPath, "commit", "-m", message)
+
+	// Unstage any ephemeral pipeline state/done_*.md marker files before committing.
+	unstagePipelineDoneFiles(ctx, repoPath)
+
+	out, err := runGitMutating(ctx, repoPath, "commit", "-m", message)
 	if err != nil {
 		return ActionResult{Action: "wip-commit", Success: false, Output: out}, err
 	}
 	return ActionResult{Action: "wip-commit", Success: true, Output: strings.TrimSpace(out)}, nil
 }
 
+// unstagePipelineDoneFiles removes any staged state/done_*.md files from the index.
+func unstagePipelineDoneFiles(ctx context.Context, repoPath string) {
+	stagedOut, err := runGit(ctx, repoPath, "diff", "--cached", "--name-only", "-z")
+	if err != nil || stagedOut == "" {
+		return
+	}
+	var doneFiles []string
+	for _, entry := range strings.Split(stagedOut, "\x00") {
+		if entry == "" {
+			continue
+		}
+		norm := filepath.ToSlash(entry)
+		if matched, mErr := path.Match("state/done_*.md", norm); mErr == nil && matched {
+			doneFiles = append(doneFiles, entry)
+		}
+	}
+	if len(doneFiles) == 0 {
+		return
+	}
+	resetArgs := append([]string{"reset", "-q", "HEAD", "--"}, doneFiles...)
+	if _, rErr := runGitMutating(ctx, repoPath, resetArgs...); rErr != nil {
+		rmArgs := append([]string{"rm", "--cached", "-q", "--"}, doneFiles...)
+		_, _ = runGitMutating(ctx, repoPath, rmArgs...)
+	}
+}
+
 // Pull runs a non-interactive fast-forward git pull.
 func Pull(ctx context.Context, repoPath string) (ActionResult, error) {
-	out, err := runGit(ctx, repoPath, "pull", "--ff-only")
+	out, err := runGitMutating(ctx, repoPath, "pull", "--ff-only")
 	if err != nil {
 		return ActionResult{Action: "pull", Success: false, Output: out}, err
 	}
@@ -193,7 +210,7 @@ func Pull(ctx context.Context, repoPath string) (ActionResult, error) {
 
 // Push runs a non-interactive git push.
 func Push(ctx context.Context, repoPath string) (ActionResult, error) {
-	out, err := runGit(ctx, repoPath, "push")
+	out, err := runGitMutating(ctx, repoPath, "push")
 	if err != nil {
 		return ActionResult{Action: "push", Success: false, Output: out}, err
 	}
@@ -224,10 +241,13 @@ func CommitsSince(ctx context.Context, repoPath, sinceTag string, limit int) ([]
 		limit = 100
 	}
 	rangeArg := "HEAD"
-	if strings.TrimSpace(sinceTag) != "" {
-		rangeArg = fmt.Sprintf("%s..HEAD", strings.TrimSpace(sinceTag))
+	if tag := strings.TrimSpace(sinceTag); tag != "" {
+		if strings.HasPrefix(tag, "-") || hbHasControlOrSpace(tag, false) {
+			return nil, fmt.Errorf("invalid sinceTag %q", sinceTag)
+		}
+		rangeArg = fmt.Sprintf("%s..HEAD", tag)
 	}
-	out, err := runGit(ctx, repoPath, "log", rangeArg, fmt.Sprintf("-n%d", limit), "--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%aI")
+	out, err := runGit(ctx, repoPath, "log", fmt.Sprintf("-n%d", limit), "--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%aI", rangeArg, "--")
 	if err != nil {
 		if strings.Contains(err.Error(), "does not have any commits yet") || strings.Contains(err.Error(), "unknown revision") {
 			return []CommitInfo{}, nil
@@ -268,6 +288,9 @@ type BranchResult struct {
 // so main/master stays protected. If the working tree is dirty, it preserves work and returns a warning.
 func EnsureFeatureBranch(ctx context.Context, repoPath, prefix, suffix string) (BranchResult, error) {
 	prefix = strings.TrimSpace(prefix)
+	if strings.HasPrefix(prefix, "-") || hbHasControlOrSpace(prefix, false) {
+		return BranchResult{}, fmt.Errorf("invalid branch prefix: %q", prefix)
+	}
 	st := Status(ctx, repoPath)
 	if !st.IsGitRepo {
 		return BranchResult{Message: "kein Git-Repository"}, nil
@@ -298,21 +321,29 @@ func EnsureFeatureBranch(ctx context.Context, repoPath, prefix, suffix string) (
 	}
 
 	target := prefix + sanitizeBranchSuffix(suffix)
-	if _, err := runGit(ctx, repoPath, "checkout", "-b", target); err == nil {
+	cleanTarget, valErr := hbValidateBranchName(target, "branch")
+	if valErr != nil {
+		return BranchResult{Branch: st.Branch, Message: valErr.Error()}, valErr
+	}
+
+	ctx, unlock := LockRepo(ctx, repoPath)
+	defer unlock()
+
+	if _, err := runGitMutating(ctx, repoPath, "checkout", "-b", cleanTarget); err == nil {
 		return BranchResult{
-			Branch:  target,
+			Branch:  cleanTarget,
 			Created: true,
-			Message: "Feature-Branch erstellt: " + target,
+			Message: "Feature-Branch erstellt: " + cleanTarget,
 		}, nil
 	}
 	// Branch may already exist -> switch to it
-	if _, err := runGit(ctx, repoPath, "checkout", target); err != nil {
+	if _, err := runGitMutating(ctx, repoPath, "checkout", cleanTarget); err != nil {
 		return BranchResult{Branch: st.Branch, Message: err.Error()}, err
 	}
 	return BranchResult{
-		Branch:  target,
+		Branch:  cleanTarget,
 		Created: false,
-		Message: "Auf bestehenden Feature-Branch gewechselt: " + target,
+		Message: "Auf bestehenden Feature-Branch gewechselt: " + cleanTarget,
 	}, nil
 }
 
@@ -438,7 +469,7 @@ func ContractDiff(ctx context.Context, repoPath, contractFile string, watchPatte
 
 	excerpt := strings.TrimSpace(diffBuf.String())
 	if len(excerpt) > 3200 {
-		excerpt = excerpt[:3200] + "\n... [API-Diff gekürzt]"
+		excerpt = TruncateUTF8(excerpt, 3200) + "\n... [API-Diff gekürzt]"
 	}
 	res.DiffExcerpt = excerpt
 	return res

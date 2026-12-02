@@ -142,40 +142,47 @@ func TestAdvCloneUnitValidationAndAuthArgs(t *testing.T) {
 		t.Fatalf("NewService: %v", err)
 	}
 
-	// Verify HTTP Basic auth args for GitHub (x-access-token), GitLab (oauth2), and TLS skip.
+	// Verify URL-scoped HTTP Basic auth config for GitHub (x-access-token), GitLab (oauth2), and TLS skip.
 	ghToken := "ghp_advclone_secret_111"
-	ghArgs := advCloneBuildHTTPAuthArgs(InstanceConfig{
+	ghCfg, err := buildGitHTTPAuthConfig(InstanceConfig{
 		Provider:           ProviderGitHub,
+		BaseURL:            "https://github.com",
 		Token:              ghToken,
 		InsecureSkipVerify: true,
 	}, "https://github.com/acme/repo.git")
-	wantGH := []string{
-		"-c", "credential.helper=",
-		"-c", "http.extraHeader=Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+ghToken)),
-		"-c", "http.sslVerify=false",
+	if err != nil {
+		t.Fatalf("buildGitHTTPAuthConfig GitHub failed: %v", err)
 	}
-	if !slices.Equal(ghArgs, wantGH) {
-		t.Fatalf("unexpected GitHub auth args:\ngot:  %#v\nwant: %#v", ghArgs, wantGH)
+	wantGH := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+ghToken))
+	if len(ghCfg) != 3 ||
+		ghCfg[0].Key != "credential.helper" || ghCfg[0].Value != "" ||
+		ghCfg[1].Key != "http.https://github.com/.extraHeader" || ghCfg[1].Value != wantGH ||
+		ghCfg[2].Key != "http.https://github.com/.sslVerify" || ghCfg[2].Value != "false" {
+		t.Fatalf("unexpected GitHub auth config: %#v", ghCfg)
 	}
 
 	glToken := "glpat_advclone_secret_222"
-	glArgs := advCloneBuildHTTPAuthArgs(InstanceConfig{
+	glCfg, err := buildGitHTTPAuthConfig(InstanceConfig{
 		Provider: ProviderGitLab,
+		BaseURL:  "https://git.company.de",
 		Token:    glToken,
 	}, "https://git.company.de/team/repo.git")
-	wantGL := []string{
-		"-c", "credential.helper=",
-		"-c", "http.extraHeader=Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("oauth2:"+glToken)),
+	if err != nil {
+		t.Fatalf("buildGitHTTPAuthConfig GitLab failed: %v", err)
 	}
-	if !slices.Equal(glArgs, wantGL) {
-		t.Fatalf("unexpected GitLab auth args:\ngot:  %#v\nwant: %#v", glArgs, wantGL)
+	wantGL := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("oauth2:"+glToken))
+	if len(glCfg) != 2 ||
+		glCfg[0].Key != "credential.helper" || glCfg[0].Value != "" ||
+		glCfg[1].Key != "http.https://git.company.de/.extraHeader" || glCfg[1].Value != wantGL {
+		t.Fatalf("unexpected GitLab auth config: %#v", glCfg)
 	}
 
-	if sshArgs := advCloneBuildHTTPAuthArgs(InstanceConfig{
+	if sshCfg, err := buildGitHTTPAuthConfig(InstanceConfig{
 		Provider: ProviderGitLab,
+		BaseURL:  "https://git.company.de",
 		Token:    glToken,
-	}, "git@git.company.de:team/repo.git"); len(sshArgs) != 0 {
-		t.Fatalf("expected no HTTP auth args for SSH URL, got %#v", sshArgs)
+	}, "git@git.company.de:team/repo.git"); err != nil || len(sshCfg) != 0 {
+		t.Fatalf("expected no HTTP auth config for SSH URL, got %#v (err=%v)", sshCfg, err)
 	}
 
 	// Leading '~' expansion

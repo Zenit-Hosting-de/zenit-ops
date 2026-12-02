@@ -3,7 +3,6 @@ package gitforge
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,9 +13,11 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
-	"unicode/utf8"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 )
 
 const (
@@ -27,7 +28,9 @@ const (
 	githubMaxLimit          = 100
 	githubHTTPTimeout       = 15 * time.Second
 	githubCLITimeout        = 2 * time.Second
+	githubCLITokenCacheTTL  = 60 * time.Second
 	githubMaxFailedLogBytes = 16 * 1024
+	githubMaxJSONBodyBytes  = 10 * 1024 * 1024
 	githubMaxErrorBodyBytes = 64 * 1024
 )
 
@@ -61,19 +64,7 @@ func NewGitHubClient(inst InstanceConfig) *GitHubClient {
 	inst.APIBaseURL = apiBase
 
 	token, authSource := githubResolveToken(inst, host)
-
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if inst.InsecureSkipVerify {
-		if transport.TLSClientConfig == nil {
-			transport.TLSClientConfig = &tls.Config{}
-		}
-		transport.TLSClientConfig.InsecureSkipVerify = true
-	}
-
-	httpClient := &http.Client{
-		Timeout:   githubHTTPTimeout,
-		Transport: transport,
-	}
+	httpClient := newHardenedHTTPClient(githubHTTPTimeout, inst.InsecureSkipVerify, false)
 
 	return &GitHubClient{
 		inst:       inst,
@@ -371,7 +362,8 @@ func (c *GitHubClient) CreatePullRequest(ctx context.Context, fullPath string, r
 	return githubMapPullRequest(created), nil
 }
 
-// MergePullRequest merges a pull request using merge, squash, or rebase (defaulting to merge).
+// MergePullRequest merges a pull request using merge, squash, or rebase (defaulting to merge),
+// and optionally deletes the source head branch on the same repository when DeleteBranch is true.
 func (c *GitHubClient) MergePullRequest(ctx context.Context, fullPath string, number int, req MergePRRequest) error {
 	owner, repo, err := githubParseOwnerRepo(fullPath)
 	if err != nil {
@@ -400,7 +392,49 @@ func (c *GitHubClient) MergePullRequest(ctx context.Context, fullPath string, nu
 	}
 
 	endpoint := fmt.Sprintf("/repos/%s/%s/pulls/%d/merge", url.PathEscape(owner), url.PathEscape(repo), number)
-	return c.doJSON(ctx, http.MethodPut, endpoint, payload, nil)
+	if err := c.doJSON(ctx, http.MethodPut, endpoint, payload, nil); err != nil {
+		return err
+	}
+
+	if req.DeleteBranch {
+		var prMeta struct {
+			Head struct {
+				Ref  string `json:"ref"`
+				Repo *struct {
+					FullName string `json:"full_name"`
+				} `json:"repo"`
+			} `json:"head"`
+		}
+		prEndpoint := fmt.Sprintf("/repos/%s/%s/pulls/%d", url.PathEscape(owner), url.PathEscape(repo), number)
+		if err := c.doJSON(ctx, http.MethodGet, prEndpoint, nil, &prMeta); err != nil {
+			return fmt.Errorf("pull request merged, but failed to resolve head branch for deletion: %w", err)
+		}
+		headRef := strings.TrimSpace(prMeta.Head.Ref)
+		if headRef == "" {
+			return nil
+		}
+		// Only delete branches belonging to the target repository (never attempt to delete a fork branch on base repo).
+		if prMeta.Head.Repo != nil && strings.TrimSpace(prMeta.Head.Repo.FullName) != "" &&
+			!strings.EqualFold(strings.TrimSpace(prMeta.Head.Repo.FullName), owner+"/"+repo) {
+			return nil
+		}
+
+		refSegments := strings.Split(headRef, "/")
+		for i, seg := range refSegments {
+			refSegments[i] = url.PathEscape(seg)
+		}
+		delEndpoint := fmt.Sprintf("/repos/%s/%s/git/refs/heads/%s", url.PathEscape(owner), url.PathEscape(repo), strings.Join(refSegments, "/"))
+		if err := c.doJSON(ctx, http.MethodDelete, delEndpoint, nil, nil); err != nil {
+			// If GitHub already auto-deleted the branch (422 / 404), treat as success.
+			var apiErr *githubAPIError
+			if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusUnprocessableEntity || apiErr.StatusCode == http.StatusNotFound) {
+				return nil
+			}
+			return fmt.Errorf("pull request merged, but failed to delete branch %q: %w", headRef, err)
+		}
+	}
+
+	return nil
 }
 
 // CommentPullRequest adds a comment to a pull request via the GitHub issues comments endpoint.
@@ -636,7 +670,7 @@ func (c *GitHubClient) doJSONWithHeaders(ctx context.Context, method, path strin
 		return resp.Header, nil
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, githubMaxJSONBodyBytes)).Decode(out); err != nil {
 		if errors.Is(err, io.EOF) {
 			return resp.Header, nil
 		}
@@ -657,20 +691,9 @@ func (c *GitHubClient) fetchJobLogTail(ctx context.Context, path string, maxByte
 	}
 	c.applyHeaders(req, false)
 
-	// Clone client with redirect policy that strips GitHub auth headers when redirecting
-	// to external pre-signed log storage hosts (e.g. Azure Blob Storage).
-	logClient := *c.httpClient
-	logClient.CheckRedirect = func(nextReq *http.Request, via []*http.Request) error {
-		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
-		}
-		if len(via) > 0 && !strings.EqualFold(nextReq.URL.Host, via[0].URL.Host) {
-			nextReq.Header.Del("Authorization")
-			nextReq.Header.Del("Accept")
-			nextReq.Header.Del("X-GitHub-Api-Version")
-		}
-		return nil
-	}
+	// Shared pooled transport with redirect policy that strips GitHub auth + Accept headers
+	// when redirecting to external pre-signed log storage hosts (e.g. Azure Blob Storage).
+	logClient := newHardenedHTTPClient(githubHTTPTimeout, c.inst.InsecureSkipVerify, true)
 
 	resp, err := logClient.Do(req)
 	if err != nil {
@@ -730,7 +753,7 @@ func githubReadAPIError(resp *http.Response) error {
 		trimmed := strings.TrimSpace(string(body))
 		if trimmed != "" {
 			if len(trimmed) > 300 {
-				trimmed = trimmed[:300]
+				trimmed = gitops.TruncateUTF8(trimmed, 300)
 			}
 			msg = trimmed
 		} else {
@@ -744,6 +767,17 @@ func githubReadAPIError(resp *http.Response) error {
 }
 
 // --- Auth token resolution ---
+
+type ghCLITokenCacheEntry struct {
+	token     string
+	expiresAt time.Time
+}
+
+var (
+	ghCLITokenCacheMu sync.Mutex
+	ghCLITokenCache   = make(map[string]ghCLITokenCacheEntry)
+	ghCLITokenFetcher = fetchGHCLITokenExec
+)
 
 func githubExtractHost(inst InstanceConfig) string {
 	raw := strings.TrimSpace(inst.BaseURL)
@@ -799,7 +833,7 @@ func githubResolveToken(inst InstanceConfig, host string) (token string, authSou
 		}
 	}
 
-	// 3. Fallback `gh auth token` CLI (2s timeout, only for github.com or matching --hostname <host>)
+	// 3. Fallback `gh auth token` CLI (2s timeout, cached for 60s, only for github.com or matching --hostname <host>)
 	if !githubIsLoopbackHost(host) {
 		targetHost := "github.com"
 		if !isDotCom && host != "" {
@@ -815,6 +849,30 @@ func githubResolveToken(inst InstanceConfig, host string) (token string, authSou
 }
 
 func githubTokenFromGHCLI(hostname string) string {
+	cacheKey := strings.ToLower(strings.TrimSpace(hostname))
+	now := time.Now()
+
+	ghCLITokenCacheMu.Lock()
+	if entry, ok := ghCLITokenCache[cacheKey]; ok && now.Before(entry.expiresAt) {
+		tok := entry.token
+		ghCLITokenCacheMu.Unlock()
+		return tok
+	}
+	fetcher := ghCLITokenFetcher
+	ghCLITokenCacheMu.Unlock()
+
+	tok := fetcher(hostname)
+
+	ghCLITokenCacheMu.Lock()
+	ghCLITokenCache[cacheKey] = ghCLITokenCacheEntry{
+		token:     tok,
+		expiresAt: time.Now().Add(githubCLITokenCacheTTL),
+	}
+	ghCLITokenCacheMu.Unlock()
+	return tok
+}
+
+func fetchGHCLITokenExec(hostname string) string {
 	if _, err := exec.LookPath("gh"); err != nil {
 		return ""
 	}
@@ -826,6 +884,7 @@ func githubTokenFromGHCLI(hostname string) string {
 		args = append(args, "--hostname", hostname)
 	}
 	cmd := exec.CommandContext(ctx, "gh", args...)
+	cmd.Stdin = bytes.NewReader(nil)
 	out, err := cmd.Output()
 	if err != nil {
 		return ""
@@ -1026,23 +1085,7 @@ func githubReadTail(r io.Reader, maxBytes int) ([]byte, error) {
 }
 
 func githubTailUTF8(data []byte, maxBytes int) string {
-	if maxBytes <= 0 || len(data) == 0 {
-		return ""
-	}
-	if len(data) <= maxBytes {
-		return strings.ToValidUTF8(string(data), "")
-	}
-	tail := data[len(data)-maxBytes:]
-	for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
-		tail = tail[1:]
-	}
-	if len(tail) > 0 {
-		r, size := utf8.DecodeRune(tail)
-		if r == utf8.RuneError && size == 1 {
-			tail = tail[1:]
-		}
-	}
-	return strings.ToValidUTF8(string(tail), "")
+	return gitops.TruncateUTF8Tail(string(data), maxBytes)
 }
 
 // --- GitHub API response DTOs & mappers ---

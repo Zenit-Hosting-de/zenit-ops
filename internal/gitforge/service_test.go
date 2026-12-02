@@ -391,30 +391,44 @@ func TestCloneRepo_ValidationAndHTTPAuthArgs(t *testing.T) {
 		t.Fatalf("expected '/' in folderName to be rejected")
 	}
 
-	ghArgs := buildGitHTTPAuthArgs(InstanceConfig{
+	ghCfg, err := buildGitHTTPAuthConfig(InstanceConfig{
 		Provider:           ProviderGitHub,
+		BaseURL:            "https://github.com",
 		Token:              "ghp_secret123",
 		InsecureSkipVerify: true,
 	}, "https://github.com/org/repo.git")
-	wantGHAuth := "http.extraHeader=Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:ghp_secret123"))
-	if len(ghArgs) != 4 || ghArgs[0] != "-c" || ghArgs[1] != wantGHAuth || ghArgs[2] != "-c" || ghArgs[3] != "http.sslVerify=false" {
-		t.Fatalf("unexpected GitHub HTTP auth args: %#v", ghArgs)
+	if err != nil {
+		t.Fatalf("buildGitHTTPAuthConfig GitHub failed: %v", err)
+	}
+	wantGHAuth := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:ghp_secret123"))
+	if len(ghCfg) != 3 ||
+		ghCfg[0].Key != "credential.helper" || ghCfg[0].Value != "" ||
+		ghCfg[1].Key != "http.https://github.com/.extraHeader" || ghCfg[1].Value != wantGHAuth ||
+		ghCfg[2].Key != "http.https://github.com/.sslVerify" || ghCfg[2].Value != "false" {
+		t.Fatalf("unexpected GitHub HTTP auth config: %#v", ghCfg)
 	}
 
-	glArgs := buildGitHTTPAuthArgs(InstanceConfig{
+	glCfg, err := buildGitHTTPAuthConfig(InstanceConfig{
 		Provider: ProviderGitLab,
+		BaseURL:  "https://git.zenit-hosting.de",
 		Token:    "glpat_secret456",
 	}, "https://git.zenit-hosting.de/zenit/core/api.git")
-	wantGLAuth := "http.extraHeader=Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("oauth2:glpat_secret456"))
-	if len(glArgs) != 2 || glArgs[0] != "-c" || glArgs[1] != wantGLAuth {
-		t.Fatalf("unexpected GitLab HTTP auth args: %#v", glArgs)
+	if err != nil {
+		t.Fatalf("buildGitHTTPAuthConfig GitLab failed: %v", err)
+	}
+	wantGLAuth := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("oauth2:glpat_secret456"))
+	if len(glCfg) != 2 ||
+		glCfg[0].Key != "credential.helper" || glCfg[0].Value != "" ||
+		glCfg[1].Key != "http.https://git.zenit-hosting.de/.extraHeader" || glCfg[1].Value != wantGLAuth {
+		t.Fatalf("unexpected GitLab HTTP auth config: %#v", glCfg)
 	}
 
-	sshArgs := buildGitHTTPAuthArgs(InstanceConfig{
+	sshCfg, err := buildGitHTTPAuthConfig(InstanceConfig{
 		Provider: ProviderGitLab,
+		BaseURL:  "https://git.zenit-hosting.de",
 		Token:    "glpat_secret456",
 	}, "git@git.zenit-hosting.de:zenit/core/api.git")
-	if len(sshArgs) != 0 {
-		t.Fatalf("expected no HTTP auth args for SSH URL, got: %#v", sshArgs)
+	if err != nil || len(sshCfg) != 0 {
+		t.Fatalf("expected no HTTP auth config for SSH URL, got: %#v (err=%v)", sshCfg, err)
 	}
 }

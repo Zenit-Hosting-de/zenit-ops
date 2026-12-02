@@ -8,14 +8,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
 const chgMaxUntrackedDiffBytes = 64 * 1024
 
 // WorkingStatus inspects the live working tree, index, branch, upstream divergence,
-// last commit subject, and any in-progress git operation for repoPath.
+// last commit subject, and any in-progress git operation for repoPath using a single
+// porcelain v2 NUL-delimited git status invocation.
 func WorkingStatus(ctx context.Context, repoPath string) WorkingTreeStatus {
 	st := WorkingTreeStatus{
 		RepoPath:   strings.TrimSpace(repoPath),
@@ -30,52 +30,34 @@ func WorkingStatus(ctx context.Context, repoPath string) WorkingTreeStatus {
 	}
 	st.RepoPath = filepath.Clean(st.RepoPath)
 
-	if !chgIsGitRepo(ctx, st.RepoPath) {
+	info, err := os.Stat(st.RepoPath)
+	if err != nil || !info.IsDir() {
+		return st
+	}
+
+	statusOut, err := runGit(ctx, st.RepoPath, "status", "--porcelain=v2", "--branch", "-uall", "-z")
+	if err != nil {
 		return st
 	}
 	st.IsGitRepo = true
 
-	// Parse porcelain v1 status with branch header and all untracked files expanded.
-	var headerBranch string
-	if statusOut, err := runGit(ctx, st.RepoPath, "status", "--porcelain=v1", "-b", "-uall"); err == nil {
-		headerBranch = chgParsePorcelainStatus(statusOut, &st)
-	}
+	parsed := parsePorcelainV2Z(statusOut)
+	st.Branch = parsed.Branch
+	st.HeadSHA = parsed.HeadShort
+	st.Upstream = parsed.Upstream
+	st.Ahead = parsed.Ahead
+	st.Behind = parsed.Behind
+	st.Staged = parsed.Staged
+	st.Unstaged = parsed.Unstaged
+	st.Untracked = parsed.Untracked
+	st.Conflicted = parsed.Conflicted
+	st.Files = parsed.Files
 
-	// Branch name
-	if branchOut, err := runGit(ctx, st.RepoPath, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
-		st.Branch = strings.TrimSpace(branchOut)
-	} else if symOut, err2 := runGit(ctx, st.RepoPath, "symbolic-ref", "--short", "HEAD"); err2 == nil {
-		st.Branch = strings.TrimSpace(symOut)
-	} else if headerBranch != "" {
-		st.Branch = headerBranch
-	}
-
-	// Short HEAD SHA (empty on unborn HEAD)
-	if shaOut, err := runGit(ctx, st.RepoPath, "rev-parse", "--short", "HEAD"); err == nil {
-		st.HeadSHA = strings.TrimSpace(shaOut)
-	}
-
-	// Upstream tracking branch & ahead/behind counts
-	if upOut, err := runGit(ctx, st.RepoPath, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); err == nil {
-		st.Upstream = strings.TrimSpace(upOut)
-		if st.Upstream != "" {
-			if countsOut, err2 := runGit(ctx, st.RepoPath, "rev-list", "--left-right", "--count", "HEAD...@{u}"); err2 == nil {
-				parts := strings.Fields(strings.TrimSpace(countsOut))
-				if len(parts) == 2 {
-					if a, errA := strconv.Atoi(parts[0]); errA == nil {
-						st.Ahead = a
-					}
-					if b, errB := strconv.Atoi(parts[1]); errB == nil {
-						st.Behind = b
-					}
-				}
-			}
+	// Last commit subject (skip on unborn HEAD)
+	if !parsed.Unborn {
+		if subjOut, lErr := runGit(ctx, st.RepoPath, "log", "-1", "--pretty=%s"); lErr == nil {
+			st.LastCommitSubj = strings.TrimSpace(subjOut)
 		}
-	}
-
-	// Last commit subject
-	if subjOut, err := runGit(ctx, st.RepoPath, "log", "-1", "--pretty=%s"); err == nil {
-		st.LastCommitSubj = strings.TrimSpace(subjOut)
 	}
 
 	// In-progress operation (merge, rebase, cherry-pick, revert)
@@ -92,7 +74,7 @@ func StageFiles(ctx context.Context, repoPath string, paths []string, all bool) 
 		return ActionResult{Action: "stage", Success: false, Output: err.Error()}, err
 	}
 	if all {
-		out, err := runGit(ctx, repoPath, "add", "-A")
+		out, err := runGitMutating(ctx, repoPath, "add", "-A")
 		if err != nil {
 			return ActionResult{Action: "stage", Success: false, Output: out}, err
 		}
@@ -113,7 +95,7 @@ func StageFiles(ctx context.Context, repoPath string, paths []string, all bool) 
 	}
 
 	args := append([]string{"add", "--"}, cleanPaths...)
-	out, err := runGit(ctx, repoPath, args...)
+	out, err := runGitMutating(ctx, repoPath, args...)
 	if err != nil {
 		return ActionResult{Action: "stage", Success: false, Output: out}, err
 	}
@@ -144,6 +126,9 @@ func UnstageFiles(ctx context.Context, repoPath string, paths []string, all bool
 		}
 	}
 
+	ctx, unlock := LockRepo(ctx, repoPath)
+	defer unlock()
+
 	if chgHasHead(ctx, repoPath) {
 		var args []string
 		if all {
@@ -151,7 +136,7 @@ func UnstageFiles(ctx context.Context, repoPath string, paths []string, all bool
 		} else {
 			args = append([]string{"reset", "HEAD", "--"}, cleanPaths...)
 		}
-		out, err := runGit(ctx, repoPath, args...)
+		out, err := runGitMutating(ctx, repoPath, args...)
 		if err != nil {
 			return ActionResult{Action: "unstage", Success: false, Output: out}, err
 		}
@@ -165,7 +150,7 @@ func UnstageFiles(ctx context.Context, repoPath string, paths []string, all bool
 	} else {
 		args = append([]string{"rm", "--cached", "-r", "--ignore-unmatch", "--"}, cleanPaths...)
 	}
-	out, err := runGit(ctx, repoPath, args...)
+	out, err := runGitMutating(ctx, repoPath, args...)
 	if err != nil {
 		return ActionResult{Action: "unstage", Success: false, Output: out}, err
 	}
@@ -181,10 +166,13 @@ func DiscardFiles(ctx context.Context, repoPath string, paths []string, includeU
 		return ActionResult{Action: "discard", Success: false, Output: err.Error()}, err
 	}
 
+	ctx, unlock := LockRepo(ctx, repoPath)
+	defer unlock()
+
 	var outputs []string
 	if len(paths) == 0 {
 		if chgHasHead(ctx, repoPath) || chgHasIndexedFiles(ctx, repoPath) {
-			out, err := runGit(ctx, repoPath, "checkout", "--", ".")
+			out, err := runGitMutating(ctx, repoPath, "checkout", "--", ".")
 			if err != nil {
 				return ActionResult{Action: "discard", Success: false, Output: out}, err
 			}
@@ -193,7 +181,7 @@ func DiscardFiles(ctx context.Context, repoPath string, paths []string, includeU
 			}
 		}
 		if includeUntracked {
-			out, err := runGit(ctx, repoPath, "clean", "-fd")
+			out, err := runGitMutating(ctx, repoPath, "clean", "-fd")
 			if err != nil {
 				return ActionResult{Action: "discard", Success: false, Output: out}, err
 			}
@@ -219,7 +207,7 @@ func DiscardFiles(ctx context.Context, repoPath string, paths []string, includeU
 
 	for _, t := range targets {
 		if chgIsTracked(ctx, repoPath, t.rel) {
-			out, err := runGit(ctx, repoPath, "checkout", "--", t.rel)
+			out, err := runGitMutating(ctx, repoPath, "checkout", "--", t.rel)
 			if err != nil {
 				return ActionResult{Action: "discard", Success: false, Output: out}, err
 			}
@@ -295,8 +283,11 @@ func Commit(ctx context.Context, repoPath string, req CommitRequest) (CommitResu
 		return CommitResult{OK: false, Error: err.Error()}, err
 	}
 
+	ctx, unlock := LockRepo(ctx, repoPath)
+	defer unlock()
+
 	if req.StageAll {
-		if out, err := runGit(ctx, repoPath, "add", "-A"); err != nil {
+		if out, err := runGitMutating(ctx, repoPath, "add", "-A"); err != nil {
 			return CommitResult{OK: false, Output: out, Error: err.Error()}, err
 		}
 	}
@@ -310,7 +301,7 @@ func Commit(ctx context.Context, repoPath string, req CommitRequest) (CommitResu
 		args = append(args, "-m", body)
 	}
 
-	out, err := runGit(ctx, repoPath, args...)
+	out, err := runGitMutating(ctx, repoPath, args...)
 	if err != nil {
 		return CommitResult{
 			OK:     false,
@@ -342,12 +333,15 @@ func ResolveConflict(ctx context.Context, repoPath, filePath, strategy string) (
 		return ActionResult{Action: "resolve-conflict", Success: false, Output: err.Error()}, err
 	}
 
+	ctx, unlock := LockRepo(ctx, repoPath)
+	defer unlock()
+
 	strat := strings.ToLower(strings.TrimSpace(strategy))
 	var outputs []string
 
 	switch strat {
 	case "ours":
-		out, err := runGit(ctx, repoPath, "checkout", "--ours", "--", cleanRel)
+		out, err := runGitMutating(ctx, repoPath, "checkout", "--ours", "--", cleanRel)
 		if err != nil {
 			return ActionResult{Action: "resolve-conflict", Success: false, Output: out}, err
 		}
@@ -355,7 +349,7 @@ func ResolveConflict(ctx context.Context, repoPath, filePath, strategy string) (
 			outputs = append(outputs, t)
 		}
 	case "theirs":
-		out, err := runGit(ctx, repoPath, "checkout", "--theirs", "--", cleanRel)
+		out, err := runGitMutating(ctx, repoPath, "checkout", "--theirs", "--", cleanRel)
 		if err != nil {
 			return ActionResult{Action: "resolve-conflict", Success: false, Output: out}, err
 		}
@@ -369,7 +363,7 @@ func ResolveConflict(ctx context.Context, repoPath, filePath, strategy string) (
 		return ActionResult{Action: "resolve-conflict", Success: false, Output: err.Error()}, err
 	}
 
-	addOut, err := runGit(ctx, repoPath, "add", "--", cleanRel)
+	addOut, err := runGitMutating(ctx, repoPath, "add", "--", cleanRel)
 	if err != nil {
 		return ActionResult{Action: "resolve-conflict", Success: false, Output: addOut}, err
 	}
@@ -428,12 +422,15 @@ func InitRepository(ctx context.Context, req InitRepoRequest) (InitRepoResult, e
 		return InitRepoResult{OK: false, RepoPath: targetPath, Error: err.Error()}, err
 	}
 
+	ctx, unlock := LockRepo(ctx, targetPath)
+	defer unlock()
+
 	// Try modern `git init -b <branch>`, falling back to `git init` + `symbolic-ref`.
-	if _, err := runGit(ctx, targetPath, "init", "-b", branch); err != nil {
-		if _, err2 := runGit(ctx, targetPath, "init"); err2 != nil {
+	if _, err := runGitMutating(ctx, targetPath, "init", "-b", branch); err != nil {
+		if _, err2 := runGitMutating(ctx, targetPath, "init"); err2 != nil {
 			return InitRepoResult{OK: false, RepoPath: targetPath, Error: err2.Error()}, err2
 		}
-		if _, err3 := runGit(ctx, targetPath, "symbolic-ref", "HEAD", "refs/heads/"+branch); err3 != nil {
+		if _, err3 := runGitMutating(ctx, targetPath, "symbolic-ref", "HEAD", "refs/heads/"+branch); err3 != nil {
 			return InitRepoResult{OK: false, RepoPath: targetPath, Error: err3.Error()}, err3
 		}
 	}
@@ -452,7 +449,7 @@ func InitRepository(ctx context.Context, req InitRepoRequest) (InitRepoResult, e
 	}
 
 	if remoteURL != "" {
-		if _, err := runGit(ctx, targetPath, "remote", "add", "origin", remoteURL); err != nil {
+		if _, err := runGitMutating(ctx, targetPath, "remote", "add", "origin", remoteURL); err != nil {
 			return InitRepoResult{OK: false, RepoPath: targetPath, Branch: branch, Error: err.Error()}, err
 		}
 	}
@@ -461,7 +458,7 @@ func InitRepository(ctx context.Context, req InitRepoRequest) (InitRepoResult, e
 		if err := chgEnsureCommitIdentity(ctx, targetPath); err != nil {
 			return InitRepoResult{OK: false, RepoPath: targetPath, Branch: branch, Error: err.Error()}, err
 		}
-		if _, err := runGit(ctx, targetPath, "add", "-A"); err != nil {
+		if _, err := runGitMutating(ctx, targetPath, "add", "-A"); err != nil {
 			return InitRepoResult{OK: false, RepoPath: targetPath, Branch: branch, Error: err.Error()}, err
 		}
 		stagedOut, _ := runGit(ctx, targetPath, "diff", "--cached", "--name-only")
@@ -469,7 +466,7 @@ func InitRepository(ctx context.Context, req InitRepoRequest) (InitRepoResult, e
 		if strings.TrimSpace(stagedOut) == "" {
 			commitArgs = []string{"commit", "--allow-empty", "-m", "Initial commit"}
 		}
-		if _, err := runGit(ctx, targetPath, commitArgs...); err != nil {
+		if _, err := runGitMutating(ctx, targetPath, commitArgs...); err != nil {
 			return InitRepoResult{OK: false, RepoPath: targetPath, Branch: branch, Error: err.Error()}, err
 		}
 	}
@@ -509,16 +506,38 @@ func chgIsTracked(ctx context.Context, repoPath, cleanRel string) bool {
 }
 
 func chgDetectInProgressOp(ctx context.Context, repoPath string) string {
-	gitDirOut, err := runGit(ctx, repoPath, "rev-parse", "--git-dir")
-	if err != nil {
-		return ""
+	var gitDir string
+	dotGit := filepath.Join(repoPath, ".git")
+	if info, err := os.Lstat(dotGit); err == nil {
+		if info.IsDir() {
+			gitDir = dotGit
+		} else if info.Mode().IsRegular() {
+			if raw, rErr := os.ReadFile(dotGit); rErr == nil {
+				line := strings.TrimSpace(string(raw))
+				if strings.HasPrefix(line, "gitdir:") {
+					target := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
+					if target != "" {
+						if !filepath.IsAbs(target) {
+							target = filepath.Join(repoPath, target)
+						}
+						gitDir = filepath.Clean(target)
+					}
+				}
+			}
+		}
 	}
-	gitDir := strings.TrimSpace(gitDirOut)
 	if gitDir == "" {
-		return ""
-	}
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(repoPath, gitDir)
+		gitDirOut, err := runGit(ctx, repoPath, "rev-parse", "--git-dir")
+		if err != nil {
+			return ""
+		}
+		gitDir = strings.TrimSpace(gitDirOut)
+		if gitDir == "" {
+			return ""
+		}
+		if !filepath.IsAbs(gitDir) {
+			gitDir = filepath.Join(repoPath, gitDir)
+		}
 	}
 
 	if chgPathExists(filepath.Join(gitDir, "MERGE_HEAD")) {
@@ -844,8 +863,9 @@ func chgSynthesizeUntrackedDiff(cleanRel, absPath string) (string, error) {
 	}
 
 	truncated := false
+	text := string(data)
 	if len(data) > chgMaxUntrackedDiffBytes {
-		data = data[:chgMaxUntrackedDiffBytes]
+		text = TruncateUTF8(text, chgMaxUntrackedDiffBytes)
 		truncated = true
 	}
 
@@ -853,11 +873,10 @@ func chgSynthesizeUntrackedDiff(cleanRel, absPath string) (string, error) {
 	sb.WriteString(cleanRel)
 	sb.WriteString("\n")
 
-	if len(data) == 0 {
+	if len(text) == 0 {
 		return sb.String(), nil
 	}
 
-	text := string(data)
 	hasTrailingNewline := strings.HasSuffix(text, "\n")
 	trimmed := strings.TrimSuffix(text, "\n")
 	lines := strings.Split(trimmed, "\n")

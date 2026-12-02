@@ -1,19 +1,16 @@
 package worktree
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 )
 
 const (
@@ -155,6 +152,9 @@ func Create(ctx context.Context, dataDir, wsID, repoPath string, req CreateReque
 		return zero, fmt.Errorf("Worktree-Basisverzeichnis konnte nicht erstellt werden: %w", err)
 	}
 
+	ctx, unlock := gitops.LockRepo(ctx, repoRoot)
+	defer unlock()
+
 	var args []string
 	if req.Existing {
 		args = []string{"worktree", "add", targetPath, branch}
@@ -162,7 +162,7 @@ func Create(ctx context.Context, dataDir, wsID, repoPath string, req CreateReque
 		args = []string{"worktree", "add", "-b", branch, targetPath, baseRef}
 	}
 
-	if stdout, stderr, err := runGit(ctx, repoRoot, args...); err != nil {
+	if stdout, stderr, err := runGitMutating(ctx, repoRoot, args...); err != nil {
 		return zero, fmt.Errorf("git worktree add fehlgeschlagen: %w (%s)", err, combineOutput(stdout, stderr))
 	}
 
@@ -225,9 +225,10 @@ func Diff(ctx context.Context, wtPath string, maxBytes int) (DiffSummary, error)
 	if _, gitStatErr := os.Stat(filepath.Join(canonWT, ".git")); gitStatErr != nil {
 		return summary, fmt.Errorf("Pfad ist kein gültiges Git-Worktree-Verzeichnis: %s", canonWT)
 	}
-	insideOut, stderr, err := runGit(ctx, canonWT, "rev-parse", "--is-inside-work-tree")
-	if err != nil || strings.TrimSpace(insideOut) != "true" {
-		return summary, fmt.Errorf("Pfad ist kein gültiger Git-Worktree: %s (%s)", canonWT, combineOutput(insideOut, stderr))
+
+	wtStatus := gitops.WorkingStatus(ctx, canonWT)
+	if !wtStatus.IsGitRepo {
+		return summary, fmt.Errorf("Pfad ist kein gültiger Git-Worktree: %s", canonWT)
 	}
 
 	if maxBytes <= 0 {
@@ -235,34 +236,23 @@ func Diff(ctx context.Context, wtPath string, maxBytes int) (DiffSummary, error)
 	}
 
 	summary.Path = canonWT
-	if branchOut, _, bErr := runGit(ctx, canonWT, "rev-parse", "--abbrev-ref", "HEAD"); bErr == nil {
-		summary.Branch = strings.TrimSpace(branchOut)
-	}
-
-	statusOut, statusErrOut, err := runGit(ctx, canonWT, "status", "--porcelain")
-	if err != nil {
-		return summary, fmt.Errorf("git status fehlgeschlagen: %w (%s)", err, combineOutput(statusOut, statusErrOut))
-	}
-	for _, line := range splitNonEmptyLines(statusOut) {
-		if len(line) < 4 {
-			continue
-		}
-		filePath := strings.TrimSpace(line[3:])
-		if filePath != "" {
-			summary.ChangedFiles = append(summary.ChangedFiles, filePath)
+	summary.Branch = wtStatus.Branch
+	for _, f := range wtStatus.Files {
+		if f.Path != "" {
+			summary.ChangedFiles = append(summary.ChangedFiles, f.Path)
 		}
 	}
 
-	statOut, _, statErr := runGit(ctx, canonWT, "diff", "--stat", "HEAD")
+	statOut, _, statErr := runGit(ctx, canonWT, "diff", "--stat", "HEAD", "--")
 	if statErr != nil {
 		// Fallback for repositories without an initial commit (unborn HEAD).
-		statOut, _, _ = runGit(ctx, canonWT, "diff", "--stat")
+		statOut, _, _ = runGit(ctx, canonWT, "diff", "--stat", "--")
 	}
 	summary.Stat = strings.TrimSpace(statOut)
 
-	diffOut, _, diffErr := runGit(ctx, canonWT, "diff", "HEAD")
+	diffOut, _, diffErr := runGit(ctx, canonWT, "diff", "HEAD", "--")
 	if diffErr != nil {
-		diffOut, _, _ = runGit(ctx, canonWT, "diff")
+		diffOut, _, _ = runGit(ctx, canonWT, "diff", "--")
 	}
 
 	if len(diffOut) > maxBytes {
@@ -305,6 +295,9 @@ func Remove(ctx context.Context, repoPath, wtPath string, force bool) error {
 		return errors.New("Haupt-Worktree darf nicht entfernt werden")
 	}
 
+	ctx, unlock := gitops.LockRepo(ctx, repoRoot)
+	defer unlock()
+
 	// Verify against git worktree list to catch any main worktree alias or symlink.
 	if listResp, listErr := List(ctx, "", "", repoRoot); listErr == nil {
 		for _, wt := range listResp.Worktrees {
@@ -320,7 +313,7 @@ func Remove(ctx context.Context, repoPath, wtPath string, force bool) error {
 	}
 	args = append(args, trimmedWT)
 
-	if stdout, stderr, err := runGit(ctx, repoRoot, args...); err != nil {
+	if stdout, stderr, err := runGitMutating(ctx, repoRoot, args...); err != nil {
 		return fmt.Errorf("git worktree remove fehlgeschlagen: %w (%s)", err, combineOutput(stdout, stderr))
 	}
 	return nil
@@ -333,7 +326,7 @@ func Prune(ctx context.Context, repoPath string) (string, error) {
 		return "", err
 	}
 
-	stdout, stderr, err := runGit(ctx, repoRoot, "worktree", "prune", "-v")
+	stdout, stderr, err := runGitMutating(ctx, repoRoot, "worktree", "prune", "-v")
 	combined := combineOutput(stdout, stderr)
 	if err != nil {
 		return combined, fmt.Errorf("git worktree prune fehlgeschlagen: %w (%s)", err, combined)
@@ -362,6 +355,9 @@ func MergeIntoMain(ctx context.Context, repoPath, sourceBranch string) (MergeRes
 		return res, err
 	}
 	res.SourceBranch = validatedSource
+
+	ctx, unlock := gitops.LockRepo(ctx, repoRoot)
+	defer unlock()
 
 	targetOut, targetErrOut, err := runGit(ctx, repoRoot, "rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil {
@@ -402,7 +398,7 @@ func MergeIntoMain(ctx context.Context, repoPath, sourceBranch string) (MergeRes
 	}
 
 	commitMsg := fmt.Sprintf("Merge worktree branch %s", validatedSource)
-	mergeOut, mergeErrOut, mergeErr := runGit(ctx, repoRoot, "merge", "--no-ff", validatedSource, "-m", commitMsg)
+	mergeOut, mergeErrOut, mergeErr := runGitMutating(ctx, repoRoot, "merge", "--no-ff", validatedSource, "-m", commitMsg)
 	combined := combineOutput(mergeOut, mergeErrOut)
 	res.Output = combined
 
@@ -412,14 +408,14 @@ func MergeIntoMain(ctx context.Context, repoPath, sourceBranch string) (MergeRes
 			inProgress = true
 		}
 		if inProgress || strings.Contains(strings.ToUpper(combined), "CONFLICT") {
-			_, _, _ = runGit(ctx, repoRoot, "merge", "--abort")
+			_, _, _ = runGitMutating(ctx, repoRoot, "merge", "--abort")
 			msg := fmt.Sprintf("Merge-Konflikt beim Zusammenführen von %q in %q — Merge wurde automatisch abgebrochen, Haupt-Repository bleibt sauber", validatedSource, targetBranch)
 			res.Message = msg
 			return res, fmt.Errorf("%s: %s", msg, combined)
 		}
 
 		// Best-effort abort in case git left partial merge state on another error.
-		_, _, _ = runGit(ctx, repoRoot, "merge", "--abort")
+		_, _, _ = runGitMutating(ctx, repoRoot, "merge", "--abort")
 		msg := fmt.Sprintf("Merge von %q in %q fehlgeschlagen", validatedSource, targetBranch)
 		res.Message = msg
 		return res, fmt.Errorf("%s: %w (%s)", msg, mergeErr, combined)
@@ -475,32 +471,20 @@ func resolveRepoRoot(ctx context.Context, repoPath string) (string, error) {
 }
 
 func runGit(ctx context.Context, dir string, args ...string) (string, string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	runCtx := ctx
-	var cancel context.CancelFunc
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		runCtx, cancel = context.WithTimeout(ctx, defaultGitTimeout)
-		defer cancel()
-	}
+	res, err := gitops.RunGit(ctx, gitops.RunOptions{
+		Dir:     dir,
+		Timeout: defaultGitTimeout,
+	}, args...)
+	return res.Stdout, res.Stderr, err
+}
 
-	fullArgs := make([]string, 0, len(args)+2)
-	fullArgs = append(fullArgs, "-C", dir)
-	fullArgs = append(fullArgs, args...)
-
-	cmd := exec.CommandContext(runCtx, "git", fullArgs...)
-	cmd.Stdin = strings.NewReader("")
-	cmd.Env = append(os.Environ(),
-		"GIT_TERMINAL_PROMPT=0",
-		"LC_ALL=C",
-	)
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	return stdout.String(), stderr.String(), err
+func runGitMutating(ctx context.Context, dir string, args ...string) (string, string, error) {
+	res, err := gitops.RunGit(ctx, gitops.RunOptions{
+		Dir:      dir,
+		Timeout:  defaultGitTimeout,
+		Mutating: true,
+	}, args...)
+	return res.Stdout, res.Stderr, err
 }
 
 func combineOutput(stdout, stderr string) string {
@@ -562,30 +546,15 @@ func parseWorktreePorcelain(raw string) []WorktreeInfo {
 }
 
 func enrichWorktreeStatus(ctx context.Context, wt *WorktreeInfo) {
-	if statusOut, _, err := runGit(ctx, wt.Path, "status", "--porcelain"); err == nil {
-		for _, line := range splitNonEmptyLines(statusOut) {
-			if strings.HasPrefix(line, "??") {
-				wt.Untracked++
-			}
-			wt.DirtyCount++
-		}
+	st := gitops.WorkingStatus(ctx, wt.Path)
+	if !st.IsGitRepo {
+		return
 	}
-
-	if revOut, _, err := runGit(ctx, wt.Path, "rev-list", "--left-right", "--count", "HEAD...@{u}"); err == nil {
-		fields := strings.Fields(strings.TrimSpace(revOut))
-		if len(fields) == 2 {
-			if ahead, convErr := strconv.Atoi(fields[0]); convErr == nil {
-				wt.Ahead = ahead
-			}
-			if behind, convErr := strconv.Atoi(fields[1]); convErr == nil {
-				wt.Behind = behind
-			}
-		}
-	}
-
-	if logOut, _, err := runGit(ctx, wt.Path, "log", "-1", "--pretty=%s"); err == nil {
-		wt.LastCommitMsg = strings.TrimSpace(logOut)
-	}
+	wt.Untracked = len(st.Untracked)
+	wt.DirtyCount = len(st.Files)
+	wt.Ahead = st.Ahead
+	wt.Behind = st.Behind
+	wt.LastCommitMsg = st.LastCommitSubj
 }
 
 func splitNonEmptyLines(s string) []string {
@@ -790,15 +759,5 @@ func isSubpath(base, target string) bool {
 }
 
 func truncateUTF8(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	if maxBytes <= 0 {
-		return ""
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
+	return gitops.TruncateUTF8(s, maxBytes)
 }

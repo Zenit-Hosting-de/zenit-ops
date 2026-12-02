@@ -1,16 +1,12 @@
 package gitforge
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -58,78 +54,76 @@ func (s *Service) SyncStatus(ctx context.Context, repoPath, instanceID string) (
 		return res, errors.New(res.Error)
 	}
 
-	repoStatus := gitops.Status(ctx, dir)
-	res.IsGitRepo = repoStatus.IsGitRepo
-	res.Branch = repoStatus.Branch
-	res.Clean = repoStatus.Clean
-	res.DirtyCount = len(repoStatus.ChangedFiles)
-	if !repoStatus.IsGitRepo {
+	// Single porcelain v2 -z call gives branch, upstream, ahead/behind, clean, dirty count.
+	wtStatus := gitops.WorkingStatus(ctx, dir)
+	res.IsGitRepo = wtStatus.IsGitRepo
+	res.Branch = wtStatus.Branch
+	res.Upstream = wtStatus.Upstream
+	res.Ahead = wtStatus.Ahead
+	res.Behind = wtStatus.Behind
+	res.Clean = wtStatus.Clean
+	res.DirtyCount = len(wtStatus.Files)
+	if !wtStatus.IsGitRepo {
 		res.Error = "Ordner ist kein Git-Repository"
 		return res, nil
 	}
-	if repoStatus.Error != "" {
-		res.Error = repoStatus.Error
-	}
 
-	// Local branches
-	if out, bErr := runServiceGit(ctx, dir, syncGitLocalTimeout, "", "branch", "--format=%(refname:short)"); bErr == nil {
-		res.LocalBranches = syncSplitNonEmptyLines(out)
-	}
-
-	// Local tags (newest semver/version refname first)
-	if out, tErr := runServiceGit(ctx, dir, syncGitLocalTimeout, "", "tag", "--sort=-v:refname"); tErr == nil {
-		res.LocalTags = syncSplitNonEmptyLines(out)
+	// Fetch local branches and version-sorted local tags in a single git invocation.
+	if refOut, refErr := runServiceGit(ctx, dir, syncGitLocalTimeout, "", "for-each-ref", "--sort=-v:refname", "--format=%(refname)", "refs/heads", "refs/tags"); refErr == nil {
+		for _, line := range syncSplitNonEmptyLines(refOut) {
+			switch {
+			case strings.HasPrefix(line, "refs/heads/"):
+				res.LocalBranches = append(res.LocalBranches, strings.TrimPrefix(line, "refs/heads/"))
+			case strings.HasPrefix(line, "refs/tags/"):
+				res.LocalTags = append(res.LocalTags, strings.TrimPrefix(line, "refs/tags/"))
+			}
+		}
 		if len(res.LocalTags) > 0 {
 			res.LatestTag = res.LocalTags[0]
 		}
 	}
 
-	// Upstream tracking branch and ahead/behind counts
-	if upOut, uErr := runServiceGit(ctx, dir, syncGitLocalTimeout, "", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); uErr == nil {
-		if upstream := strings.TrimSpace(upOut); upstream != "" {
-			res.Upstream = upstream
-			if cntOut, cErr := runServiceGit(ctx, dir, syncGitLocalTimeout, "", "rev-list", "--left-right", "--count", "HEAD...@{u}"); cErr == nil {
-				fields := strings.Fields(cntOut)
-				if len(fields) == 2 {
-					res.Ahead, _ = strconv.Atoi(fields[0])
-					res.Behind, _ = strconv.Atoi(fields[1])
-				}
-			}
-		}
-	}
-
-	// Remote name & URL
+	// Single remote detection reused for forge instance resolution (eliminates 3x redundant git remote get-url).
+	var rawRemoteURL string
 	if remoteName, remoteURL, rErr := detectGitRemoteURL(ctx, dir); rErr == nil {
 		res.RemoteName = remoteName
+		rawRemoteURL = remoteURL
 		res.RemoteURL = syncSanitizeDisplayRemoteURL(remoteURL)
 	}
 
 	// Forge instance & detection resolution
 	instID := strings.TrimSpace(instanceID)
 	if instID != "" {
-		_, detected, resolveErr := s.ResolveClient(ctx, dir, instID, "")
-		if resolveErr != nil {
-			res.Error = resolveErr.Error()
-			return res, resolveErr
+		if s == nil || s.store == nil {
+			res.Error = "Git-Forge-Service ist nicht initialisiert"
+			return res, errors.New(res.Error)
 		}
-		res.Detected = detected.Detected
-		res.Provider = detected.Provider
-		res.InstanceID = detected.InstanceID
-		res.InstanceName = detected.InstanceName
-		res.BaseURL = detected.BaseURL
+		raw, ok := s.store.GetRaw(instID)
+		if !ok {
+			res.Error = fmt.Sprintf("Git-Forge-Instanz nicht gefunden: %s", instID)
+			return res, errors.New(res.Error)
+		}
+
+		var detected DetectedForgeRepo
+		if rawRemoteURL != "" {
+			detected = s.detectRepoFromRemoteURL(dir, rawRemoteURL)
+		}
+		baseURL := NormalizeBaseURL(raw.Provider, raw.BaseURL)
+		res.Provider = raw.Provider
+		res.InstanceID = raw.ID
+		res.InstanceName = raw.Name
+		res.BaseURL = baseURL
 		res.FullPath = detected.FullPath
-		res.WebURL = detected.WebURL
-		res.HasToken = detected.HasAuth
+		res.Detected = detected.FullPath != ""
+		if res.Detected {
+			res.WebURL = buildForgeWebURL(baseURL, detected.FullPath)
+		}
+		res.HasToken = strings.TrimSpace(raw.Token) != ""
 		if detected.RemoteURL != "" && res.RemoteURL == "" {
-			res.RemoteURL = detected.RemoteURL
+			res.RemoteURL = gitops.SanitizeURL(detected.RemoteURL)
 		}
-		if s != nil && s.store != nil {
-			if raw, ok := s.store.GetRaw(instID); ok {
-				res.HasToken = strings.TrimSpace(raw.Token) != ""
-			}
-		}
-	} else {
-		detected := s.DetectRepo(ctx, dir)
+	} else if rawRemoteURL != "" {
+		detected := s.detectRepoFromRemoteURL(dir, rawRemoteURL)
 		res.Detected = detected.Detected
 		res.Provider = detected.Provider
 		res.InstanceID = detected.InstanceID
@@ -139,7 +133,7 @@ func (s *Service) SyncStatus(ctx context.Context, repoPath, instanceID string) (
 		res.WebURL = detected.WebURL
 		res.HasToken = detected.HasAuth
 		if detected.RemoteURL != "" {
-			res.RemoteURL = detected.RemoteURL
+			res.RemoteURL = gitops.SanitizeURL(detected.RemoteURL)
 		}
 		if detected.InstanceID != "" && s != nil && s.store != nil {
 			if raw, ok := s.store.GetRaw(detected.InstanceID); ok {
@@ -153,7 +147,7 @@ func (s *Service) SyncStatus(ctx context.Context, repoPath, instanceID string) (
 }
 
 // Fetch runs a non-interactive, token-authenticated `git fetch` against the resolved remote.
-// Credentials are injected strictly in-memory and never persisted to .git/config.
+// Credentials are injected strictly via URL-scoped environment config and never persisted to .git/config.
 func (s *Service) Fetch(ctx context.Context, repoPath string, req GitFetchRequest) (GitSyncResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -178,7 +172,7 @@ func (s *Service) Fetch(ctx context.Context, repoPath string, req GitFetchReques
 	res.InstanceID = target.inst.ID
 	res.Branch = syncCurrentBranch(ctx, dir)
 
-	buildFetchArgs := func(useTransient bool) (args []string, authUsed string) {
+	buildFetchCmd := func(useTransient bool) (args []string, authCfg []gitops.GitConfigKV, authUsed string, err error) {
 		var activeURL, remoteArg string
 		if useTransient {
 			activeURL = target.transientHTTPSURL
@@ -190,7 +184,17 @@ func (s *Service) Fetch(ctx context.Context, repoPath string, req GitFetchReques
 			authUsed = syncAuthUsedForDirect(target.remoteURL, target.hasToken)
 		}
 
-		args = append(args, syncBuildAuthArgs(target.inst, activeURL)...)
+		if strings.HasPrefix(strings.TrimSpace(remoteArg), "-") {
+			return nil, nil, authUsed, fmt.Errorf("ungültiges Remote-Ziel %q: darf nicht mit '-' beginnen", remoteArg)
+		}
+
+		if target.hasInst {
+			authCfg, err = buildGitHTTPAuthConfig(target.inst, activeURL)
+			if err != nil {
+				return nil, nil, authUsed, err
+			}
+		}
+
 		args = append(args, "fetch")
 		if req.Prune {
 			args = append(args, "--prune")
@@ -202,19 +206,28 @@ func (s *Service) Fetch(ctx context.Context, repoPath string, req GitFetchReques
 		if useTransient && target.remoteName != "" {
 			args = append(args, fmt.Sprintf("+refs/heads/*:refs/remotes/%s/*", target.remoteName))
 		}
-		return args, authUsed
+		return args, authCfg, authUsed, nil
 	}
 
-	useTransient := req.UseTokenHTTPS && syncIsSSHURL(target.remoteURL) && target.hasToken && target.transientHTTPSURL != ""
-	args, authUsed := buildFetchArgs(useTransient)
+	useTransient := req.UseTokenHTTPS && isSSHURL(target.remoteURL) && target.hasToken && target.transientHTTPSURL != ""
+	args, authCfg, authUsed, buildErr := buildFetchCmd(useTransient)
+	if buildErr != nil {
+		res.AuthUsed = authUsed
+		res.Error = buildErr.Error()
+		return res, buildErr
+	}
 
-	out, runErr := syncRunGit(ctx, dir, syncGitNetworkTimeout, target.inst.Token, args...)
-	if runErr != nil && !useTransient && !req.UseTokenHTTPS && syncIsSSHURL(target.remoteURL) && target.hasToken && target.transientHTTPSURL != "" && syncIsSSHAuthError(runErr.Error()) {
-		retryArgs, retryAuth := buildFetchArgs(true)
-		retryOut, retryErr := syncRunGit(ctx, dir, syncGitNetworkTimeout, target.inst.Token, retryArgs...)
-		out = retryOut
-		runErr = retryErr
-		authUsed = retryAuth
+	ctx, unlock := gitops.LockRepo(ctx, dir)
+	defer unlock()
+
+	out, runErr := syncRunGitConfig(ctx, dir, syncGitNetworkTimeout, target.inst.Token, authCfg, true, args...)
+	if runErr != nil && !useTransient && !req.UseTokenHTTPS && isSSHURL(target.remoteURL) && target.hasToken && target.transientHTTPSURL != "" && syncIsSSHAuthError(runErr.Error()) {
+		if retryArgs, retryCfg, retryAuth, retryBuildErr := buildFetchCmd(true); retryBuildErr == nil {
+			retryOut, retryErr := syncRunGitConfig(ctx, dir, syncGitNetworkTimeout, target.inst.Token, retryCfg, true, retryArgs...)
+			out = retryOut
+			runErr = retryErr
+			authUsed = retryAuth
+		}
 	}
 
 	res.AuthUsed = authUsed
@@ -262,6 +275,9 @@ func (s *Service) Pull(ctx context.Context, repoPath string, req GitPullRequest)
 	res.Remote = target.remoteName
 	res.InstanceID = target.inst.ID
 
+	ctx, unlock := gitops.LockRepo(ctx, dir)
+	defer unlock()
+
 	currentBranch := syncCurrentBranch(ctx, dir)
 	pullBranch := branch
 	if pullBranch == "" {
@@ -273,7 +289,7 @@ func (s *Service) Pull(ctx context.Context, repoPath string, req GitPullRequest)
 		res.Branch = currentBranch
 	}
 
-	buildPullArgs := func(useTransient bool) (args []string, authUsed string, err error) {
+	buildPullCmd := func(useTransient bool) (args []string, authCfg []gitops.GitConfigKV, authUsed string, err error) {
 		var activeURL, remoteArg string
 		if useTransient {
 			activeURL = target.transientHTTPSURL
@@ -285,7 +301,17 @@ func (s *Service) Pull(ctx context.Context, repoPath string, req GitPullRequest)
 			authUsed = syncAuthUsedForDirect(target.remoteURL, target.hasToken)
 		}
 
-		args = append(args, syncBuildAuthArgs(target.inst, activeURL)...)
+		if strings.HasPrefix(strings.TrimSpace(remoteArg), "-") {
+			return nil, nil, authUsed, fmt.Errorf("ungültiges Remote-Ziel %q: darf nicht mit '-' beginnen", remoteArg)
+		}
+
+		if target.hasInst {
+			authCfg, err = buildGitHTTPAuthConfig(target.inst, activeURL)
+			if err != nil {
+				return nil, nil, authUsed, err
+			}
+		}
+
 		args = append(args, "pull")
 		if req.Rebase {
 			args = append(args, "--rebase")
@@ -298,27 +324,27 @@ func (s *Service) Pull(ctx context.Context, repoPath string, req GitPullRequest)
 		if useTransient {
 			refBranch := pullBranch
 			if refBranch == "" || refBranch == "HEAD" {
-				return nil, authUsed, errors.New("aktueller Branch konnte für HTTPS-Pull nicht ermittelt werden")
+				return nil, nil, authUsed, errors.New("aktueller Branch konnte für HTTPS-Pull nicht ermittelt werden")
 			}
 			args = append(args, refBranch)
 		} else if pullBranch != "" && pullBranch != "HEAD" {
 			args = append(args, pullBranch)
 		}
-		return args, authUsed, nil
+		return args, authCfg, authUsed, nil
 	}
 
-	useTransient := req.UseTokenHTTPS && syncIsSSHURL(target.remoteURL) && target.hasToken && target.transientHTTPSURL != ""
-	args, authUsed, buildErr := buildPullArgs(useTransient)
+	useTransient := req.UseTokenHTTPS && isSSHURL(target.remoteURL) && target.hasToken && target.transientHTTPSURL != ""
+	args, authCfg, authUsed, buildErr := buildPullCmd(useTransient)
 	if buildErr != nil {
 		res.AuthUsed = authUsed
 		res.Error = buildErr.Error()
 		return res, buildErr
 	}
 
-	out, runErr := syncRunGit(ctx, dir, syncGitNetworkTimeout, target.inst.Token, args...)
-	if runErr != nil && !useTransient && !req.UseTokenHTTPS && syncIsSSHURL(target.remoteURL) && target.hasToken && target.transientHTTPSURL != "" && syncIsSSHAuthError(runErr.Error()) {
-		if retryArgs, retryAuth, retryBuildErr := buildPullArgs(true); retryBuildErr == nil {
-			retryOut, retryErr := syncRunGit(ctx, dir, syncGitNetworkTimeout, target.inst.Token, retryArgs...)
+	out, runErr := syncRunGitConfig(ctx, dir, syncGitNetworkTimeout, target.inst.Token, authCfg, true, args...)
+	if runErr != nil && !useTransient && !req.UseTokenHTTPS && isSSHURL(target.remoteURL) && target.hasToken && target.transientHTTPSURL != "" && syncIsSSHAuthError(runErr.Error()) {
+		if retryArgs, retryCfg, retryAuth, retryBuildErr := buildPullCmd(true); retryBuildErr == nil {
+			retryOut, retryErr := syncRunGitConfig(ctx, dir, syncGitNetworkTimeout, target.inst.Token, retryCfg, true, retryArgs...)
 			out = retryOut
 			runErr = retryErr
 			authUsed = retryAuth
@@ -374,6 +400,9 @@ func (s *Service) Push(ctx context.Context, repoPath string, req GitPushRequest)
 	res.Remote = target.remoteName
 	res.InstanceID = target.inst.ID
 
+	ctx, unlock := gitops.LockRepo(ctx, dir)
+	defer unlock()
+
 	var outputs []string
 
 	// Optional auto-commit of dirty worktree before pushing (never commits state/done_*.md).
@@ -407,7 +436,7 @@ func (s *Service) Push(ctx context.Context, repoPath string, req GitPushRequest)
 	}
 	res.Branch = branch
 
-	buildPushArgs := func(useTransient bool) (args []string, activeURL, remoteArg, authUsed string) {
+	buildPushCmd := func(useTransient bool) (args []string, authCfg []gitops.GitConfigKV, activeURL, remoteArg, authUsed string, err error) {
 		if useTransient {
 			activeURL = target.transientHTTPSURL
 			remoteArg = target.transientHTTPSURL
@@ -418,7 +447,17 @@ func (s *Service) Push(ctx context.Context, repoPath string, req GitPushRequest)
 			authUsed = syncAuthUsedForDirect(target.remoteURL, target.hasToken)
 		}
 
-		args = append(args, syncBuildAuthArgs(target.inst, activeURL)...)
+		if strings.HasPrefix(strings.TrimSpace(remoteArg), "-") {
+			return nil, nil, activeURL, remoteArg, authUsed, fmt.Errorf("ungültiges Remote-Ziel %q: darf nicht mit '-' beginnen", remoteArg)
+		}
+
+		if target.hasInst {
+			authCfg, err = buildGitHTTPAuthConfig(target.inst, activeURL)
+			if err != nil {
+				return nil, nil, activeURL, remoteArg, authUsed, err
+			}
+		}
+
 		args = append(args, "push")
 		if req.SetUpstream && !useTransient {
 			args = append(args, "-u")
@@ -427,17 +466,26 @@ func (s *Service) Push(ctx context.Context, repoPath string, req GitPushRequest)
 			args = append(args, "--force-with-lease")
 		}
 		args = append(args, remoteArg, branch)
-		return args, activeURL, remoteArg, authUsed
+		return args, authCfg, activeURL, remoteArg, authUsed, nil
 	}
 
-	useTransient := req.UseTokenHTTPS && syncIsSSHURL(target.remoteURL) && target.hasToken && target.transientHTTPSURL != ""
-	args, activeURL, remoteArg, authUsed := buildPushArgs(useTransient)
+	useTransient := req.UseTokenHTTPS && isSSHURL(target.remoteURL) && target.hasToken && target.transientHTTPSURL != ""
+	args, authCfg, _, remoteArg, authUsed, buildErr := buildPushCmd(useTransient)
+	if buildErr != nil {
+		res.AuthUsed = authUsed
+		res.Error = buildErr.Error()
+		return res, buildErr
+	}
 
-	pushOut, runErr := syncRunGit(ctx, dir, syncGitNetworkTimeout, target.inst.Token, args...)
-	if runErr != nil && !useTransient && !req.UseTokenHTTPS && syncIsSSHURL(target.remoteURL) && target.hasToken && target.transientHTTPSURL != "" && syncIsSSHAuthError(runErr.Error()) {
-		useTransient = true
-		args, activeURL, remoteArg, authUsed = buildPushArgs(true)
-		pushOut, runErr = syncRunGit(ctx, dir, syncGitNetworkTimeout, target.inst.Token, args...)
+	pushOut, runErr := syncRunGitConfig(ctx, dir, syncGitNetworkTimeout, target.inst.Token, authCfg, true, args...)
+	if runErr != nil && !useTransient && !req.UseTokenHTTPS && isSSHURL(target.remoteURL) && target.hasToken && target.transientHTTPSURL != "" && syncIsSSHAuthError(runErr.Error()) {
+		if retryArgs, retryCfg, _, retryRemoteArg, retryAuth, retryBuildErr := buildPushCmd(true); retryBuildErr == nil {
+			useTransient = true
+			authCfg = retryCfg
+			remoteArg = retryRemoteArg
+			authUsed = retryAuth
+			pushOut, runErr = syncRunGitConfig(ctx, dir, syncGitNetworkTimeout, target.inst.Token, retryCfg, true, retryArgs...)
+		}
 	}
 
 	if trimmed := strings.TrimSpace(pushOut); trimmed != "" {
@@ -453,8 +501,7 @@ func (s *Service) Push(ctx context.Context, repoPath string, req GitPushRequest)
 	}
 
 	if req.PushTags {
-		tagArgs := append(syncBuildAuthArgs(target.inst, activeURL), "push", remoteArg, "--tags")
-		tagOut, tagErr := syncRunGit(ctx, dir, syncGitNetworkTimeout, target.inst.Token, tagArgs...)
+		tagOut, tagErr := syncRunGitConfig(ctx, dir, syncGitNetworkTimeout, target.inst.Token, authCfg, true, "push", remoteArg, "--tags")
 		if trimmed := strings.TrimSpace(tagOut); trimmed != "" {
 			outputs = append(outputs, trimmed)
 		}
@@ -499,6 +546,9 @@ func (s *Service) SwitchBranch(ctx context.Context, repoPath string, req SwitchB
 		}
 	}
 
+	ctx, unlock := gitops.LockRepo(ctx, dir)
+	defer unlock()
+
 	var (
 		out    string
 		runErr error
@@ -508,13 +558,13 @@ func (s *Service) SwitchBranch(ctx context.Context, repoPath string, req SwitchB
 		if startPoint != "" {
 			args = append(args, startPoint)
 		}
-		out, runErr = syncRunGit(ctx, dir, syncGitLocalTimeout, "", args...)
+		out, runErr = syncRunGitConfig(ctx, dir, syncGitLocalTimeout, "", nil, true, args...)
 	} else {
-		out, runErr = syncRunGit(ctx, dir, syncGitLocalTimeout, "", "checkout", branch)
+		out, runErr = syncRunGitConfig(ctx, dir, syncGitLocalTimeout, "", nil, true, "checkout", branch)
 		if runErr != nil {
 			// If branch only exists on remote (e.g. origin/<branch>), check out tracking branch.
 			if trackingRef := syncFindRemoteTrackingBranch(ctx, dir, branch); trackingRef != "" {
-				trackOut, trackErr := syncRunGit(ctx, dir, syncGitLocalTimeout, "", "checkout", "-t", trackingRef)
+				trackOut, trackErr := syncRunGitConfig(ctx, dir, syncGitLocalTimeout, "", nil, true, "checkout", "-t", trackingRef)
 				out = trackOut
 				runErr = trackErr
 			}
@@ -559,6 +609,9 @@ func (s *Service) syncResolveTarget(ctx context.Context, dir, instanceID, remote
 		if err != nil {
 			return info, err
 		}
+		if err := syncValidateRemoteName(name); err != nil {
+			return info, err
+		}
 		info.remoteName = name
 		info.remoteURL = rawURL
 	}
@@ -577,6 +630,9 @@ func (s *Service) syncResolveTarget(ctx context.Context, dir, instanceID, remote
 		if !ok {
 			return info, fmt.Errorf("Git-Forge-Instanz nicht gefunden: %s", instID)
 		}
+		if err := verifyInstanceHostMatch(raw, info.remoteURL); err != nil {
+			return info, err
+		}
 		info.inst = raw
 		info.hasInst = true
 		info.hasToken = strings.TrimSpace(raw.Token) != ""
@@ -588,7 +644,7 @@ func (s *Service) syncResolveTarget(ctx context.Context, dir, instanceID, remote
 				info.hasToken = strings.TrimSpace(raw.Token) != ""
 			}
 		} else {
-			detected := s.DetectRepo(ctx, dir)
+			detected := s.detectRepoFromRemoteURL(dir, info.remoteURL)
 			if detected.FullPath != "" && info.fullPath == "" {
 				info.fullPath = detected.FullPath
 			}
@@ -603,58 +659,14 @@ func (s *Service) syncResolveTarget(ctx context.Context, dir, instanceID, remote
 	}
 
 	if info.hasInst && info.fullPath != "" {
-		info.transientHTTPSURL = syncBuildTransientHTTPSURL(info.inst, info.fullPath)
+		info.transientHTTPSURL = buildTransientHTTPSURL(info.inst, info.fullPath)
 	}
 
 	return info, nil
 }
 
-// syncBuildAuthArgs constructs in-memory `-c` git arguments for HTTP(S) authentication.
-// It disables interactive/system credential helpers when injecting a PAT and optionally
-// disables TLS verification for self-signed instances.
-func syncBuildAuthArgs(inst InstanceConfig, targetURL string) []string {
-	if !syncIsHTTPURL(targetURL) {
-		return nil
-	}
-
-	var args []string
-	if tok := strings.TrimSpace(inst.Token); tok != "" {
-		user := "oauth2"
-		if inst.Provider == ProviderGitHub {
-			user = "x-access-token"
-		}
-		encoded := base64.StdEncoding.EncodeToString([]byte(user + ":" + tok))
-		args = append(args,
-			"-c", "credential.helper=",
-			"-c", "http.extraHeader=Authorization: Basic "+encoded,
-		)
-	}
-	if inst.InsecureSkipVerify {
-		args = append(args, "-c", "http.sslVerify=false")
-	}
-	return args
-}
-
-// syncBuildTransientHTTPSURL derives a transient HTTPS clone/sync URL (<baseURL>/<fullPath>.git)
-// for a configured forge instance without modifying .git/config.
-func syncBuildTransientHTTPSURL(inst InstanceConfig, fullPath string) string {
-	baseURL := strings.TrimRight(strings.TrimSpace(NormalizeBaseURL(inst.Provider, inst.BaseURL)), "/")
-	if !syncIsHTTPURL(baseURL) {
-		return ""
-	}
-	fp := strings.Trim(strings.TrimSpace(fullPath), "/")
-	if strings.HasSuffix(strings.ToLower(fp), ".git") {
-		fp = strings.TrimRight(fp[:len(fp)-4], "/")
-	}
-	if fp == "" {
-		return ""
-	}
-	return baseURL + "/" + fp + ".git"
-}
-
 func syncIsHTTPURL(rawURL string) bool {
-	lower := strings.ToLower(strings.TrimSpace(rawURL))
-	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+	return isHTTPURL(rawURL)
 }
 
 func syncIsSSHURL(rawURL string) bool {
@@ -722,9 +734,9 @@ func syncIsSSHAuthError(errMsg string) bool {
 func syncSanitizeDisplayRemoteURL(rawURL string) string {
 	trimmed := strings.TrimSpace(rawURL)
 	if parsed, err := ParseRemoteURL(trimmed); err == nil && parsed.RawURL != "" {
-		return parsed.RawURL
+		return gitops.SanitizeURL(parsed.RawURL)
 	}
-	return trimmed
+	return gitops.SanitizeURL(trimmed)
 }
 
 func syncValidateRepoDir(repoPath string) (string, error) {
@@ -800,7 +812,7 @@ func syncValidateStartPoint(ref string) error {
 }
 
 func syncStageAndCommitDirty(ctx context.Context, dir, commitMessage string) (string, error) {
-	st := gitops.Status(ctx, dir)
+	st := gitops.WorkingStatus(ctx, dir)
 	if !st.IsGitRepo {
 		return "", errors.New("Ordner ist kein Git-Repository")
 	}
@@ -808,30 +820,33 @@ func syncStageAndCommitDirty(ctx context.Context, dir, commitMessage string) (st
 		return "", nil
 	}
 
-	if _, err := syncRunGit(ctx, dir, syncGitLocalTimeout, "", "add", "-A"); err != nil {
+	if _, err := syncRunGitConfig(ctx, dir, syncGitLocalTimeout, "", nil, true, "add", "-A"); err != nil {
 		return "", fmt.Errorf("git add fehlgeschlagen: %w", err)
 	}
 
 	// Unstage any ephemeral state/done_*.md marker files before committing.
-	if stagedOut, err := runServiceGit(ctx, dir, syncGitLocalTimeout, "", "diff", "--cached", "--name-only"); err == nil {
+	if stagedOut, err := runServiceGit(ctx, dir, syncGitLocalTimeout, "", "diff", "--cached", "--name-only", "-z"); err == nil && stagedOut != "" {
 		var doneFiles []string
-		for _, line := range syncSplitNonEmptyLines(stagedOut) {
-			norm := filepath.ToSlash(line)
+		for _, entry := range strings.Split(stagedOut, "\x00") {
+			if entry == "" {
+				continue
+			}
+			norm := filepath.ToSlash(entry)
 			if matched, mErr := path.Match("state/done_*.md", norm); mErr == nil && matched {
-				doneFiles = append(doneFiles, line)
+				doneFiles = append(doneFiles, entry)
 			}
 		}
 		if len(doneFiles) > 0 {
 			resetArgs := append([]string{"reset", "-q", "HEAD", "--"}, doneFiles...)
-			if _, rErr := syncRunGit(ctx, dir, syncGitLocalTimeout, "", resetArgs...); rErr != nil {
+			if _, rErr := syncRunGitConfig(ctx, dir, syncGitLocalTimeout, "", nil, true, resetArgs...); rErr != nil {
 				// Fallback for unborn branches without HEAD yet.
 				rmArgs := append([]string{"rm", "--cached", "-q", "--"}, doneFiles...)
-				_, _ = syncRunGit(ctx, dir, syncGitLocalTimeout, "", rmArgs...)
+				_, _ = syncRunGitConfig(ctx, dir, syncGitLocalTimeout, "", nil, true, rmArgs...)
 			}
 		}
 	}
 
-	commitOut, err := syncRunGit(ctx, dir, syncGitLocalTimeout, "", "commit", "-m", commitMessage)
+	commitOut, err := syncRunGitConfig(ctx, dir, syncGitLocalTimeout, "", nil, true, "commit", "-m", commitMessage)
 	if err != nil {
 		lower := strings.ToLower(err.Error())
 		if strings.Contains(lower, "nothing to commit") || strings.Contains(lower, "nothing added to commit") {
@@ -902,48 +917,26 @@ func syncSplitNonEmptyLines(raw string) []string {
 	return out
 }
 
-func syncCombineOutput(stdout, stderr string) string {
-	sOut := strings.TrimSpace(stdout)
-	sErr := strings.TrimSpace(stderr)
-	switch {
-	case sOut != "" && sErr != "":
-		return sOut + "\n" + sErr
-	case sOut != "":
-		return sOut
-	default:
-		return sErr
+func syncRunGitConfig(ctx context.Context, dir string, timeout time.Duration, secretToRedact string, cfg []gitops.GitConfigKV, mutating bool, args ...string) (string, error) {
+	var secrets []string
+	if tok := strings.TrimSpace(secretToRedact); tok != "" {
+		secrets = []string{tok}
 	}
-}
-
-func syncRunGit(ctx context.Context, dir string, timeout time.Duration, secretToRedact string, args ...string) (string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(runCtx, "git", args...)
-	cmd.Dir = dir
-	cmd.Stdin = strings.NewReader("")
-	cmd.Env = append(os.Environ(),
-		"GIT_TERMINAL_PROMPT=0",
-		"GCM_INTERACTIVE=never",
-		"LC_ALL=C",
-	)
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
-	combined := sanitizeGitSecret(syncCombineOutput(stdout.String(), stderr.String()), secretToRedact)
+	res, err := gitops.RunGit(ctx, gitops.RunOptions{
+		Dir:           dir,
+		Timeout:       timeout,
+		Config:        cfg,
+		Mutating:      mutating,
+		RedactSecrets: secrets,
+	}, args...)
+	combined := sanitizeGitSecret(res.Combined(), secretToRedact)
 	if err != nil {
-		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		if errors.Is(err, context.DeadlineExceeded) {
 			return combined, fmt.Errorf("Zeitüberschreitung nach %s", timeout)
 		}
-		msg := strings.TrimSpace(stderr.String())
+		msg := strings.TrimSpace(res.Stderr)
 		if msg == "" {
-			msg = strings.TrimSpace(stdout.String())
+			msg = strings.TrimSpace(res.Stdout)
 		}
 		if msg == "" {
 			msg = err.Error()

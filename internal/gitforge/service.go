@@ -1,20 +1,19 @@
 package gitforge
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 )
 
 const (
@@ -135,14 +134,21 @@ func (s *Service) DetectRepo(ctx context.Context, repoPath string) DetectedForge
 		res.Error = err.Error()
 		return res
 	}
-	res.RemoteURL = rawURL
+	return s.detectRepoFromRemoteURL(dir, rawURL)
+}
+
+func (s *Service) detectRepoFromRemoteURL(dir, rawURL string) DetectedForgeRepo {
+	res := DetectedForgeRepo{
+		RepoPath:  dir,
+		RemoteURL: gitops.SanitizeURL(rawURL),
+	}
 
 	parsed, err := ParseRemoteURL(rawURL)
 	if err != nil {
 		res.Error = fmt.Sprintf("Git-Remote-URL konnte nicht geparst werden: %v", err)
 		return res
 	}
-	res.RemoteURL = parsed.RawURL
+	res.RemoteURL = gitops.SanitizeURL(parsed.RawURL)
 	res.Owner = parsed.Owner
 	res.Repo = parsed.Repo
 	res.FullPath = parsed.FullPath
@@ -300,7 +306,8 @@ func (s *Service) ResolveClient(ctx context.Context, repoPath, instanceID, fullP
 
 // CloneRepo clones a remote Git repository non-interactively into targetParentDir/folderName.
 // When cloning over HTTP(S) with a configured instance PAT, authentication is injected
-// strictly in-memory via `-c http.extraHeader=...` and never written to .git/config.
+// strictly via URL-scoped GIT_CONFIG_* process environment variables and never exposed
+// in CLI argv or written to .git/config.
 func (s *Service) CloneRepo(ctx context.Context, instanceID, cloneURL, targetParentDir, folderName string) (CloneResult, error) {
 	rawURL := strings.TrimSpace(cloneURL)
 	if err := validateCloneURL(rawURL); err != nil {
@@ -345,19 +352,25 @@ func (s *Service) CloneRepo(ctx context.Context, instanceID, cloneURL, targetPar
 		if !hasInst {
 			return CloneResult{}, fmt.Errorf("Git-Forge-Instanz nicht gefunden: %s", id)
 		}
+		if err := verifyInstanceHostMatch(inst, rawURL); err != nil {
+			return CloneResult{}, err
+		}
 	} else if s != nil && s.store != nil {
 		if parsed, parseErr := ParseRemoteURL(rawURL); parseErr == nil {
 			inst, hasInst = s.store.FindByHost(parsed.Host)
 		}
 	}
 
-	var args []string
+	var authCfg []gitops.GitConfigKV
 	if hasInst {
-		args = append(args, buildGitHTTPAuthArgs(inst, rawURL)...)
+		var authErr error
+		authCfg, authErr = buildGitHTTPAuthConfig(inst, rawURL)
+		if authErr != nil {
+			return CloneResult{}, authErr
+		}
 	}
-	args = append(args, "clone", "--", rawURL, targetPath)
 
-	if _, err := runServiceGit(ctx, cleanParent, serviceGitCloneTimeout, inst.Token, args...); err != nil {
+	if _, err := runServiceGitConfig(ctx, cleanParent, serviceGitCloneTimeout, inst.Token, authCfg, false, "clone", "--", rawURL, targetPath); err != nil {
 		return CloneResult{}, fmt.Errorf("git clone fehlgeschlagen: %w", err)
 	}
 
@@ -372,14 +385,14 @@ func (s *Service) CloneRepo(ctx context.Context, instanceID, cloneURL, targetPar
 	return CloneResult{
 		RepoPath: targetPath,
 		FullPath: fullPath,
-		CloneURL: rawURL,
+		CloneURL: gitops.SanitizeURL(rawURL),
 		Branch:   branch,
 		Message:  fmt.Sprintf("Repository erfolgreich nach %s geklont", targetPath),
 	}, nil
 }
 
 // CreatePRForWorktree resolves the forge client for repoPath, pushes headBranch to origin
-// (injecting in-memory HTTP auth headers when applicable), and creates a Pull Request or Merge Request.
+// (injecting URL-scoped HTTP auth headers via environment when applicable), and creates a Pull Request or Merge Request.
 func (s *Service) CreatePRForWorktree(ctx context.Context, repoPath, baseBranch, headBranch, title, body string, draft bool) (PullRequest, error) {
 	dir := strings.TrimSpace(repoPath)
 	if dir == "" {
@@ -399,7 +412,7 @@ func (s *Service) CreatePRForWorktree(ctx context.Context, repoPath, baseBranch,
 		}
 		head = strings.TrimSpace(detectedHead)
 	}
-	if head == "" || head == "HEAD" || strings.HasPrefix(head, "-") {
+	if err := syncValidateBranchName(head); err != nil || head == "HEAD" {
 		return PullRequest{}, fmt.Errorf("ungültiger Head-Branch: %q", head)
 	}
 
@@ -420,6 +433,9 @@ func (s *Service) CreatePRForWorktree(ctx context.Context, repoPath, baseBranch,
 	if err != nil {
 		return PullRequest{}, err
 	}
+	if err := syncValidateRemoteName(remoteName); err != nil {
+		return PullRequest{}, err
+	}
 
 	var rawInst InstanceConfig
 	if detected.InstanceID != "" && s != nil && s.store != nil {
@@ -428,10 +444,12 @@ func (s *Service) CreatePRForWorktree(ctx context.Context, repoPath, baseBranch,
 		rawInst = client.Instance()
 	}
 
-	args := buildGitHTTPAuthArgs(rawInst, remoteURL)
-	args = append(args, "push", "-u", remoteName, head)
+	authCfg, authErr := buildGitHTTPAuthConfig(rawInst, remoteURL)
+	if authErr != nil {
+		return PullRequest{}, authErr
+	}
 
-	if _, err := runServiceGit(ctx, dir, serviceGitPushTimeout, rawInst.Token, args...); err != nil {
+	if _, err := runServiceGitConfig(ctx, dir, serviceGitPushTimeout, rawInst.Token, authCfg, true, "push", "-u", remoteName, head); err != nil {
 		return PullRequest{}, fmt.Errorf("git push fehlgeschlagen: %w", err)
 	}
 
@@ -479,60 +497,35 @@ func detectGitRemoteURL(ctx context.Context, repoPath string) (remoteName, remot
 }
 
 func runServiceGit(ctx context.Context, dir string, timeout time.Duration, secretToRedact string, args ...string) (string, error) {
-	if ctx == nil {
-		ctx = context.Background()
+	return runServiceGitConfig(ctx, dir, timeout, secretToRedact, nil, false, args...)
+}
+
+func runServiceGitConfig(ctx context.Context, dir string, timeout time.Duration, secretToRedact string, cfg []gitops.GitConfigKV, mutating bool, args ...string) (string, error) {
+	var secrets []string
+	if tok := strings.TrimSpace(secretToRedact); tok != "" {
+		secrets = []string{tok}
 	}
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(runCtx, "git", args...)
-	cmd.Dir = dir
-	cmd.Stdin = strings.NewReader("")
-	cmd.Env = append(os.Environ(),
-		"GIT_TERMINAL_PROMPT=0",
-		"GCM_INTERACTIVE=never",
-	)
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
+	res, err := gitops.RunGit(ctx, gitops.RunOptions{
+		Dir:           dir,
+		Timeout:       timeout,
+		Config:        cfg,
+		Mutating:      mutating,
+		RedactSecrets: secrets,
+	}, args...)
 	if err != nil {
-		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		if errors.Is(err, context.DeadlineExceeded) {
 			return "", fmt.Errorf("Zeitüberschreitung nach %s", timeout)
 		}
-		msg := strings.TrimSpace(stderr.String())
+		msg := strings.TrimSpace(res.Stderr)
 		if msg == "" {
-			msg = strings.TrimSpace(stdout.String())
+			msg = strings.TrimSpace(res.Stdout)
 		}
 		if msg == "" {
 			msg = err.Error()
 		}
 		return "", errors.New(sanitizeGitSecret(msg, secretToRedact))
 	}
-	return stdout.String(), nil
-}
-
-func buildGitHTTPAuthArgs(inst InstanceConfig, targetURL string) []string {
-	lowerURL := strings.ToLower(strings.TrimSpace(targetURL))
-	if !strings.HasPrefix(lowerURL, "http://") && !strings.HasPrefix(lowerURL, "https://") {
-		return nil
-	}
-
-	var args []string
-	if tok := strings.TrimSpace(inst.Token); tok != "" {
-		user := "oauth2"
-		if inst.Provider == ProviderGitHub {
-			user = "x-access-token"
-		}
-		encoded := base64.StdEncoding.EncodeToString([]byte(user + ":" + tok))
-		args = append(args, "-c", "http.extraHeader=Authorization: Basic "+encoded)
-	}
-	if inst.InsecureSkipVerify {
-		args = append(args, "-c", "http.sslVerify=false")
-	}
-	return args
+	return res.Stdout, nil
 }
 
 func sanitizeGitSecret(msg, secret string) string {

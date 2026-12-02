@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 const (
@@ -157,11 +156,7 @@ func capLogTailUTF8(s string, maxBytes int) string {
 	if maxBytes <= 0 || len(s) <= maxBytes {
 		return s
 	}
-	start := len(s) - maxBytes
-	for start < len(s) && !utf8.RuneStart(s[start]) {
-		start++
-	}
-	return "... [CI-Log auf die letzten 16 KB gekürzt]\n" + s[start:]
+	return "... [CI-Log auf die letzten 16 KB gekürzt]\n" + TruncateUTF8Tail(s, maxBytes)
 }
 
 func runGHNonInteractive(ctx context.Context, repoPath string, args ...string) (string, error) {
@@ -191,16 +186,17 @@ func runGHNonInteractive(ctx context.Context, repoPath string, args ...string) (
 
 	cmd := exec.CommandContext(runCtx, "gh", args...)
 	cmd.Dir = dir
-	cmd.Stdin = strings.NewReader("")
+	cmd.Stdin = bytes.NewReader(nil)
 	cmd.Env = append(os.Environ(),
 		"GH_PROMPT_DISABLED=1",
 		"GIT_TERMINAL_PROMPT=0",
 		"NO_COLOR=1",
 	)
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := NewLimitedBuffer(DefaultMaxGitOutputBytes)
+	stderr := NewLimitedBuffer(DefaultMaxGitOutputBytes)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 
 	err := cmd.Run()
 	if err != nil {

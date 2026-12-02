@@ -75,60 +75,66 @@ func syncTestInitBareAndClones(t *testing.T) (bareDir, cloneA, cloneB string) {
 
 func TestSyncBuildAuthArgsAndTransientHTTPSURL(t *testing.T) {
 	ghToken := "ghp_unit_test_secret_12345"
-	ghArgs := syncBuildAuthArgs(InstanceConfig{
+	ghCfg, err := buildGitHTTPAuthConfig(InstanceConfig{
 		Provider:           ProviderGitHub,
+		BaseURL:            "https://github.com",
 		Token:              ghToken,
 		InsecureSkipVerify: true,
 	}, "https://github.com/acme/ops.git")
-
-	wantGHHeader := "http.extraHeader=Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+ghToken))
-	wantGHArgs := []string{
-		"-c", "credential.helper=",
-		"-c", wantGHHeader,
-		"-c", "http.sslVerify=false",
+	if err != nil {
+		t.Fatalf("buildGitHTTPAuthConfig GitHub failed: %v", err)
 	}
-	if !slices.Equal(ghArgs, wantGHArgs) {
-		t.Fatalf("unexpected GitHub auth args:\ngot:  %#v\nwant: %#v", ghArgs, wantGHArgs)
+
+	wantGHHeader := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+ghToken))
+	if len(ghCfg) != 3 ||
+		ghCfg[0].Key != "credential.helper" || ghCfg[0].Value != "" ||
+		ghCfg[1].Key != "http.https://github.com/.extraHeader" || ghCfg[1].Value != wantGHHeader ||
+		ghCfg[2].Key != "http.https://github.com/.sslVerify" || ghCfg[2].Value != "false" {
+		t.Fatalf("unexpected GitHub auth config: %#v", ghCfg)
 	}
 
 	glToken := "glpat_unit_test_secret_67890"
-	glArgs := syncBuildAuthArgs(InstanceConfig{
+	glCfg, err := buildGitHTTPAuthConfig(InstanceConfig{
 		Provider: ProviderGitLab,
+		BaseURL:  "https://git.zenit-hosting.de",
 		Token:    glToken,
 	}, "https://git.zenit-hosting.de/zenit/core/api.git")
-
-	wantGLHeader := "http.extraHeader=Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("oauth2:"+glToken))
-	wantGLArgs := []string{
-		"-c", "credential.helper=",
-		"-c", wantGLHeader,
-	}
-	if !slices.Equal(glArgs, wantGLArgs) {
-		t.Fatalf("unexpected GitLab auth args:\ngot:  %#v\nwant: %#v", glArgs, wantGLArgs)
+	if err != nil {
+		t.Fatalf("buildGitHTTPAuthConfig GitLab failed: %v", err)
 	}
 
-	tlsOnlyArgs := syncBuildAuthArgs(InstanceConfig{
+	wantGLHeader := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("oauth2:"+glToken))
+	if len(glCfg) != 2 ||
+		glCfg[0].Key != "credential.helper" || glCfg[0].Value != "" ||
+		glCfg[1].Key != "http.https://git.zenit-hosting.de/.extraHeader" || glCfg[1].Value != wantGLHeader {
+		t.Fatalf("unexpected GitLab auth config: %#v", glCfg)
+	}
+
+	tlsOnlyCfg, err := buildGitHTTPAuthConfig(InstanceConfig{
 		Provider:           ProviderGitLab,
+		BaseURL:            "https://git.internal.local",
 		InsecureSkipVerify: true,
 	}, "https://git.internal.local/team/repo.git")
-	if !slices.Equal(tlsOnlyArgs, []string{"-c", "http.sslVerify=false"}) {
-		t.Fatalf("unexpected TLS-only auth args: %#v", tlsOnlyArgs)
+	if err != nil || len(tlsOnlyCfg) != 1 || tlsOnlyCfg[0].Key != "http.https://git.internal.local/.sslVerify" || tlsOnlyCfg[0].Value != "false" {
+		t.Fatalf("unexpected TLS-only auth config: %#v (err=%v)", tlsOnlyCfg, err)
 	}
 
-	if sshArgs := syncBuildAuthArgs(InstanceConfig{
+	if sshCfg, err := buildGitHTTPAuthConfig(InstanceConfig{
 		Provider: ProviderGitLab,
+		BaseURL:  "https://git.zenit-hosting.de",
 		Token:    glToken,
-	}, "git@git.zenit-hosting.de:zenit/core/api.git"); len(sshArgs) != 0 {
-		t.Fatalf("expected nil auth args for SSH URL, got %#v", sshArgs)
+	}, "git@git.zenit-hosting.de:zenit/core/api.git"); err != nil || len(sshCfg) != 0 {
+		t.Fatalf("expected nil auth config for SSH URL, got %#v (err=%v)", sshCfg, err)
 	}
 
 	// Transient HTTPS URL derivation
-	if got := syncBuildTransientHTTPSURL(InstanceConfig{
+	if got := buildTransientHTTPSURL(InstanceConfig{
 		Provider: ProviderGitLab,
 		BaseURL:  "https://git.zenit-hosting.de/",
 	}, "zenit/core/api"); got != "https://git.zenit-hosting.de/zenit/core/api.git" {
 		t.Fatalf("unexpected transient GitLab HTTPS URL: %q", got)
 	}
-	if got := syncBuildTransientHTTPSURL(InstanceConfig{
+	if got := buildTransientHTTPSURL(InstanceConfig{
 		Provider: ProviderGitHub,
 		BaseURL:  "https://github.com",
 	}, "Zenit-Hosting-de/zenit-ops.git"); got != "https://github.com/Zenit-Hosting-de/zenit-ops.git" {

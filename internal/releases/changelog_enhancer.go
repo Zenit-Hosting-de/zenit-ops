@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 )
@@ -601,20 +600,13 @@ func ReadExistingChangelog(repoPath string, maxBytes int) (content string, exist
 	}
 	defer f.Close()
 
-	buf, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)))
+	buf, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
 	if err != nil {
 		return "", false
 	}
 
-	// Avoid splitting a multi-byte UTF-8 rune at the byte cap boundary.
-	if len(buf) == maxBytes && !utf8.Valid(buf) {
-		for back := 1; back <= 3 && back <= len(buf); back++ {
-			if utf8.Valid(buf[:len(buf)-back]) {
-				buf = buf[:len(buf)-back]
-				break
-			}
-		}
+	if len(buf) > maxBytes {
+		return gitops.TruncateUTF8(string(buf), maxBytes), true
 	}
-
 	return string(buf), true
 }

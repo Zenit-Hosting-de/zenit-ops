@@ -2,7 +2,6 @@ package gitforge
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -22,8 +21,8 @@ const (
 
 // CloneAdvanced clones a remote Git repository with full option support (branch, shallow depth,
 // recursive submodules, target directory creation with leading '~' expansion, custom folder name)
-// and in-memory token authentication (including explicit UseTokenHTTPS override and automatic
-// SSH-to-PAT-HTTPS fallback). Credentials are never persisted to .git/config.
+// and URL-scoped env-injected token authentication (including explicit UseTokenHTTPS override and
+// automatic SSH-to-PAT-HTTPS fallback). Credentials are never exposed in CLI argv or .git/config.
 func (s *Service) CloneAdvanced(ctx context.Context, req gitops.AdvancedCloneRequest) (CloneResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -81,6 +80,9 @@ func (s *Service) CloneAdvanced(ctx context.Context, req gitops.AdvancedCloneReq
 		if !hasInst {
 			return CloneResult{}, fmt.Errorf("Git-Forge-Instanz nicht gefunden: %s", id)
 		}
+		if err := verifyInstanceHostMatch(inst, rawURL); err != nil {
+			return CloneResult{}, err
+		}
 	} else if s != nil && s.store != nil && parseErr == nil {
 		inst, hasInst = s.store.FindByHost(parsed.Host)
 	}
@@ -98,13 +100,15 @@ func (s *Service) CloneAdvanced(ctx context.Context, req gitops.AdvancedCloneReq
 	hasToken := hasInst && strings.TrimSpace(inst.Token) != ""
 	transientHTTPSURL := ""
 	if hasInst && fullPath != "" {
-		transientHTTPSURL = advCloneBuildTransientHTTPSURL(inst, fullPath)
+		transientHTTPSURL = buildTransientHTTPSURL(inst, fullPath)
 	}
 
-	buildCloneArgs := func(cloneURL string) []string {
-		var args []string
+	buildCloneCmd := func(cloneURL string) (args []string, authCfg []gitops.GitConfigKV, err error) {
 		if hasInst {
-			args = append(args, advCloneBuildHTTPAuthArgs(inst, cloneURL)...)
+			authCfg, err = buildGitHTTPAuthConfig(inst, cloneURL)
+			if err != nil {
+				return nil, nil, err
+			}
 		}
 		args = append(args, "clone")
 		if branch != "" {
@@ -117,10 +121,10 @@ func (s *Service) CloneAdvanced(ctx context.Context, req gitops.AdvancedCloneReq
 			args = append(args, "--recurse-submodules")
 		}
 		args = append(args, "--", cloneURL, targetPath)
-		return args
+		return args, authCfg, nil
 	}
 
-	isSSH := advCloneIsSSHURL(rawURL)
+	isSSH := isSSHURL(rawURL)
 	canUseTransientHTTPS := isSSH && hasToken && transientHTTPSURL != ""
 	useTransient := req.UseTokenHTTPS && canUseTransientHTTPS
 
@@ -129,12 +133,21 @@ func (s *Service) CloneAdvanced(ctx context.Context, req gitops.AdvancedCloneReq
 		activeURL = transientHTTPSURL
 	}
 
-	_, runErr := syncRunGit(ctx, cleanParent, advCloneGitTimeout, inst.Token, buildCloneArgs(activeURL)...)
+	cloneArgs, authCfg, buildErr := buildCloneCmd(activeURL)
+	if buildErr != nil {
+		return CloneResult{}, buildErr
+	}
+
+	_, runErr := syncRunGitConfig(ctx, cleanParent, advCloneGitTimeout, inst.Token, authCfg, false, cloneArgs...)
 	if runErr != nil && !useTransient && !req.UseTokenHTTPS && canUseTransientHTTPS && advCloneIsSSHAuthError(runErr.Error()) {
 		// Clean up any partial directory left behind by the failed SSH attempt before retrying.
 		_ = os.RemoveAll(targetPath)
 		activeURL = transientHTTPSURL
-		_, runErr = syncRunGit(ctx, cleanParent, advCloneGitTimeout, inst.Token, buildCloneArgs(activeURL)...)
+		if retryArgs, retryCfg, retryBuildErr := buildCloneCmd(activeURL); retryBuildErr == nil {
+			_, runErr = syncRunGitConfig(ctx, cleanParent, advCloneGitTimeout, inst.Token, retryCfg, false, retryArgs...)
+		} else {
+			runErr = retryBuildErr
+		}
 	}
 
 	if runErr != nil {
@@ -147,13 +160,13 @@ func (s *Service) CloneAdvanced(ctx context.Context, req gitops.AdvancedCloneReq
 	return CloneResult{
 		RepoPath: targetPath,
 		FullPath: fullPath,
-		CloneURL: activeURL,
+		CloneURL: gitops.SanitizeURL(activeURL),
 		Branch:   checkedOutBranch,
 		Message:  fmt.Sprintf("Repository erfolgreich nach %s geklont", targetPath),
 	}, nil
 }
 
-// DeleteRemoteBranch deletes a branch on the resolved Git remote using in-memory PAT
+// DeleteRemoteBranch deletes a branch on the resolved Git remote using URL-scoped env-injected PAT
 // authentication with optional UseTokenHTTPS override and automatic SSH-to-PAT-HTTPS fallback.
 func (s *Service) DeleteRemoteBranch(ctx context.Context, repoPath, instanceID, remote, branch string, useTokenHTTPS bool) (GitSyncResult, error) {
 	if ctx == nil {
@@ -182,7 +195,7 @@ func (s *Service) DeleteRemoteBranch(ctx context.Context, repoPath, instanceID, 
 }
 
 // DeleteRemoteTag deletes a tag on the resolved Git remote (`git push <target> --delete refs/tags/<tagName>`)
-// using in-memory PAT authentication with optional UseTokenHTTPS override and automatic SSH-to-PAT-HTTPS fallback.
+// using URL-scoped env-injected PAT authentication with optional UseTokenHTTPS override and automatic SSH-to-PAT-HTTPS fallback.
 func (s *Service) DeleteRemoteTag(ctx context.Context, repoPath, instanceID, remote, tagName string, useTokenHTTPS bool) (GitSyncResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -228,7 +241,7 @@ func (s *Service) advCloneDeleteRemoteRef(ctx context.Context, operation, repoPa
 	res.Remote = target.remoteName
 	res.InstanceID = target.inst.ID
 
-	buildDeleteArgs := func(useTransient bool) (args []string, authUsed string) {
+	buildDeleteCmd := func(useTransient bool) (args []string, authCfg []gitops.GitConfigKV, authUsed string, err error) {
 		var activeURL, remoteArg string
 		if useTransient {
 			activeURL = target.transientHTTPSURL
@@ -240,22 +253,41 @@ func (s *Service) advCloneDeleteRemoteRef(ctx context.Context, operation, repoPa
 			authUsed = syncAuthUsedForDirect(target.remoteURL, target.hasToken)
 		}
 
-		args = append(args, advCloneBuildHTTPAuthArgs(target.inst, activeURL)...)
-		args = append(args, "push", remoteArg, "--delete", refSpec)
-		return args, authUsed
+		if strings.HasPrefix(strings.TrimSpace(remoteArg), "-") {
+			return nil, nil, authUsed, fmt.Errorf("ungültiges Remote-Ziel %q: darf nicht mit '-' beginnen", remoteArg)
+		}
+
+		if target.hasInst {
+			authCfg, err = buildGitHTTPAuthConfig(target.inst, activeURL)
+			if err != nil {
+				return nil, nil, authUsed, err
+			}
+		}
+
+		args = []string{"push", remoteArg, "--delete", refSpec}
+		return args, authCfg, authUsed, nil
 	}
 
-	canUseTransient := advCloneIsSSHURL(target.remoteURL) && target.hasToken && target.transientHTTPSURL != ""
+	canUseTransient := isSSHURL(target.remoteURL) && target.hasToken && target.transientHTTPSURL != ""
 	useTransient := useTokenHTTPS && canUseTransient
-	args, authUsed := buildDeleteArgs(useTransient)
+	args, authCfg, authUsed, buildErr := buildDeleteCmd(useTransient)
+	if buildErr != nil {
+		res.AuthUsed = authUsed
+		res.Error = buildErr.Error()
+		return res, buildErr
+	}
 
-	out, runErr := syncRunGit(ctx, dir, advCloneGitTimeout, target.inst.Token, args...)
+	ctx, unlock := gitops.LockRepo(ctx, dir)
+	defer unlock()
+
+	out, runErr := syncRunGitConfig(ctx, dir, advCloneGitTimeout, target.inst.Token, authCfg, true, args...)
 	if runErr != nil && !useTransient && !useTokenHTTPS && canUseTransient && advCloneIsSSHAuthError(runErr.Error()) {
-		retryArgs, retryAuth := buildDeleteArgs(true)
-		retryOut, retryErr := syncRunGit(ctx, dir, advCloneGitTimeout, target.inst.Token, retryArgs...)
-		out = retryOut
-		runErr = retryErr
-		authUsed = retryAuth
+		if retryArgs, retryCfg, retryAuth, retryBuildErr := buildDeleteCmd(true); retryBuildErr == nil {
+			retryOut, retryErr := syncRunGitConfig(ctx, dir, advCloneGitTimeout, target.inst.Token, retryCfg, true, retryArgs...)
+			out = retryOut
+			runErr = retryErr
+			authUsed = retryAuth
+		}
 	}
 
 	res.AuthUsed = authUsed
@@ -367,66 +399,6 @@ func advCloneValidateTagName(tagName string) error {
 		}
 	}
 	return nil
-}
-
-func advCloneBuildHTTPAuthArgs(inst InstanceConfig, targetURL string) []string {
-	if !advCloneIsHTTPURL(targetURL) {
-		return nil
-	}
-
-	var args []string
-	if tok := strings.TrimSpace(inst.Token); tok != "" {
-		user := "oauth2"
-		if strings.EqualFold(strings.TrimSpace(string(inst.Provider)), string(ProviderGitHub)) {
-			user = "x-access-token"
-		}
-		encoded := base64.StdEncoding.EncodeToString([]byte(user + ":" + tok))
-		args = append(args,
-			"-c", "credential.helper=",
-			"-c", "http.extraHeader=Authorization: Basic "+encoded,
-		)
-	}
-	if inst.InsecureSkipVerify {
-		args = append(args, "-c", "http.sslVerify=false")
-	}
-	return args
-}
-
-func advCloneBuildTransientHTTPSURL(inst InstanceConfig, fullPath string) string {
-	baseURL := strings.TrimRight(strings.TrimSpace(NormalizeBaseURL(inst.Provider, inst.BaseURL)), "/")
-	if !advCloneIsHTTPURL(baseURL) {
-		return ""
-	}
-	fp := strings.Trim(strings.TrimSpace(fullPath), "/")
-	if strings.HasSuffix(strings.ToLower(fp), ".git") {
-		fp = strings.TrimRight(fp[:len(fp)-4], "/")
-	}
-	if fp == "" {
-		return ""
-	}
-	return baseURL + "/" + fp + ".git"
-}
-
-func advCloneIsHTTPURL(rawURL string) bool {
-	lower := strings.ToLower(strings.TrimSpace(rawURL))
-	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
-}
-
-func advCloneIsSSHURL(rawURL string) bool {
-	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" {
-		return false
-	}
-	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix(lower, "ssh://") || strings.HasPrefix(trimmed, "git@") {
-		return true
-	}
-	if !strings.Contains(trimmed, "://") {
-		if parsed, err := ParseRemoteURL(trimmed); err == nil && parsed.Scheme == "ssh" {
-			return true
-		}
-	}
-	return false
 }
 
 func advCloneIsSSHAuthError(errMsg string) bool {

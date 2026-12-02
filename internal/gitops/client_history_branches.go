@@ -1,19 +1,15 @@
 package gitops
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 const (
@@ -32,44 +28,34 @@ var (
 )
 
 func hbRunGit(ctx context.Context, repoPath string, timeout time.Duration, extraEnv []string, args ...string) (string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if timeout <= 0 {
 		timeout = hbDefaultTimeout
 	}
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(runCtx, "git", args...)
-	cmd.Dir = repoPath
-	cmd.Stdin = strings.NewReader("")
-	env := append(os.Environ(),
-		"GIT_TERMINAL_PROMPT=0",
-		"LC_ALL=C",
-	)
-	if len(extraEnv) > 0 {
-		env = append(env, extraEnv...)
-	}
-	cmd.Env = env
-
-	var out bytes.Buffer
-	var stderr bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-
-	combined := strings.TrimSpace(out.String())
-	if stderr.Len() > 0 {
-		if combined != "" {
-			combined += "\n"
-		}
-		combined += strings.TrimSpace(stderr.String())
-	}
+	res, err := RunGit(ctx, RunOptions{
+		Dir:     repoPath,
+		Timeout: timeout,
+		Env:     extraEnv,
+	}, args...)
 	if err != nil {
-		return combined, fmt.Errorf("git %s: %w (%s)", strings.Join(args, " "), err, combined)
+		return res.Combined(), err
 	}
-	return out.String(), nil
+	return res.Stdout, nil
+}
+
+func hbRunGitMutating(ctx context.Context, repoPath string, timeout time.Duration, extraEnv []string, args ...string) (string, error) {
+	if timeout <= 0 {
+		timeout = hbDefaultTimeout
+	}
+	res, err := RunGit(ctx, RunOptions{
+		Dir:      repoPath,
+		Timeout:  timeout,
+		Env:      extraEnv,
+		Mutating: true,
+	}, args...)
+	if err != nil {
+		return res.Combined(), err
+	}
+	return res.Stdout, nil
 }
 
 func hbValidateRepoPath(repoPath string) (string, error) {
@@ -237,23 +223,7 @@ func hbValidateRemoteURL(rawURL string) (string, error) {
 }
 
 func hbTruncateUTF8(s string, maxBytes int, suffix string) string {
-	if maxBytes <= 0 || len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	if len(suffix) < maxBytes {
-		cut = maxBytes - len(suffix)
-	} else {
-		suffix = ""
-	}
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	// Guard against any trailing invalid UTF-8 sequence at the cut boundary.
-	for cut > 0 && !utf8.ValidString(s[:cut]) {
-		cut--
-	}
-	return s[:cut] + suffix
+	return TruncateUTF8WithSuffix(s, maxBytes, suffix)
 }
 
 func hbParseCommitRecords(raw string) []CommitLogEntry {
@@ -594,7 +564,7 @@ func CherryPick(ctx context.Context, repoPath, sha string) (ActionResult, error)
 	if err != nil {
 		return ActionResult{Action: "cherry-pick", Success: false, Output: err.Error()}, err
 	}
-	out, err := hbRunGit(ctx, dir, hbDefaultTimeout, []string{"GIT_EDITOR=true"}, "cherry-pick", cleanSHA)
+	out, err := hbRunGitMutating(ctx, dir, hbDefaultTimeout, []string{"GIT_EDITOR=true"}, "cherry-pick", cleanSHA)
 	if err != nil {
 		return ActionResult{Action: "cherry-pick", Success: false, Output: out}, err
 	}
@@ -611,7 +581,7 @@ func RevertCommit(ctx context.Context, repoPath, sha string) (ActionResult, erro
 	if err != nil {
 		return ActionResult{Action: "revert", Success: false, Output: err.Error()}, err
 	}
-	out, err := hbRunGit(ctx, dir, hbDefaultTimeout, []string{"GIT_EDITOR=true"}, "revert", "--no-edit", cleanSHA)
+	out, err := hbRunGitMutating(ctx, dir, hbDefaultTimeout, []string{"GIT_EDITOR=true"}, "revert", "--no-edit", cleanSHA)
 	if err != nil {
 		return ActionResult{Action: "revert", Success: false, Output: out}, err
 	}
@@ -636,7 +606,7 @@ func ResetTo(ctx context.Context, repoPath, target, mode string) (ActionResult, 
 		return ActionResult{Action: "reset", Success: false, Output: err.Error()}, err
 	}
 
-	out, err := hbRunGit(ctx, dir, hbDefaultTimeout, nil, "reset", "--"+cleanMode, cleanTarget)
+	out, err := hbRunGitMutating(ctx, dir, hbDefaultTimeout, nil, "reset", "--"+cleanMode, cleanTarget)
 	if err != nil {
 		return ActionResult{Action: "reset", Success: false, Output: out}, err
 	}
@@ -706,7 +676,7 @@ func DeleteBranch(ctx context.Context, repoPath, branch string, force bool) (Act
 	if force {
 		flag = "-D"
 	}
-	out, err := hbRunGit(ctx, dir, hbDefaultTimeout, nil, "branch", flag, cleanBranch)
+	out, err := hbRunGitMutating(ctx, dir, hbDefaultTimeout, nil, "branch", flag, cleanBranch)
 	if err != nil {
 		return ActionResult{Action: "delete-branch", Success: false, Output: out}, err
 	}
@@ -727,7 +697,7 @@ func RenameBranch(ctx context.Context, repoPath, oldName, newName string) (Actio
 	if err != nil {
 		return ActionResult{Action: "rename-branch", Success: false, Output: err.Error()}, err
 	}
-	out, err := hbRunGit(ctx, dir, hbDefaultTimeout, nil, "branch", "-m", cleanOld, cleanNew)
+	out, err := hbRunGitMutating(ctx, dir, hbDefaultTimeout, nil, "branch", "-m", cleanOld, cleanNew)
 	if err != nil {
 		return ActionResult{Action: "rename-branch", Success: false, Output: out}, err
 	}
@@ -760,7 +730,7 @@ func MergeBranch(ctx context.Context, repoPath, sourceBranch string, noFF, squas
 	}
 	args = append(args, cleanSource)
 
-	out, err := hbRunGit(ctx, dir, hbDefaultTimeout, []string{"GIT_EDITOR=true"}, args...)
+	out, err := hbRunGitMutating(ctx, dir, hbDefaultTimeout, []string{"GIT_EDITOR=true"}, args...)
 	if err != nil {
 		return ActionResult{Action: "merge", Success: false, Output: out}, err
 	}
@@ -777,7 +747,7 @@ func RebaseBranch(ctx context.Context, repoPath, ontoBranch string) (ActionResul
 	if err != nil {
 		return ActionResult{Action: "rebase", Success: false, Output: err.Error()}, err
 	}
-	out, err := hbRunGit(ctx, dir, hbDefaultTimeout, []string{"GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true"}, "rebase", cleanOnto)
+	out, err := hbRunGitMutating(ctx, dir, hbDefaultTimeout, []string{"GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true"}, "rebase", cleanOnto)
 	if err != nil {
 		return ActionResult{Action: "rebase", Success: false, Output: out}, err
 	}
@@ -807,7 +777,7 @@ func ContinueOrAbortOp(ctx context.Context, repoPath, op, action string) (Action
 		return ActionResult{Action: actionName, Success: false, Output: err.Error()}, err
 	}
 
-	out, err := hbRunGit(ctx, dir, hbDefaultTimeout, []string{"GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true"}, cleanOp, "--"+cleanAction)
+	out, err := hbRunGitMutating(ctx, dir, hbDefaultTimeout, []string{"GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true"}, cleanOp, "--"+cleanAction)
 	if err != nil {
 		return ActionResult{Action: actionName, Success: false, Output: out}, err
 	}
@@ -860,7 +830,7 @@ func CreateStash(ctx context.Context, repoPath, message string, includeUntracked
 		args = append(args, "-m", msg)
 	}
 
-	out, err := hbRunGit(ctx, dir, hbDefaultTimeout, nil, args...)
+	out, err := hbRunGitMutating(ctx, dir, hbDefaultTimeout, nil, args...)
 	if err != nil {
 		return ActionResult{Action: "stash-push", Success: false, Output: out}, err
 	}
@@ -900,7 +870,7 @@ func ApplyStash(ctx context.Context, repoPath, ref string, pop bool) (ActionResu
 	if err != nil {
 		return ActionResult{Action: action, Success: false, Output: err.Error()}, err
 	}
-	out, err := hbRunGit(ctx, dir, hbDefaultTimeout, nil, "stash", subcmd, cleanRef)
+	out, err := hbRunGitMutating(ctx, dir, hbDefaultTimeout, nil, "stash", subcmd, cleanRef)
 	if err != nil {
 		return ActionResult{Action: action, Success: false, Output: out}, err
 	}
@@ -917,14 +887,14 @@ func DropStash(ctx context.Context, repoPath, ref string) (ActionResult, error) 
 	if err != nil {
 		return ActionResult{Action: "stash-drop", Success: false, Output: err.Error()}, err
 	}
-	out, err := hbRunGit(ctx, dir, hbDefaultTimeout, nil, "stash", "drop", cleanRef)
+	out, err := hbRunGitMutating(ctx, dir, hbDefaultTimeout, nil, "stash", "drop", cleanRef)
 	if err != nil {
 		return ActionResult{Action: "stash-drop", Success: false, Output: out}, err
 	}
 	return ActionResult{Action: "stash-drop", Success: true, Output: strings.TrimSpace(out)}, nil
 }
 
-// ListRemotes returns all configured Git remotes with their fetch and push URLs grouped by remote name.
+// ListRemotes returns all configured Git remotes with their sanitized fetch and push URLs grouped by remote name.
 func ListRemotes(ctx context.Context, repoPath string) ([]RemoteEntry, error) {
 	dir, err := hbValidateRepoPath(repoPath)
 	if err != nil {
@@ -963,15 +933,16 @@ func ListRemotes(ctx context.Context, repoPath string) ([]RemoteEntry, error) {
 		}
 		switch {
 		case strings.HasSuffix(rest, " (fetch)"):
-			entry.FetchURL = strings.TrimSpace(strings.TrimSuffix(rest, " (fetch)"))
+			entry.FetchURL = SanitizeURL(strings.TrimSuffix(rest, " (fetch)"))
 		case strings.HasSuffix(rest, " (push)"):
-			entry.PushURL = strings.TrimSpace(strings.TrimSuffix(rest, " (push)"))
+			entry.PushURL = SanitizeURL(strings.TrimSuffix(rest, " (push)"))
 		default:
+			sanitized := SanitizeURL(rest)
 			if entry.FetchURL == "" {
-				entry.FetchURL = rest
+				entry.FetchURL = sanitized
 			}
 			if entry.PushURL == "" {
-				entry.PushURL = rest
+				entry.PushURL = sanitized
 			}
 		}
 	}
@@ -997,7 +968,7 @@ func AddRemote(ctx context.Context, repoPath, name, rawURL string) (ActionResult
 	if err != nil {
 		return ActionResult{Action: "remote-add", Success: false, Output: err.Error()}, err
 	}
-	out, err := hbRunGit(ctx, dir, hbDefaultTimeout, nil, "remote", "add", cleanName, cleanURL)
+	out, err := hbRunGitMutating(ctx, dir, hbDefaultTimeout, nil, "remote", "add", cleanName, cleanURL)
 	if err != nil {
 		return ActionResult{Action: "remote-add", Success: false, Output: out}, err
 	}
@@ -1018,7 +989,7 @@ func SetRemoteURL(ctx context.Context, repoPath, name, rawURL string) (ActionRes
 	if err != nil {
 		return ActionResult{Action: "remote-set-url", Success: false, Output: err.Error()}, err
 	}
-	out, err := hbRunGit(ctx, dir, hbDefaultTimeout, nil, "remote", "set-url", cleanName, cleanURL)
+	out, err := hbRunGitMutating(ctx, dir, hbDefaultTimeout, nil, "remote", "set-url", cleanName, cleanURL)
 	if err != nil {
 		return ActionResult{Action: "remote-set-url", Success: false, Output: out}, err
 	}
@@ -1035,7 +1006,7 @@ func RemoveRemote(ctx context.Context, repoPath, name string) (ActionResult, err
 	if err != nil {
 		return ActionResult{Action: "remote-remove", Success: false, Output: err.Error()}, err
 	}
-	out, err := hbRunGit(ctx, dir, hbDefaultTimeout, nil, "remote", "remove", cleanName)
+	out, err := hbRunGitMutating(ctx, dir, hbDefaultTimeout, nil, "remote", "remove", cleanName)
 	if err != nil {
 		return ActionResult{Action: "remote-remove", Success: false, Output: out}, err
 	}
@@ -1067,7 +1038,7 @@ func UpdateSubmodules(ctx context.Context, repoPath string) (ActionResult, error
 	if err != nil {
 		return ActionResult{Action: "submodule-update", Success: false, Output: err.Error()}, err
 	}
-	out, err := hbRunGit(ctx, dir, hbSubmoduleTimeout, nil, "submodule", "update", "--init", "--recursive")
+	out, err := hbRunGitMutating(ctx, dir, hbSubmoduleTimeout, nil, "submodule", "update", "--init", "--recursive")
 	if err != nil {
 		return ActionResult{Action: "submodule-update", Success: false, Output: out}, err
 	}
@@ -1084,7 +1055,7 @@ func DeleteTag(ctx context.Context, repoPath, tagName string) (ActionResult, err
 	if err != nil {
 		return ActionResult{Action: "delete-tag", Success: false, Output: err.Error()}, err
 	}
-	out, err := hbRunGit(ctx, dir, hbDefaultTimeout, nil, "tag", "-d", cleanTag)
+	out, err := hbRunGitMutating(ctx, dir, hbDefaultTimeout, nil, "tag", "-d", cleanTag)
 	if err != nil {
 		return ActionResult{Action: "delete-tag", Success: false, Output: out}, err
 	}

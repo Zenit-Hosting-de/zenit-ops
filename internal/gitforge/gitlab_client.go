@@ -3,7 +3,6 @@ package gitforge
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 )
 
 const (
@@ -24,6 +25,7 @@ const (
 	gitlabMaxPipelineJobs  = 3
 	gitlabHTTPTimeout      = 30 * time.Second
 	gitlabMaxJSONBodyBytes = 10 * 1024 * 1024
+	gitlabMaxLogStreamBytes = 50 * 1024 * 1024
 	gitlabMaxErrBodyBytes  = 4096
 )
 
@@ -45,28 +47,10 @@ func NewGitLabClient(inst InstanceConfig) *GitLabClient {
 	cfg.BaseURL = NormalizeBaseURL(ProviderGitLab, cfg.BaseURL)
 	apiBase := strings.TrimRight(strings.TrimSpace(ResolveAPIBaseURL(cfg)), "/")
 
-	var transport *http.Transport
-	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
-		transport = base.Clone()
-	} else {
-		transport = &http.Transport{}
-	}
-	if cfg.InsecureSkipVerify {
-		if transport.TLSClientConfig == nil {
-			transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // explicitly requested for self-hosted instances
-		} else {
-			transport.TLSClientConfig = transport.TLSClientConfig.Clone()
-			transport.TLSClientConfig.InsecureSkipVerify = true //nolint:gosec // explicitly requested for self-hosted instances
-		}
-	}
-
 	return &GitLabClient{
 		inst:       cfg,
 		apiBaseURL: apiBase,
-		httpClient: &http.Client{
-			Transport: transport,
-			Timeout:   gitlabHTTPTimeout,
-		},
+		httpClient: newHardenedHTTPClient(gitlabHTTPTimeout, cfg.InsecureSkipVerify, false),
 	}
 }
 
@@ -227,7 +211,7 @@ func (c *GitLabClient) doTextTail(ctx context.Context, method, apiPath string, m
 		return "", parseGitLabAPIError(method, apiPath, resp)
 	}
 
-	return glReadTailUTF8(resp.Body, maxBytes)
+	return glReadTailUTF8(io.LimitReader(resp.Body, gitlabMaxLogStreamBytes), maxBytes)
 }
 
 func parseGitLabAPIError(method, apiPath string, resp *http.Response) error {
@@ -653,7 +637,7 @@ func (c *GitLabClient) CreatePullRequest(ctx context.Context, fullPath string, r
 	return glToPullRequest(created), nil
 }
 
-// MergePullRequest merges a GitLab merge request.
+// MergePullRequest merges a GitLab merge request using merge, squash, or rebase strategy.
 func (c *GitLabClient) MergePullRequest(ctx context.Context, fullPath string, number int, req MergePRRequest) error {
 	encoded, err := encodeGitLabProjectPath(fullPath)
 	if err != nil {
@@ -663,7 +647,52 @@ func (c *GitLabClient) MergePullRequest(ctx context.Context, fullPath string, nu
 		return errors.New("gitlab: merge request number must be positive")
 	}
 
-	isSquash := strings.EqualFold(strings.TrimSpace(req.Method), "squash")
+	method := strings.ToLower(strings.TrimSpace(req.Method))
+	if method == "" {
+		method = "merge"
+	}
+	switch method {
+	case "merge", "squash", "rebase":
+	default:
+		return fmt.Errorf("gitlab: unsupported merge method %q (expected merge, squash, or rebase)", req.Method)
+	}
+
+	if method == "rebase" {
+		rebasePath := fmt.Sprintf("/projects/%s/merge_requests/%d/rebase", encoded, number)
+		if err := c.doJSON(ctx, http.MethodPut, rebasePath, nil, nil, nil); err != nil {
+			return fmt.Errorf("gitlab: rebase merge request before merge: %w", err)
+		}
+
+		// Wait briefly for asynchronous GitLab rebase completion before merging.
+		statusPath := fmt.Sprintf("/projects/%s/merge_requests/%d", encoded, number)
+		q := url.Values{}
+		q.Set("include_rebase_in_progress", "true")
+		for attempt := 0; attempt < 20; attempt++ {
+			var mrStatus struct {
+				RebaseInProgress bool   `json:"rebase_in_progress"`
+				MergeError       string `json:"merge_error"`
+			}
+			if err := c.doJSON(ctx, http.MethodGet, statusPath, q, nil, &mrStatus); err != nil {
+				return fmt.Errorf("gitlab: check rebase status: %w", err)
+			}
+			if strings.TrimSpace(mrStatus.MergeError) != "" {
+				return fmt.Errorf("gitlab: rebase failed: %s", strings.TrimSpace(mrStatus.MergeError))
+			}
+			if !mrStatus.RebaseInProgress {
+				break
+			}
+			if attempt == 19 {
+				return errors.New("gitlab: rebase did not finish in time before merge")
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+	}
+
+	isSquash := method == "squash"
 	payload := map[string]any{
 		"squash":                      isSquash,
 		"should_remove_source_branch": req.DeleteBranch,
@@ -986,17 +1015,7 @@ func glReadTailUTF8(r io.Reader, maxBytes int) (string, error) {
 }
 
 func glUTF8Tail(s string, maxBytes int) string {
-	if maxBytes <= 0 || len(s) == 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	start := len(s) - maxBytes
-	for start < len(s) && !utf8.RuneStart(s[start]) {
-		start++
-	}
-	return s[start:]
+	return gitops.TruncateUTF8Tail(s, maxBytes)
 }
 
 func glFirstNonEmpty(values ...string) string {

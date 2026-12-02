@@ -1,23 +1,19 @@
 package gitforge
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/releases"
 )
 
 const (
@@ -62,6 +58,7 @@ type relPipePushTarget struct {
 	RemoteURL  string
 	HTTPSURL   string
 	Instance   InstanceConfig
+	HasInst    bool
 	HasToken   bool
 	IsHTTP     bool
 	IsSSH      bool
@@ -118,11 +115,15 @@ func (s *Service) BuildReleaseChangelog(ctx context.Context, repoPath string, re
 	bumpOpts := relPipeComputeBumpOptions(fromTag, groups, len(commits))
 	nextTag := relPipeResolveNextTag(req.NextTag, req.Bump, bumpOpts)
 
-	detected := s.DetectRepo(ctx, dir)
+	var detected DetectedForgeRepo
 	if strings.TrimSpace(req.InstanceID) != "" {
 		if _, resolved, rErr := s.ResolveClient(ctx, dir, req.InstanceID, ""); rErr == nil {
 			detected = resolved
+		} else {
+			detected = s.DetectRepo(ctx, dir)
 		}
+	} else {
+		detected = s.DetectRepo(ctx, dir)
 	}
 
 	repoName := strings.TrimSpace(req.RepoName)
@@ -159,8 +160,8 @@ func (s *Service) BuildReleaseChangelog(ctx context.Context, repoPath string, re
 }
 
 // CreateAndPushTag validates and creates a local Git tag (annotated by default when Annotated
-// or Message is set) and optionally pushes it to the remote using in-memory PAT HTTP headers
-// without ever persisting credentials into .git/config.
+// or Message is set) and optionally pushes it to the remote using URL-scoped env-injected
+// PAT HTTP headers without ever exposing credentials in CLI argv or .git/config.
 func (s *Service) CreateAndPushTag(ctx context.Context, repoPath string, req CreateTagRequest) (TagResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -191,6 +192,9 @@ func (s *Service) CreateAndPushTag(ctx context.Context, repoPath string, req Cre
 		}
 	}
 
+	ctx, unlock := gitops.LockRepo(ctx, dir)
+	defer unlock()
+
 	_, verifyErr := relPipeRunGit(ctx, dir, serviceGitDetectTimeout, "", "rev-parse", "-q", "--verify", "refs/tags/"+tagName)
 	tagExists := verifyErr == nil
 
@@ -218,7 +222,7 @@ func (s *Service) CreateAndPushTag(ctx context.Context, repoPath string, req Cre
 			tagArgs = append(tagArgs, targetRef)
 		}
 
-		out, tagErr := relPipeRunGit(ctx, dir, relPipeGitTagTimeout, "", tagArgs...)
+		out, tagErr := relPipeRunGitConfig(ctx, dir, relPipeGitTagTimeout, "", nil, true, tagArgs...)
 		if tagErr != nil {
 			err = fmt.Errorf("Tag '%s' konnte nicht erstellt werden: %w", tagName, tagErr)
 			res.Output = strings.TrimSpace(out)
@@ -300,6 +304,9 @@ func (s *Service) PublishRelease(ctx context.Context, repoPath string, req Publi
 		}
 	}
 
+	ctx, unlock := gitops.LockRepo(ctx, dir)
+	defer unlock()
+
 	if branchOut, bErr := relPipeRunGit(ctx, dir, serviceGitDetectTimeout, "", "rev-parse", "--abbrev-ref", "HEAD"); bErr == nil {
 		b := strings.TrimSpace(branchOut)
 		if b != "" && b != "HEAD" {
@@ -362,7 +369,7 @@ func (s *Service) PublishRelease(ctx context.Context, repoPath string, req Publi
 
 	// Step 2: commit
 	if req.CommitChangelog && res.ChangelogWritten {
-		if _, addErr := relPipeRunGit(ctx, dir, serviceGitDetectTimeout, "", "add", "--", "CHANGELOG.md"); addErr != nil {
+		if _, addErr := relPipeRunGitConfig(ctx, dir, serviceGitDetectTimeout, "", nil, true, "add", "--", "CHANGELOG.md"); addErr != nil {
 			return failStep("commit", fmt.Errorf("CHANGELOG.md konnte nicht gestaged werden: %w", addErr))
 		}
 
@@ -378,7 +385,7 @@ func (s *Service) PublishRelease(ctx context.Context, repoPath string, req Publi
 			if commitMsg == "" {
 				commitMsg = "chore(release): prepare " + tagName
 			}
-			if _, cErr := relPipeRunGit(ctx, dir, relPipeGitTagTimeout, "", "commit", "-m", commitMsg, "--", "CHANGELOG.md"); cErr != nil {
+			if _, cErr := relPipeRunGitConfig(ctx, dir, relPipeGitTagTimeout, "", nil, true, "commit", "-m", commitMsg, "--", "CHANGELOG.md"); cErr != nil {
 				return failStep("commit", fmt.Errorf("CHANGELOG.md-Commit fehlgeschlagen: %w", cErr))
 			}
 			if shaOut, sErr := relPipeRunGit(ctx, dir, serviceGitDetectTimeout, "", "rev-parse", "HEAD"); sErr == nil {
@@ -436,20 +443,20 @@ func (s *Service) PublishRelease(ctx context.Context, repoPath string, req Publi
 	}
 
 	// Step 4: create_tag
+	tagReadyLocally := false
 	if req.CreateTag {
 		tagExistsAtTarget := false
 		existingSHA := ""
-		if _, vErr := relPipeRunGit(ctx, dir, serviceGitDetectTimeout, "", "rev-parse", "-q", "--verify", "refs/tags/"+tagName); vErr == nil {
+		if tSHA, tErr := relPipeRunGit(ctx, dir, serviceGitDetectTimeout, "", "rev-list", "-n", "1", "refs/tags/"+tagName); tErr == nil && strings.TrimSpace(tSHA) != "" {
 			expectedRef := relPipeNonEmpty(targetRef, "HEAD")
-			tSHA, tErr := relPipeRunGit(ctx, dir, serviceGitDetectTimeout, "", "rev-list", "-n", "1", "refs/tags/"+tagName)
-			eSHA, eErr := relPipeRunGit(ctx, dir, serviceGitDetectTimeout, "", "rev-parse", expectedRef+"^{commit}")
-			if tErr == nil && eErr == nil && strings.TrimSpace(tSHA) != "" && strings.TrimSpace(tSHA) == strings.TrimSpace(eSHA) {
+			if eSHA, eErr := relPipeRunGit(ctx, dir, serviceGitDetectTimeout, "", "rev-parse", expectedRef+"^{commit}"); eErr == nil && strings.TrimSpace(tSHA) == strings.TrimSpace(eSHA) {
 				tagExistsAtTarget = true
 				existingSHA = strings.TrimSpace(tSHA)
 			}
 		}
 
 		if tagExistsAtTarget {
+			tagReadyLocally = true
 			if existingSHA != "" {
 				res.CommitSHA = existingSHA
 			}
@@ -475,6 +482,7 @@ func (s *Service) PublishRelease(ctx context.Context, repoPath string, req Publi
 			if tErr != nil {
 				return failStep("create_tag", tErr)
 			}
+			tagReadyLocally = true
 			res.CreatedTag = true
 			if tagRes.CommitSHA != "" {
 				res.CommitSHA = tagRes.CommitSHA
@@ -495,24 +503,34 @@ func (s *Service) PublishRelease(ctx context.Context, repoPath string, req Publi
 
 	// Step 5: push_tag
 	if req.PushTag {
-		tagRes, pErr := s.CreateAndPushTag(ctx, dir, CreateTagRequest{
-			InstanceID:    req.InstanceID,
-			TagName:       tagName,
-			TargetRef:     targetRef,
-			Annotated:     true,
-			Push:          true,
-			UseTokenHTTPS: req.UseTokenHTTPS,
-		})
-		if pErr != nil {
-			return failStep("push_tag", pErr)
+		if tagReadyLocally {
+			_, authUsed, pErr := s.relPipePushTag(ctx, dir, tagName, req.InstanceID, req.UseTokenHTTPS)
+			if pErr != nil {
+				return failStep("push_tag", pErr)
+			}
+			if authUsed != "" {
+				res.AuthUsed = authUsed
+			}
+		} else {
+			tagRes, pErr := s.CreateAndPushTag(ctx, dir, CreateTagRequest{
+				InstanceID:    req.InstanceID,
+				TagName:       tagName,
+				TargetRef:     targetRef,
+				Annotated:     true,
+				Push:          true,
+				UseTokenHTTPS: req.UseTokenHTTPS,
+			})
+			if pErr != nil {
+				return failStep("push_tag", pErr)
+			}
+			if tagRes.AuthUsed != "" {
+				res.AuthUsed = tagRes.AuthUsed
+			}
+			if res.CommitSHA == "" && tagRes.CommitSHA != "" {
+				res.CommitSHA = tagRes.CommitSHA
+			}
 		}
 		res.PushedTag = true
-		if tagRes.AuthUsed != "" {
-			res.AuthUsed = tagRes.AuthUsed
-		}
-		if res.CommitSHA == "" && tagRes.CommitSHA != "" {
-			res.CommitSHA = tagRes.CommitSHA
-		}
 		res.Steps = append(res.Steps, ReleaseStepStatus{
 			Step:    "push_tag",
 			Status:  "ok",
@@ -815,21 +833,7 @@ func relPipeResolveNextTag(explicitNextTag, bump string, opts VersionBumpOptions
 }
 
 func relPipeBuildCompareURL(detected DetectedForgeRepo, fromTag, nextTag string) string {
-	base := strings.TrimRight(strings.TrimSpace(detected.BaseURL), "/")
-	fp := strings.Trim(strings.TrimSpace(detected.FullPath), "/")
-	if base == "" || fp == "" || fromTag == "" || nextTag == "" {
-		return ""
-	}
-	fromEsc := url.PathEscape(fromTag)
-	nextEsc := url.PathEscape(nextTag)
-	switch detected.Provider {
-	case ProviderGitLab:
-		return fmt.Sprintf("%s/%s/-/compare/%s...%s", base, fp, fromEsc, nextEsc)
-	case ProviderGitHub:
-		return fmt.Sprintf("%s/%s/compare/%s...%s", base, fp, fromEsc, nextEsc)
-	default:
-		return ""
-	}
+	return releases.BuildCompareURL(string(detected.Provider), detected.BaseURL, detected.FullPath, fromTag, nextTag)
 }
 
 func relPipeRenderMarkdown(nextTag, fromTag string, groups relPipeCommitGroups, compareURL string) string {
@@ -896,39 +900,11 @@ func relPipeFormatCommitBullet(item relPipeClassifiedCommit) string {
 }
 
 func relPipeReadExistingChangelog(repoPath string) (exists bool, filePath string, excerpt string) {
-	p := filepath.Join(repoPath, "CHANGELOG.md")
-	st, err := os.Stat(p)
-	if err != nil || st.IsDir() {
+	content, ok := releases.ReadExistingChangelog(repoPath, relPipeMaxExistingChangelogBytes)
+	if !ok {
 		return false, "", ""
 	}
-	f, err := os.Open(p)
-	if err != nil {
-		return true, p, ""
-	}
-	defer f.Close()
-
-	data, err := io.ReadAll(io.LimitReader(f, relPipeMaxExistingChangelogBytes+1))
-	if err != nil {
-		return true, p, ""
-	}
-	if len(data) <= relPipeMaxExistingChangelogBytes {
-		return true, p, string(data)
-	}
-	return true, p, relPipeUTF8Prefix(data, relPipeMaxExistingChangelogBytes)
-}
-
-func relPipeUTF8Prefix(data []byte, maxBytes int) string {
-	if maxBytes <= 0 || len(data) == 0 {
-		return ""
-	}
-	if len(data) <= maxBytes {
-		return strings.ToValidUTF8(string(data), "")
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(data[cut]) {
-		cut--
-	}
-	return strings.ToValidUTF8(string(data[:cut]), "")
+	return true, filepath.Join(repoPath, "CHANGELOG.md"), content
 }
 
 func (s *Service) relPipeResolvePushTarget(ctx context.Context, repoPath, instanceID string) (relPipePushTarget, error) {
@@ -936,15 +912,16 @@ func (s *Service) relPipeResolvePushTarget(ctx context.Context, repoPath, instan
 	if err != nil {
 		return relPipePushTarget{}, err
 	}
+	if err := syncValidateRemoteName(remoteName); err != nil {
+		return relPipePushTarget{}, err
+	}
 
 	target := relPipePushTarget{
 		RemoteName: remoteName,
 		RemoteURL:  remoteURL,
+		IsHTTP:     isHTTPURL(remoteURL),
+		IsSSH:      isSSHURL(remoteURL),
 	}
-
-	lower := strings.ToLower(strings.TrimSpace(remoteURL))
-	target.IsHTTP = strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
-	target.IsSSH = strings.HasPrefix(lower, "ssh://") || strings.HasPrefix(remoteURL, "git@")
 
 	instID := strings.TrimSpace(instanceID)
 	if instID != "" {
@@ -955,11 +932,16 @@ func (s *Service) relPipeResolvePushTarget(ctx context.Context, repoPath, instan
 		if !ok {
 			return relPipePushTarget{}, fmt.Errorf("Git-Forge-Instanz nicht gefunden: %s", instID)
 		}
+		if err := verifyInstanceHostMatch(raw, remoteURL); err != nil {
+			return relPipePushTarget{}, err
+		}
 		target.Instance = raw
+		target.HasInst = true
 	} else if s != nil && s.store != nil {
 		if parsed, parseErr := ParseRemoteURL(remoteURL); parseErr == nil {
 			if raw, ok := s.store.FindByHost(parsed.Host); ok {
 				target.Instance = raw
+				target.HasInst = true
 			}
 		}
 	}
@@ -968,13 +950,7 @@ func (s *Service) relPipeResolvePushTarget(ctx context.Context, repoPath, instan
 
 	if target.IsSSH && target.HasToken {
 		if parsed, parseErr := ParseRemoteURL(remoteURL); parseErr == nil && parsed.FullPath != "" {
-			base := NormalizeBaseURL(target.Instance.Provider, target.Instance.BaseURL)
-			if base == "" {
-				base = parsed.BaseURL
-			}
-			if base != "" {
-				target.HTTPSURL = strings.TrimRight(base, "/") + "/" + strings.TrimLeft(parsed.FullPath, "/") + ".git"
-			}
+			target.HTTPSURL = buildTransientHTTPSURL(target.Instance, parsed.FullPath)
 		}
 	}
 
@@ -990,13 +966,18 @@ func (s *Service) relPipePushTag(ctx context.Context, repoPath, tagName, instanc
 	refSpec := "refs/tags/" + tagName
 
 	if target.IsHTTP {
-		args := buildGitHTTPAuthArgs(target.Instance, target.RemoteURL)
-		args = append(args, "push", target.RemoteName, refSpec)
+		var authCfg []gitops.GitConfigKV
+		if target.HasInst {
+			authCfg, err = buildGitHTTPAuthConfig(target.Instance, target.RemoteURL)
+			if err != nil {
+				return "", "anonymous", err
+			}
+		}
 		authUsed = "anonymous"
 		if target.HasToken {
 			authUsed = "pat-https"
 		}
-		out, pushErr := relPipeRunGit(ctx, repoPath, relPipeGitPushTimeout, target.Instance.Token, args...)
+		out, pushErr := relPipeRunGitConfig(ctx, repoPath, relPipeGitPushTimeout, target.Instance.Token, authCfg, true, "push", target.RemoteName, refSpec)
 		if pushErr != nil {
 			return out, authUsed, fmt.Errorf("Tag-Push fehlgeschlagen: %w", pushErr)
 		}
@@ -1004,9 +985,11 @@ func (s *Service) relPipePushTag(ctx context.Context, repoPath, tagName, instanc
 	}
 
 	if target.IsSSH && useTokenHTTPS && target.HTTPSURL != "" {
-		args := buildGitHTTPAuthArgs(target.Instance, target.HTTPSURL)
-		args = append(args, "push", target.HTTPSURL, refSpec)
-		out, pushErr := relPipeRunGit(ctx, repoPath, relPipeGitPushTimeout, target.Instance.Token, args...)
+		authCfg, cfgErr := buildGitHTTPAuthConfig(target.Instance, target.HTTPSURL)
+		if cfgErr != nil {
+			return "", "pat-https-override", cfgErr
+		}
+		out, pushErr := relPipeRunGitConfig(ctx, repoPath, relPipeGitPushTimeout, target.Instance.Token, authCfg, true, "push", target.HTTPSURL, refSpec)
 		if pushErr != nil {
 			return out, "pat-https-override", fmt.Errorf("Tag-Push über PAT-HTTPS fehlgeschlagen: %w", pushErr)
 		}
@@ -1014,14 +997,16 @@ func (s *Service) relPipePushTag(ctx context.Context, repoPath, tagName, instanc
 	}
 
 	if target.IsSSH {
-		out, sshErr := relPipeRunGit(ctx, repoPath, relPipeGitPushTimeout, target.Instance.Token, "push", target.RemoteName, refSpec)
+		out, sshErr := relPipeRunGitConfig(ctx, repoPath, relPipeGitPushTimeout, target.Instance.Token, nil, true, "push", target.RemoteName, refSpec)
 		if sshErr == nil {
 			return out, "ssh", nil
 		}
 		if target.HasToken && target.HTTPSURL != "" {
-			args := buildGitHTTPAuthArgs(target.Instance, target.HTTPSURL)
-			args = append(args, "push", target.HTTPSURL, refSpec)
-			fbOut, fbErr := relPipeRunGit(ctx, repoPath, relPipeGitPushTimeout, target.Instance.Token, args...)
+			authCfg, cfgErr := buildGitHTTPAuthConfig(target.Instance, target.HTTPSURL)
+			if cfgErr != nil {
+				return out, "pat-https-override", cfgErr
+			}
+			fbOut, fbErr := relPipeRunGitConfig(ctx, repoPath, relPipeGitPushTimeout, target.Instance.Token, authCfg, true, "push", target.HTTPSURL, refSpec)
 			if fbErr == nil {
 				return fbOut, "pat-https-override", nil
 			}
@@ -1031,7 +1016,7 @@ func (s *Service) relPipePushTag(ctx context.Context, repoPath, tagName, instanc
 	}
 
 	// Local bare path or non-HTTP/SSH remote (e.g. file://)
-	out, pushErr := relPipeRunGit(ctx, repoPath, relPipeGitPushTimeout, target.Instance.Token, "push", target.RemoteName, refSpec)
+	out, pushErr := relPipeRunGitConfig(ctx, repoPath, relPipeGitPushTimeout, target.Instance.Token, nil, true, "push", target.RemoteName, refSpec)
 	if pushErr != nil {
 		return out, "anonymous", fmt.Errorf("Tag-Push fehlgeschlagen: %w", pushErr)
 	}
@@ -1039,45 +1024,30 @@ func (s *Service) relPipePushTag(ctx context.Context, repoPath, tagName, instanc
 }
 
 func relPipeRunGit(ctx context.Context, dir string, timeout time.Duration, secretToRedact string, args ...string) (string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	return relPipeRunGitConfig(ctx, dir, timeout, secretToRedact, nil, false, args...)
+}
 
-	cmd := exec.CommandContext(runCtx, "git", args...)
-	cmd.Dir = dir
-	cmd.Stdin = strings.NewReader("")
-	cmd.Env = append(os.Environ(),
-		"GIT_TERMINAL_PROMPT=0",
-		"GCM_INTERACTIVE=never",
-		"LC_ALL=C",
-	)
-	if strings.TrimSpace(os.Getenv("GIT_SSH_COMMAND")) == "" {
-		cmd.Env = append(cmd.Env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+func relPipeRunGitConfig(ctx context.Context, dir string, timeout time.Duration, secretToRedact string, cfg []gitops.GitConfigKV, mutating bool, args ...string) (string, error) {
+	var secrets []string
+	if tok := strings.TrimSpace(secretToRedact); tok != "" {
+		secrets = []string{tok}
 	}
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
-	combined := strings.TrimSpace(stdout.String())
-	if stderrStr := strings.TrimSpace(stderr.String()); stderrStr != "" {
-		if combined != "" {
-			combined += "\n"
-		}
-		combined += stderrStr
-	}
-	combined = sanitizeGitSecret(combined, secretToRedact)
+	res, err := gitops.RunGit(ctx, gitops.RunOptions{
+		Dir:           dir,
+		Timeout:       timeout,
+		Config:        cfg,
+		Mutating:      mutating,
+		RedactSecrets: secrets,
+	}, args...)
+	combined := sanitizeGitSecret(res.Combined(), secretToRedact)
 
 	if err != nil {
-		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		if errors.Is(err, context.DeadlineExceeded) {
 			return combined, fmt.Errorf("Zeitüberschreitung nach %s", timeout)
 		}
-		msg := strings.TrimSpace(stderr.String())
+		msg := strings.TrimSpace(res.Stderr)
 		if msg == "" {
-			msg = strings.TrimSpace(stdout.String())
+			msg = strings.TrimSpace(res.Stdout)
 		}
 		if msg == "" {
 			msg = err.Error()
@@ -1085,72 +1055,19 @@ func relPipeRunGit(ctx context.Context, dir string, timeout time.Duration, secre
 		return combined, errors.New(sanitizeGitSecret(msg, secretToRedact))
 	}
 
-	if stdoutStr := sanitizeGitSecret(stdout.String(), secretToRedact); strings.TrimSpace(stdoutStr) != "" {
+	if stdoutStr := sanitizeGitSecret(res.Stdout, secretToRedact); strings.TrimSpace(stdoutStr) != "" {
 		return stdoutStr, nil
 	}
 	return combined, nil
 }
 
 func relPipeWriteChangelogFile(repoPath, tagName, body string) (written bool, duplicate bool, err error) {
-	changelogPath := filepath.Join(repoPath, "CHANGELOG.md")
 	section := relPipeFormatChangelogSection(tagName, body)
-
-	existingBytes, readErr := os.ReadFile(changelogPath)
-	if readErr != nil {
-		if !os.IsNotExist(readErr) {
-			return false, false, fmt.Errorf("CHANGELOG.md konnte nicht gelesen werden: %w", readErr)
-		}
-		content := "# Changelog\n\n" + section + "\n"
-		if err := os.WriteFile(changelogPath, []byte(content), 0o644); err != nil {
-			return false, false, fmt.Errorf("CHANGELOG.md konnte nicht erstellt werden: %w", err)
-		}
-		return true, false, nil
+	res, err := releases.PrependChangelogFile(repoPath, tagName, section)
+	if err != nil {
+		return false, false, err
 	}
-
-	existing := strings.ReplaceAll(string(existingBytes), "\r\n", "\n")
-	if relPipeChangelogContainsTag(existing, tagName) {
-		return false, true, nil
-	}
-
-	trimmed := strings.TrimSpace(existing)
-	var updated string
-	if trimmed == "" {
-		updated = "# Changelog\n\n" + section + "\n"
-	} else {
-		lines := strings.Split(existing, "\n")
-		firstH2 := -1
-		hasH1 := false
-		for i, line := range lines {
-			t := strings.TrimSpace(line)
-			if !hasH1 && strings.HasPrefix(t, "# ") {
-				hasH1 = true
-			}
-			if strings.HasPrefix(t, "## ") {
-				firstH2 = i
-				break
-			}
-		}
-
-		switch {
-		case firstH2 >= 0:
-			prefix := strings.TrimRight(strings.Join(lines[:firstH2], "\n"), "\n \t")
-			suffix := strings.TrimLeft(strings.Join(lines[firstH2:], "\n"), "\n")
-			if prefix == "" {
-				updated = "# Changelog\n\n" + section + "\n\n" + strings.TrimRight(suffix, "\n") + "\n"
-			} else {
-				updated = prefix + "\n\n" + section + "\n\n" + strings.TrimRight(suffix, "\n") + "\n"
-			}
-		case hasH1:
-			updated = strings.TrimRight(existing, "\n \t") + "\n\n" + section + "\n"
-		default:
-			updated = "# Changelog\n\n" + section + "\n\n" + trimmed + "\n"
-		}
-	}
-
-	if err := os.WriteFile(changelogPath, []byte(updated), 0o644); err != nil {
-		return false, false, fmt.Errorf("CHANGELOG.md konnte nicht geschrieben werden: %w", err)
-	}
-	return true, false, nil
+	return res.Created || res.Updated, res.AlreadyPresent, nil
 }
 
 func relPipeFormatChangelogSection(tagName, body string) string {
@@ -1167,15 +1084,6 @@ func relPipeFormatChangelogSection(tagName, body string) string {
 		return trimmed
 	}
 	return fmt.Sprintf("## %s (%s)\n\n%s", tagName, dateStr, trimmed)
-}
-
-func relPipeChangelogContainsTag(content, tagName string) bool {
-	for _, line := range strings.Split(content, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "## ") && relPipeHeadingHasTag(line, tagName) {
-			return true
-		}
-	}
-	return false
 }
 
 func relPipeHeadingHasTag(headingLine, tagName string) bool {
