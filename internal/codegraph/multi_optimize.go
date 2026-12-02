@@ -234,7 +234,7 @@ func resolveWorkspaceTargets(ws config.Workspace) []workspaceRepoTarget {
 	seen := make(map[string]struct{}, len(ws.Layers))
 	targets := make([]workspaceRepoTarget, 0, len(ws.Layers))
 	for i, layer := range ws.Layers {
-		resolved := resolveRepoPath(basePath, layer.Path)
+		resolved := resolveRepoPathWithRole(basePath, layer.Path, layer.Role)
 		if resolved == "" {
 			continue
 		}
@@ -263,18 +263,15 @@ func resolveWorkspaceTargets(ws config.Workspace) []workspaceRepoTarget {
 }
 
 func resolveRepoPath(wsBasePath, rawPath string) string {
+	return resolveRepoPathWithRole(wsBasePath, rawPath, "")
+}
+
+func resolveRepoPathWithRole(wsBasePath, rawPath, role string) string {
 	p := strings.TrimSpace(rawPath)
 	if p == "" {
 		return wsBasePath
 	}
-	p = expandHomePath(p)
-	if !filepath.IsAbs(p) && wsBasePath != "" {
-		p = filepath.Join(wsBasePath, p)
-	}
-	if abs, err := filepath.Abs(p); err == nil {
-		return filepath.Clean(abs)
-	}
-	return filepath.Clean(p)
+	return config.ResolveLayerPath(wsBasePath, p, role)
 }
 
 func expandHomePath(p string) string {

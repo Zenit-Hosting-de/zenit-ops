@@ -278,7 +278,7 @@ func resolveFederatedLayers(ws config.Workspace) ([]federatedLayerSpec, string, 
 	seenIDs := make(map[string]int, len(ws.Layers))
 	specs := make([]federatedLayerSpec, 0, len(ws.Layers))
 	for i, l := range ws.Layers {
-		resolved := resolveRepoPath(wsBase, l.Path)
+		resolved := resolveRepoPathWithRole(wsBase, l.Path, l.Role)
 		if resolved == "" {
 			continue
 		}

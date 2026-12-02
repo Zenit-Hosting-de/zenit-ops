@@ -219,17 +219,5 @@ func findLayer(ws config.Workspace, layerID string) (config.LayerConfig, bool) {
 }
 
 func resolveWorkspaceLayerPath(wsPath, layerPath string) string {
-	p := strings.TrimSpace(layerPath)
-	if p == "" {
-		return wsPath
-	}
-	if strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			p = filepath.Join(home, strings.TrimPrefix(p, "~/"))
-		}
-	}
-	if filepath.IsAbs(p) {
-		return filepath.Clean(p)
-	}
-	return filepath.Clean(filepath.Join(wsPath, p))
+	return config.ResolveLayerPath(wsPath, layerPath)
 }

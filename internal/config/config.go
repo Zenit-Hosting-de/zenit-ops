@@ -413,6 +413,8 @@ func (s *Store) SetLayers(workspaceID string, layers []LayerConfig) ([]LayerConf
 		l.PostHook = strings.TrimSpace(l.PostHook)
 		l.ContractFile = strings.TrimSpace(l.ContractFile)
 		l.AutoBranchPrefix = strings.TrimSpace(l.AutoBranchPrefix)
+		l.AgentProfile = strings.TrimSpace(l.AgentProfile)
+		l.Access = strings.TrimSpace(l.Access)
 		if IsProtectedPath(l.ContractFile) || IsProtectedPath(l.Path) {
 			return nil, ErrProtectedPath
 		}
@@ -425,6 +427,7 @@ func (s *Store) SetLayers(workspaceID string, layers []LayerConfig) ([]LayerConf
 		if l.CanRequest == nil {
 			l.CanRequest = []string{}
 		}
+		l.DependsOn = cleanStringList(l.DependsOn)
 		l.WatchPatterns = cleanStringList(l.WatchPatterns)
 		l.SSHGroups = cleanStringList(l.SSHGroups)
 		normalized = append(normalized, l)
@@ -434,6 +437,24 @@ func (s *Store) SetLayers(workspaceID string, layers []LayerConfig) ([]LayerConf
 	defer s.mu.Unlock()
 	for i := range s.cfg.Workspaces {
 		if s.cfg.Workspaces[i].ID == workspaceID {
+			wsPath := s.cfg.Workspaces[i].Path
+			for j := range normalized {
+				raw := strings.TrimSpace(normalized[j].Path)
+				if raw == "" || raw == "." {
+					continue
+				}
+				exact := raw
+				if !filepath.IsAbs(exact) && wsPath != "" {
+					exact = filepath.Join(wsPath, exact)
+				}
+				exact = filepath.Clean(exact)
+				if !isExistingDir(exact) {
+					healed := ResolveLayerPath(wsPath, raw, normalized[j].Role)
+					if healed != exact && isExistingDir(healed) {
+						normalized[j].Path = healed
+					}
+				}
+			}
 			s.cfg.Workspaces[i].Layers = normalized
 			if err := s.saveLocked(); err != nil {
 				return nil, err

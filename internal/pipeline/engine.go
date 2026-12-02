@@ -1775,19 +1775,7 @@ func diffPipelineDirtySnapshots(before, after map[string]string) []string {
 }
 
 func resolveLayerDir(workspacePath, layerPath string) string {
-	p := strings.TrimSpace(layerPath)
-	if p == "" {
-		return workspacePath
-	}
-	if strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			p = filepath.Join(home, strings.TrimPrefix(p, "~/"))
-		}
-	}
-	if filepath.IsAbs(p) {
-		return p
-	}
-	return filepath.Join(workspacePath, p)
+	return config.ResolveLayerPath(workspacePath, layerPath)
 }
 
 func readContractExcerpt(layerDir, contractFile string) string {

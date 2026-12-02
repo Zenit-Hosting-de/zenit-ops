@@ -32,6 +32,7 @@ import {
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
 import {
+  DirEntry,
   LayerConfig,
   LayerExecution,
   LayerState,
@@ -42,6 +43,7 @@ import {
   PipelineRun,
   ProviderStatus,
   SSHGroup,
+  Workspace,
 } from '../../core/models';
 
 @Component({
@@ -716,6 +718,10 @@ import {
                 </button>
                 <button zBtn="secondary" size="sm" (click)="applyZenitHostingPreset()">
                   1-Klick-Preset: Zenit-Hosting (4 Agenten)
+                </button>
+                <button zBtn="secondary" size="sm" (click)="autoDetectLayerPaths()">
+                  <z-icon name="folder_open" size="sm" />
+                  Pfade automatisch erkennen
                 </button>
                 <button zBtn="secondary" size="sm" (click)="addQuickWorker()">
                   + Weiteren Worker hinzufügen
@@ -1429,6 +1435,178 @@ export class PipelinesComponent {
   }
 
   /**
+   * Resolves actual repository paths for preset roles by:
+   * 1. Preserving existing configured layer paths for matching roles (e.g. from the Multi-Repo Wizard),
+   * 2. Inspecting sibling and child directories of ws.path via browseDirectory + registered workspaces,
+   * 3. Falling back to sensible relative defaults only if no matching existing directory is found.
+   */
+  private async resolvePresetPaths(ws: Workspace): Promise<{
+    backend: string;
+    frontend: string;
+    daemon: string;
+    uiLib: string;
+  }> {
+    const existing = this.layers();
+    const normalize = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const isPlaceholder = (p: string): boolean => {
+      const trimmed = (p ?? '').trim();
+      return !trimmed || trimmed === '../zenit-frontend' || trimmed === '../zenit-daemon' || trimmed === '../zenit-ui';
+    };
+
+    const dirEntries: DirEntry[] = [];
+    const seenPaths = new Set<string>();
+    const addEntry = (e: DirEntry) => {
+      if (!e?.path || seenPaths.has(e.path)) return;
+      seenPaths.add(e.path);
+      dirEntries.push(e);
+    };
+
+    try {
+      const wsBrowse = await this.api.browseDirectory(ws.path);
+      for (const d of wsBrowse.directories ?? []) addEntry(d);
+      if (wsBrowse.parentPath) {
+        const parentBrowse = await this.api.browseDirectory(wsBrowse.parentPath);
+        for (const d of parentBrowse.directories ?? []) addEntry(d);
+      }
+    } catch {
+      // Fallback gracefully if directory browsing is unavailable
+    }
+
+    for (const other of this.state.workspaces()) {
+      if (!other.path) continue;
+      addEntry({
+        name: other.name,
+        path: other.path,
+        isGitRepo: true,
+        hasHarness: false,
+        hasClaudeDir: false,
+        techStack: [],
+        registered: true,
+      });
+    }
+
+    const matchExistingLayer = (role: string, idHints: string[]): string => {
+      const found = existing.find((l) => {
+        const lr = (l.role ?? '').toLowerCase();
+        const lid = (l.id ?? '').toLowerCase();
+        return (lr === role || idHints.includes(lid)) && !isPlaceholder(l.path);
+      });
+      return found?.path?.trim() ?? '';
+    };
+
+    const matchDirectory = (
+      keywords: string[],
+      preferredStacks: string[],
+      excludePath: string,
+    ): string => {
+      let bestPath = '';
+      let bestScore = 0;
+      for (const entry of dirEntries) {
+        if (excludePath && entry.path === excludePath) continue;
+        const norm = normalize(entry.name);
+        let score = 0;
+        for (let i = 0; i < keywords.length; i++) {
+          const kw = keywords[i];
+          if (norm === kw) {
+            score = Math.max(score, i === 0 ? 100 : 85);
+          } else if (kw.length > 2 && norm.endsWith(kw)) {
+            score = Math.max(score, 70);
+          } else if (kw.length > 2 && norm.includes(kw)) {
+            score = Math.max(score, 55);
+          }
+        }
+        if (score === 0) continue;
+        if (entry.isGitRepo) score += 10;
+        if (preferredStacks.some((s) => (entry.techStack ?? []).includes(s))) {
+          score += 15;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestPath = entry.path;
+        }
+      }
+      return bestPath;
+    };
+
+    const backendPath =
+      matchExistingLayer('backend', ['backend', 'zenit-backend', 'api']) ||
+      '.';
+    const backendResolved = backendPath === '.' ? ws.path : backendPath;
+
+    const frontendPath =
+      matchExistingLayer('frontend', ['frontend', 'zenit-frontend', 'web']) ||
+      matchDirectory(
+        ['zenitfrontend', 'frontend', 'zenitweb', 'zenitpanel', 'web', 'panel', 'client'],
+        ['Angular', 'Node.js'],
+        backendResolved,
+      ) ||
+      '../zenit-frontend';
+
+    const daemonPath =
+      matchExistingLayer('daemon', ['daemon', 'zenit-daemon', 'zenitdaemon']) ||
+      matchDirectory(
+        ['zenitdaemon', 'daemon', 'wings', 'nodeagent'],
+        ['Go', 'Rust', 'Node.js'],
+        backendResolved,
+      ) ||
+      '../zenit-daemon';
+
+    const uiLibPath =
+      matchExistingLayer('ui-lib', ['zenit-ui', 'ui-lib', 'ui']) ||
+      matchDirectory(
+        ['zenitui', 'uilib', 'designsystem', 'components'],
+        ['Angular', 'Node.js'],
+        backendResolved,
+      ) ||
+      '../zenit-ui';
+
+    return {
+      backend: backendPath,
+      frontend: frontendPath,
+      daemon: daemonPath,
+      uiLib: uiLibPath,
+    };
+  }
+
+  async autoDetectLayerPaths(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    const current = this.layers();
+    if (current.length === 0) {
+      this.toast.info('Noch keine Layer konfiguriert — wähle zuerst ein Preset.');
+      return;
+    }
+    const resolved = await this.resolvePresetPaths(ws);
+    let updatedCount = 0;
+    const next = current.map((layer) => {
+      const role = (layer.role ?? '').toLowerCase();
+      const id = (layer.id ?? '').toLowerCase();
+      let candidate = layer.path;
+      if (role === 'frontend' || role === 'qa-browser' || id.includes('front')) {
+        candidate = resolved.frontend;
+      } else if (role === 'daemon' || id.includes('daemon')) {
+        candidate = resolved.daemon;
+      } else if (role === 'ui-lib' || id.includes('ui')) {
+        candidate = resolved.uiLib;
+      } else if (role === 'backend' || id.includes('back')) {
+        candidate = resolved.backend;
+      }
+      if (candidate && candidate !== layer.path) {
+        updatedCount++;
+        return { ...layer, path: candidate };
+      }
+      return layer;
+    });
+    this.layers.set(next);
+    await this.saveLayers();
+    if (updatedCount > 0) {
+      this.toast.success(`${updatedCount} Layer-Pfad(e) automatisch erkannt und gespeichert.`);
+    } else {
+      this.toast.info('Layer-Pfade wurden geprüft und gespeichert.');
+    }
+  }
+
+  /**
    * 1-Click Antigravity Neon + Hydrogen (Zenit-Hosting 4 Agenten) Preset:
    * - backend  -> antigravity / gemini-4-neon (high, retry: gemini-4-neon-xhigh), triggers ["frontend", "daemon"]
    * - frontend -> antigravity / gemini-4-hydrogen (high, retry: gemini-4-neon), canRequest ["zenit-ui"]
@@ -1438,6 +1616,7 @@ export class PipelinesComponent {
   async applyAntigravityNeonHydrogenPreset(): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
+    const paths = await this.resolvePresetPaths(ws);
     const preset: LayerConfig[] = [
       {
         id: 'backend',
@@ -1445,7 +1624,7 @@ export class PipelinesComponent {
         role: 'backend',
         rolePrompt:
           'Du bist der Backend-API-Agent für Zenit-Hosting. Implementiere Endpunkte, DTOs und Business-Logik sauber, pflege CONTRACTS.md bei API-Änderungen und halte alle Tests grün. Greife niemals auf Frontend- oder zenit-ui-Code zu.',
-        path: '.',
+        path: paths.backend,
         provider: 'antigravity',
         model: 'gemini-4-neon',
         effort: 'high',
@@ -1467,7 +1646,7 @@ export class PipelinesComponent {
         role: 'frontend',
         rolePrompt:
           'Du bist der Angular-Frontend-Agent für Zenit-Hosting. Binde geänderte Backend-APIs typsicher an und nutze konsequent @zenit-hosting/zenit-ui-Komponenten & CSS-Tokens. Fehlt eine UI-Komponente/Variante, melde STATUS: NEEDS_UPSTREAM an zenit-ui.',
-        path: '../zenit-frontend',
+        path: paths.frontend,
         provider: 'antigravity',
         model: 'gemini-4-hydrogen',
         effort: 'high',
@@ -1489,7 +1668,7 @@ export class PipelinesComponent {
         role: 'ui-lib',
         rolePrompt:
           'Du bist der Maintainer von zenit-ui. Implementiere angeforderte Komponenten/Props strikt Design-System-konform (nur Tokens, keine Hex-Farben, Gradients oder CSS-Overrides), dokumentiere Exports und baue die Library grün.',
-        path: '../zenit-ui',
+        path: paths.uiLib,
         provider: 'antigravity',
         model: 'gemini-4-neon',
         effort: 'high',
@@ -1511,7 +1690,7 @@ export class PipelinesComponent {
         role: 'daemon',
         rolePrompt:
           'Du bist der Node-Daemon-Agent für Zenit-Hosting. Halte Host-/Container-Protokolle, Events und API-Calls synchron mit dem Backend, achte auf Stabilität & Tests. Keine Abhängigkeit zu zenit-ui.',
-        path: '../zenit-daemon',
+        path: paths.daemon,
         provider: 'antigravity',
         model: 'gemini-4-hydrogen',
         effort: 'high',
@@ -1545,6 +1724,7 @@ export class PipelinesComponent {
   async applyAntigravityWithBrowserQAPreset(): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
+    const paths = await this.resolvePresetPaths(ws);
     const preset: LayerConfig[] = [
       {
         id: 'backend',
@@ -1552,7 +1732,7 @@ export class PipelinesComponent {
         role: 'backend',
         rolePrompt:
           'Du bist der Backend-API-Agent für Zenit-Hosting. Implementiere Endpunkte, DTOs und Business-Logik sauber, pflege CONTRACTS.md bei API-Änderungen und halte alle Tests grün. Greife niemals auf Frontend- oder zenit-ui-Code zu.',
-        path: '.',
+        path: paths.backend,
         provider: 'antigravity',
         model: 'gemini-4-neon',
         effort: 'high',
@@ -1574,7 +1754,7 @@ export class PipelinesComponent {
         role: 'frontend',
         rolePrompt:
           'Du bist der Angular-Frontend-Agent für Zenit-Hosting. Binde geänderte Backend-APIs typsicher an und nutze konsequent @zenit-hosting/zenit-ui-Komponenten & CSS-Tokens. Fehlt eine UI-Komponente/Variante, melde STATUS: NEEDS_UPSTREAM an zenit-ui.',
-        path: '../zenit-frontend',
+        path: paths.frontend,
         provider: 'antigravity',
         model: 'gemini-4-hydrogen',
         effort: 'high',
@@ -1596,7 +1776,7 @@ export class PipelinesComponent {
         role: 'qa-browser',
         rolePrompt:
           'Du bist der autonome Browser QA-Test-Agent für Zenit-Hosting. Verifiziere die laufende Frontend-UI End-to-End mithilfe der Zenit-Browser-MCP-Tools zenit_browser_navigate, zenit_browser_dom, zenit_browser_test und zenit_browser_console: navigiere relevante Routen, prüfe DOM-Struktur und Sichtbarkeit der neuen UI-Elemente, führe interaktive E2E-Testschritte aus und stelle sicher, dass zenit_browser_console keine Laufzeit- oder Netzwerkfehler meldet. Dokumentiere das Ergebnis als klaren PASS/FAIL-Bericht und melde bei reproduzierbaren UI-Fehlern STATUS: NEEDS_UPSTREAM an frontend.',
-        path: '../zenit-frontend',
+        path: paths.frontend,
         provider: 'antigravity',
         model: 'gemini-4-neon',
         effort: 'high',
@@ -1618,7 +1798,7 @@ export class PipelinesComponent {
         role: 'ui-lib',
         rolePrompt:
           'Du bist der Maintainer von zenit-ui. Implementiere angeforderte Komponenten/Props strikt Design-System-konform (nur Tokens, keine Hex-Farben, Gradients oder CSS-Overrides), dokumentiere Exports und baue die Library grün.',
-        path: '../zenit-ui',
+        path: paths.uiLib,
         provider: 'antigravity',
         model: 'gemini-4-neon',
         effort: 'high',
@@ -1640,7 +1820,7 @@ export class PipelinesComponent {
         role: 'daemon',
         rolePrompt:
           'Du bist der Node-Daemon-Agent für Zenit-Hosting. Halte Host-/Container-Protokolle, Events und API-Calls synchron mit dem Backend, achte auf Stabilität & Tests. Keine Abhängigkeit zu zenit-ui.',
-        path: '../zenit-daemon',
+        path: paths.daemon,
         provider: 'antigravity',
         model: 'gemini-4-hydrogen',
         effort: 'high',
@@ -1673,6 +1853,7 @@ export class PipelinesComponent {
   async applyZenitHostingPreset(): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
+    const paths = await this.resolvePresetPaths(ws);
     const preset: LayerConfig[] = [
       {
         id: 'backend',
@@ -1680,7 +1861,7 @@ export class PipelinesComponent {
         role: 'backend',
         rolePrompt:
           'Du bist der Backend-API-Agent für Zenit-Hosting. Implementiere Endpunkte, DTOs und Business-Logik sauber, pflege CONTRACTS.md bei API-Änderungen und halte alle Tests grün. Greife niemals auf Frontend- oder zenit-ui-Code zu.',
-        path: '.',
+        path: paths.backend,
         provider: '',
         model: '',
         postHook: 'go test ./...',
@@ -1700,7 +1881,7 @@ export class PipelinesComponent {
         role: 'frontend',
         rolePrompt:
           'Du bist der Angular-Frontend-Agent für Zenit-Hosting. Binde geänderte Backend-APIs typsicher an und nutze konsequent @zenit-hosting/zenit-ui-Komponenten & CSS-Tokens. Fehlt eine UI-Komponente/Variante, melde STATUS: NEEDS_UPSTREAM an zenit-ui.',
-        path: '../zenit-frontend',
+        path: paths.frontend,
         provider: '',
         model: '',
         postHook: 'npm run build',
@@ -1720,7 +1901,7 @@ export class PipelinesComponent {
         role: 'daemon',
         rolePrompt:
           'Du bist der Node-Daemon-Agent für Zenit-Hosting. Halte Host-/Container-Protokolle, Events und API-Calls synchron mit dem Backend, achte auf Stabilität & Tests. Keine Abhängigkeit zu zenit-ui.',
-        path: '../zenit-daemon',
+        path: paths.daemon,
         provider: '',
         model: '',
         postHook: 'go test ./...',
@@ -1740,7 +1921,7 @@ export class PipelinesComponent {
         role: 'ui-lib',
         rolePrompt:
           'Du bist der Maintainer von zenit-ui. Implementiere angeforderte Komponenten/Props strikt Design-System-konform (nur Tokens, keine Hex-Farben, Gradients oder CSS-Overrides), dokumentiere Exports und baue die Library grün.',
-        path: '../zenit-ui',
+        path: paths.uiLib,
         provider: '',
         model: '',
         postHook: 'npm run build:lib',
