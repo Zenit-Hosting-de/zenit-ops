@@ -38,6 +38,19 @@ func SyncGraphToMemory(
 	workspaceID string,
 	memStore *memory.Store,
 ) (MemorySyncReport, error) {
+	return SyncGraphToMemoryWithContext(g, idx, rootPath, workspaceID, memStore, nil)
+}
+
+// SyncGraphToMemoryWithContext performs an idempotent Graph-to-Long-Term-Memory sync while
+// reusing precomputed analytics, communities, contracts, guardrails, and untested hotspots.
+func SyncGraphToMemoryWithContext(
+	g *CodeGraphSummary,
+	idx *GraphIndex,
+	rootPath string,
+	workspaceID string,
+	memStore *memory.Store,
+	pre *PrecomputedIntelContext,
+) (MemorySyncReport, error) {
 	now := time.Now().UTC()
 	wsID := strings.TrimSpace(workspaceID)
 
@@ -80,19 +93,47 @@ func SyncGraphToMemory(
 		idx = BuildIndex(g)
 	}
 
-	// Preserve precomputed Git hotspots/co-changes while computing fresh structural analytics.
-	var existingHotspots []GitHotspot
-	var existingCoChanges []CoChangePair
-	if g.Analytics != nil {
-		existingHotspots = g.Analytics.Hotspots
-		existingCoChanges = g.Analytics.CoChanges
+	var analytics *GraphAnalytics
+	if pre != nil && pre.Analytics != nil {
+		analytics = pre.Analytics
+	} else {
+		// Preserve precomputed Git hotspots/co-changes while computing fresh structural analytics.
+		var existingHotspots []GitHotspot
+		var existingCoChanges []CoChangePair
+		if g.Analytics != nil {
+			existingHotspots = g.Analytics.Hotspots
+			existingCoChanges = g.Analytics.CoChanges
+		}
+		analytics = AnalyzeArchitecture(g, existingHotspots, existingCoChanges)
 	}
 
-	analytics := AnalyzeArchitecture(g, existingHotspots, existingCoChanges)
-	communities := DetectCommunities(g)
-	contracts := AnalyzeContractDrift(g, effectiveRoot)
-	guard := EvaluateArchRules(effectiveRoot, g, nil)
-	untestedHotspots := findUntestedHotspots(g, idx)
+	var communities CommunityReport
+	if pre != nil && pre.Communities != nil {
+		communities = *pre.Communities
+	} else {
+		communities = DetectCommunities(g)
+	}
+
+	var contracts ContractDriftReport
+	if pre != nil && pre.Contracts != nil {
+		contracts = *pre.Contracts
+	} else {
+		contracts = AnalyzeContractDrift(g, effectiveRoot)
+	}
+
+	var guard ArchGuardReport
+	if pre != nil && pre.Guard != nil {
+		guard = *pre.Guard
+	} else {
+		guard = EvaluateArchRules(effectiveRoot, g, nil)
+	}
+
+	var untestedHotspots []GraphNode
+	if pre != nil && pre.HasUntested {
+		untestedHotspots = pre.UntestedHotspots
+	} else {
+		untestedHotspots = findUntestedHotspots(g, idx)
+	}
 
 	existingEntries := memStore.List(wsID, "")
 	existingByTitle := make(map[string]memory.Entry, len(existingEntries))
@@ -333,13 +374,36 @@ func formatSubsystemCouplingMemory(analytics *GraphAnalytics, communities Commun
 func formatAPIContractMemory(contracts ContractDriftReport) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "API-Contract-Abdeckung: %d%% (Note %s).\n", contracts.CoveragePercent, contracts.HealthGrade)
-	fmt.Fprintf(&sb, "Backend-Routen: %d | Frontend-Aufrufe: %d | Verknüpft: %d | Defekt: %d | Ungenutzt: %d.\n",
-		contracts.TotalBackendRoutes,
-		contracts.TotalFrontendCalls,
-		contracts.MatchedCount,
-		contracts.BrokenCallCount,
-		contracts.UnusedRouteCount,
-	)
+	if contracts.MethodMismatchCount > 0 {
+		fmt.Fprintf(&sb, "Backend-Routen: %d | Frontend-Aufrufe: %d | Verknüpft: %d | Methoden-Konflikte: %d | Defekt: %d | Ungenutzt: %d.\n",
+			contracts.TotalBackendRoutes,
+			contracts.TotalFrontendCalls,
+			contracts.MatchedCount,
+			contracts.MethodMismatchCount,
+			contracts.BrokenCallCount,
+			contracts.UnusedRouteCount,
+		)
+	} else {
+		fmt.Fprintf(&sb, "Backend-Routen: %d | Frontend-Aufrufe: %d | Verknüpft: %d | Defekt: %d | Ungenutzt: %d.\n",
+			contracts.TotalBackendRoutes,
+			contracts.TotalFrontendCalls,
+			contracts.MatchedCount,
+			contracts.BrokenCallCount,
+			contracts.UnusedRouteCount,
+		)
+	}
+
+	if len(contracts.MethodMismatches) > 0 {
+		limit := min(10, len(contracts.MethodMismatches))
+		sb.WriteString("\nHTTP-Methoden-Konflikte (Pfad existiert, aber anderes HTTP-Verb):\n")
+		for i := 0; i < limit; i++ {
+			mm := contracts.MethodMismatches[i]
+			fmt.Fprintf(&sb, "- %s %s (Datei: %s) vs. Backend %s\n", mm.Method, mm.Route, mm.FrontendFile, mm.BackendRoute)
+		}
+		if len(contracts.MethodMismatches) > limit {
+			fmt.Fprintf(&sb, "- … (+%d weitere Methoden-Konflikte)\n", len(contracts.MethodMismatches)-limit)
+		}
+	}
 
 	if len(contracts.BrokenCalls) > 0 {
 		limit := min(10, len(contracts.BrokenCalls))

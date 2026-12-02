@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 )
@@ -18,6 +19,17 @@ const (
 	maxBriefMaxTokens       = 4000
 	briefCharsPerTokenRatio = 4
 )
+
+// PrecomputedIntelContext bundles expensive graph analyses computed once per background sweep
+// so Agent Brief generation and Long-Term Memory sync avoid redundant recomputation.
+type PrecomputedIntelContext struct {
+	Analytics        *GraphAnalytics
+	Communities      *CommunityReport
+	Contracts        *ContractDriftReport
+	Guard            *ArchGuardReport
+	UntestedHotspots []GraphNode
+	HasUntested      bool
+}
 
 // AgentBriefReport is a dense, token-budgeted architectural orientation snapshot
 // generated directly from the Code Knowledge Graph for instant AI-agent onboarding.
@@ -44,6 +56,18 @@ type AgentBriefReport struct {
 // GenerateAgentBrief distills the entire Code Knowledge Graph into a single,
 // token-budgeted Markdown orientation brief (~500–800 tokens by default) with zero LLM calls.
 func GenerateAgentBrief(g *CodeGraphSummary, idx *GraphIndex, rootPath string, maxTokens int) AgentBriefReport {
+	return GenerateAgentBriefWithContext(g, idx, rootPath, maxTokens, nil)
+}
+
+// GenerateAgentBriefWithContext generates an AgentBriefReport reusing precomputed analytics,
+// communities, contracts, guardrails, and untested hotspots whenever provided.
+func GenerateAgentBriefWithContext(
+	g *CodeGraphSummary,
+	idx *GraphIndex,
+	rootPath string,
+	maxTokens int,
+	pre *PrecomputedIntelContext,
+) AgentBriefReport {
 	now := time.Now().UTC()
 	if maxTokens <= 0 {
 		maxTokens = defaultBriefMaxTokens
@@ -72,11 +96,42 @@ func GenerateAgentBrief(g *CodeGraphSummary, idx *GraphIndex, rootPath string, m
 		idx = BuildIndex(g)
 	}
 
-	analytics := AnalyzeArchitecture(g, nil, nil)
-	communities := DetectCommunities(g)
-	contracts := AnalyzeContractDrift(g, rootPath)
-	guard := EvaluateArchRules(rootPath, g, nil)
-	untested := findUntestedHotspots(g, idx)
+	var analytics *GraphAnalytics
+	if pre != nil && pre.Analytics != nil {
+		analytics = pre.Analytics
+	} else if g.Analytics != nil {
+		analytics = g.Analytics
+	} else {
+		analytics = AnalyzeArchitecture(g, nil, nil)
+	}
+
+	var communities CommunityReport
+	if pre != nil && pre.Communities != nil {
+		communities = *pre.Communities
+	} else {
+		communities = DetectCommunities(g)
+	}
+
+	var contracts ContractDriftReport
+	if pre != nil && pre.Contracts != nil {
+		contracts = *pre.Contracts
+	} else {
+		contracts = AnalyzeContractDrift(g, rootPath)
+	}
+
+	var guard ArchGuardReport
+	if pre != nil && pre.Guard != nil {
+		guard = *pre.Guard
+	} else {
+		guard = EvaluateArchRules(rootPath, g, nil)
+	}
+
+	var untested []GraphNode
+	if pre != nil && pre.HasUntested {
+		untested = pre.UntestedHotspots
+	} else {
+		untested = findUntestedHotspots(g, idx)
+	}
 	if len(untested) > 5 {
 		untested = untested[:5]
 	}
@@ -133,6 +188,9 @@ func GenerateAgentBrief(g *CodeGraphSummary, idx *GraphIndex, rootPath string, m
 	if contracts.BrokenCallCount > 0 {
 		rep.ActiveWarnings = append(rep.ActiveWarnings, fmt.Sprintf("%d defekte Frontend->Backend API-Aufrufe", contracts.BrokenCallCount))
 	}
+	if contracts.MethodMismatchCount > 0 {
+		rep.ActiveWarnings = append(rep.ActiveWarnings, fmt.Sprintf("%d HTTP-Methoden-Konflikt(e) zwischen Frontend und Backend", contracts.MethodMismatchCount))
+	}
 	if violationCount > 0 {
 		rep.ActiveWarnings = append(rep.ActiveWarnings, fmt.Sprintf("%d Architektur-Guardrail-Verletzung(en) (Compliance %d%%)", violationCount, guard.ComplianceScore))
 	}
@@ -161,8 +219,13 @@ func GenerateAgentBrief(g *CodeGraphSummary, idx *GraphIndex, rootPath string, m
 	fmt.Fprintf(&b, "- **Architektur-Gesundheit**: %d/100 (Note %s) · Modularität Q=%.2f (%d Communities) · Zyklen: %d\n",
 		rep.HealthScore, rep.HealthGrade, rep.Modularity, communities.CommunityCount, rep.CycleCount)
 	if contracts.TotalBackendRoutes > 0 || contracts.TotalFrontendCalls > 0 {
-		fmt.Fprintf(&b, "- **API-Contracts**: %d%% Abdeckung (Note %s · %d gematcht, %d defekt, %d ungenutzt)\n",
-			contracts.CoveragePercent, contracts.HealthGrade, contracts.MatchedCount, contracts.BrokenCallCount, contracts.UnusedRouteCount)
+		if contracts.MethodMismatchCount > 0 {
+			fmt.Fprintf(&b, "- **API-Contracts**: %d%% Abdeckung (Note %s · %d gematcht, %d Methoden-Konflikte, %d defekt, %d ungenutzt)\n",
+				contracts.CoveragePercent, contracts.HealthGrade, contracts.MatchedCount, contracts.MethodMismatchCount, contracts.BrokenCallCount, contracts.UnusedRouteCount)
+		} else {
+			fmt.Fprintf(&b, "- **API-Contracts**: %d%% Abdeckung (Note %s · %d gematcht, %d defekt, %d ungenutzt)\n",
+				contracts.CoveragePercent, contracts.HealthGrade, contracts.MatchedCount, contracts.BrokenCallCount, contracts.UnusedRouteCount)
+		}
 	}
 	fmt.Fprintf(&b, "- **Guardrails**: %d%% Compliance (%d Regeln, %d Verletzungen)\n",
 		guard.ComplianceScore, guard.TotalRules, violationCount)
@@ -197,8 +260,13 @@ func GenerateAgentBrief(g *CodeGraphSummary, idx *GraphIndex, rootPath string, m
 
 	md := b.String()
 	maxChars := maxTokens * briefCharsPerTokenRatio
+	const briefTruncSuffix = "\n\n_(gekürzt auf Token-Budget)_\n"
 	if len(md) > maxChars {
-		md = strings.TrimSpace(md[:maxChars-24]) + "\n\n_(gekürzt auf Token-Budget)_\n"
+		budget := maxChars - len(briefTruncSuffix)
+		if budget < 0 {
+			budget = 0
+		}
+		md = strings.TrimSpace(truncateUTF8ByBytes(md, budget)) + briefTruncSuffix
 	}
 	rep.BriefMarkdown = md
 	rep.EstimatedTokens = max(1, (len(md)+briefCharsPerTokenRatio-1)/briefCharsPerTokenRatio)
@@ -207,6 +275,31 @@ func GenerateAgentBrief(g *CodeGraphSummary, idx *GraphIndex, rootPath string, m
 		rep.EstimatedTokens, rep.TotalFiles, rep.HealthScore, rep.HealthGrade, rep.Modularity, rep.ContractCoverage, len(rep.ActiveWarnings),
 	)
 	return rep
+}
+
+// truncateUTF8ByBytes truncates s to at most maxBytes without ever splitting a multi-byte UTF-8 rune.
+func truncateUTF8ByBytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	lastValid := 0
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		lastValid = i
+	}
+	if lastValid == 0 {
+		r, sz := utf8.DecodeRuneInString(s)
+		if r != utf8.RuneError && sz <= maxBytes {
+			return s[:sz]
+		}
+		return ""
+	}
+	return s[:lastValid]
 }
 
 // WriteAgentBriefFile atomically writes the compact agent brief into <rootPath>/.zenit-graph/agent-brief.md.

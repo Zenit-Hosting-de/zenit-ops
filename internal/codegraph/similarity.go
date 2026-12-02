@@ -8,9 +8,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -471,8 +473,13 @@ func buildSimilarityCorpus(g *CodeGraphSummary, rootPath string) *similarityCorp
 		}
 	}
 
+	type candidateFile struct {
+		node     GraphNode
+		slashRel string
+		fullPath string
+	}
+	candidates := make([]candidateFile, 0, len(g.Nodes))
 	seen := make(map[string]bool, len(g.Nodes))
-	interner := newSimilarityInterner()
 
 	for _, n := range g.Nodes {
 		if n.Kind != "file" {
@@ -497,14 +504,79 @@ func buildSimilarityCorpus(g *CodeGraphSummary, rootPath string) *similarityCorp
 		if !ok || config.IsProtectedPath(fullPath) {
 			continue
 		}
+		seen[slashRel] = true
+		candidates = append(candidates, candidateFile{
+			node:     n,
+			slashRel: slashRel,
+			fullPath: fullPath,
+		})
+	}
 
-		raw, ok := similarityReadSourceFile(fullPath)
-		if !ok {
+	type preppedFile struct {
+		ok            bool
+		lineCount     int
+		nonEmptyLines int
+		stripped      []byte
+	}
+	prepped := make([]preppedFile, len(candidates))
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > len(candidates) {
+		workers = len(candidates)
+	}
+	if workers <= 1 {
+		for idx, c := range candidates {
+			raw, ok := similarityReadSourceFile(c.fullPath)
+			if !ok {
+				continue
+			}
+			lc, nel := similarityCountLines(raw)
+			prepped[idx] = preppedFile{
+				ok:            true,
+				lineCount:     lc,
+				nonEmptyLines: nel,
+				stripped:      similarityStripCommentsForLang(raw, similarityEffectiveLang(c.node.Language, c.slashRel)),
+			}
+		}
+	} else {
+		jobs := make(chan int, len(candidates))
+		for idx := range candidates {
+			jobs <- idx
+		}
+		close(jobs)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for w := 0; w < workers; w++ {
+			go func() {
+				defer wg.Done()
+				for idx := range jobs {
+					c := candidates[idx]
+					raw, ok := similarityReadSourceFile(c.fullPath)
+					if !ok {
+						continue
+					}
+					lc, nel := similarityCountLines(raw)
+					prepped[idx] = preppedFile{
+						ok:            true,
+						lineCount:     lc,
+						nonEmptyLines: nel,
+						stripped:      similarityStripCommentsForLang(raw, similarityEffectiveLang(c.node.Language, c.slashRel)),
+					}
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	interner := newSimilarityInterner()
+	for idx, c := range candidates {
+		p := prepped[idx]
+		if !p.ok {
 			continue
 		}
-
-		seen[slashRel] = true
-		doc := similarityExtractFeatures(n, slashRel, raw, interner)
+		doc := similarityExtractFeaturesPrepped(c.node, c.slashRel, p.lineCount, p.nonEmptyLines, p.stripped, interner)
 		if len(doc.tfByID) == 0 {
 			continue
 		}
@@ -597,8 +669,11 @@ func similarityReadSourceFile(fullPath string) ([]byte, bool) {
 
 func similarityExtractFeatures(node GraphNode, relPath string, raw []byte, interner *similarityInterner) *similarityDoc {
 	lineCount, nonEmptyLines := similarityCountLines(raw)
-	stripped := similarityStripComments(raw)
+	stripped := similarityStripCommentsForLang(raw, similarityEffectiveLang(node.Language, relPath))
+	return similarityExtractFeaturesPrepped(node, relPath, lineCount, nonEmptyLines, stripped, interner)
+}
 
+func similarityExtractFeaturesPrepped(node GraphNode, relPath string, lineCount, nonEmptyLines int, stripped []byte, interner *similarityInterner) *similarityDoc {
 	tfByID := make(map[uint32]int, 64)
 	shingleIDs := make([]uint32, 0, 128)
 	totalTokens := 0
@@ -834,9 +909,57 @@ func similarityCountLines(raw []byte) (lineCount int, nonEmptyLines int) {
 	return lineCount, nonEmptyLines
 }
 
-// similarityStripComments strips //, #, and /* ... */ comments while respecting string literals
-// so URLs or strings containing comment markers do not prematurely strip code.
+func similarityEffectiveLang(nodeLang, relPath string) string {
+	lang := strings.ToLower(strings.TrimSpace(nodeLang))
+	if lang != "" {
+		return lang
+	}
+	switch strings.ToLower(filepath.Ext(relPath)) {
+	case ".py":
+		return "python"
+	case ".sh", ".bash", ".zsh":
+		return "shell"
+	case ".yaml", ".yml":
+		return "yaml"
+	case ".toml":
+		return "toml"
+	case ".ts", ".tsx":
+		return "typescript"
+	case ".js", ".jsx", ".mjs", ".cjs":
+		return "javascript"
+	case ".rs":
+		return "rust"
+	case ".go":
+		return "go"
+	case ".c", ".h", ".cc", ".cpp", ".hpp":
+		return "c"
+	default:
+		return ""
+	}
+}
+
+func similarityUsesHashComments(lang string) bool {
+	switch strings.ToLower(strings.TrimSpace(lang)) {
+	case "python", "py", "shell", "sh", "bash", "zsh", "yaml", "yml", "toml":
+		return true
+	default:
+		return false
+	}
+}
+
+// similarityStripComments strips // and /* ... */ comments while respecting string literals.
+// For language-aware '#' comment handling (Python/Shell/YAML/TOML only), use similarityStripCommentsForLang.
 func similarityStripComments(raw []byte) []byte {
+	return similarityStripCommentsForLang(raw, "")
+}
+
+// similarityStripCommentsForLang strips language-appropriate comments while respecting string literals
+// so JS/TS private fields (`this.#field`), Rust attributes (`#[derive]`), and C/C++ preprocessor
+// directives (`#include`) are never truncated as comments.
+func similarityStripCommentsForLang(raw []byte, lang string) []byte {
+	allowHash := similarityUsesHashComments(lang)
+	allowSlash := !allowHash
+
 	out := make([]byte, 0, len(raw))
 	n := len(raw)
 	i := 0
@@ -855,19 +978,19 @@ func similarityStripComments(raw []byte) []byte {
 		c := raw[i]
 		switch state {
 		case stateCode:
-			if c == '/' && i+1 < n && raw[i+1] == '/' {
+			if allowSlash && c == '/' && i+1 < n && raw[i+1] == '/' {
 				out = append(out, ' ')
 				state = stateLineComment
 				i += 2
 				continue
 			}
-			if c == '/' && i+1 < n && raw[i+1] == '*' {
+			if allowSlash && c == '/' && i+1 < n && raw[i+1] == '*' {
 				out = append(out, ' ')
 				state = stateBlockComment
 				i += 2
 				continue
 			}
-			if c == '#' {
+			if allowHash && c == '#' {
 				out = append(out, ' ')
 				state = stateLineComment
 				i++

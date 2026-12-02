@@ -36,22 +36,29 @@ type layerRouteEntry struct {
 
 type layerPackageExport struct {
 	layerID  string
+	layerIdx int
 	nsNodeID string
 	pkgName  string
+	lang     string // "go" or "npm"
+	modDir   string // relative dir inside layer for nested Go modules
+	npmMain  string // optional main/module entry from package.json
 }
 
-var reGenericQuotedPath = regexp.MustCompile("['\"`](/[A-Za-z0-9_./:${}-]+)['\"`]")
+var (
+	reGenericQuotedPath = regexp.MustCompile("['\"`](/[A-Za-z0-9_./:${}-]+)['\"`]")
+	reTSNamedImport     = regexp.MustCompile(`(?m)^\s*import\s+(?:type\s+)?\{([^}]+)\}\s+from\s+['"]([^'"]+)['"]`)
+)
 
 // BuildFederatedGraph loads or builds each workspace layer's Code Knowledge Graph, merges all nodes and edges
-// into a collision-free namespaced Unified graph (<layerID>::<nodeID>), and discovers cross-layer API route
-// and shared contract/package links across repositories.
+// into a collision-free namespaced Unified graph (<layerID>::<nodeID>), runs unified PageRank & Architecture
+// Analytics, discovers cross-layer API/package/contract links, computes the ProjectMatrix, and attaches
+// cross-project APIConnections.
 func BuildFederatedGraph(ws config.Workspace, eng *Engine) (*FederatedGraphSummary, error) {
 	specs, wsBase, err := resolveFederatedLayers(ws)
 	if err != nil {
 		return nil, err
 	}
 
-	now := time.Now().UTC()
 	wsName := strings.TrimSpace(ws.Name)
 	if wsName == "" && wsBase != "" {
 		wsName = filepath.Base(wsBase)
@@ -60,6 +67,26 @@ func BuildFederatedGraph(ws config.Workspace, eng *Engine) (*FederatedGraphSumma
 		wsName = ws.ID
 	}
 
+	var wsIDs []string
+	if strings.TrimSpace(ws.ID) != "" {
+		wsIDs = []string{ws.ID}
+	}
+	return buildFederatedGraphFromSpecs(ws.ID, wsName, wsBase, wsIDs, specs, eng)
+}
+
+func buildFederatedGraphFromSpecs(
+	workspaceID string,
+	workspaceName string,
+	wsBase string,
+	workspaceIDs []string,
+	specs []federatedLayerSpec,
+	eng *Engine,
+) (*FederatedGraphSummary, error) {
+	if len(specs) == 0 {
+		return nil, errors.New("no valid layers found for federated graph")
+	}
+
+	now := time.Now().UTC()
 	layerGraphs := make([]CodeGraphSummary, 0, len(specs))
 	specByLayerID := make(map[string]federatedLayerSpec, len(specs))
 
@@ -135,7 +162,11 @@ func BuildFederatedGraph(ws config.Workspace, eng *Engine) (*FederatedGraphSumma
 		}
 	}
 
-	// Merge nodes and intra-layer edges with <layerID>::<nodeID> namespacing.
+	// Merge nodes and intra-layer edges with <layerID>::<nodeID> namespacing,
+	// and aggregate namespaced Git hotspots/co-changes for unified analytics.
+	var aggHotspots []GitHotspot
+	var aggCoChanges []CoChangePair
+
 	for _, lg := range layerGraphs {
 		totalFiles += lg.FileCount
 		for lang, count := range lg.Languages {
@@ -170,12 +201,40 @@ func BuildFederatedGraph(ws config.Workspace, eng *Engine) (*FederatedGraphSumma
 				e.Weight,
 			)
 		}
+		if lg.Analytics != nil {
+			for _, h := range lg.Analytics.Hotspots {
+				hc := h
+				if hc.NodeID != "" && !strings.Contains(hc.NodeID, "::") {
+					hc.NodeID = namespaceNodeID(lg.LayerID, hc.NodeID)
+				}
+				if hc.Subsystem != "" {
+					hc.Subsystem = lg.LayerID + "/" + hc.Subsystem
+				} else {
+					hc.Subsystem = lg.LayerID
+				}
+				aggHotspots = append(aggHotspots, hc)
+			}
+			for _, cc := range lg.Analytics.CoChanges {
+				ccc := cc
+				if ccc.FileA != "" && !strings.Contains(ccc.FileA, "::") {
+					ccc.FileA = namespaceNodeID(lg.LayerID, ccc.FileA)
+				}
+				if ccc.FileB != "" && !strings.Contains(ccc.FileB, "::") {
+					ccc.FileB = namespaceNodeID(lg.LayerID, ccc.FileB)
+				}
+				aggCoChanges = append(aggCoChanges, ccc)
+			}
+		}
 	}
 
-	// Compute cross-layer links (API routes + shared contracts/packages).
+	// Compute cross-layer links (API routes + specific cross-repo package/file imports + shared contracts).
 	crossLinks := computeCrossLayerLinks(layerGraphs, specByLayerID, unifiedNodeMap)
 	for _, link := range crossLinks {
-		addUnifiedEdge(link.FromNode, link.ToNode, link.Relation, "INFERRED", 1.0)
+		conf := "INFERRED"
+		if link.Relation == "IMPORTS" {
+			conf = "EXTRACTED"
+		}
+		addUnifiedEdge(link.FromNode, link.ToNode, link.Relation, conf, 1.0)
 	}
 
 	// Finalize unified edges and recompute node degrees.
@@ -217,13 +276,12 @@ func BuildFederatedGraph(ws config.Workspace, eng *Engine) (*FederatedGraphSumma
 		return unifiedNodes[i].ID < unifiedNodes[j].ID
 	})
 
-	godNodes := buildUnifiedGodNodes(unifiedNodes)
 	subsystems := buildUnifiedSubsystems(unifiedNodes, unifiedEdges, unifiedNodeMap)
 
 	unified := &CodeGraphSummary{
 		RootPath:              wsBase,
 		LayerID:               "unified",
-		LayerName:             wsName,
+		LayerName:             workspaceName,
 		GeneratedAt:           now,
 		FileCount:             totalFiles,
 		NodeCount:             len(unifiedNodes),
@@ -231,25 +289,174 @@ func BuildFederatedGraph(ws config.Workspace, eng *Engine) (*FederatedGraphSumma
 		SubsystemCount:        len(subsystems),
 		Languages:             unifiedLanguages,
 		Subsystems:            subsystems,
-		GodNodes:              godNodes,
+		GodNodes:              []GraphNode{},
 		Nodes:                 unifiedNodes,
 		Edges:                 unifiedEdges,
 		EstimatedTokenSavings: estimateTokenSavings(totalFiles),
 	}
+
+	// Run unified PageRank, hybrid GodNodes ranking, and full Architecture Analytics on the multi-project graph!
+	ComputePageRank(unified, defaultPageRankIterations, defaultPageRankDamping)
+	unified.GodNodes = rankGodNodesHybrid(unified.Nodes, maxGodNodes)
+	unified.Analytics = AnalyzeArchitecture(unified, aggHotspots, aggCoChanges)
 	normalizeGraphSlices(unified)
 
-	return &FederatedGraphSummary{
-		WorkspaceID:     ws.ID,
-		WorkspaceName:   wsName,
+	fed := &FederatedGraphSummary{
+		WorkspaceID:     workspaceID,
+		WorkspaceName:   workspaceName,
+		WorkspaceIDs:    workspaceIDs,
 		GeneratedAt:     now,
 		LayerCount:      len(layerGraphs),
 		TotalFiles:      totalFiles,
 		TotalNodes:      len(unifiedNodes),
 		TotalEdges:      len(unifiedEdges),
 		CrossLayerLinks: crossLinks,
+		ProjectMatrix:   []ProjectDependencyLink{},
 		Layers:          layerGraphs,
 		Unified:         unified,
-	}, nil
+	}
+
+	// Compute cross-project API connections and attach to the federated summary.
+	apiMap := AnalyzeFederatedAPIConnections(fed)
+	fed.APIConnections = &apiMap
+
+	// Build project-to-project dependency matrix across all layers/projects.
+	fed.ProjectMatrix = computeProjectMatrix(layerGraphs, crossLinks, apiMap)
+
+	return fed, nil
+}
+
+func computeProjectMatrix(
+	layers []CodeGraphSummary,
+	crossLinks []CrossLayerLink,
+	apiMap APIConnectionMap,
+) []ProjectDependencyLink {
+	if len(layers) < 2 {
+		return []ProjectDependencyLink{}
+	}
+
+	nameByLayer := make(map[string]string, len(layers))
+	for _, lg := range layers {
+		name := strings.TrimSpace(lg.LayerName)
+		if name == "" {
+			name = lg.LayerID
+		}
+		nameByLayer[lg.LayerID] = name
+	}
+
+	type pairKey struct{ from, to string }
+	type accum struct {
+		link      ProjectDependencyLink
+		endpoints map[string]bool
+		packages  map[string]bool
+	}
+	matrixMap := make(map[pairKey]*accum)
+
+	getOrCreate := func(fromLayer, toLayer string) *accum {
+		k := pairKey{from: fromLayer, to: toLayer}
+		if a, ok := matrixMap[k]; ok {
+			return a
+		}
+		fromName := nameByLayer[fromLayer]
+		if fromName == "" {
+			fromName = fromLayer
+		}
+		toName := nameByLayer[toLayer]
+		if toName == "" {
+			toName = toLayer
+		}
+		a := &accum{
+			link: ProjectDependencyLink{
+				FromLayer: fromLayer,
+				FromName:  fromName,
+				ToLayer:   toLayer,
+				ToName:    toName,
+			},
+			endpoints: make(map[string]bool),
+			packages:  make(map[string]bool),
+		}
+		matrixMap[k] = a
+		return a
+	}
+
+	for _, cl := range crossLinks {
+		if cl.FromLayer == "" || cl.ToLayer == "" || cl.FromLayer == cl.ToLayer {
+			continue
+		}
+		a := getOrCreate(cl.FromLayer, cl.ToLayer)
+		a.link.TotalLinks++
+		switch {
+		case cl.Relation == "IMPORTS":
+			a.link.ImportLinkCount++
+			if cl.Package != "" {
+				a.packages[cl.Package] = true
+			}
+		case cl.Route != "":
+			a.link.APILinkCount++
+			a.endpoints[cl.Route] = true
+		default:
+			a.link.ContractCount++
+		}
+	}
+
+	// Enrich sample endpoints from APIConnections (including method mismatches across projects).
+	for _, ep := range apiMap.Endpoints {
+		if ep.BackendLayer == "" {
+			continue
+		}
+		for _, caller := range ep.FrontendCallers {
+			if caller.Layer == "" || caller.Layer == ep.BackendLayer {
+				continue
+			}
+			a := getOrCreate(caller.Layer, ep.BackendLayer)
+			label := strings.TrimSpace(ep.Method + " " + ep.Path)
+			if label != "" {
+				a.endpoints[label] = true
+			}
+			if a.link.APILinkCount == 0 {
+				a.link.APILinkCount++
+				a.link.TotalLinks++
+			}
+		}
+	}
+
+	out := make([]ProjectDependencyLink, 0, len(matrixMap))
+	for _, a := range matrixMap {
+		if len(a.endpoints) > 0 {
+			eps := make([]string, 0, len(a.endpoints))
+			for ep := range a.endpoints {
+				eps = append(eps, ep)
+			}
+			sort.Strings(eps)
+			if len(eps) > 8 {
+				eps = eps[:8]
+			}
+			a.link.SampleEndpoints = eps
+		}
+		if len(a.packages) > 0 {
+			pkgs := make([]string, 0, len(a.packages))
+			for p := range a.packages {
+				pkgs = append(pkgs, p)
+			}
+			sort.Strings(pkgs)
+			if len(pkgs) > 8 {
+				pkgs = pkgs[:8]
+			}
+			a.link.SamplePackages = pkgs
+		}
+		out = append(out, a.link)
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].TotalLinks != out[j].TotalLinks {
+			return out[i].TotalLinks > out[j].TotalLinks
+		}
+		if out[i].FromLayer != out[j].FromLayer {
+			return out[i].FromLayer < out[j].FromLayer
+		}
+		return out[i].ToLayer < out[j].ToLayer
+	})
+	return out
 }
 
 func resolveFederatedLayers(ws config.Workspace) ([]federatedLayerSpec, string, error) {
@@ -358,16 +565,26 @@ func computeCrossLayerLinks(
 		links = append(links, l)
 	}
 
-	// 1. Index all non-UI HTTP/API route nodes across layers.
+	// 1. Index all non-UI HTTP/API route nodes, schemas, and package/module exports across layers.
 	routesByNorm := make(map[string][]layerRouteEntry)
 	schemaByBase := make(map[string][]layerPackageExport)
 	pkgExports := make(map[string]layerPackageExport) // Go module or NPM package name -> export
+	layerNodeSets := make([]map[string]GraphNode, len(layers))
+	layerSymOwners := make([]map[string][]string, len(layers)) // exported symbol -> file node IDs inside layer
 
-	for _, lg := range layers {
+	for li, lg := range layers {
 		spec := specs[lg.LayerID]
 		nodeByID := make(map[string]GraphNode, len(lg.Nodes))
+		symOwners := make(map[string][]string)
 		for _, n := range lg.Nodes {
 			nodeByID[n.ID] = n
+			if n.Kind == "file" {
+				for _, sym := range n.Symbols {
+					if sym != "" {
+						symOwners[sym] = appendUnique(symOwners[sym], n.ID)
+					}
+				}
+			}
 			if n.Kind == "route" || strings.HasPrefix(n.ID, "route:") {
 				method, rPath := parseRouteNodeEndpoint(n)
 				if rPath == "" || strings.EqualFold(method, "UI") {
@@ -389,42 +606,56 @@ func computeCrossLayerLinks(
 				base := strings.ToLower(path.Base(n.File))
 				schemaByBase[base] = append(schemaByBase[base], layerPackageExport{
 					layerID:  lg.LayerID,
+					layerIdx: li,
 					nsNodeID: namespaceNodeID(lg.LayerID, n.ID),
 					pkgName:  base,
 				})
 			}
 		}
+		layerNodeSets[li] = nodeByID
+		layerSymOwners[li] = symOwners
 
-		// Index Go module and package.json package exports for cross-repo package reference matching.
+		// Index Go modules (including nested go.mod / go.work) and package.json package exports.
 		if lg.RootPath != "" {
-			if goMod := readGoModulePath(lg.RootPath); goMod != "" {
+			goMods := discoverGoModules(lg.RootPath)
+			if len(goMods) == 0 {
+				if rootMod := readGoModulePath(lg.RootPath); rootMod != "" {
+					goMods = []goModuleInfo{{ModPath: rootMod, Dir: "."}}
+				}
+			}
+			for _, gm := range goMods {
 				targetNode := pickLayerRepresentativeNode(lg, "go")
 				if targetNode != "" {
-					pkgExports[goMod] = layerPackageExport{
+					pkgExports[gm.ModPath] = layerPackageExport{
 						layerID:  lg.LayerID,
+						layerIdx: li,
 						nsNodeID: namespaceNodeID(lg.LayerID, targetNode),
-						pkgName:  goMod,
+						pkgName:  gm.ModPath,
+						lang:     "go",
+						modDir:   gm.Dir,
 					}
 				}
 			}
-			if npmPkg := readNPMPackageName(lg.RootPath); npmPkg != "" {
+			if npmPkg, npmMain := readNPMPackageMeta(lg.RootPath); npmPkg != "" {
 				targetNode := pickLayerRepresentativeNode(lg, "typescript")
 				if targetNode != "" {
 					pkgExports[npmPkg] = layerPackageExport{
 						layerID:  lg.LayerID,
+						layerIdx: li,
 						nsNodeID: namespaceNodeID(lg.LayerID, targetNode),
 						pkgName:  npmPkg,
+						lang:     "npm",
+						npmMain:  npmMain,
 					}
 				}
 			}
 		}
-		_ = nodeByID
 	}
 
 	// Helper to link a client/caller node in srcLayer against matching backend routes in other layers.
 	matchEndpointAgainstRoutes := func(srcLayerID, srcNSNode, rawEndpoint, preferredRel string) {
 		norm := normalizeRouteTemplate(rawEndpoint)
-		if norm == "" || norm == "/" {
+		if norm == "" || norm == "/" || norm == "/api" {
 			return
 		}
 		if targets, ok := routesByNorm[norm]; ok {
@@ -453,7 +684,7 @@ func computeCrossLayerLinks(
 			return
 		}
 		for rNorm, targets := range routesByNorm {
-			if rNorm == "/" || strings.Count(rNorm, "/") < 2 {
+			if rNorm == "/" || rNorm == "/api" || strings.Count(rNorm, "/") < 2 {
 				continue
 			}
 			if strings.HasPrefix(norm, rNorm+"/") || strings.HasPrefix(rNorm, norm+"/") {
@@ -475,12 +706,9 @@ func computeCrossLayerLinks(
 	}
 
 	// 2. Match route nodes, CALLS/REFERENCES edges, source-level API calls, and shared packages/contracts.
-	for _, lg := range layers {
+	for li, lg := range layers {
 		spec := specs[lg.LayerID]
-		nodeByID := make(map[string]GraphNode, len(lg.Nodes))
-		for _, n := range lg.Nodes {
-			nodeByID[n.ID] = n
-		}
+		nodeByID := layerNodeSets[li]
 
 		// 2a. Match existing CALLS / REFERENCES edges targeting route-like nodes.
 		for _, e := range lg.Edges {
@@ -554,21 +782,33 @@ func computeCrossLayerLinks(
 					matchEndpointAgainstRoutes(lg.LayerID, srcNS, endpoint, "CALLS")
 				}
 
-				// Extract cross-repo package imports (Go modules / NPM packages).
+				// Extract cross-repo package imports (Go modules / NPM packages) with specific target resolution.
 				if len(pkgExports) > 0 {
+					namedBySpec := extractTSNamedImportsBySpec(n.Language, raw)
 					for _, imp := range extractCrossLayerImports(n.Language, raw) {
 						for pkgName, exp := range pkgExports {
 							if exp.layerID == lg.LayerID {
 								continue
 							}
 							if imp == pkgName || strings.HasPrefix(imp, pkgName+"/") {
-								addLink(CrossLayerLink{
-									FromLayer: lg.LayerID,
-									FromNode:  srcNS,
-									ToLayer:   exp.layerID,
-									ToNode:    exp.nsNodeID,
-									Relation:  "IMPORTS",
-								})
+								targets := resolveCrossLayerImportTargets(
+									imp,
+									exp,
+									layers[exp.layerIdx],
+									layerNodeSets[exp.layerIdx],
+									layerSymOwners[exp.layerIdx],
+									namedBySpec[imp],
+								)
+								for _, toNS := range targets {
+									addLink(CrossLayerLink{
+										FromLayer: lg.LayerID,
+										FromNode:  srcNS,
+										ToLayer:   exp.layerID,
+										ToNode:    toNS,
+										Relation:  "IMPORTS",
+										Package:   pkgName,
+									})
+								}
 							}
 						}
 					}
@@ -627,38 +867,168 @@ func computeCrossLayerLinks(
 	return links
 }
 
-func extractCrossLayerEndpoints(raw []byte, routesByNorm map[string][]layerRouteEntry) []string {
-	if len(routesByNorm) == 0 {
-		return nil
+func resolveCrossLayerImportTargets(
+	imp string,
+	exp layerPackageExport,
+	targetLayer CodeGraphSummary,
+	targetNodes map[string]GraphNode,
+	targetSymOwners map[string][]string,
+	importedSymbols []string,
+) []string {
+	subPath := ""
+	if strings.HasPrefix(imp, exp.pkgName+"/") {
+		subPath = strings.Trim(strings.TrimPrefix(imp, exp.pkgName+"/"), "/")
 	}
-	text := string(raw)
-	seen := make(map[string]struct{})
-	out := make([]string, 0)
 
-	// Always pick up /api/... literals via the parser's TS/JS regex.
-	for _, m := range reTSAPIURL.FindAllStringSubmatch(text, -1) {
-		if len(m) > 1 {
-			ep := normalizeAPIPath(m[1])
-			if _, ok := seen[ep]; !ok {
-				seen[ep] = struct{}{}
-				out = append(out, ep)
+	if exp.lang == "go" {
+		targetDir := exp.modDir
+		if targetDir == "" {
+			targetDir = "."
+		}
+		if subPath != "" {
+			if targetDir == "." {
+				targetDir = subPath
+			} else {
+				targetDir = strings.TrimPrefix(path.Clean(path.Join(targetDir, subPath)), "./")
+			}
+		}
+		pkgNodeID := "pkg:" + targetDir
+		if _, ok := targetNodes[pkgNodeID]; ok {
+			return []string{namespaceNodeID(exp.layerID, pkgNodeID)}
+		}
+		// Match first non-test Go file inside targetDir if pkg node wasn't present.
+		for _, n := range targetLayer.Nodes {
+			if n.Kind == "file" && n.Language == "go" && n.File != "" && !isTestFile(n.File) && path.Dir(n.File) == targetDir {
+				return []string{namespaceNodeID(exp.layerID, n.ID)}
+			}
+		}
+		return []string{exp.nsNodeID}
+	}
+
+	// NPM / TypeScript / JavaScript specific target resolution:
+	// 1. Subpath import (e.g. `@acme/ui/button` -> `src/button.ts` or `button.ts` or `src/button/index.ts`).
+	if subPath != "" {
+		prefixes := []string{"", "src", "lib", "packages"}
+		exts := []string{"", ".ts", ".tsx", ".js", ".jsx", ".mjs", "/index.ts", "/index.tsx", "/index.js"}
+		for _, pfx := range prefixes {
+			base := subPath
+			if pfx != "" {
+				base = path.Join(pfx, subPath)
+			}
+			for _, ext := range exts {
+				cand := strings.TrimPrefix(path.Clean(base+ext), "./")
+				if _, ok := targetNodes[cand]; ok {
+					return []string{namespaceNodeID(exp.layerID, cand)}
+				}
 			}
 		}
 	}
 
-	// Also match any quoted path literal that resolves to a known route in another layer.
-	for _, m := range reGenericQuotedPath.FindAllStringSubmatch(text, -1) {
-		if len(m) <= 1 {
+	// 2. Named symbol import (e.g. `import { OrderButton } from '@acme/ui'` -> `ui-lib::src/button.ts`).
+	if len(importedSymbols) > 0 && len(targetSymOwners) > 0 {
+		var matched []string
+		for _, sym := range importedSymbols {
+			if owners := targetSymOwners[sym]; len(owners) == 1 {
+				matched = appendUnique(matched, namespaceNodeID(exp.layerID, owners[0]))
+			}
+		}
+		if len(matched) > 0 {
+			sort.Strings(matched)
+			return matched
+		}
+	}
+
+	// 3. package.json main/module entrypoint or src/index.ts barrel.
+	entryCandidates := []string{}
+	if exp.npmMain != "" {
+		cleanMain := strings.TrimPrefix(path.Clean(filepath.ToSlash(exp.npmMain)), "./")
+		entryCandidates = append(entryCandidates, cleanMain)
+		if strings.HasSuffix(cleanMain, ".js") {
+			stem := strings.TrimSuffix(cleanMain, ".js")
+			entryCandidates = append(entryCandidates, stem+".ts", stem+".tsx")
+		}
+	}
+	entryCandidates = append(entryCandidates, "src/index.ts", "src/index.tsx", "src/index.js", "index.ts", "index.js")
+	for _, c := range entryCandidates {
+		if _, ok := targetNodes[c]; ok {
+			return []string{namespaceNodeID(exp.layerID, c)}
+		}
+	}
+
+	return []string{exp.nsNodeID}
+}
+
+func extractTSNamedImportsBySpec(lang string, raw []byte) map[string][]string {
+	if lang != "typescript" && lang != "javascript" {
+		return nil
+	}
+	out := make(map[string][]string)
+	for _, m := range reTSNamedImport.FindAllStringSubmatch(string(raw), -1) {
+		if len(m) < 3 {
 			continue
 		}
-		ep := normalizeAPIPath(m[1])
-		if _, dup := seen[ep]; dup {
+		spec := strings.TrimSpace(m[2])
+		if spec == "" || strings.HasPrefix(spec, ".") {
 			continue
 		}
-		norm := normalizeRouteTemplate(ep)
-		if _, ok := routesByNorm[norm]; ok {
-			seen[ep] = struct{}{}
-			out = append(out, ep)
+		for _, item := range strings.Split(m[1], ",") {
+			item = strings.TrimSpace(item)
+			item = strings.TrimPrefix(item, "type ")
+			if asIdx := strings.Index(item, " as "); asIdx >= 0 {
+				item = strings.TrimSpace(item[:asIdx])
+			}
+			if item != "" {
+				out[spec] = appendUnique(out[spec], item)
+			}
+		}
+	}
+	return out
+}
+
+func extractCrossLayerEndpoints(raw []byte, routesByNorm map[string][]layerRouteEntry) []string {
+	if len(routesByNorm) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	out := make([]string, 0)
+
+	lines := strings.Split(string(raw), "\n")
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.Contains(trimmed, ".startsWith(") || isTSBackendRouteLine(trimmed) {
+			continue
+		}
+
+		// Always pick up /api/... literals via the parser's TS/JS regex.
+		for _, m := range reTSAPIURL.FindAllStringSubmatch(trimmed, -1) {
+			if len(m) > 1 {
+				ep := normalizeAPIPath(m[1])
+				if ep != "/" && ep != "/api" {
+					if _, ok := seen[ep]; !ok {
+						seen[ep] = struct{}{}
+						out = append(out, ep)
+					}
+				}
+			}
+		}
+
+		// Also match any quoted path literal that resolves to a known route in another layer.
+		for _, m := range reGenericQuotedPath.FindAllStringSubmatch(trimmed, -1) {
+			if len(m) <= 1 {
+				continue
+			}
+			ep := normalizeAPIPath(m[1])
+			if ep == "/" || ep == "/api" {
+				continue
+			}
+			if _, dup := seen[ep]; dup {
+				continue
+			}
+			norm := normalizeRouteTemplate(ep)
+			if _, ok := routesByNorm[norm]; ok {
+				seen[ep] = struct{}{}
+				out = append(out, ep)
+			}
 		}
 	}
 	return out
@@ -694,17 +1064,32 @@ func extractCrossLayerImports(lang string, raw []byte) []string {
 }
 
 func readNPMPackageName(rootPath string) string {
+	name, _ := readNPMPackageMeta(rootPath)
+	return name
+}
+
+func readNPMPackageMeta(rootPath string) (name, mainEntry string) {
 	raw, err := os.ReadFile(filepath.Join(rootPath, "package.json"))
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	var pkg struct {
-		Name string `json:"name"`
+		Name   string `json:"name"`
+		Main   string `json:"main"`
+		Module string `json:"module"`
+		Source string `json:"source"`
 	}
 	if err := json.Unmarshal(raw, &pkg); err != nil {
-		return ""
+		return "", ""
 	}
-	return strings.TrimSpace(pkg.Name)
+	entry := strings.TrimSpace(pkg.Source)
+	if entry == "" {
+		entry = strings.TrimSpace(pkg.Module)
+	}
+	if entry == "" {
+		entry = strings.TrimSpace(pkg.Main)
+	}
+	return strings.TrimSpace(pkg.Name), entry
 }
 
 func pickLayerRepresentativeNode(lg CodeGraphSummary, preferLang string) string {

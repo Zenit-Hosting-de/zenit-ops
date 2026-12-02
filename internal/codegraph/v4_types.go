@@ -24,17 +24,21 @@ type GQLResult struct {
 	Error       string      `json:"error,omitempty"`
 }
 
-// ContractLink maps a Frontend API call to its Backend route handler (or flags a broken/unused contract).
+// ContractLink maps a Frontend API call to its Backend route handler (or flags a method mismatch/broken/unused contract).
 type ContractLink struct {
-	Status       string `json:"status"` // "matched", "broken_frontend_call", "unused_backend_route"
-	Method       string `json:"method,omitempty"`
-	Route        string `json:"route"`
-	FrontendFile string `json:"frontendFile,omitempty"`
-	BackendRoute string `json:"backendRoute,omitempty"`
-	BackendFile  string `json:"backendFile,omitempty"`
-	BackendLine  int    `json:"backendLine,omitempty"`
-	Handler      string `json:"handler,omitempty"`
-	Detail       string `json:"detail,omitempty"`
+	Status        string   `json:"status"` // "matched", "method_mismatch", "broken_frontend_call", "unused_backend_route"
+	Method        string   `json:"method,omitempty"`
+	BackendMethod string   `json:"backendMethod,omitempty"`
+	Route         string   `json:"route"`
+	FrontendFile  string   `json:"frontendFile,omitempty"`
+	FrontendLine  int      `json:"frontendLine,omitempty"`
+	BackendRoute  string   `json:"backendRoute,omitempty"`
+	BackendFile   string   `json:"backendFile,omitempty"`
+	BackendLine   int      `json:"backendLine,omitempty"`
+	Handler       string   `json:"handler,omitempty"`
+	QueryParams   []string `json:"queryParams,omitempty"`
+	ResponseType  string   `json:"responseType,omitempty"`
+	Detail        string   `json:"detail,omitempty"`
 }
 
 // ContractDriftReport summarizes Frontend<->Backend API contract alignment across a repository or federated graph.
@@ -42,10 +46,12 @@ type ContractDriftReport struct {
 	TotalBackendRoutes  int            `json:"totalBackendRoutes"`
 	TotalFrontendCalls  int            `json:"totalFrontendCalls"`
 	MatchedCount        int            `json:"matchedCount"`
+	MethodMismatchCount int            `json:"methodMismatchCount"`
 	BrokenCallCount     int            `json:"brokenCallCount"`
 	UnusedRouteCount    int            `json:"unusedRouteCount"`
 	CoveragePercent     int            `json:"coveragePercent"` // 0-100
 	HealthGrade         string         `json:"healthGrade"`     // A-F
+	MethodMismatches    []ContractLink `json:"methodMismatches"`
 	BrokenCalls         []ContractLink `json:"brokenCalls"`
 	UnusedRoutes        []ContractLink `json:"unusedRoutes"`
 	MatchedContracts    []ContractLink `json:"matchedContracts"`

@@ -197,7 +197,7 @@ type WatcherStatus struct {
 	CacheHitRate    int        `json:"cacheHitRate"`
 }
 
-// CrossLayerLink links a frontend/client node in one layer to a backend/API node in another layer.
+// CrossLayerLink links a frontend/client node in one layer to a backend/API or shared package node in another layer.
 type CrossLayerLink struct {
 	FromLayer string `json:"fromLayer"`
 	FromNode  string `json:"fromNode"`
@@ -205,18 +205,38 @@ type CrossLayerLink struct {
 	ToNode    string `json:"toNode"`
 	Relation  string `json:"relation"`
 	Route     string `json:"route,omitempty"`
+	Package   string `json:"package,omitempty"`
 }
 
-// FederatedGraphSummary aggregates graphs across all layers of a multi-repo workspace plus cross-layer links.
+// ProjectDependencyLink summarizes all directed cross-project / cross-layer dependencies
+// from one project/layer to another (API calls, shared package imports, and contract links).
+type ProjectDependencyLink struct {
+	FromLayer       string   `json:"fromLayer"`
+	FromName        string   `json:"fromName"`
+	ToLayer         string   `json:"toLayer"`
+	ToName          string   `json:"toName"`
+	TotalLinks      int      `json:"totalLinks"`
+	APILinkCount    int      `json:"apiLinkCount"`
+	ImportLinkCount int      `json:"importLinkCount"`
+	ContractCount   int      `json:"contractCount"`
+	SampleEndpoints []string `json:"sampleEndpoints,omitempty"`
+	SamplePackages  []string `json:"samplePackages,omitempty"`
+}
+
+// FederatedGraphSummary aggregates graphs across all layers of a multi-repo workspace or multi-workspace
+// selection plus cross-layer links, project dependency matrix, unified analytics, and API connections.
 type FederatedGraphSummary struct {
-	WorkspaceID     string             `json:"workspaceId"`
-	WorkspaceName   string             `json:"workspaceName"`
-	GeneratedAt     time.Time          `json:"generatedAt"`
-	LayerCount      int                `json:"layerCount"`
-	TotalFiles      int                `json:"totalFiles"`
-	TotalNodes      int                `json:"totalNodes"`
-	TotalEdges      int                `json:"totalEdges"`
-	CrossLayerLinks []CrossLayerLink   `json:"crossLayerLinks"`
-	Layers          []CodeGraphSummary `json:"layers"`
-	Unified         *CodeGraphSummary  `json:"unified,omitempty"`
+	WorkspaceID     string                  `json:"workspaceId"`
+	WorkspaceName   string                  `json:"workspaceName"`
+	WorkspaceIDs    []string                `json:"workspaceIds,omitempty"`
+	GeneratedAt     time.Time               `json:"generatedAt"`
+	LayerCount      int                     `json:"layerCount"`
+	TotalFiles      int                     `json:"totalFiles"`
+	TotalNodes      int                     `json:"totalNodes"`
+	TotalEdges      int                     `json:"totalEdges"`
+	CrossLayerLinks []CrossLayerLink        `json:"crossLayerLinks"`
+	ProjectMatrix   []ProjectDependencyLink `json:"projectMatrix"`
+	APIConnections  *APIConnectionMap       `json:"apiConnections,omitempty"`
+	Layers          []CodeGraphSummary      `json:"layers"`
+	Unified         *CodeGraphSummary       `json:"unified,omitempty"`
 }

@@ -13,7 +13,7 @@ import (
 
 const (
 	cacheFileName      = "cache.json"
-	cacheSchemaVersion = 2
+	cacheSchemaVersion = 3
 )
 
 type cachedFileEntry struct {

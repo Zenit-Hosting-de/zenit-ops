@@ -625,9 +625,10 @@ func impactBuildCommands(report ImpactReport) []string {
 	hasRust := false
 
 	inspectNode := func(n GraphNode, isTest bool) {
+		_, rawID := splitFederatedNodeID(n.ID)
 		f := filepath.ToSlash(n.File)
-		if f == "" && n.Kind != "route" && !strings.HasPrefix(n.ID, "pkg:") {
-			f = filepath.ToSlash(n.ID)
+		if f == "" && n.Kind != "route" && n.Kind != "package" && !strings.HasPrefix(rawID, "pkg:") {
+			f = filepath.ToSlash(rawID)
 		}
 		lower := strings.ToLower(f)
 

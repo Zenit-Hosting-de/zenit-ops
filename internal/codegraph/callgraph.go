@@ -22,6 +22,20 @@ func resolveCallAndTestEdges(
 	nodeMap map[string]GraphNode,
 	addEdge func(from, to, relation, confidence string),
 ) {
+	var mods []goModuleInfo
+	if goModule != "" {
+		mods = []goModuleInfo{{ModPath: goModule, Dir: "."}}
+	}
+	resolveCallAndTestEdgesWithContext(files, mods, nil, nodeMap, addEdge)
+}
+
+func resolveCallAndTestEdgesWithContext(
+	files []*parsedFile,
+	goModules []goModuleInfo,
+	tsConfigs []tsConfigInfo,
+	nodeMap map[string]GraphNode,
+	addEdge func(from, to, relation, confidence string),
+) {
 	if len(files) == 0 || addEdge == nil {
 		return
 	}
@@ -32,9 +46,10 @@ func resolveCallAndTestEdges(
 	// Go symbol indexes
 	goPkgNameByDir := make(map[string]string)
 	goNonTestDirFiles := make(map[string][]*parsedFile)
-	goSymOwner := make(map[string]string)      // pkgDir::ExportedSym -> relPath
-	goLocalSymOwner := make(map[string]string) // pkgDir::Sym -> relPath
-	goTypeOwner := make(map[string]string)     // pkgDir::ExportedType -> relPath
+	goSymOwner := make(map[string]string)                      // pkgDir::ExportedSym -> relPath
+	goLocalSymOwner := make(map[string]string)                 // pkgDir::Sym -> relPath
+	goTypeOwner := make(map[string]string)                     // pkgDir::ExportedType -> relPath
+	goPkgStructFields := make(map[string]map[string]map[string]string) // pkgDir -> structName -> fieldName -> fieldType
 	goUniqueTypeOwner := make(map[string]string)
 	goUniqueFuncOwner := make(map[string]string)
 
@@ -72,6 +87,22 @@ func resolveCallAndTestEdges(
 				continue
 			}
 			goNonTestDirFiles[pf.PackageDir] = append(goNonTestDirFiles[pf.PackageDir], pf)
+
+			if len(pf.StructFields) > 0 {
+				pkgMap := goPkgStructFields[pf.PackageDir]
+				if pkgMap == nil {
+					pkgMap = make(map[string]map[string]string)
+					goPkgStructFields[pf.PackageDir] = pkgMap
+				}
+				for sName, fields := range pf.StructFields {
+					if pkgMap[sName] == nil {
+						pkgMap[sName] = make(map[string]string, len(fields))
+					}
+					for fName, fType := range fields {
+						pkgMap[sName][fName] = fType
+					}
+				}
+			}
 
 			if len(pf.SymbolDefs) > 0 {
 				for _, sd := range pf.SymbolDefs {
@@ -225,6 +256,28 @@ func resolveCallAndTestEdges(
 		return true
 	}
 
+	// Precompute merged package-level Go import alias maps so cross-file struct fields
+	// (e.g. Server defined in server.go with field `store *orders.OrderStore`, accessed in handlers.go)
+	// resolve cleanly even when handlers.go doesn't directly import `orders`.
+	goPkgMergedAliases := make(map[string]map[string]string)
+	for _, pf := range files {
+		if pf.Language != "go" {
+			continue
+		}
+		fileAliases := buildGoImportAliasMapMulti(pf, goModules, goPkgNameByDir)
+		if len(fileAliases) == 0 {
+			continue
+		}
+		if goPkgMergedAliases[pf.PackageDir] == nil {
+			goPkgMergedAliases[pf.PackageDir] = make(map[string]string, len(fileAliases))
+		}
+		for k, v := range fileAliases {
+			if _, exists := goPkgMergedAliases[pf.PackageDir][k]; !exists {
+				goPkgMergedAliases[pf.PackageDir][k] = v
+			}
+		}
+	}
+
 	// Pass 2: Emit CALLS, INJECTS, USES_TYPE, and TESTS edges per file.
 	for _, pf := range files {
 		isTest := pf.IsTest || isTestFile(pf.RelPath)
@@ -235,7 +288,19 @@ func resolveCallAndTestEdges(
 
 		switch pf.Language {
 		case "go":
-			pkgAliasToDir := buildGoImportAliasMap(pf, goModule, goPkgNameByDir)
+			pkgAliasToDir := buildGoImportAliasMapMulti(pf, goModules, goPkgNameByDir)
+			pkgStructFields := goPkgStructFields[pf.PackageDir]
+			pkgMergedAliases := goPkgMergedAliases[pf.PackageDir]
+
+			resolvePkgAlias := func(alias string) (string, bool) {
+				if dir, ok := pkgAliasToDir[alias]; ok {
+					return dir, true
+				}
+				if dir, ok := pkgMergedAliases[alias]; ok {
+					return dir, true
+				}
+				return "", false
+			}
 
 			// CALLS
 			for _, call := range pf.Calls {
@@ -245,6 +310,7 @@ func resolveCallAndTestEdges(
 				if dot := strings.IndexByte(call, '.'); dot > 0 {
 					lhs := call[:dot]
 					rhs := call[dot+1:]
+					// 1) Package-qualified call: `pkg.Func` or `pkg.Type.Method`
 					if targetDir, ok := pkgAliasToDir[lhs]; ok {
 						if owner := lookupUniqueOwner(goSymOwner, targetDir+"::"+rhs); owner != "" {
 							emitCapped(emittedCalls, maxCallsEdgesPerFile, pf.RelPath, owner, "CALLS", "EXTRACTED")
@@ -256,8 +322,39 @@ func resolveCallAndTestEdges(
 							continue
 						}
 					}
+					// 2) Cross-file struct field call: `StructType.field.Method`
+					if secondDot := strings.IndexByte(rhs, '.'); secondDot > 0 && pkgStructFields != nil {
+						fieldName := rhs[:secondDot]
+						methodName := rhs[secondDot+1:]
+						if fields := pkgStructFields[lhs]; fields != nil {
+							if fieldType := fields[fieldName]; fieldType != "" {
+								if ftDot := strings.IndexByte(fieldType, '.'); ftDot > 0 {
+									fPkg := fieldType[:ftDot]
+									fType := fieldType[ftDot+1:]
+									if targetDir, ok := resolvePkgAlias(fPkg); ok {
+										if owner := lookupUniqueOwner(goSymOwner, targetDir+"::"+fType+"."+methodName); owner != "" {
+											emitCapped(emittedCalls, maxCallsEdgesPerFile, pf.RelPath, owner, "CALLS", "EXTRACTED")
+											continue
+										}
+										if dirFiles := goNonTestDirFiles[targetDir]; len(dirFiles) == 1 {
+											emitCapped(emittedCalls, maxCallsEdgesPerFile, pf.RelPath, dirFiles[0].RelPath, "CALLS", "EXTRACTED")
+											continue
+										}
+									}
+								} else if owner := lookupUniqueOwner(goLocalSymOwner, pf.PackageDir+"::"+fieldType+"."+methodName); owner != "" {
+									emitCapped(emittedCalls, maxCallsEdgesPerFile, pf.RelPath, owner, "CALLS", "EXTRACTED")
+									continue
+								}
+							}
+						}
+					}
+					// 3) Same-package receiver method call: `Server.HandleFoo`
 					if owner := lookupUniqueOwner(goLocalSymOwner, pf.PackageDir+"::"+call); owner != "" {
-						emitCapped(emittedCalls, maxCallsEdgesPerFile, pf.RelPath, owner, "CALLS", "INFERRED")
+						conf := "INFERRED"
+						if len(lhs) > 0 && lhs[0] >= 'A' && lhs[0] <= 'Z' {
+							conf = "EXTRACTED"
+						}
+						emitCapped(emittedCalls, maxCallsEdgesPerFile, pf.RelPath, owner, "CALLS", conf)
 					}
 				} else {
 					if owner := lookupUniqueOwner(goLocalSymOwner, pf.PackageDir+"::"+call); owner != "" {
@@ -300,7 +397,7 @@ func resolveCallAndTestEdges(
 				if _, ok := fileSet[stemTarget]; ok {
 					emitCapped(emittedTests, maxTestsEdgesPerFile, pf.RelPath, stemTarget, "TESTS", "EXTRACTED")
 				}
-				// Link same-package production files whose symbols are called or referenced by this test
+				// Link same-package production files whose symbols or receiver methods are called or referenced by this test
 				for _, call := range pf.Calls {
 					if len(emittedTests) >= maxTestsEdgesPerFile {
 						break
@@ -310,7 +407,11 @@ func resolveCallAndTestEdges(
 						if targetDir, ok := pkgAliasToDir[lhs]; ok && targetDir == pf.PackageDir {
 							if owner := lookupUniqueOwner(goSymOwner, pf.PackageDir+"::"+rhs); owner != "" {
 								emitCapped(emittedTests, maxTestsEdgesPerFile, pf.RelPath, owner, "TESTS", "EXTRACTED")
+								continue
 							}
+						}
+						if owner := lookupUniqueOwner(goLocalSymOwner, pf.PackageDir+"::"+call); owner != "" {
+							emitCapped(emittedTests, maxTestsEdgesPerFile, pf.RelPath, owner, "TESTS", "EXTRACTED")
 						}
 					} else {
 						if owner := lookupUniqueOwner(goLocalSymOwner, pf.PackageDir+"::"+call); owner != "" {
@@ -337,7 +438,7 @@ func resolveCallAndTestEdges(
 			}
 
 		case "typescript", "javascript":
-			importedFiles := resolveAllTSImports(pf, fileSet)
+			importedFiles := resolveAllTSImportsWithConfigs(pf, fileSet, tsConfigs)
 
 			// INJECTS (Angular DI)
 			for _, svc := range pf.Injects {
@@ -526,10 +627,43 @@ func resolveGoImportDir(imp, goModule string) string {
 	return ""
 }
 
+func resolveGoImportDirMulti(imp string, goModules []goModuleInfo) string {
+	if imp == "" || len(goModules) == 0 {
+		return ""
+	}
+	for _, m := range goModules {
+		if m.ModPath == "" {
+			continue
+		}
+		if imp == m.ModPath {
+			if m.Dir == "" || m.Dir == "." {
+				return "."
+			}
+			return m.Dir
+		}
+		if strings.HasPrefix(imp, m.ModPath+"/") {
+			sub := strings.TrimPrefix(imp, m.ModPath+"/")
+			if m.Dir == "" || m.Dir == "." {
+				return sub
+			}
+			return strings.TrimPrefix(path.Clean(path.Join(m.Dir, sub)), "./")
+		}
+	}
+	return ""
+}
+
 func buildGoImportAliasMap(pf *parsedFile, goModule string, goPkgNameByDir map[string]string) map[string]string {
+	var mods []goModuleInfo
+	if goModule != "" {
+		mods = []goModuleInfo{{ModPath: goModule, Dir: "."}}
+	}
+	return buildGoImportAliasMapMulti(pf, mods, goPkgNameByDir)
+}
+
+func buildGoImportAliasMapMulti(pf *parsedFile, goModules []goModuleInfo, goPkgNameByDir map[string]string) map[string]string {
 	aliases := make(map[string]string, len(pf.Imports))
 	for _, imp := range pf.Imports {
-		targetDir := resolveGoImportDir(imp, goModule)
+		targetDir := resolveGoImportDirMulti(imp, goModules)
 		if targetDir == "" {
 			continue
 		}
@@ -540,7 +674,7 @@ func buildGoImportAliasMap(pf *parsedFile, goModule string, goPkgNameByDir map[s
 		aliases[pkgName] = targetDir
 	}
 	for alias, imp := range pf.ImportAliases {
-		if targetDir := resolveGoImportDir(imp, goModule); targetDir != "" {
+		if targetDir := resolveGoImportDirMulti(imp, goModules); targetDir != "" {
 			aliases[alias] = targetDir
 		}
 	}
@@ -548,13 +682,17 @@ func buildGoImportAliasMap(pf *parsedFile, goModule string, goPkgNameByDir map[s
 }
 
 func resolveAllTSImports(pf *parsedFile, fileSet map[string]*parsedFile) []string {
+	return resolveAllTSImportsWithConfigs(pf, fileSet, nil)
+}
+
+func resolveAllTSImportsWithConfigs(pf *parsedFile, fileSet map[string]*parsedFile, tsConfigs []tsConfigInfo) []string {
 	if len(pf.Imports) == 0 {
 		return nil
 	}
 	seen := make(map[string]bool, len(pf.Imports))
 	out := make([]string, 0, len(pf.Imports))
 	for _, imp := range pf.Imports {
-		target := resolveTSImport(pf.RelPath, imp, fileSet)
+		target := resolveTSImportWithConfigs(pf.RelPath, imp, fileSet, tsConfigs)
 		if target != "" && target != pf.RelPath && !seen[target] {
 			seen[target] = true
 			out = append(out, target)

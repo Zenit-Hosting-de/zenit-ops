@@ -18,16 +18,37 @@ const contractMaxReadBytes = 512 * 1024
 var (
 	// Matches quoted or template-literal API URLs starting with /api/, including query strings and ${...} expressions.
 	reContractAPIURL = regexp.MustCompile("['\"`](/api/[^'\"`\\s\\r\\n]+)['\"`]")
+	// Matches quoted or template-literal non-/api/ recognized API endpoints (/v1/, /v2/, /graphql, /auth/, /ws, /health, etc.).
+	reContractExtendedAPIURL = regexp.MustCompile("['\"`](/(?:(?:v[0-9]+|auth|rpc|trpc|oauth|webhooks?)/[^'\"`\\s\\r\\n]+|(?:graphql|ws|health|healthz|ready|readyz|metrics)(?:[/?#][^'\"`\\s\\r\\n]*)?))['\"`]")
 	// Matches HTTP client calls with explicit verb on the same line, e.g. http.get<T>('/api/...') or .post(`/api/...`).
-	reContractHTTPMethod = regexp.MustCompile(`(?i)\b(?:http|client|axios|api)\s*\.\s*(get|post|put|patch|delete|head|options)\b`)
+	reContractHTTPMethod = regexp.MustCompile(`(?i)\b(?:http|httpClient|client|axios|api|apiClient)\s*\.\s*(get|post|put|patch|delete|head|options)\b`)
 	// Matches fetch(..., { method: 'POST' }) style verb declarations.
 	reContractFetchMethod = regexp.MustCompile(`(?i)\bmethod\s*:\s*['"](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)['"]`)
 	// Matches trailing query-string template variables appended directly to a segment, e.g. /api/fs/browse${q} or ${qs}.
 	reContractTrailingQueryVar = regexp.MustCompile(`([A-Za-z0-9_-])\$\{(?:q|qs|query|queryString|params|search|suffix)[^}]*\}$`)
+	// Matches inline query string keys like ?search=...&limit=...
+	reContractInlineQueryParam = regexp.MustCompile(`[?&]([A-Za-z_][A-Za-z0-9_-]*)=`)
+	// Matches buildQuery({ ... }) or params: { ... } helper object literals.
+	reContractQueryObjCall = regexp.MustCompile(`(?:\bbuildQuery\s*\(|\bparams\s*:|\bsearchParams\s*:)\s*\{([^}]{1,400})\}`)
+	// Matches URLSearchParams / HttpParams .set('key', ...) or .append('key', ...)
+	reContractParamsSetCall = regexp.MustCompile(`\.(?:set|append)\s*\(\s*['"]([A-Za-z_][A-Za-z0-9_-]*)['"]`)
+	// Matches object literal key entries like `search: val` or shorthand `limit,`
+	reContractObjKey = regexp.MustCompile(`(?:^|,)\s*['"]?([A-Za-z_][A-Za-z0-9_-]*)['"]?\s*(?::|,|$)`)
+	// Matches HTTP client call with generic response type, e.g. http.get<MyDTO>(
+	reContractHTTPGenericStart = regexp.MustCompile(`(?i)\b(?:http|httpClient|client|axios|api|apiClient)\s*\.\s*(?:get|post|put|patch|delete|head|options)\s*<`)
+	// Matches enclosing method signature return type Observable<T> or Promise<T>
+	reContractReturnTypeHint = regexp.MustCompile(`:\s*(?:Observable|Promise)\s*<([^>\n]{1,120})>`)
+	// Matches recognized versioned API path prefix /v1/, /v2/, etc.
+	reContractVersionPrefix = regexp.MustCompile(`^/v[0-9]+(?:/|$)`)
+	// Matches payload variable passed as 2nd argument to post/put/patch(url, payload)
+	reContractPayloadVar = regexp.MustCompile(`(?i)\.(?:post|put|patch)\s*(?:<[^>]*>)?\s*\(\s*['"` + "`" + `][^'"` + "`" + `]+['"` + "`" + `]\s*,\s*([A-Za-z_$][A-Za-z0-9_$]*)`)
+	// Matches typed parameter declaration like `payload: CreateOrderReq`
+	reContractParamDecl = regexp.MustCompile(`\b([A-Za-z_$][A-Za-z0-9_$]*)\s*\??\s*:\s*([A-Z][A-Za-z0-9_<>\[\] |&]*)`)
 )
 
 type contractBackendRoute struct {
 	nodeID       string
+	layer        string
 	method       string
 	rawPath      string
 	normPath     string
@@ -40,17 +61,53 @@ type contractBackendRoute struct {
 
 type contractFrontendCall struct {
 	frontendFile string
+	layer        string
+	line         int
 	method       string // optional inferred method ("" if unknown)
 	rawURL       string
 	normPath     string
+	queryParams  []string
+	responseType string
+	requestType  string
 }
 
-// AnalyzeContractDrift detects alignment, broken frontend API calls, and unused backend routes
-// between Frontend TS/JS callers and Backend HTTP route nodes in a Code Knowledge Graph.
+func contractIsRecognizedAPIPath(normPath string) bool {
+	p := strings.ToLower(strings.TrimSpace(normPath))
+	if p == "" || p == "/" {
+		return false
+	}
+	if strings.HasPrefix(p, "/api/") || reContractVersionPrefix.MatchString(p) {
+		return true
+	}
+	for _, exactOrPrefix := range []string{
+		"/graphql",
+		"/auth",
+		"/ws",
+		"/health",
+		"/healthz",
+		"/ready",
+		"/readyz",
+		"/metrics",
+		"/rpc",
+		"/trpc",
+		"/oauth",
+		"/webhook",
+		"/webhooks",
+	} {
+		if p == exactOrPrefix || strings.HasPrefix(p, exactOrPrefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// AnalyzeContractDrift detects alignment, HTTP method mismatches, broken frontend API calls,
+// and unused backend routes between Frontend TS/JS callers and Backend HTTP route nodes in a Code Knowledge Graph.
 func AnalyzeContractDrift(g *CodeGraphSummary, rootPath string) ContractDriftReport {
 	report := ContractDriftReport{
 		CoveragePercent:  100,
 		HealthGrade:      "A",
+		MethodMismatches: []ContractLink{},
 		BrokenCalls:      []ContractLink{},
 		UnusedRoutes:     []ContractLink{},
 		MatchedContracts: []ContractLink{},
@@ -79,14 +136,14 @@ func AnalyzeContractDrift(g *CodeGraphSummary, rootPath string) ContractDriftRep
 
 	// 1. Collect all non-UI backend HTTP route nodes.
 	allHTTPRoutes := make([]contractBackendRoute, 0)
-	hasAPIPrefixRoutes := false
+	hasRecognizedAPIRoutes := false
 	for _, n := range g.Nodes {
 		br, ok := contractParseBackendRoute(n)
 		if !ok {
 			continue
 		}
-		if strings.HasPrefix(br.normPath, "/api/") {
-			hasAPIPrefixRoutes = true
+		if contractIsRecognizedAPIPath(br.normPath) {
+			hasRecognizedAPIRoutes = true
 		}
 		allHTTPRoutes = append(allHTTPRoutes, br)
 	}
@@ -94,11 +151,12 @@ func AnalyzeContractDrift(g *CodeGraphSummary, rootPath string) ContractDriftRep
 	backendRoutes := make([]contractBackendRoute, 0, len(allHTTPRoutes))
 	backendByNodeID := make(map[string]contractBackendRoute, len(allHTTPRoutes))
 	for _, br := range allHTTPRoutes {
-		if hasAPIPrefixRoutes && !strings.HasPrefix(br.normPath, "/api/") {
-			// Skip non-API static/root handlers when the repository defines /api/... routes.
+		if hasRecognizedAPIRoutes && !contractIsRecognizedAPIPath(br.normPath) {
+			// Skip non-API static/root handlers when the repository defines recognized API routes
+			// (/api/, /v1/, /v2/, /graphql, /auth/, /ws, /health, etc.).
 			continue
 		}
-		if !hasAPIPrefixRoutes && (br.normPath == "/" || br.normPath == "") {
+		if !hasRecognizedAPIRoutes && (br.normPath == "/" || br.normPath == "") {
 			continue
 		}
 		backendRoutes = append(backendRoutes, br)
@@ -230,13 +288,50 @@ func AnalyzeContractDrift(g *CodeGraphSummary, rootPath string) ContractDriftRep
 	seenMatches := make(map[matchKey]bool)
 
 	for _, call := range frontendCalls {
-		matches := contractFindMatchingRoutes(call, backendRoutes)
+		matches, mismatched := contractMatchRoutes(call, backendRoutes)
+		if len(matches) == 0 && len(mismatched) > 0 {
+			// Path matched backend route(s), but HTTP verb does not match!
+			availMethods := make([]string, 0, len(mismatched))
+			availRoutes := make([]string, 0, len(mismatched))
+			seenM := make(map[string]bool, len(mismatched))
+			for _, br := range mismatched {
+				if !seenM[br.method] {
+					seenM[br.method] = true
+					availMethods = append(availMethods, br.method)
+				}
+				availRoutes = appendUnique(availRoutes, br.displayRoute)
+			}
+			first := mismatched[0]
+			report.MethodMismatches = append(report.MethodMismatches, ContractLink{
+				Status:        "method_mismatch",
+				Method:        call.method,
+				BackendMethod: strings.Join(availMethods, ", "),
+				Route:         call.normPath,
+				FrontendFile:  call.frontendFile,
+				FrontendLine:  call.line,
+				BackendRoute:  strings.Join(availRoutes, ", "),
+				BackendFile:   first.file,
+				BackendLine:   first.line,
+				Handler:       first.handler,
+				QueryParams:   append([]string(nil), call.queryParams...),
+				ResponseType:  call.responseType,
+				Detail: fmt.Sprintf(
+					"HTTP-Methoden-Konflikt: Frontend ruft %s %s in %s auf, Backend registriert jedoch nur %s (%s).",
+					call.method, call.normPath, call.frontendFile, strings.Join(availMethods, "/"), first.file,
+				),
+			})
+			continue
+		}
+
 		if len(matches) == 0 {
 			report.BrokenCalls = append(report.BrokenCalls, ContractLink{
 				Status:       "broken_frontend_call",
 				Method:       call.method,
 				Route:        call.normPath,
 				FrontendFile: call.frontendFile,
+				FrontendLine: call.line,
+				QueryParams:  append([]string(nil), call.queryParams...),
+				ResponseType: call.responseType,
 				Detail:       fmt.Sprintf("Frontend-Aufruf %s in %s passt zu keiner registrierten Backend-Route.", call.normPath, call.frontendFile),
 			})
 			continue
@@ -254,15 +349,19 @@ func AnalyzeContractDrift(g *CodeGraphSummary, rootPath string) ContractDriftRep
 			}
 			seenMatches[mk] = true
 			report.MatchedContracts = append(report.MatchedContracts, ContractLink{
-				Status:       "matched",
-				Method:       br.method,
-				Route:        call.normPath,
-				FrontendFile: call.frontendFile,
-				BackendRoute: br.displayRoute,
-				BackendFile:  br.file,
-				BackendLine:  br.line,
-				Handler:      br.handler,
-				Detail:       fmt.Sprintf("Vertrag aktiv: %s → %s (%s)", call.frontendFile, br.displayRoute, br.file),
+				Status:        "matched",
+				Method:        br.method,
+				BackendMethod: br.method,
+				Route:         call.normPath,
+				FrontendFile:  call.frontendFile,
+				FrontendLine:  call.line,
+				BackendRoute:  br.displayRoute,
+				BackendFile:   br.file,
+				BackendLine:   br.line,
+				Handler:       br.handler,
+				QueryParams:   append([]string(nil), call.queryParams...),
+				ResponseType:  call.responseType,
+				Detail:        fmt.Sprintf("Vertrag aktiv: %s → %s (%s)", call.frontendFile, br.displayRoute, br.file),
 			})
 		}
 	}
@@ -273,16 +372,27 @@ func AnalyzeContractDrift(g *CodeGraphSummary, rootPath string) ContractDriftRep
 			continue
 		}
 		report.UnusedRoutes = append(report.UnusedRoutes, ContractLink{
-			Status:       "unused_backend_route",
-			Method:       br.method,
-			Route:        br.rawPath,
-			BackendRoute: br.displayRoute,
-			BackendFile:  br.file,
-			BackendLine:  br.line,
-			Handler:      br.handler,
-			Detail:       fmt.Sprintf("Backend-Route %s hat keinen erkannten Frontend-Aufrufer.", br.displayRoute),
+			Status:        "unused_backend_route",
+			Method:        br.method,
+			BackendMethod: br.method,
+			Route:         br.rawPath,
+			BackendRoute:  br.displayRoute,
+			BackendFile:   br.file,
+			BackendLine:   br.line,
+			Handler:       br.handler,
+			Detail:        fmt.Sprintf("Backend-Route %s hat keinen erkannten Frontend-Aufrufer.", br.displayRoute),
 		})
 	}
+
+	sort.Slice(report.MethodMismatches, func(i, j int) bool {
+		if report.MethodMismatches[i].FrontendFile != report.MethodMismatches[j].FrontendFile {
+			return report.MethodMismatches[i].FrontendFile < report.MethodMismatches[j].FrontendFile
+		}
+		if report.MethodMismatches[i].Route != report.MethodMismatches[j].Route {
+			return report.MethodMismatches[i].Route < report.MethodMismatches[j].Route
+		}
+		return report.MethodMismatches[i].Method < report.MethodMismatches[j].Method
+	})
 
 	sort.Slice(report.BrokenCalls, func(i, j int) bool {
 		if report.BrokenCalls[i].FrontendFile != report.BrokenCalls[j].FrontendFile {
@@ -320,6 +430,7 @@ func AnalyzeContractDrift(g *CodeGraphSummary, rootPath string) ContractDriftRep
 	report.TotalBackendRoutes = len(backendRoutes)
 	report.TotalFrontendCalls = len(frontendCalls)
 	report.MatchedCount = len(report.MatchedContracts)
+	report.MethodMismatchCount = len(report.MethodMismatches)
 	report.BrokenCallCount = len(report.BrokenCalls)
 	report.UnusedRouteCount = len(report.UnusedRoutes)
 
@@ -329,7 +440,7 @@ func AnalyzeContractDrift(g *CodeGraphSummary, rootPath string) ContractDriftRep
 		report.CoveragePercent = (len(matchedBackendIDs) * 100) / report.TotalBackendRoutes
 	}
 
-	report.HealthGrade = contractComputeHealthGrade(report.BrokenCallCount, report.CoveragePercent)
+	report.HealthGrade = contractComputeHealthGrade(report.BrokenCallCount+report.MethodMismatchCount, report.CoveragePercent)
 	report.Summary = contractBuildSummary(report, len(matchedBackendIDs))
 
 	return report
@@ -496,25 +607,43 @@ func contractExtractFrontendCalls(relFile string, raw []byte) []contractFrontend
 		norm   string
 		method string
 	}
-	seen := make(map[seenKey]bool)
+	seenIdx := make(map[seenKey]int)
 	out := make([]contractFrontendCall, 0)
 	inBlockComment := false
 
-	appendURL := func(rawCandidate, method string) {
+	appendURL := func(rawCandidate, method string, lineIdx int) {
 		norm := contractNormalizeFrontendAPIURL(rawCandidate)
 		if norm == "" {
 			return
 		}
+		qParams := contractExtractFrontendQueryParams(rawCandidate, lines, lineIdx)
+		respType := contractInferResponseType(lines, lineIdx)
+		reqType := contractInferRequestType(lines, lineIdx)
+
 		k := seenKey{norm: norm, method: method}
-		if seen[k] {
+		if existingIdx, exists := seenIdx[k]; exists {
+			// Merge newly discovered query params or DTO hints if the earlier occurrence missed them.
+			for _, qp := range qParams {
+				out[existingIdx].queryParams = appendUnique(out[existingIdx].queryParams, qp)
+			}
+			if out[existingIdx].responseType == "" && respType != "" {
+				out[existingIdx].responseType = respType
+			}
+			if out[existingIdx].requestType == "" && reqType != "" {
+				out[existingIdx].requestType = reqType
+			}
 			return
 		}
-		seen[k] = true
+		seenIdx[k] = len(out)
 		out = append(out, contractFrontendCall{
 			frontendFile: relFile,
+			line:         lineIdx + 1,
 			method:       method,
 			rawURL:       rawCandidate,
 			normPath:     norm,
+			queryParams:  qParams,
+			responseType: respType,
+			requestType:  reqType,
 		})
 	}
 
@@ -556,27 +685,45 @@ func contractExtractFrontendCalls(relFile string, raw []byte) []contractFrontend
 			}
 		}
 
-		// Skip URL prefix checks like req.url.startsWith('/api/').
-		if strings.Contains(trimmed, "startsWith('/api/')") || strings.Contains(trimmed, `startsWith("/api/")`) {
+		// Skip URL prefix checks like req.url.startsWith('/api/') and backend JS/TS route registrations.
+		if strings.Contains(trimmed, ".startsWith(") || isTSBackendRouteLine(trimmed) {
 			continue
 		}
 
 		method := contractInferLineMethod(lines, i)
 
-		// Extract using both parser.go's reTSAPIURL and extended template-literal matcher.
+		// Extract /api/... literals via both parser regex and extended template-literal matcher.
 		for _, m := range reTSAPIURL.FindAllStringSubmatch(trimmed, -1) {
 			if len(m) > 1 {
-				appendURL(m[1], method)
+				appendURL(m[1], method, i)
 			}
 		}
 		for _, m := range reContractAPIURL.FindAllStringSubmatch(trimmed, -1) {
 			if len(m) > 1 {
-				appendURL(m[1], method)
+				appendURL(m[1], method, i)
+			}
+		}
+		// Also extract non-/api/ API endpoints (/v1/, /v2/, /graphql, /auth/, /ws, /health) when in an HTTP/WS client call.
+		if (method != "" || contractHasClientCallContext(lines, i)) && !strings.Contains(trimmed, "path:") {
+			for _, m := range reContractExtendedAPIURL.FindAllStringSubmatch(trimmed, -1) {
+				if len(m) > 1 {
+					appendURL(m[1], method, i)
+				}
 			}
 		}
 	}
 
 	return out
+}
+
+func contractHasClientCallContext(lines []string, idx int) bool {
+	lo := max(0, idx-2)
+	for i := idx; i >= lo; i-- {
+		if reTSHTTPClientHint.MatchString(lines[i]) {
+			return true
+		}
+	}
+	return false
 }
 
 func contractInferLineMethod(lines []string, idx int) string {
@@ -591,10 +738,125 @@ func contractInferLineMethod(lines []string, idx int) string {
 			return strings.ToUpper(m[1])
 		}
 	}
-	// Also check 1 line ahead for fetch('/api/...', {\n method: 'POST' }).
-	if idx+1 < len(lines) {
-		if m := reContractFetchMethod.FindStringSubmatch(lines[idx+1]); len(m) > 1 {
+	// Also check up to 2 lines ahead for fetch('/api/...', {\n method: 'POST' }).
+	hi := min(len(lines)-1, idx+2)
+	for i := idx + 1; i <= hi; i++ {
+		if m := reContractFetchMethod.FindStringSubmatch(lines[i]); len(m) > 1 {
 			return strings.ToUpper(m[1])
+		}
+	}
+	return ""
+}
+
+func contractExtractFrontendQueryParams(rawURL string, lines []string, idx int) []string {
+	var params []string
+	// 1. Inline URL query keys: /api/orders?search=foo&limit=${n}
+	for _, m := range reContractInlineQueryParam.FindAllStringSubmatch(rawURL, -1) {
+		if len(m) > 1 {
+			params = appendUnique(params, m[1])
+		}
+	}
+
+	// 2. Surrounding window for buildQuery({...}), params: {...}, URLSearchParams / HttpParams.set(...)
+	lo := max(0, idx-4)
+	hi := min(len(lines)-1, idx+3)
+	window := strings.Join(lines[lo:hi+1], "\n")
+
+	for _, m := range reContractQueryObjCall.FindAllStringSubmatch(window, -1) {
+		if len(m) > 1 {
+			for _, km := range reContractObjKey.FindAllStringSubmatch(m[1], -1) {
+				if len(km) > 1 && !isJSKeywordOrLiteral(km[1]) {
+					params = appendUnique(params, km[1])
+				}
+			}
+		}
+	}
+	for _, m := range reContractParamsSetCall.FindAllStringSubmatch(window, -1) {
+		if len(m) > 1 {
+			params = appendUnique(params, m[1])
+		}
+	}
+
+	sort.Strings(params)
+	return params
+}
+
+func isJSKeywordOrLiteral(s string) bool {
+	switch s {
+	case "true", "false", "null", "undefined", "this", "const", "let", "var", "return", "new", "typeof", "void":
+		return true
+	default:
+		return false
+	}
+}
+
+func contractInferResponseType(lines []string, idx int) string {
+	// 1. Check current line and up to 2 preceding lines for http.get<MyDTO>(...) or axios.post<Resp>(...)
+	lo := max(0, idx-2)
+	for i := idx; i >= lo; i-- {
+		seg := lines[i]
+		if loc := reContractHTTPGenericStart.FindStringIndex(seg); loc != nil {
+			if genericType := extractBalancedAngleContent(seg[loc[1]-1:]); genericType != "" {
+				return genericType
+			}
+		}
+	}
+	// 2. Fallback: check enclosing method signature up to 4 lines above for `: Observable<MyDTO>` or `: Promise<MyDTO>`
+	loSig := max(0, idx-4)
+	for i := idx - 1; i >= loSig; i-- {
+		if m := reContractReturnTypeHint.FindStringSubmatch(lines[i]); len(m) > 1 {
+			t := strings.TrimSpace(m[1])
+			if t != "" && t != "any" && t != "unknown" && t != "void" && t != "Response" {
+				return t
+			}
+		}
+	}
+	return ""
+}
+
+func contractInferRequestType(lines []string, idx int) string {
+	seg := lines[idx]
+	m := reContractPayloadVar.FindStringSubmatch(seg)
+	if len(m) <= 1 {
+		return ""
+	}
+	payloadVar := m[1]
+	if isJSKeywordOrLiteral(payloadVar) {
+		return ""
+	}
+	// Look up typed parameter declaration in enclosing method signature (up to 6 lines above).
+	lo := max(0, idx-6)
+	for i := idx; i >= lo; i-- {
+		for _, pm := range reContractParamDecl.FindAllStringSubmatch(lines[i], -1) {
+			if len(pm) > 2 && pm[1] == payloadVar {
+				t := strings.TrimSpace(pm[2])
+				if t != "" && t != "any" && t != "unknown" {
+					return t
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func extractBalancedAngleContent(s string) string {
+	if len(s) < 2 || s[0] != '<' {
+		return ""
+	}
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '<':
+			depth++
+		case '>':
+			depth--
+			if depth == 0 {
+				inner := strings.TrimSpace(s[1:i])
+				if inner == "" || inner == "any" || inner == "unknown" || inner == "void" || len(inner) > 120 {
+					return ""
+				}
+				return inner
+			}
 		}
 	}
 	return ""
@@ -602,7 +864,7 @@ func contractInferLineMethod(lines []string, idx int) string {
 
 func contractNormalizeFrontendAPIURL(raw string) string {
 	s := strings.TrimSpace(raw)
-	if !strings.HasPrefix(s, "/api/") {
+	if !strings.HasPrefix(s, "/") {
 		return ""
 	}
 	// Strip query string and hash fragment first.
@@ -618,8 +880,12 @@ func contractNormalizeFrontendAPIURL(raw string) string {
 	s = normalizeAPIPath(s)
 	s = normalizeRouteTemplate(s)
 
-	// Reject bare "/api" (e.g. from '/api/' prefix checks) or malformed paths.
-	if s == "" || s == "/" || s == "/api" || !strings.HasPrefix(s, "/api/") {
+	// Reject bare "/api", "/v1", "/auth" or malformed paths.
+	if s == "" || s == "/" || s == "/api" || s == "/auth" || !contractIsRecognizedAPIPath(s) {
+		return ""
+	}
+	if reContractVersionPrefix.MatchString(s) && !strings.Contains(s[1:], "/") {
+		// Reject bare "/v1" without a resource segment.
 		return ""
 	}
 	if strings.ContainsAny(s, " \t\r\n()[]*\"'<>") {
@@ -628,7 +894,10 @@ func contractNormalizeFrontendAPIURL(raw string) string {
 	return s
 }
 
-func contractFindMatchingRoutes(call contractFrontendCall, backendRoutes []contractBackendRoute) []contractBackendRoute {
+// contractMatchRoutes separates true matches from HTTP method mismatches.
+// When the frontend explicitly specifies an HTTP verb (e.g. DELETE) and the backend only
+// registers another verb (e.g. GET) on that path, matched is nil and mismatched holds the path-matched routes.
+func contractMatchRoutes(call contractFrontendCall, backendRoutes []contractBackendRoute) (matched []contractBackendRoute, mismatched []contractBackendRoute) {
 	exactMatches := make([]contractBackendRoute, 0)
 	paramMatches := make([]contractBackendRoute, 0)
 	prefixMatches := make([]contractBackendRoute, 0)
@@ -652,11 +921,10 @@ func contractFindMatchingRoutes(call contractFrontendCall, backendRoutes []contr
 		candidates = prefixMatches
 	}
 	if len(candidates) == 0 {
-		return nil
+		return nil, nil
 	}
 
-	// If an HTTP method was inferred on the frontend call, prefer matching-method backend routes
-	// (or ANY routes), falling back to all path-matched candidates if only another method exists.
+	// If an explicit HTTP method was detected on the frontend call, enforce HTTP verb compatibility!
 	if call.method != "" {
 		methodFiltered := make([]contractBackendRoute, 0, len(candidates))
 		for _, br := range candidates {
@@ -665,11 +933,18 @@ func contractFindMatchingRoutes(call contractFrontendCall, backendRoutes []contr
 			}
 		}
 		if len(methodFiltered) > 0 {
-			return methodFiltered
+			return methodFiltered, nil
 		}
+		// Never treat a wrong HTTP verb as matched! Report as explicit method_mismatch.
+		return nil, candidates
 	}
 
-	return candidates
+	return candidates, nil
+}
+
+func contractFindMatchingRoutes(call contractFrontendCall, backendRoutes []contractBackendRoute) []contractBackendRoute {
+	matched, _ := contractMatchRoutes(call, backendRoutes)
+	return matched
 }
 
 // contractMatchKind returns 3 for exact normalized match, 2 for segment-wise parameterized match,
@@ -750,6 +1025,19 @@ func contractComputeHealthGrade(brokenCalls, coveragePercent int) string {
 func contractBuildSummary(r ContractDriftReport, coveredBackendRoutes int) string {
 	if r.TotalBackendRoutes == 0 && r.TotalFrontendCalls == 0 {
 		return "Keine Backend-API-Routen oder Frontend-API-Aufrufe erkannt (Note A, 100% Abdeckung)."
+	}
+	if r.MethodMismatchCount > 0 {
+		return fmt.Sprintf(
+			"API-Vertragsstatus Note %s (%d%% Backend-Abdeckung: %d/%d Routen genutzt): %d verknüpfte Verträge, %d Methoden-Konflikte, %d defekte Frontend-Aufrufe, %d ungenutzte Backend-Routen.",
+			r.HealthGrade,
+			r.CoveragePercent,
+			coveredBackendRoutes,
+			r.TotalBackendRoutes,
+			r.MatchedCount,
+			r.MethodMismatchCount,
+			r.BrokenCallCount,
+			r.UnusedRouteCount,
+		)
 	}
 	return fmt.Sprintf(
 		"API-Vertragsstatus Note %s (%d%% Backend-Abdeckung: %d/%d Routen genutzt): %d verknüpfte Verträge, %d defekte Frontend-Aufrufe, %d ungenutzte Backend-Routen.",

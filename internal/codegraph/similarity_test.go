@@ -530,9 +530,8 @@ func TestDetectDuplicates_ClonesStubsThresholdAndProtectedPaths(t *testing.T) {
 }
 
 func TestSimilarityCommentStrippingAndStopKeywords(t *testing.T) {
-	src := []byte(`package demo
+	goSrc := []byte(`package demo
 // secretCommentToken should never appear
-# anotherCommentToken should also never appear
 /* multiLineCommentToken
    hiddenBlockToken */
 func ProcessOrderBatch(orderBatch string) error {
@@ -541,11 +540,10 @@ func ProcessOrderBatch(orderBatch string) error {
 }
 `)
 	interner := newSimilarityInterner()
-	doc := similarityExtractFeatures(GraphNode{ID: "demo.go", Kind: "file"}, "demo.go", src, interner)
+	doc := similarityExtractFeatures(GraphNode{ID: "demo.go", Kind: "file", Language: "go"}, "demo.go", goSrc, interner)
 
 	forbidden := []string{
 		"secretcommenttoken",
-		"anothercommenttoken",
 		"multilinecommenttoken",
 		"hiddenblocktoken",
 		"package",
@@ -568,6 +566,33 @@ func ProcessOrderBatch(orderBatch string) error {
 		if !exists || doc.tfByID[tid] == 0 {
 			t.Fatalf("expected normalized token %q in tf map, got tokens=%v", tok, interner.idToToken)
 		}
+	}
+
+	// Python/Shell/YAML/TOML MUST strip '#' comments.
+	pySrc := []byte("# anotherCommentToken should never appear\ndef process_invoice_batch(order_batch):\n    return order_batch\n")
+	pyInterner := newSimilarityInterner()
+	pyDoc := similarityExtractFeatures(GraphNode{ID: "demo.py", Kind: "file", Language: "python"}, "demo.py", pySrc, pyInterner)
+	if tid, exists := pyInterner.termToID["anothercommenttoken"]; exists && pyDoc.tfByID[tid] > 0 {
+		t.Fatalf("python '#' comment token leaked into tf map")
+	}
+
+	// JS/TS private fields (this.#field) and Rust attributes (#[derive]) MUST NOT be stripped as '#' comments.
+	tsSrc := []byte("export class Ledger {\n  #secretBalance = 42;\n  readBalance() { return this.#secretBalance; }\n}\n")
+	tsStripped := string(similarityStripCommentsForLang(tsSrc, "typescript"))
+	if !strings.Contains(tsStripped, "secretBalance") {
+		t.Fatalf("expected TS private field #secretBalance to be preserved, got %q", tsStripped)
+	}
+
+	rsSrc := []byte("#[derive(Debug, Clone)]\npub struct OrderRecord { pub total: i64 }\n")
+	rsStripped := string(similarityStripCommentsForLang(rsSrc, "rust"))
+	if !strings.Contains(rsStripped, "derive") || !strings.Contains(rsStripped, "OrderRecord") {
+		t.Fatalf("expected Rust #[derive] attribute to be preserved, got %q", rsStripped)
+	}
+
+	cSrc := []byte("#include <stdio.h>\n#define MAX_ORDERS 100\nint computeOrders() { return MAX_ORDERS; }\n")
+	cStripped := string(similarityStripCommentsForLang(cSrc, "c"))
+	if !strings.Contains(cStripped, "MAX_ORDERS") {
+		t.Fatalf("expected C preprocessor #define to be preserved, got %q", cStripped)
 	}
 }
 

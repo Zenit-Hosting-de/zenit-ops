@@ -264,13 +264,23 @@ func (e *Engine) RunBackgroundIntelSweep(rootPath string) (BackgroundIntelReport
 	e.storeCachedIntel(key, g.GeneratedAt, report)
 	persistIntelDigestBestEffort(cleanRoot, report)
 
-	// 9. Zero-config .zenit-graph/agent-brief.md atomic refresh (skips protected paths).
-	refreshAgentBriefBestEffort(g, idx, cleanRoot)
+	pre := &PrecomputedIntelContext{
+		Analytics:        analytics,
+		Communities:      &communities,
+		Contracts:        &contract,
+		Guard:            &guard,
+		UntestedHotspots: untestedHotspots,
+		HasUntested:      true,
+	}
+	wsID := e.resolveWorkspaceIDForRoot(cleanRoot, key)
 
-	// 10. Autonomous idempotent Long-Term Memory auto-learning for registered workspaces.
-	e.syncWorkspaceMemoryBestEffort(g, idx, cleanRoot, key)
+	// 9. Zero-config .zenit-graph/agent-brief.md atomic refresh (skips protected paths, reuses precomputed sweep data).
+	refreshAgentBriefBestEffort(g, idx, cleanRoot, pre)
 
-	e.publishCriticalIntelAlerts(cleanRoot, report)
+	// 10. Autonomous idempotent Long-Term Memory auto-learning for registered workspaces (reuses precomputed sweep data).
+	e.syncWorkspaceMemoryBestEffort(g, idx, cleanRoot, wsID, pre)
+
+	e.publishCriticalIntelAlerts(cleanRoot, wsID, report)
 
 	return cloneBackgroundIntelReport(report), nil
 }
@@ -457,12 +467,13 @@ func buildBackgroundAlerts(
 ) []BackgroundAlert {
 	alerts := make([]BackgroundAlert, 0, 5)
 
-	// 1. Critical alert for broken Frontend->Backend API calls.
-	if contract.BrokenCallCount > 0 {
-		nodes := make([]string, 0, min(maxIntelAlertNodes, len(contract.BrokenCalls)))
+	// 1. Critical alert for broken Frontend->Backend API calls or HTTP method mismatches.
+	if contract.BrokenCallCount > 0 || contract.MethodMismatchCount > 0 {
+		totalIssues := contract.BrokenCallCount + contract.MethodMismatchCount
+		nodes := make([]string, 0, min(maxIntelAlertNodes, len(contract.BrokenCalls)+len(contract.MethodMismatches)))
 		seen := make(map[string]struct{})
 		examples := make([]string, 0, 3)
-		for _, bc := range contract.BrokenCalls {
+		for _, bc := range append(append([]ContractLink(nil), contract.BrokenCalls...), contract.MethodMismatches...) {
 			ref := strings.TrimSpace(bc.FrontendFile)
 			if ref == "" {
 				ref = strings.TrimSpace(bc.Route)
@@ -475,6 +486,9 @@ func buildBackgroundAlerts(
 			}
 			if len(examples) < 3 {
 				ex := strings.TrimSpace(bc.Route)
+				if bc.Method != "" {
+					ex = bc.Method + " " + ex
+				}
 				if bc.FrontendFile != "" {
 					ex = fmt.Sprintf("%s (%s)", ex, bc.FrontendFile)
 				}
@@ -483,16 +497,26 @@ func buildBackgroundAlerts(
 				}
 			}
 		}
-		detail := fmt.Sprintf("API-Contract-Abdeckung liegt bei %d%% (%d gebrochene Aufrufe).",
-			contract.CoveragePercent, contract.BrokenCallCount)
+		detail := fmt.Sprintf("API-Contract-Abdeckung liegt bei %d%% (%d gebrochene Aufrufe, %d Methoden-Konflikte).",
+			contract.CoveragePercent, contract.BrokenCallCount, contract.MethodMismatchCount)
+		if contract.MethodMismatchCount == 0 {
+			detail = fmt.Sprintf("API-Contract-Abdeckung liegt bei %d%% (%d gebrochene Aufrufe).",
+				contract.CoveragePercent, contract.BrokenCallCount)
+		}
 		if len(examples) > 0 {
 			detail = fmt.Sprintf("%s Betroffen: %s.", detail, strings.Join(examples, ", "))
+		}
+		title := fmt.Sprintf("%d gebrochene API-Vertragsaufrufe erkannt", contract.BrokenCallCount)
+		if contract.BrokenCallCount == 0 {
+			title = fmt.Sprintf("%d HTTP-Methoden-Konflikt(e) bei API-Verträgen erkannt", contract.MethodMismatchCount)
+		} else if contract.MethodMismatchCount > 0 {
+			title = fmt.Sprintf("%d API-Vertragsprobleme (%d defekt, %d Methoden-Konflikte)", totalIssues, contract.BrokenCallCount, contract.MethodMismatchCount)
 		}
 		alerts = append(alerts, BackgroundAlert{
 			ID:         "contract-drift-broken-calls",
 			Severity:   "critical",
 			Category:   "contract_drift",
-			Title:      fmt.Sprintf("%d gebrochene API-Vertragsaufrufe erkannt", contract.BrokenCallCount),
+			Title:      title,
 			Detail:     detail,
 			Nodes:      nodes,
 			DetectedAt: now,
@@ -717,7 +741,7 @@ func recordHistoryPointBestEffort(cleanRoot string, g *CodeGraphSummary) {
 	_, _ = RecordHistoryPoint(cleanRoot, g)
 }
 
-func refreshAgentBriefBestEffort(g *CodeGraphSummary, idx *GraphIndex, cleanRoot string) {
+func refreshAgentBriefBestEffort(g *CodeGraphSummary, idx *GraphIndex, cleanRoot string, pre *PrecomputedIntelContext) {
 	if g == nil || cleanRoot == "" || isProtectedCodegraphPath(cleanRoot) {
 		return
 	}
@@ -726,11 +750,11 @@ func refreshAgentBriefBestEffort(g *CodeGraphSummary, idx *GraphIndex, cleanRoot
 	if config.IsProtectedPath(dir) || config.IsProtectedPath(target) {
 		return
 	}
-	brief := GenerateAgentBrief(g, idx, cleanRoot, intelBriefMaxTokens)
+	brief := GenerateAgentBriefWithContext(g, idx, cleanRoot, intelBriefMaxTokens, pre)
 	_, _ = WriteAgentBriefFile(cleanRoot, brief)
 }
 
-func (e *Engine) syncWorkspaceMemoryBestEffort(g *CodeGraphSummary, idx *GraphIndex, cleanRoot, rootKey string) {
+func (e *Engine) syncWorkspaceMemoryBestEffort(g *CodeGraphSummary, idx *GraphIndex, cleanRoot, wsID string, pre *PrecomputedIntelContext) {
 	if e == nil || g == nil || cleanRoot == "" || isProtectedCodegraphPath(cleanRoot) {
 		return
 	}
@@ -738,11 +762,13 @@ func (e *Engine) syncWorkspaceMemoryBestEffort(g *CodeGraphSummary, idx *GraphIn
 	if memStore == nil || e.store == nil {
 		return
 	}
-	wsID := e.resolveWorkspaceIDForRoot(cleanRoot, rootKey)
+	if strings.TrimSpace(wsID) == "" {
+		wsID = e.resolveWorkspaceIDForRoot(cleanRoot, "")
+	}
 	if wsID == "" {
 		return
 	}
-	_, _ = SyncGraphToMemory(g, idx, cleanRoot, wsID, memStore)
+	_, _ = SyncGraphToMemoryWithContext(g, idx, cleanRoot, wsID, memStore, pre)
 }
 
 func (e *Engine) resolveWorkspaceIDForRoot(cleanRoot, rootKey string) string {
@@ -838,7 +864,7 @@ func persistIntelDigestBestEffort(cleanRoot string, report BackgroundIntelReport
 	_ = writeFileAtomic(target, data, 0o644)
 }
 
-func (e *Engine) publishCriticalIntelAlerts(cleanRoot string, report BackgroundIntelReport) {
+func (e *Engine) publishCriticalIntelAlerts(cleanRoot, wsID string, report BackgroundIntelReport) {
 	if e == nil || e.bus == nil {
 		return
 	}
@@ -858,8 +884,16 @@ func (e *Engine) publishCriticalIntelAlerts(cleanRoot string, report BackgroundI
 		preview = fmt.Sprintf("%s (+%d weitere)", criticalTitles[0], len(criticalTitles)-1)
 	}
 
+	workspaceID := strings.TrimSpace(wsID)
+	if workspaceID == "" {
+		workspaceID = e.resolveWorkspaceIDForRoot(cleanRoot, "")
+	}
+	if workspaceID == "" {
+		workspaceID = "global"
+	}
+
 	e.bus.Publish(bus.Event{
-		WorkspaceID: "global",
+		WorkspaceID: workspaceID,
 		Provider:    "zenit-ops",
 		AgentName:   "graph-intel",
 		Type:        bus.EventTask,
@@ -867,6 +901,7 @@ func (e *Engine) publishCriticalIntelAlerts(cleanRoot string, report BackgroundI
 			filepath.Base(cleanRoot), len(criticalTitles), preview),
 		Data: map[string]any{
 			"rootPath":         cleanRoot,
+			"workspaceId":      workspaceID,
 			"totalSweeps":      report.TotalSweeps,
 			"criticalCount":    len(criticalTitles),
 			"alertCount":       len(report.Alerts),
