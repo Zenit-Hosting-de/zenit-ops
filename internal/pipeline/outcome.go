@@ -43,8 +43,8 @@ func ParseOutcome(layerPath, layerID, streamOutput string) SessionOutcome {
 
 	// 3. Default to DONE with tail summary (ExplicitMarker=false so strictOutcome can flag it)
 	tail := strings.TrimSpace(streamOutput)
-	if len(tail) > 400 {
-		tail = tail[len(tail)-400:]
+	if tailRunes := []rune(tail); len(tailRunes) > 400 {
+		tail = string(tailRunes[len(tailRunes)-400:])
 	}
 	return SessionOutcome{
 		Status:         OutcomeDone,
@@ -104,10 +104,7 @@ func parseOutcomeText(text string) (SessionOutcome, bool) {
 		if out.Summary == "" && (out.Status == OutcomeDone || out.Status == OutcomeNeedsReview) {
 			// Grab remaining non-empty lines after STATUS: DONE as summary
 			rest := strings.TrimSpace(section[last[1]-last[0]:])
-			if len(rest) > 500 {
-				rest = rest[:500]
-			}
-			out.Summary = rest
+			out.Summary = truncateRunes(rest, 500, "")
 		}
 		return out, true
 	}

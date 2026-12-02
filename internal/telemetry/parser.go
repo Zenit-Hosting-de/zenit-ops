@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,13 +16,15 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 )
 
+const maxUsageRecords = 25000
+
 // UsageRecord stores a single token & cost measurement.
 type UsageRecord struct {
 	Timestamp        time.Time `json:"timestamp"`
 	WorkspaceID      string    `json:"workspaceId"`
 	Provider         string    `json:"provider"`
 	Model            string    `json:"model,omitempty"`
-	Purpose          string    `json:"purpose,omitempty"`       // chat, pipeline, round, verifier, ci_debug, k8s_debug, release_notes, handoff, task
+	Purpose          string    `json:"purpose,omitempty"`       // chat, pipeline, round, verifier, ci_debug, k8s_debug, release_notes, handoff, task, subagent, orchestrator_plan, pipeline_verifier, scheduled
 	AgentName        string    `json:"agentName,omitempty"`     // master, pipeline:backend, agent:frontend, etc.
 	LayerID          string    `json:"layerId,omitempty"`       // backend, frontend, zenit-ui, daemon, etc.
 	TaskSummary      string    `json:"taskSummary,omitempty"`   // short human-readable label (max ~100 chars)
@@ -50,18 +53,18 @@ type UsageMeta struct {
 
 // ProviderAggregate summarizes usage for a provider over a time window.
 type ProviderAggregate struct {
-	Provider        string  `json:"provider"`
-	DailyTokens     int64   `json:"dailyTokens"`
-	DailyInput      int64   `json:"dailyInput"`
-	DailyOutput     int64   `json:"dailyOutput"`
-	DailyCache      int64   `json:"dailyCache"`
-	DailyCostUSD    float64 `json:"dailyCostUsd"`
-	WeeklyTokens    int64   `json:"weeklyTokens"`
-	WeeklyCostUSD   float64 `json:"weeklyCostUsd"`
-	TotalTokens     int64   `json:"totalTokens"`
-	TotalCostUSD    float64 `json:"totalCostUsd"`
-	EstimatedCount  int     `json:"estimatedCount"`
-	ExactCount      int     `json:"exactCount"`
+	Provider       string  `json:"provider"`
+	DailyTokens    int64   `json:"dailyTokens"`
+	DailyInput     int64   `json:"dailyInput"`
+	DailyOutput    int64   `json:"dailyOutput"`
+	DailyCache     int64   `json:"dailyCache"`
+	DailyCostUSD   float64 `json:"dailyCostUsd"`
+	WeeklyTokens   int64   `json:"weeklyTokens"`
+	WeeklyCostUSD  float64 `json:"weeklyCostUsd"`
+	TotalTokens    int64   `json:"totalTokens"`
+	TotalCostUSD   float64 `json:"totalCostUsd"`
+	EstimatedCount int     `json:"estimatedCount"`
+	ExactCount     int     `json:"exactCount"`
 }
 
 // UsageSummary is returned to the UI for top-bar & telemetry dashboard.
@@ -79,11 +82,29 @@ type UsageSummary struct {
 	Budgets       map[string]BudgetStatus      `json:"budgets"`
 }
 
+// dailyRollup preserves per-day/per-provider totals for records evicted past maxUsageRecords
+// so weekly/all-time budget rollups never undercount under heavy multi-agent usage.
+type dailyRollup struct {
+	Day            string  `json:"day"` // YYYY-MM-DD (UTC)
+	Provider       string  `json:"provider"`
+	InputTokens    int64   `json:"inputTokens"`
+	OutputTokens   int64   `json:"outputTokens"`
+	CacheTokens    int64   `json:"cacheTokens"`
+	TotalTokens    int64   `json:"totalTokens"`
+	CostUSD        float64 `json:"costUsd"`
+	EstimatedCount int     `json:"estimatedCount"`
+	ExactCount     int     `json:"exactCount"`
+}
+
 // Tracker persists usage records in ~/.zenit-ops/usage.json and computes summaries.
 type Tracker struct {
-	mu        sync.RWMutex
-	usagePath string
-	records   []UsageRecord
+	mu           sync.RWMutex
+	usagePath    string
+	rollupPath   string
+	records      []UsageRecord
+	rollups      map[string]dailyRollup
+	dirty        bool
+	rollupsDirty bool
 }
 
 // NewTracker loads or initializes the usage store inside dataDir.
@@ -92,8 +113,10 @@ func NewTracker(dataDir string) (*Tracker, error) {
 		return nil, err
 	}
 	t := &Tracker{
-		usagePath: filepath.Join(dataDir, "usage.json"),
-		records:   []UsageRecord{},
+		usagePath:  filepath.Join(dataDir, "usage.json"),
+		rollupPath: filepath.Join(dataDir, "usage_rollups.json"),
+		records:    []UsageRecord{},
+		rollups:    make(map[string]dailyRollup),
 	}
 	if err := t.load(); err != nil {
 		return nil, err
@@ -105,6 +128,7 @@ func (t *Tracker) load() error {
 	raw, err := os.ReadFile(t.usagePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			t.dirty = true
 			return t.saveLocked()
 		}
 		return err
@@ -117,19 +141,127 @@ func (t *Tracker) load() error {
 		recs = []UsageRecord{}
 	}
 	t.records = recs
+
+	// Optionally load persisted evicted daily rollups if present.
+	if rRaw, rErr := os.ReadFile(t.rollupPath); rErr == nil {
+		var list []dailyRollup
+		if json.Unmarshal(rRaw, &list) == nil {
+			for _, ru := range list {
+				if ru.Day == "" || ru.Provider == "" {
+					continue
+				}
+				t.rollups[ru.Day+"|"+ru.Provider] = ru
+			}
+		}
+	}
+	return nil
+}
+
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	tmpFile, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
 	return nil
 }
 
 func (t *Tracker) saveLocked() error {
-	raw, err := json.MarshalIndent(t.records, "", "  ")
-	if err != nil {
-		return err
+	if !t.dirty && !t.rollupsDirty {
+		return nil
 	}
-	tmp := t.usagePath + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
+	if t.dirty {
+		var (
+			raw []byte
+			err error
+		)
+		if len(t.records) > 500 {
+			raw, err = json.Marshal(t.records)
+		} else {
+			raw, err = json.MarshalIndent(t.records, "", "  ")
+		}
+		if err != nil {
+			return err
+		}
+		if err := writeFileAtomic(t.usagePath, raw); err != nil {
+			return err
+		}
+		t.dirty = false
 	}
-	return os.Rename(tmp, t.usagePath)
+	if t.rollupsDirty {
+		list := make([]dailyRollup, 0, len(t.rollups))
+		for _, ru := range t.rollups {
+			list = append(list, ru)
+		}
+		sort.Slice(list, func(i, j int) bool {
+			if list[i].Day != list[j].Day {
+				return list[i].Day < list[j].Day
+			}
+			return list[i].Provider < list[j].Provider
+		})
+		raw, err := json.Marshal(list)
+		if err != nil {
+			return err
+		}
+		if err := writeFileAtomic(t.rollupPath, raw); err != nil {
+			return err
+		}
+		t.rollupsDirty = false
+	}
+	return nil
+}
+
+// Flush persists any pending dirty tracker state to disk.
+func (t *Tracker) Flush() error {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.saveLocked()
+}
+
+func (t *Tracker) addToRollupLocked(rec UsageRecord) {
+	day := rec.Timestamp.UTC().Format("2006-01-02")
+	key := day + "|" + rec.Provider
+	ru := t.rollups[key]
+	ru.Day = day
+	ru.Provider = rec.Provider
+	ru.InputTokens += rec.InputTokens
+	ru.OutputTokens += rec.OutputTokens
+	ru.CacheTokens += rec.CacheReadTokens + rec.CacheWriteTokens
+	ru.TotalTokens += effectiveTotalTokens(rec)
+	ru.CostUSD += rec.CostUSD
+	if rec.Estimated {
+		ru.EstimatedCount++
+	} else {
+		ru.ExactCount++
+	}
+	t.rollups[key] = ru
+	t.rollupsDirty = true
 }
 
 // Record persists a usage record and returns the normalized copy.
@@ -144,15 +276,25 @@ func (t *Tracker) Record(rec UsageRecord) UsageRecord {
 		rec.TotalTokens = rec.InputTokens + rec.OutputTokens + rec.CacheReadTokens + rec.CacheWriteTokens
 	}
 	if rec.CostUSD == 0 && rec.TotalTokens > 0 {
-		rec.CostUSD = EstimateCostUSDForModel(rec.Provider, rec.Model, rec.InputTokens, rec.OutputTokens, rec.CacheReadTokens)
+		rec.CostUSD = EstimateCostUSDForModel(rec.Provider, rec.Model, rec.InputTokens, rec.OutputTokens, rec.CacheReadTokens, rec.CacheWriteTokens)
+	}
+	// Avoid mutating state or rewriting usage.json for empty zero-token/zero-cost turns.
+	if rec.TotalTokens == 0 && rec.CostUSD == 0 {
+		return rec
 	}
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.records = append(t.records, rec)
-	// Keep up to 5000 most recent entries to bound file size
-	if len(t.records) > 5000 {
-		t.records = t.records[len(t.records)-5000:]
+	t.dirty = true
+	// Keep up to maxUsageRecords (25,000) detailed entries and roll up any evicted older
+	// entries into daily buckets so weekly/all-time budgets never undercount.
+	if len(t.records) > maxUsageRecords {
+		evictCount := len(t.records) - maxUsageRecords
+		for i := 0; i < evictCount; i++ {
+			t.addToRollupLocked(t.records[i])
+		}
+		t.records = append([]UsageRecord(nil), t.records[evictCount:]...)
 	}
 	_ = t.saveLocked()
 	return rec
@@ -278,7 +420,7 @@ func EstimateFallback(workspaceID, provider, inputText, outputText string) Usage
 func EstimateFallbackWithMeta(workspaceID, provider, inputText, outputText string, meta UsageMeta) UsageRecord {
 	rec := EstimateFallback(workspaceID, provider, inputText, outputText)
 	ApplyMeta(&rec, meta)
-	rec.CostUSD = EstimateCostUSDForModel(rec.Provider, rec.Model, rec.InputTokens, rec.OutputTokens, rec.CacheReadTokens)
+	rec.CostUSD = EstimateCostUSDForModel(rec.Provider, rec.Model, rec.InputTokens, rec.OutputTokens, rec.CacheReadTokens, rec.CacheWriteTokens)
 	return rec
 }
 
@@ -289,7 +431,8 @@ func EstimateCostUSD(provider string, input, output, cacheRead int64) float64 {
 
 // EstimateCostUSDForModel calculates approximate USD cost using model-aware per-1M-token rates.
 // gemini-4-hydrogen is priced at ~4x lower cost/quota than gemini-4-neon.
-func EstimateCostUSDForModel(provider, model string, input, output, cacheRead int64) float64 {
+// Optional cacheWrite token counts are billed at the standard 1.25x input token rate.
+func EstimateCostUSDForModel(provider, model string, input, output, cacheRead int64, cacheWrite ...int64) float64 {
 	var inRate, outRate, cacheRate float64 // USD per 1M tokens
 	m := strings.ToLower(strings.TrimSpace(model))
 
@@ -326,7 +469,15 @@ func EstimateCostUSDForModel(provider, model string, input, output, cacheRead in
 		}
 	}
 
-	cost := (float64(input)*inRate + float64(output)*outRate + float64(cacheRead)*cacheRate) / 1_000_000.0
+	var totalCacheWrite int64
+	for _, cw := range cacheWrite {
+		if cw > 0 {
+			totalCacheWrite += cw
+		}
+	}
+	cacheWriteRate := inRate * 1.25
+
+	cost := (float64(input)*inRate + float64(output)*outRate + float64(cacheRead)*cacheRate + float64(totalCacheWrite)*cacheWriteRate) / 1_000_000.0
 	return math.Round(cost*100000) / 100000
 }
 
@@ -383,6 +534,16 @@ func ParseUsageLine(workspaceID, provider, line string) (*UsageRecord, bool) {
 }
 
 func parseUsageJSON(workspaceID, provider string, obj map[string]any) *UsageRecord {
+	// Claude Code stream-json emits per-turn usage inside {"type":"assistant","message":{"usage":...}}
+	// AND a cumulative session aggregate inside {"type":"result","usage":...,"total_cost_usd":...}.
+	// Skipping turn-level "assistant" lines here avoids ~2x double-counting when callers fall back
+	// to ParseUsageLine on assistant lines whose UsageHint was intentionally deferred by ClaudeCodeAdapter.Run.
+	if provider == "claude-code" {
+		if msgType, _ := obj["type"].(string); msgType == "assistant" {
+			return nil
+		}
+	}
+
 	var inTok, outTok, cacheRead, cacheWrite int64
 	var cost float64
 	var model string
@@ -392,14 +553,14 @@ func parseUsageJSON(workspaceID, provider string, obj map[string]any) *UsageReco
 		if m == nil {
 			return
 		}
-		for _, k := range []string{"input_tokens", "prompt_tokens", "promptTokenCount", "input"} {
+		for _, k := range []string{"input_tokens", "prompt_tokens", "promptTokenCount", "input", "prompt"} {
 			if v := toInt64(m[k]); v > 0 {
 				inTok = v
 				found = true
 				break
 			}
 		}
-		for _, k := range []string{"output_tokens", "completion_tokens", "candidatesTokenCount", "output"} {
+		for _, k := range []string{"output_tokens", "completion_tokens", "candidatesTokenCount", "output", "candidates"} {
 			if v := toInt64(m[k]); v > 0 {
 				outTok = v
 				found = true
@@ -430,8 +591,12 @@ func parseUsageJSON(workspaceID, provider string, obj map[string]any) *UsageReco
 	}
 
 	inspect(obj)
+	var statsObj map[string]any
 	for _, key := range []string{"usage", "usageMetadata", "stats", "message"} {
 		if sub, ok := obj[key].(map[string]any); ok {
+			if key == "stats" {
+				statsObj = sub
+			}
 			inspect(sub)
 			if nested, ok := sub["usage"].(map[string]any); ok {
 				inspect(nested)
@@ -442,11 +607,91 @@ func parseUsageJSON(workspaceID, provider string, obj map[string]any) *UsageReco
 		}
 	}
 
+	// Parse Gemini CLI nested stats.models.<model>.tokens without double-counting top-level totals.
+	if statsObj != nil {
+		if modelsMap, ok := statsObj["models"].(map[string]any); ok && len(modelsMap) > 0 {
+			modelNames := make([]string, 0, len(modelsMap))
+			for k := range modelsMap {
+				modelNames = append(modelNames, k)
+			}
+			sort.Strings(modelNames)
+
+			var sumIn, sumOut, sumCacheRead, sumCacheWrite int64
+			var primaryModel string
+			var primaryTokens int64
+			foundNested := false
+
+			for _, modelName := range modelNames {
+				entry, ok := modelsMap[modelName].(map[string]any)
+				if !ok {
+					continue
+				}
+				tokMap, ok := entry["tokens"].(map[string]any)
+				if !ok {
+					tokMap = entry
+				}
+				var mIn, mOut, mCacheRead, mCacheWrite int64
+				for _, k := range []string{"input_tokens", "prompt_tokens", "promptTokenCount", "input", "prompt"} {
+					if v := toInt64(tokMap[k]); v > 0 {
+						mIn = v
+						break
+					}
+				}
+				for _, k := range []string{"output_tokens", "completion_tokens", "candidatesTokenCount", "output", "candidates"} {
+					if v := toInt64(tokMap[k]); v > 0 {
+						mOut = v
+						break
+					}
+				}
+				for _, k := range []string{"cache_read_input_tokens", "cached_input_tokens", "cachedContentTokenCount", "cached"} {
+					if v := toInt64(tokMap[k]); v > 0 {
+						mCacheRead = v
+						break
+					}
+				}
+				if v := toInt64(tokMap["cache_creation_input_tokens"]); v > 0 {
+					mCacheWrite = v
+				}
+				mTotal := mIn + mOut + mCacheRead + mCacheWrite
+				if mTotal > 0 {
+					foundNested = true
+					sumIn += mIn
+					sumOut += mOut
+					sumCacheRead += mCacheRead
+					sumCacheWrite += mCacheWrite
+					if mTotal > primaryTokens {
+						primaryTokens = mTotal
+						primaryModel = modelName
+					}
+				}
+			}
+
+			if foundNested {
+				found = true
+				if inTok == 0 && sumIn > 0 {
+					inTok = sumIn
+				}
+				if outTok == 0 && sumOut > 0 {
+					outTok = sumOut
+				}
+				if cacheRead == 0 && sumCacheRead > 0 {
+					cacheRead = sumCacheRead
+				}
+				if cacheWrite == 0 && sumCacheWrite > 0 {
+					cacheWrite = sumCacheWrite
+				}
+				if model == "" && primaryModel != "" {
+					model = primaryModel
+				}
+			}
+		}
+	}
+
 	if !found {
 		return nil
 	}
 	if cost == 0 {
-		cost = EstimateCostUSDForModel(provider, model, inTok, outTok, cacheRead)
+		cost = EstimateCostUSDForModel(provider, model, inTok, outTok, cacheRead, cacheWrite)
 	}
 	return &UsageRecord{
 		Timestamp:        time.Now().UTC(),
@@ -501,6 +746,35 @@ func (t *Tracker) Aggregate(now time.Time) (int64, float64, int64, float64, map[
 	byProv := make(map[string]ProviderAggregate)
 	var todayTok, weekTok int64
 	var todayCost, weekCost float64
+
+	// Include any evicted daily rollups so weekly/all-time budgets never undercount.
+	for _, ru := range t.rollups {
+		agg := byProv[ru.Provider]
+		agg.Provider = ru.Provider
+		agg.TotalTokens += ru.TotalTokens
+		agg.TotalCostUSD += ru.CostUSD
+		agg.EstimatedCount += ru.EstimatedCount
+		agg.ExactCount += ru.ExactCount
+
+		if dayTS, err := time.Parse("2006-01-02", ru.Day); err == nil {
+			if !dayTS.Before(startOfWeek) {
+				agg.WeeklyTokens += ru.TotalTokens
+				agg.WeeklyCostUSD += ru.CostUSD
+				weekTok += ru.TotalTokens
+				weekCost += ru.CostUSD
+			}
+			if !dayTS.Before(startOfDay) {
+				agg.DailyTokens += ru.TotalTokens
+				agg.DailyInput += ru.InputTokens
+				agg.DailyOutput += ru.OutputTokens
+				agg.DailyCache += ru.CacheTokens
+				agg.DailyCostUSD += ru.CostUSD
+				todayTok += ru.TotalTokens
+				todayCost += ru.CostUSD
+			}
+		}
+		byProv[ru.Provider] = agg
+	}
 
 	for _, r := range t.records {
 		agg := byProv[r.Provider]

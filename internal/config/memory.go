@@ -51,7 +51,7 @@ func ReadMemory(workspaceID, workspacePath string) WorkspaceMemory {
 	if path == "" || IsProtectedPath(workspacePath) || IsProtectedPath(path) {
 		return mem
 	}
-	EnsureAgentDirMigrated(workspacePath)
+	ensureLegacyAgentsDirMigrated(workspacePath)
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return mem
@@ -71,7 +71,7 @@ func WriteMemory(workspaceID, workspacePath, content string) (WorkspaceMemory, e
 	memoryMu.Lock()
 	defer memoryMu.Unlock()
 
-	EnsureAgentDirMigrated(workspacePath)
+	ensureLegacyAgentsDirMigrated(workspacePath)
 
 	if err := writeMemoryFileAtomic(path, content); err != nil {
 		return WorkspaceMemory{}, err
@@ -102,7 +102,7 @@ func AppendMemoryEntry(workspaceID, workspacePath, category, entry string) (Work
 	memoryMu.Lock()
 	defer memoryMu.Unlock()
 
-	EnsureAgentDirMigrated(workspacePath)
+	ensureLegacyAgentsDirMigrated(workspacePath)
 
 	var existing string
 	if raw, readErr := os.ReadFile(path); readErr == nil {

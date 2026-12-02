@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,8 @@ const (
 	EventStderr   EventType = "stderr"
 	EventError    EventType = "error"
 	EventMetric   EventType = "metric"
+
+	defaultMaxLogBytes int64 = 5 * 1024 * 1024 // 5 MiB per workspace JSONL log
 )
 
 // Event is a typed message transmitted through the central Go communication bus.
@@ -80,26 +83,36 @@ func (s *subscriber) close() {
 	s.mu.Unlock()
 }
 
-// Bus is the central typed event broker with live pub/sub and JSONL log persistence.
+// Bus is the central typed event broker with live pub/sub and size-bounded JSONL log persistence.
 type Bus struct {
 	mu          sync.RWMutex
 	logDir      string
 	maxHistory  int
+	maxLogBytes int64
 	history     map[string][]Event
 	subscribers map[string]*subscriber
-	fileMu      sync.Mutex
+	fileMu      sync.RWMutex
 	onPublish   []func(Event)
 }
 
-// New creates a new EventBus writing JSONL logs into logDir.
+// New creates a new EventBus writing JSONL logs into logDir (with 5 MiB rotation keeping .1 backup).
 func New(logDir string) *Bus {
 	_ = os.MkdirAll(logDir, 0o755)
 	return &Bus{
 		logDir:      logDir,
 		maxHistory:  500,
+		maxLogBytes: defaultMaxLogBytes,
 		history:     make(map[string][]Event),
 		subscribers: make(map[string]*subscriber),
 	}
+}
+
+// SetMaxLogBytes configures the per-workspace JSONL rotation size threshold in bytes.
+// Values <= 0 disable size-based rotation.
+func (b *Bus) SetMaxLogBytes(maxBytes int64) {
+	b.fileMu.Lock()
+	b.maxLogBytes = maxBytes
+	b.fileMu.Unlock()
 }
 
 // AddHook registers an internal synchronous callback invoked on every published event
@@ -139,7 +152,7 @@ func (b *Bus) Publish(ev Event) Event {
 	hooks := append([]func(Event){}, b.onPublish...)
 	b.mu.Unlock()
 
-	// Persist to JSONL file
+	// Persist to JSONL file (with automatic size-bounded rotation)
 	_ = b.appendJSONL(ev)
 
 	// Notify internal hooks
@@ -181,35 +194,41 @@ func (b *Bus) Subscribe(workspaceID string) (<-chan Event, func()) {
 	return sub.ch, unsub
 }
 
-// History returns up to limit recent events for workspaceID.
-// If in-memory history is empty, it falls back to reading the JSONL log on disk.
+// History returns up to limit recent events sorted by Timestamp ascending.
+// When workspaceID is empty, events across all workspaces are merged and sorted by Timestamp ascending.
+// Whenever in-memory history holds fewer than limit events, persisted JSONL logs on disk (including .1
+// rotated backups) are read to supplement the result without duplicates.
 func (b *Bus) History(workspaceID string, limit int) []Event {
 	if limit <= 0 {
 		limit = 200
 	}
+
 	b.mu.RLock()
 	if workspaceID == "" {
-		var all []Event
+		var mem []Event
 		for _, evs := range b.history {
-			all = append(all, evs...)
+			mem = append(mem, evs...)
 		}
 		b.mu.RUnlock()
-		if len(all) > limit {
-			all = all[len(all)-limit:]
+
+		if len(mem) >= limit {
+			sortEventsAscending(mem)
+			return mem[len(mem)-limit:]
 		}
-		return all
+		disk := b.readAllDiskJSONL(limit)
+		return mergeUniqueEvents(disk, mem, limit)
 	}
+
 	mem := append([]Event(nil), b.history[workspaceID]...)
 	b.mu.RUnlock()
 
-	if len(mem) > 0 {
-		if len(mem) > limit {
-			return mem[len(mem)-limit:]
-		}
-		return mem
+	if len(mem) >= limit {
+		sortEventsAscending(mem)
+		return mem[len(mem)-limit:]
 	}
 
-	return b.readJSONL(workspaceID, limit)
+	disk := b.readJSONL(workspaceID, limit)
+	return mergeUniqueEvents(disk, mem, limit)
 }
 
 // LogFilePath returns the JSONL log file path for a workspace.
@@ -233,7 +252,17 @@ func (b *Bus) appendJSONL(ev Event) error {
 	if err := os.MkdirAll(b.logDir, 0o755); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(b.LogFilePath(ev.WorkspaceID), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+
+	logPath := b.LogFilePath(ev.WorkspaceID)
+	if b.maxLogBytes > 0 {
+		if info, statErr := os.Stat(logPath); statErr == nil && info.Size() > 0 && info.Size()+int64(len(line)) > b.maxLogBytes {
+			backupPath := logPath + ".1"
+			_ = os.Remove(backupPath)
+			_ = os.Rename(logPath, backupPath)
+		}
+	}
+
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -242,11 +271,66 @@ func (b *Bus) appendJSONL(ev Event) error {
 	return err
 }
 
-func (b *Bus) readJSONL(workspaceID string, limit int) []Event {
-	path := b.LogFilePath(workspaceID)
-	f, err := os.Open(path)
+func (b *Bus) readAllDiskJSONL(limit int) []Event {
+	if b.logDir == "" {
+		return []Event{}
+	}
+
+	b.fileMu.RLock()
+	defer b.fileMu.RUnlock()
+
+	entries, err := os.ReadDir(b.logDir)
 	if err != nil {
 		return []Event{}
+	}
+
+	var all []Event
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+			continue
+		}
+		path := filepath.Join(b.logDir, e.Name())
+		evs := readJSONLWithBackupLocked(path, limit)
+		all = append(all, evs...)
+	}
+	return all
+}
+
+func (b *Bus) readJSONL(workspaceID string, limit int) []Event {
+	if b.logDir == "" {
+		return []Event{}
+	}
+	b.fileMu.RLock()
+	defer b.fileMu.RUnlock()
+
+	return readJSONLWithBackupLocked(b.LogFilePath(workspaceID), limit)
+}
+
+func readJSONLWithBackupLocked(path string, limit int) []Event {
+	active := readJSONLFile(path)
+	if len(active) >= limit {
+		return active[len(active)-limit:]
+	}
+	backup := readJSONLFile(path + ".1")
+	if len(backup) == 0 {
+		if active == nil {
+			return []Event{}
+		}
+		return active
+	}
+	combined := make([]Event, 0, len(backup)+len(active))
+	combined = append(combined, backup...)
+	combined = append(combined, active...)
+	if len(combined) > limit {
+		combined = combined[len(combined)-limit:]
+	}
+	return combined
+}
+
+func readJSONLFile(path string) []Event {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
 	}
 	defer f.Close()
 
@@ -263,13 +347,47 @@ func (b *Bus) readJSONL(workspaceID string, limit int) []Event {
 			events = append(events, ev)
 		}
 	}
-	if len(events) > limit {
-		events = events[len(events)-limit:]
-	}
-	if events == nil {
-		return []Event{}
-	}
 	return events
+}
+
+func mergeUniqueEvents(diskEvs, memEvs []Event, limit int) []Event {
+	seen := make(map[string]struct{}, len(diskEvs)+len(memEvs))
+	merged := make([]Event, 0, len(diskEvs)+len(memEvs))
+
+	// Prefer in-memory events first when deduplicating by ID, then append non-duplicate disk events.
+	for _, ev := range memEvs {
+		if ev.ID != "" {
+			if _, ok := seen[ev.ID]; ok {
+				continue
+			}
+			seen[ev.ID] = struct{}{}
+		}
+		merged = append(merged, ev)
+	}
+	for _, ev := range diskEvs {
+		if ev.ID != "" {
+			if _, ok := seen[ev.ID]; ok {
+				continue
+			}
+			seen[ev.ID] = struct{}{}
+		}
+		merged = append(merged, ev)
+	}
+
+	sortEventsAscending(merged)
+	if len(merged) > limit {
+		merged = merged[len(merged)-limit:]
+	}
+	return merged
+}
+
+func sortEventsAscending(evs []Event) {
+	sort.SliceStable(evs, func(i, j int) bool {
+		if !evs[i].Timestamp.Equal(evs[j].Timestamp) {
+			return evs[i].Timestamp.Before(evs[j].Timestamp)
+		}
+		return evs[i].ID < evs[j].ID
+	})
 }
 
 func sanitizeID(id string) string {

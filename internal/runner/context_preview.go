@@ -66,12 +66,28 @@ func (r *Runner) PreviewContext(ws config.Workspace, mode, prompt, layerID strin
 	memStore := r.memoryStore
 	r.mu.Unlock()
 
+	targetDir := ws.Path
+	if layerID != "" {
+		for _, l := range ws.Layers {
+			if l.ID == layerID {
+				if resolved := config.ResolveLayerPath(ws.Path, l.Path, l.Role); resolved != "" {
+					targetDir = resolved
+				}
+				break
+			}
+		}
+	}
+
 	includeMemory := boolOrTrue(opts.IncludeMemory)
 	var memoryBlock string
 	if includeMemory {
 		if memStore != nil {
 			memoryBlock = memStore.RenderRelevantPromptBlock(ws.ID, prompt, 3000)
-		} else {
+		}
+		if memoryBlock == "" {
+			memoryBlock = config.RenderMemoryPromptBlock(targetDir)
+		}
+		if memoryBlock == "" && ws.Path != "" && ws.Path != targetDir {
 			memoryBlock = config.RenderMemoryPromptBlock(ws.Path)
 		}
 	}
@@ -79,13 +95,13 @@ func (r *Runner) PreviewContext(ws config.Workspace, mode, prompt, layerID strin
 	includeGraph := boolOrTrue(opts.IncludeGraph)
 	var graphBlock string
 	if includeGraph {
-		graphBlock = codegraph.RenderPromptGraphBlock(ws.Path, prompt, 1800)
+		graphBlock = codegraph.RenderPromptGraphBlock(targetDir, prompt, 1800)
 	}
 
 	includeSSH := boolOrTrue(opts.IncludeSSH)
 	var sshBlock string
 	if includeSSH && sshStore != nil && len(ws.SSHGroups) > 0 {
-		sshBlock = sshStore.RenderAgentSSHContext(ws.SSHGroups, ws.ID, "")
+		sshBlock = sshStore.RenderAgentSSHContext(ws.SSHGroups, ws.ID, layerID)
 	}
 
 	policyTokens := estimateContextTokens(policyBlock)

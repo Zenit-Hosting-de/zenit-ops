@@ -63,6 +63,14 @@ func NormalizePurpose(raw string) string {
 		return "handoff"
 	case "task", "kanban", "kanban_task", "kanban_aufgabe":
 		return "task"
+	case "subagent", "sub_agent", "delegated", "delegated_subagent", "worker":
+		return "subagent"
+	case "orchestrator_plan", "orchestrator", "plan", "planning", "task_decomposition":
+		return "orchestrator_plan"
+	case "pipeline_verifier", "post_pipeline_verifier", "verifier_gate":
+		return "pipeline_verifier"
+	case "scheduled", "schedule", "cron", "scheduled_job", "automation":
+		return "scheduled"
 	default:
 		return "other"
 	}
@@ -89,6 +97,14 @@ func PurposeLabel(purpose string) string {
 		return "Handoff-Fortsetzung"
 	case "task":
 		return "Kanban-Aufgabe"
+	case "subagent":
+		return "Subagent"
+	case "orchestrator_plan":
+		return "Orchestrator-Planung"
+	case "pipeline_verifier":
+		return "Pipeline-Verifier"
+	case "scheduled":
+		return "Geplanter Job"
 	default:
 		return "Sonstiges"
 	}

@@ -389,3 +389,156 @@ func TestStoreConcurrentAccessRace(t *testing.T) {
 		t.Fatalf("expected %d remaining tasks after concurrent operations, got %d", workers/2, totalRemaining)
 	}
 }
+
+func TestStoreMultiProcessConcurrentWritesAndStaleLockRecovery(t *testing.T) {
+	dataDir := t.TempDir()
+	daemonStore, err := NewStore(dataDir)
+	if err != nil {
+		t.Fatalf("daemonStore NewStore: %v", err)
+	}
+	mcpStore, err := NewStore(dataDir)
+	if err != nil {
+		t.Fatalf("mcpStore NewStore: %v", err)
+	}
+
+	wsID := "ws-shared"
+
+	// 1. Write via mcpStore -> daemonStore must immediately observe via mtime check
+	createdByMCP, err := mcpStore.Create(wsID, Task{
+		Title:    "Created by MCP process",
+		Priority: PriorityHigh,
+	})
+	if err != nil {
+		t.Fatalf("mcpStore.Create: %v", err)
+	}
+	gotOnDaemon, ok := daemonStore.Get(wsID, createdByMCP.ID)
+	if !ok || gotOnDaemon.Title != "Created by MCP process" {
+		t.Fatalf("daemonStore did not observe external write via mtime refresh: ok=%v got=%+v", ok, gotOnDaemon)
+	}
+
+	// 2. Concurrent multi-process writes from BOTH stores must never clobber each other
+	const perStore = 15
+	var wg sync.WaitGroup
+	errCh := make(chan error, perStore*2)
+
+	for i := 0; i < perStore; i++ {
+		i := i
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if _, err := daemonStore.Create(wsID, Task{Title: fmt.Sprintf("Daemon task %d", i)}); err != nil {
+				errCh <- fmt.Errorf("daemon create %d: %w", i, err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := mcpStore.Create(wsID, Task{Title: fmt.Sprintf("MCP task %d", i)}); err != nil {
+				errCh <- fmt.Errorf("mcp create %d: %w", i, err)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+
+	wantTotal := 1 + perStore*2
+	if got := len(daemonStore.List(wsID)); got != wantTotal {
+		t.Fatalf("daemonStore lost updates: got %d tasks, want %d", got, wantTotal)
+	}
+	if got := len(mcpStore.List(wsID)); got != wantTotal {
+		t.Fatalf("mcpStore lost updates: got %d tasks, want %d", got, wantTotal)
+	}
+
+	// 3. Stale lock (>10s old) must be automatically recovered instead of deadlocking
+	lockPath := filepath.Join(dataDir, "tasks", wsID+".json.lock")
+	if err := os.WriteFile(lockPath, []byte("999999 stale\n"), 0o600); err != nil {
+		t.Fatalf("seed stale lock: %v", err)
+	}
+	staleTime := time.Now().Add(-30 * time.Second)
+	if err := os.Chtimes(lockPath, staleTime, staleTime); err != nil {
+		t.Fatalf("chtimes stale lock: %v", err)
+	}
+
+	if _, err := daemonStore.Create(wsID, Task{Title: "After stale lock recovery"}); err != nil {
+		t.Fatalf("expected stale lock recovery to succeed, got: %v", err)
+	}
+	if got := len(mcpStore.List(wsID)); got != wantTotal+1 {
+		t.Fatalf("expected %d tasks after stale recovery, got %d", wantTotal+1, got)
+	}
+}
+
+func TestStoreExtendedFieldsAndPipelineJobUpdateHelpers(t *testing.T) {
+	dataDir := t.TempDir()
+	store, err := NewStore(dataDir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	wsID := "ws-links"
+
+	t1, err := store.Create(wsID, Task{
+		Title:         "Security Audit Task",
+		Status:        StatusInProgress,
+		PipelineRunID: "pipe-900",
+		JobID:         "job-101",
+		SubagentRunID: "sub-202",
+		Branch:        "feat/security-audit",
+		WorktreePath:  "/tmp/wt-sec",
+		ForgeIssueURL: "https://github.com/org/repo/issues/77",
+		ForgeProvider: "github",
+		PRURLs:        []string{"https://github.com/org/repo/pull/1"},
+	})
+	if err != nil {
+		t.Fatalf("Create t1: %v", err)
+	}
+	t2, err := store.Create(wsID, Task{
+		Title:         "Unrelated Task",
+		Status:        StatusBacklog,
+		PipelineRunID: "pipe-other",
+		JobID:         "job-other",
+	})
+	if err != nil {
+		t.Fatalf("Create t2: %v", err)
+	}
+
+	if t1.JobID != "job-101" || t1.SubagentRunID != "sub-202" || t1.Branch != "feat/security-audit" ||
+		t1.WorktreePath != "/tmp/wt-sec" || t1.ForgeIssueURL != "https://github.com/org/repo/issues/77" || t1.ForgeProvider != "github" {
+		t.Fatalf("extended fields not saved on Create: %+v", t1)
+	}
+
+	// UpdateByPipelineRun merges PR URLs and updates status on matching tasks only
+	updatedPipe, err := store.UpdateByPipelineRun(wsID, "pipe-900", string(StatusReview), []string{
+		"https://github.com/org/repo/pull/1",
+		"https://github.com/org/repo/pull/2",
+	})
+	if err != nil {
+		t.Fatalf("UpdateByPipelineRun: %v", err)
+	}
+	if len(updatedPipe) != 1 || updatedPipe[0].ID != t1.ID || updatedPipe[0].Status != StatusReview || len(updatedPipe[0].PRURLs) != 2 {
+		t.Fatalf("unexpected UpdateByPipelineRun result: %+v", updatedPipe)
+	}
+
+	// UpdateByJobID updates linked task status
+	updatedJob, err := store.UpdateByJobID(wsID, "job-101", string(StatusDone))
+	if err != nil {
+		t.Fatalf("UpdateByJobID: %v", err)
+	}
+	if len(updatedJob) != 1 || updatedJob[0].ID != t1.ID || updatedJob[0].Status != StatusDone {
+		t.Fatalf("unexpected UpdateByJobID result: %+v", updatedJob)
+	}
+
+	// Unrelated task must remain untouched
+	gotT2, ok := store.Get(wsID, t2.ID)
+	if !ok || gotT2.Status != StatusBacklog {
+		t.Fatalf("unrelated task was modified: %+v", gotT2)
+	}
+
+	// Invalid status rejected cleanly
+	if _, err := store.UpdateByJobID(wsID, "job-101", "bogus"); !errors.Is(err, ErrInvalidTask) {
+		t.Fatalf("expected ErrInvalidTask for bogus status, got %v", err)
+	}
+	if _, err := store.UpdateByPipelineRun(wsID, "pipe-900", "bogus", nil); !errors.Is(err, ErrInvalidTask) {
+		t.Fatalf("expected ErrInvalidTask for bogus status, got %v", err)
+	}
+}

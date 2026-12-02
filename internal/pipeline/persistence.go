@@ -197,6 +197,8 @@ func (e *Engine) LoadPersistedRuns() error {
 		}
 	}
 
+	e.pruneInMemoryRunsLocked()
+
 	for wsID := range healedWorkspaces {
 		e.SaveWorkspaceRunsLocked(wsID)
 	}
@@ -243,6 +245,21 @@ func normalizeLoadedRun(run *PipelineRun) {
 	if run.History == nil {
 		run.History = []TransitionRecord{}
 	}
+	if run.PendingApproval != nil && len(run.PendingApprovals) == 0 {
+		ap := *run.PendingApproval
+		run.PendingApprovals = map[string]*PendingApproval{
+			ap.TargetLayer: &ap,
+		}
+	} else if run.PendingApproval == nil && len(run.PendingApprovals) > 0 {
+		run.PendingApproval = pickPrimaryApproval(run.LayerOrder, run.PendingApprovals)
+	}
+	if run.BlockedLayer != "" && len(run.BlockedLayers) == 0 {
+		run.BlockedLayers = map[string]string{
+			run.BlockedLayer: run.BlockedReason,
+		}
+	} else if run.BlockedLayer == "" && len(run.BlockedLayers) > 0 {
+		run.BlockedLayer, run.BlockedReason = pickPrimaryBlocked(run.LayerOrder, run.BlockedLayers)
+	}
 }
 
 // healStaleRunningRun converts any run still marked RUNNING (or having active in-flight layers)
@@ -267,6 +284,7 @@ func healStaleRunningRun(run *PipelineRun) bool {
 	run.Status = RunAborted
 	run.AbortReason = pipelineCrashAbortNote
 	run.PendingApproval = nil
+	run.PendingApprovals = nil
 	run.ActiveLayers = []string{}
 	run.UpdatedAt = now
 	if run.FinishedAt.IsZero() {
@@ -331,7 +349,7 @@ func healStaleRunningRun(run *PipelineRun) bool {
 }
 
 func isInFlightLayerState(st LayerState) bool {
-	return st == StateRunning || st == StateQueued || st == StateHookRunning || st == StateWaitingUpstream
+	return st == StatePlanning || st == StateRunning || st == StateQueued || st == StateHookRunning || st == StateWaitingUpstream
 }
 
 func (e *Engine) buildRestoredRuntime(run *PipelineRun) *runRuntime {
@@ -359,6 +377,10 @@ func (e *Engine) buildRestoredRuntime(run *PipelineRun) *runRuntime {
 	for k, v := range run.VisitCount {
 		visitCount[k] = v
 	}
+	pendingContext := clonePendingContextMap(run.PendingContext)
+	if pendingContext == nil {
+		pendingContext = make(map[string]layerInputContext)
+	}
 	pendingInputs := make(map[string][]UpstreamArtifact, len(run.PendingInputs))
 	for k, v := range run.PendingInputs {
 		pendingInputs[k] = append([]UpstreamArtifact(nil), v...)
@@ -383,9 +405,10 @@ func (e *Engine) buildRestoredRuntime(run *PipelineRun) *runRuntime {
 		resumeStack:      resumeStack,
 		visitCount:       visitCount,
 		activeCount:      0,
+		runCostUSD:       run.RunCostUSD,
 		cancel:           cancel,
 		ctx:              ctx,
-		pendingContext:   make(map[string]layerInputContext),
+		pendingContext:   pendingContext,
 		pendingInputs:    pendingInputs,
 		expectedParents:  expectedParents,
 		completedParents: completedParents,
@@ -396,6 +419,9 @@ func copyRuntimeFieldsToSnapshot(rt *runRuntime, dst *PipelineRun) {
 	if rt == nil || dst == nil {
 		return
 	}
+	if rt.runCostUSD > 0 || dst.RunCostUSD == 0 {
+		dst.RunCostUSD = rt.runCostUSD
+	}
 	dst.ResumeStack = append([]resumeFrame(nil), rt.resumeStack...)
 	if len(rt.visitCount) > 0 {
 		vc := make(map[string]int, len(rt.visitCount))
@@ -403,6 +429,11 @@ func copyRuntimeFieldsToSnapshot(rt *runRuntime, dst *PipelineRun) {
 			vc[k] = v
 		}
 		dst.VisitCount = vc
+	}
+	if len(rt.pendingContext) > 0 {
+		dst.PendingContext = clonePendingContextMap(rt.pendingContext)
+	} else {
+		dst.PendingContext = nil
 	}
 	if len(rt.pendingInputs) > 0 {
 		pi := make(map[string][]UpstreamArtifact, len(rt.pendingInputs))

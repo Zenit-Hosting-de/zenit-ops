@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/codegraph"
@@ -21,6 +22,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/handoff"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/quality"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/scripts"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/telemetry"
 )
 
@@ -33,6 +35,8 @@ const (
 	KindRepoAudit     AutomationKind = "repo_audit"
 	KindSafetyHandoff AutomationKind = "safety_handoff"
 	KindCustomPrompt  AutomationKind = "custom_prompt"
+	KindPipeline      AutomationKind = "pipeline"
+	KindScript        AutomationKind = "script"
 )
 
 const (
@@ -45,6 +49,9 @@ const (
 	MinIntervalMinutes     = 5
 	MaxIntervalMinutes     = 10080 // 7 days
 	DefaultIntervalMinutes = 60
+	MinTimeoutMinutes      = 1
+	MaxTimeoutMinutes      = 180 // 3 hours
+	DefaultTimeoutMinutes  = 15
 	MaxHistoryEntries      = 15
 	DefaultTickInterval    = 30 * time.Second
 
@@ -79,9 +86,13 @@ type Task struct {
 	Name            string         `json:"name"`
 	Kind            AutomationKind `json:"kind"`
 	IntervalMinutes int            `json:"intervalMinutes"`
+	CronExpr        string         `json:"cronExpr,omitempty"`
+	TimeoutMinutes  int            `json:"timeoutMinutes,omitempty"`
 	Enabled         bool           `json:"enabled"`
 	LayerID         string         `json:"layerId,omitempty"`
 	Prompt          string         `json:"prompt,omitempty"`
+	ScriptID        string         `json:"scriptId,omitempty"`
+	Subagent        string         `json:"subagent,omitempty"`
 	Provider        string         `json:"provider,omitempty"`
 	Model           string         `json:"model,omitempty"`
 	Effort          string         `json:"effort,omitempty"`
@@ -99,9 +110,13 @@ type Task struct {
 type TaskPatch struct {
 	Name            *string `json:"name,omitempty"`
 	IntervalMinutes *int    `json:"intervalMinutes,omitempty"`
+	CronExpr        *string `json:"cronExpr,omitempty"`
+	TimeoutMinutes  *int    `json:"timeoutMinutes,omitempty"`
 	Enabled         *bool   `json:"enabled,omitempty"`
 	LayerID         *string `json:"layerId,omitempty"`
 	Prompt          *string `json:"prompt,omitempty"`
+	ScriptID        *string `json:"scriptId,omitempty"`
+	Subagent        *string `json:"subagent,omitempty"`
 	Provider        *string `json:"provider,omitempty"`
 	Model           *string `json:"model,omitempty"`
 	Effort          *string `json:"effort,omitempty"`
@@ -109,6 +124,22 @@ type TaskPatch struct {
 
 // ExecutorFunc executes a scheduled task and returns a concise summary or error.
 type ExecutorFunc func(ctx context.Context, task Task) (summary string, err error)
+
+// PipelineStarter optionally wires KindPipeline execution to the multi-layer pipeline engine.
+type PipelineStarter func(ctx context.Context, ws config.Workspace, task Task) (summary string, err error)
+
+// ScriptRunner executes a discovered project script by ID (defaults to scripts.RunByID).
+type ScriptRunner func(ctx context.Context, ws config.Workspace, scriptID string) (scripts.RunResult, error)
+
+// ExecutorOptions configures built-in and optional dependencies for NewExecutorWithOptions.
+type ExecutorOptions struct {
+	Store           *config.Store
+	Runner          *runner.Runner
+	Handoff         *handoff.Store
+	Tracker         *telemetry.Tracker
+	PipelineStarter PipelineStarter
+	ScriptRunner    ScriptRunner
+}
 
 // Engine manages persistent scheduled automations, background execution, and event emission.
 type Engine struct {
@@ -118,6 +149,8 @@ type Engine struct {
 	exec         ExecutorFunc
 	tasks        []Task
 	running      map[string]bool
+	sem          chan struct{}
+	activeWG     sync.WaitGroup
 	started      bool
 	stopDone     chan struct{}
 	tickInterval time.Duration
@@ -140,6 +173,7 @@ func NewEngine(dataDir string, eventBus *bus.Bus, exec ExecutorFunc) (*Engine, e
 		exec:         exec,
 		tasks:        []Task{},
 		running:      make(map[string]bool),
+		sem:          make(chan struct{}, maxConcurrentTickTasks),
 		tickInterval: DefaultTickInterval,
 		nowFn:        func() time.Time { return time.Now().UTC() },
 	}
@@ -154,6 +188,11 @@ func (e *Engine) SetExecutor(exec ExecutorFunc) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.exec = exec
+}
+
+// WaitIdle blocks until all asynchronously dispatched tick tasks have completed.
+func (e *Engine) WaitIdle() {
+	e.activeWG.Wait()
 }
 
 // Start launches the background scheduler loop checking due enabled tasks every 30 seconds.
@@ -179,6 +218,7 @@ func (e *Engine) Start(ctx context.Context) {
 
 	go func() {
 		defer func() {
+			e.activeWG.Wait()
 			e.mu.Lock()
 			e.started = false
 			e.mu.Unlock()
@@ -251,7 +291,15 @@ func (e *Engine) Create(workspaceID string, input Task) (Task, error) {
 		return Task{}, fmt.Errorf("%w: unsupported automation kind %q", ErrInvalidTask, input.Kind)
 	}
 
+	cronExpr := strings.TrimSpace(input.CronExpr)
+	if cronExpr != "" {
+		if _, err := ParseCron(cronExpr); err != nil {
+			return Task{}, fmt.Errorf("%w: invalid cronExpr: %v", ErrInvalidTask, err)
+		}
+	}
+
 	interval := clampInterval(input.IntervalMinutes)
+	timeoutMin := clampTimeoutMinutes(input.TimeoutMinutes)
 	now := e.now()
 
 	task := Task{
@@ -260,9 +308,13 @@ func (e *Engine) Create(workspaceID string, input Task) (Task, error) {
 		Name:            name,
 		Kind:            kind,
 		IntervalMinutes: interval,
+		CronExpr:        cronExpr,
+		TimeoutMinutes:  timeoutMin,
 		Enabled:         input.Enabled,
 		LayerID:         strings.TrimSpace(input.LayerID),
 		Prompt:          strings.TrimSpace(input.Prompt),
+		ScriptID:        strings.TrimSpace(input.ScriptID),
+		Subagent:        strings.TrimSpace(input.Subagent),
 		Provider:        strings.TrimSpace(input.Provider),
 		Model:           strings.TrimSpace(input.Model),
 		Effort:          strings.TrimSpace(input.Effort),
@@ -270,7 +322,10 @@ func (e *Engine) Create(workspaceID string, input Task) (Task, error) {
 		CreatedAt:       now,
 	}
 	if task.Enabled {
-		next := now.Add(time.Duration(interval) * time.Minute)
+		next, err := computeNextRun(task, now)
+		if err != nil {
+			return Task{}, fmt.Errorf("%w: %v", ErrInvalidTask, err)
+		}
 		task.NextRunAt = &next
 	}
 
@@ -306,7 +361,7 @@ func (e *Engine) Update(workspaceID, id string, patch TaskPatch) (Task, error) {
 	updated := cloneTask(e.tasks[idx])
 	now := e.now()
 	wasEnabled := updated.Enabled
-	intervalChanged := false
+	scheduleChanged := false
 
 	if patch.Name != nil {
 		name := strings.TrimSpace(*patch.Name)
@@ -319,8 +374,23 @@ func (e *Engine) Update(workspaceID, id string, patch TaskPatch) (Task, error) {
 		clamped := clampInterval(*patch.IntervalMinutes)
 		if clamped != updated.IntervalMinutes {
 			updated.IntervalMinutes = clamped
-			intervalChanged = true
+			scheduleChanged = true
 		}
+	}
+	if patch.CronExpr != nil {
+		cronExpr := strings.TrimSpace(*patch.CronExpr)
+		if cronExpr != "" {
+			if _, err := ParseCron(cronExpr); err != nil {
+				return Task{}, fmt.Errorf("%w: invalid cronExpr: %v", ErrInvalidTask, err)
+			}
+		}
+		if cronExpr != updated.CronExpr {
+			updated.CronExpr = cronExpr
+			scheduleChanged = true
+		}
+	}
+	if patch.TimeoutMinutes != nil {
+		updated.TimeoutMinutes = clampTimeoutMinutes(*patch.TimeoutMinutes)
 	}
 	if patch.Enabled != nil {
 		updated.Enabled = *patch.Enabled
@@ -330,6 +400,12 @@ func (e *Engine) Update(workspaceID, id string, patch TaskPatch) (Task, error) {
 	}
 	if patch.Prompt != nil {
 		updated.Prompt = strings.TrimSpace(*patch.Prompt)
+	}
+	if patch.ScriptID != nil {
+		updated.ScriptID = strings.TrimSpace(*patch.ScriptID)
+	}
+	if patch.Subagent != nil {
+		updated.Subagent = strings.TrimSpace(*patch.Subagent)
 	}
 	if patch.Provider != nil {
 		updated.Provider = strings.TrimSpace(*patch.Provider)
@@ -343,8 +419,11 @@ func (e *Engine) Update(workspaceID, id string, patch TaskPatch) (Task, error) {
 
 	if !updated.Enabled {
 		updated.NextRunAt = nil
-	} else if !wasEnabled || intervalChanged || updated.NextRunAt == nil {
-		next := now.Add(time.Duration(updated.IntervalMinutes) * time.Minute)
+	} else if !wasEnabled || scheduleChanged || updated.NextRunAt == nil {
+		next, err := computeNextRun(updated, now)
+		if err != nil {
+			return Task{}, fmt.Errorf("%w: %v", ErrInvalidTask, err)
+		}
 		updated.NextRunAt = &next
 	}
 
@@ -387,80 +466,6 @@ func (e *Engine) Delete(workspaceID, id string) error {
 // RunNow executes a scheduled task synchronously, updates execution metadata & history (capped at 15),
 // persists atomically, and publishes a bus event.
 func (e *Engine) RunNow(ctx context.Context, workspaceID, id string) (Task, error) {
-	return e.runTask(ctx, workspaceID, id, time.Time{})
-}
-
-// Tick checks all enabled tasks whose NextRunAt is due at or before now, executes them without
-// overlapping concurrent runs of the same task, and returns the number of tasks executed.
-func (e *Engine) Tick(ctx context.Context, now time.Time) int {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if ctx.Err() != nil {
-		return 0
-	}
-	if now.IsZero() {
-		now = e.now()
-	} else {
-		now = now.UTC()
-	}
-
-	type dueTarget struct {
-		workspaceID string
-		id          string
-	}
-
-	e.mu.RLock()
-	due := make([]dueTarget, 0)
-	for _, t := range e.tasks {
-		if !t.Enabled || t.NextRunAt == nil || t.NextRunAt.After(now) {
-			continue
-		}
-		if e.running[t.ID] {
-			continue
-		}
-		due = append(due, dueTarget{workspaceID: t.WorkspaceID, id: t.ID})
-	}
-	e.mu.RUnlock()
-
-	if len(due) == 0 {
-		return 0
-	}
-
-	sem := make(chan struct{}, min(maxConcurrentTickTasks, len(due)))
-	var wg sync.WaitGroup
-	var countMu sync.Mutex
-	executed := 0
-
-	for _, target := range due {
-		if ctx.Err() != nil {
-			break
-		}
-		wg.Add(1)
-		go func(tgt dueTarget) {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				return
-			}
-
-			_, err := e.runTask(ctx, tgt.workspaceID, tgt.id, now)
-			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrAlreadyRunning) || errors.Is(err, ErrNoExecutor) {
-				return
-			}
-			countMu.Lock()
-			executed++
-			countMu.Unlock()
-		}(target)
-	}
-
-	wg.Wait()
-	return executed
-}
-
-func (e *Engine) runTask(ctx context.Context, workspaceID, id string, refNow time.Time) (Task, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -494,14 +499,100 @@ func (e *Engine) runTask(ctx context.Context, workspaceID, id string, refNow tim
 	taskSnap := cloneTask(e.tasks[idx])
 	e.mu.Unlock()
 
+	return e.executeReservedTask(ctx, taskSnap, execFn, time.Time{})
+}
+
+// Tick checks all enabled tasks whose NextRunAt is due at or before now, reserves their per-task
+// e.running[taskID] guard atomically, and dispatches them asynchronously without blocking the ticker
+// loop. Returns the number of due tasks dispatched.
+func (e *Engine) Tick(ctx context.Context, now time.Time) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return 0
+	}
+	if now.IsZero() {
+		now = e.now()
+	} else {
+		now = now.UTC()
+	}
+
+	type dispatchedTask struct {
+		task       Task
+		prevStatus string
+	}
+
+	e.mu.Lock()
+	execFn := e.exec
+	if execFn == nil {
+		e.mu.Unlock()
+		return 0
+	}
+
+	dispatched := make([]dispatchedTask, 0)
+	for i := range e.tasks {
+		t := &e.tasks[i]
+		if !t.Enabled || t.NextRunAt == nil || t.NextRunAt.After(now) {
+			continue
+		}
+		if e.running[t.ID] {
+			continue
+		}
+		prevStatus := t.LastStatus
+		e.running[t.ID] = true
+		t.LastStatus = StatusRunning
+		dispatched = append(dispatched, dispatchedTask{
+			task:       cloneTask(*t),
+			prevStatus: prevStatus,
+		})
+	}
+	e.mu.Unlock()
+
+	if len(dispatched) == 0 {
+		return 0
+	}
+
+	for _, item := range dispatched {
+		e.activeWG.Add(1)
+		go func(d dispatchedTask) {
+			defer e.activeWG.Done()
+			select {
+			case e.sem <- struct{}{}:
+				defer func() { <-e.sem }()
+			case <-ctx.Done():
+				e.mu.Lock()
+				delete(e.running, d.task.ID)
+				if curIdx := e.findIndexLocked(d.task.WorkspaceID, d.task.ID); curIdx >= 0 && e.tasks[curIdx].LastStatus == StatusRunning {
+					e.tasks[curIdx].LastStatus = d.prevStatus
+				}
+				e.mu.Unlock()
+				return
+			}
+
+			_, _ = e.executeReservedTask(ctx, d.task, execFn, now)
+		}(item)
+	}
+
+	return len(dispatched)
+}
+
+func (e *Engine) executeReservedTask(ctx context.Context, taskSnap Task, execFn ExecutorFunc, refNow time.Time) (Task, error) {
+	taskID := taskSnap.ID
+	wsID := taskSnap.WorkspaceID
+
 	defer func() {
 		e.mu.Lock()
 		delete(e.running, taskID)
 		e.mu.Unlock()
 	}()
 
+	timeout := time.Duration(clampTimeoutMinutes(taskSnap.TimeoutMinutes)) * time.Minute
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	start := e.now()
-	summary, execErr := execFn(ctx, taskSnap)
+	summary, execErr := execFn(runCtx, taskSnap)
 	finished := e.now()
 	durSec := roundSec(finished.Sub(start))
 	if durSec < 0 {
@@ -538,8 +629,12 @@ func (e *Engine) runTask(ctx context.Context, workspaceID, id string, refNow tim
 		lastRun := effectiveTime
 		t.LastRunAt = &lastRun
 		if t.Enabled {
-			nextRun := effectiveTime.Add(time.Duration(t.IntervalMinutes) * time.Minute)
-			t.NextRunAt = &nextRun
+			if nextRun, err := computeNextRun(t, effectiveTime); err == nil {
+				t.NextRunAt = &nextRun
+			} else {
+				fallback := effectiveTime.Add(time.Duration(clampInterval(t.IntervalMinutes)) * time.Minute)
+				t.NextRunAt = &fallback
+			}
 		} else {
 			t.NextRunAt = nil
 		}
@@ -625,8 +720,23 @@ func (e *Engine) runTask(ctx context.Context, workspaceID, id string, refNow tim
 }
 
 // DefaultExecutor builds the production ExecutorFunc wired to Zenit Ops' config store,
-// runner, handoff store, telemetry tracker, codegraph, and quality gate packages.
+// runner, handoff store, telemetry tracker, codegraph, quality gate, and project scripts packages.
 func DefaultExecutor(store *config.Store, r *runner.Runner, h *handoff.Store, tracker *telemetry.Tracker) ExecutorFunc {
+	return NewExecutorWithOptions(ExecutorOptions{
+		Store:   store,
+		Runner:  r,
+		Handoff: h,
+		Tracker: tracker,
+	})
+}
+
+// NewExecutorWithOptions builds an ExecutorFunc with optional PipelineStarter and ScriptRunner hooks.
+func NewExecutorWithOptions(opts ExecutorOptions) ExecutorFunc {
+	scriptRunner := opts.ScriptRunner
+	if scriptRunner == nil {
+		scriptRunner = scripts.RunByID
+	}
+
 	return func(ctx context.Context, task Task) (string, error) {
 		if ctx == nil {
 			ctx = context.Background()
@@ -634,10 +744,10 @@ func DefaultExecutor(store *config.Store, r *runner.Runner, h *handoff.Store, tr
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		if store == nil {
+		if opts.Store == nil {
 			return "", errors.New("config store not configured")
 		}
-		ws, ok := store.GetWorkspace(task.WorkspaceID)
+		ws, ok := opts.Store.GetWorkspace(task.WorkspaceID)
 		if !ok {
 			return "", fmt.Errorf("workspace %q not found", task.WorkspaceID)
 		}
@@ -646,13 +756,17 @@ func DefaultExecutor(store *config.Store, r *runner.Runner, h *handoff.Store, tr
 		case KindGraphRefresh:
 			return executeGraphRefresh(ws, task)
 		case KindQualityGate:
-			return executeQualityGate(ctx, store.DataDir(), ws, task)
+			return executeQualityGate(ctx, opts.Store.DataDir(), ws, task)
 		case KindRepoAudit:
 			return executeRepoAudit(ws, task)
 		case KindSafetyHandoff:
-			return executeSafetyHandoff(ctx, ws, task, h, tracker)
+			return executeSafetyHandoff(ctx, ws, task, opts.Handoff, opts.Tracker)
 		case KindCustomPrompt:
-			return executeCustomPrompt(ws, task, r)
+			return executeCustomPrompt(ctx, ws, task, opts.Runner)
+		case KindPipeline:
+			return executePipeline(ctx, ws, task, opts.PipelineStarter)
+		case KindScript:
+			return executeScript(ctx, ws, task, scriptRunner)
 		default:
 			return "", fmt.Errorf("unsupported automation kind: %s", task.Kind)
 		}
@@ -822,7 +936,7 @@ func executeSafetyHandoff(ctx context.Context, ws config.Workspace, task Task, h
 	), nil
 }
 
-func executeCustomPrompt(ws config.Workspace, task Task, r *runner.Runner) (string, error) {
+func executeCustomPrompt(ctx context.Context, ws config.Workspace, task Task, r *runner.Runner) (string, error) {
 	if r == nil {
 		return "", errors.New("runner not configured")
 	}
@@ -831,26 +945,129 @@ func executeCustomPrompt(ws config.Workspace, task Task, r *runner.Runner) (stri
 		return "", errors.New("custom_prompt automation requires a non-empty prompt")
 	}
 
-	job, err := r.EnqueueWithOptions(ws, runner.EnqueueOptions{
+	scopedWS := ws
+	resolvedLayerID := strings.TrimSpace(task.LayerID)
+	if resolvedLayerID != "" {
+		repoPath, lid, _, err := resolveWorkspaceLayer(ws, resolvedLayerID)
+		if err != nil {
+			return "", err
+		}
+		scopedWS.Path = repoPath
+		resolvedLayerID = lid
+	}
+
+	timeoutSec := clampTimeoutMinutes(task.TimeoutMinutes) * 60
+	job, err := r.EnqueueWithOptions(scopedWS, runner.EnqueueOptions{
 		Provider:    task.Provider,
 		Model:       task.Model,
 		Effort:      task.Effort,
-		Mode:        "round",
+		Mode:        "scheduled",
 		Prompt:      prompt,
 		AgentName:   "automation:" + task.ID,
-		LayerID:     task.LayerID,
+		Subagent:    task.Subagent,
+		LayerID:     resolvedLayerID,
 		TaskSummary: task.Name,
+		TimeoutSec:  timeoutSec,
 	})
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Agent-Job %s eingereiht (%s, Modus: round).", job.ID, job.Provider), nil
+
+	finalJob, found, waitErr := r.WaitJob(ctx, job.ID)
+	if waitErr != nil {
+		_ = r.CancelJob(ws.ID, job.ID)
+		summary := fmt.Sprintf("Agent-Job %s abgebrochen/Timeout (%s): %v", job.ID, job.Provider, waitErr)
+		return summary, waitErr
+	}
+	if !found {
+		summary := fmt.Sprintf("Agent-Job %s nicht mehr auffindbar (%s).", job.ID, job.Provider)
+		return summary, errors.New(summary)
+	}
+
+	var dur time.Duration
+	if !finalJob.FinishedAt.IsZero() {
+		if !finalJob.StartedAt.IsZero() {
+			dur = finalJob.FinishedAt.Sub(finalJob.StartedAt)
+		} else if !finalJob.CreatedAt.IsZero() {
+			dur = finalJob.FinishedAt.Sub(finalJob.CreatedAt)
+		}
+	}
+	durSec := roundSec(dur)
+	if durSec < 0 {
+		durSec = 0
+	}
+	snippet := compactSnippet(finalJob.Output, 240)
+
+	switch finalJob.Status {
+	case runner.JobCompleted:
+		if snippet != "" {
+			return fmt.Sprintf("Agent-Job %s abgeschlossen (%s, %.1fs): %s", finalJob.ID, finalJob.Provider, durSec, snippet), nil
+		}
+		return fmt.Sprintf("Agent-Job %s abgeschlossen (%s, %.1fs).", finalJob.ID, finalJob.Provider, durSec), nil
+	case runner.JobCanceled:
+		summary := fmt.Sprintf("Agent-Job %s abgebrochen (%s, %.1fs).", finalJob.ID, finalJob.Provider, durSec)
+		return summary, errors.New(summary)
+	default:
+		errMsg := strings.TrimSpace(finalJob.Error)
+		if errMsg == "" {
+			errMsg = snippet
+		}
+		if errMsg == "" {
+			errMsg = fmt.Sprintf("status=%s", finalJob.Status)
+		}
+		summary := fmt.Sprintf("Agent-Job %s fehlgeschlagen (%s, %.1fs): %s", finalJob.ID, finalJob.Provider, durSec, errMsg)
+		return summary, errors.New(errMsg)
+	}
+}
+
+func executePipeline(ctx context.Context, ws config.Workspace, task Task, starter PipelineStarter) (string, error) {
+	if starter == nil {
+		return "", errors.New("pipeline executor not configured")
+	}
+	if strings.TrimSpace(task.Prompt) == "" {
+		return "", errors.New("pipeline automation requires a non-empty prompt")
+	}
+	return starter(ctx, ws, task)
+}
+
+func executeScript(ctx context.Context, ws config.Workspace, task Task, runScript ScriptRunner) (string, error) {
+	if runScript == nil {
+		return "", errors.New("script runner not configured")
+	}
+	scriptID := strings.TrimSpace(task.ScriptID)
+	if scriptID == "" {
+		scriptID = strings.TrimSpace(task.Prompt)
+	}
+	if scriptID == "" {
+		return "", errors.New("script automation requires a non-empty scriptId")
+	}
+
+	res, err := runScript(ctx, ws, scriptID)
+	if err != nil {
+		return "", err
+	}
+	label := strings.TrimSpace(res.Name)
+	if label == "" {
+		label = scriptID
+	}
+	snippet := compactSnippet(res.Output, 220)
+	if res.OK {
+		if snippet != "" {
+			return fmt.Sprintf("Script %q erfolgreich (%.1fs): %s", label, res.DurationSec, snippet), nil
+		}
+		return fmt.Sprintf("Script %q erfolgreich abgeschlossen (%.1fs).", label, res.DurationSec), nil
+	}
+	summary := fmt.Sprintf("Script %q fehlgeschlagen (Exit %d, %.1fs)", label, res.ExitCode, res.DurationSec)
+	if snippet != "" {
+		summary += ": " + snippet
+	}
+	return summary, errors.New(summary)
 }
 
 // IsValidKind reports whether kind is one of the supported AutomationKind constants.
 func IsValidKind(kind AutomationKind) bool {
 	switch kind {
-	case KindGraphRefresh, KindQualityGate, KindRepoAudit, KindSafetyHandoff, KindCustomPrompt:
+	case KindGraphRefresh, KindQualityGate, KindRepoAudit, KindSafetyHandoff, KindCustomPrompt, KindPipeline, KindScript:
 		return true
 	default:
 		return false
@@ -868,6 +1085,31 @@ func clampInterval(minutes int) int {
 		return MaxIntervalMinutes
 	}
 	return minutes
+}
+
+func clampTimeoutMinutes(minutes int) int {
+	if minutes <= 0 {
+		return DefaultTimeoutMinutes
+	}
+	if minutes < MinTimeoutMinutes {
+		return MinTimeoutMinutes
+	}
+	if minutes > MaxTimeoutMinutes {
+		return MaxTimeoutMinutes
+	}
+	return minutes
+}
+
+func computeNextRun(task Task, after time.Time) (time.Time, error) {
+	ref := after.UTC()
+	if expr := strings.TrimSpace(task.CronExpr); expr != "" {
+		sched, err := ParseCron(expr)
+		if err != nil {
+			return time.Time{}, err
+		}
+		return sched.Next(ref)
+	}
+	return ref.Add(time.Duration(clampInterval(task.IntervalMinutes)) * time.Minute), nil
 }
 
 func (e *Engine) now() time.Time {
@@ -906,16 +1148,32 @@ func (e *Engine) load() error {
 	if loaded == nil {
 		loaded = []Task{}
 	}
+
+	now := e.now()
+	coalesced := false
 	for i := range loaded {
 		loaded[i].IntervalMinutes = clampInterval(loaded[i].IntervalMinutes)
+		loaded[i].TimeoutMinutes = clampTimeoutMinutes(loaded[i].TimeoutMinutes)
 		if loaded[i].LastStatus == StatusRunning {
 			loaded[i].LastStatus = ""
+			coalesced = true
 		}
 		if len(loaded[i].History) > MaxHistoryEntries {
 			loaded[i].History = append([]RunLog(nil), loaded[i].History[len(loaded[i].History)-MaxHistoryEntries:]...)
 		}
+		// Missed-run coalesce on startup: advance stale NextRunAt cleanly into the future
+		// instead of firing a stampede of missed schedules immediately on daemon restart.
+		if loaded[i].Enabled && (loaded[i].NextRunAt == nil || loaded[i].NextRunAt.Before(now)) {
+			if nextRun, err := computeNextRun(loaded[i], now); err == nil {
+				loaded[i].NextRunAt = &nextRun
+				coalesced = true
+			}
+		}
 	}
 	e.tasks = loaded
+	if coalesced {
+		_ = e.saveTasksLocked(e.tasks)
+	}
 	return nil
 }
 
@@ -997,12 +1255,7 @@ func resolveWorkspaceLayer(ws config.Workspace, layerFilter string) (repoPath, l
 
 	for _, l := range ws.Layers {
 		if l.ID == filter {
-			p := strings.TrimSpace(l.Path)
-			if p == "" {
-				p = ws.Path
-			} else if !filepath.IsAbs(p) {
-				p = filepath.Clean(filepath.Join(ws.Path, p))
-			}
+			p := config.ResolveLayerPath(ws.Path, l.Path, l.Role)
 			name := strings.TrimSpace(l.Name)
 			if name == "" {
 				name = l.ID
@@ -1031,6 +1284,24 @@ func resolveModelForPressure(ws config.Workspace, task Task) string {
 	default:
 		return provider
 	}
+}
+
+func compactSnippet(s string, maxRunes int) string {
+	collapsed := strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+	if collapsed == "" || maxRunes <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(collapsed) <= maxRunes {
+		return collapsed
+	}
+	count := 0
+	for idx := range collapsed {
+		if count == maxRunes-3 {
+			return strings.TrimRight(collapsed[:idx], " ,;:") + "..."
+		}
+		count++
+	}
+	return collapsed
 }
 
 func roundSec(d time.Duration) float64 {

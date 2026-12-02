@@ -226,6 +226,11 @@ func runStreamingHook(ctx context.Context, layerDir, command string, onLine func
 	}
 	cmd.Stdin = strings.NewReader("")
 	cmd.Env = append(os.Environ(), "CI=true", "FORCE_COLOR=0", "NG_CLI_ANALYTICS=false")
+	configureHookProcessGroup(cmd)
+	cmd.Cancel = func() error {
+		return killHookProcessGroup(cmd)
+	}
+	cmd.WaitDelay = 2 * time.Second
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -278,18 +283,34 @@ func runStreamingHook(ctx context.Context, layerDir, command string, onLine func
 }
 
 // isTransientProviderError detects temporary network, rate-limit, or upstream API outages
-// that can be auto-healed via short backoff + automatic retry.
+// that can be auto-healed via short backoff + automatic retry without false positives from
+// normal code or test output mentioning numbers like "429".
 func isTransientProviderError(err error, output string) bool {
 	if err == nil {
 		return false
 	}
-	combined := strings.ToLower(err.Error() + "\n" + output)
-	for _, needle := range []string{
-		"429",
-		"rate limit",
-		"rate_limit",
+
+	transientErrorNeedles := []string{
+		"http 429",
+		"http/1.1 429",
+		"http/2 429",
+		"http 429",
+		"status code 429",
+		"error 429",
+		"error: 429",
+		"429 too many requests",
+		`"status":429`,
+		`"status": 429`,
+		`"code":429`,
+		`"code": 429`,
+		"rate limit exceeded",
+		"rate_limit_error",
+		"rate_limit_exceeded",
 		"too many requests",
-		"overloaded",
+		"api overloaded",
+		"overloaded_error",
+		"529 overloaded",
+		"overloaded, please try again",
 		"502 bad gateway",
 		"503 service unavailable",
 		"504 gateway timeout",
@@ -299,9 +320,71 @@ func isTransientProviderError(err error, output string) bool {
 		"broken pipe",
 		"temporary failure in name resolution",
 		"service unavailable",
+		"resource_exhausted",
 		"try again later",
+	}
+
+	errLower := strings.ToLower(strings.TrimSpace(err.Error()))
+	for _, needle := range transientErrorNeedles {
+		if strings.Contains(errLower, needle) {
+			return true
+		}
+	}
+	// Bare "overloaded" in the provider error itself (e.g. "provider overloaded")
+	if strings.Contains(errLower, "overloaded") {
+		return true
+	}
+
+	if strings.TrimSpace(output) == "" {
+		return false
+	}
+
+	// Inspect the trailing non-empty error/output lines while skipping obvious code/test output lines.
+	rawLines := strings.Split(output, "\n")
+	checked := 0
+	for i := len(rawLines) - 1; i >= 0 && checked < 30; i-- {
+		line := strings.ToLower(strings.TrimSpace(rawLines[i]))
+		if line == "" {
+			continue
+		}
+		checked++
+		if looksLikeCodeOrTestOutputLine(line) {
+			continue
+		}
+		for _, needle := range transientErrorNeedles {
+			if strings.Contains(line, needle) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func looksLikeCodeOrTestOutputLine(lowerLine string) bool {
+	if strings.HasPrefix(lowerLine, "fail:") || strings.HasPrefix(lowerLine, "pass:") ||
+		strings.HasPrefix(lowerLine, "fail\t") || strings.HasPrefix(lowerLine, "ok\t") ||
+		strings.HasPrefix(lowerLine, "+") || strings.HasPrefix(lowerLine, "-") || strings.HasPrefix(lowerLine, "//") {
+		return true
+	}
+	for _, marker := range []string{
+		"--- fail:",
+		"--- pass:",
+		"=== run ",
+		"func test",
+		"assert.",
+		"expect(",
+		"t.error",
+		"t.fatal",
+		"http.statustoomanyrequests",
+		"return http ",
+		"diff --git ",
+		"@@ -",
+		"expected 429",
+		"expected status 429",
+		"want 429",
+		"got 429",
 	} {
-		if strings.Contains(combined, needle) {
+		if strings.Contains(lowerLine, marker) {
 			return true
 		}
 	}

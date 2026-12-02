@@ -297,7 +297,7 @@ func ListSubagents(workspacePath string) ([]AgentFile, error) {
 	if IsProtectedPath(workspacePath) {
 		return []AgentFile{}, nil
 	}
-	EnsureAgentDirMigrated(workspacePath)
+	ensureLegacyAgentsDirMigrated(workspacePath)
 	dir := filepath.Join(workspacePath, AgentDirName, "agents")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -348,7 +348,7 @@ func SaveSubagent(workspacePath, fileName, content string) error {
 	if IsProtectedPath(workspacePath) || IsProtectedPath(base) {
 		return ErrProtectedPath
 	}
-	EnsureAgentDirMigrated(workspacePath)
+	ensureLegacyAgentsDirMigrated(workspacePath)
 	dir := filepath.Join(workspacePath, AgentDirName, "agents")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err

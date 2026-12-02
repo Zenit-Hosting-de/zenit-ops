@@ -22,15 +22,33 @@ func TestModelContextWindow(t *testing.T) {
 		{"gemini-4-hydrogen", 250000},
 		{"gemini-4-hydrogen-fast", 250000},
 		{"gemini-4-carbon", 250000},
+		{"gemini-4-pro", 250000},
+		{"gemini-3-pro", 250000},
+		{"gemini-3.1-flash", 250000},
 		{"gemini-2.5-pro", 250000},
 		{"gemini-2.5-flash", 250000},
+		{"gemini-cli", 250000},
 		{"google/gemini-2.5-pro", 250000},
+		{"google/gemini-3-pro", 250000},
 		{"claude-sonnet-4-6", 180000},
 		{"claude-opus-4-6", 180000},
 		{"Claude-Sonnet-4-6", 180000},
+		{"claude-4", 180000},
+		{"anthropic/claude-4-opus", 180000},
 		{"gpt-5", 160000},
 		{"gpt-5-codex", 160000},
+		{"gpt-4.1", 160000},
+		{"gpt-4.1-mini", 160000},
 		{"o4-mini", 160000},
+		{"o3", 160000},
+		{"o3-mini", 160000},
+		{"openai/o1", 160000},
+		{"o1-pro", 160000},
+		{"gpt-4o", 100000},
+		{"gpt-4-turbo", 100000},
+		{"gpt-4", 100000},
+		{"custom", 150000},
+		{"custom-local", 150000},
 		{"unknown-local-model", 150000},
 		{"", 150000},
 	}
@@ -38,6 +56,9 @@ func TestModelContextWindow(t *testing.T) {
 	for _, tc := range cases {
 		if got := ModelContextWindow(tc.model); got != tc.want {
 			t.Errorf("ModelContextWindow(%q) = %d, want %d", tc.model, got, tc.want)
+		}
+		if got := MaxContextWindowForModel(tc.model); got != tc.want {
+			t.Errorf("MaxContextWindowForModel(%q) = %d, want %d", tc.model, got, tc.want)
 		}
 	}
 }

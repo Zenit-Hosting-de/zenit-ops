@@ -536,3 +536,252 @@ func TestAttributionConcurrencySafe(t *testing.T) {
 		t.Fatalf("unexpected totals after concurrent writes: tok=%d jobs=%d", tok, jobs)
 	}
 }
+
+func TestEstimateCostUSDForModel_CacheWriteTokens(t *testing.T) {
+	// Claude Sonnet default inRate = $3.00 / 1M -> CacheWrite rate = 1.25 * $3.00 = $3.75 / 1M.
+	cwOnly := EstimateCostUSDForModel("claude-code", "claude-sonnet-4-6", 0, 0, 0, 1_000_000)
+	if math.Abs(cwOnly-3.75) > 0.0001 {
+		t.Fatalf("expected 1M cacheWrite tokens for claude-sonnet to cost $3.75, got $%.5f", cwOnly)
+	}
+
+	// Verify 5-arg call matches 6-arg call with 0 cacheWrite and adds 1.25x input rate when > 0.
+	baseNeon := EstimateCostUSDForModel("antigravity", "gemini-4-neon", 100_000, 20_000, 40_000)
+	withCW := EstimateCostUSDForModel("antigravity", "gemini-4-neon", 100_000, 20_000, 40_000, 200_000)
+	// gemini-4-neon inRate = 1.5 -> cacheWriteRate = 1.875 -> 200k * 1.875 / 1M = 0.375
+	wantWithCW := math.Round((baseNeon+0.375)*100000) / 100000
+	if math.Abs(withCW-wantWithCW) > 0.0001 {
+		t.Fatalf("expected neon with 200k cacheWrite = %.5f, got %.5f (base=%.5f)", wantWithCW, withCW, baseNeon)
+	}
+
+	// Verify Tracker.Record bills CacheWriteTokens when CostUSD == 0.
+	tracker, err := NewTracker(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewTracker failed: %v", err)
+	}
+	rec := tracker.Record(UsageRecord{
+		WorkspaceID:      "ws-cw",
+		Provider:         "claude-code",
+		Model:            "claude-sonnet-4-6",
+		CacheWriteTokens: 1_000_000,
+	})
+	if rec.TotalTokens != 1_000_000 {
+		t.Fatalf("expected TotalTokens=1000000, got %d", rec.TotalTokens)
+	}
+	if math.Abs(rec.CostUSD-3.75) > 0.0001 {
+		t.Fatalf("expected Tracker.Record to include CacheWriteTokens cost $3.75, got $%.5f", rec.CostUSD)
+	}
+}
+
+func TestParseUsageLine_ClaudeAssistantSkipAndGeminiNestedStats(t *testing.T) {
+	// Claude turn-level "assistant" line must be skipped by ParseUsageLine to prevent ~2x double-counting
+	// when ClaudeCodeAdapter.Run defers turn usage in favor of the session-aggregate "result" event.
+	claudeAssistant := `{"type":"assistant","message":{"model":"claude-sonnet-4-5","content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":1200,"output_tokens":85,"cache_read_input_tokens":400}}}`
+	if rec, ok := ParseUsageLine("ws-1", "claude-code", claudeAssistant); ok || rec != nil {
+		t.Fatalf("expected ParseUsageLine to skip claude-code assistant turn line, got %+v", rec)
+	}
+
+	// Claude "result" line with cache_creation_input_tokens and no explicit cost still parses & bills cacheWrite.
+	claudeResult := `{"type":"result","usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":1000000}}`
+	recRes, ok := ParseUsageLine("ws-1", "claude-code", claudeResult)
+	if !ok || recRes == nil {
+		t.Fatalf("expected claude result line to parse")
+	}
+	if recRes.CacheWriteTokens != 1_000_000 || math.Abs(recRes.CostUSD-3.75) > 0.0001 {
+		t.Fatalf("expected cacheWrite cost $3.75 on claude result, got %+v", recRes)
+	}
+
+	// Gemini CLI nested stats.models.<model>.tokens parses accurately without double-counting.
+	geminiNested := `{"type":"result","stats":{"models":{"gemini-2.5-pro":{"tokens":{"prompt":3000,"candidates":600,"cached":200}},"gemini-2.5-flash":{"tokens":{"prompt":500,"candidates":100}}}}}`
+	recGem, ok := ParseUsageLine("ws-1", "gemini-cli", geminiNested)
+	if !ok || recGem == nil {
+		t.Fatalf("expected gemini nested stats.models.<model>.tokens to parse")
+	}
+	if recGem.InputTokens != 3500 || recGem.OutputTokens != 700 || recGem.CacheReadTokens != 200 || recGem.Model != "gemini-2.5-pro" {
+		t.Fatalf("unexpected gemini nested record: %+v", recGem)
+	}
+}
+
+func TestNormalizePurposeAndLabels_NewPurposes(t *testing.T) {
+	cases := []struct {
+		raw       string
+		wantKey   string
+		wantLabel string
+	}{
+		{"subagent", "subagent", "Subagent"},
+		{"sub-agent", "subagent", "Subagent"},
+		{"delegated_subagent", "subagent", "Subagent"},
+		{"orchestrator_plan", "orchestrator_plan", "Orchestrator-Planung"},
+		{"orchestrator", "orchestrator_plan", "Orchestrator-Planung"},
+		{"pipeline_verifier", "pipeline_verifier", "Pipeline-Verifier"},
+		{"post-pipeline-verifier", "pipeline_verifier", "Pipeline-Verifier"},
+		{"task", "task", "Kanban-Aufgabe"},
+		{"scheduled", "scheduled", "Geplanter Job"},
+		{"cron", "scheduled", "Geplanter Job"},
+		{"scheduled-job", "scheduled", "Geplanter Job"},
+	}
+
+	for _, tc := range cases {
+		gotKey := NormalizePurpose(tc.raw)
+		if gotKey != tc.wantKey {
+			t.Errorf("NormalizePurpose(%q) = %q, want %q", tc.raw, gotKey, tc.wantKey)
+		}
+		if gotKey == "other" {
+			t.Errorf("purpose %q unexpectedly collapsed into 'other'", tc.raw)
+		}
+		gotLabel := PurposeLabel(tc.raw)
+		if gotLabel != tc.wantLabel {
+			t.Errorf("PurposeLabel(%q) = %q, want %q", tc.raw, gotLabel, tc.wantLabel)
+		}
+	}
+}
+
+func TestBudgetGuardian_HardStopAt100AndCheckMidRunBudget(t *testing.T) {
+	dir := t.TempDir()
+	store, err := config.NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	tracker, err := NewTracker(dir)
+	if err != nil {
+		t.Fatalf("NewTracker failed: %v", err)
+	}
+	guardian := NewGuardian(tracker, store)
+
+	// 1. Provider with AutoPauseAt95=false and explicit DailyTokenLimit=1000 (HardStopAt100 defaults to true).
+	if err := store.SetBudget("antigravity", config.BudgetLimit{
+		DailyTokenLimit:  1000,
+		WeeklyTokenLimit: 10000,
+		DailyCostUSD:     10,
+		WeeklyCostUSD:    50,
+		AutoPauseAt95:    false,
+	}); err != nil {
+		t.Fatalf("SetBudget antigravity: %v", err)
+	}
+
+	// At 96% -> warning only, AllowRun and CheckMidRunBudget both allow!
+	tracker.Record(UsageRecord{WorkspaceID: "ws-1", Provider: "antigravity", TotalTokens: 960, CostUSD: 0.01})
+	if ok, st := guardian.AllowRun("antigravity"); !ok || !st.Warning || st.Paused || st.HardStopped {
+		t.Fatalf("expected 96%% with AutoPauseAt95=false to allow run (warning only), got ok=%v st=%+v", ok, st)
+	}
+	if ok, st := guardian.CheckMidRunBudget("antigravity"); !ok || st.HardStopped {
+		t.Fatalf("expected CheckMidRunBudget to allow at 96%%, got ok=%v st=%+v", ok, st)
+	}
+
+	// Push to 100% -> HardStopAt100 enforces hard block in BOTH AllowRun and CheckMidRunBudget!
+	tracker.Record(UsageRecord{WorkspaceID: "ws-1", Provider: "antigravity", TotalTokens: 40, CostUSD: 0.01})
+	if ok, st := guardian.AllowRun("antigravity"); ok || !st.HardStopped || !st.Paused {
+		t.Fatalf("expected hard block at 100%% in AllowRun, got ok=%v st=%+v", ok, st)
+	}
+	if ok, st := guardian.CheckMidRunBudget("antigravity"); ok || !st.HardStopped {
+		t.Fatalf("expected hard block at 100%% in CheckMidRunBudget, got ok=%v st=%+v", ok, st)
+	}
+
+	// Disabling HardStopAt100 when AutoPauseAt95=false allows runs even above 100%.
+	guardian.SetHardStopAt100(false)
+	if ok, st := guardian.AllowRun("antigravity"); !ok || st.HardStopped || st.Paused {
+		t.Fatalf("expected AllowRun=true when both AutoPauseAt95 and HardStopAt100 are disabled, got ok=%v st=%+v", ok, st)
+	}
+	if ok, st := guardian.CheckMidRunBudget("antigravity"); !ok || st.HardStopped {
+		t.Fatalf("expected CheckMidRunBudget=true when both AutoPauseAt95 and HardStopAt100 are disabled, got ok=%v st=%+v", ok, st)
+	}
+
+	// 2. Provider with AutoPauseAt95=true blocks AllowRun at 96% and blocks CheckMidRunBudget at >=100%
+	// even if Guardian.HardStopAt100 is false.
+	if err := store.SetBudget("claude-code", config.BudgetLimit{
+		DailyTokenLimit:  1000,
+		WeeklyTokenLimit: 10000,
+		AutoPauseAt95:    true,
+	}); err != nil {
+		t.Fatalf("SetBudget claude-code: %v", err)
+	}
+	tracker.Record(UsageRecord{WorkspaceID: "ws-1", Provider: "claude-code", TotalTokens: 960, CostUSD: 0.01})
+	if ok, st := guardian.AllowRun("claude-code"); ok || !st.Paused || st.HardStopped {
+		t.Fatalf("expected AllowRun blocked (auto-pause) at 96%%, got ok=%v st=%+v", ok, st)
+	}
+	if ok, st := guardian.CheckMidRunBudget("claude-code"); !ok || st.HardStopped {
+		t.Fatalf("expected CheckMidRunBudget to allow in-flight wrap-up at 96%% (<100%%), got ok=%v st=%+v", ok, st)
+	}
+	tracker.Record(UsageRecord{WorkspaceID: "ws-1", Provider: "claude-code", TotalTokens: 50, CostUSD: 0.01})
+	if ok, st := guardian.CheckMidRunBudget("claude-code"); ok || !st.HardStopped {
+		t.Fatalf("expected CheckMidRunBudget hard stop at 101%% with AutoPauseAt95=true, got ok=%v st=%+v", ok, st)
+	}
+
+	// 3. Zero (unlimited) limits never hard-block.
+	guardian.SetHardStopAt100(true)
+	if err := store.SetBudget("custom", config.BudgetLimit{AutoPauseAt95: true}); err != nil {
+		t.Fatalf("SetBudget custom: %v", err)
+	}
+	tracker.Record(UsageRecord{WorkspaceID: "ws-1", Provider: "custom", TotalTokens: 9_000_000, CostUSD: 500})
+	if ok, st := guardian.AllowRun("custom"); !ok || st.Paused || st.HardStopped {
+		t.Fatalf("expected unlimited (0) budget never to block, got ok=%v st=%+v", ok, st)
+	}
+}
+
+func TestGuardianWorkspaceSummary(t *testing.T) {
+	dir := t.TempDir()
+	store, err := config.NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	tracker, err := NewTracker(dir)
+	if err != nil {
+		t.Fatalf("NewTracker failed: %v", err)
+	}
+	guardian := NewGuardian(tracker, store)
+
+	now := time.Now().UTC()
+	// Today in ws-1
+	tracker.Record(UsageRecord{Timestamp: now, WorkspaceID: "ws-1", Provider: "claude-code", InputTokens: 1000, OutputTokens: 500, TotalTokens: 1500, CostUSD: 0.25})
+	// 3 days ago in ws-1 (in weekly window, not today)
+	tracker.Record(UsageRecord{Timestamp: now.AddDate(0, 0, -3), WorkspaceID: "ws-1", Provider: "codex", InputTokens: 2000, OutputTokens: 500, TotalTokens: 2500, CostUSD: 0.50})
+	// 14 days ago in ws-1 (all-time only)
+	tracker.Record(UsageRecord{Timestamp: now.AddDate(0, 0, -14), WorkspaceID: "ws-1", Provider: "claude-code", InputTokens: 4000, OutputTokens: 1000, TotalTokens: 5000, CostUSD: 1.00})
+	// Today in ws-2 (must NOT leak into ws-1 summary)
+	tracker.Record(UsageRecord{Timestamp: now, WorkspaceID: "ws-2", Provider: "claude-code", InputTokens: 9000, OutputTokens: 1000, TotalTokens: 10000, CostUSD: 5.00})
+
+	ws1 := guardian.WorkspaceSummary("ws-1")
+	if ws1.WorkspaceID != "ws-1" || ws1.Runs != 3 {
+		t.Fatalf("unexpected ws-1 header: %+v", ws1)
+	}
+	if ws1.TodayTokens != 1500 || ws1.TodayCostUSD != 0.25 {
+		t.Fatalf("unexpected ws-1 today totals: %+v", ws1)
+	}
+	if ws1.WeeklyTokens != 4000 || ws1.WeeklyCostUSD != 0.75 {
+		t.Fatalf("unexpected ws-1 weekly totals: %+v", ws1)
+	}
+	if ws1.TotalTokens != 9000 || ws1.TotalCostUSD != 1.75 {
+		t.Fatalf("unexpected ws-1 all-time totals: %+v", ws1)
+	}
+	if len(ws1.ByProvider) != 2 || ws1.ByProvider["claude-code"].TotalTokens != 6500 || ws1.ByProvider["codex"].TotalTokens != 2500 {
+		t.Fatalf("unexpected ws-1 ByProvider breakdown: %+v", ws1.ByProvider)
+	}
+}
+
+func TestTrackerSkipsEmptyRecordAndMetricsCollectorSafe(t *testing.T) {
+	dir := t.TempDir()
+	tracker, err := NewTracker(dir)
+	if err != nil {
+		t.Fatalf("NewTracker failed: %v", err)
+	}
+
+	// Recording an empty zero-token/zero-cost turn must not add noise or mark dirty.
+	tracker.Record(UsageRecord{WorkspaceID: "ws-empty", Provider: "claude-code"})
+	_, _, _, _, byProv, recent := tracker.Aggregate(time.Now().UTC())
+	if len(byProv) != 0 || len(recent) != 0 {
+		t.Fatalf("expected empty zero-token record to be ignored, got byProv=%+v recent=%+v", byProv, recent)
+	}
+	if err := tracker.Flush(); err != nil {
+		t.Fatalf("Flush on clean tracker failed: %v", err)
+	}
+
+	// Verify MetricsCollector collects cleanly without errors or negative values.
+	mc := NewMetricsCollector()
+	snap := mc.Collect(nil, 2)
+	if snap.NumCPU <= 0 || snap.GoRoutines <= 0 || snap.QueueLength != 2 || snap.ActiveRuns == nil {
+		t.Fatalf("unexpected MetricsCollector snapshot: %+v", snap)
+	}
+	if snap.CPUPercent < 0 || snap.CPUPercent > 100 || snap.HostMemPercent < 0 {
+		t.Fatalf("out-of-range host metrics: %+v", snap)
+	}
+}
+

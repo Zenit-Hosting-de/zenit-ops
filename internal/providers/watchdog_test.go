@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -67,5 +68,126 @@ func TestLatestWorkDirActivity_DetectsFileWrite(t *testing.T) {
 	newest, ok := latestWorkDirActivity(dir, since)
 	if !ok || !newest.After(since) {
 		t.Fatalf("expected file activity newer than %v, got newest=%v ok=%v", since, newest, ok)
+	}
+}
+
+func TestLatestWorkDirActivity_GitWorktreeFilePointer(t *testing.T) {
+	oldTime := time.Now().Add(-1 * time.Hour)
+	since := time.Now().Add(-5 * time.Minute)
+	freshTime := time.Now().Add(-10 * time.Second)
+
+	for _, useRelative := range []bool{false, true} {
+		name := "absolute-gitdir"
+		if useRelative {
+			name = "relative-gitdir"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			gitWorktreeMeta := filepath.Join(root, "main-repo", ".git", "worktrees", "feat-1")
+			if err := os.MkdirAll(filepath.Join(gitWorktreeMeta, "logs"), 0o755); err != nil {
+				t.Fatalf("mkdir git worktree meta: %v", err)
+			}
+			wtDir := filepath.Join(root, "wt-feat-1")
+			if err := os.MkdirAll(wtDir, 0o755); err != nil {
+				t.Fatalf("mkdir worktree dir: %v", err)
+			}
+
+			// Create an old file in the worktree so worktree files themselves do NOT trigger activity.
+			oldFile := filepath.Join(wtDir, "README.md")
+			if err := os.WriteFile(oldFile, []byte("old"), 0o644); err != nil {
+				t.Fatalf("write README: %v", err)
+			}
+			_ = os.Chtimes(oldFile, oldTime, oldTime)
+
+			gitdirVal := gitWorktreeMeta
+			if useRelative {
+				rel, err := filepath.Rel(wtDir, gitWorktreeMeta)
+				if err != nil {
+					t.Fatalf("filepath.Rel: %v", err)
+				}
+				gitdirVal = rel
+			}
+			dotGitFile := filepath.Join(wtDir, ".git")
+			if err := os.WriteFile(dotGitFile, []byte("gitdir: "+gitdirVal+"\n"), 0o644); err != nil {
+				t.Fatalf("write .git file: %v", err)
+			}
+			_ = os.Chtimes(dotGitFile, oldTime, oldTime)
+
+			// Seed git metadata files with old timestamps first -> should report no activity.
+			indexPath := filepath.Join(gitWorktreeMeta, "index")
+			headLogPath := filepath.Join(gitWorktreeMeta, "logs", "HEAD")
+			if err := os.WriteFile(indexPath, []byte("idx"), 0o644); err != nil {
+				t.Fatalf("write index: %v", err)
+			}
+			if err := os.WriteFile(headLogPath, []byte("log"), 0o644); err != nil {
+				t.Fatalf("write logs/HEAD: %v", err)
+			}
+			_ = os.Chtimes(indexPath, oldTime, oldTime)
+			_ = os.Chtimes(headLogPath, oldTime, oldTime)
+
+			if _, ok := latestWorkDirActivity(wtDir, since); ok {
+				t.Fatalf("expected no activity when both worktree files and gitdir metadata are old")
+			}
+
+			// Update worktree's external gitdir index -> watchdog must follow gitdir pointer!
+			_ = os.Chtimes(indexPath, freshTime, freshTime)
+			newest, ok := latestWorkDirActivity(wtDir, since)
+			if !ok || !newest.After(since) {
+				t.Fatalf("expected activity detected via worktree gitdir index, got newest=%v ok=%v", newest, ok)
+			}
+		})
+	}
+}
+
+func TestLatestWorkDirActivity_DoesNotStarveLateDirsPast2000Entries(t *testing.T) {
+	dir := t.TempDir()
+	oldTime := time.Now().Add(-1 * time.Hour)
+	since := time.Now().Add(-5 * time.Minute)
+	freshTime := time.Now().Add(-5 * time.Second)
+
+	// Populate aaa_bulk with 2,500 old files (would have exceeded the old 2,000-entry WalkDir abort).
+	bulkDir := filepath.Join(dir, "aaa_bulk")
+	if err := os.MkdirAll(bulkDir, 0o755); err != nil {
+		t.Fatalf("mkdir aaa_bulk: %v", err)
+	}
+	for i := 0; i < 2500; i++ {
+		p := filepath.Join(bulkDir, fmt.Sprintf("f_%04d.txt", i))
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatalf("write bulk file %d: %v", i, err)
+		}
+		_ = os.Chtimes(p, oldTime, oldTime)
+	}
+
+	// Put a brand-new file inside skipped directories (node_modules, .zenit-graph) -> must be ignored.
+	for _, skipped := range []string{"node_modules", ".zenit-graph", "dist", "target"} {
+		skipDir := filepath.Join(dir, skipped)
+		if err := os.MkdirAll(skipDir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", skipped, err)
+		}
+		p := filepath.Join(skipDir, "fresh.js")
+		if err := os.WriteFile(p, []byte("ignored"), 0o644); err != nil {
+			t.Fatalf("write %s/fresh.js: %v", skipped, err)
+		}
+		_ = os.Chtimes(p, freshTime, freshTime)
+	}
+
+	if _, ok := latestWorkDirActivity(dir, since); ok {
+		t.Fatalf("expected skipped build/vendor dirs not to trigger activity")
+	}
+
+	// Now write a recently modified source file in alphabetically-late zzz_src -> MUST be detected!
+	lateDir := filepath.Join(dir, "zzz_src")
+	if err := os.MkdirAll(lateDir, 0o755); err != nil {
+		t.Fatalf("mkdir zzz_src: %v", err)
+	}
+	target := filepath.Join(lateDir, "handler.go")
+	if err := os.WriteFile(target, []byte("package zzz\n"), 0o644); err != nil {
+		t.Fatalf("write handler.go: %v", err)
+	}
+	_ = os.Chtimes(target, freshTime, freshTime)
+
+	newest, ok := latestWorkDirActivity(dir, since)
+	if !ok || !newest.After(since) {
+		t.Fatalf("expected zzz_src/handler.go modification to be detected past 2500 early files, got newest=%v ok=%v", newest, ok)
 	}
 }

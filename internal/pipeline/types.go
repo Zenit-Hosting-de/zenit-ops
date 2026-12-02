@@ -127,6 +127,24 @@ type ApprovalRequest struct {
 	CreatedAt    time.Time `json:"createdAt"`
 }
 
+// PendingApproval aliases ApprovalRequest for multi-layer parallel approval tracking.
+type PendingApproval = ApprovalRequest
+
+// LayerInputContext stores persisted per-layer handoff/retry/HITL context injected into the next execution.
+type LayerInputContext struct {
+	FromLayer             string              `json:"fromLayer,omitempty"`
+	ContractSummary       string              `json:"contractSummary,omitempty"`
+	UpstreamRequest       string              `json:"upstreamRequest,omitempty"`
+	UpstreamResult        string              `json:"upstreamResult,omitempty"`
+	RetryErrorLog         string              `json:"retryErrorLog,omitempty"`
+	PriorErrorReason      string              `json:"priorErrorReason,omitempty"`
+	HumanAnswer           string              `json:"humanAnswer,omitempty"`
+	ContinuationNote      string              `json:"continuationNote,omitempty"`
+	PriorAnswers          []HumanAnswerRecord `json:"priorAnswers,omitempty"`
+	WorktreeResumeSummary string              `json:"worktreeResumeSummary,omitempty"`
+	Artifacts             []UpstreamArtifact  `json:"artifacts,omitempty"`
+}
+
 // HumanAnswerRecord stores a user's answer to a BLOCKED agent question so the session can resume.
 type HumanAnswerRecord struct {
 	Timestamp time.Time `json:"timestamp"`
@@ -264,13 +282,16 @@ type PipelineRun struct {
 	Plan             *OrchestratorPlan             `json:"plan,omitempty"`
 	Synthesis        *SynthesisReport              `json:"synthesis,omitempty"`
 	PendingApproval  *ApprovalRequest              `json:"pendingApproval,omitempty"`
+	PendingApprovals map[string]*PendingApproval   `json:"pendingApprovals,omitempty"`
 	BlockedLayer     string                        `json:"blockedLayer,omitempty"`
 	BlockedReason    string                        `json:"blockedReason,omitempty"`
+	BlockedLayers    map[string]string             `json:"blockedLayers,omitempty"`
 	HumanAnswers     []HumanAnswerRecord           `json:"humanAnswers,omitempty"`
 	AbortReason      string                        `json:"abortReason,omitempty"`
 	History          []TransitionRecord            `json:"history"`
 	ResumeStack      []resumeFrame                 `json:"resumeStack,omitempty"`
 	VisitCount       map[string]int                `json:"visitCount,omitempty"`
+	PendingContext   map[string]LayerInputContext  `json:"pendingContext,omitempty"`
 	PendingInputs    map[string][]UpstreamArtifact `json:"pendingInputs,omitempty"`
 	ExpectedParents  map[string][]string           `json:"expectedParents,omitempty"`
 	CompletedParents map[string][]string           `json:"completedParents,omitempty"`

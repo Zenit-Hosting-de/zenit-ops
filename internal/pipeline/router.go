@@ -92,6 +92,7 @@ func ResolveExecutionModel(layer config.LayerConfig, providerID string, retryCou
 func ResolveExecutionModelWithSpec(layer config.LayerConfig, spec *config.SubagentSpec, providerID string, retryCount int) (model, effort, reason string) {
 	// If layer explicitly specifies model or retryModel, or provider is antigravity without spec override, reuse core resolver.
 	effectiveLayer := layer
+	effectiveRetry := retryCount
 	if spec != nil {
 		if strings.TrimSpace(effectiveLayer.Model) == "" && strings.TrimSpace(spec.Model) != "" {
 			effectiveLayer.Model = spec.Model
@@ -99,15 +100,18 @@ func ResolveExecutionModelWithSpec(layer config.LayerConfig, spec *config.Subage
 		if strings.TrimSpace(effectiveLayer.Effort) == "" && strings.TrimSpace(spec.Effort) != "" {
 			effectiveLayer.Effort = spec.Effort
 		}
+		if spec.HasFrontmatter && !spec.EscalateOnRetry {
+			effectiveRetry = 0
+		}
 	}
 
-	m, eff, rsn := ResolveExecutionModel(effectiveLayer, providerID, retryCount)
+	m, eff, rsn := ResolveExecutionModel(effectiveLayer, providerID, effectiveRetry)
 	if m != "" || spec == nil || strings.TrimSpace(spec.Tier) == "" {
 		return m, eff, rsn
 	}
 
 	// Provider-agnostic tier routing driven by SubagentSpec.Tier
-	tm, te, tr := ResolveTierModel(providerID, spec.Tier, retryCount)
+	tm, te, tr := ResolveTierModel(providerID, spec.Tier, effectiveRetry)
 	if eff != "" {
 		te = eff
 	}

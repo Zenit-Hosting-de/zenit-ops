@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os/exec"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -50,7 +51,12 @@ func (a *AntigravityAdapter) Discover(ctx context.Context) ProviderStatus {
 }
 
 func (a *AntigravityAdapter) BuildCommand(ctx context.Context, req RunRequest) (*exec.Cmd, error) {
-	args := []string{"-p", req.Prompt}
+	useStdin := shouldUseStdinPrompt(req)
+	promptArg := req.Prompt
+	if useStdin {
+		promptArg = "-"
+	}
+	args := []string{"-p", promptArg}
 	model := strings.TrimSpace(req.Model)
 	if model != "" {
 		args = append(args, "--model", model)
@@ -59,7 +65,11 @@ func (a *AntigravityAdapter) BuildCommand(ctx context.Context, req RunRequest) (
 		args = append(args, "--effort", effort)
 	}
 	args = append(args, req.ExtraArgs...)
-	return exec.CommandContext(ctx, a.binary, args...), nil
+	cmd := exec.CommandContext(ctx, a.binary, args...)
+	if useStdin {
+		cmd.Stdin = strings.NewReader(req.Prompt)
+	}
+	return cmd, nil
 }
 
 func (a *AntigravityAdapter) ParseStreamLine(line string, isStderr bool) ParsedLine {
@@ -91,13 +101,18 @@ func (c *ClaudeCodeAdapter) Discover(ctx context.Context) ProviderStatus {
 }
 
 func (c *ClaudeCodeAdapter) BuildCommand(ctx context.Context, req RunRequest) (*exec.Cmd, error) {
+	useStdin := shouldUseStdinPrompt(req)
+	promptArg := req.Prompt
+	if useStdin {
+		promptArg = "-"
+	}
 	args := []string{
-		"-p", req.Prompt,
+		"-p", promptArg,
 		"--output-format", "stream-json",
 		"--verbose",
 	}
 	if req.ReadOnly {
-		args = append(args, "--permission-mode", "plan", "--disallowedTools", "Edit,Write,NotebookEdit")
+		args = append(args, "--permission-mode", "plan", "--disallowedTools", "Edit,Write,NotebookEdit,Bash")
 	} else {
 		args = append(args, "--dangerously-skip-permissions")
 	}
@@ -116,7 +131,11 @@ func (c *ClaudeCodeAdapter) BuildCommand(ctx context.Context, req RunRequest) (*
 		args = append(args, "--effort", claudeEffort)
 	}
 	args = append(args, req.ExtraArgs...)
-	return exec.CommandContext(ctx, c.binary, args...), nil
+	cmd := exec.CommandContext(ctx, c.binary, args...)
+	if useStdin {
+		cmd.Stdin = strings.NewReader(req.Prompt)
+	}
+	return cmd, nil
 }
 
 // ParseStreamLine parses Claude Code's `--output-format stream-json` NDJSON events.
@@ -166,10 +185,7 @@ func (c *ClaudeCodeAdapter) ParseStreamLine(line string, isStderr bool) ParsedLi
 			Data:      obj,
 		}
 	case "error":
-		errMsg, _ := obj["error"].(string)
-		if errMsg == "" {
-			errMsg = trimmed
-		}
+		errMsg := extractErrorMessage(obj, trimmed)
 		return ParsedLine{
 			EventType: bus.EventError,
 			Message:   errMsg,
@@ -199,11 +215,17 @@ func (c *ClaudeCodeAdapter) ParseStreamLine(line string, isStderr bool) ParsedLi
 func parseClaudeAssistant(obj map[string]any, raw string) ParsedLine {
 	msgObj, _ := obj["message"].(map[string]any)
 	model, _ := msgObj["model"].(string)
+	msgID, _ := msgObj["id"].(string)
 	var usage *UsageHint
 	if msgObj != nil {
 		usage = extractUsageFromMap(msgObj, "stream-json")
-		if usage != nil && usage.Model == "" {
-			usage.Model = model
+		if usage != nil {
+			if usage.Model == "" {
+				usage.Model = model
+			}
+			// Assistant events carry per-turn usage; the final "result" event carries
+			// the session aggregate (IsAggregate=true).
+			usage.IsAggregate = false
 		}
 	}
 
@@ -232,13 +254,17 @@ func parseClaudeAssistant(obj map[string]any, raw string) ParsedLine {
 	}
 
 	if len(toolNames) > 0 && len(texts) == 0 {
+		data := map[string]any{"tools": toolNames, "model": model}
+		if msgID != "" {
+			data["messageId"] = msgID
+		}
 		return ParsedLine{
 			EventType: bus.EventToolCall,
 			ToolName:  strings.Join(toolNames, ", "),
 			Message:   "Tool call: " + strings.Join(toolNames, ", "),
 			Raw:       raw,
 			Usage:     usage,
-			Data:      map[string]any{"tools": toolNames, "model": model},
+			Data:      data,
 		}
 	}
 
@@ -246,12 +272,16 @@ func parseClaudeAssistant(obj map[string]any, raw string) ParsedLine {
 	if msg == "" {
 		msg = raw
 	}
+	data := map[string]any{"model": model}
+	if msgID != "" {
+		data["messageId"] = msgID
+	}
 	return ParsedLine{
 		EventType: bus.EventChat,
 		Message:   msg,
 		Raw:       raw,
 		Usage:     usage,
-		Data:      map[string]any{"model": model},
+		Data:      data,
 	}
 }
 
@@ -267,6 +297,9 @@ func parseClaudeResult(obj map[string]any, raw string) ParsedLine {
 			usage = &UsageHint{Source: "stream-json"}
 		}
 		usage.CostUSD = cost
+	}
+	if usage != nil {
+		usage.IsAggregate = true
 	}
 
 	resultText, _ := obj["result"].(string)
@@ -287,8 +320,106 @@ func parseClaudeResult(obj map[string]any, raw string) ParsedLine {
 	}
 }
 
+// Run executes Claude Code non-interactively and reconciles turn-level "assistant" usage
+// with the session-aggregate "result" usage so callers never double-count tokens/cost.
+// If the process exits before emitting a "result" event, accumulated turn usage is flushed
+// once at run completion as an aggregate fallback.
 func (c *ClaudeCodeAdapter) Run(ctx context.Context, req RunRequest, onLine func(ParsedLine)) error {
-	return runNonInteractive(ctx, c, req, onLine)
+	if onLine == nil {
+		return runNonInteractive(ctx, c, req, nil)
+	}
+
+	turnByMsgID := make(map[string]UsageHint)
+	var anonTurns []UsageHint
+	var lastModel string
+	sawTurnUsage := false
+	sawAggregateUsage := false
+
+	sumTurns := func() UsageHint {
+		agg := UsageHint{
+			Model:       lastModel,
+			Source:      "stream-json-turns",
+			IsAggregate: true,
+		}
+		for _, u := range turnByMsgID {
+			agg.InputTokens += u.InputTokens
+			agg.OutputTokens += u.OutputTokens
+			agg.CacheReadTokens += u.CacheReadTokens
+			agg.CacheWriteTokens += u.CacheWriteTokens
+			agg.CostUSD += u.CostUSD
+			if agg.Model == "" && u.Model != "" {
+				agg.Model = u.Model
+			}
+		}
+		for _, u := range anonTurns {
+			agg.InputTokens += u.InputTokens
+			agg.OutputTokens += u.OutputTokens
+			agg.CacheReadTokens += u.CacheReadTokens
+			agg.CacheWriteTokens += u.CacheWriteTokens
+			agg.CostUSD += u.CostUSD
+			if agg.Model == "" && u.Model != "" {
+				agg.Model = u.Model
+			}
+		}
+		return agg
+	}
+
+	wrappedOnLine := func(parsed ParsedLine) {
+		if parsed.Usage != nil {
+			if parsed.Usage.Model != "" {
+				lastModel = parsed.Usage.Model
+			}
+			if parsed.Usage.IsAggregate {
+				sawAggregateUsage = true
+				u := *parsed.Usage
+				if u.Model == "" && lastModel != "" {
+					u.Model = lastModel
+				}
+				if sawTurnUsage && u.InputTokens == 0 && u.OutputTokens == 0 && u.CacheReadTokens == 0 && u.CacheWriteTokens == 0 {
+					tSum := sumTurns()
+					u.InputTokens = tSum.InputTokens
+					u.OutputTokens = tSum.OutputTokens
+					u.CacheReadTokens = tSum.CacheReadTokens
+					u.CacheWriteTokens = tSum.CacheWriteTokens
+				}
+				parsed.Usage = &u
+				onLine(parsed)
+				return
+			}
+			// Buffer per-turn assistant usage instead of emitting it immediately alongside
+			// the session-aggregate result event (which previously caused ~2x double-counting).
+			if parsed.EventType == bus.EventChat || parsed.EventType == bus.EventToolCall {
+				sawTurnUsage = true
+				msgID, _ := parsed.Data["messageId"].(string)
+				if msgID != "" {
+					turnByMsgID[msgID] = *parsed.Usage
+				} else {
+					anonTurns = append(anonTurns, *parsed.Usage)
+				}
+				parsed.Usage = nil
+				onLine(parsed)
+				return
+			}
+		}
+		onLine(parsed)
+	}
+
+	err := runNonInteractive(ctx, c, req, wrappedOnLine)
+
+	// If the session terminated (e.g. crash/timeout/cancel) without a final aggregate "result"
+	// line, flush the deduplicated turn totals once so telemetry still captures actual spend.
+	if !sawAggregateUsage && sawTurnUsage {
+		fallbackUsage := sumTurns()
+		agentName := req.AgentName
+		onLine(ParsedLine{
+			EventType: bus.EventMetric,
+			AgentName: agentName,
+			Message:   fmt.Sprintf("Tokens (turn-fallback): %d in / %d out", fallbackUsage.InputTokens, fallbackUsage.OutputTokens),
+			Usage:     &fallbackUsage,
+			Data:      map[string]any{"turnFallback": true, "model": fallbackUsage.Model},
+		})
+	}
+	return err
 }
 
 // --- 3. Codex CLI Adapter (codex) ---
@@ -325,9 +456,19 @@ func (c *CodexAdapter) BuildCommand(ctx context.Context, req RunRequest) (*exec.
 	if effort := strings.TrimSpace(req.Effort); effort != "" && !slugEncodesEffort(model) {
 		args = append(args, "-c", "model_reasoning_effort="+strings.ToLower(effort))
 	}
-	args = append(args, req.Prompt)
+	// Place ExtraArgs before the positional prompt so CLI flags are parsed properly.
 	args = append(args, req.ExtraArgs...)
-	return exec.CommandContext(ctx, c.binary, args...), nil
+	useStdin := shouldUseStdinPrompt(req)
+	if useStdin {
+		args = append(args, "-")
+	} else {
+		args = append(args, req.Prompt)
+	}
+	cmd := exec.CommandContext(ctx, c.binary, args...)
+	if useStdin {
+		cmd.Stdin = strings.NewReader(req.Prompt)
+	}
+	return cmd, nil
 }
 
 func (c *CodexAdapter) ParseStreamLine(line string, isStderr bool) ParsedLine {
@@ -359,7 +500,13 @@ func (g *GeminiCLIAdapter) Discover(ctx context.Context) ProviderStatus {
 }
 
 func (g *GeminiCLIAdapter) BuildCommand(ctx context.Context, req RunRequest) (*exec.Cmd, error) {
-	args := []string{"-p", req.Prompt, "--output-format", "stream-json"}
+	useStdin := shouldUseStdinPrompt(req)
+	promptArg := req.Prompt
+	if useStdin {
+		// Gemini CLI reads piped stdin in headless mode when -p "" is passed.
+		promptArg = ""
+	}
+	args := []string{"-p", promptArg, "--output-format", "stream-json"}
 	if !req.ReadOnly {
 		args = append(args, "--yolo")
 	}
@@ -377,7 +524,11 @@ func (g *GeminiCLIAdapter) BuildCommand(ctx context.Context, req RunRequest) (*e
 	} else {
 		args = append(args, req.ExtraArgs...)
 	}
-	return exec.CommandContext(ctx, g.binary, args...), nil
+	cmd := exec.CommandContext(ctx, g.binary, args...)
+	if useStdin {
+		cmd.Stdin = strings.NewReader(req.Prompt)
+	}
+	return cmd, nil
 }
 
 func (g *GeminiCLIAdapter) ParseStreamLine(line string, isStderr bool) ParsedLine {
@@ -415,22 +566,65 @@ func (c *CustomAdapter) BuildCommand(ctx context.Context, req RunRequest) (*exec
 	if strings.TrimSpace(c.cfg.Command) == "" {
 		return nil, errors.New("custom provider command is not configured")
 	}
+	modelVal := strings.TrimSpace(req.Model)
+	effortVal := strings.TrimSpace(req.Effort)
+	readonlyVal := "false"
+	if req.ReadOnly {
+		readonlyVal = "true"
+	}
+
 	var args []string
-	args = append(args, c.cfg.NonInteractiveFlags...)
 	promptReplaced := false
-	for _, a := range c.cfg.Args {
-		if strings.Contains(a, "{{prompt}}") {
-			args = append(args, strings.ReplaceAll(a, "{{prompt}}", req.Prompt))
-			promptReplaced = true
-		} else {
-			args = append(args, a)
+	useStdin := false
+
+	expandArg := func(a string) {
+		// Drop standalone empty {{model}} / {{effort}} placeholders along with a preceding flag.
+		if a == "{{model}}" && modelVal == "" {
+			if len(args) > 0 && strings.HasPrefix(args[len(args)-1], "-") {
+				args = args[:len(args)-1]
+			}
+			return
 		}
+		if a == "{{effort}}" && effortVal == "" {
+			if len(args) > 0 && strings.HasPrefix(args[len(args)-1], "-") {
+				args = args[:len(args)-1]
+			}
+			return
+		}
+
+		replaced := strings.ReplaceAll(a, "{{model}}", modelVal)
+		replaced = strings.ReplaceAll(replaced, "{{effort}}", effortVal)
+		replaced = strings.ReplaceAll(replaced, "{{readonly}}", readonlyVal)
+
+		if strings.Contains(replaced, "{{prompt}}") {
+			promptReplaced = true
+			if req.PromptViaStdin && replaced == "{{prompt}}" {
+				useStdin = true
+				return
+			}
+			replaced = strings.ReplaceAll(replaced, "{{prompt}}", req.Prompt)
+		}
+		args = append(args, replaced)
+	}
+
+	for _, a := range c.cfg.NonInteractiveFlags {
+		expandArg(a)
+	}
+	for _, a := range c.cfg.Args {
+		expandArg(a)
 	}
 	if !promptReplaced && req.Prompt != "" {
-		args = append(args, req.Prompt)
+		if shouldUseStdinPrompt(req) {
+			useStdin = true
+		} else {
+			args = append(args, req.Prompt)
+		}
 	}
 	args = append(args, req.ExtraArgs...)
 	cmd := exec.CommandContext(ctx, c.cfg.Command, args...)
+	if useStdin {
+		cmd.Stdin = strings.NewReader(req.Prompt)
+	}
 	return cmd, nil
 }
 
@@ -451,6 +645,41 @@ func (c *CustomAdapter) Run(ctx context.Context, req RunRequest, onLine func(Par
 }
 
 // --- Shared JSON/text line parser for Codex, Gemini, Antigravity & Custom ---
+
+func extractErrorMessage(obj map[string]any, fallback string) string {
+	if obj == nil {
+		return fallback
+	}
+	switch e := obj["error"].(type) {
+	case string:
+		if s := strings.TrimSpace(e); s != "" {
+			return s
+		}
+	case map[string]any:
+		errType, _ := e["type"].(string)
+		msg := ""
+		for _, k := range []string{"message", "error", "detail", "reason"} {
+			if s, ok := e[k].(string); ok && strings.TrimSpace(s) != "" {
+				msg = strings.TrimSpace(s)
+				break
+			}
+		}
+		errType = strings.TrimSpace(errType)
+		if msg != "" && errType != "" {
+			return fmt.Sprintf("%s: %s", errType, msg)
+		}
+		if msg != "" {
+			return msg
+		}
+		if errType != "" {
+			return errType
+		}
+	}
+	if s, ok := obj["message"].(string); ok && strings.TrimSpace(s) != "" {
+		return strings.TrimSpace(s)
+	}
+	return fallback
+}
 
 func parseGenericOrJSONLine(line string, isStderr bool, source string) ParsedLine {
 	trimmed := strings.TrimSpace(line)
@@ -486,6 +715,9 @@ func parseGenericOrJSONLine(line string, isStderr bool, source string) ParsedLin
 					msg = s
 					break
 				}
+			}
+			if msg == "" && (t == "error" || obj["error"] != nil) {
+				msg = extractErrorMessage(obj, "")
 			}
 			if msg == "" {
 				if item, ok := obj["item"].(map[string]any); ok {
@@ -562,9 +794,13 @@ func extractUsageFromMap(obj map[string]any, source string) *UsageHint {
 	}
 	// Check nested "usage", "usageMetadata", or "stats"
 	candidates := []map[string]any{obj}
+	var statsObj map[string]any
 	for _, key := range []string{"usage", "usageMetadata", "stats"} {
 		if sub, ok := obj[key].(map[string]any); ok {
 			candidates = append(candidates, sub)
+			if key == "stats" {
+				statsObj = sub
+			}
 			if tokSub, ok := sub["tokens"].(map[string]any); ok {
 				candidates = append(candidates, tokSub)
 			}
@@ -586,6 +822,9 @@ func extractUsageFromMap(obj map[string]any, source string) *UsageHint {
 		} else if v := int64FromAny(m["input"]); v > 0 {
 			u.InputTokens = v
 			found = true
+		} else if v := int64FromAny(m["prompt"]); v > 0 {
+			u.InputTokens = v
+			found = true
 		}
 
 		if v := int64FromAny(m["output_tokens"]); v > 0 {
@@ -598,6 +837,9 @@ func extractUsageFromMap(obj map[string]any, source string) *UsageHint {
 			u.OutputTokens = v
 			found = true
 		} else if v := int64FromAny(m["output"]); v > 0 {
+			u.OutputTokens = v
+			found = true
+		} else if v := int64FromAny(m["candidates"]); v > 0 {
 			u.OutputTokens = v
 			found = true
 		}
@@ -631,6 +873,87 @@ func extractUsageFromMap(obj map[string]any, source string) *UsageHint {
 
 		if model, ok := m["model"].(string); ok && model != "" && u.Model == "" {
 			u.Model = model
+		}
+	}
+
+	// Parse Gemini CLI nested stats.models.<model>.tokens breakdown when present.
+	// Sum across models deterministically without double-counting top-level stats totals.
+	if statsObj != nil {
+		if modelsMap, ok := statsObj["models"].(map[string]any); ok && len(modelsMap) > 0 {
+			modelNames := make([]string, 0, len(modelsMap))
+			for k := range modelsMap {
+				modelNames = append(modelNames, k)
+			}
+			sort.Strings(modelNames)
+
+			var sumIn, sumOut, sumCacheRead, sumCacheWrite int64
+			var primaryModel string
+			var primaryTokens int64
+			foundNested := false
+
+			for _, modelName := range modelNames {
+				entry, ok := modelsMap[modelName].(map[string]any)
+				if !ok {
+					continue
+				}
+				tokMap, ok := entry["tokens"].(map[string]any)
+				if !ok {
+					tokMap = entry
+				}
+				var mIn, mOut, mCacheRead, mCacheWrite int64
+				for _, k := range []string{"input_tokens", "prompt_tokens", "promptTokenCount", "input", "prompt"} {
+					if v := int64FromAny(tokMap[k]); v > 0 {
+						mIn = v
+						break
+					}
+				}
+				for _, k := range []string{"output_tokens", "completion_tokens", "candidatesTokenCount", "output", "candidates"} {
+					if v := int64FromAny(tokMap[k]); v > 0 {
+						mOut = v
+						break
+					}
+				}
+				for _, k := range []string{"cache_read_input_tokens", "cached_input_tokens", "cachedContentTokenCount", "cached"} {
+					if v := int64FromAny(tokMap[k]); v > 0 {
+						mCacheRead = v
+						break
+					}
+				}
+				if v := int64FromAny(tokMap["cache_creation_input_tokens"]); v > 0 {
+					mCacheWrite = v
+				}
+				mTotal := mIn + mOut + mCacheRead + mCacheWrite
+				if mTotal > 0 {
+					foundNested = true
+					sumIn += mIn
+					sumOut += mOut
+					sumCacheRead += mCacheRead
+					sumCacheWrite += mCacheWrite
+					if mTotal > primaryTokens {
+						primaryTokens = mTotal
+						primaryModel = modelName
+					}
+				}
+			}
+
+			if foundNested {
+				found = true
+				if u.InputTokens == 0 && sumIn > 0 {
+					u.InputTokens = sumIn
+				}
+				if u.OutputTokens == 0 && sumOut > 0 {
+					u.OutputTokens = sumOut
+				}
+				if u.CacheReadTokens == 0 && sumCacheRead > 0 {
+					u.CacheReadTokens = sumCacheRead
+				}
+				if u.CacheWriteTokens == 0 && sumCacheWrite > 0 {
+					u.CacheWriteTokens = sumCacheWrite
+				}
+				if u.Model == "" && primaryModel != "" {
+					u.Model = primaryModel
+				}
+			}
 		}
 	}
 

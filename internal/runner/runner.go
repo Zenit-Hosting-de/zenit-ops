@@ -95,6 +95,7 @@ type EnqueueOptions struct {
 	Prompt       string
 	AgentName    string
 	Subagent     string
+	SubagentSpec *config.SubagentSpec
 	Access       string
 	LayerID      string
 	TaskSummary  string
@@ -138,19 +139,23 @@ type jobTrackerEntry struct {
 // while allowing isolated git worktrees and distinct multi-repo layers to execute in parallel,
 // with a visible, manageable FIFO queue and reliable kill-switch.
 type Runner struct {
-	mu          sync.Mutex
-	lanes       map[string]*workspaceLane
-	jobs        map[string]*jobTrackerEntry
-	subagentsMu sync.RWMutex
-	subagents   map[string]*SubagentRun
-	bus         *bus.Bus
-	registry    *providers.Registry
-	store       *config.Store
-	tracker     *telemetry.Tracker
-	guardian    *telemetry.Guardian
-	collector   *telemetry.MetricsCollector
-	sshStore    *sshclient.Store
-	memoryStore *memory.Store
+	mu                   sync.Mutex
+	lanes                map[string]*workspaceLane
+	jobs                 map[string]*jobTrackerEntry
+	subagentsMu          sync.RWMutex
+	subagents            map[string]*SubagentRun
+	reservedSubagents    map[string]int
+	subagentDone         map[string]chan struct{}
+	maxParallelSubagents int
+	bus                  *bus.Bus
+	registry             *providers.Registry
+	store                *config.Store
+	tracker              *telemetry.Tracker
+	guardian             *telemetry.Guardian
+	collector            *telemetry.MetricsCollector
+	sshStore             *sshclient.Store
+	memoryStore          *memory.Store
+	onJobLifecycle       func(wsID, jobID, status, summary string)
 }
 
 // New creates a Runner connected to the central EventBus, Provider Registry, and Telemetry.
@@ -163,15 +168,18 @@ func New(
 	collector *telemetry.MetricsCollector,
 ) *Runner {
 	return &Runner{
-		lanes:     make(map[string]*workspaceLane),
-		jobs:      make(map[string]*jobTrackerEntry),
-		subagents: make(map[string]*SubagentRun),
-		bus:       eventBus,
-		registry:  registry,
-		store:     store,
-		tracker:   tracker,
-		guardian:  guardian,
-		collector: collector,
+		lanes:                make(map[string]*workspaceLane),
+		jobs:                 make(map[string]*jobTrackerEntry),
+		subagents:            make(map[string]*SubagentRun),
+		reservedSubagents:    make(map[string]int),
+		subagentDone:         make(map[string]chan struct{}),
+		maxParallelSubagents: defaultMaxParallelSubagents,
+		bus:                  eventBus,
+		registry:             registry,
+		store:                store,
+		tracker:              tracker,
+		guardian:             guardian,
+		collector:            collector,
 	}
 }
 
@@ -187,6 +195,38 @@ func (r *Runner) SetMemoryStore(m *memory.Store) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.memoryStore = m
+}
+
+// SetJobLifecycleCallback registers an optional callback invoked when a Runner job reaches
+// a terminal state (COMPLETED, FAILED, CANCELED) so external stores (e.g. tasks.Store) can sync
+// without introducing circular imports.
+func (r *Runner) SetJobLifecycleCallback(fn func(wsID, jobID, status, summary string)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onJobLifecycle = fn
+}
+
+func (r *Runner) notifyJobLifecycle(job Job) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	cb := r.onJobLifecycle
+	r.mu.Unlock()
+	if cb == nil {
+		return
+	}
+	summary := strings.TrimSpace(job.Error)
+	if summary == "" {
+		summary = extractSubagentSummary(job.Output, "")
+	}
+	if summary == "" {
+		summary = strings.TrimSpace(job.TaskSummary)
+	}
+	defer func() {
+		_ = recover()
+	}()
+	cb(job.WorkspaceID, job.ID, string(job.Status), summary)
 }
 
 func makeLaneKey(workspaceID, workDir string) string {
@@ -254,17 +294,68 @@ func (r *Runner) EnqueueWithOptions(ws config.Workspace, opts EnqueueOptions) (*
 		taskSummary = strings.TrimSpace(prompt)
 	}
 
-	// Resolve declarative subagent persona from .agent/agents/*.md if specified (or mode == verifier).
-	var subagentSpec *config.SubagentSpec
-	if subagentRef == "" && mode == "verifier" {
-		if sp, ok := config.LoadSubagent(ws.Path, "verifier"); ok {
-			subagentSpec = &sp
-			subagentRef = sp.ID
+	// Determine canonical workspace root and resolve opts.LayerID to its layer directory
+	// if ws.Path has not already been narrowed by the caller (e.g. isolated worktree sandbox).
+	workDir := ws.Path
+	wsRootPath := ws.Path
+	var storedWS config.Workspace
+	hasStoredWS := false
+	if r.store != nil && strings.TrimSpace(ws.ID) != "" {
+		if loaded, ok := r.store.GetWorkspace(ws.ID); ok {
+			storedWS = loaded
+			hasStoredWS = true
+			if strings.TrimSpace(loaded.Path) != "" {
+				wsRootPath = loaded.Path
+			}
 		}
-	} else if subagentRef != "" {
-		if sp, ok := config.LoadSubagent(ws.Path, subagentRef); ok {
-			subagentSpec = &sp
-			subagentRef = sp.ID
+	}
+
+	var matchedLayer *config.LayerConfig
+	if layerID != "" {
+		layers := ws.Layers
+		if len(layers) == 0 && hasStoredWS {
+			layers = storedWS.Layers
+		}
+		for i := range layers {
+			if layers[i].ID == layerID {
+				cp := layers[i]
+				matchedLayer = &cp
+				break
+			}
+		}
+		alreadyNarrowed := hasStoredWS && strings.TrimSpace(storedWS.Path) != "" &&
+			filepath.Clean(strings.TrimSpace(ws.Path)) != filepath.Clean(strings.TrimSpace(storedWS.Path))
+		if matchedLayer != nil && !alreadyNarrowed {
+			if resolved := config.ResolveLayerPath(wsRootPath, matchedLayer.Path, matchedLayer.Role); resolved != "" {
+				workDir = resolved
+			}
+		}
+	}
+
+	// Resolve declarative subagent persona from passed spec or .agent/agents/*.md
+	// (checking workDir first, then workspace root fallback for cross-layer subagents).
+	var subagentSpec *config.SubagentSpec
+	if opts.SubagentSpec != nil {
+		cp := *opts.SubagentSpec
+		subagentSpec = &cp
+		if subagentRef == "" {
+			subagentRef = cp.ID
+		}
+	} else {
+		lookupRef := subagentRef
+		if lookupRef == "" && mode == "verifier" {
+			lookupRef = "verifier"
+		}
+		if lookupRef != "" {
+			if sp, ok := config.LoadSubagent(workDir, lookupRef); ok {
+				subagentSpec = &sp
+				subagentRef = sp.ID
+			} else if wsRootPath != "" && wsRootPath != workDir {
+				if sp, ok := config.LoadSubagent(wsRootPath, lookupRef); ok {
+					subagentSpec = &sp
+					subagentRef = sp.ID
+				}
+			}
 		}
 	}
 
@@ -289,6 +380,9 @@ func (r *Runner) EnqueueWithOptions(ws config.Workspace, opts EnqueueOptions) (*
 		}
 	}
 
+	if providerID == "" && matchedLayer != nil && strings.TrimSpace(matchedLayer.Provider) != "" {
+		providerID = strings.TrimSpace(matchedLayer.Provider)
+	}
 	if providerID == "" {
 		providerID = ws.DefaultProvider
 	}
@@ -297,38 +391,6 @@ func (r *Runner) EnqueueWithOptions(ws config.Workspace, opts EnqueueOptions) (*
 	}
 	if _, ok := r.registry.Get(providerID); !ok {
 		return nil, fmt.Errorf("unknown provider: %s", providerID)
-	}
-
-	// Budget Guardian check (75% warning / 95% auto-pause)
-	allowed, budgetSt := r.guardian.AllowRun(providerID)
-	if !allowed {
-		lane := r.getLane(ws.ID, ws.Path)
-		lane.mu.Lock()
-		lane.blocked = true
-		lane.blockReason = budgetSt.Reason
-		lane.mu.Unlock()
-
-		r.bus.Publish(bus.Event{
-			WorkspaceID: ws.ID,
-			Provider:    providerID,
-			AgentName:   "budget-guardian",
-			RunID:       opts.RunID,
-			Type:        bus.EventError,
-			Message:     budgetSt.Reason,
-			Data:        map[string]any{"budget": budgetSt},
-		})
-		return nil, errors.New(budgetSt.Reason)
-	}
-	if budgetSt.Warning {
-		r.bus.Publish(bus.Event{
-			WorkspaceID: ws.ID,
-			Provider:    providerID,
-			AgentName:   "budget-guardian",
-			RunID:       opts.RunID,
-			Type:        bus.EventMetric,
-			Message:     budgetSt.Reason,
-			Data:        map[string]any{"budget": budgetSt},
-		})
 	}
 
 	if agentName == "" {
@@ -349,6 +411,64 @@ func (r *Runner) EnqueueWithOptions(ws config.Workspace, opts EnqueueOptions) (*
 		}
 	}
 
+	// Budget Guardian check (75% warning / 95% auto-pause)
+	allowed, budgetSt := r.guardian.AllowRun(providerID)
+	if !allowed {
+		lane := r.getLane(ws.ID, workDir)
+		lane.mu.Lock()
+		lane.blocked = true
+		lane.blockReason = budgetSt.Reason
+		lane.mu.Unlock()
+
+		now := time.Now().UTC()
+		blockedJob := Job{
+			ID:            newJobID(),
+			WorkspaceID:   ws.ID,
+			WorkspacePath: workDir,
+			Provider:      providerID,
+			Model:         model,
+			Effort:        effort,
+			AgentName:     agentName,
+			Subagent:      subagentRef,
+			Access:        accessMode,
+			LayerID:       layerID,
+			Mode:          mode,
+			Prompt:        prompt,
+			TaskSummary:   taskSummary,
+			RunID:         strings.TrimSpace(opts.RunID),
+			SpanID:        strings.TrimSpace(opts.SpanID),
+			ParentSpanID:  strings.TrimSpace(opts.ParentSpanID),
+			Status:        JobFailed,
+			Error:         budgetSt.Reason,
+			CreatedAt:     now,
+			FinishedAt:    now,
+		}
+		r.RecordJobHistory(blockedJob)
+		r.notifyJobLifecycle(blockedJob)
+
+		r.bus.Publish(bus.Event{
+			WorkspaceID: ws.ID,
+			Provider:    providerID,
+			AgentName:   "budget-guardian",
+			RunID:       opts.RunID,
+			Type:        bus.EventError,
+			Message:     budgetSt.Reason,
+			Data:        map[string]any{"budget": budgetSt, "jobId": blockedJob.ID},
+		})
+		return nil, errors.New(budgetSt.Reason)
+	}
+	if budgetSt.Warning {
+		r.bus.Publish(bus.Event{
+			WorkspaceID: ws.ID,
+			Provider:    providerID,
+			AgentName:   "budget-guardian",
+			RunID:       opts.RunID,
+			Type:        bus.EventMetric,
+			Message:     budgetSt.Reason,
+			Data:        map[string]any{"budget": budgetSt},
+		})
+	}
+
 	pol, err := r.store.GetPolicy(ws.ID)
 	if err != nil {
 		pol = config.DefaultPolicy()
@@ -360,7 +480,13 @@ func (r *Runner) EnqueueWithOptions(ws config.Workspace, opts EnqueueOptions) (*
 		fullPrompt = prompt
 	}
 	if subagentSpec != nil {
-		if personaBlock := config.RenderSubagentPromptBlock(ws.Path, *subagentSpec, 4000); personaBlock != "" {
+		personaDir := workDir
+		if workDir != wsRootPath && wsRootPath != "" {
+			if rules, rErr := config.ListRuleFiles(workDir); rErr != nil || len(rules) == 0 {
+				personaDir = wsRootPath
+			}
+		}
+		if personaBlock := config.RenderSubagentPromptBlock(personaDir, *subagentSpec, 4000); personaBlock != "" {
 			fullPrompt = personaBlock + "\n\n" + fullPrompt
 		}
 	}
@@ -369,26 +495,39 @@ func (r *Runner) EnqueueWithOptions(ws config.Workspace, opts EnqueueOptions) (*
 	memStore := r.memoryStore
 	r.mu.Unlock()
 	if boolOrTrue(opts.Context.IncludeMemory) {
+		memBlock := ""
 		if memStore != nil {
-			if ltmBlock := memStore.RenderRelevantPromptBlock(ws.ID, prompt, 3000); ltmBlock != "" {
-				fullPrompt = ltmBlock + "\n" + fullPrompt
-			}
-		} else if memBlock := config.RenderMemoryPromptBlock(ws.Path); memBlock != "" {
+			memBlock = memStore.RenderRelevantPromptBlock(ws.ID, prompt, 3000)
+		}
+		if memBlock == "" {
+			memBlock = config.RenderMemoryPromptBlock(workDir)
+		}
+		if memBlock == "" && wsRootPath != "" && wsRootPath != workDir {
+			memBlock = config.RenderMemoryPromptBlock(wsRootPath)
+		}
+		if memBlock != "" {
 			fullPrompt = memBlock + "\n" + fullPrompt
 		}
 	}
-	if boolOrTrue(opts.Context.IncludeSSH) && sshStore != nil && len(ws.SSHGroups) > 0 {
-		if sshBlock := sshStore.RenderAgentSSHContext(ws.SSHGroups, ws.ID, ""); sshBlock != "" {
-			fullPrompt = sshBlock + "\n" + fullPrompt
+	if boolOrTrue(opts.Context.IncludeSSH) && sshStore != nil {
+		sshGroups := ws.SSHGroups
+		if matchedLayer != nil && len(matchedLayer.SSHGroups) > 0 {
+			sshGroups = matchedLayer.SSHGroups
+		}
+		if len(sshGroups) > 0 {
+			if sshBlock := sshStore.RenderAgentSSHContext(sshGroups, ws.ID, layerID); sshBlock != "" {
+				fullPrompt = sshBlock + "\n" + fullPrompt
+			}
 		}
 	}
 	if boolOrTrue(opts.Context.IncludeGraph) {
-		if graphBlock := codegraph.RenderPromptGraphBlock(ws.Path, prompt, 1800); graphBlock != "" {
+		if graphBlock := codegraph.RenderPromptGraphBlock(workDir, prompt, 1800); graphBlock != "" {
 			fullPrompt = graphBlock + "\n" + fullPrompt
 		}
 	}
 	if mode != "handoff" {
-		_, _ = r.MaybeAutoHandoff(ws, model)
+		isReadOnlyJob := strings.EqualFold(accessMode, config.AccessReadOnly) || strings.EqualFold(mode, "verifier")
+		_, _ = r.maybeAutoHandoff(ws, model, !isReadOnlyJob)
 	}
 	contextChars := len(fullPrompt) - len(prompt)
 	var contextTokens int64
@@ -409,7 +548,7 @@ func (r *Runner) EnqueueWithOptions(ws config.Workspace, opts EnqueueOptions) (*
 	job := &Job{
 		ID:            jobID,
 		WorkspaceID:   ws.ID,
-		WorkspacePath: ws.Path,
+		WorkspacePath: workDir,
 		Provider:      providerID,
 		Model:         model,
 		Effort:        effort,
@@ -438,6 +577,7 @@ func (r *Runner) EnqueueWithOptions(ws config.Workspace, opts EnqueueOptions) (*
 	r.jobs[job.ID] = trackerEntry
 	if len(r.jobs) > 250 {
 		// Opportunistically prune finished jobs to keep memory bounded.
+	pruneLoop:
 		for id, e := range r.jobs {
 			if id == job.ID {
 				continue
@@ -446,7 +586,7 @@ func (r *Runner) EnqueueWithOptions(ws config.Workspace, opts EnqueueOptions) (*
 			case <-e.done:
 				delete(r.jobs, id)
 				if len(r.jobs) <= 200 {
-					break
+					break pruneLoop
 				}
 			default:
 			}
@@ -454,7 +594,7 @@ func (r *Runner) EnqueueWithOptions(ws config.Workspace, opts EnqueueOptions) (*
 	}
 	r.mu.Unlock()
 
-	lane := r.getLane(ws.ID, ws.Path)
+	lane := r.getLane(ws.ID, workDir)
 	lane.mu.Lock()
 	lane.blocked = false
 	lane.blockReason = ""
@@ -578,6 +718,8 @@ func (r *Runner) processLane(workspaceID string, lane *workspaceLane) {
 			lane.blockReason = budgetSt.Reason
 			lane.mu.Unlock()
 
+			r.RecordJobHistory(failedSnap)
+			r.notifyJobLifecycle(failedSnap)
 			r.updateTrackedJob(failedSnap, true)
 			r.bus.Publish(bus.Event{
 				WorkspaceID:  workspaceID,
@@ -616,8 +758,9 @@ func (r *Runner) processLane(workspaceID string, lane *workspaceLane) {
 		lane.activeCancel = nil
 		lane.mu.Unlock()
 
-		r.updateTrackedJob(finishedSnap, true)
 		r.RecordJobHistory(finishedSnap)
+		r.notifyJobLifecycle(finishedSnap)
+		r.updateTrackedJob(finishedSnap, true)
 	}
 }
 
@@ -758,10 +901,7 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (status JobStatus, err
 		})
 	})
 
-	capturedOut := strings.TrimSpace(outputBuf.String())
-	if len(capturedOut) > 32*1024 {
-		capturedOut = capturedOut[len(capturedOut)-32*1024:]
-	}
+	capturedOut := gitops.TruncateUTF8Tail(strings.TrimSpace(outputBuf.String()), 32*1024)
 
 	// Character-based fallback if provider emitted no structured usage figures
 	if !recordedExactUsage && (len(job.Prompt) > 0 || outputBuf.Len() > 0) {
@@ -869,6 +1009,7 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (status JobStatus, err
 // If clearQueue is true, queued jobs in all lanes of workspaceID are also canceled.
 func (r *Runner) StopWorkspace(workspaceID string, clearQueue bool) (stoppedActive bool, clearedCount int) {
 	lanes := r.workspaceLanes(workspaceID)
+	var canceledQueued []Job
 	for _, lane := range lanes {
 		lane.mu.Lock()
 		if lane.activeCancel != nil {
@@ -877,14 +1018,23 @@ func (r *Runner) StopWorkspace(workspaceID string, clearQueue bool) (stoppedActi
 		}
 		if clearQueue && len(lane.queue) > 0 {
 			clearedCount += len(lane.queue)
+			now := time.Now().UTC()
 			for _, q := range lane.queue {
 				q.Status = JobCanceled
-				q.FinishedAt = time.Now().UTC()
-				r.updateTrackedJob(*q, true)
+				if q.Error == "" {
+					q.Error = "canceled while queued"
+				}
+				q.FinishedAt = now
+				canceledQueued = append(canceledQueued, *q)
 			}
 			lane.queue = []*Job{}
 		}
 		lane.mu.Unlock()
+	}
+	for _, cp := range canceledQueued {
+		r.updateTrackedJob(cp, true)
+		r.RecordJobHistory(cp)
+		r.notifyJobLifecycle(cp)
 	}
 	return stoppedActive, clearedCount
 }
@@ -897,11 +1047,16 @@ func (r *Runner) CancelQueuedJob(workspaceID, jobID string) bool {
 		for i, j := range lane.queue {
 			if j.ID == jobID {
 				j.Status = JobCanceled
+				if j.Error == "" {
+					j.Error = "canceled while queued"
+				}
 				j.FinishedAt = time.Now().UTC()
 				cp := *j
 				lane.queue = append(lane.queue[:i], lane.queue[i+1:]...)
 				lane.mu.Unlock()
 				r.updateTrackedJob(cp, true)
+				r.RecordJobHistory(cp)
+				r.notifyJobLifecycle(cp)
 				return true
 			}
 		}

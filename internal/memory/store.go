@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -33,6 +34,8 @@ const (
 const (
 	defaultPromptMaxChars = 3000
 	maxExtractedContent   = 800
+	fileLockTimeout       = 10 * time.Second
+	fileLockStaleAge      = 15 * time.Second
 )
 
 // ErrNotFound is returned when a requested memory entry does not exist.
@@ -57,11 +60,30 @@ type workspaceFile struct {
 	Entries     []Entry `json:"entries"`
 }
 
+type fileStamp struct {
+	exists  bool
+	modTime time.Time
+	size    int64
+}
+
+func (a fileStamp) equal(b fileStamp) bool {
+	if a.exists != b.exists {
+		return false
+	}
+	if !a.exists {
+		return true
+	}
+	return a.size == b.size && a.modTime.Equal(b.modTime)
+}
+
 // Store persists structured per-workspace long-term memory in <dataDir>/memory/<workspaceId>.json.
+// Reads verify on-disk mtime/size and writes acquire a cross-process advisory lockfile +
+// reload-before-mutate so daemon and MCP subprocesses never overwrite each other.
 type Store struct {
 	mu      sync.RWMutex
 	dir     string
 	entries map[string][]Entry
+	stamps  map[string]fileStamp
 }
 
 // ValidEntryType reports whether t is one of the supported EntryType values.
@@ -87,11 +109,80 @@ func NewStore(dataDir string) (*Store, error) {
 	s := &Store{
 		dir:     memDir,
 		entries: make(map[string][]Entry),
+		stamps:  make(map[string]fileStamp),
 	}
 	if err := s.loadAll(); err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+func (s *Store) workspaceFilePath(wsID string) string {
+	return filepath.Join(s.dir, wsID+".json")
+}
+
+func (s *Store) statWorkspaceFile(wsID string) fileStamp {
+	info, err := os.Stat(s.workspaceFilePath(wsID))
+	if err != nil {
+		return fileStamp{exists: false}
+	}
+	return fileStamp{
+		exists:  true,
+		modTime: info.ModTime(),
+		size:    info.Size(),
+	}
+}
+
+func (s *Store) reloadWorkspaceLocked(wsID string) error {
+	target := s.workspaceFilePath(wsID)
+	info, err := os.Stat(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			s.entries[wsID] = []Entry{}
+			s.stamps[wsID] = fileStamp{exists: false}
+			return nil
+		}
+		return fmt.Errorf("stat memory file %s: %w", filepath.Base(target), err)
+	}
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			s.entries[wsID] = []Entry{}
+			s.stamps[wsID] = fileStamp{exists: false}
+			return nil
+		}
+		return fmt.Errorf("read memory file %s: %w", filepath.Base(target), err)
+	}
+	entries, err := parseWorkspaceFile(wsID, raw)
+	if err != nil {
+		return fmt.Errorf("parse memory file %s: %w", filepath.Base(target), err)
+	}
+	s.entries[wsID] = entries
+	s.stamps[wsID] = fileStamp{
+		exists:  true,
+		modTime: info.ModTime(),
+		size:    info.Size(),
+	}
+	return nil
+}
+
+func (s *Store) refreshWorkspaceIfChanged(wsID string) {
+	cur := s.statWorkspaceFile(wsID)
+
+	s.mu.RLock()
+	prev, known := s.stamps[wsID]
+	s.mu.RUnlock()
+	if known && prev.equal(cur) {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur = s.statWorkspaceFile(wsID)
+	if prev, known = s.stamps[wsID]; known && prev.equal(cur) {
+		return
+	}
+	_ = s.reloadWorkspaceLocked(wsID)
 }
 
 // Get returns a single entry by workspaceID and entryID.
@@ -104,6 +195,8 @@ func (s *Store) Get(workspaceID, entryID string) (Entry, bool) {
 	if id == "" {
 		return Entry{}, false
 	}
+
+	s.refreshWorkspaceIfChanged(wsID)
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -125,6 +218,8 @@ func (s *Store) List(workspaceID, filterType string) []Entry {
 	}
 	ft := EntryType(strings.ToLower(strings.TrimSpace(filterType)))
 
+	s.refreshWorkspaceIfChanged(wsID)
+
 	s.mu.RLock()
 	list := s.entries[wsID]
 	out := make([]Entry, 0, len(list))
@@ -140,7 +235,8 @@ func (s *Store) List(workspaceID, filterType string) []Entry {
 	return out
 }
 
-// Search performs case-insensitive multi-token relevance scoring across Title, Tags, Content, and Type.
+// Search performs case-insensitive stop-word-filtered TF-IDF relevance scoring across
+// Title, Tags, Content, Type, and Source.
 func (s *Store) Search(workspaceID, query, filterType string) []Entry {
 	q := strings.TrimSpace(query)
 	if q == "" {
@@ -154,24 +250,33 @@ func (s *Store) Search(workspaceID, query, filterType string) []Entry {
 	tokens := tokenizeQuery(q)
 	qLower := strings.ToLower(q)
 
+	s.refreshWorkspaceIfChanged(wsID)
+
 	s.mu.RLock()
-	list := s.entries[wsID]
+	rawList := s.entries[wsID]
+	list := make([]Entry, len(rawList))
+	for i, e := range rawList {
+		list[i] = cloneEntry(e)
+	}
+	s.mu.RUnlock()
+
+	stats := buildCorpusStats(list, tokens)
+
 	type scored struct {
 		entry Entry
-		score int
+		score float64
 	}
 	matches := make([]scored, 0, len(list))
 	for _, e := range list {
 		if ft != "" && e.Type != ft {
 			continue
 		}
-		sc := scoreEntry(e, qLower, tokens)
+		sc := scoreEntryTFIDF(e, qLower, tokens, stats)
 		if sc <= 0 {
 			continue
 		}
-		matches = append(matches, scored{entry: cloneEntry(e), score: sc})
+		matches = append(matches, scored{entry: e, score: sc})
 	}
-	s.mu.RUnlock()
 
 	sort.Slice(matches, func(i, j int) bool {
 		if matches[i].score != matches[j].score {
@@ -227,8 +332,18 @@ func (s *Store) Create(workspaceID string, e Entry) (Entry, error) {
 		created.ID = newEntryID()
 	}
 
+	unlock, err := acquireFileLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
+	if err != nil {
+		return Entry{}, err
+	}
+	defer unlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if err := s.reloadWorkspaceLocked(wsID); err != nil {
+		return Entry{}, err
+	}
 
 	existing := s.entries[wsID]
 	for _, item := range existing {
@@ -268,8 +383,18 @@ func (s *Store) Update(workspaceID, entryID string, patch Entry) (Entry, error) 
 		}
 	}
 
+	unlock, err := acquireFileLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
+	if err != nil {
+		return Entry{}, err
+	}
+	defer unlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if err := s.reloadWorkspaceLocked(wsID); err != nil {
+		return Entry{}, err
+	}
 
 	existing := s.entries[wsID]
 	idx := -1
@@ -324,8 +449,18 @@ func (s *Store) Delete(workspaceID, entryID string) error {
 		return ErrNotFound
 	}
 
+	unlock, err := acquireFileLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if err := s.reloadWorkspaceLocked(wsID); err != nil {
+		return err
+	}
 
 	existing := s.entries[wsID]
 	idx := -1
@@ -358,8 +493,18 @@ func (s *Store) ImportEntries(workspaceID string, entries []Entry) int {
 		return 0
 	}
 
+	unlock, err := acquireFileLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
+	if err != nil {
+		return 0
+	}
+	defer unlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if err := s.reloadWorkspaceLocked(wsID); err != nil {
+		return 0
+	}
 
 	existing := s.entries[wsID]
 	seenKeys := make(map[string]struct{}, len(existing)+len(entries))
@@ -453,7 +598,6 @@ func (s *Store) SyncToMarkdown(workspaceID, workspacePath string) error {
 	if config.IsProtectedPath(cleanPath) || config.IsProtectedPath(target) {
 		return config.ErrProtectedPath
 	}
-	_ = config.EnsureAgentDirMigrated(cleanPath)
 
 	entries := s.List(wsID, "")
 	md := renderMarkdownDocument(entries)
@@ -461,8 +605,9 @@ func (s *Store) SyncToMarkdown(workspaceID, workspacePath string) error {
 	return err
 }
 
-// RenderRelevantPromptBlock formats a compact prompt section containing ALL pinned entries
-// plus top relevance-scored non-pinned entries matching ticketQuery up to maxChars (default 3000).
+// RenderRelevantPromptBlock formats a compact prompt section prioritizing pinned entries
+// plus top TF-IDF relevance-scored non-pinned entries matching ticketQuery, strictly capped
+// at maxChars runes (default 3000) including pinned entries so oversized notes cannot blow up prompts.
 func (s *Store) RenderRelevantPromptBlock(workspaceID, ticketQuery string, maxChars int) string {
 	wsID, err := validateWorkspaceID(workspaceID)
 	if err != nil {
@@ -471,6 +616,8 @@ func (s *Store) RenderRelevantPromptBlock(workspaceID, ticketQuery string, maxCh
 	if maxChars <= 0 {
 		maxChars = defaultPromptMaxChars
 	}
+
+	s.refreshWorkspaceIfChanged(wsID)
 
 	s.mu.RLock()
 	rawList := s.entries[wsID]
@@ -487,19 +634,20 @@ func (s *Store) RenderRelevantPromptBlock(workspaceID, ticketQuery string, maxCh
 	q := strings.TrimSpace(ticketQuery)
 	qLower := strings.ToLower(q)
 	tokens := tokenizeQuery(q)
+	stats := buildCorpusStats(list, tokens)
 
 	type scoredEntry struct {
 		entry Entry
-		score int
+		score float64
 	}
 
 	var pinned []scoredEntry
 	var unpinned []scoredEntry
 
 	for _, e := range list {
-		sc := 0
+		var sc float64
 		if q != "" {
-			sc = scoreEntry(e, qLower, tokens)
+			sc = scoreEntryTFIDF(e, qLower, tokens, stats)
 		}
 		if e.Pinned {
 			pinned = append(pinned, scoredEntry{entry: e, score: sc})
@@ -526,39 +674,49 @@ func (s *Store) RenderRelevantPromptBlock(workspaceID, ticketQuery string, maxCh
 	})
 
 	const header = "## Langzeit-Speicher (Projekt-Wissen & ADRs)\n"
-	var sb strings.Builder
-	sb.WriteString(header)
-	usedRunes := utf8.RuneCountInString(header)
-
-	// Always include every pinned entry.
-	for _, item := range pinned {
-		line := formatPromptEntryLine(item.entry)
-		sb.WriteString(line)
-		usedRunes += utf8.RuneCountInString(line)
+	headerRunes := utf8.RuneCountInString(header)
+	if maxChars <= headerRunes {
+		return truncateRunes(header, maxChars)
 	}
 
-	// Fill remaining budget with top relevance-scored non-pinned entries.
-	for _, item := range unpinned {
+	var sb strings.Builder
+	sb.WriteString(header)
+	usedRunes := headerRunes
+
+	appendCapped := func(e Entry, minExcerpt int) bool {
 		remaining := maxChars - usedRunes
 		if remaining <= 0 {
-			break
+			return false
 		}
-		line := formatPromptEntryLine(item.entry)
+		line := formatPromptEntryLine(e)
 		lineRunes := utf8.RuneCountInString(line)
 		if lineRunes <= remaining {
 			sb.WriteString(line)
 			usedRunes += lineRunes
-			continue
+			return true
 		}
-		// If enough budget remains for a meaningful truncated line, include a compact excerpt.
-		if remaining >= 100 {
+		if remaining >= minExcerpt && remaining > 4 {
 			truncated := strings.TrimRight(truncateRunes(line, remaining-4), " \t\r\n") + "...\n"
-			if utf8.RuneCountInString(truncated) <= remaining {
+			if tRunes := utf8.RuneCountInString(truncated); tRunes <= remaining {
 				sb.WriteString(truncated)
-				usedRunes += utf8.RuneCountInString(truncated)
+				usedRunes += tRunes
 			}
 		}
-		break
+		return false
+	}
+
+	// Prioritize pinned entries first while strictly enforcing the maxChars budget.
+	for _, item := range pinned {
+		if !appendCapped(item.entry, 40) {
+			break
+		}
+	}
+
+	// Fill remaining budget with top relevance-scored non-pinned entries.
+	for _, item := range unpinned {
+		if !appendCapped(item.entry, 100) {
+			break
+		}
 	}
 
 	return sb.String()
@@ -668,8 +826,18 @@ func (s *Store) ExtractFromPipelineSummary(
 		return []Entry{}, nil
 	}
 
+	unlock, err := acquireFileLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if err := s.reloadWorkspaceLocked(wsID); err != nil {
+		return nil, err
+	}
 
 	existing := s.entries[wsID]
 	seenKeys := make(map[string]struct{}, len(existing)+len(candidates))
@@ -737,15 +905,9 @@ func (s *Store) loadAll() error {
 		if _, err := validateWorkspaceID(wsID); err != nil {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(s.dir, de.Name()))
-		if err != nil {
-			return fmt.Errorf("read memory file %s: %w", de.Name(), err)
+		if err := s.reloadWorkspaceLocked(wsID); err != nil {
+			return err
 		}
-		entries, err := parseWorkspaceFile(wsID, raw)
-		if err != nil {
-			return fmt.Errorf("parse memory file %s: %w", de.Name(), err)
-		}
-		s.entries[wsID] = entries
 	}
 	return nil
 }
@@ -805,7 +967,7 @@ func (s *Store) saveWorkspaceLocked(workspaceID string, entries []Entry) error {
 	}
 	data = append(data, '\n')
 
-	targetPath := filepath.Join(s.dir, workspaceID+".json")
+	targetPath := s.workspaceFilePath(workspaceID)
 	tmp, err := os.CreateTemp(s.dir, ".ltm-*.tmp")
 	if err != nil {
 		return fmt.Errorf("create temp memory store file: %w", err)
@@ -833,12 +995,125 @@ func (s *Store) saveWorkspaceLocked(workspaceID string, entries []Entry) error {
 		return fmt.Errorf("rename memory store file: %w", err)
 	}
 	cleanup = false
+
+	s.stamps[workspaceID] = s.statWorkspaceFile(workspaceID)
 	return nil
+}
+
+// acquireFileLock creates an atomic cross-process advisory lockfile using O_CREATE|O_EXCL,
+// retrying up to timeout and automatically recovering stale locks older than staleAfter.
+func acquireFileLock(lockPath string, timeout, staleAfter time.Duration) (func(), error) {
+	if timeout <= 0 {
+		timeout = fileLockTimeout
+	}
+	if staleAfter <= 0 {
+		staleAfter = fileLockStaleAge
+	}
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+		return nil, fmt.Errorf("ensure lock dir: %w", err)
+	}
+
+	deadline := time.Now().Add(timeout)
+	backoff := 2 * time.Millisecond
+	for {
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			_, _ = fmt.Fprintf(f, "%d %d\n", os.Getpid(), time.Now().UTC().UnixNano())
+			_ = f.Close()
+			return func() {
+				_ = os.Remove(lockPath)
+			}, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("acquire lock %s: %w", filepath.Base(lockPath), err)
+		}
+
+		if info, statErr := os.Stat(lockPath); statErr == nil && time.Since(info.ModTime()) > staleAfter {
+			_ = os.Remove(lockPath)
+			continue
+		}
+
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("timeout acquiring lock %s after %s", filepath.Base(lockPath), timeout)
+		}
+		time.Sleep(backoff)
+		if backoff < 20*time.Millisecond {
+			backoff *= 2
+		}
+	}
 }
 
 // --- Scoring, sorting & formatting helpers ---
 
-func scoreEntry(e Entry, queryLower string, tokens []string) int {
+var queryStopWords = map[string]struct{}{
+	// German stop words
+	"der": {}, "die": {}, "das": {}, "den": {}, "dem": {}, "des": {},
+	"ein": {}, "eine": {}, "einer": {}, "einem": {}, "einen": {}, "eines": {},
+	"und": {}, "oder": {}, "aber": {}, "doch": {}, "denn": {}, "weil": {}, "dass": {},
+	"wenn": {}, "als": {}, "wie": {}, "für": {}, "fuer": {}, "mit": {}, "von": {}, "vom": {},
+	"aus": {}, "bei": {}, "beim": {}, "nach": {}, "vor": {}, "über": {}, "ueber": {},
+	"unter": {}, "durch": {}, "auf": {}, "im": {}, "in": {}, "am": {}, "an": {}, "um": {},
+	"zu": {}, "zum": {}, "zur": {}, "ist": {}, "sind": {}, "war": {}, "waren": {},
+	"wird": {}, "werden": {}, "hat": {}, "haben": {}, "hatte": {}, "kann": {}, "können": {},
+	"koennen": {}, "soll": {}, "sollen": {}, "muss": {}, "müssen": {}, "muessen": {},
+	"nicht": {}, "kein": {}, "keine": {}, "auch": {}, "noch": {}, "nur": {}, "schon": {},
+	"sehr": {}, "mehr": {}, "hier": {}, "dort": {}, "dies": {}, "diese": {}, "dieser": {},
+	"dieses": {}, "alle": {}, "alles": {}, "wir": {}, "ihr": {}, "sie": {}, "ich": {},
+	"bitte": {}, "mal": {}, "sich": {}, "so": {}, "da": {}, "es": {}, "er": {},
+	// English stop words
+	"the": {}, "and": {}, "for": {}, "that": {}, "this": {}, "with": {}, "from": {},
+	"into": {}, "onto": {}, "over": {}, "under": {}, "about": {}, "above": {}, "below": {},
+	"between": {}, "through": {}, "during": {}, "before": {}, "after": {}, "are": {},
+	"was": {}, "were": {}, "been": {}, "being": {}, "have": {}, "has": {}, "had": {},
+	"does": {}, "did": {}, "will": {}, "would": {}, "shall": {}, "should": {}, "can": {},
+	"could": {}, "may": {}, "might": {}, "must": {}, "not": {}, "only": {}, "also": {},
+	"very": {}, "just": {}, "more": {}, "most": {}, "some": {}, "any": {}, "all": {},
+	"each": {}, "every": {}, "both": {}, "such": {}, "than": {}, "then": {}, "when": {},
+	"where": {}, "which": {}, "who": {}, "whom": {}, "whose": {}, "what": {}, "why": {},
+	"how": {}, "our": {}, "your": {}, "their": {}, "its": {}, "his": {}, "her": {},
+	"you": {}, "they": {}, "them": {}, "she": {}, "him": {}, "but": {}, "nor": {},
+	"yet": {}, "out": {}, "off": {}, "use": {}, "using": {}, "please": {}, "make": {},
+	"need": {}, "to": {}, "of": {}, "on": {}, "at": {}, "by": {}, "is": {}, "it": {},
+	"as": {}, "be": {}, "or": {}, "we": {}, "do": {},
+}
+
+type corpusStats struct {
+	docCount   int
+	avgDocLen  float64
+	docFreq    map[string]int
+}
+
+func buildCorpusStats(entries []Entry, tokens []string) corpusStats {
+	stats := corpusStats{
+		docCount: len(entries),
+		docFreq:  make(map[string]int, len(tokens)),
+	}
+	if len(entries) == 0 {
+		stats.avgDocLen = 1
+		return stats
+	}
+
+	totalLen := 0
+	for _, e := range entries {
+		totalLen += len(e.Title) + len(e.Content)
+		if len(tokens) == 0 {
+			continue
+		}
+		combined := strings.ToLower(e.Title + " " + e.Content + " " + string(e.Type) + " " + strings.Join(e.Tags, " "))
+		for _, tok := range tokens {
+			if strings.Contains(combined, tok) {
+				stats.docFreq[tok]++
+			}
+		}
+	}
+	stats.avgDocLen = float64(totalLen) / float64(len(entries))
+	if stats.avgDocLen < 32 {
+		stats.avgDocLen = 32
+	}
+	return stats
+}
+
+func scoreEntryTFIDF(e Entry, queryLower string, tokens []string, stats corpusStats) float64 {
 	titleLower := strings.ToLower(e.Title)
 	contentLower := strings.ToLower(e.Content)
 	typeLower := strings.ToLower(string(e.Type))
@@ -848,70 +1123,86 @@ func scoreEntry(e Entry, queryLower string, tokens []string) int {
 		tagsLower[i] = strings.ToLower(tag)
 	}
 
-	score := 0
+	var score float64
 
 	// Phrase matches give strong signal when the query contains multiple tokens.
-	if queryLower != "" {
+	if queryLower != "" && len(tokens) > 0 {
 		if strings.Contains(titleLower, queryLower) {
-			score += 12
+			score += 14.0
 		}
 		if strings.Contains(contentLower, queryLower) {
-			score += 6
+			score += 7.0
 		}
 	}
 
+	docLen := float64(len(e.Title) + len(e.Content))
+	if docLen < 16 {
+		docLen = 16
+	}
+	lengthNorm := 0.7 + 0.3*(docLen/stats.avgDocLen)
+
 	matchedTokens := 0
 	for _, tok := range tokens {
-		tokScore := 0
+		var tokScore float64
 
-		if strings.Contains(titleLower, tok) {
-			tokScore += 8
+		if tfTitle := strings.Count(titleLower, tok); tfTitle > 0 {
+			tokScore += 8.0 * (1.0 + math.Log(float64(tfTitle)))
 			if containsWord(titleLower, tok) {
-				tokScore += 3
+				tokScore += 3.5
 			}
 		}
 
 		for _, tag := range tagsLower {
 			if tag == tok {
-				tokScore += 10
+				tokScore += 11.0
 				break
 			}
 			if strings.Contains(tag, tok) {
-				tokScore += 5
+				tokScore += 5.5
 				break
 			}
 		}
 
 		if typeLower == tok {
-			tokScore += 6
+			tokScore += 6.5
 		} else if strings.Contains(typeLower, tok) {
-			tokScore += 3
+			tokScore += 3.0
 		}
 
-		if strings.Contains(contentLower, tok) {
-			count := strings.Count(contentLower, tok)
-			if count > 4 {
-				count = 4
+		if tfContent := strings.Count(contentLower, tok); tfContent > 0 {
+			// Sublinear TF weighting normalized by document length (BM25-inspired).
+			tfWeight := (1.0 + math.Log(float64(tfContent))) / lengthNorm
+			if containsWord(contentLower, tok) {
+				tfWeight *= 1.25
 			}
-			tokScore += 3 + (count - 1)
+			tokScore += 4.0 * tfWeight
 		}
 
 		if sourceLower != "" && strings.Contains(sourceLower, tok) {
-			tokScore += 1
+			tokScore += 1.0
 		}
 
 		if tokScore > 0 {
+			df := stats.docFreq[tok]
+			idf := 1.0
+			if stats.docCount > 0 {
+				idf = 1.0 + math.Log(float64(stats.docCount+1)/float64(df+1))
+			}
 			matchedTokens++
-			score += tokScore
+			score += tokScore * idf
 		}
 	}
 
-	if len(tokens) > 1 && matchedTokens == len(tokens) {
-		score += 10
+	if len(tokens) > 1 && matchedTokens > 0 {
+		coverage := float64(matchedTokens) / float64(len(tokens))
+		score += 6.0 * coverage
+		if matchedTokens == len(tokens) {
+			score += 8.0
+		}
 	}
 
 	if score > 0 && e.Pinned {
-		score += 2
+		score += 2.0
 	}
 
 	return score
@@ -948,7 +1239,22 @@ func tokenizeQuery(q string) []string {
 		}
 	}
 
-	// Drop 1-char noise tokens when longer tokens exist.
+	// Filter 1-char noise tokens and German/English stop words whenever meaningful tokens remain.
+	meaningful := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		if utf8.RuneCountInString(tok) < 2 {
+			continue
+		}
+		if _, isStop := queryStopWords[tok]; isStop {
+			continue
+		}
+		meaningful = append(meaningful, tok)
+	}
+	if len(meaningful) > 0 {
+		return meaningful
+	}
+
+	// Fallback if query consisted solely of stop words or 1-char terms: keep non-trivial tokens.
 	if len(tokens) > 1 {
 		filtered := make([]string, 0, len(tokens))
 		for _, tok := range tokens {

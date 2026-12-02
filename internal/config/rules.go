@@ -213,7 +213,7 @@ func SyncPolicyRuleFile(workspacePath string, p PolicyConfig) error {
 	if IsProtectedPath(workspacePath) {
 		return ErrProtectedPath
 	}
-	EnsureAgentDirMigrated(workspacePath)
+	ensureLegacyAgentsDirMigrated(workspacePath)
 	rulesDir := filepath.Join(workspacePath, AgentDirName, "rules")
 	if _, err := os.Stat(rulesDir); err != nil {
 		// Only auto-sync if harness rules directory exists
@@ -231,7 +231,7 @@ func ListRuleFiles(workspacePath string) ([]RuleFile, error) {
 	if IsProtectedPath(workspacePath) {
 		return []RuleFile{}, nil
 	}
-	EnsureAgentDirMigrated(workspacePath)
+	ensureLegacyAgentsDirMigrated(workspacePath)
 	dir := filepath.Join(workspacePath, AgentDirName, "rules")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -278,7 +278,7 @@ func SaveRuleFile(workspacePath, fileName, content string) error {
 	if IsProtectedPath(workspacePath) || IsProtectedPath(base) {
 		return ErrProtectedPath
 	}
-	EnsureAgentDirMigrated(workspacePath)
+	ensureLegacyAgentsDirMigrated(workspacePath)
 	dir := filepath.Join(workspacePath, AgentDirName, "rules")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -292,7 +292,7 @@ func DeleteRuleFile(workspacePath, fileName string) error {
 	if base == "00-single-point-of-contact.md" || IsProtectedPath(workspacePath) || IsProtectedPath(base) {
 		return errors.New("diese Kern-Regeldatei ist geschützt und kann nicht gelöscht werden")
 	}
-	EnsureAgentDirMigrated(workspacePath)
+	ensureLegacyAgentsDirMigrated(workspacePath)
 	full := filepath.Join(workspacePath, AgentDirName, "rules", base)
 	err := os.Remove(full)
 	if errors.Is(err, os.ErrNotExist) {

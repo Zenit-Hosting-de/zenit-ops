@@ -541,3 +541,184 @@ func TestStoreConcurrentRaceSafety(t *testing.T) {
 		t.Fatal("expected non-empty entries after concurrent stress")
 	}
 }
+
+func TestStoreMultiProcessConcurrentWritesAndStaleLockRecovery(t *testing.T) {
+	dataDir := t.TempDir()
+	wsDir := t.TempDir()
+
+	daemonStore, err := NewStore(dataDir)
+	if err != nil {
+		t.Fatalf("daemonStore NewStore: %v", err)
+	}
+	mcpStore, err := NewStore(dataDir)
+	if err != nil {
+		t.Fatalf("mcpStore NewStore: %v", err)
+	}
+
+	wsID := "ws-mp-mem"
+
+	// 1. Entry created in mcpStore must be visible immediately in daemonStore via mtime check
+	createdByMCP, err := mcpStore.Create(wsID, Entry{
+		Type:    TypeADR,
+		Title:   "MCP Saved ADR",
+		Content: "Persisted from standalone MCP CLI process.",
+		Tags:    []string{"mcp"},
+		Pinned:  true,
+	})
+	if err != nil {
+		t.Fatalf("mcpStore.Create: %v", err)
+	}
+	got, ok := daemonStore.Get(wsID, createdByMCP.ID)
+	if !ok || got.Title != "MCP Saved ADR" {
+		t.Fatalf("daemonStore missed cross-process write: ok=%v got=%+v", ok, got)
+	}
+
+	// 2. Concurrent creates across BOTH store instances must never lose entries
+	const perStore = 12
+	var wg sync.WaitGroup
+	errCh := make(chan error, perStore*2)
+	for i := 0; i < perStore; i++ {
+		i := i
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if _, err := daemonStore.Create(wsID, Entry{
+				Type:    TypeConvention,
+				Title:   fmt.Sprintf("Daemon Rule %d", i),
+				Content: fmt.Sprintf("Daemon content %d", i),
+			}); err != nil {
+				errCh <- err
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := mcpStore.Create(wsID, Entry{
+				Type:    TypeGotcha,
+				Title:   fmt.Sprintf("MCP Gotcha %d", i),
+				Content: fmt.Sprintf("MCP content %d", i),
+			}); err != nil {
+				errCh <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+
+	wantTotal := 1 + perStore*2
+	if got := len(daemonStore.List(wsID, "")); got != wantTotal {
+		t.Fatalf("daemonStore lost entries: got %d, want %d", got, wantTotal)
+	}
+	if got := len(mcpStore.List(wsID, "")); got != wantTotal {
+		t.Fatalf("mcpStore lost entries: got %d, want %d", got, wantTotal)
+	}
+
+	// SyncToMarkdown reflects cross-process state consistently
+	if err := daemonStore.SyncToMarkdown(wsID, wsDir); err != nil {
+		t.Fatalf("SyncToMarkdown: %v", err)
+	}
+	rawMD, err := os.ReadFile(filepath.Join(wsDir, ".agent", "memory.md"))
+	if err != nil {
+		t.Fatalf("read memory.md: %v", err)
+	}
+	if !strings.Contains(string(rawMD), "MCP Saved ADR") || !strings.Contains(string(rawMD), "MCP Gotcha 0") {
+		t.Fatalf("memory.md missing cross-process entries:\n%s", string(rawMD))
+	}
+
+	// 3. Stale lock (>10s old) recovery
+	lockPath := filepath.Join(dataDir, "memory", wsID+".json.lock")
+	if err := os.WriteFile(lockPath, []byte("99999 stale\n"), 0o600); err != nil {
+		t.Fatalf("write stale lock: %v", err)
+	}
+	old := time.Now().Add(-30 * time.Second)
+	if err := os.Chtimes(lockPath, old, old); err != nil {
+		t.Fatalf("chtimes stale lock: %v", err)
+	}
+	if _, err := mcpStore.Create(wsID, Entry{
+		Type:    TypeInfra,
+		Title:   "Post-Recovery Entry",
+		Content: "Created after stale lock recovery.",
+	}); err != nil {
+		t.Fatalf("expected stale lock recovery to succeed, got: %v", err)
+	}
+	if got := len(daemonStore.List(wsID, "")); got != wantTotal+1 {
+		t.Fatalf("expected %d entries after recovery, got %d", wantTotal+1, got)
+	}
+}
+
+func TestSearchStopWordsAndTFIDFRanking(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	wsID := "ws-tfidf"
+
+	// Unrelated entry containing many DE/EN stop words ("die", "für", "mit", "the", "with", "and")
+	_, _ = store.Create(wsID, Entry{
+		Type:    TypeConvention,
+		Title:   "Allgemeine Regeln für die und mit der UI",
+		Content: "This is the note with all the rules for the frontend layout and spacing.",
+		Tags:    []string{"layout"},
+	})
+	// Verbose doc mentioning "ratelimit" only once amidst lots of unrelated filler
+	_, _ = store.Create(wsID, Entry{
+		Type:    TypeInfra,
+		Title:   "Cluster Operations Runbook",
+		Content: strings.Repeat("Routine cluster monitoring checklist and backup verification steps. ", 12) + "Check ratelimit headers occasionally.",
+		Tags:    []string{"ops"},
+	})
+	// Concise focused doc mentioning "ratelimit" multiple times
+	_, _ = store.Create(wsID, Entry{
+		Type:    TypeADR,
+		Title:   "API Ratelimit Strategy",
+		Content: "Enforce per-tenant ratelimit buckets with burst control. Ratelimit exceeded responses return HTTP 429 and Retry-After.",
+		Tags:    []string{"ratelimit", "security"},
+	})
+
+	// Query loaded with German & English stop words + target term "ratelimit"
+	res := store.Search(wsID, "die für das ratelimit mit the and with", "")
+	if len(res) != 2 {
+		t.Fatalf("expected exactly 2 ratelimit matches (excluding stop-word-only entry), got %d: %+v", len(res), res)
+	}
+	if res[0].Title != "API Ratelimit Strategy" {
+		t.Fatalf("expected focused high-TF entry first, got %q", res[0].Title)
+	}
+	if res[1].Title != "Cluster Operations Runbook" {
+		t.Fatalf("expected verbose single-mention entry second, got %q", res[1].Title)
+	}
+}
+
+func TestRenderRelevantPromptBlockEnforcesMaxCharsOnPinnedEntries(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	wsID := "ws-pinned-cap"
+
+	for i := 0; i < 4; i++ {
+		_, err := store.Create(wsID, Entry{
+			Type:    TypeADR,
+			Title:   fmt.Sprintf("Großes Pinned ADR #%d mit Umlauten äöüß", i),
+			Content: strings.Repeat("Wichtige Architektur-Entscheidung zur Mandanten-Trennung und Sicherheit. ", 25),
+			Tags:    []string{"security", "architecture"},
+			Pinned:  true,
+		})
+		if err != nil {
+			t.Fatalf("Create pinned %d: %v", i, err)
+		}
+	}
+
+	const capChars = 500
+	block := store.RenderRelevantPromptBlock(wsID, "Mandanten Sicherheit", capChars)
+	if block == "" {
+		t.Fatal("expected non-empty capped prompt block")
+	}
+	if !utf8.ValidString(block) {
+		t.Fatal("rendered prompt block must be valid UTF-8")
+	}
+	if runes := utf8.RuneCountInString(block); runes > capChars {
+		t.Fatalf("pinned entries blew past maxChars cap: got %d runes > %d:\n%s", runes, capChars, block)
+	}
+}

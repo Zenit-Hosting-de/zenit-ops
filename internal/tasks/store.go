@@ -34,6 +34,11 @@ const (
 	PriorityCritical Priority = "critical"
 )
 
+const (
+	fileLockTimeout  = 10 * time.Second
+	fileLockStaleAge = 15 * time.Second
+)
+
 var (
 	// ErrNotFound is returned when a requested task does not exist in the workspace.
 	ErrNotFound = errors.New("task not found")
@@ -53,6 +58,12 @@ type Task struct {
 	Tags          []string  `json:"tags"`
 	GitHubIssue   int       `json:"githubIssue,omitempty"`
 	PipelineRunID string    `json:"pipelineRunId,omitempty"`
+	JobID         string    `json:"jobId,omitempty"`
+	SubagentRunID string    `json:"subagentRunId,omitempty"`
+	Branch        string    `json:"branch,omitempty"`
+	WorktreePath  string    `json:"worktreePath,omitempty"`
+	ForgeIssueURL string    `json:"forgeIssueUrl,omitempty"`
+	ForgeProvider string    `json:"forgeProvider,omitempty"`
 	PRURLs        []string  `json:"prUrls,omitempty"`
 	CreatedAt     time.Time `json:"createdAt"`
 	UpdatedAt     time.Time `json:"updatedAt"`
@@ -69,14 +80,39 @@ type TaskPatch struct {
 	Tags          *[]string `json:"tags,omitempty"`
 	GitHubIssue   *int      `json:"githubIssue,omitempty"`
 	PipelineRunID *string   `json:"pipelineRunId,omitempty"`
+	JobID         *string   `json:"jobId,omitempty"`
+	SubagentRunID *string   `json:"subagentRunId,omitempty"`
+	Branch        *string   `json:"branch,omitempty"`
+	WorktreePath  *string   `json:"worktreePath,omitempty"`
+	ForgeIssueURL *string   `json:"forgeIssueUrl,omitempty"`
+	ForgeProvider *string   `json:"forgeProvider,omitempty"`
 	PRURLs        *[]string `json:"prUrls,omitempty"`
 }
 
+type fileStamp struct {
+	exists  bool
+	modTime time.Time
+	size    int64
+}
+
+func (a fileStamp) equal(b fileStamp) bool {
+	if a.exists != b.exists {
+		return false
+	}
+	if !a.exists {
+		return true
+	}
+	return a.size == b.size && a.modTime.Equal(b.modTime)
+}
+
 // Store persists workspace Kanban tasks permanently under <dataDir>/tasks/<workspaceId>.json.
+// Reads verify on-disk file metadata (mtime/size) and writes acquire a cross-process advisory
+// lockfile + reload-before-mutate so multiple processes (daemon + MCP CLI) never clobber updates.
 type Store struct {
-	mu   sync.RWMutex
-	dir  string
-	byWS map[string][]Task
+	mu     sync.RWMutex
+	dir    string
+	byWS   map[string][]Task
+	stamps map[string]fileStamp
 }
 
 // NewStore opens or initializes a persistent task store under <dataDir>/tasks.
@@ -90,13 +126,18 @@ func NewStore(dataDir string) (*Store, error) {
 		return nil, fmt.Errorf("create tasks directory: %w", err)
 	}
 	s := &Store{
-		dir:  dir,
-		byWS: make(map[string][]Task),
+		dir:    dir,
+		byWS:   make(map[string][]Task),
+		stamps: make(map[string]fileStamp),
 	}
 	if err := s.loadAll(); err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+func (s *Store) workspaceFilePath(wsID string) string {
+	return filepath.Join(s.dir, wsID+".json")
 }
 
 func (s *Store) loadAll() error {
@@ -116,38 +157,107 @@ func (s *Store) loadAll() error {
 		if wsID == "" {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(s.dir, name))
-		if err != nil {
-			return fmt.Errorf("read task file %s: %w", name, err)
+		if err := s.reloadWorkspaceLocked(wsID); err != nil {
+			return err
 		}
-		var loaded []Task
-		if err := json.Unmarshal(raw, &loaded); err != nil {
-			return fmt.Errorf("parse task file %s: %w", name, err)
-		}
-		if loaded == nil {
-			loaded = []Task{}
-		}
-		for i := range loaded {
-			loaded[i].WorkspaceID = wsID
-			if loaded[i].Status == "" {
-				loaded[i].Status = StatusBacklog
-			}
-			if loaded[i].Priority == "" {
-				loaded[i].Priority = PriorityMedium
-			}
-			if loaded[i].Tags == nil {
-				loaded[i].Tags = []string{}
-			}
-		}
-		s.byWS[wsID] = loaded
 	}
 	return nil
+}
+
+func (s *Store) reloadWorkspaceLocked(wsID string) error {
+	target := s.workspaceFilePath(wsID)
+	info, err := os.Stat(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			s.byWS[wsID] = []Task{}
+			s.stamps[wsID] = fileStamp{exists: false}
+			return nil
+		}
+		return fmt.Errorf("stat task file %s: %w", filepath.Base(target), err)
+	}
+
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			s.byWS[wsID] = []Task{}
+			s.stamps[wsID] = fileStamp{exists: false}
+			return nil
+		}
+		return fmt.Errorf("read task file %s: %w", filepath.Base(target), err)
+	}
+
+	var loaded []Task
+	if len(strings.TrimSpace(string(raw))) > 0 {
+		if err := json.Unmarshal(raw, &loaded); err != nil {
+			return fmt.Errorf("parse task file %s: %w", filepath.Base(target), err)
+		}
+	}
+	if loaded == nil {
+		loaded = []Task{}
+	}
+	for i := range loaded {
+		loaded[i].WorkspaceID = wsID
+		if loaded[i].Status == "" {
+			loaded[i].Status = StatusBacklog
+		}
+		if loaded[i].Priority == "" {
+			loaded[i].Priority = PriorityMedium
+		}
+		if loaded[i].Tags == nil {
+			loaded[i].Tags = []string{}
+		}
+	}
+	s.byWS[wsID] = loaded
+	s.stamps[wsID] = fileStamp{
+		exists:  true,
+		modTime: info.ModTime(),
+		size:    info.Size(),
+	}
+	return nil
+}
+
+func (s *Store) statWorkspaceFile(wsID string) fileStamp {
+	info, err := os.Stat(s.workspaceFilePath(wsID))
+	if err != nil {
+		return fileStamp{exists: false}
+	}
+	return fileStamp{
+		exists:  true,
+		modTime: info.ModTime(),
+		size:    info.Size(),
+	}
+}
+
+// refreshWorkspaceIfChanged checks the on-disk file mtime/size and reloads the workspace cache
+// only when another process has created, modified, or removed the file.
+func (s *Store) refreshWorkspaceIfChanged(wsID string) {
+	if _, err := validateWorkspaceID(wsID); err != nil {
+		return
+	}
+	cur := s.statWorkspaceFile(wsID)
+
+	s.mu.RLock()
+	prev, known := s.stamps[wsID]
+	s.mu.RUnlock()
+	if known && prev.equal(cur) {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur = s.statWorkspaceFile(wsID)
+	if prev, known = s.stamps[wsID]; known && prev.equal(cur) {
+		return
+	}
+	_ = s.reloadWorkspaceLocked(wsID)
 }
 
 // List returns all tasks for a workspace sorted by priority weight descending,
 // then updatedAt descending.
 func (s *Store) List(workspaceID string) []Task {
 	wsID := strings.TrimSpace(workspaceID)
+	s.refreshWorkspaceIfChanged(wsID)
+
 	s.mu.RLock()
 	items := s.byWS[wsID]
 	out := make([]Task, len(items))
@@ -173,6 +283,8 @@ func (s *Store) List(workspaceID string) []Task {
 func (s *Store) Get(workspaceID, taskID string) (Task, bool) {
 	wsID := strings.TrimSpace(workspaceID)
 	taskID = strings.TrimSpace(taskID)
+	s.refreshWorkspaceIfChanged(wsID)
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -228,13 +340,29 @@ func (s *Store) Create(workspaceID string, t Task) (Task, error) {
 		Tags:          cleanStringSlice(t.Tags, true),
 		GitHubIssue:   t.GitHubIssue,
 		PipelineRunID: strings.TrimSpace(t.PipelineRunID),
+		JobID:         strings.TrimSpace(t.JobID),
+		SubagentRunID: strings.TrimSpace(t.SubagentRunID),
+		Branch:        strings.TrimSpace(t.Branch),
+		WorktreePath:  strings.TrimSpace(t.WorktreePath),
+		ForgeIssueURL: strings.TrimSpace(t.ForgeIssueURL),
+		ForgeProvider: strings.TrimSpace(t.ForgeProvider),
 		PRURLs:        cleanStringSlice(t.PRURLs, false),
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
 
+	unlock, err := acquireFileLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
+	if err != nil {
+		return Task{}, err
+	}
+	defer unlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if err := s.reloadWorkspaceLocked(wsID); err != nil {
+		return Task{}, err
+	}
 
 	next := make([]Task, len(s.byWS[wsID])+1)
 	copy(next, s.byWS[wsID])
@@ -258,8 +386,18 @@ func (s *Store) Update(workspaceID, taskID string, patch TaskPatch) (Task, error
 		return Task{}, ErrNotFound
 	}
 
+	unlock, err := acquireFileLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
+	if err != nil {
+		return Task{}, err
+	}
+	defer unlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if err := s.reloadWorkspaceLocked(wsID); err != nil {
+		return Task{}, err
+	}
 
 	current := s.byWS[wsID]
 	idx := -1
@@ -313,6 +451,24 @@ func (s *Store) Update(workspaceID, taskID string, patch TaskPatch) (Task, error
 	if patch.PipelineRunID != nil {
 		updated.PipelineRunID = strings.TrimSpace(*patch.PipelineRunID)
 	}
+	if patch.JobID != nil {
+		updated.JobID = strings.TrimSpace(*patch.JobID)
+	}
+	if patch.SubagentRunID != nil {
+		updated.SubagentRunID = strings.TrimSpace(*patch.SubagentRunID)
+	}
+	if patch.Branch != nil {
+		updated.Branch = strings.TrimSpace(*patch.Branch)
+	}
+	if patch.WorktreePath != nil {
+		updated.WorktreePath = strings.TrimSpace(*patch.WorktreePath)
+	}
+	if patch.ForgeIssueURL != nil {
+		updated.ForgeIssueURL = strings.TrimSpace(*patch.ForgeIssueURL)
+	}
+	if patch.ForgeProvider != nil {
+		updated.ForgeProvider = strings.TrimSpace(*patch.ForgeProvider)
+	}
 	if patch.PRURLs != nil {
 		updated.PRURLs = cleanStringSlice(*patch.PRURLs, false)
 	}
@@ -329,6 +485,135 @@ func (s *Store) Update(workspaceID, taskID string, patch TaskPatch) (Task, error
 	return cloneTask(updated), nil
 }
 
+// UpdateByPipelineRun updates the status and merges any newly created PR URLs on all tasks
+// in wsID linked to pipeline run runID. Returns the updated tasks (empty slice if none matched).
+func (s *Store) UpdateByPipelineRun(wsID, runID, status string, prURLs []string) ([]Task, error) {
+	cleanWS, err := validateWorkspaceID(wsID)
+	if err != nil {
+		return nil, err
+	}
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return []Task{}, nil
+	}
+
+	var parsedStatus Status
+	if sTrim := strings.ToLower(strings.TrimSpace(status)); sTrim != "" {
+		parsedStatus = Status(sTrim)
+		if !isValidStatus(parsedStatus) {
+			return nil, fmt.Errorf("%w: unsupported status %q", ErrInvalidTask, status)
+		}
+	}
+	cleanedPRs := cleanStringSlice(prURLs, false)
+
+	unlock, err := acquireFileLock(s.workspaceFilePath(cleanWS)+".lock", fileLockTimeout, fileLockStaleAge)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.reloadWorkspaceLocked(cleanWS); err != nil {
+		return nil, err
+	}
+
+	current := s.byWS[cleanWS]
+	next := make([]Task, len(current))
+	copy(next, current)
+
+	now := time.Now().UTC()
+	updated := make([]Task, 0)
+	for i := range next {
+		if next[i].PipelineRunID != runID {
+			continue
+		}
+		t := cloneTask(next[i])
+		if parsedStatus != "" {
+			t.Status = parsedStatus
+		}
+		if len(cleanedPRs) > 0 {
+			merged := append(append([]string(nil), t.PRURLs...), cleanedPRs...)
+			t.PRURLs = cleanStringSlice(merged, false)
+		}
+		t.UpdatedAt = now
+		next[i] = t
+		updated = append(updated, cloneTask(t))
+	}
+
+	if len(updated) == 0 {
+		return []Task{}, nil
+	}
+	if err := s.saveWorkspaceLocked(cleanWS, next); err != nil {
+		return nil, err
+	}
+	s.byWS[cleanWS] = next
+	return updated, nil
+}
+
+// UpdateByJobID updates the status on all tasks in wsID linked to runner job jobID.
+// Returns the updated tasks (empty slice if none matched).
+func (s *Store) UpdateByJobID(wsID, jobID, status string) ([]Task, error) {
+	cleanWS, err := validateWorkspaceID(wsID)
+	if err != nil {
+		return nil, err
+	}
+	jobID = strings.TrimSpace(jobID)
+	if jobID == "" {
+		return []Task{}, nil
+	}
+
+	var parsedStatus Status
+	if sTrim := strings.ToLower(strings.TrimSpace(status)); sTrim != "" {
+		parsedStatus = Status(sTrim)
+		if !isValidStatus(parsedStatus) {
+			return nil, fmt.Errorf("%w: unsupported status %q", ErrInvalidTask, status)
+		}
+	}
+
+	unlock, err := acquireFileLock(s.workspaceFilePath(cleanWS)+".lock", fileLockTimeout, fileLockStaleAge)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.reloadWorkspaceLocked(cleanWS); err != nil {
+		return nil, err
+	}
+
+	current := s.byWS[cleanWS]
+	next := make([]Task, len(current))
+	copy(next, current)
+
+	now := time.Now().UTC()
+	updated := make([]Task, 0)
+	for i := range next {
+		if next[i].JobID != jobID {
+			continue
+		}
+		t := cloneTask(next[i])
+		if parsedStatus != "" {
+			t.Status = parsedStatus
+		}
+		t.UpdatedAt = now
+		next[i] = t
+		updated = append(updated, cloneTask(t))
+	}
+
+	if len(updated) == 0 {
+		return []Task{}, nil
+	}
+	if err := s.saveWorkspaceLocked(cleanWS, next); err != nil {
+		return nil, err
+	}
+	s.byWS[cleanWS] = next
+	return updated, nil
+}
+
 // Delete removes a task from a workspace and persists the updated list atomically.
 func (s *Store) Delete(workspaceID, taskID string) error {
 	wsID, err := validateWorkspaceID(workspaceID)
@@ -340,8 +625,18 @@ func (s *Store) Delete(workspaceID, taskID string) error {
 		return ErrNotFound
 	}
 
+	unlock, err := acquireFileLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if err := s.reloadWorkspaceLocked(wsID); err != nil {
+		return err
+	}
 
 	current := s.byWS[wsID]
 	idx := -1
@@ -374,7 +669,7 @@ func (s *Store) saveWorkspaceLocked(workspaceID string, list []Task) error {
 	if err != nil {
 		return fmt.Errorf("marshal tasks: %w", err)
 	}
-	target := filepath.Join(s.dir, workspaceID+".json")
+	target := s.workspaceFilePath(workspaceID)
 
 	tmpFile, err := os.CreateTemp(s.dir, workspaceID+".*.tmp")
 	if err != nil {
@@ -403,7 +698,53 @@ func (s *Store) saveWorkspaceLocked(workspaceID string, list []Task) error {
 		return fmt.Errorf("rename task file: %w", err)
 	}
 	cleanup = false
+
+	s.stamps[workspaceID] = s.statWorkspaceFile(workspaceID)
 	return nil
+}
+
+// acquireFileLock creates an atomic cross-process advisory lockfile using O_CREATE|O_EXCL,
+// retrying with short backoff up to timeout and recovering stale lockfiles older than staleAfter.
+func acquireFileLock(lockPath string, timeout, staleAfter time.Duration) (func(), error) {
+	if timeout <= 0 {
+		timeout = fileLockTimeout
+	}
+	if staleAfter <= 0 {
+		staleAfter = fileLockStaleAge
+	}
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+		return nil, fmt.Errorf("ensure lock dir: %w", err)
+	}
+
+	deadline := time.Now().Add(timeout)
+	backoff := 2 * time.Millisecond
+	for {
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			_, _ = fmt.Fprintf(f, "%d %d\n", os.Getpid(), time.Now().UTC().UnixNano())
+			_ = f.Close()
+			return func() {
+				_ = os.Remove(lockPath)
+			}, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("acquire lock %s: %w", filepath.Base(lockPath), err)
+		}
+
+		// Recover stale locks left behind by crashed processes.
+		if info, statErr := os.Stat(lockPath); statErr == nil && time.Since(info.ModTime()) > staleAfter {
+			_ = os.Remove(lockPath)
+			continue
+		}
+
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("timeout acquiring lock %s after %s", filepath.Base(lockPath), timeout)
+		}
+		time.Sleep(backoff)
+		if backoff < 20*time.Millisecond {
+			backoff *= 2
+		}
+	}
 }
 
 func validateWorkspaceID(workspaceID string) (string, error) {

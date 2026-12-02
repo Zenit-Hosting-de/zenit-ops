@@ -133,6 +133,42 @@ func (w *IdleWatchdog) monitor(parent context.Context) {
 	}
 }
 
+// resolveGitDir returns the effective git metadata directory for workDir.
+// It handles both standard repositories (.git directory) and git worktrees/submodules
+// where .git is a regular file containing a "gitdir: <path>" pointer.
+func resolveGitDir(workDir string) string {
+	dotGit := filepath.Join(workDir, ".git")
+	info, err := os.Stat(dotGit)
+	if err != nil {
+		return ""
+	}
+	if info.IsDir() {
+		return dotGit
+	}
+
+	raw, err := os.ReadFile(dotGit)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if len(line) >= 7 && strings.EqualFold(line[:7], "gitdir:") {
+			target := strings.TrimSpace(line[7:])
+			if target == "" {
+				return ""
+			}
+			if !filepath.IsAbs(target) {
+				target = filepath.Clean(filepath.Join(workDir, target))
+			}
+			if st, statErr := os.Stat(target); statErr == nil && st.IsDir() {
+				return target
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
 // latestWorkDirActivity scans workDir (bounded to prevent overhead on huge repos)
 // to detect file writes or git index updates newer than since.
 func latestWorkDirActivity(workDir string, since time.Time) (time.Time, bool) {
@@ -143,53 +179,110 @@ func latestWorkDirActivity(workDir string, since time.Time) (time.Time, bool) {
 		}
 	}
 
-	// Fast-path git metadata checks (index, HEAD, logs)
-	for _, rel := range []string{
-		filepath.Join(".git", "index"),
-		filepath.Join(".git", "HEAD"),
-		filepath.Join(".git", "logs", "HEAD"),
-	} {
-		if st, err := os.Stat(filepath.Join(workDir, rel)); err == nil {
-			consider(st.ModTime())
+	// Fast-path git metadata checks (supports standard .git dirs and worktree .git files)
+	if gitDir := resolveGitDir(workDir); gitDir != "" {
+		for _, rel := range []string{
+			"index",
+			"HEAD",
+			filepath.Join("logs", "HEAD"),
+		} {
+			if st, err := os.Stat(filepath.Join(gitDir, rel)); err == nil {
+				consider(st.ModTime())
+			}
 		}
-	}
-	if newest.After(since) {
-		return newest, true
+		if newest.After(since) {
+			return newest, true
+		}
 	}
 
-	// Bounded walk over workspace files (skipping heavy dependency/build dirs)
-	const maxEntries = 2000
+	// Breadth-first bounded scan over workspace files (skipping heavy dependency/build dirs).
+	// BFS + per-directory sampling ensures one large early directory cannot exhaust the budget
+	// and starve sibling source directories later in alphabetical order.
+	const (
+		maxEntries      = 15000
+		maxFilesPerDir  = 400
+		maxScanDuration = 300 * time.Millisecond
+	)
+	deadline := time.Now().Add(maxScanDuration)
 	visited := 0
-	_ = filepath.WalkDir(workDir, func(path string, d fs.DirEntry, err error) error {
+	queue := []string{workDir}
+
+	for len(queue) > 0 && visited < maxEntries {
+		dir := queue[0]
+		queue = queue[1:]
+
+		entries, err := os.ReadDir(dir)
 		if err != nil {
-			return nil
+			continue
 		}
-		if d.IsDir() {
-			name := d.Name()
-			if path != workDir && shouldSkipWatchdogDir(name) {
-				return filepath.SkipDir
+
+		var files []fs.DirEntry
+		for _, d := range entries {
+			// Skip symlinks to prevent directory loops or escaping the workspace root.
+			if d.Type()&fs.ModeSymlink != 0 {
+				continue
 			}
-			return nil
+			if d.IsDir() {
+				if shouldSkipWatchdogDir(d.Name()) {
+					continue
+				}
+				queue = append(queue, filepath.Join(dir, d.Name()))
+				continue
+			}
+			files = append(files, d)
 		}
-		visited++
-		if visited > maxEntries {
-			return filepath.SkipAll
+
+		if len(files) == 0 {
+			continue
 		}
-		if info, statErr := d.Info(); statErr == nil {
-			consider(info.ModTime())
-			if newest.After(since) {
-				return filepath.SkipAll
+
+		step := 1
+		if len(files) > maxFilesPerDir {
+			step = len(files) / maxFilesPerDir
+			if step < 1 {
+				step = 1
 			}
 		}
-		return nil
-	})
+
+		checkFile := func(d fs.DirEntry) bool {
+			visited++
+			if info, statErr := d.Info(); statErr == nil {
+				consider(info.ModTime())
+				if newest.After(since) {
+					return true
+				}
+			}
+			return false
+		}
+
+		for i := 0; i < len(files) && visited < maxEntries; i += step {
+			if checkFile(files[i]) {
+				return newest, true
+			}
+			if visited&0xff == 0 && time.Now().After(deadline) {
+				return newest, newest.After(since)
+			}
+		}
+		// Always check the last entry in a sampled directory (often the newest file).
+		if step > 1 && len(files) > 1 && visited < maxEntries {
+			if checkFile(files[len(files)-1]) {
+				return newest, true
+			}
+		}
+	}
 
 	return newest, newest.After(since)
 }
 
 func shouldSkipWatchdogDir(name string) bool {
 	switch strings.ToLower(name) {
-	case ".git", "node_modules", "vendor", "dist", "build", "target", ".angular", ".next", ".zenit-graph", "__pycache__", ".venv", "venv":
+	case ".git", ".hg", ".svn",
+		"node_modules", "vendor", ".pnpm-store", ".yarn",
+		"dist", "build", "target",
+		".angular", ".next", ".nuxt", ".svelte-kit", ".turbo", ".cache", ".parcel-cache",
+		".gradle", ".mvn",
+		".zenit-graph", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".ruff_cache",
+		"coverage", ".nyc_output":
 		return true
 	}
 	return false

@@ -141,3 +141,111 @@ func TestBusConcurrentPublishAndUnsubscribeStress(t *testing.T) {
 	close(start)
 	wg.Wait()
 }
+
+func TestBusGlobalHistorySortedAscendingAndDiskSupplementation(t *testing.T) {
+	logDir := t.TempDir()
+	b1 := New(logDir)
+
+	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	// Publish events across multiple workspaces with interleaved timestamps
+	b1.Publish(Event{ID: "e3", Timestamp: base.Add(3 * time.Second), WorkspaceID: "ws-c", Type: EventTask, Message: "third"})
+	b1.Publish(Event{ID: "e1", Timestamp: base.Add(1 * time.Second), WorkspaceID: "ws-a", Type: EventChat, Message: "first"})
+	b1.Publish(Event{ID: "e4", Timestamp: base.Add(4 * time.Second), WorkspaceID: "ws-b", Type: EventToolCall, Message: "fourth"})
+	b1.Publish(Event{ID: "e2", Timestamp: base.Add(2 * time.Second), WorkspaceID: "ws-a", Type: EventStdout, Message: "second"})
+
+	// Global History("", 10) must be strictly sorted by Timestamp ascending
+	all := b1.History("", 10)
+	if len(all) != 4 {
+		t.Fatalf("expected 4 global events, got %d", len(all))
+	}
+	wantOrder := []string{"e1", "e2", "e3", "e4"}
+	for i, wantID := range wantOrder {
+		if all[i].ID != wantID {
+			t.Fatalf("global history[%d] = %s (%v), want %s", i, all[i].ID, all[i].Timestamp, wantID)
+		}
+	}
+
+	// Global History("", 2) must keep the 2 NEWEST events in ascending order
+	recent := b1.History("", 2)
+	if len(recent) != 2 || recent[0].ID != "e3" || recent[1].ID != "e4" {
+		t.Fatalf("expected [e3, e4], got %+v", recent)
+	}
+
+	// Restart simulation: fresh Bus publishes 1 new event in ws-a (len(mem)=1 < limit=10).
+	// History("ws-a", 10) must supplement from JSONL on disk without duplicating e5!
+	b2 := New(logDir)
+	b2.Publish(Event{ID: "e5", Timestamp: base.Add(5 * time.Second), WorkspaceID: "ws-a", Type: EventChat, Message: "fifth"})
+
+	wsAHist := b2.History("ws-a", 10)
+	if len(wsAHist) != 3 {
+		t.Fatalf("expected 3 deduplicated ws-a events (2 disk + 1 mem), got %d: %+v", len(wsAHist), wsAHist)
+	}
+	if wsAHist[0].ID != "e1" || wsAHist[1].ID != "e2" || wsAHist[2].ID != "e5" {
+		t.Fatalf("unexpected supplemented ws-a order: [%s, %s, %s]", wsAHist[0].ID, wsAHist[1].ID, wsAHist[2].ID)
+	}
+
+	// Global history on restarted bus supplements from all disk JSONL files sorted ascending
+	globalAfterRestart := b2.History("", 10)
+	if len(globalAfterRestart) != 5 {
+		t.Fatalf("expected 5 total global events after restart, got %d", len(globalAfterRestart))
+	}
+	for i, wantID := range []string{"e1", "e2", "e3", "e4", "e5"} {
+		if globalAfterRestart[i].ID != wantID {
+			t.Fatalf("restarted global[%d] = %s, want %s", i, globalAfterRestart[i].ID, wantID)
+		}
+	}
+}
+
+func TestBusJSONLLogRotationAndBackupRead(t *testing.T) {
+	logDir := t.TempDir()
+	b := New(logDir)
+	b.SetMaxLogBytes(700)
+
+	base := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	const total = 15
+	for i := 0; i < total; i++ {
+		b.Publish(Event{
+			ID:          fmt.Sprintf("rot-%02d", i),
+			Timestamp:   base.Add(time.Duration(i) * time.Second),
+			WorkspaceID: "ws-rot",
+			Provider:    "test",
+			AgentName:   "agent",
+			Type:        EventStdout,
+			Message:     fmt.Sprintf("payload-%02d-padding-to-trigger-rotation-cleanly", i),
+		})
+	}
+
+	activePath := b.LogFilePath("ws-rot")
+	backupPath := activePath + ".1"
+
+	activeInfo, err := os.Stat(activePath)
+	if err != nil {
+		t.Fatalf("expected active JSONL log file: %v", err)
+	}
+	backupInfo, err := os.Stat(backupPath)
+	if err != nil {
+		t.Fatalf("expected rotated .1 backup log file: %v", err)
+	}
+	if activeInfo.Size() > 700 {
+		t.Fatalf("expected active log size <= 700 bytes after rotation, got %d", activeInfo.Size())
+	}
+	if backupInfo.Size() == 0 {
+		t.Fatal("expected non-empty .1 rotated backup file")
+	}
+
+	// Fresh bus reading from disk must seamlessly span .1 backup + active log in ascending order
+	fresh := New(logDir)
+	hist := fresh.History("ws-rot", 6)
+	if len(hist) < 4 {
+		t.Fatalf("expected history spanning active + .1 backup, got only %d events", len(hist))
+	}
+	for i := 1; i < len(hist); i++ {
+		if hist[i].Timestamp.Before(hist[i-1].Timestamp) {
+			t.Fatalf("rotated history out of ascending order at %d: %v < %v", i, hist[i].Timestamp, hist[i-1].Timestamp)
+		}
+	}
+	if hist[len(hist)-1].ID != fmt.Sprintf("rot-%02d", total-1) {
+		t.Fatalf("expected newest rotated event %s last, got %s", fmt.Sprintf("rot-%02d", total-1), hist[len(hist)-1].ID)
+	}
+}

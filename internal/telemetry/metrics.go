@@ -81,7 +81,14 @@ func (m *MetricsCollector) Collect(activeRuns []ActiveRunMetric, queueLength int
 	}
 }
 
+// sampleLinuxCPU reads aggregate CPU utilization from Linux /proc/stat.
+// Cross-platform fallback: on non-Linux hosts (macOS, Windows, BSD), /proc/stat
+// is unavailable; Collect gracefully falls back to 0% host CPU while still
+// reporting accurate Go runtime metrics (ProcessMemMB, GoRoutines, NumCPU).
 func (m *MetricsCollector) sampleLinuxCPU() (float64, bool) {
+	if runtime.GOOS != "linux" {
+		return 0, false
+	}
 	f, err := os.Open("/proc/stat")
 	if err != nil {
 		return 0, false
@@ -124,19 +131,30 @@ func (m *MetricsCollector) sampleLinuxCPU() (float64, bool) {
 		return 0, true
 	}
 
-	deltaTotal := float64(total - m.lastTotal)
-	deltaIdle := float64(idle - m.lastIdle)
+	prevIdle := m.lastIdle
+	prevTotal := m.lastTotal
 	m.lastIdle = idle
 	m.lastTotal = total
 
-	if deltaTotal <= 0 {
+	if total <= prevTotal {
 		return 0, true
+	}
+	deltaTotal := float64(total - prevTotal)
+	var deltaIdle float64
+	if idle > prevIdle {
+		deltaIdle = float64(idle - prevIdle)
 	}
 	pct := (1.0 - (deltaIdle / deltaTotal)) * 100.0
 	return math.Max(0, math.Min(100, pct)), true
 }
 
+// readLinuxMemInfo reads host memory stats from Linux /proc/meminfo.
+// Cross-platform fallback: on non-Linux hosts (macOS, Windows, BSD), returns zeros
+// safely without failing syscalls while ProcessMemMB remains populated via runtime.MemStats.
 func readLinuxMemInfo() (usedMB, totalMB, pct float64) {
+	if runtime.GOOS != "linux" {
+		return 0, 0, 0
+	}
 	f, err := os.Open("/proc/meminfo")
 	if err != nil {
 		return 0, 0, 0

@@ -398,28 +398,41 @@ func BuildResumePrompt(rec HandoffRecord, extraPrompt string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// ModelContextWindow returns the practical working-context token threshold for a model
+// MaxContextWindowForModel returns the practical working-context token threshold for a model
 // (lower than raw theoretical limits to prevent quality degradation / context rot).
-func ModelContextWindow(model string) int64 {
+func MaxContextWindowForModel(model string) int64 {
 	m := strings.ToLower(strings.TrimSpace(model))
 	if idx := strings.LastIndex(m, "/"); idx >= 0 && idx < len(m)-1 {
 		m = m[idx+1:]
 	}
 
 	switch {
-	case strings.HasPrefix(m, "gemini-4-neon"),
-		strings.HasPrefix(m, "gemini-4-hydrogen"),
-		m == "gemini-4-carbon" || strings.HasPrefix(m, "gemini-4-carbon-"),
-		strings.HasPrefix(m, "gemini-2.5-"):
+	case strings.HasPrefix(m, "gemini-4"),
+		strings.HasPrefix(m, "gemini-3"),
+		strings.HasPrefix(m, "gemini-2.5"),
+		m == "gemini-cli":
 		return 250000
 	case strings.HasPrefix(m, "claude-"):
 		return 180000
 	case strings.HasPrefix(m, "gpt-5"),
-		strings.HasPrefix(m, "o4-"):
+		strings.HasPrefix(m, "gpt-4.1"),
+		strings.HasPrefix(m, "gpt-4.5"),
+		m == "o4" || strings.HasPrefix(m, "o4-"),
+		m == "o3" || strings.HasPrefix(m, "o3-"),
+		m == "o1" || strings.HasPrefix(m, "o1-"):
 		return 160000
+	case strings.HasPrefix(m, "gpt-4"):
+		return 100000
+	case m == "custom" || strings.HasPrefix(m, "custom-"):
+		return 150000
 	default:
 		return 150000
 	}
+}
+
+// ModelContextWindow returns the practical working-context token threshold for a model.
+func ModelContextWindow(model string) int64 {
+	return MaxContextWindowForModel(model)
 }
 
 // EvaluatePressure computes context utilization against the model's practical working
@@ -434,7 +447,7 @@ func EvaluatePressure(workspaceID, model string, recentTokensSinceHandoff int64,
 		recentJobCount = 0
 	}
 
-	window := ModelContextWindow(cleanModel)
+	window := MaxContextWindowForModel(cleanModel)
 	rawPct := (float64(recentTokensSinceHandoff) / float64(window)) * 100.0
 	percentUsed := math.Round(rawPct*10) / 10
 	if percentUsed > 100 {

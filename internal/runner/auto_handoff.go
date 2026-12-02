@@ -65,6 +65,10 @@ func (r *Runner) SetHandoffStore(h *handoff.Store) {
 // window and automatically creates a safety handoff (including .agent/HANDOFF.md sync and
 // an EventHandoff notification) when utilization reaches >= 80%, respecting a 10-minute cooldown.
 func (r *Runner) MaybeAutoHandoff(ws config.Workspace, model string) (*handoff.HandoffRecord, bool) {
+	return r.maybeAutoHandoff(ws, model, true)
+}
+
+func (r *Runner) maybeAutoHandoff(ws config.Workspace, model string, allowRepoWrite bool) (*handoff.HandoffRecord, bool) {
 	if r == nil || strings.TrimSpace(ws.ID) == "" {
 		return nil, false
 	}
@@ -172,7 +176,7 @@ func (r *Runner) MaybeAutoHandoff(ws config.Workspace, model string) (*handoff.H
 		KeyDecisions:      keyDecisions,
 		NextSteps:         nextSteps,
 		PreviousTokens:    tokens,
-		SyncToRepoHandoff: true,
+		SyncToRepoHandoff: allowRepoWrite,
 	})
 	if err != nil {
 		return nil, false
@@ -212,14 +216,18 @@ func resolveAutoHandoffModel(ws config.Workspace, model string) string {
 	if m != "" {
 		return m
 	}
-	switch ws.DefaultProvider {
+	switch strings.ToLower(strings.TrimSpace(ws.DefaultProvider)) {
 	case "antigravity":
 		return "gemini-4-neon"
 	case "claude-code":
 		return "claude-sonnet-4-6"
 	case "codex":
 		return "gpt-5.4"
+	case "gemini-cli":
+		return "gemini-2.5-pro"
+	case "custom":
+		return "custom"
 	default:
-		return ws.DefaultProvider
+		return strings.TrimSpace(ws.DefaultProvider)
 	}
 }

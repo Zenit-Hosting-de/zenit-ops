@@ -474,3 +474,72 @@ func TestStoreMigrateAllWorkspacesAndEnrichFlags(t *testing.T) {
 		t.Fatalf("ws1 after migration: expected HasAgentDir=true, NeedsAgentMigration=false, got %+v", gotWS1)
 	}
 }
+
+func TestReadOnlyHelpersAndEnsureMigratedNeverResurrectDeletedClaudeImports(t *testing.T) {
+	wsDir := t.TempDir()
+
+	// Seed .claude/ and CLAUDE.md without .agent/
+	for _, sub := range []string{"rules", "agents"} {
+		if err := os.MkdirAll(filepath.Join(wsDir, ".claude", sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "CLAUDE.md"), []byte("# Claude Root\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".claude", "rules", "security.md"), []byte("# Claude Sec Rule\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".claude", "agents", "reviewer.md"), []byte("# Claude Reviewer\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Read-only helpers MUST NOT create .agent/ or import .claude/ on read
+	if rules, err := ListRuleFiles(wsDir); err != nil || len(rules) != 0 {
+		t.Fatalf("ListRuleFiles should be read-only without .agent/: got %+v err=%v", rules, err)
+	}
+	if agents, err := ListSubagents(wsDir); err != nil || len(agents) != 0 {
+		t.Fatalf("ListSubagents should be read-only without .agent/: got %+v err=%v", agents, err)
+	}
+	if mem := ReadMemory("ws-ro", wsDir); mem.Exists {
+		t.Fatalf("ReadMemory should be read-only without .agent/: got %+v", mem)
+	}
+	if pathExists(filepath.Join(wsDir, ".agent")) {
+		t.Fatal("read-only helpers must not create .agent/ from .claude/")
+	}
+
+	// 2. First EnsureAgentDirMigrated imports .claude/ once because .agent/ does not exist yet
+	first := EnsureAgentDirMigrated(wsDir)
+	if !first.Changed || len(first.ClaudeImported) != 3 {
+		t.Fatalf("expected initial one-time .claude/ import of 3 files, got %+v", first)
+	}
+
+	// 3. User deletes the imported rule and agent files
+	if err := DeleteRuleFile(wsDir, "imported-security.md"); err != nil {
+		t.Fatalf("DeleteRuleFile(imported-security.md): %v", err)
+	}
+	if err := DeleteRuleFile(wsDir, "05-imported-instructions.md"); err != nil {
+		t.Fatalf("DeleteRuleFile(05-imported-instructions.md): %v", err)
+	}
+	if err := DeleteSubagentSpec(wsDir, "reviewer"); err != nil {
+		t.Fatalf("DeleteSubagentSpec(reviewer): %v", err)
+	}
+
+	// 4. Subsequent reads AND EnsureAgentDirMigrated MUST NEVER resurrect deleted files!
+	if rules, err := ListRuleFiles(wsDir); err != nil || len(rules) != 0 {
+		t.Fatalf("ListRuleFiles resurrected deleted imported rules: %+v (err=%v)", rules, err)
+	}
+	if agents, err := ListSubagents(wsDir); err != nil || len(agents) != 0 {
+		t.Fatalf("ListSubagents resurrected deleted imported agent: %+v (err=%v)", agents, err)
+	}
+	_ = ReadMemory("ws-ro", wsDir)
+	second := EnsureAgentDirMigrated(wsDir)
+	if second.Changed || len(second.ClaudeImported) != 0 {
+		t.Fatalf("EnsureAgentDirMigrated resurrected deleted .claude/ imports: %+v", second)
+	}
+	if pathExists(filepath.Join(wsDir, ".agent", "rules", "imported-security.md")) ||
+		pathExists(filepath.Join(wsDir, ".agent", "rules", "05-imported-instructions.md")) ||
+		pathExists(filepath.Join(wsDir, ".agent", "agents", "reviewer.md")) {
+		t.Fatal("deleted imported files were resurrected on disk!")
+	}
+}

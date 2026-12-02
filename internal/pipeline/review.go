@@ -179,6 +179,7 @@ func (e *Engine) CreateLinkedPRs(ctx context.Context, workspaceID, runID string,
 				if curLE, ok := curRT.run.Layers[lr.LayerID]; ok {
 					curLE.PRURL = prRes.URL
 				}
+				e.persistRunLocked(curRT)
 			}
 			e.mu.Unlock()
 		}
@@ -201,6 +202,9 @@ func (e *Engine) CreateLinkedPRs(ctx context.Context, workspaceID, runID string,
 			Message:     fmt.Sprintf("Cross-Repo PR-Erstellung abgeschlossen (%d PRs verknüpft)", len(createdURLs)),
 			Data:        map[string]any{"pipelineRun": updatedSnap, "prResults": out.Results},
 		})
+		if len(createdURLs) > 0 {
+			e.notifyRunLifecycle(updatedSnap)
+		}
 	}
 
 	return out, nil
@@ -243,6 +247,7 @@ func (e *Engine) CleanupWorktrees(ctx context.Context, workspaceID, runID string
 					le.WorktreeRoot = ""
 					le.WorkDir = le.RepoPath
 				}
+				e.persistRunLocked(curRT)
 			}
 			e.mu.Unlock()
 		}

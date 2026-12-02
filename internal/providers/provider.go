@@ -44,22 +44,41 @@ type ProviderStatus struct {
 	CheckedAt    string        `json:"checkedAt"`
 }
 
+// LargePromptArgvThreshold is the prompt byte length above which adapters prefer
+// delivering the prompt over stdin (when supported) to avoid Windows argv length
+// limits and exposing large prompts in process command lines.
+const LargePromptArgvThreshold = 6000
+
+// maxScannerBufferSize caps individual streamed stdout/stderr lines at 8 MiB.
+// Declared as a package var so unit tests can exercise ErrTooLong deterministically.
+var maxScannerBufferSize = 8 * 1024 * 1024
+
 // RunRequest describes a non-interactive agent execution request.
 type RunRequest struct {
-	WorkspaceID   string            `json:"workspaceId"`
-	WorkspacePath string            `json:"workspacePath"`
-	Prompt        string            `json:"prompt"`
-	AgentName     string            `json:"agentName"`
-	Mode          string            `json:"mode"` // chat, round, verifier, release_notes, pipeline, subagent
-	Model         string            `json:"model,omitempty"`
-	Effort        string            `json:"effort,omitempty"` // "", "low", "medium", "high", "xhigh"
-	ReadOnly      bool              `json:"readOnly,omitempty"`
-	AllowedTools  []string          `json:"allowedTools,omitempty"`
-	ExtraArgs     []string          `json:"extraArgs,omitempty"`
-	Env           map[string]string `json:"env,omitempty"`
+	WorkspaceID    string            `json:"workspaceId"`
+	WorkspacePath  string            `json:"workspacePath"`
+	Prompt         string            `json:"prompt"`
+	AgentName      string            `json:"agentName"`
+	Mode           string            `json:"mode"` // chat, round, verifier, release_notes, pipeline, subagent
+	Model          string            `json:"model,omitempty"`
+	Effort         string            `json:"effort,omitempty"` // "", "low", "medium", "high", "xhigh"
+	ReadOnly       bool              `json:"readOnly,omitempty"`
+	PromptViaStdin bool              `json:"promptViaStdin,omitempty"`
+	AllowedTools   []string          `json:"allowedTools,omitempty"`
+	ExtraArgs      []string          `json:"extraArgs,omitempty"`
+	Env            map[string]string `json:"env,omitempty"`
+}
+
+func shouldUseStdinPrompt(req RunRequest) bool {
+	if req.Prompt == "" {
+		return false
+	}
+	return req.PromptViaStdin || len(req.Prompt) > LargePromptArgvThreshold
 }
 
 // UsageHint carries structured token/cost metrics parsed directly from a CLI stream line.
+// When IsAggregate is true, the counts represent a cumulative session total (e.g. Claude
+// Code's final "result" event) rather than an individual turn delta.
 type UsageHint struct {
 	InputTokens      int64   `json:"inputTokens"`
 	OutputTokens     int64   `json:"outputTokens"`
@@ -68,6 +87,7 @@ type UsageHint struct {
 	CostUSD          float64 `json:"costUsd"`
 	Model            string  `json:"model,omitempty"`
 	Source           string  `json:"source,omitempty"`
+	IsAggregate      bool    `json:"isAggregate,omitempty"`
 }
 
 // ParsedLine is a normalized line emitted by an AgentProvider adapter.
@@ -288,8 +308,11 @@ func runNonInteractive(ctx context.Context, provider AgentProvider, req RunReque
 		env = append(env, fmt.Sprintf("%s=%s", k, v))
 	}
 	cmd.Env = env
-	// Close stdin immediately so no interactive [y/N] prompt can ever hang
-	cmd.Stdin = strings.NewReader("")
+	// Preserve stdin if BuildCommand wired a prompt payload (e.g. large prompt via stdin);
+	// otherwise close stdin immediately so no interactive [y/N] prompt can ever hang.
+	if cmd.Stdin == nil {
+		cmd.Stdin = strings.NewReader("")
+	}
 	configureProcessGroup(cmd)
 
 	stdout, err := cmd.StdoutPipe()
@@ -315,20 +338,67 @@ func runNonInteractive(ctx context.Context, provider AgentProvider, req RunReque
 		}
 	}()
 
+	var onLineMu sync.Mutex
+	emitLine := func(parsed ParsedLine) {
+		if onLine == nil {
+			return
+		}
+		if parsed.AgentName == "" {
+			parsed.AgentName = req.AgentName
+		}
+		onLineMu.Lock()
+		defer onLineMu.Unlock()
+		onLine(parsed)
+	}
+
+	maxBuf := maxScannerBufferSize
+	if maxBuf < 4096 {
+		maxBuf = 4096
+	}
+	initBuf := 64 * 1024
+	if initBuf > maxBuf {
+		initBuf = maxBuf
+	}
+
 	var wg sync.WaitGroup
 	streamPipe := func(r io.Reader, isStderr bool) {
 		defer wg.Done()
 		scanner := bufio.NewScanner(r)
-		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		scanner.Buffer(make([]byte, 0, initBuf), maxBuf)
 		for scanner.Scan() {
 			line := scanner.Text()
 			if onLine != nil {
 				parsed := provider.ParseStreamLine(line, isStderr)
-				if parsed.AgentName == "" {
-					parsed.AgentName = req.AgentName
-				}
-				onLine(parsed)
+				emitLine(parsed)
 			}
+		}
+		if scanErr := scanner.Err(); scanErr != nil {
+			// Emit a warning if a line exceeded the buffer limit (or an unexpected
+			// read error occurred while the context was not cancelled).
+			if errors.Is(scanErr, bufio.ErrTooLong) || ctx.Err() == nil {
+				streamName := "stdout"
+				if isStderr {
+					streamName = "stderr"
+				}
+				msg := fmt.Sprintf("Warning: %s stream read error: %v", streamName, scanErr)
+				if errors.Is(scanErr, bufio.ErrTooLong) {
+					msg = fmt.Sprintf("Warning: %s output line exceeded %d-byte buffer limit (%v)", streamName, maxBuf, scanErr)
+				}
+				emitLine(ParsedLine{
+					EventType: bus.EventStderr,
+					AgentName: req.AgentName,
+					Message:   msg,
+					Raw:       msg,
+					Data: map[string]any{
+						"warning":      true,
+						"stream":       streamName,
+						"scannerError": scanErr.Error(),
+						"tooLong":      errors.Is(scanErr, bufio.ErrTooLong),
+					},
+				})
+			}
+			// Drain remaining unread pipe bytes so the child process cannot block on a full pipe.
+			_, _ = io.Copy(io.Discard, r)
 		}
 	}
 

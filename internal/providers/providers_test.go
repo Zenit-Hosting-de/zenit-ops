@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -513,4 +514,444 @@ func assertModelIDs(t *testing.T, provider string, models []ModelOption, wantIDs
 		t.Fatalf("%s models mismatch:\ngot:  %v\nwant: %v", provider, gotIDs, wantIDs)
 	}
 }
+
+func TestRunNonInteractive_SerializesStdoutAndStderrCallbacks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fixture requires POSIX shell")
+	}
+
+	dir := t.TempDir()
+	scriptPath := filepath.Join(dir, "chatty.sh")
+	script := `#!/bin/sh
+(
+  i=0
+  while [ "$i" -lt 150 ]; do
+    echo "stdout-line-$i"
+    i=$((i + 1))
+  done
+) &
+(
+  j=0
+  while [ "$j" -lt 150 ]; do
+    echo "stderr-line-$j" >&2
+    j=$((j + 1))
+  done
+) &
+wait
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("write chatty script: %v", err)
+	}
+
+	custom := NewCustomAdapter(config.CustomProviderConfig{
+		Label:   "Chatty",
+		Command: scriptPath,
+	})
+
+	// Deliberately use unsynchronized caller state (mirrors runner.go & pipeline/engine.go)
+	// so `go test -race` immediately flags any concurrent onLine invocation.
+	var outputBuf strings.Builder
+	var stdoutCount, stderrCount int
+	sawAny := false
+
+	err := custom.Run(context.Background(), RunRequest{
+		Prompt:    "go",
+		AgentName: "race-tester",
+	}, func(line ParsedLine) {
+		outputBuf.WriteString(line.Message)
+		outputBuf.WriteByte('\n')
+		sawAny = true
+		if line.EventType == bus.EventStderr {
+			stderrCount++
+		} else {
+			stdoutCount++
+		}
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if !sawAny || stdoutCount != 150 || stderrCount != 150 {
+		t.Fatalf("expected 150 stdout and 150 stderr lines, got stdout=%d stderr=%d", stdoutCount, stderrCount)
+	}
+	if !strings.Contains(outputBuf.String(), "stdout-line-149") || !strings.Contains(outputBuf.String(), "stderr-line-149") {
+		t.Fatalf("missing expected output lines in serialized buffer")
+	}
+}
+
+func TestRunNonInteractive_ScannerErrTooLongEmitsWarningAndDrains(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fixture requires POSIX shell")
+	}
+
+	if maxScannerBufferSize != 8*1024*1024 {
+		t.Fatalf("expected default maxScannerBufferSize=8MiB, got %d", maxScannerBufferSize)
+	}
+
+	origLimit := maxScannerBufferSize
+	maxScannerBufferSize = 8192
+	t.Cleanup(func() { maxScannerBufferSize = origLimit })
+
+	dir := t.TempDir()
+	scriptPath := filepath.Join(dir, "huge-line.sh")
+	script := `#!/bin/sh
+echo "before-huge"
+head -c 20000 /dev/zero | tr '\0' 'A'
+printf '\n'
+echo "after-huge-should-drain"
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("write huge-line script: %v", err)
+	}
+
+	custom := NewCustomAdapter(config.CustomProviderConfig{
+		Label:   "HugeLine",
+		Command: scriptPath,
+	})
+
+	var sawBefore, sawTooLongWarning bool
+	err := custom.Run(context.Background(), RunRequest{
+		Prompt:    "go",
+		AgentName: "scanner-tester",
+	}, func(line ParsedLine) {
+		if line.Message == "before-huge" {
+			sawBefore = true
+		}
+		if line.EventType == bus.EventStderr && strings.Contains(line.Message, "exceeded") {
+			if tooLong, _ := line.Data["tooLong"].(bool); tooLong {
+				sawTooLongWarning = true
+			}
+		}
+	})
+	if err != nil {
+		t.Fatalf("Run should finish cleanly after draining pipe, got err: %v", err)
+	}
+	if !sawBefore {
+		t.Fatalf("expected line before huge line to be streamed")
+	}
+	if !sawTooLongWarning {
+		t.Fatalf("expected scanner ErrTooLong warning ParsedLine to be emitted")
+	}
+}
+
+func TestLargePromptDeliveredViaStdin(t *testing.T) {
+	largePrompt := strings.Repeat("Z", LargePromptArgvThreshold+500)
+
+	readAllStdin := func(t *testing.T, r io.Reader) string {
+		t.Helper()
+		if r == nil {
+			t.Fatalf("expected cmd.Stdin to be wired for large prompt, got nil")
+		}
+		b, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatalf("read cmd.Stdin: %v", err)
+		}
+		return string(b)
+	}
+
+	// Claude Code: -p - + stdin
+	claude := NewClaudeCodeAdapter()
+	claudeCmd, err := claude.BuildCommand(context.Background(), RunRequest{Prompt: largePrompt})
+	if err != nil {
+		t.Fatalf("claude BuildCommand: %v", err)
+	}
+	if len(claudeCmd.Args) < 3 || claudeCmd.Args[1] != "-p" || claudeCmd.Args[2] != "-" {
+		t.Fatalf("expected claude -p - for large prompt, got %v", claudeCmd.Args)
+	}
+	if strings.Contains(strings.Join(claudeCmd.Args, " "), largePrompt[:100]) {
+		t.Fatalf("large prompt must not appear in claude argv")
+	}
+	if got := readAllStdin(t, claudeCmd.Stdin); got != largePrompt {
+		t.Fatalf("claude stdin mismatch: len=%d want=%d", len(got), len(largePrompt))
+	}
+
+	// Codex: extraArgs before "-" + stdin
+	codex := NewCodexAdapter()
+	codexCmd, err := codex.BuildCommand(context.Background(), RunRequest{
+		Prompt:    largePrompt,
+		ExtraArgs: []string{"--cd", "/repo"},
+	})
+	if err != nil {
+		t.Fatalf("codex BuildCommand: %v", err)
+	}
+	if codexCmd.Args[len(codexCmd.Args)-1] != "-" {
+		t.Fatalf("expected codex positional prompt to be '-', got %v", codexCmd.Args)
+	}
+	if got := readAllStdin(t, codexCmd.Stdin); got != largePrompt {
+		t.Fatalf("codex stdin mismatch: len=%d want=%d", len(got), len(largePrompt))
+	}
+
+	// Gemini CLI: -p "" + stdin
+	gemini := NewGeminiCLIAdapter()
+	geminiCmd, err := gemini.BuildCommand(context.Background(), RunRequest{Prompt: largePrompt})
+	if err != nil {
+		t.Fatalf("gemini BuildCommand: %v", err)
+	}
+	if len(geminiCmd.Args) < 3 || geminiCmd.Args[1] != "-p" || geminiCmd.Args[2] != "" {
+		t.Fatalf("expected gemini -p '' for large prompt, got %v", geminiCmd.Args)
+	}
+	if got := readAllStdin(t, geminiCmd.Stdin); got != largePrompt {
+		t.Fatalf("gemini stdin mismatch: len=%d want=%d", len(got), len(largePrompt))
+	}
+
+	// Antigravity: -p - + stdin
+	agy := NewAntigravityAdapter()
+	agyCmd, err := agy.BuildCommand(context.Background(), RunRequest{Prompt: largePrompt})
+	if err != nil {
+		t.Fatalf("agy BuildCommand: %v", err)
+	}
+	if len(agyCmd.Args) < 3 || agyCmd.Args[1] != "-p" || agyCmd.Args[2] != "-" {
+		t.Fatalf("expected agy -p - for large prompt, got %v", agyCmd.Args)
+	}
+	if got := readAllStdin(t, agyCmd.Stdin); got != largePrompt {
+		t.Fatalf("agy stdin mismatch: len=%d want=%d", len(got), len(largePrompt))
+	}
+
+	// End-to-end check that runNonInteractive preserves cmd.Stdin instead of overwriting with empty reader.
+	if runtime.GOOS != "windows" {
+		dir := t.TempDir()
+		scriptPath := filepath.Join(dir, "echo-stdin.sh")
+		script := "#!/bin/sh\ncat\n"
+		if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+			t.Fatalf("write echo-stdin script: %v", err)
+		}
+		custom := NewCustomAdapter(config.CustomProviderConfig{
+			Label:   "EchoStdin",
+			Command: scriptPath,
+		})
+		var got strings.Builder
+		err := custom.Run(context.Background(), RunRequest{
+			Prompt:         "secret-stdin-prompt",
+			PromptViaStdin: true,
+		}, func(line ParsedLine) {
+			got.WriteString(line.Message)
+		})
+		if err != nil {
+			t.Fatalf("custom Run with stdin prompt failed: %v", err)
+		}
+		if got.String() != "secret-stdin-prompt" {
+			t.Fatalf("expected child process to receive prompt on stdin, got %q", got.String())
+		}
+	}
+}
+
+func TestClaudeCodeReadOnlyDisallowsBash(t *testing.T) {
+	claude := NewClaudeCodeAdapter()
+	cmd, err := claude.BuildCommand(context.Background(), RunRequest{
+		Prompt:   "audit repository",
+		Model:    "claude-sonnet-4-6",
+		ReadOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildCommand: %v", err)
+	}
+
+	joined := strings.Join(cmd.Args, " ")
+	if strings.Contains(joined, "--dangerously-skip-permissions") {
+		t.Fatalf("ReadOnly claude command must never include --dangerously-skip-permissions: %v", cmd.Args)
+	}
+	if !strings.Contains(joined, "--permission-mode plan") {
+		t.Fatalf("expected --permission-mode plan in ReadOnly mode, got %v", cmd.Args)
+	}
+	if !strings.Contains(joined, "--disallowedTools Edit,Write,NotebookEdit,Bash") {
+		t.Fatalf("expected Bash in --disallowedTools for ReadOnly mode, got %v", cmd.Args)
+	}
+}
+
+func TestCodexExtraArgsBeforePositionalPrompt(t *testing.T) {
+	codex := NewCodexAdapter()
+	cmd, err := codex.BuildCommand(context.Background(), RunRequest{
+		Prompt:    "check tests",
+		Model:     "gpt-5.4",
+		Effort:    "high",
+		ReadOnly:  true,
+		ExtraArgs: []string{"--cd", "/workspace", "--skip-git-repo-check"},
+	})
+	if err != nil {
+		t.Fatalf("codex BuildCommand: %v", err)
+	}
+	want := []string{
+		"codex", "exec", "--json", "--sandbox", "read-only",
+		"--model", "gpt-5.4", "-c", "model_reasoning_effort=high",
+		"--cd", "/workspace", "--skip-git-repo-check",
+		"check tests",
+	}
+	if !reflect.DeepEqual(cmd.Args, want) {
+		t.Fatalf("codex args mismatch:\ngot:  %#v\nwant: %#v", cmd.Args, want)
+	}
+}
+
+func TestCustomAdapterPlaceholders(t *testing.T) {
+	custom := NewCustomAdapter(config.CustomProviderConfig{
+		Label:               "Templated CLI",
+		Command:             "my-agent",
+		NonInteractiveFlags: []string{"--batch"},
+		Args:                []string{"--model", "{{model}}", "--effort", "{{effort}}", "--readonly={{readonly}}", "{{prompt}}"},
+	})
+
+	cmdFull, err := custom.BuildCommand(context.Background(), RunRequest{
+		Prompt:   "refactor api",
+		Model:    "gpt-5.4",
+		Effort:   "high",
+		ReadOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildCommand full: %v", err)
+	}
+	wantFull := []string{"my-agent", "--batch", "--model", "gpt-5.4", "--effort", "high", "--readonly=true", "refactor api"}
+	if !reflect.DeepEqual(cmdFull.Args, wantFull) {
+		t.Fatalf("custom args mismatch:\ngot:  %#v\nwant: %#v", cmdFull.Args, wantFull)
+	}
+
+	// Empty model/effort drop their paired standalone flags cleanly while {{readonly}} becomes false.
+	cmdMinimal, err := custom.BuildCommand(context.Background(), RunRequest{
+		Prompt:   "quick check",
+		ReadOnly: false,
+	})
+	if err != nil {
+		t.Fatalf("BuildCommand minimal: %v", err)
+	}
+	wantMinimal := []string{"my-agent", "--batch", "--readonly=false", "quick check"}
+	if !reflect.DeepEqual(cmdMinimal.Args, wantMinimal) {
+		t.Fatalf("custom minimal args mismatch:\ngot:  %#v\nwant: %#v", cmdMinimal.Args, wantMinimal)
+	}
+}
+
+func TestClaudeCodeErrorStringAndObjectParsing(t *testing.T) {
+	adapter := NewClaudeCodeAdapter()
+
+	pStr := adapter.ParseStreamLine(`{"type":"error","error":"Invalid API key"}`, false)
+	if pStr.EventType != bus.EventError || pStr.Message != "Invalid API key" {
+		t.Fatalf("expected string error parsed, got %+v", pStr)
+	}
+
+	pObj := adapter.ParseStreamLine(`{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`, false)
+	if pObj.EventType != bus.EventError || pObj.Message != "overloaded_error: Overloaded" {
+		t.Fatalf("expected object error parsed, got %+v", pObj)
+	}
+
+	pMsgOnly := adapter.ParseStreamLine(`{"type":"error","error":{"message":"Rate limit exceeded"}}`, false)
+	if pMsgOnly.EventType != bus.EventError || pMsgOnly.Message != "Rate limit exceeded" {
+		t.Fatalf("expected object message-only error parsed, got %+v", pMsgOnly)
+	}
+}
+
+func TestClaudeCodeUsageDeduplicationInRun(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fixture requires POSIX shell")
+	}
+
+	// First verify stateless ParseStreamLine sets IsAggregate accurately.
+	staticAdapter := NewClaudeCodeAdapter()
+	pTurn := staticAdapter.ParseStreamLine(`{"type":"assistant","message":{"id":"msg_1","model":"claude-sonnet-4-5","content":[{"type":"text","text":"step 1"}],"usage":{"input_tokens":1200,"output_tokens":85,"cache_read_input_tokens":400}}}`, false)
+	if pTurn.Usage == nil || pTurn.Usage.IsAggregate {
+		t.Fatalf("expected assistant usage IsAggregate=false, got %+v", pTurn.Usage)
+	}
+	pRes := staticAdapter.ParseStreamLine(`{"type":"result","result":"done","total_cost_usd":0.0421,"usage":{"input_tokens":3000,"output_tokens":600,"cache_read_input_tokens":1500}}`, false)
+	if pRes.Usage == nil || !pRes.Usage.IsAggregate {
+		t.Fatalf("expected result usage IsAggregate=true, got %+v", pRes.Usage)
+	}
+
+	t.Run("normal run records aggregate result once without double-counting assistant turns", func(t *testing.T) {
+		dir := t.TempDir()
+		scriptPath := filepath.Join(dir, "claude")
+		script := `#!/bin/sh
+printf '%s\n' '{"type":"assistant","message":{"id":"msg_1","model":"claude-sonnet-4-5","content":[{"type":"text","text":"Working..."}],"usage":{"input_tokens":1200,"output_tokens":85,"cache_read_input_tokens":400}}}'
+printf '%s\n' '{"type":"assistant","message":{"id":"msg_1","model":"claude-sonnet-4-5","content":[{"type":"tool_use","name":"Read"}],"usage":{"input_tokens":1200,"output_tokens":85,"cache_read_input_tokens":400}}}'
+printf '%s\n' '{"type":"assistant","message":{"id":"msg_2","model":"claude-sonnet-4-5","content":[{"type":"text","text":"Finished."}],"usage":{"input_tokens":1800,"output_tokens":515,"cache_read_input_tokens":1100}}}'
+printf '%s\n' '{"type":"result","result":"All tests passed.","total_cost_usd":0.0421,"usage":{"input_tokens":3000,"output_tokens":600,"cache_read_input_tokens":1500}}'
+`
+		if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+			t.Fatalf("write fake claude: %v", err)
+		}
+
+		adapter := &ClaudeCodeAdapter{binary: scriptPath}
+		var usageEvents []*UsageHint
+		var chatMessages []string
+		err := adapter.Run(context.Background(), RunRequest{Prompt: "run tests", AgentName: "claude-test"}, func(line ParsedLine) {
+			if line.EventType == bus.EventChat {
+				chatMessages = append(chatMessages, line.Message)
+			}
+			if line.Usage != nil {
+				u := *line.Usage
+				usageEvents = append(usageEvents, &u)
+			}
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if len(chatMessages) != 2 {
+			t.Fatalf("expected 2 streamed chat messages, got %d (%v)", len(chatMessages), chatMessages)
+		}
+		if len(usageEvents) != 1 {
+			t.Fatalf("expected exactly 1 usage event (no double-counting), got %d: %+v", len(usageEvents), usageEvents)
+		}
+		u := usageEvents[0]
+		if !u.IsAggregate || u.InputTokens != 3000 || u.OutputTokens != 600 || u.CacheReadTokens != 1500 || u.CostUSD != 0.0421 {
+			t.Fatalf("unexpected reconciled usage: %+v", u)
+		}
+		if u.Model != "claude-sonnet-4-5" {
+			t.Fatalf("expected model backfilled from assistant turn onto result usage, got %q", u.Model)
+		}
+	})
+
+	t.Run("crashed run without result flushes deduplicated turn totals once", func(t *testing.T) {
+		dir := t.TempDir()
+		scriptPath := filepath.Join(dir, "claude-crash")
+		script := `#!/bin/sh
+printf '%s\n' '{"type":"assistant","message":{"id":"msg_1","model":"claude-sonnet-4-5","content":[{"type":"text","text":"Step 1"}],"usage":{"input_tokens":1200,"output_tokens":85,"cache_read_input_tokens":400}}}'
+printf '%s\n' '{"type":"assistant","message":{"id":"msg_1","model":"claude-sonnet-4-5","content":[{"type":"tool_use","name":"Read"}],"usage":{"input_tokens":1200,"output_tokens":85,"cache_read_input_tokens":400}}}'
+printf '%s\n' '{"type":"assistant","message":{"id":"msg_2","model":"claude-sonnet-4-5","content":[{"type":"text","text":"Step 2"}],"usage":{"input_tokens":1800,"output_tokens":515,"cache_read_input_tokens":1100}}}'
+exit 1
+`
+		if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+			t.Fatalf("write crashing fake claude: %v", err)
+		}
+
+		adapter := &ClaudeCodeAdapter{binary: scriptPath}
+		var usageEvents []*UsageHint
+		err := adapter.Run(context.Background(), RunRequest{Prompt: "run tests", AgentName: "claude-crash"}, func(line ParsedLine) {
+			if line.Usage != nil {
+				u := *line.Usage
+				usageEvents = append(usageEvents, &u)
+			}
+		})
+		if err == nil {
+			t.Fatalf("expected non-zero exit error from crashed script")
+		}
+		if len(usageEvents) != 1 {
+			t.Fatalf("expected 1 turn-fallback usage event, got %d: %+v", len(usageEvents), usageEvents)
+		}
+		u := usageEvents[0]
+		if !u.IsAggregate || u.InputTokens != 3000 || u.OutputTokens != 600 || u.CacheReadTokens != 1500 || u.Model != "claude-sonnet-4-5" {
+			t.Fatalf("unexpected turn-fallback usage (msg_1 should not be double-counted): %+v", u)
+		}
+	})
+}
+
+func TestGeminiCLINestedStatsModelsTokensParsing(t *testing.T) {
+	adapter := NewGeminiCLIAdapter()
+
+	nestedOnly := `{"type":"result","stats":{"models":{"gemini-2.5-pro":{"tokens":{"prompt":4000,"candidates":800,"cached":600}},"gemini-2.5-flash":{"tokens":{"prompt":1000,"candidates":200,"cached":100}}}}}`
+	p1 := adapter.ParseStreamLine(nestedOnly, false)
+	if p1.Usage == nil {
+		t.Fatalf("expected usage parsed from nested stats.models.<model>.tokens")
+	}
+	if p1.Usage.InputTokens != 5000 || p1.Usage.OutputTokens != 1000 || p1.Usage.CacheReadTokens != 700 {
+		t.Fatalf("unexpected nested Gemini token totals: %+v", p1.Usage)
+	}
+	if p1.Usage.Model != "gemini-2.5-pro" {
+		t.Fatalf("expected primary model gemini-2.5-pro, got %q", p1.Usage.Model)
+	}
+
+	// Combined top-level stats + stats.models must NOT double-count totals.
+	combined := `{"type":"result","stats":{"input_tokens":4000,"output_tokens":800,"models":{"gemini-2.5-pro":{"tokens":{"prompt":4000,"candidates":800,"cached":600}}}}}`
+	p2 := adapter.ParseStreamLine(combined, false)
+	if p2.Usage == nil {
+		t.Fatalf("expected usage parsed from combined Gemini stats")
+	}
+	if p2.Usage.InputTokens != 4000 || p2.Usage.OutputTokens != 800 || p2.Usage.CacheReadTokens != 600 || p2.Usage.Model != "gemini-2.5-pro" {
+		t.Fatalf("combined stats should not double-count and should fill missing cache/model: %+v", p2.Usage)
+	}
+}
+
 

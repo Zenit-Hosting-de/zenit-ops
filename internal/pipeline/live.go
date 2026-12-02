@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
-	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 )
 
@@ -177,31 +176,45 @@ func probeLiveWorktreeGit(dir string) ([]LiveFileChange, []string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
+	// Use --no-optional-locks + GIT_OPTIONAL_LOCKS=0 so background polling NEVER creates
+	// .git/index.lock and never races with an agent executing `git add` / `git commit`.
+	statusCmd := gitCmd(ctx, dir, "--no-optional-locks", "status", "--porcelain=v1", "-uall")
+	statusCmd.Env = append(statusCmd.Env, "GIT_OPTIONAL_LOCKS=0")
+	statusOut, err := statusCmd.Output()
+	if err != nil {
+		return nil, nil
+	}
+
 	var files []LiveFileChange
-	st := gitops.Status(ctx, dir)
-	if st.IsGitRepo && len(st.ChangedFiles) > 0 {
-		limit := len(st.ChangedFiles)
-		if limit > 60 {
-			limit = 60
+	for _, rawLine := range strings.Split(string(statusOut), "\n") {
+		if len(rawLine) < 4 {
+			continue
 		}
-		files = make([]LiveFileChange, 0, limit)
-		for i := 0; i < limit; i++ {
-			files = append(files, LiveFileChange{
-				Status: st.ChangedFiles[i].Status,
-				Path:   st.ChangedFiles[i].Path,
-			})
+		code := strings.TrimSpace(rawLine[:2])
+		if code == "" {
+			code = "M"
+		}
+		path := strings.TrimSpace(rawLine[3:])
+		if path == "" {
+			continue
+		}
+		files = append(files, LiveFileChange{
+			Status: code,
+			Path:   path,
+		})
+		if len(files) >= 60 {
+			break
 		}
 	}
 
 	var commits []string
-	if st.IsGitRepo {
-		cmd := gitCmd(ctx, dir, "log", "-n", "5", "--oneline")
-		if out, err := cmd.Output(); err == nil {
-			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-				line = strings.TrimSpace(line)
-				if line != "" {
-					commits = append(commits, line)
-				}
+	logCmd := gitCmd(ctx, dir, "--no-optional-locks", "log", "-n", "5", "--oneline")
+	logCmd.Env = append(logCmd.Env, "GIT_OPTIONAL_LOCKS=0")
+	if out, err := logCmd.Output(); err == nil {
+		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			line = strings.TrimSpace(line)
+			if line != "" {
+				commits = append(commits, line)
 			}
 		}
 	}
@@ -232,10 +245,19 @@ func (e *Engine) startLayerLiveMonitor(
 		ticker := time.NewTicker(liveMonitorInterval)
 		defer ticker.Stop()
 
+		const idleHeartbeatInterval = 30 * time.Second
 		lastFileSig := ""
+		lastCommitSig := ""
+		lastEvCount := -1
+		lastToolCalls := -1
+		lastHeartbeatAt := time.Now().UTC()
 		if execDir != "" {
-			if initFiles, _ := probeLiveWorktreeGit(execDir); len(initFiles) > 0 {
+			initFiles, initCommits := probeLiveWorktreeGit(execDir)
+			if len(initFiles) > 0 {
 				lastFileSig = formatLiveFileSignature(initFiles)
+			}
+			if len(initCommits) > 0 {
+				lastCommitSig = strings.Join(initCommits, "|")
 			}
 		}
 
@@ -247,13 +269,20 @@ func (e *Engine) startLayerLiveMonitor(
 				return
 			case <-ticker.C:
 				var files []LiveFileChange
+				var commits []string
 				if execDir != "" {
-					files, _ = probeLiveWorktreeGit(execDir)
+					files, commits = probeLiveWorktreeGit(execDir)
 				}
 				sig := formatLiveFileSignature(files)
-				filesChanged := sig != lastFileSig && len(files) > 0
+				commitSig := strings.Join(commits, "|")
+				filesChanged := sig != lastFileSig
+				commitsChanged := commitSig != lastCommitSig && len(commits) > 0
 				if filesChanged {
 					lastFileSig = sig
+					watchdog.Touch()
+				}
+				if commitsChanged {
+					lastCommitSig = commitSig
 					watchdog.Touch()
 				}
 
@@ -275,9 +304,13 @@ func (e *Engine) startLayerLiveMonitor(
 				if wdAct := watchdog.LastActivity(); !wdAct.IsZero() && wdAct.After(le.LastActivityAt) {
 					le.LastActivityAt = wdAct
 				}
-				if filesChanged {
+				if filesChanged || commitsChanged {
 					le.LastActivityAt = now
-					le.LastActivityMsg = fmt.Sprintf("Worktree aktualisiert (%d Datei(en))", len(files))
+					if commitsChanged && !filesChanged {
+						le.LastActivityMsg = fmt.Sprintf("Neuer Commit im Worktree: %s", truncateRunes(commits[0], 120, "…"))
+					} else {
+						le.LastActivityMsg = fmt.Sprintf("Worktree aktualisiert (%d Datei(en))", len(files))
+					}
 				}
 				wsID := rt.workspace.ID
 				runID := rt.run.ID
@@ -285,16 +318,20 @@ func (e *Engine) startLayerLiveMonitor(
 				elapsedSec := le.RuntimeSec
 				toolCalls := le.ToolCallCount
 				evCount := le.EventCount
-				snap := cloneRun(rt.run)
+				runCost := rt.runCostUSD
+				lastActMsg := le.LastActivityMsg
+				lastActAt := le.LastActivityAt
 				e.mu.Unlock()
 
-				if filesChanged {
+				if filesChanged || commitsChanged {
 					preview := filePaths
 					if len(preview) > 6 {
 						preview = preview[:6]
 					}
 					msg := fmt.Sprintf("Live Worktree-Änderungen (%d): %s", len(files), strings.Join(preview, ", "))
-					if len(files) > 6 {
+					if len(files) == 0 && commitsChanged {
+						msg = fmt.Sprintf("Live Worktree-Commit: %s", truncateRunes(commits[0], 140, "…"))
+					} else if len(files) > 6 {
 						msg += fmt.Sprintf(" (+%d weitere)", len(files)-6)
 					}
 					e.bus.Publish(bus.Event{
@@ -307,14 +344,23 @@ func (e *Engine) startLayerLiveMonitor(
 						Type:        bus.EventTask,
 						Message:     msg,
 						Data: map[string]any{
-							"pipelineRunId": runID,
-							"layerId":       layerID,
-							"liveFiles":     true,
-							"changedFiles":  files,
-							"pipelineRun":   snap,
+							"pipelineRunId":   runID,
+							"layerId":         layerID,
+							"liveFiles":       true,
+							"changedFiles":    files,
+							"recentCommits":   commits,
+							"elapsedSec":      elapsedSec,
+							"eventCount":      evCount,
+							"toolCallCount":   toolCalls,
+							"runCostUsd":      runCost,
+							"lastActivityAt":  lastActAt,
+							"lastActivityMsg": lastActMsg,
 						},
 					})
-				} else {
+					lastEvCount = evCount
+					lastToolCalls = toolCalls
+					lastHeartbeatAt = now
+				} else if evCount != lastEvCount || toolCalls != lastToolCalls || now.Sub(lastHeartbeatAt) >= idleHeartbeatInterval {
 					e.bus.Publish(bus.Event{
 						WorkspaceID: wsID,
 						Provider:    providerID,
@@ -325,14 +371,20 @@ func (e *Engine) startLayerLiveMonitor(
 						Type:        bus.EventMetric,
 						Message:     fmt.Sprintf("Live-Heartbeat (%s): %.0fs aktiv · %d Events · %d Tools · %d Dateien", layerID, elapsedSec, evCount, toolCalls, len(files)),
 						Data: map[string]any{
-							"pipelineRunId": runID,
-							"layerId":       layerID,
-							"liveHeartbeat": true,
-							"elapsedSec":    elapsedSec,
-							"changedCount":  len(files),
-							"pipelineRun":   snap,
+							"pipelineRunId":   runID,
+							"layerId":         layerID,
+							"liveHeartbeat":   true,
+							"elapsedSec":      elapsedSec,
+							"changedCount":    len(files),
+							"eventCount":      evCount,
+							"toolCallCount":   toolCalls,
+							"runCostUsd":      runCost,
+							"lastActivityMsg": lastActMsg,
 						},
 					})
+					lastEvCount = evCount
+					lastToolCalls = toolCalls
+					lastHeartbeatAt = now
 				}
 			}
 		}

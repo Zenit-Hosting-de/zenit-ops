@@ -67,8 +67,10 @@ func AgentDir(workspacePath string) string {
 }
 
 // EnsureAgentDirMigrated runs a fast, idempotent, non-destructive automatic migration of
-// legacy .agents/, .agentsignore, and optional .claude/ configs into .agent/.
-// Returns nil result quickly if no legacy artifacts exist.
+// legacy .agents/ and .agentsignore into .agent/, plus a one-time non-destructive import
+// of .claude/ / CLAUDE.md ONLY when .agent/ does not yet exist. Once .agent/ exists,
+// .claude/ is never automatically re-imported so user-deleted imported rules/agents are
+// never resurrected (explicit calls to MigrateAgentDir with IncludeClaude=true remain supported).
 func EnsureAgentDirMigrated(workspacePath string) AgentMigrationResult {
 	clean := strings.TrimSpace(workspacePath)
 	if clean == "" {
@@ -84,9 +86,12 @@ func EnsureAgentDirMigrated(workspacePath string) AgentMigrationResult {
 	// Ultra-fast stat check so already-migrated workspaces cost almost zero overhead.
 	hasLegacyDir := pathExists(filepath.Join(clean, LegacyAgentsDirName))
 	hasLegacyIgnore := pathExists(filepath.Join(clean, LegacyAgentsIgnoreFileName))
+	hasAgentDir := isExistingDir(filepath.Join(clean, AgentDirName))
 	hasClaudeDir := pathExists(filepath.Join(clean, ".claude"))
 	hasClaudeMD := pathExists(filepath.Join(clean, "CLAUDE.md"))
-	if !hasLegacyDir && !hasLegacyIgnore && !hasClaudeDir && !hasClaudeMD {
+	shouldImportClaude := !hasAgentDir && (hasClaudeDir || hasClaudeMD)
+
+	if !hasLegacyDir && !hasLegacyIgnore && !shouldImportClaude {
 		return AgentMigrationResult{
 			WorkspacePath:  clean,
 			TargetDir:      AgentDirName,
@@ -98,7 +103,56 @@ func EnsureAgentDirMigrated(workspacePath string) AgentMigrationResult {
 			Summary:        "Keine Legacy-Agent-Dateien zur Migration gefunden.",
 		}
 	}
-	res, err := MigrateAgentDir(clean, DefaultAgentMigrationOptions())
+	opts := DefaultAgentMigrationOptions()
+	opts.IncludeClaude = shouldImportClaude
+	res, err := MigrateAgentDir(clean, opts)
+	if err != nil {
+		return AgentMigrationResult{
+			WorkspacePath:  clean,
+			TargetDir:      AgentDirName,
+			Migrated:       []string{},
+			Merged:         []string{},
+			ClaudeImported: []string{},
+			Skipped:        []string{},
+			RemovedLegacy:  []string{},
+			Summary:        fmt.Sprintf("Migration übersprungen: %v", err),
+		}
+	}
+	return res
+}
+
+// ensureLegacyAgentsDirMigrated migrates ONLY legacy .agents/ and .agentsignore layouts into .agent/.
+// Read-only and single-file CRUD helpers (ListSubagents, ListRuleFiles, ReadMemory, DeleteRuleFile, etc.)
+// use this so they never trigger .claude/ imports or resurrect deleted files on read.
+func ensureLegacyAgentsDirMigrated(workspacePath string) AgentMigrationResult {
+	clean := strings.TrimSpace(workspacePath)
+	if clean == "" {
+		return AgentMigrationResult{
+			TargetDir:      AgentDirName,
+			Migrated:       []string{},
+			Merged:         []string{},
+			ClaudeImported: []string{},
+			Skipped:        []string{},
+			RemovedLegacy:  []string{},
+		}
+	}
+	hasLegacyDir := pathExists(filepath.Join(clean, LegacyAgentsDirName))
+	hasLegacyIgnore := pathExists(filepath.Join(clean, LegacyAgentsIgnoreFileName))
+	if !hasLegacyDir && !hasLegacyIgnore {
+		return AgentMigrationResult{
+			WorkspacePath:  clean,
+			TargetDir:      AgentDirName,
+			Migrated:       []string{},
+			Merged:         []string{},
+			ClaudeImported: []string{},
+			Skipped:        []string{},
+			RemovedLegacy:  []string{},
+			Summary:        "Keine Legacy-Agent-Dateien zur Migration gefunden.",
+		}
+	}
+	opts := DefaultAgentMigrationOptions()
+	opts.IncludeClaude = false
+	res, err := MigrateAgentDir(clean, opts)
 	if err != nil {
 		return AgentMigrationResult{
 			WorkspacePath:  clean,

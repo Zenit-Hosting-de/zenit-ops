@@ -189,18 +189,25 @@ func (e *Engine) runOrchestratorPlan(rt *runRuntime) *OrchestratorPlan {
 		outBuf.WriteString(line.Message)
 		outBuf.WriteByte('\n')
 		if line.Usage != nil {
-			e.tracker.RecordFromHintWithMeta(ws.ID, providerID, line.Usage, usageMeta)
+			rec := e.tracker.RecordFromHintWithMeta(ws.ID, providerID, line.Usage, usageMeta)
+			e.addRunCost(rt, rec.CostUSD)
 			recordedUsage = true
 		} else if parsedRec, ok := telemetry.ParseUsageLine(ws.ID, providerID, line.Raw); ok {
 			telemetry.ApplyMeta(parsedRec, usageMeta)
-			e.tracker.Record(*parsedRec)
+			rec := e.tracker.Record(*parsedRec)
+			e.addRunCost(rt, rec.CostUSD)
 			recordedUsage = true
 		}
 	})
 
 	if !recordedUsage && outBuf.Len() > 0 {
 		fb := telemetry.EstimateFallbackWithMeta(ws.ID, providerID, prompt, outBuf.String(), usageMeta)
-		e.tracker.Record(fb)
+		rec := e.tracker.Record(fb)
+		e.addRunCost(rt, rec.CostUSD)
+	}
+
+	if runCtx.Err() != nil {
+		return nil
 	}
 
 	if err == nil {
@@ -331,8 +338,9 @@ func parseOrchestratorPlanOutput(raw string, base *OrchestratorPlan) *Orchestrat
 }
 
 // runLayerDiffGate executes the deterministic zero-LLM static security & hygiene scan
-// over tracked git diffs AND untracked files after a writing layer finishes.
-func runLayerDiffGate(ctx context.Context, execDir, layerName string) (safe bool, findings []reviewer.Finding) {
+// over committed diffs since baseBranch (<base>...HEAD), uncommitted git diffs, AND untracked files
+// after a writing layer finishes so agents cannot bypass review simply by running git commit.
+func runLayerDiffGate(ctx context.Context, execDir, layerName string, baseBranch ...string) (safe bool, findings []reviewer.Finding) {
 	if strings.TrimSpace(execDir) == "" {
 		return true, nil
 	}
@@ -340,13 +348,40 @@ func runLayerDiffGate(ctx context.Context, execDir, layerName string) (safe bool
 	defer cancel()
 
 	var allFindings []reviewer.Finding
+	seen := make(map[string]struct{})
+	appendUnique := func(items []reviewer.Finding) {
+		for _, item := range items {
+			key := fmt.Sprintf("%s|%s|%s|%d|%s", item.Severity, item.Category, item.File, item.Line, item.Message)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			allFindings = append(allFindings, item)
+		}
+	}
+
+	// 1. Inspect committed changes since baseBranch / starting HEAD (<base>...HEAD)
+	if len(baseBranch) > 0 {
+		base := strings.TrimSpace(baseBranch[0])
+		if isSafeGitRef(base) {
+			committedDiff := gitDiffRange(diffCtx, execDir, base)
+			if strings.TrimSpace(committedDiff) != "" {
+				f, _, _, _, _ := reviewer.AnalyzeDiff(layerName, committedDiff)
+				appendUnique(f)
+			}
+		}
+	}
+
+	// 2. Inspect uncommitted tracked changes (git diff HEAD)
 	if diffText, err := gitops.Diff(diffCtx, execDir, ""); err == nil && strings.TrimSpace(diffText) != "" {
 		f, _, _, _, _ := reviewer.AnalyzeDiff(layerName, diffText)
-		allFindings = append(allFindings, f...)
+		appendUnique(f)
 	}
+
+	// 3. Inspect untracked files
 	uFindings, _, _, _, _ := reviewer.ScanUntrackedFiles(diffCtx, layerName, execDir)
 	if len(uFindings) > 0 {
-		allFindings = append(allFindings, uFindings...)
+		appendUnique(uFindings)
 	}
 	if allFindings == nil {
 		allFindings = []reviewer.Finding{}
@@ -360,6 +395,31 @@ func runLayerDiffGate(ctx context.Context, execDir, layerName string) (safe bool
 		}
 	}
 	return safe, allFindings
+}
+
+func isSafeGitRef(ref string) bool {
+	if ref == "" || strings.HasPrefix(ref, "-") {
+		return false
+	}
+	for _, r := range ref {
+		if r <= 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func gitDiffRange(ctx context.Context, dir, baseRef string) string {
+	cmd := gitCmd(ctx, dir, "diff", baseRef+"...HEAD", "--")
+	if out, err := cmd.Output(); err == nil {
+		return string(out)
+	}
+	// Fallback to two-dot range when merge-base is unavailable (e.g. shallow/detached commits).
+	cmd2 := gitCmd(ctx, dir, "diff", baseRef+"..HEAD", "--")
+	if out, err := cmd2.Output(); err == nil {
+		return string(out)
+	}
+	return ""
 }
 
 // buildSmartGraphContext chooses the targeted token-budgeted PackContext when a cached graph
@@ -385,12 +445,14 @@ func buildSmartGraphContext(execDir, query string, focusFiles []string) string {
 }
 
 // runVerifierAndSynthesize runs the optional Read-Only Verifier/Code-Reviewer subagent
-// across all completed layers and creates the final SPOC SynthesisReport.
+// across all completed layers (passing real worktree paths, branches, and committed+uncommitted diffs)
+// and creates the final SPOC SynthesisReport.
 func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 	e.mu.RLock()
 	snap := cloneRun(rt.run)
 	ws := rt.workspace
 	runCtx := rt.ctx
+	currentCost := rt.runCostUSD
 	e.mu.RUnlock()
 
 	report := &SynthesisReport{
@@ -402,6 +464,9 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 	}
 
 	var diffSummaryBuf strings.Builder
+	var layerDiffBlocks strings.Builder
+	diffBudgetRemaining := 16000
+
 	for _, id := range snap.LayerOrder {
 		le := snap.Layers[id]
 		if le == nil {
@@ -425,7 +490,57 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 			}
 		}
 		if le.Summary != "" {
-			fmt.Fprintf(&diffSummaryBuf, "- **%s** (%s): %s\n", le.LayerName, le.Status, truncateText(le.Summary, 300))
+			fmt.Fprintf(&diffSummaryBuf, "- **%s** (`%s`, %s): %s\n", le.LayerName, le.LayerID, le.Status, truncateText(le.Summary, 300))
+		}
+
+		if le.Status == StateDone && snap.EnableVerifier {
+			targetDir := strings.TrimSpace(le.WorkDir)
+			if targetDir == "" {
+				targetDir = strings.TrimSpace(le.RepoPath)
+			}
+			fmt.Fprintf(&layerDiffBlocks, "### Ebene: %s (`%s`)\n", le.LayerName, le.LayerID)
+			if targetDir != "" {
+				fmt.Fprintf(&layerDiffBlocks, "- Arbeitsverzeichnis / Worktree: `%s` (usingWorktree: %v)\n", targetDir, le.UsingWorktree)
+			}
+			if le.Branch != "" {
+				if le.BaseBranch != "" {
+					fmt.Fprintf(&layerDiffBlocks, "- Branch: `%s` (Basis: `%s`)\n", le.Branch, le.BaseBranch)
+				} else {
+					fmt.Fprintf(&layerDiffBlocks, "- Branch: `%s`\n", le.Branch)
+				}
+			}
+			if targetDir != "" {
+				inspectCtx, cancel := context.WithTimeout(runCtx, 8*time.Second)
+				rd := gitops.InspectReviewDiff(inspectCtx, targetDir, le.BaseBranch)
+				cancel()
+				if rd.CommitCount > 0 {
+					fmt.Fprintf(&layerDiffBlocks, "- Commits seit Basis-Branch: %d\n", rd.CommitCount)
+				}
+				if len(rd.ChangedFiles) > 0 {
+					fileList := make([]string, 0, len(rd.ChangedFiles))
+					for i, ch := range rd.ChangedFiles {
+						if i >= 30 {
+							fileList = append(fileList, fmt.Sprintf("... (+%d weitere)", len(rd.ChangedFiles)-i))
+							break
+						}
+						fileList = append(fileList, fmt.Sprintf("[%s] %s", ch.Status, ch.Path))
+					}
+					fmt.Fprintf(&layerDiffBlocks, "- Geänderte Dateien (%d): %s\n", len(rd.ChangedFiles), strings.Join(fileList, ", "))
+				}
+				if strings.TrimSpace(rd.DiffStat) != "" {
+					fmt.Fprintf(&layerDiffBlocks, "- Diff-Stat:\n```\n%s\n```\n", truncateText(rd.DiffStat, 1200))
+				}
+				if strings.TrimSpace(rd.Diff) != "" && diffBudgetRemaining > 400 {
+					limit := 6000
+					if diffBudgetRemaining < limit {
+						limit = diffBudgetRemaining
+					}
+					excerpt := truncateText(rd.Diff, limit)
+					diffBudgetRemaining -= len([]rune(excerpt))
+					fmt.Fprintf(&layerDiffBlocks, "- Git-Diff (baseBranch...HEAD + Working Tree):\n```diff\n%s\n```\n", excerpt)
+				}
+			}
+			layerDiffBlocks.WriteByte('\n')
 		}
 	}
 
@@ -436,10 +551,24 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 	}
 
 	// Optional Read-Only Verifier Subagent pass
-	if snap.EnableVerifier && runCtx.Err() == nil && len(report.CompletedLayers) > 0 {
+	withinBudget := snap.MaxCostUSD <= 0 || currentCost < snap.MaxCostUSD
+	if snap.EnableVerifier && runCtx.Err() == nil && len(report.CompletedLayers) > 0 && withinBudget {
+		verifierDir := ws.Path
+		if len(report.CompletedLayers) == 1 {
+			if single := snap.Layers[report.CompletedLayers[0]]; single != nil {
+				if d := strings.TrimSpace(single.WorkDir); d != "" {
+					verifierDir = d
+				} else if d := strings.TrimSpace(single.RepoPath); d != "" {
+					verifierDir = d
+				}
+			}
+		}
+
 		verifierRef := strings.TrimSpace(snap.VerifierAgent)
 		if verifierRef == "" {
-			if _, ok := config.LoadSubagent(ws.Path, "code-reviewer"); ok {
+			if _, ok := config.LoadSubagent(verifierDir, "code-reviewer"); ok {
+				verifierRef = "code-reviewer"
+			} else if _, ok := config.LoadSubagent(ws.Path, "code-reviewer"); ok {
 				verifierRef = "code-reviewer"
 			} else {
 				verifierRef = "verifier"
@@ -456,7 +585,9 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 		if prov, ok := e.registry.Get(providerID); ok {
 			if allowed, _ := e.guardian.AllowRun(providerID); allowed {
 				var vSpec *config.SubagentSpec
-				if sp, found := config.LoadSubagent(ws.Path, verifierRef); found {
+				if sp, found := config.LoadSubagent(verifierDir, verifierRef); found {
+					vSpec = &sp
+				} else if sp, found := config.LoadSubagent(ws.Path, verifierRef); found {
 					vSpec = &sp
 				}
 				model, effort, _ := ResolveTierModel(providerID, config.TierVerifier, 0)
@@ -472,13 +603,21 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 				var vPrompt strings.Builder
 				vPrompt.WriteString("[Zenit Ops Post-Pipeline Read-Only Verifier Gate]\n")
 				if vSpec != nil {
-					vPrompt.WriteString(config.RenderSubagentPromptBlock(ws.Path, *vSpec, 2500))
+					personaDir := verifierDir
+					if personaDir == "" {
+						personaDir = ws.Path
+					}
+					vPrompt.WriteString(config.RenderSubagentPromptBlock(personaDir, *vSpec, 2500))
 					vPrompt.WriteString("\n\n")
 				}
 				fmt.Fprintf(&vPrompt, "## Ticket\n%s\n\n## Abgeschlossene Ebenen\n%s\n", snap.Ticket, diffSummaryBuf.String())
+				if layerDiffBlocks.Len() > 0 {
+					vPrompt.WriteString("## Worktrees, Branches & tatsächliche Git-Diffs\n")
+					vPrompt.WriteString(layerDiffBlocks.String())
+				}
 				vPrompt.WriteString("\nPrüfe die Änderungen strikt im Read-Only-Modus und beginne dein Urteil mit `VERDICT: PASS` oder `VERDICT: CHANGES_REQUESTED`.\n")
 
-				vWatchdog := providers.NewIdleWatchdog(runCtx, time.Duration(defaultVerifierTimeoutSec)*time.Second, ws.Path)
+				vWatchdog := providers.NewIdleWatchdog(runCtx, time.Duration(defaultVerifierTimeoutSec)*time.Second, verifierDir)
 				var vOut strings.Builder
 				vMeta := telemetry.UsageMeta{
 					Model:       model,
@@ -490,7 +629,7 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 				recorded := false
 				_ = prov.Run(vWatchdog.Context(), providers.RunRequest{
 					WorkspaceID:   ws.ID,
-					WorkspacePath: ws.Path,
+					WorkspacePath: verifierDir,
 					Prompt:        vPrompt.String(),
 					AgentName:     "verifier:" + verifierRef,
 					Mode:          "verifier",
@@ -502,13 +641,20 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 					vOut.WriteString(line.Message)
 					vOut.WriteByte('\n')
 					if line.Usage != nil {
-						e.tracker.RecordFromHintWithMeta(ws.ID, providerID, line.Usage, vMeta)
+						rec := e.tracker.RecordFromHintWithMeta(ws.ID, providerID, line.Usage, vMeta)
+						e.addRunCost(rt, rec.CostUSD)
+						recorded = true
+					} else if parsedRec, ok := telemetry.ParseUsageLine(ws.ID, providerID, line.Raw); ok {
+						telemetry.ApplyMeta(parsedRec, vMeta)
+						rec := e.tracker.Record(*parsedRec)
+						e.addRunCost(rt, rec.CostUSD)
 						recorded = true
 					}
 				})
 				vWatchdog.Stop()
 				if !recorded && vOut.Len() > 0 {
-					e.tracker.Record(telemetry.EstimateFallbackWithMeta(ws.ID, providerID, vPrompt.String(), vOut.String(), vMeta))
+					rec := e.tracker.Record(telemetry.EstimateFallbackWithMeta(ws.ID, providerID, vPrompt.String(), vOut.String(), vMeta))
+					e.addRunCost(rt, rec.CostUSD)
 				}
 
 				outStr := strings.TrimSpace(vOut.String())
@@ -544,6 +690,33 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 // computeReachableExpectedParents computes the Fan-In parent map for all layers reachable
 // from startLayer in the current pipeline run (combining explicit DependsOn and incoming Triggers).
 func computeReachableExpectedParents(layerConfigs map[string]config.LayerConfig, startLayer string, plan *OrchestratorPlan) map[string][]string {
+	// Precompute reverse DependsOn adjacency so layers linked solely via DependsOn are also reachable.
+	reverseDeps := make(map[string][]string)
+	addRevDep := func(parent, child string) {
+		if parent == child {
+			return
+		}
+		if _, ok := layerConfigs[parent]; !ok {
+			return
+		}
+		if _, ok := layerConfigs[child]; !ok {
+			return
+		}
+		if !containsStr(reverseDeps[parent], child) {
+			reverseDeps[parent] = append(reverseDeps[parent], child)
+		}
+	}
+	for id, cfg := range layerConfigs {
+		for _, dep := range cfg.DependsOn {
+			addRevDep(dep, id)
+		}
+		if plan != nil {
+			for _, dep := range plan.Tasks[id].DependsOn {
+				addRevDep(dep, id)
+			}
+		}
+	}
+
 	// 1. BFS from startLayer to find all reachable layers (skipping plan-skipped layers).
 	reachable := map[string]bool{startLayer: true}
 	queue := []string{startLayer}
@@ -554,16 +727,19 @@ func computeReachableExpectedParents(layerConfigs map[string]config.LayerConfig,
 		if !ok {
 			continue
 		}
-		for _, trig := range cfg.Triggers {
-			if _, exists := layerConfigs[trig]; !exists {
+		neighbors := make([]string, 0, len(cfg.Triggers)+len(reverseDeps[cur]))
+		neighbors = append(neighbors, cfg.Triggers...)
+		neighbors = append(neighbors, reverseDeps[cur]...)
+		for _, next := range neighbors {
+			if _, exists := layerConfigs[next]; !exists {
 				continue
 			}
-			if plan != nil && plan.Tasks[trig].Skip {
+			if plan != nil && plan.Tasks[next].Skip {
 				continue
 			}
-			if !reachable[trig] {
-				reachable[trig] = true
-				queue = append(queue, trig)
+			if !reachable[next] {
+				reachable[next] = true
+				queue = append(queue, next)
 			}
 		}
 	}
