@@ -621,7 +621,29 @@ func (r *Runner) processLane(workspaceID string, lane *workspaceLane) {
 	}
 }
 
-func (r *Runner) executeJob(ctx context.Context, job Job) (JobStatus, string, string, time.Time) {
+func (r *Runner) executeJob(ctx context.Context, job Job) (status JobStatus, errMsg string, output string, finishedAt time.Time) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			status = JobFailed
+			errMsg = fmt.Sprintf("Interner Fehler abgefangen (Auto-Recovery): %v", rec)
+			finishedAt = time.Now().UTC()
+			if r.bus != nil {
+				r.bus.Publish(bus.Event{
+					WorkspaceID:  job.WorkspaceID,
+					Provider:     job.Provider,
+					AgentName:    job.AgentName,
+					RunID:        job.RunID,
+					SpanID:       job.SpanID,
+					ParentSpanID: job.ParentSpanID,
+					Subagent:     job.Subagent,
+					Type:         bus.EventError,
+					Message:      errMsg,
+					Data:         map[string]any{"jobId": job.ID, "status": JobFailed, "recoveredPanic": true},
+				})
+			}
+		}
+	}()
+
 	prov, ok := r.registry.Get(job.Provider)
 	if !ok {
 		return JobFailed, "provider not found", "", time.Now().UTC()
@@ -759,7 +781,7 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (JobStatus, string, st
 		})
 	}
 
-	finishedAt := time.Now().UTC()
+	finishedAt = time.Now().UTC()
 	if watchdog.TimedOut() || errors.Is(err, context.DeadlineExceeded) {
 		msg := fmt.Sprintf("Job %s nach Inaktivitäts-Timeout (%ds ohne Output/Aktivität) abgebrochen.", job.ID, job.TimeoutSec)
 		r.bus.Publish(bus.Event{

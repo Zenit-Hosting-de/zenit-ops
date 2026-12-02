@@ -214,6 +214,10 @@ import {
               </p>
             }
 
+            @if (failedHookOutput(run); as hookErr) {
+              <pre class="ops-pipe-log mono-sm" style="max-height: 180px; overflow: auto;">{{ hookErr }}</pre>
+            }
+
             <form class="z-stack" (ngSubmit)="continueRun(run.id, firstResumableLayer(run))">
               <z-field label="Optionaler Fortsetzungshinweis (leer lassen zum direkten Weitermachen)" for="resume-note">
                 <textarea
@@ -230,6 +234,12 @@ import {
                   <z-icon name="play_arrow" size="sm" />
                   In diesem Lauf direkt weitermachen
                 </button>
+                @if (hasFailedHook(run)) {
+                  <button zBtn="secondary" size="sm" type="button" [loading]="acting()" (click)="skipHook(run.id, firstResumableLayer(run))">
+                    <z-icon name="check" size="sm" />
+                    postHook überspringen &amp; als DONE weiter
+                  </button>
+                }
               </div>
             </form>
           </section>
@@ -578,6 +588,12 @@ import {
                               <button zBtn="primary" size="sm" [loading]="acting()" (click)="retryLayer(run.id, l.id)">
                                 <z-icon name="replay" size="sm" />
                                 {{ exec.status === 'FAILED_HOOK' ? 'Retry mit Fehler-Log' : 'Ebene direkt fortsetzen' }}
+                              </button>
+                            }
+                            @if (exec && exec.status === 'FAILED_HOOK') {
+                              <button zBtn="secondary" size="sm" [loading]="acting()" (click)="skipHook(run.id, l.id)">
+                                <z-icon name="check" size="sm" />
+                                Hook überspringen
                               </button>
                             }
                             @if (exec && (exec.status === 'RUNNING' || exec.status === 'HOOK_RUNNING' || exec.status === 'WAITING_UPSTREAM')) {
@@ -1883,6 +1899,36 @@ export class PipelinesComponent implements OnDestroy {
     const lid = this.firstResumableLayer(run);
     const le = lid ? run.layers?.[lid] : undefined;
     return le?.lastError || run.blockedReason || run.abortReason || '';
+  }
+
+  hasFailedHook(run: PipelineRun): boolean {
+    const lid = this.firstResumableLayer(run);
+    if (lid && run.layers?.[lid]?.status === 'FAILED_HOOK') return true;
+    return Object.values(run.layers ?? {}).some((le) => le?.status === 'FAILED_HOOK');
+  }
+
+  failedHookOutput(run: PipelineRun): string {
+    const lid = this.firstResumableLayer(run);
+    const le = lid ? run.layers?.[lid] : undefined;
+    const out = le?.hookStatus === 'FAILED' ? le?.hookOutput?.trim() ?? '' : '';
+    if (!out) return '';
+    return out.length > 1400 ? out.slice(-1400) : out;
+  }
+
+  async skipHook(runId: string, layerId: string): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    this.acting.set(true);
+    try {
+      const res = await this.api.skipPipelineHook(ws.id, runId, layerId);
+      this.state.upsertPipelineRun(res.run);
+      this.toast.success(`postHook auf ${layerId || 'Ebene'} übersprungen — Pipeline läuft weiter.`);
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Überspringen fehlgeschlagen.';
+      this.toast.error(msg);
+    } finally {
+      this.acting.set(false);
+    }
   }
 
   async continueRun(runId: string, layerId: string): Promise<void> {

@@ -98,6 +98,7 @@ func EnsureWorktree(ctx context.Context, repoPath, worktreeBaseDir, branchPrefix
 	// If worktree already exists from an earlier step/retry in the same run, reuse it cleanly
 	if info, statErr := os.Stat(wtRoot); statErr == nil && info.IsDir() {
 		if _, gErr := runGit(ctx, wtRoot, "rev-parse", "--is-inside-work-tree"); gErr == nil {
+			linkWorktreeDependencies(ctx, repoRoot, wtRoot)
 			res.Reused = true
 			res.Message = fmt.Sprintf("Isolierten Worktree wiederverwendet: %s (Branch %s)", wtRoot, targetBranch)
 			return res, nil
@@ -119,14 +120,50 @@ func EnsureWorktree(ctx context.Context, repoPath, worktreeBaseDir, branchPrefix
 		}
 	}
 
+	linkWorktreeDependencies(ctx, repoRoot, wtRoot)
 	res.Message = fmt.Sprintf("Isolierter Worktree erstellt: %s (Branch %s ab %s)", wtRoot, targetBranch, baseBranch)
 	return res, nil
+}
+
+// linkWorktreeDependencies symlinks gitignored node_modules directories from repoRoot
+// into an isolated worktree so npm/ng/vitest postHooks work immediately without npm ci.
+func linkWorktreeDependencies(ctx context.Context, repoRoot, wtRoot string) {
+	if strings.TrimSpace(repoRoot) == "" || strings.TrimSpace(wtRoot) == "" || filepath.Clean(repoRoot) == filepath.Clean(wtRoot) {
+		return
+	}
+	for _, rel := range []string{"node_modules", filepath.Join("frontend", "node_modules"), filepath.Join("web", "node_modules")} {
+		src := filepath.Join(repoRoot, rel)
+		info, err := os.Stat(src)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		dst := filepath.Join(wtRoot, rel)
+		if _, dstErr := os.Lstat(dst); dstErr == nil {
+			continue
+		}
+		// Only link if the parent directory exists inside the worktree (e.g. frontend/)
+		if parentInfo, pErr := os.Stat(filepath.Dir(dst)); pErr != nil || !parentInfo.IsDir() {
+			continue
+		}
+		// Only link if git ignores this path so git status stays completely clean
+		if _, ignErr := runGit(ctx, wtRoot, "check-ignore", "-q", filepath.ToSlash(rel)); ignErr != nil {
+			continue
+		}
+		_ = os.Symlink(src, dst)
+	}
 }
 
 // RemoveWorktree removes an isolated worktree directory cleanly without touching the main repo.
 func RemoveWorktree(ctx context.Context, repoPath, worktreeRoot string) error {
 	if strings.TrimSpace(worktreeRoot) == "" {
 		return nil
+	}
+	// Unlink any auto-linked dependency symlinks before removal
+	for _, rel := range []string{"node_modules", filepath.Join("frontend", "node_modules"), filepath.Join("web", "node_modules")} {
+		dst := filepath.Join(worktreeRoot, rel)
+		if info, err := os.Lstat(dst); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			_ = os.Remove(dst)
+		}
 	}
 	if _, err := runGit(ctx, repoPath, "worktree", "remove", "--force", worktreeRoot); err != nil {
 		// Fallback removal if git metadata was already pruned

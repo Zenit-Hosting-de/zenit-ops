@@ -230,6 +230,9 @@ func (e *Engine) startLayerLiveMonitor(
 	}
 
 	go func() {
+		defer func() {
+			_ = recover()
+		}()
 		ticker := time.NewTicker(liveMonitorInterval)
 		defer ticker.Stop()
 

@@ -570,6 +570,12 @@ export class ApiService {
     );
   }
 
+  skipPipelineHook(workspaceId: string, runId: string, layerId = ''): Promise<{ run: PipelineRun }> {
+    return firstValueFrom(
+      this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/skip-hook`, { layerId }),
+    );
+  }
+
   getPipelineLive(workspaceId: string, runId: string): Promise<PipelineLiveSnapshot> {
     return firstValueFrom(
       this.http.get<PipelineLiveSnapshot>(`/api/workspaces/${workspaceId}/pipeline/${runId}/live`),

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -82,9 +84,15 @@ func New(deps Dependencies) *Server {
 	return s
 }
 
-// Handler returns the root http.Handler with CORS/security headers.
+// Handler returns the root http.Handler with panic recovery and CORS/security headers.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("[zenit-ops] HTTP panic recovered on %s %s: %v\n%s", r.Method, r.URL.Path, rec, string(debug.Stack()))
+				writeErr(w, http.StatusInternalServerError, fmt.Sprintf("Interner Serverfehler abgefangen (Auto-Recovery): %v", rec))
+			}
+		}()
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		if origin := r.Header.Get("Origin"); origin != "" {
@@ -166,6 +174,7 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/approve", s.handleApprovePipeline)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/respond", s.handleRespondPipeline)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/retry", s.handleRetryPipeline)
+	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/skip-hook", s.handleSkipPipelineHook)
 	api.HandleFunc("GET /api/workspaces/{id}/pipeline/{runId}/live", s.handleGetPipelineLive)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/abort", s.handleAbortPipeline)
 	api.HandleFunc("GET /api/workspaces/{id}/pipeline/{runId}/review", s.handleReviewPipeline)

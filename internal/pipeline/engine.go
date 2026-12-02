@@ -84,10 +84,11 @@ type Engine struct {
 	guardian        *telemetry.Guardian
 	sshStore        *sshclient.Store
 	memoryStore     *memory.Store
-	hookRunner      HookRunner
-	branchEnsurer   BranchEnsurer
-	worktreeEnsurer WorktreeEnsurer
-	prCreator       PRCreator
+	hookRunner       HookRunner
+	customHookRunner bool
+	branchEnsurer    BranchEnsurer
+	worktreeEnsurer  WorktreeEnsurer
+	prCreator        PRCreator
 }
 
 // NewEngine creates a Multi-Layer Pipeline Engine wired to existing Zenit Ops core services.
@@ -132,6 +133,7 @@ func (e *Engine) SetHookRunner(fn HookRunner) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.hookRunner = fn
+	e.customHookRunner = true
 }
 
 // SetBranchEnsurer overrides the git auto-branch helper (primarily for unit tests).
@@ -607,6 +609,97 @@ func (e *Engine) RetryWithNote(workspaceID, runID, layerID, note string) (*Pipel
 	return snap, nil
 }
 
+// SkipFailedHook accepts a layer that already completed its agent session but failed
+// only on postHook (StateFailedHook), marks the hook as SKIPPED, and advances the
+// pipeline (Diff-Gate, downstream triggers, SPOC synthesis) without re-running the LLM.
+func (e *Engine) SkipFailedHook(workspaceID, runID, layerID string) (*PipelineRun, error) {
+	e.mu.Lock()
+	rt, ok := e.runs[runID]
+	if !ok || rt.run.WorkspaceID != workspaceID {
+		e.mu.Unlock()
+		return nil, errors.New("pipeline run not found")
+	}
+
+	if e.store != nil {
+		if latestWS, wsOK := e.store.GetWorkspace(workspaceID); wsOK {
+			rt.workspace = latestWS
+			if rt.layerConfigs == nil {
+				rt.layerConfigs = make(map[string]config.LayerConfig, len(latestWS.Layers))
+			}
+			for _, l := range latestWS.Layers {
+				rt.layerConfigs[l.ID] = l
+			}
+		}
+	}
+
+	targetID := strings.TrimSpace(layerID)
+	if targetID == "" {
+		for _, id := range rt.run.LayerOrder {
+			if rt.run.Layers[id].Status == StateFailedHook {
+				targetID = id
+				break
+			}
+		}
+	}
+	if targetID == "" {
+		e.mu.Unlock()
+		return nil, errors.New("keine Ebene mit fehlgeschlagenem postHook gefunden")
+	}
+	le, exists := rt.run.Layers[targetID]
+	if !exists {
+		e.mu.Unlock()
+		return nil, fmt.Errorf("layer %q not found in run", targetID)
+	}
+	layerCfg, cfgOK := rt.layerConfigs[targetID]
+	if !cfgOK {
+		layerCfg = config.LayerConfig{ID: targetID, Name: le.LayerName, Role: le.Role, Path: le.RepoPath}
+	}
+	layerCfg.PostHook = "" // explicitly skipped
+
+	if rt.ctx == nil || rt.ctx.Err() != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		rt.ctx = ctx
+		rt.cancel = cancel
+	}
+
+	execDir := strings.TrimSpace(le.WorkDir)
+	if execDir == "" {
+		execDir = resolveLayerDir(rt.workspace.Path, layerCfg.Path)
+	}
+	summary := strings.TrimSpace(le.Summary)
+	if summary == "" {
+		summary = "Agenten-Ergebnis übernommen (postHook übersprungen)"
+	}
+
+	le.HookStatus = "SKIPPED"
+	le.LastError = ""
+	rt.run.Status = RunRunning
+	rt.run.FinishedAt = time.Time{}
+	rt.activeCount++
+	prov := le.Provider
+
+	msg := fmt.Sprintf("postHook auf Ebene %s übersprungen — schließe Ebene als DONE ab", le.LayerName)
+	e.transitionLocked(rt, targetID, StateRunning, msg)
+	snap := cloneRun(rt.run)
+	e.mu.Unlock()
+
+	e.emitPipelineEvent(workspaceID, targetID, prov, StateRunning, msg, snap)
+
+	go func() {
+		defer e.onWorkerExit(rt, targetID)
+		defer func() {
+			if rec := recover(); rec != nil {
+				e.failLayer(rt, targetID, StateFailed, RunFailed, fmt.Sprintf("Interner Fehler abgefangen (Auto-Recovery): %v", rec))
+			}
+		}()
+		e.handleDone(rt, layerCfg, execDir, SessionOutcome{
+			Status:  OutcomeDone,
+			Summary: summary,
+		}, nil, false)
+	}()
+	return snap, nil
+}
+
 // Abort immediately cancels the pipeline run and any active agent/hook processes.
 func (e *Engine) Abort(workspaceID, runID string) (*PipelineRun, error) {
 	e.mu.Lock()
@@ -751,6 +844,11 @@ func (e *Engine) onWorkerExit(rt *runRuntime, layerID string) {
 
 func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 	defer e.onWorkerExit(rt, layerID)
+	defer func() {
+		if rec := recover(); rec != nil {
+			e.failLayer(rt, layerID, StateFailed, RunFailed, fmt.Sprintf("Interner Fehler auf Ebene %s abgefangen (Auto-Recovery): %v", layerID, rec))
+		}
+	}()
 
 	e.mu.Lock()
 	if rt.ctx.Err() != nil || rt.run.Status == RunAborted {
@@ -1172,6 +1270,46 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 	}
 
 	if err != nil {
+		if isTransientProviderError(err, outputBuf.String()) && runCtx.Err() == nil {
+			e.mu.Lock()
+			canHeal := le.RetryCount < 2
+			attempt := le.RetryCount + 1
+			e.mu.Unlock()
+			if canHeal {
+				backoff := 5 * time.Second
+				if attempt >= 2 {
+					backoff = 12 * time.Second
+				}
+				healMsg := fmt.Sprintf("Auto-Heal: vorübergehender Provider-Fehler (%v) — starte Versuch %d/2 nach %v neu", err, attempt, backoff)
+				e.mu.Lock()
+				e.transitionLocked(rt, layerID, StateQueued, healMsg)
+				snapHeal := cloneRun(rt.run)
+				e.mu.Unlock()
+				e.emitPipelineEvent(wsID, layerID, providerID, StateQueued, healMsg, snapHeal)
+
+				select {
+				case <-runCtx.Done():
+					e.failLayer(rt, layerID, StateAborted, RunAborted, "Session während Auto-Heal abgebrochen")
+					return
+				case <-time.After(backoff):
+				}
+
+				e.mu.Lock()
+				if rt.ctx.Err() != nil || rt.run.Status == RunAborted {
+					e.mu.Unlock()
+					return
+				}
+				le.RetryCount++
+				rt.activeCount++
+				prevCtx := rt.pendingContext[layerID]
+				prevCtx.PriorErrorReason = fmt.Sprintf("Vorübergehender Provider-Fehler: %v", err)
+				rt.pendingContext[layerID] = prevCtx
+				e.mu.Unlock()
+
+				go e.runLayer(rt, layerID)
+				return
+			}
+		}
 		e.failLayer(rt, layerID, StateFailed, RunFailed, fmt.Sprintf("Agent-Session fehlgeschlagen: %v", err))
 		return
 	}
@@ -1383,69 +1521,138 @@ func (e *Engine) handleDone(
 
 	// Run postHook if configured (enforcing workspace blockedCommands policy first)
 	if strings.TrimSpace(layerCfg.PostHook) != "" && hookFn != nil {
-		pol, polErr := e.store.GetPolicy(wsID)
-		if polErr != nil {
-			pol = config.DefaultPolicy()
-		}
-		if blockErr := config.CheckCommandAllowed(pol, layerCfg.PostHook); blockErr != nil {
-			e.failLayer(rt, layerCfg.ID, StateFailedHook, RunFailed, blockErr.Error())
-			return
-		}
-		e.mu.Lock()
-		le.HookStatus = "RUNNING"
-		e.transitionLocked(rt, layerCfg.ID, StateHookRunning, fmt.Sprintf("Führe postHook aus: %s", layerCfg.PostHook))
-		snapHook := cloneRun(rt.run)
-		e.mu.Unlock()
-		e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateHookRunning, fmt.Sprintf("postHook gestartet: %s", layerCfg.PostHook), snapHook)
+		e.mu.RLock()
+		useCustomHook := e.customHookRunner
+		runID := rt.run.ID
+		spanID := le.SpanID
+		subagentName := le.AgentProfile
+		e.mu.RUnlock()
 
-		hookOut, hookErr := hookFn(runCtx, execDir, layerCfg.PostHook)
-		if errors.Is(hookErr, context.Canceled) || runCtx.Err() != nil {
-			e.failLayer(rt, layerCfg.ID, StateAborted, RunAborted, "postHook abgebrochen")
-			return
+		hookDir := execDir
+		hookCmd := strings.TrimSpace(layerCfg.PostHook)
+		skipHook := false
+		healNote := ""
+
+		if !useCustomHook {
+			healed := resolveAutoHealedHook(execDir, hookCmd)
+			hookDir = healed.Dir
+			hookCmd = healed.Command
+			skipHook = healed.Skip
+			healNote = healed.Reason
 		}
-		if hookErr != nil {
-			fullErr := strings.TrimSpace(hookOut)
-			if fullErr == "" {
-				fullErr = hookErr.Error()
-			}
-			failMsg := fmt.Sprintf("postHook fehlgeschlagen (%s): %v", layerCfg.PostHook, hookErr)
+
+		if skipHook {
 			e.mu.Lock()
-			le.HookStatus = "FAILED"
-			le.HookOutput = fullErr
-			le.LastError = failMsg
-			le.FinishedAt = time.Now().UTC()
-			le.RuntimeSec = le.FinishedAt.Sub(le.StartedAt).Seconds()
+			le.HookStatus = "SKIPPED"
+			le.HookOutput = healNote
+			e.transitionLocked(rt, layerCfg.ID, StateRunning, healNote)
+			snapSkip := cloneRun(rt.run)
+			e.mu.Unlock()
+			e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateRunning, healNote, snapSkip)
+		} else {
+			pol, polErr := e.store.GetPolicy(wsID)
+			if polErr != nil {
+				pol = config.DefaultPolicy()
+			}
+			if blockErr := config.CheckCommandAllowed(pol, hookCmd); blockErr != nil {
+				e.failLayer(rt, layerCfg.ID, StateFailedHook, RunFailed, blockErr.Error())
+				return
+			}
+			startHookMsg := fmt.Sprintf("Führe postHook aus: %s", hookCmd)
+			if healNote != "" {
+				startHookMsg = healNote
+			}
+			e.mu.Lock()
+			le.HookStatus = "RUNNING"
+			le.LastActivityAt = time.Now().UTC()
+			le.LastActivityMsg = "postHook: " + hookCmd
+			e.transitionLocked(rt, layerCfg.ID, StateHookRunning, startHookMsg)
+			snapHook := cloneRun(rt.run)
+			e.mu.Unlock()
+			e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateHookRunning, startHookMsg, snapHook)
 
-			// Optional max 1 auto-retry on hook failure
-			if autoRetry && le.RetryCount == 0 {
-				le.RetryCount++
-				rt.activeCount++
-				rt.pendingContext[layerCfg.ID] = layerInputContext{
-					RetryErrorLog: fullErr,
+			var hookOut string
+			var hookErr error
+			if useCustomHook {
+				hookOut, hookErr = hookFn(runCtx, hookDir, hookCmd)
+			} else {
+				hookOut, hookErr = runStreamingHook(runCtx, hookDir, hookCmd, func(line string, isStderr bool) {
+					evType := bus.EventStdout
+					if isStderr {
+						evType = bus.EventStderr
+					}
+					trimmed := strings.TrimSpace(line)
+					e.mu.Lock()
+					le.LastActivityAt = time.Now().UTC()
+					if len(trimmed) > 140 {
+						le.LastActivityMsg = "postHook: " + trimmed[:140] + "…"
+					} else {
+						le.LastActivityMsg = "postHook: " + trimmed
+					}
+					le.EventCount++
+					appendLayerOutputTailLocked(rt, layerCfg.ID, "[postHook] "+line)
+					e.mu.Unlock()
+					e.bus.Publish(bus.Event{
+						WorkspaceID: wsID,
+						Provider:    prov,
+						AgentName:   "pipeline:" + layerCfg.ID,
+						RunID:       runID,
+						SpanID:      spanID,
+						Subagent:    subagentName,
+						Type:        evType,
+						Message:     "[postHook] " + line,
+						Data:        map[string]any{"pipelineRunId": runID, "layerId": layerCfg.ID, "postHook": true},
+					})
+				})
+			}
+			if errors.Is(hookErr, context.Canceled) || runCtx.Err() != nil {
+				e.failLayer(rt, layerCfg.ID, StateAborted, RunAborted, "postHook abgebrochen")
+				return
+			}
+			if hookErr != nil {
+				fullErr := strings.TrimSpace(hookOut)
+				if fullErr == "" {
+					fullErr = hookErr.Error()
 				}
-				e.transitionLocked(rt, layerCfg.ID, StateQueued, "postHook fehlgeschlagen — automatischer Retry (1/1) mit Fehler-Log")
-				snapRetry := cloneRun(rt.run)
+				failMsg := fmt.Sprintf("postHook fehlgeschlagen (%s): %v", hookCmd, hookErr)
+				e.mu.Lock()
+				le.HookStatus = "FAILED"
+				le.HookOutput = fullErr
+				le.LastError = failMsg
+				le.FinishedAt = time.Now().UTC()
+				le.RuntimeSec = le.FinishedAt.Sub(le.StartedAt).Seconds()
+
+				// Optional max 1 auto-retry on hook failure
+				if autoRetry && le.RetryCount == 0 {
+					le.RetryCount++
+					rt.activeCount++
+					rt.pendingContext[layerCfg.ID] = layerInputContext{
+						RetryErrorLog: fullErr,
+					}
+					e.transitionLocked(rt, layerCfg.ID, StateQueued, "postHook fehlgeschlagen — automatischer Retry (1/1) mit Fehler-Log")
+					snapRetry := cloneRun(rt.run)
+					e.mu.Unlock()
+					e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateQueued, "Auto-Retry (1/1) nach postHook-Fehler", snapRetry)
+					go e.runLayer(rt, layerCfg.ID)
+					return
+				}
+
+				rt.run.Status = RunFailed
+				rt.run.FinishedAt = time.Now().UTC()
+				e.transitionLocked(rt, layerCfg.ID, StateFailedHook, failMsg)
+				refreshActiveLayersLocked(rt)
+				snapFail := cloneRun(rt.run)
 				e.mu.Unlock()
-				e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateQueued, "Auto-Retry (1/1) nach postHook-Fehler", snapRetry)
-				go e.runLayer(rt, layerCfg.ID)
+
+				e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateFailedHook, failMsg, snapFail)
 				return
 			}
 
-			rt.run.Status = RunFailed
-			rt.run.FinishedAt = time.Now().UTC()
-			e.transitionLocked(rt, layerCfg.ID, StateFailedHook, failMsg)
-			refreshActiveLayersLocked(rt)
-			snapFail := cloneRun(rt.run)
+			e.mu.Lock()
+			le.HookStatus = "PASSED"
+			le.HookOutput = truncateText(hookOut, 2000)
 			e.mu.Unlock()
-
-			e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateFailedHook, failMsg, snapFail)
-			return
 		}
-
-		e.mu.Lock()
-		le.HookStatus = "PASSED"
-		le.HookOutput = truncateText(hookOut, 2000)
-		e.mu.Unlock()
 	}
 
 	// Deterministic Zero-LLM Static Diff-Review Gate (secrets, protected paths, debug leftovers)

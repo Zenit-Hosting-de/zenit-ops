@@ -122,6 +122,21 @@ func (s *Server) handleRetryPipeline(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"run": run})
 }
 
+func (s *Server) handleSkipPipelineHook(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	runID := r.PathValue("runId")
+	var body struct {
+		LayerID string `json:"layerId"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	run, err := s.deps.Pipeline.SkipFailedHook(id, runID, body.LayerID)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"run": run})
+}
+
 func (s *Server) handleAbortPipeline(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	runID := r.PathValue("runId")
