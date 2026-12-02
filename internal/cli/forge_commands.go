@@ -87,7 +87,15 @@ func runForgeCommand(args []string, stdout, stderr io.Writer, dataDir string) in
 			fmt.Fprintf(stderr, "Fehler: unbekannte Option für forge: %s\n", first)
 			return 2
 		}
-		fmt.Fprintf(stderr, "Fehler: unbekannter forge-Unterbefehl %q (verfügbar: list, add, remove, test, detect, issues, prs, ci).\n", first)
+		svc, err := gitforge.NewService(resolveDataDir(dataDir))
+		if err != nil {
+			fmt.Fprintf(stderr, "Fehler: Git-Forge-Service konnte nicht initialisiert werden: %v\n", err)
+			return 1
+		}
+		if handled, code := runForgeSyncSubcommand(first, args[1:], stdout, stderr, svc); handled {
+			return code
+		}
+		fmt.Fprintf(stderr, "Fehler: unbekannter forge-Unterbefehl %q (verfügbar: list, add, remove, test, detect, issues, prs, ci, status, fetch, pull, push, tag, changelog, release).\n", first)
 		return 2
 	}
 }
@@ -114,6 +122,7 @@ func printForgeUsage(w io.Writer) {
 	fmt.Fprintln(w, "      GitHub Pull Requests oder GitLab Merge Requests auflisten")
 	fmt.Fprintln(w, "  zenit-ops forge ci [pfad] [--instance <id>] [--limit 15] [--json]")
 	fmt.Fprintln(w, "      GitHub Actions Workflow-Runs oder GitLab CI Pipelines auflisten")
+	fmt.Fprint(w, forgeSyncHelpText())
 	fmt.Fprintln(w, "  zenit-ops forge help")
 	fmt.Fprintln(w, "      Diese Hilfe anzeigen")
 }

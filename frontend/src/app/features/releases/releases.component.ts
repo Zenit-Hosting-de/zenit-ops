@@ -1,23 +1,26 @@
-import { ChangeDetectionStrategy, Component, effect, inject, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  signal,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import {
-  ZBadge,
   ZButton,
-  ZCheckbox,
+  ZEmptyAction,
   ZEmptyState,
   ZIcon,
-  ZInput,
   ZPageHeader,
-  ZPanel,
-  ZPanelActions,
-  ZTable,
-  ZTableContainer,
+  ZSelect,
   ZToast,
 } from 'zenit-ui';
-import { ApiService } from '../../core/api.service';
+import { ForgeApiService } from '../../core/forge-api.service';
+import { DetectedForgeRepo, ForgeInstance } from '../../core/forge.models';
 import { WorkstationStateService } from '../../core/stream.service';
-import { ChecklistItem, ReleasePlan } from '../../core/models';
+import { GitForgeReleaseStudioComponent } from '../git-forge/git-forge-release-studio.component';
 
 @Component({
   selector: 'app-releases',
@@ -25,196 +28,168 @@ import { ChecklistItem, ReleasePlan } from '../../core/models';
     FormsModule,
     RouterLink,
     ZPageHeader,
-    ZPanel,
-    ZPanelActions,
     ZButton,
-    ZBadge,
-    ZCheckbox,
-    ZInput,
-    ZEmptyState,
-    ZTableContainer,
-    ZTable,
     ZIcon,
+    ZSelect,
+    ZEmptyState,
+    ZEmptyAction,
+    GitForgeReleaseStudioComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <z-page-header
-      title="Release-Planung"
-      sub="Git-Tags & Commits seit dem letzten Tag analysieren, Changelog-Entwurf erstellen und Release-Checkliste pflegen"
-    >
-      @if (state.selectedWorkspace(); as ws) {
-        <button zBtn="secondary" size="sm" (click)="loadPlan(ws.id)">Neu einlesen</button>
-        <button zBtn="primary" size="sm" [loading]="refining()" (click)="refineWithAI(ws.id)">
-          <z-icon name="auto_awesome" size="sm" />
-          Per KI verfeinern ({{ state.activeProvider() }})
-        </button>
-      }
-    </z-page-header>
-
-    @if (!state.selectedWorkspace()) {
-      <z-empty-state title="Kein Workspace gewählt">
-        Wähle in der Seitenleiste ein Git-Repository aus, um Tags und Commits für das nächste Release zu analysieren.
-        <a zBtn="primary" routerLink="/repos" zEmptyAction>Repos verwalten</a>
-      </z-empty-state>
-    } @else if (plan(); as p) {
-      <div class="ops-grid-2">
-        <div class="z-stack">
-          <z-panel title="Release-Notes & Changelog-Entwurf">
-            <div class="z-cluster" zPanelActions>
-              <z-badge status="neutral">Letzter Tag: {{ p.latestTag || 'keiner' }}</z-badge>
-              <z-badge status="info">Vorschlag: {{ p.suggestedNext }}</z-badge>
-            </div>
-            <div class="z-stack">
-              <textarea
-                zInput
-                class="ops-editor"
-                [ngModel]="draftText()"
-                (ngModelChange)="draftText.set($event)"
-              ></textarea>
-              <div class="z-cluster">
-                <button zBtn="secondary" size="sm" (click)="copyDraft()">Markdown kopieren</button>
-              </div>
-            </div>
-          </z-panel>
-
-          <z-panel [title]="'Commits seit ' + (p.latestTag || 'Repository-Start') + ' (' + p.commits.length + ')'">
-            <z-table-container ariaLabel="Commits seit letztem Tag">
-              <table zTable>
-                <thead>
-                  <tr>
-                    <th>Hash</th>
-                    <th>Nachricht</th>
-                    <th>Autor</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  @if (p.commits.length === 0) {
-                    <tr>
-                      <td colspan="3" class="z-muted">Keine neuen Commits seit dem letzten Tag.</td>
-                    </tr>
-                  } @else {
-                    @for (c of p.commits; track c.hash) {
-                      <tr>
-                        <td class="z-mono">{{ c.short }}</td>
-                        <td>{{ c.subject }}</td>
-                        <td class="z-muted">{{ c.author }}</td>
-                      </tr>
-                    }
-                  }
-                </tbody>
-              </table>
-            </z-table-container>
-          </z-panel>
-        </div>
-
-        <div class="z-stack">
-          <z-panel title="Release-Checkliste">
-            <button zBtn="primary" size="sm" zPanelActions (click)="saveChecklist()">Speichern</button>
-            <div class="ops-check-list">
-              @for (item of checklist(); track item.id; let i = $index) {
-                <div class="ops-check-row">
-                  <div class="z-cluster">
-                    <z-checkbox
-                      [checked]="item.done"
-                      (checkedChange)="toggleItem(i, $event)"
-                      [ariaLabel]="item.label"
-                    />
-                    <span class="body-sm">{{ item.label }}</span>
-                  </div>
-                  @if (item.done) {
-                    <z-badge status="success">Erledigt</z-badge>
-                  } @else {
-                    <z-badge status="neutral">Offen</z-badge>
-                  }
-                </div>
+    <div class="ops-page">
+      <z-page-header
+        title="Release-Planung &amp; Publishing"
+        sub="Git-Tags, SemVer-Vorschläge, Conventional-Commits-Changelog, CHANGELOG.md &amp; 1-Klick GitHub-/GitLab-Release mit Token-Push"
+      >
+        @if (layerOptions().length > 0) {
+          <z-select>
+            <select
+              aria-label="Layer auswählen"
+              [ngModel]="selectedLayerId()"
+              (ngModelChange)="onLayerChange($event)"
+            >
+              @for (opt of layerOptions(); track opt.id) {
+                <option [value]="opt.id">{{ opt.label }}</option>
               }
-            </div>
-          </z-panel>
+            </select>
+          </z-select>
+        }
 
-          <z-panel title="Vorhandene Git-Tags">
-            @if (p.tags.length === 0) {
-              <p class="body-sm z-muted" style="margin: 0;">Noch keine Git-Tags in diesem Repository.</p>
-            } @else {
-              <div class="z-cluster">
-                @for (tag of p.tags; track tag) {
-                  <z-badge status="neutral">{{ tag }}</z-badge>
-                }
-              </div>
-            }
-          </z-panel>
-        </div>
-      </div>
-    }
+        <a zBtn="secondary" size="sm" routerLink="/git-forge">
+          <z-icon name="hub" size="sm" />
+          GitHub &amp; GitLab
+        </a>
+      </z-page-header>
+
+      @if (state.selectedWorkspace(); as ws) {
+        <app-git-forge-release-studio
+          [workspaceId]="ws.id"
+          [layerId]="selectedLayerId()"
+          [instances]="instances()"
+          [detected]="activeDetected()"
+        />
+      } @else {
+        <z-empty-state title="Kein Workspace gewählt">
+          Wähle in der Seitenleiste ein Git-Repository aus, um Git-Tags, SemVer-Vorschläge,
+          Changelog-Entwürfe und GitHub-/GitLab-Releases zu verwalten.
+          <div class="z-cluster" zEmptyAction>
+            <a zBtn="primary" routerLink="/repos">Repos verwalten</a>
+            <a zBtn="secondary" routerLink="/git-forge">
+              <z-icon name="hub" size="sm" />
+              GitHub &amp; GitLab
+            </a>
+          </div>
+        </z-empty-state>
+      }
+    </div>
   `,
 })
 export class ReleasesComponent {
   readonly state = inject(WorkstationStateService);
-  private readonly api = inject(ApiService);
+  private readonly forgeApi = inject(ForgeApiService);
   private readonly toast = inject(ZToast);
 
-  readonly plan = signal<ReleasePlan | null>(null);
-  readonly draftText = signal<string>('');
-  readonly checklist = signal<ChecklistItem[]>([]);
-  readonly refining = signal<boolean>(false);
+  readonly instances = signal<ForgeInstance[]>([]);
+  readonly detectedRepos = signal<DetectedForgeRepo[]>([]);
+  readonly selectedLayerId = signal<string>('');
+
+  readonly layerOptions = computed<Array<{ id: string; label: string }>>(() => {
+    const ws = this.state.selectedWorkspace();
+    const detected = this.detectedRepos();
+
+    if (ws?.layers && ws.layers.length > 0) {
+      return ws.layers.map((layer) => ({
+        id: layer.id,
+        label: layer.role ? `${layer.name} (${layer.role})` : layer.name,
+      }));
+    }
+
+    if (detected.length > 1) {
+      return detected.map((d) => ({
+        id: d.layerId ?? '',
+        label: d.layerName || d.layerId || d.fullPath || d.repoPath,
+      }));
+    }
+
+    return [];
+  });
+
+  readonly activeDetected = computed<DetectedForgeRepo | null>(() => {
+    const list = this.detectedRepos();
+    if (list.length === 0) return null;
+    const layerId = this.selectedLayerId();
+    if (layerId) {
+      return list.find((item) => item.layerId === layerId) ?? list[0];
+    }
+    return list[0];
+  });
+
+  private instancesLoaded = false;
+  private lastWorkspaceId = '';
 
   constructor() {
     effect(() => {
+      if (!this.instancesLoaded) {
+        this.instancesLoaded = true;
+        void this.loadInstances();
+      }
+
       const ws = this.state.selectedWorkspace();
-      if (ws) {
-        void this.loadPlan(ws.id);
-      } else {
-        this.plan.set(null);
+      const wsId = ws?.id ?? '';
+      if (wsId === this.lastWorkspaceId) {
+        return;
+      }
+      this.lastWorkspaceId = wsId;
+      this.selectedLayerId.set(ws?.layers?.[0]?.id ?? '');
+      this.detectedRepos.set([]);
+
+      if (wsId) {
+        void this.detectWorkspace(wsId);
       }
     });
   }
 
-  async loadPlan(workspaceId: string): Promise<void> {
-    try {
-      const p = await this.api.getReleasePlan(workspaceId);
-      this.plan.set(p);
-      this.draftText.set(p.draftMarkdown);
-      this.checklist.set(p.checklist.map((i) => ({ ...i })));
-    } catch {
-      this.toast.error('Release-Plan konnte nicht geladen werden.');
-    }
+  onLayerChange(layerId: string): void {
+    this.selectedLayerId.set(layerId);
   }
 
-  toggleItem(index: number, checked: boolean): void {
-    this.checklist.update((items) =>
-      items.map((item, idx) => (idx === index ? { ...item, done: checked } : item)),
-    );
-  }
-
-  async saveChecklist(): Promise<void> {
-    const ws = this.state.selectedWorkspace();
-    if (!ws) return;
+  private async loadInstances(): Promise<void> {
     try {
-      await this.api.updateReleaseChecklist(ws.id, this.checklist());
-      this.toast.success('Release-Checkliste gespeichert.');
-    } catch {
-      this.toast.error('Checkliste konnte nicht gespeichert werden.');
-    }
-  }
-
-  async refineWithAI(workspaceId: string): Promise<void> {
-    this.refining.set(true);
-    try {
-      await this.api.refineReleaseNotes(workspaceId, this.state.activeProvider());
-      this.toast.success('KI-Verfeinerung in Mission Control gestartet — Ergebnis erscheint im Live-Stream.');
+      const res = await this.forgeApi.listInstances();
+      this.instances.set(res.instances ?? []);
     } catch (err: unknown) {
-      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'KI-Verfeinerung fehlgeschlagen.';
-      this.toast.error(msg);
-    } finally {
-      this.refining.set(false);
+      this.toast.error(this.extractError(err, 'Forge-Instanzen konnten nicht geladen werden.'));
     }
   }
 
-  async copyDraft(): Promise<void> {
+  private async detectWorkspace(workspaceId: string): Promise<void> {
+    if (!workspaceId) return;
     try {
-      await navigator.clipboard.writeText(this.draftText());
-      this.toast.success('Markdown in Zwischenablage kopiert.');
-    } catch {
-      this.toast.show('Kopieren nicht verfügbar.');
+      const res = await this.forgeApi.detectWorkspace(workspaceId);
+      if (this.state.selectedWorkspace()?.id !== workspaceId) {
+        return;
+      }
+      const repos = res.repos ?? [];
+      this.detectedRepos.set(repos);
+
+      const currentLayer = this.selectedLayerId();
+      if (
+        repos.length > 0 &&
+        (!currentLayer || !repos.some((r) => (r.layerId ?? '') === currentLayer))
+      ) {
+        this.selectedLayerId.set(repos[0].layerId ?? '');
+      }
+    } catch (err: unknown) {
+      if (this.state.selectedWorkspace()?.id !== workspaceId) {
+        return;
+      }
+      this.toast.error(this.extractError(err, 'Forge-Erkennung für den Workspace fehlgeschlagen.'));
     }
+  }
+
+  private extractError(err: unknown, fallback: string): string {
+    const record = err as { error?: { error?: string; message?: string }; message?: string } | null;
+    return record?.error?.error || record?.error?.message || record?.message || fallback;
   }
 }

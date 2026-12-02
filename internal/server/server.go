@@ -215,6 +215,16 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/forge/pipelines/{pipelineId}/debug", s.handleWorkspaceForgeDebugPipeline)
 	api.HandleFunc("GET /api/workspaces/{id}/forge/releases", s.handleWorkspaceForgeReleases)
 	api.HandleFunc("POST /api/workspaces/{id}/forge/releases", s.handleWorkspaceForgeCreateRelease)
+	api.HandleFunc("GET /api/workspaces/{id}/forge/sync/status", s.handleWorkspaceForgeSyncStatus)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/sync/fetch", s.handleWorkspaceForgeFetch)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/sync/pull", s.handleWorkspaceForgePull)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/sync/push", s.handleWorkspaceForgePush)
+	api.HandleFunc("GET /api/workspaces/{id}/forge/branches", s.handleWorkspaceForgeBranches)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/branches/switch", s.handleWorkspaceForgeSwitchBranch)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/tags", s.handleWorkspaceForgeCreateTag)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/releases/changelog", s.handleWorkspaceForgeChangelog)
+	api.HandleFunc("GET /api/workspaces/{id}/forge/releases/plan", s.handleWorkspaceForgeUnifiedReleasePlan)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/releases/publish", s.handleWorkspaceForgePublishRelease)
 
 	// Workspace Persistent Memory (.agent/memory.md & LTM), Blueprints, Tasks, Code Search & Scoped Agent SSH Access
 	api.HandleFunc("GET /api/workspaces/{id}/export", s.handleExportWorkspace)
@@ -822,7 +832,39 @@ func (s *Server) handleGitPull(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "workspace not found")
 		return
 	}
-	res, err := gitops.Pull(r.Context(), ws.Path)
+	var body struct {
+		LayerID       string `json:"layerId"`
+		InstanceID    string `json:"instanceId"`
+		Remote        string `json:"remote"`
+		Branch        string `json:"branch"`
+		Rebase        bool   `json:"rebase"`
+		Autostash     bool   `json:"autostash"`
+		UseTokenHTTPS bool   `json:"useTokenHttps"`
+	}
+	_ = decodeForgeJSON(r, &body, true)
+	targetPath := ws.Path
+	if lid := strings.TrimSpace(body.LayerID); lid != "" {
+		if layer, found := findLayer(ws, lid); found {
+			targetPath = resolveWorkspaceLayerPath(ws.Path, layer.Path)
+		}
+	}
+	if s.deps.Forge != nil {
+		syncRes, err := s.deps.Forge.Pull(r.Context(), targetPath, gitforge.GitPullRequest{
+			InstanceID:    body.InstanceID,
+			Remote:        body.Remote,
+			Branch:        body.Branch,
+			Rebase:        body.Rebase,
+			Autostash:     body.Autostash,
+			UseTokenHTTPS: body.UseTokenHTTPS,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, syncRes)
+			return
+		}
+		writeJSON(w, http.StatusOK, syncRes)
+		return
+	}
+	res, err := gitops.Pull(r.Context(), targetPath)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, res)
 		return
@@ -836,7 +878,43 @@ func (s *Server) handleGitPush(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "workspace not found")
 		return
 	}
-	res, err := gitops.Push(r.Context(), ws.Path)
+	var body struct {
+		LayerID        string `json:"layerId"`
+		InstanceID     string `json:"instanceId"`
+		Remote         string `json:"remote"`
+		Branch         string `json:"branch"`
+		CommitMessage  string `json:"commitMessage"`
+		SetUpstream    bool   `json:"setUpstream"`
+		PushTags       bool   `json:"pushTags"`
+		ForceWithLease bool   `json:"forceWithLease"`
+		UseTokenHTTPS  bool   `json:"useTokenHttps"`
+	}
+	_ = decodeForgeJSON(r, &body, true)
+	targetPath := ws.Path
+	if lid := strings.TrimSpace(body.LayerID); lid != "" {
+		if layer, found := findLayer(ws, lid); found {
+			targetPath = resolveWorkspaceLayerPath(ws.Path, layer.Path)
+		}
+	}
+	if s.deps.Forge != nil {
+		syncRes, err := s.deps.Forge.Push(r.Context(), targetPath, gitforge.GitPushRequest{
+			InstanceID:     body.InstanceID,
+			Remote:         body.Remote,
+			Branch:         body.Branch,
+			CommitMessage:  body.CommitMessage,
+			SetUpstream:    body.SetUpstream,
+			PushTags:       body.PushTags,
+			ForceWithLease: body.ForceWithLease,
+			UseTokenHTTPS:  body.UseTokenHTTPS,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, syncRes)
+			return
+		}
+		writeJSON(w, http.StatusOK, syncRes)
+		return
+	}
+	res, err := gitops.Push(r.Context(), targetPath)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, res)
 		return

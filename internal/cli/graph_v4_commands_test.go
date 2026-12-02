@@ -288,7 +288,7 @@ func TestRun_GraphV4HelpDocumentsCommandsAnd43Tools(t *testing.T) {
 		"zenit-ops graph-query",
 		"zenit-ops graph-contracts",
 		"zenit-ops graph-plan",
-		"61 Tools",
+		"64 Tools",
 		"Graph Intelligence v2",
 		"Graph Intelligence v2/v3/v4",
 	} {

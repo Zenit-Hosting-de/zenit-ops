@@ -757,9 +757,10 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       Verwaltet isolierte Git-Worktree-Sandboxes für parallele KI-Agenten
       (listet Status/Dirty-Counts, erstellt neue Worktrees, bereinigt alte).
 
-  zenit-ops forge [list|add|remove|test|detect|issues|prs|ci] [optionen]
+  zenit-ops forge [list|add|remove|test|detect|issues|prs|ci|status|fetch|pull|push|tag|changelog|release] [optionen]
       Vollständige GitHub (github.com + GitHub Enterprise) & GitLab (gitlab.com
-      + Custom Self-Hosted Instances) Integration inkl. Issues, PRs/MRs & CI/CD.
+      + Custom Self-Hosted Instances) Integration inkl. Token-Pull/Push, Tags,
+      Changelog & 1-Klick-Release-Publishing.
 
   zenit-ops api-routes [pfad] [--method GET|POST|...] [--filter <text>]
       Erkennt HTTP-API-Routen statisch im Workspace (Go, Express, NestJS,
@@ -772,11 +773,11 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       Note (A–F), Kennzahlen sowie Findings mit CSS-Selektoren an.
 
   zenit-ops mcp [--workspace <pfad>]
-      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (61 Tools für
+      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (64 Tools für
       Code-Graph & Graph Intelligence v2/v3/v4/v5, GitHub & GitLab Custom
-      Instances, Subagent-Orchestrierung, Langzeit-Speicher, Handoffs, Kanban,
-      Browser-QA & Audit, API-Studio, KI-Umgebung & Migration, DevStack,
-      Git-Worktrees & Secret-Hygiene).
+      Instances inkl. Token-Sync & Release-Publishing, Subagent-Orchestrierung,
+      Langzeit-Speicher, Handoffs, Kanban, Browser-QA & Audit, API-Studio,
+      KI-Umgebung & Migration, DevStack, Git-Worktrees & Secret-Hygiene).
 
   zenit-ops mcp-config [pfad] [--client antigravity|claude-code|codex|gemini-cli|cursor]
       Gibt fertige MCP-Konfigurations-Snippets zum Einfügen aus.

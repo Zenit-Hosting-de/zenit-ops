@@ -1045,9 +1045,10 @@ func init() {
 	toolCatalog = append(toolCatalog, graphV5Tools()...)
 	toolCatalog = append(toolCatalog, subagentTools()...)
 	toolCatalog = append(toolCatalog, forgeTools()...)
+	toolCatalog = append(toolCatalog, forgeSyncTools()...)
 }
 
-// Catalog returns metadata for all 61 native Zenit Ops MCP tools.
+// Catalog returns metadata for all 64 native Zenit Ops MCP tools.
 func Catalog() []ToolInfo {
 	out := make([]ToolInfo, len(toolCatalog))
 	for i, def := range toolCatalog {
@@ -1658,6 +1659,9 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 		return s.toolPipelineStart(ctx, rawArgs)
 	default:
 		if res, ok := s.callForgeTool(ctx, name, rawArgs); ok {
+			return res
+		}
+		if res, ok := s.callForgeSyncTool(ctx, name, rawArgs); ok {
 			return res
 		}
 		return toolError(fmt.Sprintf("Unbekanntes Tool: %s", name))

@@ -43,6 +43,8 @@ import {
 } from '../../core/forge.models';
 import { WorkstationStateService } from '../../core/stream.service';
 import { GitForgeCiReposComponent } from './git-forge-ci-repos.component';
+import { GitForgeReleaseStudioComponent } from './git-forge-release-studio.component';
+import { GitForgeSyncComponent } from './git-forge-sync.component';
 
 type ForgeStateFilter = 'open' | 'closed' | 'all';
 type MergeMethod = 'merge' | 'squash' | 'rebase';
@@ -71,6 +73,8 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
     ZEmptyState,
     ZEmptyAction,
     GitForgeCiReposComponent,
+    GitForgeSyncComponent,
+    GitForgeReleaseStudioComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
@@ -1207,8 +1211,46 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
           </div>
         </z-tab-panel>
 
-        <!-- TAB 5: Remote-Repos & Releases -->
-        <z-tab-panel value="repos" label="Remote-Repos &amp; Releases">
+        <!-- TAB 5: Git Sync (Pull / Push / Branches / Tags mit Token) -->
+        <z-tab-panel value="sync" label="Git Sync (Pull &amp; Push)">
+          <div class="forge-tab-body">
+            @if (state.selectedWorkspace(); as ws) {
+              <app-git-forge-sync
+                [workspaceId]="ws.id"
+                [layerId]="selectedLayerId()"
+                [instances]="instances()"
+                [detected]="activeDetected()"
+              />
+            } @else {
+              <z-empty-state title="Kein Workspace gewählt">
+                Wähle links ein Git-Repository aus, um mit deinem GitHub-/GitLab-Token zu fetchen, pullen, pushen und Branches/Tags zu verwalten.
+                <a zBtn="primary" routerLink="/repos" zEmptyAction>Repos verwalten</a>
+              </z-empty-state>
+            }
+          </div>
+        </z-tab-panel>
+
+        <!-- TAB 6: Release-Planung, Tags & Changelog -->
+        <z-tab-panel value="release-studio" label="Release-Planung &amp; Changelog">
+          <div class="forge-tab-body">
+            @if (state.selectedWorkspace(); as ws) {
+              <app-git-forge-release-studio
+                [workspaceId]="ws.id"
+                [layerId]="selectedLayerId()"
+                [instances]="instances()"
+                [detected]="activeDetected()"
+              />
+            } @else {
+              <z-empty-state title="Kein Workspace gewählt">
+                Wähle links ein Git-Repository aus, um SemVer-Tags, Conventional-Commits-Changelogs und GitHub-/GitLab-Releases in 1 Klick zu veröffentlichen.
+                <a zBtn="primary" routerLink="/repos" zEmptyAction>Repos verwalten</a>
+              </z-empty-state>
+            }
+          </div>
+        </z-tab-panel>
+
+        <!-- TAB 7: Remote-Repos & Klonen -->
+        <z-tab-panel value="repos" label="Remote-Repos &amp; Klonen">
           <div class="forge-tab-body">
             <app-git-forge-ci-repos
               mode="repos-releases"
