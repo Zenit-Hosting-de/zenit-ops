@@ -42,6 +42,10 @@ func (s *Server) handleBrowserNavigate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json payload")
 		return
 	}
+	if err := s.validateSSRFTargetURL(r, body.URL); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if body.ViewportWidth > 0 && body.ViewportHeight > 0 {
 		if err := mgr.SetViewport(r.Context(), body.ViewportWidth, body.ViewportHeight); err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())

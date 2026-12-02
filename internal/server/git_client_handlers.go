@@ -16,7 +16,15 @@ import (
 // resolveWorkspaceRepoTarget; when Forge is absent pure local Git operations still work.
 func (s *Server) resolveWorkspaceGitTarget(w http.ResponseWriter, r *http.Request, layerID string) (*workspaceRepoTarget, bool) {
 	if s != nil && s.deps.Forge != nil && s.deps.Forge.Store() != nil {
-		return s.resolveWorkspaceRepoTarget(w, r, layerID)
+		target, ok := s.resolveWorkspaceRepoTarget(w, r, layerID)
+		if !ok {
+			return nil, false
+		}
+		if s.isRestrictedBrowsePathOrTarget(target.repoPath) {
+			writeErr(w, http.StatusForbidden, "access denied: protected path")
+			return nil, false
+		}
+		return target, true
 	}
 	if s == nil || s.deps.Store == nil {
 		writeErr(w, http.StatusServiceUnavailable, "workspace store not available")
@@ -49,6 +57,11 @@ func (s *Server) resolveWorkspaceGitTarget(w http.ResponseWriter, r *http.Reques
 			writeErr(w, http.StatusNotFound, "layer not found")
 			return nil, false
 		}
+	}
+
+	if s.isRestrictedBrowsePathOrTarget(targetPath) {
+		writeErr(w, http.StatusForbidden, "access denied: protected path")
+		return nil, false
 	}
 
 	return &workspaceRepoTarget{
@@ -109,6 +122,14 @@ func (s *Server) handleGitCloneAdvanced(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, "cloneUrl is required")
 		return
 	}
+	if td := strings.TrimSpace(req.TargetDir); td != "" {
+		if absTD, err := filepath.Abs(td); err == nil {
+			if s.isRestrictedBrowsePathOrTarget(absTD) || (strings.TrimSpace(req.FolderName) != "" && s.isRestrictedBrowsePathOrTarget(filepath.Join(absTD, req.FolderName))) {
+				writeErr(w, http.StatusForbidden, "access denied: protected destination path")
+				return
+			}
+		}
+	}
 
 	cloneRes, err := s.deps.Forge.CloneAdvanced(r.Context(), req)
 	if err != nil {
@@ -155,6 +176,12 @@ func (s *Server) handleGitInitRepo(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.FolderName) == "" {
 		writeErr(w, http.StatusBadRequest, "folderName is required")
 		return
+	}
+	if absParent, err := filepath.Abs(strings.TrimSpace(req.ParentDir)); err == nil {
+		if s.isRestrictedBrowsePathOrTarget(absParent) || s.isRestrictedBrowsePathOrTarget(filepath.Join(absParent, req.FolderName)) {
+			writeErr(w, http.StatusForbidden, "access denied: protected destination path")
+			return
+		}
 	}
 
 	res, err := gitops.InitRepository(r.Context(), req)
@@ -334,14 +361,30 @@ func (s *Server) handleGitClientCommit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var pushResult *gitforge.GitSyncResult
-	if body.Push && s.deps.Forge != nil {
-		pr, pushErr := s.deps.Forge.Push(r.Context(), target.repoPath, gitforge.GitPushRequest{
-			InstanceID:    firstNonEmptyTrimmed(body.InstanceID, r.URL.Query().Get("instanceId")),
-			Remote:        strings.TrimSpace(body.Remote),
-			Branch:        strings.TrimSpace(body.Branch),
-			SetUpstream:   body.SetUpstream,
-			UseTokenHTTPS: body.UseTokenHTTPS,
-		})
+	if body.Push {
+		var (
+			pr      gitforge.GitSyncResult
+			pushErr error
+		)
+		if s.deps.Forge != nil {
+			pr, pushErr = s.deps.Forge.Push(r.Context(), target.repoPath, gitforge.GitPushRequest{
+				InstanceID:    firstNonEmptyTrimmed(body.InstanceID, r.URL.Query().Get("instanceId")),
+				Remote:        strings.TrimSpace(body.Remote),
+				Branch:        strings.TrimSpace(body.Branch),
+				SetUpstream:   body.SetUpstream,
+				UseTokenHTTPS: body.UseTokenHTTPS,
+			})
+		} else {
+			ar, err := gitops.Push(r.Context(), target.repoPath)
+			pushErr = err
+			pr = gitforge.GitSyncResult{
+				OK:        err == nil && ar.Success,
+				Operation: "push",
+				Remote:    strings.TrimSpace(body.Remote),
+				Branch:    strings.TrimSpace(body.Branch),
+				Output:    ar.Output,
+			}
+		}
 		if pr.Operation == "" {
 			pr.Operation = "push"
 		}

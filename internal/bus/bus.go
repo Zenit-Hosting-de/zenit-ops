@@ -43,9 +43,41 @@ type Event struct {
 }
 
 type subscriber struct {
+	mu          sync.Mutex
+	closed      bool
 	id          string
 	workspaceID string // empty means all workspaces
 	ch          chan Event
+}
+
+func (s *subscriber) send(ev Event) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	select {
+	case s.ch <- ev:
+	default:
+		// Drop oldest event for slow subscriber instead of blocking the bus
+		select {
+		case <-s.ch:
+		default:
+		}
+		select {
+		case s.ch <- ev:
+		default:
+		}
+	}
+}
+
+func (s *subscriber) close() {
+	s.mu.Lock()
+	if !s.closed {
+		s.closed = true
+		close(s.ch)
+	}
+	s.mu.Unlock()
 }
 
 // Bus is the central typed event broker with live pub/sub and JSONL log persistence.
@@ -117,19 +149,7 @@ func (b *Bus) Publish(ev Event) Event {
 
 	// Non-blocking broadcast to live subscribers
 	for _, s := range subs {
-		select {
-		case s.ch <- ev:
-		default:
-			// Drop oldest event for slow subscriber instead of blocking the bus
-			select {
-			case <-s.ch:
-			default:
-			}
-			select {
-			case s.ch <- ev:
-			default:
-			}
-		}
+		s.send(ev)
 	}
 
 	return ev
@@ -149,11 +169,14 @@ func (b *Bus) Subscribe(workspaceID string) (<-chan Event, func()) {
 
 	unsub := func() {
 		b.mu.Lock()
-		if existing, ok := b.subscribers[sub.id]; ok {
+		existing, ok := b.subscribers[sub.id]
+		if ok {
 			delete(b.subscribers, sub.id)
-			close(existing.ch)
 		}
 		b.mu.Unlock()
+		if ok {
+			existing.close()
+		}
 	}
 	return sub.ch, unsub
 }

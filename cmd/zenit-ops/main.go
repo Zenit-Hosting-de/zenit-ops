@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/apistudio"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/browser"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/cli"
@@ -235,6 +236,11 @@ func main() {
 	lanIP := server.DetectLANIP()
 	localURL := fmt.Sprintf("http://127.0.0.1:%d", *port)
 	lanURL := fmt.Sprintf("http://%s:%d", lanIP, *port)
+	apistudio.RegisterSelfListenAddr(localURL)
+	apistudio.RegisterSelfListenAddr(lanURL)
+	browser.RegisterSelfListenAddr(localURL)
+	browser.RegisterSelfListenAddr(lanURL)
+	browserMgr.SetSelfListenAddr(localURL)
 
 	srv := server.New(server.Dependencies{
 		Version:     version,
@@ -268,6 +274,8 @@ func main() {
 		Addr:              fmt.Sprintf("%s:%d", *host, *port),
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20, // 1 MiB
 	}
 
 	_ = daemon.WritePID(dataDir, os.Getpid())

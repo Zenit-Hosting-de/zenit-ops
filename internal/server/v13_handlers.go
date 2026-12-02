@@ -2,8 +2,12 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
+	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/apistudio"
@@ -14,6 +18,157 @@ import (
 )
 
 // --- v1.3.0: API Studio, Browser Page Audit & Team Blueprint Snapshots ---
+
+var (
+	awsIPv6IMDSAddr   = netip.MustParseAddr("fd00:ec2::254")
+	alibabaIMDSv4Addr = netip.MustParseAddr("100.100.100.200")
+)
+
+func isObfuscatedNumericHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	lower := strings.ToLower(host)
+	// Reject single-label pure decimal or hex IP encodings (e.g. 2852039166, 0xa9fea9fe).
+	if strings.HasPrefix(lower, "0x") {
+		if _, err := strconv.ParseUint(lower[2:], 16, 64); err == nil {
+			return true
+		}
+	}
+	allDigits := true
+	for _, r := range lower {
+		if r < '0' || r > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return true
+	}
+	// Reject dotted numeric forms with octal/hex components (e.g. 0251.0376.0251.0376 or 0xa9.0xfe.0xa9.0xfe).
+	parts := strings.Split(lower, ".")
+	if len(parts) >= 2 && len(parts) <= 4 {
+		allNumLike := true
+		hasObfuscation := false
+		for _, p := range parts {
+			if p == "" {
+				allNumLike = false
+				break
+			}
+			if strings.HasPrefix(p, "0x") {
+				if _, err := strconv.ParseUint(p[2:], 16, 32); err == nil {
+					hasObfuscation = true
+					continue
+				}
+				allNumLike = false
+				break
+			}
+			if len(p) > 1 && p[0] == '0' {
+				hasObfuscation = true
+			}
+			if _, err := strconv.ParseUint(p, 10, 32); err != nil {
+				allNumLike = false
+				break
+			}
+		}
+		if allNumLike && (hasObfuscation || len(parts) < 4) {
+			return true
+		}
+	}
+	return false
+}
+
+// validateSSRFTargetURL validates URL parameters accepted by API Studio and Browser Audit handlers.
+// It allows local dev servers on other ports while blocking non-http(s) schemes, cloud metadata /
+// link-local endpoints, and self-SSRF loops targeting Zenit Ops's own listen host:port.
+func (s *Server) validateSSRFTargetURL(r *http.Request, rawURL string) error {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return errors.New("url is required")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return fmt.Errorf("invalid url: %w", err)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return errors.New("blocked: only http and https URLs are allowed")
+	}
+	if strings.TrimSpace(u.Host) == "" {
+		return errors.New("invalid url: host is required")
+	}
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	if host == "" {
+		return errors.New("invalid url: hostname is required")
+	}
+
+	// Block known cloud metadata hostnames.
+	switch host {
+	case "metadata.google.internal", "metadata.goog", "metadata", "instance-data", "metadata.azure.internal":
+		return errors.New("blocked: cloud metadata endpoint is not allowed")
+	}
+	if strings.HasSuffix(host, ".metadata.google.internal") {
+		return errors.New("blocked: cloud metadata endpoint is not allowed")
+	}
+
+	// Block link-local (169.254.0.0/16, fe80::/10), cloud IMDS IPs (fd00:ec2::254, 100.100.100.200),
+	// and unspecified addresses (0.0.0.0, ::), including IPv4-mapped IPv6 forms.
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr == awsIPv6IMDSAddr || addr == alibabaIMDSv4Addr {
+			return errors.New("blocked: link-local and cloud metadata addresses are not allowed")
+		}
+		if addr.IsUnspecified() {
+			return errors.New("blocked: unspecified bind address is not allowed")
+		}
+	} else if isObfuscatedNumericHost(host) {
+		return errors.New("blocked: non-standard numeric IP host is not allowed")
+	}
+
+	// Prevent self-SSRF loops targeting Zenit Ops's own host:port.
+	targetPort := effectivePort(scheme, u.Port())
+	lanURL := ""
+	localURL := ""
+	configuredPort := 0
+	if s != nil {
+		lanURL = s.deps.LANURL
+		localURL = s.deps.LocalURL
+		configuredPort = s.deps.Port
+	}
+
+	var reqHost, reqPort string
+	var hasExplicitReqPort bool
+	if r != nil && strings.TrimSpace(r.Host) != "" {
+		reqHost, reqPort, hasExplicitReqPort = parseHostPort(r.Host, r.TLS != nil)
+		if reqHost != "" && host == reqHost && targetPort == reqPort {
+			return errors.New("blocked: target URL must not point to Zenit Ops itself")
+		}
+	}
+
+	for _, rawCfg := range []string{localURL, lanURL} {
+		if cfgURL, err := url.Parse(strings.TrimSpace(rawCfg)); err == nil && cfgURL.Host != "" {
+			cfgHost := strings.ToLower(strings.TrimSpace(cfgURL.Hostname()))
+			cfgPort := effectivePort(cfgURL.Scheme, cfgURL.Port())
+			if cfgHost != "" && host == cfgHost && targetPort == cfgPort {
+				return errors.New("blocked: target URL must not point to Zenit Ops itself")
+			}
+		}
+	}
+
+	if isLoopbackHost(host) || isAllowedLANHost(host, lanURL) {
+		if hasExplicitReqPort && targetPort == reqPort {
+			return errors.New("blocked: target URL must not point to Zenit Ops itself")
+		}
+		if !hasExplicitReqPort && reqPort != "" && targetPort == reqPort && (isLoopbackHost(reqHost) || isAllowedLANHost(reqHost, lanURL)) {
+			return errors.New("blocked: target URL must not point to Zenit Ops itself")
+		}
+		if configuredPort > 0 && targetPort == strconv.Itoa(configuredPort) {
+			return errors.New("blocked: target URL must not point to Zenit Ops itself")
+		}
+	}
+
+	return nil
+}
 
 func (s *Server) apiStudioStore() *apistudio.Store {
 	return apistudio.NewStore(s.resolveServerDataDir())
@@ -85,6 +240,10 @@ func (s *Server) handleAPIStudioExecute(w http.ResponseWriter, r *http.Request) 
 	rawURL := strings.TrimSpace(body.URL)
 	if rawURL == "" {
 		writeErr(w, http.StatusBadRequest, "url is required")
+		return
+	}
+	if err := s.validateSSRFTargetURL(r, rawURL); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -319,12 +478,20 @@ func (s *Server) handleBrowserAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	targetURL := strings.TrimSpace(body.URL)
+	if targetURL != "" {
+		if err := s.validateSSRFTargetURL(r, targetURL); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
 	if !mgr.Status().Available {
 		writeErr(w, http.StatusServiceUnavailable, "no Chrome/Chromium/Edge browser binary available")
 		return
 	}
 
-	report, err := mgr.AuditPage(r.Context(), strings.TrimSpace(body.URL))
+	report, err := mgr.AuditPage(r.Context(), targetURL)
 	if err != nil {
 		if isBrowserUnavailableErr(err) {
 			writeErr(w, http.StatusServiceUnavailable, err.Error())

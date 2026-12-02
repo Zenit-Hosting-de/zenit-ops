@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 )
 
 // DirEntry describes a subdirectory in the local folder browser.
@@ -18,6 +20,75 @@ type DirEntry struct {
 	HasClaudeDir bool     `json:"hasClaudeDir"`
 	TechStack    []string `json:"techStack"`
 	Registered   bool     `json:"registered"`
+}
+
+func isSameOrWithinPath(candidate, base string) bool {
+	if strings.TrimSpace(candidate) == "" || strings.TrimSpace(base) == "" {
+		return false
+	}
+	cleanCand := filepath.Clean(candidate)
+	cleanBase := filepath.Clean(base)
+	rel, err := filepath.Rel(cleanBase, cleanCand)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func hasSensitiveDirSegment(p string) bool {
+	slash := filepath.ToSlash(filepath.Clean(p))
+	for _, seg := range strings.Split(slash, "/") {
+		switch strings.ToLower(strings.TrimSpace(seg)) {
+		case ".zenit-ops", ".ssh":
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) isRestrictedBrowsePath(absPath string) bool {
+	clean := filepath.Clean(absPath)
+	if config.IsProtectedPath(clean) || hasSensitiveDirSegment(clean) {
+		return true
+	}
+	home, homeErr := os.UserHomeDir()
+	if homeErr == nil && strings.TrimSpace(home) != "" {
+		cleanHome := filepath.Clean(home)
+		if isSameOrWithinPath(clean, filepath.Join(cleanHome, ".zenit-ops")) ||
+			isSameOrWithinPath(clean, filepath.Join(cleanHome, ".ssh")) {
+			return true
+		}
+	}
+	if s != nil {
+		dataDir := strings.TrimSpace(s.deps.DataDir)
+		if dataDir == "" && s.deps.Store != nil {
+			dataDir = strings.TrimSpace(s.deps.Store.DataDir())
+		}
+		if dataDir != "" {
+			if absDataDir, err := filepath.Abs(dataDir); err == nil {
+				cleanData := filepath.Clean(absDataDir)
+				if (homeErr != nil || cleanData != filepath.Clean(home)) && isSameOrWithinPath(clean, cleanData) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (s *Server) isRestrictedBrowsePathOrTarget(absPath string) bool {
+	if s.isRestrictedBrowsePath(absPath) {
+		return true
+	}
+	if realPath, err := filepath.EvalSymlinks(absPath); err == nil {
+		if s.isRestrictedBrowsePath(realPath) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleFSBrowse(w http.ResponseWriter, r *http.Request) {
@@ -39,9 +110,17 @@ func (s *Server) handleFSBrowse(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "ungültiger Pfad: "+err.Error())
 		return
 	}
+	if s.isRestrictedBrowsePath(absPath) {
+		writeErr(w, http.StatusForbidden, "Zugriff verweigert: geschütztes Verzeichnis")
+		return
+	}
 	info, err := os.Stat(absPath)
 	if err != nil || !info.IsDir() {
 		writeErr(w, http.StatusNotFound, "Ordner existiert nicht oder ist nicht lesbar")
+		return
+	}
+	if s.isRestrictedBrowsePathOrTarget(absPath) {
+		writeErr(w, http.StatusForbidden, "Zugriff verweigert: geschütztes Verzeichnis")
 		return
 	}
 
@@ -62,6 +141,9 @@ func (s *Server) handleFSBrowse(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		full := filepath.Join(absPath, name)
+		if s.isRestrictedBrowsePathOrTarget(full) {
+			continue
+		}
 		dirs = append(dirs, inspectDirectory(name, full, registeredPaths))
 	}
 
@@ -118,7 +200,7 @@ func (s *Server) handleFSScanRepos(w http.ResponseWriter, r *http.Request) {
 
 	addIfRepo := func(dirPath string) {
 		clean := filepath.Clean(dirPath)
-		if seen[clean] {
+		if seen[clean] || s.isRestrictedBrowsePathOrTarget(clean) {
 			return
 		}
 		if _, err := os.Stat(filepath.Join(clean, ".git")); err == nil {
@@ -128,7 +210,7 @@ func (s *Server) handleFSScanRepos(w http.ResponseWriter, r *http.Request) {
 	}
 
 	for _, root := range candidates {
-		if strings.TrimSpace(root) == "" {
+		if strings.TrimSpace(root) == "" || s.isRestrictedBrowsePathOrTarget(root) {
 			continue
 		}
 		info, err := os.Stat(root)
@@ -147,6 +229,9 @@ func (s *Server) handleFSScanRepos(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			p1 := filepath.Join(root, e1.Name())
+			if s.isRestrictedBrowsePathOrTarget(p1) {
+				continue
+			}
 			addIfRepo(p1)
 			if len(repos) >= 40 {
 				break
@@ -161,7 +246,11 @@ func (s *Server) handleFSScanRepos(w http.ResponseWriter, r *http.Request) {
 					if !e2.IsDir() || shouldSkipScanDir(e2.Name()) {
 						continue
 					}
-					addIfRepo(filepath.Join(p1, e2.Name()))
+					p2 := filepath.Join(p1, e2.Name())
+					if s.isRestrictedBrowsePathOrTarget(p2) {
+						continue
+					}
+					addIfRepo(p2)
 					if len(repos) >= 40 {
 						break
 					}

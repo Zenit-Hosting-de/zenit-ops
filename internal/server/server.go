@@ -70,10 +70,12 @@ type Server struct {
 	mux  *http.ServeMux
 }
 
+const maxAPIBodyBytes = 10 << 20 // 10 MiB
+
 var eventWSUpgrader = websocket.Upgrader{
 	ReadBufferSize:  1024,
 	WriteBufferSize: 4096,
-	CheckOrigin:     func(r *http.Request) bool { return true },
+	CheckOrigin:     checkWebSocketOrigin,
 }
 
 // New constructs the configured HTTP handler tree.
@@ -86,7 +88,22 @@ func New(deps Dependencies) *Server {
 	return s
 }
 
-// Handler returns the root http.Handler with panic recovery and CORS/security headers.
+func (s *Server) isAllowedOrigin(r *http.Request, origin string) bool {
+	if s == nil {
+		return isAllowedOrigin(r, origin)
+	}
+	return isAllowedOriginWithConfig(r, origin, s.deps.Port, s.deps.LocalURL, s.deps.LANURL)
+}
+
+func (s *Server) checkWebSocketOrigin(r *http.Request) bool {
+	if s == nil {
+		return checkWebSocketOrigin(r)
+	}
+	return checkWebSocketOriginWithConfig(r, s.deps.Port, s.deps.LocalURL, s.deps.LANURL)
+}
+
+// Handler returns the root http.Handler with panic recovery, strict CORS/CSRF protection,
+// API request body limits, and security headers.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
@@ -97,15 +114,47 @@ func (s *Server) Handler() http.Handler {
 		}()
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
-		if origin := r.Header.Get("Origin"); origin != "" {
+		w.Header().Add("Vary", "Origin")
+
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		originAllowed := origin != "" && s.isAllowedOrigin(r, origin)
+		if originAllowed {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Zenit-Token")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		}
 		if r.Method == http.MethodOptions {
+			if origin != "" && !originAllowed {
+				writeErr(w, http.StatusForbidden, "forbidden: origin not allowed")
+				return
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+
+		// CSRF defense for mutating requests (including loopback sessions where token auth is bypassed).
+		if isMutatingMethod(r.Method) {
+			if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+				writeErr(w, http.StatusForbidden, "forbidden: cross-site request blocked")
+				return
+			}
+			if origin != "" && !originAllowed {
+				writeErr(w, http.StatusForbidden, "forbidden: origin not allowed")
+				return
+			}
+		}
+
+		// Enforce global 10 MiB request body limit for all /api/ endpoints.
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			if r.ContentLength > maxAPIBodyBytes {
+				writeErr(w, http.StatusRequestEntityTooLarge, "request body exceeds maximum allowed size (10 MiB)")
+				return
+			}
+			if r.Body != nil {
+				r.Body = http.MaxBytesReader(w, r.Body, maxAPIBodyBytes)
+			}
+		}
+
 		s.mux.ServeHTTP(w, r)
 	})
 }
@@ -452,6 +501,10 @@ func (s *Server) handleAuthVerify(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"valid": true, "local": true})
 		return
 	}
+	if allowed, retryAfter := s.deps.Auth.CheckRateLimit(r); !allowed {
+		s.deps.Auth.WriteRateLimited(w, retryAfter)
+		return
+	}
 	var body struct {
 		Token string `json:"token"`
 	}
@@ -461,9 +514,14 @@ func (s *Server) handleAuthVerify(w http.ResponseWriter, r *http.Request) {
 		tok = ExtractToken(r)
 	}
 	if !s.deps.Auth.Verify(tok) {
+		if blocked, retryAfter := s.deps.Auth.RecordAuthFailure(r); blocked {
+			s.deps.Auth.WriteRateLimited(w, retryAfter)
+			return
+		}
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"valid": false, "error": "Ungültiger Zugangscode"})
 		return
 	}
+	s.deps.Auth.RecordAuthSuccess(r)
 	writeJSON(w, http.StatusOK, map[string]any{"valid": true})
 }
 
@@ -858,6 +916,59 @@ func (s *Server) handleGitWIP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+// gitPullPushResponse provides a single consistent JSON contract for /git/pull and /git/push
+// regardless of whether s.deps.Forge is attached, preserving both GitSyncResult and ActionResult fields.
+type gitPullPushResponse struct {
+	gitforge.GitSyncResult
+	Action  string `json:"action"`
+	Success bool   `json:"success"`
+}
+
+func writeGitPullPushSyncResult(w http.ResponseWriter, operation string, res gitforge.GitSyncResult, err error) {
+	if strings.TrimSpace(res.Operation) == "" {
+		res.Operation = operation
+	}
+	failed := err != nil || !res.OK
+	if failed {
+		res.OK = false
+		if strings.TrimSpace(res.Error) == "" {
+			if err != nil {
+				res.Error = err.Error()
+			} else if strings.TrimSpace(res.Output) != "" {
+				res.Error = strings.TrimSpace(res.Output)
+			} else {
+				res.Error = "git " + operation + " failed"
+			}
+		}
+		if strings.TrimSpace(res.Output) == "" {
+			res.Output = res.Error
+		}
+	}
+	resp := gitPullPushResponse{
+		GitSyncResult: res,
+		Action:        res.Operation,
+		Success:       res.OK,
+	}
+	if failed {
+		writeJSON(w, http.StatusBadRequest, resp)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) resolveWorkspacePullPushPath(w http.ResponseWriter, r *http.Request, ws config.Workspace, bodyLayerID string) (string, bool) {
+	lid := firstNonEmptyTrimmed(bodyLayerID, r.URL.Query().Get("layerId"))
+	if lid == "" || lid == "root" {
+		return ws.Path, true
+	}
+	layer, found := findLayer(ws, lid)
+	if !found {
+		writeErr(w, http.StatusNotFound, "layer not found")
+		return "", false
+	}
+	return resolveWorkspaceLayerPath(ws.Path, layer.Path), true
+}
+
 func (s *Server) handleGitPull(w http.ResponseWriter, r *http.Request) {
 	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
 	if !ok {
@@ -873,12 +984,13 @@ func (s *Server) handleGitPull(w http.ResponseWriter, r *http.Request) {
 		Autostash     bool   `json:"autostash"`
 		UseTokenHTTPS bool   `json:"useTokenHttps"`
 	}
-	_ = decodeForgeJSON(r, &body, true)
-	targetPath := ws.Path
-	if lid := strings.TrimSpace(body.LayerID); lid != "" {
-		if layer, found := findLayer(ws, lid); found {
-			targetPath = resolveWorkspaceLayerPath(ws.Path, layer.Path)
-		}
+	if err := decodeForgeJSON(r, &body, true); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	targetPath, ok := s.resolveWorkspacePullPushPath(w, r, ws, body.LayerID)
+	if !ok {
+		return
 	}
 	if s.deps.Forge != nil {
 		syncRes, err := s.deps.Forge.Pull(r.Context(), targetPath, gitforge.GitPullRequest{
@@ -889,19 +1001,26 @@ func (s *Server) handleGitPull(w http.ResponseWriter, r *http.Request) {
 			Autostash:     body.Autostash,
 			UseTokenHTTPS: body.UseTokenHTTPS,
 		})
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, syncRes)
-			return
-		}
-		writeJSON(w, http.StatusOK, syncRes)
+		writeGitPullPushSyncResult(w, "pull", syncRes, err)
 		return
 	}
 	res, err := gitops.Pull(r.Context(), targetPath)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, res)
-		return
+	syncRes := gitforge.GitSyncResult{
+		OK:        err == nil && res.Success,
+		Operation: "pull",
+		Branch:    strings.TrimSpace(body.Branch),
+		Remote:    strings.TrimSpace(body.Remote),
+		Output:    res.Output,
 	}
-	writeJSON(w, http.StatusOK, res)
+	if syncRes.Branch == "" {
+		if st := gitops.Status(r.Context(), targetPath); st.IsGitRepo {
+			syncRes.Branch = st.Branch
+		}
+	}
+	if err != nil {
+		syncRes.Error = err.Error()
+	}
+	writeGitPullPushSyncResult(w, "pull", syncRes, err)
 }
 
 func (s *Server) handleGitPush(w http.ResponseWriter, r *http.Request) {
@@ -921,12 +1040,13 @@ func (s *Server) handleGitPush(w http.ResponseWriter, r *http.Request) {
 		ForceWithLease bool   `json:"forceWithLease"`
 		UseTokenHTTPS  bool   `json:"useTokenHttps"`
 	}
-	_ = decodeForgeJSON(r, &body, true)
-	targetPath := ws.Path
-	if lid := strings.TrimSpace(body.LayerID); lid != "" {
-		if layer, found := findLayer(ws, lid); found {
-			targetPath = resolveWorkspaceLayerPath(ws.Path, layer.Path)
-		}
+	if err := decodeForgeJSON(r, &body, true); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	targetPath, ok := s.resolveWorkspacePullPushPath(w, r, ws, body.LayerID)
+	if !ok {
+		return
 	}
 	if s.deps.Forge != nil {
 		syncRes, err := s.deps.Forge.Push(r.Context(), targetPath, gitforge.GitPushRequest{
@@ -939,26 +1059,35 @@ func (s *Server) handleGitPush(w http.ResponseWriter, r *http.Request) {
 			ForceWithLease: body.ForceWithLease,
 			UseTokenHTTPS:  body.UseTokenHTTPS,
 		})
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, syncRes)
-			return
-		}
-		writeJSON(w, http.StatusOK, syncRes)
+		writeGitPullPushSyncResult(w, "push", syncRes, err)
 		return
 	}
 	res, err := gitops.Push(r.Context(), targetPath)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, res)
-		return
+	syncRes := gitforge.GitSyncResult{
+		OK:        err == nil && res.Success,
+		Operation: "push",
+		Branch:    strings.TrimSpace(body.Branch),
+		Remote:    strings.TrimSpace(body.Remote),
+		Output:    res.Output,
 	}
-	writeJSON(w, http.StatusOK, res)
+	if syncRes.Branch == "" {
+		if st := gitops.Status(r.Context(), targetPath); st.IsGitRepo {
+			syncRes.Branch = st.Branch
+		}
+	}
+	if err != nil {
+		syncRes.Error = err.Error()
+	}
+	writeGitPullPushSyncResult(w, "push", syncRes, err)
 }
 
 // --- Live Event Bus Streams (WebSocket + SSE) ---
 
 func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 	wsID := r.URL.Query().Get("workspaceId")
-	conn, err := eventWSUpgrader.Upgrade(w, r, nil)
+	upgrader := eventWSUpgrader
+	upgrader.CheckOrigin = s.checkWebSocketOrigin
+	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
