@@ -255,8 +255,10 @@ func (s *Store) ResolveHostKeyPath(h Host) (string, string) {
 	return expandKeyPath("~/.ssh/id_ed25519"), "~/.ssh/id_ed25519"
 }
 
+const restrictedShellMetaChars = ";|&$`><\n\r()"
+
 // CheckGroupCommandAllowed validates a command against the SSH group's read-only/read-write policy,
-// allowed command prefixes, and blocked command patterns.
+// allowed command prefixes, shell metacharacter restrictions, and blocked command patterns.
 func CheckGroupCommandAllowed(g SSHGroup, command string) error {
 	cmd := strings.TrimSpace(command)
 	if cmd == "" {
@@ -272,6 +274,13 @@ func CheckGroupCommandAllowed(g SSHGroup, command string) error {
 	for _, blk := range g.BlockedCommands {
 		if b := strings.ToLower(strings.TrimSpace(blk)); b != "" && strings.Contains(lower, b) {
 			return fmt.Errorf("SSH-Befehl durch Gruppen-Regel (%s) blockiert (%q)", g.Name, blk)
+		}
+	}
+
+	// Strictly reject shell metacharacters in read-only OR allowlist mode to block command chaining/substitution/redirection.
+	if g.AccessMode != AccessReadWrite || len(g.AllowedCommands) > 0 {
+		if idx := strings.IndexAny(cmd, restrictedShellMetaChars); idx != -1 {
+			return fmt.Errorf("SSH-Gruppe %q lehnt Shell-Metazeichen (%q) im eingeschränkten Modus ab", g.Name, string(cmd[idx]))
 		}
 	}
 
@@ -331,7 +340,7 @@ func (s *Store) ExecOnHost(ctx context.Context, hostID, command string) ExecResu
 	sshCfg := &ssh.ClientConfig{
 		User:            host.User,
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		HostKeyCallback: s.hostKeyCallback(host),
 		Timeout:         10 * time.Second,
 	}
 

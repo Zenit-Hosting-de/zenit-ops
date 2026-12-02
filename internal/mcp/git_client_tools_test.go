@@ -252,9 +252,10 @@ func TestGitClientToolsSchemaAndValidation(t *testing.T) {
 
 func TestCallGitCloneToolEndToEnd(t *testing.T) {
 	dataDir := t.TempDir()
+	wsDir := t.TempDir()
 	srv, err := NewServer(Options{
 		DataDir:       dataDir,
-		WorkspacePath: t.TempDir(),
+		WorkspacePath: wsDir,
 		Version:       "test",
 	})
 	if err != nil {
@@ -262,8 +263,11 @@ func TestCallGitCloneToolEndToEnd(t *testing.T) {
 	}
 	defer srv.Close()
 
-	// 1. action='init': initialize a fresh local Git repository.
-	initParent := t.TempDir()
+	// 1. action='init': initialize a fresh local Git repository inside the workspace root.
+	initParent := filepath.Join(wsDir, "init-repos")
+	if err := os.MkdirAll(initParent, 0o755); err != nil {
+		t.Fatalf("mkdir initParent: %v", err)
+	}
 	initOut := gitClientTestCallSuccess(t, srv, "zenit_git_clone", map[string]any{
 		"action":        "init",
 		"parentDir":     initParent,
@@ -367,7 +371,7 @@ func TestCallGitCloneToolEndToEnd(t *testing.T) {
 		t.Fatalf("store.Add: %v", err)
 	}
 
-	cloneParent := filepath.Join(t.TempDir(), "clones")
+	cloneParent := filepath.Join(wsDir, "clones")
 	cloneOut := gitClientTestCallSuccess(t, srv, "zenit_git_clone", map[string]any{
 		"action":     "clone",
 		"instanceId": inst.ID,
@@ -901,5 +905,96 @@ func TestCallGitBranchStashToolEndToEnd(t *testing.T) {
 	})
 	if tags := gitClientTestRunGit(t, repoDir, "tag", "-l", "v0.9.0-temp"); tags != "" {
 		t.Fatalf("expected tag v0.9.0-temp to be deleted, still got %q", tags)
+	}
+}
+
+func TestMCPPathConfinementAndSelfSSRF(t *testing.T) {
+	dataDir := t.TempDir()
+	wsDir := t.TempDir()
+	outsideDir := t.TempDir()
+
+	// Create a symlink inside wsDir pointing outside wsDir
+	escapeLink := filepath.Join(wsDir, "escape-link")
+	if err := os.Symlink(outsideDir, escapeLink); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	srv, err := NewServer(Options{
+		DataDir:       dataDir,
+		WorkspacePath: wsDir,
+		Version:       "test",
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	// 1. resolveForgeRepoPath rejects path traversal, outside dirs, symlink escapes, and protected paths
+	badPaths := []string{
+		outsideDir,
+		filepath.Join(wsDir, "..", filepath.Base(outsideDir)),
+		escapeLink,
+		filepath.Join(escapeLink, "sub"),
+		filepath.Join(wsDir, ".git"),
+		filepath.Join(wsDir, ".ssh"),
+		filepath.Join(wsDir, ".zenit-ops"),
+	}
+	for _, p := range badPaths {
+		if got, err := srv.resolveForgeRepoPath(p, false); err == nil {
+			t.Errorf("resolveForgeRepoPath(%q) MUST fail confinement, got %q", p, got)
+		}
+		if got, err := srv.resolveSafeGitTargetDir(p); err == nil {
+			t.Errorf("resolveSafeGitTargetDir(%q) MUST fail confinement, got %q", p, got)
+		}
+	}
+
+	// 2. zenit_git_clone (init & clone) rejects traversal folderName, outside targetDir, and symlink targetDir
+	escapeCases := []map[string]any{
+		{"action": "init", "parentDir": outsideDir, "folderName": "evil"},
+		{"action": "init", "parentDir": escapeLink, "folderName": "evil"},
+		{"action": "init", "parentDir": wsDir, "folderName": "../escape"},
+		{"action": "init", "parentDir": wsDir, "folderName": ".ssh"},
+		{"action": "clone", "cloneUrl": "https://example.com/a/b.git", "targetDir": outsideDir},
+		{"action": "clone", "cloneUrl": "https://example.com/a/b.git", "targetDir": escapeLink},
+		{"action": "clone", "cloneUrl": "https://example.com/a/b.git", "targetDir": wsDir, "folderName": "../../escape"},
+		{"action": "clone", "cloneUrl": "https://example.com/a/.ssh.git", "targetDir": wsDir},
+	}
+	for i, payload := range escapeCases {
+		raw, _ := json.Marshal(payload)
+		res, handled := srv.callGitClientTool(context.Background(), "zenit_git_clone", raw)
+		if !handled || !res.IsError {
+			t.Errorf("escape case %d (%v) MUST be rejected, got handled=%v res=%+v", i, payload, handled, res)
+		}
+	}
+
+	// 3. zenit_git_changes rejects outside repo path & symlink escape
+	for _, bad := range []string{outsideDir, escapeLink} {
+		raw, _ := json.Marshal(map[string]any{"action": "status", "path": bad})
+		res, handled := srv.callGitClientTool(context.Background(), "zenit_git_changes", raw)
+		if !handled || !res.IsError {
+			t.Errorf("zenit_git_changes(path=%q) MUST fail confinement, got handled=%v res=%+v", bad, handled, res)
+		}
+	}
+
+	// 4. Self-SSRF & cloud metadata blocking on zenit_api_request, zenit_browser_audit, and zenit_browser_navigate
+	selfBlockedURLs := []string{
+		"http://127.0.0.1:4310/api/workspaces",
+		"http://localhost:4310/api/health",
+		"http://127.0.0.1:3333/api/workspaces",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://metadata.google.internal/computeMetadata/v1/",
+	}
+	for _, u := range selfBlockedURLs {
+		apiArgs, _ := json.Marshal(map[string]any{"method": "GET", "url": u})
+		if res := srv.toolAPIRequest(context.Background(), apiArgs); !res.IsError {
+			t.Errorf("toolAPIRequest(%q) MUST be blocked by self-SSRF/metadata guard", u)
+		}
+		browserArgs, _ := json.Marshal(map[string]any{"url": u})
+		if res := srv.toolBrowserAudit(context.Background(), browserArgs); !res.IsError {
+			t.Errorf("toolBrowserAudit(%q) MUST be blocked by self-SSRF/metadata guard", u)
+		}
+		if res := srv.toolBrowserNavigate(context.Background(), browserArgs); !res.IsError {
+			t.Errorf("toolBrowserNavigate(%q) MUST be blocked by self-SSRF/metadata guard", u)
+		}
 	}
 }

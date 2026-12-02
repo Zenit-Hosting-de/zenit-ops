@@ -404,3 +404,51 @@ func TestBrowserEndToEndCDPAndRunner(t *testing.T) {
 		t.Errorf("expected file permissions 0600, got %o", perm)
 	}
 }
+
+func TestBrowserURLValidationMetadataAndSelfSSRF(t *testing.T) {
+	mgr := NewManager(t.TempDir())
+	defer func() { _ = mgr.Close() }()
+
+	ctx := context.Background()
+	blocked := []string{
+		"file:///etc/passwd",
+		"javascript:alert(1)",
+		"data:text/html,<h1>hi</h1>",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://[fe80::1]/",
+		"http://[fd00:ec2::254]/latest/meta-data/",
+		"http://metadata.google.internal/computeMetadata/v1/",
+		"http://metadata.internal/",
+		"http://100.100.100.200/latest/meta-data/",
+		"http://127.0.0.1:4310/api/workspaces",
+		"http://localhost:4310/api/health",
+		"http://[::1]:4310/",
+		"http://127.0.0.1:3333/api/workspaces",
+	}
+	for _, raw := range blocked {
+		if _, err := mgr.Navigate(ctx, raw); err == nil {
+			t.Errorf("Navigate(%q) expected SSRF/scheme block error, got nil", raw)
+		}
+		if _, err := mgr.AuditPage(ctx, raw); err == nil {
+			t.Errorf("AuditPage(%q) expected SSRF/scheme block error, got nil", raw)
+		}
+	}
+
+	// Instance-level SetSelfListenAddr and package-level RegisterSelfListenAddr both block target
+	mgr.SetSelfListenAddr("127.0.0.1:59991")
+	if err := mgr.ValidateTargetURL(ctx, "http://localhost:59991/admin"); err == nil {
+		t.Errorf("expected SetSelfListenAddr port 59991 to be blocked")
+	}
+	mgr.SetSelfListenAddr("")
+
+	RegisterSelfListenAddr(":59992")
+	t.Cleanup(func() { RegisterSelfListenAddr("") })
+	if err := mgr.ValidateTargetURL(ctx, "http://127.0.0.1:59992/api"); err == nil {
+		t.Errorf("expected RegisterSelfListenAddr port 59992 to be blocked")
+	}
+
+	// Normal loopback dev port remains allowed by URL validator
+	if err := mgr.ValidateTargetURL(ctx, "http://127.0.0.1:4200/dashboard"); err != nil {
+		t.Errorf("expected normal loopback dev port to pass ValidateTargetURL, got: %v", err)
+	}
+}

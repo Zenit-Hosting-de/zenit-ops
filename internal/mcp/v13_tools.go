@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/apistudio"
@@ -37,7 +38,48 @@ func (s *Server) ensureBrowser() *browser.Manager {
 	if s.browser == nil {
 		s.browser = browser.NewManager(s.dataDir)
 	}
+	if strings.TrimSpace(s.daemonURL) != "" {
+		s.browser.SetSelfListenAddr(strings.TrimSpace(s.daemonURL))
+	}
 	return s.browser
+}
+
+func (s *Server) checkSelfSSRF(targetURL string) error {
+	parsed, err := url.Parse(strings.TrimSpace(targetURL))
+	if err != nil || parsed == nil {
+		return nil
+	}
+	if apistudio.IsSelfTarget(parsed) {
+		return fmt.Errorf("Ziel %q durch Self-SSRF-Schutz blockiert (interne Zenit-Ops-API nicht erreichbar)", parsed.Host)
+	}
+	if daemon := strings.TrimSpace(s.daemonURL); daemon != "" {
+		if du, dErr := url.Parse(daemon); dErr == nil && du != nil && du.Host != "" {
+			dPort := du.Port()
+			if dPort == "" {
+				if strings.EqualFold(du.Scheme, "https") {
+					dPort = "443"
+				} else {
+					dPort = "80"
+				}
+			}
+			tPort := parsed.Port()
+			if tPort == "" {
+				if strings.EqualFold(parsed.Scheme, "https") {
+					tPort = "443"
+				} else {
+					tPort = "80"
+				}
+			}
+			if dPort != "" && dPort == tPort {
+				h := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+				dh := strings.ToLower(strings.TrimSpace(du.Hostname()))
+				if h == dh || h == "127.0.0.1" || h == "localhost" || h == "::1" {
+					return fmt.Errorf("Ziel %q durch Self-SSRF-Schutz blockiert (interne Zenit-Ops-API nicht erreichbar)", parsed.Host)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Server) toolAPIRoutes(rawArgs json.RawMessage) callToolResult {
@@ -97,13 +139,16 @@ func (s *Server) toolAPIRequest(ctx context.Context, rawArgs json.RawMessage) ca
 	if targetURL == "" {
 		return toolError("Parameter 'url' ist erforderlich.")
 	}
+	if err := s.checkSelfSSRF(targetURL); err != nil {
+		return toolError(fmt.Sprintf("API-Request blockiert: %v", err))
+	}
 
 	method := strings.ToUpper(strings.TrimSpace(args.Method))
 	if method == "" {
 		method = "GET"
 	}
 
-	// Enforce strict loopback-only SSRF protection (localOnly: true).
+	// Enforce strict loopback-only + self-SSRF + cloud-metadata protection (localOnly: true).
 	execResp := apistudio.Execute(ensureContext(ctx), apistudio.ExecuteRequest{
 		Method:     method,
 		URL:        targetURL,
@@ -157,7 +202,19 @@ func (s *Server) toolBrowserAudit(ctx context.Context, rawArgs json.RawMessage) 
 		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_browser_audit: %v", err))
 	}
 
-	report, err := s.ensureBrowser().AuditPage(ensureContext(ctx), strings.TrimSpace(args.URL))
+	runCtx := ensureContext(ctx)
+	targetURL := strings.TrimSpace(args.URL)
+	mgr := s.ensureBrowser()
+	if targetURL != "" {
+		if err := s.checkSelfSSRF(targetURL); err != nil {
+			return toolError(fmt.Sprintf("Browser-Audit blockiert: %v", err))
+		}
+		if err := mgr.ValidateTargetURL(runCtx, targetURL); err != nil {
+			return toolError(fmt.Sprintf("Browser-Audit blockiert: %v", err))
+		}
+	}
+
+	report, err := mgr.AuditPage(runCtx, targetURL)
 	if err != nil {
 		return toolError(fmt.Sprintf("Browser-Audit fehlgeschlagen: %v", err))
 	}

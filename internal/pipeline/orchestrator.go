@@ -331,26 +331,35 @@ func parseOrchestratorPlanOutput(raw string, base *OrchestratorPlan) *Orchestrat
 }
 
 // runLayerDiffGate executes the deterministic zero-LLM static security & hygiene scan
-// over git diff after a writing layer finishes.
+// over tracked git diffs AND untracked files after a writing layer finishes.
 func runLayerDiffGate(ctx context.Context, execDir, layerName string) (safe bool, findings []reviewer.Finding) {
 	if strings.TrimSpace(execDir) == "" {
 		return true, nil
 	}
 	diffCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	diffText, err := gitops.Diff(diffCtx, execDir, "")
-	if err != nil || strings.TrimSpace(diffText) == "" {
-		return true, []reviewer.Finding{}
+
+	var allFindings []reviewer.Finding
+	if diffText, err := gitops.Diff(diffCtx, execDir, ""); err == nil && strings.TrimSpace(diffText) != "" {
+		f, _, _, _, _ := reviewer.AnalyzeDiff(layerName, diffText)
+		allFindings = append(allFindings, f...)
 	}
-	f, _, _, _, _ := reviewer.AnalyzeDiff(layerName, diffText)
+	uFindings, _, _, _, _ := reviewer.ScanUntrackedFiles(diffCtx, layerName, execDir)
+	if len(uFindings) > 0 {
+		allFindings = append(allFindings, uFindings...)
+	}
+	if allFindings == nil {
+		allFindings = []reviewer.Finding{}
+	}
+
 	safe = true
-	for _, item := range f {
+	for _, item := range allFindings {
 		if item.Severity == "critical" {
 			safe = false
 			break
 		}
 	}
-	return safe, f
+	return safe, allFindings
 }
 
 // buildSmartGraphContext chooses the targeted token-budgeted PackContext when a cached graph
@@ -607,10 +616,10 @@ func (e *Engine) writeBlackboardArtifact(runID, relName string, payload any) {
 	if err != nil {
 		return
 	}
-	full := filepath.Join(e.store.DataDir(), "pipelines", "runs", sanitizeFileToken(runID), filepath.FromSlash(relName))
-	if config.IsProtectedPath(full) {
+	if config.IsProtectedPath(relName) {
 		return
 	}
+	full := filepath.Join(e.store.DataDir(), "pipelines", "runs", sanitizeFileToken(runID), filepath.FromSlash(relName))
 	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
 		return
 	}

@@ -106,6 +106,18 @@ func TestIsProtectedPath(t *testing.T) {
 		"id_ed25519",
 		"certs/server.pem",
 		"secrets/private.key",
+		".zenit-ops",
+		"/home/user/.zenit-ops",
+		"/home/user/.zenit-ops/forges.json",
+		".ssh",
+		"/home/user/.ssh",
+		"/home/user/.ssh/authorized_keys",
+		"forges.json",
+		"config.json",
+		"hosts.json",
+		"ssh_keys.json",
+		"ssh_groups.json",
+		"/tmp/data/forges.json",
 	}
 	for _, p := range mustProtect {
 		if !IsProtectedPath(p) {
@@ -117,12 +129,15 @@ func TestIsProtectedPath(t *testing.T) {
 		".env.example",
 		".env.sample",
 		".env.template",
+		".env.dist",
 		".agent/memory.md",
 		".agent/rules/00-single-point-of-contact.md",
 		"AGENTS.md",
 		"CONTRACTS.md",
 		".gitignore",
 		".github/workflows/ci.yml",
+		"tsconfig.json",
+		"package.json",
 	}
 	for _, p := range mustAllow {
 		if IsProtectedPath(p) {
@@ -136,6 +151,32 @@ func TestIsProtectedPath(t *testing.T) {
 	}
 	if !IsProtectedPath("config/prod.toml", "prod.toml") {
 		t.Error("expected extra file pattern to protect config/prod.toml")
+	}
+}
+
+func TestAddWorkspaceRejectsProtectedPaths(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	for _, seg := range []string{".zenit-ops", ".ssh", ".git"} {
+		dir := filepath.Join(base, seg)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.AddWorkspace("Bad "+seg, dir, "Default", "claude-code"); !errors.Is(err, ErrProtectedPath) {
+			t.Errorf("AddWorkspace(%q) expected ErrProtectedPath, got %v", dir, err)
+		}
+	}
+
+	// Symlink pointing to .ssh must also be rejected
+	sshDir := filepath.Join(base, ".ssh")
+	linkPath := filepath.Join(base, "innocent-link")
+	if err := os.Symlink(sshDir, linkPath); err == nil {
+		if _, err := store.AddWorkspace("SymlinkSSH", linkPath, "Default", "claude-code"); !errors.Is(err, ErrProtectedPath) {
+			t.Errorf("AddWorkspace(symlink -> .ssh) expected ErrProtectedPath, got %v", err)
+		}
 	}
 }
 

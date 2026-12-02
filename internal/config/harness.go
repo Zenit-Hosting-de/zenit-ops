@@ -31,7 +31,8 @@ type AgentFile struct {
 var ErrProtectedPath = errors.New("access denied: protected path cannot be modified")
 
 // IsProtectedPath returns true if relPath targets a security-sensitive system/secret path
-// (such as .git/, .env, .access_token, private keys) or any optional custom protected pattern.
+// (such as .git/, .ssh/, .zenit-ops/, .env, .access_token, private keys, Zenit Ops secret stores)
+// or any optional custom protected pattern.
 func IsProtectedPath(relPath string, extraPatterns ...string) bool {
 	trimmed := strings.TrimSpace(relPath)
 	if trimmed == "" {
@@ -41,13 +42,20 @@ func IsProtectedPath(relPath string, extraPatterns ...string) bool {
 	lower := strings.ToLower(clean)
 	base := strings.ToLower(filepath.Base(clean))
 
-	if lower == ".git" || strings.HasPrefix(lower, ".git/") || strings.Contains(lower, "/.git/") || strings.HasSuffix(lower, "/.git") {
+	for _, seg := range strings.Split(lower, "/") {
+		switch seg {
+		case ".git", ".zenit-ops", ".ssh":
+			return true
+		}
+	}
+	if base == ".access_token" || base == ".env" || (strings.HasPrefix(base, ".env.") && base != ".env.example" && base != ".env.sample" && base != ".env.template" && base != ".env.dist") {
 		return true
 	}
-	if base == ".access_token" || base == ".env" || (strings.HasPrefix(base, ".env.") && base != ".env.example" && base != ".env.sample" && base != ".env.template") {
+	if base == "id_rsa" || base == "id_ed25519" || base == "id_ecdsa" || base == "id_dsa" || strings.HasSuffix(base, ".pem") || strings.HasSuffix(base, ".key") {
 		return true
 	}
-	if base == "id_rsa" || base == "id_ed25519" || strings.HasSuffix(base, ".pem") || strings.HasSuffix(base, ".key") {
+	switch base {
+	case "forges.json", "config.json", "hosts.json", "ssh_keys.json", "ssh_groups.json":
 		return true
 	}
 

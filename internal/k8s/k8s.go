@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -159,15 +160,72 @@ func (s *Service) Overview(ctx context.Context) Overview {
 	return ov
 }
 
+var (
+	reValidKubeContext      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,252}$`)
+	reValidKubeResourceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$`)
+)
+
+func validateKubeContext(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(v, "-") || strings.Contains(v, "..") || !reValidKubeContext.MatchString(v) {
+		return "", &KubectlError{Message: "invalid kubeContext"}
+	}
+	return v, nil
+}
+
+func validateKubeNamespace(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" || v == "_all" {
+		return v, nil
+	}
+	if strings.HasPrefix(v, "-") || strings.Contains(v, "..") || !reValidKubeResourceName.MatchString(v) {
+		return "", &KubectlError{Message: "invalid namespace"}
+	}
+	return v, nil
+}
+
+func validateKubeResourceName(label, raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", &KubectlError{Message: label + " is required"}
+	}
+	if strings.HasPrefix(v, "-") || strings.Contains(v, "..") || !reValidKubeResourceName.MatchString(v) {
+		return "", &KubectlError{Message: "invalid " + label}
+	}
+	return v, nil
+}
+
+func (s *Service) withKubeconfigArgs(args []string) []string {
+	kc := strings.TrimSpace(s.kubeconfigOverride)
+	if kc == "" {
+		return args
+	}
+	out := make([]string, 0, len(args)+2)
+	out = append(out, "--kubeconfig", kc)
+	out = append(out, args...)
+	return out
+}
+
+func (s *Service) runKubectl(ctx context.Context, args ...string) (string, error) {
+	return runKubectl(ctx, s.withKubeconfigArgs(args)...)
+}
+
 // Namespaces queries namespaces for the selected context via kubectl.
 func (s *Service) Namespaces(ctx context.Context, kubeContext string) ([]string, error) {
+	ctxName, err := validateKubeContext(kubeContext)
+	if err != nil {
+		return []string{}, err
+	}
 	args := []string{}
-	if strings.TrimSpace(kubeContext) != "" {
-		args = append(args, "--context", strings.TrimSpace(kubeContext))
+	if ctxName != "" {
+		args = append(args, "--context", ctxName)
 	}
 	args = append(args, "get", "namespaces", "-o", "json")
 
-	out, err := runKubectl(ctx, args...)
+	out, err := s.runKubectl(ctx, args...)
 	if err != nil {
 		return []string{}, err
 	}
@@ -190,18 +248,26 @@ func (s *Service) Namespaces(ctx context.Context, kubeContext string) ([]string,
 
 // Pods queries pod status in a given context and namespace via kubectl.
 func (s *Service) Pods(ctx context.Context, kubeContext, namespace string) ([]PodInfo, error) {
-	args := []string{}
-	if strings.TrimSpace(kubeContext) != "" {
-		args = append(args, "--context", strings.TrimSpace(kubeContext))
+	ctxName, err := validateKubeContext(kubeContext)
+	if err != nil {
+		return []PodInfo{}, err
 	}
-	if strings.TrimSpace(namespace) != "" && namespace != "_all" {
-		args = append(args, "-n", strings.TrimSpace(namespace))
+	ns, err := validateKubeNamespace(namespace)
+	if err != nil {
+		return []PodInfo{}, err
+	}
+	args := []string{}
+	if ctxName != "" {
+		args = append(args, "--context", ctxName)
+	}
+	if ns != "" && ns != "_all" {
+		args = append(args, "-n", ns)
 	} else {
 		args = append(args, "--all-namespaces")
 	}
 	args = append(args, "get", "pods", "-o", "json")
 
-	out, err := runKubectl(ctx, args...)
+	out, err := s.runKubectl(ctx, args...)
 	if err != nil {
 		return []PodInfo{}, err
 	}
@@ -273,19 +339,24 @@ func clampTailLines(tailLines int) int {
 }
 
 func buildPodLogsArgs(kubeContext, namespace, podName string, tailLines int) ([]string, error) {
-	pod := strings.TrimSpace(podName)
-	if pod == "" {
-		return nil, &KubectlError{Message: "pod name is required"}
+	pod, err := validateKubeResourceName("pod name", podName)
+	if err != nil {
+		return nil, err
 	}
-	if strings.HasPrefix(pod, "-") {
-		return nil, &KubectlError{Message: "invalid pod name"}
+	ctxName, err := validateKubeContext(kubeContext)
+	if err != nil {
+		return nil, err
+	}
+	ns, err := validateKubeNamespace(namespace)
+	if err != nil {
+		return nil, err
 	}
 
 	args := []string{}
-	if ctxName := strings.TrimSpace(kubeContext); ctxName != "" {
+	if ctxName != "" {
 		args = append(args, "--context", ctxName)
 	}
-	if ns := strings.TrimSpace(namespace); ns != "" && ns != "_all" {
+	if ns != "" && ns != "_all" {
 		args = append(args, "-n", ns)
 	}
 	args = append(
@@ -299,19 +370,24 @@ func buildPodLogsArgs(kubeContext, namespace, podName string, tailLines int) ([]
 }
 
 func buildPodEventsArgs(kubeContext, namespace, podName string) ([]string, error) {
-	pod := strings.TrimSpace(podName)
-	if pod == "" {
-		return nil, &KubectlError{Message: "pod name is required"}
+	pod, err := validateKubeResourceName("pod name", podName)
+	if err != nil {
+		return nil, err
 	}
-	if strings.HasPrefix(pod, "-") {
-		return nil, &KubectlError{Message: "invalid pod name"}
+	ctxName, err := validateKubeContext(kubeContext)
+	if err != nil {
+		return nil, err
+	}
+	ns, err := validateKubeNamespace(namespace)
+	if err != nil {
+		return nil, err
 	}
 
 	args := []string{}
-	if ctxName := strings.TrimSpace(kubeContext); ctxName != "" {
+	if ctxName != "" {
 		args = append(args, "--context", ctxName)
 	}
-	if ns := strings.TrimSpace(namespace); ns != "" && ns != "_all" {
+	if ns != "" && ns != "_all" {
 		args = append(args, "-n", ns)
 	}
 	args = append(
@@ -331,7 +407,7 @@ func (s *Service) PodLogs(ctx context.Context, kubeContext, namespace, podName s
 	if err != nil {
 		return "", err
 	}
-	return runKubectl(ctx, args...)
+	return s.runKubectl(ctx, args...)
 }
 
 // PodEvents fetches read-only Kubernetes events associated with a pod sorted by lastTimestamp.
@@ -340,7 +416,7 @@ func (s *Service) PodEvents(ctx context.Context, kubeContext, namespace, podName
 	if err != nil {
 		return "", err
 	}
-	return runKubectl(ctx, args...)
+	return s.runKubectl(ctx, args...)
 }
 
 func formatReady(ready, total int) string {

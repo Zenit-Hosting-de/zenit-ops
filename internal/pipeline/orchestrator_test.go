@@ -1,12 +1,14 @@
 package pipeline
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
@@ -351,6 +353,58 @@ func TestGetLiveSnapshot_ReturnsTelemetryAndOutputTail(t *testing.T) {
 	}
 	if len(live.RecentEvents) == 0 {
 		t.Fatalf("expected RecentEvents scoped to run %s", run.ID)
+	}
+}
+
+func TestRunLayerDiffGate_UntrackedSecretsAndLocaleHelpers(t *testing.T) {
+	// 1. UTF-8 rune-safe truncation never splits multi-byte German umlauts or emojis
+	input := strings.Repeat("äöüß🚀", 30)
+	for _, limit := range []int{10, 72, 140} {
+		got := truncateRunes(input, limit, "…")
+		if !utf8.ValidString(got) {
+			t.Fatalf("truncateRunes(%d) produced invalid UTF-8: %q", limit, got)
+		}
+		if utf8.RuneCountInString(got) != limit+1 {
+			t.Fatalf("truncateRunes(%d) rune count = %d, want %d", limit, utf8.RuneCountInString(got), limit+1)
+		}
+	}
+
+	// 2. gitCmd sets LC_ALL=C, LANGUAGE=C, GIT_TERMINAL_PROMPT=0
+	cmd := gitCmd(context.Background(), t.TempDir(), "status")
+	envMap := map[string]string{}
+	for _, kv := range cmd.Env {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			envMap[k] = v
+		}
+	}
+	if envMap["LC_ALL"] != "C" || envMap["LANGUAGE"] != "C" || envMap["GIT_TERMINAL_PROMPT"] != "0" {
+		t.Fatalf("gitCmd missing required locale/non-interactive env: LC_ALL=%q LANGUAGE=%q GIT_TERMINAL_PROMPT=%q",
+			envMap["LC_ALL"], envMap["LANGUAGE"], envMap["GIT_TERMINAL_PROMPT"])
+	}
+
+	// 3. runLayerDiffGate blocks untracked .env file
+	repo := t.TempDir()
+	runGit := func(args ...string) {
+		c := gitCmd(context.Background(), repo, args...)
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, string(out))
+		}
+	}
+	runGit("init")
+	runGit("config", "user.email", "test@zenit.local")
+	runGit("config", "user.name", "Zenit Test")
+	_ = os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\n"), 0o644)
+	runGit("add", ".")
+	runGit("commit", "-m", "init")
+
+	// Untracked .env with secret
+	_ = os.WriteFile(filepath.Join(repo, ".env"), []byte("API_SECRET=ProdLiveSecretValue_1234567890\n"), 0o600)
+	safe, findings := runLayerDiffGate(context.Background(), repo, "backend")
+	if safe {
+		t.Fatalf("expected runLayerDiffGate to fail on untracked .env, got safe=true findings=%+v", findings)
+	}
+	if len(findings) == 0 {
+		t.Fatalf("expected findings for untracked .env")
 	}
 }
 

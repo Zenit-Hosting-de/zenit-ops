@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -27,9 +26,7 @@ func appendLayerOutputTailLocked(rt *runRuntime, layerID, msg string) {
 	if rt.outputTail == nil {
 		rt.outputTail = make(map[string][]string)
 	}
-	if len(trimmed) > 320 {
-		trimmed = trimmed[:320] + "…"
-	}
+	trimmed = truncateRunes(trimmed, 320, "…")
 	tail := append(rt.outputTail[layerID], trimmed)
 	if len(tail) > maxLiveOutputTailLines {
 		tail = tail[len(tail)-maxLiveOutputTailLines:]
@@ -198,8 +195,7 @@ func probeLiveWorktreeGit(dir string) ([]LiveFileChange, []string) {
 
 	var commits []string
 	if st.IsGitRepo {
-		cmd := exec.CommandContext(ctx, "git", "log", "-n", "5", "--oneline")
-		cmd.Dir = dir
+		cmd := gitCmd(ctx, dir, "log", "-n", "5", "--oneline")
 		if out, err := cmd.Output(); err == nil {
 			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 				line = strings.TrimSpace(line)

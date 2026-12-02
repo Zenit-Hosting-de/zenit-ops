@@ -416,6 +416,72 @@ func TestExecuteLocalOnlySSRFAndValidation(t *testing.T) {
 	}
 }
 
+func TestExecuteCloudMetadataAndSelfSSRFBlocked(t *testing.T) {
+	metadataURLs := []string{
+		"http://169.254.169.254/latest/meta-data/",
+		"http://169.254.0.1/link-local",
+		"http://[fe80::1]/ipv6-link-local",
+		"http://[fd00:ec2::254]/latest/meta-data/",
+		"http://[::ffff:169.254.169.254]/mapped-imds",
+		"http://metadata.google.internal/computeMetadata/v1/",
+		"http://metadata.internal/computeMetadata/v1/",
+		"http://100.100.100.200/latest/meta-data/",
+	}
+	for _, localOnly := range []bool{false, true} {
+		for _, u := range metadataURLs {
+			resp := Execute(context.Background(), ExecuteRequest{Method: "GET", URL: u}, localOnly)
+			if resp.Error == "" {
+				t.Errorf("localOnly=%v MUST block cloud metadata URL %q", localOnly, u)
+			}
+		}
+	}
+
+	// Default Zenit Ops loopback ports (4310 & 3333) must be blocked
+	for _, u := range []string{
+		"http://127.0.0.1:4310/api/workspaces",
+		"http://localhost:4310/api/health",
+		"http://[::1]:4310/api/health",
+		"http://127.0.0.1:3333/api/workspaces",
+	} {
+		resp := Execute(context.Background(), ExecuteRequest{Method: "GET", URL: u}, true)
+		if resp.Error == "" {
+			t.Errorf("expected self-SSRF block for %q, got empty error", u)
+		}
+	}
+
+	// Registered self listen address blocks a live httptest server on its ephemeral port
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("secret-admin"))
+	}))
+	defer srv.Close()
+
+	// Before registering: allowed
+	okResp := Execute(context.Background(), ExecuteRequest{Method: "GET", URL: srv.URL}, true)
+	if okResp.Error != "" || okResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected unregistered ephemeral loopback server to succeed, got err=%q status=%d", okResp.Error, okResp.StatusCode)
+	}
+
+	// After registering: blocked (including on redirect!)
+	RegisterSelfListenAddr(srv.Listener.Addr().String())
+	t.Cleanup(func() { RegisterSelfListenAddr("") })
+
+	blockedResp := Execute(context.Background(), ExecuteRequest{Method: "GET", URL: srv.URL}, true)
+	if blockedResp.Error == "" {
+		t.Fatalf("expected registered self listen addr %q to be blocked", srv.URL)
+	}
+
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, srv.URL+"/admin", http.StatusFound)
+	}))
+	defer redirSrv.Close()
+
+	redirBlocked := Execute(context.Background(), ExecuteRequest{Method: "GET", URL: redirSrv.URL}, true)
+	if redirBlocked.Error == "" {
+		t.Fatalf("expected redirect to registered self listen addr %q to be blocked", srv.URL)
+	}
+}
+
 func TestExecuteTruncation(t *testing.T) {
 	payload := strings.Repeat("Z", 300*1024) // > 256 KiB
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

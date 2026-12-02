@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -124,10 +125,7 @@ func (e *Engine) CreateLinkedPRs(ctx context.Context, workspaceID, runID string,
 	}
 	createdURLs := make(map[string]string)
 
-	shortTicket := strings.TrimSpace(snap.Ticket)
-	if len(shortTicket) > 72 {
-		shortTicket = shortTicket[:72] + "..."
-	}
+	shortTicket := truncateRunes(strings.TrimSpace(snap.Ticket), 72, "...")
 	prefix := strings.TrimSpace(req.TitlePrefix)
 
 	for _, lr := range ordered {
@@ -285,18 +283,15 @@ func NewForgePRCreator(forgeSvc *gitforge.Service) PRCreator {
 			if strings.TrimSpace(commitMsg) == "" {
 				commitMsg = title
 			}
-			addCmd := exec.CommandContext(ctx, "git", "add", "-A")
-			addCmd.Dir = workDir
+			addCmd := gitCmd(ctx, workDir, "add", "-A")
 			if out, err := addCmd.CombinedOutput(); err != nil {
 				res.Error = fmt.Sprintf("git add fehlgeschlagen: %s", strings.TrimSpace(string(out)))
 				return res, err
 			}
-			resetCmd := exec.CommandContext(ctx, "git", "reset", "HEAD", "--", "state/done_*.md")
-			resetCmd.Dir = workDir
+			resetCmd := gitCmd(ctx, workDir, "reset", "HEAD", "--", "state/done_*.md")
 			_ = resetCmd.Run()
 
-			commitCmd := exec.CommandContext(ctx, "git", "commit", "-m", commitMsg)
-			commitCmd.Dir = workDir
+			commitCmd := gitCmd(ctx, workDir, "commit", "-m", commitMsg)
 			if out, err := commitCmd.CombinedOutput(); err != nil {
 				if !strings.Contains(strings.ToLower(string(out)), "nothing to commit") {
 					res.Error = fmt.Sprintf("git commit fehlgeschlagen: %s", strings.TrimSpace(string(out)))
@@ -328,4 +323,29 @@ func NewForgePRCreator(forgeSvc *gitforge.Service) PRCreator {
 		}
 		return res, nil
 	}
+}
+
+func gitCmd(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	cmd.Stdin = strings.NewReader("")
+	cmd.Env = append(os.Environ(),
+		"LC_ALL=C",
+		"LANGUAGE=C",
+		"GIT_TERMINAL_PROMPT=0",
+	)
+	return cmd
+}
+
+func truncateRunes(s string, maxRunes int, suffix string) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes]) + suffix
 }

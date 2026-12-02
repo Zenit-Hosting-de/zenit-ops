@@ -566,3 +566,63 @@ func handleGetOrder(w http.ResponseWriter, r *http.Request) {}
 		t.Fatalf("expected all federated slices and Unified to be non-nil")
 	}
 }
+
+func TestEngineInvalidateAndCloseEvictAllCaches(t *testing.T) {
+	repo := createMinimalGoRepo(t)
+	eng := NewEngine(nil, nil)
+
+	if _, _, err := eng.GetIndexed(repo); err != nil {
+		t.Fatalf("GetIndexed: %v", err)
+	}
+	if _, err := eng.GetBackgroundIntel(repo, true); err != nil {
+		t.Fatalf("GetBackgroundIntel: %v", err)
+	}
+
+	eng.indexMu.RLock()
+	idxLen := len(eng.indexCache)
+	eng.indexMu.RUnlock()
+	eng.intelMu.RLock()
+	intelLen := len(eng.intelCache)
+	lockLen := len(eng.intelLocks)
+	eng.intelMu.RUnlock()
+	if idxLen != 1 || intelLen != 1 || lockLen != 1 {
+		t.Fatalf("expected populated engine-scoped caches, got index=%d intel=%d locks=%d", idxLen, intelLen, lockLen)
+	}
+
+	// Invalidate must evict graph, index, intel cache, and sweep lock for repo
+	eng.Invalidate(repo)
+	if eng.CachedCount() != 0 {
+		t.Fatalf("expected CachedCount == 0 after Invalidate, got %d", eng.CachedCount())
+	}
+	eng.indexMu.RLock()
+	idxAfter := len(eng.indexCache)
+	eng.indexMu.RUnlock()
+	eng.intelMu.RLock()
+	intelAfter := len(eng.intelCache)
+	lockAfter := len(eng.intelLocks)
+	eng.intelMu.RUnlock()
+	if idxAfter != 0 || intelAfter != 0 || lockAfter != 0 {
+		t.Fatalf("expected all engine-scoped caches evicted on Invalidate, got index=%d intel=%d locks=%d", idxAfter, intelAfter, lockAfter)
+	}
+
+	// Re-populate and verify Close clears everything cleanly
+	if _, _, err := eng.GetIndexed(repo); err != nil {
+		t.Fatalf("GetIndexed #2: %v", err)
+	}
+	if _, err := eng.GetBackgroundIntel(repo, true); err != nil {
+		t.Fatalf("GetBackgroundIntel #2: %v", err)
+	}
+	eng.Close()
+	if eng.CachedCount() != 0 {
+		t.Fatalf("expected CachedCount == 0 after Close, got %d", eng.CachedCount())
+	}
+	eng.indexMu.RLock()
+	idxClosed := len(eng.indexCache)
+	eng.indexMu.RUnlock()
+	eng.intelMu.RLock()
+	intelClosed := len(eng.intelCache)
+	eng.intelMu.RUnlock()
+	if idxClosed != 0 || intelClosed != 0 {
+		t.Fatalf("expected caches cleared after Close, got index=%d intel=%d", idxClosed, intelClosed)
+	}
+}

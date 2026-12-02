@@ -9,10 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -23,8 +27,54 @@ const (
 	maxRedirects          = 10
 )
 
+var (
+	selfListenMu    sync.RWMutex
+	selfListenAddrs []string
+
+	blockedMetadataPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("169.254.0.0/16"),   // IPv4 link-local & AWS/GCP/Azure IMDS
+		netip.MustParsePrefix("fe80::/10"),        // IPv6 link-local
+		netip.MustParsePrefix("fd00:ec2::254/128"), // AWS IPv6 IMDS
+		netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud metadata
+	}
+)
+
+// RegisterSelfListenAddr registers Zenit Ops's own HTTP listen address (for example
+// "127.0.0.1:4310", ":3333", or "http://127.0.0.1:3333") so SSRF guards prevent
+// API Studio and MCP tools from calling Zenit Ops's own admin HTTP API.
+// Passing an empty string clears previously registered addresses.
+func RegisterSelfListenAddr(addr string) {
+	selfListenMu.Lock()
+	defer selfListenMu.Unlock()
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" {
+		selfListenAddrs = nil
+		return
+	}
+	for _, existing := range selfListenAddrs {
+		if existing == trimmed {
+			return
+		}
+	}
+	selfListenAddrs = append(selfListenAddrs, trimmed)
+}
+
+// IsSelfTarget reports whether u targets Zenit Ops's own HTTP listen address or port.
+func IsSelfTarget(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	host := normalizeHost(u.Hostname())
+	if host == "" {
+		return false
+	}
+	port := effectiveURLPort(u)
+	return isSelfHostPort(host, port)
+}
+
 // Execute runs a live HTTP request with bounded timeouts, bounded response reads,
-// optional loopback-only SSRF protection, JSON pretty-printing, and automated assertions.
+// cloud metadata & self-SSRF blocking, optional loopback-only SSRF protection,
+// JSON pretty-printing, and automated assertions.
 func Execute(ctx context.Context, req ExecuteRequest, localOnly bool) ExecuteResponse {
 	method := strings.ToUpper(strings.TrimSpace(req.Method))
 	rawURL := strings.TrimSpace(req.URL)
@@ -89,8 +139,63 @@ func Execute(ctx context.Context, req ExecuteRequest, localOnly bool) ExecuteRes
 		}
 	}
 
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 15 * time.Second}
+	transport := &http.Transport{
+		Proxy: nil,
+		DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			host, port, splitErr := net.SplitHostPort(addr)
+			if splitErr != nil {
+				return nil, fmt.Errorf("invalid dial address %q: %w", addr, splitErr)
+			}
+			normHost := normalizeHost(host)
+			if isBlockedMetadataHost(normHost) {
+				return nil, fmt.Errorf("host %q blocked by cloud metadata/link-local SSRF policy", normHost)
+			}
+			if isSelfHostPort(normHost, port) {
+				return nil, fmt.Errorf("target %s:%s blocked by self-SSRF policy", normHost, port)
+			}
+
+			ips, lookupErr := net.DefaultResolver.LookupIPAddr(dialCtx, normHost)
+			if lookupErr != nil {
+				return nil, lookupErr
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("no IP addresses resolved for %q", normHost)
+			}
+			for _, ipAddr := range ips {
+				parsed, ok := netip.AddrFromSlice(ipAddr.IP)
+				if !ok {
+					continue
+				}
+				unmapped := parsed.Unmap()
+				if isBlockedMetadataAddr(unmapped) {
+					return nil, fmt.Errorf("resolved IP %s for %q blocked by cloud metadata/link-local SSRF policy", unmapped.String(), normHost)
+				}
+				if localOnly && !unmapped.IsLoopback() {
+					return nil, fmt.Errorf("resolved IP %s for %q blocked by localOnly SSRF policy", unmapped.String(), normHost)
+				}
+				if (unmapped.IsLoopback() || unmapped.IsUnspecified()) && isSelfPort(port) {
+					return nil, fmt.Errorf("resolved loopback target %s:%s blocked by self-SSRF policy", unmapped.String(), port)
+				}
+			}
+
+			// Pin the validated IP so DNS rebinding cannot occur between lookup and connect.
+			var lastErr error
+			for _, ipAddr := range ips {
+				conn, dErr := dialer.DialContext(dialCtx, network, net.JoinHostPort(ipAddr.IP.String(), port))
+				if dErr == nil {
+					return conn, nil
+				}
+				lastErr = dErr
+			}
+			return nil, lastErr
+		},
+	}
+	defer transport.CloseIdleConnections()
+
 	client := &http.Client{
-		Timeout: timeout,
+		Timeout:   timeout,
+		Transport: transport,
 		CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
 			if len(via) >= maxRedirects {
 				return fmt.Errorf("stopped after %d redirects", maxRedirects)
@@ -187,9 +292,15 @@ func validateRequestURL(rawURL string, localOnly bool) (*url.URL, error) {
 	if scheme != "http" && scheme != "https" {
 		return nil, fmt.Errorf("unsupported url scheme %q (only http:// and https:// are allowed)", u.Scheme)
 	}
-	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	host := normalizeHost(u.Hostname())
 	if host == "" {
 		return nil, errors.New("url host is required")
+	}
+	if isBlockedMetadataHost(host) {
+		return nil, fmt.Errorf("host %q blocked by cloud metadata/link-local SSRF policy", host)
+	}
+	if IsSelfTarget(u) {
+		return nil, fmt.Errorf("target %q blocked by self-SSRF policy (Zenit Ops internal API cannot be targeted)", u.Host)
 	}
 	if localOnly && !isLoopbackHost(host) {
 		return nil, fmt.Errorf("host %q blocked by localOnly SSRF policy (only 127.0.0.1, localhost, and ::1 are allowed)", host)
@@ -197,8 +308,135 @@ func validateRequestURL(rawURL string, localOnly bool) (*url.URL, error) {
 	return u, nil
 }
 
+func normalizeHost(host string) string {
+	h := strings.ToLower(strings.TrimSpace(host))
+	h = strings.TrimPrefix(h, "[")
+	h = strings.TrimSuffix(h, "]")
+	h = strings.TrimRight(h, ".")
+	return h
+}
+
+func effectiveURLPort(u *url.URL) string {
+	if p := strings.TrimSpace(u.Port()); p != "" {
+		return p
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	return "80"
+}
+
+func isBlockedMetadataHost(host string) bool {
+	h := normalizeHost(host)
+	switch h {
+	case "metadata.google.internal", "metadata.goog", "metadata.internal", "instance-data", "169.254.169.254", "100.100.100.200", "fd00:ec2::254":
+		return true
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		return isBlockedMetadataAddr(addr)
+	}
+	return false
+}
+
+func isBlockedMetadataAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	a := addr.Unmap()
+	if a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() {
+		return true
+	}
+	for _, pfx := range blockedMetadataPrefixes {
+		if pfx.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLoopbackOrUnspecifiedHost(host string) bool {
+	h := normalizeHost(host)
+	switch h {
+	case "127.0.0.1", "localhost", "::1", "0.0.0.0", "::":
+		return true
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		a := addr.Unmap()
+		return a.IsLoopback() || a.IsUnspecified()
+	}
+	return false
+}
+
+func parseHostPortSpec(spec string) (host, port string) {
+	s := strings.TrimSpace(spec)
+	if s == "" {
+		return "", ""
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil {
+			return normalizeHost(u.Hostname()), effectiveURLPort(u)
+		}
+	}
+	if strings.HasPrefix(s, ":") {
+		return "", strings.TrimPrefix(s, ":")
+	}
+	if h, p, err := net.SplitHostPort(s); err == nil {
+		return normalizeHost(h), strings.TrimSpace(p)
+	}
+	if _, err := strconv.Atoi(s); err == nil {
+		return "", s
+	}
+	return normalizeHost(s), ""
+}
+
+func isSelfPort(port string) bool {
+	p := strings.TrimSpace(port)
+	if p == "" {
+		return false
+	}
+	if p == "4310" || p == "3333" {
+		return true
+	}
+	if envPort := strings.TrimSpace(os.Getenv("ZENIT_OPS_PORT")); envPort != "" && p == envPort {
+		return true
+	}
+	if envURL := strings.TrimSpace(os.Getenv("ZENIT_OPS_URL")); envURL != "" {
+		if _, ep := parseHostPortSpec(envURL); ep != "" && p == ep {
+			return true
+		}
+	}
+	selfListenMu.RLock()
+	defer selfListenMu.RUnlock()
+	for _, spec := range selfListenAddrs {
+		if _, rp := parseHostPortSpec(spec); rp != "" && p == rp {
+			return true
+		}
+	}
+	return false
+}
+
+func isSelfHostPort(host, port string) bool {
+	normHost := normalizeHost(host)
+	p := strings.TrimSpace(port)
+	if normHost == "" || p == "" {
+		return false
+	}
+	if isLoopbackOrUnspecifiedHost(normHost) && isSelfPort(p) {
+		return true
+	}
+	selfListenMu.RLock()
+	defer selfListenMu.RUnlock()
+	for _, spec := range selfListenAddrs {
+		rh, rp := parseHostPortSpec(spec)
+		if rp != "" && rp == p && rh != "" && rh == normHost {
+			return true
+		}
+	}
+	return false
+}
+
 func isLoopbackHost(host string) bool {
-	switch strings.ToLower(strings.TrimSpace(host)) {
+	switch normalizeHost(host) {
 	case "127.0.0.1", "localhost", "::1":
 		return true
 	default:

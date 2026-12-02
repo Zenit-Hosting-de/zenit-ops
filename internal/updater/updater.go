@@ -191,17 +191,23 @@ func (u *Updater) Apply(ctx context.Context, targetBinaryPath string) (*ApplyRes
 		targetBinaryPath = exe
 	}
 
-	// Fetch expected SHA256 if checksums.txt is present in the release
-	expectedHash := ""
-	if chk.ChecksumsURL != "" {
-		checksumBody, err := u.downloadBytes(ctx, chk.ChecksumsURL, 1024*1024)
-		if err != nil {
-			return nil, fmt.Errorf("checksums.txt laden fehlgeschlagen: %w", err)
-		}
-		expectedHash = parseChecksum(string(checksumBody), chk.AssetName)
-		if expectedHash == "" {
-			return nil, fmt.Errorf("kein SHA256-Eintrag für %s in checksums.txt", chk.AssetName)
-		}
+	// Require checksums.txt in the release (fail-closed: never install unverified binaries)
+	if strings.TrimSpace(chk.ChecksumsURL) == "" {
+		return nil, fmt.Errorf("kein checksums.txt im Release v%s gefunden — Update aus Sicherheitsgründen abgebrochen (SHA256-Prüfung erforderlich)", chk.LatestVersion)
+	}
+	checksumBody, err := u.downloadBytes(ctx, chk.ChecksumsURL, 1024*1024)
+	if err != nil {
+		return nil, fmt.Errorf("checksums.txt laden fehlgeschlagen: %w", err)
+	}
+	expectedHash := parseChecksum(string(checksumBody), chk.AssetName)
+	if expectedHash == "" {
+		return nil, fmt.Errorf("kein SHA256-Eintrag für %s in checksums.txt", chk.AssetName)
+	}
+	if len(expectedHash) != 64 {
+		return nil, fmt.Errorf("ungültiger SHA256-Eintrag für %s in checksums.txt", chk.AssetName)
+	}
+	if _, decErr := hex.DecodeString(expectedHash); decErr != nil {
+		return nil, fmt.Errorf("ungültiger SHA256-Eintrag für %s in checksums.txt: %w", chk.AssetName, decErr)
 	}
 
 	// Download new binary into temp file in the same directory for atomic rename
@@ -227,7 +233,7 @@ func (u *Updater) Apply(ctx context.Context, targetBinaryPath string) (*ApplyRes
 		return nil, closeErr
 	}
 
-	if expectedHash != "" && !strings.EqualFold(actualHash, expectedHash) {
+	if !strings.EqualFold(actualHash, expectedHash) {
 		return nil, fmt.Errorf("SHA256-Prüfung fehlgeschlagen: erwartet %s, erhalten %s", expectedHash, actualHash)
 	}
 

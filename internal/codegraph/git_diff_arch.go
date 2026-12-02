@@ -1,10 +1,12 @@
 package codegraph
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -139,6 +141,14 @@ func ComputeGitArchDiff(g *CodeGraphSummary, rootPath, baseRef string) (GitArchD
 	baseParsedByFile := make(map[string]*parsedFile, len(changes))
 	statusByFile := make(map[string]string, len(changes))
 
+	basePaths := make([]string, 0, len(changes))
+	for _, ch := range changes {
+		if ch.status == "modified" || ch.status == "deleted" {
+			basePaths = append(basePaths, ch.relPath)
+		}
+	}
+	baseBlobs := archDiffBatchReadBaseFiles(ctx, cleanRoot, effectiveRef, basePaths)
+
 	positiveComplexitySpikes := 0
 
 	for _, ch := range changes {
@@ -146,10 +156,8 @@ func ComputeGitArchDiff(g *CodeGraphSummary, rootPath, baseRef string) (GitArchD
 		var basePF, currPF *parsedFile
 
 		if ch.status == "modified" || ch.status == "deleted" {
-			if baseRaw, showErr := archDiffRunGit(ctx, cleanRoot, "show", effectiveRef+":"+ch.relPath); showErr == nil {
-				if len(baseRaw) <= maxFileBytes && !isLikelyBinary(baseRaw) {
-					basePF = parseSourceFile(absPath, ch.relPath, ch.lang, ch.kind, baseRaw)
-				}
+			if baseRaw, ok := baseBlobs[ch.relPath]; ok && len(baseRaw) <= maxFileBytes && !isLikelyBinary(baseRaw) {
+				basePF = parseSourceFile(absPath, ch.relPath, ch.lang, ch.kind, baseRaw)
 			}
 		}
 		if ch.status == "added" || ch.status == "modified" {
@@ -296,11 +304,21 @@ func archDiffValidateGitRef(ref string) error {
 	return nil
 }
 
+func archDiffGitEnv() []string {
+	return append(os.Environ(),
+		"LC_ALL=C",
+		"LANGUAGE=C",
+		"GIT_TERMINAL_PROMPT=0",
+	)
+}
+
 func archDiffRunGit(ctx context.Context, rootPath string, args ...string) ([]byte, error) {
 	fullArgs := make([]string, 0, len(args)+4)
 	fullArgs = append(fullArgs, "-C", rootPath, "-c", "core.quotepath=false")
 	fullArgs = append(fullArgs, args...)
 	cmd := exec.CommandContext(ctx, "git", fullArgs...)
+	cmd.Stdin = strings.NewReader("")
+	cmd.Env = archDiffGitEnv()
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -312,6 +330,78 @@ func archDiffRunGit(ctx context.Context, rootPath string, args ...string) ([]byt
 		return nil, err
 	}
 	return out, nil
+}
+
+// archDiffBatchReadBaseFiles fetches all modified/deleted base blobs at effectiveRef in a single
+// `git cat-file --batch` invocation instead of N+1 `git show` subprocesses.
+func archDiffBatchReadBaseFiles(ctx context.Context, rootPath, effectiveRef string, relPaths []string) map[string][]byte {
+	result := make(map[string][]byte, len(relPaths))
+	if len(relPaths) == 0 {
+		return result
+	}
+
+	var stdinBuf bytes.Buffer
+	for _, rel := range relPaths {
+		stdinBuf.WriteString(effectiveRef)
+		stdinBuf.WriteByte(':')
+		stdinBuf.WriteString(rel)
+		stdinBuf.WriteByte('\n')
+	}
+
+	cmd := exec.CommandContext(ctx, "git", "-C", rootPath, "-c", "core.quotepath=false", "cat-file", "--batch")
+	cmd.Env = archDiffGitEnv()
+	cmd.Stdin = &stdinBuf
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		// Fallback to individual git show calls only if batch unexpectedly fails.
+		for _, rel := range relPaths {
+			if raw, showErr := archDiffRunGit(ctx, rootPath, "show", effectiveRef+":"+rel); showErr == nil {
+				result[rel] = raw
+			}
+		}
+		return result
+	}
+
+	br := bufio.NewReader(&stdout)
+	for _, rel := range relPaths {
+		headerLine, err := br.ReadString('\n')
+		if err != nil {
+			break
+		}
+		header := strings.TrimRight(headerLine, "\r\n")
+		if strings.HasSuffix(header, " missing") || strings.HasSuffix(header, " ambiguous") {
+			continue
+		}
+		parts := strings.Fields(header)
+		if len(parts) < 3 {
+			continue
+		}
+		objType := parts[1]
+		size, parseErr := strconv.ParseInt(parts[2], 10, 64)
+		if parseErr != nil || size < 0 {
+			continue
+		}
+		if objType != "blob" || size > maxFileBytes {
+			// Drain blob content + trailing LF to stay aligned with subsequent batch entries.
+			if _, drainErr := io.CopyN(io.Discard, br, size+1); drainErr != nil {
+				break
+			}
+			continue
+		}
+		buf := make([]byte, size)
+		if _, readErr := io.ReadFull(br, buf); readErr != nil {
+			break
+		}
+		// Consume single trailing newline emitted by git cat-file --batch after each object.
+		if _, lfErr := br.ReadByte(); lfErr != nil && lfErr != io.EOF {
+			break
+		}
+		result[rel] = buf
+	}
+	return result
 }
 
 func archDiffCommitCount(ctx context.Context, rootPath string) int {

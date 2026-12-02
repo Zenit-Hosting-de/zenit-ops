@@ -239,6 +239,12 @@ func (s *Store) AddWorkspace(name, rawPath, group, defaultProvider string) (Work
 	if err != nil {
 		return Workspace{}, fmt.Errorf("invalid path: %w", err)
 	}
+	if IsProtectedPath(absPath) {
+		return Workspace{}, ErrProtectedPath
+	}
+	if resolved, evalErr := filepath.EvalSymlinks(absPath); evalErr == nil && IsProtectedPath(resolved) {
+		return Workspace{}, ErrProtectedPath
+	}
 	info, err := os.Stat(absPath)
 	if err != nil {
 		return Workspace{}, fmt.Errorf("path not accessible: %w", err)
@@ -500,6 +506,12 @@ func (s *Store) AddSolutionWorkspace(name, group, defaultProvider string, layers
 	if err != nil {
 		return Workspace{}, fmt.Errorf("invalid root path: %w", err)
 	}
+	if IsProtectedPath(absRoot) {
+		return Workspace{}, ErrProtectedPath
+	}
+	if resolved, evalErr := filepath.EvalSymlinks(absRoot); evalErr == nil && IsProtectedPath(resolved) {
+		return Workspace{}, ErrProtectedPath
+	}
 	info, err := os.Stat(absRoot)
 	if err != nil || !info.IsDir() {
 		return Workspace{}, fmt.Errorf("repository path not accessible: %s", absRoot)
@@ -524,6 +536,12 @@ func (s *Store) AddSolutionWorkspace(name, group, defaultProvider string, layers
 		absP, err := filepath.Abs(expandHome(p))
 		if err != nil {
 			return Workspace{}, fmt.Errorf("invalid path for layer %s: %w", layers[i].ID, err)
+		}
+		if IsProtectedPath(absP) {
+			return Workspace{}, ErrProtectedPath
+		}
+		if resolved, evalErr := filepath.EvalSymlinks(absP); evalErr == nil && IsProtectedPath(resolved) {
+			return Workspace{}, ErrProtectedPath
 		}
 		st, err := os.Stat(absP)
 		if err != nil || !st.IsDir() {

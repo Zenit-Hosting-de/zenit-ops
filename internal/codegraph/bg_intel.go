@@ -27,11 +27,6 @@ const (
 	intelBriefMaxTokens   = 800
 )
 
-type engineIntelKey struct {
-	engine        *Engine
-	canonicalRoot string
-}
-
 type cachedIntelEntry struct {
 	generatedAt time.Time
 	report      BackgroundIntelReport
@@ -44,41 +39,24 @@ type intelLoopState struct {
 	done    chan struct{}
 }
 
-// engineIntelCache stores continuously computed BackgroundIntelReport snapshots keyed by
-// (*Engine, canonicalRoot) without modifying Engine's struct layout.
-var engineIntelCache sync.Map // engineIntelKey -> cachedIntelEntry
-
-// engineIntelLocks serializes sweeps and atomic digest writes per (*Engine, canonicalRoot).
-var engineIntelLocks sync.Map // engineIntelKey -> *sync.Mutex
-
-// engineIntelLoops tracks active StartBackgroundIntelLoop goroutines per *Engine.
-var engineIntelLoops sync.Map // *Engine -> *intelLoopState
-
-// engineMemoryStores stores optional Long-Term Memory stores attached to each *Engine.
-var engineMemoryStores sync.Map // *Engine -> *memory.Store
-
 // SetMemoryStore attaches (or detaches when mem is nil) a Long-Term Memory store on Engine
 // so background intelligence sweeps can autonomously sync architectural knowledge.
 func (e *Engine) SetMemoryStore(mem *memory.Store) {
 	if e == nil {
 		return
 	}
-	if mem == nil {
-		engineMemoryStores.Delete(e)
-		return
-	}
-	engineMemoryStores.Store(e, mem)
+	e.memMu.Lock()
+	e.memStore = mem
+	e.memMu.Unlock()
 }
 
 func (e *Engine) loadMemoryStore() *memory.Store {
 	if e == nil {
 		return nil
 	}
-	raw, ok := engineMemoryStores.Load(e)
-	if !ok {
-		return nil
-	}
-	mem, _ := raw.(*memory.Store)
+	e.memMu.RLock()
+	mem := e.memStore
+	e.memMu.RUnlock()
 	return mem
 }
 
@@ -116,33 +94,30 @@ func cloneBackgroundIntelReport(r BackgroundIntelReport) BackgroundIntelReport {
 }
 
 func (e *Engine) intelSweepLock(canonicalRoot string) *sync.Mutex {
-	k := engineIntelKey{engine: e, canonicalRoot: canonicalRoot}
-	if existing, ok := engineIntelLocks.Load(k); ok {
-		return existing.(*sync.Mutex)
+	e.intelMu.Lock()
+	defer e.intelMu.Unlock()
+	if e.intelLocks == nil {
+		e.intelLocks = make(map[string]*sync.Mutex)
+	}
+	if existing, ok := e.intelLocks[canonicalRoot]; ok && existing != nil {
+		return existing
 	}
 	mu := &sync.Mutex{}
-	actual, _ := engineIntelLocks.LoadOrStore(k, mu)
-	return actual.(*sync.Mutex)
+	e.intelLocks[canonicalRoot] = mu
+	return mu
 }
 
 func (e *Engine) intelLoopHandle() *intelLoopState {
-	if existing, ok := engineIntelLoops.Load(e); ok {
-		return existing.(*intelLoopState)
-	}
-	st := &intelLoopState{}
-	actual, _ := engineIntelLoops.LoadOrStore(e, st)
-	return actual.(*intelLoopState)
+	return &e.intelLoop
 }
 
 func (e *Engine) loadCachedIntel(canonicalRoot string) (cachedIntelEntry, bool) {
 	if e == nil || canonicalRoot == "" {
 		return cachedIntelEntry{}, false
 	}
-	raw, ok := engineIntelCache.Load(engineIntelKey{engine: e, canonicalRoot: canonicalRoot})
-	if !ok {
-		return cachedIntelEntry{}, false
-	}
-	entry, ok := raw.(cachedIntelEntry)
+	e.intelMu.RLock()
+	entry, ok := e.intelCache[canonicalRoot]
+	e.intelMu.RUnlock()
 	if !ok {
 		return cachedIntelEntry{}, false
 	}
@@ -153,10 +128,15 @@ func (e *Engine) storeCachedIntel(canonicalRoot string, generatedAt time.Time, r
 	if e == nil || canonicalRoot == "" {
 		return
 	}
-	engineIntelCache.Store(engineIntelKey{engine: e, canonicalRoot: canonicalRoot}, cachedIntelEntry{
+	e.intelMu.Lock()
+	if e.intelCache == nil {
+		e.intelCache = make(map[string]cachedIntelEntry)
+	}
+	e.intelCache[canonicalRoot] = cachedIntelEntry{
 		generatedAt: generatedAt,
 		report:      cloneBackgroundIntelReport(report),
-	})
+	}
+	e.intelMu.Unlock()
 }
 
 func normalizeIntelRoot(rootPath string) (cleanRoot string, key string, err error) {

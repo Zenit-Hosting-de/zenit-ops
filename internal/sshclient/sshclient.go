@@ -1,6 +1,7 @@
 package sshclient
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,33 +19,37 @@ import (
 
 	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 // Host defines a persisted SSH target. Plaintext passwords are NEVER stored.
 type Host struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Host        string    `json:"host"`
-	Port        int       `json:"port"`
-	User        string    `json:"user"`
-	KeyID       string    `json:"keyId,omitempty"`
-	KeyPath     string    `json:"keyPath"`
-	GroupIDs    []string  `json:"groupIds,omitempty"`
-	Description string    `json:"description,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
+	ID                 string    `json:"id"`
+	Name               string    `json:"name"`
+	Host               string    `json:"host"`
+	Port               int       `json:"port"`
+	User               string    `json:"user"`
+	KeyID              string    `json:"keyId,omitempty"`
+	KeyPath            string    `json:"keyPath"`
+	GroupIDs           []string  `json:"groupIds,omitempty"`
+	Description        string    `json:"description,omitempty"`
+	HostKey            string    `json:"hostKey,omitempty"`
+	HostKeyFingerprint string    `json:"hostKeyFingerprint,omitempty"`
+	CreatedAt          time.Time `json:"createdAt"`
 }
 
 // Store manages persisted SSH hosts, SSH keys (Key Vault), and SSH groups inside ~/.zenit-ops/
 // and provides both WebSocket PTY terminal sessions and policy-enforced agent command execution.
 type Store struct {
-	mu         sync.RWMutex
-	filePath   string
-	keysDir    string
-	keysFile   string
-	groupsFile string
-	hosts      []Host
-	keys       []SSHKey
-	groups     []SSHGroup
+	mu             sync.RWMutex
+	filePath       string
+	keysDir        string
+	keysFile       string
+	groupsFile     string
+	knownHostsPath string // optional override (defaults to ~/.ssh/known_hosts)
+	hosts          []Host
+	keys           []SSHKey
+	groups         []SSHGroup
 }
 
 // NewStore opens or creates SSH hosts, keys, and groups stores inside dataDir.
@@ -257,7 +263,60 @@ type TerminalMessage struct {
 var wsUpgrader = websocket.Upgrader{
 	ReadBufferSize:  4096,
 	WriteBufferSize: 4096,
-	CheckOrigin:     func(r *http.Request) bool { return true },
+	CheckOrigin:     checkWSOrigin,
+}
+
+// checkWSOrigin defends the SSH PTY WebSocket against Cross-Site WebSocket Hijacking (CSWSH).
+func checkWSOrigin(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return !strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site")
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u == nil {
+		return false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if (scheme != "http" && scheme != "https") || u.Host == "" {
+		return false
+	}
+	reqHost := strings.TrimSpace(r.Host)
+	if reqHost == "" {
+		return false
+	}
+	if strings.EqualFold(u.Host, reqHost) {
+		return true
+	}
+	// Allow equivalent loopback hosts on the exact same port (e.g. localhost:3333 <-> 127.0.0.1:3333).
+	origHost, origPort := splitHostAndDefaultPort(u.Host, scheme)
+	targetHost, targetPort := splitHostAndDefaultPort(reqHost, scheme)
+	if origPort != "" && origPort == targetPort && isWSLoopbackHost(origHost) && isWSLoopbackHost(targetHost) {
+		return true
+	}
+	return false
+}
+
+func splitHostAndDefaultPort(hostport, scheme string) (host, port string) {
+	if h, p, err := net.SplitHostPort(hostport); err == nil {
+		return strings.ToLower(strings.Trim(h, "[]")), strings.TrimSpace(p)
+	}
+	defaultPort := "80"
+	if strings.EqualFold(scheme, "https") {
+		defaultPort = "443"
+	}
+	return strings.ToLower(strings.Trim(hostport, "[]")), defaultPort
+}
+
+func isWSLoopbackHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "127.0.0.1", "localhost", "::1":
+		return true
+	default:
+		return false
+	}
 }
 
 // HandleTerminalWS establishes a WebSocket bridge to an interactive SSH PTY session
@@ -302,7 +361,7 @@ func (s *Store) HandleTerminalWS(w http.ResponseWriter, r *http.Request, hostID 
 		Auth: []ssh.AuthMethod{
 			ssh.PublicKeys(signer),
 		},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // MVP foundation; known_hosts verification planned
+		HostKeyCallback: s.hostKeyCallback(host),
 		Timeout:         10 * time.Second,
 	}
 
@@ -411,4 +470,122 @@ func newHostID() string {
 	var b [4]byte
 	_, _ = rand.Read(b[:])
 	return "ssh-" + hex.EncodeToString(b[:])
+}
+
+func (s *Store) resolveKnownHostsPath() string {
+	s.mu.RLock()
+	override := strings.TrimSpace(s.knownHostsPath)
+	s.mu.RUnlock()
+	if override != "" {
+		return override
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".ssh", "known_hosts")
+}
+
+// hostKeyCallback enforces pinned host keys in hosts.json (TOFU) and ~/.ssh/known_hosts verification.
+// If a host already has a pinned key or a mismatching known_hosts entry, connection is rejected (MITM protection).
+// On first connection to an unknown host, the presented host key is pinned to hosts.json for all future sessions.
+func (s *Store) hostKeyCallback(host Host) ssh.HostKeyCallback {
+	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		return s.verifyOrPinHostKey(host.ID, hostname, remote, key)
+	}
+}
+
+func (s *Store) verifyOrPinHostKey(hostID, hostname string, remote net.Addr, key ssh.PublicKey) error {
+	if key == nil {
+		return errors.New("SSH server presented nil host key")
+	}
+	presentedFP := ssh.FingerprintSHA256(key)
+	presentedPub := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+
+	// 1. Check pinned host key / fingerprint stored in hosts.json
+	if cur, ok := s.Get(hostID); ok {
+		if err := verifyPinnedKey(hostname, cur, key, presentedFP); err != nil {
+			return err
+		}
+		if strings.TrimSpace(cur.HostKey) != "" || strings.TrimSpace(cur.HostKeyFingerprint) != "" {
+			return nil
+		}
+	}
+
+	// 2. Verify against ~/.ssh/known_hosts if present
+	if khPath := s.resolveKnownHostsPath(); khPath != "" {
+		if info, statErr := os.Stat(khPath); statErr == nil && !info.IsDir() {
+			if cb, khErr := knownhosts.New(khPath); khErr == nil {
+				if verifyErr := cb(hostname, remote, key); verifyErr == nil {
+					// Matched known_hosts: also pin on host entry for defense-in-depth
+					s.pinHostKey(hostID, presentedPub, presentedFP)
+					return nil
+				} else {
+					var keyErr *knownhosts.KeyError
+					if errors.As(verifyErr, &keyErr) && len(keyErr.Want) > 0 {
+						return fmt.Errorf("SSH-Host-Key-Konflikt in known_hosts für %s (erhalten %s) — möglicher MITM-Angriff: %w", hostname, presentedFP, verifyErr)
+					}
+				}
+			}
+		}
+	}
+
+	// 3. TOFU pinning: persist presented host key on first connection so future mismatches fail hard
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.hosts {
+		if s.hosts[i].ID == hostID {
+			// Re-check under write lock to prevent concurrent TOFU race
+			if err := verifyPinnedKey(hostname, s.hosts[i], key, presentedFP); err != nil {
+				return err
+			}
+			if strings.TrimSpace(s.hosts[i].HostKey) == "" && strings.TrimSpace(s.hosts[i].HostKeyFingerprint) == "" {
+				s.hosts[i].HostKey = presentedPub
+				s.hosts[i].HostKeyFingerprint = presentedFP
+				if saveErr := s.saveLocked(); saveErr != nil {
+					return fmt.Errorf("SSH-Host-Key konnte nicht gepinnt werden: %w", saveErr)
+				}
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("unbekannter SSH-Host %q kann nicht gepinnt werden", hostID)
+}
+
+func (s *Store) pinHostKey(hostID, pubLine, fp string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.hosts {
+		if s.hosts[i].ID == hostID {
+			if strings.TrimSpace(s.hosts[i].HostKey) == "" {
+				s.hosts[i].HostKey = pubLine
+			}
+			if strings.TrimSpace(s.hosts[i].HostKeyFingerprint) == "" {
+				s.hosts[i].HostKeyFingerprint = fp
+			}
+			_ = s.saveLocked()
+			return
+		}
+	}
+}
+
+func verifyPinnedKey(hostname string, h Host, key ssh.PublicKey, presentedFP string) error {
+	pinnedKey := strings.TrimSpace(h.HostKey)
+	pinnedFP := strings.TrimSpace(h.HostKeyFingerprint)
+	if pinnedKey == "" && pinnedFP == "" {
+		return nil
+	}
+	if pinnedKey != "" {
+		parsed, _, _, _, err := ssh.ParseAuthorizedKey([]byte(pinnedKey))
+		if err != nil {
+			return fmt.Errorf("gespeicherter Host-Key für %s ist ungültig: %w", hostname, err)
+		}
+		if !bytes.Equal(parsed.Marshal(), key.Marshal()) {
+			return fmt.Errorf("SSH-Host-Key-Mismatch für %s (erwartet %s, erhalten %s) — möglicher MITM-Angriff", hostname, ssh.FingerprintSHA256(parsed), presentedFP)
+		}
+	}
+	if pinnedFP != "" && pinnedFP != presentedFP {
+		return fmt.Errorf("SSH-Host-Key-Fingerprint-Mismatch für %s (erwartet %s, erhalten %s) — möglicher MITM-Angriff", hostname, pinnedFP, presentedFP)
+	}
+	return nil
 }

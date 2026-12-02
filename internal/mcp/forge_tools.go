@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitforge"
 )
 
@@ -334,23 +336,156 @@ func (s *Server) newForgeService() (*gitforge.Service, error) {
 	return svc, nil
 }
 
+func (s *Server) allowedWorkspaceRoots() []string {
+	var rawRoots []string
+	if ws := strings.TrimSpace(s.workspacePath); ws != "" {
+		rawRoots = append(rawRoots, ws)
+	}
+	if dataDir := strings.TrimSpace(s.dataDir); dataDir != "" {
+		cfgPath := filepath.Join(dataDir, "config.json")
+		if _, err := os.Stat(cfgPath); err == nil {
+			if cfgStore, err := config.NewStore(dataDir); err == nil {
+				for _, ws := range cfgStore.ListWorkspaces() {
+					if strings.TrimSpace(ws.Path) != "" {
+						rawRoots = append(rawRoots, ws.Path)
+					}
+					for _, layer := range ws.Layers {
+						if lp := strings.TrimSpace(config.ResolveLayerPath(ws.Path, layer.Path)); lp != "" {
+							rawRoots = append(rawRoots, lp)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	seen := make(map[string]bool, len(rawRoots))
+	roots := make([]string, 0, len(rawRoots))
+	for _, r := range rawRoots {
+		cleanAbs, resolved, err := canonicalizePathForContainment(r, "")
+		if err != nil {
+			continue
+		}
+		if isProtectedPath(cleanAbs) || isProtectedPath(resolved) {
+			continue
+		}
+		if !seen[resolved] {
+			seen[resolved] = true
+			roots = append(roots, resolved)
+		}
+	}
+	return roots
+}
+
+func canonicalizePathForContainment(rawPath, baseDir string) (cleanAbs string, resolved string, err error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return "", "", fmt.Errorf("Pfad darf nicht leer sein")
+	}
+	if strings.ContainsRune(trimmed, '\x00') {
+		return "", "", fmt.Errorf("Pfad enthält ungültige NUL-Bytes")
+	}
+
+	expanded := expandHomePath(trimmed)
+	if !filepath.IsAbs(expanded) && strings.TrimSpace(baseDir) != "" {
+		expanded = filepath.Join(expandHomePath(baseDir), expanded)
+	}
+	absPath, absErr := filepath.Abs(expanded)
+	if absErr != nil {
+		return "", "", fmt.Errorf("ungültiger Pfad %q: %w", rawPath, absErr)
+	}
+	cleanAbs = filepath.Clean(absPath)
+
+	// Walk up to the deepest existing ancestor so symlinks are always resolved
+	// even when targeting a not-yet-created directory (e.g. git_clone / git_init).
+	resolved, evalErr := resolveSymlinksAllowMissing(cleanAbs)
+	if evalErr != nil {
+		return cleanAbs, cleanAbs, nil
+	}
+	return cleanAbs, filepath.Clean(resolved), nil
+}
+
+func resolveSymlinksAllowMissing(absClean string) (string, error) {
+	cur := absClean
+	var tail []string
+	for {
+		if realPath, err := filepath.EvalSymlinks(cur); err == nil {
+			if len(tail) == 0 {
+				return realPath, nil
+			}
+			parts := make([]string, 0, 1+len(tail))
+			parts = append(parts, realPath)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Join(parts...), nil
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return absClean, nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func isPathWithinAnyRoot(target string, roots []string) bool {
+	cleanTarget := filepath.Clean(target)
+	for _, root := range roots {
+		cleanRoot := filepath.Clean(root)
+		rel, err := filepath.Rel(cleanRoot, cleanTarget)
+		if err != nil {
+			continue
+		}
+		if rel == "." {
+			return true
+		}
+		if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) resolveConfinedPath(rawPath string) (string, error) {
+	roots := s.allowedWorkspaceRoots()
+	if len(roots) == 0 {
+		return "", fmt.Errorf("Kein zulässiger Workspace-Root konfiguriert — Pfadzugriff verweigert")
+	}
+	cleanAbs, resolved, err := canonicalizePathForContainment(rawPath, s.workspacePath)
+	if err != nil {
+		return "", err
+	}
+	if isProtectedPath(cleanAbs) || isProtectedPath(resolved) {
+		return "", fmt.Errorf("Geschützter Pfad darf nicht verwendet werden: %s", cleanAbs)
+	}
+	if !isPathWithinAnyRoot(resolved, roots) {
+		return "", fmt.Errorf("Pfad liegt außerhalb der erlaubten Workspace-Grenzen: %s", cleanAbs)
+	}
+	return resolved, nil
+}
+
 func (s *Server) resolveForgeRepoPath(explicitPath string, allowEmpty bool) (string, error) {
 	if p := strings.TrimSpace(explicitPath); p != "" {
-		cleaned := filepath.Clean(expandHomePath(p))
-		if isProtectedPath(cleaned) {
-			return "", fmt.Errorf("Geschützter Pfad darf nicht verwendet werden: %s", cleaned)
-		}
-		return cleaned, nil
+		return s.resolveConfinedPath(p)
 	}
 	if ws := strings.TrimSpace(s.workspacePath); ws != "" {
-		cleaned := filepath.Clean(expandHomePath(ws))
-		if isProtectedPath(cleaned) {
+		cleanAbs, resolved, err := canonicalizePathForContainment(ws, "")
+		if err != nil {
 			if allowEmpty {
 				return "", nil
 			}
-			return "", fmt.Errorf("Geschützter Workspace-Pfad darf nicht verwendet werden: %s", cleaned)
+			return "", err
 		}
-		return cleaned, nil
+		if isProtectedPath(cleanAbs) || isProtectedPath(resolved) {
+			if allowEmpty {
+				return "", nil
+			}
+			return "", fmt.Errorf("Geschützter Workspace-Pfad darf nicht verwendet werden: %s", cleanAbs)
+		}
+		return resolved, nil
 	}
 	return "", nil
 }

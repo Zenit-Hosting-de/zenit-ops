@@ -125,3 +125,58 @@ func TestBuildPodEventsArgs(t *testing.T) {
 	}
 }
 
+func TestK8sFlagInjectionAndKubeconfigOverride(t *testing.T) {
+	svc := NewServiceWithConfig("/tmp/custom-kubeconfig.yaml")
+	ctx := context.Background()
+
+	// Reject flag injection and invalid chars in kubeContext
+	for _, badCtx := range []string{"--kubeconfig=/etc/passwd", "-n", "prod;id", "prod context", "a..b"} {
+		if _, err := svc.Namespaces(ctx, badCtx); err == nil {
+			t.Errorf("Namespaces(%q) expected validation error, got nil", badCtx)
+		}
+		if _, err := svc.Pods(ctx, badCtx, "default"); err == nil {
+			t.Errorf("Pods(ctx=%q) expected validation error, got nil", badCtx)
+		}
+		if _, err := buildPodLogsArgs(badCtx, "default", "api-1", 50); err == nil {
+			t.Errorf("buildPodLogsArgs(ctx=%q) expected validation error, got nil", badCtx)
+		}
+		if _, err := buildPodEventsArgs(badCtx, "default", "api-1"); err == nil {
+			t.Errorf("buildPodEventsArgs(ctx=%q) expected validation error, got nil", badCtx)
+		}
+	}
+
+	// Valid ARN-style kubeContext is accepted
+	if _, err := buildPodLogsArgs("arn:aws:eks:eu-central-1:123456:cluster/prod", "hosting", "api-1", 50); err != nil {
+		t.Errorf("expected ARN kubeContext to be accepted, got: %v", err)
+	}
+
+	// Reject flag injection and invalid chars in namespace & podName
+	for _, badNS := range []string{"-A", "--all-namespaces", "ns;id", "ns/sub", "ns=x"} {
+		if _, err := svc.Pods(ctx, "prod-eu", badNS); err == nil {
+			t.Errorf("Pods(ns=%q) expected validation error, got nil", badNS)
+		}
+		if _, err := buildPodLogsArgs("prod-eu", badNS, "api-1", 50); err == nil {
+			t.Errorf("buildPodLogsArgs(ns=%q) expected validation error, got nil", badNS)
+		}
+	}
+	for _, badPod := range []string{"-f", "api-1,status.phase=Running", "api;rm", "api/1"} {
+		if _, err := buildPodEventsArgs("prod-eu", "default", badPod); err == nil {
+			t.Errorf("buildPodEventsArgs(pod=%q) expected validation error, got nil", badPod)
+		}
+	}
+
+	// Verify --kubeconfig is prepended when kubeconfigOverride is set
+	got := svc.withKubeconfigArgs([]string{"get", "pods", "-o", "json"})
+	want := []string{"--kubeconfig", "/tmp/custom-kubeconfig.yaml", "get", "pods", "-o", "json"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("withKubeconfigArgs = %v, want %v", got, want)
+	}
+
+	// Without override, args are unchanged
+	plain := NewService()
+	gotPlain := plain.withKubeconfigArgs([]string{"get", "pods"})
+	if !reflect.DeepEqual(gotPlain, []string{"get", "pods"}) {
+		t.Fatalf("plain withKubeconfigArgs = %v, want [get pods]", gotPlain)
+	}
+}
+

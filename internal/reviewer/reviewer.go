@@ -19,11 +19,13 @@ import (
 )
 
 const (
-	maxDiffBytes       = 16 * 1024
-	largeFileLineLimit = 400
-	lockfileLineLimit  = 200
-	minifiedLineLength = 2000
-	maxSnippetBytes    = 140
+	maxDiffBytes          = 16 * 1024
+	maxUntrackedFileBytes = 512 * 1024 // 512 KiB size guard for untracked files
+	binarySniffBytes      = 8 * 1024   // inspect first 8 KiB for NUL bytes
+	largeFileLineLimit    = 400
+	lockfileLineLimit     = 200
+	minifiedLineLength    = 2000
+	maxSnippetBytes       = 140
 )
 
 // Finding represents a single security, protection, debug, or quality finding from a diff scan.
@@ -419,20 +421,49 @@ func ScanWorkspace(ctx context.Context, ws config.Workspace, layerFilter string)
 		}
 		rep.ScannedRepos++
 
-		diffText, err := collectRepoDiff(ctx, cleanPath)
-		if err != nil {
-			continue
-		}
-		if strings.TrimSpace(diffText) == "" {
-			continue
+		diffText, _ := collectRepoDiff(ctx, cleanPath)
+		hasDiff := strings.TrimSpace(diffText) != ""
+
+		var repoDiffBuf strings.Builder
+		seenInRepo := make(map[string]bool)
+		if hasDiff {
+			findings, changed, adds, dels, paths := AnalyzeDiff(t.name, diffText)
+			rep.Findings = append(rep.Findings, findings...)
+			rep.ChangedFiles += changed
+			rep.Additions += adds
+			rep.Deletions += dels
+			for _, p := range paths {
+				seenInRepo[p] = true
+			}
+			allTouched = append(allTouched, paths...)
+			repoDiffBuf.WriteString(diffText)
+			if !strings.HasSuffix(diffText, "\n") {
+				repoDiffBuf.WriteString("\n")
+			}
 		}
 
-		findings, changed, adds, dels, paths := AnalyzeDiff(t.name, diffText)
-		rep.Findings = append(rep.Findings, findings...)
-		rep.ChangedFiles += changed
-		rep.Additions += adds
-		rep.Deletions += dels
-		allTouched = append(allTouched, paths...)
+		uFindings, uChanged, uAdds, uPaths, uDiff := ScanUntrackedFiles(ctx, t.name, cleanPath)
+		if uChanged > 0 || len(uFindings) > 0 {
+			rep.Findings = append(rep.Findings, uFindings...)
+			for _, p := range uPaths {
+				if !seenInRepo[p] {
+					seenInRepo[p] = true
+					rep.ChangedFiles++
+					allTouched = append(allTouched, p)
+				}
+			}
+			rep.Additions += uAdds
+			if strings.TrimSpace(uDiff) != "" {
+				repoDiffBuf.WriteString(uDiff)
+				if !strings.HasSuffix(uDiff, "\n") {
+					repoDiffBuf.WriteString("\n")
+				}
+			}
+		}
+
+		if repoDiffBuf.Len() == 0 {
+			continue
+		}
 
 		if len(targets) > 1 {
 			if combinedDiff.Len() > 0 {
@@ -440,10 +471,7 @@ func ScanWorkspace(ctx context.Context, ws config.Workspace, layerFilter string)
 			}
 			fmt.Fprintf(&combinedDiff, "=== Repository: %s ===\n", t.name)
 		}
-		combinedDiff.WriteString(diffText)
-		if !strings.HasSuffix(diffText, "\n") {
-			combinedDiff.WriteString("\n")
-		}
+		combinedDiff.WriteString(repoDiffBuf.String())
 	}
 
 	for _, f := range rep.Findings {
@@ -744,10 +772,13 @@ func isProtectedPath(path string) bool {
 	if p == "" {
 		return false
 	}
+	if config.IsProtectedPath(p) {
+		return true
+	}
 	lower := strings.ToLower(p)
 	parts := strings.Split(lower, "/")
 	for _, seg := range parts {
-		if seg == ".claude" {
+		if seg == ".claude" || seg == ".ssh" || seg == ".zenit-ops" {
 			return true
 		}
 	}
@@ -766,6 +797,9 @@ func isProtectedPath(path string) bool {
 		default:
 			return true
 		}
+	}
+	if strings.HasSuffix(base, ".p12") || strings.HasSuffix(base, ".pfx") || strings.HasSuffix(base, ".jks") {
+		return true
 	}
 	return false
 }
@@ -972,6 +1006,182 @@ func collectRepoDiff(ctx context.Context, repoPath string) (string, error) {
 	return combined.String(), nil
 }
 
+// ScanUntrackedFiles discovers untracked non-ignored files in repoPath via
+// `git -c core.quotepath=false ls-files --others --exclude-standard -z`,
+// checks paths against protected/secret file rules, applies size (512 KiB) and
+// binary (NUL byte in first 8 KiB) guards, and scans text contents against all
+// secret and debug rules so newly created .env files, keys, or secrets block SafeToCommit.
+func ScanUntrackedFiles(ctx context.Context, repoName, repoPath string) (findings []Finding, changedFiles, additions int, touchedPaths []string, syntheticDiff string) {
+	findings = []Finding{}
+	touchedPaths = []string{}
+
+	if strings.TrimSpace(repoPath) == "" {
+		return findings, 0, 0, touchedPaths, ""
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	rawList, err := runGit(ctx, repoPath, "-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil || rawList == "" {
+		return findings, 0, 0, touchedPaths, ""
+	}
+
+	rawPaths := strings.Split(rawList, "\x00")
+	relPaths := make([]string, 0, len(rawPaths))
+	seen := make(map[string]bool, len(rawPaths))
+	for _, raw := range rawPaths {
+		p := normalizeDiffPath(raw)
+		if p == "" || strings.HasPrefix(p, "../") || p == ".." || seen[p] {
+			continue
+		}
+		seen[p] = true
+		relPaths = append(relPaths, p)
+	}
+	sort.Strings(relPaths)
+
+	var diffBuf strings.Builder
+	for _, p := range relPaths {
+		changedFiles++
+		touchedPaths = append(touchedPaths, p)
+
+		protected := isProtectedPath(p)
+		if protected {
+			findings = append(findings, Finding{
+				Severity: "critical",
+				Category: "protection",
+				Repo:     repoName,
+				File:     p,
+				Message:  fmt.Sprintf("Geschützter Pfad (untracked) im Repository erkannt: %s", p),
+			})
+		}
+
+		largeReported := false
+		if isMinifiedBundle(p) {
+			largeReported = true
+			findings = append(findings, Finding{
+				Severity: "info",
+				Category: "large_file",
+				Repo:     repoName,
+				File:     p,
+				Message:  fmt.Sprintf("Minifizierte oder gebündelte Datei (untracked): %s", p),
+			})
+		}
+
+		fullPath := filepath.Join(repoPath, filepath.FromSlash(p))
+		info, statErr := os.Lstat(fullPath)
+		if statErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if info.Size() > maxUntrackedFileBytes {
+			if !largeReported {
+				findings = append(findings, Finding{
+					Severity: "info",
+					Category: "large_file",
+					Repo:     repoName,
+					File:     p,
+					Message:  fmt.Sprintf("Große untracked Datei (%d Bytes > %d Bytes) — Inhaltsscan übersprungen", info.Size(), maxUntrackedFileBytes),
+				})
+			}
+			continue
+		}
+
+		rawBytes, readErr := os.ReadFile(fullPath)
+		if readErr != nil {
+			continue
+		}
+		if len(rawBytes) > maxUntrackedFileBytes {
+			continue
+		}
+
+		// Binary guard: skip text scanning if first 8 KiB contain a NUL byte.
+		sniffLen := len(rawBytes)
+		if sniffLen > binarySniffBytes {
+			sniffLen = binarySniffBytes
+		}
+		if bytes.IndexByte(rawBytes[:sniffLen], 0) >= 0 {
+			if !largeReported {
+				findings = append(findings, Finding{
+					Severity: "info",
+					Category: "large_file",
+					Repo:     repoName,
+					File:     p,
+					Message:  fmt.Sprintf("Binärdatei (untracked) erkannt: %s", p),
+				})
+			}
+			continue
+		}
+
+		text := string(rawBytes)
+		lines := strings.Split(text, "\n")
+		if len(lines) > 0 && lines[len(lines)-1] == "" {
+			lines = lines[:len(lines)-1]
+		}
+
+		fileAdds := len(lines)
+		additions += fileAdds
+
+		for i, rawLine := range lines {
+			lineNum := i + 1
+			line := strings.TrimSuffix(rawLine, "\r")
+
+			if len(line) > minifiedLineLength && isWebAsset(p) && !largeReported {
+				largeReported = true
+				findings = append(findings, Finding{
+					Severity: "info",
+					Category: "large_file",
+					Repo:     repoName,
+					File:     p,
+					Line:     lineNum,
+					Message:  fmt.Sprintf("Sehr lange Zeile (%d Zeichen) deutet auf minifiziertes Bundle hin", len(line)),
+				})
+			}
+
+			if f, ok := detectSecretFinding(repoName, p, lineNum, line); ok {
+				findings = append(findings, f)
+			}
+			if f, ok := detectDebugFinding(repoName, p, lineNum, line); ok {
+				findings = append(findings, f)
+			}
+		}
+
+		if !largeReported {
+			if fileAdds > largeFileLineLimit {
+				findings = append(findings, Finding{
+					Severity: "info",
+					Category: "large_file",
+					Repo:     repoName,
+					File:     p,
+					Message:  fmt.Sprintf("Große neue Datei (%d Zeilen, Schwellwert %d)", fileAdds, largeFileLineLimit),
+				})
+			} else if isLockfile(p) && fileAdds > lockfileLineLimit {
+				findings = append(findings, Finding{
+					Severity: "info",
+					Category: "large_file",
+					Repo:     repoName,
+					File:     p,
+					Message:  fmt.Sprintf("Lockfile-Rauschen (untracked, %d Zeilen)", fileAdds),
+				})
+			}
+		}
+
+		// Include concise synthetic unified diff only for non-protected files (avoid leaking raw secrets from .env/keys into prompts).
+		if !protected && diffBuf.Len() < maxDiffBytes {
+			fmt.Fprintf(&diffBuf, "diff --git a/%s b/%s\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n", p, p, p, fileAdds)
+			for _, rawLine := range lines {
+				if diffBuf.Len() >= maxDiffBytes {
+					break
+				}
+				diffBuf.WriteByte('+')
+				diffBuf.WriteString(strings.TrimSuffix(rawLine, "\r"))
+				diffBuf.WriteByte('\n')
+			}
+		}
+	}
+
+	return findings, changedFiles, additions, touchedPaths, diffBuf.String()
+}
+
 func runGit(ctx context.Context, repoPath string, args ...string) (string, error) {
 	runCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -982,6 +1192,7 @@ func runGit(ctx context.Context, repoPath string, args ...string) (string, error
 	cmd.Env = append(os.Environ(),
 		"GIT_TERMINAL_PROMPT=0",
 		"LC_ALL=C",
+		"LANGUAGE=C",
 	)
 	var out bytes.Buffer
 	var stderr bytes.Buffer

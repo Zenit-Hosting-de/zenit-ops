@@ -204,6 +204,25 @@ func TestOtherAdaptersBuildCommand(t *testing.T) {
 	if !reflect.DeepEqual(geminiCmd.Args, wantGemini) {
 		t.Fatalf("gemini args mismatch:\ngot:  %#v\nwant: %#v", geminiCmd.Args, wantGemini)
 	}
+
+	geminiReadOnlyCmd, err := gemini.BuildCommand(context.Background(), RunRequest{
+		Prompt:    "audit code",
+		Model:     "gemini-2.5-pro",
+		ReadOnly:  true,
+		ExtraArgs: []string{"--yolo", "-y", "--sandbox"},
+	})
+	if err != nil {
+		t.Fatalf("gemini BuildCommand ReadOnly: %v", err)
+	}
+	wantGeminiRO := []string{"gemini", "-p", "audit code", "--output-format", "stream-json", "--model", "gemini-2.5-pro", "--sandbox"}
+	if !reflect.DeepEqual(geminiReadOnlyCmd.Args, wantGeminiRO) {
+		t.Fatalf("gemini ReadOnly args mismatch:\ngot:  %#v\nwant: %#v", geminiReadOnlyCmd.Args, wantGeminiRO)
+	}
+	for _, a := range geminiReadOnlyCmd.Args {
+		if a == "--yolo" || a == "-y" {
+			t.Fatalf("gemini ReadOnly command MUST NEVER include %q: %v", a, geminiReadOnlyCmd.Args)
+		}
+	}
 }
 
 func TestSlugEncodesEffort(t *testing.T) {

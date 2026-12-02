@@ -343,17 +343,42 @@ func (s *Server) requireGitClientRepoPath(explicitPath string) (string, error) {
 	return repoPath, nil
 }
 
-func resolveSafeGitTargetDir(candidates ...string) (string, error) {
+func (s *Server) resolveSafeGitTargetDir(candidates ...string) (string, error) {
 	for _, c := range candidates {
 		if trimmed := strings.TrimSpace(c); trimmed != "" {
-			cleaned := filepath.Clean(expandHomePath(trimmed))
-			if isProtectedPath(cleaned) {
-				return "", fmt.Errorf("Geschützter Pfad darf nicht verwendet werden: %s", cleaned)
-			}
-			return cleaned, nil
+			return s.resolveConfinedPath(trimmed)
 		}
 	}
 	return "", nil
+}
+
+func validateSafeFolderName(folderName string) error {
+	name := strings.TrimSpace(folderName)
+	if name == "" {
+		return nil
+	}
+	if name == "." || name == ".." || strings.ContainsAny(name, `/\`+"\x00") || filepath.Base(name) != name {
+		return fmt.Errorf("Ungültiger Zielordnername (Pfad-Traversal nicht erlaubt): %q", folderName)
+	}
+	if isProtectedPath(name) {
+		return fmt.Errorf("Geschützter Zielordnername darf nicht verwendet werden: %q", folderName)
+	}
+	return nil
+}
+
+func inferCloneFolderName(cloneURL string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(cloneURL), "/\\")
+	if trimmed == "" {
+		return ""
+	}
+	// Handle SCP-style git@host:org/repo.git and URLs
+	lastSep := strings.LastIndexAny(trimmed, "/:")
+	base := trimmed
+	if lastSep >= 0 && lastSep+1 < len(trimmed) {
+		base = trimmed[lastSep+1:]
+	}
+	base = strings.TrimSuffix(base, ".git")
+	return strings.TrimSpace(base)
 }
 
 func collectGitFileList(files []string, single string) []string {
@@ -423,7 +448,7 @@ func (s *Server) toolGitClone(ctx context.Context, rawArgs json.RawMessage) call
 			return toolError("Parameter 'depth' darf nicht negativ sein.")
 		}
 
-		targetDir, err := resolveSafeGitTargetDir(args.TargetDir, args.ParentDir, args.Path)
+		targetDir, err := s.resolveSafeGitTargetDir(args.TargetDir, args.ParentDir, args.Path)
 		if err != nil {
 			return toolError(err.Error())
 		}
@@ -432,10 +457,19 @@ func (s *Server) toolGitClone(ctx context.Context, rawArgs json.RawMessage) call
 		}
 
 		folderName := strings.TrimSpace(args.FolderName)
-		if folderName != "" {
-			joined := filepath.Clean(filepath.Join(targetDir, folderName))
-			if isProtectedPath(joined) {
-				return toolError(fmt.Sprintf("Geschützter Pfad darf nicht verwendet werden: %s", joined))
+		if err := validateSafeFolderName(folderName); err != nil {
+			return toolError(err.Error())
+		}
+		effectiveFolder := folderName
+		if effectiveFolder == "" {
+			effectiveFolder = inferCloneFolderName(cloneURL)
+		}
+		if effectiveFolder != "" {
+			if err := validateSafeFolderName(effectiveFolder); err != nil {
+				return toolError(err.Error())
+			}
+			if _, err := s.resolveConfinedPath(filepath.Join(targetDir, effectiveFolder)); err != nil {
+				return toolError(err.Error())
 			}
 		}
 
@@ -465,7 +499,7 @@ func (s *Server) toolGitClone(ctx context.Context, rawArgs json.RawMessage) call
 		})
 
 	case "init":
-		parentDir, err := resolveSafeGitTargetDir(args.ParentDir, args.TargetDir, args.Path)
+		parentDir, err := s.resolveSafeGitTargetDir(args.ParentDir, args.TargetDir, args.Path)
 		if err != nil {
 			return toolError(err.Error())
 		}
@@ -477,9 +511,11 @@ func (s *Server) toolGitClone(ctx context.Context, rawArgs json.RawMessage) call
 		if folderName == "" {
 			return toolError("Parameter 'folderName' ist für action='init' erforderlich.")
 		}
-		joined := filepath.Clean(filepath.Join(parentDir, folderName))
-		if isProtectedPath(joined) {
-			return toolError(fmt.Sprintf("Geschützter Pfad darf nicht verwendet werden: %s", joined))
+		if err := validateSafeFolderName(folderName); err != nil {
+			return toolError(err.Error())
+		}
+		if _, err := s.resolveConfinedPath(filepath.Join(parentDir, folderName)); err != nil {
+			return toolError(err.Error())
 		}
 
 		gitignoreKind := strings.ToLower(strings.TrimSpace(args.GitignoreKind))

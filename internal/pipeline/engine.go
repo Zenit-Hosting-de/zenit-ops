@@ -1201,9 +1201,7 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 		if line.ToolName != "" {
 			activityLabel = "Tool: " + line.ToolName
 		}
-		if len(activityLabel) > 160 {
-			activityLabel = activityLabel[:160] + "…"
-		}
+		activityLabel = truncateRunes(activityLabel, 160, "…")
 
 		e.mu.Lock()
 		if costDelta > 0 {
@@ -1584,11 +1582,7 @@ func (e *Engine) handleDone(
 					trimmed := strings.TrimSpace(line)
 					e.mu.Lock()
 					le.LastActivityAt = time.Now().UTC()
-					if len(trimmed) > 140 {
-						le.LastActivityMsg = "postHook: " + trimmed[:140] + "…"
-					} else {
-						le.LastActivityMsg = "postHook: " + trimmed
-					}
+					le.LastActivityMsg = "postHook: " + truncateRunes(trimmed, 140, "…")
 					le.EventCount++
 					appendLayerOutputTailLocked(rt, layerCfg.ID, "[postHook] "+line)
 					e.mu.Unlock()
@@ -2127,8 +2121,7 @@ func buildWorktreeResumeSnapshot(dir string) string {
 		} else {
 			sb.WriteString("- Working Tree aktuell sauber (noch keine uncommitteten Änderungen).\n")
 		}
-		logCmd := exec.CommandContext(ctx, "git", "log", "-n", "5", "--oneline")
-		logCmd.Dir = dir
+		logCmd := gitCmd(ctx, dir, "log", "-n", "5", "--oneline")
 		if out, err := logCmd.Output(); err == nil {
 			lines := strings.TrimSpace(string(out))
 			if lines != "" {
@@ -2300,10 +2293,7 @@ func containsStr(list []string, target string) bool {
 }
 
 func truncateText(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen] + "\n... [gekürzt]"
+	return truncateRunes(s, maxLen, "\n... [gekürzt]")
 }
 
 func newPipelineID() string {

@@ -4,16 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 )
-
-type engineIndexKey struct {
-	engine        *Engine
-	canonicalRoot string
-}
 
 type cachedIndexEntry struct {
 	graph       *CodeGraphSummary
@@ -23,19 +17,13 @@ type cachedIndexEntry struct {
 	idx         *GraphIndex
 }
 
-// engineIndexCache stores hot in-memory GraphIndex instances keyed by (*Engine, canonicalRoot)
-// so queries run in microseconds without modifying Engine's struct layout.
-var engineIndexCache sync.Map // engineIndexKey -> *cachedIndexEntry
-
 func (e *Engine) loadCachedIndex(canonicalRoot string, g *CodeGraphSummary) (*GraphIndex, bool) {
 	if e == nil || g == nil || canonicalRoot == "" {
 		return nil, false
 	}
-	raw, ok := engineIndexCache.Load(engineIndexKey{engine: e, canonicalRoot: canonicalRoot})
-	if !ok {
-		return nil, false
-	}
-	entry, ok := raw.(*cachedIndexEntry)
+	e.indexMu.RLock()
+	entry, ok := e.indexCache[canonicalRoot]
+	e.indexMu.RUnlock()
 	if !ok || entry == nil || entry.idx == nil {
 		return nil, false
 	}
@@ -52,13 +40,18 @@ func (e *Engine) storeCachedIndex(canonicalRoot string, g *CodeGraphSummary, idx
 	if e == nil || g == nil || idx == nil || canonicalRoot == "" {
 		return
 	}
-	engineIndexCache.Store(engineIndexKey{engine: e, canonicalRoot: canonicalRoot}, &cachedIndexEntry{
+	e.indexMu.Lock()
+	if e.indexCache == nil {
+		e.indexCache = make(map[string]*cachedIndexEntry)
+	}
+	e.indexCache[canonicalRoot] = &cachedIndexEntry{
 		graph:       g,
 		generatedAt: g.GeneratedAt,
 		nodeCount:   g.NodeCount,
 		edgeCount:   g.EdgeCount,
 		idx:         idx,
-	})
+	}
+	e.indexMu.Unlock()
 }
 
 // GetIndexed returns the hot in-memory CodeGraphSummary together with its cached *GraphIndex for rootPath.

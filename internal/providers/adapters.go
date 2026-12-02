@@ -359,11 +359,24 @@ func (g *GeminiCLIAdapter) Discover(ctx context.Context) ProviderStatus {
 }
 
 func (g *GeminiCLIAdapter) BuildCommand(ctx context.Context, req RunRequest) (*exec.Cmd, error) {
-	args := []string{"-p", req.Prompt, "--output-format", "stream-json", "--yolo"}
+	args := []string{"-p", req.Prompt, "--output-format", "stream-json"}
+	if !req.ReadOnly {
+		args = append(args, "--yolo")
+	}
 	if strings.TrimSpace(req.Model) != "" {
 		args = append(args, "--model", strings.TrimSpace(req.Model))
 	}
-	args = append(args, req.ExtraArgs...)
+	if req.ReadOnly {
+		for _, a := range req.ExtraArgs {
+			lower := strings.ToLower(strings.TrimSpace(a))
+			if lower == "--yolo" || lower == "-y" || strings.HasPrefix(lower, "--approval-mode=yolo") {
+				continue
+			}
+			args = append(args, a)
+		}
+	} else {
+		args = append(args, req.ExtraArgs...)
+	}
 	return exec.CommandContext(ctx, g.binary, args...), nil
 }
 

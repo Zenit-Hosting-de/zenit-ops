@@ -258,3 +258,106 @@ func TestSpawnSubagentPersonaReadOnlyAndTimeout(t *testing.T) {
 		t.Fatalf("active subagent should survive past 1s idle timeout while emitting output, got status=%s err=%q", activeRun.Status, activeRun.Error)
 	}
 }
+
+func TestSpawnSubagentWorktreeCleanupAndPrune(t *testing.T) {
+	dataDir := t.TempDir()
+	wsDir := t.TempDir()
+
+	gitInit := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = wsDir
+		cmd.Env = append(os.Environ(), "LC_ALL=C", "LANGUAGE=C", "GIT_TERMINAL_PROMPT=0")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, string(out))
+		}
+	}
+	gitInit("init")
+	gitInit("config", "user.email", "test@zenit.local")
+	gitInit("config", "user.name", "Zenit Test")
+	_ = os.WriteFile(filepath.Join(wsDir, "app.go"), []byte("package app\n"), 0o644)
+	gitInit("add", "app.go")
+	gitInit("commit", "-m", "init")
+
+	store, err := config.NewStore(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := store.AddWorkspace("WorktreeCleanupRepo", wsDir, "Core", "mock")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	evBus := bus.New(filepath.Join(dataDir, "logs"))
+	tracker, _ := telemetry.NewTracker(dataDir)
+	guardian := telemetry.NewGuardian(tracker, store)
+	collector := telemetry.NewMetricsCollector()
+	reg := providers.NewRegistry(config.CustomProviderConfig{})
+
+	prov := &mockSubagentProvider{id: "mock"}
+	reg.Register(prov)
+	r := New(evBus, reg, store, tracker, guardian, collector)
+
+	// 1. Clean completed worktree subagent -> automatically cleaned up on completion
+	runClean, err := r.SpawnSubagent(context.Background(), ws, SpawnSubagentRequest{
+		Subagent:    "builder",
+		Prompt:      "Inspect code without modifying files",
+		UseWorktree: true,
+		Wait:        true,
+	})
+	if err != nil {
+		t.Fatalf("SpawnSubagent clean: %v", err)
+	}
+	if !runClean.WorktreeCleaned {
+		t.Fatalf("expected clean completed subagent worktree to be automatically cleaned, got %+v", runClean)
+	}
+	cleanBase := filepath.Join(dataDir, "worktrees", "subagents", runClean.ID)
+	if _, err := os.Stat(cleanBase); !os.IsNotExist(err) {
+		t.Fatalf("expected cleaned worktree base dir %s to be removed, stat err=%v", cleanBase, err)
+	}
+
+	// 2. Dirty subagent with KeepWorktree=true -> preserved until CleanupSubagentWorktree is called
+	prov.runFn = func(ctx context.Context, req providers.RunRequest, onLine func(providers.ParsedLine)) error {
+		_ = os.WriteFile(filepath.Join(req.WorkspacePath, "feature.go"), []byte("package app\nfunc Feature() {}\n"), 0o644)
+		onLine(providers.ParsedLine{EventType: bus.EventChat, Message: "SUMMARY: added feature.go"})
+		return nil
+	}
+	runKept, err := r.SpawnSubagent(context.Background(), ws, SpawnSubagentRequest{
+		Subagent:     "builder",
+		Prompt:       "Create feature.go",
+		UseWorktree:  true,
+		KeepWorktree: true,
+		Wait:         true,
+	})
+	if err != nil {
+		t.Fatalf("SpawnSubagent kept: %v", err)
+	}
+	if !runKept.UsingWorktree || runKept.WorktreeRoot == "" || runKept.WorktreeCleaned {
+		t.Fatalf("expected kept dirty worktree to remain preserved, got %+v", runKept)
+	}
+	if _, err := os.Stat(runKept.WorktreeRoot); err != nil {
+		t.Fatalf("expected kept worktree dir %s to exist: %v", runKept.WorktreeRoot, err)
+	}
+	if err := r.CleanupSubagentWorktree(ws.ID, runKept.ID); err != nil {
+		t.Fatalf("CleanupSubagentWorktree: %v", err)
+	}
+	keptBase := filepath.Join(dataDir, "worktrees", "subagents", runKept.ID)
+	if _, err := os.Stat(keptBase); !os.IsNotExist(err) {
+		t.Fatalf("expected explicitly cleaned worktree dir %s to be removed, stat err=%v", keptBase, err)
+	}
+
+	// 3. Stale orphaned worktree directory on disk -> pruned by PruneSubagentWorktrees
+	staleDir := filepath.Join(dataDir, "worktrees", "subagents", "sub-orphaned99")
+	if err := os.MkdirAll(staleDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-48 * time.Hour)
+	_ = os.Chtimes(staleDir, oldTime, oldTime)
+
+	pruned := r.PruneSubagentWorktrees(24 * time.Hour)
+	if pruned < 1 {
+		t.Fatalf("expected PruneSubagentWorktrees to prune >= 1 stale directory, got %d", pruned)
+	}
+	if _, err := os.Stat(staleDir); !os.IsNotExist(err) {
+		t.Fatalf("expected stale dir %s to be removed, stat err=%v", staleDir, err)
+	}
+}

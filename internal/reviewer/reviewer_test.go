@@ -483,6 +483,113 @@ func TestBuildAIReviewPromptAndJSONContract(t *testing.T) {
 	}
 }
 
+func TestScanWorkspace_UntrackedSecretsAndProtectedFiles(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("untracked .env blocks SafeToCommit", func(t *testing.T) {
+		repo := t.TempDir()
+		mustRunGit(t, repo, "init")
+		mustRunGit(t, repo, "config", "user.email", "test@zenit-ops.local")
+		mustRunGit(t, repo, "config", "user.name", "Zenit Test")
+		if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("# demo\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		mustRunGit(t, repo, "add", ".")
+		mustRunGit(t, repo, "commit", "-m", "initial")
+
+		// Create untracked .env (no tracked diff at all!)
+		if err := os.WriteFile(filepath.Join(repo, ".env"), []byte("PORT=8080\nDATABASE_URL=postgres://localhost/app\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		ws := config.Workspace{ID: "ws-env", Name: "EnvRepo", Path: repo}
+		rep, _, err := ScanWorkspace(ctx, ws, "")
+		if err != nil {
+			t.Fatalf("ScanWorkspace error: %v", err)
+		}
+		if rep.SafeToCommit {
+			t.Fatalf("expected SafeToCommit == false for untracked .env, got true (findings=%+v)", rep.Findings)
+		}
+		if rep.CriticalCount < 1 {
+			t.Fatalf("expected >= 1 critical finding for untracked .env, got %d", rep.CriticalCount)
+		}
+		foundProtection := false
+		for _, f := range rep.Findings {
+			if f.Category == "protection" && f.File == ".env" && f.Severity == "critical" {
+				foundProtection = true
+			}
+		}
+		if !foundProtection {
+			t.Fatalf("expected critical protection finding for .env, got %+v", rep.Findings)
+		}
+	})
+
+	t.Run("untracked file with API key and GitHub token blocks SafeToCommit", func(t *testing.T) {
+		repo := t.TempDir()
+		mustRunGit(t, repo, "init")
+		mustRunGit(t, repo, "config", "user.email", "test@zenit-ops.local")
+		mustRunGit(t, repo, "config", "user.name", "Zenit Test")
+		if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		mustRunGit(t, repo, "add", ".")
+		mustRunGit(t, repo, "commit", "-m", "initial")
+
+		rawGH := "ghp_" + "UnTrackedToken1234567890abcdef1234"
+		rawKey := "ProdSecretLive_9a8b7c6d5e4f3210"
+		content := fmt.Sprintf("package main\nconst gh = %q\nconst api_key = %q\n", rawGH, rawKey)
+		if err := os.WriteFile(filepath.Join(repo, "leaked.go"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Untracked private key file
+		if err := os.WriteFile(filepath.Join(repo, "deploy.key"), []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Untracked binary file with NUL bytes containing token-like pattern should be skipped by binary guard
+		binPayload := append([]byte{0x89, 0x50, 0x4e, 0x47, 0x00, 0x00}, []byte("ghp_BinaryIgnored1234567890abcdef1234")...)
+		if err := os.WriteFile(filepath.Join(repo, "asset.bin"), binPayload, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Untracked oversized file (> 512 KiB) should be skipped by size guard
+		oversized := strings.Repeat("a", maxUntrackedFileBytes+1024) + "\nghp_OversizedIgnored1234567890abcdef\n"
+		if err := os.WriteFile(filepath.Join(repo, "huge.txt"), []byte(oversized), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		ws := config.Workspace{ID: "ws-sec", Name: "SecRepo", Path: repo}
+		rep, _, err := ScanWorkspace(ctx, ws, "")
+		if err != nil {
+			t.Fatalf("ScanWorkspace error: %v", err)
+		}
+		if rep.SafeToCommit {
+			t.Fatalf("expected SafeToCommit == false for untracked secrets, got true")
+		}
+
+		sawLeakedSecret := false
+		sawDeployKeyProtection := false
+		for _, f := range rep.Findings {
+			if f.File == "leaked.go" && f.Category == "secret" && f.Severity == "critical" {
+				sawLeakedSecret = true
+				if strings.Contains(f.Snippet, rawGH) || strings.Contains(f.Snippet, rawKey) {
+					t.Errorf("snippet leaked raw secret: %q", f.Snippet)
+				}
+			}
+			if f.File == "deploy.key" && f.Category == "protection" && f.Severity == "critical" {
+				sawDeployKeyProtection = true
+			}
+			if (f.File == "asset.bin" || f.File == "huge.txt") && f.Category == "secret" {
+				t.Errorf("binary/oversized file %s should not trigger secret scan: %+v", f.File, f)
+			}
+		}
+		if !sawLeakedSecret {
+			t.Errorf("expected secret finding for untracked leaked.go, got %+v", rep.Findings)
+		}
+		if !sawDeployKeyProtection {
+			t.Errorf("expected protection finding for untracked deploy.key, got %+v", rep.Findings)
+		}
+	})
+}
+
 func mustRunGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", args...)

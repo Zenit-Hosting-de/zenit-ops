@@ -11,6 +11,7 @@ import (
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
 )
 
 type repoBuildFlight struct {
@@ -26,6 +27,20 @@ type Engine struct {
 
 	mu    sync.RWMutex
 	cache map[string]*CodeGraphSummary
+
+	// Hot GraphIndex cache keyed by canonicalRoot (replaces package-global sync.Map).
+	indexMu    sync.RWMutex
+	indexCache map[string]*cachedIndexEntry
+
+	// Background intelligence cache, per-root sweep locks, and loop handle (replaces package-global sync.Maps).
+	intelMu    sync.RWMutex
+	intelCache map[string]cachedIntelEntry
+	intelLocks map[string]*sync.Mutex
+	intelLoop  intelLoopState
+
+	// Optional Long-Term Memory store for background intelligence sync.
+	memMu    sync.RWMutex
+	memStore *memory.Store
 
 	// Per-repo single-flight and serialization locks prevent duplicate concurrent builds.
 	flightMu       sync.Mutex
@@ -55,6 +70,9 @@ func NewEngine(store *config.Store, eventBus *bus.Bus) *Engine {
 		store:          store,
 		bus:            eventBus,
 		cache:          make(map[string]*CodeGraphSummary),
+		indexCache:     make(map[string]*cachedIndexEntry),
+		intelCache:     make(map[string]cachedIntelEntry),
+		intelLocks:     make(map[string]*sync.Mutex),
 		repoLocks:      make(map[string]*sync.Mutex),
 		getFlights:     make(map[string]*repoBuildFlight),
 		rebuildFlights: make(map[string]*repoBuildFlight),
@@ -202,8 +220,11 @@ func (e *Engine) Rebuild(rootPath string) (*CodeGraphSummary, error) {
 	return g, nil
 }
 
-// Invalidate evicts the cached graph for rootPath from memory.
+// Invalidate evicts the cached graph, hot GraphIndex, and background intel entries for rootPath from memory.
 func (e *Engine) Invalidate(rootPath string) {
+	if e == nil {
+		return
+	}
 	_, key, err := normalizeEngineRoot(rootPath)
 	if err != nil {
 		trimmed := strings.TrimSpace(rootPath)
@@ -215,6 +236,52 @@ func (e *Engine) Invalidate(rootPath string) {
 	e.mu.Lock()
 	delete(e.cache, key)
 	e.mu.Unlock()
+
+	e.indexMu.Lock()
+	delete(e.indexCache, key)
+	e.indexMu.Unlock()
+
+	e.intelMu.Lock()
+	delete(e.intelCache, key)
+	delete(e.intelLocks, key)
+	e.intelMu.Unlock()
+}
+
+// Close stops any background watcher and intelligence loops and releases all cached graphs,
+// indexes, intel reports, and store references held by Engine.
+func (e *Engine) Close() {
+	if e == nil {
+		return
+	}
+	e.StopWatcher()
+
+	e.intelLoop.mu.Lock()
+	cancel := e.intelLoop.cancel
+	done := e.intelLoop.done
+	e.intelLoop.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+
+	e.mu.Lock()
+	e.cache = make(map[string]*CodeGraphSummary)
+	e.mu.Unlock()
+
+	e.indexMu.Lock()
+	e.indexCache = make(map[string]*cachedIndexEntry)
+	e.indexMu.Unlock()
+
+	e.intelMu.Lock()
+	e.intelCache = make(map[string]cachedIntelEntry)
+	e.intelLocks = make(map[string]*sync.Mutex)
+	e.intelMu.Unlock()
+
+	e.memMu.Lock()
+	e.memStore = nil
+	e.memMu.Unlock()
 }
 
 // CachedCount returns the number of hot-cached graphs currently held in memory.
