@@ -84,6 +84,8 @@ func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (hand
 		return true, runEnvCheck(args[1:], stdout, stderr, dataDir)
 	case "worktree":
 		return true, runWorktree(args[1:], stdout, stderr, dataDir)
+	case "forge":
+		return true, runForgeCommand(args[1:], stdout, stderr, dataDir)
 	case "api-routes":
 		return true, runAPIRoutes(args[1:], stdout, stderr, dataDir)
 	case "audit":
@@ -755,6 +757,10 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       Verwaltet isolierte Git-Worktree-Sandboxes für parallele KI-Agenten
       (listet Status/Dirty-Counts, erstellt neue Worktrees, bereinigt alte).
 
+  zenit-ops forge [list|add|remove|test|detect|issues|prs|ci] [optionen]
+      Vollständige GitHub (github.com + GitHub Enterprise) & GitLab (gitlab.com
+      + Custom Self-Hosted Instances) Integration inkl. Issues, PRs/MRs & CI/CD.
+
   zenit-ops api-routes [pfad] [--method GET|POST|...] [--filter <text>]
       Erkennt HTTP-API-Routen statisch im Workspace (Go, Express, NestJS,
       FastAPI, Flask, OpenAPI) und gibt eine übersichtliche Tabelle inkl.
@@ -766,9 +772,10 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       Note (A–F), Kennzahlen sowie Findings mit CSS-Selektoren an.
 
   zenit-ops mcp [--workspace <pfad>]
-      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (55 Tools für
-      Code-Graph & Graph Intelligence v2/v3/v4/v5, Langzeit-Speicher, Handoffs,
-      Kanban, Browser-QA & Audit, API-Studio, KI-Umgebung & Migration, DevStack,
+      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (61 Tools für
+      Code-Graph & Graph Intelligence v2/v3/v4/v5, GitHub & GitLab Custom
+      Instances, Subagent-Orchestrierung, Langzeit-Speicher, Handoffs, Kanban,
+      Browser-QA & Audit, API-Studio, KI-Umgebung & Migration, DevStack,
       Git-Worktrees & Secret-Hygiene).
 
   zenit-ops mcp-config [pfad] [--client antigravity|claude-code|codex|gemini-cli|cursor]

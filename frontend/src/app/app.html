@@ -236,6 +236,16 @@
               </a>
               <a
                 zSidebarItem
+                icon="hub"
+                routerLink="/git-forge"
+                routerLinkActive
+                #rGitForge="routerLinkActive"
+                [active]="rGitForge.isActive"
+              >
+                GitHub &amp; GitLab
+              </a>
+              <a
+                zSidebarItem
                 icon="fork_right"
                 routerLink="/worktrees"
                 routerLinkActive

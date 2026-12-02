@@ -375,7 +375,7 @@ func TestRun_GraphV2HelpDocumentsCommandsAnd33Tools(t *testing.T) {
 		"zenit-ops graph-impact",
 		"zenit-ops graph-health",
 		"zenit-ops graph-pack",
-		"55 Tools",
+		"61 Tools",
 		"Graph Intelligence v2",
 	} {
 		if !strings.Contains(out, want) {

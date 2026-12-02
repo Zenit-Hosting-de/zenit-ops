@@ -95,6 +95,13 @@ export const routes: Routes = [
       import('./features/repos/repos.component').then((m) => m.ReposComponent),
   },
   {
+    path: 'git-forge',
+    loadComponent: () =>
+      import('./features/git-forge/git-forge.component').then(
+        (m) => m.GitForgeComponent,
+      ),
+  },
+  {
     path: 'releases',
     loadComponent: () =>
       import('./features/releases/releases.component').then((m) => m.ReleasesComponent),

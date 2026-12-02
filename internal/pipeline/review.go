@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitforge"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 )
 
@@ -248,4 +250,82 @@ func (e *Engine) CleanupWorktrees(ctx context.Context, workspaceID, runID string
 		}
 	}
 	return removed, nil
+}
+
+// NewForgePRCreator builds a PRCreator backed by gitforge.Service so multi-repo pipelines
+// automatically create Pull Requests on GitHub / GitHub Enterprise and Merge Requests on
+// GitLab.com / custom self-hosted GitLab instances, falling back to gitops.CreateLinkedPR when needed.
+func NewForgePRCreator(forgeSvc *gitforge.Service) PRCreator {
+	if forgeSvc == nil {
+		return gitops.CreateLinkedPR
+	}
+	return func(ctx context.Context, workDir, branch, title, body, commitMsg string, draft bool) (gitops.PRResult, error) {
+		res := gitops.PRResult{
+			RepoPath: workDir,
+			Branch:   branch,
+			Title:    title,
+		}
+		st := gitops.Status(ctx, workDir)
+		if !st.IsGitRepo {
+			res.Error = "Kein Git-Repository"
+			return res, fmt.Errorf("not a git repository: %s", workDir)
+		}
+		if res.Branch == "" {
+			res.Branch = st.Branch
+		}
+
+		// Detect whether this repository points to a GitHub/GitLab (or custom) forge
+		detected := forgeSvc.DetectRepo(ctx, workDir)
+		if !detected.Detected {
+			return gitops.CreateLinkedPR(ctx, workDir, res.Branch, title, body, commitMsg, draft)
+		}
+
+		// Commit uncommitted worktree changes before pushing
+		if !st.Clean {
+			if strings.TrimSpace(commitMsg) == "" {
+				commitMsg = title
+			}
+			addCmd := exec.CommandContext(ctx, "git", "add", "-A")
+			addCmd.Dir = workDir
+			if out, err := addCmd.CombinedOutput(); err != nil {
+				res.Error = fmt.Sprintf("git add fehlgeschlagen: %s", strings.TrimSpace(string(out)))
+				return res, err
+			}
+			resetCmd := exec.CommandContext(ctx, "git", "reset", "HEAD", "--", "state/done_*.md")
+			resetCmd.Dir = workDir
+			_ = resetCmd.Run()
+
+			commitCmd := exec.CommandContext(ctx, "git", "commit", "-m", commitMsg)
+			commitCmd.Dir = workDir
+			if out, err := commitCmd.CombinedOutput(); err != nil {
+				if !strings.Contains(strings.ToLower(string(out)), "nothing to commit") {
+					res.Error = fmt.Sprintf("git commit fehlgeschlagen: %s", strings.TrimSpace(string(out)))
+					return res, err
+				}
+			}
+		}
+
+		pr, err := forgeSvc.CreatePRForWorktree(ctx, workDir, "", res.Branch, title, body, draft)
+		if err != nil {
+			// For standard github.com without a configured PAT, fall back to `gh` CLI
+			if detected.Provider == gitforge.ProviderGitHub && strings.Contains(strings.ToLower(detected.BaseURL), "github.com") {
+				return gitops.CreateLinkedPR(ctx, workDir, res.Branch, title, body, commitMsg, draft)
+			}
+			res.Error = err.Error()
+			return res, err
+		}
+
+		res.URL = pr.URL
+		res.Created = true
+		hostLabel := detected.InstanceName
+		if hostLabel == "" {
+			hostLabel = detected.BaseURL
+		}
+		if detected.Provider == gitforge.ProviderGitLab {
+			res.Message = fmt.Sprintf("GitLab Merge Request !%d (%s) erstellt", pr.Number, hostLabel)
+		} else {
+			res.Message = fmt.Sprintf("GitHub Pull Request #%d (%s) erstellt", pr.Number, hostLabel)
+		}
+		return res, nil
+	}
 }

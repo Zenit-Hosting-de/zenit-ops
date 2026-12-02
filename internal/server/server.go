@@ -18,6 +18,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/codegraph"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/devstack"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitforge"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/handoff"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/k8s"
@@ -59,6 +60,7 @@ type Dependencies struct {
 	Browser     *browser.Manager
 	DevStack    *devstack.Manager
 	GraphEngine *codegraph.Engine
+	Forge       *gitforge.Service
 	Updater     *updater.Updater
 }
 
@@ -190,6 +192,29 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("GET /api/workspaces/{id}/github/issues", s.handleListGitHubIssues)
 	api.HandleFunc("GET /api/workspaces/{id}/github/runs", s.handleListGitHubRuns)
 	api.HandleFunc("POST /api/workspaces/{id}/github/runs/{runId}/debug", s.handleDebugGitHubRun)
+
+	// Unified GitHub (github.com + Enterprise) & GitLab (gitlab.com + Custom Self-Hosted Instances) Integration
+	api.HandleFunc("GET /api/forges", s.handleListForges)
+	api.HandleFunc("POST /api/forges", s.handleAddForge)
+	api.HandleFunc("PUT /api/forges/{forgeId}", s.handleUpdateForge)
+	api.HandleFunc("DELETE /api/forges/{forgeId}", s.handleDeleteForge)
+	api.HandleFunc("POST /api/forges/{forgeId}/test", s.handleTestForge)
+	api.HandleFunc("GET /api/forges/{forgeId}/repos", s.handleListForgeRepos)
+	api.HandleFunc("POST /api/forges/{forgeId}/clone", s.handleCloneForgeRepo)
+	api.HandleFunc("GET /api/workspaces/{id}/forge/detect", s.handleWorkspaceForgeDetect)
+	api.HandleFunc("GET /api/workspaces/{id}/forge/issues", s.handleWorkspaceForgeIssues)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/issues", s.handleWorkspaceForgeCreateIssue)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/issues/{number}/comment", s.handleWorkspaceForgeCommentIssue)
+	api.HandleFunc("GET /api/workspaces/{id}/forge/prs", s.handleWorkspaceForgePRs)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/prs", s.handleWorkspaceForgeCreatePR)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/prs/{number}/merge", s.handleWorkspaceForgeMergePR)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/prs/{number}/comment", s.handleWorkspaceForgeCommentPR)
+	api.HandleFunc("GET /api/workspaces/{id}/forge/pipelines", s.handleWorkspaceForgePipelines)
+	api.HandleFunc("GET /api/workspaces/{id}/forge/pipelines/{pipelineId}/logs", s.handleWorkspaceForgePipelineLogs)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/pipelines/{pipelineId}/retry", s.handleWorkspaceForgePipelineRetry)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/pipelines/{pipelineId}/debug", s.handleWorkspaceForgeDebugPipeline)
+	api.HandleFunc("GET /api/workspaces/{id}/forge/releases", s.handleWorkspaceForgeReleases)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/releases", s.handleWorkspaceForgeCreateRelease)
 
 	// Workspace Persistent Memory (.agent/memory.md & LTM), Blueprints, Tasks, Code Search & Scoped Agent SSH Access
 	api.HandleFunc("GET /api/workspaces/{id}/export", s.handleExportWorkspace)

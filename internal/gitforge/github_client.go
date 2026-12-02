@@ -1,0 +1,1238 @@
+package gitforge
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	githubAPIVersion        = "2022-11-28"
+	githubUserAgent         = "zenit-ops"
+	githubAcceptHeader      = "application/vnd.github+json"
+	githubDefaultLimit      = 30
+	githubMaxLimit          = 100
+	githubHTTPTimeout       = 15 * time.Second
+	githubCLITimeout        = 2 * time.Second
+	githubMaxFailedLogBytes = 16 * 1024
+	githubMaxErrorBodyBytes = 64 * 1024
+)
+
+var _ Client = (*GitHubClient)(nil)
+
+// GitHubClient implements Client for GitHub.com and GitHub Enterprise Server instances.
+type GitHubClient struct {
+	inst       InstanceConfig
+	apiBaseURL string
+	host       string
+	token      string
+	authSource string
+	httpClient *http.Client
+}
+
+// NewGitHubClient constructs a GitHubClient for the given instance configuration.
+func NewGitHubClient(inst InstanceConfig) *GitHubClient {
+	inst.Provider = ProviderGitHub
+	host := githubExtractHost(inst)
+
+	if strings.TrimSpace(inst.BaseURL) != "" {
+		inst.BaseURL = NormalizeBaseURL(ProviderGitHub, inst.BaseURL)
+	} else if strings.TrimSpace(inst.APIBaseURL) == "" {
+		inst.BaseURL = "https://github.com"
+	}
+
+	apiBase := strings.TrimRight(ResolveAPIBaseURL(inst), "/")
+	if apiBase == "" {
+		apiBase = "https://api.github.com"
+	}
+	inst.APIBaseURL = apiBase
+
+	token, authSource := githubResolveToken(inst, host)
+
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if inst.InsecureSkipVerify {
+		if transport.TLSClientConfig == nil {
+			transport.TLSClientConfig = &tls.Config{}
+		}
+		transport.TLSClientConfig.InsecureSkipVerify = true
+	}
+
+	httpClient := &http.Client{
+		Timeout:   githubHTTPTimeout,
+		Transport: transport,
+	}
+
+	return &GitHubClient{
+		inst:       inst,
+		apiBaseURL: apiBase,
+		host:       host,
+		token:      token,
+		authSource: authSource,
+		httpClient: httpClient,
+	}
+}
+
+// Provider returns ProviderGitHub.
+func (c *GitHubClient) Provider() ProviderType {
+	return ProviderGitHub
+}
+
+// Instance returns a masked copy of the InstanceConfig without exposing the raw token.
+func (c *GitHubClient) Instance() InstanceConfig {
+	masked := c.inst
+	rawToken := strings.TrimSpace(masked.Token)
+	masked.Token = ""
+	masked.HasToken = masked.HasToken || rawToken != ""
+	if masked.TokenHint == "" && rawToken != "" {
+		masked.TokenHint = MaskToken(rawToken)
+	}
+	masked.Provider = ProviderGitHub
+	masked.APIBaseURL = c.apiBaseURL
+	return masked
+}
+
+// TestConnection tests connectivity and authentication against GET /user.
+func (c *GitHubClient) TestConnection(ctx context.Context) ConnectionTestResult {
+	baseURL := c.inst.BaseURL
+	if baseURL == "" {
+		baseURL = c.apiBaseURL
+	}
+	res := ConnectionTestResult{
+		InstanceID: c.inst.ID,
+		Provider:   ProviderGitHub,
+		BaseURL:    baseURL,
+		AuthSource: c.authSource,
+	}
+
+	start := time.Now()
+	var user struct {
+		Login string `json:"login"`
+		Name  string `json:"name"`
+	}
+	headers, err := c.doJSONWithHeaders(ctx, http.MethodGet, "/user", nil, &user)
+	res.LatencyMs = time.Since(start).Milliseconds()
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+
+	res.OK = true
+	res.Username = user.Login
+	res.DisplayName = user.Name
+	if ver := strings.TrimSpace(headers.Get("X-GitHub-Enterprise-Version")); ver != "" {
+		res.Version = ver
+	}
+	return res
+}
+
+// ListRepos lists repositories for the authenticated user or searches repositories when search is non-empty.
+func (c *GitHubClient) ListRepos(ctx context.Context, search string, limit int) ([]RemoteRepo, error) {
+	perPage := githubClampLimit(limit)
+	q := strings.TrimSpace(search)
+
+	var rawRepos []ghRepo
+	if q != "" {
+		params := url.Values{}
+		params.Set("q", q)
+		params.Set("per_page", strconv.Itoa(perPage))
+		var resp struct {
+			Items []ghRepo `json:"items"`
+		}
+		if err := c.doJSON(ctx, http.MethodGet, "/search/repositories?"+params.Encode(), nil, &resp); err != nil {
+			return nil, err
+		}
+		rawRepos = resp.Items
+	} else {
+		params := url.Values{}
+		params.Set("sort", "updated")
+		params.Set("per_page", strconv.Itoa(perPage))
+		if err := c.doJSON(ctx, http.MethodGet, "/user/repos?"+params.Encode(), nil, &rawRepos); err != nil {
+			return nil, err
+		}
+	}
+
+	out := make([]RemoteRepo, 0, len(rawRepos))
+	for _, r := range rawRepos {
+		out = append(out, RemoteRepo{
+			ID:            strconv.FormatInt(r.ID, 10),
+			Provider:      ProviderGitHub,
+			InstanceID:    c.inst.ID,
+			Name:          r.Name,
+			FullPath:      r.FullName,
+			Description:   r.Description,
+			Private:       r.Private,
+			DefaultBranch: r.DefaultBranch,
+			WebURL:        r.HTMLURL,
+			CloneURL:      r.CloneURL,
+			SSHURL:        r.SSHURL,
+			Stars:         r.StargazersCount,
+			OpenIssues:    r.OpenIssuesCount,
+			UpdatedAt:     r.UpdatedAt,
+		})
+	}
+	return out, nil
+}
+
+// ListBranches lists branches of a GitHub repository.
+func (c *GitHubClient) ListBranches(ctx context.Context, fullPath string, limit int) ([]BranchInfo, error) {
+	owner, repo, err := githubParseOwnerRepo(fullPath)
+	if err != nil {
+		return nil, err
+	}
+	perPage := githubClampLimit(limit)
+
+	var rawBranches []ghBranch
+	endpoint := fmt.Sprintf("/repos/%s/%s/branches?per_page=%d", url.PathEscape(owner), url.PathEscape(repo), perPage)
+	if err := c.doJSON(ctx, http.MethodGet, endpoint, nil, &rawBranches); err != nil {
+		return nil, err
+	}
+
+	out := make([]BranchInfo, 0, len(rawBranches))
+	for _, b := range rawBranches {
+		out = append(out, BranchInfo{
+			Name:      b.Name,
+			Protected: b.Protected,
+			CommitSHA: b.Commit.SHA,
+		})
+	}
+	return out, nil
+}
+
+// ListIssues lists repository issues, filtering out pull requests returned by GitHub's issues endpoint.
+func (c *GitHubClient) ListIssues(ctx context.Context, fullPath, state string, limit int) ([]Issue, error) {
+	owner, repo, err := githubParseOwnerRepo(fullPath)
+	if err != nil {
+		return nil, err
+	}
+	perPage := githubClampLimit(limit)
+	ghState := githubNormalizeIssueState(state)
+
+	params := url.Values{}
+	params.Set("state", ghState)
+	params.Set("per_page", strconv.Itoa(perPage))
+
+	var rawIssues []ghIssue
+	endpoint := fmt.Sprintf("/repos/%s/%s/issues?%s", url.PathEscape(owner), url.PathEscape(repo), params.Encode())
+	if err := c.doJSON(ctx, http.MethodGet, endpoint, nil, &rawIssues); err != nil {
+		return nil, err
+	}
+
+	out := make([]Issue, 0, len(rawIssues))
+	for _, it := range rawIssues {
+		if githubHasPullRequest(it.PullRequest) {
+			continue
+		}
+		out = append(out, githubMapIssue(it))
+	}
+	return out, nil
+}
+
+// CreateIssue creates a new issue in the specified repository.
+func (c *GitHubClient) CreateIssue(ctx context.Context, fullPath string, req CreateIssueRequest) (Issue, error) {
+	owner, repo, err := githubParseOwnerRepo(fullPath)
+	if err != nil {
+		return Issue{}, err
+	}
+	if strings.TrimSpace(req.Title) == "" {
+		return Issue{}, errors.New("issue title is required")
+	}
+
+	payload := struct {
+		Title  string   `json:"title"`
+		Body   string   `json:"body,omitempty"`
+		Labels []string `json:"labels,omitempty"`
+	}{
+		Title:  req.Title,
+		Body:   req.Body,
+		Labels: req.Labels,
+	}
+
+	var created ghIssue
+	endpoint := fmt.Sprintf("/repos/%s/%s/issues", url.PathEscape(owner), url.PathEscape(repo))
+	if err := c.doJSON(ctx, http.MethodPost, endpoint, payload, &created); err != nil {
+		return Issue{}, err
+	}
+	return githubMapIssue(created), nil
+}
+
+// CommentIssue adds a comment to an issue (or pull request) by number.
+func (c *GitHubClient) CommentIssue(ctx context.Context, fullPath string, number int, body string) error {
+	owner, repo, err := githubParseOwnerRepo(fullPath)
+	if err != nil {
+		return err
+	}
+	if number <= 0 {
+		return errors.New("issue number must be positive")
+	}
+	if strings.TrimSpace(body) == "" {
+		return errors.New("comment body is required")
+	}
+
+	payload := struct {
+		Body string `json:"body"`
+	}{
+		Body: body,
+	}
+	endpoint := fmt.Sprintf("/repos/%s/%s/issues/%d/comments", url.PathEscape(owner), url.PathEscape(repo), number)
+	return c.doJSON(ctx, http.MethodPost, endpoint, payload, nil)
+}
+
+// ListPullRequests lists pull requests for a repository, mapping merged_at != "" to state="merged".
+func (c *GitHubClient) ListPullRequests(ctx context.Context, fullPath, state string, limit int) ([]PullRequest, error) {
+	owner, repo, err := githubParseOwnerRepo(fullPath)
+	if err != nil {
+		return nil, err
+	}
+	perPage := githubClampLimit(limit)
+	reqState := strings.ToLower(strings.TrimSpace(state))
+	ghState := githubNormalizePRQueryState(reqState)
+
+	params := url.Values{}
+	params.Set("state", ghState)
+	params.Set("per_page", strconv.Itoa(perPage))
+
+	var rawPRs []ghPullRequest
+	endpoint := fmt.Sprintf("/repos/%s/%s/pulls?%s", url.PathEscape(owner), url.PathEscape(repo), params.Encode())
+	if err := c.doJSON(ctx, http.MethodGet, endpoint, nil, &rawPRs); err != nil {
+		return nil, err
+	}
+
+	out := make([]PullRequest, 0, len(rawPRs))
+	for _, pr := range rawPRs {
+		mapped := githubMapPullRequest(pr)
+		if reqState == "merged" && mapped.State != "merged" {
+			continue
+		}
+		out = append(out, mapped)
+	}
+	return out, nil
+}
+
+// CreatePullRequest opens a pull request; if TargetBranch is empty, it fetches the repository's default_branch first.
+func (c *GitHubClient) CreatePullRequest(ctx context.Context, fullPath string, req CreatePRRequest) (PullRequest, error) {
+	owner, repo, err := githubParseOwnerRepo(fullPath)
+	if err != nil {
+		return PullRequest{}, err
+	}
+	if strings.TrimSpace(req.Title) == "" {
+		return PullRequest{}, errors.New("pull request title is required")
+	}
+	if strings.TrimSpace(req.SourceBranch) == "" {
+		return PullRequest{}, errors.New("source branch is required")
+	}
+
+	targetBranch := strings.TrimSpace(req.TargetBranch)
+	if targetBranch == "" {
+		var repoMeta struct {
+			DefaultBranch string `json:"default_branch"`
+		}
+		repoEndpoint := fmt.Sprintf("/repos/%s/%s", url.PathEscape(owner), url.PathEscape(repo))
+		if err := c.doJSON(ctx, http.MethodGet, repoEndpoint, nil, &repoMeta); err != nil {
+			return PullRequest{}, fmt.Errorf("fetch default branch: %w", err)
+		}
+		targetBranch = strings.TrimSpace(repoMeta.DefaultBranch)
+		if targetBranch == "" {
+			targetBranch = "main"
+		}
+	}
+
+	payload := struct {
+		Title string `json:"title"`
+		Body  string `json:"body,omitempty"`
+		Head  string `json:"head"`
+		Base  string `json:"base"`
+		Draft bool   `json:"draft,omitempty"`
+	}{
+		Title: req.Title,
+		Body:  req.Body,
+		Head:  req.SourceBranch,
+		Base:  targetBranch,
+		Draft: req.Draft,
+	}
+
+	var created ghPullRequest
+	endpoint := fmt.Sprintf("/repos/%s/%s/pulls", url.PathEscape(owner), url.PathEscape(repo))
+	if err := c.doJSON(ctx, http.MethodPost, endpoint, payload, &created); err != nil {
+		return PullRequest{}, err
+	}
+	return githubMapPullRequest(created), nil
+}
+
+// MergePullRequest merges a pull request using merge, squash, or rebase (defaulting to merge).
+func (c *GitHubClient) MergePullRequest(ctx context.Context, fullPath string, number int, req MergePRRequest) error {
+	owner, repo, err := githubParseOwnerRepo(fullPath)
+	if err != nil {
+		return err
+	}
+	if number <= 0 {
+		return errors.New("pull request number must be positive")
+	}
+
+	method := strings.ToLower(strings.TrimSpace(req.Method))
+	if method == "" {
+		method = "merge"
+	}
+	switch method {
+	case "merge", "squash", "rebase":
+	default:
+		return fmt.Errorf("unsupported merge method %q (expected merge, squash, or rebase)", req.Method)
+	}
+
+	payload := struct {
+		MergeMethod   string `json:"merge_method"`
+		CommitMessage string `json:"commit_message,omitempty"`
+	}{
+		MergeMethod:   method,
+		CommitMessage: req.CommitMessage,
+	}
+
+	endpoint := fmt.Sprintf("/repos/%s/%s/pulls/%d/merge", url.PathEscape(owner), url.PathEscape(repo), number)
+	return c.doJSON(ctx, http.MethodPut, endpoint, payload, nil)
+}
+
+// CommentPullRequest adds a comment to a pull request via the GitHub issues comments endpoint.
+func (c *GitHubClient) CommentPullRequest(ctx context.Context, fullPath string, number int, body string) error {
+	return c.CommentIssue(ctx, fullPath, number, body)
+}
+
+// ListPipelines lists GitHub Actions workflow runs for the repository.
+func (c *GitHubClient) ListPipelines(ctx context.Context, fullPath string, limit int) ([]CIPipeline, error) {
+	owner, repo, err := githubParseOwnerRepo(fullPath)
+	if err != nil {
+		return nil, err
+	}
+	perPage := githubClampLimit(limit)
+
+	var resp struct {
+		WorkflowRuns []ghWorkflowRun `json:"workflow_runs"`
+	}
+	endpoint := fmt.Sprintf("/repos/%s/%s/actions/runs?per_page=%d", url.PathEscape(owner), url.PathEscape(repo), perPage)
+	if err := c.doJSON(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
+		return nil, err
+	}
+
+	out := make([]CIPipeline, 0, len(resp.WorkflowRuns))
+	for _, r := range resp.WorkflowRuns {
+		name := r.Name
+		if name == "" {
+			name = r.DisplayTitle
+		}
+		out = append(out, CIPipeline{
+			ID:         strconv.FormatInt(r.ID, 10),
+			Name:       name,
+			Ref:        r.HeadBranch,
+			SHA:        r.HeadSHA,
+			Status:     githubNormalizePipelineStatus(r.Status, r.Conclusion),
+			Conclusion: r.Conclusion,
+			URL:        r.HTMLURL,
+			Provider:   ProviderGitHub,
+			CreatedAt:  r.CreatedAt,
+			UpdatedAt:  r.UpdatedAt,
+		})
+	}
+	return out, nil
+}
+
+// GetPipelineFailedLog fetches failed job logs for a workflow run and returns a UTF-8 safe tail capped at 16KB.
+func (c *GitHubClient) GetPipelineFailedLog(ctx context.Context, fullPath, pipelineID string) (string, error) {
+	owner, repo, err := githubParseOwnerRepo(fullPath)
+	if err != nil {
+		return "", err
+	}
+	runID, err := githubValidatePipelineID(pipelineID)
+	if err != nil {
+		return "", err
+	}
+
+	var jobsResp struct {
+		Jobs []ghJob `json:"jobs"`
+	}
+	jobsEndpoint := fmt.Sprintf("/repos/%s/%s/actions/runs/%s/jobs?per_page=100", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(runID))
+	if err := c.doJSON(ctx, http.MethodGet, jobsEndpoint, nil, &jobsResp); err != nil {
+		return "", err
+	}
+
+	failedJobs := make([]ghJob, 0)
+	for _, j := range jobsResp.Jobs {
+		if githubNormalizePipelineStatus(j.Status, j.Conclusion) == "failed" {
+			failedJobs = append(failedJobs, j)
+		}
+	}
+	if len(failedJobs) == 0 {
+		return "", fmt.Errorf("no failed jobs found for pipeline %s", runID)
+	}
+
+	var combined strings.Builder
+	var lastErr error
+	fetched := 0
+	for _, j := range failedJobs {
+		logEndpoint := fmt.Sprintf("/repos/%s/%s/actions/jobs/%d/logs", url.PathEscape(owner), url.PathEscape(repo), j.ID)
+		jobLog, err := c.fetchJobLogTail(ctx, logEndpoint, githubMaxFailedLogBytes)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		fetched++
+		if len(failedJobs) > 1 {
+			if combined.Len() > 0 {
+				combined.WriteString("\n")
+			}
+			fmt.Fprintf(&combined, "=== Job: %s ===\n", j.Name)
+		}
+		combined.WriteString(jobLog)
+	}
+
+	if fetched == 0 && lastErr != nil {
+		return "", lastErr
+	}
+	return githubTailUTF8([]byte(combined.String()), githubMaxFailedLogBytes), nil
+}
+
+// RetryPipeline reruns failed jobs of a workflow run, falling back to full rerun on 404 or 422.
+func (c *GitHubClient) RetryPipeline(ctx context.Context, fullPath, pipelineID string) error {
+	owner, repo, err := githubParseOwnerRepo(fullPath)
+	if err != nil {
+		return err
+	}
+	runID, err := githubValidatePipelineID(pipelineID)
+	if err != nil {
+		return err
+	}
+
+	failedJobsEndpoint := fmt.Sprintf("/repos/%s/%s/actions/runs/%s/rerun-failed-jobs", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(runID))
+	err = c.doJSON(ctx, http.MethodPost, failedJobsEndpoint, nil, nil)
+	if err == nil {
+		return nil
+	}
+
+	var apiErr *githubAPIError
+	if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusUnprocessableEntity) {
+		rerunEndpoint := fmt.Sprintf("/repos/%s/%s/actions/runs/%s/rerun", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(runID))
+		return c.doJSON(ctx, http.MethodPost, rerunEndpoint, nil, nil)
+	}
+	return err
+}
+
+// ListReleases lists releases for a GitHub repository.
+func (c *GitHubClient) ListReleases(ctx context.Context, fullPath string, limit int) ([]Release, error) {
+	owner, repo, err := githubParseOwnerRepo(fullPath)
+	if err != nil {
+		return nil, err
+	}
+	perPage := githubClampLimit(limit)
+
+	var rawReleases []ghRelease
+	endpoint := fmt.Sprintf("/repos/%s/%s/releases?per_page=%d", url.PathEscape(owner), url.PathEscape(repo), perPage)
+	if err := c.doJSON(ctx, http.MethodGet, endpoint, nil, &rawReleases); err != nil {
+		return nil, err
+	}
+
+	out := make([]Release, 0, len(rawReleases))
+	for _, r := range rawReleases {
+		out = append(out, githubMapRelease(r))
+	}
+	return out, nil
+}
+
+// CreateRelease creates a new GitHub release.
+func (c *GitHubClient) CreateRelease(ctx context.Context, fullPath string, req CreateReleaseRequest) (Release, error) {
+	owner, repo, err := githubParseOwnerRepo(fullPath)
+	if err != nil {
+		return Release{}, err
+	}
+	if strings.TrimSpace(req.TagName) == "" {
+		return Release{}, errors.New("release tagName is required")
+	}
+
+	payload := struct {
+		TagName         string `json:"tag_name"`
+		TargetCommitish string `json:"target_commitish,omitempty"`
+		Name            string `json:"name,omitempty"`
+		Body            string `json:"body,omitempty"`
+		Draft           bool   `json:"draft,omitempty"`
+		Prerelease      bool   `json:"prerelease,omitempty"`
+	}{
+		TagName:         req.TagName,
+		TargetCommitish: req.TargetRef,
+		Name:            req.Name,
+		Body:            req.Body,
+		Draft:           req.Draft,
+		Prerelease:      req.Prerelease,
+	}
+
+	var created ghRelease
+	endpoint := fmt.Sprintf("/repos/%s/%s/releases", url.PathEscape(owner), url.PathEscape(repo))
+	if err := c.doJSON(ctx, http.MethodPost, endpoint, payload, &created); err != nil {
+		return Release{}, err
+	}
+	return githubMapRelease(created), nil
+}
+
+// --- Internal HTTP helpers ---
+
+type githubAPIError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *githubAPIError) Error() string {
+	if e.Message != "" {
+		return fmt.Sprintf("github API error (%d): %s", e.StatusCode, e.Message)
+	}
+	return fmt.Sprintf("github API error (%d)", e.StatusCode)
+}
+
+func (c *GitHubClient) doJSON(ctx context.Context, method, path string, reqBody any, out any) error {
+	_, err := c.doJSONWithHeaders(ctx, method, path, reqBody, out)
+	return err
+}
+
+func (c *GitHubClient) doJSONWithHeaders(ctx context.Context, method, path string, reqBody any, out any) (http.Header, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var bodyReader io.Reader
+	if reqBody != nil {
+		encoded, err := json.Marshal(reqBody)
+		if err != nil {
+			return nil, fmt.Errorf("marshal request body: %w", err)
+		}
+		bodyReader = bytes.NewReader(encoded)
+	}
+
+	fullURL := c.apiBaseURL + path
+	req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	c.applyHeaders(req, reqBody != nil)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return resp.Header, githubReadAPIError(resp)
+	}
+
+	if out == nil || resp.StatusCode == http.StatusNoContent {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return resp.Header, nil
+	}
+
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		if errors.Is(err, io.EOF) {
+			return resp.Header, nil
+		}
+		return resp.Header, fmt.Errorf("decode github response: %w", err)
+	}
+	return resp.Header, nil
+}
+
+func (c *GitHubClient) fetchJobLogTail(ctx context.Context, path string, maxBytes int) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	fullURL := c.apiBaseURL + path
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
+	if err != nil {
+		return "", fmt.Errorf("create log request: %w", err)
+	}
+	c.applyHeaders(req, false)
+
+	// Clone client with redirect policy that strips GitHub auth headers when redirecting
+	// to external pre-signed log storage hosts (e.g. Azure Blob Storage).
+	logClient := *c.httpClient
+	logClient.CheckRedirect = func(nextReq *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if len(via) > 0 && !strings.EqualFold(nextReq.URL.Host, via[0].URL.Host) {
+			nextReq.Header.Del("Authorization")
+			nextReq.Header.Del("Accept")
+			nextReq.Header.Del("X-GitHub-Api-Version")
+		}
+		return nil
+	}
+
+	resp, err := logClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", githubReadAPIError(resp)
+	}
+
+	rawTail, err := githubReadTail(resp.Body, maxBytes)
+	if err != nil {
+		return "", fmt.Errorf("read job log: %w", err)
+	}
+	return githubTailUTF8(rawTail, maxBytes), nil
+}
+
+func (c *GitHubClient) applyHeaders(req *http.Request, hasBody bool) {
+	req.Header.Set("Accept", githubAcceptHeader)
+	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
+	req.Header.Set("User-Agent", githubUserAgent)
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if hasBody {
+		req.Header.Set("Content-Type", "application/json")
+	}
+}
+
+func githubReadAPIError(resp *http.Response) error {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, githubMaxErrorBodyBytes))
+	msg := ""
+	var ghErr struct {
+		Message string `json:"message"`
+		Errors  []struct {
+			Resource string `json:"resource"`
+			Field    string `json:"field"`
+			Code     string `json:"code"`
+			Message  string `json:"message"`
+		} `json:"errors"`
+	}
+	if json.Unmarshal(body, &ghErr) == nil && ghErr.Message != "" {
+		msg = ghErr.Message
+		var details []string
+		for _, item := range ghErr.Errors {
+			if item.Message != "" {
+				details = append(details, item.Message)
+			} else if item.Field != "" && item.Code != "" {
+				details = append(details, fmt.Sprintf("%s %s", item.Field, item.Code))
+			}
+		}
+		if len(details) > 0 {
+			msg = fmt.Sprintf("%s (%s)", msg, strings.Join(details, "; "))
+		}
+	} else {
+		trimmed := strings.TrimSpace(string(body))
+		if trimmed != "" {
+			if len(trimmed) > 300 {
+				trimmed = trimmed[:300]
+			}
+			msg = trimmed
+		} else {
+			msg = http.StatusText(resp.StatusCode)
+		}
+	}
+	return &githubAPIError{
+		StatusCode: resp.StatusCode,
+		Message:    msg,
+	}
+}
+
+// --- Auth token resolution ---
+
+func githubExtractHost(inst InstanceConfig) string {
+	raw := strings.TrimSpace(inst.BaseURL)
+	if raw == "" {
+		raw = strings.TrimSpace(inst.APIBaseURL)
+	}
+	if raw == "" {
+		return ""
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + strings.TrimLeft(raw, "/")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(u.Hostname()))
+}
+
+func githubIsDotComHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "", "github.com", "www.github.com", "api.github.com":
+		return true
+	default:
+		return false
+	}
+}
+
+func githubIsLoopbackHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	default:
+		return false
+	}
+}
+
+func githubResolveToken(inst InstanceConfig, host string) (token string, authSource string) {
+	// 1. Explicit instance PAT
+	if tok := strings.TrimSpace(inst.Token); tok != "" {
+		return tok, "pat"
+	}
+
+	isDotCom := githubIsDotComHost(host)
+
+	// 2. Environment variables (only for github.com or empty host)
+	if isDotCom {
+		if tok := strings.TrimSpace(os.Getenv("GH_TOKEN")); tok != "" {
+			return tok, "env"
+		}
+		if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" {
+			return tok, "env"
+		}
+	}
+
+	// 3. Fallback `gh auth token` CLI (2s timeout, only for github.com or matching --hostname <host>)
+	if !githubIsLoopbackHost(host) {
+		targetHost := "github.com"
+		if !isDotCom && host != "" {
+			targetHost = host
+		}
+		if tok := githubTokenFromGHCLI(targetHost); tok != "" {
+			return tok, "gh-cli"
+		}
+	}
+
+	// 4. Anonymous
+	return "", "anonymous"
+}
+
+func githubTokenFromGHCLI(hostname string) string {
+	if _, err := exec.LookPath("gh"); err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), githubCLITimeout)
+	defer cancel()
+
+	args := []string{"auth", "token"}
+	if hostname != "" {
+		args = append(args, "--hostname", hostname)
+	}
+	cmd := exec.CommandContext(ctx, "gh", args...)
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// --- Path validation & utility helpers ---
+
+// githubParseOwnerRepo validates a GitHub "owner/repo" full path, rejecting empty segments and path traversal.
+func githubParseOwnerRepo(fullPath string) (owner, repo string, err error) {
+	trimmed := strings.TrimSpace(fullPath)
+	if trimmed == "" {
+		return "", "", errors.New("repository fullPath is empty")
+	}
+	if strings.HasPrefix(trimmed, "/") || strings.HasSuffix(trimmed, "/") {
+		return "", "", fmt.Errorf("invalid repository path %q", fullPath)
+	}
+	parts := strings.Split(trimmed, "/")
+	if len(parts) != 2 {
+		return "", "", fmt.Errorf("invalid GitHub repository path %q: expected owner/repo", fullPath)
+	}
+	owner = parts[0]
+	repo = parts[1]
+	if err := githubValidatePathSegment("owner", owner); err != nil {
+		return "", "", err
+	}
+	if err := githubValidatePathSegment("repo", repo); err != nil {
+		return "", "", err
+	}
+	return owner, repo, nil
+}
+
+func githubValidatePathSegment(field, seg string) error {
+	if seg == "" {
+		return fmt.Errorf("invalid repository %s: empty segment", field)
+	}
+	if seg == "." || seg == ".." || strings.Contains(seg, "..") {
+		return fmt.Errorf("invalid repository %s %q: path traversal not allowed", field, seg)
+	}
+	for _, r := range seg {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return fmt.Errorf("invalid repository %s %q: contains whitespace or control characters", field, seg)
+		}
+		switch r {
+		case '/', '\\', '?', '#', '%':
+			return fmt.Errorf("invalid repository %s %q: contains illegal character %q", field, seg, r)
+		}
+	}
+	return nil
+}
+
+func githubValidatePipelineID(pipelineID string) (string, error) {
+	id := strings.TrimSpace(pipelineID)
+	if id == "" {
+		return "", errors.New("pipeline ID is empty")
+	}
+	for _, r := range id {
+		if r < '0' || r > '9' {
+			return "", fmt.Errorf("invalid GitHub workflow run ID %q", pipelineID)
+		}
+	}
+	return id, nil
+}
+
+func githubClampLimit(limit int) int {
+	if limit <= 0 {
+		return githubDefaultLimit
+	}
+	if limit > githubMaxLimit {
+		return githubMaxLimit
+	}
+	return limit
+}
+
+func githubNormalizeIssueState(state string) string {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "", "open", "opened":
+		return "open"
+	case "closed":
+		return "closed"
+	case "all":
+		return "all"
+	default:
+		return "open"
+	}
+}
+
+func githubNormalizePRQueryState(state string) string {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "", "open", "opened":
+		return "open"
+	case "closed", "merged":
+		return "closed"
+	case "all":
+		return "all"
+	default:
+		return "open"
+	}
+}
+
+func githubNormalizePipelineStatus(status, conclusion string) string {
+	s := strings.ToLower(strings.TrimSpace(status))
+	c := strings.ToLower(strings.TrimSpace(conclusion))
+
+	switch s {
+	case "in_progress", "running":
+		return "running"
+	case "queued", "waiting", "requested", "pending":
+		return "pending"
+	}
+
+	if c != "" {
+		switch c {
+		case "success":
+			return "success"
+		case "failure", "failed", "timed_out", "startup_failure", "action_required":
+			return "failed"
+		case "cancelled", "canceled", "stale":
+			return "canceled"
+		case "skipped", "neutral":
+			return "skipped"
+		}
+	}
+
+	switch s {
+	case "success":
+		return "success"
+	case "failed", "failure":
+		return "failed"
+	case "canceled", "cancelled":
+		return "canceled"
+	case "skipped":
+		return "skipped"
+	case "completed":
+		return "success"
+	default:
+		return "pending"
+	}
+}
+
+func githubHasPullRequest(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+}
+
+func githubReadTail(r io.Reader, maxBytes int) ([]byte, error) {
+	if maxBytes <= 0 {
+		return nil, nil
+	}
+	capSize := maxBytes + 4
+	ring := make([]byte, capSize)
+	buf := make([]byte, 8192)
+	var pos int
+	var wrapped bool
+
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			if len(chunk) >= capSize {
+				copy(ring, chunk[len(chunk)-capSize:])
+				pos = 0
+				wrapped = true
+			} else {
+				first := capSize - pos
+				if len(chunk) <= first {
+					copy(ring[pos:], chunk)
+					pos += len(chunk)
+					if pos == capSize {
+						pos = 0
+						wrapped = true
+					}
+				} else {
+					copy(ring[pos:], chunk[:first])
+					rem := len(chunk) - first
+					copy(ring[0:], chunk[first:])
+					pos = rem
+					wrapped = true
+				}
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if !wrapped {
+		return ring[:pos], nil
+	}
+	out := make([]byte, capSize)
+	copy(out, ring[pos:])
+	copy(out[capSize-pos:], ring[:pos])
+	return out, nil
+}
+
+func githubTailUTF8(data []byte, maxBytes int) string {
+	if maxBytes <= 0 || len(data) == 0 {
+		return ""
+	}
+	if len(data) <= maxBytes {
+		return strings.ToValidUTF8(string(data), "")
+	}
+	tail := data[len(data)-maxBytes:]
+	for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
+		tail = tail[1:]
+	}
+	if len(tail) > 0 {
+		r, size := utf8.DecodeRune(tail)
+		if r == utf8.RuneError && size == 1 {
+			tail = tail[1:]
+		}
+	}
+	return strings.ToValidUTF8(string(tail), "")
+}
+
+// --- GitHub API response DTOs & mappers ---
+
+type ghUserRef struct {
+	Login string `json:"login"`
+}
+
+type ghLabel struct {
+	Name string `json:"name"`
+}
+
+type ghRepo struct {
+	ID              int64  `json:"id"`
+	Name            string `json:"name"`
+	FullName        string `json:"full_name"`
+	Description     string `json:"description"`
+	Private         bool   `json:"private"`
+	DefaultBranch   string `json:"default_branch"`
+	HTMLURL         string `json:"html_url"`
+	CloneURL        string `json:"clone_url"`
+	SSHURL          string `json:"ssh_url"`
+	StargazersCount int    `json:"stargazers_count"`
+	OpenIssuesCount int    `json:"open_issues_count"`
+	UpdatedAt       string `json:"updated_at"`
+}
+
+type ghBranch struct {
+	Name      string `json:"name"`
+	Protected bool   `json:"protected"`
+	Commit    struct {
+		SHA string `json:"sha"`
+	} `json:"commit"`
+}
+
+type ghIssue struct {
+	Number      int             `json:"number"`
+	Title       string          `json:"title"`
+	Body        string          `json:"body"`
+	State       string          `json:"state"`
+	HTMLURL     string          `json:"html_url"`
+	CreatedAt   string          `json:"created_at"`
+	UpdatedAt   string          `json:"updated_at"`
+	User        *ghUserRef      `json:"user"`
+	Labels      []ghLabel       `json:"labels"`
+	Assignees   []ghUserRef     `json:"assignees"`
+	PullRequest json.RawMessage `json:"pull_request,omitempty"`
+}
+
+type ghPullRequest struct {
+	Number         int        `json:"number"`
+	Title          string     `json:"title"`
+	Body           string     `json:"body"`
+	State          string     `json:"state"`
+	Draft          bool       `json:"draft"`
+	HTMLURL        string     `json:"html_url"`
+	MergedAt       string     `json:"merged_at"`
+	Mergeable      *bool      `json:"mergeable"`
+	MergeableState string     `json:"mergeable_state"`
+	CreatedAt      string     `json:"created_at"`
+	UpdatedAt      string     `json:"updated_at"`
+	User           *ghUserRef `json:"user"`
+	Head           struct {
+		Ref string `json:"ref"`
+	} `json:"head"`
+	Base struct {
+		Ref string `json:"ref"`
+	} `json:"base"`
+	Labels []ghLabel `json:"labels"`
+}
+
+type ghWorkflowRun struct {
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	DisplayTitle string `json:"display_title"`
+	HeadBranch   string `json:"head_branch"`
+	HeadSHA      string `json:"head_sha"`
+	Status       string `json:"status"`
+	Conclusion   string `json:"conclusion"`
+	HTMLURL      string `json:"html_url"`
+	CreatedAt    string `json:"created_at"`
+	UpdatedAt    string `json:"updated_at"`
+}
+
+type ghJob struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	HTMLURL    string `json:"html_url"`
+}
+
+type ghRelease struct {
+	ID          int64  `json:"id"`
+	TagName     string `json:"tag_name"`
+	Name        string `json:"name"`
+	Body        string `json:"body"`
+	Draft       bool   `json:"draft"`
+	Prerelease  bool   `json:"prerelease"`
+	HTMLURL     string `json:"html_url"`
+	PublishedAt string `json:"published_at"`
+	CreatedAt   string `json:"created_at"`
+}
+
+func githubMapIssue(it ghIssue) Issue {
+	labels := make([]string, 0, len(it.Labels))
+	for _, l := range it.Labels {
+		if l.Name != "" {
+			labels = append(labels, l.Name)
+		}
+	}
+	var assignees []string
+	if len(it.Assignees) > 0 {
+		assignees = make([]string, 0, len(it.Assignees))
+		for _, a := range it.Assignees {
+			if a.Login != "" {
+				assignees = append(assignees, a.Login)
+			}
+		}
+	}
+	author := ""
+	if it.User != nil {
+		author = it.User.Login
+	}
+	return Issue{
+		Number:    it.Number,
+		Title:     it.Title,
+		Body:      it.Body,
+		State:     it.State,
+		Author:    author,
+		Labels:    labels,
+		Assignees: assignees,
+		URL:       it.HTMLURL,
+		Provider:  ProviderGitHub,
+		CreatedAt: it.CreatedAt,
+		UpdatedAt: it.UpdatedAt,
+	}
+}
+
+func githubMapPullRequest(pr ghPullRequest) PullRequest {
+	state := pr.State
+	if strings.TrimSpace(pr.MergedAt) != "" {
+		state = "merged"
+	}
+	labels := make([]string, 0, len(pr.Labels))
+	for _, l := range pr.Labels {
+		if l.Name != "" {
+			labels = append(labels, l.Name)
+		}
+	}
+	author := ""
+	if pr.User != nil {
+		author = pr.User.Login
+	}
+	mergeable := pr.MergeableState
+	if mergeable == "" && pr.Mergeable != nil {
+		mergeable = strconv.FormatBool(*pr.Mergeable)
+	}
+	return PullRequest{
+		Number:       pr.Number,
+		Title:        pr.Title,
+		Body:         pr.Body,
+		State:        state,
+		Draft:        pr.Draft,
+		Author:       author,
+		SourceBranch: pr.Head.Ref,
+		TargetBranch: pr.Base.Ref,
+		URL:          pr.HTMLURL,
+		Mergeable:    mergeable,
+		Labels:       labels,
+		Provider:     ProviderGitHub,
+		CreatedAt:    pr.CreatedAt,
+		UpdatedAt:    pr.UpdatedAt,
+	}
+}
+
+func githubMapRelease(r ghRelease) Release {
+	publishedAt := r.PublishedAt
+	if publishedAt == "" {
+		publishedAt = r.CreatedAt
+	}
+	return Release{
+		ID:          strconv.FormatInt(r.ID, 10),
+		TagName:     r.TagName,
+		Name:        r.Name,
+		Body:        r.Body,
+		Draft:       r.Draft,
+		Prerelease:  r.Prerelease,
+		URL:         r.HTMLURL,
+		Provider:    ProviderGitHub,
+		PublishedAt: publishedAt,
+	}
+}

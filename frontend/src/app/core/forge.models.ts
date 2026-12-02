@@ -1,0 +1,147 @@
+export type ForgeProvider = 'github' | 'gitlab';
+
+export interface ForgeInstance {
+  id: string;
+  name: string;
+  provider: ForgeProvider;
+  baseUrl: string;
+  apiBaseUrl?: string;
+  token?: string;
+  tokenHint?: string;
+  hasToken: boolean;
+  username?: string;
+  defaultNamespace?: string;
+  insecureSkipVerify?: boolean;
+  isDefault?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ForgeConnectionTestResult {
+  ok: boolean;
+  instanceId: string;
+  provider: ForgeProvider;
+  baseUrl: string;
+  username?: string;
+  displayName?: string;
+  version?: string;
+  latencyMs: number;
+  authSource?: string;
+  error?: string;
+}
+
+export interface DetectedForgeRepo {
+  layerId?: string;
+  layerName?: string;
+  repoPath: string;
+  detected: boolean;
+  provider?: ForgeProvider;
+  instanceId?: string;
+  instanceName?: string;
+  baseUrl?: string;
+  owner?: string;
+  repo?: string;
+  fullPath?: string;
+  remoteUrl?: string;
+  webUrl?: string;
+  hasAuth: boolean;
+  error?: string;
+}
+
+export interface ForgeRemoteRepo {
+  id: string;
+  provider: ForgeProvider;
+  instanceId: string;
+  name: string;
+  fullPath: string;
+  description?: string;
+  private: boolean;
+  defaultBranch?: string;
+  webUrl: string;
+  cloneUrl: string;
+  sshUrl?: string;
+  stars: number;
+  openIssues: number;
+  updatedAt?: string;
+}
+
+export interface ForgeBranchInfo {
+  name: string;
+  protected: boolean;
+  default?: boolean;
+  commitSha?: string;
+}
+
+export interface ForgeIssue {
+  number: number;
+  title: string;
+  body?: string;
+  state: string;
+  author?: string;
+  labels: string[];
+  assignees?: string[];
+  url: string;
+  provider: ForgeProvider;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ForgePullRequest {
+  number: number;
+  title: string;
+  body?: string;
+  state: string;
+  draft: boolean;
+  author?: string;
+  sourceBranch: string;
+  targetBranch: string;
+  url: string;
+  mergeable?: string;
+  labels: string[];
+  provider: ForgeProvider;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ForgeCIJob {
+  id: string;
+  name: string;
+  stage?: string;
+  status: string;
+  conclusion?: string;
+  url?: string;
+}
+
+export interface ForgeCIPipeline {
+  id: string;
+  name: string;
+  ref: string;
+  sha?: string;
+  status: string;
+  conclusion: string;
+  url: string;
+  provider: ForgeProvider;
+  createdAt?: string;
+  updatedAt?: string;
+  jobs?: ForgeCIJob[];
+}
+
+export interface ForgeRelease {
+  id?: string;
+  tagName: string;
+  name: string;
+  body?: string;
+  draft?: boolean;
+  prerelease?: boolean;
+  url: string;
+  provider: ForgeProvider;
+  publishedAt?: string;
+}
+
+export interface ForgeCloneResult {
+  repoPath: string;
+  fullPath: string;
+  cloneUrl: string;
+  branch?: string;
+  message: string;
+}

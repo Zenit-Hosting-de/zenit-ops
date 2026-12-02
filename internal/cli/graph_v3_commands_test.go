@@ -266,7 +266,7 @@ func TestRun_GraphV3HelpDocumentsCommandsAnd38Tools(t *testing.T) {
 		"zenit-ops graph-guard",
 		"zenit-ops graph-export",
 		"zenit-ops graph-history",
-		"55 Tools",
+		"61 Tools",
 		"Graph Intelligence v2",
 	} {
 		if !strings.Contains(out, want) {

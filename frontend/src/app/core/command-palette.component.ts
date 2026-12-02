@@ -368,6 +368,15 @@ export class CommandPaletteComponent {
         run: () => void this.router.navigateByUrl('/repos'),
       },
       {
+        id: 'nav-git-forge',
+        label: 'GitHub & GitLab (Custom Instances)',
+        subtitle: 'GitHub.com, GitHub Enterprise & Self-Hosted GitLab: Instanzen, PRs/MRs, Issues, CI/CD, Releases & Clone',
+        category: 'Navigation',
+        icon: 'hub',
+        keywords: ['github', 'gitlab', 'forge', 'enterprise', 'custom', 'instance', 'pr', 'mr', 'merge', 'issues', 'ci', 'actions', 'pipelines', 'clone', 'releases'],
+        run: () => void this.router.navigateByUrl('/git-forge'),
+      },
+      {
         id: 'nav-pipelines',
         label: 'Pipelines & Ebenen',
         subtitle: 'Multi-Layer-Pipelines, Freigaben & Linked PRs',

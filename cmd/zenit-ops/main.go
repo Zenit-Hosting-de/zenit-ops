@@ -21,6 +21,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/daemon"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/devstack"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitforge"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/handoff"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/k8s"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
@@ -215,12 +216,17 @@ func main() {
 	defer devstackMgr.StopAllGlobal()
 	graphEngine := codegraph.NewEngine(store, eventBus)
 	defer graphEngine.StopWatcher()
+	forgeService, err := gitforge.NewService(dataDir)
+	if err != nil {
+		log.Fatalf("init gitforge service: %v", err)
+	}
 
 	wsRunner.SetSSHStore(sshStore)
 	wsRunner.SetMemoryStore(memStore)
 	wsRunner.SetHandoffStore(handoffStore)
 	pipeEngine.SetSSHStore(sshStore)
 	pipeEngine.SetMemoryStore(memStore)
+	pipeEngine.SetPRCreator(pipeline.NewForgePRCreator(forgeService))
 	graphEngine.SetMemoryStore(memStore)
 	if err := pipeEngine.LoadPersistedRuns(); err != nil {
 		log.Printf("[zenit-ops] Hinweis: Persistierte Pipeline-Runs konnten nicht vollständig geladen werden: %v", err)
@@ -254,6 +260,7 @@ func main() {
 		Browser:     browserMgr,
 		DevStack:    devstackMgr,
 		GraphEngine: graphEngine,
+		Forge:       forgeService,
 		Updater:     selfUpdater,
 	})
 

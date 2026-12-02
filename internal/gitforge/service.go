@@ -1,0 +1,636 @@
+package gitforge
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+)
+
+const (
+	serviceGitDetectTimeout = 4 * time.Second
+	serviceGitCloneTimeout  = 120 * time.Second
+	serviceGitPushTimeout   = 120 * time.Second
+)
+
+// Service coordinates configured GitHub and GitLab instances, repository detection,
+// cloning, and worktree pull/merge request workflows.
+type Service struct {
+	store *Store
+}
+
+// NewService initializes a forge Service backed by a persistent Store in dataDir.
+func NewService(dataDir string) (*Service, error) {
+	store, err := NewStore(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	return &Service{store: store}, nil
+}
+
+// Store returns the underlying persistent forge instance store.
+func (s *Service) Store() *Store {
+	if s == nil {
+		return nil
+	}
+	return s.store
+}
+
+// NewClient constructs a GitHubClient or GitLabClient according to inst.Provider.
+func NewClient(inst InstanceConfig) (Client, error) {
+	provider := ProviderType(strings.ToLower(strings.TrimSpace(string(inst.Provider))))
+	cfg := inst
+	cfg.Provider = provider
+
+	switch provider {
+	case ProviderGitHub:
+		return NewGitHubClient(cfg), nil
+	case ProviderGitLab:
+		return NewGitLabClient(cfg), nil
+	default:
+		return nil, fmt.Errorf("unbekannter Git-Forge-Provider: %q", inst.Provider)
+	}
+}
+
+// NewClient constructs a GitHubClient or GitLabClient according to inst.Provider.
+func (s *Service) NewClient(inst InstanceConfig) (Client, error) {
+	return NewClient(inst)
+}
+
+// ClientForInstance loads a configured instance (including its raw PAT) by ID and returns
+// a ready Client together with a masked InstanceConfig safe for external responses.
+func (s *Service) ClientForInstance(instanceID string) (Client, InstanceConfig, error) {
+	if s == nil || s.store == nil {
+		return nil, InstanceConfig{}, errors.New("Git-Forge-Service ist nicht initialisiert")
+	}
+	id := strings.TrimSpace(instanceID)
+	if id == "" {
+		return nil, InstanceConfig{}, errors.New("Instanz-ID darf nicht leer sein")
+	}
+
+	raw, ok := s.store.GetRaw(id)
+	if !ok {
+		return nil, InstanceConfig{}, fmt.Errorf("Git-Forge-Instanz nicht gefunden: %s", id)
+	}
+
+	client, err := NewClient(raw)
+	if err != nil {
+		return nil, InstanceConfig{}, err
+	}
+	return client, maskInstance(raw), nil
+}
+
+// TestInstance runs a live connectivity & authentication test against a stored instance
+// and caches the resolved username back into the Store on success.
+func (s *Service) TestInstance(ctx context.Context, instanceID string) (ConnectionTestResult, error) {
+	id := strings.TrimSpace(instanceID)
+	client, _, err := s.ClientForInstance(id)
+	if err != nil {
+		return ConnectionTestResult{
+			OK:         false,
+			InstanceID: id,
+			Error:      err.Error(),
+		}, err
+	}
+
+	res := client.TestConnection(ctx)
+	if strings.TrimSpace(res.InstanceID) == "" {
+		res.InstanceID = id
+	}
+	if res.OK && strings.TrimSpace(res.Username) != "" {
+		s.store.SetUsername(id, strings.TrimSpace(res.Username))
+	}
+	return res, nil
+}
+
+// DetectRepo inspects the Git remotes of repoPath and matches the repository to a configured
+// forge instance (or an implicit github.com / gitlab.com instance if unconfigured).
+func (s *Service) DetectRepo(ctx context.Context, repoPath string) DetectedForgeRepo {
+	dir := strings.TrimSpace(repoPath)
+	res := DetectedForgeRepo{
+		RepoPath: dir,
+	}
+	if dir == "" {
+		res.Error = "Repository-Pfad fehlt"
+		return res
+	}
+	st, err := os.Stat(dir)
+	if err != nil || !st.IsDir() {
+		res.Error = fmt.Sprintf("Verzeichnis existiert nicht: %s", dir)
+		return res
+	}
+
+	_, rawURL, err := detectGitRemoteURL(ctx, dir)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	res.RemoteURL = rawURL
+
+	parsed, err := ParseRemoteURL(rawURL)
+	if err != nil {
+		res.Error = fmt.Sprintf("Git-Remote-URL konnte nicht geparst werden: %v", err)
+		return res
+	}
+	res.RemoteURL = parsed.RawURL
+	res.Owner = parsed.Owner
+	res.Repo = parsed.Repo
+	res.FullPath = parsed.FullPath
+
+	if s != nil && s.store != nil {
+		if matched, ok := s.store.FindByHost(parsed.Host); ok {
+			baseURL := NormalizeBaseURL(matched.Provider, matched.BaseURL)
+			if baseURL == "" {
+				baseURL = parsed.BaseURL
+			}
+			res.Detected = true
+			res.Provider = matched.Provider
+			res.InstanceID = matched.ID
+			res.InstanceName = matched.Name
+			res.BaseURL = baseURL
+			res.HasAuth = matched.HasToken || strings.TrimSpace(matched.Token) != ""
+			res.WebURL = buildForgeWebURL(baseURL, parsed.FullPath)
+			return res
+		}
+	}
+
+	if parsed.ProviderGuess == ProviderGitHub || parsed.ProviderGuess == ProviderGitLab {
+		implicit := buildImplicitInstance(parsed.ProviderGuess, parsed.BaseURL)
+		res.Detected = true
+		res.Provider = implicit.Provider
+		res.InstanceID = ""
+		res.InstanceName = implicit.Name
+		res.BaseURL = implicit.BaseURL
+		res.HasAuth = false
+		res.WebURL = buildForgeWebURL(implicit.BaseURL, parsed.FullPath)
+		return res
+	}
+
+	res.Detected = false
+	res.BaseURL = parsed.BaseURL
+	res.WebURL = buildForgeWebURL(parsed.BaseURL, parsed.FullPath)
+	res.Error = fmt.Sprintf(
+		"Unbekannter Git-Host '%s' — bitte unter /git-forge als GitLab- oder GitHub-Enterprise-Instanz anlegen",
+		parsed.Host,
+	)
+	return res
+}
+
+// DetectWorkspace detects forge repositories for a single-repo workspace or all layers
+// of a multi-repo solution workspace.
+func (s *Service) DetectWorkspace(ctx context.Context, ws config.Workspace) []DetectedForgeRepo {
+	if len(ws.Layers) == 0 {
+		d := s.DetectRepo(ctx, ws.Path)
+		d.LayerID = "root"
+		d.LayerName = strings.TrimSpace(ws.Name)
+		if d.LayerName == "" {
+			d.LayerName = "root"
+		}
+		return []DetectedForgeRepo{d}
+	}
+
+	out := make([]DetectedForgeRepo, 0, len(ws.Layers))
+	for _, layer := range ws.Layers {
+		resolvedPath := config.ResolveLayerPath(ws.Path, layer.Path, layer.Role)
+		d := s.DetectRepo(ctx, resolvedPath)
+		d.LayerID = layer.ID
+		d.LayerName = layer.Name
+		out = append(out, d)
+	}
+	return out
+}
+
+// ResolveClient resolves a forge Client and DetectedForgeRepo either from an explicit
+// instanceID (with optional fullPathOverride / repoPath detection) or automatically from repoPath.
+func (s *Service) ResolveClient(ctx context.Context, repoPath, instanceID, fullPathOverride string) (Client, DetectedForgeRepo, error) {
+	instID := strings.TrimSpace(instanceID)
+	dir := strings.TrimSpace(repoPath)
+	fpOverride := strings.Trim(strings.TrimSpace(fullPathOverride), "/")
+
+	if instID != "" {
+		if s == nil || s.store == nil {
+			return nil, DetectedForgeRepo{}, errors.New("Git-Forge-Service ist nicht initialisiert")
+		}
+		raw, ok := s.store.GetRaw(instID)
+		if !ok {
+			return nil, DetectedForgeRepo{}, fmt.Errorf("Git-Forge-Instanz nicht gefunden: %s", instID)
+		}
+		client, err := NewClient(raw)
+		if err != nil {
+			return nil, DetectedForgeRepo{}, err
+		}
+
+		var detected DetectedForgeRepo
+		if dir != "" {
+			detected = s.DetectRepo(ctx, dir)
+		}
+
+		baseURL := NormalizeBaseURL(raw.Provider, raw.BaseURL)
+		detected.RepoPath = dir
+		detected.Provider = raw.Provider
+		detected.InstanceID = raw.ID
+		detected.InstanceName = raw.Name
+		detected.BaseURL = baseURL
+		detected.HasAuth = raw.HasToken || strings.TrimSpace(raw.Token) != ""
+		detected.Error = ""
+
+		if fpOverride != "" {
+			detected.FullPath = fpOverride
+			detected.Owner, detected.Repo = splitForgeFullPath(fpOverride)
+		}
+		if detected.FullPath != "" {
+			detected.Detected = true
+			detected.WebURL = buildForgeWebURL(baseURL, detected.FullPath)
+		} else {
+			detected.Detected = false
+		}
+		return client, detected, nil
+	}
+
+	if dir == "" {
+		return nil, DetectedForgeRepo{}, errors.New("Instanz-ID oder Repository-Pfad erforderlich")
+	}
+
+	detected := s.DetectRepo(ctx, dir)
+	if fpOverride != "" {
+		detected.FullPath = fpOverride
+		detected.Owner, detected.Repo = splitForgeFullPath(fpOverride)
+		if detected.BaseURL != "" {
+			detected.WebURL = buildForgeWebURL(detected.BaseURL, detected.FullPath)
+		}
+	}
+
+	if !detected.Detected {
+		if detected.Error != "" {
+			return nil, detected, errors.New(detected.Error)
+		}
+		return nil, detected, errors.New("Kein Git-Forge-Repository erkannt")
+	}
+
+	var inst InstanceConfig
+	if detected.InstanceID != "" {
+		if s == nil || s.store == nil {
+			return nil, detected, errors.New("Git-Forge-Service ist nicht initialisiert")
+		}
+		raw, ok := s.store.GetRaw(detected.InstanceID)
+		if !ok {
+			return nil, detected, fmt.Errorf("Git-Forge-Instanz nicht gefunden: %s", detected.InstanceID)
+		}
+		inst = raw
+	} else {
+		inst = buildImplicitInstance(detected.Provider, detected.BaseURL)
+	}
+
+	client, err := NewClient(inst)
+	if err != nil {
+		return nil, detected, err
+	}
+	return client, detected, nil
+}
+
+// CloneRepo clones a remote Git repository non-interactively into targetParentDir/folderName.
+// When cloning over HTTP(S) with a configured instance PAT, authentication is injected
+// strictly in-memory via `-c http.extraHeader=...` and never written to .git/config.
+func (s *Service) CloneRepo(ctx context.Context, instanceID, cloneURL, targetParentDir, folderName string) (CloneResult, error) {
+	rawURL := strings.TrimSpace(cloneURL)
+	if err := validateCloneURL(rawURL); err != nil {
+		return CloneResult{}, err
+	}
+
+	parent := strings.TrimSpace(targetParentDir)
+	if parent == "" {
+		return CloneResult{}, errors.New("Zielverzeichnis darf nicht leer sein")
+	}
+	parentInfo, err := os.Stat(parent)
+	if err != nil || !parentInfo.IsDir() {
+		return CloneResult{}, fmt.Errorf("Zielverzeichnis existiert nicht: %s", parent)
+	}
+	cleanParent := filepath.Clean(parent)
+
+	folder := strings.TrimSpace(folderName)
+	if folder == "" {
+		folder = deriveFolderNameFromURL(rawURL)
+	}
+	if err := validateCloneFolderName(folder); err != nil {
+		return CloneResult{}, err
+	}
+
+	targetPath := filepath.Join(cleanParent, folder)
+	if filepath.Clean(filepath.Dir(targetPath)) != cleanParent {
+		return CloneResult{}, errors.New("Ungültiger Zielordnername (Pfad-Traversal nicht erlaubt)")
+	}
+	if _, err := os.Stat(targetPath); err == nil {
+		return CloneResult{}, fmt.Errorf("Zielordner existiert bereits: %s", targetPath)
+	}
+
+	var (
+		inst    InstanceConfig
+		hasInst bool
+	)
+	if id := strings.TrimSpace(instanceID); id != "" {
+		if s == nil || s.store == nil {
+			return CloneResult{}, errors.New("Git-Forge-Service ist nicht initialisiert")
+		}
+		inst, hasInst = s.store.GetRaw(id)
+		if !hasInst {
+			return CloneResult{}, fmt.Errorf("Git-Forge-Instanz nicht gefunden: %s", id)
+		}
+	} else if s != nil && s.store != nil {
+		if parsed, parseErr := ParseRemoteURL(rawURL); parseErr == nil {
+			inst, hasInst = s.store.FindByHost(parsed.Host)
+		}
+	}
+
+	var args []string
+	if hasInst {
+		args = append(args, buildGitHTTPAuthArgs(inst, rawURL)...)
+	}
+	args = append(args, "clone", "--", rawURL, targetPath)
+
+	if _, err := runServiceGit(ctx, cleanParent, serviceGitCloneTimeout, inst.Token, args...); err != nil {
+		return CloneResult{}, fmt.Errorf("git clone fehlgeschlagen: %w", err)
+	}
+
+	fullPath := ""
+	if parsed, parseErr := ParseRemoteURL(rawURL); parseErr == nil {
+		fullPath = parsed.FullPath
+	}
+
+	branch, _ := runServiceGit(ctx, targetPath, serviceGitDetectTimeout, "", "rev-parse", "--abbrev-ref", "HEAD")
+	branch = strings.TrimSpace(branch)
+
+	return CloneResult{
+		RepoPath: targetPath,
+		FullPath: fullPath,
+		CloneURL: rawURL,
+		Branch:   branch,
+		Message:  fmt.Sprintf("Repository erfolgreich nach %s geklont", targetPath),
+	}, nil
+}
+
+// CreatePRForWorktree resolves the forge client for repoPath, pushes headBranch to origin
+// (injecting in-memory HTTP auth headers when applicable), and creates a Pull Request or Merge Request.
+func (s *Service) CreatePRForWorktree(ctx context.Context, repoPath, baseBranch, headBranch, title, body string, draft bool) (PullRequest, error) {
+	dir := strings.TrimSpace(repoPath)
+	if dir == "" {
+		return PullRequest{}, errors.New("Repository-Pfad fehlt")
+	}
+
+	prTitle := strings.TrimSpace(title)
+	if prTitle == "" {
+		return PullRequest{}, errors.New("Titel für Pull/Merge Request darf nicht leer sein")
+	}
+
+	head := strings.TrimSpace(headBranch)
+	if head == "" {
+		detectedHead, err := runServiceGit(ctx, dir, serviceGitDetectTimeout, "", "rev-parse", "--abbrev-ref", "HEAD")
+		if err != nil {
+			return PullRequest{}, fmt.Errorf("aktueller Branch konnte nicht ermittelt werden: %w", err)
+		}
+		head = strings.TrimSpace(detectedHead)
+	}
+	if head == "" || head == "HEAD" || strings.HasPrefix(head, "-") {
+		return PullRequest{}, fmt.Errorf("ungültiger Head-Branch: %q", head)
+	}
+
+	base := strings.TrimSpace(baseBranch)
+	if strings.HasPrefix(base, "-") {
+		return PullRequest{}, fmt.Errorf("ungültiger Base-Branch: %q", base)
+	}
+
+	client, detected, err := s.ResolveClient(ctx, dir, "", "")
+	if err != nil {
+		return PullRequest{}, err
+	}
+	if strings.TrimSpace(detected.FullPath) == "" {
+		return PullRequest{}, errors.New("Repository-Pfad auf dem Git-Forge konnte nicht bestimmt werden")
+	}
+
+	remoteName, remoteURL, err := detectGitRemoteURL(ctx, dir)
+	if err != nil {
+		return PullRequest{}, err
+	}
+
+	var rawInst InstanceConfig
+	if detected.InstanceID != "" && s != nil && s.store != nil {
+		rawInst, _ = s.store.GetRaw(detected.InstanceID)
+	} else {
+		rawInst = client.Instance()
+	}
+
+	args := buildGitHTTPAuthArgs(rawInst, remoteURL)
+	args = append(args, "push", "-u", remoteName, head)
+
+	if _, err := runServiceGit(ctx, dir, serviceGitPushTimeout, rawInst.Token, args...); err != nil {
+		return PullRequest{}, fmt.Errorf("git push fehlgeschlagen: %w", err)
+	}
+
+	return client.CreatePullRequest(ctx, detected.FullPath, CreatePRRequest{
+		Title:        prTitle,
+		Body:         body,
+		SourceBranch: head,
+		TargetBranch: base,
+		Draft:        draft,
+	})
+}
+
+func detectGitRemoteURL(ctx context.Context, repoPath string) (remoteName, remoteURL string, err error) {
+	if out, getErr := runServiceGit(ctx, repoPath, serviceGitDetectTimeout, "", "remote", "get-url", "origin"); getErr == nil {
+		if u := strings.TrimSpace(out); u != "" {
+			return "origin", u, nil
+		}
+	}
+
+	remotesOut, listErr := runServiceGit(ctx, repoPath, serviceGitDetectTimeout, "", "remote")
+	if listErr != nil {
+		return "", "", errors.New("Ordner ist kein Git-Repository oder hat kein Remote konfiguriert")
+	}
+
+	firstRemote := ""
+	for _, line := range strings.Split(remotesOut, "\n") {
+		if name := strings.TrimSpace(line); name != "" {
+			firstRemote = name
+			break
+		}
+	}
+	if firstRemote == "" {
+		return "", "", errors.New("Repository hat kein Git-Remote konfiguriert")
+	}
+
+	out, getErr := runServiceGit(ctx, repoPath, serviceGitDetectTimeout, "", "remote", "get-url", firstRemote)
+	if getErr != nil {
+		return "", "", fmt.Errorf("Git-Remote-URL für '%s' konnte nicht gelesen werden: %w", firstRemote, getErr)
+	}
+	u := strings.TrimSpace(out)
+	if u == "" {
+		return "", "", fmt.Errorf("Git-Remote '%s' hat keine URL", firstRemote)
+	}
+	return firstRemote, u, nil
+}
+
+func runServiceGit(ctx context.Context, dir string, timeout time.Duration, secretToRedact string, args ...string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(runCtx, "git", args...)
+	cmd.Dir = dir
+	cmd.Stdin = strings.NewReader("")
+	cmd.Env = append(os.Environ(),
+		"GIT_TERMINAL_PROMPT=0",
+		"GCM_INTERACTIVE=never",
+	)
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	if err != nil {
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			return "", fmt.Errorf("Zeitüberschreitung nach %s", timeout)
+		}
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", errors.New(sanitizeGitSecret(msg, secretToRedact))
+	}
+	return stdout.String(), nil
+}
+
+func buildGitHTTPAuthArgs(inst InstanceConfig, targetURL string) []string {
+	lowerURL := strings.ToLower(strings.TrimSpace(targetURL))
+	if !strings.HasPrefix(lowerURL, "http://") && !strings.HasPrefix(lowerURL, "https://") {
+		return nil
+	}
+
+	var args []string
+	if tok := strings.TrimSpace(inst.Token); tok != "" {
+		user := "oauth2"
+		if inst.Provider == ProviderGitHub {
+			user = "x-access-token"
+		}
+		encoded := base64.StdEncoding.EncodeToString([]byte(user + ":" + tok))
+		args = append(args, "-c", "http.extraHeader=Authorization: Basic "+encoded)
+	}
+	if inst.InsecureSkipVerify {
+		args = append(args, "-c", "http.sslVerify=false")
+	}
+	return args
+}
+
+func sanitizeGitSecret(msg, secret string) string {
+	tok := strings.TrimSpace(secret)
+	if tok == "" {
+		return msg
+	}
+	out := strings.ReplaceAll(msg, tok, "***")
+	for _, user := range []string{"x-access-token", "oauth2"} {
+		encoded := base64.StdEncoding.EncodeToString([]byte(user + ":" + tok))
+		out = strings.ReplaceAll(out, encoded, "***")
+	}
+	return out
+}
+
+func validateCloneURL(rawURL string) error {
+	if rawURL == "" {
+		return errors.New("Clone-URL darf nicht leer sein")
+	}
+	if strings.ContainsAny(rawURL, "\r\n\x00") {
+		return errors.New("Clone-URL enthält ungültige Steuerzeichen")
+	}
+	lower := strings.ToLower(rawURL)
+	if strings.HasPrefix(lower, "http://") ||
+		strings.HasPrefix(lower, "https://") ||
+		strings.HasPrefix(lower, "ssh://") ||
+		strings.HasPrefix(rawURL, "git@") {
+		return nil
+	}
+	return errors.New("Ungültige Clone-URL: erlaubt sind nur http://, https://, ssh:// oder git@")
+}
+
+func validateCloneFolderName(folder string) error {
+	if folder == "" {
+		return errors.New("Zielordnername darf nicht leer sein")
+	}
+	if folder == "." || folder == ".." ||
+		strings.Contains(folder, "..") ||
+		strings.Contains(folder, "/") ||
+		strings.Contains(folder, "\\") ||
+		strings.ContainsRune(folder, 0) {
+		return errors.New("Ungültiger Zielordnername: Pfad-Traversal ('..', '/', '\\') ist nicht erlaubt")
+	}
+	if strings.HasPrefix(folder, "-") {
+		return errors.New("Ungültiger Zielordnername: darf nicht mit '-' beginnen")
+	}
+	return nil
+}
+
+func deriveFolderNameFromURL(rawURL string) string {
+	if parsed, err := ParseRemoteURL(rawURL); err == nil && strings.TrimSpace(parsed.Repo) != "" {
+		return strings.TrimSpace(parsed.Repo)
+	}
+	if u, err := url.Parse(rawURL); err == nil {
+		base := path.Base(strings.TrimRight(u.Path, "/"))
+		base = strings.TrimSuffix(base, ".git")
+		if base != "" && base != "." && base != "/" {
+			return base
+		}
+	}
+	return ""
+}
+
+func buildImplicitInstance(provider ProviderType, rawBaseURL string) InstanceConfig {
+	baseURL := NormalizeBaseURL(provider, rawBaseURL)
+	name := "GitLab"
+	if provider == ProviderGitHub {
+		name = "GitHub"
+		if baseURL == "" {
+			baseURL = "https://github.com"
+		}
+	} else if baseURL == "" {
+		baseURL = "https://gitlab.com"
+	}
+
+	inst := InstanceConfig{
+		Name:     name,
+		Provider: provider,
+		BaseURL:  baseURL,
+	}
+	inst.APIBaseURL = ResolveAPIBaseURL(inst)
+	return inst
+}
+
+func buildForgeWebURL(baseURL, fullPath string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	fp := strings.TrimLeft(strings.TrimSpace(fullPath), "/")
+	if base == "" || fp == "" {
+		return ""
+	}
+	return base + "/" + fp
+}
+
+func splitForgeFullPath(fullPath string) (owner, repo string) {
+	clean := strings.Trim(strings.TrimSpace(fullPath), "/")
+	idx := strings.LastIndex(clean, "/")
+	if idx <= 0 || idx >= len(clean)-1 {
+		return "", clean
+	}
+	return clean[:idx], clean[idx+1:]
+}
