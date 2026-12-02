@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -42,10 +43,9 @@ var version = "0.1.0"
 
 func main() {
 	if len(os.Args) > 1 {
-		if dataDir, err := config.DefaultDataDir(); err == nil {
-			if handled, code := cli.Run(os.Args[1:], os.Stdout, os.Stderr, version, dataDir); handled {
-				os.Exit(code)
-			}
+		dataDir, _ := config.DefaultDataDir()
+		if handled, code := cli.Run(os.Args[1:], os.Stdout, os.Stderr, version, dataDir); handled {
+			os.Exit(code)
 		}
 	}
 
@@ -61,6 +61,11 @@ func main() {
 	installAutostart := flag.Bool("install-autostart", false, "Register Zenit Ops to start automatically in background on login")
 	uninstallAutostart := flag.Bool("uninstall-autostart", false, "Remove Zenit Ops from OS login autostart")
 	flag.Parse()
+
+	if flag.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "Unbekannter Befehl: %q\nNutze 'zenit-ops help' für alle verfügbaren CLI-Befehle oder 'zenit-ops --help' für Server-Flags.\n", flag.Arg(0))
+		os.Exit(2)
+	}
 
 	updater.CleanupOldBinary()
 
@@ -93,7 +98,7 @@ func main() {
 
 	if *daemonStatus {
 		st := daemon.GetStatus(dataDir, *port)
-		fmt.Printf("Daemon läuft:      %v (PID: %d)\n", st.Running, st.PID)
+		fmt.Printf("Daemon läuft:      %v (Modus: %s, PID: %d)\n", st.BackgroundRunning, st.Mode, st.PID)
 		fmt.Printf("Daemon-Log:        %s\n", st.LogPath)
 		fmt.Printf("Autostart aktiv:   %v (%s)\n", st.AutostartEnabled, st.AutostartMethod)
 		fmt.Printf("Autostart-Datei:   %s\n", st.AutostartPath)
@@ -206,7 +211,30 @@ func main() {
 	schedEngine, err := scheduler.NewEngine(
 		dataDir,
 		eventBus,
-		scheduler.DefaultExecutor(store, wsRunner, handoffStore, tracker),
+		scheduler.NewExecutorWithOptions(scheduler.ExecutorOptions{
+			Store:   store,
+			Runner:  wsRunner,
+			Handoff: handoffStore,
+			Tracker: tracker,
+			PipelineStarter: func(ctx context.Context, ws config.Workspace, task scheduler.Task) (string, error) {
+				ticket := strings.TrimSpace(task.Prompt)
+				if ticket == "" {
+					ticket = "Geplante Automation: " + task.Name
+				}
+				run, err := pipeEngine.StartRun(ws, pipeline.StartRequest{
+					Ticket:         ticket,
+					StartLayer:     strings.TrimSpace(task.LayerID),
+					AutoRetry:      true,
+					AutoPlan:       len(ws.Layers) > 1,
+					EnableVerifier: true,
+					VerifierAgent:  strings.TrimSpace(task.Subagent),
+				})
+				if err != nil {
+					return "", err
+				}
+				return fmt.Sprintf("Pipeline %s gestartet (%s)", run.ID, run.Status), nil
+			},
+		}),
 	)
 	if err != nil {
 		log.Fatalf("init scheduler engine: %v", err)
@@ -225,9 +253,60 @@ func main() {
 	wsRunner.SetSSHStore(sshStore)
 	wsRunner.SetMemoryStore(memStore)
 	wsRunner.SetHandoffStore(handoffStore)
+	wsRunner.SetJobLifecycleCallback(func(wsID, jobID, status, _ string) {
+		if wsID == "" || jobID == "" {
+			return
+		}
+		switch strings.ToLower(strings.TrimSpace(status)) {
+		case "done":
+			_, _ = taskStore.UpdateByJobID(wsID, jobID, string(tasks.StatusReview))
+		case "failed", "canceled":
+			_, _ = taskStore.UpdateByJobID(wsID, jobID, string(tasks.StatusBacklog))
+		}
+	})
+
 	pipeEngine.SetSSHStore(sshStore)
 	pipeEngine.SetMemoryStore(memStore)
 	pipeEngine.SetPRCreator(pipeline.NewForgePRCreator(forgeService))
+	pipeEngine.SetRunLifecycleCallback(func(run *pipeline.PipelineRun) {
+		if run == nil || run.WorkspaceID == "" || run.ID == "" {
+			return
+		}
+		var prURLs []string
+		var summaryParts []string
+		for _, le := range run.Layers {
+			if le == nil {
+				continue
+			}
+			if u := strings.TrimSpace(le.PRURL); u != "" {
+				prURLs = append(prURLs, u)
+			}
+			if s := strings.TrimSpace(le.Summary); s != "" {
+				summaryParts = append(summaryParts, fmt.Sprintf("[%s] %s", le.LayerID, s))
+			}
+		}
+		switch run.Status {
+		case pipeline.RunDone:
+			_, _ = taskStore.UpdateByPipelineRun(run.WorkspaceID, run.ID, string(tasks.StatusReview), prURLs)
+			if len(summaryParts) > 0 || len(run.HumanAnswers) > 0 {
+				qaPairs := make([][2]string, 0, len(run.HumanAnswers))
+				for _, qa := range run.HumanAnswers {
+					qaPairs = append(qaPairs, [2]string{qa.Question, qa.Answer})
+				}
+				if created, err := memStore.ExtractFromPipelineSummary(run.WorkspaceID, run.ID, run.Ticket, summaryParts, qaPairs); err == nil && len(created) > 0 {
+					if ws, ok := store.GetWorkspace(run.WorkspaceID); ok && strings.TrimSpace(ws.Path) != "" {
+						_ = memStore.SyncToMarkdown(ws.ID, ws.Path)
+					}
+				}
+			}
+		case pipeline.RunFailed, pipeline.RunAborted:
+			_, _ = taskStore.UpdateByPipelineRun(run.WorkspaceID, run.ID, string(tasks.StatusBacklog), prURLs)
+		default:
+			if len(prURLs) > 0 {
+				_, _ = taskStore.UpdateByPipelineRun(run.WorkspaceID, run.ID, "", prURLs)
+			}
+		}
+	})
 	graphEngine.SetMemoryStore(memStore)
 	if err := pipeEngine.LoadPersistedRuns(); err != nil {
 		log.Printf("[zenit-ops] Hinweis: Persistierte Pipeline-Runs konnten nicht vollständig geladen werden: %v", err)
@@ -278,8 +357,20 @@ func main() {
 		MaxHeaderBytes:    1 << 20, // 1 MiB
 	}
 
-	_ = daemon.WritePID(dataDir, os.Getpid())
-	defer daemon.ClearPID(dataDir, os.Getpid())
+	// Only write/own PID metadata if no other live background daemon currently owns it.
+	ownPID := false
+	existingStatus := daemon.GetStatus(dataDir, *port)
+	if !existingStatus.BackgroundRunning || existingStatus.PID == os.Getpid() {
+		if existingStatus.BackgroundRunning && existingStatus.PID == os.Getpid() {
+			_ = daemon.WriteDaemonPID(dataDir, os.Getpid(), *host, *port)
+		} else {
+			_ = daemon.WriteForegroundPID(dataDir, os.Getpid(), *host, *port)
+		}
+		ownPID = true
+	}
+	if ownPID {
+		defer daemon.ClearPID(dataDir, os.Getpid())
+	}
 
 	printStartupBanner(localURL, lanURL, auth, discovered)
 
@@ -292,10 +383,19 @@ func main() {
 	go graphEngine.PreWarmWorkspaces(bgCtx)
 	graphEngine.StartBackgroundIntelLoop(bgCtx, 60*time.Second)
 
-	// Launch frameless desktop app window unless --headless
+	// Launch frameless desktop app window unless --headless (after TCP listener is ready)
 	if !*headless {
 		go func() {
-			time.Sleep(450 * time.Millisecond)
+			targetAddr := fmt.Sprintf("127.0.0.1:%d", *port)
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				conn, dialErr := net.DialTimeout("tcp", targetAddr, 150*time.Millisecond)
+				if dialErr == nil {
+					_ = conn.Close()
+					break
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
 			mode := server.OpenAppWindow(localURL)
 			log.Printf("[zenit-ops] Desktop-UI gestartet (%s)", mode)
 		}()
@@ -305,15 +405,23 @@ func main() {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
+	serverErrCh := make(chan error, 1)
 	go func() {
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("server error: %v", err)
+			serverErrCh <- err
 		}
 	}()
 
-	<-sigCh
-	log.Println("[zenit-ops] Beende Server und laufende Agent-Prozesse...")
+	select {
+	case err := <-serverErrCh:
+		log.Printf("[zenit-ops] Server-Fehler: %v", err)
+	case <-sigCh:
+		log.Println("[zenit-ops] Beende Server, aktive Pipelines und laufende Agent-Prozesse...")
+	}
 	bgCancel()
+	if aborted := pipeEngine.AbortAllActive(); aborted > 0 {
+		log.Printf("[zenit-ops] %d aktive Pipeline(s) sauber angehalten und gespeichert.", aborted)
+	}
 	for _, ws := range store.ListWorkspaces() {
 		wsRunner.StopWorkspace(ws.ID, true)
 	}

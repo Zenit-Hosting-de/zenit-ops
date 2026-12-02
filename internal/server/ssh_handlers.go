@@ -85,6 +85,30 @@ func (s *Server) handleExecSSHHost(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) handleResetSSHHostKey(w http.ResponseWriter, r *http.Request) {
+	if s.deps.SSH == nil {
+		writeErr(w, http.StatusServiceUnavailable, "ssh store not configured")
+		return
+	}
+	hostID := strings.TrimSpace(r.PathValue("hostId"))
+	if hostID == "" {
+		writeErr(w, http.StatusBadRequest, "hostId is required")
+		return
+	}
+	if err := s.deps.SSH.ResetHostKey(hostID); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "not found") {
+			writeErr(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"reset":  true,
+		"hostId": hostID,
+	})
+}
+
 // --- SSH Key Vault ---
 
 func (s *Server) handleListSSHKeys(w http.ResponseWriter, r *http.Request) {

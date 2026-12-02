@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 )
 
@@ -343,13 +345,109 @@ func (s *Server) requireGitClientRepoPath(explicitPath string) (string, error) {
 	return repoPath, nil
 }
 
+func (s *Server) isProtectedGitTargetPath(absPath string) bool {
+	clean := filepath.Clean(strings.TrimSpace(absPath))
+	if clean == "" {
+		return true
+	}
+	if isProtectedPath(clean) {
+		return true
+	}
+
+	slash := strings.ToLower(filepath.ToSlash(clean))
+	if slash == "/" || slash == "." || (len(slash) == 2 && slash[1] == ':') || (len(slash) == 3 && slash[1] == ':' && slash[2] == '/') {
+		return true
+	}
+
+	for _, seg := range strings.Split(slash, "/") {
+		switch seg {
+		case ".git", ".ssh", ".zenit-ops", ".gnupg", ".aws", ".kube", ".docker":
+			return true
+		}
+	}
+
+	protectedPrefixes := []string{
+		"/etc",
+		"/proc",
+		"/sys",
+		"/dev",
+		"/boot",
+		"/root",
+		"/bin",
+		"/sbin",
+		"/usr",
+		"/lib",
+		"/lib64",
+		"/run",
+		"/var/run",
+		"/system",
+		"/library",
+		"/private/etc",
+		"/private/var/db",
+		"c:/windows",
+		"c:/program files",
+		"c:/program files (x86)",
+	}
+	for _, pfx := range protectedPrefixes {
+		if slash == pfx || strings.HasPrefix(slash, pfx+"/") {
+			return true
+		}
+	}
+
+	if dataDir := strings.TrimSpace(s.dataDir); dataDir != "" {
+		home, homeErr := os.UserHomeDir()
+		if absData, resolvedData, err := canonicalizePathForContainment(dataDir, ""); err == nil {
+			homeClean := ""
+			if homeErr == nil && strings.TrimSpace(home) != "" {
+				homeClean = filepath.Clean(home)
+			}
+			if homeClean == "" || absData != homeClean {
+				if isPathWithinAnyRoot(clean, []string{absData, resolvedData}) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (s *Server) resolveSafeGitTargetDir(candidates ...string) (string, error) {
 	for _, c := range candidates {
 		if trimmed := strings.TrimSpace(c); trimmed != "" {
-			return s.resolveConfinedPath(trimmed)
+			cleanAbs, resolved, err := canonicalizePathForContainment(trimmed, s.workspacePath)
+			if err != nil {
+				return "", err
+			}
+			if s.isProtectedGitTargetPath(cleanAbs) || s.isProtectedGitTargetPath(resolved) {
+				return "", fmt.Errorf("Geschützter System- oder Secret-Pfad darf nicht als Ziel verwendet werden: %s", cleanAbs)
+			}
+			return resolved, nil
 		}
 	}
 	return "", nil
+}
+
+func (s *Server) registerClonedWorkspace(repoPath, preferredName string) (*config.Workspace, string) {
+	cleanRepo := strings.TrimSpace(repoPath)
+	if cleanRepo == "" {
+		return nil, "Repository-Pfad fehlt für Workspace-Registrierung"
+	}
+	if strings.TrimSpace(s.dataDir) == "" {
+		return nil, "Kein dataDir für Workspace-Registrierung konfiguriert"
+	}
+	cfgStore, err := config.NewStore(s.dataDir)
+	if err != nil {
+		return nil, fmt.Sprintf("Config-Store konnte nicht geöffnet werden: %v", err)
+	}
+	wsName := strings.TrimSpace(preferredName)
+	if wsName == "" {
+		wsName = filepath.Base(cleanRepo)
+	}
+	ws, addErr := cfgStore.AddWorkspace(wsName, cleanRepo, "", "")
+	if addErr != nil {
+		return nil, addErr.Error()
+	}
+	return &ws, ""
 }
 
 func validateSafeFolderName(folderName string) error {
@@ -468,7 +566,7 @@ func (s *Server) toolGitClone(ctx context.Context, rawArgs json.RawMessage) call
 			if err := validateSafeFolderName(effectiveFolder); err != nil {
 				return toolError(err.Error())
 			}
-			if _, err := s.resolveConfinedPath(filepath.Join(targetDir, effectiveFolder)); err != nil {
+			if _, err := s.resolveSafeGitTargetDir(filepath.Join(targetDir, effectiveFolder)); err != nil {
 				return toolError(err.Error())
 			}
 		}
@@ -493,10 +591,20 @@ func (s *Server) toolGitClone(ctx context.Context, rawArgs json.RawMessage) call
 		if err != nil {
 			return toolError(fmt.Sprintf("Git-Clone fehlgeschlagen: %v", err))
 		}
-		return toolSuccessJSON(map[string]any{
+		payload := map[string]any{
 			"action": action,
 			"result": res,
-		})
+		}
+		if args.AddAsWorkspace {
+			ws, wsErr := s.registerClonedWorkspace(res.RepoPath, firstNonEmptyString(args.WorkspaceName, effectiveFolder))
+			if ws != nil {
+				payload["workspace"] = ws
+				payload["workspaceId"] = ws.ID
+			} else if wsErr != "" {
+				payload["workspaceError"] = wsErr
+			}
+		}
+		return toolSuccessJSON(payload)
 
 	case "init":
 		parentDir, err := s.resolveSafeGitTargetDir(args.ParentDir, args.TargetDir, args.Path)
@@ -514,7 +622,7 @@ func (s *Server) toolGitClone(ctx context.Context, rawArgs json.RawMessage) call
 		if err := validateSafeFolderName(folderName); err != nil {
 			return toolError(err.Error())
 		}
-		if _, err := s.resolveConfinedPath(filepath.Join(parentDir, folderName)); err != nil {
+		if _, err := s.resolveSafeGitTargetDir(filepath.Join(parentDir, folderName)); err != nil {
 			return toolError(err.Error())
 		}
 
@@ -538,10 +646,22 @@ func (s *Server) toolGitClone(ctx context.Context, rawArgs json.RawMessage) call
 		if err != nil {
 			return toolError(fmt.Sprintf("Git-Init fehlgeschlagen: %v", err))
 		}
-		return toolSuccessJSON(map[string]any{
+		payload := map[string]any{
 			"action": action,
 			"result": res,
-		})
+		}
+		if args.AddAsWorkspace && res.OK {
+			ws, wsErr := s.registerClonedWorkspace(res.RepoPath, firstNonEmptyString(args.WorkspaceName, folderName))
+			if ws != nil {
+				res.WorkspaceID = ws.ID
+				payload["result"] = res
+				payload["workspace"] = ws
+				payload["workspaceId"] = ws.ID
+			} else if wsErr != "" {
+				payload["workspaceError"] = wsErr
+			}
+		}
+		return toolSuccessJSON(payload)
 
 	default:
 		return toolError(fmt.Sprintf("Unbekannte Aktion %q für zenit_git_clone (erlaubt: clone, init).", args.Action))

@@ -11,6 +11,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/pipeline"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/tasks"
 )
 
@@ -51,6 +52,12 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		Tags          []string       `json:"tags"`
 		GitHubIssue   int            `json:"githubIssue"`
 		PipelineRunID string         `json:"pipelineRunId"`
+		JobID         string         `json:"jobId"`
+		SubagentRunID string         `json:"subagentRunId"`
+		Branch        string         `json:"branch"`
+		WorktreePath  string         `json:"worktreePath"`
+		ForgeIssueURL string         `json:"forgeIssueUrl"`
+		ForgeProvider string         `json:"forgeProvider"`
 		PRURLs        []string       `json:"prUrls"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -67,6 +74,12 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		Tags:          body.Tags,
 		GitHubIssue:   body.GitHubIssue,
 		PipelineRunID: body.PipelineRunID,
+		JobID:         body.JobID,
+		SubagentRunID: body.SubagentRunID,
+		Branch:        body.Branch,
+		WorktreePath:  body.WorktreePath,
+		ForgeIssueURL: body.ForgeIssueURL,
+		ForgeProvider: body.ForgeProvider,
 		PRURLs:        body.PRURLs,
 	})
 	if err != nil {
@@ -240,6 +253,8 @@ func (s *Server) handleLaunchTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	pipelineFallback := mode == "pipeline" && len(ws.Layers) == 0
+
 	// Single-agent execution (targeted at a specific layer if matched, else root workspace).
 	if s.deps.Runner == nil {
 		writeErr(w, http.StatusServiceUnavailable, "runner not configured")
@@ -249,6 +264,7 @@ func (s *Server) handleLaunchTask(w http.ResponseWriter, r *http.Request) {
 	scopedWS := ws
 	prov := ws.DefaultProvider
 	agentName := "master"
+	matchedLayerID := ""
 
 	targetLayerID := strings.TrimSpace(body.LayerID)
 	if targetLayerID == "" {
@@ -261,20 +277,31 @@ func (s *Server) handleLaunchTask(w http.ResponseWriter, r *http.Request) {
 				prov = layer.Provider
 			}
 			agentName = "agent:" + layer.ID
+			matchedLayerID = layer.ID
 		}
 	}
 
-	job, err := s.deps.Runner.Enqueue(scopedWS, prov, "round", prompt, agentName)
+	job, err := s.deps.Runner.EnqueueWithOptions(scopedWS, runner.EnqueueOptions{
+		Provider:    prov,
+		Mode:        "task",
+		Prompt:      prompt,
+		AgentName:   agentName,
+		LayerID:     matchedLayerID,
+		TaskSummary: task.Title,
+	})
 	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
 
+	jobID := job.ID
 	updated, err := s.deps.Tasks.Update(ws.ID, task.ID, tasks.TaskPatch{
 		Status: &inProgress,
+		JobID:  &jobID,
 	})
 	if err != nil {
 		task.Status = inProgress
+		task.JobID = jobID
 		updated = task
 	}
 
@@ -288,10 +315,15 @@ func (s *Server) handleLaunchTask(w http.ResponseWriter, r *http.Request) {
 			Data:        map[string]any{"task": updated, "jobId": job.ID},
 		})
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{
+	resp := map[string]any{
 		"task": updated,
 		"job":  job,
-	})
+	}
+	if pipelineFallback {
+		resp["fallbackMode"] = "agent"
+		resp["notice"] = "Workspace hat keine konfigurierten Pipeline-Layer — Task wurde automatisch im Single-Agent-Modus gestartet."
+	}
+	writeJSON(w, http.StatusAccepted, resp)
 }
 
 func buildTaskTicketPrompt(task tasks.Task) string {
@@ -307,6 +339,16 @@ func buildTaskTicketPrompt(task tasks.Task) string {
 	}
 	if strings.TrimSpace(task.TargetLayer) != "" {
 		fmt.Fprintf(&sb, "Target Layer: %s\n", strings.TrimSpace(task.TargetLayer))
+	}
+	if strings.TrimSpace(task.Branch) != "" {
+		fmt.Fprintf(&sb, "Branch: %s\n", strings.TrimSpace(task.Branch))
+	}
+	if strings.TrimSpace(task.ForgeIssueURL) != "" {
+		if strings.TrimSpace(task.ForgeProvider) != "" {
+			fmt.Fprintf(&sb, "Forge Issue (%s): %s\n", strings.TrimSpace(task.ForgeProvider), strings.TrimSpace(task.ForgeIssueURL))
+		} else {
+			fmt.Fprintf(&sb, "Forge Issue: %s\n", strings.TrimSpace(task.ForgeIssueURL))
+		}
 	}
 	if len(task.Tags) > 0 {
 		fmt.Fprintf(&sb, "Tags: %s\n", strings.Join(task.Tags, ", "))

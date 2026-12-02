@@ -241,6 +241,141 @@ func (s *Server) handleGraphFederated(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, fed)
 }
 
+func (s *Server) selectMultiProjectWorkspaces(workspaceIDs []string, extraWorkspaceID string) ([]config.Workspace, int, error) {
+	if s.deps.Store == nil {
+		return nil, http.StatusServiceUnavailable, errors.New("workspace store not configured")
+	}
+
+	requested := make([]string, 0, len(workspaceIDs)+1)
+	seen := make(map[string]bool, len(workspaceIDs)+1)
+	addID := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || seen[trimmed] {
+			return
+		}
+		seen[trimmed] = true
+		requested = append(requested, trimmed)
+	}
+	for _, id := range workspaceIDs {
+		addID(id)
+	}
+	addID(extraWorkspaceID)
+
+	if len(requested) == 0 {
+		all := s.deps.Store.ListWorkspaces()
+		if len(all) == 0 {
+			return nil, http.StatusBadRequest, errors.New("no workspaces registered for multi-project graph")
+		}
+		return all, http.StatusOK, nil
+	}
+
+	selected := make([]config.Workspace, 0, len(requested))
+	for _, id := range requested {
+		ws, ok := s.deps.Store.GetWorkspace(id)
+		if !ok {
+			return nil, http.StatusNotFound, fmt.Errorf("workspace not found: %s", id)
+		}
+		selected = append(selected, ws)
+	}
+	return selected, http.StatusOK, nil
+}
+
+func (s *Server) handleMultiProjectGraph(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		WorkspaceIDs []string `json:"workspaceIds"`
+	}
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+
+	ids := body.WorkspaceIDs
+	if len(ids) == 0 {
+		if rawQ := strings.TrimSpace(r.URL.Query().Get("workspaceIds")); rawQ != "" {
+			for _, part := range strings.Split(rawQ, ",") {
+				if trimmed := strings.TrimSpace(part); trimmed != "" {
+					ids = append(ids, trimmed)
+				}
+			}
+		}
+	}
+
+	selected, status, err := s.selectMultiProjectWorkspaces(ids, "")
+	if err != nil {
+		writeErr(w, status, err.Error())
+		return
+	}
+
+	fed, err := codegraph.BuildMultiWorkspaceGraph(selected, s.graphEngine())
+	if err != nil {
+		if errors.Is(err, config.ErrProtectedPath) {
+			writeErr(w, http.StatusForbidden, err.Error())
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, fed)
+}
+
+func (s *Server) handleMultiProjectImpact(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		WorkspaceIDs []string `json:"workspaceIds"`
+		WorkspaceID  string   `json:"workspaceId"`
+		Target       string   `json:"target"`
+		MaxDepth     int      `json:"maxDepth"`
+	}
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+
+	target := strings.TrimSpace(body.Target)
+	if target == "" {
+		writeErr(w, http.StatusBadRequest, "target is required")
+		return
+	}
+
+	singleWSID := strings.TrimSpace(body.WorkspaceID)
+	if singleWSID == "" && len(body.WorkspaceIDs) == 0 {
+		singleWSID = strings.TrimSpace(r.PathValue("id"))
+	}
+
+	var fed *codegraph.FederatedGraphSummary
+	var err error
+	if len(body.WorkspaceIDs) == 0 && singleWSID != "" {
+		if s.deps.Store == nil {
+			writeErr(w, http.StatusServiceUnavailable, "workspace store not configured")
+			return
+		}
+		ws, ok := s.deps.Store.GetWorkspace(singleWSID)
+		if !ok {
+			writeErr(w, http.StatusNotFound, "workspace not found")
+			return
+		}
+		fed, err = codegraph.BuildFederatedGraph(ws, s.graphEngine())
+	} else {
+		selected, status, selErr := s.selectMultiProjectWorkspaces(body.WorkspaceIDs, singleWSID)
+		if selErr != nil {
+			writeErr(w, status, selErr.Error())
+			return
+		}
+		fed, err = codegraph.BuildMultiWorkspaceGraph(selected, s.graphEngine())
+	}
+	if err != nil {
+		if errors.Is(err, config.ErrProtectedPath) {
+			writeErr(w, http.StatusForbidden, err.Error())
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	report := codegraph.SimulateFederatedImpact(fed, target, body.MaxDepth)
+	writeJSON(w, http.StatusOK, report)
+}
+
 func (s *Server) handleGraphWatcherStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.graphEngine().WatcherStatus())
 }

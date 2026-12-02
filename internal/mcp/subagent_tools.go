@@ -191,12 +191,22 @@ func subagentTools() []toolDefinition {
 
 // SetDaemonURL overrides the Zenit Ops daemon base URL used by orchestration MCP tools (useful for tests).
 func (s *Server) SetDaemonURL(baseURL string) {
+	s.mu.Lock()
 	s.daemonURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	s.mu.Unlock()
 }
 
 // SetLocalRunner attaches a local runner fallback for offline/in-process subagent MCP execution.
 func (s *Server) SetLocalRunner(r *runner.Runner) {
+	s.mu.Lock()
 	s.localRunner = r
+	s.mu.Unlock()
+}
+
+func (s *Server) getLocalRunner() *runner.Runner {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.localRunner
 }
 
 func (s *Server) toolAgentsList() callToolResult {
@@ -309,14 +319,14 @@ func (s *Server) toolSubagentStatus(ctx context.Context, rawArgs json.RawMessage
 		}
 	}
 
-	if s.localRunner != nil {
+	if lr := s.getLocalRunner(); lr != nil {
 		if runID != "" {
-			if run, ok := s.localRunner.GetSubagentRun(s.workspaceID, runID); ok {
+			if run, ok := lr.GetSubagentRun(s.workspaceID, runID); ok {
 				return toolSuccessJSON(map[string]any{"run": run})
 			}
 			return toolError(fmt.Sprintf("Subagent-Run %q nicht gefunden.", runID))
 		}
-		return toolSuccessJSON(map[string]any{"runs": s.localRunner.ListSubagentRuns(s.workspaceID)})
+		return toolSuccessJSON(map[string]any{"runs": lr.ListSubagentRuns(s.workspaceID)})
 	}
 	return toolSuccessJSON(map[string]any{"runs": []any{}, "note": "Kein aktiver Zenit Ops Daemon oder lokaler Subagent-Run gefunden."})
 }
@@ -341,8 +351,8 @@ func (s *Server) toolSubagentResult(ctx context.Context, rawArgs json.RawMessage
 		}
 	}
 
-	if s.localRunner != nil {
-		if run, ok := s.localRunner.GetSubagentRun(s.workspaceID, runID); ok {
+	if lr := s.getLocalRunner(); lr != nil {
+		if run, ok := lr.GetSubagentRun(s.workspaceID, runID); ok {
 			return toolSuccessJSON(map[string]any{"run": run})
 		}
 	}
@@ -369,8 +379,8 @@ func (s *Server) toolSubagentCancel(ctx context.Context, rawArgs json.RawMessage
 		}
 	}
 
-	if s.localRunner != nil {
-		run, err := s.localRunner.CancelSubagentRun(s.workspaceID, runID)
+	if lr := s.getLocalRunner(); lr != nil {
+		run, err := lr.CancelSubagentRun(s.workspaceID, runID)
 		if err != nil {
 			return toolError(err.Error())
 		}
@@ -406,8 +416,8 @@ func (s *Server) toolPipelineStart(ctx context.Context, rawArgs json.RawMessage)
 
 func (s *Server) resolveDaemonBaseURL(ctx context.Context) string {
 	candidates := []string{}
-	if strings.TrimSpace(s.daemonURL) != "" {
-		candidates = append(candidates, strings.TrimRight(s.daemonURL, "/"))
+	if daemonURL := s.getDaemonURL(); daemonURL != "" {
+		candidates = append(candidates, strings.TrimRight(daemonURL, "/"))
 	} else if envURL := strings.TrimSpace(os.Getenv("ZENIT_OPS_URL")); envURL != "" {
 		candidates = append(candidates, strings.TrimRight(envURL, "/"))
 	} else {
@@ -416,7 +426,7 @@ func (s *Server) resolveDaemonBaseURL(ctx context.Context) string {
 
 	client := &http.Client{Timeout: 400 * time.Millisecond}
 	for _, base := range candidates {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/health", nil)
+		req, err := http.NewRequestWithContext(ensureContext(ctx), http.MethodGet, base+"/api/health", nil)
 		if err != nil {
 			continue
 		}
@@ -441,7 +451,7 @@ func (s *Server) callDaemonJSON(ctx context.Context, method, url string, payload
 		}
 		bodyReader = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, url, bodyReader)
+	req, err := http.NewRequestWithContext(ensureContext(ctx), method, url, bodyReader)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -486,8 +496,8 @@ func (s *Server) ensureLocalRunner() (*runner.Runner, config.Workspace, error) {
 			DefaultProvider: cfgStore.Snapshot().DefaultProvider,
 		}
 	}
-	if s.localRunner != nil {
-		return s.localRunner, ws, nil
+	if lr := s.getLocalRunner(); lr != nil {
+		return lr, ws, nil
 	}
 
 	evBus := bus.New(filepath.Join(s.dataDir, "logs"))
@@ -501,6 +511,13 @@ func (s *Server) ensureLocalRunner() (*runner.Runner, config.Workspace, error) {
 	lr := runner.New(evBus, reg, cfgStore, tracker, guardian, collector)
 	lr.SetMemoryStore(s.memStore)
 	lr.SetHandoffStore(s.handoffStore)
-	s.localRunner = lr
+
+	s.mu.Lock()
+	if s.localRunner == nil {
+		s.localRunner = lr
+	} else {
+		lr = s.localRunner
+	}
+	s.mu.Unlock()
 	return lr, ws, nil
 }

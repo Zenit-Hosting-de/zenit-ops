@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -154,12 +155,76 @@ func runAPIRoutes(args []string, stdout, stderr io.Writer, dataDir string) int {
 }
 
 func runAudit(args []string, stdout, stderr io.Writer, dataDir string) int {
-	targetURL := ""
+	return runAuditWithRunner(args, stdout, stderr, dataDir, nil)
+}
 
-	for _, arg := range args {
+func evaluateAuditGate(report browser.PageAuditReport, minScore int, minScoreSet, strict bool) (failed bool, reasons []string) {
+	if minScoreSet && report.OverallScore < minScore {
+		reasons = append(reasons, fmt.Sprintf("Gesamt-Score %d liegt unter --min-score %d", report.OverallScore, minScore))
+	}
+	if strict && report.Metrics.ConsoleErrors > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d Konsolenfehler erkannt (--strict)", report.Metrics.ConsoleErrors))
+	}
+	return len(reasons) > 0, reasons
+}
+
+func runAuditWithRunner(
+	args []string,
+	stdout, stderr io.Writer,
+	dataDir string,
+	auditFn func(ctx context.Context, targetURL string) (browser.PageAuditReport, error),
+) int {
+	targetURL := ""
+	minScore := 0
+	minScoreSet := false
+	strict := false
+	asJSON := false
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		switch {
+		case arg == "--min-score":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "Fehler: --min-score benötigt eine Zahl zwischen 0 und 100.")
+				return 2
+			}
+			i++
+			n, err := strconv.Atoi(strings.TrimSpace(args[i]))
+			if err != nil || n < 0 || n > 100 {
+				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --min-score %q (erwartet 0–100).\n", args[i])
+				return 2
+			}
+			minScore = n
+			minScoreSet = true
+		case strings.HasPrefix(arg, "--min-score="):
+			raw := strings.TrimSpace(strings.TrimPrefix(arg, "--min-score="))
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 0 || n > 100 {
+				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --min-score %q (erwartet 0–100).\n", raw)
+				return 2
+			}
+			minScore = n
+			minScoreSet = true
+		case arg == "--strict":
+			strict = true
+		case strings.HasPrefix(arg, "--strict="):
+			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--strict="))
+			if err != nil {
+				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --strict: %s\n", arg)
+				return 2
+			}
+			strict = v
+		case arg == "--json":
+			asJSON = true
+		case strings.HasPrefix(arg, "--json="):
+			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
+			if err != nil {
+				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
+				return 2
+			}
+			asJSON = v
 		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops audit <url>")
+			fmt.Fprintln(stdout, "Verwendung: zenit-ops audit <url> [--min-score <0-100>] [--strict] [--json]")
 			return 0
 		case strings.HasPrefix(arg, "-"):
 			fmt.Fprintf(stderr, "Fehler: unbekannte Option für audit: %s\n", arg)
@@ -174,7 +239,7 @@ func runAudit(args []string, stdout, stderr io.Writer, dataDir string) int {
 	}
 
 	if targetURL == "" {
-		fmt.Fprintln(stderr, "Fehler: Ziel-URL ist erforderlich. Verwendung: zenit-ops audit <url>")
+		fmt.Fprintln(stderr, "Fehler: Ziel-URL ist erforderlich. Verwendung: zenit-ops audit <url> [--min-score <0-100>] [--strict] [--json]")
 		return 2
 	}
 
@@ -184,22 +249,37 @@ func runAudit(args []string, stdout, stderr io.Writer, dataDir string) int {
 		return 2
 	}
 
-	resolvedDataDir := resolveDataDir(dataDir)
-	mgr := browser.NewManager(resolvedDataDir)
-	defer func() {
-		_ = mgr.Close()
-	}()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
-	report, err := mgr.AuditPage(ctx, targetURL)
+	var report browser.PageAuditReport
+	if auditFn != nil {
+		report, err = auditFn(ctx, targetURL)
+	} else {
+		resolvedDataDir := resolveDataDir(dataDir)
+		mgr := browser.NewManager(resolvedDataDir)
+		defer func() {
+			_ = mgr.Close()
+		}()
+		report, err = mgr.AuditPage(ctx, targetURL)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "Fehler beim Browser-Audit: %v\n", err)
 		return 1
 	}
 
-	printAuditReport(stdout, report)
+	if asJSON {
+		if code := writeCLIJSON(stdout, report); code != 0 {
+			return code
+		}
+	} else {
+		printAuditReport(stdout, report)
+	}
+
+	if failed, reasons := evaluateAuditGate(report, minScore, minScoreSet, strict); failed {
+		fmt.Fprintf(stderr, "CI-Gate fehlgeschlagen: %s\n", strings.Join(reasons, "; "))
+		return 1
+	}
 	return 0
 }
 

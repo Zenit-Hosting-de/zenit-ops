@@ -35,13 +35,23 @@ type apiRequestResponse struct {
 }
 
 func (s *Server) ensureBrowser() *browser.Manager {
+	s.mu.Lock()
 	if s.browser == nil {
 		s.browser = browser.NewManager(s.dataDir)
 	}
-	if strings.TrimSpace(s.daemonURL) != "" {
-		s.browser.SetSelfListenAddr(strings.TrimSpace(s.daemonURL))
+	mgr := s.browser
+	daemon := strings.TrimSpace(s.daemonURL)
+	s.mu.Unlock()
+	if daemon != "" {
+		mgr.SetSelfListenAddr(daemon)
 	}
-	return s.browser
+	return mgr
+}
+
+func (s *Server) getDaemonURL() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return strings.TrimSpace(s.daemonURL)
 }
 
 func (s *Server) checkSelfSSRF(targetURL string) error {
@@ -52,7 +62,7 @@ func (s *Server) checkSelfSSRF(targetURL string) error {
 	if apistudio.IsSelfTarget(parsed) {
 		return fmt.Errorf("Ziel %q durch Self-SSRF-Schutz blockiert (interne Zenit-Ops-API nicht erreichbar)", parsed.Host)
 	}
-	if daemon := strings.TrimSpace(s.daemonURL); daemon != "" {
+	if daemon := s.getDaemonURL(); daemon != "" {
 		if du, dErr := url.Parse(daemon); dErr == nil && du != nil && du.Host != "" {
 			dPort := du.Port()
 			if dPort == "" {
@@ -71,9 +81,9 @@ func (s *Server) checkSelfSSRF(targetURL string) error {
 				}
 			}
 			if dPort != "" && dPort == tPort {
-				h := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
-				dh := strings.ToLower(strings.TrimSpace(du.Hostname()))
-				if h == dh || h == "127.0.0.1" || h == "localhost" || h == "::1" {
+				h := strings.ToLower(strings.Trim(strings.TrimSpace(parsed.Hostname()), "[]"))
+				dh := strings.ToLower(strings.Trim(strings.TrimSpace(du.Hostname()), "[]"))
+				if h == dh || h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "0.0.0.0" || h == "::" {
 					return fmt.Errorf("Ziel %q durch Self-SSRF-Schutz blockiert (interne Zenit-Ops-API nicht erreichbar)", parsed.Host)
 				}
 			}

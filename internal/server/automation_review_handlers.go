@@ -43,9 +43,13 @@ func (s *Server) handleCreateAutomation(w http.ResponseWriter, r *http.Request) 
 		Name            string                   `json:"name"`
 		Kind            scheduler.AutomationKind `json:"kind"`
 		IntervalMinutes int                      `json:"intervalMinutes"`
+		CronExpr        string                   `json:"cronExpr"`
+		TimeoutMinutes  int                      `json:"timeoutMinutes"`
 		Enabled         *bool                    `json:"enabled"`
 		LayerID         string                   `json:"layerId"`
 		Prompt          string                   `json:"prompt"`
+		ScriptID        string                   `json:"scriptId"`
+		Subagent        string                   `json:"subagent"`
 		Provider        string                   `json:"provider"`
 		Model           string                   `json:"model"`
 		Effort          string                   `json:"effort"`
@@ -62,9 +66,13 @@ func (s *Server) handleCreateAutomation(w http.ResponseWriter, r *http.Request) 
 		Name:            body.Name,
 		Kind:            body.Kind,
 		IntervalMinutes: body.IntervalMinutes,
+		CronExpr:        body.CronExpr,
+		TimeoutMinutes:  body.TimeoutMinutes,
 		Enabled:         enabled,
 		LayerID:         body.LayerID,
 		Prompt:          body.Prompt,
+		ScriptID:        body.ScriptID,
+		Subagent:        body.Subagent,
 		Provider:        body.Provider,
 		Model:           body.Model,
 		Effort:          body.Effort,
@@ -92,7 +100,20 @@ func (s *Server) handleUpdateAutomation(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, "invalid json payload")
 		return
 	}
-	updated, err := s.deps.Scheduler.Update(ws.ID, scheduleID, patch)
+	updated, err := s.deps.Scheduler.Update(ws.ID, scheduleID, scheduler.TaskPatch{
+		Name:            patch.Name,
+		IntervalMinutes: patch.IntervalMinutes,
+		CronExpr:        patch.CronExpr,
+		TimeoutMinutes:  patch.TimeoutMinutes,
+		Enabled:         patch.Enabled,
+		LayerID:         patch.LayerID,
+		Prompt:          patch.Prompt,
+		ScriptID:        patch.ScriptID,
+		Subagent:        patch.Subagent,
+		Provider:        patch.Provider,
+		Model:           patch.Model,
+		Effort:          patch.Effort,
+	})
 	if err != nil {
 		if errors.Is(err, scheduler.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, err.Error())
@@ -154,16 +175,36 @@ func (s *Server) handleRunAutomationNow(w http.ResponseWriter, r *http.Request) 
 
 // --- Pre-Commit Diff Security & AI Code Reviewer ---
 
+func writeDiffReviewScanErr(w http.ResponseWriter, err error) {
+	lower := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(lower, "not found"):
+		writeErr(w, http.StatusNotFound, err.Error())
+	case strings.Contains(lower, "invalid git diff range scope"), strings.Contains(lower, "unsupported review scope"):
+		writeErr(w, http.StatusBadRequest, err.Error())
+	default:
+		writeErr(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
 func (s *Server) handleScanDiffReview(w http.ResponseWriter, r *http.Request) {
 	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
 	if !ok {
 		writeErr(w, http.StatusNotFound, "workspace not found")
 		return
 	}
-	layerID := strings.TrimSpace(r.URL.Query().Get("layer"))
-	rep, _, err := reviewer.ScanWorkspace(r.Context(), ws, layerID)
+	q := r.URL.Query()
+	layerID := strings.TrimSpace(q.Get("layer"))
+	if layerID == "" {
+		layerID = strings.TrimSpace(q.Get("layerId"))
+	}
+	scope := strings.TrimSpace(q.Get("scope"))
+	rep, _, err := reviewer.ScanWorkspaceWithOptions(r.Context(), ws, reviewer.ScanOptions{
+		LayerFilter: layerID,
+		Scope:       scope,
+	})
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeDiffReviewScanErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, rep)
@@ -177,15 +218,19 @@ func (s *Server) handleLaunchAIDiffReview(w http.ResponseWriter, r *http.Request
 	}
 	var body struct {
 		LayerID  string `json:"layerId"`
+		Scope    string `json:"scope"`
 		Provider string `json:"provider"`
 		Model    string `json:"model"`
 		Effort   string `json:"effort"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 
-	rep, diffText, err := reviewer.ScanWorkspace(r.Context(), ws, body.LayerID)
+	rep, diffText, err := reviewer.ScanWorkspaceWithOptions(r.Context(), ws, reviewer.ScanOptions{
+		LayerFilter: strings.TrimSpace(body.LayerID),
+		Scope:       strings.TrimSpace(body.Scope),
+	})
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeDiffReviewScanErr(w, err)
 		return
 	}
 	prompt := reviewer.BuildAIReviewPrompt(rep, diffText)

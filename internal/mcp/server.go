@@ -4,15 +4,19 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -26,14 +30,16 @@ import (
 )
 
 const (
-	protocolVersion = "2024-11-05"
-	serverName      = "zenit-ops"
-	maxScanToken    = 4 * 1024 * 1024 // 4 MiB line buffer for stdio JSON-RPC messages
+	protocolVersion       = "2024-11-05"
+	serverName            = "zenit-ops"
+	maxScanToken          = 4 * 1024 * 1024 // 4 MiB line buffer for stdio JSON-RPC messages
+	maxConcurrentMCPCalls = 16
 
-	errCodeParseError     = -32700
-	errCodeInvalidRequest = -32600
-	errCodeMethodNotFound = -32601
-	errCodeInvalidParams  = -32602
+	errCodeParseError       = -32700
+	errCodeInvalidRequest   = -32600
+	errCodeMethodNotFound   = -32601
+	errCodeInvalidParams    = -32602
+	errCodeResourceNotFound = -32002
 )
 
 // ToolInfo describes a single Zenit Ops MCP tool for UI discovery and CLI info output.
@@ -68,13 +74,22 @@ type Server struct {
 	workspacePath string
 	workspaceID   string
 	version       string
-	daemonURL     string
+
+	mu          sync.RWMutex
+	daemonURL   string
+	browser     *browser.Manager
+	localRunner *runner.Runner
+
+	graphEngineMu sync.Mutex
+	graphEngine   *codegraph.Engine
+	graphEnrichMu sync.Mutex
 
 	memStore     *memory.Store
 	handoffStore *handoff.Store
 	taskStore    *tasks.Store
-	browser      *browser.Manager
-	localRunner  *runner.Runner
+
+	// Optional test hook used exclusively by package tests to deterministically test concurrency & cancellation.
+	testToolHook func(ctx context.Context, name string, rawArgs json.RawMessage) (callToolResult, bool)
 }
 
 type toolDefinition struct {
@@ -537,7 +552,7 @@ var toolCatalog = []toolDefinition{
 		Info: ToolInfo{
 			Name:        "zenit_service_logs",
 			Category:    "DevStack",
-			Description: "Prüft den Live-Status eines lokalen Dev-Services oder einer Health-URL (Port-Check, HTTP-Status, Latenz & Diagnose-Infos) als JSON.",
+			Description: "Prüft den Live-Status eines lokalen Dev-Services oder einer lokalen Health-URL (Port-Check, HTTP-Status, Latenz, echte Daemon-/Datei-Logs & Diagnose-Infos) als JSON.",
 		},
 		InputSchema: map[string]any{
 			"type": "object",
@@ -548,7 +563,11 @@ var toolCatalog = []toolDefinition{
 				},
 				"healthUrl": map[string]any{
 					"type":        "string",
-					"description": "Optionale HTTP/HTTPS Health-URL für einen direkten Live-Health-Check.",
+					"description": "Optionale lokale HTTP/HTTPS Health-URL (localhost/127.0.0.1/::1) für einen direkten Live-Health-Check.",
+				},
+				"limit": map[string]any{
+					"type":        "integer",
+					"description": "Optionale maximale Anzahl zurückgegebener Log-Zeilen aus Daemon oder Log-Dateien (Standard: 100, max. 500).",
 				},
 			},
 		},
@@ -1047,9 +1066,10 @@ func init() {
 	toolCatalog = append(toolCatalog, forgeTools()...)
 	toolCatalog = append(toolCatalog, forgeSyncTools()...)
 	toolCatalog = append(toolCatalog, gitClientTools()...)
+	toolCatalog = append(toolCatalog, wave2Tools()...)
 }
 
-// Catalog returns metadata for all 68 native Zenit Ops MCP tools.
+// Catalog returns metadata for all 75 native Zenit Ops MCP tools.
 func Catalog() []ToolInfo {
 	out := make([]ToolInfo, len(toolCatalog))
 	for i, def := range toolCatalog {
@@ -1182,6 +1202,9 @@ func NewServer(opts Options) (*Server, error) {
 		if isProtectedPath(wsPath) {
 			return nil, config.ErrProtectedPath
 		}
+		if resolved, evalErr := resolveSymlinksAllowMissing(wsPath); evalErr == nil && isProtectedPath(resolved) {
+			return nil, config.ErrProtectedPath
+		}
 	}
 
 	wsID := strings.TrimSpace(opts.WorkspaceID)
@@ -1195,9 +1218,14 @@ func NewServer(opts Options) (*Server, error) {
 	}
 	if wsID != "" && wsPath == "" {
 		if ws, ok := cfgStore.GetWorkspace(wsID); ok && strings.TrimSpace(ws.Path) != "" {
-			candidate := filepath.Clean(ws.Path)
+			candidate := filepath.Clean(expandHomePath(ws.Path))
+			if abs, err := filepath.Abs(candidate); err == nil {
+				candidate = filepath.Clean(abs)
+			}
 			if !isProtectedPath(candidate) {
-				wsPath = candidate
+				if resolved, evalErr := resolveSymlinksAllowMissing(candidate); evalErr != nil || !isProtectedPath(resolved) {
+					wsPath = candidate
+				}
 			}
 		}
 	}
@@ -1243,12 +1271,37 @@ func NewServer(opts Options) (*Server, error) {
 	}, nil
 }
 
-// Close releases resources held by the MCP server, including any lazily-launched headless browser.
+// ensureGraphEngine lazily initializes and returns the cached thread-safe CodeGraph Engine.
+func (s *Server) ensureGraphEngine() *codegraph.Engine {
+	s.graphEngineMu.Lock()
+	defer s.graphEngineMu.Unlock()
+	if s.graphEngine == nil {
+		s.graphEngine = codegraph.NewEngine(nil, nil)
+	}
+	return s.graphEngine
+}
+
+// Close releases resources held by the MCP server, including any lazily-launched headless browser
+// and the cached CodeGraph engine.
 func (s *Server) Close() error {
-	if s == nil || s.browser == nil {
+	if s == nil {
 		return nil
 	}
-	return s.browser.Close()
+	s.graphEngineMu.Lock()
+	eng := s.graphEngine
+	s.graphEngine = nil
+	s.graphEngineMu.Unlock()
+	if eng != nil {
+		eng.Close()
+	}
+
+	s.mu.RLock()
+	mgr := s.browser
+	s.mu.RUnlock()
+	if mgr == nil {
+		return nil
+	}
+	return mgr.Close()
 }
 
 // WorkspaceID returns the resolved workspace identifier used for store queries.
@@ -1290,7 +1343,8 @@ type initializeResult struct {
 }
 
 type serverCapabilities struct {
-	Tools struct{} `json:"tools"`
+	Tools     struct{} `json:"tools"`
+	Resources struct{} `json:"resources"`
 }
 
 type serverInfo struct {
@@ -1314,8 +1368,10 @@ type callToolParams struct {
 }
 
 type toolContent struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
 }
 
 type callToolResult struct {
@@ -1323,8 +1379,45 @@ type callToolResult struct {
 	IsError bool          `json:"isError"`
 }
 
+type mcpResource struct {
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	MimeType    string `json:"mimeType,omitempty"`
+}
+
+type resourcesListResult struct {
+	Resources []mcpResource `json:"resources"`
+}
+
+type readResourceParams struct {
+	URI string `json:"uri"`
+}
+
+type resourceContent struct {
+	URI      string `json:"uri"`
+	MimeType string `json:"mimeType,omitempty"`
+	Text     string `json:"text"`
+}
+
+type readResourceResult struct {
+	Contents []resourceContent `json:"contents"`
+}
+
+type cancelNotificationParams struct {
+	RequestID json.RawMessage `json:"requestId"`
+	Reason    string          `json:"reason,omitempty"`
+}
+
+type inFlightRequest struct {
+	cancel    context.CancelFunc
+	cancelled atomic.Bool
+}
+
 // ServeStdio reads newline-delimited JSON-RPC 2.0 requests from r and writes single-line
 // JSON-RPC 2.0 responses to w until r reaches EOF or ctx is canceled.
+// Tool and resource requests execute concurrently in bounded goroutines (max 16),
+// stdout writes are serialized with a mutex, and notifications/cancelled cancels in-flight requests.
 func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error {
 	if r == nil {
 		return errors.New("input reader is required")
@@ -1335,11 +1428,17 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if s.browser != nil {
-		defer func() {
-			_ = s.browser.Close()
-		}()
-	}
+	defer func() {
+		s.mu.RLock()
+		mgr := s.browser
+		s.mu.RUnlock()
+		if mgr != nil {
+			_ = mgr.Close()
+		}
+	}()
+
+	serveCtx, serveCancel := context.WithCancel(ctx)
+	defer serveCancel()
 
 	type scanResult struct {
 		line string
@@ -1362,15 +1461,81 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 		lines <- scanResult{eof: true}
 	}()
 
+	var (
+		writeMu       sync.Mutex
+		writeErrMu    sync.Mutex
+		firstWriteErr error
+		inFlightMu    sync.Mutex
+		inFlight      = make(map[string]*inFlightRequest)
+		sem           = make(chan struct{}, maxConcurrentMCPCalls)
+		wg            sync.WaitGroup
+	)
+
+	getWriteErr := func() error {
+		writeErrMu.Lock()
+		defer writeErrMu.Unlock()
+		return firstWriteErr
+	}
+
+	safeWrite := func(resp *rpcResponse) error {
+		if resp == nil {
+			return nil
+		}
+		writeMu.Lock()
+		err := writeRPCResponse(w, resp)
+		writeMu.Unlock()
+		if err != nil {
+			writeErrMu.Lock()
+			if firstWriteErr == nil {
+				firstWriteErr = err
+			}
+			writeErrMu.Unlock()
+			serveCancel()
+		}
+		return err
+	}
+
+	cancelInFlight := func(rawParams json.RawMessage) {
+		if len(bytes.TrimSpace(rawParams)) == 0 {
+			return
+		}
+		var params cancelNotificationParams
+		if err := json.Unmarshal(rawParams, &params); err != nil {
+			return
+		}
+		key := canonicalRPCIDKey(params.RequestID)
+		if key == "" {
+			return
+		}
+		inFlightMu.Lock()
+		entry, ok := inFlight[key]
+		inFlightMu.Unlock()
+		if ok && entry != nil {
+			entry.cancelled.Store(true)
+			entry.cancel()
+		}
+	}
+
 	for {
 		select {
-		case <-ctx.Done():
+		case <-serveCtx.Done():
+			wg.Wait()
+			if wErr := getWriteErr(); wErr != nil {
+				return fmt.Errorf("write stdio response: %w", wErr)
+			}
 			return ctx.Err()
+
 		case item, ok := <-lines:
 			if !ok || item.eof {
+				wg.Wait()
+				if wErr := getWriteErr(); wErr != nil {
+					return fmt.Errorf("write stdio response: %w", wErr)
+				}
 				return nil
 			}
 			if item.err != nil {
+				serveCancel()
+				wg.Wait()
 				return fmt.Errorf("read stdio: %w", item.err)
 			}
 			trimmed := strings.TrimSpace(item.line)
@@ -1378,15 +1543,109 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 				continue
 			}
 
-			resp := s.handleRawMessage(ctx, []byte(trimmed))
+			var req rpcRequest
+			if err := json.Unmarshal([]byte(trimmed), &req); err != nil {
+				resp := &rpcResponse{
+					JSONRPC: "2.0",
+					ID:      json.RawMessage("null"),
+					Error: &rpcError{
+						Code:    errCodeParseError,
+						Message: fmt.Sprintf("Parse error: %v", err),
+					},
+				}
+				if wErr := safeWrite(resp); wErr != nil {
+					wg.Wait()
+					return fmt.Errorf("write stdio response: %w", wErr)
+				}
+				continue
+			}
+
+			method := strings.TrimSpace(req.Method)
+			if method == "notifications/cancelled" {
+				cancelInFlight(req.Params)
+				continue
+			}
+
+			isNotification := isMissingID(req.ID)
+			if isConcurrentMCPMethod(method) {
+				if isNotification {
+					continue
+				}
+				reqCtx, reqCancel := context.WithCancel(serveCtx)
+				entry := &inFlightRequest{cancel: reqCancel}
+				idKey := canonicalRPCIDKey(req.ID)
+				if idKey != "" {
+					inFlightMu.Lock()
+					inFlight[idKey] = entry
+					inFlightMu.Unlock()
+				}
+
+				reqCopy := req
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					defer func() {
+						reqCancel()
+						if idKey != "" {
+							inFlightMu.Lock()
+							if cur, exists := inFlight[idKey]; exists && cur == entry {
+								delete(inFlight, idKey)
+							}
+							inFlightMu.Unlock()
+						}
+					}()
+
+					select {
+					case sem <- struct{}{}:
+						defer func() { <-sem }()
+					case <-reqCtx.Done():
+						return
+					}
+
+					if entry.cancelled.Load() {
+						return
+					}
+
+					resp := s.handleParsedRequest(reqCtx, reqCopy)
+					if entry.cancelled.Load() || serveCtx.Err() != nil {
+						return
+					}
+					_ = safeWrite(resp)
+				}()
+				continue
+			}
+
+			resp := s.handleParsedRequest(serveCtx, req)
 			if resp == nil {
 				continue
 			}
-			if err := writeRPCResponse(w, resp); err != nil {
-				return fmt.Errorf("write stdio response: %w", err)
+			if wErr := safeWrite(resp); wErr != nil {
+				wg.Wait()
+				return fmt.Errorf("write stdio response: %w", wErr)
 			}
 		}
 	}
+}
+
+func isConcurrentMCPMethod(method string) bool {
+	switch method {
+	case "tools/call", "resources/list", "resources/read":
+		return true
+	default:
+		return false
+	}
+}
+
+func canonicalRPCIDKey(id json.RawMessage) string {
+	trimmed := bytes.TrimSpace(id)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, trimmed); err == nil {
+		return buf.String()
+	}
+	return string(trimmed)
 }
 
 func writeRPCResponse(w io.Writer, resp *rpcResponse) error {
@@ -1411,7 +1670,10 @@ func (s *Server) handleRawMessage(ctx context.Context, raw []byte) *rpcResponse 
 			},
 		}
 	}
+	return s.handleParsedRequest(ctx, req)
+}
 
+func (s *Server) handleParsedRequest(ctx context.Context, req rpcRequest) *rpcResponse {
 	isNotification := isMissingID(req.ID)
 	method := strings.TrimSpace(req.Method)
 	if method == "" {
@@ -1446,8 +1708,8 @@ func (s *Server) handleRawMessage(ctx context.Context, raw []byte) *rpcResponse 
 			},
 		}
 
-	case "notifications/initialized", "initialized":
-		// MCP client notification after initialize; never reply when no id is present.
+	case "notifications/initialized", "initialized", "notifications/cancelled":
+		// MCP client notification; never reply when no id is present.
 		if isNotification {
 			return nil
 		}
@@ -1519,6 +1781,66 @@ func (s *Server) handleRawMessage(ctx context.Context, raw []byte) *rpcResponse 
 			Result:  result,
 		}
 
+	case "resources/list":
+		if isNotification {
+			return nil
+		}
+		return &rpcResponse{
+			JSONRPC: "2.0",
+			ID:      normalizeID(req.ID),
+			Result:  s.buildResourcesList(),
+		}
+
+	case "resources/read":
+		if isNotification {
+			return nil
+		}
+		var params readResourceParams
+		if len(bytes.TrimSpace(req.Params)) == 0 {
+			return &rpcResponse{
+				JSONRPC: "2.0",
+				ID:      normalizeID(req.ID),
+				Error: &rpcError{
+					Code:    errCodeInvalidParams,
+					Message: "Invalid params: uri is required",
+				},
+			}
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return &rpcResponse{
+				JSONRPC: "2.0",
+				ID:      normalizeID(req.ID),
+				Error: &rpcError{
+					Code:    errCodeInvalidParams,
+					Message: fmt.Sprintf("Invalid params: %v", err),
+				},
+			}
+		}
+		uri := strings.TrimSpace(params.URI)
+		if uri == "" {
+			return &rpcResponse{
+				JSONRPC: "2.0",
+				ID:      normalizeID(req.ID),
+				Error: &rpcError{
+					Code:    errCodeInvalidParams,
+					Message: "Invalid params: uri is required",
+				},
+			}
+		}
+		res, rpcErr := s.readResource(ctx, uri)
+		if rpcErr != nil {
+			return &rpcResponse{
+				JSONRPC: "2.0",
+				ID:      normalizeID(req.ID),
+				Error:   rpcErr,
+			}
+		}
+		return &rpcResponse{
+			JSONRPC: "2.0",
+			ID:      normalizeID(req.ID),
+			Result:  res,
+		}
+
 	default:
 		if isNotification {
 			return nil
@@ -1530,6 +1852,178 @@ func (s *Server) handleRawMessage(ctx context.Context, raw []byte) *rpcResponse 
 				Code:    errCodeMethodNotFound,
 				Message: fmt.Sprintf("Method not found: %s", method),
 			},
+		}
+	}
+}
+
+const (
+	resourceURIAgentsMD   = "zenit://workspace/agents-md"
+	resourceURIAgentBrief = "zenit://workspace/agent-brief"
+	resourceURIHandoff    = "zenit://workspace/handoff"
+	resourceURIMemory     = "zenit://workspace/memory"
+	resourceURIContracts  = "zenit://workspace/contracts"
+)
+
+func (s *Server) buildResourcesList() resourcesListResult {
+	return resourcesListResult{
+		Resources: []mcpResource{
+			{
+				URI:         resourceURIAgentsMD,
+				Name:        "AGENTS.md",
+				Description: "Workspace agent operating instructions (AGENTS.md / .agent/AGENTS.md).",
+				MimeType:    "text/markdown",
+			},
+			{
+				URI:         resourceURIAgentBrief,
+				Name:        "Agent Architecture Brief",
+				Description: "Token-budgeted architectural orientation brief (.zenit-graph/agent-brief.md or dynamically generated from the Code Knowledge Graph).",
+				MimeType:    "text/markdown",
+			},
+			{
+				URI:         resourceURIHandoff,
+				Name:        "Session Handoff",
+				Description: "Latest compact session handoff (.agent/HANDOFF.md or handoff store).",
+				MimeType:    "text/markdown",
+			},
+			{
+				URI:         resourceURIMemory,
+				Name:        "Long-Term Workspace Memory",
+				Description: "Curated workspace ADRs, conventions, gotchas, and contracts (.agent/memory.md or memory store).",
+				MimeType:    "text/markdown",
+			},
+			{
+				URI:         resourceURIContracts,
+				Name:        "CONTRACTS.md",
+				Description: "Workspace API and architecture contracts (CONTRACTS.md / .agent/CONTRACTS.md).",
+				MimeType:    "text/markdown",
+			},
+		},
+	}
+}
+
+func (s *Server) readSafeWorkspaceFile(candidates ...string) (string, bool) {
+	if strings.TrimSpace(s.workspacePath) == "" || isProtectedPath(s.workspacePath) {
+		return "", false
+	}
+	cleanWS, resolvedWS, err := canonicalizePathForContainment(s.workspacePath, "")
+	if err != nil || isProtectedPath(cleanWS) || isProtectedPath(resolvedWS) {
+		return "", false
+	}
+	for _, rel := range candidates {
+		full := filepath.Join(s.workspacePath, filepath.FromSlash(rel))
+		if isProtectedPath(full) {
+			continue
+		}
+		resolved, evalErr := filepath.EvalSymlinks(full)
+		if evalErr != nil {
+			continue
+		}
+		if isProtectedPath(resolved) || !isPathWithinAnyRoot(resolved, []string{resolvedWS}) {
+			continue
+		}
+		info, statErr := os.Stat(resolved)
+		if statErr != nil || info.IsDir() {
+			continue
+		}
+		raw, readErr := os.ReadFile(resolved)
+		if readErr != nil {
+			continue
+		}
+		if text := strings.TrimSpace(string(raw)); text != "" {
+			return text, true
+		}
+	}
+	return "", false
+}
+
+func (s *Server) readResource(_ context.Context, uri string) (readResourceResult, *rpcError) {
+	switch uri {
+	case resourceURIAgentsMD:
+		text, ok := s.readSafeWorkspaceFile("AGENTS.md", ".agent/AGENTS.md", ".agents/AGENTS.md")
+		if !ok {
+			text = "_No AGENTS.md found in workspace._"
+		}
+		return readResourceResult{
+			Contents: []resourceContent{{URI: uri, MimeType: "text/markdown", Text: text}},
+		}, nil
+
+	case resourceURIAgentBrief:
+		text, ok := s.readSafeWorkspaceFile(".zenit-graph/agent-brief.md")
+		if !ok {
+			g, idx, err := s.loadGraphV2Indexed()
+			if err != nil {
+				text = fmt.Sprintf("_Agent brief unavailable: %v_", err)
+			} else {
+				report := codegraph.GenerateAgentBrief(g, idx, s.workspacePath, graphV5DefaultBriefTokens)
+				if strings.TrimSpace(report.BriefMarkdown) != "" {
+					text = strings.TrimSpace(report.BriefMarkdown)
+				} else {
+					text = "_No architectural brief available for workspace._"
+				}
+			}
+		}
+		return readResourceResult{
+			Contents: []resourceContent{{URI: uri, MimeType: "text/markdown", Text: text}},
+		}, nil
+
+	case resourceURIHandoff:
+		text, ok := s.readSafeWorkspaceFile(".agent/HANDOFF.md", "HANDOFF.md", ".agents/HANDOFF.md")
+		if !ok && s.handoffStore != nil {
+			if rec, found := s.handoffStore.Latest(s.workspaceID); found {
+				switch {
+				case strings.TrimSpace(rec.Markdown) != "":
+					text = strings.TrimSpace(rec.Markdown)
+					ok = true
+				case strings.TrimSpace(rec.ResumePrompt) != "":
+					text = strings.TrimSpace(rec.ResumePrompt)
+					ok = true
+				default:
+					text = fmt.Sprintf("# Session-Handoff: %s\n\n%s", rec.Title, rec.Summary)
+					ok = true
+				}
+			}
+		}
+		if !ok {
+			text = "_No session handoff found for workspace._"
+		}
+		return readResourceResult{
+			Contents: []resourceContent{{URI: uri, MimeType: "text/markdown", Text: text}},
+		}, nil
+
+	case resourceURIMemory:
+		text, ok := s.readSafeWorkspaceFile(".agent/memory.md", ".agents/memory.md")
+		if !ok && s.memStore != nil {
+			entries := s.memStore.Search(s.workspaceID, "", "")
+			if len(entries) > 0 {
+				var sb strings.Builder
+				sb.WriteString("# Workspace Long-Term Memory\n")
+				for _, e := range entries {
+					fmt.Fprintf(&sb, "\n## [%s] %s\n%s\n", strings.ToUpper(string(e.Type)), e.Title, strings.TrimSpace(e.Content))
+				}
+				text = strings.TrimSpace(sb.String())
+				ok = true
+			}
+		}
+		if !ok {
+			text = "_No workspace memory entries found._"
+		}
+		return readResourceResult{
+			Contents: []resourceContent{{URI: uri, MimeType: "text/markdown", Text: text}},
+		}, nil
+
+	case resourceURIContracts:
+		text, ok := s.readSafeWorkspaceFile("CONTRACTS.md", ".agent/CONTRACTS.md", ".agents/CONTRACTS.md")
+		if !ok {
+			text = "_No CONTRACTS.md found in workspace._"
+		}
+		return readResourceResult{
+			Contents: []resourceContent{{URI: uri, MimeType: "text/markdown", Text: text}},
+		}, nil
+
+	default:
+		return readResourceResult{}, &rpcError{
+			Code:    errCodeResourceNotFound,
+			Message: fmt.Sprintf("Resource not found: %s", uri),
 		}
 	}
 }
@@ -1547,6 +2041,11 @@ func (s *Server) buildToolsList() toolsListResult {
 }
 
 func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.RawMessage) callToolResult {
+	if s.testToolHook != nil {
+		if res, handled := s.testToolHook(ctx, name, rawArgs); handled {
+			return res
+		}
+	}
 	switch name {
 	case "zenit_graph_query":
 		return s.toolGraphQuery(rawArgs)
@@ -1668,6 +2167,9 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 		if res, ok := s.callGitClientTool(ctx, name, rawArgs); ok {
 			return res
 		}
+		if res, ok := s.callWave2Tool(ctx, name, rawArgs); ok {
+			return res
+		}
 		return toolError(fmt.Sprintf("Unbekanntes Tool: %s", name))
 	}
 }
@@ -1686,13 +2188,9 @@ func (s *Server) toolGraphQuery(rawArgs json.RawMessage) callToolResult {
 	if query == "" {
 		return toolError("Parameter 'query' ist erforderlich.")
 	}
-	if s.workspacePath == "" {
-		return toolError("Kein Workspace-Pfad konfiguriert.")
-	}
-
-	g, err := codegraph.LoadOrBuild(s.workspacePath)
+	g, err := s.loadGraphV2()
 	if err != nil {
-		return toolError(fmt.Sprintf("Code-Graph konnte nicht geladen werden: %v", err))
+		return toolError(err.Error())
 	}
 
 	maxNodes := args.MaxNodes
@@ -1735,13 +2233,9 @@ func (s *Server) toolGraphPath(rawArgs json.RawMessage) callToolResult {
 	if from == "" || to == "" {
 		return toolError("Parameter 'from' und 'to' sind erforderlich.")
 	}
-	if s.workspacePath == "" {
-		return toolError("Kein Workspace-Pfad konfiguriert.")
-	}
-
-	g, err := codegraph.LoadOrBuild(s.workspacePath)
+	g, err := s.loadGraphV2()
 	if err != nil {
-		return toolError(fmt.Sprintf("Code-Graph konnte nicht geladen werden: %v", err))
+		return toolError(err.Error())
 	}
 
 	res := codegraph.TracePath(g, from, to)
@@ -1772,13 +2266,9 @@ func (s *Server) toolGraphExplain(rawArgs json.RawMessage) callToolResult {
 	if nodeQuery == "" {
 		return toolError("Parameter 'node' ist erforderlich.")
 	}
-	if s.workspacePath == "" {
-		return toolError("Kein Workspace-Pfad konfiguriert.")
-	}
-
-	g, err := codegraph.LoadOrBuild(s.workspacePath)
+	g, err := s.loadGraphV2()
 	if err != nil {
-		return toolError(fmt.Sprintf("Code-Graph konnte nicht geladen werden: %v", err))
+		return toolError(err.Error())
 	}
 
 	exp, ok := codegraph.Explain(g, nodeQuery)
@@ -1845,8 +2335,8 @@ func (s *Server) toolGraphReport(rawArgs json.RawMessage) callToolResult {
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_graph_report: %v", err))
 	}
-	if s.workspacePath == "" {
-		return toolError("Kein Workspace-Pfad konfiguriert.")
+	if err := s.validateGraphWorkspace(); err != nil {
+		return toolError(err.Error())
 	}
 
 	var (
@@ -1854,12 +2344,9 @@ func (s *Server) toolGraphReport(rawArgs json.RawMessage) callToolResult {
 		err error
 	)
 	if args.Refresh {
-		g, err = codegraph.BuildGraph(s.workspacePath)
-		if err == nil {
-			_, _, err = codegraph.WriteArtifacts(s.workspacePath, g)
-		}
+		g, err = s.ensureGraphEngine().Rebuild(s.workspacePath)
 	} else {
-		g, err = codegraph.LoadOrBuild(s.workspacePath)
+		g, err = s.loadGraphV2()
 	}
 	if err != nil {
 		return toolError(fmt.Sprintf("Code-Graph-Bericht konnte nicht erstellt werden: %v", err))
@@ -2175,18 +2662,20 @@ func (s *Server) toolBrowserNavigate(ctx context.Context, rawArgs json.RawMessag
 	if targetURL == "" {
 		return toolError("Parameter 'url' ist erforderlich.")
 	}
-	if s.browser == nil {
-		return toolError("Browser-Manager ist nicht initialisiert.")
-	}
 	if args.ViewportWidth < 0 || args.ViewportHeight < 0 {
 		return toolError("Parameter 'viewportWidth' und 'viewportHeight' müssen positiv sein.")
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	runCtx := ensureContext(ctx)
+	mgr := s.ensureBrowser()
+	if err := s.checkSelfSSRF(targetURL); err != nil {
+		return toolError(fmt.Sprintf("Navigation blockiert: %v", err))
+	}
+	if err := mgr.ValidateTargetURL(runCtx, targetURL); err != nil {
+		return toolError(fmt.Sprintf("Navigation blockiert: %v", err))
 	}
 
 	if args.ViewportWidth > 0 || args.ViewportHeight > 0 {
-		st := s.browser.Status()
+		st := mgr.Status()
 		w, h := args.ViewportWidth, args.ViewportHeight
 		if w == 0 {
 			w = st.ViewportWidth
@@ -2200,12 +2689,12 @@ func (s *Server) toolBrowserNavigate(ctx context.Context, rawArgs json.RawMessag
 				h = 900
 			}
 		}
-		if err := s.browser.SetViewport(ctx, w, h); err != nil {
+		if err := mgr.SetViewport(runCtx, w, h); err != nil {
 			return toolError(fmt.Sprintf("Viewport konnte nicht gesetzt werden: %v", err))
 		}
 	}
 
-	res, err := s.browser.Navigate(ctx, targetURL)
+	res, err := mgr.Navigate(runCtx, targetURL)
 	if err != nil {
 		return toolError(fmt.Sprintf("Navigation fehlgeschlagen: %v", err))
 	}
@@ -2222,14 +2711,9 @@ func (s *Server) toolBrowserDOM(ctx context.Context, rawArgs json.RawMessage) ca
 	if args.MaxChars < 0 {
 		return toolError("Parameter 'maxChars' darf nicht negativ sein.")
 	}
-	if s.browser == nil {
-		return toolError("Browser-Manager ist nicht initialisiert.")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	mgr := s.ensureBrowser()
 
-	snap, err := s.browser.DOMSnapshot(ctx, args.MaxChars)
+	snap, err := mgr.DOMSnapshot(ensureContext(ctx), args.MaxChars)
 	if err != nil {
 		return toolError(fmt.Sprintf("DOM-Snapshot fehlgeschlagen: %v", err))
 	}
@@ -2248,18 +2732,13 @@ func (s *Server) toolBrowserClick(ctx context.Context, rawArgs json.RawMessage) 
 	if selector == "" {
 		return toolError("Parameter 'selector' ist erforderlich.")
 	}
-	if s.browser == nil {
-		return toolError("Browser-Manager ist nicht initialisiert.")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	mgr := s.ensureBrowser()
 
-	desc, err := s.browser.Click(ctx, selector)
+	desc, err := mgr.Click(ensureContext(ctx), selector)
 	if err != nil {
 		return toolError(fmt.Sprintf("Klick fehlgeschlagen: %v", err))
 	}
-	st := s.browser.Status()
+	st := mgr.Status()
 	return toolSuccessJSON(map[string]any{
 		"clicked": desc,
 		"url":     st.CurrentURL,
@@ -2284,19 +2763,14 @@ func (s *Server) toolBrowserType(ctx context.Context, rawArgs json.RawMessage) c
 	if args.Text == nil {
 		return toolError("Parameter 'text' ist erforderlich.")
 	}
-	if s.browser == nil {
-		return toolError("Browser-Manager ist nicht initialisiert.")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	mgr := s.ensureBrowser()
 
 	clearFirst := true
 	if args.Clear != nil {
 		clearFirst = *args.Clear
 	}
 
-	if err := s.browser.Type(ctx, selector, *args.Text, clearFirst); err != nil {
+	if err := mgr.Type(ensureContext(ctx), selector, *args.Text, clearFirst); err != nil {
 		return toolError(fmt.Sprintf("Texteingabe fehlgeschlagen: %v", err))
 	}
 	return toolSuccessJSON(map[string]any{
@@ -2319,18 +2793,37 @@ func (s *Server) toolBrowserEval(ctx context.Context, rawArgs json.RawMessage) c
 	if expr == "" {
 		return toolError("Parameter 'expression' ist erforderlich.")
 	}
-	if s.browser == nil {
-		return toolError("Browser-Manager ist nicht initialisiert.")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	mgr := s.ensureBrowser()
 
-	val, err := s.browser.Eval(ctx, expr)
+	val, err := mgr.Eval(ensureContext(ctx), expr)
 	if err != nil {
 		return toolError(fmt.Sprintf("JavaScript-Auswertung fehlgeschlagen: %v", err))
 	}
 	return toolSuccessJSON(val)
+}
+
+func buildScreenshotToolResult(payload map[string]any, pngBytes []byte) callToolResult {
+	raw, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return toolError(fmt.Sprintf("JSON-Kodierung fehlgeschlagen: %v", err))
+	}
+	content := []toolContent{
+		{
+			Type: "text",
+			Text: string(raw),
+		},
+	}
+	if len(pngBytes) > 0 {
+		content = append(content, toolContent{
+			Type:     "image",
+			Data:     base64.StdEncoding.EncodeToString(pngBytes),
+			MimeType: "image/png",
+		})
+	}
+	return callToolResult{
+		Content: content,
+		IsError: false,
+	}
 }
 
 func (s *Server) toolBrowserScreenshot(ctx context.Context, rawArgs json.RawMessage) callToolResult {
@@ -2340,18 +2833,13 @@ func (s *Server) toolBrowserScreenshot(ctx context.Context, rawArgs json.RawMess
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_browser_screenshot: %v", err))
 	}
-	if s.browser == nil {
-		return toolError("Browser-Manager ist nicht initialisiert.")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	mgr := s.ensureBrowser()
 
-	pngBytes, savedPath, dataURL, err := s.browser.Screenshot(ctx, args.FullPage)
+	pngBytes, savedPath, dataURL, err := mgr.Screenshot(ensureContext(ctx), args.FullPage)
 	if err != nil {
 		return toolError(fmt.Sprintf("Screenshot fehlgeschlagen: %v", err))
 	}
-	st := s.browser.Status()
+	st := mgr.Status()
 	payload := map[string]any{
 		"path":           savedPath,
 		"bytes":          len(pngBytes),
@@ -2364,7 +2852,7 @@ func (s *Server) toolBrowserScreenshot(ctx context.Context, rawArgs json.RawMess
 	if savedPath == "" && len(dataURL) > 0 && len(dataURL) <= 8192 {
 		payload["dataUrl"] = dataURL
 	}
-	return toolSuccessJSON(payload)
+	return buildScreenshotToolResult(payload, pngBytes)
 }
 
 func (s *Server) toolBrowserConsole(rawArgs json.RawMessage) callToolResult {
@@ -2372,19 +2860,17 @@ func (s *Server) toolBrowserConsole(rawArgs json.RawMessage) callToolResult {
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_browser_console: %v", err))
 	}
-	if s.browser == nil {
-		return toolError("Browser-Manager ist nicht initialisiert.")
-	}
+	mgr := s.ensureBrowser()
 
-	logs := s.browser.ConsoleLogs()
-	netErrs := s.browser.NetworkErrors()
+	logs := mgr.ConsoleLogs()
+	netErrs := mgr.NetworkErrors()
 	consoleErrs := 0
 	for _, entry := range logs {
 		if entry.Level == "error" {
 			consoleErrs++
 		}
 	}
-	st := s.browser.Status()
+	st := mgr.Status()
 	return toolSuccessJSON(map[string]any{
 		"url":               st.CurrentURL,
 		"consoleCount":      len(logs),
@@ -2439,16 +2925,41 @@ func (s *Server) toolBrowserTest(ctx context.Context, rawArgs json.RawMessage) c
 	if targetURL == "" {
 		return toolError("Parameter 'url' ist erforderlich.")
 	}
-	if s.browser == nil {
-		return toolError("Browser-Manager ist nicht initialisiert.")
+	runCtx := ensureContext(ctx)
+	mgr := s.ensureBrowser()
+	if err := s.checkSelfSSRF(targetURL); err != nil {
+		return toolError(fmt.Sprintf("Browser-Test blockiert: %v", err))
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	if err := mgr.ValidateTargetURL(runCtx, targetURL); err != nil {
+		return toolError(fmt.Sprintf("Browser-Test blockiert: %v", err))
 	}
 
 	preset := strings.ToLower(strings.TrimSpace(args.Preset))
 	if preset != "" && len(args.Steps) > 0 {
 		return toolError("Bitte entweder 'preset' oder benutzerdefinierte 'steps' angeben, nicht beides.")
+	}
+
+	// Also validate any explicit navigate targets in custom steps against SSRF / metadata policies.
+	baseParsed, _ := url.Parse(targetURL)
+	for i, step := range args.Steps {
+		if strings.EqualFold(strings.TrimSpace(step.Action), "navigate") {
+			stepTarget := strings.TrimSpace(step.Target)
+			if stepTarget == "" {
+				continue
+			}
+			resolvedStepURL := stepTarget
+			if baseParsed != nil {
+				if ref, err := url.Parse(stepTarget); err == nil {
+					resolvedStepURL = baseParsed.ResolveReference(ref).String()
+				}
+			}
+			if err := s.checkSelfSSRF(resolvedStepURL); err != nil {
+				return toolError(fmt.Sprintf("Browser-Test Schritt %d blockiert: %v", i+1, err))
+			}
+			if err := mgr.ValidateTargetURL(runCtx, resolvedStepURL); err != nil {
+				return toolError(fmt.Sprintf("Browser-Test Schritt %d blockiert: %v", i+1, err))
+			}
+		}
 	}
 
 	var scenario browser.TestScenario
@@ -2482,7 +2993,7 @@ func (s *Server) toolBrowserTest(ctx context.Context, rawArgs json.RawMessage) c
 	}
 	beforeShots := listScreenshotFiles(screenshotsDir)
 
-	runRes, err := s.browser.RunTest(ctx, s.workspaceID, scenario)
+	runRes, err := mgr.RunTest(runCtx, s.workspaceID, scenario)
 	if err != nil {
 		return toolError(fmt.Sprintf("Browser-Test konnte nicht ausgeführt werden: %v", err))
 	}
@@ -2659,28 +3170,100 @@ func isValidTaskStatus(st string) bool {
 	}
 }
 
-func matchWorkspaceIDByPath(cfgStore *config.Store, cleanPath string) string {
-	if cfgStore == nil || cleanPath == "" {
+func canonicalMatchVariants(rawPath string) (absClean string, resolved string) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return "", ""
+	}
+	expanded := expandHomePath(trimmed)
+	if abs, err := filepath.Abs(expanded); err == nil {
+		absClean = filepath.Clean(abs)
+	} else {
+		absClean = filepath.Clean(expanded)
+	}
+	if realPath, err := filepath.EvalSymlinks(absClean); err == nil {
+		resolved = filepath.Clean(realPath)
+	} else if realPath, err := resolveSymlinksAllowMissing(absClean); err == nil {
+		resolved = filepath.Clean(realPath)
+	} else {
+		resolved = absClean
+	}
+	return absClean, resolved
+}
+
+func pathMatchesRoot(targetAbs, targetResolved, rootAbs, rootResolved string) (matched bool, exact bool, specificity int) {
+	checkPair := func(target, root string) (bool, bool, int) {
+		if target == "" || root == "" {
+			return false, false, 0
+		}
+		if target == root {
+			return true, true, len(root)
+		}
+		rel, err := filepath.Rel(root, target)
+		if err != nil {
+			return false, false, 0
+		}
+		if rel == "." {
+			return true, true, len(root)
+		}
+		if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			return true, false, len(root)
+		}
+		return false, false, 0
+	}
+
+	if ok, ex, spec := checkPair(targetResolved, rootResolved); ok {
+		return ok, ex, spec
+	}
+	return checkPair(targetAbs, rootAbs)
+}
+
+func matchWorkspaceIDByPath(cfgStore *config.Store, rawPath string) string {
+	if cfgStore == nil || strings.TrimSpace(rawPath) == "" {
 		return ""
 	}
+	targetAbs, targetResolved := canonicalMatchVariants(rawPath)
+	if targetAbs == "" {
+		return ""
+	}
+
+	bestID := ""
+	bestExact := false
+	bestSpec := -1
+
+	consider := func(wsID, candidateRoot string) {
+		rootAbs, rootResolved := canonicalMatchVariants(candidateRoot)
+		if rootAbs == "" {
+			return
+		}
+		ok, exact, spec := pathMatchesRoot(targetAbs, targetResolved, rootAbs, rootResolved)
+		if !ok {
+			return
+		}
+		if bestID == "" || (exact && !bestExact) || (exact == bestExact && spec > bestSpec) {
+			bestID = wsID
+			bestExact = exact
+			bestSpec = spec
+		}
+	}
+
 	for _, ws := range cfgStore.ListWorkspaces() {
-		if filepath.Clean(ws.Path) == cleanPath {
-			return ws.ID
+		wsExpanded := strings.TrimSpace(expandHomePath(ws.Path))
+		if wsExpanded != "" {
+			consider(ws.ID, wsExpanded)
 		}
 		for _, layer := range ws.Layers {
-			lp := strings.TrimSpace(layer.Path)
+			lp := strings.TrimSpace(expandHomePath(layer.Path))
 			if lp == "" {
 				continue
 			}
-			if !filepath.IsAbs(lp) {
-				lp = filepath.Join(ws.Path, lp)
+			if !filepath.IsAbs(lp) && wsExpanded != "" {
+				lp = filepath.Join(wsExpanded, lp)
 			}
-			if filepath.Clean(lp) == cleanPath {
-				return ws.ID
-			}
+			consider(ws.ID, lp)
 		}
 	}
-	return ""
+	return bestID
 }
 
 func fallbackWorkspaceID(workspacePath string) string {

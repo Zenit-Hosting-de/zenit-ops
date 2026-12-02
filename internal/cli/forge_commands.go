@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -107,8 +108,8 @@ func printForgeUsage(w io.Writer) {
 	fmt.Fprintln(w, "  zenit-ops forge list [--json]")
 	fmt.Fprintln(w, "      Konfigurierte GitHub-/GitLab-/Custom-Instanzen auflisten (Tokens maskiert)")
 	fmt.Fprintln(w, "  zenit-ops forge add --name <name> --provider github|gitlab --url <baseUrl>")
-	fmt.Fprintln(w, "                      [--api-url <url>] [--token <pat>] [--namespace <ns>]")
-	fmt.Fprintln(w, "                      [--insecure] [--default] [--json]")
+	fmt.Fprintln(w, "                      [--api-url <url>] [--token <pat> | --token-env <envVar>]")
+	fmt.Fprintln(w, "                      [--namespace <ns>] [--insecure] [--default] [--json]")
 	fmt.Fprintln(w, "      Neue GitHub-, GitHub-Enterprise-, GitLab- oder Self-Hosted-Instanz anlegen")
 	fmt.Fprintln(w, "  zenit-ops forge remove <id>  (Aliase: rm, delete)")
 	fmt.Fprintln(w, "      Konfigurierte Instanz anhand der ID entfernen")
@@ -221,6 +222,7 @@ func runForgeAdd(args []string, stdout, stderr io.Writer, dataDir string) int {
 		baseURL   string
 		apiURL    string
 		token     string
+		tokenEnv  string
 		namespace string
 		insecure  bool
 		isDefault bool
@@ -279,6 +281,23 @@ func runForgeAdd(args []string, stdout, stderr io.Writer, dataDir string) int {
 			token = strings.TrimSpace(args[i])
 		case strings.HasPrefix(arg, "--token="):
 			token = strings.TrimSpace(strings.TrimPrefix(arg, "--token="))
+		case arg == "--token-env":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "Fehler: --token-env benötigt den Namen einer Umgebungsvariable (z. B. GITLAB_TOKEN).")
+				return 2
+			}
+			i++
+			tokenEnv = strings.TrimSpace(args[i])
+			if tokenEnv == "" {
+				fmt.Fprintln(stderr, "Fehler: --token-env benötigt einen nicht-leeren Variablennamen.")
+				return 2
+			}
+		case strings.HasPrefix(arg, "--token-env="):
+			tokenEnv = strings.TrimSpace(strings.TrimPrefix(arg, "--token-env="))
+			if tokenEnv == "" {
+				fmt.Fprintln(stderr, "Fehler: --token-env benötigt einen nicht-leeren Variablennamen.")
+				return 2
+			}
 		case arg == "--namespace":
 			if i+1 >= len(args) {
 				fmt.Fprintln(stderr, "Fehler: --namespace benötigt eine Organisation oder Gruppe.")
@@ -316,7 +335,7 @@ func runForgeAdd(args []string, stdout, stderr io.Writer, dataDir string) int {
 			}
 			asJSON = v
 		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops forge add --name <name> --provider github|gitlab --url <baseUrl> [--api-url <url>] [--token <pat>] [--namespace <ns>] [--insecure] [--default] [--json]")
+			fmt.Fprintln(stdout, "Verwendung: zenit-ops forge add --name <name> --provider github|gitlab --url <baseUrl> [--api-url <url>] [--token <pat> | --token-env <envVar>] [--namespace <ns>] [--insecure] [--default] [--json]")
 			return 0
 		case strings.HasPrefix(arg, "-"):
 			fmt.Fprintf(stderr, "Fehler: unbekannte Option für forge add: %s\n", arg)
@@ -338,6 +357,19 @@ func runForgeAdd(args []string, stdout, stderr io.Writer, dataDir string) int {
 	if baseURL == "" {
 		fmt.Fprintln(stderr, "Fehler: --url ist erforderlich (z. B. https://github.com oder https://git.firma.de).")
 		return 2
+	}
+	if token != "" && tokenEnv != "" {
+		fmt.Fprintln(stderr, "Fehler: --token und --token-env können nicht gleichzeitig verwendet werden.")
+		return 2
+	}
+	if tokenEnv != "" {
+		envVal, ok := os.LookupEnv(tokenEnv)
+		envVal = strings.TrimSpace(envVal)
+		if !ok || envVal == "" {
+			fmt.Fprintf(stderr, "Fehler: Umgebungsvariable %q ist nicht gesetzt oder leer.\n", tokenEnv)
+			return 1
+		}
+		token = envVal
 	}
 
 	svc, err := gitforge.NewService(resolveDataDir(dataDir))

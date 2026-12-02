@@ -1,10 +1,12 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/codegraph"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 )
 
 // --- v1.6.0: Graph Engine v4 (GQL-Lite, Contract Drift, Task Planner, Call-Chain Tracer & Background Intel) ---
@@ -63,6 +65,46 @@ func (s *Server) handleGraphContractDrift(w http.ResponseWriter, r *http.Request
 	}
 
 	writeJSON(w, http.StatusOK, codegraph.AnalyzeContractDrift(g, repoPath))
+}
+
+func (s *Server) handleGraphAPIConnections(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+
+	rawFed := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("federated")))
+	if rawFed == "true" || rawFed == "1" {
+		fed, err := codegraph.BuildFederatedGraph(ws, s.graphEngine())
+		if err != nil {
+			if errors.Is(err, config.ErrProtectedPath) {
+				writeErr(w, http.StatusForbidden, err.Error())
+				return
+			}
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if fed != nil && fed.APIConnections != nil {
+			writeJSON(w, http.StatusOK, fed.APIConnections)
+			return
+		}
+		writeJSON(w, http.StatusOK, codegraph.AnalyzeFederatedAPIConnections(fed))
+		return
+	}
+
+	layerID := strings.TrimSpace(r.URL.Query().Get("layer"))
+	if layerID == "" {
+		layerID = strings.TrimSpace(r.URL.Query().Get("layerId"))
+	}
+
+	g, repoPath, err := s.loadWorkspaceGraph(ws, layerID)
+	if err != nil {
+		writeGraphLoadErr(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, codegraph.AnalyzeAPIConnections(g, repoPath))
 }
 
 func (s *Server) handleGraphTaskPlan(w http.ResponseWriter, r *http.Request) {

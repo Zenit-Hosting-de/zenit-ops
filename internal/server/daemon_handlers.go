@@ -2,6 +2,8 @@ package server
 
 import (
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/daemon"
 )
@@ -19,6 +21,37 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDaemonStatus(w http.ResponseWriter, r *http.Request) {
 	st := daemon.GetStatus(s.deps.Store.DataDir(), s.deps.Port)
 	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleDaemonLogs(w http.ResponseWriter, r *http.Request) {
+	tail := 200
+	if rawTail := strings.TrimSpace(r.URL.Query().Get("tail")); rawTail != "" {
+		if parsed, err := strconv.Atoi(rawTail); err == nil && parsed > 0 {
+			tail = parsed
+		}
+	}
+	if tail > 2000 {
+		tail = 2000
+	}
+
+	dataDir := s.resolveServerDataDir()
+	logs, err := daemon.ReadDaemonLogs(dataDir, tail)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "Daemon-Logs konnten nicht gelesen werden: "+err.Error())
+		return
+	}
+
+	lines := []string{}
+	if trimmed := strings.TrimSuffix(logs, "\n"); trimmed != "" {
+		lines = strings.Split(trimmed, "\n")
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"logs":    logs,
+		"lines":   lines,
+		"tail":    tail,
+		"logPath": daemon.LogFilePath(dataDir),
+	})
 }
 
 func (s *Server) handleEnableAutostart(w http.ResponseWriter, r *http.Request) {

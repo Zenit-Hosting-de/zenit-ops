@@ -357,3 +357,84 @@ func (s *Server) handleLaunchBrowserTestAgent(w http.ResponseWriter, r *http.Req
 		"runtime":  s.deps.Runner.State(ws.ID),
 	})
 }
+
+func (s *Server) handleListBrowserScenarios(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	mgr, ok := s.requireBrowser(w)
+	if !ok {
+		return
+	}
+	scenarios := mgr.ListScenarios(ws.ID)
+	if scenarios == nil {
+		scenarios = []browser.TestScenario{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"scenarios": scenarios,
+	})
+}
+
+func (s *Server) handleSaveBrowserScenario(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	mgr, ok := s.requireBrowser(w)
+	if !ok {
+		return
+	}
+	var scenario browser.TestScenario
+	if err := json.NewDecoder(r.Body).Decode(&scenario); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	if strings.TrimSpace(scenario.ID) == "" {
+		if pathID := strings.TrimSpace(r.PathValue("scenarioId")); pathID != "" {
+			scenario.ID = pathID
+		}
+	}
+	saved, err := mgr.SaveScenario(ws.ID, scenario)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	status := http.StatusCreated
+	if r.Method == http.MethodPut {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, map[string]any{
+		"scenario": saved,
+	})
+}
+
+func (s *Server) handleDeleteBrowserScenario(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	mgr, ok := s.requireBrowser(w)
+	if !ok {
+		return
+	}
+	scenarioID := strings.TrimSpace(r.PathValue("scenarioId"))
+	if scenarioID == "" {
+		writeErr(w, http.StatusBadRequest, "scenarioId is required")
+		return
+	}
+	if err := mgr.DeleteScenario(ws.ID, scenarioID); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "not found") {
+			writeErr(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted": scenarioID,
+	})
+}

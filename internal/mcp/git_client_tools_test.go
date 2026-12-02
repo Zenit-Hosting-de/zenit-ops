@@ -913,10 +913,18 @@ func TestMCPPathConfinementAndSelfSSRF(t *testing.T) {
 	wsDir := t.TempDir()
 	outsideDir := t.TempDir()
 
-	// Create a symlink inside wsDir pointing outside wsDir
+	// Create a symlink inside wsDir pointing outside wsDir, plus a symlink pointing into a protected .ssh dir.
 	escapeLink := filepath.Join(wsDir, "escape-link")
 	if err := os.Symlink(outsideDir, escapeLink); err != nil {
 		t.Fatalf("symlink: %v", err)
+	}
+	protectedTarget := filepath.Join(outsideDir, ".ssh")
+	if err := os.MkdirAll(protectedTarget, 0o700); err != nil {
+		t.Fatalf("mkdir protectedTarget: %v", err)
+	}
+	protectedLink := filepath.Join(wsDir, "ssh-link")
+	if err := os.Symlink(protectedTarget, protectedLink); err != nil {
+		t.Fatalf("symlink protected: %v", err)
 	}
 
 	srv, err := NewServer(Options{
@@ -929,8 +937,8 @@ func TestMCPPathConfinementAndSelfSSRF(t *testing.T) {
 	}
 	defer srv.Close()
 
-	// 1. resolveForgeRepoPath rejects path traversal, outside dirs, symlink escapes, and protected paths
-	badPaths := []string{
+	// 1. resolveForgeRepoPath strictly rejects path traversal, outside dirs, symlink escapes, and protected paths
+	badForgePaths := []string{
 		outsideDir,
 		filepath.Join(wsDir, "..", filepath.Base(outsideDir)),
 		escapeLink,
@@ -939,23 +947,45 @@ func TestMCPPathConfinementAndSelfSSRF(t *testing.T) {
 		filepath.Join(wsDir, ".ssh"),
 		filepath.Join(wsDir, ".zenit-ops"),
 	}
-	for _, p := range badPaths {
+	for _, p := range badForgePaths {
 		if got, err := srv.resolveForgeRepoPath(p, false); err == nil {
 			t.Errorf("resolveForgeRepoPath(%q) MUST fail confinement, got %q", p, got)
 		}
+	}
+
+	// 1b. resolveSafeGitTargetDir allows valid non-protected user directories while rejecting system/secret dirs and symlinks to them
+	if got, err := srv.resolveSafeGitTargetDir(outsideDir); err != nil || got == "" {
+		t.Errorf("resolveSafeGitTargetDir(%q) should allow valid non-protected user dir, got path=%q err=%v", outsideDir, got, err)
+	}
+	badCloneTargets := []string{
+		filepath.Join(wsDir, ".git"),
+		filepath.Join(wsDir, ".ssh"),
+		filepath.Join(wsDir, ".zenit-ops"),
+		protectedLink,
+		filepath.Join(protectedLink, "sub"),
+		dataDir,
+		"/etc",
+		"/etc/nginx",
+		"/proc",
+		"/proc/self",
+		"/",
+	}
+	for _, p := range badCloneTargets {
 		if got, err := srv.resolveSafeGitTargetDir(p); err == nil {
-			t.Errorf("resolveSafeGitTargetDir(%q) MUST fail confinement, got %q", p, got)
+			t.Errorf("resolveSafeGitTargetDir(%q) MUST reject protected/system path, got %q", p, got)
 		}
 	}
 
-	// 2. zenit_git_clone (init & clone) rejects traversal folderName, outside targetDir, and symlink targetDir
+	// 2. zenit_git_clone (init & clone) rejects traversal folderName, protected/system targetDir, and symlink to protected dir
 	escapeCases := []map[string]any{
-		{"action": "init", "parentDir": outsideDir, "folderName": "evil"},
-		{"action": "init", "parentDir": escapeLink, "folderName": "evil"},
+		{"action": "init", "parentDir": "/etc", "folderName": "evil"},
+		{"action": "init", "parentDir": "/proc", "folderName": "evil"},
+		{"action": "init", "parentDir": protectedLink, "folderName": "evil"},
+		{"action": "init", "parentDir": dataDir, "folderName": "evil"},
 		{"action": "init", "parentDir": wsDir, "folderName": "../escape"},
 		{"action": "init", "parentDir": wsDir, "folderName": ".ssh"},
-		{"action": "clone", "cloneUrl": "https://example.com/a/b.git", "targetDir": outsideDir},
-		{"action": "clone", "cloneUrl": "https://example.com/a/b.git", "targetDir": escapeLink},
+		{"action": "clone", "cloneUrl": "https://example.com/a/b.git", "targetDir": "/etc"},
+		{"action": "clone", "cloneUrl": "https://example.com/a/b.git", "targetDir": protectedLink},
 		{"action": "clone", "cloneUrl": "https://example.com/a/b.git", "targetDir": wsDir, "folderName": "../../escape"},
 		{"action": "clone", "cloneUrl": "https://example.com/a/.ssh.git", "targetDir": wsDir},
 	}
@@ -976,7 +1006,10 @@ func TestMCPPathConfinementAndSelfSSRF(t *testing.T) {
 		}
 	}
 
-	// 4. Self-SSRF & cloud metadata blocking on zenit_api_request, zenit_browser_audit, and zenit_browser_navigate
+	// 4. Self-SSRF & cloud metadata blocking on zenit_api_request, zenit_browser_audit,
+	//    zenit_browser_navigate, zenit_browser_test, and zenit_service_logs.
+	//    Default port 3333 + metadata are always blocked; custom daemon port 4310 is blocked when configured.
+	srv.SetDaemonURL("http://127.0.0.1:4310")
 	selfBlockedURLs := []string{
 		"http://127.0.0.1:4310/api/workspaces",
 		"http://localhost:4310/api/health",
@@ -995,6 +1028,13 @@ func TestMCPPathConfinementAndSelfSSRF(t *testing.T) {
 		}
 		if res := srv.toolBrowserNavigate(context.Background(), browserArgs); !res.IsError {
 			t.Errorf("toolBrowserNavigate(%q) MUST be blocked by self-SSRF/metadata guard", u)
+		}
+		if res := srv.toolBrowserTest(context.Background(), browserArgs); !res.IsError {
+			t.Errorf("toolBrowserTest(%q) MUST be blocked by self-SSRF/metadata guard", u)
+		}
+		svcArgs, _ := json.Marshal(map[string]any{"healthUrl": u})
+		if res := srv.toolServiceLogs(context.Background(), svcArgs); !res.IsError {
+			t.Errorf("toolServiceLogs(%q) MUST be blocked by self-SSRF/metadata/loopback guard", u)
 		}
 	}
 }

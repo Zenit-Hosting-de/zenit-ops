@@ -248,12 +248,12 @@ func (s *Server) toolGraphRefactorPreview(rawArgs json.RawMessage) callToolResul
 		newName = strings.TrimSpace(args.NewNameAlt)
 	}
 
-	g, err := s.loadGraphV2()
+	g, idx, err := s.loadGraphV2Indexed()
 	if err != nil {
 		return toolError(err.Error())
 	}
 
-	preview := codegraph.PreviewSymbolRefactor(g, nil, s.workspacePath, symbol, newName)
+	preview := codegraph.PreviewSymbolRefactor(g, idx, s.workspacePath, symbol, newName)
 	if preview.Occurrences == nil {
 		preview.Occurrences = []codegraph.SymbolOccurrence{}
 	}
@@ -306,12 +306,11 @@ func (s *Server) toolGraphBrief(rawArgs json.RawMessage) callToolResult {
 	}
 	writeFile := args.WriteFile || args.WriteFileAlt
 
-	g, err := s.loadGraphV2()
+	g, idx, err := s.loadGraphV2Indexed()
 	if err != nil {
 		return toolError(err.Error())
 	}
 
-	idx := codegraph.BuildIndex(g)
 	report := codegraph.GenerateAgentBrief(g, idx, s.workspacePath, maxTokens)
 	if report.TopGodNodes == nil {
 		report.TopGodNodes = []string{}

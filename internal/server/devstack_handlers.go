@@ -7,12 +7,28 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/devstack"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/dockerops"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
 )
+
+var (
+	dockerClientFactoryMu sync.RWMutex
+	dockerClientFactory   = func() *dockerops.Client { return dockerops.NewClient() }
+)
+
+func getDockerClient() *dockerops.Client {
+	dockerClientFactoryMu.RLock()
+	fn := dockerClientFactory
+	dockerClientFactoryMu.RUnlock()
+	if fn == nil {
+		return dockerops.NewClient()
+	}
+	return fn()
+}
 
 // --- Dev-Stack Process Supervisor & Local Docker Quick-Ops ---
 
@@ -60,7 +76,21 @@ func (s *Server) handleCreateService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rt, err := mgr.SaveCustomService(ws, req)
+	// Pass through all ServiceSpec fields including Wave-1 supervision options.
+	rt, err := mgr.SaveCustomService(ws, devstack.CreateServiceRequest{
+		ID:            req.ID,
+		Name:          req.Name,
+		Category:      req.Category,
+		Command:       req.Command,
+		WorkingDir:    req.WorkingDir,
+		Port:          req.Port,
+		HealthURL:     req.HealthURL,
+		Env:           req.Env,
+		RestartPolicy: req.RestartPolicy,
+		MaxRestarts:   req.MaxRestarts,
+		DependsOn:     req.DependsOn,
+		Disabled:      req.Disabled,
+	})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -258,6 +288,11 @@ func (s *Server) handleAIDebugService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.deps.Runner == nil {
+		writeErr(w, http.StatusServiceUnavailable, "runner not configured")
+		return
+	}
+
 	serviceID := strings.TrimSpace(r.PathValue("serviceId"))
 	if serviceID == "" {
 		writeErr(w, http.StatusBadRequest, "serviceId is required")
@@ -269,10 +304,16 @@ func (s *Server) handleAIDebugService(w http.ResponseWriter, r *http.Request) {
 		Model    string `json:"model"`
 		Effort   string `json:"effort"`
 		Note     string `json:"note"`
+		Focus    string `json:"focus"`
 	}
 	if err := decodeOptionalJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json payload")
 		return
+	}
+
+	note := strings.TrimSpace(body.Note)
+	if note == "" {
+		note = strings.TrimSpace(body.Focus)
 	}
 
 	snap := mgr.Snapshot(ws)
@@ -293,7 +334,7 @@ func (s *Server) handleAIDebugService(w http.ResponseWriter, r *http.Request) {
 		errLogs = mgr.Logs(ws.ID, serviceID, 80)
 	}
 
-	prompt := buildServiceDebugPrompt(ws, *target, errLogs, body.Note)
+	prompt := buildServiceDebugPrompt(ws, *target, errLogs, note)
 
 	prov := strings.TrimSpace(body.Provider)
 	if prov == "" {
@@ -394,7 +435,7 @@ func (s *Server) handleDockerOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := dockerops.NewClient()
+	client := getDockerClient()
 	overview := client.Overview(r.Context(), ws)
 	writeJSON(w, http.StatusOK, overview)
 }
@@ -408,7 +449,28 @@ func (s *Server) handleDockerContainerAction(w http.ResponseWriter, r *http.Requ
 	containerID := strings.TrimSpace(r.PathValue("containerId"))
 	action := strings.TrimSpace(r.PathValue("action"))
 
-	client := dockerops.NewClient()
+	client := getDockerClient()
+	if strings.EqualFold(action, "rm") {
+		var body struct {
+			Force bool `json:"force"`
+		}
+		if err := decodeOptionalJSON(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid json payload")
+			return
+		}
+		force := body.Force || parseDevOpsBoolQuery(r.URL.Query().Get("force"))
+		res, err := client.RemoveContainer(r.Context(), containerID, force)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error":  err.Error(),
+				"result": res,
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+
 	res, err := client.ContainerAction(r.Context(), containerID, action)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
@@ -419,6 +481,87 @@ func (s *Server) handleDockerContainerAction(w http.ResponseWriter, r *http.Requ
 	}
 
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleDockerContainerExec(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.deps.Store.GetWorkspace(r.PathValue("id")); !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+
+	containerID := strings.TrimSpace(r.PathValue("containerId"))
+	if containerID == "" {
+		writeErr(w, http.StatusBadRequest, "containerId is required")
+		return
+	}
+
+	var body struct {
+		Command []string `json:"command"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	if len(body.Command) == 0 {
+		writeErr(w, http.StatusBadRequest, "command is required")
+		return
+	}
+
+	client := getDockerClient()
+	res, err := client.ExecContainer(r.Context(), containerID, body.Command)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error":  err.Error(),
+			"result": res,
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleDockerContainerInspect(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.deps.Store.GetWorkspace(r.PathValue("id")); !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+
+	containerID := strings.TrimSpace(r.PathValue("containerId"))
+	if containerID == "" {
+		writeErr(w, http.StatusBadRequest, "containerId is required")
+		return
+	}
+
+	client := getDockerClient()
+	info, err := client.InspectContainer(r.Context(), containerID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleDockerContainerStats(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.deps.Store.GetWorkspace(r.PathValue("id")); !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+
+	containerID := strings.TrimSpace(r.PathValue("containerId"))
+	if containerID == "" {
+		writeErr(w, http.StatusBadRequest, "containerId is required")
+		return
+	}
+
+	client := getDockerClient()
+	stats, err := client.ContainerStats(r.Context(), containerID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, stats)
 }
 
 func (s *Server) handleDockerContainerLogs(w http.ResponseWriter, r *http.Request) {
@@ -435,7 +578,7 @@ func (s *Server) handleDockerContainerLogs(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	client := dockerops.NewClient()
+	client := getDockerClient()
 	logs, err := client.ContainerLogs(r.Context(), containerID, tail)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -463,13 +606,15 @@ func (s *Server) handleDockerComposeAction(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, "invalid json payload")
 		return
 	}
-	if strings.TrimSpace(body.FilePath) == "" || strings.TrimSpace(body.Action) == "" {
+	filePath := strings.TrimSpace(body.FilePath)
+	action := strings.ToLower(strings.TrimSpace(body.Action))
+	if filePath == "" || action == "" {
 		writeErr(w, http.StatusBadRequest, "filePath and action are required")
 		return
 	}
 
-	client := dockerops.NewClient()
-	res, err := client.ComposeAction(r.Context(), ws, body.FilePath, body.Action)
+	client := getDockerClient()
+	res, err := client.ComposeAction(r.Context(), ws, filePath, action)
 	if err != nil {
 		if errors.Is(err, config.ErrProtectedPath) {
 			writeErr(w, http.StatusForbidden, err.Error())

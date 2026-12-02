@@ -65,7 +65,7 @@ func resolveWorkspaceRepoTargets(ws config.Workspace, layerFilter string) (targe
 	return deduped, true
 }
 
-// handleCodeSearch handles GET /api/workspaces/{id}/code/search?q=...&layer=...&limit=100.
+// handleCodeSearch handles GET /api/workspaces/{id}/code/search?q=...&layer=...&limit=100&regex=true&caseSensitive=true&pathGlob=...&contextLines=...
 func (s *Server) handleCodeSearch(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	ws, ok := s.deps.Store.GetWorkspace(id)
@@ -74,28 +74,47 @@ func (s *Server) handleCodeSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	q := r.URL.Query()
+	query := strings.TrimSpace(q.Get("q"))
 	if query == "" {
 		writeJSON(w, http.StatusOK, map[string]any{"matches": []codeindex.SearchMatch{}})
 		return
 	}
 
 	limit := 100
-	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
 		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 {
 			limit = parsed
 		}
 	}
 
-	layerFilter := strings.TrimSpace(r.URL.Query().Get("layer"))
+	contextLines := 0
+	if rawCtx := strings.TrimSpace(q.Get("contextLines")); rawCtx != "" {
+		if parsed, err := strconv.Atoi(rawCtx); err == nil && parsed > 0 {
+			contextLines = parsed
+		}
+	}
+
+	layerFilter := strings.TrimSpace(q.Get("layer"))
 	targets, found := resolveWorkspaceRepoTargets(ws, layerFilter)
 	if !found {
 		writeErr(w, http.StatusNotFound, "layer not found")
 		return
 	}
 
-	matches, err := codeindex.SearchRepos(r.Context(), targets, query, limit)
+	matches, err := codeindex.SearchReposWithOptions(r.Context(), targets, codeindex.SearchOptions{
+		Query:         query,
+		Limit:         limit,
+		Regex:         parseDevOpsBoolQuery(q.Get("regex")),
+		CaseSensitive: parseDevOpsBoolQuery(q.Get("caseSensitive")),
+		PathGlob:      strings.TrimSpace(q.Get("pathGlob")),
+		ContextLines:  contextLines,
+	})
 	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "invalid search regex") {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -103,7 +122,7 @@ func (s *Server) handleCodeSearch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"matches": matches})
 }
 
-// handleCodeFilePreview handles GET /api/workspaces/{id}/code/file?path=...&layer=...
+// handleCodeFilePreview handles GET /api/workspaces/{id}/code/file?path=...&layer=...&startLine=...&maxLines=...
 func (s *Server) handleCodeFilePreview(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	ws, ok := s.deps.Store.GetWorkspace(id)
@@ -112,13 +131,14 @@ func (s *Server) handleCodeFilePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	relPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	q := r.URL.Query()
+	relPath := strings.TrimSpace(q.Get("path"))
 	if relPath == "" {
 		writeErr(w, http.StatusBadRequest, "path query parameter is required")
 		return
 	}
 
-	layerFilter := strings.TrimSpace(r.URL.Query().Get("layer"))
+	layerFilter := strings.TrimSpace(q.Get("layer"))
 	targets, found := resolveWorkspaceRepoTargets(ws, layerFilter)
 	if !found || len(targets) == 0 {
 		writeErr(w, http.StatusNotFound, "layer not found")
@@ -127,7 +147,7 @@ func (s *Server) handleCodeFilePreview(w http.ResponseWriter, r *http.Request) {
 
 	maxLines := 400
 	for _, key := range []string{"maxLines", "lines"} {
-		if raw := strings.TrimSpace(r.URL.Query().Get(key)); raw != "" {
+		if raw := strings.TrimSpace(q.Get(key)); raw != "" {
 			if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
 				maxLines = parsed
 				break
@@ -135,8 +155,18 @@ func (s *Server) handleCodeFilePreview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	startLine := 1
+	if rawStart := strings.TrimSpace(q.Get("startLine")); rawStart != "" {
+		if parsed, err := strconv.Atoi(rawStart); err == nil && parsed > 0 {
+			startLine = parsed
+		}
+	}
+
 	target := targets[0]
-	preview, err := codeindex.PreviewFile(target.RepoPath, target.LayerID, relPath, maxLines)
+	preview, err := codeindex.PreviewFileWithOptions(target.RepoPath, target.LayerID, relPath, codeindex.PreviewOptions{
+		StartLine: startLine,
+		MaxLines:  maxLines,
+	})
 	if err != nil {
 		switch {
 		case errors.Is(err, config.ErrProtectedPath):

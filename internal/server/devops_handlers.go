@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +11,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitforge"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/k8s"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/pipeline"
 )
 
@@ -19,10 +22,63 @@ const (
 	maxPromptEventsBytes = 4 * 1024
 )
 
+func parseDevOpsBoolQuery(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+type (
+	k8sPodLogsContextOptions interface {
+		PodLogsForContextWithOptions(ctx context.Context, kubeContext, namespace, pod, container string, tail int, previous bool) (string, error)
+	}
+	k8sPodLogsOptions interface {
+		PodLogsWithOptions(ctx context.Context, namespace, pod, container string, tail int, previous bool) (string, error)
+	}
+	k8sContextSwitcher interface {
+		SwitchContext(ctx context.Context, contextName string) error
+	}
+	k8sWorkloadLister interface {
+		ListWorkloads(ctx context.Context, namespace string) (k8s.WorkloadList, error)
+	}
+	k8sResourceDescriber interface {
+		DescribeResource(ctx context.Context, kind, namespace, name string) (string, error)
+	}
+	k8sResourceYAMLReader interface {
+		GetResourceYAML(ctx context.Context, kind, namespace, name string) (string, error)
+	}
+	k8sRolloutRestarter interface {
+		RolloutRestartDeployment(ctx context.Context, namespace, name string) (string, error)
+	}
+	k8sDeploymentScaler interface {
+		ScaleDeployment(ctx context.Context, namespace, name string, replicas int) (string, error)
+	}
+	k8sPodDeleter interface {
+		DeletePod(ctx context.Context, namespace, name string) (string, error)
+	}
+)
+
+func isK8sBlockedSecurityErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "blocked for security")
+}
+
 func (s *Server) handleK8sPodLogs(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Kubernetes == nil {
+		writeErr(w, http.StatusServiceUnavailable, "kubernetes service not configured")
+		return
+	}
+
 	ctxName := strings.TrimSpace(r.URL.Query().Get("context"))
 	ns := strings.TrimSpace(r.URL.Query().Get("namespace"))
 	pod := strings.TrimSpace(r.URL.Query().Get("pod"))
+	container := strings.TrimSpace(r.URL.Query().Get("container"))
+	previous := parseDevOpsBoolQuery(r.URL.Query().Get("previous"))
 	if pod == "" {
 		writeErr(w, http.StatusBadRequest, "pod parameter is required")
 		return
@@ -35,7 +91,21 @@ func (s *Server) handleK8sPodLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	logs, err := s.deps.Kubernetes.PodLogs(r.Context(), ctxName, ns, pod, tail)
+	var (
+		logs string
+		err  error
+	)
+	if op, ok := s.deps.Kubernetes.(k8sPodLogsContextOptions); ok {
+		logs, err = op.PodLogsForContextWithOptions(r.Context(), ctxName, ns, pod, container, tail, previous)
+	} else if ctxName == "" {
+		if op, ok := s.deps.Kubernetes.(k8sPodLogsOptions); ok {
+			logs, err = op.PodLogsWithOptions(r.Context(), ns, pod, container, tail, previous)
+		} else {
+			logs, err = s.deps.Kubernetes.PodLogs(r.Context(), ctxName, ns, pod, tail)
+		}
+	} else {
+		logs, err = s.deps.Kubernetes.PodLogs(r.Context(), ctxName, ns, pod, tail)
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -50,8 +120,324 @@ func (s *Server) handleK8sPodLogs(w http.ResponseWriter, r *http.Request) {
 		"context":   ctxName,
 		"namespace": ns,
 		"pod":       pod,
+		"container": container,
+		"previous":  previous,
 		"logs":      logs,
 		"events":    events,
+	})
+}
+
+func (s *Server) handleK8sSwitchContext(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Kubernetes == nil {
+		writeErr(w, http.StatusServiceUnavailable, "kubernetes service not configured")
+		return
+	}
+	op, ok := s.deps.Kubernetes.(k8sContextSwitcher)
+	if !ok {
+		writeErr(w, http.StatusNotImplemented, "kubernetes context switching not supported")
+		return
+	}
+
+	var body struct {
+		Context     string `json:"context"`
+		ContextName string `json:"contextName"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	ctxName := strings.TrimSpace(body.Context)
+	if ctxName == "" {
+		ctxName = strings.TrimSpace(body.ContextName)
+	}
+	if ctxName == "" {
+		writeErr(w, http.StatusBadRequest, "context is required")
+		return
+	}
+
+	if err := op.SwitchContext(r.Context(), ctxName); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"switched":       true,
+		"context":        ctxName,
+		"currentContext": ctxName,
+		"overview":       s.deps.Kubernetes.Overview(r.Context()),
+	})
+}
+
+func (s *Server) handleK8sWorkloads(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Kubernetes == nil {
+		writeErr(w, http.StatusServiceUnavailable, "kubernetes service not configured")
+		return
+	}
+	op, ok := s.deps.Kubernetes.(k8sWorkloadLister)
+	if !ok {
+		writeErr(w, http.StatusNotImplemented, "kubernetes workload listing not supported")
+		return
+	}
+
+	ns := strings.TrimSpace(r.URL.Query().Get("namespace"))
+	wl, err := op.ListWorkloads(r.Context(), ns)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if wl.Deployments == nil {
+		wl.Deployments = []k8s.DeploymentInfo{}
+	}
+	if wl.Services == nil {
+		wl.Services = []k8s.ServiceInfo{}
+	}
+	if wl.Ingresses == nil {
+		wl.Ingresses = []k8s.IngressInfo{}
+	}
+	writeJSON(w, http.StatusOK, wl)
+}
+
+func (s *Server) handleK8sDescribe(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Kubernetes == nil {
+		writeErr(w, http.StatusServiceUnavailable, "kubernetes service not configured")
+		return
+	}
+	op, ok := s.deps.Kubernetes.(k8sResourceDescriber)
+	if !ok {
+		writeErr(w, http.StatusNotImplemented, "kubernetes describe not supported")
+		return
+	}
+
+	q := r.URL.Query()
+	ctxName := strings.TrimSpace(q.Get("context"))
+	kind := strings.TrimSpace(q.Get("kind"))
+	ns := strings.TrimSpace(q.Get("namespace"))
+	name := strings.TrimSpace(q.Get("name"))
+	if kind == "" {
+		writeErr(w, http.StatusBadRequest, "kind parameter is required")
+		return
+	}
+	if name == "" {
+		writeErr(w, http.StatusBadRequest, "name parameter is required")
+		return
+	}
+
+	out, err := op.DescribeResource(r.Context(), kind, ns, name)
+	if err != nil {
+		if isK8sBlockedSecurityErr(err) {
+			writeErr(w, http.StatusForbidden, err.Error())
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"context":   ctxName,
+		"kind":      kind,
+		"namespace": ns,
+		"name":      name,
+		"output":    out,
+		"describe":  out,
+	})
+}
+
+func (s *Server) handleK8sYAML(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Kubernetes == nil {
+		writeErr(w, http.StatusServiceUnavailable, "kubernetes service not configured")
+		return
+	}
+	op, ok := s.deps.Kubernetes.(k8sResourceYAMLReader)
+	if !ok {
+		writeErr(w, http.StatusNotImplemented, "kubernetes yaml export not supported")
+		return
+	}
+
+	q := r.URL.Query()
+	ctxName := strings.TrimSpace(q.Get("context"))
+	kind := strings.TrimSpace(q.Get("kind"))
+	ns := strings.TrimSpace(q.Get("namespace"))
+	name := strings.TrimSpace(q.Get("name"))
+	if kind == "" {
+		writeErr(w, http.StatusBadRequest, "kind parameter is required")
+		return
+	}
+	if name == "" {
+		writeErr(w, http.StatusBadRequest, "name parameter is required")
+		return
+	}
+
+	out, err := op.GetResourceYAML(r.Context(), kind, ns, name)
+	if err != nil {
+		if isK8sBlockedSecurityErr(err) {
+			writeErr(w, http.StatusForbidden, err.Error())
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"context":   ctxName,
+		"kind":      kind,
+		"namespace": ns,
+		"name":      name,
+		"yaml":      out,
+		"output":    out,
+	})
+}
+
+func (s *Server) handleK8sRolloutRestart(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Kubernetes == nil {
+		writeErr(w, http.StatusServiceUnavailable, "kubernetes service not configured")
+		return
+	}
+	op, ok := s.deps.Kubernetes.(k8sRolloutRestarter)
+	if !ok {
+		writeErr(w, http.StatusNotImplemented, "kubernetes rollout restart not supported")
+		return
+	}
+
+	var body struct {
+		Context   string `json:"context"`
+		Namespace string `json:"namespace"`
+		Name      string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	ctxName := strings.TrimSpace(body.Context)
+	ns := strings.TrimSpace(body.Namespace)
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		writeErr(w, http.StatusBadRequest, "name is required")
+		return
+	}
+
+	out, err := op.RolloutRestartDeployment(r.Context(), ns, name)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"context":   ctxName,
+		"namespace": ns,
+		"name":      name,
+		"output":    strings.TrimSpace(out),
+	})
+}
+
+func (s *Server) handleK8sScaleDeployment(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Kubernetes == nil {
+		writeErr(w, http.StatusServiceUnavailable, "kubernetes service not configured")
+		return
+	}
+	op, ok := s.deps.Kubernetes.(k8sDeploymentScaler)
+	if !ok {
+		writeErr(w, http.StatusNotImplemented, "kubernetes scale deployment not supported")
+		return
+	}
+
+	var body struct {
+		Context   string `json:"context"`
+		Namespace string `json:"namespace"`
+		Name      string `json:"name"`
+		Replicas  *int   `json:"replicas"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	ctxName := strings.TrimSpace(body.Context)
+	ns := strings.TrimSpace(body.Namespace)
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		writeErr(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	if body.Replicas == nil {
+		writeErr(w, http.StatusBadRequest, "replicas is required")
+		return
+	}
+
+	out, err := op.ScaleDeployment(r.Context(), ns, name, *body.Replicas)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"context":   ctxName,
+		"namespace": ns,
+		"name":      name,
+		"replicas":  *body.Replicas,
+		"output":    strings.TrimSpace(out),
+	})
+}
+
+func (s *Server) handleK8sDeletePod(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Kubernetes == nil {
+		writeErr(w, http.StatusServiceUnavailable, "kubernetes service not configured")
+		return
+	}
+	op, ok := s.deps.Kubernetes.(k8sPodDeleter)
+	if !ok {
+		writeErr(w, http.StatusNotImplemented, "kubernetes pod deletion not supported")
+		return
+	}
+
+	var body struct {
+		Context   string `json:"context"`
+		Namespace string `json:"namespace"`
+		Name      string `json:"name"`
+		Pod       string `json:"pod"`
+	}
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+
+	q := r.URL.Query()
+	ctxName := strings.TrimSpace(body.Context)
+	if ctxName == "" {
+		ctxName = strings.TrimSpace(q.Get("context"))
+	}
+	ns := strings.TrimSpace(body.Namespace)
+	if ns == "" {
+		ns = strings.TrimSpace(q.Get("namespace"))
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		name = strings.TrimSpace(body.Pod)
+	}
+	if name == "" {
+		name = strings.TrimSpace(q.Get("name"))
+	}
+	if name == "" {
+		name = strings.TrimSpace(q.Get("pod"))
+	}
+	if name == "" {
+		writeErr(w, http.StatusBadRequest, "name is required")
+		return
+	}
+
+	out, err := op.DeletePod(r.Context(), ns, name)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"deleted":   name,
+		"context":   ctxName,
+		"namespace": ns,
+		"name":      name,
+		"output":    strings.TrimSpace(out),
 	})
 }
 
@@ -190,7 +576,53 @@ func (s *Server) handleListGitHubIssues(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	issues, err := gitops.ListGitHubIssues(r.Context(), ws.Path, limit)
+	repoPath := ws.Path
+	if layerID := strings.TrimSpace(r.URL.Query().Get("layerId")); layerID != "" {
+		if layer, found := findLayer(ws, layerID); found {
+			repoPath = resolveWorkspaceLayerPath(ws.Path, layer.Path)
+		}
+	}
+
+	// Prefer unified Forge auto-detection (supports PAT-only GitHub, GitHub Enterprise, and GitLab repos)
+	// before falling back to the legacy `gh` CLI.
+	if s.deps.Forge != nil {
+		if client, detected, err := s.deps.Forge.ResolveClient(r.Context(), repoPath, "", ""); err == nil && strings.TrimSpace(detected.FullPath) != "" {
+			forgeIssues, fErr := client.ListIssues(r.Context(), detected.FullPath, "open", limit)
+			if fErr == nil {
+				issues := make([]gitops.GitHubIssue, 0, len(forgeIssues))
+				for _, it := range forgeIssues {
+					labels := it.Labels
+					if labels == nil {
+						labels = []string{}
+					}
+					issues = append(issues, gitops.GitHubIssue{
+						Number:    it.Number,
+						Title:     it.Title,
+						State:     it.State,
+						URL:       it.URL,
+						Author:    it.Author,
+						Labels:    labels,
+						UpdatedAt: it.UpdatedAt,
+					})
+				}
+				writeJSON(w, http.StatusOK, map[string]any{
+					"issues":   issues,
+					"provider": detected.Provider,
+				})
+				return
+			}
+			if detected.Provider == gitforge.ProviderGitLab {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"issues":   []gitops.GitHubIssue{},
+					"error":    fErr.Error(),
+					"provider": detected.Provider,
+				})
+				return
+			}
+		}
+	}
+
+	issues, err := gitops.ListGitHubIssues(r.Context(), repoPath, limit)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"issues": []gitops.GitHubIssue{},
@@ -218,7 +650,55 @@ func (s *Server) handleListGitHubRuns(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	runs, err := gitops.ListGitHubRuns(r.Context(), ws.Path, limit)
+	repoPath := ws.Path
+	if layerID := strings.TrimSpace(r.URL.Query().Get("layerId")); layerID != "" {
+		if layer, found := findLayer(ws, layerID); found {
+			repoPath = resolveWorkspaceLayerPath(ws.Path, layer.Path)
+		}
+	}
+
+	// Prefer unified Forge auto-detection (supports PAT-only GitHub, GitHub Enterprise, and GitLab repos)
+	// before falling back to the legacy `gh` CLI.
+	if s.deps.Forge != nil {
+		if client, detected, err := s.deps.Forge.ResolveClient(r.Context(), repoPath, "", ""); err == nil && strings.TrimSpace(detected.FullPath) != "" {
+			pipelines, fErr := client.ListPipelines(r.Context(), detected.FullPath, limit)
+			if fErr == nil {
+				runs := make([]gitops.GitHubRun, 0, len(pipelines))
+				for _, p := range pipelines {
+					dbID, _ := strconv.ParseInt(strings.TrimSpace(p.ID), 10, 64)
+					displayTitle := strings.TrimSpace(p.Name)
+					if displayTitle == "" {
+						displayTitle = strings.TrimSpace(p.Ref)
+					}
+					runs = append(runs, gitops.GitHubRun{
+						DatabaseID:   dbID,
+						DisplayTitle: displayTitle,
+						WorkflowName: p.Name,
+						Status:       p.Status,
+						Conclusion:   p.Conclusion,
+						HeadBranch:   p.Ref,
+						URL:          p.URL,
+						CreatedAt:    p.CreatedAt,
+					})
+				}
+				writeJSON(w, http.StatusOK, map[string]any{
+					"runs":     runs,
+					"provider": detected.Provider,
+				})
+				return
+			}
+			if detected.Provider == gitforge.ProviderGitLab {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"runs":     []gitops.GitHubRun{},
+					"error":    fErr.Error(),
+					"provider": detected.Provider,
+				})
+				return
+			}
+		}
+	}
+
+	runs, err := gitops.ListGitHubRuns(r.Context(), repoPath, limit)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"runs":  []gitops.GitHubRun{},

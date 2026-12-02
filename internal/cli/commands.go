@@ -22,7 +22,7 @@ import (
 
 const defaultDaemonPort = 3333
 
-// Run dispatches Zenit Ops CLI subcommands (doctor, graph, graph-impact, graph-health, graph-pack, graph-guard, graph-export, graph-history, graph-query, graph-contracts, graph-plan, graph-similar, graph-diff, graph-bench, graph-brief, optimize, init-ai, migrate-agent, handoff, env-check, worktree, api-routes, audit, mcp, mcp-config, mcp-probe, help / --help-cli).
+// Run dispatches Zenit Ops CLI subcommands (doctor, graph, graph-impact, graph-health, graph-pack, graph-guard, graph-export, graph-history, graph-query, graph-contracts, graph-api, graph-federated, graph-plan, graph-similar, graph-diff, graph-bench, graph-brief, optimize, init-ai, migrate-agent, agents, quality, review, search, handoff, env-check, worktree, forge, git, api-routes, audit, mcp, mcp-config, mcp-probe, help / --help-cli).
 // If args is empty, starts with an unrecognized flag (-...), or uses an unknown subcommand,
 // Run returns (false, 0) so cmd/zenit-ops/main.go can fall through to standard flag parsing.
 func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (handled bool, exitCode int) {
@@ -62,6 +62,10 @@ func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (hand
 		return true, runGraphQuery(args[1:], stdout, stderr)
 	case "graph-contracts":
 		return true, runGraphContracts(args[1:], stdout, stderr)
+	case "graph-api":
+		return true, runGraphAPI(args[1:], stdout, stderr, dataDir)
+	case "graph-federated":
+		return true, runGraphFederated(args[1:], stdout, stderr, dataDir)
 	case "graph-plan":
 		return true, runGraphPlan(args[1:], stdout, stderr)
 	case "graph-similar":
@@ -78,6 +82,14 @@ func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (hand
 		return true, runInitAI(args[1:], stdout, stderr, dataDir)
 	case "migrate-agent":
 		return true, runMigrateAgent(args[1:], stdout, stderr)
+	case "agents":
+		return true, runAgentsCommand(args[1:], stdout, stderr)
+	case "quality":
+		return true, runQualityCommand(args[1:], stdout, stderr, dataDir)
+	case "review":
+		return true, runReviewCommand(args[1:], stdout, stderr, dataDir)
+	case "search":
+		return true, runSearchCommand(args[1:], stdout, stderr, dataDir)
 	case "handoff":
 		return true, runHandoff(args[1:], stdout, stderr, dataDir)
 	case "env-check":
@@ -572,6 +584,7 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, version, d
 	if strings.TrimSpace(workspacePath) == "" {
 		workspacePath = "."
 	}
+	workspacePath = expandHomePath(workspacePath)
 	absPath, err := filepath.Abs(workspacePath)
 	if err != nil {
 		fmt.Fprintf(stderr, "Fehler: ungültiger Workspace-Pfad: %v\n", err)
@@ -622,6 +635,7 @@ func runMCPConfig(args []string, stdout, stderr io.Writer) int {
 	if strings.TrimSpace(targetPath) == "" {
 		targetPath = "."
 	}
+	targetPath = expandHomePath(targetPath)
 	absPath, err := filepath.Abs(targetPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "Fehler: ungültiger Pfad: %v\n", err)
@@ -706,6 +720,15 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       (Coverage %%, Note, defekte Aufrufe, ungenutzte Routen, gematchte
       Contracts). Mit --strict liefert jeder defekte Aufruf Exit-Code 1.
 
+  zenit-ops graph-api [pfad] [--federated] [--strict] [--json]
+      Erzeugt eine tiefe Frontend<->Backend API-Connection- & Method-/Query-Param-
+      Drift-Analyse (optional --federated über alle Layer/Projekte). Mit --strict
+      führen defekte Aufrufe oder Methoden-Mismatches zu Exit-Code 1.
+
+  zenit-ops graph-federated [pfad] [--workspaces id1,id2] [--impact <ziel>] [--json]
+      Baut einen Multi-Projekt-/Föderierten Code-Graph mit Project-Dependency-Matrix,
+      Cross-Project-API-Links und optionaler Cross-Projekt Blast-Radius-Simulation.
+
   zenit-ops graph-plan [pfad] --task "<aufgabe>" [--focus <csv>] [--steps 10]
       Erzeugt einen deterministischen, abhängigkeitsgeordneten Ausführungs- &
       Testplan (PlanMarkdown) direkt aus dem Code Knowledge Graph.
@@ -746,23 +769,44 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       lesend .claude/ & CLAUDE.md) nicht-destruktiv in das kanonische
       herstellerneutrale .agent/-Layout.
 
+  zenit-ops agents <list|catalog|install|delete> [args] [--path <pfad>] [--overwrite] [--json]
+      Verwaltet konfigurierbare Spezialisten-Subagents in .agent/agents/ inkl.
+      12 kuratierter Built-in-Vorlagen (security-auditor, code-quality,
+      performance-analyst, ui-ux-reviewer, api-architect u. v. m.).
+
+  zenit-ops quality [pfad] [--strict] [--json]
+      Führt automatisch erkannte und benutzerdefinierte Quality-Gate-Checks
+      (Build, Vet, Lint, Tests, .agent/quality.json) aus. Mit --strict führt
+      jeder fehlgeschlagene Check zu Exit-Code 1 (CI-Gate).
+
+  zenit-ops review [pfad] [--scope working|staged|range:...] [--strict] [--json]
+      Prüft Git-Diffs und ungetrackte Dateien auf Secret-Leaks, geschützte Pfade,
+      Debug-Reste und große Dateien. Mit --strict führen kritische Findings
+      zu Exit-Code 1 (CI-Gate).
+
+  zenit-ops search <query> [pfad] [--regex] [--case] [--glob <muster>] [--todos] [--json]
+      Schnelle Cross-Repo-Code-Suche (Pure Go, respektiert .gitignore/.agentignore)
+      und TODO/FIXME/HACK/BUG-Scanner (--todos).
+
   zenit-ops handoff [pfad] [--title "..."] [--summary "..."]
       Sammelt Live-Git-Status & Code-Graph-Hotspots, speichert ein kompaktes
       Session-Handoff und synchronisiert .agent/HANDOFF.md.
 
-  zenit-ops env-check [pfad] [--sync]
+  zenit-ops env-check [pfad] [--sync] [--strict] [--json]
       Prüft .env-Drift, benötigte MCP-Umgebungsvariablen, .gitignore-Schutz und
       potenzielle Secret-Leaks (100%% maskiert). Mit --sync werden fehlende Keys
-      sicher in die lokale .env übernommen.
+      sicher in die lokale .env übernommen; mit --strict Exit-Code 1 bei Leaks
+      oder ungeschützten .env-Dateien.
 
-  zenit-ops worktree [list|create <name> [--branch ...] [--base ...]|prune] [pfad]
+  zenit-ops worktree [list|create|diff|merge|remove|prune] [optionen] [pfad]
       Verwaltet isolierte Git-Worktree-Sandboxes für parallele KI-Agenten
-      (listet Status/Dirty-Counts, erstellt neue Worktrees, bereinigt alte).
+      (list, create, diff, merge --strategy/--delete-after-merge/--delete-branch,
+      remove --force/--delete-branch, prune).
 
   zenit-ops forge [list|add|remove|test|detect|issues|prs|ci|status|fetch|pull|push|tag|changelog|release] [optionen]
       Vollständige GitHub (github.com + GitHub Enterprise) & GitLab (gitlab.com
-      + Custom Self-Hosted Instances) Integration inkl. Token-Pull/Push, Tags,
-      Changelog & 1-Klick-Release-Publishing.
+      + Custom Self-Hosted Instances) Integration inkl. --token-env, Token-Pull/Push,
+      Tags, Changelog & 1-Klick-Release-Publishing.
 
   zenit-ops git [clone|init|status|stage|unstage|commit|log|show|branches|merge|rebase|cherry-pick|revert|stash|remotes]
       Vollständiger Git-Client im Terminal (Klonen mit Token/Branch/Depth/Submodules,
@@ -773,13 +817,14 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       FastAPI, Flask, OpenAPI) und gibt eine übersichtliche Tabelle inkl.
       Basis-URL-Hinweis aus.
 
-  zenit-ops audit <url>
+  zenit-ops audit <url> [--min-score <0-100>] [--strict] [--json]
       Führt ein Lighthouse-inspiriertes Live-Audit (Barrierefreiheit/A11y,
       Performance & DOM-Hygiene) im Headless-Browser aus und zeigt Scores,
-      Note (A–F), Kennzahlen sowie Findings mit CSS-Selektoren an.
+      Note (A–F), Kennzahlen sowie Findings mit CSS-Selektoren an. Mit
+      --min-score / --strict Exit-Code 1 bei Unterschreitung oder Konsolenfehlern.
 
   zenit-ops mcp [--workspace <pfad>]
-      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (68 Tools für
+      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (75 Tools für
       Code-Graph & Graph Intelligence v2/v3/v4/v5, Git-Client, GitHub & GitLab
       Custom Instances inkl. Token-Sync & Release-Publishing, Subagent-Orchestrierung,
       Langzeit-Speicher, Handoffs, Kanban, Browser-QA & Audit, API-Studio,
@@ -811,20 +856,25 @@ Server- & Daemon-Flags:
 	return 0
 }
 
+func expandHomePath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" {
+				return home
+			}
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
+}
+
 func resolveExistingDir(raw string) (string, error) {
 	p := strings.TrimSpace(raw)
 	if p == "" {
 		p = "."
 	}
-	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			if p == "~" {
-				p = home
-			} else {
-				p = filepath.Join(home, p[2:])
-			}
-		}
-	}
+	p = expandHomePath(p)
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		return "", fmt.Errorf("ungültiger Pfad %q: %w", raw, err)
@@ -854,7 +904,7 @@ func resolveDataDir(dataDir string) string {
 }
 
 func resolveWorkspaceIdentity(dataDir, repoPath string) (wsID, wsName string) {
-	cleanRepo := filepath.Clean(repoPath)
+	cleanRepo := filepath.Clean(strings.TrimSpace(repoPath))
 
 	// Best-effort match against existing Zenit Ops config without creating config.json as a side effect.
 	cfgPath := filepath.Join(dataDir, "config.json")
@@ -881,27 +931,24 @@ func resolveWorkspaceIdentity(dataDir, repoPath string) (wsID, wsName string) {
 	}
 
 	base := filepath.Base(cleanRepo)
-	if base == "" || base == "." || base == string(filepath.Separator) {
+	if cleanRepo == "" || cleanRepo == "." || base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
 		base = "workspace"
 	}
-	return "cli-" + sanitizeWorkspaceSlug(base), base
+	return "local-" + sanitizeWorkspaceSlug(base), base
 }
 
 func sanitizeWorkspaceSlug(s string) string {
 	var b strings.Builder
-	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' {
+	for _, r := range strings.TrimSpace(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' || r == '.' {
 			b.WriteRune(r)
 		} else {
 			b.WriteByte('-')
 		}
 	}
-	slug := strings.Trim(b.String(), "-_")
+	slug := strings.Trim(b.String(), "-_.")
 	if slug == "" || slug == "." || slug == ".." {
 		return "workspace"
-	}
-	if len(slug) > 48 {
-		slug = slug[:48]
 	}
 	return slug
 }

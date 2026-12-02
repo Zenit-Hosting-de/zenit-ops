@@ -201,8 +201,62 @@ func (s *Server) handleRemoveWorktree(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
+		Path         string `json:"path"`
+		Force        bool   `json:"force"`
+		DeleteBranch bool   `json:"deleteBranch"`
+		LayerID      string `json:"layerId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	wtPath := strings.TrimSpace(body.Path)
+	if wtPath == "" {
+		writeErr(w, http.StatusBadRequest, "path is required")
+		return
+	}
+	if config.IsProtectedPath(wtPath) {
+		writeErr(w, http.StatusForbidden, config.ErrProtectedPath.Error())
+		return
+	}
+
+	matched, matchedRepo, valid := s.verifyWorkspaceWorktree(r.Context(), ws, body.LayerID, wtPath)
+	if !valid {
+		writeErr(w, http.StatusForbidden, "requested path is not a registered worktree of this workspace")
+		return
+	}
+
+	repoPath := matchedRepo
+	if strings.TrimSpace(repoPath) == "" {
+		repoPath = resolveWorktreeRepoPath(ws, body.LayerID)
+	}
+	if err := worktree.Remove(r.Context(), repoPath, matched.Path, body.Force, worktree.RemoveOptions{
+		DeleteBranch: body.DeleteBranch,
+	}); err != nil {
+		if errors.Is(err, config.ErrProtectedPath) {
+			writeErr(w, http.StatusForbidden, err.Error())
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"removed":       wtPath,
+		"branchDeleted": body.DeleteBranch && matched.Branch != "" && !matched.IsDetached,
+	})
+}
+
+func (s *Server) handleLockWorktree(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+
+	var body struct {
 		Path    string `json:"path"`
-		Force   bool   `json:"force"`
+		Reason  string `json:"reason"`
 		LayerID string `json:"layerId"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -229,7 +283,7 @@ func (s *Server) handleRemoveWorktree(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(repoPath) == "" {
 		repoPath = resolveWorktreeRepoPath(ws, body.LayerID)
 	}
-	if err := worktree.Remove(r.Context(), repoPath, matched.Path, body.Force); err != nil {
+	if err := worktree.LockWorktree(r.Context(), repoPath, matched.Path, body.Reason); err != nil {
 		if errors.Is(err, config.ErrProtectedPath) {
 			writeErr(w, http.StatusForbidden, err.Error())
 			return
@@ -239,7 +293,60 @@ func (s *Server) handleRemoveWorktree(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"removed": wtPath,
+		"locked": true,
+		"path":   matched.Path,
+		"reason": strings.TrimSpace(body.Reason),
+	})
+}
+
+func (s *Server) handleUnlockWorktree(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+
+	var body struct {
+		Path    string `json:"path"`
+		LayerID string `json:"layerId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	wtPath := strings.TrimSpace(body.Path)
+	if wtPath == "" {
+		writeErr(w, http.StatusBadRequest, "path is required")
+		return
+	}
+	if config.IsProtectedPath(wtPath) {
+		writeErr(w, http.StatusForbidden, config.ErrProtectedPath.Error())
+		return
+	}
+
+	matched, matchedRepo, valid := s.verifyWorkspaceWorktree(r.Context(), ws, body.LayerID, wtPath)
+	if !valid {
+		writeErr(w, http.StatusForbidden, "requested path is not a registered worktree of this workspace")
+		return
+	}
+
+	repoPath := matchedRepo
+	if strings.TrimSpace(repoPath) == "" {
+		repoPath = resolveWorktreeRepoPath(ws, body.LayerID)
+	}
+	if err := worktree.UnlockWorktree(r.Context(), repoPath, matched.Path); err != nil {
+		if errors.Is(err, config.ErrProtectedPath) {
+			writeErr(w, http.StatusForbidden, err.Error())
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"locked":   false,
+		"unlocked": true,
+		"path":     matched.Path,
 	})
 }
 
@@ -278,8 +385,13 @@ func (s *Server) handleMergeWorktree(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Branch  string `json:"branch"`
-		LayerID string `json:"layerId"`
+		Branch           string `json:"branch"`
+		LayerID          string `json:"layerId"`
+		Strategy         string `json:"strategy"`
+		DeleteAfterMerge bool   `json:"deleteAfterMerge"`
+		DeleteBranch     bool   `json:"deleteBranch"`
+		ForceDirtySource bool   `json:"forceDirtySource"`
+		CommitMessage    string `json:"commitMessage"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json payload")
@@ -291,7 +403,13 @@ func (s *Server) handleMergeWorktree(w http.ResponseWriter, r *http.Request) {
 	}
 
 	repoPath := resolveWorktreeRepoPath(ws, body.LayerID)
-	res, err := worktree.MergeIntoMain(r.Context(), repoPath, body.Branch)
+	res, err := worktree.MergeIntoMain(r.Context(), repoPath, body.Branch, worktree.MergeOptions{
+		Strategy:         strings.TrimSpace(body.Strategy),
+		ForceDirtySource: body.ForceDirtySource,
+		DeleteAfterMerge: body.DeleteAfterMerge,
+		DeleteBranch:     body.DeleteBranch,
+		CommitMessage:    body.CommitMessage,
+	})
 	if err != nil {
 		status := http.StatusBadRequest
 		if strings.Contains(strings.ToLower(err.Error()), "konflikt") || strings.Contains(strings.ToLower(err.Error()), "conflict") {

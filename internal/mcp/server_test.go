@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -24,8 +25,8 @@ import (
 
 func TestCatalogAndBuildInfo(t *testing.T) {
 	catalog := Catalog()
-	if len(catalog) != 68 {
-		t.Fatalf("expected 68 tools in catalog, got %d", len(catalog))
+	if len(catalog) != 75 {
+		t.Fatalf("expected 75 tools in catalog, got %d", len(catalog))
 	}
 
 	expectedTools := map[string]string{
@@ -54,6 +55,8 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 		"zenit_graph_refactor_preview": "Code-Graph",
 		"zenit_graph_benchmark":        "Code-Graph",
 		"zenit_graph_brief":            "Code-Graph",
+		"zenit_graph_api_connections":  "Code-Graph",
+		"zenit_graph_federated":        "Code-Graph",
 		"zenit_memory_search":          "Langzeit-Speicher",
 		"zenit_memory_save":            "Langzeit-Speicher",
 		"zenit_handoff_latest":         "Handoff",
@@ -74,6 +77,7 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 		"zenit_service_logs":           "DevStack",
 		"zenit_worktree_list":          "Git-Worktrees",
 		"zenit_worktree_create":        "Git-Worktrees",
+		"zenit_worktree_manage":        "Git-Worktrees",
 		"zenit_env_check":              "Secret-Hygiene",
 		"zenit_api_routes":             "API-Studio",
 		"zenit_api_request":            "API-Studio",
@@ -84,6 +88,7 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 		"zenit_subagent_result":        "Orchestrierung",
 		"zenit_subagent_cancel":        "Orchestrierung",
 		"zenit_pipeline_start":         "Orchestrierung",
+		"zenit_subagents_manage":       "Orchestrierung",
 		"zenit_forge_instances":        "GitHub & GitLab",
 		"zenit_forge_issues":           "GitHub & GitLab",
 		"zenit_forge_prs":              "GitHub & GitLab",
@@ -97,6 +102,9 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 		"zenit_git_changes":            "Git-Client",
 		"zenit_git_history":            "Git-Client",
 		"zenit_git_branch_stash":       "Git-Client",
+		"zenit_quality_run":            "Qualität & Review",
+		"zenit_diff_review":            "Qualität & Review",
+		"zenit_code_search":            "Code-Suche",
 	}
 	seen := make(map[string]bool, len(catalog))
 	for _, item := range catalog {
@@ -133,8 +141,8 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 	if len(info.Args) != 3 || info.Args[0] != "mcp" || info.Args[1] != "--workspace" || info.Args[2] != "/srv/projects/my app" {
 		t.Fatalf("unexpected args: %#v", info.Args)
 	}
-	if len(info.Tools) != 68 {
-		t.Fatalf("expected 68 tools in Info, got %d", len(info.Tools))
+	if len(info.Tools) != 75 {
+		t.Fatalf("expected 75 tools in Info, got %d", len(info.Tools))
 	}
 
 	requiredKeys := []string{"antigravity", "claude-code", "codex", "gemini-cli", "cursor"}
@@ -438,8 +446,8 @@ func TestServeStdioEndToEnd(t *testing.T) {
 	listResp := readResp()
 	listRes := listResp["result"].(map[string]any)
 	toolsSlice := listRes["tools"].([]any)
-	if len(toolsSlice) != 68 {
-		t.Fatalf("expected 68 tools from tools/list, got %d", len(toolsSlice))
+	if len(toolsSlice) != 75 {
+		t.Fatalf("expected 75 tools from tools/list, got %d", len(toolsSlice))
 	}
 	listedNames := make(map[string]bool, len(toolsSlice))
 	for _, rawTool := range toolsSlice {
@@ -837,6 +845,7 @@ func TestServeStdioBrowserToolsEndToEnd(t *testing.T) {
 	outScanner := bufio.NewScanner(outReader)
 	outScanner.Buffer(make([]byte, 0, 64*1024), maxScanToken)
 
+	var lastContent []any
 	callTool := func(id int, name string, args map[string]any) (string, bool) {
 		t.Helper()
 		params := map[string]any{"name": name}
@@ -868,6 +877,7 @@ func TestServeStdioBrowserToolsEndToEnd(t *testing.T) {
 		result := resp["result"].(map[string]any)
 		isErr := result["isError"].(bool)
 		content := result["content"].([]any)
+		lastContent = content
 		first := content[0].(map[string]any)
 		txt, _ := first["text"].(string)
 		return txt, isErr
@@ -996,6 +1006,17 @@ func TestServeStdioBrowserToolsEndToEnd(t *testing.T) {
 	}
 	if len(pngData) != shotRes.Bytes || !bytes.HasPrefix(pngData, []byte{0x89, 'P', 'N', 'G'}) {
 		t.Fatalf("saved screenshot %q is not a valid PNG (len=%d, reported=%d)", shotRes.Path, len(pngData), shotRes.Bytes)
+	}
+	if len(lastContent) < 2 {
+		t.Fatalf("expected MCP image content block alongside text metadata, got %d content items", len(lastContent))
+	}
+	imgBlock, ok := lastContent[1].(map[string]any)
+	if !ok || imgBlock["type"] != "image" || imgBlock["mimeType"] != "image/png" {
+		t.Fatalf("expected image/png content block, got %#v", lastContent[1])
+	}
+	imgB64, _ := imgBlock["data"].(string)
+	if decodedPNG, decErr := base64.StdEncoding.DecodeString(imgB64); decErr != nil || !bytes.Equal(decodedPNG, pngData) {
+		t.Fatalf("MCP image content block base64 does not match saved PNG (err=%v, len=%d vs %d)", decErr, len(decodedPNG), len(pngData))
 	}
 
 	// 7. Trigger console error + 404 network error, then inspect via zenit_browser_console
@@ -1547,8 +1568,8 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 	if native.ProtocolVersion != protocolVersion {
 		t.Fatalf("expected protocolVersion %q, got %q", protocolVersion, native.ProtocolVersion)
 	}
-	if native.ToolCount != 68 || len(native.Tools) != 68 {
-		t.Fatalf("expected 68 tools from live JSON-RPC handshake, got toolCount=%d len=%d", native.ToolCount, len(native.Tools))
+	if native.ToolCount != 75 || len(native.Tools) != 75 {
+		t.Fatalf("expected 75 tools from live JSON-RPC handshake, got toolCount=%d len=%d", native.ToolCount, len(native.Tools))
 	}
 
 	// 2. Write .agent/mcp.json with zenit-ops + a broken server + an HTTP server, and test filterIDs
@@ -1583,8 +1604,8 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 	for _, r := range allRes {
 		byID[r.ID] = r
 	}
-	if !byID["zenit-ops"].OK || byID["zenit-ops"].ToolCount != 68 {
-		t.Fatalf("expected zenit-ops OK with 68 tools, got %+v", byID["zenit-ops"])
+	if !byID["zenit-ops"].OK || byID["zenit-ops"].ToolCount != 75 {
+		t.Fatalf("expected zenit-ops OK with 75 tools, got %+v", byID["zenit-ops"])
 	}
 	if byID["missing-bin"].OK || byID["missing-bin"].Error == "" || byID["missing-bin"].Tools == nil {
 		t.Fatalf("expected missing-bin failure with non-nil Tools slice, got %+v", byID["missing-bin"])

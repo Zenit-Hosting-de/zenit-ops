@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -180,6 +181,94 @@ func (s *Server) handleTestForge(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func expandLeadingTilde(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+			if trimmed == "~" {
+				return home
+			}
+			return filepath.Join(home, trimmed[2:])
+		}
+	}
+	return trimmed
+}
+
+func (s *Server) isRestrictedPathWithAncestors(absPath string) bool {
+	if s.isRestrictedBrowsePathOrTarget(absPath) {
+		return true
+	}
+	// When the destination does not exist yet, walk up to the nearest existing
+	// ancestor and resolve symlinks so symlinks to protected paths cannot bypass checks.
+	cur := filepath.Clean(absPath)
+	var tail []string
+	for {
+		if _, err := os.Lstat(cur); err == nil {
+			if s.isRestrictedBrowsePathOrTarget(cur) {
+				return true
+			}
+			if realCur, err := filepath.EvalSymlinks(cur); err == nil {
+				parts := append([]string{realCur}, tail...)
+				if s.isRestrictedBrowsePath(filepath.Join(parts...)) {
+					return true
+				}
+			}
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+	}
+	return false
+}
+
+func (s *Server) validateCloneDestination(targetDir, folderName, cloneURL string) (int, string) {
+	td := strings.TrimSpace(targetDir)
+	if td == "" {
+		return http.StatusBadRequest, "targetDir is required"
+	}
+	if strings.ContainsRune(td, 0) {
+		return http.StatusBadRequest, "invalid targetDir"
+	}
+	fn := strings.TrimSpace(folderName)
+	if strings.ContainsRune(fn, 0) {
+		return http.StatusBadRequest, "invalid folderName"
+	}
+
+	absTD, err := filepath.Abs(expandLeadingTilde(td))
+	if err != nil {
+		return http.StatusBadRequest, "invalid targetDir: " + err.Error()
+	}
+	if s.isRestrictedPathWithAncestors(absTD) {
+		return http.StatusForbidden, "access denied: protected destination path"
+	}
+
+	if fn != "" {
+		joined := filepath.Join(absTD, fn)
+		if s.isRestrictedPathWithAncestors(joined) {
+			return http.StatusForbidden, "access denied: protected destination path"
+		}
+		if fn == "." || fn == ".." ||
+			strings.Contains(fn, "..") ||
+			strings.Contains(fn, "/") ||
+			strings.Contains(fn, "\\") ||
+			strings.HasPrefix(fn, "-") ||
+			filepath.Clean(filepath.Dir(joined)) != filepath.Clean(absTD) {
+			return http.StatusBadRequest, "invalid folderName: path traversal is not allowed"
+		}
+	} else if parsed, parseErr := gitforge.ParseRemoteURL(strings.TrimSpace(cloneURL)); parseErr == nil && strings.TrimSpace(parsed.Repo) != "" {
+		joined := filepath.Join(absTD, strings.TrimSpace(parsed.Repo))
+		if s.isRestrictedPathWithAncestors(joined) {
+			return http.StatusForbidden, "access denied: protected destination path"
+		}
+	}
+
+	return 0, ""
+}
+
 func (s *Server) handleListForgeRepos(w http.ResponseWriter, r *http.Request) {
 	if !s.requireForge(w) {
 		return
@@ -189,8 +278,9 @@ func (s *Server) handleListForgeRepos(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "forgeId is required")
 		return
 	}
-	search := strings.TrimSpace(r.URL.Query().Get("q"))
-	limit := parseForgeIntQuery(r.URL.Query().Get("limit"), 30, 100)
+	q := r.URL.Query()
+	search := firstNonEmptyTrimmed(q.Get("q"), q.Get("search"))
+	limit := parseForgeIntQuery(q.Get("limit"), 30, 100)
 
 	client, _, err := s.deps.Forge.ClientForInstance(forgeID)
 	if err != nil {
@@ -229,6 +319,10 @@ func (s *Server) handleCloneForgeRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(body.CloneURL) == "" {
 		writeErr(w, http.StatusBadRequest, "cloneUrl is required")
+		return
+	}
+	if status, msg := s.validateCloneDestination(body.TargetDir, body.FolderName, body.CloneURL); status != 0 {
+		writeErr(w, status, msg)
 		return
 	}
 
@@ -471,6 +565,55 @@ func (s *Server) handleWorkspaceForgeCommentIssue(w http.ResponseWriter, r *http
 	})
 }
 
+func (s *Server) handleWorkspaceForgeIssueState(w http.ResponseWriter, r *http.Request) {
+	if !s.requireForge(w) {
+		return
+	}
+	number, err := parsePositivePathInt(r, "number")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var body struct {
+		LayerID    string `json:"layerId"`
+		InstanceID string `json:"instanceId"`
+		Repo       string `json:"repo"`
+		State      string `json:"state"`
+	}
+	if err := decodeForgeJSON(r, &body, false); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	var targetState string
+	switch strings.ToLower(strings.TrimSpace(body.State)) {
+	case "open", "opened", "reopen":
+		targetState = "open"
+	case "closed", "close":
+		targetState = "closed"
+	default:
+		writeErr(w, http.StatusBadRequest, "state must be open or closed")
+		return
+	}
+
+	target, ok := s.resolveWorkspaceForgeTargetWithOverrides(w, r, body.LayerID, body.InstanceID, body.Repo)
+	if !ok {
+		return
+	}
+
+	issue, err := target.client.UpdateIssueState(r.Context(), target.detected.FullPath, number, targetState)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if issue.Labels == nil {
+		issue.Labels = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"issue": issue,
+		"repo":  target.detected,
+	})
+}
+
 func (s *Server) handleWorkspaceForgePRs(w http.ResponseWriter, r *http.Request) {
 	target, ok := s.resolveWorkspaceForgeTarget(w, r)
 	if !ok {
@@ -624,6 +767,149 @@ func (s *Server) handleWorkspaceForgeCommentPR(w http.ResponseWriter, r *http.Re
 	})
 }
 
+func (s *Server) handleWorkspaceForgePRDetail(w http.ResponseWriter, r *http.Request) {
+	if !s.requireForge(w) {
+		return
+	}
+	number, err := parsePositivePathInt(r, "number")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	target, ok := s.resolveWorkspaceForgeTarget(w, r)
+	if !ok {
+		return
+	}
+
+	pr, err := target.client.GetPullRequest(r.Context(), target.detected.FullPath, number)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if pr.Labels == nil {
+		pr.Labels = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pr":   pr,
+		"repo": target.detected,
+	})
+}
+
+func (s *Server) handleWorkspaceForgePRFiles(w http.ResponseWriter, r *http.Request) {
+	if !s.requireForge(w) {
+		return
+	}
+	number, err := parsePositivePathInt(r, "number")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	target, ok := s.resolveWorkspaceForgeTarget(w, r)
+	if !ok {
+		return
+	}
+
+	files, err := target.client.ListPullRequestFiles(r.Context(), target.detected.FullPath, number)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if files == nil {
+		files = []gitforge.PRFileDiff{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"files": files,
+		"repo":  target.detected,
+	})
+}
+
+func (s *Server) handleWorkspaceForgePRComments(w http.ResponseWriter, r *http.Request) {
+	if !s.requireForge(w) {
+		return
+	}
+	number, err := parsePositivePathInt(r, "number")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	target, ok := s.resolveWorkspaceForgeTarget(w, r)
+	if !ok {
+		return
+	}
+
+	comments, err := target.client.ListPullRequestComments(r.Context(), target.detected.FullPath, number)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if comments == nil {
+		comments = []gitforge.PRComment{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"comments": comments,
+		"repo":     target.detected,
+	})
+}
+
+func (s *Server) handleWorkspaceForgePRReview(w http.ResponseWriter, r *http.Request) {
+	if !s.requireForge(w) {
+		return
+	}
+	number, err := parsePositivePathInt(r, "number")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var body struct {
+		LayerID    string                         `json:"layerId"`
+		InstanceID string                         `json:"instanceId"`
+		Repo       string                         `json:"repo"`
+		Event      string                         `json:"event"`
+		Body       string                         `json:"body"`
+		Comments   []gitforge.ReviewInlineComment `json:"comments"`
+	}
+	if err := decodeForgeJSON(r, &body, false); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	event := strings.ToUpper(strings.TrimSpace(body.Event))
+	switch event {
+	case "APPROVE", "REQUEST_CHANGES", "COMMENT":
+	default:
+		writeErr(w, http.StatusBadRequest, "event must be APPROVE, REQUEST_CHANGES, or COMMENT")
+		return
+	}
+	if event != "APPROVE" && strings.TrimSpace(body.Body) == "" && len(body.Comments) == 0 {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("body or inline comments are required for %s", event))
+		return
+	}
+	for _, ic := range body.Comments {
+		if strings.TrimSpace(ic.Path) == "" || ic.Line <= 0 || strings.TrimSpace(ic.Body) == "" {
+			writeErr(w, http.StatusBadRequest, "inline review comment requires path, positive line, and body")
+			return
+		}
+	}
+
+	target, ok := s.resolveWorkspaceForgeTargetWithOverrides(w, r, body.LayerID, body.InstanceID, body.Repo)
+	if !ok {
+		return
+	}
+
+	review, err := target.client.SubmitPullRequestReview(r.Context(), target.detected.FullPath, number, gitforge.SubmitReviewRequest{
+		Event:    event,
+		Body:     body.Body,
+		Comments: body.Comments,
+	})
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"review": review,
+		"repo":   target.detected,
+	})
+}
+
 func (s *Server) handleWorkspaceForgePipelines(w http.ResponseWriter, r *http.Request) {
 	target, ok := s.resolveWorkspaceForgeTarget(w, r)
 	if !ok {
@@ -698,6 +984,69 @@ func (s *Server) handleWorkspaceForgePipelineRetry(w http.ResponseWriter, r *htt
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"retried": true,
+	})
+}
+
+func (s *Server) handleWorkspaceForgeJobLog(w http.ResponseWriter, r *http.Request) {
+	if !s.requireForge(w) {
+		return
+	}
+	jobID := strings.TrimSpace(r.PathValue("jobId"))
+	if jobID == "" {
+		writeErr(w, http.StatusBadRequest, "jobId is required")
+		return
+	}
+	target, ok := s.resolveWorkspaceForgeTarget(w, r)
+	if !ok {
+		return
+	}
+
+	jobLog, err := target.client.GetPipelineJobLog(r.Context(), target.detected.FullPath, jobID)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Repo gitforge.DetectedForgeRepo `json:"repo"`
+		gitforge.CIJobLog
+	}{
+		Repo:     target.detected,
+		CIJobLog: jobLog,
+	})
+}
+
+func (s *Server) handleWorkspaceForgeCancelPipeline(w http.ResponseWriter, r *http.Request) {
+	if !s.requireForge(w) {
+		return
+	}
+	pid := strings.TrimSpace(r.PathValue("pipelineId"))
+	if pid == "" {
+		writeErr(w, http.StatusBadRequest, "pipelineId is required")
+		return
+	}
+	var body struct {
+		LayerID    string `json:"layerId"`
+		InstanceID string `json:"instanceId"`
+		Repo       string `json:"repo"`
+	}
+	if err := decodeForgeJSON(r, &body, true); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+
+	target, ok := s.resolveWorkspaceForgeTargetWithOverrides(w, r, body.LayerID, body.InstanceID, body.Repo)
+	if !ok {
+		return
+	}
+
+	if err := target.client.CancelPipeline(r.Context(), target.detected.FullPath, pid); err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"canceled":   true,
+		"pipelineId": pid,
+		"repo":       target.detected,
 	})
 }
 

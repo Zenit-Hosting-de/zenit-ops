@@ -21,12 +21,12 @@ func (s *Server) toolGraphGQL(rawArgs json.RawMessage) callToolResult {
 		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_graph_gql: %v", err))
 	}
 
-	g, err := s.loadGraphV2()
+	g, idx, err := s.loadGraphV2Indexed()
 	if err != nil {
 		return toolError(err.Error())
 	}
 
-	res := codegraph.ExecuteGQL(g, nil, strings.TrimSpace(args.Query))
+	res := codegraph.ExecuteGQL(g, idx, strings.TrimSpace(args.Query))
 	if res.ParsedTerms == nil {
 		res.ParsedTerms = []string{}
 	}
@@ -97,12 +97,12 @@ func (s *Server) toolGraphPlan(rawArgs json.RawMessage) callToolResult {
 		}
 	}
 
-	g, err := s.loadGraphV2()
+	g, idx, err := s.loadGraphV2Indexed()
 	if err != nil {
 		return toolError(err.Error())
 	}
 
-	plan := codegraph.PlanTaskFromGraph(g, nil, s.workspacePath, task, focusFiles, args.MaxSteps)
+	plan := codegraph.PlanTaskFromGraph(g, idx, s.workspacePath, task, focusFiles, args.MaxSteps)
 	if plan.Steps == nil {
 		plan.Steps = []codegraph.TaskPlanStep{}
 	}
@@ -133,7 +133,7 @@ func (s *Server) toolGraphAlerts(rawArgs json.RawMessage) callToolResult {
 		return toolError(err.Error())
 	}
 
-	eng := codegraph.NewEngine(nil, nil)
+	eng := s.ensureGraphEngine()
 	if args.Refresh {
 		if _, err := eng.Rebuild(s.workspacePath); err != nil {
 			return toolError(fmt.Sprintf("Code-Graph konnte nicht neu aufgebaut werden: %v", err))
@@ -176,12 +176,12 @@ func (s *Server) toolGraphCallchain(rawArgs json.RawMessage) callToolResult {
 		return toolError("Parameter 'maxHops' darf nicht negativ sein.")
 	}
 
-	g, err := s.loadGraphV2()
+	g, idx, err := s.loadGraphV2Indexed()
 	if err != nil {
 		return toolError(err.Error())
 	}
 
-	report := codegraph.TraceCallChains(g, nil, from, to, args.MaxPaths, args.MaxHops)
+	report := codegraph.TraceCallChains(g, idx, from, to, args.MaxPaths, args.MaxHops)
 	if report.Paths == nil {
 		report.Paths = []codegraph.CallChainPath{}
 	}

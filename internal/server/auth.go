@@ -301,18 +301,92 @@ func (a *Authenticator) WriteRateLimited(w http.ResponseWriter, retryAfter time.
 // IsLocalRequest returns true only when the TCP peer is a loopback address (127.0.0.1 / ::1)
 // and no reverse-proxy forwarding headers are present.
 func IsLocalRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
 	if strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" ||
 		strings.TrimSpace(r.Header.Get("X-Real-IP")) != "" ||
 		strings.TrimSpace(r.Header.Get("Forwarded")) != "" {
 		return false
 	}
-	host := strings.TrimSpace(r.RemoteAddr)
+	return isLoopbackRemoteAddr(r.RemoteAddr)
+}
+
+func isLoopbackRemoteAddr(remoteAddr string) bool {
+	host := strings.TrimSpace(remoteAddr)
+	if host == "" {
+		return false
+	}
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
 	host = strings.Trim(host, "[]")
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+func isTrustedReverseProxy(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if isLoopbackRemoteAddr(r.RemoteAddr) {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ZENIT_TRUST_PROXY"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func firstForwardedValue(raw string) string {
+	val := strings.TrimSpace(raw)
+	if val == "" {
+		return ""
+	}
+	if idx := strings.IndexByte(val, ','); idx >= 0 {
+		val = strings.TrimSpace(val[:idx])
+	}
+	return val
+}
+
+func forwardedProto(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	proto := strings.ToLower(firstForwardedValue(r.Header.Get("X-Forwarded-Proto")))
+	if proto == "http" || proto == "https" {
+		return proto
+	}
+	return ""
+}
+
+func parseValidForwardedHost(raw string, isTLS bool) (host, port string, ok bool) {
+	val := firstForwardedValue(raw)
+	if val == "" || strings.ContainsAny(val, " \t\r\n/\\@?#") {
+		return "", "", false
+	}
+	scheme := "http"
+	if isTLS {
+		scheme = "https"
+	}
+	u, err := url.Parse(scheme + "://" + val)
+	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
+		return "", "", false
+	}
+	h := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if h == "" {
+		return "", "", false
+	}
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return "", "", false
+		}
+		return h, p, true
+	}
+	return h, effectivePort(scheme, ""), true
 }
 
 // Verify checks whether candidate matches the configured token using constant-time comparison.
@@ -428,13 +502,29 @@ func isAllowedOriginWithConfig(r *http.Request, origin string, configuredPort in
 	}
 	originPort := effectivePort(scheme, u.Port())
 
-	// 1. Exact host:port match with r.Host (same-origin).
+	trustedProxy := isTrustedReverseProxy(r)
+	fwdProto := ""
+	if trustedProxy {
+		fwdProto = forwardedProto(r)
+	}
+	reqIsTLS := r != nil && (r.TLS != nil || fwdProto == "https")
+	schemeMatchesForwarded := fwdProto == "" || scheme == fwdProto
+
+	// 1. Exact host:port match with r.Host (same-origin), honoring X-Forwarded-Proto
+	//    (and X-Forwarded-Host when valid) for trusted TLS-terminating reverse proxies.
 	var reqHost, reqPort string
 	var hasExplicitReqPort bool
 	if r != nil && strings.TrimSpace(r.Host) != "" {
-		reqHost, reqPort, hasExplicitReqPort = parseHostPort(r.Host, r.TLS != nil)
-		if reqHost != "" && originHost == reqHost && originPort == reqPort {
+		reqHost, reqPort, hasExplicitReqPort = parseHostPort(r.Host, reqIsTLS)
+		if reqHost != "" && originHost == reqHost && originPort == reqPort && schemeMatchesForwarded {
 			return true
+		}
+	}
+	if trustedProxy && r != nil {
+		if fwdHost, fwdPort, ok := parseValidForwardedHost(r.Header.Get("X-Forwarded-Host"), reqIsTLS); ok {
+			if originHost == fwdHost && originPort == fwdPort && schemeMatchesForwarded {
+				return true
+			}
 		}
 	}
 

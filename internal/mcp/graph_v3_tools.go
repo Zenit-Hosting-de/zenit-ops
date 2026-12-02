@@ -66,12 +66,12 @@ func (s *Server) toolGraphSubgraph(rawArgs json.RawMessage) callToolResult {
 		}
 	}
 
-	g, err := s.loadGraphV2()
+	g, idx, err := s.loadGraphV2Indexed()
 	if err != nil {
 		return toolError(err.Error())
 	}
 
-	res := codegraph.ExtractSubgraph(g, nil, codegraph.SubgraphRequest{
+	res := codegraph.ExtractSubgraph(g, idx, codegraph.SubgraphRequest{
 		Seeds:     seeds,
 		Direction: direction,
 		MaxHops:   args.MaxHops,

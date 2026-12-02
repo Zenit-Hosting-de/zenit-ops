@@ -7,6 +7,9 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -203,6 +206,131 @@ func isBrowserUnavailableErr(err error) bool {
 		strings.Contains(msg, "browser manager is nil")
 }
 
+var (
+	reAPIStudioTemplateVar = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*\}\}`)
+	reAPIStudioDotEnvKey   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+)
+
+func (s *Server) inferLiveDevStackBaseURL(ws config.Workspace) string {
+	if s == nil || s.deps.DevStack == nil {
+		return ""
+	}
+	snap := s.deps.DevStack.Snapshot(ws)
+	bestURL := ""
+	bestScore := -1
+	for _, rt := range snap.Services {
+		status := strings.ToLower(strings.TrimSpace(rt.Status))
+		if status != "running" && status != "healthy" {
+			continue
+		}
+		cat := strings.ToLower(strings.TrimSpace(rt.Spec.Category))
+		candidate := ""
+		if h := strings.TrimSpace(rt.Spec.HealthURL); h != "" {
+			if u, err := url.Parse(h); err == nil && (strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")) && strings.TrimSpace(u.Host) != "" {
+				candidate = strings.ToLower(u.Scheme) + "://" + u.Host
+			}
+		}
+		if candidate == "" && rt.Spec.Port > 0 && cat != "database" {
+			candidate = fmt.Sprintf("http://127.0.0.1:%d", rt.Spec.Port)
+		}
+		if candidate == "" {
+			continue
+		}
+		score := 10
+		switch cat {
+		case "backend":
+			score = 30
+		case "custom":
+			score = 20
+		case "frontend":
+			score = 15
+		case "database":
+			score = 5
+		}
+		if status == "healthy" {
+			score += 2
+		}
+		if score > bestScore {
+			bestScore = score
+			bestURL = candidate
+		}
+	}
+	return bestURL
+}
+
+func loadAPIStudioDotEnvPreviewVars(wsPath string) map[string]string {
+	out := make(map[string]string)
+	wsPath = strings.TrimSpace(wsPath)
+	if wsPath == "" {
+		return out
+	}
+	for _, fname := range []string{".env", ".env.local"} {
+		raw, err := os.ReadFile(filepath.Join(wsPath, fname))
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		content := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		for _, rawLine := range strings.Split(content, "\n") {
+			line := strings.TrimSpace(rawLine)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			if strings.HasPrefix(line, "export ") {
+				line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+			}
+			eqIdx := strings.IndexByte(line, '=')
+			if eqIdx <= 0 {
+				continue
+			}
+			key := strings.TrimSpace(line[:eqIdx])
+			if !reAPIStudioDotEnvKey.MatchString(key) {
+				continue
+			}
+			val := strings.TrimSpace(line[eqIdx+1:])
+			if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+				val = val[1 : len(val)-1]
+			} else {
+				for i := 0; i < len(val); i++ {
+					if val[i] == '#' && i > 0 && (val[i-1] == ' ' || val[i-1] == '\t') {
+						val = strings.TrimSpace(val[:i])
+						break
+					}
+				}
+			}
+			out[key] = val
+		}
+	}
+	return out
+}
+
+func resolveAPIStudioCandidateURL(ws config.Workspace, store *apistudio.Store, rawURL, envID string, reqVars map[string]string) string {
+	if !strings.Contains(rawURL, "{{") {
+		return rawURL
+	}
+	merged := loadAPIStudioDotEnvPreviewVars(ws.Path)
+	if envID != "" && store != nil {
+		for k, v := range store.ResolveEnvironmentVariables(ws.ID, envID) {
+			merged[k] = v
+		}
+	}
+	for k, v := range reqVars {
+		merged[k] = v
+	}
+	if len(merged) == 0 {
+		return rawURL
+	}
+	return strings.TrimSpace(reAPIStudioTemplateVar.ReplaceAllStringFunc(rawURL, func(match string) string {
+		m := reAPIStudioTemplateVar.FindStringSubmatch(match)
+		if len(m) < 2 {
+			return match
+		}
+		if val, ok := merged[m[1]]; ok {
+			return val
+		}
+		return match
+	}))
+}
+
 func (s *Server) handleAPIStudioState(w http.ResponseWriter, r *http.Request) {
 	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
 	if !ok {
@@ -210,8 +338,16 @@ func (s *Server) handleAPIStudioState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	baseURLHint := s.inferLiveDevStackBaseURL(ws)
+	if baseURLHint == "" {
+		baseURLHint = apistudio.InferBaseURL(ws)
+	}
+
 	store := s.apiStudioStore()
-	state := store.State(ws, apistudio.InferBaseURL(ws))
+	state := store.State(ws, baseURLHint)
+	if state.Environments == nil {
+		state.Environments = []apistudio.APIEnvironment{}
+	}
 	writeJSON(w, http.StatusOK, state)
 }
 
@@ -223,14 +359,19 @@ func (s *Server) handleAPIStudioExecute(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var body struct {
-		Name          string                    `json:"name,omitempty"`
-		Method        string                    `json:"method"`
-		URL           string                    `json:"url"`
-		Headers       map[string]string         `json:"headers,omitempty"`
-		Body          string                    `json:"body,omitempty"`
-		TimeoutMs     int                       `json:"timeoutMs,omitempty"`
-		Assertions    []apistudio.AssertionSpec `json:"assertions,omitempty"`
-		SaveToHistory *bool                     `json:"saveToHistory,omitempty"`
+		Name            string                    `json:"name,omitempty"`
+		Method          string                    `json:"method"`
+		URL             string                    `json:"url"`
+		Headers         map[string]string         `json:"headers,omitempty"`
+		QueryParams     map[string]string         `json:"queryParams,omitempty"`
+		Body            string                    `json:"body,omitempty"`
+		TimeoutMs       int                       `json:"timeoutMs,omitempty"`
+		Assertions      []apistudio.AssertionSpec `json:"assertions,omitempty"`
+		SaveToHistory   *bool                     `json:"saveToHistory,omitempty"`
+		EnvironmentID   string                    `json:"environmentId,omitempty"`
+		Auth            *apistudio.APIAuthConfig  `json:"auth,omitempty"`
+		FollowRedirects *bool                     `json:"followRedirects,omitempty"`
+		Variables       map[string]string         `json:"variables,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json payload")
@@ -242,7 +383,10 @@ func (s *Server) handleAPIStudioExecute(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, "url is required")
 		return
 	}
-	if err := s.validateSSRFTargetURL(r, rawURL); err != nil {
+
+	store := s.apiStudioStore()
+	candidateURL := resolveAPIStudioCandidateURL(ws, store, rawURL, strings.TrimSpace(body.EnvironmentID), body.Variables)
+	if err := s.validateSSRFTargetURL(r, candidateURL); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -258,23 +402,131 @@ func (s *Server) handleAPIStudioExecute(w http.ResponseWriter, r *http.Request) 
 	}
 
 	req := apistudio.ExecuteRequest{
-		Name:       body.Name,
-		Method:     method,
-		URL:        rawURL,
-		Headers:    body.Headers,
-		Body:       body.Body,
-		TimeoutMs:  body.TimeoutMs,
-		Assertions: body.Assertions,
-		SaveToHist: saveToHist,
+		Name:            body.Name,
+		Method:          method,
+		URL:             rawURL,
+		Headers:         body.Headers,
+		QueryParams:     body.QueryParams,
+		Body:            body.Body,
+		TimeoutMs:       body.TimeoutMs,
+		Assertions:      body.Assertions,
+		SaveToHist:      saveToHist,
+		EnvironmentID:   strings.TrimSpace(body.EnvironmentID),
+		Auth:            body.Auth,
+		FollowRedirects: body.FollowRedirects,
+		Variables:       body.Variables,
 	}
 
-	// WebUI allows testing both local and staging/remote URLs (localOnly = false).
-	resp := apistudio.Execute(r.Context(), req, false)
+	// WebUI allows testing both local and staging/remote URLs (localOnly = false),
+	// resolving workspace .env fallback + selected API Studio environment + Auth + FollowRedirects.
+	resp := store.Execute(r.Context(), ws, req, false)
 	if saveToHist {
-		_ = s.apiStudioStore().AppendHistory(ws.ID, resp)
+		_ = store.AppendHistory(ws.ID, resp)
 	}
 
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleAPIStudioListEnvs(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+
+	envs := s.apiStudioStore().ListEnvironments(ws.ID)
+	if envs == nil {
+		envs = []apistudio.APIEnvironment{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"environments": envs,
+	})
+}
+
+func (s *Server) handleAPIStudioSaveEnv(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+
+	var env apistudio.APIEnvironment
+	if err := json.NewDecoder(r.Body).Decode(&env); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	if strings.TrimSpace(env.ID) == "" {
+		if pathID := strings.TrimSpace(r.PathValue("envId")); pathID != "" {
+			env.ID = pathID
+		} else if pathID := strings.TrimSpace(r.PathValue("environmentId")); pathID != "" {
+			env.ID = pathID
+		}
+	}
+
+	saved, err := s.apiStudioStore().SaveEnvironment(ws.ID, env)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	status := http.StatusCreated
+	if r.Method == http.MethodPut {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, map[string]any{
+		"environment": saved,
+	})
+}
+
+func (s *Server) handleAPIStudioDeleteEnv(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+
+	envID := strings.TrimSpace(r.PathValue("envId"))
+	if envID == "" {
+		envID = strings.TrimSpace(r.PathValue("environmentId"))
+	}
+	if envID == "" {
+		writeErr(w, http.StatusBadRequest, "envId is required")
+		return
+	}
+
+	if err := s.apiStudioStore().DeleteEnvironment(ws.ID, envID); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "not found") {
+			writeErr(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted": envID,
+	})
+}
+
+func (s *Server) handleAPIStudioExportCURL(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.deps.Store.GetWorkspace(r.PathValue("id")); !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+
+	var req apistudio.ExecuteRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	if strings.TrimSpace(req.URL) == "" {
+		writeErr(w, http.StatusBadRequest, "url is required")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"curl": apistudio.ExportCURL(req),
+	})
 }
 
 func (s *Server) handleAPIStudioSaveRequest(w http.ResponseWriter, r *http.Request) {
@@ -591,6 +843,15 @@ func (s *Server) handleSnapshotImport(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json payload")
 		return
+	}
+	if !req.ImportLayers && parseDevOpsBoolQuery(r.URL.Query().Get("importLayers")) {
+		req.ImportLayers = true
+	}
+	if !req.ImportMetadata && parseDevOpsBoolQuery(r.URL.Query().Get("importMetadata")) {
+		req.ImportMetadata = true
+	}
+	if !req.DryRun && parseDevOpsBoolQuery(r.URL.Query().Get("dryRun")) {
+		req.DryRun = true
 	}
 
 	res, err := snapshot.ImportWorkspace(ws, req, s.deps.Store, s.deps.Memory, s.deps.DevStack, s.apiStudioStore())

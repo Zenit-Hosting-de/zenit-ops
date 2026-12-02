@@ -49,37 +49,74 @@ func (s *Server) validateGraphWorkspace() error {
 	return nil
 }
 
-func ensureGraphPageRank(g *codegraph.CodeGraphSummary) {
+func graphHasPageRank(g *codegraph.CodeGraphSummary) bool {
 	if g == nil || len(g.Nodes) == 0 {
-		return
+		return true
 	}
 	for _, n := range g.Nodes {
 		if n.PageRank > 0 {
-			return
+			return true
 		}
 	}
+	return false
+}
+
+func ensureGraphPageRank(g *codegraph.CodeGraphSummary) {
+	if graphHasPageRank(g) {
+		return
+	}
 	codegraph.ComputePageRank(g, 0, 0)
+}
+
+func (s *Server) ensureGraphEnriched(rootPath string, g *codegraph.CodeGraphSummary) {
+	if g == nil {
+		return
+	}
+	s.graphEnrichMu.Lock()
+	defer s.graphEnrichMu.Unlock()
+	if !graphHasPageRank(g) {
+		codegraph.ComputePageRank(g, 0, 0)
+	}
+	if g.Analytics == nil {
+		intel := codegraph.CollectGitIntel(rootPath, graphV2GitCommitWindow)
+		hotspots, coChanges := codegraph.ApplyGitIntel(g, intel)
+		g.Analytics = codegraph.AnalyzeArchitecture(g, hotspots, coChanges)
+	}
+}
+
+func (s *Server) loadGraphForPath(rootPath string) (*codegraph.CodeGraphSummary, error) {
+	cleanRoot := strings.TrimSpace(rootPath)
+	if cleanRoot == "" {
+		return nil, fmt.Errorf("Kein Workspace-Pfad konfiguriert.")
+	}
+	if isProtectedPath(cleanRoot) {
+		return nil, fmt.Errorf("Geschützter Pfad darf nicht analysiert werden.")
+	}
+	g, err := s.ensureGraphEngine().Get(cleanRoot)
+	if err != nil {
+		return nil, fmt.Errorf("Code-Graph konnte nicht geladen werden: %v", err)
+	}
+	s.ensureGraphEnriched(cleanRoot, g)
+	return g, nil
 }
 
 func (s *Server) loadGraphV2() (*codegraph.CodeGraphSummary, error) {
 	if err := s.validateGraphWorkspace(); err != nil {
 		return nil, err
 	}
+	return s.loadGraphForPath(s.workspacePath)
+}
 
-	g, err := codegraph.LoadOrBuild(s.workspacePath)
+func (s *Server) loadGraphV2Indexed() (*codegraph.CodeGraphSummary, *codegraph.GraphIndex, error) {
+	if err := s.validateGraphWorkspace(); err != nil {
+		return nil, nil, err
+	}
+	g, idx, err := s.ensureGraphEngine().GetIndexed(s.workspacePath)
 	if err != nil {
-		return nil, fmt.Errorf("Code-Graph konnte nicht geladen werden: %v", err)
+		return nil, nil, fmt.Errorf("Code-Graph konnte nicht geladen werden: %v", err)
 	}
-
-	ensureGraphPageRank(g)
-
-	if g.Analytics == nil {
-		intel := codegraph.CollectGitIntel(s.workspacePath, graphV2GitCommitWindow)
-		hotspots, coChanges := codegraph.ApplyGitIntel(g, intel)
-		g.Analytics = codegraph.AnalyzeArchitecture(g, hotspots, coChanges)
-	}
-
-	return g, nil
+	s.ensureGraphEnriched(s.workspacePath, g)
+	return g, idx, nil
 }
 
 func (s *Server) toolGraphImpact(rawArgs json.RawMessage) callToolResult {
@@ -257,12 +294,12 @@ func (s *Server) toolGraphSymbol(rawArgs json.RawMessage) callToolResult {
 		return toolError("Parameter 'symbol' ist erforderlich.")
 	}
 
-	g, err := s.loadGraphV2()
+	_, idx, err := s.loadGraphV2Indexed()
 	if err != nil {
 		return toolError(err.Error())
 	}
 
-	res := codegraph.BuildIndex(g).LookupSymbol(symbol)
+	res := idx.LookupSymbol(symbol)
 	return toolSuccessJSON(res)
 }
 
@@ -277,18 +314,20 @@ func (s *Server) toolGraphHotspots(rawArgs json.RawMessage) callToolResult {
 		return toolError("Parameter 'limit' darf nicht negativ sein.")
 	}
 
-	if err := s.validateGraphWorkspace(); err != nil {
+	g, err := s.loadGraphV2()
+	if err != nil {
 		return toolError(err.Error())
 	}
 
-	g, err := codegraph.LoadOrBuild(s.workspacePath)
-	if err != nil {
-		return toolError(fmt.Sprintf("Code-Graph konnte nicht geladen werden: %v", err))
+	// Clone graph nodes before ApplyGitIntel so concurrent callers never race on cached Engine data.
+	gCopy := *g
+	if len(g.Nodes) > 0 {
+		gCopy.Nodes = make([]codegraph.GraphNode, len(g.Nodes))
+		copy(gCopy.Nodes, g.Nodes)
 	}
-	ensureGraphPageRank(g)
 
 	intel := codegraph.CollectGitIntel(s.workspacePath, graphV2GitCommitWindow)
-	hotspots, coChanges := codegraph.ApplyGitIntel(g, intel)
+	hotspots, coChanges := codegraph.ApplyGitIntel(&gCopy, intel)
 
 	if len(hotspots) == 0 && g.Analytics != nil && len(g.Analytics.Hotspots) > 0 {
 		hotspots = make([]codegraph.GitHotspot, len(g.Analytics.Hotspots))

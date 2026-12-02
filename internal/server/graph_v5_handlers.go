@@ -250,9 +250,17 @@ func (s *Server) handleGraphBrief(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rawWrite := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("write")))
-	shouldWrite := rawWrite == "true" || rawWrite == "1"
+	shouldWrite := rawWrite == "true" || rawWrite == "1" || rawWrite == "yes"
 
 	layerID := strings.TrimSpace(r.URL.Query().Get("layer"))
+	if layerID == "" {
+		layerID = strings.TrimSpace(r.URL.Query().Get("layerId"))
+	}
+	if strings.EqualFold(layerID, "root") {
+		if _, found := findLayer(ws, layerID); !found {
+			layerID = ""
+		}
+	}
 	rootPath, err := resolveGraphRepoPath(ws, layerID)
 	if err != nil {
 		writeGraphLoadErr(w, err)
@@ -281,4 +289,3 @@ func (s *Server) handleGraphBrief(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, report)
 }
-

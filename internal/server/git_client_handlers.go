@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -113,22 +114,22 @@ func (s *Server) handleGitCloneAdvanced(w http.ResponseWriter, r *http.Request) 
 	if !s.requireForge(w) {
 		return
 	}
-	var req gitops.AdvancedCloneRequest
-	if err := decodeForgeJSON(r, &req, false); err != nil {
+	var body struct {
+		gitops.AdvancedCloneRequest
+		Group string `json:"group"`
+	}
+	if err := decodeForgeJSON(r, &body, false); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json payload")
 		return
 	}
+	req := body.AdvancedCloneRequest
 	if strings.TrimSpace(req.CloneURL) == "" {
 		writeErr(w, http.StatusBadRequest, "cloneUrl is required")
 		return
 	}
-	if td := strings.TrimSpace(req.TargetDir); td != "" {
-		if absTD, err := filepath.Abs(td); err == nil {
-			if s.isRestrictedBrowsePathOrTarget(absTD) || (strings.TrimSpace(req.FolderName) != "" && s.isRestrictedBrowsePathOrTarget(filepath.Join(absTD, req.FolderName))) {
-				writeErr(w, http.StatusForbidden, "access denied: protected destination path")
-				return
-			}
-		}
+	if status, msg := s.validateCloneDestination(req.TargetDir, req.FolderName, req.CloneURL); status != 0 {
+		writeErr(w, status, msg)
+		return
 	}
 
 	cloneRes, err := s.deps.Forge.CloneAdvanced(r.Context(), req)
@@ -144,7 +145,7 @@ func (s *Server) handleGitCloneAdvanced(w http.ResponseWriter, r *http.Request) 
 		if wsName == "" {
 			wsName = filepath.Base(cloneRes.RepoPath)
 		}
-		ws, wsErr := s.deps.Store.AddWorkspace(wsName, cloneRes.RepoPath, "", "")
+		ws, wsErr := s.deps.Store.AddWorkspace(wsName, cloneRes.RepoPath, strings.TrimSpace(body.Group), "")
 		if wsErr != nil {
 			wsErrMsg = wsErr.Error()
 		} else {
@@ -209,13 +210,8 @@ func (s *Server) handleGitInitRepo(w http.ResponseWriter, r *http.Request) {
 
 // --- 2. Working Tree, Staging, Diff, Commit & Conflict Resolution ---
 
-func (s *Server) handleGitClientStatus(w http.ResponseWriter, r *http.Request) {
-	target, ok := s.resolveWorkspaceGitTarget(w, r, "")
-	if !ok {
-		return
-	}
-
-	status := gitops.WorkingStatus(r.Context(), target.repoPath)
+func normalizedWorkingStatus(ctx context.Context, repoPath string) gitops.WorkingTreeStatus {
+	status := gitops.WorkingStatus(ctx, repoPath)
 	if status.Staged == nil {
 		status.Staged = []gitops.FileChange{}
 	}
@@ -231,8 +227,16 @@ func (s *Server) handleGitClientStatus(w http.ResponseWriter, r *http.Request) {
 	if status.Files == nil {
 		status.Files = []gitops.FileChange{}
 	}
+	return status
+}
 
-	writeJSON(w, http.StatusOK, status)
+func (s *Server) handleGitClientStatus(w http.ResponseWriter, r *http.Request) {
+	target, ok := s.resolveWorkspaceGitTarget(w, r, "")
+	if !ok {
+		return
+	}
+
+	writeJSON(w, http.StatusOK, normalizedWorkingStatus(r.Context(), target.repoPath))
 }
 
 func (s *Server) handleGitClientFileDiff(w http.ResponseWriter, r *http.Request) {
@@ -317,6 +321,52 @@ func (s *Server) handleGitClientDiscard(w http.ResponseWriter, r *http.Request) 
 
 	res, err := gitops.DiscardFiles(r.Context(), target.repoPath, body.Paths, body.IncludeUntracked)
 	writeGitActionResult(w, "discard", res, err)
+}
+
+func (s *Server) handleGitClientPatchOp(w http.ResponseWriter, r *http.Request, action string, applyFn func(ctx context.Context, repoDir, patch string) error) {
+	var body struct {
+		LayerID string `json:"layerId"`
+		Patch   string `json:"patch"`
+	}
+	if err := decodeForgeJSON(r, &body, false); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	if strings.TrimSpace(body.Patch) == "" {
+		writeErr(w, http.StatusBadRequest, "patch is required")
+		return
+	}
+	target, ok := s.resolveWorkspaceGitTarget(w, r, body.LayerID)
+	if !ok {
+		return
+	}
+
+	if err := applyFn(r.Context(), target.repoPath, body.Patch); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"action":  action,
+		"success": true,
+		"status":  normalizedWorkingStatus(r.Context(), target.repoPath),
+	})
+}
+
+func (s *Server) handleGitClientStagePatch(w http.ResponseWriter, r *http.Request) {
+	s.handleGitClientPatchOp(w, r, "stage-patch", func(ctx context.Context, repoDir, patch string) error {
+		return gitops.ApplyPatchToIndex(ctx, repoDir, patch, false)
+	})
+}
+
+func (s *Server) handleGitClientUnstagePatch(w http.ResponseWriter, r *http.Request) {
+	s.handleGitClientPatchOp(w, r, "unstage-patch", func(ctx context.Context, repoDir, patch string) error {
+		return gitops.ApplyPatchToIndex(ctx, repoDir, patch, true)
+	})
+}
+
+func (s *Server) handleGitClientDiscardPatch(w http.ResponseWriter, r *http.Request) {
+	s.handleGitClientPatchOp(w, r, "discard-patch", gitops.DiscardPatch)
 }
 
 func (s *Server) handleGitClientCommit(w http.ResponseWriter, r *http.Request) {
@@ -444,6 +494,70 @@ func (s *Server) handleGitClientResolveConflict(w http.ResponseWriter, r *http.R
 	writeGitActionResult(w, "resolve-conflict", res, err)
 }
 
+func (s *Server) handleGitClientConflictDetail(w http.ResponseWriter, r *http.Request) {
+	target, ok := s.resolveWorkspaceGitTarget(w, r, "")
+	if !ok {
+		return
+	}
+
+	q := r.URL.Query()
+	relPath := firstNonEmptyTrimmed(q.Get("path"), q.Get("file"))
+	if relPath == "" {
+		writeErr(w, http.StatusBadRequest, "path is required")
+		return
+	}
+
+	detail, err := gitops.GetConflictDetails(r.Context(), target.repoPath, relPath)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, struct {
+		gitops.ConflictDetail
+		Current string `json:"current"`
+	}{
+		ConflictDetail: detail,
+		Current:        detail.Working,
+	})
+}
+
+func (s *Server) handleGitClientSaveConflict(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		LayerID string `json:"layerId"`
+		Path    string `json:"path"`
+		Content string `json:"content"`
+		Stage   bool   `json:"stage"`
+	}
+	if err := decodeForgeJSON(r, &body, false); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	relPath := strings.TrimSpace(body.Path)
+	if relPath == "" {
+		writeErr(w, http.StatusBadRequest, "path is required")
+		return
+	}
+
+	target, ok := s.resolveWorkspaceGitTarget(w, r, body.LayerID)
+	if !ok {
+		return
+	}
+
+	if err := gitops.SaveConflictResolution(r.Context(), target.repoPath, relPath, body.Content, body.Stage); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"action":  "save-conflict",
+		"success": true,
+		"path":    relPath,
+		"staged":  body.Stage,
+		"status":  normalizedWorkingStatus(r.Context(), target.repoPath),
+	})
+}
+
 // --- 3. Commit History, Inspection & Rewrite Operations ---
 
 func (s *Server) handleGitClientLog(w http.ResponseWriter, r *http.Request) {
@@ -502,6 +616,66 @@ func (s *Server) handleGitClientCommitDetail(w http.ResponseWriter, r *http.Requ
 	}
 
 	writeJSON(w, http.StatusOK, detail)
+}
+
+func (s *Server) handleGitClientBlame(w http.ResponseWriter, r *http.Request) {
+	target, ok := s.resolveWorkspaceGitTarget(w, r, "")
+	if !ok {
+		return
+	}
+
+	q := r.URL.Query()
+	relPath := firstNonEmptyTrimmed(q.Get("path"), q.Get("file"))
+	if relPath == "" {
+		writeErr(w, http.StatusBadRequest, "path is required")
+		return
+	}
+	maxLines := parseForgeIntQuery(q.Get("maxLines"), 2000, 20000)
+
+	lines, err := gitops.BlameFile(r.Context(), target.repoPath, relPath, maxLines)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if lines == nil {
+		lines = []gitops.BlameLine{}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":  relPath,
+		"lines": lines,
+	})
+}
+
+func (s *Server) handleGitClientFileAtCommit(w http.ResponseWriter, r *http.Request) {
+	target, ok := s.resolveWorkspaceGitTarget(w, r, "")
+	if !ok {
+		return
+	}
+
+	q := r.URL.Query()
+	sha := firstNonEmptyTrimmed(q.Get("sha"), q.Get("ref"), r.PathValue("sha"))
+	if sha == "" {
+		writeErr(w, http.StatusBadRequest, "sha is required")
+		return
+	}
+	relPath := firstNonEmptyTrimmed(q.Get("path"), q.Get("file"))
+	if relPath == "" {
+		writeErr(w, http.StatusBadRequest, "path is required")
+		return
+	}
+
+	content, err := gitops.FileAtCommit(r.Context(), target.repoPath, sha, relPath)
+	if err != nil {
+		writeErr(w, forgeErrorStatus(err, http.StatusBadRequest), err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sha":     sha,
+		"path":    relPath,
+		"content": content,
+	})
 }
 
 func (s *Server) handleGitClientCherryPick(w http.ResponseWriter, r *http.Request) {
