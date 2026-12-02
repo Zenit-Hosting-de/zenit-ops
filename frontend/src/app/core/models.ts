@@ -247,6 +247,47 @@ export interface LayerExecution {
   reviewFindings?: DiffFinding[];
   missingOutcomeMarker?: boolean;
   prUrl?: string;
+  lastActivityAt?: string;
+  lastActivityMsg?: string;
+  eventCount?: number;
+  toolCallCount?: number;
+  liveChangedFiles?: string[];
+}
+
+export interface LiveFileChange {
+  status: string;
+  path: string;
+}
+
+export interface LiveLayerSnapshot {
+  layerId: string;
+  layerName: string;
+  status: LayerState;
+  provider: string;
+  model?: string;
+  effort?: string;
+  branch?: string;
+  workDir?: string;
+  elapsedSec: number;
+  idleSec: number;
+  timeoutSec?: number;
+  eventCount: number;
+  toolCallCount: number;
+  lastActivityAt?: string;
+  lastActivityMsg?: string;
+  changedFiles: LiveFileChange[];
+  recentCommits: string[];
+  outputTail: string[];
+}
+
+export interface PipelineLiveSnapshot {
+  runId: string;
+  workspaceId: string;
+  status: RunStatus;
+  runCostUsd: number;
+  updatedAt: string;
+  layers: LiveLayerSnapshot[];
+  recentEvents: BusEvent[];
 }
 
 export interface PipelineRun {
@@ -261,6 +302,7 @@ export interface PipelineRun {
   verifierAgent?: string;
   strictOutcome?: boolean;
   maxCostUsd?: number;
+  runCostUsd?: number;
   timeoutSec?: number;
   activeLayers?: string[];
   hopCount: number;

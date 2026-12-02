@@ -166,6 +166,7 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/approve", s.handleApprovePipeline)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/respond", s.handleRespondPipeline)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/retry", s.handleRetryPipeline)
+	api.HandleFunc("GET /api/workspaces/{id}/pipeline/{runId}/live", s.handleGetPipelineLive)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/abort", s.handleAbortPipeline)
 	api.HandleFunc("GET /api/workspaces/{id}/pipeline/{runId}/review", s.handleReviewPipeline)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/prs", s.handleCreateLinkedPRs)

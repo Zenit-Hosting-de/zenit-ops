@@ -51,6 +51,17 @@ func (s *Server) handleListPipelineRuns(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
 }
 
+func (s *Server) handleGetPipelineLive(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	runID := r.PathValue("runId")
+	snap, err := s.deps.Pipeline.GetLiveSnapshot(id, runID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
 func (s *Server) handleStartPipeline(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	ws, ok := s.deps.Store.GetWorkspace(id)

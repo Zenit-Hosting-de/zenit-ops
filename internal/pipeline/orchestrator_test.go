@@ -318,3 +318,40 @@ func TestRetryWithNote_ResumesPersistedFailedRunWithPriorAnswers(t *testing.T) {
 	}
 }
 
+func TestGetLiveSnapshot_ReturnsTelemetryAndOutputTail(t *testing.T) {
+	prov := &scriptedProvider{
+		handler: func(layerID string, callNum int, req providers.RunRequest) (string, error) {
+			return "Reading files...\nSTATUS: DONE\nSUMMARY: Live snapshot ok", nil
+		},
+	}
+
+	eng, ws := newTestEngine(t, []config.LayerConfig{
+		{ID: "backend", Name: "Backend", Role: "backend", Path: ".", Provider: "scripted"},
+	}, prov)
+
+	run, err := eng.StartRun(ws, StartRequest{
+		StartLayer: "backend",
+		Ticket:     "Test live telemetry snapshot",
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	_ = waitForStatus(t, eng, run.ID, RunDone)
+
+	live, err := eng.GetLiveSnapshot(ws.ID, run.ID)
+	if err != nil {
+		t.Fatalf("GetLiveSnapshot: %v", err)
+	}
+	if live.RunID != run.ID || len(live.Layers) != 1 {
+		t.Fatalf("unexpected live snapshot: %+v", live)
+	}
+	layer := live.Layers[0]
+	if layer.EventCount == 0 || len(layer.OutputTail) == 0 {
+		t.Fatalf("expected non-empty EventCount & OutputTail, got events=%d tail=%v", layer.EventCount, layer.OutputTail)
+	}
+	if len(live.RecentEvents) == 0 {
+		t.Fatalf("expected RecentEvents scoped to run %s", run.ID)
+	}
+}
+
+

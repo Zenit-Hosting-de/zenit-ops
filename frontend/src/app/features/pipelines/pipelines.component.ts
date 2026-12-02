@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  OnDestroy,
   computed,
   effect,
   inject,
@@ -32,13 +33,16 @@ import {
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
 import {
+  BusEvent,
   DirEntry,
   LayerConfig,
   LayerExecution,
   LayerState,
   LinkedPRsResult,
+  LiveLayerSnapshot,
   ModelOption,
   OrchestratorPlan,
+  PipelineLiveSnapshot,
   PipelineReview,
   PipelineRun,
   ProviderStatus,
@@ -517,6 +521,29 @@ import {
                           }
                         </div>
 
+                        @if (exec && (exec.status === 'RUNNING' || exec.status === 'HOOK_RUNNING' || (exec.eventCount ?? 0) > 0 || (exec.liveChangedFiles?.length ?? 0) > 0)) {
+                          <div class="z-stack" style="gap: var(--space-1); padding: var(--space-2); border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border-subtle);">
+                            <div class="z-cluster">
+                              <z-badge [status]="exec.status === 'RUNNING' ? 'info' : 'neutral'" [dot]="exec.status === 'RUNNING'">
+                                {{ formatDuration(liveElapsedSec(l.id, exec)) }}
+                              </z-badge>
+                              @if (exec.status === 'RUNNING') {
+                                <z-badge [status]="liveIdleSec(l.id, exec) > 120 ? 'warning' : 'success'">
+                                  Aktiv · vor {{ formatDuration(liveIdleSec(l.id, exec)) }}
+                                </z-badge>
+                              }
+                              <span class="caption z-mono z-muted">Events: {{ liveLayerEventCount(l.id, exec) }}</span>
+                              <span class="caption z-mono z-muted">Tools: {{ liveLayerToolCount(l.id, exec) }}</span>
+                              <span class="caption z-mono z-muted">Dateien: {{ liveLayerChangedCount(l.id, exec) }}</span>
+                            </div>
+                            @if (liveLayerActivityMsg(l.id, exec); as actMsg) {
+                              <div class="caption z-mono z-muted" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                                {{ actMsg }}
+                              </div>
+                            }
+                          </div>
+                        }
+
                         @if (exec?.subtaskPrompt) {
                           <div class="caption z-muted">
                             <strong>Teilauftrag:</strong> {{ exec!.subtaskPrompt }}
@@ -570,6 +597,162 @@ import {
                 </div>
               }
             </z-panel>
+
+            <!-- Live Telemetry, Agent Stream & Worktree Files -->
+            @if (activeRun(); as run) {
+              <z-panel title="Live-Daten: Agent-Stream, Tool-Calls &amp; Worktree-Dateien">
+                <div class="z-cluster" zPanelActions>
+                  <z-badge [status]="state.wsConnected() ? 'success' : 'warning'" [dot]="true">
+                    {{ state.wsConnected() ? 'WebSocket Live' : 'Polling' }}
+                  </z-badge>
+                  <z-select>
+                    <select
+                      aria-label="Ebene filtern"
+                      [ngModel]="liveLayerFilter()"
+                      (ngModelChange)="liveLayerFilter.set($event)"
+                    >
+                      <option value="">Alle Ebenen</option>
+                      @for (lid of run.layerOrder; track lid) {
+                        <option [value]="lid">{{ lid }}</option>
+                      }
+                    </select>
+                  </z-select>
+                  <z-select>
+                    <select
+                      aria-label="Event-Typ filtern"
+                      [ngModel]="liveTypeFilter()"
+                      (ngModelChange)="liveTypeFilter.set($event)"
+                    >
+                      <option value="all">Alle Events</option>
+                      <option value="tools">Tool-Calls</option>
+                      <option value="output">Chat &amp; Output</option>
+                      <option value="files">Worktree-Dateien</option>
+                      <option value="errors">Fehler &amp; Stderr</option>
+                      <option value="metrics">Heartbeats &amp; Metriken</option>
+                    </select>
+                  </z-select>
+                  <button zBtn="secondary" size="sm" [loading]="loadingLive()" (click)="refreshLiveNow()">
+                    <z-icon name="refresh" size="sm" />
+                    Aktualisieren
+                  </button>
+                </div>
+
+                <!-- Live KPI Summary Bar -->
+                <div class="z-cluster" style="margin-bottom: var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border-subtle);">
+                  <z-badge [status]="runBadgeStatus(run.status)" [dot]="run.status === 'RUNNING'">
+                    {{ run.status }}
+                  </z-badge>
+                  <span class="caption z-mono">Laufzeit: <strong>{{ formatDuration(totalRunElapsedSec(run)) }}</strong></span>
+                  <span class="caption z-mono">Events: <strong>{{ liveFeedEvents().length }}</strong></span>
+                  <span class="caption z-mono">Tools: <strong>{{ totalRunToolCalls(run) }}</strong></span>
+                  <span class="caption z-mono">Geänderte Dateien: <strong>{{ totalLiveChangedFiles() }}</strong></span>
+                  <span class="caption z-mono">Kosten: <strong>\${{ liveRunCost(run).toFixed(4) }}</strong></span>
+                  @if (liveSnapshot()?.updatedAt; as upd) {
+                    <span class="caption z-muted z-mono">Stand: {{ formatTime(upd) }}</span>
+                  }
+                </div>
+
+                <!-- 2-Column Live Grid: Stream Left + Worktree Files & Commits Right -->
+                <div style="display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: var(--space-4); align-items: start;">
+                  <!-- Left: Real-Time Agent Stream -->
+                  <div class="z-stack" style="gap: var(--space-2);">
+                    <div class="ops-pipe-node__head">
+                      <span class="title-sm">Live Agent-Stream ({{ filteredLiveEvents().length }})</span>
+                      <span class="caption z-muted">Neueste Events zuerst · Echtzeit via Event-Bus</span>
+                    </div>
+
+                    @if (filteredLiveEvents().length === 0) {
+                      @if (liveOutputTailLines().length > 0) {
+                        <pre class="ops-pipe-log mono-sm" style="max-height: 360px; overflow: auto;">{{ liveOutputTailLines().join('\n') }}</pre>
+                      } @else {
+                        <div class="caption z-muted" style="padding: var(--space-3); border: 1px dashed var(--border-subtle); border-radius: var(--radius-sm);">
+                          Noch keine Stream-Events für diesen Filter eingetroffen. Bei gepufferten CLIs (z. B. <code>agy</code>) erscheinen Worktree-Dateiänderungen und 5s-Heartbeats automatisch hier und rechts.
+                        </div>
+                      }
+                    } @else {
+                      <div style="max-height: 420px; overflow-y: auto; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--surface-2); padding: var(--space-2); display: flex; flex-direction: column; gap: var(--space-2);">
+                        @for (ev of filteredLiveEvents(); track ev.id) {
+                          <div style="padding: var(--space-2); border-radius: var(--radius-sm); background: var(--surface-1); border: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: var(--space-1);">
+                            <div class="z-cluster">
+                              <span class="caption z-mono z-muted">{{ formatTime(ev.timestamp) }}</span>
+                              <z-badge [status]="liveEventBadgeStatus(ev)">{{ liveEventLabel(ev) }}</z-badge>
+                              @if (eventLayerId(ev); as lid) {
+                                <span class="caption z-mono">{{ lid }}</span>
+                              }
+                              @if (ev.subagent) {
+                                <span class="caption z-muted">· {{ ev.subagent }}</span>
+                              }
+                            </div>
+                            <div class="caption z-mono" style="white-space: pre-wrap; word-break: break-word;">{{ ev.message }}</div>
+                          </div>
+                        }
+                      </div>
+                    }
+                  </div>
+
+                  <!-- Right: Live Worktree Files, Watchdog & Commits -->
+                  <div class="z-stack" style="gap: var(--space-3);">
+                    <span class="title-sm">Worktree-Status &amp; Dateien (Live)</span>
+
+                    @if (liveLayersList().length === 0) {
+                      <div class="caption z-muted">Lade Live-Worktree-Daten…</div>
+                    } @else {
+                      @for (ll of liveLayersList(); track ll.layerId) {
+                        <div style="padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: var(--space-2);">
+                          <div class="ops-pipe-node__head">
+                            <span class="title-sm">{{ ll.layerName }}</span>
+                            <z-badge [status]="layerBadgeStatus(ll.status)" [dot]="ll.status === 'RUNNING'">{{ ll.status }}</z-badge>
+                          </div>
+
+                          <div class="z-cluster">
+                            @if (ll.branch) {
+                              <span class="caption z-mono z-muted">{{ ll.branch }}</span>
+                            }
+                            <span class="caption z-mono z-muted">Laufzeit: {{ formatDuration(ll.elapsedSec) }}</span>
+                            @if (ll.status === 'RUNNING' && (ll.timeoutSec ?? 0) > 0) {
+                              <span class="caption z-mono z-muted">
+                                Watchdog: {{ formatDuration(ll.idleSec) }} / {{ formatDuration(ll.timeoutSec!) }}
+                              </span>
+                            }
+                          </div>
+
+                          @if (ll.lastActivityMsg) {
+                            <div class="caption z-mono" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                              {{ ll.lastActivityMsg }}
+                            </div>
+                          }
+
+                          @if (ll.changedFiles.length > 0) {
+                            <div class="z-stack" style="gap: var(--space-1);">
+                              <span class="caption"><strong>Geänderte Dateien ({{ ll.changedFiles.length }}):</strong></span>
+                              <div style="max-height: 160px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px;">
+                                @for (f of ll.changedFiles; track f.status + f.path) {
+                                  <div class="caption z-mono" style="word-break: break-all;">
+                                    <z-badge [status]="f.status === '?' || f.status === 'A' ? 'success' : f.status === 'D' ? 'danger' : 'info'">{{ f.status }}</z-badge>
+                                    {{ f.path }}
+                                  </div>
+                                }
+                              </div>
+                            </div>
+                          } @else {
+                            <span class="caption z-muted">Keine uncommitteten Dateiänderungen im Worktree.</span>
+                          }
+
+                          @if (ll.recentCommits.length > 0) {
+                            <div class="z-stack" style="gap: var(--space-1);">
+                              <span class="caption"><strong>Letzte Commits:</strong></span>
+                              @for (c of ll.recentCommits; track c) {
+                                <div class="caption z-mono z-muted" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{ c }}</div>
+                              }
+                            </div>
+                          }
+                        </div>
+                      }
+                    }
+                  </div>
+                </div>
+              </z-panel>
+            }
 
             <!-- Human-in-the-Loop Q&A Log -->
             @if (activeRun(); as run) {
@@ -1071,7 +1254,7 @@ import {
     }
   `,
 })
-export class PipelinesComponent {
+export class PipelinesComponent implements OnDestroy {
   readonly state = inject(WorkstationStateService);
   private readonly api = inject(ApiService);
   private readonly toast = inject(ZToast);
@@ -1091,6 +1274,15 @@ export class PipelinesComponent {
   readonly cleaningWorktrees = signal<boolean>(false);
   readonly reviewData = signal<PipelineReview | null>(null);
   readonly lastPRResults = signal<LinkedPRsResult | null>(null);
+
+  // Live observability state
+  readonly liveSnapshot = signal<PipelineLiveSnapshot | null>(null);
+  readonly loadingLive = signal<boolean>(false);
+  readonly liveLayerFilter = signal<string>('');
+  readonly liveTypeFilter = signal<'all' | 'tools' | 'output' | 'files' | 'errors' | 'metrics'>('all');
+  readonly nowTick = signal<number>(Date.now());
+  private liveClockTimer: ReturnType<typeof setInterval> | null = null;
+  private livePollTimer: ReturnType<typeof setInterval> | null = null;
 
   startLayer = '';
   ticketPrompt = '';
@@ -1140,6 +1332,106 @@ export class PipelinesComponent {
     return list[0].maxHops || 2;
   });
 
+  readonly liveLayersList = computed<LiveLayerSnapshot[]>(() => {
+    const snap = this.liveSnapshot();
+    const run = this.activeRun();
+    if (!run) return [];
+    if (snap && snap.runId === run.id && snap.layers?.length) {
+      return snap.layers;
+    }
+    return (run.layerOrder ?? [])
+      .map((id) => run.layers?.[id])
+      .filter((le): le is LayerExecution => !!le)
+      .map((le) => ({
+        layerId: le.layerId,
+        layerName: le.layerName,
+        status: le.status,
+        provider: le.provider,
+        model: le.model,
+        effort: le.effort,
+        branch: le.branch,
+        workDir: le.workDir,
+        elapsedSec: this.liveElapsedSec(le.layerId, le),
+        idleSec: this.liveIdleSec(le.layerId, le),
+        timeoutSec: le.timeoutSec,
+        eventCount: le.eventCount ?? 0,
+        toolCallCount: le.toolCallCount ?? 0,
+        lastActivityAt: le.lastActivityAt,
+        lastActivityMsg: le.lastActivityMsg,
+        changedFiles: (le.liveChangedFiles ?? []).map((entry) => {
+          const m = /^\[([^\]]+)\]\s*(.+)$/.exec(entry);
+          return m ? { status: m[1], path: m[2] } : { status: 'M', path: entry };
+        }),
+        recentCommits: [],
+        outputTail: [],
+      }));
+  });
+
+  readonly totalLiveChangedFiles = computed<number>(() => {
+    return this.liveLayersList().reduce((acc, l) => acc + (l.changedFiles?.length ?? 0), 0);
+  });
+
+  readonly liveOutputTailLines = computed<string[]>(() => {
+    const filterLayer = this.liveLayerFilter();
+    const layers = this.liveLayersList();
+    const lines: string[] = [];
+    for (const ll of layers) {
+      if (filterLayer && ll.layerId !== filterLayer) continue;
+      for (const line of ll.outputTail ?? []) {
+        lines.push(`[${ll.layerId}] ${line}`);
+      }
+    }
+    return lines.slice(-60);
+  });
+
+  readonly liveFeedEvents = computed<BusEvent[]>(() => {
+    const run = this.activeRun();
+    if (!run) return [];
+    const byId = new Map<string, BusEvent>();
+
+    const snap = this.liveSnapshot();
+    if (snap && snap.runId === run.id) {
+      for (const ev of snap.recentEvents ?? []) {
+        if (ev?.id) byId.set(ev.id, ev);
+      }
+    }
+
+    for (const ev of this.state.activeEvents()) {
+      if (!ev?.id) continue;
+      if (this.eventBelongsToRun(ev, run.id)) {
+        byId.set(ev.id, ev);
+      }
+    }
+
+    return Array.from(byId.values())
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+      .slice(0, 200);
+  });
+
+  readonly filteredLiveEvents = computed<BusEvent[]>(() => {
+    const layerFilter = this.liveLayerFilter();
+    const typeFilter = this.liveTypeFilter();
+    return this.liveFeedEvents().filter((ev) => {
+      if (layerFilter && this.eventLayerId(ev) !== layerFilter) {
+        return false;
+      }
+      switch (typeFilter) {
+        case 'tools':
+          return ev.type === 'tool_call' || Boolean(ev.data?.['toolName']);
+        case 'output':
+          return ev.type === 'chat' || ev.type === 'stdout';
+        case 'files':
+          return Boolean(ev.data?.['liveFiles']) || Boolean(ev.data?.['changedFiles']);
+        case 'errors':
+          return ev.type === 'error' || ev.type === 'stderr';
+        case 'metrics':
+          return ev.type === 'metric' || Boolean(ev.data?.['liveHeartbeat']);
+        default:
+          return true;
+      }
+    });
+  });
+
   constructor() {
     void this.loadProviders();
     effect(() => {
@@ -1149,8 +1441,197 @@ export class PipelinesComponent {
       } else {
         this.layers.set([]);
         this.reviewData.set(null);
+        this.liveSnapshot.set(null);
       }
     });
+
+    effect(() => {
+      const ws = this.state.selectedWorkspace();
+      const run = this.activeRun();
+      if (ws && run) {
+        void this.loadLiveSnapshot(ws.id, run.id, false);
+      } else {
+        this.liveSnapshot.set(null);
+      }
+    });
+
+    this.liveClockTimer = setInterval(() => {
+      if (this.activeRun()?.status === 'RUNNING') {
+        this.nowTick.set(Date.now());
+      }
+    }, 1000);
+
+    this.livePollTimer = setInterval(() => {
+      const ws = this.state.selectedWorkspace();
+      const run = this.activeRun();
+      if (ws && run && run.status === 'RUNNING') {
+        void this.loadLiveSnapshot(ws.id, run.id, false);
+      }
+    }, 4000);
+  }
+
+  ngOnDestroy(): void {
+    if (this.liveClockTimer) {
+      clearInterval(this.liveClockTimer);
+      this.liveClockTimer = null;
+    }
+    if (this.livePollTimer) {
+      clearInterval(this.livePollTimer);
+      this.livePollTimer = null;
+    }
+  }
+
+  async loadLiveSnapshot(workspaceId: string, runId: string, showSpinner = false): Promise<void> {
+    if (!workspaceId || !runId) return;
+    if (showSpinner) this.loadingLive.set(true);
+    try {
+      const snap = await this.api.getPipelineLive(workspaceId, runId);
+      if (this.activeRun()?.id === runId) {
+        this.liveSnapshot.set(snap);
+      }
+    } catch {
+      // keep previous snapshot on transient errors
+    } finally {
+      if (showSpinner) this.loadingLive.set(false);
+    }
+  }
+
+  async refreshLiveNow(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    const run = this.activeRun();
+    if (!ws || !run) return;
+    this.nowTick.set(Date.now());
+    await this.loadLiveSnapshot(ws.id, run.id, true);
+  }
+
+  private eventBelongsToRun(ev: BusEvent, runId: string): boolean {
+    if (ev.runId === runId) return true;
+    const d = ev.data;
+    if (!d) return false;
+    if (d['pipelineRunId'] === runId) return true;
+    const pr = d['pipelineRun'] as { id?: string } | undefined;
+    return pr?.id === runId;
+  }
+
+  eventLayerId(ev: BusEvent): string {
+    const fromData = ev.data?.['layerId'];
+    if (typeof fromData === 'string' && fromData.trim()) return fromData;
+    if (ev.agentName?.startsWith('pipeline:')) return ev.agentName.slice('pipeline:'.length);
+    return '';
+  }
+
+  liveEventLabel(ev: BusEvent): string {
+    if (ev.data?.['liveFiles']) return 'DATEIEN';
+    if (ev.data?.['liveHeartbeat']) return 'HEARTBEAT';
+    if (ev.type === 'tool_call' || ev.data?.['toolName']) {
+      const tn = ev.data?.['toolName'];
+      return typeof tn === 'string' && tn ? `TOOL: ${tn}` : 'TOOL';
+    }
+    switch (ev.type) {
+      case 'chat':
+        return 'AGENT';
+      case 'stdout':
+        return 'STDOUT';
+      case 'stderr':
+        return 'STDERR';
+      case 'error':
+        return 'FEHLER';
+      case 'metric':
+        return 'METRIK';
+      case 'task':
+        return 'STATUS';
+      default:
+        return (ev.type || 'EVENT').toUpperCase();
+    }
+  }
+
+  liveEventBadgeStatus(ev: BusEvent): ZBadgeStatus {
+    if (ev.data?.['liveFiles']) return 'success';
+    if (ev.data?.['liveHeartbeat']) return 'neutral';
+    if (ev.type === 'error' || ev.type === 'stderr') return 'danger';
+    if (ev.type === 'tool_call' || ev.data?.['toolName']) return 'info';
+    if (ev.type === 'chat') return 'success';
+    if (ev.type === 'metric') return 'neutral';
+    return 'info';
+  }
+
+  liveElapsedSec(layerId: string, exec?: LayerExecution): number {
+    const now = this.nowTick();
+    if (exec?.startedAt && !exec.finishedAt && (exec.status === 'RUNNING' || exec.status === 'HOOK_RUNNING' || exec.status === 'PLANNING')) {
+      const diff = (now - new Date(exec.startedAt).getTime()) / 1000;
+      if (diff >= 0) return diff;
+    }
+    const ll = this.liveSnapshot()?.layers?.find((x) => x.layerId === layerId);
+    if (ll && ll.elapsedSec > 0) return ll.elapsedSec;
+    return exec?.runtimeSec ?? 0;
+  }
+
+  liveIdleSec(layerId: string, exec?: LayerExecution): number {
+    const now = this.nowTick();
+    const ll = this.liveSnapshot()?.layers?.find((x) => x.layerId === layerId);
+    const refTs = exec?.lastActivityAt || ll?.lastActivityAt || exec?.startedAt;
+    if (refTs && exec?.status === 'RUNNING') {
+      const diff = (now - new Date(refTs).getTime()) / 1000;
+      if (diff >= 0) return diff;
+    }
+    return ll?.idleSec ?? 0;
+  }
+
+  liveLayerEventCount(layerId: string, exec?: LayerExecution): number {
+    const ll = this.liveSnapshot()?.layers?.find((x) => x.layerId === layerId);
+    return Math.max(exec?.eventCount ?? 0, ll?.eventCount ?? 0);
+  }
+
+  liveLayerToolCount(layerId: string, exec?: LayerExecution): number {
+    const ll = this.liveSnapshot()?.layers?.find((x) => x.layerId === layerId);
+    return Math.max(exec?.toolCallCount ?? 0, ll?.toolCallCount ?? 0);
+  }
+
+  liveLayerChangedCount(layerId: string, exec?: LayerExecution): number {
+    const ll = this.liveSnapshot()?.layers?.find((x) => x.layerId === layerId);
+    return Math.max(exec?.liveChangedFiles?.length ?? 0, ll?.changedFiles?.length ?? 0);
+  }
+
+  liveLayerActivityMsg(layerId: string, exec?: LayerExecution): string {
+    const ll = this.liveSnapshot()?.layers?.find((x) => x.layerId === layerId);
+    return exec?.lastActivityMsg || ll?.lastActivityMsg || '';
+  }
+
+  totalRunElapsedSec(run: PipelineRun): number {
+    const now = this.nowTick();
+    const start = run.createdAt ? new Date(run.createdAt).getTime() : now;
+    const end = run.finishedAt ? new Date(run.finishedAt).getTime() : now;
+    return Math.max(0, (end - start) / 1000);
+  }
+
+  totalRunToolCalls(run: PipelineRun): number {
+    let total = 0;
+    for (const lid of run.layerOrder ?? []) {
+      total += this.liveLayerToolCount(lid, run.layers?.[lid]);
+    }
+    return total;
+  }
+
+  liveRunCost(run: PipelineRun): number {
+    const snap = this.liveSnapshot();
+    if (snap && snap.runId === run.id && snap.runCostUsd > 0) {
+      return snap.runCostUsd;
+    }
+    return run.runCostUsd ?? 0;
+  }
+
+  formatDuration(sec: number): string {
+    const s = Math.max(0, Math.floor(sec || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    if (h > 0) {
+      return `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+    }
+    if (m > 0) {
+      return `${m}m ${String(r).padStart(2, '0')}s`;
+    }
+    return `${r}s`;
   }
 
   async loadProviders(): Promise<void> {

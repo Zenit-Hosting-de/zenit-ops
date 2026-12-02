@@ -88,6 +88,7 @@ import {
   MemoryEntry,
   MemoryEntryType,
   MemorySyncReport,
+  PipelineLiveSnapshot,
   PipelineReview,
   PipelineRun,
   PlannedFile,
@@ -566,6 +567,12 @@ export class ApiService {
     }
     return firstValueFrom(
       this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/retry`, body),
+    );
+  }
+
+  getPipelineLive(workspaceId: string, runId: string): Promise<PipelineLiveSnapshot> {
+    return firstValueFrom(
+      this.http.get<PipelineLiveSnapshot>(`/api/workspaces/${workspaceId}/pipeline/${runId}/live`),
     );
   }
 

@@ -53,6 +53,7 @@ type runRuntime struct {
 	pendingInputs    map[string][]UpstreamArtifact
 	expectedParents  map[string][]string
 	completedParents map[string]map[string]bool
+	outputTail       map[string][]string
 }
 
 type layerInputContext struct {
@@ -1061,6 +1062,15 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 		defer layerWatchdog.Stop()
 	}
 
+	e.mu.Lock()
+	le.LastActivityAt = time.Now().UTC()
+	le.LastActivityMsg = "Session gestartet"
+	subagentName := le.AgentProfile
+	e.mu.Unlock()
+
+	stopLiveMonitor := e.startLayerLiveMonitor(layerCtx, rt, layerID, providerID, spanID, execDir, layerWatchdog)
+	defer stopLiveMonitor()
+
 	err := prov.Run(layerCtx, providers.RunRequest{
 		WorkspaceID:   wsID,
 		WorkspacePath: execDir,
@@ -1076,20 +1086,42 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 		outputBuf.WriteString(line.Message)
 		outputBuf.WriteByte('\n')
 
+		var costDelta float64
 		if line.Usage != nil {
 			rec := e.tracker.RecordFromHintWithMeta(wsID, providerID, line.Usage, usageMeta)
 			recordedExactUsage = true
-			e.mu.Lock()
-			rt.runCostUSD += rec.CostUSD
-			e.mu.Unlock()
+			costDelta = rec.CostUSD
 		} else if parsedRec, ok := telemetry.ParseUsageLine(wsID, providerID, line.Raw); ok {
 			telemetry.ApplyMeta(parsedRec, usageMeta)
 			rec := e.tracker.Record(*parsedRec)
 			recordedExactUsage = true
-			e.mu.Lock()
-			rt.runCostUSD += rec.CostUSD
-			e.mu.Unlock()
+			costDelta = rec.CostUSD
 		}
+
+		nowLine := time.Now().UTC()
+		activityLabel := strings.TrimSpace(line.Message)
+		if line.ToolName != "" {
+			activityLabel = "Tool: " + line.ToolName
+		}
+		if len(activityLabel) > 160 {
+			activityLabel = activityLabel[:160] + "…"
+		}
+
+		e.mu.Lock()
+		if costDelta > 0 {
+			rt.runCostUSD += costDelta
+			rt.run.RunCostUSD = rt.runCostUSD
+		}
+		le.LastActivityAt = nowLine
+		if activityLabel != "" {
+			le.LastActivityMsg = activityLabel
+		}
+		le.EventCount++
+		if line.ToolName != "" || line.EventType == bus.EventToolCall {
+			le.ToolCallCount++
+		}
+		appendLayerOutputTailLocked(rt, layerID, line.Message)
+		e.mu.Unlock()
 
 		evData := map[string]any{"pipelineRunId": runID, "layerId": layerID}
 		if line.ToolName != "" {
@@ -1101,18 +1133,20 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 			AgentName:   "pipeline:" + layerID,
 			RunID:       runID,
 			SpanID:      spanID,
-			Subagent:    le.AgentProfile,
+			Subagent:    subagentName,
 			Type:        line.EventType,
 			Message:     line.Message,
 			Data:        evData,
 		})
 	})
+	stopLiveMonitor()
 
 	if !recordedExactUsage && (len(prompt) > 0 || outputBuf.Len() > 0) {
 		fallback := telemetry.EstimateFallbackWithMeta(wsID, providerID, prompt, outputBuf.String(), usageMeta)
 		rec := e.tracker.Record(fallback)
 		e.mu.Lock()
 		rt.runCostUSD += rec.CostUSD
+		rt.run.RunCostUSD = rt.runCostUSD
 		e.mu.Unlock()
 	}
 
@@ -1970,6 +2004,9 @@ func cloneRun(src *PipelineRun) *PipelineRun {
 		lcp := *v
 		if v.ChangedAPIFiles != nil {
 			lcp.ChangedAPIFiles = append([]string(nil), v.ChangedAPIFiles...)
+		}
+		if v.LiveChangedFiles != nil {
+			lcp.LiveChangedFiles = append([]string(nil), v.LiveChangedFiles...)
 		}
 		if v.DependsOn != nil {
 			lcp.DependsOn = append([]string(nil), v.DependsOn...)

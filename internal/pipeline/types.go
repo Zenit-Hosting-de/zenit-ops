@@ -3,6 +3,7 @@ package pipeline
 import (
 	"time"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/reviewer"
 )
@@ -183,6 +184,50 @@ type LayerExecution struct {
 	ReviewFindings       []reviewer.Finding `json:"reviewFindings,omitempty"`
 	MissingOutcomeMarker bool               `json:"missingOutcomeMarker,omitempty"`
 	PRURL                string             `json:"prUrl,omitempty"`
+	LastActivityAt       time.Time          `json:"lastActivityAt,omitempty"`
+	LastActivityMsg      string             `json:"lastActivityMsg,omitempty"`
+	EventCount           int                `json:"eventCount,omitempty"`
+	ToolCallCount        int                `json:"toolCallCount,omitempty"`
+	LiveChangedFiles     []string           `json:"liveChangedFiles,omitempty"`
+}
+
+// LiveFileChange describes a modified/untracked file currently present in a layer's worktree.
+type LiveFileChange struct {
+	Status string `json:"status"`
+	Path   string `json:"path"`
+}
+
+// LiveLayerSnapshot aggregates live runtime metrics, worktree files, commits, and output tail for one layer.
+type LiveLayerSnapshot struct {
+	LayerID         string           `json:"layerId"`
+	LayerName       string           `json:"layerName"`
+	Status          LayerState       `json:"status"`
+	Provider        string           `json:"provider"`
+	Model           string           `json:"model,omitempty"`
+	Effort          string           `json:"effort,omitempty"`
+	Branch          string           `json:"branch,omitempty"`
+	WorkDir         string           `json:"workDir,omitempty"`
+	ElapsedSec      float64          `json:"elapsedSec"`
+	IdleSec         float64          `json:"idleSec"`
+	TimeoutSec      int              `json:"timeoutSec,omitempty"`
+	EventCount      int              `json:"eventCount"`
+	ToolCallCount   int              `json:"toolCallCount"`
+	LastActivityAt  time.Time        `json:"lastActivityAt,omitempty"`
+	LastActivityMsg string           `json:"lastActivityMsg,omitempty"`
+	ChangedFiles    []LiveFileChange `json:"changedFiles"`
+	RecentCommits   []string         `json:"recentCommits"`
+	OutputTail      []string         `json:"outputTail"`
+}
+
+// PipelineLiveSnapshot is returned by GET /api/workspaces/{id}/pipeline/{runId}/live for rich live observability.
+type PipelineLiveSnapshot struct {
+	RunID        string              `json:"runId"`
+	WorkspaceID  string              `json:"workspaceId"`
+	Status       RunStatus           `json:"status"`
+	RunCostUSD   float64             `json:"runCostUsd"`
+	UpdatedAt    time.Time           `json:"updatedAt"`
+	Layers       []LiveLayerSnapshot `json:"layers"`
+	RecentEvents []bus.Event         `json:"recentEvents"`
 }
 
 // resumeFrame remembers which downstream layer is waiting on an upstream layer to finish.
@@ -194,40 +239,41 @@ type resumeFrame struct {
 
 // PipelineRun is the live state snapshot of an end-to-end multi-layer pipeline execution.
 type PipelineRun struct {
-	ID              string                       `json:"id"`
-	WorkspaceID     string                       `json:"workspaceId"`
-	Ticket          string                       `json:"ticket"`
-	StartLayer      string                       `json:"startLayer"`
-	Status          RunStatus                    `json:"status"`
-	UseWorktrees    bool                         `json:"useWorktrees"`
-	AutoPlan        bool                         `json:"autoPlan,omitempty"`
-	EnableVerifier  bool                         `json:"enableVerifier,omitempty"`
-	VerifierAgent   string                       `json:"verifierAgent,omitempty"`
-	StrictOutcome   bool                         `json:"strictOutcome,omitempty"`
-	MaxCostUSD      float64                      `json:"maxCostUsd,omitempty"`
-	TimeoutSec      int                          `json:"timeoutSec,omitempty"`
-	ActiveLayers    []string                     `json:"activeLayers,omitempty"`
-	HopCount        int                          `json:"hopCount"`
-	MaxHops         int                          `json:"maxHops"`
-	AutoRetry       bool                         `json:"autoRetry"`
-	CreatedAt       time.Time                    `json:"createdAt"`
-	UpdatedAt       time.Time                    `json:"updatedAt"`
-	FinishedAt      time.Time                    `json:"finishedAt,omitempty"`
-	LayerOrder      []string                     `json:"layerOrder"`
-	Layers          map[string]*LayerExecution   `json:"layers"`
-	Plan            *OrchestratorPlan            `json:"plan,omitempty"`
-	Synthesis       *SynthesisReport             `json:"synthesis,omitempty"`
-	PendingApproval *ApprovalRequest             `json:"pendingApproval,omitempty"`
-	BlockedLayer    string                       `json:"blockedLayer,omitempty"`
-	BlockedReason   string                       `json:"blockedReason,omitempty"`
-	HumanAnswers    []HumanAnswerRecord          `json:"humanAnswers,omitempty"`
-	AbortReason     string                       `json:"abortReason,omitempty"`
-	History         []TransitionRecord           `json:"history"`
-	ResumeStack     []resumeFrame                `json:"resumeStack,omitempty"`
-	VisitCount      map[string]int               `json:"visitCount,omitempty"`
-	PendingInputs   map[string][]UpstreamArtifact `json:"pendingInputs,omitempty"`
-	ExpectedParents map[string][]string          `json:"expectedParents,omitempty"`
-	CompletedParents map[string][]string         `json:"completedParents,omitempty"`
+	ID               string                        `json:"id"`
+	WorkspaceID      string                        `json:"workspaceId"`
+	Ticket           string                        `json:"ticket"`
+	StartLayer       string                        `json:"startLayer"`
+	Status           RunStatus                     `json:"status"`
+	UseWorktrees     bool                          `json:"useWorktrees"`
+	AutoPlan         bool                          `json:"autoPlan,omitempty"`
+	EnableVerifier   bool                          `json:"enableVerifier,omitempty"`
+	VerifierAgent    string                        `json:"verifierAgent,omitempty"`
+	StrictOutcome    bool                          `json:"strictOutcome,omitempty"`
+	MaxCostUSD       float64                       `json:"maxCostUsd,omitempty"`
+	RunCostUSD       float64                       `json:"runCostUsd,omitempty"`
+	TimeoutSec       int                           `json:"timeoutSec,omitempty"`
+	ActiveLayers     []string                      `json:"activeLayers,omitempty"`
+	HopCount         int                           `json:"hopCount"`
+	MaxHops          int                           `json:"maxHops"`
+	AutoRetry        bool                          `json:"autoRetry"`
+	CreatedAt        time.Time                     `json:"createdAt"`
+	UpdatedAt        time.Time                     `json:"updatedAt"`
+	FinishedAt       time.Time                     `json:"finishedAt,omitempty"`
+	LayerOrder       []string                      `json:"layerOrder"`
+	Layers           map[string]*LayerExecution    `json:"layers"`
+	Plan             *OrchestratorPlan             `json:"plan,omitempty"`
+	Synthesis        *SynthesisReport              `json:"synthesis,omitempty"`
+	PendingApproval  *ApprovalRequest              `json:"pendingApproval,omitempty"`
+	BlockedLayer     string                        `json:"blockedLayer,omitempty"`
+	BlockedReason    string                        `json:"blockedReason,omitempty"`
+	HumanAnswers     []HumanAnswerRecord           `json:"humanAnswers,omitempty"`
+	AbortReason      string                        `json:"abortReason,omitempty"`
+	History          []TransitionRecord            `json:"history"`
+	ResumeStack      []resumeFrame                 `json:"resumeStack,omitempty"`
+	VisitCount       map[string]int                `json:"visitCount,omitempty"`
+	PendingInputs    map[string][]UpstreamArtifact `json:"pendingInputs,omitempty"`
+	ExpectedParents  map[string][]string           `json:"expectedParents,omitempty"`
+	CompletedParents map[string][]string           `json:"completedParents,omitempty"`
 }
 
 // StartRequest defines the payload to start a new pipeline run.

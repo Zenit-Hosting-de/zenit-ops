@@ -58,6 +58,18 @@ func (w *IdleWatchdog) Touch() {
 	w.lastActive.Store(time.Now().UnixNano())
 }
 
+// LastActivity returns the timestamp of the most recent recorded agent activity.
+func (w *IdleWatchdog) LastActivity() time.Time {
+	if w == nil {
+		return time.Time{}
+	}
+	ns := w.lastActive.Load()
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns).UTC()
+}
+
 // TimedOut reports whether the watchdog cancelled the context due to inactivity/stall.
 func (w *IdleWatchdog) TimedOut() bool {
 	if w == nil {
