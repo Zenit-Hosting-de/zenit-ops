@@ -193,9 +193,9 @@ func Push(ctx context.Context, repoPath string) (ActionResult, error) {
 	return ActionResult{Action: "push", Success: true, Output: strings.TrimSpace(out)}, nil
 }
 
-// ListTags returns git tags sorted by newest creation/commit date first.
+// ListTags returns git tags sorted by newest creation/commit date first, breaking same-second ties by descending version refname.
 func ListTags(ctx context.Context, repoPath string) ([]string, error) {
-	out, err := runGit(ctx, repoPath, "tag", "--sort=-creatordate")
+	out, err := runGit(ctx, repoPath, "tag", "--sort=-v:refname", "--sort=-creatordate")
 	if err != nil {
 		return []string{}, err
 	}
