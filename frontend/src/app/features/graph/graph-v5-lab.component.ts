@@ -41,6 +41,10 @@ import {
   SimilarityReport,
   SymbolRefactorPreview,
 } from '../../core/models';
+import {
+  AgentBriefResponse,
+  GraphIntelApiService,
+} from '../../core/graph-intel-api.service';
 
 type LabSubView = 'similarity' | 'gitdiff' | 'refactor' | 'bench';
 
@@ -53,7 +57,7 @@ const LAB_VIEW_OPTIONS: readonly ZSegmentOption[] = [
   { value: 'similarity', label: 'Ähnlichkeit & Clone-Radar' },
   { value: 'gitdiff', label: 'Git-Ref Architektur-Diff' },
   { value: 'refactor', label: 'Symbol-Refactor-Vorschau' },
-  { value: 'bench', label: 'Memory-Sync & Benchmark' },
+  { value: 'bench', label: 'Agent-Brief, Memory & Bench' },
 ];
 
 const DUPLICATE_THRESHOLD_OPTIONS: readonly ThresholdOption[] = [
@@ -66,6 +70,8 @@ const DUPLICATE_THRESHOLD_OPTIONS: readonly ThresholdOption[] = [
 const SIMILAR_LIMIT_OPTIONS: readonly number[] = [5, 10, 20, 30];
 
 const GIT_REF_PRESETS: readonly string[] = ['HEAD~1', 'HEAD~5', 'HEAD', 'main'];
+
+const BRIEF_TOKEN_OPTIONS: readonly number[] = [500, 800, 1400, 2400];
 
 @Component({
   selector: 'app-graph-v5-lab',
@@ -1414,10 +1420,135 @@ const GIT_REF_PRESETS: readonly string[] = ['HEAD~1', 'HEAD~5', 'HEAD', 'main'];
       }
 
       <!-- ================================================================= -->
-      <!-- VIEW 4: MEMORY AUTO-LEARNING & PERFORMANCE BENCHMARK              -->
+      <!-- VIEW 4: AGENT BRIEF, MEMORY AUTO-LEARNING & PERFORMANCE BENCHMARK -->
       <!-- ================================================================= -->
       @if (activeView() === 'bench') {
         <div class="z-stack">
+          <!-- Panel 0: Autonomous Agent Brief (Zero-LLM) -->
+          <z-panel title="Autonomous Agent Brief (Zero-LLM Architektur-Briefing)" headingLevel="2">
+            <div class="z-cluster" zPanelActions>
+              <z-badge status="info">0 LLM-Calls</z-badge>
+              @if (agentBrief(); as br) {
+                <z-badge status="neutral">~{{ formatInt(br.estimatedTokens) }} Tokens</z-badge>
+                <z-badge [status]="benchmarkGradeStatus(br.healthGrade)" [dot]="true">
+                  Health {{ br.healthGrade }} ({{ formatInt(br.healthScore) }}/100)
+                </z-badge>
+              }
+            </div>
+
+            <div class="z-stack">
+              <div class="gv5-row-head">
+                <p class="body-sm gv5-muted-p">
+                  Verdichtet den kompletten Code Knowledge Graph deterministisch in ein kompaktes Markdown-Briefing für sofortiges AI-Agent-Onboarding.
+                </p>
+
+                <div class="z-cluster">
+                  <z-select size="sm">
+                    <select
+                      aria-label="Token-Budget für Agent Brief"
+                      [ngModel]="briefMaxTokens()"
+                      (ngModelChange)="onBriefMaxTokensChange($event)"
+                    >
+                      @for (tok of briefTokenOptions; track tok) {
+                        <option [ngValue]="tok">{{ tok }} Tokens</option>
+                      }
+                    </select>
+                  </z-select>
+
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [loading]="loadingBrief()"
+                    (click)="loadAgentBrief(false)"
+                  >
+                    <z-icon name="refresh" size="sm" />
+                    Briefing laden
+                  </button>
+
+                  @if (agentBrief(); as br) {
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      (click)="copyText(br.briefMarkdown, 'Agent-Brief Markdown')"
+                    >
+                      <z-icon name="content_copy" size="sm" />
+                      Kopieren
+                    </button>
+                  }
+
+                  <button
+                    zBtn="primary"
+                    size="sm"
+                    type="button"
+                    [loading]="writingBrief()"
+                    (click)="loadAgentBrief(true)"
+                  >
+                    <z-icon name="save" size="sm" />
+                    In .zenit-graph/agent-brief.md schreiben
+                  </button>
+                </div>
+              </div>
+
+              @if (briefError(); as bErr) {
+                <z-alert status="danger" title="Agent-Brief konnte nicht erzeugt werden" icon="error">
+                  {{ bErr }}
+                </z-alert>
+              }
+
+              @if (agentBrief(); as br) {
+                <z-metrics>
+                  <z-metric
+                    label="Tokens"
+                    [value]="formatInt(br.estimatedTokens)"
+                    [sub]="formatInt(br.totalFiles) + ' Dateien · ' + formatInt(br.totalNodes) + ' Knoten'"
+                  />
+                  <z-metric
+                    label="Health-Score"
+                    [value]="formatInt(br.healthScore)"
+                    unit="/100"
+                    [percent]="clampPercent(br.healthScore)"
+                    [sub]="'Note ' + (br.healthGrade || '—') + ' · Zyklen: ' + formatInt(br.cycleCount)"
+                  />
+                  <z-metric
+                    label="Modularität Q"
+                    [value]="formatDecimal2(br.modularity)"
+                    sub="Community-Struktur"
+                  />
+                  <z-metric
+                    label="Contract-Coverage"
+                    [value]="formatInt(br.contractCoverage)"
+                    unit="%"
+                    [percent]="clampPercent(br.contractCoverage)"
+                    sub="Frontend ↔ Backend APIs"
+                  />
+                </z-metrics>
+
+                @if (br.writtenPath) {
+                  <z-alert status="success" title="Agent-Brief erfolgreich gespeichert" icon="check_circle">
+                    Gespeichert unter <span class="z-mono">{{ br.writtenPath }}</span>
+                  </z-alert>
+                }
+
+                @if ((br.activeWarnings ?? []).length > 0) {
+                  <div class="gv5-chip-list">
+                    <span class="caption z-muted">Aktive Hinweise:</span>
+                    @for (warn of br.activeWarnings ?? []; track warn) {
+                      <z-badge status="warning">{{ warn }}</z-badge>
+                    }
+                  </div>
+                }
+
+                <pre class="ops-code-box mono-sm" style="white-space: pre-wrap;">{{ br.briefMarkdown }}</pre>
+              } @else if (!loadingBrief()) {
+                <z-empty-state title="Zero-LLM Agent-Brief bereit">
+                  Klicke auf „Briefing laden“ oder direkt auf „In .zenit-graph/agent-brief.md schreiben“, um eine kompakte Architektur-Übersicht für KI-Agenten zu generieren.
+                </z-empty-state>
+              }
+            </div>
+          </z-panel>
+
           <!-- Panel 1: Autonomous Graph-to-Memory Sync -->
           <z-panel title="Autonomes Graph-to-Memory Sync" headingLevel="2">
             <div class="z-cluster" zPanelActions>
@@ -1677,6 +1808,7 @@ const GIT_REF_PRESETS: readonly string[] = ['HEAD~1', 'HEAD~5', 'HEAD', 'main'];
 })
 export class GraphV5LabComponent {
   private readonly api = inject(ApiService);
+  private readonly intelApi = inject(GraphIntelApiService);
   private readonly toast = inject(ZToast);
 
   private readonly intFmt = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 0 });
@@ -1704,6 +1836,7 @@ export class GraphV5LabComponent {
   readonly duplicateThresholdOptions = DUPLICATE_THRESHOLD_OPTIONS;
   readonly similarLimitOptions = SIMILAR_LIMIT_OPTIONS;
   readonly gitRefPresets = GIT_REF_PRESETS;
+  readonly briefTokenOptions = BRIEF_TOKEN_OPTIONS;
   readonly activeView = signal<LabSubView>('similarity');
 
   // --- Section 1: Similarity & Clone Radar ---
@@ -1731,7 +1864,13 @@ export class GraphV5LabComponent {
   readonly refactorError = signal('');
   readonly refactorPreview = signal<SymbolRefactorPreview | null>(null);
 
-  // --- Section 4: Memory Auto-Learning & Benchmark ---
+  // --- Section 4: Autonomous Agent Brief, Memory Auto-Learning & Benchmark ---
+  readonly briefMaxTokens = signal(800);
+  readonly loadingBrief = signal(false);
+  readonly writingBrief = signal(false);
+  readonly briefError = signal('');
+  readonly agentBrief = signal<AgentBriefResponse | null>(null);
+
   readonly syncingMemory = signal(false);
   readonly memorySyncError = signal('');
   readonly memorySyncReport = signal<MemorySyncReport | null>(null);
@@ -1745,6 +1884,7 @@ export class GraphV5LabComponent {
   private duplicateSeq = 0;
   private gitDiffSeq = 0;
   private refactorSeq = 0;
+  private briefSeq = 0;
   private memorySyncSeq = 0;
   private benchmarkSeq = 0;
   private lastContextKey = '';
@@ -1811,6 +1951,8 @@ export class GraphV5LabComponent {
         this.gitDiffError.set('');
         this.refactorPreview.set(null);
         this.refactorError.set('');
+        this.agentBrief.set(null);
+        this.briefError.set('');
         this.memorySyncReport.set(null);
         this.memorySyncError.set('');
         this.benchmarkReport.set(null);
@@ -2055,7 +2197,67 @@ export class GraphV5LabComponent {
     }
   }
 
-  // --- Section 4: Memory Auto-Learning & Benchmark ---
+  // --- Section 4: Autonomous Agent Brief, Memory Auto-Learning & Benchmark ---
+
+  onBriefMaxTokensChange(value: number | string): void {
+    const n = Number(value);
+    if (Number.isFinite(n) && n >= 250) {
+      this.briefMaxTokens.set(n);
+    }
+  }
+
+  async loadAgentBrief(write = false): Promise<void> {
+    const wsId = this.workspaceId();
+    if (!wsId) return;
+
+    const seq = ++this.briefSeq;
+    if (write) {
+      this.writingBrief.set(true);
+    } else {
+      this.loadingBrief.set(true);
+    }
+    this.briefError.set('');
+    try {
+      const rep = await this.intelApi.getAgentBrief(wsId, {
+        layer: this.layer() || undefined,
+        maxTokens: this.briefMaxTokens(),
+        write,
+      });
+      if (seq !== this.briefSeq) return;
+      this.agentBrief.set(rep);
+      if (write) {
+        this.toast.success(
+          rep.writtenPath
+            ? `Agent-Brief geschrieben: ${rep.writtenPath}`
+            : 'Agent-Brief in .zenit-graph/agent-brief.md gespeichert',
+        );
+      } else {
+        this.toast.success(
+          `Agent-Brief geladen (~${this.formatInt(rep.estimatedTokens)} Tokens · Health ${rep.healthGrade})`,
+        );
+      }
+    } catch (err: unknown) {
+      if (seq !== this.briefSeq) return;
+      const msg = this.extractError(err, 'Agent-Brief konnte nicht geladen werden.');
+      this.briefError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      if (seq === this.briefSeq) {
+        this.loadingBrief.set(false);
+        this.writingBrief.set(false);
+      }
+    }
+  }
+
+  async copyText(text: string, label: string): Promise<void> {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      this.toast.success(`${label} in die Zwischenablage kopiert`);
+    } catch {
+      this.toast.error(`${label} konnte nicht kopiert werden.`);
+    }
+  }
 
   async runMemorySync(): Promise<void> {
     const wsId = this.workspaceId();
@@ -2281,6 +2483,11 @@ export class GraphV5LabComponent {
   formatDecimal1(value: number | undefined | null): string {
     if (value === undefined || value === null || !Number.isFinite(value)) return '0,0';
     return this.dec1Fmt.format(value);
+  }
+
+  formatDecimal2(value: number | undefined | null): string {
+    if (value === undefined || value === null || !Number.isFinite(value)) return '0,00';
+    return this.dec2Fmt.format(value);
   }
 
   formatDecimal3(value: number | undefined | null): string {

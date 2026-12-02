@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, inject, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ZAlert, ZButton, ZField, ZIcon, ZInput, ZPanel } from 'zenit-ui';
 import { AuthService } from '../../core/auth.service';
@@ -26,9 +26,12 @@ import { AuthService } from '../../core/auth.service';
               <span class="z-mono">~/.zenit-ops/.access_token</span> ein.
             </p>
 
-            @if (error()) {
-              <z-alert status="danger" title="Anmeldung fehlgeschlagen">
-                {{ error() }}
+            @if (displayError()) {
+              <z-alert
+                [status]="cooldownSec() > 0 ? 'warning' : 'danger'"
+                [title]="cooldownSec() > 0 ? 'Zu viele Anmeldeversuche (HTTP 429)' : 'Anmeldung fehlgeschlagen'"
+              >
+                {{ displayError() }}
               </z-alert>
             }
 
@@ -45,9 +48,19 @@ import { AuthService } from '../../core/auth.service';
               />
             </z-field>
 
-            <button zBtn="primary" type="submit" [block]="true" [loading]="auth.checking()">
-              <z-icon name="lock_open" size="sm" />
-              Workstation entsperren
+            <button
+              zBtn="primary"
+              type="submit"
+              [block]="true"
+              [loading]="auth.checking()"
+              [disabled]="cooldownSec() > 0"
+            >
+              <z-icon [name]="cooldownSec() > 0 ? 'hourglass_top' : 'lock_open'" size="sm" />
+              @if (cooldownSec() > 0) {
+                Bitte {{ cooldownSec() }}&nbsp;s warten…
+              } @else {
+                Workstation entsperren
+              }
             </button>
           </form>
         </z-panel>
@@ -57,18 +70,75 @@ import { AuthService } from '../../core/auth.service';
 })
 export class LoginComponent {
   readonly auth = inject(AuthService);
+  private readonly destroyRef = inject(DestroyRef);
   readonly loggedIn = output<void>();
 
   code = '';
   readonly error = signal<string>('');
+  readonly cooldownSec = signal<number>(0);
+
+  private cooldownTimer: ReturnType<typeof setInterval> | null = null;
+
+  readonly displayError = computed<string>(() => {
+    const secs = this.cooldownSec();
+    if (secs > 0) {
+      return `Zu viele fehlgeschlagene Anmeldeversuche. Bitte warte noch ${secs} ${secs === 1 ? 'Sekunde' : 'Sekunden'} und versuche es erneut.`;
+    }
+    return this.error() || this.auth.lastError();
+  });
+
+  constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.clearCooldownTimer();
+    });
+
+    effect(() => {
+      const retryAfter = this.auth.retryAfterSeconds();
+      if (retryAfter > 0) {
+        this.startCooldown(retryAfter);
+      }
+    });
+  }
 
   async submit(): Promise<void> {
+    if (this.cooldownSec() > 0) return;
     this.error.set('');
     const ok = await this.auth.login(this.code);
     if (ok) {
+      this.clearCooldownTimer();
+      this.cooldownSec.set(0);
       this.loggedIn.emit();
     } else {
-      this.error.set('Der eingegebene Zugangscode ist ungültig oder der Server ist nicht erreichbar.');
+      const retryAfter = this.auth.retryAfterSeconds();
+      if (retryAfter > 0) {
+        this.startCooldown(retryAfter);
+      }
+      this.error.set(
+        this.auth.lastError() ||
+          'Der eingegebene Zugangscode ist ungültig oder der Server ist nicht erreichbar.',
+      );
+    }
+  }
+
+  private startCooldown(seconds: number): void {
+    this.clearCooldownTimer();
+    const initial = Math.max(1, Math.ceil(seconds));
+    this.cooldownSec.set(initial);
+    this.cooldownTimer = setInterval(() => {
+      const next = this.cooldownSec() - 1;
+      if (next <= 0) {
+        this.cooldownSec.set(0);
+        this.clearCooldownTimer();
+      } else {
+        this.cooldownSec.set(next);
+      }
+    }, 1000);
+  }
+
+  private clearCooldownTimer(): void {
+    if (this.cooldownTimer) {
+      clearInterval(this.cooldownTimer);
+      this.cooldownTimer = null;
     }
   }
 }

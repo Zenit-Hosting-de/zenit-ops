@@ -2,6 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import {
+  AgentBriefReport,
   AgentFile,
   AgentMigrationResult,
   APIExecuteRequest,
@@ -34,6 +35,7 @@ import {
   ContractDriftReport,
   CreateServiceRequest,
   CustomProviderConfig,
+  DaemonLogsResponse,
   DaemonStatus,
   DiffReviewReport,
   DirEntry,
@@ -66,6 +68,8 @@ import {
   OrchestratorPlan,
   SpawnSubagentRequest,
   SubagentRun,
+  SubagentSpec,
+  SubagentTemplate,
   GraphNodeExplain,
   GraphPathResult,
   GraphQueryResult,
@@ -149,6 +153,13 @@ export class ApiService {
 
   getDaemonStatus(): Promise<DaemonStatus> {
     return firstValueFrom(this.http.get<DaemonStatus>('/api/system/daemon'));
+  }
+
+  getDaemonLogs(tail = 200): Promise<DaemonLogsResponse> {
+    const params = new URLSearchParams();
+    if (tail > 0) params.set('tail', String(tail));
+    const q = params.toString() ? `?${params.toString()}` : '';
+    return firstValueFrom(this.http.get<DaemonLogsResponse>(`/api/system/daemon/logs${q}`));
   }
 
   enableAutostart(): Promise<{ status: DaemonStatus; path: string; message: string }> {
@@ -243,6 +254,24 @@ export class ApiService {
 
   listSubagents(workspaceId: string): Promise<{ agents: AgentFile[] }> {
     return firstValueFrom(this.http.get<{ agents: AgentFile[] }>(`/api/workspaces/${workspaceId}/agents`));
+  }
+
+  getSubagentCatalog(): Promise<{ templates: SubagentTemplate[]; categories: string[] }> {
+    return firstValueFrom(
+      this.http.get<{ templates: SubagentTemplate[]; categories: string[] }>('/api/subagents/catalog'),
+    );
+  }
+
+  installSubagentTemplates(
+    workspaceId: string,
+    payload: { templateId?: string; templateIds?: string[]; overwrite?: boolean; layerId?: string },
+  ): Promise<{ installed: SubagentSpec[]; count?: number }> {
+    return firstValueFrom(
+      this.http.post<{ installed: SubagentSpec[]; count?: number }>(
+        `/api/workspaces/${workspaceId}/agents/install`,
+        payload,
+      ),
+    );
   }
 
   saveSubagent(workspaceId: string, name: string, content: string): Promise<{ saved: boolean }> {
@@ -358,18 +387,27 @@ export class ApiService {
     return firstValueFrom(this.http.put<BudgetStatus>(`/api/telemetry/budgets/${encodeURIComponent(provider)}`, limit));
   }
 
-  getReleasePlan(workspaceId: string): Promise<ReleasePlan> {
-    return firstValueFrom(this.http.get<ReleasePlan>(`/api/releases/${workspaceId}`));
+  getReleasePlan(workspaceId: string, layerId = ''): Promise<ReleasePlan> {
+    const q = layerId ? `?layerId=${encodeURIComponent(layerId)}` : '';
+    return firstValueFrom(this.http.get<ReleasePlan>(`/api/releases/${workspaceId}${q}`));
   }
 
-  updateReleaseChecklist(workspaceId: string, checklist: ChecklistItem[]): Promise<{ checklist: ChecklistItem[] }> {
+  updateReleaseChecklist(
+    workspaceId: string,
+    checklist: ChecklistItem[],
+    layerId = '',
+  ): Promise<{ checklist: ChecklistItem[] }> {
+    const body: { checklist: ChecklistItem[]; layerId?: string } = { checklist };
+    if (layerId) body.layerId = layerId;
     return firstValueFrom(
-      this.http.put<{ checklist: ChecklistItem[] }>(`/api/releases/${workspaceId}/checklist`, { checklist }),
+      this.http.put<{ checklist: ChecklistItem[] }>(`/api/releases/${workspaceId}/checklist`, body),
     );
   }
 
-  refineReleaseNotes(workspaceId: string, provider?: string): Promise<{ job: Job }> {
-    return firstValueFrom(this.http.post<{ job: Job }>(`/api/releases/${workspaceId}/refine`, { provider }));
+  refineReleaseNotes(workspaceId: string, provider?: string, layerId = ''): Promise<{ job: Job }> {
+    const body: { provider?: string; layerId?: string } = { provider };
+    if (layerId) body.layerId = layerId;
+    return firstValueFrom(this.http.post<{ job: Job }>(`/api/releases/${workspaceId}/refine`, body));
   }
 
   getK8sOverview(): Promise<K8sOverview> {
@@ -1090,9 +1128,13 @@ export class ApiService {
       name: string;
       kind: AutomationKind;
       intervalMinutes: number;
+      cronExpr?: string;
+      timeoutMinutes?: number;
       enabled?: boolean;
       layerId?: string;
       prompt?: string;
+      scriptId?: string;
+      subagent?: string;
       provider?: string;
       model?: string;
       effort?: string;
@@ -1109,9 +1151,13 @@ export class ApiService {
     payload: Partial<{
       name: string;
       intervalMinutes: number;
+      cronExpr: string;
+      timeoutMinutes: number;
       enabled: boolean;
       layerId: string;
       prompt: string;
+      scriptId: string;
+      subagent: string;
       provider: string;
       model: string;
       effort: string;
@@ -1377,12 +1423,20 @@ export class ApiService {
   debugServiceWithAI(
     workspaceId: string,
     serviceId: string,
-    payload: { provider?: string; model?: string; focus?: string } = {},
+    payload: { provider?: string; model?: string; effort?: string; focus?: string; note?: string } = {},
   ): Promise<{ job: Job; runtime: WorkspaceRuntimeState }> {
+    const resolvedFocus = (payload.focus ?? payload.note ?? '').trim() || undefined;
+    const resolvedNote = (payload.note ?? payload.focus ?? '').trim() || undefined;
     return firstValueFrom(
       this.http.post<{ job: Job; runtime: WorkspaceRuntimeState }>(
         `/api/workspaces/${workspaceId}/services/${encodeURIComponent(serviceId)}/ai-debug`,
-        payload,
+        {
+          provider: payload.provider,
+          model: payload.model,
+          effort: payload.effort,
+          focus: resolvedFocus,
+          note: resolvedNote,
+        },
       ),
     );
   }
@@ -1470,10 +1524,12 @@ export class ApiService {
     );
   }
 
-  getWorktreeDiff(workspaceId: string, wtPath: string): Promise<WorktreeDiffSummary> {
+  getWorktreeDiff(workspaceId: string, wtPath: string, layerId = ''): Promise<WorktreeDiffSummary> {
+    const params = new URLSearchParams({ path: wtPath });
+    if (layerId) params.set('layerId', layerId);
     return firstValueFrom(
       this.http.get<WorktreeDiffSummary>(
-        `/api/workspaces/${workspaceId}/worktrees/diff?path=${encodeURIComponent(wtPath)}`,
+        `/api/workspaces/${workspaceId}/worktrees/diff?${params.toString()}`,
       ),
     );
   }
@@ -1504,7 +1560,15 @@ export class ApiService {
 
   launchWorktreeAgent(
     workspaceId: string,
-    payload: { worktreePath: string; branch: string; prompt: string; provider?: string; model?: string },
+    payload: {
+      worktreePath: string;
+      branch: string;
+      prompt: string;
+      provider?: string;
+      model?: string;
+      effort?: string;
+      layerId?: string;
+    },
   ): Promise<{ job: Job; runtime: WorkspaceRuntimeState }> {
     return firstValueFrom(
       this.http.post<{ job: Job; runtime: WorkspaceRuntimeState }>(
@@ -1893,6 +1957,22 @@ export class ApiService {
   ): Promise<GraphBenchmarkReport> {
     return firstValueFrom(
       this.http.post<GraphBenchmarkReport>(`/api/workspaces/${workspaceId}/graph/benchmark`, payload),
+    );
+  }
+
+  // --- v1.8.0: Autonomous Agent Brief ---
+
+  getGraphBrief(
+    workspaceId: string,
+    opts: { layer?: string; maxTokens?: number; write?: boolean } = {},
+  ): Promise<AgentBriefReport> {
+    const params = new URLSearchParams();
+    if (opts.layer) params.set('layer', opts.layer);
+    if (opts.maxTokens && opts.maxTokens > 0) params.set('maxTokens', String(opts.maxTokens));
+    if (opts.write) params.set('write', 'true');
+    const q = params.toString() ? `?${params.toString()}` : '';
+    return firstValueFrom(
+      this.http.get<AgentBriefReport>(`/api/workspaces/${workspaceId}/graph/brief${q}`),
     );
   }
 }

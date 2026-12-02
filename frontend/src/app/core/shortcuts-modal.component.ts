@@ -3,6 +3,7 @@ import {
   Component,
   HostListener,
   inject,
+  output,
   signal,
 } from '@angular/core';
 import { Router } from '@angular/router';
@@ -19,12 +20,12 @@ interface ShortcutEntry {
 const NAVIGATION_ROUTES: Readonly<Record<string, string>> = {
   '1': '/cockpit',
   '2': '/mission-control',
-  '3': '/pipelines',
-  '4': '/browser',
-  '5': '/graph',
-  '6': '/automations',
-  '7': '/telemetry',
-  '8': '/env-setup',
+  '3': '/agents',
+  '4': '/pipelines',
+  '5': '/tasks',
+  '6': '/graph',
+  '7': '/git-client',
+  '8': '/git-forge',
   '9': '/services',
   '0': '/worktrees',
 };
@@ -355,6 +356,7 @@ const NAVIGATION_ROUTES: Readonly<Record<string, string>> = {
 export class ShortcutsModalComponent {
   private readonly router = inject(Router);
 
+  readonly opened = output<void>();
   readonly isOpen = signal<boolean>(false);
 
   readonly generalShortcuts: readonly ShortcutEntry[] = [
@@ -373,7 +375,7 @@ export class ShortcutsModalComponent {
     {
       keys: ['Esc'],
       label: 'Overlay schließen',
-      description: 'Aktives Modal oder Befehlspalette schließen',
+      description: 'Aktives Modal, Befehlspalette oder Benachrichtigungs-Drawer schließen',
       icon: 'close',
     },
   ];
@@ -382,7 +384,7 @@ export class ShortcutsModalComponent {
     {
       keys: ['Alt', '1'],
       label: 'Projekt-Cockpit',
-      description: 'Startseite, AI-Readiness-Score & Playbooks (/cockpit)',
+      description: 'Startseite, Live Agent Brief, Spezialisten & AI-Readiness (/cockpit)',
       route: '/cockpit',
       icon: 'dashboard',
     },
@@ -395,45 +397,45 @@ export class ShortcutsModalComponent {
     },
     {
       keys: ['Alt', '3'],
+      label: 'Subagent-Studio',
+      description: 'Spezialisten-Katalog, eigene Personas & Live-Subagent-Runs (/agents)',
+      route: '/agents',
+      icon: 'smart_toy',
+    },
+    {
+      keys: ['Alt', '4'],
       label: 'Pipelines & Ebenen',
       description: 'Multi-Agent-Workflows, Presets & Cross-Repo-PRs (/pipelines)',
       route: '/pipelines',
       icon: 'alt_route',
     },
     {
-      keys: ['Alt', '4'],
-      label: 'Browser & QA-Agent',
-      description: 'Headless-Chromium (CDP), DevTools & E2E-Tests (/browser)',
-      route: '/browser',
-      icon: 'travel_explore',
+      keys: ['Alt', '5'],
+      label: 'Task-Board',
+      description: 'Kanban-Board, Sprint-Queue & 1-Klick-Start (/tasks)',
+      route: '/tasks',
+      icon: 'view_kanban',
     },
     {
-      keys: ['Alt', '5'],
-      label: 'Graph & Handoff-Hub',
-      description: 'Code Knowledge Graph, Repo-Setup & Context-Handoffs (/graph)',
+      keys: ['Alt', '6'],
+      label: 'Graph & API-Map',
+      description: 'Code Knowledge Graph, Multi-Projekt-Graph & API-Verbindungen (/graph)',
       route: '/graph',
       icon: 'account_tree',
     },
     {
-      keys: ['Alt', '6'],
-      label: 'Automationen',
-      description: 'Zeitpläne, periodische Checks & Hintergrund-Läufe (/automations)',
-      route: '/automations',
-      icon: 'schedule',
-    },
-    {
       keys: ['Alt', '7'],
-      label: 'Auslastung & Telemetrie',
-      description: 'Token-Verbrauch, Kosten-Budgets & Systemmetriken (/telemetry)',
-      route: '/telemetry',
-      icon: 'monitoring',
+      label: 'Git Studio',
+      description: 'Staging, Diff-Viewer, Branches, Historie, Merge & Stash (/git-client)',
+      route: '/git-client',
+      icon: 'commit',
     },
     {
       keys: ['Alt', '8'],
-      label: 'KI-Umgebungs-Architekt',
-      description: 'Stack-Erkennung, Auto-MCP-Provisionierung & KI-Architekt (/env-setup)',
-      route: '/env-setup',
-      icon: 'auto_awesome',
+      label: 'GitHub & GitLab',
+      description: 'PRs/MRs, Issues, CI/CD-Läufe & Remote-Repositories (/git-forge)',
+      route: '/git-forge',
+      icon: 'merge_type',
     },
     {
       keys: ['Alt', '9'],
@@ -452,6 +454,7 @@ export class ShortcutsModalComponent {
   ];
 
   open(): void {
+    this.opened.emit();
     this.isOpen.set(true);
   }
 
@@ -460,7 +463,11 @@ export class ShortcutsModalComponent {
   }
 
   toggle(): void {
-    this.isOpen.update((open) => !open);
+    if (this.isOpen()) {
+      this.close();
+    } else {
+      this.open();
+    }
   }
 
   navigateTo(route: string): void {

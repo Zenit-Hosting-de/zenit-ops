@@ -144,12 +144,24 @@ export const routes: Routes = [
       import('./features/api-studio/api-studio.component').then((m) => m.ApiStudioComponent),
   },
   {
+    path: 'agents',
+    loadComponent: () =>
+      import('./features/subagents/subagents.component').then(
+        (m) => m.SubagentsComponent,
+      ),
+  },
+  {
+    path: 'subagents',
+    redirectTo: 'agents',
+    pathMatch: 'full',
+  },
+  {
     path: 'providers',
     loadComponent: () =>
       import('./features/providers/providers.component').then((m) => m.ProvidersComponent),
   },
   {
     path: '**',
-    redirectTo: 'mission-control',
+    redirectTo: 'cockpit',
   },
 ];

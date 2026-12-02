@@ -1,15 +1,49 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input, output, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  untracked,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ZButton, ZCheckbox, ZField, ZIcon, ZInput, ZPanel, ZToast } from 'zenit-ui';
+import {
+  ZAlert,
+  ZBadge,
+  ZBadgeStatus,
+  ZButton,
+  ZCheckbox,
+  ZField,
+  ZIcon,
+  ZInput,
+  ZPanel,
+  ZPanelActions,
+  ZToast,
+} from 'zenit-ui';
 import { GitSyncResult } from '../../core/forge-sync.models';
 import { GitClientApiService } from '../../core/git-client-api.service';
 import { WorkingTreeStatus } from '../../core/git-client.models';
+import { DiffFinding, DiffReviewReport } from '../../core/models';
 import { extractError } from '../../core/utils/error.util';
 
 @Component({
   selector: 'app-git-commit-composer',
   standalone: true,
-  imports: [FormsModule, ZButton, ZCheckbox, ZField, ZIcon, ZInput, ZPanel],
+  imports: [
+    FormsModule,
+    ZAlert,
+    ZBadge,
+    ZButton,
+    ZCheckbox,
+    ZField,
+    ZIcon,
+    ZInput,
+    ZPanel,
+    ZPanelActions,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
     .gcc-composer {
@@ -28,10 +62,159 @@ import { extractError } from '../../core/utils/error.util';
       display: grid;
       gap: var(--space-2);
     }
+
+    .gcc-scan-box {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .gcc-scan-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+    }
+
+    .gcc-finding-list {
+      display: grid;
+      gap: var(--space-2);
+      max-height: calc(var(--space-9) * 3.5);
+      overflow-y: auto;
+    }
+
+    .gcc-finding-row {
+      display: grid;
+      gap: var(--space-1);
+      padding: var(--space-2);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .gcc-finding-row--critical {
+      border-left: 3px solid var(--danger);
+    }
+
+    .gcc-finding-row--warning {
+      border-left: 3px solid var(--warning);
+    }
+
+    .gcc-snippet {
+      margin: 0;
+      padding: var(--space-1) var(--space-2);
+      background: var(--surface-raised);
+      border-radius: var(--radius-sm);
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+      color: var(--text-muted);
+    }
   `,
   template: `
     <z-panel title="Commit-Composer">
+      <div class="z-cluster" zPanelActions>
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [loading]="scanningDiff()"
+          [disabled]="!workspaceId() || !(status()?.isGitRepo ?? true)"
+          (click)="runSecurityDiffScan()"
+        >
+          <z-icon name="security" size="sm" />
+          Security &amp; Diff-Scan
+        </button>
+      </div>
+
       <form class="gcc-composer" (ngSubmit)="submitCommit(false)">
+        @if (scanError()) {
+          <z-alert status="danger" title="Security &amp; Diff-Scan fehlgeschlagen" icon="error">
+            {{ scanError() }}
+          </z-alert>
+        }
+
+        @if (scanReport(); as rep) {
+          <div class="gcc-scan-box" role="region" aria-label="Security und Diff-Scan Ergebnis">
+            <div class="gcc-scan-head">
+              <div class="z-cluster">
+                <z-badge
+                  [status]="rep.criticalCount > 0 ? 'danger' : rep.warningCount > 0 ? 'warning' : 'success'"
+                  [dot]="true"
+                >
+                  @if (rep.criticalCount > 0) {
+                    {{ rep.criticalCount }} kritisch
+                  } @else if (rep.warningCount > 0) {
+                    {{ rep.warningCount }} Warnung(en)
+                  } @else {
+                    Sicher zum Committen
+                  }
+                </z-badge>
+                <z-badge status="neutral">Staged: {{ rep.changedFiles }} Datei(en)</z-badge>
+                <span class="mono-sm" style="color: var(--success);">+{{ rep.additions }}</span>
+                <span class="mono-sm" style="color: var(--danger);">-{{ rep.deletions }}</span>
+                @if (rep.warningCount > 0 && rep.criticalCount > 0) {
+                  <z-badge status="warning">{{ rep.warningCount }} Warnungen</z-badge>
+                }
+                @if (rep.infoCount > 0) {
+                  <z-badge status="info">{{ rep.infoCount }} Info</z-badge>
+                }
+              </div>
+
+              <div class="z-cluster">
+                @if (rep.suggestedCommit) {
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    (click)="applySuggestedCommit(rep.suggestedCommit)"
+                  >
+                    <z-icon name="auto_awesome" size="sm" />
+                    Vorschlag übernehmen
+                  </button>
+                }
+                <button zBtn="ghost" size="sm" type="button" (click)="clearScanReport()">
+                  <z-icon name="close" size="sm" />
+                </button>
+              </div>
+            </div>
+
+            @if (rep.findings.length > 0) {
+              <div class="gcc-finding-list">
+                @for (finding of rep.findings; track $index) {
+                  <div
+                    class="gcc-finding-row"
+                    [class.gcc-finding-row--critical]="finding.severity === 'critical'"
+                    [class.gcc-finding-row--warning]="finding.severity === 'warning'"
+                  >
+                    <div class="z-cluster">
+                      <z-badge [status]="findingBadgeStatus(finding)">
+                        {{ finding.severity.toUpperCase() }}
+                      </z-badge>
+                      <z-badge status="neutral">{{ finding.category }}</z-badge>
+                      <span class="mono-sm">
+                        {{ finding.file }}{{ finding.line ? ':' + finding.line : '' }}
+                      </span>
+                    </div>
+                    <span class="body-sm">{{ finding.message }}</span>
+                    @if (finding.snippet) {
+                      <code class="gcc-snippet mono-sm">{{ finding.snippet }}</code>
+                    }
+                  </div>
+                }
+              </div>
+            } @else {
+              <p class="caption z-muted" style="margin: 0;">
+                Keine Secrets, Debug-Reste oder geschützten Dateien im gestagten Diff gefunden.
+              </p>
+            }
+          </div>
+        }
+
         <z-field label="Commit-Betreff (Subject)" for="git-commit-subject" [hint]="commitHint()">
           <input
             zInput
@@ -92,6 +275,18 @@ import { extractError } from '../../core/utils/error.util';
             <z-icon name="upload" size="sm" />
             Commit &amp; Push (Token)
           </button>
+
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            [loading]="scanningDiff()"
+            [disabled]="!workspaceId() || !(status()?.isGitRepo ?? true)"
+            (click)="runSecurityDiffScan()"
+          >
+            <z-icon name="shield" size="sm" />
+            Staged prüfen
+          </button>
         </div>
       </form>
     </z-panel>
@@ -117,6 +312,24 @@ export class GitCommitComposerComponent {
   readonly commitStageAll = signal<boolean>(false);
   readonly committing = signal<boolean>(false);
   readonly committingAndPushing = signal<boolean>(false);
+
+  // Pre-commit Security & Diff-Scan state
+  readonly scanningDiff = signal<boolean>(false);
+  readonly scanReport = signal<DiffReviewReport | null>(null);
+  readonly scanError = signal<string>('');
+
+  private lastContextKey = '';
+  private scanSeq = 0;
+
+  constructor() {
+    effect(() => {
+      const key = `${this.workspaceId()}::${this.layerId()}`;
+      if (key !== this.lastContextKey) {
+        this.lastContextKey = key;
+        untracked(() => this.clearScanReport());
+      }
+    });
+  }
 
   readonly canCommit = computed<boolean>(() => {
     const st = this.status();
@@ -147,6 +360,65 @@ export class GitCommitComposerComponent {
       const prev = this.status()?.lastCommitSubject;
       if (prev) this.commitSubject.set(prev);
     }
+  }
+
+  async runSecurityDiffScan(): Promise<void> {
+    const wsId = this.workspaceId();
+    if (!wsId) return;
+    const seq = ++this.scanSeq;
+    this.scanningDiff.set(true);
+    this.scanError.set('');
+    try {
+      const rep = await this.gitApi.scanDiffReview(wsId, {
+        layerId: this.layerId() || undefined,
+        scope: 'staged',
+      });
+      if (seq !== this.scanSeq) return;
+      this.scanReport.set({
+        ...rep,
+        findings: rep.findings ?? [],
+      });
+      if (rep.criticalCount > 0) {
+        this.toast.error(
+          `Security-Scan: ${rep.criticalCount} kritische Befunde im gestagten Diff entdeckt!`,
+        );
+      } else if (rep.warningCount > 0) {
+        this.toast.warning(
+          `Security-Scan: ${rep.warningCount} Warnung(en) im gestagten Diff gefunden.`,
+        );
+      } else {
+        this.toast.success('Security & Diff-Scan abgeschlossen — keine kritischen Befunde.');
+      }
+    } catch (err: unknown) {
+      if (seq !== this.scanSeq) return;
+      this.scanReport.set(null);
+      const msg = extractError(err, 'Security & Diff-Scan fehlgeschlagen.');
+      this.scanError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      if (seq === this.scanSeq) {
+        this.scanningDiff.set(false);
+      }
+    }
+  }
+
+  applySuggestedCommit(suggested: string): void {
+    const trimmed = suggested.trim();
+    if (!trimmed) return;
+    this.commitSubject.set(trimmed);
+  }
+
+  clearScanReport(): void {
+    this.scanSeq++;
+    this.scanReport.set(null);
+    this.scanError.set('');
+    this.scanningDiff.set(false);
+  }
+
+  findingBadgeStatus(finding: DiffFinding): ZBadgeStatus {
+    if (finding.severity === 'critical') return 'danger';
+    if (finding.severity === 'warning') return 'warning';
+    return 'info';
   }
 
   async submitCommit(push: boolean): Promise<void> {
@@ -181,6 +453,7 @@ export class GitCommitComposerComponent {
         this.commitSubject.set('');
         this.commitBody.set('');
         this.commitAmend.set(false);
+        this.clearScanReport();
         const short = res.commit.short ? ` (${res.commit.short})` : '';
         if (push) {
           if (res.pushResult?.ok) {
@@ -208,3 +481,4 @@ export class GitCommitComposerComponent {
     }
   }
 }
+

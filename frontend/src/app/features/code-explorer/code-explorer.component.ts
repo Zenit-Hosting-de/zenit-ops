@@ -6,13 +6,16 @@ import {
   inject,
   signal,
 } from '@angular/core';
+import { HttpClient } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZBadge,
   ZBadgeStatus,
   ZButton,
+  ZCheckbox,
   ZEmptyState,
   ZField,
   ZIcon,
@@ -37,6 +40,19 @@ import {
   TaskPriority,
   Workspace,
 } from '../../core/models';
+
+const PREVIEW_PAGE_SIZE = 400;
+
+interface ExtendedCodeFilePreview extends CodeFilePreview {
+  startLine?: number;
+  totalLines?: number;
+}
+
+interface PreviewTargetMeta {
+  file: string;
+  layerId: string;
+  layerName: string;
+}
 
 interface DevPowerPrompt {
   id: string;
@@ -134,6 +150,7 @@ const DEV_POWER_PROMPTS: readonly DevPowerPrompt[] = [
     ZPanelActions,
     ZButton,
     ZBadge,
+    ZCheckbox,
     ZField,
     ZInput,
     ZSelect,
@@ -149,6 +166,21 @@ const DEV_POWER_PROMPTS: readonly DevPowerPrompt[] = [
   styles: `
     .ce-tab-body {
       padding-top: var(--space-4);
+    }
+
+    .ce-search-toggles {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-4);
+    }
+
+    .ce-preview-pager {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
     }
 
     .ce-snippet {
@@ -270,7 +302,7 @@ const DEV_POWER_PROMPTS: readonly DevPowerPrompt[] = [
               <form class="z-stack" (ngSubmit)="runSearch()">
                 <div class="ops-form-row">
                   <z-field
-                    label="Suchbegriff (Text oder Symbol — Enter zum Suchen)"
+                    label="Suchbegriff (Text, Symbol oder Regex — Enter zum Suchen)"
                     for="ce-search-query"
                   >
                     <input
@@ -301,6 +333,36 @@ const DEV_POWER_PROMPTS: readonly DevPowerPrompt[] = [
                       </select>
                     </z-select>
                   </z-field>
+
+                  <z-field
+                    label="Pfad-Glob (optional)"
+                    for="ce-search-glob"
+                    hint="z. B. *.go, frontend/**/*.ts, internal/**"
+                  >
+                    <input
+                      zInput
+                      id="ce-search-glob"
+                      name="searchPathGlob"
+                      [mono]="true"
+                      [(ngModel)]="searchPathGlob"
+                      placeholder="*.go oder frontend/**/*.ts"
+                    />
+                  </z-field>
+                </div>
+
+                <div class="ce-search-toggles">
+                  <z-checkbox
+                    [checked]="searchRegex()"
+                    (checkedChange)="searchRegex.set($event)"
+                  >
+                    Regex (Regulärer Ausdruck)
+                  </z-checkbox>
+                  <z-checkbox
+                    [checked]="searchCaseSensitive()"
+                    (checkedChange)="searchCaseSensitive.set($event)"
+                  >
+                    Groß-/Kleinschreibung beachten (Case-Sensitive)
+                  </z-checkbox>
                 </div>
 
                 <div class="ce-search-actions">
@@ -312,7 +374,7 @@ const DEV_POWER_PROMPTS: readonly DevPowerPrompt[] = [
                     <z-icon name="search" size="sm" />
                     Suchen
                   </button>
-                  @if (searchPerformed() || searchQuery.trim().length > 0) {
+                  @if (searchPerformed() || searchQuery.trim().length > 0 || searchPathGlob.trim().length > 0 || searchRegex() || searchCaseSensitive()) {
                     <button
                       zBtn="ghost"
                       size="sm"
@@ -326,6 +388,17 @@ const DEV_POWER_PROMPTS: readonly DevPowerPrompt[] = [
                     <z-badge status="neutral">
                       {{ matches().length }} Treffer für „{{ lastSearchQuery() }}“
                     </z-badge>
+                    @if (lastSearchRegex()) {
+                      <z-badge status="info">Regex</z-badge>
+                    }
+                    @if (lastSearchCaseSensitive()) {
+                      <z-badge status="info">Case-Sensitive</z-badge>
+                    }
+                    @if (lastSearchPathGlob(); as glob) {
+                      <z-badge status="neutral">
+                        <span class="z-mono">Glob: {{ glob }}</span>
+                      </z-badge>
+                    }
                   }
                 </div>
               </form>
@@ -421,9 +494,9 @@ const DEV_POWER_PROMPTS: readonly DevPowerPrompt[] = [
                   <z-badge [status]="layerBadgeStatus(pv.layerId)">
                     {{ previewLayerLabel() || pv.layerId || ws.name }}
                   </z-badge>
-                  <z-badge status="neutral">{{ pv.lines }} Zeilen</z-badge>
+                  <z-badge status="neutral">{{ previewRangeLabel() }}</z-badge>
                   @if (pv.truncated) {
-                    <z-badge status="warning">Gekürzt</z-badge>
+                    <z-badge status="warning">Weitere Zeilen verfügbar</z-badge>
                   }
                   <button
                     zBtn="primary"
@@ -446,16 +519,83 @@ const DEV_POWER_PROMPTS: readonly DevPowerPrompt[] = [
                 </div>
 
                 <div class="z-stack">
-                  <div class="z-cluster caption z-muted">
-                    <span class="z-mono">{{ pv.file }}</span>
-                    @if (previewHighlightLine(); as hl) {
-                      <span>· Fundstelle: Zeile {{ hl }}</span>
-                    }
-                    @if (pv.truncated) {
-                      <span>· Ansicht wurde zur Performance-Schonung gekürzt.</span>
+                  <div class="ce-preview-pager">
+                    <div class="z-cluster caption z-muted">
+                      <span class="z-mono">{{ pv.file }}</span>
+                      @if (previewHighlightLine(); as hl) {
+                        <span>· Fundstelle: Zeile {{ hl }}</span>
+                      }
+                      <span>· {{ previewRangeLabel() }}</span>
+                    </div>
+
+                    @if (previewStartLine() > 1 || pv.truncated) {
+                      <div class="z-cluster">
+                        @if (previewStartLine() > 1) {
+                          <button
+                            zBtn="ghost"
+                            size="sm"
+                            type="button"
+                            [disabled]="loadingPreviewPage()"
+                            (click)="loadPreviewPage(1)"
+                          >
+                            « Anfang
+                          </button>
+                        }
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          [disabled]="previewStartLine() <= 1 || loadingPreviewPage()"
+                          (click)="loadPreviousPreviewPage()"
+                        >
+                          <z-icon name="chevron_left" size="sm" />
+                          Vorherige
+                        </button>
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          [loading]="loadingPreviewPage()"
+                          [disabled]="!pv.truncated || loadingPreviewPage()"
+                          (click)="loadNextPreviewPage()"
+                        >
+                          Nächste 400 Zeilen
+                          <z-icon name="chevron_right" size="sm" />
+                        </button>
+                      </div>
                     }
                   </div>
+
                   <pre class="ops-code-box mono-sm">{{ formattedPreviewContent() }}</pre>
+
+                  @if (previewStartLine() > 1 || pv.truncated) {
+                    <div class="ce-preview-pager">
+                      <span class="caption z-muted z-mono">{{ previewRangeLabel() }}</span>
+                      <div class="z-cluster">
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          [disabled]="previewStartLine() <= 1 || loadingPreviewPage()"
+                          (click)="loadPreviousPreviewPage()"
+                        >
+                          <z-icon name="chevron_left" size="sm" />
+                          Vorherige
+                        </button>
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          [loading]="loadingPreviewPage()"
+                          [disabled]="!pv.truncated || loadingPreviewPage()"
+                          (click)="loadNextPreviewPage()"
+                        >
+                          Nächste 400 Zeilen
+                          <z-icon name="chevron_right" size="sm" />
+                        </button>
+                      </div>
+                    </div>
+                  }
                 </div>
               </z-panel>
             }
@@ -723,6 +863,7 @@ const DEV_POWER_PROMPTS: readonly DevPowerPrompt[] = [
 })
 export class CodeExplorerComponent {
   private readonly api = inject(ApiService);
+  private readonly http = inject(HttpClient);
   private readonly toast = inject(ZToast);
   private readonly router = inject(Router);
   readonly state = inject(WorkstationStateService);
@@ -734,19 +875,28 @@ export class CodeExplorerComponent {
   // Tab 1: Cross-Repo Code-Suche
   searchQuery = '';
   selectedLayer = '';
+  searchPathGlob = '';
+  readonly searchRegex = signal(false);
+  readonly searchCaseSensitive = signal(false);
   readonly searching = signal(false);
   readonly searchPerformed = signal(false);
   readonly lastSearchQuery = signal('');
+  readonly lastSearchRegex = signal(false);
+  readonly lastSearchCaseSensitive = signal(false);
+  readonly lastSearchPathGlob = signal('');
   readonly searchError = signal('');
   readonly matches = signal<CodeSearchMatch[]>([]);
   readonly dispatchingKey = signal('');
 
-  // Read-only File Preview
-  readonly preview = signal<CodeFilePreview | null>(null);
+  // Read-only File Preview (paginated 400 lines per page)
+  readonly preview = signal<ExtendedCodeFilePreview | null>(null);
+  readonly previewTarget = signal<PreviewTargetMeta | null>(null);
+  readonly previewStartLine = signal(1);
   readonly previewLayerLabel = signal('');
   readonly previewHighlightLine = signal<number | null>(null);
   readonly previewError = signal('');
   readonly loadingPreviewKey = signal('');
+  readonly loadingPreviewPage = signal(false);
   readonly sendingPreviewToAgent = signal(false);
 
   // Tab 2: TODO / FIXME Radar
@@ -767,6 +917,8 @@ export class CodeExplorerComponent {
   readonly runningPromptId = signal('');
 
   private lastWorkspaceId = '';
+  private searchSeq = 0;
+  private previewSeq = 0;
 
   readonly layers = computed<LayerConfig[]>(() => this.state.selectedWorkspace()?.layers ?? []);
 
@@ -780,15 +932,31 @@ export class CodeExplorerComponent {
     return `Cross-Repo Code-Suche, TODO-Radar & Dev-Snippets für ${ws.name}${repoInfo}`;
   });
 
-  readonly formattedPreviewContent = computed<string>(() => {
+  readonly previewRangeLabel = computed<string>(() => {
     const pv = this.preview();
     if (!pv) return '';
+    const start = pv.startLine && pv.startLine > 0 ? pv.startLine : this.previewStartLine();
+    if (pv.lines <= 0) {
+      return '0 Zeilen';
+    }
+    const end = start + pv.lines - 1;
+    if (pv.totalLines && pv.totalLines > 0) {
+      return `Zeilen ${start}–${end} von ${pv.totalLines}`;
+    }
+    return pv.truncated ? `Zeilen ${start}–${end}+` : `Zeilen ${start}–${end}`;
+  });
+
+  readonly formattedPreviewContent = computed<string>(() => {
+    const pv = this.preview();
+    if (!pv || pv.lines === 0) return '';
+    const start = pv.startLine && pv.startLine > 0 ? pv.startLine : this.previewStartLine();
     const highlight = this.previewHighlightLine();
     const lines = pv.content.split('\n');
-    const width = Math.max(3, String(lines.length).length);
+    const maxLineNo = start + lines.length - 1;
+    const width = Math.max(3, String(maxLineNo).length);
     return lines
       .map((line, index) => {
-        const lineNo = index + 1;
+        const lineNo = start + index;
         const marker = highlight === lineNo ? '>' : ' ';
         const num = String(lineNo).padStart(width, ' ');
         return `${marker} ${num} | ${line}`;
@@ -817,15 +985,28 @@ export class CodeExplorerComponent {
       const wsId = ws?.id ?? '';
       if (wsId === this.lastWorkspaceId) return;
       this.lastWorkspaceId = wsId;
+      this.searchSeq++;
+      this.previewSeq++;
 
       this.selectedLayer = '';
       this.selectedTodoLayer = '';
+      this.searchPathGlob = '';
+      this.searchRegex.set(false);
+      this.searchCaseSensitive.set(false);
       this.matches.set([]);
       this.searchPerformed.set(false);
+      this.lastSearchQuery.set('');
+      this.lastSearchRegex.set(false);
+      this.lastSearchCaseSensitive.set(false);
+      this.lastSearchPathGlob.set('');
       this.searchError.set('');
       this.preview.set(null);
+      this.previewTarget.set(null);
+      this.previewStartLine.set(1);
       this.previewError.set('');
       this.previewHighlightLine.set(null);
+      this.loadingPreviewKey.set('');
+      this.loadingPreviewPage.set(false);
 
       this.todos.set([]);
       this.todosScanned.set(false);
@@ -866,27 +1047,66 @@ export class CodeExplorerComponent {
       return;
     }
 
+    const seq = ++this.searchSeq;
+    const regex = this.searchRegex();
+    const caseSensitive = this.searchCaseSensitive();
+    const pathGlob = this.searchPathGlob.trim();
+
+    const params = new URLSearchParams();
+    params.set('q', q);
+    params.set('limit', '100');
+    if (this.selectedLayer) {
+      params.set('layer', this.selectedLayer);
+    }
+    if (regex) {
+      params.set('regex', 'true');
+    }
+    if (caseSensitive) {
+      params.set('caseSensitive', 'true');
+    }
+    if (pathGlob) {
+      params.set('pathGlob', pathGlob);
+    }
+
     this.searching.set(true);
     this.searchError.set('');
     try {
-      const res = await this.api.searchCode(ws.id, q, this.selectedLayer);
+      const res = await firstValueFrom(
+        this.http.get<{ matches: CodeSearchMatch[] }>(
+          `/api/workspaces/${encodeURIComponent(ws.id)}/code/search?${params.toString()}`,
+        ),
+      );
+      if (seq !== this.searchSeq) return;
       this.matches.set(res.matches ?? []);
       this.lastSearchQuery.set(q);
+      this.lastSearchRegex.set(regex);
+      this.lastSearchCaseSensitive.set(caseSensitive);
+      this.lastSearchPathGlob.set(pathGlob);
       this.searchPerformed.set(true);
     } catch (err: unknown) {
+      if (seq !== this.searchSeq) return;
       this.searchError.set(this.extractError(err, 'Code-Suche konnte nicht ausgeführt werden.'));
       this.toast.error('Code-Suche fehlgeschlagen.');
     } finally {
-      this.searching.set(false);
+      if (seq === this.searchSeq) {
+        this.searching.set(false);
+      }
     }
   }
 
   clearSearch(): void {
+    this.searchSeq++;
     this.searchQuery = '';
     this.selectedLayer = '';
+    this.searchPathGlob = '';
+    this.searchRegex.set(false);
+    this.searchCaseSensitive.set(false);
     this.matches.set([]);
     this.searchPerformed.set(false);
     this.lastSearchQuery.set('');
+    this.lastSearchRegex.set(false);
+    this.lastSearchCaseSensitive.set(false);
+    this.lastSearchPathGlob.set('');
     this.searchError.set('');
     this.closePreview();
   }
@@ -900,27 +1120,98 @@ export class CodeExplorerComponent {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
 
+    const initialStart =
+      highlightLine && highlightLine > PREVIEW_PAGE_SIZE
+        ? Math.floor((highlightLine - 1) / PREVIEW_PAGE_SIZE) * PREVIEW_PAGE_SIZE + 1
+        : 1;
+
+    this.previewTarget.set({ file, layerId, layerName });
+    this.previewHighlightLine.set(highlightLine ?? null);
+
     const key = this.previewKey(layerId, file);
     this.loadingPreviewKey.set(key);
-    this.previewError.set('');
     try {
-      const res = await this.api.previewCodeFile(ws.id, file, layerId);
+      await this.fetchPreviewChunk(ws.id, file, layerId, layerName, initialStart);
+    } finally {
+      if (this.loadingPreviewKey() === key) {
+        this.loadingPreviewKey.set('');
+      }
+    }
+  }
+
+  async loadPreviewPage(startLine: number): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    const target = this.previewTarget();
+    if (!ws || !target) return;
+
+    const safeStart = Math.max(1, Math.floor(startLine));
+    this.loadingPreviewPage.set(true);
+    try {
+      await this.fetchPreviewChunk(ws.id, target.file, target.layerId, target.layerName, safeStart);
+    } finally {
+      this.loadingPreviewPage.set(false);
+    }
+  }
+
+  async loadPreviousPreviewPage(): Promise<void> {
+    const currentStart = this.previewStartLine();
+    if (currentStart <= 1) return;
+    await this.loadPreviewPage(Math.max(1, currentStart - PREVIEW_PAGE_SIZE));
+  }
+
+  async loadNextPreviewPage(): Promise<void> {
+    const pv = this.preview();
+    if (!pv || !pv.truncated) return;
+    const currentStart = pv.startLine && pv.startLine > 0 ? pv.startLine : this.previewStartLine();
+    const step = pv.lines > 0 ? pv.lines : PREVIEW_PAGE_SIZE;
+    await this.loadPreviewPage(currentStart + step);
+  }
+
+  private async fetchPreviewChunk(
+    workspaceId: string,
+    file: string,
+    layerId: string,
+    layerName: string,
+    startLine: number,
+  ): Promise<void> {
+    const seq = ++this.previewSeq;
+    this.previewError.set('');
+
+    const params = new URLSearchParams();
+    params.set('path', file);
+    if (layerId) {
+      params.set('layer', layerId);
+    }
+    params.set('startLine', String(startLine));
+    params.set('maxLines', String(PREVIEW_PAGE_SIZE));
+
+    try {
+      const res = await firstValueFrom(
+        this.http.get<ExtendedCodeFilePreview>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/code/file?${params.toString()}`,
+        ),
+      );
+      if (seq !== this.previewSeq) return;
+      const effectiveStart = res.startLine && res.startLine > 0 ? res.startLine : startLine;
       this.preview.set(res);
-      this.previewLayerLabel.set(layerName || layerId || ws.name);
-      this.previewHighlightLine.set(highlightLine ?? null);
+      this.previewStartLine.set(effectiveStart);
+      this.previewLayerLabel.set(layerName || layerId || this.state.selectedWorkspace()?.name || '');
     } catch (err: unknown) {
+      if (seq !== this.previewSeq) return;
       this.previewError.set(this.extractError(err, 'Dateivorschau konnte nicht geladen werden.'));
       this.toast.error('Datei konnte nicht geladen werden.');
-    } finally {
-      this.loadingPreviewKey.set('');
     }
   }
 
   closePreview(): void {
+    this.previewSeq++;
     this.preview.set(null);
+    this.previewTarget.set(null);
+    this.previewStartLine.set(1);
     this.previewLayerLabel.set('');
     this.previewHighlightLine.set(null);
     this.previewError.set('');
+    this.loadingPreviewPage.set(false);
   }
 
   async editMatchWithAgent(match: CodeSearchMatch, index: number): Promise<void> {

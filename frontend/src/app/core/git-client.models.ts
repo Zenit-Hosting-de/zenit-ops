@@ -161,3 +161,60 @@ export interface DeleteBranchResponse {
   local: GitActionResult;
   remote?: GitSyncResult;
 }
+
+export interface GitPatchOpResult {
+  action: string;
+  success: boolean;
+  status?: WorkingTreeStatus;
+  error?: string;
+}
+
+export interface ConflictDetail {
+  path: string;
+  base: string;
+  ours: string;
+  theirs: string;
+  working: string;
+  current?: string;
+  hasBase: boolean;
+  hasOurs: boolean;
+  hasTheirs: boolean;
+  inProgressOp?: string;
+  oursTheirsSwapped?: boolean;
+  oursLabel?: string;
+  theirsLabel?: string;
+  conflictType?: string;
+}
+
+export interface SaveConflictResult {
+  action: string;
+  success: boolean;
+  path: string;
+  staged: boolean;
+  status?: WorkingTreeStatus;
+  error?: string;
+}
+
+export interface BlameLine {
+  lineNumber: number;
+  origLine?: number;
+  hash: string;
+  short: string;
+  author: string;
+  email?: string;
+  date?: string;
+  summary?: string;
+  content: string;
+}
+
+export interface BlameResponse {
+  path: string;
+  lines: BlameLine[];
+}
+
+export interface FileAtCommitResponse {
+  sha: string;
+  path: string;
+  content: string;
+}
+

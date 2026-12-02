@@ -48,6 +48,10 @@ import {
   GraphNode,
   TaskExecutionPlan,
 } from '../../core/models';
+import {
+  ExtendedContractDriftReport,
+  ExtendedContractLink,
+} from '../../core/graph-intel-api.service';
 
 type IntelSubView = 'gql' | 'contracts' | 'planner' | 'intel';
 
@@ -238,6 +242,17 @@ const CALL_CHAIN_MAX_PATHS_OPTIONS: readonly number[] = [1, 2, 3, 4, 5];
       min-width: 0;
     }
 
+    .gv4-warning-box {
+      display: grid;
+      gap: var(--space-3);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--warning);
+      border-left: 3px solid var(--warning);
+      border-radius: var(--radius-md);
+      min-width: 0;
+    }
+
     .gv4-list {
       display: grid;
       gap: var(--space-3);
@@ -361,6 +376,11 @@ const CALL_CHAIN_MAX_PATHS_OPTIONS: readonly number[] = [1, 2, 3, 4, 5];
             <z-badge [status]="gradeBadgeStatus(cr.healthGrade)" [dot]="true">
               Contracts: {{ cr.healthGrade || '—' }} ({{ formatInt(cr.coveragePercent) }} %)
             </z-badge>
+            @if (methodMismatchCount(cr) > 0) {
+              <z-badge status="danger" [dot]="true">
+                {{ formatInt(methodMismatchCount(cr)) }} Method-Mismatch{{ methodMismatchCount(cr) === 1 ? '' : 'es' }}
+              </z-badge>
+            }
           }
           @if (bgIntelReport(); as bi) {
             <z-badge [status]="healthBadgeStatus(bi.healthScore)" [dot]="true">
@@ -613,6 +633,17 @@ const CALL_CHAIN_MAX_PATHS_OPTIONS: readonly number[] = [1, 2, 3, 4, 5];
                 <z-badge [status]="gradeBadgeStatus(rep.healthGrade)" [dot]="true">
                   Note {{ rep.healthGrade || '—' }}
                 </z-badge>
+                @if (methodMismatchCount(rep) > 0) {
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    (click)="highlightMethodMismatchNodes(rep)"
+                  >
+                    <z-icon name="warning" size="sm" />
+                    Methoden-Konflikte im Graph zeigen
+                  </button>
+                }
                 @if ((rep.brokenCalls ?? []).length > 0) {
                   <button
                     zBtn="secondary"
@@ -641,6 +672,11 @@ const CALL_CHAIN_MAX_PATHS_OPTIONS: readonly number[] = [1, 2, 3, 4, 5];
                     [sub]="formatInt(rep.matchedCount) + ' zugeordnete Contracts'"
                   />
                   <z-metric
+                    label="Methoden-Konflikte"
+                    [value]="formatInt(methodMismatchCount(rep))"
+                    sub="Abweichendes HTTP-Verb"
+                  />
+                  <z-metric
                     label="Defekte Frontend-Aufrufe"
                     [value]="formatInt(rep.brokenCallCount)"
                     sub="Ohne passende Backend-Route"
@@ -662,6 +698,92 @@ const CALL_CHAIN_MAX_PATHS_OPTIONS: readonly number[] = [1, 2, 3, 4, 5];
                 }
               </div>
             </z-panel>
+
+            <!-- HTTP Method Mismatches Alert + Table -->
+            @if ((rep.methodMismatches ?? []).length > 0) {
+              <div class="gv4-warning-box">
+                <z-alert
+                  status="danger"
+                  [title]="formatInt(methodMismatchCount(rep)) + ' HTTP-Methoden-Konflikt(e) zwischen Frontend und Backend'"
+                  icon="warning"
+                >
+                  Der Pfad existiert im Backend, aber das Frontend verwendet ein anderes HTTP-Verb (z. B. POST statt PUT/PATCH oder DELETE).
+                  <button
+                    zAlertAction
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    (click)="highlightMethodMismatchNodes(rep)"
+                  >
+                    Im Graph zeigen
+                  </button>
+                </z-alert>
+
+                <z-table-container ariaLabel="HTTP-Methoden-Konflikte">
+                  <table zTable>
+                    <thead>
+                      <tr>
+                        <th scope="col">Frontend-Datei</th>
+                        <th scope="col">Route</th>
+                        <th scope="col">Frontend → Backend Verb</th>
+                        <th scope="col">Backend-Handler</th>
+                        <th scope="col">Hinweis</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (item of rep.methodMismatches ?? []; track (item.frontendFile || '') + item.route + (item.method || '') + $index) {
+                        <tr>
+                          <td>
+                            @if (item.frontendFile) {
+                              <button
+                                type="button"
+                                class="gv4-link-btn mono-sm"
+                                (click)="onInspectNode(item.frontendFile)"
+                              >
+                                {{ formatFileLine(item.frontendFile, item.frontendLine) }}
+                              </button>
+                            } @else {
+                              <span class="caption z-muted">—</span>
+                            }
+                          </td>
+                          <td>
+                            <span class="mono-sm gv4-mono-break">{{ item.route }}</span>
+                          </td>
+                          <td>
+                            <div class="z-cluster">
+                              <z-badge status="danger">{{ item.method || 'ANY' }}</z-badge>
+                              <span class="caption z-muted">≠</span>
+                              <z-badge status="success">{{ item.backendMethod || '—' }}</z-badge>
+                            </div>
+                          </td>
+                          <td>
+                            <div class="gv4-cell-stack">
+                              @if (item.backendFile) {
+                                <button
+                                  type="button"
+                                  class="gv4-link-btn mono-sm"
+                                  (click)="onInspectNode(item.backendFile)"
+                                >
+                                  {{ formatFileLine(item.backendFile, item.backendLine) }}
+                                </button>
+                              } @else {
+                                <span class="caption z-muted">—</span>
+                              }
+                              @if (item.handler) {
+                                <span class="caption z-muted mono-sm">{{ item.handler }}</span>
+                              }
+                            </div>
+                          </td>
+                          <td>
+                            <span class="body-sm z-muted">{{ item.detail || 'HTTP-Methode weicht vom Backend ab' }}</span>
+                          </td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </z-table-container>
+              </div>
+            }
 
             <!-- Broken Frontend Calls Alert + Table -->
             @if ((rep.brokenCalls ?? []).length > 0) {
@@ -703,7 +825,7 @@ const CALL_CHAIN_MAX_PATHS_OPTIONS: readonly number[] = [1, 2, 3, 4, 5];
                                 class="gv4-link-btn mono-sm"
                                 (click)="onInspectNode(item.frontendFile)"
                               >
-                                {{ item.frontendFile }}
+                                {{ formatFileLine(item.frontendFile, item.frontendLine) }}
                               </button>
                             } @else {
                               <span class="caption z-muted">—</span>
@@ -724,9 +846,9 @@ const CALL_CHAIN_MAX_PATHS_OPTIONS: readonly number[] = [1, 2, 3, 4, 5];
                   </table>
                 </z-table-container>
               </div>
-            } @else {
-              <z-alert status="success" title="Keine defekten Frontend-API-Aufrufe erkannt" icon="check_circle">
-                Alle erkannten Frontend-API-Calls passen auf gültige Backend-Routen.
+            } @else if (methodMismatchCount(rep) === 0) {
+              <z-alert status="success" title="Keine defekten Frontend-API-Aufrufe oder Methoden-Konflikte erkannt" icon="check_circle">
+                Alle erkannten Frontend-API-Calls passen inkl. HTTP-Methode auf gültige Backend-Routen.
               </z-alert>
             }
 
@@ -1734,7 +1856,7 @@ export class GraphV4IntelComponent {
   // --- View 2: API Contract Drift ---
   readonly loadingContracts = signal(false);
   readonly contractError = signal('');
-  readonly contractReport = signal<ContractDriftReport | null>(null);
+  readonly contractReport = signal<ExtendedContractDriftReport | null>(null);
   readonly contractSearch = signal('');
   unusedRoutesOpen = false;
 
@@ -1789,7 +1911,7 @@ export class GraphV4IntelComponent {
     return (g.nodes ?? []).slice(0, 6);
   });
 
-  readonly filteredMatchedContracts = computed<ContractLink[]>(() => {
+  readonly filteredMatchedContracts = computed<ExtendedContractLink[]>(() => {
     const list = this.contractReport()?.matchedContracts ?? [];
     const q = this.contractSearch().trim().toLowerCase();
     if (!q) return list;
@@ -1958,7 +2080,7 @@ export class GraphV4IntelComponent {
     this.loadingContracts.set(true);
     this.contractError.set('');
     try {
-      const rep = await this.api.getGraphContractDrift(wsId, layer);
+      const rep = (await this.api.getGraphContractDrift(wsId, layer)) as ExtendedContractDriftReport;
       if (seq !== this.contractsSeq) return;
       this.contractReport.set(rep);
     } catch (err: unknown) {
@@ -1971,6 +2093,31 @@ export class GraphV4IntelComponent {
         this.loadingContracts.set(false);
       }
     }
+  }
+
+  methodMismatchCount(rep: ExtendedContractDriftReport | null | undefined): number {
+    if (!rep) return 0;
+    if (typeof rep.methodMismatchCount === 'number') {
+      return rep.methodMismatchCount;
+    }
+    return (rep.methodMismatches ?? []).length;
+  }
+
+  highlightMethodMismatchNodes(rep: ExtendedContractDriftReport): void {
+    const seeds = new Set<string>();
+    const affected = new Set<string>();
+    for (const item of rep.methodMismatches ?? []) {
+      if (item.frontendFile) seeds.add(item.frontendFile);
+      if (item.backendFile) affected.add(item.backendFile);
+      else if (item.route) affected.add(item.route);
+    }
+    const seedList = Array.from(seeds);
+    const affectedList = Array.from(affected).filter((id) => !seeds.has(id));
+    if (seedList.length === 0 && affectedList.length === 0) return;
+    this.highlightNodes.emit({ seeds: seedList, affected: affectedList });
+    this.toast.success(
+      `${this.formatInt(seedList.length + affectedList.length)} Knoten mit HTTP-Methoden-Konflikt im Graph markiert`,
+    );
   }
 
   highlightBrokenContractNodes(rep: ContractDriftReport): void {

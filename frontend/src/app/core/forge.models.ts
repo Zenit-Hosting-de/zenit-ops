@@ -99,8 +99,56 @@ export interface ForgePullRequest {
   mergeable?: string;
   labels: string[];
   provider: ForgeProvider;
+  additions?: number;
+  deletions?: number;
+  changedFiles?: number;
+  headSha?: string;
+  baseSha?: string;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface ForgePRFileDiff {
+  path: string;
+  oldPath?: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  changes?: number;
+  patch?: string;
+  binary?: boolean;
+  truncated?: boolean;
+}
+
+export interface ForgePRComment {
+  id: string;
+  author?: string;
+  body: string;
+  path?: string;
+  line?: number;
+  side?: string;
+  url?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type ForgePRReviewEvent = 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT';
+
+export interface ForgeReviewInlineComment {
+  path: string;
+  line: number;
+  side?: string;
+  body: string;
+}
+
+export interface ForgePRReviewResult {
+  id?: string;
+  state: string;
+  author?: string;
+  body?: string;
+  url?: string;
+  provider: ForgeProvider;
+  submittedAt?: string;
 }
 
 export interface ForgeCIJob {
@@ -110,6 +158,17 @@ export interface ForgeCIJob {
   status: string;
   conclusion?: string;
   url?: string;
+}
+
+export interface ForgeCIJobLog {
+  repo?: DetectedForgeRepo;
+  jobId: string;
+  jobName?: string;
+  stage?: string;
+  status?: string;
+  log: string;
+  truncated?: boolean;
+  provider: ForgeProvider;
 }
 
 export interface ForgeCIPipeline {
@@ -145,3 +204,4 @@ export interface ForgeCloneResult {
   branch?: string;
   message: string;
 }
+

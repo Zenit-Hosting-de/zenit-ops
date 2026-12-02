@@ -1,6 +1,8 @@
 import { ChangeDetectionStrategy, Component, effect, inject, signal } from '@angular/core';
+import { HttpClient } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZBadge,
@@ -24,12 +26,20 @@ import {
   DiffFinding,
   DiffReviewReport,
   HarnessResult,
+  Job,
   LayerRepoStatus,
   ProjectScript,
   RepoStatus,
   ScriptRunResult,
   Workspace,
+  WorkspaceRuntimeState,
 } from '../../core/models';
+
+type DiffReviewScope = 'working' | 'staged';
+
+interface ExtendedDiffReviewReport extends DiffReviewReport {
+  scope?: string;
+}
 
 @Component({
   selector: 'app-repos',
@@ -51,6 +61,26 @@ import {
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
+    .repos-hub-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-3);
+      padding: var(--space-4);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--info);
+      border-radius: var(--radius-md);
+    }
+
+    .repos-hub-banner__text {
+      display: grid;
+      gap: var(--space-1);
+      min-width: 0;
+      flex: 1 1 280px;
+    }
+
     .repos-summary-bar {
       display: flex;
       flex-wrap: wrap;
@@ -385,6 +415,34 @@ import {
         </z-panel>
       }
 
+      <!-- Workspace Navigation Banner for Git, Forge, Worktrees & Subagents -->
+      <section class="repos-hub-banner" aria-label="Weiterführende Git- und Studio-Bereiche">
+        <div class="repos-hub-banner__text">
+          <span class="title-sm">Spezialisierte Git-, Worktree- &amp; Agent-Studios für {{ activeWs.name }}</span>
+          <span class="body-sm z-muted">
+            Hier verwaltest du Workspaces, Harness (<span class="z-mono">.agent/</span>) und schnelle Pre-Commit-Checks. Für vollwertiges Staging, Issues/PRs, parallele Branches und Subagents nutze die spezialisierten Studios:
+          </span>
+        </div>
+        <div class="z-cluster">
+          <a zBtn="primary" size="sm" routerLink="/git-client">
+            <z-icon name="commit" size="sm" />
+            Git Studio
+          </a>
+          <a zBtn="secondary" size="sm" routerLink="/git-forge">
+            <z-icon name="hub" size="sm" />
+            GitHub &amp; GitLab
+          </a>
+          <a zBtn="secondary" size="sm" routerLink="/worktrees">
+            <z-icon name="account_tree" size="sm" />
+            Worktrees
+          </a>
+          <a zBtn="secondary" size="sm" routerLink="/agents">
+            <z-icon name="smart_toy" size="sm" />
+            Subagent-Studio
+          </a>
+        </div>
+      </section>
+
       <z-panel [title]="'Primäres Git-Repository — ' + activeWs.name">
         <div class="z-cluster" zPanelActions>
           <button zBtn="secondary" size="sm" (click)="loadGit(activeWs.id)">Status laden</button>
@@ -469,11 +527,21 @@ import {
 
       <z-panel [title]="'Pre-Commit Sicherheits- & Diff-Review — ' + activeWs.name">
         <div class="z-cluster" zPanelActions>
-          <button zBtn="secondary" size="sm" [loading]="scanningDiff()" (click)="scanDiffReview(activeWs.id)">
+          <z-select size="sm">
+            <select
+              aria-label="Diff-Scope für Pre-Commit-Prüfung"
+              [ngModel]="diffScope()"
+              (ngModelChange)="onDiffScopeChange($event)"
+            >
+              <option value="working">Arbeitsverzeichnis</option>
+              <option value="staged">Nur Gestaged (--cached)</option>
+            </select>
+          </z-select>
+          <button zBtn="secondary" size="sm" type="button" [loading]="scanningDiff()" (click)="scanDiffReview(activeWs.id)">
             <z-icon name="fact_check" size="sm" />
             Diff prüfen
           </button>
-          <button zBtn="primary" size="sm" [loading]="launchingAIReview()" (click)="launchAIDiffReview(activeWs.id)">
+          <button zBtn="primary" size="sm" type="button" [loading]="launchingAIReview()" (click)="launchAIDiffReview(activeWs.id)">
             <z-icon name="smart_toy" size="sm" />
             KI Deep-Review starten
           </button>
@@ -494,6 +562,9 @@ import {
                 } @else {
                   <z-badge status="danger" [dot]="true">Kritische Funde!</z-badge>
                 }
+                <z-badge status="neutral">
+                  Scope: {{ diffScopeLabel(review.scope || diffScope()) }}
+                </z-badge>
                 <span class="caption z-muted z-mono">
                   {{ review.scannedRepos }} Repos · {{ review.changedFiles }} geänderte Dateien
                 </span>
@@ -688,33 +759,13 @@ import {
           }
         </div>
       </z-panel>
-
-      <z-panel [title]="'Git Studio &amp; Forge — ' + activeWs.name">
-        <div class="repos-summary-bar">
-          <div class="z-stack" style="gap: var(--space-1);">
-            <span class="title-sm">Erweiterte Git- &amp; Forge-Funktionen</span>
-            <span class="body-sm z-muted">
-              Staging, Diffs, Branches, Historie, Stash &amp; Klonen findest du im Git Studio. Issues, Pull/Merge Requests und CI-Diagnose laufen direkt über GitHub &amp; GitLab (Git Forge).
-            </span>
-          </div>
-          <div class="z-cluster">
-            <a zBtn="primary" size="sm" routerLink="/git-client">
-              <z-icon name="commit" size="sm" />
-              Git Studio öffnen
-            </a>
-            <a zBtn="secondary" size="sm" routerLink="/git-forge">
-              <z-icon name="hub" size="sm" />
-              GitHub &amp; GitLab (Issues &amp; CI)
-            </a>
-          </div>
-        </div>
-      </z-panel>
     }
   `,
 })
 export class ReposComponent {
   readonly state = inject(WorkstationStateService);
   private readonly api = inject(ApiService);
+  private readonly http = inject(HttpClient);
   private readonly toast = inject(ZToast);
   private readonly router = inject(Router);
 
@@ -732,7 +783,8 @@ export class ReposComponent {
   readonly wipMessage = signal<string>('');
   readonly lastHarnessResult = signal<HarnessResult | null>(null);
 
-  readonly diffReview = signal<DiffReviewReport | null>(null);
+  readonly diffScope = signal<DiffReviewScope>('working');
+  readonly diffReview = signal<ExtendedDiffReviewReport | null>(null);
   readonly scanningDiff = signal<boolean>(false);
   readonly launchingAIReview = signal<boolean>(false);
   readonly diffReviewError = signal<string>('');
@@ -744,12 +796,14 @@ export class ReposComponent {
   readonly scriptResult = signal<ScriptRunResult | null>(null);
 
   private lastWorkspaceId: string | null = null;
+  private diffScanSeq = 0;
 
   constructor() {
     effect(() => {
       const wsId = this.state.selectedWorkspaceIdResolved();
       if (wsId === this.lastWorkspaceId) return;
       this.lastWorkspaceId = wsId;
+      this.diffScanSeq++;
       if (wsId) {
         this.wipMessage.set('');
         this.diffReview.set(null);
@@ -892,29 +946,47 @@ export class ReposComponent {
     }
   }
 
+  onDiffScopeChange(scope: DiffReviewScope): void {
+    this.diffScope.set(scope);
+    const ws = this.state.selectedWorkspace();
+    if (ws && this.diffReview() && !this.scanningDiff()) {
+      void this.scanDiffReview(ws.id);
+    }
+  }
+
+  diffScopeLabel(scope?: string): string {
+    return scope === 'staged' ? 'Nur Gestaged (--cached)' : 'Arbeitsverzeichnis';
+  }
+
   async scanDiffReview(workspaceId: string): Promise<void> {
+    const seq = ++this.diffScanSeq;
+    const scope = this.diffScope();
     this.scanningDiff.set(true);
     this.diffReviewError.set('');
     try {
-      const report = await this.api.scanDiffReview(workspaceId);
-      if (this.state.selectedWorkspace()?.id !== workspaceId) {
+      const report = await firstValueFrom(
+        this.http.get<ExtendedDiffReviewReport>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/review/diff?scope=${encodeURIComponent(scope)}`,
+        ),
+      );
+      if (seq !== this.diffScanSeq || this.state.selectedWorkspace()?.id !== workspaceId) {
         return;
       }
-      this.diffReview.set({ ...report, findings: report.findings ?? [] });
+      this.diffReview.set({ ...report, scope: report.scope || scope, findings: report.findings ?? [] });
       if (report.safeToCommit) {
-        this.toast.success('Diff geprüft — bereit für Commit.');
+        this.toast.success(`Diff (${this.diffScopeLabel(scope)}) geprüft — bereit für Commit.`);
       } else {
-        this.toast.error(`Diff geprüft — ${report.criticalCount} kritische Funde erkannt!`);
+        this.toast.error(`Diff (${this.diffScopeLabel(scope)}) geprüft — ${report.criticalCount} kritische Funde erkannt!`);
       }
     } catch (err: unknown) {
-      if (this.state.selectedWorkspace()?.id !== workspaceId) {
+      if (seq !== this.diffScanSeq || this.state.selectedWorkspace()?.id !== workspaceId) {
         return;
       }
       const msg = extractError(err, 'Diff-Prüfung fehlgeschlagen.');
       this.diffReviewError.set(msg);
       this.toast.error(msg);
     } finally {
-      if (this.state.selectedWorkspace()?.id === workspaceId) {
+      if (seq === this.diffScanSeq && this.state.selectedWorkspace()?.id === workspaceId) {
         this.scanningDiff.set(false);
       }
     }
@@ -923,10 +995,21 @@ export class ReposComponent {
   async launchAIDiffReview(workspaceId: string): Promise<void> {
     this.launchingAIReview.set(true);
     this.diffReviewError.set('');
+    const scope = this.diffScope();
     try {
-      const res = await this.api.launchAIDiffReview(workspaceId);
+      const res = await firstValueFrom(
+        this.http.post<{
+          job: Job;
+          report: ExtendedDiffReviewReport;
+          runtime: WorkspaceRuntimeState;
+        }>(`/api/workspaces/${encodeURIComponent(workspaceId)}/review/ai`, { scope }),
+      );
       if (res.report && this.state.selectedWorkspace()?.id === workspaceId) {
-        this.diffReview.set({ ...res.report, findings: res.report.findings ?? [] });
+        this.diffReview.set({
+          ...res.report,
+          scope: res.report.scope || scope,
+          findings: res.report.findings ?? [],
+        });
       }
       await this.state.refreshWorkspaces();
       this.toast.success('KI Deep-Review gestartet — Weiterleitung zu Mission Control.');

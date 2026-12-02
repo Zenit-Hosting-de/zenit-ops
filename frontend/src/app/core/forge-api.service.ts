@@ -3,14 +3,20 @@ import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import {
   DetectedForgeRepo,
+  ForgeCIJobLog,
   ForgeCIPipeline,
   ForgeCloneResult,
   ForgeConnectionTestResult,
   ForgeInstance,
   ForgeIssue,
+  ForgePRComment,
+  ForgePRFileDiff,
+  ForgePRReviewEvent,
+  ForgePRReviewResult,
   ForgePullRequest,
   ForgeRelease,
   ForgeRemoteRepo,
+  ForgeReviewInlineComment,
 } from './forge.models';
 
 @Injectable({ providedIn: 'root' })
@@ -55,7 +61,7 @@ export class ForgeApiService {
   }
 
   listInstanceRepos(forgeId: string, search = '', limit = 30): Promise<{ repos: ForgeRemoteRepo[] }> {
-    const q = this.buildQuery({ search, limit });
+    const q = this.buildQuery({ q: search, limit });
     return firstValueFrom(
       this.http.get<{ repos: ForgeRemoteRepo[] }>(`/api/forges/${encodeURIComponent(forgeId)}/repos${q}`),
     );
@@ -138,6 +144,19 @@ export class ForgeApiService {
     );
   }
 
+  updateIssueState(
+    workspaceId: string,
+    number: number,
+    payload: { layerId?: string; instanceId?: string; repo?: string; state: 'open' | 'closed' },
+  ): Promise<{ issue: ForgeIssue; repo: DetectedForgeRepo }> {
+    return firstValueFrom(
+      this.http.post<{ issue: ForgeIssue; repo: DetectedForgeRepo }>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/forge/issues/${number}/state`,
+        payload,
+      ),
+    );
+  }
+
   listPRs(
     workspaceId: string,
     opts?: { layerId?: string; instanceId?: string; repo?: string; state?: string; limit?: number },
@@ -172,6 +191,77 @@ export class ForgeApiService {
     return firstValueFrom(
       this.http.post<{ pr: ForgePullRequest; repo: DetectedForgeRepo }>(
         `/api/workspaces/${encodeURIComponent(workspaceId)}/forge/prs`,
+        payload,
+      ),
+    );
+  }
+
+  getPRDetail(
+    workspaceId: string,
+    number: number,
+    opts?: { layerId?: string; instanceId?: string; repo?: string },
+  ): Promise<{ pr: ForgePullRequest; repo: DetectedForgeRepo }> {
+    const q = this.buildQuery({
+      layerId: opts?.layerId,
+      instanceId: opts?.instanceId,
+      repo: opts?.repo,
+    });
+    return firstValueFrom(
+      this.http.get<{ pr: ForgePullRequest; repo: DetectedForgeRepo }>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/forge/prs/${number}${q}`,
+      ),
+    );
+  }
+
+  getPRFiles(
+    workspaceId: string,
+    number: number,
+    opts?: { layerId?: string; instanceId?: string; repo?: string },
+  ): Promise<{ files: ForgePRFileDiff[]; repo: DetectedForgeRepo }> {
+    const q = this.buildQuery({
+      layerId: opts?.layerId,
+      instanceId: opts?.instanceId,
+      repo: opts?.repo,
+    });
+    return firstValueFrom(
+      this.http.get<{ files: ForgePRFileDiff[]; repo: DetectedForgeRepo }>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/forge/prs/${number}/files${q}`,
+      ),
+    );
+  }
+
+  getPRComments(
+    workspaceId: string,
+    number: number,
+    opts?: { layerId?: string; instanceId?: string; repo?: string },
+  ): Promise<{ comments: ForgePRComment[]; repo: DetectedForgeRepo }> {
+    const q = this.buildQuery({
+      layerId: opts?.layerId,
+      instanceId: opts?.instanceId,
+      repo: opts?.repo,
+    });
+    return firstValueFrom(
+      this.http.get<{ comments: ForgePRComment[]; repo: DetectedForgeRepo }>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/forge/prs/${number}/comments${q}`,
+      ),
+    );
+  }
+
+  submitPRReview(
+    workspaceId: string,
+    number: number,
+    payload: {
+      layerId?: string;
+      instanceId?: string;
+      repo?: string;
+      event: ForgePRReviewEvent;
+      body?: string;
+      comments?: ForgeReviewInlineComment[];
+    },
+  ): Promise<{ review: ForgePRReviewResult; repo: DetectedForgeRepo }> {
+    return firstValueFrom(
+      this.http.post<{ review: ForgePRReviewResult; repo: DetectedForgeRepo }>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/forge/prs/${number}/review`,
         payload,
       ),
     );
@@ -244,6 +334,23 @@ export class ForgeApiService {
     );
   }
 
+  getJobLog(
+    workspaceId: string,
+    jobId: string,
+    opts?: { layerId?: string; instanceId?: string; repo?: string },
+  ): Promise<ForgeCIJobLog> {
+    const q = this.buildQuery({
+      layerId: opts?.layerId,
+      instanceId: opts?.instanceId,
+      repo: opts?.repo,
+    });
+    return firstValueFrom(
+      this.http.get<ForgeCIJobLog>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/forge/pipelines/jobs/${encodeURIComponent(jobId)}/log${q}`,
+      ),
+    );
+  }
+
   retryPipeline(
     workspaceId: string,
     pipelineId: string,
@@ -252,6 +359,19 @@ export class ForgeApiService {
     return firstValueFrom(
       this.http.post<{ retried: boolean }>(
         `/api/workspaces/${encodeURIComponent(workspaceId)}/forge/pipelines/${encodeURIComponent(pipelineId)}/retry`,
+        payload ?? {},
+      ),
+    );
+  }
+
+  cancelPipeline(
+    workspaceId: string,
+    pipelineId: string,
+    payload?: { layerId?: string; instanceId?: string; repo?: string },
+  ): Promise<{ canceled: boolean; pipelineId: string; repo: DetectedForgeRepo }> {
+    return firstValueFrom(
+      this.http.post<{ canceled: boolean; pipelineId: string; repo: DetectedForgeRepo }>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/forge/pipelines/${encodeURIComponent(pipelineId)}/cancel`,
         payload ?? {},
       ),
     );

@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
   effect,
   inject,
@@ -70,6 +71,10 @@ import {
       <a zBtn="secondary" size="sm" routerLink="/setup">
         <z-icon name="add_circle" size="sm" />
         Projekt &amp; Session
+      </a>
+      <a zBtn="secondary" size="sm" routerLink="/agents">
+        <z-icon name="groups" size="sm" />
+        Subagent-Studio &amp; Spezialisten
       </a>
       @if (state.selectedWorkspace(); as ws) {
         @if (contextPressure(); as cp) {
@@ -540,6 +545,17 @@ import {
 
               <z-tab-panel value="subagents" label="Subagents">
                 <div class="z-stack" style="padding-top: var(--space-3);">
+                  <div class="ops-check-row">
+                    <div class="z-stack" style="gap: 2px; min-width: 0;">
+                      <span class="title-sm">12 konfigurierbare Spezialisten &amp; Parallel-Swarm</span>
+                      <span class="caption z-muted">Sicherheit, Code-Qualität, Performance, UI/UX, API &amp; bis zu 20 parallele Subagents</span>
+                    </div>
+                    <a zBtn="primary" size="sm" routerLink="/agents">
+                      <z-icon name="groups" size="sm" />
+                      Subagent-Studio &amp; Spezialisten
+                    </a>
+                  </div>
+
                   <div class="ops-inline-input">
                     <z-select size="sm">
                       <select
@@ -903,6 +919,7 @@ export class MissionControlComponent {
   private readonly api = inject(ApiService);
   private readonly toast = inject(ZToast);
   private readonly router = inject(Router);
+  private readonly destroyRef = inject(DestroyRef);
 
   readonly typeFilter = signal<string>('all');
   readonly searchQuery = signal<string>('');
@@ -989,6 +1006,11 @@ export class MissionControlComponent {
   });
 
   private lastWorkspaceId: string | null = null;
+  private loadSeq = 0;
+  private reactiveRefreshSeq = 0;
+  private reactiveRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastSeenEventWorkspaceId = '';
+  private lastSeenEventId = '';
 
   constructor() {
     void this.loadWorkflowTemplates();
@@ -1004,12 +1026,112 @@ export class MissionControlComponent {
       const wsId = this.state.selectedWorkspaceIdResolved();
       if (wsId === this.lastWorkspaceId) return;
       this.lastWorkspaceId = wsId;
+      this.lastSeenEventWorkspaceId = wsId;
+      this.lastSeenEventId = '';
+      this.clearReactiveRefreshTimer();
+      this.reactiveRefreshSeq++;
       if (wsId) {
         this.targetLayerId = '';
         untracked(() => this.contextPreview.set(null));
         void this.loadDocs(wsId);
+      } else {
+        this.loadSeq++;
       }
     });
+
+    effect(() => {
+      const wsId = this.state.selectedWorkspaceIdResolved();
+      const events = this.state.activeEvents();
+      if (!wsId || events.length === 0) return;
+
+      const latest = events[events.length - 1];
+      if (this.lastSeenEventWorkspaceId !== wsId || !this.lastSeenEventId) {
+        this.lastSeenEventWorkspaceId = wsId;
+        this.lastSeenEventId = latest.id;
+        return;
+      }
+      if (latest.id === this.lastSeenEventId) return;
+
+      const prevIdx = events.findIndex((e) => e.id === this.lastSeenEventId);
+      const fresh = prevIdx >= 0 ? events.slice(prevIdx + 1) : [latest];
+      this.lastSeenEventId = latest.id;
+
+      if (fresh.some((ev) => this.isTerminalBusEvent(ev))) {
+        untracked(() => this.scheduleReactiveRefresh(wsId));
+      }
+    });
+
+    this.destroyRef.onDestroy(() => {
+      this.clearReactiveRefreshTimer();
+    });
+  }
+
+  private clearReactiveRefreshTimer(): void {
+    if (this.reactiveRefreshTimer) {
+      clearTimeout(this.reactiveRefreshTimer);
+      this.reactiveRefreshTimer = null;
+    }
+  }
+
+  private isTerminalBusEvent(ev: BusEvent): boolean {
+    if (ev.type === 'error') {
+      return true;
+    }
+    const status = String(ev.data?.['status'] ?? '').toUpperCase();
+    const hasTerminalStatus =
+      status === 'COMPLETED' ||
+      status === 'FAILED' ||
+      status === 'CANCELED' ||
+      status === 'DONE' ||
+      status === 'ABORTED';
+    if (ev.type === 'task') {
+      if (hasTerminalStatus) return true;
+      const msg = (ev.message ?? '').toLowerCase();
+      return (
+        msg.includes('abgeschlossen') ||
+        msg.includes('fehlgeschlagen') ||
+        msg.includes('gestoppt') ||
+        msg.includes('abgebrochen') ||
+        msg.includes('completed') ||
+        msg.includes('failed') ||
+        msg.includes('canceled')
+      );
+    }
+    if (ev.type === 'handoff' && (hasTerminalStatus || Boolean(ev.data?.['jobId']))) {
+      return true;
+    }
+    return false;
+  }
+
+  private scheduleReactiveRefresh(workspaceId: string): void {
+    this.clearReactiveRefreshTimer();
+    this.reactiveRefreshTimer = setTimeout(() => {
+      this.reactiveRefreshTimer = null;
+      if (this.state.selectedWorkspaceIdResolved() === workspaceId) {
+        void this.refreshReactiveTelemetryAndRuns(workspaceId);
+      }
+    }, 650);
+  }
+
+  private async refreshReactiveTelemetryAndRuns(workspaceId: string): Promise<void> {
+    const seq = ++this.reactiveRefreshSeq;
+    const [pressure, history, subRuns] = await Promise.all([
+      this.api.getContextPressure(workspaceId, this.selectedModel() || '').catch(() => null),
+      this.api.getJobHistory(workspaceId, 25).catch(() => null),
+      this.api.listSubagentRuns(workspaceId).catch(() => null),
+    ]);
+    if (seq !== this.reactiveRefreshSeq || this.state.selectedWorkspaceIdResolved() !== workspaceId) {
+      return;
+    }
+    if (pressure !== null) {
+      this.contextPressure.set(pressure);
+    }
+    if (history !== null) {
+      this.jobHistory.set(history.jobs ?? []);
+    }
+    if (subRuns !== null) {
+      this.subagentRuns.set(subRuns.runs ?? []);
+    }
   }
 
   private async loadWorkflowTemplates(): Promise<void> {
@@ -1086,6 +1208,7 @@ export class MissionControlComponent {
   }
 
   async loadDocs(workspaceId: string): Promise<void> {
+    const seq = ++this.loadSeq;
     this.loadingJobHistory.set(true);
     try {
       const [h, c, a, pressure, history, subRuns] = await Promise.all([
@@ -1096,6 +1219,9 @@ export class MissionControlComponent {
         this.api.getJobHistory(workspaceId, 25).catch(() => ({ jobs: [] })),
         this.api.listSubagentRuns(workspaceId).catch(() => ({ runs: [] })),
       ]);
+      if (seq !== this.loadSeq || this.state.selectedWorkspaceIdResolved() !== workspaceId) {
+        return;
+      }
       this.handoffContent.set(h.content ?? '');
       this.contractsContent.set(c.content ?? '');
       this.contextPressure.set(pressure);
@@ -1111,7 +1237,9 @@ export class MissionControlComponent {
         this.selectedAgentContent.set('');
       }
     } finally {
-      this.loadingJobHistory.set(false);
+      if (seq === this.loadSeq) {
+        this.loadingJobHistory.set(false);
+      }
     }
   }
 

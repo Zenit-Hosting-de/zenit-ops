@@ -1,3 +1,4 @@
+import { HttpClient } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -8,6 +9,7 @@ import {
   signal,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZBadge,
@@ -26,7 +28,6 @@ import {
   ZTableContainer,
   ZToast,
 } from 'zenit-ui';
-import { ApiService } from '../../core/api.service';
 import { DetectedForgeRepo, ForgeInstance, ForgeProvider } from '../../core/forge.models';
 import { ForgeSyncApiService } from '../../core/forge-sync-api.service';
 import {
@@ -1114,7 +1115,7 @@ export class GitForgeReleaseStudioComponent {
   readonly detected = input<DetectedForgeRepo | null>(null);
 
   readonly state = inject(WorkstationStateService);
-  private readonly api = inject(ApiService);
+  private readonly http = inject(HttpClient);
   private readonly syncApi = inject(ForgeSyncApiService);
   private readonly toast = inject(ZToast);
 
@@ -1503,9 +1504,20 @@ export class GitForgeReleaseStudioComponent {
     const wsId = this.workspaceId();
     if (!wsId) return;
 
+    const layerId = this.layerId().trim();
+    const query = layerId ? `?layerId=${encodeURIComponent(layerId)}` : '';
+
     this.refining.set(true);
     try {
-      await this.api.refineReleaseNotes(wsId, this.state.activeProvider());
+      await firstValueFrom(
+        this.http.post<{ job: unknown }>(
+          `/api/releases/${encodeURIComponent(wsId)}/refine${query}`,
+          {
+            provider: this.state.activeProvider(),
+            layerId: layerId || undefined,
+          },
+        ),
+      );
       this.toast.success(
         'KI-Verfeinerung in Mission Control gestartet — Ergebnis erscheint im Live-Stream.',
       );
@@ -1535,9 +1547,20 @@ export class GitForgeReleaseStudioComponent {
     const wsId = this.workspaceId();
     if (!wsId) return;
 
+    const layerId = this.layerId().trim();
+    const query = layerId ? `?layerId=${encodeURIComponent(layerId)}` : '';
+
     this.savingChecklist.set(true);
     try {
-      const res = await this.api.updateReleaseChecklist(wsId, this.checklist());
+      const res = await firstValueFrom(
+        this.http.put<{ checklist?: ChecklistItem[] }>(
+          `/api/releases/${encodeURIComponent(wsId)}/checklist${query}`,
+          {
+            layerId: layerId || undefined,
+            checklist: this.checklist(),
+          },
+        ),
+      );
       if (res.checklist) {
         this.checklist.set(res.checklist.map((item) => ({ ...item })));
       }

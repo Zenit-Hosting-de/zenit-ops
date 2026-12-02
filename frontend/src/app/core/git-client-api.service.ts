@@ -2,19 +2,25 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { GitSyncResult } from './forge-sync.models';
+import { DiffReviewReport } from './models';
 import {
   AdvancedCloneRequest,
+  BlameResponse,
   CloneAdvancedResponse,
   CommitAndPushResponse,
   CommitDetail,
   CommitLogEntry,
+  ConflictDetail,
   DeleteBranchResponse,
+  FileAtCommitResponse,
   GitActionResult,
   GitCommitRequest,
+  GitPatchOpResult,
   InitRepoRequest,
   InitRepoResult,
   LocalBranchInfo,
   RemoteEntry,
+  SaveConflictResult,
   StashEntry,
   SubmoduleEntry,
   WorkingTreeStatus,
@@ -95,6 +101,33 @@ export class GitClientApiService {
     );
   }
 
+  stagePatch(
+    workspaceId: string,
+    req: { layerId?: string; patch: string },
+  ): Promise<GitPatchOpResult> {
+    return firstValueFrom(
+      this.http.post<GitPatchOpResult>(`${this.clientBase(workspaceId)}/stage-patch`, req),
+    );
+  }
+
+  unstagePatch(
+    workspaceId: string,
+    req: { layerId?: string; patch: string },
+  ): Promise<GitPatchOpResult> {
+    return firstValueFrom(
+      this.http.post<GitPatchOpResult>(`${this.clientBase(workspaceId)}/unstage-patch`, req),
+    );
+  }
+
+  discardPatch(
+    workspaceId: string,
+    req: { layerId?: string; patch: string },
+  ): Promise<GitPatchOpResult> {
+    return firstValueFrom(
+      this.http.post<GitPatchOpResult>(`${this.clientBase(workspaceId)}/discard-patch`, req),
+    );
+  }
+
   commit(
     workspaceId: string,
     req: GitCommitRequest & {
@@ -115,6 +148,22 @@ export class GitClientApiService {
   ): Promise<GitActionResult> {
     return firstValueFrom(
       this.http.post<GitActionResult>(`${this.clientBase(workspaceId)}/conflict/resolve`, req),
+    );
+  }
+
+  getConflictDetail(workspaceId: string, path: string, layerId?: string): Promise<ConflictDetail> {
+    const q = this.buildQuery({ path, layerId });
+    return firstValueFrom(
+      this.http.get<ConflictDetail>(`${this.clientBase(workspaceId)}/conflict/detail${q}`),
+    );
+  }
+
+  saveConflict(
+    workspaceId: string,
+    req: { layerId?: string; path: string; content: string; stage?: boolean },
+  ): Promise<SaveConflictResult> {
+    return firstValueFrom(
+      this.http.post<SaveConflictResult>(`${this.clientBase(workspaceId)}/conflict/save`, req),
     );
   }
 
@@ -149,6 +198,48 @@ export class GitClientApiService {
     return firstValueFrom(
       this.http.get<CommitDetail>(
         `${this.clientBase(workspaceId)}/commits/${encodeURIComponent(sha)}${q}`,
+      ),
+    );
+  }
+
+  blameFile(
+    workspaceId: string,
+    path: string,
+    opts?: { layerId?: string; maxLines?: number },
+  ): Promise<BlameResponse> {
+    const q = this.buildQuery({
+      path,
+      layerId: opts?.layerId,
+      maxLines: opts?.maxLines,
+    });
+    return firstValueFrom(
+      this.http.get<BlameResponse>(`${this.clientBase(workspaceId)}/blame${q}`),
+    );
+  }
+
+  fileAtCommit(
+    workspaceId: string,
+    sha: string,
+    path: string,
+    layerId?: string,
+  ): Promise<FileAtCommitResponse> {
+    const q = this.buildQuery({ sha, path, layerId });
+    return firstValueFrom(
+      this.http.get<FileAtCommitResponse>(`${this.clientBase(workspaceId)}/file-at-commit${q}`),
+    );
+  }
+
+  scanDiffReview(
+    workspaceId: string,
+    opts?: { layerId?: string; scope?: string },
+  ): Promise<DiffReviewReport> {
+    const q = this.buildQuery({
+      layerId: opts?.layerId,
+      scope: opts?.scope,
+    });
+    return firstValueFrom(
+      this.http.get<DiffReviewReport>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/review/diff${q}`,
       ),
     );
   }
@@ -230,7 +321,7 @@ export class GitClientApiService {
 
   controlOp(
     workspaceId: string,
-    req: { layerId?: string; op: string; action: 'continue' | 'abort' },
+    req: { layerId?: string; op: string; action: 'continue' | 'abort' | 'skip' },
   ): Promise<GitActionResult> {
     return firstValueFrom(
       this.http.post<GitActionResult>(`${this.clientBase(workspaceId)}/op`, req),

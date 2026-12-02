@@ -1,14 +1,16 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
   effect,
   inject,
   signal,
   untracked,
 } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
-import { Router, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
   ZAlert,
   ZAlertAction,
@@ -34,8 +36,13 @@ import {
   ZToast,
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
+import {
+  AgentBriefResponse,
+  GraphIntelApiService,
+} from '../../core/graph-intel-api.service';
 import { WorkstationStateService } from '../../core/stream.service';
 import {
+  BusEvent,
   CodeGraphSummary,
   ContextPressure,
   FederatedGraphSummary,
@@ -58,18 +65,33 @@ import { GraphAnalyticsComponent } from './graph-analytics.component';
 import { GraphV3StudioComponent } from './graph-v3-studio.component';
 import { GraphV4IntelComponent } from './graph-v4-intel.component';
 import { GraphV5LabComponent } from './graph-v5-lab.component';
+import { GraphApiConnectionsComponent } from './graph-api-connections.component';
+import { GraphMultiProjectComponent } from './graph-multi-project.component';
 
-type GraphHubTab = 'graph' | 'analytics' | 'guardrails' | 'intel' | 'lab' | 'optimizer' | 'handoff';
+type GraphHubTab =
+  | 'graph'
+  | 'api'
+  | 'multi-project'
+  | 'analytics'
+  | 'guardrails'
+  | 'intel'
+  | 'lab'
+  | 'optimizer'
+  | 'handoff';
 
 const TAB_OPTIONS: readonly ZSegmentOption[] = [
   { value: 'graph', label: 'Code Knowledge Graph' },
-  { value: 'analytics', label: 'Architektur, Impact & Packer' },
-  { value: 'guardrails', label: 'Guardrails, Communities & Export' },
-  { value: 'intel', label: 'GQL, Contracts & Planer' },
-  { value: 'lab', label: 'Similarity, Diff & Bench' },
-  { value: 'optimizer', label: 'Optimales AI-Repo-Setup' },
-  { value: 'handoff', label: 'Context-Guard & Handoff' },
+  { value: 'api', label: 'API-Verbindungen' },
+  { value: 'multi-project', label: 'Multi-Projekt-Graph' },
+  { value: 'analytics', label: 'Architektur & Impact' },
+  { value: 'guardrails', label: 'Guardrails & Export' },
+  { value: 'intel', label: 'GQL & Planer' },
+  { value: 'lab', label: 'Diff, Clones & Bench' },
+  { value: 'optimizer', label: 'AI-Repo-Setup' },
+  { value: 'handoff', label: 'Context & Handoff' },
 ];
+
+const BRIEF_TOKEN_OPTIONS: readonly number[] = [500, 800, 1400, 2400];
 
 @Component({
   selector: 'app-graph',
@@ -99,6 +121,8 @@ const TAB_OPTIONS: readonly ZSegmentOption[] = [
     GraphV3StudioComponent,
     GraphV4IntelComponent,
     GraphV5LabComponent,
+    GraphApiConnectionsComponent,
+    GraphMultiProjectComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
@@ -139,6 +163,15 @@ const TAB_OPTIONS: readonly ZSegmentOption[] = [
       align-items: center;
       justify-content: space-between;
       gap: var(--space-3);
+    }
+
+    .gh-tab-bar z-segment {
+      max-width: 100%;
+      overflow-x: auto;
+    }
+
+    .gh-brief-panel {
+      border-left: 3px solid var(--success);
     }
 
     .gh-watcher-strip {
@@ -680,6 +713,14 @@ const TAB_OPTIONS: readonly ZSegmentOption[] = [
                   </button>
                 }
 
+                @if (liveSyncState() === 'pending') {
+                  <z-badge status="info" [dot]="true">Live-Update empfangen · aktualisiere…</z-badge>
+                } @else if (liveSyncState() === 'synced' && lastLiveEventMessage()) {
+                  <z-badge status="success" [dot]="true" [title]="lastLiveEventMessage()">
+                    Live synchronisiert
+                  </z-badge>
+                }
+
                 @if (watcherStatus(); as wStat) {
                   @if (wStat.watchedRepos > 0) {
                     <span class="caption z-muted">
@@ -690,6 +731,26 @@ const TAB_OPTIONS: readonly ZSegmentOption[] = [
               </div>
 
               <div class="gh-watcher-strip__actions">
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  (click)="setActiveTab('api')"
+                >
+                  <z-icon name="api" size="sm" />
+                  API-Verbindungen
+                </button>
+
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  (click)="setActiveTab('multi-project')"
+                >
+                  <z-icon name="hub" size="sm" />
+                  Multi-Projekt
+                </button>
+
                 @if (layers().length > 1) {
                   <button
                     [zBtn]="federatedOpen() ? 'primary' : 'secondary'"
@@ -698,8 +759,8 @@ const TAB_OPTIONS: readonly ZSegmentOption[] = [
                     [loading]="loadingFederated()"
                     (click)="toggleFederatedView()"
                   >
-                    <z-icon name="hub" size="sm" />
-                    Federated Multi-Repo ({{ layers().length }})
+                    <z-icon name="layers" size="sm" />
+                    Solution-Layer ({{ layers().length }})
                   </button>
                 }
 
@@ -1081,6 +1142,124 @@ const TAB_OPTIONS: readonly ZSegmentOption[] = [
                 </z-panel>
               }
 
+              <!-- Collapsible Autonomous Agent Brief (Zero-LLM) -->
+              <z-panel
+                class="gh-brief-panel"
+                title="Autonomous Agent Brief (Zero-LLM Architektur-Briefing)"
+                headingLevel="2"
+              >
+                <div class="z-cluster" zPanelActions>
+                  <z-badge status="info">0 LLM-Calls</z-badge>
+                  @if (agentBrief(); as br) {
+                    <z-badge status="neutral">~{{ formatNumber(br.estimatedTokens) }}&nbsp;Tokens</z-badge>
+                    <z-badge [status]="healthBadgeStatus(br.healthScore)" [dot]="true">
+                      Health {{ br.healthGrade }} ({{ br.healthScore }}/100)
+                    </z-badge>
+                  }
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [loading]="loadingBrief()"
+                    (click)="loadAgentBrief(false, true)"
+                  >
+                    <z-icon name="refresh" size="sm" />
+                    Aktualisieren
+                  </button>
+                  @if (agentBrief(); as br) {
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      (click)="copyText(br.briefMarkdown, 'Agent-Brief Markdown')"
+                    >
+                      <z-icon name="content_copy" size="sm" />
+                      Kopieren
+                    </button>
+                  }
+                  <button
+                    zBtn="primary"
+                    size="sm"
+                    type="button"
+                    [loading]="writingBrief()"
+                    (click)="loadAgentBrief(true, true)"
+                  >
+                    <z-icon name="save" size="sm" />
+                    In .zenit-graph/agent-brief.md schreiben
+                  </button>
+                </div>
+
+                <z-disclosure
+                  title="Kompaktes Architektur-Briefing für KI-Agenten anzeigen"
+                  [summary]="agentBriefSummaryLabel()"
+                  [open]="briefOpen()"
+                  (openChange)="onBriefOpenChange($event)"
+                >
+                  <div class="z-stack" style="padding-top: var(--space-3);">
+                    <div class="gh-hub-head">
+                      <span class="caption z-muted">
+                        Token-Budget für deterministisches Agent-Briefing (<span class="z-mono">GET /api/workspaces/{{ ws.id }}/graph/brief</span>):
+                      </span>
+                      <z-select size="sm">
+                        <select
+                          aria-label="Token-Budget für Agent Brief"
+                          [ngModel]="briefMaxTokens()"
+                          (ngModelChange)="onBriefMaxTokensChange($event)"
+                        >
+                          @for (tok of briefTokenOptions; track tok) {
+                            <option [ngValue]="tok">{{ tok }} Tokens</option>
+                          }
+                        </select>
+                      </z-select>
+                    </div>
+
+                    @if (briefError(); as bErr) {
+                      <z-alert status="danger" title="Agent-Brief konnte nicht geladen werden" icon="error">
+                        {{ bErr }}
+                      </z-alert>
+                    } @else if (loadingBrief() && !agentBrief()) {
+                      <p class="body-sm z-muted" style="margin: 0;">
+                        Erzeuge kompaktes Architektur-Briefing aus dem Code Knowledge Graph…
+                      </p>
+                    } @else if (agentBrief(); as br) {
+                      <div class="z-cluster">
+                        <z-badge [status]="healthBadgeStatus(br.healthScore)" [dot]="true">
+                          Health: {{ br.healthScore }}/100 (Note {{ br.healthGrade }})
+                        </z-badge>
+                        <z-badge status="info">
+                          Modularität Q={{ formatDecimal2(br.modularity) }}
+                        </z-badge>
+                        <z-badge status="neutral">
+                          API-Coverage: {{ formatNumber(br.contractCoverage) }}&nbsp;%
+                        </z-badge>
+                        <z-badge [status]="br.cycleCount > 0 ? 'warning' : 'success'">
+                          Zyklen: {{ formatNumber(br.cycleCount) }}
+                        </z-badge>
+                        <z-badge status="neutral">
+                          ~{{ formatNumber(br.estimatedTokens) }}&nbsp;Tokens
+                        </z-badge>
+                      </div>
+
+                      @if (br.writtenPath) {
+                        <z-alert status="success" title="In Datei geschrieben" icon="check_circle">
+                          Gespeichert unter <span class="z-mono">{{ br.writtenPath }}</span>
+                        </z-alert>
+                      }
+
+                      @if ((br.activeWarnings ?? []).length > 0) {
+                        <div class="gh-chip-list">
+                          @for (w of br.activeWarnings ?? []; track w) {
+                            <z-badge status="warning">{{ w }}</z-badge>
+                          }
+                        </div>
+                      }
+
+                      <pre class="ops-code-box mono-sm gh-wrap-code">{{ br.briefMarkdown }}</pre>
+                    }
+                  </div>
+                </z-disclosure>
+              </z-panel>
+
               <!-- Graph Query & Pfad-Tracer Side-by-Side -->
               <div class="ops-grid-equal">
                 <!-- Left: Graph-Abfrage -->
@@ -1390,7 +1569,30 @@ const TAB_OPTIONS: readonly ZSegmentOption[] = [
         }
 
         <!-- ================================================================= -->
-        <!-- TAB 2: ARCHITEKTUR, IMPACT & SMART CONTEXT PACKER (ENGINE v2)      -->
+        <!-- TAB 2: API-VERBINDUNGEN (DEEP API FLOW & CONTRACT EXPLORER)        -->
+        <!-- ================================================================= -->
+        @if (activeTab() === 'api') {
+          <app-graph-api-connections
+            [workspaceId]="ws.id"
+            [layerId]="selectedLayer()"
+            [hasLayers]="layers().length > 1"
+            [graphStamp]="graphRevisionStamp()"
+            (inspectNode)="onAnalyticsInspectNode($event)"
+          />
+        }
+
+        <!-- ================================================================= -->
+        <!-- TAB 3: MULTI-PROJEKT-GRAPH & CROSS-REPO ANALYZER                   -->
+        <!-- ================================================================= -->
+        @if (activeTab() === 'multi-project') {
+          <app-graph-multi-project
+            [activeWorkspaceId]="ws.id"
+            (inspectNode)="onAnalyticsInspectNode($event)"
+          />
+        }
+
+        <!-- ================================================================= -->
+        <!-- TAB 4: ARCHITEKTUR, IMPACT & SMART CONTEXT PACKER (ENGINE v2)      -->
         <!-- ================================================================= -->
         @if (activeTab() === 'analytics') {
           <div class="z-stack">
@@ -2142,11 +2344,15 @@ const TAB_OPTIONS: readonly ZSegmentOption[] = [
 })
 export class GraphComponent {
   private readonly api = inject(ApiService);
+  private readonly intelApi = inject(GraphIntelApiService);
   private readonly toast = inject(ZToast);
   private readonly router = inject(Router);
+  private readonly route = inject(ActivatedRoute);
+  private readonly destroyRef = inject(DestroyRef);
   readonly state = inject(WorkstationStateService);
 
   readonly tabOptions = TAB_OPTIONS;
+  readonly briefTokenOptions = BRIEF_TOKEN_OPTIONS;
   readonly activeTab = signal<GraphHubTab>('graph');
   readonly selectedLayer = signal<string>('');
   readonly refreshingAll = signal(false);
@@ -2160,6 +2366,17 @@ export class GraphComponent {
   readonly watcherStatus = signal<GraphWatcherStatus | null>(null);
   readonly togglingWatcher = signal(false);
   readonly syncingWatcher = signal(false);
+  readonly liveSyncState = signal<'idle' | 'pending' | 'synced'>('idle');
+  readonly lastLiveEventMessage = signal('');
+  readonly graphRevision = signal(0);
+
+  // Autonomous Agent Brief (Zero-LLM)
+  readonly briefOpen = signal(false);
+  readonly briefMaxTokens = signal(800);
+  readonly loadingBrief = signal(false);
+  readonly writingBrief = signal(false);
+  readonly briefError = signal('');
+  readonly agentBrief = signal<AgentBriefResponse | null>(null);
 
   readonly federatedOpen = signal(false);
   readonly loadingFederated = signal(false);
@@ -2187,7 +2404,7 @@ export class GraphComponent {
   readonly explainedNode = signal<GraphNodeExplain | null>(null);
   readonly explainError = signal('');
 
-  // Tab 3: Optimales AI-Repo-Setup
+  // Tab: Optimales AI-Repo-Setup
   readonly audit = signal<RepoAuditResult | null>(null);
   readonly loadingAudit = signal(false);
   readonly auditError = signal('');
@@ -2195,7 +2412,7 @@ export class GraphComponent {
   readonly optimizing = signal(false);
   readonly optimizeResult = signal<RepoOptimizeResult | null>(null);
 
-  // Tab 4: Context-Guard & Handoff-System
+  // Tab: Context-Guard & Handoff-System
   readonly pressureModel = signal('');
   readonly pressure = signal<ContextPressure | null>(null);
   readonly loadingPressure = signal(false);
@@ -2216,14 +2433,27 @@ export class GraphComponent {
 
   private lastWorkspaceId = '';
   private loadEpoch = 0;
+  private briefSeq = 0;
+  private eventsSeededForWs = '';
+  private seenWatcherEventIds = new Set<string>();
+  private watcherDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private liveSyncedBadgeTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly numberFmt = new Intl.NumberFormat('de-DE');
   private readonly decimalFmt = new Intl.NumberFormat('de-DE', {
     minimumFractionDigits: 0,
     maximumFractionDigits: 1,
   });
+  private readonly dec2Fmt = new Intl.NumberFormat('de-DE', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
 
   readonly layers = computed<LayerConfig[]>(() => this.state.selectedWorkspace()?.layers ?? []);
+
+  readonly graphRevisionStamp = computed<string>(() => {
+    return `${this.graph()?.generatedAt ?? ''}::${this.graphRevision()}`;
+  });
 
   readonly activeScopeLabel = computed<string>(() => {
     const ws = this.state.selectedWorkspace();
@@ -2237,9 +2467,9 @@ export class GraphComponent {
   readonly headerSubtitle = computed<string>(() => {
     const ws = this.state.selectedWorkspace();
     if (!ws) {
-      return 'Architektur-Graph, Analytics, Guardrails, GQL, Similarity, Diff, Bench, AI-Repo-Readiness & Handoffs';
+      return 'Code Knowledge Graph, API-Verbindungen, Multi-Projekt-Analyse, Guardrails, GQL & Handoffs';
     }
-    return `Graph Engine v5, Similarity, Diff, Bench, GQL, Guardrails & Handoffs für ${this.activeScopeLabel()}`;
+    return `Graph Studio, API-Verbindungen, Multi-Projekt-Graph & Handoffs für ${this.activeScopeLabel()}`;
   });
 
   readonly isWatcherActive = computed<boolean>(() => {
@@ -2316,6 +2546,14 @@ export class GraphComponent {
     return this.highlightSource() === 'path' ? 'Pfad-Tracer' : 'Impact / Analyse';
   });
 
+  readonly agentBriefSummaryLabel = computed<string>(() => {
+    const br = this.agentBrief();
+    if (br) {
+      return `~${this.formatNumber(br.estimatedTokens)} Tokens · Note ${br.healthGrade} · ${br.activeWarnings?.length ?? 0} Hinweise`;
+    }
+    return `~${this.briefMaxTokens()} Tokens Budget · Zero-LLM Orientierung`;
+  });
+
   readonly languageEntries = computed<{ name: string; count: number }[]>(() => {
     const langs = this.graph()?.languages;
     if (!langs) return [];
@@ -2356,6 +2594,23 @@ export class GraphComponent {
   });
 
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.clearLiveTimers();
+    });
+
+    // Deep-link support for /graph?tab=api, /graph?tab=multi-project, etc. (survives F5)
+    const initialTab = this.parseTabParam(this.route.snapshot.queryParamMap.get('tab'));
+    if (initialTab) {
+      this.activeTab.set(initialTab);
+    }
+    this.route.queryParamMap.pipe(takeUntilDestroyed()).subscribe((params) => {
+      const parsed = this.parseTabParam(params.get('tab'));
+      if (parsed && parsed !== this.activeTab()) {
+        this.activeTab.set(parsed);
+      }
+    });
+
+    // Reload graph data cleanly on workspace change
     effect(() => {
       const ws = this.state.selectedWorkspace();
       const wsId = ws?.id ?? '';
@@ -2363,8 +2618,15 @@ export class GraphComponent {
       this.lastWorkspaceId = wsId;
 
       untracked(() => {
+        this.clearLiveTimers();
+        this.eventsSeededForWs = '';
+        this.seenWatcherEventIds.clear();
+        this.liveSyncState.set('idle');
+        this.lastLiveEventMessage.set('');
         this.selectedLayer.set('');
         this.resetGraphSubViews();
+        this.agentBrief.set(null);
+        this.briefError.set('');
         this.federatedOpen.set(false);
         this.federatedGraph.set(null);
         this.federatedError.set('');
@@ -2385,32 +2647,134 @@ export class GraphComponent {
         void this.refreshActiveWorkspace();
       });
     });
+
+    // React smoothly with debounced refresh when live graph watcher/rebuild events stream in
+    effect(() => {
+      const ws = this.state.selectedWorkspace();
+      const events = this.state.activeEvents();
+      const wsId = ws?.id ?? '';
+
+      untracked(() => {
+        if (!wsId) return;
+        if (this.eventsSeededForWs !== wsId) {
+          this.eventsSeededForWs = wsId;
+          this.seenWatcherEventIds.clear();
+          for (const ev of events) {
+            if (ev.id) this.seenWatcherEventIds.add(ev.id);
+          }
+          return;
+        }
+
+        let newestGraphEvent: BusEvent | null = null;
+        for (const ev of events) {
+          if (!ev.id || this.seenWatcherEventIds.has(ev.id)) continue;
+          this.seenWatcherEventIds.add(ev.id);
+          if (this.isGraphWatcherEvent(ev)) {
+            newestGraphEvent = ev;
+          }
+        }
+
+        if (newestGraphEvent) {
+          this.scheduleLiveGraphRefresh(newestGraphEvent.message || 'Code-Graph aktualisiert');
+        }
+      });
+    });
   }
 
   onSegmentChange(value: string): void {
-    if (
-      value === 'graph' ||
-      value === 'analytics' ||
-      value === 'guardrails' ||
-      value === 'intel' ||
-      value === 'lab' ||
-      value === 'optimizer' ||
-      value === 'handoff'
-    ) {
-      this.setActiveTab(value);
+    const parsed = this.parseTabParam(value);
+    if (parsed) {
+      this.setActiveTab(parsed);
     }
   }
 
   setActiveTab(tab: GraphHubTab): void {
     this.activeTab.set(tab);
+    const currentParam = this.route.snapshot.queryParamMap.get('tab');
+    if (currentParam !== tab) {
+      void this.router.navigate([], {
+        relativeTo: this.route,
+        queryParams: { tab },
+        queryParamsHandling: 'merge',
+        replaceUrl: true,
+      });
+    }
   }
 
   onLayerChange(layerId: string): void {
     this.selectedLayer.set(layerId);
     this.useUnifiedCanvas.set(false);
     this.resetGraphSubViews();
+    this.agentBrief.set(null);
+    this.briefError.set('');
     this.optimizeResult.set(null);
     void Promise.all([this.loadGraph(), this.loadAudit()]);
+    if (this.briefOpen()) {
+      void this.loadAgentBrief(false, false);
+    }
+  }
+
+  onBriefOpenChange(isOpen: boolean): void {
+    this.briefOpen.set(isOpen);
+    if (isOpen && !this.agentBrief() && !this.loadingBrief()) {
+      void this.loadAgentBrief(false, false);
+    }
+  }
+
+  onBriefMaxTokensChange(value: number | string): void {
+    const n = Number(value);
+    if (Number.isFinite(n) && n >= 250) {
+      this.briefMaxTokens.set(n);
+      if (this.briefOpen()) {
+        void this.loadAgentBrief(false, false);
+      }
+    }
+  }
+
+  async loadAgentBrief(write = false, announce = true): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+
+    const seq = ++this.briefSeq;
+    if (write) {
+      this.writingBrief.set(true);
+    } else {
+      this.loadingBrief.set(true);
+    }
+    this.briefError.set('');
+    try {
+      const rep = await this.intelApi.getAgentBrief(ws.id, {
+        layer: this.selectedLayer() || undefined,
+        maxTokens: this.briefMaxTokens(),
+        write,
+      });
+      if (seq !== this.briefSeq) return;
+      this.agentBrief.set(rep);
+      this.briefOpen.set(true);
+      if (write) {
+        this.toast.success(
+          rep.writtenPath
+            ? `Agent-Brief gespeichert: ${rep.writtenPath}`
+            : 'Agent-Brief in .zenit-graph/agent-brief.md geschrieben',
+        );
+      } else if (announce) {
+        this.toast.success(
+          `Agent-Brief aktualisiert (~${this.formatNumber(rep.estimatedTokens)} Tokens · Note ${rep.healthGrade})`,
+        );
+      }
+    } catch (err: unknown) {
+      if (seq !== this.briefSeq) return;
+      const msg = this.extractError(err, 'Agent-Brief konnte nicht geladen werden.');
+      this.briefError.set(msg);
+      if (announce || write) {
+        this.toast.error(msg);
+      }
+    } finally {
+      if (seq === this.briefSeq) {
+        this.loadingBrief.set(false);
+        this.writingBrief.set(false);
+      }
+    }
   }
 
   onPressureModelChange(model: string): void {
@@ -2435,6 +2799,10 @@ export class GraphComponent {
         this.loadPressure(),
         this.loadHandoffs(),
       ]);
+      this.graphRevision.update((v) => v + 1);
+      if (this.briefOpen()) {
+        void this.loadAgentBrief(false, false);
+      }
       if (this.federatedOpen() && this.layers().length > 1) {
         void this.loadFederatedGraph();
       }
@@ -2574,7 +2942,7 @@ export class GraphComponent {
 
   onAnalyticsInspectNode(nodeId: string): void {
     if (!nodeId) return;
-    this.activeTab.set('graph');
+    this.setActiveTab('graph');
     void this.explainNode(nodeId);
   }
 
@@ -2623,12 +2991,16 @@ export class GraphComponent {
     try {
       const res = await this.api.buildCodeGraph(ws.id, layer);
       this.graph.set(res);
+      this.graphRevision.update((v) => v + 1);
       this.resetGraphSubViews();
       this.toast.success(
         `Knowledge Graph gebaut (${this.formatNumber(res.nodeCount)} Knoten, ${this.formatNumber(res.edgeCount)} Kanten)`,
       );
       void this.loadAudit();
       void this.loadWatcherStatus();
+      if (this.briefOpen()) {
+        void this.loadAgentBrief(false, false);
+      }
     } catch (err: unknown) {
       const msg = this.extractError(err, 'Knowledge Graph konnte nicht gebaut werden.');
       this.graphError.set(msg);
@@ -2766,7 +3138,7 @@ export class GraphComponent {
       this.toast.success(
         `Repository optimiert · AI-Readiness: ${res.audit.score} % (Note ${res.audit.grade})`,
       );
-      this.activeTab.set('optimizer');
+      this.setActiveTab('optimizer');
     } catch (err: unknown) {
       const msg = this.extractError(err, 'Repository-Optimierung fehlgeschlagen.');
       this.auditError.set(msg);
@@ -2812,7 +3184,7 @@ export class GraphComponent {
 
   jumpOrCreateHandoff(): void {
     if (this.activeTab() !== 'handoff') {
-      this.activeTab.set('handoff');
+      this.setActiveTab('handoff');
       return;
     }
     void this.createHandoff();
@@ -3010,6 +3382,11 @@ export class GraphComponent {
     return this.decimalFmt.format(value);
   }
 
+  formatDecimal2(value: number | undefined | null): string {
+    if (value === undefined || value === null || !Number.isFinite(value)) return '0,00';
+    return this.dec2Fmt.format(value);
+  }
+
   formatHours(hours: number): string {
     if (hours < 1) {
       const mins = Math.max(1, Math.round(hours * 60));
@@ -3033,6 +3410,89 @@ export class GraphComponent {
 
   clampPercent(value: number): number {
     return Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
+  }
+
+  private parseTabParam(raw: string | null): GraphHubTab | null {
+    const val = (raw ?? '').trim().toLowerCase();
+    switch (val) {
+      case 'graph':
+        return 'graph';
+      case 'api':
+      case 'api-connections':
+        return 'api';
+      case 'multi-project':
+      case 'multiproject':
+      case 'multi':
+        return 'multi-project';
+      case 'analytics':
+        return 'analytics';
+      case 'guardrails':
+        return 'guardrails';
+      case 'intel':
+        return 'intel';
+      case 'lab':
+        return 'lab';
+      case 'optimizer':
+        return 'optimizer';
+      case 'handoff':
+        return 'handoff';
+      default:
+        return null;
+    }
+  }
+
+  private isGraphWatcherEvent(ev: BusEvent): boolean {
+    if (!ev) return false;
+    const agent = (ev.agentName ?? '').toLowerCase();
+    if (agent === 'graph-watcher' || agent === 'codegraph') {
+      return true;
+    }
+    if (ev.data && (ev.data['rebuildMs'] !== undefined || ev.data['graphRebuilt'] === true)) {
+      return true;
+    }
+    const msg = (ev.message ?? '').toLowerCase();
+    return msg.includes('code-graph aktualisiert') || msg.includes('knowledge graph');
+  }
+
+  private scheduleLiveGraphRefresh(message: string): void {
+    this.lastLiveEventMessage.set(message);
+    this.liveSyncState.set('pending');
+
+    if (this.watcherDebounceTimer) {
+      clearTimeout(this.watcherDebounceTimer);
+    }
+    if (this.liveSyncedBadgeTimer) {
+      clearTimeout(this.liveSyncedBadgeTimer);
+      this.liveSyncedBadgeTimer = null;
+    }
+
+    this.watcherDebounceTimer = setTimeout(() => {
+      this.watcherDebounceTimer = null;
+      void Promise.all([this.loadGraph(), this.loadWatcherStatus()]).then(() => {
+        this.graphRevision.update((v) => v + 1);
+        if (this.briefOpen()) {
+          void this.loadAgentBrief(false, false);
+        }
+        this.liveSyncState.set('synced');
+        this.liveSyncedBadgeTimer = setTimeout(() => {
+          this.liveSyncedBadgeTimer = null;
+          if (this.liveSyncState() === 'synced') {
+            this.liveSyncState.set('idle');
+          }
+        }, 6000);
+      });
+    }, 850);
+  }
+
+  private clearLiveTimers(): void {
+    if (this.watcherDebounceTimer) {
+      clearTimeout(this.watcherDebounceTimer);
+      this.watcherDebounceTimer = null;
+    }
+    if (this.liveSyncedBadgeTimer) {
+      clearTimeout(this.liveSyncedBadgeTimer);
+      this.liveSyncedBadgeTimer = null;
+    }
   }
 
   private resetGraphSubViews(): void {

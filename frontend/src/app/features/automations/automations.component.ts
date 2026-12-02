@@ -1,14 +1,17 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
   effect,
   inject,
   signal,
   untracked,
 } from '@angular/core';
+import { HttpClient } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZAlertAction,
@@ -32,11 +35,55 @@ import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
 import { extractError } from '../../core/utils/error.util';
 import {
+  AgentFile,
   AutomationKind,
   AutomationRunLog,
+  BusEvent,
   ModelOption,
+  ProjectScript,
   ScheduledTask,
 } from '../../core/models';
+
+type ExtendedAutomationKind = AutomationKind | 'pipeline' | 'script';
+
+interface ExtendedScheduledTask extends Omit<ScheduledTask, 'kind'> {
+  kind: ExtendedAutomationKind;
+  cronExpr?: string;
+  timeoutMinutes?: number;
+  scriptId?: string;
+  subagent?: string;
+}
+
+interface AutomationCreatePayload {
+  name: string;
+  kind: ExtendedAutomationKind;
+  intervalMinutes: number;
+  cronExpr?: string;
+  timeoutMinutes?: number;
+  enabled?: boolean;
+  layerId?: string;
+  prompt?: string;
+  scriptId?: string;
+  subagent?: string;
+  provider?: string;
+  model?: string;
+  effort?: string;
+}
+
+interface AutomationPatchPayload {
+  name?: string;
+  intervalMinutes?: number;
+  cronExpr?: string;
+  timeoutMinutes?: number;
+  enabled?: boolean;
+  layerId?: string;
+  prompt?: string;
+  scriptId?: string;
+  subagent?: string;
+  provider?: string;
+  model?: string;
+  effort?: string;
+}
 
 interface AutomationPreset {
   id: string;
@@ -45,7 +92,7 @@ interface AutomationPreset {
   icon: string;
   badge: string;
   badgeStatus: ZBadgeStatus;
-  kind: AutomationKind;
+  kind: ExtendedAutomationKind;
   intervalMinutes: number;
   provider?: string;
   model?: string;
@@ -57,6 +104,18 @@ interface IntervalOption {
   value: string;
   label: string;
 }
+
+interface CronPreset {
+  label: string;
+  expr: string;
+}
+
+const CRON_PRESETS: readonly CronPreset[] = [
+  { label: 'Stündlich (0 * * * *)', expr: '0 * * * *' },
+  { label: 'Werktags 09:00 (0 9 * * 1-5)', expr: '0 9 * * 1-5' },
+  { label: 'Alle 30 Min (*/30 * * * *)', expr: '*/30 * * * *' },
+  { label: 'Täglich 02:00 (0 2 * * *)', expr: '0 2 * * *' },
+];
 
 const AUTOMATION_PRESETS: readonly AutomationPreset[] = [
   {
@@ -233,6 +292,18 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
       gap: var(--space-2);
     }
 
+    .auto-cron-block {
+      display: grid;
+      gap: var(--space-2);
+    }
+
+    .auto-cron-presets {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-1);
+    }
+
     .auto-list {
       display: grid;
       gap: var(--space-3);
@@ -247,6 +318,10 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
       border-left: 3px solid var(--border-control);
       border-radius: var(--radius-md);
       min-width: 0;
+    }
+
+    .auto-card--editing {
+      border-color: var(--info);
     }
 
     .auto-card--ok {
@@ -286,6 +361,15 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
       align-items: center;
       gap: var(--space-2);
       flex-shrink: 0;
+    }
+
+    .auto-edit-box {
+      display: grid;
+      gap: var(--space-3);
+      padding: var(--space-3);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
     }
 
     .auto-meta-row {
@@ -500,6 +584,8 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
                     <option value="repo_audit">Repo-Readiness-Audit (repo_audit)</option>
                     <option value="safety_handoff">Sicherheits-Handoff (safety_handoff)</option>
                     <option value="custom_prompt">Eigener KI-Prompt (custom_prompt)</option>
+                    <option value="pipeline">Multi-Repo Pipeline (pipeline)</option>
+                    <option value="script">Projekt-Skript (script)</option>
                   </select>
                 </z-select>
               </z-field>
@@ -523,14 +609,14 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
                 <z-field
                   label="Freies Intervall (Min.)"
                   for="auto-interval-custom"
-                  hint="Mindestens 1 Minute"
+                  hint="5 bis 10080 Minuten"
                 >
                   <input
                     zInput
                     mono
                     type="number"
-                    min="1"
-                    max="43200"
+                    min="5"
+                    max="10080"
                     id="auto-interval-custom"
                     name="autoCustomInterval"
                     [ngModel]="formCustomInterval()"
@@ -538,6 +624,25 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
                   />
                 </z-field>
               }
+
+              <z-field
+                label="Timeout (Min., optional)"
+                for="auto-timeout"
+                hint="1–180 Min. (Standard: 15)"
+              >
+                <input
+                  zInput
+                  mono
+                  type="number"
+                  min="1"
+                  max="180"
+                  id="auto-timeout"
+                  name="autoTimeoutMinutes"
+                  [ngModel]="formTimeoutMinutes()"
+                  (ngModelChange)="formTimeoutMinutes.set($event)"
+                  placeholder="15"
+                />
+              </z-field>
 
               @if ((ws.layers?.length ?? 0) > 0) {
                 <z-field label="Ziel-Ebene / Repo (optional)" for="auto-layer">
@@ -558,6 +663,53 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
                   </z-select>
                 </z-field>
               }
+            </div>
+
+            <!-- Cron-Ausdruck + Preset-Pills -->
+            <div class="auto-cron-block">
+              <div class="ops-form-row">
+                <z-field
+                  label="Cron-Ausdruck (optional — überschreibt Intervall, 5 Felder UTC)"
+                  for="auto-cron"
+                  hint="Format: Minute Stunde Tag Monat Wochentag (z. B. 0 9 * * 1-5)"
+                >
+                  <div class="ops-inline-input">
+                    <input
+                      zInput
+                      mono
+                      id="auto-cron"
+                      name="autoCronExpr"
+                      [ngModel]="formCronExpr()"
+                      (ngModelChange)="formCronExpr.set($event)"
+                      placeholder="Leer = Intervall verwenden · z. B. 0 9 * * 1-5"
+                    />
+                    @if (formCronExpr().trim()) {
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        (click)="formCronExpr.set('')"
+                      >
+                        Leeren
+                      </button>
+                    }
+                  </div>
+                </z-field>
+              </div>
+
+              <div class="auto-cron-presets" role="group" aria-label="Cron-Vorlagen">
+                <span class="caption z-muted">Schnellauswahl:</span>
+                @for (cp of cronPresets; track cp.expr) {
+                  <button
+                    [zBtn]="formCronExpr().trim() === cp.expr ? 'primary' : 'secondary'"
+                    size="sm"
+                    type="button"
+                    (click)="formCronExpr.set(cp.expr)"
+                  >
+                    {{ cp.label }}
+                  </button>
+                }
+              </div>
             </div>
 
             @if (formKind() === 'custom_prompt') {
@@ -644,6 +796,133 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
                       </select>
                     </z-select>
                   </z-field>
+
+                  <z-field label="Subagent (optional)" for="auto-subagent">
+                    @if (subagents().length > 0) {
+                      <z-select>
+                        <select
+                          id="auto-subagent"
+                          name="autoSubagent"
+                          [ngModel]="formSubagent()"
+                          (ngModelChange)="formSubagent.set($event)"
+                        >
+                          <option value="">Standard-Agent (kein Subagent)</option>
+                          @if (formSubagent().trim() && !hasSubagentInList(formSubagent())) {
+                            <option [value]="formSubagent()">{{ formSubagent() }}</option>
+                          }
+                          @for (ag of subagents(); track subagentId(ag)) {
+                            <option [value]="subagentId(ag)">{{ subagentLabel(ag) }}</option>
+                          }
+                        </select>
+                      </z-select>
+                    } @else {
+                      <input
+                        zInput
+                        mono
+                        id="auto-subagent"
+                        name="autoSubagent"
+                        [ngModel]="formSubagent()"
+                        (ngModelChange)="formSubagent.set($event)"
+                        placeholder="z. B. verifier oder security-auditor"
+                      />
+                    }
+                  </z-field>
+                </div>
+              </div>
+            }
+
+            @if (formKind() === 'pipeline') {
+              <div class="auto-ai-section">
+                <z-field
+                  label="Multi-Repo Pipeline Ticket / Prompt"
+                  for="auto-pipe-prompt"
+                  hint="Startet eine vollständige Multi-Repo-Pipeline mit diesem Auftrag (Start-Ebene über „Ziel-Ebene“ oben steuerbar)."
+                >
+                  <textarea
+                    zInput
+                    id="auto-pipe-prompt"
+                    name="autoPipelinePrompt"
+                    rows="3"
+                    [ngModel]="formPrompt()"
+                    (ngModelChange)="formPrompt.set($event)"
+                    placeholder="z. B. Synchronisiere API-Contracts, führe Cross-Repo-Tests aus und prüfe offene Sicherheitsfunde."
+                  ></textarea>
+                </z-field>
+
+                <div class="ops-form-row">
+                  <z-field label="Verifier-Subagent (optional)" for="auto-pipe-subagent">
+                    @if (subagents().length > 0) {
+                      <z-select>
+                        <select
+                          id="auto-pipe-subagent"
+                          name="autoPipeSubagent"
+                          [ngModel]="formSubagent()"
+                          (ngModelChange)="formSubagent.set($event)"
+                        >
+                          <option value="">Standard-Verifier</option>
+                          @if (formSubagent().trim() && !hasSubagentInList(formSubagent())) {
+                            <option [value]="formSubagent()">{{ formSubagent() }}</option>
+                          }
+                          @for (ag of subagents(); track subagentId(ag)) {
+                            <option [value]="subagentId(ag)">{{ subagentLabel(ag) }}</option>
+                          }
+                        </select>
+                      </z-select>
+                    } @else {
+                      <input
+                        zInput
+                        mono
+                        id="auto-pipe-subagent"
+                        name="autoPipeSubagent"
+                        [ngModel]="formSubagent()"
+                        (ngModelChange)="formSubagent.set($event)"
+                        placeholder="z. B. verifier"
+                      />
+                    }
+                  </z-field>
+                </div>
+              </div>
+            }
+
+            @if (formKind() === 'script') {
+              <div class="auto-ai-section">
+                <div class="ops-form-row">
+                  <z-field
+                    label="Projekt-Skript (erforderlich)"
+                    for="auto-script-id"
+                    hint="Wählt ein automatisch erkanntes Projekt-Skript (npm, make, go, cargo, python, docker, hook)."
+                  >
+                    @if (projectScripts().length > 0) {
+                      <z-select>
+                        <select
+                          id="auto-script-id"
+                          name="autoScriptId"
+                          [ngModel]="formScriptId()"
+                          (ngModelChange)="formScriptId.set($event)"
+                        >
+                          <option value="">— Skript auswählen —</option>
+                          @if (formScriptId().trim() && !hasScriptInList(formScriptId())) {
+                            <option [value]="formScriptId()">{{ formScriptId() }}</option>
+                          }
+                          @for (sc of projectScripts(); track sc.id) {
+                            <option [value]="sc.id">
+                              {{ sc.layerName }} · {{ sc.name }} ({{ sc.source }}) — {{ sc.command }}
+                            </option>
+                          }
+                        </select>
+                      </z-select>
+                    } @else {
+                      <input
+                        zInput
+                        mono
+                        id="auto-script-id"
+                        name="autoScriptId"
+                        [ngModel]="formScriptId()"
+                        (ngModelChange)="formScriptId.set($event)"
+                        placeholder="Skript-ID aus Repos &amp; Projekt-Skripte"
+                      />
+                    }
+                  </z-field>
                 </div>
               </div>
             }
@@ -685,7 +964,7 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
 
           @if (schedules().length === 0) {
             <z-empty-state title="Noch keine Automationen eingerichtet">
-              Nutze eine der 1-Klick Vorlagen oben oder erstelle deinen eigenen Zeitplan für Graph-Updates, Qualitäts-Gates, Sicherheits-Handoffs oder KI-Prüfungen.
+              Nutze eine der 1-Klick Vorlagen oben oder erstelle deinen eigenen Zeitplan für Graph-Updates, Qualitäts-Gates, Sicherheits-Handoffs, Pipelines, Projekt-Skripte oder KI-Prüfungen.
               <button
                 zBtn="primary"
                 type="button"
@@ -702,6 +981,7 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
               @for (task of schedules(); track task.id) {
                 <article
                   class="auto-card"
+                  [class.auto-card--editing]="editingId() === task.id"
                   [class.auto-card--ok]="task.lastStatus === 'ok'"
                   [class.auto-card--error]="task.lastStatus === 'error'"
                   [class.auto-card--running]="task.lastStatus === 'running'"
@@ -714,15 +994,36 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
                         <z-badge [status]="kindBadgeStatus(task.kind)">
                           {{ kindLabel(task.kind) }}
                         </z-badge>
-                        <z-badge status="neutral">
-                          alle {{ task.intervalMinutes }} Min
-                        </z-badge>
+                        @if (task.cronExpr) {
+                          <z-badge status="info">
+                            <span class="z-mono">Cron: {{ task.cronExpr }}</span>
+                          </z-badge>
+                        } @else {
+                          <z-badge status="neutral">
+                            alle {{ task.intervalMinutes }} Min
+                          </z-badge>
+                        }
+                        @if (task.timeoutMinutes && task.timeoutMinutes > 0) {
+                          <z-badge status="neutral">
+                            Timeout: {{ task.timeoutMinutes }} Min
+                          </z-badge>
+                        }
                         <z-badge [status]="statusBadgeStatus(task.lastStatus)" [dot]="true">
                           {{ statusLabel(task.lastStatus) }}
                         </z-badge>
                         @if (task.layerId) {
                           <z-badge status="neutral">
                             Ebene: {{ layerDisplayName(task.layerId) }}
+                          </z-badge>
+                        }
+                        @if (task.scriptId) {
+                          <z-badge status="success">
+                            Skript: {{ scriptDisplayName(task.scriptId) }}
+                          </z-badge>
+                        }
+                        @if (task.subagent) {
+                          <z-badge status="info">
+                            Subagent: {{ task.subagent }}
                           </z-badge>
                         }
                         @if (task.kind === 'custom_prompt' && (task.provider || task.model || task.effort)) {
@@ -762,6 +1063,16 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
                       </div>
 
                       <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        (click)="editingId() === task.id ? cancelEdit() : startEdit(task)"
+                      >
+                        <z-icon [name]="editingId() === task.id ? 'close' : 'edit'" size="sm" />
+                        {{ editingId() === task.id ? 'Schließen' : 'Bearbeiten' }}
+                      </button>
+
+                      <button
                         zBtn="secondary"
                         size="sm"
                         type="button"
@@ -787,6 +1098,344 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
                     </div>
                   </div>
 
+                  <!-- Inline Full Automation Editor -->
+                  @if (editingId() === task.id) {
+                    <form class="auto-edit-box" (ngSubmit)="saveEdit(task)">
+                      <div class="z-cluster">
+                        <span class="title-sm">Automation bearbeiten</span>
+                        <z-badge [status]="kindBadgeStatus(task.kind)">{{ kindLabel(task.kind) }}</z-badge>
+                      </div>
+
+                      @if (editError(); as eErr) {
+                        <z-alert status="danger" title="Eingabe prüfen" icon="error">
+                          {{ eErr }}
+                        </z-alert>
+                      }
+
+                      <div class="ops-form-row">
+                        <z-field label="Name" [for]="'edit-name-' + task.id">
+                          <input
+                            zInput
+                            [id]="'edit-name-' + task.id"
+                            name="editName"
+                            [ngModel]="editName()"
+                            (ngModelChange)="editName.set($event)"
+                            required
+                          />
+                        </z-field>
+
+                        <z-field label="Intervall (Minuten)" [for]="'edit-interval-' + task.id">
+                          <z-select>
+                            <select
+                              [id]="'edit-interval-' + task.id"
+                              name="editIntervalPreset"
+                              [ngModel]="editIntervalPreset()"
+                              (ngModelChange)="editIntervalPreset.set($event)"
+                            >
+                              @for (opt of intervalOptions; track opt.value) {
+                                <option [value]="opt.value">{{ opt.label }}</option>
+                              }
+                            </select>
+                          </z-select>
+                        </z-field>
+
+                        @if (editIntervalPreset() === 'custom') {
+                          <z-field
+                            label="Freies Intervall (Min.)"
+                            [for]="'edit-interval-custom-' + task.id"
+                            hint="5 bis 10080 Minuten"
+                          >
+                            <input
+                              zInput
+                              mono
+                              type="number"
+                              min="5"
+                              max="10080"
+                              [id]="'edit-interval-custom-' + task.id"
+                              name="editCustomInterval"
+                              [ngModel]="editCustomInterval()"
+                              (ngModelChange)="editCustomInterval.set(+$event)"
+                            />
+                          </z-field>
+                        }
+
+                        <z-field
+                          label="Timeout (Min.)"
+                          [for]="'edit-timeout-' + task.id"
+                          hint="1–180 Min."
+                        >
+                          <input
+                            zInput
+                            mono
+                            type="number"
+                            min="1"
+                            max="180"
+                            [id]="'edit-timeout-' + task.id"
+                            name="editTimeoutMinutes"
+                            [ngModel]="editTimeoutMinutes()"
+                            (ngModelChange)="editTimeoutMinutes.set($event)"
+                            placeholder="15"
+                          />
+                        </z-field>
+
+                        @if ((ws.layers?.length ?? 0) > 0) {
+                          <z-field label="Ziel-Ebene / Repo" [for]="'edit-layer-' + task.id">
+                            <z-select>
+                              <select
+                                [id]="'edit-layer-' + task.id"
+                                name="editLayerId"
+                                [ngModel]="editLayerId()"
+                                (ngModelChange)="editLayerId.set($event)"
+                              >
+                                <option value="">Gesamt-Projekt ({{ ws.name }})</option>
+                                @for (layer of ws.layers!; track layer.id) {
+                                  <option [value]="layer.id">
+                                    {{ layer.name }} ({{ layer.role || layer.id }})
+                                  </option>
+                                }
+                              </select>
+                            </z-select>
+                          </z-field>
+                        }
+                      </div>
+
+                      <div class="auto-cron-block">
+                        <z-field
+                          label="Cron-Ausdruck (optional — überschreibt Intervall)"
+                          [for]="'edit-cron-' + task.id"
+                        >
+                          <div class="ops-inline-input">
+                            <input
+                              zInput
+                              mono
+                              [id]="'edit-cron-' + task.id"
+                              name="editCronExpr"
+                              [ngModel]="editCronExpr()"
+                              (ngModelChange)="editCronExpr.set($event)"
+                              placeholder="Leer = Intervall verwenden · z. B. 0 9 * * 1-5"
+                            />
+                            @if (editCronExpr().trim()) {
+                              <button
+                                zBtn="ghost"
+                                size="sm"
+                                type="button"
+                                (click)="editCronExpr.set('')"
+                              >
+                                Leeren
+                              </button>
+                            }
+                          </div>
+                        </z-field>
+
+                        <div class="auto-cron-presets" role="group" aria-label="Cron-Vorlagen">
+                          <span class="caption z-muted">Schnellauswahl:</span>
+                          @for (cp of cronPresets; track cp.expr) {
+                            <button
+                              [zBtn]="editCronExpr().trim() === cp.expr ? 'primary' : 'secondary'"
+                              size="sm"
+                              type="button"
+                              (click)="editCronExpr.set(cp.expr)"
+                            >
+                              {{ cp.label }}
+                            </button>
+                          }
+                        </div>
+                      </div>
+
+                      @if (task.kind === 'custom_prompt' || task.kind === 'pipeline') {
+                        <z-field
+                          [label]="task.kind === 'pipeline' ? 'Multi-Repo Pipeline Ticket / Prompt' : 'KI-Prompt'"
+                          [for]="'edit-prompt-' + task.id"
+                        >
+                          <textarea
+                            zInput
+                            [id]="'edit-prompt-' + task.id"
+                            name="editPrompt"
+                            rows="3"
+                            [ngModel]="editPrompt()"
+                            (ngModelChange)="editPrompt.set($event)"
+                          ></textarea>
+                        </z-field>
+                      }
+
+                      @if (task.kind === 'script') {
+                        <z-field label="Projekt-Skript" [for]="'edit-script-' + task.id">
+                          @if (projectScripts().length > 0) {
+                            <z-select>
+                              <select
+                                [id]="'edit-script-' + task.id"
+                                name="editScriptId"
+                                [ngModel]="editScriptId()"
+                                (ngModelChange)="editScriptId.set($event)"
+                              >
+                                <option value="">— Skript auswählen —</option>
+                                @if (editScriptId().trim() && !hasScriptInList(editScriptId())) {
+                                  <option [value]="editScriptId()">{{ editScriptId() }}</option>
+                                }
+                                @for (sc of projectScripts(); track sc.id) {
+                                  <option [value]="sc.id">
+                                    {{ sc.layerName }} · {{ sc.name }} ({{ sc.source }}) — {{ sc.command }}
+                                  </option>
+                                }
+                              </select>
+                            </z-select>
+                          } @else {
+                            <input
+                              zInput
+                              mono
+                              [id]="'edit-script-' + task.id"
+                              name="editScriptId"
+                              [ngModel]="editScriptId()"
+                              (ngModelChange)="editScriptId.set($event)"
+                              placeholder="Skript-ID"
+                            />
+                          }
+                        </z-field>
+                      }
+
+                      @if (task.kind === 'custom_prompt' || task.kind === 'pipeline') {
+                        <div class="ops-form-row">
+                          @if (task.kind === 'custom_prompt') {
+                            <z-field label="Provider (optional)" [for]="'edit-provider-' + task.id">
+                              <z-select>
+                                <select
+                                  [id]="'edit-provider-' + task.id"
+                                  name="editProvider"
+                                  [ngModel]="editProvider()"
+                                  (ngModelChange)="onEditProviderChange($event)"
+                                >
+                                  <option value="">Provider: Standard ({{ ws.defaultProvider || 'Auto' }})</option>
+                                  <option value="antigravity">Antigravity (agy)</option>
+                                  <option value="claude-code">Claude Code (claude)</option>
+                                  <option value="codex">Codex CLI (codex)</option>
+                                  <option value="gemini-cli">Gemini CLI (gemini)</option>
+                                  <option value="custom">Custom CLI</option>
+                                </select>
+                              </z-select>
+                            </z-field>
+
+                            <z-field label="Modell (optional)" [for]="'edit-model-' + task.id">
+                              @if (editAvailableModels().length > 0) {
+                                <z-select>
+                                  <select
+                                    [id]="'edit-model-' + task.id"
+                                    name="editModel"
+                                    [ngModel]="editModel()"
+                                    (ngModelChange)="editModel.set($event)"
+                                  >
+                                    <option value="">Modell: Auto</option>
+                                    @if (!editHasSelectedModelInList()) {
+                                      <option [value]="editModel()">{{ editModel() }}</option>
+                                    }
+                                    @for (m of editAvailableModels(); track m.id) {
+                                      <option [value]="m.id">{{ formatModelOption(m) }}</option>
+                                    }
+                                  </select>
+                                </z-select>
+                              } @else {
+                                <input
+                                  zInput
+                                  mono
+                                  [id]="'edit-model-' + task.id"
+                                  name="editModel"
+                                  [ngModel]="editModel()"
+                                  (ngModelChange)="editModel.set($event)"
+                                  placeholder="z. B. gemini-4-hydrogen"
+                                />
+                              }
+                            </z-field>
+
+                            <z-field label="Effort (optional)" [for]="'edit-effort-' + task.id">
+                              <z-select>
+                                <select
+                                  [id]="'edit-effort-' + task.id"
+                                  name="editEffort"
+                                  [ngModel]="editEffort()"
+                                  (ngModelChange)="editEffort.set($event)"
+                                >
+                                  <option value="">Effort: Auto</option>
+                                  <option value="low">Low</option>
+                                  <option value="medium">Medium</option>
+                                  <option value="high">High</option>
+                                  <option value="xhigh">XHigh</option>
+                                </select>
+                              </z-select>
+                            </z-field>
+                          }
+
+                          <z-field
+                            [label]="task.kind === 'pipeline' ? 'Verifier-Subagent (optional)' : 'Subagent (optional)'"
+                            [for]="'edit-subagent-' + task.id"
+                          >
+                            @if (subagents().length > 0) {
+                              <z-select>
+                                <select
+                                  [id]="'edit-subagent-' + task.id"
+                                  name="editSubagent"
+                                  [ngModel]="editSubagent()"
+                                  (ngModelChange)="editSubagent.set($event)"
+                                >
+                                  <option value="">Standard-Agent (kein Subagent)</option>
+                                  @if (editSubagent().trim() && !hasSubagentInList(editSubagent())) {
+                                    <option [value]="editSubagent()">{{ editSubagent() }}</option>
+                                  }
+                                  @for (ag of subagents(); track subagentId(ag)) {
+                                    <option [value]="subagentId(ag)">{{ subagentLabel(ag) }}</option>
+                                  }
+                                </select>
+                              </z-select>
+                            } @else {
+                              <input
+                                zInput
+                                mono
+                                [id]="'edit-subagent-' + task.id"
+                                name="editSubagent"
+                                [ngModel]="editSubagent()"
+                                (ngModelChange)="editSubagent.set($event)"
+                                placeholder="z. B. verifier"
+                              />
+                            }
+                          </z-field>
+                        </div>
+                      }
+
+                      <div class="auto-form-actions">
+                        <div class="auto-toggle-wrap">
+                          <z-toggle
+                            [checked]="editEnabled()"
+                            (checkedChange)="editEnabled.set($event)"
+                            [ariaLabel]="'Automation ' + task.name + ' aktivieren'"
+                          />
+                          <span class="body-sm z-muted">
+                            {{ editEnabled() ? 'Aktiviert' : 'Pausiert' }}
+                          </span>
+                        </div>
+
+                        <div class="z-cluster">
+                          <button
+                            zBtn="ghost"
+                            size="sm"
+                            type="button"
+                            [disabled]="savingEdit()"
+                            (click)="cancelEdit()"
+                          >
+                            Abbrechen
+                          </button>
+                          <button
+                            zBtn="primary"
+                            size="sm"
+                            type="submit"
+                            [loading]="savingEdit()"
+                            [disabled]="savingEdit()"
+                          >
+                            <z-icon name="save" size="sm" />
+                            Änderungen speichern
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  }
+
                   @if (task.lastSummary) {
                     <p
                       class="auto-summary-box body-sm"
@@ -796,9 +1445,9 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
                     </p>
                   }
 
-                  @if (task.kind === 'custom_prompt' && task.prompt) {
+                  @if ((task.kind === 'custom_prompt' || task.kind === 'pipeline') && task.prompt) {
                     <p class="auto-prompt-box caption">
-                      <strong>Prompt:</strong> {{ task.prompt }}
+                      <strong>{{ task.kind === 'pipeline' ? 'Pipeline-Ticket:' : 'Prompt:' }}</strong> {{ task.prompt }}
                     </p>
                   }
 
@@ -853,14 +1502,20 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
 export class AutomationsComponent {
   readonly state = inject(WorkstationStateService);
   private readonly api = inject(ApiService);
+  private readonly http = inject(HttpClient);
   private readonly toast = inject(ZToast);
+  private readonly destroyRef = inject(DestroyRef);
 
   readonly presets = AUTOMATION_PRESETS;
   readonly intervalOptions = INTERVAL_OPTIONS;
+  readonly cronPresets = CRON_PRESETS;
 
-  readonly schedules = signal<ScheduledTask[]>([]);
+  readonly schedules = signal<ExtendedScheduledTask[]>([]);
   readonly loading = signal<boolean>(false);
   readonly loadError = signal<string>('');
+
+  readonly projectScripts = signal<ProjectScript[]>([]);
+  readonly subagents = signal<AgentFile[]>([]);
 
   readonly creatingPresetId = signal<string>('');
   readonly creatingCustom = signal<boolean>(false);
@@ -869,18 +1524,40 @@ export class AutomationsComponent {
   readonly deletingId = signal<string>('');
   readonly expandedHistory = signal<Record<string, boolean>>({});
 
-  // Custom form state
+  // Custom Create form state
   readonly formName = signal<string>('');
-  readonly formKind = signal<AutomationKind>('graph_refresh');
+  readonly formKind = signal<ExtendedAutomationKind>('graph_refresh');
   readonly formIntervalPreset = signal<string>('60');
   readonly formCustomInterval = signal<number>(45);
+  readonly formCronExpr = signal<string>('');
+  readonly formTimeoutMinutes = signal<string | number | null>('');
   readonly formLayerId = signal<string>('');
   readonly formPrompt = signal<string>('');
+  readonly formScriptId = signal<string>('');
+  readonly formSubagent = signal<string>('');
   readonly formProvider = signal<string>('');
   readonly formModel = signal<string>('');
   readonly formEffort = signal<string>('');
   readonly formEnabled = signal<boolean>(true);
   readonly formError = signal<string>('');
+
+  // Inline Edit form state
+  readonly editingId = signal<string>('');
+  readonly savingEdit = signal<boolean>(false);
+  readonly editError = signal<string>('');
+  readonly editName = signal<string>('');
+  readonly editIntervalPreset = signal<string>('60');
+  readonly editCustomInterval = signal<number>(60);
+  readonly editCronExpr = signal<string>('');
+  readonly editTimeoutMinutes = signal<string | number | null>('');
+  readonly editLayerId = signal<string>('');
+  readonly editPrompt = signal<string>('');
+  readonly editScriptId = signal<string>('');
+  readonly editSubagent = signal<string>('');
+  readonly editProvider = signal<string>('');
+  readonly editModel = signal<string>('');
+  readonly editEffort = signal<string>('');
+  readonly editEnabled = signal<boolean>(true);
 
   private readonly decimalFmt = new Intl.NumberFormat('de-DE', {
     minimumFractionDigits: 0,
@@ -888,6 +1565,11 @@ export class AutomationsComponent {
   });
 
   private loadSeq = 0;
+  private auxLoadSeq = 0;
+  private lastWorkspaceId: string | null = null;
+  private lastEventWorkspaceId = '';
+  private lastSeenEventId = '';
+  private eventReloadTimer: ReturnType<typeof setTimeout> | null = null;
 
   readonly enabledCount = computed<number>(
     () => this.schedules().filter((s) => s.enabled).length,
@@ -899,8 +1581,76 @@ export class AutomationsComponent {
     return this.state.selectedWorkspace()?.defaultProvider || this.state.activeProvider() || '';
   });
 
-  readonly availableModels = computed<ModelOption[]>(() => {
-    const provId = this.effectiveProvider();
+  readonly availableModels = computed<ModelOption[]>(() =>
+    this.modelsForProvider(this.effectiveProvider()),
+  );
+
+  readonly hasSelectedModelInList = computed<boolean>(() => {
+    const id = this.formModel().trim();
+    return !id || this.availableModels().some((m) => m.id === id);
+  });
+
+  readonly editEffectiveProvider = computed<string>(() => {
+    const selected = this.editProvider().trim();
+    if (selected) return selected;
+    return this.state.selectedWorkspace()?.defaultProvider || this.state.activeProvider() || '';
+  });
+
+  readonly editAvailableModels = computed<ModelOption[]>(() =>
+    this.modelsForProvider(this.editEffectiveProvider()),
+  );
+
+  readonly editHasSelectedModelInList = computed<boolean>(() => {
+    const id = this.editModel().trim();
+    return !id || this.editAvailableModels().some((m) => m.id === id);
+  });
+
+  constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.cancelEventReloadTimer();
+    });
+
+    effect(() => {
+      const wsId = this.state.selectedWorkspaceIdResolved();
+      if (wsId === this.lastWorkspaceId) return;
+      this.lastWorkspaceId = wsId;
+      untracked(() => {
+        this.onWorkspaceChanged(wsId);
+      });
+    });
+
+    effect(() => {
+      const wsId = this.state.selectedWorkspaceIdResolved();
+      const events = this.state.activeEvents();
+      if (!wsId) {
+        this.lastEventWorkspaceId = '';
+        this.lastSeenEventId = '';
+        return;
+      }
+      const latest = events.length > 0 ? events[events.length - 1] : null;
+      if (wsId !== this.lastEventWorkspaceId) {
+        this.lastEventWorkspaceId = wsId;
+        this.lastSeenEventId = latest?.id ?? '';
+        return;
+      }
+      if (!latest || latest.id === this.lastSeenEventId) {
+        return;
+      }
+      const prevIdx = this.lastSeenEventId
+        ? events.findIndex((e) => e.id === this.lastSeenEventId)
+        : -1;
+      const fresh = prevIdx >= 0 ? events.slice(prevIdx + 1) : [latest];
+      this.lastSeenEventId = latest.id;
+
+      if (fresh.some((ev) => this.isSchedulerEvent(ev))) {
+        untracked(() => {
+          this.scheduleEventReload(wsId);
+        });
+      }
+    });
+  }
+
+  private modelsForProvider(provId: string): ModelOption[] {
     if (!provId) return [];
     const provider = this.state.providers().find((p) => p.id === provId);
     if (provider?.models && provider.models.length > 0) {
@@ -910,61 +1660,107 @@ export class AutomationsComponent {
       return [...ANTIGRAVITY_FALLBACK_MODELS];
     }
     return [];
-  });
-
-  readonly hasSelectedModelInList = computed<boolean>(() => {
-    const id = this.formModel().trim();
-    return !id || this.availableModels().some((m) => m.id === id);
-  });
-
-  private lastWorkspaceId: string | null = null;
-
-  constructor() {
-    effect(() => {
-      const wsId = this.state.selectedWorkspaceIdResolved();
-      if (wsId === this.lastWorkspaceId) return;
-      this.lastWorkspaceId = wsId;
-      untracked(() => {
-        this.onWorkspaceChanged(wsId);
-      });
-    });
   }
 
   private onWorkspaceChanged(wsId: string): void {
+    this.cancelEventReloadTimer();
     this.loadError.set('');
     this.formError.set('');
+    this.editError.set('');
+    this.editingId.set('');
     this.formLayerId.set('');
+    this.formScriptId.set('');
+    this.formSubagent.set('');
     this.expandedHistory.set({});
 
     if (!wsId) {
+      this.loadSeq++;
+      this.auxLoadSeq++;
       this.schedules.set([]);
+      this.projectScripts.set([]);
+      this.subagents.set([]);
       return;
     }
 
     void this.loadSchedules(wsId);
+    void this.loadWorkspaceOptions(wsId);
+  }
+
+  private cancelEventReloadTimer(): void {
+    if (this.eventReloadTimer !== null) {
+      clearTimeout(this.eventReloadTimer);
+      this.eventReloadTimer = null;
+    }
+  }
+
+  private scheduleEventReload(wsId: string): void {
+    this.cancelEventReloadTimer();
+    this.eventReloadTimer = setTimeout(() => {
+      this.eventReloadTimer = null;
+      if (this.state.selectedWorkspaceIdResolved() === wsId) {
+        void this.loadSchedules(wsId, true);
+      }
+    }, 350);
+  }
+
+  private isSchedulerEvent(ev: BusEvent): boolean {
+    if (ev.agentName === 'scheduler') {
+      return true;
+    }
+    if (ev.agentName?.startsWith('automation:')) {
+      return ev.type === 'task' || ev.type === 'handoff' || ev.type === 'error';
+    }
+    return false;
   }
 
   async refresh(): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
-    await this.loadSchedules(ws.id);
+    await Promise.all([this.loadSchedules(ws.id), this.loadWorkspaceOptions(ws.id)]);
   }
 
-  private async loadSchedules(workspaceId: string): Promise<void> {
+  private async loadWorkspaceOptions(workspaceId: string): Promise<void> {
+    const seq = ++this.auxLoadSeq;
+    const [scriptsRes, agentsRes] = await Promise.allSettled([
+      this.api.listProjectScripts(workspaceId),
+      this.api.listSubagents(workspaceId),
+    ]);
+    if (seq !== this.auxLoadSeq) return;
+    if (scriptsRes.status === 'fulfilled') {
+      this.projectScripts.set(scriptsRes.value.scripts ?? []);
+    } else {
+      this.projectScripts.set([]);
+    }
+    if (agentsRes.status === 'fulfilled') {
+      this.subagents.set(agentsRes.value.agents ?? []);
+    } else {
+      this.subagents.set([]);
+    }
+  }
+
+  private async loadSchedules(workspaceId: string, silent = false): Promise<void> {
     const seq = ++this.loadSeq;
-    this.loading.set(true);
-    this.loadError.set('');
+    if (!silent) {
+      this.loading.set(true);
+      this.loadError.set('');
+    }
     try {
-      const res = await this.api.listAutomations(workspaceId);
+      const res = await firstValueFrom(
+        this.http.get<{ schedules: ExtendedScheduledTask[] }>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/automations`,
+        ),
+      );
       if (seq !== this.loadSeq) return;
       this.schedules.set(res.schedules ?? []);
     } catch (err: unknown) {
       if (seq !== this.loadSeq) return;
-      this.loadError.set(
-        extractError(err, 'Automationen konnten nicht geladen werden.'),
-      );
+      if (!silent) {
+        this.loadError.set(
+          extractError(err, 'Automationen konnten nicht geladen werden.'),
+        );
+      }
     } finally {
-      if (seq === this.loadSeq) {
+      if (seq === this.loadSeq && !silent) {
         this.loading.set(false);
       }
     }
@@ -982,16 +1778,21 @@ export class AutomationsComponent {
 
     this.creatingPresetId.set(preset.id);
     try {
-      const res = await this.api.createAutomation(ws.id, {
-        name: preset.name,
-        kind: preset.kind,
-        intervalMinutes: preset.intervalMinutes,
-        enabled: true,
-        provider: preset.provider,
-        model: preset.model,
-        effort: preset.effort,
-        prompt: preset.prompt,
-      });
+      const res = await firstValueFrom(
+        this.http.post<{ schedule: ExtendedScheduledTask }>(
+          `/api/workspaces/${encodeURIComponent(ws.id)}/automations`,
+          {
+            name: preset.name,
+            kind: preset.kind,
+            intervalMinutes: preset.intervalMinutes,
+            enabled: true,
+            provider: preset.provider,
+            model: preset.model,
+            effort: preset.effort,
+            prompt: preset.prompt,
+          } satisfies AutomationCreatePayload,
+        ),
+      );
       this.upsertSchedule(res.schedule);
       this.toast.success(`Automation „${res.schedule.name}“ aktiviert.`);
     } catch (err: unknown) {
@@ -1003,7 +1804,7 @@ export class AutomationsComponent {
     }
   }
 
-  onKindChange(kind: AutomationKind): void {
+  onKindChange(kind: ExtendedAutomationKind): void {
     this.formKind.set(kind);
     this.formError.set('');
   }
@@ -1013,6 +1814,14 @@ export class AutomationsComponent {
     const models = this.availableModels();
     if (this.formModel() && models.length > 0 && !models.some((m) => m.id === this.formModel())) {
       this.formModel.set('');
+    }
+  }
+
+  onEditProviderChange(provider: string): void {
+    this.editProvider.set(provider);
+    const models = this.editAvailableModels();
+    if (this.editModel() && models.length > 0 && !models.some((m) => m.id === this.editModel())) {
+      this.editModel.set('');
     }
   }
 
@@ -1026,42 +1835,56 @@ export class AutomationsComponent {
       return;
     }
 
+    const cronExpr = this.formCronExpr().trim();
     const intervalMinutes =
       this.formIntervalPreset() === 'custom'
         ? Math.floor(Number(this.formCustomInterval()))
         : Number(this.formIntervalPreset());
 
-    if (!Number.isFinite(intervalMinutes) || intervalMinutes < 1) {
-      this.formError.set('Das Intervall muss mindestens 1 Minute betragen.');
+    if (!cronExpr && (!Number.isFinite(intervalMinutes) || intervalMinutes < 5)) {
+      this.formError.set('Das Intervall muss mindestens 5 Minuten betragen (oder gib einen Cron-Ausdruck an).');
+      return;
+    }
+
+    const timeoutCheck = this.parseOptionalTimeout(this.formTimeoutMinutes());
+    if (timeoutCheck.error) {
+      this.formError.set(timeoutCheck.error);
       return;
     }
 
     const kind = this.formKind();
     const prompt = this.formPrompt().trim();
+    const scriptId = this.formScriptId().trim();
+
     if (kind === 'custom_prompt' && !prompt) {
       this.formError.set('Für den Typ „Eigener KI-Prompt“ ist ein Prompt erforderlich.');
+      return;
+    }
+    if (kind === 'pipeline' && !prompt) {
+      this.formError.set('Für den Typ „Multi-Repo Pipeline“ ist ein Ticket / Prompt erforderlich.');
+      return;
+    }
+    if (kind === 'script' && !scriptId) {
+      this.formError.set('Für den Typ „Projekt-Skript“ muss ein Skript ausgewählt oder angegeben werden.');
       return;
     }
 
     this.formError.set('');
     this.creatingCustom.set(true);
     try {
-      const payload: {
-        name: string;
-        kind: AutomationKind;
-        intervalMinutes: number;
-        enabled?: boolean;
-        layerId?: string;
-        prompt?: string;
-        provider?: string;
-        model?: string;
-        effort?: string;
-      } = {
+      const payload: AutomationCreatePayload = {
         name,
         kind,
-        intervalMinutes,
+        intervalMinutes: Number.isFinite(intervalMinutes) && intervalMinutes >= 5 ? intervalMinutes : 60,
         enabled: this.formEnabled(),
       };
+
+      if (cronExpr) {
+        payload.cronExpr = cronExpr;
+      }
+      if (timeoutCheck.value !== undefined) {
+        payload.timeoutMinutes = timeoutCheck.value;
+      }
 
       const layerId = this.formLayerId().trim();
       if (layerId) {
@@ -1073,15 +1896,32 @@ export class AutomationsComponent {
         const provider = this.formProvider().trim();
         const model = this.formModel().trim();
         const effort = this.formEffort().trim();
+        const subagent = this.formSubagent().trim();
         if (provider) payload.provider = provider;
         if (model) payload.model = model;
         if (effort) payload.effort = effort;
+        if (subagent) payload.subagent = subagent;
+      } else if (kind === 'pipeline') {
+        payload.prompt = prompt;
+        const subagent = this.formSubagent().trim();
+        if (subagent) payload.subagent = subagent;
+      } else if (kind === 'script') {
+        payload.scriptId = scriptId;
       }
 
-      const res = await this.api.createAutomation(ws.id, payload);
+      const res = await firstValueFrom(
+        this.http.post<{ schedule: ExtendedScheduledTask }>(
+          `/api/workspaces/${encodeURIComponent(ws.id)}/automations`,
+          payload,
+        ),
+      );
       this.upsertSchedule(res.schedule);
       this.formName.set('');
       this.formPrompt.set('');
+      this.formCronExpr.set('');
+      this.formTimeoutMinutes.set('');
+      this.formScriptId.set('');
+      this.formSubagent.set('');
       this.toast.success(`Automation „${res.schedule.name}“ erstellt.`);
     } catch (err: unknown) {
       const msg = extractError(err, 'Automation konnte nicht erstellt werden.');
@@ -1092,14 +1932,135 @@ export class AutomationsComponent {
     }
   }
 
-  async toggleTaskEnabled(task: ScheduledTask, enabled: boolean): Promise<void> {
+  startEdit(task: ExtendedScheduledTask): void {
+    this.editingId.set(task.id);
+    this.editError.set('');
+    this.editName.set(task.name);
+
+    const intervalStr = String(task.intervalMinutes || 60);
+    if (this.intervalOptions.some((o) => o.value === intervalStr)) {
+      this.editIntervalPreset.set(intervalStr);
+      this.editCustomInterval.set(task.intervalMinutes || 60);
+    } else {
+      this.editIntervalPreset.set('custom');
+      this.editCustomInterval.set(task.intervalMinutes || 60);
+    }
+
+    this.editCronExpr.set(task.cronExpr ?? '');
+    this.editTimeoutMinutes.set(task.timeoutMinutes && task.timeoutMinutes > 0 ? task.timeoutMinutes : '');
+    this.editLayerId.set(task.layerId ?? '');
+    this.editPrompt.set(task.prompt ?? '');
+    this.editScriptId.set(task.scriptId ?? '');
+    this.editSubagent.set(task.subagent ?? '');
+    this.editProvider.set(task.provider ?? '');
+    this.editModel.set(task.model ?? '');
+    this.editEffort.set(task.effort ?? '');
+    this.editEnabled.set(task.enabled);
+  }
+
+  cancelEdit(): void {
+    this.editingId.set('');
+    this.editError.set('');
+  }
+
+  async saveEdit(task: ExtendedScheduledTask): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || this.savingEdit()) return;
+
+    const name = this.editName().trim();
+    if (!name) {
+      this.editError.set('Bitte gib einen Namen für die Automation ein.');
+      return;
+    }
+
+    const cronExpr = this.editCronExpr().trim();
+    const intervalMinutes =
+      this.editIntervalPreset() === 'custom'
+        ? Math.floor(Number(this.editCustomInterval()))
+        : Number(this.editIntervalPreset());
+
+    if (!cronExpr && (!Number.isFinite(intervalMinutes) || intervalMinutes < 5)) {
+      this.editError.set('Das Intervall muss mindestens 5 Minuten betragen (oder gib einen Cron-Ausdruck an).');
+      return;
+    }
+
+    const timeoutCheck = this.parseOptionalTimeout(this.editTimeoutMinutes());
+    if (timeoutCheck.error) {
+      this.editError.set(timeoutCheck.error);
+      return;
+    }
+
+    const prompt = this.editPrompt().trim();
+    const scriptId = this.editScriptId().trim();
+
+    if (task.kind === 'custom_prompt' && !prompt) {
+      this.editError.set('Für den Typ „Eigener KI-Prompt“ ist ein Prompt erforderlich.');
+      return;
+    }
+    if (task.kind === 'pipeline' && !prompt) {
+      this.editError.set('Für den Typ „Multi-Repo Pipeline“ ist ein Ticket / Prompt erforderlich.');
+      return;
+    }
+    if (task.kind === 'script' && !scriptId) {
+      this.editError.set('Für den Typ „Projekt-Skript“ muss ein Skript ausgewählt oder angegeben werden.');
+      return;
+    }
+
+    const patch: AutomationPatchPayload = {
+      name,
+      intervalMinutes:
+        Number.isFinite(intervalMinutes) && intervalMinutes >= 5
+          ? intervalMinutes
+          : task.intervalMinutes || 60,
+      cronExpr,
+      timeoutMinutes: timeoutCheck.value ?? 0,
+      enabled: this.editEnabled(),
+      layerId: this.editLayerId().trim(),
+      prompt,
+      scriptId,
+      subagent: this.editSubagent().trim(),
+      provider: this.editProvider().trim(),
+      model: this.editModel().trim(),
+      effort: this.editEffort().trim(),
+    };
+
+    this.editError.set('');
+    this.savingEdit.set(true);
+    try {
+      const res = await firstValueFrom(
+        this.http.put<{ schedule: ExtendedScheduledTask }>(
+          `/api/workspaces/${encodeURIComponent(ws.id)}/automations/${encodeURIComponent(task.id)}`,
+          patch,
+        ),
+      );
+      this.upsertSchedule(res.schedule);
+      this.editingId.set('');
+      this.toast.success(`Automation „${res.schedule.name}“ gespeichert.`);
+    } catch (err: unknown) {
+      const msg = extractError(err, 'Automation konnte nicht gespeichert werden.');
+      this.editError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.savingEdit.set(false);
+    }
+  }
+
+  async toggleTaskEnabled(task: ExtendedScheduledTask, enabled: boolean): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws || this.togglingId() === task.id) return;
 
     this.togglingId.set(task.id);
     try {
-      const res = await this.api.updateAutomation(ws.id, task.id, { enabled });
+      const res = await firstValueFrom(
+        this.http.put<{ schedule: ExtendedScheduledTask }>(
+          `/api/workspaces/${encodeURIComponent(ws.id)}/automations/${encodeURIComponent(task.id)}`,
+          { enabled } satisfies AutomationPatchPayload,
+        ),
+      );
       this.upsertSchedule(res.schedule);
+      if (this.editingId() === res.schedule.id) {
+        this.editEnabled.set(res.schedule.enabled);
+      }
       this.toast.success(
         `Automation „${res.schedule.name}“ ${res.schedule.enabled ? 'aktiviert' : 'pausiert'}.`,
       );
@@ -1112,13 +2073,18 @@ export class AutomationsComponent {
     }
   }
 
-  async runNow(task: ScheduledTask): Promise<void> {
+  async runNow(task: ExtendedScheduledTask): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws || this.runningId() === task.id) return;
 
     this.runningId.set(task.id);
     try {
-      const res = await this.api.runAutomationNow(ws.id, task.id);
+      const res = await firstValueFrom(
+        this.http.post<{ schedule: ExtendedScheduledTask }>(
+          `/api/workspaces/${encodeURIComponent(ws.id)}/automations/${encodeURIComponent(task.id)}/run`,
+          {},
+        ),
+      );
       this.upsertSchedule(res.schedule);
       if (res.schedule.lastStatus === 'error') {
         this.toast.error(
@@ -1136,7 +2102,7 @@ export class AutomationsComponent {
     }
   }
 
-  async deleteTask(task: ScheduledTask): Promise<void> {
+  async deleteTask(task: ExtendedScheduledTask): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws || this.deletingId() === task.id) return;
 
@@ -1144,6 +2110,9 @@ export class AutomationsComponent {
     try {
       await this.api.deleteAutomation(ws.id, task.id);
       this.schedules.update((list) => list.filter((item) => item.id !== task.id));
+      if (this.editingId() === task.id) {
+        this.cancelEdit();
+      }
       this.toast.success(`Automation „${task.name}“ gelöscht.`);
     } catch (err: unknown) {
       this.toast.error(
@@ -1162,7 +2131,7 @@ export class AutomationsComponent {
     this.expandedHistory.update((prev) => ({ ...prev, [taskId]: open }));
   }
 
-  recentHistory(task: ScheduledTask): AutomationRunLog[] {
+  recentHistory(task: ExtendedScheduledTask): AutomationRunLog[] {
     const list = task.history ?? [];
     if (list.length <= 1) return list;
     return [...list].sort(
@@ -1170,14 +2139,14 @@ export class AutomationsComponent {
     );
   }
 
-  historySummary(task: ScheduledTask): string {
+  historySummary(task: ExtendedScheduledTask): string {
     const logs = this.recentHistory(task);
     if (logs.length === 0) return 'Keine Läufe protokolliert';
     const latest = logs[0];
     return `Letzter Eintrag: ${latest.ok ? 'OK' : 'Fehler'} · ${this.formatTimestamp(latest.timestamp)}`;
   }
 
-  kindLabel(kind: AutomationKind): string {
+  kindLabel(kind: ExtendedAutomationKind): string {
     switch (kind) {
       case 'graph_refresh':
         return 'Graph-Refresh';
@@ -1189,10 +2158,14 @@ export class AutomationsComponent {
         return 'Sicherheits-Handoff';
       case 'custom_prompt':
         return 'KI-Prompt';
+      case 'pipeline':
+        return 'Multi-Repo Pipeline';
+      case 'script':
+        return 'Projekt-Skript';
     }
   }
 
-  kindBadgeStatus(kind: AutomationKind): ZBadgeStatus {
+  kindBadgeStatus(kind: ExtendedAutomationKind): ZBadgeStatus {
     switch (kind) {
       case 'graph_refresh':
         return 'info';
@@ -1204,17 +2177,21 @@ export class AutomationsComponent {
         return 'warning';
       case 'custom_prompt':
         return 'info';
+      case 'pipeline':
+        return 'info';
+      case 'script':
+        return 'success';
     }
   }
 
-  statusBadgeStatus(status: ScheduledTask['lastStatus']): ZBadgeStatus {
+  statusBadgeStatus(status: ExtendedScheduledTask['lastStatus']): ZBadgeStatus {
     if (status === 'ok') return 'success';
     if (status === 'error') return 'danger';
     if (status === 'running') return 'info';
     return 'neutral';
   }
 
-  statusLabel(status: ScheduledTask['lastStatus']): string {
+  statusLabel(status: ExtendedScheduledTask['lastStatus']): string {
     if (status === 'ok') return 'OK';
     if (status === 'error') return 'Fehler';
     if (status === 'running') return 'Läuft';
@@ -1227,7 +2204,32 @@ export class AutomationsComponent {
     return found ? found.name : layerId;
   }
 
-  formatAiBadge(task: ScheduledTask): string {
+  scriptDisplayName(scriptId: string): string {
+    const found = this.projectScripts().find((s) => s.id === scriptId);
+    return found ? `${found.layerName} · ${found.name}` : scriptId;
+  }
+
+  hasScriptInList(scriptId: string): boolean {
+    const trimmed = scriptId.trim();
+    return this.projectScripts().some((s) => s.id === trimmed);
+  }
+
+  subagentId(agent: AgentFile): string {
+    return agent.spec?.id || agent.name.replace(/\.md$/i, '');
+  }
+
+  subagentLabel(agent: AgentFile): string {
+    const id = this.subagentId(agent);
+    const title = agent.spec?.title || agent.spec?.name;
+    return title && title !== id ? `${title} (${id})` : id;
+  }
+
+  hasSubagentInList(value: string): boolean {
+    const trimmed = value.trim();
+    return this.subagents().some((a) => this.subagentId(a) === trimmed);
+  }
+
+  formatAiBadge(task: ExtendedScheduledTask): string {
     const parts: string[] = [];
     if (task.provider) parts.push(task.provider);
     if (task.model) parts.push(task.model);
@@ -1264,7 +2266,18 @@ export class AutomationsComponent {
     });
   }
 
-  private upsertSchedule(schedule: ScheduledTask): void {
+  private parseOptionalTimeout(raw: string | number | null): { value?: number; error?: string } {
+    if (raw === null || raw === undefined) return {};
+    const str = String(raw).trim();
+    if (!str) return {};
+    const parsed = Math.floor(Number(str));
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 180) {
+      return { error: 'Timeout muss zwischen 1 und 180 Minuten liegen.' };
+    }
+    return { value: parsed };
+  }
+
+  private upsertSchedule(schedule: ExtendedScheduledTask): void {
     this.schedules.update((list) => {
       const idx = list.findIndex((item) => item.id === schedule.id);
       if (idx >= 0) {
@@ -1273,5 +2286,4 @@ export class AutomationsComponent {
       return [schedule, ...list];
     });
   }
-
 }

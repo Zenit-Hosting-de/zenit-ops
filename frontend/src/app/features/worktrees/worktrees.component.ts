@@ -1,3 +1,4 @@
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -9,6 +10,7 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZBadge,
@@ -39,6 +41,27 @@ import {
   WorktreeListResponse,
   WorktreeMergeResult,
 } from '../../core/models';
+
+type WorktreeMergeStrategy = 'no-ff' | 'squash' | 'ff-only';
+
+interface WorktreeDiffExtended extends WorktreeDiffSummary {
+  baseBranch?: string;
+  commitCount?: number;
+}
+
+interface WorktreeMergeResultExtended extends WorktreeMergeResult {
+  strategy?: string;
+  worktreeDeleted?: boolean;
+  branchDeleted?: boolean;
+  isConflict?: boolean;
+  errorDetail?: string;
+}
+
+interface WorktreeMergeFormState {
+  strategy: WorktreeMergeStrategy;
+  deleteAfterMerge: boolean;
+  deleteBranch: boolean;
+}
 
 @Component({
   selector: 'app-worktrees',
@@ -145,6 +168,25 @@ import {
       border: 1px solid var(--border);
       border-left: 3px solid var(--accent);
       border-radius: var(--radius-sm);
+    }
+
+    .wt-merge-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-3);
+      padding: var(--space-2) var(--space-3);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .wt-merge-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-3);
     }
 
     .wt-actions-bar {
@@ -321,21 +363,45 @@ import {
 
         @if (lastMergeResult(); as mergeRes) {
           <z-alert
-            [status]="mergeRes.merged ? 'success' : 'warning'"
-            [icon]="mergeRes.merged ? 'merge' : 'warning'"
-            [title]="mergeRes.message || (mergeRes.merged ? 'Merge erfolgreich' : 'Merge-Hinweis')"
+            [status]="mergeRes.isConflict ? 'danger' : mergeRes.merged ? 'success' : 'warning'"
+            [icon]="mergeRes.isConflict ? 'error' : mergeRes.merged ? 'merge' : 'warning'"
+            [title]="
+              mergeRes.isConflict
+                ? 'Merge-Konflikt (HTTP 409) — Konflikt manuell lösen'
+                : mergeRes.message || (mergeRes.merged ? 'Merge erfolgreich' : 'Merge-Hinweis')
+            "
           >
             <div class="z-stack" style="gap: var(--space-2);">
               <div class="z-cluster">
-                <z-badge status="info">{{ mergeRes.sourceBranch }} → {{ mergeRes.targetBranch }}</z-badge>
+                @if (mergeRes.sourceBranch || mergeRes.targetBranch) {
+                  <z-badge status="info">{{ mergeRes.sourceBranch || '—' }} → {{ mergeRes.targetBranch || 'main' }}</z-badge>
+                }
+                @if (mergeRes.strategy) {
+                  <z-badge status="neutral">Strategie: {{ mergeRes.strategy }}</z-badge>
+                }
                 @if (mergeRes.commitSha) {
                   <z-badge status="neutral">Commit {{ shortSha(mergeRes.commitSha) }}</z-badge>
                 }
+                @if (mergeRes.worktreeDeleted) {
+                  <z-badge status="success">Worktree entfernt</z-badge>
+                }
+                @if (mergeRes.branchDeleted) {
+                  <z-badge status="success">Branch gelöscht</z-badge>
+                }
               </div>
+              @if (mergeRes.errorDetail) {
+                <p class="body-sm" style="margin: 0;">{{ mergeRes.errorDetail }}</p>
+              }
               @if (mergeRes.output) {
                 <pre class="ops-code-box mono-sm wt-wrap-pre">{{ mergeRes.output }}</pre>
               }
-              <div>
+              <div class="z-cluster">
+                @if (mergeRes.isConflict) {
+                  <a zBtn="primary" size="sm" routerLink="/git-client">
+                    <z-icon name="build" size="sm" />
+                    Konflikt im Git Studio lösen
+                  </a>
+                }
                 <button
                   zBtn="ghost"
                   size="sm"
@@ -438,6 +504,12 @@ import {
             <div class="z-cluster" zPanelActions>
               @if (activeDiff(); as diff) {
                 <z-badge status="info" [dot]="true">{{ diff.branch || 'Detached' }}</z-badge>
+                @if (diff.baseBranch) {
+                  <z-badge status="neutral">vs. {{ diff.baseBranch }}</z-badge>
+                }
+                @if (diff.commitCount) {
+                  <z-badge status="info">{{ diff.commitCount }} Commit(s)</z-badge>
+                }
                 <z-badge status="neutral">{{ (diff.changedFiles ?? []).length }} Dateien</z-badge>
                 @if (diff.truncated) {
                   <z-badge status="warning">Gekürzt</z-badge>
@@ -524,6 +596,7 @@ import {
               @for (wt of worktrees(); track wt.path) {
                 @let agentOpen = agentFormPath() === wt.path;
                 @let dirty = wt.dirtyCount > 0 || wt.untracked > 0;
+                @let mergeCfg = getMergeConfig(wt.path);
                 <article
                   class="wt-card"
                   [class.wt-card--main]="wt.isMain"
@@ -673,6 +746,21 @@ import {
                             </select>
                           </z-select>
                         </z-field>
+
+                        <z-field label="Effort (optional)" [for]="'wt-effort-' + wt.id">
+                          <z-select size="sm">
+                            <select
+                              [id]="'wt-effort-' + wt.id"
+                              [ngModel]="agentEffort()"
+                              (ngModelChange)="agentEffort.set($event)"
+                            >
+                              <option value="">Standard</option>
+                              <option value="low">Low (schnell)</option>
+                              <option value="medium">Medium</option>
+                              <option value="high">High (gründlich)</option>
+                            </select>
+                          </z-select>
+                        </z-field>
                       </div>
 
                       <div class="z-cluster">
@@ -696,6 +784,50 @@ import {
                           Abbrechen
                         </button>
                       </div>
+                    </div>
+                  }
+
+                  <!-- Merge Options Bar (non-main branches) -->
+                  @if (!wt.isMain && !wt.isDetached && wt.branch) {
+                    <div class="wt-merge-bar">
+                      <div class="wt-merge-controls">
+                        <z-select size="sm">
+                          <select
+                            [attr.aria-label]="'Merge-Strategie für ' + wt.branch"
+                            [ngModel]="mergeCfg.strategy"
+                            (ngModelChange)="setMergeStrategy(wt.path, $event)"
+                          >
+                            <option value="no-ff">Merge-Commit (--no-ff)</option>
+                            <option value="squash">Squash (--squash)</option>
+                            <option value="ff-only">Fast-Forward (--ff-only)</option>
+                          </select>
+                        </z-select>
+
+                        <z-checkbox
+                          [checked]="mergeCfg.deleteAfterMerge"
+                          (checkedChange)="setMergeDeleteAfter(wt.path, $event)"
+                        >
+                          <span class="caption">Worktree danach entfernen</span>
+                        </z-checkbox>
+
+                        <z-checkbox
+                          [checked]="mergeCfg.deleteBranch"
+                          (checkedChange)="setMergeDeleteBranch(wt.path, $event)"
+                        >
+                          <span class="caption">Branch danach löschen</span>
+                        </z-checkbox>
+                      </div>
+
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        [loading]="mergingBranch() === wt.branch"
+                        (click)="mergeWorktree(wt)"
+                      >
+                        <z-icon name="merge" size="sm" />
+                        In Main mergen
+                      </button>
                     </div>
                   }
 
@@ -723,16 +855,17 @@ import {
                         {{ agentOpen ? 'Agent-Formular schließen' : 'Agent starten' }}
                       </button>
 
-                      @if (!wt.isMain && !wt.isDetached && wt.branch) {
+                      @if (!wt.isMain) {
                         <button
                           zBtn="secondary"
                           size="sm"
                           type="button"
-                          [loading]="mergingBranch() === wt.branch"
-                          (click)="mergeWorktree(wt)"
+                          [loading]="lockingPath() === wt.path"
+                          [disabled]="lockingPath() !== '' && lockingPath() !== wt.path"
+                          (click)="toggleWorktreeLock(wt)"
                         >
-                          <z-icon name="merge" size="sm" />
-                          In Main mergen
+                          <z-icon [name]="wt.locked ? 'lock_open' : 'lock'" size="sm" />
+                          {{ wt.locked ? 'Entsperren' : 'Sperren' }}
                         </button>
                       }
                     </div>
@@ -745,6 +878,15 @@ import {
                         >
                           <span class="caption">Force</span>
                         </z-checkbox>
+
+                        @if (!wt.isDetached && wt.branch) {
+                          <z-checkbox
+                            [checked]="isRemoveDeleteBranch(wt.path)"
+                            (checkedChange)="setRemoveDeleteBranch(wt.path, $event)"
+                          >
+                            <span class="caption">Branch löschen</span>
+                          </z-checkbox>
+                        }
                       }
 
                       <button
@@ -771,6 +913,7 @@ import {
 })
 export class WorktreesComponent {
   private readonly api = inject(ApiService);
+  private readonly http = inject(HttpClient);
   private readonly toast = inject(ZToast);
   readonly state = inject(WorkstationStateService);
 
@@ -792,19 +935,23 @@ export class WorktreesComponent {
   // Diff viewer state
   readonly loadingDiff = signal(false);
   readonly loadingDiffPath = signal('');
-  readonly activeDiff = signal<WorktreeDiffSummary | null>(null);
+  readonly activeDiff = signal<WorktreeDiffExtended | null>(null);
 
   // Per-worktree actions state
   readonly mergingBranch = signal('');
-  readonly lastMergeResult = signal<WorktreeMergeResult | null>(null);
+  readonly lastMergeResult = signal<WorktreeMergeResultExtended | null>(null);
+  readonly mergeConfigMap = signal<Record<string, WorktreeMergeFormState>>({});
+  readonly lockingPath = signal('');
   readonly removingPath = signal('');
   readonly forceRemoveMap = signal<Record<string, boolean>>({});
+  readonly removeDeleteBranchMap = signal<Record<string, boolean>>({});
 
   // Inline agent launcher state
   readonly agentFormPath = signal('');
   readonly agentPrompt = signal('');
   readonly agentProvider = signal('');
   readonly agentModel = signal('');
+  readonly agentEffort = signal('');
   readonly launchingAgentPath = signal('');
   readonly launchedJob = signal<{ job: Job; worktreePath: string; branch: string } | null>(null);
 
@@ -865,7 +1012,7 @@ export class WorktreesComponent {
       this.lastWorkspaceId = wsId;
 
       untracked(() => {
-        this.selectedLayerId.set('');
+        this.selectedLayerId.set(ws?.layers?.[0]?.id ?? '');
         this.listResponse.set(null);
         this.errorMessage.set('');
         this.activeDiff.set(null);
@@ -873,7 +1020,10 @@ export class WorktreesComponent {
         this.launchedJob.set(null);
         this.agentFormPath.set('');
         this.agentPrompt.set('');
+        this.agentEffort.set('');
+        this.mergeConfigMap.set({});
         this.forceRemoveMap.set({});
+        this.removeDeleteBranchMap.set({});
 
         if (ws) {
           void this.loadWorktrees();
@@ -972,7 +1122,16 @@ export class WorktreesComponent {
     this.loadingDiff.set(true);
     this.loadingDiffPath.set(wt.path);
     try {
-      const diff = await this.api.getWorktreeDiff(ws.id, wt.path);
+      const params = new URLSearchParams({ path: wt.path });
+      const layerId = this.selectedLayerId().trim();
+      if (layerId) {
+        params.set('layerId', layerId);
+      }
+      const diff = await firstValueFrom(
+        this.http.get<WorktreeDiffExtended>(
+          `/api/workspaces/${encodeURIComponent(ws.id)}/worktrees/diff?${params.toString()}`,
+        ),
+      );
       this.activeDiff.set(diff);
     } catch (err: unknown) {
       this.toast.error(this.extractError(err, 'Worktree-Diff konnte nicht geladen werden.'));
@@ -1012,13 +1171,20 @@ export class WorktreesComponent {
 
     this.launchingAgentPath.set(wt.path);
     try {
-      const res = await this.api.launchWorktreeAgent(ws.id, {
-        worktreePath: wt.path,
-        branch: wt.branch,
-        prompt,
-        provider: this.agentProvider().trim() || undefined,
-        model: this.agentModel().trim() || undefined,
-      });
+      const res = await firstValueFrom(
+        this.http.post<{ job: Job; worktreePath?: string; branch?: string }>(
+          `/api/workspaces/${encodeURIComponent(ws.id)}/worktrees/launch-agent`,
+          {
+            worktreePath: wt.path,
+            branch: wt.branch,
+            prompt,
+            provider: this.agentProvider().trim() || undefined,
+            model: this.agentModel().trim() || undefined,
+            effort: this.agentEffort().trim() || undefined,
+            layerId: this.selectedLayerId().trim() || undefined,
+          },
+        ),
+      );
       this.launchedJob.set({
         job: res.job,
         worktreePath: wt.path,
@@ -1034,27 +1200,124 @@ export class WorktreesComponent {
     }
   }
 
+  getMergeConfig(path: string): WorktreeMergeFormState {
+    return (
+      this.mergeConfigMap()[path] ?? {
+        strategy: 'no-ff',
+        deleteAfterMerge: false,
+        deleteBranch: false,
+      }
+    );
+  }
+
+  setMergeStrategy(path: string, strategy: WorktreeMergeStrategy): void {
+    const prev = this.getMergeConfig(path);
+    this.mergeConfigMap.update((map) => ({
+      ...map,
+      [path]: { ...prev, strategy },
+    }));
+  }
+
+  setMergeDeleteAfter(path: string, deleteAfterMerge: boolean): void {
+    const prev = this.getMergeConfig(path);
+    this.mergeConfigMap.update((map) => ({
+      ...map,
+      [path]: { ...prev, deleteAfterMerge },
+    }));
+  }
+
+  setMergeDeleteBranch(path: string, deleteBranch: boolean): void {
+    const prev = this.getMergeConfig(path);
+    this.mergeConfigMap.update((map) => ({
+      ...map,
+      [path]: { ...prev, deleteBranch },
+    }));
+  }
+
   async mergeWorktree(wt: WorktreeInfo): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws || wt.isMain || !wt.branch) return;
 
+    const cfg = this.getMergeConfig(wt.path);
     this.mergingBranch.set(wt.branch);
     try {
-      const res = await this.api.mergeWorktree(ws.id, {
-        branch: wt.branch,
-        layerId: this.selectedLayerId() || undefined,
-      });
+      const res = await firstValueFrom(
+        this.http.post<WorktreeMergeResultExtended>(
+          `/api/workspaces/${encodeURIComponent(ws.id)}/worktrees/merge`,
+          {
+            branch: wt.branch,
+            layerId: this.selectedLayerId().trim() || undefined,
+            strategy: cfg.strategy,
+            deleteAfterMerge: cfg.deleteAfterMerge,
+            deleteBranch: cfg.deleteBranch,
+          },
+        ),
+      );
       this.lastMergeResult.set(res);
       if (res.merged) {
+        if (res.worktreeDeleted && this.activeDiff()?.path === wt.path) {
+          this.activeDiff.set(null);
+        }
         this.toast.success(res.message || `Branch „${res.sourceBranch}“ in „${res.targetBranch}“ gemergt.`);
       } else {
         this.toast.warning(res.message || 'Merge konnte nicht automatisch abgeschlossen werden.');
       }
       await this.loadWorktrees();
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, `Merge für Branch „${wt.branch}“ fehlgeschlagen.`));
+      const conflictInfo = this.extractMergeConflict(err, wt.branch, cfg.strategy);
+      if (conflictInfo) {
+        this.lastMergeResult.set(conflictInfo);
+        this.toast.error(
+          conflictInfo.errorDetail || `Merge-Konflikt beim Mergen von „${wt.branch}“.`,
+        );
+      } else {
+        this.toast.error(this.extractError(err, `Merge für Branch „${wt.branch}“ fehlgeschlagen.`));
+      }
+      await this.loadWorktrees();
     } finally {
       this.mergingBranch.set('');
+    }
+  }
+
+  async toggleWorktreeLock(wt: WorktreeInfo): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || wt.isMain) return;
+
+    const action = wt.locked ? 'unlock' : 'lock';
+    this.lockingPath.set(wt.path);
+    try {
+      const payload = wt.locked
+        ? {
+            path: wt.path,
+            layerId: this.selectedLayerId().trim() || undefined,
+          }
+        : {
+            path: wt.path,
+            reason: 'In Zenit Ops gesperrt',
+            layerId: this.selectedLayerId().trim() || undefined,
+          };
+
+      await firstValueFrom(
+        this.http.post<{ locked: boolean; path: string }>(
+          `/api/workspaces/${encodeURIComponent(ws.id)}/worktrees/${action}`,
+          payload,
+        ),
+      );
+      this.toast.success(
+        wt.locked
+          ? `Worktree „${wt.branch || wt.path}“ entsperrt.`
+          : `Worktree „${wt.branch || wt.path}“ gesperrt.`,
+      );
+      await this.loadWorktrees();
+    } catch (err: unknown) {
+      this.toast.error(
+        this.extractError(
+          err,
+          wt.locked ? 'Worktree konnte nicht entsperrt werden.' : 'Worktree konnte nicht gesperrt werden.',
+        ),
+      );
+    } finally {
+      this.lockingPath.set('');
     }
   }
 
@@ -1066,25 +1329,44 @@ export class WorktreesComponent {
     this.forceRemoveMap.update((prev) => ({ ...prev, [path]: checked }));
   }
 
+  isRemoveDeleteBranch(path: string): boolean {
+    return !!this.removeDeleteBranchMap()[path];
+  }
+
+  setRemoveDeleteBranch(path: string, checked: boolean): void {
+    this.removeDeleteBranchMap.update((prev) => ({ ...prev, [path]: checked }));
+  }
+
   async removeWorktree(wt: WorktreeInfo): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws || wt.isMain) return;
 
     const force = this.isForceRemove(wt.path);
+    const deleteBranch = !wt.isDetached && Boolean(wt.branch) && this.isRemoveDeleteBranch(wt.path);
     this.removingPath.set(wt.path);
     try {
-      await this.api.removeWorktree(ws.id, {
-        path: wt.path,
-        force,
-        layerId: this.selectedLayerId() || undefined,
-      });
+      const res = await firstValueFrom(
+        this.http.post<{ removed: string; branchDeleted?: boolean }>(
+          `/api/workspaces/${encodeURIComponent(ws.id)}/worktrees/remove`,
+          {
+            path: wt.path,
+            force,
+            deleteBranch,
+            layerId: this.selectedLayerId().trim() || undefined,
+          },
+        ),
+      );
       if (this.activeDiff()?.path === wt.path) {
         this.activeDiff.set(null);
       }
       if (this.agentFormPath() === wt.path) {
         this.closeAgentForm();
       }
-      this.toast.success(`Worktree „${wt.branch || wt.path}“ entfernt.`);
+      this.toast.success(
+        res.branchDeleted
+          ? `Worktree „${wt.branch || wt.path}“ inklusive Branch entfernt.`
+          : `Worktree „${wt.branch || wt.path}“ entfernt.`,
+      );
       await this.loadWorktrees();
     } catch (err: unknown) {
       this.toast.error(
@@ -1135,6 +1417,45 @@ export class WorktreesComponent {
       .toLowerCase()
       .replace(/[^a-z0-9/_-]+/g, '-')
       .replace(/^-+|-+$/g, '');
+  }
+
+  private extractMergeConflict(
+    err: unknown,
+    fallbackBranch: string,
+    strategy: WorktreeMergeStrategy,
+  ): WorktreeMergeResultExtended | null {
+    if (!(err instanceof HttpErrorResponse)) return null;
+    const body = err.error;
+    const isRecord = typeof body === 'object' && body !== null;
+    const record = isRecord ? (body as Record<string, unknown>) : null;
+    const resultObj =
+      record && typeof record['result'] === 'object' && record['result'] !== null
+        ? (record['result'] as Partial<WorktreeMergeResultExtended>)
+        : null;
+    const rawErr =
+      record && typeof record['error'] === 'string'
+        ? record['error'].trim()
+        : typeof body === 'string'
+          ? body.trim()
+          : '';
+    const isConflict =
+      err.status === 409 ||
+      rawErr.toLowerCase().includes('konflikt') ||
+      rawErr.toLowerCase().includes('conflict');
+
+    if (!isConflict && !resultObj) return null;
+
+    return {
+      merged: false,
+      sourceBranch: resultObj?.sourceBranch || fallbackBranch,
+      targetBranch: resultObj?.targetBranch || 'main',
+      strategy: resultObj?.strategy || strategy,
+      commitSha: resultObj?.commitSha,
+      output: resultObj?.output || '',
+      message: resultObj?.message || rawErr || 'Merge-Konflikt erkannt.',
+      isConflict,
+      errorDetail: rawErr || resultObj?.message || undefined,
+    };
   }
 
   private extractError(err: unknown, fallback: string): string {

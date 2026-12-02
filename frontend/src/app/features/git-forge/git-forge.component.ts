@@ -1,3 +1,4 @@
+import { HttpClient } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -9,6 +10,7 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZAlertAction,
@@ -38,11 +40,15 @@ import {
   ForgeConnectionTestResult,
   ForgeInstance,
   ForgeIssue,
+  ForgePRComment,
+  ForgePRFileDiff,
+  ForgePRReviewEvent,
   ForgeProvider,
   ForgePullRequest,
 } from '../../core/forge.models';
 import { WorkstationStateService } from '../../core/stream.service';
 import { extractError } from '../../core/utils/error.util';
+import { GitDiffViewerComponent } from '../git-client/git-diff-viewer.component';
 import { GitForgeCiReposComponent } from './git-forge-ci-repos.component';
 import { GitForgeReleaseStudioComponent } from './git-forge-release-studio.component';
 import { GitForgeSyncComponent } from './git-forge-sync.component';
@@ -73,6 +79,7 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
     ZAlertAction,
     ZEmptyState,
     ZEmptyAction,
+    GitDiffViewerComponent,
     GitForgeCiReposComponent,
     GitForgeSyncComponent,
     GitForgeReleaseStudioComponent,
@@ -122,6 +129,27 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
       text-decoration: underline;
     }
 
+    .forge-title-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-1);
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .forge-title-btn:hover {
+      color: var(--accent);
+      text-decoration: underline;
+    }
+
+    .forge-row--selected {
+      background: var(--accent-subtle);
+    }
+
     .forge-inline-comment {
       display: grid;
       gap: var(--space-2);
@@ -149,6 +177,115 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
       display: grid;
       gap: var(--space-1);
       min-width: 0;
+    }
+
+    .forge-pr-detail {
+      display: grid;
+      gap: var(--space-4);
+      min-width: 0;
+    }
+
+    .forge-pr-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .forge-pr-body {
+      margin: 0;
+      padding: var(--space-3);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: var(--text);
+    }
+
+    .forge-stat-add {
+      color: var(--success);
+      font-family: var(--font-mono);
+      font-weight: 600;
+    }
+
+    .forge-stat-del {
+      color: var(--danger);
+      font-family: var(--font-mono);
+      font-weight: 600;
+    }
+
+    .forge-files-stack {
+      display: grid;
+      gap: var(--space-2);
+    }
+
+    .forge-file-card {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface-raised);
+      overflow: hidden;
+    }
+
+    .forge-file-toggle {
+      width: 100%;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding: var(--space-2) var(--space-3);
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .forge-file-toggle:hover {
+      background: var(--surface-hover);
+    }
+
+    .forge-file-diff-wrap {
+      padding: var(--space-2);
+      border-top: 1px solid var(--border);
+      background: var(--bg);
+    }
+
+    .forge-comments-list {
+      display: grid;
+      gap: var(--space-2);
+    }
+
+    .forge-comment-card {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .forge-comment-body {
+      margin: 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: var(--text);
+      font-family: inherit;
+    }
+
+    .forge-review-form {
+      display: grid;
+      gap: var(--space-3);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
     }
   `,
   template: `
@@ -749,26 +886,36 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
                       </thead>
                       <tbody>
                         @for (pr of prs(); track pr.number) {
-                          <tr>
+                          <tr [class.forge-row--selected]="selectedPRNumber() === pr.number">
                             <td class="mono-sm">{{ prPrefix(pr) }}{{ pr.number }}</td>
                             <td>
                               <div class="forge-cell-stack">
                                 <div class="z-cluster">
+                                  <button
+                                    type="button"
+                                    class="forge-title-btn title-sm"
+                                    (click)="openPRDetail(pr)"
+                                  >
+                                    {{ pr.title }}
+                                  </button>
                                   @if (pr.url) {
                                     <a
-                                      class="forge-link title-sm"
+                                      class="forge-link caption z-muted"
                                       [href]="pr.url"
                                       target="_blank"
                                       rel="noopener noreferrer"
+                                      title="Auf Forge öffnen"
                                     >
-                                      {{ pr.title }}
                                       <z-icon name="open_in_new" size="sm" />
                                     </a>
-                                  } @else {
-                                    <span class="title-sm">{{ pr.title }}</span>
                                   }
                                   @if (pr.draft) {
                                     <z-badge status="warning">Entwurf</z-badge>
+                                  }
+                                  @if (pr.mergeable) {
+                                    <z-badge [status]="mergeableBadgeStatus(pr.mergeable)">
+                                      {{ mergeableLabel(pr.mergeable) }}
+                                    </z-badge>
                                   }
                                 </div>
                                 @if (pr.labels && pr.labels.length > 0) {
@@ -791,6 +938,15 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
                             </td>
                             <td>
                               <div class="forge-merge-row">
+                                <button
+                                  [zBtn]="selectedPRNumber() === pr.number ? 'primary' : 'secondary'"
+                                  size="sm"
+                                  type="button"
+                                  (click)="togglePRDetail(pr)"
+                                >
+                                  <z-icon name="rate_review" size="sm" />
+                                  {{ selectedPRNumber() === pr.number ? 'Details schließen' : 'Review & Diff' }}
+                                </button>
                                 @if (pr.state === 'open') {
                                   <z-select>
                                     <select
@@ -877,6 +1033,293 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
                   </z-table-container>
                 }
               </z-panel>
+
+              <!-- Interactive PR / MR Detail & Review Panel -->
+              @if (selectedPRDetail(); as activePR) {
+                <z-panel
+                  [title]="
+                    'PR / MR Review — ' + prPrefix(activePR) + activePR.number + ' ' + activePR.title
+                  "
+                >
+                  <div class="z-cluster" zPanelActions>
+                    <z-badge [status]="prStateBadgeStatus(activePR.state)" [dot]="true">
+                      {{ activePR.state }}
+                    </z-badge>
+                    @if (activePR.draft) {
+                      <z-badge status="warning">Entwurf</z-badge>
+                    }
+                    @if (activePR.mergeable) {
+                      <z-badge [status]="mergeableBadgeStatus(activePR.mergeable)" [dot]="true">
+                        {{ mergeableLabel(activePR.mergeable) }}
+                      </z-badge>
+                    }
+                    <span class="forge-stat-add">+{{ activePR.additions ?? totalPRAdditions() }}</span>
+                    <span class="forge-stat-del">-{{ activePR.deletions ?? totalPRDeletions() }}</span>
+                    <z-badge status="neutral">
+                      {{ activePR.changedFiles ?? prFiles().length }} Datei(en)
+                    </z-badge>
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [loading]="loadingPRDetail()"
+                      (click)="reloadSelectedPRDetail()"
+                    >
+                      <z-icon name="refresh" size="sm" />
+                      Aktualisieren
+                    </button>
+                    @if (activePR.url) {
+                      <a
+                        zBtn="ghost"
+                        size="sm"
+                        [href]="activePR.url"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <z-icon name="open_in_new" size="sm" />
+                        Extern
+                      </a>
+                    }
+                    <button zBtn="ghost" size="sm" type="button" (click)="closePRDetail()">
+                      <z-icon name="close" size="sm" />
+                      Schließen
+                    </button>
+                  </div>
+
+                  <div class="forge-pr-detail">
+                    @if (prDetailError()) {
+                      <z-alert status="danger" title="PR/MR Details teilweise nicht ladbar" icon="error">
+                        {{ prDetailError() }}
+                      </z-alert>
+                    }
+
+                    <div class="forge-pr-meta">
+                      <div class="z-cluster">
+                        <span class="mono-sm">
+                          {{ activePR.sourceBranch }} → {{ activePR.targetBranch }}
+                        </span>
+                        @if (activePR.author) {
+                          <span class="body-sm z-muted">von {{ activePR.author }}</span>
+                        }
+                        @if (activePR.headSha) {
+                          <z-badge status="neutral">HEAD {{ shortSha(activePR.headSha) }}</z-badge>
+                        }
+                      </div>
+                      @if (activePR.updatedAt) {
+                        <span class="caption z-muted">
+                          Aktualisiert: {{ formatDate(activePR.updatedAt) }}
+                        </span>
+                      }
+                    </div>
+
+                    @if (activePR.body?.trim()) {
+                      <pre class="forge-pr-body body-sm">{{ activePR.body }}</pre>
+                    }
+
+                    <!-- Changed Files with Expandable Patch Diffs -->
+                    <div class="forge-files-stack">
+                      <div class="forge-pr-meta" style="padding: var(--space-2) var(--space-3);">
+                        <span class="title-sm">
+                          Geänderte Dateien ({{ prFiles().length }})
+                        </span>
+                        @if (prFiles().length > 0) {
+                          <div class="z-cluster">
+                            <button
+                              zBtn="ghost"
+                              size="sm"
+                              type="button"
+                              (click)="expandAllPRFiles()"
+                            >
+                              Alle aufklappen
+                            </button>
+                            <button
+                              zBtn="ghost"
+                              size="sm"
+                              type="button"
+                              (click)="collapseAllPRFiles()"
+                            >
+                              Alle zuklappen
+                            </button>
+                          </div>
+                        }
+                      </div>
+
+                      @if (loadingPRDetail() && prFiles().length === 0) {
+                        <p class="body-sm z-muted" style="margin: 0;">Lade geänderte Dateien und Diffs …</p>
+                      } @else if (prFiles().length === 0) {
+                        <p class="body-sm z-muted" style="margin: 0;">
+                          Keine geänderten Dateien gemeldet.
+                        </p>
+                      } @else {
+                        @for (file of prFiles(); track file.path) {
+                          @let expanded = isPRFileExpanded(file.path);
+                          <div class="forge-file-card">
+                            <button
+                              type="button"
+                              class="forge-file-toggle"
+                              (click)="togglePRFileExpand(file.path)"
+                            >
+                              <div class="z-cluster">
+                                <z-icon [name]="expanded ? 'expand_more' : 'chevron_right'" size="sm" />
+                                <z-badge [status]="prFileStatusBadge(file.status)">
+                                  {{ file.status }}
+                                </z-badge>
+                                <span class="mono-sm">
+                                  @if (file.oldPath && file.oldPath !== file.path) {
+                                    <span class="z-muted">{{ file.oldPath }} → </span>
+                                  }
+                                  {{ file.path }}
+                                </span>
+                                @if (file.binary) {
+                                  <z-badge status="neutral">Binär</z-badge>
+                                }
+                                @if (file.truncated) {
+                                  <z-badge status="warning">Gekürzt</z-badge>
+                                }
+                              </div>
+                              <div class="z-cluster">
+                                <span class="forge-stat-add mono-sm">+{{ file.additions }}</span>
+                                <span class="forge-stat-del mono-sm">-{{ file.deletions }}</span>
+                              </div>
+                            </button>
+
+                            @if (expanded) {
+                              <div class="forge-file-diff-wrap">
+                                @if (file.binary) {
+                                  <p class="caption z-muted" style="margin: 0;">
+                                    Binärdatei — kein Text-Diff verfügbar.
+                                  </p>
+                                } @else if (file.patch) {
+                                  <app-git-diff-viewer
+                                    [diff]="file.patch"
+                                    [showLineNumbers]="false"
+                                    [ariaLabel]="'PR Diff für ' + file.path"
+                                    emptyTitle="Kein Patch verfügbar"
+                                    emptyMessage="Für diese Datei wurde kein Patch-Ausschnitt geliefert."
+                                  />
+                                } @else {
+                                  <p class="caption z-muted" style="margin: 0;">
+                                    Kein Patch-Diff für diese Datei verfügbar (z. B. reine Umbenennung oder zu groß).
+                                  </p>
+                                }
+                              </div>
+                            }
+                          </div>
+                        }
+                      }
+                    </div>
+
+                    <!-- Comments List -->
+                    <div class="forge-comments-list">
+                      <span class="title-sm">Kommentare &amp; Review-Verlauf ({{ prComments().length }})</span>
+                      @if (loadingPRDetail() && prComments().length === 0) {
+                        <p class="body-sm z-muted" style="margin: 0;">Lade Kommentare …</p>
+                      } @else if (prComments().length === 0) {
+                        <p class="body-sm z-muted" style="margin: 0;">
+                          Noch keine Kommentare zu diesem Pull / Merge Request vorhanden.
+                        </p>
+                      } @else {
+                        @for (comment of prComments(); track comment.id) {
+                          <div class="forge-comment-card">
+                            <div class="forge-pr-meta" style="padding: 0; border: 0; background: transparent;">
+                              <div class="z-cluster">
+                                <span class="title-sm">{{ comment.author || 'Unbekannt' }}</span>
+                                @if (comment.path) {
+                                  <z-badge status="info">
+                                    {{ comment.path }}{{ comment.line ? ':' + comment.line : '' }}
+                                  </z-badge>
+                                }
+                              </div>
+                              <div class="z-cluster">
+                                @if (comment.createdAt) {
+                                  <span class="caption z-muted">{{ formatDate(comment.createdAt) }}</span>
+                                }
+                                @if (comment.url) {
+                                  <a
+                                    class="forge-link caption z-muted"
+                                    [href]="comment.url"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                  >
+                                    <z-icon name="open_in_new" size="sm" />
+                                  </a>
+                                }
+                              </div>
+                            </div>
+                            <pre class="forge-comment-body body-sm">{{ comment.body }}</pre>
+                          </div>
+                        }
+                      }
+                    </div>
+
+                    <!-- Formal Review Submission Form -->
+                    <form class="forge-review-form" (ngSubmit)="submitPRReview(activePR)">
+                      <span class="title-sm">Review abgeben</span>
+                      <div class="z-cluster" role="group" aria-label="Review-Entscheidung">
+                        <button
+                          [zBtn]="prReviewEvent() === 'APPROVE' ? 'primary' : 'secondary'"
+                          size="sm"
+                          type="button"
+                          (click)="prReviewEvent.set('APPROVE')"
+                        >
+                          <z-icon name="check_circle" size="sm" />
+                          Approve
+                        </button>
+                        <button
+                          [zBtn]="prReviewEvent() === 'REQUEST_CHANGES' ? 'danger' : 'secondary'"
+                          size="sm"
+                          type="button"
+                          (click)="prReviewEvent.set('REQUEST_CHANGES')"
+                        >
+                          <z-icon name="edit_note" size="sm" />
+                          Request Changes
+                        </button>
+                        <button
+                          [zBtn]="prReviewEvent() === 'COMMENT' ? 'primary' : 'secondary'"
+                          size="sm"
+                          type="button"
+                          (click)="prReviewEvent.set('COMMENT')"
+                        >
+                          <z-icon name="comment" size="sm" />
+                          Comment
+                        </button>
+                      </div>
+
+                      <z-field
+                        label="Review-Nachricht"
+                        for="pr-review-body"
+                        [hint]="
+                          prReviewEvent() === 'APPROVE'
+                            ? 'Optional bei Approve — z. B. LGTM oder kurze Hinweise.'
+                            : 'Erforderlich für Request Changes und Comment.'
+                        "
+                      >
+                        <textarea
+                          zInput
+                          id="pr-review-body"
+                          name="prReviewBody"
+                          rows="3"
+                          [ngModel]="prReviewBody()"
+                          (ngModelChange)="prReviewBody.set($event)"
+                          placeholder="Review-Feedback, Änderungswünsche oder Freigabe-Notiz …"
+                        ></textarea>
+                      </z-field>
+
+                      <div class="z-cluster">
+                        <button
+                          zBtn="primary"
+                          size="sm"
+                          type="submit"
+                          [loading]="submittingPRReview()"
+                        >
+                          <z-icon name="send" size="sm" />
+                          Review absenden ({{ prReviewEventLabel(prReviewEvent()) }})
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                </z-panel>
+              }
 
               <z-panel title="Neuen Pull / Merge Request erstellen">
                 <form class="z-stack" (ngSubmit)="createPR()">
@@ -1072,6 +1515,29 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
                             </td>
                             <td>
                               <div class="z-cluster">
+                                <button
+                                  zBtn="secondary"
+                                  size="sm"
+                                  type="button"
+                                  [loading]="updatingIssueStateNumber() === issue.number"
+                                  (click)="toggleIssueState(issue)"
+                                >
+                                  <z-icon
+                                    [name]="issue.state === 'open' ? 'check_circle' : 'replay'"
+                                    size="sm"
+                                  />
+                                  {{ issue.state === 'open' ? 'Schließen' : 'Wiederöffnen' }}
+                                </button>
+                                <button
+                                  zBtn="secondary"
+                                  size="sm"
+                                  type="button"
+                                  [loading]="creatingTaskIssueNumber() === issue.number"
+                                  (click)="sendIssueToTaskBoard(issue)"
+                                >
+                                  <z-icon name="view_kanban" size="sm" />
+                                  {{ isIssueSentToTasks(issue.number) ? 'Im Task-Board ✓' : '→ Task-Board' }}
+                                </button>
                                 <button
                                   zBtn="secondary"
                                   size="sm"
@@ -1277,6 +1743,7 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
 export class GitForgeComponent implements OnInit {
   readonly state = inject(WorkstationStateService);
   private readonly api = inject(ApiService);
+  private readonly http = inject(HttpClient);
   private readonly forgeApi = inject(ForgeApiService);
   private readonly toast = inject(ZToast);
   private readonly router = inject(Router);
@@ -1319,6 +1786,18 @@ export class GitForgeComponent implements OnInit {
   readonly prCommentBody = signal<string>('');
   readonly submittingPRComment = signal<boolean>(false);
 
+  // PR / MR Detail & Review Panel state
+  readonly selectedPRNumber = signal<number | null>(null);
+  readonly selectedPRDetail = signal<ForgePullRequest | null>(null);
+  readonly prFiles = signal<ForgePRFileDiff[]>([]);
+  readonly prComments = signal<ForgePRComment[]>([]);
+  readonly expandedPRFiles = signal<Record<string, boolean>>({});
+  readonly loadingPRDetail = signal<boolean>(false);
+  readonly prDetailError = signal<string>('');
+  readonly prReviewEvent = signal<ForgePRReviewEvent>('APPROVE');
+  readonly prReviewBody = signal<string>('');
+  readonly submittingPRReview = signal<boolean>(false);
+
   // Create PR form state
   readonly newPRTitle = signal<string>('');
   readonly newPRSourceBranch = signal<string>('');
@@ -1335,6 +1814,9 @@ export class GitForgeComponent implements OnInit {
   readonly commentingIssueNumber = signal<number | null>(null);
   readonly issueCommentBody = signal<string>('');
   readonly submittingIssueComment = signal<boolean>(false);
+  readonly updatingIssueStateNumber = signal<number | null>(null);
+  readonly creatingTaskIssueNumber = signal<number | null>(null);
+  readonly taskCreatedIssues = signal<Record<number, boolean>>({});
   readonly solvingIssueNumber = signal<number | null>(null);
 
   // Create Issue form state
@@ -1374,7 +1856,18 @@ export class GitForgeComponent implements OnInit {
     return list[0];
   });
 
+  readonly totalPRAdditions = computed<number>(() =>
+    this.prFiles().reduce((sum, file) => sum + (file.additions || 0), 0),
+  );
+
+  readonly totalPRDeletions = computed<number>(() =>
+    this.prFiles().reduce((sum, file) => sum + (file.deletions || 0), 0),
+  );
+
   private lastWorkspaceId = '';
+  private prsReqSeq = 0;
+  private issuesReqSeq = 0;
+  private prDetailReqSeq = 0;
 
   constructor() {
     effect(() => {
@@ -1384,6 +1877,8 @@ export class GitForgeComponent implements OnInit {
         return;
       }
       this.lastWorkspaceId = wsId;
+      this.prsReqSeq++;
+      this.issuesReqSeq++;
       this.selectedLayerId.set(ws?.layers?.[0]?.id ?? '');
       this.detectedRepos.set([]);
       this.prs.set([]);
@@ -1392,6 +1887,8 @@ export class GitForgeComponent implements OnInit {
       this.issuesError.set('');
       this.commentingPRNumber.set(null);
       this.commentingIssueNumber.set(null);
+      this.taskCreatedIssues.set({});
+      this.closePRDetail();
 
       if (wsId) {
         void this.detectWorkspace(wsId);
@@ -1432,8 +1929,12 @@ export class GitForgeComponent implements OnInit {
 
   onLayerChange(layerId: string): void {
     this.selectedLayerId.set(layerId);
+    this.prsReqSeq++;
+    this.issuesReqSeq++;
     this.commentingPRNumber.set(null);
     this.commentingIssueNumber.set(null);
+    this.taskCreatedIssues.set({});
+    this.closePRDetail();
     if (this.activeTab() === 'prs') {
       void this.loadPRs();
     } else if (this.activeTab() === 'issues') {
@@ -1642,6 +2143,7 @@ export class GitForgeComponent implements OnInit {
     if (!ws) return;
     const wsId = ws.id;
     const layerId = this.selectedLayerId() || undefined;
+    const seq = ++this.prsReqSeq;
     this.loadingPRs.set(true);
     this.prsError.set('');
     try {
@@ -1650,20 +2152,162 @@ export class GitForgeComponent implements OnInit {
         state: this.prStateFilter(),
         limit: 50,
       });
-      if (this.state.selectedWorkspace()?.id !== wsId) {
+      if (seq !== this.prsReqSeq || this.state.selectedWorkspace()?.id !== wsId) {
         return;
       }
       this.prs.set(res.prs ?? []);
     } catch (err: unknown) {
-      if (this.state.selectedWorkspace()?.id !== wsId) {
+      if (seq !== this.prsReqSeq || this.state.selectedWorkspace()?.id !== wsId) {
         return;
       }
       this.prsError.set(extractError(err, 'Pull / Merge Requests konnten nicht geladen werden.'));
       this.prs.set([]);
     } finally {
-      if (this.state.selectedWorkspace()?.id === wsId) {
+      if (seq === this.prsReqSeq && this.state.selectedWorkspace()?.id === wsId) {
         this.loadingPRs.set(false);
       }
+    }
+  }
+
+  togglePRDetail(pr: ForgePullRequest): void {
+    if (this.selectedPRNumber() === pr.number) {
+      this.closePRDetail();
+    } else {
+      void this.openPRDetail(pr);
+    }
+  }
+
+  async openPRDetail(pr: ForgePullRequest): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    const wsId = ws.id;
+    const layerId = this.selectedLayerId() || undefined;
+    const seq = ++this.prDetailReqSeq;
+
+    this.selectedPRNumber.set(pr.number);
+    this.selectedPRDetail.set(pr);
+    this.prFiles.set([]);
+    this.prComments.set([]);
+    this.expandedPRFiles.set({});
+    this.prDetailError.set('');
+    this.loadingPRDetail.set(true);
+
+    try {
+      const [detailRes, filesRes, commentsRes] = await Promise.allSettled([
+        this.forgeApi.getPRDetail(wsId, pr.number, { layerId }),
+        this.forgeApi.getPRFiles(wsId, pr.number, { layerId }),
+        this.forgeApi.getPRComments(wsId, pr.number, { layerId }),
+      ]);
+
+      if (seq !== this.prDetailReqSeq || this.state.selectedWorkspace()?.id !== wsId) {
+        return;
+      }
+
+      const errors: string[] = [];
+
+      if (detailRes.status === 'fulfilled' && detailRes.value.pr) {
+        this.selectedPRDetail.set(detailRes.value.pr);
+      } else if (detailRes.status === 'rejected') {
+        errors.push(extractError(detailRes.reason, 'PR-Metadaten konnten nicht geladen werden.'));
+      }
+
+      if (filesRes.status === 'fulfilled') {
+        const files = filesRes.value.files ?? [];
+        this.prFiles.set(files);
+        const initialExpanded: Record<string, boolean> = {};
+        const firstWithPatch = files.find((f) => Boolean(f.patch)) ?? files[0];
+        if (firstWithPatch) {
+          initialExpanded[firstWithPatch.path] = true;
+        }
+        this.expandedPRFiles.set(initialExpanded);
+      } else {
+        errors.push(extractError(filesRes.reason, 'Geänderte Dateien konnten nicht geladen werden.'));
+      }
+
+      if (commentsRes.status === 'fulfilled') {
+        this.prComments.set(commentsRes.value.comments ?? []);
+      } else {
+        errors.push(extractError(commentsRes.reason, 'PR-Kommentare konnten nicht geladen werden.'));
+      }
+
+      if (errors.length > 0) {
+        this.prDetailError.set(errors.join(' · '));
+      }
+    } finally {
+      if (seq === this.prDetailReqSeq) {
+        this.loadingPRDetail.set(false);
+      }
+    }
+  }
+
+  reloadSelectedPRDetail(): void {
+    const active = this.selectedPRDetail();
+    if (active) {
+      void this.openPRDetail(active);
+    }
+  }
+
+  closePRDetail(): void {
+    this.prDetailReqSeq++;
+    this.selectedPRNumber.set(null);
+    this.selectedPRDetail.set(null);
+    this.prFiles.set([]);
+    this.prComments.set([]);
+    this.expandedPRFiles.set({});
+    this.loadingPRDetail.set(false);
+    this.prDetailError.set('');
+    this.prReviewEvent.set('APPROVE');
+    this.prReviewBody.set('');
+  }
+
+  isPRFileExpanded(path: string): boolean {
+    return Boolean(this.expandedPRFiles()[path]);
+  }
+
+  togglePRFileExpand(path: string): void {
+    this.expandedPRFiles.update((prev) => ({ ...prev, [path]: !prev[path] }));
+  }
+
+  expandAllPRFiles(): void {
+    const next: Record<string, boolean> = {};
+    for (const file of this.prFiles()) {
+      next[file.path] = true;
+    }
+    this.expandedPRFiles.set(next);
+  }
+
+  collapseAllPRFiles(): void {
+    this.expandedPRFiles.set({});
+  }
+
+  async submitPRReview(pr: ForgePullRequest): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    const event = this.prReviewEvent();
+    const body = this.prReviewBody().trim();
+    if (event !== 'APPROVE' && !body) {
+      this.toast.warning(
+        `Bitte eine Review-Nachricht für „${this.prReviewEventLabel(event)}“ eingeben.`,
+      );
+      return;
+    }
+
+    this.submittingPRReview.set(true);
+    try {
+      const res = await this.forgeApi.submitPRReview(ws.id, pr.number, {
+        layerId: this.selectedLayerId() || undefined,
+        event,
+        body: body || undefined,
+      });
+      this.toast.success(
+        `Review (${res.review?.state || event}) für ${this.prPrefix(pr)}${pr.number} übermittelt.`,
+      );
+      this.prReviewBody.set('');
+      await this.openPRDetail(pr);
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, 'PR-Review konnte nicht übermittelt werden.'));
+    } finally {
+      this.submittingPRReview.set(false);
     }
   }
 
@@ -1688,6 +2332,9 @@ export class GitForgeComponent implements OnInit {
       this.toast.success(
         `${this.prPrefix(pr)}${pr.number} erfolgreich via „${method}“ gemergt.`,
       );
+      if (this.selectedPRNumber() === pr.number) {
+        this.closePRDetail();
+      }
       await this.loadPRs();
     } catch (err: unknown) {
       this.toast.error(extractError(err, 'Merge fehlgeschlagen.'));
@@ -1725,6 +2372,9 @@ export class GitForgeComponent implements OnInit {
       });
       this.toast.success(`Kommentar zu ${this.prPrefix(pr)}${pr.number} gesendet.`);
       this.cancelPRComment();
+      if (this.selectedPRNumber() === pr.number) {
+        void this.openPRDetail(pr);
+      }
     } catch (err: unknown) {
       this.toast.error(extractError(err, 'Kommentar konnte nicht gesendet werden.'));
     } finally {
@@ -1779,6 +2429,7 @@ export class GitForgeComponent implements OnInit {
     if (!ws) return;
     const wsId = ws.id;
     const layerId = this.selectedLayerId() || undefined;
+    const seq = ++this.issuesReqSeq;
     this.loadingIssues.set(true);
     this.issuesError.set('');
     try {
@@ -1787,20 +2438,77 @@ export class GitForgeComponent implements OnInit {
         state: this.issueStateFilter(),
         limit: 50,
       });
-      if (this.state.selectedWorkspace()?.id !== wsId) {
+      if (seq !== this.issuesReqSeq || this.state.selectedWorkspace()?.id !== wsId) {
         return;
       }
       this.issues.set(res.issues ?? []);
     } catch (err: unknown) {
-      if (this.state.selectedWorkspace()?.id !== wsId) {
+      if (seq !== this.issuesReqSeq || this.state.selectedWorkspace()?.id !== wsId) {
         return;
       }
       this.issuesError.set(extractError(err, 'Issues konnten nicht geladen werden.'));
       this.issues.set([]);
     } finally {
-      if (this.state.selectedWorkspace()?.id === wsId) {
+      if (seq === this.issuesReqSeq && this.state.selectedWorkspace()?.id === wsId) {
         this.loadingIssues.set(false);
       }
+    }
+  }
+
+  async toggleIssueState(issue: ForgeIssue): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    const nextState: 'open' | 'closed' = issue.state === 'open' ? 'closed' : 'open';
+    this.updatingIssueStateNumber.set(issue.number);
+    try {
+      await this.forgeApi.updateIssueState(ws.id, issue.number, {
+        layerId: this.selectedLayerId() || undefined,
+        state: nextState,
+      });
+      this.toast.success(
+        nextState === 'closed'
+          ? `Issue #${issue.number} geschlossen.`
+          : `Issue #${issue.number} wiedergeöffnet.`,
+      );
+      await this.loadIssues();
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, 'Issue-Status konnte nicht geändert werden.'));
+    } finally {
+      this.updatingIssueStateNumber.set(null);
+    }
+  }
+
+  isIssueSentToTasks(issueNumber: number): boolean {
+    return Boolean(this.taskCreatedIssues()[issueNumber]);
+  }
+
+  async sendIssueToTaskBoard(issue: ForgeIssue): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    this.creatingTaskIssueNumber.set(issue.number);
+    try {
+      const targetLayer = this.selectedLayerId().trim() || undefined;
+      await firstValueFrom(
+        this.http.post<unknown>(`/api/workspaces/${encodeURIComponent(ws.id)}/tasks`, {
+          title: `[#${issue.number}] ${issue.title}`,
+          description:
+            issue.body?.trim() ||
+            `${this.providerLabel(issue.provider)} Issue #${issue.number}: ${issue.url}`,
+          status: 'backlog',
+          priority: 'medium',
+          targetLayer,
+          tags: issue.labels && issue.labels.length > 0 ? issue.labels : [issue.provider],
+          githubIssue: issue.number,
+          forgeIssueUrl: issue.url,
+          forgeProvider: issue.provider,
+        }),
+      );
+      this.taskCreatedIssues.update((prev) => ({ ...prev, [issue.number]: true }));
+      this.toast.success(`Issue #${issue.number} ans Task-Board übergeben.`);
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, 'Task konnte nicht im Task-Board angelegt werden.'));
+    } finally {
+      this.creatingTaskIssueNumber.set(null);
     }
   }
 
@@ -1857,11 +2565,19 @@ export class GitForgeComponent implements OnInit {
         `URL: ${issue.url}${bodySection}\n\n` +
         `Analysiere die Anforderungen aus diesem ${providerName}-Issue, implementiere die Lösung sauber im Repository und verifiziere alle Änderungen mit lokalen Tests.`;
 
-      await this.api.runJob(ws.id, {
-        mode: 'task',
-        prompt,
-        agentName: `${issue.provider}-issue-${issue.number}`,
-      });
+      const activeLayerId = this.selectedLayerId().trim();
+      if (activeLayerId) {
+        await this.api.runLayerJob(ws.id, activeLayerId, {
+          mode: 'task',
+          prompt,
+        });
+      } else {
+        await this.api.runJob(ws.id, {
+          mode: 'task',
+          prompt,
+          agentName: `${issue.provider}-issue-${issue.number}`,
+        });
+      }
       await this.state.refreshWorkspaces();
       this.toast.success(`Issue Nr. ${issue.number} an KI-Agenten übergeben.`);
       await this.router.navigate(['/mission-control']);
@@ -1925,6 +2641,76 @@ export class GitForgeComponent implements OnInit {
     return 'neutral';
   }
 
+  mergeableBadgeStatus(mergeable?: string): ZBadgeStatus {
+    const v = (mergeable || '').toLowerCase().trim();
+    if (v === 'mergeable' || v === 'clean' || v === 'true' || v === 'can_be_merged') {
+      return 'success';
+    }
+    if (
+      v === 'conflicting' ||
+      v === 'conflict' ||
+      v === 'dirty' ||
+      v === 'false' ||
+      v === 'cannot_be_merged' ||
+      v === 'blocked'
+    ) {
+      return 'danger';
+    }
+    if (v === 'checking' || v === 'unchecked' || v === 'unknown' || v === 'unstable') {
+      return 'warning';
+    }
+    return 'neutral';
+  }
+
+  mergeableLabel(mergeable?: string): string {
+    const v = (mergeable || '').toLowerCase().trim();
+    if (v === 'mergeable' || v === 'clean' || v === 'true' || v === 'can_be_merged') {
+      return 'Mergebar';
+    }
+    if (
+      v === 'conflicting' ||
+      v === 'conflict' ||
+      v === 'dirty' ||
+      v === 'false' ||
+      v === 'cannot_be_merged'
+    ) {
+      return 'Konflikte';
+    }
+    if (v === 'checking' || v === 'unchecked') {
+      return 'Prüfung…';
+    }
+    return mergeable || 'Unbekannt';
+  }
+
+  prFileStatusBadge(status: string): ZBadgeStatus {
+    const s = (status || '').toLowerCase();
+    if (s === 'added' || s === 'a') return 'success';
+    if (s === 'removed' || s === 'deleted' || s === 'd') return 'danger';
+    if (s === 'renamed' || s === 'r') return 'warning';
+    return 'info';
+  }
+
+  prReviewEventLabel(event: ForgePRReviewEvent): string {
+    if (event === 'APPROVE') return 'Approve';
+    if (event === 'REQUEST_CHANGES') return 'Request Changes';
+    return 'Comment';
+  }
+
+  shortSha(sha?: string): string {
+    if (!sha) return '';
+    return sha.length > 7 ? sha.slice(0, 7) : sha;
+  }
+
+  formatDate(iso?: string): string {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return new Intl.DateTimeFormat('de-DE', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    }).format(d);
+  }
+
   filterLabel(filter: ForgeStateFilter): string {
     if (filter === 'open') return 'Offen';
     if (filter === 'closed') return 'Geschlossen';
@@ -1947,5 +2733,5 @@ export class GitForgeComponent implements OnInit {
       return url;
     }
   }
-
 }
+

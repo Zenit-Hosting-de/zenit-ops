@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  ElementRef,
   OnDestroy,
   OnInit,
   computed,
@@ -8,6 +9,7 @@ import {
   inject,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
@@ -31,6 +33,7 @@ import {
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
+import { DeepSSHHost, DevOpsDeepApiService } from '../../core/devops-deep-api.service';
 import { WorkstationStateService } from '../../core/stream.service';
 import {
   DiscoveredSSHKey,
@@ -39,6 +42,9 @@ import {
   SSHHost,
   SSHKey,
 } from '../../core/models';
+
+const MAX_TERMINAL_CHARS = 150_000;
+const MAX_TERMINAL_LINES = 2_000;
 
 @Component({
   selector: 'app-ssh',
@@ -217,6 +223,11 @@ import {
                           @if (h.description) {
                             <div class="caption z-muted">{{ h.description }}</div>
                           }
+                          @if (hostKeyFingerprint(h); as fp) {
+                            <div class="caption z-mono z-subtle" [title]="'Gepinnter Host-Key: ' + fp">
+                              Host-Key: {{ fp }}
+                            </div>
+                          }
                         </td>
                         <td class="z-mono">{{ h.user }}&#64;{{ h.host }}:{{ h.port }}</td>
                         <td class="z-mono caption">{{ resolveHostKeyLabel(h) }}</td>
@@ -245,6 +256,17 @@ import {
                             <button zBtn="primary" size="sm" (click)="connectTerminal(h)">
                               Terminal öffnen
                             </button>
+                            <button
+                              zBtn="secondary"
+                              size="sm"
+                              title="Gepinnten SSH Host-Key entfernen (Re-Pin für neu aufgesetzte Server)"
+                              [loading]="resettingHostKeyId() === h.id"
+                              [disabled]="resettingHostKeyId() === h.id"
+                              (click)="resetHostKey(h)"
+                            >
+                              <z-icon name="key_off" size="sm" />
+                              Host-Key zurücksetzen (Re-Pin)
+                            </button>
                             <button zBtn="ghost" size="sm" (click)="startEditHost(h)">
                               Bearbeiten
                             </button>
@@ -267,11 +289,33 @@ import {
                 <z-badge [status]="connected() ? 'success' : 'neutral'" [dot]="true">
                   {{ connected() ? 'Verbunden' : 'Getrennt' }}
                 </z-badge>
-                <button zBtn="danger" size="sm" (click)="disconnectTerminal()">Trennen</button>
+                <z-badge status="neutral">{{ terminalCols() }}×{{ terminalRows() }}</z-badge>
+                @if (terminalExitCode() !== null) {
+                  <z-badge [status]="terminalExitCode() === 0 ? 'info' : 'danger'">
+                    Exit {{ terminalExitCode() }}
+                  </z-badge>
+                }
+                <button zBtn="ghost" size="sm" type="button" (click)="clearTerminalOutput()">
+                  Leeren
+                </button>
+                <button zBtn="danger" size="sm" type="button" (click)="disconnectTerminal()">
+                  Trennen
+                </button>
               </div>
 
+              @if (terminalExitMessage(); as exitMsg) {
+                <div style="margin-bottom: var(--space-3);">
+                  <z-alert
+                    [status]="terminalExitCode() === 0 ? 'info' : 'warning'"
+                    [title]="'Sitzung beendet (Exit-Code ' + terminalExitCode() + ')'"
+                  >
+                    {{ exitMsg }}
+                  </z-alert>
+                </div>
+              }
+
               <div class="ops-terminal">
-                <pre class="ops-terminal__out mono-sm">{{ terminalOutput() }}</pre>
+                <pre #terminalOut class="ops-terminal__out mono-sm">{{ terminalOutput() }}</pre>
                 <form class="ops-inline-input" (ngSubmit)="sendCommand()">
                   <input
                     zInput
@@ -906,8 +950,11 @@ import {
 export class SshComponent implements OnInit, OnDestroy {
   readonly state = inject(WorkstationStateService);
   private readonly api = inject(ApiService);
+  private readonly deepApi = inject(DevOpsDeepApiService);
   private readonly auth = inject(AuthService);
   private readonly toast = inject(ZToast);
+
+  private readonly terminalOutRef = viewChild<ElementRef<HTMLPreElement>>('terminalOut');
 
   readonly activeTab = signal<string>('hosts');
   readonly loadingAll = signal<boolean>(false);
@@ -922,6 +969,7 @@ export class SshComponent implements OnInit, OnDestroy {
   readonly editingHostId = signal<string | null>(null);
   readonly savingHost = signal<boolean>(false);
   readonly testingHostId = signal<string | null>(null);
+  readonly resettingHostKeyId = signal<string | null>(null);
   readonly lastHostTest = signal<SSHExecResult | null>(null);
   readonly hostGroupIds = signal<string[]>([]);
   hostName = '';
@@ -935,8 +983,19 @@ export class SshComponent implements OnInit, OnDestroy {
   readonly activeHost = signal<SSHHost | null>(null);
   readonly connected = signal<boolean>(false);
   readonly terminalOutput = signal<string>('');
+  readonly terminalCols = signal<number>(120);
+  readonly terminalRows = signal<number>(32);
+  readonly terminalExitCode = signal<number | null>(null);
+  readonly terminalExitMessage = signal<string>('');
   cmdInput = '';
   private socket: WebSocket | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private resizeTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastSentCols = 0;
+  private lastSentRows = 0;
+  private readonly onWindowResize = (): void => {
+    this.scheduleTerminalResize();
+  };
 
   // Tab 2: Key Vault
   readonly generatingKey = signal<boolean>(false);
@@ -1176,6 +1235,28 @@ export class SshComponent implements OnInit, OnDestroy {
     }
   }
 
+  hostKeyFingerprint(h: SSHHost): string {
+    return ((h as DeepSSHHost).hostKeyFingerprint ?? '').trim();
+  }
+
+  async resetHostKey(h: SSHHost): Promise<void> {
+    if (this.resettingHostKeyId()) return;
+    this.resettingHostKeyId.set(h.id);
+    try {
+      await this.deepApi.resetHostKey(h.id);
+      this.toast.success(
+        `Gepinnter Host-Key für „${h.name}“ zurückgesetzt — beim nächsten Verbindungsaufbau wird der Server neu gepinnt.`,
+      );
+      await this.loadAll();
+    } catch (err) {
+      this.toast.error(
+        this.extractErr(err, `Host-Key für „${h.name}“ konnte nicht zurückgesetzt werden.`),
+      );
+    } finally {
+      this.resettingHostKeyId.set(null);
+    }
+  }
+
   async deleteHost(h: SSHHost): Promise<void> {
     if (this.activeHost()?.id === h.id) {
       this.disconnectTerminal();
@@ -1196,52 +1277,238 @@ export class SshComponent implements OnInit, OnDestroy {
   connectTerminal(h: SSHHost): void {
     this.disconnectTerminal();
     this.activeHost.set(h);
+    this.terminalExitCode.set(null);
+    this.terminalExitMessage.set('');
     this.terminalOutput.set(`# Öffne WebSocket zu /api/ssh/${h.id}/ws ...\n`);
 
+    const initialSize = this.measureTerminalSize();
+    this.terminalCols.set(initialSize.cols);
+    this.terminalRows.set(initialSize.rows);
+
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const params = new URLSearchParams({
+      cols: String(initialSize.cols),
+      rows: String(initialSize.rows),
+    });
     const tok = this.auth.token();
-    const qs = tok ? `?token=${encodeURIComponent(tok)}` : '';
-    const url = `${proto}//${window.location.host}/api/ssh/${encodeURIComponent(h.id)}/ws${qs}`;
+    if (tok) {
+      params.set('token', tok);
+    }
+    const url = `${proto}//${window.location.host}/api/ssh/${encodeURIComponent(h.id)}/ws?${params.toString()}`;
     const ws = new WebSocket(url);
     this.socket = ws;
 
+    let receivedExitFrame = false;
+
     ws.onopen = () => {
+      if (this.socket !== ws) return;
       this.connected.set(true);
+      this.lastSentCols = 0;
+      this.lastSentRows = 0;
+      // Measure after Angular renders the terminal container, then observe container resizes.
+      requestAnimationFrame(() => {
+        if (this.socket !== ws) return;
+        this.sendTerminalResize(true);
+        this.startTerminalResizeObserver();
+      });
     };
 
     ws.onmessage = (evt) => {
+      if (this.socket !== ws) return;
       try {
-        const msg = JSON.parse(evt.data) as { type: string; data?: string };
+        const msg = JSON.parse(evt.data) as {
+          type: string;
+          data?: string;
+          exitCode?: number;
+        };
         if (msg.type === 'output') {
-          this.terminalOutput.update((prev) => prev + (msg.data ?? ''));
+          this.appendTerminalOutput(msg.data ?? '');
         } else if (msg.type === 'status') {
-          this.terminalOutput.update((prev) => prev + `[status] ${msg.data ?? ''}\n`);
+          this.appendTerminalOutput(`[status] ${msg.data ?? ''}\n`);
         } else if (msg.type === 'error') {
-          this.terminalOutput.update((prev) => prev + `[error] ${msg.data ?? ''}\n`);
+          this.appendTerminalOutput(`[error] ${msg.data ?? ''}\n`);
+        } else if (msg.type === 'exit') {
+          receivedExitFrame = true;
+          const code = typeof msg.exitCode === 'number' && Number.isFinite(msg.exitCode)
+            ? msg.exitCode
+            : 0;
+          const statusMsg =
+            (msg.data ?? '').trim() || `SSH-Sitzung beendet (Exit-Code ${code})`;
+          this.terminalExitCode.set(code);
+          this.terminalExitMessage.set(statusMsg);
+          this.connected.set(false);
+          this.stopTerminalResizeObserver();
+          this.appendTerminalOutput(`\n[exit ${code}] ${statusMsg}\n`);
+          if (code === 0) {
+            this.toast.show(statusMsg);
+          } else {
+            this.toast.error(statusMsg);
+          }
         }
       } catch {
-        this.terminalOutput.update((prev) => prev + String(evt.data));
+        this.appendTerminalOutput(String(evt.data));
       }
     };
 
+    ws.onerror = () => {
+      if (this.socket !== ws) return;
+      this.appendTerminalOutput('\n[error] WebSocket-Verbindungsfehler aufgetreten.\n');
+    };
+
     ws.onclose = () => {
+      if (this.socket !== ws) return;
+      this.stopTerminalResizeObserver();
       this.connected.set(false);
-      this.terminalOutput.update((prev) => prev + '\n[Verbindung geschlossen]\n');
+      this.socket = null;
+      if (!receivedExitFrame) {
+        this.appendTerminalOutput('\n[Verbindung geschlossen]\n');
+      }
     };
   }
 
   sendCommand(): void {
-    if (!this.socket || !this.connected()) return;
+    if (!this.socket || !this.connected() || this.socket.readyState !== WebSocket.OPEN) return;
     this.socket.send(JSON.stringify({ type: 'input', data: this.cmdInput + '\n' }));
     this.cmdInput = '';
   }
 
+  clearTerminalOutput(): void {
+    this.terminalOutput.set('');
+  }
+
   disconnectTerminal(): void {
-    if (this.socket) {
-      this.socket.close();
-      this.socket = null;
+    this.stopTerminalResizeObserver();
+    const prev = this.socket;
+    this.socket = null;
+    if (prev) {
+      prev.onopen = null;
+      prev.onmessage = null;
+      prev.onerror = null;
+      prev.onclose = null;
+      try {
+        prev.close();
+      } catch {
+        // ignore close errors on already-closed sockets
+      }
     }
     this.connected.set(false);
+  }
+
+  private appendTerminalOutput(chunk: string): void {
+    if (!chunk) return;
+    this.terminalOutput.update((prev) => this.capTerminalScrollback(prev + chunk));
+    this.scrollTerminalToBottom();
+  }
+
+  private capTerminalScrollback(text: string): string {
+    let out = text;
+    let truncated = false;
+
+    if (out.length > MAX_TERMINAL_CHARS) {
+      out = out.slice(out.length - MAX_TERMINAL_CHARS);
+      const firstNewline = out.indexOf('\n');
+      if (firstNewline >= 0 && firstNewline < 512) {
+        out = out.slice(firstNewline + 1);
+      }
+      truncated = true;
+    }
+
+    const lines = out.split('\n');
+    if (lines.length > MAX_TERMINAL_LINES) {
+      out = lines.slice(lines.length - MAX_TERMINAL_LINES).join('\n');
+      truncated = true;
+    }
+
+    if (truncated && !out.startsWith('[… ältere Ausgabe gekürzt …]')) {
+      out = `[… ältere Ausgabe gekürzt (Limit: ${MAX_TERMINAL_LINES} Zeilen / 150 KB) …]\n${out}`;
+    }
+    return out;
+  }
+
+  private scrollTerminalToBottom(): void {
+    requestAnimationFrame(() => {
+      const el = this.terminalOutRef()?.nativeElement;
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+  }
+
+  private measureTerminalSize(): { cols: number; rows: number } {
+    const el = this.terminalOutRef()?.nativeElement;
+    if (!el || el.clientWidth <= 0 || el.clientHeight <= 0) {
+      return { cols: 120, rows: 32 };
+    }
+    const style = window.getComputedStyle(el);
+    const padX =
+      (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
+    const padY =
+      (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
+    const fontSize = Number.parseFloat(style.fontSize) || 13;
+    const rawLineHeight = Number.parseFloat(style.lineHeight);
+    const lineHeight = Number.isFinite(rawLineHeight) && rawLineHeight > 0
+      ? rawLineHeight
+      : fontSize * 1.45;
+    const charWidth = fontSize * 0.62;
+
+    const innerW = Math.max(240, el.clientWidth - padX);
+    const innerH = Math.max(160, el.clientHeight - padY);
+    const cols = Math.min(240, Math.max(40, Math.floor(innerW / charWidth)));
+    const rows = Math.min(100, Math.max(12, Math.floor(innerH / lineHeight)));
+    return { cols, rows };
+  }
+
+  private sendTerminalResize(force = false): void {
+    const ws = this.socket;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+
+    const { cols, rows } = this.measureTerminalSize();
+    this.terminalCols.set(cols);
+    this.terminalRows.set(rows);
+    if (!force && cols === this.lastSentCols && rows === this.lastSentRows) {
+      return;
+    }
+    this.lastSentCols = cols;
+    this.lastSentRows = rows;
+    try {
+      ws.send(JSON.stringify({ type: 'resize', cols, rows }));
+    } catch {
+      // ignore transient resize send failures
+    }
+  }
+
+  private scheduleTerminalResize(): void {
+    if (this.resizeTimer) {
+      clearTimeout(this.resizeTimer);
+    }
+    this.resizeTimer = setTimeout(() => {
+      this.resizeTimer = null;
+      this.sendTerminalResize(false);
+    }, 120);
+  }
+
+  private startTerminalResizeObserver(): void {
+    this.stopTerminalResizeObserver();
+    window.addEventListener('resize', this.onWindowResize);
+    const el = this.terminalOutRef()?.nativeElement;
+    if (el && typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => {
+        this.scheduleTerminalResize();
+      });
+      this.resizeObserver.observe(el);
+    }
+  }
+
+  private stopTerminalResizeObserver(): void {
+    if (this.resizeTimer) {
+      clearTimeout(this.resizeTimer);
+      this.resizeTimer = null;
+    }
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver = null;
+    }
+    window.removeEventListener('resize', this.onWindowResize);
   }
 
   // --- Tab 2: SSH Key Vault ---

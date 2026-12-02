@@ -21,11 +21,15 @@ import {
 } from 'zenit-ui';
 import { GitSyncResult } from '../../core/forge-sync.models';
 import { GitClientApiService } from '../../core/git-client-api.service';
-import { GitFileChange, WorkingTreeStatus } from '../../core/git-client.models';
+import { BlameLine, GitFileChange, WorkingTreeStatus } from '../../core/git-client.models';
 import { extractError } from '../../core/utils/error.util';
 import { GitCommitComposerComponent } from './git-commit-composer.component';
-import { GitDiffViewerComponent } from './git-diff-viewer.component';
-import { fileStatusBadge } from './git-ui.utils';
+import {
+  DiffHunkActionMode,
+  DiffHunkEvent,
+  GitDiffViewerComponent,
+} from './git-diff-viewer.component';
+import { fileStatusBadge, shortSha } from './git-ui.utils';
 
 @Component({
   selector: 'app-git-changes-panel',
@@ -82,6 +86,63 @@ import { fileStatusBadge } from './git-ui.utils';
     .gcp-empty-inline {
       margin: 0; padding: var(--space-3); color: var(--text-muted);
       background: var(--surface-raised); border: 1px dashed var(--border); border-radius: var(--radius-sm);
+    }
+    .gcp-blame-box {
+      display: grid;
+      gap: var(--space-2);
+    }
+    .gcp-blame-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding: var(--space-2) var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+    .gcp-blame-viewer {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      font-family: var(--font-mono);
+      overflow: auto;
+      max-height: calc(var(--space-9) * 9.5);
+    }
+    .gcp-blame-row {
+      display: grid;
+      grid-template-columns: 4.75rem 8.5rem 3rem minmax(0, 1fr);
+      gap: var(--space-2);
+      padding: 0 var(--space-2);
+      line-height: 1.5;
+      border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+      align-items: baseline;
+    }
+    .gcp-blame-row:hover {
+      background: var(--surface-hover);
+    }
+    .gcp-blame-sha {
+      color: var(--info);
+      user-select: all;
+      white-space: nowrap;
+    }
+    .gcp-blame-author {
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .gcp-blame-ln {
+      color: var(--text-muted);
+      text-align: right;
+      user-select: none;
+      padding-right: var(--space-2);
+      border-right: 1px solid var(--border);
+    }
+    .gcp-blame-code {
+      white-space: pre;
+      color: var(--text);
     }
   `,
   template: `
@@ -235,6 +296,18 @@ import { fileStatusBadge } from './git-ui.utils';
               <z-badge [status]="selectedDiffStaged() ? 'success' : 'warning'">
                 {{ selectedDiffStaged() ? 'Staged' : 'Unstaged' }}
               </z-badge>
+              @if (selectedDiffIsTracked()) {
+                <button
+                  [zBtn]="blameOpen() ? 'primary' : 'secondary'"
+                  size="sm"
+                  type="button"
+                  [loading]="loadingBlame()"
+                  (click)="toggleBlame()"
+                >
+                  <z-icon name="history" size="sm" />
+                  {{ blameOpen() ? 'Blame schließen' : 'Blame' }}
+                </button>
+              }
               <button zBtn="ghost" size="sm" type="button" [loading]="loadingDiff()" (click)="reloadSelectedDiff()">
                 <z-icon name="refresh" size="sm" />
               </button>
@@ -245,6 +318,56 @@ import { fileStatusBadge } from './git-ui.utils';
             <z-empty-state title="Live Datei-Diff">
               Klicke links auf eine gestagte, geänderte, neue oder konfliktbehaftete Datei, um den farbigen Unified-Diff anzuzeigen.
             </z-empty-state>
+          } @else if (blameOpen()) {
+            <div class="gcp-blame-box" role="region" [attr.aria-label]="'Git Blame für ' + selectedDiffPath()">
+              <div class="gcp-blame-bar">
+                <div class="z-cluster">
+                  <z-icon name="history" size="sm" />
+                  <span class="title-sm">Git Blame</span>
+                  <span class="mono-sm">{{ selectedDiffPath() }}</span>
+                  @if (blameLines().length > 0) {
+                    <z-badge status="neutral">{{ blameLines().length }} Zeilen</z-badge>
+                  }
+                </div>
+                <button zBtn="ghost" size="sm" type="button" (click)="closeBlame()">
+                  <z-icon name="close" size="sm" />
+                  Zurück zum Diff
+                </button>
+              </div>
+
+              @if (blameError()) {
+                <z-alert status="danger" title="Git Blame konnte nicht geladen werden" icon="error">
+                  {{ blameError() }}
+                </z-alert>
+              } @else if (loadingBlame() && blameLines().length === 0) {
+                <p class="caption gcp-empty-inline">Lade Blame-Annotationen für {{ selectedDiffPath() }} …</p>
+              } @else if (blameLines().length === 0) {
+                <z-empty-state title="Keine Blame-Zeilen vorhanden">
+                  Für diese Datei liegen keine Blame-Einträge vor (z. B. leere oder noch nicht committete Datei).
+                </z-empty-state>
+              } @else {
+                <div class="gcp-blame-viewer mono-sm">
+                  @for (line of blameLines(); track line.lineNumber) {
+                    <div class="gcp-blame-row">
+                      <span
+                        class="gcp-blame-sha"
+                        [title]="(line.hash || '') + (line.summary ? ' — ' + line.summary : '')"
+                      >
+                        {{ line.short || shortShaFn(line.hash) }}
+                      </span>
+                      <span
+                        class="gcp-blame-author"
+                        [title]="line.author + (line.email ? ' <' + line.email + '>' : '') + (line.date ? ' · ' + line.date : '')"
+                      >
+                        {{ line.author }}
+                      </span>
+                      <span class="gcp-blame-ln">{{ line.lineNumber }}</span>
+                      <span class="gcp-blame-code">{{ line.content || ' ' }}</span>
+                    </div>
+                  }
+                </div>
+              }
+            </div>
           } @else if (diffError()) {
             <z-alert status="danger" title="Diff konnte nicht geladen werden" icon="error">{{ diffError() }}</z-alert>
           } @else if (loadingDiff() && !diffText()) {
@@ -253,8 +376,14 @@ import { fileStatusBadge } from './git-ui.utils';
             <app-git-diff-viewer
               [diff]="diffText()"
               [ariaLabel]="'Unified Diff für ' + selectedDiffPath()"
+              [hunkActionMode]="hunkActionMode()"
+              [hunkBusyIndex]="hunkBusyIndex()"
+              [hunkActionsDisabled]="mutatingFile() !== ''"
               emptyTitle="Keine Diff-Ausgabe"
               [emptyMessage]="'Für ' + selectedDiffPath() + ' gibt es im Modus „' + (selectedDiffStaged() ? 'Staged' : 'Unstaged') + '“ keine textuelle Differenz (z. B. leere oder binäre Datei).'"
+              (stageHunk)="onStageHunk($event)"
+              (unstageHunk)="onUnstageHunk($event)"
+              (discardHunk)="onDiscardHunk($event)"
             />
           }
         </z-panel>
@@ -285,8 +414,16 @@ export class GitChangesPanelComponent {
   readonly diffText = signal<string>('');
   readonly loadingDiff = signal<boolean>(false);
   readonly diffError = signal<string>('');
+  readonly hunkBusyIndex = signal<number | null>(null);
+
+  // Blame viewer state
+  readonly blameOpen = signal<boolean>(false);
+  readonly loadingBlame = signal<boolean>(false);
+  readonly blameError = signal<string>('');
+  readonly blameLines = signal<BlameLine[]>([]);
 
   readonly statusBadge = fileStatusBadge;
+  readonly shortShaFn = shortSha;
 
   readonly unstagedAndUntracked = computed<GitFileChange[]>(() => {
     const st = this.status();
@@ -302,13 +439,40 @@ export class GitChangesPanelComponent {
     return combined;
   });
 
+  readonly selectedDiffIsUntracked = computed<boolean>(() => {
+    const p = this.selectedDiffPath();
+    const st = this.status();
+    if (!p || !st) return false;
+    return (st.untracked ?? []).some((f) => f.path === p);
+  });
+
+  readonly selectedDiffIsConflicted = computed<boolean>(() => {
+    const p = this.selectedDiffPath();
+    const st = this.status();
+    if (!p || !st) return false;
+    return (st.conflicted ?? []).some((f) => f.path === p);
+  });
+
+  readonly selectedDiffIsTracked = computed<boolean>(() => {
+    return Boolean(this.selectedDiffPath()) && !this.selectedDiffIsUntracked();
+  });
+
+  readonly hunkActionMode = computed<DiffHunkActionMode>(() => {
+    if (!this.selectedDiffPath() || this.selectedDiffIsUntracked() || this.selectedDiffIsConflicted()) {
+      return 'none';
+    }
+    return this.selectedDiffStaged() ? 'staged' : 'unstaged';
+  });
+
   readonly diffPanelTitle = computed<string>(() => {
     const p = this.selectedDiffPath();
-    return p ? `Live Datei-Diff — ${p}` : 'Live Datei-Diff';
+    if (!p) return 'Live Datei-Diff';
+    return this.blameOpen() ? `Git Blame — ${p}` : `Live Datei-Diff — ${p}`;
   });
 
   private lastContextKey = '';
   private diffSeq = 0;
+  private blameSeq = 0;
 
   constructor() {
     effect(() => {
@@ -390,6 +554,109 @@ export class GitChangesPanelComponent {
     }, 'Verwerfen fehlgeschlagen.');
   }
 
+  async onStageHunk(ev: DiffHunkEvent): Promise<void> {
+    await this.runHunkMutation(
+      ev.hunkIndex,
+      () =>
+        this.gitApi.stagePatch(this.workspaceId(), {
+          layerId: this.layerId() || undefined,
+          patch: ev.patch,
+        }),
+      'Hunk gestaged.',
+      'Hunk konnte nicht gestaged werden.',
+    );
+  }
+
+  async onUnstageHunk(ev: DiffHunkEvent): Promise<void> {
+    await this.runHunkMutation(
+      ev.hunkIndex,
+      () =>
+        this.gitApi.unstagePatch(this.workspaceId(), {
+          layerId: this.layerId() || undefined,
+          patch: ev.patch,
+        }),
+      'Hunk aus dem Staging entfernt.',
+      'Hunk konnte nicht ungestaged werden.',
+    );
+  }
+
+  async onDiscardHunk(ev: DiffHunkEvent): Promise<void> {
+    await this.runHunkMutation(
+      ev.hunkIndex,
+      () =>
+        this.gitApi.discardPatch(this.workspaceId(), {
+          layerId: this.layerId() || undefined,
+          patch: ev.patch,
+        }),
+      'Hunk verworfen.',
+      'Hunk konnte nicht verworfen werden.',
+    );
+  }
+
+  private async runHunkMutation(
+    hunkIndex: number,
+    exec: () => Promise<{ success: boolean; error?: string }>,
+    successMsg: string,
+    fallbackErr: string,
+  ): Promise<void> {
+    if (!this.workspaceId()) return;
+    this.hunkBusyIndex.set(hunkIndex);
+    try {
+      const res = await exec();
+      if (res.success) {
+        this.toast.success(successMsg);
+      } else {
+        this.toast.error(res.error || fallbackErr);
+      }
+      this.statusChanged.emit();
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, fallbackErr));
+    } finally {
+      this.hunkBusyIndex.set(null);
+    }
+  }
+
+  async toggleBlame(): Promise<void> {
+    if (this.blameOpen()) {
+      this.closeBlame();
+      return;
+    }
+    const path = this.selectedDiffPath();
+    if (!path || !this.workspaceId()) return;
+    this.blameOpen.set(true);
+    await this.loadBlame(path);
+  }
+
+  closeBlame(): void {
+    this.blameSeq++;
+    this.blameOpen.set(false);
+    this.loadingBlame.set(false);
+    this.blameError.set('');
+  }
+
+  private async loadBlame(path: string): Promise<void> {
+    const wsId = this.workspaceId();
+    if (!wsId || !path) return;
+    const seq = ++this.blameSeq;
+    this.loadingBlame.set(true);
+    this.blameError.set('');
+    this.blameLines.set([]);
+    try {
+      const res = await this.gitApi.blameFile(wsId, path, {
+        layerId: this.layerId() || undefined,
+        maxLines: 2000,
+      });
+      if (seq !== this.blameSeq) return;
+      this.blameLines.set(res.lines ?? []);
+    } catch (err: unknown) {
+      if (seq !== this.blameSeq) return;
+      this.blameLines.set([]);
+      this.blameError.set(extractError(err, 'Git Blame konnte nicht geladen werden.'));
+    } finally {
+      if (seq === this.blameSeq) this.loadingBlame.set(false);
+    }
+  }
+
   private async runFileMutation(key: string, fn: () => Promise<void>, fallbackErr: string): Promise<void> {
     if (!this.workspaceId()) return;
     this.mutatingFile.set(key);
@@ -408,14 +675,23 @@ export class GitChangesPanelComponent {
   }
 
   selectDiffFile(path: string, staged: boolean): void {
+    const changedFile = this.selectedDiffPath() !== path;
     this.selectedDiffPath.set(path);
     this.selectedDiffStaged.set(staged);
+    if (changedFile) {
+      this.closeBlame();
+    }
     void this.loadFileDiff(path, staged);
   }
 
   reloadSelectedDiff(): void {
     const path = this.selectedDiffPath();
-    if (path) void this.loadFileDiff(path, this.selectedDiffStaged());
+    if (!path) return;
+    if (this.blameOpen()) {
+      void this.loadBlame(path);
+    } else {
+      void this.loadFileDiff(path, this.selectedDiffStaged());
+    }
   }
 
   private clearDiff(): void {
@@ -424,6 +700,9 @@ export class GitChangesPanelComponent {
     this.diffText.set('');
     this.diffError.set('');
     this.loadingDiff.set(false);
+    this.hunkBusyIndex.set(null);
+    this.closeBlame();
+    this.blameLines.set([]);
   }
 
   private syncSelectedDiffAfterStatus(st: WorkingTreeStatus): void {
@@ -468,3 +747,4 @@ export class GitChangesPanelComponent {
     }
   }
 }
+

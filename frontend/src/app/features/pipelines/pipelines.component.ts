@@ -33,7 +33,9 @@ import {
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
 import {
+  ApprovalRequest,
   BusEvent,
+  DiffFinding,
   DirEntry,
   LayerConfig,
   LayerExecution,
@@ -47,8 +49,27 @@ import {
   PipelineRun,
   ProviderStatus,
   SSHGroup,
+  SynthesisReport,
   Workspace,
 } from '../../core/models';
+
+type ParallelPipelineRun = PipelineRun & {
+  pendingApprovals?: Record<string, ApprovalRequest>;
+  blockedLayers?: Record<string, string>;
+};
+
+interface BlockedLayerItem {
+  layerId: string;
+  layerName: string;
+  reason: string;
+  isVerifierReview: boolean;
+}
+
+interface LayerReviewFindingItem {
+  layerId: string;
+  layerName: string;
+  finding: DiffFinding;
+}
 
 @Component({
   selector: 'app-pipelines',
@@ -78,6 +99,45 @@ import {
     .ops-model-combo {
       display: grid;
       gap: var(--space-2);
+    }
+
+    .pipe-verifier-banner {
+      display: grid;
+      gap: var(--space-3);
+      padding: var(--space-4);
+      background: var(--danger-subtle);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--danger);
+      border-radius: var(--radius-md);
+    }
+
+    .pipe-parallel-stack {
+      display: grid;
+      gap: var(--space-3);
+    }
+
+    .pipe-parallel-card {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .pipe-parallel-card--danger {
+      border-left: 3px solid var(--danger);
+    }
+
+    .pipe-finding-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: var(--space-2);
+      padding: var(--space-2) var(--space-3);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
     }
   `,
   template: `
@@ -121,80 +181,198 @@ import {
     } @else {
       @let ws = state.selectedWorkspace()!;
 
-      <!-- Prominent Approval Banner when a layer awaits explicit approval -->
+      <!-- Prominent Banners: Parallel Approvals, Verifier CHANGES_REQUESTED & Parallel HITL Blocked Layers -->
       @if (activeRun(); as run) {
-        @if (run.pendingApproval; as ap) {
+        @let approvals = pendingApprovalsList(run);
+        @if (approvals.length > 0) {
           <section class="ops-approval-banner" role="region" aria-label="Upstream-Freigabe erforderlich">
             <div class="ops-pipe-node__head">
               <div class="z-cluster">
-                <z-badge status="warning" [dot]="true">FREIGABE ERFORDERLICH</z-badge>
-                <span class="title-sm">
-                  {{ ap.fromLayer }} → {{ ap.targetLayer }}
-                </span>
-                @if (ap.targetBranch) {
-                  <span class="caption z-mono z-muted">Ziel-Branch: {{ ap.targetBranch }}</span>
+                <z-badge status="warning" [dot]="true">
+                  {{ approvals.length > 1 ? approvals.length + ' PARALLELE FREIGABEN ERFORDERLICH' : 'FREIGABE ERFORDERLICH' }}
+                </z-badge>
+                @if (approvals.length === 1) {
+                  <span class="title-sm">
+                    {{ approvals[0].fromLayer }} → {{ approvals[0].targetLayer }}
+                  </span>
                 }
               </div>
               <span class="caption z-mono">Hops: {{ run.hopCount }}/{{ run.maxHops }}</span>
             </div>
 
-            <p class="body-sm" style="margin: 0;">
-              <strong>Upstream-Anforderung:</strong> {{ ap.request }}
-            </p>
+            <div class="pipe-parallel-stack">
+              @for (ap of approvals; track ap.targetLayer + ':' + ap.id; let idx = $index) {
+                @let isPrimary = isPrimaryApproval(run, ap, idx);
+                <div class="pipe-parallel-card">
+                  <div class="ops-pipe-node__head">
+                    <div class="z-cluster">
+                      <span class="title-sm">{{ ap.fromLayer }} → {{ ap.targetLayer }}</span>
+                      @if (ap.targetBranch) {
+                        <span class="caption z-mono z-muted">Ziel-Branch: {{ ap.targetBranch }}</span>
+                      }
+                      @if (approvals.length > 1) {
+                        <z-badge [status]="isPrimary ? 'warning' : 'neutral'">
+                          {{ isPrimary ? 'Nächste Freigabe' : 'In paralleler Warteschlange' }}
+                        </z-badge>
+                      }
+                    </div>
+                  </div>
 
-            <div class="z-cluster">
-              <button zBtn="primary" size="sm" [loading]="acting()" (click)="decideApproval(run.id, true)">
-                <z-icon name="check_circle" size="sm" />
-                Auf Feature-Branch / Worktree starten
-              </button>
-              <button zBtn="danger" size="sm" [loading]="acting()" (click)="decideApproval(run.id, false)">
-                <z-icon name="cancel" size="sm" />
-                Ablehnen
-              </button>
+                  <p class="body-sm" style="margin: 0;">
+                    <strong>Upstream-Anforderung:</strong> {{ ap.request }}
+                  </p>
+
+                  @if (isPrimary) {
+                    <div class="z-cluster">
+                      <button zBtn="primary" size="sm" [loading]="acting()" (click)="decideApproval(run.id, true)">
+                        <z-icon name="check_circle" size="sm" />
+                        Auf Feature-Branch / Worktree starten
+                      </button>
+                      <button zBtn="danger" size="sm" [loading]="acting()" (click)="decideApproval(run.id, false)">
+                        <z-icon name="cancel" size="sm" />
+                        Ablehnen
+                      </button>
+                    </div>
+                  }
+                </div>
+              }
             </div>
           </section>
         }
 
-        <!-- Interactive Human-in-the-Loop Banner when an agent is BLOCKED with a question -->
-        @if (run.status === 'BLOCKED' && run.blockedReason) {
-          <section class="ops-approval-banner" role="region" aria-label="Agent-Rückfrage beantworten">
+        <!-- Prominent Verifier CHANGES_REQUESTED Gate Callout -->
+        @if (isVerifierChangesRequested(run) && run.synthesis; as syn) {
+          @let findings = runReviewFindings(run);
+          <section class="pipe-verifier-banner" role="region" aria-label="Verifier fordert Änderungen an">
             <div class="ops-pipe-node__head">
               <div class="z-cluster">
-                <z-badge status="warning" [dot]="true">RÜCKFRAGE (HUMAN-IN-THE-LOOP)</z-badge>
-                <span class="title-sm">Ebene: {{ run.blockedLayer || 'Agent' }}</span>
+                <z-badge status="danger" [dot]="true">
+                  VERIFIER: {{ syn.verifierVerdict || syn.verdict || 'CHANGES_REQUESTED' }}
+                </z-badge>
+                @if (syn.verifierAgent) {
+                  <span class="title-sm">Qualitäts-Gate ({{ syn.verifierAgent }}) fordert Nachbesserung</span>
+                } @else {
+                  <span class="title-sm">Verifier-Gate fordert Änderungen an</span>
+                }
               </div>
-              <span class="caption z-muted">Antwort senden → Session läuft nahtlos weiter</span>
+              <div class="z-cluster">
+                <z-badge [status]="syn.criticalFindings > 0 ? 'danger' : 'neutral'">
+                  {{ syn.criticalFindings }} kritisch
+                </z-badge>
+                <z-badge [status]="syn.warningFindings > 0 ? 'warning' : 'neutral'">
+                  {{ syn.warningFindings }} Warnungen
+                </z-badge>
+              </div>
             </div>
 
-            <p class="body-sm" style="margin: 0;">
-              <strong>Frage des Agenten:</strong> {{ run.blockedReason }}
-            </p>
+            @if (syn.summary) {
+              <p class="body-sm" style="margin: 0;"><strong>Zusammenfassung:</strong> {{ syn.summary }}</p>
+            }
 
-            <form class="z-stack" (ngSubmit)="submitHumanAnswer(run.id, run.blockedLayer || '')">
-              <z-field label="Deine Antwort / Entscheidung" for="hitl-answer">
-                <textarea
-                  zInput
-                  id="hitl-answer"
-                  name="humanAnswer"
-                  rows="2"
-                  [(ngModel)]="humanAnswer"
-                  placeholder="z. B. Nutze 5s Heartbeat-Intervall mit Exponential Backoff und dokumentiere das Feld in CONTRACTS.md"
-                ></textarea>
-              </z-field>
-              <div class="z-cluster">
-                <button zBtn="primary" size="sm" type="submit" [loading]="acting()">
-                  <z-icon name="send" size="sm" />
-                  Antwort senden &amp; Agent fortsetzen
-                </button>
-                <button zBtn="secondary" size="sm" type="button" [loading]="acting()" (click)="retryLayer(run.id, run.blockedLayer || '')">
-                  Ohne Antwort neu versuchen
-                </button>
+            @if (syn.verifierOutput) {
+              <pre class="ops-pipe-log mono-sm" style="max-height: 220px; overflow: auto;">{{ syn.verifierOutput }}</pre>
+            }
+
+            @if (findings.length > 0) {
+              <div class="z-stack" style="gap: var(--space-1);">
+                <span class="caption"><strong>Aufgedeckte Findings ({{ findings.length }}):</strong></span>
+                @for (item of findings.slice(0, 8); track item.layerId + ':' + item.finding.file + ':' + (item.finding.line ?? 0) + ':' + item.finding.message) {
+                  <div class="pipe-finding-row caption">
+                    <z-badge [status]="item.finding.severity === 'critical' ? 'danger' : item.finding.severity === 'warning' ? 'warning' : 'info'">
+                      {{ item.finding.severity }}
+                    </z-badge>
+                    <z-badge status="neutral">{{ item.layerName }}</z-badge>
+                    <span class="z-mono">{{ item.finding.file }}{{ item.finding.line ? ':' + item.finding.line : '' }}</span>
+                    <span>{{ item.finding.message }}</span>
+                  </div>
+                }
               </div>
-            </form>
+            }
+
+            <div class="z-cluster">
+              <button
+                zBtn="primary"
+                size="sm"
+                type="button"
+                [loading]="acting()"
+                (click)="retryLayer(run.id, firstResumableLayer(run))"
+              >
+                <z-icon name="build" size="sm" />
+                Mit Verifier-Feedback nachbessern ({{ firstResumableLayer(run) || run.startLayer }})
+              </button>
+              <button zBtn="secondary" size="sm" type="button" (click)="openReviewTab()">
+                <z-icon name="difference" size="sm" />
+                Cross-Repo Review &amp; Diffs öffnen
+              </button>
+            </div>
           </section>
         }
 
-        @if (run.status === 'FAILED' || run.status === 'ABORTED' || (run.status === 'BLOCKED' && !run.blockedReason)) {
+        <!-- Interactive Parallel Human-in-the-Loop Banner when 1+ fan-out layers are BLOCKED -->
+        @let blockedList = blockedLayersList(run);
+        @if (blockedList.length > 0) {
+          <section class="ops-approval-banner" role="region" aria-label="Blockierte Ebenen und Agent-Rückfragen">
+            <div class="ops-pipe-node__head">
+              <div class="z-cluster">
+                <z-badge status="warning" [dot]="true">
+                  {{ blockedList.length > 1 ? blockedList.length + ' PARALLELE EBENEN BLOCKIERT (HITL)' : 'RÜCKFRAGE (HUMAN-IN-THE-LOOP)' }}
+                </z-badge>
+                @if (blockedList.length === 1) {
+                  <span class="title-sm">Ebene: {{ blockedList[0].layerName }}</span>
+                }
+              </div>
+              <span class="caption z-muted">Antwort pro Ebene senden → Session läuft unabhängig weiter</span>
+            </div>
+
+            <div class="pipe-parallel-stack">
+              @for (item of blockedList; track item.layerId) {
+                <div class="pipe-parallel-card" [class.pipe-parallel-card--danger]="item.isVerifierReview">
+                  <div class="ops-pipe-node__head">
+                    <div class="z-cluster">
+                      <span class="title-sm">{{ item.layerName }}</span>
+                      <span class="caption z-mono z-subtle">{{ item.layerId }}</span>
+                      @if (item.isVerifierReview) {
+                        <z-badge status="danger">CHANGES_REQUESTED</z-badge>
+                      }
+                    </div>
+                  </div>
+
+                  <p class="body-sm" style="margin: 0; white-space: pre-wrap; word-break: break-word;">
+                    <strong>{{ item.isVerifierReview ? 'Verifier-Befund:' : 'Frage des Agenten:' }}</strong> {{ item.reason }}
+                  </p>
+
+                  <form class="z-stack" (ngSubmit)="submitHumanAnswer(run.id, item.layerId)">
+                    <z-field
+                      [label]="'Deine Antwort / Anweisung für ' + item.layerName"
+                      [for]="'hitl-answer-' + item.layerId"
+                    >
+                      <textarea
+                        zInput
+                        [id]="'hitl-answer-' + item.layerId"
+                        [name]="'humanAnswer_' + item.layerId"
+                        rows="2"
+                        [ngModel]="getHumanAnswerDraft(item.layerId)"
+                        (ngModelChange)="setHumanAnswerDraft(item.layerId, $event)"
+                        placeholder="z. B. Nutze 5s Heartbeat-Intervall mit Exponential Backoff und dokumentiere das Feld in CONTRACTS.md"
+                      ></textarea>
+                    </z-field>
+                    <div class="z-cluster">
+                      <button zBtn="primary" size="sm" type="submit" [loading]="acting()">
+                        <z-icon name="send" size="sm" />
+                        Antwort senden &amp; {{ item.layerName }} fortsetzen
+                      </button>
+                      <button zBtn="secondary" size="sm" type="button" [loading]="acting()" (click)="retryLayer(run.id, item.layerId)">
+                        Ohne Antwort neu versuchen
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              }
+            </div>
+          </section>
+        }
+
+        @if (run.status === 'FAILED' || run.status === 'ABORTED' || (run.status === 'BLOCKED' && blockedList.length === 0)) {
           <section class="ops-approval-banner" role="region" aria-label="Pipeline-Lauf direkt fortsetzen">
             <div class="ops-pipe-node__head">
               <div class="z-cluster">
@@ -365,6 +543,7 @@ import {
               }
 
               @if (run.synthesis; as syn) {
+                @let synFindings = runReviewFindings(run);
                 <z-panel title="Organisator-Synthese &amp; Qualitäts-Gate (SPOC)">
                   <div class="z-cluster" zPanelActions>
                     <z-badge
@@ -373,17 +552,39 @@ import {
                     >
                       {{ syn.verdict }}
                     </z-badge>
-                    @if (syn.verifierAgent) {
-                      <z-badge status="info">Verifier: {{ syn.verifierAgent }} ({{ syn.verifierVerdict || 'OK' }})</z-badge>
+                    @if (syn.verifierAgent || syn.verifierVerdict) {
+                      <z-badge [status]="verifierBadgeStatus(syn)" [dot]="isVerifierChangesRequested(run)">
+                        Verifier: {{ syn.verifierAgent || 'verifier' }} ({{ syn.verifierVerdict || syn.verdict || 'OK' }})
+                      </z-badge>
                     }
                     <z-badge [status]="syn.criticalFindings > 0 ? 'danger' : syn.warningFindings > 0 ? 'warning' : 'success'">
                       Diff-Gate: {{ syn.criticalFindings }} krit. / {{ syn.warningFindings }} Warn.
                     </z-badge>
                   </div>
                   <div class="z-stack">
+                    @if (isVerifierChangesRequested(run)) {
+                      <z-alert status="danger" title="Verifier-Gate meldet CHANGES_REQUESTED — Pipeline pausiert zur Nachbesserung">
+                        Bitte prüfe die untenstehenden Verifier-Findings und starte die betroffene Ebene nach Behebung bzw. mit Anweisung neu.
+                      </z-alert>
+                    }
                     <p class="body-sm" style="margin: 0;">{{ syn.summary }}</p>
                     @if (syn.verifierOutput) {
                       <pre class="ops-pipe-log mono-sm">{{ syn.verifierOutput }}</pre>
+                    }
+                    @if (synFindings.length > 0) {
+                      <div class="z-stack" style="gap: var(--space-1);">
+                        <span class="caption"><strong>Diff-Review Findings ({{ synFindings.length }}):</strong></span>
+                        @for (item of synFindings; track item.layerId + ':' + item.finding.file + ':' + (item.finding.line ?? 0) + ':' + item.finding.message) {
+                          <div class="pipe-finding-row caption">
+                            <z-badge [status]="item.finding.severity === 'critical' ? 'danger' : item.finding.severity === 'warning' ? 'warning' : 'info'">
+                              {{ item.finding.severity }}
+                            </z-badge>
+                            <z-badge status="neutral">{{ item.layerName }}</z-badge>
+                            <span class="z-mono">{{ item.finding.file }}{{ item.finding.line ? ':' + item.finding.line : '' }}</span>
+                            <span>{{ item.finding.message }}</span>
+                          </div>
+                        }
+                      </div>
                     }
                   </div>
                 </z-panel>
@@ -1450,6 +1651,24 @@ export class PipelinesComponent implements OnDestroy {
 
   private lastWorkspaceId: string | null = null;
   private lastLiveRunKey = '';
+  private livePollInFlight = false;
+  private liveSnapshotSeq = 0;
+  private visibilityListenerAttached = false;
+
+  private readonly onVisibilityChange = (): void => {
+    if (typeof document === 'undefined') return;
+    if (document.hidden) {
+      this.stopLiveTimers();
+    } else {
+      this.nowTick.set(Date.now());
+      this.startLiveTimers();
+      const ws = this.state.selectedWorkspace();
+      const run = this.activeRun();
+      if (ws && run && run.status === 'RUNNING' && !this.livePollInFlight) {
+        void this.loadLiveSnapshot(ws.id, run.id, false);
+      }
+    }
+  };
 
   constructor() {
     void this.loadProviders();
@@ -1479,22 +1698,40 @@ export class PipelinesComponent implements OnDestroy {
       }
     });
 
-    this.liveClockTimer = setInterval(() => {
-      if (this.activeRun()?.status === 'RUNNING') {
-        this.nowTick.set(Date.now());
-      }
-    }, 1000);
-
-    this.livePollTimer = setInterval(() => {
-      const ws = this.state.selectedWorkspace();
-      const run = this.activeRun();
-      if (ws && run && run.status === 'RUNNING') {
-        void this.loadLiveSnapshot(ws.id, run.id, false);
-      }
-    }, 4000);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onVisibilityChange);
+      this.visibilityListenerAttached = true;
+    }
+    if (typeof document === 'undefined' || !document.hidden) {
+      this.startLiveTimers();
+    }
   }
 
-  ngOnDestroy(): void {
+  private startLiveTimers(): void {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (!this.liveClockTimer) {
+      this.liveClockTimer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        if (this.activeRun()?.status === 'RUNNING') {
+          this.nowTick.set(Date.now());
+        }
+      }, 1000);
+    }
+
+    if (!this.livePollTimer) {
+      this.livePollTimer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        if (this.livePollInFlight) return;
+        const ws = this.state.selectedWorkspace();
+        const run = this.activeRun();
+        if (ws && run && run.status === 'RUNNING') {
+          void this.loadLiveSnapshot(ws.id, run.id, false);
+        }
+      }, 4000);
+    }
+  }
+
+  private stopLiveTimers(): void {
     if (this.liveClockTimer) {
       clearInterval(this.liveClockTimer);
       this.liveClockTimer = null;
@@ -1505,17 +1742,31 @@ export class PipelinesComponent implements OnDestroy {
     }
   }
 
+  ngOnDestroy(): void {
+    this.stopLiveTimers();
+    if (this.visibilityListenerAttached && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisibilityChange);
+      this.visibilityListenerAttached = false;
+    }
+  }
+
   async loadLiveSnapshot(workspaceId: string, runId: string, showSpinner = false): Promise<void> {
     if (!workspaceId || !runId) return;
+    if (!showSpinner && this.livePollInFlight) return;
+    const seq = ++this.liveSnapshotSeq;
+    this.livePollInFlight = true;
     if (showSpinner) this.loadingLive.set(true);
     try {
       const snap = await this.api.getPipelineLive(workspaceId, runId);
-      if (this.activeRun()?.id === runId) {
+      if (seq === this.liveSnapshotSeq && this.activeRun()?.id === runId) {
         this.liveSnapshot.set(snap);
       }
     } catch {
       // keep previous snapshot on transient errors
     } finally {
+      if (seq === this.liveSnapshotSeq) {
+        this.livePollInFlight = false;
+      }
       if (showSpinner) this.loadingLive.set(false);
     }
   }
@@ -1854,6 +2105,149 @@ export class PipelinesComponent implements OnDestroy {
     }
   }
 
+  private readonly humanAnswerDrafts: Record<string, string> = {};
+
+  pendingApprovalsList(run: PipelineRun): ApprovalRequest[] {
+    const ext = run as ParallelPipelineRun;
+    const byTarget = new Map<string, ApprovalRequest>();
+    if (ext.pendingApprovals) {
+      for (const [key, ap] of Object.entries(ext.pendingApprovals)) {
+        if (ap) {
+          byTarget.set(ap.targetLayer || key, ap);
+        }
+      }
+    }
+    if (run.pendingApproval) {
+      const key = run.pendingApproval.targetLayer || run.pendingApproval.id;
+      if (!byTarget.has(key)) {
+        byTarget.set(key, run.pendingApproval);
+      }
+    }
+    if (byTarget.size === 0) return [];
+
+    const ordered: ApprovalRequest[] = [];
+    const seen = new Set<string>();
+    for (const lid of run.layerOrder ?? []) {
+      const ap = byTarget.get(lid);
+      if (ap) {
+        ordered.push(ap);
+        seen.add(lid);
+      }
+    }
+    for (const key of Array.from(byTarget.keys()).sort()) {
+      if (!seen.has(key)) {
+        ordered.push(byTarget.get(key)!);
+      }
+    }
+    return ordered;
+  }
+
+  isPrimaryApproval(run: PipelineRun, ap: ApprovalRequest, idx: number): boolean {
+    if (run.pendingApproval) {
+      return ap.targetLayer === run.pendingApproval.targetLayer && ap.id === run.pendingApproval.id;
+    }
+    return idx === 0;
+  }
+
+  blockedLayersList(run: PipelineRun): BlockedLayerItem[] {
+    const ext = run as ParallelPipelineRun;
+    const map = new Map<string, string>();
+    if (ext.blockedLayers) {
+      for (const [lid, reason] of Object.entries(ext.blockedLayers)) {
+        const trimmed = (reason ?? '').trim();
+        if (lid && trimmed) {
+          map.set(lid, trimmed);
+        }
+      }
+    }
+    if (run.status === 'BLOCKED' && run.blockedReason?.trim()) {
+      const key = run.blockedLayer || this.firstResumableLayer(run) || 'agent';
+      if (!map.has(key)) {
+        map.set(key, run.blockedReason.trim());
+      }
+    }
+    if (map.size === 0) return [];
+
+    const keys: string[] = [];
+    const seen = new Set<string>();
+    for (const lid of run.layerOrder ?? []) {
+      if (map.has(lid)) {
+        keys.push(lid);
+        seen.add(lid);
+      }
+    }
+    for (const lid of Array.from(map.keys()).sort()) {
+      if (!seen.has(lid)) {
+        keys.push(lid);
+      }
+    }
+
+    const changesRequested = this.isVerifierChangesRequested(run);
+    return keys.map((layerId) => {
+      const exec = run.layers?.[layerId];
+      return {
+        layerId,
+        layerName: exec?.layerName || layerId,
+        reason: map.get(layerId) ?? '',
+        isVerifierReview: exec?.status === 'NEEDS_REVIEW' || (changesRequested && layerId === run.blockedLayer),
+      };
+    });
+  }
+
+  isVerifierChangesRequested(run: PipelineRun): boolean {
+    const syn = run.synthesis;
+    if (!syn) return false;
+    const v = (syn.verdict ?? '').toUpperCase();
+    const vv = (syn.verifierVerdict ?? '').toUpperCase();
+    return v === 'CHANGES_REQUESTED' || vv === 'CHANGES_REQUESTED' || v === 'FAILED' || vv === 'FAILED';
+  }
+
+  verifierBadgeStatus(syn: SynthesisReport): ZBadgeStatus {
+    const vv = (syn.verifierVerdict || syn.verdict || '').toUpperCase();
+    if (vv === 'CHANGES_REQUESTED' || vv === 'FAILED' || vv === 'FAIL') return 'danger';
+    if (vv === 'WARN') return 'warning';
+    if (vv === 'PASS' || vv === 'OK') return 'success';
+    return 'info';
+  }
+
+  runReviewFindings(run: PipelineRun): LayerReviewFindingItem[] {
+    const out: LayerReviewFindingItem[] = [];
+    const layers = run.layers ?? {};
+    const order = run.layerOrder?.length ? run.layerOrder : Object.keys(layers);
+    const seen = new Set<string>();
+    for (const lid of order) {
+      const exec = layers[lid];
+      if (!exec?.reviewFindings?.length) continue;
+      for (const finding of exec.reviewFindings) {
+        const key = `${lid}|${finding.severity}|${finding.file}|${finding.line ?? 0}|${finding.message}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({
+          layerId: lid,
+          layerName: exec.layerName || lid,
+          finding,
+        });
+      }
+    }
+    return out;
+  }
+
+  getHumanAnswerDraft(layerId: string): string {
+    const key = layerId || '__default__';
+    if (key in this.humanAnswerDrafts) {
+      return this.humanAnswerDrafts[key];
+    }
+    return layerId ? '' : this.humanAnswer;
+  }
+
+  setHumanAnswerDraft(layerId: string, value: string): void {
+    const key = layerId || '__default__';
+    this.humanAnswerDrafts[key] = value;
+    if (!layerId) {
+      this.humanAnswer = value;
+    }
+  }
+
   async decideApproval(runId: string, approved: boolean): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
@@ -1874,16 +2268,18 @@ export class PipelinesComponent implements OnDestroy {
   async submitHumanAnswer(runId: string, layerId: string): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
-    if (!this.humanAnswer.trim()) {
+    const answerText = this.getHumanAnswerDraft(layerId).trim();
+    if (!answerText) {
       this.toast.error('Bitte eine Antwort für den blockierten Agenten eingeben.');
       return;
     }
     this.acting.set(true);
     try {
-      const res = await this.api.respondPipeline(ws.id, runId, layerId, this.humanAnswer.trim());
+      const res = await this.api.respondPipeline(ws.id, runId, layerId, answerText);
       this.state.upsertPipelineRun(res.run);
+      delete this.humanAnswerDrafts[layerId || '__default__'];
       this.humanAnswer = '';
-      this.toast.success('Antwort gesendet — Agent läuft nahtlos weiter.');
+      this.toast.success(`Antwort für ${layerId || 'Agent'} gesendet — Ebene läuft nahtlos weiter.`);
     } catch (err: unknown) {
       const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Antwort konnte nicht übermittelt werden.';
       this.toast.error(msg);

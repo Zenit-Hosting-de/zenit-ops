@@ -116,6 +116,16 @@ import { parseRefBadges, shortSha } from './git-ui.utils';
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+    .ghp-pagination {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding: var(--space-2) var(--space-3);
+      background: var(--surface-raised);
+      border-top: 1px solid var(--border);
+    }
     @media (max-width: 820px) {
       .ghp-head-row,
       .ghp-commit-row {
@@ -131,6 +141,9 @@ import { parseRefBadges, shortSha } from './git-ui.utils';
       <z-panel title="Commit-Historie">
         <div class="z-cluster" zPanelActions>
           <z-badge status="neutral">{{ commits().length }} Commit(s)</z-badge>
+          @if (logFile().trim()) {
+            <z-badge status="info">--follow: {{ logFile().trim() }}</z-badge>
+          }
           <button zBtn="secondary" size="sm" type="button" [loading]="loadingLog()" (click)="loadLog()">
             <z-icon name="refresh" size="sm" />
             Aktualisieren
@@ -148,6 +161,19 @@ import { parseRefBadges, shortSha } from './git-ui.utils';
                 placeholder="Nachricht oder Stichwort..."
                 [ngModel]="logQuery()"
                 (ngModelChange)="logQuery.set($event)"
+              />
+            </z-field>
+
+            <z-field label="Dateipfad (--follow)" for="ghp-log-file">
+              <input
+                zInput
+                id="ghp-log-file"
+                name="logFile"
+                type="text"
+                [mono]="true"
+                placeholder="z. B. src/app/main.ts"
+                [ngModel]="logFile()"
+                (ngModelChange)="logFile.set($event)"
               />
             </z-field>
 
@@ -182,7 +208,7 @@ import { parseRefBadges, shortSha } from './git-ui.utils';
               />
             </z-field>
 
-            <z-field label="Anzahl Commits" for="ghp-log-limit">
+            <z-field label="Anzahl pro Seite" for="ghp-log-limit">
               <z-select>
                 <select
                   id="ghp-log-limit"
@@ -261,6 +287,25 @@ import { parseRefBadges, shortSha } from './git-ui.utils';
                   </span>
                 </button>
               </cdk-virtual-scroll-viewport>
+
+              <div class="ghp-pagination">
+                <span class="caption z-muted">
+                  {{ commits().length }} Commit(s) geladen{{ hasMoreCommits() ? '' : ' (Ende der Historie erreicht)' }}
+                </span>
+                @if (hasMoreCommits()) {
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [loading]="loadingMore()"
+                    [disabled]="loadingLog() || loadingMore()"
+                    (click)="loadMoreLog()"
+                  >
+                    <z-icon name="expand_more" size="sm" />
+                    Mehr laden (+{{ logLimit() }})
+                  </button>
+                }
+              </div>
             </div>
           }
         </div>
@@ -287,12 +332,15 @@ export class GitHistoryPanelComponent {
   private readonly gitClient = inject(GitClientApiService);
 
   readonly logQuery = signal<string>('');
+  readonly logFile = signal<string>('');
   readonly logBranch = signal<string>('');
   readonly logAuthor = signal<string>('');
   readonly logLimit = signal<number>(60);
   readonly commits = signal<CommitLogEntry[]>([]);
   readonly branches = signal<LocalBranchInfo[]>([]);
   readonly loadingLog = signal<boolean>(false);
+  readonly loadingMore = signal<boolean>(false);
+  readonly hasMoreCommits = signal<boolean>(false);
   readonly logError = signal<string>('');
   readonly selectedCommitSha = signal<string>('');
 
@@ -302,6 +350,7 @@ export class GitHistoryPanelComponent {
   readonly hasLogFilters = computed<boolean>(() => {
     return (
       Boolean(this.logQuery().trim()) ||
+      Boolean(this.logFile().trim()) ||
       Boolean(this.logBranch()) ||
       Boolean(this.logAuthor().trim()) ||
       this.logLimit() !== 60
@@ -321,6 +370,7 @@ export class GitHistoryPanelComponent {
       this.lastContextKey = key;
       untracked(() => {
         this.selectedCommitSha.set('');
+        this.hasMoreCommits.set(false);
         if (!wsId) {
           this.commits.set([]);
           this.branches.set([]);
@@ -349,6 +399,7 @@ export class GitHistoryPanelComponent {
 
   resetLogFilters(): void {
     this.logQuery.set('');
+    this.logFile.set('');
     this.logBranch.set('');
     this.logAuthor.set('');
     this.logLimit.set(60);
@@ -364,7 +415,9 @@ export class GitHistoryPanelComponent {
   async loadLog(wsId = this.workspaceId(), lid = this.layerId()): Promise<void> {
     if (!wsId) return;
     const seq = ++this.logReqSeq;
+    const limit = this.logLimit();
     this.loadingLog.set(true);
+    this.loadingMore.set(false);
     this.logError.set('');
     try {
       const res = await this.gitClient.getLog(wsId, {
@@ -372,15 +425,62 @@ export class GitHistoryPanelComponent {
         q: this.logQuery().trim() || undefined,
         branch: this.logBranch() || undefined,
         author: this.logAuthor().trim() || undefined,
-        limit: this.logLimit(),
+        file: this.logFile().trim() || undefined,
+        limit,
+        skip: 0,
       });
       if (seq !== this.logReqSeq) return;
-      this.commits.set(res.commits ?? []);
+      const batch = res.commits ?? [];
+      this.commits.set(batch);
+      this.hasMoreCommits.set(batch.length >= limit);
     } catch (err: unknown) {
       if (seq !== this.logReqSeq) return;
       this.logError.set(extractError(err, 'Commit-Historie konnte nicht geladen werden.'));
+      this.hasMoreCommits.set(false);
     } finally {
       if (seq === this.logReqSeq) this.loadingLog.set(false);
+    }
+  }
+
+  async loadMoreLog(): Promise<void> {
+    const wsId = this.workspaceId();
+    if (!wsId || this.loadingLog() || this.loadingMore()) return;
+    const seq = ++this.logReqSeq;
+    const limit = this.logLimit();
+    const skip = this.commits().length;
+    this.loadingMore.set(true);
+    this.logError.set('');
+    try {
+      const res = await this.gitClient.getLog(wsId, {
+        layerId: this.layerId() || undefined,
+        q: this.logQuery().trim() || undefined,
+        branch: this.logBranch() || undefined,
+        author: this.logAuthor().trim() || undefined,
+        file: this.logFile().trim() || undefined,
+        limit,
+        skip,
+      });
+      if (seq !== this.logReqSeq) return;
+      const batch = res.commits ?? [];
+      if (batch.length > 0) {
+        this.commits.update((prev) => {
+          const seen = new Set(prev.map((c) => c.hash));
+          const merged = [...prev];
+          for (const item of batch) {
+            if (!seen.has(item.hash)) {
+              seen.add(item.hash);
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
+      }
+      this.hasMoreCommits.set(batch.length >= limit);
+    } catch (err: unknown) {
+      if (seq !== this.logReqSeq) return;
+      this.logError.set(extractError(err, 'Weitere Commits konnten nicht geladen werden.'));
+    } finally {
+      if (seq === this.logReqSeq) this.loadingMore.set(false);
     }
   }
 
@@ -396,3 +496,4 @@ export class GitHistoryPanelComponent {
     }
   }
 }
+

@@ -37,6 +37,7 @@ import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
 import { extractError } from '../../core/utils/error.util';
 import {
+  AgentBriefReport,
   ContextPressure,
   HandoffRecord,
   LayerAuditEntry,
@@ -49,15 +50,25 @@ import {
   WorkspaceOptimizeReport,
 } from '../../core/models';
 
-interface CockpitPlaybook {
-  id: 'env-setup' | 'pipeline' | 'chat' | 'graph' | 'optimize' | 'handoff' | 'telemetry';
+interface SpecialistShortcut {
+  id: 'security-auditor' | 'code-quality' | 'performance-analyst' | 'ui-ux-reviewer' | 'api-architect';
+  title: string;
+  tagline: string;
+  icon: string;
+  badge: string;
+  badgeStatus: ZBadgeStatus;
+  defaultPrompt: string;
+}
+
+interface QuickNavTile {
+  id: string;
   icon: string;
   title: string;
   description: string;
-  badge: string;
-  badgeStatus: ZBadgeStatus;
-  ctaLabel: string;
-  route?: string;
+  route: string;
+  queryParams?: Record<string, string>;
+  badge?: string;
+  badgeStatus?: ZBadgeStatus;
 }
 
 interface CliCommandItem {
@@ -71,81 +82,95 @@ interface DailyLoopStep {
   detail: string;
 }
 
-const PLAYBOOKS: readonly CockpitPlaybook[] = [
+const SPECIALIST_AUDITS: readonly SpecialistShortcut[] = [
+  {
+    id: 'security-auditor',
+    title: 'Security-Auditor',
+    tagline: 'OWASP Top 10, Secrets, Auth & Injection',
+    icon: 'shield',
+    badge: 'AppSec',
+    badgeStatus: 'danger',
+    defaultPrompt:
+      'Führe eine vollständige Sicherheitsanalyse (OWASP Top 10, Secrets, Auth/Session, CORS/CSRF/SSRF, Path-Traversal & Injection) für diesen Workspace durch. Liefere priorisierte Findings (CRITICAL/HIGH/MEDIUM/LOW) mit Datei:Zeile und Fix-Vorschlag.',
+  },
+  {
+    id: 'code-quality',
+    title: 'Code-Qualität',
+    tagline: 'Komplexität, Clones, Zyklen & Error-Handling',
+    icon: 'verified',
+    badge: 'Quality',
+    badgeStatus: 'info',
+    defaultPrompt:
+      'Analysiere Code-Qualität, zyklomatische Komplexität, Duplikate/Clones, Architektur-Zyklen, Dead Code und Fehlerbehandlung in diesem Workspace. Liefere konkrete Refactoring-Prioritäten mit Datei:Zeile.',
+  },
+  {
+    id: 'performance-analyst',
+    title: 'Performance',
+    tagline: 'Hotspots, Latenz, Memory & Bundle-Größe',
+    icon: 'speed',
+    badge: 'Perf',
+    badgeStatus: 'warning',
+    defaultPrompt:
+      'Identifiziere Performance-Engpässe, N+1-Abfragen, unnötige Re-Renders, Speicher-Hotspots und Build-/Bundle-Bremsen. Liefere messbare Optimierungsvorschläge mit Datei:Zeile.',
+  },
+  {
+    id: 'ui-ux-reviewer',
+    title: 'UI/UX-Review',
+    tagline: 'A11y, Kontrast, Layout & Design-Konsistenz',
+    icon: 'palette',
+    badge: 'UI/UX',
+    badgeStatus: 'success',
+    defaultPrompt:
+      'Prüfe die Benutzeroberfläche auf Barrierefreiheit (A11y), Responsive-Verhalten, klare visuelle Hierarchie, Design-Token-Konsistenz und Bedienbarkeit. Nenne konkrete UI-Verbesserungen mit Datei:Zeile.',
+  },
+  {
+    id: 'api-architect',
+    title: 'API-Architekt',
+    tagline: 'Endpoints, Contract-Drift & Schema-Hygiene',
+    icon: 'api',
+    badge: 'API',
+    badgeStatus: 'info',
+    defaultPrompt:
+      'Prüfe alle Backend-Routen, Frontend-API-Aufrufe, Contract-Drift, Fehlercodes, Validierung und Rückwärtskompatibilität. Liefere konkrete Schnittstellen-Findings mit Datei:Zeile.',
+  },
+];
+
+const COMPACT_NAV_TILES: readonly QuickNavTile[] = [
+  {
+    id: 'mission-control',
+    icon: 'hub',
+    title: 'Mission Control',
+    description: 'Live-Agenten-Chat, Stream & Job-Steuerung',
+    route: '/mission-control',
+    badge: 'Live',
+    badgeStatus: 'info',
+  },
+  {
+    id: 'pipelines',
+    icon: 'alt_route',
+    title: 'Multi-Repo Pipelines',
+    description: 'Koordinierte Layer-Runs & Linked PRs',
+    route: '/pipelines',
+    badge: 'Flow',
+    badgeStatus: 'info',
+  },
   {
     id: 'env-setup',
     icon: 'auto_awesome',
-    title: 'KI-Umgebung & MCPs automatisch einrichten',
-    description:
-      'Erkennt Angular, React, Go, Python usw., trägt passende MCP-Server ein und lässt eine KI Kontext, Regeln & Subagents kalibrieren.',
-    badge: 'Auto-MCP + KI',
-    badgeStatus: 'info',
-    ctaLabel: 'KI-Umgebungs-Architekt öffnen',
+    title: 'KI-Umgebung & MCPs',
+    description: 'Stack-Erkennung & Auto-MCP-Provisionierung',
     route: '/env-setup',
-  },
-  {
-    id: 'pipeline',
-    icon: 'alt_route',
-    title: 'Multi-Repo Feature bauen',
-    description:
-      'Starte eine koordinierte Pipeline über Backend, Frontend & Infra mit automatischem Diff-Review und verknüpften PRs.',
-    badge: 'Neon + Hydrogen',
-    badgeStatus: 'info',
-    ctaLabel: 'Pipeline starten',
-    route: '/pipelines',
-  },
-  {
-    id: 'chat',
-    icon: 'smart_toy',
-    title: 'Aufgabe / Bug im Chat lösen',
-    description:
-      'Direkter Agenten-Chat mit Live-Kontext-Vorschau, Ziel-Repo-Wahl und fertigen Workflow-Vorlagen.',
-    badge: 'Neon / Hydrogen',
-    badgeStatus: 'info',
-    ctaLabel: 'Mission Control öffnen',
-    route: '/mission-control',
-  },
-  {
-    id: 'graph',
-    icon: 'account_tree',
-    title: 'Codebase per Graph verstehen',
-    description:
-      'Architektur-Hubs, Subsysteme und Pfad-Tracer gezielt abfragen statt ganze Repositories einzulesen.',
-    badge: 'Graph · weniger Tokens',
+    badge: 'Auto-MCP',
     badgeStatus: 'success',
-    ctaLabel: 'Code-Graph öffnen',
-    route: '/graph',
   },
   {
-    id: 'optimize',
-    icon: 'auto_fix_high',
-    title: 'Alle Repos AI-optimal einrichten',
-    description:
-      'Erstellt Code-Graph, .agentignore, Contracts & .agent/HANDOFF.md nach dem generischen .agent/-Standard.',
-    badge: 'Lokal · 0 Tokens',
-    badgeStatus: 'success',
-    ctaLabel: 'Alle Repos optimieren',
-  },
-  {
-    id: 'handoff',
-    icon: 'compress',
-    title: 'Kontext aufräumen (Handoff)',
-    description:
-      'Komprimiert den aktuellen Arbeitsstand in ein kompaktes Handoff-Dokument für eine frische, schnelle Session.',
-    badge: 'Context-Guard',
-    badgeStatus: 'warning',
-    ctaLabel: 'Handoff erstellen',
-  },
-  {
-    id: 'telemetry',
-    icon: 'analytics',
-    title: 'Token-Verbrauch & Kosten prüfen',
-    description:
-      'Sieh auf einen Blick, welche Workflows, Agenten und Projekte heute Tokens nutzen und steuere Budgets.',
-    badge: 'Telemetrie',
+    id: 'tasks',
+    icon: 'view_kanban',
+    title: 'Task-Board',
+    description: 'Sprint-Queue mit 1-Klick-Agentenstart',
+    route: '/tasks',
+    badge: 'Kanban',
     badgeStatus: 'neutral',
-    ctaLabel: 'Telemetrie öffnen',
-    route: '/telemetry',
   },
 ];
 
@@ -157,8 +182,8 @@ const DAILY_LOOP_STEPS: readonly DailyLoopStep[] = [
   },
   {
     step: '2',
-    title: 'Task / Pipeline starten',
-    detail: 'Mit Neon + Hydrogen gezielt im Mission-Control-Chat oder als Multi-Repo-Pipeline umsetzen.',
+    title: 'Spezialist / Pipeline starten',
+    detail: 'Gezielt im Subagent-Studio, Mission-Control-Chat oder als Multi-Repo-Pipeline umsetzen.',
   },
   {
     step: '3',
@@ -167,8 +192,8 @@ const DAILY_LOOP_STEPS: readonly DailyLoopStep[] = [
   },
   {
     step: '4',
-    title: 'Diff-Review & Linked PRs',
-    detail: 'Änderungen je Repository prüfen und verknüpfte Pull Requests direkt aus Zenit Ops erstellen.',
+    title: 'Quality Gate & Linked PRs',
+    detail: 'Tests & Builds je Repository prüfen und Änderungen direkt im Git Studio oder als PR abschließen.',
   },
 ];
 
@@ -249,35 +274,17 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
       flex-shrink: 0;
     }
 
-    .cp-alerts-stack {
+    /* Compact KPI Strip */
+    .cp-kpi-strip {
       display: grid;
-      gap: var(--space-3);
-    }
-
-    .cp-playbook-grid {
-      display: grid;
-      gap: var(--space-3);
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-    }
-
-    .cp-playbook-card {
-      display: grid;
-      grid-template-rows: auto 1fr auto;
       gap: var(--space-3);
       padding: var(--space-4);
-      background: var(--surface-raised);
+      background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
-      transition: background-color 120ms ease, border-color 120ms ease;
-      min-width: 0;
     }
 
-    .cp-playbook-card:hover {
-      background: var(--surface-hover);
-      border-color: var(--border-control);
-    }
-
-    .cp-playbook-head {
+    .cp-kpi-strip__head {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
@@ -285,39 +292,209 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
       gap: var(--space-2);
     }
 
-    .cp-playbook-icon {
+    .cp-alerts-stack {
+      display: grid;
+      gap: var(--space-3);
+    }
+
+    /* Quick Specialist Audit Bar */
+    .cp-specialist-bar {
+      display: grid;
+      gap: var(--space-3);
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    }
+
+    .cp-specialist-card {
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      transition: background-color 120ms ease, border-color 120ms ease;
+      min-width: 0;
+    }
+
+    .cp-specialist-card:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-control);
+    }
+
+    .cp-specialist-card__head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+    }
+
+    .cp-specialist-card__icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 30px;
+      height: 30px;
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--accent-text);
+      flex-shrink: 0;
+    }
+
+    .cp-specialist-card__body {
+      display: grid;
+      gap: 2px;
+      align-content: start;
+    }
+
+    .cp-specialist-card__actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding-top: var(--space-2);
+      border-top: 1px solid var(--border);
+    }
+
+    /* Live Agent Brief Card */
+    .cp-brief-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-2);
+    }
+
+    .cp-brief-chips {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-1);
+    }
+
+    .cp-brief-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px var(--space-2);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .cp-brief-pre {
+      margin: 0;
+      padding: var(--space-3);
+      max-height: 290px;
+      overflow: auto;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--text);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .cp-brief-warnings {
+      display: grid;
+      gap: var(--space-1);
+      padding: var(--space-2) var(--space-3);
+      background: var(--warning-subtle);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--warning);
+      border-radius: var(--radius-sm);
+    }
+
+    /* Featured Architecture & Graph Shortcut Cards */
+    .cp-arch-shortcuts {
+      display: grid;
+      gap: var(--space-3);
+    }
+
+    .cp-feature-link {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: var(--space-3);
+      padding: var(--space-3) var(--space-4);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: var(--radius-md);
+      color: var(--text);
+      text-decoration: none;
+      transition: background-color 120ms ease, border-color 120ms ease;
+    }
+
+    .cp-feature-link:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-control);
+      border-left-color: var(--accent);
+      text-decoration: none;
+    }
+
+    .cp-feature-link__lead {
+      display: flex;
+      align-items: flex-start;
+      gap: var(--space-3);
+      min-width: 0;
+    }
+
+    .cp-feature-link__icon {
       display: inline-flex;
       align-items: center;
       justify-content: center;
       width: var(--control-sm);
       height: var(--control-sm);
       border-radius: var(--radius-sm);
-      background: var(--surface);
-      border: 1px solid var(--border);
-      color: var(--text);
+      background: var(--accent-subtle);
+      color: var(--accent-text);
       flex-shrink: 0;
     }
 
-    .cp-playbook-body {
+    .cp-feature-link__text {
+      display: grid;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .cp-mini-grid {
+      display: grid;
+      gap: var(--space-2);
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+    }
+
+    .cp-mini-tile {
       display: grid;
       gap: var(--space-1);
-      align-content: start;
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      color: var(--text);
+      text-decoration: none;
+      transition: background-color 120ms ease, border-color 120ms ease;
     }
 
-    .cp-playbook-desc {
-      margin: 0;
-      color: var(--text-muted);
+    .cp-mini-tile:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-control);
+      text-decoration: none;
     }
 
-    .cp-playbook-actions {
+    .cp-mini-tile__head {
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
+      justify-content: space-between;
       gap: var(--space-2);
-      padding-top: var(--space-2);
-      border-top: 1px solid var(--border);
     }
 
+    /* Readiness & Quality */
     .cp-score-cell {
       display: grid;
       gap: var(--space-1);
@@ -585,6 +762,11 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
       background: var(--accent-subtle);
       border-left-color: var(--info);
     }
+
+    .cp-secondary-stack {
+      display: grid;
+      gap: var(--space-3);
+    }
   `,
   template: `
     <div class="ops-page">
@@ -600,17 +782,23 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
           Aktualisieren
         </button>
 
-        <a zBtn="secondary" size="sm" routerLink="/env-setup">
-          <z-icon name="auto_awesome" size="sm" />
-          KI-Umgebungs-Architekt
-        </a>
-
         <a zBtn="secondary" size="sm" routerLink="/setup">
           <z-icon name="add_circle" size="sm" />
-          + Projekt &amp; Session
+          + Projekt
         </a>
 
         @if (state.selectedWorkspace()) {
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [loading]="creatingHandoff()"
+            (click)="quickHandoff()"
+          >
+            <z-icon name="compress" size="sm" />
+            Handoff
+          </button>
+
           <button
             zBtn="primary"
             size="sm"
@@ -619,7 +807,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
             (click)="optimizeAll()"
           >
             <z-icon name="auto_fix_high" size="sm" />
-            Alle Repos optimieren
+            Repos optimieren
           </button>
         }
       </z-page-header>
@@ -627,7 +815,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
       @if (!state.selectedWorkspace()) {
         <z-panel title="Schnellstart in 3 Schritten" headingLevel="2">
           <z-empty-state title="Noch kein Projekt eingerichtet">
-            Verbinde dein erstes lokales Repository oder ein Multi-Repo-Projekt, um Code Knowledge Graph, AI-Readiness, Kontext-Wächter und Pipelines per 1-Klick zu nutzen.
+            Verbinde dein erstes lokales Repository oder ein Multi-Repo-Projekt, um Live Agent Brief, Spezialisten-Audits, Code Knowledge Graph und Pipelines per 1-Klick zu nutzen.
 
             <div class="cp-welcome-steps">
               <div class="cp-welcome-step">
@@ -654,7 +842,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
                   <span class="title-sm">Direkt losarbeiten</span>
                 </div>
                 <p class="body-sm cp-muted-p">
-                  Starte Aufgaben im Chat oder als Multi-Repo-Pipeline mit Live-Telemetrie und Context-Guard.
+                  Starte Spezialisten-Audits, Aufgaben im Chat oder Multi-Repo-Pipelines mit Live-Telemetrie.
                 </p>
               </div>
             </div>
@@ -668,37 +856,40 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
       } @else {
         @let ws = state.selectedWorkspace()!;
 
-        <!-- 1. Projekt-Gesundheit Hero -->
-        <z-panel title="Projekt-Gesundheit" headingLevel="2">
-          <div class="z-cluster" zPanelActions>
-            @if (auditAll(); as a) {
-              <z-badge [status]="readinessBadgeStatus(a.averageScore)" [dot]="true">
-                Note {{ a.grade }} · {{ a.readyRepos }}/{{ a.totalRepos }} optimal
+        <!-- 1. Compact KPI Strip -->
+        <section class="cp-kpi-strip" aria-label="Projekt-Kennzahlen">
+          <div class="cp-kpi-strip__head">
+            <div class="z-cluster">
+              <span class="title-sm">{{ ws.name }}</span>
+              <z-badge [status]="ws.runtime.status === 'RUNNING' ? 'info' : ws.runtime.status === 'BLOCKED' ? 'danger' : 'success'" [dot]="true">
+                {{ ws.runtime.status }}
               </z-badge>
-            }
-            @if (pressure(); as p) {
-              <z-badge [status]="pressureBadgeStatus(p.level)" [dot]="true">
-                Kontext {{ pressureLevelLabel(p.level) }}
-              </z-badge>
-            }
-            <button
-              zBtn="secondary"
-              size="sm"
-              type="button"
-              [loading]="creatingHandoff()"
-              (click)="quickHandoff()"
-            >
-              <z-icon name="compress" size="sm" />
-              Handoff erstellen
-            </button>
-            <a zBtn="ghost" size="sm" routerLink="/graph">
-              Handoff-Hub
-            </a>
+              @if (auditAll(); as a) {
+                <z-badge [status]="readinessBadgeStatus(a.averageScore)">
+                  Readiness Note {{ a.grade }} ({{ a.readyRepos }}/{{ a.totalRepos }})
+                </z-badge>
+              }
+              @if (pressure(); as p) {
+                <z-badge [status]="pressureBadgeStatus(p.level)" [dot]="true">
+                  Kontext {{ pressureLevelLabel(p.level) }}
+                </z-badge>
+              }
+            </div>
+            <div class="z-cluster">
+              <a zBtn="ghost" size="sm" routerLink="/agents">
+                <z-icon name="smart_toy" size="sm" />
+                Subagent-Studio
+              </a>
+              <a zBtn="ghost" size="sm" routerLink="/graph">
+                <z-icon name="account_tree" size="sm" />
+                Graph &amp; Handoff
+              </a>
+            </div>
           </div>
 
           <z-metrics>
             <z-metric
-              label="AI-Readiness Score"
+              label="AI-Readiness"
               [value]="auditAll() ? '' + auditAll()!.averageScore : '—'"
               [unit]="auditAll() ? '%' : ''"
               [sub]="readinessSub()"
@@ -711,7 +902,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
               [sub]="pressureSub()"
             />
             <z-metric
-              label="Offene Aufgaben"
+              label="Offene Tasks"
               [value]="'' + openTasksCount()"
               [sub]="tasksSub()"
             />
@@ -721,9 +912,9 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
               [sub]="todayTokensSub()"
             />
           </z-metrics>
-        </z-panel>
+        </section>
 
-        <!-- 2. Proaktive Hinweise -->
+        <!-- 2. Proactive Alerts (only shown when actionable) -->
         @if (auditError() || showReadinessBanner() || pressure()?.recommendHandoff || lastHandoff()) {
           <div class="cp-alerts-stack">
             @if (auditError(); as err) {
@@ -738,10 +929,10 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
             @if (showReadinessBanner() && auditAll(); as a) {
               <z-alert
                 [status]="readinessAlertStatus(a.averageScore)"
-                [title]="'AI-Readiness bei ' + a.averageScore + '\u00a0% (Note ' + a.grade + ') — noch Potenzial in ' + (a.totalRepos - a.readyRepos) + ' ' + (a.totalRepos - a.readyRepos === 1 ? 'Repo' : 'Repos')"
+                [title]="'AI-Readiness bei ' + a.averageScore + '\u00a0% (Note ' + a.grade + ') — Potenzial in ' + (a.totalRepos - a.readyRepos) + ' ' + (a.totalRepos - a.readyRepos === 1 ? 'Repo' : 'Repos')"
                 icon="auto_fix_high"
               >
-                Erstellt automatisch den Code Knowledge Graph, .agentignore, .agent/HANDOFF.md und Contracts über alle Layer-Repos hinweg — bestehende Konfigurationen sowie .env und .git/ bleiben geschützt.
+                Erstellt automatisch Code Knowledge Graph, .agentignore, .agent/HANDOFF.md und Contracts über alle Layer — .env und .git/ bleiben geschützt.
                 <button
                   zBtn="primary"
                   size="sm"
@@ -750,7 +941,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
                   [loading]="optimizingAll()"
                   (click)="optimizeAll()"
                 >
-                  Alle Repos jetzt auf 100&nbsp;% AI-Readiness einrichten
+                  Alle Repos jetzt optimieren
                 </button>
               </z-alert>
             }
@@ -761,7 +952,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
                 [title]="'Kontext-Fenster bei ' + formatPercent(p.percentUsed) + '\u00a0% — frisches Handoff empfohlen'"
                 icon="warning"
               >
-                {{ p.message }} Komprimiere den aktuellen Stand jetzt als Handoff, damit der nächste Agenten-Lauf wieder schnell und präzise startet.
+                {{ p.message }} Komprimiere den aktuellen Stand jetzt als Handoff für eine frische, schnelle Session.
                 <button
                   zBtn="secondary"
                   size="sm"
@@ -770,7 +961,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
                   [loading]="creatingHandoff()"
                   (click)="quickHandoff()"
                 >
-                  Kontext jetzt als Handoff komprimieren
+                  Handoff erstellen
                 </button>
               </z-alert>
             }
@@ -781,7 +972,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
                 [title]="'Handoff gespeichert: ' + (h.title || 'Aktueller Projektstand')"
                 icon="check_circle"
               >
-                Kompaktes .agent/HANDOFF.md erstellt (~{{ formatNumber(h.tokenEstimate) }} Tokens, ca. {{ formatNumber(h.savedTokensEstimate) }} Tokens eingespart). Du kannst im Handoff-Hub direkt eine frische Session fortsetzen.
+                Kompaktes .agent/HANDOFF.md erstellt (~{{ formatNumber(h.tokenEstimate) }} Tokens, ca. {{ formatNumber(h.savedTokensEstimate) }} Tokens eingespart).
                 <a zBtn="secondary" size="sm" routerLink="/graph" zAlertAction>
                   Im Handoff-Hub öffnen
                 </a>
@@ -790,67 +981,226 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
           </div>
         }
 
-        <!-- 3. Was möchtest du jetzt tun? — fertige 1-Klick Playbooks -->
-        <z-panel title="Was möchtest du jetzt tun?" headingLevel="2">
+        <!-- 3. Quick Specialist Audit Bar -->
+        <z-panel title="Quick Specialist Audit Bar" headingLevel="2">
           <div class="z-cluster" zPanelActions>
-            <z-badge status="neutral">{{ playbooks.length }} Schnellaktionen · {{ ws.name }}</z-badge>
+            <z-badge status="info">1-Klick Spezialisten</z-badge>
+            <a zBtn="ghost" size="sm" routerLink="/agents">
+              Alle 12 im Studio
+              <z-icon name="arrow_forward" size="sm" />
+            </a>
           </div>
 
-          <div class="cp-playbook-grid">
-            @for (pb of playbooks; track pb.id) {
-              <article class="cp-playbook-card">
-                <div class="cp-playbook-head">
-                  <span class="cp-playbook-icon" aria-hidden="true">
-                    <z-icon [name]="pb.icon" size="sm" />
+          <div class="cp-specialist-bar">
+            @for (spec of specialistAudits; track spec.id) {
+              <article class="cp-specialist-card">
+                <div class="cp-specialist-card__head">
+                  <span class="cp-specialist-card__icon" aria-hidden="true">
+                    <z-icon [name]="spec.icon" size="sm" />
                   </span>
-                  <z-badge [status]="pb.badgeStatus">{{ pb.badge }}</z-badge>
+                  <z-badge [status]="spec.badgeStatus">{{ spec.badge }}</z-badge>
                 </div>
 
-                <div class="cp-playbook-body">
-                  <h3 class="title-sm" style="margin: 0;">{{ pb.title }}</h3>
-                  <p class="body-sm cp-playbook-desc">{{ pb.description }}</p>
+                <div class="cp-specialist-card__body">
+                  <span class="title-sm">{{ spec.title }}</span>
+                  <span class="caption z-muted">{{ spec.tagline }}</span>
                 </div>
 
-                <div class="cp-playbook-actions">
-                  @if (pb.route) {
-                    <a zBtn="secondary" size="sm" [routerLink]="pb.route">
-                      {{ pb.ctaLabel }}
-                      <z-icon name="arrow_forward" size="sm" />
-                    </a>
-                  } @else if (pb.id === 'optimize') {
-                    <button
-                      zBtn="primary"
-                      size="sm"
-                      type="button"
-                      [loading]="optimizingAll()"
-                      (click)="optimizeAll()"
-                    >
-                      <z-icon name="auto_fix_high" size="sm" />
-                      {{ pb.ctaLabel }}
-                    </button>
-                  } @else if (pb.id === 'handoff') {
-                    <button
-                      zBtn="secondary"
-                      size="sm"
-                      type="button"
-                      [loading]="creatingHandoff()"
-                      (click)="quickHandoff()"
-                    >
-                      <z-icon name="compress" size="sm" />
-                      {{ pb.ctaLabel }}
-                    </button>
-                    <a zBtn="ghost" size="sm" routerLink="/graph">
-                      Zum Hub
-                    </a>
-                  }
+                <div class="cp-specialist-card__actions">
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [loading]="launchingSpecialistId() === spec.id"
+                    [disabled]="launchingSpecialistId() !== ''"
+                    (click)="launchSpecialistAudit(spec)"
+                  >
+                    <z-icon name="play_arrow" size="sm" />
+                    Starten
+                  </button>
+                  <a
+                    zBtn="ghost"
+                    size="sm"
+                    [routerLink]="['/agents']"
+                    [queryParams]="{ agent: spec.id }"
+                  >
+                    Studio
+                  </a>
                 </div>
               </article>
             }
           </div>
         </z-panel>
 
-        <!-- 4. Qualitäts-Check (Tests & Builds über alle Repos) -->
-        <z-panel title="Qualitäts-Check (Tests &amp; Builds über alle Repos)" headingLevel="2">
+        <!-- 4. 2-Column Core Intelligence: Live Agent Brief + Architecture & Quick Shortcuts -->
+        <div class="ops-grid-2">
+          <!-- Left: Live Agent Brief Card -->
+          <z-panel title="Live Agent Brief" headingLevel="2">
+            <div class="z-cluster" zPanelActions>
+              @if (agentBrief(); as brief) {
+                <z-badge [status]="readinessBadgeStatus(brief.healthScore)">
+                  Note {{ brief.healthGrade }} · {{ brief.healthScore }}&nbsp;%
+                </z-badge>
+                <z-badge status="neutral">~{{ formatNumber(brief.estimatedTokens) }} Tok</z-badge>
+              }
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                [loading]="loadingBrief()"
+                (click)="refreshAgentBrief()"
+                title="Agent Brief neu laden"
+              >
+                <z-icon name="refresh" size="sm" />
+                Refresh
+              </button>
+              @if (agentBrief()?.briefMarkdown) {
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  (click)="copyAgentBrief()"
+                >
+                  <z-icon [name]="briefCopied() ? 'check_circle' : 'content_copy'" size="sm" />
+                  {{ briefCopied() ? 'Kopiert' : 'Kopieren' }}
+                </button>
+              }
+            </div>
+
+            @if (loadingBrief() && !agentBrief()) {
+              <p class="body-sm cp-muted-p">Lade Live Agent Brief aus dem Code Knowledge Graph…</p>
+            } @else if (agentBrief(); as brief) {
+              <div class="z-stack">
+                <div class="cp-brief-meta">
+                  <z-badge status="neutral">{{ formatNumber(brief.totalFiles) }} Dateien</z-badge>
+                  <z-badge status="neutral">{{ formatNumber(brief.totalNodes) }} Knoten</z-badge>
+                  <z-badge status="neutral">{{ formatNumber(brief.totalEdges) }} Kanten</z-badge>
+                  <z-badge [status]="brief.cycleCount > 0 ? 'warning' : 'success'">
+                    {{ brief.cycleCount }} Zyklen
+                  </z-badge>
+                  <z-badge [status]="brief.contractCoverage >= 80 ? 'success' : 'info'">
+                    API-Coverage {{ brief.contractCoverage }}&nbsp;%
+                  </z-badge>
+                </div>
+
+                @if (brief.topGodNodes.length > 0) {
+                  <div class="cp-brief-chips">
+                    <span class="caption z-subtle">Top-Hubs:</span>
+                    @for (node of brief.topGodNodes.slice(0, 5); track node) {
+                      <span class="cp-brief-chip">{{ node }}</span>
+                    }
+                  </div>
+                }
+
+                @if (brief.activeWarnings.length > 0) {
+                  <div class="cp-brief-warnings">
+                    @for (warn of brief.activeWarnings.slice(0, 3); track warn) {
+                      <span class="caption">{{ warn }}</span>
+                    }
+                  </div>
+                }
+
+                <pre class="cp-brief-pre mono-sm">{{ brief.briefMarkdown }}</pre>
+              </div>
+            } @else {
+              <z-empty-state title="Noch kein Agent Brief verfügbar">
+                {{ briefError() || 'Baue den Code Knowledge Graph, um einen kompakten ~600-Token-Orientierungs-Brief für alle KI-Agenten zu erzeugen.' }}
+                <button
+                  zBtn="primary"
+                  size="sm"
+                  type="button"
+                  zEmptyAction
+                  [loading]="buildingGraph()"
+                  (click)="buildGraphForBrief()"
+                >
+                  <z-icon name="account_tree" size="sm" />
+                  Code-Graph jetzt bauen
+                </button>
+              </z-empty-state>
+            }
+          </z-panel>
+
+          <!-- Right: Architektur-Karten & Schnellzugriffe -->
+          <z-panel title="Architektur &amp; Schnellzugriffe" headingLevel="2">
+            <div class="z-cluster" zPanelActions>
+              <a zBtn="ghost" size="sm" routerLink="/graph">Alle Graph-Ansichten</a>
+            </div>
+
+            <div class="cp-arch-shortcuts">
+              <a
+                class="cp-feature-link"
+                [routerLink]="['/graph']"
+                [queryParams]="{ tab: 'api' }"
+              >
+                <div class="cp-feature-link__lead">
+                  <span class="cp-feature-link__icon" aria-hidden="true">
+                    <z-icon name="cable" size="sm" />
+                  </span>
+                  <div class="cp-feature-link__text">
+                    <span class="title-sm">API-Verbindungen &amp; Contract-Drift</span>
+                    <span class="caption z-muted">
+                      Frontend-Calls ↔ Backend-Routes abgleichen, gebrochene Endpoints &amp; ungenutzte Routen prüfen.
+                    </span>
+                  </div>
+                </div>
+                <div class="z-cluster">
+                  @if (agentBrief(); as brief) {
+                    <z-badge [status]="brief.contractCoverage >= 80 ? 'success' : 'warning'">
+                      {{ brief.contractCoverage }}&nbsp;%
+                    </z-badge>
+                  } @else {
+                    <z-badge status="info">API-Map</z-badge>
+                  }
+                  <z-icon name="arrow_forward" size="sm" />
+                </div>
+              </a>
+
+              <a
+                class="cp-feature-link"
+                [routerLink]="['/graph']"
+                [queryParams]="{ tab: 'multi-project' }"
+              >
+                <div class="cp-feature-link__lead">
+                  <span class="cp-feature-link__icon" aria-hidden="true">
+                    <z-icon name="hub" size="sm" />
+                  </span>
+                  <div class="cp-feature-link__text">
+                    <span class="title-sm">Multi-Projekt-Graph</span>
+                    <span class="caption z-muted">
+                      Übergreifende Architektur- und Abhängigkeitskarte über alle Workspaces &amp; Layer hinweg.
+                    </span>
+                  </div>
+                </div>
+                <div class="z-cluster">
+                  <z-badge status="info">{{ state.workspaces().length }} Projekte</z-badge>
+                  <z-icon name="arrow_forward" size="sm" />
+                </div>
+              </a>
+
+              <div class="cp-mini-grid">
+                @for (tile of compactNavTiles; track tile.id) {
+                  <a
+                    class="cp-mini-tile"
+                    [routerLink]="[tile.route]"
+                    [queryParams]="tile.queryParams ?? null"
+                  >
+                    <div class="cp-mini-tile__head">
+                      <z-icon [name]="tile.icon" size="sm" />
+                      @if (tile.badge) {
+                        <z-badge [status]="tile.badgeStatus ?? 'neutral'">{{ tile.badge }}</z-badge>
+                      }
+                    </div>
+                    <span class="body-sm" style="font-weight: 600;">{{ tile.title }}</span>
+                    <span class="caption z-muted">{{ tile.description }}</span>
+                  </a>
+                }
+              </div>
+            </div>
+          </z-panel>
+        </div>
+
+        <!-- 5. Qualitäts-Check (Tests & Builds über alle Repos) -->
+        <z-panel title="Qualitäts-Check (Tests &amp; Builds)" headingLevel="2">
           <div class="z-cluster" zPanelActions>
             @if (qualityReport(); as qr) {
               <z-badge [status]="qr.passed ? 'success' : 'danger'" [dot]="true">
@@ -998,24 +1348,13 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
               </div>
             }
           } @else {
-            <z-empty-state title="Noch kein Qualitäts-Check ausgeführt">
-              Starte einen übergreifenden Test- &amp; Build-Lauf über alle verknüpften Repositories, um Fehler sofort zu erkennen und per 1-Klick mit KI zu beheben.
-              <button
-                zBtn="primary"
-                type="button"
-                zEmptyAction
-                [loading]="runningQuality()"
-                [disabled]="runningQuality()"
-                (click)="runQualityChecks()"
-              >
-                <z-icon name="fact_check" size="sm" />
-                Alle Checks starten
-              </button>
-            </z-empty-state>
+            <p class="body-sm cp-muted-p">
+              Noch kein Qualitäts-Check ausgeführt. Starte oben „Alle Checks starten“, um Tests &amp; Builds über alle Layer zu prüfen.
+            </p>
           }
         </z-panel>
 
-        <!-- 5. Multi-Repo Readiness Matrix -->
+        <!-- 6. Multi-Repo Readiness Matrix -->
         <z-panel title="Multi-Repo Readiness Matrix" headingLevel="2">
           <div class="z-cluster" zPanelActions>
             @if (auditAll(); as a) {
@@ -1169,298 +1508,288 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
           }
         </z-panel>
 
-        <!-- 6. Team-Blueprint (Export & Import) -->
-        <z-panel title="Team-Blueprint (Export &amp; Import)" headingLevel="2">
+        <!-- 7. Collapsible Secondary Tools: Team-Blueprint, Daily Loop & CLI -->
+        <z-panel title="Team-Blueprint, Daily Loop &amp; CLI-Befehle" headingLevel="2">
           <div class="z-cluster" zPanelActions>
-            <z-badge status="success" [dot]="true">100&nbsp;% secret-frei</z-badge>
-            <z-badge status="neutral">JSON · Portabel</z-badge>
+            <z-badge status="success" [dot]="true">Secret-frei</z-badge>
+            <z-badge status="neutral">Optional aufklappbar</z-badge>
           </div>
 
-          <div class="z-stack">
-            <p class="body-sm cp-muted-p">
-              Teile dein komplettes Workspace-Setup sauber im Team oder als Backup: exportierte Bundles enthalten ausschließlich
-              <strong>Policies, gepinnte ADRs/Memory, Custom-Services, gespeicherte API-Requests und relative Layer-Strukturen</strong>
-              — garantiert <strong>ohne</strong> Tokens, API-Keys, Passwörter, SSH-Schlüssel oder <code class="mono-sm">.env</code>-Werte.
-            </p>
-
-            <div class="cp-blueprint-grid">
-              <!-- Export Card -->
-              <section class="cp-blueprint-card" aria-label="Team-Blueprint exportieren">
-                <div class="cp-blueprint-head">
-                  <div class="z-cluster">
-                    <z-icon name="download" size="sm" />
-                    <h3 class="title-sm" style="margin: 0;">Blueprint exportieren</h3>
-                  </div>
-                  @if (exportedBundle(); as eb) {
-                    <z-badge status="info">{{ eb.schemaVersion }}</z-badge>
-                  }
-                </div>
-
+          <div class="cp-secondary-stack">
+            <z-disclosure
+              title="Team-Blueprint (Export &amp; Import)"
+              summary="Secret-freies JSON-Bundle für Policies, ADRs, Services &amp; API-Requests"
+              [open]="blueprintDisclosureOpen()"
+              (openChange)="blueprintDisclosureOpen.set($event)"
+            >
+              <div class="z-stack" style="padding-top: var(--space-3);">
                 <p class="body-sm cp-muted-p">
-                  Erzeugt einen portablen Snapshot für <code class="mono-sm">{{ ws.name }}</code> und lädt ihn direkt als
-                  <code class="mono-sm">{{ blueprintDownloadFilename() }}</code> herunter.
+                  Teile dein Workspace-Setup sauber im Team oder als Backup — garantiert <strong>ohne</strong> Tokens, API-Keys, Passwörter, SSH-Schlüssel oder <code class="mono-sm">.env</code>-Werte.
                 </p>
 
-                <div class="z-cluster">
-                  <button
-                    zBtn="primary"
-                    size="sm"
-                    type="button"
-                    [loading]="exportingBlueprint()"
-                    [disabled]="exportingBlueprint()"
-                    (click)="exportBlueprint()"
-                  >
-                    <z-icon name="download" size="sm" />
-                    Blueprint exportieren (JSON)
-                  </button>
-                  @if (exportedBlueprintJson()) {
-                    <button
-                      zBtn="secondary"
-                      size="sm"
-                      type="button"
-                      (click)="copyExportedBlueprint()"
-                    >
-                      <z-icon name="content_copy" size="sm" />
-                      JSON kopieren
-                    </button>
-                  }
-                </div>
+                <div class="cp-blueprint-grid">
+                  <!-- Export Card -->
+                  <section class="cp-blueprint-card" aria-label="Team-Blueprint exportieren">
+                    <div class="cp-blueprint-head">
+                      <div class="z-cluster">
+                        <z-icon name="download" size="sm" />
+                        <h3 class="title-sm" style="margin: 0;">Blueprint exportieren</h3>
+                      </div>
+                      @if (exportedBundle(); as eb) {
+                        <z-badge status="info">{{ eb.schemaVersion }}</z-badge>
+                      }
+                    </div>
 
-                @if (blueprintExportError(); as expErr) {
-                  <z-alert status="danger" title="Export fehlgeschlagen" icon="error">
-                    {{ expErr }}
-                  </z-alert>
-                }
+                    <p class="body-sm cp-muted-p">
+                      Erzeugt einen portablen Snapshot für <code class="mono-sm">{{ ws.name }}</code> als
+                      <code class="mono-sm">{{ blueprintDownloadFilename() }}</code>.
+                    </p>
 
-                @if (exportedBundle(); as eb) {
-                  <div class="z-cluster">
-                    <z-badge status="neutral">{{ eb.layers.length }} Layer</z-badge>
-                    <z-badge status="neutral">{{ eb.pinnedMemory.length }} gepinnte ADRs</z-badge>
-                    <z-badge status="neutral">{{ eb.customServices.length }} Services</z-badge>
-                    <z-badge status="neutral">{{ eb.savedRequests.length }} API-Requests</z-badge>
-                  </div>
-
-                  @if (eb.redactedNotes && eb.redactedNotes.length > 0) {
-                    <z-alert status="info" title="Automatisch geschwärzte / ausgeschlossene Daten" icon="shield">
-                      <ul class="cp-blueprint-notes body-sm">
-                        @for (note of eb.redactedNotes; track $index) {
-                          <li>{{ note }}</li>
-                        }
-                      </ul>
-                    </z-alert>
-                  }
-
-                  <z-disclosure
-                    title="Exportierte JSON-Vorschau"
-                    [summary]="blueprintDownloadFilename()"
-                    [open]="exportPreviewOpen()"
-                    (openChange)="exportPreviewOpen.set($event)"
-                  >
-                    <pre class="cp-blueprint-pre mono-sm">{{ exportedBlueprintJson() }}</pre>
-                  </z-disclosure>
-                }
-              </section>
-
-              <!-- Import Card -->
-              <section class="cp-blueprint-card" aria-label="Team-Blueprint importieren">
-                <div class="cp-blueprint-head">
-                  <div class="z-cluster">
-                    <z-icon name="upload" size="sm" />
-                    <h3 class="title-sm" style="margin: 0;">Blueprint importieren</h3>
-                  </div>
-                  @if (importFileName()) {
-                    <z-badge status="info">{{ importFileName() }}</z-badge>
-                  }
-                </div>
-
-                <div class="cp-blueprint-file-row">
-                  <input
-                    #blueprintFileInput
-                    type="file"
-                    accept=".json,application/json"
-                    class="cp-blueprint-file-input"
-                    aria-label="Blueprint JSON-Datei auswählen"
-                    (change)="onBlueprintFileSelected($event)"
-                  />
-                  <button
-                    zBtn="secondary"
-                    size="sm"
-                    type="button"
-                    (click)="blueprintFileInput.click()"
-                  >
-                    <z-icon name="upload_file" size="sm" />
-                    JSON-Datei wählen
-                  </button>
-                  @if (importJsonText().trim()) {
-                    <button
-                      zBtn="ghost"
-                      size="sm"
-                      type="button"
-                      (click)="clearBlueprintImport()"
-                    >
-                      Zurücksetzen
-                    </button>
-                  }
-                </div>
-
-                <z-field
-                  label="Blueprint-JSON (Datei laden oder direkt einfügen)"
-                  hint="Vor dem Anwenden kannst du jederzeit einen risikofreien Trockenlauf (Vorschau) starten."
-                >
-                  <textarea
-                    zInput
-                    rows="5"
-                    class="mono-sm"
-                    placeholder='{"schemaVersion": "zenit-ops-blueprint/v1", ...}'
-                    [ngModel]="importJsonText()"
-                    (ngModelChange)="onImportJsonTextChange($event)"
-                  ></textarea>
-                </z-field>
-
-                <div class="cp-blueprint-checks" role="group" aria-label="Zu importierende Bestandteile">
-                  <z-checkbox
-                    [checked]="importPolicy()"
-                    (checkedChange)="importPolicy.set($event)"
-                  >
-                    Policies
-                  </z-checkbox>
-                  <z-checkbox
-                    [checked]="importMemory()"
-                    (checkedChange)="importMemory.set($event)"
-                  >
-                    Memory-ADRs
-                  </z-checkbox>
-                  <z-checkbox
-                    [checked]="importServices()"
-                    (checkedChange)="importServices.set($event)"
-                  >
-                    Services
-                  </z-checkbox>
-                  <z-checkbox
-                    [checked]="importApiRequests()"
-                    (checkedChange)="importApiRequests.set($event)"
-                  >
-                    API-Requests
-                  </z-checkbox>
-                </div>
-
-                <div class="z-cluster">
-                  <button
-                    zBtn="secondary"
-                    size="sm"
-                    type="button"
-                    [disabled]="!canRunBlueprintImport() || importingBlueprint()"
-                    [loading]="importingBlueprint() && importingDryRun()"
-                    (click)="runBlueprintImport(true)"
-                  >
-                    <z-icon name="visibility" size="sm" />
-                    Trockenlauf (Vorschau)
-                  </button>
-                  <button
-                    zBtn="primary"
-                    size="sm"
-                    type="button"
-                    [disabled]="!canRunBlueprintImport() || importingBlueprint()"
-                    [loading]="importingBlueprint() && !importingDryRun()"
-                    (click)="runBlueprintImport(false)"
-                  >
-                    <z-icon name="publish" size="sm" />
-                    Jetzt importieren
-                  </button>
-                </div>
-
-                @if (blueprintImportError(); as impErr) {
-                  <z-alert status="danger" title="Import-Fehler" icon="error">
-                    {{ impErr }}
-                  </z-alert>
-                }
-
-                @if (importResult(); as res) {
-                  <div
-                    class="cp-blueprint-result"
-                    [class.cp-blueprint-result--dry]="res.dryRun"
-                    role="status"
-                  >
                     <div class="z-cluster">
-                      <z-badge [status]="res.dryRun ? 'info' : 'success'" [dot]="true">
-                        {{ res.dryRun ? 'Trockenlauf (Vorschau)' : 'Import angewendet' }}
-                      </z-badge>
-                      <z-badge [status]="res.policyUpdated ? 'success' : 'neutral'">
-                        Policies: {{ res.policyUpdated ? 'aktualisiert' : 'unverändert' }}
-                      </z-badge>
+                      <button
+                        zBtn="primary"
+                        size="sm"
+                        type="button"
+                        [loading]="exportingBlueprint()"
+                        [disabled]="exportingBlueprint()"
+                        (click)="exportBlueprint()"
+                      >
+                        <z-icon name="download" size="sm" />
+                        Blueprint exportieren (JSON)
+                      </button>
+                      @if (exportedBlueprintJson()) {
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          (click)="copyExportedBlueprint()"
+                        >
+                          <z-icon name="content_copy" size="sm" />
+                          JSON kopieren
+                        </button>
+                      }
+                    </div>
+
+                    @if (blueprintExportError(); as expErr) {
+                      <z-alert status="danger" title="Export fehlgeschlagen" icon="error">
+                        {{ expErr }}
+                      </z-alert>
+                    }
+
+                    @if (exportedBundle(); as eb) {
+                      <div class="z-cluster">
+                        <z-badge status="neutral">{{ eb.layers.length }} Layer</z-badge>
+                        <z-badge status="neutral">{{ eb.pinnedMemory.length }} gepinnte ADRs</z-badge>
+                        <z-badge status="neutral">{{ eb.customServices.length }} Services</z-badge>
+                        <z-badge status="neutral">{{ eb.savedRequests.length }} API-Requests</z-badge>
+                      </div>
+
+                      @if (eb.redactedNotes && eb.redactedNotes.length > 0) {
+                        <z-alert status="info" title="Automatisch geschwärzte / ausgeschlossene Daten" icon="shield">
+                          <ul class="cp-blueprint-notes body-sm">
+                            @for (note of eb.redactedNotes; track $index) {
+                              <li>{{ note }}</li>
+                            }
+                          </ul>
+                        </z-alert>
+                      }
+
+                      <z-disclosure
+                        title="Exportierte JSON-Vorschau"
+                        [summary]="blueprintDownloadFilename()"
+                        [open]="exportPreviewOpen()"
+                        (openChange)="exportPreviewOpen.set($event)"
+                      >
+                        <pre class="cp-blueprint-pre mono-sm">{{ exportedBlueprintJson() }}</pre>
+                      </z-disclosure>
+                    }
+                  </section>
+
+                  <!-- Import Card -->
+                  <section class="cp-blueprint-card" aria-label="Team-Blueprint importieren">
+                    <div class="cp-blueprint-head">
+                      <div class="z-cluster">
+                        <z-icon name="upload" size="sm" />
+                        <h3 class="title-sm" style="margin: 0;">Blueprint importieren</h3>
+                      </div>
+                      @if (importFileName()) {
+                        <z-badge status="info">{{ importFileName() }}</z-badge>
+                      }
+                    </div>
+
+                    <div class="cp-blueprint-file-row">
+                      <input
+                        #blueprintFileInput
+                        type="file"
+                        accept=".json,application/json"
+                        class="cp-blueprint-file-input"
+                        aria-label="Blueprint JSON-Datei auswählen"
+                        (change)="onBlueprintFileSelected($event)"
+                      />
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        (click)="blueprintFileInput.click()"
+                      >
+                        <z-icon name="upload_file" size="sm" />
+                        JSON-Datei wählen
+                      </button>
+                      @if (importJsonText().trim()) {
+                        <button
+                          zBtn="ghost"
+                          size="sm"
+                          type="button"
+                          (click)="clearBlueprintImport()"
+                        >
+                          Zurücksetzen
+                        </button>
+                      }
+                    </div>
+
+                    <z-field
+                      label="Blueprint-JSON (Datei laden oder direkt einfügen)"
+                      hint="Vor dem Anwenden kannst du jederzeit einen risikofreien Trockenlauf starten."
+                    >
+                      <textarea
+                        zInput
+                        rows="5"
+                        class="mono-sm"
+                        placeholder='{"schemaVersion": "zenit-ops-blueprint/v1", ...}'
+                        [ngModel]="importJsonText()"
+                        (ngModelChange)="onImportJsonTextChange($event)"
+                      ></textarea>
+                    </z-field>
+
+                    <div class="cp-blueprint-checks" role="group" aria-label="Zu importierende Bestandteile">
+                      <z-checkbox [checked]="importPolicy()" (checkedChange)="importPolicy.set($event)">
+                        Policies
+                      </z-checkbox>
+                      <z-checkbox [checked]="importMemory()" (checkedChange)="importMemory.set($event)">
+                        Memory-ADRs
+                      </z-checkbox>
+                      <z-checkbox [checked]="importServices()" (checkedChange)="importServices.set($event)">
+                        Services
+                      </z-checkbox>
+                      <z-checkbox [checked]="importApiRequests()" (checkedChange)="importApiRequests.set($event)">
+                        API-Requests
+                      </z-checkbox>
                     </div>
 
                     <div class="z-cluster">
-                      <z-badge status="neutral">ADRs: +{{ res.memoryImported }} ({{ res.memorySkipped }} übersprungen)</z-badge>
-                      <z-badge status="neutral">Services: +{{ res.servicesAdded }}</z-badge>
-                      <z-badge status="neutral">API-Requests: +{{ res.requestsAdded }}</z-badge>
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        [disabled]="!canRunBlueprintImport() || importingBlueprint()"
+                        [loading]="importingBlueprint() && importingDryRun()"
+                        (click)="runBlueprintImport(true)"
+                      >
+                        <z-icon name="visibility" size="sm" />
+                        Trockenlauf (Vorschau)
+                      </button>
+                      <button
+                        zBtn="primary"
+                        size="sm"
+                        type="button"
+                        [disabled]="!canRunBlueprintImport() || importingBlueprint()"
+                        [loading]="importingBlueprint() && !importingDryRun()"
+                        (click)="runBlueprintImport(false)"
+                      >
+                        <z-icon name="publish" size="sm" />
+                        Jetzt importieren
+                      </button>
                     </div>
 
-                    @if (res.message) {
-                      <p class="body-sm cp-muted-p">{{ res.message }}</p>
+                    @if (blueprintImportError(); as impErr) {
+                      <z-alert status="danger" title="Import-Fehler" icon="error">
+                        {{ impErr }}
+                      </z-alert>
                     }
 
-                    @if (res.warnings && res.warnings.length > 0) {
-                      <ul class="cp-blueprint-notes caption">
-                        @for (warn of res.warnings; track $index) {
-                          <li>{{ warn }}</li>
+                    @if (importResult(); as res) {
+                      <div
+                        class="cp-blueprint-result"
+                        [class.cp-blueprint-result--dry]="res.dryRun"
+                        role="status"
+                      >
+                        <div class="z-cluster">
+                          <z-badge [status]="res.dryRun ? 'info' : 'success'" [dot]="true">
+                            {{ res.dryRun ? 'Trockenlauf (Vorschau)' : 'Import angewendet' }}
+                          </z-badge>
+                          <z-badge [status]="res.policyUpdated ? 'success' : 'neutral'">
+                            Policies: {{ res.policyUpdated ? 'aktualisiert' : 'unverändert' }}
+                          </z-badge>
+                        </div>
+
+                        <div class="z-cluster">
+                          <z-badge status="neutral">ADRs: +{{ res.memoryImported }} ({{ res.memorySkipped }} übersprungen)</z-badge>
+                          <z-badge status="neutral">Services: +{{ res.servicesAdded }}</z-badge>
+                          <z-badge status="neutral">API-Requests: +{{ res.requestsAdded }}</z-badge>
+                        </div>
+
+                        @if (res.message) {
+                          <p class="body-sm cp-muted-p">{{ res.message }}</p>
                         }
-                      </ul>
+
+                        @if (res.warnings && res.warnings.length > 0) {
+                          <ul class="cp-blueprint-notes caption">
+                            @for (warn of res.warnings; track $index) {
+                              <li>{{ warn }}</li>
+                            }
+                          </ul>
+                        }
+                      </div>
                     }
-                  </div>
-                }
-              </section>
-            </div>
-          </div>
-        </z-panel>
-
-        <!-- 7. Kompakter Schnellstart-Guide & Terminal-Befehle -->
-        <z-panel title="Schnellstart-Guide &amp; Terminal-Befehle" headingLevel="2">
-          <div class="z-cluster" zPanelActions>
-            <z-badge status="neutral">4-Schritte Daily Loop</z-badge>
-          </div>
-
-          <div class="cp-loop-grid">
-            @for (item of dailyLoopSteps; track item.step) {
-              <div class="cp-loop-card">
-                <div class="cp-loop-title">
-                  <span class="cp-step-num caption">{{ item.step }}</span>
-                  <span class="title-sm">{{ item.title }}</span>
+                  </section>
                 </div>
-                <p class="body-sm cp-muted-p">{{ item.detail }}</p>
               </div>
-            }
-          </div>
+            </z-disclosure>
 
-          <z-disclosure
-            title="CLI Power-Befehle für das Terminal"
-            summary="doctor · optimize · graph · handoff"
-            [open]="cliDisclosureOpen()"
-            (openChange)="cliDisclosureOpen.set($event)"
-          >
-            <div class="cp-cli-list">
-              @for (item of cliCommands; track item.command) {
-                <div class="cp-cli-row">
-                  <div class="cp-cli-info">
-                    <code class="mono-sm cp-cli-cmd">{{ item.command }}</code>
-                    <span class="caption z-muted">{{ item.description }}</span>
-                  </div>
-                  <button
-                    zBtn="ghost"
-                    size="sm"
-                    type="button"
-                    (click)="copyCliCommand(item.command)"
-                  >
-                    <z-icon
-                      [name]="copiedCommand() === item.command ? 'check_circle' : 'content_copy'"
-                      size="sm"
-                    />
-                    {{ copiedCommand() === item.command ? 'Kopiert' : 'Kopieren' }}
-                  </button>
+            <z-disclosure
+              title="Schnellstart-Guide (4-Schritte Daily Loop) &amp; CLI-Befehle"
+              summary="doctor · optimize · graph · handoff"
+              [open]="cliDisclosureOpen()"
+              (openChange)="cliDisclosureOpen.set($event)"
+            >
+              <div style="padding-top: var(--space-3);">
+                <div class="cp-loop-grid">
+                  @for (item of dailyLoopSteps; track item.step) {
+                    <div class="cp-loop-card">
+                      <div class="cp-loop-title">
+                        <span class="cp-step-num caption">{{ item.step }}</span>
+                        <span class="title-sm">{{ item.title }}</span>
+                      </div>
+                      <p class="body-sm cp-muted-p">{{ item.detail }}</p>
+                    </div>
+                  }
                 </div>
-              }
-            </div>
-          </z-disclosure>
+
+                <div class="cp-cli-list">
+                  @for (item of cliCommands; track item.command) {
+                    <div class="cp-cli-row">
+                      <div class="cp-cli-info">
+                        <code class="mono-sm cp-cli-cmd">{{ item.command }}</code>
+                        <span class="caption z-muted">{{ item.description }}</span>
+                      </div>
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        (click)="copyCliCommand(item.command)"
+                      >
+                        <z-icon
+                          [name]="copiedCommand() === item.command ? 'check_circle' : 'content_copy'"
+                          size="sm"
+                        />
+                        {{ copiedCommand() === item.command ? 'Kopiert' : 'Kopieren' }}
+                      </button>
+                    </div>
+                  }
+                </div>
+              </div>
+            </z-disclosure>
+          </div>
         </z-panel>
       }
     </div>
@@ -1471,8 +1800,10 @@ export class CockpitComponent {
   private readonly api = inject(ApiService);
   private readonly toast = inject(ZToast);
   private readonly router = inject(Router);
+  private readonly destroyRef = inject(DestroyRef);
 
-  readonly playbooks = PLAYBOOKS;
+  readonly specialistAudits = SPECIALIST_AUDITS;
+  readonly compactNavTiles = COMPACT_NAV_TILES;
   readonly dailyLoopSteps = DAILY_LOOP_STEPS;
   readonly cliCommands = CLI_COMMANDS;
 
@@ -1480,10 +1811,16 @@ export class CockpitComponent {
   readonly pressure = signal<ContextPressure | null>(null);
   readonly tasks = signal<ProjectTask[]>([]);
   readonly qualityReport = signal<QualityReport | null>(null);
+  readonly agentBrief = signal<AgentBriefReport | null>(null);
   readonly lastOptimizeResult = signal<WorkspaceOptimizeReport | null>(null);
   readonly lastHandoff = signal<HandoffRecord | null>(null);
 
   readonly loadingDashboard = signal<boolean>(false);
+  readonly loadingBrief = signal<boolean>(false);
+  readonly buildingGraph = signal<boolean>(false);
+  readonly briefError = signal<string>('');
+  readonly briefCopied = signal<boolean>(false);
+  readonly launchingSpecialistId = signal<string>('');
   readonly optimizingAll = signal<boolean>(false);
   readonly optimizingLayerId = signal<string>('');
   readonly creatingHandoff = signal<boolean>(false);
@@ -1492,7 +1829,8 @@ export class CockpitComponent {
   readonly auditError = signal<string>('');
   readonly qualityError = signal<string>('');
   readonly expandedQualityChecks = signal<Record<string, boolean>>({});
-  readonly cliDisclosureOpen = signal<boolean>(true);
+  readonly blueprintDisclosureOpen = signal<boolean>(false);
+  readonly cliDisclosureOpen = signal<boolean>(false);
   readonly copiedCommand = signal<string>('');
 
   // Team-Blueprint (Export & Import) state
@@ -1525,11 +1863,13 @@ export class CockpitComponent {
 
   private loadSeq = 0;
   private copiedResetTimer: ReturnType<typeof setTimeout> | null = null;
+  private briefCopyTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastWorkspaceId: string | null = null;
 
   readonly headerSubtitle = computed<string>(() => {
     const ws = this.state.selectedWorkspace();
     if (!ws) {
-      return 'Dein ruhiger Startpunkt für Multi-Repo-Pipelines, Code Knowledge Graph und Kontext-Hygiene.';
+      return 'Dein ruhiger Startpunkt für Spezialisten-Audits, Live Agent Brief, Pipelines & Kontext-Hygiene.';
     }
     const repoCount = this.auditAll()?.totalRepos ?? Math.max(1, ws.layers?.length ?? 0);
     const repoLabel = repoCount === 1 ? '1 Repository' : `${repoCount} Repositories`;
@@ -1611,14 +1951,15 @@ export class CockpitComponent {
     return 'Noch keine Token-Läufe heute';
   });
 
-  private readonly destroyRef = inject(DestroyRef);
-  private lastWorkspaceId: string | null = null;
-
   constructor() {
     this.destroyRef.onDestroy(() => {
       if (this.copiedResetTimer) {
         clearTimeout(this.copiedResetTimer);
         this.copiedResetTimer = null;
+      }
+      if (this.briefCopyTimer) {
+        clearTimeout(this.briefCopyTimer);
+        this.briefCopyTimer = null;
       }
     });
 
@@ -1635,6 +1976,7 @@ export class CockpitComponent {
   private onWorkspaceChanged(wsId: string): void {
     this.auditError.set('');
     this.qualityError.set('');
+    this.briefError.set('');
     this.lastOptimizeResult.set(null);
     this.lastHandoff.set(null);
     this.expandedQualityChecks.set({});
@@ -1650,6 +1992,7 @@ export class CockpitComponent {
       this.pressure.set(null);
       this.tasks.set([]);
       this.qualityReport.set(null);
+      this.agentBrief.set(null);
       return;
     }
 
@@ -1668,13 +2011,16 @@ export class CockpitComponent {
   private async loadWorkspaceCockpit(workspaceId: string): Promise<void> {
     const seq = ++this.loadSeq;
     this.loadingDashboard.set(true);
+    this.loadingBrief.set(true);
     this.auditError.set('');
+    this.briefError.set('');
 
-    const [auditRes, pressureRes, tasksRes, qualityRes] = await Promise.allSettled([
+    const [auditRes, pressureRes, tasksRes, qualityRes, briefRes] = await Promise.allSettled([
       this.api.auditWorkspaceAll(workspaceId),
       this.api.getContextPressure(workspaceId),
       this.api.listTasks(workspaceId),
       this.api.getLatestQuality(workspaceId),
+      this.api.getGraphBrief(workspaceId, { maxTokens: 800 }),
     ]);
 
     if (seq !== this.loadSeq) {
@@ -1708,7 +2054,101 @@ export class CockpitComponent {
       this.qualityReport.set(null);
     }
 
+    if (briefRes.status === 'fulfilled') {
+      this.agentBrief.set(briefRes.value);
+    } else {
+      this.agentBrief.set(null);
+      this.briefError.set(
+        extractError(briefRes.reason, 'Noch kein Code Knowledge Graph für diesen Workspace vorhanden.'),
+      );
+    }
+
+    this.loadingBrief.set(false);
     this.loadingDashboard.set(false);
+  }
+
+  async refreshAgentBrief(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || this.loadingBrief()) return;
+
+    this.loadingBrief.set(true);
+    this.briefError.set('');
+    try {
+      const brief = await this.api.getGraphBrief(ws.id, { maxTokens: 800 });
+      this.agentBrief.set(brief);
+    } catch (err: unknown) {
+      this.agentBrief.set(null);
+      this.briefError.set(extractError(err, 'Agent Brief konnte nicht geladen werden.'));
+    } finally {
+      this.loadingBrief.set(false);
+    }
+  }
+
+  async buildGraphForBrief(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || this.buildingGraph()) return;
+
+    this.buildingGraph.set(true);
+    this.briefError.set('');
+    try {
+      await this.api.buildCodeGraph(ws.id);
+      await this.refreshAgentBrief();
+      this.toast.success('Code Knowledge Graph & Agent Brief erstellt.');
+    } catch (err: unknown) {
+      const msg = extractError(err, 'Code Knowledge Graph konnte nicht gebaut werden.');
+      this.briefError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.buildingGraph.set(false);
+    }
+  }
+
+  async copyAgentBrief(): Promise<void> {
+    const md = this.agentBrief()?.briefMarkdown;
+    if (!md) return;
+    try {
+      await navigator.clipboard.writeText(md);
+      this.briefCopied.set(true);
+      if (this.briefCopyTimer) {
+        clearTimeout(this.briefCopyTimer);
+      }
+      this.briefCopyTimer = setTimeout(() => {
+        this.briefCopied.set(false);
+      }, 2000);
+      this.toast.success('Agent Brief (Markdown) in die Zwischenablage kopiert.');
+    } catch {
+      this.toast.error('Kopieren in die Zwischenablage fehlgeschlagen.');
+    }
+  }
+
+  async launchSpecialistAudit(spec: SpecialistShortcut): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || this.launchingSpecialistId()) return;
+
+    this.launchingSpecialistId.set(spec.id);
+    try {
+      try {
+        await this.api.installSubagentTemplates(ws.id, {
+          templateId: spec.id,
+          overwrite: false,
+        });
+      } catch {
+        // Already installed (409) or workspace already has a customized persona — proceed to spawn.
+      }
+
+      await this.api.spawnSubagent(ws.id, {
+        subagent: spec.id,
+        prompt: spec.defaultPrompt,
+        access: 'read-only',
+      });
+      this.toast.success(`${spec.title} gestartet — öffne Subagent-Studio.`);
+      void this.state.refreshWorkspaces();
+      await this.router.navigate(['/agents'], { queryParams: { tab: 'swarm', agent: spec.id } });
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, `${spec.title} konnte nicht gestartet werden.`));
+    } finally {
+      this.launchingSpecialistId.set('');
+    }
   }
 
   private applyQualityReport(report: QualityReport | null): void {
@@ -2098,5 +2538,4 @@ export class CockpitComponent {
   clampPercent(value: number): number {
     return Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
   }
-
 }

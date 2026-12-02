@@ -24,6 +24,7 @@ type EdgeRelationFilter =
   | 'all'
   | 'IMPORTS'
   | 'CALLS'
+  | 'REFERENCES'
   | 'ROUTES_TO'
   | 'TESTS'
   | 'INJECTS'
@@ -51,7 +52,6 @@ interface CanvasNodeItem {
   isSelected: boolean;
   isSeed: boolean;
   isHighlighted: boolean;
-  isDimmed: boolean;
 }
 
 interface CanvasEdgeItem {
@@ -72,9 +72,17 @@ interface CanvasSceneModel {
   clusters: CanvasClusterHalo[];
   nodes: CanvasNodeItem[];
   edges: CanvasEdgeItem[];
+  neighborsById: Map<string, Set<string>>;
   legendSubsystems: { name: string; colorVar: string }[];
   totalMatchingNodes: number;
   totalMatchingEdges: number;
+}
+
+interface CanvasHighlightState {
+  hoveredId: string;
+  activeFocusId: string;
+  hasEmphasis: boolean;
+  connectedIds: Set<string>;
 }
 
 const BASE_WIDTH = 960;
@@ -105,6 +113,7 @@ const EDGE_RELATION_OPTIONS: readonly { value: EdgeRelationFilter; label: string
   { value: 'all', label: 'Alle Kanten' },
   { value: 'IMPORTS', label: 'IMPORTS' },
   { value: 'CALLS', label: 'CALLS' },
+  { value: 'REFERENCES', label: 'REFERENCES' },
   { value: 'ROUTES_TO', label: 'ROUTES_TO' },
   { value: 'TESTS', label: 'TESTS' },
   { value: 'INJECTS', label: 'INJECTS' },
@@ -182,12 +191,35 @@ const NODE_LIMIT_OPTIONS: readonly number[] = [40, 80, 140];
       cursor: grabbing;
     }
 
+    .gc-edge {
+      transition: stroke-opacity 90ms ease, stroke-width 90ms ease;
+    }
+
+    .gc-svg .gc-edge--active {
+      stroke: var(--accent);
+      stroke-width: 2.3;
+      stroke-opacity: 0.96;
+    }
+
+    .gc-svg .gc-edge--dimmed {
+      stroke-opacity: 0.14;
+    }
+
     .gc-node {
       cursor: pointer;
+      transition: opacity 90ms ease;
+    }
+
+    .gc-node--dimmed {
+      opacity: 0.28;
     }
 
     .gc-node:focus {
       outline: none;
+    }
+
+    .gc-node-label {
+      pointer-events: none;
     }
 
     .gc-empty {
@@ -464,6 +496,9 @@ const NODE_LIMIT_OPTIONS: readonly number[] = [40, 80, 140];
             <!-- Graph Edges -->
             @for (edge of scene().edges; track edge.key) {
               <path
+                class="gc-edge"
+                [class.gc-edge--active]="isEdgeActive(edge)"
+                [class.gc-edge--dimmed]="isEdgeDimmed(edge)"
                 [attr.d]="edge.pathD"
                 fill="none"
                 [attr.stroke]="edge.strokeVar"
@@ -479,9 +514,9 @@ const NODE_LIMIT_OPTIONS: readonly number[] = [40, 80, 140];
             @for (item of scene().nodes; track item.node.id) {
               <g
                 class="gc-node"
+                [class.gc-node--dimmed]="isNodeDimmed(item)"
                 role="button"
                 tabindex="0"
-                [attr.opacity]="item.isDimmed ? 0.32 : 1"
                 [attr.aria-label]="'Knoten auswählen: ' + item.node.label + ' (' + item.node.subsystem + ')'"
                 (mouseenter)="hoveredNodeId.set(item.node.id)"
                 (mouseleave)="onNodeMouseLeave(item.node.id)"
@@ -530,6 +565,19 @@ const NODE_LIMIT_OPTIONS: readonly number[] = [40, 80, 140];
                   />
                 }
 
+                <!-- Hovered Node Lightweight Ring -->
+                @if (isNodeHovered(item.node.id) && !item.isSelected) {
+                  <circle
+                    [attr.cx]="item.x"
+                    [attr.cy]="item.y"
+                    [attr.r]="item.r + 7.5"
+                    fill="none"
+                    stroke="var(--accent)"
+                    stroke-width="1.8"
+                    stroke-opacity="0.85"
+                  />
+                }
+
                 <!-- Selected Node Focus Ring -->
                 @if (item.isSelected) {
                   <circle
@@ -548,20 +596,21 @@ const NODE_LIMIT_OPTIONS: readonly number[] = [40, 80, 140];
                   [attr.cy]="item.y"
                   [attr.r]="item.r"
                   [attr.fill]="item.isSeed ? 'var(--danger)' : item.colorVar"
-                  [attr.stroke]="item.isSelected ? 'var(--focus)' : 'var(--bg)'"
-                  [attr.stroke-width]="item.isSelected ? 2 : 1.5"
+                  [attr.stroke]="item.isSelected || isNodeHovered(item.node.id) ? 'var(--focus)' : 'var(--bg)'"
+                  [attr.stroke-width]="item.isSelected || isNodeHovered(item.node.id) ? 2 : 1.5"
                 />
 
                 <!-- Node Label -->
                 @if (shouldShowLabel(item)) {
                   <text
+                    class="gc-node-label"
                     [attr.x]="item.x"
                     [attr.y]="item.y + item.r + 12"
                     text-anchor="middle"
-                    [attr.fill]="item.isSelected || item.isSeed || item.isHighlighted ? 'var(--text)' : 'var(--text-muted)'"
+                    [attr.fill]="item.isSelected || item.isSeed || item.isHighlighted || isNodeHovered(item.node.id) ? 'var(--text)' : 'var(--text-muted)'"
                     font-family="var(--font-mono)"
-                    [attr.font-size]="item.isSelected || item.isSeed ? 10.5 : 9.5"
-                    [attr.font-weight]="item.isSelected || item.isSeed || item.isGodNode ? 600 : 400"
+                    [attr.font-size]="item.isSelected || item.isSeed || isNodeHovered(item.node.id) ? 10.5 : 9.5"
+                    [attr.font-weight]="item.isSelected || item.isSeed || item.isGodNode || isNodeHovered(item.node.id) ? 600 : 400"
                   >
                     {{ item.shortLabel }}
                   </text>
@@ -752,6 +801,38 @@ export class GraphCanvasComponent {
 
   readonly scene = computed<CanvasSceneModel>(() => this.buildScene());
 
+  /**
+   * Lightweight visual highlight state separated from geometric layout (scene).
+   * Reading hoveredNodeId() only here avoids re-running cluster trigonometry and Bezier path
+   * computations on every mouseenter/mouseleave event (smooth 60 FPS hover).
+   */
+  readonly activeHighlight = computed<CanvasHighlightState>(() => {
+    const hoveredId = this.hoveredNodeId() || '';
+    const selectedId = this.selectedNodeId() || '';
+    const activeFocusId = hoveredId || selectedId;
+    const seeds = this.seedSet();
+    const highlighted = this.highlightedSet();
+    const hasEmphasis = Boolean(activeFocusId) || seeds.size > 0 || highlighted.size > 0;
+    const connectedIds = new Set<string>();
+
+    if (activeFocusId) {
+      connectedIds.add(activeFocusId);
+      const neighbors = this.scene().neighborsById.get(activeFocusId);
+      if (neighbors) {
+        for (const nId of neighbors) {
+          connectedIds.add(nId);
+        }
+      }
+    }
+
+    return {
+      hoveredId,
+      activeFocusId,
+      hasEmphasis,
+      connectedIds,
+    };
+  });
+
   constructor() {
     effect(() => {
       if (!this.canUseFocusMode() && this.focusMode()) {
@@ -871,11 +952,34 @@ export class GraphCanvasComponent {
     }
   }
 
+  isNodeHovered(nodeId: string): boolean {
+    return this.activeHighlight().hoveredId === nodeId;
+  }
+
+  isNodeDimmed(item: CanvasNodeItem): boolean {
+    const hl = this.activeHighlight();
+    if (hl.activeFocusId) {
+      return !hl.connectedIds.has(item.node.id) && !item.isSeed && !item.isHighlighted;
+    }
+    return hl.hasEmphasis && !item.isSeed && !item.isHighlighted;
+  }
+
+  isEdgeActive(edge: CanvasEdgeItem): boolean {
+    const focus = this.activeHighlight().activeFocusId;
+    return Boolean(focus) && (edge.from === focus || edge.to === focus);
+  }
+
+  isEdgeDimmed(edge: CanvasEdgeItem): boolean {
+    const hl = this.activeHighlight();
+    if (!hl.activeFocusId) return false;
+    return edge.from !== hl.activeFocusId && edge.to !== hl.activeFocusId;
+  }
+
   shouldShowLabel(item: CanvasNodeItem): boolean {
     if (item.isSelected || item.isSeed || item.isHighlighted || item.isGodNode) {
       return true;
     }
-    if (this.hoveredNodeId() === item.node.id) {
+    if (this.activeHighlight().hoveredId === item.node.id) {
       return true;
     }
     if (this.zoom() >= 1.25) {
@@ -931,6 +1035,7 @@ export class GraphCanvasComponent {
         clusters: [],
         nodes: [],
         edges: [],
+        neighborsById: new Map(),
         legendSubsystems: [],
         totalMatchingNodes: 0,
         totalMatchingEdges: 0,
@@ -941,7 +1046,6 @@ export class GraphCanvasComponent {
     const relation = this.relationFilter();
     const limit = this.nodeLimit();
     const selectedId = this.selectedNodeId() || '';
-    const hoveredId = this.hoveredNodeId() || '';
     const seeds = this.seedSet();
     const highlighted = this.highlightedSet();
     const isFocus = this.focusMode() && this.canUseFocusMode();
@@ -993,7 +1097,6 @@ export class GraphCanvasComponent {
     });
 
     const visibleNodes = sortedNodes.slice(0, limit);
-    const visibleIdSet = new Set(visibleNodes.map((n) => n.id));
     const maxRank = Math.max(0.0001, ...visibleNodes.map((n) => rankValue(n)));
 
     // Group visible nodes by subsystem
@@ -1017,18 +1120,7 @@ export class GraphCanvasComponent {
     const legendSubsystems: { name: string; colorVar: string }[] = [];
     const posById = new Map<string, { x: number; y: number }>();
     const positionedNodes: CanvasNodeItem[] = [];
-
     const hasEmphasisSet = seeds.size > 0 || highlighted.size > 0;
-    const activeFocusId = hoveredId || selectedId;
-    const connectedToActive = new Set<string>();
-    if (activeFocusId) {
-      connectedToActive.add(activeFocusId);
-      for (const e of relationFilteredEdges) {
-        if (!visibleIdSet.has(e.from) || !visibleIdSet.has(e.to)) continue;
-        if (e.from === activeFocusId) connectedToActive.add(e.to);
-        if (e.to === activeFocusId) connectedToActive.add(e.from);
-      }
-    }
 
     subsystemEntries.forEach(([subName, members], cIdx) => {
       const colorVar = SUBSYSTEM_COLORS[cIdx % SUBSYSTEM_COLORS.length];
@@ -1066,13 +1158,6 @@ export class GraphCanvasComponent {
         const r = this.computeNodeRadius(rankValue(node), maxRank, godIds.has(node.id));
         posById.set(node.id, { x, y });
 
-        const isSelected = selectedId === node.id;
-        const isSeed = seeds.has(node.id);
-        const isHighlighted = highlighted.has(node.id);
-        const isDimmed = activeFocusId
-          ? !connectedToActive.has(node.id) && !isSeed && !isHighlighted
-          : hasEmphasisSet && !isSeed && !isHighlighted;
-
         positionedNodes.push({
           node,
           x,
@@ -1081,17 +1166,26 @@ export class GraphCanvasComponent {
           shortLabel: this.truncateLabel(node.label || node.id, 18),
           colorVar,
           isGodNode: godIds.has(node.id),
-          isSelected,
-          isSeed,
-          isHighlighted,
-          isDimmed,
+          isSelected: selectedId === node.id,
+          isSeed: seeds.has(node.id),
+          isHighlighted: highlighted.has(node.id),
         });
       });
     });
 
-    // Build visible edges, prioritizing edges attached to seeds/highlights/selected/hovered
+    // Build visible edges & fast O(1) adjacency lookup for hover highlighting
     const candidateEdges: GraphEdge[] = [];
     const seenEdgeKeys = new Set<string>();
+    const neighborsById = new Map<string, Set<string>>();
+    const linkNeighbors = (a: string, b: string) => {
+      let setA = neighborsById.get(a);
+      if (!setA) {
+        setA = new Set<string>();
+        neighborsById.set(a, setA);
+      }
+      setA.add(b);
+    };
+
     for (const edge of relationFilteredEdges) {
       if (edge.from === edge.to) continue;
       if (!posById.has(edge.from) || !posById.has(edge.to)) continue;
@@ -1099,11 +1193,13 @@ export class GraphCanvasComponent {
       if (seenEdgeKeys.has(key)) continue;
       seenEdgeKeys.add(key);
       candidateEdges.push(edge);
+      linkNeighbors(edge.from, edge.to);
+      linkNeighbors(edge.to, edge.from);
     }
 
     const edgePriority = (e: GraphEdge): number => {
       let p = e.weight ?? 1;
-      if (activeFocusId && (e.from === activeFocusId || e.to === activeFocusId)) p += 200;
+      if (selectedId && (e.from === selectedId || e.to === selectedId)) p += 200;
       if (seeds.has(e.from) || seeds.has(e.to)) p += 150;
       if (highlighted.has(e.from) && highlighted.has(e.to)) p += 120;
       else if (highlighted.has(e.from) || highlighted.has(e.to)) p += 60;
@@ -1123,8 +1219,6 @@ export class GraphCanvasComponent {
       const ctrlY = midY + (centerY - midY) * 0.14;
       const pathD = `M ${fromPos.x.toFixed(1)} ${fromPos.y.toFixed(1)} Q ${ctrlX.toFixed(1)} ${ctrlY.toFixed(1)} ${toPos.x.toFixed(1)} ${toPos.y.toFixed(1)}`;
 
-      const isAttachedActive =
-        Boolean(activeFocusId) && (edge.from === activeFocusId || edge.to === activeFocusId);
       const isSeedEdge = seeds.has(edge.from) || seeds.has(edge.to);
       const isImpactEdge =
         (seeds.has(edge.from) || highlighted.has(edge.from)) &&
@@ -1132,13 +1226,9 @@ export class GraphCanvasComponent {
 
       let strokeVar = 'var(--border-control)';
       let strokeWidth = 1.1;
-      let strokeOpacity = activeFocusId || hasEmphasisSet ? 0.18 : 0.42;
+      let strokeOpacity = hasEmphasisSet ? 0.18 : 0.42;
 
-      if (isAttachedActive) {
-        strokeVar = 'var(--accent)';
-        strokeWidth = 2.1;
-        strokeOpacity = 0.95;
-      } else if (isSeedEdge && isImpactEdge) {
+      if (isSeedEdge && isImpactEdge) {
         strokeVar = 'var(--danger)';
         strokeWidth = 2;
         strokeOpacity = 0.9;
@@ -1148,10 +1238,13 @@ export class GraphCanvasComponent {
         strokeOpacity = 0.85;
       } else if (edge.relation === 'CO_CHANGES_WITH') {
         strokeVar = 'var(--chart-4)';
-        strokeOpacity = activeFocusId || hasEmphasisSet ? 0.2 : 0.55;
+        strokeOpacity = hasEmphasisSet ? 0.2 : 0.55;
       } else if (edge.relation === 'TESTS') {
         strokeVar = 'var(--success)';
-        strokeOpacity = activeFocusId || hasEmphasisSet ? 0.2 : 0.5;
+        strokeOpacity = hasEmphasisSet ? 0.2 : 0.5;
+      } else if (edge.relation === 'CALLS' || edge.relation === 'ROUTES_TO') {
+        strokeVar = 'var(--info)';
+        strokeOpacity = hasEmphasisSet ? 0.2 : 0.5;
       }
 
       svgEdges.push({
@@ -1173,6 +1266,7 @@ export class GraphCanvasComponent {
       clusters,
       nodes: positionedNodes,
       edges: svgEdges,
+      neighborsById,
       legendSubsystems,
       totalMatchingNodes: matchingNodes.length,
       totalMatchingEdges: candidateEdges.length,

@@ -61,6 +61,15 @@ import { fileStatusBadge, parseRefBadges, shortSha } from './git-ui.utils';
     .gci-stat-add { color: var(--success); font-family: var(--font-mono); }
     .gci-stat-del { color: var(--danger); font-family: var(--font-mono); }
     .gci-hint { margin: 0; color: var(--text-muted); }
+    .gci-file-preview {
+      display: grid; gap: var(--space-2); padding: var(--space-3);
+      background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-sm);
+    }
+    .gci-file-pre {
+      margin: 0; padding: var(--space-3); background: var(--bg); border: 1px solid var(--border);
+      border-radius: var(--radius-sm); max-height: calc(var(--space-9) * 5); overflow: auto;
+      white-space: pre; color: var(--text); font-family: var(--font-mono);
+    }
   `,
   template: `
     @if (commitSha()) {
@@ -162,6 +171,7 @@ import { fileStatusBadge, parseRefBadges, shortSha } from './git-ui.utils';
                         <th>Status</th>
                         <th>Dateipfad</th>
                         <th>Zeilen</th>
+                        <th>Inhalt</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -180,11 +190,52 @@ import { fileStatusBadge, parseRefBadges, shortSha } from './git-ui.utils';
                               <span class="gci-stat-del">-{{ file.deletions }}</span>
                             </div>
                           </td>
+                          <td>
+                            @if (file.status.toUpperCase() !== 'D') {
+                              <button
+                                zBtn="ghost"
+                                size="sm"
+                                type="button"
+                                [loading]="loadingFilePath() === file.path"
+                                (click)="toggleFileSnapshot(d.commit.hash, file.path)"
+                              >
+                                <z-icon name="description" size="sm" />
+                                {{ snapshotPath() === file.path ? 'Ausblenden' : 'Stand anzeigen' }}
+                              </button>
+                            } @else {
+                              <span class="caption z-muted">Gelöscht</span>
+                            }
+                          </td>
                         </tr>
                       }
                     </tbody>
                   </table>
                 </z-table-container>
+              }
+
+              @if (snapshotPath()) {
+                <div class="gci-file-preview">
+                  <div class="gci-head">
+                    <div class="gci-row">
+                      <z-icon name="description" size="sm" />
+                      <span class="title-sm">Datei bei Commit {{ shortShaFn(d.commit.hash) }}</span>
+                      <span class="mono-sm">{{ snapshotPath() }}</span>
+                    </div>
+                    <button zBtn="ghost" size="sm" type="button" (click)="closeFileSnapshot()">
+                      <z-icon name="close" size="sm" />
+                      Schließen
+                    </button>
+                  </div>
+                  @if (snapshotError()) {
+                    <z-alert status="danger" title="Datei-Stand konnte nicht geladen werden" icon="error">
+                      {{ snapshotError() }}
+                    </z-alert>
+                  } @else if (loadingFilePath()) {
+                    <p class="body-sm gci-hint">Lade Datei-Stand…</p>
+                  } @else {
+                    <pre class="gci-file-pre mono-sm">{{ snapshotContent() }}</pre>
+                  }
+                </div>
               }
             </div>
 
@@ -220,6 +271,11 @@ export class GitCommitInspectorComponent {
   readonly loading = signal<boolean>(false);
   readonly detailError = signal<string>('');
 
+  readonly snapshotPath = signal<string>('');
+  readonly snapshotContent = signal<string>('');
+  readonly snapshotError = signal<string>('');
+  readonly loadingFilePath = signal<string>('');
+
   readonly shortShaFn = shortSha;
   readonly parseRefs = parseRefBadges;
   readonly statusBadgeFn = fileStatusBadge;
@@ -232,6 +288,7 @@ export class GitCommitInspectorComponent {
   );
 
   private reqSeq = 0;
+  private snapshotSeq = 0;
 
   constructor() {
     effect(() => {
@@ -239,6 +296,7 @@ export class GitCommitInspectorComponent {
       const lid = this.layerId();
       const sha = this.commitSha();
       untracked(() => {
+        this.closeFileSnapshot();
         if (!wsId || !sha) {
           this.detail.set(null);
           this.detailError.set('');
@@ -247,6 +305,38 @@ export class GitCommitInspectorComponent {
         void this.loadDetail(wsId, sha, lid);
       });
     });
+  }
+
+  async toggleFileSnapshot(sha: string, path: string): Promise<void> {
+    if (this.snapshotPath() === path) {
+      this.closeFileSnapshot();
+      return;
+    }
+    const wsId = this.workspaceId();
+    if (!wsId) return;
+    const seq = ++this.snapshotSeq;
+    this.snapshotPath.set(path);
+    this.loadingFilePath.set(path);
+    this.snapshotError.set('');
+    this.snapshotContent.set('');
+    try {
+      const res = await this.gitClient.fileAtCommit(wsId, sha, path, this.layerId() || undefined);
+      if (seq !== this.snapshotSeq) return;
+      this.snapshotContent.set(res.content ?? '');
+    } catch (err: unknown) {
+      if (seq !== this.snapshotSeq) return;
+      this.snapshotError.set(extractError(err, 'Datei-Stand konnte nicht abgerufen werden.'));
+    } finally {
+      if (seq === this.snapshotSeq) this.loadingFilePath.set('');
+    }
+  }
+
+  closeFileSnapshot(): void {
+    this.snapshotSeq++;
+    this.snapshotPath.set('');
+    this.snapshotContent.set('');
+    this.snapshotError.set('');
+    this.loadingFilePath.set('');
   }
 
   private async loadDetail(wsId: string, sha: string, lid: string): Promise<void> {
@@ -275,3 +365,4 @@ export class GitCommitInspectorComponent {
     }
   }
 }
+

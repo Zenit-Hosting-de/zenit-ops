@@ -1,7 +1,16 @@
-import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
-import { ZEmptyState } from 'zenit-ui';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  input,
+  output,
+  signal,
+} from '@angular/core';
+import { ZButton, ZEmptyState, ZIcon } from 'zenit-ui';
 
 export type DiffLineKind = 'add' | 'del' | 'hunk' | 'meta' | 'ctx';
+export type DiffHunkActionMode = 'none' | 'unstaged' | 'staged';
 
 export interface DiffLine {
   index: number;
@@ -9,10 +18,83 @@ export interface DiffLine {
   kind: DiffLineKind;
 }
 
+export interface DiffHunkEvent {
+  hunkIndex: number;
+  patch: string;
+}
+
+export interface DiffMetaBlock {
+  kind: 'meta';
+  key: string;
+  lines: DiffLine[];
+}
+
+export interface DiffHunkBlock {
+  kind: 'hunk';
+  key: string;
+  hunkIndex: number;
+  headerLine: DiffLine;
+  bodyLines: DiffLine[];
+  patch: string;
+  canApply: boolean;
+}
+
+export type DiffRenderBlock = DiffMetaBlock | DiffHunkBlock;
+
+function classifyDiffLine(text: string): DiffLineKind {
+  if (text.startsWith('@@')) {
+    return 'hunk';
+  }
+  if (
+    text.startsWith('diff --git') ||
+    text.startsWith('index ') ||
+    text.startsWith('--- ') ||
+    text.startsWith('+++ ') ||
+    text.startsWith('new file mode') ||
+    text.startsWith('deleted file mode') ||
+    text.startsWith('old mode') ||
+    text.startsWith('new mode') ||
+    text.startsWith('rename from') ||
+    text.startsWith('rename to') ||
+    text.startsWith('copy from') ||
+    text.startsWith('copy to') ||
+    text.startsWith('similarity index') ||
+    text.startsWith('dissimilarity index')
+  ) {
+    return 'meta';
+  }
+  if (text.startsWith('+')) {
+    return 'add';
+  }
+  if (text.startsWith('-')) {
+    return 'del';
+  }
+  return 'ctx';
+}
+
+function isFileHeaderLine(text: string): boolean {
+  return (
+    text.startsWith('diff --git') ||
+    text.startsWith('index ') ||
+    text.startsWith('--- ') ||
+    text.startsWith('+++ ') ||
+    text.startsWith('new file mode') ||
+    text.startsWith('deleted file mode') ||
+    text.startsWith('old mode') ||
+    text.startsWith('new mode') ||
+    text.startsWith('rename from') ||
+    text.startsWith('rename to') ||
+    text.startsWith('copy from') ||
+    text.startsWith('copy to') ||
+    text.startsWith('similarity index') ||
+    text.startsWith('dissimilarity index')
+  );
+}
+
 @Component({
   selector: 'app-git-diff-viewer',
   standalone: true,
-  imports: [ZEmptyState],
+  imports: [ZButton, ZEmptyState, ZIcon],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
     .gdv-viewer {
@@ -70,6 +152,37 @@ export interface DiffLine {
       color: var(--text-muted);
       font-weight: 600;
     }
+
+    .gdv-hunk-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding: var(--space-1) var(--space-3);
+      background: var(--info-subtle);
+      color: var(--info);
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      font-family: var(--font-mono);
+    }
+
+    .gdv-hunk-bar__header {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: pre;
+      min-width: 0;
+      flex: 1 1 200px;
+    }
+
+    .gdv-hunk-bar__actions {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-1);
+      flex-shrink: 0;
+      font-family: var(--font-sans, inherit);
+    }
   `,
   template: `
     @if (lines().length === 0) {
@@ -78,20 +191,116 @@ export interface DiffLine {
       </z-empty-state>
     } @else {
       <div class="gdv-viewer mono-sm" role="region" [attr.aria-label]="ariaLabel()">
-        @for (line of lines(); track line.index) {
-          <div
-            class="gdv-line"
-            [class.gdv-line--compact]="!showLineNumbers()"
-            [class.gdv-line--add]="line.kind === 'add'"
-            [class.gdv-line--del]="line.kind === 'del'"
-            [class.gdv-line--hunk]="line.kind === 'hunk'"
-            [class.gdv-line--meta]="line.kind === 'meta'"
-          >
-            @if (showLineNumbers()) {
-              <span class="gdv-line__num">{{ line.index }}</span>
+        @for (block of blocks(); track block.key) {
+          @if (block.kind === 'meta') {
+            @for (line of block.lines; track line.index) {
+              <div
+                class="gdv-line"
+                [class.gdv-line--compact]="!showLineNumbers()"
+                [class.gdv-line--add]="line.kind === 'add'"
+                [class.gdv-line--del]="line.kind === 'del'"
+                [class.gdv-line--hunk]="line.kind === 'hunk'"
+                [class.gdv-line--meta]="line.kind === 'meta'"
+              >
+                @if (showLineNumbers()) {
+                  <span class="gdv-line__num">{{ line.index }}</span>
+                }
+                <span class="gdv-line__code">{{ line.text || ' ' }}</span>
+              </div>
             }
-            <span class="gdv-line__code">{{ line.text || ' ' }}</span>
-          </div>
+          } @else {
+            @if (hunkActionMode() !== 'none' && block.canApply) {
+              <div class="gdv-hunk-bar">
+                <span class="gdv-hunk-bar__header" [title]="block.headerLine.text">
+                  {{ block.headerLine.text }}
+                </span>
+                <div class="gdv-hunk-bar__actions">
+                  @if (hunkActionMode() === 'unstaged') {
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [loading]="hunkBusyIndex() === block.hunkIndex"
+                      [disabled]="hunkActionsDisabled() || hunkBusyIndex() !== null"
+                      (click)="onStageHunk(block)"
+                    >
+                      <z-icon name="add" size="sm" />
+                      Hunk stagen
+                    </button>
+
+                    @if (confirmDiscardHunkIndex() === block.hunkIndex) {
+                      <button
+                        zBtn="danger"
+                        size="sm"
+                        type="button"
+                        [loading]="hunkBusyIndex() === block.hunkIndex"
+                        [disabled]="hunkActionsDisabled() || hunkBusyIndex() !== null"
+                        (click)="onConfirmDiscardHunk(block)"
+                      >
+                        Verwerfen bestätigen
+                      </button>
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        (click)="confirmDiscardHunkIndex.set(null)"
+                      >
+                        Abbrechen
+                      </button>
+                    } @else {
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        [disabled]="hunkActionsDisabled() || hunkBusyIndex() !== null"
+                        (click)="confirmDiscardHunkIndex.set(block.hunkIndex)"
+                      >
+                        <z-icon name="undo" size="sm" />
+                        Hunk verwerfen
+                      </button>
+                    }
+                  } @else if (hunkActionMode() === 'staged') {
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [loading]="hunkBusyIndex() === block.hunkIndex"
+                      [disabled]="hunkActionsDisabled() || hunkBusyIndex() !== null"
+                      (click)="onUnstageHunk(block)"
+                    >
+                      <z-icon name="remove" size="sm" />
+                      Hunk unstagen
+                    </button>
+                  }
+                </div>
+              </div>
+            } @else {
+              <div
+                class="gdv-line gdv-line--hunk"
+                [class.gdv-line--compact]="!showLineNumbers()"
+              >
+                @if (showLineNumbers()) {
+                  <span class="gdv-line__num">{{ block.headerLine.index }}</span>
+                }
+                <span class="gdv-line__code">{{ block.headerLine.text || ' ' }}</span>
+              </div>
+            }
+
+            @for (line of block.bodyLines; track line.index) {
+              <div
+                class="gdv-line"
+                [class.gdv-line--compact]="!showLineNumbers()"
+                [class.gdv-line--add]="line.kind === 'add'"
+                [class.gdv-line--del]="line.kind === 'del'"
+                [class.gdv-line--meta]="line.kind === 'meta'"
+              >
+                @if (showLineNumbers()) {
+                  <span class="gdv-line__num">{{ line.index }}</span>
+                }
+                <span class="gdv-line__code">{{ line.text || ' ' }}</span>
+              </div>
+            }
+          }
         }
       </div>
     }
@@ -105,6 +314,24 @@ export class GitDiffViewerComponent {
   readonly emptyMessage = input<string>(
     'Keine textuelle Differenz vorhanden (z. B. leere oder binäre Datei).',
   );
+  readonly hunkActionMode = input<DiffHunkActionMode>('none');
+  readonly hunkBusyIndex = input<number | null>(null);
+  readonly hunkActionsDisabled = input<boolean>(false);
+
+  readonly stageHunk = output<DiffHunkEvent>();
+  readonly unstageHunk = output<DiffHunkEvent>();
+  readonly discardHunk = output<DiffHunkEvent>();
+
+  readonly confirmDiscardHunkIndex = signal<number | null>(null);
+
+  constructor() {
+    effect(() => {
+      // Reset pending discard confirmation whenever the diff content or mode changes.
+      this.diff();
+      this.hunkActionMode();
+      this.confirmDiscardHunkIndex.set(null);
+    });
+  }
 
   readonly lines = computed<DiffLine[]>(() => {
     const raw = this.diff();
@@ -113,27 +340,122 @@ export class GitDiffViewerComponent {
     if (rawLines.length > 0 && rawLines[rawLines.length - 1] === '') {
       rawLines.pop();
     }
-    return rawLines.map((text, idx) => {
-      let kind: DiffLineKind = 'ctx';
-      if (text.startsWith('@@')) {
-        kind = 'hunk';
-      } else if (
-        text.startsWith('diff --git') ||
-        text.startsWith('index ') ||
-        text.startsWith('--- ') ||
-        text.startsWith('+++ ') ||
-        text.startsWith('new file mode') ||
-        text.startsWith('deleted file mode') ||
-        text.startsWith('rename from') ||
-        text.startsWith('rename to')
-      ) {
-        kind = 'meta';
-      } else if (text.startsWith('+')) {
-        kind = 'add';
-      } else if (text.startsWith('-')) {
-        kind = 'del';
-      }
-      return { index: idx + 1, text, kind };
-    });
+    return rawLines.map((text, idx) => ({
+      index: idx + 1,
+      text,
+      kind: classifyDiffLine(text),
+    }));
   });
+
+  readonly blocks = computed<DiffRenderBlock[]>(() => {
+    const parsedLines = this.lines();
+    if (parsedLines.length === 0) return [];
+
+    const result: DiffRenderBlock[] = [];
+    let currentFileHeaders: string[] = [];
+    let currentMetaLines: DiffLine[] = [];
+    let currentHunk: {
+      hunkIndex: number;
+      headerLine: DiffLine;
+      bodyLines: DiffLine[];
+      fileHeaders: string[];
+    } | null = null;
+    let inHeader = true;
+    let metaSeq = 0;
+    let hunkSeq = 0;
+
+    const flushMeta = () => {
+      if (currentMetaLines.length > 0) {
+        result.push({
+          kind: 'meta',
+          key: `meta-${metaSeq++}`,
+          lines: currentMetaLines,
+        });
+        currentMetaLines = [];
+      }
+    };
+
+    const flushHunk = () => {
+      if (!currentHunk) return;
+      const headers = currentHunk.fileHeaders;
+      const hasOld = headers.some((l) => l.startsWith('--- '));
+      const hasNew = headers.some((l) => l.startsWith('+++ '));
+      const canApply = hasOld && hasNew;
+      const patch = canApply
+        ? [
+            ...headers,
+            currentHunk.headerLine.text,
+            ...currentHunk.bodyLines.map((l) => l.text),
+          ].join('\n') + '\n'
+        : '';
+      result.push({
+        kind: 'hunk',
+        key: `hunk-${currentHunk.hunkIndex}-${currentHunk.headerLine.index}`,
+        hunkIndex: currentHunk.hunkIndex,
+        headerLine: currentHunk.headerLine,
+        bodyLines: currentHunk.bodyLines,
+        patch,
+        canApply,
+      });
+      currentHunk = null;
+    };
+
+    for (const line of parsedLines) {
+      if (line.text.startsWith('diff --git ')) {
+        flushHunk();
+        flushMeta();
+        currentFileHeaders = [line.text];
+        currentMetaLines.push(line);
+        inHeader = true;
+        continue;
+      }
+
+      if (line.kind === 'hunk') {
+        flushHunk();
+        flushMeta();
+        inHeader = false;
+        currentHunk = {
+          hunkIndex: hunkSeq++,
+          headerLine: line,
+          bodyLines: [],
+          fileHeaders: [...currentFileHeaders],
+        };
+        continue;
+      }
+
+      if (inHeader) {
+        if (isFileHeaderLine(line.text)) {
+          currentFileHeaders.push(line.text);
+        }
+        currentMetaLines.push(line);
+      } else if (currentHunk) {
+        currentHunk.bodyLines.push(line);
+      } else {
+        currentMetaLines.push(line);
+      }
+    }
+
+    flushHunk();
+    flushMeta();
+    return result;
+  });
+
+  onStageHunk(block: DiffHunkBlock): void {
+    if (!block.canApply || !block.patch) return;
+    this.confirmDiscardHunkIndex.set(null);
+    this.stageHunk.emit({ hunkIndex: block.hunkIndex, patch: block.patch });
+  }
+
+  onUnstageHunk(block: DiffHunkBlock): void {
+    if (!block.canApply || !block.patch) return;
+    this.confirmDiscardHunkIndex.set(null);
+    this.unstageHunk.emit({ hunkIndex: block.hunkIndex, patch: block.patch });
+  }
+
+  onConfirmDiscardHunk(block: DiffHunkBlock): void {
+    if (!block.canApply || !block.patch) return;
+    this.confirmDiscardHunkIndex.set(null);
+    this.discardHunk.emit({ hunkIndex: block.hunkIndex, patch: block.patch });
+  }
 }
+

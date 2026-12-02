@@ -29,6 +29,8 @@ import {
 import { ForgeApiService } from '../../core/forge-api.service';
 import {
   DetectedForgeRepo,
+  ForgeCIJob,
+  ForgeCIJobLog,
   ForgeCIPipeline,
   ForgeCloneResult,
   ForgeInstance,
@@ -108,7 +110,7 @@ import { extractError } from '../../core/utils/error.util';
       border-radius: var(--radius-sm);
       font-family: var(--font-mono);
       overflow: auto;
-      max-height: calc(var(--space-9) * 4);
+      max-height: calc(var(--space-9) * 4.5);
       white-space: pre-wrap;
       word-break: break-word;
       color: var(--text);
@@ -119,6 +121,35 @@ import { extractError } from '../../core/utils/error.util';
       flex-wrap: wrap;
       gap: var(--space-1);
       margin-top: var(--space-1);
+    }
+
+    .forge-job-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-1);
+      padding: 2px 6px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      font-size: inherit;
+      transition: background-color 120ms ease, border-color 120ms ease;
+    }
+
+    .forge-job-btn:hover {
+      background: var(--surface-hover);
+      border-color: var(--accent);
+    }
+
+    .forge-job-btn--active {
+      background: var(--accent-subtle);
+      border-color: var(--accent);
+    }
+
+    .forge-job-btn:disabled {
+      opacity: 0.65;
+      cursor: wait;
     }
 
     .forge-actions-cell {
@@ -224,7 +255,7 @@ import { extractError } from '../../core/utils/error.util';
                   <thead>
                     <tr>
                       <th>ID</th>
-                      <th>Workflow / Pipeline</th>
+                      <th>Workflow / Pipeline &amp; Jobs</th>
                       <th>Branch / Ref</th>
                       <th>Status</th>
                       <th>Erstellt</th>
@@ -246,14 +277,24 @@ import { extractError } from '../../core/utils/error.util';
                             <z-badge status="neutral">{{ p.provider }}</z-badge>
                           </div>
                           @if (p.jobs && p.jobs.length > 0) {
-                            <div class="forge-jobs-wrap">
+                            <div class="forge-jobs-wrap" role="group" aria-label="Pipeline Jobs">
                               @for (job of p.jobs; track job.id) {
-                                <z-badge
-                                  [status]="pipelineBadgeStatus(job.status, job.conclusion)"
-                                  [dot]="isRunningStatus(job.status)"
+                                <button
+                                  type="button"
+                                  class="forge-job-btn"
+                                  [class.forge-job-btn--active]="selectedJobMeta()?.job?.id === job.id"
+                                  [disabled]="loadingJobLogId() !== '' && loadingJobLogId() !== job.id"
+                                  [title]="'Job-Log anzeigen: ' + job.name + (job.stage ? ' (' + job.stage + ')' : '')"
+                                  (click)="loadJobLog(p, job)"
                                 >
-                                  {{ job.name }}
-                                </z-badge>
+                                  <z-badge
+                                    [status]="pipelineBadgeStatus(job.status, job.conclusion)"
+                                    [dot]="isRunningStatus(job.status)"
+                                  >
+                                    {{ job.stage ? job.stage + ' / ' + job.name : job.name }}
+                                  </z-badge>
+                                  <z-icon name="terminal" size="sm" />
+                                </button>
                               }
                             </div>
                           }
@@ -282,6 +323,18 @@ import { extractError } from '../../core/utils/error.util';
                               <z-icon name="article" size="sm" />
                               Logs
                             </button>
+                            @if (isCancelableStatus(p.status)) {
+                              <button
+                                zBtn="danger"
+                                size="sm"
+                                type="button"
+                                [loading]="cancelingId() === p.id"
+                                (click)="cancelPipeline(p)"
+                              >
+                                <z-icon name="cancel" size="sm" />
+                                Abbrechen
+                              </button>
+                            }
                             <button
                               zBtn="secondary"
                               size="sm"
@@ -323,6 +376,80 @@ import { extractError } from '../../core/utils/error.util';
               </z-table-container>
             }
 
+            @if (selectedJobMeta(); as jobMeta) {
+              <div class="forge-log-box" role="region" aria-label="Einzelner CI-Job Log-Viewer">
+                <div class="forge-log-head">
+                  <div class="z-cluster">
+                    <z-icon name="terminal" size="sm" />
+                    <span class="title-sm">
+                      Job-Log · {{ selectedJobLog()?.jobName || jobMeta.job.name }} (Job {{ jobMeta.job.id }})
+                    </span>
+                    @if (selectedJobLog()?.stage || jobMeta.job.stage) {
+                      <z-badge status="neutral">{{ selectedJobLog()?.stage || jobMeta.job.stage }}</z-badge>
+                    }
+                    <z-badge
+                      [status]="pipelineBadgeStatus(selectedJobLog()?.status || jobMeta.job.status, jobMeta.job.conclusion)"
+                      [dot]="isRunningStatus(selectedJobLog()?.status || jobMeta.job.status)"
+                    >
+                      {{ formatPipelineStatus(selectedJobLog()?.status || jobMeta.job.status, jobMeta.job.conclusion) }}
+                    </z-badge>
+                    @if (selectedJobLog()?.truncated) {
+                      <z-badge status="warning">Gekürzt</z-badge>
+                    }
+                  </div>
+                  <div class="z-cluster">
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [loading]="loadingJobLogId() === jobMeta.job.id"
+                      (click)="loadJobLog(jobMeta.pipeline, jobMeta.job)"
+                    >
+                      <z-icon name="refresh" size="sm" />
+                      Neu laden
+                    </button>
+                    @if (selectedJobLog()?.log) {
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        (click)="copyLogText(selectedJobLog()!.log, 'Job-Log')"
+                      >
+                        <z-icon name="content_copy" size="sm" />
+                        Kopieren
+                      </button>
+                    }
+                    @if (jobMeta.job.url) {
+                      <a
+                        zBtn="ghost"
+                        size="sm"
+                        [href]="jobMeta.job.url"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <z-icon name="open_in_new" size="sm" />
+                        Extern
+                      </a>
+                    }
+                    <button zBtn="ghost" size="sm" type="button" (click)="closeJobLog()">
+                      <z-icon name="close" size="sm" />
+                      Schließen
+                    </button>
+                  </div>
+                </div>
+
+                @if (jobLogError()) {
+                  <z-alert status="danger" title="Job-Log konnte nicht geladen werden" icon="error">
+                    {{ jobLogError() }}
+                  </z-alert>
+                } @else if (loadingJobLogId() === jobMeta.job.id && !selectedJobLog()) {
+                  <p class="body-sm z-muted" style="margin: 0;">Lade Log für Job {{ jobMeta.job.name }} …</p>
+                } @else {
+                  <pre class="forge-log-pre mono-sm">{{ selectedJobLog()?.log || 'Keine Job-Log-Ausgabe vorhanden.' }}</pre>
+                }
+              </div>
+            }
+
             @if (selectedLogPipeline(); as logPipe) {
               <div class="forge-log-box">
                 <div class="forge-log-head">
@@ -338,10 +465,23 @@ import { extractError } from '../../core/utils/error.util';
                       {{ formatPipelineStatus(logPipe.status, logPipe.conclusion) }}
                     </z-badge>
                   </div>
-                  <button zBtn="ghost" size="sm" type="button" (click)="closePipelineLogs()">
-                    <z-icon name="close" size="sm" />
-                    Schließen
-                  </button>
+                  <div class="z-cluster">
+                    @if (pipelineLog()) {
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        (click)="copyLogText(pipelineLog(), 'Pipeline-Log')"
+                      >
+                        <z-icon name="content_copy" size="sm" />
+                        Kopieren
+                      </button>
+                    }
+                    <button zBtn="ghost" size="sm" type="button" (click)="closePipelineLogs()">
+                      <z-icon name="close" size="sm" />
+                      Schließen
+                    </button>
+                  </div>
                 </div>
                 <pre class="forge-log-pre mono-sm">{{ pipelineLog() || 'Keine Log-Ausgabe vorhanden.' }}</pre>
               </div>
@@ -596,7 +736,12 @@ export class GitForgeCiReposComponent {
   readonly selectedLogPipeline = signal<ForgeCIPipeline | null>(null);
   readonly pipelineLog = signal<string>('');
   readonly loadingLogId = signal<string>('');
+  readonly selectedJobMeta = signal<{ pipeline: ForgeCIPipeline; job: ForgeCIJob } | null>(null);
+  readonly selectedJobLog = signal<ForgeCIJobLog | null>(null);
+  readonly loadingJobLogId = signal<string>('');
+  readonly jobLogError = signal<string>('');
   readonly retryingId = signal<string>('');
+  readonly cancelingId = signal<string>('');
   readonly debuggingId = signal<string>('');
 
   // Remote Repositories & Clone state
@@ -624,6 +769,7 @@ export class GitForgeCiReposComponent {
   });
 
   private pipelinesReqSeq = 0;
+  private jobLogReqSeq = 0;
 
   constructor() {
     // Auto-select default or first available Forge instance
@@ -651,6 +797,7 @@ export class GitForgeCiReposComponent {
       if (currentMode === 'ci') {
         this.selectedLogPipeline.set(null);
         this.pipelineLog.set('');
+        this.closeJobLog();
         if (wsId) {
           void this.loadPipelines(wsId, lid);
         } else {
@@ -706,6 +853,49 @@ export class GitForgeCiReposComponent {
     this.pipelineLog.set('');
   }
 
+  async loadJobLog(pipeline: ForgeCIPipeline, job: ForgeCIJob): Promise<void> {
+    const wsId = this.workspaceId();
+    if (!wsId || !job.id) return;
+    const seq = ++this.jobLogReqSeq;
+    this.selectedJobMeta.set({ pipeline, job });
+    this.loadingJobLogId.set(job.id);
+    this.jobLogError.set('');
+    this.selectedJobLog.set(null);
+    try {
+      const res = await this.forgeApi.getJobLog(wsId, job.id, {
+        layerId: this.layerId() || undefined,
+      });
+      if (seq !== this.jobLogReqSeq) return;
+      this.selectedJobLog.set(res);
+    } catch (err: unknown) {
+      if (seq !== this.jobLogReqSeq) return;
+      const msg = extractError(err, `Job-Log für „${job.name}“ konnte nicht geladen werden.`);
+      this.jobLogError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      if (seq === this.jobLogReqSeq) {
+        this.loadingJobLogId.set('');
+      }
+    }
+  }
+
+  closeJobLog(): void {
+    this.jobLogReqSeq++;
+    this.selectedJobMeta.set(null);
+    this.selectedJobLog.set(null);
+    this.loadingJobLogId.set('');
+    this.jobLogError.set('');
+  }
+
+  async copyLogText(text: string, label: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text);
+      this.toast.success(`${label} in die Zwischenablage kopiert.`);
+    } catch {
+      this.toast.error('Kopieren in die Zwischenablage fehlgeschlagen.');
+    }
+  }
+
   async retryPipeline(pipeline: ForgeCIPipeline): Promise<void> {
     const wsId = this.workspaceId();
     if (!wsId) return;
@@ -720,6 +910,23 @@ export class GitForgeCiReposComponent {
       this.toast.error(extractError(err, 'Pipeline-Retry fehlgeschlagen.'));
     } finally {
       this.retryingId.set('');
+    }
+  }
+
+  async cancelPipeline(pipeline: ForgeCIPipeline): Promise<void> {
+    const wsId = this.workspaceId();
+    if (!wsId) return;
+    this.cancelingId.set(pipeline.id);
+    try {
+      await this.forgeApi.cancelPipeline(wsId, pipeline.id, {
+        layerId: this.layerId() || undefined,
+      });
+      this.toast.success(`Pipeline ${pipeline.id} abgebrochen.`);
+      await this.loadPipelines();
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, 'Pipeline konnte nicht abgebrochen werden.'));
+    } finally {
+      this.cancelingId.set('');
     }
   }
 
@@ -812,6 +1019,20 @@ export class GitForgeCiReposComponent {
   isRunningStatus(status: string): boolean {
     const s = (status || '').toLowerCase();
     return s === 'running' || s === 'in_progress' || s === 'active';
+  }
+
+  isCancelableStatus(status: string): boolean {
+    const s = (status || '').toLowerCase();
+    return (
+      s === 'running' ||
+      s === 'in_progress' ||
+      s === 'active' ||
+      s === 'pending' ||
+      s === 'queued' ||
+      s === 'waiting' ||
+      s === 'created' ||
+      s === 'preparing'
+    );
   }
 
   pipelineBadgeStatus(status: string, conclusion?: string): ZBadgeStatus {

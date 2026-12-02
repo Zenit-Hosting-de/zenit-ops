@@ -36,11 +36,19 @@ import {
   ZToast,
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
+import {
+  DeepCreateServiceRequest,
+  DeepServiceRuntime,
+  DevOpsDeepApiService,
+  DockerComposeAction,
+  DockerContainerInspect,
+  DockerContainerStats,
+  ServiceRestartPolicy,
+} from '../../core/devops-deep-api.service';
 import { WorkstationStateService } from '../../core/stream.service';
 import { extractError } from '../../core/utils/error.util';
 import {
   ComposeStackInfo,
-  CreateServiceRequest,
   DockerActionResult,
   DockerContainerInfo,
   DockerOverview,
@@ -55,6 +63,7 @@ import {
 
 type ServicesHubTab = 'services' | 'docker' | 'env';
 type EnvStatusFilter = 'all' | 'present' | 'missing' | 'empty' | 'process_only' | 'extra';
+type DockerDetailTab = 'logs' | 'inspect' | 'stats' | 'exec';
 
 const SERVICE_CATEGORIES: readonly { value: string; label: string }[] = [
   { value: 'frontend', label: 'Frontend' },
@@ -62,6 +71,12 @@ const SERVICE_CATEGORIES: readonly { value: string; label: string }[] = [
   { value: 'database', label: 'Datenbank' },
   { value: 'worker', label: 'Worker' },
   { value: 'custom', label: 'Benutzerdefiniert' },
+];
+
+const RESTART_POLICY_OPTIONS: readonly { value: ServiceRestartPolicy; label: string }[] = [
+  { value: 'never', label: 'Nie (never)' },
+  { value: 'on-failure', label: 'Bei Fehler (on-failure)' },
+  { value: 'always', label: 'Immer (always)' },
 ];
 
 const ENV_STATUS_OPTIONS: readonly { value: EnvStatusFilter; label: string }[] = [
@@ -74,6 +89,8 @@ const ENV_STATUS_OPTIONS: readonly { value: EnvStatusFilter; label: string }[] =
 ];
 
 const DOCKER_LOG_TAIL_OPTIONS: readonly number[] = [80, 120, 250, 500];
+
+const DOCKER_EXEC_PRESETS: readonly string[] = ['ls -la', 'env', 'ps aux', 'df -h'];
 
 const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|private[_-]?key|auth|dsn|credential|jwt|signing|webhook|cert)/i;
 
@@ -454,6 +471,93 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
       margin: 0;
       color: var(--text-muted);
     }
+
+    .svc-inspect-grid {
+      display: grid;
+      gap: var(--space-3);
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    @media (min-width: 820px) {
+      .svc-inspect-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    .svc-inspect-card {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      align-content: start;
+      min-width: 0;
+    }
+
+    .svc-kv-list {
+      display: grid;
+      gap: var(--space-1);
+      max-height: calc(var(--space-9) * 3.5);
+      overflow-y: auto;
+    }
+
+    .svc-kv-item {
+      display: grid;
+      gap: var(--space-2);
+      grid-template-columns: minmax(120px, 210px) minmax(0, 1fr);
+      padding: var(--space-1) var(--space-2);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      word-break: break-word;
+    }
+
+    .svc-exec-bar {
+      display: grid;
+      gap: var(--space-2);
+      grid-template-columns: minmax(0, 1fr);
+      align-items: end;
+    }
+
+    @media (min-width: 680px) {
+      .svc-exec-bar {
+        grid-template-columns: minmax(0, 1fr) auto;
+      }
+    }
+
+    .svc-layer-bar {
+      display: grid;
+      gap: var(--space-3);
+      padding: var(--space-3) var(--space-4);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      align-items: end;
+    }
+
+    @media (min-width: 760px) {
+      .svc-layer-bar {
+        grid-template-columns: minmax(220px, 340px) minmax(0, 1fr);
+      }
+    }
+
+    .svc-dep-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-1);
+      padding: 2px var(--space-2);
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface-raised);
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+
+    .svc-dep-chip:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
   `,
   template: `
     <div class="ops-page">
@@ -698,6 +802,16 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                             @if (svc.pid && isRunning) {
                               <z-badge status="neutral">PID {{ svc.pid }}</z-badge>
                             }
+                            @if (serviceRestartCount(svc) > 0) {
+                              <z-badge status="warning" [dot]="true">
+                                Restarts: {{ serviceRestartCount(svc) }}
+                              </z-badge>
+                            }
+                            @if (serviceRestartPolicy(svc) && serviceRestartPolicy(svc) !== 'never') {
+                              <z-badge status="info">
+                                Auto-Restart: {{ serviceRestartPolicy(svc) }}{{ serviceMaxRestarts(svc) > 0 ? ' (max ' + serviceMaxRestarts(svc) + ')' : '' }}
+                              </z-badge>
+                            }
                             @if (svc.errorCount > 0) {
                               <z-badge status="danger">{{ svc.errorCount }} Fehler</z-badge>
                             }
@@ -717,6 +831,11 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                             @if (svc.spec.healthUrl) {
                               <span class="caption z-mono z-muted">
                                 Health: {{ svc.spec.healthUrl }}
+                              </span>
+                            }
+                            @if (serviceDependsOn(svc).length > 0) {
+                              <span class="caption z-mono z-muted">
+                                DependsOn: {{ serviceDependsOn(svc).join(', ') }}
                               </span>
                             }
                             @if (svc.spec.evidence) {
@@ -930,7 +1049,7 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
             <z-panel title="Eigenen Service registrieren" headingLevel="2">
               <z-disclosure
                 title="Formular für benutzerdefinierten Service öffnen"
-                summary="Command, Port &amp; Health-Check"
+                summary="Command, Port, Health-Check &amp; Restart-Policy"
               >
                 <div class="z-stack" style="padding-top: var(--space-3);">
                   <div class="svc-form-grid">
@@ -1012,7 +1131,72 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                         (ngModelChange)="newSvcWorkingDir.set($event)"
                       />
                     </z-field>
+
+                    <z-field label="Restart-Policy" for="svc-new-restart-policy">
+                      <z-select>
+                        <select
+                          id="svc-new-restart-policy"
+                          name="newServiceRestartPolicy"
+                          aria-label="Restart-Policy auswählen"
+                          [ngModel]="newSvcRestartPolicy()"
+                          (ngModelChange)="onRestartPolicyChange($event)"
+                        >
+                          @for (opt of restartPolicyOptions; track opt.value) {
+                            <option [value]="opt.value">{{ opt.label }}</option>
+                          }
+                        </select>
+                      </z-select>
+                    </z-field>
+
+                    <z-field
+                      label="Max. Neustarts (MaxRestarts)"
+                      for="svc-new-max-restarts"
+                      hint="0 = Standard/unbegrenzt (bei on-failure / always)"
+                    >
+                      <input
+                        zInput
+                        id="svc-new-max-restarts"
+                        name="newServiceMaxRestarts"
+                        type="number"
+                        min="0"
+                        max="100"
+                        placeholder="z. B. 3"
+                        [ngModel]="newSvcMaxRestarts()"
+                        (ngModelChange)="newSvcMaxRestarts.set($event)"
+                      />
+                    </z-field>
+
+                    <z-field
+                      label="Abhängigkeiten (DependsOn, CSV)"
+                      for="svc-new-depends-on"
+                      hint="Service-IDs, die zuerst gestartet werden (kommagetrennt)"
+                    >
+                      <input
+                        zInput
+                        mono
+                        id="svc-new-depends-on"
+                        name="newServiceDependsOn"
+                        placeholder="z. B. db, redis"
+                        [ngModel]="newSvcDependsOn()"
+                        (ngModelChange)="newSvcDependsOn.set($event)"
+                      />
+                    </z-field>
                   </div>
+
+                  @if (serviceList().length > 0) {
+                    <div class="z-cluster">
+                      <span class="caption z-muted">Vorhandene Services als Abhängigkeit hinzufügen:</span>
+                      @for (existing of serviceList(); track existing.spec.id) {
+                        <button
+                          type="button"
+                          class="svc-dep-chip caption z-mono"
+                          (click)="appendDependsOn(existing.spec.id)"
+                        >
+                          + {{ existing.spec.id }}
+                        </button>
+                      }
+                    </div>
+                  }
 
                   <div class="z-cluster">
                     <button
@@ -1176,6 +1360,39 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                             Restart
                           </button>
                           <button
+                            zBtn="secondary"
+                            size="sm"
+                            type="button"
+                            [disabled]="!dock.status.available || stackBusy"
+                            [loading]="stackBusy && busyStackAction() === 'build'"
+                            (click)="runComposeAction(stack, 'build')"
+                          >
+                            <z-icon name="build" size="sm" />
+                            Build
+                          </button>
+                          <button
+                            zBtn="secondary"
+                            size="sm"
+                            type="button"
+                            [disabled]="!dock.status.available || stackBusy"
+                            [loading]="stackBusy && busyStackAction() === 'pull'"
+                            (click)="runComposeAction(stack, 'pull')"
+                          >
+                            <z-icon name="download" size="sm" />
+                            Pull
+                          </button>
+                          <button
+                            zBtn="secondary"
+                            size="sm"
+                            type="button"
+                            [disabled]="!dock.status.available || stackBusy"
+                            [loading]="stackBusy && busyStackAction() === 'logs'"
+                            (click)="runComposeAction(stack, 'logs')"
+                          >
+                            <z-icon name="terminal" size="sm" />
+                            Logs
+                          </button>
+                          <button
                             zBtn="danger"
                             size="sm"
                             type="button"
@@ -1185,6 +1402,18 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                           >
                             <z-icon name="stop" size="sm" />
                             Down
+                          </button>
+                          <button
+                            zBtn="danger"
+                            size="sm"
+                            type="button"
+                            title="Stack stoppen und zugehörige Volumes entfernen (docker compose down -v)"
+                            [disabled]="!dock.status.available || stackBusy"
+                            [loading]="stackBusy && busyStackAction() === 'down_volumes'"
+                            (click)="runComposeAction(stack, 'down_volumes')"
+                          >
+                            <z-icon name="delete_sweep" size="sm" />
+                            Down (-v)
                           </button>
                         </div>
                       </article>
@@ -1234,6 +1463,12 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
               @if (dock.status.available) {
                 <z-panel title="Docker Container" headingLevel="2">
                   <div class="z-cluster" zPanelActions>
+                    <z-checkbox
+                      [checked]="dockerRemoveForce()"
+                      (checkedChange)="dockerRemoveForce.set($event)"
+                    >
+                      Force (-f) bei Entfernen
+                    </z-checkbox>
                     <z-badge status="success" [dot]="dock.status.runningCount > 0">
                       {{ dock.status.runningCount }} laufend
                     </z-badge>
@@ -1260,6 +1495,7 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                           @for (c of dock.containers ?? []; track c.id) {
                             @let cBusy = busyContainerId() === c.id;
                             @let cRunning = isContainerRunning(c);
+                            @let cSelected = selectedContainer()?.id === c.id;
                             <tr>
                               <td>
                                 <div class="z-stack" style="gap: var(--space-1);">
@@ -1319,12 +1555,49 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                                     Restart
                                   </button>
                                   <button
-                                    [zBtn]="selectedContainer()?.id === c.id ? 'primary' : 'secondary'"
+                                    [zBtn]="cSelected && dockerDetailTab() === 'logs' ? 'primary' : 'secondary'"
                                     size="sm"
                                     type="button"
-                                    (click)="openContainerLogs(c)"
+                                    (click)="openContainerDetail(c, 'logs')"
                                   >
                                     Logs
+                                  </button>
+                                  <button
+                                    [zBtn]="cSelected && dockerDetailTab() === 'inspect' ? 'primary' : 'secondary'"
+                                    size="sm"
+                                    type="button"
+                                    (click)="openContainerDetail(c, 'inspect')"
+                                  >
+                                    Inspect
+                                  </button>
+                                  <button
+                                    [zBtn]="cSelected && dockerDetailTab() === 'stats' ? 'primary' : 'secondary'"
+                                    size="sm"
+                                    type="button"
+                                    (click)="openContainerDetail(c, 'stats')"
+                                  >
+                                    Stats
+                                  </button>
+                                  <button
+                                    [zBtn]="cSelected && dockerDetailTab() === 'exec' ? 'primary' : 'secondary'"
+                                    size="sm"
+                                    type="button"
+                                    [disabled]="!cRunning"
+                                    (click)="openContainerDetail(c, 'exec')"
+                                  >
+                                    Exec
+                                  </button>
+                                  <button
+                                    zBtn="danger"
+                                    size="sm"
+                                    type="button"
+                                    title="Container entfernen (docker rm)"
+                                    [disabled]="cBusy"
+                                    [loading]="cBusy && busyContainerAction() === 'rm'"
+                                    (click)="removeDockerContainer(c)"
+                                  >
+                                    <z-icon name="delete" size="sm" />
+                                    Entfernen (rm)
                                   </button>
                                 </div>
                               </td>
@@ -1336,41 +1609,13 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                   }
                 </z-panel>
 
-                <!-- Inline Container Log Viewer -->
+                <!-- Inline Container Inspector (Logs / Inspect / Stats / Exec) -->
                 @if (selectedContainer(); as activeContainer) {
-                  <z-panel title="Container-Logs" headingLevel="2">
+                  <z-panel [title]="'Container-Inspektor — ' + activeContainer.name" headingLevel="2">
                     <div class="z-cluster" zPanelActions>
-                      <z-badge status="info">{{ activeContainer.name }}</z-badge>
-                      <z-select>
-                        <select
-                          aria-label="Anzahl der Log-Zeilen wählen"
-                          [ngModel]="dockerLogTail()"
-                          (ngModelChange)="onDockerTailChange($event)"
-                        >
-                          @for (t of dockerTailOptions; track t) {
-                            <option [ngValue]="t">Letzte {{ t }} Zeilen</option>
-                          }
-                        </select>
-                      </z-select>
-                      <button
-                        zBtn="secondary"
-                        size="sm"
-                        type="button"
-                        [loading]="loadingContainerLogs()"
-                        (click)="loadContainerLogs(activeContainer)"
-                      >
-                        <z-icon name="refresh" size="sm" />
-                        Aktualisieren
-                      </button>
-                      <button
-                        zBtn="ghost"
-                        size="sm"
-                        type="button"
-                        (click)="copyText(containerLogs(), 'Container-Logs')"
-                      >
-                        <z-icon name="content_copy" size="sm" />
-                        Kopieren
-                      </button>
+                      <z-badge [status]="containerStateBadge(activeContainer.state)" [dot]="true">
+                        {{ containerStateLabel(activeContainer.state) }}
+                      </z-badge>
                       <button
                         zBtn="ghost"
                         size="sm"
@@ -1382,11 +1627,302 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                       </button>
                     </div>
 
-                    @if (loadingContainerLogs() && !containerLogs()) {
-                      <p class="body-sm svc-muted-p">Lade Container-Logs…</p>
-                    } @else {
-                      <pre class="ops-code-box mono-sm">{{ containerLogs() || '(Keine Container-Logs vorhanden)' }}</pre>
-                    }
+                    <div class="z-stack">
+                      <div class="svc-row-between">
+                        <z-segment
+                          ariaLabel="Container-Inspektor Ansicht"
+                          [options]="dockerDetailTabOptions"
+                          [value]="dockerDetailTab()"
+                          (valueChange)="onDockerDetailTabChange($event)"
+                        />
+
+                        @if (dockerDetailTab() === 'logs') {
+                          <div class="z-cluster">
+                            <z-select size="sm">
+                              <select
+                                aria-label="Anzahl der Log-Zeilen wählen"
+                                [ngModel]="dockerLogTail()"
+                                (ngModelChange)="onDockerTailChange($event)"
+                              >
+                                @for (t of dockerTailOptions; track t) {
+                                  <option [ngValue]="t">Letzte {{ t }} Zeilen</option>
+                                }
+                              </select>
+                            </z-select>
+                            <button
+                              zBtn="secondary"
+                              size="sm"
+                              type="button"
+                              [loading]="loadingContainerLogs()"
+                              (click)="loadContainerLogs(activeContainer)"
+                            >
+                              <z-icon name="refresh" size="sm" />
+                              Aktualisieren
+                            </button>
+                            <button
+                              zBtn="ghost"
+                              size="sm"
+                              type="button"
+                              (click)="copyText(containerLogs(), 'Container-Logs')"
+                            >
+                              <z-icon name="content_copy" size="sm" />
+                              Kopieren
+                            </button>
+                          </div>
+                        }
+
+                        @if (dockerDetailTab() === 'inspect') {
+                          <div class="z-cluster">
+                            <button
+                              zBtn="secondary"
+                              size="sm"
+                              type="button"
+                              [loading]="loadingContainerInspect()"
+                              (click)="loadContainerInspect(activeContainer)"
+                            >
+                              <z-icon name="refresh" size="sm" />
+                              Neu inspizieren
+                            </button>
+                            @if (containerInspect(); as ins) {
+                              <button
+                                zBtn="ghost"
+                                size="sm"
+                                type="button"
+                                (click)="copyText(formatInspectJson(ins), 'Container-Inspect JSON')"
+                              >
+                                <z-icon name="content_copy" size="sm" />
+                                JSON kopieren
+                              </button>
+                            }
+                          </div>
+                        }
+
+                        @if (dockerDetailTab() === 'stats') {
+                          <button
+                            zBtn="secondary"
+                            size="sm"
+                            type="button"
+                            [loading]="loadingContainerStats()"
+                            (click)="loadContainerStats(activeContainer)"
+                          >
+                            <z-icon name="refresh" size="sm" />
+                            Stats aktualisieren
+                          </button>
+                        }
+                      </div>
+
+                      <!-- Sub-tab 1: Container Logs -->
+                      @if (dockerDetailTab() === 'logs') {
+                        @if (loadingContainerLogs() && !containerLogs()) {
+                          <p class="body-sm svc-muted-p">Lade Container-Logs…</p>
+                        } @else {
+                          <pre class="ops-code-box mono-sm">{{ containerLogs() || '(Keine Container-Logs vorhanden)' }}</pre>
+                        }
+                      }
+
+                      <!-- Sub-tab 2: Container Inspect (secrets redacted) -->
+                      @if (dockerDetailTab() === 'inspect') {
+                        @if (loadingContainerInspect() && !containerInspect()) {
+                          <p class="body-sm svc-muted-p">Lade Container-Metadaten (docker inspect)…</p>
+                        } @else if (containerInspectError(); as insErr) {
+                          <z-alert status="danger" icon="error" title="Inspect fehlgeschlagen">
+                            {{ insErr }}
+                          </z-alert>
+                        } @else if (containerInspect(); as ins) {
+                          <div class="z-stack">
+                            <div class="z-cluster">
+                              <z-badge status="info">{{ ins.image }}</z-badge>
+                              <z-badge [status]="containerStateBadge(ins.state)" [dot]="true">{{ ins.state }}</z-badge>
+                              @if (ins.health) {
+                                <z-badge [status]="ins.health === 'healthy' ? 'success' : 'warning'">
+                                  Health: {{ ins.health }}
+                                </z-badge>
+                              }
+                              <z-badge status="neutral">Restarts: {{ ins.restartCount }}</z-badge>
+                              @if (ins.workingDir) {
+                                <span class="caption z-mono z-muted">WorkDir: {{ ins.workingDir }}</span>
+                              }
+                            </div>
+
+                            @if ((ins.command ?? []).length > 0) {
+                              <pre class="svc-cmd-box mono-sm">{{ (ins.command ?? []).join(' ') }}</pre>
+                            }
+
+                            <div class="svc-inspect-grid">
+                              <div class="svc-inspect-card">
+                                <span class="title-sm">Netzwerke &amp; Ports</span>
+                                <div class="z-cluster">
+                                  @for (net of ins.networks ?? []; track net) {
+                                    <z-badge status="info">{{ net }}</z-badge>
+                                  }
+                                  @if ((ins.networks ?? []).length === 0) {
+                                    <span class="caption z-muted">Keine Netzwerke</span>
+                                  }
+                                </div>
+                                @if ((ins.ports ?? []).length > 0) {
+                                  <div class="svc-kv-list">
+                                    @for (pt of ins.ports; track pt.containerPort + '-' + (pt.hostPort || '')) {
+                                      <div class="svc-kv-item mono-sm">
+                                        <span class="z-subtle">{{ pt.containerPort }}</span>
+                                        <span>{{ pt.hostIp || '0.0.0.0' }}:{{ pt.hostPort || '—' }}</span>
+                                      </div>
+                                    }
+                                  </div>
+                                }
+                              </div>
+
+                              <div class="svc-inspect-card">
+                                <span class="title-sm">Mounts &amp; Volumes ({{ (ins.mounts ?? []).length }})</span>
+                                @if ((ins.mounts ?? []).length === 0) {
+                                  <span class="caption z-muted">Keine Mounts vorhanden.</span>
+                                } @else {
+                                  <div class="svc-kv-list">
+                                    @for (m of ins.mounts; track m.source + '->' + m.destination) {
+                                      <div class="svc-kv-item mono-sm">
+                                        <span class="z-subtle">{{ m.type }} ({{ m.rw ? 'rw' : 'ro' }})</span>
+                                        <span>{{ m.source }} → {{ m.destination }}</span>
+                                      </div>
+                                    }
+                                  </div>
+                                }
+                              </div>
+                            </div>
+
+                            <div class="svc-inspect-card">
+                              <div class="svc-row-between">
+                                <span class="title-sm">Umgebungsvariablen (Secrets automatisch redigiert)</span>
+                                <z-badge status="neutral">{{ inspectEnvEntries().length }} Einträge</z-badge>
+                              </div>
+                              @if (inspectEnvEntries().length === 0) {
+                                <span class="caption z-muted">Keine Env-Variablen gesetzt.</span>
+                              } @else {
+                                <div class="svc-kv-list">
+                                  @for (kv of inspectEnvEntries(); track kv.key) {
+                                    <div class="svc-kv-item mono-sm">
+                                      <span class="z-subtle">{{ kv.key }}</span>
+                                      <span>{{ kv.value }}</span>
+                                    </div>
+                                  }
+                                </div>
+                              }
+                            </div>
+                          </div>
+                        }
+                      }
+
+                      <!-- Sub-tab 3: Container Stats (CPU/RAM) -->
+                      @if (dockerDetailTab() === 'stats') {
+                        @if (loadingContainerStats() && !containerStats()) {
+                          <p class="body-sm svc-muted-p">Lese Live-Ressourcenverbrauch (docker stats --no-stream)…</p>
+                        } @else if (containerStatsError(); as stErr) {
+                          <z-alert status="danger" icon="error" title="Container-Stats fehlgeschlagen">
+                            {{ stErr }}
+                          </z-alert>
+                        } @else if (containerStats(); as st) {
+                          <z-metrics>
+                            <z-metric
+                              label="CPU-Auslastung"
+                              [value]="st.cpuPerc || '0%'"
+                              sub="Aktueller Snapshot"
+                            />
+                            <z-metric
+                              label="RAM-Nutzung"
+                              [value]="st.memPerc || '0%'"
+                              [sub]="st.memUsage || '—'"
+                            />
+                            <z-metric
+                              label="Netzwerk I/O"
+                              [value]="st.netIO || '—'"
+                              sub="Empfangen / Gesendet"
+                            />
+                            <z-metric
+                              label="Block I/O · PIDs"
+                              [value]="st.pids || '0'"
+                              unit="PIDs"
+                              [sub]="st.blockIO || '—'"
+                            />
+                          </z-metrics>
+                        }
+                      }
+
+                      <!-- Sub-tab 4: Container Exec (Command Runner) -->
+                      @if (dockerDetailTab() === 'exec') {
+                        <div class="z-stack">
+                          <div class="svc-exec-bar">
+                            <z-field
+                              label="Befehl im Container ausführen (nicht-interaktiv)"
+                              for="svc-docker-exec-cmd"
+                              hint="Beispiel: ls -la /app oder printenv (reine interaktive Shells wie sh/bash werden sicher blockiert)"
+                            >
+                              <input
+                                zInput
+                                mono
+                                id="svc-docker-exec-cmd"
+                                name="dockerExecCommand"
+                                placeholder="z. B. ls -la"
+                                [ngModel]="dockerExecCommand()"
+                                (ngModelChange)="dockerExecCommand.set($event)"
+                                (keydown.enter)="runContainerExec()"
+                              />
+                            </z-field>
+                            <button
+                              zBtn="primary"
+                              type="button"
+                              [disabled]="runningContainerExec() || !dockerExecCommand().trim() || !isContainerRunning(activeContainer)"
+                              [loading]="runningContainerExec()"
+                              (click)="runContainerExec()"
+                            >
+                              <z-icon name="terminal" size="sm" />
+                              Ausführen
+                            </button>
+                          </div>
+
+                          <div class="z-cluster">
+                            <span class="caption z-muted">Schnellbefehle:</span>
+                            @for (preset of dockerExecPresets; track preset) {
+                              <button
+                                type="button"
+                                class="svc-dep-chip caption z-mono"
+                                (click)="dockerExecCommand.set(preset)"
+                              >
+                                {{ preset }}
+                              </button>
+                            }
+                          </div>
+
+                          @if (dockerExecError(); as exErr) {
+                            <z-alert status="danger" icon="error" title="Exec fehlgeschlagen">
+                              {{ exErr }}
+                            </z-alert>
+                          }
+
+                          @if (dockerExecResult(); as exRes) {
+                            <div class="z-stack" style="gap: var(--space-2);">
+                              <div class="svc-row-between">
+                                <div class="z-cluster">
+                                  <z-badge [status]="exRes.ok ? 'success' : 'danger'" [dot]="true">
+                                    {{ exRes.ok ? 'Erfolgreich' : 'Fehler' }}
+                                  </z-badge>
+                                  @if (exRes.message) {
+                                    <span class="caption z-muted">{{ exRes.message }}</span>
+                                  }
+                                </div>
+                                <button
+                                  zBtn="ghost"
+                                  size="sm"
+                                  type="button"
+                                  (click)="copyText(exRes.output || '', 'Exec-Ausgabe')"
+                                >
+                                  <z-icon name="content_copy" size="sm" />
+                                  Kopieren
+                                </button>
+                              </div>
+                              <pre class="ops-code-box mono-sm">{{ exRes.output || '(Keine Ausgabe)' }}</pre>
+                            </div>
+                          }
+                        </div>
+                      }
+                    </div>
                   </z-panel>
                 }
               }
@@ -1447,10 +1983,23 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                     Neu scannen
                   </button>
                   <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    title="Schreibt lokale .env-Keys ohne Werte sicher nach .env.example"
+                    [loading]="syncingEnvExample()"
+                    [disabled]="syncingEnv()"
+                    (click)="syncEnvToExample()"
+                  >
+                    <z-icon name="description" size="sm" />
+                    .env.example aktualisieren (Keys ohne Werte)
+                  </button>
+                  <button
                     zBtn="primary"
                     size="sm"
                     type="button"
                     [loading]="syncingEnv()"
+                    [disabled]="syncingEnvExample()"
                     (click)="syncMissingEnvKeys()"
                   >
                     <z-icon name="sync" size="sm" />
@@ -1459,6 +2008,45 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                 </div>
 
                 <div class="z-stack">
+                  @if (workspaceLayers().length > 0) {
+                    <div class="svc-layer-bar">
+                      <z-field
+                        label="Ziel-Layer für Sync / Set / Delete (Multi-Repo)"
+                        for="svc-env-layer"
+                        hint="Bestimmt, in welchem Repo-Verzeichnis .env &amp; .env.example aktualisiert werden."
+                      >
+                        <z-select size="sm">
+                          <select
+                            id="svc-env-layer"
+                            name="selectedEnvLayerId"
+                            aria-label="Ziel-Layer für EnvVault auswählen"
+                            [ngModel]="selectedEnvLayerId()"
+                            (ngModelChange)="selectedEnvLayerId.set($event)"
+                          >
+                            <option value="">Workspace-Root ({{ ws.name }})</option>
+                            @for (layer of workspaceLayers(); track layer.id) {
+                              <option [value]="layer.id">
+                                {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+                              </option>
+                            }
+                          </select>
+                        </z-select>
+                      </z-field>
+
+                      <div class="z-cluster">
+                        <z-badge status="info" [dot]="true">
+                          Aktives Ziel: {{ selectedEnvLayerLabel() }}
+                        </z-badge>
+                        <z-checkbox
+                          [checked]="envFilterBySelectedLayer()"
+                          (checkedChange)="envFilterBySelectedLayer.set($event)"
+                        >
+                          Tabelle auf ausgewählten Layer filtern
+                        </z-checkbox>
+                      </div>
+                    </div>
+                  }
+
                   <div class="svc-env-summary">
                     <div class="z-cluster">
                       <z-badge [status]="hygieneScoreBadge(report.healthScore)" [dot]="true">
@@ -1658,7 +2246,7 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                         <z-field
                           label="Zieldatei (optional)"
                           for="svc-env-target"
-                          hint="Standard: .env im Workspace-Root"
+                          hint="Standard: .env im gewählten Layer/Root"
                         >
                           <input
                             zInput
@@ -1669,6 +2257,27 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                             (ngModelChange)="editEnvTargetFile.set($event)"
                           />
                         </z-field>
+
+                        @if (workspaceLayers().length > 0) {
+                          <z-field label="Ziel-Layer (Multi-Repo)" for="svc-env-edit-layer">
+                            <z-select size="sm">
+                              <select
+                                id="svc-env-edit-layer"
+                                name="editEnvLayerId"
+                                aria-label="Ziel-Layer zum Speichern auswählen"
+                                [ngModel]="editEnvLayerId()"
+                                (ngModelChange)="editEnvLayerId.set($event)"
+                              >
+                                <option value="">Workspace-Root ({{ ws.name }})</option>
+                                @for (layer of workspaceLayers(); track layer.id) {
+                                  <option [value]="layer.id">
+                                    {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+                                  </option>
+                                }
+                              </select>
+                            </z-select>
+                          </z-field>
+                        }
                       </div>
 
                       <div class="z-cluster">
@@ -1751,11 +2360,12 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                             <th>Status</th>
                             <th>Maskierter Wert</th>
                             <th>Quellen</th>
-                            <th>Aktion</th>
+                            <th>Aktionen</th>
                           </tr>
                         </thead>
                         <tbody>
                           @for (v of filteredEnvVars(); track v.key + '-' + (v.layerName || '') + '-' + v.repoPath) {
+                            @let delKeyId = envVarRowKey(v);
                             <tr>
                               <td>
                                 <div class="z-stack" style="gap: var(--space-1);">
@@ -1792,15 +2402,29 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                                 </div>
                               </td>
                               <td>
-                                <button
-                                  zBtn="secondary"
-                                  size="sm"
-                                  type="button"
-                                  (click)="openEnvVarEditor(v)"
-                                >
-                                  <z-icon name="vpn_key" size="sm" />
-                                  Lokal setzen
-                                </button>
+                                <div class="z-cluster">
+                                  <button
+                                    zBtn="secondary"
+                                    size="sm"
+                                    type="button"
+                                    (click)="openEnvVarEditor(v)"
+                                  >
+                                    <z-icon name="vpn_key" size="sm" />
+                                    Lokal setzen
+                                  </button>
+                                  <button
+                                    zBtn="danger"
+                                    size="sm"
+                                    type="button"
+                                    title="Variable aus lokaler .env-Datei entfernen"
+                                    [disabled]="!canDeleteEnvVar(v) || deletingEnvVarKey() === delKeyId"
+                                    [loading]="deletingEnvVarKey() === delKeyId"
+                                    (click)="deleteEnvVariable(v)"
+                                  >
+                                    <z-icon name="delete" size="sm" />
+                                    Variable löschen
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           }
@@ -1820,12 +2444,21 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
 export class ServicesComponent implements OnDestroy {
   readonly state = inject(WorkstationStateService);
   private readonly api = inject(ApiService);
+  private readonly deepApi = inject(DevOpsDeepApiService);
   private readonly toast = inject(ZToast);
   private readonly router = inject(Router);
 
   readonly serviceCategories = SERVICE_CATEGORIES;
+  readonly restartPolicyOptions = RESTART_POLICY_OPTIONS;
   readonly envStatusOptions = ENV_STATUS_OPTIONS;
   readonly dockerTailOptions = DOCKER_LOG_TAIL_OPTIONS;
+  readonly dockerExecPresets = DOCKER_EXEC_PRESETS;
+  readonly dockerDetailTabOptions: readonly ZSegmentOption[] = [
+    { value: 'logs', label: 'Logs' },
+    { value: 'inspect', label: 'Inspect' },
+    { value: 'stats', label: 'Stats (CPU/RAM)' },
+    { value: 'exec', label: 'Exec (Befehl)' },
+  ];
 
   // Navigation
   readonly activeTab = signal<ServicesHubTab>('services');
@@ -1856,6 +2489,9 @@ export class ServicesComponent implements OnDestroy {
   readonly newSvcPort = signal<string>('');
   readonly newSvcHealthUrl = signal<string>('');
   readonly newSvcWorkingDir = signal<string>('');
+  readonly newSvcRestartPolicy = signal<ServiceRestartPolicy>('never');
+  readonly newSvcMaxRestarts = signal<string>('3');
+  readonly newSvcDependsOn = signal<string>('');
   readonly creatingService = signal<boolean>(false);
 
   // Tab 2: Docker & Compose
@@ -1863,23 +2499,39 @@ export class ServicesComponent implements OnDestroy {
   readonly loadingDocker = signal<boolean>(false);
   readonly dockerError = signal<string>('');
   readonly busyStackPath = signal<string>('');
-  readonly busyStackAction = signal<'up' | 'down' | 'restart' | ''>('');
+  readonly busyStackAction = signal<DockerComposeAction | ''>('');
   readonly busyContainerId = signal<string>('');
-  readonly busyContainerAction = signal<'start' | 'stop' | 'restart' | ''>('');
+  readonly busyContainerAction = signal<'start' | 'stop' | 'restart' | 'rm' | ''>('');
+  readonly dockerRemoveForce = signal<boolean>(false);
   readonly lastDockerAction = signal<DockerActionResult | null>(null);
   readonly selectedContainer = signal<DockerContainerInfo | null>(null);
+  readonly dockerDetailTab = signal<DockerDetailTab>('logs');
   readonly containerLogs = signal<string>('');
   readonly loadingContainerLogs = signal<boolean>(false);
   readonly dockerLogTail = signal<number>(120);
+  readonly containerInspect = signal<DockerContainerInspect | null>(null);
+  readonly loadingContainerInspect = signal<boolean>(false);
+  readonly containerInspectError = signal<string>('');
+  readonly containerStats = signal<DockerContainerStats | null>(null);
+  readonly loadingContainerStats = signal<boolean>(false);
+  readonly containerStatsError = signal<string>('');
+  readonly dockerExecCommand = signal<string>('ls -la');
+  readonly runningContainerExec = signal<boolean>(false);
+  readonly dockerExecError = signal<string>('');
+  readonly dockerExecResult = signal<DockerActionResult | null>(null);
 
   // Tab 3: .env & Secret Hygiene
   readonly envReport = signal<EnvVaultReport | null>(null);
   readonly loadingEnv = signal<boolean>(false);
   readonly envError = signal<string>('');
   readonly syncingEnv = signal<boolean>(false);
+  readonly syncingEnvExample = signal<boolean>(false);
   readonly lastEnvSync = signal<EnvVaultSyncResult | null>(null);
   readonly envSearchQuery = signal<string>('');
   readonly envStatusFilter = signal<EnvStatusFilter>('all');
+  readonly selectedEnvLayerId = signal<string>('');
+  readonly envFilterBySelectedLayer = signal<boolean>(false);
+  readonly deletingEnvVarKey = signal<string>('');
 
   // Inline "Lokal setzen" Form
   readonly editingEnvVar = signal<boolean>(false);
@@ -1887,14 +2539,27 @@ export class ServicesComponent implements OnDestroy {
   readonly editEnvKey = signal<string>('');
   readonly editEnvValue = signal<string>('');
   readonly editEnvTargetFile = signal<string>('');
+  readonly editEnvLayerId = signal<string>('');
   readonly editEnvForceSecret = signal<boolean>(false);
   readonly savingEnvVar = signal<boolean>(false);
 
   private workspaceEpoch = 0;
   private logPollTimer: ReturnType<typeof setInterval> | null = null;
+  private pollInFlight = false;
+  private servicesLoadInFlight = false;
+  private logsLoadInFlight = false;
   private readonly numberFmt = new Intl.NumberFormat('de-DE');
 
+  private readonly onVisibilityChange = (): void => {
+    if (typeof document !== 'undefined' && !document.hidden) {
+      if (this.autoRefreshLogs() && this.activeTab() === 'services' && this.selectedServiceId()) {
+        void this.runPollTick();
+      }
+    }
+  };
+
   // Computed KPIs & Collections
+  readonly workspaceLayers = computed(() => this.state.selectedWorkspace()?.layers ?? []);
   readonly serviceList = computed<ServiceRuntime[]>(() => this.servicesSnapshot()?.services ?? []);
   readonly trackedPorts = computed<PortInfo[]>(() => this.servicesSnapshot()?.ports ?? []);
 
@@ -1973,6 +2638,23 @@ export class ServicesComponent implements OnDestroy {
     return this.serviceList().find((s) => s.spec.id === id) ?? null;
   });
 
+  readonly inspectEnvEntries = computed<{ key: string; value: string }[]>(() => {
+    const envMap = this.containerInspect()?.env;
+    if (!envMap) return [];
+    return Object.entries(envMap)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, value]) => ({ key, value }));
+  });
+
+  readonly selectedEnvLayerLabel = computed<string>(() => {
+    const lid = this.selectedEnvLayerId();
+    if (!lid) {
+      return `Workspace-Root (${this.state.selectedWorkspace()?.name ?? '.'})`;
+    }
+    const layer = this.workspaceLayers().find((l) => l.id === lid);
+    return layer ? `${layer.name}${layer.role ? ' (' + layer.role + ')' : ''}` : lid;
+  });
+
   readonly filteredServiceLogs = computed<ServiceLogLine[]>(() => {
     const lines = this.serviceLogs();
     const query = this.logSearchQuery().trim().toLowerCase();
@@ -1999,8 +2681,26 @@ export class ServicesComponent implements OnDestroy {
     const vars = this.envReport()?.variables ?? [];
     const query = this.envSearchQuery().trim().toLowerCase();
     const statusFilter = this.envStatusFilter();
+    const filterByLayer = this.envFilterBySelectedLayer();
+    const selectedLayerId = this.selectedEnvLayerId();
+    const selectedLayer = selectedLayerId
+      ? this.workspaceLayers().find((l) => l.id === selectedLayerId)
+      : null;
 
     return vars.filter((v) => {
+      if (filterByLayer && this.workspaceLayers().length > 0) {
+        if (!selectedLayerId) {
+          if (v.layerName && v.layerName.trim() !== '') return false;
+        } else if (selectedLayer) {
+          const entryLayer = (v.layerName ?? '').trim().toLowerCase();
+          if (
+            entryLayer !== selectedLayer.name.trim().toLowerCase() &&
+            entryLayer !== selectedLayer.id.trim().toLowerCase()
+          ) {
+            return false;
+          }
+        }
+      }
       if (statusFilter !== 'all' && v.status !== statusFilter) return false;
       if (!query) return true;
       if (v.key.toLowerCase().includes(query)) return true;
@@ -2020,6 +2720,10 @@ export class ServicesComponent implements OnDestroy {
   private lastWorkspaceId: string | null = null;
 
   constructor() {
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onVisibilityChange);
+    }
+
     effect(() => {
       const wsId = this.state.selectedWorkspaceIdResolved();
       if (wsId === this.lastWorkspaceId) return;
@@ -2039,12 +2743,21 @@ export class ServicesComponent implements OnDestroy {
         this.lastDockerAction.set(null);
         this.selectedContainer.set(null);
         this.containerLogs.set('');
+        this.containerInspect.set(null);
+        this.containerInspectError.set('');
+        this.containerStats.set(null);
+        this.containerStatsError.set('');
+        this.dockerExecResult.set(null);
+        this.dockerExecError.set('');
 
         this.envReport.set(null);
         this.envError.set('');
         this.lastEnvSync.set(null);
+        this.selectedEnvLayerId.set('');
+        this.envFilterBySelectedLayer.set(false);
         this.editingEnvVar.set(false);
         this.editEnvValue.set('');
+        this.editEnvLayerId.set('');
 
         if (wsId) {
           void this.refreshAll();
@@ -2055,6 +2768,9 @@ export class ServicesComponent implements OnDestroy {
 
   ngOnDestroy(): void {
     this.stopLogPolling();
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    }
   }
 
   // --- Global Actions ---
@@ -2092,8 +2808,10 @@ export class ServicesComponent implements OnDestroy {
   async loadServices(silent = false): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
+    if (silent && this.servicesLoadInFlight) return;
 
     const epoch = this.workspaceEpoch;
+    this.servicesLoadInFlight = true;
     if (!silent) {
       this.loadingServices.set(true);
     }
@@ -2126,6 +2844,7 @@ export class ServicesComponent implements OnDestroy {
         this.toast.error(msg);
       }
     } finally {
+      this.servicesLoadInFlight = false;
       if (!silent && epoch === this.workspaceEpoch) {
         this.loadingServices.set(false);
       }
@@ -2224,8 +2943,10 @@ export class ServicesComponent implements OnDestroy {
   async loadServiceLogs(serviceId: string, silent = false): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws || !serviceId) return;
+    if (silent && this.logsLoadInFlight) return;
 
     const epoch = this.workspaceEpoch;
+    this.logsLoadInFlight = true;
     if (!silent) {
       this.loadingLogs.set(true);
     }
@@ -2238,6 +2959,7 @@ export class ServicesComponent implements OnDestroy {
         this.toast.error(extractError(err, 'Service-Logs konnten nicht geladen werden.'));
       }
     } finally {
+      this.logsLoadInFlight = false;
       if (!silent && epoch === this.workspaceEpoch) {
         this.loadingLogs.set(false);
       }
@@ -2249,19 +2971,34 @@ export class ServicesComponent implements OnDestroy {
     this.syncLogPolling();
   }
 
+  private async runPollTick(): Promise<void> {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (this.pollInFlight) return;
+
+    const selId = this.selectedServiceId();
+    if (!selId || !this.state.selectedWorkspace() || this.activeTab() !== 'services') {
+      this.stopLogPolling();
+      return;
+    }
+
+    this.pollInFlight = true;
+    try {
+      await Promise.allSettled([
+        this.loadServiceLogs(selId, true),
+        this.loadServices(true),
+      ]);
+    } finally {
+      this.pollInFlight = false;
+    }
+  }
+
   private syncLogPolling(): void {
     this.stopLogPolling();
     if (!this.autoRefreshLogs() || this.activeTab() !== 'services' || !this.selectedServiceId()) {
       return;
     }
     this.logPollTimer = setInterval(() => {
-      const selId = this.selectedServiceId();
-      if (!selId || !this.state.selectedWorkspace() || this.activeTab() !== 'services') {
-        this.stopLogPolling();
-        return;
-      }
-      void this.loadServiceLogs(selId, true);
-      void this.loadServices(true);
+      void this.runPollTick();
     }, 2500);
   }
 
@@ -2313,6 +3050,19 @@ export class ServicesComponent implements OnDestroy {
     await this.debugWithAI(svc, parts.join('\n\n'));
   }
 
+  onRestartPolicyChange(val: string): void {
+    if (val === 'never' || val === 'on-failure' || val === 'always') {
+      this.newSvcRestartPolicy.set(val);
+    }
+  }
+
+  appendDependsOn(serviceId: string): void {
+    const existing = this.parseCsv(this.newSvcDependsOn());
+    if (!existing.includes(serviceId)) {
+      this.newSvcDependsOn.set([...existing, serviceId].join(', '));
+    }
+  }
+
   async submitCustomService(): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
@@ -2335,18 +3085,34 @@ export class ServicesComponent implements OnDestroy {
       port = parsed;
     }
 
-    const payload: CreateServiceRequest = {
+    const rawMaxRestarts = String(this.newSvcMaxRestarts() ?? '').trim();
+    let maxRestarts: number | undefined;
+    if (rawMaxRestarts !== '') {
+      const parsedMax = Number.parseInt(rawMaxRestarts, 10);
+      if (!Number.isFinite(parsedMax) || parsedMax < 0 || parsedMax > 100) {
+        this.toast.warning('Max. Neustarts muss zwischen 0 und 100 liegen.');
+        return;
+      }
+      maxRestarts = parsedMax;
+    }
+
+    const dependsOn = this.parseCsv(this.newSvcDependsOn());
+
+    const payload: DeepCreateServiceRequest = {
       name,
       category: this.newSvcCategory() || 'custom',
       command,
       port,
       healthUrl: this.newSvcHealthUrl().trim() || undefined,
       workingDir: this.newSvcWorkingDir().trim() || undefined,
+      restartPolicy: this.newSvcRestartPolicy(),
+      maxRestarts,
+      dependsOn: dependsOn.length > 0 ? dependsOn : undefined,
     };
 
     this.creatingService.set(true);
     try {
-      const res = await this.api.createService(ws.id, payload);
+      const res = await this.deepApi.createService(ws.id, payload);
       this.toast.success(`Service „${res.service.spec.name}“ erfolgreich angelegt.`);
       this.resetCustomServiceForm();
       await this.loadServices(true);
@@ -2366,6 +3132,25 @@ export class ServicesComponent implements OnDestroy {
     this.newSvcPort.set('');
     this.newSvcHealthUrl.set('');
     this.newSvcWorkingDir.set('');
+    this.newSvcRestartPolicy.set('never');
+    this.newSvcMaxRestarts.set('3');
+    this.newSvcDependsOn.set('');
+  }
+
+  serviceRestartCount(svc: ServiceRuntime): number {
+    return (svc as DeepServiceRuntime).restartCount ?? 0;
+  }
+
+  serviceRestartPolicy(svc: ServiceRuntime): string {
+    return ((svc as DeepServiceRuntime).spec.restartPolicy ?? '').trim();
+  }
+
+  serviceMaxRestarts(svc: ServiceRuntime): number {
+    return (svc as DeepServiceRuntime).spec.maxRestarts ?? 0;
+  }
+
+  serviceDependsOn(svc: ServiceRuntime): string[] {
+    return (svc as DeepServiceRuntime).spec.dependsOn ?? [];
   }
 
   // --- Tab 2: Docker & Compose ---
@@ -2404,25 +3189,30 @@ export class ServicesComponent implements OnDestroy {
     }
   }
 
-  async runComposeAction(stack: ComposeStackInfo, action: 'up' | 'down' | 'restart'): Promise<void> {
+  async runComposeAction(stack: ComposeStackInfo, action: DockerComposeAction): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
 
     this.busyStackPath.set(stack.filePath);
     this.busyStackAction.set(action);
     try {
-      const res = await this.api.controlComposeStack(ws.id, {
+      const res = await this.deepApi.composeAction(ws.id, {
         filePath: stack.filePath,
         action,
       });
       this.lastDockerAction.set(res);
       if (res.ok) {
-        this.toast.success(`Compose-Stack „${stack.name}“: ${action.toUpperCase()} erfolgreich.`);
+        const label = action === 'down_volumes' ? 'DOWN (-v)' : action.toUpperCase();
+        this.toast.success(`Compose-Stack „${stack.name}“: ${label} erfolgreich.`);
       } else {
         this.toast.warning(res.message || `Compose-Aktion „${action}“ meldete Fehler.`);
       }
       await this.loadDocker(true);
     } catch (err: unknown) {
+      const errObj = err as { error?: { result?: DockerActionResult } };
+      if (errObj?.error?.result) {
+        this.lastDockerAction.set(errObj.error.result);
+      }
       this.toast.error(extractError(err, `Compose-Aktion „${action}“ fehlgeschlagen.`));
     } finally {
       this.busyStackPath.set('');
@@ -2460,15 +3250,85 @@ export class ServicesComponent implements OnDestroy {
     }
   }
 
-  openContainerLogs(container: DockerContainerInfo): void {
+  async removeDockerContainer(container: DockerContainerInfo): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+
+    const force = this.dockerRemoveForce();
+    this.busyContainerId.set(container.id);
+    this.busyContainerAction.set('rm');
+    try {
+      const res = await this.deepApi.removeContainer(ws.id, container.id, force);
+      this.lastDockerAction.set(res);
+      if (this.selectedContainer()?.id === container.id) {
+        this.closeContainerLogs();
+      }
+      this.toast.success(
+        `Container „${container.name}“ entfernt${force ? ' (Force)' : ''}.`,
+      );
+      await this.loadDocker(true);
+    } catch (err: unknown) {
+      const errObj = err as { error?: { result?: DockerActionResult } };
+      if (errObj?.error?.result) {
+        this.lastDockerAction.set(errObj.error.result);
+      }
+      this.toast.error(
+        extractError(
+          err,
+          `Container „${container.name}“ konnte nicht entfernt werden (evtl. Force (-f) aktivieren).`,
+        ),
+      );
+    } finally {
+      this.busyContainerId.set('');
+      this.busyContainerAction.set('');
+    }
+  }
+
+  openContainerDetail(container: DockerContainerInfo, tab: DockerDetailTab): void {
+    const switchingContainer = this.selectedContainer()?.id !== container.id;
     this.selectedContainer.set(container);
-    this.containerLogs.set('');
-    void this.loadContainerLogs(container);
+    this.dockerDetailTab.set(tab);
+    if (switchingContainer) {
+      this.containerLogs.set('');
+      this.containerInspect.set(null);
+      this.containerInspectError.set('');
+      this.containerStats.set(null);
+      this.containerStatsError.set('');
+      this.dockerExecResult.set(null);
+      this.dockerExecError.set('');
+    }
+    if (tab === 'logs') {
+      void this.loadContainerLogs(container);
+    } else if (tab === 'inspect') {
+      void this.loadContainerInspect(container);
+    } else if (tab === 'stats') {
+      void this.loadContainerStats(container);
+    }
+  }
+
+  onDockerDetailTabChange(value: string): void {
+    if (value !== 'logs' && value !== 'inspect' && value !== 'stats' && value !== 'exec') return;
+    this.dockerDetailTab.set(value);
+    const active = this.selectedContainer();
+    if (!active) return;
+    if (value === 'logs' && !this.containerLogs()) {
+      void this.loadContainerLogs(active);
+    } else if (value === 'inspect' && !this.containerInspect()) {
+      void this.loadContainerInspect(active);
+    } else if (value === 'stats' && !this.containerStats()) {
+      void this.loadContainerStats(active);
+    }
   }
 
   closeContainerLogs(): void {
     this.selectedContainer.set(null);
     this.containerLogs.set('');
+    this.containerInspect.set(null);
+    this.containerInspectError.set('');
+    this.containerStats.set(null);
+    this.containerStatsError.set('');
+    this.dockerExecResult.set(null);
+    this.dockerExecError.set('');
   }
 
   onDockerTailChange(tail: number): void {
@@ -2493,6 +3353,94 @@ export class ServicesComponent implements OnDestroy {
       this.toast.error(extractError(err, `Logs für Container „${container.name}“ konnten nicht geladen werden.`));
     } finally {
       this.loadingContainerLogs.set(false);
+    }
+  }
+
+  async loadContainerInspect(container: DockerContainerInfo): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+
+    this.loadingContainerInspect.set(true);
+    this.containerInspectError.set('');
+    try {
+      const info = await this.deepApi.inspectContainer(ws.id, container.id);
+      if (this.selectedContainer()?.id === container.id) {
+        this.containerInspect.set(info);
+      }
+    } catch (err: unknown) {
+      const msg = extractError(err, `Container „${container.name}“ konnte nicht inspiziert werden.`);
+      if (this.selectedContainer()?.id === container.id) {
+        this.containerInspectError.set(msg);
+      }
+      this.toast.error(msg);
+    } finally {
+      this.loadingContainerInspect.set(false);
+    }
+  }
+
+  async loadContainerStats(container: DockerContainerInfo): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+
+    this.loadingContainerStats.set(true);
+    this.containerStatsError.set('');
+    try {
+      const stats = await this.deepApi.containerStats(ws.id, container.id);
+      if (this.selectedContainer()?.id === container.id) {
+        this.containerStats.set(stats);
+      }
+    } catch (err: unknown) {
+      const msg = extractError(err, `Stats für Container „${container.name}“ konnten nicht geladen werden.`);
+      if (this.selectedContainer()?.id === container.id) {
+        this.containerStatsError.set(msg);
+      }
+      this.toast.error(msg);
+    } finally {
+      this.loadingContainerStats.set(false);
+    }
+  }
+
+  async runContainerExec(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    const container = this.selectedContainer();
+    if (!ws || !container || this.runningContainerExec()) return;
+
+    const argv = this.tokenizeCommand(this.dockerExecCommand());
+    if (argv.length === 0) {
+      this.toast.warning('Bitte gib einen Befehl für docker exec ein.');
+      return;
+    }
+
+    this.runningContainerExec.set(true);
+    this.dockerExecError.set('');
+    try {
+      const res = await this.deepApi.execContainer(ws.id, container.id, argv);
+      if (this.selectedContainer()?.id === container.id) {
+        this.dockerExecResult.set(res);
+      }
+      if (res.ok) {
+        this.toast.success(`Befehl in „${container.name}“ ausgeführt.`);
+      } else {
+        this.toast.warning(res.message || 'Container-Exec meldete einen Fehler.');
+      }
+    } catch (err: unknown) {
+      const errObj = err as { error?: { result?: DockerActionResult } };
+      if (errObj?.error?.result && this.selectedContainer()?.id === container.id) {
+        this.dockerExecResult.set(errObj.error.result);
+      }
+      const msg = extractError(err, 'Container-Exec fehlgeschlagen.');
+      this.dockerExecError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.runningContainerExec.set(false);
+    }
+  }
+
+  formatInspectJson(ins: DockerContainerInspect): string {
+    try {
+      return JSON.stringify(ins, null, 2);
+    } catch {
+      return '';
     }
   }
 
@@ -2530,9 +3478,10 @@ export class ServicesComponent implements OnDestroy {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
 
+    const layerId = this.selectedEnvLayerId().trim() || undefined;
     this.syncingEnv.set(true);
     try {
-      const res = await this.api.syncEnvVault(ws.id, { ensureGitIgnore: true });
+      const res = await this.deepApi.syncEnvLayer(ws.id, layerId, { ensureGitIgnore: true });
       this.lastEnvSync.set(res);
       this.toast.success(
         res.message ||
@@ -2546,13 +3495,41 @@ export class ServicesComponent implements OnDestroy {
     }
   }
 
+  async syncEnvToExample(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+
+    const layerId = this.selectedEnvLayerId().trim() || undefined;
+    this.syncingEnvExample.set(true);
+    try {
+      const res = await this.deepApi.syncToExample(ws.id, layerId);
+      if (res.report) {
+        this.envReport.set(res.report);
+      } else {
+        await this.loadEnvReport(true);
+      }
+      if (res.result) {
+        this.lastEnvSync.set(res.result);
+      }
+      this.toast.success(
+        res.message ||
+          `.env.example aktualisiert (${(res.addedKeys ?? []).length} neue Keys ohne Werte).`,
+      );
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, '.env.example konnte nicht aktualisiert werden.'));
+    } finally {
+      this.syncingEnvExample.set(false);
+    }
+  }
+
   openEnvVarEditor(entry: EnvVarEntry): void {
     this.editingEnvVar.set(true);
     this.editingEnvIsCustomKey.set(false);
     this.editEnvKey.set(entry.key);
     this.editEnvValue.set('');
     this.editEnvForceSecret.set(entry.isSecret);
-    this.editEnvTargetFile.set('');
+    this.editEnvTargetFile.set(this.pickEnvFileForEntry(entry));
+    this.editEnvLayerId.set(this.resolveLayerIdForEntry(entry));
   }
 
   openNewEnvVarEditor(): void {
@@ -2562,6 +3539,7 @@ export class ServicesComponent implements OnDestroy {
     this.editEnvValue.set('');
     this.editEnvForceSecret.set(false);
     this.editEnvTargetFile.set('');
+    this.editEnvLayerId.set(this.selectedEnvLayerId());
   }
 
   onEditEnvKeyChange(value: string): void {
@@ -2574,6 +3552,7 @@ export class ServicesComponent implements OnDestroy {
     this.editEnvValue.set('');
     this.editEnvForceSecret.set(false);
     this.editEnvTargetFile.set('');
+    this.editEnvLayerId.set('');
   }
 
   async saveEnvVar(): Promise<void> {
@@ -2583,6 +3562,7 @@ export class ServicesComponent implements OnDestroy {
     const key = this.editEnvKey().trim();
     const value = this.editEnvValue();
     const targetFile = this.editEnvTargetFile().trim() || undefined;
+    const layerId = this.editEnvLayerId().trim() || undefined;
 
     if (!key) {
       this.toast.warning('Bitte einen gültigen Variablen-Key angeben.');
@@ -2591,20 +3571,110 @@ export class ServicesComponent implements OnDestroy {
 
     this.savingEnvVar.set(true);
     try {
-      const res = await this.api.setEnvVaultVariable(ws.id, {
+      const res = await this.deepApi.setEnvLayer(ws.id, {
+        layerId,
         key,
         value,
         targetFile,
       });
       this.editEnvValue.set('');
       this.editingEnvVar.set(false);
-      this.toast.success(`Variable „${res.key}“ lokal in ${res.targetFile} gespeichert (Wert maskiert).`);
+      this.toast.success(
+        `Variable „${res.key}“ lokal in ${res.targetFile}${res.layerId ? ' (' + res.layerId + ')' : ''} gespeichert (Wert maskiert).`,
+      );
       await this.loadEnvReport(true);
     } catch (err: unknown) {
       this.toast.error(extractError(err, `Variable „${key}“ konnte nicht gespeichert werden.`));
     } finally {
       this.savingEnvVar.set(false);
     }
+  }
+
+  envVarRowKey(v: EnvVarEntry): string {
+    return `${v.key}::${v.layerName ?? ''}::${v.repoPath ?? ''}`;
+  }
+
+  canDeleteEnvVar(v: EnvVarEntry): boolean {
+    if (v.status === 'missing' || v.status === 'process_only') return false;
+    return this.pickEnvFileForEntry(v) !== '';
+  }
+
+  async deleteEnvVariable(v: EnvVarEntry): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+
+    const rowKey = this.envVarRowKey(v);
+    const fileName = this.pickEnvFileForEntry(v) || '.env';
+    const layerId = this.resolveLayerIdForEntry(v) || undefined;
+
+    this.deletingEnvVarKey.set(rowKey);
+    try {
+      const res = await this.deepApi.deleteEnvVar(ws.id, {
+        layerId,
+        fileName,
+        key: v.key,
+      });
+      if (res.report) {
+        this.envReport.set(res.report);
+      } else {
+        await this.loadEnvReport(true);
+      }
+      this.toast.success(
+        `Variable „${res.key}“ aus ${res.fileName}${res.layerId ? ' (' + res.layerId + ')' : ''} gelöscht.`,
+      );
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, `Variable „${v.key}“ konnte nicht gelöscht werden.`));
+    } finally {
+      this.deletingEnvVarKey.set('');
+    }
+  }
+
+  private resolveLayerIdForEntry(entry: EnvVarEntry): string {
+    const layers = this.workspaceLayers();
+    if (layers.length === 0) return '';
+    const name = (entry.layerName ?? '').trim().toLowerCase();
+    if (name) {
+      const byName = layers.find(
+        (l) => l.name.trim().toLowerCase() === name || l.id.trim().toLowerCase() === name,
+      );
+      if (byName) return byName.id;
+    }
+    return this.selectedEnvLayerId();
+  }
+
+  private pickEnvFileForEntry(entry: EnvVarEntry): string {
+    for (const def of entry.definedIn ?? []) {
+      const trimmed = def.trim();
+      if (!trimmed || trimmed === 'process') continue;
+      const lower = trimmed.toLowerCase();
+      if (lower.endsWith('.example') || lower.endsWith('.sample') || lower.endsWith('.template')) {
+        continue;
+      }
+      return trimmed;
+    }
+    return entry.status === 'present' || entry.status === 'empty' || entry.status === 'extra'
+      ? '.env'
+      : '';
+  }
+
+  private parseCsv(raw: string): string[] {
+    return raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+  }
+
+  private tokenizeCommand(raw: string): string[] {
+    const out: string[] = [];
+    const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(raw)) !== null) {
+      const token = match[1] ?? match[2] ?? match[3] ?? '';
+      if (token.length > 0) {
+        out.push(token);
+      }
+    }
+    return out;
   }
 
   // --- Display & Formatting Helpers ---

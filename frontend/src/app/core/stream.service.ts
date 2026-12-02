@@ -1,9 +1,12 @@
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
+import { NavigationEnd, Router } from '@angular/router';
+import { filter } from 'rxjs';
 import { ApiService } from './api.service';
 import { AuthService } from './auth.service';
 import { NotificationsService } from './notifications.service';
 import {
   BusEvent,
+  EventType,
   PipelineRun,
   ProviderStatus,
   SystemInfo,
@@ -12,6 +15,22 @@ import {
   UsageSummary,
   Workspace,
 } from './models';
+
+const WS_STORAGE_KEY = 'zenit.selectedWorkspaceId';
+const RECONNECT_BACKOFF_MS = [2000, 4000, 8000, 16000, 30000] as const;
+const WS_FAILURES_BEFORE_SSE = 3;
+const EVENT_REFRESH_DEBOUNCE_MS = 500;
+const SSE_EVENT_TYPES: readonly (EventType | 'message')[] = [
+  'chat',
+  'task',
+  'handoff',
+  'tool_call',
+  'stdout',
+  'stderr',
+  'error',
+  'metric',
+  'message',
+];
 
 function workspacesStructurallyEqual(a: Workspace | null, b: Workspace | null): boolean {
   if (a === b) return true;
@@ -24,10 +43,11 @@ export class WorkstationStateService {
   private readonly api = inject(ApiService);
   private readonly auth = inject(AuthService);
   private readonly notifications = inject(NotificationsService);
+  private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly workspaces = signal<Workspace[]>([]);
-  readonly selectedWorkspaceId = signal<string>('');
+  readonly selectedWorkspaceId = signal<string>(this.readInitialWorkspaceId());
   readonly providers = signal<ProviderStatus[]>([]);
   readonly activeProvider = signal<string>('claude-code');
   readonly systemInfo = signal<SystemInfo | null>(null);
@@ -37,6 +57,9 @@ export class WorkstationStateService {
   readonly eventsByWorkspace = signal<Record<string, BusEvent[]>>({});
   readonly pipelineRunsByWorkspace = signal<Record<string, PipelineRun[]>>({});
   readonly wsConnected = signal<boolean>(false);
+  readonly streamMode = signal<'disconnected' | 'ws' | 'sse'>('disconnected');
+  readonly lastEventTick = signal<number>(0);
+  readonly lastEvent = signal<BusEvent | null>(null);
 
   readonly selectedWorkspace = computed<Workspace | null>(
     () => {
@@ -72,10 +95,21 @@ export class WorkstationStateService {
   });
 
   private ws: WebSocket | null = null;
+  private eventSource: EventSource | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private workspacesDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private telemetryDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private pollingActive = false;
+  private disconnected = false;
+  private reconnectAttempt = 0;
+  private consecutiveWsFailures = 0;
+  private consecutiveSseFailures = 0;
+  private hasConnectedOnce = false;
+  private loadedInitialWorkspaceId = '';
   private lastWorkspacesJson = '';
+  private visibilityListenerAttached = false;
+
   private readonly onVisibilityChange = (): void => {
     if (!this.pollingActive) return;
     if (document.hidden) {
@@ -88,22 +122,51 @@ export class WorkstationStateService {
       this.startPollingTimer();
     }
   };
-  private visibilityListenerAttached = false;
 
   constructor() {
+    const unsubUnauthorized = this.auth.onUnauthorized(() => {
+      this.disconnect();
+    });
+
+    const routerSub = this.router.events
+      .pipe(filter((ev): ev is NavigationEnd => ev instanceof NavigationEnd))
+      .subscribe(() => {
+        const urlWs = this.readWorkspaceQueryParam();
+        if (!urlWs || urlWs === this.selectedWorkspaceId()) return;
+        const list = this.workspaces();
+        if (list.length === 0 || list.some((w) => w.id === urlWs)) {
+          this.selectWorkspace(urlWs, false);
+        }
+      });
+
     this.destroyRef.onDestroy(() => {
+      unsubUnauthorized();
+      routerSub.unsubscribe();
       this.disconnect();
     });
   }
 
   async init(): Promise<void> {
+    this.disconnected = false;
+    this.reconnectAttempt = 0;
+    this.consecutiveWsFailures = 0;
+    this.consecutiveSseFailures = 0;
+    this.hasConnectedOnce = false;
+
+    const initialId = this.readInitialWorkspaceId();
+    if (initialId) {
+      this.selectedWorkspaceId.set(initialId);
+    }
+
     await this.refreshAll();
     void this.refreshUpdateStatus();
-    this.connectStream();
-    this.pollingActive = true;
-    this.attachVisibilityListener();
-    if (!document.hidden) {
-      this.startPollingTimer();
+    if (this.auth.authenticated() && !this.disconnected) {
+      this.connectStream();
+      this.pollingActive = true;
+      this.attachVisibilityListener();
+      if (typeof document === 'undefined' || !document.hidden) {
+        this.startPollingTimer();
+      }
     }
   }
 
@@ -139,6 +202,24 @@ export class WorkstationStateService {
     }
   }
 
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private clearDebounceTimers(): void {
+    if (this.workspacesDebounceTimer) {
+      clearTimeout(this.workspacesDebounceTimer);
+      this.workspacesDebounceTimer = null;
+    }
+    if (this.telemetryDebounceTimer) {
+      clearTimeout(this.telemetryDebounceTimer);
+      this.telemetryDebounceTimer = null;
+    }
+  }
+
   async refreshUpdateStatus(): Promise<UpdateCheckResult | null> {
     try {
       const res = await this.api.checkUpdate();
@@ -150,18 +231,40 @@ export class WorkstationStateService {
   }
 
   disconnect(): void {
+    this.disconnected = true;
     this.pollingActive = false;
     this.detachVisibilityListener();
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
+    this.clearReconnectTimer();
+    this.clearDebounceTimers();
     this.stopPollingTimer();
-    if (this.ws) {
-      this.ws.close();
-      this.ws = null;
-    }
+    this.closeSocket();
+    this.closeEventSource();
     this.wsConnected.set(false);
+    this.streamMode.set('disconnected');
+  }
+
+  private closeSocket(): void {
+    const socket = this.ws;
+    this.ws = null;
+    if (socket) {
+      try {
+        socket.close();
+      } catch {
+        // ignore close errors on already-closed sockets
+      }
+    }
+  }
+
+  private closeEventSource(): void {
+    const es = this.eventSource;
+    this.eventSource = null;
+    if (es) {
+      try {
+        es.close();
+      } catch {
+        // ignore close errors
+      }
+    }
   }
 
   async refreshAll(): Promise<void> {
@@ -205,11 +308,31 @@ export class WorkstationStateService {
       if (serialized !== this.lastWorkspacesJson) {
         this.lastWorkspacesJson = serialized;
         this.workspaces.set(list);
+        this.pruneDeletedWorkspaces(new Set(list.map((w) => w.id)));
       }
+
+      if (list.length === 0) {
+        this.selectedWorkspaceId.set('');
+        this.loadedInitialWorkspaceId = '';
+        return;
+      }
+
       const current = this.selectedWorkspaceId();
-      if (list.length > 0 && (!current || !list.some((w) => w.id === current))) {
-        this.selectWorkspace(list[0].id);
+      if (current && list.some((w) => w.id === current)) {
+        if (this.loadedInitialWorkspaceId !== current) {
+          this.loadedInitialWorkspaceId = current;
+          this.persistWorkspaceId(current);
+          this.syncWorkspaceQueryParam(current);
+          void this.loadWorkspaceHistory(current);
+          void this.loadPipelineRuns(current);
+        }
+        return;
       }
+
+      const preferred = this.readInitialWorkspaceId();
+      const targetId =
+        preferred && list.some((w) => w.id === preferred) ? preferred : list[0].id;
+      this.selectWorkspace(targetId);
     } catch {
       // ignore
     }
@@ -228,10 +351,18 @@ export class WorkstationStateService {
     }
   }
 
-  selectWorkspace(id: string): void {
-    this.selectedWorkspaceId.set(id);
-    void this.loadWorkspaceHistory(id);
-    void this.loadPipelineRuns(id);
+  selectWorkspace(id: string, syncUrl = true): void {
+    const cleanId = id.trim();
+    this.selectedWorkspaceId.set(cleanId);
+    this.loadedInitialWorkspaceId = cleanId;
+    this.persistWorkspaceId(cleanId);
+    if (syncUrl) {
+      this.syncWorkspaceQueryParam(cleanId);
+    }
+    if (cleanId) {
+      void this.loadWorkspaceHistory(cleanId);
+      void this.loadPipelineRuns(cleanId);
+    }
   }
 
   async loadPipelineRuns(workspaceId: string): Promise<void> {
@@ -278,35 +409,262 @@ export class WorkstationStateService {
     }
   }
 
-  private connectStream(): void {
-    if (this.ws) {
-      this.ws.close();
-      this.ws = null;
+  private scheduleWorkspacesRefresh(): void {
+    if (this.workspacesDebounceTimer) {
+      clearTimeout(this.workspacesDebounceTimer);
     }
+    this.workspacesDebounceTimer = setTimeout(() => {
+      this.workspacesDebounceTimer = null;
+      if (this.auth.authenticated() && !this.disconnected) {
+        void this.refreshWorkspaces();
+      }
+    }, EVENT_REFRESH_DEBOUNCE_MS);
+  }
+
+  private scheduleTelemetryRefresh(): void {
+    if (this.telemetryDebounceTimer) {
+      clearTimeout(this.telemetryDebounceTimer);
+    }
+    this.telemetryDebounceTimer = setTimeout(() => {
+      this.telemetryDebounceTimer = null;
+      if (this.auth.authenticated() && !this.disconnected) {
+        void this.refreshTelemetry();
+      }
+    }, EVENT_REFRESH_DEBOUNCE_MS);
+  }
+
+  private triggerCatchUpRefresh(): void {
+    if (!this.auth.authenticated() || this.disconnected) return;
+    void this.refreshWorkspaces();
+    void this.refreshTelemetry();
+    const wsId = this.selectedWorkspaceIdResolved();
+    if (wsId) {
+      void this.loadWorkspaceHistory(wsId);
+      void this.loadPipelineRuns(wsId);
+    }
+  }
+
+  private pruneDeletedWorkspaces(validIds: Set<string>): void {
+    const eventsMap = this.eventsByWorkspace();
+    let eventsChanged = false;
+    const nextEvents: Record<string, BusEvent[]> = {};
+    for (const [wsId, list] of Object.entries(eventsMap)) {
+      if (validIds.has(wsId)) {
+        nextEvents[wsId] = list;
+      } else {
+        eventsChanged = true;
+      }
+    }
+    if (eventsChanged) {
+      this.eventsByWorkspace.set(nextEvents);
+    }
+
+    const runsMap = this.pipelineRunsByWorkspace();
+    let runsChanged = false;
+    const nextRuns: Record<string, PipelineRun[]> = {};
+    for (const [wsId, list] of Object.entries(runsMap)) {
+      if (validIds.has(wsId)) {
+        nextRuns[wsId] = list;
+      } else {
+        runsChanged = true;
+      }
+    }
+    if (runsChanged) {
+      this.pipelineRunsByWorkspace.set(nextRuns);
+    }
+  }
+
+  private scheduleReconnect(): void {
+    this.clearReconnectTimer();
+    if (!this.auth.authenticated() || this.disconnected) {
+      return;
+    }
+    const idx = Math.min(this.reconnectAttempt, RECONNECT_BACKOFF_MS.length - 1);
+    const delay = RECONNECT_BACKOFF_MS[idx];
+    this.reconnectAttempt += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.auth.authenticated() || this.disconnected) {
+        return;
+      }
+      this.connectStream();
+    }, delay);
+  }
+
+  private connectStream(): void {
+    this.clearReconnectTimer();
+    this.closeSocket();
+    this.closeEventSource();
+
+    if (!this.auth.authenticated() || this.disconnected) {
+      return;
+    }
+
     const tok = this.auth.token();
-    if (!tok && !this.auth.isLocal()) return;
+    if (!tok && !this.auth.isLocal()) {
+      return;
+    }
+
+    if (
+      this.consecutiveWsFailures >= WS_FAILURES_BEFORE_SSE &&
+      typeof EventSource !== 'undefined'
+    ) {
+      this.connectSSE(tok);
+      return;
+    }
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const qs = tok ? `?token=${encodeURIComponent(tok)}` : '';
     const url = `${proto}//${window.location.host}/api/events/ws${qs}`;
-    const socket = new WebSocket(url);
+
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(url);
+    } catch {
+      this.consecutiveWsFailures += 1;
+      this.wsConnected.set(false);
+      this.streamMode.set('disconnected');
+      this.scheduleReconnect();
+      return;
+    }
+
     this.ws = socket;
+    let opened = false;
 
     socket.onopen = () => {
+      if (this.ws !== socket) {
+        try {
+          socket.close();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      opened = true;
+      const isReconnect = this.hasConnectedOnce;
+      this.hasConnectedOnce = true;
+      this.reconnectAttempt = 0;
+      this.consecutiveWsFailures = 0;
+      this.consecutiveSseFailures = 0;
       this.wsConnected.set(true);
+      this.streamMode.set('ws');
+      if (isReconnect) {
+        this.triggerCatchUpRefresh();
+      }
     };
 
     socket.onmessage = (evt) => {
+      if (this.ws !== socket) return;
+      this.handleIncomingFrame(evt.data);
+    };
+
+    socket.onclose = () => {
+      if (this.ws !== socket) return;
+      this.ws = null;
+      this.wsConnected.set(false);
+      this.streamMode.set('disconnected');
+      if (!opened) {
+        this.consecutiveWsFailures += 1;
+      }
+      if (this.auth.authenticated() && !this.disconnected) {
+        this.scheduleReconnect();
+      }
+    };
+
+    socket.onerror = () => {
+      if (this.ws !== socket) return;
       try {
-        const ev = JSON.parse(evt.data) as BusEvent;
-        if (ev.workspaceId === 'global' && ev.type === 'metric' && ev.data?.['metrics']) {
-          this.systemMetrics.set(ev.data['metrics'] as SystemMetrics);
-          return;
-        }
-        if (ev.data?.['pipelineRun']) {
-          this.upsertPipelineRun(ev.data['pipelineRun'] as PipelineRun);
-          this.notifications.notifyPipelineEvent(ev);
-        }
+        socket.close();
+      } catch {
+        // ignore
+      }
+    };
+  }
+
+  private connectSSE(token: string): void {
+    const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+    const url = `/api/events/stream${qs}`;
+
+    let es: EventSource;
+    try {
+      es = new EventSource(url);
+    } catch {
+      this.consecutiveSseFailures += 1;
+      if (this.consecutiveSseFailures >= 2) {
+        this.consecutiveWsFailures = 0;
+        this.consecutiveSseFailures = 0;
+      }
+      this.scheduleReconnect();
+      return;
+    }
+
+    this.eventSource = es;
+
+    es.onopen = () => {
+      if (this.eventSource !== es) {
+        es.close();
+        return;
+      }
+      const isReconnect = this.hasConnectedOnce;
+      this.hasConnectedOnce = true;
+      this.reconnectAttempt = 0;
+      this.consecutiveSseFailures = 0;
+      this.wsConnected.set(true);
+      this.streamMode.set('sse');
+      if (isReconnect) {
+        this.triggerCatchUpRefresh();
+      }
+    };
+
+    const onEvent = (evt: Event): void => {
+      if (this.eventSource !== es) return;
+      const msg = evt as MessageEvent<string>;
+      this.handleIncomingFrame(msg.data);
+    };
+
+    for (const typeName of SSE_EVENT_TYPES) {
+      es.addEventListener(typeName, onEvent);
+    }
+
+    es.onerror = () => {
+      if (this.eventSource !== es) return;
+      this.closeEventSource();
+      this.wsConnected.set(false);
+      this.streamMode.set('disconnected');
+      this.consecutiveSseFailures += 1;
+      // Periodically allow upgrading back to WebSocket after SSE drops.
+      if (this.consecutiveSseFailures >= 2) {
+        this.consecutiveWsFailures = 0;
+        this.consecutiveSseFailures = 0;
+      }
+      if (this.auth.authenticated() && !this.disconnected) {
+        this.scheduleReconnect();
+      }
+    };
+  }
+
+  private handleIncomingFrame(raw: unknown): void {
+    if (typeof raw !== 'string' || !raw.trim()) return;
+    try {
+      const ev = JSON.parse(raw) as BusEvent;
+      if (!ev || typeof ev !== 'object') return;
+
+      this.lastEvent.set(ev);
+      this.lastEventTick.update((n) => n + 1);
+
+      if (ev.workspaceId === 'global' && ev.type === 'metric' && ev.data?.['metrics']) {
+        this.systemMetrics.set(ev.data['metrics'] as SystemMetrics);
+        return;
+      }
+
+      if (ev.data?.['pipelineRun']) {
+        this.upsertPipelineRun(ev.data['pipelineRun'] as PipelineRun);
+      }
+
+      const wsName = this.workspaces().find((w) => w.id === ev.workspaceId)?.name;
+      this.notifications.handleBusEvent(ev, wsName);
+
+      if (ev.workspaceId) {
         this.eventsByWorkspace.update((map) => {
           const prev = map[ev.workspaceId] ?? [];
           if (prev.some((p) => p.id === ev.id)) return map;
@@ -314,27 +672,68 @@ export class WorkstationStateService {
           if (next.length > 400) next.splice(0, next.length - 400);
           return { ...map, [ev.workspaceId]: next };
         });
-
-        if (ev.type === 'task' || ev.type === 'handoff' || ev.type === 'error') {
-          void this.refreshWorkspaces();
-        }
-        if (ev.type === 'metric') {
-          void this.refreshTelemetry();
-        }
-      } catch {
-        // ignore malformed frames
       }
-    };
 
-    socket.onclose = () => {
-      this.wsConnected.set(false);
-      if (this.auth.authenticated()) {
-        this.reconnectTimer = setTimeout(() => this.connectStream(), 2500);
+      if (ev.type === 'task' || ev.type === 'handoff' || ev.type === 'error') {
+        this.scheduleWorkspacesRefresh();
       }
-    };
+      if (ev.type === 'metric') {
+        this.scheduleTelemetryRefresh();
+      }
+    } catch {
+      // ignore malformed frames
+    }
+  }
 
-    socket.onerror = () => {
-      socket.close();
-    };
+  private readWorkspaceQueryParam(): string {
+    if (typeof window === 'undefined') return '';
+    try {
+      return new URLSearchParams(window.location.search).get('ws')?.trim() ?? '';
+    } catch {
+      return '';
+    }
+  }
+
+  private readStoredWorkspaceId(): string {
+    try {
+      return localStorage.getItem(WS_STORAGE_KEY)?.trim() ?? '';
+    } catch {
+      return '';
+    }
+  }
+
+  private readInitialWorkspaceId(): string {
+    return this.readWorkspaceQueryParam() || this.readStoredWorkspaceId();
+  }
+
+  private persistWorkspaceId(id: string): void {
+    try {
+      if (id) {
+        localStorage.setItem(WS_STORAGE_KEY, id);
+      } else {
+        localStorage.removeItem(WS_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+  }
+
+  private syncWorkspaceQueryParam(id: string): void {
+    if (typeof window === 'undefined' || !this.router.navigated) return;
+    const currentParam = this.readWorkspaceQueryParam();
+    if (currentParam === id) return;
+    try {
+      const tree = this.router.parseUrl(this.router.url);
+      const nextParams: Record<string, unknown> = { ...tree.queryParams };
+      if (id) {
+        nextParams['ws'] = id;
+      } else {
+        delete nextParams['ws'];
+      }
+      tree.queryParams = nextParams;
+      void this.router.navigateByUrl(tree, { replaceUrl: true });
+    } catch {
+      // ignore navigation errors during route transitions
+    }
   }
 }

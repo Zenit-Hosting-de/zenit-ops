@@ -35,6 +35,11 @@ import {
   ZToast,
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
+import {
+  DeepBrowserNetworkError,
+  DeepBrowserTestRunResult,
+  DevOpsDeepApiService,
+} from '../../core/devops-deep-api.service';
 import { WorkstationStateService } from '../../core/stream.service';
 import { extractError } from '../../core/utils/error.util';
 import {
@@ -43,10 +48,8 @@ import {
   BrowserDOMSnapshot,
   BrowserInteractiveElement,
   BrowserNavigateResult,
-  BrowserNetworkError,
   BrowserPageAuditReport,
   BrowserStatusInfo,
-  BrowserTestRunResult,
   BrowserTestScenario,
   BrowserTestStep,
   ModelOption,
@@ -824,6 +827,24 @@ const EFFORT_OPTIONS: readonly { value: string; label: string }[] = [
       border: 1px solid var(--border);
       border-radius: var(--radius-sm);
     }
+
+    .br-preset-card--active {
+      border-color: var(--accent);
+      background: var(--accent-subtle);
+    }
+
+    .br-net-body-box {
+      display: grid;
+      gap: var(--space-2);
+      padding-top: var(--space-2);
+    }
+
+    .br-net-body-pre {
+      max-height: 240px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
   `,
   template: `
     <div class="ops-page">
@@ -1382,6 +1403,28 @@ const EFFORT_OPTIONS: readonly { value: string; label: string }[] = [
                           @if (net.errorText) {
                             <span class="caption z-muted">{{ net.errorText }}</span>
                           }
+                          @if (networkResponseBody(net); as respBody) {
+                            <z-disclosure
+                              title="Response-Body (HTTP {{ net.status || 'Fehler' }})"
+                              [summary]="formatBodySize(respBody)"
+                            >
+                              <div class="br-net-body-box">
+                                <div class="br-log-row__head">
+                                  <span class="caption z-muted">Erfasste Antwort (bis 4 KB)</span>
+                                  <button
+                                    zBtn="ghost"
+                                    size="sm"
+                                    type="button"
+                                    (click)="copyToClipboard(formatResponseBodyPreview(respBody), 'Response-Body')"
+                                  >
+                                    <z-icon name="content_copy" size="sm" />
+                                    Kopieren
+                                  </button>
+                                </div>
+                                <pre class="ops-code-box mono-sm br-net-body-pre">{{ formatResponseBodyPreview(respBody) }}</pre>
+                              </div>
+                            </z-disclosure>
+                          }
                         </div>
                       }
                     </div>
@@ -1408,6 +1451,135 @@ const EFFORT_OPTIONS: readonly { value: string; label: string }[] = [
               <a zBtn="secondary" size="sm" routerLink="/setup" zAlertAction>Projekt einrichten</a>
             </z-alert>
           }
+
+          <!-- Gespeicherte E2E-Szenarien (persistent per Workspace) -->
+          <z-panel
+            [title]="'Gespeicherte E2E-Szenarien (' + savedScenarios().length + ')'"
+            headingLevel="2"
+          >
+            <div class="z-cluster" zPanelActions>
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                [disabled]="!state.selectedWorkspace()"
+                [loading]="loadingSavedScenarios()"
+                (click)="refreshSavedScenarios()"
+              >
+                <z-icon name="refresh" size="sm" />
+                Aktualisieren
+              </button>
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [disabled]="!state.selectedWorkspace() || scenarioSteps().length === 0 || savingScenario()"
+                [loading]="savingScenario()"
+                (click)="saveEditorScenario()"
+              >
+                <z-icon name="bookmark_add" size="sm" />
+                Szenario speichern
+              </button>
+            </div>
+
+            @if (!state.selectedWorkspace()) {
+              <p class="body-sm br-muted-p">
+                Wähle links ein Projekt aus, um benutzerdefinierte E2E-Szenarien dauerhaft zu speichern und beim nächsten Besuch sofort wiederzuverwenden.
+              </p>
+            } @else if (savedScenarios().length === 0 && !loadingSavedScenarios()) {
+              <z-empty-state title="Noch keine gespeicherten E2E-Szenarien">
+                Bearbeite unten eigene E2E-Schritte und klicke auf „Szenario speichern“, um sie dauerhaft im Workspace zu sichern (überlebt Neuladen / F5).
+                <button
+                  zBtn="primary"
+                  type="button"
+                  zEmptyAction
+                  [disabled]="scenarioSteps().length === 0 || savingScenario()"
+                  [loading]="savingScenario()"
+                  (click)="saveEditorScenario()"
+                >
+                  Aktuelles Szenario speichern
+                </button>
+              </z-empty-state>
+            } @else {
+              <div class="br-preset-grid">
+                @for (sc of savedScenarios(); track sc.id) {
+                  <article
+                    class="br-preset-card"
+                    [class.br-preset-card--active]="activeScenarioId() === sc.id"
+                  >
+                    <div class="br-preset-head">
+                      <div class="z-cluster">
+                        <h3 class="title-sm" style="margin: 0;">{{ sc.name }}</h3>
+                        @if (activeScenarioId() === sc.id) {
+                          <z-badge status="info" [dot]="true">Im Editor</z-badge>
+                        }
+                      </div>
+                      <z-badge status="info">{{ sc.steps.length }} Schritte</z-badge>
+                    </div>
+
+                    <div class="z-stack">
+                      @if (sc.description) {
+                        <p class="body-sm br-muted-p">{{ sc.description }}</p>
+                      }
+                      <span class="caption z-mono z-muted br-truncate" [title]="sc.baseUrl">
+                        {{ sc.baseUrl }}
+                      </span>
+                      <div class="z-cluster">
+                        @if (sc.viewportWidth && sc.viewportHeight) {
+                          <z-badge status="neutral">
+                            {{ sc.viewportWidth }}×{{ sc.viewportHeight }}
+                          </z-badge>
+                        }
+                        @for (step of sc.steps.slice(0, 4); track $index) {
+                          <z-badge status="neutral">{{ step.action }}</z-badge>
+                        }
+                        @if (sc.steps.length > 4) {
+                          <span class="caption z-muted">+{{ sc.steps.length - 4 }} weitere</span>
+                        }
+                      </div>
+                    </div>
+
+                    <div class="br-preset-actions">
+                      <div class="z-cluster">
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          (click)="loadSavedScenarioIntoEditor(sc)"
+                        >
+                          <z-icon name="edit" size="sm" />
+                          Laden
+                        </button>
+                        <button
+                          zBtn="ghost"
+                          size="sm"
+                          type="button"
+                          aria-label="Gespeichertes Szenario löschen"
+                          [loading]="deletingScenarioId() === sc.id"
+                          [disabled]="deletingScenarioId() === sc.id"
+                          (click)="deleteSavedScenario(sc)"
+                        >
+                          <z-icon name="delete" size="sm" />
+                          Löschen
+                        </button>
+                      </div>
+                      <button
+                        zBtn="primary"
+                        size="sm"
+                        type="button"
+                        [disabled]="!state.selectedWorkspace() || !status()?.available || runningTest()"
+                        [loading]="runningPresetId() === sc.id"
+                        (click)="runPresetDirectly(sc)"
+                      >
+                        <z-icon name="play_arrow" size="sm" />
+                        Starten
+                      </button>
+                    </div>
+                  </article>
+                }
+              </div>
+            }
+          </z-panel>
 
           <!-- 1-Klick Test-Vorlagen -->
           <z-panel title="1-Klick Test-Vorlagen" headingLevel="2">
@@ -1488,6 +1660,40 @@ const EFFORT_OPTIONS: readonly { value: string; label: string }[] = [
           <!-- Szenario-Editor & Ausführen -->
           <z-panel title="Szenario-Editor &amp; Ausführen" headingLevel="2">
             <div class="z-cluster" zPanelActions>
+              @if (activeScenarioId()) {
+                <z-badge status="info" [dot]="true">Gespeichert</z-badge>
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  (click)="startNewScenario()"
+                >
+                  <z-icon name="note_add" size="sm" />
+                  Neu
+                </button>
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  [loading]="deletingScenarioId() === activeScenarioId()"
+                  [disabled]="deletingScenarioId() === activeScenarioId()"
+                  (click)="deleteActiveScenario()"
+                >
+                  <z-icon name="delete" size="sm" />
+                  Löschen
+                </button>
+              }
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [disabled]="!state.selectedWorkspace() || scenarioSteps().length === 0 || savingScenario()"
+                [loading]="savingScenario()"
+                (click)="saveEditorScenario()"
+              >
+                <z-icon name="save" size="sm" />
+                Szenario speichern
+              </button>
               <button
                 zBtn="secondary"
                 size="sm"
@@ -1554,6 +1760,17 @@ const EFFORT_OPTIONS: readonly { value: string; label: string }[] = [
                   />
                 </z-field>
               </div>
+
+              <z-field label="Beschreibung (optional)">
+                <input
+                  zInput
+                  size="sm"
+                  type="text"
+                  placeholder="Kurze Notiz zum Ablauf dieses E2E-Szenarios…"
+                  [ngModel]="scenarioDescription()"
+                  (ngModelChange)="scenarioDescription.set($event)"
+                />
+              </z-field>
 
               @if (scenarioSteps().length === 0) {
                 <z-empty-state title="Noch keine Test-Schritte definiert">
@@ -1843,6 +2060,28 @@ const EFFORT_OPTIONS: readonly { value: string; label: string }[] = [
                               <p class="br-log-text mono-sm">{{ ne.url }}</p>
                               @if (ne.errorText) {
                                 <span class="caption z-muted">{{ ne.errorText }}</span>
+                              }
+                              @if (networkResponseBody(ne); as respBody) {
+                                <z-disclosure
+                                  title="Response-Body (HTTP {{ ne.status || 'Fehler' }})"
+                                  [summary]="formatBodySize(respBody)"
+                                >
+                                  <div class="br-net-body-box">
+                                    <div class="br-log-row__head">
+                                      <span class="caption z-muted">Erfasste Antwort</span>
+                                      <button
+                                        zBtn="ghost"
+                                        size="sm"
+                                        type="button"
+                                        (click)="copyToClipboard(formatResponseBodyPreview(respBody), 'Response-Body')"
+                                      >
+                                        <z-icon name="content_copy" size="sm" />
+                                        Kopieren
+                                      </button>
+                                    </div>
+                                    <pre class="ops-code-box mono-sm br-net-body-pre">{{ formatResponseBodyPreview(respBody) }}</pre>
+                                  </div>
+                                </z-disclosure>
                               }
                             </div>
                           }
@@ -2495,6 +2734,7 @@ const EFFORT_OPTIONS: readonly { value: string; label: string }[] = [
 export class BrowserComponent {
   readonly state = inject(WorkstationStateService);
   private readonly api = inject(ApiService);
+  private readonly deepApi = inject(DevOpsDeepApiService);
   private readonly toast = inject(ZToast);
   private readonly router = inject(Router);
 
@@ -2528,7 +2768,7 @@ export class BrowserComponent {
   readonly dom = signal<BrowserDOMSnapshot | null>(null);
   readonly domFilter = signal<string>('');
   readonly consoleLogs = signal<BrowserConsoleEntry[]>([]);
-  readonly networkErrors = signal<BrowserNetworkError[]>([]);
+  readonly networkErrors = signal<DeepBrowserNetworkError[]>([]);
 
   // Interactive controls
   readonly actionSelector = signal<string>('');
@@ -2543,13 +2783,19 @@ export class BrowserComponent {
   // E2E Test Studio state
   readonly presets = signal<BrowserTestScenario[]>([]);
   readonly loadingPresets = signal<boolean>(false);
-  readonly testRuns = signal<BrowserTestRunResult[]>([]);
+  readonly savedScenarios = signal<BrowserTestScenario[]>([]);
+  readonly loadingSavedScenarios = signal<boolean>(false);
+  readonly savingScenario = signal<boolean>(false);
+  readonly deletingScenarioId = signal<string>('');
+  readonly activeScenarioId = signal<string>('');
+  readonly testRuns = signal<DeepBrowserTestRunResult[]>([]);
   readonly loadingTestRuns = signal<boolean>(false);
   readonly runningTest = signal<boolean>(false);
   readonly runningPresetId = signal<string>('');
   readonly expandedScreenshots = signal<Record<string, boolean>>({});
 
   readonly scenarioName = signal<string>('Smoke-Test & Zero-Error Audit');
+  readonly scenarioDescription = signal<string>('');
   readonly scenarioBaseUrl = signal<string>('http://127.0.0.1:4200');
   readonly scenarioViewportWidth = signal<number>(1440);
   readonly scenarioViewportHeight = signal<number>(900);
@@ -2583,6 +2829,7 @@ export class BrowserComponent {
 
   private qaDefaultsApplied = false;
   private runsLoadSeq = 0;
+  private scenariosLoadSeq = 0;
 
   readonly activeViewport = computed<ViewportPreset>(() => {
     const id = this.viewportPreset();
@@ -2720,11 +2967,14 @@ export class BrowserComponent {
       this.lastWorkspaceId = wsId;
       untracked(() => {
         this.qaLayerId.set('');
+        this.activeScenarioId.set('');
         if (!wsId) {
           this.testRuns.set([]);
+          this.savedScenarios.set([]);
           return;
         }
         void this.loadTestRuns(wsId);
+        void this.loadSavedScenarios(wsId);
       });
     });
 
@@ -3054,8 +3304,134 @@ export class BrowserComponent {
     }
   }
 
+  async refreshSavedScenarios(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    await this.loadSavedScenarios(ws.id);
+  }
+
+  private async loadSavedScenarios(workspaceId: string): Promise<void> {
+    const seq = ++this.scenariosLoadSeq;
+    this.loadingSavedScenarios.set(true);
+    try {
+      const res = await this.deepApi.listScenarios(workspaceId);
+      if (seq !== this.scenariosLoadSeq) return;
+      const list = res.scenarios ?? [];
+      this.savedScenarios.set(list);
+      const activeId = this.activeScenarioId();
+      if (activeId && !list.some((s) => s.id === activeId)) {
+        this.activeScenarioId.set('');
+      }
+    } catch {
+      if (seq === this.scenariosLoadSeq) {
+        this.savedScenarios.set([]);
+      }
+    } finally {
+      if (seq === this.scenariosLoadSeq) {
+        this.loadingSavedScenarios.set(false);
+      }
+    }
+  }
+
+  loadSavedScenarioIntoEditor(sc: BrowserTestScenario): void {
+    this.activeScenarioId.set(sc.id);
+    this.scenarioName.set(sc.name);
+    this.scenarioDescription.set(sc.description ?? '');
+    this.scenarioBaseUrl.set(sc.baseUrl || this.targetUrl());
+    this.scenarioViewportWidth.set(sc.viewportWidth || 1440);
+    this.scenarioViewportHeight.set(sc.viewportHeight || 900);
+    this.scenarioSteps.set((sc.steps ?? []).map((s) => ({ ...s })));
+    this.toast.info(`Gespeichertes Szenario „${sc.name}“ geladen.`);
+  }
+
+  startNewScenario(): void {
+    this.activeScenarioId.set('');
+    this.scenarioName.set('Neues E2E-Szenario');
+    this.scenarioDescription.set('');
+  }
+
+  async saveEditorScenario(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || this.savingScenario()) return;
+
+    const steps = this.scenarioSteps();
+    if (steps.length === 0) {
+      this.toast.warning('Bitte mindestens einen Test-Schritt hinzufügen.');
+      return;
+    }
+
+    const baseUrl = this.scenarioBaseUrl().trim() || this.targetUrl().trim();
+    if (!baseUrl) {
+      this.toast.warning('Bitte eine gültige Base-URL angeben.');
+      return;
+    }
+
+    const name = this.scenarioName().trim() || 'Benutzerdefinierter E2E-Test';
+    this.savingScenario.set(true);
+    try {
+      const res = await this.deepApi.saveScenario(ws.id, {
+        id: this.activeScenarioId() || undefined,
+        name,
+        description: this.scenarioDescription().trim() || undefined,
+        baseUrl,
+        viewportWidth: this.scenarioViewportWidth(),
+        viewportHeight: this.scenarioViewportHeight(),
+        steps: steps.map((s) => ({
+          action: s.action,
+          ...(s.target?.trim() ? { target: s.target.trim() } : {}),
+          ...(s.value?.trim() ? { value: s.value.trim() } : {}),
+          ...(s.timeoutMs && s.timeoutMs > 0 ? { timeoutMs: s.timeoutMs } : {}),
+        })),
+      });
+      const saved = res.scenario;
+      this.activeScenarioId.set(saved.id);
+      this.scenarioName.set(saved.name);
+      this.savedScenarios.update((list) => {
+        const exists = list.some((s) => s.id === saved.id);
+        return exists
+          ? list.map((s) => (s.id === saved.id ? saved : s))
+          : [saved, ...list];
+      });
+      this.toast.success(`Szenario „${saved.name}“ dauerhaft gespeichert.`);
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, 'E2E-Szenario konnte nicht gespeichert werden.'));
+    } finally {
+      this.savingScenario.set(false);
+    }
+  }
+
+  async deleteSavedScenario(sc: BrowserTestScenario): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || this.deletingScenarioId()) return;
+
+    this.deletingScenarioId.set(sc.id);
+    try {
+      await this.deepApi.deleteScenario(ws.id, sc.id);
+      this.savedScenarios.update((list) => list.filter((s) => s.id !== sc.id));
+      if (this.activeScenarioId() === sc.id) {
+        this.activeScenarioId.set('');
+      }
+      this.toast.success(`Szenario „${sc.name}“ gelöscht.`);
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, `Szenario „${sc.name}“ konnte nicht gelöscht werden.`));
+    } finally {
+      this.deletingScenarioId.set('');
+    }
+  }
+
+  async deleteActiveScenario(): Promise<void> {
+    const id = this.activeScenarioId();
+    if (!id) return;
+    const found = this.savedScenarios().find((s) => s.id === id);
+    if (found) {
+      await this.deleteSavedScenario(found);
+    }
+  }
+
   loadPresetIntoEditor(preset: BrowserTestScenario): void {
+    this.activeScenarioId.set('');
     this.scenarioName.set(preset.name);
+    this.scenarioDescription.set(preset.description ?? '');
     this.scenarioBaseUrl.set(preset.baseUrl || this.targetUrl());
     this.scenarioViewportWidth.set(preset.viewportWidth || 1440);
     this.scenarioViewportHeight.set(preset.viewportHeight || 900);
@@ -3069,7 +3445,7 @@ export class BrowserComponent {
 
     const scenario: BrowserTestScenario = {
       ...preset,
-      baseUrl: this.scenarioBaseUrl().trim() || preset.baseUrl || this.targetUrl().trim(),
+      baseUrl: preset.baseUrl?.trim() || this.scenarioBaseUrl().trim() || this.targetUrl().trim(),
       steps: preset.steps.map((s) => ({ ...s })),
     };
 
@@ -3095,8 +3471,9 @@ export class BrowserComponent {
     }
 
     const scenario: BrowserTestScenario = {
-      id: `custom-${Date.now()}`,
+      id: this.activeScenarioId() || `custom-${Date.now()}`,
       name: this.scenarioName().trim() || 'Benutzerdefinierter E2E-Test',
+      description: this.scenarioDescription().trim() || undefined,
       baseUrl,
       viewportWidth: this.scenarioViewportWidth(),
       viewportHeight: this.scenarioViewportHeight(),
@@ -3118,7 +3495,7 @@ export class BrowserComponent {
     this.runningTest.set(true);
     try {
       const res = await this.api.runBrowserTest(workspaceId, scenario);
-      const run = res.run;
+      const run: DeepBrowserTestRunResult = res.run;
       this.testRuns.update((list) => [run, ...list.filter((r) => r.id !== run.id)]);
       if (run.finalScreenshot) {
         this.screenshotUrl.set(run.finalScreenshot);
@@ -3195,7 +3572,7 @@ export class BrowserComponent {
 
   // --- Tab 3: Autonomous Browser QA Test-Agent ---
 
-  prepareQaAgentFromFailedRun(run: BrowserTestRunResult): void {
+  prepareQaAgentFromFailedRun(run: DeepBrowserTestRunResult): void {
     this.qaUrl.set(run.baseUrl || this.targetUrl());
     this.qaFocus.set(this.buildFailureFocusPrompt(run));
     this.qaRunSmokeFirst.set(false);
@@ -3203,7 +3580,7 @@ export class BrowserComponent {
     this.toast.info('Fehlerkontext in den QA-Test-Agent übernommen.');
   }
 
-  async launchQaAgentDirectlyForRun(run: BrowserTestRunResult): Promise<void> {
+  async launchQaAgentDirectlyForRun(run: DeepBrowserTestRunResult): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws || this.launchingQa()) return;
 
@@ -3218,7 +3595,7 @@ export class BrowserComponent {
     }
   }
 
-  private buildFailureFocusPrompt(run: BrowserTestRunResult): string {
+  private buildFailureFocusPrompt(run: DeepBrowserTestRunResult): string {
     const lines: string[] = [
       `Analysiere und behebe die Fehler aus dem fehlgeschlagenen E2E-Test „${run.scenarioName}“ auf ${run.baseUrl}:`,
     ];
@@ -3239,7 +3616,11 @@ export class BrowserComponent {
     if (run.networkErrors && run.networkErrors.length > 0) {
       lines.push(`Netzwerk-Fehler (${run.networkErrors.length}):`);
       for (const ne of run.networkErrors.slice(0, 5)) {
-        lines.push(`- ${ne.method || 'GET'} ${ne.status || 'ERR'} ${ne.url}${ne.errorText ? ' (' + ne.errorText + ')' : ''}`);
+        const bodySnippet = this.networkResponseBody(ne);
+        const bodySuffix = bodySnippet
+          ? ` — Body: ${bodySnippet.slice(0, 180).replace(/\s+/g, ' ')}`
+          : '';
+        lines.push(`- ${ne.method || 'GET'} ${ne.status || 'ERR'} ${ne.url}${ne.errorText ? ' (' + ne.errorText + ')' : ''}${bodySuffix}`);
       }
     }
     lines.push('Behebe die Ursache im Code und verifiziere den Fix anschließend erneut live im Browser.');
@@ -3438,6 +3819,32 @@ export class BrowserComponent {
     if (!code || code >= 500) return 'danger';
     if (code >= 400) return 'warning';
     return 'neutral';
+  }
+
+  networkResponseBody(net: DeepBrowserNetworkError): string {
+    return (net.responseBody ?? '').trim();
+  }
+
+  formatBodySize(body: string): string {
+    const len = body.length;
+    if (len < 1024) return `${len} Zeichen`;
+    return `${(len / 1024).toFixed(1).replace('.', ',')} KB`;
+  }
+
+  formatResponseBodyPreview(raw: string): string {
+    const trimmed = (raw ?? '').trim();
+    if (!trimmed) return '';
+    if (
+      (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+      (trimmed.startsWith('[') && trimmed.endsWith(']'))
+    ) {
+      try {
+        return JSON.stringify(JSON.parse(trimmed), null, 2);
+      } catch {
+        return trimmed;
+      }
+    }
+    return trimmed;
   }
 
   formatStepTargetValue(target?: string, value?: string): string {

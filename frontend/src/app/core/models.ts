@@ -413,9 +413,14 @@ export interface SubagentSpec {
   name?: string;
   title?: string;
   description?: string;
+  category?: string;
+  icon?: string;
+  tags?: string[];
+  defaultPrompt?: string;
   path?: string;
   tier?: string;
   access?: string;
+  worktree?: boolean;
   provider?: string;
   model?: string;
   effort?: string;
@@ -424,7 +429,20 @@ export interface SubagentSpec {
   maxTokens?: number;
   timeoutSec?: number;
   escalateOnRetry?: boolean;
+  builtin?: boolean;
   hasFrontmatter?: boolean;
+  body?: string;
+}
+
+export interface SubagentTemplate {
+  id: string;
+  title: string;
+  description: string;
+  category: string;
+  icon: string;
+  tags: string[];
+  recommended?: boolean;
+  spec: SubagentSpec;
 }
 
 export interface AgentFile {
@@ -665,13 +683,23 @@ export interface AuthStatus {
 export interface DaemonStatus {
   os: string;
   running: boolean;
+  backgroundRunning?: boolean;
+  mode?: string;
   pid?: number;
+  startedAt?: string;
   logPath: string;
   pidPath: string;
   autostartEnabled: boolean;
   autostartMethod: string;
   autostartPath: string;
   port: number;
+}
+
+export interface DaemonLogsResponse {
+  logs: string;
+  lines: string[];
+  tail: number;
+  logPath: string;
 }
 
 export interface DirEntry {
@@ -928,6 +956,12 @@ export interface ProjectTask {
   tags: string[];
   githubIssue?: number;
   pipelineRunId?: string;
+  jobId?: string;
+  subagentRunId?: string;
+  branch?: string;
+  worktreePath?: string;
+  forgeIssueUrl?: string;
+  forgeProvider?: string;
   prUrls?: string[];
   createdAt: string;
   updatedAt: string;
@@ -1259,7 +1293,14 @@ export interface MCPInfo {
 
 // --- v0.11.0: Scheduled Automations, Pre-Commit Diff Reviewer & Project Script Runner ---
 
-export type AutomationKind = 'graph_refresh' | 'quality_gate' | 'repo_audit' | 'safety_handoff' | 'custom_prompt';
+export type AutomationKind =
+  | 'graph_refresh'
+  | 'quality_gate'
+  | 'repo_audit'
+  | 'safety_handoff'
+  | 'custom_prompt'
+  | 'pipeline'
+  | 'script';
 
 export interface AutomationRunLog {
   timestamp: string;
@@ -1274,9 +1315,13 @@ export interface ScheduledTask {
   name: string;
   kind: AutomationKind;
   intervalMinutes: number;
+  cronExpr?: string;
+  timeoutMinutes?: number;
   enabled: boolean;
   layerId?: string;
   prompt?: string;
+  scriptId?: string;
+  subagent?: string;
   provider?: string;
   model?: string;
   effort?: string;
@@ -1288,6 +1333,8 @@ export interface ScheduledTask {
   history?: AutomationRunLog[];
   createdAt: string;
 }
+
+export type AutomationSchedule = ScheduledTask;
 
 export interface DiffFinding {
   severity: 'critical' | 'warning' | 'info';
@@ -2606,6 +2653,29 @@ export interface GraphBenchmarkReport {
   grade: string;
   summary: string;
 }
+
+// --- v1.8.0: Autonomous Agent Brief ---
+
+export interface AgentBriefReport {
+  rootPath: string;
+  generatedAt: string;
+  totalFiles: number;
+  totalNodes: number;
+  totalEdges: number;
+  healthScore: number;
+  healthGrade: string;
+  modularity: number;
+  contractCoverage: number;
+  cycleCount: number;
+  estimatedTokens: number;
+  writtenPath?: string;
+  topGodNodes: string[];
+  keySubsystems: string[];
+  activeWarnings: string[];
+  briefMarkdown: string;
+  summary: string;
+}
+
 
 
 

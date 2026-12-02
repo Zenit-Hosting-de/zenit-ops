@@ -14,6 +14,10 @@ export class AuthService {
   readonly authenticated = signal<boolean>(false);
   readonly isLocal = signal<boolean>(false);
   readonly checking = signal<boolean>(false);
+  readonly lastError = signal<string>('');
+  readonly retryAfterSeconds = signal<number>(0);
+
+  private readonly unauthorizedListeners = new Set<() => void>();
 
   private readStoredToken(): string {
     try {
@@ -23,12 +27,47 @@ export class AuthService {
     }
   }
 
+  private clearStoredToken(): void {
+    this.token.set('');
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // ignore storage restrictions
+    }
+  }
+
   /**
-   * Checks /api/auth/status first: direct localhost/127.0.0.1 sessions are authenticated
-   * immediately without needing an access code. LAN sessions require the 8-char code.
+   * Registers a teardown callback invoked whenever the session transitions to unauthorized
+   * (e.g. HTTP 401 on an API call or explicit logout), avoiding circular DI with stream services.
+   */
+  onUnauthorized(listener: () => void): () => void {
+    this.unauthorizedListeners.add(listener);
+    return () => {
+      this.unauthorizedListeners.delete(listener);
+    };
+  }
+
+  private notifyUnauthorized(): void {
+    for (const listener of this.unauthorizedListeners) {
+      try {
+        listener();
+      } catch {
+        // isolate listener errors during teardown
+      }
+    }
+  }
+
+  /**
+   * Checks /api/auth/status once on boot: direct localhost/127.0.0.1 sessions authenticate
+   * immediately without a code. Because authInterceptor already attaches any stored Bearer token
+   * to /api/auth/status, we avoid sending the same stored token a second time to /api/auth/verify.
    */
   async verifyStoredToken(): Promise<boolean> {
     this.checking.set(true);
+    this.lastError.set('');
+    this.retryAfterSeconds.set(0);
+    let fallbackToVerify = false;
+
     try {
       const st = await firstValueFrom(this.http.get<AuthStatus>('/api/auth/status'));
       this.isLocal.set(Boolean(st.local));
@@ -36,14 +75,26 @@ export class AuthService {
         this.authenticated.set(true);
         return true;
       }
-    } catch {
-      // Fall back to token check if status check failed
+      // /api/auth/status already evaluated our stored Bearer token (if any) and rejected it.
+      if (this.token()) {
+        this.clearStoredToken();
+      }
+      this.authenticated.set(false);
+      return false;
+    } catch (err: unknown) {
+      if (err instanceof HttpErrorResponse && err.status === 404) {
+        fallbackToVerify = true;
+      } else {
+        this.captureAuthError(err);
+        this.authenticated.set(false);
+        return false;
+      }
     } finally {
       this.checking.set(false);
     }
 
     const tok = this.token();
-    if (!tok) {
+    if (!fallbackToVerify || !tok) {
       this.authenticated.set(false);
       return false;
     }
@@ -52,8 +103,11 @@ export class AuthService {
 
   async login(code: string): Promise<boolean> {
     const trimmed = code.trim();
+    this.lastError.set('');
+    this.retryAfterSeconds.set(0);
     if (!trimmed) {
       this.authenticated.set(false);
+      this.lastError.set('Bitte gib den 8-stelligen Zugangscode ein.');
       return false;
     }
     this.checking.set(true);
@@ -65,6 +119,8 @@ export class AuthService {
         if (res.local) this.isLocal.set(true);
         this.token.set(trimmed);
         this.authenticated.set(true);
+        this.lastError.set('');
+        this.retryAfterSeconds.set(0);
         try {
           localStorage.setItem(STORAGE_KEY, trimmed);
         } catch {
@@ -73,9 +129,11 @@ export class AuthService {
         return true;
       }
       this.authenticated.set(false);
+      this.lastError.set('Der eingegebene Zugangscode ist ungültig.');
       return false;
-    } catch {
+    } catch (err: unknown) {
       this.authenticated.set(false);
+      this.captureAuthError(err);
       return false;
     } finally {
       this.checking.set(false);
@@ -83,25 +141,77 @@ export class AuthService {
   }
 
   logout(): void {
-    this.token.set('');
+    this.clearStoredToken();
+    this.lastError.set('');
+    this.retryAfterSeconds.set(0);
     if (!this.isLocal()) {
       this.authenticated.set(false);
     }
-    try {
-      localStorage.removeItem(STORAGE_KEY);
-    } catch {
-      // ignore
-    }
+    this.notifyUnauthorized();
   }
 
   handleUnauthorized(): void {
-    this.token.set('');
+    const wasAuthenticated = this.authenticated();
+    this.clearStoredToken();
     this.authenticated.set(false);
-    try {
-      localStorage.removeItem(STORAGE_KEY);
-    } catch {
-      // ignore
+    if (wasAuthenticated) {
+      this.lastError.set('Deine Sitzung ist abgelaufen oder der Zugangscode wurde geändert. Bitte melde dich erneut an.');
     }
+    this.notifyUnauthorized();
+  }
+
+  private captureAuthError(err: unknown): void {
+    if (err instanceof HttpErrorResponse) {
+      if (err.status === 429) {
+        const secs = this.extractRetryAfter(err);
+        this.retryAfterSeconds.set(secs);
+        this.lastError.set(
+          secs > 0
+            ? `Zu viele fehlgeschlagene Anmeldeversuche (HTTP 429). Bitte warte ${secs} Sekunden und versuche es erneut.`
+            : 'Zu viele fehlgeschlagene Anmeldeversuche (HTTP 429). Bitte warte kurz und versuche es erneut.',
+        );
+        return;
+      }
+      if (err.status === 401) {
+        this.lastError.set('Der eingegebene Zugangscode ist ungültig.');
+        return;
+      }
+      if (err.status === 0) {
+        this.lastError.set('Der Zenit Ops Server ist nicht erreichbar. Prüfe Verbindung und Server-Status.');
+        return;
+      }
+      const body = err.error as { error?: unknown; message?: unknown } | null;
+      if (typeof body?.error === 'string' && body.error.trim()) {
+        this.lastError.set(body.error.trim());
+        return;
+      }
+      if (typeof body?.message === 'string' && body.message.trim()) {
+        this.lastError.set(body.message.trim());
+        return;
+      }
+    }
+    this.lastError.set('Der eingegebene Zugangscode ist ungültig oder der Server ist nicht erreichbar.');
+  }
+
+  private extractRetryAfter(err: HttpErrorResponse): number {
+    const body = err.error as { retryAfter?: unknown } | null;
+    if (typeof body?.retryAfter === 'number' && Number.isFinite(body.retryAfter) && body.retryAfter > 0) {
+      return Math.ceil(body.retryAfter);
+    }
+    if (typeof body?.retryAfter === 'string') {
+      const parsed = Number.parseInt(body.retryAfter, 10);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return parsed;
+      }
+    }
+    const headerVal = err.headers?.get('Retry-After');
+    if (headerVal) {
+      const parsed = Number.parseInt(headerVal, 10);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return parsed;
+      }
+    }
+    return 0;
   }
 }
 
