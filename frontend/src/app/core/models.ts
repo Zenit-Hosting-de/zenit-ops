@@ -14,6 +14,10 @@ export interface BusEvent {
   workspaceId: string;
   provider: string;
   agentName: string;
+  runId?: string;
+  spanId?: string;
+  parentSpanId?: string;
+  subagent?: string;
   type: EventType;
   message: string;
   data?: Record<string, unknown>;
@@ -56,12 +60,20 @@ export interface Job {
   model?: string;
   effort?: string;
   agentName: string;
+  subagent?: string;
+  access?: string;
+  layerId?: string;
   mode: string;
   prompt: string;
+  timeoutSec?: number;
+  runId?: string;
+  spanId?: string;
+  parentSpanId?: string;
   status: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'CANCELED' | 'FAILED';
   createdAt: string;
   startedAt?: string;
   finishedAt?: string;
+  output?: string;
   error?: string;
 }
 
@@ -70,6 +82,7 @@ export interface WorkspaceRuntimeState {
   status: 'IDLE' | 'RUNNING' | 'BLOCKED';
   blockReason?: string;
   activeJob?: Job;
+  activeJobs?: Job[];
   queue: Job[];
 }
 
@@ -78,6 +91,8 @@ export interface LayerConfig {
   name: string;
   role?: string;
   rolePrompt?: string;
+  agentProfile?: string;
+  access?: string;
   path: string;
   provider?: string;
   model?: string;
@@ -90,10 +105,13 @@ export interface LayerConfig {
   useWorktree?: boolean;
   sshGroups?: string[];
   triggers: string[];
+  dependsOn?: string[];
   canRequest: string[];
   requireApproval: boolean;
   autoBranchPrefix?: string;
   maxHops: number;
+  timeoutSec?: number;
+  maxTokens?: number;
 }
 
 export interface LayerRepoStatus {
@@ -106,11 +124,13 @@ export interface LayerRepoStatus {
 
 export type LayerState =
   | 'IDLE'
+  | 'PLANNING'
   | 'QUEUED'
   | 'RUNNING'
   | 'HOOK_RUNNING'
   | 'WAITING_UPSTREAM'
   | 'AWAITING_APPROVAL'
+  | 'NEEDS_REVIEW'
   | 'DONE'
   | 'FAILED'
   | 'FAILED_HOOK'
@@ -125,6 +145,45 @@ export type RunStatus =
   | 'DONE'
   | 'FAILED'
   | 'ABORTED';
+
+export interface PlannedLayerTask {
+  layerId: string;
+  subagent?: string;
+  subtaskPrompt?: string;
+  acceptanceCriteria?: string[];
+  focusFiles?: string[];
+  affectedRoutes?: string[];
+  affectedTests?: string[];
+  dependsOn?: string[];
+  riskLevel?: string;
+  riskScore?: number;
+  skip?: boolean;
+  skipReason?: string;
+}
+
+export interface OrchestratorPlan {
+  mode: string;
+  rationale?: string;
+  selectedLayers: string[];
+  riskLevel?: string;
+  riskScore?: number;
+  tasks: Record<string, PlannedLayerTask>;
+  generatedAt: string;
+}
+
+export interface SynthesisReport {
+  verdict: 'PASS' | 'WARN' | 'CHANGES_REQUESTED' | 'FAILED' | string;
+  summary: string;
+  completedLayers: string[];
+  skippedLayers?: string[];
+  contractLayers?: string[];
+  criticalFindings: number;
+  warningFindings: number;
+  verifierAgent?: string;
+  verifierVerdict?: string;
+  verifierOutput?: string;
+  generatedAt: string;
+}
 
 export interface ApprovalRequest {
   id: string;
@@ -153,6 +212,9 @@ export interface LayerExecution {
   layerId: string;
   layerName: string;
   role?: string;
+  agentProfile?: string;
+  access?: string;
+  spanId?: string;
   repoPath?: string;
   workDir?: string;
   worktreeRoot?: string;
@@ -165,6 +227,10 @@ export interface LayerExecution {
   routingReason?: string;
   branch?: string;
   dirtyWarning?: boolean;
+  timeoutSec?: number;
+  dependsOn?: string[];
+  subtaskPrompt?: string;
+  acceptanceCriteria?: string[];
   startedAt?: string;
   finishedAt?: string;
   runtimeSec: number;
@@ -177,6 +243,9 @@ export interface LayerExecution {
   contractChanged?: boolean;
   changedApiFiles?: string[];
   contractSnippet?: string;
+  reviewSafe?: boolean;
+  reviewFindings?: DiffFinding[];
+  missingOutcomeMarker?: boolean;
   prUrl?: string;
 }
 
@@ -187,6 +256,12 @@ export interface PipelineRun {
   startLayer: string;
   status: RunStatus;
   useWorktrees: boolean;
+  autoPlan?: boolean;
+  enableVerifier?: boolean;
+  verifierAgent?: string;
+  strictOutcome?: boolean;
+  maxCostUsd?: number;
+  timeoutSec?: number;
   activeLayers?: string[];
   hopCount: number;
   maxHops: number;
@@ -196,6 +271,8 @@ export interface PipelineRun {
   finishedAt?: string;
   layerOrder: string[];
   layers: Record<string, LayerExecution>;
+  plan?: OrchestratorPlan;
+  synthesis?: SynthesisReport;
   pendingApproval?: ApprovalRequest;
   blockedLayer?: string;
   blockedReason?: string;
@@ -289,10 +366,78 @@ export interface HarnessResult {
   claudeProtected: boolean;
 }
 
+export interface SubagentSpec {
+  id: string;
+  name?: string;
+  title?: string;
+  description?: string;
+  path?: string;
+  tier?: string;
+  access?: string;
+  provider?: string;
+  model?: string;
+  effort?: string;
+  rules?: string[];
+  allowedMcpTools?: string[];
+  maxTokens?: number;
+  timeoutSec?: number;
+  escalateOnRetry?: boolean;
+  hasFrontmatter?: boolean;
+}
+
 export interface AgentFile {
   name: string;
   path: string;
   content: string;
+  spec?: SubagentSpec;
+}
+
+export interface SpawnSubagentRequest {
+  subagent: string;
+  prompt: string;
+  layerId?: string;
+  provider?: string;
+  model?: string;
+  effort?: string;
+  access?: string;
+  useWorktree?: boolean;
+  timeoutSec?: number;
+  parentRunId?: string;
+  parentSpanId?: string;
+  wait?: boolean;
+}
+
+export interface SubagentRun {
+  id: string;
+  jobId: string;
+  workspaceId: string;
+  parentRunId?: string;
+  parentSpanId?: string;
+  spanId: string;
+  subagentId: string;
+  subagentTitle?: string;
+  tier?: string;
+  access?: string;
+  layerId?: string;
+  repoPath: string;
+  workDir: string;
+  usingWorktree?: boolean;
+  branch?: string;
+  provider: string;
+  model?: string;
+  effort?: string;
+  prompt: string;
+  status: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'CANCELED' | 'FAILED';
+  output?: string;
+  summary?: string;
+  changedFiles?: string[];
+  reviewSafe?: boolean;
+  reviewFindings?: DiffFinding[];
+  error?: string;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  runtimeSec: number;
 }
 
 export interface CommitInfo {

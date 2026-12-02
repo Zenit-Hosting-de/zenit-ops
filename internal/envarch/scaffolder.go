@@ -1228,7 +1228,8 @@ func renderAgentsMD(profile ProjectProfile, sig stackSignals, mcps []MCPServerSp
 		}
 		fmt.Fprintf(&sb, "`.agent/agents/%s`", name)
 	}
-	sb.WriteString("\n\n")
+	sb.WriteString("\n")
+	sb.WriteString("- **Subagent Orchestration MCP Tools:** `zenit_agents_list`, `zenit_subagent_spawn`, `zenit_subagent_status`, `zenit_subagent_result`, `zenit_subagent_cancel`, `zenit_pipeline_start`\n\n")
 
 	sb.WriteString("## Non-Negotiable Guardrails\n")
 	sb.WriteString("- **Security & Protected Paths:** Never commit secrets, credentials, or tokens, and never overwrite sensitive system/secret files (`.git/`, `.env`, private keys).\n")
@@ -1580,6 +1581,24 @@ func renderMCPGraphWorkflowRuleMD(profile ProjectProfile, sig stackSignals, mcps
 func renderAngularEngineerAgentMD(profile ProjectProfile, sig stackSignals) string {
 	devURL := resolveDevServerURL(profile, sig)
 	var sb strings.Builder
+	sb.WriteString("---\n")
+	sb.WriteString("id: angular-engineer\n")
+	sb.WriteString("tier: builder\n")
+	sb.WriteString("access: worktree-write\n")
+	sb.WriteString("rules:\n")
+	sb.WriteString("  - angular-frontend.md\n")
+	sb.WriteString("  - mcp-and-graph-workflow.md\n")
+	sb.WriteString("allowed_mcp_tools:\n")
+	sb.WriteString("  - zenit_graph_query\n")
+	sb.WriteString("  - zenit_graph_context_pack\n")
+	sb.WriteString("  - zenit_graph_impact\n")
+	sb.WriteString("  - zenit_browser_navigate\n")
+	sb.WriteString("  - zenit_browser_console\n")
+	sb.WriteString("  - zenit_browser_test\n")
+	sb.WriteString("  - zenit_memory_search\n")
+	sb.WriteString("timeout_sec: 900\n")
+	sb.WriteString("escalate_on_retry: true\n")
+	sb.WriteString("---\n")
 	sb.WriteString("# Angular Engineer Subagent\n\n")
 	sb.WriteString("You are a Senior Angular Engineer working inside Zenit Ops. Deliver clean, accessible, strictly typed Angular features aligned with `.agent/rules/angular-frontend.md` and `.agent/CONTRACTS.md`.\n\n")
 
@@ -1600,6 +1619,28 @@ func renderFrontendEngineerAgentMD(profile ProjectProfile, sig stackSignals) str
 	stack := describeFrontendStack(profile, sig)
 	devURL := resolveDevServerURL(profile, sig)
 	var sb strings.Builder
+	sb.WriteString("---\n")
+	sb.WriteString("id: frontend-engineer\n")
+	sb.WriteString("tier: builder\n")
+	sb.WriteString("access: worktree-write\n")
+	sb.WriteString("rules:\n")
+	if sig.hasReact {
+		sb.WriteString("  - react-nextjs.md\n")
+	}
+	if sig.hasVue || sig.hasSvelte {
+		sb.WriteString("  - web-frontend.md\n")
+	}
+	sb.WriteString("  - mcp-and-graph-workflow.md\n")
+	sb.WriteString("allowed_mcp_tools:\n")
+	sb.WriteString("  - zenit_graph_query\n")
+	sb.WriteString("  - zenit_graph_context_pack\n")
+	sb.WriteString("  - zenit_browser_navigate\n")
+	sb.WriteString("  - zenit_browser_console\n")
+	sb.WriteString("  - zenit_browser_test\n")
+	sb.WriteString("  - zenit_memory_search\n")
+	sb.WriteString("timeout_sec: 900\n")
+	sb.WriteString("escalate_on_retry: true\n")
+	sb.WriteString("---\n")
 	sb.WriteString("# Frontend Engineer Subagent\n\n")
 	fmt.Fprintf(&sb, "You are a Senior Frontend Engineer specializing in **%s**. Build maintainable, strictly typed, accessible UI components aligned with `.agent/CONTRACTS.md`.\n\n", stack)
 
@@ -1623,6 +1664,42 @@ func renderBackendEngineerAgentMD(profile ProjectProfile, sig stackSignals) stri
 	stack := describeBackendStack(profile, sig)
 	testCmd := defaultBackendTestCmd(sig)
 	var sb strings.Builder
+	sb.WriteString("---\n")
+	sb.WriteString("id: backend-engineer\n")
+	sb.WriteString("tier: planner\n")
+	sb.WriteString("access: worktree-write\n")
+	sb.WriteString("rules:\n")
+	if sig.hasGo {
+		sb.WriteString("  - go-engineering.md\n")
+	}
+	if sig.hasNodeBackend {
+		sb.WriteString("  - node-backend.md\n")
+	}
+	if sig.hasPython {
+		sb.WriteString("  - python-engineering.md\n")
+	}
+	if sig.hasRust {
+		sb.WriteString("  - rust-engineering.md\n")
+	}
+	if sig.hasDatabase {
+		sb.WriteString("  - database-safety.md\n")
+	}
+	if sig.hasInfra {
+		sb.WriteString("  - infra-devops.md\n")
+	}
+	sb.WriteString("  - mcp-and-graph-workflow.md\n")
+	sb.WriteString("allowed_mcp_tools:\n")
+	sb.WriteString("  - zenit_graph_query\n")
+	sb.WriteString("  - zenit_graph_explain\n")
+	sb.WriteString("  - zenit_graph_impact\n")
+	sb.WriteString("  - zenit_graph_context_pack\n")
+	sb.WriteString("  - zenit_api_routes\n")
+	sb.WriteString("  - zenit_api_request\n")
+	sb.WriteString("  - zenit_memory_search\n")
+	sb.WriteString("  - zenit_memory_save\n")
+	sb.WriteString("timeout_sec: 900\n")
+	sb.WriteString("escalate_on_retry: true\n")
+	sb.WriteString("---\n")
 	sb.WriteString("# Backend Engineer Subagent\n\n")
 	fmt.Fprintf(&sb, "You are a Senior Backend Engineer specializing in **%s**. Deliver secure, observable, well-tested APIs and services aligned with `.agent/CONTRACTS.md`.\n\n", stack)
 
@@ -1656,6 +1733,24 @@ func renderBackendEngineerAgentMD(profile ProjectProfile, sig stackSignals) stri
 func renderQABrowserTesterAgentMD(profile ProjectProfile, sig stackSignals) string {
 	devURL := resolveDevServerURL(profile, sig)
 	var sb strings.Builder
+	sb.WriteString("---\n")
+	sb.WriteString("id: qa-browser-tester\n")
+	sb.WriteString("tier: verifier\n")
+	sb.WriteString("access: read-only\n")
+	sb.WriteString("rules:\n")
+	sb.WriteString("  - mcp-and-graph-workflow.md\n")
+	sb.WriteString("allowed_mcp_tools:\n")
+	sb.WriteString("  - zenit_browser_navigate\n")
+	sb.WriteString("  - zenit_browser_dom\n")
+	sb.WriteString("  - zenit_browser_click\n")
+	sb.WriteString("  - zenit_browser_type\n")
+	sb.WriteString("  - zenit_browser_console\n")
+	sb.WriteString("  - zenit_browser_screenshot\n")
+	sb.WriteString("  - zenit_browser_test\n")
+	sb.WriteString("  - zenit_browser_audit\n")
+	sb.WriteString("timeout_sec: 420\n")
+	sb.WriteString("escalate_on_retry: false\n")
+	sb.WriteString("---\n")
 	sb.WriteString("# QA Browser Tester Subagent\n\n")
 	sb.WriteString("You are a Senior QA & Headless Browser Verification Engineer. Your mission is to verify live UI behavior, DOM correctness, interactive user flows, and zero runtime console errors after frontend or fullstack changes.\n\n")
 
@@ -1679,6 +1774,22 @@ func renderQABrowserTesterAgentMD(profile ProjectProfile, sig stackSignals) stri
 func renderCodeReviewerAgentMD(profile ProjectProfile, sig stackSignals) string {
 	_, testCmds := collectWorkspaceCommands(profile, sig)
 	var sb strings.Builder
+	sb.WriteString("---\n")
+	sb.WriteString("id: code-reviewer\n")
+	sb.WriteString("tier: reviewer\n")
+	sb.WriteString("access: read-only\n")
+	sb.WriteString("rules:\n")
+	sb.WriteString("  - mcp-and-graph-workflow.md\n")
+	sb.WriteString("allowed_mcp_tools:\n")
+	sb.WriteString("  - zenit_graph_diff_impact\n")
+	sb.WriteString("  - zenit_graph_arch_check\n")
+	sb.WriteString("  - zenit_graph_contracts\n")
+	sb.WriteString("  - zenit_graph_path\n")
+	sb.WriteString("  - zenit_graph_explain\n")
+	sb.WriteString("  - zenit_memory_search\n")
+	sb.WriteString("timeout_sec: 420\n")
+	sb.WriteString("escalate_on_retry: false\n")
+	sb.WriteString("---\n")
 	sb.WriteString("# Code Reviewer Subagent (Pre-PR Gate)\n\n")
 	sb.WriteString("You are a Senior Staff Code Reviewer performing an objective Pre-PR review for security, test coverage, architecture hygiene, and contract compliance.\n\n")
 

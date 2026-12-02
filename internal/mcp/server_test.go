@@ -24,8 +24,8 @@ import (
 
 func TestCatalogAndBuildInfo(t *testing.T) {
 	catalog := Catalog()
-	if len(catalog) != 49 {
-		t.Fatalf("expected 49 tools in catalog, got %d", len(catalog))
+	if len(catalog) != 55 {
+		t.Fatalf("expected 55 tools in catalog, got %d", len(catalog))
 	}
 
 	expectedTools := map[string]string{
@@ -78,6 +78,12 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 		"zenit_api_routes":             "API-Studio",
 		"zenit_api_request":            "API-Studio",
 		"zenit_browser_audit":          "Browser-QA",
+		"zenit_agents_list":            "Orchestrierung",
+		"zenit_subagent_spawn":         "Orchestrierung",
+		"zenit_subagent_status":        "Orchestrierung",
+		"zenit_subagent_result":        "Orchestrierung",
+		"zenit_subagent_cancel":        "Orchestrierung",
+		"zenit_pipeline_start":         "Orchestrierung",
 	}
 	seen := make(map[string]bool, len(catalog))
 	for _, item := range catalog {
@@ -114,8 +120,8 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 	if len(info.Args) != 3 || info.Args[0] != "mcp" || info.Args[1] != "--workspace" || info.Args[2] != "/srv/projects/my app" {
 		t.Fatalf("unexpected args: %#v", info.Args)
 	}
-	if len(info.Tools) != 49 {
-		t.Fatalf("expected 49 tools in Info, got %d", len(info.Tools))
+	if len(info.Tools) != 55 {
+		t.Fatalf("expected 55 tools in Info, got %d", len(info.Tools))
 	}
 
 	requiredKeys := []string{"antigravity", "claude-code", "codex", "gemini-cli", "cursor"}
@@ -419,8 +425,8 @@ func TestServeStdioEndToEnd(t *testing.T) {
 	listResp := readResp()
 	listRes := listResp["result"].(map[string]any)
 	toolsSlice := listRes["tools"].([]any)
-	if len(toolsSlice) != 49 {
-		t.Fatalf("expected 49 tools from tools/list, got %d", len(toolsSlice))
+	if len(toolsSlice) != 55 {
+		t.Fatalf("expected 55 tools from tools/list, got %d", len(toolsSlice))
 	}
 	listedNames := make(map[string]bool, len(toolsSlice))
 	for _, rawTool := range toolsSlice {
@@ -1528,8 +1534,8 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 	if native.ProtocolVersion != protocolVersion {
 		t.Fatalf("expected protocolVersion %q, got %q", protocolVersion, native.ProtocolVersion)
 	}
-	if native.ToolCount != 49 || len(native.Tools) != 49 {
-		t.Fatalf("expected 49 tools from live JSON-RPC handshake, got toolCount=%d len=%d", native.ToolCount, len(native.Tools))
+	if native.ToolCount != 55 || len(native.Tools) != 55 {
+		t.Fatalf("expected 55 tools from live JSON-RPC handshake, got toolCount=%d len=%d", native.ToolCount, len(native.Tools))
 	}
 
 	// 2. Write .agent/mcp.json with zenit-ops + a broken server + an HTTP server, and test filterIDs
@@ -1564,8 +1570,8 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 	for _, r := range allRes {
 		byID[r.ID] = r
 	}
-	if !byID["zenit-ops"].OK || byID["zenit-ops"].ToolCount != 49 {
-		t.Fatalf("expected zenit-ops OK with 49 tools, got %+v", byID["zenit-ops"])
+	if !byID["zenit-ops"].OK || byID["zenit-ops"].ToolCount != 55 {
+		t.Fatalf("expected zenit-ops OK with 55 tools, got %+v", byID["zenit-ops"])
 	}
 	if byID["missing-bin"].OK || byID["missing-bin"].Error == "" || byID["missing-bin"].Tools == nil {
 		t.Fatalf("expected missing-bin failure with non-nil Tools slice, got %+v", byID["missing-bin"])

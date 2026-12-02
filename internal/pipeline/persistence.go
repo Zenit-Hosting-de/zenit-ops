@@ -46,7 +46,9 @@ func (e *Engine) SaveWorkspaceRunsLocked(workspaceID string) {
 			continue
 		}
 		if rt.run.WorkspaceID == workspaceID {
-			runs = append(runs, cloneRun(rt.run))
+			snap := cloneRun(rt.run)
+			copyRuntimeFieldsToSnapshot(rt, snap)
+			runs = append(runs, snap)
 		}
 	}
 
@@ -349,16 +351,86 @@ func (e *Engine) buildRestoredRuntime(run *PipelineRun) *runRuntime {
 		cancel()
 	}
 
+	resumeStack := append([]resumeFrame(nil), run.ResumeStack...)
+	if resumeStack == nil {
+		resumeStack = []resumeFrame{}
+	}
+	visitCount := make(map[string]int, len(run.VisitCount))
+	for k, v := range run.VisitCount {
+		visitCount[k] = v
+	}
+	pendingInputs := make(map[string][]UpstreamArtifact, len(run.PendingInputs))
+	for k, v := range run.PendingInputs {
+		pendingInputs[k] = append([]UpstreamArtifact(nil), v...)
+	}
+	expectedParents := make(map[string][]string, len(run.ExpectedParents))
+	for k, v := range run.ExpectedParents {
+		expectedParents[k] = append([]string(nil), v...)
+	}
+	completedParents := make(map[string]map[string]bool, len(run.CompletedParents))
+	for k, list := range run.CompletedParents {
+		m := make(map[string]bool, len(list))
+		for _, p := range list {
+			m[p] = true
+		}
+		completedParents[k] = m
+	}
+
 	return &runRuntime{
-		run:            cloneRun(run),
-		workspace:      ws,
-		layerConfigs:   layerConfigs,
-		resumeStack:    []resumeFrame{},
-		visitCount:     make(map[string]int),
-		activeCount:    0,
-		cancel:         cancel,
-		ctx:            ctx,
-		pendingContext: make(map[string]layerInputContext),
+		run:              cloneRun(run),
+		workspace:        ws,
+		layerConfigs:     layerConfigs,
+		resumeStack:      resumeStack,
+		visitCount:       visitCount,
+		activeCount:      0,
+		cancel:           cancel,
+		ctx:              ctx,
+		pendingContext:   make(map[string]layerInputContext),
+		pendingInputs:    pendingInputs,
+		expectedParents:  expectedParents,
+		completedParents: completedParents,
+	}
+}
+
+func copyRuntimeFieldsToSnapshot(rt *runRuntime, dst *PipelineRun) {
+	if rt == nil || dst == nil {
+		return
+	}
+	dst.ResumeStack = append([]resumeFrame(nil), rt.resumeStack...)
+	if len(rt.visitCount) > 0 {
+		vc := make(map[string]int, len(rt.visitCount))
+		for k, v := range rt.visitCount {
+			vc[k] = v
+		}
+		dst.VisitCount = vc
+	}
+	if len(rt.pendingInputs) > 0 {
+		pi := make(map[string][]UpstreamArtifact, len(rt.pendingInputs))
+		for k, v := range rt.pendingInputs {
+			pi[k] = append([]UpstreamArtifact(nil), v...)
+		}
+		dst.PendingInputs = pi
+	} else {
+		dst.PendingInputs = nil
+	}
+	if len(rt.expectedParents) > 0 {
+		ep := make(map[string][]string, len(rt.expectedParents))
+		for k, v := range rt.expectedParents {
+			ep[k] = append([]string(nil), v...)
+		}
+		dst.ExpectedParents = ep
+	}
+	if len(rt.completedParents) > 0 {
+		cp := make(map[string][]string, len(rt.completedParents))
+		for k, set := range rt.completedParents {
+			list := make([]string, 0, len(set))
+			for p := range set {
+				list = append(list, p)
+			}
+			sort.Strings(list)
+			cp[k] = list
+		}
+		dst.CompletedParents = cp
 	}
 }
 

@@ -17,11 +17,11 @@ import (
 	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
-	"github.com/Zenit-Hosting-de/zenit-ops/internal/codegraph"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/reviewer"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/telemetry"
 )
@@ -39,16 +39,20 @@ type WorktreeEnsurer func(ctx context.Context, repoPath, worktreeBaseDir, branch
 type PRCreator func(ctx context.Context, workDir, branch, title, body, commitMsg string, draft bool) (gitops.PRResult, error)
 
 type runRuntime struct {
-	run          *PipelineRun
-	workspace    config.Workspace
-	layerConfigs map[string]config.LayerConfig
-	resumeStack  []resumeFrame
-	visitCount   map[string]int
-	activeCount  int
-	cancel       context.CancelFunc
-	ctx          context.Context
+	run              *PipelineRun
+	workspace        config.Workspace
+	layerConfigs     map[string]config.LayerConfig
+	resumeStack      []resumeFrame
+	visitCount       map[string]int
+	activeCount      int
+	runCostUSD       float64
+	cancel           context.CancelFunc
+	ctx              context.Context
 	// Context injected into the next layer execution (contract diffs, upstream answers, retry logs, HITL answers)
-	pendingContext map[string]layerInputContext
+	pendingContext   map[string]layerInputContext
+	pendingInputs    map[string][]UpstreamArtifact
+	expectedParents  map[string][]string
+	completedParents map[string]map[string]bool
 }
 
 type layerInputContext struct {
@@ -58,6 +62,7 @@ type layerInputContext struct {
 	UpstreamResult  string
 	RetryErrorLog   string
 	HumanAnswer     string
+	Artifacts       []UpstreamArtifact
 }
 
 // Engine orchestrates ephemeral multi-layer agent sessions over the central EventBus
@@ -214,47 +219,61 @@ func (e *Engine) StartRun(ws config.Workspace, req StartRequest) (*PipelineRun, 
 		}
 		resolved := resolveLayerDir(ws.Path, l.Path)
 		execMap[l.ID] = &LayerExecution{
-			LayerID:   l.ID,
-			LayerName: l.Name,
-			Role:      l.Role,
-			RepoPath:  resolved,
-			WorkDir:   resolved,
-			Status:    StateIdle,
-			Provider:  prov,
-			Model:     l.Model,
+			LayerID:      l.ID,
+			LayerName:    l.Name,
+			Role:         l.Role,
+			AgentProfile: l.AgentProfile,
+			Access:       l.Access,
+			SpanID:       "span-" + runID + "-" + sanitizeFileToken(l.ID),
+			RepoPath:     resolved,
+			WorkDir:      resolved,
+			Status:       StateIdle,
+			Provider:     prov,
+			Model:        l.Model,
+			TimeoutSec:   l.TimeoutSec,
+			DependsOn:    append([]string(nil), l.DependsOn...),
 		}
 	}
 
 	run := &PipelineRun{
-		ID:           runID,
-		WorkspaceID:  ws.ID,
-		Ticket:       ticket,
-		StartLayer:   startLayerID,
-		Status:       RunRunning,
-		UseWorktrees: useWorktrees,
-		ActiveLayers: []string{},
-		HopCount:     0,
-		MaxHops:      maxHops,
-		AutoRetry:    req.AutoRetry,
-		CreatedAt:    now,
-		UpdatedAt:    now,
-		LayerOrder:   order,
-		Layers:       execMap,
-		HumanAnswers: []HumanAnswerRecord{},
-		History:      []TransitionRecord{},
+		ID:             runID,
+		WorkspaceID:    ws.ID,
+		Ticket:         ticket,
+		StartLayer:     startLayerID,
+		Status:         RunRunning,
+		UseWorktrees:   useWorktrees,
+		AutoPlan:       req.AutoPlan,
+		EnableVerifier: req.EnableVerifier,
+		VerifierAgent:  strings.TrimSpace(req.VerifierAgent),
+		StrictOutcome:  req.StrictOutcome,
+		MaxCostUSD:     req.MaxCostUSD,
+		TimeoutSec:     req.TimeoutSec,
+		ActiveLayers:   []string{},
+		HopCount:       0,
+		MaxHops:        maxHops,
+		AutoRetry:      req.AutoRetry,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		LayerOrder:     order,
+		Layers:         execMap,
+		HumanAnswers:   []HumanAnswerRecord{},
+		History:        []TransitionRecord{},
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	rt := &runRuntime{
-		run:            run,
-		workspace:      ws,
-		layerConfigs:   layerMap,
-		resumeStack:    []resumeFrame{},
-		visitCount:     make(map[string]int),
-		activeCount:    1,
-		cancel:         cancel,
-		ctx:            ctx,
-		pendingContext: make(map[string]layerInputContext),
+		run:              run,
+		workspace:        ws,
+		layerConfigs:     layerMap,
+		resumeStack:      []resumeFrame{},
+		visitCount:       make(map[string]int),
+		activeCount:      1,
+		cancel:           cancel,
+		ctx:              ctx,
+		pendingContext:   make(map[string]layerInputContext),
+		pendingInputs:    make(map[string][]UpstreamArtifact),
+		expectedParents:  computeReachableExpectedParents(layerMap, startLayerID, nil),
+		completedParents: make(map[string]map[string]bool),
 	}
 
 	e.mu.Lock()
@@ -265,8 +284,58 @@ func (e *Engine) StartRun(ws config.Workspace, req StartRequest) (*PipelineRun, 
 
 	e.emitPipelineEvent(ws.ID, startLayerID, startCfg.Provider, StateQueued, fmt.Sprintf("Pipeline %s gestartet (%s): %s", runID, startCfg.Name, ticket), snap)
 
-	go e.runLayer(rt, startLayerID)
+	go e.launchFromStart(rt, startLayerID)
 	return snap, nil
+}
+
+func (e *Engine) launchFromStart(rt *runRuntime, startLayerID string) {
+	if rt.run.AutoPlan {
+		e.mu.Lock()
+		e.transitionLocked(rt, startLayerID, StatePlanning, "Organisator-Agent erstellt Hybrid-Ausführungsplan")
+		snapPlanStart := cloneRun(rt.run)
+		e.mu.Unlock()
+		e.emitPipelineEvent(rt.workspace.ID, startLayerID, "master", StatePlanning, "Organisator-Agent analysiert Ticket & Code-Graph", snapPlanStart)
+	}
+
+	plan := e.runOrchestratorPlan(rt)
+	if plan != nil {
+		e.mu.Lock()
+		rt.run.Plan = plan
+		rt.expectedParents = computeReachableExpectedParents(rt.layerConfigs, startLayerID, plan)
+		for id, task := range plan.Tasks {
+			le, ok := rt.run.Layers[id]
+			if !ok {
+				continue
+			}
+			if task.Subagent != "" && le.AgentProfile == "" {
+				le.AgentProfile = task.Subagent
+			}
+			if task.SubtaskPrompt != "" {
+				le.SubtaskPrompt = task.SubtaskPrompt
+			}
+			if len(task.AcceptanceCriteria) > 0 {
+				le.AcceptanceCriteria = append([]string(nil), task.AcceptanceCriteria...)
+			}
+			if len(task.DependsOn) > 0 {
+				le.DependsOn = append([]string(nil), task.DependsOn...)
+			}
+			if task.Skip && id != startLayerID {
+				reason := task.SkipReason
+				if reason == "" {
+					reason = "Übersprungen gemäß Organisator-Plan"
+				}
+				e.transitionLocked(rt, id, StateSkipped, reason)
+			}
+		}
+		e.persistRunLocked(rt)
+		snapPlanned := cloneRun(rt.run)
+		e.mu.Unlock()
+		if rt.run.AutoPlan {
+			e.emitPipelineEvent(rt.workspace.ID, startLayerID, "master", StateQueued, fmt.Sprintf("Organisator-Plan bereit (%s): %s", plan.Mode, plan.Rationale), snapPlanned)
+		}
+	}
+
+	e.runLayer(rt, startLayerID)
 }
 
 // Approve releases or rejects an AWAITING_APPROVAL upstream layer request.
@@ -545,12 +614,8 @@ func (e *Engine) onWorkerExit(rt *runRuntime, layerID string) {
 	}
 	refreshActiveLayersLocked(rt)
 
-	var emitFinal bool
-	var finalStatus RunStatus
-	var finalState LayerState
-	var finalMsg string
+	var shouldSynthesize bool
 	var wsID string
-	var snap *PipelineRun
 
 	if rt.activeCount == 0 && rt.run.Status == RunRunning {
 		hasPendingApproval := rt.run.PendingApproval != nil
@@ -562,11 +627,11 @@ func (e *Engine) onWorkerExit(rt *runRuntime, layerID string) {
 			switch st {
 			case StateAwaitingApproval:
 				hasPendingApproval = true
-			case StateBlocked:
+			case StateBlocked, StateNeedsReview:
 				hasBlocked = true
 			case StateFailed, StateFailedHook:
 				hasFailed = true
-			case StateQueued, StateRunning, StateHookRunning, StateWaitingUpstream:
+			case StatePlanning, StateQueued, StateRunning, StateHookRunning, StateWaitingUpstream:
 				hasInFlight = true
 			}
 		}
@@ -574,27 +639,55 @@ func (e *Engine) onWorkerExit(rt *runRuntime, layerID string) {
 		switch {
 		case hasPendingApproval:
 			rt.run.Status = RunAwaitingApproval
+			e.persistRunLocked(rt)
 		case hasBlocked:
 			rt.run.Status = RunBlocked
+			e.persistRunLocked(rt)
 		case hasFailed:
 			rt.run.Status = RunFailed
 			rt.run.FinishedAt = time.Now().UTC()
-		case !hasInFlight:
-			rt.run.Status = RunDone
-			rt.run.FinishedAt = time.Now().UTC()
 			e.persistRunLocked(rt)
-			emitFinal = true
-			finalStatus = RunDone
-			finalState = StateDone
-			finalMsg = fmt.Sprintf("Pipeline %s erfolgreich abgeschlossen.", rt.run.ID)
+		case !hasInFlight:
+			shouldSynthesize = true
 			wsID = rt.workspace.ID
-			snap = cloneRun(rt.run)
 		}
 	}
 	e.mu.Unlock()
 
-	if emitFinal && finalStatus == RunDone {
-		e.emitPipelineEvent(wsID, layerID, "pipeline", finalState, finalMsg, snap)
+	if !shouldSynthesize {
+		return
+	}
+
+	synthesis := e.runVerifierAndSynthesize(rt)
+
+	e.mu.Lock()
+	if rt.run.Status == RunRunning && rt.activeCount == 0 {
+		rt.run.Synthesis = synthesis
+		rt.run.Status = RunDone
+		rt.run.FinishedAt = time.Now().UTC()
+		e.persistRunLocked(rt)
+	}
+	snap := cloneRun(rt.run)
+	runID := rt.run.ID
+	e.mu.Unlock()
+
+	finalMsg := fmt.Sprintf("Pipeline %s erfolgreich abgeschlossen.", runID)
+	if synthesis != nil && synthesis.Summary != "" {
+		finalMsg = synthesis.Summary
+	}
+	e.emitPipelineEvent(wsID, layerID, "pipeline", StateDone, finalMsg, snap)
+	if synthesis != nil {
+		e.bus.Publish(bus.Event{
+			WorkspaceID: wsID,
+			Provider:    "pipeline",
+			AgentName:   "master",
+			RunID:       runID,
+			SpanID:      "span-synthesis-" + runID,
+			Subagent:    "master",
+			Type:        bus.EventHandoff,
+			Message:     synthesis.Summary,
+			Data:        map[string]any{"pipelineRun": snap, "synthesis": synthesis},
+		})
 	}
 }
 
@@ -613,25 +706,90 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 	}
 	le := rt.run.Layers[layerID]
 	providerID := le.Provider
-	resolvedModel, resolvedEffort, routingReason := ResolveExecutionModel(layerCfg, providerID, le.RetryCount)
+	repoDir := resolveLayerDir(rt.workspace.Path, layerCfg.Path)
+
+	// Resolve declarative subagent persona from .agent/agents/*.md (explicit profile -> plan -> role fallback).
+	var subagentSpec *config.SubagentSpec
+	profileRef := strings.TrimSpace(layerCfg.AgentProfile)
+	if profileRef == "" {
+		profileRef = strings.TrimSpace(le.AgentProfile)
+	}
+	if profileRef != "" {
+		if sp, found := config.LoadSubagent(repoDir, profileRef); found {
+			subagentSpec = &sp
+		} else if sp, found := config.LoadSubagent(rt.workspace.Path, profileRef); found {
+			subagentSpec = &sp
+		}
+	}
+	if subagentSpec == nil {
+		if sp, found := config.ResolveDefaultSubagentForRole(repoDir, layerCfg.Role); found {
+			subagentSpec = &sp
+		} else if sp, found := config.ResolveDefaultSubagentForRole(rt.workspace.Path, layerCfg.Role); found {
+			subagentSpec = &sp
+		}
+	}
+	if subagentSpec != nil {
+		le.AgentProfile = subagentSpec.ID
+		if le.Access == "" {
+			le.Access = subagentSpec.Access
+		}
+	}
+
+	resolvedModel, resolvedEffort, routingReason := ResolveExecutionModelWithSpec(layerCfg, subagentSpec, providerID, le.RetryCount)
 	le.Model = resolvedModel
 	le.Effort = resolvedEffort
 	le.RoutingReason = routingReason
-	repoDir := resolveLayerDir(rt.workspace.Path, layerCfg.Path)
+
+	timeoutSec := layerCfg.TimeoutSec
+	if timeoutSec <= 0 && subagentSpec != nil && subagentSpec.TimeoutSec > 0 {
+		timeoutSec = subagentSpec.TimeoutSec
+	}
+	if timeoutSec <= 0 && rt.run.TimeoutSec > 0 {
+		timeoutSec = rt.run.TimeoutSec
+	}
+	if timeoutSec <= 0 {
+		timeoutSec = defaultLayerTimeoutSec
+	}
+	le.TimeoutSec = timeoutSec
+
+	accessMode := strings.ToLower(strings.TrimSpace(le.Access))
+	isReadOnly := accessMode == config.AccessReadOnly
+	spanID := le.SpanID
+	if spanID == "" {
+		spanID = "span-" + rt.run.ID + "-" + sanitizeFileToken(layerID)
+		le.SpanID = spanID
+	}
+
 	inputCtx := rt.pendingContext[layerID]
 	delete(rt.pendingContext, layerID)
+	if mergedArtifacts := rt.pendingInputs[layerID]; len(mergedArtifacts) > 0 {
+		inputCtx.Artifacts = append([]UpstreamArtifact(nil), mergedArtifacts...)
+		delete(rt.pendingInputs, layerID)
+	}
+	var plannedTask *PlannedLayerTask
+	if rt.run.Plan != nil {
+		if pt, exists := rt.run.Plan.Tasks[layerID]; exists {
+			cp := pt
+			plannedTask = &cp
+		}
+	}
+
 	runCtx := rt.ctx
 	wsID := rt.workspace.ID
 	runID := rt.run.ID
 	ticket := rt.run.Ticket
 	autoRetry := rt.run.AutoRetry
-	wantWorktree := rt.run.UseWorktrees || layerCfg.UseWorktree
+	strictOutcome := rt.run.StrictOutcome
+	maxCostUSD := rt.run.MaxCostUSD
+	currentRunCost := rt.runCostUSD
+	wantWorktree := !isReadOnly && (rt.run.UseWorktrees || layerCfg.UseWorktree)
 
 	le.StartedAt = time.Now().UTC()
 	le.FinishedAt = time.Time{}
 	le.LastError = ""
 	le.HookStatus = ""
 	le.HookOutput = ""
+	le.MissingOutcomeMarker = false
 	rt.visitCount[layerID]++
 	startLabel := providerID
 	if resolvedModel != "" {
@@ -650,9 +808,13 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 
 	e.emitPipelineEvent(wsID, layerID, providerID, StateRunning, fmt.Sprintf("Ephemere Session für %s gestartet", layerCfg.Name), snapStart)
 
-	// 1. Budget guardian check
+	// 1. Budget guardian & per-run cost cap check
 	if allowed, budgetSt := e.guardian.AllowRun(providerID); !allowed {
 		e.failLayer(rt, layerID, StateBlocked, RunBlocked, budgetSt.Reason)
+		return
+	}
+	if maxCostUSD > 0 && currentRunCost >= maxCostUSD {
+		e.failLayer(rt, layerID, StateBlocked, RunBlocked, fmt.Sprintf("Per-Run Kostenlimit erreicht ($%.2f / $%.2f)", currentRunCost, maxCostUSD))
 		return
 	}
 
@@ -685,6 +847,9 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 				WorkspaceID: wsID,
 				Provider:    providerID,
 				AgentName:   "pipeline:" + layerID,
+				RunID:       runID,
+				SpanID:      spanID,
+				Subagent:    le.AgentProfile,
 				Type:        bus.EventTask,
 				Message:     wtRes.Message,
 			})
@@ -694,6 +859,9 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 				WorkspaceID: wsID,
 				Provider:    providerID,
 				AgentName:   "pipeline:" + layerID,
+				RunID:       runID,
+				SpanID:      spanID,
+				Subagent:    le.AgentProfile,
 				Type:        bus.EventTask,
 				Message:     fmt.Sprintf("Worktree-Fallback auf %s (%v)", repoDir, wtErr),
 			})
@@ -704,7 +872,7 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 	unlockExec := e.acquireRepoLock("exec:" + execDir)
 	defer unlockExec()
 
-	if !le.UsingWorktree && layerCfg.AutoBranchPrefix != "" && branchFn != nil {
+	if !le.UsingWorktree && !isReadOnly && layerCfg.AutoBranchPrefix != "" && branchFn != nil {
 		brRes, brErr := branchFn(runCtx, execDir, layerCfg.AutoBranchPrefix, runID+"-"+layerID)
 		e.mu.Lock()
 		le.Branch = brRes.Branch
@@ -723,6 +891,9 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 				WorkspaceID: wsID,
 				Provider:    providerID,
 				AgentName:   "pipeline:" + layerID,
+				RunID:       runID,
+				SpanID:      spanID,
+				Subagent:    le.AgentProfile,
 				Type:        bus.EventError,
 				Message:     fmt.Sprintf("Git Auto-Branch Warnung (%s): %v", layerCfg.Name, brErr),
 			})
@@ -731,6 +902,9 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 				WorkspaceID: wsID,
 				Provider:    providerID,
 				AgentName:   "pipeline:" + layerID,
+				RunID:       runID,
+				SpanID:      spanID,
+				Subagent:    le.AgentProfile,
 				Type:        bus.EventTask,
 				Message:     brRes.Message,
 			})
@@ -738,8 +912,14 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 	}
 
 	// 3. Remove any stale state/done_<layer>.md before starting fresh ephemeral session
-	if execDir != "" {
+	if execDir != "" && !isReadOnly {
 		_ = os.Remove(DoneFilePath(execDir, layerID))
+	}
+
+	// Capture git baseline if Read-Only mode is enforced for this layer
+	var readOnlyBefore map[string]string
+	if isReadOnly && execDir != "" {
+		readOnlyBefore = snapshotPipelineDirtyFiles(execDir)
 	}
 
 	// 4. Resolve provider
@@ -774,10 +954,22 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 			sshBlock = sshStore.RenderAgentSSHContext(groups, wsID, layerID)
 		}
 	}
-	prompt := buildEphemeralPrompt(layerCfg, ticket, pol, memBlock, sshBlock, inputCtx)
-	if graphBlock := codegraph.RenderPromptGraphBlock(execDir, ticket, 1800); graphBlock != "" {
+	personaBlock := ""
+	var allowedTools []string
+	if subagentSpec != nil {
+		personaBlock = config.RenderSubagentPromptBlock(execDir, *subagentSpec, 3500)
+		allowedTools = append([]string(nil), subagentSpec.AllowedMCPTools...)
+	}
+
+	prompt := buildEphemeralPrompt(layerCfg, ticket, pol, personaBlock, memBlock, sshBlock, plannedTask, inputCtx)
+	var focusFiles []string
+	if plannedTask != nil {
+		focusFiles = plannedTask.FocusFiles
+	}
+	if graphBlock := buildSmartGraphContext(execDir, ticket, focusFiles); graphBlock != "" {
 		prompt = graphBlock + "\n" + prompt
 	}
+
 	var outputBuf strings.Builder
 	recordedExactUsage := false
 	usageMeta := telemetry.UsageMeta{
@@ -789,7 +981,10 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 		JobID:       runID,
 	}
 
-	err := prov.Run(runCtx, providers.RunRequest{
+	layerCtx, layerTimeoutCancel := context.WithTimeout(runCtx, time.Duration(timeoutSec)*time.Second)
+	defer layerTimeoutCancel()
+
+	err := prov.Run(layerCtx, providers.RunRequest{
 		WorkspaceID:   wsID,
 		WorkspacePath: execDir,
 		Prompt:        prompt,
@@ -797,32 +992,55 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 		Mode:          "pipeline",
 		Model:         resolvedModel,
 		Effort:        resolvedEffort,
+		ReadOnly:      isReadOnly,
+		AllowedTools:  allowedTools,
 	}, func(line providers.ParsedLine) {
 		outputBuf.WriteString(line.Message)
 		outputBuf.WriteByte('\n')
 
 		if line.Usage != nil {
-			e.tracker.RecordFromHintWithMeta(wsID, providerID, line.Usage, usageMeta)
+			rec := e.tracker.RecordFromHintWithMeta(wsID, providerID, line.Usage, usageMeta)
 			recordedExactUsage = true
+			e.mu.Lock()
+			rt.runCostUSD += rec.CostUSD
+			e.mu.Unlock()
 		} else if parsedRec, ok := telemetry.ParseUsageLine(wsID, providerID, line.Raw); ok {
 			telemetry.ApplyMeta(parsedRec, usageMeta)
-			e.tracker.Record(*parsedRec)
+			rec := e.tracker.Record(*parsedRec)
 			recordedExactUsage = true
+			e.mu.Lock()
+			rt.runCostUSD += rec.CostUSD
+			e.mu.Unlock()
 		}
 
+		evData := map[string]any{"pipelineRunId": runID, "layerId": layerID}
+		if line.ToolName != "" {
+			evData["toolName"] = line.ToolName
+		}
 		e.bus.Publish(bus.Event{
 			WorkspaceID: wsID,
 			Provider:    providerID,
 			AgentName:   "pipeline:" + layerID,
+			RunID:       runID,
+			SpanID:      spanID,
+			Subagent:    le.AgentProfile,
 			Type:        line.EventType,
 			Message:     line.Message,
-			Data:        map[string]any{"pipelineRunId": runID, "layerId": layerID},
+			Data:        evData,
 		})
 	})
 
 	if !recordedExactUsage && (len(prompt) > 0 || outputBuf.Len() > 0) {
 		fallback := telemetry.EstimateFallbackWithMeta(wsID, providerID, prompt, outputBuf.String(), usageMeta)
-		e.tracker.Record(fallback)
+		rec := e.tracker.Record(fallback)
+		e.mu.Lock()
+		rt.runCostUSD += rec.CostUSD
+		e.mu.Unlock()
+	}
+
+	if errors.Is(err, context.DeadlineExceeded) || (errors.Is(layerCtx.Err(), context.DeadlineExceeded) && runCtx.Err() == nil) {
+		e.failLayer(rt, layerID, StateFailed, RunFailed, fmt.Sprintf("Ebene %s hat Timeout (%ds) überschritten", layerCfg.Name, timeoutSec))
+		return
 	}
 
 	if errors.Is(err, context.Canceled) || runCtx.Err() != nil {
@@ -846,10 +1064,50 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 		return
 	}
 
+	// Enforce Read-Only verification if this layer is read-only
+	if isReadOnly && readOnlyBefore != nil {
+		after := snapshotPipelineDirtyFiles(execDir)
+		if violations := diffPipelineDirtySnapshots(readOnlyBefore, after); len(violations) > 0 {
+			e.failLayer(rt, layerID, StateFailed, RunFailed, fmt.Sprintf("Read-Only-Verletzung auf Ebene %s: unerlaubte Änderungen (%s)", layerCfg.Name, strings.Join(violations, ", ")))
+			return
+		}
+	}
+
 	// 5. Parse structured outcome (state/done_<layer>.md or stdout)
 	outcome := ParseOutcome(execDir, layerID, outputBuf.String())
+	if !outcome.ExplicitMarker {
+		e.mu.Lock()
+		le.MissingOutcomeMarker = true
+		e.mu.Unlock()
+		if strictOutcome {
+			e.failLayer(rt, layerID, StateNeedsReview, RunBlocked, fmt.Sprintf("Striktes Outcome-Protokoll: Ebene %s lieferte keinen expliziten STATUS-Block.", layerCfg.Name))
+			return
+		}
+	}
 
 	switch outcome.Status {
+	case OutcomeFailed:
+		reason := outcome.Reason
+		if reason == "" {
+			reason = outcome.Summary
+		}
+		if reason == "" {
+			reason = "Agent meldet STATUS: FAILED."
+		}
+		e.failLayer(rt, layerID, StateFailed, RunFailed, reason)
+		return
+
+	case OutcomeNeedsReview:
+		reason := outcome.Reason
+		if reason == "" {
+			reason = outcome.Summary
+		}
+		if reason == "" {
+			reason = "Agent meldet STATUS: NEEDS_REVIEW."
+		}
+		e.failLayer(rt, layerID, StateNeedsReview, RunBlocked, reason)
+		return
+
 	case OutcomeBlocked:
 		reason := outcome.Reason
 		if reason == "" {
@@ -875,6 +1133,9 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 			WorkspaceID: wsID,
 			Provider:    providerID,
 			AgentName:   "master",
+			RunID:       runID,
+			SpanID:      spanID,
+			Subagent:    "master",
 			Type:        bus.EventChat,
 			Message:     fmt.Sprintf("[Pipeline %s · %s BLOCKED] %s", runID, layerCfg.Name, reason),
 			Data:        map[string]any{"pipelineRun": snap, "layerId": layerID, "state": StateBlocked},
@@ -1075,6 +1336,24 @@ func (e *Engine) handleDone(
 		e.mu.Unlock()
 	}
 
+	// Deterministic Zero-LLM Static Diff-Review Gate (secrets, protected paths, debug leftovers)
+	reviewSafe, reviewFindings := runLayerDiffGate(runCtx, execDir, layerCfg.Name)
+	e.mu.Lock()
+	safeCopy := reviewSafe
+	le.ReviewSafe = &safeCopy
+	le.ReviewFindings = append([]reviewer.Finding(nil), reviewFindings...)
+	e.mu.Unlock()
+	if !reviewSafe {
+		var critMsgs []string
+		for _, f := range reviewFindings {
+			if f.Severity == "critical" {
+				critMsgs = append(critMsgs, fmt.Sprintf("%s: %s", f.File, f.Message))
+			}
+		}
+		e.failLayer(rt, layerCfg.ID, StateFailed, RunFailed, fmt.Sprintf("Static Diff-Review Gate blockiert (%d kritisch): %s", len(critMsgs), strings.Join(critMsgs, "; ")))
+		return
+	}
+
 	// Extract real git API/Contract diff from this repository (never passing foreign internal source code)
 	diffRes := gitops.ContractDiff(runCtx, execDir, layerCfg.ContractFile, layerCfg.WatchPatterns)
 	contractChanged := diffRes.HasContractChange || strings.TrimSpace(outcome.ContractDiff) != ""
@@ -1089,7 +1368,21 @@ func (e *Engine) handleDone(
 		contractExcerpt = readContractExcerpt(execDir, layerCfg.ContractFile)
 	}
 
-	// Mark current layer DONE and decide next step: resume waiting caller OR parallel fan-out triggers
+	// Persist structured layer artifact into the Run Blackboard
+	e.writeBlackboardArtifact(rt.run.ID, filepath.Join("artifacts", sanitizeFileToken(layerCfg.ID)+".json"), map[string]any{
+		"layerId":         layerCfg.ID,
+		"layerName":       layerCfg.Name,
+		"status":          outcome.Status,
+		"summary":         outcome.Summary,
+		"contractChanged": contractChanged,
+		"changedApiFiles": diffRes.ChangedFiles,
+		"contractSnippet": contractExcerpt,
+		"reviewSafe":      reviewSafe,
+		"reviewFindings":  reviewFindings,
+		"completedAt":     time.Now().UTC(),
+	})
+
+	// Mark current layer DONE and decide next step: resume waiting caller OR DAG fan-out/fan-in triggers
 	e.mu.Lock()
 	le.FinishedAt = time.Now().UTC()
 	le.RuntimeSec = le.FinishedAt.Sub(le.StartedAt).Seconds()
@@ -1127,24 +1420,70 @@ func (e *Engine) handleDone(
 
 	// Case B: Optional smart skip when TriggerOnlyOnContractChange is active and no API/contract files changed
 	if layerCfg.TriggerOnlyOnContractChange && !contractChanged && len(layerCfg.Triggers) > 0 {
+		var readyAfterSkip []string
 		for _, trigID := range layerCfg.Triggers {
-			if _, exists := rt.layerConfigs[trigID]; exists {
+			if _, exists := rt.layerConfigs[trigID]; !exists {
+				continue
+			}
+			markParentCompletedLocked(rt, trigID, layerCfg.ID)
+			expected := rt.expectedParents[trigID]
+			if len(expected) <= 1 {
 				e.transitionLocked(rt, trigID, StateSkipped, fmt.Sprintf("Übersprungen: Keine API-/Contract-Änderung in %s erkannt", layerCfg.Name))
+				continue
+			}
+			// Multi-parent Fan-In: only launch if all parents are done AND at least one parent delivered an artifact
+			if allParentsCompletedLocked(rt, trigID) {
+				if len(rt.pendingInputs[trigID]) > 0 {
+					rt.activeCount++
+					e.transitionLocked(rt, trigID, StateQueued, fmt.Sprintf("Fan-In bereit nach Abschluss aller Abhängigkeiten (%s)", strings.Join(expected, ", ")))
+					readyAfterSkip = append(readyAfterSkip, trigID)
+				} else {
+					e.transitionLocked(rt, trigID, StateSkipped, fmt.Sprintf("Übersprungen: Keine API-/Contract-Änderung in %s erkannt", layerCfg.Name))
+				}
 			}
 		}
 		refreshActiveLayersLocked(rt)
 		snap := cloneRun(rt.run)
 		e.mu.Unlock()
+		if len(readyAfterSkip) > 0 {
+			e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateDone, fmt.Sprintf("%s ohne Contract-Änderung — starte bereite Fan-In Ebenen: %s", layerCfg.Name, strings.Join(readyAfterSkip, ", ")), snap)
+			for _, trigID := range readyAfterSkip {
+				go e.runLayer(rt, trigID)
+			}
+			return
+		}
 		e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateDone, fmt.Sprintf("Keine API-/Contract-Änderung in %s — nachgelagerte Ebenen übersprungen.", layerCfg.Name), snap)
 		return
 	}
 
-	// Case C: Parallel fan-out to ALL configured downstream triggers (scales to N workers/daemons/frontends!)
+	// Case C: Parallel fan-out with Fan-In barrier (Diamond Dependencies wait until ALL reachable parents finish!)
+	artifact := UpstreamArtifact{
+		FromLayer:       layerCfg.ID,
+		Summary:         outcome.Summary,
+		ContractSummary: contractExcerpt,
+		ChangedAPIFiles: append([]string(nil), diffRes.ChangedFiles...),
+	}
 	var nextTriggers []string
+	var waitingFanIn []string
 	for _, trigID := range layerCfg.Triggers {
 		if _, exists := rt.layerConfigs[trigID]; !exists {
 			continue
 		}
+		if rt.run.Plan != nil && rt.run.Plan.Tasks[trigID].Skip {
+			continue
+		}
+
+		// Merge upstream artifact without overwriting prior parents' contract diffs
+		rt.pendingInputs[trigID] = append(rt.pendingInputs[trigID], artifact)
+		markParentCompletedLocked(rt, trigID, layerCfg.ID)
+
+		// Check Fan-In barrier: if trigID has multiple reachable parents, wait until all are done!
+		if !allParentsCompletedLocked(rt, trigID) {
+			waitingFanIn = append(waitingFanIn, trigID)
+			e.transitionLocked(rt, trigID, StateWaitingUpstream, fmt.Sprintf("Fan-In Wartepunkt: %s fertig, warte auf weitere Abhängigkeiten (%s)", layerCfg.Name, strings.Join(rt.expectedParents[trigID], ", ")))
+			continue
+		}
+
 		if rt.visitCount[trigID] > 0 {
 			if rt.run.HopCount >= rt.run.MaxHops {
 				msg := fmt.Sprintf("Zyklusschutz ausgelöst: Trigger-Schleife %s -> %s überschreitet maxHops (%d)", layerCfg.ID, trigID, rt.run.MaxHops)
@@ -1160,13 +1499,18 @@ func (e *Engine) handleDone(
 			}
 			rt.run.HopCount++
 		}
+		// Keep single-parent pendingContext populated for backward compatibility alongside merged Artifacts
 		rt.pendingContext[trigID] = layerInputContext{
 			FromLayer:       layerCfg.ID,
 			ContractSummary: contractExcerpt,
 			UpstreamResult:  outcome.Summary,
 		}
 		rt.activeCount++
-		e.transitionLocked(rt, trigID, StateQueued, fmt.Sprintf("Parallel getriggert von %s", layerCfg.Name))
+		triggerMsg := fmt.Sprintf("Parallel getriggert von %s", layerCfg.Name)
+		if len(rt.expectedParents[trigID]) > 1 {
+			triggerMsg = fmt.Sprintf("Fan-In bereit (alle Abhängigkeiten erfüllt: %s)", strings.Join(rt.expectedParents[trigID], ", "))
+		}
+		e.transitionLocked(rt, trigID, StateQueued, triggerMsg)
 		nextTriggers = append(nextTriggers, trigID)
 	}
 
@@ -1175,7 +1519,11 @@ func (e *Engine) handleDone(
 	e.mu.Unlock()
 
 	if len(nextTriggers) == 0 {
-		e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateDone, doneMsg, snap)
+		msg := doneMsg
+		if len(waitingFanIn) > 0 {
+			msg = fmt.Sprintf("%s abgeschlossen — %s wartet auf weitere Fan-In Abhängigkeiten", layerCfg.Name, strings.Join(waitingFanIn, ", "))
+		}
+		e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateDone, msg, snap)
 		return
 	}
 
@@ -1188,6 +1536,34 @@ func (e *Engine) handleDone(
 	for _, trigID := range nextTriggers {
 		go e.runLayer(rt, trigID)
 	}
+}
+
+func markParentCompletedLocked(rt *runRuntime, childID, parentID string) {
+	if rt.completedParents == nil {
+		rt.completedParents = make(map[string]map[string]bool)
+	}
+	if rt.completedParents[childID] == nil {
+		rt.completedParents[childID] = make(map[string]bool)
+	}
+	rt.completedParents[childID][parentID] = true
+}
+
+func allParentsCompletedLocked(rt *runRuntime, childID string) bool {
+	expected := rt.expectedParents[childID]
+	if len(expected) <= 1 {
+		return true
+	}
+	doneSet := rt.completedParents[childID]
+	for _, p := range expected {
+		if doneSet[p] {
+			continue
+		}
+		if le := rt.run.Layers[p]; le != nil && (le.Status == StateDone || le.Status == StateSkipped) {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func (e *Engine) failLayer(rt *runRuntime, layerID string, lState LayerState, rStatus RunStatus, reason string) {
@@ -1234,7 +1610,7 @@ func refreshActiveLayersLocked(rt *runRuntime) {
 	active := make([]string, 0)
 	for _, id := range rt.run.LayerOrder {
 		st := rt.run.Layers[id].Status
-		if st == StateRunning || st == StateHookRunning || st == StateQueued {
+		if st == StatePlanning || st == StateRunning || st == StateHookRunning || st == StateQueued {
 			active = append(active, id)
 		}
 	}
@@ -1246,17 +1622,30 @@ func (e *Engine) emitPipelineEvent(wsID, layerID, provider string, state LayerSt
 	switch state {
 	case StateFailed, StateFailedHook, StateAborted:
 		evType = bus.EventError
-	case StateDone, StateAwaitingApproval, StateWaitingUpstream:
+	case StateDone, StateAwaitingApproval, StateWaitingUpstream, StateNeedsReview:
 		evType = bus.EventHandoff
 	}
 	agent := "pipeline"
 	if layerID != "" {
 		agent = "pipeline:" + layerID
 	}
+	runID := ""
+	spanID := ""
+	subagent := ""
+	if snap != nil {
+		runID = snap.ID
+		if le := snap.Layers[layerID]; le != nil {
+			spanID = le.SpanID
+			subagent = le.AgentProfile
+		}
+	}
 	e.bus.Publish(bus.Event{
 		WorkspaceID: wsID,
 		Provider:    provider,
 		AgentName:   agent,
+		RunID:       runID,
+		SpanID:      spanID,
+		Subagent:    subagent,
 		Type:        evType,
 		Message:     msg,
 		Data: map[string]any{
@@ -1267,11 +1656,22 @@ func (e *Engine) emitPipelineEvent(wsID, layerID, provider string, state LayerSt
 	})
 }
 
-func buildEphemeralPrompt(layer config.LayerConfig, ticket string, policy config.PolicyConfig, memoryBlock, sshBlock string, ctx layerInputContext) string {
+func buildEphemeralPrompt(
+	layer config.LayerConfig,
+	ticket string,
+	policy config.PolicyConfig,
+	personaBlock, memoryBlock, sshBlock string,
+	plannedTask *PlannedLayerTask,
+	ctx layerInputContext,
+) string {
 	var sb strings.Builder
 	sb.WriteString("[Zenit Ops Multi-Layer Ephemeral Session]\n")
 	sb.WriteString(config.RenderPolicyPromptBlock(policy))
 	sb.WriteString("\n")
+	if strings.TrimSpace(personaBlock) != "" {
+		sb.WriteString(personaBlock)
+		sb.WriteString("\n\n")
+	}
 	if strings.TrimSpace(memoryBlock) != "" {
 		sb.WriteString(memoryBlock)
 		sb.WriteString("\n")
@@ -1290,14 +1690,44 @@ func buildEphemeralPrompt(layer config.LayerConfig, ticket string, policy config
 	}
 	fmt.Fprintf(&sb, "## Ticket\n%s\n\n", ticket)
 
+	if plannedTask != nil {
+		if strings.TrimSpace(plannedTask.SubtaskPrompt) != "" {
+			fmt.Fprintf(&sb, "## Fokussierter Teilauftrag (Organisator-Plan)\n%s\n\n", strings.TrimSpace(plannedTask.SubtaskPrompt))
+		}
+		if len(plannedTask.AcceptanceCriteria) > 0 {
+			sb.WriteString("## Akzeptanzkriterien\n")
+			for _, ac := range plannedTask.AcceptanceCriteria {
+				fmt.Fprintf(&sb, "- %s\n", ac)
+			}
+			sb.WriteString("\n")
+		}
+		if len(plannedTask.FocusFiles) > 0 {
+			fmt.Fprintf(&sb, "## Empfohlene Fokus-Dateien (CodeGraph)\n%s\n\n", strings.Join(plannedTask.FocusFiles, ", "))
+		}
+	}
+
 	if ctx.UpstreamRequest != "" {
 		fmt.Fprintf(&sb, "## Konkrete Upstream-Anforderung (von %s)\n%s\n\n", ctx.FromLayer, ctx.UpstreamRequest)
 	}
-	if ctx.UpstreamResult != "" {
-		fmt.Fprintf(&sb, "## Ergebnis der vorherigen Ebene (%s)\n%s\n\n", ctx.FromLayer, ctx.UpstreamResult)
-	}
-	if ctx.ContractSummary != "" {
-		fmt.Fprintf(&sb, "## Contract-Auszug (kompakt, kein fremder Quellcode)\n%s\n\n", ctx.ContractSummary)
+	if len(ctx.Artifacts) > 1 {
+		sb.WriteString("## Ergebnisse & Contracts aller vorgelagerten Ebenen (Fan-In)\n")
+		for _, art := range ctx.Artifacts {
+			fmt.Fprintf(&sb, "### Upstream: %s\n", art.FromLayer)
+			if art.Summary != "" {
+				fmt.Fprintf(&sb, "- Zusammenfassung: %s\n", art.Summary)
+			}
+			if art.ContractSummary != "" {
+				fmt.Fprintf(&sb, "- Contract-Diff:\n%s\n", art.ContractSummary)
+			}
+			sb.WriteString("\n")
+		}
+	} else {
+		if ctx.UpstreamResult != "" {
+			fmt.Fprintf(&sb, "## Ergebnis der vorherigen Ebene (%s)\n%s\n\n", ctx.FromLayer, ctx.UpstreamResult)
+		}
+		if ctx.ContractSummary != "" {
+			fmt.Fprintf(&sb, "## Contract-Auszug (kompakt, kein fremder Quellcode)\n%s\n\n", ctx.ContractSummary)
+		}
 	}
 	if ctx.HumanAnswer != "" {
 		fmt.Fprintf(&sb, "## Antwort des Nutzers auf deine Rückfrage\n%s\n\n", ctx.HumanAnswer)
@@ -1313,8 +1743,35 @@ func buildEphemeralPrompt(layer config.LayerConfig, ticket string, policy config
 	fmt.Fprintf(&sb, "Schreibe am Ende deiner Arbeit `%s` (oder gib am Ende exakt einen der folgenden Blöcke aus):\n", filepath.ToSlash(filepath.Join("state", "done_"+sanitizeFileToken(layer.ID)+".md")))
 	sb.WriteString("- Erfolg:\n  STATUS: DONE\n  SUMMARY: <kurze Diff-Zusammenfassung>\n")
 	sb.WriteString("- Upstream benötigt:\n  STATUS: NEEDS_UPSTREAM\n  TARGET_LAYER: <erlaubte Layer-ID>\n  REQUEST: <konkrete Anforderung>\n")
+	sb.WriteString("- Review nötig:\n  STATUS: NEEDS_REVIEW\n  REASON: <was geprüft werden muss>\n")
 	sb.WriteString("- Blockiert:\n  STATUS: BLOCKED\n  REASON: <klare Rückfrage an den Nutzer>\n")
+	sb.WriteString("- Fehlgeschlagen:\n  STATUS: FAILED\n  REASON: <klare Fehlerursache>\n")
 	return sb.String()
+}
+
+func snapshotPipelineDirtyFiles(dir string) map[string]string {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	st := gitops.Status(ctx, dir)
+	if !st.IsGitRepo {
+		return nil
+	}
+	out := make(map[string]string, len(st.ChangedFiles))
+	for _, ch := range st.ChangedFiles {
+		out[ch.Path] = ch.Status
+	}
+	return out
+}
+
+func diffPipelineDirtySnapshots(before, after map[string]string) []string {
+	var changed []string
+	for p, st := range after {
+		if prev, ok := before[p]; !ok || prev != st {
+			changed = append(changed, p)
+		}
+	}
+	sort.Strings(changed)
+	return changed
 }
 
 func resolveLayerDir(workspacePath, layerPath string) string {
@@ -1377,7 +1834,44 @@ func cloneRun(src *PipelineRun) *PipelineRun {
 		if v.ChangedAPIFiles != nil {
 			lcp.ChangedAPIFiles = append([]string(nil), v.ChangedAPIFiles...)
 		}
+		if v.DependsOn != nil {
+			lcp.DependsOn = append([]string(nil), v.DependsOn...)
+		}
+		if v.AcceptanceCriteria != nil {
+			lcp.AcceptanceCriteria = append([]string(nil), v.AcceptanceCriteria...)
+		}
+		if v.ReviewFindings != nil {
+			lcp.ReviewFindings = append([]reviewer.Finding(nil), v.ReviewFindings...)
+		}
+		if v.ReviewSafe != nil {
+			s := *v.ReviewSafe
+			lcp.ReviewSafe = &s
+		}
 		cp.Layers[k] = &lcp
+	}
+	if src.Plan != nil {
+		p := *src.Plan
+		p.SelectedLayers = append([]string(nil), src.Plan.SelectedLayers...)
+		if src.Plan.Tasks != nil {
+			p.Tasks = make(map[string]PlannedLayerTask, len(src.Plan.Tasks))
+			for tk, tv := range src.Plan.Tasks {
+				tCopy := tv
+				tCopy.AcceptanceCriteria = append([]string(nil), tv.AcceptanceCriteria...)
+				tCopy.FocusFiles = append([]string(nil), tv.FocusFiles...)
+				tCopy.AffectedRoutes = append([]string(nil), tv.AffectedRoutes...)
+				tCopy.AffectedTests = append([]string(nil), tv.AffectedTests...)
+				tCopy.DependsOn = append([]string(nil), tv.DependsOn...)
+				p.Tasks[tk] = tCopy
+			}
+		}
+		cp.Plan = &p
+	}
+	if src.Synthesis != nil {
+		syn := *src.Synthesis
+		syn.CompletedLayers = append([]string(nil), src.Synthesis.CompletedLayers...)
+		syn.SkippedLayers = append([]string(nil), src.Synthesis.SkippedLayers...)
+		syn.ContractLayers = append([]string(nil), src.Synthesis.ContractLayers...)
+		cp.Synthesis = &syn
 	}
 	if src.PendingApproval != nil {
 		ap := *src.PendingApproval
@@ -1385,6 +1879,33 @@ func cloneRun(src *PipelineRun) *PipelineRun {
 	}
 	cp.HumanAnswers = append([]HumanAnswerRecord(nil), src.HumanAnswers...)
 	cp.History = append([]TransitionRecord(nil), src.History...)
+	if src.ResumeStack != nil {
+		cp.ResumeStack = append([]resumeFrame(nil), src.ResumeStack...)
+	}
+	if src.VisitCount != nil {
+		cp.VisitCount = make(map[string]int, len(src.VisitCount))
+		for k, v := range src.VisitCount {
+			cp.VisitCount[k] = v
+		}
+	}
+	if src.PendingInputs != nil {
+		cp.PendingInputs = make(map[string][]UpstreamArtifact, len(src.PendingInputs))
+		for k, v := range src.PendingInputs {
+			cp.PendingInputs[k] = append([]UpstreamArtifact(nil), v...)
+		}
+	}
+	if src.ExpectedParents != nil {
+		cp.ExpectedParents = make(map[string][]string, len(src.ExpectedParents))
+		for k, v := range src.ExpectedParents {
+			cp.ExpectedParents[k] = append([]string(nil), v...)
+		}
+	}
+	if src.CompletedParents != nil {
+		cp.CompletedParents = make(map[string][]string, len(src.CompletedParents))
+		for k, v := range src.CompletedParents {
+			cp.CompletedParents[k] = append([]string(nil), v...)
+		}
+	}
 	return &cp
 }
 

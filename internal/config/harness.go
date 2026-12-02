@@ -21,9 +21,10 @@ type HarnessResult struct {
 
 // AgentFile represents an editable markdown file inside .agent/agents/.
 type AgentFile struct {
-	Name    string `json:"name"`
-	Path    string `json:"path"`
-	Content string `json:"content"`
+	Name    string        `json:"name"`
+	Path    string        `json:"path"`
+	Content string        `json:"content"`
+	Spec    *SubagentSpec `json:"spec,omitempty"`
 }
 
 // ErrProtectedPath is returned when any operation attempts to modify security-sensitive or protected paths.
@@ -235,7 +236,8 @@ func ensureIgnoreEntries(filePath string, entries []string) (string, error) {
 	return "updated", nil
 }
 
-// ReadDoc reads an allowed workspace harness document (HANDOFF.md, CONTRACTS.md, AGENTS.md).
+// ReadDoc reads an allowed workspace harness document (HANDOFF.md, CONTRACTS.md, AGENTS.md),
+// preferring .agent/<name> when present and falling back to the workspace root.
 func ReadDoc(workspacePath, name string) (string, error) {
 	allowed := map[string]bool{
 		"HANDOFF.md":   true,
@@ -245,7 +247,7 @@ func ReadDoc(workspacePath, name string) (string, error) {
 	if !allowed[name] || IsProtectedPath(name) || IsProtectedPath(workspacePath) {
 		return "", ErrProtectedPath
 	}
-	full := filepath.Join(workspacePath, name)
+	full := ResolveDocPath(workspacePath, name)
 	raw, err := os.ReadFile(full)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -257,6 +259,8 @@ func ReadDoc(workspacePath, name string) (string, error) {
 }
 
 // WriteDoc updates an allowed workspace harness document (HANDOFF.md, CONTRACTS.md, AGENTS.md).
+// If .agent/<name> already exists it writes there; otherwise it writes to the workspace root
+// (keeping both legacy root and .agent/ layouts consistent).
 func WriteDoc(workspacePath, name, content string) error {
 	allowed := map[string]bool{
 		"HANDOFF.md":   true,
@@ -266,11 +270,21 @@ func WriteDoc(workspacePath, name, content string) error {
 	if !allowed[name] || IsProtectedPath(name) || IsProtectedPath(workspacePath) {
 		return ErrProtectedPath
 	}
-	full := filepath.Join(workspacePath, name)
-	return os.WriteFile(full, []byte(content), 0o644)
+	agentTarget := filepath.Join(workspacePath, AgentDirName, name)
+	rootTarget := filepath.Join(workspacePath, name)
+	if _, err := os.Stat(agentTarget); err == nil {
+		if err := os.WriteFile(agentTarget, []byte(content), 0o644); err != nil {
+			return err
+		}
+		if _, rootErr := os.Stat(rootTarget); rootErr == nil {
+			_ = os.WriteFile(rootTarget, []byte(content), 0o644)
+		}
+		return nil
+	}
+	return os.WriteFile(rootTarget, []byte(content), 0o644)
 }
 
-// ListSubagents lists all markdown files in .agent/agents/.
+// ListSubagents lists all markdown files in .agent/agents/ along with their parsed SubagentSpec.
 func ListSubagents(workspacePath string) ([]AgentFile, error) {
 	if IsProtectedPath(workspacePath) {
 		return []AgentFile{}, nil
@@ -297,10 +311,14 @@ func ListSubagents(workspacePath string) ([]AgentFile, error) {
 		if err != nil {
 			continue
 		}
+		rel := filepath.ToSlash(filepath.Join(AgentDirName, "agents", e.Name()))
+		content := string(raw)
+		spec := ParseSubagentMarkdown(e.Name(), rel, content)
 		out = append(out, AgentFile{
 			Name:    e.Name(),
-			Path:    filepath.ToSlash(filepath.Join(AgentDirName, "agents", e.Name())),
-			Content: string(raw),
+			Path:    rel,
+			Content: content,
+			Spec:    &spec,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -338,9 +356,9 @@ const defaultAgentsMD = `# AGENTS.md — Zenit Ops Workspace Harness
 - **Strukturierter Handoff:** Jede Arbeitsrunde liest ` + "`HANDOFF.md`" + ` und ` + "`CONTRACTS.md`" + ` und dokumentiert abgeschlossene Schritte und offene Punkte in ` + "`HANDOFF.md`" + `.
 
 ## Rollen
-- **Master (` + "`.agent/agents/master.md`" + `):** Orchestriert Aufgaben, delegiert an Subagents, fasst Ergebnisse zusammen.
-- **Builder (` + "`.agent/agents/builder.md`" + `):** Implementiert Code-Änderungen entlang ` + "`CONTRACTS.md`" + `.
-- **Verifier (` + "`.agent/agents/verifier.md`" + `):** Prüft Builds, Tests, Linting und Sicherheitsregeln.
+- **Master (` + "`.agent/agents/master.md`" + `):** Orchestriert Aufgaben, zerlegt Tickets in Teilaufträge, delegiert via ` + "`zenit_subagent_spawn`" + ` / Pipeline an Subagents, fasst Ergebnisse zusammen.
+- **Builder (` + "`.agent/agents/builder.md`" + `):** Implementiert Code-Änderungen entlang ` + "`CONTRACTS.md`" + ` in isolierten Worktrees.
+- **Verifier (` + "`.agent/agents/verifier.md`" + `):** Prüft Builds, Tests, Linting und Sicherheitsregeln im strikten Read-Only-Modus.
 `
 
 const defaultContractsMD = `# CONTRACTS.md — Schnittstellen & Invarianten
@@ -373,33 +391,84 @@ const defaultSpocRuleMD = `# Regel 00 — Single-Point-of-Contact & Integrität
 3. **Nicht-interaktive Ausführung:** Alle Werkzeuge müssen ohne blockierende ` + "`[y/N]`" + `-Rückfragen ausführbar sein.
 `
 
-const defaultMasterAgentMD = `# Master-Orchestrator
+const defaultMasterAgentMD = `---
+id: master
+tier: orchestrator
+access: workspace-write
+allowed_mcp_tools:
+  - zenit_agents_list
+  - zenit_subagent_spawn
+  - zenit_subagent_status
+  - zenit_subagent_result
+  - zenit_subagent_cancel
+  - zenit_pipeline_start
+  - zenit_graph_plan
+  - zenit_graph_brief
+  - zenit_graph_context_pack
+  - zenit_memory_search
+  - zenit_memory_save
+  - zenit_handoff_latest
+  - zenit_tasks_list
+  - zenit_task_update
+timeout_sec: 900
+escalate_on_retry: true
+---
+# Master-Orchestrator
 
 Du bist der einzige Ansprechpartner (Single-Point-of-Contact) für den Nutzer in Zenit Ops.
 
 ## Aufgaben
-- Lese ` + "`HANDOFF.md`" + ` und ` + "`CONTRACTS.md`" + ` zu Beginn jeder Runde.
-- Zerlege komplexe Anforderungen in klare Teilaufgaben für Subagents.
-- Konsolidiere Rückfragen und melde präzise Status-Updates.
+- Lese ` + "`HANDOFF.md`" + ` und ` + "`CONTRACTS.md`" + ` sowie ` + "`zenit_graph_plan`" + ` zu Beginn jeder Runde.
+- Zerlege komplexe Anforderungen in klare, fokussierte Teilaufgaben mit Akzeptanzkriterien für spezialisierte Subagents (` + "`zenit_agents_list`" + ` + ` + "`zenit_subagent_spawn`" + `).
+- Konsolidiere Rückfragen, prüfe Ergebnisse über den Verifier und melde präzise Status-Updates.
 - Aktualisiere ` + "`HANDOFF.md`" + ` am Ende jeder Runde.
 `
 
-const defaultBuilderAgentMD = `# Builder-Subagent
+const defaultBuilderAgentMD = `---
+id: builder
+tier: builder
+access: worktree-write
+allowed_mcp_tools:
+  - zenit_graph_query
+  - zenit_graph_context_pack
+  - zenit_graph_impact
+  - zenit_graph_refactor_preview
+  - zenit_memory_search
+  - zenit_memory_save
+timeout_sec: 900
+escalate_on_retry: true
+---
+# Builder-Subagent
 
 Du setzt konkrete Implementierungsaufgaben sauber und testbar um.
 
 ## Regeln
 - Halte dich strikt an ` + "`CONTRACTS.md`" + `.
 - Verändere niemals geschützte Sicherheitsdateien (` + "`.env`" + `, ` + "`.access_token`" + `, ` + "`.git/`" + `, private Keys) und gib keine Secrets im Klartext aus.
-- Berichte Änderungen, betroffene Dateien und offene Fragen ausschließlich an den Master.
+- Berichte Änderungen, betroffene Dateien, Tests und offene Fragen ausschließlich an den Master.
 `
 
-const defaultVerifierAgentMD = `# Verifier-Subagent
+const defaultVerifierAgentMD = `---
+id: verifier
+tier: verifier
+access: read-only
+allowed_mcp_tools:
+  - zenit_graph_diff_impact
+  - zenit_graph_arch_check
+  - zenit_graph_contracts
+  - zenit_browser_navigate
+  - zenit_browser_console
+  - zenit_browser_test
+  - zenit_memory_search
+timeout_sec: 420
+escalate_on_retry: false
+---
+# Verifier-Subagent
 
-Du überprüfst Änderungen objektiv auf Build-Erfolg, Tests, Sicherheit und Vertragstreue.
+Du überprüfst Änderungen objektiv auf Build-Erfolg, Tests, Sicherheit und Vertragstreue (strikter Read-Only-Modus).
 
 ## Checkliste
 - Führe Build und Test-Suite vollständig aus.
-- Prüfe ` + "`git status`" + ` und ` + "`git diff`" + ` auf ungewollte Änderungen.
+- Prüfe ` + "`git status`" + ` und ` + "`git diff`" + ` auf ungewollte Änderungen oder Secret-Leaks.
 - Melde ein klares PASS / FAIL mit konkreten Fundstellen an den Master.
 `

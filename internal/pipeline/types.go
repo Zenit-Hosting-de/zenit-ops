@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/reviewer"
 )
 
 // LayerState enumerates all lifecycle states of an individual pipeline layer.
@@ -11,11 +12,13 @@ type LayerState string
 
 const (
 	StateIdle             LayerState = "IDLE"
+	StatePlanning         LayerState = "PLANNING"
 	StateQueued           LayerState = "QUEUED"
 	StateRunning          LayerState = "RUNNING"
 	StateHookRunning      LayerState = "HOOK_RUNNING"
 	StateWaitingUpstream  LayerState = "WAITING_UPSTREAM"
 	StateAwaitingApproval LayerState = "AWAITING_APPROVAL"
+	StateNeedsReview      LayerState = "NEEDS_REVIEW"
 	StateDone             LayerState = "DONE"
 	StateFailed           LayerState = "FAILED"
 	StateFailedHook       LayerState = "FAILED_HOOK"
@@ -41,18 +44,76 @@ type OutcomeStatus string
 
 const (
 	OutcomeDone          OutcomeStatus = "DONE"
+	OutcomeFailed        OutcomeStatus = "FAILED"
 	OutcomeNeedsUpstream OutcomeStatus = "NEEDS_UPSTREAM"
 	OutcomeBlocked       OutcomeStatus = "BLOCKED"
+	OutcomeNeedsReview   OutcomeStatus = "NEEDS_REVIEW"
 )
 
 // SessionOutcome represents the parsed result of an ephemeral layer session.
 type SessionOutcome struct {
-	Status       OutcomeStatus `json:"status"`
-	Summary      string        `json:"summary,omitempty"`
-	TargetLayer  string        `json:"targetLayer,omitempty"`
-	Request      string        `json:"request,omitempty"`
-	Reason       string        `json:"reason,omitempty"`
-	ContractDiff string        `json:"contractDiff,omitempty"`
+	Status         OutcomeStatus `json:"status"`
+	Summary        string        `json:"summary,omitempty"`
+	TargetLayer    string        `json:"targetLayer,omitempty"`
+	Request        string        `json:"request,omitempty"`
+	Reason         string        `json:"reason,omitempty"`
+	ContractDiff   string        `json:"contractDiff,omitempty"`
+	ChangedFiles   []string      `json:"changedFiles,omitempty"`
+	TestsRun       []string      `json:"testsRun,omitempty"`
+	OpenQuestions  []string      `json:"openQuestions,omitempty"`
+	ExplicitMarker bool          `json:"explicitMarker,omitempty"`
+}
+
+// UpstreamArtifact stores a structured handoff artifact emitted by an upstream layer
+// so Fan-In barriers can merge multiple upstream contract diffs without overwriting.
+type UpstreamArtifact struct {
+	FromLayer       string   `json:"fromLayer"`
+	Summary         string   `json:"summary,omitempty"`
+	ContractSummary string   `json:"contractSummary,omitempty"`
+	ChangedAPIFiles []string `json:"changedApiFiles,omitempty"`
+	UpstreamRequest string   `json:"upstreamRequest,omitempty"`
+}
+
+// PlannedLayerTask captures the orchestrator's decomposed subtask instructions for one layer.
+type PlannedLayerTask struct {
+	LayerID            string   `json:"layerId"`
+	Subagent           string   `json:"subagent,omitempty"`
+	SubtaskPrompt      string   `json:"subtaskPrompt,omitempty"`
+	AcceptanceCriteria []string `json:"acceptanceCriteria,omitempty"`
+	FocusFiles         []string `json:"focusFiles,omitempty"`
+	AffectedRoutes     []string `json:"affectedRoutes,omitempty"`
+	AffectedTests      []string `json:"affectedTests,omitempty"`
+	DependsOn          []string `json:"dependsOn,omitempty"`
+	RiskLevel          string   `json:"riskLevel,omitempty"`
+	RiskScore          int      `json:"riskScore,omitempty"`
+	Skip               bool     `json:"skip,omitempty"`
+	SkipReason         string   `json:"skipReason,omitempty"`
+}
+
+// OrchestratorPlan represents the hybrid Zero-LLM + Master-LLM plan produced before layer execution.
+type OrchestratorPlan struct {
+	Mode           string                      `json:"mode"` // "zero-llm" or "hybrid-llm"
+	Rationale      string                      `json:"rationale,omitempty"`
+	SelectedLayers []string                    `json:"selectedLayers"`
+	RiskLevel      string                      `json:"riskLevel,omitempty"`
+	RiskScore      int                         `json:"riskScore,omitempty"`
+	Tasks          map[string]PlannedLayerTask `json:"tasks"`
+	GeneratedAt    time.Time                   `json:"generatedAt"`
+}
+
+// SynthesisReport consolidates outcomes across all layers, static diff gates, and optional verifier review.
+type SynthesisReport struct {
+	Verdict          string    `json:"verdict"` // "PASS", "WARN", "CHANGES_REQUESTED", "FAILED"
+	Summary          string    `json:"summary"`
+	CompletedLayers  []string  `json:"completedLayers"`
+	SkippedLayers    []string  `json:"skippedLayers,omitempty"`
+	ContractLayers   []string  `json:"contractLayers,omitempty"`
+	CriticalFindings int       `json:"criticalFindings"`
+	WarningFindings  int       `json:"warningFindings"`
+	VerifierAgent    string    `json:"verifierAgent,omitempty"`
+	VerifierVerdict  string    `json:"verifierVerdict,omitempty"`
+	VerifierOutput   string    `json:"verifierOutput,omitempty"`
+	GeneratedAt      time.Time `json:"generatedAt"`
 }
 
 // ApprovalRequest describes an upstream layer execution awaiting explicit human approval.
@@ -81,76 +142,106 @@ type TransitionRecord struct {
 	Message   string     `json:"message"`
 }
 
-// LayerExecution tracks runtime telemetry, git branch/worktree, hook output, and API/Contract changes for one layer repo.
+// LayerExecution tracks runtime telemetry, git branch/worktree, hook output, subagent spec,
+// diff-review findings, and API/Contract changes for one layer repo.
 type LayerExecution struct {
-	LayerID         string     `json:"layerId"`
-	LayerName       string     `json:"layerName"`
-	Role            string     `json:"role,omitempty"`
-	RepoPath        string     `json:"repoPath,omitempty"`
-	WorkDir         string     `json:"workDir,omitempty"`
-	WorktreeRoot    string     `json:"worktreeRoot,omitempty"`
-	UsingWorktree   bool       `json:"usingWorktree,omitempty"`
-	BaseBranch      string     `json:"baseBranch,omitempty"`
-	Status          LayerState `json:"status"`
-	Provider        string     `json:"provider"`
-	Model           string     `json:"model,omitempty"`
-	Effort          string     `json:"effort,omitempty"`
-	RoutingReason   string     `json:"routingReason,omitempty"`
-	Branch          string     `json:"branch,omitempty"`
-	DirtyWarning    bool       `json:"dirtyWarning,omitempty"`
-	StartedAt       time.Time  `json:"startedAt,omitempty"`
-	FinishedAt      time.Time  `json:"finishedAt,omitempty"`
-	RuntimeSec      float64    `json:"runtimeSec"`
-	HookStatus      string     `json:"hookStatus,omitempty"` // RUNNING, PASSED, FAILED
-	HookOutput      string     `json:"hookOutput,omitempty"`
-	Summary         string     `json:"summary,omitempty"`
-	LastError       string     `json:"lastError,omitempty"`
-	RetryCount      int        `json:"retryCount"`
-	UpstreamRequest string     `json:"upstreamRequest,omitempty"`
-	ContractChanged bool       `json:"contractChanged,omitempty"`
-	ChangedAPIFiles []string   `json:"changedApiFiles,omitempty"`
-	ContractSnippet string     `json:"contractSnippet,omitempty"`
-	PRURL           string     `json:"prUrl,omitempty"`
+	LayerID              string             `json:"layerId"`
+	LayerName            string             `json:"layerName"`
+	Role                 string             `json:"role,omitempty"`
+	AgentProfile         string             `json:"agentProfile,omitempty"`
+	Access               string             `json:"access,omitempty"`
+	SpanID               string             `json:"spanId,omitempty"`
+	RepoPath             string             `json:"repoPath,omitempty"`
+	WorkDir              string             `json:"workDir,omitempty"`
+	WorktreeRoot         string             `json:"worktreeRoot,omitempty"`
+	UsingWorktree        bool               `json:"usingWorktree,omitempty"`
+	BaseBranch           string             `json:"baseBranch,omitempty"`
+	Status               LayerState         `json:"status"`
+	Provider             string             `json:"provider"`
+	Model                string             `json:"model,omitempty"`
+	Effort               string             `json:"effort,omitempty"`
+	RoutingReason        string             `json:"routingReason,omitempty"`
+	Branch               string             `json:"branch,omitempty"`
+	DirtyWarning         bool               `json:"dirtyWarning,omitempty"`
+	TimeoutSec           int                `json:"timeoutSec,omitempty"`
+	DependsOn            []string           `json:"dependsOn,omitempty"`
+	SubtaskPrompt        string             `json:"subtaskPrompt,omitempty"`
+	AcceptanceCriteria   []string           `json:"acceptanceCriteria,omitempty"`
+	StartedAt            time.Time          `json:"startedAt,omitempty"`
+	FinishedAt           time.Time          `json:"finishedAt,omitempty"`
+	RuntimeSec           float64            `json:"runtimeSec"`
+	HookStatus           string             `json:"hookStatus,omitempty"` // RUNNING, PASSED, FAILED
+	HookOutput           string             `json:"hookOutput,omitempty"`
+	Summary              string             `json:"summary,omitempty"`
+	LastError            string             `json:"lastError,omitempty"`
+	RetryCount           int                `json:"retryCount"`
+	UpstreamRequest      string             `json:"upstreamRequest,omitempty"`
+	ContractChanged      bool               `json:"contractChanged,omitempty"`
+	ChangedAPIFiles      []string           `json:"changedApiFiles,omitempty"`
+	ContractSnippet      string             `json:"contractSnippet,omitempty"`
+	ReviewSafe           *bool              `json:"reviewSafe,omitempty"`
+	ReviewFindings       []reviewer.Finding `json:"reviewFindings,omitempty"`
+	MissingOutcomeMarker bool               `json:"missingOutcomeMarker,omitempty"`
+	PRURL                string             `json:"prUrl,omitempty"`
 }
 
 // resumeFrame remembers which downstream layer is waiting on an upstream layer to finish.
 type resumeFrame struct {
-	CallerLayerID string
-	TargetLayerID string
-	Request       string
+	CallerLayerID string `json:"callerLayerId"`
+	TargetLayerID string `json:"targetLayerId"`
+	Request       string `json:"request"`
 }
 
 // PipelineRun is the live state snapshot of an end-to-end multi-layer pipeline execution.
 type PipelineRun struct {
-	ID              string                     `json:"id"`
-	WorkspaceID     string                     `json:"workspaceId"`
-	Ticket          string                     `json:"ticket"`
-	StartLayer      string                     `json:"startLayer"`
-	Status          RunStatus                  `json:"status"`
-	UseWorktrees    bool                       `json:"useWorktrees"`
-	ActiveLayers    []string                   `json:"activeLayers,omitempty"`
-	HopCount        int                        `json:"hopCount"`
-	MaxHops         int                        `json:"maxHops"`
-	AutoRetry       bool                       `json:"autoRetry"`
-	CreatedAt       time.Time                  `json:"createdAt"`
-	UpdatedAt       time.Time                  `json:"updatedAt"`
-	FinishedAt      time.Time                  `json:"finishedAt,omitempty"`
-	LayerOrder      []string                   `json:"layerOrder"`
-	Layers          map[string]*LayerExecution `json:"layers"`
-	PendingApproval *ApprovalRequest           `json:"pendingApproval,omitempty"`
-	BlockedLayer    string                     `json:"blockedLayer,omitempty"`
-	BlockedReason   string                     `json:"blockedReason,omitempty"`
-	HumanAnswers    []HumanAnswerRecord        `json:"humanAnswers,omitempty"`
-	AbortReason     string                     `json:"abortReason,omitempty"`
-	History         []TransitionRecord         `json:"history"`
+	ID              string                       `json:"id"`
+	WorkspaceID     string                       `json:"workspaceId"`
+	Ticket          string                       `json:"ticket"`
+	StartLayer      string                       `json:"startLayer"`
+	Status          RunStatus                    `json:"status"`
+	UseWorktrees    bool                         `json:"useWorktrees"`
+	AutoPlan        bool                         `json:"autoPlan,omitempty"`
+	EnableVerifier  bool                         `json:"enableVerifier,omitempty"`
+	VerifierAgent   string                       `json:"verifierAgent,omitempty"`
+	StrictOutcome   bool                         `json:"strictOutcome,omitempty"`
+	MaxCostUSD      float64                      `json:"maxCostUsd,omitempty"`
+	TimeoutSec      int                          `json:"timeoutSec,omitempty"`
+	ActiveLayers    []string                     `json:"activeLayers,omitempty"`
+	HopCount        int                          `json:"hopCount"`
+	MaxHops         int                          `json:"maxHops"`
+	AutoRetry       bool                         `json:"autoRetry"`
+	CreatedAt       time.Time                    `json:"createdAt"`
+	UpdatedAt       time.Time                    `json:"updatedAt"`
+	FinishedAt      time.Time                    `json:"finishedAt,omitempty"`
+	LayerOrder      []string                     `json:"layerOrder"`
+	Layers          map[string]*LayerExecution   `json:"layers"`
+	Plan            *OrchestratorPlan            `json:"plan,omitempty"`
+	Synthesis       *SynthesisReport             `json:"synthesis,omitempty"`
+	PendingApproval *ApprovalRequest             `json:"pendingApproval,omitempty"`
+	BlockedLayer    string                       `json:"blockedLayer,omitempty"`
+	BlockedReason   string                       `json:"blockedReason,omitempty"`
+	HumanAnswers    []HumanAnswerRecord          `json:"humanAnswers,omitempty"`
+	AbortReason     string                       `json:"abortReason,omitempty"`
+	History         []TransitionRecord           `json:"history"`
+	ResumeStack     []resumeFrame                `json:"resumeStack,omitempty"`
+	VisitCount      map[string]int               `json:"visitCount,omitempty"`
+	PendingInputs   map[string][]UpstreamArtifact `json:"pendingInputs,omitempty"`
+	ExpectedParents map[string][]string          `json:"expectedParents,omitempty"`
+	CompletedParents map[string][]string         `json:"completedParents,omitempty"`
 }
 
 // StartRequest defines the payload to start a new pipeline run.
 type StartRequest struct {
-	StartLayer   string `json:"startLayer"`
-	Ticket       string `json:"ticket"`
-	AutoRetry    bool   `json:"autoRetry"`
-	UseWorktrees *bool  `json:"useWorktrees,omitempty"`
+	StartLayer     string  `json:"startLayer"`
+	Ticket         string  `json:"ticket"`
+	AutoRetry      bool    `json:"autoRetry"`
+	UseWorktrees   *bool   `json:"useWorktrees,omitempty"`
+	AutoPlan       bool    `json:"autoPlan,omitempty"`
+	EnableVerifier bool    `json:"enableVerifier,omitempty"`
+	VerifierAgent  string  `json:"verifierAgent,omitempty"`
+	StrictOutcome  bool    `json:"strictOutcome,omitempty"`
+	MaxCostUSD     float64 `json:"maxCostUsd,omitempty"`
+	TimeoutSec     int     `json:"timeoutSec,omitempty"`
 }
 
 // PipelineReview aggregates unified diffs across all repos touched in a pipeline run.

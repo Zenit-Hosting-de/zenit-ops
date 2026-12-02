@@ -37,6 +37,7 @@ import {
   ContextPressure,
   Job,
   ModelOption,
+  SubagentRun,
   WorkflowTemplate,
 } from '../../core/models';
 
@@ -560,7 +561,102 @@ import {
                     <button zBtn="secondary" size="sm" type="button" (click)="createSubagent()">Neu</button>
                   </div>
 
+                  @if (selectedAgentSpec(); as spec) {
+                    <div class="z-cluster">
+                      @if (spec.tier) {
+                        <z-badge status="info">Tier: {{ spec.tier }}</z-badge>
+                      }
+                      @if (spec.access) {
+                        <z-badge [status]="spec.access === 'read-only' ? 'warning' : 'success'">
+                          {{ spec.access }}
+                        </z-badge>
+                      }
+                      @if (spec.timeoutSec) {
+                        <z-badge status="neutral">Timeout: {{ spec.timeoutSec }}s</z-badge>
+                      }
+                      @if (spec.rules && spec.rules.length > 0) {
+                        <z-badge status="neutral">{{ spec.rules.length }} Regeln</z-badge>
+                      }
+                      @if (spec.allowedMcpTools && spec.allowedMcpTools.length > 0) {
+                        <z-badge status="neutral">{{ spec.allowedMcpTools.length }} MCP-Tools</z-badge>
+                      }
+                    </div>
+                  }
+
                   @if (selectedAgentName()) {
+                    <div class="z-stack" style="padding: var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-md);">
+                      <span class="caption z-muted"><strong>Subagent direkt delegieren (Spawn)</strong></span>
+                      <input
+                        zInput
+                        size="sm"
+                        [(ngModel)]="subagentSpawnPrompt"
+                        placeholder="Fokussierten Teilauftrag für diesen Subagenten eingeben..."
+                      />
+                      <div class="z-cluster">
+                        <button
+                          zBtn="primary"
+                          size="sm"
+                          type="button"
+                          [loading]="spawningSubagent()"
+                          (click)="spawnSelectedSubagent()"
+                        >
+                          <z-icon name="bolt" size="sm" />
+                          {{ selectedAgentName().replace('.md', '') }} starten
+                        </button>
+                        <z-checkbox [(checked)]="subagentUseWorktree" ariaLabel="In isoliertem Worktree starten">
+                          Isolierter Worktree
+                        </z-checkbox>
+                        <button
+                          zBtn="ghost"
+                          size="sm"
+                          type="button"
+                          (click)="refreshSubagentRuns()"
+                        >
+                          <z-icon name="refresh" size="sm" />
+                          Runs ({{ subagentRuns().length }})
+                        </button>
+                      </div>
+                    </div>
+
+                    @if (subagentRuns().length > 0) {
+                      <div class="z-stack">
+                        @for (sr of subagentRuns().slice(0, 6); track sr.id) {
+                          <div style="padding: var(--space-2) var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-md);">
+                            <div class="z-cluster" style="justify-content: space-between;">
+                              <div class="z-cluster">
+                                <z-badge [status]="jobStatusBadge(sr.status)" [dot]="true">{{ sr.status }}</z-badge>
+                                <span class="title-sm">{{ sr.subagentId }}</span>
+                                @if (sr.access === 'read-only') {
+                                  <z-badge status="warning">read-only</z-badge>
+                                }
+                                @if (sr.usingWorktree) {
+                                  <z-badge status="success">Worktree</z-badge>
+                                }
+                                @if (sr.reviewSafe === true) {
+                                  <z-badge status="success">Diff OK</z-badge>
+                                } @else if (sr.reviewSafe === false) {
+                                  <z-badge status="danger">Diff kritisch</z-badge>
+                                }
+                              </div>
+                              <div class="z-cluster">
+                                <span class="caption z-mono z-subtle">{{ sr.id }}</span>
+                                @if (sr.status === 'RUNNING' || sr.status === 'QUEUED') {
+                                  <button zBtn="danger" size="sm" type="button" (click)="cancelSubagentRun(sr.id)">
+                                    Stopp
+                                  </button>
+                                }
+                              </div>
+                            </div>
+                            @if (sr.summary || sr.error) {
+                              <p class="caption z-muted" style="margin: var(--space-1) 0 0;">
+                                {{ sr.error || sr.summary }}
+                              </p>
+                            }
+                          </div>
+                        }
+                      </div>
+                    }
+
                     <textarea
                       zInput
                       class="ops-editor"
@@ -834,8 +930,16 @@ export class MissionControlComponent {
   readonly handoffContent = signal<string>('');
   readonly contractsContent = signal<string>('');
   readonly subagents = signal<AgentFile[]>([]);
+  readonly subagentRuns = signal<SubagentRun[]>([]);
+  readonly spawningSubagent = signal(false);
+  subagentSpawnPrompt = '';
+  subagentUseWorktree = true;
   readonly selectedAgentName = signal<string>('');
   readonly selectedAgentContent = signal<string>('');
+  readonly selectedAgentSpec = computed(() => {
+    const name = this.selectedAgentName();
+    return this.subagents().find((a) => a.name === name)?.spec ?? null;
+  });
   readonly jobHistory = signal<Job[]>([]);
   readonly loadingJobHistory = signal<boolean>(false);
   newAgentName = '';
@@ -980,17 +1084,19 @@ export class MissionControlComponent {
   async loadDocs(workspaceId: string): Promise<void> {
     this.loadingJobHistory.set(true);
     try {
-      const [h, c, a, pressure, history] = await Promise.all([
+      const [h, c, a, pressure, history, subRuns] = await Promise.all([
         this.api.readDoc(workspaceId, 'HANDOFF.md').catch(() => ({ name: 'HANDOFF.md', content: '' })),
         this.api.readDoc(workspaceId, 'CONTRACTS.md').catch(() => ({ name: 'CONTRACTS.md', content: '' })),
         this.api.listSubagents(workspaceId).catch(() => ({ agents: [] })),
         this.api.getContextPressure(workspaceId, this.selectedModel() || '').catch(() => null),
         this.api.getJobHistory(workspaceId, 25).catch(() => ({ jobs: [] })),
+        this.api.listSubagentRuns(workspaceId).catch(() => ({ runs: [] })),
       ]);
       this.handoffContent.set(h.content ?? '');
       this.contractsContent.set(c.content ?? '');
       this.contextPressure.set(pressure);
       this.jobHistory.set(history.jobs ?? []);
+      this.subagentRuns.set(subRuns.runs ?? []);
       const list = a.agents ?? [];
       this.subagents.set(list);
       if (list.length > 0) {
@@ -1150,6 +1256,58 @@ export class MissionControlComponent {
       await this.loadDocs(ws.id);
     } catch (err) {
       this.toast.error(`Fehler beim Speichern: ${String(err)}`);
+    }
+  }
+
+  async refreshSubagentRuns(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    try {
+      const res = await this.api.listSubagentRuns(ws.id);
+      this.subagentRuns.set(res.runs ?? []);
+    } catch {
+      // ignore transient errors
+    }
+  }
+
+  async spawnSelectedSubagent(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    const name = this.selectedAgentName();
+    const prompt = this.subagentSpawnPrompt.trim();
+    if (!ws || !name) return;
+    if (!prompt) {
+      this.toast.error('Bitte einen Teilauftrag für den Subagenten eingeben.');
+      return;
+    }
+    this.spawningSubagent.set(true);
+    try {
+      const subId = this.selectedAgentSpec()?.id || name.replace(/\.md$/i, '');
+      const res = await this.api.spawnSubagent(ws.id, {
+        subagent: subId,
+        prompt,
+        layerId: this.targetLayerId || undefined,
+        useWorktree: this.subagentUseWorktree,
+      });
+      this.subagentSpawnPrompt = '';
+      this.subagentRuns.update((list) => [res.run, ...list.filter((r) => r.id !== res.run.id)]);
+      this.toast.success(`Subagent ${subId} (${res.run.id}) gestartet.`);
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Subagent konnte nicht gestartet werden.';
+      this.toast.error(msg);
+    } finally {
+      this.spawningSubagent.set(false);
+    }
+  }
+
+  async cancelSubagentRun(runId: string): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    try {
+      await this.api.cancelSubagentRun(ws.id, runId);
+      this.toast.show(`Subagent ${runId} gestoppt.`, { status: 'warning' });
+      await this.refreshSubagentRuns();
+    } catch {
+      this.toast.error(`Subagent ${runId} konnte nicht gestoppt werden.`);
     }
   }
 

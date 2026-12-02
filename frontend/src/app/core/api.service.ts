@@ -63,6 +63,9 @@ import {
   GraphExportResult,
   GraphHistoryReport,
   GraphImpactReport,
+  OrchestratorPlan,
+  SpawnSubagentRequest,
+  SubagentRun,
   GraphNodeExplain,
   GraphPathResult,
   GraphQueryResult,
@@ -247,6 +250,41 @@ export class ApiService {
     );
   }
 
+  spawnSubagent(
+    workspaceId: string,
+    payload: SpawnSubagentRequest,
+  ): Promise<{ run: SubagentRun; runtime: WorkspaceRuntimeState }> {
+    return firstValueFrom(
+      this.http.post<{ run: SubagentRun; runtime: WorkspaceRuntimeState }>(
+        `/api/workspaces/${workspaceId}/subagents/spawn`,
+        payload,
+      ),
+    );
+  }
+
+  listSubagentRuns(workspaceId: string): Promise<{ runs: SubagentRun[]; runtime: WorkspaceRuntimeState }> {
+    return firstValueFrom(
+      this.http.get<{ runs: SubagentRun[]; runtime: WorkspaceRuntimeState }>(
+        `/api/workspaces/${workspaceId}/subagents/runs`,
+      ),
+    );
+  }
+
+  getSubagentRun(workspaceId: string, runId: string): Promise<{ run: SubagentRun }> {
+    return firstValueFrom(
+      this.http.get<{ run: SubagentRun }>(`/api/workspaces/${workspaceId}/subagents/runs/${runId}`),
+    );
+  }
+
+  cancelSubagentRun(workspaceId: string, runId: string): Promise<{ run: SubagentRun; runtime: WorkspaceRuntimeState }> {
+    return firstValueFrom(
+      this.http.post<{ run: SubagentRun; runtime: WorkspaceRuntimeState }>(
+        `/api/workspaces/${workspaceId}/subagents/runs/${runId}/cancel`,
+        {},
+      ),
+    );
+  }
+
   runJob(
     workspaceId: string,
     payload: {
@@ -256,6 +294,9 @@ export class ApiService {
       mode: string;
       prompt: string;
       agentName?: string;
+      subagent?: string;
+      access?: string;
+      timeoutSec?: number;
       context?: ContextOptions;
     },
   ): Promise<{ job: Job; runtime: WorkspaceRuntimeState }> {
@@ -464,9 +505,26 @@ export class ApiService {
     return firstValueFrom(this.http.get<{ runs: PipelineRun[] }>(`/api/workspaces/${workspaceId}/pipeline/runs`));
   }
 
+  prePlanPipeline(workspaceId: string, ticket: string): Promise<{ plan: OrchestratorPlan }> {
+    return firstValueFrom(
+      this.http.post<{ plan: OrchestratorPlan }>(`/api/workspaces/${workspaceId}/pipeline/preplan`, { ticket }),
+    );
+  }
+
   startPipeline(
     workspaceId: string,
-    payload: { startLayer: string; ticket: string; autoRetry: boolean; useWorktrees?: boolean },
+    payload: {
+      startLayer: string;
+      ticket: string;
+      autoRetry: boolean;
+      useWorktrees?: boolean;
+      autoPlan?: boolean;
+      enableVerifier?: boolean;
+      verifierAgent?: string;
+      strictOutcome?: boolean;
+      maxCostUsd?: number;
+      timeoutSec?: number;
+    },
   ): Promise<{ run: PipelineRun }> {
     return firstValueFrom(
       this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/start`, payload),

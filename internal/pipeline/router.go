@@ -86,6 +86,100 @@ func ResolveExecutionModel(layer config.LayerConfig, providerID string, retryCou
 	return "", explicitEffort, ""
 }
 
+// ResolveExecutionModelWithSpec combines layer configuration with a declarative SubagentSpec
+// to perform provider-agnostic tier routing and retry escalation across Antigravity,
+// Claude Code, Codex, and Gemini CLI.
+func ResolveExecutionModelWithSpec(layer config.LayerConfig, spec *config.SubagentSpec, providerID string, retryCount int) (model, effort, reason string) {
+	// If layer explicitly specifies model or retryModel, or provider is antigravity without spec override, reuse core resolver.
+	effectiveLayer := layer
+	if spec != nil {
+		if strings.TrimSpace(effectiveLayer.Model) == "" && strings.TrimSpace(spec.Model) != "" {
+			effectiveLayer.Model = spec.Model
+		}
+		if strings.TrimSpace(effectiveLayer.Effort) == "" && strings.TrimSpace(spec.Effort) != "" {
+			effectiveLayer.Effort = spec.Effort
+		}
+	}
+
+	m, eff, rsn := ResolveExecutionModel(effectiveLayer, providerID, retryCount)
+	if m != "" || spec == nil || strings.TrimSpace(spec.Tier) == "" {
+		return m, eff, rsn
+	}
+
+	// Provider-agnostic tier routing driven by SubagentSpec.Tier
+	tm, te, tr := ResolveTierModel(providerID, spec.Tier, retryCount)
+	if eff != "" {
+		te = eff
+	}
+	if tm != "" || te != "" {
+		return tm, te, tr
+	}
+	return m, eff, rsn
+}
+
+// ResolveTierModel maps a capability tier (orchestrator, planner, builder, fast, reviewer, verifier)
+// and retry count to the optimal model/effort for any supported CLI provider.
+func ResolveTierModel(providerID, tier string, retryCount int) (model, effort, reason string) {
+	p := strings.ToLower(strings.TrimSpace(providerID))
+	t := strings.ToLower(strings.TrimSpace(tier))
+
+	switch p {
+	case "antigravity":
+		if retryCount > 0 {
+			if t == config.TierBuilder || t == config.TierFast {
+				return ModelAntigravityNeon, "high", "Tier-Eskalation (Antigravity): Hydrogen -> Neon nach Retry"
+			}
+			return ModelAntigravityNeonXHigh, "", "Tier-Eskalation (Antigravity): Neon xhigh nach Retry"
+		}
+		switch t {
+		case config.TierOrchestrator, config.TierPlanner:
+			return ModelAntigravityNeon, "high", "Smart Tier-Routing (Antigravity): Neon für Tier " + t
+		case config.TierReviewer, config.TierVerifier:
+			return ModelAntigravityNeon, "medium", "Smart Tier-Routing (Antigravity): Neon (medium) für Tier " + t
+		default:
+			return ModelAntigravityHydrogen, "high", "Smart Tier-Routing (Antigravity): Hydrogen für Tier " + t
+		}
+
+	case "claude-code":
+		if retryCount > 0 {
+			return "claude-opus-4-6", "high", "Tier-Eskalation (Claude Code): Opus 4.6 nach Retry"
+		}
+		switch t {
+		case config.TierOrchestrator, config.TierPlanner:
+			return "claude-opus-4-6", "high", "Smart Tier-Routing (Claude Code): Opus 4.6 für Tier " + t
+		case config.TierFast:
+			return "claude-haiku-4-5", "medium", "Smart Tier-Routing (Claude Code): Haiku 4.5 für Tier " + t
+		default:
+			return "claude-sonnet-4-6", "high", "Smart Tier-Routing (Claude Code): Sonnet 4.6 für Tier " + t
+		}
+
+	case "codex":
+		if retryCount > 0 {
+			return "gpt-5.4", "xhigh", "Tier-Eskalation (Codex): gpt-5.4 (xhigh) nach Retry"
+		}
+		switch t {
+		case config.TierOrchestrator, config.TierPlanner:
+			return "gpt-5.4", "high", "Smart Tier-Routing (Codex): gpt-5.4 (high) für Tier " + t
+		default:
+			return "gpt-5.4", "medium", "Smart Tier-Routing (Codex): gpt-5.4 (medium) für Tier " + t
+		}
+
+	case "gemini-cli":
+		if retryCount > 0 {
+			return "gemini-2.5-pro", "", "Tier-Eskalation (Gemini CLI): 2.5 Pro nach Retry"
+		}
+		switch t {
+		case config.TierOrchestrator, config.TierPlanner, config.TierReviewer, config.TierVerifier:
+			return "gemini-2.5-pro", "", "Smart Tier-Routing (Gemini CLI): 2.5 Pro für Tier " + t
+		default:
+			return "gemini-2.5-flash", "", "Smart Tier-Routing (Gemini CLI): 2.5 Flash für Tier " + t
+		}
+
+	default:
+		return "", "", ""
+	}
+}
+
 // IsHydrogenModel reports whether the given model identifier refers to an Antigravity Hydrogen model.
 func IsHydrogenModel(model string) bool {
 	return strings.Contains(strings.ToLower(strings.TrimSpace(model)), "hydrogen")

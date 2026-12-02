@@ -9,10 +9,10 @@ import (
 )
 
 var (
-	statusLineRe      = regexp.MustCompile(`(?im)^\s*STATUS\s*:\s*(DONE|NEEDS_UPSTREAM|BLOCKED)\b`)
+	statusLineRe      = regexp.MustCompile(`(?im)^\s*STATUS\s*:\s*(DONE|FAILED|NEEDS_UPSTREAM|BLOCKED|NEEDS_REVIEW)\b`)
 	targetLayerLineRe = regexp.MustCompile(`(?im)^\s*(?:TARGET_LAYER|TARGET)\s*:\s*([^\r\n]+)`)
 	requestLineRe     = regexp.MustCompile(`(?im)^\s*(?:REQUEST|REQUIREMENT)\s*:\s*([^\r\n]+)`)
-	reasonLineRe      = regexp.MustCompile(`(?im)^\s*(?:REASON|BLOCKED_REASON)\s*:\s*([^\r\n]+)`)
+	reasonLineRe      = regexp.MustCompile(`(?im)^\s*(?:REASON|BLOCKED_REASON|ERROR)\s*:\s*([^\r\n]+)`)
 	summaryLineRe     = regexp.MustCompile(`(?im)^\s*(?:SUMMARY|DIFF_SUMMARY)\s*:\s*([^\r\n]+)`)
 	jsonFenceRe       = regexp.MustCompile("(?s)```(?:json)?\\s*(\\{.*?\\})\\s*```")
 )
@@ -29,6 +29,7 @@ func ParseOutcome(layerPath, layerID, streamOutput string) SessionOutcome {
 	if layerPath != "" {
 		if raw, err := os.ReadFile(DoneFilePath(layerPath, layerID)); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
 			if out, ok := parseOutcomeText(string(raw)); ok {
+				out.ExplicitMarker = true
 				return out
 			}
 		}
@@ -36,17 +37,19 @@ func ParseOutcome(layerPath, layerID, streamOutput string) SessionOutcome {
 
 	// 2. Fall back to structured JSON or STATUS: block in agent output
 	if out, ok := parseOutcomeText(streamOutput); ok {
+		out.ExplicitMarker = true
 		return out
 	}
 
-	// 3. Default to DONE with tail summary if agent exited 0 without explicit marker
+	// 3. Default to DONE with tail summary (ExplicitMarker=false so strictOutcome can flag it)
 	tail := strings.TrimSpace(streamOutput)
 	if len(tail) > 400 {
 		tail = tail[len(tail)-400:]
 	}
 	return SessionOutcome{
-		Status:  OutcomeDone,
-		Summary: tail,
+		Status:         OutcomeDone,
+		Summary:        tail,
+		ExplicitMarker: false,
 	}
 }
 
@@ -98,7 +101,7 @@ func parseOutcomeText(text string) (SessionOutcome, bool) {
 		if m := summaryLineRe.FindStringSubmatch(section); len(m) == 2 {
 			out.Summary = strings.TrimSpace(m[1])
 		}
-		if out.Summary == "" && out.Status == OutcomeDone {
+		if out.Summary == "" && (out.Status == OutcomeDone || out.Status == OutcomeNeedsReview) {
 			// Grab remaining non-empty lines after STATUS: DONE as summary
 			rest := strings.TrimSpace(section[last[1]-last[0]:])
 			if len(rest) > 500 {
@@ -114,31 +117,37 @@ func parseOutcomeText(text string) (SessionOutcome, bool) {
 
 func tryParseOutcomeJSON(raw string) (SessionOutcome, bool) {
 	var obj struct {
-		Status       string `json:"status"`
-		Summary      string `json:"summary"`
-		TargetLayer  string `json:"targetLayer"`
-		Target       string `json:"target"`
-		Request      string `json:"request"`
-		Reason       string `json:"reason"`
-		ContractDiff string `json:"contractDiff"`
+		Status        string   `json:"status"`
+		Summary       string   `json:"summary"`
+		TargetLayer   string   `json:"targetLayer"`
+		Target        string   `json:"target"`
+		Request       string   `json:"request"`
+		Reason        string   `json:"reason"`
+		ContractDiff  string   `json:"contractDiff"`
+		ChangedFiles  []string `json:"changedFiles"`
+		TestsRun      []string `json:"testsRun"`
+		OpenQuestions []string `json:"openQuestions"`
 	}
 	if err := json.Unmarshal([]byte(raw), &obj); err != nil {
 		return SessionOutcome{}, false
 	}
 	st := strings.ToUpper(strings.TrimSpace(obj.Status))
 	switch OutcomeStatus(st) {
-	case OutcomeDone, OutcomeNeedsUpstream, OutcomeBlocked:
+	case OutcomeDone, OutcomeFailed, OutcomeNeedsUpstream, OutcomeBlocked, OutcomeNeedsReview:
 		target := strings.TrimSpace(obj.TargetLayer)
 		if target == "" {
 			target = strings.TrimSpace(obj.Target)
 		}
 		return SessionOutcome{
-			Status:       OutcomeStatus(st),
-			Summary:      strings.TrimSpace(obj.Summary),
-			TargetLayer:  target,
-			Request:      strings.TrimSpace(obj.Request),
-			Reason:       strings.TrimSpace(obj.Reason),
-			ContractDiff: strings.TrimSpace(obj.ContractDiff),
+			Status:        OutcomeStatus(st),
+			Summary:       strings.TrimSpace(obj.Summary),
+			TargetLayer:   target,
+			Request:       strings.TrimSpace(obj.Request),
+			Reason:        strings.TrimSpace(obj.Reason),
+			ContractDiff:  strings.TrimSpace(obj.ContractDiff),
+			ChangedFiles:  obj.ChangedFiles,
+			TestsRun:      obj.TestsRun,
+			OpenQuestions: obj.OpenQuestions,
 		}, true
 	default:
 		return SessionOutcome{}, false

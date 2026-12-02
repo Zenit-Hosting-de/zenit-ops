@@ -95,7 +95,14 @@ func (c *ClaudeCodeAdapter) BuildCommand(ctx context.Context, req RunRequest) (*
 		"-p", req.Prompt,
 		"--output-format", "stream-json",
 		"--verbose",
-		"--dangerously-skip-permissions",
+	}
+	if req.ReadOnly {
+		args = append(args, "--permission-mode", "plan", "--disallowedTools", "Edit,Write,NotebookEdit")
+	} else {
+		args = append(args, "--dangerously-skip-permissions")
+	}
+	if len(req.AllowedTools) > 0 {
+		args = append(args, "--allowedTools", strings.Join(req.AllowedTools, ","))
 	}
 	model := strings.TrimSpace(req.Model)
 	if model != "" {
@@ -305,7 +312,12 @@ func (c *CodexAdapter) Discover(ctx context.Context) ProviderStatus {
 }
 
 func (c *CodexAdapter) BuildCommand(ctx context.Context, req RunRequest) (*exec.Cmd, error) {
-	args := []string{"exec", "--json", "--full-auto"}
+	args := []string{"exec", "--json"}
+	if req.ReadOnly {
+		args = append(args, "--sandbox", "read-only")
+	} else {
+		args = append(args, "--full-auto")
+	}
 	model := strings.TrimSpace(req.Model)
 	if model != "" {
 		args = append(args, "--model", model)
@@ -444,8 +456,9 @@ func parseGenericOrJSONLine(line string, isStderr bool, source string) ParsedLin
 			msg := ""
 
 			t, _ := obj["type"].(string)
+			toolName := extractToolNameFromMap(obj)
 			switch {
-			case strings.Contains(t, "tool"):
+			case strings.Contains(t, "tool") || toolName != "":
 				evType = bus.EventToolCall
 			case t == "message" || t == "assistant" || t == "response" || t == "item.completed":
 				evType = bus.EventChat
@@ -465,8 +478,13 @@ func parseGenericOrJSONLine(line string, isStderr bool, source string) ParsedLin
 				if item, ok := obj["item"].(map[string]any); ok {
 					if s, ok := item["text"].(string); ok && strings.TrimSpace(s) != "" {
 						msg = s
+					} else if cmd, ok := item["command"].(string); ok && strings.TrimSpace(cmd) != "" {
+						msg = "Tool call: " + cmd
 					}
 				}
+			}
+			if msg == "" && toolName != "" {
+				msg = "Tool call: " + toolName
 			}
 			if msg == "" && usage != nil {
 				evType = bus.EventMetric
@@ -478,6 +496,7 @@ func parseGenericOrJSONLine(line string, isStderr bool, source string) ParsedLin
 			return ParsedLine{
 				EventType: evType,
 				Message:   msg,
+				ToolName:  toolName,
 				Raw:       line,
 				Usage:     usage,
 				Data:      obj,
@@ -489,6 +508,39 @@ func parseGenericOrJSONLine(line string, isStderr bool, source string) ParsedLin
 		Message:   line,
 		Raw:       line,
 	}
+}
+
+func extractToolNameFromMap(obj map[string]any) string {
+	for _, key := range []string{"tool_name", "toolName", "tool"} {
+		if s, ok := obj[key].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	if t, _ := obj["type"].(string); strings.Contains(strings.ToLower(t), "tool") {
+		if s, ok := obj["name"].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	if fc, ok := obj["functionCall"].(map[string]any); ok {
+		if s, ok := fc["name"].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	if item, ok := obj["item"].(map[string]any); ok {
+		iType, _ := item["type"].(string)
+		if iType == "command_execution" || strings.Contains(strings.ToLower(iType), "tool") || strings.Contains(strings.ToLower(iType), "mcp") {
+			if s, ok := item["name"].(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+			if s, ok := item["tool"].(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+			if iType == "command_execution" {
+				return "command_execution"
+			}
+		}
+	}
+	return ""
 }
 
 func extractUsageFromMap(obj map[string]any, source string) *UsageHint {

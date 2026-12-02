@@ -37,6 +37,7 @@ import {
   LayerState,
   LinkedPRsResult,
   ModelOption,
+  OrchestratorPlan,
   PipelineReview,
   PipelineRun,
   ProviderStatus,
@@ -257,17 +258,89 @@ import {
                       <z-icon name="play_arrow" size="sm" />
                       Pipeline starten
                     </button>
+                    <button zBtn="secondary" type="button" size="sm" [loading]="prePlanning()" (click)="previewPrePlan()">
+                      <z-icon name="account_tree" size="sm" />
+                      Pre-Plan (0 Tokens)
+                    </button>
                     <z-toggle [(checked)]="useWorktrees" ariaLabel="Isolierte git worktrees verwenden" />
-                    <span class="body-sm z-muted">Isolierte <code>git worktree</code>s (Editor bleibt sauber)</span>
+                    <span class="body-sm z-muted">Isolierte <code>git worktree</code>s</span>
                     <z-toggle [(checked)]="autoRetry" ariaLabel="Automatischer Retry bei postHook-Fehler" />
-                    <span class="body-sm z-muted">1× Auto-Retry bei Hook-Fehler</span>
+                    <span class="body-sm z-muted">1× Auto-Retry</span>
+                    <z-toggle [(checked)]="autoPlan" ariaLabel="Hybrid Organisator-Agent aktivieren" />
+                    <span class="body-sm z-muted">Organisator-Planer (Auto-Zerlegung)</span>
+                    <z-toggle [(checked)]="enableVerifier" ariaLabel="Read-Only Verifier-Gate am Ende aktivieren" />
+                    <span class="body-sm z-muted">Read-Only Verifier-Gate</span>
+                    <z-toggle [(checked)]="strictOutcome" ariaLabel="Striktes STATUS-Outcome erzwingen" />
+                    <span class="body-sm z-muted">Striktes Outcome</span>
                   </div>
                 </form>
+
+                @if (prePlanPreview(); as pp) {
+                  <div class="z-stack" style="margin-top: var(--space-3); padding: var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-md);">
+                    <div class="z-cluster">
+                      <z-badge status="info">{{ pp.mode }}</z-badge>
+                      <span class="title-sm">Zero-LLM Pre-Plan Vorschau</span>
+                      @if (pp.riskLevel) {
+                        <z-badge [status]="pp.riskLevel === 'high' ? 'danger' : pp.riskLevel === 'medium' ? 'warning' : 'success'">
+                          Risiko: {{ pp.riskLevel }} ({{ pp.riskScore ?? 0 }})
+                        </z-badge>
+                      }
+                    </div>
+                    @if (pp.rationale) {
+                      <p class="caption z-muted" style="margin: 0;">{{ pp.rationale }}</p>
+                    }
+                  </div>
+                }
               }
             </z-panel>
 
+            <!-- Organisator Plan & Synthesis Banners when active run has plan/synthesis -->
+            @if (activeRun(); as run) {
+              @if (run.plan; as plan) {
+                <z-panel title="Organisator-Agent Plan">
+                  <div class="z-cluster" zPanelActions>
+                    <z-badge status="info">{{ plan.mode }}</z-badge>
+                    @if (plan.riskLevel) {
+                      <z-badge [status]="plan.riskLevel === 'high' ? 'danger' : plan.riskLevel === 'medium' ? 'warning' : 'success'">
+                        Risiko: {{ plan.riskLevel }}
+                      </z-badge>
+                    }
+                    <z-badge status="neutral">{{ plan.selectedLayers.length }} aktive Ebenen</z-badge>
+                  </div>
+                  @if (plan.rationale) {
+                    <p class="body-sm z-muted" style="margin: 0;">{{ plan.rationale }}</p>
+                  }
+                </z-panel>
+              }
+
+              @if (run.synthesis; as syn) {
+                <z-panel title="Organisator-Synthese &amp; Qualitäts-Gate (SPOC)">
+                  <div class="z-cluster" zPanelActions>
+                    <z-badge
+                      [status]="syn.verdict === 'PASS' ? 'success' : syn.verdict === 'WARN' ? 'warning' : 'danger'"
+                      [dot]="true"
+                    >
+                      {{ syn.verdict }}
+                    </z-badge>
+                    @if (syn.verifierAgent) {
+                      <z-badge status="info">Verifier: {{ syn.verifierAgent }} ({{ syn.verifierVerdict || 'OK' }})</z-badge>
+                    }
+                    <z-badge [status]="syn.criticalFindings > 0 ? 'danger' : syn.warningFindings > 0 ? 'warning' : 'success'">
+                      Diff-Gate: {{ syn.criticalFindings }} krit. / {{ syn.warningFindings }} Warn.
+                    </z-badge>
+                  </div>
+                  <div class="z-stack">
+                    <p class="body-sm" style="margin: 0;">{{ syn.summary }}</p>
+                    @if (syn.verifierOutput) {
+                      <pre class="ops-pipe-log mono-sm">{{ syn.verifierOutput }}</pre>
+                    }
+                  </div>
+                </z-panel>
+              }
+            }
+
             <!-- Visual Connected Layer Chain -->
-            <z-panel title="Visueller Multi-Agent-Graph (Parallel-Ausführung)">
+            <z-panel title="Visueller Multi-Agent-Graph (DAG · Fan-Out &amp; Fan-In)">
               @if (activeRun(); as run) {
                 <div class="z-cluster" zPanelActions>
                   <z-badge [status]="runBadgeStatus(run.status)" [dot]="true">{{ run.status }}</z-badge>
@@ -276,6 +349,12 @@ import {
                   }
                   @if (run.useWorktrees) {
                     <z-badge status="success">Worktrees aktiv</z-badge>
+                  }
+                  @if (run.autoPlan) {
+                    <z-badge status="info">Auto-Plan</z-badge>
+                  }
+                  @if (run.enableVerifier) {
+                    <z-badge status="info">Verifier-Gate</z-badge>
                   }
                   <z-badge status="neutral">Hops: {{ run.hopCount }}/{{ run.maxHops }}</z-badge>
                   <button zBtn="secondary" size="sm" (click)="openReviewTab()">
@@ -305,6 +384,12 @@ import {
                               <span class="title-sm">{{ l.name }}</span>
                               @if (l.role || exec?.role) {
                                 <z-badge status="info">{{ exec?.role || l.role }}</z-badge>
+                              }
+                              @if (exec?.agentProfile || l.agentProfile) {
+                                <z-badge status="neutral">Persona: {{ exec?.agentProfile || l.agentProfile }}</z-badge>
+                              }
+                              @if ((exec?.access || l.access) === 'read-only') {
+                                <z-badge status="warning">Read-Only</z-badge>
                               }
                               @if (activeModel || activeEffort) {
                                 <z-badge
@@ -350,6 +435,14 @@ import {
                             @if (exec?.contractChanged) {
                               <z-badge status="info">API geändert ({{ exec!.changedApiFiles?.length ?? 0 }})</z-badge>
                             }
+                            @if (exec?.reviewSafe === true) {
+                              <z-badge status="success">Diff-Gate OK</z-badge>
+                            } @else if (exec?.reviewSafe === false) {
+                              <z-badge status="danger">Diff-Gate blockiert</z-badge>
+                            }
+                            @if (exec?.missingOutcomeMarker) {
+                              <z-badge status="warning">Kein STATUS-Marker</z-badge>
+                            }
                             @if (exec?.prUrl) {
                               <a [href]="exec!.prUrl" target="_blank" rel="noopener noreferrer" class="caption z-mono">PR öffnen ↗</a>
                             }
@@ -372,8 +465,11 @@ import {
                             }
                           </div>
 
-                          @if (l.triggers.length > 0 || l.canRequest.length > 0) {
+                          @if (l.triggers.length > 0 || l.canRequest.length > 0 || (l.dependsOn && l.dependsOn.length > 0)) {
                             <div class="z-cluster z-subtle z-mono">
+                              @if (l.dependsOn && l.dependsOn.length > 0) {
+                                <span>⇐ Fan-In: {{ l.dependsOn.join(', ') }}</span>
+                              }
                               @if (l.triggers.length > 0) {
                                 <span>→ parallel: {{ l.triggers.join(', ') }}</span>
                               }
@@ -383,6 +479,12 @@ import {
                             </div>
                           }
                         </div>
+
+                        @if (exec?.subtaskPrompt) {
+                          <div class="caption z-muted">
+                            <strong>Teilauftrag:</strong> {{ exec!.subtaskPrompt }}
+                          </div>
+                        }
 
                         @if (exec?.changedApiFiles && exec!.changedApiFiles!.length > 0) {
                           <div class="caption z-mono z-muted">
@@ -953,6 +1055,11 @@ export class PipelinesComponent {
   ticketPrompt = '';
   autoRetry = false;
   useWorktrees = true;
+  autoPlan = false;
+  enableVerifier = false;
+  strictOutcome = false;
+  readonly prePlanning = signal(false);
+  readonly prePlanPreview = signal<OrchestratorPlan | null>(null);
   humanAnswer = '';
   prTitlePrefix = '';
   prDraft = false;
@@ -1150,6 +1257,25 @@ export class PipelinesComponent {
     return run.status === 'RUNNING' || run.status === 'AWAITING_APPROVAL' || run.status === 'BLOCKED';
   }
 
+  async previewPrePlan(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    if (!this.ticketPrompt.trim()) {
+      this.toast.error('Bitte zuerst ein Ticket / eine Aufgabenbeschreibung eingeben.');
+      return;
+    }
+    this.prePlanning.set(true);
+    try {
+      const res = await this.api.prePlanPipeline(ws.id, this.ticketPrompt.trim());
+      this.prePlanPreview.set(res.plan);
+      this.toast.success(`Zero-LLM Pre-Plan erstellt (Risiko: ${res.plan.riskLevel || 'low'}).`);
+    } catch {
+      this.toast.error('Pre-Plan konnte nicht berechnet werden.');
+    } finally {
+      this.prePlanning.set(false);
+    }
+  }
+
   async startPipeline(): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
@@ -1164,10 +1290,14 @@ export class PipelinesComponent {
         ticket: this.ticketPrompt.trim(),
         autoRetry: this.autoRetry,
         useWorktrees: this.useWorktrees,
+        autoPlan: this.autoPlan,
+        enableVerifier: this.enableVerifier,
+        strictOutcome: this.strictOutcome,
       });
       this.state.upsertPipelineRun(res.run);
       this.selectedRunId.set(res.run.id);
       this.lastPRResults.set(null);
+      this.prePlanPreview.set(null);
       this.toast.success(`Pipeline ${res.run.id} gestartet${this.useWorktrees ? ' (isolierte Worktrees)' : ''}.`);
     } catch (err: unknown) {
       const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Pipeline konnte nicht gestartet werden.';
@@ -1802,12 +1932,14 @@ export class PipelinesComponent {
 
   nodeClass(status: LayerState): string {
     switch (status) {
+      case 'PLANNING':
       case 'RUNNING':
       case 'HOOK_RUNNING':
       case 'QUEUED':
         return 'ops-pipe-node--running';
       case 'AWAITING_APPROVAL':
       case 'WAITING_UPSTREAM':
+      case 'NEEDS_REVIEW':
       case 'BLOCKED':
         return 'ops-pipe-node--approval';
       case 'DONE':
@@ -1826,12 +1958,14 @@ export class PipelinesComponent {
     switch (status) {
       case 'DONE':
         return 'success';
+      case 'PLANNING':
       case 'RUNNING':
       case 'HOOK_RUNNING':
       case 'QUEUED':
         return 'info';
       case 'AWAITING_APPROVAL':
       case 'WAITING_UPSTREAM':
+      case 'NEEDS_REVIEW':
       case 'BLOCKED':
         return 'warning';
       case 'FAILED':

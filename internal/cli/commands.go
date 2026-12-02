@@ -766,7 +766,7 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       Note (A–F), Kennzahlen sowie Findings mit CSS-Selektoren an.
 
   zenit-ops mcp [--workspace <pfad>]
-      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (49 Tools für
+      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (55 Tools für
       Code-Graph & Graph Intelligence v2/v3/v4/v5, Langzeit-Speicher, Handoffs,
       Kanban, Browser-QA & Audit, API-Studio, KI-Umgebung & Migration, DevStack,
       Git-Worktrees & Secret-Hygiene).

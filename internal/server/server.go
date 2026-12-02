@@ -136,6 +136,10 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("PUT /api/workspaces/{id}/docs/{name}", s.handleWriteDoc)
 	api.HandleFunc("GET /api/workspaces/{id}/agents", s.handleListSubagents)
 	api.HandleFunc("PUT /api/workspaces/{id}/agents/{name}", s.handleSaveSubagent)
+	api.HandleFunc("POST /api/workspaces/{id}/subagents/spawn", s.handleSpawnSubagent)
+	api.HandleFunc("GET /api/workspaces/{id}/subagents/runs", s.handleListSubagentRuns)
+	api.HandleFunc("GET /api/workspaces/{id}/subagents/runs/{runId}", s.handleGetSubagentRun)
+	api.HandleFunc("POST /api/workspaces/{id}/subagents/runs/{runId}/cancel", s.handleCancelSubagentRun)
 	api.HandleFunc("POST /api/workspaces/{id}/run", s.handleRunJob)
 	api.HandleFunc("POST /api/workspaces/{id}/stop", s.handleStopWorkspace)
 	api.HandleFunc("DELETE /api/workspaces/{id}/queue/{jobId}", s.handleCancelQueuedJob)
@@ -157,6 +161,7 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/layers/{layerId}/harness", s.handleLayerHarness)
 	api.HandleFunc("POST /api/workspaces/{id}/layers/{layerId}/run", s.handleRunLayerJob)
 	api.HandleFunc("GET /api/workspaces/{id}/pipeline/runs", s.handleListPipelineRuns)
+	api.HandleFunc("POST /api/workspaces/{id}/pipeline/preplan", s.handlePipelinePrePlan)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/start", s.handleStartPipeline)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/approve", s.handleApprovePipeline)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/respond", s.handleRespondPipeline)
@@ -648,27 +653,37 @@ func (s *Server) handleRunJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Provider  string                `json:"provider"`
-		Model     string                `json:"model"`
-		Effort    string                `json:"effort"`
-		Mode      string                `json:"mode"`
-		Prompt    string                `json:"prompt"`
-		AgentName string                `json:"agentName"`
-		Context   runner.ContextOptions `json:"context"`
+		Provider     string                `json:"provider"`
+		Model        string                `json:"model"`
+		Effort       string                `json:"effort"`
+		Mode         string                `json:"mode"`
+		Prompt       string                `json:"prompt"`
+		AgentName    string                `json:"agentName"`
+		Subagent     string                `json:"subagent"`
+		Access       string                `json:"access"`
+		TimeoutSec   int                   `json:"timeoutSec"`
+		RunID        string                `json:"runId"`
+		ParentSpanID string                `json:"parentSpanId"`
+		Context      runner.ContextOptions `json:"context"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
 	job, err := s.deps.Runner.EnqueueWithOptions(ws, runner.EnqueueOptions{
-		Provider:    body.Provider,
-		Model:       body.Model,
-		Effort:      body.Effort,
-		Mode:        body.Mode,
-		Prompt:      body.Prompt,
-		AgentName:   body.AgentName,
-		TaskSummary: body.Prompt,
-		Context:     body.Context,
+		Provider:     body.Provider,
+		Model:        body.Model,
+		Effort:       body.Effort,
+		Mode:         body.Mode,
+		Prompt:       body.Prompt,
+		AgentName:    body.AgentName,
+		Subagent:     body.Subagent,
+		Access:       body.Access,
+		TimeoutSec:   body.TimeoutSec,
+		RunID:        body.RunID,
+		ParentSpanID: body.ParentSpanID,
+		TaskSummary:  body.Prompt,
+		Context:      body.Context,
 	})
 	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())

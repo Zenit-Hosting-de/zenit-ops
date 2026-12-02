@@ -20,6 +20,8 @@ type LayerConfig struct {
 	Name                        string   `json:"name"`
 	Role                        string   `json:"role,omitempty"` // backend, frontend, daemon, worker, ui-lib, infra, service
 	RolePrompt                  string   `json:"rolePrompt,omitempty"`
+	AgentProfile                string   `json:"agentProfile,omitempty"` // optional .agent/agents/<name>.md reference
+	Access                      string   `json:"access,omitempty"`       // read-only, workspace-write, worktree-write
 	Path                        string   `json:"path"`
 	Provider                    string   `json:"provider,omitempty"`
 	Model                       string   `json:"model,omitempty"`
@@ -32,10 +34,13 @@ type LayerConfig struct {
 	UseWorktree                 bool     `json:"useWorktree,omitempty"`
 	SSHGroups                   []string `json:"sshGroups,omitempty"`
 	Triggers                    []string `json:"triggers"`
+	DependsOn                   []string `json:"dependsOn,omitempty"` // explicit upstream dependencies (Fan-In barrier)
 	CanRequest                  []string `json:"canRequest"`
 	RequireApproval             bool     `json:"requireApproval"`
 	AutoBranchPrefix            string   `json:"autoBranchPrefix,omitempty"`
 	MaxHops                     int      `json:"maxHops"`
+	TimeoutSec                  int      `json:"timeoutSec,omitempty"`
+	MaxTokens                   int64    `json:"maxTokens,omitempty"`
 }
 
 // Workspace represents a managed local Git repository or multi-repo project.

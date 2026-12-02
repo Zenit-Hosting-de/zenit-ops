@@ -21,6 +21,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/handoff"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/tasks"
 )
 
@@ -61,17 +62,19 @@ type Options struct {
 
 // Server implements a native MCP (Model Context Protocol) JSON-RPC 2.0 stdio server
 // exposing Zenit Ops's Code Knowledge Graph, Long-Term Memory, Session Handoffs, Task Board,
-// and live Headless Browser Automation & QA tools.
+// Subagent Orchestration, and live Headless Browser Automation & QA tools.
 type Server struct {
 	dataDir       string
 	workspacePath string
 	workspaceID   string
 	version       string
+	daemonURL     string
 
 	memStore     *memory.Store
 	handoffStore *handoff.Store
 	taskStore    *tasks.Store
 	browser      *browser.Manager
+	localRunner  *runner.Runner
 }
 
 type toolDefinition struct {
@@ -1040,9 +1043,10 @@ var toolCatalog = []toolDefinition{
 
 func init() {
 	toolCatalog = append(toolCatalog, graphV5Tools()...)
+	toolCatalog = append(toolCatalog, subagentTools()...)
 }
 
-// Catalog returns metadata for all 49 native Zenit Ops MCP tools.
+// Catalog returns metadata for all 55 native Zenit Ops MCP tools.
 func Catalog() []ToolInfo {
 	out := make([]ToolInfo, len(toolCatalog))
 	for i, def := range toolCatalog {
@@ -1639,6 +1643,18 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 		return s.toolGraphBenchmark(rawArgs)
 	case "zenit_graph_brief":
 		return s.toolGraphBrief(rawArgs)
+	case "zenit_agents_list":
+		return s.toolAgentsList()
+	case "zenit_subagent_spawn":
+		return s.toolSubagentSpawn(ctx, rawArgs)
+	case "zenit_subagent_status":
+		return s.toolSubagentStatus(ctx, rawArgs)
+	case "zenit_subagent_result":
+		return s.toolSubagentResult(ctx, rawArgs)
+	case "zenit_subagent_cancel":
+		return s.toolSubagentCancel(ctx, rawArgs)
+	case "zenit_pipeline_start":
+		return s.toolPipelineStart(ctx, rawArgs)
 	default:
 		return toolError(fmt.Sprintf("Unbekanntes Tool: %s", name))
 	}

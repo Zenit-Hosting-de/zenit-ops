@@ -1,0 +1,620 @@
+package pipeline
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/codegraph"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/reviewer"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/telemetry"
+)
+
+const (
+	defaultLayerTimeoutSec    = 1200 // 20 minutes safety bound
+	defaultPlannerTimeoutSec  = 180  // 3 minutes for orchestrator decomposition
+	defaultVerifierTimeoutSec = 360  // 6 minutes for post-run read-only verifier
+)
+
+// BuildGraphPrePlan builds a deterministic Zero-LLM execution plan across all configured
+// workspace layers using codegraph.PlanTaskFromGraph (affected files, routes, tests, risk).
+func BuildGraphPrePlan(ws config.Workspace, ticket string) *OrchestratorPlan {
+	plan := &OrchestratorPlan{
+		Mode:           "zero-llm",
+		SelectedLayers: make([]string, 0, len(ws.Layers)),
+		RiskLevel:      "low",
+		Tasks:          make(map[string]PlannedLayerTask, len(ws.Layers)),
+		GeneratedAt:    time.Now().UTC(),
+	}
+
+	maxRisk := 0
+	var summaryParts []string
+
+	for _, l := range ws.Layers {
+		plan.SelectedLayers = append(plan.SelectedLayers, l.ID)
+		layerDir := resolveLayerDir(ws.Path, l.Path)
+
+		task := PlannedLayerTask{
+			LayerID:   l.ID,
+			Subagent:  strings.TrimSpace(l.AgentProfile),
+			DependsOn: append([]string(nil), l.DependsOn...),
+			RiskLevel: "low",
+		}
+		if task.Subagent == "" {
+			if sp, ok := config.ResolveDefaultSubagentForRole(layerDir, l.Role); ok {
+				task.Subagent = sp.ID
+			} else if sp, ok := config.ResolveDefaultSubagentForRole(ws.Path, l.Role); ok {
+				task.Subagent = sp.ID
+			}
+		}
+
+		if layerDir != "" && !config.IsProtectedPath(layerDir) {
+			if info, err := os.Stat(layerDir); err == nil && info.IsDir() {
+				if g, err := codegraph.LoadOrBuild(layerDir); err == nil && g != nil && len(g.Nodes) > 0 {
+					gp := codegraph.PlanTaskFromGraph(g, nil, layerDir, ticket, nil, 8)
+					task.RiskLevel = gp.RiskLevel
+					task.RiskScore = gp.RiskScore
+					task.AffectedRoutes = append([]string(nil), gp.AffectedRoutes...)
+					task.AffectedTests = append([]string(nil), gp.AffectedTests...)
+					for _, st := range gp.Steps {
+						if strings.TrimSpace(st.File) != "" {
+							task.FocusFiles = append(task.FocusFiles, st.File)
+						}
+					}
+					if gp.RiskScore > maxRisk {
+						maxRisk = gp.RiskScore
+						plan.RiskLevel = gp.RiskLevel
+					}
+					if len(task.FocusFiles) > 0 {
+						summaryParts = append(summaryParts, fmt.Sprintf("%s (%d Fokus-Dateien, Risiko %s)", l.Name, len(task.FocusFiles), gp.RiskLevel))
+					}
+				}
+			}
+		}
+
+		plan.Tasks[l.ID] = task
+	}
+
+	plan.RiskScore = maxRisk
+	if len(summaryParts) > 0 {
+		plan.Rationale = "Zero-LLM CodeGraph Pre-Plan: " + strings.Join(summaryParts, "; ")
+	} else {
+		plan.Rationale = "Standard Multi-Layer Ausführungsplan erstellt."
+	}
+	return plan
+}
+
+// runOrchestratorPlan executes the hybrid Organisator-Agent planning phase:
+// 1. Deterministic Zero-LLM CodeGraph Pre-Plan across layers
+// 2. Optional Master-Orchestrator LLM decomposition (when AutoPlan=true) returning focused per-layer subtask prompts.
+func (e *Engine) runOrchestratorPlan(rt *runRuntime) *OrchestratorPlan {
+	e.mu.RLock()
+	ws := rt.workspace
+	runID := rt.run.ID
+	ticket := rt.run.Ticket
+	autoPlan := rt.run.AutoPlan
+	startLayer := rt.run.StartLayer
+	runCtx := rt.ctx
+	e.mu.RUnlock()
+
+	prePlan := BuildGraphPrePlan(ws, ticket)
+	if !autoPlan {
+		e.writeBlackboardArtifact(runID, "plan.json", prePlan)
+		return prePlan
+	}
+
+	// Select provider for Organisator-Agent (prefer workspace default or startLayer provider)
+	providerID := strings.TrimSpace(ws.DefaultProvider)
+	if providerID == "" {
+		if sc, ok := rt.layerConfigs[startLayer]; ok && sc.Provider != "" {
+			providerID = sc.Provider
+		}
+	}
+	if providerID == "" && e.store != nil {
+		providerID = e.store.Snapshot().DefaultProvider
+	}
+
+	prov, ok := e.registry.Get(providerID)
+	if !ok {
+		e.writeBlackboardArtifact(runID, "plan.json", prePlan)
+		return prePlan
+	}
+
+	if allowed, _ := e.guardian.AllowRun(providerID); !allowed {
+		e.writeBlackboardArtifact(runID, "plan.json", prePlan)
+		return prePlan
+	}
+
+	// Load master orchestrator persona if present
+	var masterSpec *config.SubagentSpec
+	if sp, found := config.LoadSubagent(ws.Path, "master"); found {
+		masterSpec = &sp
+	}
+	model, effort, routingReason := ResolveTierModel(providerID, config.TierOrchestrator, 0)
+	if masterSpec != nil {
+		if masterSpec.Model != "" {
+			model = masterSpec.Model
+		}
+		if masterSpec.Effort != "" {
+			effort = masterSpec.Effort
+		}
+	}
+
+	e.bus.Publish(bus.Event{
+		WorkspaceID: ws.ID,
+		Provider:    providerID,
+		AgentName:   "master",
+		RunID:       runID,
+		SpanID:      "span-orchestrator-" + runID,
+		Subagent:    "master",
+		Type:        bus.EventTask,
+		Message:     fmt.Sprintf("Organisator-Agent zerlegt Ticket in Subagent-Teilaufträge (%s/%s)", providerID, model),
+		Data:        map[string]any{"pipelineRunId": runID, "routingReason": routingReason},
+	})
+
+	prompt := buildOrchestratorPlanPrompt(ws, ticket, prePlan, masterSpec)
+	planCtx, cancel := context.WithTimeout(runCtx, time.Duration(defaultPlannerTimeoutSec)*time.Second)
+	defer cancel()
+
+	var outBuf strings.Builder
+	recordedUsage := false
+	usageMeta := telemetry.UsageMeta{
+		Model:       model,
+		Purpose:     "orchestrator_plan",
+		AgentName:   "master",
+		TaskSummary: "Plan: " + ticket,
+		JobID:       runID,
+	}
+
+	err := prov.Run(planCtx, providers.RunRequest{
+		WorkspaceID:   ws.ID,
+		WorkspacePath: ws.Path,
+		Prompt:        prompt,
+		AgentName:     "master",
+		Mode:          "orchestrator",
+		Model:         model,
+		Effort:        effort,
+		ReadOnly:      true,
+	}, func(line providers.ParsedLine) {
+		outBuf.WriteString(line.Message)
+		outBuf.WriteByte('\n')
+		if line.Usage != nil {
+			e.tracker.RecordFromHintWithMeta(ws.ID, providerID, line.Usage, usageMeta)
+			recordedUsage = true
+		} else if parsedRec, ok := telemetry.ParseUsageLine(ws.ID, providerID, line.Raw); ok {
+			telemetry.ApplyMeta(parsedRec, usageMeta)
+			e.tracker.Record(*parsedRec)
+			recordedUsage = true
+		}
+	})
+
+	if !recordedUsage && outBuf.Len() > 0 {
+		fb := telemetry.EstimateFallbackWithMeta(ws.ID, providerID, prompt, outBuf.String(), usageMeta)
+		e.tracker.Record(fb)
+	}
+
+	if err == nil {
+		if parsed := parseOrchestratorPlanOutput(outBuf.String(), prePlan); parsed != nil {
+			parsed.Mode = "hybrid-llm"
+			parsed.GeneratedAt = time.Now().UTC()
+			e.writeBlackboardArtifact(runID, "plan.json", parsed)
+			return parsed
+		}
+	}
+
+	// Graceful fallback to deterministic Zero-LLM plan
+	e.writeBlackboardArtifact(runID, "plan.json", prePlan)
+	return prePlan
+}
+
+func buildOrchestratorPlanPrompt(ws config.Workspace, ticket string, prePlan *OrchestratorPlan, masterSpec *config.SubagentSpec) string {
+	var sb strings.Builder
+	sb.WriteString("[Zenit Ops Organisator-Agent — Hybrid Task Decomposition]\n")
+	if masterSpec != nil && strings.TrimSpace(masterSpec.Body) != "" {
+		sb.WriteString(strings.TrimSpace(masterSpec.Body))
+		sb.WriteString("\n\n")
+	}
+	fmt.Fprintf(&sb, "## Ticket\n%s\n\n", ticket)
+
+	if contracts, err := config.ReadDoc(ws.Path, "CONTRACTS.md"); err == nil && strings.TrimSpace(contracts) != "" {
+		fmt.Fprintf(&sb, "## Aktuelle Verträge (CONTRACTS.md)\n%s\n\n", truncateText(strings.TrimSpace(contracts), 2000))
+	}
+
+	sb.WriteString("## Verfügbare Ebenen & Zero-LLM Graph-Analyse\n")
+	for _, l := range ws.Layers {
+		t := prePlan.Tasks[l.ID]
+		fmt.Fprintf(&sb, "- `%s` (%s, Rolle: %s, Triggers: %v, DependsOn: %v, Risiko: %s)\n",
+			l.ID, l.Name, l.Role, l.Triggers, l.DependsOn, t.RiskLevel)
+		if len(t.FocusFiles) > 0 {
+			fmt.Fprintf(&sb, "  Fokus-Dateien: %s\n", strings.Join(t.FocusFiles, ", "))
+		}
+		if len(t.AffectedTests) > 0 {
+			fmt.Fprintf(&sb, "  Relevante Tests: %s\n", strings.Join(t.AffectedTests, ", "))
+		}
+	}
+
+	sb.WriteString("\n## Ausgabeformat (EXAKT EIN JSON-Block, Read-Only — verändere keine Dateien!)\n")
+	sb.WriteString("```json\n")
+	sb.WriteString("{\n")
+	sb.WriteString("  \"rationale\": \"Kurze Architektur-Begründung\",\n")
+	sb.WriteString("  \"tasks\": {\n")
+	sb.WriteString("    \"<layerId>\": {\n")
+	sb.WriteString("      \"subtaskPrompt\": \"Präziser, fokussierter Arbeitsauftrag für diese Ebene\",\n")
+	sb.WriteString("      \"acceptanceCriteria\": [\"Kriterium 1\", \"Kriterium 2\"],\n")
+	sb.WriteString("      \"skip\": false,\n")
+	sb.WriteString("      \"skipReason\": \"\"\n")
+	sb.WriteString("    }\n")
+	sb.WriteString("  }\n")
+	sb.WriteString("}\n")
+	sb.WriteString("```\n")
+	return sb.String()
+}
+
+func parseOrchestratorPlanOutput(raw string, base *OrchestratorPlan) *OrchestratorPlan {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+
+	var jsonStr string
+	if matches := jsonFenceRe.FindAllStringSubmatch(trimmed, -1); len(matches) > 0 {
+		jsonStr = matches[len(matches)-1][1]
+	} else if start := strings.Index(trimmed, "{"); start >= 0 {
+		if end := strings.LastIndex(trimmed, "}"); end > start {
+			jsonStr = trimmed[start : end+1]
+		}
+	}
+	if jsonStr == "" {
+		return nil
+	}
+
+	var decoded struct {
+		Rationale string `json:"rationale"`
+		Tasks     map[string]struct {
+			Subagent           string   `json:"subagent"`
+			SubtaskPrompt      string   `json:"subtaskPrompt"`
+			AcceptanceCriteria []string `json:"acceptanceCriteria"`
+			DependsOn          []string `json:"dependsOn"`
+			Skip               bool     `json:"skip"`
+			SkipReason         string   `json:"skipReason"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal([]byte(jsonStr), &decoded); err != nil {
+		return nil
+	}
+
+	merged := *base
+	merged.Tasks = make(map[string]PlannedLayerTask, len(base.Tasks))
+	for id, baseTask := range base.Tasks {
+		t := baseTask
+		if override, ok := decoded.Tasks[id]; ok {
+			if strings.TrimSpace(override.Subagent) != "" {
+				t.Subagent = strings.TrimSpace(override.Subagent)
+			}
+			if strings.TrimSpace(override.SubtaskPrompt) != "" {
+				t.SubtaskPrompt = strings.TrimSpace(override.SubtaskPrompt)
+			}
+			if len(override.AcceptanceCriteria) > 0 {
+				t.AcceptanceCriteria = override.AcceptanceCriteria
+			}
+			if len(override.DependsOn) > 0 {
+				t.DependsOn = override.DependsOn
+			}
+			t.Skip = override.Skip
+			t.SkipReason = strings.TrimSpace(override.SkipReason)
+		}
+		merged.Tasks[id] = t
+	}
+	if strings.TrimSpace(decoded.Rationale) != "" {
+		merged.Rationale = strings.TrimSpace(decoded.Rationale)
+	}
+	selected := make([]string, 0, len(base.SelectedLayers))
+	for _, id := range base.SelectedLayers {
+		if !merged.Tasks[id].Skip {
+			selected = append(selected, id)
+		}
+	}
+	if len(selected) > 0 {
+		merged.SelectedLayers = selected
+	}
+	return &merged
+}
+
+// runLayerDiffGate executes the deterministic zero-LLM static security & hygiene scan
+// over git diff after a writing layer finishes.
+func runLayerDiffGate(ctx context.Context, execDir, layerName string) (safe bool, findings []reviewer.Finding) {
+	if strings.TrimSpace(execDir) == "" {
+		return true, nil
+	}
+	diffCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	diffText, err := gitops.Diff(diffCtx, execDir, "")
+	if err != nil || strings.TrimSpace(diffText) == "" {
+		return true, []reviewer.Finding{}
+	}
+	f, _, _, _, _ := reviewer.AnalyzeDiff(layerName, diffText)
+	safe = true
+	for _, item := range f {
+		if item.Severity == "critical" {
+			safe = false
+			break
+		}
+	}
+	return safe, f
+}
+
+// buildSmartGraphContext chooses the targeted token-budgeted PackContext when a cached graph
+// exists, falling back cleanly to RenderPromptGraphBlock.
+func buildSmartGraphContext(execDir, query string, focusFiles []string) string {
+	if strings.TrimSpace(execDir) == "" || config.IsProtectedPath(execDir) {
+		return ""
+	}
+	if g, err := codegraph.LoadOrBuild(execDir); err == nil && g != nil && len(g.Nodes) > 0 {
+		packed := codegraph.PackContext(g, execDir, codegraph.ContextPackRequest{
+			Task:            query,
+			FocusFiles:      focusFiles,
+			MaxTokens:       1400,
+			MaxFiles:        8,
+			IncludeSnippets: false,
+			IncludeTests:    true,
+		})
+		if strings.TrimSpace(packed.PromptMarkdown) != "" {
+			return truncateText(packed.PromptMarkdown, 3600)
+		}
+	}
+	return codegraph.RenderPromptGraphBlock(execDir, query, 1800)
+}
+
+// runVerifierAndSynthesize runs the optional Read-Only Verifier/Code-Reviewer subagent
+// across all completed layers and creates the final SPOC SynthesisReport.
+func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
+	e.mu.RLock()
+	snap := cloneRun(rt.run)
+	ws := rt.workspace
+	runCtx := rt.ctx
+	e.mu.RUnlock()
+
+	report := &SynthesisReport{
+		Verdict:         "PASS",
+		CompletedLayers: []string{},
+		SkippedLayers:   []string{},
+		ContractLayers:  []string{},
+		GeneratedAt:     time.Now().UTC(),
+	}
+
+	var diffSummaryBuf strings.Builder
+	for _, id := range snap.LayerOrder {
+		le := snap.Layers[id]
+		if le == nil {
+			continue
+		}
+		switch le.Status {
+		case StateDone:
+			report.CompletedLayers = append(report.CompletedLayers, id)
+		case StateSkipped:
+			report.SkippedLayers = append(report.SkippedLayers, id)
+		}
+		if le.ContractChanged {
+			report.ContractLayers = append(report.ContractLayers, id)
+		}
+		for _, f := range le.ReviewFindings {
+			switch f.Severity {
+			case "critical":
+				report.CriticalFindings++
+			case "warning":
+				report.WarningFindings++
+			}
+		}
+		if le.Summary != "" {
+			fmt.Fprintf(&diffSummaryBuf, "- **%s** (%s): %s\n", le.LayerName, le.Status, truncateText(le.Summary, 300))
+		}
+	}
+
+	if report.CriticalFindings > 0 {
+		report.Verdict = "CHANGES_REQUESTED"
+	} else if report.WarningFindings > 0 {
+		report.Verdict = "WARN"
+	}
+
+	// Optional Read-Only Verifier Subagent pass
+	if snap.EnableVerifier && runCtx.Err() == nil && len(report.CompletedLayers) > 0 {
+		verifierRef := strings.TrimSpace(snap.VerifierAgent)
+		if verifierRef == "" {
+			if _, ok := config.LoadSubagent(ws.Path, "code-reviewer"); ok {
+				verifierRef = "code-reviewer"
+			} else {
+				verifierRef = "verifier"
+			}
+		}
+		report.VerifierAgent = verifierRef
+
+		providerID := strings.TrimSpace(ws.DefaultProvider)
+		if providerID == "" {
+			if first := snap.Layers[report.CompletedLayers[0]]; first != nil {
+				providerID = first.Provider
+			}
+		}
+		if prov, ok := e.registry.Get(providerID); ok {
+			if allowed, _ := e.guardian.AllowRun(providerID); allowed {
+				var vSpec *config.SubagentSpec
+				if sp, found := config.LoadSubagent(ws.Path, verifierRef); found {
+					vSpec = &sp
+				}
+				model, effort, _ := ResolveTierModel(providerID, config.TierVerifier, 0)
+				if vSpec != nil {
+					if vSpec.Model != "" {
+						model = vSpec.Model
+					}
+					if vSpec.Effort != "" {
+						effort = vSpec.Effort
+					}
+				}
+
+				var vPrompt strings.Builder
+				vPrompt.WriteString("[Zenit Ops Post-Pipeline Read-Only Verifier Gate]\n")
+				if vSpec != nil {
+					vPrompt.WriteString(config.RenderSubagentPromptBlock(ws.Path, *vSpec, 2500))
+					vPrompt.WriteString("\n\n")
+				}
+				fmt.Fprintf(&vPrompt, "## Ticket\n%s\n\n## Abgeschlossene Ebenen\n%s\n", snap.Ticket, diffSummaryBuf.String())
+				vPrompt.WriteString("\nPrüfe die Änderungen strikt im Read-Only-Modus und beginne dein Urteil mit `VERDICT: PASS` oder `VERDICT: CHANGES_REQUESTED`.\n")
+
+				vCtx, cancel := context.WithTimeout(runCtx, time.Duration(defaultVerifierTimeoutSec)*time.Second)
+				var vOut strings.Builder
+				vMeta := telemetry.UsageMeta{
+					Model:       model,
+					Purpose:     "pipeline_verifier",
+					AgentName:   "verifier:" + verifierRef,
+					TaskSummary: "Verify: " + snap.Ticket,
+					JobID:       snap.ID,
+				}
+				recorded := false
+				_ = prov.Run(vCtx, providers.RunRequest{
+					WorkspaceID:   ws.ID,
+					WorkspacePath: ws.Path,
+					Prompt:        vPrompt.String(),
+					AgentName:     "verifier:" + verifierRef,
+					Mode:          "verifier",
+					Model:         model,
+					Effort:        effort,
+					ReadOnly:      true,
+				}, func(line providers.ParsedLine) {
+					vOut.WriteString(line.Message)
+					vOut.WriteByte('\n')
+					if line.Usage != nil {
+						e.tracker.RecordFromHintWithMeta(ws.ID, providerID, line.Usage, vMeta)
+						recorded = true
+					}
+				})
+				cancel()
+				if !recorded && vOut.Len() > 0 {
+					e.tracker.Record(telemetry.EstimateFallbackWithMeta(ws.ID, providerID, vPrompt.String(), vOut.String(), vMeta))
+				}
+
+				outStr := strings.TrimSpace(vOut.String())
+				report.VerifierOutput = truncateText(outStr, 3000)
+				upperOut := strings.ToUpper(outStr)
+				switch {
+				case strings.Contains(upperOut, "CHANGES_REQUESTED") || strings.Contains(upperOut, "VERDICT: FAIL") || strings.Contains(upperOut, "STATUS: FAILED"):
+					report.VerifierVerdict = "CHANGES_REQUESTED"
+					report.Verdict = "CHANGES_REQUESTED"
+				case outStr != "":
+					report.VerifierVerdict = "PASS"
+				}
+			}
+		}
+	}
+
+	report.Summary = fmt.Sprintf(
+		"Pipeline %s: %d Ebenen abgeschlossen (%s), %d übersprungen, %d Contract-Änderungen, Diff-Gate: %d kritisch / %d Warnungen — Urteil: %s.",
+		snap.ID,
+		len(report.CompletedLayers),
+		strings.Join(report.CompletedLayers, ", "),
+		len(report.SkippedLayers),
+		len(report.ContractLayers),
+		report.CriticalFindings,
+		report.WarningFindings,
+		report.Verdict,
+	)
+
+	e.writeBlackboardArtifact(snap.ID, "synthesis.json", report)
+	return report
+}
+
+// computeReachableExpectedParents computes the Fan-In parent map for all layers reachable
+// from startLayer in the current pipeline run (combining explicit DependsOn and incoming Triggers).
+func computeReachableExpectedParents(layerConfigs map[string]config.LayerConfig, startLayer string, plan *OrchestratorPlan) map[string][]string {
+	// 1. BFS from startLayer to find all reachable layers (skipping plan-skipped layers).
+	reachable := map[string]bool{startLayer: true}
+	queue := []string{startLayer}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		cfg, ok := layerConfigs[cur]
+		if !ok {
+			continue
+		}
+		for _, trig := range cfg.Triggers {
+			if _, exists := layerConfigs[trig]; !exists {
+				continue
+			}
+			if plan != nil && plan.Tasks[trig].Skip {
+				continue
+			}
+			if !reachable[trig] {
+				reachable[trig] = true
+				queue = append(queue, trig)
+			}
+		}
+	}
+
+	// 2. Collect incoming parent edges among reachable nodes (from Triggers + explicit DependsOn).
+	parentSets := make(map[string]map[string]bool)
+	addParent := func(child, parent string) {
+		if child == parent || !reachable[child] || !reachable[parent] {
+			return
+		}
+		if parentSets[child] == nil {
+			parentSets[child] = make(map[string]bool)
+		}
+		parentSets[child][parent] = true
+	}
+
+	for id := range reachable {
+		cfg := layerConfigs[id]
+		for _, trig := range cfg.Triggers {
+			addParent(trig, id)
+		}
+		for _, dep := range cfg.DependsOn {
+			addParent(id, dep)
+		}
+		if plan != nil {
+			for _, dep := range plan.Tasks[id].DependsOn {
+				addParent(id, dep)
+			}
+		}
+	}
+
+	out := make(map[string][]string, len(parentSets))
+	for child, set := range parentSets {
+		list := make([]string, 0, len(set))
+		for p := range set {
+			list = append(list, p)
+		}
+		sort.Strings(list)
+		out[child] = list
+	}
+	return out
+}
+
+// writeBlackboardArtifact atomically stores structured run artifacts under <dataDir>/pipelines/runs/<runId>/.
+func (e *Engine) writeBlackboardArtifact(runID, relName string, payload any) {
+	if e == nil || e.store == nil || strings.TrimSpace(runID) == "" || strings.TrimSpace(relName) == "" {
+		return
+	}
+	raw, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return
+	}
+	full := filepath.Join(e.store.DataDir(), "pipelines", "runs", sanitizeFileToken(runID), filepath.FromSlash(relName))
+	if config.IsProtectedPath(full) {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+		return
+	}
+	tmp := full + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, full)
+}

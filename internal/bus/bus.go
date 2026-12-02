@@ -28,14 +28,18 @@ const (
 
 // Event is a typed message transmitted through the central Go communication bus.
 type Event struct {
-	ID          string         `json:"id"`
-	Timestamp   time.Time      `json:"timestamp"`
-	WorkspaceID string         `json:"workspaceId"`
-	Provider    string         `json:"provider"`
-	AgentName   string         `json:"agentName"`
-	Type        EventType      `json:"type"`
-	Message     string         `json:"message"`
-	Data        map[string]any `json:"data,omitempty"`
+	ID           string         `json:"id"`
+	Timestamp    time.Time      `json:"timestamp"`
+	WorkspaceID  string         `json:"workspaceId"`
+	Provider     string         `json:"provider"`
+	AgentName    string         `json:"agentName"`
+	RunID        string         `json:"runId,omitempty"`
+	SpanID       string         `json:"spanId,omitempty"`
+	ParentSpanID string         `json:"parentSpanId,omitempty"`
+	Subagent     string         `json:"subagent,omitempty"`
+	Type         EventType      `json:"type"`
+	Message      string         `json:"message"`
+	Data         map[string]any `json:"data,omitempty"`
 }
 
 type subscriber struct {
