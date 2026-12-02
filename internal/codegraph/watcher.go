@@ -173,7 +173,7 @@ func (e *Engine) SyncWorkspace(ws config.Workspace) (*CodeGraphSummary, WatcherS
 	if wsBase == "" {
 		return nil, e.WatcherStatus(), errors.New("workspace path must not be empty")
 	}
-	if config.IsProtectedClaudePath(wsBase) {
+	if isProtectedCodegraphPath(wsBase) {
 		return nil, e.WatcherStatus(), config.ErrProtectedPath
 	}
 
@@ -194,7 +194,7 @@ func (e *Engine) SyncWorkspace(ws config.Workspace) (*CodeGraphSummary, WatcherS
 	seen := map[string]struct{}{canonicalPathKey(wsBase): {}}
 	for _, layer := range ws.Layers {
 		layerPath := resolveRepoPath(wsBase, layer.Path)
-		if layerPath == "" || config.IsProtectedClaudePath(layerPath) {
+		if layerPath == "" || isProtectedCodegraphPath(layerPath) {
 			continue
 		}
 		key := canonicalPathKey(layerPath)
@@ -387,10 +387,10 @@ func (e *Engine) collectWatchTargets() []watchTarget {
 }
 
 // computeRepoFingerprint walks rootPath without reading file contents, skipping ignored/protected paths
-// (.git, node_modules, dist, .zenit-graph, .claude, CLAUDE.md, .agentsignore) and hashing size ^ modTime.
+// (.git, node_modules, dist, .zenit-graph, .agentignore) and hashing size ^ modTime.
 func computeRepoFingerprint(rootPath string) (repoFingerprint, error) {
 	cleanRoot := filepath.Clean(strings.TrimSpace(rootPath))
-	if cleanRoot == "" || config.IsProtectedClaudePath(cleanRoot) {
+	if cleanRoot == "" || isProtectedCodegraphPath(cleanRoot) {
 		return repoFingerprint{}, config.ErrProtectedPath
 	}
 
@@ -423,8 +423,8 @@ func computeRepoFingerprint(rootPath string) (repoFingerprint, error) {
 		name := d.Name()
 		lowerName := strings.ToLower(name)
 
-		// Strictly protect .claude/ and CLAUDE.md — never inspect or trigger rebuilds on them.
-		if config.IsProtectedClaudePath(relSlash) || config.IsProtectedClaudePath(name) {
+		// Strictly skip protected system/secret paths — never inspect or trigger rebuilds on them.
+		if config.IsProtectedPath(relSlash) || config.IsProtectedPath(name) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}

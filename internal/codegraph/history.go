@@ -113,7 +113,7 @@ func BuildHistoryPoint(rootPath string, g *CodeGraphSummary) GraphHistoryPoint {
 
 // RecordHistoryPoint appends a timestamped architecture checkpoint to <rootPath>/.zenit-graph/history.jsonl.
 // Identical consecutive checkpoints (same HeadSHA, FileCount, NodeCount, EdgeCount, HealthScore, CycleCount)
-// are deduplicated without writing. Enforces protected .claude/ path restrictions and caps history at 100 entries.
+// are deduplicated without writing. Enforces protected path restrictions and caps history at 100 entries.
 func RecordHistoryPoint(rootPath string, g *CodeGraphSummary) (GraphHistoryPoint, error) {
 	if g == nil {
 		return GraphHistoryPoint{}, errors.New("graph summary must not be nil")
@@ -126,7 +126,7 @@ func RecordHistoryPoint(rootPath string, g *CodeGraphSummary) (GraphHistoryPoint
 
 	dir := filepath.Join(cleanRoot, graphDirName)
 	target := filepath.Join(dir, historyFileName)
-	if config.IsProtectedClaudePath(dir) || config.IsProtectedClaudePath(target) {
+	if config.IsProtectedPath(dir) || config.IsProtectedPath(target) {
 		return GraphHistoryPoint{}, config.ErrProtectedPath
 	}
 
@@ -243,7 +243,7 @@ func LoadHistory(rootPath string, limit int) GraphHistoryReport {
 	}
 
 	target := filepath.Join(cleanRoot, graphDirName, historyFileName)
-	if config.IsProtectedClaudePath(target) {
+	if config.IsProtectedPath(target) {
 		return report
 	}
 
@@ -281,15 +281,15 @@ func normalizeHistoryRoot(rootPath string) (cleanRoot string, key string, err er
 	if trimmed == "" {
 		return "", "", errors.New("rootPath must not be empty")
 	}
-	if config.IsProtectedClaudePath(trimmed) {
+	if isProtectedCodegraphPath(trimmed) {
 		return "", "", config.ErrProtectedPath
 	}
 	cleanRoot, key, err = normalizeEngineRoot(trimmed)
 	if err != nil {
 		return "", "", err
 	}
-	// Guard against paths ending directly with /.claude (without trailing slash).
-	if config.IsProtectedClaudePath(filepath.Join(cleanRoot, graphDirName)) {
+	// Guard against paths ending directly with a protected directory (e.g. /.git).
+	if isProtectedCodegraphPath(cleanRoot) || config.IsProtectedPath(filepath.Join(cleanRoot, graphDirName)) {
 		return "", "", config.ErrProtectedPath
 	}
 	return cleanRoot, key, nil
@@ -321,7 +321,7 @@ func readHistoryFile(target string) []GraphHistoryPoint {
 
 func resolveHistoryGitHead(rootPath string) (headSHA string, branch string) {
 	cleanRoot := filepath.Clean(strings.TrimSpace(rootPath))
-	if cleanRoot == "" || cleanRoot == "." || config.IsProtectedClaudePath(cleanRoot) {
+	if cleanRoot == "" || cleanRoot == "." || isProtectedCodegraphPath(cleanRoot) {
 		return "", ""
 	}
 	if info, err := os.Stat(cleanRoot); err != nil || !info.IsDir() {

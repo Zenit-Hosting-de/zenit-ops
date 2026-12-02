@@ -319,8 +319,8 @@ func TestMaybeAutoHandoffThresholdAndCooldown(t *testing.T) {
 	if rec, ok := r.MaybeAutoHandoff(ws, "claude-sonnet-4-6"); ok || rec != nil {
 		t.Fatalf("expected no auto-handoff below 80%%, got %+v", rec)
 	}
-	if _, err := os.Stat(filepath.Join(repoDir, ".agents", "HANDOFF.md")); !os.IsNotExist(err) {
-		t.Fatalf("expected .agents/HANDOFF.md not to exist below 80%%")
+	if _, err := os.Stat(filepath.Join(repoDir, ".agent", "HANDOFF.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected .agent/HANDOFF.md not to exist below 80%%")
 	}
 
 	// Add 10,000 more tokens -> 150,000 / 180,000 = 83.3% (>= 80%): MUST trigger!
@@ -356,13 +356,13 @@ func TestMaybeAutoHandoffThresholdAndCooldown(t *testing.T) {
 		t.Fatalf("expected positive SavedTokensEstimate, got %d", rec.SavedTokensEstimate)
 	}
 
-	// Verify .agents/HANDOFF.md was synced
-	repoHandoffBytes, err := os.ReadFile(filepath.Join(repoDir, ".agents", "HANDOFF.md"))
+	// Verify .agent/HANDOFF.md was synced
+	repoHandoffBytes, err := os.ReadFile(filepath.Join(repoDir, ".agent", "HANDOFF.md"))
 	if err != nil {
-		t.Fatalf("expected .agents/HANDOFF.md to be created: %v", err)
+		t.Fatalf("expected .agent/HANDOFF.md to be created: %v", err)
 	}
 	if !strings.Contains(string(repoHandoffBytes), rec.Title) {
-		t.Fatalf("expected .agents/HANDOFF.md to contain handoff title %q", rec.Title)
+		t.Fatalf("expected .agent/HANDOFF.md to contain handoff title %q", rec.Title)
 	}
 
 	// Verify EventHandoff was published on the bus

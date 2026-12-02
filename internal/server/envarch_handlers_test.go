@@ -323,8 +323,8 @@ func TestEnvArchAnalyzeHandler(t *testing.T) {
 	}
 
 	// Analyze must remain strictly read-only and never touch CLAUDE.md.
-	if _, err := os.Stat(filepath.Join(ws.Path, ".agents", "mcp.json")); !os.IsNotExist(err) {
-		t.Fatalf("analyze should not create .agents/mcp.json")
+	if _, err := os.Stat(filepath.Join(ws.Path, ".agent", "mcp.json")); !os.IsNotExist(err) {
+		t.Fatalf("analyze should not create .agent/mcp.json")
 	}
 	assertClaudeProtectedUntouched(t, ws.Path)
 }
@@ -391,7 +391,7 @@ func TestEnvArchMCPPreviewHandler(t *testing.T) {
 
 	// Strictly read-only: NONE of the previewed config files may exist on disk.
 	mustNotExist := []string{
-		filepath.Join(ws.Path, ".agents", "mcp.json"),
+		filepath.Join(ws.Path, ".agent", "mcp.json"),
 		filepath.Join(ws.Path, ".cursor", "mcp.json"),
 		filepath.Join(fakeHome, ".gemini", "antigravity", "mcp_config.json"),
 	}
@@ -401,13 +401,13 @@ func TestEnvArchMCPPreviewHandler(t *testing.T) {
 		}
 	}
 
-	// Protected Claude client target must be rejected with 403 Forbidden.
+	// Protected system/secret path client target must be rejected with 403 Forbidden.
 	rec403 := invokeWorkspaceHandler(
 		env.srv.handleEnvArchMCPPreview,
 		http.MethodPost,
 		"/api/workspaces/"+ws.ID+"/envarch/mcp-preview",
 		ws.ID,
-		map[string]any{"targetClients": []string{"claude"}},
+		map[string]any{"targetClients": []string{".git/config"}},
 	)
 	if rec403.Code != http.StatusForbidden {
 		t.Fatalf("protected client target status = %d, want 403; body=%s", rec403.Code, rec403.Body.String())
@@ -463,8 +463,8 @@ func TestEnvArchApplyHandler(t *testing.T) {
 	if !dryRes.DryRun {
 		t.Fatalf("expected dryRun=true in response")
 	}
-	if _, err := os.Stat(filepath.Join(ws.Path, ".agents", "mcp.json")); !os.IsNotExist(err) {
-		t.Fatalf("dry-run must not write .agents/mcp.json")
+	if _, err := os.Stat(filepath.Join(ws.Path, ".agent", "mcp.json")); !os.IsNotExist(err) {
+		t.Fatalf("dry-run must not write .agent/mcp.json")
 	}
 	if evs := env.srv.deps.Bus.History(ws.ID, 50); len(evs) != 0 {
 		t.Fatalf("dry-run must not publish bus events, got %d", len(evs))
@@ -511,7 +511,7 @@ func TestEnvArchApplyHandler(t *testing.T) {
 
 	// Verify written MCP config files exist and parse as valid JSON.
 	writtenPaths := []string{
-		filepath.Join(ws.Path, ".agents", "mcp.json"),
+		filepath.Join(ws.Path, ".agent", "mcp.json"),
 		filepath.Join(ws.Path, ".cursor", "mcp.json"),
 		filepath.Join(fakeHome, ".gemini", "antigravity", "mcp_config.json"),
 	}
@@ -539,14 +539,14 @@ func TestEnvArchApplyHandler(t *testing.T) {
 		t.Fatalf("expected bus.EventTask from env-architect on EventBus, got %+v", events)
 	}
 
-	// Verify unknown workspace -> 404, invalid JSON -> 400, protected client -> 403.
+	// Verify unknown workspace -> 404, invalid JSON -> 400, protected path target -> 403.
 	if r404 := invokeWorkspaceHandler(env.srv.handleEnvArchApply, http.MethodPost, "/api/workspaces/missing/envarch/apply", "missing", nil); r404.Code != http.StatusNotFound {
 		t.Fatalf("unknown workspace status = %d, want 404", r404.Code)
 	}
 	if r400 := invokeWorkspaceHandler(env.srv.handleEnvArchApply, http.MethodPost, "/api/workspaces/"+ws.ID+"/envarch/apply", ws.ID, "{invalid"); r400.Code != http.StatusBadRequest {
 		t.Fatalf("invalid json status = %d, want 400", r400.Code)
 	}
-	if r403 := invokeWorkspaceHandler(env.srv.handleEnvArchApply, http.MethodPost, "/api/workspaces/"+ws.ID+"/envarch/apply", ws.ID, envarch.ApplyRequest{TargetClients: []string{"claude"}}); r403.Code != http.StatusForbidden {
+	if r403 := invokeWorkspaceHandler(env.srv.handleEnvArchApply, http.MethodPost, "/api/workspaces/"+ws.ID+"/envarch/apply", ws.ID, envarch.ApplyRequest{TargetClients: []string{".env"}}); r403.Code != http.StatusForbidden {
 		t.Fatalf("protected client target status = %d, want 403; body=%s", r403.Code, r403.Body.String())
 	}
 
@@ -599,8 +599,8 @@ func TestEnvArchAISetupHandler(t *testing.T) {
 	if resp.Apply.CreatedCount == 0 {
 		t.Fatalf("expected apply.createdCount > 0")
 	}
-	if _, err := os.Stat(filepath.Join(ws.Path, ".agents", "mcp.json")); err != nil {
-		t.Fatalf("expected .agents/mcp.json created by ai-setup baseline: %v", err)
+	if _, err := os.Stat(filepath.Join(ws.Path, ".agent", "mcp.json")); err != nil {
+		t.Fatalf("expected .agent/mcp.json created by ai-setup baseline: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(ws.Path, ".cursor", "mcp.json")); err != nil {
 		t.Fatalf("expected .cursor/mcp.json created by ai-setup baseline: %v", err)

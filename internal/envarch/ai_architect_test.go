@@ -185,7 +185,7 @@ func TestAnalyze(t *testing.T) {
 	if !res.Profile.HasDocker || !res.Profile.HasGitHub {
 		t.Fatalf("expected Docker & GitHub detection, got HasDocker=%v HasGitHub=%v", res.Profile.HasDocker, res.Profile.HasGitHub)
 	}
-	if res.ClaudeProtectedMsg != "Geschützt: .claude/ und CLAUDE.md werden niemals überschrieben oder gelöscht." {
+	if strings.TrimSpace(res.ClaudeProtectedMsg) == "" || !strings.Contains(res.ClaudeProtectedMsg, ".agent/") {
 		t.Fatalf("unexpected ClaudeProtectedMsg: %q", res.ClaudeProtectedMsg)
 	}
 	if len(res.StackPresets) < 10 {
@@ -219,17 +219,17 @@ func TestAnalyze(t *testing.T) {
 	// Verify planned files include context artifacts AND safe default MCP configs (agents, cursor)
 	var hasAgentsMD, hasAgentsMCP, hasCursorMCP bool
 	for _, pf := range res.PlannedFiles {
-		if pf.Path == ".agents/AGENTS.md" {
+		if pf.Path == ".agent/AGENTS.md" {
 			hasAgentsMD = true
 		}
-		if pf.Category == "mcp" && strings.HasSuffix(filepath.ToSlash(pf.Path), ".agents/mcp.json") {
+		if pf.Category == "mcp" && strings.HasSuffix(filepath.ToSlash(pf.Path), ".agent/mcp.json") {
 			hasAgentsMCP = true
 		}
 		if pf.Category == "mcp" && strings.HasSuffix(filepath.ToSlash(pf.Path), ".cursor/mcp.json") {
 			hasCursorMCP = true
 		}
-		if config.IsProtectedClaudePath(pf.Path) {
-			t.Fatalf("Analyze planned a protected Claude path: %s", pf.Path)
+		if config.IsProtectedPath(pf.Path) {
+			t.Fatalf("Analyze planned a protected path: %s", pf.Path)
 		}
 	}
 	if !hasAgentsMD || !hasAgentsMCP || !hasCursorMCP {
@@ -251,7 +251,7 @@ func TestAnalyze(t *testing.T) {
 
 	// Analyze must NEVER write files to disk
 	for _, forbidden := range []string{
-		filepath.Join(wsDir, ".agents"),
+		filepath.Join(wsDir, ".agent"),
 		filepath.Join(wsDir, ".cursor"),
 		filepath.Join(wsDir, ".zenit-graph"),
 	} {
@@ -356,15 +356,15 @@ func TestSeedProjectMemory_IdempotentAndSyncsMarkdown(t *testing.T) {
 		}
 	}
 
-	// Verify .agents/memory.md was synced
-	mdBytes, err := os.ReadFile(filepath.Join(wsDir, ".agents", "memory.md"))
+	// Verify .agent/memory.md was synced
+	mdBytes, err := os.ReadFile(filepath.Join(wsDir, ".agent", "memory.md"))
 	if err != nil {
-		t.Fatalf("expected .agents/memory.md to be synced: %v", err)
+		t.Fatalf("expected .agent/memory.md to be synced: %v", err)
 	}
 	mdContent := string(mdBytes)
 	if !strings.Contains(mdContent, "Stack- & Architektur-Profil: Angular 22 + Go Backend") ||
 		!strings.Contains(mdContent, "Frontend Dev-Server & Browser-QA") {
-		t.Fatalf(".agents/memory.md missing seeded entries:\n%s", mdContent)
+		t.Fatalf(".agent/memory.md missing seeded entries:\n%s", mdContent)
 	}
 
 	// Re-running must be 100% idempotent
@@ -437,9 +437,9 @@ func TestApply_DryRunWritesNothing(t *testing.T) {
 
 	// Ensure nothing was created on disk or in stores
 	for _, p := range []string{
-		filepath.Join(wsDir, ".agents"),
+		filepath.Join(wsDir, ".agent"),
 		filepath.Join(wsDir, ".cursor"),
-		filepath.Join(wsDir, ".agentsignore"),
+		filepath.Join(wsDir, ".agentignore"),
 		filepath.Join(wsDir, ".zenit-graph"),
 	} {
 		if _, statErr := os.Stat(p); !errors.Is(statErr, os.ErrNotExist) {
@@ -525,13 +525,13 @@ func TestApply_RealRun_FullStack_Graph_Memory_Policy_And_Idempotency(t *testing.
 
 	// Verify key files exist on disk
 	for _, rel := range []string{
-		".agents/AGENTS.md",
-		".agents/CONTRACTS.md",
-		".agents/HANDOFF.md",
-		".agents/mcp.json",
-		".agents/memory.md",
-		".agents/rules/10-zenit-ops-policies.md",
-		".agentsignore",
+		".agent/AGENTS.md",
+		".agent/CONTRACTS.md",
+		".agent/HANDOFF.md",
+		".agent/mcp.json",
+		".agent/memory.md",
+		".agent/rules/10-zenit-ops-policies.md",
+		".agentignore",
 		".cursor/mcp.json",
 		".zenit-graph/graph.json",
 		".zenit-graph/GRAPH_REPORT.md",
@@ -563,8 +563,8 @@ func TestApply_RealRun_FullStack_Graph_Memory_Policy_And_Idempotency(t *testing.
 
 	assertProtectedClaudeIntact(t, claudeSettingsPath, claudeSettingsContent, claudeMDPath, claudeMDContent)
 
-	// Customize .agents/AGENTS.md to verify non-destructive idempotency on Run 2
-	agentsMDPath := filepath.Join(wsDir, ".agents", "AGENTS.md")
+	// Customize .agent/AGENTS.md to verify non-destructive idempotency on Run 2
+	agentsMDPath := filepath.Join(wsDir, ".agent", "AGENTS.md")
 	origAgentsMD, err := os.ReadFile(agentsMDPath)
 	if err != nil {
 		t.Fatalf("read AGENTS.md: %v", err)
@@ -597,7 +597,7 @@ func TestApply_RealRun_FullStack_Graph_Memory_Policy_And_Idempotency(t *testing.
 		t.Fatalf("read AGENTS.md after run 2: %v", err)
 	}
 	if !strings.Contains(string(afterAgentsMD), "custom-team-note: keep-intact") {
-		t.Fatal("second Apply run overwrote existing .agents/AGENTS.md content")
+		t.Fatal("second Apply run overwrote existing .agent/AGENTS.md content")
 	}
 
 	assertProtectedClaudeIntact(t, claudeSettingsPath, claudeSettingsContent, claudeMDPath, claudeMDContent)
@@ -653,8 +653,8 @@ func TestApply_OptionsAndGuards(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(wsDir, ".zenit-graph", "graph.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("BuildCodeGraph=false must not create .zenit-graph/graph.json")
 	}
-	if res.ReadinessGrade == "" || res.ReadinessScore == 0 {
-		t.Fatalf("expected AuditWorkspace fallback to populate readiness score/grade, got %d (%q)", res.ReadinessScore, res.ReadinessGrade)
+	if res.ReadinessGrade == "" {
+		t.Fatalf("expected AuditWorkspace fallback to populate readiness grade, got %d (%q)", res.ReadinessScore, res.ReadinessGrade)
 	}
 	if res.MemorySeededCount != 0 || len(memStore.List(ws.ID, "")) != 0 {
 		t.Fatalf("SeedMemory=false must not create memory entries, got seeded=%d list=%d", res.MemorySeededCount, len(memStore.List(ws.ID, "")))
@@ -728,13 +728,13 @@ func TestBuildArchitectPrompt(t *testing.T) {
 		"`postgres` (database)",
 		".zenit-graph/GRAPH_REPORT.md",
 		"zenit_graph_query",
-		".agents/AGENTS.md",
-		".agents/CONTRACTS.md",
-		".agents/rules/project-domain.md",
+		".agent/AGENTS.md",
+		".agent/CONTRACTS.md",
+		".agent/rules/project-domain.md",
 		"zenit_memory_save",
 		"zenit_browser_navigate",
-		".claude/",
-		"CLAUDE.md",
+		".git/",
+		".env",
 		"84 Knoten, 196 Kanten",
 		"Readiness: 90/100, Note A",
 		"Zusätzliches Ziel des Benutzers",

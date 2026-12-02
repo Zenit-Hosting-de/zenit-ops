@@ -105,12 +105,12 @@ func TestLoadAndSaveArchRules_RoundTripAndProtection(t *testing.T) {
 		},
 	}
 
-	// 1. Fallback to smart defaults when no .agents/arch-rules.json exists
+	// 1. Fallback to smart defaults when no .agent/arch-rules.json exists
 	loaded, source, cfgPath := LoadArchRules(tmpDir, g)
 	if source != "smart_defaults" {
 		t.Fatalf("expected source=smart_defaults, got %q", source)
 	}
-	expectedPath := filepath.Join(tmpDir, ".agents", "arch-rules.json")
+	expectedPath := filepath.Join(tmpDir, ".agent", "arch-rules.json")
 	if cfgPath != expectedPath {
 		t.Fatalf("expected configPath=%q, got %q", expectedPath, cfgPath)
 	}
@@ -175,12 +175,13 @@ func TestLoadAndSaveArchRules_RoundTripAndProtection(t *testing.T) {
 		t.Fatalf("expected fallback to smart_defaults on corrupt JSON, got %q", source3)
 	}
 
-	// 4. Rejects protected .claude/ and CLAUDE.md paths
+	// 4. Rejects protected .git/, .env, and .access_token paths
 	protectedPaths := []string{
-		filepath.Join(tmpDir, ".claude"),
-		filepath.Join(tmpDir, ".claude", "workspace"),
-		".claude",
-		filepath.Join(tmpDir, "CLAUDE.md"),
+		filepath.Join(tmpDir, ".git"),
+		filepath.Join(tmpDir, ".git", "hooks"),
+		".git",
+		filepath.Join(tmpDir, ".env"),
+		filepath.Join(tmpDir, ".access_token"),
 	}
 	for _, p := range protectedPaths {
 		if _, err := SaveArchRules(p, customRules); !errors.Is(err, config.ErrProtectedPath) {

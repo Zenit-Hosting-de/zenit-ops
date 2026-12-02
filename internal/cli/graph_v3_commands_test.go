@@ -25,7 +25,7 @@ func TestRun_GraphV3GuardInitAndStrict(t *testing.T) {
 		t.Fatalf("write .claude/settings.json: %v", err)
 	}
 
-	// 1. Default run + --init writes .agents/arch-rules.json and passes clean repo
+	// 1. Default run + --init writes .agent/arch-rules.json and passes clean repo
 	var stdout, stderr bytes.Buffer
 	handled, code := Run([]string{"graph-guard", repo, "--init", "--strict"}, &stdout, &stderr, "1.5.0", dataDir)
 	if !handled || code != 0 {
@@ -46,7 +46,7 @@ func TestRun_GraphV3GuardInitAndStrict(t *testing.T) {
 		}
 	}
 
-	rulesPath := filepath.Join(repo, ".agents", "arch-rules.json")
+	rulesPath := filepath.Join(repo, ".agent", "arch-rules.json")
 	if _, err := os.Stat(rulesPath); err != nil {
 		t.Fatalf("expected %s to exist after --init: %v", rulesPath, err)
 	}
@@ -266,7 +266,7 @@ func TestRun_GraphV3HelpDocumentsCommandsAnd38Tools(t *testing.T) {
 		"zenit-ops graph-guard",
 		"zenit-ops graph-export",
 		"zenit-ops graph-history",
-		"48 Tools",
+		"49 Tools",
 		"Graph Intelligence v2",
 	} {
 		if !strings.Contains(out, want) {

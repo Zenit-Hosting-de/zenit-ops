@@ -126,7 +126,7 @@ func PlanTaskFromGraph(g *CodeGraphSummary, idx *GraphIndex, rootPath, task stri
 	focusFileSet := make(map[string]bool, len(focusFiles))
 	for _, f := range focusFiles {
 		f = strings.TrimSpace(f)
-		if f == "" || config.IsProtectedClaudePath(f) {
+		if f == "" || config.IsProtectedPath(f) {
 			continue
 		}
 		cleanFocus = append(cleanFocus, f)
@@ -150,7 +150,7 @@ func PlanTaskFromGraph(g *CodeGraphSummary, idx *GraphIndex, rootPath, task stri
 		if id == "" || seedSeen[id] || len(seedIDs) >= plannerMaxImpactSeeds {
 			return
 		}
-		if config.IsProtectedClaudePath(id) {
+		if config.IsProtectedPath(id) {
 			return
 		}
 		seedSeen[id] = true
@@ -203,18 +203,18 @@ func PlanTaskFromGraph(g *CodeGraphSummary, idx *GraphIndex, rootPath, task stri
 	testSet := make(map[string]bool)
 	for _, t := range impact.AffectedTests {
 		tf := plannerNodeFile(t)
-		if tf != "" && !config.IsProtectedClaudePath(tf) {
+		if tf != "" && !config.IsProtectedPath(tf) {
 			testSet[tf] = true
 		}
 	}
 	for _, t := range packed.RelatedTests {
 		t = filepath.ToSlash(strings.TrimSpace(t))
-		if t != "" && !config.IsProtectedClaudePath(t) {
+		if t != "" && !config.IsProtectedPath(t) {
 			testSet[t] = true
 		}
 	}
 	for _, pf := range packed.Files {
-		if impactIsTestFile(pf.File) && !config.IsProtectedClaudePath(pf.File) {
+		if impactIsTestFile(pf.File) && !config.IsProtectedPath(pf.File) {
 			testSet[filepath.ToSlash(pf.File)] = true
 		}
 	}
@@ -226,7 +226,7 @@ func PlanTaskFromGraph(g *CodeGraphSummary, idx *GraphIndex, rootPath, task stri
 	coChangeSet := make(map[string]bool)
 	for _, cf := range impact.CoChangeFiles {
 		cf = filepath.ToSlash(strings.TrimSpace(cf))
-		if cf != "" && !config.IsProtectedClaudePath(cf) {
+		if cf != "" && !config.IsProtectedPath(cf) {
 			coChangeSet[cf] = true
 		}
 	}
@@ -260,7 +260,7 @@ func PlanTaskFromGraph(g *CodeGraphSummary, idx *GraphIndex, rootPath, task stri
 		if filePath == "" {
 			filePath = filepath.ToSlash(strings.TrimSpace(pf.NodeID))
 		}
-		if filePath == "" || includedFiles[filePath] || config.IsProtectedClaudePath(filePath) || config.IsProtectedClaudePath(pf.NodeID) {
+		if filePath == "" || includedFiles[filePath] || config.IsProtectedPath(filePath) || config.IsProtectedPath(pf.NodeID) {
 			continue
 		}
 
@@ -296,7 +296,7 @@ func PlanTaskFromGraph(g *CodeGraphSummary, idx *GraphIndex, rootPath, task stri
 	// Ensure affected tests from AnalyzeImpact are represented as verification steps within maxSteps.
 	for _, testNode := range impact.AffectedTests {
 		tf := plannerNodeFile(testNode)
-		if tf == "" || includedFiles[tf] || config.IsProtectedClaudePath(tf) {
+		if tf == "" || includedFiles[tf] || config.IsProtectedPath(tf) {
 			continue
 		}
 		if len(candidates) >= maxSteps {

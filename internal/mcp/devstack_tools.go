@@ -62,7 +62,7 @@ func (s *Server) toolServiceList(ctx context.Context, rawArgs json.RawMessage) c
 		return toolError("Kein Workspace-Pfad konfiguriert.")
 	}
 	if isProtectedPath(s.workspacePath) {
-		return toolError("Geschützter Pfad (.claude / CLAUDE.md) darf nicht analysiert werden.")
+		return toolError("Geschützter Pfad darf nicht analysiert werden.")
 	}
 
 	checkHealth := true
@@ -146,7 +146,7 @@ func (s *Server) toolServiceLogs(ctx context.Context, rawArgs json.RawMessage) c
 		return toolError("Kein Workspace-Pfad konfiguriert.")
 	}
 	if isProtectedPath(s.workspacePath) {
-		return toolError("Geschützter Pfad (.claude / CLAUDE.md) darf nicht geprüft werden.")
+		return toolError("Geschützter Pfad darf nicht geprüft werden.")
 	}
 
 	ws := s.resolveWorkspaceConfig()
@@ -261,7 +261,7 @@ func (s *Server) toolWorktreeList(ctx context.Context, rawArgs json.RawMessage) 
 		return toolError("Kein Workspace-Pfad konfiguriert.")
 	}
 	if isProtectedPath(s.workspacePath) {
-		return toolError("Geschützter Pfad (.claude / CLAUDE.md) darf nicht geprüft werden.")
+		return toolError("Geschützter Pfad darf nicht geprüft werden.")
 	}
 
 	resp, err := worktree.List(ensureContext(ctx), s.dataDir, s.workspaceID, s.workspacePath)
@@ -285,7 +285,7 @@ func (s *Server) toolWorktreeCreate(ctx context.Context, rawArgs json.RawMessage
 		return toolError("Kein Workspace-Pfad konfiguriert.")
 	}
 	if isProtectedPath(s.workspacePath) {
-		return toolError("Geschützter Pfad (.claude / CLAUDE.md) darf nicht verändert werden.")
+		return toolError("Geschützter Pfad darf nicht verändert werden.")
 	}
 
 	name := strings.TrimSpace(args.Name)
@@ -293,7 +293,7 @@ func (s *Server) toolWorktreeCreate(ctx context.Context, rawArgs json.RawMessage
 		return toolError("Parameter 'name' ist erforderlich.")
 	}
 	if isProtectedPath(name) || isProtectedPath(args.Branch) {
-		return toolError("Geschützter Pfad (.claude / CLAUDE.md) ist als Worktree- oder Branch-Name nicht erlaubt.")
+		return toolError("Geschützter Pfad ist als Worktree- oder Branch-Name nicht erlaubt.")
 	}
 
 	wt, err := worktree.Create(ensureContext(ctx), s.dataDir, s.workspaceID, s.workspacePath, worktree.CreateRequest{
@@ -317,7 +317,7 @@ func (s *Server) toolEnvCheck(rawArgs json.RawMessage) callToolResult {
 		return toolError("Kein Workspace-Pfad konfiguriert.")
 	}
 	if isProtectedPath(s.workspacePath) {
-		return toolError("Geschützter Pfad (.claude / CLAUDE.md) darf nicht geprüft werden.")
+		return toolError("Geschützter Pfad darf nicht geprüft werden.")
 	}
 
 	ws := s.resolveWorkspaceConfig()

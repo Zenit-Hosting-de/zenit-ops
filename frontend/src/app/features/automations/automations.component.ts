@@ -84,7 +84,7 @@ const AUTOMATION_PRESETS: readonly AutomationPreset[] = [
     id: 'safety-handoff-30m',
     name: 'Kontext-Wächter Sicherheits-Handoff',
     description:
-      'Überwacht alle 30 Minuten den Kontext-Druck und erzeugt bei Bedarf automatisch ein frisches .agents/HANDOFF.md.',
+      'Überwacht alle 30 Minuten den Kontext-Druck und erzeugt bei Bedarf automatisch ein frisches .agent/HANDOFF.md.',
     icon: 'compress',
     badge: 'alle 30 Min',
     badgeStatus: 'warning',

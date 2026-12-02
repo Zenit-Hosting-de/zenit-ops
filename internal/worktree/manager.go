@@ -736,15 +736,15 @@ func isProtectedPath(p string) bool {
 	if trimmed == "" {
 		return false
 	}
-	if config.IsProtectedClaudePath(trimmed) {
+	if config.IsProtectedPath(trimmed) {
 		return true
 	}
 	slash := filepath.ToSlash(filepath.Clean(trimmed))
-	if config.IsProtectedClaudePath(slash + "/") {
+	if config.IsProtectedPath(slash + "/") {
 		return true
 	}
 	if base := filepath.Base(slash); base != "" && base != "." && base != "/" {
-		if config.IsProtectedClaudePath(base) {
+		if config.IsProtectedPath(base) {
 			return true
 		}
 	}

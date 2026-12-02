@@ -37,11 +37,11 @@ func TestSearchReposMultiRepoAndExclusions(t *testing.T) {
 	// Valid searchable files in repo 2 (frontend)
 	writeTestFile(t, frontendDir, "src/app/auth.service.ts", "export class AuthService {\n  readonly authTokenKey = 'zenit';\n}\n")
 
-	// Protected Claude files (MUST NEVER be searched or returned)
-	writeTestFile(t, backendDir, "CLAUDE.md", "Secret AuthToken instructions in CLAUDE.md\n")
-	writeTestFile(t, backendDir, "nested/CLAUDE.md", "Nested AuthToken instructions in CLAUDE.md\n")
-	writeTestFile(t, backendDir, ".claude/settings.json", `{"authToken": "super-secret"}`)
-	writeTestFile(t, frontendDir, "sub/.claude/notes.md", "authToken hidden inside nested .claude\n")
+	// Protected files (MUST NEVER be searched or returned)
+	writeTestFile(t, backendDir, ".env", "AUTH_TOKEN=Secret AuthToken in .env\n")
+	writeTestFile(t, backendDir, "nested/.env.local", "AUTH_TOKEN=Nested AuthToken in .env.local\n")
+	writeTestFile(t, backendDir, ".access_token", "authToken super-secret\n")
+	writeTestFile(t, frontendDir, "certs/server.key", "authToken hidden inside private key\n")
 
 	// Skipped directories
 	writeTestFile(t, backendDir, ".git/config", "authToken inside .git\n")
@@ -75,8 +75,8 @@ func TestSearchReposMultiRepoAndExclusions(t *testing.T) {
 	seenLayers := map[string]int{}
 	for _, m := range matches {
 		seenLayers[m.LayerID]++
-		if config.IsProtectedClaudePath(m.File) {
-			t.Fatalf("protected Claude file leaked in search results: %+v", m)
+		if config.IsProtectedPath(m.File) {
+			t.Fatalf("protected file leaked in search results: %+v", m)
 		}
 		if strings.Contains(m.File, "node_modules") || strings.Contains(m.File, ".git") ||
 			strings.Contains(m.File, "vendor") || strings.Contains(m.File, "dist") ||
@@ -180,9 +180,9 @@ func TestScanTodosDetectionAndExclusions(t *testing.T) {
 
 	writeTestFile(t, frontendDir, "src/app/app.component.html", "<!-- TODO: improve keyboard navigation -->\n<div></div>\n")
 
-	// Protected Claude files with TODOs MUST be excluded
-	writeTestFile(t, backendDir, "CLAUDE.md", "// TODO: must never appear\n")
-	writeTestFile(t, backendDir, ".claude/rules.md", "# FIXME: must never appear\n")
+	// Protected files with TODOs MUST be excluded
+	writeTestFile(t, backendDir, ".env", "# TODO: must never appear\n")
+	writeTestFile(t, backendDir, ".access_token", "# FIXME: must never appear\n")
 	writeTestFile(t, frontendDir, "node_modules/x/index.js", "// HACK: must never appear\n")
 
 	targets := []RepoTarget{
@@ -202,8 +202,8 @@ func TestScanTodosDetectionAndExclusions(t *testing.T) {
 	kindsFound := map[string]int{}
 	for _, item := range todos {
 		kindsFound[item.Kind]++
-		if config.IsProtectedClaudePath(item.File) {
-			t.Fatalf("protected Claude file leaked in ScanTodos: %+v", item)
+		if config.IsProtectedPath(item.File) {
+			t.Fatalf("protected file leaked in ScanTodos: %+v", item)
 		}
 		if strings.Contains(item.Text, "*/") || strings.Contains(item.Text, "-->") {
 			t.Errorf("comment closing delimiter should be stripped from text: %+v", item)
@@ -260,18 +260,19 @@ func TestPreviewFileTruncationAndSecurity(t *testing.T) {
 	// Binary file
 	writeTestFile(t, repoDir, "src/bin.dat", "ELF\x00\x01\x02\x03")
 
-	// Protected Claude files
-	writeTestFile(t, repoDir, "CLAUDE.md", "protected claude root doc\n")
-	writeTestFile(t, repoDir, "sub/CLAUDE.md", "protected claude nested doc\n")
-	writeTestFile(t, repoDir, ".claude/settings.json", `{"secret":true}`)
+	// Protected files
+	writeTestFile(t, repoDir, ".env", "API_SECRET=protected\n")
+	writeTestFile(t, repoDir, "sub/.env.local", "LOCAL_SECRET=protected\n")
+	writeTestFile(t, repoDir, ".git/config", "[core]\n\trepositoryformatversion = 0\n")
+	writeTestFile(t, repoDir, ".access_token", "secret-token\n")
 
 	// Symlink escaping outside repo
 	if err := os.Symlink(outsideFile, filepath.Join(repoDir, "escape-link.txt")); err != nil {
 		t.Fatalf("create escape symlink: %v", err)
 	}
-	// Symlink pointing to protected CLAUDE.md
-	if err := os.Symlink(filepath.Join(repoDir, "CLAUDE.md"), filepath.Join(repoDir, "sneaky-claude.txt")); err != nil {
-		t.Fatalf("create claude symlink: %v", err)
+	// Symlink pointing to protected .env
+	if err := os.Symlink(filepath.Join(repoDir, ".env"), filepath.Join(repoDir, "sneaky-env.txt")); err != nil {
+		t.Fatalf("create env symlink: %v", err)
 	}
 
 	t.Run("normal file preview", func(t *testing.T) {
@@ -358,16 +359,16 @@ func TestPreviewFileTruncationAndSecurity(t *testing.T) {
 		}
 	})
 
-	t.Run("protected claude paths strictly rejected", func(t *testing.T) {
-		claudePaths := []string{
-			"CLAUDE.md",
-			"claude.md",
-			"sub/CLAUDE.md",
-			".claude/settings.json",
-			".claude",
-			"sneaky-claude.txt",
+	t.Run("protected paths strictly rejected", func(t *testing.T) {
+		protectedPaths := []string{
+			".env",
+			"sub/.env.local",
+			".git/config",
+			".git",
+			".access_token",
+			"sneaky-env.txt",
 		}
-		for _, protected := range claudePaths {
+		for _, protected := range protectedPaths {
 			_, err := PreviewFile(repoDir, "backend", protected, 100)
 			if !errors.Is(err, config.ErrProtectedPath) {
 				t.Errorf("PreviewFile(%q) expected config.ErrProtectedPath, got %v", protected, err)

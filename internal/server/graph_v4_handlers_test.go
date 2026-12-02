@@ -177,8 +177,8 @@ func TestGraphV4EndpointsEndToEnd(t *testing.T) {
 		t.Fatalf("expected durationUs >= 0, got %d", gqlResp.Result.DurationUs)
 	}
 	for _, n := range gqlResp.Result.Nodes {
-		if strings.Contains(n.File, "CLAUDE.md") || strings.Contains(n.File, ".claude/") {
-			t.Fatalf("GQL leaked protected Claude node: %+v", n)
+		if strings.Contains(n.File, ".env") || strings.Contains(n.File, ".git/") {
+			t.Fatalf("GQL leaked protected secret/system node: %+v", n)
 		}
 	}
 
@@ -236,15 +236,15 @@ func TestGraphV4EndpointsEndToEnd(t *testing.T) {
 		if step.Order != i+1 {
 			t.Fatalf("expected step[%d].Order == %d, got %d", i, i+1, step.Order)
 		}
-		if strings.Contains(step.File, "CLAUDE.md") || strings.Contains(step.File, ".claude/") {
-			t.Fatalf("task plan leaked protected Claude file: %+v", step)
+		if strings.Contains(step.File, ".env") || strings.Contains(step.File, ".git/") {
+			t.Fatalf("task plan leaked protected secret/system file: %+v", step)
 		}
 	}
 	if strings.TrimSpace(plan.PlanMarkdown) == "" {
 		t.Fatalf("expected non-empty planMarkdown")
 	}
-	if strings.Contains(plan.PlanMarkdown, "CLAUDE.md") || strings.Contains(plan.PlanMarkdown, ".claude/") {
-		t.Fatalf("planMarkdown leaked protected Claude path:\n%s", plan.PlanMarkdown)
+	if strings.Contains(plan.PlanMarkdown, ".env") || strings.Contains(plan.PlanMarkdown, ".git/") {
+		t.Fatalf("planMarkdown leaked protected secret/system path:\n%s", plan.PlanMarkdown)
 	}
 
 	// 4. POST /api/workspaces/{id}/graph/callchain
@@ -322,19 +322,39 @@ func TestGraphV4EndpointsEndToEnd(t *testing.T) {
 	}
 }
 
-func TestGraphV4ProtectedClaudePathRejected(t *testing.T) {
-	env := newIntegrationEnv(t, "graphv4-claude-guard")
+func TestGraphV4ProtectedPathRejected(t *testing.T) {
+	env := newIntegrationEnv(t, "graphv4-guard")
 	fix := createGraphV4FixtureRepo(t, "protected")
 	defer fix.assertClaudeUntouched(t)
 
 	ws := addGraphV4Workspace(t, env, "graphv4-protected", fix.repoDir)
 
-	// Attach a layer explicitly pointing inside .claude/ to ensure every v4 endpoint returns 403 Forbidden.
+	// Verify .agent/ layer works cleanly (vendor-neutral standard is NOT blocked).
+	agentDir := filepath.Join(fix.repoDir, ".agent")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		t.Fatalf("mkdir .agent: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "README.md"), []byte("# Agent\n"), 0o644); err != nil {
+		t.Fatalf("write .agent/README.md: %v", err)
+	}
 	env.doJSON(t, http.MethodPut, "/api/workspaces/"+ws.ID+"/layers", map[string]any{
 		"layers": []config.LayerConfig{
-			{ID: "secret", Name: "Protected Claude Dir", Role: "other", Path: filepath.Join(fix.repoDir, ".claude")},
+			{ID: "agentdir", Name: "Agent Dir", Role: "other", Path: agentDir},
 		},
 	}, http.StatusOK)
+	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/contracts?layer=agentdir", nil, http.StatusOK)
+
+	// Attach a protected .git/hooks layer to ensure both PUT /layers and every v4 endpoint return 403 Forbidden.
+	protectedDir := filepath.Join(fix.repoDir, ".git", "hooks")
+	if err := os.MkdirAll(protectedDir, 0o755); err != nil {
+		t.Fatalf("mkdir .git/hooks: %v", err)
+	}
+	injectProtectedLayerForTest(t, env, ws.ID, config.LayerConfig{
+		ID:   "secret",
+		Name: "Protected Git Hooks",
+		Role: "other",
+		Path: protectedDir,
+	})
 
 	env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/graph/gql", map[string]any{
 		"layer": "secret",
@@ -343,12 +363,12 @@ func TestGraphV4ProtectedClaudePathRejected(t *testing.T) {
 	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/contracts?layer=secret", nil, http.StatusForbidden)
 	env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/graph/plan", map[string]any{
 		"layer": "secret",
-		"task":  "Inspect settings",
+		"task":  "Inspect hooks",
 	}, http.StatusForbidden)
 	env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/graph/callchain", map[string]any{
 		"layer": "secret",
-		"from":  "settings.json",
-		"to":    "settings.json",
+		"from":  "pre-commit",
+		"to":    "pre-commit",
 	}, http.StatusForbidden)
 	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/intel?layer=secret&refresh=true", nil, http.StatusForbidden)
 }

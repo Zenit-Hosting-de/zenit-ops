@@ -180,7 +180,7 @@ var toolCatalog = []toolDefinition{
 		Info: ToolInfo{
 			Name:        "zenit_memory_save",
 			Category:    "Langzeit-Speicher",
-			Description: "Speichert eine neue Architektur-Entscheidung (ADR), Konvention, Gotcha oder API-Contract und synchronisiert .agents/memory.md.",
+			Description: "Speichert eine neue Architektur-Entscheidung (ADR), Konvention, Gotcha oder API-Contract und synchronisiert .agent/memory.md.",
 		},
 		InputSchema: map[string]any{
 			"type": "object",
@@ -462,7 +462,7 @@ var toolCatalog = []toolDefinition{
 		Info: ToolInfo{
 			Name:        "zenit_env_analyze",
 			Category:    "KI-Umgebung",
-			Description: "Analysiert den Workspace-Stack (Frameworks, Sprachen, Datenbanken, Dev-Server) und liefert passende MCP-Server-Empfehlungen, .agents/-Regeln und Subagent-Personas als JSON.",
+			Description: "Analysiert den Workspace-Stack (Frameworks, Sprachen, Datenbanken, Dev-Server) und liefert passende MCP-Server-Empfehlungen, .agent/-Regeln und Subagent-Personas als JSON.",
 		},
 		InputSchema: map[string]any{
 			"type": "object",
@@ -483,11 +483,35 @@ var toolCatalog = []toolDefinition{
 		Info: ToolInfo{
 			Name:        "zenit_env_status",
 			Category:    "KI-Umgebung",
-			Description: "Prüft den aktuellen AI-Readiness-Status des Workspaces (Score/Note, konfigurierte MCP-Client-Dateien, .agents/-Regeln & Subagents sowie konkrete Empfehlungen) als JSON.",
+			Description: "Prüft den aktuellen AI-Readiness-Status des Workspaces (Score/Note, konfigurierte MCP-Client-Dateien, .agent/-Regeln & Subagents sowie konkrete Empfehlungen) als JSON.",
 		},
 		InputSchema: map[string]any{
 			"type":       "object",
 			"properties": map[string]any{},
+		},
+	},
+	{
+		Info: ToolInfo{
+			Name:        "zenit_migrate_agent",
+			Category:    "KI-Umgebung",
+			Description: "Migrates legacy workspace agent folders (.agents/, .agentsignore, and optionally .claude/ & CLAUDE.md read-only) non-destructively into the canonical vendor-neutral .agent/ layout.",
+		},
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"dry_run": map[string]any{
+					"type":        "boolean",
+					"description": "Optional: true führt eine Vorschau ohne Dateisystem-Änderungen aus (Standard: false).",
+				},
+				"include_claude": map[string]any{
+					"type":        "boolean",
+					"description": "Optional: true importiert .claude/ & CLAUDE.md lesend und nicht-destruktiv in .agent/ (Standard: true).",
+				},
+				"remove_empty_legacy": map[string]any{
+					"type":        "boolean",
+					"description": "Optional: true bereinigt leere Legacy-.agents/-Ordner und .agentsignore nach erfolgreicher Migration (Standard: true).",
+				},
+			},
 		},
 	},
 	{
@@ -541,7 +565,7 @@ var toolCatalog = []toolDefinition{
 		Info: ToolInfo{
 			Name:        "zenit_worktree_create",
 			Category:    "Git-Worktrees",
-			Description: "Erstellt ein neues isoliertes Git-Worktree-Sandbox-Verzeichnis (schützt .claude/ strikt) und liefert die Worktree-Infos als JSON.",
+			Description: "Erstellt ein neues isoliertes Git-Worktree-Sandbox-Verzeichnis und liefert die Worktree-Infos als JSON.",
 		},
 		InputSchema: map[string]any{
 			"type": "object",
@@ -832,7 +856,7 @@ var toolCatalog = []toolDefinition{
 		Info: ToolInfo{
 			Name:        "zenit_graph_arch_check",
 			Category:    "Code-Graph",
-			Description: "Prüft deklarative Architektur-Regeln (.agents/arch-rules.json oder Smart Defaults) gegen den Code-Graph und liefert Compliance-Score (0–100), Note (A–F), Pass/Fail-Status, Verstöße sowie optional die Regeldefinitionen als JSON.",
+			Description: "Prüft deklarative Architektur-Regeln (.agent/arch-rules.json oder Smart Defaults) gegen den Code-Graph und liefert Compliance-Score (0–100), Note (A–F), Pass/Fail-Status, Verstöße sowie optional die Regeldefinitionen als JSON.",
 		},
 		InputSchema: map[string]any{
 			"type": "object",
@@ -1018,7 +1042,7 @@ func init() {
 	toolCatalog = append(toolCatalog, graphV5Tools()...)
 }
 
-// Catalog returns metadata for all 48 native Zenit Ops MCP tools.
+// Catalog returns metadata for all 49 native Zenit Ops MCP tools.
 func Catalog() []ToolInfo {
 	out := make([]ToolInfo, len(toolCatalog))
 	for i, def := range toolCatalog {
@@ -1555,6 +1579,8 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 		return s.toolEnvAnalyze(rawArgs)
 	case "zenit_env_status":
 		return s.toolEnvStatus(rawArgs)
+	case "zenit_migrate_agent":
+		return s.toolMigrateAgent(rawArgs)
 	case "zenit_service_list":
 		return s.toolServiceList(ctx, rawArgs)
 	case "zenit_service_logs":
@@ -1960,7 +1986,7 @@ func (s *Server) toolMemorySave(rawArgs json.RawMessage) callToolResult {
 	syncedPath := ""
 	if s.workspacePath != "" && !isProtectedPath(s.workspacePath) {
 		if err := s.memStore.SyncToMarkdown(s.workspaceID, s.workspacePath); err != nil {
-			return toolError(fmt.Sprintf("Eintrag gespeichert (%s), aber Sync nach .agents/memory.md fehlgeschlagen: %v", created.ID, err))
+			return toolError(fmt.Sprintf("Eintrag gespeichert (%s), aber Sync nach .agent/memory.md fehlgeschlagen: %v", created.ID, err))
 		}
 		syncedPath = config.MemoryFilePath(s.workspacePath)
 	}
@@ -1991,10 +2017,15 @@ func (s *Server) toolHandoffLatest() callToolResult {
 		return toolSuccess(fmt.Sprintf("# Session-Handoff: %s\n\n%s", rec.Title, rec.Summary))
 	}
 
-	// Fallback: check <workspacePath>/.agents/HANDOFF.md without ever touching .claude/
+	// Fallback: check <workspacePath>/.agent/HANDOFF.md (with graceful legacy .agents/HANDOFF.md fallback)
 	if s.workspacePath != "" && !isProtectedPath(s.workspacePath) {
-		handoffPath := filepath.Join(s.workspacePath, ".agents", "HANDOFF.md")
-		if !isProtectedPath(handoffPath) {
+		for _, handoffPath := range []string{
+			filepath.Join(s.workspacePath, ".agent", "HANDOFF.md"),
+			filepath.Join(s.workspacePath, ".agents", "HANDOFF.md"),
+		} {
+			if isProtectedPath(handoffPath) {
+				continue
+			}
 			if raw, err := os.ReadFile(handoffPath); err == nil {
 				if content := strings.TrimSpace(string(raw)); content != "" {
 					return toolSuccess(content)
@@ -2646,11 +2677,7 @@ func fallbackWorkspaceID(workspacePath string) string {
 }
 
 func isProtectedPath(p string) bool {
-	if config.IsProtectedClaudePath(p) {
-		return true
-	}
-	clean := strings.ToLower(filepath.ToSlash(filepath.Clean(strings.TrimSpace(p))))
-	return strings.HasSuffix(clean, "/.claude")
+	return config.IsProtectedPath(p)
 }
 
 func expandHomePath(p string) string {

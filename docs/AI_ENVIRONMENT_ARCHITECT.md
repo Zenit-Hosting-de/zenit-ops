@@ -1,28 +1,36 @@
-# KI-Umgebungs-Architekt & Smart MCP-Provisioner Guide (`v1.1.0`)
+# KI-Umgebungs-Architekt, `.agent/`-Standard & Auto-Migration Guide (`v1.9.0`)
 
-Der **KI-Umgebungs-Architekt (`/env-setup` & `zenit-ops init-ai`)** verwandelt jedes beliebige Repository — ob Single-Repo oder Multi-Repo-Solution — in wenigen Sekunden in eine maßgeschneiderte, produktionsreife AI-Entwicklungsumgebung.
+Der **KI-Umgebungs-Architekt (`/env-setup` & `zenit-ops init-ai`)** verwandelt jedes beliebige Repository — ob Single-Repo oder Multi-Repo-Solution — in wenigen Sekunden in eine maßgeschneiderte, produktionsreife AI-Entwicklungsumgebung nach dem **herstellerunabhängigen `.agent/`- & `.agentignore`-Standard**.
 
-Statt MCP-Server, Stack-Regeln, Subagent-Rollen, Code-Graph und Langzeit-Speicher manuell zusammenzustückeln, kombiniert Zenit Ops `v1.1.0` einen **2-stufigen Workflow**:
+Statt MCP-Server, Stack-Regeln, Subagent-Rollen, Code-Graph und Langzeit-Speicher manuell zusammenzustückeln, kombiniert Zenit Ops `v1.9.0` eine **automatische Migration bestehender Legacy-Konfigurationen** mit einem **2-stufigen Workflow**:
 
-1. **Stufe 1 — Deterministisches Auto-Setup (sofort, 0 LLM-Calls, reproduzierbar):** Tiefes Stack-Fingerprinting, kuratierte MCP-Server-Auswahl aus 12 geprüften Servern (+ eigene Custom-MCPs), sicheres Multi-Client-Merging für bis zu 7 AI-Clients ohne Überschreiben, Stack-Regeln, Subagents, Code Knowledge Graph und initiale Langzeit-Speicher-ADRs.
+0. **Automatische & 1-Klick-Migration auf `.agent/` (`v1.9.0`):** Migriert bestehende `.agents/`-Ordner und `.agentsignore` (sowie optional read-only Legacy-Regeln/MCPs aus `.claude/` / `CLAUDE.md`) automatisch beim Server-Start oder gezielt per `/env-setup`, `zenit-ops migrate-agent` oder `zenit_migrate_agent` nicht-destruktiv in den kanonischen `.agent/`-Standard.
+1. **Stufe 1 — Deterministisches Auto-Setup (sofort, 0 LLM-Calls, reproduzierbar):** Tiefes Stack-Fingerprinting, kuratierte MCP-Server-Auswahl aus 12 geprüften Servern (+ eigene Custom-MCPs), sicheres Multi-Client-Merging für bis zu 7 AI-Clients ohne Überschreiben, Stack-Regeln in `.agent/rules/`, Subagents in `.agent/agents/`, Code Knowledge Graph und initiale Langzeit-Speicher-ADRs.
 2. **Stufe 2 — Autonomer `env-architect`-Agent (`gemini-4-neon`, optionales KI-Deep-Tuning):** Prüft das reale Repository inklusive Code-Graph und verfeinert `AGENTS.md`, `CONTRACTS.md`, Stack-Regeln, Subagent-Prompts, Architektur-ADRs und Multi-Repo-Layer gezielt auf dein konkretes Projektziel.
 
-> **Strikte Schutzgarantie:** Zu keinem Zeitpunkt — weder in Stufe 1, noch beim Multi-Client-Merging, noch durch den autonomen `env-architect`-Agenten — werden `.claude/`-Verzeichnisse oder `CLAUDE.md`-Dateien verändert oder überschrieben (`config.IsProtectedClaudePath`).
+> **Sicherheits- & Geheimnisschutz (`.env`, `.git/`):** Zu keinem Zeitpunkt — weder bei der Auto-Migration, noch in Stufe 1, noch beim Multi-Client-Merging oder durch den autonomen `env-architect`-Agenten — werden sensible System- oder Geheimnispfade (`.env`, `.git/`) überschrieben. Bestehende Zieldateien unter `.agent/` bleiben bei Migrationen unberührt, und optionale Legacy-Dateien (`.claude/`, `CLAUDE.md`) werden ausschließlich **read-only** importiert und niemals verändert oder gelöscht.
 
 ---
 
-## Überblick: Der 2-stufige `/env-setup`-Workflow
+## Überblick: Auto-Migration & 2-stufiger `/env-setup`-Workflow
 
 ```text
   [Projekt / Multi-Repo Workspace + optionaler projectHint & Stack-Overrides]
                                       │
                                       ▼
   ┌───────────────────────────────────────────────────────────────────────────┐
+  │ AUTO-MIGRATION (Startup & 1-Klick in /env-setup · zenit-ops migrate-agent)│
+  │ • .agents/ → .agent/  &  .agentsignore → .agentignore (nicht-destruktiv)  │
+  │ • Optionaler Read-Only-Import von Legacy-Regeln/MCPs nach .agent/         │
+  │ • Bestehende Zieldateien werden NIEMALS überschrieben                     │
+  └───────────────────────────────────┬───────────────────────────────────────┘
+                                      ▼
+  ┌───────────────────────────────────────────────────────────────────────────┐
   │ STUFE 1: Deterministisches Auto-Setup (0 LLM-Calls, Dry-Run-fähig)        │
   │ 1. Deep Stack Fingerprinting (Sprachen, Frameworks, DBs, DevOps, Testing) │
   │ 2. Automatische MCP-Empfehlung (12 kuratierte Server + eigene Custom-MCPs)│
   │ 3. Vorschau (PlannedFiles) & nicht-destruktives Multi-Client-Merging      │
-  │ 4. Stack-Regeln, Subagents, AGENTS.md, Code-Graph & Memory-ADRs erzeugen  │
+  │ 4. .agent/rules/, .agent/agents/, AGENTS.md, Code-Graph & Memory-ADRs     │
   └───────────────────────────────────┬───────────────────────────────────────┘
                                       │ optional: „Mit KI-Architekt verfeinern“
                                       ▼
@@ -31,11 +39,47 @@ Statt MCP-Server, Stack-Regeln, Subagent-Rollen, Code-Graph und Langzeit-Speiche
   │ • Liest reales Repo, Code-Graph, git-Historie & Stufe-1-Artefakte         │
   │ • Schärft Architektur-Kontext, Regeln, Subagent-Rollen & Contracts        │
   │ • Ergänzt projektspezifische ADRs & Gotchas im Langzeit-Speicher          │
-  │ • Nutzt die 19 nativen MCP-Tools inkl. zenit_env_analyze & env_status     │
+  │ • Nutzt die 49 nativen MCP-Tools inkl. zenit_env_analyze & migrate_agent  │
   └───────────────────────────────────────────────────────────────────────────┘
 ```
 
-In der WebUI erreichst du den Assistenten jederzeit über die Navigation unter **KI-Umgebungs-Architekt (`/env-setup`)** oder per Command-Palette (`Ctrl+K`). Im Terminal steht derselbe Motor über `zenit-ops init-ai` bereit.
+In der WebUI erreichst du den Assistenten jederzeit über die Navigation unter **KI-Umgebungs-Architekt (`/env-setup`)** oder per Command-Palette (`Ctrl+K`). Im Terminal stehen `zenit-ops init-ai` und `zenit-ops migrate-agent` bereit.
+
+---
+
+## 0. Generischer `.agent/`-Standard & Automatische Migration (`v1.9.0`)
+
+Mit `v1.9.0` vereinheitlicht Zenit Ops alle projektlokalen Agent-Artefakte auf das herstellerunabhängige **`.agent/`-** und **`.agentignore`-Layout**:
+
+- **`.agent/rules/*.md`** — Stack-Regeln, Workspace-Policies (`10-zenit-ops-policies.md`) & importierte Projekt-Anweisungen (`05-imported-instructions.md`)
+- **`.agent/agents/*.md`** — Spezialisierte Subagent-Rollen (`angular-engineer`, `backend-engineer`, `qa-browser-tester`, `code-reviewer`)
+- **`.agent/mcp.json`** — Projektlokale MCP-Server-Konfiguration
+- **`.agent/arch-rules.json`** — Deklarative Architektur-Guardrails der Code Graph Engine
+- **`.agent/memory.md`** — Spiegel des strukturierten Langzeit-Speichers (ADRs, Konventionen, Gotchas)
+- **`.agent/HANDOFF.md`** — Kompaktes Session-Handoff für den Context-Guard
+- **`.agentignore`** — Ausschlussliste für AI-Kontext- & Graph-Scans
+
+### Automatische Migration beim Start (`Store.MigrateAllWorkspaces`)
+Beim Hochfahren von `zenit-ops` prüft `Store.MigrateAllWorkspaces()` (`internal/config/agent_migrate.go`) alle registrierten Workspaces und Multi-Repo-Layer per schnellem Stat-Check (`EnsureAgentDirMigrated`) und migriert gefundene Legacy-Strukturen automatisch und idempotent:
+1. **`.agents/` → `.agent/`**: Verschiebt Dateien sauber ins `.agent/`-Verzeichnis, schreibt interne Pfadreferenzen (`.agents/` → `.agent/`, `.agentsignore` → `.agentignore`) in `.md`/`.json`-Dateien um und entfernt anschließend leere Legacy-Verzeichnisse. Existiert eine Zieldatei bereits mit abweichendem Inhalt, wird sie **niemals überschrieben** (`skipped`).
+2. **`.agentsignore` → `.agentignore`**: Führt bestehende Ausschlussmuster nicht-destruktiv in `.agentignore` zusammen und bereinigt veraltete Standard-Einträge.
+3. **Optionaler Read-Only-Import (`includeClaude: true`)**: Importiert vorhandene `CLAUDE.md` (→ `.agent/rules/05-imported-instructions.md`), `.claude/agents/*.md`, `.claude/rules/*.md` sowie fehlende `mcpServers` aus `.claude/settings.json` nach `.agent/mcp.json`, ohne `.claude/` oder `CLAUDE.md` jemals zu verändern oder zu löschen.
+
+### 1-Klick-Migrations-UI in `/env-setup` & Terminal-CLI (`zenit-ops migrate-agent`)
+Direkt im Kopfbereich von **`/env-setup`** zeigt das Panel **„Generischer `.agent/`-Standard & Auto-Migration“** den Status des Workspaces (`hasAgentDir`, `needsAgentMigration`) und bietet zwei Aktionen:
+- **Dry-Run prüfen**: Zeigt vorab ohne Dateisystem-Änderung alle migrierten, zusammengeführten, importierten, bereinigten und übersprungenen Dateien an.
+- **Jetzt auf `.agent/` migrieren**: Führt die Migration sofort aus, aktualisiert die Workspace-Liste und startet automatisch eine frische Analyse.
+
+```bash
+# Sicherer Trockenlauf (keine Dateien werden verändert)
+zenit-ops migrate-agent /pfad/zum/repo --dry-run
+
+# Migration auf .agent/ & .agentignore ausführen
+zenit-ops migrate-agent /pfad/zum/repo
+
+# Optional: ohne Legacy-.claude/-Import oder Legacy-Ordner behalten
+zenit-ops migrate-agent /pfad/zum/repo --no-claude --keep-legacy --json
+```
 
 ---
 
@@ -76,7 +120,7 @@ Auf Basis des `ProjectProfile` wählt Zenit Ops aus einem **kuratierten Katalog 
 
 | MCP-Server-ID | Name & Paket / Befehl | Kategorie | Automatische Trigger | Hinweise & optionale Env-Variablen |
 | --- | --- | --- | --- | --- |
-| **`zenit-ops`** | **Zenit Ops Core (19 Live-Tools)**<br>`zenit-ops mcp --workspace <pfad>` | `core` | **Immer aktiv** (`selectedByDefault`) | Native Go-Single-Binary (0 externe Laufzeiten): 4 Code-Graph-, 2 Memory-, 1 Handoff-, 2 Task-Board-, 8 Browser-QA- & **2 EnvArch-Tools** (`zenit_env_analyze`, `zenit_env_status`). |
+| **`zenit-ops`** | **Zenit Ops Core (49 Live-Tools)**<br>`zenit-ops mcp --workspace <pfad>` | `core` | **Immer aktiv** (`selectedByDefault`) | Native Go-Single-Binary (0 externe Laufzeiten): 25 Code-Graph-, 2 Memory-, 1 Handoff-, 2 Task-Board-, 9 Browser-QA/Audit-, 5 DevStack/Worktree/EnvVault-, 2 API-Studio- & **3 EnvArch-/Migrations-Tools** (`zenit_env_analyze`, `zenit_env_status`, `zenit_migrate_agent`). |
 | **`angular-cli`** | **Angular CLI MCP (`@angular/cli mcp`)**<br>`npx -y @angular/cli mcp` | `frontend` | `angular`, `angular-zenit` | Offizieller Angular-MCP-Server für Best Practices, Workspace-Kontext, Standalone/Signals-Dokumentation & Projekt-Inspektion. Benötigt Node.js (`requiresNode`). |
 | **`context7`** | **Context7 Docs**<br>`npx -y @upstash/context7-mcp` | `docs` | `angular`, `react`, `nextjs`, `vue`, `svelte`, `go`, `node-ts`, `python`, `rust`, `typescript` | Liefert versionsgenaue, aktuelle Library- und Framework-Dokumentation direkt in den Agenten-Kontext (verhindert veraltete API-Halluzinationen). |
 | **`playwright`** | **Playwright Browser**<br>`npx -y @playwright/mcp@latest` | `browser` | `playwright`, `frontend`, `angular`, `react`, `nextjs`, `vue`, `svelte` | Ergänzt den eingebauten Zenit-CDP-Browser um vollständige Playwright-E2E-Automation und Accessibility-Tree-Inspektion. |
@@ -115,13 +159,13 @@ Custom-MCPs durchlaufen exakt denselben sicheren Multi-Client-Merger und erschei
 
 ## 3. Sicheres Multi-Client-Merging ohne Überschreiben
 
-Moderne Teams arbeiten parallel mit verschiedenen AI-Clients — etwa **Google Antigravity**, **Cursor**, **VS Code**, **Gemini CLI**, **OpenAI Codex CLI** und projektlokalen `.agents/`- oder `.mcp.json`-Konfigurationen. Zenit Ops kann bis zu **7 Client-Ziele** gleichzeitig versorgen.
+Moderne Teams arbeiten parallel mit verschiedenen AI-Clients — etwa **Google Antigravity**, **Cursor**, **VS Code**, **Gemini CLI**, **OpenAI Codex CLI** und projektlokalen `.agent/`- oder `.mcp.json`-Konfigurationen. Zenit Ops kann bis zu **7 Client-Ziele** gleichzeitig versorgen.
 
 ### Alle 7 unterstützten Client-Ziele (`MCPClientTarget`)
 
 | Client-ID | Bezeichnung | Scope | Konfigurationspfad | Format | Standard (`safeDefault`) |
 | --- | --- | --- | --- | --- | --- |
-| **`agents`** | Zenit Agents (Projekt) | `workspace` | `.agents/mcp.json` | JSON | **Ja** (standardmäßig aktiv) |
+| **`agent`** *(Alias `agents`)* | Generischer `.agent/`-Standard (Projekt) | `workspace` | `.agent/mcp.json` | JSON | **Ja** (standardmäßig aktiv) |
 | **`cursor`** | Cursor IDE (Projekt) | `workspace` | `.cursor/mcp.json` | JSON | **Ja** (projektlokal, sicherer Standard) |
 | **`vscode`** | Visual Studio Code (Projekt) | `workspace` | `.vscode/mcp.json` | JSON | Optional auswählbar |
 | **`project_mcp`** | Projekt-Root `.mcp.json` | `workspace` | `.mcp.json` | JSON | Optional auswählbar |
@@ -132,21 +176,18 @@ Moderne Teams arbeiten parallel mit verschiedenen AI-Clients — etwa **Google A
 ### Warum beim Mergen nichts verloren geht
 
 1. **Kein blindes Überschreiben:** Existiert eine Konfigurationsdatei bereits (`exists: true`), parst Zenit Ops den bestehenden Inhalt und führt einen gezielten Key-Level-Merge durch:
-   - In **JSON-Dateien** (`.agents/mcp.json`, `.cursor/mcp.json`, `.mcp.json`, `~/.gemini/antigravity/mcp_config.json`, `~/.gemini/settings.json`) bleiben alle anderen Top-Level-Einstellungen (z. B. Themes, Modell-Defaults oder Auth-Einstellungen in `settings.json`) sowie alle anderen, bereits konfigurierten MCP-Server unangetastet. In `.vscode/mcp.json` wird das VS-Code-Format (`servers`) korrekt beibehalten.
+   - In **JSON-Dateien** (`.agent/mcp.json`, `.cursor/mcp.json`, `.mcp.json`, `~/.gemini/antigravity/mcp_config.json`, `~/.gemini/settings.json`) bleiben alle anderen Top-Level-Einstellungen (z. B. Themes, Modell-Defaults oder Auth-Einstellungen in `settings.json`) sowie alle anderen, bereits konfigurierten MCP-Server unangetastet. In `.vscode/mcp.json` wird das VS-Code-Format (`servers`) korrekt beibehalten.
    - In **TOML-Dateien** (`~/.codex/config.toml`) werden ausschließlich die Tabellen `[mcp_servers.<id>]` der ausgewählten Server aktualisiert oder ergänzt; alle übrigen Codex-Einstellungen und eigenen MCP-Blöcke bleiben erhalten.
 2. **Transparenz durch `PlannedFile`-Vorschau & `--dry-run`:** Vor jeder Änderung listet Zenit Ops jede betroffene Datei mit exakter Aktion auf:
    - `create` — neue Datei wird angelegt,
    - `merge` — bestehende Datei wird nicht-destruktiv zusammengeführt,
    - `update` — Zenit-eigenes Artefakt wird aktualisiert,
    - `skip` — bestehende Datei bleibt unverändert (z. B. benutzerdefinierte Dateien oder geschützte Pfade).
-3. **Sichere Voreinstellung:** Standardmäßig sind ausschließlich die projektlokalen, gefahrlosen Zielpfade `.agents/mcp.json` (`agents`) und `.cursor/mcp.json` (`cursor`) vorselektiert (`safeDefault: true`). Globale User-Konfigurationen (`antigravity`, `gemini_cli`, `codex`) sowie `.vscode/mcp.json` und `.mcp.json` werden erst nach expliziter Auswahl in UI oder CLI beschrieben.
+3. **Sichere Voreinstellung:** Standardmäßig sind ausschließlich die projektlokalen, gefahrlosen Zielpfade `.agent/mcp.json` (`agent`) und `.cursor/mcp.json` (`cursor`) vorselektiert (`safeDefault: true`). Globale User-Konfigurationen (`antigravity`, `gemini_cli`, `codex`) sowie `.vscode/mcp.json` und `.mcp.json` werden erst nach expliziter Auswahl in UI oder CLI beschrieben.
 
-### Strikter `.claude/`- und `CLAUDE.md`-Schutz
-
-Zenit Ops respektiert bestehende Claude-Code-Konfigurationen ausnahmslos:
-- Jede geplante Schreiboperation wird gegen `config.IsProtectedClaudePath` geprüft.
-- Weder `.claude/` noch `CLAUDE.md` (in keinem Verzeichnis oder Sub-Layer) werden erstellt, gemergt, geändert oder gelöscht.
-- In `/env-setup` bestätigt `claudeProtectedMsg` diesen Schutz jederzeit sichtbar, und geschützte Pfade werden im Plan als `protected: true` / `skip` markiert.
+### Sicherheits- & Geheimnisschutz (`.env`, `.git/`)
+- Jede geplante Schreiboperation prüft sensible System- und Geheimnispfade (`.env`, `.git/`) und verhindert versehentliches Überschreiben.
+- Bestehende Benutzerdateien werden im Merge-/Migrations-Modus niemals überschrieben (`skip`), und optionale Alt-Konfigurationen (`.claude/`, `CLAUDE.md`) werden ausschließlich lesend importiert.
 
 ---
 
@@ -158,11 +199,11 @@ MCP-Server allein machen noch keine starke AI-Umgebung — entscheidend ist das 
 
 | Baustein | Zielpfad(e) | Zweck & Nutzen |
 | --- | --- | --- |
-| **Stack-Regeln** | `.agents/rules/*.md` | Kompakte, verbindliche Leitplanken passend zum erkannten Stack (z. B. Angular Standalone/Signals + `@zenit-hosting/zenit-ui` Konventionen, Go Idioms & Error-Handling, SQL/Migrations-Sicherheit, Test-Pflichten) plus optionales Policy-Preset (`applyPolicyPreset`). |
-| **Spezialisierte Subagents** | `.agents/agents/*.md` | Rollenspezifische Agenten-Profile, passend zu den erkannten Layern:<br>• **`angular-engineer`** — Angular-22-/TypeScript- & `zenit-ui`-Komponenten, Signals, Routing & Styling<br>• **`backend-engineer`** — API-Design, Geschäftslogik, Datenbank-Zugriffe, Tests & Contracts<br>• **`qa-browser-tester`** — E2E-Browser-Checks über CDP/Playwright, Konsolen-/Netzwerkfehler-Prüfung & Re-Verifikation<br>• **`code-reviewer`** — Diff-Prüfung, Sicherheits-/Secret-Checks, Architektur- & Contract-Konformität |
+| **Stack-Regeln** | `.agent/rules/*.md` | Kompakte, verbindliche Leitplanken passend zum erkannten Stack (z. B. Angular Standalone/Signals + `@zenit-hosting/zenit-ui` Konventionen, Go Idioms & Error-Handling, SQL/Migrations-Sicherheit, Test-Pflichten) plus optionales Policy-Preset (`applyPolicyPreset`). |
+| **Spezialisierte Subagents** | `.agent/agents/*.md` | Rollenspezifische Agenten-Profile, passend zu den erkannten Layern:<br>• **`angular-engineer`** — Angular-22-/TypeScript- & `zenit-ui`-Komponenten, Signals, Routing & Styling<br>• **`backend-engineer`** — API-Design, Geschäftslogik, Datenbank-Zugriffe, Tests & Contracts<br>• **`qa-browser-tester`** — E2E-Browser-Checks über CDP/Playwright, Konsolen-/Netzwerkfehler-Prüfung & Re-Verifikation<br>• **`code-reviewer`** — Diff-Prüfung, Sicherheits-/Secret-Checks, Architektur- & Contract-Konformität |
 | **Kontext & Ignore-Dateien** | `AGENTS.md`, `CONTRACTS.md`, `.gitignore`, `.geminiignore`, `.agentignore` | Kompakte Einstiegs-Landkarte für alle Agenten (Stack-Übersicht, Build-/Test-Befehle, Dev-URL, MCP-Hinweise) sowie Ignore-Listen, damit `node_modules`, Build-Artefakte und `.zenit-graph/`-Caches das Kontextfenster nicht verschwenden. |
 | **Code Knowledge Graph** | `.zenit-graph/graph.json`, `.zenit-graph/GRAPH_REPORT.md` (+ optional `.git/hooks/post-commit`) | Lokaler, kostenloser Architektur-Scan (~0,2 s, 0 LLM-Calls) über `buildCodeGraph: true`. Identifiziert God Nodes, Subsysteme und Abhängigkeiten; mit `installGitHook: true` aktualisiert sich der Graph nach jedem Commit automatisch. |
-| **Langzeit-Speicher-ADRs** | `~/.zenit-ops/memory/<workspace-id>.json` & `.agents/memory.md` | Mit `seedMemory: true` legt Zenit Ops initiale Architektur-Entscheidungen (ADRs), Stack-Konventionen und Dev-/Build-Hinweise im persistenten Langzeit-Speicher ab — sofort abrufbar über `zenit_memory_search`. |
+| **Langzeit-Speicher-ADRs** | `~/.zenit-ops/memory/<workspace-id>.json` & `.agent/memory.md` | Mit `seedMemory: true` legt Zenit Ops initiale Architektur-Entscheidungen (ADRs), Stack-Konventionen und Dev-/Build-Hinweise im persistenten Langzeit-Speicher ab — sofort abrufbar über `zenit_memory_search`. |
 
 Nach Abschluss von Stufe 1 berechnet Zenit Ops automatisch den neuen **AI-Readiness-Score (`0–100 %`, Note `A–F`)** sowie die Anzahl der erzeugten Graph-Knoten, Kanten und Memory-Einträge.
 
@@ -174,79 +215,89 @@ Sobald die deterministische Grundlage steht (oder direkt als kombinierter 1-Klic
 2. **Echte Codebase-Analyse:** Der Agent liest den erzeugten Code Knowledge Graph (`zenit_graph_report`, `zenit_graph_query`), prüft die vorhandenen Dateien, Build-Skripte, API-Routen und die Git-Struktur und wertet das frei formulierte Projektziel (`goal`) aus.
 3. **Gezielte Verfeinerung statt Boilerplate:**
    - Präzisiert `AGENTS.md` und `CONTRACTS.md` mit den realen Modul-Grenzen, Endpunkten und Konventionen des Projekts.
-   - Schärft die Stack-Regeln in `.agents/rules/` und die Rollen-Prompts der Subagents (`angular-engineer`, `backend-engineer`, `qa-browser-tester`, `code-reviewer`) anhand echter Dateipfade und Test-Kommandos.
+   - Schärft die Stack-Regeln in `.agent/rules/` und die Rollen-Prompts der Subagents (`angular-engineer`, `backend-engineer`, `qa-browser-tester`, `code-reviewer`) anhand echter Dateipfade und Test-Kommandos.
    - Speichert entdeckte Architektur-Muster und Fallstricke als strukturierte ADRs/Gotchas via `zenit_memory_save`.
    - Schlägt bei Multi-Repo-Projekten passende Pipeline-Layer (`recommendedLayers`) vor.
-4. **Volle Kontrolle:** Der Lauf erscheint als normaler, jederzeit über den Kill-Switch stoppbarer Job in **Mission Control (`/mission-control`)** inkl. Live-Event-Stream, Token-Attribution und striktem `.claude/`-Schutz.
+4. **Volle Kontrolle:** Der Lauf erscheint als normaler, jederzeit über den Kill-Switch stoppbarer Job in **Mission Control (`/mission-control`)** inkl. Live-Event-Stream, Token-Attribution und aktivem Pfad- & Geheimnisschutz.
 
 ---
 
-## 5. Terminal-CLI (`zenit-ops init-ai`)
+## 5. Terminal-CLI (`zenit-ops init-ai` & `zenit-ops migrate-agent`)
 
-Der deterministische KI-Umgebungs-Architekt lässt sich vollständig ohne Browser direkt im Terminal, in Onboarding-Skripten oder beim Anlegen neuer Repositories ausführen.
+Der deterministische KI-Umgebungs-Architekt und die `.agent/`-Migration lassen sich vollständig ohne Browser direkt im Terminal, in Onboarding-Skripten oder beim Anlegen neuer Repositories ausführen.
 
 ### Syntax & Flags
 
 ```bash
-zenit-ops init-ai [pfad] [--stack angular,go] [--clients agents,cursor,antigravity] [--dry-run]
+zenit-ops init-ai [pfad] [--stack angular,go] [--clients agent,cursor,antigravity] [--dry-run]
+zenit-ops migrate-agent [pfad] [--dry-run] [--no-claude] [--keep-legacy] [--json]
 ```
 
 | Argument / Flag | Beschreibung | Beispiel |
 | --- | --- | --- |
 | `[pfad]` | Ziel-Repository oder Workspace-Verzeichnis (Standard: aktuelles Verzeichnis `.`). | `zenit-ops init-ai ./mein-projekt` |
 | `--stack <liste>` | Kommagetrennte Stack-Presets als explizite Ergänzung/Override zur Auto-Erkennung. | `--stack angular-zenit,go,postgres` |
-| `--clients <liste>` | Kommagetrennte MCP-Client-Ziele für den nicht-destruktiven Merge (`agents`, `cursor`, `vscode`, `project_mcp`, `antigravity`, `gemini_cli`, `codex`). | `--clients agents,cursor,antigravity` |
-| `--dry-run` | Führt Analyse und Planung vollständig aus, zeigt alle geplanten Dateien (`create`/`merge`/`update`/`skip`) und MCP-Server an, **schreibt aber nichts auf die Festplatte**. | `--dry-run` |
+| `--clients <liste>` | Kommagetrennte MCP-Client-Ziele für den nicht-destruktiven Merge (`agent`, `cursor`, `vscode`, `project_mcp`, `antigravity`, `gemini_cli`, `codex`). | `--clients agent,cursor,antigravity` |
+| `--dry-run` | Führt Analyse / Planung / Migration als Vorschau aus, **schreibt aber nichts auf die Festplatte**. | `--dry-run` |
+| `--no-claude` | (`migrate-agent`) Überspringt den optionalen Read-Only-Import aus `.claude/` / `CLAUDE.md`. | `--no-claude` |
+| `--keep-legacy` | (`migrate-agent`) Behält die bisherigen `.agents/`-Dateien nach dem Kopieren zusätzlich bei. | `--keep-legacy` |
 
 ### Praxis-Beispiele
 
 ```bash
-# 1. Sicherer Trockenlauf (Dry-Run) im aktuellen Repository
+# 1. Bestehendes Projekt nicht-destruktiv auf .agent/ & .agentignore migrieren
+zenit-ops migrate-agent /pfad/zum/projekt --dry-run
+zenit-ops migrate-agent /pfad/zum/projekt
+
+# 2. Sicherer Trockenlauf (Dry-Run) im aktuellen Repository
 zenit-ops init-ai . --dry-run
 
-# 2. Angular + Go Fullstack-Projekt für Agents, Cursor und Antigravity einrichten
+# 3. Angular + Go Fullstack-Projekt für .agent/, Cursor und Antigravity einrichten
 zenit-ops init-ai /pfad/zum/projekt \
   --stack angular,go \
-  --clients agents,cursor,antigravity
+  --clients agent,cursor,antigravity
 
-# 3. Bestehendes Multi-Client-Setup für VS Code, Gemini CLI und Codex CLI ergänzen
+# 4. Bestehendes Multi-Client-Setup für VS Code, Gemini CLI und Codex CLI ergänzen
 zenit-ops init-ai /pfad/zum/projekt \
-  --clients agents,vscode,gemini_cli,codex
+  --clients agent,vscode,gemini_cli,codex
 
-# 4. Anschließend System & MCP-Anbindung prüfen
+# 5. Anschließend System & MCP-Anbindung prüfen
 zenit-ops doctor
 ```
 
 ---
 
-## 6. REST-API & Neue MCP-Tools (`19 Live-Tools`)
+## 6. REST-API & MCP-Tools (`49 Live-Tools` gesamt)
 
-### REST-API-Endpunkte (`internal/envarch`)
+### REST-API-Endpunkte (`internal/envarch` & `internal/config`)
 
 Alle Endpunkte sind über den normalen Zenit-Ops-HTTP-Server erreichbar (lokal unter `http://127.0.0.1:3333` ohne Token; im LAN per `Authorization: Bearer <token>`):
 
 | Methode & Pfad | Funktion |
 | --- | --- |
+| `POST /api/workspaces/{id}/agent/migrate` | **(`v1.9.0`)** Führt die nicht-destruktive Migration (`.agents/` → `.agent/`, `.agentsignore` → `.agentignore`, optionaler Read-Only-Import) aus (`dryRun`, `includeClaude`, `removeEmptyLegacy`) und liefert `AgentMigrationResult`. |
 | `GET /api/envarch/catalog` | Liefert alle kuratierten Stack-Presets (`stacks`) und alle 12 MCP-Server-Definitionen (`mcpServers`). |
-| `POST /api/workspaces/{id}/envarch/analyze` | Führt das Deep Stack Fingerprinting aus und liefert `ProjectProfile`, `recommendedMcps`, `availableClients`, `plannedFiles`, `recommendedRules`, `recommendedAgents`, `recommendedLayers` und `claudeProtectedMsg`. |
+| `POST /api/workspaces/{id}/envarch/analyze` | Führt das Deep Stack Fingerprinting aus und liefert `ProjectProfile`, `recommendedMcps`, `availableClients`, `plannedFiles`, `recommendedRules`, `recommendedAgents` und `recommendedLayers`. |
 | `POST /api/workspaces/{id}/envarch/mcp-preview` | Berechnet eine Live-Vorschau (`files`, `mcps`) der gemergten MCP-Konfigurationsdateien für die aktuell gewählten Server, Custom-MCPs und Ziel-Clients — ohne zu schreiben. |
 | `POST /api/workspaces/{id}/envarch/apply` | Führt Stufe 1 deterministisch aus (unterstützt `dryRun: true`, `buildCodeGraph`, `installGitHook`, `seedMemory`, `applyPolicyPreset`, `customMcps`) und liefert `ApplyResult` inkl. Readiness-Score. |
 | `POST /api/workspaces/{id}/envarch/ai-setup` | Führt Stufe 1 aus und startet anschließend Stufe 2: den autonomen `env-architect`-Agenten (Standard: `gemini-4-neon`, `high`) als verfolgbaren Workspace-Job. |
 
-### Neue MCP-Tools im nativen 19-Tool MCP-Server (`zenit-ops mcp`)
+### EnvArch- & Migrations-Tools im nativen 49-Tool MCP-Server (`zenit-ops mcp`)
 
-Mit `v1.1.0` wächst der native MCP-Server von 17 auf **19 Live-Tools**. Externe AI-Clients (Antigravity, Claude Code, Cursor, Gemini CLI, Codex) können die Umgebung damit auch direkt selbst inspizieren:
+Mit `v1.9.0` wächst der native MCP-Server auf **49 Live-Tools**. Externe AI-Clients (Antigravity, Claude Code, Cursor, Gemini CLI, Codex) können die Umgebung inspizieren und direkt auf `.agent/` migrieren:
 
 | Tool-Name | Kategorie | Funktion |
 | --- | --- | --- |
 | **`zenit_env_analyze`** | KI-Umgebungs-Architekt | Analysiert den aktuellen Workspace (Deep Stack Fingerprinting, erkannte Frameworks/DBs/DevOps, empfohlene MCP-Server, Stack-Regeln & Subagents) als strukturierten Bericht — rein lesend, ohne Dateien zu verändern. |
-| **`zenit_env_status`** | KI-Umgebungs-Architekt | Prüft den aktuellen Einrichtungsstand des Workspaces: vorhandene Client-MCP-Konfigurationen, `.agents/`-Artefakte, Code-Graph-Status, AI-Readiness-Score und `.claude/`-Schutzstatus. |
+| **`zenit_env_status`** | KI-Umgebungs-Architekt | Prüft den aktuellen Einrichtungsstand des Workspaces: vorhandene Client-MCP-Konfigurationen, `.agent/`-Artefakte, Code-Graph-Status und AI-Readiness-Score. |
+| **`zenit_migrate_agent`** | **Auto-Migration (`v1.9.0`)** | Migriert Legacy-Dateien (`.agents/` → `.agent/`, `.agentsignore` → `.agentignore`, optionaler Read-Only-Import) nicht-destruktiv in den generischen `.agent/`-Standard (`dryRun`, `includeClaude`, `removeEmptyLegacy`). |
 
-Die vollständige Referenz der übrigen 17 MCP-Tools (Code-Graph, Langzeit-Speicher, Handoff, Task-Board & 8 Live-Browser-QA-Tools) findest du im [Antigravity, MCP-Server & Browser-QA Guide](ANTIGRAVITY_MCP_BROWSER.md).
+Die vollständige Übersicht aller 49 MCP-Tools findest du im [Code Knowledge Graph Engine Guide](CODE_GRAPH_ENGINE.md) und im [Antigravity, MCP-Server & Browser-QA Guide](ANTIGRAVITY_MCP_BROWSER.md).
 
 ---
 
 ## Weiterführende Links
 
 - **[README (Gesamtübersicht & CLI-Referenz)](../README.md)**
-- **[Antigravity, MCP-Server & Browser-QA Guide](ANTIGRAVITY_MCP_BROWSER.md)** — Gemini 4 Neon + Hydrogen Smart Routing, 4-/5-Agenten-Pipelines, 19-Tool MCP-Anbindung & autonomer `qa-browser`-Agent.
+- **[Code Knowledge Graph Engine v5+ Architektur-Guide (`v1.9.0`)](CODE_GRAPH_ENGINE.md)** — Alle 25 Code-Graph-Tools & Gesamtübersicht der 49 MCP-Tools.
+- **[Antigravity, MCP-Server & Browser-QA Guide](ANTIGRAVITY_MCP_BROWSER.md)** — Gemini 4 Neon + Hydrogen Smart Routing, 4-/5-Agenten-Pipelines, 49-Tool MCP-Anbindung & autonomer `qa-browser`-Agent.

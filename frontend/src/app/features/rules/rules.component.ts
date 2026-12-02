@@ -48,7 +48,7 @@ import { PolicyConfig, RuleFile, RuleItem } from '../../core/models';
   template: `
     <z-page-header
       title="Regeln &amp; Policies"
-      [sub]="state.selectedWorkspace() ? 'Einstellbare Guardrails, Verbote & .agents/rules/*.md für ' + state.selectedWorkspace()!.name : 'Agent-Regeln, Sicherheits-Guardrails und Markdown-Regeldateien verwalten'"
+      [sub]="state.selectedWorkspace() ? 'Einstellbare Guardrails, Verbote & .agent/rules/*.md für ' + state.selectedWorkspace()!.name : 'Agent-Regeln, Sicherheits-Guardrails und Markdown-Regeldateien verwalten'"
     >
       @if (state.selectedWorkspace()) {
         <button zBtn="primary" size="sm" [loading]="saving()" (click)="savePolicy()">
@@ -68,11 +68,11 @@ import { PolicyConfig, RuleFile, RuleItem } from '../../core/models';
         <!-- TAB 1: Structured No-Code Policies -->
         <z-tab-panel value="policies" label="Guardrails & Policies">
           <div class="z-stack" style="padding-top: var(--space-4);">
-            <z-alert status="info" title="Unveränderliche Sicherheits-Invarianten immer aktiv">
-              <strong>.claude/ &amp; CLAUDE.md</strong> sind dauerhaft schreibgeschützt und
+            <z-alert status="info" title="Generischer .agent/-Standard · Sicherheits- &amp; Geheimnisschutz aktiv">
+              Sensible System- &amp; Geheimnispfade (<strong>.env, .git/</strong>) sind dauerhaft geschützt und
               <strong>Single-Point-of-Contact (SPOC)</strong> über den Master-Orchestrator ist fest verankert.
               Alle unten konfigurierten Regeln werden live in jede Session &amp; Pipeline injiziert und nach
-              <span class="z-mono">.agents/rules/10-zenit-ops-policies.md</span> synchronisiert.
+              <span class="z-mono">.agent/rules/10-zenit-ops-policies.md</span> synchronisiert.
             </z-alert>
 
             <div class="ops-grid-equal">
@@ -147,7 +147,7 @@ import { PolicyConfig, RuleFile, RuleItem } from '../../core/models';
               <z-panel title="Schutzlisten (Pfade &amp; blockierte Befehle)">
                 <div class="z-stack">
                   <z-field
-                    label="Geschützte Pfade (kommagetrennt, .claude/ &amp; CLAUDE.md immer enthalten)"
+                    label="Geschützte Pfade (kommagetrennt, z. B. .env, .git/, secrets/)"
                     for="pol-paths"
                   >
                     <input
@@ -155,7 +155,7 @@ import { PolicyConfig, RuleFile, RuleItem } from '../../core/models';
                       id="pol-paths"
                       [mono]="true"
                       [(ngModel)]="protectedPathsText"
-                      placeholder=".claude/, CLAUDE.md, .env, secrets/"
+                      placeholder=".env, .git/, secrets/"
                     />
                   </z-field>
 
@@ -292,10 +292,10 @@ import { PolicyConfig, RuleFile, RuleItem } from '../../core/models';
           </div>
         </z-tab-panel>
 
-        <!-- TAB 2: .agents/rules/*.md Editor -->
-        <z-tab-panel value="files" label="Markdown-Dateien (.agents/rules/)">
+        <!-- TAB 2: .agent/rules/*.md Editor -->
+        <z-tab-panel value="files" label="Markdown-Dateien (.agent/rules/)">
           <div class="z-stack" style="padding-top: var(--space-4);">
-            <z-panel title="Regel-Dateien im Workspace (.agents/rules/*.md)">
+            <z-panel title="Regel-Dateien im Workspace (.agent/rules/*.md)">
               <button zBtn="ghost" size="sm" zPanelActions (click)="loadRuleFiles()">Neu laden</button>
               <div class="z-stack">
                 <div class="ops-inline-input">
@@ -328,7 +328,7 @@ import { PolicyConfig, RuleFile, RuleItem } from '../../core/models';
                   ></textarea>
                   <div class="z-cluster">
                     <button zBtn="primary" size="sm" (click)="saveCurrentRuleFile()">
-                      .agents/rules/{{ selectedFileName() }} speichern
+                      .agent/rules/{{ selectedFileName() }} speichern
                     </button>
                     @if (!selectedFileProtected()) {
                       <button zBtn="danger" size="sm" (click)="deleteCurrentRuleFile()">Datei löschen</button>
@@ -346,13 +346,13 @@ import { PolicyConfig, RuleFile, RuleItem } from '../../core/models';
           </div>
         </z-tab-panel>
 
-        <!-- TAB 4: Persistent Project Memory (.agents/memory.md) -->
+        <!-- TAB 4: Persistent Project Memory (.agent/memory.md) -->
         <z-tab-panel value="memory" label="Projekt-Gedächtnis (Memory)">
           <div class="z-stack" style="padding-top: var(--space-4);">
             <z-alert status="info" title="Persistentes Wissen für ephemere Agent-Sessions">
-              Alle Einträge in <span class="z-mono">.agents/memory.md</span> werden automatisch kompakt in jede
+              Alle Einträge in <span class="z-mono">.agent/memory.md</span> werden automatisch kompakt in jede
               Session und Multi-Repo-Pipeline injiziert — so vergessen ephemere Agenten keine Architektur-Entscheidungen
-              oder Build-Besonderheiten. <span class="z-mono">.claude/</span> bleibt vollständig unberührt.
+              oder Build-Besonderheiten nach dem generischen <span class="z-mono">.agent/</span>-Standard.
             </z-alert>
 
             <z-panel title="Schnell-Learning merken">
@@ -388,7 +388,7 @@ import { PolicyConfig, RuleFile, RuleItem } from '../../core/models';
               </form>
             </z-panel>
 
-            <z-panel title=".agents/memory.md bearbeiten">
+            <z-panel title=".agent/memory.md bearbeiten">
               <div class="z-cluster" zPanelActions>
                 <button zBtn="secondary" size="sm" (click)="loadMemory()">Neu laden</button>
                 <button zBtn="primary" size="sm" [loading]="savingMemory()" (click)="saveMemory()">
@@ -433,12 +433,12 @@ export class RulesComponent {
     requireTestsBeforeDone: true,
     requireHandoffUpdate: true,
     allowDirectPush: false,
-    protectedPaths: ['.claude/', 'CLAUDE.md', '.env'],
+    protectedPaths: ['.env', '.git/', 'secrets/'],
     blockedCommands: ['rm -rf /', 'git push --force'],
     customRules: [],
   });
 
-  protectedPathsText = '.claude/, CLAUDE.md, .env';
+  protectedPathsText = '.env, .git/, secrets/';
   blockedCommandsText = 'rm -rf /, git push --force';
 
   newTitle = '';
@@ -499,7 +499,7 @@ export class RulesComponent {
     try {
       const mem = await this.api.saveWorkspaceMemory(ws.id, this.memoryContent());
       this.memoryContent.set(mem.content ?? '');
-      this.toast.success('Projekt-Gedächtnis (.agents/memory.md) gespeichert.');
+      this.toast.success('Projekt-Gedächtnis (.agent/memory.md) gespeichert.');
     } catch {
       this.toast.error('Memory konnte nicht gespeichert werden.');
     } finally {
@@ -644,7 +644,7 @@ export class RulesComponent {
     const name = raw.endsWith('.md') ? raw : `${raw}.md`;
     this.newRuleFileName = '';
     const template = `# ${name.replace('.md', '')}\n\n- Definiere hier verbindliche Projektregeln für alle Agenten.\n`;
-    this.ruleFiles.update((list) => [...list, { name, path: `.agents/rules/${name}`, content: template, protected: false }]);
+    this.ruleFiles.update((list) => [...list, { name, path: `.agent/rules/${name}`, content: template, protected: false }]);
     this.selectedFileName.set(name);
     this.selectedFileContent.set(template);
     this.selectedFileProtected.set(false);

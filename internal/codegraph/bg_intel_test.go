@@ -227,16 +227,16 @@ func TestRunBackgroundIntelSweepFixtureAndProtectedPaths(t *testing.T) {
 		t.Fatalf("expected bus event to be published for critical intel alert")
 	}
 
-	// Verify .claude/ protected paths are strictly rejected.
-	claudeDir := filepath.Join(repo, ".claude")
-	if _, err := e.RunBackgroundIntelSweep(claudeDir); !errors.Is(err, config.ErrProtectedPath) {
-		t.Fatalf("expected ErrProtectedPath for .claude dir in RunBackgroundIntelSweep, got %v", err)
+	// Verify .git/ protected paths are strictly rejected.
+	gitDir := filepath.Join(repo, ".git")
+	if _, err := e.RunBackgroundIntelSweep(gitDir); !errors.Is(err, config.ErrProtectedPath) {
+		t.Fatalf("expected ErrProtectedPath for .git dir in RunBackgroundIntelSweep, got %v", err)
 	}
-	if _, err := e.GetBackgroundIntel(filepath.Join(claudeDir, "settings.json"), false); !errors.Is(err, config.ErrProtectedPath) {
-		t.Fatalf("expected ErrProtectedPath for .claude path in GetBackgroundIntel, got %v", err)
+	if _, err := e.GetBackgroundIntel(filepath.Join(gitDir, "config"), false); !errors.Is(err, config.ErrProtectedPath) {
+		t.Fatalf("expected ErrProtectedPath for .git path in GetBackgroundIntel, got %v", err)
 	}
-	if _, statErr := os.Stat(filepath.Join(claudeDir, graphDirName, intelDigestFileName)); !os.IsNotExist(statErr) {
-		t.Fatalf("intel_digest.json must never be written inside .claude/")
+	if _, statErr := os.Stat(filepath.Join(gitDir, graphDirName, intelDigestFileName)); !os.IsNotExist(statErr) {
+		t.Fatalf("intel_digest.json must never be written inside .git/")
 	}
 }
 

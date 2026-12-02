@@ -58,7 +58,7 @@ func TestMCPWriterAvailableClientTargets(t *testing.T) {
 		safeDefault bool
 		path        string
 	}{
-		{"agents", "workspace", "json", true, filepath.Join(wsDir, ".agents", "mcp.json")},
+		{"agents", "workspace", "json", true, filepath.Join(wsDir, ".agent", "mcp.json")},
 		{"cursor", "workspace", "json", true, filepath.Join(wsDir, ".cursor", "mcp.json")},
 		{"vscode", "workspace", "json", false, filepath.Join(wsDir, ".vscode", "mcp.json")},
 		{"project_mcp", "workspace", "json", false, filepath.Join(wsDir, ".mcp.json")},
@@ -135,8 +135,8 @@ func TestMCPWriterFreshJSONClients(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanMCPConfigs(nil) failed: %v", err)
 	}
-	if len(defaultPlanned) != 1 || defaultPlanned[0].Path != filepath.Join(wsDir, ".agents", "mcp.json") {
-		t.Fatalf("expected default target agents, got %+v", defaultPlanned)
+	if len(defaultPlanned) != 1 || defaultPlanned[0].Path != filepath.Join(wsDir, ".agent", "mcp.json") {
+		t.Fatalf("expected default target agents (.agent/mcp.json), got %+v", defaultPlanned)
 	}
 
 	jsonClients := []string{"agents", "cursor", "vscode", "project_mcp", "antigravity", "gemini_cli"}
@@ -630,16 +630,17 @@ func TestMCPWriterClaudeProtectionAndValidation(t *testing.T) {
 		t.Errorf("CLAUDE.md was modified!")
 	}
 
-	// Verify targeting any path inside .claude/ is immediately refused with config.ErrProtectedPath.
-	if _, err := PlanMCPConfigs(claudeDir, homeDir, []string{"agents"}, testSampleMCPs()); !errors.Is(err, config.ErrProtectedPath) {
-		t.Errorf("expected config.ErrProtectedPath when workspacePath is inside .claude, got: %v", err)
+	// Verify targeting any path inside .git/ is immediately refused with config.ErrProtectedPath.
+	gitDir := filepath.Join(wsDir, ".git")
+	if _, err := PlanMCPConfigs(gitDir, homeDir, []string{"agents"}, testSampleMCPs()); !errors.Is(err, config.ErrProtectedPath) {
+		t.Errorf("expected config.ErrProtectedPath when workspacePath is inside .git, got: %v", err)
 	}
-	if _, _, err := WriteMCPConfigs(claudeDir, homeDir, []string{"project_mcp"}, testSampleMCPs(), false); !errors.Is(err, config.ErrProtectedPath) {
-		t.Errorf("expected config.ErrProtectedPath on WriteMCPConfigs inside .claude, got: %v", err)
+	if _, _, err := WriteMCPConfigs(gitDir, homeDir, []string{"project_mcp"}, testSampleMCPs(), false); !errors.Is(err, config.ErrProtectedPath) {
+		t.Errorf("expected config.ErrProtectedPath on WriteMCPConfigs inside .git, got: %v", err)
 	}
 
-	// Verify Claude client IDs are immediately refused with config.ErrProtectedPath.
-	for _, badID := range []string{"claude", "claude_code", ".claude/settings.json", "CLAUDE.md"} {
+	// Verify protected client IDs (claude & secret paths) are immediately refused with config.ErrProtectedPath.
+	for _, badID := range []string{"claude", "claude_code", ".git/config", ".env"} {
 		if _, err := PlanMCPConfigs(wsDir, homeDir, []string{badID}, testSampleMCPs()); !errors.Is(err, config.ErrProtectedPath) {
 			t.Errorf("client ID %q: expected config.ErrProtectedPath, got: %v", badID, err)
 		}

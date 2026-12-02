@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -224,8 +225,8 @@ func TestGraphV3EndpointsEndToEnd(t *testing.T) {
 		t.Fatalf("expected violation for rule forbid-api-to-orders, got %+v", savedGuard.Violations)
 	}
 
-	// Verify .agents/arch-rules.json was persisted on disk and subsequent GET reads project_file
-	rulesFilePath := filepath.Join(fix.repoDir, ".agents", "arch-rules.json")
+	// Verify .agent/arch-rules.json was persisted on disk and subsequent GET reads project_file
+	rulesFilePath := filepath.Join(fix.repoDir, ".agent", "arch-rules.json")
 	if _, err := os.Stat(rulesFilePath); err != nil {
 		t.Fatalf("expected %s to exist on disk: %v", rulesFilePath, err)
 	}
@@ -323,25 +324,90 @@ func TestGraphV3EndpointsEndToEnd(t *testing.T) {
 		t.Fatalf("expected Markdown Architecture Digest content, got:\n%s", mdExp.Content)
 	}
 	for _, content := range []string{mermaidExp.Content, dotExp.Content, mdExp.Content, sub.Mermaid} {
-		if strings.Contains(content, "CLAUDE.md") || strings.Contains(content, ".claude/") {
-			t.Fatalf("graph export leaked protected Claude file:\n%s", content)
+		if strings.Contains(content, ".env") || strings.Contains(content, ".git/") {
+			t.Fatalf("graph export leaked protected secret/system file:\n%s", content)
 		}
 	}
 }
 
-func TestGraphV3ProtectedClaudePathRejected(t *testing.T) {
-	env := newIntegrationEnv(t, "graphv3-claude-guard")
+// injectProtectedLayerForTest verifies that PUT /api/workspaces/{id}/layers rejects the protected layer
+// with 403 Forbidden, then injects the layer directly into config.json and reloads the store so
+// downstream handlers can also be verified for defense-in-depth 403 rejection.
+func injectProtectedLayerForTest(t *testing.T, env *integrationEnv, wsID string, protectedLayer config.LayerConfig) {
+	t.Helper()
+
+	env.doJSON(t, http.MethodPut, "/api/workspaces/"+wsID+"/layers", map[string]any{
+		"layers": []config.LayerConfig{protectedLayer},
+	}, http.StatusForbidden)
+
+	cfgPath := filepath.Join(env.dataDir, "config.json")
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read config.json: %v", err)
+	}
+	var cfg config.Config
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("parse config.json: %v", err)
+	}
+	found := false
+	for i := range cfg.Workspaces {
+		if cfg.Workspaces[i].ID == wsID {
+			cfg.Workspaces[i].Layers = append(cfg.Workspaces[i].Layers, protectedLayer)
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("workspace %q not found in config.json", wsID)
+	}
+	out, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal config.json: %v", err)
+	}
+	if err := os.WriteFile(cfgPath, out, 0o600); err != nil {
+		t.Fatalf("write config.json: %v", err)
+	}
+	reloaded, err := config.NewStore(env.dataDir)
+	if err != nil {
+		t.Fatalf("reload config.Store: %v", err)
+	}
+	env.store = reloaded
+	env.srv.deps.Store = reloaded
+}
+
+func TestGraphV3ProtectedPathRejected(t *testing.T) {
+	env := newIntegrationEnv(t, "graphv3-guard")
 	fix := createGraphV3FixtureRepo(t, "protected")
 	defer fix.assertClaudeUntouched(t)
 
 	ws := addGraphV3Workspace(t, env, "graphv3-protected", fix.repoDir)
 
-	// Attach a layer explicitly pointing inside .claude/ to ensure every v3 endpoint returns 403 Forbidden.
+	// Verify .agent/ layer works cleanly (vendor-neutral standard is NOT blocked).
+	agentDir := filepath.Join(fix.repoDir, ".agent")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		t.Fatalf("mkdir .agent: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "README.md"), []byte("# Agent\n"), 0o644); err != nil {
+		t.Fatalf("write .agent/README.md: %v", err)
+	}
 	env.doJSON(t, http.MethodPut, "/api/workspaces/"+ws.ID+"/layers", map[string]any{
 		"layers": []config.LayerConfig{
-			{ID: "secret", Name: "Protected Claude Dir", Role: "other", Path: filepath.Join(fix.repoDir, ".claude")},
+			{ID: "agentdir", Name: "Agent Dir", Role: "other", Path: agentDir},
 		},
 	}, http.StatusOK)
+	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/communities?layer=agentdir", nil, http.StatusOK)
+
+	// Attach a protected .git/hooks layer to ensure both PUT /layers and every v3 endpoint return 403 Forbidden.
+	protectedDir := filepath.Join(fix.repoDir, ".git", "hooks")
+	if err := os.MkdirAll(protectedDir, 0o755); err != nil {
+		t.Fatalf("mkdir .git/hooks: %v", err)
+	}
+	injectProtectedLayerForTest(t, env, ws.ID, config.LayerConfig{
+		ID:   "secret",
+		Name: "Protected Git Hooks",
+		Role: "other",
+		Path: protectedDir,
+	})
 
 	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/communities?layer=secret", nil, http.StatusForbidden)
 	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/arch-guard?layer=secret", nil, http.StatusForbidden)
@@ -354,7 +420,7 @@ func TestGraphV3ProtectedClaudePathRejected(t *testing.T) {
 	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/history?layer=secret", nil, http.StatusForbidden)
 	env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/graph/subgraph", map[string]any{
 		"layer": "secret",
-		"seeds": []string{"settings.json"},
+		"seeds": []string{"pre-commit"},
 	}, http.StatusForbidden)
 	env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/graph/export", map[string]any{
 		"layer":  "secret",

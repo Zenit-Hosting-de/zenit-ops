@@ -550,14 +550,14 @@ func TestImportWorkspace_PathTraversalAndProtectedClaudePathRejected(t *testing.
 				WorkingDir: "/etc",
 			},
 			{
-				Name:       "Claude Dir Protected",
+				Name:       "Git Dir Protected",
 				Command:    "echo evil",
-				WorkingDir: ".claude/hooks",
+				WorkingDir: ".git/hooks",
 			},
 			{
-				Name:       "Claude File Protected",
+				Name:       "Env File Protected",
 				Command:    "echo evil",
-				WorkingDir: "sub/CLAUDE.md",
+				WorkingDir: "sub/.env",
 			},
 			{
 				Name:       "Valid API Service",

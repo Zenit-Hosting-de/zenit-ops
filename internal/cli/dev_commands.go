@@ -157,7 +157,7 @@ func runEnvCheck(args []string, stdout, stderr io.Writer, dataDir string) int {
 			fmt.Fprintf(stdout, "  - %s\n", rec)
 		}
 	}
-	fmt.Fprintln(stdout, "\n  Claude-Schutz:   .claude/ und CLAUDE.md blieben strikt geschützt und unverändert.")
+	fmt.Fprintln(stdout, "\n  Secret-Schutz:   Sensible Dateien (.env, Keys) werden niemals im Klartext ausgegeben.")
 	return 0
 }
 
@@ -383,7 +383,6 @@ func runWorktreeCreate(args []string, stdout, stderr io.Writer, dataDir string) 
 		fmt.Fprintf(stdout, "  HEAD:          %s\n", shortSHA)
 	}
 	fmt.Fprintf(stdout, "  Pfad:          %s\n", wt.Path)
-	fmt.Fprintln(stdout, "  Claude-Schutz: .claude/ und CLAUDE.md blieben strikt geschützt und unverändert.")
 	return 0
 }
 

@@ -51,11 +51,13 @@ type Workspace struct {
 	DefaultProvider string        `json:"defaultProvider"`
 	CreatedAt       time.Time     `json:"createdAt"`
 	UpdatedAt       time.Time     `json:"updatedAt,omitempty"`
-	HasHarness      bool          `json:"hasHarness"`
-	HasClaudeDir    bool          `json:"hasClaudeDir"`
-	SSHGroups       []string      `json:"sshGroups,omitempty"`
-	Layers          []LayerConfig `json:"layers"`
-	Policy          *PolicyConfig `json:"policy,omitempty"`
+	HasHarness          bool          `json:"hasHarness"`
+	HasAgentDir         bool          `json:"hasAgentDir"`
+	HasClaudeDir        bool          `json:"hasClaudeDir"`
+	NeedsAgentMigration bool          `json:"needsAgentMigration"`
+	SSHGroups           []string      `json:"sshGroups,omitempty"`
+	Layers              []LayerConfig `json:"layers"`
+	Policy              *PolicyConfig `json:"policy,omitempty"`
 }
 
 // CustomProviderConfig defines a user-configurable CLI agent provider.
@@ -406,7 +408,7 @@ func (s *Store) SetLayers(workspaceID string, layers []LayerConfig) ([]LayerConf
 		l.PostHook = strings.TrimSpace(l.PostHook)
 		l.ContractFile = strings.TrimSpace(l.ContractFile)
 		l.AutoBranchPrefix = strings.TrimSpace(l.AutoBranchPrefix)
-		if IsProtectedClaudePath(l.ContractFile) || IsProtectedClaudePath(l.Path) {
+		if IsProtectedPath(l.ContractFile) || IsProtectedPath(l.Path) {
 			return nil, ErrProtectedPath
 		}
 		if l.MaxHops <= 0 {
@@ -577,14 +579,23 @@ func (s *Store) SetPolicy(workspaceID string, policy PolicyConfig) (PolicyConfig
 }
 
 func enrichWorkspace(ws Workspace) Workspace {
-	if _, err := os.Stat(filepath.Join(ws.Path, "AGENTS.md")); err == nil {
-		ws.HasHarness = true
+	ws.HasHarness = pathExists(filepath.Join(ws.Path, "AGENTS.md")) ||
+		pathExists(filepath.Join(ws.Path, AgentDirName, "AGENT.md")) ||
+		pathExists(filepath.Join(ws.Path, AgentDirName, "AGENTS.md"))
+
+	if info, err := os.Stat(filepath.Join(ws.Path, AgentDirName)); err == nil && info.IsDir() {
+		ws.HasAgentDir = true
+	} else {
+		ws.HasAgentDir = false
 	}
-	if _, err := os.Stat(filepath.Join(ws.Path, ".claude")); err == nil {
-		ws.HasClaudeDir = true
-	} else if _, err := os.Stat(filepath.Join(ws.Path, "CLAUDE.md")); err == nil {
-		ws.HasClaudeDir = true
-	}
+
+	ws.HasClaudeDir = pathExists(filepath.Join(ws.Path, ".claude")) ||
+		pathExists(filepath.Join(ws.Path, "CLAUDE.md"))
+
+	hasLegacyAgents := pathExists(filepath.Join(ws.Path, LegacyAgentsDirName)) ||
+		pathExists(filepath.Join(ws.Path, LegacyAgentsIgnoreFileName))
+	ws.NeedsAgentMigration = hasLegacyAgents || (ws.HasClaudeDir && !ws.HasAgentDir)
+
 	if ws.Layers == nil {
 		ws.Layers = []LayerConfig{}
 	}

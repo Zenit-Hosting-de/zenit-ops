@@ -260,10 +260,25 @@ export interface Workspace {
   createdAt: string;
   updatedAt?: string;
   hasHarness: boolean;
+  hasAgentDir?: boolean;
+  needsAgentMigration?: boolean;
   hasClaudeDir: boolean;
   sshGroups?: string[];
   layers?: LayerConfig[];
   runtime: WorkspaceRuntimeState;
+}
+
+export interface AgentMigrationResult {
+  workspacePath: string;
+  targetDir: string;
+  dryRun: boolean;
+  changed: boolean;
+  migrated: string[];
+  merged: string[];
+  claudeImported: string[];
+  skipped: string[];
+  removedLegacy: string[];
+  summary: string;
 }
 
 export interface HarnessResult {

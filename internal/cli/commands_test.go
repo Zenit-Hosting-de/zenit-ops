@@ -255,19 +255,19 @@ func TestRun_OptimizeWithHookAndClaudeProtection(t *testing.T) {
 		t.Fatalf("optimize failed: handled=%v code=%d stderr=%q", handled, code, stderr.String())
 	}
 	out := stdout.String()
-	for _, want := range []string{"Readiness Score:", "0/100", "100/100", "Erstellt", ".claude/", "CLAUDE.md"} {
+	for _, want := range []string{"Readiness Score:", "0/100", "100/100", "Erstellt", ".agent/"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("optimize output missing %q:\n%s", want, out)
 		}
 	}
 
-	// Verify hook and .agents files exist
+	// Verify hook and .agent files exist
 	for _, rel := range []string{
-		".agents/AGENTS.md",
-		".agents/CONTRACTS.md",
-		".agents/HANDOFF.md",
-		".agents/memory.md",
-		".agentsignore",
+		".agent/AGENTS.md",
+		".agent/CONTRACTS.md",
+		".agent/HANDOFF.md",
+		".agent/memory.md",
+		".agentignore",
 		".zenit-graph/graph.json",
 		".zenit-graph/GRAPH_REPORT.md",
 		".git/hooks/post-commit",
@@ -312,14 +312,14 @@ func TestRun_HandoffCollectsGitAndGraphAndSyncsRepo(t *testing.T) {
 	}
 
 	out := stdout.String()
-	handoffPath := filepath.Join(repo, ".agents", "HANDOFF.md")
+	handoffPath := filepath.Join(repo, ".agent", "HANDOFF.md")
 	for _, want := range []string{"Handoff-ID:", "ho-", "Token-Schätzung:", "Tokens", handoffPath} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("handoff output missing %q:\n%s", want, out)
 		}
 	}
 
-	// Verify .agents/HANDOFF.md was synced with title, summary, changed files, and graph hotspots
+	// Verify .agent/HANDOFF.md was synced with title, summary, changed files, and graph hotspots
 	rawMD, err := os.ReadFile(handoffPath)
 	if err != nil {
 		t.Fatalf("read synced HANDOFF.md: %v", err)

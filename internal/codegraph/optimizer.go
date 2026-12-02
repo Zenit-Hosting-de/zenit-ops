@@ -78,7 +78,7 @@ func AuditRepo(workspaceID, layerID, repoPath string) RepoAuditResult {
 		Recommendations:   []string{},
 	}
 
-	if cleanPath == "" || config.IsProtectedClaudePath(cleanPath) {
+	if cleanPath == "" || isProtectedCodegraphPath(cleanPath) {
 		result.Recommendations = append(result.Recommendations, "Ungültiger oder geschützter Repository-Pfad.")
 		return result
 	}
@@ -121,12 +121,12 @@ func AuditRepo(workspaceID, layerID, repoPath string) RepoAuditResult {
 	// 2. ignore_hygiene (20 pts)
 	ignoreCheck := RepoReadinessCheck{
 		ID:       "ignore_hygiene",
-		Title:    "Agent-Ignore-Hygiene (.agentsignore)",
+		Title:    "Agent-Ignore-Hygiene (.agentignore)",
 		Category: "ignore",
 		Weight:   20,
-		FilePath: ".agentsignore",
+		FilePath: config.AgentIgnoreFileName,
 	}
-	ignoreFile, ignoreContent := readFirstExistingFile(cleanPath, []string{".agentsignore", ".zenitignore"})
+	ignoreFile, ignoreContent := readFirstExistingFile(cleanPath, []string{config.AgentIgnoreFileName, config.LegacyAgentsIgnoreFileName, ".zenitignore"})
 	if ignoreFile != "" {
 		ignoreCheck.FilePath = ignoreFile
 		hasNodeOrDist, hasLock := evaluateIgnoreHygiene(ignoreContent)
@@ -138,44 +138,47 @@ func AuditRepo(workspaceID, layerID, repoPath string) RepoAuditResult {
 			result.Recommendations = append(result.Recommendations, fmt.Sprintf("%s um node_modules/, dist/, build/, vendor/ und Lockfiles (package-lock.json, pnpm-lock.yaml, go.sum) ergänzen.", ignoreFile))
 		}
 	} else {
-		ignoreCheck.Detail = "Weder .agentsignore noch .zenitignore gefunden."
-		result.Recommendations = append(result.Recommendations, ".agentsignore anlegen, um node_modules/, dist/, Lockfiles und Build-Artefakte vor Agent-Scans auszublenden.")
+		ignoreCheck.Detail = "Weder .agentignore noch .zenitignore gefunden."
+		result.Recommendations = append(result.Recommendations, ".agentignore anlegen, um node_modules/, dist/, Lockfiles und Build-Artefakte vor Agent-Scans auszublenden.")
 	}
 	result.Checks = append(result.Checks, ignoreCheck)
 
 	// 3. handoff_system (20 pts)
-	handoffRel := ".agents/HANDOFF.md"
+	handoffRel := config.AgentDirName + "/HANDOFF.md"
 	handoffCheck := RepoReadinessCheck{
 		ID:       "handoff_system",
-		Title:    "Kontext-Handoff (.agents/HANDOFF.md)",
+		Title:    "Kontext-Handoff (.agent/HANDOFF.md)",
 		Category: "handoff",
 		Weight:   20,
 		FilePath: handoffRel,
 	}
-	if fileExistsNonDir(filepath.Join(cleanPath, filepath.FromSlash(handoffRel))) {
+	if fileExistsNonDir(filepath.Join(cleanPath, filepath.FromSlash(handoffRel))) ||
+		fileExistsNonDir(filepath.Join(cleanPath, config.LegacyAgentsDirName, "HANDOFF.md")) {
 		handoffCheck.Passed = true
-		handoffCheck.Detail = ".agents/HANDOFF.md ist für strukturierte Session-Übergaben eingerichtet."
+		handoffCheck.Detail = ".agent/HANDOFF.md ist für strukturierte Session-Übergaben eingerichtet."
 	} else {
-		handoffCheck.Detail = ".agents/HANDOFF.md fehlt."
-		result.Recommendations = append(result.Recommendations, ".agents/HANDOFF.md anlegen, damit Sessions sauber übergeben werden können statt Kontext zu verlieren.")
+		handoffCheck.Detail = ".agent/HANDOFF.md fehlt."
+		result.Recommendations = append(result.Recommendations, ".agent/HANDOFF.md anlegen, damit Sessions sauber übergeben werden können statt Kontext zu verlieren.")
 	}
 	result.Checks = append(result.Checks, handoffCheck)
 
 	// 4. contracts_map (15 pts)
-	contractsRel := ".agents/CONTRACTS.md"
-	agentsRel := ".agents/AGENTS.md"
+	contractsRel := config.AgentDirName + "/CONTRACTS.md"
+	agentsRel := config.AgentDirName + "/AGENTS.md"
 	contractsCheck := RepoReadinessCheck{
 		ID:       "contracts_map",
-		Title:    "Verträge & Agent-Leitplanken (.agents/CONTRACTS.md & AGENTS.md)",
+		Title:    "Verträge & Agent-Leitplanken (.agent/CONTRACTS.md & AGENTS.md)",
 		Category: "contracts",
 		Weight:   15,
 		FilePath: contractsRel,
 	}
-	hasContracts := fileExistsNonDir(filepath.Join(cleanPath, filepath.FromSlash(contractsRel)))
-	hasAgents := fileExistsNonDir(filepath.Join(cleanPath, filepath.FromSlash(agentsRel)))
+	hasContracts := fileExistsNonDir(filepath.Join(cleanPath, filepath.FromSlash(contractsRel))) ||
+		fileExistsNonDir(filepath.Join(cleanPath, config.LegacyAgentsDirName, "CONTRACTS.md"))
+	hasAgents := fileExistsNonDir(filepath.Join(cleanPath, filepath.FromSlash(agentsRel))) ||
+		fileExistsNonDir(filepath.Join(cleanPath, config.LegacyAgentsDirName, "AGENTS.md"))
 	if hasContracts && hasAgents {
 		contractsCheck.Passed = true
-		contractsCheck.Detail = ".agents/CONTRACTS.md und .agents/AGENTS.md sind vorhanden."
+		contractsCheck.Detail = ".agent/CONTRACTS.md und .agent/AGENTS.md sind vorhanden."
 	} else {
 		var missing []string
 		if !hasContracts {
@@ -190,20 +193,21 @@ func AuditRepo(workspaceID, layerID, repoPath string) RepoAuditResult {
 	result.Checks = append(result.Checks, contractsCheck)
 
 	// 5. memory_file (10 pts)
-	memoryRel := ".agents/memory.md"
+	memoryRel := config.AgentDirName + "/memory.md"
 	memoryCheck := RepoReadinessCheck{
 		ID:       "memory_file",
-		Title:    "Projekt-Gedächtnis (.agents/memory.md)",
+		Title:    "Projekt-Gedächtnis (.agent/memory.md)",
 		Category: "handoff",
 		Weight:   10,
 		FilePath: memoryRel,
 	}
-	if fileExistsNonDir(filepath.Join(cleanPath, filepath.FromSlash(memoryRel))) {
+	if fileExistsNonDir(filepath.Join(cleanPath, filepath.FromSlash(memoryRel))) ||
+		fileExistsNonDir(filepath.Join(cleanPath, config.LegacyAgentsDirName, "memory.md")) {
 		memoryCheck.Passed = true
-		memoryCheck.Detail = ".agents/memory.md speichert kuratierte Architektur-Entscheidungen und Konventionen."
+		memoryCheck.Detail = ".agent/memory.md speichert kuratierte Architektur-Entscheidungen und Konventionen."
 	} else {
-		memoryCheck.Detail = ".agents/memory.md fehlt."
-		result.Recommendations = append(result.Recommendations, ".agents/memory.md anlegen, um ADRs, Gotchas und wiederkehrende Projekt-Konventionen dauerhaft festzuhalten.")
+		memoryCheck.Detail = ".agent/memory.md fehlt."
+		result.Recommendations = append(result.Recommendations, ".agent/memory.md anlegen, um ADRs, Gotchas und wiederkehrende Projekt-Konventionen dauerhaft festzuhalten.")
 	}
 	result.Checks = append(result.Checks, memoryCheck)
 
@@ -252,19 +256,22 @@ func AuditRepo(workspaceID, layerID, repoPath string) RepoAuditResult {
 	return result
 }
 
-// OptimizeRepo performs a non-destructive 1-Click AI-Repo setup without ever touching .claude/ or CLAUDE.md.
+// OptimizeRepo performs a non-destructive 1-Click AI-Repo setup using the vendor-neutral .agent/ standard.
 func OptimizeRepo(workspaceID, layerID, repoPath string, opts OptimizeOptions) (RepoOptimizeResult, error) {
 	cleanPath := filepath.Clean(strings.TrimSpace(repoPath))
 	if cleanPath == "" {
 		return RepoOptimizeResult{}, errors.New("repoPath darf nicht leer sein")
 	}
-	if config.IsProtectedClaudePath(cleanPath) {
+	if isProtectedCodegraphPath(cleanPath) {
 		return RepoOptimizeResult{}, config.ErrProtectedPath
 	}
 	info, err := os.Stat(cleanPath)
 	if err != nil || !info.IsDir() {
 		return RepoOptimizeResult{}, fmt.Errorf("Repository-Verzeichnis existiert nicht: %s", cleanPath)
 	}
+
+	// Automatically migrate legacy .agents/ and .agentsignore into .agent/ and .agentignore.
+	_ = config.EnsureAgentDirMigrated(cleanPath)
 
 	res := RepoOptimizeResult{
 		RepoPath: cleanPath,
@@ -273,24 +280,24 @@ func OptimizeRepo(workspaceID, layerID, repoPath string, opts OptimizeOptions) (
 		Skipped:  []string{},
 	}
 
-	// 1. Ensure .agents/ directory and core agent docs (strictly non-destructive)
-	agentsDir := filepath.Join(cleanPath, ".agents")
-	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
-		return res, fmt.Errorf("create .agents: %w", err)
+	// 1. Ensure .agent/ directory and core agent docs (strictly non-destructive)
+	agentDir := filepath.Join(cleanPath, config.AgentDirName)
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		return res, fmt.Errorf("create %s: %w", config.AgentDirName, err)
 	}
 
 	templates := []struct {
 		rel     string
 		content string
 	}{
-		{rel: ".agents/AGENTS.md", content: optimizerAgentsMD},
-		{rel: ".agents/CONTRACTS.md", content: optimizerContractsMD},
-		{rel: ".agents/HANDOFF.md", content: optimizerHandoffMD},
-		{rel: ".agents/memory.md", content: optimizerMemoryMD},
+		{rel: config.AgentDirName + "/AGENTS.md", content: optimizerAgentsMD},
+		{rel: config.AgentDirName + "/CONTRACTS.md", content: optimizerContractsMD},
+		{rel: config.AgentDirName + "/HANDOFF.md", content: optimizerHandoffMD},
+		{rel: config.AgentDirName + "/memory.md", content: optimizerMemoryMD},
 	}
 
 	for _, tpl := range templates {
-		if config.IsProtectedClaudePath(tpl.rel) {
+		if config.IsProtectedPath(tpl.rel) {
 			continue
 		}
 		full := filepath.Join(cleanPath, filepath.FromSlash(tpl.rel))
@@ -304,12 +311,12 @@ func OptimizeRepo(workspaceID, layerID, repoPath string, opts OptimizeOptions) (
 		res.Created = append(res.Created, tpl.rel)
 	}
 
-	// 2. Create or non-destructively top up .agentsignore
-	ignoreStatus, err := ensureAgentsIgnore(cleanPath)
+	// 2. Create or non-destructively top up .agentignore
+	ignoreStatus, err := ensureAgentIgnore(cleanPath)
 	if err != nil {
-		return res, fmt.Errorf("update .agentsignore: %w", err)
+		return res, fmt.Errorf("update %s: %w", config.AgentIgnoreFileName, err)
 	}
-	recordOptimizeStatus(&res, ".agentsignore", ignoreStatus)
+	recordOptimizeStatus(&res, config.AgentIgnoreFileName, ignoreStatus)
 
 	// 3. Build / rebuild Code Knowledge Graph and artifacts
 	graphJSONRel := filepath.ToSlash(filepath.Join(graphDirName, graphJSONName))
@@ -406,8 +413,8 @@ func recordOptimizeStatus(res *RepoOptimizeResult, rel, status string) {
 	}
 }
 
-var defaultAgentsIgnoreEntries = []string{
-	"# Zenit Ops AI-Agent Exclusions (Token-Hygiene & Claude-Schutz)",
+var defaultAgentIgnoreEntries = []string{
+	"# Zenit Ops AI-Agent Exclusions (Token-Hygiene)",
 	"node_modules/",
 	"dist/",
 	"build/",
@@ -421,13 +428,11 @@ var defaultAgentsIgnoreEntries = []string{
 	"*.min.js",
 	"*.map",
 	".zenit-graph/graph.json",
-	".claude/",
-	"CLAUDE.md",
 }
 
-func ensureAgentsIgnore(repoPath string) (string, error) {
-	target := filepath.Join(repoPath, ".agentsignore")
-	if config.IsProtectedClaudePath(target) {
+func ensureAgentIgnore(repoPath string) (string, error) {
+	target := filepath.Join(repoPath, config.AgentIgnoreFileName)
+	if config.IsProtectedPath(target) {
 		return "skipped", config.ErrProtectedPath
 	}
 
@@ -448,7 +453,7 @@ func ensureAgentsIgnore(repoPath string) (string, error) {
 	}
 
 	var missing []string
-	for _, entry := range defaultAgentsIgnoreEntries {
+	for _, entry := range defaultAgentIgnoreEntries {
 		if !lineSet[strings.TrimSpace(entry)] {
 			missing = append(missing, entry)
 		}
@@ -482,9 +487,6 @@ func ensureAgentsIgnore(repoPath string) (string, error) {
 
 func ensurePostCommitHook(gitHooksDir string) (string, error) {
 	hookPath := filepath.Join(gitHooksDir, "post-commit")
-	if config.IsProtectedClaudePath(hookPath) {
-		return "skipped", config.ErrProtectedPath
-	}
 
 	snippet := "\n# zenit-ops: non-blocking zenit-graph refresh marker\n" +
 		"if [ -x \"$(git rev-parse --show-toplevel 2>/dev/null)/.zenit-graph/refresh-hook.sh\" ]; then\n" +
@@ -497,7 +499,7 @@ func ensurePostCommitHook(gitHooksDir string) (string, error) {
 			return "", err
 		}
 		content := "#!/bin/sh\n" + snippet
-		if err := writeFileAtomic(hookPath, []byte(content), 0o755); err != nil {
+		if err := writeFileAtomicRaw(hookPath, []byte(content), 0o755); err != nil {
 			return "", err
 		}
 		return "created", nil
@@ -515,7 +517,7 @@ func ensurePostCommitHook(gitHooksDir string) (string, error) {
 		sb.WriteString("\n")
 	}
 	sb.WriteString(snippet)
-	if err := writeFileAtomic(hookPath, []byte(sb.String()), 0o755); err != nil {
+	if err := writeFileAtomicRaw(hookPath, []byte(sb.String()), 0o755); err != nil {
 		return "", err
 	}
 	return "updated", nil
@@ -524,7 +526,7 @@ func ensurePostCommitHook(gitHooksDir string) (string, error) {
 func readFirstExistingFile(repoPath string, names []string) (string, string) {
 	for _, name := range names {
 		full := filepath.Join(repoPath, name)
-		if config.IsProtectedClaudePath(full) {
+		if config.IsProtectedPath(full) {
 			continue
 		}
 		raw, err := os.ReadFile(full)
@@ -555,7 +557,7 @@ func evaluateIgnoreHygiene(content string) (hasBuildNoise, hasLockfiles bool) {
 }
 
 func fileExistsNonDir(fullPath string) bool {
-	if config.IsProtectedClaudePath(fullPath) {
+	if config.IsProtectedPath(fullPath) {
 		return false
 	}
 	info, err := os.Stat(fullPath)
@@ -579,9 +581,9 @@ const optimizerAgentsMD = `# AGENTS.md — AI-Engineering Leitplanken (Zenit Ops
 
 ## Arbeitsweise für Coding-Agents
 1. **Graph vor Grep:** Lies zuerst ` + "`.zenit-graph/GRAPH_REPORT.md`" + `, um Subsysteme, God Nodes und Abhängigkeiten zu verstehen, bevor du Dateien durchsuchst.
-2. **Kontext & Verträge:** Prüfe ` + "`.agents/HANDOFF.md`" + `, ` + "`.agents/CONTRACTS.md`" + ` und ` + "`.agents/memory.md`" + ` vor größeren Änderungen.
-3. **Claude-Schutz (strikt):** ` + "`.claude/`" + ` und ` + "`CLAUDE.md`" + ` sind streng geschützt und dürfen niemals verändert, überschrieben oder gelöscht werden.
-4. **Sauberer Abschluss:** Dokumentiere abgeschlossene Schritte, geänderte Verträge und offene Punkte am Ende jeder Runde in ` + "`.agents/HANDOFF.md`" + `.
+2. **Kontext & Verträge:** Prüfe ` + "`.agent/HANDOFF.md`" + `, ` + "`.agent/CONTRACTS.md`" + ` und ` + "`.agent/memory.md`" + ` vor größeren Änderungen.
+3. **Secret- & System-Schutz (strikt):** ` + "`.git/`" + `, ` + "`.env`" + `, ` + "`.access_token`" + ` und Private Keys sind geschützt und dürfen niemals verändert oder offengelegt werden.
+4. **Sauberer Abschluss:** Dokumentiere abgeschlossene Schritte, geänderte Verträge und offene Punkte am Ende jeder Runde in ` + "`.agent/HANDOFF.md`" + `.
 `
 
 const optimizerContractsMD = `# CONTRACTS.md — Schnittstellen, Datenmodelle & Invarianten
@@ -602,7 +604,7 @@ const optimizerHandoffMD = `# HANDOFF.md — Session-Übergabe (Zenit Ops)
 - **Kontext:** Repository für AI-gestützte Entwicklung mit Code Knowledge Graph eingerichtet.
 
 ## Abgeschlossen
-- Optimales AI-Repo-Setup initialisiert (` + "`.agents/`" + `, ` + "`.agentsignore`" + `, ` + "`.zenit-graph/`" + `).
+- Optimales AI-Repo-Setup initialisiert (` + "`.agent/`" + `, ` + "`.agentignore`" + `, ` + "`.zenit-graph/`" + `).
 
 ## Nächste Schritte
 - Architektur-Überblick über ` + "`.zenit-graph/GRAPH_REPORT.md`" + ` einsehen und nächste Aufgabe starten.

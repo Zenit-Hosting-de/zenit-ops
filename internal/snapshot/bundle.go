@@ -89,7 +89,7 @@ func ExportWorkspace(
 		"Lokale .env-Dateien und Umgebungsvariablen-Werte werden niemals in Team-Blueprints exportiert.",
 		"DevStack Service-Env-Secrets wurden vollständig entfernt (env: null).",
 		"Maschinenabhängige absolute Pfade wurden in portable relative Pfade konvertiert.",
-		"Geschützte Claude-Konfigurationen (.claude/ und CLAUDE.md) werden strikt ausgeschlossen und niemals verändert.",
+		"Geschützte System- und Secret-Pfade (.git/, .env, .access_token, Private Keys) werden strikt ausgeschlossen und niemals verändert.",
 		"Erkannte Secret-Muster in gepinnten Memory-Einträgen (ghp_, sk-, AKIA, Private Keys) wurden automatisch auf [REDACTED] geschwärzt.",
 	}
 
@@ -389,7 +389,7 @@ func resolveSafeWorkingDir(wsPath, workingDir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("ungültiger Workspace-Pfad: %w", err)
 	}
-	if config.IsProtectedClaudePath(absRoot) {
+	if config.IsProtectedPath(absRoot) {
 		return "", config.ErrProtectedPath
 	}
 
@@ -399,7 +399,7 @@ func resolveSafeWorkingDir(wsPath, workingDir string) (string, error) {
 	}
 
 	normalizedSlash := strings.ReplaceAll(raw, "\\", "/")
-	if config.IsProtectedClaudePath(normalizedSlash) {
+	if config.IsProtectedPath(normalizedSlash) {
 		return "", config.ErrProtectedPath
 	}
 
@@ -424,7 +424,7 @@ func resolveSafeWorkingDir(wsPath, workingDir string) (string, error) {
 		return "", fmt.Errorf("Pfad-Traversal %q außerhalb des Workspaces blockiert", raw)
 	}
 
-	if config.IsProtectedClaudePath(rel) || config.IsProtectedClaudePath(absCandidate) {
+	if config.IsProtectedPath(rel) || config.IsProtectedPath(absCandidate) {
 		return "", config.ErrProtectedPath
 	}
 
@@ -434,7 +434,7 @@ func resolveSafeWorkingDir(wsPath, workingDir string) (string, error) {
 			if errRel != nil || evalRel == ".." || strings.HasPrefix(evalRel, ".."+string(filepath.Separator)) || filepath.IsAbs(evalRel) {
 				return "", fmt.Errorf("Symlink-Traversal %q außerhalb des Workspaces blockiert", raw)
 			}
-			if config.IsProtectedClaudePath(evalRel) || config.IsProtectedClaudePath(evalCand) {
+			if config.IsProtectedPath(evalRel) || config.IsProtectedPath(evalCand) {
 				return "", config.ErrProtectedPath
 			}
 		}

@@ -429,12 +429,12 @@ func TestSecurityValidationAndProtectedClaudePaths(t *testing.T) {
 		{"leading dash in name", CreateRequest{Name: "--orphan"}},
 		{"shell metachar in name", CreateRequest{Name: "foo;rm -rf /"}},
 		{"subshell in name", CreateRequest{Name: "$(whoami)"}},
-		{"claude dir in name", CreateRequest{Name: ".claude"}},
-		{"CLAUDE.md in name", CreateRequest{Name: "CLAUDE.md"}},
+		{"git dir in name", CreateRequest{Name: ".git"}},
+		{"env file in name", CreateRequest{Name: ".env"}},
 		{"leading dash in branch", CreateRequest{Name: "ok", Branch: "-b"}},
 		{"dotdot in branch", CreateRequest{Name: "ok", Branch: "agent/a..b"}},
 		{"shell meta in branch", CreateRequest{Name: "ok", Branch: "agent/foo|bar"}},
-		{"claude in branch", CreateRequest{Name: "ok", Branch: "agent/.claude/settings"}},
+		{"git in branch", CreateRequest{Name: "ok", Branch: "agent/.git/config"}},
 		{"leading dash in baseRef", CreateRequest{Name: "ok", BaseRef: "--exec=evil"}},
 		{"dotdot in baseRef", CreateRequest{Name: "ok", BaseRef: "HEAD..main"}},
 		{"shell meta in baseRef", CreateRequest{Name: "ok", BaseRef: "HEAD;id"}},
@@ -448,21 +448,21 @@ func TestSecurityValidationAndProtectedClaudePaths(t *testing.T) {
 		})
 	}
 
-	// Protected Claude paths rejected across all entrypoints.
-	claudeDir := filepath.Join(repo, ".claude")
-	claudeFile := filepath.Join(repo, "CLAUDE.md")
+	// Protected paths rejected across all entrypoints.
+	gitDir := filepath.Join(repo, ".git")
+	envFile := filepath.Join(repo, ".env")
 
-	if _, err := List(ctx, claudeDir, "ws1", repo); err == nil {
+	if _, err := List(ctx, gitDir, "ws1", repo); err == nil {
 		t.Errorf("expected List with protected dataDir to fail")
 	}
-	if _, err := Diff(ctx, claudeDir, 1024); err == nil {
-		t.Errorf("expected Diff on .claude path to fail")
+	if _, err := Diff(ctx, gitDir, 1024); err == nil {
+		t.Errorf("expected Diff on .git path to fail")
 	}
-	if err := Remove(ctx, repo, claudeDir, true); err == nil {
-		t.Errorf("expected Remove on .claude path to fail")
+	if err := Remove(ctx, repo, gitDir, true); err == nil {
+		t.Errorf("expected Remove on .git path to fail")
 	}
-	if err := Remove(ctx, repo, claudeFile, true); err == nil {
-		t.Errorf("expected Remove on CLAUDE.md path to fail")
+	if err := Remove(ctx, repo, envFile, true); err == nil {
+		t.Errorf("expected Remove on .env path to fail")
 	}
 	if err := Remove(ctx, repo, "--force", true); err == nil {
 		t.Errorf("expected Remove with flag-like wtPath to fail")

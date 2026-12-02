@@ -281,14 +281,15 @@ func TestDiffHistoryPointsTrendsAndNewHubs(t *testing.T) {
 	})
 }
 
-func TestRecordHistoryProtectedClaudePathRejected(t *testing.T) {
+func TestRecordHistoryProtectedPathRejected(t *testing.T) {
 	base := t.TempDir()
 	g := makeTestGraphSummary(1, 1, 0, 100, 0, nil)
 
 	protectedPaths := []string{
-		filepath.Join(base, ".claude"),
-		filepath.Join(base, ".claude", "project"),
-		filepath.Join(base, "CLAUDE.md"),
+		filepath.Join(base, ".git"),
+		filepath.Join(base, ".git", "hooks"),
+		filepath.Join(base, ".env"),
+		filepath.Join(base, ".access_token"),
 	}
 	for _, p := range protectedPaths {
 		if _, err := RecordHistoryPoint(p, g); !errors.Is(err, config.ErrProtectedPath) {

@@ -164,7 +164,7 @@ func normalizeIntelRoot(rootPath string) (cleanRoot string, key string, err erro
 	if trimmed == "" {
 		return "", "", errors.New("rootPath must not be empty")
 	}
-	if config.IsProtectedClaudePath(trimmed) {
+	if isProtectedCodegraphPath(trimmed) {
 		return "", "", config.ErrProtectedPath
 	}
 	cleanRoot, key, err = normalizeEngineRoot(trimmed)
@@ -173,7 +173,7 @@ func normalizeIntelRoot(rootPath string) (cleanRoot string, key string, err erro
 	}
 	dir := filepath.Join(cleanRoot, graphDirName)
 	target := filepath.Join(dir, intelDigestFileName)
-	if config.IsProtectedClaudePath(dir) || config.IsProtectedClaudePath(target) {
+	if config.IsProtectedPath(dir) || config.IsProtectedPath(target) {
 		return "", "", config.ErrProtectedPath
 	}
 	return cleanRoot, key, nil
@@ -232,7 +232,7 @@ func (e *Engine) RunBackgroundIntelSweep(rootPath string) (BackgroundIntelReport
 	// 4. Frontend<->Backend API contract drift.
 	contract := AnalyzeContractDrift(g, cleanRoot)
 
-	// 5. Temporal architecture history snapshot (best-effort, deduplicated, respects .claude/ guard)
+	// 5. Temporal architecture history snapshot (best-effort, deduplicated, respects protected path guard)
 	// and delta over the last 5 checkpoints.
 	recordHistoryPointBestEffort(cleanRoot, g)
 	history := LoadHistory(cleanRoot, 5)
@@ -284,7 +284,7 @@ func (e *Engine) RunBackgroundIntelSweep(rootPath string) (BackgroundIntelReport
 	e.storeCachedIntel(key, g.GeneratedAt, report)
 	persistIntelDigestBestEffort(cleanRoot, report)
 
-	// 9. Zero-config .zenit-graph/agent-brief.md atomic refresh (skips .claude/ paths).
+	// 9. Zero-config .zenit-graph/agent-brief.md atomic refresh (skips protected paths).
 	refreshAgentBriefBestEffort(g, idx, cleanRoot)
 
 	// 10. Autonomous idempotent Long-Term Memory auto-learning for registered workspaces.
@@ -677,7 +677,7 @@ func sortBackgroundAlerts(alerts []BackgroundAlert) {
 }
 
 func detectDuplicatesBestEffort(g *CodeGraphSummary, cleanRoot string) DuplicateReport {
-	if g == nil || cleanRoot == "" || config.IsProtectedClaudePath(cleanRoot) {
+	if g == nil || cleanRoot == "" || isProtectedCodegraphPath(cleanRoot) {
 		return DuplicateReport{Pairs: []DuplicatePair{}}
 	}
 	return DetectDuplicates(g, cleanRoot, intelDupMinSimilarity, intelDupLimit)
@@ -726,24 +726,24 @@ func buildDuplicateBackgroundAlert(now time.Time, dups DuplicateReport) (Backgro
 }
 
 func recordHistoryPointBestEffort(cleanRoot string, g *CodeGraphSummary) {
-	if cleanRoot == "" || g == nil || config.IsProtectedClaudePath(cleanRoot) {
+	if cleanRoot == "" || g == nil || isProtectedCodegraphPath(cleanRoot) {
 		return
 	}
 	dir := filepath.Join(cleanRoot, graphDirName)
 	target := filepath.Join(dir, historyFileName)
-	if config.IsProtectedClaudePath(dir) || config.IsProtectedClaudePath(target) {
+	if config.IsProtectedPath(dir) || config.IsProtectedPath(target) {
 		return
 	}
 	_, _ = RecordHistoryPoint(cleanRoot, g)
 }
 
 func refreshAgentBriefBestEffort(g *CodeGraphSummary, idx *GraphIndex, cleanRoot string) {
-	if g == nil || cleanRoot == "" || config.IsProtectedClaudePath(cleanRoot) {
+	if g == nil || cleanRoot == "" || isProtectedCodegraphPath(cleanRoot) {
 		return
 	}
 	dir := filepath.Join(cleanRoot, graphDirName)
 	target := filepath.Join(dir, "agent-brief.md")
-	if config.IsProtectedClaudePath(dir) || config.IsProtectedClaudePath(target) {
+	if config.IsProtectedPath(dir) || config.IsProtectedPath(target) {
 		return
 	}
 	brief := GenerateAgentBrief(g, idx, cleanRoot, intelBriefMaxTokens)
@@ -751,7 +751,7 @@ func refreshAgentBriefBestEffort(g *CodeGraphSummary, idx *GraphIndex, cleanRoot
 }
 
 func (e *Engine) syncWorkspaceMemoryBestEffort(g *CodeGraphSummary, idx *GraphIndex, cleanRoot, rootKey string) {
-	if e == nil || g == nil || cleanRoot == "" || config.IsProtectedClaudePath(cleanRoot) {
+	if e == nil || g == nil || cleanRoot == "" || isProtectedCodegraphPath(cleanRoot) {
 		return
 	}
 	memStore := e.loadMemoryStore()
@@ -839,12 +839,12 @@ func buildBackgroundIntelSummary(
 }
 
 func persistIntelDigestBestEffort(cleanRoot string, report BackgroundIntelReport) {
-	if cleanRoot == "" || config.IsProtectedClaudePath(cleanRoot) {
+	if cleanRoot == "" || isProtectedCodegraphPath(cleanRoot) {
 		return
 	}
 	dir := filepath.Join(cleanRoot, graphDirName)
 	target := filepath.Join(dir, intelDigestFileName)
-	if config.IsProtectedClaudePath(dir) || config.IsProtectedClaudePath(target) {
+	if config.IsProtectedPath(dir) || config.IsProtectedPath(target) {
 		return
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {

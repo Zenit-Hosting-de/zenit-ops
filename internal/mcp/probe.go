@@ -172,9 +172,10 @@ func ProbeStdioServer(ctx context.Context, target ProbeTarget) ProbeResult {
 	return res
 }
 
-// ProbeWorkspaceConfigs reads `.agents/mcp.json` in workspacePath (always ensuring the native
-// `zenit-ops` server is included as fallback), applies optional filterIDs, and probes all
-// matching MCP servers concurrently while preserving deterministic order.
+// ProbeWorkspaceConfigs reads `.agent/mcp.json` (falling back gracefully to legacy
+// `.agents/mcp.json` if present) in workspacePath (always ensuring the native `zenit-ops`
+// server is included as fallback), applies optional filterIDs, and probes all matching MCP
+// servers concurrently while preserving deterministic order.
 func ProbeWorkspaceConfigs(ctx context.Context, workspacePath, binaryPath string, filterIDs []string) []ProbeResult {
 	wsPath := strings.TrimSpace(workspacePath)
 	if wsPath != "" {
@@ -595,14 +596,25 @@ func loadWorkspaceProbeTargets(wsPath, binPath string) ([]ProbeTarget, []ProbeRe
 	hasZenit := false
 
 	if wsPath != "" && !isProtectedPath(wsPath) {
-		cfgPath := filepath.Join(wsPath, ".agents", "mcp.json")
-		if !isProtectedPath(cfgPath) {
-			if raw, err := os.ReadFile(cfgPath); err == nil && len(bytes.TrimSpace(raw)) > 0 {
-				var parsed struct {
-					MCPServers map[string]mcpJSONEntry `json:"mcpServers"`
-					Servers    map[string]mcpJSONEntry `json:"servers"`
-				}
-				if jsonErr := json.Unmarshal(raw, &parsed); jsonErr == nil {
+		var raw []byte
+		for _, candidate := range []string{
+			filepath.Join(wsPath, ".agent", "mcp.json"),
+			filepath.Join(wsPath, ".agents", "mcp.json"),
+		} {
+			if isProtectedPath(candidate) {
+				continue
+			}
+			if data, err := os.ReadFile(candidate); err == nil && len(bytes.TrimSpace(data)) > 0 {
+				raw = data
+				break
+			}
+		}
+		if len(raw) > 0 {
+			var parsed struct {
+				MCPServers map[string]mcpJSONEntry `json:"mcpServers"`
+				Servers    map[string]mcpJSONEntry `json:"servers"`
+			}
+			if jsonErr := json.Unmarshal(raw, &parsed); jsonErr == nil {
 					entries := parsed.MCPServers
 					if len(entries) == 0 && len(parsed.Servers) > 0 {
 						entries = parsed.Servers
@@ -648,15 +660,14 @@ func loadWorkspaceProbeTargets(wsPath, binPath string) ([]ProbeTarget, []ProbeRe
 							continue
 						}
 
-						targets = append(targets, ProbeTarget{
-							ID:      cleanID,
-							Name:    cleanID,
-							Command: cmd,
-							Args:    nonNilStrings(entry.Args),
-							Env:     entry.Env,
-							WorkDir: wsPath,
-						})
-					}
+					targets = append(targets, ProbeTarget{
+						ID:      cleanID,
+						Name:    cleanID,
+						Command: cmd,
+						Args:    nonNilStrings(entry.Args),
+						Env:     entry.Env,
+						WorkDir: wsPath,
+					})
 				}
 			}
 		}

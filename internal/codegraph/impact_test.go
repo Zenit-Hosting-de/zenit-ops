@@ -258,8 +258,8 @@ func TestAnalyzeGitDiffImpact(t *testing.T) {
 	writeTestFile(t, repoDir, "internal/core/engine.go", "package core\n\nfunc RunEngine() string { return \"v1\" }\n")
 	writeTestFile(t, repoDir, "internal/api/handler.go", "package api\n\nimport \"example.com/demo/internal/core\"\n\nfunc Serve() string { return core.RunEngine() }\n")
 	writeTestFile(t, repoDir, "cmd/app/main.go", "package main\n\nimport \"example.com/demo/internal/api\"\n\nfunc main() { _ = api.Serve() }\n")
-	writeTestFile(t, repoDir, ".claude/settings.json", `{"secret": true}`+"\n")
-	writeTestFile(t, repoDir, "CLAUDE.md", "# Private instructions\n")
+	writeTestFile(t, repoDir, ".env", "API_SECRET=true\n")
+	writeTestFile(t, repoDir, ".access_token", "token-v1\n")
 
 	runGitTestCmd(t, repoDir, nil, "add", ".")
 	runGitTestCmd(t, repoDir, nil, "commit", "-m", "initial")
@@ -278,9 +278,9 @@ func TestAnalyzeGitDiffImpact(t *testing.T) {
 		t.Fatalf("expected 0 seeds on clean repo, got %+v", cleanRep.ResolvedSeeds)
 	}
 
-	// Modify core/engine.go AND protected .claude/settings.json AND .zenit-graph artifact.
+	// Modify core/engine.go AND protected .env AND .zenit-graph artifact.
 	writeTestFile(t, repoDir, "internal/core/engine.go", "package core\n\nfunc RunEngine() string { return \"v2\" }\n")
-	writeTestFile(t, repoDir, ".claude/settings.json", `{"secret": false}`+"\n")
+	writeTestFile(t, repoDir, ".env", "API_SECRET=false\n")
 	writeTestFile(t, repoDir, ".zenit-graph/tmp.json", `{}`+"\n")
 
 	rep, err := AnalyzeGitDiffImpact(g, repoDir, 3)
@@ -288,7 +288,7 @@ func TestAnalyzeGitDiffImpact(t *testing.T) {
 		t.Fatalf("AnalyzeGitDiffImpact dirty failed: %v", err)
 	}
 	if len(rep.Targets) != 1 || rep.Targets[0] != "internal/core/engine.go" {
-		t.Fatalf("expected only internal/core/engine.go in Targets (skipping .claude & .zenit-graph), got %v", rep.Targets)
+		t.Fatalf("expected only internal/core/engine.go in Targets (skipping .env & .zenit-graph), got %v", rep.Targets)
 	}
 	if len(rep.ResolvedSeeds) != 1 || rep.ResolvedSeeds[0].ID != "internal/core/engine.go" {
 		t.Fatalf("expected seed internal/core/engine.go, got %+v", rep.ResolvedSeeds)
@@ -336,8 +336,8 @@ func TestPackContext(t *testing.T) {
 	writeTestFile(t, dir, "internal/api/auth_handler.go", handlerCode)
 	writeTestFile(t, dir, "web/login.component.ts", uiCode)
 	writeTestFile(t, dir, "internal/unrelated/huge.go", unrelatedCode)
-	writeTestFile(t, dir, "CLAUDE.md", "TOP_SECRET_CLAUDE_CONTENT_DO_NOT_LEAK\n")
-	writeTestFile(t, dir, ".claude/secret.md", "TOP_SECRET_CLAUDE_DIR_CONTENT\n")
+	writeTestFile(t, dir, ".env", "TOP_SECRET_ENV_CONTENT_DO_NOT_LEAK=1\n")
+	writeTestFile(t, dir, ".git/config", "TOP_SECRET_GIT_DIR_CONTENT\n")
 
 	g := &CodeGraphSummary{
 		RootPath:  dir,
@@ -375,12 +375,12 @@ func TestPackContext(t *testing.T) {
 			},
 			// Rogue protected and path-traversal nodes to prove strict defense-in-depth filtering.
 			{
-				ID: "CLAUDE.md", Label: "CLAUDE.md", Kind: "doc", Language: "markdown",
-				File: "CLAUDE.md", Subsystem: "root", Degree: 10, PageRank: 0.99,
+				ID: ".env", Label: ".env", Kind: "file", Language: "text",
+				File: ".env", Subsystem: "root", Degree: 10, PageRank: 0.99,
 			},
 			{
-				ID: ".claude/secret.md", Label: "secret.md", Kind: "doc", Language: "markdown",
-				File: ".claude/secret.md", Subsystem: ".claude", Degree: 10, PageRank: 0.99,
+				ID: ".git/config", Label: "config", Kind: "file", Language: "text",
+				File: ".git/config", Subsystem: ".git", Degree: 10, PageRank: 0.99,
 			},
 			{
 				ID: "../../etc/passwd", Label: "passwd", Kind: "file", Language: "text",
@@ -398,7 +398,7 @@ func TestPackContext(t *testing.T) {
 
 	res := PackContext(g, dir, ContextPackRequest{
 		Task:            "fix token_service RefreshToken expiration",
-		FocusFiles:      []string{"CLAUDE.md", ".claude/secret.md"},
+		FocusFiles:      []string{".env", ".git/config"},
 		MaxTokens:       500,
 		MaxFiles:        8,
 		IncludeSnippets: true,
@@ -449,13 +449,13 @@ func TestPackContext(t *testing.T) {
 		t.Fatalf("expected CoChangeWarnings for token_service <-> auth_handler")
 	}
 
-	// Strict Claude & path-traversal protection assertions.
+	// Strict protected-path & path-traversal protection assertions.
 	for _, f := range res.Files {
-		if strings.Contains(strings.ToLower(f.File), "claude") || strings.Contains(f.File, "passwd") {
+		if f.File == ".env" || strings.Contains(f.File, ".git") || strings.Contains(f.File, "passwd") {
 			t.Fatalf("protected or traversal file leaked into PackedFiles: %+v", f)
 		}
 	}
-	for _, forbidden := range []string{"CLAUDE.md", ".claude/", "TOP_SECRET_CLAUDE", "etc/passwd"} {
+	for _, forbidden := range []string{".env", ".git/", "TOP_SECRET_ENV", "TOP_SECRET_GIT", "etc/passwd"} {
 		if strings.Contains(res.PromptMarkdown, forbidden) {
 			t.Fatalf("PromptMarkdown leaked forbidden content %q", forbidden)
 		}

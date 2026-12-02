@@ -38,15 +38,15 @@ func newParseCache() *parseCache {
 
 // loadParseCache loads the incremental parse cache from <rootPath>/.zenit-graph/cache.json.
 // Returns an empty cache gracefully on missing, unreadable, corrupt, or version-mismatched files.
-// Never touches .claude/ or CLAUDE.md paths.
+// Never touches protected system/secret paths.
 func loadParseCache(rootPath string) *parseCache {
 	cleanRoot := filepath.Clean(strings.TrimSpace(rootPath))
-	if cleanRoot == "" || config.IsProtectedClaudePath(cleanRoot) {
+	if cleanRoot == "" || isProtectedCodegraphPath(cleanRoot) {
 		return newParseCache()
 	}
 
 	target := filepath.Join(cleanRoot, graphDirName, cacheFileName)
-	if config.IsProtectedClaudePath(target) {
+	if config.IsProtectedPath(target) {
 		return newParseCache()
 	}
 
@@ -69,19 +69,19 @@ func loadParseCache(rootPath string) *parseCache {
 }
 
 // saveParseCache persists the incremental parse cache atomically to <rootPath>/.zenit-graph/cache.json.
-// Respects config.IsProtectedClaudePath and never writes inside protected Claude directories.
+// Respects config.IsProtectedPath and never writes inside protected directories.
 func saveParseCache(rootPath string, c *parseCache) error {
 	if c == nil {
 		return nil
 	}
 	cleanRoot := filepath.Clean(strings.TrimSpace(rootPath))
-	if cleanRoot == "" || config.IsProtectedClaudePath(cleanRoot) {
+	if cleanRoot == "" || isProtectedCodegraphPath(cleanRoot) {
 		return config.ErrProtectedPath
 	}
 
 	dir := filepath.Join(cleanRoot, graphDirName)
 	target := filepath.Join(dir, cacheFileName)
-	if config.IsProtectedClaudePath(dir) || config.IsProtectedClaudePath(target) {
+	if config.IsProtectedPath(dir) || config.IsProtectedPath(target) {
 		return config.ErrProtectedPath
 	}
 

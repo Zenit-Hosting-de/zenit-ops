@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	archRulesRelPath     = ".agents/arch-rules.json"
+	archRulesRelPath     = config.AgentDirName + "/arch-rules.json"
 	archRulesFileVersion = "1"
 )
 
@@ -111,14 +111,16 @@ func DefaultArchRules(g *CodeGraphSummary) []ArchRule {
 	return rules
 }
 
-// LoadArchRules loads declarative architectural rules from <rootPath>/.agents/arch-rules.json.
-// If the file is missing, invalid, empty, or targets a protected .claude/ path, it falls back
+// LoadArchRules loads declarative architectural rules from <rootPath>/.agent/arch-rules.json.
+// Automatically migrates legacy .agents/arch-rules.json on first access.
+// If the file is missing, invalid, empty, or targets a protected path, it falls back
 // to DefaultArchRules(g).
 func LoadArchRules(rootPath string, g *CodeGraphSummary) (rules []ArchRule, source string, configPath string) {
 	absPath, ok := resolveArchRulesPath(rootPath)
 	if !ok {
 		return DefaultArchRules(g), "smart_defaults", ""
 	}
+	_ = config.EnsureAgentDirMigrated(filepath.Clean(strings.TrimSpace(rootPath)))
 
 	raw, err := os.ReadFile(absPath)
 	if err != nil || len(raw) == 0 {
@@ -135,8 +137,8 @@ func LoadArchRules(rootPath string, g *CodeGraphSummary) (rules []ArchRule, sour
 	return out, "project_file", absPath
 }
 
-// SaveArchRules validates and atomically persists architectural rules to <rootPath>/.agents/arch-rules.json.
-// Strictly enforces config.IsProtectedClaudePath so .claude/ and CLAUDE.md are never touched.
+// SaveArchRules validates and atomically persists architectural rules to <rootPath>/.agent/arch-rules.json.
+// Strictly enforces config.IsProtectedPath so protected system/secret paths are never touched.
 func SaveArchRules(rootPath string, rules []ArchRule) (string, error) {
 	trimmedRoot := strings.TrimSpace(rootPath)
 	if trimmedRoot == "" {
@@ -144,7 +146,7 @@ func SaveArchRules(rootPath string, rules []ArchRule) (string, error) {
 	}
 
 	cleanRoot := filepath.Clean(trimmedRoot)
-	if config.IsProtectedClaudePath(cleanRoot) {
+	if isProtectedCodegraphPath(cleanRoot) {
 		return "", config.ErrProtectedPath
 	}
 
@@ -153,11 +155,12 @@ func SaveArchRules(rootPath string, rules []ArchRule) (string, error) {
 	if err != nil {
 		absTarget = target
 	}
-	if config.IsProtectedClaudePath(target) ||
-		config.IsProtectedClaudePath(absTarget) ||
-		config.IsProtectedClaudePath(filepath.Dir(absTarget)) {
+	if config.IsProtectedPath(target) ||
+		config.IsProtectedPath(absTarget) ||
+		config.IsProtectedPath(filepath.Dir(absTarget)) {
 		return "", config.ErrProtectedPath
 	}
+	_ = config.EnsureAgentDirMigrated(cleanRoot)
 
 	normRules := make([]ArchRule, 0, len(rules))
 	for i, r := range rules {
@@ -608,7 +611,7 @@ func resolveArchRulesPath(rootPath string) (string, bool) {
 		return "", false
 	}
 	cleanRoot := filepath.Clean(trimmed)
-	if config.IsProtectedClaudePath(cleanRoot) {
+	if isProtectedCodegraphPath(cleanRoot) {
 		return "", false
 	}
 	target := filepath.Join(cleanRoot, filepath.FromSlash(archRulesRelPath))
@@ -616,7 +619,7 @@ func resolveArchRulesPath(rootPath string) (string, bool) {
 	if err != nil {
 		absTarget = target
 	}
-	if config.IsProtectedClaudePath(target) || config.IsProtectedClaudePath(absTarget) {
+	if config.IsProtectedPath(target) || config.IsProtectedPath(absTarget) {
 		return "", false
 	}
 	return absTarget, true

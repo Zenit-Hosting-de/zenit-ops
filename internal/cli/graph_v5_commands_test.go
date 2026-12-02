@@ -498,9 +498,9 @@ func TestRun_GraphV5Brief(t *testing.T) {
 	}
 }
 
-func TestRun_GraphV5HelpDocumentsCommandsAnd48Tools(t *testing.T) {
+func TestRun_GraphV5HelpDocumentsCommandsAnd49Tools(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	handled, code := Run([]string{"help"}, &stdout, &stderr, "1.8.0", t.TempDir())
+	handled, code := Run([]string{"help"}, &stdout, &stderr, "1.9.0", t.TempDir())
 	if !handled || code != 0 {
 		t.Fatalf("help failed: handled=%v code=%d stderr=%q", handled, code, stderr.String())
 	}
@@ -510,7 +510,8 @@ func TestRun_GraphV5HelpDocumentsCommandsAnd48Tools(t *testing.T) {
 		"zenit-ops graph-diff",
 		"zenit-ops graph-bench",
 		"zenit-ops graph-brief",
-		"48 Tools",
+		"zenit-ops migrate-agent",
+		"49 Tools",
 		"Graph Intelligence v2/v3/v4/v5",
 	} {
 		if !strings.Contains(out, want) {

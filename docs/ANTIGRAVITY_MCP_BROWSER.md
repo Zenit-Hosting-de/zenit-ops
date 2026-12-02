@@ -1,8 +1,8 @@
-# Antigravity, 17-Tool MCP-Server & Browser-QA Guide (`v1.0.0`)
+# Antigravity, 49-Tool MCP-Server & Browser-QA Guide (`v1.9.0`)
 
-Dieser Entwickler-Guide zeigt Schritt für Schritt, wie du in **Zenit Ops `v1.0.0`**:
+Dieser Entwickler-Guide zeigt Schritt für Schritt, wie du in **Zenit Ops `v1.9.0`**:
 1. **Google Antigravity (`agy`)** mit **Gemini 4 Neon + Hydrogen Smart Routing** und den **4-/5-Agenten-Pipelines** einrichtest,
-2. externe AI-Clients (**Antigravity, Claude Code, Codex, Gemini CLI & Cursor**) an den nativen **17-Tool MCP-Server (`zenit-ops mcp`)** anbindest, und
+2. externe AI-Clients (**Antigravity, Claude Code, Codex, Gemini CLI & Cursor**) an den nativen **49-Tool MCP-Server (`zenit-ops mcp`)** und den generischen **`.agent/`-Standard** anbindest, und
 3. **E2E-Browser-Tests** sowie den autonomen **Browser-QA-Test-Agenten (`qa-browser`)** lokal gegen Angular-, React- oder Go-Web-Apps ausführst.
 
 ---
@@ -73,14 +73,16 @@ Für ein vollständiges **5-Agenten-Setup** (`Backend → Frontend + Daemon ↔ 
 
 ---
 
-## 2. Nativen 17-Tool MCP-Server (`zenit-ops mcp`) verbinden
+## 2. Nativen 49-Tool MCP-Server (`zenit-ops mcp`) verbinden
 
 Zenit Ops bringt einen nativen **MCP JSON-RPC 2.0 Stdio-Server** (Protokollversion `2024-11-05`) direkt in der Single-Binary mit. Er benötigt weder Node.js noch Python zur Laufzeit und verbindet externe Coding-Agenten direkt mit:
-- dem lokalen **Code Knowledge Graph** (`.zenit-graph/`),
-- dem **Langzeit-Speicher** (`~/.zenit-ops/memory/` + `.agents/memory.md`),
-- den **Session-Handoffs** (`~/.zenit-ops/handoffs/` + `.agents/HANDOFF.md`),
-- dem **Kanban-Task-Board** (`~/.zenit-ops/tasks/`), und
-- dem eingebauten **Headless-CDP-Browser** (inkl. Lazy-Start & automatischem Cleanup beim Beenden).
+- dem lokalen **Code Knowledge Graph** (`.zenit-graph/`, 25 Tools),
+- dem **Langzeit-Speicher** (`~/.zenit-ops/memory/` + `.agent/memory.md`),
+- den **Session-Handoffs** (`~/.zenit-ops/handoffs/` + `.agent/HANDOFF.md`),
+- dem **Kanban-Task-Board** (`~/.zenit-ops/tasks/`),
+- dem **KI-Umgebungs-Architekt & `.agent/`-Migrator** (`zenit_env_analyze`, `zenit_env_status`, `zenit_migrate_agent`),
+- **DevStack, Worktrees, EnvVault & API Studio**, sowie
+- dem eingebauten **Headless-CDP-Browser** (inkl. A11y/Perf Audits, Lazy-Start & automatischem Cleanup beim Beenden).
 
 ### Konfigurations-Snippets automatisch erzeugen
 Statt Pfade manuell abzutippen, erzeugt Zenit Ops fertige Snippets mit exakt aufgelöstem Binary- und Workspace-Pfad:
@@ -194,11 +196,11 @@ In `.cursor/mcp.json` (projektlokal) oder `~/.cursor/mcp.json` (global):
 
 ---
 
-## 3. Vollständige Referenz aller 17 nativen MCP-Tools
+## 3. Kern-Referenz der MCP-Tools (49 Live-Tools gesamt in `v1.9.0`)
 
-Alle 17 Tools werden von `zenit-ops mcp` exakt unter diesen Namen bereitgestellt (`internal/mcp/server.go`):
+`zenit-ops mcp` stellt insgesamt **49 native MCP-Tools** bereit (`internal/mcp/server.go`). Unten findest du die Core- und Browser-QA-Tools; alle **25 Code-Graph-Tools** sowie die **Env-Architekt-/Migrations-**, **DevStack-**, **Worktree-** und **API-Studio-Tools** sind zusätzlich in [docs/CODE_GRAPH_ENGINE.md](CODE_GRAPH_ENGINE.md), [docs/AI_ENVIRONMENT_ARCHITECT.md](AI_ENVIRONMENT_ARCHITECT.md) und [docs/DEVSTACK_WORKTREES.md](DEVSTACK_WORKTREES.md) dokumentiert:
 
-### Code-Graph (4 Tools)
+### Code-Graph Core (4 von 25 Graph-Tools)
 
 | Tool-Name | Parameter *(Pflicht **fett**)* | Funktion |
 | --- | --- | --- |
@@ -212,13 +214,14 @@ Alle 17 Tools werden von `zenit-ops mcp` exakt unter diesen Namen bereitgestellt
 | Tool-Name | Parameter *(Pflicht **fett**)* | Funktion |
 | --- | --- | --- |
 | `zenit_memory_search` | `query` *(string)*, `type` *(`adr` \| `convention` \| `gotcha` \| `api_contract` \| `infra` \| `snippet`)* | Durchsucht den strukturierten Langzeit-Speicher des Workspaces per Volltext-, Tag- und Typ-Filter. |
-| `zenit_memory_save` | **`type`** *(enum)*, **`title`** *(string)*, **`content`** *(string)*, `tags` *(string[])*, `pinned` *(boolean)* | Speichert eine neue Entscheidung (ADR), Konvention, Gotcha oder API-Contract dauerhaft und synchronisiert `.agents/memory.md`. |
+| `zenit_memory_save` | **`type`** *(enum)*, **`title`** *(string)*, **`content`** *(string)*, `tags` *(string[])*, `pinned` *(boolean)* | Speichert eine neue Entscheidung (ADR), Konvention, Gotcha oder API-Contract dauerhaft und synchronisiert `.agent/memory.md`. |
 
-### Handoff (1 Tool)
+### Handoff & `.agent/`-Migration (2 Tools)
 
 | Tool-Name | Parameter *(Pflicht **fett**)* | Funktion |
 | --- | --- | --- |
-| `zenit_handoff_latest` | *(keine)* | Liefert das aktuellste kompakte Session-Handoff des Workspaces als Markdown für einen nahtlosen Kontext-Einstieg. |
+| `zenit_handoff_latest` | *(keine)* | Liefert das aktuellste kompakte Session-Handoff des Workspaces als Markdown (`.agent/HANDOFF.md`) für einen nahtlosen Kontext-Einstieg. |
+| `zenit_migrate_agent` | `dryRun` *(boolean)*, `includeClaude` *(boolean)*, `removeEmptyLegacy` *(boolean)* | **(`v1.9.0`)** Migriert bestehende `.agents/`-Ordner & `.agentsignore` (sowie optional read-only Alt-Konfigurationen) nicht-destruktiv in den generischen `.agent/`-Standard. |
 
 ### Task-Board (2 Tools)
 
@@ -227,7 +230,7 @@ Alle 17 Tools werden von `zenit-ops mcp` exakt unter diesen Namen bereitgestellt
 | `zenit_tasks_list` | `status` *(`backlog` \| `in_progress` \| `review` \| `done`)* | Listet Aufgaben aus dem Kanban-Task-Board des Workspaces (optional nach Status gefiltert). |
 | `zenit_task_update` | **`taskId`** *(string)*, `status` *(`backlog` \| `in_progress` \| `review` \| `done`)*, `priority` *(`low` \| `medium` \| `high` \| `critical`)* | Aktualisiert Status und/oder Priorität einer bestehenden Kanban-Aufgabe. |
 
-### Browser & QA (8 Tools)
+### Browser, E2E-QA & Audits (9 Tools)
 
 | Tool-Name | Parameter *(Pflicht **fett**)* | Funktion |
 | --- | --- | --- |
@@ -239,6 +242,7 @@ Alle 17 Tools werden von `zenit-ops mcp` exakt unter diesen Namen bereitgestellt
 | `zenit_browser_screenshot` | `fullPage` *(boolean, Standard: false)* | Erstellt einen PNG-Screenshot der aktuellen Seite, speichert ihn unter `~/.zenit-ops/screenshots/` und liefert Dateipfad, Byte-Größe und URL. |
 | `zenit_browser_console` | *(keine)* | Liefert alle erfassten Live-Browser-Konsolenmeldungen (inkl. JS-Exceptions) sowie HTTP-4xx/5xx- und Netzwerkfehler. |
 | `zenit_browser_test` | **`url`** *(http/https)*, `name` *(string)*, `preset` *(`smoke` \| `responsive` \| `ui`)*, `steps` *(TestStep[])* | Führt ein deklaratives E2E-Szenario (entweder Preset oder benutzerdefinierte Schritte) aus und liefert einen strukturierten Pass/Fail-Bericht inkl. Fehlerlogs und Screenshot-Pfaden. |
+| `zenit_browser_audit` | `url` *(optional)* | Führt ein vollständiges A11y-, Performance- & DOM-Hygiene-Audit im Headless-Browser aus (Scores `0–100`, Note `A–F`, CSS-Selektoren). |
 
 ---
 
@@ -348,4 +352,4 @@ Der Agent arbeitet dann eigenständig die 5 QA-Phasen durch:
 | MCP-Client findet `zenit-ops` nicht | Führe `zenit-ops mcp-config /pfad/zum/projekt` aus — das Snippet trägt automatisch den absoluten Pfad der laufenden `zenit-ops`-Binary ein. |
 | `zenit_browser_test` meldet Fehler wegen `preset` + `steps` | Gib bei `zenit_browser_test` **entweder** `preset` (`smoke` / `responsive` / `ui`) **oder** benutzerdefinierte `steps` an, nicht beides gleichzeitig. |
 | Keine Verbindung zur lokalen Web-App | Stelle sicher, dass der Dev-Server auf `127.0.0.1` / `localhost` läuft und die URL mit `http://` oder `https://` beginnt. |
-| Werden `.claude/`-Dateien beim Optimieren verändert? | Nein. Zenit Ops schützt `.claude/` und `CLAUDE.md` hart auf Code-Ebene (`config.IsProtectedClaudePath`) und schreibt ausschließlich eigene Artefakte unter `.agents/` und `.zenit-graph/`. |
+| Wo liegen Agent-Artefakte & wie funktioniert die Migration? | Alle Artefakte liegen herstellerunabhängig unter `.agent/`, `.agentignore` und `.zenit-graph/`. Ältere `.agents/`-Ordner werden beim Start oder per `zenit-ops migrate-agent` nicht-destruktiv migriert; `.env` und `.git/` bleiben geschützt. |

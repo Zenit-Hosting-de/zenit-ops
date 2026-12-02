@@ -50,7 +50,6 @@ var composeFileNameSet = map[string]bool{
 }
 
 var ignoredScanDirs = map[string]bool{
-	".claude":      true,
 	".git":         true,
 	".idea":        true,
 	".vscode":      true,
@@ -431,7 +430,7 @@ func validateContainerID(id string) error {
 }
 
 // DiscoverComposeStacks scans the workspace root, configured layers, and their depth-1 subdirectories
-// for Docker Compose files while never touching .claude/.
+// for Docker Compose files while never touching protected paths.
 func (c *Client) DiscoverComposeStacks(ws config.Workspace) []ComposeStack {
 	stacks := []ComposeStack{}
 	seenFiles := make(map[string]bool)
@@ -453,7 +452,7 @@ func (c *Client) DiscoverComposeStacks(ws config.Workspace) []ComposeStack {
 	// Scan workspace root itself (depth 0) first, then layers (depth 0 + 1) so layer subdirs
 	// inside the workspace keep their LayerName, then workspace root depth-1 subdirs.
 	scanDir := func(dir, layerName string, isWSRoot bool) {
-		if dir == "" || hasClaudeSegment(dir) {
+		if dir == "" || config.IsProtectedPath(dir) {
 			return
 		}
 		for _, fname := range composeFileNames {
@@ -500,7 +499,7 @@ func (c *Client) DiscoverComposeStacks(ws config.Workspace) []ComposeStack {
 	}
 
 	scanDepthOneSubdirs := func(baseDir, layerName string) {
-		if baseDir == "" || hasClaudeSegment(baseDir) {
+		if baseDir == "" || config.IsProtectedPath(baseDir) {
 			return
 		}
 		entries, err := os.ReadDir(baseDir)
@@ -580,23 +579,13 @@ func resolveLayerRoot(wsRoot, layerName string, layers []config.LayerConfig) str
 }
 
 func shouldSkipScanDir(name string) bool {
-	if name == "" || name == ".claude" {
+	if name == "" {
 		return true
 	}
 	if strings.HasPrefix(name, ".") {
 		return true
 	}
 	return ignoredScanDirs[name]
-}
-
-func hasClaudeSegment(p string) bool {
-	cleaned := filepath.ToSlash(filepath.Clean(p))
-	for _, seg := range strings.Split(cleaned, "/") {
-		if seg == ".claude" {
-			return true
-		}
-	}
-	return false
 }
 
 func deterministicStackID(absFilePath string) string {
@@ -889,8 +878,8 @@ func validateWorkspaceComposeFile(ws config.Workspace, rawFilePath string) (stri
 	}
 	absTarget = filepath.Clean(absTarget)
 
-	if hasClaudeSegment(absTarget) {
-		return "", errors.New("Zugriff auf .claude-Verzeichnis ist nicht erlaubt.")
+	if config.IsProtectedPath(absTarget) {
+		return "", config.ErrProtectedPath
 	}
 
 	if !composeFileNameSet[filepath.Base(absTarget)] {
@@ -915,8 +904,8 @@ func validateWorkspaceComposeFile(ws config.Workspace, rawFilePath string) (stri
 	if err != nil {
 		return "", fmt.Errorf("Compose-Dateipfad konnte nicht aufgelöst werden: %w", err)
 	}
-	if hasClaudeSegment(realTarget) {
-		return "", errors.New("Zugriff auf .claude-Verzeichnis ist nicht erlaubt.")
+	if config.IsProtectedPath(realTarget) {
+		return "", config.ErrProtectedPath
 	}
 
 	realRoots := make([]string, 0, len(roots))

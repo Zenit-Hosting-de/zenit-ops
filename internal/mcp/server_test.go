@@ -24,8 +24,8 @@ import (
 
 func TestCatalogAndBuildInfo(t *testing.T) {
 	catalog := Catalog()
-	if len(catalog) != 48 {
-		t.Fatalf("expected 48 tools in catalog, got %d", len(catalog))
+	if len(catalog) != 49 {
+		t.Fatalf("expected 49 tools in catalog, got %d", len(catalog))
 	}
 
 	expectedTools := map[string]string{
@@ -69,6 +69,7 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 		"zenit_browser_test":           "Browser & QA",
 		"zenit_env_analyze":            "KI-Umgebung",
 		"zenit_env_status":             "KI-Umgebung",
+		"zenit_migrate_agent":          "KI-Umgebung",
 		"zenit_service_list":           "DevStack",
 		"zenit_service_logs":           "DevStack",
 		"zenit_worktree_list":          "Git-Worktrees",
@@ -113,8 +114,8 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 	if len(info.Args) != 3 || info.Args[0] != "mcp" || info.Args[1] != "--workspace" || info.Args[2] != "/srv/projects/my app" {
 		t.Fatalf("unexpected args: %#v", info.Args)
 	}
-	if len(info.Tools) != 48 {
-		t.Fatalf("expected 48 tools in Info, got %d", len(info.Tools))
+	if len(info.Tools) != 49 {
+		t.Fatalf("expected 49 tools in Info, got %d", len(info.Tools))
 	}
 
 	requiredKeys := []string{"antigravity", "claude-code", "codex", "gemini-cli", "cursor"}
@@ -212,13 +213,13 @@ func TestNewServerWorkspaceResolution(t *testing.T) {
 		t.Fatalf("expected fallback workspaceID local-SampleRepo, got %q", srvFallback.WorkspaceID())
 	}
 
-	// Protected .claude path must be rejected
-	claudeDir := filepath.Join(t.TempDir(), ".claude")
-	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
-		t.Fatalf("mkdir .claude: %v", err)
+	// Protected .git path must be rejected
+	gitDir := filepath.Join(t.TempDir(), ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
 	}
-	if _, err := NewServer(Options{DataDir: dataDir, WorkspacePath: claudeDir}); !errors.Is(err, config.ErrProtectedPath) {
-		t.Fatalf("expected ErrProtectedPath for .claude workspace, got %v", err)
+	if _, err := NewServer(Options{DataDir: dataDir, WorkspacePath: gitDir}); !errors.Is(err, config.ErrProtectedPath) {
+		t.Fatalf("expected ErrProtectedPath for .git workspace, got %v", err)
 	}
 }
 
@@ -418,8 +419,8 @@ func TestServeStdioEndToEnd(t *testing.T) {
 	listResp := readResp()
 	listRes := listResp["result"].(map[string]any)
 	toolsSlice := listRes["tools"].([]any)
-	if len(toolsSlice) != 48 {
-		t.Fatalf("expected 48 tools from tools/list, got %d", len(toolsSlice))
+	if len(toolsSlice) != 49 {
+		t.Fatalf("expected 49 tools from tools/list, got %d", len(toolsSlice))
 	}
 	listedNames := make(map[string]bool, len(toolsSlice))
 	for _, rawTool := range toolsSlice {
@@ -445,6 +446,7 @@ func TestServeStdioEndToEnd(t *testing.T) {
 		"zenit_browser_test",
 		"zenit_env_analyze",
 		"zenit_env_status",
+		"zenit_migrate_agent",
 		"zenit_service_list",
 		"zenit_service_logs",
 		"zenit_worktree_list",
@@ -519,7 +521,7 @@ func TestServeStdioEndToEnd(t *testing.T) {
 		t.Fatalf("zenit_graph_report missing expected sections:\n%s", repText)
 	}
 
-	// 9. zenit_memory_save + verify .agents/memory.md synced & .claude untouched
+	// 9. zenit_memory_save + verify .agent/memory.md synced
 	saveText, isErr := callTool(8, "zenit_memory_save", map[string]any{
 		"type":    "adr",
 		"title":   "Use stdlib MCP stdio server",
@@ -530,17 +532,17 @@ func TestServeStdioEndToEnd(t *testing.T) {
 	if isErr {
 		t.Fatalf("zenit_memory_save unexpected error: %s", saveText)
 	}
-	if !strings.Contains(saveText, "Use stdlib MCP stdio server") || !strings.Contains(saveText, ".agents/memory.md") {
+	if !strings.Contains(saveText, "Use stdlib MCP stdio server") || !strings.Contains(saveText, ".agent/memory.md") {
 		t.Fatalf("zenit_memory_save unexpected response:\n%s", saveText)
 	}
 
-	memMDPath := filepath.Join(repoDir, ".agents", "memory.md")
+	memMDPath := filepath.Join(repoDir, ".agent", "memory.md")
 	memMDRaw, err := os.ReadFile(memMDPath)
 	if err != nil {
-		t.Fatalf("expected .agents/memory.md to exist after save: %v", err)
+		t.Fatalf("expected .agent/memory.md to exist after save: %v", err)
 	}
 	if !strings.Contains(string(memMDRaw), "Use stdlib MCP stdio server") {
-		t.Fatalf(".agents/memory.md missing saved entry:\n%s", string(memMDRaw))
+		t.Fatalf(".agent/memory.md missing saved entry:\n%s", string(memMDRaw))
 	}
 	if _, err := os.Stat(filepath.Join(repoDir, ".claude")); !os.IsNotExist(err) {
 		t.Fatalf(".claude directory must NEVER be created")
@@ -1186,16 +1188,16 @@ func TestServeStdioEnvToolsEndToEnd(t *testing.T) {
   }
 }`,
 		"backend/go.mod":                   "module example.com/zenit-api\n\ngo 1.24.0\n\nrequire github.com/jackc/pgx/v5 v5.7.0\n",
-		".agents/AGENTS.md":                "# Agents\n",
-		".agents/CONTRACTS.md":             "# Contracts\n",
-		".agents/HANDOFF.md":               "# Handoff\n",
-		".agents/memory.md":                "# Memory\n",
-		".agents/mcp.json":                 `{"mcpServers":{"zenit-ops":{"command":"zenit-ops","args":["mcp"]}}}` + "\n",
-		".agents/rules/angular-zenit.md":   "# Angular Zenit UI\n",
-		".agents/rules/go-backend.md":      "# Go Backend\n",
-		".agents/agents/frontend-dev.md":   "# Frontend Dev\n",
-		".agents/agents/backend-dev.md":    "# Backend Dev\n",
-		".agents/agents/qa-browser.md":     "# QA Browser\n",
+		".agent/AGENTS.md":                "# Agents\n",
+		".agent/CONTRACTS.md":             "# Contracts\n",
+		".agent/HANDOFF.md":               "# Handoff\n",
+		".agent/memory.md":                "# Memory\n",
+		".agent/mcp.json":                 `{"mcpServers":{"zenit-ops":{"command":"zenit-ops","args":["mcp"]}}}` + "\n",
+		".agent/rules/angular-zenit.md":   "# Angular Zenit UI\n",
+		".agent/rules/go-backend.md":      "# Go Backend\n",
+		".agent/agents/frontend-dev.md":   "# Frontend Dev\n",
+		".agent/agents/backend-dev.md":    "# Backend Dev\n",
+		".agent/agents/qa-browser.md":     "# QA Browser\n",
 		".claude/settings.json":            `{"keep":"strictly-untouched"}` + "\n",
 		"CLAUDE.md":                        "# Protected\n",
 	}
@@ -1303,10 +1305,10 @@ func TestServeStdioEnvToolsEndToEnd(t *testing.T) {
 		t.Fatalf("expected 2 rules and 3 agents, got: %+v", statusRes.Agents)
 	}
 	if !statusRes.Agents.HasAgentsMD || !statusRes.Agents.HasContracts || !statusRes.Agents.HasHandoff || !statusRes.Agents.HasMemory || !statusRes.Agents.HasMCPConfig {
-		t.Fatalf("expected all core .agents files detected, got: %+v", statusRes.Agents)
+		t.Fatalf("expected all core .agent files detected, got: %+v", statusRes.Agents)
 	}
 	if statusRes.ConfiguredClients != 1 {
-		t.Fatalf("expected exactly 1 configured MCP client (.agents/mcp.json), got %d (%+v)", statusRes.ConfiguredClients, statusRes.MCPClients)
+		t.Fatalf("expected exactly 1 configured MCP client (.agent/mcp.json), got %d (%+v)", statusRes.ConfiguredClients, statusRes.MCPClients)
 	}
 	agentsExists := false
 	cursorExists := true
@@ -1489,12 +1491,12 @@ func TestCallLocalTool_DevStackWorktreeAndEnvCheck(t *testing.T) {
 		t.Fatalf("expected 2 worktrees (1 managed), got %#v", wtListAfterMap)
 	}
 
-	// Protected .claude worktree name must be rejected
+	// Protected .git worktree name must be rejected
 	protectedRes := CallLocalTool(context.Background(), opts, "zenit_worktree_create", map[string]any{
-		"name": ".claude",
+		"name": ".git",
 	})
 	if protectedRes.OK || protectedRes.Error == "" {
-		t.Fatalf("expected error for protected .claude worktree name, got %+v", protectedRes)
+		t.Fatalf("expected error for protected .git worktree name, got %+v", protectedRes)
 	}
 
 	// Unknown tool returns OK=false and clean Error
@@ -1511,7 +1513,7 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 		t.Fatalf("os.Executable: %v", err)
 	}
 
-	// 1. ProbeWorkspaceConfigs without .agents/mcp.json -> auto-includes native zenit-ops and performs real JSON-RPC 2.0 handshake returning 48 tools
+	// 1. ProbeWorkspaceConfigs without .agent/mcp.json -> auto-includes native zenit-ops and performs real JSON-RPC 2.0 handshake returning 49 tools
 	results := ProbeWorkspaceConfigs(context.Background(), repoDir, testBin, nil)
 	if len(results) != 1 {
 		t.Fatalf("expected 1 default probe result (zenit-ops), got %d: %+v", len(results), results)
@@ -1526,13 +1528,13 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 	if native.ProtocolVersion != protocolVersion {
 		t.Fatalf("expected protocolVersion %q, got %q", protocolVersion, native.ProtocolVersion)
 	}
-	if native.ToolCount != 48 || len(native.Tools) != 48 {
-		t.Fatalf("expected 48 tools from live JSON-RPC handshake, got toolCount=%d len=%d", native.ToolCount, len(native.Tools))
+	if native.ToolCount != 49 || len(native.Tools) != 49 {
+		t.Fatalf("expected 49 tools from live JSON-RPC handshake, got toolCount=%d len=%d", native.ToolCount, len(native.Tools))
 	}
 
-	// 2. Write .agents/mcp.json with zenit-ops + a broken server + an HTTP server, and test filterIDs
-	if err := os.MkdirAll(filepath.Join(repoDir, ".agents"), 0o755); err != nil {
-		t.Fatalf("mkdir .agents: %v", err)
+	// 2. Write .agent/mcp.json with zenit-ops + a broken server + an HTTP server, and test filterIDs
+	if err := os.MkdirAll(filepath.Join(repoDir, ".agent"), 0o755); err != nil {
+		t.Fatalf("mkdir .agent: %v", err)
 	}
 	mcpJSON := `{
   "mcpServers": {
@@ -1550,8 +1552,8 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
     }
   }
 }`
-	if err := os.WriteFile(filepath.Join(repoDir, ".agents", "mcp.json"), []byte(mcpJSON), 0o644); err != nil {
-		t.Fatalf("write .agents/mcp.json: %v", err)
+	if err := os.WriteFile(filepath.Join(repoDir, ".agent", "mcp.json"), []byte(mcpJSON), 0o644); err != nil {
+		t.Fatalf("write .agent/mcp.json: %v", err)
 	}
 
 	allRes := ProbeWorkspaceConfigs(context.Background(), repoDir, testBin, nil)
@@ -1562,14 +1564,28 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 	for _, r := range allRes {
 		byID[r.ID] = r
 	}
-	if !byID["zenit-ops"].OK || byID["zenit-ops"].ToolCount != 48 {
-		t.Fatalf("expected zenit-ops OK with 48 tools, got %+v", byID["zenit-ops"])
+	if !byID["zenit-ops"].OK || byID["zenit-ops"].ToolCount != 49 {
+		t.Fatalf("expected zenit-ops OK with 49 tools, got %+v", byID["zenit-ops"])
 	}
 	if byID["missing-bin"].OK || byID["missing-bin"].Error == "" || byID["missing-bin"].Tools == nil {
 		t.Fatalf("expected missing-bin failure with non-nil Tools slice, got %+v", byID["missing-bin"])
 	}
 	if byID["remote-http"].OK || byID["remote-http"].Error == "" {
 		t.Fatalf("expected remote-http non-stdio message, got %+v", byID["remote-http"])
+	}
+
+	// 2b. Verify graceful fallback when only legacy .agents/mcp.json exists
+	legacyRepo := createSampleGoRepo(t)
+	if err := os.MkdirAll(filepath.Join(legacyRepo, ".agents"), 0o755); err != nil {
+		t.Fatalf("mkdir .agents: %v", err)
+	}
+	legacyMCP := `{"mcpServers":{"remote-http":{"type":"http","url":"https://legacy.invalid/mcp"}}}`
+	if err := os.WriteFile(filepath.Join(legacyRepo, ".agents", "mcp.json"), []byte(legacyMCP), 0o644); err != nil {
+		t.Fatalf("write legacy .agents/mcp.json: %v", err)
+	}
+	legacyRes := ProbeWorkspaceConfigs(context.Background(), legacyRepo, testBin, nil)
+	if len(legacyRes) != 2 {
+		t.Fatalf("expected 2 probe results from legacy .agents/mcp.json fallback (zenit-ops + remote-http), got %d: %+v", len(legacyRes), legacyRes)
 	}
 
 	// Filter to zenit-ops only
@@ -2362,7 +2378,7 @@ func main() {
 	}
 
 	// Add custom rule forbidding auth -> db and confirm critical violation is detected
-	writeFile(".agents/arch-rules.json", `{
+	writeFile(".agent/arch-rules.json", `{
   "version": "1",
   "rules": [
     {
@@ -3148,6 +3164,163 @@ func handleRecalculate(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := srv.Close(); err != nil {
 		t.Fatalf("srv.Close() returned error: %v", err)
+	}
+}
+
+func TestMigrateAgentToolJSONRPC(t *testing.T) {
+	dataDir := t.TempDir()
+	repoDir := t.TempDir()
+
+	// Seed legacy .agents/, .agentsignore, CLAUDE.md, and .claude/settings.json
+	seedFiles := map[string]string{
+		".agents/AGENTS.md":        "# Legacy Agents\nSee .agents/rules/custom.md and .agentsignore\n",
+		".agents/rules/custom.md":  "# Custom Rule\n",
+		".agentsignore":            "node_modules/\n.claude/\nCLAUDE.md\ncustom-cache/\n",
+		"CLAUDE.md":                "# Existing Claude Instructions\nKeep read-only.\n",
+		".claude/settings.json":    `{"mcpServers":{"claude-custom":{"command":"node","args":["server.js"]}}}` + "\n",
+	}
+	for rel, content := range seedFiles {
+		full := filepath.Join(repoDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+
+	srv, err := NewServer(Options{
+		DataDir:       dataDir,
+		WorkspacePath: repoDir,
+		Version:       "1.9.0-test",
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	inReader, inWriter := io.Pipe()
+	outReader, outWriter := io.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	serveErrCh := make(chan error, 1)
+	go func() {
+		serveErrCh <- srv.ServeStdio(ctx, inReader, outWriter)
+		_ = outWriter.Close()
+	}()
+
+	scanner := bufio.NewScanner(outReader)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxScanToken)
+
+	callMigrate := func(id int, args map[string]any) (config.AgentMigrationResult, bool, string) {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name":      "zenit_migrate_agent",
+				"arguments": args,
+			},
+		})
+		if _, err := io.WriteString(inWriter, string(raw)+"\n"); err != nil {
+			t.Fatalf("write request: %v", err)
+		}
+		if !scanner.Scan() {
+			t.Fatalf("scanner ended: %v", scanner.Err())
+		}
+		var resp map[string]any
+		if err := json.Unmarshal(scanner.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal resp: %v", err)
+		}
+		res := resp["result"].(map[string]any)
+		content := res["content"].([]any)
+		text := content[0].(map[string]any)["text"].(string)
+		isErr := res["isError"].(bool)
+		var mig config.AgentMigrationResult
+		if !isErr {
+			if err := json.Unmarshal([]byte(text), &mig); err != nil {
+				t.Fatalf("unmarshal AgentMigrationResult: %v\n%s", err, text)
+			}
+		}
+		return mig, isErr, text
+	}
+
+	// 1. Dry-run must preview changes without creating .agent/
+	dryRes, isErr, rawText := callMigrate(1, map[string]any{
+		"dry_run": true,
+	})
+	if isErr {
+		t.Fatalf("zenit_migrate_agent dry_run failed: %s", rawText)
+	}
+	if !dryRes.DryRun || !dryRes.Changed || len(dryRes.Migrated) == 0 || len(dryRes.ClaudeImported) == 0 {
+		t.Fatalf("unexpected dry_run result: %+v", dryRes)
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, ".agent")); !os.IsNotExist(err) {
+		t.Fatalf("dry_run must not create .agent/")
+	}
+
+	// 2. Real migration with defaults (include_claude=true, remove_empty_legacy=true)
+	realRes, isErr, rawText := callMigrate(2, map[string]any{})
+	if isErr {
+		t.Fatalf("zenit_migrate_agent failed: %s", rawText)
+	}
+	if realRes.DryRun || !realRes.Changed || realRes.TargetDir != ".agent" {
+		t.Fatalf("unexpected migration result: %+v", realRes)
+	}
+	if len(realRes.Migrated) < 3 || len(realRes.ClaudeImported) < 2 {
+		t.Fatalf("expected migrated & claudeImported entries, got: %+v", realRes)
+	}
+
+	// Verify .agent/AGENTS.md has rewritten refs and .agentignore dropped .claude/ boilerplate
+	agentsRaw, err := os.ReadFile(filepath.Join(repoDir, ".agent", "AGENTS.md"))
+	if err != nil {
+		t.Fatalf("read .agent/AGENTS.md: %v", err)
+	}
+	if !strings.Contains(string(agentsRaw), ".agent/rules/custom.md") || strings.Contains(string(agentsRaw), ".agents/") {
+		t.Fatalf("expected rewritten .agent/ refs in .agent/AGENTS.md, got:\n%s", string(agentsRaw))
+	}
+	ignoreRaw, err := os.ReadFile(filepath.Join(repoDir, ".agentignore"))
+	if err != nil {
+		t.Fatalf("read .agentignore: %v", err)
+	}
+	if !strings.Contains(string(ignoreRaw), "custom-cache/") || strings.Contains(string(ignoreRaw), ".claude") {
+		t.Fatalf("unexpected .agentignore content:\n%s", string(ignoreRaw))
+	}
+
+	// Verify CLAUDE.md and .claude/settings.json were NEVER modified or deleted
+	gotClaudeMD, err := os.ReadFile(filepath.Join(repoDir, "CLAUDE.md"))
+	if err != nil || string(gotClaudeMD) != seedFiles["CLAUDE.md"] {
+		t.Fatalf("CLAUDE.md must remain untouched: got %q err=%v", string(gotClaudeMD), err)
+	}
+	gotClaudeSettings, err := os.ReadFile(filepath.Join(repoDir, ".claude", "settings.json"))
+	if err != nil || string(gotClaudeSettings) != seedFiles[".claude/settings.json"] {
+		t.Fatalf(".claude/settings.json must remain untouched: got %q err=%v", string(gotClaudeSettings), err)
+	}
+
+	// Verify legacy .agents/ was cleaned up
+	if _, err := os.Stat(filepath.Join(repoDir, ".agents")); !os.IsNotExist(err) {
+		t.Fatalf("expected empty legacy .agents/ to be removed")
+	}
+
+	// 3. Second call is idempotent (changed=false)
+	res3, isErr, rawText := callMigrate(3, map[string]any{})
+	if isErr {
+		t.Fatalf("second zenit_migrate_agent failed: %s", rawText)
+	}
+	if res3.Changed {
+		t.Fatalf("expected idempotent second migration with Changed=false, got: %+v", res3)
+	}
+
+	_ = inWriter.Close()
+	select {
+	case err := <-serveErrCh:
+		if err != nil {
+			t.Fatalf("ServeStdio returned error on EOF: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ServeStdio did not exit after closing stdin pipe")
 	}
 }
 

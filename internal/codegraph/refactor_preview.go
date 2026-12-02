@@ -98,7 +98,7 @@ func PreviewSymbolRefactor(g *CodeGraphSummary, idx *GraphIndex, rootPath, symbo
 	newNameFiles := make(map[string]bool)
 
 	checkNewName := targetName != "" && targetName != sym
-	canReadDisk := cleanRoot != "" && !config.IsProtectedClaudePath(cleanRoot)
+	canReadDisk := cleanRoot != "" && !isProtectedCodegraphPath(cleanRoot)
 
 	if canReadDisk {
 		for _, rel := range filePaths {
@@ -674,11 +674,11 @@ func refactorNormalizeRelPath(p string) string {
 }
 
 func refactorIsProtectedPath(relSlash string) bool {
-	if config.IsProtectedClaudePath(relSlash) {
+	if config.IsProtectedPath(relSlash) {
 		return true
 	}
 	for _, seg := range strings.Split(relSlash, "/") {
-		if config.IsProtectedClaudePath(seg) {
+		if config.IsProtectedPath(seg) {
 			return true
 		}
 	}

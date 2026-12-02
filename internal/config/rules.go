@@ -20,7 +20,7 @@ type RuleItem struct {
 }
 
 // PolicyConfig defines configurable guardrails and rules per workspace.
-// ProtectClaudeFiles and EnforceSPOC are hard invariants and are always forced true.
+// EnforceSPOC is a hard invariant and is always forced true.
 type PolicyConfig struct {
 	ProtectClaudeFiles     bool       `json:"protectClaudeFiles"`
 	EnforceSPOC            bool       `json:"enforceSpoc"`
@@ -34,7 +34,7 @@ type PolicyConfig struct {
 	CustomRules            []RuleItem `json:"customRules"`
 }
 
-// RuleFile represents a markdown rule file inside .agents/rules/.
+// RuleFile represents a markdown rule file inside .agent/rules/.
 type RuleFile struct {
 	Name      string `json:"name"`
 	Path      string `json:"path"`
@@ -45,14 +45,14 @@ type RuleFile struct {
 // DefaultPolicy returns safe, sensible workspace guardrails.
 func DefaultPolicy() PolicyConfig {
 	return PolicyConfig{
-		ProtectClaudeFiles:     true,
+		ProtectClaudeFiles:     false,
 		EnforceSPOC:            true,
 		ResponseLanguage:       "de",
 		CommitStyle:            "conventional",
 		RequireTestsBeforeDone: true,
 		RequireHandoffUpdate:   true,
 		AllowDirectPush:        false,
-		ProtectedPaths:         []string{".claude/", "CLAUDE.md", ".env", ".access_token"},
+		ProtectedPaths:         []string{".env", ".env.*", ".access_token"},
 		BlockedCommands:        []string{"rm -rf /", "git push --force", "git reset --hard origin"},
 		CustomRules:            []RuleItem{},
 	}
@@ -60,8 +60,7 @@ func DefaultPolicy() PolicyConfig {
 
 // NormalizePolicy enforces hard security invariants and fills missing defaults.
 func NormalizePolicy(p PolicyConfig) PolicyConfig {
-	// Hard non-negotiable invariants
-	p.ProtectClaudeFiles = true
+	// Hard non-negotiable invariant
 	p.EnforceSPOC = true
 
 	if p.ResponseLanguage != "en" {
@@ -71,8 +70,8 @@ func NormalizePolicy(p PolicyConfig) PolicyConfig {
 		p.CommitStyle = "conventional"
 	}
 
-	// Ensure .claude/ and CLAUDE.md are always listed in protected paths
-	p.ProtectedPaths = ensureUniqueStrings(p.ProtectedPaths, ".claude/", "CLAUDE.md")
+	// Ensure .env and .access_token always remain protected
+	p.ProtectedPaths = ensureUniqueStrings(p.ProtectedPaths, ".env", ".access_token")
 	p.BlockedCommands = cleanStringList(p.BlockedCommands)
 
 	if p.CustomRules == nil {
@@ -170,7 +169,7 @@ func RenderPolicyPromptBlock(p PolicyConfig) string {
 	var sb strings.Builder
 	sb.WriteString("[Zenit Ops Workspace-Regeln & Policies]\n")
 	sb.WriteString("- HARD INVARIANT (Single-Point-of-Contact): Subagents kommunizieren NIEMALS direkt mit dem Nutzer — alle Rückfragen laufen über den Master-Orchestrator.\n")
-	sb.WriteString("- HARD INVARIANT (Claude-Schutz): .claude/, CLAUDE.md und bestehende Claude-Skripte dürfen NIEMALS überschrieben oder gelöscht werden.\n")
+	sb.WriteString("- HARD INVARIANT (Geheimnis- & Pfad-Schutz): Geschützte Dateien (.env, .access_token, .git/, private Keys sowie konfigurierte ProtectedPaths) dürfen NIEMALS verändert oder im Klartext ausgegeben werden.\n")
 
 	if p.ResponseLanguage == "en" {
 		sb.WriteString("- Sprache: Antworte und dokumentiere präzise auf Englisch.\n")
@@ -208,10 +207,14 @@ func RenderPolicyPromptBlock(p PolicyConfig) string {
 	return sb.String()
 }
 
-// SyncPolicyRuleFile writes the active structured policy into .agents/rules/10-zenit-ops-policies.md
-// whenever .agents/rules exists (never touching .claude/ or CLAUDE.md).
+// SyncPolicyRuleFile writes the active structured policy into .agent/rules/10-zenit-ops-policies.md
+// whenever .agent/rules exists. Automatically migrates legacy .agents/ directories if present.
 func SyncPolicyRuleFile(workspacePath string, p PolicyConfig) error {
-	rulesDir := filepath.Join(workspacePath, ".agents", "rules")
+	if IsProtectedPath(workspacePath) {
+		return ErrProtectedPath
+	}
+	EnsureAgentDirMigrated(workspacePath)
+	rulesDir := filepath.Join(workspacePath, AgentDirName, "rules")
 	if _, err := os.Stat(rulesDir); err != nil {
 		// Only auto-sync if harness rules directory exists
 		return nil
@@ -223,9 +226,13 @@ func SyncPolicyRuleFile(workspacePath string, p PolicyConfig) error {
 	return os.WriteFile(filepath.Join(rulesDir, "10-zenit-ops-policies.md"), []byte(sb.String()), 0o644)
 }
 
-// ListRuleFiles returns all markdown rule files in .agents/rules/.
+// ListRuleFiles returns all markdown rule files in .agent/rules/.
 func ListRuleFiles(workspacePath string) ([]RuleFile, error) {
-	dir := filepath.Join(workspacePath, ".agents", "rules")
+	if IsProtectedPath(workspacePath) {
+		return []RuleFile{}, nil
+	}
+	EnsureAgentDirMigrated(workspacePath)
+	dir := filepath.Join(workspacePath, AgentDirName, "rules")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -238,7 +245,7 @@ func ListRuleFiles(workspacePath string) ([]RuleFile, error) {
 		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
 			continue
 		}
-		if IsProtectedClaudePath(e.Name()) {
+		if IsProtectedPath(e.Name()) {
 			continue
 		}
 		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
@@ -247,7 +254,7 @@ func ListRuleFiles(workspacePath string) ([]RuleFile, error) {
 		}
 		out = append(out, RuleFile{
 			Name:      e.Name(),
-			Path:      filepath.ToSlash(filepath.Join(".agents", "rules", e.Name())),
+			Path:      filepath.ToSlash(filepath.Join(AgentDirName, "rules", e.Name())),
 			Content:   string(raw),
 			Protected: e.Name() == "00-single-point-of-contact.md",
 		})
@@ -259,7 +266,7 @@ func ListRuleFiles(workspacePath string) ([]RuleFile, error) {
 	return out, nil
 }
 
-// SaveRuleFile creates or updates a markdown rule file inside .agents/rules/.
+// SaveRuleFile creates or updates a markdown rule file inside .agent/rules/.
 func SaveRuleFile(workspacePath, fileName, content string) error {
 	base := filepath.Base(strings.TrimSpace(fileName))
 	if base == "" || base == "." || base == "/" || strings.Contains(base, "..") {
@@ -268,23 +275,25 @@ func SaveRuleFile(workspacePath, fileName, content string) error {
 	if !strings.HasSuffix(strings.ToLower(base), ".md") {
 		base += ".md"
 	}
-	if IsProtectedClaudePath(base) {
+	if IsProtectedPath(workspacePath) || IsProtectedPath(base) {
 		return ErrProtectedPath
 	}
-	dir := filepath.Join(workspacePath, ".agents", "rules")
+	EnsureAgentDirMigrated(workspacePath)
+	dir := filepath.Join(workspacePath, AgentDirName, "rules")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, base), []byte(content), 0o644)
 }
 
-// DeleteRuleFile removes a custom rule file from .agents/rules/, protecting core rule 00.
+// DeleteRuleFile removes a custom rule file from .agent/rules/, protecting core rule 00.
 func DeleteRuleFile(workspacePath, fileName string) error {
 	base := filepath.Base(strings.TrimSpace(fileName))
-	if base == "00-single-point-of-contact.md" || IsProtectedClaudePath(base) {
+	if base == "00-single-point-of-contact.md" || IsProtectedPath(workspacePath) || IsProtectedPath(base) {
 		return errors.New("diese Kern-Regeldatei ist geschützt und kann nicht gelöscht werden")
 	}
-	full := filepath.Join(workspacePath, ".agents", "rules", base)
+	EnsureAgentDirMigrated(workspacePath)
+	full := filepath.Join(workspacePath, AgentDirName, "rules", base)
 	err := os.Remove(full)
 	if errors.Is(err, os.ErrNotExist) {
 		return errors.New("Regeldatei nicht gefunden")

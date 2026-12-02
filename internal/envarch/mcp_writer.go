@@ -46,12 +46,12 @@ func AvailableClientTargets(workspacePath, userHome string) []MCPClientTarget {
 	targets := []MCPClientTarget{
 		{
 			ID:          "agents",
-			Label:       "Zenit Ops (.agents)",
+			Label:       "Zenit Ops (.agent)",
 			Scope:       "workspace",
-			ConfigPath:  joinWorkspace(".agents", "mcp.json"),
+			ConfigPath:  joinWorkspace(".agent", "mcp.json"),
 			Format:      "json",
 			SafeDefault: true,
-			Description: "Kanonisches Zenit-Ops Workspace-MCP-Manifest (.agents/mcp.json)",
+			Description: "Kanonisches Zenit-Ops Workspace-MCP-Manifest (.agent/mcp.json)",
 		},
 		{
 			ID:          "cursor",
@@ -78,7 +78,7 @@ func AvailableClientTargets(workspacePath, userHome string) []MCPClientTarget {
 			ConfigPath:  joinWorkspace(".mcp.json"),
 			Format:      "json",
 			SafeDefault: false,
-			Description: "Standard-Projekt-Root .mcp.json (mcpServers; berührt niemals .claude/ oder CLAUDE.md)",
+			Description: "Standard-Projekt-Root .mcp.json (mcpServers)",
 		},
 		{
 			ID:          "antigravity",
@@ -200,6 +200,22 @@ func PlanMCPConfigs(workspacePath, userHome string, targetClientIDs []string, mc
 // Existing user-scope files receive a one-time <path>.zenit-bak backup before merging,
 // and all writes are performed atomically via temporary file + os.Rename.
 func WriteMCPConfigs(workspacePath, userHome string, targetClientIDs []string, mcps []MCPServerSpec, dryRun bool) ([]PlannedFile, []string, error) {
+	wsPath := strings.TrimSpace(workspacePath)
+	requestedIDs := mcpNormalizeClientIDs(targetClientIDs)
+
+	if !dryRun && wsPath != "" && !mcpIsProtectedPath(wsPath) {
+		protectedTarget := false
+		for _, id := range requestedIDs {
+			if mcpIsProtectedClientID(id) {
+				protectedTarget = true
+				break
+			}
+		}
+		if !protectedTarget {
+			config.EnsureAgentDirMigrated(wsPath)
+		}
+	}
+
 	planned, err := PlanMCPConfigs(workspacePath, userHome, targetClientIDs, mcps)
 	if err != nil {
 		return nil, nil, err
@@ -208,9 +224,7 @@ func WriteMCPConfigs(workspacePath, userHome string, targetClientIDs []string, m
 		return planned, nil, nil
 	}
 
-	wsPath := strings.TrimSpace(workspacePath)
 	home := mcpResolveUserHome(userHome)
-	requestedIDs := mcpNormalizeClientIDs(targetClientIDs)
 
 	targets := AvailableClientTargets(wsPath, home)
 	targetByID := make(map[string]MCPClientTarget, len(targets))
@@ -281,6 +295,9 @@ func mcpNormalizeClientIDs(ids []string) []string {
 	seen := make(map[string]bool, len(ids))
 	for _, raw := range ids {
 		id := strings.ToLower(strings.TrimSpace(raw))
+		if id == "agent" {
+			id = "agents"
+		}
 		if id == "" || seen[id] {
 			continue
 		}
@@ -319,7 +336,7 @@ func mcpNormalizeSpecs(mcps []MCPServerSpec) ([]MCPServerSpec, error) {
 }
 
 func mcpIsProtectedClientID(clientID string) bool {
-	if config.IsProtectedClaudePath(clientID) {
+	if config.IsProtectedPath(clientID) {
 		return true
 	}
 	switch clientID {
@@ -331,11 +348,7 @@ func mcpIsProtectedClientID(clientID string) bool {
 }
 
 func mcpIsProtectedPath(p string) bool {
-	if config.IsProtectedClaudePath(p) {
-		return true
-	}
-	clean := strings.ToLower(filepath.ToSlash(filepath.Clean(strings.TrimSpace(p))))
-	return strings.HasSuffix(clean, "/.claude")
+	return config.IsProtectedPath(p)
 }
 
 func mcpFileExists(p string) bool {

@@ -140,9 +140,13 @@ func runInitAI(args []string, stdout, stderr io.Writer, dataDir string) int {
 			return 2
 		}
 	}
-	for _, c := range clients {
+	for i, c := range clients {
+		if c == "agent" {
+			clients[i] = "agents"
+			c = "agents"
+		}
 		if isProtectedClientName(c) {
-			fmt.Fprintf(stderr, "Fehler: Ziel-Client %q ist gesperrt – .claude/ und CLAUDE.md sind strikt geschützt.\n", c)
+			fmt.Fprintf(stderr, "Fehler: Ziel-Client %q ist gesperrt – geschützter Ziel-Client.\n", c)
 			return 2
 		}
 		if !validInitAIClients[c] {
@@ -190,7 +194,7 @@ func runInitAI(args []string, stdout, stderr io.Writer, dataDir string) int {
 
 	contextFiles, createdCtx, updatedCtx, skippedCtx, err := envarch.WriteContextArtifacts(profile, selectedMCPs, dryRun)
 	if err != nil {
-		fmt.Fprintf(stderr, "Fehler beim Generieren der .agents/-Kontextartefakte: %v\n", err)
+		fmt.Fprintf(stderr, "Fehler beim Generieren der .agent/-Kontextartefakte: %v\n", err)
 		return 1
 	}
 
@@ -273,8 +277,8 @@ func runInitAI(args []string, stdout, stderr io.Writer, dataDir string) int {
 	if dryRun {
 		fmt.Fprintln(stdout, "\nGeplante Code-Graph- & Optimierungs-Artefakte:")
 		fmt.Fprintln(stdout, "  + .zenit-graph/graph.json & .zenit-graph/GRAPH_REPORT.md")
-		if _, statErr := os.Stat(filepath.Join(absPath, ".agents", "memory.md")); os.IsNotExist(statErr) {
-			fmt.Fprintln(stdout, "  + .agents/memory.md")
+		if _, statErr := os.Stat(filepath.Join(absPath, ".agent", "memory.md")); os.IsNotExist(statErr) {
+			fmt.Fprintln(stdout, "  + .agent/memory.md")
 		}
 		if installHook {
 			fmt.Fprintln(stdout, "  + .zenit-graph/refresh-hook.sh & .git/hooks/post-commit")
@@ -293,7 +297,7 @@ func runInitAI(args []string, stdout, stderr io.Writer, dataDir string) int {
 			beforeAudit.Score, beforeAudit.Grade, optRes.Audit.Score, optRes.Audit.Grade)
 	}
 
-	fmt.Fprintln(stdout, "Claude-Schutz:     .claude/ und CLAUDE.md blieben strikt geschützt und unverändert.")
+	fmt.Fprintln(stdout, "Agent-Layout:      .agent/ (sensible Pfade .git/, .env, Keys bleiben geschützt)")
 	return 0
 }
 
@@ -338,7 +342,7 @@ func dedupeLowerStrings(items []string) []string {
 }
 
 func isProtectedClientName(client string) bool {
-	if config.IsProtectedClaudePath(client) {
+	if config.IsProtectedPath(client) {
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(client)) {

@@ -299,7 +299,7 @@ func buildAPIStudioDebugPrompt(
 		b.WriteString("2. **Root Cause beheben**: Lokalisiere den zuständigen Handler im Code und behebe die eigentliche Ursache sauber ohne Workarounds.\n")
 	}
 	b.WriteString("3. **Live-Verifikation**: Teste den behobenen Endpunkt abschließend erneut per `zenit_api_request` (sowie passenden Unit-/Integrationstests), um Statuscode und Payload zu bestätigen.\n")
-	b.WriteString("4. **Striktes Schutzgebot**: Bearbeite, erstelle oder lösche **NIEMALS** Dateien in `.claude/` oder die Datei `CLAUDE.md`.\n")
+	b.WriteString("4. **Striktes Schutzgebot**: Bearbeite, erstelle oder lösche **NIEMALS** geschützte Pfade (`.git/`, `.env`, `.access_token`, private Schlüssel) und halte `.agent/` konsistent.\n")
 	b.WriteString("5. Fasse Ursache, Änderung und Verifikation knapp auf Deutsch zusammen.\n")
 
 	return b.String()

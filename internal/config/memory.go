@@ -22,7 +22,7 @@ const (
 
 var memoryMu sync.Mutex
 
-// WorkspaceMemory represents the curated per-workspace memory stored in .agents/memory.md.
+// WorkspaceMemory represents the curated per-workspace memory stored in .agent/memory.md.
 type WorkspaceMemory struct {
 	WorkspaceID string `json:"workspaceId"`
 	Path        string `json:"path"`
@@ -30,16 +30,16 @@ type WorkspaceMemory struct {
 	Exists      bool   `json:"exists"`
 }
 
-// MemoryFilePath returns the canonical project memory file path (<workspacePath>/.agents/memory.md).
+// MemoryFilePath returns the canonical project memory file path (<workspacePath>/.agent/memory.md).
 func MemoryFilePath(workspacePath string) string {
 	clean := strings.TrimSpace(workspacePath)
 	if clean == "" {
 		return ""
 	}
-	return filepath.Join(clean, ".agents", "memory.md")
+	return filepath.Join(clean, AgentDirName, "memory.md")
 }
 
-// ReadMemory reads <workspacePath>/.agents/memory.md without ever touching .claude/ or CLAUDE.md.
+// ReadMemory reads <workspacePath>/.agent/memory.md, automatically migrating legacy .agents/ if present.
 func ReadMemory(workspaceID, workspacePath string) WorkspaceMemory {
 	path := MemoryFilePath(workspacePath)
 	mem := WorkspaceMemory{
@@ -48,9 +48,10 @@ func ReadMemory(workspaceID, workspacePath string) WorkspaceMemory {
 		Content:     "",
 		Exists:      false,
 	}
-	if path == "" || IsProtectedClaudePath(workspacePath) || IsProtectedClaudePath(path) {
+	if path == "" || IsProtectedPath(workspacePath) || IsProtectedPath(path) {
 		return mem
 	}
+	EnsureAgentDirMigrated(workspacePath)
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return mem
@@ -60,7 +61,7 @@ func ReadMemory(workspaceID, workspacePath string) WorkspaceMemory {
 	return mem
 }
 
-// WriteMemory writes <workspacePath>/.agents/memory.md atomically, creating .agents/ if missing.
+// WriteMemory writes <workspacePath>/.agent/memory.md atomically, creating .agent/ if missing.
 func WriteMemory(workspaceID, workspacePath, content string) (WorkspaceMemory, error) {
 	path, err := validateMemoryTarget(workspacePath)
 	if err != nil {
@@ -69,6 +70,8 @@ func WriteMemory(workspaceID, workspacePath, content string) (WorkspaceMemory, e
 
 	memoryMu.Lock()
 	defer memoryMu.Unlock()
+
+	EnsureAgentDirMigrated(workspacePath)
 
 	if err := writeMemoryFileAtomic(path, content); err != nil {
 		return WorkspaceMemory{}, err
@@ -81,7 +84,7 @@ func WriteMemory(workspaceID, workspacePath, content string) (WorkspaceMemory, e
 	}, nil
 }
 
-// AppendMemoryEntry appends a dated bullet entry to <workspacePath>/.agents/memory.md,
+// AppendMemoryEntry appends a dated bullet entry to <workspacePath>/.agent/memory.md,
 // initializing a template header if the file does not yet exist or is empty.
 func AppendMemoryEntry(workspaceID, workspacePath, category, entry string) (WorkspaceMemory, error) {
 	path, err := validateMemoryTarget(workspacePath)
@@ -98,6 +101,8 @@ func AppendMemoryEntry(workspaceID, workspacePath, category, entry string) (Work
 
 	memoryMu.Lock()
 	defer memoryMu.Unlock()
+
+	EnsureAgentDirMigrated(workspacePath)
 
 	var existing string
 	if raw, readErr := os.ReadFile(path); readErr == nil {
@@ -131,7 +136,7 @@ func AppendMemoryEntry(workspaceID, workspacePath, category, entry string) (Work
 	}, nil
 }
 
-// RenderMemoryPromptBlock returns a compact prompt block for .agents/memory.md capped at 2500 characters,
+// RenderMemoryPromptBlock returns a compact prompt block for .agent/memory.md capped at 2500 characters,
 // or an empty string if the memory file does not exist or has no content.
 func RenderMemoryPromptBlock(workspacePath string) string {
 	mem := ReadMemory("", workspacePath)
@@ -140,7 +145,7 @@ func RenderMemoryPromptBlock(workspacePath string) string {
 		return ""
 	}
 
-	const header = "## Projekt-Gedächtnis (.agents/memory.md)\n"
+	const header = "## Projekt-Gedächtnis (.agent/memory.md)\n"
 	const suffix = "\n"
 	const ellipsis = "\n... (gekürzt)\n"
 
@@ -163,7 +168,7 @@ func validateMemoryTarget(workspacePath string) (string, error) {
 		return "", errors.New("workspace path is required")
 	}
 	path := MemoryFilePath(clean)
-	if IsProtectedClaudePath(clean) || IsProtectedClaudePath(path) {
+	if IsProtectedPath(clean) || IsProtectedPath(path) {
 		return "", ErrProtectedPath
 	}
 	return path, nil
@@ -172,7 +177,7 @@ func validateMemoryTarget(workspacePath string) (string, error) {
 func writeMemoryFileAtomic(path, content string) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create .agents dir: %w", err)
+		return fmt.Errorf("create %s dir: %w", AgentDirName, err)
 	}
 
 	tmp, err := os.CreateTemp(dir, ".memory-*.tmp")

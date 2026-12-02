@@ -37,7 +37,7 @@ type CommunityReport struct {
 	Summary        string           `json:"summary"`
 }
 
-// ArchRule defines a declarative architectural boundary or structural quality rule (stored in .agents/arch-rules.json).
+// ArchRule defines a declarative architectural boundary or structural quality rule (stored in .agent/arch-rules.json).
 type ArchRule struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
@@ -51,7 +51,7 @@ type ArchRule struct {
 	Enabled     bool     `json:"enabled"`
 }
 
-// ArchRuleFile is the persisted JSON schema for .agents/arch-rules.json.
+// ArchRuleFile is the persisted JSON schema for .agent/arch-rules.json.
 type ArchRuleFile struct {
 	Version string     `json:"version"`
 	Rules   []ArchRule `json:"rules"`

@@ -273,8 +273,8 @@ func TestGraphV2AnalyticsImpactAndPackerHandlers(t *testing.T) {
 	if pack.PromptMarkdown == "" {
 		t.Fatalf("expected non-empty promptMarkdown")
 	}
-	if strings.Contains(pack.PromptMarkdown, "CLAUDE.md") || strings.Contains(pack.PromptMarkdown, ".claude/") {
-		t.Fatalf("context pack must never leak protected Claude files:\n%s", pack.PromptMarkdown)
+	if strings.Contains(pack.PromptMarkdown, ".env") || strings.Contains(pack.PromptMarkdown, ".git/") {
+		t.Fatalf("context pack must never leak protected secret/system files:\n%s", pack.PromptMarkdown)
 	}
 
 	// 5. GET /api/workspaces/{id}/graph/symbol?q=...
@@ -318,8 +318,9 @@ func TestGraphV2AnalyticsImpactAndPackerHandlers(t *testing.T) {
 		"orders-client.ts",
 		"zenit_graph_analytics",
 		"zenit_graph_diff_impact",
-		".claude/",
-		"CLAUDE.md",
+		".git/",
+		".env",
+		".agent/",
 		"Zyklen in web/ auflösen",
 	} {
 		if !strings.Contains(refactorResp.Job.Prompt, needle) {
@@ -479,3 +480,50 @@ func main() {
 		t.Fatalf("expected loadInvoices symbol in frontend layer, got %+v", frontSym)
 	}
 }
+
+func TestGraphV2ProtectedPathRejected(t *testing.T) {
+	env := newIntegrationEnv(t, "graphv2-guard")
+	fix := createGraphV2GitFixtureRepo(t, "protected")
+	defer fix.assertClaudeUntouched(t)
+
+	ws := addGraphV2Workspace(t, env, "graphv2-protected", fix.repoDir)
+
+	// Verify .agent/ layer works cleanly (vendor-neutral standard is NOT blocked).
+	agentDir := filepath.Join(fix.repoDir, ".agent")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		t.Fatalf("mkdir .agent: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "notes.md"), []byte("# Agent Notes\n"), 0o644); err != nil {
+		t.Fatalf("write .agent/notes.md: %v", err)
+	}
+	env.doJSON(t, http.MethodPut, "/api/workspaces/"+ws.ID+"/layers", map[string]any{
+		"layers": []config.LayerConfig{
+			{ID: "agentdir", Name: "Agent Dir", Role: "other", Path: agentDir},
+		},
+	}, http.StatusOK)
+	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/analytics?layer=agentdir", nil, http.StatusOK)
+
+	// Protected .git/hooks layer path must be rejected with 403 Forbidden (both on PUT /layers and on all v2 endpoints).
+	protectedDir := filepath.Join(fix.repoDir, ".git", "hooks")
+	if err := os.MkdirAll(protectedDir, 0o755); err != nil {
+		t.Fatalf("mkdir .git/hooks: %v", err)
+	}
+	injectProtectedLayerForTest(t, env, ws.ID, config.LayerConfig{
+		ID:   "secret",
+		Name: "Protected Git Hooks",
+		Role: "other",
+		Path: protectedDir,
+	})
+
+	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/analytics?layer=secret", nil, http.StatusForbidden)
+	env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/graph/impact", map[string]any{
+		"layer": "secret",
+		"files": []string{"pre-commit"},
+	}, http.StatusForbidden)
+	env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/graph/context-pack", map[string]any{
+		"layer": "secret",
+		"task":  "Inspect hooks",
+	}, http.StatusForbidden)
+	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/symbol?layer=secret&q=main", nil, http.StatusForbidden)
+}
+

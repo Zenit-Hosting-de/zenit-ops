@@ -1631,9 +1631,9 @@ const TAB_OPTIONS: readonly ZSegmentOption[] = [
               <!-- 1-Click Optimizer Controls -->
               <z-panel title="1-Klick AI-Repo-Optimierung" headingLevel="2">
                 <div class="z-stack">
-                  <z-alert status="info" title="Sicher &amp; nicht-destruktiv" icon="verified_user">
-                    Fehlende Dateien (.agentsignore, Handoff-Struktur, Contracts-/Agents-Map, Knowledge Graph) werden sauber ergänzt.
-                    <strong>.claude/ und CLAUDE.md bleiben zu 100&nbsp;% geschützt</strong> und werden niemals überschrieben.
+                  <z-alert status="info" title="Generischer .agent/-Standard · Sicher &amp; nicht-destruktiv" icon="verified_user">
+                    Fehlende Dateien (.agentignore, .agent/-Struktur, Contracts-/Agents-Map, Knowledge Graph) werden sauber ergänzt.
+                    Bestehende Konfigurationen sowie <strong>.env und .git/</strong> bleiben strikt geschützt und werden niemals überschrieben.
                   </z-alert>
 
                   <div class="gh-hub-head">
@@ -2969,7 +2969,7 @@ export class GraphComponent {
       case 'handoff':
         return 'Handoff-System';
       case 'ignore':
-        return '.agentsignore';
+        return '.agentignore';
       case 'contracts':
         return 'Contracts & Map';
       case 'hooks':

@@ -299,9 +299,9 @@ func TestV12EnvVaultHandlers(t *testing.T) {
 		t.Fatalf("unexpected OPENAI_API_KEY entry: %+v", *openAI)
 	}
 
-	// 5. Protected .claude/ path must return 403 Forbidden
+	// 5. Protected .git/ path must return 403 Forbidden
 	env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/env/set", map[string]any{
-		"targetFile": ".claude/settings.json",
+		"targetFile": ".git/config",
 		"key":        "OPENAI_API_KEY",
 		"value":      "nope",
 	}, http.StatusForbidden)
@@ -411,8 +411,8 @@ func TestV12MCPProbeAndPlaygroundHandlers(t *testing.T) {
 	if !zenitRes.OK {
 		t.Fatalf("expected zenit-ops probe ok=true, got error=%q (%+v)", zenitRes.Error, *zenitRes)
 	}
-	if zenitRes.ToolCount != 48 {
-		t.Fatalf("expected zenit-ops toolCount == 48, got %d (tools=%v)", zenitRes.ToolCount, zenitRes.Tools)
+	if zenitRes.ToolCount != 49 {
+		t.Fatalf("expected zenit-ops toolCount == 49, got %d (tools=%v)", zenitRes.ToolCount, zenitRes.Tools)
 	}
 
 	// 2. Direct MCP Playground tool call: zenit_env_check

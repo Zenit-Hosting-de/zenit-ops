@@ -438,8 +438,8 @@ func (s *Store) ImportEntries(workspaceID string, entries []Entry) int {
 	return added
 }
 
-// SyncToMarkdown regenerates <workspacePath>/.agents/memory.md cleanly from all structured entries,
-// strictly respecting config.IsProtectedClaudePath so .claude/ and CLAUDE.md are never touched.
+// SyncToMarkdown regenerates <workspacePath>/.agent/memory.md cleanly from all structured entries,
+// strictly respecting config.IsProtectedPath so protected system/secret paths are never touched.
 func (s *Store) SyncToMarkdown(workspaceID, workspacePath string) error {
 	wsID, err := validateWorkspaceID(workspaceID)
 	if err != nil {
@@ -450,9 +450,10 @@ func (s *Store) SyncToMarkdown(workspaceID, workspacePath string) error {
 		return errors.New("workspace path is required")
 	}
 	target := config.MemoryFilePath(cleanPath)
-	if config.IsProtectedClaudePath(cleanPath) || config.IsProtectedClaudePath(target) {
+	if config.IsProtectedPath(cleanPath) || config.IsProtectedPath(target) {
 		return config.ErrProtectedPath
 	}
+	_ = config.EnsureAgentDirMigrated(cleanPath)
 
 	entries := s.List(wsID, "")
 	md := renderMarkdownDocument(entries)

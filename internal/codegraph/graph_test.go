@@ -104,9 +104,9 @@ export class ItemsComponent {
 HTTP endpoints live in [HTTP Server](../internal/server/http.go).
 Frontend calls are handled by ` + "`api.service.ts`" + `.
 `,
-		// Protected Claude files that MUST never be indexed or modified
-		"CLAUDE.md":            "# Private Claude Instructions\nDO NOT TOUCH\n",
-		".claude/settings.json": `{"secret": "keep-intact"}` + "\n",
+		// Protected files that MUST never be indexed or modified
+		".env":          "SECRET_TOKEN=keep-intact\n",
+		".access_token": "do-not-touch-token\n",
 		// Noise files that MUST be skipped
 		"node_modules/leftpad/index.js": "export const pad = () => {};\n",
 		"package-lock.json":             `{"name": "demo", "lockfileVersion": 3}` + "\n",
@@ -156,8 +156,8 @@ func TestBuildGraphAndArtifacts(t *testing.T) {
 	nodeByID := make(map[string]GraphNode, len(g.Nodes))
 	for _, n := range g.Nodes {
 		nodeByID[n.ID] = n
-		if config.IsProtectedClaudePath(n.ID) || config.IsProtectedClaudePath(n.File) {
-			t.Fatalf("protected Claude path leaked into graph: %+v", n)
+		if config.IsProtectedPath(n.ID) || config.IsProtectedPath(n.File) {
+			t.Fatalf("protected path leaked into graph: %+v", n)
 		}
 		if strings.Contains(n.ID, "node_modules") || strings.Contains(n.ID, "package-lock.json") {
 			t.Fatalf("ignored noise file leaked into graph: %+v", n)
@@ -284,24 +284,24 @@ func TestAuditAndOptimizeRepo(t *testing.T) {
 		t.Fatalf("write existing post-commit: %v", err)
 	}
 
-	// Pre-create .agents/HANDOFF.md with custom content to ensure OptimizeRepo never overwrites it
+	// Pre-create .agent/HANDOFF.md with custom content to ensure OptimizeRepo never overwrites it
 	existingHandoff := "# Custom Handoff\nKeep this intact!\n"
-	handoffPath := filepath.Join(root, ".agents", "HANDOFF.md")
+	handoffPath := filepath.Join(root, ".agent", "HANDOFF.md")
 	if err := os.MkdirAll(filepath.Dir(handoffPath), 0o755); err != nil {
-		t.Fatalf("mkdir .agents: %v", err)
+		t.Fatalf("mkdir .agent: %v", err)
 	}
 	if err := os.WriteFile(handoffPath, []byte(existingHandoff), 0o644); err != nil {
 		t.Fatalf("write existing HANDOFF.md: %v", err)
 	}
 
-	// Record original protected Claude file contents
-	origClaudeMD, err := os.ReadFile(filepath.Join(root, "CLAUDE.md"))
+	// Record original protected file contents
+	origEnv, err := os.ReadFile(filepath.Join(root, ".env"))
 	if err != nil {
-		t.Fatalf("read CLAUDE.md: %v", err)
+		t.Fatalf("read .env: %v", err)
 	}
-	origClaudeSettings, err := os.ReadFile(filepath.Join(root, ".claude", "settings.json"))
+	origToken, err := os.ReadFile(filepath.Join(root, ".access_token"))
 	if err != nil {
-		t.Fatalf("read .claude/settings.json: %v", err)
+		t.Fatalf("read .access_token: %v", err)
 	}
 
 	// Initial audit should score 20 (only HANDOFF.md exists)
@@ -343,7 +343,7 @@ func TestAuditAndOptimizeRepo(t *testing.T) {
 	}
 
 	// Existing HANDOFF.md must be preserved and reported in Skipped
-	assertContains(t, opt.Skipped, ".agents/HANDOFF.md")
+	assertContains(t, opt.Skipped, ".agent/HANDOFF.md")
 	gotHandoff, err := os.ReadFile(handoffPath)
 	if err != nil || string(gotHandoff) != existingHandoff {
 		t.Fatalf("existing HANDOFF.md was modified! got %q", string(gotHandoff))
@@ -359,19 +359,19 @@ func TestAuditAndOptimizeRepo(t *testing.T) {
 		t.Fatalf("post-commit hook did not preserve existing content or add zenit-ops marker: %q", string(gotHook))
 	}
 
-	// Strictly verify .claude/ and CLAUDE.md were NEVER touched
-	afterClaudeMD, err := os.ReadFile(filepath.Join(root, "CLAUDE.md"))
-	if err != nil || string(afterClaudeMD) != string(origClaudeMD) {
-		t.Fatalf("CLAUDE.md was modified!")
+	// Strictly verify protected files (.env and .access_token) were NEVER touched
+	afterEnv, err := os.ReadFile(filepath.Join(root, ".env"))
+	if err != nil || string(afterEnv) != string(origEnv) {
+		t.Fatalf(".env was modified!")
 	}
-	afterClaudeSettings, err := os.ReadFile(filepath.Join(root, ".claude", "settings.json"))
-	if err != nil || string(afterClaudeSettings) != string(origClaudeSettings) {
-		t.Fatalf(".claude/settings.json was modified!")
+	afterToken, err := os.ReadFile(filepath.Join(root, ".access_token"))
+	if err != nil || string(afterToken) != string(origToken) {
+		t.Fatalf(".access_token was modified!")
 	}
 	for _, list := range [][]string{opt.Created, opt.Updated} {
 		for _, p := range list {
-			if config.IsProtectedClaudePath(p) {
-				t.Fatalf("protected Claude path reported as created/updated: %s", p)
+			if p != ".git/hooks/post-commit" && config.IsProtectedPath(p) {
+				t.Fatalf("protected path reported as created/updated: %s", p)
 			}
 		}
 	}
@@ -431,7 +431,7 @@ func assertHasEdge(t *testing.T, edges []GraphEdge, from, to, rel, conf string) 
 func TestMultiLanguageAndIgnoreSupport(t *testing.T) {
 	root := t.TempDir()
 	files := map[string]string{
-		".agentsignore": "generated/\n*.gen.py\n",
+		".agentignore": "generated/\n*.gen.py\n",
 		"pyapp/models.py": `class User:
     pass
 
@@ -481,7 +481,7 @@ components:
 	for _, n := range g.Nodes {
 		nodeByID[n.ID] = n
 		if strings.Contains(n.ID, "skip_me.py") || strings.Contains(n.ID, "noise.gen.py") {
-			t.Fatalf(".agentsignore file was not respected: %s", n.ID)
+			t.Fatalf(".agentignore file was not respected: %s", n.ID)
 		}
 	}
 
@@ -516,8 +516,8 @@ func TestBuildGraphOnZenitOpsRepo(t *testing.T) {
 			len(g.GodNodes), len(g.Subsystems))
 	}
 	for _, n := range g.Nodes {
-		if config.IsProtectedClaudePath(n.ID) || config.IsProtectedClaudePath(n.File) {
-			t.Fatalf("protected Claude path indexed in zenit-ops: %s", n.ID)
+		if config.IsProtectedPath(n.ID) || config.IsProtectedPath(n.File) {
+			t.Fatalf("protected path indexed in zenit-ops: %s", n.ID)
 		}
 	}
 }

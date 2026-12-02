@@ -226,7 +226,7 @@ Prüfschritte:
 1. Analysiere git status und git diff vollständig (keine ungeprüften Dateien oder Debug-Reste).
 2. Prüfe Korrektheit, Edge-Cases, Fehlerbehandlung, Concurrency/Race-Conditions und Ressourcen-Leaks.
 3. Prüfe Security-Aspekte: Input-Validierung, Path-Traversal, Command-Injection, Auth/Permissions, sensible Daten in Logs.
-4. Prüfe Einhaltung von CONTRACTS.md, AGENTS.md und geschützten Pfaden (.claude/ & CLAUDE.md unberührt).
+4. Prüfe Einhaltung von CONTRACTS.md, AGENTS.md, .agent/ und geschützten Pfaden (.git/, .env, Secrets unberührt).
 5. Führe Build und Tests (inkl. -race / Frontend-Build soweit vorhanden) aus.
 
 Liefere am Ende ein klares Urteil:

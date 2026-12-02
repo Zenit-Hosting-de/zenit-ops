@@ -22,7 +22,7 @@ import (
 
 const defaultDaemonPort = 3333
 
-// Run dispatches Zenit Ops CLI subcommands (doctor, graph, graph-impact, graph-health, graph-pack, graph-guard, graph-export, graph-history, graph-query, graph-contracts, graph-plan, graph-similar, graph-diff, graph-bench, graph-brief, optimize, init-ai, handoff, env-check, worktree, api-routes, audit, mcp, mcp-config, mcp-probe, help / --help-cli).
+// Run dispatches Zenit Ops CLI subcommands (doctor, graph, graph-impact, graph-health, graph-pack, graph-guard, graph-export, graph-history, graph-query, graph-contracts, graph-plan, graph-similar, graph-diff, graph-bench, graph-brief, optimize, init-ai, migrate-agent, handoff, env-check, worktree, api-routes, audit, mcp, mcp-config, mcp-probe, help / --help-cli).
 // If args is empty, starts with an unrecognized flag (-...), or uses an unknown subcommand,
 // Run returns (false, 0) so cmd/zenit-ops/main.go can fall through to standard flag parsing.
 func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (handled bool, exitCode int) {
@@ -76,6 +76,8 @@ func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (hand
 		return true, runOptimize(args[1:], stdout, stderr)
 	case "init-ai":
 		return true, runInitAI(args[1:], stdout, stderr, dataDir)
+	case "migrate-agent":
+		return true, runMigrateAgent(args[1:], stdout, stderr)
 	case "handoff":
 		return true, runHandoff(args[1:], stdout, stderr, dataDir)
 	case "env-check":
@@ -406,7 +408,7 @@ func runOptimize(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "  Code Graph:      %d Knoten, %d Kanten, %d Subsysteme\n",
 			res.Graph.NodeCount, res.Graph.EdgeCount, res.Graph.SubsystemCount)
 	}
-	fmt.Fprintln(stdout, "  Claude-Schutz:   .claude/ und CLAUDE.md blieben strikt geschützt und unverändert.")
+	fmt.Fprintln(stdout, "  Agent-Layout:    .agent/ (sensible Pfade .git/, .env, Keys bleiben geschützt)")
 	if res.Message != "" {
 		fmt.Fprintf(stdout, "  Status:          %s\n", res.Message)
 	}
@@ -516,7 +518,7 @@ func runHandoff(args []string, stdout, stderr io.Writer, dataDir string) int {
 		return 1
 	}
 
-	handoffFile := filepath.Join(absPath, ".agents", "HANDOFF.md")
+	handoffFile := filepath.Join(absPath, ".agent", "HANDOFF.md")
 	fmt.Fprintf(stdout, "Session-Handoff erstellt:\n")
 	fmt.Fprintf(stdout, "  Handoff-ID:      %s\n", rec.ID)
 	fmt.Fprintf(stdout, "  Titel:           %s\n", rec.Title)
@@ -674,10 +676,10 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       Aufgaben inkl. Token-Ersparnis (%%) und fertigem Prompt-Markdown.
 
   zenit-ops graph-guard [pfad] [--init] [--strict]
-      Prüft deklarative Architektur-Regeln (.agents/arch-rules.json oder Smart
+      Prüft deklarative Architektur-Regeln (.agent/arch-rules.json oder Smart
       Defaults) gegen den Code-Graph (Compliance-Score, Note, Verstöße). Mit
-      --init werden Standardregeln angelegt (.claude/ bleibt strikt geschützt);
-      mit --strict liefert ein Regelverstoß Exit-Code 1 (CI-Pipeline-ready).
+      --init werden Standardregeln angelegt; mit --strict liefert ein
+      Regelverstoß Exit-Code 1 (CI-Pipeline-ready).
 
   zenit-ops graph-export [pfad] [--format mermaid|dot|markdown] [--focus <node>]
       [--subsystem <name>] [--hops 2] [--max-nodes 50] [--cluster subsystem|community|none]
@@ -725,19 +727,24 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       Guardrails und Warnungen. Mit --write wird .zenit-graph/agent-brief.md erzeugt.
 
   zenit-ops optimize [pfad] [--hook]
-      Führt die nicht-destruktive 1-Klick AI-Repo-Optimierung aus, zeigt
-      Readiness-Score vorher/nachher und schützt .claude/ & CLAUDE.md strikt.
-      Mit --hook wird zusätzlich der post-commit Refresh-Hook installiert.
+      Führt die nicht-destruktive 1-Klick AI-Repo-Optimierung (.agent/) aus und
+      zeigt den Readiness-Score vorher/nachher. Mit --hook wird zusätzlich der
+      post-commit Refresh-Hook installiert.
 
   zenit-ops init-ai [pfad] [--stack <csv>] [--hint "..."] [--dev-url <url>]
       [--clients <csv>] [--mcps <csv>] [--hook] [--dry-run]
-      Erkennt den Projekt-Stack, generiert .agents/-Regeln, Subagents,
+      Erkennt den Projekt-Stack, generiert .agent/-Regeln, Subagents,
       Multi-Client MCP-Konfigurationen (Standard: agents,cursor) sowie den
-      Code Knowledge Graph und schützt .claude/ & CLAUDE.md strikt.
+      Code Knowledge Graph.
+
+  zenit-ops migrate-agent [pfad] [--dry-run] [--no-claude] [--keep-legacy] [--json]
+      Migriert Legacy-Agent-Ordner (.agents/, .agentsignore sowie optional
+      lesend .claude/ & CLAUDE.md) nicht-destruktiv in das kanonische
+      herstellerneutrale .agent/-Layout.
 
   zenit-ops handoff [pfad] [--title "..."] [--summary "..."]
       Sammelt Live-Git-Status & Code-Graph-Hotspots, speichert ein kompaktes
-      Session-Handoff und synchronisiert .agents/HANDOFF.md.
+      Session-Handoff und synchronisiert .agent/HANDOFF.md.
 
   zenit-ops env-check [pfad] [--sync]
       Prüft .env-Drift, benötigte MCP-Umgebungsvariablen, .gitignore-Schutz und
@@ -759,9 +766,9 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       Note (A–F), Kennzahlen sowie Findings mit CSS-Selektoren an.
 
   zenit-ops mcp [--workspace <pfad>]
-      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (48 Tools für
+      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (49 Tools für
       Code-Graph & Graph Intelligence v2/v3/v4/v5, Langzeit-Speicher, Handoffs,
-      Kanban, Browser-QA & Audit, API-Studio, KI-Umgebung, DevStack,
+      Kanban, Browser-QA & Audit, API-Studio, KI-Umgebung & Migration, DevStack,
       Git-Worktrees & Secret-Hygiene).
 
   zenit-ops mcp-config [pfad] [--client antigravity|claude-code|codex|gemini-cli|cursor]
@@ -809,7 +816,7 @@ func resolveExistingDir(raw string) (string, error) {
 		return "", fmt.Errorf("ungültiger Pfad %q: %w", raw, err)
 	}
 	clean := filepath.Clean(abs)
-	if config.IsProtectedClaudePath(clean) {
+	if config.IsProtectedPath(clean) {
 		return "", config.ErrProtectedPath
 	}
 	info, err := os.Stat(clean)

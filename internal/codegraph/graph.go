@@ -119,7 +119,7 @@ func BuildGraph(rootPath string) (*CodeGraphSummary, error) {
 			cleanRoot = abs
 		}
 	}
-	if config.IsProtectedClaudePath(cleanRoot) {
+	if isProtectedCodegraphPath(cleanRoot) {
 		return nil, config.ErrProtectedPath
 	}
 
@@ -569,12 +569,12 @@ func WriteArtifacts(rootPath string, g *CodeGraphSummary) (graphPath, reportPath
 	if cleanRoot == "" {
 		return "", "", errors.New("rootPath must not be empty")
 	}
-	if config.IsProtectedClaudePath(cleanRoot) {
+	if isProtectedCodegraphPath(cleanRoot) {
 		return "", "", config.ErrProtectedPath
 	}
 
 	dir := filepath.Join(cleanRoot, graphDirName)
-	if config.IsProtectedClaudePath(dir) {
+	if config.IsProtectedPath(dir) {
 		return "", "", config.ErrProtectedPath
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -621,7 +621,7 @@ func LoadOrBuild(rootPath string) (*CodeGraphSummary, error) {
 
 func loadGraphIfExists(rootPath string) (*CodeGraphSummary, error) {
 	cleanRoot := filepath.Clean(strings.TrimSpace(rootPath))
-	if cleanRoot == "" || config.IsProtectedClaudePath(cleanRoot) {
+	if cleanRoot == "" || isProtectedCodegraphPath(cleanRoot) {
 		return nil, os.ErrNotExist
 	}
 	graphPath := filepath.Join(cleanRoot, graphDirName, graphJSONName)
@@ -1577,10 +1577,31 @@ func truncateUTF8(s string, maxChars int) string {
 	return strings.TrimRight(cut, " \t\n") + suffix
 }
 
+// isProtectedCodegraphPath checks both full path and basename against config.IsProtectedPath
+// so directory roots ending directly with /.git (without trailing slash) are also rejected.
+func isProtectedCodegraphPath(p string) bool {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return false
+	}
+	if config.IsProtectedPath(trimmed) {
+		return true
+	}
+	base := filepath.Base(filepath.Clean(trimmed))
+	if base != "" && base != "." && base != "/" {
+		return config.IsProtectedPath(base)
+	}
+	return false
+}
+
 func writeFileAtomic(target string, data []byte, perm os.FileMode) error {
-	if config.IsProtectedClaudePath(target) {
+	if isProtectedCodegraphPath(target) {
 		return config.ErrProtectedPath
 	}
+	return writeFileAtomicRaw(target, data, perm)
+}
+
+func writeFileAtomicRaw(target string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(target)
 	tmp, err := os.CreateTemp(dir, ".zenit-tmp-*")
 	if err != nil {

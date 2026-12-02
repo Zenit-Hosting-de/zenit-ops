@@ -516,7 +516,7 @@ const EXPORT_MAX_NODES_OPTIONS: readonly number[] = [30, 50, 80];
                   (click)="saveArchRules()"
                 >
                   <z-icon name="save" size="sm" />
-                  Regeln in .agents/arch-rules.json speichern
+                  Regeln in .agent/arch-rules.json speichern
                 </button>
               </div>
 
@@ -549,7 +549,7 @@ const EXPORT_MAX_NODES_OPTIONS: readonly number[] = [30, 50, 80];
                 <div class="gv3-source-bar">
                   <div class="z-cluster">
                     <z-badge [status]="rep.source === 'project_file' ? 'success' : 'info'" [dot]="true">
-                      {{ rep.source === 'project_file' ? 'Projektdatei (.agents/arch-rules.json)' : 'Smart-Defaults (automatisch)' }}
+                      {{ rep.source === 'project_file' ? 'Projektdatei (.agent/arch-rules.json)' : 'Smart-Defaults (automatisch)' }}
                     </z-badge>
                     @if (rep.configPath) {
                       <span class="mono-sm z-muted">{{ rep.configPath }}</span>
@@ -758,7 +758,7 @@ const EXPORT_MAX_NODES_OPTIONS: readonly number[] = [30, 50, 80];
                     Regel zur Liste hinzufügen
                   </button>
                   <span class="caption z-muted">
-                    Nach Änderungen auf „Regeln in .agents/arch-rules.json speichern“ klicken, um dauerhaft zu übernehmen und neu zu prüfen.
+                    Nach Änderungen auf „Regeln in .agent/arch-rules.json speichern“ klicken, um dauerhaft zu übernehmen und neu zu prüfen.
                   </span>
                 </div>
               </div>
@@ -782,7 +782,7 @@ const EXPORT_MAX_NODES_OPTIONS: readonly number[] = [30, 50, 80];
 
               @if (editableRules().length === 0) {
                 <z-empty-state title="Keine Regeln konfiguriert">
-                  Füge oben eine neue Architektur-Regel hinzu und speichere sie in .agents/arch-rules.json.
+                  Füge oben eine neue Architektur-Regel hinzu und speichere sie in .agent/arch-rules.json.
                 </z-empty-state>
               } @else {
                 <div class="gv3-list">
@@ -1966,7 +1966,7 @@ export class GraphV3StudioComponent {
       this.editableRules.set((updated.rules ?? []).map((r) => ({ ...r })));
       this.rulesDirty.set(false);
       this.toast.success(
-        `Regeln in .agents/arch-rules.json gespeichert · Compliance ${updated.grade} (${updated.complianceScore}/100)`,
+        `Regeln in .agent/arch-rules.json gespeichert · Compliance ${updated.grade} (${updated.complianceScore}/100)`,
       );
     } catch (err: unknown) {
       const msg = this.extractError(err, 'Regeln konnten nicht gespeichert werden.');

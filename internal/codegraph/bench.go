@@ -49,7 +49,7 @@ func BenchmarkEngine(rootPath string) (GraphBenchmarkReport, error) {
 	if abs, err := filepath.Abs(cleanRoot); err == nil {
 		cleanRoot = filepath.Clean(abs)
 	}
-	if config.IsProtectedClaudePath(cleanRoot) {
+	if isProtectedCodegraphPath(cleanRoot) {
 		return report, config.ErrProtectedPath
 	}
 
@@ -324,7 +324,7 @@ func benchScanRepositoryWithCache(
 		name := d.Name()
 		lowerName := strings.ToLower(name)
 
-		if config.IsProtectedClaudePath(relSlash) || config.IsProtectedClaudePath(name) {
+		if config.IsProtectedPath(relSlash) || config.IsProtectedPath(name) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}

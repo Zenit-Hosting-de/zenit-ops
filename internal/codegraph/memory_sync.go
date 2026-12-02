@@ -60,7 +60,7 @@ func SyncGraphToMemory(
 	}
 	if effectiveRoot != "" {
 		effectiveRoot = filepath.Clean(effectiveRoot)
-		if config.IsProtectedClaudePath(effectiveRoot) {
+		if isProtectedCodegraphPath(effectiveRoot) {
 			return report, config.ErrProtectedPath
 		}
 	}

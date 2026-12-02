@@ -77,9 +77,7 @@ export class UserService {
 	}
 }
 `)
-	diffRefactorWriteFile(t, tmpDir, ".claude/secret.go", `package secret
-func HiddenClaudeFunc() {}
-`)
+	diffRefactorWriteFile(t, tmpDir, ".env", "API_SECRET=v1_secret\n")
 
 	diffRefactorRunGit(t, tmpDir, "add", ".")
 	diffRefactorRunGit(t, tmpDir, "commit", "-m", "v1 initial")
@@ -139,10 +137,7 @@ export function fetchProfile(id: string): string {
 	return '';
 }
 `)
-	diffRefactorWriteFile(t, tmpDir, ".claude/secret.go", `package secret
-func HiddenClaudeFunc() {}
-func HiddenClaudeFuncV2() {}
-`)
+	diffRefactorWriteFile(t, tmpDir, ".env", "API_SECRET=v2_secret\n")
 	diffRefactorWriteFile(t, tmpDir, "package-lock.json", `{"name":"demo","lockfileVersion":3}`)
 
 	diffRefactorRunGit(t, tmpDir, "add", "-A")
@@ -185,10 +180,10 @@ func ExtraHelper() int {
 		t.Fatalf("expected 5 changed files, got %d", report.ChangedFiles)
 	}
 
-	// Verify .claude/ and lockfiles were skipped
+	// Verify protected files (.env) and lockfiles were skipped
 	deltaByFile := make(map[string]ArchDiffFileDelta, len(report.FileDeltas))
 	for _, fd := range report.FileDeltas {
-		if strings.Contains(fd.File, ".claude") || strings.HasSuffix(fd.File, "package-lock.json") {
+		if fd.File == ".env" || strings.HasSuffix(fd.File, "package-lock.json") {
 			t.Fatalf("protected or lockfile leaked into FileDeltas: %s", fd.File)
 		}
 		deltaByFile[fd.File] = fd
@@ -379,8 +374,8 @@ func TestMyFunc(t *testing.T) {
 	}
 }
 `)
-	diffRefactorWriteFile(t, tmpDir, ".claude/notes.go", `package notes
-// MyFunc should never be scanned inside .claude/
+	diffRefactorWriteFile(t, tmpDir, ".git/notes.go", `package notes
+// MyFunc should never be scanned inside .git/
 func Note() { MyFunc(1) }
 `)
 
@@ -389,14 +384,14 @@ func Note() { MyFunc(1) }
 		t.Fatalf("BuildGraph failed: %v", err)
 	}
 
-	// Inject a synthetic .claude node to verify PreviewSymbolRefactor independently enforces protection.
+	// Inject a synthetic .git node to verify PreviewSymbolRefactor independently enforces protection.
 	g.Nodes = append(g.Nodes, GraphNode{
-		ID:        ".claude/notes.go",
+		ID:        ".git/notes.go",
 		Label:     "notes.go",
 		Kind:      "file",
 		Language:  "go",
-		File:      ".claude/notes.go",
-		Subsystem: ".claude",
+		File:      ".git/notes.go",
+		Subsystem: ".git",
 	})
 
 	preview := PreviewSymbolRefactor(g, nil, tmpDir, "MyFunc", "ComputeNext")
@@ -426,7 +421,7 @@ func Note() { MyFunc(1) }
 	// 3) internal/app/service.go:7 (call calc.MyFunc)
 	// 4) internal/calc/calc_test.go:6 (call MyFunc(2); NOT TestMyFunc!)
 	if preview.TotalReferences != 4 {
-		t.Fatalf("expected exactly 4 whole-word references (excluding MyFuncExtended, TestMyFunc, .claude), got %d: %+v",
+		t.Fatalf("expected exactly 4 whole-word references (excluding MyFuncExtended, TestMyFunc, .git), got %d: %+v",
 			preview.TotalReferences, preview.Occurrences)
 	}
 	if preview.AffectedFiles != 3 {
@@ -439,8 +434,8 @@ func Note() { MyFunc(1) }
 	defCount := 0
 	testCount := 0
 	for _, occ := range preview.Occurrences {
-		if strings.Contains(occ.File, ".claude") {
-			t.Fatalf(".claude file leaked into Occurrences: %+v", occ)
+		if strings.Contains(occ.File, ".git") {
+			t.Fatalf(".git file leaked into Occurrences: %+v", occ)
 		}
 		if strings.Contains(occ.Snippet, "MyFuncExtended") || strings.Contains(occ.Snippet, "TestMyFunc") {
 			t.Fatalf("partial identifier match leaked into Occurrences: %+v", occ)
@@ -471,8 +466,8 @@ func Note() { MyFunc(1) }
 		t.Errorf("expected internal/app/service.go in BlastRadiusFiles, got %v", preview.BlastRadiusFiles)
 	}
 	for _, f := range preview.BlastRadiusFiles {
-		if strings.Contains(f, ".claude") {
-			t.Errorf(".claude path leaked into BlastRadiusFiles: %s", f)
+		if strings.Contains(f, ".git") {
+			t.Errorf(".git path leaked into BlastRadiusFiles: %s", f)
 		}
 	}
 

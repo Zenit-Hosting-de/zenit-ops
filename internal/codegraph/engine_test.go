@@ -297,19 +297,19 @@ func FeatureOrderFlow() string {
 	}
 }
 
-func TestEngineWatcherClaudeProtection(t *testing.T) {
+func TestEngineWatcherProtectedPaths(t *testing.T) {
 	repo := createMinimalGoRepo(t)
-	claudeDir := filepath.Join(repo, ".claude")
-	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
-		t.Fatalf("mkdir .claude: %v", err)
+	gitDir := filepath.Join(repo, ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
 	}
-	settingsPath := filepath.Join(claudeDir, "settings.json")
-	if err := os.WriteFile(settingsPath, []byte(`{"theme":"dark"}`+"\n"), 0o644); err != nil {
-		t.Fatalf("write .claude/settings.json: %v", err)
+	gitConfigPath := filepath.Join(gitDir, "config")
+	if err := os.WriteFile(gitConfigPath, []byte("[core]\n\tbare = false\n"), 0o644); err != nil {
+		t.Fatalf("write .git/config: %v", err)
 	}
-	claudeMD := filepath.Join(repo, "CLAUDE.md")
-	if err := os.WriteFile(claudeMD, []byte("# Private Claude Rules\n"), 0o644); err != nil {
-		t.Fatalf("write CLAUDE.md: %v", err)
+	envFile := filepath.Join(repo, ".env")
+	if err := os.WriteFile(envFile, []byte("SECRET=initial\n"), 0o600); err != nil {
+		t.Fatalf("write .env: %v", err)
 	}
 
 	eng := NewEngine(nil, nil)
@@ -329,38 +329,38 @@ func TestEngineWatcherClaudeProtection(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	// Modify protected .claude/settings.json and CLAUDE.md.
-	updatedSettings := `{"theme":"light","updated":true}` + "\n"
-	if err := os.WriteFile(settingsPath, []byte(updatedSettings), 0o644); err != nil {
-		t.Fatalf("update .claude/settings.json: %v", err)
+	// Modify protected .git/config, .git/HEAD, and .env.
+	updatedConfig := "[core]\n\tbare = false\n\tfilemode = true\n"
+	if err := os.WriteFile(gitConfigPath, []byte(updatedConfig), 0o644); err != nil {
+		t.Fatalf("update .git/config: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(claudeDir, "hooks.json"), []byte(`{"hook":true}`), 0o644); err != nil {
-		t.Fatalf("write .claude/hooks.json: %v", err)
+	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatalf("write .git/HEAD: %v", err)
 	}
-	if err := os.WriteFile(claudeMD, []byte("# Updated Claude Rules\n"), 0o644); err != nil {
-		t.Fatalf("update CLAUDE.md: %v", err)
+	if err := os.WriteFile(envFile, []byte("SECRET=updated\n"), 0o600); err != nil {
+		t.Fatalf("update .env: %v", err)
 	}
 
 	// Wait several watcher intervals and assert ZERO rebuilds were triggered.
 	time.Sleep(450 * time.Millisecond)
 	st := eng.WatcherStatus()
 	if st.TotalAutoBuilds != 0 {
-		t.Fatalf("modifying .claude/ or CLAUDE.md MUST NOT trigger auto-rebuild, got TotalAutoBuilds=%d", st.TotalAutoBuilds)
+		t.Fatalf("modifying .git/ or .env MUST NOT trigger auto-rebuild, got TotalAutoBuilds=%d", st.TotalAutoBuilds)
 	}
 
-	// Also verify Rebuild never indexes .claude/ or CLAUDE.md and preserves files intact.
+	// Also verify Rebuild never indexes .git/ or .env and preserves files intact.
 	g, err := eng.Rebuild(repo)
 	if err != nil {
 		t.Fatalf("Rebuild failed: %v", err)
 	}
 	for _, n := range g.Nodes {
-		if strings.Contains(strings.ToLower(n.ID), ".claude") || strings.Contains(strings.ToLower(n.File), ".claude") || strings.EqualFold(n.ID, "CLAUDE.md") {
-			t.Fatalf("protected Claude path leaked into graph: %+v", n)
+		if config.IsProtectedPath(n.ID) || config.IsProtectedPath(n.File) {
+			t.Fatalf("protected path leaked into graph: %+v", n)
 		}
 	}
-	raw, err := os.ReadFile(settingsPath)
-	if err != nil || string(raw) != updatedSettings {
-		t.Fatalf("expected .claude/settings.json untouched, got %q (err=%v)", string(raw), err)
+	raw, err := os.ReadFile(gitConfigPath)
+	if err != nil || string(raw) != updatedConfig {
+		t.Fatalf("expected .git/config untouched, got %q (err=%v)", string(raw), err)
 	}
 }
 

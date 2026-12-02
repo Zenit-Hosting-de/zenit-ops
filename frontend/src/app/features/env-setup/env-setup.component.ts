@@ -32,6 +32,7 @@ import {
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
 import {
+  AgentMigrationResult,
   DetectedTech,
   EnvArchAnalyzeResult,
   EnvArchApplyRequest,
@@ -62,6 +63,7 @@ const EFFORT_OPTIONS: readonly EffortOption[] = [
 ];
 
 const MCP_TOOL_DEFAULT_ARGS: Record<string, string> = {
+  zenit_migrate_agent: '{\n  "dryRun": true,\n  "includeClaude": true\n}',
   zenit_graph_query: '{\n  "query": "server"\n}',
   zenit_graph_path: '{\n  "from": "server",\n  "to": "runner"\n}',
   zenit_graph_explain: '{\n  "node": "internal/server"\n}',
@@ -425,12 +427,40 @@ const MCP_TOOL_DEFAULT_ARGS: Record<string, string> = {
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
     }
+
+    .es-migration-groups {
+      display: grid;
+      gap: var(--space-3);
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    }
+
+    .es-migration-group {
+      display: grid;
+      gap: var(--space-1);
+      padding: var(--space-3);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      align-content: start;
+      min-width: 0;
+    }
+
+    .es-migration-list {
+      margin: 0;
+      padding-left: var(--space-4);
+      display: grid;
+      gap: var(--space-1);
+      font-family: var(--font-mono);
+      font-size: var(--text-xs);
+      color: var(--text-muted);
+      word-break: break-word;
+    }
   `,
   template: `
     <div class="ops-page">
       <z-page-header
         title="KI-Umgebungs-Architekt"
-        sub="Automatische Stack-Erkennung, passende MCP-Server, maßgeschneiderter Kontext, Regeln &amp; Subagents — per 1-Klick oder autonom per KI"
+        sub="Generischer .agent/-Standard · Automatische Stack-Erkennung, passende MCP-Server, maßgeschneiderter Kontext, Regeln &amp; Subagents — per 1-Klick oder autonom per KI"
       >
         @if (state.selectedWorkspace()) {
           <button
@@ -476,13 +506,147 @@ const MCP_TOOL_DEFAULT_ARGS: Record<string, string> = {
       } @else {
         @let ws = state.selectedWorkspace()!;
 
-        <z-alert
-          status="info"
-          icon="verified_user"
-          title="Schutzgarantie für bestehende Claude-Konfigurationen"
-        >
-          {{ claudeProtectedMessage() }}
-        </z-alert>
+        <z-panel title="Generischer .agent/-Standard &amp; Auto-Migration" headingLevel="2">
+          <div class="z-cluster" zPanelActions>
+            @if (ws.hasAgentDir) {
+              <z-badge status="success" [dot]="true">.agent/ aktiv</z-badge>
+            } @else {
+              <z-badge status="neutral">Noch kein .agent/</z-badge>
+            }
+            @if (ws.needsAgentMigration) {
+              <z-badge status="warning" [dot]="true">Migration verfügbar</z-badge>
+            }
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [loading]="migratingDryRun()"
+              [disabled]="migratingApply()"
+              (click)="runAgentMigration(true)"
+            >
+              <z-icon name="preview" size="sm" />
+              Dry-Run prüfen
+            </button>
+            <button
+              zBtn="primary"
+              size="sm"
+              type="button"
+              [loading]="migratingApply()"
+              [disabled]="migratingDryRun()"
+              (click)="runAgentMigration(false)"
+            >
+              <z-icon name="drive_file_move" size="sm" />
+              Jetzt auf .agent/ migrieren
+            </button>
+          </div>
+
+          <div class="z-stack">
+            <z-alert
+              status="info"
+              icon="verified_user"
+              title="Generischer .agent/-Standard · Sicherheits- &amp; Geheimnisschutz (.env, .git/)"
+            >
+              Zenit Ops speichert Regeln, Subagents, MCP-Server, Memory &amp; Handoffs herstellerunabhängig unter
+              <span class="z-mono">.agent/</span> und <span class="z-mono">.agentignore</span>.
+              Bestehende Legacy-Ordner (<span class="z-mono">.agents/</span>, <span class="z-mono">.agentsignore</span>) sowie optionale Alt-Konfigurationen lassen sich per 1-Klick nicht-destruktiv migrieren — ohne bestehende Zieldateien zu überschreiben; sensible Pfade (<span class="z-mono">.env</span>, <span class="z-mono">.git/</span>) bleiben dauerhaft geschützt.
+            </z-alert>
+
+            @if (migrationError(); as migErr) {
+              <z-alert status="danger" icon="error" title="Migration fehlgeschlagen">
+                {{ migErr }}
+              </z-alert>
+            }
+
+            @if (migrationResult(); as mig) {
+              <z-alert
+                [status]="mig.dryRun ? 'info' : 'success'"
+                [icon]="mig.dryRun ? 'preview' : 'check_circle'"
+                [title]="mig.dryRun ? 'Dry-Run Vorschau (keine Dateien verändert)' : 'Migration auf .agent/ abgeschlossen'"
+              >
+                {{ mig.summary }}
+              </z-alert>
+
+              <div class="z-cluster">
+                <z-badge [status]="mig.migrated.length > 0 ? 'success' : 'neutral'">
+                  {{ mig.migrated.length }} migriert
+                </z-badge>
+                <z-badge [status]="mig.merged.length > 0 ? 'info' : 'neutral'">
+                  {{ mig.merged.length }} zusammengeführt
+                </z-badge>
+                <z-badge [status]="mig.claudeImported.length > 0 ? 'info' : 'neutral'">
+                  {{ mig.claudeImported.length }} importiert
+                </z-badge>
+                <z-badge [status]="mig.removedLegacy.length > 0 ? 'warning' : 'neutral'">
+                  {{ mig.removedLegacy.length }} Legacy bereinigt
+                </z-badge>
+                @if (mig.skipped.length > 0) {
+                  <z-badge status="neutral">{{ mig.skipped.length }} übersprungen</z-badge>
+                }
+              </div>
+
+              @if (
+                mig.migrated.length > 0 ||
+                mig.merged.length > 0 ||
+                mig.claudeImported.length > 0 ||
+                mig.removedLegacy.length > 0 ||
+                mig.skipped.length > 0
+              ) {
+                <div class="es-migration-groups">
+                  @if (mig.migrated.length > 0) {
+                    <div class="es-migration-group">
+                      <span class="caption title-sm">Migriert nach .agent/ ({{ mig.migrated.length }})</span>
+                      <ul class="es-migration-list">
+                        @for (item of mig.migrated; track item) {
+                          <li>{{ item }}</li>
+                        }
+                      </ul>
+                    </div>
+                  }
+                  @if (mig.merged.length > 0) {
+                    <div class="es-migration-group">
+                      <span class="caption title-sm">Zusammengeführt ({{ mig.merged.length }})</span>
+                      <ul class="es-migration-list">
+                        @for (item of mig.merged; track item) {
+                          <li>{{ item }}</li>
+                        }
+                      </ul>
+                    </div>
+                  }
+                  @if (mig.claudeImported.length > 0) {
+                    <div class="es-migration-group">
+                      <span class="caption title-sm">Importiert ({{ mig.claudeImported.length }})</span>
+                      <ul class="es-migration-list">
+                        @for (item of mig.claudeImported; track item) {
+                          <li>{{ item }}</li>
+                        }
+                      </ul>
+                    </div>
+                  }
+                  @if (mig.removedLegacy.length > 0) {
+                    <div class="es-migration-group">
+                      <span class="caption title-sm">Bereinigte Legacy-Pfade ({{ mig.removedLegacy.length }})</span>
+                      <ul class="es-migration-list">
+                        @for (item of mig.removedLegacy; track item) {
+                          <li>{{ item }}</li>
+                        }
+                      </ul>
+                    </div>
+                  }
+                  @if (mig.skipped.length > 0) {
+                    <div class="es-migration-group">
+                      <span class="caption title-sm">Übersprungen ({{ mig.skipped.length }})</span>
+                      <ul class="es-migration-list">
+                        @for (item of mig.skipped; track item) {
+                          <li>{{ item }}</li>
+                        }
+                      </ul>
+                    </div>
+                  }
+                </div>
+              }
+            }
+          </div>
+        </z-panel>
 
         @if (analyzeError(); as errMsg) {
           <z-alert status="danger" icon="error" title="Projekt-Analyse fehlgeschlagen">
@@ -1576,6 +1740,12 @@ export class EnvSetupComponent {
   readonly applyError = signal('');
   readonly applyResult = signal<EnvArchApplyResult | null>(null);
 
+  // .agent/ Auto-Migration State
+  readonly migratingDryRun = signal(false);
+  readonly migratingApply = signal(false);
+  readonly migrationError = signal('');
+  readonly migrationResult = signal<AgentMigrationResult | null>(null);
+
   // Live MCP Prober & Tool-Playground State
   readonly probingMcp = signal(false);
   readonly probeError = signal('');
@@ -1596,12 +1766,6 @@ export class EnvSetupComponent {
   private readonly numberFmt = new Intl.NumberFormat('de-DE');
 
   // Derived View Signals
-  readonly claudeProtectedMessage = computed<string>(
-    () =>
-      this.analyzeResult()?.claudeProtectedMsg ||
-      '.claude/ und CLAUDE.md bleiben zu 100 % geschützt und werden vom KI-Umgebungs-Architekten niemals verändert.',
-  );
-
   readonly detectedTechs = computed<DetectedTech[]>(
     () => this.analyzeResult()?.profile?.techs ?? [],
   );
@@ -1714,6 +1878,8 @@ export class EnvSetupComponent {
         this.mcpPreviewFiles.set([]);
         this.applyResult.set(null);
         this.applyError.set('');
+        this.migrationResult.set(null);
+        this.migrationError.set('');
         this.aiGoal.set('');
         this.probeResults.set([]);
         this.probeError.set('');
@@ -1742,6 +1908,56 @@ export class EnvSetupComponent {
         }
       });
     });
+  }
+
+  // --- .agent/ Auto-Migration Actions ---
+
+  async runAgentMigration(dryRun: boolean): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+
+    if (dryRun) {
+      this.migratingDryRun.set(true);
+    } else {
+      this.migratingApply.set(true);
+    }
+    this.migrationError.set('');
+
+    try {
+      const res = await this.api.migrateWorkspaceAgentDir(ws.id, {
+        dryRun,
+        includeClaude: true,
+        removeEmptyLegacy: true,
+      });
+      if (this.state.selectedWorkspace()?.id !== ws.id) return;
+      const normalized: AgentMigrationResult = {
+        ...res,
+        migrated: res.migrated ?? [],
+        merged: res.merged ?? [],
+        claudeImported: res.claudeImported ?? [],
+        skipped: res.skipped ?? [],
+        removedLegacy: res.removedLegacy ?? [],
+      };
+      this.migrationResult.set(normalized);
+      if (dryRun) {
+        this.toast.success(normalized.summary || 'Dry-Run Vorschau erstellt.');
+      } else {
+        await this.state.refreshWorkspaces();
+        await this.analyze(true);
+        this.toast.success(normalized.summary || 'Migration auf .agent/ abgeschlossen.');
+      }
+    } catch (err: unknown) {
+      if (this.state.selectedWorkspace()?.id !== ws.id) return;
+      const msg = this.extractError(err, 'Migration auf .agent/ fehlgeschlagen.');
+      this.migrationError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      if (dryRun) {
+        this.migratingDryRun.set(false);
+      } else {
+        this.migratingApply.set(false);
+      }
+    }
   }
 
   // --- Step 1 Actions ---

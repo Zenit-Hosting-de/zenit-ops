@@ -69,8 +69,8 @@ export class ApiService {
 }
 `)
 
-	// Protected .claude directory must be completely ignored.
-	writeTestRepoFile(t, tmpDir, ".claude/notes.ts", `fetch('/api/secret-claude-route');`)
+	// Protected .git directory must be completely ignored.
+	writeTestRepoFile(t, tmpDir, ".git/notes.ts", `fetch('/api/secret-protected-route');`)
 
 	g, err := BuildGraph(tmpDir)
 	if err != nil {

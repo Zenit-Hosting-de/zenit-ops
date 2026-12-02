@@ -11,7 +11,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
 )
 
-const claudeProtectedMessage = "Geschützt: .claude/ und CLAUDE.md werden niemals überschrieben oder gelöscht."
+const claudeProtectedMessage = "Kanonisches .agent/-Layout aktiv — sensible Pfade (.git/, .env, Keys) bleiben strikt geschützt."
 
 // Catalog returns the curated stack presets and full MCP server registry.
 func Catalog(workspacePath, binaryPath string) CatalogResponse {
@@ -61,7 +61,7 @@ func Analyze(ws config.Workspace, userHome string, req AnalyzeRequest) AnalyzeRe
 
 // SeedProjectMemory seeds up to 3 high-value pinned long-term memory entries for the
 // workspace, deduplicating against existing entries by title so re-running is idempotent,
-// and syncs `.agents/memory.md` on a best-effort basis.
+// and syncs `.agent/memory.md` on a best-effort basis.
 func SeedProjectMemory(memStore *memory.Store, profile ProjectProfile, mcps []MCPServerSpec) int {
 	wsID := strings.TrimSpace(profile.WorkspaceID)
 	if memStore == nil || wsID == "" {
@@ -142,7 +142,8 @@ func SeedProjectMemory(memStore *memory.Store, profile ProjectProfile, mcps []MC
 	}
 
 	rootPath := strings.TrimSpace(profile.RootPath)
-	if rootPath != "" && !config.IsProtectedClaudePath(rootPath) {
+	if rootPath != "" && !config.IsProtectedPath(rootPath) {
+		config.EnsureAgentDirMigrated(rootPath)
 		_ = memStore.SyncToMarkdown(wsID, rootPath)
 	}
 
@@ -177,6 +178,10 @@ func Apply(ctx context.Context, ws config.Workspace, userHome string, req ApplyR
 		AppliedMCPs:    mcps,
 		WrittenClients: []string{},
 		Files:          []PlannedFile{},
+	}
+
+	if !req.DryRun && strings.TrimSpace(ws.Path) != "" && !config.IsProtectedPath(ws.Path) {
+		config.EnsureAgentDirMigrated(ws.Path)
 	}
 
 	ctxFiles, ctxCreated, ctxUpdated, ctxSkipped, err := WriteContextArtifacts(profile, mcps, req.DryRun)
@@ -258,7 +263,7 @@ func Apply(ctx context.Context, ws config.Workspace, userHome string, req ApplyR
 
 // BuildArchitectPrompt generates a focused German prompt for the autonomous `env-architect`
 // AI agent so it inspects the real codebase via the Code Knowledge Graph and enriches the
-// deterministic setup without ever touching `.claude/` or `CLAUDE.md`.
+// deterministic .agent/ setup.
 func BuildArchitectPrompt(profile ProjectProfile, applied ApplyResult, goal string) string {
 	var b strings.Builder
 
@@ -359,9 +364,9 @@ func BuildArchitectPrompt(profile ProjectProfile, applied ApplyResult, goal stri
 
 	b.WriteString("\n## Dein autonomer Arbeitsauftrag\n")
 	b.WriteString("1. **Codebase-Inspektion (Graph-First):** Starte IMMER mit `.zenit-graph/GRAPH_REPORT.md` sowie `zenit_graph_query` und `zenit_graph_explain`, um Einstiegspunkte, God Nodes, zentrale Module und Abhängigkeiten präzise statt per blindem Grep zu erfassen.\n")
-	b.WriteString("2. **`.agents/AGENTS.md` anreichern:** Ergänze die bestehende `.agents/AGENTS.md` um die reale Projekt-Architektur, eine präzise Modul-/Verzeichnis-Karte, verifizierte Build-/Test-/Lint-Kommandos und projektspezifische Besonderheiten.\n")
-	b.WriteString("3. **`.agents/CONTRACTS.md` befüllen:** Dokumentiere die echten Schnittstellen dieses Projekts — tatsächliche API-Routen, HTTP-/RPC-/Event-Endpunkte, Request-/Response-DTOs, TypeScript-Interfaces, Go-Structs bzw. Datenbank-Schemas und Schichtgrenzen.\n")
-	b.WriteString("4. **Domänen-Regel `.agents/rules/project-domain.md` erstellen:** Schreibe eine kompakte, hochrelevante `.agents/rules/project-domain.md` mit den wichtigsten fachlichen Invarianten, Domain-Begriffen, Konventionen und typischen Fehlerquellen dieses Projekts.\n")
+	b.WriteString("2. **`.agent/AGENTS.md` anreichern:** Ergänze die bestehende `.agent/AGENTS.md` um die reale Projekt-Architektur, eine präzise Modul-/Verzeichnis-Karte, verifizierte Build-/Test-/Lint-Kommandos und projektspezifische Besonderheiten.\n")
+	b.WriteString("3. **`.agent/CONTRACTS.md` befüllen:** Dokumentiere die echten Schnittstellen dieses Projekts — tatsächliche API-Routen, HTTP-/RPC-/Event-Endpunkte, Request-/Response-DTOs, TypeScript-Interfaces, Go-Structs bzw. Datenbank-Schemas und Schichtgrenzen.\n")
+	b.WriteString("4. **Domänen-Regel `.agent/rules/project-domain.md` erstellen:** Schreibe eine kompakte, hochrelevante `.agent/rules/project-domain.md` mit den wichtigsten fachlichen Invarianten, Domain-Begriffen, Konventionen und typischen Fehlerquellen dieses Projekts.\n")
 	b.WriteString("5. **Architektur-ADRs im Langzeit-Speicher sichern:** Speichere die wichtigsten erkannten Architektur-Entscheidungen, Schnittstellen-Muster und Gotchas über `zenit_memory_save` (mit passendem Typ `adr`, `convention`, `gotcha` oder `api_contract`).\n")
 
 	if devURL := strings.TrimSpace(profile.DevServerURL); devURL != "" {
@@ -371,8 +376,8 @@ func BuildArchitectPrompt(profile ProjectProfile, applied ApplyResult, goal stri
 	}
 
 	b.WriteString("\n## Strikte Schutz- & Qualitätsregeln\n")
-	b.WriteString("- **NIEMALS `.claude/` oder `CLAUDE.md` berühren:** Dateien in `.claude/` sowie `CLAUDE.md` sind streng geschützt und dürfen unter keinen Umständen gelesen zum Überschreiben, geändert, überschrieben oder gelöscht werden.\n")
-	b.WriteString("- **Keine Secrets:** Schreibe niemals Passwörter, API-Keys, Tokens oder Klartext-Credentials in `.agents/*`, Regeln oder Memory-Einträge.\n")
+	b.WriteString("- **Geschützte System- & Secret-Pfade:** Verändere niemals `.git/`, `.env` oder private Schlüsseldateien.\n")
+	b.WriteString("- **Keine Secrets:** Schreibe niemals Passwörter, API-Keys, Tokens oder Klartext-Credentials in `.agent/*`, Regeln oder Memory-Einträge.\n")
 	b.WriteString("- **Nur verifizierte Fakten:** Dokumentiere ausschließlich tatsächlich im Repository vorhandene Pfade, Routen, Typen und Skripte.\n")
 	b.WriteString("- **Knapper Abschlussbericht:** Fasse am Ende kurz zusammen, welche Dateien erstellt/aktualisiert wurden und welche ADRs via `zenit_memory_save` gesichert wurden.\n")
 
@@ -396,6 +401,9 @@ func archNormalizeTargetClients(clients []string) []string {
 	seen := make(map[string]struct{}, len(clients))
 	for _, raw := range clients {
 		id := strings.ToLower(strings.TrimSpace(raw))
+		if id == "agent" {
+			id = "agents"
+		}
 		if id == "" {
 			continue
 		}
@@ -506,8 +514,8 @@ func archBuildMCPMemoryContent(mcps []MCPServerSpec) string {
 	}
 
 	b.WriteString("Code Knowledge Graph Regel: Prüfe vor breiten Grep-Scans immer zuerst .zenit-graph/GRAPH_REPORT.md sowie zenit_graph_query und zenit_graph_explain.\n")
-	b.WriteString("Kontext-Artefakte: Nutze .agents/AGENTS.md, .agents/CONTRACTS.md, .agents/HANDOFF.md, .agents/rules/ und .agentsignore als verbindliche Leitplanken.\n")
-	b.WriteString("Claude-Schutz: .claude/ und CLAUDE.md sind geschützt und dürfen niemals überschrieben oder gelöscht werden.")
+	b.WriteString("Kontext-Artefakte: Nutze .agent/AGENTS.md, .agent/CONTRACTS.md, .agent/HANDOFF.md, .agent/rules/ und .agentignore als verbindliche Leitplanken.\n")
+	b.WriteString("Schutzregeln: Sensible Pfade (.git/, .env, Keys) bleiben geschützt und dürfen niemals kompromittiert werden.")
 	return b.String()
 }
 

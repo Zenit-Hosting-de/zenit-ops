@@ -87,7 +87,7 @@ func runGraphGuard(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "Fehler beim Initialisieren der Architektur-Regeln: %v\n", saveErr)
 			return 1
 		}
-		fmt.Fprintf(stdout, "Architektur-Regeln initialisiert: %s (%d Regeln, .claude/ strikt geschützt)\n\n", savedPath, len(defaults))
+		fmt.Fprintf(stdout, "Architektur-Regeln initialisiert: %s (%d Regeln)\n\n", savedPath, len(defaults))
 	}
 
 	report := codegraph.EvaluateArchRules(absPath, g, nil)

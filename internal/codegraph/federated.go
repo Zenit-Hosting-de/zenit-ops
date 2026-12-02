@@ -259,7 +259,7 @@ func resolveFederatedLayers(ws config.Workspace) ([]federatedLayerSpec, string, 
 		if wsBase == "" {
 			return nil, "", errors.New("workspace path must not be empty")
 		}
-		if config.IsProtectedClaudePath(wsBase) {
+		if isProtectedCodegraphPath(wsBase) {
 			return nil, "", config.ErrProtectedPath
 		}
 		name := strings.TrimSpace(ws.Name)
@@ -282,7 +282,7 @@ func resolveFederatedLayers(ws config.Workspace) ([]federatedLayerSpec, string, 
 		if resolved == "" {
 			continue
 		}
-		if config.IsProtectedClaudePath(resolved) {
+		if isProtectedCodegraphPath(resolved) {
 			return nil, "", config.ErrProtectedPath
 		}
 		id := strings.TrimSpace(l.ID)
@@ -534,7 +534,7 @@ func computeCrossLayerLinks(
 				if !isCrossLayerScannableLanguage(n.Language) {
 					continue
 				}
-				if config.IsProtectedClaudePath(n.File) {
+				if config.IsProtectedPath(n.File) {
 					continue
 				}
 				fullPath := filepath.Join(lg.RootPath, filepath.FromSlash(n.File))

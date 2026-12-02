@@ -269,13 +269,13 @@ func TestPreviewContextLegacyMemoryFallbackAndEmptyPrompt(t *testing.T) {
 	dataDir := t.TempDir()
 	wsDir := t.TempDir()
 
-	// Write legacy .agents/memory.md file without attaching memoryStore to runner.
-	agentsDir := filepath.Join(wsDir, ".agents")
-	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll .agents: %v", err)
+	// Write fallback .agent/memory.md file without attaching memoryStore to runner.
+	agentDir := filepath.Join(wsDir, ".agent")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll .agent: %v", err)
 	}
 	memMD := "# Project Memory\n- Always run go test -race before opening a PR.\n"
-	if err := os.WriteFile(filepath.Join(agentsDir, "memory.md"), []byte(memMD), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(agentDir, "memory.md"), []byte(memMD), 0o644); err != nil {
 		t.Fatalf("WriteFile memory.md: %v", err)
 	}
 
@@ -294,10 +294,10 @@ func TestPreviewContextLegacyMemoryFallbackAndEmptyPrompt(t *testing.T) {
 	}
 	r := New(evBus, providers.NewRegistry(config.CustomProviderConfig{}), store, tracker, telemetry.NewGuardian(tracker, store), telemetry.NewMetricsCollector())
 
-	// Empty prompt in "round" mode still calculates policy + default round preamble and legacy memory.
+	// Empty prompt in "round" mode still calculates policy + default round preamble and fallback memory.
 	got := r.PreviewContext(ws, "round", "", "", ContextOptions{})
 	if got.MemoryTokens <= 0 {
-		t.Fatalf("expected fallback .agents/memory.md tokens > 0, got %d", got.MemoryTokens)
+		t.Fatalf("expected fallback .agent/memory.md tokens > 0, got %d", got.MemoryTokens)
 	}
 	memSec := sectionByID(t, got.Sections, "memory")
 	if !strings.Contains(memSec.Preview, "go test -race") {

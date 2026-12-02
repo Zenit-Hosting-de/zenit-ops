@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 )
 
 const (
@@ -91,7 +93,7 @@ type CreateInput struct {
 	GraphHighlights   []string
 	NextSteps         []string
 	PreviousTokens    int64 // cumulative context tokens before compression
-	SyncToRepoHandoff bool  // if true and RepoPath != "", also writes .agents/HANDOFF.md (NEVER .claude/)
+	SyncToRepoHandoff bool  // if true and RepoPath != "", also writes .agent/HANDOFF.md
 }
 
 // Store persists workspace handoff records atomically under <dataDir>/handoffs/<workspaceID>.json.
@@ -217,7 +219,7 @@ func (s *Store) Latest(workspaceID string) (HandoffRecord, bool) {
 }
 
 // Create generates a structured German+Markdown session handoff, computes token
-// savings, optionally syncs it to <RepoPath>/.agents/HANDOFF.md, and persists it atomically.
+// savings, optionally syncs it to <RepoPath>/.agent/HANDOFF.md, and persists it atomically.
 func (s *Store) Create(in CreateInput) (HandoffRecord, error) {
 	wsID, err := validateWorkspaceID(in.WorkspaceID)
 	if err != nil {
@@ -347,16 +349,16 @@ func (s *Store) BuildResumePrompt(rec HandoffRecord, extraPrompt string) string 
 }
 
 // BuildResumePrompt builds a crisp, low-token prompt to launch a fresh agent session
-// grounded in .agents/HANDOFF.md and .zenit-graph/GRAPH_REPORT.md.
+// grounded in .agent/HANDOFF.md and .zenit-graph/GRAPH_REPORT.md.
 func BuildResumePrompt(rec HandoffRecord, extraPrompt string) string {
 	var b strings.Builder
 
 	b.WriteString("Starte eine frische, saubere Agent-Session basierend auf dem kompakten Session-Handoff (keine alte Chat-Historie neu laden).\n\n")
 	b.WriteString("Pflicht-Referenzen (bei Detailbedarf zuerst gezielt lesen):\n")
 	if rec.ID != "" {
-		fmt.Fprintf(&b, "- `.agents/HANDOFF.md` (vollständiges Session-Handout, ID: `%s`)\n", rec.ID)
+		fmt.Fprintf(&b, "- `.agent/HANDOFF.md` (vollständiges Session-Handout, ID: `%s`)\n", rec.ID)
 	} else {
-		b.WriteString("- `.agents/HANDOFF.md` (vollständiges Session-Handout)\n")
+		b.WriteString("- `.agent/HANDOFF.md` (vollständiges Session-Handout)\n")
 	}
 	b.WriteString("- `.zenit-graph/GRAPH_REPORT.md` (Code-Knowledge-Graph & Architektur-Hotspots)\n\n")
 
@@ -629,7 +631,7 @@ func writePromptBulletSection(b *strings.Builder, heading string, items []string
 		}
 	}
 	if extra > 0 {
-		fmt.Fprintf(b, "- (+%d weitere in `.agents/HANDOFF.md`)\n", extra)
+		fmt.Fprintf(b, "- (+%d weitere in `.agent/HANDOFF.md`)\n", extra)
 	}
 }
 
@@ -648,19 +650,23 @@ func writePromptNumberedSection(b *strings.Builder, heading string, items []stri
 		fmt.Fprintf(b, "%d. %s\n", i+1, item)
 	}
 	if extra > 0 {
-		fmt.Fprintf(b, "... (+%d weitere in `.agents/HANDOFF.md`)\n", extra)
+		fmt.Fprintf(b, "... (+%d weitere in `.agent/HANDOFF.md`)\n", extra)
 	}
 }
 
 func writeRepoHandoff(repoPath, markdown string) error {
 	cleanRepo := filepath.Clean(repoPath)
-	agentsDir := filepath.Join(cleanRepo, ".agents")
-	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
-		return fmt.Errorf("create .agents directory: %w", err)
+	if config.IsProtectedPath(cleanRepo) {
+		return config.ErrProtectedPath
 	}
-	target := filepath.Join(agentsDir, "HANDOFF.md")
+	_ = config.EnsureAgentDirMigrated(cleanRepo)
+	agentDir := filepath.Join(cleanRepo, config.AgentDirName)
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		return fmt.Errorf("create %s directory: %w", config.AgentDirName, err)
+	}
+	target := filepath.Join(agentDir, "HANDOFF.md")
 
-	tmpFile, err := os.CreateTemp(agentsDir, "HANDOFF.*.tmp")
+	tmpFile, err := os.CreateTemp(agentDir, "HANDOFF.*.tmp")
 	if err != nil {
 		return fmt.Errorf("create temp HANDOFF.md: %w", err)
 	}

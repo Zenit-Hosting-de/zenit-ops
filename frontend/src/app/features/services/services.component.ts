@@ -1418,17 +1418,13 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
               </z-alert>
             }
 
-            <!-- .claude/ Protection Notice -->
+            <!-- Security & Secrets Protection Notice -->
             <z-alert
               status="info"
               icon="verified_user"
-              title=".claude/-Schutz &amp; lokale Maskierung aktiv"
+              title="Sicherheits- &amp; Geheimnisschutz (.env, .git/) · Lokale Maskierung aktiv"
             >
-              @if (envReport()?.claudeProtected !== false) {
-                Bestehende <code class="mono-sm">.claude/</code>-Verzeichnisse und Agent-Konfigurationen bleiben strikt unangetastet. Alle Umgebungsvariablen werden in der Oberfläche zu 100&nbsp;% maskiert angezeigt und niemals im Klartext protokolliert.
-              } @else {
-                Alle Umgebungsvariablen werden zu 100&nbsp;% maskiert angezeigt und lokal in die projektbezogene <code class="mono-sm">.env</code>-Datei geschrieben.
-              }
+              Sensible System- &amp; Geheimnispfade (<code class="mono-sm">.env</code>, <code class="mono-sm">.git/</code>) sowie die generische <code class="mono-sm">.agent/</code>-Struktur bleiben strikt geschützt. Alle Umgebungsvariablen werden in der Oberfläche zu 100&nbsp;% maskiert angezeigt und niemals im Klartext protokolliert.
             </z-alert>
 
             @if (loadingEnv() && !envReport()) {
@@ -1470,9 +1466,7 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                       <z-badge [status]="report.gitIgnoreSafe ? 'success' : 'danger'" [dot]="true">
                         {{ report.gitIgnoreSafe ? '.gitignore schützt .env' : '.env nicht sicher in .gitignore!' }}
                       </z-badge>
-                      @if (report.claudeProtected) {
-                        <z-badge status="info" [dot]="true">.claude/ geschützt</z-badge>
-                      }
+                      <z-badge status="info" [dot]="true">.agent/ Standard</z-badge>
                       <z-badge status="success">{{ report.presentCount }} vorhanden</z-badge>
                       @if (report.missingCount > 0) {
                         <z-badge status="danger">{{ report.missingCount }} fehlend</z-badge>

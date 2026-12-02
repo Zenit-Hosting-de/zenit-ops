@@ -67,7 +67,7 @@ func AnalyzeContractDrift(g *CodeGraphSummary, rootPath string) ContractDriftRep
 	}
 	if effectiveRoot != "" {
 		effectiveRoot = filepath.Clean(effectiveRoot)
-		if config.IsProtectedClaudePath(effectiveRoot) {
+		if isProtectedCodegraphPath(effectiveRoot) {
 			effectiveRoot = ""
 		}
 	}
@@ -143,7 +143,7 @@ func AnalyzeContractDrift(g *CodeGraphSummary, rootPath string) ContractDriftRep
 				continue
 			}
 			relFile := contractNodeFilePath(n)
-			if relFile == "" || isTestFile(relFile) || config.IsProtectedClaudePath(relFile) {
+			if relFile == "" || isTestFile(relFile) || config.IsProtectedPath(relFile) {
 				continue
 			}
 			raw, ok := contractReadSafeFile(effectiveRoot, relFile)
@@ -168,7 +168,7 @@ func AnalyzeContractDrift(g *CodeGraphSummary, rootPath string) ContractDriftRep
 			continue
 		}
 		relFile := contractNodeFilePath(fromNode)
-		if relFile == "" || isTestFile(relFile) || config.IsProtectedClaudePath(relFile) {
+		if relFile == "" || isTestFile(relFile) || config.IsProtectedPath(relFile) {
 			continue
 		}
 		br, okRoute := backendByNodeID[e.To]
@@ -339,7 +339,7 @@ func contractParseBackendRoute(n GraphNode) (contractBackendRoute, bool) {
 	if n.Kind != "route" {
 		return contractBackendRoute{}, false
 	}
-	if config.IsProtectedClaudePath(n.ID) || config.IsProtectedClaudePath(n.File) {
+	if config.IsProtectedPath(n.ID) || config.IsProtectedPath(n.File) {
 		return contractBackendRoute{}, false
 	}
 	if n.File != "" && isTestFile(n.File) {
@@ -430,7 +430,7 @@ func contractNodeFilePath(n GraphNode) string {
 }
 
 func contractReadSafeFile(rootPath, relPath string) ([]byte, bool) {
-	if !packerIsSafeRelPath(relPath) || config.IsProtectedClaudePath(rootPath) || config.IsProtectedClaudePath(relPath) {
+	if !packerIsSafeRelPath(relPath) || config.IsProtectedPath(rootPath) || config.IsProtectedPath(relPath) {
 		return nil, false
 	}
 
@@ -446,7 +446,7 @@ func contractReadSafeFile(rootPath, relPath string) ([]byte, bool) {
 	if err != nil || relCheck == "." || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
 		return nil, false
 	}
-	if config.IsProtectedClaudePath(relCheck) || config.IsProtectedClaudePath(absFile) {
+	if config.IsProtectedPath(relCheck) || config.IsProtectedPath(absFile) {
 		return nil, false
 	}
 
@@ -459,7 +459,7 @@ func contractReadSafeFile(rootPath, relPath string) ([]byte, bool) {
 	if err != nil || realRel == "." || realRel == ".." || strings.HasPrefix(realRel, ".."+string(filepath.Separator)) {
 		return nil, false
 	}
-	if config.IsProtectedClaudePath(realRel) || config.IsProtectedClaudePath(realFile) {
+	if config.IsProtectedPath(realRel) || config.IsProtectedPath(realFile) {
 		return nil, false
 	}
 

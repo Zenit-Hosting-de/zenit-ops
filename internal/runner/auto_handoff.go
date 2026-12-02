@@ -62,7 +62,7 @@ func (r *Runner) SetHandoffStore(h *handoff.Store) {
 }
 
 // MaybeAutoHandoff checks workspace context pressure against the active model's working
-// window and automatically creates a safety handoff (including .agents/HANDOFF.md sync and
+// window and automatically creates a safety handoff (including .agent/HANDOFF.md sync and
 // an EventHandoff notification) when utilization reaches >= 80%, respecting a 10-minute cooldown.
 func (r *Runner) MaybeAutoHandoff(ws config.Workspace, model string) (*handoff.HandoffRecord, bool) {
 	if r == nil || strings.TrimSpace(ws.ID) == "" {
@@ -155,7 +155,7 @@ func (r *Runner) MaybeAutoHandoff(ws config.Workspace, model string) (*handoff.H
 		jobCount,
 	)
 	nextSteps := []string{
-		"Frische Agent-Session mit dem generierten Resume-Prompt starten (`.agents/HANDOFF.md`).",
+		"Frische Agent-Session mit dem generierten Resume-Prompt starten (`.agent/HANDOFF.md`).",
 		"Offene Änderungen im Working Tree prüfen und den nächsten Arbeitsschritt gezielt fortsetzen.",
 	}
 
@@ -185,7 +185,7 @@ func (r *Runner) MaybeAutoHandoff(ws config.Workspace, model string) (*handoff.H
 			AgentName:   "auto-handoff",
 			Type:        bus.EventHandoff,
 			Message: fmt.Sprintf(
-				"%s erstellt (%s) — ~%d Tokens komprimiert (~%d Tokens gespart). Frische Session über .agents/HANDOFF.md empfohlen.",
+				"%s erstellt (%s) — ~%d Tokens komprimiert (~%d Tokens gespart). Frische Session über .agent/HANDOFF.md empfohlen.",
 				title,
 				rec.ID,
 				rec.TokenEstimate,

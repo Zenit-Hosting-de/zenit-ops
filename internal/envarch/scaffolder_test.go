@@ -63,8 +63,8 @@ func TestScaffolderAngularZenitUI(t *testing.T) {
 		t.Fatalf("counts = (%d, %d, %d), want (%d, 0, 0)", created, updated, skipped, len(files))
 	}
 
-	// Verify .agents/AGENTS.md content
-	agentsMD := mustReadFile(t, filepath.Join(dir, ".agents", "AGENTS.md"))
+	// Verify .agent/AGENTS.md content
+	agentsMD := mustReadFile(t, filepath.Join(dir, ".agent", "AGENTS.md"))
 	for _, needle := range []string{
 		"Zenit Panel",
 		"Angular 22 + @zenit-hosting/zenit-ui",
@@ -72,16 +72,16 @@ func TestScaffolderAngularZenitUI(t *testing.T) {
 		"context7",
 		".zenit-graph/GRAPH_REPORT.md",
 		"zenit_graph_query",
-		".claude/",
-		"CLAUDE.md",
+		".agent/rules/",
+		".agent/CONTRACTS.md",
 	} {
 		if !strings.Contains(agentsMD, needle) {
-			t.Errorf(".agents/AGENTS.md missing %q", needle)
+			t.Errorf(".agent/AGENTS.md missing %q", needle)
 		}
 	}
 
-	// Verify .agents/rules/angular-frontend.md includes Angular modern rules + strict zenit-ui guard
-	ngRule := mustReadFile(t, filepath.Join(dir, ".agents", "rules", "angular-frontend.md"))
+	// Verify .agent/rules/angular-frontend.md includes Angular modern rules + strict zenit-ui guard
+	ngRule := mustReadFile(t, filepath.Join(dir, ".agent", "rules", "angular-frontend.md"))
 	for _, needle := range []string{
 		"Standalone",
 		"ChangeDetectionStrategy.OnPush",
@@ -100,8 +100,8 @@ func TestScaffolderAngularZenitUI(t *testing.T) {
 		}
 	}
 
-	// Verify .agents/rules/mcp-and-graph-workflow.md
-	mcpRule := mustReadFile(t, filepath.Join(dir, ".agents", "rules", "mcp-and-graph-workflow.md"))
+	// Verify .agent/rules/mcp-and-graph-workflow.md
+	mcpRule := mustReadFile(t, filepath.Join(dir, ".agent", "rules", "mcp-and-graph-workflow.md"))
 	for _, needle := range []string{
 		"zenit_graph_query",
 		".zenit-graph/GRAPH_REPORT.md",
@@ -115,7 +115,7 @@ func TestScaffolderAngularZenitUI(t *testing.T) {
 	}
 
 	// Verify qa-browser-tester.md references all required browser tools + DevServerURL
-	qaAgent := mustReadFile(t, filepath.Join(dir, ".agents", "agents", "qa-browser-tester.md"))
+	qaAgent := mustReadFile(t, filepath.Join(dir, ".agent", "agents", "qa-browser-tester.md"))
 	for _, needle := range []string{
 		"zenit_browser_navigate",
 		"zenit_browser_dom",
@@ -131,25 +131,28 @@ func TestScaffolderAngularZenitUI(t *testing.T) {
 	}
 
 	// Verify angular-engineer.md and code-reviewer.md exist
-	ngAgent := mustReadFile(t, filepath.Join(dir, ".agents", "agents", "angular-engineer.md"))
+	ngAgent := mustReadFile(t, filepath.Join(dir, ".agent", "agents", "angular-engineer.md"))
 	if !strings.Contains(ngAgent, "@zenit-hosting/zenit-ui") {
 		t.Errorf("angular-engineer.md should reference @zenit-hosting/zenit-ui")
 	}
-	_ = mustReadFile(t, filepath.Join(dir, ".agents", "agents", "code-reviewer.md"))
+	_ = mustReadFile(t, filepath.Join(dir, ".agent", "agents", "code-reviewer.md"))
 
-	// Verify .agentsignore contains Angular + core exclusions
-	ignoreContent := mustReadFile(t, filepath.Join(dir, ".agentsignore"))
+	// Verify .agentignore contains Angular + core exclusions and no hardcoded .claude/ boilerplate
+	ignoreContent := mustReadFile(t, filepath.Join(dir, ".agentignore"))
 	for _, needle := range []string{
 		"node_modules/",
 		".angular/",
 		"dist/",
 		"package-lock.json",
 		".zenit-graph/graph.json",
-		".claude/",
-		"CLAUDE.md",
 	} {
 		if !strings.Contains(ignoreContent, needle) {
-			t.Errorf(".agentsignore missing %q", needle)
+			t.Errorf(".agentignore missing %q", needle)
+		}
+	}
+	for _, forbidden := range []string{".claude/", "CLAUDE.md"} {
+		if strings.Contains(ignoreContent, forbidden) {
+			t.Errorf(".agentignore must not contain hardcoded vendor entry %q", forbidden)
 		}
 	}
 
@@ -161,7 +164,7 @@ func TestScaffolderAngularZenitUI(t *testing.T) {
 	plainPlan := PlanContextArtifacts(plainNg, nil)
 	foundNgRule := false
 	for _, pf := range plainPlan {
-		if pf.Path == ".agents/rules/angular-frontend.md" {
+		if pf.Path == ".agent/rules/angular-frontend.md" {
 			foundNgRule = true
 			if strings.Contains(pf.Preview, "@zenit-hosting/zenit-ui") {
 				t.Errorf("plain Angular profile should not include @zenit-hosting/zenit-ui guard")
@@ -223,30 +226,30 @@ func TestScaffolderReactPostgres(t *testing.T) {
 		t.Fatalf("expected created > 0")
 	}
 
-	reactRule := mustReadFile(t, filepath.Join(dir, ".agents", "rules", "react-nextjs.md"))
+	reactRule := mustReadFile(t, filepath.Join(dir, ".agent", "rules", "react-nextjs.md"))
 	for _, needle := range []string{"Rules of Hooks", "'use client'", "Server", "AbortController", "strict: true"} {
 		if !strings.Contains(reactRule, needle) {
 			t.Errorf("react-nextjs.md missing %q", needle)
 		}
 	}
 
-	dbRule := mustReadFile(t, filepath.Join(dir, ".agents", "rules", "database-safety.md"))
+	dbRule := mustReadFile(t, filepath.Join(dir, ".agent", "rules", "database-safety.md"))
 	for _, needle := range []string{"PostgreSQL", "expand-and-contract", "Parameterized Queries", "DROP TABLE"} {
 		if !strings.Contains(dbRule, needle) {
 			t.Errorf("database-safety.md missing %q", needle)
 		}
 	}
 
-	contracts := mustReadFile(t, filepath.Join(dir, ".agents", "CONTRACTS.md"))
+	contracts := mustReadFile(t, filepath.Join(dir, ".agent", "CONTRACTS.md"))
 	for _, needle := range []string{"REST / OpenAPI", "Frontend TypeScript", "Database & Schema Contracts", "PostgreSQL"} {
 		if !strings.Contains(contracts, needle) {
 			t.Errorf("CONTRACTS.md missing %q", needle)
 		}
 	}
 
-	ignoreContent := mustReadFile(t, filepath.Join(dir, ".agentsignore"))
+	ignoreContent := mustReadFile(t, filepath.Join(dir, ".agentignore"))
 	if !strings.Contains(ignoreContent, ".next/") {
-		t.Errorf(".agentsignore missing .next/ for Next.js project")
+		t.Errorf(".agentignore missing .next/ for Next.js project")
 	}
 }
 
@@ -278,14 +281,14 @@ func TestScaffolderGoDockerK8s(t *testing.T) {
 		t.Fatalf("WriteContextArtifacts() error = %v", err)
 	}
 
-	goRule := mustReadFile(t, filepath.Join(dir, ".agents", "rules", "go-engineering.md"))
+	goRule := mustReadFile(t, filepath.Join(dir, ".agent", "rules", "go-engineering.md"))
 	for _, needle := range []string{"go test -race", "go vet", "%w", "context.Context", "Zero Goroutine Leaks"} {
 		if !strings.Contains(goRule, needle) {
 			t.Errorf("go-engineering.md missing %q", needle)
 		}
 	}
 
-	infraRule := mustReadFile(t, filepath.Join(dir, ".agents", "rules", "infra-devops.md"))
+	infraRule := mustReadFile(t, filepath.Join(dir, ".agent", "rules", "infra-devops.md"))
 	for _, needle := range []string{"multi-stage", "non-root", "HEALTHCHECK", "livenessProbe", "requests", "limits", "Zero Hardcoded Secrets"} {
 		if !strings.Contains(infraRule, needle) {
 			t.Errorf("infra-devops.md missing %q", needle)
@@ -293,14 +296,14 @@ func TestScaffolderGoDockerK8s(t *testing.T) {
 	}
 
 	// Ensure qa-browser-tester.md was NOT created for backend-only project
-	if _, err := os.Stat(filepath.Join(dir, ".agents", "agents", "qa-browser-tester.md")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(dir, ".agent", "agents", "qa-browser-tester.md")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("qa-browser-tester.md should not exist when HasFrontend is false")
 	}
 
-	ignoreContent := mustReadFile(t, filepath.Join(dir, ".agentsignore"))
+	ignoreContent := mustReadFile(t, filepath.Join(dir, ".agentignore"))
 	for _, needle := range []string{"vendor/", "go.sum", ".zenit-graph/graph.json"} {
 		if !strings.Contains(ignoreContent, needle) {
-			t.Errorf(".agentsignore missing %q", needle)
+			t.Errorf(".agentignore missing %q", needle)
 		}
 	}
 }
@@ -328,50 +331,50 @@ func TestScaffolderVueSveltePythonRust(t *testing.T) {
 		t.Fatalf("WriteContextArtifacts() error = %v", err)
 	}
 
-	webRule := mustReadFile(t, filepath.Join(dir, ".agents", "rules", "web-frontend.md"))
+	webRule := mustReadFile(t, filepath.Join(dir, ".agent", "rules", "web-frontend.md"))
 	for _, needle := range []string{"Composition API", "Svelte 5 Runes", "ARIA"} {
 		if !strings.Contains(webRule, needle) {
 			t.Errorf("web-frontend.md missing %q", needle)
 		}
 	}
 
-	pyRule := mustReadFile(t, filepath.Join(dir, ".agents", "rules", "python-engineering.md"))
+	pyRule := mustReadFile(t, filepath.Join(dir, ".agent", "rules", "python-engineering.md"))
 	for _, needle := range []string{"PEP 484", "Pydantic", "pytest", ".venv"} {
 		if !strings.Contains(pyRule, needle) {
 			t.Errorf("python-engineering.md missing %q", needle)
 		}
 	}
 
-	rsRule := mustReadFile(t, filepath.Join(dir, ".agents", "rules", "rust-engineering.md"))
+	rsRule := mustReadFile(t, filepath.Join(dir, ".agent", "rules", "rust-engineering.md"))
 	for _, needle := range []string{"cargo test", "cargo clippy", "Result<T, E>", ".unwrap()"} {
 		if !strings.Contains(rsRule, needle) {
 			t.Errorf("rust-engineering.md missing %q", needle)
 		}
 	}
 
-	ignoreContent := mustReadFile(t, filepath.Join(dir, ".agentsignore"))
+	ignoreContent := mustReadFile(t, filepath.Join(dir, ".agentignore"))
 	for _, needle := range []string{"__pycache__/", ".venv/", "target/", "Cargo.lock", ".nuxt/", ".svelte-kit/"} {
 		if !strings.Contains(ignoreContent, needle) {
-			t.Errorf(".agentsignore missing %q", needle)
+			t.Errorf(".agentignore missing %q", needle)
 		}
 	}
 }
 
 func TestScaffolderPreservesExistingHandoff(t *testing.T) {
 	dir := t.TempDir()
-	agentsDir := filepath.Join(dir, ".agents")
-	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+	agentDir := filepath.Join(dir, ".agent")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
 	existingHandoff := "# Custom Handoff\n\n- Round 42: keep my work verbatim!\n"
-	handoffPath := filepath.Join(agentsDir, "HANDOFF.md")
+	handoffPath := filepath.Join(agentDir, "HANDOFF.md")
 	if err := os.WriteFile(handoffPath, []byte(existingHandoff), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	// Empty AGENTS.md should be updated (not skipped)
-	emptyAgentsPath := filepath.Join(agentsDir, "AGENTS.md")
+	emptyAgentsPath := filepath.Join(agentDir, "AGENTS.md")
 	if err := os.WriteFile(emptyAgentsPath, []byte("   \n\t\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -400,32 +403,32 @@ func TestScaffolderPreservesExistingHandoff(t *testing.T) {
 	var handoffAction, agentsAction string
 	for _, pf := range files {
 		switch pf.Path {
-		case ".agents/HANDOFF.md":
+		case ".agent/HANDOFF.md":
 			handoffAction = pf.Action
-		case ".agents/AGENTS.md":
+		case ".agent/AGENTS.md":
 			agentsAction = pf.Action
 		}
 	}
 	if handoffAction != "skip" {
-		t.Errorf(".agents/HANDOFF.md action = %q, want \"skip\"", handoffAction)
+		t.Errorf(".agent/HANDOFF.md action = %q, want \"skip\"", handoffAction)
 	}
 	if agentsAction != "update" {
-		t.Errorf("empty .agents/AGENTS.md action = %q, want \"update\"", agentsAction)
+		t.Errorf("empty .agent/AGENTS.md action = %q, want \"update\"", agentsAction)
 	}
 
 	// Ensure existing HANDOFF.md bytes were NOT modified
 	if got := mustReadFile(t, handoffPath); got != existingHandoff {
-		t.Errorf(".agents/HANDOFF.md was modified!\ngot:  %q\nwant: %q", got, existingHandoff)
+		t.Errorf(".agent/HANDOFF.md was modified!\ngot:  %q\nwant: %q", got, existingHandoff)
 	}
 	// Ensure empty AGENTS.md was populated
 	if got := mustReadFile(t, emptyAgentsPath); !strings.Contains(got, "# AGENTS.md") {
-		t.Errorf("empty .agents/AGENTS.md was not populated: %q", got)
+		t.Errorf("empty .agent/AGENTS.md was not populated: %q", got)
 	}
 }
 
 func TestScaffolderAgentsIgnoreMerge(t *testing.T) {
 	dir := t.TempDir()
-	ignorePath := filepath.Join(dir, ".agentsignore")
+	ignorePath := filepath.Join(dir, ".agentignore")
 	initial := "# User Custom Ignores\ncustom-local-data/\nnode_modules/\n"
 	if err := os.WriteFile(ignorePath, []byte(initial), 0o644); err != nil {
 		t.Fatal(err)
@@ -445,36 +448,36 @@ func TestScaffolderAgentsIgnoreMerge(t *testing.T) {
 		t.Fatalf("WriteContextArtifacts() error = %v", err)
 	}
 	if updated != 1 {
-		t.Errorf("expected updated == 1 for merged .agentsignore, got %d", updated)
+		t.Errorf("expected updated == 1 for merged .agentignore, got %d", updated)
 	}
 
 	var ignoreAction string
 	for _, pf := range files {
-		if pf.Path == ".agentsignore" {
+		if pf.Path == ".agentignore" {
 			ignoreAction = pf.Action
 		}
 	}
 	if ignoreAction != "merge" {
-		t.Errorf(".agentsignore action = %q, want \"merge\"", ignoreAction)
+		t.Errorf(".agentignore action = %q, want \"merge\"", ignoreAction)
 	}
 
 	merged := mustReadFile(t, ignorePath)
 	// Preserves existing custom entries
 	if !strings.Contains(merged, "# User Custom Ignores\ncustom-local-data/\n") {
-		t.Errorf("merged .agentsignore lost existing user entries:\n%s", merged)
+		t.Errorf("merged .agentignore lost existing user entries:\n%s", merged)
 	}
 	// Appends missing stack entries
-	for _, needle := range []string{".angular/", "vendor/", "go.sum", ".zenit-graph/graph.json", ".claude/", "CLAUDE.md"} {
+	for _, needle := range []string{".angular/", "vendor/", "go.sum", ".zenit-graph/graph.json"} {
 		if !strings.Contains(merged, needle) {
-			t.Errorf("merged .agentsignore missing %q", needle)
+			t.Errorf("merged .agentignore missing %q", needle)
 		}
 	}
 	// Does not duplicate existing node_modules/
 	if count := strings.Count(merged, "node_modules/"); count != 1 {
-		t.Errorf("node_modules/ appeared %d times in merged .agentsignore, want 1", count)
+		t.Errorf("node_modules/ appeared %d times in merged .agentignore, want 1", count)
 	}
 
-	// Second run should skip .agentsignore cleanly
+	// Second run should skip .agentignore cleanly
 	files2, _, updated2, _, err := WriteContextArtifacts(profile, nil, false)
 	if err != nil {
 		t.Fatalf("second run error = %v", err)
@@ -483,13 +486,13 @@ func TestScaffolderAgentsIgnoreMerge(t *testing.T) {
 		t.Errorf("second run updated = %d, want 0", updated2)
 	}
 	for _, pf := range files2 {
-		if pf.Path == ".agentsignore" && pf.Action != "skip" {
-			t.Errorf("second run .agentsignore action = %q, want \"skip\"", pf.Action)
+		if pf.Path == ".agentignore" && pf.Action != "skip" {
+			t.Errorf("second run .agentignore action = %q, want \"skip\"", pf.Action)
 		}
 	}
 }
 
-func TestScaffolderClaudeProtection(t *testing.T) {
+func TestScaffolderClaudeProtectionAndAutoMigration(t *testing.T) {
 	dir := t.TempDir()
 	claudeDir := filepath.Join(dir, ".claude", "rules")
 	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
@@ -503,6 +506,15 @@ func TestScaffolderClaudeProtection(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(claudeRulePath, []byte(claudeRuleOrig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Also seed a legacy .agents/HANDOFF.md to verify automatic migration before writing.
+	legacyDir := filepath.Join(dir, ".agents")
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyHandoff := "# Legacy Handoff From .agents\n"
+	if err := os.WriteFile(filepath.Join(legacyDir, "HANDOFF.md"), []byte(legacyHandoff), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -523,12 +535,17 @@ func TestScaffolderClaudeProtection(t *testing.T) {
 		t.Fatalf("WriteContextArtifacts() error = %v", err)
 	}
 	for _, pf := range files {
-		if config.IsProtectedClaudePath(pf.Path) {
-			t.Fatalf("scaffolder planned a protected Claude path: %s", pf.Path)
+		if config.IsProtectedPath(pf.Path) {
+			t.Fatalf("scaffolder planned a protected path: %s", pf.Path)
 		}
 	}
 
-	// Verify existing CLAUDE.md and .claude/ files are untouched byte-for-byte
+	// Verify legacy .agents/HANDOFF.md was automatically migrated and preserved in .agent/HANDOFF.md
+	if got := mustReadFile(t, filepath.Join(dir, ".agent", "HANDOFF.md")); got != legacyHandoff {
+		t.Fatalf("migrated .agent/HANDOFF.md = %q, want %q", got, legacyHandoff)
+	}
+
+	// Verify existing CLAUDE.md and .claude/ files are untouched byte-for-byte (read-only import)
 	if got := mustReadFile(t, claudeMDPath); got != claudeMDOrig {
 		t.Fatalf("CLAUDE.md was altered! got %q", got)
 	}
@@ -536,12 +553,12 @@ func TestScaffolderClaudeProtection(t *testing.T) {
 		t.Fatalf(".claude/rules/custom.md was altered! got %q", got)
 	}
 
-	// Verify targeting a .claude directory as RootPath is rejected with config.ErrProtectedPath
+	// Verify targeting a protected .git directory as RootPath is rejected with config.ErrProtectedPath
 	badProfile := profile
-	badProfile.RootPath = filepath.Join(dir, ".claude")
+	badProfile.RootPath = filepath.Join(dir, ".git")
 	_, _, _, _, err = WriteContextArtifacts(badProfile, nil, false)
 	if !errors.Is(err, config.ErrProtectedPath) {
-		t.Fatalf("WriteContextArtifacts(.claude) error = %v, want config.ErrProtectedPath", err)
+		t.Fatalf("WriteContextArtifacts(.git) error = %v, want config.ErrProtectedPath", err)
 	}
 }
 
@@ -563,11 +580,11 @@ func TestScaffolderDryRun(t *testing.T) {
 	}
 
 	// Confirm nothing was written to disk
-	if _, err := os.Stat(filepath.Join(dir, ".agents")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("dryRun must not create .agents/ directory")
+	if _, err := os.Stat(filepath.Join(dir, ".agent")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("dryRun must not create .agent/ directory")
 	}
-	if _, err := os.Stat(filepath.Join(dir, ".agentsignore")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("dryRun must not create .agentsignore")
+	if _, err := os.Stat(filepath.Join(dir, ".agentignore")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("dryRun must not create .agentignore")
 	}
 }
 
@@ -579,8 +596,8 @@ func TestScaffolderRecommendedPolicy(t *testing.T) {
 		HasFrontend:    true,
 		DevServerURL:   "http://localhost:4200",
 	})
-	if !ngPolicy.ProtectClaudeFiles || !ngPolicy.EnforceSPOC {
-		t.Fatalf("hard invariants ProtectClaudeFiles/EnforceSPOC must be true")
+	if !ngPolicy.EnforceSPOC {
+		t.Fatalf("hard invariant EnforceSPOC must be true")
 	}
 	if !hasRuleID(ngPolicy.CustomRules, "preset-zenit-ui") {
 		t.Errorf("Angular+zenit-ui policy missing preset-zenit-ui rule")

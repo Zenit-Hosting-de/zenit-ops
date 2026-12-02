@@ -337,8 +337,8 @@ func TestGraphV5EndpointsEndToEnd(t *testing.T) {
 		t.Fatalf("expected non-empty similarity summary")
 	}
 	for _, m := range simReport.Matches {
-		if strings.Contains(m.File, "CLAUDE.md") || strings.Contains(m.File, ".claude/") {
-			t.Fatalf("similarity leaked protected Claude file: %+v", m)
+		if strings.Contains(m.File, ".env") || strings.Contains(m.File, ".git/") {
+			t.Fatalf("similarity leaked protected secret/system file: %+v", m)
 		}
 	}
 
@@ -591,8 +591,8 @@ func TestGraphV5EndpointsEndToEnd(t *testing.T) {
 	if briefDefault.Summary == "" {
 		t.Fatalf("expected non-empty brief summary")
 	}
-	if strings.Contains(briefDefault.BriefMarkdown, "CLAUDE.md") || strings.Contains(briefDefault.BriefMarkdown, ".claude/") {
-		t.Fatalf("agent brief leaked protected Claude path: %s", briefDefault.BriefMarkdown)
+	if strings.Contains(briefDefault.BriefMarkdown, ".env") || strings.Contains(briefDefault.BriefMarkdown, ".git/") {
+		t.Fatalf("agent brief leaked protected secret/system path: %s", briefDefault.BriefMarkdown)
 	}
 
 	// Token-budgeted brief WITH write=true -> persists .zenit-graph/agent-brief.md
@@ -659,21 +659,41 @@ func TestGraphV5InvalidJSONBodiesRejected(t *testing.T) {
 	}
 }
 
-func TestGraphV5ProtectedClaudePathRejected(t *testing.T) {
-	env := newIntegrationEnv(t, "graphv5-claude-guard")
+func TestGraphV5ProtectedPathRejected(t *testing.T) {
+	env := newIntegrationEnv(t, "graphv5-guard")
 	fix := createGraphV5FixtureRepo(t, "protected")
 	defer fix.assertClaudeUntouched(t)
 
 	ws := addGraphV5Workspace(t, env, "graphv5-protected", fix.repoDir)
 
-	// Attach a layer explicitly pointing inside .claude/ to ensure every v5 endpoint returns 403 Forbidden.
+	// Verify .agent/ layer works cleanly (vendor-neutral standard is NOT blocked).
+	agentDir := filepath.Join(fix.repoDir, ".agent")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		t.Fatalf("mkdir .agent: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "README.md"), []byte("# Agent\n"), 0o644); err != nil {
+		t.Fatalf("write .agent/README.md: %v", err)
+	}
 	env.doJSON(t, http.MethodPut, "/api/workspaces/"+ws.ID+"/layers", map[string]any{
 		"layers": []config.LayerConfig{
-			{ID: "secret", Name: "Protected Claude Dir", Role: "other", Path: filepath.Join(fix.repoDir, ".claude")},
+			{ID: "agentdir", Name: "Agent Dir", Role: "other", Path: agentDir},
 		},
 	}, http.StatusOK)
+	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/brief?layer=agentdir", nil, http.StatusOK)
 
-	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/similar?file=settings.json&layer=secret", nil, http.StatusForbidden)
+	// Attach a protected .git/hooks layer to ensure both PUT /layers and every v5 endpoint return 403 Forbidden.
+	protectedDir := filepath.Join(fix.repoDir, ".git", "hooks")
+	if err := os.MkdirAll(protectedDir, 0o755); err != nil {
+		t.Fatalf("mkdir .git/hooks: %v", err)
+	}
+	injectProtectedLayerForTest(t, env, ws.ID, config.LayerConfig{
+		ID:   "secret",
+		Name: "Protected Git Hooks",
+		Role: "other",
+		Path: protectedDir,
+	})
+
+	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/similar?file=pre-commit&layer=secret", nil, http.StatusForbidden)
 	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/duplicates?layer=secret", nil, http.StatusForbidden)
 	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/git-diff?layer=secret", nil, http.StatusForbidden)
 	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/brief?layer=secret", nil, http.StatusForbidden)

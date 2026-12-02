@@ -43,7 +43,6 @@ var defaultSkipDirs = map[string]bool{
 	"vendor":       true,
 	".angular":     true,
 	".zenit-graph": true,
-	".claude":      true,
 	".next":        true,
 	".nuxt":        true,
 	"target":       true,
@@ -127,7 +126,7 @@ type ignorePattern struct {
 
 func loadIgnoreMatcher(rootPath string) *ignoreMatcher {
 	m := &ignoreMatcher{}
-	for _, name := range []string{".agentsignore", ".zenitignore"} {
+	for _, name := range []string{config.AgentIgnoreFileName, config.LegacyAgentsIgnoreFileName, ".zenitignore"} {
 		full := filepath.Join(rootPath, name)
 		raw, err := os.ReadFile(full)
 		if err != nil {
@@ -279,8 +278,8 @@ func scanRepositoryIncremental(rootPath string) (files []*parsedFile, goModule s
 		name := d.Name()
 		lowerName := strings.ToLower(name)
 
-		// Strictly protect .claude/ and CLAUDE.md
-		if config.IsProtectedClaudePath(relSlash) || config.IsProtectedClaudePath(name) {
+		// Strictly skip protected system/secret paths
+		if config.IsProtectedPath(relSlash) || config.IsProtectedPath(name) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}

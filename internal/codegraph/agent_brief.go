@@ -210,7 +210,7 @@ func GenerateAgentBrief(g *CodeGraphSummary, idx *GraphIndex, rootPath string, m
 }
 
 // WriteAgentBriefFile atomically writes the compact agent brief into <rootPath>/.zenit-graph/agent-brief.md.
-// Strictly refuses protected .claude paths.
+// Strictly refuses protected paths.
 func WriteAgentBriefFile(rootPath string, report AgentBriefReport) (string, error) {
 	cleanRoot := filepath.Clean(strings.TrimSpace(rootPath))
 	if cleanRoot == "" || cleanRoot == "." {
@@ -220,12 +220,12 @@ func WriteAgentBriefFile(rootPath string, report AgentBriefReport) (string, erro
 			return "", err
 		}
 	}
-	if config.IsProtectedClaudePath(cleanRoot) {
+	if isProtectedCodegraphPath(cleanRoot) {
 		return "", config.ErrProtectedPath
 	}
 	dir := filepath.Join(cleanRoot, graphDirName)
 	target := filepath.Join(dir, agentBriefFileName)
-	if config.IsProtectedClaudePath(dir) || config.IsProtectedClaudePath(target) {
+	if config.IsProtectedPath(dir) || config.IsProtectedPath(target) {
 		return "", config.ErrProtectedPath
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {

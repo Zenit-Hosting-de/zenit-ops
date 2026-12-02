@@ -81,7 +81,6 @@ var skipDirs = map[string]bool{
 	"build":        true,
 	"target":       true,
 	"vendor":       true,
-	".claude":      true,
 	".angular":     true,
 	".next":        true,
 	".nuxt":        true,
@@ -146,7 +145,7 @@ var todoUpperPattern = regexp.MustCompile(`(?:(?://|#|/\*+|<!--|--)|^\s*\*)\s*\b
 var todoLowerColonPattern = regexp.MustCompile(`(?i)(?:(?://|#|/\*+|<!--|--)|^\s*\*)\s*\b(TODO|FIXME|HACK|BUG)\b(?:\s*\([^)]*\)\s*:?|\s*:)\s*(.*)`)
 
 // SearchRepos performs a fast, pure-Go case-insensitive substring search across all target repositories.
-// Protected Claude files (.claude/, CLAUDE.md), generated/dependency folders, binary files, and files >512 KB are skipped.
+// Protected paths (.git/, .env, secrets), generated/dependency folders, binary files, and files >512 KB are skipped.
 func SearchRepos(ctx context.Context, targets []RepoTarget, query string, limit int) ([]SearchMatch, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -221,7 +220,7 @@ func SearchRepos(ctx context.Context, targets []RepoTarget, query string, limit 
 }
 
 // ScanTodos recursively scans all target repositories for TODO, FIXME, HACK, and BUG comment markers.
-// Protected Claude files (.claude/, CLAUDE.md), generated/dependency folders, binary files, and files >512 KB are skipped.
+// Protected paths (.git/, .env, secrets), generated/dependency folders, binary files, and files >512 KB are skipped.
 func ScanTodos(ctx context.Context, targets []RepoTarget, limit int) ([]TodoItem, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -289,7 +288,7 @@ func ScanTodos(ctx context.Context, targets []RepoTarget, limit int) ([]TodoItem
 }
 
 // PreviewFile safely resolves relPath strictly inside repoPath and returns a bounded text preview.
-// Path traversal attempts and protected Claude paths (.claude/, CLAUDE.md) are strictly rejected.
+// Path traversal attempts and protected paths (.git/, .env, secrets) are strictly rejected.
 func PreviewFile(repoPath, layerID, relPath string, maxLines int) (FilePreview, error) {
 	repoPath = strings.TrimSpace(repoPath)
 	relPath = strings.TrimSpace(relPath)
@@ -313,7 +312,7 @@ func PreviewFile(repoPath, layerID, relPath string, maxLines int) (FilePreview, 
 			return FilePreview{}, ErrPathTraversal
 		}
 	}
-	if config.IsProtectedClaudePath(normalizedSlash) {
+	if config.IsProtectedPath(normalizedSlash) {
 		return FilePreview{}, config.ErrProtectedPath
 	}
 
@@ -322,7 +321,7 @@ func PreviewFile(repoPath, layerID, relPath string, maxLines int) (FilePreview, 
 		return FilePreview{}, ErrPathTraversal
 	}
 	cleanSlash := filepath.ToSlash(cleanRel)
-	if config.IsProtectedClaudePath(cleanSlash) {
+	if config.IsProtectedPath(cleanSlash) {
 		return FilePreview{}, config.ErrProtectedPath
 	}
 
@@ -354,7 +353,7 @@ func PreviewFile(repoPath, layerID, relPath string, maxLines int) (FilePreview, 
 		return FilePreview{}, ErrPathTraversal
 	}
 	realSlash := filepath.ToSlash(relReal)
-	if config.IsProtectedClaudePath(realSlash) {
+	if config.IsProtectedPath(realSlash) {
 		return FilePreview{}, config.ErrProtectedPath
 	}
 
@@ -467,8 +466,8 @@ func walkRepoTextFiles(ctx context.Context, repoPath string, fn func(relSlash st
 		relSlash := filepath.ToSlash(rel)
 		nameLower := strings.ToLower(d.Name())
 
-		// Hard taboo: NEVER read or descend into .claude/ or CLAUDE.md.
-		if config.IsProtectedClaudePath(relSlash) || config.IsProtectedClaudePath(d.Name()) {
+		// Never read or descend into protected system/secret paths.
+		if config.IsProtectedPath(relSlash) || config.IsProtectedPath(d.Name()) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}

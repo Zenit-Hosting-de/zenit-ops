@@ -39,7 +39,7 @@ func AnalyzeImpact(g *CodeGraphSummary, targets []string, maxHops int) ImpactRep
 	seenTargets := make(map[string]bool, len(targets))
 	for _, t := range targets {
 		t = strings.TrimSpace(t)
-		if t == "" || seenTargets[t] || config.IsProtectedClaudePath(t) {
+		if t == "" || seenTargets[t] || config.IsProtectedPath(t) {
 			continue
 		}
 		seenTargets[t] = true
@@ -77,7 +77,7 @@ func AnalyzeImpact(g *CodeGraphSummary, targets []string, maxHops int) ImpactRep
 	seedSet := make(map[string]bool, len(cleanTargets))
 	for _, t := range cleanTargets {
 		if n, ok := resolveNode(g, t); ok && !seedSet[n.ID] {
-			if config.IsProtectedClaudePath(n.ID) || config.IsProtectedClaudePath(n.File) {
+			if config.IsProtectedPath(n.ID) || config.IsProtectedPath(n.File) {
 				continue
 			}
 			seedSet[n.ID] = true
@@ -239,7 +239,7 @@ func AnalyzeImpact(g *CodeGraphSummary, targets []string, maxHops int) ImpactRep
 			if !ok {
 				continue
 			}
-			if config.IsProtectedClaudePath(nextNode.ID) || config.IsProtectedClaudePath(nextNode.File) {
+			if config.IsProtectedPath(nextNode.ID) || config.IsProtectedPath(nextNode.File) {
 				continue
 			}
 
@@ -306,7 +306,7 @@ func AnalyzeImpact(g *CodeGraphSummary, targets []string, maxHops int) ImpactRep
 			if !ok {
 				continue
 			}
-			if config.IsProtectedClaudePath(partner.ID) || config.IsProtectedClaudePath(partner.File) {
+			if config.IsProtectedPath(partner.ID) || config.IsProtectedPath(partner.File) {
 				continue
 			}
 			fileLabel := partner.File
@@ -429,7 +429,7 @@ func AnalyzeGitDiffImpact(g *CodeGraphSummary, rootPath string, maxHops int) (Im
 	if cleanRoot == "" || cleanRoot == "." {
 		return AnalyzeImpact(g, nil, maxHops), errors.New("rootPath must not be empty")
 	}
-	if config.IsProtectedClaudePath(cleanRoot) {
+	if isProtectedCodegraphPath(cleanRoot) {
 		return AnalyzeImpact(g, nil, maxHops), config.ErrProtectedPath
 	}
 
@@ -476,7 +476,7 @@ func impactParsePorcelain(raw string) []string {
 		if pathPart == "" || strings.HasSuffix(pathPart, "/") {
 			continue
 		}
-		if config.IsProtectedClaudePath(pathPart) {
+		if config.IsProtectedPath(pathPart) {
 			continue
 		}
 		if pathPart == graphDirName || strings.HasPrefix(pathPart, graphDirName+"/") {

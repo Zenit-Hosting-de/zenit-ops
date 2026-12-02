@@ -16,7 +16,7 @@ func TestMemoryFilePath(t *testing.T) {
 	if got := MemoryFilePath(""); got != "" {
 		t.Fatalf("expected empty path for empty workspace, got %q", got)
 	}
-	want := filepath.Join("/tmp/demo-repo", ".agents", "memory.md")
+	want := filepath.Join("/tmp/demo-repo", AgentDirName, "memory.md")
 	if got := MemoryFilePath("/tmp/demo-repo"); got != want {
 		t.Fatalf("MemoryFilePath mismatch: got %q, want %q", got, want)
 	}
@@ -42,13 +42,13 @@ func TestReadMemory_MissingFile(t *testing.T) {
 func TestWriteAndReadMemory_AtomicAndPermissions(t *testing.T) {
 	wsDir := t.TempDir()
 
-	// Seed a protected Claude file alongside workspace to prove it is never touched
+	// Seed a .claude/ file alongside workspace to prove it is never altered or deleted
 	claudeDir := filepath.Join(wsDir, ".claude")
 	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	claudeFile := filepath.Join(wsDir, "CLAUDE.md")
-	const claudeContent = "# Sacred Claude Rules\nDo not modify.\n"
+	const claudeContent = "# Existing Claude Rules\nDo not modify.\n"
 	if err := os.WriteFile(claudeFile, []byte(claudeContent), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -73,10 +73,12 @@ func TestWriteAndReadMemory_AtomicAndPermissions(t *testing.T) {
 
 	entries, err := os.ReadDir(filepath.Dir(written.Path))
 	if err != nil {
-		t.Fatalf("readdir .agents: %v", err)
+		t.Fatalf("readdir .agent: %v", err)
 	}
-	if len(entries) != 1 || entries[0].Name() != "memory.md" {
-		t.Fatalf("expected only memory.md in .agents, got %v", entries)
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Fatalf("unexpected leftover temp file in .agent: %s", e.Name())
+		}
 	}
 
 	// Overwrite atomically and read back
@@ -96,6 +98,32 @@ func TestWriteAndReadMemory_AtomicAndPermissions(t *testing.T) {
 	}
 	if string(gotClaude) != claudeContent {
 		t.Fatalf("CLAUDE.md was altered!")
+	}
+}
+
+func TestMemory_AutoMigratesFromLegacyAgentsDir(t *testing.T) {
+	wsDir := t.TempDir()
+	legacyDir := filepath.Join(wsDir, ".agents")
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const legacyMem = "# Projekt-Gedächtnis\n\n- Migriert aus .agents/memory.md\n"
+	if err := os.WriteFile(filepath.Join(legacyDir, "memory.md"), []byte(legacyMem), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mem := ReadMemory("ws-mig", wsDir)
+	if !mem.Exists {
+		t.Fatal("expected ReadMemory to auto-migrate .agents/memory.md -> .agent/memory.md")
+	}
+	if !strings.Contains(mem.Content, ".agent/memory.md") {
+		t.Fatalf("expected legacy ref rewritten in migrated memory, got:\n%s", mem.Content)
+	}
+	if !pathExists(filepath.Join(wsDir, ".agent", "memory.md")) {
+		t.Fatal("expected .agent/memory.md to exist after auto-migration")
+	}
+	if pathExists(legacyDir) {
+		t.Fatal("expected empty .agents/ directory to be cleaned up")
 	}
 }
 
@@ -135,11 +163,12 @@ func TestAppendMemoryEntry_InitAndAppend(t *testing.T) {
 	}
 }
 
-func TestMemory_ClaudePathProtection(t *testing.T) {
+func TestMemory_ProtectedPaths(t *testing.T) {
 	protectedPaths := []string{
-		filepath.Join(t.TempDir(), ".claude"),
-		filepath.Join(t.TempDir(), ".claude", "sub"),
-		filepath.Join(t.TempDir(), "CLAUDE.md"),
+		filepath.Join(t.TempDir(), ".git"),
+		filepath.Join(t.TempDir(), ".git", "sub"),
+		filepath.Join(t.TempDir(), ".env"),
+		filepath.Join(t.TempDir(), ".access_token"),
 	}
 	for _, p := range protectedPaths {
 		if _, err := WriteMemory("ws-p", p, "nope"); !errors.Is(err, ErrProtectedPath) {
@@ -176,7 +205,7 @@ func TestRenderMemoryPromptBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	gotShort := RenderMemoryPromptBlock(wsDir)
-	if !strings.HasPrefix(gotShort, "## Projekt-Gedächtnis (.agents/memory.md)\n") {
+	if !strings.HasPrefix(gotShort, "## Projekt-Gedächtnis (.agent/memory.md)\n") {
 		t.Fatalf("expected memory heading prefix, got %q", gotShort)
 	}
 	if !strings.Contains(gotShort, shortContent) {

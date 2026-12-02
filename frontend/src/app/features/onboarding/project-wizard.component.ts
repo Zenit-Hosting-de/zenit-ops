@@ -182,9 +182,6 @@ const WIZARD_STACK_CHIPS: readonly WizardStackChip[] = [
                     <div class="z-cluster">
                       <span class="title-sm">{{ repo.name }}</span>
                       <span class="caption z-mono z-subtle">{{ repo.path }}</span>
-                      @if (repo.hasClaudeDir) {
-                        <z-badge status="info">.claude geschützt</z-badge>
-                      }
                     </div>
                   </div>
 
@@ -255,9 +252,6 @@ const WIZARD_STACK_CHIPS: readonly WizardStackChip[] = [
                   <div class="z-cluster">
                     @for (tech of repo.techStack; track tech) {
                       <z-badge status="neutral">{{ tech }}</z-badge>
-                    }
-                    @if (repo.hasClaudeDir) {
-                      <z-badge status="info">.claude geschützt</z-badge>
                     }
                   </div>
                 </button>
@@ -334,7 +328,7 @@ const WIZARD_STACK_CHIPS: readonly WizardStackChip[] = [
               Editor bleibt sauber). Ändert das <strong>Backend</strong> eine API, starten <strong>Frontend</strong>,
               <strong>Daemon</strong> und alle weiteren <strong>Worker</strong> automatisch <strong>parallel</strong> mit
               dem kompakten API-Diff. Nur das Frontend darf <strong>zenit-ui</strong> anfordern (erst nach Freigabe).
-              Bestehende <span class="z-mono">.claude/</span>-Dateien bleiben überall 100&nbsp;% unberührt.
+              Alle Artefakte folgen dem generischen <span class="z-mono">.agent/</span>-Standard; sensible Pfade (<span class="z-mono">.env</span>, <span class="z-mono">.git/</span>) bleiben strikt geschützt.
             </z-alert>
 
             <div class="ops-form-row">
@@ -404,11 +398,11 @@ const WIZARD_STACK_CHIPS: readonly WizardStackChip[] = [
                   <div>
                     <div class="title-sm">1-Klick Harness in allen beteiligten Repos anlegen</div>
                     <div class="caption z-muted">
-                      Erstellt AGENTS.md, HANDOFF.md, CONTRACTS.md &amp; .agents/ — schützt .claude/ &amp; CLAUDE.md.
+                      Erstellt AGENTS.md, HANDOFF.md, CONTRACTS.md &amp; .agent/ nach dem herstellerunabhängigen Standard.
                     </div>
                   </div>
                 </div>
-                <z-badge status="success">.claude geschützt</z-badge>
+                <z-badge status="success">.agent/ Standard</z-badge>
               </div>
 
               <div class="ops-check-row">
@@ -419,10 +413,10 @@ const WIZARD_STACK_CHIPS: readonly WizardStackChip[] = [
                   />
                   <div>
                     <div class="title-sm">
-                      Code Knowledge Graph &amp; optimales AI-Repo-Setup direkt mit einrichten (.zenit-graph/, .agentsignore, HANDOFF.md)
+                      Code Knowledge Graph &amp; optimales AI-Repo-Setup direkt mit einrichten (.zenit-graph/, .agentignore, HANDOFF.md)
                     </div>
                     <div class="caption z-muted">
-                      Erstellt den Code-Knowledge-Graph und fehlende AI-Readiness-Dateien in allen Repos automatisch nach dem Anlegen — schützt .claude/ &amp; CLAUDE.md.
+                      Erstellt den Code-Knowledge-Graph und fehlende AI-Readiness-Dateien in allen Repos automatisch nach dem Anlegen — nicht-destruktiv.
                     </div>
                   </div>
                 </div>
@@ -517,7 +511,7 @@ const WIZARD_STACK_CHIPS: readonly WizardStackChip[] = [
                       Passende MCP-Server, Stack-Regeln, Subagents &amp; Kontext automatisch einrichten
                     </div>
                     <div class="caption z-muted">
-                      Richtet passende MCP-Server (.agents/ &amp; Cursor), stack-spezifische Regeln, Subagents, Code-Graph &amp; Memory-Seed ein — schützt .claude/ &amp; CLAUDE.md.
+                      Richtet passende MCP-Server (.agent/ &amp; Cursor), stack-spezifische Regeln, Subagents, Code-Graph &amp; Memory-Seed ein — nicht-destruktiv.
                     </div>
                   </div>
                 </div>

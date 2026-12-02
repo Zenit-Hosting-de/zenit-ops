@@ -1,20 +1,20 @@
-# API Endpoint Studio, Browser A11y/Perf Audits & Team-Blueprints Guide (`v1.3.0`)
+# API Endpoint Studio, Browser A11y/Perf Audits & Team-Blueprints Guide (`v1.9.0`)
 
-Mit **`v1.3.0`** erweitert **Zenit Ops** den Closed-Loop-Entwicklungszyklus um drei praxisnahe Werkzeuge für den Arbeitsalltag: ein integriertes **API Endpoint Studio (`/api-studio`)** mit statischer Route-Erkennung und Assertions, **Lighthouse-inspirierte Accessibility-, Performance- & DOM-Hygiene-Audits (`/browser`)** mit 1-Klick-KI-Behebung sowie **100 % secret-freie Team-Blueprints (`/cockpit`)** für portables Setup-Sharing. Gleichzeitig wächst der native MCP-Server von **24 auf 27 Live-Tools**.
+Mit dem **API Endpoint Studio (`/api-studio`)**, **Lighthouse-inspirierten Accessibility-, Performance- & DOM-Hygiene-Audits (`/browser`)** und **100 % secret-freien Team-Blueprints (`/cockpit`)** schließt **Zenit Ops** den Closed-Loop-Qualitätszyklus zwischen Backend, Frontend und Team-Onboarding — vollständig integriert in den **49-Tool MCP-Server (`zenit-ops mcp`)** und den generischen **`.agent/`-Standard**.
 
 ```text
   ┌─────────────────────────────────────────────────────────────────────────────┐
-  │                        ZENIT OPS v1.3.0 QUALITY LOOP                        │
+  │                        ZENIT OPS v1.9.0 QUALITY LOOP                        │
   │                                                                             │
   │  1. /api-studio         → Auto-Route-Discovery, HTTP-Runner & 6 Assertions  │
   │  2. /browser (Audit)    → A11y-, Perf- & DOM-Hygiene-Score (A–F) + Selektor │
   │  3. /mission-control    → 1-Klick KI-Debug (API) & KI-Fix (Browser-Audit)   │
   │  4. /cockpit (Blueprint)→ 100 % secret-freier JSON-Export, Dry-Run & Import │
-  │  5. zenit-ops mcp       → 27 native MCP-Tools (+3 neue API- & Audit-Tools)  │
+  │  5. zenit-ops mcp       → 49 native MCP-Tools (inkl. API- & Audit-Tools)    │
   └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-> **Strikte Schutzgarantie:** Sowohl `internal/apistudio` als auch `internal/snapshot` und `internal/browser` halten strikte Secret-Hygiene ein — sensible HTTP-Header und Zugangsdaten werden vor dem Speichern oder Exportieren automatisch entfernt bzw. als `[REDACTED]` geschwärzt, und `.claude/`-Dateien bleiben jederzeit unberührt.
+> **Sicherheits- & Geheimnisschutz (`.env`, `.git/`):** Sowohl `internal/apistudio` als auch `internal/snapshot` und `internal/browser` halten strikte Secret-Hygiene ein — sensible HTTP-Header und Zugangsdaten werden vor dem Speichern oder Exportieren automatisch entfernt bzw. als `[REDACTED]` geschwärzt, und sensible System-/Geheimnispfade (`.env`, `.git/`) bleiben jederzeit geschützt.
 
 ---
 
@@ -80,16 +80,16 @@ Jeder Befund (`BrowserAuditFinding`) enthält:
 
 ## 3. 100 % Secret-freie Team-Blueprints (`/cockpit`)
 
-Im **Projekt-Cockpit (`/cockpit`)** ermöglicht das neue Panel **„Team-Blueprint (Export & Import)“** (`internal/snapshot`) den sauberen Austausch von Workspace-Konfigurationen im Team, für Onboarding oder als wiederherstellbares Setup-Backup im Schema `zenit-ops-blueprint/v1`.
+Im **Projekt-Cockpit (`/cockpit`)** ermöglicht das Panel **„Team-Blueprint (Export & Import)“** (`internal/snapshot`) den sauberen Austausch von Workspace-Konfigurationen im Team, für Onboarding oder als wiederherstellbares Setup-Backup im Schema `zenit-ops-blueprint/v1`.
 
 ### Was enthalten ist — und was garantiert draußen bleibt
 | Im Team-Blueprint enthalten | Strikt ausgeschlossen / geschwärzt (`redactedNotes`) |
 | --- | --- |
-| Workspace-Policies & Custom-Regeln (`policy`) | API-Keys, Bearer-Tokens, Cookies & Passwörter |
+| Workspace-Policies & Custom-Regeln (`policy`, `.agent/`-kompatibel) | API-Keys, Bearer-Tokens, Cookies & Passwörter |
 | Gepinnte Langzeit-Speicher-ADRs (`pinnedMemory`) | `.env`-Dateien, Secrets & lokale Umgebungsvariablen |
 | Custom-DevStack-Services (`customServices`, ohne Secret-Env) | SSH-Private-Keys, Hosts & LAN-Access-Tokens |
 | Gespeicherte API-Studio-Requests (`savedRequests`, Header geschwärzt) | Maschinenabhängige absolute Pfade (Layer werden als `relativePath` gespeichert) |
-| Multi-Repo-Layer-Struktur (`layers` mit Rollen, Provider/Modell-Routing) | Bestehende `.claude/`- oder `CLAUDE.md`-Dateien |
+| Multi-Repo-Layer-Struktur (`layers` mit Rollen, Provider/Modell-Routing) | Lokale `.git/`-Daten & nicht-portable Client-Secrets |
 
 ### Export, Dry-Run (Vorschau) & Selektiver Import
 1. **Export (`GET /api/workspaces/{id}/snapshot/export`)**: Klicke auf **„Blueprint exportieren (JSON)“** — Zenit Ops lädt automatisch `<workspace>-blueprint.json` herunter, zeigt alle automatisch geschwärzten Punkte (`redactedNotes`) an und bietet eine kopierbare JSON-Vorschau.
@@ -102,11 +102,11 @@ Im **Projekt-Cockpit (`/cockpit`)** ermöglicht das neue Panel **„Team-Bluepri
 
 ---
 
-## 4. Die 3 neuen nativen MCP-Tools (24 → 27 Tools gesamt)
+## 4. API- & Audit-MCP-Tools (Teil der 49 Live-Tools in `v1.9.0`)
 
-Mit `v1.3.0` stellt `zenit-ops mcp` nun **27 native MCP-Tools** über JSON-RPC 2.0 (Stdio) bereit — nutzbar in Antigravity, Claude Code, Codex, Gemini CLI, Cursor sowie live im **MCP Tool-Playground** unter `/env-setup`.
+`zenit-ops mcp` stellt insgesamt **49 native MCP-Tools** über JSON-RPC 2.0 (Stdio) bereit — nutzbar in Antigravity, Claude Code, Codex, Gemini CLI, Cursor sowie live im **MCP Tool-Playground** unter `/env-setup`.
 
-### Neue `v1.3.0`-Tools im Überblick
+### API-Studio & Audit MCP-Tools im Überblick
 
 | MCP-Tool | Zweck | Typische Parameter |
 | --- | --- | --- |
@@ -114,19 +114,19 @@ Mit `v1.3.0` stellt `zenit-ops mcp` nun **27 native MCP-Tools** über JSON-RPC 2
 | `zenit_api_request` | Führt einen Live-HTTP-Request gegen einen lokalen oder externen Endpoint aus, prüft optionale Assertions und liefert Status, Latenz, Header & Body. | `method`, `url`, `headers` (optional), `body` (optional), `assertions` (optional) |
 | `zenit_browser_audit` | Führt ein vollständiges A11y-, Performance- & DOM-Hygiene-Audit im Headless-Chromium aus und liefert Scores (`0–100`), Note (`A–F`), Metriken und CSS-Selektor-Findings. | `url` (optional; leer = aktuell geöffnete Browser-Seite) |
 
-### Alle 27 nativen MCP-Tools nach Kategorie
-- **Code Knowledge Graph (4)**: `zenit_graph_query`, `zenit_graph_path`, `zenit_graph_explain`, `zenit_graph_report`
+### Alle 49 nativen MCP-Tools nach Kategorie (`v1.9.0`)
+- **Code Knowledge Graph (25)**: `zenit_graph_query`, `zenit_graph_path`, `zenit_graph_explain`, `zenit_graph_report`, `zenit_graph_impact`, `zenit_graph_diff_impact`, `zenit_graph_context_pack`, `zenit_graph_analytics`, `zenit_graph_symbol`, `zenit_graph_hotspots`, `zenit_graph_subgraph`, `zenit_graph_arch_check`, `zenit_graph_communities`, `zenit_graph_history`, `zenit_graph_export`, `zenit_graph_gql`, `zenit_graph_contracts`, `zenit_graph_plan`, `zenit_graph_alerts`, `zenit_graph_callchain`, `zenit_graph_similar`, `zenit_graph_git_diff`, `zenit_graph_refactor_preview`, `zenit_graph_benchmark`, `zenit_graph_brief`
 - **Langzeit-Speicher (2)**: `zenit_memory_search`, `zenit_memory_save`
 - **Handoff & Context-Guard (1)**: `zenit_handoff_latest`
 - **Kanban Task-Board (2)**: `zenit_tasks_list`, `zenit_task_update`
-- **Headless-Browser, E2E-QA & Audits (9)**: `zenit_browser_navigate`, `zenit_browser_dom`, `zenit_browser_click`, `zenit_browser_type`, `zenit_browser_eval`, `zenit_browser_screenshot`, `zenit_browser_console`, `zenit_browser_test`, **`zenit_browser_audit`** *(neu)*
-- **KI-Umgebungs-Architekt (2)**: `zenit_env_analyze`, `zenit_env_status`
+- **Headless-Browser, E2E-QA & Audits (9)**: `zenit_browser_navigate`, `zenit_browser_dom`, `zenit_browser_click`, `zenit_browser_type`, `zenit_browser_eval`, `zenit_browser_screenshot`, `zenit_browser_console`, `zenit_browser_test`, **`zenit_browser_audit`**
+- **KI-Umgebungs-Architekt & `.agent/`-Migration (3)**: `zenit_env_analyze`, `zenit_env_status`, **`zenit_migrate_agent`**
 - **DevStack, Worktrees & EnvVault (5)**: `zenit_service_list`, `zenit_service_logs`, `zenit_worktree_list`, `zenit_worktree_create`, `zenit_env_check`
-- **API Endpoint Studio (2)**: **`zenit_api_routes`** *(neu)*, **`zenit_api_request`** *(neu)*
+- **API Endpoint Studio (2)**: **`zenit_api_routes`**, **`zenit_api_request`**
 
 ---
 
-## 5. REST-API-Endpunkte (`v1.3.0`)
+## 5. REST-API-Endpunkte
 
 | Methode & Pfad | Funktion |
 | --- | --- |

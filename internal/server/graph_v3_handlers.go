@@ -15,7 +15,7 @@ import (
 // --- v1.5.0: Graph Engine v3 (Communities, Arch Guard, History, Subgraph & Export) ---
 
 // resolveGraphRepoPath resolves the workspace root (or requested layer path) and enforces
-// protected Claude path checks without eagerly building or loading the graph.
+// protected path checks without eagerly building or loading the graph.
 func resolveGraphRepoPath(ws config.Workspace, layerID string) (string, error) {
 	trimmedLayer := strings.TrimSpace(layerID)
 	repoPath := strings.TrimSpace(ws.Path)
@@ -30,7 +30,7 @@ func resolveGraphRepoPath(ws config.Workspace, layerID string) (string, error) {
 	if strings.TrimSpace(repoPath) == "" {
 		return "", errors.New("workspace path is empty")
 	}
-	if config.IsProtectedClaudePath(repoPath) {
+	if config.IsProtectedPath(repoPath) {
 		return "", config.ErrProtectedPath
 	}
 	return repoPath, nil

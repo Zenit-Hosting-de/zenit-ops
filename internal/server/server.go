@@ -131,6 +131,7 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("PUT /api/workspaces/{id}", s.handleUpdateWorkspace)
 	api.HandleFunc("DELETE /api/workspaces/{id}", s.handleDeleteWorkspace)
 	api.HandleFunc("POST /api/workspaces/{id}/harness", s.handleSetupHarness)
+	api.HandleFunc("POST /api/workspaces/{id}/agent/migrate", s.handleMigrateAgentDir)
 	api.HandleFunc("GET /api/workspaces/{id}/docs/{name}", s.handleReadDoc)
 	api.HandleFunc("PUT /api/workspaces/{id}/docs/{name}", s.handleWriteDoc)
 	api.HandleFunc("GET /api/workspaces/{id}/agents", s.handleListSubagents)
@@ -175,7 +176,7 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("GET /api/workspaces/{id}/github/runs", s.handleListGitHubRuns)
 	api.HandleFunc("POST /api/workspaces/{id}/github/runs/{runId}/debug", s.handleDebugGitHubRun)
 
-	// Workspace Persistent Memory (.agents/memory.md & LTM), Blueprints, Tasks, Code Search & Scoped Agent SSH Access
+	// Workspace Persistent Memory (.agent/memory.md & LTM), Blueprints, Tasks, Code Search & Scoped Agent SSH Access
 	api.HandleFunc("GET /api/workspaces/{id}/export", s.handleExportWorkspace)
 	api.HandleFunc("POST /api/workspaces/import", s.handleImportWorkspace)
 	api.HandleFunc("PATCH /api/workspaces/{id}/meta", s.handleUpdateWorkspaceMeta)
@@ -551,7 +552,7 @@ func (s *Server) handleSetupHarness(w http.ResponseWriter, r *http.Request) {
 		Provider:    "zenit-ops",
 		AgentName:   "harness",
 		Type:        bus.EventTask,
-		Message:     fmt.Sprintf("1-Klick Harness-Setup abgeschlossen: %d erstellt, %d aktualisiert, %d geschützt/übersprungen (.claude/ & CLAUDE.md unberührt).", len(res.Created), len(res.Updated), len(res.Skipped)),
+		Message:     fmt.Sprintf("1-Klick Harness-Setup (.agent/) abgeschlossen: %d erstellt, %d aktualisiert, %d geschützt/übersprungen.", len(res.Created), len(res.Updated), len(res.Skipped)),
 		Data:        map[string]any{"result": res},
 	})
 	writeJSON(w, http.StatusOK, res)

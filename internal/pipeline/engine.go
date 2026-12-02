@@ -1335,7 +1335,7 @@ func resolveLayerDir(workspacePath, layerPath string) string {
 
 func readContractExcerpt(layerDir, contractFile string) string {
 	cf := strings.TrimSpace(contractFile)
-	if cf == "" || config.IsProtectedClaudePath(cf) {
+	if cf == "" || config.IsProtectedPath(cf) {
 		return ""
 	}
 	full := cf

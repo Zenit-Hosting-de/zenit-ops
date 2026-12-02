@@ -19,6 +19,7 @@ type LayerRepoStatus struct {
 	Layer        config.LayerConfig `json:"layer"`
 	ResolvedPath string             `json:"resolvedPath"`
 	HasHarness   bool               `json:"hasHarness"`
+	HasAgentDir  bool               `json:"hasAgentDir"`
 	HasClaudeDir bool               `json:"hasClaudeDir"`
 	Git          gitops.RepoStatus  `json:"git"`
 }
@@ -92,12 +93,14 @@ func (s *Server) handleMultiGitStatus(w http.ResponseWriter, r *http.Request) {
 	for _, l := range layers {
 		p := resolveWorkspaceLayerPath(ws.Path, l.Path)
 		_, hErr := os.Stat(filepath.Join(p, "AGENTS.md"))
+		_, aDirErr := os.Stat(filepath.Join(p, config.AgentDirName))
 		_, cDirErr := os.Stat(filepath.Join(p, ".claude"))
 		_, cFileErr := os.Stat(filepath.Join(p, "CLAUDE.md"))
 		repos = append(repos, LayerRepoStatus{
 			Layer:        l,
 			ResolvedPath: p,
 			HasHarness:   hErr == nil,
+			HasAgentDir:  aDirErr == nil,
 			HasClaudeDir: cDirErr == nil || cFileErr == nil,
 			Git:          gitops.Status(r.Context(), p),
 		})
@@ -133,7 +136,7 @@ func (s *Server) handleLayerHarness(w http.ResponseWriter, r *http.Request) {
 		Provider:    "zenit-ops",
 		AgentName:   "harness:" + layer.ID,
 		Type:        bus.EventTask,
-		Message:     fmt.Sprintf("Harness für Repo-Ebene %s eingerichtet (%d erstellt, .claude/ geschützt).", layer.Name, len(res.Created)),
+		Message:     fmt.Sprintf("Harness (.agent/) für Repo-Ebene %s eingerichtet (%d erstellt).", layer.Name, len(res.Created)),
 	})
 	writeJSON(w, http.StatusOK, res)
 }

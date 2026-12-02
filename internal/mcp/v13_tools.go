@@ -52,7 +52,7 @@ func (s *Server) toolAPIRoutes(rawArgs json.RawMessage) callToolResult {
 		return toolError("Kein Workspace-Pfad konfiguriert.")
 	}
 	if isProtectedPath(s.workspacePath) {
-		return toolError("Geschützter Pfad (.claude / CLAUDE.md) darf nicht analysiert werden.")
+		return toolError("Geschützter Pfad darf nicht analysiert werden.")
 	}
 
 	ws := s.resolveWorkspaceConfig()

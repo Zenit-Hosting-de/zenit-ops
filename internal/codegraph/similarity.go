@@ -192,9 +192,9 @@ func FindSimilarFiles(g *CodeGraphSummary, rootPath, target string, limit int) S
 		report.Summary = "Keine Zieldatei für die Ähnlichkeitsanalyse angegeben."
 		return report
 	}
-	if config.IsProtectedClaudePath(cleanTarget) {
+	if config.IsProtectedPath(cleanTarget) {
 		report.DurationMs = time.Since(start).Milliseconds()
-		report.Summary = "Geschützter .claude/-Pfad wird von der Ähnlichkeitsanalyse ausgeschlossen."
+		report.Summary = "Geschützter Pfad wird von der Ähnlichkeitsanalyse ausgeschlossen."
 		return report
 	}
 
@@ -466,7 +466,7 @@ func buildSimilarityCorpus(g *CodeGraphSummary, rootPath string) *similarityCorp
 	}
 	if effectiveRoot != "" {
 		effectiveRoot = filepath.Clean(effectiveRoot)
-		if config.IsProtectedClaudePath(effectiveRoot) {
+		if isProtectedCodegraphPath(effectiveRoot) {
 			return corpus
 		}
 	}
@@ -489,12 +489,12 @@ func buildSimilarityCorpus(g *CodeGraphSummary, rootPath string) *similarityCorp
 		if seen[slashRel] {
 			continue
 		}
-		if config.IsProtectedClaudePath(slashRel) || config.IsProtectedClaudePath(n.ID) {
+		if config.IsProtectedPath(slashRel) || config.IsProtectedPath(n.ID) {
 			continue
 		}
 
 		fullPath, ok := similarityResolveDiskPath(effectiveRoot, slashRel)
-		if !ok || config.IsProtectedClaudePath(fullPath) {
+		if !ok || config.IsProtectedPath(fullPath) {
 			continue
 		}
 

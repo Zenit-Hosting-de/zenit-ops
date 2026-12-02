@@ -501,16 +501,16 @@ func TestIntegrationFullWorkstationAPI(t *testing.T) {
 		t.Fatalf("expected readiness score to improve after optimize: before=%d, after=%d", beforeAudit.Score, optRes.Audit.Score)
 	}
 
-	// Verify .zenit-graph/GRAPH_REPORT.md and .agentsignore were created.
+	// Verify .zenit-graph/GRAPH_REPORT.md and .agentignore were created.
 	graphReportPath := filepath.Join(fx.path, ".zenit-graph", "GRAPH_REPORT.md")
 	graphReportBytes, err := os.ReadFile(graphReportPath)
 	if err != nil || len(strings.TrimSpace(string(graphReportBytes))) == 0 {
 		t.Fatalf("expected non-empty %s, err=%v", graphReportPath, err)
 	}
-	agentsIgnorePath := filepath.Join(fx.path, ".agentsignore")
-	agentsIgnoreBytes, err := os.ReadFile(agentsIgnorePath)
-	if err != nil || len(strings.TrimSpace(string(agentsIgnoreBytes))) == 0 {
-		t.Fatalf("expected non-empty %s, err=%v", agentsIgnorePath, err)
+	agentIgnorePath := filepath.Join(fx.path, ".agentignore")
+	agentIgnoreBytes, err := os.ReadFile(agentIgnorePath)
+	if err != nil || len(strings.TrimSpace(string(agentIgnoreBytes))) == 0 {
+		t.Fatalf("expected non-empty %s, err=%v", agentIgnorePath, err)
 	}
 	// Verify CLAUDE.md and .claude/ were NEVER touched.
 	assertProtectedClaudeFilesUntouched(t, fx)
@@ -703,11 +703,11 @@ func TestIntegrationFullWorkstationAPI(t *testing.T) {
 		t.Fatalf("expected 0 automation schedules after delete, got %d", len(listAutoAfter.Schedules))
 	}
 
-	// 11. GET /api/mcp/info -> returns all 48 MCP tools (including Graph Engine v5 & v1.8.0 brief tools) and all 5 client config snippets
+	// 11. GET /api/mcp/info -> returns all 49 MCP tools (including Graph Engine v5, v1.8.0 brief & v1.9.0 agent migration tools) and all 5 client config snippets
 	mcpRaw := env.doJSON(t, http.MethodGet, "/api/mcp/info?workspaceId="+wsID, nil, http.StatusOK)
 	mcpInfo := decodeJSON[mcp.Info](t, mcpRaw)
-	if len(mcpInfo.Tools) != 48 {
-		t.Fatalf("expected 48 MCP tools, got %d", len(mcpInfo.Tools))
+	if len(mcpInfo.Tools) != 49 {
+		t.Fatalf("expected 49 MCP tools, got %d", len(mcpInfo.Tools))
 	}
 	toolSet := make(map[string]bool, len(mcpInfo.Tools))
 	for _, tool := range mcpInfo.Tools {
@@ -749,6 +749,7 @@ func TestIntegrationFullWorkstationAPI(t *testing.T) {
 		"zenit_graph_alerts",
 		"zenit_graph_callchain",
 		"zenit_graph_brief",
+		"zenit_migrate_agent",
 	}
 	for _, name := range wantTools {
 		if !toolSet[name] {

@@ -242,12 +242,13 @@ func TestWriteAgentBriefFileAndProtectedPaths(t *testing.T) {
 		t.Fatalf("agent-brief.md content mismatch")
 	}
 
-	// Protected .claude/ paths must be strictly refused with config.ErrProtectedPath.
-	claudePaths := []string{
-		filepath.Join(repo, ".claude"),
-		filepath.Join(repo, ".claude", "nested"),
+	// Protected paths must be strictly refused with config.ErrProtectedPath.
+	protectedPaths := []string{
+		filepath.Join(repo, ".git"),
+		filepath.Join(repo, ".git", "hooks"),
+		filepath.Join(repo, ".env"),
 	}
-	for _, p := range claudePaths {
+	for _, p := range protectedPaths {
 		if _, err := WriteAgentBriefFile(p, brief); !errors.Is(err, config.ErrProtectedPath) {
 			t.Fatalf("expected config.ErrProtectedPath for %q, got %v", p, err)
 		}

@@ -53,7 +53,7 @@ func ComputeGitArchDiff(g *CodeGraphSummary, rootPath, baseRef string) (GitArchD
 	if cleanRoot == "" || cleanRoot == "." {
 		return report, errors.New("rootPath darf nicht leer sein")
 	}
-	if config.IsProtectedClaudePath(cleanRoot) {
+	if isProtectedCodegraphPath(cleanRoot) {
 		return report, config.ErrProtectedPath
 	}
 	if err := archDiffValidateGitRef(reqRef); err != nil {
@@ -396,13 +396,13 @@ func archDiffFilterSourceFile(relSlash string, ignores *ignoreMatcher) (lang, ki
 	if relSlash == "" {
 		return "", "", false
 	}
-	if config.IsProtectedClaudePath(relSlash) {
+	if config.IsProtectedPath(relSlash) {
 		return "", "", false
 	}
 
 	segments := strings.Split(relSlash, "/")
 	for i, seg := range segments {
-		if config.IsProtectedClaudePath(seg) {
+		if config.IsProtectedPath(seg) {
 			return "", "", false
 		}
 		if i < len(segments)-1 {

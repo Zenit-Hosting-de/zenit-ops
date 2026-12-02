@@ -40,8 +40,8 @@ func main() {
 	service.NewHandler().Register(mux)
 }
 `,
-		"CLAUDE.md":             "# Protected Claude File\nNEVER MODIFY\n",
-		".claude/settings.json": `{"protected":true}` + "\n",
+		".env":          "SECRET_VALUE=keep-intact\n",
+		".access_token": "protected-token-do-not-modify\n",
 	}
 
 	for rel, content := range files {
@@ -181,7 +181,7 @@ func TestWorkspaceGradeForScore(t *testing.T) {
 	}
 }
 
-func TestOptimizeWorkspace_ParallelDedupAndClaudeProtection(t *testing.T) {
+func TestOptimizeWorkspace_ParallelDedupAndProtectedPaths(t *testing.T) {
 	base := t.TempDir()
 	repoA := createMiniServiceRepo(t, filepath.Join(base, "service-a"), "example.com/service-a")
 	repoB := createMiniServiceRepo(t, filepath.Join(base, "service-b"), "example.com/service-b")
@@ -236,15 +236,15 @@ func TestOptimizeWorkspace_ParallelDedupAndClaudeProtection(t *testing.T) {
 		t.Fatalf("expected crisp German message, got %q", report.Message)
 	}
 
-	// Verify .claude/ and CLAUDE.md were never modified in any repo
+	// Verify .env and .access_token were never modified in any repo
 	for _, repo := range []string{repoA, repoB, repoC} {
-		rawClaudeMD, err := os.ReadFile(filepath.Join(repo, "CLAUDE.md"))
-		if err != nil || string(rawClaudeMD) != "# Protected Claude File\nNEVER MODIFY\n" {
-			t.Fatalf("CLAUDE.md altered in %s: %q (err=%v)", repo, string(rawClaudeMD), err)
+		rawEnv, err := os.ReadFile(filepath.Join(repo, ".env"))
+		if err != nil || string(rawEnv) != "SECRET_VALUE=keep-intact\n" {
+			t.Fatalf(".env altered in %s: %q (err=%v)", repo, string(rawEnv), err)
 		}
-		rawSettings, err := os.ReadFile(filepath.Join(repo, ".claude", "settings.json"))
-		if err != nil || string(rawSettings) != "{\"protected\":true}\n" {
-			t.Fatalf(".claude/settings.json altered in %s: %q (err=%v)", repo, string(rawSettings), err)
+		rawToken, err := os.ReadFile(filepath.Join(repo, ".access_token"))
+		if err != nil || string(rawToken) != "protected-token-do-not-modify\n" {
+			t.Fatalf(".access_token altered in %s: %q (err=%v)", repo, string(rawToken), err)
 		}
 	}
 

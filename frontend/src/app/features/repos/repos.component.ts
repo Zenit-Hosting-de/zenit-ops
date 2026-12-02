@@ -168,7 +168,7 @@ import {
   template: `
     <z-page-header
       title="Repos, Workspaces & Harness"
-      sub="Lokale Git-Repositories & Multi-Repo-Projekte verwalten, 1-Klick Harness einrichten (Claude-Dateien geschützt) und Git-Aktionen ausführen"
+      sub="Lokale Git-Repositories & Multi-Repo-Projekte verwalten, 1-Klick .agent/-Harness einrichten und Git-Aktionen ausführen"
     >
       <a zBtn="primary" size="sm" routerLink="/setup">
         <z-icon name="account_tree" size="sm" />
@@ -217,7 +217,7 @@ import {
               <th>Projekt / Workspace</th>
               <th>Gruppe</th>
               <th>Pfad / Repos</th>
-              <th>Harness / Schutz</th>
+              <th>Harness / .agent/</th>
               <th>Aktionen</th>
             </tr>
           </thead>
@@ -248,8 +248,11 @@ import {
                       } @else {
                         <z-badge status="neutral">Ohne Harness</z-badge>
                       }
-                      @if (ws.hasClaudeDir) {
-                        <z-badge status="info">.claude geschützt</z-badge>
+                      @if (ws.hasAgentDir) {
+                        <z-badge status="info">.agent/</z-badge>
+                      }
+                      @if (ws.needsAgentMigration) {
+                        <z-badge status="warning">Migration empfohlen</z-badge>
                       }
                     </div>
                   </td>
@@ -272,7 +275,7 @@ import {
     </z-panel>
 
     @if (lastHarnessResult(); as res) {
-      <z-alert status="success" title="1-Klick Harness-Setup abgeschlossen (.claude/ & CLAUDE.md unberührt)">
+      <z-alert status="success" title="1-Klick Harness-Setup abgeschlossen (Generischer .agent/-Standard)">
         Pfad: {{ res.workspacePath }} · Erstellt: {{ res.created.join(', ') || 'keine' }} · Aktualisiert: {{ res.updated.join(', ') || 'keine' }} · Übersprungen: {{ res.skipped.length }}
       </z-alert>
     }
@@ -295,7 +298,7 @@ import {
                   <th>Eigener Agent</th>
                   <th>Abhängigkeiten</th>
                   <th>Git-Status</th>
-                  <th>Harness / Schutz</th>
+                  <th>Harness / .agent/</th>
                   <th>Aktion</th>
                 </tr>
               </thead>
@@ -354,9 +357,6 @@ import {
                           <z-badge status="success">Harness OK</z-badge>
                         } @else {
                           <z-badge status="neutral">Ohne Harness</z-badge>
-                        }
-                        @if (repo.hasClaudeDir) {
-                          <z-badge status="info">.claude geschützt</z-badge>
                         }
                       </div>
                     </td>
@@ -540,7 +540,7 @@ import {
 
             @if (review.findings.length === 0) {
               <z-alert status="success" title="Keine Sicherheits- oder Qualitätsfunde im Diff">
-                Alle geprüften Repositories sind frei von erkannten Secret-Leaks, Debug-Resten und .claude/-Schutzverletzungen.
+                Alle geprüften Repositories sind frei von erkannten Secret-Leaks, Debug-Resten und Schutzpfad-Verletzungen.
               </z-alert>
             } @else {
               <div class="repos-findings">
@@ -573,7 +573,7 @@ import {
           } @else if (!scanningDiff()) {
             <p class="body-sm z-muted">
               Prüft alle Repositories des Workspaces lokal (0 Tokens) auf Secret-Leaks, Debug-Reste, große Dateien und
-              geschützte <span class="z-mono">.claude/</span>-Pfade und erstellt eine passende Conventional Commit-Message.
+              geschützte System-/Geheimnispfade (<span class="z-mono">.env</span>, <span class="z-mono">.git/</span>) und erstellt eine passende Conventional Commit-Message.
             </p>
           }
         </div>
@@ -974,7 +974,7 @@ export class ReposComponent {
       this.lastHarnessResult.set(res);
       await this.state.refreshWorkspaces();
       await this.loadMultiGit(ws.id);
-      this.toast.success(`Harness für „${ws.name}“ eingerichtet (.claude/ geschützt).`);
+      this.toast.success(`Harness (.agent/) für „${ws.name}“ eingerichtet.`);
     } catch (err: unknown) {
       const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Harness-Setup fehlgeschlagen.';
       this.toast.error(msg);
@@ -988,7 +988,7 @@ export class ReposComponent {
       this.lastHarnessResult.set(res);
       await this.loadMultiGit(workspaceId);
       await this.state.refreshWorkspaces();
-      this.toast.success(`Harness für Repo „${layerName}“ eingerichtet (.claude/ geschützt).`);
+      this.toast.success(`Harness (.agent/) für Repo „${layerName}“ eingerichtet.`);
     } catch (err: unknown) {
       const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Layer-Harness fehlgeschlagen.';
       this.toast.error(msg);
@@ -1139,7 +1139,7 @@ export class ReposComponent {
       case 'secret':
         return 'Secret';
       case 'protection':
-        return '.claude-Schutz';
+        return 'Pfad-Schutz';
       case 'debug':
         return 'Debug';
       case 'large_file':

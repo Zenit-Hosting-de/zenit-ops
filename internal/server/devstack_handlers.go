@@ -377,7 +377,7 @@ func buildServiceDebugPrompt(ws config.Workspace, rt devstack.ServiceRuntime, lo
 
 	b.WriteString("## Auftrag & Leitplanken\n")
 	b.WriteString("1. Prüfe zuerst `.zenit-graph/GRAPH_REPORT.md` (falls vorhanden), um relevante Dateien, Abhängigkeiten und Architektur-Kontext schnell zu lokalisieren.\n")
-	b.WriteString("2. Bearbeite oder lösche NIEMALS `.claude/` oder `CLAUDE.md`.\n")
+	b.WriteString("2. Bearbeite oder lösche NIEMALS geschützte Pfade (`.git/`, `.env`, `.access_token`, private Schlüssel).\n")
 	b.WriteString("3. Analysiere die echte Grundursache (Root Cause) des Service-Fehlers — keine oberflächlichen Workarounds.\n")
 	b.WriteString("4. Behebe die Ursache sauber im Code bzw. in der Projektkonfiguration.\n")
 	b.WriteString("5. Verifiziere den Fix mit einem passenden Build/Test oder einem kontrollierten Start-/Health-Check des Services und fasse Ursache, Änderung und Verifikation knapp auf Deutsch zusammen.\n")

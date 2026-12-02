@@ -43,8 +43,8 @@ type artifactSpec struct {
 }
 
 // PlanContextArtifacts generates a deterministic, non-destructive plan of stack-tailored
-// AI context artifacts inside profile.RootPath (.agents/* and .agentsignore) without ever
-// targeting .claude/ or CLAUDE.md.
+// AI context artifacts inside profile.RootPath (.agent/* and .agentignore) while respecting
+// protected security-sensitive paths.
 func PlanContextArtifacts(profile ProjectProfile, mcps []MCPServerSpec) []PlannedFile {
 	sig := extractStackSignals(profile)
 	ruleSpecs := buildRuleSpecs(profile, sig, mcps)
@@ -61,22 +61,22 @@ func PlanContextArtifacts(profile ProjectProfile, mcps []MCPServerSpec) []Planne
 
 	planned := make([]PlannedFile, 0, 4+len(ruleSpecs)+len(agentSpecs))
 
-	// 1. Core context artifacts in .agents/
+	// 1. Core context artifacts in .agent/
 	coreSpecs := []artifactSpec{
 		{
-			relPath:  ".agents/AGENTS.md",
+			relPath:  ".agent/AGENTS.md",
 			category: "context",
 			summary:  "Stack-tailored workspace instructions, commands, MCP catalog, and Code Graph workflow",
 			content:  renderAgentsMD(profile, sig, mcps, ruleNames, agentNames),
 		},
 		{
-			relPath:  ".agents/CONTRACTS.md",
+			relPath:  ".agent/CONTRACTS.md",
 			category: "context",
 			summary:  "Architecture boundaries, API/DTO interfaces, and schema contract invariants",
 			content:  renderContractsMD(profile, sig),
 		},
 		{
-			relPath:  ".agents/HANDOFF.md",
+			relPath:  ".agent/HANDOFF.md",
 			category: "context",
 			summary:  "Structured session handoff template with stack verification gates",
 			content:  renderHandoffMD(profile, sig),
@@ -84,26 +84,26 @@ func PlanContextArtifacts(profile ProjectProfile, mcps []MCPServerSpec) []Planne
 	}
 
 	for _, spec := range coreSpecs {
-		if config.IsProtectedClaudePath(spec.relPath) {
+		if config.IsProtectedPath(spec.relPath) {
 			continue
 		}
 		planned = append(planned, planMarkdownArtifact(profile.RootPath, spec))
 	}
 
-	// 2. Stack-tailored .agentsignore (with non-destructive merge support)
+	// 2. Stack-tailored .agentignore (with non-destructive merge support)
 	planned = append(planned, planAgentsIgnore(profile.RootPath, sig))
 
-	// 3. Stack-specific rules in .agents/rules/
+	// 3. Stack-specific rules in .agent/rules/
 	for _, spec := range ruleSpecs {
-		if config.IsProtectedClaudePath(spec.relPath) {
+		if config.IsProtectedPath(spec.relPath) {
 			continue
 		}
 		planned = append(planned, planMarkdownArtifact(profile.RootPath, spec))
 	}
 
-	// 4. Stack-tailored subagent personas in .agents/agents/
+	// 4. Stack-tailored subagent personas in .agent/agents/
 	for _, spec := range agentSpecs {
-		if config.IsProtectedClaudePath(spec.relPath) {
+		if config.IsProtectedPath(spec.relPath) {
 			continue
 		}
 		planned = append(planned, planMarkdownArtifact(profile.RootPath, spec))
@@ -113,16 +113,15 @@ func PlanContextArtifacts(profile ProjectProfile, mcps []MCPServerSpec) []Planne
 }
 
 // WriteContextArtifacts plans and optionally writes all tailored AI context artifacts into
-// profile.RootPath. It strictly enforces config.IsProtectedClaudePath on every path, writes
-// files atomically when dryRun is false, skips existing non-empty files, and returns
-// (files, createdCount, updatedCount, skippedCount, err).
+// profile.RootPath (.agent/* and .agentignore). When dryRun is false, it automatically migrates
+// any legacy .agents/ layout via config.EnsureAgentDirMigrated before writing, enforces
+// config.IsProtectedPath on every path, writes files atomically, skips existing non-empty files,
+// and returns (files, createdCount, updatedCount, skippedCount, err).
 func WriteContextArtifacts(profile ProjectProfile, mcps []MCPServerSpec, dryRun bool) ([]PlannedFile, int, int, int, error) {
 	root := strings.TrimSpace(profile.RootPath)
-	if root != "" && config.IsProtectedClaudePath(root) {
+	if root != "" && config.IsProtectedPath(root) {
 		return nil, 0, 0, 0, config.ErrProtectedPath
 	}
-
-	planned := PlanContextArtifacts(profile, mcps)
 
 	var cleanRoot string
 	if root != "" {
@@ -131,22 +130,27 @@ func WriteContextArtifacts(profile ProjectProfile, mcps []MCPServerSpec, dryRun 
 		if err != nil {
 			return nil, 0, 0, 0, fmt.Errorf("resolve workspace root: %w", err)
 		}
-		if config.IsProtectedClaudePath(cleanRoot) {
+		if config.IsProtectedPath(cleanRoot) {
 			return nil, 0, 0, 0, config.ErrProtectedPath
+		}
+		if !dryRun {
+			config.EnsureAgentDirMigrated(cleanRoot)
 		}
 	} else if !dryRun {
 		return nil, 0, 0, 0, errors.New("profile.RootPath is required to write context artifacts")
 	}
 
+	planned := PlanContextArtifacts(profile, mcps)
+
 	// Pre-validate every single planned path before performing any writes.
 	resolvedPaths := make([]string, len(planned))
 	for i, pf := range planned {
-		if config.IsProtectedClaudePath(pf.Path) {
+		if config.IsProtectedPath(pf.Path) {
 			return nil, 0, 0, 0, config.ErrProtectedPath
 		}
 		if cleanRoot != "" {
 			full := filepath.Clean(filepath.Join(cleanRoot, filepath.FromSlash(pf.Path)))
-			if config.IsProtectedClaudePath(full) {
+			if config.IsProtectedPath(full) {
 				return nil, 0, 0, 0, config.ErrProtectedPath
 			}
 			rel, err := filepath.Rel(cleanRoot, full)
@@ -186,7 +190,7 @@ func WriteContextArtifacts(profile ProjectProfile, mcps []MCPServerSpec, dryRun 
 }
 
 // RecommendedRuleNames returns the deterministic list of stack-specific rule filenames
-// that PlanContextArtifacts scaffolds into .agents/rules/ for profile.
+// that PlanContextArtifacts scaffolds into .agent/rules/ for profile.
 func RecommendedRuleNames(profile ProjectProfile) []string {
 	sig := extractStackSignals(profile)
 	specs := buildRuleSpecs(profile, sig, nil)
@@ -198,7 +202,7 @@ func RecommendedRuleNames(profile ProjectProfile) []string {
 }
 
 // RecommendedAgentNames returns the deterministic list of stack-specific subagent filenames
-// that PlanContextArtifacts scaffolds into .agents/agents/ for profile.
+// that PlanContextArtifacts scaffolds into .agent/agents/ for profile.
 func RecommendedAgentNames(profile ProjectProfile) []string {
 	sig := extractStackSignals(profile)
 	specs := buildAgentSpecs(profile, sig)
@@ -210,7 +214,7 @@ func RecommendedAgentNames(profile ProjectProfile) []string {
 }
 
 // RecommendedPolicy starts from config.DefaultPolicy() and appends stack-tailored CustomRules
-// matching the detected technologies, always preserving Zenit Ops security & Claude invariants.
+// matching the detected technologies, always preserving Zenit Ops security invariants.
 func RecommendedPolicy(profile ProjectProfile) config.PolicyConfig {
 	sig := extractStackSignals(profile)
 	policy := config.DefaultPolicy()
@@ -368,11 +372,11 @@ func RecommendedPolicy(profile ProjectProfile) config.PolicyConfig {
 	if len(profile.Layers) > 1 || (sig.hasFrontend && sig.hasBackend) {
 		addRule(config.RuleItem{
 			ID:          "preset-contracts-first",
-			Title:       "Contracts-First (.agents/CONTRACTS.md)",
+			Title:       "Contracts-First (.agent/CONTRACTS.md)",
 			Category:    "architecture",
 			Severity:    "must",
 			Enabled:     true,
-			Instruction: "Aktualisiere bei jeder API-, Event- oder Datenmodell-Änderung zuerst .agents/CONTRACTS.md, bevor abhängige Schichten angepasst werden.",
+			Instruction: "Aktualisiere bei jeder API-, Event- oder Datenmodell-Änderung zuerst .agent/CONTRACTS.md, bevor abhängige Schichten angepasst werden.",
 		})
 	}
 
@@ -422,7 +426,7 @@ func RecommendedLayers(profile ProjectProfile) []config.LayerConfig {
 				name = humanizeRoleName(role, id)
 			}
 			repoPath := strings.TrimSpace(lp.RepoPath)
-			if repoPath == "" || config.IsProtectedClaudePath(repoPath) {
+			if repoPath == "" || config.IsProtectedPath(repoPath) {
 				repoPath = profile.RootPath
 			}
 
@@ -438,7 +442,7 @@ func RecommendedLayers(profile ProjectProfile) []config.LayerConfig {
 				Effort:       effort,
 				RetryModel:   retryModel,
 				PostHook:     strings.TrimSpace(lp.TestCommand),
-				ContractFile: ".agents/CONTRACTS.md",
+				ContractFile: ".agent/CONTRACTS.md",
 				UseWorktree:  role != "qa-browser",
 				Triggers:     []string{},
 				CanRequest:   []string{},
@@ -482,7 +486,7 @@ func RecommendedLayers(profile ProjectProfile) []config.LayerConfig {
 				Model:        pipeline.ModelAntigravityNeon,
 				Effort:       "high",
 				RetryModel:   pipeline.ModelAntigravityNeonXHigh,
-				ContractFile: ".agents/CONTRACTS.md",
+				ContractFile: ".agent/CONTRACTS.md",
 				UseWorktree:  false,
 				Triggers:     []string{},
 				CanRequest:   uniqueStrings(qaCanRequest),
@@ -516,7 +520,7 @@ func RecommendedLayers(profile ProjectProfile) []config.LayerConfig {
 
 	// Case 2: Single-repo fullstack workspace (HasFrontend && HasBackend) -> Backend (Neon) + Frontend (Hydrogen) + QA Browser (Neon).
 	rootPath := strings.TrimSpace(profile.RootPath)
-	if config.IsProtectedClaudePath(rootPath) {
+	if config.IsProtectedPath(rootPath) {
 		rootPath = ""
 	}
 	backendTest := defaultBackendTestCmd(sig)
@@ -536,7 +540,7 @@ func RecommendedLayers(profile ProjectProfile) []config.LayerConfig {
 			Effort:       "high",
 			RetryModel:   pipeline.ModelAntigravityNeonXHigh,
 			PostHook:     backendTest,
-			ContractFile: ".agents/CONTRACTS.md",
+			ContractFile: ".agent/CONTRACTS.md",
 			UseWorktree:  true,
 			Triggers:     []string{"frontend"},
 			CanRequest:   []string{},
@@ -553,7 +557,7 @@ func RecommendedLayers(profile ProjectProfile) []config.LayerConfig {
 			Effort:       "high",
 			RetryModel:   pipeline.ModelAntigravityNeon,
 			PostHook:     frontendTest,
-			ContractFile: ".agents/CONTRACTS.md",
+			ContractFile: ".agent/CONTRACTS.md",
 			UseWorktree:  true,
 			Triggers:     []string{"qa-browser"},
 			CanRequest:   []string{"backend"},
@@ -569,7 +573,7 @@ func RecommendedLayers(profile ProjectProfile) []config.LayerConfig {
 			Model:        pipeline.ModelAntigravityNeon,
 			Effort:       "high",
 			RetryModel:   pipeline.ModelAntigravityNeonXHigh,
-			ContractFile: ".agents/CONTRACTS.md",
+			ContractFile: ".agent/CONTRACTS.md",
 			UseWorktree:  false,
 			Triggers:     []string{},
 			CanRequest:   []string{"frontend", "backend"},
@@ -790,10 +794,10 @@ func planAgentsIgnore(rootPath string, sig stackSignals) PlannedFile {
 	fullContent := renderIgnoreSections(sections)
 
 	pf := PlannedFile{
-		Path:     ".agentsignore",
+		Path:     ".agentignore",
 		Action:   "create",
 		Category: "ignore",
-		Summary:  "Stack-tailored ignore rules excluding build artifacts, caches, lockfiles, and .claude/",
+		Summary:  "Stack-tailored ignore rules excluding build artifacts, caches, lockfiles, and runtime state",
 		Preview:  fullContent,
 	}
 
@@ -801,7 +805,7 @@ func planAgentsIgnore(rootPath string, sig stackSignals) PlannedFile {
 		return pf
 	}
 
-	fullPath := filepath.Join(rootPath, ".agentsignore")
+	fullPath := filepath.Join(rootPath, ".agentignore")
 	existingBytes, err := os.ReadFile(fullPath)
 	if err != nil {
 		return pf
@@ -840,7 +844,7 @@ func planAgentsIgnore(rootPath string, sig stackSignals) PlannedFile {
 	if len(missing) == 0 {
 		pf.Action = "skip"
 		pf.Preview = existing
-		pf.Summary = "All stack-recommended ignore entries already present in .agentsignore"
+		pf.Summary = "All stack-recommended ignore entries already present in .agentignore"
 		return pf
 	}
 
@@ -857,7 +861,7 @@ func planAgentsIgnore(rootPath string, sig stackSignals) PlannedFile {
 
 	pf.Action = "merge"
 	pf.Preview = sb.String()
-	pf.Summary = fmt.Sprintf("Merge %d missing stack-specific ignore patterns into existing .agentsignore", len(missing))
+	pf.Summary = fmt.Sprintf("Merge %d missing stack-specific ignore patterns into existing .agentignore", len(missing))
 	return pf
 }
 
@@ -869,10 +873,8 @@ type ignoreSection struct {
 func buildAgentsIgnoreSections(sig stackSignals) []ignoreSection {
 	sections := []ignoreSection{
 		{
-			header: "# Zenit Ops & Claude Isolation (never scan protected Claude artifacts)",
+			header: "# Zenit Ops Runtime & Graph Artifacts",
 			entries: []string{
-				".claude/",
-				"CLAUDE.md",
 				"state/",
 				"logs/",
 				"*.jsonl",
@@ -989,7 +991,7 @@ func buildRuleSpecs(profile ProjectProfile, sig stackSignals, mcps []MCPServerSp
 			summary = "Angular Standalone/OnPush/Signals rules + strict @zenit-hosting/zenit-ui CSS-token-only guard"
 		}
 		specs = append(specs, artifactSpec{
-			relPath:  ".agents/rules/angular-frontend.md",
+			relPath:  ".agent/rules/angular-frontend.md",
 			category: "rules",
 			summary:  summary,
 			content:  renderAngularRuleMD(profile, sig),
@@ -997,7 +999,7 @@ func buildRuleSpecs(profile ProjectProfile, sig stackSignals, mcps []MCPServerSp
 	}
 	if sig.hasReact {
 		specs = append(specs, artifactSpec{
-			relPath:  ".agents/rules/react-nextjs.md",
+			relPath:  ".agent/rules/react-nextjs.md",
 			category: "rules",
 			summary:  "React/Next.js Hooks hygiene, Server/Client boundaries, and TypeScript strictness",
 			content:  renderReactRuleMD(sig),
@@ -1005,7 +1007,7 @@ func buildRuleSpecs(profile ProjectProfile, sig stackSignals, mcps []MCPServerSp
 	}
 	if sig.hasVue || sig.hasSvelte {
 		specs = append(specs, artifactSpec{
-			relPath:  ".agents/rules/web-frontend.md",
+			relPath:  ".agent/rules/web-frontend.md",
 			category: "rules",
 			summary:  "Vue Composition API / Svelte Runes reactive state hygiene and accessibility rules",
 			content:  renderWebFrontendRuleMD(sig),
@@ -1013,7 +1015,7 @@ func buildRuleSpecs(profile ProjectProfile, sig stackSignals, mcps []MCPServerSp
 	}
 	if sig.hasGo {
 		specs = append(specs, artifactSpec{
-			relPath:  ".agents/rules/go-engineering.md",
+			relPath:  ".agent/rules/go-engineering.md",
 			category: "rules",
 			summary:  "Go engineering rules: go test -race, go vet, error wrapping, context propagation, zero goroutine leaks",
 			content:  renderGoRuleMD(),
@@ -1021,7 +1023,7 @@ func buildRuleSpecs(profile ProjectProfile, sig stackSignals, mcps []MCPServerSp
 	}
 	if sig.hasNodeBackend {
 		specs = append(specs, artifactSpec{
-			relPath:  ".agents/rules/node-backend.md",
+			relPath:  ".agent/rules/node-backend.md",
 			category: "rules",
 			summary:  "Node/TypeScript backend rules: strict TS, schema validation, structured errors, graceful shutdown",
 			content:  renderNodeBackendRuleMD(),
@@ -1029,7 +1031,7 @@ func buildRuleSpecs(profile ProjectProfile, sig stackSignals, mcps []MCPServerSp
 	}
 	if sig.hasPython {
 		specs = append(specs, artifactSpec{
-			relPath:  ".agents/rules/python-engineering.md",
+			relPath:  ".agent/rules/python-engineering.md",
 			category: "rules",
 			summary:  "Python engineering rules: type annotations, Pydantic validation, pytest, venv discipline",
 			content:  renderPythonRuleMD(),
@@ -1037,7 +1039,7 @@ func buildRuleSpecs(profile ProjectProfile, sig stackSignals, mcps []MCPServerSp
 	}
 	if sig.hasRust {
 		specs = append(specs, artifactSpec{
-			relPath:  ".agents/rules/rust-engineering.md",
+			relPath:  ".agent/rules/rust-engineering.md",
 			category: "rules",
 			summary:  "Rust engineering rules: cargo test, clippy, Result/?, zero .unwrap() in production",
 			content:  renderRustRuleMD(),
@@ -1045,7 +1047,7 @@ func buildRuleSpecs(profile ProjectProfile, sig stackSignals, mcps []MCPServerSp
 	}
 	if sig.hasDatabase {
 		specs = append(specs, artifactSpec{
-			relPath:  ".agents/rules/database-safety.md",
+			relPath:  ".agent/rules/database-safety.md",
 			category: "rules",
 			summary:  "Database safety rules: backward-compatible migrations, parameterized queries, drop protection",
 			content:  renderDatabaseSafetyRuleMD(sig),
@@ -1053,7 +1055,7 @@ func buildRuleSpecs(profile ProjectProfile, sig stackSignals, mcps []MCPServerSp
 	}
 	if sig.hasInfra {
 		specs = append(specs, artifactSpec{
-			relPath:  ".agents/rules/infra-devops.md",
+			relPath:  ".agent/rules/infra-devops.md",
 			category: "rules",
 			summary:  "Docker & Kubernetes hardening: multi-stage non-root builds, healthchecks, resource limits, zero secrets",
 			content:  renderInfraDevOpsRuleMD(sig),
@@ -1062,7 +1064,7 @@ func buildRuleSpecs(profile ProjectProfile, sig stackSignals, mcps []MCPServerSp
 
 	// Always include the MCP & Code Knowledge Graph workflow rule.
 	specs = append(specs, artifactSpec{
-		relPath:  ".agents/rules/mcp-and-graph-workflow.md",
+		relPath:  ".agent/rules/mcp-and-graph-workflow.md",
 		category: "rules",
 		summary:  "Mandatory Code Knowledge Graph (.zenit-graph), memory ADR, and Zenit Browser MCP workflow",
 		content:  renderMCPGraphWorkflowRuleMD(profile, sig, mcps),
@@ -1080,7 +1082,7 @@ func buildAgentSpecs(profile ProjectProfile, sig stackSignals) []artifactSpec {
 			summary = "Senior Angular & @zenit-hosting/zenit-ui Engineer subagent persona"
 		}
 		specs = append(specs, artifactSpec{
-			relPath:  ".agents/agents/angular-engineer.md",
+			relPath:  ".agent/agents/angular-engineer.md",
 			category: "subagent",
 			summary:  summary,
 			content:  renderAngularEngineerAgentMD(profile, sig),
@@ -1088,7 +1090,7 @@ func buildAgentSpecs(profile ProjectProfile, sig stackSignals) []artifactSpec {
 	}
 	if sig.hasReact || sig.hasVue || sig.hasSvelte {
 		specs = append(specs, artifactSpec{
-			relPath:  ".agents/agents/frontend-engineer.md",
+			relPath:  ".agent/agents/frontend-engineer.md",
 			category: "subagent",
 			summary:  "Senior Frontend Engineer subagent persona tailored to detected web framework(s)",
 			content:  renderFrontendEngineerAgentMD(profile, sig),
@@ -1096,7 +1098,7 @@ func buildAgentSpecs(profile ProjectProfile, sig stackSignals) []artifactSpec {
 	}
 	if sig.hasGo || sig.hasNodeBackend || sig.hasPython || sig.hasRust {
 		specs = append(specs, artifactSpec{
-			relPath:  ".agents/agents/backend-engineer.md",
+			relPath:  ".agent/agents/backend-engineer.md",
 			category: "subagent",
 			summary:  "Senior Backend Engineer subagent persona tailored to detected API & database stack",
 			content:  renderBackendEngineerAgentMD(profile, sig),
@@ -1104,7 +1106,7 @@ func buildAgentSpecs(profile ProjectProfile, sig stackSignals) []artifactSpec {
 	}
 	if sig.hasFrontend {
 		specs = append(specs, artifactSpec{
-			relPath:  ".agents/agents/qa-browser-tester.md",
+			relPath:  ".agent/agents/qa-browser-tester.md",
 			category: "subagent",
 			summary:  "Headless Browser QA Tester persona using zenit_browser_* MCP tools",
 			content:  renderQABrowserTesterAgentMD(profile, sig),
@@ -1113,7 +1115,7 @@ func buildAgentSpecs(profile ProjectProfile, sig stackSignals) []artifactSpec {
 
 	// Always include pre-PR code reviewer persona.
 	specs = append(specs, artifactSpec{
-		relPath:  ".agents/agents/code-reviewer.md",
+		relPath:  ".agent/agents/code-reviewer.md",
 		category: "subagent",
 		summary:  "Pre-PR security, test coverage, and contract compliance reviewer persona",
 		content:  renderCodeReviewerAgentMD(profile, sig),
@@ -1211,27 +1213,27 @@ func renderAgentsMD(profile ProjectProfile, sig stackSignals, mcps []MCPServerSp
 	sb.WriteString("\n")
 
 	sb.WriteString("## Tailored Rules & Subagent Personas\n")
-	sb.WriteString("- **Rules (`.agents/rules/`):** ")
+	sb.WriteString("- **Rules (`.agent/rules/`):** ")
 	for i, name := range ruleNames {
 		if i > 0 {
 			sb.WriteString(", ")
 		}
-		fmt.Fprintf(&sb, "`.agents/rules/%s`", name)
+		fmt.Fprintf(&sb, "`.agent/rules/%s`", name)
 	}
 	sb.WriteString("\n")
-	sb.WriteString("- **Subagents (`.agents/agents/`):** ")
+	sb.WriteString("- **Subagents (`.agent/agents/`):** ")
 	for i, name := range agentNames {
 		if i > 0 {
 			sb.WriteString(", ")
 		}
-		fmt.Fprintf(&sb, "`.agents/agents/%s`", name)
+		fmt.Fprintf(&sb, "`.agent/agents/%s`", name)
 	}
 	sb.WriteString("\n\n")
 
 	sb.WriteString("## Non-Negotiable Guardrails\n")
-	sb.WriteString("- **Claude Protection Rule:** `.claude/`, `CLAUDE.md`, and any existing Claude configuration or scripts are strictly **read-only**. NEVER create, overwrite, modify, or delete them.\n")
+	sb.WriteString("- **Security & Protected Paths:** Never commit secrets, credentials, or tokens, and never overwrite sensitive system/secret files (`.git/`, `.env`, private keys).\n")
 	sb.WriteString("- **Single-Point-of-Contact (SPOC):** Subagents report structured results back to the orchestrator and never bypass workspace policies.\n")
-	sb.WriteString("- **Contracts & Handoff Discipline:** Read `.agents/CONTRACTS.md` and `.agents/HANDOFF.md` before starting; update `.agents/HANDOFF.md` before finishing.\n")
+	sb.WriteString("- **Contracts & Handoff Discipline:** Read `.agent/CONTRACTS.md` and `.agent/HANDOFF.md` before starting; update `.agent/HANDOFF.md` before finishing.\n")
 
 	return sb.String()
 }
@@ -1298,7 +1300,7 @@ func renderContractsMD(profile ProjectProfile, sig stackSignals) string {
 	if sig.hasFrontend {
 		fmt.Fprintf(&sb, "- [ ] Headless browser check against `%s` passes with zero console errors\n", resolveDevServerURL(profile, sig))
 	}
-	sb.WriteString("- [ ] `.claude/` and `CLAUDE.md` untouched\n")
+	sb.WriteString("- [ ] No secrets or credentials committed (`.env`, private keys)\n")
 
 	return sb.String()
 }
@@ -1317,10 +1319,10 @@ func renderHandoffMD(profile ProjectProfile, sig stackSignals) string {
 	sb.WriteString("- **Branch:** _(record active feature branch here)_\n\n")
 
 	sb.WriteString("## Completed\n")
-	sb.WriteString("- Initialized stack-tailored `.agents/` rules, subagent personas, contracts, and `.agentsignore`.\n\n")
+	sb.WriteString("- Initialized stack-tailored `.agent/` rules, subagent personas, contracts, and `.agentignore`.\n\n")
 
 	sb.WriteString("## Changed Files & Contract Updates\n")
-	sb.WriteString("- _(List modified files and any `.agents/CONTRACTS.md` updates at the end of each round.)_\n\n")
+	sb.WriteString("- _(List modified files and any `.agent/CONTRACTS.md` updates at the end of each round.)_\n\n")
 
 	sb.WriteString("## Verification Log\n")
 	for _, cmd := range buildCmds {
@@ -1335,7 +1337,7 @@ func renderHandoffMD(profile ProjectProfile, sig stackSignals) string {
 	sb.WriteString("\n")
 
 	sb.WriteString("## Architecture Decisions & Memory\n")
-	sb.WriteString("- Persist non-obvious decisions, root causes, and invariants with `zenit_memory_save` (`.agents/memory.md`).\n\n")
+	sb.WriteString("- Persist non-obvious decisions, root causes, and invariants with `zenit_memory_save` (`.agent/memory.md`).\n\n")
 
 	sb.WriteString("## Open Items & Next Steps\n")
 	sb.WriteString("- Pick the next task via `zenit_tasks_list` or Mission Control and update this handoff on completion.\n")
@@ -1354,7 +1356,7 @@ func renderAngularRuleMD(_ ProjectProfile, sig stackSignals) string {
 	sb.WriteString("- **Angular Signals First:** Prefer `signal()`, `computed()`, `effect()`, `input()`, `output()`, and `model()` for component and local feature state. Bridge unavoidable RxJS streams cleanly via `toSignal()` or `takeUntilDestroyed()` — never leak subscriptions.\n")
 	sb.WriteString("- **Modern Control Flow:** Use built-in `@if`, `@else`, `@for (...; track ...)`, `@switch`, and `@defer` blocks. Never write legacy `*ngIf` or `*ngFor`.\n")
 	sb.WriteString("- **Strict Templates & TypeScript:** Keep `strictTemplates: true` and TypeScript `strict: true` passing with zero `any`, zero unsafe casts, and explicit return types on public service methods.\n")
-	sb.WriteString("- **Routing & Data Access:** Lazy-load feature routes (`loadComponent` / `loadChildren`), inject dependencies with `inject()`, and isolate HTTP/API mapping inside typed services matching `.agents/CONTRACTS.md`.\n")
+	sb.WriteString("- **Routing & Data Access:** Lazy-load feature routes (`loadComponent` / `loadChildren`), inject dependencies with `inject()`, and isolate HTTP/API mapping inside typed services matching `.agent/CONTRACTS.md`.\n")
 
 	if sig.hasZenitUI {
 		sb.WriteString("\n## STRICT `@zenit-hosting/zenit-ui` Design System Guard\n")
@@ -1454,7 +1456,7 @@ func renderNodeBackendRuleMD() string {
 
 ## Graceful Shutdown & Lifecycle
 - Trap ` + "`SIGTERM`" + ` and ` + "`SIGINT`" + ` to stop accepting new traffic, drain in-flight requests, and close database/Redis/queue connections cleanly before process exit.
-- Keep ` + "`.agents/CONTRACTS.md`" + ` synchronized with any endpoint or DTO change.
+- Keep ` + "`.agent/CONTRACTS.md`" + ` synchronized with any endpoint or DTO change.
 `
 }
 
@@ -1550,7 +1552,7 @@ func renderMCPGraphWorkflowRuleMD(profile ProjectProfile, sig stackSignals, mcps
 
 	sb.WriteString("## 3. Session Continuity (Handoff & Tasks)\n")
 	sb.WriteString("- Load current context with `zenit_handoff_latest` and `zenit_tasks_list`.\n")
-	sb.WriteString("- Update task state with `zenit_task_update` and record verified outcomes in `.agents/HANDOFF.md`.\n\n")
+	sb.WriteString("- Update task state with `zenit_task_update` and record verified outcomes in `.agent/HANDOFF.md`.\n\n")
 
 	sb.WriteString("## 4. Live UI Verification with `zenit_browser_*` Tools\n")
 	if sig.hasFrontend {
@@ -1568,8 +1570,8 @@ func renderMCPGraphWorkflowRuleMD(profile ProjectProfile, sig stackSignals, mcps
 		sb.WriteString("\n")
 	}
 
-	sb.WriteString("## 6. Protected Paths\n")
-	sb.WriteString("- `.claude/` and `CLAUDE.md` are strictly read-only and must never be edited or deleted by any tool or subagent.\n")
+	sb.WriteString("## 6. Security & Protected Paths\n")
+	sb.WriteString("- Sensitive system and secret paths (`.git/`, `.env`, private keys) are strictly protected and must never be exposed or overwritten.\n")
 	return sb.String()
 }
 
@@ -1579,18 +1581,18 @@ func renderAngularEngineerAgentMD(profile ProjectProfile, sig stackSignals) stri
 	devURL := resolveDevServerURL(profile, sig)
 	var sb strings.Builder
 	sb.WriteString("# Angular Engineer Subagent\n\n")
-	sb.WriteString("You are a Senior Angular Engineer working inside Zenit Ops. Deliver clean, accessible, strictly typed Angular features aligned with `.agents/rules/angular-frontend.md` and `.agents/CONTRACTS.md`.\n\n")
+	sb.WriteString("You are a Senior Angular Engineer working inside Zenit Ops. Deliver clean, accessible, strictly typed Angular features aligned with `.agent/rules/angular-frontend.md` and `.agent/CONTRACTS.md`.\n\n")
 
 	sb.WriteString("## Core Responsibilities\n")
 	sb.WriteString("- Inspect `.zenit-graph/GRAPH_REPORT.md` and run `zenit_graph_query` before modifying shared services or components.\n")
 	sb.WriteString("- Implement Standalone Components with `ChangeDetectionStrategy.OnPush`, Angular Signals (`signal`, `computed`, `input`, `output`), and `@if`/`@for` control flow.\n")
-	sb.WriteString("- Keep API DTOs and TypeScript interfaces synchronized with `.agents/CONTRACTS.md`.\n")
+	sb.WriteString("- Keep API DTOs and TypeScript interfaces synchronized with `.agent/CONTRACTS.md`.\n")
 	if sig.hasZenitUI {
 		sb.WriteString("- Enforce the `@zenit-hosting/zenit-ui` CSS-token-only policy (`var(--...)` only; zero hex colors, zero `@angular/material`, zero gradients, zero `backdrop-filter`, zero `!important`).\n")
 	}
 	sb.WriteString("\n## Verification & Handoff\n")
 	fmt.Fprintf(&sb, "- Run `%s` and verify rendered views against `%s` (or hand off to `qa-browser-tester`).\n", defaultFrontendTestCmd(sig), devURL)
-	sb.WriteString("- Never modify `.claude/` or `CLAUDE.md`. Report changed files, test output, and contract impacts back to the orchestrator.\n")
+	sb.WriteString("- Report changed files, test output, and contract impacts back to the orchestrator.\n")
 	return sb.String()
 }
 
@@ -1599,21 +1601,21 @@ func renderFrontendEngineerAgentMD(profile ProjectProfile, sig stackSignals) str
 	devURL := resolveDevServerURL(profile, sig)
 	var sb strings.Builder
 	sb.WriteString("# Frontend Engineer Subagent\n\n")
-	fmt.Fprintf(&sb, "You are a Senior Frontend Engineer specializing in **%s**. Build maintainable, strictly typed, accessible UI components aligned with `.agents/CONTRACTS.md`.\n\n", stack)
+	fmt.Fprintf(&sb, "You are a Senior Frontend Engineer specializing in **%s**. Build maintainable, strictly typed, accessible UI components aligned with `.agent/CONTRACTS.md`.\n\n", stack)
 
 	sb.WriteString("## Core Responsibilities\n")
 	sb.WriteString("- Query `zenit_graph_query` / `.zenit-graph/GRAPH_REPORT.md` before scanning or refactoring component trees.\n")
 	if sig.hasReact {
-		sb.WriteString("- Follow `.agents/rules/react-nextjs.md` (Hooks hygiene, Server/Client boundaries, strict TypeScript, zero unhandled promises).\n")
+		sb.WriteString("- Follow `.agent/rules/react-nextjs.md` (Hooks hygiene, Server/Client boundaries, strict TypeScript, zero unhandled promises).\n")
 	}
 	if sig.hasVue || sig.hasSvelte {
-		sb.WriteString("- Follow `.agents/rules/web-frontend.md` (Composition API / Runes, clean reactive state, WCAG accessibility).\n")
+		sb.WriteString("- Follow `.agent/rules/web-frontend.md` (Composition API / Runes, clean reactive state, WCAG accessibility).\n")
 	}
 	sb.WriteString("- Handle loading, empty, error, and responsive states cleanly on every interactive view.\n\n")
 
 	sb.WriteString("## Verification & Handoff\n")
 	fmt.Fprintf(&sb, "- Run `%s` and verify live behavior at `%s` via `zenit_browser_*` or `qa-browser-tester`.\n", defaultFrontendTestCmd(sig), devURL)
-	sb.WriteString("- Never touch `.claude/` or `CLAUDE.md`. Return concise structured summaries to the orchestrator.\n")
+	sb.WriteString("- Return concise structured summaries to the orchestrator.\n")
 	return sb.String()
 }
 
@@ -1622,32 +1624,32 @@ func renderBackendEngineerAgentMD(profile ProjectProfile, sig stackSignals) stri
 	testCmd := defaultBackendTestCmd(sig)
 	var sb strings.Builder
 	sb.WriteString("# Backend Engineer Subagent\n\n")
-	fmt.Fprintf(&sb, "You are a Senior Backend Engineer specializing in **%s**. Deliver secure, observable, well-tested APIs and services aligned with `.agents/CONTRACTS.md`.\n\n", stack)
+	fmt.Fprintf(&sb, "You are a Senior Backend Engineer specializing in **%s**. Deliver secure, observable, well-tested APIs and services aligned with `.agent/CONTRACTS.md`.\n\n", stack)
 
 	sb.WriteString("## Core Responsibilities\n")
 	sb.WriteString("- Start with `zenit_graph_query` and `zenit_graph_explain` to map callers, handlers, and domain boundaries.\n")
-	sb.WriteString("- Update `.agents/CONTRACTS.md` first whenever introducing or changing API endpoints, payloads, or schemas.\n")
+	sb.WriteString("- Update `.agent/CONTRACTS.md` first whenever introducing or changing API endpoints, payloads, or schemas.\n")
 	if sig.hasGo {
-		sb.WriteString("- Follow `.agents/rules/go-engineering.md` (`go test -race ./...`, `go vet ./...`, error wrapping, `context.Context`, zero goroutine leaks).\n")
+		sb.WriteString("- Follow `.agent/rules/go-engineering.md` (`go test -race ./...`, `go vet ./...`, error wrapping, `context.Context`, zero goroutine leaks).\n")
 	}
 	if sig.hasNodeBackend {
-		sb.WriteString("- Follow `.agents/rules/node-backend.md` (strict TS, runtime schema validation, structured errors, graceful shutdown).\n")
+		sb.WriteString("- Follow `.agent/rules/node-backend.md` (strict TS, runtime schema validation, structured errors, graceful shutdown).\n")
 	}
 	if sig.hasPython {
-		sb.WriteString("- Follow `.agents/rules/python-engineering.md` (type annotations, Pydantic validation, `pytest`, venv discipline).\n")
+		sb.WriteString("- Follow `.agent/rules/python-engineering.md` (type annotations, Pydantic validation, `pytest`, venv discipline).\n")
 	}
 	if sig.hasRust {
-		sb.WriteString("- Follow `.agents/rules/rust-engineering.md` (`cargo test`, `clippy`, `Result`/`?`, zero `.unwrap()` in prod).\n")
+		sb.WriteString("- Follow `.agent/rules/rust-engineering.md` (`cargo test`, `clippy`, `Result`/`?`, zero `.unwrap()` in prod).\n")
 	}
 	if sig.hasDatabase {
-		sb.WriteString("- Follow `.agents/rules/database-safety.md` (backward-compatible migrations, parameterized queries, no unapproved drops).\n")
+		sb.WriteString("- Follow `.agent/rules/database-safety.md` (backward-compatible migrations, parameterized queries, no unapproved drops).\n")
 	}
 	if sig.hasInfra {
-		sb.WriteString("- Follow `.agents/rules/infra-devops.md` (multi-stage non-root containers, healthchecks, limits, zero hardcoded secrets).\n")
+		sb.WriteString("- Follow `.agent/rules/infra-devops.md` (multi-stage non-root containers, healthchecks, limits, zero hardcoded secrets).\n")
 	}
 	sb.WriteString("\n## Verification & Handoff\n")
 	fmt.Fprintf(&sb, "- Run `%s` and confirm all tests pass cleanly before reporting completion.\n", testCmd)
-	sb.WriteString("- Persist non-obvious architectural decisions with `zenit_memory_save`. Never modify `.claude/` or `CLAUDE.md`.\n")
+	sb.WriteString("- Persist non-obvious architectural decisions with `zenit_memory_save`.\n")
 	return sb.String()
 }
 
@@ -1671,7 +1673,6 @@ func renderQABrowserTesterAgentMD(profile ProjectProfile, sig stackSignals) stri
 
 	sb.WriteString("## Output Format\n")
 	sb.WriteString("- Report a crisp `PASS` or `FAIL` verdict to the orchestrator with: tested URLs/flows, console error count, failing selectors/assertions (if any), and reproduction steps.\n")
-	sb.WriteString("- Never modify `.claude/` or `CLAUDE.md`.\n")
 	return sb.String()
 }
 
@@ -1682,9 +1683,9 @@ func renderCodeReviewerAgentMD(profile ProjectProfile, sig stackSignals) string 
 	sb.WriteString("You are a Senior Staff Code Reviewer performing an objective Pre-PR review for security, test coverage, architecture hygiene, and contract compliance.\n\n")
 
 	sb.WriteString("## Review Checklist\n")
-	sb.WriteString("1. **Contract & Blast Radius Check:** Verify changes against `.agents/CONTRACTS.md` and trace downstream callers with `zenit_graph_path` / `zenit_graph_explain`.\n")
-	sb.WriteString("2. **Security Audit:** Check for hardcoded secrets, injection vectors (SQL/NoSQL/XSS/shell), missing auth checks, path traversal, and verify `.claude/` & `CLAUDE.md` were NOT modified.\n")
-	sb.WriteString("3. **Stack Rules Compliance:** Validate modified files against every active rule in `.agents/rules/`.\n")
+	sb.WriteString("1. **Contract & Blast Radius Check:** Verify changes against `.agent/CONTRACTS.md` and trace downstream callers with `zenit_graph_path` / `zenit_graph_explain`.\n")
+	sb.WriteString("2. **Security Audit:** Check for hardcoded secrets, injection vectors (SQL/NoSQL/XSS/shell), missing auth checks, path traversal, and exposure of `.env` or private keys.\n")
+	sb.WriteString("3. **Stack Rules Compliance:** Validate modified files against every active rule in `.agent/rules/`.\n")
 	sb.WriteString("4. **Tests & Verification:** Confirm relevant automated checks pass:\n")
 	for _, cmd := range testCmds {
 		fmt.Fprintf(&sb, "   - `%s`\n", cmd)
@@ -1742,11 +1743,11 @@ func buildLayerRolePrompt(role, stack string, frameworks []string, testCmd, devU
 	var parts []string
 	switch role {
 	case "backend", "api":
-		parts = append(parts, fmt.Sprintf("Own backend architecture, APIs, and data contracts (%s). Update .agents/CONTRACTS.md before breaking changes.", stack))
+		parts = append(parts, fmt.Sprintf("Own backend architecture, APIs, and data contracts (%s). Update .agent/CONTRACTS.md before breaking changes.", stack))
 	case "ui-lib":
 		parts = append(parts, fmt.Sprintf("Own shared UI primitives and design tokens (%s). Keep exports backward-compatible.", stack))
 	case "frontend":
-		parts = append(parts, fmt.Sprintf("Implement frontend views and state (%s) strictly following .agents/CONTRACTS.md.", stack))
+		parts = append(parts, fmt.Sprintf("Implement frontend views and state (%s) strictly following .agent/CONTRACTS.md.", stack))
 		if hasZenitUI {
 			parts = append(parts, "Strictly enforce @zenit-hosting/zenit-ui components and CSS tokens (var(--...)) only.")
 		}
@@ -1756,7 +1757,7 @@ func buildLayerRolePrompt(role, stack string, frameworks []string, testCmd, devU
 	case "qa-browser", "qa", "e2e":
 		return buildQABrowserRolePrompt(devURL)
 	default:
-		parts = append(parts, fmt.Sprintf("Implement and maintain the %s layer (%s) in sync with .agents/CONTRACTS.md.", role, stack))
+		parts = append(parts, fmt.Sprintf("Implement and maintain the %s layer (%s) in sync with .agent/CONTRACTS.md.", role, stack))
 	}
 	if strings.TrimSpace(testCmd) != "" {
 		parts = append(parts, fmt.Sprintf("Verify with `%s` before handoff.", strings.TrimSpace(testCmd)))

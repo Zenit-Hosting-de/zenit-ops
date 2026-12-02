@@ -14,6 +14,7 @@ type DirEntry struct {
 	Path         string   `json:"path"`
 	IsGitRepo    bool     `json:"isGitRepo"`
 	HasHarness   bool     `json:"hasHarness"`
+	HasAgentDir  bool     `json:"hasAgentDir"`
 	HasClaudeDir bool     `json:"hasClaudeDir"`
 	TechStack    []string `json:"techStack"`
 	Registered   bool     `json:"registered"`
@@ -203,6 +204,9 @@ func inspectDirectory(name, full string, registered map[string]bool) DirEntry {
 	}
 	if _, err := os.Stat(filepath.Join(clean, "AGENTS.md")); err == nil {
 		d.HasHarness = true
+	}
+	if _, err := os.Stat(filepath.Join(clean, ".agent")); err == nil {
+		d.HasAgentDir = true
 	}
 	if _, err := os.Stat(filepath.Join(clean, ".claude")); err == nil {
 		d.HasClaudeDir = true

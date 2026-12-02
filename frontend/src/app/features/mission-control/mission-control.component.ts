@@ -109,7 +109,7 @@ import {
 
     @if (!state.selectedWorkspace()) {
       <z-empty-state title="Willkommen bei Zenit Ops">
-        Richte dein erstes Projekt in 3 geführten Schritten ein — inkl. automatischer Git-Repo-Suche, Harness-Setup (ohne Claude-Dateien anzufassen) und fertiger Session-Vorlagen.
+        Richte dein erstes Projekt in 3 geführten Schritten ein — inkl. automatischer Git-Repo-Suche, generischem .agent/-Setup und fertiger Session-Vorlagen.
         <a zBtn="primary" routerLink="/setup" zEmptyAction>Geführte Einrichtung starten</a>
       </z-empty-state>
     } @else {
@@ -569,7 +569,7 @@ import {
                     ></textarea>
                     <div class="z-cluster">
                       <button zBtn="primary" size="sm" (click)="saveSubagent()">
-                        .agents/agents/{{ selectedAgentName() }} speichern
+                        .agent/agents/{{ selectedAgentName() }} speichern
                       </button>
                     </div>
                   } @else {
@@ -1124,7 +1124,7 @@ export class MissionControlComponent {
     const name = raw.endsWith('.md') ? raw : `${raw}.md`;
     this.newAgentName = '';
     const template = `# ${name.replace('.md', '')}\n\nDu berichtest ausschließlich an den Master-Orchestrator.\n`;
-    this.subagents.update((list) => [...list, { name, path: `.agents/agents/${name}`, content: template }]);
+    this.subagents.update((list) => [...list, { name, path: `.agent/agents/${name}`, content: template }]);
     this.selectedAgentName.set(name);
     this.selectedAgentContent.set(template);
   }

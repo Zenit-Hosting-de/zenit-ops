@@ -273,7 +273,7 @@ func TestExportSaveBackupAndImportBlueprintSolutionRoundtrip(t *testing.T) {
 	if got.Layers[1].ID != "frontend" || got.Layers[1].Path != frontendDir || !got.Layers[1].RequireApproval {
 		t.Fatalf("layer 1 mismatch: %+v", got.Layers[1])
 	}
-	if got.Policy == nil || got.Policy.ResponseLanguage != "en" || !got.Policy.AllowDirectPush || !got.Policy.ProtectClaudeFiles || !got.Policy.EnforceSPOC {
+	if got.Policy == nil || got.Policy.ResponseLanguage != "en" || !got.Policy.AllowDirectPush || !got.Policy.EnforceSPOC {
 		t.Fatalf("imported policy mismatch: %+v", got.Policy)
 	}
 	if len(got.Policy.CustomRules) != 1 || got.Policy.CustomRules[0].ID != "rule-contracts" {
@@ -300,40 +300,42 @@ func TestExportSaveBackupAndImportBlueprintSolutionRoundtrip(t *testing.T) {
 	}
 }
 
-func TestImportBlueprintValidationAndClaudeProtection(t *testing.T) {
+func TestImportBlueprintValidationAndPathProtection(t *testing.T) {
 	store, err := NewStore(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
 	wsDir := t.TempDir()
 
-	// Reject protected Claude contract file in layer
-	_, err = store.ImportBlueprint(ProjectBlueprint{
-		Workspace: ProjectBlueprintWorkspace{
-			Name: "Evil",
-			Path: wsDir,
-			Layers: []LayerConfig{
-				{ID: "l1", Path: wsDir, ContractFile: "CLAUDE.md"},
+	// Reject protected secret files as contract file in layer
+	for _, secretFile := range []string{".env", ".access_token", ".git/config"} {
+		_, err = store.ImportBlueprint(ProjectBlueprint{
+			Workspace: ProjectBlueprintWorkspace{
+				Name: "Evil",
+				Path: wsDir,
+				Layers: []LayerConfig{
+					{ID: "l1", Path: wsDir, ContractFile: secretFile},
+				},
 			},
-		},
-	})
-	if !errors.Is(err, ErrProtectedPath) {
-		t.Fatalf("expected ErrProtectedPath for CLAUDE.md contractFile, got: %v", err)
+		})
+		if !errors.Is(err, ErrProtectedPath) {
+			t.Fatalf("expected ErrProtectedPath for %q contractFile, got: %v", secretFile, err)
+		}
 	}
 
-	// Reject protected .claude directory as workspace path
-	claudePath := filepath.Join(wsDir, ".claude")
-	if err := os.MkdirAll(claudePath, 0o755); err != nil {
+	// Reject protected .git directory as workspace path
+	gitPath := filepath.Join(wsDir, ".git")
+	if err := os.MkdirAll(gitPath, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	_, err = store.ImportBlueprint(ProjectBlueprint{
 		Workspace: ProjectBlueprintWorkspace{
-			Name: "ClaudeDir",
-			Path: claudePath,
+			Name: "GitDir",
+			Path: gitPath,
 		},
 	})
 	if !errors.Is(err, ErrProtectedPath) {
-		t.Fatalf("expected ErrProtectedPath for .claude path, got: %v", err)
+		t.Fatalf("expected ErrProtectedPath for .git path, got: %v", err)
 	}
 
 	// Reject backup snapshot path traversal

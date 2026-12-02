@@ -58,7 +58,7 @@ func CollectGitIntel(rootPath string, maxCommits int) GitIntel {
 	}
 
 	cleanRoot := filepath.Clean(strings.TrimSpace(rootPath))
-	if cleanRoot == "" || cleanRoot == "." || config.IsProtectedClaudePath(cleanRoot) {
+	if cleanRoot == "" || cleanRoot == "." || isProtectedCodegraphPath(cleanRoot) {
 		return empty
 	}
 	if maxCommits <= 0 {
@@ -124,7 +124,7 @@ func ApplyGitIntel(g *CodeGraphSummary, intel GitIntel) ([]GitHotspot, []CoChang
 	lastChangedByID := make(map[string]time.Time, len(intel.FileStats))
 	for rawFile, stat := range intel.FileStats {
 		norm := gitIntelNormalizePath(rawFile)
-		if norm == "" || config.IsProtectedClaudePath(norm) {
+		if norm == "" || config.IsProtectedPath(norm) {
 			continue
 		}
 		idx, ok := nodeIdxByPath[norm]
@@ -166,7 +166,7 @@ func ApplyGitIntel(g *CodeGraphSummary, intel GitIntel) ([]GitHotspot, []CoChang
 		if fileA == "" || fileB == "" || fileA == fileB {
 			continue
 		}
-		if config.IsProtectedClaudePath(fileA) || config.IsProtectedClaudePath(fileB) {
+		if config.IsProtectedPath(fileA) || config.IsProtectedPath(fileB) {
 			continue
 		}
 
@@ -362,7 +362,7 @@ func gitIntelRunLog(rootPath string, maxCommits int) ([]byte, bool) {
 }
 
 func gitIntelLoadCache(cachePath, headSHA string) (GitIntel, bool) {
-	if config.IsProtectedClaudePath(cachePath) {
+	if config.IsProtectedPath(cachePath) {
 		return GitIntel{}, false
 	}
 	raw, err := os.ReadFile(cachePath)
@@ -387,7 +387,7 @@ func gitIntelLoadCache(cachePath, headSHA string) (GitIntel, bool) {
 
 func gitIntelSaveCache(rootPath, cachePath string, intel GitIntel) {
 	dir := filepath.Join(rootPath, graphDirName)
-	if config.IsProtectedClaudePath(dir) || config.IsProtectedClaudePath(cachePath) {
+	if config.IsProtectedPath(dir) || config.IsProtectedPath(cachePath) {
 		return
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -477,7 +477,7 @@ func gitIntelParseLog(raw []byte) (map[string]GitFileStat, []CoChangePair) {
 			continue
 		}
 		norm := gitIntelNormalizePath(line)
-		if norm == "" || config.IsProtectedClaudePath(norm) {
+		if norm == "" || config.IsProtectedPath(norm) {
 			continue
 		}
 		if norm == graphDirName || strings.HasPrefix(norm, graphDirName+"/") {

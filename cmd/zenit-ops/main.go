@@ -152,6 +152,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("init config store: %v", err)
 	}
+	if migrated := store.MigrateAllWorkspaces(); migrated > 0 {
+		log.Printf("[zenit-ops] Automatische Agent-Migration (.agent/) für %d Workspace(s) abgeschlossen.", migrated)
+	}
 
 	auth, err := server.NewAuthenticator(dataDir)
 	if err != nil {

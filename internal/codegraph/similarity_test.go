@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 )
 
 func simWriteFile(t *testing.T, root, rel, content string) {
@@ -217,8 +219,8 @@ func TestFindSimilarFiles_NearIdenticalAndDistinct(t *testing.T) {
 	simWriteFile(t, dir, "internal/billing/invoice_calc_v2.go", sampleInvoiceGoB)
 	simWriteFile(t, dir, "web/src/billing/invoiceView.ts", sampleInvoiceTS)
 	simWriteFile(t, dir, "internal/terminal/pty_mux.go", sampleTerminalPTYGo)
-	// Protected .claude/ identical copy — MUST never be indexed or returned.
-	simWriteFile(t, dir, ".claude/billing/invoice_calc.go", sampleInvoiceGoA)
+	// Protected .git/ identical copy — MUST never be indexed or returned.
+	simWriteFile(t, dir, ".git/billing/invoice_calc.go", sampleInvoiceGoA)
 	// Binary file with null bytes — MUST be skipped.
 	simWriteBytes(t, dir, "assets/icon.bin", []byte("invoice\x00subtotal\x00discount\x00ledger"))
 	// Oversized file > 512KB — MUST be skipped.
@@ -233,7 +235,7 @@ func TestFindSimilarFiles_NearIdenticalAndDistinct(t *testing.T) {
 		{"internal/billing/invoice_calc_v2.go", "internal/billing", "go"},
 		{"web/src/billing/invoiceView.ts", "web/src", "typescript"},
 		{"internal/terminal/pty_mux.go", "internal/terminal", "go"},
-		{".claude/billing/invoice_calc.go", ".claude", "go"},
+		{".git/billing/invoice_calc.go", ".git", "go"},
 		{"assets/icon.bin", "assets", "binary"},
 		{"internal/billing/huge_generated.go", "internal/billing", "go"},
 		{"internal/billing/missing_on_disk.go", "internal/billing", "go"},
@@ -245,7 +247,7 @@ func TestFindSimilarFiles_NearIdenticalAndDistinct(t *testing.T) {
 		t.Fatalf("unexpected TargetFile: %q", rep.TargetFile)
 	}
 	if rep.AnalyzedFiles != 4 {
-		t.Fatalf("expected 4 valid analyzed files (skipping .claude, binary, >512KB, missing), got %d", rep.AnalyzedFiles)
+		t.Fatalf("expected 4 valid analyzed files (skipping .git, binary, >512KB, missing), got %d", rep.AnalyzedFiles)
 	}
 	if len(rep.Matches) < 2 {
 		t.Fatalf("expected at least 2 matches (near-identical Go + domain-related TS), got %d: %+v", len(rep.Matches), rep.Matches)
@@ -280,7 +282,7 @@ func TestFindSimilarFiles_NearIdenticalAndDistinct(t *testing.T) {
 		if m.File == rep.TargetFile {
 			t.Fatalf("target file must not appear in its own Matches")
 		}
-		if strings.Contains(m.File, ".claude") || m.File == "assets/icon.bin" || m.File == "internal/billing/huge_generated.go" {
+		if strings.Contains(m.File, ".git") || m.File == "assets/icon.bin" || m.File == "internal/billing/huge_generated.go" {
 			t.Fatalf("excluded file appeared in Matches: %s", m.File)
 		}
 		if m.File == "web/src/billing/invoiceView.ts" {
@@ -412,10 +414,10 @@ func TestFindSimilarFiles_FlexibleTargetAndNonExistent(t *testing.T) {
 		t.Fatalf("expected German not-found summary, got %q", missing.Summary)
 	}
 
-	// Protected .claude/ target.
-	protected := FindSimilarFiles(g, dir, ".claude/secrets.json", 5)
+	// Protected .git/ target.
+	protected := FindSimilarFiles(g, dir, ".git/config", 5)
 	if protected.Matches == nil || len(protected.Matches) != 0 {
-		t.Fatalf("expected empty non-nil Matches for .claude target, got %+v", protected.Matches)
+		t.Fatalf("expected empty non-nil Matches for .git target, got %+v", protected.Matches)
 	}
 
 	// Nil graph safety.
@@ -425,7 +427,7 @@ func TestFindSimilarFiles_FlexibleTargetAndNonExistent(t *testing.T) {
 	}
 }
 
-func TestDetectDuplicates_ClonesStubsThresholdAndClaudeProtection(t *testing.T) {
+func TestDetectDuplicates_ClonesStubsThresholdAndProtectedPaths(t *testing.T) {
 	dir := t.TempDir()
 
 	// Exact copy-paste across two different subsystems -> high severity cross-subsystem clone.
@@ -441,8 +443,8 @@ func TestDetectDuplicates_ClonesStubsThresholdAndClaudeProtection(t *testing.T) 
 	simWriteFile(t, dir, "internal/stubs/stub_a.go", tinyStub)
 	simWriteFile(t, dir, "internal/stubs/stub_b.go", tinyStub)
 
-	// Protected .claude/ copy -> MUST be skipped!
-	simWriteFile(t, dir, ".claude/orders/invoice_engine.go", sampleInvoiceGoA)
+	// Protected .git/ copy -> MUST be skipped!
+	simWriteFile(t, dir, ".git/orders/invoice_engine.go", sampleInvoiceGoA)
 
 	g := simGraphWithFiles(dir, []struct {
 		rel       string
@@ -455,7 +457,7 @@ func TestDetectDuplicates_ClonesStubsThresholdAndClaudeProtection(t *testing.T) 
 		{"internal/terminal/pty_mux.go", "internal/terminal", "go"},
 		{"internal/stubs/stub_a.go", "internal/stubs", "go"},
 		{"internal/stubs/stub_b.go", "internal/stubs", "go"},
-		{".claude/orders/invoice_engine.go", ".claude", "go"},
+		{".git/orders/invoice_engine.go", ".git", "go"},
 	})
 
 	// Default threshold (<= 0 defaults to 0.50) and default limit (<= 0 defaults to 25).
@@ -465,7 +467,7 @@ func TestDetectDuplicates_ClonesStubsThresholdAndClaudeProtection(t *testing.T) 
 		t.Fatalf("expected default MinSimilarity 0.50, got %.2f", rep.MinSimilarity)
 	}
 	if rep.AnalyzedFiles != 4 {
-		t.Fatalf("expected 4 eligible non-stub files (skipping 2 stubs + 1 .claude), got %d", rep.AnalyzedFiles)
+		t.Fatalf("expected 4 eligible non-stub files (skipping 2 stubs + 1 .git), got %d", rep.AnalyzedFiles)
 	}
 	if rep.DuplicateCount != len(rep.Pairs) || len(rep.Pairs) == 0 {
 		t.Fatalf("expected detected duplicate pairs with matching DuplicateCount, got count=%d pairs=%+v", rep.DuplicateCount, rep.Pairs)
@@ -490,8 +492,8 @@ func TestDetectDuplicates_ClonesStubsThresholdAndClaudeProtection(t *testing.T) 
 		if strings.Contains(p.FileA, "stubs/") || strings.Contains(p.FileB, "stubs/") {
 			t.Fatalf("tiny stub file should have been skipped: %+v", p)
 		}
-		if strings.Contains(p.FileA, ".claude") || strings.Contains(p.FileB, ".claude") {
-			t.Fatalf(".claude path should have been skipped: %+v", p)
+		if strings.Contains(p.FileA, ".git") || strings.Contains(p.FileB, ".git") {
+			t.Fatalf(".git path should have been skipped: %+v", p)
 		}
 		if p.SubsystemA == "internal/orders" && p.SubsystemB == "internal/orders" {
 			foundSameSubsystem = true
@@ -619,8 +621,8 @@ func TestDetectDuplicates_RealZenitOpsRepo(t *testing.T) {
 		if p.Suggestion == "" {
 			t.Fatalf("pair %d has empty Suggestion", i)
 		}
-		if strings.Contains(p.FileA, ".claude") || strings.Contains(p.FileB, ".claude") {
-			t.Fatalf("pair %d leaked protected .claude path: %s / %s", i, p.FileA, p.FileB)
+		if config.IsProtectedPath(p.FileA) || config.IsProtectedPath(p.FileB) {
+			t.Fatalf("pair %d leaked protected path: %s / %s", i, p.FileA, p.FileB)
 		}
 		if i > 0 && dupReport.Pairs[i-1].Similarity < p.Similarity {
 			t.Fatalf("pairs not sorted descending by Similarity at index %d", i)

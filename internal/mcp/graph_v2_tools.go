@@ -44,7 +44,7 @@ func (s *Server) validateGraphWorkspace() error {
 		return fmt.Errorf("Kein Workspace-Pfad konfiguriert.")
 	}
 	if isProtectedPath(s.workspacePath) {
-		return fmt.Errorf("Geschützter Pfad (.claude / CLAUDE.md) darf nicht analysiert werden.")
+		return fmt.Errorf("Geschützter Pfad darf nicht analysiert werden.")
 	}
 	return nil
 }

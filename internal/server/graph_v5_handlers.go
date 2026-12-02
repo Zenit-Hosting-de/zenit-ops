@@ -219,7 +219,7 @@ func (s *Server) handleGraphBenchmark(w http.ResponseWriter, r *http.Request) {
 		writeGraphLoadErr(w, err)
 		return
 	}
-	if config.IsProtectedClaudePath(filepath.Join(rootPath, ".zenit-graph")) {
+	if config.IsProtectedPath(filepath.Join(rootPath, ".zenit-graph")) {
 		writeGraphLoadErr(w, config.ErrProtectedPath)
 		return
 	}
@@ -258,7 +258,7 @@ func (s *Server) handleGraphBrief(w http.ResponseWriter, r *http.Request) {
 		writeGraphLoadErr(w, err)
 		return
 	}
-	if config.IsProtectedClaudePath(filepath.Join(rootPath, ".zenit-graph")) {
+	if config.IsProtectedPath(filepath.Join(rootPath, ".zenit-graph")) {
 		writeGraphLoadErr(w, config.ErrProtectedPath)
 		return
 	}

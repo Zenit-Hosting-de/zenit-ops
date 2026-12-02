@@ -241,7 +241,7 @@ func TestV13APIStudioHandlers(t *testing.T) {
 		19,
 		"Null-Check fehlt",
 	)
-	for _, needle := range []string{"main.go:19", ".zenit-graph/GRAPH_REPORT.md", "zenit_api_request", ".claude/", "CLAUDE.md"} {
+	for _, needle := range []string{"main.go:19", ".zenit-graph/GRAPH_REPORT.md", "zenit_api_request", ".git/", ".env", ".agent/"} {
 		if !strings.Contains(prompt, needle) {
 			t.Fatalf("AI debug prompt missing expected snippet %q:\n%s", needle, prompt)
 		}

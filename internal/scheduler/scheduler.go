@@ -803,7 +803,7 @@ func executeSafetyHandoff(ctx context.Context, ws config.Workspace, task Task, h
 		),
 		ChangedFiles: changedFiles,
 		NextSteps: []string{
-			"Frische Agent-Session mit dem generierten Resume-Prompt starten (`.agents/HANDOFF.md`).",
+			"Frische Agent-Session mit dem generierten Resume-Prompt starten (`.agent/HANDOFF.md`).",
 			"Offene Änderungen im Working Tree prüfen und den nächsten Arbeitsschritt gezielt fortsetzen.",
 		},
 		PreviousTokens:    tokens,

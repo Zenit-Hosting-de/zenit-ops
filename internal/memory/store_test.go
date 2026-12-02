@@ -315,24 +315,24 @@ func TestImportEntriesDeduplication(t *testing.T) {
 	}
 }
 
-func TestSyncToMarkdownAndClaudeProtection(t *testing.T) {
+func TestSyncToMarkdownAndProtectedPaths(t *testing.T) {
 	dataDir := t.TempDir()
 	wsDir := t.TempDir()
 
-	// Seed protected Claude files and verify they remain completely untouched.
-	claudeDir := filepath.Join(wsDir, ".claude")
-	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
-		t.Fatalf("mkdir .claude: %v", err)
+	// Seed protected files and verify they remain completely untouched.
+	gitDir := filepath.Join(wsDir, ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
 	}
-	claudeSettingsPath := filepath.Join(claudeDir, "settings.json")
-	claudeMDPath := filepath.Join(wsDir, "CLAUDE.md")
-	const claudeSettingsOrig = `{"protected": true}`
-	const claudeMDOrig = "# Do Not Touch\n"
-	if err := os.WriteFile(claudeSettingsPath, []byte(claudeSettingsOrig), 0o644); err != nil {
-		t.Fatalf("write .claude/settings.json: %v", err)
+	gitConfigPath := filepath.Join(gitDir, "config")
+	envPath := filepath.Join(wsDir, ".env")
+	const gitConfigOrig = "[core]\n\trepositoryformatversion = 0\n"
+	const envOrig = "SECRET_KEY=do_not_touch\n"
+	if err := os.WriteFile(gitConfigPath, []byte(gitConfigOrig), 0o644); err != nil {
+		t.Fatalf("write .git/config: %v", err)
 	}
-	if err := os.WriteFile(claudeMDPath, []byte(claudeMDOrig), 0o644); err != nil {
-		t.Fatalf("write CLAUDE.md: %v", err)
+	if err := os.WriteFile(envPath, []byte(envOrig), 0o600); err != nil {
+		t.Fatalf("write .env: %v", err)
 	}
 
 	store, err := NewStore(dataDir)
@@ -360,10 +360,10 @@ func TestSyncToMarkdownAndClaudeProtection(t *testing.T) {
 		t.Fatalf("SyncToMarkdown: %v", err)
 	}
 
-	mdPath := filepath.Join(wsDir, ".agents", "memory.md")
+	mdPath := filepath.Join(wsDir, ".agent", "memory.md")
 	raw, err := os.ReadFile(mdPath)
 	if err != nil {
-		t.Fatalf("read .agents/memory.md: %v", err)
+		t.Fatalf("read .agent/memory.md: %v", err)
 	}
 	md := string(raw)
 	for _, needle := range []string{
@@ -379,21 +379,22 @@ func TestSyncToMarkdownAndClaudeProtection(t *testing.T) {
 
 	// Verify protected paths are strictly refused.
 	for _, forbidden := range []string{
-		filepath.Join(wsDir, ".claude"),
-		filepath.Join(wsDir, ".claude", "nested"),
-		filepath.Join(wsDir, "CLAUDE.md"),
+		filepath.Join(wsDir, ".git"),
+		filepath.Join(wsDir, ".git", "hooks"),
+		filepath.Join(wsDir, ".env"),
+		filepath.Join(wsDir, ".access_token"),
 	} {
 		if err := store.SyncToMarkdown(wsID, forbidden); !errors.Is(err, config.ErrProtectedPath) {
 			t.Fatalf("SyncToMarkdown(%q): expected ErrProtectedPath, got %v", forbidden, err)
 		}
 	}
 
-	// Verify .claude/settings.json and CLAUDE.md are intact.
-	if b, err := os.ReadFile(claudeSettingsPath); err != nil || string(b) != claudeSettingsOrig {
-		t.Fatalf(".claude/settings.json was modified! err=%v content=%q", err, string(b))
+	// Verify .git/config and .env are intact.
+	if b, err := os.ReadFile(gitConfigPath); err != nil || string(b) != gitConfigOrig {
+		t.Fatalf(".git/config was modified! err=%v content=%q", err, string(b))
 	}
-	if b, err := os.ReadFile(claudeMDPath); err != nil || string(b) != claudeMDOrig {
-		t.Fatalf("CLAUDE.md was modified! err=%v content=%q", err, string(b))
+	if b, err := os.ReadFile(envPath); err != nil || string(b) != envOrig {
+		t.Fatalf(".env was modified! err=%v content=%q", err, string(b))
 	}
 }
 

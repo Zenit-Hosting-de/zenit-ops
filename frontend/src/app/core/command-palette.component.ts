@@ -406,7 +406,7 @@ export class CommandPaletteComponent {
       {
         id: 'nav-rules',
         label: 'Regeln & Policies',
-        subtitle: 'Workspace-Guardrails, .agents/rules & Projekt-Gedächtnis',
+        subtitle: 'Workspace-Guardrails, .agent/rules & Projekt-Gedächtnis',
         category: 'Navigation',
         icon: 'gavel',
         keywords: ['regeln', 'rules', 'policies', 'guardrails', 'memory', 'sicherheit'],

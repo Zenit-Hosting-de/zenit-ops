@@ -282,7 +282,7 @@ func normalizeEngineRoot(rootPath string) (cleanRoot string, key string, err err
 	} else {
 		cleanRoot = filepath.Clean(expanded)
 	}
-	if config.IsProtectedClaudePath(cleanRoot) {
+	if isProtectedCodegraphPath(cleanRoot) {
 		return "", "", config.ErrProtectedPath
 	}
 	return cleanRoot, canonicalPathKey(cleanRoot), nil

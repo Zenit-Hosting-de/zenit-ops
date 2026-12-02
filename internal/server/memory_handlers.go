@@ -52,7 +52,7 @@ func (s *Server) handleSaveWorkspaceMemory(w http.ResponseWriter, r *http.Reques
 			Provider:    "zenit-ops",
 			AgentName:   "memory",
 			Type:        bus.EventHandoff,
-			Message:     "Projekt-Gedächtnis (.agents/memory.md) gespeichert.",
+			Message:     "Projekt-Gedächtnis (.agent/memory.md) gespeichert.",
 		})
 	}
 	writeJSON(w, http.StatusOK, mem)
@@ -93,7 +93,7 @@ func (s *Server) handleAppendWorkspaceMemory(w http.ResponseWriter, r *http.Requ
 			Provider:    "zenit-ops",
 			AgentName:   "memory",
 			Type:        bus.EventHandoff,
-			Message:     "Neuer Eintrag im Projekt-Gedächtnis (.agents/memory.md) ergänzt.",
+			Message:     "Neuer Eintrag im Projekt-Gedächtnis (.agent/memory.md) ergänzt.",
 		})
 	}
 	writeJSON(w, http.StatusOK, mem)

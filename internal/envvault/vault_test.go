@@ -477,8 +477,8 @@ func TestSetVariableInPlace0600AndSecurityRejections(t *testing.T) {
 		{"path traversal", SetVarRequest{TargetFile: "../.env", Key: "A", Value: "1"}},
 		{"nested traversal", SetVarRequest{TargetFile: "sub/../../.env", Key: "A", Value: "1"}},
 		{"absolute path", SetVarRequest{TargetFile: "/tmp/.env", Key: "A", Value: "1"}},
-		{"claude dir env", SetVarRequest{TargetFile: ".claude/.env", Key: "A", Value: "1"}},
-		{"claude md", SetVarRequest{TargetFile: "CLAUDE.md", Key: "A", Value: "1"}},
+		{"git dir env", SetVarRequest{TargetFile: ".git/.env", Key: "A", Value: "1"}},
+		{"access token", SetVarRequest{TargetFile: ".access_token", Key: "A", Value: "1"}},
 		{"non-env file", SetVarRequest{TargetFile: "config.yaml", Key: "A", Value: "1"}},
 		{"symlink escape", SetVarRequest{TargetFile: ".env.escape", Key: "A", Value: "1"}},
 		{"invalid key digit", SetVarRequest{TargetFile: ".env", Key: "1BAD", Value: "1"}},
@@ -496,7 +496,7 @@ func TestSetVariableInPlace0600AndSecurityRejections(t *testing.T) {
 	}
 }
 
-func TestSecretLeakScannerAndClaudeProtection(t *testing.T) {
+func TestSecretLeakScannerAndProtectedPaths(t *testing.T) {
 	repo := t.TempDir()
 	writeTestFile(t, filepath.Join(repo, ".gitignore"), ".env\n.env.local\n")
 
@@ -511,9 +511,9 @@ func TestSecretLeakScannerAndClaudeProtection(t *testing.T) {
 	writeTestFile(t, filepath.Join(repo, "deploy.sh"), "export AWS_KEY="+synAWS+"\nexport SLACK="+synSlack+"\n")
 	writeTestFile(t, filepath.Join(repo, "id_key.txt"), synPEM+"\nfake-body\n")
 
-	// MUST be ignored: .claude/, CLAUDE.md, node_modules/, dist/, binary file, and untracked local .env.
-	writeTestFile(t, filepath.Join(repo, ".claude", "settings.json"), `{"token": "`+synGHP+`"}`+"\n")
-	writeTestFile(t, filepath.Join(repo, "CLAUDE.md"), "Ignore this token: "+synGHP+"\n")
+	// MUST be ignored: .git/, .access_token, node_modules/, dist/, binary file, and untracked local .env.
+	writeTestFile(t, filepath.Join(repo, ".git", "hooks", "pre-commit"), `TOKEN="`+synGHP+`"`+"\n")
+	writeTestFile(t, filepath.Join(repo, ".access_token"), synGHP+"\n")
 	writeTestFile(t, filepath.Join(repo, "node_modules", "pkg", "index.js"), `const t = "`+synGHP+`";`+"\n")
 	writeTestFile(t, filepath.Join(repo, "dist", "bundle.js"), `const t = "`+synGHP+`";`+"\n")
 	writeTestFile(t, filepath.Join(repo, "local.bin"), "\x00\x01\x02"+synGHP)
@@ -527,8 +527,8 @@ func TestSecretLeakScannerAndClaudeProtection(t *testing.T) {
 	}
 
 	for _, f := range report.SecretFindings {
-		if config.IsProtectedClaudePath(f.File) {
-			t.Errorf("scanner must NEVER report findings in protected Claude path: %+v", f)
+		if config.IsProtectedPath(f.File) {
+			t.Errorf("scanner must NEVER report findings in protected path: %+v", f)
 		}
 		if strings.HasPrefix(f.File, "node_modules/") || strings.HasPrefix(f.File, "dist/") || f.File == ".env" || f.File == "local.bin" {
 			t.Errorf("scanner reported finding in excluded file: %+v", f)

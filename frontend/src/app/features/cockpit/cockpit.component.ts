@@ -119,7 +119,7 @@ const PLAYBOOKS: readonly CockpitPlaybook[] = [
     icon: 'auto_fix_high',
     title: 'Alle Repos AI-optimal einrichten',
     description:
-      'Erstellt Code-Graph, .agentsignore, Contracts & .agents/HANDOFF.md in allen Ebenen — .claude/ bleibt unberührt.',
+      'Erstellt Code-Graph, .agentignore, Contracts & .agent/HANDOFF.md nach dem generischen .agent/-Standard.',
     badge: 'Lokal · 0 Tokens',
     badgeStatus: 'success',
     ctaLabel: 'Alle Repos optimieren',
@@ -151,7 +151,7 @@ const DAILY_LOOP_STEPS: readonly DailyLoopStep[] = [
   {
     step: '1',
     title: 'Repo optimieren',
-    detail: 'Code Knowledge Graph, .agentsignore, Contracts & .agents/HANDOFF.md mit 1 Klick aufbauen.',
+    detail: 'Code Knowledge Graph, .agentignore, Contracts & .agent/HANDOFF.md mit 1 Klick aufbauen.',
   },
   {
     step: '2',
@@ -177,7 +177,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
   },
   {
     command: 'zenit-ops optimize . --hook',
-    description: 'Richtet AI-Readiness, Graph, .agentsignore und Git-Hook lokal ein',
+    description: 'Richtet AI-Readiness, Graph, .agentignore und Git-Hook lokal ein',
   },
   {
     command: 'zenit-ops graph .',
@@ -185,7 +185,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
   },
   {
     command: 'zenit-ops handoff .',
-    description: 'Erzeugt ein frisches .agents/HANDOFF.md für kompakte Sessions',
+    description: 'Erzeugt ein frisches .agent/HANDOFF.md für kompakte Sessions',
   },
 ];
 
@@ -643,7 +643,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
                   <span class="title-sm">AI-Readiness aktivieren</span>
                 </div>
                 <p class="body-sm cp-muted-p">
-                  Zenit Ops erstellt Code-Graph, .agentsignore &amp; .agents/HANDOFF.md — ohne .claude/ zu verändern.
+                  Zenit Ops erstellt Code-Graph, .agentignore &amp; .agent/HANDOFF.md nach dem generischen .agent/-Standard.
                 </p>
               </div>
               <div class="cp-welcome-step">
@@ -739,7 +739,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
                 [title]="'AI-Readiness bei ' + a.averageScore + '\u00a0% (Note ' + a.grade + ') — noch Potenzial in ' + (a.totalRepos - a.readyRepos) + ' ' + (a.totalRepos - a.readyRepos === 1 ? 'Repo' : 'Repos')"
                 icon="auto_fix_high"
               >
-                Erstellt automatisch den Code Knowledge Graph, .agentsignore, .agents/HANDOFF.md und Contracts über alle Layer-Repos hinweg — deine bestehenden .claude/-Dateien bleiben garantiert unberührt.
+                Erstellt automatisch den Code Knowledge Graph, .agentignore, .agent/HANDOFF.md und Contracts über alle Layer-Repos hinweg — bestehende Konfigurationen sowie .env und .git/ bleiben geschützt.
                 <button
                   zBtn="primary"
                   size="sm"
@@ -779,7 +779,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
                 [title]="'Handoff gespeichert: ' + (h.title || 'Aktueller Projektstand')"
                 icon="check_circle"
               >
-                Kompaktes .agents/HANDOFF.md erstellt (~{{ formatNumber(h.tokenEstimate) }} Tokens, ca. {{ formatNumber(h.savedTokensEstimate) }} Tokens eingespart). Du kannst im Handoff-Hub direkt eine frische Session fortsetzen.
+                Kompaktes .agent/HANDOFF.md erstellt (~{{ formatNumber(h.tokenEstimate) }} Tokens, ca. {{ formatNumber(h.savedTokensEstimate) }} Tokens eingespart). Du kannst im Handoff-Hub direkt eine frische Session fortsetzen.
                 <a zBtn="secondary" size="sm" routerLink="/graph" zAlertAction>
                   Im Handoff-Hub öffnen
                 </a>

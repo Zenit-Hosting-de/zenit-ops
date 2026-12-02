@@ -92,7 +92,7 @@ func (s *Server) toolEnvAnalyze(rawArgs json.RawMessage) callToolResult {
 		return toolError("Kein Workspace-Pfad konfiguriert.")
 	}
 	if isProtectedPath(s.workspacePath) {
-		return toolError("Geschützter Pfad (.claude / CLAUDE.md) darf nicht analysiert werden.")
+		return toolError("Geschützter Pfad darf nicht analysiert werden.")
 	}
 
 	ws := s.resolveWorkspaceConfig()
@@ -158,7 +158,7 @@ func (s *Server) toolEnvStatus(rawArgs json.RawMessage) callToolResult {
 		return toolError("Kein Workspace-Pfad konfiguriert.")
 	}
 	if isProtectedPath(s.workspacePath) {
-		return toolError("Geschützter Pfad (.claude / CLAUDE.md) darf nicht geprüft werden.")
+		return toolError("Geschützter Pfad darf nicht geprüft werden.")
 	}
 
 	audit := codegraph.AuditRepo(s.workspaceID, "", s.workspacePath)
@@ -186,13 +186,13 @@ func (s *Server) toolEnvStatus(rawArgs json.RawMessage) callToolResult {
 	recs := make([]string, 0, len(audit.Recommendations)+3)
 	recs = append(recs, audit.Recommendations...)
 	if configuredClients == 0 {
-		recs = append(recs, "Keine MCP-Client-Konfiguration gefunden – führe 'zenit-ops init-ai' aus, um .agents/mcp.json und Client-Konfigurationen anzulegen.")
+		recs = append(recs, "Keine MCP-Client-Konfiguration gefunden – führe 'zenit-ops init-ai' aus, um .agent/mcp.json und Client-Konfigurationen anzulegen.")
 	}
 	if agentsStatus.RulesCount == 0 {
-		recs = append(recs, "Keine Stack-Regeln in .agents/rules/ vorhanden – führe 'zenit-ops init-ai' aus, um passende Architektur- & Qualitätsregeln zu generieren.")
+		recs = append(recs, "Keine Stack-Regeln in .agent/rules/ vorhanden – führe 'zenit-ops init-ai' aus, um passende Architektur- & Qualitätsregeln zu generieren.")
 	}
 	if agentsStatus.AgentsCount == 0 {
-		recs = append(recs, "Keine Subagent-Personas in .agents/agents/ vorhanden – führe 'zenit-ops init-ai' aus, um spezialisierte Agent-Rollen anzulegen.")
+		recs = append(recs, "Keine Subagent-Personas in .agent/agents/ vorhanden – führe 'zenit-ops init-ai' aus, um spezialisierte Agent-Rollen anzulegen.")
 	}
 
 	checks := audit.Checks
@@ -215,6 +215,40 @@ func (s *Server) toolEnvStatus(rawArgs json.RawMessage) callToolResult {
 		ClaudeProtected:   true,
 	}
 	return toolSuccessJSON(resp)
+}
+
+func (s *Server) toolMigrateAgent(rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		DryRun            *bool `json:"dry_run"`
+		IncludeClaude     *bool `json:"include_claude"`
+		RemoveEmptyLegacy *bool `json:"remove_empty_legacy"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_migrate_agent: %v", err))
+	}
+	if s.workspacePath == "" {
+		return toolError("Kein Workspace-Pfad konfiguriert.")
+	}
+	if isProtectedPath(s.workspacePath) {
+		return toolError("Geschützter Pfad darf nicht migriert werden.")
+	}
+
+	opts := config.DefaultAgentMigrationOptions()
+	if args.DryRun != nil {
+		opts.DryRun = *args.DryRun
+	}
+	if args.IncludeClaude != nil {
+		opts.IncludeClaude = *args.IncludeClaude
+	}
+	if args.RemoveEmptyLegacy != nil {
+		opts.RemoveEmptyLegacy = *args.RemoveEmptyLegacy
+	}
+
+	res, err := config.MigrateAgentDir(s.workspacePath, opts)
+	if err != nil {
+		return toolError(fmt.Sprintf("Agent-Migration fehlgeschlagen: %v", err))
+	}
+	return toolSuccessJSON(res)
 }
 
 func (s *Server) resolveWorkspaceConfig() config.Workspace {
@@ -249,19 +283,26 @@ func resolveMCPBinaryPath() string {
 }
 
 func inspectAgentsDirectory(workspacePath string) envAgentsStatus {
-	rules := listMarkdownFiles(filepath.Join(workspacePath, ".agents", "rules"))
-	agents := listMarkdownFiles(filepath.Join(workspacePath, ".agents", "agents"))
+	agentRoot := filepath.Join(workspacePath, ".agent")
+	if info, err := os.Stat(agentRoot); err != nil || !info.IsDir() {
+		legacyRoot := filepath.Join(workspacePath, ".agents")
+		if linfo, lerr := os.Stat(legacyRoot); lerr == nil && linfo.IsDir() {
+			agentRoot = legacyRoot
+		}
+	}
+	rules := listMarkdownFiles(filepath.Join(agentRoot, "rules"))
+	agents := listMarkdownFiles(filepath.Join(agentRoot, "agents"))
 
 	return envAgentsStatus{
 		RulesCount:   len(rules),
 		Rules:        rules,
 		AgentsCount:  len(agents),
 		Agents:       agents,
-		HasAgentsMD:  regularFileExists(filepath.Join(workspacePath, ".agents", "AGENTS.md")),
-		HasContracts: regularFileExists(filepath.Join(workspacePath, ".agents", "CONTRACTS.md")),
-		HasHandoff:   regularFileExists(filepath.Join(workspacePath, ".agents", "HANDOFF.md")),
-		HasMemory:    regularFileExists(filepath.Join(workspacePath, ".agents", "memory.md")),
-		HasMCPConfig: regularFileExists(filepath.Join(workspacePath, ".agents", "mcp.json")),
+		HasAgentsMD:  regularFileExists(filepath.Join(agentRoot, "AGENTS.md")),
+		HasContracts: regularFileExists(filepath.Join(agentRoot, "CONTRACTS.md")),
+		HasHandoff:   regularFileExists(filepath.Join(agentRoot, "HANDOFF.md")),
+		HasMemory:    regularFileExists(filepath.Join(agentRoot, "memory.md")),
+		HasMCPConfig: regularFileExists(filepath.Join(agentRoot, "mcp.json")),
 	}
 }
 

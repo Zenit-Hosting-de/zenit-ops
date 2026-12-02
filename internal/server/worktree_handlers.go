@@ -57,11 +57,11 @@ func canonicalWorktreePath(p string) string {
 
 func (s *Server) verifyWorkspaceWorktree(ctx context.Context, ws config.Workspace, layerID, wtPath string) (worktree.WorktreeInfo, string, bool) {
 	trimmed := strings.TrimSpace(wtPath)
-	if trimmed == "" || config.IsProtectedClaudePath(trimmed) {
+	if trimmed == "" || config.IsProtectedPath(trimmed) {
 		return worktree.WorktreeInfo{}, "", false
 	}
 	targetCanon := canonicalWorktreePath(trimmed)
-	if targetCanon == "" || config.IsProtectedClaudePath(targetCanon) {
+	if targetCanon == "" || config.IsProtectedPath(targetCanon) {
 		return worktree.WorktreeInfo{}, "", false
 	}
 
@@ -169,7 +169,7 @@ func (s *Server) handleDiffWorktree(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "path query parameter is required")
 		return
 	}
-	if config.IsProtectedClaudePath(wtPath) {
+	if config.IsProtectedPath(wtPath) {
 		writeErr(w, http.StatusForbidden, config.ErrProtectedPath.Error())
 		return
 	}
@@ -214,7 +214,7 @@ func (s *Server) handleRemoveWorktree(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "path is required")
 		return
 	}
-	if config.IsProtectedClaudePath(wtPath) {
+	if config.IsProtectedPath(wtPath) {
 		writeErr(w, http.StatusForbidden, config.ErrProtectedPath.Error())
 		return
 	}
@@ -335,7 +335,7 @@ func (s *Server) handleLaunchWorktreeAgent(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, "prompt is required")
 		return
 	}
-	if config.IsProtectedClaudePath(body.WorktreePath) {
+	if config.IsProtectedPath(body.WorktreePath) {
 		writeErr(w, http.StatusForbidden, config.ErrProtectedPath.Error())
 		return
 	}

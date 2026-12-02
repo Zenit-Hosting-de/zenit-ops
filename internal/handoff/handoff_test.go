@@ -258,20 +258,14 @@ func TestStoreCRUDPersistenceAndRepoSync(t *testing.T) {
 		t.Errorf("SavedTokensEstimate = %d, want %d", rec1.SavedTokensEstimate, wantSaved)
 	}
 
-	// Verify .agents/HANDOFF.md written and .claude/ / CLAUDE.md strictly NOT touched.
-	repoHandoffPath := filepath.Join(repoDir, ".agents", "HANDOFF.md")
+	// Verify .agent/HANDOFF.md written cleanly without creating unrelated files.
+	repoHandoffPath := filepath.Join(repoDir, ".agent", "HANDOFF.md")
 	repoBytes, err := os.ReadFile(repoHandoffPath)
 	if err != nil {
-		t.Fatalf("expected .agents/HANDOFF.md to be written: %v", err)
+		t.Fatalf("expected .agent/HANDOFF.md to be written: %v", err)
 	}
 	if string(repoBytes) != rec1.Markdown {
-		t.Errorf(".agents/HANDOFF.md content differs from rec1.Markdown")
-	}
-	if _, err := os.Stat(filepath.Join(repoDir, ".claude")); !os.IsNotExist(err) {
-		t.Errorf(".claude directory must NEVER be created, stat err = %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(repoDir, "CLAUDE.md")); !os.IsNotExist(err) {
-		t.Errorf("CLAUDE.md must NEVER be created, stat err = %v", err)
+		t.Errorf(".agent/HANDOFF.md content differs from rec1.Markdown")
 	}
 
 	// Verify file permissions of persisted store JSON (0o600).
@@ -383,7 +377,7 @@ func TestBuildResumePrompt(t *testing.T) {
 
 	withoutExtra := store.BuildResumePrompt(rec, "")
 	for _, want := range []string{
-		".agents/HANDOFF.md",
+		".agent/HANDOFF.md",
 		".zenit-graph/GRAPH_REPORT.md",
 		"ho-deadbeef1234",
 		"Context-Guard UI",

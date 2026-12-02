@@ -123,11 +123,11 @@ func PackContext(g *CodeGraphSummary, rootPath string, req ContextPackRequest) C
 		res.FullRepoTokens = max(1, fc*900)
 	}
 
-	// Resolve FocusFiles (strictly ignoring protected Claude paths).
+	// Resolve FocusFiles (strictly ignoring protected paths).
 	focusIDs := make(map[string]bool, len(req.FocusFiles))
 	for _, ff := range req.FocusFiles {
 		ff = strings.TrimSpace(ff)
-		if ff == "" || config.IsProtectedClaudePath(ff) {
+		if ff == "" || config.IsProtectedPath(ff) {
 			continue
 		}
 		if n, ok := resolveNode(g, ff); ok && !packerIsProtectedNode(n) {
@@ -654,7 +654,7 @@ func PackContext(g *CodeGraphSummary, rootPath string, req ContextPackRequest) C
 }
 
 func packerIsProtectedNode(n GraphNode) bool {
-	if config.IsProtectedClaudePath(n.ID) || config.IsProtectedClaudePath(n.File) {
+	if config.IsProtectedPath(n.ID) || config.IsProtectedPath(n.File) {
 		return true
 	}
 	return false
@@ -665,7 +665,7 @@ func packerIsSafeRelPath(rel string) bool {
 	if rel == "" {
 		return false
 	}
-	if config.IsProtectedClaudePath(rel) {
+	if config.IsProtectedPath(rel) {
 		return false
 	}
 	slash := filepath.ToSlash(rel)
@@ -832,7 +832,7 @@ func packerReadSmartExcerpt(rootPath, relPath string, tokens []string, symbolDef
 	if maxChars <= 0 || !packerIsSafeRelPath(relPath) {
 		return ""
 	}
-	if config.IsProtectedClaudePath(rootPath) {
+	if isProtectedCodegraphPath(rootPath) {
 		return ""
 	}
 
@@ -848,11 +848,11 @@ func packerReadSmartExcerpt(rootPath, relPath string, tokens []string, symbolDef
 	if err != nil || relCheck == "." || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
 		return ""
 	}
-	if config.IsProtectedClaudePath(relCheck) || config.IsProtectedClaudePath(absFile) {
+	if config.IsProtectedPath(relCheck) || config.IsProtectedPath(absFile) {
 		return ""
 	}
 
-	// Verify symlinks do not escape rootPath or point to protected Claude files.
+	// Verify symlinks do not escape rootPath or point to protected files.
 	realRoot, errRoot := filepath.EvalSymlinks(absRoot)
 	realFile, errFile := filepath.EvalSymlinks(absFile)
 	if errRoot != nil || errFile != nil {
@@ -862,7 +862,7 @@ func packerReadSmartExcerpt(rootPath, relPath string, tokens []string, symbolDef
 	if err != nil || realRel == "." || realRel == ".." || strings.HasPrefix(realRel, ".."+string(filepath.Separator)) {
 		return ""
 	}
-	if config.IsProtectedClaudePath(realRel) || config.IsProtectedClaudePath(realFile) {
+	if config.IsProtectedPath(realRel) || config.IsProtectedPath(realFile) {
 		return ""
 	}
 

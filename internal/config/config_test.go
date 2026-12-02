@@ -1,16 +1,17 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func TestSetupHarnessPreservesClaudeFiles(t *testing.T) {
+func TestSetupHarnessCreatesAgentDirAndPreservesClaudeFiles(t *testing.T) {
 	wsDir := t.TempDir()
 
-	// Create existing Claude files that MUST NEVER be touched
+	// Create existing Claude files that MUST NEVER be modified or deleted
 	claudeDir := filepath.Join(wsDir, ".claude")
 	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -30,8 +31,8 @@ func TestSetupHarnessPreservesClaudeFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SetupHarness: %v", err)
 	}
-	if !res.ClaudeProtected {
-		t.Fatal("expected ClaudeProtected=true")
+	if res.AgentDir != AgentDirName {
+		t.Fatalf("expected AgentDir=%q, got %q", AgentDirName, res.AgentDir)
 	}
 
 	// Verify Claude files are byte-for-byte identical
@@ -44,23 +45,127 @@ func TestSetupHarnessPreservesClaudeFiles(t *testing.T) {
 		t.Fatalf("CLAUDE.md was modified or deleted: %q %v", string(gotClaudeMD), err)
 	}
 
-	// Verify harness files created
-	for _, f := range []string{"AGENTS.md", "CONTRACTS.md", "HANDOFF.md", ".gitignore", ".geminiignore", ".agentignore"} {
+	// Verify vendor-neutral .agent/ harness files created
+	expectedFiles := []string{
+		"AGENTS.md",
+		"CONTRACTS.md",
+		"HANDOFF.md",
+		".gitignore",
+		".agentignore",
+		filepath.Join(".agent", "rules", "00-single-point-of-contact.md"),
+		filepath.Join(".agent", "rules", "05-imported-instructions.md"),
+		filepath.Join(".agent", "agents", "master.md"),
+		filepath.Join(".agent", "agents", "builder.md"),
+		filepath.Join(".agent", "agents", "verifier.md"),
+	}
+	for _, f := range expectedFiles {
 		if _, err := os.Stat(filepath.Join(wsDir, f)); err != nil {
 			t.Fatalf("expected %s to exist: %v", f, err)
 		}
 	}
 
-	// Verify .geminiignore and .agentignore exclude .claude/ and CLAUDE.md
-	for _, ign := range []string{".geminiignore", ".agentignore"} {
-		raw, _ := os.ReadFile(filepath.Join(wsDir, ign))
-		if !strings.Contains(string(raw), ".claude/") || !strings.Contains(string(raw), "CLAUDE.md") {
-			t.Fatalf("%s must exclude .claude/ and CLAUDE.md", ign)
+	// Verify .agentignore excludes security-sensitive defaults
+	rawIgn, err := os.ReadFile(filepath.Join(wsDir, ".agentignore"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawIgn), ".env") || !strings.Contains(string(rawIgn), ".access_token") {
+		t.Fatalf(".agentignore must exclude .env and .access_token, got:\n%s", string(rawIgn))
+	}
+
+	// Verify templates use .agent/ and generic security hygiene (no Claude-Schutz)
+	agentsMD, err := ReadDoc(wsDir, "AGENTS.md")
+	if err != nil {
+		t.Fatalf("ReadDoc AGENTS.md: %v", err)
+	}
+	if !strings.Contains(agentsMD, ".agent/agents/master.md") || strings.Contains(agentsMD, "Claude-Schutz") {
+		t.Fatalf("unexpected AGENTS.md content:\n%s", agentsMD)
+	}
+
+	// Verify WriteDoc rejects non-allowlisted & protected files
+	for _, bad := range []string{"CLAUDE.md", ".env", ".access_token", ".git/config"} {
+		if err := WriteDoc(wsDir, bad, "evil"); !errors.Is(err, ErrProtectedPath) {
+			t.Fatalf("expected WriteDoc(%q) to return ErrProtectedPath, got %v", bad, err)
+		}
+	}
+}
+
+func TestIsProtectedPath(t *testing.T) {
+	mustProtect := []string{
+		".env",
+		".env.local",
+		".env.production",
+		"config/.env",
+		".access_token",
+		"/tmp/repo/.access_token",
+		".git",
+		".git/config",
+		"/tmp/repo/.git",
+		"/tmp/repo/.git/HEAD",
+		"id_rsa",
+		"id_ed25519",
+		"certs/server.pem",
+		"secrets/private.key",
+	}
+	for _, p := range mustProtect {
+		if !IsProtectedPath(p) {
+			t.Errorf("expected IsProtectedPath(%q) = true", p)
 		}
 	}
 
-	// Verify WriteDoc refuses CLAUDE.md
-	if err := WriteDoc(wsDir, "CLAUDE.md", "evil"); err == nil {
-		t.Fatal("expected WriteDoc to reject CLAUDE.md")
+	mustAllow := []string{
+		".env.example",
+		".env.sample",
+		".env.template",
+		".agent/memory.md",
+		".agent/rules/00-single-point-of-contact.md",
+		"AGENTS.md",
+		"CONTRACTS.md",
+		".gitignore",
+		".github/workflows/ci.yml",
+	}
+	for _, p := range mustAllow {
+		if IsProtectedPath(p) {
+			t.Errorf("expected IsProtectedPath(%q) = false", p)
+		}
+	}
+
+	// Extra custom patterns
+	if !IsProtectedPath("secrets/db.yaml", "secrets/") {
+		t.Error("expected extra directory pattern to protect secrets/db.yaml")
+	}
+	if !IsProtectedPath("config/prod.toml", "prod.toml") {
+		t.Error("expected extra file pattern to protect config/prod.toml")
+	}
+}
+
+func TestSubagentsAutoMigrateAndCRUD(t *testing.T) {
+	wsDir := t.TempDir()
+
+	// Seed legacy .agents/agents/ file to test automatic migration via ListSubagents
+	legacyDir := filepath.Join(wsDir, ".agents", "agents")
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "legacy.md"), []byte("# Legacy Agent\nReads .agents/memory.md\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := ListSubagents(wsDir)
+	if err != nil {
+		t.Fatalf("ListSubagents: %v", err)
+	}
+	if len(list) != 1 || list[0].Name != "legacy.md" || list[0].Path != ".agent/agents/legacy.md" {
+		t.Fatalf("unexpected subagents after auto-migration: %+v", list)
+	}
+	if !strings.Contains(list[0].Content, ".agent/memory.md") {
+		t.Fatalf("expected legacy ref rewritten in migrated subagent, got %q", list[0].Content)
+	}
+
+	if err := SaveSubagent(wsDir, "qa", "# QA Agent\n"); err != nil {
+		t.Fatalf("SaveSubagent: %v", err)
+	}
+	if !pathExists(filepath.Join(wsDir, ".agent", "agents", "qa.md")) {
+		t.Fatal("expected SaveSubagent to write .agent/agents/qa.md")
 	}
 }

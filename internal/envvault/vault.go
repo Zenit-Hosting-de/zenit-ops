@@ -96,7 +96,6 @@ var secretLeakRules = []secretPatternRule{
 
 var skippedScanDirs = map[string]bool{
 	".git":         true,
-	".claude":      true,
 	"node_modules": true,
 	"dist":         true,
 	"build":        true,
@@ -361,7 +360,7 @@ func ScanWorkspace(ws config.Workspace, mcpSpecs []envarch.MCPServerSpec) VaultR
 		// Parse docker-compose.yml / compose.yml variable references.
 		for _, composeName := range composeFilenames {
 			composePath := filepath.Join(target.repoPath, composeName)
-			if config.IsProtectedClaudePath(composeName) {
+			if config.IsProtectedPath(composeName) {
 				continue
 			}
 			refs, err := parseComposeEnvRefs(composePath)
@@ -665,7 +664,7 @@ func resolveSafeEnvTarget(repoPath, targetFile string) (string, string, error) {
 	if strings.TrimSpace(repoPath) == "" {
 		return "", "", errors.New("repoPath is required")
 	}
-	if config.IsProtectedClaudePath(repoPath) {
+	if config.IsProtectedPath(repoPath) {
 		return "", "", config.ErrProtectedPath
 	}
 
@@ -689,9 +688,6 @@ func resolveSafeEnvTarget(repoPath, targetFile string) (string, string, error) {
 	if filepath.IsAbs(rawTarget) {
 		return "", "", fmt.Errorf("targetFile must be a relative path inside repository: %q", targetFile)
 	}
-	if config.IsProtectedClaudePath(rawTarget) {
-		return "", "", config.ErrProtectedPath
-	}
 
 	// Normalize separators and check traversal before joining.
 	slashTarget := filepath.ToSlash(rawTarget)
@@ -705,7 +701,8 @@ func resolveSafeEnvTarget(repoPath, targetFile string) (string, string, error) {
 	if cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(filepath.Separator)) {
 		return "", "", fmt.Errorf("path traversal rejected in targetFile: %q", targetFile)
 	}
-	if config.IsProtectedClaudePath(cleanRel) {
+	parentRel := filepath.ToSlash(filepath.Dir(cleanRel))
+	if parentRel != "." && (config.IsProtectedPath(parentRel) || config.IsProtectedPath(parentRel+"/")) {
 		return "", "", config.ErrProtectedPath
 	}
 
@@ -733,7 +730,7 @@ func resolveSafeEnvTarget(repoPath, targetFile string) (string, string, error) {
 	if !isPathWithinDir(realRepo, realParent) {
 		return "", "", fmt.Errorf("targetFile parent escapes repository via symlink: %q", targetFile)
 	}
-	if config.IsProtectedClaudePath(realParent) {
+	if config.IsProtectedPath(realParent) || config.IsProtectedPath(filepath.ToSlash(realParent)+"/") {
 		return "", "", config.ErrProtectedPath
 	}
 
@@ -744,7 +741,7 @@ func resolveSafeEnvTarget(repoPath, targetFile string) (string, string, error) {
 		}
 		if linfo.Mode()&os.ModeSymlink != 0 {
 			realTarget, err := filepath.EvalSymlinks(absTarget)
-			if err != nil || !isPathWithinDir(realRepo, realTarget) || config.IsProtectedClaudePath(realTarget) {
+			if err != nil || !isPathWithinDir(realRepo, realTarget) || config.IsProtectedPath(filepath.ToSlash(filepath.Dir(realTarget))+"/") || !isLocalEnvFilename(filepath.Base(realTarget)) {
 				return "", "", fmt.Errorf("targetFile symlink escapes repository or targets protected path: %q", targetFile)
 			}
 		}
@@ -824,7 +821,7 @@ func collectScanTargets(ws config.Workspace) []scanTarget {
 
 	addTarget := func(rawPath, layerName string, isPrimary bool) {
 		p := strings.TrimSpace(rawPath)
-		if p == "" || config.IsProtectedClaudePath(p) {
+		if p == "" || config.IsProtectedPath(p) {
 			return
 		}
 		if !filepath.IsAbs(p) && ws.Path != "" {
@@ -884,7 +881,7 @@ func discoverEnvFiles(repoPath string, isPrimary bool) []discoveredEnvFile {
 				continue
 			}
 			name := e.Name()
-			if config.IsProtectedClaudePath(name) || !isEnvFilename(name) {
+			if !isEnvFilename(name) {
 				continue
 			}
 			existingSet[name] = true
@@ -1243,7 +1240,7 @@ func (m gitIgnoreMatcher) isIgnored(relPath string) bool {
 }
 
 func ensureGitIgnoreEntries(repoPath, targetRel string) (bool, error) {
-	if config.IsProtectedClaudePath(repoPath) {
+	if config.IsProtectedPath(repoPath) {
 		return false, config.ErrProtectedPath
 	}
 	gitIgnorePath := filepath.Join(repoPath, ".gitignore")
@@ -1251,7 +1248,7 @@ func ensureGitIgnoreEntries(repoPath, targetRel string) (bool, error) {
 		absRepo, _ := filepath.Abs(repoPath)
 		realRepo, _ := filepath.EvalSymlinks(absRepo)
 		realGI, err := filepath.EvalSymlinks(gitIgnorePath)
-		if err != nil || !isPathWithinDir(realRepo, realGI) || config.IsProtectedClaudePath(realGI) {
+		if err != nil || !isPathWithinDir(realRepo, realGI) || config.IsProtectedPath(realGI) {
 			return false, errors.New("refusing to modify .gitignore symlink outside repository")
 		}
 	}
@@ -1347,8 +1344,8 @@ func scanRepoForSecrets(repoPath, wsRootPath, layerName string, trackedFiles map
 		}
 		relSlash := filepath.ToSlash(rel)
 
-		// Strictly skip .claude/ and CLAUDE.md.
-		if config.IsProtectedClaudePath(relSlash) || config.IsProtectedClaudePath(d.Name()) {
+		// Strictly skip protected system/secret paths.
+		if config.IsProtectedPath(relSlash) || config.IsProtectedPath(d.Name()) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}

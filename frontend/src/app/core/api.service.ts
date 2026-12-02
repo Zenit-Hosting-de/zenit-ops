@@ -3,6 +3,7 @@ import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import {
   AgentFile,
+  AgentMigrationResult,
   APIExecuteRequest,
   APIExecuteResponse,
   APIStudioState,
@@ -217,6 +218,15 @@ export class ApiService {
 
   setupHarness(id: string): Promise<HarnessResult> {
     return firstValueFrom(this.http.post<HarnessResult>(`/api/workspaces/${id}/harness`, {}));
+  }
+
+  migrateWorkspaceAgentDir(
+    workspaceId: string,
+    payload: { dryRun?: boolean; includeClaude?: boolean; removeEmptyLegacy?: boolean } = {},
+  ): Promise<AgentMigrationResult> {
+    return firstValueFrom(
+      this.http.post<AgentMigrationResult>(`/api/workspaces/${workspaceId}/agent/migrate`, payload),
+    );
   }
 
   readDoc(workspaceId: string, name: 'HANDOFF.md' | 'CONTRACTS.md' | 'AGENTS.md'): Promise<{ name: string; content: string }> {

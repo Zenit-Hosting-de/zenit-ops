@@ -1,20 +1,20 @@
-# Closed-Loop DevStack, Git Worktrees, EnvVault & Live MCP Prober Guide (`v1.2.0`)
+# Closed-Loop DevStack, Git Worktrees, EnvVault & Live MCP Prober Guide (`v1.9.0`)
 
-Mit **`v1.2.0`** schließt **Zenit Ops** die Lücke zwischen lokaler Entwicklungsumgebung, paralleler KI-Agenten-Ausführung und MCP-Verifikation. Entwickler und KI-Agenten greifen über dieselbe Oberfläche und über **24 native MCP-Tools** auf laufende Services, Docker-Stacks, `.env`-Dateien, isolierte Git Worktrees und Live-MCP-Health-Checks zu.
+**Zenit Ops** schließt die Lücke zwischen lokaler Entwicklungsumgebung, paralleler KI-Agenten-Ausführung und MCP-Verifikation. Entwickler und KI-Agenten greifen über dieselbe Oberfläche, den generischen **`.agent/`-Standard** und über **49 native MCP-Tools** auf laufende Services, Docker-Stacks, `.env`-Dateien, isolierte Git Worktrees und Live-MCP-Health-Checks zu.
 
 ```text
   ┌─────────────────────────────────────────────────────────────────────────────┐
-  │                        ZENIT OPS v1.2.0 CLOSED LOOP                         │
+  │                        ZENIT OPS v1.9.0 CLOSED LOOP                         │
   │                                                                             │
   │  1. /worktrees          → Isolierte Git-Sandbox pro Feature / Agent-Lauf    │
   │  2. /services           → Auto-Discovery DevStack, Port-Radar & Docker Ops  │
   │  3. /services (EnvVault)→ .env-Abgleich, Masking, .gitignore & Secret-Radar │
-  │  4. /env-setup          → Live MCP Prober (Handshake) & 24-Tool Playground  │
+  │  4. /env-setup          → .agent/ Auto-Migration, MCP Prober & 49-Tool Play │
   │  5. /mission-control    → 1-Klick KI-Debug bei Service-Fehlern & Agent-Runs │
   └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-> **Strikte Schutzgarantie:** Auch alle neuen `v1.2.0`-Module (`devstack`, `dockerops`, `envvault`, `worktree`, `mcp-probe`) respektieren die harte `.claude/`- und `CLAUDE.md`-Schutzgarantie (`config.IsProtectedClaudePath`) und geben echte Secrets niemals ungeschützt im Klartext aus.
+> **Sicherheits- & Geheimnisschutz (`.env`, `.git/`):** Alle Module (`devstack`, `dockerops`, `envvault`, `worktree`, `mcp-probe`) folgen dem generischen `.agent/`-Standard, schützen sensible System- und Geheimnispfade (`.env`, `.git/`) und geben echte Secrets niemals ungeschützt im Klartext aus.
 
 ---
 
@@ -108,9 +108,9 @@ zenit-ops worktree remove /pfad/zum/worktree --repo /pfad/zum/repo
 
 ---
 
-## 5. Live MCP Server Health Prober, Tool-Playground & alle 24 nativen MCP-Tools
+## 5. Live MCP Server Health Prober, Tool-Playground & DevStack-/Worktree-MCP-Tools (49 Tools gesamt)
 
-Konfigurierte MCP-Server sind nur dann hilfreich, wenn sie tatsächlich starten, sauber über JSON-RPC 2.0 antworten und ihre Tools korrekt melden. Deshalb erweitert `v1.2.0` den Bereich **`/env-setup`** (sowie die CLI) um Live-Verifikation und interaktives Tool-Testing.
+Konfigurierte MCP-Server sind nur dann hilfreich, wenn sie tatsächlich starten, sauber über JSON-RPC 2.0 antworten und ihre Tools korrekt melden. Deshalb bietet **`/env-setup`** (sowie die CLI) Live-Verifikation und interaktives Tool-Testing.
 
 ### Live MCP Server Health Prober (`/env-setup` & `zenit-ops mcp-probe`)
 Ein Klick auf **„Konfigurierte MCP-Server live testen“** (oder `zenit-ops mcp-probe` im Terminal) prüft alle im Workspace konfigurierten MCP-Server real:
@@ -125,44 +125,29 @@ zenit-ops mcp-probe /pfad/zum/repo
 ```
 
 ### Interaktiver MCP Tool-Playground (`/env-setup`)
-Direkt unter dem Health Prober bietet `/env-setup` einen interaktiven **MCP Tool-Playground** für alle **24 nativen Zenit Ops MCP-Tools**:
-- Dropdown mit allen 24 Tools (inkl. Kategorie & Beschreibung),
-- JSON-Argument-Editor mit sinnvollen, tool-spezifischen Standardwerten (z. B. `{"query": "server"}` für `zenit_graph_query` oder `{}` für Status-Tools),
+Direkt unter dem Health Prober bietet `/env-setup` einen interaktiven **MCP Tool-Playground** für alle **49 nativen Zenit Ops MCP-Tools (`v1.9.0`)**:
+- Dropdown mit allen 49 Tools (inkl. Kategorie & Beschreibung),
+- JSON-Argument-Editor mit sinnvollen, tool-spezifischen Standardwerten (z. B. `{"query": "server"}` für `zenit_graph_query`, `{"dryRun": true, "includeClaude": true}` für `zenit_migrate_agent` oder `{}` für Status-Tools),
 - Live-Ausführung gegen den aktiven Workspace (`POST /api/workspaces/{id}/mcp/call`),
 - Formatierte JSON-Ausgabe inkl. Status-Badge, Ausführungsdauer (`durationMs`) und 1-Klick-Kopierfunktion.
 
-### Alle 24 nativen Zenit Ops MCP-Tools (`zenit-ops mcp`)
+### DevStack-, Worktree-, EnvVault- & Core-MCP-Tools (`zenit-ops mcp` — 49 Live-Tools gesamt)
 
-| # | Kategorie | Tool-Name | Beschreibung |
-| --- | --- | --- | --- |
-| 1 | Code-Graph | `zenit_graph_query` | Durchsucht den lokalen Code Knowledge Graph nach Dateien, Symbolen, Routen oder Subsystemen |
-| 2 | Code-Graph | `zenit_graph_path` | Findet den kürzesten Abhängigkeits- oder Importpfad zwischen zwei Knoten (`A → B`) |
-| 3 | Code-Graph | `zenit_graph_explain` | Erklärt eingehende/ausgehende Beziehungen und Nachbarn eines Graph-Knotens |
-| 4 | Code-Graph | `zenit_graph_report` | Liefert die kompakte Architektur-Zusammenfassung inkl. God Nodes und Subsystemen |
-| 5 | Langzeit-Speicher | `zenit_memory_search` | Durchsucht gespeicherte ADRs, Konventionen, Gotchas und API-Contracts |
-| 6 | Langzeit-Speicher | `zenit_memory_save` | Speichert eine neue Entscheidung, Konvention oder Erkenntnis dauerhaft im Workspace |
-| 7 | Handoff | `zenit_handoff_latest` | Lädt das aktuellste Session-Handoff inkl. offenem Status und nächsten Schritten |
-| 8 | Task-Board | `zenit_tasks_list` | Listet Aufgaben vom persistenten Projekt-Kanban-Board (optional nach Status) |
-| 9 | Task-Board | `zenit_task_update` | Aktualisiert Status, Priorität oder Details einer Kanban-Aufgabe |
-| 10 | Browser-QA | `zenit_browser_navigate` | Öffnet eine URL im eingebauten Headless-CDP-Browser |
-| 11 | Browser-QA | `zenit_browser_dom` | Extrahiert einen kompakten DOM-Snapshot inkl. interaktiver Elemente und Überschriften |
-| 12 | Browser-QA | `zenit_browser_click` | Klickt ein Element per CSS-Selektor im Headless-Browser |
-| 13 | Browser-QA | `zenit_browser_type` | Tippt Text in ein Eingabefeld per CSS-Selektor |
-| 14 | Browser-QA | `zenit_browser_eval` | Führt JavaScript im aktiven Browser-Tab aus und gibt das Ergebnis zurück |
-| 15 | Browser-QA | `zenit_browser_screenshot` | Erstellt einen PNG-Screenshot der aktuellen Ansicht oder der gesamten Seite |
-| 16 | Browser-QA | `zenit_browser_console` | Liefert erfasste Konsolenfehler, JS-Exceptions und HTTP-4xx/5xx-Netzwerkfehler |
-| 17 | Browser-QA | `zenit_browser_test` | Führt deklarative Browser-E2E-Testszenarien oder Presets (`smoke`, `responsive`, `ui`) aus |
-| 18 | Env-Architekt | `zenit_env_analyze` | Führt Deep Stack Fingerprinting durch und empfiehlt passende MCP-Server & Stack-Regeln |
-| 19 | Env-Architekt | `zenit_env_status` | Meldet Readiness-Score, vorhandene Konfigurationsdateien und `.claude/`-Schutzstatus |
-| 20 | **DevStack (`v1.2.0`)** | **`zenit_service_list`** | Listet alle erkannten & benutzerdefinierten DevStack-Services inkl. Status, PID, Port & Health |
-| 21 | **DevStack (`v1.2.0`)** | **`zenit_service_logs`** | Ruft die letzten strukturierten Logzeilen (`stdout`/`stderr`) eines laufenden oder abgestürzten Services ab |
-| 22 | **Worktrees (`v1.2.0`)** | **`zenit_worktree_list`** | Listet alle Git Worktrees des Workspaces inkl. Branch, Dirty/Untracked- und Ahead/Behind-Status |
-| 23 | **Worktrees (`v1.2.0`)** | **`zenit_worktree_create`** | Legt ein neues isoliertes Git Worktree auf eigenem Branch für parallele Agenten-Arbeit an |
-| 24 | **EnvVault (`v1.2.0`)** | **`zenit_env_check`** | Prüft `.env`-Vollständigkeit, `.gitignore`-Sicherheit, Health-Score und Secret Leak Radar (strikt maskiert) |
+| Kategorie | Tool-Namen | Beschreibung |
+| --- | --- | --- |
+| **DevStack (2)** | `zenit_service_list`, `zenit_service_logs` | Listet erkannte/benutzerdefinierte Services inkl. PID/Port/Health und ruft strukturierte `stdout`/`stderr`-Logs ab |
+| **Worktrees (2)** | `zenit_worktree_list`, `zenit_worktree_create` | Listet Git Worktrees inkl. Branch/Dirty/Ahead-Status und legt isolierte Agent-Worktrees an |
+| **EnvVault (1)** | `zenit_env_check` | Prüft `.env`-Vollständigkeit, `.gitignore`-Sicherheit, Health-Score und Secret Leak Radar (strikt maskiert) |
+| **Env-Architekt & `.agent/`-Migration (3)** | `zenit_env_analyze`, `zenit_env_status`, **`zenit_migrate_agent`** | Deep Stack Fingerprinting, `.agent/`-Readiness-Status sowie nicht-destruktive Auto-Migration nach `.agent/` (`v1.9.0`) |
+| **Code Knowledge Graph (25)** | `zenit_graph_query`, `zenit_graph_path`, `zenit_graph_explain`, `zenit_graph_report`, `zenit_graph_impact`, `zenit_graph_diff_impact`, `zenit_graph_context_pack`, `zenit_graph_analytics`, `zenit_graph_symbol`, `zenit_graph_hotspots`, `zenit_graph_subgraph`, `zenit_graph_arch_check`, `zenit_graph_communities`, `zenit_graph_history`, `zenit_graph_export`, `zenit_graph_gql`, `zenit_graph_contracts`, `zenit_graph_plan`, `zenit_graph_alerts`, `zenit_graph_callchain`, `zenit_graph_similar`, `zenit_graph_git_diff`, `zenit_graph_refactor_preview`, `zenit_graph_benchmark`, `zenit_graph_brief` | Vollständige lokale Graph-Intelligenz, Guardrails (`.agent/arch-rules.json`), GQL-Lite, Contract-Drift, Planer, Clone-Radar & Agent Brief |
+| **Browser-QA & Audits (9)** | `zenit_browser_navigate`, `zenit_browser_dom`, `zenit_browser_click`, `zenit_browser_type`, `zenit_browser_eval`, `zenit_browser_screenshot`, `zenit_browser_console`, `zenit_browser_test`, `zenit_browser_audit` | Headless-CDP-Steuerung, E2E-Tests und A11y-/Perf-Audits |
+| **API Studio (2)** | `zenit_api_routes`, `zenit_api_request` | Statische Route-Discovery und Live-HTTP-Runner mit Assertions |
+| **Memory, Handoff & Tasks (5)** | `zenit_memory_search`, `zenit_memory_save`, `zenit_handoff_latest`, `zenit_tasks_list`, `zenit_task_update` | Langzeit-Speicher (`.agent/memory.md`), Session-Handoffs (`.agent/HANDOFF.md`) und Kanban-Task-Board |
 
 ---
 
 ## Weiterführende Dokumentation
 
-- **[KI-Umgebungs-Architekt & Smart MCP-Provisioner Guide](AI_ENVIRONMENT_ARCHITECT.md)** — Deep Stack Fingerprinting, 12-Server-MCP-Katalog, 7-Client-Merger & autonomer `env-architect`.
+- **[KI-Umgebungs-Architekt, `.agent/`-Standard & Auto-Migration Guide (`v1.9.0`)](AI_ENVIRONMENT_ARCHITECT.md)** — Generischer `.agent/`-Standard, Auto-Migration (`migrate-agent`), Deep Stack Fingerprinting, 12-Server-MCP-Katalog, 7-Client-Merger & autonomer `env-architect`.
+- **[Code Knowledge Graph Engine v5+ Architektur-Guide (`v1.9.0`)](CODE_GRAPH_ENGINE.md)** — Vollständige Referenz aller 25 Graph-Tools, 49 MCP-Tools & 14 Graph-CLIs.
 - **[Antigravity, MCP-Server & Browser-QA Guide](ANTIGRAVITY_MCP_BROWSER.md)** — Gemini 4 Neon + Hydrogen Smart Routing, Multi-Repo-Pipelines und Headless-CDP-Browser-QA.

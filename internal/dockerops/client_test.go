@@ -196,13 +196,13 @@ services:
 		t.Fatalf("write deploy compose: %v", err)
 	}
 
-	// .claude directory must NEVER be scanned.
-	claudeDir := filepath.Join(wsDir, ".claude")
-	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
-		t.Fatalf("mkdir .claude: %v", err)
+	// .git directory must NEVER be scanned.
+	gitDir := filepath.Join(wsDir, ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(claudeDir, "docker-compose.yml"), []byte("services:\n  secret:\n    image: alpine\n"), 0o600); err != nil {
-		t.Fatalf("write .claude compose: %v", err)
+	if err := os.WriteFile(filepath.Join(gitDir, "docker-compose.yml"), []byte("services:\n  secret:\n    image: alpine\n"), 0o600); err != nil {
+		t.Fatalf("write .git compose: %v", err)
 	}
 
 	// External layer with root compose and depth-1 infra subdir compose.
@@ -233,7 +233,7 @@ services:
 	stacks2 := client.DiscoverComposeStacks(ws)
 
 	if len(stacks1) != 4 {
-		t.Fatalf("expected 4 compose stacks (excluding .claude), got %d: %+v", len(stacks1), stacks1)
+		t.Fatalf("expected 4 compose stacks (excluding .git), got %d: %+v", len(stacks1), stacks1)
 	}
 	if !reflect.DeepEqual(stacks1, stacks2) {
 		t.Fatalf("expected deterministic discovery results across runs")
@@ -241,8 +241,8 @@ services:
 
 	byPath := make(map[string]ComposeStack, len(stacks1))
 	for _, st := range stacks1 {
-		if strings.Contains(st.FilePath, ".claude") {
-			t.Fatalf("discovered compose file inside .claude: %s", st.FilePath)
+		if strings.Contains(st.FilePath, ".git") {
+			t.Fatalf("discovered compose file inside .git: %s", st.FilePath)
 		}
 		if st.ID == "" {
 			t.Errorf("expected non-empty deterministic ID for %s", st.FilePath)
@@ -404,7 +404,7 @@ func TestComposeAction_ValidAndPathTraversalRejection(t *testing.T) {
 	layerDir := filepath.Join(parentDir, "layer-backend")
 	outsideDir := filepath.Join(parentDir, "outside")
 
-	for _, d := range []string{wsDir, layerDir, outsideDir, filepath.Join(wsDir, ".claude")} {
+	for _, d := range []string{wsDir, layerDir, outsideDir, filepath.Join(wsDir, ".git")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatalf("mkdir %s: %v", d, err)
 		}
@@ -413,10 +413,10 @@ func TestComposeAction_ValidAndPathTraversalRejection(t *testing.T) {
 	wsCompose := filepath.Join(wsDir, "docker-compose.yml")
 	layerCompose := filepath.Join(layerDir, "compose.yaml")
 	outsideCompose := filepath.Join(outsideDir, "docker-compose.yml")
-	claudeCompose := filepath.Join(wsDir, ".claude", "docker-compose.yml")
+	gitCompose := filepath.Join(wsDir, ".git", "docker-compose.yml")
 	nonComposeFile := filepath.Join(wsDir, "config.yml")
 
-	for _, f := range []string{wsCompose, layerCompose, outsideCompose, claudeCompose, nonComposeFile} {
+	for _, f := range []string{wsCompose, layerCompose, outsideCompose, gitCompose, nonComposeFile} {
 		if err := os.WriteFile(f, []byte("services:\n  app:\n    image: alpine\n"), 0o600); err != nil {
 			t.Fatalf("write %s: %v", f, err)
 		}
@@ -474,7 +474,7 @@ func TestComposeAction_ValidAndPathTraversalRejection(t *testing.T) {
 		}
 	}
 
-	// 2. Reject path traversal, symlink escape, .claude access, non-compose files, and invalid actions.
+	// 2. Reject path traversal, symlink escape, protected .git access, non-compose files, and invalid actions.
 	calls = nil
 	rejectCases := []struct {
 		name   string
@@ -485,7 +485,7 @@ func TestComposeAction_ValidAndPathTraversalRejection(t *testing.T) {
 		{name: "cleaned traversal inside arg", path: filepath.Join(wsDir, "..", "outside", "docker-compose.yml"), action: "up"},
 		{name: "absolute outside workspace", path: outsideCompose, action: "ps"},
 		{name: "symlink escape outside workspace", path: symlinkEscape, action: "up"},
-		{name: "claude dir compose file", path: claudeCompose, action: "up"},
+		{name: "git dir compose file", path: gitCompose, action: "up"},
 		{name: "non-compose yaml file", path: nonComposeFile, action: "up"},
 		{name: "empty file path", path: "", action: "up"},
 		{name: "invalid compose action", path: wsCompose, action: "exec"},

@@ -25,7 +25,7 @@ func (s *Server) graphEngine() *codegraph.Engine {
 	return codegraph.NewEngine(s.deps.Store, s.deps.Bus)
 }
 
-// loadWorkspaceGraph resolves the workspace root (or requested layer path), enforces Claude path protection,
+// loadWorkspaceGraph resolves the workspace root (or requested layer path), enforces protected path checks,
 // and fetches the Code Knowledge Graph through the hot Graph Engine.
 func (s *Server) loadWorkspaceGraph(ws config.Workspace, layerID string) (*codegraph.CodeGraphSummary, string, error) {
 	trimmedLayer := strings.TrimSpace(layerID)
@@ -41,7 +41,7 @@ func (s *Server) loadWorkspaceGraph(ws config.Workspace, layerID string) (*codeg
 	if strings.TrimSpace(repoPath) == "" {
 		return nil, "", errors.New("workspace path is empty")
 	}
-	if config.IsProtectedClaudePath(repoPath) {
+	if config.IsProtectedPath(repoPath) {
 		return nil, "", config.ErrProtectedPath
 	}
 
@@ -472,7 +472,7 @@ func buildGraphAIRefactorPrompt(
 	b.WriteString("1. **Priorisiertes Refactoring**: Löse zuerst zirkuläre Abhängigkeiten (z. B. über saubere Interfaces/Typ-Extraktion), entkopple kritische Hotspots sowie stark gekoppelte Subsysteme und adressiere die wichtigsten Findings.\n")
 	b.WriteString("2. **Minimale, sichere Schritte**: Halte öffentliche APIs und Verträge stabil, ergänze fehlende Tests für geänderte Kernpfade und führe die passenden Build-/Test-Kommandos aus.\n")
 	b.WriteString("3. **Graph-Verifikation Pflicht**: Prüfe deine Änderungen abschließend mit `zenit_graph_analytics` (Health-Score, Zyklen, Kopplung) und `zenit_graph_diff_impact` (Blast-Radius & betroffene Tests/Routen), um den messbaren Architektur-Fortschritt zu bestätigen.\n")
-	b.WriteString("4. **Striktes Schutzgebot**: Bearbeite, erstelle oder lösche **NIEMALS** Dateien in `.claude/` oder die Datei `CLAUDE.md`.\n")
+	b.WriteString("4. **Striktes Schutzgebot**: Bearbeite, erstelle oder lösche **NIEMALS** geschützte Pfade (`.git/`, `.env`, `.access_token`, private Schlüssel) und halte `.agent/` konsistent.\n")
 	b.WriteString("5. Fasse die durchgeführten Refactorings, Testergebnisse und die `zenit_graph_analytics`/`zenit_graph_diff_impact`-Verifikation knapp auf Deutsch zusammen.\n")
 
 	return b.String()

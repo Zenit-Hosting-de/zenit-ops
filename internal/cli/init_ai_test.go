@@ -92,7 +92,7 @@ func TestRun_InitAI_AngularGoWithHookAndClaudeProtection(t *testing.T) {
 		"Ziel-Clients:      agents, cursor",
 		"AI-Readiness Score:",
 		"100/100 (Note A)",
-		".claude/ und CLAUDE.md blieben strikt geschützt",
+		"Agent-Layout:      .agent/",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("init-ai output missing %q:\n%s", want, out)
@@ -101,13 +101,13 @@ func TestRun_InitAI_AngularGoWithHookAndClaudeProtection(t *testing.T) {
 
 	// Verify generated artifacts exist
 	for _, rel := range []string{
-		".agents/AGENTS.md",
-		".agents/CONTRACTS.md",
-		".agents/HANDOFF.md",
-		".agents/memory.md",
-		".agents/mcp.json",
+		".agent/AGENTS.md",
+		".agent/CONTRACTS.md",
+		".agent/HANDOFF.md",
+		".agent/memory.md",
+		".agent/mcp.json",
 		".cursor/mcp.json",
-		".agentsignore",
+		".agentignore",
 		".zenit-graph/graph.json",
 		".zenit-graph/GRAPH_REPORT.md",
 		".zenit-graph/refresh-hook.sh",
@@ -119,17 +119,17 @@ func TestRun_InitAI_AngularGoWithHookAndClaudeProtection(t *testing.T) {
 	}
 
 	// Verify stack-tailored rules and subagents were scaffolded
-	ruleEntries, err := os.ReadDir(filepath.Join(repo, ".agents", "rules"))
+	ruleEntries, err := os.ReadDir(filepath.Join(repo, ".agent", "rules"))
 	if err != nil || len(ruleEntries) == 0 {
-		t.Fatalf("expected rules in .agents/rules/, got err=%v count=%d", err, len(ruleEntries))
+		t.Fatalf("expected rules in .agent/rules/, got err=%v count=%d", err, len(ruleEntries))
 	}
-	agentEntries, err := os.ReadDir(filepath.Join(repo, ".agents", "agents"))
+	agentEntries, err := os.ReadDir(filepath.Join(repo, ".agent", "agents"))
 	if err != nil || len(agentEntries) == 0 {
-		t.Fatalf("expected subagents in .agents/agents/, got err=%v count=%d", err, len(agentEntries))
+		t.Fatalf("expected subagents in .agent/agents/, got err=%v count=%d", err, len(agentEntries))
 	}
 
-	// Verify .agents/mcp.json and .cursor/mcp.json are valid JSON containing expected servers
-	for _, mcpRel := range []string{".agents/mcp.json", ".cursor/mcp.json"} {
+	// Verify .agent/mcp.json and .cursor/mcp.json are valid JSON containing expected servers
+	for _, mcpRel := range []string{".agent/mcp.json", ".cursor/mcp.json"} {
 		raw, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(mcpRel)))
 		if err != nil {
 			t.Fatalf("read %s: %v", mcpRel, err)
@@ -171,7 +171,7 @@ func TestRun_InitAI_DryRunWritesNothing(t *testing.T) {
 		"Geplante Kontext-Dateien",
 		"Geplante MCP-Konfigurationen",
 		"keine Dateien geschrieben",
-		".claude/ und CLAUDE.md blieben strikt geschützt",
+		"Agent-Layout:      .agent/",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("dry-run output missing %q:\n%s", want, out)
@@ -180,9 +180,9 @@ func TestRun_InitAI_DryRunWritesNothing(t *testing.T) {
 
 	// Verify NOTHING was written in repo or HOME
 	for _, untouched := range []string{
-		filepath.Join(repo, ".agents"),
+		filepath.Join(repo, ".agent"),
 		filepath.Join(repo, ".cursor"),
-		filepath.Join(repo, ".agentsignore"),
+		filepath.Join(repo, ".agentignore"),
 		filepath.Join(repo, ".zenit-graph"),
 		filepath.Join(repo, ".git", "hooks", "post-commit"),
 		filepath.Join(homeDir, ".gemini"),
@@ -235,7 +235,7 @@ func TestRun_InitAI_StackHintClientsAndExplicitMCPs(t *testing.T) {
 
 	// Verify every requested client config file was written
 	expectedFiles := []string{
-		filepath.Join(repo, ".agents", "mcp.json"),
+		filepath.Join(repo, ".agent", "mcp.json"),
 		filepath.Join(repo, ".vscode", "mcp.json"),
 		filepath.Join(repo, ".mcp.json"),
 		filepath.Join(homeDir, ".gemini", "antigravity", "mcp_config.json"),
@@ -294,17 +294,17 @@ func TestRun_InitAI_ValidationAndHelp(t *testing.T) {
 		t.Fatalf("init-ai --help failed: handled=%v code=%d out=%q err=%q", handled, code, helpOut.String(), helpErr.String())
 	}
 
-	// Main help documents init-ai
+	// Main help documents init-ai and migrate-agent
 	var mainHelpOut, mainHelpErr bytes.Buffer
 	handled, code = Run([]string{"help"}, &mainHelpOut, &mainHelpErr, "0.12.0", dataDir)
-	if !handled || code != 0 || !strings.Contains(mainHelpOut.String(), "zenit-ops init-ai") {
-		t.Fatalf("help output missing init-ai: handled=%v code=%d out=%q", handled, code, mainHelpOut.String())
+	if !handled || code != 0 || !strings.Contains(mainHelpOut.String(), "zenit-ops init-ai") || !strings.Contains(mainHelpOut.String(), "zenit-ops migrate-agent") {
+		t.Fatalf("help output missing init-ai/migrate-agent: handled=%v code=%d out=%q", handled, code, mainHelpOut.String())
 	}
 
 	// Protected Claude client target rejected with exit 2
 	var claudeOut, claudeErr bytes.Buffer
 	handled, code = Run([]string{"init-ai", repo, "--clients", "claude-code"}, &claudeOut, &claudeErr, "0.12.0", dataDir)
-	if !handled || code != 2 || !strings.Contains(claudeErr.String(), ".claude/") {
+	if !handled || code != 2 || !strings.Contains(claudeErr.String(), "gesperrt") {
 		t.Fatalf("expected exit 2 for protected claude client, got handled=%v code=%d stderr=%q", handled, code, claudeErr.String())
 	}
 
@@ -322,14 +322,14 @@ func TestRun_InitAI_ValidationAndHelp(t *testing.T) {
 		t.Fatalf("expected exit 2 for unknown MCP server, got handled=%v code=%d stderr=%q", handled, code, badMCPErr.String())
 	}
 
-	// Protected .claude directory target rejected with exit 1
-	claudeDir := filepath.Join(t.TempDir(), ".claude")
-	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
-		t.Fatalf("mkdir .claude: %v", err)
+	// Protected .git directory target rejected with exit 1
+	gitDir := filepath.Join(t.TempDir(), ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
 	}
 	var protOut, protErr bytes.Buffer
-	handled, code = Run([]string{"init-ai", claudeDir}, &protOut, &protErr, "0.12.0", dataDir)
+	handled, code = Run([]string{"init-ai", gitDir}, &protOut, &protErr, "0.12.0", dataDir)
 	if !handled || code != 1 || protErr.Len() == 0 {
-		t.Fatalf("expected exit 1 for protected .claude target dir, got handled=%v code=%d stderr=%q", handled, code, protErr.String())
+		t.Fatalf("expected exit 1 for protected .git target dir, got handled=%v code=%d stderr=%q", handled, code, protErr.String())
 	}
 }

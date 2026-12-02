@@ -182,7 +182,7 @@ func (s *Store) SaveBackupSnapshot(workspaceID string, bp ProjectBlueprint) (str
 
 // ImportBlueprint creates a new single-repo or multi-repo solution workspace from a blueprint,
 // applying Description, Tags, Pinned, SSHGroups, Layers, and Policy in one atomic config save.
-// It strictly validates paths and NEVER touches .claude/ or CLAUDE.md.
+// It strictly validates paths against protected security locations.
 func (s *Store) ImportBlueprint(bp ProjectBlueprint) (Workspace, error) {
 	bw := bp.Workspace
 	rawRoot := strings.TrimSpace(bw.Path)
@@ -276,8 +276,7 @@ func (s *Store) ImportBlueprint(bp ProjectBlueprint) (Workspace, error) {
 	}
 	s.mu.Unlock()
 
-	// Only sync .agents/rules/10-zenit-ops-policies.md if .agents/rules already exists.
-	// SyncPolicyRuleFile never touches .claude/ or CLAUDE.md.
+	// Only sync .agent/rules/10-zenit-ops-policies.md if .agent/rules already exists.
 	_ = SyncPolicyRuleFile(ws.Path, polCopy)
 
 	return enrichWorkspace(ws), nil
@@ -366,11 +365,7 @@ func isProtectedBlueprintPath(p string) bool {
 	if strings.TrimSpace(p) == "" {
 		return false
 	}
-	if IsProtectedClaudePath(p) {
-		return true
-	}
-	clean := strings.ToLower(filepath.ToSlash(filepath.Clean(strings.TrimSpace(p))))
-	return strings.HasSuffix(clean, "/.claude")
+	return IsProtectedPath(p)
 }
 
 func cloneLayerConfigs(in []LayerConfig) []LayerConfig {

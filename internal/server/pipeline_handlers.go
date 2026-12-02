@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
@@ -29,6 +30,10 @@ func (s *Server) handleSetLayers(w http.ResponseWriter, r *http.Request) {
 	}
 	updated, err := s.deps.Store.SetLayers(id, body.Layers)
 	if err != nil {
+		if errors.Is(err, config.ErrProtectedPath) {
+			writeErr(w, http.StatusForbidden, err.Error())
+			return
+		}
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}

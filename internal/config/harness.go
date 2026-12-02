@@ -11,59 +11,92 @@ import (
 
 // HarnessResult describes what the 1-Click Harness Setup created, updated, or preserved.
 type HarnessResult struct {
-	WorkspacePath   string   `json:"workspacePath"`
-	Created         []string `json:"created"`
-	Updated         []string `json:"updated"`
-	Skipped         []string `json:"skipped"`
-	ClaudeProtected bool     `json:"claudeProtected"`
+	WorkspacePath string   `json:"workspacePath"`
+	AgentDir      string   `json:"agentDir"`
+	Created       []string `json:"created"`
+	Updated       []string `json:"updated"`
+	Skipped       []string `json:"skipped"`
+	Migrated      []string `json:"migrated,omitempty"`
 }
 
-// AgentFile represents an editable markdown file inside .agents/agents/.
+// AgentFile represents an editable markdown file inside .agent/agents/.
 type AgentFile struct {
 	Name    string `json:"name"`
 	Path    string `json:"path"`
 	Content string `json:"content"`
 }
 
-// ErrProtectedPath is returned when any operation attempts to touch Claude files.
-var ErrProtectedPath = errors.New("access denied: Claude configuration files (.claude/, CLAUDE.md) are strictly protected")
+// ErrProtectedPath is returned when any operation attempts to modify security-sensitive or protected paths.
+var ErrProtectedPath = errors.New("access denied: protected path cannot be modified")
 
-// IsProtectedClaudePath returns true if relPath targets .claude/ or CLAUDE.md.
-func IsProtectedClaudePath(relPath string) bool {
-	clean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(relPath)))
+// IsProtectedPath returns true if relPath targets a security-sensitive system/secret path
+// (such as .git/, .env, .access_token, private keys) or any optional custom protected pattern.
+func IsProtectedPath(relPath string, extraPatterns ...string) bool {
+	trimmed := strings.TrimSpace(relPath)
+	if trimmed == "" {
+		return false
+	}
+	clean := filepath.ToSlash(filepath.Clean(trimmed))
 	lower := strings.ToLower(clean)
-	if lower == "claude.md" || strings.HasSuffix(lower, "/claude.md") {
+	base := strings.ToLower(filepath.Base(clean))
+
+	if lower == ".git" || strings.HasPrefix(lower, ".git/") || strings.Contains(lower, "/.git/") || strings.HasSuffix(lower, "/.git") {
 		return true
 	}
-	if lower == ".claude" || strings.HasPrefix(lower, ".claude/") || strings.Contains(lower, "/.claude/") {
+	if base == ".access_token" || base == ".env" || (strings.HasPrefix(base, ".env.") && base != ".env.example" && base != ".env.sample" && base != ".env.template") {
 		return true
+	}
+	if base == "id_rsa" || base == "id_ed25519" || strings.HasSuffix(base, ".pem") || strings.HasSuffix(base, ".key") {
+		return true
+	}
+
+	for _, pat := range extraPatterns {
+		p := strings.ToLower(filepath.ToSlash(strings.TrimSpace(pat)))
+		if p == "" {
+			continue
+		}
+		pNoSlash := strings.TrimSuffix(p, "/")
+		if strings.HasSuffix(p, "/") {
+			if lower == pNoSlash || strings.HasPrefix(lower, p) || strings.Contains(lower, "/"+p) || strings.HasSuffix(lower, "/"+pNoSlash) {
+				return true
+			}
+		} else if lower == p || base == p || strings.HasSuffix(lower, "/"+p) {
+			return true
+		}
 	}
 	return false
 }
 
-// SetupHarness creates the Zenit Ops workspace harness without EVER overwriting
-// existing user files or touching .claude/ or CLAUDE.md.
+// SetupHarness creates the vendor-neutral .agent/ workspace harness without EVER overwriting
+// existing user files. Automatically migrates legacy .agents/ / .agentsignore into .agent/.
 func SetupHarness(workspacePath string) (*HarnessResult, error) {
 	info, err := os.Stat(workspacePath)
 	if err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("workspace directory does not exist: %s", workspacePath)
 	}
+	if IsProtectedPath(workspacePath) {
+		return nil, ErrProtectedPath
+	}
+
+	// Automatically migrate legacy .agents/ -> .agent/ before scaffolding missing templates.
+	migRes := EnsureAgentDirMigrated(workspacePath)
 
 	res := &HarnessResult{
-		WorkspacePath:   workspacePath,
-		Created:         []string{},
-		Updated:         []string{},
-		Skipped:         []string{},
-		ClaudeProtected: true,
+		WorkspacePath: workspacePath,
+		AgentDir:      AgentDirName,
+		Created:       []string{},
+		Updated:       []string{},
+		Skipped:       []string{},
+		Migrated:      append(append([]string{}, migRes.Migrated...), migRes.ClaudeImported...),
 	}
 
 	dirs := []string{
-		".agents/rules",
-		".agents/agents",
+		AgentDirName + "/rules",
+		AgentDirName + "/agents",
 		"state",
 	}
 	for _, d := range dirs {
-		full := filepath.Join(workspacePath, d)
+		full := filepath.Join(workspacePath, filepath.FromSlash(d))
 		if _, err := os.Stat(full); errors.Is(err, os.ErrNotExist) {
 			if err := os.MkdirAll(full, 0o755); err != nil {
 				return nil, fmt.Errorf("create dir %s: %w", d, err)
@@ -75,13 +108,13 @@ func SetupHarness(workspacePath string) (*HarnessResult, error) {
 	}
 
 	templates := map[string]string{
-		"AGENTS.md": defaultAgentsMD,
-		"CONTRACTS.md": defaultContractsMD,
-		"HANDOFF.md": defaultHandoffMD,
-		".agents/rules/00-single-point-of-contact.md": defaultSpocRuleMD,
-		".agents/agents/master.md":   defaultMasterAgentMD,
-		".agents/agents/builder.md":  defaultBuilderAgentMD,
-		".agents/agents/verifier.md": defaultVerifierAgentMD,
+		"AGENTS.md":                                         defaultAgentsMD,
+		"CONTRACTS.md":                                      defaultContractsMD,
+		"HANDOFF.md":                                        defaultHandoffMD,
+		AgentDirName + "/rules/00-single-point-of-contact.md": defaultSpocRuleMD,
+		AgentDirName + "/agents/master.md":                  defaultMasterAgentMD,
+		AgentDirName + "/agents/builder.md":                 defaultBuilderAgentMD,
+		AgentDirName + "/agents/verifier.md":                defaultVerifierAgentMD,
 	}
 
 	// Deterministic order
@@ -92,7 +125,7 @@ func SetupHarness(workspacePath string) (*HarnessResult, error) {
 	sort.Strings(keys)
 
 	for _, rel := range keys {
-		if IsProtectedClaudePath(rel) {
+		if IsProtectedPath(rel) {
 			continue
 		}
 		full := filepath.Join(workspacePath, filepath.FromSlash(rel))
@@ -121,23 +154,21 @@ func SetupHarness(workspacePath string) (*HarnessResult, error) {
 	}
 
 	agentIgnoreEntries := []string{
-		"# Zenit Ops agent exclusions (Claude files strictly isolated)",
+		"# Zenit Ops generic agent exclusions",
 		"node_modules/",
 		"dist/",
 		"build/",
 		"out/",
 		"target/",
-		".claude/",
-		"CLAUDE.md",
 		"state/",
 		"logs/",
+		".env",
+		".access_token",
 	}
-	for _, ignoreFile := range []string{".geminiignore", ".agentignore"} {
-		if status, err := ensureIgnoreEntries(filepath.Join(workspacePath, ignoreFile), agentIgnoreEntries); err != nil {
-			return nil, err
-		} else {
-			recordStatus(res, ignoreFile, status)
-		}
+	if status, err := ensureIgnoreEntries(filepath.Join(workspacePath, AgentIgnoreFileName), agentIgnoreEntries); err != nil {
+		return nil, err
+	} else {
+		recordStatus(res, AgentIgnoreFileName, status)
 	}
 
 	return res, nil
@@ -211,7 +242,7 @@ func ReadDoc(workspacePath, name string) (string, error) {
 		"CONTRACTS.md": true,
 		"AGENTS.md":    true,
 	}
-	if !allowed[name] || IsProtectedClaudePath(name) {
+	if !allowed[name] || IsProtectedPath(name) || IsProtectedPath(workspacePath) {
 		return "", ErrProtectedPath
 	}
 	full := filepath.Join(workspacePath, name)
@@ -232,16 +263,20 @@ func WriteDoc(workspacePath, name, content string) error {
 		"CONTRACTS.md": true,
 		"AGENTS.md":    true,
 	}
-	if !allowed[name] || IsProtectedClaudePath(name) {
+	if !allowed[name] || IsProtectedPath(name) || IsProtectedPath(workspacePath) {
 		return ErrProtectedPath
 	}
 	full := filepath.Join(workspacePath, name)
 	return os.WriteFile(full, []byte(content), 0o644)
 }
 
-// ListSubagents lists all markdown files in .agents/agents/.
+// ListSubagents lists all markdown files in .agent/agents/.
 func ListSubagents(workspacePath string) ([]AgentFile, error) {
-	dir := filepath.Join(workspacePath, ".agents", "agents")
+	if IsProtectedPath(workspacePath) {
+		return []AgentFile{}, nil
+	}
+	EnsureAgentDirMigrated(workspacePath)
+	dir := filepath.Join(workspacePath, AgentDirName, "agents")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -254,7 +289,7 @@ func ListSubagents(workspacePath string) ([]AgentFile, error) {
 		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
 			continue
 		}
-		if IsProtectedClaudePath(e.Name()) {
+		if IsProtectedPath(e.Name()) {
 			continue
 		}
 		full := filepath.Join(dir, e.Name())
@@ -264,7 +299,7 @@ func ListSubagents(workspacePath string) ([]AgentFile, error) {
 		}
 		out = append(out, AgentFile{
 			Name:    e.Name(),
-			Path:    filepath.ToSlash(filepath.Join(".agents", "agents", e.Name())),
+			Path:    filepath.ToSlash(filepath.Join(AgentDirName, "agents", e.Name())),
 			Content: string(raw),
 		})
 	}
@@ -275,7 +310,7 @@ func ListSubagents(workspacePath string) ([]AgentFile, error) {
 	return out, nil
 }
 
-// SaveSubagent creates or updates a markdown file inside .agents/agents/.
+// SaveSubagent creates or updates a markdown file inside .agent/agents/.
 func SaveSubagent(workspacePath, fileName, content string) error {
 	base := filepath.Base(strings.TrimSpace(fileName))
 	if base == "." || base == "/" || base == "" || strings.Contains(base, "..") {
@@ -284,10 +319,11 @@ func SaveSubagent(workspacePath, fileName, content string) error {
 	if !strings.HasSuffix(strings.ToLower(base), ".md") {
 		base += ".md"
 	}
-	if IsProtectedClaudePath(base) {
+	if IsProtectedPath(workspacePath) || IsProtectedPath(base) {
 		return ErrProtectedPath
 	}
-	dir := filepath.Join(workspacePath, ".agents", "agents")
+	EnsureAgentDirMigrated(workspacePath)
+	dir := filepath.Join(workspacePath, AgentDirName, "agents")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -298,13 +334,13 @@ const defaultAgentsMD = `# AGENTS.md — Zenit Ops Workspace Harness
 
 ## Architektur-Leitplanken
 - **Single-Point-of-Contact:** Subagents kommunizieren niemals direkt mit dem Nutzer. Alle Rückfragen, Statusmeldungen und Entscheidungen laufen über den Master-Orchestrator in Zenit Ops.
-- **Claude-Schutz:** Bestehende ` + "`.claude/`" + `-Verzeichnisse, ` + "`CLAUDE.md`" + ` und zugehörige Skripte dürfen niemals überschrieben oder gelöscht werden.
+- **Geheimnis- & Pfad-Schutz:** Sensible Dateien (` + "`.env`" + `, ` + "`.access_token`" + `, ` + "`.git/`" + `, private Keys) dürfen niemals verändert, committet oder im Klartext ausgegeben werden.
 - **Strukturierter Handoff:** Jede Arbeitsrunde liest ` + "`HANDOFF.md`" + ` und ` + "`CONTRACTS.md`" + ` und dokumentiert abgeschlossene Schritte und offene Punkte in ` + "`HANDOFF.md`" + `.
 
 ## Rollen
-- **Master (` + "`.agents/agents/master.md`" + `):** Orchestriert Aufgaben, delegiert an Subagents, fasst Ergebnisse zusammen.
-- **Builder (` + "`.agents/agents/builder.md`" + `):** Implementiert Code-Änderungen entlang ` + "`CONTRACTS.md`" + `.
-- **Verifier (` + "`.agents/agents/verifier.md`" + `):** Prüft Builds, Tests, Linting und Sicherheitsregeln.
+- **Master (` + "`.agent/agents/master.md`" + `):** Orchestriert Aufgaben, delegiert an Subagents, fasst Ergebnisse zusammen.
+- **Builder (` + "`.agent/agents/builder.md`" + `):** Implementiert Code-Änderungen entlang ` + "`CONTRACTS.md`" + `.
+- **Verifier (` + "`.agent/agents/verifier.md`" + `):** Prüft Builds, Tests, Linting und Sicherheitsregeln.
 `
 
 const defaultContractsMD = `# CONTRACTS.md — Schnittstellen & Invarianten
@@ -333,7 +369,7 @@ const defaultHandoffMD = `# HANDOFF.md — Runden-Status
 const defaultSpocRuleMD = `# Regel 00 — Single-Point-of-Contact & Integrität
 
 1. **Keine direkte Nutzer-Kommunikation durch Subagents:** Subagents liefern strukturierte Ergebnisse ausschließlich an den Master-Orchestrator zurück.
-2. **Kein destruktiver Eingriff in Claude-Artefakte:** ` + "`.claude/`" + ` und ` + "`CLAUDE.md`" + ` sind read-only geschützt.
+2. **Geheimnis- & Pfad-Schutz:** Sensible Dateien (` + "`.env`" + `, ` + "`.access_token`" + `, ` + "`.git/`" + `, private Keys) sind strikt geschützt und dürfen niemals verändert oder im Klartext ausgegeben werden.
 3. **Nicht-interaktive Ausführung:** Alle Werkzeuge müssen ohne blockierende ` + "`[y/N]`" + `-Rückfragen ausführbar sein.
 `
 
@@ -354,7 +390,7 @@ Du setzt konkrete Implementierungsaufgaben sauber und testbar um.
 
 ## Regeln
 - Halte dich strikt an ` + "`CONTRACTS.md`" + `.
-- Verändere niemals ` + "`.claude/`" + ` oder ` + "`CLAUDE.md`" + `.
+- Verändere niemals geschützte Sicherheitsdateien (` + "`.env`" + `, ` + "`.access_token`" + `, ` + "`.git/`" + `, private Keys) und gib keine Secrets im Klartext aus.
 - Berichte Änderungen, betroffene Dateien und offene Fragen ausschließlich an den Master.
 `
 
