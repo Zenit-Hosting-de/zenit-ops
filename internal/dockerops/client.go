@@ -4,49 +4,54 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 )
 
 const (
-	statusTimeout         = 4 * time.Second
-	defaultListTimeout    = 10 * time.Second
-	defaultLogsTimeout    = 15 * time.Second
-	defaultActionTimeout  = 30 * time.Second
-	defaultComposeTimeout = 60 * time.Second
+	statusTimeout              = 4 * time.Second
+	defaultListTimeout         = 10 * time.Second
+	defaultLogsTimeout         = 15 * time.Second
+	defaultActionTimeout       = 30 * time.Second
+	defaultComposeTimeout      = 3 * time.Minute
+	defaultComposeBuildTimeout = 5 * time.Minute
 
 	defaultLogTail = 120
 	minLogTail     = 10
 	maxLogTail     = 500
 
 	maxComposeFileBytes = 2 << 20 // 2 MiB
+	maxCmdOutputBytes   = 2 << 20 // 2 MiB
+	maxExecArgs         = 64
 
 	dockerVersionFormat = "{{.Client.Version}}|{{.Server.Version}}"
 	dockerPSFormat      = "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}\t{{.Ports}}\t{{.Label \"com.docker.compose.project\"}}\t{{.Label \"com.docker.compose.service\"}}"
+	dockerStatsFormat   = "{{.ID}}\t{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.NetIO}}\t{{.BlockIO}}\t{{.PIDs}}"
 )
 
-var composeFileNames = []string{
-	"docker-compose.yml",
-	"docker-compose.yaml",
-	"compose.yml",
-	"compose.yaml",
-}
+var (
+	reComposeFileVariant = regexp.MustCompile(`^(?:docker-compose|compose)(?:\.([A-Za-z0-9][A-Za-z0-9_.-]*))?\.ya?ml$`)
+	reInspectURICreds    = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@`)
+	reInspectSecretVal   = regexp.MustCompile(`(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{10,}|glpat-[A-Za-z0-9_-]{20,}|(?:sk|rk)_live_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)`)
+)
 
-var composeFileNameSet = map[string]bool{
-	"docker-compose.yml":  true,
-	"docker-compose.yaml": true,
-	"compose.yml":         true,
-	"compose.yaml":        true,
+var inspectSecretKeyTokens = []string{
+	"TOKEN", "SECRET", "KEY", "PASS", "PWD", "AUTH",
+	"CREDENTIAL", "DSN", "DATABASE_URL", "PRIVATE", "COOKIE", "JWT", "CERT", "WEBHOOK",
 }
 
 var ignoredScanDirs = map[string]bool{
@@ -87,6 +92,44 @@ func NewClientWithRunner(r CmdRunner) *Client {
 	return &Client{runner: r}
 }
 
+type limitedBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	origLen := len(p)
+	if b.limit <= 0 {
+		return origLen, nil
+	}
+	rem := b.limit - b.buf.Len()
+	if rem <= 0 {
+		b.truncated = true
+		return origLen, nil
+	}
+	if len(p) > rem {
+		_, _ = b.buf.Write(p[:rem])
+		b.truncated = true
+		return origLen, nil
+	}
+	_, _ = b.buf.Write(p)
+	return origLen, nil
+}
+
+func (b *limitedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.truncated {
+		return b.buf.String()
+	}
+	return b.buf.String() + "\n... [output truncated at 2 MiB]"
+}
+
 func defaultCmdRunner(ctx context.Context, dir, name string, args ...string) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -95,9 +138,9 @@ func defaultCmdRunner(ctx context.Context, dir, name string, args ...string) (st
 	if strings.TrimSpace(dir) != "" {
 		cmd.Dir = dir
 	}
-	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
+	buf := &limitedBuffer{limit: maxCmdOutputBytes}
+	cmd.Stdout = buf
+	cmd.Stderr = buf
 	err := cmd.Run()
 	out := buf.String()
 	if err != nil {
@@ -406,6 +449,339 @@ func (c *Client) ContainerAction(ctx context.Context, containerID, action string
 	}, nil
 }
 
+// RemoveContainer removes a validated container (with -f when force is true).
+func (c *Client) RemoveContainer(ctx context.Context, containerID string, force bool) (ActionResult, error) {
+	if err := validateContainerID(containerID); err != nil {
+		return ActionResult{
+			OK:      false,
+			Action:  "rm",
+			Target:  containerID,
+			Message: err.Error(),
+		}, err
+	}
+
+	args := []string{"rm"}
+	if force {
+		args = append(args, "-f")
+	}
+	args = append(args, containerID)
+
+	runCtx, cancel := withTimeout(ctx, defaultActionTimeout)
+	defer cancel()
+
+	out, err := c.run(runCtx, "", "docker", args...)
+	trimmedOut := strings.TrimSpace(out)
+	if err != nil {
+		return ActionResult{
+			OK:      false,
+			Action:  "rm",
+			Target:  containerID,
+			Output:  trimmedOut,
+			Message: fmt.Sprintf("Container %s konnte nicht entfernt werden.", containerID),
+		}, err
+	}
+
+	return ActionResult{
+		OK:      true,
+		Action:  "rm",
+		Target:  containerID,
+		Output:  trimmedOut,
+		Message: fmt.Sprintf("Container %s wurde entfernt.", containerID),
+	}, nil
+}
+
+// InspectContainer returns structured metadata for a container with sensitive environment values redacted.
+func (c *Client) InspectContainer(ctx context.Context, containerID string) (ContainerInspect, error) {
+	if err := validateContainerID(containerID); err != nil {
+		return ContainerInspect{}, err
+	}
+
+	runCtx, cancel := withTimeout(ctx, defaultListTimeout)
+	defer cancel()
+
+	out, err := c.run(runCtx, "", "docker", "inspect", containerID)
+	if err != nil {
+		return ContainerInspect{}, err
+	}
+
+	var rawList []struct {
+		ID           string `json:"Id"`
+		Name         string `json:"Name"`
+		Created      string `json:"Created"`
+		RestartCount int    `json:"RestartCount"`
+		State        struct {
+			Status    string `json:"Status"`
+			StartedAt string `json:"StartedAt"`
+			Health    *struct {
+				Status string `json:"Status"`
+			} `json:"Health"`
+		} `json:"State"`
+		Config struct {
+			Image      string   `json:"Image"`
+			Env        []string `json:"Env"`
+			Entrypoint []string `json:"Entrypoint"`
+			Cmd        []string `json:"Cmd"`
+			WorkingDir string   `json:"WorkingDir"`
+		} `json:"Config"`
+		Mounts []struct {
+			Type        string `json:"Type"`
+			Source      string `json:"Source"`
+			Destination string `json:"Destination"`
+			Mode        string `json:"Mode"`
+			RW          bool   `json:"RW"`
+		} `json:"Mounts"`
+		NetworkSettings struct {
+			Ports map[string][]struct {
+				HostIP   string `json:"HostIp"`
+				HostPort string `json:"HostPort"`
+			} `json:"Ports"`
+			Networks map[string]json.RawMessage `json:"Networks"`
+		} `json:"NetworkSettings"`
+	}
+	if err := json.Unmarshal([]byte(out), &rawList); err != nil {
+		return ContainerInspect{}, fmt.Errorf("docker inspect JSON parsen: %w", err)
+	}
+	if len(rawList) == 0 {
+		return ContainerInspect{}, fmt.Errorf("Container %q nicht gefunden.", containerID)
+	}
+	item := rawList[0]
+
+	envMap := make(map[string]string, len(item.Config.Env))
+	for _, kv := range item.Config.Env {
+		if idx := strings.IndexByte(kv, '='); idx > 0 {
+			k := kv[:idx]
+			v := kv[idx+1:]
+			if isSensitiveInspectEnv(k, v) {
+				envMap[k] = "[REDACTED]"
+			} else {
+				envMap[k] = v
+			}
+		}
+	}
+
+	mounts := make([]ContainerMount, 0, len(item.Mounts))
+	for _, m := range item.Mounts {
+		mounts = append(mounts, ContainerMount{
+			Type:        m.Type,
+			Source:      m.Source,
+			Destination: m.Destination,
+			Mode:        m.Mode,
+			RW:          m.RW,
+		})
+	}
+
+	ports := make([]ContainerPort, 0, len(item.NetworkSettings.Ports))
+	portKeys := make([]string, 0, len(item.NetworkSettings.Ports))
+	for k := range item.NetworkSettings.Ports {
+		portKeys = append(portKeys, k)
+	}
+	sort.Strings(portKeys)
+	for _, cPort := range portKeys {
+		bindings := item.NetworkSettings.Ports[cPort]
+		if len(bindings) == 0 {
+			ports = append(ports, ContainerPort{ContainerPort: cPort})
+			continue
+		}
+		for _, b := range bindings {
+			ports = append(ports, ContainerPort{
+				ContainerPort: cPort,
+				HostIP:        b.HostIP,
+				HostPort:      b.HostPort,
+			})
+		}
+	}
+
+	networks := make([]string, 0, len(item.NetworkSettings.Networks))
+	for netName := range item.NetworkSettings.Networks {
+		networks = append(networks, netName)
+	}
+	sort.Strings(networks)
+
+	cmdParts := make([]string, 0, len(item.Config.Entrypoint)+len(item.Config.Cmd))
+	cmdParts = append(cmdParts, item.Config.Entrypoint...)
+	cmdParts = append(cmdParts, item.Config.Cmd...)
+
+	health := ""
+	if item.State.Health != nil {
+		health = strings.ToLower(strings.TrimSpace(item.State.Health.Status))
+	}
+
+	id := item.ID
+	if len(id) > 12 {
+		id = id[:12]
+	}
+
+	return ContainerInspect{
+		ID:           id,
+		Name:         strings.TrimPrefix(item.Name, "/"),
+		Image:        item.Config.Image,
+		State:        strings.ToLower(strings.TrimSpace(item.State.Status)),
+		Status:       item.State.Status,
+		Health:       health,
+		RestartCount: item.RestartCount,
+		Created:      item.Created,
+		StartedAt:    item.State.StartedAt,
+		WorkingDir:   item.Config.WorkingDir,
+		Command:      cmdParts,
+		Env:          envMap,
+		Mounts:       mounts,
+		Ports:        ports,
+		Networks:     networks,
+	}, nil
+}
+
+func isSensitiveInspectEnv(key, val string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	for _, tok := range inspectSecretKeyTokens {
+		if strings.Contains(upper, tok) {
+			return true
+		}
+	}
+	if val != "" && (reInspectURICreds.MatchString(val) || reInspectSecretVal.MatchString(val)) {
+		return true
+	}
+	return false
+}
+
+// ContainerStats returns a point-in-time CPU/RAM/Net/Block I/O snapshot via `docker stats --no-stream`.
+func (c *Client) ContainerStats(ctx context.Context, containerID string) (ContainerStatsInfo, error) {
+	if err := validateContainerID(containerID); err != nil {
+		return ContainerStatsInfo{}, err
+	}
+
+	runCtx, cancel := withTimeout(ctx, defaultListTimeout)
+	defer cancel()
+
+	out, err := c.run(runCtx, "", "docker", "stats", "--no-stream", "--format", dockerStatsFormat, containerID)
+	if err != nil {
+		return ContainerStatsInfo{}, err
+	}
+
+	for _, rawLine := range strings.Split(out, "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		parts := strings.Split(line, "\t")
+		if len(parts) < 6 {
+			continue
+		}
+		get := func(i int) string {
+			if i >= len(parts) {
+				return ""
+			}
+			return cleanDockerField(parts[i])
+		}
+		return ContainerStatsInfo{
+			ID:       get(0),
+			Name:     strings.TrimPrefix(get(1), "/"),
+			CPUPerc:  get(2),
+			MemUsage: get(3),
+			MemPerc:  get(4),
+			NetIO:    get(5),
+			BlockIO:  get(6),
+			PIDs:     get(7),
+		}, nil
+	}
+
+	return ContainerStatsInfo{}, fmt.Errorf("Keine Container-Statistiken für %q erhalten.", containerID)
+}
+
+// ExecContainer runs a bounded, non-interactive command inside a validated container with safety checks.
+func (c *Client) ExecContainer(ctx context.Context, containerID string, command []string) (ActionResult, error) {
+	if err := validateContainerID(containerID); err != nil {
+		return ActionResult{
+			OK:      false,
+			Action:  "exec",
+			Target:  containerID,
+			Message: err.Error(),
+		}, err
+	}
+
+	cleanedCmd, err := validateExecCommand(command)
+	if err != nil {
+		return ActionResult{
+			OK:      false,
+			Action:  "exec",
+			Target:  containerID,
+			Message: err.Error(),
+		}, err
+	}
+
+	args := make([]string, 0, 2+len(cleanedCmd))
+	args = append(args, "exec", containerID)
+	args = append(args, cleanedCmd...)
+
+	runCtx, cancel := withTimeout(ctx, defaultActionTimeout)
+	defer cancel()
+
+	out, err := c.run(runCtx, "", "docker", args...)
+	trimmedOut := strings.TrimSpace(out)
+	if err != nil {
+		return ActionResult{
+			OK:      false,
+			Action:  "exec",
+			Target:  containerID,
+			Output:  trimmedOut,
+			Message: fmt.Sprintf("docker exec in Container %s fehlgeschlagen.", containerID),
+		}, err
+	}
+
+	return ActionResult{
+		OK:      true,
+		Action:  "exec",
+		Target:  containerID,
+		Output:  trimmedOut,
+		Message: fmt.Sprintf("Befehl erfolgreich in Container %s ausgeführt.", containerID),
+	}, nil
+}
+
+func validateExecCommand(command []string) ([]string, error) {
+	if len(command) == 0 {
+		return nil, errors.New("Exec-Befehl darf nicht leer sein.")
+	}
+	if len(command) > maxExecArgs {
+		return nil, fmt.Errorf("Exec-Befehl überschreitet das Maximum von %d Argumenten.", maxExecArgs)
+	}
+	cleaned := make([]string, len(command))
+	for i, arg := range command {
+		if strings.ContainsRune(arg, 0) {
+			return nil, errors.New("Exec-Befehl darf keine NUL-Bytes enthalten.")
+		}
+		cleaned[i] = arg
+	}
+	exe := strings.TrimSpace(cleaned[0])
+	if exe == "" {
+		return nil, errors.New("Exec-Programmname darf nicht leer sein.")
+	}
+	if strings.HasPrefix(exe, "-") {
+		return nil, fmt.Errorf("Ungültiger Exec-Programmname %q: darf nicht mit '-' beginnen.", exe)
+	}
+	cleaned[0] = exe
+
+	base := strings.ToLower(path.Base(strings.ReplaceAll(exe, "\\", "/")))
+	interactiveShells := map[string]bool{
+		"sh": true, "bash": true, "zsh": true, "ash": true, "dash": true, "fish": true,
+	}
+	if interactiveShells[base] {
+		if len(cleaned) == 1 {
+			return nil, fmt.Errorf("Interaktive Shell %q ohne Befehlsargumente nicht erlaubt (non-interactive exec).", exe)
+		}
+		for _, a := range cleaned[1:] {
+			if a == "-i" || a == "--interactive" {
+				return nil, errors.New("Interaktive Shell-Flags (-i/--interactive) sind bei non-interactive exec nicht erlaubt.")
+			}
+		}
+	}
+
+	joined := strings.ToLower(strings.Join(cleaned, " "))
+	if strings.Contains(joined, ":(){") || strings.Contains(joined, "rm -rf / ") || strings.HasSuffix(strings.TrimSpace(joined), "rm -rf /") || strings.Contains(joined, "rm -rf /*") {
+		return nil, errors.New("Destruktiver Befehl wurde aus Sicherheitsgründen blockiert.")
+	}
+
+	return cleaned, nil
+}
+
 func validateContainerID(id string) error {
 	if id == "" {
 		return errors.New("Container-ID darf nicht leer sein.")
@@ -416,21 +792,43 @@ func validateContainerID(id string) error {
 	if strings.HasPrefix(id, "-") {
 		return fmt.Errorf("Ungültige Container-ID %q: darf nicht mit '-' beginnen.", id)
 	}
+	if strings.HasPrefix(id, ".") {
+		return fmt.Errorf("Ungültige Container-ID %q: darf nicht mit '.' beginnen.", id)
+	}
+	if strings.Contains(id, "..") {
+		return fmt.Errorf("Ungültige Container-ID %q: darf kein '..' enthalten.", id)
+	}
 	for i := 0; i < len(id); i++ {
 		ch := id[i]
 		valid := (ch >= 'a' && ch <= 'z') ||
 			(ch >= 'A' && ch <= 'Z') ||
 			(ch >= '0' && ch <= '9') ||
-			ch == '-' || ch == '_'
+			ch == '-' || ch == '_' || ch == '.'
 		if !valid {
-			return fmt.Errorf("Ungültige Container-ID %q: nur Buchstaben, Ziffern, '-' und '_' erlaubt.", id)
+			return fmt.Errorf("Ungültige Container-ID %q: nur Buchstaben, Ziffern, '-', '_' und '.' erlaubt.", id)
 		}
 	}
 	return nil
 }
 
-// DiscoverComposeStacks scans the workspace root, configured layers, and their depth-1 subdirectories
-// for Docker Compose files while never touching protected paths.
+func isComposeFilename(name string) bool {
+	if name == "" || strings.Contains(name, "..") {
+		return false
+	}
+	return reComposeFileVariant.MatchString(name)
+}
+
+func composeFileVariant(name string) string {
+	m := reComposeFileVariant.FindStringSubmatch(name)
+	if len(m) < 2 {
+		return ""
+	}
+	return m[1]
+}
+
+// DiscoverComposeStacks scans the workspace root, configured layers, and their subdirectories
+// up to depth 2 (e.g. deploy/, docker/, infra/ and nested env folders) for Docker Compose files
+// including override/env variants (docker-compose.*.yml, compose.*.yml) while never touching protected paths.
 func (c *Client) DiscoverComposeStacks(ws config.Workspace) []ComposeStack {
 	stacks := []ComposeStack{}
 	seenFiles := make(map[string]bool)
@@ -449,13 +847,29 @@ func (c *Client) DiscoverComposeStacks(ws config.Workspace) []ComposeStack {
 		}
 	}
 
-	// Scan workspace root itself (depth 0) first, then layers (depth 0 + 1) so layer subdirs
-	// inside the workspace keep their LayerName, then workspace root depth-1 subdirs.
+	// Scan workspace root itself (depth 0) first, then layers (depth 0..2) so layer subdirs
+	// inside the workspace keep their LayerName, then workspace root depth-1..2 subdirs.
 	scanDir := func(dir, layerName string, isWSRoot bool) {
 		if dir == "" || config.IsProtectedPath(dir) {
 			return
 		}
-		for _, fname := range composeFileNames {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		var composeFiles []string
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			fname := entry.Name()
+			if isComposeFilename(fname) {
+				composeFiles = append(composeFiles, fname)
+			}
+		}
+		sort.Strings(composeFiles)
+
+		for _, fname := range composeFiles {
 			candidate := filepath.Join(dir, fname)
 			info, err := os.Stat(candidate)
 			if err != nil || info.IsDir() {
@@ -485,6 +899,9 @@ func (c *Client) DiscoverComposeStacks(ws config.Workspace) []ComposeStack {
 				} else {
 					stackName = filepath.Base(dir)
 				}
+				if variant := composeFileVariant(fname); variant != "" {
+					stackName = fmt.Sprintf("%s (%s)", stackName, variant)
+				}
 			}
 
 			stacks = append(stacks, ComposeStack{
@@ -498,8 +915,9 @@ func (c *Client) DiscoverComposeStacks(ws config.Workspace) []ComposeStack {
 		}
 	}
 
-	scanDepthOneSubdirs := func(baseDir, layerName string) {
-		if baseDir == "" || config.IsProtectedPath(baseDir) {
+	var scanSubdirs func(baseDir, layerName string, depth int)
+	scanSubdirs = func(baseDir, layerName string, depth int) {
+		if depth <= 0 || baseDir == "" || config.IsProtectedPath(baseDir) {
 			return
 		}
 		entries, err := os.ReadDir(baseDir)
@@ -514,7 +932,11 @@ func (c *Client) DiscoverComposeStacks(ws config.Workspace) []ComposeStack {
 			if shouldSkipScanDir(name) {
 				continue
 			}
-			scanDir(filepath.Join(baseDir, name), layerName, false)
+			subDir := filepath.Join(baseDir, name)
+			scanDir(subDir, layerName, false)
+			if depth > 1 {
+				scanSubdirs(subDir, layerName, depth-1)
+			}
 		}
 	}
 
@@ -536,11 +958,11 @@ func (c *Client) DiscoverComposeStacks(ws config.Workspace) []ComposeStack {
 
 	for _, r := range roots {
 		scanDir(r.dir, r.layerName, false)
-		scanDepthOneSubdirs(r.dir, r.layerName)
+		scanSubdirs(r.dir, r.layerName, 2)
 	}
 
 	if wsRoot != "" {
-		scanDepthOneSubdirs(wsRoot, "")
+		scanSubdirs(wsRoot, "", 2)
 	}
 
 	sort.Slice(stacks, func(i, j int) bool {
@@ -771,14 +1193,14 @@ func parseYAMLScalarValue(rest string) string {
 	return strings.TrimSpace(val)
 }
 
-// ComposeAction executes a validated Docker Compose action (up, down, restart, ps) against a
-// compose file verified to reside strictly inside the workspace root or one of its layers.
+// ComposeAction executes a validated Docker Compose action (up, down, down_volumes, restart, ps, build, pull, logs)
+// against a compose file verified to reside strictly inside the workspace root or one of its layers.
 func (c *Client) ComposeAction(ctx context.Context, ws config.Workspace, filePath, action string) (ActionResult, error) {
 	normAction := strings.ToLower(strings.TrimSpace(action))
 	switch normAction {
-	case "up", "down", "restart", "ps":
+	case "up", "down", "down_volumes", "restart", "ps", "build", "pull", "logs":
 	default:
-		msg := fmt.Sprintf("Ungültige Compose-Aktion %q (erlaubt: up, down, restart, ps).", action)
+		msg := fmt.Sprintf("Ungültige Compose-Aktion %q (erlaubt: up, down, down_volumes, restart, ps, build, pull, logs).", action)
 		return ActionResult{
 			OK:      false,
 			Action:  normAction,
@@ -804,10 +1226,21 @@ func (c *Client) ComposeAction(ctx context.Context, ws config.Workspace, filePat
 		args = append(args, "up", "-d")
 	case "down":
 		args = append(args, "down")
+	case "down_volumes":
+		args = append(args, "down", "-v")
 	case "restart":
 		args = append(args, "restart")
 	case "ps":
 		args = append(args, "ps")
+		timeout = defaultLogsTimeout
+	case "build":
+		args = append(args, "build")
+		timeout = defaultComposeBuildTimeout
+	case "pull":
+		args = append(args, "pull")
+		timeout = defaultComposeBuildTimeout
+	case "logs":
+		args = append(args, "logs", "--tail", "200", "--no-color")
 		timeout = defaultLogsTimeout
 	}
 
@@ -832,10 +1265,18 @@ func (c *Client) ComposeAction(ctx context.Context, ws config.Workspace, filePat
 		msg = "Compose-Stack wurde gestartet."
 	case "down":
 		msg = "Compose-Stack wurde gestoppt und entfernt."
+	case "down_volumes":
+		msg = "Compose-Stack inkl. Volumes wurde gestoppt und entfernt."
 	case "restart":
 		msg = "Compose-Stack wurde neu gestartet."
 	case "ps":
 		msg = "Compose-Stack-Status abgerufen."
+	case "build":
+		msg = "Compose-Images wurden gebaut."
+	case "pull":
+		msg = "Compose-Images wurden aktualisiert."
+	case "logs":
+		msg = "Compose-Stack-Logs abgerufen."
 	}
 
 	return ActionResult{
@@ -882,7 +1323,7 @@ func validateWorkspaceComposeFile(ws config.Workspace, rawFilePath string) (stri
 		return "", config.ErrProtectedPath
 	}
 
-	if !composeFileNameSet[filepath.Base(absTarget)] {
+	if !isComposeFilename(filepath.Base(absTarget)) {
 		return "", fmt.Errorf("Datei %q ist keine gültige Docker-Compose-Datei.", filepath.Base(absTarget))
 	}
 

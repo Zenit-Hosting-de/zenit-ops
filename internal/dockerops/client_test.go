@@ -508,3 +508,278 @@ func TestComposeAction_ValidAndPathTraversalRejection(t *testing.T) {
 		t.Fatalf("runner must never be called for rejected ComposeAction inputs, got %v", calls)
 	}
 }
+
+func TestValidateContainerID_DotsAndSafety(t *testing.T) {
+	valid := []string{
+		"my.app.1",
+		"traefik.v3_edge-01",
+		"abc123def456",
+		"service.prod.web",
+	}
+	for _, id := range valid {
+		if err := validateContainerID(id); err != nil {
+			t.Errorf("validateContainerID(%q) unexpected error: %v", id, err)
+		}
+	}
+
+	invalid := []string{
+		"",
+		".hidden",
+		"..parent",
+		"foo..bar",
+		"../etc",
+		"-f",
+		"--all",
+		"a/b",
+		"a;whoami",
+	}
+	for _, id := range invalid {
+		if err := validateContainerID(id); err == nil {
+			t.Errorf("validateContainerID(%q) expected error, got nil", id)
+		}
+	}
+}
+
+func TestLimitedBufferCapsOutput(t *testing.T) {
+	lb := &limitedBuffer{limit: 64}
+	chunk := strings.Repeat("A", 50)
+	if _, err := lb.Write([]byte(chunk)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lb.Write([]byte(chunk)); err != nil {
+		t.Fatal(err)
+	}
+	if !lb.truncated {
+		t.Fatal("expected limitedBuffer.truncated == true")
+	}
+	out := lb.String()
+	if !strings.Contains(out, "output truncated") {
+		t.Errorf("expected truncation marker in output, got %q", out)
+	}
+	if len(out) > 160 {
+		t.Errorf("expected bounded output size, got %d", len(out))
+	}
+}
+
+func TestDiscoverComposeStacks_Depth2AndOverrideFiles(t *testing.T) {
+	wsDir := t.TempDir()
+
+	// Root override compose file
+	overrideFile := filepath.Join(wsDir, "docker-compose.override.yml")
+	// Depth-2 files inside deploy/, docker/, infra/
+	deployProd := filepath.Join(wsDir, "deploy", "prod", "docker-compose.prod.yml")
+	dockerLocal := filepath.Join(wsDir, "docker", "local", "compose.dev.yaml")
+	infraDB := filepath.Join(wsDir, "infra", "db", "compose.db.yml")
+	// Depth-3 file MUST NOT be discovered
+	tooDeep := filepath.Join(wsDir, "deploy", "a", "b", "docker-compose.yml")
+
+	for _, f := range []string{overrideFile, deployProd, dockerLocal, infraDB, tooDeep} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("services:\n  svc:\n    image: alpine\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	client := NewClientWithRunner(nil)
+	stacks := client.DiscoverComposeStacks(config.Workspace{ID: "ws-d2", Path: wsDir})
+
+	found := make(map[string]bool, len(stacks))
+	for _, st := range stacks {
+		found[st.FilePath] = true
+	}
+
+	for _, want := range []string{overrideFile, deployProd, dockerLocal, infraDB} {
+		if !found[want] {
+			t.Errorf("expected compose file %q to be discovered (got %v)", want, found)
+		}
+	}
+	if found[tooDeep] {
+		t.Errorf("did not expect depth-3 compose file %q to be discovered", tooDeep)
+	}
+}
+
+func TestComposeAction_ExtendedActionsAndOverrideFile(t *testing.T) {
+	wsDir := t.TempDir()
+	composeFile := filepath.Join(wsDir, "deploy", "prod", "compose.prod.yml")
+	if err := os.MkdirAll(filepath.Dir(composeFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(composeFile, []byte("services:\n  api:\n    image: alpine\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ws := config.Workspace{ID: "ws-ext", Path: wsDir}
+	var gotCalls [][]string
+	client := NewClientWithRunner(func(ctx context.Context, dir, name string, args ...string) (string, error) {
+		gotCalls = append(gotCalls, append([]string{name}, args...))
+		return "ok\n", nil
+	})
+
+	cases := []struct {
+		action   string
+		wantTail []string
+	}{
+		{"build", []string{"build"}},
+		{"pull", []string{"pull"}},
+		{"logs", []string{"logs", "--tail", "200", "--no-color"}},
+		{"down_volumes", []string{"down", "-v"}},
+	}
+
+	for i, tc := range cases {
+		res, err := client.ComposeAction(context.Background(), ws, composeFile, tc.action)
+		if err != nil || !res.OK {
+			t.Fatalf("ComposeAction(%q) failed: res=%+v err=%v", tc.action, res, err)
+		}
+		want := append([]string{"docker", "compose", "-f", composeFile}, tc.wantTail...)
+		if !reflect.DeepEqual(gotCalls[i], want) {
+			t.Errorf("ComposeAction(%q) args = %v, want %v", tc.action, gotCalls[i], want)
+		}
+	}
+}
+
+func TestContainerOperations_RemoveInspectStatsAndExec(t *testing.T) {
+	inspectPayload := `[{
+		"Id": "0123456789abcdef0123456789abcdef",
+		"Name": "/zenit.api.1",
+		"Created": "2026-01-01T00:00:00Z",
+		"RestartCount": 2,
+		"State": {
+			"Status": "running",
+			"StartedAt": "2026-01-01T00:01:00Z",
+			"Health": {"Status": "healthy"}
+		},
+		"Config": {
+			"Image": "zenit/api:v2",
+			"WorkingDir": "/app",
+			"Cmd": ["./server", "--port", "8080"],
+			"Env": [
+				"NODE_ENV=production",
+				"PORT=8080",
+				"DB_PASSWORD=super-secret-db-pass",
+				"API_TOKEN=tok_live_secret_999",
+				"DATABASE_URL=postgres://user:secret@db:5432/app",
+				"UNEXPECTED_VAR=ghp_AbCdEf1234567890XyZw9876"
+			]
+		},
+		"Mounts": [
+			{"Type": "bind", "Source": "/srv/data", "Destination": "/app/data", "Mode": "rw", "RW": true}
+		],
+		"NetworkSettings": {
+			"Ports": {
+				"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18080"}]
+			},
+			"Networks": {
+				"zenit_net": {},
+				"bridge": {}
+			}
+		}
+	}]`
+
+	var calls [][]string
+	client := NewClientWithRunner(func(ctx context.Context, dir, name string, args ...string) (string, error) {
+		calls = append(calls, append([]string{name}, args...))
+		if len(args) > 0 {
+			switch args[0] {
+			case "rm":
+				return "zenit.api.1\n", nil
+			case "inspect":
+				return inspectPayload, nil
+			case "stats":
+				return "0123456789ab\tzenit.api.1\t1.25%\t64MiB / 4GiB\t1.56%\t12kB / 4kB\t0B / 8kB\t14\n", nil
+			case "exec":
+				return "app-ready\n", nil
+			}
+		}
+		return "", nil
+	})
+
+	ctx := context.Background()
+
+	// 1. RemoveContainer (normal + force + invalid ID)
+	resRm, err := client.RemoveContainer(ctx, "zenit.api.1", false)
+	if err != nil || !resRm.OK {
+		t.Fatalf("RemoveContainer(force=false) failed: %+v %v", resRm, err)
+	}
+	if !reflect.DeepEqual(calls[0], []string{"docker", "rm", "zenit.api.1"}) {
+		t.Errorf("unexpected rm args: %v", calls[0])
+	}
+	resRmF, err := client.RemoveContainer(ctx, "zenit.api.1", true)
+	if err != nil || !resRmF.OK {
+		t.Fatalf("RemoveContainer(force=true) failed: %+v %v", resRmF, err)
+	}
+	if !reflect.DeepEqual(calls[1], []string{"docker", "rm", "-f", "zenit.api.1"}) {
+		t.Errorf("unexpected rm -f args: %v", calls[1])
+	}
+	if _, err := client.RemoveContainer(ctx, "../bad", true); err == nil {
+		t.Error("expected RemoveContainer to reject invalid ID")
+	}
+
+	// 2. InspectContainer with secret redaction
+	ins, err := client.InspectContainer(ctx, "zenit.api.1")
+	if err != nil {
+		t.Fatalf("InspectContainer failed: %v", err)
+	}
+	if ins.Name != "zenit.api.1" || ins.Image != "zenit/api:v2" || ins.Health != "healthy" || ins.RestartCount != 2 {
+		t.Errorf("unexpected inspect metadata: %+v", ins)
+	}
+	if ins.Env["NODE_ENV"] != "production" || ins.Env["PORT"] != "8080" {
+		t.Errorf("non-secret env altered: %+v", ins.Env)
+	}
+	for _, secretKey := range []string{"DB_PASSWORD", "API_TOKEN", "DATABASE_URL", "UNEXPECTED_VAR"} {
+		if ins.Env[secretKey] != "[REDACTED]" {
+			t.Errorf("secret env %q = %q, want [REDACTED]", secretKey, ins.Env[secretKey])
+		}
+	}
+	if len(ins.Mounts) != 1 || ins.Mounts[0].Destination != "/app/data" {
+		t.Errorf("unexpected mounts: %+v", ins.Mounts)
+	}
+	if len(ins.Ports) != 1 || ins.Ports[0].HostPort != "18080" {
+		t.Errorf("unexpected ports: %+v", ins.Ports)
+	}
+	if !reflect.DeepEqual(ins.Networks, []string{"bridge", "zenit_net"}) {
+		t.Errorf("unexpected sorted networks: %+v", ins.Networks)
+	}
+
+	// 3. ContainerStats
+	stats, err := client.ContainerStats(ctx, "zenit.api.1")
+	if err != nil {
+		t.Fatalf("ContainerStats failed: %v", err)
+	}
+	if stats.Name != "zenit.api.1" || stats.CPUPerc != "1.25%" || stats.MemUsage != "64MiB / 4GiB" || stats.PIDs != "14" {
+		t.Errorf("unexpected stats: %+v", stats)
+	}
+
+	// 4. ExecContainer valid + safety rejections
+	execRes, err := client.ExecContainer(ctx, "zenit.api.1", []string{"ls", "-la", "/app"})
+	if err != nil || !execRes.OK || strings.TrimSpace(execRes.Output) != "app-ready" {
+		t.Fatalf("ExecContainer valid failed: %+v %v", execRes, err)
+	}
+	lastCall := calls[len(calls)-1]
+	wantExec := []string{"docker", "exec", "zenit.api.1", "ls", "-la", "/app"}
+	if !reflect.DeepEqual(lastCall, wantExec) {
+		t.Errorf("unexpected exec args: %v, want %v", lastCall, wantExec)
+	}
+
+	callsBefore := len(calls)
+	badExecs := [][]string{
+		{},
+		{"   "},
+		{"-it", "sh"},
+		{"sh"},
+		{"/bin/bash"},
+		{"sh", "-i"},
+		{"echo", "bad\x00byte"},
+		{"rm", "-rf", "/"},
+		{"sh", "-c", "rm -rf /"},
+	}
+	for _, cmd := range badExecs {
+		if _, err := client.ExecContainer(ctx, "zenit.api.1", cmd); err == nil {
+			t.Errorf("expected ExecContainer(%v) to be rejected", cmd)
+		}
+	}
+	if len(calls) != callsBefore {
+		t.Errorf("runner should not be invoked on rejected ExecContainer commands")
+	}
+}

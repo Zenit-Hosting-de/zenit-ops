@@ -1,6 +1,7 @@
 package codeindex
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -20,11 +22,13 @@ const (
 	maxScanFileSize        = 512 * 1024 // 512 KB
 	defaultSearchLimit     = 100
 	maxSearchLimit         = 300
+	maxContextLines        = 10
 	defaultTodoLimit       = 200
 	maxTodoLimit           = 500
 	defaultPreviewMaxLines = 400
 	maxPreviewMaxLines     = 2000
-	maxPreviewBytes        = 64 * 1024 // 64 KB
+	maxPreviewBytes        = 64 * 1024       // 64 KB
+	maxPaginationScanBytes = 4 * 1024 * 1024 // 4 MB scan cap when paginating with StartLine > 1
 	maxSnippetRunes        = 300
 	binarySniffBytes       = 8192
 )
@@ -45,14 +49,26 @@ type RepoTarget struct {
 	RepoPath  string
 }
 
+// SearchOptions configures code search across repositories.
+type SearchOptions struct {
+	Query         string `json:"query"`
+	Limit         int    `json:"limit,omitempty"`
+	Regex         bool   `json:"regex,omitempty"`
+	CaseSensitive bool   `json:"caseSensitive,omitempty"`
+	PathGlob      string `json:"pathGlob,omitempty"`
+	ContextLines  int    `json:"contextLines,omitempty"`
+}
+
 // SearchMatch represents a single matching line across a workspace's repositories.
 type SearchMatch struct {
-	LayerID   string `json:"layerId"`
-	LayerName string `json:"layerName"`
-	RepoPath  string `json:"repoPath"`
-	File      string `json:"file"`
-	Line      int    `json:"line"`
-	Text      string `json:"text"`
+	LayerID   string   `json:"layerId"`
+	LayerName string   `json:"layerName"`
+	RepoPath  string   `json:"repoPath"`
+	File      string   `json:"file"`
+	Line      int      `json:"line"`
+	Text      string   `json:"text"`
+	Before    []string `json:"before,omitempty"`
+	After     []string `json:"after,omitempty"`
 }
 
 // TodoItem represents an actionable code comment marker (TODO, FIXME, HACK, BUG).
@@ -65,17 +81,26 @@ type TodoItem struct {
 	Text      string `json:"text"`
 }
 
+// PreviewOptions configures bounded file preview pagination.
+type PreviewOptions struct {
+	StartLine int `json:"startLine,omitempty"` // 1-indexed first line to return (default 1)
+	MaxLines  int `json:"maxLines,omitempty"`  // maximum lines to return (default 400, max 2000)
+}
+
 // FilePreview contains a bounded text excerpt of a single repository file.
 type FilePreview struct {
-	LayerID   string `json:"layerId"`
-	File      string `json:"file"`
-	Content   string `json:"content"`
-	Lines     int    `json:"lines"`
-	Truncated bool   `json:"truncated"`
+	LayerID    string `json:"layerId"`
+	File       string `json:"file"`
+	Content    string `json:"content"`
+	Lines      int    `json:"lines"`
+	StartLine  int    `json:"startLine,omitempty"`
+	TotalLines int    `json:"totalLines,omitempty"`
+	Truncated  bool   `json:"truncated"`
 }
 
 var skipDirs = map[string]bool{
 	".git":         true,
+	".zenit-graph": true,
 	"node_modules": true,
 	"dist":         true,
 	"build":        true,
@@ -88,6 +113,25 @@ var skipDirs = map[string]bool{
 	".venv":        true,
 	".cache":       true,
 	"coverage":     true,
+}
+
+var skipFileNames = map[string]bool{
+	"package-lock.json": true,
+	"pnpm-lock.yaml":    true,
+	"yarn.lock":         true,
+	"cargo.lock":        true,
+}
+
+func isSkippedGeneratedFile(nameLower string) bool {
+	if skipFileNames[nameLower] {
+		return true
+	}
+	if strings.HasSuffix(nameLower, ".min.js") ||
+		strings.HasSuffix(nameLower, ".min.css") ||
+		strings.HasSuffix(nameLower, ".map") {
+		return true
+	}
+	return false
 }
 
 var binaryExts = map[string]bool{
@@ -145,16 +189,28 @@ var todoUpperPattern = regexp.MustCompile(`(?:(?://|#|/\*+|<!--|--)|^\s*\*)\s*\b
 var todoLowerColonPattern = regexp.MustCompile(`(?i)(?:(?://|#|/\*+|<!--|--)|^\s*\*)\s*\b(TODO|FIXME|HACK|BUG)\b(?:\s*\([^)]*\)\s*:?|\s*:)\s*(.*)`)
 
 // SearchRepos performs a fast, pure-Go case-insensitive substring search across all target repositories.
-// Protected paths (.git/, .env, secrets), generated/dependency folders, binary files, and files >512 KB are skipped.
+// Protected paths (.git/, .env, secrets), generated/dependency folders, lockfiles, minified/map files,
+// .gitignore/.agentignore entries, binary files, and files >512 KB are skipped.
 func SearchRepos(ctx context.Context, targets []RepoTarget, query string, limit int) ([]SearchMatch, error) {
+	return SearchReposWithOptions(ctx, targets, SearchOptions{
+		Query: query,
+		Limit: limit,
+	})
+}
+
+// SearchReposWithOptions searches across target repositories with optional regex, case-sensitivity,
+// path glob filtering, and surrounding context lines.
+func SearchReposWithOptions(ctx context.Context, targets []RepoTarget, opts SearchOptions) ([]SearchMatch, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	matches := []SearchMatch{}
-	query = strings.TrimSpace(query)
+	query := strings.TrimSpace(opts.Query)
 	if query == "" {
 		return matches, nil
 	}
+
+	limit := opts.Limit
 	if limit <= 0 {
 		limit = defaultSearchLimit
 	}
@@ -162,7 +218,44 @@ func SearchRepos(ctx context.Context, targets []RepoTarget, query string, limit 
 		limit = maxSearchLimit
 	}
 
+	ctxLines := opts.ContextLines
+	if ctxLines < 0 {
+		ctxLines = 0
+	}
+	if ctxLines > maxContextLines {
+		ctxLines = maxContextLines
+	}
+
+	var queryRe *regexp.Regexp
+	if opts.Regex {
+		pat := query
+		if !opts.CaseSensitive && !strings.HasPrefix(pat, "(?i)") {
+			pat = "(?i)" + pat
+		}
+		var err error
+		queryRe, err = regexp.Compile(pat)
+		if err != nil {
+			return matches, fmt.Errorf("invalid search regex %q: %w", opts.Query, err)
+		}
+	}
+
+	var pathMatcher *globMatcher
+	if pg := strings.TrimSpace(opts.PathGlob); pg != "" {
+		pathMatcher = compileGlobMatcher(pg)
+	}
+
 	lowerQuery := strings.ToLower(query)
+	queryBytes := []byte(query)
+
+	matchLine := func(line string) bool {
+		if queryRe != nil {
+			return queryRe.MatchString(line)
+		}
+		if opts.CaseSensitive {
+			return strings.Contains(line, query)
+		}
+		return strings.Contains(strings.ToLower(line), lowerQuery)
+	}
 
 	for _, target := range targets {
 		if err := ctx.Err(); err != nil {
@@ -172,36 +265,89 @@ func SearchRepos(ctx context.Context, targets []RepoTarget, query string, limit 
 			break
 		}
 
-		err := walkRepoTextFiles(ctx, target.RepoPath, func(relSlash string, data []byte) error {
-			// Fast whole-file pre-check before splitting lines when query is ASCII.
-			if isASCII(lowerQuery) && !bytesContainsFoldASCII(data, lowerQuery) {
+		err := walkRepoTextFiles(ctx, target.RepoPath, pathMatcher, func(relSlash string, data []byte) error {
+			// Fast whole-file pre-check before splitting lines when not using regex.
+			if queryRe == nil {
+				if opts.CaseSensitive {
+					if !bytes.Contains(data, queryBytes) {
+						return nil
+					}
+				} else if isASCII(lowerQuery) && !bytesContainsFoldASCII(data, lowerQuery) {
+					return nil
+				}
+			}
+
+			if ctxLines == 0 {
+				lineNum := 0
+				for len(data) > 0 {
+					lineNum++
+					var rawLine []byte
+					if idx := bytes.IndexByte(data, '\n'); idx >= 0 {
+						rawLine = data[:idx]
+						data = data[idx+1:]
+					} else {
+						rawLine = data
+						data = nil
+					}
+					rawLine = bytes.TrimSuffix(rawLine, []byte{'\r'})
+					line := string(rawLine)
+					if matchLine(line) {
+						matches = append(matches, SearchMatch{
+							LayerID:   target.LayerID,
+							LayerName: target.LayerName,
+							RepoPath:  target.RepoPath,
+							File:      relSlash,
+							Line:      lineNum,
+							Text:      trimSnippet(line, maxSnippetRunes),
+						})
+						if len(matches) >= limit {
+							return errLimitReached
+						}
+					}
+				}
 				return nil
 			}
-			lineNum := 0
-			for len(data) > 0 {
-				lineNum++
-				var rawLine []byte
-				if idx := bytes.IndexByte(data, '\n'); idx >= 0 {
-					rawLine = data[:idx]
-					data = data[idx+1:]
-				} else {
-					rawLine = data
-					data = nil
+
+			// When ContextLines > 0, split file lines once so Before/After slices can be populated.
+			lines := splitLinesNoCR(data)
+			for i, line := range lines {
+				if !matchLine(line) {
+					continue
 				}
-				rawLine = bytes.TrimSuffix(rawLine, []byte{'\r'})
-				line := string(rawLine)
-				if strings.Contains(strings.ToLower(line), lowerQuery) {
-					matches = append(matches, SearchMatch{
-						LayerID:   target.LayerID,
-						LayerName: target.LayerName,
-						RepoPath:  target.RepoPath,
-						File:      relSlash,
-						Line:      lineNum,
-						Text:      trimSnippet(line, maxSnippetRunes),
-					})
-					if len(matches) >= limit {
-						return errLimitReached
+				startBefore := i - ctxLines
+				if startBefore < 0 {
+					startBefore = 0
+				}
+				var before []string
+				if startBefore < i {
+					before = make([]string, 0, i-startBefore)
+					for j := startBefore; j < i; j++ {
+						before = append(before, trimSnippet(lines[j], maxSnippetRunes))
 					}
+				}
+				endAfter := i + 1 + ctxLines
+				if endAfter > len(lines) {
+					endAfter = len(lines)
+				}
+				var after []string
+				if i+1 < endAfter {
+					after = make([]string, 0, endAfter-(i+1))
+					for j := i + 1; j < endAfter; j++ {
+						after = append(after, trimSnippet(lines[j], maxSnippetRunes))
+					}
+				}
+				matches = append(matches, SearchMatch{
+					LayerID:   target.LayerID,
+					LayerName: target.LayerName,
+					RepoPath:  target.RepoPath,
+					File:      relSlash,
+					Line:      i + 1,
+					Text:      trimSnippet(line, maxSnippetRunes),
+					Before:    before,
+					After:     after,
+				})
+				if len(matches) >= limit {
+					return errLimitReached
 				}
 			}
 			return nil
@@ -217,6 +363,15 @@ func SearchRepos(ctx context.Context, targets []RepoTarget, query string, limit 
 	}
 
 	return matches, ctx.Err()
+}
+
+func splitLinesNoCR(data []byte) []string {
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	text = strings.TrimSuffix(text, "\n")
+	if text == "" {
+		return nil
+	}
+	return strings.Split(text, "\n")
 }
 
 // ScanTodos recursively scans all target repositories for TODO, FIXME, HACK, and BUG comment markers.
@@ -241,7 +396,7 @@ func ScanTodos(ctx context.Context, targets []RepoTarget, limit int) ([]TodoItem
 			break
 		}
 
-		err := walkRepoTextFiles(ctx, target.RepoPath, func(relSlash string, data []byte) error {
+		err := walkRepoTextFiles(ctx, target.RepoPath, nil, func(relSlash string, data []byte) error {
 			lineNum := 0
 			for len(data) > 0 {
 				lineNum++
@@ -290,6 +445,15 @@ func ScanTodos(ctx context.Context, targets []RepoTarget, limit int) ([]TodoItem
 // PreviewFile safely resolves relPath strictly inside repoPath and returns a bounded text preview.
 // Path traversal attempts and protected paths (.git/, .env, secrets) are strictly rejected.
 func PreviewFile(repoPath, layerID, relPath string, maxLines int) (FilePreview, error) {
+	return PreviewFileWithOptions(repoPath, layerID, relPath, PreviewOptions{
+		StartLine: 1,
+		MaxLines:  maxLines,
+	})
+}
+
+// PreviewFileWithOptions safely resolves relPath strictly inside repoPath and returns a bounded,
+// line-paginated text preview starting at opts.StartLine (1-indexed).
+func PreviewFileWithOptions(repoPath, layerID, relPath string, opts PreviewOptions) (FilePreview, error) {
 	repoPath = strings.TrimSpace(repoPath)
 	relPath = strings.TrimSpace(relPath)
 	if repoPath == "" {
@@ -368,6 +532,11 @@ func PreviewFile(repoPath, layerID, relPath string, maxLines int) (FilePreview, 
 		return FilePreview{}, errors.New("path is not a regular file")
 	}
 
+	startLine := opts.StartLine
+	if startLine <= 0 {
+		startLine = 1
+	}
+	maxLines := opts.MaxLines
 	if maxLines <= 0 {
 		maxLines = defaultPreviewMaxLines
 	}
@@ -381,52 +550,333 @@ func PreviewFile(repoPath, layerID, relPath string, maxLines int) (FilePreview, 
 	}
 	defer f.Close()
 
-	buf, err := io.ReadAll(io.LimitReader(f, maxPreviewBytes+1))
-	if err != nil {
-		return FilePreview{}, err
+	// Fast path for StartLine == 1 preserves exact 64 KiB cap semantics for huge single-line files.
+	if startLine == 1 {
+		buf, err := io.ReadAll(io.LimitReader(f, maxPreviewBytes+1))
+		if err != nil {
+			return FilePreview{}, err
+		}
+
+		truncated := false
+		if len(buf) > maxPreviewBytes {
+			truncated = true
+			buf = trimValidUTF8(buf[:maxPreviewBytes])
+		}
+
+		if isBinaryContent(buf) {
+			return FilePreview{}, ErrBinaryFile
+		}
+
+		if len(buf) == 0 {
+			return FilePreview{
+				LayerID:   layerID,
+				File:      cleanSlash,
+				Content:   "",
+				Lines:     0,
+				StartLine: 1,
+				Truncated: false,
+			}, nil
+		}
+
+		text := strings.ReplaceAll(string(buf), "\r\n", "\n")
+		if !truncated && strings.HasSuffix(text, "\n") {
+			text = strings.TrimSuffix(text, "\n")
+		}
+
+		lines := strings.Split(text, "\n")
+		totalLines := 0
+		if !truncated {
+			totalLines = len(lines)
+		}
+		if len(lines) > maxLines {
+			lines = lines[:maxLines]
+			truncated = true
+		}
+
+		return FilePreview{
+			LayerID:    layerID,
+			File:       cleanSlash,
+			Content:    strings.Join(lines, "\n"),
+			Lines:      len(lines),
+			StartLine:  1,
+			TotalLines: totalLines,
+			Truncated:  truncated,
+		}, nil
 	}
 
-	truncated := false
-	if len(buf) > maxPreviewBytes {
-		truncated = true
-		buf = trimValidUTF8(buf[:maxPreviewBytes])
+	// Paginated streaming path for StartLine > 1.
+	sniffBuf := make([]byte, binarySniffBytes)
+	sniffN, sniffErr := io.ReadFull(f, sniffBuf)
+	if sniffErr != nil && !errors.Is(sniffErr, io.EOF) && !errors.Is(sniffErr, io.ErrUnexpectedEOF) {
+		return FilePreview{}, sniffErr
 	}
-
-	if isBinaryContent(buf) {
-		return FilePreview{}, ErrBinaryFile
-	}
-
-	if len(buf) == 0 {
+	if sniffN == 0 {
 		return FilePreview{
 			LayerID:   layerID,
 			File:      cleanSlash,
 			Content:   "",
 			Lines:     0,
+			StartLine: startLine,
 			Truncated: false,
 		}, nil
 	}
-
-	text := strings.ReplaceAll(string(buf), "\r\n", "\n")
-	if !truncated && strings.HasSuffix(text, "\n") {
-		text = strings.TrimSuffix(text, "\n")
+	if isBinaryContent(sniffBuf[:sniffN]) {
+		return FilePreview{}, ErrBinaryFile
 	}
 
-	lines := strings.Split(text, "\n")
-	if len(lines) > maxLines {
-		lines = lines[:maxLines]
-		truncated = true
+	combined := io.MultiReader(bytes.NewReader(sniffBuf[:sniffN]), io.LimitReader(f, maxPaginationScanBytes-int64(sniffN)))
+	reader := bufio.NewReaderSize(combined, 32*1024)
+
+	var collected []string
+	collectedBytes := 0
+	lineNum := 0
+	truncated := false
+
+	for {
+		rawLine, readErr := reader.ReadBytes('\n')
+		if len(rawLine) == 0 && errors.Is(readErr, io.EOF) {
+			break
+		}
+		lineNum++
+		if lineNum >= startLine {
+			if len(collected) >= maxLines {
+				truncated = true
+				break
+			}
+			clean := strings.TrimSuffix(strings.TrimSuffix(string(rawLine), "\n"), "\r")
+			addBytes := len(clean)
+			if len(collected) > 0 {
+				addBytes++ // newline separator
+			}
+			if collectedBytes+addBytes > maxPreviewBytes {
+				remaining := maxPreviewBytes - collectedBytes
+				if len(collected) > 0 {
+					remaining--
+				}
+				if remaining > 0 {
+					collected = append(collected, string(trimValidUTF8([]byte(clean[:remaining]))))
+				}
+				truncated = true
+				break
+			}
+			collected = append(collected, clean)
+			collectedBytes += addBytes
+		}
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				return FilePreview{}, readErr
+			}
+			break
+		}
 	}
 
 	return FilePreview{
 		LayerID:   layerID,
 		File:      cleanSlash,
-		Content:   strings.Join(lines, "\n"),
-		Lines:     len(lines),
+		Content:   strings.Join(collected, "\n"),
+		Lines:     len(collected),
+		StartLine: startLine,
 		Truncated: truncated,
 	}, nil
 }
 
-func walkRepoTextFiles(ctx context.Context, repoPath string, fn func(relSlash string, data []byte) error) error {
+// --- .gitignore / .agentignore & PathGlob Matching ---
+
+type ignoreRule struct {
+	baseDir  string // slash-separated relative dir containing the ignore file ("" for root)
+	negated  bool
+	dirOnly  bool
+	anchored bool
+	re       *regexp.Regexp
+}
+
+type ignoreMatcher struct {
+	rules []ignoreRule
+}
+
+func loadIgnoreMatcher(repoRoot string) *ignoreMatcher {
+	m := &ignoreMatcher{}
+	m.loadFile(filepath.Join(repoRoot, ".gitignore"), "")
+	m.loadFile(filepath.Join(repoRoot, ".agentignore"), "")
+	return m
+}
+
+func (m *ignoreMatcher) loadFile(filePath, baseDir string) {
+	raw, err := os.ReadFile(filePath)
+	if err != nil {
+		return
+	}
+	for _, rawLine := range strings.Split(string(raw), "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		negated := false
+		if strings.HasPrefix(trimmed, "!") {
+			negated = true
+			trimmed = strings.TrimSpace(trimmed[1:])
+			if trimmed == "" {
+				continue
+			}
+		}
+		dirOnly := false
+		if strings.HasSuffix(trimmed, "/") {
+			dirOnly = true
+			trimmed = strings.TrimSuffix(trimmed, "/")
+			if trimmed == "" {
+				continue
+			}
+		}
+		anchored := false
+		if strings.HasPrefix(trimmed, "/") {
+			anchored = true
+			trimmed = strings.TrimPrefix(trimmed, "/")
+		} else if strings.Contains(trimmed, "/") {
+			anchored = true
+		}
+		trimmed = strings.TrimPrefix(trimmed, "./")
+		if trimmed == "" {
+			continue
+		}
+		re := compileGlobRegex(trimmed)
+		if re == nil {
+			continue
+		}
+		m.rules = append(m.rules, ignoreRule{
+			baseDir:  baseDir,
+			negated:  negated,
+			dirOnly:  dirOnly,
+			anchored: anchored,
+			re:       re,
+		})
+	}
+}
+
+func (m *ignoreMatcher) match(relSlash string, isDir bool) bool {
+	if m == nil || len(m.rules) == 0 {
+		return false
+	}
+	ignored := false
+	base := path.Base(relSlash)
+	for _, r := range m.rules {
+		if r.dirOnly && !isDir {
+			// Also match files inside an ignored directory if the directory itself wasn't pruned.
+			if r.baseDir != "" && !strings.HasPrefix(relSlash, r.baseDir+"/") {
+				continue
+			}
+			relFromBase := relSlash
+			if r.baseDir != "" {
+				relFromBase = strings.TrimPrefix(relSlash, r.baseDir+"/")
+			}
+			matchedAncestor := false
+			parts := strings.Split(relFromBase, "/")
+			for i := 0; i < len(parts)-1; i++ {
+				cand := parts[i]
+				if r.anchored {
+					cand = strings.Join(parts[:i+1], "/")
+				}
+				if r.re.MatchString(cand) {
+					matchedAncestor = true
+					break
+				}
+			}
+			if matchedAncestor {
+				ignored = !r.negated
+			}
+			continue
+		}
+
+		relFromBase := relSlash
+		if r.baseDir != "" {
+			if !strings.HasPrefix(relSlash, r.baseDir+"/") {
+				continue
+			}
+			relFromBase = strings.TrimPrefix(relSlash, r.baseDir+"/")
+		}
+
+		var target string
+		if r.anchored {
+			target = relFromBase
+		} else {
+			target = base
+		}
+		if r.re.MatchString(target) {
+			ignored = !r.negated
+		}
+	}
+	return ignored
+}
+
+type globMatcher struct {
+	hasSlash bool
+	re       *regexp.Regexp
+}
+
+func compileGlobMatcher(pattern string) *globMatcher {
+	p := strings.TrimSpace(strings.ReplaceAll(pattern, "\\", "/"))
+	p = strings.TrimPrefix(p, "./")
+	p = strings.TrimPrefix(p, "/")
+	if p == "" {
+		return nil
+	}
+	re := compileGlobRegex(p)
+	if re == nil {
+		return nil
+	}
+	return &globMatcher{
+		hasSlash: strings.Contains(p, "/"),
+		re:       re,
+	}
+}
+
+func (g *globMatcher) Match(relSlash string) bool {
+	if g == nil || g.re == nil {
+		return true
+	}
+	if g.hasSlash {
+		return g.re.MatchString(relSlash)
+	}
+	return g.re.MatchString(path.Base(relSlash)) || g.re.MatchString(relSlash)
+}
+
+// compileGlobRegex converts a gitignore/file glob supporting *, ?, and ** into an anchored regexp.
+func compileGlobRegex(glob string) *regexp.Regexp {
+	var b strings.Builder
+	b.WriteString("^")
+	for i := 0; i < len(glob); i++ {
+		c := glob[i]
+		switch c {
+		case '*':
+			if i+1 < len(glob) && glob[i+1] == '*' {
+				if i+2 < len(glob) && glob[i+2] == '/' {
+					b.WriteString("(?:.*/)?")
+					i += 2
+				} else {
+					b.WriteString(".*")
+					i++
+				}
+			} else {
+				b.WriteString("[^/]*")
+			}
+		case '?':
+			b.WriteString("[^/]")
+		case '.', '+', '(', ')', '|', '^', '$', '{', '}', '\\', '[', ']':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	b.WriteString("$")
+	re, err := regexp.Compile(b.String())
+	if err != nil {
+		return nil
+	}
+	return re
+}
+
+func walkRepoTextFiles(ctx context.Context, repoPath string, pathFilter *globMatcher, fn func(relSlash string, data []byte) error) error {
 	repoPath = strings.TrimSpace(repoPath)
 	if repoPath == "" {
 		return nil
@@ -440,14 +890,16 @@ func walkRepoTextFiles(ctx context.Context, repoPath string, fn func(relSlash st
 		return nil
 	}
 
-	return filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
+	ignore := loadIgnoreMatcher(absRoot)
+
+	return filepath.WalkDir(absRoot, func(p string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if walkErr != nil {
 			return nil
 		}
-		if path == absRoot {
+		if p == absRoot {
 			return nil
 		}
 
@@ -459,7 +911,7 @@ func walkRepoTextFiles(ctx context.Context, repoPath string, fn func(relSlash st
 			return nil
 		}
 
-		rel, err := filepath.Rel(absRoot, path)
+		rel, err := filepath.Rel(absRoot, p)
 		if err != nil {
 			return nil
 		}
@@ -478,6 +930,21 @@ func walkRepoTextFiles(ctx context.Context, repoPath string, fn func(relSlash st
 			if skipDirs[nameLower] {
 				return filepath.SkipDir
 			}
+			if ignore.match(relSlash, true) {
+				return filepath.SkipDir
+			}
+			// Load nested .gitignore if present inside this directory.
+			ignore.loadFile(filepath.Join(p, ".gitignore"), relSlash)
+			return nil
+		}
+
+		if isSkippedGeneratedFile(nameLower) {
+			return nil
+		}
+		if ignore.match(relSlash, false) {
+			return nil
+		}
+		if pathFilter != nil && !pathFilter.Match(relSlash) {
 			return nil
 		}
 
@@ -493,7 +960,7 @@ func walkRepoTextFiles(ctx context.Context, repoPath string, fn func(relSlash st
 			return nil
 		}
 
-		data, err := os.ReadFile(path)
+		data, err := os.ReadFile(p)
 		if err != nil || len(data) == 0 {
 			return nil
 		}

@@ -2,10 +2,12 @@ package quality
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
@@ -358,3 +360,186 @@ func TestRunWorkspace_LayerFilterAndOutputTruncation(t *testing.T) {
 		t.Fatalf("unexpected root fallback report: %+v", repRoot)
 	}
 }
+
+func TestDetectChecks_LockfilesPythonNestedAndCustomConfig(t *testing.T) {
+	t.Run("pnpm lockfile", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n")
+		writeFile(t, filepath.Join(dir, "package.json"), `{"scripts":{"build":"vite build","lint":"eslint .","test":"vitest"}}`)
+		_, checks := DetectChecks(dir, "")
+		if len(checks) != 3 || checks[0].Command != "pnpm run build" || checks[1].Command != "pnpm run lint" || checks[2].Command != "pnpm run test" {
+			t.Fatalf("unexpected pnpm checks: %+v", checks)
+		}
+	})
+
+	t.Run("yarn lockfile", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "yarn.lock"), "# yarn lockfile v1\n")
+		writeFile(t, filepath.Join(dir, "package.json"), `{"scripts":{"test":"jest"}}`)
+		_, checks := DetectChecks(dir, "")
+		if len(checks) != 1 || checks[0].Command != "yarn run test" {
+			t.Fatalf("unexpected yarn checks: %+v", checks)
+		}
+	})
+
+	t.Run("bun lockfile", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "bun.lock"), "{}\n")
+		writeFile(t, filepath.Join(dir, "package.json"), `{"scripts":{"test":"bun test"}}`)
+		_, checks := DetectChecks(dir, "")
+		if len(checks) != 1 || checks[0].Command != "bun run test" {
+			t.Fatalf("unexpected bun checks: %+v", checks)
+		}
+	})
+
+	t.Run("Python .venv pytest and ruff", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "pyproject.toml"), "[project]\nname = \"svc\"\n[tool.ruff]\nline-length = 100\n")
+		writeFile(t, filepath.Join(dir, ".venv", "bin", "pytest"), "#!/bin/sh\n")
+		writeFile(t, filepath.Join(dir, ".venv", "bin", "ruff"), "#!/bin/sh\n")
+		stack, checks := DetectChecks(dir, "")
+		if stack != "Python" || len(checks) != 2 {
+			t.Fatalf("unexpected venv python detection: stack=%q checks=%+v", stack, checks)
+		}
+		if checks[0].Command != ".venv/bin/ruff check ." || checks[1].Command != ".venv/bin/pytest" {
+			t.Fatalf("unexpected venv python commands: %+v", checks)
+		}
+	})
+
+	t.Run("Python uv and poetry", func(t *testing.T) {
+		uvDir := t.TempDir()
+		writeFile(t, filepath.Join(uvDir, "pyproject.toml"), "[project]\nname = \"uv-app\"\n[tool.ruff]\n")
+		writeFile(t, filepath.Join(uvDir, "uv.lock"), "version = 1\n")
+		_, uvChecks := DetectChecks(uvDir, "")
+		if len(uvChecks) != 2 || uvChecks[0].Command != "uv run ruff check ." || uvChecks[1].Command != "uv run pytest" {
+			t.Fatalf("unexpected uv checks: %+v", uvChecks)
+		}
+
+		poetryDir := t.TempDir()
+		writeFile(t, filepath.Join(poetryDir, "pyproject.toml"), "[tool.poetry]\nname = \"poetry-app\"\n")
+		writeFile(t, filepath.Join(poetryDir, "poetry.lock"), "")
+		_, poetryChecks := DetectChecks(poetryDir, "")
+		if len(poetryChecks) != 1 || poetryChecks[0].Command != "poetry run pytest" {
+			t.Fatalf("unexpected poetry checks: %+v", poetryChecks)
+		}
+	})
+
+	t.Run("Nested frontend, web, and apps/* without go.mod", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n")
+		writeFile(t, filepath.Join(dir, "frontend", "package.json"), `{"scripts":{"build":"vite build"}}`)
+		writeFile(t, filepath.Join(dir, "web", "package.json"), `{"scripts":{"lint":"eslint ."}}`)
+		writeFile(t, filepath.Join(dir, "apps", "admin", "package.json"), `{"scripts":{"test":"vitest"}}`)
+
+		stack, checks := DetectChecks(dir, "")
+		if stack != "Node/TS" || len(checks) != 3 {
+			t.Fatalf("expected 3 nested JS checks without go.mod, got stack=%q checks=%+v", stack, checks)
+		}
+		if checks[0].Command != "cd frontend && pnpm run build" ||
+			checks[1].Command != "cd web && pnpm run lint" ||
+			checks[2].Command != "cd apps/admin && pnpm run test" {
+			t.Fatalf("unexpected nested checks: %+v", checks)
+		}
+	})
+
+	t.Run("Custom .agent/quality.json merge and override", func(t *testing.T) {
+		mergeDir := t.TempDir()
+		writeFile(t, filepath.Join(mergeDir, "go.mod"), "module example.com/m\n")
+		writeFile(t, filepath.Join(mergeDir, ".agent", "quality.json"), `{
+			"mode": "merge",
+			"checks": [
+				{"name": "Security Audit", "command": "govulncheck ./..."}
+			]
+		}`)
+		stackM, checksM := DetectChecks(mergeDir, "")
+		if stackM != "Go" || len(checksM) != 3 || checksM[2].Command != "govulncheck ./..." {
+			t.Fatalf("unexpected merge checks: stack=%q checks=%+v", stackM, checksM)
+		}
+
+		overrideDir := t.TempDir()
+		writeFile(t, filepath.Join(overrideDir, "go.mod"), "module example.com/o\n")
+		writeFile(t, filepath.Join(overrideDir, ".agent", "quality.json"), `{
+			"mode": "override",
+			"stack": "Custom Go",
+			"checks": [
+				{"name": "Fast Unit Tests", "command": "go test -short ./..."}
+			]
+		}`)
+		stackO, checksO := DetectChecks(overrideDir, "")
+		if stackO != "Custom Go" || len(checksO) != 1 || checksO[0].Command != "go test -short ./..." {
+			t.Fatalf("unexpected override checks: stack=%q checks=%+v", stackO, checksO)
+		}
+	})
+}
+
+func TestRunWorkspace_CIEnvCanceledAndProcessGroupKill(t *testing.T) {
+	t.Run("CI=true is injected into check env", func(t *testing.T) {
+		repo := t.TempDir()
+		ws := config.Workspace{
+			ID:   "ws-ci-env",
+			Name: "CI Env Test",
+			Path: repo,
+			Layers: []config.LayerConfig{
+				{ID: "app", Name: "App", Path: repo, PostHook: `echo "CI=$CI"`},
+			},
+		}
+		rep, err := RunWorkspace(context.Background(), "", ws, "")
+		if err != nil {
+			t.Fatalf("RunWorkspace: %v", err)
+		}
+		if !rep.Passed || len(rep.Checks) != 1 || !strings.Contains(rep.Checks[0].Output, "CI=true") {
+			t.Fatalf("expected CI=true in output, got %+v", rep)
+		}
+	})
+
+	t.Run("Pre-canceled context returns Passed=false and error", func(t *testing.T) {
+		repo := t.TempDir()
+		ws := config.Workspace{
+			ID:   "ws-cancel",
+			Name: "Cancel Test",
+			Path: repo,
+			Layers: []config.LayerConfig{
+				{ID: "app", Name: "App", Path: repo, PostHook: "echo should-not-run"},
+			},
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		rep, err := RunWorkspace(ctx, "", ws, "")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled error, got %v", err)
+		}
+		if rep == nil || rep.Passed || !rep.Canceled {
+			t.Fatalf("canceled run MUST report Passed=false and Canceled=true, got %+v", rep)
+		}
+	})
+
+	t.Run("Process group kill terminates backgrounded child on timeout", func(t *testing.T) {
+		origTimeout := checkTimeout
+		checkTimeout = 250 * time.Millisecond
+		defer func() { checkTimeout = origTimeout }()
+
+		repo := t.TempDir()
+		ws := config.Workspace{
+			ID:   "ws-pgid-kill",
+			Name: "PGID Kill",
+			Path: repo,
+			Layers: []config.LayerConfig{
+				{ID: "app", Name: "App", Path: repo, PostHook: "sh -c 'sleep 30 & wait'"},
+			},
+		}
+		start := time.Now()
+		rep, err := RunWorkspace(context.Background(), "", ws, "")
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("RunWorkspace unexpected top-level err: %v", err)
+		}
+		if rep.Passed || len(rep.Checks) != 1 || rep.Checks[0].ExitCode != 124 {
+			t.Fatalf("expected timed-out check with exitCode 124, got %+v", rep)
+		}
+		if elapsed > 4*time.Second {
+			t.Fatalf("process group kill took too long (%s); child process may have lingered", elapsed)
+		}
+	})
+}
+

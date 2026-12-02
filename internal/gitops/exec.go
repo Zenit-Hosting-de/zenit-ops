@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -416,21 +417,70 @@ func RunGit(ctx context.Context, opts RunOptions, args ...string) (RunResult, er
 	}
 
 	if err != nil {
+		subcmd := safeGitSubcmd(args, opts.RedactSecrets...)
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) && timeout > 0 {
-			return res, fmt.Errorf("git %s: Zeitüberschreitung nach %s: %w", safeGitSubcmd(args), timeout, runCtx.Err())
+			return res, fmt.Errorf("git %s: Zeitüberschreitung nach %s: %w", subcmd, timeout, runCtx.Err())
 		}
 		combined := res.Combined()
-		return res, fmt.Errorf("git %s: %w (%s)", safeGitSubcmd(args), err, combined)
+		return res, fmt.Errorf("git %s: %w (%s)", subcmd, err, combined)
 	}
 	return res, nil
 }
 
-// safeGitSubcmd returns a concise redacted label for error messages.
-func safeGitSubcmd(args []string) string {
+var (
+	gitEmbeddedURLRe  = regexp.MustCompile(`(?i)\b(?:https?|ssh|git)://[^\s'"<>]+`)
+	gitAuthHeaderRe   = regexp.MustCompile(`(?i)(authorization\s*:\s*)(?:basic|bearer|token)\s+[^\s'"]+`)
+)
+
+// safeGitSubcmd returns a concise sanitized & redacted label for error messages,
+// stripping embedded URL credentials, sensitive config/header values, and explicit secrets.
+func safeGitSubcmd(args []string, secrets ...string) string {
 	if len(args) == 0 {
 		return ""
 	}
-	return strings.Join(args, " ")
+	sanitized := make([]string, len(args))
+	for i, arg := range args {
+		sanitized[i] = sanitizeGitArg(arg, secrets)
+	}
+	return redactSecrets(strings.Join(sanitized, " "), secrets)
+}
+
+func sanitizeGitArg(arg string, secrets []string) string {
+	if arg == "" {
+		return ""
+	}
+
+	out := arg
+
+	// Redact sensitive key=value config pairs (e.g. http.extraHeader=..., credential.helper=...).
+	if k, v, hasEq := strings.Cut(out, "="); hasEq {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if strings.Contains(lk, "extraheader") ||
+			strings.Contains(lk, "authorization") ||
+			strings.Contains(lk, "password") ||
+			strings.Contains(lk, "token") ||
+			strings.Contains(lk, "secret") {
+			out = k + "=***"
+		} else if strings.Contains(v, "://") || (strings.Contains(v, "@") && strings.Contains(v, ":")) {
+			out = k + "=" + SanitizeURL(v)
+		}
+	} else if strings.Contains(out, "://") || (strings.Contains(out, "@") && strings.Contains(out, ":")) {
+		out = SanitizeURL(out)
+	}
+
+	// Scrub any remaining embedded URLs with credentials inside free-form arguments.
+	if strings.Contains(out, "://") {
+		out = gitEmbeddedURLRe.ReplaceAllStringFunc(out, func(raw string) string {
+			return SanitizeURL(raw)
+		})
+	}
+
+	// Scrub inline HTTP Authorization headers if passed inside an argument.
+	if strings.Contains(strings.ToLower(out), "authorization") {
+		out = gitAuthHeaderRe.ReplaceAllString(out, "${1}***")
+	}
+
+	return redactSecrets(out, secrets)
 }
 
 func redactSecrets(text string, secrets []string) string {

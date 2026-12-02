@@ -135,6 +135,17 @@ const pageAuditJS = `(() => {
 		return false;
 	};
 
+	const isHidden = (el) => {
+		let cur = el;
+		while (cur && cur.nodeType === 1) {
+			if (cur.hasAttribute('hidden') || cur.getAttribute('aria-hidden') === 'true') return true;
+			const st = window.getComputedStyle(cur);
+			if (st && (st.display === 'none' || st.visibility === 'hidden')) return true;
+			cur = cur.parentElement;
+		}
+		return false;
+	};
+
 	const hasAccessibleName = (el) => {
 		if (norm(el.getAttribute('aria-label')) !== '') return true;
 		if (getLabelledByText(el) !== '') return true;
@@ -155,7 +166,6 @@ const pageAuditJS = `(() => {
 			return false;
 		}
 
-		if (norm(el.getAttribute('placeholder')) !== '') return true;
 		if (tag === 'input' && (el.getAttribute('type') || '').toLowerCase() === 'image' && norm(el.getAttribute('alt')) !== '') {
 			return true;
 		}
@@ -233,13 +243,16 @@ const pageAuditJS = `(() => {
 		prevLevel = level;
 	}
 
-	// Images without non-empty alt
+	// Visible images without non-empty alt
 	const images = document.querySelectorAll('img');
 	let missingAltImages = 0;
 	let firstMissingAltSelector = '';
 	for (const img of images) {
+		if (isHidden(img)) {
+			continue;
+		}
 		const role = norm(img.getAttribute('role')).toLowerCase();
-		if (img.getAttribute('aria-hidden') === 'true' || role === 'presentation' || role === 'none') {
+		if (role === 'presentation' || role === 'none') {
 			continue;
 		}
 		if (!img.hasAttribute('alt') || norm(img.getAttribute('alt')) === '') {
@@ -250,11 +263,14 @@ const pageAuditJS = `(() => {
 		}
 	}
 
-	// Interactive controls without accessible name
+	// Visible interactive controls without accessible name
 	const controls = document.querySelectorAll('button, input, select, textarea');
 	let unlabeledControls = 0;
 	let firstUnlabeledControlSelector = '';
 	for (const ctrl of controls) {
+		if (isHidden(ctrl)) {
+			continue;
+		}
 		const tag = ctrl.tagName.toLowerCase();
 		if (tag === 'input') {
 			const inputType = norm(ctrl.getAttribute('type')).toLowerCase();
@@ -323,6 +339,9 @@ func (m *Manager) AuditPage(ctx context.Context, targetURL string) (PageAuditRep
 		return PageAuditReport{}, errors.New("browser manager is nil")
 	}
 
+	m.runMu.Lock()
+	defer m.runMu.Unlock()
+
 	startedAt := time.Now()
 	trimmedURL := strings.TrimSpace(targetURL)
 	if trimmedURL != "" {
@@ -367,6 +386,8 @@ func (m *Manager) AuditPage(ctx context.Context, targetURL string) (PageAuditRep
 		m.title = raw.Title
 		m.stateMu.Unlock()
 	}
+
+	m.waitPendingErrorBodies(ctx, 500*time.Millisecond)
 
 	consoleErrs := make([]ConsoleEntry, 0)
 	for _, entry := range m.ConsoleLogs() {
@@ -481,7 +502,7 @@ func evaluatePageAudit(
 			Category: "a11y",
 			Severity: "critical",
 			Title:    fmt.Sprintf("Interaktive Elemente ohne zugänglichen Namen (%d)", raw.UnlabeledControls),
-			Detail:   fmt.Sprintf("%d Bedienelemente (button, input, select, textarea) besitzen weder sichtbaren Text noch aria-label, aria-labelledby, title, placeholder oder ein verknüpftes <label>.", raw.UnlabeledControls),
+			Detail:   fmt.Sprintf("%d Bedienelemente (button, input, select, textarea) besitzen weder sichtbaren Text noch aria-label, aria-labelledby, title oder ein verknüpftes <label>.", raw.UnlabeledControls),
 			Selector: raw.FirstUnlabeledControlSel,
 			Count:    raw.UnlabeledControls,
 		})

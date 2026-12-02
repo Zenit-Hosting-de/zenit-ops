@@ -2,6 +2,7 @@ package sshclient
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -13,12 +14,16 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
@@ -193,11 +198,15 @@ func (s *Store) UpdateHost(id string, patch Host) (Host, error) {
 			if v := strings.TrimSpace(patch.User); v != "" {
 				s.hosts[i].User = v
 			}
-			s.hosts[i].KeyID = strings.TrimSpace(patch.KeyID)
+			if v := strings.TrimSpace(patch.KeyID); v != "" {
+				s.hosts[i].KeyID = v
+			}
 			if v := strings.TrimSpace(patch.KeyPath); v != "" {
 				s.hosts[i].KeyPath = v
 			}
-			s.hosts[i].Description = strings.TrimSpace(patch.Description)
+			if v := strings.TrimSpace(patch.Description); v != "" {
+				s.hosts[i].Description = v
+			}
 			if patch.GroupIDs != nil {
 				want := make(map[string]bool)
 				for _, gid := range uniqueClean(patch.GroupIDs) {
@@ -229,6 +238,21 @@ func (s *Store) UpdateHost(id string, patch Host) (Host, error) {
 	return Host{}, errors.New("ssh host not found")
 }
 
+// ResetHostKey clears the pinned TOFU host key and fingerprint for hostID so the next
+// connection can re-pin a legitimately rotated host key (e.g. after a server rebuild).
+func (s *Store) ResetHostKey(hostID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.hosts {
+		if s.hosts[i].ID == hostID {
+			s.hosts[i].HostKey = ""
+			s.hosts[i].HostKeyFingerprint = ""
+			return s.saveLocked()
+		}
+	}
+	return errors.New("ssh host not found")
+}
+
 // Delete removes a host by ID and removes it from all SSH groups.
 func (s *Store) Delete(id string) error {
 	s.mu.Lock()
@@ -254,10 +278,78 @@ func (s *Store) Delete(id string) error {
 
 // TerminalMessage is the JSON wire protocol for GET /api/ssh/{hostId}/ws.
 type TerminalMessage struct {
-	Type string `json:"type"` // input, output, status, error, resize
-	Data string `json:"data,omitempty"`
-	Cols int    `json:"cols,omitempty"`
-	Rows int    `json:"rows,omitempty"`
+	Type     string `json:"type"` // input, output, status, error, resize, exit
+	Data     string `json:"data,omitempty"`
+	Cols     int    `json:"cols,omitempty"`
+	Rows     int    `json:"rows,omitempty"`
+	ExitCode *int   `json:"exitCode,omitempty"`
+}
+
+var sshKeepaliveInterval = 25 * time.Second
+
+const (
+	defaultPTYCols = 120
+	defaultPTYRows = 30
+	minPTYCols     = 10
+	maxPTYCols     = 500
+	minPTYRows     = 5
+	maxPTYRows     = 200
+)
+
+func parseTerminalSize(r *http.Request) (cols, rows int) {
+	cols, rows = defaultPTYCols, defaultPTYRows
+	if r == nil || r.URL == nil {
+		return cols, rows
+	}
+	q := r.URL.Query()
+	if rawCols := strings.TrimSpace(q.Get("cols")); rawCols != "" {
+		if v, err := strconv.Atoi(rawCols); err == nil && v > 0 {
+			cols = clampInt(v, minPTYCols, maxPTYCols)
+		}
+	}
+	if rawRows := strings.TrimSpace(q.Get("rows")); rawRows != "" {
+		if v, err := strconv.Atoi(rawRows); err == nil && v > 0 {
+			rows = clampInt(v, minPTYRows, maxPTYRows)
+		}
+	}
+	return cols, rows
+}
+
+func clampInt(v, minVal, maxVal int) int {
+	if v < minVal {
+		return minVal
+	}
+	if v > maxVal {
+		return maxVal
+	}
+	return v
+}
+
+// splitValidUTF8Prefix splits data into a valid prefix safe to convert to string and
+// up to 3 trailing bytes of an incomplete multi-byte UTF-8 sequence to carry over to the next read.
+func splitValidUTF8Prefix(data []byte) (valid []byte, pending []byte) {
+	n := len(data)
+	if n == 0 {
+		return nil, nil
+	}
+	// Fast path: trailing ASCII byte is always a complete 1-byte UTF-8 rune.
+	if data[n-1] < utf8.RuneSelf {
+		return data, nil
+	}
+	// Walk back at most utf8.UTFMax-1 (3) bytes to locate the start of the last rune.
+	limit := n - (utf8.UTFMax - 1)
+	if limit < 0 {
+		limit = 0
+	}
+	for i := n - 1; i >= limit; i-- {
+		if utf8.RuneStart(data[i]) {
+			if !utf8.FullRune(data[i:]) {
+				return data[:i], data[i:]
+			}
+			return data, nil
+		}
+	}
+	return data, nil
 }
 
 var wsUpgrader = websocket.Upgrader{
@@ -320,13 +412,16 @@ func isWSLoopbackHost(host string) bool {
 }
 
 // HandleTerminalWS establishes a WebSocket bridge to an interactive SSH PTY session
-// using key-based authentication (never plaintext passwords).
+// using key-based authentication (never plaintext passwords), with SSH_AUTH_SOCK fallback,
+// UTF-8 chunk buffering, keepalives, initial PTY sizing, and clean exit propagation.
 func (s *Store) HandleTerminalWS(w http.ResponseWriter, r *http.Request, hostID string) {
 	host, ok := s.Get(hostID)
 	if !ok {
 		http.Error(w, "SSH host not found", http.StatusNotFound)
 		return
 	}
+
+	cols, rows := parseTerminalSize(r)
 
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -335,38 +430,36 @@ func (s *Store) HandleTerminalWS(w http.ResponseWriter, r *http.Request, hostID 
 	defer conn.Close()
 
 	var writeMu sync.Mutex
+	var wsClosed atomic.Bool
 	sendMsg := func(msg TerminalMessage) {
 		writeMu.Lock()
 		defer writeMu.Unlock()
+		if wsClosed.Load() {
+			return
+		}
 		_ = conn.WriteJSON(msg)
 	}
+	sendClose := func(reason string) {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if wsClosed.Swap(true) {
+			return
+		}
+		_ = conn.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseNormalClosure, reason),
+			time.Now().Add(2*time.Second),
+		)
+	}
 
-	effectiveKeyPath, keyLabel := s.ResolveHostKeyPath(host)
+	_, keyLabel := s.ResolveHostKeyPath(host)
 	sendMsg(TerminalMessage{
 		Type: "status",
 		Data: fmt.Sprintf("Verbinde mit %s@%s:%d (Key: %s)...", host.User, host.Host, host.Port, keyLabel),
 	})
 
-	signer, err := loadPrivateKey(effectiveKeyPath)
-	if err != nil {
-		sendMsg(TerminalMessage{
-			Type: "error",
-			Data: fmt.Sprintf("SSH-Key konnte nicht geladen werden (%s): %v", effectiveKeyPath, err),
-		})
-		return
-	}
-
-	sshCfg := &ssh.ClientConfig{
-		User: host.User,
-		Auth: []ssh.AuthMethod{
-			ssh.PublicKeys(signer),
-		},
-		HostKeyCallback: s.hostKeyCallback(host),
-		Timeout:         10 * time.Second,
-	}
-
 	addr := net.JoinHostPort(host.Host, fmt.Sprintf("%d", host.Port))
-	client, err := ssh.Dial("tcp", addr, sshCfg)
+	client, err := s.dialHost(r.Context(), host)
 	if err != nil {
 		sendMsg(TerminalMessage{
 			Type: "error",
@@ -388,7 +481,7 @@ func (s *Store) HandleTerminalWS(w http.ResponseWriter, r *http.Request, hostID 
 		ssh.TTY_OP_ISPEED: 14400,
 		ssh.TTY_OP_OSPEED: 14400,
 	}
-	if err := session.RequestPty("xterm-256color", 30, 120, modes); err != nil {
+	if err := session.RequestPty("xterm-256color", rows, cols, modes); err != nil {
 		sendMsg(TerminalMessage{Type: "error", Data: "PTY-Anforderung fehlgeschlagen: " + err.Error()})
 		return
 	}
@@ -419,20 +512,91 @@ func (s *Store) HandleTerminalWS(w http.ResponseWriter, r *http.Request, hostID 
 		Data: fmt.Sprintf("Verbunden mit %s (%s@%s)", host.Name, host.User, addr),
 	})
 
+	sessionCtx, cancelSession := context.WithCancel(r.Context())
+	defer cancelSession()
+
+	var pumpWG sync.WaitGroup
 	pumpOut := func(rd io.Reader) {
-		buf := make([]byte, 4096)
+		defer pumpWG.Done()
+		buf := make([]byte, 4096+utf8.UTFMax)
+		pendingLen := 0
 		for {
-			n, err := rd.Read(buf)
-			if n > 0 {
-				sendMsg(TerminalMessage{Type: "output", Data: string(buf[:n])})
+			n, readErr := rd.Read(buf[pendingLen:])
+			total := pendingLen + n
+			if total > 0 {
+				valid, rem := splitValidUTF8Prefix(buf[:total])
+				if len(valid) > 0 {
+					sendMsg(TerminalMessage{Type: "output", Data: string(valid)})
+				}
+				pendingLen = copy(buf, rem)
 			}
-			if err != nil {
+			if readErr != nil {
+				if pendingLen > 0 {
+					sendMsg(TerminalMessage{Type: "output", Data: string(buf[:pendingLen])})
+				}
 				return
 			}
 		}
 	}
+	pumpWG.Add(2)
 	go pumpOut(stdout)
 	go pumpOut(stderr)
+
+	// Periodic SSH keepalive to detect dead connections and keep NAT/firewall mappings alive.
+	keepaliveDone := make(chan struct{})
+	go func() {
+		defer close(keepaliveDone)
+		interval := sshKeepaliveInterval
+		if interval <= 0 {
+			return
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-sessionCtx.Done():
+				return
+			case <-ticker.C:
+				_, _, kaErr := client.SendRequest("keepalive@openssh.com", true, nil)
+				if kaErr != nil {
+					_ = session.Close()
+					_ = client.Close()
+					return
+				}
+			}
+		}
+	}()
+
+	// Wait for remote shell exit, flush remaining output, notify client, and close WS cleanly.
+	waiterDone := make(chan struct{})
+	go func() {
+		defer close(waiterDone)
+		waitErr := session.Wait()
+		pumpWG.Wait()
+		cancelSession()
+
+		if !wsClosed.Load() {
+			exitCode := 0
+			msgText := "SSH-Sitzung beendet (Exit-Code 0)"
+			if waitErr != nil {
+				var exitErr *ssh.ExitError
+				if errors.As(waitErr, &exitErr) {
+					exitCode = exitErr.ExitStatus()
+					msgText = fmt.Sprintf("SSH-Sitzung beendet (Exit-Code %d)", exitCode)
+				} else {
+					exitCode = 1
+					msgText = fmt.Sprintf("SSH-Sitzung getrennt: %v", waitErr)
+				}
+			}
+			sendMsg(TerminalMessage{
+				Type:     "exit",
+				Data:     msgText,
+				ExitCode: &exitCode,
+			})
+			sendClose("session exited")
+			_ = conn.Close()
+		}
+	}()
 
 	for {
 		var msg TerminalMessage
@@ -442,23 +606,132 @@ func (s *Store) HandleTerminalWS(w http.ResponseWriter, r *http.Request, hostID 
 		switch msg.Type {
 		case "input":
 			if _, err := io.WriteString(stdin, msg.Data); err != nil {
-				return
+				goto cleanup
 			}
 		case "resize":
 			if msg.Cols > 0 && msg.Rows > 0 {
-				_ = session.WindowChange(msg.Rows, msg.Cols)
+				_ = session.WindowChange(
+					clampInt(msg.Rows, minPTYRows, maxPTYRows),
+					clampInt(msg.Cols, minPTYCols, maxPTYCols),
+				)
 			}
 		}
 	}
+
+cleanup:
+	wsClosed.Store(true)
+	cancelSession()
+	_ = stdin.Close()
+	_ = session.Close()
+	_ = client.Close()
+	_ = conn.Close()
+	<-keepaliveDone
+	<-waiterDone
+}
+
+func (s *Store) dialHost(ctx context.Context, host Host) (*ssh.Client, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	keyPath, _ := s.ResolveHostKeyPath(host)
+	authMethods, cleanupAuth, err := loadSSHAuthMethods(keyPath)
+	if err != nil {
+		return nil, fmt.Errorf("SSH-Key konnte nicht geladen werden (%s): %w", keyPath, err)
+	}
+	defer cleanupAuth()
+
+	sshCfg := &ssh.ClientConfig{
+		User:            host.User,
+		Auth:            authMethods,
+		HostKeyCallback: s.hostKeyCallback(host),
+		Timeout:         10 * time.Second,
+	}
+
+	addr := net.JoinHostPort(host.Host, fmt.Sprintf("%d", host.Port))
+	dialer := net.Dialer{Timeout: 10 * time.Second}
+	rawConn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("TCP-Verbindung fehlgeschlagen: %w", err)
+	}
+
+	c, chans, reqs, err := ssh.NewClientConn(rawConn, addr, sshCfg)
+	if err != nil {
+		_ = rawConn.Close()
+		return nil, fmt.Errorf("SSH-Handshake/Auth fehlgeschlagen: %w", err)
+	}
+	return ssh.NewClient(c, chans, reqs), nil
+}
+
+// loadSSHAuthMethods loads key-based SSH auth methods, falling back to SSH_AUTH_SOCK (ssh-agent)
+// so passphrase-protected keys unlocked in ssh-agent work seamlessly without storing passphrases.
+func loadSSHAuthMethods(rawPath string) ([]ssh.AuthMethod, func(), error) {
+	noop := func() {}
+	methods := make([]ssh.AuthMethod, 0, 2)
+
+	signer, keyErr := loadPrivateKey(rawPath)
+	if keyErr == nil {
+		methods = append(methods, ssh.PublicKeys(signer))
+	}
+
+	agentSigners, cleanupAgent := loadAgentSigners(rawPath)
+	if len(agentSigners) > 0 {
+		methods = append(methods, ssh.PublicKeys(agentSigners...))
+	} else {
+		cleanupAgent()
+		cleanupAgent = noop
+	}
+
+	if len(methods) > 0 {
+		return methods, cleanupAgent, nil
+	}
+
+	var passErr *ssh.PassphraseMissingError
+	if errors.As(keyErr, &passErr) {
+		return nil, noop, fmt.Errorf("Passphrase-geschützter SSH-Key erfordert einen entsperrten Key im ssh-agent (SSH_AUTH_SOCK): %w", keyErr)
+	}
+	return nil, noop, keyErr
+}
+
+func loadAgentSigners(rawPath string) ([]ssh.Signer, func()) {
+	noop := func() {}
+	sock := strings.TrimSpace(os.Getenv("SSH_AUTH_SOCK"))
+	if sock == "" {
+		return nil, noop
+	}
+	conn, err := net.DialTimeout("unix", sock, 2*time.Second)
+	if err != nil {
+		return nil, noop
+	}
+	ag := agent.NewClient(conn)
+	signers, err := ag.Signers()
+	if err != nil || len(signers) == 0 {
+		_ = conn.Close()
+		return nil, noop
+	}
+
+	// If a companion .pub file exists for rawPath, prioritize the matching agent key first.
+	expanded := expandKeyPath(rawPath)
+	if pubRaw, pubErr := os.ReadFile(expanded + ".pub"); pubErr == nil {
+		if wantPub, _, _, _, parseErr := ssh.ParseAuthorizedKey(pubRaw); parseErr == nil {
+			wantBytes := wantPub.Marshal()
+			ordered := make([]ssh.Signer, 0, len(signers))
+			rest := make([]ssh.Signer, 0, len(signers))
+			for _, sg := range signers {
+				if bytes.Equal(sg.PublicKey().Marshal(), wantBytes) {
+					ordered = append(ordered, sg)
+				} else {
+					rest = append(rest, sg)
+				}
+			}
+			signers = append(ordered, rest...)
+		}
+	}
+
+	return signers, func() { _ = conn.Close() }
 }
 
 func loadPrivateKey(rawPath string) (ssh.Signer, error) {
-	p := strings.TrimSpace(rawPath)
-	if strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			p = filepath.Join(home, strings.TrimPrefix(p, "~/"))
-		}
-	}
+	p := expandKeyPath(rawPath)
 	keyBytes, err := os.ReadFile(p)
 	if err != nil {
 		return nil, err

@@ -1,17 +1,18 @@
 package envvault
 
 // EnvVarEntry describes a single environment variable across .env.example, .env, process env, and MCP requirements.
-// Raw secret values are NEVER exposed in MaskedValue.
+// Raw secret values are NEVER exposed in MaskedValue or FileValues.
 type EnvVarEntry struct {
-	Key          string   `json:"key"`
-	Status       string   `json:"status"` // "present", "missing", "empty", "process_only", "extra"
-	MaskedValue  string   `json:"maskedValue,omitempty"`
-	IsSecret     bool     `json:"isSecret"`
-	Sources      []string `json:"sources"`      // e.g. [".env.example", "mcp:github", "docker-compose.yml"]
-	DefinedIn    []string `json:"definedIn"`    // e.g. [".env", "process"]
-	DefaultHint  string   `json:"defaultHint,omitempty"`
-	RepoPath     string   `json:"repoPath"`
-	LayerName    string   `json:"layerName,omitempty"`
+	Key         string            `json:"key"`
+	Status      string            `json:"status"` // "present", "missing", "empty", "process_only", "extra"
+	MaskedValue string            `json:"maskedValue,omitempty"`
+	FileValues  map[string]string `json:"fileValues,omitempty"` // per-file strictly masked values
+	IsSecret    bool              `json:"isSecret"`
+	Sources     []string          `json:"sources"`   // e.g. [".env.example", "mcp:github", "docker-compose.yml"]
+	DefinedIn   []string          `json:"definedIn"` // e.g. [".env", "process"]
+	DefaultHint string            `json:"defaultHint,omitempty"`
+	RepoPath    string            `json:"repoPath"`
+	LayerName   string            `json:"layerName,omitempty"`
 }
 
 // EnvFileSummary describes a discovered .env* file in a repository.
@@ -36,18 +37,19 @@ type SecretFinding struct {
 
 // VaultReport aggregates .env drift, MCP required env status, .gitignore hygiene, and secret leak scan results.
 type VaultReport struct {
-	WorkspaceID       string           `json:"workspaceId"`
-	RepoPath          string           `json:"repoPath"`
-	Files             []EnvFileSummary `json:"files"`
-	Variables         []EnvVarEntry    `json:"variables"`
-	SecretFindings    []SecretFinding  `json:"secretFindings"`
-	GitIgnoreSafe     bool             `json:"gitIgnoreSafe"`
-	MissingCount      int              `json:"missingCount"`
-	EmptyCount        int              `json:"emptyCount"`
-	PresentCount      int              `json:"presentCount"`
-	HealthScore       int              `json:"healthScore"` // 0-100
-	Recommendations   []string         `json:"recommendations"`
-	ClaudeProtected   bool             `json:"claudeProtected"`
+	WorkspaceID     string           `json:"workspaceId"`
+	RepoPath        string           `json:"repoPath"`
+	Files           []EnvFileSummary `json:"files"`
+	Variables       []EnvVarEntry    `json:"variables"`
+	SecretFindings  []SecretFinding  `json:"secretFindings"`
+	ScanTruncated   bool             `json:"scanTruncated,omitempty"`
+	GitIgnoreSafe   bool             `json:"gitIgnoreSafe"`
+	MissingCount    int              `json:"missingCount"`
+	EmptyCount      int              `json:"emptyCount"`
+	PresentCount    int              `json:"presentCount"`
+	HealthScore     int              `json:"healthScore"` // 0-100
+	Recommendations []string         `json:"recommendations"`
+	ClaudeProtected bool             `json:"claudeProtected"`
 }
 
 // SyncRequest asks EnvVault to non-destructively append missing keys into local .env.

@@ -430,3 +430,86 @@ func TestAuditPageEndToEnd(t *testing.T) {
 		}
 	}
 }
+
+func TestAuditPageSkipsHiddenAndRejectsPlaceholderAsAccessibleName(t *testing.T) {
+	if FindBrowserBinary() == "" {
+		t.Skip("skipping real headless browser audit test: no Chrome/Chromium/Edge binary available")
+	}
+
+	html := `<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Hidden & Placeholder Audit</title>
+</head>
+<body>
+  <main>
+    <h1>Audit Test</h1>
+    <!-- Hidden elements with missing alt / missing labels MUST be skipped -->
+    <img id="hidden-img-display" src="` + testAuditPixelDataURI + `" style="display:none" />
+    <div style="visibility:hidden">
+      <img id="hidden-img-vis" src="` + testAuditPixelDataURI + `" />
+      <input id="hidden-input" type="text" />
+      <button id="hidden-btn"></button>
+    </div>
+    <div hidden>
+      <img id="hidden-attr-img" src="` + testAuditPixelDataURI + `" />
+      <input id="hidden-attr-input" type="text" />
+    </div>
+    <!-- Visible input with ONLY placeholder MUST be flagged as unlabeled -->
+    <input id="placeholder-only-input" type="email" placeholder="E-Mail eingeben" />
+    <!-- Visible properly labeled input MUST pass -->
+    <label for="proper-input">Name</label>
+    <input id="proper-input" type="text" />
+  </main>
+</body>
+</html>`
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(html))
+	})
+	mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	mgr := NewManager(t.TempDir())
+	defer func() { _ = mgr.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	report, err := mgr.AuditPage(ctx, srv.URL+"/")
+	if err != nil {
+		t.Fatalf("AuditPage failed: %v", err)
+	}
+
+	if report.Metrics.MissingAltImages != 0 {
+		t.Errorf("expected hidden images to be skipped (MissingAltImages == 0), got %d (findings=%+v)",
+			report.Metrics.MissingAltImages, report.Findings)
+	}
+	if report.Metrics.UnlabeledControls != 1 {
+		t.Errorf("expected exactly 1 unlabeled control (placeholder-only input; hidden controls skipped), got %d (findings=%+v)",
+			report.Metrics.UnlabeledControls, report.Findings)
+	}
+
+	var foundUnlabeled bool
+	for _, f := range report.Findings {
+		if f.ID == "a11y-unlabeled-controls" {
+			foundUnlabeled = true
+			if f.Selector != "#placeholder-only-input" {
+				t.Errorf("expected unlabeled finding selector #placeholder-only-input, got %q", f.Selector)
+			}
+			if strings.Contains(strings.ToLower(f.Detail), "placeholder") {
+				t.Errorf("finding detail should no longer claim placeholder is a valid accessible name: %q", f.Detail)
+			}
+		}
+	}
+	if !foundUnlabeled {
+		t.Errorf("expected a11y-unlabeled-controls finding for placeholder-only input, got: %+v", report.Findings)
+	}
+}

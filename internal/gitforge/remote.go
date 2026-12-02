@@ -97,6 +97,20 @@ func ParseRemoteURL(raw string) (ParsedRemote, error) {
 		baseURL = "https://" + formatHostnameForURL(hostname)
 	}
 
+	providerGuess := guessProviderFromHost(hostname)
+
+	// Detect self-hosted GitLab mounted under a /gitlab subpath (e.g. https://host/gitlab/org/repo.git)
+	// on non-cloud hosts when at least 3 path segments exist (subpath + owner + repo).
+	if (scheme == "http" || scheme == "https") && !isPublicCloudForgeHost(hostname) {
+		if prefix, stripped, ok := stripGitLabSubpath(rawPath); ok {
+			baseURL = strings.TrimRight(baseURL, "/") + "/" + prefix
+			rawPath = stripped
+			if providerGuess == "" {
+				providerGuess = ProviderGitLab
+			}
+		}
+	}
+
 	owner, repo, fullPath, err := splitRepoPath(rawPath)
 	if err != nil {
 		return ParsedRemote{}, fmt.Errorf("invalid remote URL path in %q: %w", cleanRaw, err)
@@ -107,11 +121,88 @@ func ParseRemoteURL(raw string) (ParsedRemote, error) {
 		Host:          host,
 		Scheme:        scheme,
 		BaseURL:       baseURL,
-		ProviderGuess: guessProviderFromHost(hostname),
+		ProviderGuess: providerGuess,
 		Owner:         owner,
 		Repo:          repo,
 		FullPath:      fullPath,
 	}, nil
+}
+
+// ApplyInstanceBasePath strips a configured instance's subpath prefix (e.g. "/gitlab" or "/scm")
+// from parsed.FullPath and parsed.Owner when the remote URL includes that mount prefix,
+// while updating parsed.BaseURL accordingly and avoiding double-stripping.
+func ApplyInstanceBasePath(parsed ParsedRemote, instanceBaseURL string) ParsedRemote {
+	trimmedBase := strings.TrimSpace(instanceBaseURL)
+	if trimmedBase == "" || parsed.FullPath == "" {
+		return parsed
+	}
+	if !strings.Contains(trimmedBase, "://") {
+		trimmedBase = "https://" + strings.TrimLeft(trimmedBase, "/")
+	}
+	u, err := url.Parse(trimmedBase)
+	if err != nil {
+		return parsed
+	}
+	basePath := strings.Trim(strings.TrimSpace(u.Path), "/")
+	if basePath == "" {
+		return parsed
+	}
+
+	// Avoid double-stripping if ParseRemoteURL already absorbed this basePath into parsed.BaseURL.
+	if pu, pErr := url.Parse(parsed.BaseURL); pErr == nil {
+		existingPath := strings.Trim(strings.TrimSpace(pu.Path), "/")
+		if strings.EqualFold(existingPath, basePath) {
+			return parsed
+		}
+	}
+
+	lowerFull := strings.ToLower(parsed.FullPath)
+	lowerPrefix := strings.ToLower(basePath) + "/"
+	if !strings.HasPrefix(lowerFull, lowerPrefix) {
+		return parsed
+	}
+
+	remainder := parsed.FullPath[len(basePath)+1:]
+	owner, repo, fullPath, splitErr := splitRepoPath(remainder)
+	if splitErr != nil {
+		return parsed
+	}
+	parsed.Owner = owner
+	parsed.Repo = repo
+	parsed.FullPath = fullPath
+	parsed.BaseURL = strings.TrimRight(parsed.BaseURL, "/") + "/" + basePath
+	return parsed
+}
+
+func isPublicCloudForgeHost(hostname string) bool {
+	switch strings.ToLower(strings.TrimSpace(hostname)) {
+	case "github.com", "www.github.com", "gitlab.com", "www.gitlab.com":
+		return true
+	default:
+		return false
+	}
+}
+
+func stripGitLabSubpath(rawPath string) (prefix string, remainder string, ok bool) {
+	p := strings.Trim(strings.TrimSpace(rawPath), "/")
+	cleaned := p
+	if strings.HasSuffix(strings.ToLower(cleaned), ".git") {
+		cleaned = strings.TrimRight(cleaned[:len(cleaned)-4], "/")
+	}
+	rawParts := strings.Split(cleaned, "/")
+	parts := make([]string, 0, len(rawParts))
+	for _, seg := range rawParts {
+		if s := strings.TrimSpace(seg); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	if len(parts) < 3 {
+		return "", "", false
+	}
+	if !strings.EqualFold(parts[0], "gitlab") {
+		return "", "", false
+	}
+	return parts[0], strings.Join(parts[1:], "/"), true
 }
 
 // NormalizeBaseURL normalizes a forge instance base URL, applying provider defaults when empty,

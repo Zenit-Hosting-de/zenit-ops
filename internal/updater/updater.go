@@ -71,7 +71,7 @@ func New(currentVersion string) *Updater {
 		Repo:           DefaultRepo,
 		APIBase:        DefaultAPIBase,
 		CurrentVersion: normalizeVersion(currentVersion),
-		HTTPClient:     &http.Client{Timeout: 60 * time.Second},
+		HTTPClient:     &http.Client{Timeout: 2 * time.Minute},
 		GOOS:           runtime.GOOS,
 		GOARCH:         runtime.GOARCH,
 	}
@@ -337,32 +337,132 @@ func normalizeVersion(v string) string {
 	return v
 }
 
-// CompareVersions compares two semantic version strings (e.g. "0.1.0" vs "0.2.0").
+// CompareVersions compares two semantic version strings (e.g. "0.1.0" vs "0.2.0", "0.2.0-rc1" vs "0.2.0")
+// following SemVer 2.0.0 precedence rules.
 // Returns -1 if a < b, 0 if equal, 1 if a > b.
 func CompareVersions(a, b string) int {
-	pa := parseSemverParts(normalizeVersion(a))
-	pb := parseSemverParts(normalizeVersion(b))
+	va := parseSemver(normalizeVersion(a))
+	vb := parseSemver(normalizeVersion(b))
 	for i := 0; i < 3; i++ {
-		if pa[i] < pb[i] {
+		if va.core[i] < vb.core[i] {
 			return -1
 		}
-		if pa[i] > pb[i] {
+		if va.core[i] > vb.core[i] {
 			return 1
 		}
+	}
+	return comparePreRelease(va.pre, vb.pre)
+}
+
+type parsedSemver struct {
+	core [3]int
+	pre  []string
+}
+
+func parseSemver(v string) parsedSemver {
+	// Build metadata (+...) does not affect version precedence per SemVer 2.0.0 §10.
+	if plusIdx := strings.IndexByte(v, '+'); plusIdx != -1 {
+		v = v[:plusIdx]
+	}
+
+	var pre []string
+	if dashIdx := strings.IndexByte(v, '-'); dashIdx != -1 {
+		preStr := strings.TrimSpace(v[dashIdx+1:])
+		if preStr != "" {
+			pre = strings.Split(preStr, ".")
+		}
+		v = v[:dashIdx]
+	}
+
+	parts := strings.Split(v, ".")
+	var core [3]int
+	for i := 0; i < len(parts) && i < 3; i++ {
+		n, _ := strconv.Atoi(parts[i])
+		core[i] = n
+	}
+	return parsedSemver{core: core, pre: pre}
+}
+
+func comparePreRelease(a, b []string) int {
+	if len(a) == 0 && len(b) == 0 {
+		return 0
+	}
+	// A pre-release version always has lower precedence than a normal version (0.2.0-rc1 < 0.2.0).
+	if len(a) == 0 {
+		return 1
+	}
+	if len(b) == 0 {
+		return -1
+	}
+
+	minLen := len(a)
+	if len(b) < minLen {
+		minLen = len(b)
+	}
+	for i := 0; i < minLen; i++ {
+		if a[i] == b[i] {
+			continue
+		}
+		aNum := isASCIIUnsignedInt(a[i])
+		bNum := isASCIIUnsignedInt(b[i])
+		switch {
+		case aNum && bNum:
+			na, errA := strconv.ParseUint(a[i], 10, 64)
+			nb, errB := strconv.ParseUint(b[i], 10, 64)
+			if errA == nil && errB == nil {
+				if na < nb {
+					return -1
+				}
+				if na > nb {
+					return 1
+				}
+				continue
+			}
+			// Fallback for arbitrarily large numeric identifiers.
+			ta := strings.TrimLeft(a[i], "0")
+			tb := strings.TrimLeft(b[i], "0")
+			if len(ta) != len(tb) {
+				if len(ta) < len(tb) {
+					return -1
+				}
+				return 1
+			}
+			if ta < tb {
+				return -1
+			}
+			if ta > tb {
+				return 1
+			}
+		case aNum && !bNum:
+			// Numeric identifiers always have lower precedence than non-numeric identifiers.
+			return -1
+		case !aNum && bNum:
+			return 1
+		default:
+			if a[i] < b[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+
+	if len(a) < len(b) {
+		return -1
+	}
+	if len(a) > len(b) {
+		return 1
 	}
 	return 0
 }
 
-func parseSemverParts(v string) [3]int {
-	// Strip pre-release or build metadata suffixes
-	if idx := strings.IndexAny(v, "-+"); idx != -1 {
-		v = v[:idx]
+func isASCIIUnsignedInt(s string) bool {
+	if s == "" {
+		return false
 	}
-	parts := strings.Split(v, ".")
-	var out [3]int
-	for i := 0; i < len(parts) && i < 3; i++ {
-		n, _ := strconv.Atoi(parts[i])
-		out[i] = n
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
 	}
-	return out
+	return true
 }

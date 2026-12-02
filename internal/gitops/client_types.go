@@ -58,6 +58,7 @@ type CommitFileStat struct {
 	Status    string `json:"status"` // "A" | "M" | "D" | "R" | "C"
 	Additions int    `json:"additions"`
 	Deletions int    `json:"deletions"`
+	Binary    bool   `json:"binary,omitempty"`
 }
 
 // CommitDetail combines commit metadata, changed files, and unified diff.
@@ -65,6 +66,37 @@ type CommitDetail struct {
 	Commit CommitLogEntry   `json:"commit"`
 	Files  []CommitFileStat `json:"files"`
 	Diff   string           `json:"diff"`
+}
+
+// ConflictDetail provides 3-way merge inputs (base/ours/theirs) and working-tree content
+// for resolving a conflicted file.
+type ConflictDetail struct {
+	Path              string `json:"path"`
+	Base              string `json:"base"`
+	Ours              string `json:"ours"`
+	Theirs            string `json:"theirs"`
+	Working           string `json:"working"`
+	HasBase           bool   `json:"hasBase"`
+	HasOurs           bool   `json:"hasOurs"`
+	HasTheirs         bool   `json:"hasTheirs"`
+	InProgressOp      string `json:"inProgressOp,omitempty"`
+	OursTheirsSwapped bool   `json:"oursTheirsSwapped,omitempty"` // true during rebase where stage :2: is upstream and :3: is the rebased commit
+	OursLabel         string `json:"oursLabel,omitempty"`
+	TheirsLabel       string `json:"theirsLabel,omitempty"`
+	ConflictType      string `json:"conflictType,omitempty"` // "modify/modify" | "delete/modify" | "modify/delete" | "add/add" | "delete/delete"
+}
+
+// BlameLine represents a single annotated line from `git blame --line-porcelain`.
+type BlameLine struct {
+	LineNumber int    `json:"lineNumber"`
+	OrigLine   int    `json:"origLine,omitempty"`
+	Hash       string `json:"hash"`
+	Short      string `json:"short"`
+	Author     string `json:"author"`
+	Email      string `json:"email,omitempty"`
+	Date       string `json:"date,omitempty"`
+	Summary    string `json:"summary,omitempty"`
+	Content    string `json:"content"`
 }
 
 // LocalBranchInfo describes a local or remote-tracking branch for the Git Client UI.

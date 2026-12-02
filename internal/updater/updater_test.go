@@ -10,17 +10,44 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestCompareVersions(t *testing.T) {
-	if CompareVersions("0.1.0", "0.2.0") != -1 {
-		t.Fatal("expected 0.1.0 < 0.2.0")
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"0.1.0", "0.2.0", -1},
+		{"v0.2.0", "0.2.0", 0},
+		{"1.0.0", "0.9.9", 1},
+		// Pre-release vs stable release
+		{"0.2.0-rc1", "0.2.0", -1},
+		{"0.2.0", "0.2.0-rc1", 1},
+		{"v0.2.0-alpha", "v0.2.0", -1},
+		// Pre-release ordering (lexical & numeric dot-separated)
+		{"0.2.0-alpha", "0.2.0-beta", -1},
+		{"0.2.0-alpha", "0.2.0-alpha.1", -1},
+		{"0.2.0-alpha.1", "0.2.0-alpha.beta", -1},
+		{"0.2.0-rc.2", "0.2.0-rc.10", -1},
+		{"0.2.0-rc.10", "0.2.0-rc.2", 1},
+		{"0.2.0-rc1", "0.2.0-rc1", 0},
+		{"0.2.0-1", "0.2.0-alpha", -1},
+		// Build metadata must be ignored for precedence
+		{"0.2.0+build.1", "0.2.0+build.2", 0},
+		{"0.2.0-rc.1+sha.aaa", "0.2.0-rc.1+sha.bbb", 0},
+		{"0.2.0-rc.1+sha.aaa", "0.2.0+sha.bbb", -1},
 	}
-	if CompareVersions("v0.2.0", "0.2.0") != 0 {
-		t.Fatal("expected v0.2.0 == 0.2.0")
+
+	for _, tc := range cases {
+		if got := CompareVersions(tc.a, tc.b); got != tc.want {
+			t.Errorf("CompareVersions(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
 	}
-	if CompareVersions("1.0.0", "0.9.9") != 1 {
-		t.Fatal("expected 1.0.0 > 0.9.9")
+
+	u := New("0.2.0-rc1")
+	if u.HTTPClient == nil || u.HTTPClient.Timeout != 2*time.Minute {
+		t.Fatalf("expected New() HTTPClient.Timeout == 2m, got %v", u.HTTPClient)
 	}
 }
 

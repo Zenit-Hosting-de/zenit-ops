@@ -52,6 +52,9 @@ func TestMCPCatalog_CompletenessAndMetadata(t *testing.T) {
 
 	// Verify zenit-ops specifics.
 	zenit := catalog[0]
+	if !strings.Contains(zenit.Description, "70+ native Zenit-Ops-Tools") {
+		t.Errorf("zenit-ops Description = %q, expected 70+ native Zenit-Ops-Tools", zenit.Description)
+	}
 	if zenit.Command != "/usr/local/bin/zenit-ops" {
 		t.Errorf("zenit-ops Command = %q, want /usr/local/bin/zenit-ops", zenit.Command)
 	}
@@ -63,6 +66,14 @@ func TestMCPCatalog_CompletenessAndMetadata(t *testing.T) {
 	}
 	if zenit.RequiresNode {
 		t.Errorf("zenit-ops should have RequiresNode=false")
+	}
+
+	// Verify sqlite & fetch use Python/uvx MCP servers rather than broken npx packages.
+	if catalog[6].ID != "sqlite" || catalog[6].Command != "uvx" || !slices.Equal(catalog[6].Args, []string{"mcp-server-sqlite", "--db-path", "./data.db"}) || catalog[6].RequiresNode {
+		t.Errorf("unexpected sqlite spec: %+v", catalog[6])
+	}
+	if catalog[10].ID != "fetch" || catalog[10].Command != "uvx" || !slices.Equal(catalog[10].Args, []string{"mcp-server-fetch"}) || catalog[10].RequiresNode {
+		t.Errorf("unexpected fetch spec: %+v", catalog[10])
 	}
 
 	// Verify filesystem uses cleaned workspace path.
@@ -83,8 +94,9 @@ func TestMCPCatalog_CompletenessAndMetadata(t *testing.T) {
 		if defaultCatalog[i].SelectedByDefault {
 			t.Errorf("base catalog server %q should not be SelectedByDefault=true before recommendation", defaultCatalog[i].ID)
 		}
-		if !defaultCatalog[i].RequiresNode {
-			t.Errorf("base catalog server %q should have RequiresNode=true", defaultCatalog[i].ID)
+		wantRequiresNode := defaultCatalog[i].Command == "npx"
+		if defaultCatalog[i].RequiresNode != wantRequiresNode {
+			t.Errorf("base catalog server %q (cmd=%q): RequiresNode=%v, want %v", defaultCatalog[i].ID, defaultCatalog[i].Command, defaultCatalog[i].RequiresNode, wantRequiresNode)
 		}
 	}
 }
@@ -456,6 +468,77 @@ func TestResolveSelectedMCPs_CustomSanitizationAndDeduplication(t *testing.T) {
 	}
 	if internal.Args == nil {
 		t.Errorf("custom Args should be non-nil empty slice for clean JSON serialization")
+	}
+}
+
+func TestResolveSelectedMCPs_CustomHTTPAndSSEServers(t *testing.T) {
+	profile := ProjectProfile{RootPath: "/projects/remote-mcp"}
+	custom := []MCPServerSpec{
+		// Valid HTTP custom server with empty Command.
+		{
+			ID:        "remote-http",
+			Name:      "Remote HTTP MCP",
+			Transport: "http",
+			URL:       "https://mcp.example.com/v1",
+		},
+		// Valid SSE custom server with empty Command.
+		{
+			ID:        "remote-sse",
+			Name:      "Remote SSE MCP",
+			Transport: "sse",
+			URL:       "https://mcp.example.com/sse",
+		},
+		// Valid streamable-http custom server normalized to http.
+		{
+			ID:        "remote-streamable",
+			Transport: "streamable-http",
+			URL:       "https://mcp.example.com/stream",
+		},
+		// Valid URL-only server with omitted Transport defaults to http.
+		{
+			ID:  "remote-inferred",
+			URL: "https://mcp.example.com/auto",
+		},
+		// Invalid: HTTP transport with empty URL and empty Command.
+		{
+			ID:        "broken-http",
+			Transport: "http",
+			URL:       "   ",
+		},
+		// Invalid: HTTP transport with empty URL even if Command set.
+		{
+			ID:        "broken-http-with-cmd",
+			Transport: "http",
+			Command:   "npx",
+			URL:       "",
+		},
+	}
+
+	resolved := ResolveSelectedMCPs(profile, "", []string{"zenit-ops"}, custom)
+	gotIDs := idsOf(resolved)
+	wantIDs := []string{
+		"zenit-ops",
+		"remote-http",
+		"remote-sse",
+		"remote-streamable",
+		"remote-inferred",
+	}
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("resolved IDs = %v, want %v", gotIDs, wantIDs)
+	}
+
+	byID := indexByID(resolved)
+	if byID["remote-http"].Transport != "http" || byID["remote-http"].URL != "https://mcp.example.com/v1" || !byID["remote-http"].InstalledLocally {
+		t.Errorf("unexpected remote-http spec: %+v", byID["remote-http"])
+	}
+	if byID["remote-sse"].Transport != "sse" || byID["remote-sse"].URL != "https://mcp.example.com/sse" || !byID["remote-sse"].InstalledLocally {
+		t.Errorf("unexpected remote-sse spec: %+v", byID["remote-sse"])
+	}
+	if byID["remote-streamable"].Transport != "http" {
+		t.Errorf("remote-streamable Transport = %q, want http", byID["remote-streamable"].Transport)
+	}
+	if byID["remote-inferred"].Transport != "http" {
+		t.Errorf("remote-inferred Transport = %q, want http", byID["remote-inferred"].Transport)
 	}
 }
 

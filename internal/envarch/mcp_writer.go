@@ -497,10 +497,10 @@ func mcpIsEnvPlaceholder(v string) bool {
 }
 
 func mcpMergeCodexTOML(existing string, mcps []MCPServerSpec) (string, error) {
-	block := mcpRenderCodexManagedBlock(mcps)
 	normalized := strings.ReplaceAll(existing, "\r\n", "\n")
 
 	if strings.TrimSpace(normalized) == "" {
+		block := mcpRenderCodexManagedBlock(mcps, nil)
 		return block + "\n", nil
 	}
 
@@ -530,6 +530,19 @@ func mcpMergeCodexTOML(existing string, mcps []MCPServerSpec) (string, error) {
 		return "", errors.New("malformed Zenit Ops MCP marker block in config.toml: missing end marker")
 	}
 
+	// Collect all [mcp_servers.<id>] definitions outside Zenit Ops markers so we never
+	// emit duplicate TOML table headers that would make config.toml invalid.
+	var outsideLines []string
+	if beginIdx != -1 && endIdx != -1 {
+		outsideLines = make([]string, 0, len(lines)-(endIdx-beginIdx+1))
+		outsideLines = append(outsideLines, lines[:beginIdx]...)
+		outsideLines = append(outsideLines, lines[endIdx+1:]...)
+	} else {
+		outsideLines = lines
+	}
+	externalServers := mcpExtractCodexServerIDs(outsideLines)
+	block := mcpRenderCodexManagedBlock(mcps, externalServers)
+
 	if beginIdx != -1 && endIdx != -1 {
 		blockLines := strings.Split(block, "\n")
 		out := make([]string, 0, len(lines)-(endIdx-beginIdx+1)+len(blockLines))
@@ -544,7 +557,200 @@ func mcpMergeCodexTOML(existing string, mcps []MCPServerSpec) (string, error) {
 	return base + "\n\n" + block + "\n", nil
 }
 
-func mcpRenderCodexManagedBlock(mcps []MCPServerSpec) string {
+// mcpExtractCodexServerIDs scans TOML lines outside the Zenit Ops managed markers and
+// returns the set of server IDs already defined under [mcp_servers.<id>] (or directly
+// inside an [mcp_servers] table).
+func mcpExtractCodexServerIDs(lines []string) map[string]bool {
+	found := make(map[string]bool)
+	inMCPServersTable := false
+
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(mcpStripTOMLComment(rawLine))
+		if line == "" {
+			continue
+		}
+
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			inMCPServersTable = false
+			// Ignore array-of-tables [[...]] when checking standard table headers,
+			// though still strip double brackets just in case.
+			inner := line[1 : len(line)-1]
+			if strings.HasPrefix(inner, "[") && strings.HasSuffix(inner, "]") {
+				inner = inner[1 : len(inner)-1]
+			}
+			segs := mcpParseTOMLKeyPath(inner)
+			if len(segs) == 1 && segs[0] == "mcp_servers" {
+				inMCPServersTable = true
+			} else if len(segs) >= 2 && segs[0] == "mcp_servers" && segs[1] != "" {
+				found[segs[1]] = true
+			}
+			continue
+		}
+
+		if inMCPServersTable {
+			if eqIdx := mcpIndexUnquoted(line, '='); eqIdx > 0 {
+				segs := mcpParseTOMLKeyPath(line[:eqIdx])
+				if len(segs) >= 1 && segs[0] != "" {
+					found[segs[0]] = true
+				}
+			}
+		}
+	}
+
+	return found
+}
+
+// mcpStripTOMLComment removes any trailing # comment outside of quoted TOML strings.
+func mcpStripTOMLComment(line string) string {
+	inDouble := false
+	inSingle := false
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if inDouble {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			if c == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inDouble = true
+		case '\'':
+			inSingle = true
+		case '#':
+			return line[:i]
+		}
+	}
+	return line
+}
+
+func mcpIndexUnquoted(s string, target byte) int {
+	inDouble := false
+	inSingle := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inDouble {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			if c == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		if c == '"' {
+			inDouble = true
+		} else if c == '\'' {
+			inSingle = true
+		} else if c == target {
+			return i
+		}
+	}
+	return -1
+}
+
+// mcpParseTOMLKeyPath splits a dotted TOML key path (supporting bare, basic-quoted, and literal-quoted keys).
+func mcpParseTOMLKeyPath(raw string) []string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	var segs []string
+	i := 0
+	for i < len(s) {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		var seg string
+		switch s[i] {
+		case '"':
+			i++
+			var b strings.Builder
+			for i < len(s) && s[i] != '"' {
+				if s[i] == '\\' && i+1 < len(s) {
+					i++
+					switch s[i] {
+					case 'n':
+						b.WriteByte('\n')
+					case 't':
+						b.WriteByte('\t')
+					case 'r':
+						b.WriteByte('\r')
+					case '\\', '"':
+						b.WriteByte(s[i])
+					default:
+						b.WriteByte(s[i])
+					}
+				} else {
+					b.WriteByte(s[i])
+				}
+				i++
+			}
+			if i < len(s) && s[i] == '"' {
+				i++
+			}
+			seg = b.String()
+		case '\'':
+			i++
+			start := i
+			for i < len(s) && s[i] != '\'' {
+				i++
+			}
+			seg = s[start:i]
+			if i < len(s) && s[i] == '\'' {
+				i++
+			}
+		default:
+			start := i
+			for i < len(s) && s[i] != '.' && s[i] != ' ' && s[i] != '\t' {
+				i++
+			}
+			seg = s[start:i]
+		}
+		segs = append(segs, seg)
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i < len(s) && s[i] == '.' {
+			i++
+		} else {
+			break
+		}
+	}
+	return segs
+}
+
+func mcpRenderCodexManagedBlock(mcps []MCPServerSpec, externalServers map[string]bool) string {
 	sortedSpecs := make([]MCPServerSpec, len(mcps))
 	copy(sortedSpecs, mcps)
 	sort.Slice(sortedSpecs, func(i, j int) bool {
@@ -557,6 +763,11 @@ func mcpRenderCodexManagedBlock(mcps []MCPServerSpec) string {
 	b.WriteString("# Managed by Zenit Ops — changes between these markers are updated automatically.\n")
 
 	for _, spec := range sortedSpecs {
+		if externalServers[spec.ID] {
+			fmt.Fprintf(&b, "# Preserved existing user-defined MCP server %q outside Zenit Ops markers.\n", spec.ID)
+			continue
+		}
+
 		b.WriteString("\n")
 		tableKey := mcpFormatTOMLKey(spec.ID)
 		fmt.Fprintf(&b, "[mcp_servers.%s]\n", tableKey)

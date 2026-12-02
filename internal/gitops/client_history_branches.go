@@ -129,6 +129,72 @@ func hbValidateRevision(target string) (string, error) {
 	return s, nil
 }
 
+func hbValidateCommitRef(ref string) (string, error) {
+	s := strings.TrimSpace(ref)
+	if s == "" {
+		return "", errors.New("commit ref must not be empty")
+	}
+	if len(s) > 256 {
+		return "", errors.New("commit ref exceeds maximum length")
+	}
+	if strings.HasPrefix(s, "-") || strings.HasPrefix(s, ".") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~") || strings.HasPrefix(s, "^") {
+		return "", fmt.Errorf("invalid commit ref: %q", ref)
+	}
+	if strings.HasSuffix(s, ".") || strings.HasSuffix(s, "/") || strings.HasSuffix(s, ".lock") {
+		return "", fmt.Errorf("invalid commit ref: %q", ref)
+	}
+	if strings.Contains(s, "..") || strings.Contains(s, "//") || strings.Contains(s, "/.") || strings.Contains(s, "@{") {
+		return "", fmt.Errorf("invalid commit ref: %q", ref)
+	}
+	if hbHasControlOrSpace(s, false) || strings.ContainsAny(s, ":?*[\\;|&$`()<>\"'!{}") {
+		return "", fmt.Errorf("invalid commit ref: %q", ref)
+	}
+	return s, nil
+}
+
+// hbValidateLogRevSpec validates a branch name, single revision, or safe revision range
+// (e.g. "main", "HEAD~10..HEAD", "main...feature") for CommitLog while blocking flags and metacharacters.
+func hbValidateLogRevSpec(spec string) (string, error) {
+	s := strings.TrimSpace(spec)
+	if s == "" {
+		return "", nil
+	}
+	if len(s) > 256 {
+		return "", errors.New("branch/range exceeds maximum length")
+	}
+	if strings.HasPrefix(s, "-") {
+		return "", fmt.Errorf("invalid branch/range: %q", spec)
+	}
+	if hbHasControlOrSpace(s, false) || strings.ContainsAny(s, ":?*[\\;|&$`()<>\"'!{}") || strings.Contains(s, "@{") {
+		return "", fmt.Errorf("invalid branch/range: %q", spec)
+	}
+
+	sep := ""
+	if strings.Contains(s, "...") {
+		sep = "..."
+	} else if strings.Contains(s, "..") {
+		sep = ".."
+	}
+
+	if sep != "" {
+		parts := strings.Split(s, sep)
+		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+			return "", fmt.Errorf("invalid revision range: %q", spec)
+		}
+		left, err := hbValidateCommitRef(parts[0])
+		if err != nil {
+			return "", fmt.Errorf("invalid revision range %q: %w", spec, err)
+		}
+		right, err := hbValidateCommitRef(parts[1])
+		if err != nil {
+			return "", fmt.Errorf("invalid revision range %q: %w", spec, err)
+		}
+		return left + sep + right, nil
+	}
+
+	return hbValidateCommitRef(s)
+}
+
 func hbValidateFilterArg(val, label string) (string, error) {
 	s := strings.TrimSpace(val)
 	if s == "" {
@@ -303,8 +369,14 @@ func hbParseNameStatusZ(raw string) []CommitFileStat {
 	return files
 }
 
-func hbParseNumstatZ(raw string) map[string][2]int {
-	stats := make(map[string][2]int)
+type hbNumstatEntry struct {
+	add    int
+	del    int
+	binary bool
+}
+
+func hbParseNumstatZ(raw string) map[string]hbNumstatEntry {
+	stats := make(map[string]hbNumstatEntry)
 	if raw == "" {
 		return stats
 	}
@@ -318,8 +390,12 @@ func hbParseNumstatZ(raw string) map[string][2]int {
 		if len(parts) < 3 {
 			continue
 		}
-		add, _ := strconv.Atoi(parts[0])
-		del, _ := strconv.Atoi(parts[1])
+		isBinary := parts[0] == "-" && parts[1] == "-"
+		var add, del int
+		if !isBinary {
+			add, _ = strconv.Atoi(parts[0])
+			del, _ = strconv.Atoi(parts[1])
+		}
 		path := parts[2]
 		if path == "" && i+2 < len(tokens) {
 			// Rename/copy entry in --numstat -z: <add>\t<del>\t\x00<oldPath>\x00<newPath>\x00
@@ -327,7 +403,7 @@ func hbParseNumstatZ(raw string) map[string][2]int {
 			i += 2
 		}
 		if path != "" {
-			stats[path] = [2]int{add, del}
+			stats[path] = hbNumstatEntry{add: add, del: del, binary: isBinary}
 		}
 	}
 	return stats
@@ -420,6 +496,8 @@ func hbParseSubmoduleLine(line string) (SubmoduleEntry, bool) {
 }
 
 // CommitLog returns paginated, filterable commit history entries for repoPath.
+// The branch parameter accepts either a single branch/ref or a safe revision range (e.g. "main..HEAD", "HEAD~10..HEAD").
+// When filePath is non-empty, `--follow` is enabled to track history across file renames.
 func CommitLog(ctx context.Context, repoPath, query, branch, author, filePath string, limit, skip int) ([]CommitLogEntry, error) {
 	dir, err := hbValidateRepoPath(repoPath)
 	if err != nil {
@@ -445,7 +523,7 @@ func CommitLog(ctx context.Context, repoPath, query, branch, author, filePath st
 	}
 	cleanBranch := ""
 	if strings.TrimSpace(branch) != "" {
-		cleanBranch, err = hbValidateBranchName(branch, "branch")
+		cleanBranch, err = hbValidateLogRevSpec(branch)
 		if err != nil {
 			return []CommitLogEntry{}, err
 		}
@@ -466,6 +544,9 @@ func CommitLog(ctx context.Context, repoPath, query, branch, author, filePath st
 	}
 	if cleanAuthor != "" {
 		args = append(args, "--author="+cleanAuthor)
+	}
+	if cleanFile != "" {
+		args = append(args, "--follow")
 	}
 	if cleanBranch != "" {
 		args = append(args, cleanBranch)
@@ -530,28 +611,168 @@ func CommitDetails(ctx context.Context, repoPath, sha string) (CommitDetail, err
 	}
 	numStats := hbParseNumstatZ(numOut)
 	for i := range files {
-		if counts, ok := numStats[files[i].Path]; ok {
-			files[i].Additions = counts[0]
-			files[i].Deletions = counts[1]
+		if entry, ok := numStats[files[i].Path]; ok {
+			files[i].Additions = entry.add
+			files[i].Deletions = entry.del
+			files[i].Binary = entry.binary
 		}
 	}
 	detail.Files = files
 
-	diffOut, err := hbRunGit(ctx, dir, hbDefaultTimeout, nil,
-		"show", "--format=", "--patch", cleanSHA,
-	)
+	var diffOut string
+	if len(detail.Commit.Parents) > 1 {
+		// Merge commit: use -m --first-parent consistently with diff-tree stats above.
+		diffOut, err = hbRunGit(ctx, dir, hbDefaultTimeout, nil,
+			"show", "--format=", "--patch", "-m", "--first-parent", cleanSHA,
+		)
+	} else {
+		diffOut, err = hbRunGit(ctx, dir, hbDefaultTimeout, nil,
+			"show", "--format=", "--patch", cleanSHA,
+		)
+	}
 	if err != nil {
 		return detail, err
 	}
-	if strings.TrimSpace(diffOut) == "" && len(files) > 0 {
-		if mergeDiff, mErr := hbRunGit(ctx, dir, hbDefaultTimeout, nil,
-			"show", "--format=", "--patch", "-m", "--first-parent", cleanSHA,
-		); mErr == nil {
-			diffOut = mergeDiff
-		}
-	}
 	detail.Diff = hbTruncateUTF8(diffOut, hbMaxCommitDiffBytes, "\n... [diff truncated]\n")
 	return detail, nil
+}
+
+// BlameFile returns per-line commit attribution for relPath using `git blame --line-porcelain`,
+// capped at maxLines (defaults to 2000 when <= 0).
+func BlameFile(ctx context.Context, dir, relPath string, maxLines int) ([]BlameLine, error) {
+	cleanDir, err := hbValidateRepoPath(dir)
+	if err != nil {
+		return []BlameLine{}, err
+	}
+	cleanRel, err := chgValidateRelPath(cleanDir, relPath)
+	if err != nil {
+		return []BlameLine{}, err
+	}
+	if maxLines <= 0 {
+		maxLines = 2000
+	}
+	if maxLines > 20000 {
+		maxLines = 20000
+	}
+
+	res, err := RunGit(ctx, RunOptions{
+		Dir:     cleanDir,
+		Timeout: hbDefaultTimeout,
+	}, "blame", "--line-porcelain", "--", cleanRel)
+	if err != nil {
+		return []BlameLine{}, err
+	}
+	return hbParseBlameLinePorcelain(res.Stdout, maxLines), nil
+}
+
+func hbParseBlameLinePorcelain(raw string, maxLines int) []BlameLine {
+	lines := []BlameLine{}
+	if raw == "" {
+		return lines
+	}
+
+	type commitMeta struct {
+		author  string
+		email   string
+		date    string
+		summary string
+	}
+	metaBySHA := make(map[string]*commitMeta)
+
+	var (
+		curSHA      string
+		curOrigLine int
+		curLineNum  int
+		curMeta     *commitMeta
+	)
+
+	rawLines := strings.Split(raw, "\n")
+	for _, rawLine := range rawLines {
+		if len(lines) >= maxLines {
+			break
+		}
+		if curSHA == "" {
+			fields := strings.Fields(rawLine)
+			if len(fields) < 3 || !hbHexRegex.MatchString(fields[0]) {
+				continue
+			}
+			curSHA = fields[0]
+			curOrigLine, _ = strconv.Atoi(fields[1])
+			curLineNum, _ = strconv.Atoi(fields[2])
+			m, ok := metaBySHA[curSHA]
+			if !ok {
+				m = &commitMeta{}
+				metaBySHA[curSHA] = m
+			}
+			curMeta = m
+			continue
+		}
+
+		if strings.HasPrefix(rawLine, "\t") {
+			content := strings.TrimSuffix(rawLine[1:], "\r")
+			short := curSHA
+			if len(short) > 7 {
+				short = short[:7]
+			}
+			lines = append(lines, BlameLine{
+				LineNumber: curLineNum,
+				OrigLine:   curOrigLine,
+				Hash:       curSHA,
+				Short:      short,
+				Author:     curMeta.author,
+				Email:      curMeta.email,
+				Date:       curMeta.date,
+				Summary:    curMeta.summary,
+				Content:    content,
+			})
+			curSHA = ""
+			curMeta = nil
+			continue
+		}
+
+		switch {
+		case strings.HasPrefix(rawLine, "author "):
+			curMeta.author = strings.TrimSpace(strings.TrimPrefix(rawLine, "author "))
+		case strings.HasPrefix(rawLine, "author-mail "):
+			mail := strings.TrimSpace(strings.TrimPrefix(rawLine, "author-mail "))
+			curMeta.email = strings.Trim(mail, "<>")
+		case strings.HasPrefix(rawLine, "author-time "):
+			tsStr := strings.TrimSpace(strings.TrimPrefix(rawLine, "author-time "))
+			if sec, err := strconv.ParseInt(tsStr, 10, 64); err == nil {
+				curMeta.date = time.Unix(sec, 0).UTC().Format(time.RFC3339)
+			}
+		case strings.HasPrefix(rawLine, "summary "):
+			curMeta.summary = strings.TrimRight(strings.TrimPrefix(rawLine, "summary "), "\r")
+		}
+	}
+
+	return lines
+}
+
+// FileAtCommit returns the file contents of relPath at the specified commit SHA or safe revision
+// using `git show <sha>:<relPath>`.
+func FileAtCommit(ctx context.Context, dir, sha, relPath string) (string, error) {
+	cleanDir, err := hbValidateRepoPath(dir)
+	if err != nil {
+		return "", err
+	}
+	cleanRef, err := hbValidateCommitRef(sha)
+	if err != nil {
+		return "", err
+	}
+	cleanRel, err := chgValidateRelPath(cleanDir, relPath)
+	if err != nil {
+		return "", err
+	}
+
+	res, err := RunGit(ctx, RunOptions{
+		Dir:     cleanDir,
+		Timeout: hbDefaultTimeout,
+	}, "show", cleanRef+":"+cleanRel)
+	if err != nil {
+		return "", err
+	}
+	return res.Stdout, nil
 }
 
 // CherryPick applies the changes introduced by commit sha onto the current branch.
@@ -754,7 +975,8 @@ func RebaseBranch(ctx context.Context, repoPath, ontoBranch string) (ActionResul
 	return ActionResult{Action: "rebase", Success: true, Output: strings.TrimSpace(out)}, nil
 }
 
-// ContinueOrAbortOp continues or aborts an in-progress merge, rebase, cherry-pick, or revert non-interactively.
+// ContinueOrAbortOp continues, aborts, or skips an in-progress merge, rebase, cherry-pick, or revert non-interactively.
+// The "skip" action (--skip) is supported for "rebase" and "cherry-pick".
 func ContinueOrAbortOp(ctx context.Context, repoPath, op, action string) (ActionResult, error) {
 	cleanOp := strings.TrimSpace(op)
 	cleanAction := strings.TrimSpace(action)
@@ -772,8 +994,13 @@ func ContinueOrAbortOp(ctx context.Context, repoPath, op, action string) (Action
 	}
 	switch cleanAction {
 	case "continue", "abort":
+	case "skip":
+		if cleanOp != "rebase" && cleanOp != "cherry-pick" {
+			err := fmt.Errorf("action %q is only supported for rebase and cherry-pick (got %q)", cleanAction, cleanOp)
+			return ActionResult{Action: actionName, Success: false, Output: err.Error()}, err
+		}
 	default:
-		err := fmt.Errorf("invalid operation action (must be continue or abort): %q", action)
+		err := fmt.Errorf("invalid operation action (must be continue, abort, or skip): %q", action)
 		return ActionResult{Action: actionName, Success: false, Output: err.Error()}, err
 	}
 

@@ -2,6 +2,8 @@ package gitforge
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -29,6 +31,51 @@ type InstanceConfig struct {
 	IsDefault          bool         `json:"isDefault,omitempty"`          // default instance for this provider
 	CreatedAt          time.Time    `json:"createdAt"`
 	UpdatedAt          time.Time    `json:"updatedAt"`
+
+	// Unexported presence trackers populated by UnmarshalJSON so partial JSON updates
+	// distinguish omitted fields from explicit zero-value updates ("" / false).
+	defaultNamespaceSet   bool
+	insecureSkipVerifySet bool
+	isDefaultSet          bool
+}
+
+// UnmarshalJSON decodes InstanceConfig while recording whether optional zero-capable fields
+// (defaultNamespace, insecureSkipVerify, isDefault) were explicitly present in the JSON payload.
+func (c *InstanceConfig) UnmarshalJSON(data []byte) error {
+	type instanceConfigAlias InstanceConfig
+	var aux instanceConfigAlias
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*c = InstanceConfig(aux)
+
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err == nil {
+		for k := range raw {
+			switch strings.ToLower(k) {
+			case "defaultnamespace":
+				c.defaultNamespaceSet = true
+			case "insecureskipverify":
+				c.insecureSkipVerifySet = true
+			case "isdefault":
+				c.isDefaultSet = true
+			}
+		}
+	}
+	return nil
+}
+
+// InstancePatch defines explicit pointer-based partial updates for Store.UpdatePatch.
+type InstancePatch struct {
+	Name               *string       `json:"name,omitempty"`
+	Provider           *ProviderType `json:"provider,omitempty"`
+	BaseURL            *string       `json:"baseUrl,omitempty"`
+	APIBaseURL         *string       `json:"apiBaseUrl,omitempty"`
+	Token              *string       `json:"token,omitempty"`
+	Username           *string       `json:"username,omitempty"`
+	DefaultNamespace   *string       `json:"defaultNamespace,omitempty"`
+	InsecureSkipVerify *bool         `json:"insecureSkipVerify,omitempty"`
+	IsDefault          *bool         `json:"isDefault,omitempty"`
 }
 
 // ConnectionTestResult reports the result of testing connectivity & authentication against a forge instance.
@@ -119,9 +166,10 @@ type Issue struct {
 
 // CreateIssueRequest defines fields to create a new issue on GitHub or GitLab.
 type CreateIssueRequest struct {
-	Title  string   `json:"title"`
-	Body   string   `json:"body,omitempty"`
-	Labels []string `json:"labels,omitempty"`
+	Title     string   `json:"title"`
+	Body      string   `json:"body,omitempty"`
+	Labels    []string `json:"labels,omitempty"`
+	Assignees []string `json:"assignees,omitempty"`
 }
 
 // PullRequest represents a unified GitHub Pull Request or GitLab Merge Request.
@@ -138,6 +186,11 @@ type PullRequest struct {
 	Mergeable    string       `json:"mergeable,omitempty"`
 	Labels       []string     `json:"labels"`
 	Provider     ProviderType `json:"provider"`
+	Additions    int          `json:"additions,omitempty"`
+	Deletions    int          `json:"deletions,omitempty"`
+	ChangedFiles int          `json:"changedFiles,omitempty"`
+	HeadSHA      string       `json:"headSha,omitempty"`
+	BaseSHA      string       `json:"baseSha,omitempty"`
 	CreatedAt    string       `json:"createdAt,omitempty"`
 	UpdatedAt    string       `json:"updatedAt,omitempty"`
 }
@@ -156,6 +209,58 @@ type MergePRRequest struct {
 	Method        string `json:"method,omitempty"` // "merge" | "squash" | "rebase"
 	CommitMessage string `json:"commitMessage,omitempty"`
 	DeleteBranch  bool   `json:"deleteBranch,omitempty"`
+}
+
+// PRFileDiff describes one changed file within a Pull Request or Merge Request.
+type PRFileDiff struct {
+	Path      string `json:"path"`
+	OldPath   string `json:"oldPath,omitempty"`
+	Status    string `json:"status"` // "added" | "modified" | "removed" | "renamed"
+	Additions int    `json:"additions"`
+	Deletions int    `json:"deletions"`
+	Changes   int    `json:"changes,omitempty"`
+	Patch     string `json:"patch,omitempty"`
+	Binary    bool   `json:"binary,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
+// PRComment represents a general or inline review comment on a PR/MR.
+type PRComment struct {
+	ID        string `json:"id"`
+	Author    string `json:"author,omitempty"`
+	Body      string `json:"body"`
+	Path      string `json:"path,omitempty"`
+	Line      int    `json:"line,omitempty"`
+	Side      string `json:"side,omitempty"` // "LEFT" | "RIGHT"
+	URL       string `json:"url,omitempty"`
+	CreatedAt string `json:"createdAt,omitempty"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
+}
+
+// ReviewInlineComment defines a single inline file/line comment attached to a PR/MR review.
+type ReviewInlineComment struct {
+	Path string `json:"path"`
+	Line int    `json:"line"`
+	Side string `json:"side,omitempty"` // "RIGHT" (default) | "LEFT"
+	Body string `json:"body"`
+}
+
+// SubmitReviewRequest configures submitting a formal PR/MR review.
+type SubmitReviewRequest struct {
+	Event    string                `json:"event"` // "APPROVE" | "REQUEST_CHANGES" | "COMMENT"
+	Body     string                `json:"body,omitempty"`
+	Comments []ReviewInlineComment `json:"comments,omitempty"`
+}
+
+// PRReviewResult reports the outcome of submitting a PR/MR review.
+type PRReviewResult struct {
+	ID          string       `json:"id,omitempty"`
+	State       string       `json:"state"` // "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED"
+	Author      string       `json:"author,omitempty"`
+	Body        string       `json:"body,omitempty"`
+	URL         string       `json:"url,omitempty"`
+	Provider    ProviderType `json:"provider"`
+	SubmittedAt string       `json:"submittedAt,omitempty"`
 }
 
 // CIPipeline represents a unified GitHub Actions Workflow Run or GitLab CI Pipeline.
@@ -181,6 +286,17 @@ type CIJob struct {
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion,omitempty"`
 	URL        string `json:"url,omitempty"`
+}
+
+// CIJobLog holds the retrieved log tail for an individual CI job.
+type CIJobLog struct {
+	JobID     string       `json:"jobId"`
+	JobName   string       `json:"jobName,omitempty"`
+	Stage     string       `json:"stage,omitempty"`
+	Status    string       `json:"status,omitempty"`
+	Log       string       `json:"log"`
+	Truncated bool         `json:"truncated,omitempty"`
+	Provider  ProviderType `json:"provider"`
 }
 
 // Release represents a unified GitHub Release or GitLab Release.
@@ -215,6 +331,18 @@ type CloneResult struct {
 	Message  string `json:"message"`
 }
 
+// ReviewClient defines PR/MR review, diff, comment, issue-state, and CI job control operations
+// implemented by both GitHubClient and GitLabClient.
+type ReviewClient interface {
+	GetPullRequest(ctx context.Context, fullPath string, number int) (PullRequest, error)
+	ListPullRequestFiles(ctx context.Context, fullPath string, number int) ([]PRFileDiff, error)
+	ListPullRequestComments(ctx context.Context, fullPath string, number int) ([]PRComment, error)
+	SubmitPullRequestReview(ctx context.Context, fullPath string, number int, req SubmitReviewRequest) (PRReviewResult, error)
+	UpdateIssueState(ctx context.Context, fullPath string, number int, state string) (Issue, error)
+	GetPipelineJobLog(ctx context.Context, fullPath, jobID string) (CIJobLog, error)
+	CancelPipeline(ctx context.Context, fullPath, pipelineID string) error
+}
+
 // Client defines the unified operations implemented by both GitHubClient and GitLabClient.
 type Client interface {
 	Provider() ProviderType
@@ -234,4 +362,5 @@ type Client interface {
 	RetryPipeline(ctx context.Context, fullPath, pipelineID string) error
 	ListReleases(ctx context.Context, fullPath string, limit int) ([]Release, error)
 	CreateRelease(ctx context.Context, fullPath string, req CreateReleaseRequest) (Release, error)
+	ReviewClient
 }

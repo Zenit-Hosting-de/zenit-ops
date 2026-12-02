@@ -16,6 +16,7 @@ type CommitInfo struct {
 	Hash    string `json:"hash"`
 	Short   string `json:"short"`
 	Subject string `json:"subject"`
+	Body    string `json:"body,omitempty"`
 	Author  string `json:"author"`
 	Date    string `json:"date"`
 }
@@ -111,15 +112,16 @@ func Status(ctx context.Context, repoPath string) RepoStatus {
 	}
 
 	if !parsed.Unborn {
-		if logOut, lErr := runGit(ctx, dir, "log", "-1", "--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%aI"); lErr == nil {
-			parts := strings.Split(strings.TrimSpace(logOut), "\x1f")
-			if len(parts) == 5 {
+		if logOut, lErr := runGit(ctx, dir, "log", "-1", "--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%aI%x1f%b"); lErr == nil {
+			parts := strings.SplitN(logOut, "\x1f", 6)
+			if len(parts) == 6 {
 				st.LastCommit = &CommitInfo{
-					Hash:    parts[0],
-					Short:   parts[1],
-					Subject: parts[2],
+					Hash:    strings.TrimSpace(parts[0]),
+					Short:   strings.TrimSpace(parts[1]),
+					Subject: strings.TrimRight(parts[2], "\r\n"),
 					Author:  parts[3],
-					Date:    parts[4],
+					Date:    strings.TrimSpace(parts[4]),
+					Body:    strings.TrimSpace(parts[5]),
 				}
 			}
 		}
@@ -235,7 +237,8 @@ func ListTags(ctx context.Context, repoPath string) ([]string, error) {
 	return tags, nil
 }
 
-// CommitsSince returns commits from sinceTag..HEAD (or recent commits if sinceTag is empty).
+// CommitsSince returns commits from sinceTag..HEAD (or recent commits if sinceTag is empty),
+// capturing commit bodies via safe record/field delimiters (%x1e / %x1f) so footers like BREAKING CHANGE: are preserved.
 func CommitsSince(ctx context.Context, repoPath, sinceTag string, limit int) ([]CommitInfo, error) {
 	if limit <= 0 {
 		limit = 100
@@ -247,7 +250,7 @@ func CommitsSince(ctx context.Context, repoPath, sinceTag string, limit int) ([]
 		}
 		rangeArg = fmt.Sprintf("%s..HEAD", tag)
 	}
-	out, err := runGit(ctx, repoPath, "log", fmt.Sprintf("-n%d", limit), "--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%aI", rangeArg, "--")
+	out, err := runGit(ctx, repoPath, "log", fmt.Sprintf("-n%d", limit), "--pretty=format:%x1e%H%x1f%h%x1f%s%x1f%an%x1f%aI%x1f%b", rangeArg, "--")
 	if err != nil {
 		if strings.Contains(err.Error(), "does not have any commits yet") || strings.Contains(err.Error(), "unknown revision") {
 			return []CommitInfo{}, nil
@@ -255,18 +258,19 @@ func CommitsSince(ctx context.Context, repoPath, sinceTag string, limit int) ([]
 		return nil, errors.New(err.Error())
 	}
 	var commits []CommitInfo
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		if strings.TrimSpace(line) == "" {
+	for _, rec := range strings.Split(out, "\x1e") {
+		if rec == "" {
 			continue
 		}
-		parts := strings.Split(line, "\x1f")
-		if len(parts) == 5 {
+		parts := strings.SplitN(rec, "\x1f", 6)
+		if len(parts) == 6 {
 			commits = append(commits, CommitInfo{
-				Hash:    parts[0],
-				Short:   parts[1],
-				Subject: parts[2],
+				Hash:    strings.TrimSpace(parts[0]),
+				Short:   strings.TrimSpace(parts[1]),
+				Subject: strings.TrimRight(parts[2], "\r\n"),
 				Author:  parts[3],
-				Date:    parts[4],
+				Date:    strings.TrimSpace(parts[4]),
+				Body:    strings.TrimSpace(parts[5]),
 			})
 		}
 	}

@@ -43,6 +43,7 @@ type Finding struct {
 type Report struct {
 	WorkspaceID     string    `json:"workspaceId"`
 	LayerID         string    `json:"layerId,omitempty"`
+	Scope           string    `json:"scope,omitempty"`
 	ScannedRepos    int       `json:"scannedRepos"`
 	ChangedFiles    int       `json:"changedFiles"`
 	Additions       int       `json:"additions"`
@@ -56,16 +57,35 @@ type Report struct {
 	ScannedAt       time.Time `json:"scannedAt"`
 }
 
+// ScanOptions configures workspace diff scanning (optional layer filter and git diff scope).
+// Scope supports "", "working" (default: staged + unstaged + untracked), "staged" (index only),
+// and "range:<refA>..<refB>" (or "<refA>...<refB>").
+type ScanOptions struct {
+	LayerFilter string `json:"layerFilter,omitempty"`
+	Scope       string `json:"scope,omitempty"`
+}
+
 var (
 	reHunkHeader = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
 	reDiffGit    = regexp.MustCompile(`^diff --git a/(.+?) b/(.+)$`)
+	reGitRange   = regexp.MustCompile(`^[A-Za-z0-9._/@~^+-]+(?:\.\.\.?)[A-Za-z0-9._/@~^+-]+$`)
+	reZenitIgnore = regexp.MustCompile(`(?i)(?://|#|/\*)\s*zenit-ignore\b`)
 
-	// Secret detection patterns
+	// High-confidence secret detection patterns
 	rePrivateKey     = regexp.MustCompile(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
 	reAWSAccessKey   = regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`)
 	reGitHubToken    = regexp.MustCompile(`\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gh[ousr]_[A-Za-z0-9]{20,})\b`)
+	reGitLabToken    = regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{20,}\b`)
+	reAnthropicKey   = regexp.MustCompile(`\bsk-ant-(?:api\d{2}-)?[A-Za-z0-9_-]{20,}\b`)
+	reOpenAIKey      = regexp.MustCompile(`\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b`)
+	reStripeKey      = regexp.MustCompile(`\b[sr]k_live_[A-Za-z0-9]{16,}\b`)
+	reGCPAPIKey      = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)
 	reSlackToken     = regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`)
+	reJWTToken       = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`)
+	reDBURIWithCreds = regexp.MustCompile(`(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss)://([^:/@\s]+):([^@\s/"'` + "`" + `]+)@([^\s/"'` + "`" + `]+)`)
 	reGenericSecret  = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:api[_-]?key|secret(?:[_-]?key)?|password|passwd|access[_-]?token|auth[_-]?token|private[_-]?token|bearer[_-]?token|client[_-]?secret|token)[a-z0-9_.-]*)\s*(?::=|=|:)\s*(?:["'` + "`" + `]([^"'` + "`" + `\r\n]{10,})["'` + "`" + `]|([A-Za-z0-9_+./=-]{16,}))`)
+	reEnvFallback    = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:api[_-]?key|secret(?:[_-]?key)?|password|passwd|access[_-]?token|auth[_-]?token|private[_-]?token|bearer[_-]?token|client[_-]?secret|token)[a-z0-9_.-]*)\s*(?::=|=|:)[^\r\n]*(?:os\.getenv|os\.lookupenv|process\.env|import\.meta\.env|os\.environ|getenv\(|env\.get\()[^\r\n]*?(?:\|\||\?\?|\bor\b)\s*["'` + "`" + `]([^"'` + "`" + `\r\n]{10,})["'` + "`" + `]`)
+	reEnvKeyFallback = regexp.MustCompile(`(?i)(?:process\.env\.|import\.meta\.env\.|(?:os\.getenv|os\.lookupenv|getenv|env\.get)\s*\(\s*["'` + "`" + `]|os\.environ(?:\.get)?\s*[\[(]\s*["'` + "`" + `])([a-z0-9_.-]*(?:api[_-]?key|secret(?:[_-]?key)?|password|passwd|access[_-]?token|auth[_-]?token|private[_-]?token|bearer[_-]?token|client[_-]?secret|token)[a-z0-9_.-]*)[^\r\n]*?(?:\|\||\?\?|\bor\b)\s*["'` + "`" + `]([^"'` + "`" + `\r\n]{10,})["'` + "`" + `]`)
 
 	// Debug leftover patterns
 	reConsoleLog  = regexp.MustCompile(`\bconsole\.log\s*\(`)
@@ -274,11 +294,9 @@ func AnalyzeDiff(repoName, unifiedDiff string) (findings []Finding, changedFiles
 				})
 			}
 
-			if f, ok := detectSecretFinding(repoName, currentFile, lineNum, content); ok {
-				findings = append(findings, f)
-			}
-			if f, ok := detectDebugFinding(repoName, currentFile, lineNum, content); ok {
-				findings = append(findings, f)
+			if !hasInlineIgnore(content) {
+				findings = append(findings, detectSecretFindings(repoName, currentFile, lineNum, content)...)
+				findings = append(findings, detectDebugFindings(repoName, currentFile, lineNum, content)...)
 			}
 		}
 	}
@@ -388,20 +406,40 @@ type repoTarget struct {
 // (filtered by layerFilter if non-empty), runs AnalyzeDiff on each repository, aggregates counts,
 // sets SafeToCommit = (CriticalCount == 0), and returns the Report plus combined diff truncated to 16KB.
 func ScanWorkspace(ctx context.Context, ws config.Workspace, layerFilter string) (Report, string, error) {
+	return ScanWorkspaceWithOptions(ctx, ws, ScanOptions{
+		LayerFilter: layerFilter,
+		Scope:       "working",
+	})
+}
+
+// ScanWorkspaceWithOptions scans a workspace using configurable git scope:
+//   - "" or "working" (default): staged + unstaged changes + untracked files
+//   - "staged": staged index changes only (`git diff --cached`)
+//   - "range:<refA>..<refB>" (or "<refA>...<refB>"): commit range diff (`git diff <range>`)
+func ScanWorkspaceWithOptions(ctx context.Context, ws config.Workspace, opts ScanOptions) (Report, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	targets, err := resolveRepoTargets(ws, layerFilter)
+	scopeMode, rangeSpec, err := parseScanScope(opts.Scope)
+	if err != nil {
+		return Report{}, "", err
+	}
+
+	targets, err := resolveRepoTargets(ws, opts.LayerFilter)
 	if err != nil {
 		return Report{}, "", err
 	}
 
 	rep := Report{
 		WorkspaceID: ws.ID,
-		LayerID:     strings.TrimSpace(layerFilter),
+		LayerID:     strings.TrimSpace(opts.LayerFilter),
+		Scope:       scopeMode,
 		Findings:    []Finding{},
 		ScannedAt:   time.Now().UTC(),
+	}
+	if rangeSpec != "" {
+		rep.Scope = "range:" + rangeSpec
 	}
 
 	var allTouched []string
@@ -421,7 +459,7 @@ func ScanWorkspace(ctx context.Context, ws config.Workspace, layerFilter string)
 		}
 		rep.ScannedRepos++
 
-		diffText, _ := collectRepoDiff(ctx, cleanPath)
+		diffText, _ := collectRepoDiffByScope(ctx, cleanPath, scopeMode, rangeSpec)
 		hasDiff := strings.TrimSpace(diffText) != ""
 
 		var repoDiffBuf strings.Builder
@@ -442,21 +480,24 @@ func ScanWorkspace(ctx context.Context, ws config.Workspace, layerFilter string)
 			}
 		}
 
-		uFindings, uChanged, uAdds, uPaths, uDiff := ScanUntrackedFiles(ctx, t.name, cleanPath)
-		if uChanged > 0 || len(uFindings) > 0 {
-			rep.Findings = append(rep.Findings, uFindings...)
-			for _, p := range uPaths {
-				if !seenInRepo[p] {
-					seenInRepo[p] = true
-					rep.ChangedFiles++
-					allTouched = append(allTouched, p)
+		// Untracked files belong only to the "working" scope.
+		if scopeMode == "working" {
+			uFindings, uChanged, uAdds, uPaths, uDiff := ScanUntrackedFiles(ctx, t.name, cleanPath)
+			if uChanged > 0 || len(uFindings) > 0 {
+				rep.Findings = append(rep.Findings, uFindings...)
+				for _, p := range uPaths {
+					if !seenInRepo[p] {
+						seenInRepo[p] = true
+						rep.ChangedFiles++
+						allTouched = append(allTouched, p)
+					}
 				}
-			}
-			rep.Additions += uAdds
-			if strings.TrimSpace(uDiff) != "" {
-				repoDiffBuf.WriteString(uDiff)
-				if !strings.HasSuffix(uDiff, "\n") {
-					repoDiffBuf.WriteString("\n")
+				rep.Additions += uAdds
+				if strings.TrimSpace(uDiff) != "" {
+					repoDiffBuf.WriteString(uDiff)
+					if !strings.HasSuffix(uDiff, "\n") {
+						repoDiffBuf.WriteString("\n")
+					}
 				}
 			}
 		}
@@ -490,6 +531,24 @@ func ScanWorkspace(ctx context.Context, ws config.Workspace, layerFilter string)
 
 	truncatedDiff := truncateHeadUTF8(strings.TrimSpace(combinedDiff.String()), maxDiffBytes)
 	return rep, truncatedDiff, nil
+}
+
+func parseScanScope(raw string) (mode string, rangeSpec string, err error) {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "working") {
+		return "working", "", nil
+	}
+	if strings.EqualFold(s, "staged") {
+		return "staged", "", nil
+	}
+	if strings.HasPrefix(strings.ToLower(s), "range:") {
+		spec := strings.TrimSpace(s[len("range:"):])
+		if spec == "" || strings.HasPrefix(spec, "-") || !reGitRange.MatchString(spec) {
+			return "", "", fmt.Errorf("invalid git diff range scope %q", raw)
+		}
+		return "range", spec, nil
+	}
+	return "", "", fmt.Errorf("unsupported review scope %q (expected working, staged, or range:<refA>..<refB>)", raw)
 }
 
 // BuildAIReviewPrompt constructs a focused German Senior Code-Review prompt combining
@@ -555,7 +614,7 @@ func BuildAIReviewPrompt(rep Report, diffText string) string {
 Prüfe den obigen Diff und die statischen Befunde gründlich vor dem Commit auf:
 1. Logikfehler & Edge Cases (fehlerhafte Bedingungen, Nil-/Null-Zugriffe, Off-by-one, unbehandelte Fehlerpfade).
 2. Race Conditions & Concurrency (ungeschützter geteilter Zustand, fehlende Locks/Atomics, Goroutine-Leaks, fehlende Context-Cancellation).
-3. Sicherheit (Secret-Leaks, Command-/SQL-Injection, Path-Traversal, Auth-/Berechtigungslücken, unzulässige Änderungen an .claude/, CLAUDE.md oder .env).
+3. Sicherheit (Secret-Leaks, Command-/SQL-Injection, Path-Traversal, Auth-/Berechtigungslücken, unzulässige Änderungen an .env, .git/ oder Private Keys).
 4. API-Contract-Kompatibilität (Breaking Changes in JSON-Feldern, HTTP-Routen, Typen zwischen Backend und Frontend).
 5. Fehlende Tests & Wartbarkeit (ungetestete kritische Pfade, fehlende Regressionstests, Debug-Reste).
 
@@ -567,9 +626,38 @@ Strukturiere dein Review klar in:
 	return sb.String()
 }
 
-func detectSecretFinding(repoName, file string, lineNum int, content string) (Finding, bool) {
-	if m := rePrivateKey.FindString(content); m != "" {
-		return Finding{
+func hasInlineIgnore(content string) bool {
+	return reZenitIgnore.MatchString(content)
+}
+
+func detectSecretFindings(repoName, file string, lineNum int, content string) []Finding {
+	var out []Finding
+	matchedTokens := make(map[string]bool)
+	recordMatched := func(tok string) {
+		if tok != "" {
+			matchedTokens[tok] = true
+		}
+	}
+	alreadyCovered := func(val string) bool {
+		if matchedTokens[val] {
+			return true
+		}
+		for tok := range matchedTokens {
+			if tok != "" && strings.Contains(val, tok) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. High-confidence literal secret detectors (never exempted by env lookup markers,
+	//    and all matching patterns on the same line are reported without early return).
+	for _, m := range rePrivateKey.FindAllString(content, -1) {
+		if matchedTokens[m] {
+			continue
+		}
+		recordMatched(m)
+		out = append(out, Finding{
 			Severity: "critical",
 			Category: "secret",
 			Repo:     repoName,
@@ -577,11 +665,15 @@ func detectSecretFinding(repoName, file string, lineNum int, content string) (Fi
 			Line:     lineNum,
 			Message:  "Privater Schlüssel (Private Key) im Diff erkannt",
 			Snippet:  redactLine(content, m, "-----BEGIN ***REDACTED*** PRIVATE KEY-----"),
-		}, true
+		})
 	}
 
-	if m := reAWSAccessKey.FindString(content); m != "" {
-		return Finding{
+	for _, m := range reAWSAccessKey.FindAllString(content, -1) {
+		if matchedTokens[m] {
+			continue
+		}
+		recordMatched(m)
+		out = append(out, Finding{
 			Severity: "critical",
 			Category: "secret",
 			Repo:     repoName,
@@ -589,10 +681,14 @@ func detectSecretFinding(repoName, file string, lineNum int, content string) (Fi
 			Line:     lineNum,
 			Message:  "AWS Access Key ID im Diff erkannt",
 			Snippet:  redactLine(content, m, "AKIA***REDACTED***"),
-		}, true
+		})
 	}
 
-	if m := reGitHubToken.FindString(content); m != "" {
+	for _, m := range reGitHubToken.FindAllString(content, -1) {
+		if matchedTokens[m] {
+			continue
+		}
+		recordMatched(m)
 		prefix := "gh_***REDACTED***"
 		switch {
 		case strings.HasPrefix(m, "github_pat_"):
@@ -600,7 +696,7 @@ func detectSecretFinding(repoName, file string, lineNum int, content string) (Fi
 		case strings.HasPrefix(m, "ghp_"):
 			prefix = "ghp_***REDACTED***"
 		}
-		return Finding{
+		out = append(out, Finding{
 			Severity: "critical",
 			Category: "secret",
 			Repo:     repoName,
@@ -608,12 +704,101 @@ func detectSecretFinding(repoName, file string, lineNum int, content string) (Fi
 			Line:     lineNum,
 			Message:  "GitHub Access Token im Diff erkannt",
 			Snippet:  redactLine(content, m, prefix),
-		}, true
+		})
 	}
 
-	if m := reSlackToken.FindString(content); m != "" {
+	for _, m := range reGitLabToken.FindAllString(content, -1) {
+		if matchedTokens[m] {
+			continue
+		}
+		recordMatched(m)
+		out = append(out, Finding{
+			Severity: "critical",
+			Category: "secret",
+			Repo:     repoName,
+			File:     file,
+			Line:     lineNum,
+			Message:  "GitLab Personal Access Token im Diff erkannt",
+			Snippet:  redactLine(content, m, "glpat-***REDACTED***"),
+		})
+	}
+
+	for _, m := range reAnthropicKey.FindAllString(content, -1) {
+		if matchedTokens[m] {
+			continue
+		}
+		recordMatched(m)
+		out = append(out, Finding{
+			Severity: "critical",
+			Category: "secret",
+			Repo:     repoName,
+			File:     file,
+			Line:     lineNum,
+			Message:  "Anthropic API Key im Diff erkannt",
+			Snippet:  redactLine(content, m, "sk-ant-***REDACTED***"),
+		})
+	}
+
+	for _, m := range reOpenAIKey.FindAllString(content, -1) {
+		if strings.HasPrefix(m, "sk-ant-") || matchedTokens[m] {
+			continue
+		}
+		recordMatched(m)
+		prefix := "sk-***REDACTED***"
+		if strings.HasPrefix(m, "sk-proj-") {
+			prefix = "sk-proj-***REDACTED***"
+		}
+		out = append(out, Finding{
+			Severity: "critical",
+			Category: "secret",
+			Repo:     repoName,
+			File:     file,
+			Line:     lineNum,
+			Message:  "OpenAI API Key im Diff erkannt",
+			Snippet:  redactLine(content, m, prefix),
+		})
+	}
+
+	for _, m := range reStripeKey.FindAllString(content, -1) {
+		if matchedTokens[m] {
+			continue
+		}
+		recordMatched(m)
+		prefix := m[:8] + "***REDACTED***"
+		out = append(out, Finding{
+			Severity: "critical",
+			Category: "secret",
+			Repo:     repoName,
+			File:     file,
+			Line:     lineNum,
+			Message:  "Stripe Live API Key im Diff erkannt",
+			Snippet:  redactLine(content, m, prefix),
+		})
+	}
+
+	for _, m := range reGCPAPIKey.FindAllString(content, -1) {
+		if matchedTokens[m] {
+			continue
+		}
+		recordMatched(m)
+		out = append(out, Finding{
+			Severity: "critical",
+			Category: "secret",
+			Repo:     repoName,
+			File:     file,
+			Line:     lineNum,
+			Message:  "Google Cloud (GCP) API Key im Diff erkannt",
+			Snippet:  redactLine(content, m, "AIza***REDACTED***"),
+		})
+	}
+
+	for _, m := range reSlackToken.FindAllString(content, -1) {
+		if matchedTokens[m] {
+			continue
+		}
+		recordMatched(m)
 		prefix := m[:5] + "***REDACTED***"
-		return Finding{
+		out = append(out, Finding{
 			Severity: "critical",
 			Category: "secret",
 			Repo:     repoName,
@@ -621,24 +806,63 @@ func detectSecretFinding(repoName, file string, lineNum int, content string) (Fi
 			Line:     lineNum,
 			Message:  "Slack Token im Diff erkannt",
 			Snippet:  redactLine(content, m, prefix),
-		}, true
+		})
 	}
 
-	lowerLine := strings.ToLower(content)
-	for _, marker := range envLookupMarkers {
-		if strings.Contains(lowerLine, marker) {
-			return Finding{}, false
+	for _, m := range reJWTToken.FindAllString(content, -1) {
+		if matchedTokens[m] {
+			continue
 		}
+		recordMatched(m)
+		out = append(out, Finding{
+			Severity: "critical",
+			Category: "secret",
+			Repo:     repoName,
+			File:     file,
+			Line:     lineNum,
+			Message:  "Hardcodiertes JWT-Token im Diff erkannt",
+			Snippet:  redactLine(content, m, "eyJ***REDACTED***"),
+		})
 	}
 
-	if m := reGenericSecret.FindStringSubmatch(content); len(m) == 4 {
+	for _, m := range reDBURIWithCreds.FindAllStringSubmatch(content, -1) {
+		if len(m) < 4 {
+			continue
+		}
+		fullURI, pass := m[0], m[2]
+		if !isLikelyDBPassword(pass) || matchedTokens[fullURI] {
+			continue
+		}
+		recordMatched(fullURI)
+		recordMatched(pass)
+		out = append(out, Finding{
+			Severity: "critical",
+			Category: "secret",
+			Repo:     repoName,
+			File:     file,
+			Line:     lineNum,
+			Message:  "Datenbank-URI mit eingebetteten Zugangsdaten im Diff erkannt",
+			Snippet:  redactLine(content, pass, "***REDACTED***"),
+		})
+	}
+
+	// 2. Generic secret assignments (do NOT blanket-exempt lines containing env lookup markers;
+	//    instead skip only values that are themselves env lookups, and also catch hardcoded fallbacks).
+	for _, m := range reGenericSecret.FindAllStringSubmatch(content, -1) {
+		if len(m) != 4 {
+			continue
+		}
 		keyName := strings.ToLower(m[1])
 		val := m[2]
 		if val == "" {
 			val = m[3]
 		}
+		if isEnvLookupValue(val) || alreadyCovered(val) {
+			continue
+		}
 		if isLikelyRealSecret(keyName, val) {
-			return Finding{
+			recordMatched(val)
+			out = append(out, Finding{
 				Severity: "critical",
 				Category: "secret",
 				Repo:     repoName,
@@ -646,11 +870,67 @@ func detectSecretFinding(repoName, file string, lineNum int, content string) (Fi
 				Line:     lineNum,
 				Message:  fmt.Sprintf("Möglicherweise hartcodiertes Secret (%s) im Diff erkannt", m[1]),
 				Snippet:  redactLine(content, val, "***REDACTED***"),
-			}, true
+			})
 		}
 	}
 
-	return Finding{}, false
+	for _, reFB := range []*regexp.Regexp{reEnvFallback, reEnvKeyFallback} {
+		for _, m := range reFB.FindAllStringSubmatch(content, -1) {
+			if len(m) != 3 {
+				continue
+			}
+			keyName := strings.ToLower(m[1])
+			val := m[2]
+			if isEnvLookupValue(val) || alreadyCovered(val) {
+				continue
+			}
+			if isLikelyRealSecret(keyName, val) {
+				recordMatched(val)
+				out = append(out, Finding{
+					Severity: "critical",
+					Category: "secret",
+					Repo:     repoName,
+					File:     file,
+					Line:     lineNum,
+					Message:  fmt.Sprintf("Hartcodiertes Fallback-Secret (%s) neben Env-Lookup im Diff erkannt", m[1]),
+					Snippet:  redactLine(content, val, "***REDACTED***"),
+				})
+			}
+		}
+	}
+
+	return out
+}
+
+func isEnvLookupValue(val string) bool {
+	lv := strings.ToLower(strings.TrimSpace(val))
+	for _, marker := range envLookupMarkers {
+		if strings.Contains(lv, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLikelyDBPassword(pass string) bool {
+	p := strings.TrimSpace(pass)
+	if len(p) < 4 {
+		return false
+	}
+	if strings.Contains(p, "${") || strings.Contains(p, "{{") || (strings.HasPrefix(p, "<") && strings.HasSuffix(p, ">")) {
+		return false
+	}
+	lp := strings.ToLower(p)
+	for _, ph := range placeholderTokens {
+		if strings.Contains(lp, ph) {
+			return false
+		}
+	}
+	switch lp {
+	case "pass", "password", "passwd", "secret", "postgres", "root", "admin", "user":
+		return false
+	}
+	return true
 }
 
 func isLikelyRealSecret(lowerKey, value string) bool {
@@ -702,18 +982,30 @@ func redactLine(line, secret, replacement string) string {
 	masked = rePrivateKey.ReplaceAllString(masked, "-----BEGIN ***REDACTED*** PRIVATE KEY-----")
 	masked = reAWSAccessKey.ReplaceAllString(masked, "AKIA***REDACTED***")
 	masked = reGitHubToken.ReplaceAllString(masked, "gh_***REDACTED***")
+	masked = reGitLabToken.ReplaceAllString(masked, "glpat-***REDACTED***")
+	masked = reAnthropicKey.ReplaceAllString(masked, "sk-ant-***REDACTED***")
+	masked = reOpenAIKey.ReplaceAllString(masked, "sk-***REDACTED***")
+	masked = reStripeKey.ReplaceAllString(masked, "sk_live_***REDACTED***")
+	masked = reGCPAPIKey.ReplaceAllString(masked, "AIza***REDACTED***")
 	masked = reSlackToken.ReplaceAllString(masked, "xox-***REDACTED***")
+	masked = reJWTToken.ReplaceAllString(masked, "eyJ***REDACTED***")
+	masked = reDBURIWithCreds.ReplaceAllStringFunc(masked, func(u string) string {
+		if m := reDBURIWithCreds.FindStringSubmatch(u); len(m) >= 4 {
+			return strings.Replace(u, ":"+m[2]+"@", ":***REDACTED***@", 1)
+		}
+		return "***REDACTED***"
+	})
 	return clipSnippet(masked)
 }
 
-func detectDebugFinding(repoName, file string, lineNum int, content string) (Finding, bool) {
+func detectDebugFindings(repoName, file string, lineNum int, content string) []Finding {
 	trimmed := strings.TrimSpace(content)
 	if trimmed == "" {
-		return Finding{}, false
+		return nil
 	}
-	switch {
-	case reConsoleLog.MatchString(content):
-		return Finding{
+	var out []Finding
+	if reConsoleLog.MatchString(content) {
+		out = append(out, Finding{
 			Severity: "warning",
 			Category: "debug",
 			Repo:     repoName,
@@ -721,9 +1013,10 @@ func detectDebugFinding(repoName, file string, lineNum int, content string) (Fin
 			Line:     lineNum,
 			Message:  "Debug-Rest erkannt: console.log(...)",
 			Snippet:  clipSnippet(trimmed),
-		}, true
-	case reDebugger.MatchString(content):
-		return Finding{
+		})
+	}
+	if reDebugger.MatchString(content) {
+		out = append(out, Finding{
 			Severity: "warning",
 			Category: "debug",
 			Repo:     repoName,
@@ -731,9 +1024,10 @@ func detectDebugFinding(repoName, file string, lineNum int, content string) (Fin
 			Line:     lineNum,
 			Message:  "Debug-Rest erkannt: debugger;",
 			Snippet:  clipSnippet(trimmed),
-		}, true
-	case reFmtDebug.MatchString(content):
-		return Finding{
+		})
+	}
+	if reFmtDebug.MatchString(content) {
+		out = append(out, Finding{
 			Severity: "warning",
 			Category: "debug",
 			Repo:     repoName,
@@ -741,9 +1035,10 @@ func detectDebugFinding(repoName, file string, lineNum int, content string) (Fin
 			Line:     lineNum,
 			Message:  "Debug-Rest erkannt: fmt.Println(\"DEBUG...\")",
 			Snippet:  clipSnippet(trimmed),
-		}, true
-	case rePdbTrace.MatchString(content):
-		return Finding{
+		})
+	}
+	if rePdbTrace.MatchString(content) {
+		out = append(out, Finding{
 			Severity: "warning",
 			Category: "debug",
 			Repo:     repoName,
@@ -751,9 +1046,10 @@ func detectDebugFinding(repoName, file string, lineNum int, content string) (Fin
 			Line:     lineNum,
 			Message:  "Debug-Rest erkannt: pdb.set_trace()",
 			Snippet:  clipSnippet(trimmed),
-		}, true
-	case reTodoRemove.MatchString(content):
-		return Finding{
+		})
+	}
+	if reTodoRemove.MatchString(content) {
+		out = append(out, Finding{
 			Severity: "warning",
 			Category: "debug",
 			Repo:     repoName,
@@ -761,10 +1057,9 @@ func detectDebugFinding(repoName, file string, lineNum int, content string) (Fin
 			Line:     lineNum,
 			Message:  "Temporärer Marker erkannt: TODO(remove)",
 			Snippet:  clipSnippet(trimmed),
-		}, true
-	default:
-		return Finding{}, false
+		})
 	}
+	return out
 }
 
 func isProtectedPath(path string) bool {
@@ -778,15 +1073,13 @@ func isProtectedPath(path string) bool {
 	lower := strings.ToLower(p)
 	parts := strings.Split(lower, "/")
 	for _, seg := range parts {
-		if seg == ".claude" || seg == ".ssh" || seg == ".zenit-ops" {
+		if seg == ".git" || seg == ".ssh" || seg == ".zenit-ops" {
 			return true
 		}
 	}
 	base := parts[len(parts)-1]
-	if base == "claude.md" || base == ".access_token" {
-		return true
-	}
-	if base == ".env" {
+	switch base {
+	case ".env", ".access_token", "credentials.json", ".netrc", ".htpasswd", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa":
 		return true
 	}
 	if strings.HasPrefix(base, ".env.") {
@@ -798,7 +1091,11 @@ func isProtectedPath(path string) bool {
 			return true
 		}
 	}
-	if strings.HasSuffix(base, ".p12") || strings.HasSuffix(base, ".pfx") || strings.HasSuffix(base, ".jks") {
+	if strings.HasSuffix(base, ".p12") ||
+		strings.HasSuffix(base, ".pfx") ||
+		strings.HasSuffix(base, ".jks") ||
+		strings.HasSuffix(base, ".pem") ||
+		strings.HasSuffix(base, ".key") {
 		return true
 	}
 	return false
@@ -980,6 +1277,17 @@ func resolveLayerPath(wsPath, layerPath string) string {
 	return filepath.Clean(filepath.Join(wsPath, p))
 }
 
+func collectRepoDiffByScope(ctx context.Context, repoPath, scopeMode, rangeSpec string) (string, error) {
+	switch scopeMode {
+	case "staged":
+		return runGit(ctx, repoPath, "diff", "--cached")
+	case "range":
+		return runGit(ctx, repoPath, "diff", rangeSpec, "--")
+	default:
+		return collectRepoDiff(ctx, repoPath)
+	}
+}
+
 func collectRepoDiff(ctx context.Context, repoPath string) (string, error) {
 	// `git diff HEAD` includes both staged and unstaged changes against HEAD.
 	if out, err := runGit(ctx, repoPath, "diff", "HEAD"); err == nil {
@@ -1137,11 +1445,9 @@ func ScanUntrackedFiles(ctx context.Context, repoName, repoPath string) (finding
 				})
 			}
 
-			if f, ok := detectSecretFinding(repoName, p, lineNum, line); ok {
-				findings = append(findings, f)
-			}
-			if f, ok := detectDebugFinding(repoName, p, lineNum, line); ok {
-				findings = append(findings, f)
+			if !hasInlineIgnore(line) {
+				findings = append(findings, detectSecretFindings(repoName, p, lineNum, line)...)
+				findings = append(findings, detectDebugFindings(repoName, p, lineNum, line)...)
 			}
 		}
 

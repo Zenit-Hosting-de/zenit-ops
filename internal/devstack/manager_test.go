@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
@@ -505,6 +506,9 @@ func TestRingBufferCapAndRecentErrorLogs(t *testing.T) {
 
 func mustWriteFile(t *testing.T, path, content string) {
 	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatalf("write %s: %v", path, err)
 	}
@@ -512,4 +516,506 @@ func mustWriteFile(t *testing.T, path, content string) {
 
 func processAlive(pid int) bool {
 	return isProcessAlive(pid)
+}
+
+func TestBuildCommandEnv_DotEnvPrecedenceAndDedup(t *testing.T) {
+	wsDir := t.TempDir()
+	workDir := filepath.Join(wsDir, "apps", "web")
+
+	mustWriteFile(t, filepath.Join(wsDir, ".env"), "SHARED=ws_env\nWS_ONLY=from_ws\nOVERRIDE_ME=ws_env\n")
+	mustWriteFile(t, filepath.Join(wsDir, ".env.local"), "SHARED=ws_local\nWS_LOCAL_ONLY=1\n")
+	mustWriteFile(t, filepath.Join(workDir, ".env"), "SHARED=wd_env\nWD_ONLY=from_wd\nMULTILINE=\"line1\nline2\"\n")
+	mustWriteFile(t, filepath.Join(workDir, ".env.local"), "SHARED=wd_local\nOVERRIDE_ME=wd_local\n")
+
+	t.Setenv("SHARED", "from_os")
+	t.Setenv("OS_ONLY", "keep_os")
+
+	envSlice := buildCommandEnv(workDir, wsDir, map[string]string{
+		"OVERRIDE_ME": "from_spec",
+		"SPEC_ONLY":   "spec_val",
+	})
+
+	seen := make(map[string]int, len(envSlice))
+	vals := make(map[string]string, len(envSlice))
+	for _, kv := range envSlice {
+		idx := strings.IndexByte(kv, '=')
+		if idx <= 0 {
+			continue
+		}
+		k, v := kv[:idx], kv[idx+1:]
+		seen[k]++
+		vals[k] = v
+	}
+
+	for _, key := range []string{"SHARED", "OVERRIDE_ME", "WS_ONLY", "WD_ONLY", "SPEC_ONLY", "OS_ONLY"} {
+		if seen[key] != 1 {
+			t.Errorf("key %q appeared %d times in env slice, want exactly 1", key, seen[key])
+		}
+	}
+
+	want := map[string]string{
+		"SHARED":        "wd_local",
+		"OVERRIDE_ME":   "from_spec",
+		"WS_ONLY":       "from_ws",
+		"WS_LOCAL_ONLY": "1",
+		"WD_ONLY":       "from_wd",
+		"MULTILINE":     "line1\nline2",
+		"SPEC_ONLY":     "spec_val",
+		"OS_ONLY":       "keep_os",
+	}
+	for k, w := range want {
+		if got := vals[k]; got != w {
+			t.Errorf("env[%q] = %q, want %q", k, got, w)
+		}
+	}
+
+	// Verify live spawned process receives merged .env + spec.Env variables
+	if runtime.GOOS != "windows" {
+		mgr := NewManager(t.TempDir(), nil)
+		defer mgr.StopAllGlobal()
+		ws := config.Workspace{ID: "ws-env-live", Name: "EnvLive", Path: wsDir}
+		saved, err := mgr.SaveCustomService(ws, CreateServiceRequest{
+			ID:         "svc-env-echo",
+			Name:       "Env Echo",
+			WorkingDir: workDir,
+			Command:    `printf "ENVCHECK=%s|%s|%s|%s\n" "$SHARED" "$OVERRIDE_ME" "$WS_ONLY" "$WD_ONLY"`,
+			Env:        map[string]string{"OVERRIDE_ME": "from_spec"},
+		})
+		if err != nil {
+			t.Fatalf("SaveCustomService: %v", err)
+		}
+		if _, err := mgr.Start(ws, saved.Spec.ID); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		found := false
+		for time.Now().Before(deadline) {
+			for _, l := range mgr.Logs(ws.ID, saved.Spec.ID, 50) {
+				if strings.Contains(l.Text, "ENVCHECK=wd_local|from_spec|from_ws|from_wd") {
+					found = true
+					break
+				}
+			}
+			if found {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		if !found {
+			t.Fatalf("expected spawned process to inherit .env/.env.local + spec.Env, logs=%+v", mgr.Logs(ws.ID, saved.Spec.ID, 50))
+		}
+	}
+}
+
+func TestRestartPolicy_BackoffAutoRestartAndStopCancel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell test script uses POSIX sh")
+	}
+
+	wsDir := t.TempDir()
+	dataDir := t.TempDir()
+	ws := config.Workspace{ID: "ws-restart", Name: "Restart", Path: wsDir}
+
+	mgr := NewManager(dataDir, nil)
+	mgr.restartBaseDelay = 25 * time.Millisecond
+	mgr.restartMaxDelay = 75 * time.Millisecond
+	mgr.restartResetWindow = 10 * time.Second
+	defer mgr.StopAllGlobal()
+
+	// Verify exponential backoff computation & cap
+	if d := mgr.computeRestartBackoff(1); d != 25*time.Millisecond {
+		t.Errorf("backoff(1) = %v, want 25ms", d)
+	}
+	if d := mgr.computeRestartBackoff(2); d != 50*time.Millisecond {
+		t.Errorf("backoff(2) = %v, want 50ms", d)
+	}
+	if d := mgr.computeRestartBackoff(3); d != 75*time.Millisecond {
+		t.Errorf("backoff(3) = %v, want 75ms (capped)", d)
+	}
+
+	// 1. on-failure with MaxRestarts=2 crashes -> restarts twice then stops in crashed state
+	crashSvc, err := mgr.SaveCustomService(ws, CreateServiceRequest{
+		ID:            "svc-crash-loop",
+		Name:          "Crash Loop",
+		Command:       "echo boom && exit 1",
+		RestartPolicy: "on-failure",
+		MaxRestarts:   2,
+	})
+	if err != nil {
+		t.Fatalf("SaveCustomService crash-loop: %v", err)
+	}
+	if _, err := mgr.Start(ws, crashSvc.Spec.ID); err != nil {
+		t.Fatalf("Start crash-loop: %v", err)
+	}
+
+	deadline := time.Now().Add(4 * time.Second)
+	var finalRT ServiceRuntime
+	for time.Now().Before(deadline) {
+		snap := mgr.Snapshot(ws)
+		for _, rt := range snap.Services {
+			if rt.Spec.ID == crashSvc.Spec.ID {
+				finalRT = rt
+			}
+		}
+		if finalRT.Status == "crashed" && finalRT.RestartCount == 2 {
+			// Ensure no further restart is scheduled
+			time.Sleep(120 * time.Millisecond)
+			snap2 := mgr.Snapshot(ws)
+			for _, rt := range snap2.Services {
+				if rt.Spec.ID == crashSvc.Spec.ID {
+					finalRT = rt
+				}
+			}
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if finalRT.Status != "crashed" || finalRT.RestartCount != 2 {
+		t.Fatalf("expected on-failure service to reach crashed with RestartCount=2, got %+v", finalRT)
+	}
+
+	// 2. on-failure with exit 0 -> does NOT restart
+	cleanSvc, err := mgr.SaveCustomService(ws, CreateServiceRequest{
+		ID:            "svc-clean-exit",
+		Name:          "Clean Exit",
+		Command:       "echo done && exit 0",
+		RestartPolicy: "on-failure",
+		MaxRestarts:   3,
+	})
+	if err != nil {
+		t.Fatalf("SaveCustomService clean-exit: %v", err)
+	}
+	if _, err := mgr.Start(ws, cleanSvc.Spec.ID); err != nil {
+		t.Fatalf("Start clean-exit: %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	for _, rt := range mgr.Snapshot(ws).Services {
+		if rt.Spec.ID == cleanSvc.Spec.ID {
+			if rt.Status != "stopped" || rt.RestartCount != 0 {
+				t.Errorf("expected on-failure exit 0 to stay stopped with RestartCount=0, got %+v", rt)
+			}
+		}
+	}
+
+	// 3. always with exit 0 -> restarts up to MaxRestarts
+	alwaysSvc, err := mgr.SaveCustomService(ws, CreateServiceRequest{
+		ID:            "svc-always",
+		Name:          "Always Restart",
+		Command:       "echo tick && exit 0",
+		RestartPolicy: "always",
+		MaxRestarts:   2,
+	})
+	if err != nil {
+		t.Fatalf("SaveCustomService always: %v", err)
+	}
+	if _, err := mgr.Start(ws, alwaysSvc.Spec.ID); err != nil {
+		t.Fatalf("Start always: %v", err)
+	}
+	deadline = time.Now().Add(4 * time.Second)
+	var alwaysRT ServiceRuntime
+	for time.Now().Before(deadline) {
+		for _, rt := range mgr.Snapshot(ws).Services {
+			if rt.Spec.ID == alwaysSvc.Spec.ID {
+				alwaysRT = rt
+			}
+		}
+		if alwaysRT.Status == "stopped" && alwaysRT.RestartCount == 2 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if alwaysRT.RestartCount != 2 {
+		t.Fatalf("expected always service to reach RestartCount=2, got %+v", alwaysRT)
+	}
+
+	// 4. Stop cancels pending restart timer
+	mgrCancel := NewManager(t.TempDir(), nil)
+	mgrCancel.restartBaseDelay = 2 * time.Second
+	mgrCancel.restartMaxDelay = 4 * time.Second
+	defer mgrCancel.StopAllGlobal()
+
+	cancelSvc, err := mgrCancel.SaveCustomService(ws, CreateServiceRequest{
+		ID:            "svc-cancel-backoff",
+		Name:          "Cancel Backoff",
+		Command:       "exit 1",
+		RestartPolicy: "on-failure",
+		MaxRestarts:   5,
+		DependsOn:     []string{"svc-clean-exit"},
+		Disabled:      false,
+	})
+	if err != nil {
+		t.Fatalf("SaveCustomService cancel-backoff: %v", err)
+	}
+	if _, err := mgrCancel.Start(ws, cancelSvc.Spec.ID); err != nil {
+		t.Fatalf("Start cancel-backoff: %v", err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	stoppedRT, err := mgrCancel.Stop(ws.ID, cancelSvc.Spec.ID)
+	if err != nil {
+		t.Fatalf("Stop during pending restart failed: %v", err)
+	}
+	if stoppedRT.Status != "stopped" {
+		t.Errorf("expected status=stopped after cancelling restart, got %+v", stoppedRT)
+	}
+
+	// Verify persistence of RestartPolicy, MaxRestarts, DependsOn, Disabled across reload
+	reloaded := NewManager(dataDir, nil)
+	snap := reloaded.Snapshot(ws)
+	foundPersisted := false
+	for _, rt := range snap.Services {
+		if rt.Spec.ID == crashSvc.Spec.ID {
+			foundPersisted = true
+			if rt.Spec.RestartPolicy != "on-failure" || rt.Spec.MaxRestarts != 2 {
+				t.Errorf("reloaded spec lost restart policy/maxRestarts: %+v", rt.Spec)
+			}
+		}
+	}
+	if !foundPersisted {
+		t.Errorf("expected persisted crash-loop service after reload")
+	}
+}
+
+func TestStartAll_TopologicalOrderingAndDisabledSkipped(t *testing.T) {
+	// Unit test topoSortSpecs directly including Name reference and cycle handling
+	specs := []ServiceSpec{
+		{ID: "svc-web", Name: "Web", DependsOn: []string{"API"}},
+		{ID: "svc-api", Name: "API", DependsOn: []string{"svc-db"}},
+		{ID: "svc-db", Name: "DB"},
+	}
+	sorted, _ := topoSortSpecs(specs)
+	if len(sorted) != 3 || sorted[0].ID != "svc-db" || sorted[1].ID != "svc-api" || sorted[2].ID != "svc-web" {
+		t.Fatalf("unexpected topological sort order: %+v", sorted)
+	}
+
+	// Cycle does not deadlock and includes all nodes
+	cyclic, _ := topoSortSpecs([]ServiceSpec{
+		{ID: "a", Name: "A", DependsOn: []string{"b"}},
+		{ID: "b", Name: "B", DependsOn: []string{"a"}},
+	})
+	if len(cyclic) != 2 {
+		t.Fatalf("expected 2 services even with cycle, got %d", len(cyclic))
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("shell test script uses POSIX sh")
+	}
+
+	wsDir := t.TempDir()
+	orderFile := filepath.Join(wsDir, "start-order.txt")
+	ws := config.Workspace{ID: "ws-topo", Name: "Topo", Path: wsDir}
+
+	mgr := NewManager(t.TempDir(), nil)
+	mgr.depReadyTimeout = 150 * time.Millisecond
+	defer mgr.StopAllGlobal()
+
+	// Register in reverse order intentionally so StartAll must rely on topoSortSpecs
+	_, err := mgr.SaveCustomService(ws, CreateServiceRequest{
+		ID:        "svc-web",
+		Name:      "Web",
+		DependsOn: []string{"svc-api"},
+		Command:   fmt.Sprintf(`echo web >> %q; sleep 10`, orderFile),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = mgr.SaveCustomService(ws, CreateServiceRequest{
+		ID:        "svc-api",
+		Name:      "API",
+		DependsOn: []string{"svc-db"},
+		Command:   fmt.Sprintf(`echo api >> %q; sleep 10`, orderFile),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = mgr.SaveCustomService(ws, CreateServiceRequest{
+		ID:      "svc-db",
+		Name:    "DB",
+		Command: fmt.Sprintf(`echo db >> %q; sleep 10`, orderFile),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = mgr.SaveCustomService(ws, CreateServiceRequest{
+		ID:       "svc-disabled",
+		Name:     "Disabled",
+		Disabled: true,
+		Command:  fmt.Sprintf(`echo disabled >> %q; sleep 10`, orderFile),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	snap := mgr.StartAll(ws)
+	if snap.RunningCount != 3 {
+		t.Errorf("expected RunningCount=3 (excluding disabled), got %d", snap.RunningCount)
+	}
+
+	// Verify disabled service did not start
+	for _, rt := range snap.Services {
+		if rt.Spec.ID == "svc-disabled" && rt.Status != "stopped" {
+			t.Errorf("disabled service should remain stopped, got %+v", rt)
+		}
+	}
+
+	// Wait briefly for processes to flush echo lines
+	deadline := time.Now().Add(2 * time.Second)
+	var lines []string
+	for time.Now().Before(deadline) {
+		raw, _ := os.ReadFile(orderFile)
+		trimmed := strings.TrimSpace(string(raw))
+		if trimmed != "" {
+			lines = strings.Split(trimmed, "\n")
+		}
+		if len(lines) >= 3 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 started services recorded in %s, got %v", orderFile, lines)
+	}
+	for _, l := range lines {
+		if l == "disabled" {
+			t.Errorf("disabled service must not execute")
+		}
+	}
+}
+
+func TestClassifyLogLevel_BenignVsRealErrorsAndUTF8Truncate(t *testing.T) {
+	benignInfo := []string{
+		"Compilation succeeded with 0 errors and 0 warnings",
+		"Tests passed: 12 passed, 0 failed, 0 errors",
+		"Completed request with no error",
+		"handler=error_handler.go status=200 err=nil",
+		"Serving /api/errors/count OK",
+		"\x1b[32m✓ Built in 420ms (0 warnings, 0 errors)\x1b[0m",
+		"loaded warning_banner.tsx successfully",
+	}
+	for _, line := range benignInfo {
+		if got := classifyLogLevel(line); got != "info" {
+			t.Errorf("classifyLogLevel(%q) = %q, want info", line, got)
+		}
+	}
+
+	realErrors := []string{
+		"ERROR: failed to connect to postgres",
+		"\x1b[31mTypeError: cannot read property 'id' of undefined\x1b[0m",
+		"panic: runtime error: index out of range",
+		"ERR_CONNECTION_REFUSED on port 5432",
+		"Build failed with 2 errors",
+		"NullPointerException at Main.java:42",
+	}
+	for _, line := range realErrors {
+		if got := classifyLogLevel(line); got != "error" {
+			t.Errorf("classifyLogLevel(%q) = %q, want error", line, got)
+		}
+	}
+
+	realWarns := []string{
+		"WARN: deprecated API endpoint called",
+		"DeprecationWarning: Buffer() is deprecated",
+		"Compiled with 3 warnings",
+	}
+	for _, line := range realWarns {
+		if got := classifyLogLevel(line); got != "warn" {
+			t.Errorf("classifyLogLevel(%q) = %q, want warn", line, got)
+		}
+	}
+
+	// UTF-8 safe truncation including tiny maxLen values
+	sample := "äöüß🚀🔥✨Zenit"
+	for _, maxLen := range []int{1, 2, 3, 4, 5, 8, 20} {
+		out := truncateText(sample, maxLen)
+		if !utf8.ValidString(out) {
+			t.Errorf("truncateText(%q, %d) produced invalid UTF-8: %q", sample, maxLen, out)
+		}
+		if len([]rune(out)) > maxLen {
+			t.Errorf("truncateText(%q, %d) rune len %d > %d", sample, maxLen, len([]rune(out)), maxLen)
+		}
+	}
+}
+
+func TestDiscoverServices_BunMonorepoAndPythonVenvUvPoetry(t *testing.T) {
+	root := t.TempDir()
+
+	// 1. Root Bun app
+	mustWriteFile(t, filepath.Join(root, "bun.lock"), "lockfile\n")
+	mustWriteFile(t, filepath.Join(root, "package.json"), `{"name":"root-bun","scripts":{"dev":"vite"}}`)
+
+	// 2. Monorepo subdirs: apps/portal (bun.lockb), packages/ui (pnpm), services/billing (Go)
+	portalDir := filepath.Join(root, "apps", "portal")
+	mustWriteFile(t, filepath.Join(portalDir, "bun.lockb"), "bin")
+	mustWriteFile(t, filepath.Join(portalDir, "package.json"), `{"name":"portal","scripts":{"dev":"next dev"}}`)
+
+	uiDir := filepath.Join(root, "packages", "ui")
+	mustWriteFile(t, filepath.Join(uiDir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n")
+	mustWriteFile(t, filepath.Join(uiDir, "package.json"), `{"name":"ui-kit","scripts":{"dev":"storybook dev"}}`)
+
+	billingDir := filepath.Join(root, "services", "billing")
+	mustWriteFile(t, filepath.Join(billingDir, "go.mod"), "module example.com/billing\n\ngo 1.24.0\n")
+	mustWriteFile(t, filepath.Join(billingDir, "main.go"), "package main\nfunc main() {}\n")
+
+	// 3. Python services: uv.lock, poetry.lock, and .venv/bin/uvicorn
+	uvDir := filepath.Join(root, "services", "uv-api")
+	mustWriteFile(t, filepath.Join(uvDir, "uv.lock"), "version = 1\n")
+	mustWriteFile(t, filepath.Join(uvDir, "pyproject.toml"), "[project]\nname = \"uv-api\"\ndependencies = [\"fastapi\"]\n")
+	mustWriteFile(t, filepath.Join(uvDir, "main.py"), "app = None\n")
+
+	poetryDir := filepath.Join(root, "services", "poetry-api")
+	mustWriteFile(t, filepath.Join(poetryDir, "poetry.lock"), "package = []\n")
+	mustWriteFile(t, filepath.Join(poetryDir, "pyproject.toml"), "[tool.poetry]\nname = \"poetry-api\"\n[tool.poetry.dependencies]\nfastapi = \"*\"\n")
+	mustWriteFile(t, filepath.Join(poetryDir, "main.py"), "app = None\n")
+
+	venvDir := filepath.Join(root, "services", "venv-api")
+	mustWriteFile(t, filepath.Join(venvDir, "pyproject.toml"), "[project]\nname = \"venv-api\"\ndependencies = [\"fastapi\"]\n")
+	mustWriteFile(t, filepath.Join(venvDir, "main.py"), "app = None\n")
+	venvBin := filepath.Join(venvDir, ".venv", "bin", "uvicorn")
+	mustWriteFile(t, venvBin, "#!/bin/sh\n")
+	_ = os.Chmod(venvBin, 0o755)
+
+	ws := config.Workspace{
+		ID:   "ws-mono",
+		Name: "Monorepo",
+		Path: root,
+	}
+
+	discovered := DiscoverServices(ws)
+	byDirCmd := make(map[string]string, len(discovered))
+	for _, s := range discovered {
+		rel, _ := filepath.Rel(root, s.WorkingDir)
+		byDirCmd[filepath.ToSlash(rel)] = s.Command
+	}
+
+	wantCmds := map[string]string{
+		".":                   "bun run dev",
+		"apps/portal":         "bun run dev",
+		"packages/ui":         "pnpm run dev",
+		"services/billing":    "go run .",
+		"services/uv-api":     "uv run uvicorn main:app --reload",
+		"services/poetry-api": "poetry run uvicorn main:app --reload",
+	}
+	if runtime.GOOS != "windows" {
+		wantCmds["services/venv-api"] = ".venv/bin/uvicorn main:app --reload"
+	}
+
+	for rel, want := range wantCmds {
+		if got := byDirCmd[rel]; got != want {
+			t.Errorf("service at %q command = %q, want %q (all=%+v)", rel, got, want, byDirCmd)
+		}
+	}
+
+	// Verify sharedHealthClient / sharedHealthTransport are initialized and reusable
+	if sharedHealthTransport == nil || sharedHealthClient == nil {
+		t.Fatal("expected sharedHealthTransport and sharedHealthClient to be initialized")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	for i := 0; i < 3; i++ {
+		ok, _ := ProbeHealthURL(context.Background(), srv.URL)
+		if !ok {
+			t.Fatalf("ProbeHealthURL attempt %d failed", i+1)
+		}
+	}
 }

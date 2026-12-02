@@ -107,6 +107,10 @@ func (s *Service) SyncStatus(ctx context.Context, repoPath, instanceID string) (
 		var detected DetectedForgeRepo
 		if rawRemoteURL != "" {
 			detected = s.detectRepoFromRemoteURL(dir, rawRemoteURL)
+			if parsed, pErr := ParseRemoteURL(rawRemoteURL); pErr == nil {
+				adjusted := ApplyInstanceBasePath(parsed, NormalizeBaseURL(raw.Provider, raw.BaseURL))
+				detected.FullPath = adjusted.FullPath
+			}
 		}
 		baseURL := NormalizeBaseURL(raw.Provider, raw.BaseURL)
 		res.Provider = raw.Provider
@@ -118,7 +122,8 @@ func (s *Service) SyncStatus(ctx context.Context, repoPath, instanceID string) (
 		if res.Detected {
 			res.WebURL = buildForgeWebURL(baseURL, detected.FullPath)
 		}
-		res.HasToken = strings.TrimSpace(raw.Token) != ""
+		tok, _ := resolveEffectiveAuthToken(raw)
+		res.HasToken = tok != ""
 		if detected.RemoteURL != "" && res.RemoteURL == "" {
 			res.RemoteURL = gitops.SanitizeURL(detected.RemoteURL)
 		}
@@ -137,7 +142,8 @@ func (s *Service) SyncStatus(ctx context.Context, repoPath, instanceID string) (
 		}
 		if detected.InstanceID != "" && s != nil && s.store != nil {
 			if raw, ok := s.store.GetRaw(detected.InstanceID); ok {
-				res.HasToken = strings.TrimSpace(raw.Token) != ""
+				tok, _ := resolveEffectiveAuthToken(raw)
+				res.HasToken = tok != ""
 			}
 		}
 	}
@@ -635,13 +641,11 @@ func (s *Service) syncResolveTarget(ctx context.Context, dir, instanceID, remote
 		}
 		info.inst = raw
 		info.hasInst = true
-		info.hasToken = strings.TrimSpace(raw.Token) != ""
 	} else if s != nil && s.store != nil {
 		if parseErr == nil {
 			if raw, ok := s.store.FindByHost(parsed.Host); ok {
 				info.inst = raw
 				info.hasInst = true
-				info.hasToken = strings.TrimSpace(raw.Token) != ""
 			}
 		} else {
 			detected := s.detectRepoFromRemoteURL(dir, info.remoteURL)
@@ -652,10 +656,16 @@ func (s *Service) syncResolveTarget(ctx context.Context, dir, instanceID, remote
 				if raw, ok := s.store.GetRaw(detected.InstanceID); ok {
 					info.inst = raw
 					info.hasInst = true
-					info.hasToken = strings.TrimSpace(raw.Token) != ""
 				}
 			}
 		}
+	}
+
+	info.inst, info.hasInst = resolveEffectiveInstance(info.inst, info.hasInst, parsed, parseErr == nil)
+	info.hasToken = info.hasInst && strings.TrimSpace(info.inst.Token) != ""
+	if info.hasInst && parseErr == nil {
+		adjusted := ApplyInstanceBasePath(parsed, NormalizeBaseURL(info.inst.Provider, info.inst.BaseURL))
+		info.fullPath = adjusted.FullPath
 	}
 
 	if info.hasInst && info.fullPath != "" {

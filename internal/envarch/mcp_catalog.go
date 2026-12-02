@@ -32,7 +32,7 @@ func MCPCatalog(workspacePath, binaryPath string) []MCPServerSpec {
 			ID:                "zenit-ops",
 			Name:              "Zenit Ops",
 			Category:          "core",
-			Description:       "19 native Zenit-Ops-Tools: Code Knowledge Graph, Langzeit-Speicher, Handoffs, Kanban-Tasks, Eingebauter CDP-Browser & Env-Architekt",
+			Description:       "70+ native Zenit-Ops-Tools: Code Knowledge Graph, Langzeit-Speicher, Handoffs, Kanban-Tasks, Eingebauter CDP-Browser & Env-Architekt",
 			Transport:         "stdio",
 			Command:           bin,
 			Args:              []string{"mcp", "--workspace", ws},
@@ -106,13 +106,13 @@ func MCPCatalog(workspacePath, binaryPath string) []MCPServerSpec {
 			ID:                "sqlite",
 			Name:              "SQLite",
 			Category:          "database",
-			Description:       "Lokale SQLite Datenbank-Inspektion & Query-Ausführung",
+			Description:       "Lokale SQLite Datenbank-Inspektion & Query-Ausführung (Python/uvx MCP-Server)",
 			Transport:         "stdio",
-			Command:           "npx",
-			Args:              []string{"-y", "@modelcontextprotocol/server-sqlite", "--db-path", "./data.db"},
+			Command:           "uvx",
+			Args:              []string{"mcp-server-sqlite", "--db-path", "./data.db"},
 			Triggers:          []string{"sqlite"},
 			SelectedByDefault: false,
-			RequiresNode:      true,
+			RequiresNode:      false,
 		},
 		{
 			ID:                "docker",
@@ -154,13 +154,13 @@ func MCPCatalog(workspacePath, binaryPath string) []MCPServerSpec {
 			ID:                "fetch",
 			Name:              "Web & API Fetch",
 			Category:          "docs",
-			Description:       "Abrufen von OpenAPI-Specs, API-Endpunkten und Web-Dokumentation",
+			Description:       "Abrufen von OpenAPI-Specs, API-Endpunkten und Web-Dokumentation (Python/uvx MCP-Server)",
 			Transport:         "stdio",
-			Command:           "npx",
-			Args:              []string{"-y", "@modelcontextprotocol/server-fetch"},
+			Command:           "uvx",
+			Args:              []string{"mcp-server-fetch"},
 			Triggers:          []string{"api", "backend", "docs"},
 			SelectedByDefault: false,
-			RequiresNode:      true,
+			RequiresNode:      false,
 		},
 		{
 			ID:                "filesystem",
@@ -195,7 +195,7 @@ func RecommendMCPs(profile ProjectProfile, binaryPath string) []MCPServerSpec {
 		switch spec.ID {
 		case "zenit-ops":
 			spec.SelectedByDefault = true
-			spec.Reason = "Immer aktiv: Stellt 19 native Zenit-Ops-Tools (Code-Graph, Memory, Handoffs, Kanban & CDP-Browser) bereit."
+			spec.Reason = "Immer aktiv: Stellt 70+ native Zenit-Ops-Tools (Code-Graph, Memory, Handoffs, Kanban & CDP-Browser) bereit."
 
 		case "angular-cli":
 			if matched := matchedTriggers(spec.Triggers, signals); len(matched) > 0 {
@@ -618,7 +618,8 @@ func isExecutableInstalled(command string, cache map[string]bool) bool {
 func sanitizeCustomMCP(entry MCPServerSpec, installedCache map[string]bool) (MCPServerSpec, bool) {
 	id := sanitizeMCPServerID(entry.ID)
 	cmd := strings.TrimSpace(entry.Command)
-	if id == "" || cmd == "" {
+	rawURL := strings.TrimSpace(entry.URL)
+	if id == "" || (cmd == "" && rawURL == "") {
 		return MCPServerSpec{}, false
 	}
 
@@ -633,8 +634,29 @@ func sanitizeCustomMCP(entry MCPServerSpec, installedCache map[string]bool) (MCP
 	}
 
 	transport := strings.ToLower(strings.TrimSpace(entry.Transport))
-	if transport != "stdio" && transport != "http" {
-		transport = "stdio"
+	switch transport {
+	case "http", "https", "streamable-http", "streamable_http":
+		transport = "http"
+	case "sse":
+		transport = "sse"
+	case "stdio":
+		if cmd == "" && rawURL != "" {
+			transport = "http"
+		}
+	default:
+		if cmd == "" && rawURL != "" {
+			transport = "http"
+		} else {
+			transport = "stdio"
+		}
+	}
+
+	isRemote := transport == "http" || transport == "sse"
+	if isRemote && rawURL == "" {
+		return MCPServerSpec{}, false
+	}
+	if !isRemote && cmd == "" {
+		return MCPServerSpec{}, false
 	}
 
 	args := make([]string, 0, len(entry.Args))
@@ -673,6 +695,13 @@ func sanitizeCustomMCP(entry MCPServerSpec, installedCache map[string]bool) (MCP
 		}
 	}
 
+	installed := false
+	if cmd != "" {
+		installed = isExecutableInstalled(cmd, installedCache)
+	} else if isRemote {
+		installed = true
+	}
+
 	return MCPServerSpec{
 		ID:                id,
 		Name:              name,
@@ -684,11 +713,11 @@ func sanitizeCustomMCP(entry MCPServerSpec, installedCache map[string]bool) (MCP
 		Args:              args,
 		Env:               envCopy,
 		RequiredEnv:       reqEnv,
-		URL:               strings.TrimSpace(entry.URL),
+		URL:               rawURL,
 		Triggers:          triggers,
 		SelectedByDefault: true,
 		RequiresNode:      entry.RequiresNode,
-		InstalledLocally:  isExecutableInstalled(cmd, installedCache),
+		InstalledLocally:  installed,
 	}, true
 }
 

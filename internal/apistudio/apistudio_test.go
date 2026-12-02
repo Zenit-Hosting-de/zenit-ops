@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -436,17 +437,17 @@ func TestExecuteCloudMetadataAndSelfSSRFBlocked(t *testing.T) {
 		}
 	}
 
-	// Default Zenit Ops loopback ports (4310 & 3333) must be blocked
-	for _, u := range []string{
-		"http://127.0.0.1:4310/api/workspaces",
-		"http://localhost:4310/api/health",
-		"http://[::1]:4310/api/health",
-		"http://127.0.0.1:3333/api/workspaces",
-	} {
-		resp := Execute(context.Background(), ExecuteRequest{Method: "GET", URL: u}, true)
-		if resp.Error == "" {
-			t.Errorf("expected self-SSRF block for %q, got empty error", u)
-		}
+	// When no self listen addr is registered, only default port 3333 is blocked (not 4310).
+	RegisterSelfListenAddr("")
+	if !isSelfPort("3333") {
+		t.Errorf("expected default fallback port 3333 to be blocked when no self listen addr is registered")
+	}
+	if isSelfPort("4310") {
+		t.Errorf("expected unregistered port 4310 NOT to be unconditionally blocked")
+	}
+	resp3333 := Execute(context.Background(), ExecuteRequest{Method: "GET", URL: "http://127.0.0.1:3333/api/workspaces"}, true)
+	if !strings.Contains(resp3333.Error, "self-SSRF") {
+		t.Errorf("expected self-SSRF block for default port 3333, got %q", resp3333.Error)
 	}
 
 	// Registered self listen address blocks a live httptest server on its ephemeral port
@@ -462,13 +463,16 @@ func TestExecuteCloudMetadataAndSelfSSRFBlocked(t *testing.T) {
 		t.Fatalf("expected unregistered ephemeral loopback server to succeed, got err=%q status=%d", okResp.Error, okResp.StatusCode)
 	}
 
-	// After registering: blocked (including on redirect!)
+	// After registering: blocked (including on redirect!), and default fallback 3333 is no longer forced
 	RegisterSelfListenAddr(srv.Listener.Addr().String())
 	t.Cleanup(func() { RegisterSelfListenAddr("") })
 
+	if isSelfPort("3333") {
+		t.Errorf("expected explicit RegisterSelfListenAddr to replace fallback port 3333")
+	}
 	blockedResp := Execute(context.Background(), ExecuteRequest{Method: "GET", URL: srv.URL}, true)
-	if blockedResp.Error == "" {
-		t.Fatalf("expected registered self listen addr %q to be blocked", srv.URL)
+	if !strings.Contains(blockedResp.Error, "self-SSRF") {
+		t.Fatalf("expected registered self listen addr %q to be blocked by self-SSRF, got %q", srv.URL, blockedResp.Error)
 	}
 
 	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -477,8 +481,8 @@ func TestExecuteCloudMetadataAndSelfSSRFBlocked(t *testing.T) {
 	defer redirSrv.Close()
 
 	redirBlocked := Execute(context.Background(), ExecuteRequest{Method: "GET", URL: redirSrv.URL}, true)
-	if redirBlocked.Error == "" {
-		t.Fatalf("expected redirect to registered self listen addr %q to be blocked", srv.URL)
+	if !strings.Contains(redirBlocked.Error, "self-SSRF") {
+		t.Fatalf("expected redirect to registered self listen addr %q to be blocked by self-SSRF, got %q", srv.URL, redirBlocked.Error)
 	}
 }
 
@@ -657,5 +661,394 @@ func main() {
 	}
 	if err := store2.DeleteSaved(ws.ID, "nonexistent"); err == nil {
 		t.Fatal("expected error deleting nonexistent saved request")
+	}
+}
+
+func TestDiscoverRoutes_RelativeLayerPathAndRouterPrefixes(t *testing.T) {
+	wsDir := t.TempDir()
+
+	// Relative layer path: services/billing (must be resolved against ws.Path!)
+	writeTestFile(t, wsDir, "services/billing/routes.go", `package billing
+import "github.com/gin-gonic/gin"
+func Register(r *gin.Engine) {
+	v1 := r.Group("/api/v1")
+	v1.GET("/invoices", listInvoices)
+	v1.POST("/invoices", createInvoice)
+}
+`)
+
+	// Echo group
+	writeTestFile(t, wsDir, "echo_routes.go", `package main
+import "github.com/labstack/echo/v4"
+func initEcho(e *echo.Echo) {
+	admin := e.Group("/admin")
+	admin.DELETE("/sessions/:id", revokeSession)
+}
+`)
+
+	// Chi nested route block
+	writeTestFile(t, wsDir, "chi_routes.go", `package main
+import "github.com/go-chi/chi/v5"
+func initChi(r chi.Router) {
+	r.Route("/v2", func(r chi.Router) {
+		r.Get("/health", chiHealth)
+	})
+	r.Get("/top", chiTop)
+}
+`)
+
+	// Express app.use prefix mount
+	writeTestFile(t, wsDir, "node/api.js", `const express = require('express');
+const app = express();
+const apiRouter = express.Router();
+apiRouter.get('/items', listItems);
+apiRouter.post('/items', createItem);
+app.use('/api', apiRouter);
+`)
+
+	// FastAPI APIRouter(prefix=...)
+	writeTestFile(t, wsDir, "py/ml.py", `from fastapi import APIRouter
+router = APIRouter(prefix="/v3/ml")
+
+@router.post("/predict")
+async def predict():
+    return {}
+`)
+
+	ws := config.Workspace{
+		ID:   "ws-prefixes",
+		Name: "Prefixes",
+		Path: wsDir,
+		Layers: []config.LayerConfig{
+			{ID: "billing", Name: "Billing", Path: "services/billing", Role: "backend"},
+		},
+	}
+
+	routes := DiscoverRoutes(ws)
+	byMethodPath := make(map[string]DiscoveredRoute, len(routes))
+	for _, r := range routes {
+		byMethodPath[r.Method+" "+r.Path] = r
+	}
+
+	wantKeys := []string{
+		"GET /api/v1/invoices",
+		"POST /api/v1/invoices",
+		"DELETE /admin/sessions/:id",
+		"GET /v2/health",
+		"GET /top",
+		"GET /api/items",
+		"POST /api/items",
+		"POST /v3/ml/predict",
+	}
+	for _, key := range wantKeys {
+		if _, ok := byMethodPath[key]; !ok {
+			t.Errorf("missing expected prefixed route %q (got: %+v)", key, routes)
+		}
+	}
+	// Verify relative layer path was tagged with Billing layer name
+	if inv, ok := byMethodPath["GET /api/v1/invoices"]; ok && inv.LayerName != "Billing" {
+		t.Errorf("expected relative layer route LayerName=Billing, got %q", inv.LayerName)
+	}
+}
+
+func TestEnvironmentsAuthInterpolationAndTemplateRedaction(t *testing.T) {
+	dataDir := t.TempDir()
+	wsDir := t.TempDir()
+	writeTestFile(t, wsDir, ".env", "WS_FALLBACK=from_dotenv\nSHARED_KEY=from_dotenv\n")
+
+	ws := config.Workspace{
+		ID:   "ws-env-auth",
+		Name: "EnvAuth",
+		Path: wsDir,
+	}
+	store := NewStore(dataDir)
+
+	// 1. Live echo server verifying headers, query params, auth, and body
+	var gotAuth, gotAPIKey, gotCustom, gotQuery, gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotAPIKey = r.Header.Get("X-Tenant-Key")
+		gotCustom = r.Header.Get("X-From-DotEnv")
+		gotQuery = r.URL.Query().Get("filter")
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	// 2. SaveEnvironment masks secret values in response/list while retaining raw secret on disk/runtime
+	rawToken := "tok_super_secret_live_12345"
+	savedEnv, err := store.SaveEnvironment(ws.ID, APIEnvironment{
+		Name: "Local Dev",
+		Variables: map[string]string{
+			"BASE_URL":   srv.URL,
+			"API_TOKEN":  rawToken,
+			"SHARED_KEY": "from_env_override",
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveEnvironment failed: %v", err)
+	}
+	if savedEnv.ID == "" {
+		t.Fatal("expected generated environment ID")
+	}
+	if savedEnv.Variables["BASE_URL"] != srv.URL {
+		t.Errorf("non-secret BASE_URL altered: %q", savedEnv.Variables["BASE_URL"])
+	}
+	if savedEnv.Variables["API_TOKEN"] == rawToken || !strings.Contains(savedEnv.Variables["API_TOKEN"], "••••") {
+		t.Errorf("expected secret API_TOKEN masked on SaveEnvironment return, got %q", savedEnv.Variables["API_TOKEN"])
+	}
+
+	// ListEnvironments must also mask secrets
+	envs := store.ListEnvironments(ws.ID)
+	if len(envs) != 1 || envs[0].Variables["API_TOKEN"] == rawToken {
+		t.Fatalf("ListEnvironments leaked raw secret or wrong count: %+v", envs)
+	}
+
+	// Updating environment sending masked placeholder back must preserve raw stored secret!
+	maskedPlaceholder := envs[0].Variables["API_TOKEN"]
+	if _, err := store.SaveEnvironment(ws.ID, APIEnvironment{
+		ID:   savedEnv.ID,
+		Name: "Local Dev Updated",
+		Variables: map[string]string{
+			"BASE_URL":   srv.URL,
+			"API_TOKEN":  maskedPlaceholder,
+			"SHARED_KEY": "from_env_override",
+			"TENANT_KEY": "tenant_key_777",
+		},
+	}); err != nil {
+		t.Fatalf("update SaveEnvironment failed: %v", err)
+	}
+
+	resolved := store.ResolveEnvironmentVariables(ws.ID, savedEnv.ID)
+	if resolved["API_TOKEN"] != rawToken {
+		t.Fatalf("expected raw secret preserved across masked update, got %q", resolved["API_TOKEN"])
+	}
+
+	// 3. SaveRequest preserves {{var}} templates in Authorization & Auth while still redacting raw literals
+	savedReq, err := store.SaveRequest(ws.ID, SavedRequest{
+		Name:          "Protected Endpoint",
+		Method:        "POST",
+		URL:           "{{BASE_URL}}/v1/check",
+		EnvironmentID: savedEnv.ID,
+		Headers: map[string]string{
+			"Authorization": "Bearer {{API_TOKEN}}",
+			"X-Raw-Token":   "literal_secret_should_redact",
+		},
+		Auth: &APIAuthConfig{
+			Type:  "bearer",
+			Token: "{{API_TOKEN}}",
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveRequest failed: %v", err)
+	}
+	if savedReq.Headers["Authorization"] != "Bearer {{API_TOKEN}}" {
+		t.Errorf("template Authorization header should stay intact, got %q", savedReq.Headers["Authorization"])
+	}
+	if savedReq.Headers["X-Raw-Token"] != "[REDACTED]" {
+		t.Errorf("literal sensitive header should be redacted, got %q", savedReq.Headers["X-Raw-Token"])
+	}
+	if savedReq.Auth == nil || savedReq.Auth.Token != "{{API_TOKEN}}" {
+		t.Errorf("template Auth.Token should stay intact, got %+v", savedReq.Auth)
+	}
+
+	// Raw literal auth password must be redacted on save
+	rawAuthReq, err := store.SaveRequest(ws.ID, SavedRequest{
+		Name:   "Raw Basic",
+		Method: "GET",
+		URL:    srv.URL,
+		Auth: &APIAuthConfig{
+			Type:     "basic",
+			Username: "admin",
+			Password: "plain-password-123",
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveRequest raw basic failed: %v", err)
+	}
+	if rawAuthReq.Auth.Password != "[REDACTED]" {
+		t.Errorf("expected raw basic auth password redacted, got %q", rawAuthReq.Auth.Password)
+	}
+
+	// 4. Store.Execute interpolates API Studio env + workspace .env fallback across URL, query, headers, auth, body
+	resp := store.Execute(context.Background(), ws, ExecuteRequest{
+		Method:        "POST",
+		URL:           "{{BASE_URL}}/items",
+		EnvironmentID: savedEnv.ID,
+		QueryParams:   map[string]string{"filter": "{{SHARED_KEY}}"},
+		Headers:       map[string]string{"X-From-DotEnv": "{{WS_FALLBACK}}"},
+		Auth:          &APIAuthConfig{Type: "bearer", Token: "{{API_TOKEN}}"},
+		Body:          `{"token":"{{API_TOKEN}}","env":"{{SHARED_KEY}}"}`,
+	}, true)
+	if resp.Error != "" || resp.StatusCode != http.StatusOK {
+		t.Fatalf("Store.Execute bearer failed: err=%q status=%d", resp.Error, resp.StatusCode)
+	}
+	if gotAuth != "Bearer "+rawToken {
+		t.Errorf("Authorization header = %q, want Bearer %s", gotAuth, rawToken)
+	}
+	if gotCustom != "from_dotenv" {
+		t.Errorf("X-From-DotEnv = %q, want from_dotenv", gotCustom)
+	}
+	if gotQuery != "from_env_override" {
+		t.Errorf("query filter = %q, want from_env_override (API Studio env overrides .env)", gotQuery)
+	}
+	if !strings.Contains(gotBody, rawToken) || !strings.Contains(gotBody, "from_env_override") {
+		t.Errorf("interpolated body mismatch: %q", gotBody)
+	}
+
+	// 5. API Key and Basic Auth execution
+	respKey := store.Execute(context.Background(), ws, ExecuteRequest{
+		Method:        "GET",
+		URL:           "{{BASE_URL}}/key",
+		EnvironmentID: savedEnv.ID,
+		Auth:          &APIAuthConfig{Type: "api_key", HeaderName: "X-Tenant-Key", Value: "{{TENANT_KEY}}"},
+	}, true)
+	if respKey.Error != "" || gotAPIKey != "tenant_key_777" {
+		t.Fatalf("api_key auth failed: err=%q gotKey=%q", respKey.Error, gotAPIKey)
+	}
+
+	respBasic := Execute(context.Background(), ExecuteRequest{
+		Method: "GET",
+		URL:    srv.URL + "/basic",
+		Auth:   &APIAuthConfig{Type: "basic", Username: "alice", Password: "secret"},
+	}, true)
+	if respBasic.Error != "" || !strings.HasPrefix(gotAuth, "Basic ") {
+		t.Fatalf("basic auth failed: err=%q gotAuth=%q", respBasic.Error, gotAuth)
+	}
+
+	// 6. DeleteEnvironment
+	if err := store.DeleteEnvironment(ws.ID, savedEnv.ID); err != nil {
+		t.Fatalf("DeleteEnvironment failed: %v", err)
+	}
+	if len(store.ListEnvironments(ws.ID)) != 0 {
+		t.Errorf("expected 0 environments after delete")
+	}
+}
+
+func TestRedirectsFollowFalseAndCrossHostAuthStripping(t *testing.T) {
+	// Target server (B) recording Authorization and Cookie headers
+	var targetAuth, targetCookie string
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetAuth = r.Header.Get("Authorization")
+		targetCookie = r.Header.Get("Cookie")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("reached-target"))
+	}))
+	defer targetSrv.Close()
+
+	// Redirect server (A) redirecting to targetSrv on a different host/port
+	// Replace 127.0.0.1 with localhost so hostname differs while still loopback for localOnly=true!
+	crossHostURL := strings.Replace(targetSrv.URL, "127.0.0.1", "localhost", 1) + "/final"
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, crossHostURL, http.StatusFound)
+	}))
+	defer redirSrv.Close()
+
+	// 1. FollowRedirects = false -> returns 302 directly without following
+	noFollow := false
+	resp302 := Execute(context.Background(), ExecuteRequest{
+		Method:          "GET",
+		URL:             redirSrv.URL + "/start",
+		FollowRedirects: &noFollow,
+		Assertions: []AssertionSpec{
+			{Type: "status_eq", Expected: "302"},
+			{Type: "header_eq", Target: "Location", Expected: crossHostURL},
+		},
+	}, true)
+	if resp302.Error != "" || resp302.StatusCode != http.StatusFound || !resp302.AllPassed {
+		t.Fatalf("expected FollowRedirects=false to return 302 with Location header, got %+v", resp302)
+	}
+
+	// 2. FollowRedirects = true (default) across hosts -> strips Authorization and Cookie
+	respFollow := Execute(context.Background(), ExecuteRequest{
+		Method: "GET",
+		URL:    redirSrv.URL + "/start",
+		Headers: map[string]string{
+			"Authorization": "Bearer secret-jwt",
+			"Cookie":        "session=abc",
+		},
+	}, true)
+	if respFollow.Error != "" || respFollow.StatusCode != http.StatusOK {
+		t.Fatalf("expected cross-host loopback redirect to succeed, got %+v", respFollow)
+	}
+	if targetAuth != "" {
+		t.Errorf("Authorization header leaked across hosts on redirect: %q", targetAuth)
+	}
+	if targetCookie != "" {
+		t.Errorf("Cookie header leaked across hosts on redirect: %q", targetCookie)
+	}
+}
+
+func TestExportCURLAndExtraAssertions(t *testing.T) {
+	noFollow := false
+	curlCmd := ExportCURL(ExecuteRequest{
+		Method:          "POST",
+		URL:             "http://127.0.0.1:8080/api/users",
+		QueryParams:     map[string]string{"role": "admin"},
+		Headers:         map[string]string{"Content-Type": "application/json"},
+		Auth:            &APIAuthConfig{Type: "bearer", Token: "{{API_TOKEN}}"},
+		Body:            `{"name":"O'Connor"}`,
+		FollowRedirects: &noFollow,
+	})
+	for _, want := range []string{
+		"curl",
+		"-X POST",
+		"http://127.0.0.1:8080/api/users?role=admin",
+		"Authorization: Bearer {{API_TOKEN}}",
+		"Content-Type: application/json",
+		"--data-raw",
+		`O'\''Connor`,
+	} {
+		if !strings.Contains(curlCmd, want) {
+			t.Errorf("ExportCURL missing %q in:\n%s", want, curlCmd)
+		}
+	}
+	if strings.Contains(curlCmd, " -L ") {
+		t.Errorf("ExportCURL should not include -L when FollowRedirects=false:\n%s", curlCmd)
+	}
+
+	// Extra assertions: json_field_exists, regex_match, header_eq, body_not_contains
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Version", "v2.4.1")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"user":{"id":42,"email":"ada@zenit.de"}}`))
+	}))
+	defer srv.Close()
+
+	passResp := Execute(context.Background(), ExecuteRequest{
+		Method: "GET",
+		URL:    srv.URL,
+		Assertions: []AssertionSpec{
+			{Type: "json_field_exists", Target: "user.email"},
+			{Type: "regex_match", Expected: `"email"\s*:\s*"[^"]+@zenit\.de"`},
+			{Type: "header_eq", Target: "x-version", Expected: "v2.4.1"},
+			{Type: "body_not_contains", Expected: "password"},
+		},
+	}, true)
+	if !passResp.AllPassed {
+		t.Fatalf("expected all 4 extra assertions to pass, got %+v", passResp.Assertions)
+	}
+
+	failResp := Execute(context.Background(), ExecuteRequest{
+		Method: "GET",
+		URL:    srv.URL,
+		Assertions: []AssertionSpec{
+			{Type: "json_field_exists", Target: "user.missingField"},
+			{Type: "regex_match", Expected: `NO_MATCH_999`},
+			{Type: "header_eq", Target: "x-version", Expected: "v9.9.9"},
+			{Type: "body_not_contains", Expected: "ada@zenit.de"},
+		},
+	}, true)
+	if failResp.AllPassed {
+		t.Fatalf("expected all 4 extra assertions to fail")
+	}
+	for i, a := range failResp.Assertions {
+		if a.Passed {
+			t.Errorf("expected assertion %d (%s) to fail, but passed: %+v", i, a.Spec.Type, a)
+		}
 	}
 }

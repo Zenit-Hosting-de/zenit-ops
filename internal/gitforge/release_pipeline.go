@@ -98,8 +98,15 @@ func (s *Service) BuildReleaseChangelog(ctx context.Context, repoPath string, re
 		if err := relPipeValidateRef("FromTag", fromTag); err != nil {
 			return ChangelogResult{}, err
 		}
-	} else if len(tags) > 0 {
-		fromTag = tags[0]
+	} else {
+		if descOut, dErr := relPipeRunGit(ctx, dir, serviceGitDetectTimeout, "", "describe", "--tags", "--abbrev=0"); dErr == nil {
+			if cand := strings.TrimSpace(descOut); cand != "" {
+				fromTag = cand
+			}
+		}
+		if fromTag == "" && len(tags) > 0 {
+			fromTag = tags[0]
+		}
 	}
 
 	maxCommits := relPipeClampMaxCommits(req.MaxCommits)
@@ -503,32 +510,22 @@ func (s *Service) PublishRelease(ctx context.Context, repoPath string, req Publi
 
 	// Step 5: push_tag
 	if req.PushTag {
-		if tagReadyLocally {
-			_, authUsed, pErr := s.relPipePushTag(ctx, dir, tagName, req.InstanceID, req.UseTokenHTTPS)
-			if pErr != nil {
-				return failStep("push_tag", pErr)
+		if !tagReadyLocally {
+			if _, verifyErr := relPipeRunGit(ctx, dir, serviceGitDetectTimeout, "", "rev-parse", "-q", "--verify", "refs/tags/"+tagName); verifyErr != nil {
+				return failStep("push_tag", fmt.Errorf("Tag '%s' existiert nicht lokal und CreateTag ist deaktiviert", tagName))
 			}
-			if authUsed != "" {
-				res.AuthUsed = authUsed
+			if res.CommitSHA == "" {
+				if shaOut, shaErr := relPipeRunGit(ctx, dir, serviceGitDetectTimeout, "", "rev-list", "-n", "1", "refs/tags/"+tagName); shaErr == nil {
+					res.CommitSHA = strings.TrimSpace(shaOut)
+				}
 			}
-		} else {
-			tagRes, pErr := s.CreateAndPushTag(ctx, dir, CreateTagRequest{
-				InstanceID:    req.InstanceID,
-				TagName:       tagName,
-				TargetRef:     targetRef,
-				Annotated:     true,
-				Push:          true,
-				UseTokenHTTPS: req.UseTokenHTTPS,
-			})
-			if pErr != nil {
-				return failStep("push_tag", pErr)
-			}
-			if tagRes.AuthUsed != "" {
-				res.AuthUsed = tagRes.AuthUsed
-			}
-			if res.CommitSHA == "" && tagRes.CommitSHA != "" {
-				res.CommitSHA = tagRes.CommitSHA
-			}
+		}
+		_, authUsed, pErr := s.relPipePushTag(ctx, dir, tagName, req.InstanceID, req.UseTokenHTTPS)
+		if pErr != nil {
+			return failStep("push_tag", pErr)
+		}
+		if authUsed != "" {
+			res.AuthUsed = authUsed
 		}
 		res.PushedTag = true
 		res.Steps = append(res.Steps, ReleaseStepStatus{
@@ -689,6 +686,19 @@ func relPipeNextPrerelease(sv relPipeSemver, minorTag string) string {
 	return relPipeFormatSemver(sv.Prefix, sv.Major, sv.Minor, sv.Patch, sv.Prerelease+".1")
 }
 
+func relPipeHasBreakingBody(body string) bool {
+	if strings.TrimSpace(body) == "" {
+		return false
+	}
+	for _, rawLine := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		line := strings.ToLower(strings.TrimSpace(rawLine))
+		if strings.HasPrefix(line, "breaking change:") || strings.HasPrefix(line, "breaking-change:") {
+			return true
+		}
+	}
+	return false
+}
+
 func relPipeClassifyCommits(commits []gitops.CommitInfo) relPipeCommitGroups {
 	var g relPipeCommitGroups
 	for _, c := range commits {
@@ -716,7 +726,9 @@ func relPipeClassifyCommits(commits []gitops.CommitInfo) relPipeCommitGroups {
 		isBreaking := hasBang ||
 			convType == "breaking" ||
 			strings.Contains(lowerSubj, "breaking change") ||
-			strings.Contains(lowerSubj, "breaking:")
+			strings.Contains(lowerSubj, "breaking-change") ||
+			strings.Contains(lowerSubj, "breaking:") ||
+			relPipeHasBreakingBody(c.Body)
 
 		lowerScope := strings.ToLower(scope)
 		isSecurity := convType == "sec" ||
@@ -923,6 +935,9 @@ func (s *Service) relPipeResolvePushTarget(ctx context.Context, repoPath, instan
 		IsSSH:      isSSHURL(remoteURL),
 	}
 
+	parsed, parseErr := ParseRemoteURL(remoteURL)
+	hasParsed := parseErr == nil
+
 	instID := strings.TrimSpace(instanceID)
 	if instID != "" {
 		if s == nil || s.store == nil {
@@ -937,21 +952,22 @@ func (s *Service) relPipeResolvePushTarget(ctx context.Context, repoPath, instan
 		}
 		target.Instance = raw
 		target.HasInst = true
-	} else if s != nil && s.store != nil {
-		if parsed, parseErr := ParseRemoteURL(remoteURL); parseErr == nil {
-			if raw, ok := s.store.FindByHost(parsed.Host); ok {
-				target.Instance = raw
-				target.HasInst = true
-			}
+	} else if s != nil && s.store != nil && hasParsed {
+		if raw, ok := s.store.FindByHost(parsed.Host); ok {
+			target.Instance = raw
+			target.HasInst = true
 		}
+	}
+
+	target.Instance, target.HasInst = resolveEffectiveInstance(target.Instance, target.HasInst, parsed, hasParsed)
+	if target.HasInst && hasParsed {
+		parsed = ApplyInstanceBasePath(parsed, target.Instance.BaseURL)
 	}
 
 	target.HasToken = strings.TrimSpace(target.Instance.Token) != ""
 
-	if target.IsSSH && target.HasToken {
-		if parsed, parseErr := ParseRemoteURL(remoteURL); parseErr == nil && parsed.FullPath != "" {
-			target.HTTPSURL = buildTransientHTTPSURL(target.Instance, parsed.FullPath)
-		}
+	if target.IsSSH && target.HasToken && hasParsed && parsed.FullPath != "" {
+		target.HTTPSURL = buildTransientHTTPSURL(target.Instance, parsed.FullPath)
 	}
 
 	return target, nil
@@ -1092,22 +1108,33 @@ func relPipeHeadingHasTag(headingLine, tagName string) bool {
 		return false
 	}
 	rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(headingLine), "##"))
-	searchFrom := 0
-	for {
-		idx := strings.Index(rest[searchFrom:], tag)
-		if idx < 0 {
-			return false
-		}
-		start := searchFrom + idx
-		end := start + len(tag)
 
-		leftOK := start == 0 || relPipeIsTagBoundary(rest[start-1])
-		rightOK := end == len(rest) || relPipeIsTagBoundary(rest[end])
-		if leftOK && rightOK {
-			return true
-		}
-		searchFrom = end
+	candidates := []string{tag}
+	if strings.HasPrefix(tag, "v") && len(tag) > 1 && tag[1] >= '0' && tag[1] <= '9' {
+		candidates = append(candidates, tag[1:])
+	} else if len(tag) > 0 && tag[0] >= '0' && tag[0] <= '9' {
+		candidates = append(candidates, "v"+tag)
 	}
+
+	for _, cand := range candidates {
+		searchFrom := 0
+		for {
+			idx := strings.Index(rest[searchFrom:], cand)
+			if idx < 0 {
+				break
+			}
+			start := searchFrom + idx
+			end := start + len(cand)
+
+			leftOK := start == 0 || relPipeIsTagBoundary(rest[start-1])
+			rightOK := end == len(rest) || relPipeIsTagBoundary(rest[end])
+			if leftOK && rightOK {
+				return true
+			}
+			searchFrom = end
+		}
+	}
+	return false
 }
 
 func relPipeIsTagBoundary(b byte) bool {

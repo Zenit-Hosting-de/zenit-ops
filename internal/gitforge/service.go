@@ -159,13 +159,23 @@ func (s *Service) detectRepoFromRemoteURL(dir, rawURL string) DetectedForgeRepo 
 			if baseURL == "" {
 				baseURL = parsed.BaseURL
 			}
+			adjusted := ApplyInstanceBasePath(parsed, baseURL)
+			res.Owner = adjusted.Owner
+			res.Repo = adjusted.Repo
+			res.FullPath = adjusted.FullPath
 			res.Detected = true
 			res.Provider = matched.Provider
 			res.InstanceID = matched.ID
 			res.InstanceName = matched.Name
 			res.BaseURL = baseURL
-			res.HasAuth = matched.HasToken || strings.TrimSpace(matched.Token) != ""
-			res.WebURL = buildForgeWebURL(baseURL, parsed.FullPath)
+			hasTok := matched.HasToken || strings.TrimSpace(matched.Token) != ""
+			if !hasTok {
+				if tok, _ := resolveEffectiveAuthToken(matched); tok != "" {
+					hasTok = true
+				}
+			}
+			res.HasAuth = hasTok
+			res.WebURL = buildForgeWebURL(baseURL, adjusted.FullPath)
 			return res
 		}
 	}
@@ -177,7 +187,8 @@ func (s *Service) detectRepoFromRemoteURL(dir, rawURL string) DetectedForgeRepo 
 		res.InstanceID = ""
 		res.InstanceName = implicit.Name
 		res.BaseURL = implicit.BaseURL
-		res.HasAuth = false
+		tok, _ := resolveEffectiveAuthToken(implicit)
+		res.HasAuth = tok != ""
 		res.WebURL = buildForgeWebURL(implicit.BaseURL, parsed.FullPath)
 		return res
 	}
@@ -341,9 +352,15 @@ func (s *Service) CloneRepo(ctx context.Context, instanceID, cloneURL, targetPar
 	}
 
 	var (
-		inst    InstanceConfig
-		hasInst bool
+		inst      InstanceConfig
+		hasInst   bool
+		parsedURL ParsedRemote
+		hasParsed bool
 	)
+	if parsed, parseErr := ParseRemoteURL(rawURL); parseErr == nil {
+		parsedURL = parsed
+		hasParsed = true
+	}
 	if id := strings.TrimSpace(instanceID); id != "" {
 		if s == nil || s.store == nil {
 			return CloneResult{}, errors.New("Git-Forge-Service ist nicht initialisiert")
@@ -355,11 +372,11 @@ func (s *Service) CloneRepo(ctx context.Context, instanceID, cloneURL, targetPar
 		if err := verifyInstanceHostMatch(inst, rawURL); err != nil {
 			return CloneResult{}, err
 		}
-	} else if s != nil && s.store != nil {
-		if parsed, parseErr := ParseRemoteURL(rawURL); parseErr == nil {
-			inst, hasInst = s.store.FindByHost(parsed.Host)
-		}
+	} else if s != nil && s.store != nil && hasParsed {
+		inst, hasInst = s.store.FindByHost(parsedURL.Host)
 	}
+
+	inst, hasInst = resolveEffectiveInstance(inst, hasInst, parsedURL, hasParsed)
 
 	var authCfg []gitops.GitConfigKV
 	if hasInst {
@@ -375,8 +392,11 @@ func (s *Service) CloneRepo(ctx context.Context, instanceID, cloneURL, targetPar
 	}
 
 	fullPath := ""
-	if parsed, parseErr := ParseRemoteURL(rawURL); parseErr == nil {
-		fullPath = parsed.FullPath
+	if hasParsed {
+		if hasInst {
+			parsedURL = ApplyInstanceBasePath(parsedURL, NormalizeBaseURL(inst.Provider, inst.BaseURL))
+		}
+		fullPath = parsedURL.FullPath
 	}
 
 	branch, _ := runServiceGit(ctx, targetPath, serviceGitDetectTimeout, "", "rev-parse", "--abbrev-ref", "HEAD")
@@ -441,7 +461,13 @@ func (s *Service) CreatePRForWorktree(ctx context.Context, repoPath, baseBranch,
 	if detected.InstanceID != "" && s != nil && s.store != nil {
 		rawInst, _ = s.store.GetRaw(detected.InstanceID)
 	} else {
-		rawInst = client.Instance()
+		rawInst = buildImplicitInstance(detected.Provider, detected.BaseURL)
+	}
+	if strings.TrimSpace(rawInst.Token) == "" {
+		if tok, _ := resolveEffectiveAuthToken(rawInst); tok != "" {
+			rawInst.Token = tok
+			rawInst.HasToken = true
+		}
 	}
 
 	authCfg, authErr := buildGitHTTPAuthConfig(rawInst, remoteURL)

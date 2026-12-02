@@ -39,11 +39,20 @@ var (
 	// Go net/http: HandleFunc("GET /api/...", handler) or Handle("/api/...", handler)
 	reGoNetHTTP = regexp.MustCompile(`\b(?:HandleFunc|Handle)\s*\(\s*["` + "`" + `]([^"` + "`" + `]+)["` + "`" + `]\s*(?:,\s*([^,\)\n]+))?`)
 
+	// Go Gin / Echo / Fiber group assignment: v1 := r.Group("/api/v1")
+	reGoGroupAssign = regexp.MustCompile(`\b([A-Za-z0-9_]+)\s*:?=\s*([A-Za-z0-9_]+)\.Group\s*\(\s*["` + "`" + `]([^"` + "`" + `]+)["` + "`" + `]`)
+
+	// Go Chi scoped route block: r.Route("/api", func(r chi.Router) { ... })
+	reGoChiRoute = regexp.MustCompile(`([A-Za-z0-9_]+)\.Route\s*\(\s*["` + "`" + `]([^"` + "`" + `]+)["` + "`" + `]\s*,\s*func\s*\(\s*([A-Za-z0-9_]+)`)
+
 	// Go Gin / Echo / Chi / Fiber: .GET("/...", handler), .Post("/...", handler), .Any("/...", handler)
-	reGoRouter = regexp.MustCompile(`([A-Za-z0-9_]+)\.(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|Any|Get|Post|Put|Patch|Delete|Head|Options)\s*\(\s*["` + "`" + `](/[^"` + "`" + `]*)["` + "`" + `]\s*(?:,\s*([^,\)\n]+))?`)
+	reGoRouter = regexp.MustCompile(`([A-Za-z0-9_]+)\.(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|Any|Get|Post|Put|Patch|Delete|Head|Options)\s*\(\s*["` + "`" + `](/[^"` + "`" + `]*)?["` + "`" + `]\s*(?:,\s*([^,\)\n]+))?`)
 
 	// Go Gin/Echo .Handle("GET", "/...", handler)
 	reGoRouterHandle = regexp.MustCompile(`([A-Za-z0-9_]+)\.Handle\s*\(\s*["` + "`" + `](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)["` + "`" + `]\s*,\s*["` + "`" + `](/[^"` + "`" + `]*)["` + "`" + `]\s*(?:,\s*([^,\)\n]+))?`)
+
+	// Node Express / Fastify router mount: app.use('/api', router) or app.use('/api', mw, router)
+	reJSExpressUse = regexp.MustCompile(`(?:\bthis\.)?([A-Za-z0-9_$]+)\.use\s*\(\s*['"` + "`" + `](/[^'"` + "`" + `]*)['"` + "`" + `]\s*,\s*(?:[^,\)\n]+,\s*)*([A-Za-z0-9_$]+)\s*\)`)
 
 	// Node Express / Fastify: app.get('/...', handler) or router.post("/...", ...)
 	reJSExpress = regexp.MustCompile(`(?:\bthis\.)?([A-Za-z0-9_$]+)\.(get|post|put|patch|delete|head|options|all)\s*\(\s*['"` + "`" + `](/[^'"` + "`" + `]*)['"` + "`" + `]\s*,\s*([^,\)\n]+)`)
@@ -57,11 +66,15 @@ var (
 	// NestJS method declaration on following line: async getUsers( / getUsers(
 	reTSMethod = regexp.MustCompile(`^\s*(?:public|private|protected)?\s*(?:async\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s*\(`)
 
+	// Python FastAPI APIRouter(prefix="/...") and Flask Blueprint(..., url_prefix="/...")
+	rePyRouterPrefix  = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:[A-Za-z0-9_.]+\.)?(?:APIRouter|Blueprint)\s*\([^)]*(?:prefix|url_prefix)\s*=\s*['"]([^'"]+)['"]`)
+	rePyIncludeRouter = regexp.MustCompile(`\b[A-Za-z_][A-Za-z0-9_]*\.(?:include_router|register_blueprint)\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)[^)]*(?:prefix|url_prefix)\s*=\s*['"]([^'"]+)['"]`)
+
 	// Python FastAPI / Flask direct method decorator: @app.get("/...") or @router.post('/...')
-	rePyMethodDecorator = regexp.MustCompile(`^\s*@[A-Za-z0-9_.]+\.(get|post|put|patch|delete|head|options)\s*\(\s*['"]([^'"]*)['"]`)
+	rePyMethodDecorator = regexp.MustCompile(`^\s*@([A-Za-z0-9_.]+)\.(get|post|put|patch|delete|head|options)\s*\(\s*['"]([^'"]*)['"]`)
 
 	// Python Flask @app.route("/...", methods=["GET", "POST"])
-	rePyFlaskRoute = regexp.MustCompile(`^\s*@[A-Za-z0-9_.]+\.route\s*\(\s*['"]([^'"]*)['"]([^)]*)\)`)
+	rePyFlaskRoute = regexp.MustCompile(`^\s*@([A-Za-z0-9_.]+)\.route\s*\(\s*['"]([^'"]*)['"]([^)]*)\)`)
 
 	// Python methods=[...] extractor inside @app.route(...)
 	rePyMethodsList = regexp.MustCompile(`methods\s*=\s*[\[\(]([^\]\)]+)[\]\)]`)
@@ -309,11 +322,16 @@ func collectScanRoots(ws config.Workspace) []scanRoot {
 
 	// Scan configured layers first so solution workspaces sharing ws.Path preserve LayerName.
 	for _, layer := range ws.Layers {
+		lp := strings.TrimSpace(layer.Path)
+		if lp == "" {
+			continue
+		}
 		name := strings.TrimSpace(layer.Name)
 		if name == "" {
 			name = strings.TrimSpace(layer.ID)
 		}
-		addRoot(layer.Path, name)
+		resolved := config.ResolveLayerPath(ws.Path, lp, layer.Role)
+		addRoot(resolved, name)
 	}
 	addRoot(ws.Path, "")
 	return roots
@@ -377,11 +395,74 @@ func extractRoutesFromFile(relPath, fileName string, raw []byte, layerName strin
 	}
 }
 
+type chiRouteScope struct {
+	paramName  string
+	fullPrefix string
+	braceDepth int
+}
+
+func countCodeBraces(line string) (opens, closes int) {
+	inSingle := false
+	inDouble := false
+	inBacktick := false
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if !inSingle && !inDouble && !inBacktick && ch == '/' && i+1 < len(line) && line[i+1] == '/' {
+			break
+		}
+		if escaped {
+			escaped = false
+			continue
+		}
+		if (inSingle || inDouble) && ch == '\\' {
+			escaped = true
+			continue
+		}
+		switch ch {
+		case '`':
+			if !inSingle && !inDouble {
+				inBacktick = !inBacktick
+			}
+		case '"':
+			if !inSingle && !inBacktick {
+				inDouble = !inDouble
+			}
+		case '\'':
+			if !inDouble && !inBacktick {
+				inSingle = !inSingle
+			}
+		case '{':
+			if !inSingle && !inDouble && !inBacktick {
+				opens++
+			}
+		case '}':
+			if !inSingle && !inDouble && !inBacktick {
+				closes++
+			}
+		}
+	}
+	return opens, closes
+}
+
 func extractGoRoutes(relPath, content, layerName string) []DiscoveredRoute {
 	out := make([]DiscoveredRoute, 0)
 	lines := strings.Split(content, "\n")
 
 	goFramework := detectGoRouterFramework(content)
+	groupPrefixes := make(map[string]string)
+	var chiScopes []chiRouteScope
+	braceDepth := 0
+
+	lookupGoPrefix := func(varName string) string {
+		// Check innermost matching chi.Route scope first.
+		for i := len(chiScopes) - 1; i >= 0; i-- {
+			if chiScopes[i].paramName == varName {
+				return chiScopes[i].fullPrefix
+			}
+		}
+		return groupPrefixes[varName]
+	}
 
 	for idx, line := range lines {
 		if len(line) > 4096 {
@@ -391,6 +472,40 @@ func extractGoRoutes(relPath, content, layerName string) []DiscoveredRoute {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "*") {
 			continue
+		}
+
+		opens, closes := countCodeBraces(line)
+
+		// Track Gin / Echo / Fiber group declarations: api := r.Group("/api/v1")
+		if strings.Contains(line, ".Group(") {
+			if gm := reGoGroupAssign.FindStringSubmatch(line); len(gm) >= 4 {
+				newVar := gm[1]
+				parentVar := gm[2]
+				seg := strings.TrimSpace(gm[3])
+				parentPrefix := lookupGoPrefix(parentVar)
+				groupPrefixes[newVar] = joinRoutePaths(parentPrefix, seg)
+			}
+		}
+
+		// Track Chi scoped blocks: r.Route("/api", func(r chi.Router) {
+		pushedChi := false
+		if strings.Contains(line, ".Route(") {
+			if cm := reGoChiRoute.FindStringSubmatch(line); len(cm) >= 4 {
+				parentVar := cm[1]
+				seg := strings.TrimSpace(cm[2])
+				innerVar := cm[3]
+				parentPrefix := lookupGoPrefix(parentVar)
+				targetDepth := braceDepth + opens
+				if opens == 0 {
+					targetDepth = braceDepth + 1
+				}
+				chiScopes = append(chiScopes, chiRouteScope{
+					paramName:  innerVar,
+					fullPrefix: joinRoutePaths(parentPrefix, seg),
+					braceDepth: targetDepth,
+				})
+				pushedChi = true
+			}
 		}
 
 		// 1. net/http HandleFunc / Handle
@@ -412,13 +527,14 @@ func extractGoRoutes(relPath, content, layerName string) []DiscoveredRoute {
 						Line:      lineNum,
 						LayerName: layerName,
 					})
-					continue
+					goto updateBraces
 				}
 			}
 
 			// 2. Gin/Echo .Handle("GET", "/...", handler)
 			if m := reGoRouterHandle.FindStringSubmatch(line); len(m) >= 4 {
-				recv := strings.ToLower(m[1])
+				recvRaw := m[1]
+				recv := strings.ToLower(recvRaw)
 				if !excludedGoReceivers[recv] {
 					fw := goFramework
 					if fw == "" {
@@ -428,29 +544,42 @@ func extractGoRoutes(relPath, content, layerName string) []DiscoveredRoute {
 					if len(m) >= 5 {
 						handler = cleanHandlerName(m[4])
 					}
+					fullPath := m[3]
+					if pfx := lookupGoPrefix(recvRaw); pfx != "" {
+						fullPath = joinRoutePaths(pfx, fullPath)
+					}
 					out = append(out, DiscoveredRoute{
 						Method:    strings.ToUpper(m[2]),
-						Path:      m[3],
+						Path:      fullPath,
 						Framework: fw,
 						Handler:   handler,
 						File:      relPath,
 						Line:      lineNum,
 						LayerName: layerName,
 					})
-					continue
+					goto updateBraces
 				}
 			}
 		}
 
 		// 3. Gin / Echo / Chi / Fiber: .GET("/...", ...), .Post("/...", ...)
-		if strings.Contains(line, ".") && strings.Contains(line, "/") {
+		if !pushedChi && strings.Contains(line, ".") && (strings.Contains(line, "/") || len(groupPrefixes) > 0 || len(chiScopes) > 0) {
 			if m := reGoRouter.FindStringSubmatch(line); len(m) >= 4 {
-				recv := strings.ToLower(m[1])
+				recvRaw := m[1]
+				recv := strings.ToLower(recvRaw)
 				if excludedGoReceivers[recv] {
-					continue
+					goto updateBraces
 				}
 				methodToken := m[2]
 				routePath := m[3]
+				pfx := lookupGoPrefix(recvRaw)
+				if routePath == "" && pfx == "" {
+					goto updateBraces
+				}
+				fullPath := routePath
+				if pfx != "" {
+					fullPath = joinRoutePaths(pfx, routePath)
+				}
 				handler := ""
 				if len(m) >= 5 {
 					handler = cleanHandlerName(m[4])
@@ -465,7 +594,7 @@ func extractGoRoutes(relPath, content, layerName string) []DiscoveredRoute {
 				}
 				out = append(out, DiscoveredRoute{
 					Method:    normalizeDiscoveredMethod(methodToken),
-					Path:      routePath,
+					Path:      fullPath,
 					Framework: fw,
 					Handler:   handler,
 					File:      relPath,
@@ -473,6 +602,15 @@ func extractGoRoutes(relPath, content, layerName string) []DiscoveredRoute {
 					LayerName: layerName,
 				})
 			}
+		}
+
+	updateBraces:
+		braceDepth += opens - closes
+		if braceDepth < 0 {
+			braceDepth = 0
+		}
+		for len(chiScopes) > 0 && braceDepth < chiScopes[len(chiScopes)-1].braceDepth {
+			chiScopes = chiScopes[:len(chiScopes)-1]
 		}
 	}
 
@@ -520,6 +658,37 @@ func extractJSTSRoutes(relPath, content, layerName string) []DiscoveredRoute {
 	isFastify := strings.Contains(content, "fastify")
 	controllerPrefix := ""
 
+	// Pre-pass: collect Express router mounts like app.use('/api', usersRouter) or apiRouter.use('/v1', subRouter).
+	type mountEdge struct {
+		parent string
+		prefix string
+		child  string
+	}
+	var mountEdges []mountEdge
+	for _, line := range lines {
+		if len(line) > 4096 || !strings.Contains(line, ".use(") {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "*") {
+			continue
+		}
+		if um := reJSExpressUse.FindStringSubmatch(line); len(um) >= 4 {
+			mountEdges = append(mountEdges, mountEdge{
+				parent: um[1],
+				prefix: strings.TrimSpace(um[2]),
+				child:  um[3],
+			})
+		}
+	}
+	mountPrefixes := make(map[string]string, len(mountEdges))
+	for pass := 0; pass < 3 && len(mountEdges) > 0; pass++ {
+		for _, e := range mountEdges {
+			parentPfx := mountPrefixes[e.parent]
+			mountPrefixes[e.child] = joinRoutePaths(parentPfx, e.prefix)
+		}
+	}
+
 	for idx, line := range lines {
 		if len(line) > 4096 {
 			continue
@@ -561,7 +730,8 @@ func extractJSTSRoutes(relPath, content, layerName string) []DiscoveredRoute {
 		// Express / Fastify: app.get('/...', handler)
 		if strings.Contains(line, ".") && strings.Contains(line, "/") {
 			if em := reJSExpress.FindStringSubmatch(line); len(em) >= 5 {
-				recv := strings.ToLower(em[1])
+				recvRaw := em[1]
+				recv := strings.ToLower(recvRaw)
 				if excludedJSReceivers[recv] {
 					continue
 				}
@@ -573,9 +743,13 @@ func extractJSTSRoutes(relPath, content, layerName string) []DiscoveredRoute {
 				if isFastify || recv == "fastify" {
 					fw = "fastify"
 				}
+				routePath := em[3]
+				if pfx := mountPrefixes[recvRaw]; pfx != "" {
+					routePath = joinRoutePaths(pfx, routePath)
+				}
 				out = append(out, DiscoveredRoute{
 					Method:    normalizeDiscoveredMethod(em[2]),
-					Path:      em[3],
+					Path:      routePath,
 					Framework: fw,
 					Handler:   cleanHandlerName(em[4]),
 					File:      relPath,
@@ -599,6 +773,39 @@ func extractPythonRoutes(relPath, content, layerName string) []DiscoveredRoute {
 		defaultPyFramework = "flask"
 	}
 
+	// Pre-pass: collect FastAPI APIRouter(prefix=...) / Flask Blueprint(url_prefix=...) and include_router(..., prefix=...).
+	routerPrefixes := make(map[string]string)
+	for _, line := range lines {
+		if len(line) > 4096 {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if rm := rePyRouterPrefix.FindStringSubmatch(line); len(rm) >= 3 {
+			routerPrefixes[rm[1]] = strings.TrimSpace(rm[2])
+		}
+	}
+	for _, line := range lines {
+		if len(line) > 4096 {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if im := rePyIncludeRouter.FindStringSubmatch(line); len(im) >= 3 {
+			routerVar := im[1]
+			incPrefix := strings.TrimSpace(im[2])
+			if existing := routerPrefixes[routerVar]; existing != "" {
+				routerPrefixes[routerVar] = joinRoutePaths(incPrefix, existing)
+			} else {
+				routerPrefixes[routerVar] = incPrefix
+			}
+		}
+	}
+
 	for idx, line := range lines {
 		if len(line) > 4096 {
 			continue
@@ -610,15 +817,21 @@ func extractPythonRoutes(relPath, content, layerName string) []DiscoveredRoute {
 		}
 
 		// @app.get("/...") / @router.post("/...")
-		if m := rePyMethodDecorator.FindStringSubmatch(line); len(m) >= 3 {
-			routePath := strings.TrimSpace(m[2])
-			if !strings.HasPrefix(routePath, "/") {
+		if m := rePyMethodDecorator.FindStringSubmatch(line); len(m) >= 4 {
+			recv := strings.TrimSpace(m[1])
+			routePath := strings.TrimSpace(m[3])
+			pfx := routerPrefixes[recv]
+			if !strings.HasPrefix(routePath, "/") && pfx == "" {
 				continue
+			}
+			fullPath := routePath
+			if pfx != "" {
+				fullPath = joinRoutePaths(pfx, routePath)
 			}
 			handler := findNextPyDefName(lines, idx+1)
 			out = append(out, DiscoveredRoute{
-				Method:    normalizeDiscoveredMethod(m[1]),
-				Path:      routePath,
+				Method:    normalizeDiscoveredMethod(m[2]),
+				Path:      fullPath,
 				Framework: defaultPyFramework,
 				Handler:   handler,
 				File:      relPath,
@@ -629,18 +842,24 @@ func extractPythonRoutes(relPath, content, layerName string) []DiscoveredRoute {
 		}
 
 		// @app.route("/...", methods=["GET", "POST"])
-		if m := rePyFlaskRoute.FindStringSubmatch(line); len(m) >= 3 {
-			routePath := strings.TrimSpace(m[1])
-			if !strings.HasPrefix(routePath, "/") {
+		if m := rePyFlaskRoute.FindStringSubmatch(line); len(m) >= 4 {
+			recv := strings.TrimSpace(m[1])
+			routePath := strings.TrimSpace(m[2])
+			pfx := routerPrefixes[recv]
+			if !strings.HasPrefix(routePath, "/") && pfx == "" {
 				continue
 			}
-			rest := m[2]
+			fullPath := routePath
+			if pfx != "" {
+				fullPath = joinRoutePaths(pfx, routePath)
+			}
+			rest := m[3]
 			methods := extractPythonMethods(rest)
 			handler := findNextPyDefName(lines, idx+1)
 			for _, method := range methods {
 				out = append(out, DiscoveredRoute{
 					Method:    method,
-					Path:      routePath,
+					Path:      fullPath,
 					Framework: "flask",
 					Handler:   handler,
 					File:      relPath,

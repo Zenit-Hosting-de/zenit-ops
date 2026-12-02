@@ -1,17 +1,27 @@
 package sshclient
 
 import (
+	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/pem"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+	"unicode/utf8"
 
+	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 )
 
 func TestSSHHostPersistenceKeyOnly(t *testing.T) {
@@ -479,11 +489,13 @@ func TestRenderAgentSSHContext(t *testing.T) {
 	expectedSubstrings := []string{
 		"Edge Infrastructure",
 		grp.ID,
+		host.ID,
 		"read-only",
 		"ops@192.168.50.10:2222",
-		key.PrivateKeyPath,
 		key.Name,
 		"POST /api/workspaces/ws-42/layers/daemon/ssh-exec",
+		"/ssh-exec",
+		"MCP",
 		"uname",
 		"reboot",
 	}
@@ -493,9 +505,11 @@ func TestRenderAgentSSHContext(t *testing.T) {
 		}
 	}
 
-	// Must NEVER include private key bytes or PEM header
-	if strings.Contains(ctx, "PRIVATE KEY") {
-		t.Fatalf("RenderAgentSSHContext must NEVER include PRIVATE KEY header")
+	// Must NEVER emit raw `ssh -i` bypass commands or leak private key paths or PEM content
+	for _, forbidden := range []string{"ssh -i", key.PrivateKeyPath, "PRIVATE KEY"} {
+		if strings.Contains(ctx, forbidden) {
+			t.Fatalf("RenderAgentSSHContext must NEVER include %q\nFull output:\n%s", forbidden, ctx)
+		}
 	}
 	for _, line := range strings.Split(strings.TrimSpace(string(privRaw)), "\n") {
 		line = strings.TrimSpace(line)
@@ -666,4 +680,472 @@ func TestHostKeyVerificationTOFUAndKnownHosts(t *testing.T) {
 	if err := cb2("10.0.0.20:22", remote2, pub1); err != nil {
 		t.Fatalf("expected known_hosts matching key to succeed, got: %v", err)
 	}
+
+	// 5. ResetHostKey clears pinned key so rotated server key can be re-pinned after rebuild
+	if err := store.ResetHostKey(h.ID); err != nil {
+		t.Fatalf("ResetHostKey: %v", err)
+	}
+	cleared, ok := store.Get(h.ID)
+	if !ok || cleared.HostKey != "" || cleared.HostKeyFingerprint != "" {
+		t.Fatalf("expected host key to be cleared after ResetHostKey, got %+v", cleared)
+	}
+	if err := cb("10.0.0.10:22", remote, pub2); err != nil {
+		t.Fatalf("expected re-pinning rotated key after ResetHostKey to succeed, got: %v", err)
+	}
+	if err := store.ResetHostKey("ssh-missing"); err == nil {
+		t.Fatal("expected error when ResetHostKey called on unknown host")
+	}
 }
+
+func TestUpdateHostPreservesOmittedKeyIDAndDescription(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := store.GenerateEd25519Key("Vault Key", "vault@zenit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := store.Add(Host{
+		Name:        "App Node",
+		Host:        "10.0.1.5",
+		Port:        22,
+		User:        "deploy",
+		KeyID:       key.ID,
+		Description: "Primary production node",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Partial update changing only Name must NOT wipe KeyID or Description
+	updated, err := store.UpdateHost(h.ID, Host{Name: "App Node Renamed"})
+	if err != nil {
+		t.Fatalf("UpdateHost: %v", err)
+	}
+	if updated.Name != "App Node Renamed" {
+		t.Fatalf("expected updated name, got %q", updated.Name)
+	}
+	if updated.KeyID != key.ID {
+		t.Fatalf("UpdateHost wiped KeyID: got %q, want %q", updated.KeyID, key.ID)
+	}
+	if updated.Description != "Primary production node" {
+		t.Fatalf("UpdateHost wiped Description: got %q", updated.Description)
+	}
+}
+
+func TestCheckGroupCommandAllowed_BoundariesAndHardening(t *testing.T) {
+	roGroup := SSHGroup{
+		Name:       "Prod RO",
+		AccessMode: AccessReadOnly,
+	}
+
+	// Former false positives MUST now be allowed in read-only mode
+	for _, safe := range []string{
+		"cat /etc/passwd",
+		"systemctl status reboot-guard",
+		"grep reboot-guard /var/log/syslog",
+		"docker ps --filter name=stop-helper",
+		"kubectl -n prod get pods",
+		"git status",
+		"git -C /srv/app log -n 5",
+		"sed -n '1,10p' /etc/hosts",
+	} {
+		if err := CheckGroupCommandAllowed(roGroup, safe); err != nil {
+			t.Errorf("read-only group should allow %q (no false positive), got: %v", safe, err)
+		}
+	}
+
+	// Mutating commands and wrapper/path bypasses MUST be blocked in read-only mode
+	for _, blocked := range []string{
+		"sudo ls",
+		"touch /tmp/a",
+		"mkdir /tmp/newdir",
+		"unlink /tmp/a",
+		"truncate -s 0 /var/log/app.log",
+		"docker rm c1",
+		"docker stop c1",
+		"docker compose down",
+		"kubectl delete pod api-1",
+		"kubectl -n prod delete deployment api",
+		"git push origin main",
+		"git -C /srv/app push",
+		"/bin/rm /tmp/a",
+		"/usr/sbin/reboot",
+		"passwd root",
+		"env rm /tmp/a",
+		"timeout 5 touch /tmp/a",
+		"sed -ri 's/a/b/' /tmp/f",
+		"find /tmp -delete",
+	} {
+		if err := CheckGroupCommandAllowed(roGroup, blocked); err == nil {
+			t.Errorf("read-only group MUST block %q, but it was allowed", blocked)
+		}
+	}
+
+	// AllowedCommands MUST enforce word boundaries
+	allowGrp := SSHGroup{
+		Name:            "WordBoundary",
+		AccessMode:      AccessReadWrite,
+		AllowedCommands: []string{"ls", "ps", "docker ps"},
+	}
+	for _, okCmd := range []string{"ls", "ls -la", "ps aux", "docker ps", "docker ps -a"} {
+		if err := CheckGroupCommandAllowed(allowGrp, okCmd); err != nil {
+			t.Errorf("allowlist should accept %q, got: %v", okCmd, err)
+		}
+	}
+	for _, badCmd := range []string{"lsof -i", "psql -c 'select 1'", "docker psa"} {
+		if err := CheckGroupCommandAllowed(allowGrp, badCmd); err == nil {
+			t.Errorf("allowlist MUST reject non-word-boundary command %q", badCmd)
+		}
+	}
+}
+
+func TestSplitValidUTF8Prefix(t *testing.T) {
+	// Split a string containing 2-byte (ä), 3-byte (€), and 4-byte (🚀) UTF-8 runes across every possible boundary
+	sample := []byte("hello ä € 🚀 world!")
+	for chunkSize := 1; chunkSize <= 5; chunkSize++ {
+		var out bytes.Buffer
+		var pending []byte
+		for i := 0; i < len(sample); i += chunkSize {
+			end := i + chunkSize
+			if end > len(sample) {
+				end = len(sample)
+			}
+			combined := append(append([]byte(nil), pending...), sample[i:end]...)
+			valid, rem := splitValidUTF8Prefix(combined)
+			if len(valid) > 0 {
+				if !utf8.Valid(valid) {
+					t.Fatalf("chunkSize=%d produced invalid UTF-8 chunk: %x", chunkSize, valid)
+				}
+				out.Write(valid)
+			}
+			pending = append([]byte(nil), rem...)
+		}
+		if len(pending) > 0 {
+			out.Write(pending)
+		}
+		if out.String() != string(sample) {
+			t.Fatalf("chunkSize=%d reassembled %q, want %q", chunkSize, out.String(), string(sample))
+		}
+	}
+}
+
+func startInProcessSSHServer(t *testing.T, authorizedPub ssh.PublicKey, onShell func(ch ssh.Channel, ptyCols, ptyRows uint32, keepalives *atomic.Int32) int) (addr string, hostPub ssh.PublicKey, cleanup func()) {
+	t.Helper()
+	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostSigner, err := ssh.NewSignerFromKey(hostPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &ssh.ServerConfig{
+		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			if bytes.Equal(key.Marshal(), authorizedPub.Marshal()) {
+				return &ssh.Permissions{}, nil
+			}
+			return nil, os.ErrPermission
+		},
+	}
+	cfg.AddHostKey(hostSigner)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var keepalives atomic.Int32
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			raw, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			wg.Add(1)
+			go func(c net.Conn) {
+				defer wg.Done()
+				defer c.Close()
+				sConn, chans, reqs, hsErr := ssh.NewServerConn(c, cfg)
+				if hsErr != nil {
+					return
+				}
+				defer sConn.Close()
+
+				go func() {
+					for req := range reqs {
+						if req.Type == "keepalive@openssh.com" {
+							keepalives.Add(1)
+						}
+						if req.WantReply {
+							_ = req.Reply(true, nil)
+						}
+					}
+				}()
+
+				for newCh := range chans {
+					if newCh.ChannelType() != "session" {
+						_ = newCh.Reject(ssh.UnknownChannelType, "unsupported")
+						continue
+					}
+					ch, chReqs, chErr := newCh.Accept()
+					if chErr != nil {
+						return
+					}
+					go func() {
+						defer ch.Close()
+						var cols, rows uint32
+						for req := range chReqs {
+							switch req.Type {
+							case "pty-req":
+								// RFC 4254: string term, uint32 width(cols), uint32 height(rows)
+								if len(req.Payload) >= 4 {
+									termLen := binary.BigEndian.Uint32(req.Payload[:4])
+									off := 4 + int(termLen)
+									if len(req.Payload) >= off+8 {
+										cols = binary.BigEndian.Uint32(req.Payload[off : off+4])
+										rows = binary.BigEndian.Uint32(req.Payload[off+4 : off+8])
+									}
+								}
+								_ = req.Reply(true, nil)
+							case "shell":
+								_ = req.Reply(true, nil)
+								exitStatus := 0
+								if onShell != nil {
+									exitStatus = onShell(ch, cols, rows, &keepalives)
+								}
+								var statusPayload [4]byte
+								binary.BigEndian.PutUint32(statusPayload[:], uint32(exitStatus))
+								_, _ = ch.SendRequest("exit-status", false, statusPayload[:])
+								return
+							case "exec":
+								_ = req.Reply(true, nil)
+								var cmdStr string
+								if len(req.Payload) >= 4 {
+									n := binary.BigEndian.Uint32(req.Payload[:4])
+									if len(req.Payload) >= 4+int(n) {
+										cmdStr = string(req.Payload[4 : 4+n])
+									}
+								}
+								_, _ = ch.Write([]byte("ran:" + cmdStr + "\n"))
+								var statusPayload [4]byte
+								_, _ = ch.SendRequest("exit-status", false, statusPayload[:])
+								return
+							default:
+								if req.WantReply {
+									_ = req.Reply(true, nil)
+								}
+							}
+						}
+					}()
+				}
+			}(raw)
+		}
+	}()
+
+	return ln.Addr().String(), hostSigner.PublicKey(), func() {
+		_ = ln.Close()
+		wg.Wait()
+	}
+}
+
+func TestHandleTerminalWS_CleanExitUTF8KeepaliveAndPTYSize(t *testing.T) {
+	origInterval := sshKeepaliveInterval
+	sshKeepaliveInterval = 40 * time.Millisecond
+	defer func() { sshKeepaliveInterval = origInterval }()
+
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.knownHostsPath = filepath.Join(dir, "known_hosts")
+
+	key, err := store.GenerateEd25519Key("WS Test Key", "ws@zenit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(key.PublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var gotCols, gotRows uint32
+	var gotKeepalives int32
+	addr, _, stopSSH := startInProcessSSHServer(t, authPub, func(ch ssh.Channel, cols, rows uint32, ka *atomic.Int32) int {
+		gotCols = cols
+		gotRows = rows
+		// Emit multi-byte UTF-8 split byte-by-byte across writes
+		payload := []byte("Grüß 🚀 €")
+		for _, b := range payload {
+			_, _ = ch.Write([]byte{b})
+			time.Sleep(5 * time.Millisecond)
+		}
+		// Wait briefly for at least one keepalive tick
+		deadline := time.Now().Add(500 * time.Millisecond)
+		for time.Now().Before(deadline) && ka.Load() == 0 {
+			time.Sleep(15 * time.Millisecond)
+		}
+		gotKeepalives = ka.Load()
+		return 7
+	})
+	defer stopSSH()
+
+	hostStr, portStr, _ := net.SplitHostPort(addr)
+	var port int
+	for _, c := range portStr {
+		port = port*10 + int(c-'0')
+	}
+
+	h, err := store.Add(Host{
+		Name:  "Local WS SSH",
+		Host:  hostStr,
+		Port:  port,
+		User:  "tester",
+		KeyID: key.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	handlerDone := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(handlerDone)
+		store.HandleTerminalWS(w, r, h.ID)
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws?cols=140&rows=42"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("ws dial: %v", err)
+	}
+	defer conn.Close()
+
+	var output strings.Builder
+	var exitMsg *TerminalMessage
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		var msg TerminalMessage
+		if err := conn.ReadJSON(&msg); err != nil {
+			break
+		}
+		switch msg.Type {
+		case "output":
+			if !utf8.ValidString(msg.Data) {
+				t.Fatalf("received invalid UTF-8 output frame: %q", msg.Data)
+			}
+			output.WriteString(msg.Data)
+		case "exit":
+			cp := msg
+			exitMsg = &cp
+		}
+	}
+
+	// Handler must return cleanly instead of hanging on ReadJSON!
+	select {
+	case <-handlerDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("HandleTerminalWS hung after remote shell exited")
+	}
+
+	if gotCols != 140 || gotRows != 42 {
+		t.Fatalf("PTY size = %dx%d, want 140x42", gotCols, gotRows)
+	}
+	if output.String() != "Grüß 🚀 €" {
+		t.Fatalf("reassembled WS UTF-8 output = %q, want %q", output.String(), "Grüß 🚀 €")
+	}
+	if gotKeepalives < 1 {
+		t.Fatalf("expected >= 1 SSH keepalive request, got %d", gotKeepalives)
+	}
+	if exitMsg == nil || exitMsg.ExitCode == nil || *exitMsg.ExitCode != 7 {
+		t.Fatalf("expected structured exit message with exitCode=7, got %+v", exitMsg)
+	}
+}
+
+func TestSSHAuthSockFallbackForPassphraseKey(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.knownHostsPath = filepath.Join(dir, "known_hosts")
+
+	// Generate an Ed25519 key and save it ENCRYPTED (passphrase-protected) on disk
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encBlock, err := ssh.MarshalPrivateKeyWithPassphrase(priv, "agent-key@zenit", []byte("super-secret-passphrase"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshPub, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encKeyPath := filepath.Join(dir, "id_ed25519_enc")
+	if err := os.WriteFile(encKeyPath, pem.EncodeToMemory(encBlock), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(encKeyPath+".pub", ssh.MarshalAuthorizedKey(sshPub), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start a local ssh-agent unix socket with the unlocked key
+	keyring := agent.NewKeyring()
+	if err := keyring.Add(agent.AddedKey{PrivateKey: priv, Comment: "agent-key@zenit"}); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(dir, "agent.sock")
+	agentLn, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agentLn.Close()
+	go func() {
+		for {
+			c, aErr := agentLn.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_ = agent.ServeAgent(keyring, conn)
+			}(c)
+		}
+	}()
+
+	t.Setenv("SSH_AUTH_SOCK", sockPath)
+
+	addr, _, stopSSH := startInProcessSSHServer(t, sshPub, nil)
+	defer stopSSH()
+	hostStr, portStr, _ := net.SplitHostPort(addr)
+	var port int
+	for _, c := range portStr {
+		port = port*10 + int(c-'0')
+	}
+
+	h, err := store.Add(Host{
+		Name:    "Agent Host",
+		Host:    hostStr,
+		Port:    port,
+		User:    "deploy",
+		KeyPath: encKeyPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res := store.ExecOnHost(context.Background(), h.ID, "uname -a")
+	if !res.OK || res.Output != "ran:uname -a" {
+		t.Fatalf("expected SSH_AUTH_SOCK fallback to succeed for passphrase key, got %+v", res)
+	}
+}
+

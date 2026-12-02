@@ -10,21 +10,28 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 )
 
 const (
-	maxLogLines         = 500
-	defaultHealthProbe  = 600 * time.Millisecond
-	defaultPortProbe    = 200 * time.Millisecond
-	stopGraceTimeout    = 2 * time.Second
-	stopKillWaitTimeout = 2 * time.Second
+	maxLogLines               = 500
+	defaultHealthProbe        = 600 * time.Millisecond
+	defaultPortProbe          = 200 * time.Millisecond
+	stopGraceTimeout          = 2 * time.Second
+	stopKillWaitTimeout       = 2 * time.Second
+	defaultMaxRestarts        = 5
+	defaultRestartBaseDelay   = 1 * time.Second
+	defaultRestartMaxDelay    = 30 * time.Second
+	defaultRestartResetWindow = 60 * time.Second
+	defaultDepReadyTimeout    = 2 * time.Second
 )
 
 type serviceKey struct {
@@ -33,19 +40,23 @@ type serviceKey struct {
 }
 
 type managedService struct {
-	spec       ServiceSpec
-	status     string
-	cmd        *exec.Cmd
-	pid        int
-	startedAt  *time.Time
-	stoppedAt  *time.Time
-	exitCode   int
-	lastError  string
-	stopping   bool
-	done       chan struct{}
-	logs       []LogLine
-	errorCount int
-	warnCount  int
+	spec          ServiceSpec
+	ws            config.Workspace
+	status        string
+	cmd           *exec.Cmd
+	pid           int
+	startedAt     *time.Time
+	stoppedAt     *time.Time
+	exitCode      int
+	lastError     string
+	restartCount  int
+	gen           uint64
+	stopping      bool
+	restartCancel context.CancelFunc
+	done          chan struct{}
+	logs          []LogLine
+	errorCount    int
+	warnCount     int
 }
 
 // Manager manages auto-discovered and custom local dev services per workspace,
@@ -57,6 +68,12 @@ type Manager struct {
 	services map[serviceKey]*managedService
 	custom   map[string][]ServiceSpec
 	loaded   map[string]bool
+
+	// Optional overrides for deterministic testing.
+	restartBaseDelay   time.Duration
+	restartMaxDelay    time.Duration
+	restartResetWindow time.Duration
+	depReadyTimeout    time.Duration
 }
 
 // NewManager creates a new devstack service Manager persisting custom service configs
@@ -168,6 +185,13 @@ func (m *Manager) SaveCustomService(ws config.Workspace, req CreateServiceReques
 	if req.Port < 0 || req.Port > 65535 {
 		return ServiceRuntime{}, fmt.Errorf("invalid port %d", req.Port)
 	}
+	restartPolicy, err := normalizeRestartPolicy(req.RestartPolicy)
+	if err != nil {
+		return ServiceRuntime{}, err
+	}
+	if req.MaxRestarts < 0 {
+		return ServiceRuntime{}, fmt.Errorf("invalid maxRestarts %d", req.MaxRestarts)
+	}
 
 	category := strings.TrimSpace(req.Category)
 	if category == "" {
@@ -214,6 +238,10 @@ func (m *Manager) SaveCustomService(ws config.Workspace, req CreateServiceReques
 		Port:           req.Port,
 		HealthURL:      strings.TrimSpace(req.HealthURL),
 		Env:            cloneEnvMap(req.Env),
+		RestartPolicy:  restartPolicy,
+		MaxRestarts:    req.MaxRestarts,
+		DependsOn:      cleanStringSlice(req.DependsOn),
+		Disabled:       req.Disabled,
 		AutoDiscovered: false,
 		Evidence:       "custom",
 	}
@@ -317,70 +345,21 @@ func (m *Manager) Start(ws config.Workspace, serviceID string) (ServiceRuntime, 
 		m.mu.Unlock()
 		return rt, nil
 	}
-
-	workDir := strings.TrimSpace(spec.WorkingDir)
-	if workDir == "" {
-		workDir = strings.TrimSpace(ws.Path)
-	}
-	if workDir != "" {
-		workDir = cleanAbsPath(workDir)
-		if !dirExists(workDir) {
-			m.mu.Unlock()
-			return ServiceRuntime{}, fmt.Errorf("working directory %q does not exist", workDir)
-		}
-	}
-
-	cmd := shellCommand(spec.Command)
-	if workDir != "" {
-		cmd.Dir = workDir
-	}
-	cmd.Env = buildCommandEnv(spec.Env)
-	configureProcGroup(cmd)
-
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		m.mu.Unlock()
-		return ServiceRuntime{}, fmt.Errorf("stdout pipe: %w", err)
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		m.mu.Unlock()
-		return ServiceRuntime{}, fmt.Errorf("stderr pipe: %w", err)
-	}
-
-	if err := cmd.Start(); err != nil {
-		m.mu.Unlock()
-		return ServiceRuntime{}, fmt.Errorf("start service %q: %w", spec.Name, err)
-	}
-
-	now := time.Now().UTC()
-	done := make(chan struct{})
 	if svc == nil {
 		svc = &managedService{}
 		m.services[key] = svc
 	}
-	svc.spec = cloneServiceSpec(spec)
-	svc.status = "running"
-	svc.cmd = cmd
-	svc.pid = cmd.Process.Pid
-	svc.startedAt = &now
-	svc.stoppedAt = nil
-	svc.exitCode = 0
-	svc.lastError = ""
-	svc.stopping = false
-	svc.done = done
-	svc.logs = make([]LogLine, 0, 64)
-	svc.errorCount = 0
-	svc.warnCount = 0
-	appendLogLocked(svc, LogLine{
-		Timestamp: now,
-		Stream:    "system",
-		Text:      fmt.Sprintf("Started %s (pid %d): %s", spec.Name, svc.pid, spec.Command),
-		Level:     "info",
-	})
+	if svc.restartCancel != nil {
+		svc.restartCancel()
+		svc.restartCancel = nil
+	}
+	svc.restartCount = 0
 
-	rt := buildRuntimeLocked(spec, svc)
+	rt, cmd, stdoutPipe, stderrPipe, done, gen, err := m.launchProcessLocked(ws, spec, svc, true)
 	m.mu.Unlock()
+	if err != nil {
+		return ServiceRuntime{}, err
+	}
 
 	m.publishEvent(ws.ID, bus.EventTask, spec.Name,
 		fmt.Sprintf("Started service %s (pid %d)", spec.Name, rt.PID),
@@ -391,21 +370,95 @@ func (m *Manager) Start(ws config.Workspace, serviceID string) (ServiceRuntime, 
 			"port":      spec.Port,
 		})
 
-	go m.monitorProcess(ws.ID, spec, svc, cmd, stdoutPipe, stderrPipe, done)
+	go m.monitorProcess(ws, spec, svc, cmd, stdoutPipe, stderrPipe, done, gen)
 
 	return rt, nil
 }
 
+func (m *Manager) launchProcessLocked(
+	ws config.Workspace,
+	spec ServiceSpec,
+	svc *managedService,
+	resetLogs bool,
+) (ServiceRuntime, *exec.Cmd, io.ReadCloser, io.ReadCloser, chan struct{}, uint64, error) {
+	workDir := strings.TrimSpace(spec.WorkingDir)
+	if workDir == "" {
+		workDir = strings.TrimSpace(ws.Path)
+	}
+	if workDir != "" {
+		workDir = cleanAbsPath(workDir)
+		if !dirExists(workDir) {
+			return ServiceRuntime{}, nil, nil, nil, nil, 0, fmt.Errorf("working directory %q does not exist", workDir)
+		}
+	}
+
+	cmd := shellCommand(spec.Command)
+	if workDir != "" {
+		cmd.Dir = workDir
+	}
+	cmd.Env = buildCommandEnv(workDir, ws.Path, spec.Env)
+	configureProcGroup(cmd)
+
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return ServiceRuntime{}, nil, nil, nil, nil, 0, fmt.Errorf("stdout pipe: %w", err)
+	}
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		return ServiceRuntime{}, nil, nil, nil, nil, 0, fmt.Errorf("stderr pipe: %w", err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		return ServiceRuntime{}, nil, nil, nil, nil, 0, fmt.Errorf("start service %q: %w", spec.Name, err)
+	}
+
+	now := time.Now().UTC()
+	done := make(chan struct{})
+	svc.gen++
+	gen := svc.gen
+	svc.spec = cloneServiceSpec(spec)
+	svc.ws = ws
+	svc.status = "running"
+	svc.cmd = cmd
+	svc.pid = cmd.Process.Pid
+	svc.startedAt = &now
+	svc.stoppedAt = nil
+	svc.exitCode = 0
+	svc.lastError = ""
+	svc.stopping = false
+	svc.done = done
+	if resetLogs {
+		svc.logs = make([]LogLine, 0, 64)
+		svc.errorCount = 0
+		svc.warnCount = 0
+	}
+	startMsg := fmt.Sprintf("Started %s (pid %d): %s", spec.Name, svc.pid, spec.Command)
+	if !resetLogs && svc.restartCount > 0 {
+		startMsg = fmt.Sprintf("Restarted %s (pid %d, attempt %d): %s", spec.Name, svc.pid, svc.restartCount, spec.Command)
+	}
+	appendLogLocked(svc, LogLine{
+		Timestamp: now,
+		Stream:    "system",
+		Text:      startMsg,
+		Level:     "info",
+	})
+
+	return buildRuntimeLocked(spec, svc), cmd, stdoutPipe, stderrPipe, done, gen, nil
+}
+
 func (m *Manager) monitorProcess(
-	wsID string,
+	ws config.Workspace,
 	spec ServiceSpec,
 	svc *managedService,
 	cmd *exec.Cmd,
 	stdoutPipe io.ReadCloser,
 	stderrPipe io.ReadCloser,
 	done chan struct{},
+	gen uint64,
 ) {
 	defer close(done)
+
+	wsID := ws.ID
 
 	var readWG sync.WaitGroup
 	readWG.Add(2)
@@ -433,18 +486,25 @@ func (m *Manager) monitorProcess(
 
 	now := time.Now().UTC()
 	var (
-		crashed    bool
-		finalState string
+		crashed        bool
+		finalState     string
+		restartCtx     context.Context
+		restartBackoff time.Duration
+		restartAttempt int
+		restartSpec    ServiceSpec
 	)
 
 	m.mu.Lock()
-	if svc.cmd == cmd {
+	if svc.cmd == cmd && svc.gen == gen {
+		startedAt := svc.startedAt
+		wasStopping := svc.stopping
 		svc.cmd = nil
 		svc.pid = 0
 		svc.stoppedAt = &now
 		svc.exitCode = exitCode
+		restartSpec = cloneServiceSpec(svc.spec)
 
-		if svc.stopping {
+		if wasStopping {
 			svc.status = "stopped"
 			svc.stopping = false
 			finalState = "stopped"
@@ -454,26 +514,76 @@ func (m *Manager) monitorProcess(
 				Text:      fmt.Sprintf("Stopped %s", spec.Name),
 				Level:     "info",
 			})
-		} else if waitErr != nil {
-			svc.status = "crashed"
-			svc.lastError = waitErr.Error()
-			finalState = "crashed"
-			crashed = true
-			appendLogLocked(svc, LogLine{
-				Timestamp: now,
-				Stream:    "system",
-				Text:      fmt.Sprintf("Service exited unexpectedly (code %d): %v", exitCode, waitErr),
-				Level:     "error",
-			})
 		} else {
-			svc.status = "stopped"
-			finalState = "stopped"
-			appendLogLocked(svc, LogLine{
-				Timestamp: now,
-				Stream:    "system",
-				Text:      "Service exited cleanly (code 0)",
-				Level:     "info",
-			})
+			if waitErr != nil {
+				svc.lastError = waitErr.Error()
+				crashed = true
+				appendLogLocked(svc, LogLine{
+					Timestamp: now,
+					Stream:    "system",
+					Text:      fmt.Sprintf("Service exited unexpectedly (code %d): %v", exitCode, waitErr),
+					Level:     "error",
+				})
+			} else {
+				appendLogLocked(svc, LogLine{
+					Timestamp: now,
+					Stream:    "system",
+					Text:      "Service exited cleanly (code 0)",
+					Level:     "info",
+				})
+			}
+
+			policy := strings.ToLower(strings.TrimSpace(restartSpec.RestartPolicy))
+			eligible := policy == "always" || (policy == "on-failure" && waitErr != nil)
+			if eligible {
+				resetWindow := m.restartResetWindow
+				if resetWindow <= 0 {
+					resetWindow = defaultRestartResetWindow
+				}
+				if startedAt != nil && now.Sub(*startedAt) >= resetWindow {
+					svc.restartCount = 0
+				}
+				maxR := restartSpec.MaxRestarts
+				if maxR <= 0 {
+					maxR = defaultMaxRestarts
+				}
+				if svc.restartCount < maxR {
+					svc.restartCount++
+					restartAttempt = svc.restartCount
+					restartBackoff = m.computeRestartBackoff(restartAttempt)
+					var cancel context.CancelFunc
+					restartCtx, cancel = context.WithCancel(context.Background())
+					svc.restartCancel = cancel
+					svc.status = "starting"
+					finalState = "starting"
+					appendLogLocked(svc, LogLine{
+						Timestamp: now,
+						Stream:    "system",
+						Text:      fmt.Sprintf("Scheduling restart for %s in %s (attempt %d/%d)", spec.Name, restartBackoff, restartAttempt, maxR),
+						Level:     "warn",
+					})
+				} else {
+					if waitErr != nil {
+						svc.status = "crashed"
+						finalState = "crashed"
+					} else {
+						svc.status = "stopped"
+						finalState = "stopped"
+					}
+					appendLogLocked(svc, LogLine{
+						Timestamp: now,
+						Stream:    "system",
+						Text:      fmt.Sprintf("Max restarts reached (%d/%d) for %s; not restarting", svc.restartCount, maxR, spec.Name),
+						Level:     "error",
+					})
+				}
+			} else if waitErr != nil {
+				svc.status = "crashed"
+				finalState = "crashed"
+			} else {
+				svc.status = "stopped"
+				finalState = "stopped"
+			}
 		}
 	}
 	m.mu.Unlock()
@@ -482,11 +592,12 @@ func (m *Manager) monitorProcess(
 		m.publishEvent(wsID, bus.EventError, spec.Name,
 			fmt.Sprintf("Service %s crashed (exit code %d)", spec.Name, exitCode),
 			map[string]any{
-				"serviceId": spec.ID,
-				"exitCode":  exitCode,
-				"status":    finalState,
+				"serviceId":    spec.ID,
+				"exitCode":     exitCode,
+				"status":       finalState,
+				"restartCount": restartAttempt,
 			})
-	} else if finalState != "" {
+	} else if finalState != "" && restartCtx == nil {
 		m.publishEvent(wsID, bus.EventTask, spec.Name,
 			fmt.Sprintf("Stopped service %s", spec.Name),
 			map[string]any{
@@ -495,6 +606,95 @@ func (m *Manager) monitorProcess(
 				"status":    finalState,
 			})
 	}
+
+	if restartCtx != nil {
+		go m.scheduleRestart(restartCtx, ws, restartSpec, svc, gen, restartBackoff, restartAttempt)
+	}
+}
+
+func (m *Manager) computeRestartBackoff(attempt int) time.Duration {
+	base := m.restartBaseDelay
+	if base <= 0 {
+		base = defaultRestartBaseDelay
+	}
+	maxDelay := m.restartMaxDelay
+	if maxDelay <= 0 {
+		maxDelay = defaultRestartMaxDelay
+	}
+	if maxDelay < base {
+		maxDelay = base
+	}
+	if attempt <= 1 {
+		return base
+	}
+	delay := base
+	for i := 1; i < attempt; i++ {
+		if delay >= maxDelay/2 {
+			return maxDelay
+		}
+		delay *= 2
+	}
+	if delay > maxDelay {
+		return maxDelay
+	}
+	return delay
+}
+
+func (m *Manager) scheduleRestart(
+	ctx context.Context,
+	ws config.Workspace,
+	spec ServiceSpec,
+	svc *managedService,
+	expectedGen uint64,
+	delay time.Duration,
+	attempt int,
+) {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return
+	case <-timer.C:
+	}
+
+	m.mu.Lock()
+	if svc.gen != expectedGen || svc.stopping || svc.cmd != nil {
+		m.mu.Unlock()
+		return
+	}
+	if svc.restartCancel != nil {
+		svc.restartCancel()
+		svc.restartCancel = nil
+	}
+	rt, cmd, stdoutPipe, stderrPipe, done, newGen, err := m.launchProcessLocked(ws, spec, svc, false)
+	if err != nil {
+		now := time.Now().UTC()
+		svc.status = "crashed"
+		svc.lastError = err.Error()
+		svc.stoppedAt = &now
+		appendLogLocked(svc, LogLine{
+			Timestamp: now,
+			Stream:    "system",
+			Text:      fmt.Sprintf("Auto-restart attempt %d failed for %s: %v", attempt, spec.Name, err),
+			Level:     "error",
+		})
+		m.mu.Unlock()
+		return
+	}
+	m.mu.Unlock()
+
+	m.publishEvent(ws.ID, bus.EventTask, spec.Name,
+		fmt.Sprintf("Auto-restarted service %s (pid %d, attempt %d)", spec.Name, rt.PID, attempt),
+		map[string]any{
+			"serviceId":    spec.ID,
+			"pid":          rt.PID,
+			"status":       rt.Status,
+			"port":         spec.Port,
+			"restartCount": attempt,
+		})
+
+	go m.monitorProcess(ws, spec, svc, cmd, stdoutPipe, stderrPipe, done, newGen)
 }
 
 func (m *Manager) streamPipe(wsID string, spec ServiceSpec, svc *managedService, cmd *exec.Cmd, stream string, r io.Reader) {
@@ -543,7 +743,13 @@ func (m *Manager) Stop(wsID, serviceID string) (ServiceRuntime, error) {
 		}, nil
 	}
 
+	if svc.restartCancel != nil {
+		svc.restartCancel()
+		svc.restartCancel = nil
+	}
+
 	if svc.cmd == nil {
+		svc.gen++
 		svc.status = "stopped"
 		svc.stopping = false
 		rt := buildRuntimeLocked(svc.spec, svc)
@@ -572,11 +778,16 @@ func (m *Manager) Stop(wsID, serviceID string) (ServiceRuntime, error) {
 
 	now := time.Now().UTC()
 	m.mu.Lock()
+	if svc.restartCancel != nil {
+		svc.restartCancel()
+		svc.restartCancel = nil
+	}
 	if svc.cmd == cmd {
 		svc.cmd = nil
 		svc.pid = 0
 		svc.stoppedAt = &now
 	}
+	svc.gen++
 	svc.status = "stopped"
 	svc.stopping = false
 	rt := buildRuntimeLocked(svc.spec, svc)
@@ -591,13 +802,132 @@ func (m *Manager) Restart(ws config.Workspace, serviceID string) (ServiceRuntime
 	return m.Start(ws, serviceID)
 }
 
-// StartAll starts all discovered and custom services in ws and returns the updated snapshot.
+// StartAll starts all enabled discovered and custom services in ws in topological dependency order
+// and returns the updated snapshot.
 func (m *Manager) StartAll(ws config.Workspace) WorkspaceServicesSnapshot {
 	specs := m.mergedSpecs(ws)
+	enabled := make([]ServiceSpec, 0, len(specs))
 	for _, spec := range specs {
-		_, _ = m.Start(ws, spec.ID)
+		if spec.Disabled {
+			continue
+		}
+		enabled = append(enabled, spec)
+	}
+
+	ordered, hasDependents := topoSortSpecs(enabled)
+	readyTimeout := m.depReadyTimeout
+	if readyTimeout <= 0 {
+		readyTimeout = defaultDepReadyTimeout
+	}
+
+	for _, spec := range ordered {
+		_, err := m.Start(ws, spec.ID)
+		if err == nil && hasDependents[spec.ID] && (strings.TrimSpace(spec.HealthURL) != "" || spec.Port > 0) {
+			waitForServiceReady(spec, readyTimeout)
+		}
 	}
 	return m.Snapshot(ws)
+}
+
+// topoSortSpecs orders services so dependencies start before dependents using Kahn's algorithm
+// with deterministic tie-breaking by original slice order. Cycles are broken deterministically.
+func topoSortSpecs(specs []ServiceSpec) ([]ServiceSpec, map[string]bool) {
+	n := len(specs)
+	if n == 0 {
+		return nil, map[string]bool{}
+	}
+
+	indexByID := make(map[string]int, n)
+	indexByName := make(map[string]int, n)
+	for i, s := range specs {
+		indexByID[s.ID] = i
+		lowerName := strings.ToLower(strings.TrimSpace(s.Name))
+		if lowerName != "" {
+			if _, exists := indexByName[lowerName]; !exists {
+				indexByName[lowerName] = i
+			}
+		}
+	}
+
+	adj := make([][]int, n)
+	inDegree := make([]int, n)
+	hasDependents := make(map[string]bool)
+
+	for i, s := range specs {
+		seenDep := make(map[int]bool)
+		for _, dep := range s.DependsOn {
+			dep = strings.TrimSpace(dep)
+			if dep == "" {
+				continue
+			}
+			depIdx, ok := indexByID[dep]
+			if !ok {
+				depIdx, ok = indexByName[strings.ToLower(dep)]
+			}
+			if !ok || depIdx == i || seenDep[depIdx] {
+				continue
+			}
+			seenDep[depIdx] = true
+			adj[depIdx] = append(adj[depIdx], i)
+			inDegree[i]++
+			hasDependents[specs[depIdx].ID] = true
+		}
+	}
+
+	placed := make([]bool, n)
+	ordered := make([]ServiceSpec, 0, n)
+
+	for len(ordered) < n {
+		nextIdx := -1
+		for i := 0; i < n; i++ {
+			if !placed[i] && inDegree[i] == 0 {
+				nextIdx = i
+				break
+			}
+		}
+		// Break cycle deterministically by picking the first remaining unplaced service.
+		if nextIdx == -1 {
+			for i := 0; i < n; i++ {
+				if !placed[i] {
+					nextIdx = i
+					break
+				}
+			}
+		}
+		placed[nextIdx] = true
+		ordered = append(ordered, specs[nextIdx])
+		for _, dependentIdx := range adj[nextIdx] {
+			if inDegree[dependentIdx] > 0 {
+				inDegree[dependentIdx]--
+			}
+		}
+	}
+
+	return ordered, hasDependents
+}
+
+func waitForServiceReady(spec ServiceSpec, timeout time.Duration) {
+	if timeout <= 0 {
+		return
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if healthURL := strings.TrimSpace(spec.HealthURL); healthURL != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+			ok, _ := ProbeHealthURL(ctx, healthURL)
+			cancel()
+			if ok {
+				return
+			}
+		} else if spec.Port > 0 {
+			if ProbePort(spec.Port, 150*time.Millisecond) {
+				return
+			}
+		} else {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // StopAll stops all running services in ws concurrently and returns the updated snapshot.
@@ -605,7 +935,7 @@ func (m *Manager) StopAll(ws config.Workspace) WorkspaceServicesSnapshot {
 	m.mu.RLock()
 	ids := make([]string, 0)
 	for key, svc := range m.services {
-		if key.wsID == ws.ID && svc.cmd != nil {
+		if key.wsID == ws.ID && (svc.cmd != nil || svc.restartCancel != nil || isActiveStatus(svc.status)) {
 			ids = append(ids, key.serviceID)
 		}
 	}
@@ -629,7 +959,7 @@ func (m *Manager) StopAllGlobal() {
 	m.mu.RLock()
 	running := make([]serviceKey, 0)
 	for key, svc := range m.services {
-		if svc.cmd != nil {
+		if svc.cmd != nil || svc.restartCancel != nil || isActiveStatus(svc.status) {
 			running = append(running, key)
 		}
 	}
@@ -902,6 +1232,7 @@ func buildRuntimeLocked(spec ServiceSpec, svc *managedService) ServiceRuntime {
 	}
 	rt.ExitCode = svc.exitCode
 	rt.LastError = svc.lastError
+	rt.RestartCount = svc.restartCount
 	rt.ErrorCount = svc.errorCount
 	rt.WarnCount = svc.warnCount
 	rt.LogCount = len(svc.logs)
@@ -927,16 +1258,24 @@ func appendLogLocked(svc *managedService, line LogLine) {
 	}
 }
 
+var (
+	reANSIEscape      = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+	reBenignLogPhrase = regexp.MustCompile(`(?i)\b(?:0|zero|no)\s+(?:errors?|err|failures?|failed|warnings?|warns?|error\(s\)|warning\(s\))|\bwithout\s+(?:any\s+)?(?:errors?|warnings?)\b|\berr(?:or)?s?\s*[:=]\s*(?:nil|<nil>|null|none|false|0)\b|\bwarnings?\s*[:=]\s*0\b`)
+	reCodeFileOrPath  = regexp.MustCompile(`(?i)[a-z0-9_./\\-]+\.(?:go|ts|tsx|js|jsx|mjs|cjs|py|rs|java|kt|rb|php|cs|c|cc|cpp|h|hpp|css|scss|less|html|htm|json|ya?ml|toml|md|txt|sql|sh|xml|proto)\b|/[a-z0-9_./-]+`)
+	reErrorLogToken   = regexp.MustCompile(`(?i)(?:\berr!|\berr_[a-z0-9_]+\b|\b(?:econnrefused|eaddrinuse|etimedout)\b|\b(?:error|errors|panic|fatal|exception|failed|failure)\b|\b[a-z]+(?:error|exception)\b)`)
+	reWarnLogToken    = regexp.MustCompile(`(?i)(?:\b(?:warn|warning|warnings)\b|\b[a-z]+warning\b)`)
+	reEnvVarKey       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+)
+
 func classifyLogLevel(text string) string {
-	lower := strings.ToLower(text)
+	clean := reANSIEscape.ReplaceAllString(text, "")
+	clean = reBenignLogPhrase.ReplaceAllString(clean, " ")
+	clean = reCodeFileOrPath.ReplaceAllString(clean, " ")
+
 	switch {
-	case strings.Contains(lower, "error"),
-		strings.Contains(lower, "panic"),
-		strings.Contains(lower, "fatal"),
-		strings.Contains(lower, "exception"),
-		strings.Contains(lower, "failed"):
+	case reErrorLogToken.MatchString(clean):
 		return "error"
-	case strings.Contains(lower, "warn"):
+	case reWarnLogToken.MatchString(clean):
 		return "warn"
 	default:
 		return "info"
@@ -947,24 +1286,221 @@ func isActiveStatus(status string) bool {
 	return status == "running" || status == "starting" || status == "healthy"
 }
 
-func buildCommandEnv(extra map[string]string) []string {
-	env := os.Environ()
-	if len(extra) == 0 {
-		return env
+// buildCommandEnv merges os.Environ(), workspace/workDir .env & .env.local files, and explicit spec.Env,
+// deduplicating keys so precedence is: spec.Env > workDir/.env.local > workDir/.env > wsPath/.env.local > wsPath/.env > os.Environ().
+func buildCommandEnv(workDir, wsPath string, extra map[string]string) []string {
+	merged := make(map[string]string, 64)
+	for _, entry := range os.Environ() {
+		if idx := strings.IndexByte(entry, '='); idx > 0 {
+			merged[entry[:idx]] = entry[idx+1:]
+		}
 	}
-	keys := make([]string, 0, len(extra))
-	for k := range extra {
+
+	absWorkDir := cleanAbsPath(workDir)
+	absWSPath := cleanAbsPath(wsPath)
+
+	loadEnvDir := func(dir string) {
+		if dir == "" {
+			return
+		}
+		for _, fname := range []string{".env", ".env.local"} {
+			for _, kv := range parseDotEnvFile(filepath.Join(dir, fname)) {
+				merged[kv.key] = kv.value
+			}
+		}
+	}
+
+	if absWSPath != "" && absWSPath != absWorkDir {
+		loadEnvDir(absWSPath)
+	}
+	loadEnvDir(absWorkDir)
+
+	for k, v := range extra {
+		if strings.TrimSpace(k) == "" {
+			continue
+		}
+		merged[k] = v
+	}
+
+	keys := make([]string, 0, len(merged))
+	for k := range merged {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+
+	env := make([]string, 0, len(keys))
 	for _, k := range keys {
-		env = append(env, k+"="+extra[k])
+		env = append(env, k+"="+merged[k])
 	}
 	return env
 }
 
+type dotEnvKV struct {
+	key   string
+	value string
+}
+
+func parseDotEnvFile(path string) []dotEnvKV {
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	content := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	lines := strings.Split(content, "\n")
+	var out []dotEnvKV
+
+	for i := 0; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "export ") {
+			trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "export "))
+		}
+		eqIdx := strings.IndexByte(trimmed, '=')
+		if eqIdx <= 0 {
+			continue
+		}
+		key := strings.TrimSpace(trimmed[:eqIdx])
+		if !reEnvVarKey.MatchString(key) {
+			continue
+		}
+		valRaw := strings.TrimLeft(trimmed[eqIdx+1:], " \t")
+		if valRaw == "" {
+			out = append(out, dotEnvKV{key: key, value: ""})
+			continue
+		}
+
+		if valRaw[0] == '"' || valRaw[0] == '\'' {
+			quote := valRaw[0]
+			var buf strings.Builder
+			buf.WriteString(valRaw[1:])
+			closed := false
+			for {
+				s := buf.String()
+				if pos := findClosingQuote(s, quote); pos >= 0 {
+					val := s[:pos]
+					if quote == '"' {
+						val = unescapeDoubleQuoted(val)
+					}
+					out = append(out, dotEnvKV{key: key, value: val})
+					closed = true
+					break
+				}
+				if i+1 >= len(lines) {
+					break
+				}
+				i++
+				buf.WriteByte('\n')
+				buf.WriteString(lines[i])
+			}
+			if !closed {
+				val := buf.String()
+				if quote == '"' {
+					val = unescapeDoubleQuoted(val)
+				}
+				out = append(out, dotEnvKV{key: key, value: val})
+			}
+			continue
+		}
+
+		// Unquoted value: strip inline comment preceded by whitespace.
+		val := strings.TrimSpace(valRaw)
+		for j := 0; j < len(val); j++ {
+			if val[j] == '#' && j > 0 && (val[j-1] == ' ' || val[j-1] == '\t') {
+				val = strings.TrimSpace(val[:j])
+				break
+			}
+		}
+		out = append(out, dotEnvKV{key: key, value: val})
+	}
+	return out
+}
+
+func findClosingQuote(s string, quote byte) int {
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if quote == '"' {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+		}
+		if ch == quote {
+			return i
+		}
+	}
+	return -1
+}
+
+func unescapeDoubleQuoted(s string) string {
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			switch s[i] {
+			case 'n':
+				sb.WriteByte('\n')
+			case 'r':
+				sb.WriteByte('\r')
+			case 't':
+				sb.WriteByte('\t')
+			case '"', '\\':
+				sb.WriteByte(s[i])
+			default:
+				sb.WriteByte('\\')
+				sb.WriteByte(s[i])
+			}
+			continue
+		}
+		sb.WriteByte(s[i])
+	}
+	return sb.String()
+}
+
+func normalizeRestartPolicy(raw string) (string, error) {
+	p := strings.ToLower(strings.TrimSpace(raw))
+	switch p {
+	case "", "never", "on-failure", "always":
+		return p, nil
+	default:
+		return "", fmt.Errorf("invalid restartPolicy %q (allowed: never, on-failure, always)", raw)
+	}
+}
+
+func cleanStringSlice(src []string) []string {
+	if len(src) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(src))
+	out := make([]string, 0, len(src))
+	for _, s := range src {
+		trimmed := strings.TrimSpace(s)
+		if trimmed == "" || seen[trimmed] {
+			continue
+		}
+		seen[trimmed] = true
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func cloneServiceSpec(spec ServiceSpec) ServiceSpec {
 	spec.Env = cloneEnvMap(spec.Env)
+	if len(spec.DependsOn) > 0 {
+		cp := make([]string, len(spec.DependsOn))
+		copy(cp, spec.DependsOn)
+		spec.DependsOn = cp
+	}
 	return spec
 }
 
@@ -997,8 +1533,12 @@ func sanitizeWorkspaceID(id string) string {
 
 func truncateText(s string, maxLen int) string {
 	s = strings.TrimSpace(s)
-	if maxLen <= 0 || len(s) <= maxLen {
+	if maxLen <= 0 || utf8.RuneCountInString(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen-3] + "..."
+	runes := []rune(s)
+	if maxLen <= 3 {
+		return string(runes[:maxLen])
+	}
+	return string(runes[:maxLen-3]) + "..."
 }

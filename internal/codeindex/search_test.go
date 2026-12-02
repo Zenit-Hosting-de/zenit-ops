@@ -382,4 +382,129 @@ func TestPreviewFileTruncationAndSecurity(t *testing.T) {
 			t.Fatalf("expected ErrBinaryFile, got %v", err)
 		}
 	})
+
+	t.Run("StartLine pagination", func(t *testing.T) {
+		p, err := PreviewFileWithOptions(repoDir, "backend", "src/long.txt", PreviewOptions{
+			StartLine: 451,
+			MaxLines:  10,
+		})
+		if err != nil {
+			t.Fatalf("PreviewFileWithOptions error: %v", err)
+		}
+		if p.StartLine != 451 || p.Lines != 10 || !p.Truncated {
+			t.Fatalf("unexpected paginated preview metadata: %+v", p)
+		}
+		if !strings.HasPrefix(p.Content, "line-451\n") || !strings.HasSuffix(p.Content, "\nline-460") {
+			t.Fatalf("unexpected paginated content: %q", p.Content)
+		}
+
+		// Past EOF returns empty non-truncated slice
+		eof, err := PreviewFileWithOptions(repoDir, "backend", "src/long.txt", PreviewOptions{
+			StartLine: 999,
+			MaxLines:  10,
+		})
+		if err != nil {
+			t.Fatalf("PreviewFileWithOptions past EOF error: %v", err)
+		}
+		if eof.Lines != 0 || eof.Content != "" || eof.Truncated {
+			t.Fatalf("unexpected past-EOF preview: %+v", eof)
+		}
+	})
 }
+
+func TestSearchRepos_SkipGeneratedAndIgnoreFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, dir, ".gitignore", "generated/\n*.snap\n!keep.snap\n")
+	writeTestFile(t, dir, ".agentignore", "scratch/*.txt\n")
+
+	// Should be found
+	writeTestFile(t, dir, "src/app.go", "package src\nconst needleToken = 1\n")
+	writeTestFile(t, dir, "keep.snap", "needleToken kept via negation\n")
+
+	// Must all be skipped
+	writeTestFile(t, dir, ".zenit-graph/graph.json", `{"name":"needleToken"}`)
+	writeTestFile(t, dir, "package-lock.json", `{"name":"needleToken"}`)
+	writeTestFile(t, dir, "pnpm-lock.yaml", "needleToken: 1\n")
+	writeTestFile(t, dir, "yarn.lock", "needleToken:\n")
+	writeTestFile(t, dir, "Cargo.lock", "name = \"needleToken\"\n")
+	writeTestFile(t, dir, "public/app.min.js", "var needleToken=1;")
+	writeTestFile(t, dir, "public/app.js.map", `{"sources":["needleToken"]}`)
+	writeTestFile(t, dir, "generated/code.go", "const needleToken = 2\n")
+	writeTestFile(t, dir, "tests/view.snap", "needleToken snapshot\n")
+	writeTestFile(t, dir, "scratch/notes.txt", "needleToken scratch\n")
+
+	targets := []RepoTarget{{LayerID: "app", LayerName: "App", RepoPath: dir}}
+	matches, err := SearchRepos(context.Background(), targets, "needleToken", 100)
+	if err != nil {
+		t.Fatalf("SearchRepos error: %v", err)
+	}
+	if len(matches) != 2 {
+		t.Fatalf("expected exactly 2 matches (src/app.go and keep.snap), got %d: %+v", len(matches), matches)
+	}
+	gotFiles := map[string]bool{}
+	for _, m := range matches {
+		gotFiles[m.File] = true
+	}
+	if !gotFiles["src/app.go"] || !gotFiles["keep.snap"] {
+		t.Fatalf("unexpected matched files: %+v", gotFiles)
+	}
+}
+
+func TestSearchReposWithOptions_RegexCaseGlobAndContext(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, dir, "internal/api/handler.go", strings.Join([]string{
+		"package api",
+		"// before-1",
+		"// before-2",
+		"func HandleOrderV2() error {",
+		"\treturn nil",
+		"}",
+		"// after-2",
+	}, "\n"))
+	writeTestFile(t, dir, "internal/api/lower.go", "func handleorderv2() {}\n")
+	writeTestFile(t, dir, "frontend/app.ts", "export function HandleOrderV2() {}\n")
+
+	targets := []RepoTarget{{LayerID: "mono", LayerName: "Mono", RepoPath: dir}}
+
+	// 1. CaseSensitive + PathGlob + ContextLines
+	matches, err := SearchReposWithOptions(context.Background(), targets, SearchOptions{
+		Query:         "HandleOrderV2",
+		CaseSensitive: true,
+		PathGlob:      "internal/**/*.go",
+		ContextLines:  2,
+	})
+	if err != nil {
+		t.Fatalf("SearchReposWithOptions error: %v", err)
+	}
+	if len(matches) != 1 || matches[0].File != "internal/api/handler.go" || matches[0].Line != 4 {
+		t.Fatalf("expected 1 match in internal/api/handler.go:4, got %+v", matches)
+	}
+	if len(matches[0].Before) != 2 || matches[0].Before[0] != "// before-1" || matches[0].Before[1] != "// before-2" {
+		t.Fatalf("unexpected Before context: %+v", matches[0].Before)
+	}
+	if len(matches[0].After) != 2 || matches[0].After[0] != "return nil" || matches[0].After[1] != "}" {
+		t.Fatalf("unexpected After context: %+v", matches[0].After)
+	}
+
+	// 2. Regex search
+	reMatches, err := SearchReposWithOptions(context.Background(), targets, SearchOptions{
+		Query:         `func\s+HandleOrderV\d+`,
+		Regex:         true,
+		CaseSensitive: true,
+	})
+	if err != nil {
+		t.Fatalf("regex search error: %v", err)
+	}
+	if len(reMatches) != 1 || reMatches[0].File != "internal/api/handler.go" {
+		t.Fatalf("expected 1 case-sensitive regex match, got %+v", reMatches)
+	}
+
+	// 3. Invalid regex returns error
+	if _, err := SearchReposWithOptions(context.Background(), targets, SearchOptions{
+		Query: `[unclosed`,
+		Regex: true,
+	}); err == nil {
+		t.Fatal("expected error for invalid search regex")
+	}
+}
+

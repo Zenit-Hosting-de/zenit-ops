@@ -109,9 +109,10 @@ func TestAnalyzeDiff_ProtectedPaths(t *testing.T) {
 +{"changed": true}
 diff --git a/CLAUDE.md b/CLAUDE.md
 --- a/CLAUDE.md
-+++ /dev/null
-@@ -1,1 +0,0 @@
--# rules
++++ b/CLAUDE.md
+@@ -1,1 +1,2 @@
+ # rules
++updated
 diff --git a/.env.production b/.env.production
 --- /dev/null
 +++ b/.env.production
@@ -122,6 +123,21 @@ diff --git a/backend/.env.local b/backend/.env.local
 +++ b/backend/.env.local
 @@ -0,0 +1,1 @@
 +DEBUG=1
+diff --git a/.git/hooks/pre-commit b/.git/hooks/pre-commit
+--- /dev/null
++++ b/.git/hooks/pre-commit
+@@ -0,0 +1,1 @@
++#!/bin/sh
+diff --git a/certs/server.key b/certs/server.key
+--- /dev/null
++++ b/certs/server.key
+@@ -0,0 +1,1 @@
++keydata
+diff --git a/credentials.json b/credentials.json
+--- /dev/null
++++ b/credentials.json
+@@ -0,0 +1,1 @@
++{}
 diff --git a/.env.example b/.env.example
 --- /dev/null
 +++ b/.env.example
@@ -129,8 +145,8 @@ diff --git a/.env.example b/.env.example
 +PORT=8080
 `
 	findings, changedFiles, _, _, _ := AnalyzeDiff("app", diff)
-	if changedFiles != 5 {
-		t.Fatalf("expected 5 changed files, got %d", changedFiles)
+	if changedFiles != 8 {
+		t.Fatalf("expected 8 changed files, got %d", changedFiles)
 	}
 
 	protectedFiles := map[string]bool{}
@@ -143,13 +159,15 @@ diff --git a/.env.example b/.env.example
 		}
 	}
 
-	for _, want := range []string{".claude/settings.json", "CLAUDE.md", ".env.production", "backend/.env.local"} {
+	for _, want := range []string{".env.production", "backend/.env.local", ".git/hooks/pre-commit", "certs/server.key", "credentials.json"} {
 		if !protectedFiles[want] {
 			t.Errorf("expected protected path finding for %q, got %v", want, protectedFiles)
 		}
 	}
-	if protectedFiles[".env.example"] {
-		t.Errorf("did not expect .env.example to trigger protected path finding")
+	for _, allowed := range []string{".claude/settings.json", "CLAUDE.md", ".env.example"} {
+		if protectedFiles[allowed] {
+			t.Errorf("did not expect %q to trigger critical protected path finding", allowed)
+		}
 	}
 }
 
@@ -599,3 +617,144 @@ func mustRunGit(t *testing.T, dir string, args ...string) {
 		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
 	}
 }
+
+func TestAnalyzeDiff_ExpandedSecretsEnvBypassMultiFindingAndIgnore(t *testing.T) {
+	rawOpenAI := "sk-proj-" + "AbCdEfGhIjKlMnOpQrStUvWxYz123456"
+	rawAnthropic := "sk-ant-" + "api03-AbCdEfGhIjKlMnOpQrStUvWxYz123456"
+	rawGitLab := "glpat-" + "AbCdEfGhIjKlMnOpQrSt1234"
+	rawStripe := "sk_live_" + "1234567890abcdef12345678"
+	rawStripeRK := "rk_live_" + "abcdef1234567890abcdef12"
+	rawGCP := "AIza" + "SyD-1234567890abcdefghijklmnopqrs99"
+	rawJWT := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0." + "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+	rawPGPass := "ProdDbP4ss9876"
+	rawMySQLPass := "MySqlLiveP4ss1"
+	rawMongoPass := "MongoLiveP4ss2"
+	rawFallback := "ProdFallbackSecret_8f7e6d5c4b"
+	rawAKIA1 := "AKIA" + "1234567890ABCDEF"
+	rawAKIA2 := "AKIA" + "0000111122223333"
+	rawMultiGH := "ghp_" + "MultiLineToken1234567890abcdef1234"
+
+	diff := fmt.Sprintf(`diff --git a/internal/creds.go b/internal/creds.go
+--- a/internal/creds.go
++++ b/internal/creds.go
+@@ -1,1 +1,16 @@
+ package creds
++var oa = "%s"
++var an = "%s"
++var gl = "%s"
++var st = "%s"
++var rk = "%s"
++var gcp = "%s"
++var jwt = "%s"
++var pg = "postgres://admin:%s@db.internal:5432/prod"
++var my = "mysql://root:%s@mysql.internal:3306/prod"
++var mg = "mongodb://app:%s@mongo.internal:27017/prod"
++var envBypass1 = os.Getenv("API_KEY") // leaked: %s
++var envBypass2 = process.env.API_SECRET || "%s"
++var multiLine = "%s" + " " + "%s"
++var ignored1 = "%s" // zenit-ignore: intentional test vector
++# ignored2 = "%s" # zenit-ignore
+`, rawOpenAI, rawAnthropic, rawGitLab, rawStripe, rawStripeRK, rawGCP, rawJWT,
+		rawPGPass, rawMySQLPass, rawMongoPass,
+		rawAKIA1, rawFallback,
+		rawAKIA2, rawMultiGH,
+		rawOpenAI, rawGitLab)
+
+	findings, _, _, _, _ := AnalyzeDiff("backend", diff)
+
+	// Lines 2..11 = 10 secrets, line 12 = 1 (envBypass1), line 13 = 1 (envBypass2), line 14 = 2 (multiLine), lines 15-16 ignored = 0 => total 14
+	if len(findings) != 14 {
+		t.Fatalf("expected 14 secret findings, got %d:\n%+v", len(findings), findings)
+	}
+
+	rawSecrets := []string{
+		rawOpenAI, rawAnthropic, rawGitLab, rawStripe, rawStripeRK, rawGCP, rawJWT,
+		rawPGPass, rawMySQLPass, rawMongoPass, rawFallback,
+		rawAKIA1, rawAKIA2, rawMultiGH,
+	}
+	for i, f := range findings {
+		if f.Severity != "critical" || f.Category != "secret" {
+			t.Errorf("finding[%d] = (%s/%s), want critical/secret", i, f.Severity, f.Category)
+		}
+		for _, raw := range rawSecrets {
+			if strings.Contains(f.Snippet, raw) {
+				t.Errorf("finding[%d] snippet leaked raw secret %q: %q", i, raw, f.Snippet)
+			}
+		}
+	}
+
+	// Verify multiple debug findings on a single line are NOT truncated by early return, and zenit-ignore suppresses debug too
+	dbgDiff := `diff --git a/web/app.ts b/web/app.ts
+--- a/web/app.ts
++++ b/web/app.ts
+@@ -1,1 +1,3 @@
++console.log("x"); debugger;
++console.log("allowed"); // zenit-ignore
+`
+	dbgFindings, _, _, _, _ := AnalyzeDiff("web", dbgDiff)
+	if len(dbgFindings) != 2 {
+		t.Fatalf("expected 2 debug findings on single line (no early return) and 0 on ignored line, got %d: %+v", len(dbgFindings), dbgFindings)
+	}
+}
+
+func TestScanWorkspaceWithOptions_StagedAndRangeScopes(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+	mustRunGit(t, repo, "init")
+	mustRunGit(t, repo, "config", "user.email", "test@zenit-ops.local")
+	mustRunGit(t, repo, "config", "user.name", "Zenit Test")
+
+	if err := os.WriteFile(filepath.Join(repo, "app.ts"), []byte("export const v = 1;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustRunGit(t, repo, "add", ".")
+	mustRunGit(t, repo, "commit", "-m", "c1")
+
+	// Commit 2 adds a synthetic Stripe live key
+	synStripe := "sk_live_" + "1234567890abcdef12345678"
+	if err := os.WriteFile(filepath.Join(repo, "app.ts"), []byte(fmt.Sprintf("export const k = %q;\n", synStripe)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustRunGit(t, repo, "add", ".")
+	mustRunGit(t, repo, "commit", "-m", "c2")
+
+	// Stage a clean change, leave an unstaged debug leftover AND an untracked .env
+	if err := os.WriteFile(filepath.Join(repo, "staged.ts"), []byte("export const ok = true;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustRunGit(t, repo, "add", "staged.ts")
+	if err := os.WriteFile(filepath.Join(repo, "app.ts"), []byte("console.log('unstaged');\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".env"), []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ws := config.Workspace{ID: "ws-scopes", Name: "Scopes", Path: repo}
+
+	// 1. Staged scope sees ONLY staged.ts (clean -> SafeToCommit == true)
+	stagedRep, _, err := ScanWorkspaceWithOptions(ctx, ws, ScanOptions{Scope: "staged"})
+	if err != nil {
+		t.Fatalf("staged scan error: %v", err)
+	}
+	if !stagedRep.SafeToCommit || stagedRep.ChangedFiles != 1 || stagedRep.WarningCount != 0 {
+		t.Fatalf("expected clean staged scan (1 file, SafeToCommit=true), got %+v", stagedRep)
+	}
+
+	// 2. Range scope HEAD~1..HEAD catches the Stripe key introduced in c2
+	rangeRep, _, err := ScanWorkspaceWithOptions(ctx, ws, ScanOptions{Scope: "range:HEAD~1..HEAD"})
+	if err != nil {
+		t.Fatalf("range scan error: %v", err)
+	}
+	if rangeRep.SafeToCommit || rangeRep.CriticalCount != 1 {
+		t.Fatalf("expected range HEAD~1..HEAD to flag 1 critical Stripe key, got %+v", rangeRep)
+	}
+
+	// 3. Invalid / flag-injection range scope MUST be rejected
+	for _, badScope := range []string{"invalid", "range:--output=/tmp/x", "range:HEAD;id", "range:singleRef"} {
+		if _, _, err := ScanWorkspaceWithOptions(ctx, ws, ScanOptions{Scope: badScope}); err == nil {
+			t.Errorf("expected error for invalid scope %q", badScope)
+		}
+	}
+}
+

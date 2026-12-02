@@ -84,11 +84,41 @@ func (s *Service) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.storePath + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	dir := filepath.Dir(s.storePath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.storePath)
+	tmp, err := os.CreateTemp(dir, ".releases-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, s.storePath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func defaultChecklist() []ChecklistItem {
@@ -159,19 +189,24 @@ func (s *Service) BuildRefinePrompt(plan *ReleasePlan) string {
 	)
 }
 
-// GenerateDraftMarkdown groups conventional commits into a structured Markdown changelog draft.
+// GenerateDraftMarkdown groups conventional commits (including Breaking Changes and Security fixes)
+// into a structured Markdown changelog draft.
 func GenerateDraftMarkdown(name, latestTag, nextVersion string, commits []gitops.CommitInfo) string {
-	var features, fixes, refactors, docs, other []gitops.CommitInfo
+	var breaking, features, fixes, security, refactors, docs, other []gitops.CommitInfo
 	for _, c := range commits {
-		lower := strings.ToLower(strings.TrimSpace(c.Subject))
+		pc := parseCommit(c)
 		switch {
-		case strings.HasPrefix(lower, "feat"):
+		case pc.breaking:
+			breaking = append(breaking, c)
+		case pc.security:
+			security = append(security, c)
+		case pc.typ == "feat" || pc.typ == "feature":
 			features = append(features, c)
-		case strings.HasPrefix(lower, "fix"):
+		case pc.typ == "fix" || pc.typ == "bugfix" || pc.typ == "hotfix":
 			fixes = append(fixes, c)
-		case strings.HasPrefix(lower, "refactor") || strings.HasPrefix(lower, "perf"):
+		case pc.typ == "refactor" || pc.typ == "perf" || pc.typ == "performance":
 			refactors = append(refactors, c)
-		case strings.HasPrefix(lower, "docs"):
+		case pc.typ == "docs" || pc.typ == "doc":
 			docs = append(docs, c)
 		default:
 			other = append(other, c)
@@ -197,8 +232,10 @@ func GenerateDraftMarkdown(name, latestTag, nextVersion string, commits []gitops
 		sb.WriteString("\n")
 	}
 
+	writeGroup("Breaking Changes", breaking)
 	writeGroup("Neue Features", features)
 	writeGroup("Fehlerbehebungen", fixes)
+	writeGroup("Sicherheit", security)
 	writeGroup("Refactoring & Performance", refactors)
 	writeGroup("Dokumentation", docs)
 	writeGroup("Sonstige Änderungen", other)
@@ -222,10 +259,10 @@ func suggestNextVersion(latestTag string, commits []gitops.CommitInfo) string {
 	hasFeat := false
 	hasBreaking := false
 	for _, c := range commits {
-		lower := strings.ToLower(c.Subject)
-		if strings.Contains(lower, "breaking") || strings.Contains(lower, "!:") {
+		pc := parseCommit(c)
+		if pc.breaking {
 			hasBreaking = true
-		} else if strings.HasPrefix(lower, "feat") {
+		} else if pc.typ == "feat" || pc.typ == "feature" {
 			hasFeat = true
 		}
 	}

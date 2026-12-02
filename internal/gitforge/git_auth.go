@@ -5,10 +5,67 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 )
+
+// resolveEffectiveAuthToken resolves the effective authentication token for a forge instance:
+//  1. Explicit PAT configured on inst.Token ("pat")
+//  2. GitHub: GH_TOKEN / GITHUB_TOKEN (github.com only) or `gh auth token` CLI (non-loopback)
+//  3. GitLab: GITLAB_TOKEN / GL_TOKEN (gitlab.com or empty base URL only)
+//  4. Otherwise ("", "anonymous")
+func resolveEffectiveAuthToken(inst InstanceConfig) (token string, authSource string) {
+	if tok := strings.TrimSpace(inst.Token); tok != "" {
+		return tok, "pat"
+	}
+
+	provider := ProviderType(strings.ToLower(strings.TrimSpace(string(inst.Provider))))
+	switch provider {
+	case ProviderGitHub:
+		host := githubExtractHost(inst)
+		return githubResolveToken(inst, host)
+	case ProviderGitLab:
+		if isGitLabComOrEmpty(inst.BaseURL) {
+			if tok := strings.TrimSpace(os.Getenv("GITLAB_TOKEN")); tok != "" {
+				return tok, "env"
+			}
+			if tok := strings.TrimSpace(os.Getenv("GL_TOKEN")); tok != "" {
+				return tok, "env"
+			}
+		}
+		return "", "anonymous"
+	default:
+		return "", "anonymous"
+	}
+}
+
+// resolveEffectiveInstance enriches a matched configured instance with env/CLI fallback tokens
+// when its stored Token is empty, or synthesizes an implicit github.com / gitlab.com instance
+// when a fallback token is available in the environment or `gh` CLI.
+func resolveEffectiveInstance(inst InstanceConfig, hasInst bool, parsed ParsedRemote, hasParsed bool) (InstanceConfig, bool) {
+	if hasInst {
+		if strings.TrimSpace(inst.Token) == "" {
+			if tok, _ := resolveEffectiveAuthToken(inst); tok != "" {
+				inst.Token = tok
+				inst.HasToken = true
+			}
+		}
+		return inst, true
+	}
+
+	if hasParsed && (parsed.ProviderGuess == ProviderGitHub || parsed.ProviderGuess == ProviderGitLab) {
+		implicit := buildImplicitInstance(parsed.ProviderGuess, parsed.BaseURL)
+		if tok, _ := resolveEffectiveAuthToken(implicit); tok != "" {
+			implicit.Token = tok
+			implicit.HasToken = true
+			return implicit, true
+		}
+	}
+
+	return InstanceConfig{}, false
+}
 
 // buildGitHTTPAuthConfig builds environment-injected git config entries (GIT_CONFIG_COUNT/KEY/VALUE)
 // for HTTP(S) authentication and optional self-signed TLS verification bypass.

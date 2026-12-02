@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -23,6 +24,7 @@ import (
 const (
 	defaultRunTimeout = 2 * time.Minute
 	maxOutputBytes    = 16 * 1024
+	maxCaptureBytes   = 256 * 1024
 	maxDescBytes      = 140
 )
 
@@ -67,6 +69,7 @@ type layerTarget struct {
 var (
 	reMakeTarget    = regexp.MustCompile(`^([a-zA-Z0-9][a-zA-Z0-9_.-]*)\s*:(?:[^=]|$)`)
 	reSafeNPMScript = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:/-]*$`)
+	reSafeEnvKey    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 var npmScriptPriority = map[string]int{
@@ -116,11 +119,10 @@ func DiscoverWorkspace(ws config.Workspace) []ProjectScript {
 		}
 
 		// 2. Root package.json scripts
-		discoverNPMScripts(t, repoPath, "", add)
+		discoverNPMScripts(t, repoPath, repoPath, "", add)
 
-		// 3. Go module commands (and nested frontend/package.json for Go + Frontend repos)
-		hasGoMod := fileExists(filepath.Join(repoPath, "go.mod"))
-		if hasGoMod {
+		// 3. Go module commands
+		if fileExists(filepath.Join(repoPath, "go.mod")) {
 			add(ProjectScript{
 				ID:          scriptID(t.layerID, "go", "test"),
 				LayerID:     t.layerID,
@@ -151,12 +153,10 @@ func DiscoverWorkspace(ws config.Workspace) []ProjectScript {
 				Command:     "go build ./...",
 				Description: "Alle Go-Pakete kompilieren",
 			})
-
-			frontendDir := filepath.Join(repoPath, "frontend")
-			if fileExists(filepath.Join(frontendDir, "package.json")) {
-				discoverNPMScripts(t, frontendDir, "frontend:", add)
-			}
 		}
+
+		// 3b. Nested frontend/, web/, and apps/* package.json scripts (independent of go.mod)
+		discoverNestedNPMScripts(t, repoPath, add)
 
 		// 4. Makefile targets
 		discoverMakeTargets(t, repoPath, add)
@@ -185,19 +185,8 @@ func DiscoverWorkspace(ws config.Workspace) []ProjectScript {
 			})
 		}
 
-		// 6. Python (pyproject.toml)
-		if fileExists(filepath.Join(repoPath, "pyproject.toml")) {
-			add(ProjectScript{
-				ID:          scriptID(t.layerID, "python", "pytest"),
-				LayerID:     t.layerID,
-				LayerName:   t.layerName,
-				RepoPath:    repoPath,
-				Source:      "python",
-				Name:        "pytest",
-				Command:     "pytest",
-				Description: "Python-Tests mit pytest ausführen",
-			})
-		}
+		// 6. Python (pytest + ruff with .venv / uv / poetry detection)
+		discoverPythonScripts(t, repoPath, add)
 
 		// 7. Docker Compose
 		if hasComposeFile(repoPath) {
@@ -218,8 +207,8 @@ func DiscoverWorkspace(ws config.Workspace) []ProjectScript {
 }
 
 // RunByID looks up scriptID among the scripts discovered for ws and executes ONLY
-// that verified script with a 2-minute timeout, capturing combined stdout/stderr
-// truncated cleanly to the last 16KB.
+// that verified script with a 2-minute timeout, process-group cleanup, safe .env loading,
+// and bounded output capture truncated cleanly to the last 16KB.
 func RunByID(ctx context.Context, ws config.Workspace, scriptID string) (RunResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -266,27 +255,40 @@ func RunByID(ctx context.Context, ws config.Workspace, scriptID string) (RunResu
 		return RunResult{}, err
 	}
 	cmd.Dir = target.RepoPath
+	cmd.Env = buildScriptEnv(target.RepoPath, ws.Path)
+	configureProcGroup(cmd)
+	cmd.Cancel = func() error {
+		return killProcGroup(cmd)
+	}
+	cmd.WaitDelay = 2 * time.Second
 
-	rawOut, runErr := cmd.CombinedOutput()
-	output := truncateTailUTF8(strings.TrimSpace(string(rawOut)), maxOutputBytes)
+	outBuf := newBoundedTailBuffer(maxCaptureBytes)
+	cmd.Stdout = outBuf
+	cmd.Stderr = outBuf
+
+	runErr := cmd.Run()
+	rawOut, wasTruncated := outBuf.StringAndTruncated()
+	output := truncateTailUTF8(strings.TrimSpace(rawOut), maxOutputBytes, wasTruncated)
 
 	ok := runErr == nil
 	exitCode := 0
 	if runErr != nil {
-		var exitErr *exec.ExitError
-		if errors.As(runErr, &exitErr) {
-			exitCode = exitErr.ExitCode()
-		} else if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			exitCode = 124
 			if output == "" {
-				output = "Skript-Zeitlimit (2 Minuten) überschritten."
+				output = "Skript-Zeitlimit überschritten."
 			} else {
-				output += "\n[Skript-Zeitlimit (2 Minuten) überschritten]"
+				output += "\n[Skript-Zeitlimit überschritten]"
 			}
 		} else {
-			exitCode = 1
-			if output == "" {
-				output = runErr.Error()
+			var exitErr *exec.ExitError
+			if errors.As(runErr, &exitErr) {
+				exitCode = exitErr.ExitCode()
+			} else {
+				exitCode = 1
+				if output == "" {
+					output = runErr.Error()
+				}
 			}
 		}
 	}
@@ -306,11 +308,19 @@ func RunByID(ctx context.Context, ws config.Workspace, scriptID string) (RunResu
 func buildCommand(ctx context.Context, s ProjectScript) (*exec.Cmd, error) {
 	switch s.Source {
 	case "npm":
-		rawName := strings.TrimPrefix(s.Name, "frontend:")
-		if !reSafeNPMScript.MatchString(rawName) {
-			return nil, fmt.Errorf("unsafe npm script name: %q", rawName)
+		parts := strings.Fields(s.Command)
+		if len(parts) != 3 || parts[1] != "run" {
+			return nil, fmt.Errorf("invalid package script command: %q", s.Command)
 		}
-		return exec.CommandContext(ctx, "npm", "run", rawName), nil
+		switch parts[0] {
+		case "npm", "pnpm", "yarn", "bun":
+		default:
+			return nil, fmt.Errorf("unsupported package manager: %q", parts[0])
+		}
+		if !reSafeNPMScript.MatchString(parts[2]) {
+			return nil, fmt.Errorf("unsafe npm script name: %q", parts[2])
+		}
+		return exec.CommandContext(ctx, parts[0], "run", parts[2]), nil
 
 	case "make":
 		if !reSafeNPMScript.MatchString(s.Name) || strings.HasPrefix(s.Name, "_") || strings.HasPrefix(s.Name, ".") {
@@ -333,7 +343,11 @@ func buildCommand(ctx context.Context, s ProjectScript) (*exec.Cmd, error) {
 		return exec.CommandContext(ctx, parts[0], parts[1:]...), nil
 
 	case "python":
-		return exec.CommandContext(ctx, "pytest"), nil
+		parts := strings.Fields(s.Command)
+		if !isAllowedPythonCommand(parts) {
+			return nil, fmt.Errorf("invalid python command: %q", s.Command)
+		}
+		return exec.CommandContext(ctx, parts[0], parts[1:]...), nil
 
 	case "docker":
 		return exec.CommandContext(ctx, "docker", "compose", "ps"), nil
@@ -349,7 +363,97 @@ func buildCommand(ctx context.Context, s ProjectScript) (*exec.Cmd, error) {
 	}
 }
 
-func discoverNPMScripts(t layerTarget, dir, namePrefix string, add func(ProjectScript)) {
+func isAllowedPythonCommand(parts []string) bool {
+	if len(parts) == 0 {
+		return false
+	}
+	if len(parts) == 1 {
+		return isAllowedPythonBin(parts[0], "pytest")
+	}
+	if len(parts) == 3 && parts[1] == "check" && parts[2] == "." {
+		return isAllowedPythonBin(parts[0], "ruff")
+	}
+	if (parts[0] == "uv" || parts[0] == "poetry") && len(parts) >= 3 && parts[1] == "run" {
+		if len(parts) == 3 && parts[2] == "pytest" {
+			return true
+		}
+		if len(parts) == 5 && parts[2] == "ruff" && parts[3] == "check" && parts[4] == "." {
+			return true
+		}
+	}
+	return false
+}
+
+func isAllowedPythonBin(bin, tool string) bool {
+	norm := filepath.ToSlash(strings.TrimSpace(bin))
+	switch norm {
+	case tool,
+		".venv/bin/" + tool,
+		"venv/bin/" + tool,
+		".venv/Scripts/" + tool + ".exe",
+		"venv/Scripts/" + tool + ".exe":
+		return true
+	default:
+		return false
+	}
+}
+
+func detectNodePackageManager(dir, rootRepoPath string) string {
+	checkDirs := []string{dir}
+	if rootRepoPath != "" && filepath.Clean(rootRepoPath) != filepath.Clean(dir) {
+		checkDirs = append(checkDirs, rootRepoPath)
+	}
+	for _, d := range checkDirs {
+		if fileExists(filepath.Join(d, "bun.lock")) || fileExists(filepath.Join(d, "bun.lockb")) {
+			return "bun"
+		}
+		if fileExists(filepath.Join(d, "pnpm-lock.yaml")) {
+			return "pnpm"
+		}
+		if fileExists(filepath.Join(d, "yarn.lock")) {
+			return "yarn"
+		}
+		if fileExists(filepath.Join(d, "package-lock.json")) {
+			return "npm"
+		}
+	}
+	return "npm"
+}
+
+func discoverNestedNPMScripts(t layerTarget, repoPath string, add func(ProjectScript)) {
+	for _, sub := range []string{"frontend", "web"} {
+		subDir := filepath.Join(repoPath, sub)
+		if fileExists(filepath.Join(subDir, "package.json")) {
+			discoverNPMScripts(t, subDir, repoPath, sub+":", add)
+		}
+	}
+
+	appsDir := filepath.Join(repoPath, "apps")
+	entries, err := os.ReadDir(appsDir)
+	if err != nil {
+		return
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		n := e.Name()
+		if strings.HasPrefix(n, ".") || n == "node_modules" {
+			continue
+		}
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		appDir := filepath.Join(appsDir, name)
+		if fileExists(filepath.Join(appDir, "package.json")) {
+			discoverNPMScripts(t, appDir, repoPath, "apps/"+name+":", add)
+		}
+	}
+}
+
+func discoverNPMScripts(t layerTarget, dir, rootRepoPath, namePrefix string, add func(ProjectScript)) {
 	pkgPath := filepath.Join(dir, "package.json")
 	raw, err := os.ReadFile(pkgPath)
 	if err != nil {
@@ -359,6 +463,8 @@ func discoverNPMScripts(t layerTarget, dir, namePrefix string, add func(ProjectS
 	if err := json.Unmarshal(raw, &pkg); err != nil || len(pkg.Scripts) == 0 {
 		return
 	}
+
+	pm := detectNodePackageManager(dir, rootRepoPath)
 
 	names := make([]string, 0, len(pkg.Scripts))
 	for name, body := range pkg.Scripts {
@@ -400,10 +506,89 @@ func discoverNPMScripts(t layerTarget, dir, namePrefix string, add func(ProjectS
 			RepoPath:    dir,
 			Source:      "npm",
 			Name:        displayName,
-			Command:     "npm run " + name,
+			Command:     pm + " run " + name,
 			Description: clipDescription(pkg.Scripts[name]),
 		})
 	}
+}
+
+func discoverPythonScripts(t layerTarget, repoPath string, add func(ProjectScript)) {
+	pyprojectRaw, pyprojectErr := os.ReadFile(filepath.Join(repoPath, "pyproject.toml"))
+	pyprojectLower := strings.ToLower(string(pyprojectRaw))
+
+	hasPyProject := pyprojectErr == nil
+	hasRequirements := fileExists(filepath.Join(repoPath, "requirements.txt"))
+	hasPytestIni := fileExists(filepath.Join(repoPath, "pytest.ini"))
+	hasSetupPy := fileExists(filepath.Join(repoPath, "setup.py"))
+	venvPytest := findPythonVenvTool(repoPath, "pytest")
+	venvRuff := findPythonVenvTool(repoPath, "ruff")
+
+	if hasPyProject || hasRequirements || hasPytestIni || hasSetupPy || venvPytest != "" {
+		pytestCmd := formatPythonToolCommand(repoPath, pyprojectLower, "pytest", venvPytest, "")
+		add(ProjectScript{
+			ID:          scriptID(t.layerID, "python", "pytest"),
+			LayerID:     t.layerID,
+			LayerName:   t.layerName,
+			RepoPath:    repoPath,
+			Source:      "python",
+			Name:        "pytest",
+			Command:     pytestCmd,
+			Description: "Python-Tests mit pytest ausführen",
+		})
+	}
+
+	hasRuff := venvRuff != "" ||
+		fileExists(filepath.Join(repoPath, "ruff.toml")) ||
+		fileExists(filepath.Join(repoPath, ".ruff.toml")) ||
+		strings.Contains(pyprojectLower, "[tool.ruff") ||
+		strings.Contains(pyprojectLower, `"ruff"`) ||
+		strings.Contains(pyprojectLower, `'ruff'`)
+	if hasRuff {
+		ruffCmd := formatPythonToolCommand(repoPath, pyprojectLower, "ruff", venvRuff, "check .")
+		add(ProjectScript{
+			ID:          scriptID(t.layerID, "python", "ruff"),
+			LayerID:     t.layerID,
+			LayerName:   t.layerName,
+			RepoPath:    repoPath,
+			Source:      "python",
+			Name:        "ruff",
+			Command:     ruffCmd,
+			Description: "Python-Linting mit Ruff ausführen",
+		})
+	}
+}
+
+func findPythonVenvTool(repoPath, tool string) string {
+	binSubdir := "bin"
+	ext := ""
+	if runtime.GOOS == "windows" {
+		binSubdir = "Scripts"
+		ext = ".exe"
+	}
+	for _, vd := range []string{".venv", "venv"} {
+		rel := filepath.Join(vd, binSubdir, tool+ext)
+		if fileExists(filepath.Join(repoPath, rel)) {
+			return filepath.ToSlash(rel)
+		}
+	}
+	return ""
+}
+
+func formatPythonToolCommand(repoPath, pyprojectLower, tool, venvBin, extraArgs string) string {
+	suffix := ""
+	if extraArgs != "" {
+		suffix = " " + extraArgs
+	}
+	if venvBin != "" {
+		return venvBin + suffix
+	}
+	if fileExists(filepath.Join(repoPath, "uv.lock")) || strings.Contains(pyprojectLower, "[tool.uv]") {
+		return "uv run " + tool + suffix
+	}
+	if fileExists(filepath.Join(repoPath, "poetry.lock")) || strings.Contains(pyprojectLower, "[tool.poetry]") {
+		return "poetry run " + tool + suffix
+	}
+	return tool + suffix
 }
 
 func discoverMakeTargets(t layerTarget, repoPath string, add func(ProjectScript)) {
@@ -548,14 +733,17 @@ func clipDescription(s string) string {
 	return s[:end] + "..."
 }
 
-func truncateTailUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 || len(s) <= maxBytes {
+func truncateTailUTF8(s string, maxBytes int, forcePrefix bool) string {
+	if maxBytes <= 0 || (!forcePrefix && len(s) <= maxBytes) {
 		return s
 	}
 	const prefix = "... (Ausgabe gekürzt, letzte ~16KB)\n"
 	keep := maxBytes - len(prefix)
 	if keep <= 0 {
 		keep = maxBytes
+	}
+	if len(s) <= keep {
+		return prefix + s
 	}
 	start := len(s) - keep
 	for start < len(s) && !utf8.RuneStart(s[start]) {
@@ -566,4 +754,224 @@ func truncateTailUTF8(s string, maxBytes int) string {
 
 func roundSec(d time.Duration) float64 {
 	return math.Round(d.Seconds()*100) / 100
+}
+
+// boundedTailBuffer keeps at most capBytes of the trailing bytes written to it,
+// ensuring constant memory usage even if a runaway script floods stdout/stderr.
+type boundedTailBuffer struct {
+	mu        sync.Mutex
+	buf       []byte
+	capBytes  int
+	truncated bool
+}
+
+func newBoundedTailBuffer(capBytes int) *boundedTailBuffer {
+	if capBytes <= 0 {
+		capBytes = maxCaptureBytes
+	}
+	return &boundedTailBuffer{capBytes: capBytes}
+}
+
+func (b *boundedTailBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	origLen := len(p)
+	if origLen == 0 {
+		return 0, nil
+	}
+	if origLen >= b.capBytes {
+		b.buf = append(b.buf[:0], p[origLen-b.capBytes:]...)
+		b.truncated = true
+		return origLen, nil
+	}
+
+	total := len(b.buf) + origLen
+	if total > b.capBytes {
+		excess := total - b.capBytes
+		copy(b.buf, b.buf[excess:])
+		b.buf = b.buf[:len(b.buf)-excess]
+		b.truncated = true
+	}
+	b.buf = append(b.buf, p...)
+	return origLen, nil
+}
+
+func (b *boundedTailBuffer) StringAndTruncated() (string, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.buf), b.truncated
+}
+
+// buildScriptEnv loads os.Environ() and overlays .env and .env.local from wsPath (fallback)
+// and repoPath (higher precedence), deduplicating keys cleanly.
+func buildScriptEnv(repoPath, wsPath string) []string {
+	merged := make(map[string]string, 64)
+	for _, entry := range os.Environ() {
+		if idx := strings.IndexByte(entry, '='); idx > 0 {
+			merged[entry[:idx]] = entry[idx+1:]
+		}
+	}
+
+	cleanAbs := func(p string) string {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return ""
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			return filepath.Clean(abs)
+		}
+		return filepath.Clean(p)
+	}
+
+	absRepo := cleanAbs(repoPath)
+	absWS := cleanAbs(wsPath)
+
+	loadDir := func(dir string) {
+		if dir == "" || config.IsProtectedPath(dir) {
+			return
+		}
+		for _, fname := range []string{".env", ".env.local"} {
+			for _, kv := range parseScriptDotEnv(filepath.Join(dir, fname)) {
+				merged[kv.key] = kv.val
+			}
+		}
+	}
+
+	if absWS != "" && absWS != absRepo {
+		loadDir(absWS)
+	}
+	loadDir(absRepo)
+
+	keys := make([]string, 0, len(merged))
+	for k := range merged {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+merged[k])
+	}
+	return out
+}
+
+type envKV struct {
+	key string
+	val string
+}
+
+func parseScriptDotEnv(path string) []envKV {
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	content := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	lines := strings.Split(content, "\n")
+	var out []envKV
+
+	for i := 0; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "export ") {
+			trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "export "))
+		}
+		eqIdx := strings.IndexByte(trimmed, '=')
+		if eqIdx <= 0 {
+			continue
+		}
+		key := strings.TrimSpace(trimmed[:eqIdx])
+		if !reSafeEnvKey.MatchString(key) {
+			continue
+		}
+		valRaw := strings.TrimLeft(trimmed[eqIdx+1:], " \t")
+		var val string
+		if len(valRaw) > 0 && (valRaw[0] == '"' || valRaw[0] == '\'') {
+			quote := valRaw[0]
+			var sb strings.Builder
+			sb.WriteString(valRaw[1:])
+			for {
+				s := sb.String()
+				if pos := findScriptClosingQuote(s, quote); pos >= 0 {
+					val = s[:pos]
+					if quote == '"' {
+						val = unescapeScriptDoubleQuoted(val)
+					}
+					break
+				}
+				if i+1 >= len(lines) {
+					val = s
+					if quote == '"' {
+						val = unescapeScriptDoubleQuoted(val)
+					}
+					break
+				}
+				i++
+				sb.WriteByte('\n')
+				sb.WriteString(lines[i])
+			}
+		} else {
+			val = strings.TrimSpace(valRaw)
+			for j := 0; j < len(val); j++ {
+				if val[j] == '#' && j > 0 && (val[j-1] == ' ' || val[j-1] == '\t') {
+					val = strings.TrimSpace(val[:j])
+					break
+				}
+			}
+		}
+		if strings.ContainsRune(val, 0) {
+			continue
+		}
+		out = append(out, envKV{key: key, val: val})
+	}
+	return out
+}
+
+func findScriptClosingQuote(s string, quote byte) int {
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if quote == '"' {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+		}
+		if ch == quote {
+			return i
+		}
+	}
+	return -1
+}
+
+func unescapeScriptDoubleQuoted(s string) string {
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			switch s[i] {
+			case 'n':
+				sb.WriteByte('\n')
+			case 'r':
+				sb.WriteByte('\r')
+			case 't':
+				sb.WriteByte('\t')
+			case '"', '\\':
+				sb.WriteByte(s[i])
+			default:
+				sb.WriteByte('\\')
+				sb.WriteByte(s[i])
+			}
+			continue
+		}
+		sb.WriteByte(s[i])
+	}
+	return sb.String()
 }

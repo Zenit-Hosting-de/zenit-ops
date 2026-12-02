@@ -19,17 +19,22 @@ import (
 )
 
 const (
-	gitlabDefaultLimit     = 30
-	gitlabMaxPerPage       = 100
-	gitlabMaxLogBytes      = 16 * 1024
-	gitlabMaxPipelineJobs  = 3
-	gitlabHTTPTimeout      = 30 * time.Second
-	gitlabMaxJSONBodyBytes = 10 * 1024 * 1024
-	gitlabMaxLogStreamBytes = 50 * 1024 * 1024
-	gitlabMaxErrBodyBytes  = 4096
+	gitlabDefaultLimit            = 30
+	gitlabMaxPerPage              = 100
+	gitlabMaxLogBytes             = 16 * 1024
+	gitlabMaxFailedLogPerJobBytes = 6 * 1024
+	gitlabMaxFailedLogTotalBytes  = 24 * 1024
+	gitlabMaxSingleJobLogBytes    = 64 * 1024
+	gitlabMaxPatchBytes           = 64 * 1024
+	gitlabMaxPipelineJobs         = 3
+	gitlabHTTPTimeout             = 30 * time.Second
+	gitlabMaxJSONBodyBytes        = 10 * 1024 * 1024
+	gitlabMaxLogStreamBytes       = 50 * 1024 * 1024
+	gitlabMaxErrBodyBytes         = 4096
 )
 
 var _ Client = (*GitLabClient)(nil)
+var _ ReviewClient = (*GitLabClient)(nil)
 
 // GitLabClient implements Client against gitlab.com and any self-hosted GitLab instance via REST API v4.
 type GitLabClient struct {
@@ -189,11 +194,16 @@ func (c *GitLabClient) doJSON(ctx context.Context, method, apiPath string, query
 }
 
 func (c *GitLabClient) doTextTail(ctx context.Context, method, apiPath string, maxBytes int) (string, error) {
+	out, _, err := c.doTextTailWithTrunc(ctx, method, apiPath, maxBytes)
+	return out, err
+}
+
+func (c *GitLabClient) doTextTailWithTrunc(ctx context.Context, method, apiPath string, maxBytes int) (string, bool, error) {
 	rawURL := c.apiBaseURL + apiPath
 
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, nil)
 	if err != nil {
-		return "", fmt.Errorf("gitlab: create request: %w", err)
+		return "", false, fmt.Errorf("gitlab: create request: %w", err)
 	}
 	req.Header.Set("Accept", "text/plain, */*")
 	req.Header.Set("User-Agent", "zenit-ops/gitforge")
@@ -203,15 +213,26 @@ func (c *GitLabClient) doTextTail(ctx context.Context, method, apiPath string, m
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("gitlab: %s %s: %w", method, apiPath, err)
+		return "", false, fmt.Errorf("gitlab: %s %s: %w", method, apiPath, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", parseGitLabAPIError(method, apiPath, resp)
+		return "", false, parseGitLabAPIError(method, apiPath, resp)
 	}
 
-	return glReadTailUTF8(io.LimitReader(resp.Body, gitlabMaxLogStreamBytes), maxBytes)
+	return glReadTailUTF8WithTrunc(io.LimitReader(resp.Body, gitlabMaxLogStreamBytes), maxBytes)
+}
+
+type gitlabAPIError struct {
+	Method     string
+	APIPath    string
+	StatusCode int
+	Message    string
+}
+
+func (e *gitlabAPIError) Error() string {
+	return fmt.Sprintf("gitlab api %s %s failed (%d): %s", e.Method, e.APIPath, e.StatusCode, e.Message)
 }
 
 func parseGitLabAPIError(method, apiPath string, resp *http.Response) error {
@@ -243,7 +264,12 @@ func parseGitLabAPIError(method, apiPath string, resp *http.Response) error {
 	if msg == "" {
 		msg = glFirstNonEmpty(bodyText, resp.Status)
 	}
-	return fmt.Errorf("gitlab api %s %s failed (%d): %s", method, apiPath, resp.StatusCode, msg)
+	return &gitlabAPIError{
+		Method:     method,
+		APIPath:    apiPath,
+		StatusCode: resp.StatusCode,
+		Message:    msg,
+	}
 }
 
 // TestConnection tests connectivity and authentication against the GitLab instance.
@@ -301,16 +327,17 @@ type glProject struct {
 }
 
 // ListRepos lists accessible GitLab projects.
+// When search is empty and authenticated, membership=true scopes results to the user's projects;
+// when search is provided, membership is omitted so all accessible projects matching the query are searchable.
 func (c *GitLabClient) ListRepos(ctx context.Context, search string, limit int) ([]RemoteRepo, error) {
 	limit = normalizeGitLabLimit(limit, gitlabDefaultLimit)
 	q := url.Values{}
 	q.Set("order_by", "updated_at")
 	q.Set("per_page", strconv.Itoa(limit))
-	if tok, _ := c.resolveToken(); tok != "" {
-		q.Set("membership", "true")
-	}
 	if s := strings.TrimSpace(search); s != "" {
 		q.Set("search", s)
+	} else if tok, _ := c.resolveToken(); tok != "" {
+		q.Set("membership", "true")
 	}
 
 	var projects []glProject
@@ -484,6 +511,35 @@ func (c *GitLabClient) CreateIssue(ctx context.Context, fullPath string, req Cre
 	return glToIssue(created), nil
 }
 
+// UpdateIssueState updates a GitLab issue state ("open"/"reopen" or "closed"/"close").
+func (c *GitLabClient) UpdateIssueState(ctx context.Context, fullPath string, number int, state string) (Issue, error) {
+	encoded, err := encodeGitLabProjectPath(fullPath)
+	if err != nil {
+		return Issue{}, err
+	}
+	if number <= 0 {
+		return Issue{}, errors.New("gitlab: issue number must be positive")
+	}
+	var stateEvent string
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "open", "opened", "reopen":
+		stateEvent = "reopen"
+	case "closed", "close":
+		stateEvent = "close"
+	default:
+		return Issue{}, fmt.Errorf("gitlab: unsupported issue state %q (expected open or closed)", state)
+	}
+
+	payload := map[string]string{
+		"state_event": stateEvent,
+	}
+	var updated glIssue
+	if err := c.doJSON(ctx, http.MethodPut, fmt.Sprintf("/projects/%s/issues/%d", encoded, number), nil, payload, &updated); err != nil {
+		return Issue{}, err
+	}
+	return glToIssue(updated), nil
+}
+
 // CommentIssue adds a note/comment to an issue in a GitLab project.
 func (c *GitLabClient) CommentIssue(ctx context.Context, fullPath string, number int, body string) error {
 	encoded, err := encodeGitLabProjectPath(fullPath)
@@ -503,22 +559,43 @@ func (c *GitLabClient) CommentIssue(ctx context.Context, fullPath string, number
 	return c.doJSON(ctx, http.MethodPost, fmt.Sprintf("/projects/%s/issues/%d/notes", encoded, number), nil, payload, nil)
 }
 
+type glDiffRefs struct {
+	BaseSHA  string `json:"base_sha"`
+	HeadSHA  string `json:"head_sha"`
+	StartSHA string `json:"start_sha"`
+}
+
 type glMergeRequest struct {
-	IID                 int       `json:"iid"`
-	Title               string    `json:"title"`
-	Description         string    `json:"description"`
-	State               string    `json:"state"`
-	Draft               bool      `json:"draft"`
-	WorkInProgress      bool      `json:"work_in_progress"`
-	Author              glUserRef `json:"author"`
-	SourceBranch        string    `json:"source_branch"`
-	TargetBranch        string    `json:"target_branch"`
-	WebURL              string    `json:"web_url"`
-	MergeStatus         string    `json:"merge_status"`
-	DetailedMergeStatus string    `json:"detailed_merge_status"`
-	Labels              []string  `json:"labels"`
-	CreatedAt           string    `json:"created_at"`
-	UpdatedAt           string    `json:"updated_at"`
+	IID                 int         `json:"iid"`
+	Title               string      `json:"title"`
+	Description         string      `json:"description"`
+	State               string      `json:"state"`
+	Draft               bool        `json:"draft"`
+	WorkInProgress      bool        `json:"work_in_progress"`
+	Author              glUserRef   `json:"author"`
+	SourceBranch        string      `json:"source_branch"`
+	TargetBranch        string      `json:"target_branch"`
+	WebURL              string      `json:"web_url"`
+	MergeStatus         string      `json:"merge_status"`
+	DetailedMergeStatus string      `json:"detailed_merge_status"`
+	Labels              []string    `json:"labels"`
+	ChangesCount        string      `json:"changes_count"`
+	SHA                 string      `json:"sha"`
+	DiffRefs            *glDiffRefs `json:"diff_refs"`
+	CreatedAt           string      `json:"created_at"`
+	UpdatedAt           string      `json:"updated_at"`
+}
+
+func glParseChangesCount(raw string) int {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "+")
+	if trimmed == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(trimmed)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 func glToPullRequest(mr glMergeRequest) PullRequest {
@@ -529,6 +606,14 @@ func glToPullRequest(mr glMergeRequest) PullRequest {
 	labels := mr.Labels
 	if labels == nil {
 		labels = []string{}
+	}
+	headSHA := strings.TrimSpace(mr.SHA)
+	baseSHA := ""
+	if mr.DiffRefs != nil {
+		if s := strings.TrimSpace(mr.DiffRefs.HeadSHA); s != "" {
+			headSHA = s
+		}
+		baseSHA = glFirstNonEmpty(strings.TrimSpace(mr.DiffRefs.BaseSHA), strings.TrimSpace(mr.DiffRefs.StartSHA))
 	}
 	return PullRequest{
 		Number:       mr.IID,
@@ -543,6 +628,9 @@ func glToPullRequest(mr glMergeRequest) PullRequest {
 		Mergeable:    glFirstNonEmpty(mr.DetailedMergeStatus, mr.MergeStatus),
 		Labels:       labels,
 		Provider:     ProviderGitLab,
+		ChangedFiles: glParseChangesCount(mr.ChangesCount),
+		HeadSHA:      headSHA,
+		BaseSHA:      baseSHA,
 		CreatedAt:    mr.CreatedAt,
 		UpdatedAt:    mr.UpdatedAt,
 	}
@@ -589,6 +677,313 @@ func (c *GitLabClient) ListPullRequests(ctx context.Context, fullPath, state str
 		out = append(out, glToPullRequest(mr))
 	}
 	return out, nil
+}
+
+// GetPullRequest fetches detailed merge request metadata including mergeability and diff refs.
+func (c *GitLabClient) GetPullRequest(ctx context.Context, fullPath string, number int) (PullRequest, error) {
+	encoded, err := encodeGitLabProjectPath(fullPath)
+	if err != nil {
+		return PullRequest{}, err
+	}
+	if number <= 0 {
+		return PullRequest{}, errors.New("gitlab: merge request number must be positive")
+	}
+
+	var mr glMergeRequest
+	if err := c.doJSON(ctx, http.MethodGet, fmt.Sprintf("/projects/%s/merge_requests/%d", encoded, number), nil, nil, &mr); err != nil {
+		return PullRequest{}, err
+	}
+	return glToPullRequest(mr), nil
+}
+
+type glMRDiff struct {
+	OldPath     string `json:"old_path"`
+	NewPath     string `json:"new_path"`
+	NewFile     bool   `json:"new_file"`
+	RenamedFile bool   `json:"renamed_file"`
+	DeletedFile bool   `json:"deleted_file"`
+	Diff        string `json:"diff"`
+}
+
+func glCountDiffStats(diff string) (additions, deletions int) {
+	for _, line := range strings.Split(strings.ReplaceAll(diff, "\r\n", "\n"), "\n") {
+		switch {
+		case strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---"):
+			continue
+		case strings.HasPrefix(line, "+"):
+			additions++
+		case strings.HasPrefix(line, "-"):
+			deletions++
+		}
+	}
+	return additions, deletions
+}
+
+// ListPullRequestFiles lists changed files and bounded diffs for a GitLab merge request,
+// preferring /diffs and falling back to /changes on older GitLab instances.
+func (c *GitLabClient) ListPullRequestFiles(ctx context.Context, fullPath string, number int) ([]PRFileDiff, error) {
+	encoded, err := encodeGitLabProjectPath(fullPath)
+	if err != nil {
+		return nil, err
+	}
+	if number <= 0 {
+		return nil, errors.New("gitlab: merge request number must be positive")
+	}
+
+	q := url.Values{}
+	q.Set("per_page", strconv.Itoa(gitlabMaxPerPage))
+
+	var diffs []glMRDiff
+	diffsPath := fmt.Sprintf("/projects/%s/merge_requests/%d/diffs", encoded, number)
+	if err := c.doJSON(ctx, http.MethodGet, diffsPath, q, nil, &diffs); err != nil {
+		var apiErr *gitlabAPIError
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
+			return nil, err
+		}
+		var changesResp struct {
+			Changes []glMRDiff `json:"changes"`
+		}
+		changesPath := fmt.Sprintf("/projects/%s/merge_requests/%d/changes", encoded, number)
+		if cErr := c.doJSON(ctx, http.MethodGet, changesPath, nil, nil, &changesResp); cErr != nil {
+			return nil, cErr
+		}
+		diffs = changesResp.Changes
+	}
+
+	out := make([]PRFileDiff, 0, len(diffs))
+	for _, d := range diffs {
+		status := "modified"
+		switch {
+		case d.NewFile:
+			status = "added"
+		case d.DeletedFile:
+			status = "removed"
+		case d.RenamedFile:
+			status = "renamed"
+		}
+		path := glFirstNonEmpty(d.NewPath, d.OldPath)
+		oldPath := ""
+		if d.OldPath != "" && d.OldPath != path {
+			oldPath = d.OldPath
+		}
+		additions, deletions := glCountDiffStats(d.Diff)
+		binary := strings.Contains(d.Diff, "Binary files ") ||
+			strings.Contains(d.Diff, "GIT binary patch") ||
+			(d.Diff == "" && !d.RenamedFile && !d.NewFile && !d.DeletedFile)
+		patch := d.Diff
+		truncated := false
+		if len(patch) > gitlabMaxPatchBytes {
+			patch = gitops.TruncateUTF8(patch, gitlabMaxPatchBytes)
+			truncated = true
+		}
+		out = append(out, PRFileDiff{
+			Path:      path,
+			OldPath:   oldPath,
+			Status:    status,
+			Additions: additions,
+			Deletions: deletions,
+			Changes:   additions + deletions,
+			Patch:     patch,
+			Binary:    binary,
+			Truncated: truncated,
+		})
+	}
+	return out, nil
+}
+
+type glNotePosition struct {
+	OldPath string `json:"old_path"`
+	NewPath string `json:"new_path"`
+	OldLine int    `json:"old_line"`
+	NewLine int    `json:"new_line"`
+}
+
+type glNote struct {
+	ID        int64           `json:"id"`
+	Body      string          `json:"body"`
+	Author    glUserRef       `json:"author"`
+	System    bool            `json:"system"`
+	Position  *glNotePosition `json:"position"`
+	CreatedAt string          `json:"created_at"`
+	UpdatedAt string          `json:"updated_at"`
+}
+
+// ListPullRequestComments lists user notes and inline diff comments on a GitLab merge request.
+func (c *GitLabClient) ListPullRequestComments(ctx context.Context, fullPath string, number int) ([]PRComment, error) {
+	encoded, err := encodeGitLabProjectPath(fullPath)
+	if err != nil {
+		return nil, err
+	}
+	if number <= 0 {
+		return nil, errors.New("gitlab: merge request number must be positive")
+	}
+
+	q := url.Values{}
+	q.Set("per_page", strconv.Itoa(gitlabMaxPerPage))
+	q.Set("sort", "asc")
+	q.Set("order_by", "created_at")
+
+	var notes []glNote
+	apiPath := fmt.Sprintf("/projects/%s/merge_requests/%d/notes", encoded, number)
+	if err := c.doJSON(ctx, http.MethodGet, apiPath, q, nil, &notes); err != nil {
+		return nil, err
+	}
+
+	cleaned := strings.TrimSuffix(strings.Trim(strings.TrimSpace(fullPath), "/"), ".git")
+	baseURL := strings.TrimRight(c.inst.BaseURL, "/")
+
+	out := make([]PRComment, 0, len(notes))
+	for _, n := range notes {
+		if n.System {
+			continue
+		}
+		comment := PRComment{
+			ID:        strconv.FormatInt(n.ID, 10),
+			Author:    n.Author.Username,
+			Body:      n.Body,
+			CreatedAt: n.CreatedAt,
+			UpdatedAt: n.UpdatedAt,
+		}
+		if baseURL != "" && cleaned != "" {
+			comment.URL = fmt.Sprintf("%s/%s/-/merge_requests/%d#note_%d", baseURL, cleaned, number, n.ID)
+		}
+		if n.Position != nil {
+			if n.Position.NewLine > 0 {
+				comment.Path = glFirstNonEmpty(n.Position.NewPath, n.Position.OldPath)
+				comment.Line = n.Position.NewLine
+				comment.Side = "RIGHT"
+			} else if n.Position.OldLine > 0 {
+				comment.Path = glFirstNonEmpty(n.Position.OldPath, n.Position.NewPath)
+				comment.Line = n.Position.OldLine
+				comment.Side = "LEFT"
+			} else if p := glFirstNonEmpty(n.Position.NewPath, n.Position.OldPath); p != "" {
+				comment.Path = p
+			}
+		}
+		out = append(out, comment)
+	}
+	return out, nil
+}
+
+// SubmitPullRequestReview submits an approval, change request, or review comment (plus optional inline comments)
+// against a GitLab merge request.
+func (c *GitLabClient) SubmitPullRequestReview(ctx context.Context, fullPath string, number int, req SubmitReviewRequest) (PRReviewResult, error) {
+	encoded, err := encodeGitLabProjectPath(fullPath)
+	if err != nil {
+		return PRReviewResult{}, err
+	}
+	if number <= 0 {
+		return PRReviewResult{}, errors.New("gitlab: merge request number must be positive")
+	}
+
+	event, err := normalizeReviewEvent(req.Event)
+	if err != nil {
+		return PRReviewResult{}, err
+	}
+	body := strings.TrimSpace(req.Body)
+	if event != "APPROVE" && body == "" && len(req.Comments) == 0 {
+		return PRReviewResult{}, fmt.Errorf("gitlab: review body or inline comments are required for %s", event)
+	}
+	for _, ic := range req.Comments {
+		if strings.TrimSpace(ic.Path) == "" || ic.Line <= 0 || strings.TrimSpace(ic.Body) == "" {
+			return PRReviewResult{}, errors.New("gitlab: inline review comment requires path, positive line, and body")
+		}
+	}
+
+	res := PRReviewResult{
+		State:    reviewEventToState(event),
+		Body:     req.Body,
+		Provider: ProviderGitLab,
+	}
+
+	cleaned := strings.TrimSuffix(strings.Trim(strings.TrimSpace(fullPath), "/"), ".git")
+	baseURL := strings.TrimRight(c.inst.BaseURL, "/")
+	if baseURL != "" && cleaned != "" {
+		res.URL = fmt.Sprintf("%s/%s/-/merge_requests/%d", baseURL, cleaned, number)
+	}
+
+	if event == "APPROVE" {
+		var approveResp struct {
+			ID int64 `json:"id"`
+		}
+		approvePath := fmt.Sprintf("/projects/%s/merge_requests/%d/approve", encoded, number)
+		if err := c.doJSON(ctx, http.MethodPost, approvePath, nil, nil, &approveResp); err != nil {
+			return PRReviewResult{}, err
+		}
+		if approveResp.ID > 0 {
+			res.ID = strconv.FormatInt(approveResp.ID, 10)
+		}
+	}
+
+	if body != "" {
+		noteBody := req.Body
+		var note glNote
+		notePath := fmt.Sprintf("/projects/%s/merge_requests/%d/notes", encoded, number)
+		if err := c.doJSON(ctx, http.MethodPost, notePath, nil, map[string]string{"body": noteBody}, &note); err != nil {
+			return PRReviewResult{}, err
+		}
+		if note.ID > 0 {
+			if res.ID == "" {
+				res.ID = strconv.FormatInt(note.ID, 10)
+			}
+			if baseURL != "" && cleaned != "" {
+				res.URL = fmt.Sprintf("%s/%s/-/merge_requests/%d#note_%d", baseURL, cleaned, number, note.ID)
+			}
+		}
+		if note.Author.Username != "" {
+			res.Author = note.Author.Username
+		}
+		if note.CreatedAt != "" {
+			res.SubmittedAt = note.CreatedAt
+		}
+	}
+
+	if len(req.Comments) > 0 {
+		var mrMeta glMergeRequest
+		_ = c.doJSON(ctx, http.MethodGet, fmt.Sprintf("/projects/%s/merge_requests/%d", encoded, number), nil, nil, &mrMeta)
+
+		discPath := fmt.Sprintf("/projects/%s/merge_requests/%d/discussions", encoded, number)
+		notePath := fmt.Sprintf("/projects/%s/merge_requests/%d/notes", encoded, number)
+
+		for _, ic := range req.Comments {
+			side := strings.ToUpper(strings.TrimSpace(ic.Side))
+			if side == "" {
+				side = "RIGHT"
+			}
+			postedInline := false
+			if mrMeta.DiffRefs != nil && mrMeta.DiffRefs.BaseSHA != "" && mrMeta.DiffRefs.HeadSHA != "" {
+				startSHA := glFirstNonEmpty(mrMeta.DiffRefs.StartSHA, mrMeta.DiffRefs.BaseSHA)
+				pos := map[string]any{
+					"position_type": "text",
+					"base_sha":      mrMeta.DiffRefs.BaseSHA,
+					"start_sha":     startSHA,
+					"head_sha":      mrMeta.DiffRefs.HeadSHA,
+					"old_path":      ic.Path,
+					"new_path":      ic.Path,
+				}
+				if side == "LEFT" {
+					pos["old_line"] = ic.Line
+				} else {
+					pos["new_line"] = ic.Line
+				}
+				discPayload := map[string]any{
+					"body":     ic.Body,
+					"position": pos,
+				}
+				if err := c.doJSON(ctx, http.MethodPost, discPath, nil, discPayload, nil); err == nil {
+					postedInline = true
+				}
+			}
+			if !postedInline {
+				fallbackBody := fmt.Sprintf("`%s:%d`\n\n%s", ic.Path, ic.Line, ic.Body)
+				if err := c.doJSON(ctx, http.MethodPost, notePath, nil, map[string]string{"body": fallbackBody}, nil); err != nil {
+					return PRReviewResult{}, err
+				}
+			}
+		}
+	}
+
+	return res, nil
 }
 
 // CreatePullRequest creates a merge request in a GitLab project.
@@ -768,8 +1163,10 @@ func normalizeGitLabStatus(raw string) string {
 
 func (c *GitLabClient) fetchPipelineJobs(ctx context.Context, encodedProject, pipelineID string) ([]glJob, error) {
 	var jobs []glJob
+	q := url.Values{}
+	q.Set("per_page", strconv.Itoa(gitlabMaxPerPage))
 	apiPath := fmt.Sprintf("/projects/%s/pipelines/%s/jobs", encodedProject, url.PathEscape(pipelineID))
-	if err := c.doJSON(ctx, http.MethodGet, apiPath, nil, nil, &jobs); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, apiPath, q, nil, &jobs); err != nil {
 		return nil, err
 	}
 	return jobs, nil
@@ -834,7 +1231,9 @@ func (c *GitLabClient) ListPipelines(ctx context.Context, fullPath string, limit
 }
 
 // GetPipelineFailedLog fetches the trace log for failed job(s) (or the last job if none failed)
-// in a GitLab pipeline, capped to a 16KB UTF-8 safe tail.
+// in a GitLab pipeline. A single failed job gets up to 16KB; multiple failed jobs each receive
+// a fair capped budget (up to 6KB per job, 24KB total) and an expired/unreadable job log does not
+// abort fetching remaining failed jobs.
 func (c *GitLabClient) GetPipelineFailedLog(ctx context.Context, fullPath, pipelineID string) (string, error) {
 	encoded, err := encodeGitLabProjectPath(fullPath)
 	if err != nil {
@@ -869,21 +1268,79 @@ func (c *GitLabClient) GetPipelineFailedLog(ctx context.Context, fullPath, pipel
 		return c.doTextTail(ctx, http.MethodGet, tracePath, gitlabMaxLogBytes)
 	}
 
+	perJobBudget := computePerJobLogBudget(len(targetJobs), gitlabMaxFailedLogPerJobBytes, gitlabMaxFailedLogTotalBytes)
+
 	var combined strings.Builder
-	for idx, j := range targetJobs {
+	var lastErr error
+	fetched := 0
+	for _, j := range targetJobs {
 		jobID := strconv.FormatInt(j.ID, 10)
 		tracePath := fmt.Sprintf("/projects/%s/jobs/%s/trace", encoded, jobID)
-		trace, err := c.doTextTail(ctx, http.MethodGet, tracePath, gitlabMaxLogBytes)
+		trace, err := c.doTextTail(ctx, http.MethodGet, tracePath, perJobBudget)
 		if err != nil {
-			return "", err
+			lastErr = err
+			continue
 		}
-		if idx > 0 {
+		fetched++
+		if combined.Len() > 0 {
 			combined.WriteString("\n")
 		}
 		fmt.Fprintf(&combined, "=== Job: %s (%s) ===\n", j.Name, j.Stage)
 		combined.WriteString(trace)
 	}
-	return glUTF8Tail(combined.String(), gitlabMaxLogBytes), nil
+	if fetched == 0 && lastErr != nil {
+		return "", lastErr
+	}
+	return combined.String(), nil
+}
+
+// GetPipelineJobLog fetches metadata (best-effort) and the trace log tail for an individual GitLab CI job.
+func (c *GitLabClient) GetPipelineJobLog(ctx context.Context, fullPath, jobID string) (CIJobLog, error) {
+	encoded, err := encodeGitLabProjectPath(fullPath)
+	if err != nil {
+		return CIJobLog{}, err
+	}
+	jid := strings.TrimSpace(jobID)
+	if jid == "" {
+		return CIJobLog{}, errors.New("gitlab: jobID is required")
+	}
+
+	res := CIJobLog{
+		JobID:    jid,
+		Provider: ProviderGitLab,
+	}
+
+	var meta glJob
+	metaPath := fmt.Sprintf("/projects/%s/jobs/%s", encoded, url.PathEscape(jid))
+	if err := c.doJSON(ctx, http.MethodGet, metaPath, nil, nil, &meta); err == nil {
+		res.JobName = meta.Name
+		res.Stage = meta.Stage
+		res.Status = normalizeGitLabStatus(meta.Status)
+	}
+
+	tracePath := fmt.Sprintf("/projects/%s/jobs/%s/trace", encoded, url.PathEscape(jid))
+	trace, truncated, err := c.doTextTailWithTrunc(ctx, http.MethodGet, tracePath, gitlabMaxSingleJobLogBytes)
+	if err != nil {
+		return CIJobLog{}, err
+	}
+	res.Log = trace
+	res.Truncated = truncated
+	return res, nil
+}
+
+// CancelPipeline cancels a running or pending GitLab CI pipeline.
+func (c *GitLabClient) CancelPipeline(ctx context.Context, fullPath, pipelineID string) error {
+	encoded, err := encodeGitLabProjectPath(fullPath)
+	if err != nil {
+		return err
+	}
+	pid := strings.TrimSpace(pipelineID)
+	if pid == "" {
+		return errors.New("gitlab: pipelineID is required")
+	}
+
+	apiPath := fmt.Sprintf("/projects/%s/pipelines/%s/cancel", encoded, url.PathEscape(pid))
+	return c.doJSON(ctx, http.MethodPost, apiPath, nil, nil, nil)
 }
 
 // RetryPipeline retries a GitLab CI pipeline.
@@ -985,15 +1442,22 @@ func (c *GitLabClient) CreateRelease(ctx context.Context, fullPath string, req C
 }
 
 func glReadTailUTF8(r io.Reader, maxBytes int) (string, error) {
+	out, _, err := glReadTailUTF8WithTrunc(r, maxBytes)
+	return out, err
+}
+
+func glReadTailUTF8WithTrunc(r io.Reader, maxBytes int) (string, bool, error) {
 	if maxBytes <= 0 {
-		return "", nil
+		return "", false, nil
 	}
 	keep := maxBytes + utf8.UTFMax
 	var buf []byte
 	chunk := make([]byte, 32*1024)
+	var totalRead int64
 	for {
 		n, err := r.Read(chunk)
 		if n > 0 {
+			totalRead += int64(n)
 			if n >= keep {
 				buf = append(buf[:0], chunk[n-keep:n]...)
 			} else {
@@ -1008,10 +1472,11 @@ func glReadTailUTF8(r io.Reader, maxBytes int) (string, error) {
 			break
 		}
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
-	return glUTF8Tail(string(buf), maxBytes), nil
+	trimmed := glUTF8Tail(string(buf), maxBytes)
+	return trimmed, totalRead > int64(maxBytes) || len(trimmed) < len(buf), nil
 }
 
 func glUTF8Tail(s string, maxBytes int) string {

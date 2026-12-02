@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +25,19 @@ var (
 	reGoListenPort   = regexp.MustCompile(`(?:127\.0\.0\.1|localhost|0\.0\.0\.0)?:\s*(\d{4,5})\b`)
 	reMakeTarget     = regexp.MustCompile(`^([a-zA-Z0-9][a-zA-Z0-9_.-]*)\s*:(?:[^=]|$)`)
 	reSlugUnsafe     = regexp.MustCompile(`[^a-z0-9]+`)
+
+	sharedHealthTransport = &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   2 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     30 * time.Second,
+	}
+	sharedHealthClient = &http.Client{
+		Transport: sharedHealthTransport,
+	}
 )
 
 type discoveryTarget struct {
@@ -84,7 +98,7 @@ func DiscoverServices(ws config.Workspace) []ServiceSpec {
 
 		beforeTarget := len(out)
 
-		// 1. Frontend / Node package.json (root and common subdirectories)
+		// 1. Frontend / Node package.json (root, common subdirectories, and monorepo workspaces)
 		discoverNodeServices(t, seenPkgDirs, addService)
 
 		// 2. Go (go.mod + cmd/<name>/main.go or root main.go)
@@ -95,6 +109,9 @@ func DiscoverServices(ws config.Workspace) []ServiceSpec {
 
 		// 4. Rust (Cargo.toml binary)
 		discoverRustServices(t, addService)
+
+		// 4b. Monorepo apps/* and services/* subdirectories for Go / Python / Rust services
+		discoverMonorepoBackendSubdirs(t, addService)
 
 		// 5. Makefile fallback (targets dev / serve) if nothing else covered this directory
 		if len(out) == beforeTarget {
@@ -154,12 +171,55 @@ func collectDiscoveryTargets(ws config.Workspace) []discoveryTarget {
 	return targets
 }
 
+func collectMonorepoChildSubdirs(baseDir string, parents ...string) []string {
+	var found []string
+	for _, parent := range parents {
+		parentDir := filepath.Join(baseDir, parent)
+		entries, err := os.ReadDir(parentDir)
+		if err != nil {
+			continue
+		}
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			n := e.Name()
+			if strings.HasPrefix(n, ".") || n == "node_modules" || n == "vendor" || n == "dist" || n == "build" {
+				continue
+			}
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			found = append(found, filepath.ToSlash(filepath.Join(parent, n)))
+		}
+	}
+	return found
+}
+
+func discoverMonorepoBackendSubdirs(t discoveryTarget, add func(ServiceSpec, ...string)) {
+	for _, sub := range collectMonorepoChildSubdirs(t.dir, "apps", "services") {
+		subDir := cleanAbsPath(filepath.Join(t.dir, filepath.FromSlash(sub)))
+		subTarget := discoveryTarget{
+			dir:       subDir,
+			layerID:   t.layerID,
+			layerName: sub,
+			layerRole: t.layerRole,
+		}
+		discoverGoServices(subTarget, add)
+		discoverPythonServices(subTarget, add)
+		discoverRustServices(subTarget, add)
+	}
+}
+
 func discoverNodeServices(t discoveryTarget, seenPkgDirs map[string]bool, add func(ServiceSpec, ...string)) {
 	subdirs := []string{"", "frontend", "web", "client", "app", "ui", "webui"}
+	subdirs = append(subdirs, collectMonorepoChildSubdirs(t.dir, "apps", "packages", "services")...)
 	for _, sub := range subdirs {
 		pkgDir := t.dir
 		if sub != "" {
-			pkgDir = filepath.Join(t.dir, sub)
+			pkgDir = filepath.Join(t.dir, filepath.FromSlash(sub))
 		}
 		pkgDir = cleanAbsPath(pkgDir)
 		if seenPkgDirs[pkgDir] {
@@ -230,6 +290,9 @@ func detectPackageManager(pkgDir, targetDir string) string {
 		checkDirs = append(checkDirs, targetDir)
 	}
 	for _, d := range checkDirs {
+		if fileExists(filepath.Join(d, "bun.lock")) || fileExists(filepath.Join(d, "bun.lockb")) {
+			return "bun"
+		}
 		if fileExists(filepath.Join(d, "pnpm-lock.yaml")) {
 			return "pnpm"
 		}
@@ -245,6 +308,8 @@ func detectPackageManager(pkgDir, targetDir string) string {
 
 func formatNodeRunCommand(pm, script string) string {
 	switch pm {
+	case "bun":
+		return "bun run " + script
 	case "pnpm":
 		return "pnpm run " + script
 	case "yarn":
@@ -504,6 +569,17 @@ func inferGoPort(binaryName, moduleName, mainFile string) int {
 }
 
 func discoverPythonServices(t discoveryTarget, add func(ServiceSpec, ...string)) {
+	var combined strings.Builder
+	evidenceFiles := make([]string, 0, 2)
+	for _, fn := range []string{"pyproject.toml", "requirements.txt"} {
+		if raw, err := os.ReadFile(filepath.Join(t.dir, fn)); err == nil {
+			combined.WriteString(strings.ToLower(string(raw)))
+			combined.WriteByte('\n')
+			evidenceFiles = append(evidenceFiles, fn)
+		}
+	}
+	depsText := combined.String()
+
 	// Django via manage.py
 	if fileExists(filepath.Join(t.dir, "manage.py")) {
 		slugParts := []string{}
@@ -516,10 +592,11 @@ func discoverPythonServices(t discoveryTarget, add func(ServiceSpec, ...string))
 		if t.layerName != "" {
 			name = fmt.Sprintf("Django (%s)", t.layerName)
 		}
+		pyCmd := formatPythonCommand(t.dir, depsText, "python3", "manage.py runserver")
 		add(ServiceSpec{
 			Name:       name,
 			Category:   "backend",
-			Command:    "python3 manage.py runserver",
+			Command:    pyCmd,
 			WorkingDir: t.dir,
 			LayerID:    t.layerID,
 			Port:       8000,
@@ -529,19 +606,9 @@ func discoverPythonServices(t discoveryTarget, add func(ServiceSpec, ...string))
 		return
 	}
 
-	var combined strings.Builder
-	evidenceFiles := make([]string, 0, 2)
-	for _, fn := range []string{"pyproject.toml", "requirements.txt"} {
-		if raw, err := os.ReadFile(filepath.Join(t.dir, fn)); err == nil {
-			combined.WriteString(strings.ToLower(string(raw)))
-			combined.WriteByte('\n')
-			evidenceFiles = append(evidenceFiles, fn)
-		}
-	}
 	if len(evidenceFiles) == 0 {
 		return
 	}
-	depsText := combined.String()
 
 	// FastAPI / Uvicorn
 	if strings.Contains(depsText, "fastapi") || strings.Contains(depsText, "uvicorn") {
@@ -556,10 +623,11 @@ func discoverPythonServices(t discoveryTarget, add func(ServiceSpec, ...string))
 		if t.layerName != "" {
 			name = fmt.Sprintf("FastAPI (%s)", t.layerName)
 		}
+		uvCmd := formatPythonCommand(t.dir, depsText, "uvicorn", fmt.Sprintf("%s --reload", asgiTarget))
 		add(ServiceSpec{
 			Name:       name,
 			Category:   "backend",
-			Command:    fmt.Sprintf("uvicorn %s --reload", asgiTarget),
+			Command:    uvCmd,
 			WorkingDir: t.dir,
 			LayerID:    t.layerID,
 			Port:       8000,
@@ -581,10 +649,11 @@ func discoverPythonServices(t discoveryTarget, add func(ServiceSpec, ...string))
 		if t.layerName != "" {
 			name = fmt.Sprintf("Flask (%s)", t.layerName)
 		}
+		flaskCmd := formatPythonCommand(t.dir, depsText, "flask", "run --reload")
 		add(ServiceSpec{
 			Name:       name,
 			Category:   "backend",
-			Command:    "flask run --reload",
+			Command:    flaskCmd,
 			WorkingDir: t.dir,
 			LayerID:    t.layerID,
 			Port:       5000,
@@ -592,6 +661,49 @@ func discoverPythonServices(t discoveryTarget, add func(ServiceSpec, ...string))
 			Evidence:   fmt.Sprintf("%s (Flask)", strings.Join(evidenceFiles, ", ")),
 		}, slugParts...)
 	}
+}
+
+func formatPythonCommand(dir, depsText, binName, args string) string {
+	// 1. Prefer project-local virtualenv (.venv / venv) binary if present.
+	binCandidates := []string{binName}
+	if binName == "python3" {
+		binCandidates = []string{"python", "python3"}
+	}
+	venvDirs := []string{".venv", "venv"}
+	binSubdir := "bin"
+	ext := ""
+	if runtime.GOOS == "windows" {
+		binSubdir = "Scripts"
+		ext = ".exe"
+	}
+	for _, vd := range venvDirs {
+		for _, bc := range binCandidates {
+			rel := filepath.Join(vd, binSubdir, bc+ext)
+			if fileExists(filepath.Join(dir, rel)) {
+				return filepath.ToSlash(rel) + " " + args
+			}
+		}
+	}
+
+	// 2. Detect uv project (uv.lock or [tool.uv]).
+	if fileExists(filepath.Join(dir, "uv.lock")) || strings.Contains(depsText, "[tool.uv]") {
+		tool := binName
+		if tool == "python3" {
+			tool = "python"
+		}
+		return "uv run " + tool + " " + args
+	}
+
+	// 3. Detect Poetry project (poetry.lock or [tool.poetry]).
+	if fileExists(filepath.Join(dir, "poetry.lock")) || strings.Contains(depsText, "[tool.poetry]") {
+		tool := binName
+		if tool == "python3" {
+			tool = "python"
+		}
+		return "poetry run " + tool + " " + args
+	}
+
+	return binName + " " + args
 }
 
 func detectPythonASGITarget(dir string) string {
@@ -769,14 +881,8 @@ func ProbeHealthURL(ctx context.Context, rawURL string) (ok bool, latencyMs int6
 		return false, 0
 	}
 
-	client := &http.Client{
-		Transport: &http.Transport{
-			DisableKeepAlives: true,
-		},
-	}
-
 	start := time.Now()
-	resp, err := client.Do(req)
+	resp, err := sharedHealthClient.Do(req)
 	elapsed := time.Since(start).Milliseconds()
 	if err != nil {
 		return false, elapsed

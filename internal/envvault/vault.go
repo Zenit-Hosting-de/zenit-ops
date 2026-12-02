@@ -32,7 +32,7 @@ const (
 var (
 	envKeyRegex     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	composeVarRegex = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:-|-)([^}]*)|(?::\?|\?|:\+|\+)[^}]*)?\}`)
-	uriCredsRegex   = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@`)
+	uriCredsRegex   = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@`)
 )
 
 // secretKeyTokens are case-insensitive substrings indicating a secret environment variable name.
@@ -58,6 +58,7 @@ type secretPatternRule struct {
 	severity string
 	re       *regexp.Regexp
 	isPEM    bool
+	isDBURI  bool
 }
 
 var secretLeakRules = []secretPatternRule{
@@ -70,6 +71,21 @@ var secretLeakRules = []secretPatternRule{
 		name:     "github_fine_grained_pat",
 		severity: "high",
 		re:       regexp.MustCompile(`github_pat_[A-Za-z0-9_]{10,}`),
+	},
+	{
+		name:     "gitlab_pat",
+		severity: "high",
+		re:       regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{20,}\b`),
+	},
+	{
+		name:     "stripe_live_key",
+		severity: "high",
+		re:       regexp.MustCompile(`\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b`),
+	},
+	{
+		name:     "gcp_api_key",
+		severity: "high",
+		re:       regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`),
 	},
 	{
 		name:     "api_secret_key",
@@ -91,6 +107,17 @@ var secretLeakRules = []secretPatternRule{
 		name:     "slack_token",
 		severity: "high",
 		re:       regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}`),
+	},
+	{
+		name:     "database_uri_credentials",
+		severity: "high",
+		re:       regexp.MustCompile(`\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?)://[^/\s:@]*:[^/\s@${}]{3,}@[^\s"'` + "`" + `]+`),
+		isDBURI:  true,
+	},
+	{
+		name:     "jwt_token",
+		severity: "medium",
+		re:       regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{16,}\b`),
 	},
 }
 
@@ -214,6 +241,8 @@ type envVarAccumulator struct {
 	definedInSet map[string]bool
 	hasLocalKey  bool
 	localValue   string
+	localPrio    int
+	fileValues   map[string]string // raw per-file local values (masked before emitting!)
 	defaultHint  string
 }
 
@@ -226,6 +255,31 @@ func newEnvVarAccumulator(key, repoPath, layerName string) *envVarAccumulator {
 		sourceSet:    map[string]bool{},
 		definedIn:    []string{},
 		definedInSet: map[string]bool{},
+		fileValues:   map[string]string{},
+	}
+}
+
+func localEnvFilePriority(relPath string) int {
+	base := filepath.Base(relPath)
+	switch base {
+	case ".env.local":
+		return 3
+	case ".env":
+		return 2
+	default:
+		return 1
+	}
+}
+
+func (a *envVarAccumulator) recordLocalValue(relPath, val string) {
+	a.addDefinedIn(relPath)
+	a.fileValues[relPath] = val
+
+	prio := localEnvFilePriority(relPath)
+	if !a.hasLocalKey || prio > a.localPrio || (prio == a.localPrio && a.localValue == "" && val != "") {
+		a.hasLocalKey = true
+		a.localPrio = prio
+		a.localValue = val
 	}
 }
 
@@ -292,7 +346,7 @@ func ScanWorkspace(ws config.Workspace, mcpSpecs []envarch.MCPServerSpec) VaultR
 		hasExampleInTarget := false
 		hasLocalEnvInTarget := false
 
-		// Process example files first, then local files (.env before .env.local so .env.local takes precedence).
+		// Process example files first, then local files preserving per-file values and prioritizing .env.local > .env > other .env.*.
 		for _, f := range discoveredFiles {
 			fullPath := filepath.Join(target.repoPath, f.relPath)
 			isExample := isExampleEnvFile(f.relPath)
@@ -325,10 +379,7 @@ func ScanWorkspace(ws config.Workspace, mcpSpecs []envarch.MCPServerSpec) VaultR
 						hasLocalEnvInTarget = true
 						for _, entry := range entries {
 							acc := getOrCreate(entry.key)
-							acc.addDefinedIn(f.relPath)
-							acc.hasLocalKey = true
-							// Later files (e.g. .env.local over .env) override earlier values.
-							acc.localValue = entry.value
+							acc.recordLocalValue(f.relPath, entry.value)
 						}
 					}
 				}
@@ -446,10 +497,21 @@ func ScanWorkspace(ws config.Workspace, mcpSpecs []envarch.MCPServerSpec) VaultR
 			}
 
 			isSecret := IsLikelySecretKey(acc.key) || isLikelySecretValue(effectiveVal)
+			var maskedFileValues map[string]string
+			if len(acc.fileValues) > 0 {
+				maskedFileValues = make(map[string]string, len(acc.fileValues))
+				for fname, rawVal := range acc.fileValues {
+					if isLikelySecretValue(rawVal) {
+						isSecret = true
+					}
+					maskedFileValues[fname] = MaskValue(acc.key, rawVal)
+				}
+			}
 			entry := EnvVarEntry{
 				Key:         acc.key,
 				Status:      status,
 				MaskedValue: MaskValue(acc.key, effectiveVal),
+				FileValues:  maskedFileValues,
 				IsSecret:    isSecret,
 				Sources:     acc.sources,
 				DefinedIn:   acc.definedIn,
@@ -463,7 +525,10 @@ func ScanWorkspace(ws config.Workspace, mcpSpecs []envarch.MCPServerSpec) VaultR
 		// Run bounded secret leak scan for this target.
 		if len(report.SecretFindings) < maxSecretFindings {
 			remaining := maxSecretFindings - len(report.SecretFindings)
-			findings := scanRepoForSecrets(target.repoPath, ws.Path, target.layerName, trackedFiles, ignoreMatcher, remaining)
+			findings, truncated := scanRepoForSecrets(target.repoPath, ws.Path, target.layerName, trackedFiles, ignoreMatcher, remaining)
+			if truncated {
+				report.ScanTruncated = true
+			}
 			for _, f := range findings {
 				key := fmt.Sprintf("%s:%d:%s", f.File, f.Line, f.Rule)
 				if seenFindings[key] {
@@ -472,9 +537,12 @@ func ScanWorkspace(ws config.Workspace, mcpSpecs []envarch.MCPServerSpec) VaultR
 				seenFindings[key] = true
 				report.SecretFindings = append(report.SecretFindings, f)
 				if len(report.SecretFindings) >= maxSecretFindings {
+					report.ScanTruncated = true
 					break
 				}
 			}
+		} else {
+			report.ScanTruncated = true
 		}
 	}
 
@@ -484,7 +552,7 @@ func ScanWorkspace(ws config.Workspace, mcpSpecs []envarch.MCPServerSpec) VaultR
 	return report
 }
 
-// SyncMissing non-destructively appends missing required keys (from .env.example, compose, and mcpSpecs)
+// SyncMissing non-destructively appends missing required keys (from .env.example/.env.template/.env.dist, compose, and mcpSpecs)
 // into the requested local .env file while preserving all existing lines and comments.
 func SyncMissing(repoPath string, mcpSpecs []envarch.MCPServerSpec, req SyncRequest) (SyncResult, error) {
 	result := SyncResult{
@@ -513,7 +581,7 @@ func SyncMissing(repoPath string, mcpSpecs []envarch.MCPServerSpec, req SyncRequ
 		}
 	}
 
-	for _, exName := range []string{".env.example", ".env.local.example", ".env.sample"} {
+	for _, exName := range []string{".env.example", ".env.local.example", ".env.sample", ".env.template", ".env.dist"} {
 		exPath := filepath.Join(repoPath, exName)
 		entries, err := parseEnvFile(exPath)
 		if err != nil {
@@ -622,7 +690,8 @@ func SyncMissing(repoPath string, mcpSpecs []envarch.MCPServerSpec, req SyncRequ
 }
 
 // SetVariable validates and writes or updates a single KEY=VALUE entry in a local .env* file
-// with strict 0600 permissions, ensuring .gitignore protects local .env files.
+// with strict 0600 permissions, refusing to write secrets into Git-tracked files and ensuring
+// .gitignore protects local .env files.
 func SetVariable(repoPath string, req SetVarRequest) error {
 	key := strings.TrimSpace(req.Key)
 	if !envKeyRegex.MatchString(key) {
@@ -635,6 +704,11 @@ func SetVariable(repoPath string, req SetVarRequest) error {
 	relTarget, absTarget, err := resolveSafeEnvTarget(repoPath, req.TargetFile)
 	if err != nil {
 		return err
+	}
+
+	// Security guard: refuse to write secrets into a file that is already tracked by Git!
+	if isGitTrackedFile(repoPath, relTarget) {
+		return fmt.Errorf("refusing to write secrets to Git-tracked file %q; untrack it first with: git rm --cached %s", relTarget, relTarget)
 	}
 
 	// Ensure .gitignore protects .env (and custom target if applicable) before writing secrets.
@@ -656,6 +730,147 @@ func SetVariable(repoPath string, req SetVarRequest) error {
 		return fmt.Errorf("write target env file: %w", err)
 	}
 	return nil
+}
+
+// DeleteVariable removes a single KEY entry (including multiline quoted definitions) from a local .env* file
+// while preserving comments, formatting, and strict 0600 permissions.
+func DeleteVariable(repoPath, fileName, key string) error {
+	key = strings.TrimSpace(key)
+	if !envKeyRegex.MatchString(key) {
+		return fmt.Errorf("invalid environment variable key %q: must match ^[A-Za-z_][A-Za-z0-9_]*$", key)
+	}
+
+	relTarget, absTarget, err := resolveSafeEnvTarget(repoPath, fileName)
+	if err != nil {
+		return err
+	}
+
+	existingBytes, err := os.ReadFile(absTarget)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("env file %q does not exist", relTarget)
+		}
+		return fmt.Errorf("read target env file: %w", err)
+	}
+
+	updatedBytes, removed := deleteEnvLine(existingBytes, key)
+	if !removed {
+		return fmt.Errorf("variable %q not found in %s", key, relTarget)
+	}
+	if err := writeFileStrict0600(absTarget, updatedBytes); err != nil {
+		return fmt.Errorf("write target env file: %w", err)
+	}
+	return nil
+}
+
+// SyncToExample appends keys defined in local .env / .env.local (and other local .env* files) that are
+// missing from .env.example using empty values only — real secret or local values are NEVER written to .env.example.
+func SyncToExample(repoPath string) (SyncResult, error) {
+	result := SyncResult{
+		TargetFile:  ".env.example",
+		AddedKeys:   []string{},
+		SkippedKeys: []string{},
+	}
+
+	if strings.TrimSpace(repoPath) == "" {
+		return result, errors.New("repoPath is required")
+	}
+	if config.IsProtectedPath(repoPath) {
+		return result, config.ErrProtectedPath
+	}
+
+	absRepo, err := filepath.Abs(repoPath)
+	if err != nil {
+		return result, fmt.Errorf("resolve repo path: %w", err)
+	}
+	info, err := os.Stat(absRepo)
+	if err != nil || !info.IsDir() {
+		return result, fmt.Errorf("repository directory does not exist: %s", repoPath)
+	}
+	realRepo, err := filepath.EvalSymlinks(absRepo)
+	if err != nil {
+		return result, fmt.Errorf("resolve repo symlinks: %w", err)
+	}
+
+	examplePath := filepath.Join(realRepo, ".env.example")
+	if linfo, err := os.Lstat(examplePath); err == nil {
+		if linfo.IsDir() {
+			return result, errors.New(".env.example is a directory")
+		}
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			realEx, err := filepath.EvalSymlinks(examplePath)
+			if err != nil || !isPathWithinDir(realRepo, realEx) || config.IsProtectedPath(realEx) {
+				return result, errors.New("refusing to modify .env.example symlink outside repository")
+			}
+		}
+	}
+
+	// Collect keys from local .env* files in deterministic order (.env, .env.local, then sorted profiles).
+	discovered := discoverEnvFiles(realRepo, true)
+	localOrder := []string{}
+	localSeen := map[string]bool{}
+	for _, f := range discovered {
+		if !f.exists || isExampleEnvFile(f.relPath) {
+			continue
+		}
+		entries, err := parseEnvFile(filepath.Join(realRepo, f.relPath))
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !envKeyRegex.MatchString(e.key) || localSeen[e.key] {
+				continue
+			}
+			localSeen[e.key] = true
+			localOrder = append(localOrder, e.key)
+		}
+	}
+
+	var existingBytes []byte
+	existingKeys := map[string]bool{}
+	if data, err := os.ReadFile(examplePath); err == nil {
+		existingBytes = data
+		for _, e := range parseEnvBytes(data) {
+			existingKeys[e.key] = true
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return result, fmt.Errorf("read .env.example: %w", err)
+	}
+
+	var linesToAppend []string
+	for _, key := range localOrder {
+		if existingKeys[key] {
+			result.SkippedKeys = append(result.SkippedKeys, key)
+			continue
+		}
+		// Never write real values into .env.example — always write empty placeholder entry.
+		linesToAppend = append(linesToAppend, key+"=")
+		result.AddedKeys = append(result.AddedKeys, key)
+	}
+
+	if len(linesToAppend) > 0 {
+		var buf bytes.Buffer
+		buf.Write(existingBytes)
+		if len(existingBytes) > 0 {
+			if !bytes.HasSuffix(existingBytes, []byte("\n")) {
+				buf.WriteByte('\n')
+			}
+			buf.WriteByte('\n')
+		}
+		buf.WriteString("# Added by Zenit Ops EnvVault\n")
+		for _, line := range linesToAppend {
+			buf.WriteString(line)
+			buf.WriteByte('\n')
+		}
+		if err := writeFileModeAtomic(examplePath, buf.Bytes(), 0o644); err != nil {
+			return result, fmt.Errorf("write .env.example: %w", err)
+		}
+		result.Message = fmt.Sprintf("%d fehlende Schlüssel sicher (ohne Werte) in .env.example ergänzt.", len(result.AddedKeys))
+	} else {
+		result.Message = "Alle lokalen Variablen sind bereits in .env.example dokumentiert."
+	}
+
+	return result, nil
 }
 
 // --- Security & path validation helpers ---
@@ -779,6 +994,10 @@ func isLocalEnvFilename(name string) bool {
 }
 
 func writeFileStrict0600(targetPath string, data []byte) error {
+	return writeFileModeAtomic(targetPath, data, 0o600)
+}
+
+func writeFileModeAtomic(targetPath string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(targetPath)
 	tmp, err := os.CreateTemp(dir, ".envvault-tmp-*")
 	if err != nil {
@@ -792,7 +1011,7 @@ func writeFileStrict0600(targetPath string, data []byte) error {
 		}
 	}()
 
-	if err := tmp.Chmod(0o600); err != nil {
+	if err := tmp.Chmod(mode); err != nil {
 		_ = tmp.Close()
 		return err
 	}
@@ -803,14 +1022,14 @@ func writeFileStrict0600(targetPath string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmpName, 0o600); err != nil {
+	if err := os.Chmod(tmpName, mode); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpName, targetPath); err != nil {
 		return err
 	}
 	cleanup = false
-	return os.Chmod(targetPath, 0o600)
+	return os.Chmod(targetPath, mode)
 }
 
 // --- Workspace discovery & parsing helpers ---
@@ -868,7 +1087,7 @@ type discoveredEnvFile struct {
 
 func discoverEnvFiles(repoPath string, isPrimary bool) []discoveredEnvFile {
 	// Ordered so example files come first, then .env, then .env.local, then any other .env.* files.
-	canonicalExample := []string{".env.example", ".env.local.example", ".env.sample"}
+	canonicalExample := []string{".env.example", ".env.local.example", ".env.sample", ".env.template", ".env.dist"}
 	canonicalLocal := []string{".env", ".env.local"}
 
 	existingSet := map[string]bool{}
@@ -908,6 +1127,8 @@ func discoverEnvFiles(repoPath string, isPrimary bool) []discoveredEnvFile {
 	addIfRelevant(".env.example", true)
 	addIfRelevant(".env.local.example", false)
 	addIfRelevant(".env.sample", false)
+	addIfRelevant(".env.template", false)
+	addIfRelevant(".env.dist", false)
 	for _, name := range extraExamples {
 		result = append(result, discoveredEnvFile{relPath: name, exists: true})
 	}
@@ -937,28 +1158,99 @@ func parseEnvFile(path string) ([]parsedEnvEntry, error) {
 	return parseEnvBytes(data), nil
 }
 
-func parseEnvBytes(data []byte) []parsedEnvEntry {
-	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
-	var entries []parsedEnvEntry
-	for _, rawLine := range lines {
-		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "#") {
+type envLineRecord struct {
+	key       string
+	value     string
+	prefix    string
+	startLine int
+	endLine   int
+}
+
+func parseEnvRecords(lines []string) []envLineRecord {
+	var records []envLineRecord
+	for i := 0; i < len(lines); i++ {
+		rawLine := lines[i]
+		trimmed := strings.TrimLeft(rawLine, " \t")
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if strings.HasPrefix(line, "export ") {
-			line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+		leadingWS := rawLine[:len(rawLine)-len(trimmed)]
+		exportPrefix := ""
+		rest := trimmed
+		if strings.HasPrefix(rest, "export ") {
+			exportPrefix = "export "
+			rest = strings.TrimLeft(strings.TrimPrefix(rest, "export "), " \t")
 		}
-		eqIdx := strings.IndexByte(line, '=')
+		eqIdx := strings.IndexByte(rest, '=')
 		if eqIdx <= 0 {
 			continue
 		}
-		key := strings.TrimSpace(line[:eqIdx])
+		key := strings.TrimSpace(rest[:eqIdx])
 		if !envKeyRegex.MatchString(key) {
 			continue
 		}
-		valRaw := strings.TrimSpace(line[eqIdx+1:])
-		val := unquoteEnvValue(valRaw)
-		entries = append(entries, parsedEnvEntry{key: key, value: val})
+
+		startLine := i
+		endLine := i
+		valRaw := strings.TrimLeft(rest[eqIdx+1:], " \t")
+		var val string
+
+		if len(valRaw) > 0 && (valRaw[0] == '"' || valRaw[0] == '\'') {
+			quote := valRaw[0]
+			var rawBuf strings.Builder
+			rawBuf.WriteString(valRaw)
+			for !hasClosingEnvQuote(rawBuf.String(), quote) && i+1 < len(lines) {
+				i++
+				endLine = i
+				rawBuf.WriteByte('\n')
+				rawBuf.WriteString(lines[i])
+			}
+			val = unquoteEnvValue(rawBuf.String())
+		} else {
+			val = unquoteEnvValue(strings.TrimSpace(valRaw))
+		}
+
+		records = append(records, envLineRecord{
+			key:       key,
+			value:     val,
+			prefix:    leadingWS + exportPrefix,
+			startLine: startLine,
+			endLine:   endLine,
+		})
+	}
+	return records
+}
+
+func hasClosingEnvQuote(raw string, quote byte) bool {
+	if len(raw) < 2 || raw[0] != quote {
+		return false
+	}
+	escaped := false
+	for i := 1; i < len(raw); i++ {
+		ch := raw[i]
+		if quote == '"' {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+		}
+		if ch == quote {
+			return true
+		}
+	}
+	return false
+}
+
+func parseEnvBytes(data []byte) []parsedEnvEntry {
+	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+	records := parseEnvRecords(lines)
+	entries := make([]parsedEnvEntry, 0, len(records))
+	for _, r := range records {
+		entries = append(entries, parsedEnvEntry{key: r.key, value: r.value})
 	}
 	return entries
 }
@@ -1053,45 +1345,69 @@ func upsertEnvLine(existing []byte, key, formattedVal string) []byte {
 	}
 
 	content := strings.ReplaceAll(string(existing), "\r\n", "\n")
-	hadTrailingNewline := strings.HasSuffix(content, "\n")
-	if hadTrailingNewline {
+	if strings.HasSuffix(content, "\n") {
 		content = strings.TrimSuffix(content, "\n")
 	}
 	lines := strings.Split(content, "\n")
+	records := parseEnvRecords(lines)
 
-	matchIdx := -1
-	matchPrefix := ""
-	for i, rawLine := range lines {
-		trimmed := strings.TrimLeft(rawLine, " \t")
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		leadingWS := rawLine[:len(rawLine)-len(trimmed)]
-		exportPrefix := ""
-		rest := trimmed
-		if strings.HasPrefix(rest, "export ") {
-			exportPrefix = "export "
-			rest = strings.TrimLeft(strings.TrimPrefix(rest, "export "), " \t")
-		}
-		eqIdx := strings.IndexByte(rest, '=')
-		if eqIdx <= 0 {
-			continue
-		}
-		lineKey := strings.TrimSpace(rest[:eqIdx])
-		if lineKey == key {
-			matchIdx = i
-			matchPrefix = leadingWS + exportPrefix
+	var matched *envLineRecord
+	for i := range records {
+		if records[i].key == key {
+			matched = &records[i]
 		}
 	}
 
-	newLine := fmt.Sprintf("%s%s=%s", matchPrefix, key, formattedVal)
-	if matchIdx >= 0 {
-		lines[matchIdx] = newLine
+	if matched != nil {
+		newLine := fmt.Sprintf("%s%s=%s", matched.prefix, key, formattedVal)
+		updated := make([]string, 0, len(lines)-(matched.endLine-matched.startLine))
+		updated = append(updated, lines[:matched.startLine]...)
+		updated = append(updated, newLine)
+		updated = append(updated, lines[matched.endLine+1:]...)
+		lines = updated
 	} else {
-		lines = append(lines, newLine)
+		lines = append(lines, fmt.Sprintf("%s=%s", key, formattedVal))
 	}
 
 	return []byte(strings.Join(lines, "\n") + "\n")
+}
+
+func deleteEnvLine(existing []byte, key string) ([]byte, bool) {
+	if len(existing) == 0 {
+		return existing, false
+	}
+
+	content := strings.ReplaceAll(string(existing), "\r\n", "\n")
+	if strings.HasSuffix(content, "\n") {
+		content = strings.TrimSuffix(content, "\n")
+	}
+	lines := strings.Split(content, "\n")
+	records := parseEnvRecords(lines)
+
+	removeLine := make([]bool, len(lines))
+	removed := false
+	for _, r := range records {
+		if r.key == key {
+			removed = true
+			for ln := r.startLine; ln <= r.endLine && ln < len(lines); ln++ {
+				removeLine[ln] = true
+			}
+		}
+	}
+	if !removed {
+		return existing, false
+	}
+
+	kept := make([]string, 0, len(lines))
+	for i, line := range lines {
+		if !removeLine[i] {
+			kept = append(kept, line)
+		}
+	}
+	if len(kept) == 0 {
+		return []byte(""), true
+	}
+	return []byte(strings.Join(kept, "\n") + "\n"), true
 }
 
 type composeEnvRef struct {
@@ -1321,20 +1637,42 @@ func listGitTrackedEnvFiles(repoPath string) map[string]bool {
 	return tracked
 }
 
+// isGitTrackedFile checks whether relPath is tracked in Git index via `git ls-files --error-unmatch`.
+func isGitTrackedFile(repoPath, relPath string) bool {
+	relPath = strings.TrimSpace(filepath.ToSlash(relPath))
+	if repoPath == "" || relPath == "" {
+		return false
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), gitCommandTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "ls-files", "--error-unmatch", "--", relPath)
+	return cmd.Run() == nil
+}
+
 // --- Secret leak scanner ---
 
-func scanRepoForSecrets(repoPath, wsRootPath, layerName string, trackedFiles map[string]bool, ignoreMatcher gitIgnoreMatcher, limit int) []SecretFinding {
+var scanFileLimit = maxScanFilesPerRepo
+
+func scanRepoForSecrets(repoPath, wsRootPath, layerName string, trackedFiles map[string]bool, ignoreMatcher gitIgnoreMatcher, limit int) ([]SecretFinding, bool) {
 	if limit <= 0 {
-		return nil
+		return nil, true
 	}
 	var findings []SecretFinding
 	scannedFiles := 0
+	truncated := false
+	fileCap := scanFileLimit
+	if fileCap <= 0 {
+		fileCap = maxScanFilesPerRepo
+	}
 
 	_ = filepath.WalkDir(repoPath, func(fullPath string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		if len(findings) >= limit || scannedFiles >= maxScanFilesPerRepo {
+		if len(findings) >= limit {
+			truncated = true
 			return fs.SkipAll
 		}
 
@@ -1387,6 +1725,11 @@ func scanRepoForSecrets(repoPath, wsRootPath, layerName string, trackedFiles map
 			return nil
 		}
 
+		if scannedFiles >= fileCap {
+			truncated = true
+			return fs.SkipAll
+		}
+
 		data, err := os.ReadFile(fullPath)
 		if err != nil || isBinaryData(data) {
 			return nil
@@ -1397,6 +1740,7 @@ func scanRepoForSecrets(repoPath, wsRootPath, layerName string, trackedFiles map
 		lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
 		for idx, line := range lines {
 			if len(findings) >= limit {
+				truncated = true
 				break
 			}
 			for _, rule := range secretLeakRules {
@@ -1416,7 +1760,7 @@ func scanRepoForSecrets(repoPath, wsRootPath, layerName string, trackedFiles map
 		return nil
 	})
 
-	return findings
+	return findings, truncated
 }
 
 func isBinaryData(data []byte) bool {
@@ -1455,6 +1799,14 @@ func redactSecretSnippet(line string) string {
 		redacted = rule.re.ReplaceAllStringFunc(redacted, func(match string) string {
 			if rule.isPEM {
 				return "[REDACTED PRIVATE KEY]"
+			}
+			if rule.isDBURI {
+				schemeIdx := strings.Index(match, "://")
+				atIdx := strings.LastIndex(match, "@")
+				if schemeIdx >= 0 && atIdx > schemeIdx+3 {
+					return match[:schemeIdx+3] + "••••[REDACTED]" + match[atIdx:]
+				}
+				return "••••[REDACTED]"
 			}
 			// Preserve a leading delimiter if captured by api_secret_key's non-word prefix.
 			prefix := ""
@@ -1501,6 +1853,8 @@ func computeHealthScore(missingCount, emptyCount int, gitIgnoreSafe bool, findin
 	for _, f := range findings {
 		if f.Severity == "high" {
 			score -= 30
+		} else if f.Severity == "medium" {
+			score -= 10
 		}
 	}
 

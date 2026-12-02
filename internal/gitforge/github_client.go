@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,20 +22,26 @@ import (
 )
 
 const (
-	githubAPIVersion        = "2022-11-28"
-	githubUserAgent         = "zenit-ops"
-	githubAcceptHeader      = "application/vnd.github+json"
-	githubDefaultLimit      = 30
-	githubMaxLimit          = 100
-	githubHTTPTimeout       = 15 * time.Second
-	githubCLITimeout        = 2 * time.Second
-	githubCLITokenCacheTTL  = 60 * time.Second
-	githubMaxFailedLogBytes = 16 * 1024
-	githubMaxJSONBodyBytes  = 10 * 1024 * 1024
-	githubMaxErrorBodyBytes = 64 * 1024
+	githubAPIVersion              = "2022-11-28"
+	githubUserAgent               = "zenit-ops"
+	githubAcceptHeader            = "application/vnd.github+json"
+	githubDefaultLimit            = 30
+	githubMaxLimit                = 100
+	githubMaxFilterPages          = 3
+	githubHTTPTimeout             = 15 * time.Second
+	githubCLITimeout              = 2 * time.Second
+	githubCLITokenCacheTTL        = 60 * time.Second
+	githubMaxFailedLogBytes       = 16 * 1024
+	githubMaxFailedLogPerJobBytes = 6 * 1024
+	githubMaxFailedLogTotalBytes  = 24 * 1024
+	githubMaxSingleJobLogBytes    = 64 * 1024
+	githubMaxPatchBytes           = 64 * 1024
+	githubMaxJSONBodyBytes        = 10 * 1024 * 1024
+	githubMaxErrorBodyBytes       = 64 * 1024
 )
 
 var _ Client = (*GitHubClient)(nil)
+var _ ReviewClient = (*GitHubClient)(nil)
 
 // GitHubClient implements Client for GitHub.com and GitHub Enterprise Server instances.
 type GitHubClient struct {
@@ -203,30 +210,62 @@ func (c *GitHubClient) ListBranches(ctx context.Context, fullPath string, limit 
 }
 
 // ListIssues lists repository issues, filtering out pull requests returned by GitHub's issues endpoint.
+// It fetches up to 3 pages so PR-heavy repositories still return up to limit real issues.
 func (c *GitHubClient) ListIssues(ctx context.Context, fullPath, state string, limit int) ([]Issue, error) {
 	owner, repo, err := githubParseOwnerRepo(fullPath)
 	if err != nil {
 		return nil, err
 	}
-	perPage := githubClampLimit(limit)
+	want := githubClampLimit(limit)
+	perPage := githubClampLimit(max(want*2, 50))
 	ghState := githubNormalizeIssueState(state)
 
-	params := url.Values{}
-	params.Set("state", ghState)
-	params.Set("per_page", strconv.Itoa(perPage))
+	out := make([]Issue, 0, want)
+	seen := make(map[int]struct{}, want)
 
-	var rawIssues []ghIssue
-	endpoint := fmt.Sprintf("/repos/%s/%s/issues?%s", url.PathEscape(owner), url.PathEscape(repo), params.Encode())
-	if err := c.doJSON(ctx, http.MethodGet, endpoint, nil, &rawIssues); err != nil {
-		return nil, err
-	}
-
-	out := make([]Issue, 0, len(rawIssues))
-	for _, it := range rawIssues {
-		if githubHasPullRequest(it.PullRequest) {
-			continue
+	for page := 1; page <= githubMaxFilterPages && len(out) < want; page++ {
+		params := url.Values{}
+		params.Set("state", ghState)
+		params.Set("per_page", strconv.Itoa(perPage))
+		if page > 1 {
+			params.Set("page", strconv.Itoa(page))
 		}
-		out = append(out, githubMapIssue(it))
+
+		var rawIssues []ghIssue
+		endpoint := fmt.Sprintf("/repos/%s/%s/issues?%s", url.PathEscape(owner), url.PathEscape(repo), params.Encode())
+		headers, err := c.doJSONWithHeaders(ctx, http.MethodGet, endpoint, nil, &rawIssues)
+		if err != nil {
+			if page == 1 {
+				return nil, err
+			}
+			break
+		}
+		if len(rawIssues) == 0 {
+			break
+		}
+
+		for _, it := range rawIssues {
+			if githubHasPullRequest(it.PullRequest) {
+				continue
+			}
+			if _, dup := seen[it.Number]; dup {
+				continue
+			}
+			seen[it.Number] = struct{}{}
+			out = append(out, githubMapIssue(it))
+			if len(out) >= want {
+				break
+			}
+		}
+
+		linkHeader := headers.Get("Link")
+		if linkHeader != "" {
+			if !githubHasNextPage(linkHeader) {
+				break
+			}
+		} else if len(rawIssues) < perPage {
+			break
+		}
 	}
 	return out, nil
 }
@@ -242,13 +281,15 @@ func (c *GitHubClient) CreateIssue(ctx context.Context, fullPath string, req Cre
 	}
 
 	payload := struct {
-		Title  string   `json:"title"`
-		Body   string   `json:"body,omitempty"`
-		Labels []string `json:"labels,omitempty"`
+		Title     string   `json:"title"`
+		Body      string   `json:"body,omitempty"`
+		Labels    []string `json:"labels,omitempty"`
+		Assignees []string `json:"assignees,omitempty"`
 	}{
-		Title:  req.Title,
-		Body:   req.Body,
-		Labels: req.Labels,
+		Title:     req.Title,
+		Body:      req.Body,
+		Labels:    req.Labels,
+		Assignees: req.Assignees,
 	}
 
 	var created ghIssue
@@ -257,6 +298,39 @@ func (c *GitHubClient) CreateIssue(ctx context.Context, fullPath string, req Cre
 		return Issue{}, err
 	}
 	return githubMapIssue(created), nil
+}
+
+// UpdateIssueState updates an issue's state ("open" or "closed") on GitHub.
+func (c *GitHubClient) UpdateIssueState(ctx context.Context, fullPath string, number int, state string) (Issue, error) {
+	owner, repo, err := githubParseOwnerRepo(fullPath)
+	if err != nil {
+		return Issue{}, err
+	}
+	if number <= 0 {
+		return Issue{}, errors.New("issue number must be positive")
+	}
+	var targetState string
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "open", "opened", "reopen":
+		targetState = "open"
+	case "closed", "close":
+		targetState = "closed"
+	default:
+		return Issue{}, fmt.Errorf("unsupported issue state %q (expected open or closed)", state)
+	}
+
+	payload := struct {
+		State string `json:"state"`
+	}{
+		State: targetState,
+	}
+
+	var updated ghIssue
+	endpoint := fmt.Sprintf("/repos/%s/%s/issues/%d", url.PathEscape(owner), url.PathEscape(repo), number)
+	if err := c.doJSON(ctx, http.MethodPatch, endpoint, payload, &updated); err != nil {
+		return Issue{}, err
+	}
+	return githubMapIssue(updated), nil
 }
 
 // CommentIssue adds a comment to an issue (or pull request) by number.
@@ -282,34 +356,302 @@ func (c *GitHubClient) CommentIssue(ctx context.Context, fullPath string, number
 }
 
 // ListPullRequests lists pull requests for a repository, mapping merged_at != "" to state="merged".
+// When state="merged", it fetches up to 3 pages of closed PRs until limit merged PRs are collected.
 func (c *GitHubClient) ListPullRequests(ctx context.Context, fullPath, state string, limit int) ([]PullRequest, error) {
 	owner, repo, err := githubParseOwnerRepo(fullPath)
 	if err != nil {
 		return nil, err
 	}
-	perPage := githubClampLimit(limit)
+	want := githubClampLimit(limit)
 	reqState := strings.ToLower(strings.TrimSpace(state))
 	ghState := githubNormalizePRQueryState(reqState)
 
-	params := url.Values{}
-	params.Set("state", ghState)
-	params.Set("per_page", strconv.Itoa(perPage))
+	maxPages := 1
+	perPage := want
+	if reqState == "merged" {
+		maxPages = githubMaxFilterPages
+		perPage = githubClampLimit(max(want*2, 50))
+	}
 
-	var rawPRs []ghPullRequest
-	endpoint := fmt.Sprintf("/repos/%s/%s/pulls?%s", url.PathEscape(owner), url.PathEscape(repo), params.Encode())
-	if err := c.doJSON(ctx, http.MethodGet, endpoint, nil, &rawPRs); err != nil {
+	out := make([]PullRequest, 0, want)
+	seen := make(map[int]struct{}, want)
+
+	for page := 1; page <= maxPages && len(out) < want; page++ {
+		params := url.Values{}
+		params.Set("state", ghState)
+		params.Set("per_page", strconv.Itoa(perPage))
+		if page > 1 {
+			params.Set("page", strconv.Itoa(page))
+		}
+
+		var rawPRs []ghPullRequest
+		endpoint := fmt.Sprintf("/repos/%s/%s/pulls?%s", url.PathEscape(owner), url.PathEscape(repo), params.Encode())
+		headers, err := c.doJSONWithHeaders(ctx, http.MethodGet, endpoint, nil, &rawPRs)
+		if err != nil {
+			if page == 1 {
+				return nil, err
+			}
+			break
+		}
+		if len(rawPRs) == 0 {
+			break
+		}
+
+		for _, pr := range rawPRs {
+			mapped := githubMapPullRequest(pr)
+			if reqState == "merged" && mapped.State != "merged" {
+				continue
+			}
+			if _, dup := seen[mapped.Number]; dup {
+				continue
+			}
+			seen[mapped.Number] = struct{}{}
+			out = append(out, mapped)
+			if len(out) >= want {
+				break
+			}
+		}
+
+		if maxPages == 1 {
+			break
+		}
+		linkHeader := headers.Get("Link")
+		if linkHeader != "" {
+			if !githubHasNextPage(linkHeader) {
+				break
+			}
+		} else if len(rawPRs) < perPage {
+			break
+		}
+	}
+	return out, nil
+}
+
+// GetPullRequest fetches detailed pull request metadata including mergeability and diff stats.
+func (c *GitHubClient) GetPullRequest(ctx context.Context, fullPath string, number int) (PullRequest, error) {
+	owner, repo, err := githubParseOwnerRepo(fullPath)
+	if err != nil {
+		return PullRequest{}, err
+	}
+	if number <= 0 {
+		return PullRequest{}, errors.New("pull request number must be positive")
+	}
+
+	var pr ghPullRequest
+	endpoint := fmt.Sprintf("/repos/%s/%s/pulls/%d", url.PathEscape(owner), url.PathEscape(repo), number)
+	if err := c.doJSON(ctx, http.MethodGet, endpoint, nil, &pr); err != nil {
+		return PullRequest{}, err
+	}
+	return githubMapPullRequest(pr), nil
+}
+
+// ListPullRequestFiles lists changed files and bounded unified patches for a pull request.
+func (c *GitHubClient) ListPullRequestFiles(ctx context.Context, fullPath string, number int) ([]PRFileDiff, error) {
+	owner, repo, err := githubParseOwnerRepo(fullPath)
+	if err != nil {
+		return nil, err
+	}
+	if number <= 0 {
+		return nil, errors.New("pull request number must be positive")
+	}
+
+	out := make([]PRFileDiff, 0)
+	for page := 1; page <= githubMaxFilterPages; page++ {
+		params := url.Values{}
+		params.Set("per_page", strconv.Itoa(githubMaxLimit))
+		if page > 1 {
+			params.Set("page", strconv.Itoa(page))
+		}
+		var rawFiles []ghPRFile
+		endpoint := fmt.Sprintf("/repos/%s/%s/pulls/%d/files?%s", url.PathEscape(owner), url.PathEscape(repo), number, params.Encode())
+		headers, err := c.doJSONWithHeaders(ctx, http.MethodGet, endpoint, nil, &rawFiles)
+		if err != nil {
+			if page == 1 {
+				return nil, err
+			}
+			break
+		}
+		if len(rawFiles) == 0 {
+			break
+		}
+		for _, f := range rawFiles {
+			patch := f.Patch
+			truncated := false
+			if len(patch) > githubMaxPatchBytes {
+				patch = gitops.TruncateUTF8(patch, githubMaxPatchBytes)
+				truncated = true
+			}
+			binary := f.Patch == "" && f.Additions == 0 && f.Deletions == 0 && !strings.EqualFold(f.Status, "renamed")
+			out = append(out, PRFileDiff{
+				Path:      f.Filename,
+				OldPath:   f.PreviousFilename,
+				Status:    strings.ToLower(strings.TrimSpace(f.Status)),
+				Additions: f.Additions,
+				Deletions: f.Deletions,
+				Changes:   f.Changes,
+				Patch:     patch,
+				Binary:    binary,
+				Truncated: truncated,
+			})
+		}
+
+		linkHeader := headers.Get("Link")
+		if linkHeader != "" {
+			if !githubHasNextPage(linkHeader) {
+				break
+			}
+		} else if len(rawFiles) < githubMaxLimit {
+			break
+		}
+	}
+	return out, nil
+}
+
+// ListPullRequestComments fetches both general PR comments and inline review comments, sorted chronologically.
+func (c *GitHubClient) ListPullRequestComments(ctx context.Context, fullPath string, number int) ([]PRComment, error) {
+	owner, repo, err := githubParseOwnerRepo(fullPath)
+	if err != nil {
+		return nil, err
+	}
+	if number <= 0 {
+		return nil, errors.New("pull request number must be positive")
+	}
+
+	var issueComments []ghIssueComment
+	issueEndpoint := fmt.Sprintf("/repos/%s/%s/issues/%d/comments?per_page=%d", url.PathEscape(owner), url.PathEscape(repo), number, githubMaxLimit)
+	if err := c.doJSON(ctx, http.MethodGet, issueEndpoint, nil, &issueComments); err != nil {
 		return nil, err
 	}
 
-	out := make([]PullRequest, 0, len(rawPRs))
-	for _, pr := range rawPRs {
-		mapped := githubMapPullRequest(pr)
-		if reqState == "merged" && mapped.State != "merged" {
-			continue
-		}
-		out = append(out, mapped)
+	var reviewComments []ghReviewComment
+	reviewEndpoint := fmt.Sprintf("/repos/%s/%s/pulls/%d/comments?per_page=%d", url.PathEscape(owner), url.PathEscape(repo), number, githubMaxLimit)
+	if err := c.doJSON(ctx, http.MethodGet, reviewEndpoint, nil, &reviewComments); err != nil {
+		return nil, err
 	}
+
+	out := make([]PRComment, 0, len(issueComments)+len(reviewComments))
+	for _, ic := range issueComments {
+		author := ""
+		if ic.User != nil {
+			author = ic.User.Login
+		}
+		out = append(out, PRComment{
+			ID:        strconv.FormatInt(ic.ID, 10),
+			Author:    author,
+			Body:      ic.Body,
+			URL:       ic.HTMLURL,
+			CreatedAt: ic.CreatedAt,
+			UpdatedAt: ic.UpdatedAt,
+		})
+	}
+	for _, rc := range reviewComments {
+		author := ""
+		if rc.User != nil {
+			author = rc.User.Login
+		}
+		line := rc.Line
+		if line == 0 {
+			line = rc.OriginalLine
+		}
+		out = append(out, PRComment{
+			ID:        strconv.FormatInt(rc.ID, 10),
+			Author:    author,
+			Body:      rc.Body,
+			Path:      rc.Path,
+			Line:      line,
+			Side:      rc.Side,
+			URL:       rc.HTMLURL,
+			CreatedAt: rc.CreatedAt,
+			UpdatedAt: rc.UpdatedAt,
+		})
+	}
+
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].CreatedAt != out[j].CreatedAt {
+			return out[i].CreatedAt < out[j].CreatedAt
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out, nil
+}
+
+// SubmitPullRequestReview submits a GitHub PR review (APPROVE, REQUEST_CHANGES, or COMMENT)
+// with optional inline review comments.
+func (c *GitHubClient) SubmitPullRequestReview(ctx context.Context, fullPath string, number int, req SubmitReviewRequest) (PRReviewResult, error) {
+	owner, repo, err := githubParseOwnerRepo(fullPath)
+	if err != nil {
+		return PRReviewResult{}, err
+	}
+	if number <= 0 {
+		return PRReviewResult{}, errors.New("pull request number must be positive")
+	}
+
+	event, err := normalizeReviewEvent(req.Event)
+	if err != nil {
+		return PRReviewResult{}, err
+	}
+	if event != "APPROVE" && strings.TrimSpace(req.Body) == "" && len(req.Comments) == 0 {
+		return PRReviewResult{}, fmt.Errorf("review body or inline comments are required for %s", event)
+	}
+
+	type ghInlineReviewComment struct {
+		Path string `json:"path"`
+		Line int    `json:"line"`
+		Side string `json:"side,omitempty"`
+		Body string `json:"body"`
+	}
+	var comments []ghInlineReviewComment
+	for _, ic := range req.Comments {
+		path := strings.TrimSpace(ic.Path)
+		body := strings.TrimSpace(ic.Body)
+		if path == "" || ic.Line <= 0 || body == "" {
+			return PRReviewResult{}, errors.New("inline review comment requires path, positive line, and body")
+		}
+		side := strings.ToUpper(strings.TrimSpace(ic.Side))
+		if side == "" {
+			side = "RIGHT"
+		}
+		comments = append(comments, ghInlineReviewComment{
+			Path: path,
+			Line: ic.Line,
+			Side: side,
+			Body: ic.Body,
+		})
+	}
+
+	payload := struct {
+		Body     string                  `json:"body,omitempty"`
+		Event    string                  `json:"event"`
+		Comments []ghInlineReviewComment `json:"comments,omitempty"`
+	}{
+		Body:     req.Body,
+		Event:    event,
+		Comments: comments,
+	}
+
+	var created ghReviewResponse
+	endpoint := fmt.Sprintf("/repos/%s/%s/pulls/%d/reviews", url.PathEscape(owner), url.PathEscape(repo), number)
+	if err := c.doJSON(ctx, http.MethodPost, endpoint, payload, &created); err != nil {
+		return PRReviewResult{}, err
+	}
+
+	author := ""
+	if created.User != nil {
+		author = created.User.Login
+	}
+	state := strings.ToUpper(strings.TrimSpace(created.State))
+	if state == "" {
+		state = reviewEventToState(event)
+	}
+	return PRReviewResult{
+		ID:          strconv.FormatInt(created.ID, 10),
+		State:       state,
+		Author:      author,
+		Body:        created.Body,
+		URL:         created.HTMLURL,
+		Provider:    ProviderGitHub,
+		SubmittedAt: created.SubmittedAt,
+	}, nil
 }
 
 // CreatePullRequest opens a pull request; if TargetBranch is empty, it fetches the repository's default_branch first.
@@ -480,7 +822,9 @@ func (c *GitHubClient) ListPipelines(ctx context.Context, fullPath string, limit
 	return out, nil
 }
 
-// GetPipelineFailedLog fetches failed job logs for a workflow run and returns a UTF-8 safe tail capped at 16KB.
+// GetPipelineFailedLog fetches failed job logs for a workflow run.
+// A single failed job gets up to 16KB; multiple failed jobs each get a fair capped budget
+// (up to 6KB per job, 24KB total) so later jobs never truncate earlier failed jobs away.
 func (c *GitHubClient) GetPipelineFailedLog(ctx context.Context, fullPath, pipelineID string) (string, error) {
 	owner, repo, err := githubParseOwnerRepo(fullPath)
 	if err != nil {
@@ -509,30 +853,86 @@ func (c *GitHubClient) GetPipelineFailedLog(ctx context.Context, fullPath, pipel
 		return "", fmt.Errorf("no failed jobs found for pipeline %s", runID)
 	}
 
+	if len(failedJobs) == 1 {
+		logEndpoint := fmt.Sprintf("/repos/%s/%s/actions/jobs/%d/logs", url.PathEscape(owner), url.PathEscape(repo), failedJobs[0].ID)
+		jobLog, _, err := c.fetchJobLogTailWithTrunc(ctx, logEndpoint, githubMaxFailedLogBytes)
+		if err != nil {
+			return "", err
+		}
+		return jobLog, nil
+	}
+
+	perJobBudget := computePerJobLogBudget(len(failedJobs), githubMaxFailedLogPerJobBytes, githubMaxFailedLogTotalBytes)
+
 	var combined strings.Builder
 	var lastErr error
 	fetched := 0
 	for _, j := range failedJobs {
 		logEndpoint := fmt.Sprintf("/repos/%s/%s/actions/jobs/%d/logs", url.PathEscape(owner), url.PathEscape(repo), j.ID)
-		jobLog, err := c.fetchJobLogTail(ctx, logEndpoint, githubMaxFailedLogBytes)
+		jobLog, _, err := c.fetchJobLogTailWithTrunc(ctx, logEndpoint, perJobBudget)
 		if err != nil {
 			lastErr = err
 			continue
 		}
 		fetched++
-		if len(failedJobs) > 1 {
-			if combined.Len() > 0 {
-				combined.WriteString("\n")
-			}
-			fmt.Fprintf(&combined, "=== Job: %s ===\n", j.Name)
+		if combined.Len() > 0 {
+			combined.WriteString("\n")
 		}
+		fmt.Fprintf(&combined, "=== Job: %s ===\n", j.Name)
 		combined.WriteString(jobLog)
 	}
 
 	if fetched == 0 && lastErr != nil {
 		return "", lastErr
 	}
-	return githubTailUTF8([]byte(combined.String()), githubMaxFailedLogBytes), nil
+	return combined.String(), nil
+}
+
+// GetPipelineJobLog fetches metadata (best-effort) and the log tail for a single GitHub Actions job.
+func (c *GitHubClient) GetPipelineJobLog(ctx context.Context, fullPath, jobID string) (CIJobLog, error) {
+	owner, repo, err := githubParseOwnerRepo(fullPath)
+	if err != nil {
+		return CIJobLog{}, err
+	}
+	validJobID, err := githubValidatePipelineID(jobID)
+	if err != nil {
+		return CIJobLog{}, err
+	}
+
+	res := CIJobLog{
+		JobID:    validJobID,
+		Provider: ProviderGitHub,
+	}
+
+	var meta ghJob
+	metaEndpoint := fmt.Sprintf("/repos/%s/%s/actions/jobs/%s", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(validJobID))
+	if err := c.doJSON(ctx, http.MethodGet, metaEndpoint, nil, &meta); err == nil {
+		res.JobName = meta.Name
+		res.Status = githubNormalizePipelineStatus(meta.Status, meta.Conclusion)
+	}
+
+	logEndpoint := fmt.Sprintf("/repos/%s/%s/actions/jobs/%s/logs", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(validJobID))
+	jobLog, truncated, err := c.fetchJobLogTailWithTrunc(ctx, logEndpoint, githubMaxSingleJobLogBytes)
+	if err != nil {
+		return CIJobLog{}, err
+	}
+	res.Log = jobLog
+	res.Truncated = truncated
+	return res, nil
+}
+
+// CancelPipeline cancels an in-progress or queued GitHub Actions workflow run.
+func (c *GitHubClient) CancelPipeline(ctx context.Context, fullPath, pipelineID string) error {
+	owner, repo, err := githubParseOwnerRepo(fullPath)
+	if err != nil {
+		return err
+	}
+	runID, err := githubValidatePipelineID(pipelineID)
+	if err != nil {
+		return err
+	}
+	endpoint := fmt.Sprintf("/repos/%s/%s/actions/runs/%s/cancel", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(runID))
+	return c.doJSON(ctx, http.MethodPost, endpoint, nil, nil)
 }
 
 // RetryPipeline reruns failed jobs of a workflow run, falling back to full rerun on 404 or 422.
@@ -680,6 +1080,11 @@ func (c *GitHubClient) doJSONWithHeaders(ctx context.Context, method, path strin
 }
 
 func (c *GitHubClient) fetchJobLogTail(ctx context.Context, path string, maxBytes int) (string, error) {
+	out, _, err := c.fetchJobLogTailWithTrunc(ctx, path, maxBytes)
+	return out, err
+}
+
+func (c *GitHubClient) fetchJobLogTailWithTrunc(ctx context.Context, path string, maxBytes int) (string, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -687,7 +1092,7 @@ func (c *GitHubClient) fetchJobLogTail(ctx context.Context, path string, maxByte
 	fullURL := c.apiBaseURL + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
 	if err != nil {
-		return "", fmt.Errorf("create log request: %w", err)
+		return "", false, fmt.Errorf("create log request: %w", err)
 	}
 	c.applyHeaders(req, false)
 
@@ -697,19 +1102,20 @@ func (c *GitHubClient) fetchJobLogTail(ctx context.Context, path string, maxByte
 
 	resp, err := logClient.Do(req)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", githubReadAPIError(resp)
+		return "", false, githubReadAPIError(resp)
 	}
 
-	rawTail, err := githubReadTail(resp.Body, maxBytes)
+	rawTail, truncated, err := githubReadTailWithTrunc(resp.Body, maxBytes)
 	if err != nil {
-		return "", fmt.Errorf("read job log: %w", err)
+		return "", false, fmt.Errorf("read job log: %w", err)
 	}
-	return githubTailUTF8(rawTail, maxBytes), nil
+	trimmed := githubTailUTF8(rawTail, maxBytes)
+	return trimmed, truncated || len(trimmed) < len(rawTail), nil
 }
 
 func (c *GitHubClient) applyHeaders(req *http.Request, hasBody bool) {
@@ -1031,19 +1437,77 @@ func githubHasPullRequest(raw json.RawMessage) bool {
 	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }
 
+func githubHasNextPage(linkHeader string) bool {
+	for _, part := range strings.Split(linkHeader, ",") {
+		if strings.Contains(strings.ToLower(part), `rel="next"`) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeReviewEvent(raw string) (string, error) {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "APPROVE", "APPROVED":
+		return "APPROVE", nil
+	case "REQUEST_CHANGES", "CHANGES_REQUESTED":
+		return "REQUEST_CHANGES", nil
+	case "", "COMMENT", "COMMENTED":
+		return "COMMENT", nil
+	default:
+		return "", fmt.Errorf("unsupported review event %q (expected APPROVE, REQUEST_CHANGES, or COMMENT)", raw)
+	}
+}
+
+func reviewEventToState(event string) string {
+	switch strings.ToUpper(strings.TrimSpace(event)) {
+	case "APPROVE":
+		return "APPROVED"
+	case "REQUEST_CHANGES":
+		return "CHANGES_REQUESTED"
+	default:
+		return "COMMENTED"
+	}
+}
+
+// computePerJobLogBudget divides totalBudget fairly across jobCount failed jobs,
+// capped at maxPerJob bytes per job while reserving header headroom so no earlier job
+// is dropped when combining logs.
+func computePerJobLogBudget(jobCount, maxPerJob, totalBudget int) int {
+	if jobCount <= 1 {
+		return totalBudget
+	}
+	const headerOverhead = 80
+	budget := maxPerJob
+	if jobCount*(budget+headerOverhead) > totalBudget {
+		budget = (totalBudget / jobCount) - headerOverhead
+	}
+	if budget < 512 {
+		budget = 512
+	}
+	return budget
+}
+
 func githubReadTail(r io.Reader, maxBytes int) ([]byte, error) {
+	data, _, err := githubReadTailWithTrunc(r, maxBytes)
+	return data, err
+}
+
+func githubReadTailWithTrunc(r io.Reader, maxBytes int) ([]byte, bool, error) {
 	if maxBytes <= 0 {
-		return nil, nil
+		return nil, false, nil
 	}
 	capSize := maxBytes + 4
 	ring := make([]byte, capSize)
 	buf := make([]byte, 8192)
 	var pos int
 	var wrapped bool
+	var totalRead int64
 
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {
+			totalRead += int64(n)
 			chunk := buf[:n]
 			if len(chunk) >= capSize {
 				copy(ring, chunk[len(chunk)-capSize:])
@@ -1071,17 +1535,18 @@ func githubReadTail(r io.Reader, maxBytes int) ([]byte, error) {
 			break
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 
+	truncated := totalRead > int64(maxBytes)
 	if !wrapped {
-		return ring[:pos], nil
+		return ring[:pos], truncated, nil
 	}
 	out := make([]byte, capSize)
 	copy(out, ring[pos:])
 	copy(out[capSize-pos:], ring[:pos])
-	return out, nil
+	return out, truncated, nil
 }
 
 func githubTailUTF8(data []byte, maxBytes int) string {
@@ -1145,16 +1610,62 @@ type ghPullRequest struct {
 	MergedAt       string     `json:"merged_at"`
 	Mergeable      *bool      `json:"mergeable"`
 	MergeableState string     `json:"mergeable_state"`
+	Additions      int        `json:"additions"`
+	Deletions      int        `json:"deletions"`
+	ChangedFiles   int        `json:"changed_files"`
 	CreatedAt      string     `json:"created_at"`
 	UpdatedAt      string     `json:"updated_at"`
 	User           *ghUserRef `json:"user"`
 	Head           struct {
 		Ref string `json:"ref"`
+		SHA string `json:"sha"`
 	} `json:"head"`
 	Base struct {
 		Ref string `json:"ref"`
+		SHA string `json:"sha"`
 	} `json:"base"`
 	Labels []ghLabel `json:"labels"`
+}
+
+type ghPRFile struct {
+	Filename         string `json:"filename"`
+	PreviousFilename string `json:"previous_filename"`
+	Status           string `json:"status"`
+	Additions        int    `json:"additions"`
+	Deletions        int    `json:"deletions"`
+	Changes          int    `json:"changes"`
+	Patch            string `json:"patch"`
+}
+
+type ghIssueComment struct {
+	ID        int64      `json:"id"`
+	Body      string     `json:"body"`
+	HTMLURL   string     `json:"html_url"`
+	CreatedAt string     `json:"created_at"`
+	UpdatedAt string     `json:"updated_at"`
+	User      *ghUserRef `json:"user"`
+}
+
+type ghReviewComment struct {
+	ID           int64      `json:"id"`
+	Body         string     `json:"body"`
+	Path         string     `json:"path"`
+	Line         int        `json:"line"`
+	OriginalLine int        `json:"original_line"`
+	Side         string     `json:"side"`
+	HTMLURL      string     `json:"html_url"`
+	CreatedAt    string     `json:"created_at"`
+	UpdatedAt    string     `json:"updated_at"`
+	User         *ghUserRef `json:"user"`
+}
+
+type ghReviewResponse struct {
+	ID          int64      `json:"id"`
+	State       string     `json:"state"`
+	Body        string     `json:"body"`
+	HTMLURL     string     `json:"html_url"`
+	SubmittedAt string     `json:"submitted_at"`
+	User        *ghUserRef `json:"user"`
 }
 
 type ghWorkflowRun struct {
@@ -1241,7 +1752,7 @@ func githubMapPullRequest(pr ghPullRequest) PullRequest {
 		author = pr.User.Login
 	}
 	mergeable := pr.MergeableState
-	if mergeable == "" && pr.Mergeable != nil {
+	if (mergeable == "" || strings.EqualFold(mergeable, "unknown")) && pr.Mergeable != nil {
 		mergeable = strconv.FormatBool(*pr.Mergeable)
 	}
 	return PullRequest{
@@ -1257,6 +1768,11 @@ func githubMapPullRequest(pr ghPullRequest) PullRequest {
 		Mergeable:    mergeable,
 		Labels:       labels,
 		Provider:     ProviderGitHub,
+		Additions:    pr.Additions,
+		Deletions:    pr.Deletions,
+		ChangedFiles: pr.ChangedFiles,
+		HeadSHA:      pr.Head.SHA,
+		BaseSHA:      pr.Base.SHA,
 		CreatedAt:    pr.CreatedAt,
 		UpdatedAt:    pr.UpdatedAt,
 	}

@@ -84,6 +84,9 @@ func (s *Store) load() error {
 	for _, inst := range loaded {
 		inst.HasToken = strings.TrimSpace(inst.Token) != ""
 		inst.TokenHint = MaskToken(inst.Token)
+		inst.defaultNamespaceSet = false
+		inst.insecureSkipVerifySet = false
+		inst.isDefaultSet = false
 		s.instances = append(s.instances, inst)
 	}
 	return nil
@@ -205,6 +208,8 @@ func (s *Store) Add(inst InstanceConfig) (InstanceConfig, error) {
 
 // Update modifies an existing forge instance by ID and returns the masked copy.
 // When patch.Token is empty, the existing token is preserved; pass "__CLEAR__" to remove it.
+// Partial updates preserve existing DefaultNamespace, InsecureSkipVerify, and IsDefault unless
+// explicitly set via JSON fields, non-zero values, "__CLEAR__" sentinel, or Store.UpdatePatch.
 func (s *Store) Update(id string, patch InstanceConfig) (InstanceConfig, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -266,9 +271,24 @@ func (s *Store) Update(id string, patch InstanceConfig) (InstanceConfig, error) 
 		updated.Username = user
 	}
 
-	updated.DefaultNamespace = strings.TrimSpace(patch.DefaultNamespace)
-	updated.InsecureSkipVerify = patch.InsecureSkipVerify
-	updated.IsDefault = patch.IsDefault
+	if patch.DefaultNamespace == TokenClearSentinel {
+		updated.DefaultNamespace = ""
+	} else if ns := strings.TrimSpace(patch.DefaultNamespace); ns != "" {
+		updated.DefaultNamespace = ns
+	} else if patch.defaultNamespaceSet {
+		updated.DefaultNamespace = ""
+	}
+
+	if patch.InsecureSkipVerify || patch.insecureSkipVerifySet {
+		updated.InsecureSkipVerify = patch.InsecureSkipVerify
+	}
+	if patch.IsDefault || patch.isDefaultSet {
+		updated.IsDefault = patch.IsDefault
+	}
+
+	updated.defaultNamespaceSet = false
+	updated.insecureSkipVerifySet = false
+	updated.isDefaultSet = false
 	updated.UpdatedAt = time.Now().UTC()
 
 	if updated.IsDefault {
@@ -286,6 +306,51 @@ func (s *Store) Update(id string, patch InstanceConfig) (InstanceConfig, error) 
 	}
 
 	return maskInstance(updated), nil
+}
+
+// UpdatePatch applies explicit pointer-based partial updates to an existing forge instance,
+// allowing callers in Go to distinguish omitted fields (nil) from explicit false or empty values.
+func (s *Store) UpdatePatch(id string, patch InstancePatch) (InstanceConfig, error) {
+	var cfg InstanceConfig
+	if patch.Name != nil {
+		cfg.Name = *patch.Name
+	}
+	if patch.Provider != nil {
+		cfg.Provider = *patch.Provider
+	}
+	if patch.BaseURL != nil {
+		cfg.BaseURL = *patch.BaseURL
+	}
+	if patch.APIBaseURL != nil {
+		cfg.APIBaseURL = *patch.APIBaseURL
+	}
+	if patch.Token != nil {
+		if strings.TrimSpace(*patch.Token) == "" {
+			cfg.Token = TokenClearSentinel
+		} else {
+			cfg.Token = *patch.Token
+		}
+	}
+	if patch.Username != nil {
+		if strings.TrimSpace(*patch.Username) == "" {
+			cfg.Username = TokenClearSentinel
+		} else {
+			cfg.Username = *patch.Username
+		}
+	}
+	if patch.DefaultNamespace != nil {
+		cfg.DefaultNamespace = *patch.DefaultNamespace
+		cfg.defaultNamespaceSet = true
+	}
+	if patch.InsecureSkipVerify != nil {
+		cfg.InsecureSkipVerify = *patch.InsecureSkipVerify
+		cfg.insecureSkipVerifySet = true
+	}
+	if patch.IsDefault != nil {
+		cfg.IsDefault = *patch.IsDefault
+		cfg.isDefaultSet = true
+	}
+	return s.Update(id, cfg)
 }
 
 // SetUsername updates the cached username for the specified forge instance.
@@ -547,12 +612,18 @@ func maskInstance(inst InstanceConfig) InstanceConfig {
 	inst.HasToken = strings.TrimSpace(inst.Token) != ""
 	inst.TokenHint = MaskToken(inst.Token)
 	inst.Token = ""
+	inst.defaultNamespaceSet = false
+	inst.insecureSkipVerifySet = false
+	inst.isDefaultSet = false
 	return inst
 }
 
 func rawInstance(inst InstanceConfig) InstanceConfig {
 	inst.HasToken = strings.TrimSpace(inst.Token) != ""
 	inst.TokenHint = MaskToken(inst.Token)
+	inst.defaultNamespaceSet = false
+	inst.insecureSkipVerifySet = false
+	inst.isDefaultSet = false
 	return inst
 }
 

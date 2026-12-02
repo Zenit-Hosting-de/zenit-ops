@@ -49,3 +49,50 @@ type ActionResult struct {
 	Output  string `json:"output"`
 	Message string `json:"message,omitempty"`
 }
+
+// ContainerMount describes a bind mount or volume attached to a Docker container.
+type ContainerMount struct {
+	Type        string `json:"type"`
+	Source      string `json:"source"`
+	Destination string `json:"destination"`
+	Mode        string `json:"mode,omitempty"`
+	RW          bool   `json:"rw"`
+}
+
+// ContainerPort describes a published or exposed port mapping on a Docker container.
+type ContainerPort struct {
+	ContainerPort string `json:"containerPort"`
+	HostIP        string `json:"hostIp,omitempty"`
+	HostPort      string `json:"hostPort,omitempty"`
+}
+
+// ContainerInspect holds structured metadata from `docker inspect` with secret env vars redacted.
+type ContainerInspect struct {
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	Image        string            `json:"image"`
+	State        string            `json:"state"`
+	Status       string            `json:"status,omitempty"`
+	Health       string            `json:"health,omitempty"`
+	RestartCount int               `json:"restartCount"`
+	Created      string            `json:"created,omitempty"`
+	StartedAt    string            `json:"startedAt,omitempty"`
+	WorkingDir   string            `json:"workingDir,omitempty"`
+	Command      []string          `json:"command,omitempty"`
+	Env          map[string]string `json:"env"`
+	Mounts       []ContainerMount  `json:"mounts"`
+	Ports        []ContainerPort   `json:"ports"`
+	Networks     []string          `json:"networks"`
+}
+
+// ContainerStatsInfo holds point-in-time resource usage from `docker stats --no-stream`.
+type ContainerStatsInfo struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	CPUPerc  string `json:"cpuPerc"`
+	MemUsage string `json:"memUsage"`
+	MemPerc  string `json:"memPerc"`
+	NetIO    string `json:"netIO"`
+	BlockIO  string `json:"blockIO"`
+	PIDs     string `json:"pids"`
+}

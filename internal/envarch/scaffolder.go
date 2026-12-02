@@ -23,6 +23,9 @@ type stackSignals struct {
 	hasNodeBackend bool
 	hasPython      bool
 	hasRust        bool
+	hasPHP         bool
+	hasJava        bool
+	hasCSharp      bool
 	hasDatabase    bool
 	hasDocker      bool
 	hasKubernetes  bool
@@ -329,6 +332,39 @@ func RecommendedPolicy(profile ProjectProfile) config.PolicyConfig {
 			Severity:    "must",
 			Enabled:     true,
 			Instruction: "Propagiere Fehler sauber via Result/? ohne .unwrap()/.expect() in Produktivpfaden und prüfe Änderungen mit `cargo test` sowie `cargo clippy --all-targets -- -D warnings`.",
+		})
+	}
+
+	if sig.hasPHP {
+		addRule(config.RuleItem{
+			ID:          "stack-php-quality",
+			Title:       "PHP Strict Types, Static Analysis & PHPUnit Gate",
+			Category:    "code-quality",
+			Severity:    "must",
+			Enabled:     true,
+			Instruction: "Nutze `declare(strict_types=1);`, halte PSR-12 sowie statische Analyse (PHPStan/Psalm) ein, validiere alle Request-Inputs und führe vor Abschluss PHPUnit/Pest aus.",
+		})
+	}
+
+	if sig.hasJava {
+		addRule(config.RuleItem{
+			ID:          "stack-java-jvm",
+			Title:       "Java/JVM DI, Validation & Maven/Gradle Test Gate",
+			Category:    "testing",
+			Severity:    "must",
+			Enabled:     true,
+			Instruction: "Nutze Constructor Injection, unveränderliche Records/DTOs mit Bean Validation, schlucke niemals Exceptions und führe `./mvnw -B test` bzw. `./gradlew test` aus.",
+		})
+	}
+
+	if sig.hasCSharp {
+		addRule(config.RuleItem{
+			ID:          "stack-csharp-dotnet",
+			Title:       "C#/.NET Nullable Safety, CancellationToken & dotnet test",
+			Category:    "testing",
+			Severity:    "must",
+			Enabled:     true,
+			Instruction: "Aktiviere Nullable Reference Types, reiche `CancellationToken` durch alle Async-Pfade (kein `.Result`/`.Wait()`), gib Ressourcen sauber per `using` frei und prüfe Änderungen mit `dotnet test`.",
 		})
 	}
 
@@ -698,6 +734,9 @@ func extractStackSignals(p ProjectProfile) stackSignals {
 	sig.hasGo = hasExactOrWord("go", "golang") || hasAny("gin-gonic", "gofiber", "labstack/echo", "go-chi")
 	sig.hasPython = hasAny("python", "fastapi", "django", "flask", "pydantic", "pytest")
 	sig.hasRust = hasExactOrWord("rust", "cargo", "axum", "actix", "tokio", "rocket")
+	sig.hasPHP = hasExactOrWord("php", "composer", "laravel", "symfony", "phpunit") || hasAny("laravel", "symfony", "phpunit", "phpstan")
+	sig.hasJava = hasExactOrWord("java", "maven", "gradle", "jvm", "kotlin", "quarkus", "micronaut") || hasAny("spring-boot", "spring boot", "springframework")
+	sig.hasCSharp = hasExactOrWord("csharp", "c#", "dotnet", ".net", "aspnet", "blazor") || hasAny("c#", "csharp", "dotnet", ".net", "asp.net", "entity framework")
 
 	explicitNodeBackend := hasAny("node-backend", "node-api", "nodejs", "express", "nestjs", "fastify", "hono", "koa", "elysia", "trpc") || hasExactOrWord("node", "bun", "deno")
 	hasTSOrJS := hasAny("typescript", "javascript") || hasExactOrWord("ts", "js")
@@ -715,7 +754,7 @@ func extractStackSignals(p ProjectProfile) stackSignals {
 	}
 	// Trigger Node/TS backend when explicit Node backend tech is detected, a backend layer uses TS/JS,
 	// or HasBackend is set alongside TS/JS (and no exclusive non-Node backend language explains HasBackend alone).
-	sig.hasNodeBackend = explicitNodeBackend || hasBackendTSLayer || (p.HasBackend && hasTSOrJS && !sig.hasGo && !sig.hasPython && !sig.hasRust)
+	sig.hasNodeBackend = explicitNodeBackend || hasBackendTSLayer || (p.HasBackend && hasTSOrJS && !sig.hasGo && !sig.hasPython && !sig.hasRust && !sig.hasPHP && !sig.hasJava && !sig.hasCSharp)
 
 	// Databases
 	sig.hasDatabase = len(sig.databases) > 0 || hasAny(
@@ -757,7 +796,7 @@ func extractStackSignals(p ProjectProfile) stackSignals {
 	}
 
 	sig.hasFrontend = p.HasFrontend || sig.hasAngular || sig.hasReact || sig.hasVue || sig.hasSvelte
-	sig.hasBackend = p.HasBackend || sig.hasGo || sig.hasNodeBackend || sig.hasPython || sig.hasRust
+	sig.hasBackend = p.HasBackend || sig.hasGo || sig.hasNodeBackend || sig.hasPython || sig.hasRust || sig.hasPHP || sig.hasJava || sig.hasCSharp
 
 	return sig
 }
@@ -948,6 +987,24 @@ func buildAgentsIgnoreSections(sig stackSignals) []ignoreSection {
 			entries: []string{"target/", "Cargo.lock"},
 		})
 	}
+	if sig.hasPHP {
+		sections = append(sections, ignoreSection{
+			header:  "# PHP",
+			entries: []string{"vendor/", "composer.lock", "storage/framework/cache/", ".phpunit.result.cache"},
+		})
+	}
+	if sig.hasJava {
+		sections = append(sections, ignoreSection{
+			header:  "# Java / JVM",
+			entries: []string{"target/", ".gradle/", "*.class", "*.jar", "*.war"},
+		})
+	}
+	if sig.hasCSharp {
+		sections = append(sections, ignoreSection{
+			header:  "# C# / .NET",
+			entries: []string{"bin/", "obj/", ".vs/", "TestResults/", "*.nupkg"},
+		})
+	}
 	if sig.hasDatabase {
 		sections = append(sections, ignoreSection{
 			header:  "# Local Database Artifacts",
@@ -1045,6 +1102,30 @@ func buildRuleSpecs(profile ProjectProfile, sig stackSignals, mcps []MCPServerSp
 			content:  renderRustRuleMD(),
 		})
 	}
+	if sig.hasPHP {
+		specs = append(specs, artifactSpec{
+			relPath:  ".agent/rules/php-engineering.md",
+			category: "rules",
+			summary:  "PHP engineering rules: strict_types, PSR-12, static analysis, phpunit, parameterized queries",
+			content:  renderPHPRuleMD(),
+		})
+	}
+	if sig.hasJava {
+		specs = append(specs, artifactSpec{
+			relPath:  ".agent/rules/java-engineering.md",
+			category: "rules",
+			summary:  "Java/JVM engineering rules: constructor DI, records, Bean Validation, Maven/Gradle test gate",
+			content:  renderJavaRuleMD(),
+		})
+	}
+	if sig.hasCSharp {
+		specs = append(specs, artifactSpec{
+			relPath:  ".agent/rules/csharp-dotnet.md",
+			category: "rules",
+			summary:  "C#/.NET engineering rules: nullable safety, CancellationToken propagation, async/await hygiene, dotnet test",
+			content:  renderCSharpRuleMD(),
+		})
+	}
 	if sig.hasDatabase {
 		specs = append(specs, artifactSpec{
 			relPath:  ".agent/rules/database-safety.md",
@@ -1096,7 +1177,7 @@ func buildAgentSpecs(profile ProjectProfile, sig stackSignals) []artifactSpec {
 			content:  renderFrontendEngineerAgentMD(profile, sig),
 		})
 	}
-	if sig.hasGo || sig.hasNodeBackend || sig.hasPython || sig.hasRust {
+	if sig.hasGo || sig.hasNodeBackend || sig.hasPython || sig.hasRust || sig.hasPHP || sig.hasJava || sig.hasCSharp {
 		specs = append(specs, artifactSpec{
 			relPath:  ".agent/agents/backend-engineer.md",
 			category: "subagent",
@@ -1495,6 +1576,57 @@ func renderRustRuleMD() string {
 `
 }
 
+func renderPHPRuleMD() string {
+	return `# PHP Engineering Rules
+
+## Strict Typing & Code Standards
+- Begin PHP files with ` + "`declare(strict_types=1);`" + ` and provide explicit parameter, property, and return types on all classes and functions.
+- Follow PSR-12 / PER coding style and keep static analysis (` + "`phpstan`" + ` / ` + "`psalm`" + `) clean without ad-hoc ignores.
+
+## Framework & Security Hygiene
+- Validate all HTTP request payloads with Form Requests / Symfony Validator and never pass raw superglobals (` + "`$_GET`" + `, ` + "`$_POST`" + `) into domain services.
+- Always use parameterized prepared statements (PDO / Eloquent / Doctrine) and escape rendered templates to prevent SQLi and XSS.
+- Keep secrets in environment configuration (` + "`.env`" + ` excluded from git) and never commit ` + "`vendor/`" + `.
+
+## Testing & Dependencies
+- Run ` + "`vendor/bin/phpunit`" + ` (or ` + "`php artisan test`" + ` / ` + "`vendor/bin/pest`" + `) before completing changes and keep ` + "`composer.json`" + ` / ` + "`composer.lock`" + ` synchronized.
+`
+}
+
+func renderJavaRuleMD() string {
+	return `# Java & JVM Engineering Rules
+
+## Architecture & Type Safety
+- Prefer constructor-based dependency injection over field injection (` + "`@Autowired`" + ` on fields) to keep components immutable and unit-testable.
+- Model API DTOs as immutable Java ` + "`record`" + ` types and validate external inputs with Jakarta Bean Validation (` + "`@Valid`" + `, ` + "`@NotNull`" + `, ` + "`@NotBlank`" + `).
+- Use ` + "`Optional<T>`" + ` strictly for return types (never fields or parameters) and map domain failures cleanly via centralized exception handlers (` + "`@ControllerAdvice`" + `).
+
+## Persistence & Concurrency
+- Prevent N+1 queries with explicit fetch plans / projections and keep ` + "`@Transactional`" + ` boundaries tight around service operations.
+- Propagate timeouts and thread interruption (` + "`InterruptedException`" + `) cleanly; never swallow exceptions with empty ` + "`catch`" + ` blocks.
+
+## Verification
+- Run the build wrapper test suite (` + "`./mvnw -B test`" + ` or ` + "`./gradlew test`" + `) and static checks cleanly before handoff.
+`
+}
+
+func renderCSharpRuleMD() string {
+	return `# C# & .NET Engineering Rules
+
+## Nullable Safety & Modern C#
+- Enable ` + "`<Nullable>enable</Nullable>`" + ` and treat nullable/analyzer warnings seriously; avoid null-forgiving (` + "`!`" + `) suppressions without an explicit guard.
+- Use ` + "`record`" + ` types for immutable DTOs, validate incoming models/endpoints explicitly, and register services with clean DI lifetimes (` + "`Scoped`" + ` / ` + "`Singleton`" + ` / ` + "`Transient`" + ` without captive dependencies).
+
+## Async, Cancellation & Resource Management
+- Propagate ` + "`CancellationToken`" + ` through all async I/O, HTTP, and EF Core methods.
+- Never block on async code (` + "`.Result`" + ` / ` + "`.Wait()`" + `) or use ` + "`async void`" + ` outside UI event handlers.
+- Dispose unmanaged resources deterministically with ` + "`using`" + ` / ` + "`await using`" + `.
+
+## Verification
+- Run ` + "`dotnet build`" + ` and ` + "`dotnet test`" + ` cleanly before completing changes.
+`
+}
+
 func renderDatabaseSafetyRuleMD(sig stackSignals) string {
 	var sb strings.Builder
 	sb.WriteString("# Database & Migration Safety Rules\n\n")
@@ -1681,6 +1813,15 @@ func renderBackendEngineerAgentMD(profile ProjectProfile, sig stackSignals) stri
 	if sig.hasRust {
 		sb.WriteString("  - rust-engineering.md\n")
 	}
+	if sig.hasPHP {
+		sb.WriteString("  - php-engineering.md\n")
+	}
+	if sig.hasJava {
+		sb.WriteString("  - java-engineering.md\n")
+	}
+	if sig.hasCSharp {
+		sb.WriteString("  - csharp-dotnet.md\n")
+	}
 	if sig.hasDatabase {
 		sb.WriteString("  - database-safety.md\n")
 	}
@@ -1717,6 +1858,15 @@ func renderBackendEngineerAgentMD(profile ProjectProfile, sig stackSignals) stri
 	}
 	if sig.hasRust {
 		sb.WriteString("- Follow `.agent/rules/rust-engineering.md` (`cargo test`, `clippy`, `Result`/`?`, zero `.unwrap()` in prod).\n")
+	}
+	if sig.hasPHP {
+		sb.WriteString("- Follow `.agent/rules/php-engineering.md` (`declare(strict_types=1)`, PSR-12, static analysis, `phpunit`, parameterized queries).\n")
+	}
+	if sig.hasJava {
+		sb.WriteString("- Follow `.agent/rules/java-engineering.md` (constructor DI, immutable DTOs, Bean Validation, Maven/Gradle test gate).\n")
+	}
+	if sig.hasCSharp {
+		sb.WriteString("- Follow `.agent/rules/csharp-dotnet.md` (nullable reference types, `CancellationToken`, `async/await` discipline, `dotnet test`).\n")
 	}
 	if sig.hasDatabase {
 		sb.WriteString("- Follow `.agent/rules/database-safety.md` (backward-compatible migrations, parameterized queries, no unapproved drops).\n")
@@ -1905,6 +2055,15 @@ func collectWorkspaceCommands(profile ProjectProfile, sig stackSignals) (buildCm
 		if sig.hasRust {
 			buildCmds = append(buildCmds, "cargo build")
 		}
+		if sig.hasPHP {
+			buildCmds = append(buildCmds, "composer validate --strict")
+		}
+		if sig.hasJava {
+			buildCmds = append(buildCmds, "./mvnw -B compile || ./gradlew classes")
+		}
+		if sig.hasCSharp {
+			buildCmds = append(buildCmds, "dotnet build")
+		}
 	}
 
 	if len(testCmds) == 0 {
@@ -1919,6 +2078,15 @@ func collectWorkspaceCommands(profile ProjectProfile, sig stackSignals) (buildCm
 		}
 		if sig.hasRust {
 			testCmds = append(testCmds, "cargo test", "cargo clippy --all-targets -- -D warnings")
+		}
+		if sig.hasPHP {
+			testCmds = append(testCmds, "vendor/bin/phpunit")
+		}
+		if sig.hasJava {
+			testCmds = append(testCmds, "./mvnw -B test || ./gradlew test")
+		}
+		if sig.hasCSharp {
+			testCmds = append(testCmds, "dotnet test")
 		}
 	}
 
@@ -1948,6 +2116,12 @@ func defaultBackendTestCmd(sig stackSignals) string {
 		return "cargo test"
 	case sig.hasPython:
 		return "pytest"
+	case sig.hasPHP:
+		return "vendor/bin/phpunit"
+	case sig.hasJava:
+		return "./mvnw -B test || ./gradlew test"
+	case sig.hasCSharp:
+		return "dotnet test"
 	case sig.hasNodeBackend:
 		return "npm test"
 	default:
@@ -2022,6 +2196,15 @@ func projectTypeDisplay(profile ProjectProfile, sig stackSignals) string {
 	if sig.hasRust {
 		parts = append(parts, "Rust")
 	}
+	if sig.hasPHP {
+		parts = append(parts, "PHP")
+	}
+	if sig.hasJava {
+		parts = append(parts, "Java")
+	}
+	if sig.hasCSharp {
+		parts = append(parts, "C#/.NET")
+	}
 	if len(parts) == 0 {
 		return "Polyglot Workspace"
 	}
@@ -2068,6 +2251,15 @@ func describeBackendStack(profile ProjectProfile, sig stackSignals) string {
 	}
 	if sig.hasRust {
 		parts = append(parts, "Rust")
+	}
+	if sig.hasPHP {
+		parts = append(parts, "PHP")
+	}
+	if sig.hasJava {
+		parts = append(parts, "Java")
+	}
+	if sig.hasCSharp {
+		parts = append(parts, "C#/.NET")
 	}
 	if len(sig.databases) > 0 {
 		parts = append(parts, strings.Join(sig.databases, "/"))

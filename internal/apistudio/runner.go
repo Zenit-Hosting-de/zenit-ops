@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,9 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,10 +35,12 @@ var (
 	selfListenMu    sync.RWMutex
 	selfListenAddrs []string
 
+	reDotEnvKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
 	blockedMetadataPrefixes = []netip.Prefix{
-		netip.MustParsePrefix("169.254.0.0/16"),   // IPv4 link-local & AWS/GCP/Azure IMDS
-		netip.MustParsePrefix("fe80::/10"),        // IPv6 link-local
-		netip.MustParsePrefix("fd00:ec2::254/128"), // AWS IPv6 IMDS
+		netip.MustParsePrefix("169.254.0.0/16"),     // IPv4 link-local & AWS/GCP/Azure IMDS
+		netip.MustParsePrefix("fe80::/10"),          // IPv6 link-local
+		netip.MustParsePrefix("fd00:ec2::254/128"),  // AWS IPv6 IMDS
 		netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud metadata
 	}
 )
@@ -72,12 +78,228 @@ func IsSelfTarget(u *url.URL) bool {
 	return isSelfHostPort(host, port)
 }
 
+// interpolateVars replaces {{varName}} placeholders with values from vars.
+func interpolateVars(s string, vars map[string]string) string {
+	if s == "" || len(vars) == 0 || !strings.Contains(s, "{{") {
+		return s
+	}
+	return reTemplateVar.ReplaceAllStringFunc(s, func(match string) string {
+		m := reTemplateVar.FindStringSubmatch(match)
+		if len(m) < 2 {
+			return match
+		}
+		if val, ok := vars[m[1]]; ok {
+			return val
+		}
+		return match
+	})
+}
+
+func resolveExecuteRequest(req ExecuteRequest) (method, finalURL, body string, headers map[string]string, auth *APIAuthConfig) {
+	vars := req.Variables
+	method = strings.ToUpper(strings.TrimSpace(req.Method))
+	finalURL = strings.TrimSpace(interpolateVars(req.URL, vars))
+
+	if len(req.QueryParams) > 0 && finalURL != "" {
+		if u, err := url.Parse(finalURL); err == nil {
+			q := u.Query()
+			keys := make([]string, 0, len(req.QueryParams))
+			for k := range req.QueryParams {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				ik := strings.TrimSpace(interpolateVars(k, vars))
+				if ik == "" {
+					continue
+				}
+				iv := interpolateVars(req.QueryParams[k], vars)
+				q.Set(ik, iv)
+			}
+			u.RawQuery = q.Encode()
+			finalURL = u.String()
+		}
+	}
+
+	body = interpolateVars(req.Body, vars)
+
+	headers = make(map[string]string, len(req.Headers))
+	for k, v := range req.Headers {
+		key := strings.TrimSpace(interpolateVars(k, vars))
+		if key == "" {
+			continue
+		}
+		headers[key] = interpolateVars(v, vars)
+	}
+
+	if req.Auth != nil {
+		a := *req.Auth
+		a.Type = strings.ToLower(strings.TrimSpace(a.Type))
+		a.Token = interpolateVars(a.Token, vars)
+		a.Username = interpolateVars(a.Username, vars)
+		a.Password = interpolateVars(a.Password, vars)
+		a.HeaderName = strings.TrimSpace(interpolateVars(a.HeaderName, vars))
+		a.Value = interpolateVars(a.Value, vars)
+		auth = &a
+	}
+	return method, finalURL, body, headers, auth
+}
+
+func applyAuthToHeaders(h http.Header, auth *APIAuthConfig) {
+	if auth == nil {
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(auth.Type)) {
+	case "", "none":
+		return
+	case "bearer":
+		if auth.Token != "" {
+			h.Set("Authorization", "Bearer "+auth.Token)
+		}
+	case "basic":
+		if auth.Username != "" || auth.Password != "" {
+			creds := base64.StdEncoding.EncodeToString([]byte(auth.Username + ":" + auth.Password))
+			h.Set("Authorization", "Basic "+creds)
+		}
+	case "api_key":
+		hdr := strings.TrimSpace(auth.HeaderName)
+		if hdr == "" {
+			hdr = "X-API-Key"
+		}
+		if auth.Value != "" {
+			h.Set(hdr, auth.Value)
+		}
+	}
+}
+
+// ExportCURL formats an ExecuteRequest as a copy-pastable POSIX cURL command.
+func ExportCURL(req ExecuteRequest) string {
+	method, finalURL, body, headers, auth := resolveExecuteRequest(req)
+	if method == "" {
+		method = "GET"
+	}
+
+	parts := []string{"curl"}
+	if req.FollowRedirects == nil || *req.FollowRedirects {
+		parts = append(parts, "-L")
+	}
+	parts = append(parts, "-X", method)
+
+	mergedHeaders := make(map[string]string, len(headers)+2)
+	for k, v := range headers {
+		mergedHeaders[k] = v
+	}
+
+	if auth != nil {
+		switch auth.Type {
+		case "bearer":
+			if auth.Token != "" {
+				mergedHeaders["Authorization"] = "Bearer " + auth.Token
+			}
+		case "basic":
+			if auth.Username != "" || auth.Password != "" {
+				parts = append(parts, "-u", shellSingleQuote(auth.Username+":"+auth.Password))
+			}
+		case "api_key":
+			hdr := auth.HeaderName
+			if hdr == "" {
+				hdr = "X-API-Key"
+			}
+			if auth.Value != "" {
+				mergedHeaders[hdr] = auth.Value
+			}
+		}
+	}
+
+	if body != "" {
+		hasCT := false
+		for k := range mergedHeaders {
+			if strings.EqualFold(k, "Content-Type") {
+				hasCT = true
+				break
+			}
+		}
+		if !hasCT {
+			trimmed := strings.TrimSpace(body)
+			if (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && json.Valid([]byte(trimmed)) {
+				mergedHeaders["Content-Type"] = "application/json"
+			}
+		}
+	}
+
+	hdrKeys := make([]string, 0, len(mergedHeaders))
+	for k := range mergedHeaders {
+		hdrKeys = append(hdrKeys, k)
+	}
+	sort.Strings(hdrKeys)
+	for _, k := range hdrKeys {
+		parts = append(parts, "-H", shellSingleQuote(k+": "+mergedHeaders[k]))
+	}
+
+	if body != "" {
+		parts = append(parts, "--data-raw", shellSingleQuote(body))
+	}
+
+	parts = append(parts, shellSingleQuote(finalURL))
+	return strings.Join(parts, " ")
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func loadWorkspaceDotEnvFallback(wsPath string) map[string]string {
+	out := make(map[string]string)
+	wsPath = strings.TrimSpace(wsPath)
+	if wsPath == "" {
+		return out
+	}
+	for _, fname := range []string{".env", ".env.local"} {
+		raw, err := os.ReadFile(filepath.Join(wsPath, fname))
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		content := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		lines := strings.Split(content, "\n")
+		for _, rawLine := range lines {
+			line := strings.TrimSpace(rawLine)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			if strings.HasPrefix(line, "export ") {
+				line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+			}
+			eqIdx := strings.IndexByte(line, '=')
+			if eqIdx <= 0 {
+				continue
+			}
+			key := strings.TrimSpace(line[:eqIdx])
+			if !reDotEnvKey.MatchString(key) {
+				continue
+			}
+			val := strings.TrimSpace(line[eqIdx+1:])
+			if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+				val = val[1 : len(val)-1]
+			} else {
+				for i := 0; i < len(val); i++ {
+					if val[i] == '#' && i > 0 && (val[i-1] == ' ' || val[i-1] == '\t') {
+						val = strings.TrimSpace(val[:i])
+						break
+					}
+				}
+			}
+			out[key] = val
+		}
+	}
+	return out
+}
+
 // Execute runs a live HTTP request with bounded timeouts, bounded response reads,
-// cloud metadata & self-SSRF blocking, optional loopback-only SSRF protection,
+// {{var}} interpolation, structured auth, cloud metadata & self-SSRF blocking,
+// optional loopback-only SSRF protection, cross-host redirect header stripping,
 // JSON pretty-printing, and automated assertions.
 func Execute(ctx context.Context, req ExecuteRequest, localOnly bool) ExecuteResponse {
-	method := strings.ToUpper(strings.TrimSpace(req.Method))
-	rawURL := strings.TrimSpace(req.URL)
+	method, rawURL, body, interpHeaders, interpAuth := resolveExecuteRequest(req)
 
 	resp := ExecuteResponse{
 		ID:         newRandomID("exec"),
@@ -115,8 +337,8 @@ func Execute(ctx context.Context, req ExecuteRequest, localOnly bool) ExecuteRes
 	defer cancel()
 
 	var bodyReader io.Reader
-	if req.Body != "" {
-		bodyReader = strings.NewReader(req.Body)
+	if body != "" {
+		bodyReader = strings.NewReader(body)
 	}
 
 	httpReq, err := http.NewRequestWithContext(reqCtx, method, parsedURL.String(), bodyReader)
@@ -125,15 +347,12 @@ func Execute(ctx context.Context, req ExecuteRequest, localOnly bool) ExecuteRes
 		return resp
 	}
 
-	for k, v := range req.Headers {
-		key := strings.TrimSpace(k)
-		if key == "" {
-			continue
-		}
-		httpReq.Header.Set(key, v)
+	for k, v := range interpHeaders {
+		httpReq.Header.Set(k, v)
 	}
-	if req.Body != "" && httpReq.Header.Get("Content-Type") == "" {
-		trimmed := strings.TrimSpace(req.Body)
+	applyAuthToHeaders(httpReq.Header, interpAuth)
+	if body != "" && httpReq.Header.Get("Content-Type") == "" {
+		trimmed := strings.TrimSpace(body)
 		if (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && json.Valid([]byte(trimmed)) {
 			httpReq.Header.Set("Content-Type", "application/json")
 		}
@@ -193,15 +412,29 @@ func Execute(ctx context.Context, req ExecuteRequest, localOnly bool) ExecuteRes
 	}
 	defer transport.CloseIdleConnections()
 
+	followRedirects := req.FollowRedirects == nil || *req.FollowRedirects
 	client := &http.Client{
 		Timeout:   timeout,
 		Transport: transport,
 		CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
+			if !followRedirects {
+				return http.ErrUseLastResponse
+			}
 			if len(via) >= maxRedirects {
 				return fmt.Errorf("stopped after %d redirects", maxRedirects)
 			}
 			if _, vErr := validateRequestURL(nextReq.URL.String(), localOnly); vErr != nil {
 				return fmt.Errorf("redirect blocked: %w", vErr)
+			}
+			if len(via) > 0 {
+				prevURL := via[len(via)-1].URL
+				origURL := via[0].URL
+				if isCrossHostOrDowngrade(prevURL, nextReq.URL) || isCrossHostOrDowngrade(origURL, nextReq.URL) {
+					nextReq.Header.Del("Authorization")
+					nextReq.Header.Del("Proxy-Authorization")
+					nextReq.Header.Del("Cookie")
+					nextReq.Header.Del("X-API-Key")
+				}
 			}
 			return nil
 		},
@@ -389,28 +622,58 @@ func parseHostPortSpec(spec string) (host, port string) {
 	return normalizeHost(s), ""
 }
 
+func isCrossHostOrDowngrade(prev, next *url.URL) bool {
+	if prev == nil || next == nil {
+		return false
+	}
+	if normalizeHost(prev.Hostname()) != normalizeHost(next.Hostname()) {
+		return true
+	}
+	if effectiveURLPort(prev) != effectiveURLPort(next) {
+		return true
+	}
+	if strings.EqualFold(prev.Scheme, "https") && strings.EqualFold(next.Scheme, "http") {
+		return true
+	}
+	return false
+}
+
 func isSelfPort(port string) bool {
 	p := strings.TrimSpace(port)
 	if p == "" {
 		return false
 	}
-	if p == "4310" || p == "3333" {
-		return true
-	}
-	if envPort := strings.TrimSpace(os.Getenv("ZENIT_OPS_PORT")); envPort != "" && p == envPort {
-		return true
+
+	hasExplicit := false
+	if envPort := strings.TrimSpace(os.Getenv("ZENIT_OPS_PORT")); envPort != "" {
+		hasExplicit = true
+		if p == envPort {
+			return true
+		}
 	}
 	if envURL := strings.TrimSpace(os.Getenv("ZENIT_OPS_URL")); envURL != "" {
-		if _, ep := parseHostPortSpec(envURL); ep != "" && p == ep {
-			return true
+		if _, ep := parseHostPortSpec(envURL); ep != "" {
+			hasExplicit = true
+			if p == ep {
+				return true
+			}
 		}
 	}
+
 	selfListenMu.RLock()
-	defer selfListenMu.RUnlock()
 	for _, spec := range selfListenAddrs {
-		if _, rp := parseHostPortSpec(spec); rp != "" && p == rp {
-			return true
+		if _, rp := parseHostPortSpec(spec); rp != "" {
+			hasExplicit = true
+			if p == rp {
+				selfListenMu.RUnlock()
+				return true
+			}
 		}
+	}
+	selfListenMu.RUnlock()
+
+	if !hasExplicit {
+		return p == "3333"
 	}
 	return false
 }
@@ -493,6 +756,17 @@ func evaluateAssertion(
 			res.Message = fmt.Sprintf("body does not contain %q", spec.Expected)
 		}
 
+	case "body_not_contains":
+		if strings.Contains(resp.Body, spec.Expected) || strings.Contains(rawBodyStr, spec.Expected) {
+			res.Passed = false
+			res.Actual = "found"
+			res.Message = fmt.Sprintf("body unexpectedly contains %q", spec.Expected)
+		} else {
+			res.Passed = true
+			res.Actual = "not found"
+			res.Message = fmt.Sprintf("body does not contain %q", spec.Expected)
+		}
+
 	case "json_field_eq":
 		if !hasParsedJSON {
 			res.Passed = false
@@ -515,6 +789,70 @@ func evaluateAssertion(
 		} else {
 			res.Passed = false
 			res.Message = fmt.Sprintf("JSON field %q expected %q, got %q", spec.Target, spec.Expected, actualStr)
+		}
+
+	case "json_field_exists":
+		if !hasParsedJSON {
+			res.Passed = false
+			res.Actual = ""
+			res.Message = "response body is not valid JSON"
+			return res
+		}
+		targetPath := strings.TrimSpace(spec.Target)
+		if targetPath == "" {
+			targetPath = strings.TrimSpace(spec.Expected)
+		}
+		val, found := lookupJSONPath(parsedJSON, targetPath)
+		if !found {
+			res.Passed = false
+			res.Actual = ""
+			res.Message = fmt.Sprintf("JSON path %q does not exist", targetPath)
+			return res
+		}
+		res.Passed = true
+		res.Actual = stringifyJSONValue(val)
+		res.Message = fmt.Sprintf("JSON field %q exists", targetPath)
+
+	case "regex_match":
+		pattern := spec.Expected
+		if pattern == "" {
+			res.Passed = false
+			res.Message = "regex pattern is required"
+			return res
+		}
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			res.Passed = false
+			res.Message = fmt.Sprintf("invalid regex %q: %v", pattern, err)
+			return res
+		}
+		haystack := rawBodyStr
+		if targetPath := strings.TrimSpace(spec.Target); targetPath != "" {
+			if !hasParsedJSON {
+				res.Passed = false
+				res.Message = "response body is not valid JSON for targeted regex_match"
+				return res
+			}
+			val, found := lookupJSONPath(parsedJSON, targetPath)
+			if !found {
+				res.Passed = false
+				res.Message = fmt.Sprintf("JSON path %q not found", targetPath)
+				return res
+			}
+			haystack = stringifyJSONValue(val)
+		}
+		if matched := re.FindString(haystack); matched != "" || re.MatchString(haystack) {
+			res.Passed = true
+			res.Actual = matched
+			res.Message = fmt.Sprintf("matched regex %q", pattern)
+		} else if targetPath := strings.TrimSpace(spec.Target); targetPath == "" && re.MatchString(resp.Body) {
+			res.Passed = true
+			res.Actual = re.FindString(resp.Body)
+			res.Message = fmt.Sprintf("matched regex %q", pattern)
+		} else {
+			res.Passed = false
+			res.Actual = "no match"
+			res.Message = fmt.Sprintf("did not match regex %q", pattern)
 		}
 
 	case "latency_lt_ms":
@@ -549,6 +887,32 @@ func evaluateAssertion(
 				res.Passed = true
 				res.Actual = strings.Join(vals, ", ")
 				res.Message = fmt.Sprintf("header %q is present", target)
+				return res
+			}
+		}
+		res.Passed = false
+		res.Actual = ""
+		res.Message = fmt.Sprintf("header %q not found", target)
+
+	case "header_eq":
+		target := strings.TrimSpace(spec.Target)
+		if target == "" {
+			res.Passed = false
+			res.Message = "header name is required"
+			return res
+		}
+		targetLower := strings.ToLower(target)
+		for k, vals := range respHeaders {
+			if strings.ToLower(k) == targetLower {
+				actual := strings.Join(vals, ", ")
+				res.Actual = actual
+				if actual == spec.Expected {
+					res.Passed = true
+					res.Message = fmt.Sprintf("header %q equals %q", target, spec.Expected)
+				} else {
+					res.Passed = false
+					res.Message = fmt.Sprintf("header %q expected %q, got %q", target, spec.Expected, actual)
+				}
 				return res
 			}
 		}

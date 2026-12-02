@@ -66,14 +66,18 @@ func TestGitLabClient_SelfHostedNestedSubgroup(t *testing.T) {
 
 		case r.Method == http.MethodGet && escapedPath == "/api/v4/projects":
 			q := r.URL.Query()
-			if q.Get("membership") != "true" {
-				t.Errorf("ListRepos expected membership=true, got %q", q.Get("membership"))
-			}
 			if q.Get("order_by") != "updated_at" {
 				t.Errorf("ListRepos expected order_by=updated_at, got %q", q.Get("order_by"))
 			}
-			if q.Get("search") != "backend" {
-				t.Errorf("ListRepos expected search=backend, got %q", q.Get("search"))
+			if q.Get("search") != "" {
+				if q.Get("membership") != "" {
+					t.Errorf("ListRepos with search should not force membership=true, got %q", q.Get("membership"))
+				}
+				if q.Get("search") != "backend" {
+					t.Errorf("ListRepos expected search=backend, got %q", q.Get("search"))
+				}
+			} else if q.Get("membership") != "true" {
+				t.Errorf("ListRepos without search expected membership=true, got %q", q.Get("membership"))
 			}
 			if q.Get("per_page") != "15" {
 				t.Errorf("ListRepos expected per_page=15, got %q", q.Get("per_page"))
@@ -325,13 +329,16 @@ func TestGitLabClient_SelfHostedNestedSubgroup(t *testing.T) {
 		t.Fatalf("unexpected TestConnection result: %+v", conn)
 	}
 
-	// ListRepos
+	// ListRepos (search omits membership=true; empty search sets membership=true)
 	repos, err := client.ListRepos(ctx, "backend", 15)
 	if err != nil {
-		t.Fatalf("ListRepos error: %v", err)
+		t.Fatalf("ListRepos(search) error: %v", err)
 	}
 	if len(repos) != 1 || repos[0].FullPath != nestedFullPath || !repos[0].Private || repos[0].Stars != 12 {
 		t.Fatalf("unexpected ListRepos result: %+v", repos)
+	}
+	if _, err := client.ListRepos(ctx, "", 15); err != nil {
+		t.Fatalf("ListRepos(empty search) error: %v", err)
 	}
 
 	// ListBranches

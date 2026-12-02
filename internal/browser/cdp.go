@@ -17,23 +17,28 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 )
 
 const (
-	defaultViewportWidth  = 1440
-	defaultViewportHeight = 900
-	defaultMaxSnapChars   = 4000
-	maxLogEntries         = 200
-	maxTrackedRequests    = 500
-	cdpStartupTimeout     = 35 * time.Second
-	cdpDefaultCallTimeout = 30 * time.Second
+	defaultViewportWidth      = 1440
+	defaultViewportHeight     = 900
+	defaultMaxSnapChars       = 4000
+	maxLogEntries             = 200
+	maxTrackedRequests        = 500
+	maxRetainedScreenshots    = 100
+	maxErrorResponseBodyBytes = 4096
+	errBodyFetchTimeout       = 1500 * time.Millisecond
+	cdpStartupTimeout         = 35 * time.Second
+	cdpDefaultCallTimeout     = 30 * time.Second
 )
 
 var reDevToolsWS = regexp.MustCompile(`DevTools listening on (ws://[^\s]+)`)
@@ -54,7 +59,9 @@ type NetworkError struct {
 	Status       int       `json:"status,omitempty"`
 	ErrorText    string    `json:"errorText,omitempty"`
 	ResourceType string    `json:"resourceType,omitempty"`
+	ResponseBody string    `json:"responseBody,omitempty"`
 	Timestamp    time.Time `json:"timestamp"`
+	seq          int64
 }
 
 // InteractiveElement describes a visible interactive DOM element and a unique CSS selector for it.
@@ -227,23 +234,31 @@ func RegisterSelfListenAddr(addr string) {
 type Manager struct {
 	dataDir string
 
+	// runMu serializes high-level multi-step operations (RunTest, AuditPage) so concurrent
+	// runs cannot interleave navigations or corrupt shared console/network logs.
+	runMu sync.Mutex
+
 	lifecycleMu sync.Mutex
 	sess        *cdpSession
 
-	stateMu        sync.RWMutex
-	selfListenAddr string
-	currentURL     string
-	title          string
-	viewportWidth  int
-	viewportHeight int
-	lastScreenshot string
-	consoleLogs    []ConsoleEntry
-	networkErrors  []NetworkError
-	reqMeta        map[string]trackedRequest
-	docStatus      int
+	stateMu          sync.RWMutex
+	selfListenAddr   string
+	currentURL       string
+	title            string
+	viewportWidth    int
+	viewportHeight   int
+	lastScreenshot   string
+	consoleLogs      []ConsoleEntry
+	networkErrors    []NetworkError
+	reqMeta          map[string]trackedRequest
+	pendingErrBodies map[string]int64
+	docStatus        int
 
-	shotSeq     atomic.Int64
-	testStoreMu sync.Mutex
+	shotSeq       atomic.Int64
+	netErrSeq     atomic.Int64
+	pendingBodies atomic.Int32
+	errBodyWG     sync.WaitGroup
+	testStoreMu   sync.Mutex
 }
 
 // SetSelfListenAddr configures an instance-specific Zenit Ops listen address to block from browser navigation.
@@ -260,12 +275,13 @@ func (m *Manager) SetSelfListenAddr(addr string) {
 // and E2E test run histories are persisted under dataDir.
 func NewManager(dataDir string) *Manager {
 	return &Manager{
-		dataDir:        strings.TrimSpace(dataDir),
-		viewportWidth:  defaultViewportWidth,
-		viewportHeight: defaultViewportHeight,
-		consoleLogs:    make([]ConsoleEntry, 0, 32),
-		networkErrors:  make([]NetworkError, 0, 16),
-		reqMeta:        make(map[string]trackedRequest, 64),
+		dataDir:          strings.TrimSpace(dataDir),
+		viewportWidth:    defaultViewportWidth,
+		viewportHeight:   defaultViewportHeight,
+		consoleLogs:      make([]ConsoleEntry, 0, 32),
+		networkErrors:    make([]NetworkError, 0, 16),
+		reqMeta:          make(map[string]trackedRequest, 64),
+		pendingErrBodies: make(map[string]int64, 16),
 	}
 }
 
@@ -369,10 +385,12 @@ func (m *Manager) Close() error {
 	m.sess = nil
 	m.lifecycleMu.Unlock()
 
-	if sess == nil {
-		return nil
+	var err error
+	if sess != nil {
+		err = sess.close()
 	}
-	return sess.close()
+	m.errBodyWG.Wait()
+	return err
 }
 
 // SetViewport resizes the headless browser viewport using CDP Emulation.setDeviceMetricsOverride.
@@ -403,6 +421,10 @@ func (m *Manager) SetViewport(ctx context.Context, width, height int) error {
 // Navigate loads targetURL (must be http:// or https://), resets console/network error buffers,
 // waits for the page load event and a brief settle period, and returns page metadata & error counts.
 func (m *Manager) Navigate(ctx context.Context, targetURL string) (NavigateResult, error) {
+	return m.navigateInternal(ctx, targetURL, true)
+}
+
+func (m *Manager) navigateInternal(ctx context.Context, targetURL string, clearLogs bool) (NavigateResult, error) {
 	rawURL := strings.TrimSpace(targetURL)
 	if _, err := m.validateNavigationURL(ctx, rawURL); err != nil {
 		return NavigateResult{}, err
@@ -414,7 +436,13 @@ func (m *Manager) Navigate(ctx context.Context, targetURL string) (NavigateResul
 	}
 
 	start := time.Now()
-	m.ClearLogs()
+	if clearLogs {
+		m.ClearLogs()
+	} else {
+		m.stateMu.Lock()
+		m.docStatus = 0
+		m.stateMu.Unlock()
+	}
 
 	loadCh := sess.addLoadWaiter()
 	defer sess.removeLoadWaiter(loadCh)
@@ -469,6 +497,8 @@ func (m *Manager) Navigate(ctx context.Context, targetURL string) (NavigateResul
 		return NavigateResult{}, ctx.Err()
 	}
 
+	m.waitPendingErrorBodies(ctx, 500*time.Millisecond)
+
 	currentURL := rawURL
 	title := ""
 	if metaVal, evalErr := m.Eval(ctx, `({url: location.href, title: document.title || ""})`); evalErr == nil {
@@ -509,7 +539,8 @@ func (m *Manager) Navigate(ctx context.Context, targetURL string) (NavigateResul
 }
 
 // Screenshot captures the current page as a PNG via Page.captureScreenshot.
-// When Manager.dataDir is configured, the PNG is also saved under <dataDir>/screenshots/shot-<ts>.png.
+// When Manager.dataDir is configured, the PNG is also saved under <dataDir>/screenshots/shot-<ts>.png
+// and older screenshots beyond the retention cap (100) are pruned.
 func (m *Manager) Screenshot(ctx context.Context, fullPage bool) (pngBytes []byte, savedPath string, dataURL string, err error) {
 	sess, err := m.ensureSession(ctx)
 	if err != nil {
@@ -547,10 +578,11 @@ func (m *Manager) Screenshot(ctx context.Context, fullPage bool) (pngBytes []byt
 		dir := filepath.Join(m.dataDir, "screenshots")
 		if mkErr := os.MkdirAll(dir, 0o755); mkErr == nil {
 			seq := m.shotSeq.Add(1)
-			fileName := fmt.Sprintf("shot-%d-%d.png", time.Now().UnixMilli(), seq)
+			fileName := fmt.Sprintf("shot-%d-%06d.png", time.Now().UnixMilli(), seq)
 			target := filepath.Join(dir, fileName)
 			if writeErr := os.WriteFile(target, pngBytes, 0o600); writeErr == nil {
 				savedPath = target
+				pruneScreenshots(dir, maxRetainedScreenshots)
 			}
 		}
 	}
@@ -560,6 +592,75 @@ func (m *Manager) Screenshot(ctx context.Context, fullPage bool) (pngBytes []byt
 	m.stateMu.Unlock()
 
 	return pngBytes, savedPath, dataURL, nil
+}
+
+func pruneScreenshots(dir string, maxKeep int) {
+	if maxKeep <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type shotFile struct {
+		name    string
+		modTime time.Time
+		ts      int64
+		seq     int64
+	}
+	shots := make([]shotFile, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(strings.ToLower(name), ".png") {
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			continue
+		}
+		ts, seq := parseShotFileName(name)
+		shots = append(shots, shotFile{
+			name:    name,
+			modTime: info.ModTime(),
+			ts:      ts,
+			seq:     seq,
+		})
+	}
+	if len(shots) <= maxKeep {
+		return
+	}
+	sort.Slice(shots, func(i, j int) bool {
+		if !shots[i].modTime.Equal(shots[j].modTime) {
+			return shots[i].modTime.After(shots[j].modTime)
+		}
+		if shots[i].ts != shots[j].ts {
+			return shots[i].ts > shots[j].ts
+		}
+		if shots[i].seq != shots[j].seq {
+			return shots[i].seq > shots[j].seq
+		}
+		return shots[i].name > shots[j].name
+	})
+	for _, old := range shots[maxKeep:] {
+		_ = os.Remove(filepath.Join(dir, old.name))
+	}
+}
+
+func parseShotFileName(name string) (int64, int64) {
+	base := strings.TrimSuffix(name, filepath.Ext(name))
+	if !strings.HasPrefix(base, "shot-") {
+		return 0, 0
+	}
+	parts := strings.Split(strings.TrimPrefix(base, "shot-"), "-")
+	if len(parts) < 2 {
+		return 0, 0
+	}
+	ts, _ := strconv.ParseInt(parts[0], 10, 64)
+	seq, _ := strconv.ParseInt(parts[1], 10, 64)
+	return ts, seq
 }
 
 // DOMSnapshot collects visible headings, interactive elements with smart unique CSS selectors,
@@ -796,6 +897,7 @@ func (m *Manager) Click(ctx context.Context, selectorOrText string) (string, err
 		timer.Stop()
 		return "", ctx.Err()
 	}
+	m.waitPendingErrorBodies(ctx, 200*time.Millisecond)
 
 	if u, ok := mp["url"].(string); ok && u != "" {
 		m.stateMu.Lock()
@@ -908,6 +1010,390 @@ func (m *Manager) Type(ctx context.Context, selector, text string, clearFirst bo
 		return errors.New(errMsg)
 	}
 	return nil
+}
+
+// PressKey optionally focuses selector and dispatches a real keyboard press (keyDown + keyUp) via CDP Input.dispatchKeyEvent.
+// Supports named keys (Enter, Escape, Tab, Backspace, Delete, Space, ArrowUp/Down/Left/Right, Home, End, PageUp, PageDown, F1-F12),
+// single characters, and modifier combinations such as "Control+a", "Shift+Tab", "Ctrl+Enter", or "Meta+k".
+func (m *Manager) PressKey(ctx context.Context, selector, key string) error {
+	rawKey := strings.TrimSpace(key)
+	if rawKey == "" && key == " " {
+		rawKey = " "
+	}
+	if rawKey == "" {
+		return errors.New("press_key requires a non-empty key")
+	}
+
+	sess, err := m.ensureSession(ctx)
+	if err != nil {
+		return err
+	}
+
+	if sel := strings.TrimSpace(selector); sel != "" {
+		selJSON, _ := json.Marshal(sel)
+		focusScript := fmt.Sprintf(`(() => {
+			const target = %s;
+			let el = null;
+			try { el = document.querySelector(target); } catch (_) { el = null; }
+			if (!el) {
+				const lower = target.toLowerCase();
+				const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+				const nodes = Array.from(document.querySelectorAll('input, textarea, select, button, a, [tabindex], [contenteditable="true"]'));
+				el = nodes.find(n =>
+					norm(n.getAttribute('placeholder')) === lower ||
+					norm(n.getAttribute('aria-label')) === lower ||
+					norm(n.getAttribute('name')) === lower ||
+					norm(n.id) === lower
+				);
+			}
+			if (!el) return { ok: false, error: 'element not found to focus: ' + target };
+			el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+			if (typeof el.focus === 'function') el.focus();
+			return { ok: true };
+		})()`, string(selJSON))
+		val, evalErr := m.Eval(ctx, focusScript)
+		if evalErr != nil {
+			return fmt.Errorf("press_key focus failed: %w", evalErr)
+		}
+		if mp, ok := val.(map[string]any); ok {
+			if okFlag, _ := mp["ok"].(bool); !okFlag {
+				errMsg, _ := mp["error"].(string)
+				if errMsg == "" {
+					errMsg = fmt.Sprintf("focus failed for %q", sel)
+				}
+				return errors.New(errMsg)
+			}
+		}
+	}
+
+	spec := parseCDPKeySpec(rawKey)
+	downParams := map[string]any{
+		"type":      "keyDown",
+		"key":       spec.key,
+		"code":      spec.code,
+		"modifiers": spec.modifiers,
+	}
+	if spec.vk > 0 {
+		downParams["windowsVirtualKeyCode"] = spec.vk
+		downParams["nativeVirtualKeyCode"] = spec.vk
+	}
+	// Only send text when no non-Shift modifier (Alt/Ctrl/Meta) is active.
+	if spec.text != "" && (spec.modifiers&(1|2|4)) == 0 {
+		downParams["text"] = spec.text
+		downParams["unmodifiedText"] = spec.text
+	}
+	if _, err := sess.call(ctx, "Input.dispatchKeyEvent", downParams); err != nil {
+		return fmt.Errorf("press_key keyDown failed: %w", err)
+	}
+
+	upParams := map[string]any{
+		"type":      "keyUp",
+		"key":       spec.key,
+		"code":      spec.code,
+		"modifiers": spec.modifiers,
+	}
+	if spec.vk > 0 {
+		upParams["windowsVirtualKeyCode"] = spec.vk
+		upParams["nativeVirtualKeyCode"] = spec.vk
+	}
+	if _, err := sess.call(ctx, "Input.dispatchKeyEvent", upParams); err != nil {
+		return fmt.Errorf("press_key keyUp failed: %w", err)
+	}
+
+	timer := time.NewTimer(60 * time.Millisecond)
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+		timer.Stop()
+		return ctx.Err()
+	}
+	m.waitPendingErrorBodies(ctx, 200*time.Millisecond)
+	return nil
+}
+
+type cdpKeySpec struct {
+	key       string
+	code      string
+	text      string
+	vk        int
+	modifiers int
+}
+
+func parseCDPKeySpec(raw string) cdpKeySpec {
+	var mods int
+	mainKey := raw
+	if len(raw) > 1 && strings.Contains(raw, "+") {
+		parts := strings.Split(raw, "+")
+		if len(parts) > 1 {
+			mainKey = parts[len(parts)-1]
+			for _, p := range parts[:len(parts)-1] {
+				switch strings.ToLower(strings.TrimSpace(p)) {
+				case "alt", "option":
+					mods |= 1
+				case "ctrl", "control":
+					mods |= 2
+				case "meta", "cmd", "command", "super":
+					mods |= 4
+				case "shift":
+					mods |= 8
+				}
+			}
+		}
+	}
+
+	lower := strings.ToLower(strings.TrimSpace(mainKey))
+	if mainKey == " " {
+		lower = "space"
+	}
+	switch lower {
+	case "enter", "return":
+		return cdpKeySpec{key: "Enter", code: "Enter", text: "\r", vk: 13, modifiers: mods}
+	case "tab":
+		return cdpKeySpec{key: "Tab", code: "Tab", vk: 9, modifiers: mods}
+	case "escape", "esc":
+		return cdpKeySpec{key: "Escape", code: "Escape", vk: 27, modifiers: mods}
+	case "backspace":
+		return cdpKeySpec{key: "Backspace", code: "Backspace", vk: 8, modifiers: mods}
+	case "delete", "del":
+		return cdpKeySpec{key: "Delete", code: "Delete", vk: 46, modifiers: mods}
+	case "space":
+		return cdpKeySpec{key: " ", code: "Space", text: " ", vk: 32, modifiers: mods}
+	case "arrowup", "up":
+		return cdpKeySpec{key: "ArrowUp", code: "ArrowUp", vk: 38, modifiers: mods}
+	case "arrowdown", "down":
+		return cdpKeySpec{key: "ArrowDown", code: "ArrowDown", vk: 40, modifiers: mods}
+	case "arrowleft", "left":
+		return cdpKeySpec{key: "ArrowLeft", code: "ArrowLeft", vk: 37, modifiers: mods}
+	case "arrowright", "right":
+		return cdpKeySpec{key: "ArrowRight", code: "ArrowRight", vk: 39, modifiers: mods}
+	case "home":
+		return cdpKeySpec{key: "Home", code: "Home", vk: 36, modifiers: mods}
+	case "end":
+		return cdpKeySpec{key: "End", code: "End", vk: 35, modifiers: mods}
+	case "pageup":
+		return cdpKeySpec{key: "PageUp", code: "PageUp", vk: 33, modifiers: mods}
+	case "pagedown":
+		return cdpKeySpec{key: "PageDown", code: "PageDown", vk: 34, modifiers: mods}
+	}
+
+	if strings.HasPrefix(lower, "f") && len(lower) >= 2 && len(lower) <= 3 {
+		if n, err := strconv.Atoi(lower[1:]); err == nil && n >= 1 && n <= 12 {
+			fName := fmt.Sprintf("F%d", n)
+			return cdpKeySpec{key: fName, code: fName, vk: 111 + n, modifiers: mods}
+		}
+	}
+
+	runes := []rune(mainKey)
+	if len(runes) == 1 {
+		r := runes[0]
+		spec := cdpKeySpec{key: mainKey, text: mainKey, modifiers: mods}
+		switch {
+		case r >= 'a' && r <= 'z':
+			upper := r - 'a' + 'A'
+			spec.code = "Key" + string(upper)
+			spec.vk = int(upper)
+		case r >= 'A' && r <= 'Z':
+			spec.code = "Key" + string(r)
+			spec.vk = int(r)
+			spec.modifiers |= 8
+		case r >= '0' && r <= '9':
+			spec.code = "Digit" + string(r)
+			spec.vk = int(r)
+		}
+		return spec
+	}
+
+	return cdpKeySpec{key: mainKey, code: mainKey, modifiers: mods}
+}
+
+// Hover scrolls an element (matched by CSS selector or visible text) into view and moves the mouse
+// cursor to its center via CDP Input.dispatchMouseEvent, triggering CSS :hover and mouseenter/mouseover events.
+func (m *Manager) Hover(ctx context.Context, selectorOrText string) (string, error) {
+	target := strings.TrimSpace(selectorOrText)
+	if target == "" {
+		return "", errors.New("hover target must not be empty")
+	}
+
+	sess, err := m.ensureSession(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	targetJSON, _ := json.Marshal(target)
+	script := fmt.Sprintf(`(() => {
+		const target = %s;
+		const isVisible = (el) => {
+			if (!el || el.nodeType !== 1) return false;
+			const st = window.getComputedStyle(el);
+			if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) return false;
+			const rect = el.getBoundingClientRect();
+			return rect.width > 0 || rect.height > 0 || el.offsetParent !== null;
+		};
+		const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+		const lower = target.toLowerCase();
+
+		let el = null;
+		try { el = document.querySelector(target); } catch (_) { el = null; }
+		if (!el) {
+			const nodes = Array.from(document.querySelectorAll('button, a, [role="button"], [role="link"], [role="menuitem"], summary, label, li, div, span'))
+				.filter(isVisible);
+			const getLabel = (node) => norm(node.innerText || node.textContent || node.getAttribute('aria-label') || node.getAttribute('title') || '');
+			el = nodes.find(n => getLabel(n).toLowerCase() === lower)
+				|| nodes.find(n => getLabel(n).toLowerCase().includes(lower));
+		}
+		if (!el) {
+			return { ok: false, error: 'element not found for hover: ' + target };
+		}
+		el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+		const rect = el.getBoundingClientRect();
+		if (rect.width <= 0 && rect.height <= 0) {
+			return { ok: false, error: 'element has zero dimensions for hover: ' + target };
+		}
+		const tag = el.tagName.toLowerCase();
+		const idPart = el.id ? '#' + el.id : '';
+		const label = norm(el.innerText || el.textContent || el.getAttribute('aria-label') || '').slice(0, 80);
+		return {
+			ok: true,
+			x: rect.left + rect.width / 2,
+			y: rect.top + rect.height / 2,
+			description: label ? (tag + idPart + ' ("' + label + '")') : (tag + idPart)
+		};
+	})()`, string(targetJSON))
+
+	val, err := m.Eval(ctx, script)
+	if err != nil {
+		return "", fmt.Errorf("hover eval failed: %w", err)
+	}
+	mp, ok := val.(map[string]any)
+	if !ok {
+		return "", errors.New("unexpected hover evaluation response")
+	}
+	if okFlag, _ := mp["ok"].(bool); !okFlag {
+		errMsg, _ := mp["error"].(string)
+		if errMsg == "" {
+			errMsg = fmt.Sprintf("hover failed for %q", target)
+		}
+		return "", errors.New(errMsg)
+	}
+
+	x, _ := mp["x"].(float64)
+	y, _ := mp["y"].(float64)
+	if _, err := sess.call(ctx, "Input.dispatchMouseEvent", map[string]any{
+		"type":   "mouseMoved",
+		"x":      x,
+		"y":      y,
+		"button": "none",
+	}); err != nil {
+		return "", fmt.Errorf("hover mouseMoved failed: %w", err)
+	}
+
+	timer := time.NewTimer(80 * time.Millisecond)
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+		timer.Stop()
+		return "", ctx.Err()
+	}
+
+	desc, _ := mp["description"].(string)
+	return desc, nil
+}
+
+// SelectOption selects an <option> inside a <select> element matched by CSS selector, name,
+// aria-label, id, or associated <label> text. Matches option by exact value first, then label/text.
+func (m *Manager) SelectOption(ctx context.Context, selector, value string) (string, error) {
+	target := strings.TrimSpace(selector)
+	if target == "" {
+		return "", errors.New("select_option target selector must not be empty")
+	}
+
+	targetJSON, _ := json.Marshal(target)
+	valueJSON, _ := json.Marshal(value)
+	script := fmt.Sprintf(`(() => {
+		const target = %s;
+		const wanted = %s;
+		const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+		const lowerTarget = target.toLowerCase();
+		const lowerWanted = norm(wanted).toLowerCase();
+
+		let el = null;
+		try { el = document.querySelector(target); } catch (_) { el = null; }
+		if (!el) {
+			const selects = Array.from(document.querySelectorAll('select'));
+			el = selects.find(n =>
+				norm(n.getAttribute('aria-label')).toLowerCase() === lowerTarget ||
+				norm(n.getAttribute('name')).toLowerCase() === lowerTarget ||
+				norm(n.id).toLowerCase() === lowerTarget
+			);
+			if (!el) {
+				for (const lbl of document.querySelectorAll('label')) {
+					if (norm(lbl.textContent).toLowerCase().includes(lowerTarget)) {
+						el = lbl.htmlFor ? document.getElementById(lbl.htmlFor) : lbl.querySelector('select');
+						if (el) break;
+					}
+				}
+			}
+		}
+		if (!el) {
+			return { ok: false, error: 'select element not found: ' + target };
+		}
+		if (el.tagName !== 'SELECT') {
+			return { ok: false, error: 'target element is not a <select>: ' + el.tagName.toLowerCase() };
+		}
+		if (el.disabled) {
+			return { ok: false, error: 'select element is disabled: ' + target };
+		}
+
+		const options = Array.from(el.options || []);
+		let match = options.find(o => o.value === wanted)
+			|| options.find(o => norm(o.textContent || o.label) === norm(wanted))
+			|| options.find(o => norm(o.textContent || o.label).toLowerCase() === lowerWanted);
+		if (!match) {
+			return { ok: false, error: 'option not found in select ' + target + ': ' + wanted };
+		}
+		if (match.disabled) {
+			return { ok: false, error: 'option is disabled: ' + wanted };
+		}
+
+		el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+		if (typeof el.focus === 'function') el.focus();
+		const desc = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value');
+		if (desc && typeof desc.set === 'function') {
+			desc.set.call(el, match.value);
+		} else {
+			el.value = match.value;
+		}
+		match.selected = true;
+		el.dispatchEvent(new Event('input', { bubbles: true, cancelable: true }));
+		el.dispatchEvent(new Event('change', { bubbles: true, cancelable: true }));
+		return {
+			ok: true,
+			selectedValue: match.value,
+			selectedText: norm(match.textContent || match.label || match.value)
+		};
+	})()`, string(targetJSON), string(valueJSON))
+
+	val, err := m.Eval(ctx, script)
+	if err != nil {
+		return "", fmt.Errorf("select_option eval failed: %w", err)
+	}
+	mp, ok := val.(map[string]any)
+	if !ok {
+		return "", errors.New("unexpected select_option evaluation response")
+	}
+	if okFlag, _ := mp["ok"].(bool); !okFlag {
+		errMsg, _ := mp["error"].(string)
+		if errMsg == "" {
+			errMsg = fmt.Sprintf("select_option failed for %q", target)
+		}
+		return "", errors.New(errMsg)
+	}
+	selText, _ := mp["selectedText"].(string)
+	selVal, _ := mp["selectedValue"].(string)
+	if selText != "" && selText != selVal {
+		return fmt.Sprintf("%s (%s)", selText, selVal), nil
+	}
+	return selVal, nil
 }
 
 // Eval evaluates a JavaScript expression in the page context with returnByValue and awaitPromise enabled.
@@ -1041,6 +1527,7 @@ func (m *Manager) ClearLogs() {
 	m.consoleLogs = m.consoleLogs[:0]
 	m.networkErrors = m.networkErrors[:0]
 	m.reqMeta = make(map[string]trackedRequest, 64)
+	m.pendingErrBodies = make(map[string]int64, 16)
 	m.docStatus = 0
 	m.stateMu.Unlock()
 }
@@ -1057,19 +1544,142 @@ func (m *Manager) appendConsole(entry ConsoleEntry) {
 	m.consoleLogs = append(m.consoleLogs, entry)
 }
 
-func (m *Manager) appendNetworkError(entry NetworkError) {
+func (m *Manager) appendNetworkError(entry NetworkError) int64 {
+	seq := m.netErrSeq.Add(1)
+	entry.seq = seq
+
 	m.stateMu.Lock()
 	defer m.stateMu.Unlock()
 
 	if len(m.networkErrors) >= maxLogEntries {
 		copy(m.networkErrors, m.networkErrors[1:])
 		m.networkErrors[len(m.networkErrors)-1] = entry
-		return
+		return seq
 	}
 	m.networkErrors = append(m.networkErrors, entry)
+	return seq
 }
 
-func (m *Manager) handleCDPEvent(method string, params json.RawMessage) {
+func (m *Manager) waitPendingErrorBodies(ctx context.Context, maxWait time.Duration) {
+	if m == nil || m.pendingBodies.Load() <= 0 {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		m.errBodyWG.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(maxWait)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+}
+
+func (m *Manager) fetchErrorResponseBody(sess *cdpSession, requestID string, errSeq int64) {
+	defer m.errBodyWG.Done()
+	defer m.pendingBodies.Add(-1)
+
+	if sess == nil || sess.isClosed() || requestID == "" {
+		return
+	}
+	fetchCtx, cancel := context.WithTimeout(context.Background(), errBodyFetchTimeout)
+	defer cancel()
+
+	resRaw, err := sess.call(fetchCtx, "Network.getResponseBody", map[string]any{
+		"requestId": requestID,
+	})
+	if err != nil || len(resRaw) == 0 {
+		return
+	}
+
+	var bodyResp struct {
+		Body          string `json:"body"`
+		Base64Encoded bool   `json:"base64Encoded"`
+	}
+	if err := json.Unmarshal(resRaw, &bodyResp); err != nil || bodyResp.Body == "" {
+		return
+	}
+
+	rawBody := bodyResp.Body
+	if bodyResp.Base64Encoded {
+		decoded, decErr := base64.StdEncoding.DecodeString(bodyResp.Body)
+		if decErr != nil || !utf8.Valid(decoded) || strings.IndexByte(string(decoded), 0) >= 0 {
+			return
+		}
+		rawBody = string(decoded)
+	} else if strings.IndexByte(rawBody, 0) >= 0 {
+		return
+	}
+
+	bounded := truncateUTF8Bytes(rawBody, maxErrorResponseBodyBytes)
+	if bounded == "" {
+		return
+	}
+
+	m.stateMu.Lock()
+	for i := range m.networkErrors {
+		if m.networkErrors[i].seq == errSeq {
+			m.networkErrors[i].ResponseBody = bounded
+			break
+		}
+	}
+	m.stateMu.Unlock()
+}
+
+func isTextualErrorMime(mimeType string) bool {
+	mt := strings.ToLower(strings.TrimSpace(mimeType))
+	if idx := strings.IndexByte(mt, ';'); idx >= 0 {
+		mt = strings.TrimSpace(mt[:idx])
+	}
+	if mt == "" {
+		return true
+	}
+	if strings.HasPrefix(mt, "text/") {
+		return true
+	}
+	switch mt {
+	case "application/json", "application/problem+json", "application/xml",
+		"application/xhtml+xml", "application/javascript", "application/ecmascript",
+		"application/x-www-form-urlencoded", "application/graphql-response+json":
+		return true
+	}
+	if strings.HasSuffix(mt, "+json") || strings.HasSuffix(mt, "+xml") {
+		return true
+	}
+	return false
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	const ellipsis = "…"
+	if maxBytes <= len(ellipsis) {
+		return s[:maxBytes]
+	}
+	limit := maxBytes - len(ellipsis)
+	cut := 0
+	for i := range s {
+		if i > limit {
+			break
+		}
+		cut = i
+	}
+	if cut == 0 && len(s) > 0 {
+		// Single rune larger than limit.
+		return ellipsis
+	}
+	// Advance cut by the rune at cut if it still fits within limit.
+	if r, size := utf8.DecodeRuneInString(s[cut:]); r != utf8.RuneError && cut+size <= limit {
+		cut += size
+	}
+	return s[:cut] + ellipsis
+}
+
+func (m *Manager) handleCDPEvent(sess *cdpSession, method string, params json.RawMessage) {
 	switch method {
 	case "Runtime.consoleAPICalled":
 		var ev struct {
@@ -1188,6 +1798,7 @@ func (m *Manager) handleCDPEvent(method string, params json.RawMessage) {
 				URL        string `json:"url"`
 				Status     int    `json:"status"`
 				StatusText string `json:"statusText"`
+				MimeType   string `json:"mimeType"`
 			} `json:"response"`
 		}
 		if err := json.Unmarshal(params, &ev); err != nil {
@@ -1209,7 +1820,7 @@ func (m *Manager) handleCDPEvent(method string, params json.RawMessage) {
 			if resType == "" {
 				resType = meta.ResourceType
 			}
-			m.appendNetworkError(NetworkError{
+			errSeq := m.appendNetworkError(NetworkError{
 				URL:          reqURL,
 				Method:       meta.Method,
 				Status:       ev.Response.Status,
@@ -1217,6 +1828,33 @@ func (m *Manager) handleCDPEvent(method string, params json.RawMessage) {
 				ResourceType: resType,
 				Timestamp:    time.Now().UTC(),
 			})
+			if ev.RequestID != "" && isTextualErrorMime(ev.Response.MimeType) {
+				m.stateMu.Lock()
+				if m.pendingErrBodies == nil || len(m.pendingErrBodies) >= maxTrackedRequests {
+					m.pendingErrBodies = make(map[string]int64, 16)
+				}
+				m.pendingErrBodies[ev.RequestID] = errSeq
+				m.stateMu.Unlock()
+			}
+		}
+
+	case "Network.loadingFinished":
+		var ev struct {
+			RequestID string `json:"requestId"`
+		}
+		if err := json.Unmarshal(params, &ev); err != nil || ev.RequestID == "" {
+			return
+		}
+		m.stateMu.Lock()
+		errSeq, ok := m.pendingErrBodies[ev.RequestID]
+		if ok {
+			delete(m.pendingErrBodies, ev.RequestID)
+		}
+		m.stateMu.Unlock()
+		if ok && sess != nil && !sess.isClosed() {
+			m.pendingBodies.Add(1)
+			m.errBodyWG.Add(1)
+			go m.fetchErrorResponseBody(sess, ev.RequestID, errSeq)
 		}
 
 	case "Network.loadingFailed":
@@ -1226,12 +1864,17 @@ func (m *Manager) handleCDPEvent(method string, params json.RawMessage) {
 			ErrorText string `json:"errorText"`
 			Canceled  bool   `json:"canceled"`
 		}
-		if err := json.Unmarshal(params, &ev); err != nil || ev.Canceled {
+		if err := json.Unmarshal(params, &ev); err != nil {
 			return
 		}
-		m.stateMu.RLock()
+		m.stateMu.Lock()
 		meta := m.reqMeta[ev.RequestID]
-		m.stateMu.RUnlock()
+		delete(m.pendingErrBodies, ev.RequestID)
+		m.stateMu.Unlock()
+
+		if ev.Canceled {
+			return
+		}
 
 		resType := ev.Type
 		if resType == "" {
@@ -1273,7 +1916,7 @@ type cdpSession struct {
 	cmd         *exec.Cmd
 	userDataDir string
 	ws          *websocket.Conn
-	onEvent     func(method string, params json.RawMessage)
+	onEvent     func(sess *cdpSession, method string, params json.RawMessage)
 
 	writeMu   sync.Mutex
 	nextID    atomic.Int64
@@ -1292,7 +1935,7 @@ func startCDPSession(
 	ctx context.Context,
 	bin string,
 	width, height int,
-	onEvent func(method string, params json.RawMessage),
+	onEvent func(sess *cdpSession, method string, params json.RawMessage),
 ) (*cdpSession, error) {
 	userDataDir, err := os.MkdirTemp("", "zenit-browser-*")
 	if err != nil {
@@ -1515,7 +2158,7 @@ func (s *cdpSession) readLoop() {
 			s.notifyLoadWaiters()
 		}
 		if s.onEvent != nil && msg.Method != "" {
-			s.onEvent(msg.Method, msg.Params)
+			s.onEvent(s, msg.Method, msg.Params)
 		}
 	}
 }
@@ -1778,15 +2421,20 @@ func (m *Manager) isSelfPort(port string) bool {
 	if p == "" {
 		return false
 	}
-	if p == "4310" || p == "3333" {
-		return true
-	}
-	if envPort := strings.TrimSpace(os.Getenv("ZENIT_OPS_PORT")); envPort != "" && p == envPort {
-		return true
+
+	hasExplicit := false
+	if envPort := strings.TrimSpace(os.Getenv("ZENIT_OPS_PORT")); envPort != "" {
+		hasExplicit = true
+		if p == envPort {
+			return true
+		}
 	}
 	if envURL := strings.TrimSpace(os.Getenv("ZENIT_OPS_URL")); envURL != "" {
-		if _, ep := browserParseHostPortSpec(envURL); ep != "" && p == ep {
-			return true
+		if _, ep := browserParseHostPortSpec(envURL); ep != "" {
+			hasExplicit = true
+			if p == ep {
+				return true
+			}
 		}
 	}
 	if m != nil {
@@ -1794,17 +2442,28 @@ func (m *Manager) isSelfPort(port string) bool {
 		instAddr := m.selfListenAddr
 		m.stateMu.RUnlock()
 		if instAddr != "" {
-			if _, ip := browserParseHostPortSpec(instAddr); ip != "" && p == ip {
-				return true
+			if _, ip := browserParseHostPortSpec(instAddr); ip != "" {
+				hasExplicit = true
+				if p == ip {
+					return true
+				}
 			}
 		}
 	}
 	browserSelfListenMu.RLock()
-	defer browserSelfListenMu.RUnlock()
 	for _, spec := range browserSelfListenAddrs {
-		if _, rp := browserParseHostPortSpec(spec); rp != "" && p == rp {
-			return true
+		if _, rp := browserParseHostPortSpec(spec); rp != "" {
+			hasExplicit = true
+			if p == rp {
+				browserSelfListenMu.RUnlock()
+				return true
+			}
 		}
+	}
+	browserSelfListenMu.RUnlock()
+
+	if !hasExplicit {
+		return p == "3333"
 	}
 	return false
 }

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
@@ -328,4 +330,175 @@ func keysOf(m map[string]ProjectScript) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+func TestDiscoverWorkspace_PackageManagersPythonToolsAndNestedWithoutGoMod(t *testing.T) {
+	root := t.TempDir()
+
+	// Note: NO go.mod in root! Nested frontend/, web/, apps/* must still be discovered.
+	mustWriteFile(t, filepath.Join(root, "frontend", "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n")
+	mustWriteFile(t, filepath.Join(root, "frontend", "package.json"), `{"scripts":{"build":"vite build"}}`)
+
+	mustWriteFile(t, filepath.Join(root, "web", "yarn.lock"), "# yarn lockfile\n")
+	mustWriteFile(t, filepath.Join(root, "web", "package.json"), `{"scripts":{"test":"jest"}}`)
+
+	mustWriteFile(t, filepath.Join(root, "apps", "mobile", "bun.lock"), "bun\n")
+	mustWriteFile(t, filepath.Join(root, "apps", "mobile", "package.json"), `{"scripts":{"dev":"bun dev"}}`)
+
+	// Python uv + ruff layer
+	uvDir := t.TempDir()
+	mustWriteFile(t, filepath.Join(uvDir, "uv.lock"), "version = 1\n")
+	mustWriteFile(t, filepath.Join(uvDir, "pyproject.toml"), "[project]\nname='uv'\n[tool.ruff]\nline-length = 100\n")
+
+	// Python poetry + ruff.toml layer
+	poetryDir := t.TempDir()
+	mustWriteFile(t, filepath.Join(poetryDir, "poetry.lock"), "package = []\n")
+	mustWriteFile(t, filepath.Join(poetryDir, "pyproject.toml"), "[tool.poetry]\nname='po'\n")
+	mustWriteFile(t, filepath.Join(poetryDir, "ruff.toml"), "line-length = 88\n")
+
+	// Python .venv layer
+	venvDir := t.TempDir()
+	mustWriteFile(t, filepath.Join(venvDir, "pyproject.toml"), "[project]\nname='venv'\n")
+	pytestBin := filepath.Join(venvDir, ".venv", "bin", "pytest")
+	ruffBin := filepath.Join(venvDir, ".venv", "bin", "ruff")
+	mustWriteFile(t, pytestBin, "#!/bin/sh\n")
+	mustWriteFile(t, ruffBin, "#!/bin/sh\n")
+	_ = os.Chmod(pytestBin, 0o755)
+	_ = os.Chmod(ruffBin, 0o755)
+
+	ws := config.Workspace{
+		ID:   "ws-pm-py",
+		Name: "Polyglot",
+		Path: root,
+		Layers: []config.LayerConfig{
+			{ID: "mono", Name: "Mono", Path: root},
+			{ID: "py-uv", Name: "UV", Path: uvDir},
+			{ID: "py-poetry", Name: "Poetry", Path: poetryDir},
+			{ID: "py-venv", Name: "Venv", Path: venvDir},
+		},
+	}
+
+	got := DiscoverWorkspace(ws)
+	byID := make(map[string]ProjectScript, len(got))
+	for _, s := range got {
+		byID[s.ID] = s
+	}
+
+	wantCmds := map[string]string{
+		"mono:npm:frontend:build":   "pnpm run build",
+		"mono:npm:web:test":         "yarn run test",
+		"mono:npm:apps/mobile:dev":  "bun run dev",
+		"py-uv:python:pytest":       "uv run pytest",
+		"py-uv:python:ruff":         "uv run ruff check .",
+		"py-poetry:python:pytest":   "poetry run pytest",
+		"py-poetry:python:ruff":     "poetry run ruff check .",
+	}
+	if runtime.GOOS != "windows" {
+		wantCmds["py-venv:python:pytest"] = ".venv/bin/pytest"
+		wantCmds["py-venv:python:ruff"] = ".venv/bin/ruff check ."
+	}
+
+	for id, want := range wantCmds {
+		sc, ok := byID[id]
+		if !ok {
+			t.Errorf("missing expected script %q (got keys: %v)", id, keysOf(byID))
+			continue
+		}
+		if sc.Command != want {
+			t.Errorf("script %q command = %q, want %q", id, sc.Command, want)
+		}
+		// Ensure buildCommand accepts every newly discovered script
+		if _, err := buildCommand(context.Background(), sc); err != nil {
+			t.Errorf("buildCommand rejected valid discovered script %q (%q): %v", id, sc.Command, err)
+		}
+	}
+}
+
+func TestRunByID_TimeoutProcessGroupKillAndBoundedBuffer(t *testing.T) {
+	// Test boundedTailBuffer directly with > 512 KiB of writes
+	buf := newBoundedTailBuffer(maxCaptureBytes)
+	chunk := strings.Repeat("X", 64*1024)
+	for i := 0; i < 10; i++ {
+		if _, err := buf.Write([]byte(chunk)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, _ = buf.Write([]byte("\nFINAL_BOUNDED_TAIL"))
+	out, truncated := buf.StringAndTruncated()
+	if !truncated {
+		t.Errorf("expected boundedTailBuffer to report truncated=true")
+	}
+	if len(out) > maxCaptureBytes {
+		t.Fatalf("boundedTailBuffer exceeded cap: len=%d cap=%d", len(out), maxCaptureBytes)
+	}
+	if !strings.HasSuffix(out, "FINAL_BOUNDED_TAIL") {
+		t.Errorf("boundedTailBuffer lost tail marker")
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX subshell sleep process group test")
+	}
+
+	dir := t.TempDir()
+	ws := config.Workspace{
+		ID:   "ws-timeout",
+		Name: "Timeout",
+		Path: dir,
+		Layers: []config.LayerConfig{
+			// Spawns a background child holding stdout open; process-group kill must terminate both promptly.
+			{ID: "slow", Name: "Slow", Path: dir, PostHook: `echo started; sleep 30 & wait`},
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	res, err := RunByID(ctx, ws, "slow:hook:post-hook")
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("RunByID returned unexpected error: %v", err)
+	}
+	if elapsed > 4*time.Second {
+		t.Errorf("RunByID took too long after timeout (%v); process group may not have been killed", elapsed)
+	}
+	if res.OK || res.ExitCode != 124 {
+		t.Errorf("expected OK=false ExitCode=124 on timeout, got %+v", res)
+	}
+	if !strings.Contains(res.Output, "Zeitlimit") {
+		t.Errorf("expected timeout notice in output, got %q", res.Output)
+	}
+}
+
+func TestRunByID_LoadsDotEnvSafely(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell env echo test")
+	}
+
+	wsDir := t.TempDir()
+	layerDir := filepath.Join(wsDir, "svc")
+	mustWriteFile(t, filepath.Join(wsDir, ".env"), "WS_VAR=from_ws\nSHARED_VAR=from_ws\n")
+	mustWriteFile(t, filepath.Join(layerDir, ".env.local"), "SHARED_VAR=from_layer_local\nLAYER_VAR=\"hello world\"\n")
+
+	ws := config.Workspace{
+		ID:   "ws-dotenv",
+		Name: "DotEnv",
+		Path: wsDir,
+		Layers: []config.LayerConfig{
+			{
+				ID:       "svc",
+				Name:     "Svc",
+				Path:     layerDir,
+				PostHook: `printf "RES=%s|%s|%s\n" "$WS_VAR" "$SHARED_VAR" "$LAYER_VAR"`,
+			},
+		},
+	}
+
+	res, err := RunByID(context.Background(), ws, "svc:hook:post-hook")
+	if err != nil {
+		t.Fatalf("RunByID error: %v", err)
+	}
+	if !res.OK || !strings.Contains(res.Output, "RES=from_ws|from_layer_local|hello world") {
+		t.Errorf("expected merged .env vars in script output, got: %+v", res)
+	}
 }

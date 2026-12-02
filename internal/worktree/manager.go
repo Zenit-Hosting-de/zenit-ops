@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -193,9 +194,17 @@ func Create(ctx context.Context, dataDir, wsID, repoPath string, req CreateReque
 	return wt, nil
 }
 
-// Diff returns changed files, diff stat, and a bounded unified diff against HEAD
-// for an existing Git worktree directory.
+// Diff returns changed files, diff stat, and a bounded unified diff against the
+// worktree's base branch (<baseRef>...HEAD) plus uncommitted changes and untracked file previews.
 func Diff(ctx context.Context, wtPath string, maxBytes int) (DiffSummary, error) {
+	return DiffAgainst(ctx, wtPath, "", maxBytes)
+}
+
+// DiffAgainst returns changed files, diff stat, and a bounded unified diff comparing
+// the worktree against baseRef (auto-detected from the main worktree branch when empty),
+// including both committed branch changes (<baseRef>...HEAD), uncommitted working-tree
+// modifications, and synthesized unified diff previews for untracked files.
+func DiffAgainst(ctx context.Context, wtPath, baseRef string, maxBytes int) (DiffSummary, error) {
 	summary := DiffSummary{
 		ChangedFiles: []string{},
 	}
@@ -231,44 +240,165 @@ func Diff(ctx context.Context, wtPath string, maxBytes int) (DiffSummary, error)
 		return summary, fmt.Errorf("Pfad ist kein gültiger Git-Worktree: %s", canonWT)
 	}
 
+	effectiveBase := strings.TrimSpace(baseRef)
+	if effectiveBase != "" {
+		validated, vErr := validateRef(effectiveBase)
+		if vErr != nil {
+			return summary, vErr
+		}
+		effectiveBase = validated
+	} else {
+		effectiveBase = detectWorktreeBaseBranch(ctx, canonWT, wtStatus.Branch)
+	}
+
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxDiffBytes
 	}
 
 	summary.Path = canonWT
 	summary.Branch = wtStatus.Branch
-	for _, f := range wtStatus.Files {
-		if f.Path != "" {
-			summary.ChangedFiles = append(summary.ChangedFiles, f.Path)
+
+	seenFiles := make(map[string]struct{})
+	addChangedFile := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if _, exists := seenFiles[p]; exists {
+			return
+		}
+		seenFiles[p] = struct{}{}
+		summary.ChangedFiles = append(summary.ChangedFiles, p)
+	}
+
+	mergeBase := ""
+	if effectiveBase != "" {
+		if mbOut, _, mbErr := runGit(ctx, canonWT, "merge-base", effectiveBase, "HEAD"); mbErr == nil {
+			mergeBase = strings.TrimSpace(mbOut)
 		}
 	}
 
-	statOut, _, statErr := runGit(ctx, canonWT, "diff", "--stat", "HEAD", "--")
-	if statErr != nil {
-		// Fallback for repositories without an initial commit (unborn HEAD).
-		statOut, _, _ = runGit(ctx, canonWT, "diff", "--stat", "--")
-	}
-	summary.Stat = strings.TrimSpace(statOut)
+	var statOut, diffOut string
+	if mergeBase != "" {
+		summary.BaseBranch = effectiveBase
+		if cntOut, _, cntErr := runGit(ctx, canonWT, "rev-list", "--count", mergeBase+"..HEAD"); cntErr == nil {
+			if n, convErr := strconv.Atoi(strings.TrimSpace(cntOut)); convErr == nil && n >= 0 {
+				summary.CommitCount = n
+			}
+		}
 
-	diffOut, _, diffErr := runGit(ctx, canonWT, "diff", "HEAD", "--")
-	if diffErr != nil {
-		diffOut, _, _ = runGit(ctx, canonWT, "diff", "--")
+		// Record committed branch files (<baseRef>...HEAD) plus net working-tree diff files.
+		if committedOut, _, cErr := runGit(ctx, canonWT, "diff", "--name-only", mergeBase, "HEAD", "--"); cErr == nil {
+			for _, f := range splitNonEmptyLines(committedOut) {
+				addChangedFile(f)
+			}
+		}
+		if netFilesOut, _, nErr := runGit(ctx, canonWT, "diff", "--name-only", mergeBase, "--"); nErr == nil {
+			for _, f := range splitNonEmptyLines(netFilesOut) {
+				addChangedFile(f)
+			}
+		}
+
+		// Diffing mergeBase against working tree captures committed <baseRef>...HEAD
+		// PLUS all staged and unstaged uncommitted modifications without duplicate hunks.
+		statOut, _, _ = runGit(ctx, canonWT, "diff", "--stat", mergeBase, "--")
+		diffOut, _, _ = runGit(ctx, canonWT, "diff", mergeBase, "--")
+	} else {
+		var statErr error
+		statOut, _, statErr = runGit(ctx, canonWT, "diff", "--stat", "HEAD", "--")
+		if statErr != nil {
+			// Fallback for repositories without an initial commit (unborn HEAD).
+			statOut, _, _ = runGit(ctx, canonWT, "diff", "--stat", "--")
+		}
+
+		var diffErr error
+		diffOut, _, diffErr = runGit(ctx, canonWT, "diff", "HEAD", "--")
+		if diffErr != nil {
+			diffOut, _, _ = runGit(ctx, canonWT, "diff", "--")
+		}
 	}
 
-	if len(diffOut) > maxBytes {
-		summary.Diff = truncateUTF8(diffOut, maxBytes)
+	for _, f := range wtStatus.Files {
+		addChangedFile(f.Path)
+	}
+
+	// Collect untracked files and append bounded unified diff previews.
+	untrackedPaths := make([]string, 0, len(wtStatus.Untracked))
+	seenUntracked := make(map[string]struct{}, len(wtStatus.Untracked))
+	for _, uf := range wtStatus.Untracked {
+		p := strings.TrimSpace(uf.Path)
+		if p != "" {
+			if _, ok := seenUntracked[p]; !ok {
+				seenUntracked[p] = struct{}{}
+				untrackedPaths = append(untrackedPaths, p)
+				addChangedFile(p)
+			}
+		}
+	}
+	for _, f := range wtStatus.Files {
+		if f.Status == "?" || f.Status == "??" {
+			p := strings.TrimSpace(f.Path)
+			if p != "" {
+				if _, ok := seenUntracked[p]; !ok {
+					seenUntracked[p] = struct{}{}
+					untrackedPaths = append(untrackedPaths, p)
+				}
+			}
+		}
+	}
+
+	var statBuf strings.Builder
+	if trimmedStat := strings.TrimSpace(statOut); trimmedStat != "" {
+		statBuf.WriteString(trimmedStat)
+	}
+
+	var diffBuf strings.Builder
+	diffBuf.WriteString(diffOut)
+	truncated := len(diffOut) > maxBytes
+
+	for _, relPath := range untrackedPaths {
+		if statBuf.Len() > 0 {
+			statBuf.WriteByte('\n')
+		}
+		fmt.Fprintf(&statBuf, " %s | (untracked)", relPath)
+
+		if diffBuf.Len() > maxBytes {
+			truncated = true
+			continue
+		}
+		preview, pErr := gitops.FileDiff(ctx, canonWT, relPath, false)
+		if pErr != nil || strings.TrimSpace(preview) == "" {
+			continue
+		}
+		if diffBuf.Len() > 0 && !strings.HasSuffix(diffBuf.String(), "\n") {
+			diffBuf.WriteByte('\n')
+		}
+		diffBuf.WriteString(preview)
+	}
+
+	summary.Stat = strings.TrimSpace(statBuf.String())
+
+	combinedDiff := diffBuf.String()
+	if len(combinedDiff) > maxBytes {
+		summary.Diff = truncateUTF8(combinedDiff, maxBytes)
 		summary.Truncated = true
 	} else {
-		summary.Diff = diffOut
-		summary.Truncated = false
+		summary.Diff = combinedDiff
+		summary.Truncated = truncated
 	}
 
 	return summary, nil
 }
 
 // Remove deletes a linked Git worktree. It strictly refuses to remove the main
-// worktree or any protected Claude configuration path.
-func Remove(ctx context.Context, repoPath, wtPath string, force bool) error {
+// worktree or any protected Claude configuration path. When RemoveOptions.DeleteBranch
+// is set, it also deletes the worktree's checked-out branch (refusing to delete the main branch).
+func Remove(ctx context.Context, repoPath, wtPath string, force bool, opts ...RemoveOptions) error {
+	var opt RemoveOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+
 	trimmedWT := strings.TrimSpace(wtPath)
 	if trimmedWT == "" {
 		return errors.New("Worktree-Pfad darf nicht leer sein")
@@ -298,11 +428,23 @@ func Remove(ctx context.Context, repoPath, wtPath string, force bool) error {
 	ctx, unlock := gitops.LockRepo(ctx, repoRoot)
 	defer unlock()
 
-	// Verify against git worktree list to catch any main worktree alias or symlink.
-	if listResp, listErr := List(ctx, "", "", repoRoot); listErr == nil {
-		for _, wt := range listResp.Worktrees {
-			if wt.IsMain && canonicalPath(wt.Path) == canonWT {
-				return errors.New("Haupt-Worktree darf nicht entfernt werden")
+	// Verify against git worktree list to catch any main worktree alias or symlink
+	// and record the worktree's checked-out branch for optional deletion.
+	var targetBranch, mainBranch string
+	var targetDetached bool
+	if stdout, _, listErr := runGit(ctx, repoRoot, "worktree", "list", "--porcelain"); listErr == nil {
+		entries := parseWorktreePorcelain(stdout)
+		for i, wt := range entries {
+			wtCanon := canonicalPath(wt.Path)
+			isMain := i == 0 || wtCanon == canonRoot
+			if isMain {
+				mainBranch = wt.Branch
+				if wtCanon == canonWT {
+					return errors.New("Haupt-Worktree darf nicht entfernt werden")
+				}
+			} else if wtCanon == canonWT {
+				targetBranch = wt.Branch
+				targetDetached = wt.IsDetached
 			}
 		}
 	}
@@ -315,6 +457,106 @@ func Remove(ctx context.Context, repoPath, wtPath string, force bool) error {
 
 	if stdout, stderr, err := runGitMutating(ctx, repoRoot, args...); err != nil {
 		return fmt.Errorf("git worktree remove fehlgeschlagen: %w (%s)", err, combineOutput(stdout, stderr))
+	}
+
+	if opt.DeleteBranch && targetBranch != "" && !targetDetached && targetBranch != mainBranch {
+		delFlag := "-d"
+		if force {
+			delFlag = "-D"
+		}
+		if stdout, stderr, bErr := runGitMutating(ctx, repoRoot, "branch", delFlag, targetBranch); bErr != nil {
+			return fmt.Errorf("Worktree entfernt, aber Branch %q konnte nicht gelöscht werden: %w (%s)", targetBranch, bErr, combineOutput(stdout, stderr))
+		}
+	}
+	return nil
+}
+
+// LockWorktree prevents a linked Git worktree from being pruned or automatically moved.
+func LockWorktree(ctx context.Context, repoPath, wtPath, reason string) error {
+	trimmedWT := strings.TrimSpace(wtPath)
+	if trimmedWT == "" {
+		return errors.New("Worktree-Pfad darf nicht leer sein")
+	}
+	if strings.HasPrefix(trimmedWT, "-") {
+		return errors.New("ungültiger Worktree-Pfad: führendes '-' ist nicht erlaubt")
+	}
+	if isProtectedPath(trimmedWT) {
+		return config.ErrProtectedPath
+	}
+
+	repoRoot, err := resolveRepoRoot(ctx, repoPath)
+	if err != nil {
+		return err
+	}
+
+	canonRoot := canonicalPath(repoRoot)
+	canonWT := canonicalPath(trimmedWT)
+	if isProtectedPath(canonWT) {
+		return config.ErrProtectedPath
+	}
+	if canonWT == canonRoot {
+		return errors.New("Haupt-Worktree kann nicht gesperrt werden")
+	}
+
+	ctx, unlock := gitops.LockRepo(ctx, repoRoot)
+	defer unlock()
+
+	if isMainWorktreePath(ctx, repoRoot, canonWT) {
+		return errors.New("Haupt-Worktree kann nicht gesperrt werden")
+	}
+
+	args := []string{"worktree", "lock"}
+	cleanReason := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(reason, "\r", " "), "\n", " "))
+	if cleanReason != "" {
+		if strings.ContainsRune(cleanReason, 0) {
+			return errors.New("ungültiger Sperrgrund: enthält NUL-Zeichen")
+		}
+		args = append(args, "--reason", cleanReason)
+	}
+	args = append(args, trimmedWT)
+
+	if stdout, stderr, err := runGitMutating(ctx, repoRoot, args...); err != nil {
+		return fmt.Errorf("git worktree lock fehlgeschlagen: %w (%s)", err, combineOutput(stdout, stderr))
+	}
+	return nil
+}
+
+// UnlockWorktree removes an existing lock on a linked Git worktree.
+func UnlockWorktree(ctx context.Context, repoPath, wtPath string) error {
+	trimmedWT := strings.TrimSpace(wtPath)
+	if trimmedWT == "" {
+		return errors.New("Worktree-Pfad darf nicht leer sein")
+	}
+	if strings.HasPrefix(trimmedWT, "-") {
+		return errors.New("ungültiger Worktree-Pfad: führendes '-' ist nicht erlaubt")
+	}
+	if isProtectedPath(trimmedWT) {
+		return config.ErrProtectedPath
+	}
+
+	repoRoot, err := resolveRepoRoot(ctx, repoPath)
+	if err != nil {
+		return err
+	}
+
+	canonRoot := canonicalPath(repoRoot)
+	canonWT := canonicalPath(trimmedWT)
+	if isProtectedPath(canonWT) {
+		return config.ErrProtectedPath
+	}
+	if canonWT == canonRoot {
+		return errors.New("Haupt-Worktree kann nicht entsperrt werden")
+	}
+
+	ctx, unlock := gitops.LockRepo(ctx, repoRoot)
+	defer unlock()
+
+	if isMainWorktreePath(ctx, repoRoot, canonWT) {
+		return errors.New("Haupt-Worktree kann nicht entsperrt werden")
+	}
+
+	if stdout, stderr, err := runGitMutating(ctx, repoRoot, "worktree", "unlock", trimmedWT); err != nil {
+		return fmt.Errorf("git worktree unlock fehlgeschlagen: %w (%s)", err, combineOutput(stdout, stderr))
 	}
 	return nil
 }
@@ -335,12 +577,25 @@ func Prune(ctx context.Context, repoPath string) (string, error) {
 }
 
 // MergeIntoMain safely merges sourceBranch into the currently checked-out main
-// branch of repoPath using --no-ff. It refuses to run if repoPath has uncommitted
-// changes and automatically runs `git merge --abort` on conflicts so the main
-// repository is never left in a half-merged state.
-func MergeIntoMain(ctx context.Context, repoPath, sourceBranch string) (MergeResult, error) {
+// branch of repoPath. It refuses to run if repoPath or the source worktree has
+// uncommitted changes (unless MergeOptions.ForceDirtySource is true), supports
+// "no-ff" (default), "squash", and "ff-only" strategies, automatically cleans up
+// on conflicts so the main repository is never left half-merged, and optionally
+// removes the linked worktree and/or deletes sourceBranch after a successful merge.
+func MergeIntoMain(ctx context.Context, repoPath, sourceBranch string, opts ...MergeOptions) (MergeResult, error) {
+	var opt MergeOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+
+	strategy, err := normalizeMergeStrategy(opt.Strategy)
 	res := MergeResult{
 		SourceBranch: strings.TrimSpace(sourceBranch),
+		Strategy:     strategy,
+	}
+	if err != nil {
+		res.Message = err.Error()
+		return res, err
 	}
 
 	repoRoot, err := resolveRepoRoot(ctx, repoPath)
@@ -385,6 +640,7 @@ func MergeIntoMain(ctx context.Context, repoPath, sourceBranch string) (MergeRes
 		return res, errors.New(msg)
 	}
 
+	// Check main worktree cleanliness.
 	statusOut, statusErrOut, err := runGit(ctx, repoRoot, "status", "--porcelain")
 	if err != nil {
 		msg := fmt.Sprintf("Status des Haupt-Repositories konnte nicht geprüft werden: %s", combineOutput(statusOut, statusErrOut))
@@ -397,34 +653,150 @@ func MergeIntoMain(ctx context.Context, repoPath, sourceBranch string) (MergeRes
 		return res, errors.New(msg)
 	}
 
-	commitMsg := fmt.Sprintf("Merge worktree branch %s", validatedSource)
-	mergeOut, mergeErrOut, mergeErr := runGitMutating(ctx, repoRoot, "merge", "--no-ff", validatedSource, "-m", commitMsg)
-	combined := combineOutput(mergeOut, mergeErrOut)
-	res.Output = combined
-
-	if mergeErr != nil {
-		inProgress := false
-		if _, _, mhErr := runGit(ctx, repoRoot, "rev-parse", "-q", "--verify", "MERGE_HEAD"); mhErr == nil {
-			inProgress = true
+	// Locate any linked worktree checked out on validatedSource and reject dirty source unless forced.
+	canonRoot := canonicalPath(repoRoot)
+	sourceWTPath := ""
+	if wtListOut, _, wtErr := runGit(ctx, repoRoot, "worktree", "list", "--porcelain"); wtErr == nil {
+		for i, wt := range parseWorktreePorcelain(wtListOut) {
+			wtCanon := canonicalPath(wt.Path)
+			if i == 0 || wtCanon == canonRoot {
+				continue
+			}
+			if wt.Branch == validatedSource {
+				sourceWTPath = wtCanon
+				break
+			}
 		}
-		if inProgress || strings.Contains(strings.ToUpper(combined), "CONFLICT") {
+	}
+	if sourceWTPath != "" && !opt.ForceDirtySource {
+		if st, statErr := os.Stat(sourceWTPath); statErr == nil && st.IsDir() {
+			srcStatusOut, srcStatusErrOut, sErr := runGit(ctx, sourceWTPath, "status", "--porcelain")
+			if sErr != nil {
+				msg := fmt.Sprintf("Status des Quell-Worktrees (%s) konnte nicht geprüft werden: %s", sourceWTPath, combineOutput(srcStatusOut, srcStatusErrOut))
+				res.Message = msg
+				return res, errors.New(msg)
+			}
+			if len(splitNonEmptyLines(srcStatusOut)) > 0 {
+				msg := fmt.Sprintf("Quell-Worktree für Branch %q enthält uncommittete Änderungen — bitte zuerst committen oder ForceDirtySource aktivieren", validatedSource)
+				res.Message = msg
+				return res, errors.New(msg)
+			}
+		}
+	}
+
+	commitMsg := strings.TrimSpace(opt.CommitMessage)
+	if commitMsg == "" {
+		if strategy == "squash" {
+			commitMsg = fmt.Sprintf("Squash merge worktree branch %s", validatedSource)
+		} else {
+			commitMsg = fmt.Sprintf("Merge worktree branch %s", validatedSource)
+		}
+	}
+
+	var combined string
+	switch strategy {
+	case "no-ff":
+		mergeOut, mergeErrOut, mergeErr := runGitMutating(ctx, repoRoot, "merge", "--no-ff", validatedSource, "-m", commitMsg)
+		combined = combineOutput(mergeOut, mergeErrOut)
+		res.Output = combined
+		if mergeErr != nil {
+			inProgress := false
+			if _, _, mhErr := runGit(ctx, repoRoot, "rev-parse", "-q", "--verify", "MERGE_HEAD"); mhErr == nil {
+				inProgress = true
+			}
 			_, _, _ = runGitMutating(ctx, repoRoot, "merge", "--abort")
-			msg := fmt.Sprintf("Merge-Konflikt beim Zusammenführen von %q in %q — Merge wurde automatisch abgebrochen, Haupt-Repository bleibt sauber", validatedSource, targetBranch)
+			if inProgress || strings.Contains(strings.ToUpper(combined), "CONFLICT") {
+				msg := fmt.Sprintf("Merge-Konflikt beim Zusammenführen von %q in %q — Merge wurde automatisch abgebrochen, Haupt-Repository bleibt sauber", validatedSource, targetBranch)
+				res.Message = msg
+				return res, fmt.Errorf("%s: %s", msg, combined)
+			}
+			msg := fmt.Sprintf("Merge von %q in %q fehlgeschlagen", validatedSource, targetBranch)
 			res.Message = msg
-			return res, fmt.Errorf("%s: %s", msg, combined)
+			return res, fmt.Errorf("%s: %w (%s)", msg, mergeErr, combined)
 		}
 
-		// Best-effort abort in case git left partial merge state on another error.
-		_, _, _ = runGitMutating(ctx, repoRoot, "merge", "--abort")
-		msg := fmt.Sprintf("Merge von %q in %q fehlgeschlagen", validatedSource, targetBranch)
-		res.Message = msg
-		return res, fmt.Errorf("%s: %w (%s)", msg, mergeErr, combined)
+	case "ff-only":
+		mergeOut, mergeErrOut, mergeErr := runGitMutating(ctx, repoRoot, "merge", "--ff-only", validatedSource)
+		combined = combineOutput(mergeOut, mergeErrOut)
+		res.Output = combined
+		if mergeErr != nil {
+			_, _, _ = runGitMutating(ctx, repoRoot, "merge", "--abort")
+			msg := fmt.Sprintf("Fast-Forward-Merge von %q in %q nicht möglich", validatedSource, targetBranch)
+			res.Message = msg
+			return res, fmt.Errorf("%s: %w (%s)", msg, mergeErr, combined)
+		}
+
+	case "squash":
+		mergeOut, mergeErrOut, mergeErr := runGitMutating(ctx, repoRoot, "merge", "--squash", validatedSource)
+		combined = combineOutput(mergeOut, mergeErrOut)
+		res.Output = combined
+		if mergeErr != nil {
+			_, _, _ = runGitMutating(ctx, repoRoot, "reset", "--hard", "HEAD")
+			cleanupSquashMsg(ctx, repoRoot)
+			if strings.Contains(strings.ToUpper(combined), "CONFLICT") {
+				msg := fmt.Sprintf("Merge-Konflikt beim Squash-Merge von %q in %q — Merge wurde automatisch abgebrochen, Haupt-Repository bleibt sauber", validatedSource, targetBranch)
+				res.Message = msg
+				return res, fmt.Errorf("%s: %s", msg, combined)
+			}
+			msg := fmt.Sprintf("Squash-Merge von %q in %q fehlgeschlagen", validatedSource, targetBranch)
+			res.Message = msg
+			return res, fmt.Errorf("%s: %w (%s)", msg, mergeErr, combined)
+		}
+
+		// Commit squashed staged changes if any exist.
+		if _, _, quietErr := runGit(ctx, repoRoot, "diff", "--cached", "--quiet"); quietErr != nil {
+			cOut, cErrOut, cErr := runGitMutating(ctx, repoRoot, "commit", "-m", commitMsg)
+			commitCombined := combineOutput(cOut, cErrOut)
+			if commitCombined != "" {
+				if res.Output != "" {
+					res.Output += "\n"
+				}
+				res.Output += commitCombined
+			}
+			if cErr != nil {
+				_, _, _ = runGitMutating(ctx, repoRoot, "reset", "--hard", "HEAD")
+				cleanupSquashMsg(ctx, repoRoot)
+				msg := fmt.Sprintf("Squash-Commit für %q fehlgeschlagen", validatedSource)
+				res.Message = msg
+				return res, fmt.Errorf("%s: %w (%s)", msg, cErr, commitCombined)
+			}
+		} else {
+			cleanupSquashMsg(ctx, repoRoot)
+		}
 	}
 
 	if shaOut, _, shaErr := runGit(ctx, repoRoot, "rev-parse", "HEAD"); shaErr == nil {
 		res.CommitSHA = strings.TrimSpace(shaOut)
 	}
 	res.Merged = true
+
+	if opt.DeleteAfterMerge && sourceWTPath != "" && sourceWTPath != canonRoot && !isProtectedPath(sourceWTPath) {
+		rmArgs := []string{"worktree", "remove"}
+		if opt.ForceDirtySource {
+			rmArgs = append(rmArgs, "--force")
+		}
+		rmArgs = append(rmArgs, sourceWTPath)
+		if rmOut, rmErrOut, rmErr := runGitMutating(ctx, repoRoot, rmArgs...); rmErr != nil {
+			msg := fmt.Sprintf("Branch %q gemergt, aber Worktree %q konnte nicht entfernt werden: %s", validatedSource, sourceWTPath, combineOutput(rmOut, rmErrOut))
+			res.Message = msg
+			return res, fmt.Errorf("%s: %w", msg, rmErr)
+		}
+		res.WorktreeDeleted = true
+	}
+
+	if opt.DeleteBranch {
+		delFlag := "-d"
+		if strategy == "squash" {
+			delFlag = "-D"
+		}
+		if bOut, bErrOut, bErr := runGitMutating(ctx, repoRoot, "branch", delFlag, validatedSource); bErr != nil {
+			msg := fmt.Sprintf("Branch %q gemergt, aber Branch konnte nicht gelöscht werden: %s", validatedSource, combineOutput(bOut, bErrOut))
+			res.Message = msg
+			return res, fmt.Errorf("%s: %w", msg, bErr)
+		}
+		res.BranchDeleted = true
+	}
+
 	res.Message = fmt.Sprintf("Branch %q erfolgreich in %q gemergt", validatedSource, targetBranch)
 	return res, nil
 }
@@ -643,8 +1015,77 @@ func sanitizeSlug(raw string) (string, error) {
 	return slug, nil
 }
 
+func detectWorktreeBaseBranch(ctx context.Context, canonWT, currentBranch string) string {
+	stdout, _, err := runGit(ctx, canonWT, "worktree", "list", "--porcelain")
+	if err != nil {
+		return ""
+	}
+	entries := parseWorktreePorcelain(stdout)
+	if len(entries) == 0 {
+		return ""
+	}
+	mainWT := entries[0]
+	mainCanon := canonicalPath(mainWT.Path)
+	if mainCanon == canonWT {
+		return ""
+	}
+	mainBranch := strings.TrimSpace(mainWT.Branch)
+	if mainBranch == "" || mainBranch == strings.TrimSpace(currentBranch) {
+		return ""
+	}
+	return mainBranch
+}
+
+func isMainWorktreePath(ctx context.Context, repoRoot, canonWT string) bool {
+	canonRoot := canonicalPath(repoRoot)
+	if canonWT == canonRoot {
+		return true
+	}
+	if stdout, _, err := runGit(ctx, repoRoot, "worktree", "list", "--porcelain"); err == nil {
+		for i, wt := range parseWorktreePorcelain(stdout) {
+			wtCanon := canonicalPath(wt.Path)
+			if (i == 0 || wtCanon == canonRoot) && wtCanon == canonWT {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func normalizeMergeStrategy(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "no-ff", "merge":
+		return "no-ff", nil
+	case "squash":
+		return "squash", nil
+	case "ff-only", "ff":
+		return "ff-only", nil
+	default:
+		return "", fmt.Errorf("nicht unterstützte Merge-Strategie %q (erwartet: no-ff, squash oder ff-only)", raw)
+	}
+}
+
+func cleanupSquashMsg(ctx context.Context, repoRoot string) {
+	if pOut, _, err := runGit(ctx, repoRoot, "rev-parse", "--git-path", "SQUASH_MSG"); err == nil {
+		p := strings.TrimSpace(pOut)
+		if p != "" {
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(repoRoot, p)
+			}
+			_ = os.Remove(p)
+		}
+	}
+}
+
 func validateBranchName(branch string) (string, error) {
-	return validateGitRef(branch, "Branch-Name")
+	validated, err := validateGitRef(branch, "Branch-Name")
+	if err != nil {
+		return "", err
+	}
+	if strings.ContainsAny(validated, "~^") {
+		return "", fmt.Errorf("ungültiger Branch-Name %q: '~' und '^' sind in Branch-Namen nicht erlaubt", branch)
+	}
+	return validated, nil
 }
 
 func validateRef(ref string) (string, error) {
@@ -659,8 +1100,9 @@ func validateGitRef(ref, label string) (string, error) {
 	if isProtectedPath(trimmed) {
 		return "", config.ErrProtectedPath
 	}
-	if strings.HasPrefix(trimmed, "-") || strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, ".") {
-		return "", fmt.Errorf("ungültiger %s %q: darf nicht mit '-', '/' oder '.' beginnen", label, ref)
+	if strings.HasPrefix(trimmed, "-") || strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, ".") ||
+		strings.HasPrefix(trimmed, "~") || strings.HasPrefix(trimmed, "^") {
+		return "", fmt.Errorf("ungültiger %s %q: darf nicht mit '-', '/', '.', '~' oder '^' beginnen", label, ref)
 	}
 	if strings.HasSuffix(trimmed, "/") || strings.HasSuffix(trimmed, ".") || strings.HasSuffix(strings.ToLower(trimmed), ".lock") {
 		return "", fmt.Errorf("ungültiger %s %q: ungültige Endung", label, ref)
@@ -668,12 +1110,13 @@ func validateGitRef(ref, label string) (string, error) {
 	if strings.Contains(trimmed, "..") || strings.Contains(trimmed, "//") || strings.Contains(trimmed, "/.") || strings.Contains(trimmed, "@{") {
 		return "", fmt.Errorf("ungültiger %s %q: enthält unerlaubte Sequenz", label, ref)
 	}
-	if hasShellMeta(trimmed) {
+	if hasRefShellMeta(trimmed) {
 		return "", fmt.Errorf("ungültiger %s %q: enthält unerlaubte Zeichen", label, ref)
 	}
 
 	for _, r := range trimmed {
-		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '/' || r == '-') {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
+			r == '.' || r == '_' || r == '/' || r == '-' || r == '~' || r == '^') {
 			return "", fmt.Errorf("ungültiger %s %q: Zeichen %q ist nicht erlaubt", label, ref, r)
 		}
 	}
@@ -687,17 +1130,24 @@ func validateGitRef(ref, label string) (string, error) {
 	return trimmed, nil
 }
 
-func hasShellMeta(s string) bool {
+func hasRefShellMeta(s string) bool {
 	for _, r := range s {
 		if r < 0x20 || r == 0x7f {
 			return true
 		}
 		switch r {
-		case ';', '&', '|', '`', '$', '(', ')', '<', '>', '\\', '"', '\'', '*', '?', '[', ']', '{', '}', '!', '~', '^', ':':
+		case ';', '&', '|', '`', '$', '(', ')', '<', '>', '\\', '"', '\'', '*', '?', '[', ']', '{', '}', '!', ':':
 			return true
 		}
 	}
 	return false
+}
+
+func hasShellMeta(s string) bool {
+	if hasRefShellMeta(s) {
+		return true
+	}
+	return strings.ContainsAny(s, "~^")
 }
 
 func isProtectedPath(p string) bool {

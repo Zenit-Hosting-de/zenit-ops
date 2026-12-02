@@ -595,3 +595,246 @@ func TestImportWorkspace_PathTraversalAndProtectedClaudePathRejected(t *testing.
 		t.Errorf("persisted WorkingDir = %q, want %q", snap.Services[0].Spec.WorkingDir, validSub)
 	}
 }
+
+func TestSnapshot_LayersMetadataRoundTripDedupeSyncAndExpandedRedaction(t *testing.T) {
+	baseDir := t.TempDir()
+	dataDir := filepath.Join(baseDir, "data")
+	srcRoot := filepath.Join(baseDir, "src-ws")
+	dstRoot := filepath.Join(baseDir, "dst-ws")
+	for _, dir := range []string{
+		filepath.Join(srcRoot, "api"),
+		filepath.Join(srcRoot, "web"),
+		filepath.Join(dstRoot, "api"),
+		filepath.Join(dstRoot, "web"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+
+	cfgStore, err := config.NewStore(dataDir)
+	if err != nil {
+		t.Fatalf("config.NewStore: %v", err)
+	}
+	memStore, err := memory.NewStore(dataDir)
+	if err != nil {
+		t.Fatalf("memory.NewStore: %v", err)
+	}
+	devMgr := devstack.NewManager(dataDir, nil)
+	apiStore := apistudio.NewStore(dataDir)
+
+	srcWS := config.Workspace{
+		ID:              "ws-src",
+		Name:            "Source Solution",
+		Path:            srcRoot,
+		Group:           "Platform",
+		Description:     "Multi-repo core with " + "glpat-" + "SecretGitLabToken123456",
+		DefaultProvider: "codex",
+		Layers: []config.LayerConfig{
+			{
+				ID:               "api",
+				Name:             "Go API",
+				Role:             "backend",
+				Path:             filepath.Join(srcRoot, "api"),
+				Provider:         "codex",
+				Model:            "gpt-5",
+				Effort:           "high",
+				AutoBranchPrefix: "feat/api-",
+				PostHook:         "go test -race ./... # token " + "glpat-" + "HookSecretToken99999",
+				ContractFile:     ".agent/CONTRACTS.md",
+				Triggers:         []string{"web"},
+				UseWorktree:      true,
+			},
+			{
+				ID:           "web",
+				Name:         "Web UI",
+				Role:         "frontend",
+				Path:         filepath.Join(srcRoot, "web"),
+				Provider:     "antigravity",
+				ContractFile: ".agent/CONTRACTS.md",
+				Triggers:     []string{},
+				UseWorktree:  false,
+			},
+		},
+	}
+
+	// Pinned memory containing all newly covered secret types (split so push protection ignores synthetic fixtures)
+	slackTok := "xoxb-" + "123456789012-123456789012-AbCdEfGhIjKlMnOpQrStUvWx"
+	gitlabTok := "glpat-" + "AbCdEfGhIjKlMnOpQrSt"
+	stripeKey := "sk_live_" + "51AbCdEfGhIjKlMnOpQrStUvWx"
+	gcpKey := "AIza" + "SyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe"
+	jwtTok := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0." + "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+	dbURL := "postgres://dbadmin:SuperSecretPass123@db.prod.internal:5432/orders?sslmode=require"
+	mongoURL := "mongodb+srv://root:MongoSecret99@cluster0.example.net/prod"
+	queryURL := "https://api.example.com/v1/export?api_key=QueryApiSecret123&page=1&token=QueryTok987&password=QueryPass456"
+
+	if _, err := memStore.Create(srcWS.ID, memory.Entry{
+		Type:    memory.TypeADR,
+		Title:   "ADR-099 Secret Hygiene",
+		Content: strings.Join([]string{slackTok, gitlabTok, stripeKey, gcpKey, jwtTok, dbURL, mongoURL, queryURL}, "\n"),
+		Pinned:  true,
+		Source:  "manual",
+	}); err != nil {
+		t.Fatalf("memStore.Create: %v", err)
+	}
+
+	if _, err := apiStore.SaveRequest(srcWS.ID, apistudio.SavedRequest{
+		ID:     "req-1",
+		Name:   "Export Items",
+		Method: "GET",
+		URL:    queryURL,
+	}); err != nil {
+		t.Fatalf("apiStore.SaveRequest: %v", err)
+	}
+
+	bundle := ExportWorkspace(srcWS, "1.4.0", memStore, devMgr, apiStore)
+
+	// Verify expanded redaction on exported JSON
+	rawJSON, err := json.Marshal(bundle)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	jsonStr := string(rawJSON)
+	for _, secret := range []string{
+		"SecretGitLabToken123456",
+		"HookSecretToken99999",
+		slackTok,
+		gitlabTok,
+		stripeKey,
+		gcpKey,
+		jwtTok,
+		"dbadmin:SuperSecretPass123",
+		"root:MongoSecret99",
+		"QueryApiSecret123",
+		"QueryTok987",
+		"QueryPass456",
+	} {
+		if strings.Contains(jsonStr, secret) {
+			t.Errorf("exported bundle leaked secret %q", secret)
+		}
+	}
+	// Verify benign parts of DB URL and query URL remain intact
+	if !strings.Contains(bundle.PinnedMemory[0].Content, "postgres://[REDACTED]@db.prod.internal:5432/orders") {
+		t.Errorf("expected redacted postgres URL preserving host, got: %s", bundle.PinnedMemory[0].Content)
+	}
+	if !strings.Contains(bundle.SavedRequests[0].URL, "api_key=[REDACTED]&page=1&token=[REDACTED]&password=[REDACTED]") {
+		t.Errorf("expected query secrets redacted while preserving page=1, got: %s", bundle.SavedRequests[0].URL)
+	}
+
+	// Verify exported PortableLayer fields
+	if len(bundle.Layers) != 2 {
+		t.Fatalf("expected 2 exported layers, got %d", len(bundle.Layers))
+	}
+	if bundle.Layers[0].DefaultBranch != "feat/api-" || !strings.Contains(bundle.Layers[0].PostHook, "go test -race ./...") ||
+		bundle.Layers[0].ContractFile != ".agent/CONTRACTS.md" || len(bundle.Layers[0].Triggers) != 1 ||
+		bundle.Layers[0].Triggers[0] != "web" || !bundle.Layers[0].UseWorktree {
+		t.Errorf("unexpected exported layer[0]: %+v", bundle.Layers[0])
+	}
+
+	// Add a malicious layer to the bundle to test traversal/protected-path hardening on import
+	bundle.Layers = append(bundle.Layers, PortableLayer{
+		ID:           "evil",
+		Name:         "Evil Layer",
+		RelativePath: "../../etc",
+	})
+	// Add a duplicate saved request with a different ID and altered whitespace in name
+	bundle.SavedRequests = append(bundle.SavedRequests, apistudio.SavedRequest{
+		ID:     "req-different-id",
+		Name:   "  export   items ",
+		Method: "get",
+		URL:    bundle.SavedRequests[0].URL,
+	})
+
+	dstWS, err := cfgStore.AddWorkspace("Target Solution", dstRoot, "InitialGroup", "claude-code")
+	if err != nil {
+		t.Fatalf("AddWorkspace(dst): %v", err)
+	}
+
+	// 1. Default ImportLayers=false preserves backward compatibility (does not overwrite layers)
+	resNoLayers, err := ImportWorkspace(dstWS, ImportRequest{
+		Bundle:            bundle,
+		ImportMemory:      true,
+		ImportAPIRequests: true,
+		DryRun:            false,
+	}, cfgStore, memStore, devMgr, apiStore)
+	if err != nil {
+		t.Fatalf("ImportWorkspace(no layers) error: %v", err)
+	}
+	if resNoLayers.LayersImported != 0 {
+		t.Errorf("expected LayersImported=0 when ImportLayers=false, got %d", resNoLayers.LayersImported)
+	}
+	if resNoLayers.RequestsAdded != 1 || resNoLayers.RequestsSkipped != 1 {
+		t.Errorf("expected in-bundle SavedRequests deduplication (1 added, 1 skipped), got (%d, %d)", resNoLayers.RequestsAdded, resNoLayers.RequestsSkipped)
+	}
+	// Verify SyncToMarkdown created .agent/memory.md!
+	memMDPath := config.MemoryFilePath(dstRoot)
+	memMD, err := os.ReadFile(memMDPath)
+	if err != nil {
+		t.Fatalf("expected SyncToMarkdown to create %s: %v", memMDPath, err)
+	}
+	if !strings.Contains(string(memMD), "ADR-099 Secret Hygiene") {
+		t.Errorf(".agent/memory.md missing imported entry:\n%s", string(memMD))
+	}
+
+	// 2. Re-importing requests against existing store skips both entries
+	resReReq, err := ImportWorkspace(dstWS, ImportRequest{
+		Bundle:            bundle,
+		ImportAPIRequests: true,
+	}, cfgStore, memStore, devMgr, apiStore)
+	if err != nil {
+		t.Fatalf("ImportWorkspace(re-import requests) error: %v", err)
+	}
+	if resReReq.RequestsAdded != 0 || resReReq.RequestsSkipped != 2 {
+		t.Errorf("expected re-import to skip all 2 requests, got (%d added, %d skipped)", resReReq.RequestsAdded, resReReq.RequestsSkipped)
+	}
+	if len(apiStore.ListSaved(dstWS.ID)) != 1 {
+		t.Errorf("expected exactly 1 saved request in store, got %d", len(apiStore.ListSaved(dstWS.ID)))
+	}
+
+	// 3. Dry-run with ImportLayers=true reports 2 valid layers (evil blocked) & metadata update with ZERO side effects
+	dryRes, err := ImportWorkspace(dstWS, ImportRequest{
+		Bundle:       bundle,
+		ImportLayers: true,
+		DryRun:       true,
+	}, cfgStore, memStore, devMgr, apiStore)
+	if err != nil {
+		t.Fatalf("ImportWorkspace(dry layers) error: %v", err)
+	}
+	if dryRes.LayersImported != 2 || !dryRes.MetadataUpdated || len(dryRes.Warnings) != 1 {
+		t.Errorf("unexpected dry-run layer/meta result: %+v", dryRes)
+	}
+	wsAfterDry, _ := cfgStore.GetWorkspace(dstWS.ID)
+	if len(wsAfterDry.Layers) != 0 || wsAfterDry.Group != "InitialGroup" || wsAfterDry.DefaultProvider != "claude-code" {
+		t.Errorf("dry-run mutated workspace layers or metadata: %+v", wsAfterDry)
+	}
+
+	// 4. Real import with ImportLayers=true persists full layers + metadata
+	applyRes, err := ImportWorkspace(dstWS, ImportRequest{
+		Bundle:       bundle,
+		ImportLayers: true,
+		DryRun:       false,
+	}, cfgStore, memStore, devMgr, apiStore)
+	if err != nil {
+		t.Fatalf("ImportWorkspace(apply layers) error: %v", err)
+	}
+	if applyRes.LayersImported != 2 || !applyRes.MetadataUpdated {
+		t.Fatalf("unexpected apply layers result: %+v", applyRes)
+	}
+
+	wsAfter, ok := cfgStore.GetWorkspace(dstWS.ID)
+	if !ok {
+		t.Fatal("target workspace disappeared")
+	}
+	if wsAfter.Group != "Platform" || wsAfter.DefaultProvider != "codex" || !strings.Contains(wsAfter.Description, "[REDACTED]") {
+		t.Errorf("workspace metadata not round-tripped: group=%q prov=%q desc=%q", wsAfter.Group, wsAfter.DefaultProvider, wsAfter.Description)
+	}
+	if len(wsAfter.Layers) != 2 {
+		t.Fatalf("expected 2 persisted layers, got %d", len(wsAfter.Layers))
+	}
+	l0 := wsAfter.Layers[0]
+	if l0.ID != "api" || l0.Path != filepath.Join(dstRoot, "api") || l0.AutoBranchPrefix != "feat/api-" ||
+		!strings.Contains(l0.PostHook, "go test -race ./...") || l0.ContractFile != ".agent/CONTRACTS.md" ||
+		len(l0.Triggers) != 1 || l0.Triggers[0] != "web" || !l0.UseWorktree {
+		t.Errorf("layer[0] did not round-trip cleanly: %+v", l0)
+	}
+}

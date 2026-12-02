@@ -87,6 +87,12 @@ func (s *Service) CloneAdvanced(ctx context.Context, req gitops.AdvancedCloneReq
 		inst, hasInst = s.store.FindByHost(parsed.Host)
 	}
 
+	inst, hasInst = resolveEffectiveInstance(inst, hasInst, parsed, parseErr == nil)
+	if hasInst && parseErr == nil {
+		adjusted := ApplyInstanceBasePath(parsed, NormalizeBaseURL(inst.Provider, inst.BaseURL))
+		fullPath = adjusted.FullPath
+	}
+
 	if err := advCloneEnsureParentDir(cleanParent); err != nil {
 		return CloneResult{}, err
 	}

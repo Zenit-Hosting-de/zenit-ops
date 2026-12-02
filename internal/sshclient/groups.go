@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -58,33 +59,157 @@ var defaultBlockedSSHPatterns = []string{
 	"> /dev/sda",
 }
 
-var readOnlyDeniedTokens = []string{
-	"rm ",
-	"mv ",
-	"cp ",
-	"chmod ",
-	"chown ",
-	"apt ",
-	"apt-get ",
-	"yum ",
-	"dnf ",
-	"systemctl start",
-	"systemctl stop",
-	"systemctl restart",
-	"systemctl enable",
-	"systemctl disable",
-	"reboot",
-	"shutdown",
-	"poweroff",
-	"kill ",
-	"pkill ",
-	"tee ",
-	"sed -i",
-	" > ",
-	" >> ",
-	"useradd",
-	"userdel",
-	"passwd",
+var readOnlyDeniedCommands = map[string]bool{
+	"rm":           true,
+	"mv":           true,
+	"cp":           true,
+	"chmod":        true,
+	"chown":        true,
+	"chgrp":        true,
+	"apt":          true,
+	"apt-get":      true,
+	"yum":          true,
+	"dnf":          true,
+	"pacman":       true,
+	"apk":          true,
+	"zypper":       true,
+	"reboot":       true,
+	"shutdown":     true,
+	"poweroff":     true,
+	"halt":         true,
+	"init":         true,
+	"kill":         true,
+	"killall":      true,
+	"pkill":        true,
+	"tee":          true,
+	"useradd":      true,
+	"userdel":      true,
+	"usermod":      true,
+	"groupadd":     true,
+	"groupdel":     true,
+	"passwd":       true,
+	"chpasswd":     true,
+	"sudo":         true,
+	"su":           true,
+	"doas":         true,
+	"touch":        true,
+	"mkdir":        true,
+	"rmdir":        true,
+	"unlink":       true,
+	"truncate":     true,
+	"dd":           true,
+	"mkfs":         true,
+	"ln":           true,
+	"shred":        true,
+	"install":      true,
+	"mount":        true,
+	"umount":       true,
+	"iptables":     true,
+	"ufw":          true,
+	"firewall-cmd": true,
+}
+
+var readOnlyDeniedSubcommands = map[string]map[string]bool{
+	"systemctl": {
+		"start":             true,
+		"stop":              true,
+		"restart":           true,
+		"reload":            true,
+		"reload-or-restart": true,
+		"try-restart":       true,
+		"enable":            true,
+		"disable":           true,
+		"mask":              true,
+		"unmask":            true,
+		"daemon-reload":     true,
+		"edit":              true,
+		"set-property":      true,
+		"kill":              true,
+		"reboot":            true,
+		"poweroff":          true,
+		"halt":              true,
+	},
+	"docker": {
+		"rm":      true,
+		"rmi":     true,
+		"stop":    true,
+		"kill":    true,
+		"restart": true,
+		"pause":   true,
+		"unpause": true,
+		"create":  true,
+		"run":     true,
+		"exec":    true,
+		"start":   true,
+		"prune":   true,
+		"build":   true,
+		"push":    true,
+		"pull":    true,
+		"update":  true,
+		"rename":  true,
+		"cp":      true,
+		"commit":  true,
+	},
+	"kubectl": {
+		"delete":   true,
+		"apply":    true,
+		"create":   true,
+		"replace":  true,
+		"patch":    true,
+		"edit":     true,
+		"scale":    true,
+		"rollout":  true,
+		"drain":    true,
+		"cordon":   true,
+		"uncordon": true,
+		"taint":    true,
+		"label":    true,
+		"annotate": true,
+		"exec":     true,
+		"cp":       true,
+		"run":      true,
+		"set":      true,
+	},
+	"git": {
+		"push":        true,
+		"commit":      true,
+		"reset":       true,
+		"checkout":    true,
+		"switch":      true,
+		"clean":       true,
+		"merge":       true,
+		"rebase":      true,
+		"cherry-pick": true,
+		"revert":      true,
+		"stash":       true,
+		"rm":          true,
+		"mv":          true,
+		"add":         true,
+		"pull":        true,
+	},
+}
+
+var readOnlyDeniedDockerComposeSubcommands = map[string]bool{
+	"up":      true,
+	"down":    true,
+	"stop":    true,
+	"rm":      true,
+	"restart": true,
+	"start":   true,
+	"kill":    true,
+	"build":   true,
+	"pull":    true,
+	"push":    true,
+	"exec":    true,
+	"run":     true,
+}
+
+var readOnlyDeniedServiceActions = map[string]bool{
+	"start":        true,
+	"stop":         true,
+	"restart":      true,
+	"reload":       true,
+	"force-reload": true,
 }
 
 func (s *Store) loadGroups() error {
@@ -285,10 +410,8 @@ func CheckGroupCommandAllowed(g SSHGroup, command string) error {
 	}
 
 	if g.AccessMode != AccessReadWrite {
-		for _, tok := range readOnlyDeniedTokens {
-			if strings.Contains(lower, tok) {
-				return fmt.Errorf("SSH-Gruppe %q ist read-only — schreibender Befehl (%q) nicht erlaubt", g.Name, strings.TrimSpace(tok))
-			}
+		if denied, ok := checkReadOnlyViolation(cmd); ok {
+			return fmt.Errorf("SSH-Gruppe %q ist read-only — schreibender Befehl (%q) nicht erlaubt", g.Name, denied)
 		}
 	}
 
@@ -296,7 +419,7 @@ func CheckGroupCommandAllowed(g SSHGroup, command string) error {
 		matched := false
 		for _, prefix := range g.AllowedCommands {
 			p := strings.TrimSpace(prefix)
-			if p != "" && strings.HasPrefix(cmd, p) {
+			if p != "" && hasCommandWordBoundaryPrefix(cmd, p) {
 				matched = true
 				break
 			}
@@ -309,12 +432,226 @@ func CheckGroupCommandAllowed(g SSHGroup, command string) error {
 	return nil
 }
 
+// hasCommandWordBoundaryPrefix checks that cmd equals prefix or starts with prefix followed by whitespace,
+// preventing prefix bypasses such as allowlisting "ps" matching "psql" or "ls" matching "lsof".
+func hasCommandWordBoundaryPrefix(cmd, prefix string) bool {
+	if !strings.HasPrefix(cmd, prefix) {
+		return false
+	}
+	if len(cmd) == len(prefix) {
+		return true
+	}
+	next := cmd[len(prefix)]
+	return next == ' ' || next == '\t'
+}
+
+// checkReadOnlyViolation inspects tokenized command boundaries (unwrapping env/nohup/nice/timeout)
+// so mutating commands and subcommands are blocked without false positives on filenames or service names
+// such as `cat /etc/passwd` or `systemctl status reboot-guard`.
+func checkReadOnlyViolation(command string) (string, bool) {
+	fields := strings.Fields(strings.ToLower(strings.TrimSpace(command)))
+	if len(fields) == 0 {
+		return "", false
+	}
+
+	// Skip leading environment variable assignments (e.g. LANG=C) and command wrappers.
+	idx := 0
+	for idx < len(fields) {
+		tok := fields[idx]
+		if isEnvAssignmentToken(tok) {
+			idx++
+			continue
+		}
+		base := commandBasename(tok)
+		switch base {
+		case "env":
+			idx++
+			for idx < len(fields) && (strings.HasPrefix(fields[idx], "-") || isEnvAssignmentToken(fields[idx])) {
+				if fields[idx] == "-u" || fields[idx] == "--unset" || fields[idx] == "-c" || fields[idx] == "--chdir" {
+					idx += 2
+					continue
+				}
+				idx++
+			}
+			continue
+		case "nohup", "time", "command", "builtin":
+			idx++
+			for idx < len(fields) && strings.HasPrefix(fields[idx], "-") {
+				idx++
+			}
+			continue
+		case "nice":
+			idx++
+			for idx < len(fields) && strings.HasPrefix(fields[idx], "-") {
+				if fields[idx] == "-n" || fields[idx] == "--adjustment" {
+					idx += 2
+					continue
+				}
+				idx++
+			}
+			continue
+		case "timeout":
+			idx++
+			for idx < len(fields) && strings.HasPrefix(fields[idx], "-") {
+				if fields[idx] == "-s" || fields[idx] == "--signal" || fields[idx] == "-k" || fields[idx] == "--kill-after" {
+					idx += 2
+					continue
+				}
+				idx++
+			}
+			// Skip timeout duration positional argument.
+			if idx < len(fields) {
+				idx++
+			}
+			continue
+		}
+		break
+	}
+	if idx >= len(fields) {
+		return "", false
+	}
+
+	cmd := commandBasename(fields[idx])
+	args := fields[idx+1:]
+
+	if readOnlyDeniedCommands[cmd] {
+		return cmd, true
+	}
+
+	switch cmd {
+	case "systemctl":
+		if sub := firstSubcommand(args, map[string]bool{
+			"-h": true, "--host": true, "-m": true, "--machine": true, "-p": true, "--property": true, "-t": true, "--type": true,
+		}); sub != "" && readOnlyDeniedSubcommands["systemctl"][sub] {
+			return "systemctl " + sub, true
+		}
+	case "service":
+		// `service <name> <action>`
+		pos := positionalArgs(args, nil)
+		if len(pos) >= 2 && readOnlyDeniedServiceActions[pos[1]] {
+			return "service " + pos[1], true
+		}
+	case "docker":
+		pos := positionalArgs(args, map[string]bool{
+			"-h": true, "--host": true, "-c": true, "--context": true, "--config": true, "-l": true, "--log-level": true,
+		})
+		if len(pos) > 0 {
+			if readOnlyDeniedSubcommands["docker"][pos[0]] {
+				return "docker " + pos[0], true
+			}
+			if pos[0] == "compose" && len(pos) > 1 && readOnlyDeniedDockerComposeSubcommands[pos[1]] {
+				return "docker compose " + pos[1], true
+			}
+		}
+	case "docker-compose":
+		if sub := firstSubcommand(args, map[string]bool{
+			"-f": true, "--file": true, "-p": true, "--project-name": true, "--profile": true, "--env-file": true,
+		}); sub != "" && readOnlyDeniedDockerComposeSubcommands[sub] {
+			return "docker-compose " + sub, true
+		}
+	case "kubectl":
+		if sub := firstSubcommand(args, map[string]bool{
+			"-n": true, "--namespace": true, "--context": true, "--kubeconfig": true,
+			"--cluster": true, "--user": true, "-s": true, "--server": true,
+			"-l": true, "--selector": true, "-o": true, "--output": true,
+		}); sub != "" && readOnlyDeniedSubcommands["kubectl"][sub] {
+			return "kubectl " + sub, true
+		}
+	case "git":
+		if sub := firstSubcommand(args, map[string]bool{
+			"-c": true, "--git-dir": true, "--work-tree": true, "--namespace": true,
+		}); sub != "" && readOnlyDeniedSubcommands["git"][sub] {
+			return "git " + sub, true
+		}
+	case "sed":
+		for _, a := range args {
+			if a == "--" {
+				break
+			}
+			if a == "-i" || strings.HasPrefix(a, "-i") || a == "--in-place" || strings.HasPrefix(a, "--in-place=") {
+				return "sed -i", true
+			}
+			if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'i') {
+				return "sed -i", true
+			}
+		}
+	case "find":
+		for _, a := range args {
+			switch a {
+			case "-delete", "-exec", "-execdir", "-ok", "-okdir":
+				return "find " + a, true
+			}
+		}
+	case "crontab":
+		for _, a := range args {
+			if a == "-e" || a == "-r" || a == "-i" {
+				return "crontab " + a, true
+			}
+		}
+	}
+
+	return "", false
+}
+
+func isEnvAssignmentToken(tok string) bool {
+	eq := strings.IndexByte(tok, '=')
+	if eq <= 0 {
+		return false
+	}
+	name := tok[:eq]
+	for i, r := range name {
+		if i == 0 && !((r >= 'a' && r <= 'z') || r == '_') {
+			return false
+		}
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func commandBasename(tok string) string {
+	cleaned := strings.Trim(tok, `"'`)
+	if cleaned == "" {
+		return ""
+	}
+	return path.Base(strings.ReplaceAll(cleaned, `\`, "/"))
+}
+
+func firstSubcommand(args []string, flagsWithValue map[string]bool) string {
+	pos := positionalArgs(args, flagsWithValue)
+	if len(pos) == 0 {
+		return ""
+	}
+	return pos[0]
+}
+
+func positionalArgs(args []string, flagsWithValue map[string]bool) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			out = append(out, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			if flagsWithValue != nil && flagsWithValue[a] && !strings.Contains(a, "=") {
+				i++ // skip value arg for this flag
+			}
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
 // TestHost verifies key loading and executes `uname -a` over SSH on hostID.
 func (s *Store) TestHost(ctx context.Context, hostID string) ExecResult {
 	return s.ExecOnHost(ctx, hostID, "uname -a")
 }
 
-// ExecOnHost runs a non-interactive SSH command on a single host using key-based authentication.
+// ExecOnHost runs a non-interactive SSH command on a single host using key-based authentication
+// (with SSH_AUTH_SOCK agent fallback).
 func (s *Store) ExecOnHost(ctx context.Context, hostID, command string) ExecResult {
 	start := time.Now()
 	host, ok := s.Get(hostID)
@@ -329,37 +666,12 @@ func (s *Store) ExecOnHost(ctx context.Context, hostID, command string) ExecResu
 		Command:  command,
 	}
 
-	keyPath, _ := s.ResolveHostKeyPath(host)
-	signer, err := loadPrivateKey(keyPath)
+	client, err := s.dialHost(ctx, host)
 	if err != nil {
 		res.LatencyMs = time.Since(start).Milliseconds()
-		res.Error = fmt.Sprintf("SSH-Key konnte nicht geladen werden (%s): %v", keyPath, err)
+		res.Error = err.Error()
 		return res
 	}
-
-	sshCfg := &ssh.ClientConfig{
-		User:            host.User,
-		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		HostKeyCallback: s.hostKeyCallback(host),
-		Timeout:         10 * time.Second,
-	}
-
-	dialer := net.Dialer{Timeout: 10 * time.Second}
-	rawConn, err := dialer.DialContext(ctx, "tcp", addr)
-	if err != nil {
-		res.LatencyMs = time.Since(start).Milliseconds()
-		res.Error = fmt.Sprintf("TCP-Verbindung fehlgeschlagen: %v", err)
-		return res
-	}
-
-	c, chans, reqs, err := ssh.NewClientConn(rawConn, addr, sshCfg)
-	if err != nil {
-		_ = rawConn.Close()
-		res.LatencyMs = time.Since(start).Milliseconds()
-		res.Error = fmt.Sprintf("SSH-Handshake/Auth fehlgeschlagen: %v", err)
-		return res
-	}
-	client := ssh.NewClient(c, chans, reqs)
 	defer client.Close()
 
 	session, err := client.NewSession()
@@ -448,7 +760,8 @@ func (s *Store) ExecOnGroup(ctx context.Context, groupID, hostID, command string
 }
 
 // RenderAgentSSHContext renders a concise, safe prompt block listing ONLY the SSH groups & hosts
-// explicitly granted to an agent (never exposing private key contents).
+// explicitly granted to an agent, directing execution strictly through Zenit Ops's policy-enforced
+// /ssh-exec API / MCP interface without ever exposing private key paths or raw ssh bypass commands.
 func (s *Store) RenderAgentSSHContext(groupIDs []string, workspaceID, layerID string) string {
 	if len(groupIDs) == 0 {
 		return ""
@@ -462,10 +775,12 @@ func (s *Store) RenderAgentSSHContext(groupIDs []string, workspaceID, layerID st
 			continue
 		}
 		if !matchedAny {
-			sb.WriteString("## Freigegebene SSH-Gruppen & Server-Zugriff (Key-only)\n")
-			sb.WriteString("Du hast ausschließlich Zugriff auf folgende freigegebene SSH-Gruppen. Beachte strikt den Zugriffsmodus (`read-only` vs. `read-write`) und speichere niemals Passwörter.\n")
+			sb.WriteString("## Freigegebene SSH-Gruppen & Server-Zugriff (Policy-geprüft via Zenit Ops)\n")
+			sb.WriteString("Du hast ausschließlich Zugriff auf folgende freigegebene SSH-Gruppen. Führe Remote-Befehle AUSSCHLIESSLICH über die Policy-geprüfte Zenit-Ops `/ssh-exec` API bzw. die Zenit-Ops MCP-Tools aus — führe niemals direkt lokale `ssh`-Befehle aus und speichere niemals Passwörter oder Schlüssel.\n")
 			if workspaceID != "" && layerID != "" {
 				fmt.Fprintf(&sb, "- Zenit-Ops Audit-Endpunkt: `POST /api/workspaces/%s/layers/%s/ssh-exec` (`{\"groupId\":\"...\",\"hostId\":\"(optional)\",\"command\":\"...\"}`)\n", workspaceID, layerID)
+			} else {
+				sb.WriteString("- Zenit-Ops Audit-Endpunkt: `POST /api/ssh/groups/{groupId}/exec` oder das Zenit-Ops MCP-Tool für SSH-Ausführung (`/ssh-exec`)\n")
 			}
 			matchedAny = true
 		}
@@ -489,9 +804,9 @@ func (s *Store) RenderAgentSSHContext(groupIDs []string, workspaceID, layerID st
 			if !exists {
 				continue
 			}
-			keyPath, keyLabel := s.ResolveHostKeyPath(h)
-			fmt.Fprintf(&sb, "- Host `%s` (`%s`): `%s@%s:%d` | Key: `%s` | Direktbefehl: `ssh -i %q -o BatchMode=yes -o StrictHostKeyChecking=accept-new -p %d %s@%s \"<cmd>\"`\n",
-				h.Name, h.ID, h.User, h.Host, h.Port, keyLabel, keyPath, h.Port, h.User, h.Host)
+			_, keyLabel := s.ResolveHostKeyPath(h)
+			fmt.Fprintf(&sb, "- Host `%s` (`%s`): `%s@%s:%d` | Key: `%s` | Ausführung: ausschließlich über Zenit-Ops `/ssh-exec` API/MCP (`groupId`: `%s`, `hostId`: `%s`)\n",
+				h.Name, h.ID, h.User, h.Host, h.Port, keyLabel, g.ID, h.ID)
 		}
 	}
 

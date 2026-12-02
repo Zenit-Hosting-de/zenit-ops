@@ -543,6 +543,79 @@ model = "o4-mini"
 	}
 }
 
+func TestMCPWriterCodexTOMLNoDuplicateExternalTables(t *testing.T) {
+	wsDir := t.TempDir()
+	homeDir := t.TempDir()
+
+	codexPath := filepath.Join(homeDir, ".codex", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(codexPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	existingTOML := `model = "o3"
+
+[mcp_servers.github] # user-configured github server
+command = "/usr/local/bin/custom-github-mcp"
+args = ["--stdio"]
+
+[mcp_servers."zenit.docs"]
+url = "https://custom.internal/mcp"
+
+[mcp_servers]
+inline-srv = { command = "my-inline-mcp" }
+`
+	if err := os.WriteFile(codexPath, []byte(existingTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mcps := []MCPServerSpec{
+		{ID: "github", Transport: "stdio", Command: "npx", Args: []string{"-y", "@modelcontextprotocol/server-github"}},
+		{ID: "zenit.docs", Transport: "http", URL: "https://docs.zenit-hosting.de/mcp"},
+		{ID: "inline-srv", Transport: "stdio", Command: "npx", Args: []string{"-y", "inline-srv"}},
+		{ID: "context7", Transport: "stdio", Command: "npx", Args: []string{"-y", "@upstash/context7-mcp"}},
+	}
+
+	if _, _, err := WriteMCPConfigs(wsDir, homeDir, []string{"codex"}, mcps, false); err != nil {
+		t.Fatalf("first WriteMCPConfigs(codex) failed: %v", err)
+	}
+	raw1, err := os.ReadFile(codexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got1 := string(raw1)
+
+	// External sections must never be duplicated in the Zenit Ops managed block.
+	if c := strings.Count(got1, "[mcp_servers.github]"); c != 1 {
+		t.Errorf("expected exactly 1 [mcp_servers.github] header, got %d:\n%s", c, got1)
+	}
+	if c := strings.Count(got1, `[mcp_servers."zenit.docs"]`); c != 1 {
+		t.Errorf("expected exactly 1 [mcp_servers.\"zenit.docs\"] header, got %d:\n%s", c, got1)
+	}
+	if strings.Contains(got1, "[mcp_servers.inline-srv]") {
+		t.Errorf("did not expect duplicate [mcp_servers.inline-srv] when defined under [mcp_servers]:\n%s", got1)
+	}
+	// Non-conflicting server must still be written inside the managed block.
+	if c := strings.Count(got1, "[mcp_servers.context7]"); c != 1 {
+		t.Errorf("expected 1 [mcp_servers.context7] header, got %d:\n%s", c, got1)
+	}
+	// User's original custom command must remain intact.
+	if !strings.Contains(got1, `command = "/usr/local/bin/custom-github-mcp"`) {
+		t.Errorf("user custom github command was lost:\n%s", got1)
+	}
+
+	// Second run must be 100% idempotent.
+	if _, _, err := WriteMCPConfigs(wsDir, homeDir, []string{"codex"}, mcps, false); err != nil {
+		t.Fatalf("second WriteMCPConfigs(codex) failed: %v", err)
+	}
+	raw2, err := os.ReadFile(codexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw2) != got1 {
+		t.Errorf("Codex merge with external conflicts not idempotent:\n--- 1 ---\n%s\n--- 2 ---\n%s", got1, string(raw2))
+	}
+}
+
 func TestMCPWriterDryRunWritesZeroFiles(t *testing.T) {
 	wsDir := t.TempDir()
 	homeDir := t.TempDir()

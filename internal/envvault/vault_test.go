@@ -2,6 +2,7 @@ package envvault
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -716,4 +717,291 @@ func sliceContains(slice []string, target string) bool {
 		}
 	}
 	return false
+}
+
+func TestSetVariableRefusesGitTrackedEnv(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not available")
+	}
+
+	repo := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+
+	runGit("init")
+	envPath := filepath.Join(repo, ".env")
+	initial := "EXISTING=1\n"
+	writeTestFile(t, envPath, initial)
+	runGit("add", "-f", ".env")
+
+	err := SetVariable(repo, SetVarRequest{
+		TargetFile: ".env",
+		Key:        "API_SECRET",
+		Value:      "should_never_be_written",
+	})
+	if err == nil {
+		t.Fatal("expected SetVariable to refuse writing into Git-tracked .env")
+	}
+	if !strings.Contains(err.Error(), "git rm --cached") {
+		t.Errorf("expected actionable git rm --cached guidance in error, got: %v", err)
+	}
+
+	after, readErr := os.ReadFile(envPath)
+	if readErr != nil {
+		t.Fatalf("read .env: %v", readErr)
+	}
+	if string(after) != initial {
+		t.Errorf(".env was modified despite refusal:\n%s", string(after))
+	}
+}
+
+func TestMultilineEnvParsingUpsertAndDeleteVariable(t *testing.T) {
+	repo := t.TempDir()
+	envPath := filepath.Join(repo, ".env")
+	initialPEM := "-----BEGIN TEST KEY-----\nOLD_LINE_ONE\nOLD_LINE_TWO\n-----END TEST KEY-----"
+	raw := "# Header comment\nPRIVATE_KEY=\"" + initialPEM + "\"\nPORT=3000\n"
+	if err := os.WriteFile(envPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	parsed := parseEnvBytes([]byte(raw))
+	byKey := map[string]string{}
+	for _, p := range parsed {
+		byKey[p.key] = p.value
+	}
+	if byKey["PRIVATE_KEY"] != initialPEM {
+		t.Fatalf("multiline parse mismatch:\ngot:  %q\nwant: %q", byKey["PRIVATE_KEY"], initialPEM)
+	}
+	if byKey["PORT"] != "3000" {
+		t.Fatalf("PORT mismatch: %q", byKey["PORT"])
+	}
+
+	// Upsert multiline value with new multiline value: old body lines must disappear completely
+	newPEM := "-----BEGIN TEST KEY-----\nNEW_LINE_ALPHA\n-----END TEST KEY-----"
+	if err := SetVariable(repo, SetVarRequest{
+		TargetFile: ".env",
+		Key:        "PRIVATE_KEY",
+		Value:      newPEM,
+	}); err != nil {
+		t.Fatalf("SetVariable multiline update failed: %v", err)
+	}
+
+	updatedRaw, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(updatedRaw), "OLD_LINE_ONE") || strings.Contains(string(updatedRaw), "OLD_LINE_TWO") {
+		t.Fatalf("orphan multiline lines remained after upsert:\n%s", string(updatedRaw))
+	}
+	reParsed := parseEnvBytes(updatedRaw)
+	reMap := map[string]string{}
+	for _, p := range reParsed {
+		reMap[p.key] = p.value
+	}
+	if reMap["PRIVATE_KEY"] != newPEM || reMap["PORT"] != "3000" {
+		t.Fatalf("round-trip after multiline upsert failed: %+v", reMap)
+	}
+
+	// DeleteVariable removes entire multiline block cleanly while keeping PORT and comment
+	if err := DeleteVariable(repo, ".env", "PRIVATE_KEY"); err != nil {
+		t.Fatalf("DeleteVariable failed: %v", err)
+	}
+	afterDel, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(afterDel), "PRIVATE_KEY") || strings.Contains(string(afterDel), "NEW_LINE_ALPHA") {
+		t.Fatalf("deleted multiline key remained in .env:\n%s", string(afterDel))
+	}
+	if !strings.Contains(string(afterDel), "# Header comment") || !strings.Contains(string(afterDel), "PORT=3000") {
+		t.Fatalf("unrelated content lost after DeleteVariable:\n%s", string(afterDel))
+	}
+	if err := DeleteVariable(repo, ".env", "NONEXISTENT"); err == nil {
+		t.Error("expected DeleteVariable on nonexistent key to return error")
+	}
+}
+
+func TestEnvFilePrecedenceAndPerFileMaskedValues(t *testing.T) {
+	repo := t.TempDir()
+	writeTestFile(t, filepath.Join(repo, ".gitignore"), ".env\n.env.local\n.env.production\n")
+	writeTestFile(t, filepath.Join(repo, ".env.example"), "APP_ENV=\nAPI_SECRET=\n")
+
+	rawEnvSecret := "env_secret_value_111111"
+	rawLocalSecret := "local_secret_value_222222"
+	rawProdSecret := "prod_secret_value_333333"
+
+	writeTestFile(t, filepath.Join(repo, ".env"), "APP_ENV=development\nAPI_SECRET="+rawEnvSecret+"\n")
+	writeTestFile(t, filepath.Join(repo, ".env.local"), "APP_ENV=local-override\nAPI_SECRET="+rawLocalSecret+"\n")
+	writeTestFile(t, filepath.Join(repo, ".env.production"), "APP_ENV=production\nAPI_SECRET="+rawProdSecret+"\n")
+
+	report := ScanWorkspace(config.Workspace{ID: "ws-prio", Path: repo}, nil)
+
+	byKey := map[string]EnvVarEntry{}
+	for _, v := range report.Variables {
+		byKey[v.Key] = v
+	}
+
+	// .env.local must win over .env and .env.production (not clobbered alphabetically by .env.production)
+	appEnv := byKey["APP_ENV"]
+	if appEnv.MaskedValue != "local-override" {
+		t.Errorf("APP_ENV MaskedValue = %q, want local-override (FileValues=%+v)", appEnv.MaskedValue, appEnv.FileValues)
+	}
+	if appEnv.FileValues[".env"] != "development" ||
+		appEnv.FileValues[".env.local"] != "local-override" ||
+		appEnv.FileValues[".env.production"] != "production" {
+		t.Errorf("expected per-file values preserved in FileValues, got %+v", appEnv.FileValues)
+	}
+
+	// All per-file secret values MUST be masked and NEVER leak raw values in JSON
+	apiSecret := byKey["API_SECRET"]
+	if len(apiSecret.FileValues) != 3 {
+		t.Errorf("expected 3 per-file masked entries for API_SECRET, got %+v", apiSecret.FileValues)
+	}
+	rawJSON, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{rawEnvSecret, rawLocalSecret, rawProdSecret} {
+		if strings.Contains(string(rawJSON), raw) {
+			t.Errorf("raw secret %q leaked into VaultReport JSON", raw)
+		}
+	}
+}
+
+func TestSyncToExampleNeverLeaksSecrets(t *testing.T) {
+	repo := t.TempDir()
+	rawSecret := "ultra_secret_db_password_999"
+	writeTestFile(t, filepath.Join(repo, ".env.example"), "# Existing template\nPORT=3000\n")
+	writeTestFile(t, filepath.Join(repo, ".env"), "PORT=8080\nDB_PASSWORD="+rawSecret+"\nFEATURE_X=true\n")
+
+	res, err := SyncToExample(repo)
+	if err != nil {
+		t.Fatalf("SyncToExample failed: %v", err)
+	}
+	if res.TargetFile != ".env.example" {
+		t.Errorf("TargetFile = %q, want .env.example", res.TargetFile)
+	}
+	if !sliceContains(res.AddedKeys, "DB_PASSWORD") || !sliceContains(res.AddedKeys, "FEATURE_X") {
+		t.Errorf("expected DB_PASSWORD and FEATURE_X added, got %v", res.AddedKeys)
+	}
+	if !sliceContains(res.SkippedKeys, "PORT") {
+		t.Errorf("expected PORT skipped, got %v", res.SkippedKeys)
+	}
+
+	exampleData, err := os.ReadFile(filepath.Join(repo, ".env.example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(exampleData)
+	if strings.Contains(content, rawSecret) || strings.Contains(content, "FEATURE_X=true") {
+		t.Fatalf("SyncToExample leaked real values into .env.example:\n%s", content)
+	}
+	if !strings.Contains(content, "DB_PASSWORD=\n") || !strings.Contains(content, "FEATURE_X=\n") {
+		t.Fatalf("expected empty placeholders in .env.example:\n%s", content)
+	}
+
+	// Idempotent second run
+	res2, err := SyncToExample(repo)
+	if err != nil {
+		t.Fatalf("second SyncToExample failed: %v", err)
+	}
+	if len(res2.AddedKeys) != 0 {
+		t.Errorf("expected 0 added keys on second SyncToExample, got %v", res2.AddedKeys)
+	}
+}
+
+func TestExpandedSecretLeakRulesAndScanTruncated(t *testing.T) {
+	repo := t.TempDir()
+	writeTestFile(t, filepath.Join(repo, ".gitignore"), ".env\n")
+
+	synGitLab := "glpat-" + "AbCdEfGhIj0123456789"
+	synStripeSK := "sk_live_" + "0123456789abcdefghijklmnop"
+	synStripeRK := "rk_live_" + "0123456789abcdefghijklmnop"
+	synGCP := "AIza" + "SyDaBcDeFgHiJkLmNoPqRsTuVwXyZ012345"
+	synJWT := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0." + "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+	synPG := "postgres://admin:" + "MySuperPass42" + "@db.example.com:5432/prod"
+	synRedis := "redis://:" + "RedisSecret99" + "@cache.internal:6379/0"
+
+	writeTestFile(t, filepath.Join(repo, "leaks.ts"), strings.Join([]string{
+		`const gl = "` + synGitLab + `";`,
+		`const st1 = "` + synStripeSK + `";`,
+		`const st2 = "` + synStripeRK + `";`,
+		`const gcp = "` + synGCP + `";`,
+		`const jwt = "` + synJWT + `";`,
+		`const pg = "` + synPG + `";`,
+		`const rd = "` + synRedis + `";`,
+		// Placeholder DB URI MUST NOT be flagged
+		`const okPg = "postgres://admin:${DB_PASS}@localhost:5432/dev";`,
+	}, "\n")+"\n")
+
+	report := ScanWorkspace(config.Workspace{ID: "ws-rules", Path: repo}, nil)
+
+	rulesFound := map[string]SecretFinding{}
+	for _, f := range report.SecretFindings {
+		rulesFound[f.Rule] = f
+		for _, raw := range []string{synGitLab, synStripeSK, synStripeRK, synGCP, synJWT, "MySuperPass42", "RedisSecret99"} {
+			if strings.Contains(f.Snippet, raw) {
+				t.Errorf("snippet leaked raw secret %q in finding %+v", raw, f)
+			}
+		}
+	}
+
+	for _, wantRule := range []string{"gitlab_pat", "stripe_live_key", "gcp_api_key", "jwt_token", "database_uri_credentials"} {
+		if _, ok := rulesFound[wantRule]; !ok {
+			t.Errorf("expected leak rule %q to trigger (found: %+v)", wantRule, report.SecretFindings)
+		}
+	}
+	if rulesFound["jwt_token"].Severity != "medium" {
+		t.Errorf("expected jwt_token severity=medium, got %q", rulesFound["jwt_token"].Severity)
+	}
+	// Ensure placeholder line 8 did NOT trigger database_uri_credentials
+	for _, f := range report.SecretFindings {
+		if f.Line == 8 {
+			t.Errorf("placeholder DB URI on line 8 should not be flagged: %+v", f)
+		}
+	}
+
+	// Verify ScanTruncated flag when hitting scanFileLimit
+	origLimit := scanFileLimit
+	scanFileLimit = 4
+	t.Cleanup(func() { scanFileLimit = origLimit })
+
+	truncRepo := t.TempDir()
+	writeTestFile(t, filepath.Join(truncRepo, ".gitignore"), ".env\n")
+	for i := 0; i < 8; i++ {
+		writeTestFile(t, filepath.Join(truncRepo, fmt.Sprintf("file_%02d.txt", i)), "hello world\n")
+	}
+	truncReport := ScanWorkspace(config.Workspace{ID: "ws-trunc", Path: truncRepo}, nil)
+	if !truncReport.ScanTruncated {
+		t.Errorf("expected ScanTruncated == true when repo exceeds scanFileLimit")
+	}
+}
+
+func TestSyncMissingRecognizesTemplateAndDist(t *testing.T) {
+	repo := t.TempDir()
+	writeTestFile(t, filepath.Join(repo, ".env.template"), "TMPL_HOST=127.0.0.1\nTMPL_API_SECRET=changeme\n")
+	writeTestFile(t, filepath.Join(repo, ".env.dist"), "DIST_PORT=9090\n")
+
+	res, err := SyncMissing(repo, nil, SyncRequest{EnsureGitIgnore: true})
+	if err != nil {
+		t.Fatalf("SyncMissing failed: %v", err)
+	}
+	for _, k := range []string{"TMPL_HOST", "TMPL_API_SECRET", "DIST_PORT"} {
+		if !sliceContains(res.AddedKeys, k) {
+			t.Errorf("expected %q added from .env.template/.env.dist, got %v", k, res.AddedKeys)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(repo, ".env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	if !strings.Contains(s, "TMPL_HOST=127.0.0.1\n") || !strings.Contains(s, "TMPL_API_SECRET=\n") || !strings.Contains(s, "DIST_PORT=9090\n") {
+		t.Errorf("unexpected synced .env content:\n%s", s)
+	}
 }

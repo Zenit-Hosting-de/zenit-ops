@@ -137,8 +137,14 @@ func EnsureWorktree(ctx context.Context, repoPath, worktreeBaseDir, branchPrefix
 	defer unlock()
 
 	// If worktree already exists from an earlier step/retry in the same run, reuse it cleanly
+	// ONLY after verifying its --git-common-dir matches repoRoot (never reuse another repo's worktree).
 	if info, statErr := os.Stat(wtRoot); statErr == nil && info.IsDir() {
 		if _, gErr := runGit(ctx, wtRoot, "rev-parse", "--is-inside-work-tree"); gErr == nil {
+			repoCommon := probeGitCommonDir(ctx, repoRoot)
+			wtCommon := probeGitCommonDir(ctx, wtRoot)
+			if repoCommon == "" || wtCommon == "" || repoCommon != wtCommon {
+				return res, fmt.Errorf("existing worktree directory %q belongs to a different git repository", wtRoot)
+			}
 			linkWorktreeDependencies(ctx, repoRoot, wtRoot)
 			res.Reused = true
 			res.Message = fmt.Sprintf("Isolierten Worktree wiederverwendet: %s (Branch %s)", wtRoot, targetBranch)

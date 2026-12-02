@@ -157,9 +157,10 @@ func UnstageFiles(ctx context.Context, repoPath string, paths []string, all bool
 	return ActionResult{Action: "unstage", Success: true, Output: strings.TrimSpace(out)}, nil
 }
 
-// DiscardFiles reverts tracked worktree modifications and safely removes untracked files.
-// When paths is empty, tracked changes are discarded and untracked files are cleaned only if includeUntracked is true.
-// When paths are explicitly listed, tracked paths are restored via git checkout and untracked paths are removed safely.
+// DiscardFiles reverts tracked worktree modifications, discards newly staged and conflicted files,
+// and safely removes untracked files.
+// When paths is empty, tracked/staged/conflicted changes are discarded and untracked files are cleaned only if includeUntracked is true.
+// When paths are explicitly listed, each path is handled according to whether it is conflicted, newly staged, tracked, or untracked.
 func DiscardFiles(ctx context.Context, repoPath string, paths []string, includeUntracked bool) (ActionResult, error) {
 	if strings.TrimSpace(repoPath) == "" {
 		err := errors.New("repository path is required")
@@ -171,13 +172,41 @@ func DiscardFiles(ctx context.Context, repoPath string, paths []string, includeU
 
 	var outputs []string
 	if len(paths) == 0 {
-		if chgHasHead(ctx, repoPath) || chgHasIndexedFiles(ctx, repoPath) {
-			out, err := runGitMutating(ctx, repoPath, "checkout", "--", ".")
+		if chgHasHead(ctx, repoPath) {
+			// Remove newly staged (added in index, absent from HEAD) and conflicted paths absent from HEAD.
+			toRemove := chgCollectIndexOnlyPaths(ctx, repoPath)
+			if len(toRemove) > 0 {
+				rmArgs := append([]string{"rm", "-f", "--ignore-unmatch", "--"}, toRemove...)
+				out, err := runGitMutating(ctx, repoPath, rmArgs...)
+				if err != nil {
+					return ActionResult{Action: "discard", Success: false, Output: out}, err
+				}
+				if trimmed := strings.TrimSpace(out); trimmed != "" {
+					outputs = append(outputs, trimmed)
+				}
+			}
+			// Restore all HEAD-tracked and conflicted files cleanly without deleting MERGE_HEAD.
+			out, err := runGitMutating(ctx, repoPath, "checkout", "-f", "HEAD", "--", ".")
 			if err != nil {
 				return ActionResult{Action: "discard", Success: false, Output: out}, err
 			}
 			if trimmed := strings.TrimSpace(out); trimmed != "" {
 				outputs = append(outputs, trimmed)
+			}
+		} else if chgHasIndexedFiles(ctx, repoPath) {
+			// Unborn HEAD: unstage all indexed files and remove them from the working tree.
+			indexedRaw, _ := runGit(ctx, repoPath, "ls-files", "-z")
+			if out, err := runGitMutating(ctx, repoPath, "rm", "--cached", "-r", "-f", "--ignore-unmatch", "--", "."); err != nil {
+				return ActionResult{Action: "discard", Success: false, Output: out}, err
+			}
+			for _, rel := range strings.Split(indexedRaw, "\x00") {
+				if rel == "" {
+					continue
+				}
+				if _, absPath, pErr := chgSafeAbsPath(repoPath, rel); pErr == nil {
+					_ = chgRemovePath(absPath)
+					outputs = append(outputs, "removed "+rel)
+				}
 			}
 		}
 		if includeUntracked {
@@ -206,8 +235,54 @@ func DiscardFiles(ctx context.Context, repoPath string, paths []string, includeU
 	}
 
 	for _, t := range targets {
+		if chgIsConflicted(ctx, repoPath, t.rel) {
+			if chgInHead(ctx, repoPath, t.rel) {
+				out, err := runGitMutating(ctx, repoPath, "checkout", "-f", "HEAD", "--", t.rel)
+				if err != nil {
+					return ActionResult{Action: "discard", Success: false, Output: out}, err
+				}
+				if trimmed := strings.TrimSpace(out); trimmed != "" {
+					outputs = append(outputs, trimmed)
+				}
+			} else {
+				out, err := runGitMutating(ctx, repoPath, "rm", "-f", "--ignore-unmatch", "--", t.rel)
+				if err != nil {
+					return ActionResult{Action: "discard", Success: false, Output: out}, err
+				}
+				_ = chgRemovePath(t.abs)
+				if trimmed := strings.TrimSpace(out); trimmed != "" {
+					outputs = append(outputs, trimmed)
+				} else {
+					outputs = append(outputs, "removed "+t.rel)
+				}
+			}
+			continue
+		}
+
 		if chgIsTracked(ctx, repoPath, t.rel) {
-			out, err := runGitMutating(ctx, repoPath, "checkout", "--", t.rel)
+			if !chgInHead(ctx, repoPath, t.rel) {
+				// Newly staged file (in index but absent from HEAD / unborn HEAD): unstage and remove from disk.
+				out, err := runGitMutating(ctx, repoPath, "rm", "--cached", "-f", "--ignore-unmatch", "--", t.rel)
+				if err != nil {
+					return ActionResult{Action: "discard", Success: false, Output: out}, err
+				}
+				if rmErr := chgRemovePath(t.abs); rmErr != nil && !os.IsNotExist(rmErr) {
+					return ActionResult{Action: "discard", Success: false, Output: rmErr.Error()}, fmt.Errorf("remove newly staged %q: %w", t.rel, rmErr)
+				}
+				if trimmed := strings.TrimSpace(out); trimmed != "" {
+					outputs = append(outputs, trimmed)
+				} else {
+					outputs = append(outputs, "removed "+t.rel)
+				}
+				continue
+			}
+
+			// File exists in HEAD: discard unstaged diff if present, otherwise discard staged diff against HEAD.
+			args := []string{"checkout", "--", t.rel}
+			if _, diffErr := runGit(ctx, repoPath, "diff", "--quiet", "--", t.rel); diffErr == nil {
+				args = []string{"checkout", "HEAD", "--", t.rel}
+			}
+			out, err := runGitMutating(ctx, repoPath, args...)
 			if err != nil {
 				return ActionResult{Action: "discard", Success: false, Output: out}, err
 			}
@@ -218,23 +293,60 @@ func DiscardFiles(ctx context.Context, repoPath string, paths []string, includeU
 		}
 
 		// Untracked file/directory listed explicitly: remove safely inside repoPath.
-		info, err := os.Lstat(t.abs)
-		if err != nil {
+		if err := chgRemovePath(t.abs); err != nil {
 			return ActionResult{Action: "discard", Success: false, Output: err.Error()}, fmt.Errorf("discard untracked %q: %w", t.rel, err)
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			if err := os.Remove(t.abs); err != nil {
-				return ActionResult{Action: "discard", Success: false, Output: err.Error()}, fmt.Errorf("remove untracked file %q: %w", t.rel, err)
-			}
-		} else {
-			if err := os.RemoveAll(t.abs); err != nil {
-				return ActionResult{Action: "discard", Success: false, Output: err.Error()}, fmt.Errorf("remove untracked dir %q: %w", t.rel, err)
-			}
 		}
 		outputs = append(outputs, "removed "+t.rel)
 	}
 
 	return ActionResult{Action: "discard", Success: true, Output: strings.Join(outputs, "\n")}, nil
+}
+
+// ApplyPatchToIndex stages (reverse=false) or unstages (reverse=true) a unified diff hunk
+// directly against the Git index using `git apply --cached --unidiff-zero` via stdin.
+func ApplyPatchToIndex(ctx context.Context, dir, patch string, reverse bool) error {
+	cleanDir := strings.TrimSpace(dir)
+	if cleanDir == "" {
+		return errors.New("repository path is required")
+	}
+	normalized, err := chgNormalizePatch(patch)
+	if err != nil {
+		return err
+	}
+
+	args := []string{"apply", "--cached", "--unidiff-zero"}
+	if reverse {
+		args = append(args, "--reverse")
+	}
+
+	_, err = RunGit(ctx, RunOptions{
+		Dir:      cleanDir,
+		Timeout:  DefaultGitTimeout,
+		Stdin:    strings.NewReader(normalized),
+		Mutating: true,
+	}, args...)
+	return err
+}
+
+// DiscardPatch reverts a unified diff hunk directly from the working tree
+// using `git apply --reverse --unidiff-zero` via stdin.
+func DiscardPatch(ctx context.Context, dir, patch string) error {
+	cleanDir := strings.TrimSpace(dir)
+	if cleanDir == "" {
+		return errors.New("repository path is required")
+	}
+	normalized, err := chgNormalizePatch(patch)
+	if err != nil {
+		return err
+	}
+
+	_, err = RunGit(ctx, RunOptions{
+		Dir:      cleanDir,
+		Timeout:  DefaultGitTimeout,
+		Stdin:    strings.NewReader(normalized),
+		Mutating: true,
+	}, "apply", "--reverse", "--unidiff-zero")
+	return err
 }
 
 // FileDiff returns the unified diff for a single file (staged or unstaged).
@@ -326,9 +438,120 @@ func Commit(ctx context.Context, repoPath string, req CommitRequest) (CommitResu
 	return res, nil
 }
 
+// GetConflictDetails extracts 3-way merge inputs (:1: base, :2: ours, :3: theirs),
+// current working-tree file content, and in-progress operation metadata (noting rebase ours/theirs inversion).
+func GetConflictDetails(ctx context.Context, dir, relPath string) (ConflictDetail, error) {
+	cleanRel, absPath, err := chgSafeAbsPath(dir, relPath)
+	if err != nil {
+		return ConflictDetail{}, err
+	}
+
+	op := chgDetectInProgressOp(ctx, dir)
+	detail := ConflictDetail{
+		Path:              cleanRel,
+		InProgressOp:      op,
+		OursTheirsSwapped: op == "rebase",
+		OursLabel:         "Ours (HEAD / :2:)",
+		TheirsLabel:       "Theirs (incoming / :3:)",
+	}
+	if detail.OursTheirsSwapped {
+		detail.OursLabel = "Upstream (rebase target / :2:)"
+		detail.TheirsLabel = "Your Commit (replayed / :3:)"
+	}
+
+	if baseRes, bErr := RunGit(ctx, RunOptions{Dir: dir, Timeout: DefaultGitTimeout}, "show", ":1:"+cleanRel); bErr == nil {
+		detail.Base = baseRes.Stdout
+		detail.HasBase = true
+	}
+	if oursRes, oErr := RunGit(ctx, RunOptions{Dir: dir, Timeout: DefaultGitTimeout}, "show", ":2:"+cleanRel); oErr == nil {
+		detail.Ours = oursRes.Stdout
+		detail.HasOurs = true
+	}
+	if theirsRes, tErr := RunGit(ctx, RunOptions{Dir: dir, Timeout: DefaultGitTimeout}, "show", ":3:"+cleanRel); tErr == nil {
+		detail.Theirs = theirsRes.Stdout
+		detail.HasTheirs = true
+	}
+
+	if info, statErr := os.Lstat(absPath); statErr == nil && !info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+		if f, oErr := os.Open(absPath); oErr == nil {
+			raw, rErr := io.ReadAll(io.LimitReader(f, DefaultMaxGitOutputBytes))
+			_ = f.Close()
+			if rErr == nil {
+				detail.Working = string(raw)
+			}
+		}
+	}
+
+	switch {
+	case detail.HasOurs && detail.HasTheirs:
+		if detail.HasBase {
+			detail.ConflictType = "modify/modify"
+		} else {
+			detail.ConflictType = "add/add"
+		}
+	case detail.HasOurs && !detail.HasTheirs:
+		detail.ConflictType = "modify/delete"
+	case !detail.HasOurs && detail.HasTheirs:
+		detail.ConflictType = "delete/modify"
+	default:
+		detail.ConflictType = "delete/delete"
+	}
+
+	return detail, nil
+}
+
+// SaveConflictResolution writes user-edited merged content safely inside the repository
+// and optionally stages the resolved file via `git add`.
+func SaveConflictResolution(ctx context.Context, dir, relPath, content string, stage bool) error {
+	cleanRel, absPath, err := chgSafeAbsPath(dir, relPath)
+	if err != nil {
+		return err
+	}
+
+	ctx, unlock := LockRepo(ctx, dir)
+	defer unlock()
+
+	var filePerm os.FileMode = 0o644
+	if info, statErr := os.Lstat(absPath); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("invalid file path %q: refusing to overwrite symlink", relPath)
+		}
+		if info.IsDir() {
+			return fmt.Errorf("invalid file path %q: target is a directory", relPath)
+		}
+		if p := info.Mode().Perm(); p != 0 {
+			filePerm = p
+		}
+	} else if !os.IsNotExist(statErr) {
+		return statErr
+	}
+
+	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
+		return fmt.Errorf("create parent directory for %q: %w", cleanRel, err)
+	}
+	// Re-verify resolved path after MkdirAll.
+	if _, verifiedAbs, vErr := chgSafeAbsPath(dir, cleanRel); vErr != nil {
+		return vErr
+	} else {
+		absPath = verifiedAbs
+	}
+
+	if err := os.WriteFile(absPath, []byte(content), filePerm); err != nil {
+		return fmt.Errorf("write conflict resolution %q: %w", cleanRel, err)
+	}
+
+	if stage {
+		if _, err := runGitMutating(ctx, dir, "add", "--", cleanRel); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ResolveConflict resolves a conflicted file using strategy ("ours", "theirs", or "mark_resolved").
+// For delete/modify conflicts where --ours or --theirs has no version, it falls back to `git rm -f -- <rel>`.
 func ResolveConflict(ctx context.Context, repoPath, filePath, strategy string) (ActionResult, error) {
-	cleanRel, err := chgValidateRelPath(repoPath, filePath)
+	cleanRel, absPath, err := chgSafeAbsPath(repoPath, filePath)
 	if err != nil {
 		return ActionResult{Action: "resolve-conflict", Success: false, Output: err.Error()}, err
 	}
@@ -343,6 +566,17 @@ func ResolveConflict(ctx context.Context, repoPath, filePath, strategy string) (
 	case "ours":
 		out, err := runGitMutating(ctx, repoPath, "checkout", "--ours", "--", cleanRel)
 		if err != nil {
+			if chgIsMissingConflictSide(ctx, repoPath, cleanRel, "2", out, err) {
+				rmOut, rmErr := runGitMutating(ctx, repoPath, "rm", "-f", "--", cleanRel)
+				if rmErr != nil {
+					return ActionResult{Action: "resolve-conflict", Success: false, Output: rmOut}, rmErr
+				}
+				return ActionResult{
+					Action:  "resolve-conflict",
+					Success: true,
+					Output:  strings.TrimSpace(rmOut),
+				}, nil
+			}
 			return ActionResult{Action: "resolve-conflict", Success: false, Output: out}, err
 		}
 		if t := strings.TrimSpace(out); t != "" {
@@ -351,13 +585,35 @@ func ResolveConflict(ctx context.Context, repoPath, filePath, strategy string) (
 	case "theirs":
 		out, err := runGitMutating(ctx, repoPath, "checkout", "--theirs", "--", cleanRel)
 		if err != nil {
+			if chgIsMissingConflictSide(ctx, repoPath, cleanRel, "3", out, err) {
+				rmOut, rmErr := runGitMutating(ctx, repoPath, "rm", "-f", "--", cleanRel)
+				if rmErr != nil {
+					return ActionResult{Action: "resolve-conflict", Success: false, Output: rmOut}, rmErr
+				}
+				return ActionResult{
+					Action:  "resolve-conflict",
+					Success: true,
+					Output:  strings.TrimSpace(rmOut),
+				}, nil
+			}
 			return ActionResult{Action: "resolve-conflict", Success: false, Output: out}, err
 		}
 		if t := strings.TrimSpace(out); t != "" {
 			outputs = append(outputs, t)
 		}
 	case "mark_resolved":
-		// Stage current worktree version as resolved.
+		// If file was deleted from the working tree as the manual resolution, stage the removal cleanly.
+		if _, statErr := os.Lstat(absPath); os.IsNotExist(statErr) {
+			rmOut, rmErr := runGitMutating(ctx, repoPath, "rm", "-f", "--ignore-unmatch", "--", cleanRel)
+			if rmErr != nil {
+				return ActionResult{Action: "resolve-conflict", Success: false, Output: rmOut}, rmErr
+			}
+			return ActionResult{
+				Action:  "resolve-conflict",
+				Success: true,
+				Output:  strings.TrimSpace(rmOut),
+			}, nil
+		}
 	default:
 		err := fmt.Errorf("invalid conflict resolution strategy %q: must be ours, theirs, or mark_resolved", strategy)
 		return ActionResult{Action: "resolve-conflict", Success: false, Output: err.Error()}, err
@@ -481,6 +737,30 @@ func InitRepository(ctx context.Context, req InitRepoRequest) (InitRepoResult, e
 
 // --- Unexported helpers (all strictly prefixed with `chg`) ---
 
+func chgNormalizePatch(patch string) (string, error) {
+	if strings.TrimSpace(patch) == "" {
+		return "", errors.New("patch content is required")
+	}
+	if strings.ContainsRune(patch, 0) {
+		return "", errors.New("patch content contains NUL byte")
+	}
+	if !strings.HasSuffix(patch, "\n") {
+		patch += "\n"
+	}
+	return patch, nil
+}
+
+func chgRemovePath(absPath string) error {
+	info, err := os.Lstat(absPath)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return os.Remove(absPath)
+	}
+	return os.RemoveAll(absPath)
+}
+
 func chgIsGitRepo(ctx context.Context, repoPath string) bool {
 	info, err := os.Stat(repoPath)
 	if err != nil || !info.IsDir() {
@@ -495,6 +775,11 @@ func chgHasHead(ctx context.Context, repoPath string) bool {
 	return err == nil
 }
 
+func chgInHead(ctx context.Context, repoPath, cleanRel string) bool {
+	_, err := runGit(ctx, repoPath, "cat-file", "-e", "HEAD:"+cleanRel)
+	return err == nil
+}
+
 func chgHasIndexedFiles(ctx context.Context, repoPath string) bool {
 	out, err := runGit(ctx, repoPath, "ls-files")
 	return err == nil && strings.TrimSpace(out) != ""
@@ -503,6 +788,67 @@ func chgHasIndexedFiles(ctx context.Context, repoPath string) bool {
 func chgIsTracked(ctx context.Context, repoPath, cleanRel string) bool {
 	_, err := runGit(ctx, repoPath, "ls-files", "--error-unmatch", "--", cleanRel)
 	return err == nil
+}
+
+func chgIsConflicted(ctx context.Context, repoPath, cleanRel string) bool {
+	out, err := runGit(ctx, repoPath, "ls-files", "-u", "--", cleanRel)
+	return err == nil && strings.TrimSpace(out) != ""
+}
+
+func chgCollectIndexOnlyPaths(ctx context.Context, repoPath string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	addUnique := func(rel string) {
+		if rel == "" {
+			return
+		}
+		if _, ok := seen[rel]; ok {
+			return
+		}
+		seen[rel] = struct{}{}
+		out = append(out, rel)
+	}
+
+	if addedRaw, err := runGit(ctx, repoPath, "diff", "--cached", "--name-only", "--diff-filter=A", "-z"); err == nil && addedRaw != "" {
+		for _, p := range strings.Split(addedRaw, "\x00") {
+			if p != "" {
+				addUnique(p)
+			}
+		}
+	}
+
+	// Also catch unmerged paths that do not exist in HEAD (e.g., AA/UA conflicts).
+	if unmergedRaw, err := runGit(ctx, repoPath, "ls-files", "-u", "-z"); err == nil && unmergedRaw != "" {
+		for _, rec := range strings.Split(unmergedRaw, "\x00") {
+			if rec == "" {
+				continue
+			}
+			if _, rel, ok := strings.Cut(rec, "\t"); ok && rel != "" {
+				if !chgInHead(ctx, repoPath, rel) {
+					addUnique(rel)
+				}
+			}
+		}
+	}
+
+	return out
+}
+
+func chgIsMissingConflictSide(ctx context.Context, repoPath, cleanRel, stage, cmdOut string, cmdErr error) bool {
+	combined := strings.ToLower(cmdOut)
+	if cmdErr != nil {
+		combined += " " + strings.ToLower(cmdErr.Error())
+	}
+	if strings.Contains(combined, "does not have our version") ||
+		strings.Contains(combined, "does not have their version") {
+		return true
+	}
+	if chgIsConflicted(ctx, repoPath, cleanRel) {
+		if _, err := runGit(ctx, repoPath, "cat-file", "-e", ":"+stage+":"+cleanRel); err != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func chgDetectInProgressOp(ctx context.Context, repoPath string) string {

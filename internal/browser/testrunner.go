@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -21,7 +22,8 @@ const (
 )
 
 // TestStep defines a single declarative action or assertion in a browser E2E test scenario.
-// Supported actions: navigate, wait, click, type, assert_text, assert_selector,
+// Supported actions: navigate, wait, click, type, press_key, hover, select_option,
+// assert_text, assert_selector, assert_url, assert_not_visible,
 // assert_no_console_errors, assert_no_network_errors, screenshot, eval, viewport.
 type TestStep struct {
 	Action    string `json:"action"`
@@ -51,24 +53,26 @@ type StepResult struct {
 	Message           string `json:"message"`
 	DurationMs        int64  `json:"durationMs"`
 	ScreenshotDataURL string `json:"screenshotDataUrl,omitempty"`
+	ScreenshotPath    string `json:"screenshotPath,omitempty"`
 }
 
 // TestRunResult aggregates the full result of a browser E2E test run.
 type TestRunResult struct {
-	ID              string         `json:"id"`
-	WorkspaceID     string         `json:"workspaceId"`
-	ScenarioName    string         `json:"scenarioName"`
-	BaseURL         string         `json:"baseUrl"`
-	Passed          bool           `json:"passed"`
-	TotalSteps      int            `json:"totalSteps"`
-	PassedSteps     int            `json:"passedSteps"`
-	FailedSteps     int            `json:"failedSteps"`
-	DurationSec     float64        `json:"durationSec"`
-	Steps           []StepResult   `json:"steps"`
-	ConsoleErrors   []ConsoleEntry `json:"consoleErrors"`
-	NetworkErrors   []NetworkError `json:"networkErrors"`
-	FinalScreenshot string         `json:"finalScreenshot,omitempty"`
-	CreatedAt       time.Time      `json:"createdAt"`
+	ID                  string         `json:"id"`
+	WorkspaceID         string         `json:"workspaceId"`
+	ScenarioName        string         `json:"scenarioName"`
+	BaseURL             string         `json:"baseUrl"`
+	Passed              bool           `json:"passed"`
+	TotalSteps          int            `json:"totalSteps"`
+	PassedSteps         int            `json:"passedSteps"`
+	FailedSteps         int            `json:"failedSteps"`
+	DurationSec         float64        `json:"durationSec"`
+	Steps               []StepResult   `json:"steps"`
+	ConsoleErrors       []ConsoleEntry `json:"consoleErrors"`
+	NetworkErrors       []NetworkError `json:"networkErrors"`
+	FinalScreenshot     string         `json:"finalScreenshot,omitempty"`
+	FinalScreenshotPath string         `json:"finalScreenshotPath,omitempty"`
+	CreatedAt           time.Time      `json:"createdAt"`
 }
 
 // PresetScenarios returns built-in ready-to-run E2E scenarios for baseURL.
@@ -133,12 +137,18 @@ func PresetScenarios(baseURL string) []TestScenario {
 }
 
 // RunTest executes all steps of a TestScenario sequentially against the live headless CDP browser,
-// captures screenshots on failures and completion, collects console/network errors, and persists
-// the last 30 runs per workspace under <dataDir>/browser-tests/<workspaceID>.json.
+// captures screenshots on failures and completion, collects console/network errors across all pages,
+// and persists the last 30 runs per workspace under <dataDir>/browser-tests/<workspaceID>.json.
 func (m *Manager) RunTest(ctx context.Context, workspaceID string, sc TestScenario) (*TestRunResult, error) {
+	if m == nil {
+		return nil, errors.New("browser manager is nil")
+	}
 	if len(sc.Steps) == 0 {
 		return nil, errors.New("test scenario must contain at least one step")
 	}
+
+	m.runMu.Lock()
+	defer m.runMu.Unlock()
 
 	if err := m.EnsureStarted(ctx); err != nil {
 		return nil, err
@@ -150,6 +160,10 @@ func (m *Manager) RunTest(ctx context.Context, workspaceID string, sc TestScenar
 			return nil, err
 		}
 	}
+
+	// Clear logs once at the beginning of the scenario so multi-page tests accumulate
+	// console/network errors across all subsequent navigate steps.
+	m.ClearLogs()
 
 	scenarioName := strings.TrimSpace(sc.Name)
 	if scenarioName == "" {
@@ -163,6 +177,7 @@ func (m *Manager) RunTest(ctx context.Context, workspaceID string, sc TestScenar
 	passedSteps := 0
 	failedSteps := 0
 	lastShotDataURL := ""
+	lastShotPath := ""
 
 	for i, step := range sc.Steps {
 		if ctx.Err() != nil {
@@ -181,6 +196,7 @@ func (m *Manager) RunTest(ctx context.Context, workspaceID string, sc TestScenar
 		res := m.executeStep(ctx, i, sc.BaseURL, step)
 		if res.ScreenshotDataURL != "" {
 			lastShotDataURL = res.ScreenshotDataURL
+			lastShotPath = res.ScreenshotPath
 		}
 		if res.Passed {
 			passedSteps++
@@ -188,9 +204,11 @@ func (m *Manager) RunTest(ctx context.Context, workspaceID string, sc TestScenar
 			failedSteps++
 			// Capture failure screenshot automatically for faster debugging.
 			if res.ScreenshotDataURL == "" {
-				if _, _, dataURL, shotErr := m.Screenshot(ctx, false); shotErr == nil && dataURL != "" {
+				if _, savedPath, dataURL, shotErr := m.Screenshot(ctx, false); shotErr == nil && dataURL != "" {
 					res.ScreenshotDataURL = dataURL
+					res.ScreenshotPath = savedPath
 					lastShotDataURL = dataURL
+					lastShotPath = savedPath
 				}
 			}
 		}
@@ -199,11 +217,15 @@ func (m *Manager) RunTest(ctx context.Context, workspaceID string, sc TestScenar
 
 	// Capture final screenshot unless the last step already captured one.
 	finalShot := lastShotDataURL
+	finalShotPath := lastShotPath
 	if len(stepResults) == 0 || stepResults[len(stepResults)-1].ScreenshotDataURL == "" {
-		if _, _, dataURL, shotErr := m.Screenshot(ctx, false); shotErr == nil && dataURL != "" {
+		if _, savedPath, dataURL, shotErr := m.Screenshot(ctx, false); shotErr == nil && dataURL != "" {
 			finalShot = dataURL
+			finalShotPath = savedPath
 		}
 	}
+
+	m.waitPendingErrorBodies(ctx, 500*time.Millisecond)
 
 	consoleErrs := make([]ConsoleEntry, 0)
 	for _, entry := range m.ConsoleLogs() {
@@ -216,20 +238,21 @@ func (m *Manager) RunTest(ctx context.Context, workspaceID string, sc TestScenar
 	durationSec := math.Round(time.Since(startedAt).Seconds()*100) / 100
 
 	result := &TestRunResult{
-		ID:              generateRunID(),
-		WorkspaceID:     strings.TrimSpace(workspaceID),
-		ScenarioName:    scenarioName,
-		BaseURL:         strings.TrimSpace(sc.BaseURL),
-		Passed:          failedSteps == 0,
-		TotalSteps:      len(stepResults),
-		PassedSteps:     passedSteps,
-		FailedSteps:     failedSteps,
-		DurationSec:     durationSec,
-		Steps:           stepResults,
-		ConsoleErrors:   consoleErrs,
-		NetworkErrors:   netErrs,
-		FinalScreenshot: finalShot,
-		CreatedAt:       time.Now().UTC(),
+		ID:                  generateRunID(),
+		WorkspaceID:         strings.TrimSpace(workspaceID),
+		ScenarioName:        scenarioName,
+		BaseURL:             strings.TrimSpace(sc.BaseURL),
+		Passed:              failedSteps == 0,
+		TotalSteps:          len(stepResults),
+		PassedSteps:         passedSteps,
+		FailedSteps:         failedSteps,
+		DurationSec:         durationSec,
+		Steps:               stepResults,
+		ConsoleErrors:       consoleErrs,
+		NetworkErrors:       netErrs,
+		FinalScreenshot:     finalShot,
+		FinalScreenshotPath: finalShotPath,
+		CreatedAt:           time.Now().UTC(),
 	}
 
 	if m.dataDir != "" {
@@ -260,7 +283,7 @@ func (m *Manager) executeStep(ctx context.Context, idx int, baseURL string, step
 			res.Message = err.Error()
 			return res
 		}
-		navRes, err := m.Navigate(ctx, targetURL)
+		navRes, err := m.navigateInternal(ctx, targetURL, false)
 		if err != nil {
 			res.Message = err.Error()
 			return res
@@ -322,6 +345,45 @@ func (m *Manager) executeStep(ctx context.Context, idx int, baseURL string, step
 		res.Message = fmt.Sprintf("Text in %q eingegeben", step.Target)
 		return res
 
+	case "press_key":
+		selector := strings.TrimSpace(step.Target)
+		key := step.Value
+		if strings.TrimSpace(key) == "" && key != " " {
+			key = selector
+			selector = ""
+		}
+		if err := m.PressKey(ctx, selector, key); err != nil {
+			res.Message = err.Error()
+			return res
+		}
+		res.Passed = true
+		if selector != "" {
+			res.Message = fmt.Sprintf("Taste %q auf %q gedrückt", key, selector)
+		} else {
+			res.Message = fmt.Sprintf("Taste %q gedrückt", key)
+		}
+		return res
+
+	case "hover":
+		desc, err := m.Hover(ctx, step.Target)
+		if err != nil {
+			res.Message = err.Error()
+			return res
+		}
+		res.Passed = true
+		res.Message = fmt.Sprintf("Hover auf: %s", desc)
+		return res
+
+	case "select_option":
+		selected, err := m.SelectOption(ctx, step.Target, step.Value)
+		if err != nil {
+			res.Message = err.Error()
+			return res
+		}
+		res.Passed = true
+		res.Message = fmt.Sprintf("Option %q in %q ausgewählt", selected, step.Target)
+		return res
+
 	case "assert_text":
 		expected := step.Value
 		selector := strings.TrimSpace(step.Target)
@@ -367,6 +429,46 @@ func (m *Manager) executeStep(ctx context.Context, idx int, baseURL string, step
 		res.Message = fmt.Sprintf("Selektor %q vorhanden und sichtbar", sel)
 		return res
 
+	case "assert_url":
+		expected := strings.TrimSpace(step.Value)
+		if expected == "" {
+			expected = strings.TrimSpace(step.Target)
+		}
+		if expected == "" {
+			res.Message = "assert_url benötigt eine erwartete URL oder ein Muster in value oder target"
+			return res
+		}
+		timeout := step.TimeoutMs
+		if timeout <= 0 {
+			timeout = 2000
+		}
+		gotURL, err := m.assertURLWithTimeout(ctx, expected, timeout)
+		if err != nil {
+			res.Message = err.Error()
+			return res
+		}
+		res.Passed = true
+		res.Message = fmt.Sprintf("URL bestätigt: %s (enthält %q)", gotURL, expected)
+		return res
+
+	case "assert_not_visible":
+		sel := strings.TrimSpace(step.Target)
+		if sel == "" {
+			res.Message = "assert_not_visible benötigt einen CSS-Selektor in target"
+			return res
+		}
+		timeout := step.TimeoutMs
+		if timeout <= 0 {
+			timeout = 2000
+		}
+		if err := m.assertNotVisibleWithTimeout(ctx, sel, timeout); err != nil {
+			res.Message = err.Error()
+			return res
+		}
+		res.Passed = true
+		res.Message = fmt.Sprintf("Element %q ist nicht sichtbar", sel)
+		return res
+
 	case "assert_no_console_errors":
 		errs := make([]string, 0)
 		for _, entry := range m.ConsoleLogs() {
@@ -387,6 +489,7 @@ func (m *Manager) executeStep(ctx context.Context, idx int, baseURL string, step
 		return res
 
 	case "assert_no_network_errors":
+		m.waitPendingErrorBodies(ctx, 500*time.Millisecond)
 		netErrs := m.NetworkErrors()
 		if len(netErrs) > 0 {
 			parts := make([]string, 0, min(3, len(netErrs)))
@@ -415,6 +518,7 @@ func (m *Manager) executeStep(ctx context.Context, idx int, baseURL string, step
 		}
 		res.Passed = true
 		res.ScreenshotDataURL = dataURL
+		res.ScreenshotPath = savedPath
 		if savedPath != "" {
 			res.Message = fmt.Sprintf("Screenshot gespeichert: %s", filepath.Base(savedPath))
 		} else {
@@ -523,6 +627,97 @@ func (m *Manager) assertTextWithTimeout(ctx context.Context, selector, expected 
 	}
 }
 
+func (m *Manager) assertURLWithTimeout(ctx context.Context, expected string, timeoutMs int) (string, error) {
+	var re *regexp.Regexp
+	switch {
+	case strings.HasPrefix(expected, "regex:"):
+		var err error
+		re, err = regexp.Compile(strings.TrimPrefix(expected, "regex:"))
+		if err != nil {
+			return "", fmt.Errorf("ungültiger URL-Regex %q: %w", expected, err)
+		}
+	case strings.HasPrefix(expected, "re:"):
+		var err error
+		re, err = regexp.Compile(strings.TrimPrefix(expected, "re:"))
+		if err != nil {
+			return "", fmt.Errorf("ungültiger URL-Regex %q: %w", expected, err)
+		}
+	}
+
+	deadline := time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
+	lastURL := ""
+	for {
+		val, err := m.Eval(ctx, `location.href`)
+		if err != nil {
+			return "", err
+		}
+		if s, ok := val.(string); ok {
+			lastURL = s
+			matched := false
+			if re != nil {
+				matched = re.MatchString(s)
+			} else {
+				matched = strings.Contains(s, expected)
+			}
+			if matched {
+				return s, nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("aktuelle URL %q entspricht nicht erwartetem Muster %q", lastURL, expected)
+		}
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return "", ctx.Err()
+		}
+	}
+}
+
+func (m *Manager) assertNotVisibleWithTimeout(ctx context.Context, selector string, timeoutMs int) error {
+	selJSON, _ := json.Marshal(selector)
+	script := fmt.Sprintf(`(() => {
+		try {
+			const el = document.querySelector(%s);
+			if (!el) return true;
+			let cur = el;
+			while (cur && cur.nodeType === 1) {
+				if (cur.hasAttribute('hidden')) return true;
+				const st = window.getComputedStyle(cur);
+				if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) return true;
+				cur = cur.parentElement;
+			}
+			const rect = el.getBoundingClientRect();
+			return rect.width === 0 && rect.height === 0 && el.offsetParent === null;
+		} catch (_) {
+			return false;
+		}
+	})()`, string(selJSON))
+
+	deadline := time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
+	for {
+		val, err := m.Eval(ctx, script)
+		if err != nil {
+			return err
+		}
+		if hidden, _ := val.(bool); hidden {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("Element %q ist nach %dms weiterhin sichtbar", selector, timeoutMs)
+		}
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
+}
+
 func resolveStepURL(baseURL, target string) (string, error) {
 	t := strings.TrimSpace(target)
 	b := strings.TrimSpace(baseURL)
@@ -582,6 +777,24 @@ func (m *Manager) ListTestRuns(workspaceID string, limit int) []TestRunResult {
 	return runs
 }
 
+func stripPersistedBase64Screenshots(run TestRunResult) TestRunResult {
+	persisted := run
+	if persisted.FinalScreenshotPath != "" {
+		persisted.FinalScreenshot = ""
+	}
+	if len(run.Steps) > 0 {
+		stepsCopy := make([]StepResult, len(run.Steps))
+		copy(stepsCopy, run.Steps)
+		for i := range stepsCopy {
+			if stepsCopy[i].ScreenshotPath != "" {
+				stepsCopy[i].ScreenshotDataURL = ""
+			}
+		}
+		persisted.Steps = stepsCopy
+	}
+	return persisted
+}
+
 func (m *Manager) persistTestRun(workspaceID string, run TestRunResult) error {
 	m.testStoreMu.Lock()
 	defer m.testStoreMu.Unlock()
@@ -591,9 +804,10 @@ func (m *Manager) persistTestRun(workspaceID string, run TestRunResult) error {
 		return err
 	}
 
+	persisted := stripPersistedBase64Screenshots(run)
 	existing := m.readTestRunsLocked(workspaceID)
 	updated := make([]TestRunResult, 0, min(len(existing)+1, maxPersistedTestRuns))
-	updated = append(updated, run)
+	updated = append(updated, persisted)
 	for _, item := range existing {
 		if len(updated) >= maxPersistedTestRuns {
 			break
@@ -606,8 +820,154 @@ func (m *Manager) persistTestRun(workspaceID string, run TestRunResult) error {
 		return err
 	}
 
-	target := m.testRunsPath(workspaceID)
-	tmpFile, err := os.CreateTemp(dir, ".runs-*.tmp")
+	return writeFileAtomic0600(dir, ".runs-*.tmp", m.testRunsPath(workspaceID), payload)
+}
+
+func (m *Manager) readTestRunsLocked(workspaceID string) []TestRunResult {
+	data, err := os.ReadFile(m.testRunsPath(workspaceID))
+	if err != nil {
+		return []TestRunResult{}
+	}
+	var runs []TestRunResult
+	if err := json.Unmarshal(data, &runs); err != nil || runs == nil {
+		return []TestRunResult{}
+	}
+	return runs
+}
+
+func (m *Manager) testRunsPath(workspaceID string) string {
+	return filepath.Join(m.dataDir, "browser-tests", sanitizeWorkspaceFileID(workspaceID)+".json")
+}
+
+// SaveScenario persists or updates a custom E2E TestScenario for workspaceID under
+// <dataDir>/browser-scenarios/<workspaceID>.json.
+func (m *Manager) SaveScenario(workspaceID string, sc TestScenario) (TestScenario, error) {
+	if m == nil {
+		return TestScenario{}, errors.New("browser manager is nil")
+	}
+	if m.dataDir == "" {
+		return TestScenario{}, errors.New("browser dataDir is not configured")
+	}
+	sc.Name = strings.TrimSpace(sc.Name)
+	sc.Description = strings.TrimSpace(sc.Description)
+	sc.BaseURL = strings.TrimSpace(sc.BaseURL)
+	sc.ID = strings.TrimSpace(sc.ID)
+	if sc.Name == "" {
+		return TestScenario{}, errors.New("scenario name is required")
+	}
+	if len(sc.Steps) == 0 {
+		return TestScenario{}, errors.New("scenario must contain at least one step")
+	}
+	if sc.ID == "" {
+		sc.ID = generateScenarioID()
+	}
+
+	stepsCopy := make([]TestStep, len(sc.Steps))
+	copy(stepsCopy, sc.Steps)
+	sc.Steps = stepsCopy
+
+	m.testStoreMu.Lock()
+	defer m.testStoreMu.Unlock()
+
+	dir := filepath.Join(m.dataDir, "browser-scenarios")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return TestScenario{}, err
+	}
+
+	existing := m.readScenariosLocked(workspaceID)
+	replaced := false
+	for i := range existing {
+		if existing[i].ID == sc.ID {
+			existing[i] = sc
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		existing = append(existing, sc)
+	}
+
+	payload, err := json.MarshalIndent(existing, "", "  ")
+	if err != nil {
+		return TestScenario{}, err
+	}
+	if err := writeFileAtomic0600(dir, ".scenarios-*.tmp", m.scenariosPath(workspaceID), payload); err != nil {
+		return TestScenario{}, err
+	}
+	return sc, nil
+}
+
+// ListScenarios returns all persisted custom E2E scenarios for workspaceID.
+func (m *Manager) ListScenarios(workspaceID string) []TestScenario {
+	if m == nil || m.dataDir == "" {
+		return []TestScenario{}
+	}
+
+	m.testStoreMu.Lock()
+	defer m.testStoreMu.Unlock()
+
+	return m.readScenariosLocked(workspaceID)
+}
+
+// DeleteScenario removes a custom E2E scenario by ID for workspaceID.
+func (m *Manager) DeleteScenario(workspaceID, scenarioID string) error {
+	if m == nil {
+		return errors.New("browser manager is nil")
+	}
+	if m.dataDir == "" {
+		return errors.New("browser dataDir is not configured")
+	}
+	targetID := strings.TrimSpace(scenarioID)
+	if targetID == "" {
+		return errors.New("scenario ID is required")
+	}
+
+	m.testStoreMu.Lock()
+	defer m.testStoreMu.Unlock()
+
+	existing := m.readScenariosLocked(workspaceID)
+	filtered := make([]TestScenario, 0, len(existing))
+	found := false
+	for _, sc := range existing {
+		if sc.ID == targetID {
+			found = true
+			continue
+		}
+		filtered = append(filtered, sc)
+	}
+	if !found {
+		return fmt.Errorf("scenario %q not found", targetID)
+	}
+
+	dir := filepath.Join(m.dataDir, "browser-scenarios")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	payload, err := json.MarshalIndent(filtered, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic0600(dir, ".scenarios-*.tmp", m.scenariosPath(workspaceID), payload)
+}
+
+func (m *Manager) readScenariosLocked(workspaceID string) []TestScenario {
+	data, err := os.ReadFile(m.scenariosPath(workspaceID))
+	if err != nil {
+		return []TestScenario{}
+	}
+	var scenarios []TestScenario
+	if err := json.Unmarshal(data, &scenarios); err != nil || scenarios == nil {
+		return []TestScenario{}
+	}
+	return scenarios
+}
+
+func (m *Manager) scenariosPath(workspaceID string) string {
+	return filepath.Join(m.dataDir, "browser-scenarios", sanitizeWorkspaceFileID(workspaceID)+".json")
+}
+
+func writeFileAtomic0600(dir, pattern, target string, payload []byte) error {
+	tmpFile, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return err
 	}
@@ -632,22 +992,6 @@ func (m *Manager) persistTestRun(workspaceID string, run TestRunResult) error {
 		return err
 	}
 	return nil
-}
-
-func (m *Manager) readTestRunsLocked(workspaceID string) []TestRunResult {
-	data, err := os.ReadFile(m.testRunsPath(workspaceID))
-	if err != nil {
-		return []TestRunResult{}
-	}
-	var runs []TestRunResult
-	if err := json.Unmarshal(data, &runs); err != nil || runs == nil {
-		return []TestRunResult{}
-	}
-	return runs
-}
-
-func (m *Manager) testRunsPath(workspaceID string) string {
-	return filepath.Join(m.dataDir, "browser-tests", sanitizeWorkspaceFileID(workspaceID)+".json")
 }
 
 func sanitizeWorkspaceFileID(id string) string {
@@ -678,6 +1022,14 @@ func generateRunID() string {
 		return fmt.Sprintf("bt-%d", time.Now().UnixNano())
 	}
 	return "bt-" + hex.EncodeToString(buf[:])
+}
+
+func generateScenarioID() string {
+	var buf [6]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return fmt.Sprintf("bs-%d", time.Now().UnixNano())
+	}
+	return "bs-" + hex.EncodeToString(buf[:])
 }
 
 // BuildBrowserQAAgentPrompt generates a structured German system/task prompt for an autonomous

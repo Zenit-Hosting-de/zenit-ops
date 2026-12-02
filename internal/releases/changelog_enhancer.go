@@ -63,6 +63,31 @@ type parsedCommit struct {
 	security bool
 }
 
+func hasBreakingChangeBody(body string) bool {
+	if strings.TrimSpace(body) == "" {
+		return false
+	}
+	normalized := strings.ReplaceAll(body, "\r\n", "\n")
+	for _, rawLine := range strings.Split(normalized, "\n") {
+		line := strings.ToLower(strings.TrimSpace(rawLine))
+		if strings.HasPrefix(line, "breaking change:") ||
+			strings.HasPrefix(line, "breaking-change:") ||
+			strings.Contains(line, "breaking change:") ||
+			strings.Contains(line, "breaking-change:") {
+			return true
+		}
+	}
+	return false
+}
+
+func parseCommit(c gitops.CommitInfo) parsedCommit {
+	pc := parseConventionalCommit(c.Subject)
+	if !pc.breaking && hasBreakingChangeBody(c.Body) {
+		pc.breaking = true
+	}
+	return pc
+}
+
 func parseConventionalCommit(subject string) parsedCommit {
 	trimmed := strings.TrimSpace(subject)
 	lower := strings.ToLower(trimmed)
@@ -78,6 +103,7 @@ func parseConventionalCommit(subject string) parsedCommit {
 
 	if !pc.breaking {
 		if strings.Contains(lower, "breaking change") ||
+			strings.Contains(lower, "breaking-change") ||
 			strings.Contains(lower, "breaking:") ||
 			strings.Contains(lower, "[breaking]") ||
 			strings.HasPrefix(lower, "breaking ") ||
@@ -86,7 +112,7 @@ func parseConventionalCommit(subject string) parsedCommit {
 		}
 	}
 
-	if pc.typ == "security" || pc.typ == "sec" ||
+	if pc.typ == "security" || pc.typ == "sec" || pc.typ == "cve" ||
 		pc.scope == "security" || pc.scope == "sec" ||
 		cveMentionRe.MatchString(lower) {
 		pc.security = true
@@ -145,7 +171,7 @@ func ComputeBumpSuggestion(latestTag string, commits []gitops.CommitInfo) BumpSu
 
 	var breakingCount, featCount, fixCount, secCount int
 	for _, c := range commits {
-		pc := parseConventionalCommit(c.Subject)
+		pc := parseCommit(c)
 		if pc.breaking {
 			breakingCount++
 		}
@@ -270,7 +296,7 @@ func BuildEnhancedChangelog(repoName, latestTag, nextVersion, provider, baseURL,
 
 	var breaking, features, fixes, security, refactors, docs, other []gitops.CommitInfo
 	for _, c := range commits {
-		pc := parseConventionalCommit(c.Subject)
+		pc := parseCommit(c)
 		switch {
 		case pc.breaking:
 			breaking = append(breaking, c)
@@ -422,12 +448,26 @@ func resolveSafeChangelogPath(repoPath string, allowSymlinkInsideRepo bool) (str
 	return targetPath, nil
 }
 
+func tagHeadingVariants(tag string) []string {
+	t := strings.TrimSpace(tag)
+	if t == "" {
+		return nil
+	}
+	variants := []string{regexp.QuoteMeta(t)}
+	if len(t) > 1 && (t[0] == 'v' || t[0] == 'V') && t[1] >= '0' && t[1] <= '9' {
+		variants = append(variants, regexp.QuoteMeta(t[1:]))
+	} else if t[0] >= '0' && t[0] <= '9' {
+		variants = append(variants, regexp.QuoteMeta("v"+t))
+	}
+	return variants
+}
+
 func hasTagHeading(content, tagName string) bool {
-	tag := strings.TrimSpace(tagName)
-	if tag == "" {
+	variants := tagHeadingVariants(tagName)
+	if len(variants) == 0 {
 		return false
 	}
-	pattern := `(?i)(?:^|[\s\[\(—–-])` + regexp.QuoteMeta(tag) + `(?:$|[\s\]\)\(,—–:])`
+	pattern := `(?i)(?:^|[\s\[\(—–-])(?:` + strings.Join(variants, "|") + `)(?:$|[\s\]\)\(,—–:])`
 	re, err := regexp.Compile(pattern)
 	if err != nil {
 		return false
@@ -510,7 +550,7 @@ func mergeChangelogContent(existing, section string) string {
 // PrependChangelogFile safely creates or prepends CHANGELOG.md inside repoPath.
 // It never writes outside repoPath, preserves any top-level "# Changelog" intro header,
 // stays idempotent if a heading for tagName is already present, and writes atomically
-// via a ".tmp" file and os.Rename.
+// via a unique temp file and os.Rename.
 func PrependChangelogFile(repoPath, tagName, sectionMarkdown string) (ChangelogFileResult, error) {
 	section := strings.TrimSpace(sectionMarkdown)
 	if section == "" {
@@ -558,21 +598,37 @@ func PrependChangelogFile(repoPath, tagName, sectionMarkdown string) (ChangelogF
 		finalContent = mergeChangelogContent(string(existingBytes), section)
 	}
 
-	tmpPath := targetPath + ".tmp"
-	if tmpInfo, tmpStatErr := os.Lstat(tmpPath); tmpStatErr == nil {
-		if tmpInfo.Mode()&os.ModeSymlink != 0 || tmpInfo.IsDir() {
-			return ChangelogFileResult{}, errors.New("ungültige temporäre Datei CHANGELOG.md.tmp")
-		}
-	}
-
 	data := []byte(finalContent)
-	if err := os.WriteFile(tmpPath, data, filePerm); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(targetPath), ".CHANGELOG-*.tmp")
+	if err != nil {
+		return ChangelogFileResult{}, fmt.Errorf("temporäre CHANGELOG.md konnte nicht erstellt werden: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(filePerm); err != nil {
+		_ = tmp.Close()
+		return ChangelogFileResult{}, fmt.Errorf("temporäre CHANGELOG.md Berechtigungen fehlgeschlagen: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
 		return ChangelogFileResult{}, fmt.Errorf("temporäre CHANGELOG.md konnte nicht geschrieben werden: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return ChangelogFileResult{}, fmt.Errorf("temporäre CHANGELOG.md Sync fehlgeschlagen: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return ChangelogFileResult{}, fmt.Errorf("temporäre CHANGELOG.md konnte nicht geschlossen werden: %w", err)
+	}
 	if err := os.Rename(tmpPath, targetPath); err != nil {
-		_ = os.Remove(tmpPath)
 		return ChangelogFileResult{}, fmt.Errorf("CHANGELOG.md konnte nicht atomar aktualisiert werden: %w", err)
 	}
+	cleanup = false
 
 	return ChangelogFileResult{
 		Path:           targetPath,

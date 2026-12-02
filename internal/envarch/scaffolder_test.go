@@ -740,6 +740,111 @@ func TestScaffolderRecommendedLayers(t *testing.T) {
 	}
 }
 
+func TestScaffolderPHPJavaCSharpSupport(t *testing.T) {
+	// 1. PHP (Laravel)
+	phpDir := t.TempDir()
+	phpProfile := ProjectProfile{
+		WorkspaceName: "Laravel Shop",
+		RootPath:      phpDir,
+		Languages:     []string{"PHP"},
+		Frameworks:    []string{"Laravel"},
+		Testing:       []string{"PHPUnit"},
+		HasBackend:    true,
+	}
+	if _, _, _, _, err := WriteContextArtifacts(phpProfile, nil, false); err != nil {
+		t.Fatalf("WriteContextArtifacts(PHP) error = %v", err)
+	}
+	if !containsString(RecommendedRuleNames(phpProfile), "php-engineering.md") {
+		t.Errorf("expected php-engineering.md in RecommendedRuleNames, got %v", RecommendedRuleNames(phpProfile))
+	}
+	if !containsString(RecommendedAgentNames(phpProfile), "backend-engineer.md") {
+		t.Errorf("expected backend-engineer.md for PHP, got %v", RecommendedAgentNames(phpProfile))
+	}
+	if !hasRuleID(RecommendedPolicy(phpProfile).CustomRules, "stack-php-quality") {
+		t.Errorf("expected stack-php-quality in RecommendedPolicy")
+	}
+	phpIgnore := mustReadFile(t, filepath.Join(phpDir, ".agentignore"))
+	for _, needle := range []string{"vendor/", "composer.lock", ".phpunit.result.cache"} {
+		if !strings.Contains(phpIgnore, needle) {
+			t.Errorf("PHP .agentignore missing %q", needle)
+		}
+	}
+	phpAgent := mustReadFile(t, filepath.Join(phpDir, ".agent", "agents", "backend-engineer.md"))
+	if !strings.Contains(phpAgent, "php-engineering.md") {
+		t.Errorf("PHP backend-engineer.md missing php-engineering.md reference")
+	}
+
+	// 2. Java (Spring Boot)
+	javaDir := t.TempDir()
+	javaProfile := ProjectProfile{
+		WorkspaceName: "Billing JVM",
+		RootPath:      javaDir,
+		Languages:     []string{"Java"},
+		Frameworks:    []string{"Spring Boot"},
+		HasBackend:    true,
+	}
+	if _, _, _, _, err := WriteContextArtifacts(javaProfile, nil, false); err != nil {
+		t.Fatalf("WriteContextArtifacts(Java) error = %v", err)
+	}
+	if !containsString(RecommendedRuleNames(javaProfile), "java-engineering.md") {
+		t.Errorf("expected java-engineering.md in RecommendedRuleNames, got %v", RecommendedRuleNames(javaProfile))
+	}
+	if !hasRuleID(RecommendedPolicy(javaProfile).CustomRules, "stack-java-jvm") {
+		t.Errorf("expected stack-java-jvm in RecommendedPolicy")
+	}
+	javaIgnore := mustReadFile(t, filepath.Join(javaDir, ".agentignore"))
+	for _, needle := range []string{"target/", ".gradle/", "*.jar"} {
+		if !strings.Contains(javaIgnore, needle) {
+			t.Errorf("Java .agentignore missing %q", needle)
+		}
+	}
+
+	// Ensure JavaScript alone does NOT trigger Java!
+	jsOnly := ProjectProfile{
+		WorkspaceName: "JS App",
+		Languages:     []string{"JavaScript"},
+		Frameworks:    []string{"React"},
+		HasFrontend:   true,
+	}
+	if containsString(RecommendedRuleNames(jsOnly), "java-engineering.md") {
+		t.Errorf("JavaScript falsely triggered java-engineering.md: %v", RecommendedRuleNames(jsOnly))
+	}
+
+	// 3. C# / .NET
+	csDir := t.TempDir()
+	csProfile := ProjectProfile{
+		WorkspaceName: "Orders API",
+		RootPath:      csDir,
+		Techs: []DetectedTech{
+			{ID: "csharp", Name: "C#", Category: "language"},
+			{ID: "dotnet", Name: ".NET", Category: "framework"},
+		},
+		HasBackend: true,
+	}
+	if _, _, _, _, err := WriteContextArtifacts(csProfile, nil, false); err != nil {
+		t.Fatalf("WriteContextArtifacts(C#) error = %v", err)
+	}
+	if !containsString(RecommendedRuleNames(csProfile), "csharp-dotnet.md") {
+		t.Errorf("expected csharp-dotnet.md in RecommendedRuleNames, got %v", RecommendedRuleNames(csProfile))
+	}
+	if !containsString(RecommendedAgentNames(csProfile), "backend-engineer.md") {
+		t.Errorf("expected backend-engineer.md for C#, got %v", RecommendedAgentNames(csProfile))
+	}
+	if !hasRuleID(RecommendedPolicy(csProfile).CustomRules, "stack-csharp-dotnet") {
+		t.Errorf("expected stack-csharp-dotnet in RecommendedPolicy")
+	}
+	csIgnore := mustReadFile(t, filepath.Join(csDir, ".agentignore"))
+	for _, needle := range []string{"bin/", "obj/", "TestResults/", "*.nupkg"} {
+		if !strings.Contains(csIgnore, needle) {
+			t.Errorf("C# .agentignore missing %q", needle)
+		}
+	}
+	csAgent := mustReadFile(t, filepath.Join(csDir, ".agent", "agents", "backend-engineer.md"))
+	if !strings.Contains(csAgent, "csharp-dotnet.md") || !strings.Contains(csAgent, "dotnet test") {
+		t.Errorf("C# backend-engineer.md missing csharp-dotnet.md / dotnet test reference:\n%s", csAgent)
+	}
+}
+
 func mustReadFile(t *testing.T, path string) string {
 	t.Helper()
 	raw, err := os.ReadFile(path)

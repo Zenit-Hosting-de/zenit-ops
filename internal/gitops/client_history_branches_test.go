@@ -696,7 +696,10 @@ func TestHBInputValidationSecurityGuards(t *testing.T) {
 	if _, err := ContinueOrAbortOp(ctx, dir, "status", "abort"); err == nil {
 		t.Fatal("ContinueOrAbortOp accepted invalid op")
 	}
-	if _, err := ContinueOrAbortOp(ctx, dir, "rebase", "skip"); err == nil {
+	if _, err := ContinueOrAbortOp(ctx, dir, "merge", "skip"); err == nil {
+		t.Fatal("ContinueOrAbortOp accepted skip for merge")
+	}
+	if _, err := ContinueOrAbortOp(ctx, dir, "rebase", "invalid"); err == nil {
 		t.Fatal("ContinueOrAbortOp accepted invalid action")
 	}
 

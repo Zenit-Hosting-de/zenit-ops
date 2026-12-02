@@ -17,11 +17,17 @@ import (
 const redactedPlaceholder = "[REDACTED]"
 
 var (
-	rePEMBlock    = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	rePEMUnclosed = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*`)
-	reGitHubToken = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_-]{4,}|github_pat_[A-Za-z0-9_-]{8,})\b`)
-	reSecretKey   = regexp.MustCompile(`\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{6,}\b`)
-	reAWSAccess   = regexp.MustCompile(`\bAKIA[0-9A-Z]{8,}\b`)
+	rePEMBlock          = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	rePEMUnclosed       = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*`)
+	reGitHubToken       = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_-]{4,}|github_pat_[A-Za-z0-9_-]{8,})\b`)
+	reGitLabToken       = regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{8,}\b`)
+	reSlackToken        = regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{8,}\b`)
+	reSecretKey         = regexp.MustCompile(`\b(?:sk|rk)[-_](?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{6,}\b`)
+	reAWSAccess         = regexp.MustCompile(`\bAKIA[0-9A-Z]{8,}\b`)
+	reGCPAPIKey         = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)
+	reJWT               = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
+	reCredentialedDBURL = regexp.MustCompile(`(?i)\b((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps)://)([^/\s:@]+:[^/\s@]+)@`)
+	reURLQuerySecret    = regexp.MustCompile(`(?i)([?&](?:api[_-]?key|apikey|x-api-key|token|access[_-]?token|auth[_-]?token|refresh[_-]?token|id[_-]?token|secret|client[_-]?secret|password|passwd|pwd|private[_-]?key|sig|signature)=)([^&#\s"'` + "`" + `<>]+)`)
 )
 
 // ExportWorkspace builds a 100% secret-free portable JSON snapshot of a Zenit Ops workspace setup
@@ -35,14 +41,32 @@ func ExportWorkspace(
 ) WorkspaceBundle {
 	layers := make([]PortableLayer, 0, len(ws.Layers))
 	for _, layer := range ws.Layers {
+		contractFile := strings.TrimSpace(layer.ContractFile)
+		if config.IsProtectedPath(contractFile) {
+			contractFile = ""
+		}
+		var triggers []string
+		if len(layer.Triggers) > 0 {
+			triggers = make([]string, 0, len(layer.Triggers))
+			for _, t := range layer.Triggers {
+				if trimmed := strings.TrimSpace(t); trimmed != "" {
+					triggers = append(triggers, trimmed)
+				}
+			}
+		}
 		layers = append(layers, PortableLayer{
-			ID:           layer.ID,
-			Name:         layer.Name,
-			Role:         layer.Role,
-			RelativePath: portableRelativePath(ws.Path, layer.Path),
-			Provider:     layer.Provider,
-			Model:        layer.Model,
-			Effort:       layer.Effort,
+			ID:            layer.ID,
+			Name:          layer.Name,
+			Role:          layer.Role,
+			RelativePath:  portableRelativePath(ws.Path, layer.Path),
+			Provider:      layer.Provider,
+			Model:         layer.Model,
+			Effort:        layer.Effort,
+			DefaultBranch: strings.TrimSpace(layer.AutoBranchPrefix),
+			PostHook:      redactSecrets(strings.TrimSpace(layer.PostHook)),
+			ContractFile:  contractFile,
+			Triggers:      triggers,
+			UseWorktree:   layer.UseWorktree,
 		})
 	}
 
@@ -70,7 +94,7 @@ func ExportWorkspace(
 				Command:    redactSecrets(rt.Spec.Command),
 				WorkingDir: portableRelativePath(ws.Path, rt.Spec.WorkingDir),
 				Port:       rt.Spec.Port,
-				HealthURL:  rt.Spec.HealthURL,
+				HealthURL:  redactSecrets(rt.Spec.HealthURL),
 				Env:        nil, // Strip all environment variables to guarantee zero secret leakage.
 			})
 		}
@@ -90,7 +114,7 @@ func ExportWorkspace(
 		"DevStack Service-Env-Secrets wurden vollständig entfernt (env: null).",
 		"Maschinenabhängige absolute Pfade wurden in portable relative Pfade konvertiert.",
 		"Geschützte System- und Secret-Pfade (.git/, .env, .access_token, Private Keys) werden strikt ausgeschlossen und niemals verändert.",
-		"Erkannte Secret-Muster in gepinnten Memory-Einträgen (ghp_, sk-, AKIA, Private Keys) wurden automatisch auf [REDACTED] geschwärzt.",
+		"Erkannte Secret-Muster (ghp_, glpat-, xox*, sk-/rk-, AKIA, AIza, JWT, DB-Zugangsdaten, URL-Query-Secrets, Private Keys) wurden automatisch auf [REDACTED] geschwärzt.",
 	}
 
 	return WorkspaceBundle{
@@ -99,7 +123,7 @@ func ExportWorkspace(
 		SourceVersion:  strings.TrimSpace(sourceVersion),
 		WorkspaceName:  ws.Name,
 		Group:          ws.Group,
-		Description:    ws.Description,
+		Description:    redactSecrets(ws.Description),
 		DefaultProv:    ws.DefaultProvider,
 		Policy:         sanitizePolicy(ws.Policy),
 		Layers:         layers,
@@ -147,6 +171,108 @@ func ImportWorkspace(
 				}
 			}
 			res.PolicyUpdated = true
+		}
+	}
+
+	// 1b. Workspace metadata round-trip (Group, Description, DefaultProv)
+	bundleGroup := strings.TrimSpace(req.Bundle.Group)
+	bundleDesc := strings.TrimSpace(redactSecrets(req.Bundle.Description))
+	bundleDefProv := strings.TrimSpace(req.Bundle.DefaultProv)
+	hasMetadata := bundleGroup != "" || bundleDesc != "" || bundleDefProv != ""
+	if hasMetadata && (req.ImportMetadata || req.ImportPolicy || req.ImportLayers) {
+		if cfgStore == nil {
+			if req.ImportMetadata {
+				res.Warnings = append(res.Warnings, "Workspace-Metadaten konnten nicht importiert werden: Config-Store nicht verfügbar.")
+			}
+		} else {
+			if !req.DryRun {
+				if bundleGroup != "" || bundleDefProv != "" {
+					if _, err := cfgStore.UpdateWorkspace(ws.ID, "", bundleGroup, bundleDefProv); err != nil {
+						return res, fmt.Errorf("Workspace-Metadaten importieren: %w", err)
+					}
+				}
+				if bundleDesc != "" {
+					descCopy := bundleDesc
+					if _, err := cfgStore.UpdateWorkspaceMeta(ws.ID, config.ProjectMetaPatch{
+						Description: &descCopy,
+					}); err != nil {
+						return res, fmt.Errorf("Workspace-Beschreibung importieren: %w", err)
+					}
+				}
+			}
+			res.MetadataUpdated = true
+		}
+	}
+
+	// 1c. Multi-repo layer topology import (opt-in via ImportLayers to preserve backward compatibility)
+	if req.ImportLayers {
+		if cfgStore == nil {
+			res.Warnings = append(res.Warnings, "Layer konnten nicht importiert werden: Config-Store nicht verfügbar.")
+		} else {
+			importedLayers := make([]config.LayerConfig, 0, len(req.Bundle.Layers))
+			seenLayerIDs := make(map[string]struct{}, len(req.Bundle.Layers))
+			for idx, rawLayer := range req.Bundle.Layers {
+				layerID := strings.TrimSpace(rawLayer.ID)
+				if layerID == "" {
+					layerID = fmt.Sprintf("layer-%d", idx+1)
+				}
+				normID := strings.ToLower(layerID)
+				if _, dup := seenLayerIDs[normID]; dup {
+					res.Warnings = append(res.Warnings, fmt.Sprintf("Layer %q übersprungen: doppelte Layer-ID.", layerID))
+					continue
+				}
+
+				resolvedPath, err := resolveSafeWorkingDir(ws.Path, rawLayer.RelativePath)
+				if err != nil {
+					res.Warnings = append(res.Warnings, fmt.Sprintf("Layer %q blockiert: %v", layerID, err))
+					continue
+				}
+
+				contractFile := strings.TrimSpace(rawLayer.ContractFile)
+				if contractFile != "" && config.IsProtectedPath(contractFile) {
+					res.Warnings = append(res.Warnings, fmt.Sprintf("Layer %q: geschützter ContractFile-Pfad %q wurde ignoriert.", layerID, contractFile))
+					contractFile = ""
+				}
+
+				layerName := strings.TrimSpace(rawLayer.Name)
+				if layerName == "" {
+					layerName = layerID
+				}
+
+				triggers := make([]string, 0, len(rawLayer.Triggers))
+				for _, t := range rawLayer.Triggers {
+					if trimmed := strings.TrimSpace(t); trimmed != "" {
+						triggers = append(triggers, trimmed)
+					}
+				}
+
+				seenLayerIDs[normID] = struct{}{}
+				importedLayers = append(importedLayers, config.LayerConfig{
+					ID:               layerID,
+					Name:             layerName,
+					Role:             strings.TrimSpace(rawLayer.Role),
+					Path:             resolvedPath,
+					Provider:         strings.TrimSpace(rawLayer.Provider),
+					Model:            strings.TrimSpace(rawLayer.Model),
+					Effort:           strings.TrimSpace(rawLayer.Effort),
+					AutoBranchPrefix: strings.TrimSpace(rawLayer.DefaultBranch),
+					PostHook:         redactSecrets(strings.TrimSpace(rawLayer.PostHook)),
+					ContractFile:     contractFile,
+					Triggers:         triggers,
+					CanRequest:       []string{},
+					UseWorktree:      rawLayer.UseWorktree,
+					MaxHops:          2,
+				})
+			}
+
+			if len(importedLayers) > 0 {
+				if !req.DryRun {
+					if _, err := cfgStore.SetLayers(ws.ID, importedLayers); err != nil {
+						return res, fmt.Errorf("Layer importieren: %w", err)
+					}
+				}
+				res.LayersImported = len(importedLayers)
+			}
 		}
 	}
 
@@ -205,6 +331,12 @@ func ImportWorkspace(
 			}
 			res.MemoryImported++
 		}
+
+		if !req.DryRun && res.MemoryImported > 0 && strings.TrimSpace(ws.Path) != "" {
+			if err := memStore.SyncToMarkdown(ws.ID, ws.Path); err != nil {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("Memory-Markdown (.agent/memory.md) konnte nicht synchronisiert werden: %v", err))
+			}
+		}
 	}
 
 	// 3. Custom DevStack services import (strict workingDir containment, env stripped)
@@ -243,7 +375,7 @@ func ImportWorkspace(
 				Command:    redactSecrets(command),
 				WorkingDir: resolvedDir,
 				Port:       svc.Port,
-				HealthURL:  strings.TrimSpace(svc.HealthURL),
+				HealthURL:  redactSecrets(strings.TrimSpace(svc.HealthURL)),
 				Env:        nil, // Always ignore imported Env maps for safety.
 			}
 			if _, err := devMgr.SaveCustomService(ws, safeSvc); err != nil {
@@ -254,8 +386,14 @@ func ImportWorkspace(
 		}
 	}
 
-	// 4. Saved API Studio requests import (redacting sensitive headers)
+	// 4. Saved API Studio requests import (deduplicated by method+URL+name, redacting sensitive headers)
 	if req.ImportAPIRequests && apiStore != nil {
+		existingReqs := apiStore.ListSaved(ws.ID)
+		seenReqs := make(map[string]struct{}, len(existingReqs)+len(req.Bundle.SavedRequests))
+		for _, ex := range existingReqs {
+			seenReqs[savedRequestDedupeKey(ex.Method, ex.URL, ex.Name)] = struct{}{}
+		}
+
 		for _, rawReq := range req.Bundle.SavedRequests {
 			safeReq := sanitizeSavedRequest(rawReq)
 			safeReq.URL = strings.TrimSpace(safeReq.URL)
@@ -272,6 +410,13 @@ func ImportWorkspace(
 				continue
 			}
 			safeReq.Method = method
+
+			dedupeKey := savedRequestDedupeKey(safeReq.Method, safeReq.URL, safeReq.Name)
+			if _, exists := seenReqs[dedupeKey]; exists {
+				res.RequestsSkipped++
+				continue
+			}
+			seenReqs[dedupeKey] = struct{}{}
 
 			if req.DryRun {
 				res.RequestsAdded++
@@ -290,13 +435,35 @@ func ImportWorkspace(
 	return res, nil
 }
 
+func savedRequestDedupeKey(method, rawURL, name string) string {
+	m := strings.ToUpper(strings.TrimSpace(method))
+	if m == "" {
+		m = "GET"
+	}
+	return m + "\x00" + strings.TrimSpace(rawURL) + "\x00" + normalizeTitle(name)
+}
+
 func formatImportMessage(res ImportResult) string {
-	parts := make([]string, 0, 4)
+	parts := make([]string, 0, 6)
 	if res.PolicyUpdated {
 		if res.DryRun {
 			parts = append(parts, "Policy wird aktualisiert")
 		} else {
 			parts = append(parts, "Policy aktualisiert")
+		}
+	}
+	if res.MetadataUpdated {
+		if res.DryRun {
+			parts = append(parts, "Metadaten werden aktualisiert")
+		} else {
+			parts = append(parts, "Metadaten aktualisiert")
+		}
+	}
+	if res.LayersImported > 0 {
+		if res.DryRun {
+			parts = append(parts, fmt.Sprintf("%d Layer", res.LayersImported))
+		} else {
+			parts = append(parts, fmt.Sprintf("%d Layer importiert", res.LayersImported))
 		}
 	}
 	if res.MemoryImported > 0 || res.MemorySkipped > 0 {
@@ -313,11 +480,19 @@ func formatImportMessage(res ImportResult) string {
 			parts = append(parts, fmt.Sprintf("%d Custom-Services gespeichert", res.ServicesAdded))
 		}
 	}
-	if res.RequestsAdded > 0 {
+	if res.RequestsAdded > 0 || res.RequestsSkipped > 0 {
 		if res.DryRun {
-			parts = append(parts, fmt.Sprintf("%d API-Requests", res.RequestsAdded))
+			if res.RequestsSkipped > 0 {
+				parts = append(parts, fmt.Sprintf("%d API-Requests (%d übersprungen)", res.RequestsAdded, res.RequestsSkipped))
+			} else {
+				parts = append(parts, fmt.Sprintf("%d API-Requests", res.RequestsAdded))
+			}
 		} else {
-			parts = append(parts, fmt.Sprintf("%d API-Requests gespeichert", res.RequestsAdded))
+			if res.RequestsSkipped > 0 {
+				parts = append(parts, fmt.Sprintf("%d API-Requests gespeichert (%d übersprungen)", res.RequestsAdded, res.RequestsSkipped))
+			} else {
+				parts = append(parts, fmt.Sprintf("%d API-Requests gespeichert", res.RequestsAdded))
+			}
 		}
 	}
 
@@ -527,8 +702,14 @@ func redactSecrets(input string) string {
 	out := rePEMBlock.ReplaceAllString(input, redactedPlaceholder)
 	out = rePEMUnclosed.ReplaceAllString(out, redactedPlaceholder)
 	out = reGitHubToken.ReplaceAllString(out, redactedPlaceholder)
+	out = reGitLabToken.ReplaceAllString(out, redactedPlaceholder)
+	out = reSlackToken.ReplaceAllString(out, redactedPlaceholder)
 	out = reSecretKey.ReplaceAllString(out, redactedPlaceholder)
 	out = reAWSAccess.ReplaceAllString(out, redactedPlaceholder)
+	out = reGCPAPIKey.ReplaceAllString(out, redactedPlaceholder)
+	out = reJWT.ReplaceAllString(out, redactedPlaceholder)
+	out = reCredentialedDBURL.ReplaceAllString(out, "${1}"+redactedPlaceholder+"@")
+	out = reURLQuerySecret.ReplaceAllString(out, "${1}"+redactedPlaceholder)
 	return out
 }
 

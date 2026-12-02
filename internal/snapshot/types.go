@@ -32,34 +32,43 @@ type WorkspaceBundle struct {
 
 // PortableLayer stores relative path & role metadata without leaking machine-specific absolute paths.
 type PortableLayer struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Role           string `json:"role"`
-	RelativePath   string `json:"relativePath"`
-	Provider       string `json:"provider,omitempty"`
-	Model          string `json:"model,omitempty"`
-	Effort         string `json:"effort,omitempty"`
-	DefaultBranch  string `json:"defaultBranch,omitempty"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Role          string   `json:"role"`
+	RelativePath  string   `json:"relativePath"`
+	Provider      string   `json:"provider,omitempty"`
+	Model         string   `json:"model,omitempty"`
+	Effort        string   `json:"effort,omitempty"`
+	DefaultBranch string   `json:"defaultBranch,omitempty"`
+	PostHook      string   `json:"postHook,omitempty"`
+	ContractFile  string   `json:"contractFile,omitempty"`
+	Triggers      []string `json:"triggers,omitempty"`
+	UseWorktree   bool     `json:"useWorktree,omitempty"`
 }
 
 // ImportRequest controls what parts of a WorkspaceBundle to merge into an existing workspace.
 type ImportRequest struct {
-	Bundle           WorkspaceBundle `json:"bundle"`
-	ImportPolicy     bool            `json:"importPolicy"`
-	ImportMemory     bool            `json:"importMemory"`
-	ImportServices   bool            `json:"importServices"`
-	ImportAPIRequests bool           `json:"importApiRequests"`
-	DryRun           bool            `json:"dryRun,omitempty"`
+	Bundle            WorkspaceBundle `json:"bundle"`
+	ImportPolicy      bool            `json:"importPolicy"`
+	ImportMemory      bool            `json:"importMemory"`
+	ImportServices    bool            `json:"importServices"`
+	ImportAPIRequests bool            `json:"importApiRequests"`
+	ImportLayers      bool            `json:"importLayers,omitempty"`
+	ImportMetadata    bool            `json:"importMetadata,omitempty"`
+	DryRun            bool            `json:"dryRun,omitempty"`
 }
 
 // ImportResult summarizes a team blueprint import (or dry-run preview).
 type ImportResult struct {
 	DryRun          bool     `json:"dryRun"`
 	PolicyUpdated   bool     `json:"policyUpdated"`
+	LayersImported  int      `json:"layersImported,omitempty"`
+	MetadataUpdated bool     `json:"metadataUpdated,omitempty"`
 	MemoryImported  int      `json:"memoryImported"`
 	MemorySkipped   int      `json:"memorySkipped"`
 	ServicesAdded   int      `json:"servicesAdded"`
 	RequestsAdded   int      `json:"requestsAdded"`
+	RequestsSkipped int      `json:"requestsSkipped,omitempty"`
 	Warnings        []string `json:"warnings"`
 	Message         string   `json:"message"`
 }
