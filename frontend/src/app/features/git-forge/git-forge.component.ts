@@ -42,6 +42,7 @@ import {
   ForgePullRequest,
 } from '../../core/forge.models';
 import { WorkstationStateService } from '../../core/stream.service';
+import { extractError } from '../../core/utils/error.util';
 import { GitForgeCiReposComponent } from './git-forge-ci-repos.component';
 import { GitForgeReleaseStudioComponent } from './git-forge-release-studio.component';
 import { GitForgeSyncComponent } from './git-forge-sync.component';
@@ -1200,66 +1201,74 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
 
         <!-- TAB 4: CI / Pipelines -->
         <z-tab-panel value="ci" label="CI / Pipelines">
-          <div class="forge-tab-body">
-            <app-git-forge-ci-repos
-              mode="ci"
-              [workspaceId]="state.selectedWorkspace()?.id ?? ''"
-              [layerId]="selectedLayerId()"
-              [instances]="instances()"
-              [detected]="activeDetected()"
-            />
-          </div>
+          @if (activeTab() === 'ci') {
+            <div class="forge-tab-body">
+              <app-git-forge-ci-repos
+                mode="ci"
+                [workspaceId]="state.selectedWorkspaceIdResolved()"
+                [layerId]="selectedLayerId()"
+                [instances]="instances()"
+                [detected]="activeDetected()"
+              />
+            </div>
+          }
         </z-tab-panel>
 
         <!-- TAB 5: Git Sync (Pull / Push / Branches / Tags mit Token) -->
         <z-tab-panel value="sync" label="Git Sync (Pull &amp; Push)">
-          <div class="forge-tab-body">
-            @if (state.selectedWorkspace(); as ws) {
-              <app-git-forge-sync
-                [workspaceId]="ws.id"
-                [layerId]="selectedLayerId()"
-                [instances]="instances()"
-                [detected]="activeDetected()"
-              />
-            } @else {
-              <z-empty-state title="Kein Workspace gewählt">
-                Wähle links ein Git-Repository aus, um mit deinem GitHub-/GitLab-Token zu fetchen, pullen, pushen und Branches/Tags zu verwalten.
-                <a zBtn="primary" routerLink="/repos" zEmptyAction>Repos verwalten</a>
-              </z-empty-state>
-            }
-          </div>
+          @if (activeTab() === 'sync') {
+            <div class="forge-tab-body">
+              @if (state.selectedWorkspace(); as ws) {
+                <app-git-forge-sync
+                  [workspaceId]="ws.id"
+                  [layerId]="selectedLayerId()"
+                  [instances]="instances()"
+                  [detected]="activeDetected()"
+                />
+              } @else {
+                <z-empty-state title="Kein Workspace gewählt">
+                  Wähle links ein Git-Repository aus, um mit deinem GitHub-/GitLab-Token zu fetchen, pullen, pushen und Branches/Tags zu verwalten.
+                  <a zBtn="primary" routerLink="/repos" zEmptyAction>Repos verwalten</a>
+                </z-empty-state>
+              }
+            </div>
+          }
         </z-tab-panel>
 
         <!-- TAB 6: Release-Planung, Tags & Changelog -->
         <z-tab-panel value="release-studio" label="Release-Planung &amp; Changelog">
-          <div class="forge-tab-body">
-            @if (state.selectedWorkspace(); as ws) {
-              <app-git-forge-release-studio
-                [workspaceId]="ws.id"
-                [layerId]="selectedLayerId()"
-                [instances]="instances()"
-                [detected]="activeDetected()"
-              />
-            } @else {
-              <z-empty-state title="Kein Workspace gewählt">
-                Wähle links ein Git-Repository aus, um SemVer-Tags, Conventional-Commits-Changelogs und GitHub-/GitLab-Releases in 1 Klick zu veröffentlichen.
-                <a zBtn="primary" routerLink="/repos" zEmptyAction>Repos verwalten</a>
-              </z-empty-state>
-            }
-          </div>
+          @if (activeTab() === 'release-studio') {
+            <div class="forge-tab-body">
+              @if (state.selectedWorkspace(); as ws) {
+                <app-git-forge-release-studio
+                  [workspaceId]="ws.id"
+                  [layerId]="selectedLayerId()"
+                  [instances]="instances()"
+                  [detected]="activeDetected()"
+                />
+              } @else {
+                <z-empty-state title="Kein Workspace gewählt">
+                  Wähle links ein Git-Repository aus, um SemVer-Tags, Conventional-Commits-Changelogs und GitHub-/GitLab-Releases in 1 Klick zu veröffentlichen.
+                  <a zBtn="primary" routerLink="/repos" zEmptyAction>Repos verwalten</a>
+                </z-empty-state>
+              }
+            </div>
+          }
         </z-tab-panel>
 
         <!-- TAB 7: Remote-Repos & Klonen -->
         <z-tab-panel value="repos" label="Remote-Repos &amp; Klonen">
-          <div class="forge-tab-body">
-            <app-git-forge-ci-repos
-              mode="repos-releases"
-              [workspaceId]="state.selectedWorkspace()?.id ?? ''"
-              [layerId]="selectedLayerId()"
-              [instances]="instances()"
-              [detected]="activeDetected()"
-            />
-          </div>
+          @if (activeTab() === 'repos') {
+            <div class="forge-tab-body">
+              <app-git-forge-ci-repos
+                mode="repos-releases"
+                [workspaceId]="state.selectedWorkspaceIdResolved()"
+                [layerId]="selectedLayerId()"
+                [instances]="instances()"
+                [detected]="activeDetected()"
+              />
+            </div>
+          }
         </z-tab-panel>
       </z-tab-group>
     </div>
@@ -1449,7 +1458,7 @@ export class GitForgeComponent implements OnInit {
       const res = await this.forgeApi.listInstances();
       this.instances.set(res.instances ?? []);
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'Forge-Instanzen konnten nicht geladen werden.'));
+      this.toast.error(extractError(err, 'Forge-Instanzen konnten nicht geladen werden.'));
     } finally {
       this.loadingInstances.set(false);
     }
@@ -1534,7 +1543,7 @@ export class GitForgeComponent implements OnInit {
         await this.detectWorkspace(ws.id);
       }
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'Instanz konnte nicht gespeichert werden.'));
+      this.toast.error(extractError(err, 'Instanz konnte nicht gespeichert werden.'));
     } finally {
       this.savingInstance.set(false);
     }
@@ -1554,7 +1563,7 @@ export class GitForgeComponent implements OnInit {
         this.toast.error(result.error || `Verbindungstest für „${inst.name}“ fehlgeschlagen.`);
       }
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'Verbindungstest fehlgeschlagen.'));
+      this.toast.error(extractError(err, 'Verbindungstest fehlgeschlagen.'));
     } finally {
       this.testingInstanceId.set(null);
     }
@@ -1577,7 +1586,7 @@ export class GitForgeComponent implements OnInit {
         await this.detectWorkspace(ws.id);
       }
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'Instanz konnte nicht gelöscht werden.'));
+      this.toast.error(extractError(err, 'Instanz konnte nicht gelöscht werden.'));
     } finally {
       this.deletingInstanceId.set(null);
     }
@@ -1613,7 +1622,7 @@ export class GitForgeComponent implements OnInit {
       if (this.state.selectedWorkspace()?.id !== workspaceId) {
         return;
       }
-      this.toast.error(this.extractError(err, 'Workspace-Erkennung fehlgeschlagen.'));
+      this.toast.error(extractError(err, 'Workspace-Erkennung fehlgeschlagen.'));
     } finally {
       if (this.state.selectedWorkspace()?.id === workspaceId) {
         this.detectingWorkspace.set(false);
@@ -1649,7 +1658,7 @@ export class GitForgeComponent implements OnInit {
       if (this.state.selectedWorkspace()?.id !== wsId) {
         return;
       }
-      this.prsError.set(this.extractError(err, 'Pull / Merge Requests konnten nicht geladen werden.'));
+      this.prsError.set(extractError(err, 'Pull / Merge Requests konnten nicht geladen werden.'));
       this.prs.set([]);
     } finally {
       if (this.state.selectedWorkspace()?.id === wsId) {
@@ -1681,7 +1690,7 @@ export class GitForgeComponent implements OnInit {
       );
       await this.loadPRs();
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'Merge fehlgeschlagen.'));
+      this.toast.error(extractError(err, 'Merge fehlgeschlagen.'));
     } finally {
       this.mergingPRNumber.set(null);
     }
@@ -1717,7 +1726,7 @@ export class GitForgeComponent implements OnInit {
       this.toast.success(`Kommentar zu ${this.prPrefix(pr)}${pr.number} gesendet.`);
       this.cancelPRComment();
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'Kommentar konnte nicht gesendet werden.'));
+      this.toast.error(extractError(err, 'Kommentar konnte nicht gesendet werden.'));
     } finally {
       this.submittingPRComment.set(false);
     }
@@ -1752,7 +1761,7 @@ export class GitForgeComponent implements OnInit {
       this.newPRDraft.set(false);
       await this.loadPRs();
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'PR / MR konnte nicht erstellt werden.'));
+      this.toast.error(extractError(err, 'PR / MR konnte nicht erstellt werden.'));
     } finally {
       this.creatingPR.set(false);
     }
@@ -1786,7 +1795,7 @@ export class GitForgeComponent implements OnInit {
       if (this.state.selectedWorkspace()?.id !== wsId) {
         return;
       }
-      this.issuesError.set(this.extractError(err, 'Issues konnten nicht geladen werden.'));
+      this.issuesError.set(extractError(err, 'Issues konnten nicht geladen werden.'));
       this.issues.set([]);
     } finally {
       if (this.state.selectedWorkspace()?.id === wsId) {
@@ -1825,7 +1834,7 @@ export class GitForgeComponent implements OnInit {
       this.toast.success(`Kommentar zu Issue Nr. ${issue.number} gesendet.`);
       this.cancelIssueComment();
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'Kommentar konnte nicht gesendet werden.'));
+      this.toast.error(extractError(err, 'Kommentar konnte nicht gesendet werden.'));
     } finally {
       this.submittingIssueComment.set(false);
     }
@@ -1857,7 +1866,7 @@ export class GitForgeComponent implements OnInit {
       this.toast.success(`Issue Nr. ${issue.number} an KI-Agenten übergeben.`);
       await this.router.navigate(['/mission-control']);
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'KI-Job konnte nicht gestartet werden.'));
+      this.toast.error(extractError(err, 'KI-Job konnte nicht gestartet werden.'));
     } finally {
       this.solvingIssueNumber.set(null);
     }
@@ -1890,7 +1899,7 @@ export class GitForgeComponent implements OnInit {
       this.newIssueBody.set('');
       await this.loadIssues();
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'Issue konnte nicht erstellt werden.'));
+      this.toast.error(extractError(err, 'Issue konnte nicht erstellt werden.'));
     } finally {
       this.creatingIssue.set(false);
     }
@@ -1939,8 +1948,4 @@ export class GitForgeComponent implements OnInit {
     }
   }
 
-  private extractError(err: unknown, fallback: string): string {
-    const record = err as { error?: { error?: string; message?: string }; message?: string } | null;
-    return record?.error?.error || record?.error?.message || record?.message || fallback;
-  }
 }

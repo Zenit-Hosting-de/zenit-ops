@@ -1448,12 +1448,17 @@ export class PipelinesComponent implements OnDestroy {
     });
   });
 
+  private lastWorkspaceId: string | null = null;
+  private lastLiveRunKey = '';
+
   constructor() {
     void this.loadProviders();
     effect(() => {
-      const ws = this.state.selectedWorkspace();
-      if (ws) {
-        void this.loadWorkspacePipelineData(ws.id);
+      const wsId = this.state.selectedWorkspaceIdResolved();
+      if (wsId === this.lastWorkspaceId) return;
+      this.lastWorkspaceId = wsId;
+      if (wsId) {
+        void this.loadWorkspacePipelineData(wsId);
       } else {
         this.layers.set([]);
         this.reviewData.set(null);
@@ -1462,10 +1467,13 @@ export class PipelinesComponent implements OnDestroy {
     });
 
     effect(() => {
-      const ws = this.state.selectedWorkspace();
+      const wsId = this.state.selectedWorkspaceIdResolved();
       const run = this.activeRun();
-      if (ws && run) {
-        void this.loadLiveSnapshot(ws.id, run.id, false);
+      const runKey = wsId && run ? `${wsId}:${run.id}` : '';
+      if (runKey === this.lastLiveRunKey) return;
+      this.lastLiveRunKey = runKey;
+      if (wsId && run) {
+        void this.loadLiveSnapshot(wsId, run.id, false);
       } else {
         this.liveSnapshot.set(null);
       }

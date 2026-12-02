@@ -37,6 +37,7 @@ import {
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
+import { extractError } from '../../core/utils/error.util';
 import {
   ComposeStackInfo,
   CreateServiceRequest,
@@ -2016,9 +2017,13 @@ export class ServicesComponent implements OnDestroy {
     return SECRET_KEY_PATTERN.test(key);
   });
 
+  private lastWorkspaceId: string | null = null;
+
   constructor() {
     effect(() => {
-      const ws = this.state.selectedWorkspace();
+      const wsId = this.state.selectedWorkspaceIdResolved();
+      if (wsId === this.lastWorkspaceId) return;
+      this.lastWorkspaceId = wsId;
       untracked(() => {
         this.stopLogPolling();
         this.workspaceEpoch++;
@@ -2041,7 +2046,7 @@ export class ServicesComponent implements OnDestroy {
         this.editingEnvVar.set(false);
         this.editEnvValue.set('');
 
-        if (ws) {
+        if (wsId) {
           void this.refreshAll();
         }
       });
@@ -2115,7 +2120,7 @@ export class ServicesComponent implements OnDestroy {
       }
     } catch (err: unknown) {
       if (epoch !== this.workspaceEpoch) return;
-      const msg = this.extractError(err, 'Lokale Services konnten nicht geladen werden.');
+      const msg = extractError(err, 'Lokale Services konnten nicht geladen werden.');
       this.servicesError.set(msg);
       if (!silent) {
         this.toast.error(msg);
@@ -2148,7 +2153,7 @@ export class ServicesComponent implements OnDestroy {
       }
     } catch (err: unknown) {
       this.toast.error(
-        this.extractError(
+        extractError(
           err,
           action === 'start-all'
             ? 'Services konnten nicht gestartet werden.'
@@ -2180,7 +2185,7 @@ export class ServicesComponent implements OnDestroy {
         await this.loadServiceLogs(svc.spec.id, true);
       }
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, `Aktion „${action}“ für „${svc.spec.name}“ fehlgeschlagen.`));
+      this.toast.error(extractError(err, `Aktion „${action}“ für „${svc.spec.name}“ fehlgeschlagen.`));
     } finally {
       this.busyServiceId.set('');
       this.busyServiceAction.set('');
@@ -2203,7 +2208,7 @@ export class ServicesComponent implements OnDestroy {
       }
       await this.loadServices(true);
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, `Service „${svc.spec.name}“ konnte nicht gelöscht werden.`));
+      this.toast.error(extractError(err, `Service „${svc.spec.name}“ konnte nicht gelöscht werden.`));
     } finally {
       this.busyServiceId.set('');
       this.busyServiceAction.set('');
@@ -2230,7 +2235,7 @@ export class ServicesComponent implements OnDestroy {
       this.serviceLogs.set(res.lines ?? []);
     } catch (err: unknown) {
       if (!silent) {
-        this.toast.error(this.extractError(err, 'Service-Logs konnten nicht geladen werden.'));
+        this.toast.error(extractError(err, 'Service-Logs konnten nicht geladen werden.'));
       }
     } finally {
       if (!silent && epoch === this.workspaceEpoch) {
@@ -2282,7 +2287,7 @@ export class ServicesComponent implements OnDestroy {
       void this.state.refreshWorkspaces();
       void this.router.navigate(['/mission-control']);
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, `KI-Debugger für „${svc.spec.name}“ konnte nicht gestartet werden.`));
+      this.toast.error(extractError(err, `KI-Debugger für „${svc.spec.name}“ konnte nicht gestartet werden.`));
     } finally {
       this.debuggingServiceId.set('');
     }
@@ -2348,7 +2353,7 @@ export class ServicesComponent implements OnDestroy {
       this.selectedServiceId.set(res.service.spec.id);
       this.syncLogPolling();
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'Benutzerdefinierter Service konnte nicht angelegt werden.'));
+      this.toast.error(extractError(err, 'Benutzerdefinierter Service konnte nicht angelegt werden.'));
     } finally {
       this.creatingService.set(false);
     }
@@ -2387,7 +2392,7 @@ export class ServicesComponent implements OnDestroy {
       }
     } catch (err: unknown) {
       if (epoch !== this.workspaceEpoch) return;
-      const msg = this.extractError(err, 'Docker-Status konnte nicht abgerufen werden.');
+      const msg = extractError(err, 'Docker-Status konnte nicht abgerufen werden.');
       this.dockerError.set(msg);
       if (!silent) {
         this.toast.error(msg);
@@ -2418,7 +2423,7 @@ export class ServicesComponent implements OnDestroy {
       }
       await this.loadDocker(true);
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, `Compose-Aktion „${action}“ fehlgeschlagen.`));
+      this.toast.error(extractError(err, `Compose-Aktion „${action}“ fehlgeschlagen.`));
     } finally {
       this.busyStackPath.set('');
       this.busyStackAction.set('');
@@ -2448,7 +2453,7 @@ export class ServicesComponent implements OnDestroy {
         await this.loadContainerLogs(container);
       }
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, `Container „${container.name}“: ${action} fehlgeschlagen.`));
+      this.toast.error(extractError(err, `Container „${container.name}“: ${action} fehlgeschlagen.`));
     } finally {
       this.busyContainerId.set('');
       this.busyContainerAction.set('');
@@ -2485,7 +2490,7 @@ export class ServicesComponent implements OnDestroy {
         this.containerLogs.set(res.logs ?? '');
       }
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, `Logs für Container „${container.name}“ konnten nicht geladen werden.`));
+      this.toast.error(extractError(err, `Logs für Container „${container.name}“ konnten nicht geladen werden.`));
     } finally {
       this.loadingContainerLogs.set(false);
     }
@@ -2509,7 +2514,7 @@ export class ServicesComponent implements OnDestroy {
       this.envReport.set(report);
     } catch (err: unknown) {
       if (epoch !== this.workspaceEpoch) return;
-      const msg = this.extractError(err, '.env-Hygiene-Bericht konnte nicht erstellt werden.');
+      const msg = extractError(err, '.env-Hygiene-Bericht konnte nicht erstellt werden.');
       this.envError.set(msg);
       if (!silent) {
         this.toast.error(msg);
@@ -2535,7 +2540,7 @@ export class ServicesComponent implements OnDestroy {
       );
       await this.loadEnvReport(true);
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'Fehlende Keys konnten nicht in .env ergänzt werden.'));
+      this.toast.error(extractError(err, 'Fehlende Keys konnten nicht in .env ergänzt werden.'));
     } finally {
       this.syncingEnv.set(false);
     }
@@ -2596,7 +2601,7 @@ export class ServicesComponent implements OnDestroy {
       this.toast.success(`Variable „${res.key}“ lokal in ${res.targetFile} gespeichert (Wert maskiert).`);
       await this.loadEnvReport(true);
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, `Variable „${key}“ konnte nicht gespeichert werden.`));
+      this.toast.error(extractError(err, `Variable „${key}“ konnte nicht gespeichert werden.`));
     } finally {
       this.savingEnvVar.set(false);
     }
@@ -2784,21 +2789,4 @@ export class ServicesComponent implements OnDestroy {
     }
   }
 
-  private extractError(err: unknown, fallback: string): string {
-    if (typeof err === 'object' && err !== null) {
-      const record = err as Record<string, unknown>;
-      const nested = record['error'];
-      if (typeof nested === 'object' && nested !== null) {
-        const msg =
-          (nested as Record<string, unknown>)['error'] ??
-          (nested as Record<string, unknown>)['message'];
-        if (typeof msg === 'string' && msg.trim()) return msg;
-      }
-      if (typeof nested === 'string' && nested.trim()) return nested;
-      if (typeof record['message'] === 'string' && record['message'].trim()) {
-        return record['message'];
-      }
-    }
-    return fallback;
-  }
 }

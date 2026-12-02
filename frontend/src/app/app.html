@@ -223,16 +223,18 @@
               >
                 Tokens &amp; Kosten
               </a>
+            </z-sidebar-group>
+
+            <z-sidebar-group label="Git &amp; Releases">
               <a
                 zSidebarItem
-                icon="folder_copy"
-                routerLink="/repos"
+                icon="commit"
+                routerLink="/git-client"
                 routerLinkActive
-                #rRepos="routerLinkActive"
-                [active]="rRepos.isActive"
-                [count]="state.workspaces().length"
+                #rGitClient="routerLinkActive"
+                [active]="rGitClient.isActive"
               >
-                Repos &amp; Git
+                Git Studio
               </a>
               <a
                 zSidebarItem
@@ -246,23 +248,24 @@
               </a>
               <a
                 zSidebarItem
-                icon="commit"
-                routerLink="/git-client"
+                icon="new_releases"
+                routerLink="/releases"
                 routerLinkActive
-                #rGitClient="routerLinkActive"
-                [active]="rGitClient.isActive"
+                #rReleases="routerLinkActive"
+                [active]="rReleases.isActive"
               >
-                Git-Client
+                Releases
               </a>
               <a
                 zSidebarItem
-                icon="fork_right"
-                routerLink="/worktrees"
+                icon="folder_copy"
+                routerLink="/repos"
                 routerLinkActive
-                #rWorktrees="routerLinkActive"
-                [active]="rWorktrees.isActive"
+                #rRepos="routerLinkActive"
+                [active]="rRepos.isActive"
+                [count]="state.workspaces().length"
               >
-                Git Worktrees
+                Workspaces &amp; Repos
               </a>
             </z-sidebar-group>
 
@@ -286,16 +289,6 @@
                 [active]="rApiStudio.isActive"
               >
                 API-Studio
-              </a>
-              <a
-                zSidebarItem
-                icon="new_releases"
-                routerLink="/releases"
-                routerLinkActive
-                #rReleases="routerLinkActive"
-                [active]="rReleases.isActive"
-              >
-                Releases
               </a>
               <a
                 zSidebarItem

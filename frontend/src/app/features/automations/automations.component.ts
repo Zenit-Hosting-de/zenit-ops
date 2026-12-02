@@ -30,6 +30,7 @@ import {
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
+import { extractError } from '../../core/utils/error.util';
 import {
   AutomationKind,
   AutomationRunLog,
@@ -916,10 +917,13 @@ export class AutomationsComponent {
     return !id || this.availableModels().some((m) => m.id === id);
   });
 
+  private lastWorkspaceId: string | null = null;
+
   constructor() {
     effect(() => {
-      const ws = this.state.selectedWorkspace();
-      const wsId = ws?.id ?? '';
+      const wsId = this.state.selectedWorkspaceIdResolved();
+      if (wsId === this.lastWorkspaceId) return;
+      this.lastWorkspaceId = wsId;
       untracked(() => {
         this.onWorkspaceChanged(wsId);
       });
@@ -957,7 +961,7 @@ export class AutomationsComponent {
     } catch (err: unknown) {
       if (seq !== this.loadSeq) return;
       this.loadError.set(
-        this.extractError(err, 'Automationen konnten nicht geladen werden.'),
+        extractError(err, 'Automationen konnten nicht geladen werden.'),
       );
     } finally {
       if (seq === this.loadSeq) {
@@ -992,7 +996,7 @@ export class AutomationsComponent {
       this.toast.success(`Automation „${res.schedule.name}“ aktiviert.`);
     } catch (err: unknown) {
       this.toast.error(
-        this.extractError(err, `Vorlage „${preset.name}“ konnte nicht erstellt werden.`),
+        extractError(err, `Vorlage „${preset.name}“ konnte nicht erstellt werden.`),
       );
     } finally {
       this.creatingPresetId.set('');
@@ -1080,7 +1084,7 @@ export class AutomationsComponent {
       this.formPrompt.set('');
       this.toast.success(`Automation „${res.schedule.name}“ erstellt.`);
     } catch (err: unknown) {
-      const msg = this.extractError(err, 'Automation konnte nicht erstellt werden.');
+      const msg = extractError(err, 'Automation konnte nicht erstellt werden.');
       this.formError.set(msg);
       this.toast.error(msg);
     } finally {
@@ -1101,7 +1105,7 @@ export class AutomationsComponent {
       );
     } catch (err: unknown) {
       this.toast.error(
-        this.extractError(err, `Status von „${task.name}“ konnte nicht geändert werden.`),
+        extractError(err, `Status von „${task.name}“ konnte nicht geändert werden.`),
       );
     } finally {
       this.togglingId.set('');
@@ -1125,7 +1129,7 @@ export class AutomationsComponent {
       }
     } catch (err: unknown) {
       this.toast.error(
-        this.extractError(err, `„${task.name}“ konnte nicht sofort ausgeführt werden.`),
+        extractError(err, `„${task.name}“ konnte nicht sofort ausgeführt werden.`),
       );
     } finally {
       this.runningId.set('');
@@ -1143,7 +1147,7 @@ export class AutomationsComponent {
       this.toast.success(`Automation „${task.name}“ gelöscht.`);
     } catch (err: unknown) {
       this.toast.error(
-        this.extractError(err, `Automation „${task.name}“ konnte nicht gelöscht werden.`),
+        extractError(err, `Automation „${task.name}“ konnte nicht gelöscht werden.`),
       );
     } finally {
       this.deletingId.set('');
@@ -1270,16 +1274,4 @@ export class AutomationsComponent {
     });
   }
 
-  private extractError(err: unknown, fallback: string): string {
-    if (typeof err === 'object' && err !== null) {
-      const e = err as { error?: { error?: string; message?: string } | string; message?: string };
-      if (typeof e.error === 'string' && e.error.trim()) return e.error.trim();
-      if (typeof e.error === 'object' && e.error !== null) {
-        if (typeof e.error.error === 'string' && e.error.error.trim()) return e.error.error.trim();
-        if (typeof e.error.message === 'string' && e.error.message.trim()) return e.error.message.trim();
-      }
-      if (typeof e.message === 'string' && e.message.trim()) return e.message.trim();
-    }
-    return fallback;
-  }
 }

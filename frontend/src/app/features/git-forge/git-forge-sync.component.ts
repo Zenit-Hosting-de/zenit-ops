@@ -33,6 +33,7 @@ import {
   TagResult,
 } from '../../core/forge-sync.models';
 import { DetectedForgeRepo, ForgeInstance } from '../../core/forge.models';
+import { extractError } from '../../core/utils/error.util';
 
 interface BranchRow {
   name: string;
@@ -1008,7 +1009,7 @@ export class GitForgeSyncComponent {
     } catch (err: unknown) {
       if (seq !== this.statusReqSeq) return;
       this.statusError.set(
-        this.extractError(err, 'Git-Sync-Status konnte nicht abgerufen werden.'),
+        extractError(err, 'Git-Sync-Status konnte nicht abgerufen werden.'),
       );
     } finally {
       if (seq === this.statusReqSeq) {
@@ -1038,7 +1039,7 @@ export class GitForgeSyncComponent {
       if (seq !== this.branchesReqSeq) return;
       this.branchesResponse.set(null);
       this.branchesError.set(
-        this.extractError(err, 'Remote-Branches konnten nicht abgerufen werden.'),
+        extractError(err, 'Remote-Branches konnten nicht abgerufen werden.'),
       );
     } finally {
       if (seq === this.branchesReqSeq) {
@@ -1068,7 +1069,7 @@ export class GitForgeSyncComponent {
       }
       await this.refreshAll();
     } catch (err: unknown) {
-      const msg = this.extractError(err, 'Fetch konnte nicht ausgeführt werden.');
+      const msg = extractError(err, 'Fetch konnte nicht ausgeführt werden.');
       this.lastResult.set({ ok: false, operation: 'fetch', error: msg });
       this.toast.error(msg);
     } finally {
@@ -1097,7 +1098,7 @@ export class GitForgeSyncComponent {
       }
       await this.refreshAll();
     } catch (err: unknown) {
-      const msg = this.extractError(err, 'Pull konnte nicht ausgeführt werden.');
+      const msg = extractError(err, 'Pull konnte nicht ausgeführt werden.');
       this.lastResult.set({ ok: false, operation: 'pull', error: msg });
       this.toast.error(msg);
     } finally {
@@ -1130,7 +1131,7 @@ export class GitForgeSyncComponent {
       }
       await this.refreshAll();
     } catch (err: unknown) {
-      const msg = this.extractError(err, 'Push konnte nicht ausgeführt werden.');
+      const msg = extractError(err, 'Push konnte nicht ausgeführt werden.');
       this.lastResult.set({ ok: false, operation: 'push', error: msg });
       this.toast.error(msg);
     } finally {
@@ -1158,7 +1159,7 @@ export class GitForgeSyncComponent {
       }
       await this.refreshAll();
     } catch (err: unknown) {
-      const msg = this.extractError(err, `Wechsel zu Branch „${target}“ fehlgeschlagen.`);
+      const msg = extractError(err, `Wechsel zu Branch „${target}“ fehlgeschlagen.`);
       this.lastResult.set({ ok: false, operation: 'switch_branch', branch: target, error: msg });
       this.toast.error(msg);
     } finally {
@@ -1193,7 +1194,7 @@ export class GitForgeSyncComponent {
       }
       await this.refreshAll();
     } catch (err: unknown) {
-      const msg = this.extractError(err, `Branch „${branch}“ konnte nicht erstellt werden.`);
+      const msg = extractError(err, `Branch „${branch}“ konnte nicht erstellt werden.`);
       this.lastResult.set({ ok: false, operation: 'switch_branch', branch, error: msg });
       this.toast.error(msg);
     } finally {
@@ -1235,7 +1236,7 @@ export class GitForgeSyncComponent {
       }
       await this.loadSyncStatus();
     } catch (err: unknown) {
-      const msg = this.extractError(err, `Tag „${name}“ konnte nicht erstellt werden.`);
+      const msg = extractError(err, `Tag „${name}“ konnte nicht erstellt werden.`);
       this.lastTagResult.set({
         ok: false,
         tagName: name,
@@ -1335,8 +1336,4 @@ export class GitForgeSyncComponent {
     return sha.length > 7 ? sha.slice(0, 7) : sha;
   }
 
-  private extractError(err: unknown, fallback: string): string {
-    const candidate = err as { error?: { error?: string; message?: string }; message?: string };
-    return candidate?.error?.error || candidate?.error?.message || candidate?.message || fallback;
-  }
 }

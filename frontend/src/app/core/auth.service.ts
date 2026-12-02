@@ -1,9 +1,10 @@
 import { Injectable, inject, signal } from '@angular/core';
-import { HttpClient, HttpInterceptorFn } from '@angular/common/http';
-import { firstValueFrom } from 'rxjs';
+import { HttpClient, HttpErrorResponse, HttpInterceptorFn } from '@angular/common/http';
+import { catchError, firstValueFrom, throwError } from 'rxjs';
 import { AuthStatus } from './models';
 
 const STORAGE_KEY = 'zenit_ops_access_token';
+const AUTH_BYPASS_PATHS = ['/api/auth/verify', '/api/auth/status'];
 
 @Injectable({ providedIn: 'root' })
 export class AuthService {
@@ -92,6 +93,16 @@ export class AuthService {
       // ignore
     }
   }
+
+  handleUnauthorized(): void {
+    this.token.set('');
+    this.authenticated.set(false);
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export const authInterceptor: HttpInterceptorFn = (req, next) => {
@@ -104,5 +115,17 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
       },
     });
   }
-  return next(req);
+  return next(req).pipe(
+    catchError((err: unknown) => {
+      if (
+        err instanceof HttpErrorResponse &&
+        err.status === 401 &&
+        req.url.startsWith('/api/') &&
+        !AUTH_BYPASS_PATHS.some((path) => req.url.startsWith(path))
+      ) {
+        auth.handleUnauthorized();
+      }
+      return throwError(() => err);
+    }),
+  );
 };

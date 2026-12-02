@@ -33,6 +33,7 @@ import {
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
+import { extractError } from '../../core/utils/error.util';
 import {
   APIAssertionSpec,
   APIExecuteRequest,
@@ -1773,9 +1774,13 @@ export class ApiStudioComponent {
     }
   });
 
+  private lastWorkspaceId: string | null = null;
+
   constructor() {
     effect(() => {
-      const wsId = this.state.selectedWorkspace()?.id ?? '';
+      const wsId = this.state.selectedWorkspaceIdResolved();
+      if (wsId === this.lastWorkspaceId) return;
+      this.lastWorkspaceId = wsId;
       untracked(() => {
         this.workspaceEpoch += 1;
         this.resetForWorkspaceChange();
@@ -1836,7 +1841,7 @@ export class ApiStudioComponent {
       }
     } catch (err: unknown) {
       if (epoch !== this.workspaceEpoch) return;
-      const msg = this.extractError(err, 'API-Studio-Status konnte nicht geladen werden.');
+      const msg = extractError(err, 'API-Studio-Status konnte nicht geladen werden.');
       this.stateError.set(msg);
       if (!silent) {
         this.toast.error(msg);
@@ -2130,7 +2135,7 @@ export class ApiStudioComponent {
       void this.loadStudioState(true);
     } catch (err: unknown) {
       if (epoch !== this.workspaceEpoch) return;
-      this.toast.error(this.extractError(err, 'HTTP-Request konnte nicht ausgeführt werden.'));
+      this.toast.error(extractError(err, 'HTTP-Request konnte nicht ausgeführt werden.'));
     } finally {
       if (epoch === this.workspaceEpoch) {
         this.sending.set(false);
@@ -2163,7 +2168,7 @@ export class ApiStudioComponent {
       this.toast.success(`Request „${res.request.name}“ gespeichert.`);
       await this.loadStudioState(true);
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'Request konnte nicht gespeichert werden.'));
+      this.toast.error(extractError(err, 'Request konnte nicht gespeichert werden.'));
     } finally {
       this.savingRequest.set(false);
     }
@@ -2182,7 +2187,7 @@ export class ApiStudioComponent {
       this.toast.success(`Gespeicherter Request „${req.name}“ entfernt.`);
       await this.loadStudioState(true);
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, `Request „${req.name}“ konnte nicht gelöscht werden.`));
+      this.toast.error(extractError(err, `Request „${req.name}“ konnte nicht gelöscht werden.`));
     } finally {
       this.deletingSavedId.set('');
     }
@@ -2235,7 +2240,7 @@ export class ApiStudioComponent {
       );
       void this.state.refreshWorkspaces();
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'KI-Debugger konnte nicht gestartet werden.'));
+      this.toast.error(extractError(err, 'KI-Debugger konnte nicht gestartet werden.'));
     } finally {
       this.debuggingWithAI.set(false);
     }
@@ -2360,21 +2365,4 @@ export class ApiStudioComponent {
     }
   }
 
-  private extractError(err: unknown, fallback: string): string {
-    if (typeof err === 'object' && err !== null) {
-      const record = err as Record<string, unknown>;
-      const nested = record['error'];
-      if (typeof nested === 'object' && nested !== null) {
-        const msg =
-          (nested as Record<string, unknown>)['error'] ??
-          (nested as Record<string, unknown>)['message'];
-        if (typeof msg === 'string' && msg.trim()) return msg;
-      }
-      if (typeof nested === 'string' && nested.trim()) return nested;
-      if (typeof record['message'] === 'string' && record['message'].trim()) {
-        return record['message'];
-      }
-    }
-    return fallback;
-  }
 }

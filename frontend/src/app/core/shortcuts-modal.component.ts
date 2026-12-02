@@ -514,12 +514,12 @@ export class ShortcutsModalComponent {
   }
 
   private extractShortcutDigit(event: KeyboardEvent): string | null {
-    if (event.key >= '1' && event.key <= '8') {
+    if (event.key >= '0' && event.key <= '9') {
       return event.key;
     }
     if (event.code.startsWith('Digit') && event.code.length === 6) {
       const ch = event.code.charAt(5);
-      if (ch >= '1' && ch <= '8') {
+      if (ch >= '0' && ch <= '9') {
         return ch;
       }
     }

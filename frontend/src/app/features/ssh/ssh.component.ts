@@ -7,6 +7,7 @@ import {
   effect,
   inject,
   signal,
+  untracked,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
@@ -996,9 +997,14 @@ export class SshComponent implements OnInit, OnDestroy {
     return map;
   });
 
+  private lastWorkspaceId: string | null = null;
+
   constructor() {
     effect(() => {
-      const ws = this.state.selectedWorkspace();
+      const wsId = this.state.selectedWorkspaceIdResolved();
+      if (wsId === this.lastWorkspaceId) return;
+      this.lastWorkspaceId = wsId;
+      const ws = untracked(() => this.state.selectedWorkspace());
       this.wsSelectedGroupIds.set([...(ws?.sshGroups ?? [])]);
     });
   }

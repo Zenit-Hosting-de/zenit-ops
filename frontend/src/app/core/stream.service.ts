@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { ApiService } from './api.service';
 import { AuthService } from './auth.service';
 import { NotificationsService } from './notifications.service';
@@ -13,11 +13,18 @@ import {
   Workspace,
 } from './models';
 
+function workspacesStructurallyEqual(a: Workspace | null, b: Workspace | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 @Injectable({ providedIn: 'root' })
 export class WorkstationStateService {
   private readonly api = inject(ApiService);
   private readonly auth = inject(AuthService);
   private readonly notifications = inject(NotificationsService);
+  private readonly destroyRef = inject(DestroyRef);
 
   readonly workspaces = signal<Workspace[]>([]);
   readonly selectedWorkspaceId = signal<string>('');
@@ -31,12 +38,17 @@ export class WorkstationStateService {
   readonly pipelineRunsByWorkspace = signal<Record<string, PipelineRun[]>>({});
   readonly wsConnected = signal<boolean>(false);
 
-  readonly selectedWorkspace = computed<Workspace | null>(() => {
-    const id = this.selectedWorkspaceId();
-    const list = this.workspaces();
-    if (!list.length) return null;
-    return list.find((w) => w.id === id) ?? list[0];
-  });
+  readonly selectedWorkspace = computed<Workspace | null>(
+    () => {
+      const id = this.selectedWorkspaceId();
+      const list = this.workspaces();
+      if (!list.length) return null;
+      return list.find((w) => w.id === id) ?? list[0];
+    },
+    { equal: workspacesStructurallyEqual },
+  );
+
+  readonly selectedWorkspaceIdResolved = computed<string>(() => this.selectedWorkspace()?.id ?? '');
 
   readonly activeEvents = computed<BusEvent[]>(() => {
     const ws = this.selectedWorkspace();
@@ -62,18 +74,69 @@ export class WorkstationStateService {
   private ws: WebSocket | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private pollingActive = false;
+  private lastWorkspacesJson = '';
+  private readonly onVisibilityChange = (): void => {
+    if (!this.pollingActive) return;
+    if (document.hidden) {
+      this.stopPollingTimer();
+    } else {
+      if (this.auth.authenticated()) {
+        void this.refreshWorkspaces();
+        void this.refreshTelemetry();
+      }
+      this.startPollingTimer();
+    }
+  };
+  private visibilityListenerAttached = false;
+
+  constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.disconnect();
+    });
+  }
 
   async init(): Promise<void> {
     await this.refreshAll();
     void this.refreshUpdateStatus();
     this.connectStream();
-    if (this.pollTimer) clearInterval(this.pollTimer);
+    this.pollingActive = true;
+    this.attachVisibilityListener();
+    if (!document.hidden) {
+      this.startPollingTimer();
+    }
+  }
+
+  private attachVisibilityListener(): void {
+    if (this.visibilityListenerAttached || typeof document === 'undefined') return;
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
+    this.visibilityListenerAttached = true;
+  }
+
+  private detachVisibilityListener(): void {
+    if (!this.visibilityListenerAttached || typeof document === 'undefined') return;
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    this.visibilityListenerAttached = false;
+  }
+
+  private startPollingTimer(): void {
+    this.stopPollingTimer();
     this.pollTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        return;
+      }
       if (this.auth.authenticated()) {
         void this.refreshWorkspaces();
         void this.refreshTelemetry();
       }
     }, 6000);
+  }
+
+  private stopPollingTimer(): void {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
   }
 
   async refreshUpdateStatus(): Promise<UpdateCheckResult | null> {
@@ -87,14 +150,13 @@ export class WorkstationStateService {
   }
 
   disconnect(): void {
+    this.pollingActive = false;
+    this.detachVisibilityListener();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (this.pollTimer) {
-      clearInterval(this.pollTimer);
-      this.pollTimer = null;
-    }
+    this.stopPollingTimer();
     if (this.ws) {
       this.ws.close();
       this.ws = null;
@@ -139,7 +201,11 @@ export class WorkstationStateService {
     try {
       const res = await this.api.listWorkspaces();
       const list = res.workspaces ?? [];
-      this.workspaces.set(list);
+      const serialized = JSON.stringify(list);
+      if (serialized !== this.lastWorkspacesJson) {
+        this.lastWorkspacesJson = serialized;
+        this.workspaces.set(list);
+      }
       const current = this.selectedWorkspaceId();
       if (list.length > 0 && (!current || !list.some((w) => w.id === current))) {
         this.selectWorkspace(list[0].id);

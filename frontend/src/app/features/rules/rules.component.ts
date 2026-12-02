@@ -449,12 +449,16 @@ export class RulesComponent {
   memCategory = 'Architektur';
   memEntry = '';
 
+  private lastWorkspaceId: string | null = null;
+
   constructor() {
     void this.loadPresets();
     effect(() => {
-      const ws = this.state.selectedWorkspace();
-      if (ws) {
-        void this.loadAll(ws.id);
+      const wsId = this.state.selectedWorkspaceIdResolved();
+      if (wsId === this.lastWorkspaceId) return;
+      this.lastWorkspaceId = wsId;
+      if (wsId) {
+        void this.loadAll(wsId);
       }
     });
   }

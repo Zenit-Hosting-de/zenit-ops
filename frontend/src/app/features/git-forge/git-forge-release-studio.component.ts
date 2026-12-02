@@ -38,6 +38,7 @@ import {
 } from '../../core/forge-sync.models';
 import { ChecklistItem } from '../../core/models';
 import { WorkstationStateService } from '../../core/stream.service';
+import { extractError } from '../../core/utils/error.util';
 
 type BumpChoiceKey = 'recommended' | 'patch' | 'minor' | 'major' | 'prerelease' | 'custom';
 
@@ -1293,7 +1294,7 @@ export class GitForgeReleaseStudioComponent {
       }
     } catch (err: unknown) {
       if (seq !== this.planReqSeq) return;
-      const msg = this.extractError(err, 'Release-Plan konnte nicht geladen werden.');
+      const msg = extractError(err, 'Release-Plan konnte nicht geladen werden.');
       this.planError.set(msg);
       this.toast.error(msg);
     } finally {
@@ -1374,7 +1375,7 @@ export class GitForgeReleaseStudioComponent {
       }
     } catch (err: unknown) {
       if (seq !== this.changelogReqSeq) return;
-      this.toast.error(this.extractError(err, 'Changelog konnte nicht generiert werden.'));
+      this.toast.error(extractError(err, 'Changelog konnte nicht generiert werden.'));
     } finally {
       if (seq === this.changelogReqSeq) {
         this.regeneratingChangelog.set(false);
@@ -1452,7 +1453,7 @@ export class GitForgeReleaseStudioComponent {
         this.publishResult.set(maybeResult);
         this.toast.error(maybeResult.error || 'Release-Pipeline fehlgeschlagen.');
       } else {
-        this.toast.error(this.extractError(err, 'Release konnte nicht veröffentlicht werden.'));
+        this.toast.error(extractError(err, 'Release konnte nicht veröffentlicht werden.'));
       }
     } finally {
       this.publishing.set(false);
@@ -1492,7 +1493,7 @@ export class GitForgeReleaseStudioComponent {
         this.toast.error(res.error || `Git-Tag ${tag} konnte nicht erstellt werden.`);
       }
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'Git-Tag konnte nicht erstellt werden.'));
+      this.toast.error(extractError(err, 'Git-Tag konnte nicht erstellt werden.'));
     } finally {
       this.creatingTagOnly.set(false);
     }
@@ -1509,7 +1510,7 @@ export class GitForgeReleaseStudioComponent {
         'KI-Verfeinerung in Mission Control gestartet — Ergebnis erscheint im Live-Stream.',
       );
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'KI-Verfeinerung fehlgeschlagen.'));
+      this.toast.error(extractError(err, 'KI-Verfeinerung fehlgeschlagen.'));
     } finally {
       this.refining.set(false);
     }
@@ -1542,7 +1543,7 @@ export class GitForgeReleaseStudioComponent {
       }
       this.toast.success('Release-Checkliste gespeichert.');
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'Checkliste konnte nicht gespeichert werden.'));
+      this.toast.error(extractError(err, 'Checkliste konnte nicht gespeichert werden.'));
     } finally {
       this.savingChecklist.set(false);
     }
@@ -1675,8 +1676,4 @@ export class GitForgeReleaseStudioComponent {
     return null;
   }
 
-  private extractError(err: unknown, fallback: string): string {
-    const candidate = err as { error?: { error?: string; message?: string }; message?: string };
-    return candidate?.error?.error || candidate?.error?.message || candidate?.message || fallback;
-  }
 }

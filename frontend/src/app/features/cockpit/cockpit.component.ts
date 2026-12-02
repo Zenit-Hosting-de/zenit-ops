@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
   effect,
   inject,
@@ -34,6 +35,7 @@ import {
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
+import { extractError } from '../../core/utils/error.util';
 import {
   ContextPressure,
   HandoffRecord,
@@ -1609,10 +1611,21 @@ export class CockpitComponent {
     return 'Noch keine Token-Läufe heute';
   });
 
+  private readonly destroyRef = inject(DestroyRef);
+  private lastWorkspaceId: string | null = null;
+
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      if (this.copiedResetTimer) {
+        clearTimeout(this.copiedResetTimer);
+        this.copiedResetTimer = null;
+      }
+    });
+
     effect(() => {
-      const ws = this.state.selectedWorkspace();
-      const wsId = ws?.id ?? '';
+      const wsId = this.state.selectedWorkspaceIdResolved();
+      if (wsId === this.lastWorkspaceId) return;
+      this.lastWorkspaceId = wsId;
       untracked(() => {
         this.onWorkspaceChanged(wsId);
       });
@@ -1673,7 +1686,7 @@ export class CockpitComponent {
     } else {
       this.auditAll.set(null);
       this.auditError.set(
-        this.extractError(auditRes.reason, 'Multi-Repo AI-Readiness konnte nicht geladen werden.'),
+        extractError(auditRes.reason, 'Multi-Repo AI-Readiness konnte nicht geladen werden.'),
       );
     }
 
@@ -1732,7 +1745,7 @@ export class CockpitComponent {
         );
       }
     } catch (err: unknown) {
-      const msg = this.extractError(err, 'Qualitäts-Checks konnten nicht ausgeführt werden.');
+      const msg = extractError(err, 'Qualitäts-Checks konnten nicht ausgeführt werden.');
       this.qualityError.set(msg);
       this.toast.error(msg);
     } finally {
@@ -1757,7 +1770,7 @@ export class CockpitComponent {
       await this.router.navigateByUrl('/mission-control');
     } catch (err: unknown) {
       this.toast.error(
-        this.extractError(err, `KI-Autofix für „${check.name}“ konnte nicht gestartet werden.`),
+        extractError(err, `KI-Autofix für „${check.name}“ konnte nicht gestartet werden.`),
       );
     } finally {
       this.autofixingCheckId.set('');
@@ -1791,7 +1804,7 @@ export class CockpitComponent {
       await this.loadWorkspaceCockpit(ws.id);
       void this.state.refreshWorkspaces();
     } catch (err: unknown) {
-      const msg = this.extractError(err, 'Multi-Repo-Optimierung fehlgeschlagen.');
+      const msg = extractError(err, 'Multi-Repo-Optimierung fehlgeschlagen.');
       this.auditError.set(msg);
       this.toast.error(msg);
     } finally {
@@ -1817,7 +1830,7 @@ export class CockpitComponent {
       void this.state.refreshWorkspaces();
     } catch (err: unknown) {
       this.toast.error(
-        this.extractError(err, `${entry.layerName} konnte nicht optimiert werden.`),
+        extractError(err, `${entry.layerName} konnte nicht optimiert werden.`),
       );
     } finally {
       this.optimizingLayerId.set('');
@@ -1838,7 +1851,7 @@ export class CockpitComponent {
       );
       await this.loadWorkspaceCockpit(ws.id);
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'Handoff konnte nicht erstellt werden.'));
+      this.toast.error(extractError(err, 'Handoff konnte nicht erstellt werden.'));
     } finally {
       this.creatingHandoff.set(false);
     }
@@ -1891,7 +1904,7 @@ export class CockpitComponent {
 
       this.toast.success(`Secret-freies Team-Blueprint „${filename}“ heruntergeladen.`);
     } catch (err: unknown) {
-      const msg = this.extractError(err, 'Team-Blueprint konnte nicht exportiert werden.');
+      const msg = extractError(err, 'Team-Blueprint konnte nicht exportiert werden.');
       this.blueprintExportError.set(msg);
       this.toast.error(msg);
     } finally {
@@ -1965,7 +1978,7 @@ export class CockpitComponent {
       }
       bundle = parsed as WorkspaceBundle;
     } catch (err: unknown) {
-      const msg = this.extractError(err, 'Ungültiges JSON-Format im Team-Blueprint.');
+      const msg = extractError(err, 'Ungültiges JSON-Format im Team-Blueprint.');
       this.blueprintImportError.set(`JSON konnte nicht geparst werden: ${msg}`);
       this.toast.error('Ungültiges Team-Blueprint JSON.');
       return;
@@ -1991,7 +2004,7 @@ export class CockpitComponent {
         await this.refreshCockpit();
       }
     } catch (err: unknown) {
-      const msg = this.extractError(
+      const msg = extractError(
         err,
         dryRun
           ? 'Trockenlauf für Team-Blueprint fehlgeschlagen.'
@@ -2086,16 +2099,4 @@ export class CockpitComponent {
     return Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
   }
 
-  private extractError(err: unknown, fallback: string): string {
-    if (typeof err === 'object' && err !== null) {
-      const e = err as { error?: { error?: string; message?: string } | string; message?: string };
-      if (typeof e.error === 'string' && e.error.trim()) return e.error.trim();
-      if (typeof e.error === 'object' && e.error !== null) {
-        if (typeof e.error.error === 'string' && e.error.error.trim()) return e.error.error.trim();
-        if (typeof e.error.message === 'string' && e.error.message.trim()) return e.error.message.trim();
-      }
-      if (typeof e.message === 'string' && e.message.trim()) return e.message.trim();
-    }
-    return fallback;
-  }
 }

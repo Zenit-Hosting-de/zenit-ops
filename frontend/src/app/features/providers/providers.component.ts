@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   OnInit,
   computed,
   effect,
@@ -674,9 +675,21 @@ export class ProvidersComponent implements OnInit {
   customFlags = '';
   customArgs = '{{prompt}}';
 
+  private readonly destroyRef = inject(DestroyRef);
+  private lastWorkspaceId: string | null = null;
+
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      if (this.mcpCopyTimer) {
+        clearTimeout(this.mcpCopyTimer);
+        this.mcpCopyTimer = null;
+      }
+    });
+
     effect(() => {
-      const wsId = this.state.selectedWorkspaceId();
+      const wsId = this.state.selectedWorkspaceIdResolved();
+      if (wsId === this.lastWorkspaceId) return;
+      this.lastWorkspaceId = wsId;
       untracked(() => {
         void this.loadMcpInfo(wsId);
       });

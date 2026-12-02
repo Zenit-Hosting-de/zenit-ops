@@ -19,11 +19,10 @@ import {
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
+import { extractError } from '../../core/utils/error.util';
 import {
   DiffFinding,
   DiffReviewReport,
-  GitHubIssue,
-  GitHubRun,
   HarnessResult,
   LayerRepoStatus,
   ProjectScript,
@@ -170,6 +169,14 @@ import {
       title="Repos, Workspaces & Harness"
       sub="Lokale Git-Repositories & Multi-Repo-Projekte verwalten, 1-Klick .agent/-Harness einrichten und Git-Aktionen ausführen"
     >
+      <a zBtn="secondary" size="sm" routerLink="/git-client">
+        <z-icon name="commit" size="sm" />
+        Git Studio
+      </a>
+      <a zBtn="secondary" size="sm" routerLink="/git-forge">
+        <z-icon name="hub" size="sm" />
+        GitHub &amp; GitLab
+      </a>
       <a zBtn="primary" size="sm" routerLink="/setup">
         <z-icon name="account_tree" size="sm" />
         Multi-Repo-Projekt einrichten
@@ -682,176 +689,23 @@ import {
         </div>
       </z-panel>
 
-      <z-panel [title]="'GitHub Issues & CI-Diagnose — ' + activeWs.name">
-        <div class="z-cluster" zPanelActions>
-          <button zBtn="secondary" size="sm" [loading]="loadingGitHub()" (click)="loadGitHub(activeWs.id)">
-            Laden
-          </button>
-        </div>
-
-        <div class="z-stack">
-          @if (githubIssuesError() && githubRunsError() && githubIssuesError() === githubRunsError()) {
-            <z-alert status="warning" title="GitHub-Abfrage nicht verfügbar">
-              {{ githubIssuesError() }}
-            </z-alert>
-          } @else {
-            @if (githubIssuesError()) {
-              <z-alert status="warning" title="GitHub Issues nicht verfügbar">
-                {{ githubIssuesError() }}
-              </z-alert>
-            }
-            @if (githubRunsError()) {
-              <z-alert status="warning" title="GitHub Actions Runs nicht verfügbar">
-                {{ githubRunsError() }}
-              </z-alert>
-            }
-          }
-
-          <div class="z-stack">
-            <div class="title-sm">Offene GitHub Issues</div>
-            <z-table-container ariaLabel="Offene GitHub Issues">
-              <table zTable>
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>Titel &amp; Labels</th>
-                    <th>Autor</th>
-                    <th>Aktion</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  @if (githubIssues().length === 0) {
-                    <tr>
-                      <td colspan="4" class="z-muted">
-                        @if (loadingGitHub()) {
-                          Lade offene GitHub Issues…
-                        } @else {
-                          Keine offenen Issues gefunden.
-                        }
-                      </td>
-                    </tr>
-                  } @else {
-                    @for (issue of githubIssues(); track issue.number) {
-                      <tr>
-                        <td class="z-mono">#{{ issue.number }}</td>
-                        <td>
-                          <div class="z-stack">
-                            <a [href]="issue.url" target="_blank" rel="noopener noreferrer">
-                              {{ issue.title }}
-                            </a>
-                            @if (issue.labels.length > 0) {
-                              <div class="z-cluster">
-                                @for (label of issue.labels; track label) {
-                                  <z-badge status="neutral">{{ label }}</z-badge>
-                                }
-                              </div>
-                            }
-                          </div>
-                        </td>
-                        <td class="z-mono caption">{{ issue.author || '—' }}</td>
-                        <td>
-                          <div class="z-cluster">
-                            @if (activeWs.layers && activeWs.layers.length > 0) {
-                              <button
-                                zBtn="primary"
-                                size="sm"
-                                [loading]="workingIssue() === issue.number"
-                                (click)="startIssueAsPipeline(activeWs, issue)"
-                              >
-                                Als Pipeline starten
-                              </button>
-                              <button
-                                zBtn="ghost"
-                                size="sm"
-                                [loading]="workingIssue() === issue.number"
-                                (click)="sendIssueToAgent(activeWs, issue)"
-                              >
-                                An Agent senden
-                              </button>
-                            } @else {
-                              <button
-                                zBtn="primary"
-                                size="sm"
-                                [loading]="workingIssue() === issue.number"
-                                (click)="sendIssueToAgent(activeWs, issue)"
-                              >
-                                An Agent senden
-                              </button>
-                            }
-                          </div>
-                        </td>
-                      </tr>
-                    }
-                  }
-                </tbody>
-              </table>
-            </z-table-container>
+      <z-panel [title]="'Git Studio &amp; Forge — ' + activeWs.name">
+        <div class="repos-summary-bar">
+          <div class="z-stack" style="gap: var(--space-1);">
+            <span class="title-sm">Erweiterte Git- &amp; Forge-Funktionen</span>
+            <span class="body-sm z-muted">
+              Staging, Diffs, Branches, Historie, Stash &amp; Klonen findest du im Git Studio. Issues, Pull/Merge Requests und CI-Diagnose laufen direkt über GitHub &amp; GitLab (Git Forge).
+            </span>
           </div>
-
-          <hr class="ops-divider" />
-
-          <div class="z-stack">
-            <div class="title-sm">Letzte GitHub Actions Runs</div>
-            <z-table-container ariaLabel="GitHub Actions Runs">
-              <table zTable>
-                <thead>
-                  <tr>
-                    <th>Workflow / Titel</th>
-                    <th>Branch</th>
-                    <th>Status</th>
-                    <th>Aktion</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  @if (githubRuns().length === 0) {
-                    <tr>
-                      <td colspan="4" class="z-muted">
-                        @if (loadingGitHub()) {
-                          Lade GitHub Actions Runs…
-                        } @else {
-                          Keine GitHub Actions Runs vorhanden.
-                        }
-                      </td>
-                    </tr>
-                  } @else {
-                    @for (run of githubRuns(); track run.databaseId) {
-                      <tr>
-                        <td>
-                          <div class="z-stack">
-                            <a [href]="run.url" target="_blank" rel="noopener noreferrer">
-                              {{ run.displayTitle || run.workflowName }}
-                            </a>
-                            <span class="caption z-subtle z-mono">
-                              {{ run.workflowName }} · #{{ run.databaseId }}
-                            </span>
-                          </div>
-                        </td>
-                        <td class="z-mono caption">{{ run.headBranch || '—' }}</td>
-                        <td>
-                          <z-badge [status]="runBadgeStatus(run)" [dot]="true">
-                            {{ run.conclusion || run.status }}
-                          </z-badge>
-                        </td>
-                        <td>
-                          @if (isFailedRun(run)) {
-                            <button
-                              zBtn="danger"
-                              size="sm"
-                              [loading]="fixingRunId() === run.databaseId"
-                              (click)="fixFailedRun(activeWs, run)"
-                            >
-                              CI-Fehler mit KI fixen
-                            </button>
-                          } @else {
-                            <span class="caption z-subtle">—</span>
-                          }
-                        </td>
-                      </tr>
-                    }
-                  }
-                </tbody>
-              </table>
-            </z-table-container>
+          <div class="z-cluster">
+            <a zBtn="primary" size="sm" routerLink="/git-client">
+              <z-icon name="commit" size="sm" />
+              Git Studio öffnen
+            </a>
+            <a zBtn="secondary" size="sm" routerLink="/git-forge">
+              <z-icon name="hub" size="sm" />
+              GitHub &amp; GitLab (Issues &amp; CI)
+            </a>
           </div>
         </div>
       </z-panel>
@@ -889,28 +743,23 @@ export class ReposComponent {
   readonly runningScriptId = signal<string | null>(null);
   readonly scriptResult = signal<ScriptRunResult | null>(null);
 
-  readonly githubIssues = signal<GitHubIssue[]>([]);
-  readonly githubRuns = signal<GitHubRun[]>([]);
-  readonly githubIssuesError = signal<string>('');
-  readonly githubRunsError = signal<string>('');
-  readonly loadingGitHub = signal<boolean>(false);
-  readonly workingIssue = signal<number | null>(null);
-  readonly fixingRunId = signal<number | null>(null);
+  private lastWorkspaceId: string | null = null;
 
   constructor() {
     effect(() => {
-      const ws = this.state.selectedWorkspace();
-      if (ws) {
+      const wsId = this.state.selectedWorkspaceIdResolved();
+      if (wsId === this.lastWorkspaceId) return;
+      this.lastWorkspaceId = wsId;
+      if (wsId) {
         this.wipMessage.set('');
         this.diffReview.set(null);
         this.diffReviewError.set('');
         this.scanningDiff.set(false);
         this.scriptResult.set(null);
         this.runningScriptId.set(null);
-        void this.loadGit(ws.id);
-        void this.loadMultiGit(ws.id);
-        void this.loadProjectScripts(ws.id);
-        void this.loadGitHub(ws.id);
+        void this.loadGit(wsId);
+        void this.loadMultiGit(wsId);
+        void this.loadProjectScripts(wsId);
       } else {
         this.gitStatus.set(null);
         this.multiRepos.set([]);
@@ -924,10 +773,6 @@ export class ReposComponent {
         this.loadingScripts.set(false);
         this.runningScriptId.set(null);
         this.scriptResult.set(null);
-        this.githubIssues.set([]);
-        this.githubRuns.set([]);
-        this.githubIssuesError.set('');
-        this.githubRunsError.set('');
       }
     });
   }
@@ -951,8 +796,7 @@ export class ReposComponent {
       this.state.selectWorkspace(ws.id);
       this.toast.success(`Workspace „${ws.name}“ hinzugefügt.`);
     } catch (err: unknown) {
-      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Workspace konnte nicht hinzugefügt werden.';
-      this.toast.error(msg);
+      this.toast.error(extractError(err, 'Workspace konnte nicht hinzugefügt werden.'));
     } finally {
       this.adding.set(false);
     }
@@ -976,8 +820,7 @@ export class ReposComponent {
       await this.loadMultiGit(ws.id);
       this.toast.success(`Harness (.agent/) für „${ws.name}“ eingerichtet.`);
     } catch (err: unknown) {
-      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Harness-Setup fehlgeschlagen.';
-      this.toast.error(msg);
+      this.toast.error(extractError(err, 'Harness-Setup fehlgeschlagen.'));
     }
   }
 
@@ -990,8 +833,7 @@ export class ReposComponent {
       await this.state.refreshWorkspaces();
       this.toast.success(`Harness (.agent/) für Repo „${layerName}“ eingerichtet.`);
     } catch (err: unknown) {
-      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Layer-Harness fehlgeschlagen.';
-      this.toast.error(msg);
+      this.toast.error(extractError(err, 'Layer-Harness fehlgeschlagen.'));
     } finally {
       this.settingUpLayer.set(null);
     }
@@ -1045,8 +887,8 @@ export class ReposComponent {
       await this.loadGit(ws.id);
       await this.loadMultiGit(ws.id);
     } catch (err: unknown) {
-      const msg = (err as { error?: { output?: string; error?: string } })?.error?.output ?? 'Git-Aktion fehlgeschlagen.';
-      this.toast.error(msg);
+      const output = (err as { error?: { output?: string } })?.error?.output;
+      this.toast.error(output || extractError(err, 'Git-Aktion fehlgeschlagen.'));
     }
   }
 
@@ -1068,7 +910,7 @@ export class ReposComponent {
       if (this.state.selectedWorkspace()?.id !== workspaceId) {
         return;
       }
-      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Diff-Prüfung fehlgeschlagen.';
+      const msg = extractError(err, 'Diff-Prüfung fehlgeschlagen.');
       this.diffReviewError.set(msg);
       this.toast.error(msg);
     } finally {
@@ -1090,7 +932,7 @@ export class ReposComponent {
       this.toast.success('KI Deep-Review gestartet — Weiterleitung zu Mission Control.');
       await this.router.navigate(['/mission-control']);
     } catch (err: unknown) {
-      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'KI Deep-Review konnte nicht gestartet werden.';
+      const msg = extractError(err, 'KI Deep-Review konnte nicht gestartet werden.');
       this.diffReviewError.set(msg);
       this.toast.error(msg);
     } finally {
@@ -1162,7 +1004,7 @@ export class ReposComponent {
       if (this.state.selectedWorkspace()?.id !== workspaceId) {
         return;
       }
-      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Projekt-Skripte konnten nicht geladen werden.';
+      const msg = extractError(err, 'Projekt-Skripte konnten nicht geladen werden.');
       this.projectScripts.set([]);
       this.scriptsError.set(msg);
     } finally {
@@ -1186,8 +1028,7 @@ export class ReposComponent {
         this.toast.error(`Skript „${script.name}“ fehlgeschlagen (Exit ${res.exitCode}).`);
       }
     } catch (err: unknown) {
-      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Skript-Ausführung fehlgeschlagen.';
-      this.toast.error(msg);
+      this.toast.error(extractError(err, 'Skript-Ausführung fehlgeschlagen.'));
     } finally {
       if (this.runningScriptId() === script.id) {
         this.runningScriptId.set(null);
@@ -1216,120 +1057,6 @@ export class ReposComponent {
       return '0,00\u00a0s';
     }
     return `${seconds.toFixed(2).replace('.', ',')}\u00a0s`;
-  }
-
-  async loadGitHub(workspaceId: string): Promise<void> {
-    this.loadingGitHub.set(true);
-    this.githubIssuesError.set('');
-    this.githubRunsError.set('');
-    try {
-      const [issuesRes, runsRes] = await Promise.all([
-        this.api.listGitHubIssues(workspaceId, 20),
-        this.api.listGitHubRuns(workspaceId, 15),
-      ]);
-      if (this.state.selectedWorkspace()?.id !== workspaceId) {
-        return;
-      }
-      this.githubIssues.set(issuesRes.issues ?? []);
-      this.githubIssuesError.set(issuesRes.error ?? '');
-      this.githubRuns.set(runsRes.runs ?? []);
-      this.githubRunsError.set(runsRes.error ?? '');
-    } catch (err: unknown) {
-      if (this.state.selectedWorkspace()?.id !== workspaceId) {
-        return;
-      }
-      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'GitHub-Daten konnten nicht geladen werden.';
-      this.githubIssues.set([]);
-      this.githubRuns.set([]);
-      this.githubIssuesError.set(msg);
-      this.githubRunsError.set(msg);
-    } finally {
-      if (this.state.selectedWorkspace()?.id === workspaceId) {
-        this.loadingGitHub.set(false);
-      }
-    }
-  }
-
-  async startIssueAsPipeline(ws: Workspace, issue: GitHubIssue): Promise<void> {
-    const startLayer = ws.layers?.[0]?.id;
-    if (!startLayer) {
-      await this.sendIssueToAgent(ws, issue);
-      return;
-    }
-    this.workingIssue.set(issue.number);
-    try {
-      const labelsText = issue.labels.length > 0 ? ` [${issue.labels.join(', ')}]` : '';
-      const ticket = `GitHub Issue #${issue.number}: ${issue.title}${labelsText}\nURL: ${issue.url}\n\nBitte analysiere und löse dieses GitHub Issue sauber inkl. Tests und Verifizierung.`;
-      const res = await this.api.startPipeline(ws.id, {
-        startLayer,
-        ticket,
-        autoRetry: true,
-      });
-      this.state.upsertPipelineRun(res.run);
-      this.toast.success(`Pipeline für Issue #${issue.number} gestartet.`);
-      await this.router.navigate(['/pipelines']);
-    } catch (err: unknown) {
-      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Pipeline konnte nicht gestartet werden.';
-      this.toast.error(msg);
-    } finally {
-      this.workingIssue.set(null);
-    }
-  }
-
-  async sendIssueToAgent(ws: Workspace, issue: GitHubIssue): Promise<void> {
-    this.workingIssue.set(issue.number);
-    try {
-      const labelsText = issue.labels.length > 0 ? `\nLabels: ${issue.labels.join(', ')}` : '';
-      const prompt = `GitHub Issue #${issue.number}: ${issue.title}${labelsText}\nURL: ${issue.url}\n\nAnalysiere die Anforderungen aus diesem GitHub Issue, implementiere die Lösung sauber im Repository und verifiziere die Änderungen mit lokalen Tests.`;
-      await this.api.runJob(ws.id, {
-        mode: 'task',
-        prompt,
-        agentName: `github-issue-#${issue.number}`,
-      });
-      await this.state.refreshWorkspaces();
-      this.toast.success(`Issue #${issue.number} an Agent gesendet.`);
-      await this.router.navigate(['/mission-control']);
-    } catch (err: unknown) {
-      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Agent-Job konnte nicht gestartet werden.';
-      this.toast.error(msg);
-    } finally {
-      this.workingIssue.set(null);
-    }
-  }
-
-  async fixFailedRun(ws: Workspace, run: GitHubRun): Promise<void> {
-    this.fixingRunId.set(run.databaseId);
-    try {
-      const usePipeline = (ws.layers?.length ?? 0) > 1;
-      const res = await this.api.debugGitHubRun(ws.id, String(run.databaseId), { usePipeline });
-      if (res.run) {
-        this.state.upsertPipelineRun(res.run);
-        this.toast.success(`CI-Fix-Pipeline für Run #${run.databaseId} gestartet.`);
-        await this.router.navigate(['/pipelines']);
-      } else {
-        await this.state.refreshWorkspaces();
-        this.toast.success(`KI-CI-Diagnose für Run #${run.databaseId} gestartet.`);
-        await this.router.navigate(['/mission-control']);
-      }
-    } catch (err: unknown) {
-      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'CI-Fehler-Diagnose konnte nicht gestartet werden.';
-      this.toast.error(msg);
-    } finally {
-      this.fixingRunId.set(null);
-    }
-  }
-
-  isFailedRun(run: GitHubRun): boolean {
-    const c = (run.conclusion || '').toLowerCase();
-    return c === 'failure' || c === 'timed_out' || c === 'startup_failure';
-  }
-
-  runBadgeStatus(run: GitHubRun): ZBadgeStatus {
-    const c = (run.conclusion || '').toLowerCase();
-    if (c === 'success') return 'success';
-    if (c === 'failure' || c === 'timed_out' || c === 'startup_failure') return 'danger';
-    if (c === 'cancelled' || c === 'skipped') return 'neutral';
-    return 'info';
   }
 }
 

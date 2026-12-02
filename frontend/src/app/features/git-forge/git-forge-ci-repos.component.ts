@@ -8,7 +8,7 @@ import {
   signal,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Router } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import {
   ZAlert,
   ZBadge,
@@ -32,15 +32,16 @@ import {
   ForgeCIPipeline,
   ForgeCloneResult,
   ForgeInstance,
-  ForgeRelease,
   ForgeRemoteRepo,
 } from '../../core/forge.models';
 import { WorkstationStateService } from '../../core/stream.service';
+import { extractError } from '../../core/utils/error.util';
 
 @Component({
   selector: 'app-git-forge-ci-repos',
   imports: [
     FormsModule,
+    RouterLink,
     ZPanel,
     ZPanelActions,
     ZButton,
@@ -558,174 +559,18 @@ import { WorkstationStateService } from '../../core/stream.service';
           </div>
         </z-panel>
 
-        <z-panel title="Releases (GitHub &amp; GitLab)">
-          <div class="z-cluster" zPanelActions>
-            @if (detected()?.fullPath) {
-              <z-badge status="neutral">
-                {{ detected()!.provider || 'forge' }} · {{ detected()!.fullPath }}
-              </z-badge>
-            }
-            <button
-              zBtn="secondary"
-              size="sm"
-              type="button"
-              [loading]="loadingReleases()"
-              [disabled]="!workspaceId()"
-              (click)="loadReleases()"
-            >
-              <z-icon name="refresh" size="sm" />
-              Aktualisieren
-            </button>
-          </div>
-
-          <div class="forge-section-stack">
-            @if (releasesError()) {
-              <z-alert status="danger" title="Releases konnten nicht geladen werden" icon="error">
-                {{ releasesError() }}
-              </z-alert>
-            }
-
-            @if (!workspaceId()) {
-              <z-empty-state title="Kein Workspace ausgewählt">
-                Wähle zuerst einen Workspace aus, um GitHub- oder GitLab-Releases anzuzeigen und zu erstellen.
-              </z-empty-state>
-            } @else {
-              @if (!loadingReleases() && releases().length === 0 && !releasesError()) {
-                <z-empty-state title="Noch keine Releases vorhanden">
-                  Für dieses Repository wurden noch keine Releases veröffentlicht.
-                </z-empty-state>
-              } @else if (releases().length > 0) {
-                <div class="forge-section-stack">
-                  @for (rel of releases(); track rel.id || rel.tagName) {
-                    <div class="forge-release-card">
-                      <div class="forge-release-head">
-                        <div class="z-cluster">
-                          <z-badge status="info">{{ rel.tagName }}</z-badge>
-                          <span class="title-sm">{{ rel.name || rel.tagName }}</span>
-                          @if (rel.draft) {
-                            <z-badge status="warning">Entwurf</z-badge>
-                          }
-                          @if (rel.prerelease) {
-                            <z-badge status="neutral">Pre-Release</z-badge>
-                          }
-                        </div>
-                        <div class="z-cluster">
-                          @if (rel.publishedAt) {
-                            <span class="mono-sm z-muted">{{ formatDate(rel.publishedAt) }}</span>
-                          }
-                          @if (rel.url) {
-                            <a
-                              zBtn="ghost"
-                              size="sm"
-                              [href]="rel.url"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              <z-icon name="open_in_new" size="sm" />
-                              Öffnen
-                            </a>
-                          }
-                        </div>
-                      </div>
-                      @if (rel.body) {
-                        <p class="body-sm forge-release-body">{{ truncate(rel.body, 280) }}</p>
-                      }
-                    </div>
-                  }
-                </div>
-              }
-
-              <hr class="ops-divider" />
-
-              <form class="forge-section-stack" (ngSubmit)="publishRelease()">
-                <div class="title-sm">Neues Release veröffentlichen</div>
-
-                <div class="forge-form-grid">
-                  <z-field label="Tag-Name" for="forge-rel-tag" hint="z. B. v1.4.0">
-                    <input
-                      zInput
-                      id="forge-rel-tag"
-                      name="releaseTagName"
-                      type="text"
-                      placeholder="v1.0.0"
-                      [ngModel]="releaseTagName()"
-                      (ngModelChange)="releaseTagName.set($event)"
-                    />
-                  </z-field>
-
-                  <z-field
-                    label="Ziel-Branch / Ref (optional)"
-                    for="forge-rel-ref"
-                    hint="Standard-Branch wenn leer"
-                  >
-                    <input
-                      zInput
-                      id="forge-rel-ref"
-                      name="releaseTargetRef"
-                      type="text"
-                      placeholder="main"
-                      [ngModel]="releaseTargetRef()"
-                      (ngModelChange)="releaseTargetRef.set($event)"
-                    />
-                  </z-field>
-
-                  <z-field label="Release-Titel" for="forge-rel-name">
-                    <input
-                      zInput
-                      id="forge-rel-name"
-                      name="releaseName"
-                      type="text"
-                      placeholder="Release v1.0.0"
-                      [ngModel]="releaseName()"
-                      (ngModelChange)="releaseName.set($event)"
-                    />
-                  </z-field>
-                </div>
-
-                <z-field label="Release-Notes / Changelog" for="forge-rel-body">
-                  <textarea
-                    zInput
-                    class="forge-textarea"
-                    id="forge-rel-body"
-                    name="releaseBody"
-                    rows="4"
-                    placeholder="Wichtige Änderungen, Bugfixes und Migrationshinweise..."
-                    [ngModel]="releaseBody()"
-                    (ngModelChange)="releaseBody.set($event)"
-                  ></textarea>
-                </z-field>
-
-                <div class="forge-toggle-row">
-                  <div class="forge-toggle-item">
-                    <z-toggle
-                      [checked]="releaseDraft()"
-                      (checkedChange)="releaseDraft.set($event)"
-                      ariaLabel="Release als Entwurf speichern"
-                    />
-                    <span class="body-sm">Entwurf (Draft)</span>
-                  </div>
-
-                  <div class="forge-toggle-item">
-                    <z-toggle
-                      [checked]="releasePrerelease()"
-                      (checkedChange)="releasePrerelease.set($event)"
-                      ariaLabel="Release als Vorabversion markieren"
-                    />
-                    <span class="body-sm">Vorabversion (Pre-Release)</span>
-                  </div>
-
-                  <button
-                    zBtn="primary"
-                    type="submit"
-                    [loading]="creatingRelease()"
-                    [disabled]="!canCreateRelease()"
-                  >
-                    <z-icon name="new_releases" size="sm" />
-                    Release veröffentlichen
-                  </button>
-                </div>
-              </form>
-            }
+        <z-panel title="Releases &amp; Changelog">
+          <div class="forge-release-head">
+            <div class="forge-section-stack" style="gap: var(--space-1);">
+              <span class="title-sm">Release Studio (Single Source of Truth)</span>
+              <span class="body-sm z-muted">
+                SemVer-Tags, Conventional-Commits-Changelogs, Release-Checklisten und GitHub-/GitLab-Veröffentlichungen werden zentral im Release Studio verwaltet.
+              </span>
+            </div>
+            <a zBtn="primary" size="sm" routerLink="/releases">
+              <z-icon name="new_releases" size="sm" />
+              Zum Release Studio
+            </a>
           </div>
         </z-panel>
       </div>
@@ -769,18 +614,6 @@ export class GitForgeCiReposComponent {
   readonly cloning = signal<boolean>(false);
   readonly lastCloneResult = signal<ForgeCloneResult | null>(null);
 
-  // Releases state
-  readonly releases = signal<ForgeRelease[]>([]);
-  readonly loadingReleases = signal<boolean>(false);
-  readonly releasesError = signal<string>('');
-  readonly releaseTagName = signal<string>('');
-  readonly releaseTargetRef = signal<string>('');
-  readonly releaseName = signal<string>('');
-  readonly releaseBody = signal<string>('');
-  readonly releaseDraft = signal<boolean>(false);
-  readonly releasePrerelease = signal<boolean>(false);
-  readonly creatingRelease = signal<boolean>(false);
-
   readonly canClone = computed<boolean>(() => {
     return (
       Boolean(this.selectedInstanceId()) &&
@@ -790,16 +623,7 @@ export class GitForgeCiReposComponent {
     );
   });
 
-  readonly canCreateRelease = computed<boolean>(() => {
-    return (
-      Boolean(this.workspaceId()) &&
-      Boolean(this.releaseTagName().trim()) &&
-      !this.creatingRelease()
-    );
-  });
-
   private pipelinesReqSeq = 0;
-  private releasesReqSeq = 0;
 
   constructor() {
     // Auto-select default or first available Forge instance
@@ -818,7 +642,7 @@ export class GitForgeCiReposComponent {
       }
     });
 
-    // Auto-load CI pipelines or Releases whenever mode, workspaceId, or layerId changes
+    // Auto-load CI pipelines whenever mode, workspaceId, or layerId changes
     effect(() => {
       const currentMode = this.mode();
       const wsId = this.workspaceId();
@@ -832,13 +656,6 @@ export class GitForgeCiReposComponent {
         } else {
           this.pipelines.set([]);
           this.pipelineError.set('');
-        }
-      } else {
-        if (wsId) {
-          void this.loadReleases(wsId, lid);
-        } else {
-          this.releases.set([]);
-          this.releasesError.set('');
         }
       }
     });
@@ -859,7 +676,7 @@ export class GitForgeCiReposComponent {
     } catch (err: unknown) {
       if (seq !== this.pipelinesReqSeq) return;
       this.pipelines.set([]);
-      this.pipelineError.set(this.extractError(err, 'CI-Pipelines konnten nicht abgerufen werden.'));
+      this.pipelineError.set(extractError(err, 'CI-Pipelines konnten nicht abgerufen werden.'));
     } finally {
       if (seq === this.pipelinesReqSeq) {
         this.loadingPipelines.set(false);
@@ -878,7 +695,7 @@ export class GitForgeCiReposComponent {
       this.selectedLogPipeline.set(pipeline);
       this.pipelineLog.set(res.log ?? '');
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'Pipeline-Logs konnten nicht geladen werden.'));
+      this.toast.error(extractError(err, 'Pipeline-Logs konnten nicht geladen werden.'));
     } finally {
       this.loadingLogId.set('');
     }
@@ -900,7 +717,7 @@ export class GitForgeCiReposComponent {
       this.toast.success(`Pipeline ${pipeline.id} wurde erneut gestartet.`);
       await this.loadPipelines();
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'Pipeline-Retry fehlgeschlagen.'));
+      this.toast.error(extractError(err, 'Pipeline-Retry fehlgeschlagen.'));
     } finally {
       this.retryingId.set('');
     }
@@ -919,7 +736,7 @@ export class GitForgeCiReposComponent {
       );
       await this.router.navigate(['/mission-control']);
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'KI-Debugging konnte nicht gestartet werden.'));
+      this.toast.error(extractError(err, 'KI-Debugging konnte nicht gestartet werden.'));
     } finally {
       this.debuggingId.set('');
     }
@@ -945,7 +762,7 @@ export class GitForgeCiReposComponent {
     } catch (err: unknown) {
       this.remoteRepos.set([]);
       this.reposError.set(
-        this.extractError(err, 'Remote-Repositories konnten nicht geladen werden.'),
+        extractError(err, 'Remote-Repositories konnten nicht geladen werden.'),
       );
     } finally {
       this.loadingRepos.set(false);
@@ -986,70 +803,9 @@ export class GitForgeCiReposComponent {
       await this.state.refreshWorkspaces();
       this.toast.success(`Repository erfolgreich geklont nach ${res.clone.repoPath}`);
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'Repository konnte nicht geklont werden.'));
+      this.toast.error(extractError(err, 'Repository konnte nicht geklont werden.'));
     } finally {
       this.cloning.set(false);
-    }
-  }
-
-  async loadReleases(wsId = this.workspaceId(), lid = this.layerId()): Promise<void> {
-    if (!wsId) return;
-    const seq = ++this.releasesReqSeq;
-    this.loadingReleases.set(true);
-    this.releasesError.set('');
-    try {
-      const res = await this.forgeApi.listReleases(wsId, {
-        layerId: lid || undefined,
-        limit: 25,
-      });
-      if (seq !== this.releasesReqSeq) return;
-      this.releases.set(res.releases ?? []);
-    } catch (err: unknown) {
-      if (seq !== this.releasesReqSeq) return;
-      this.releases.set([]);
-      this.releasesError.set(this.extractError(err, 'Releases konnten nicht geladen werden.'));
-    } finally {
-      if (seq === this.releasesReqSeq) {
-        this.loadingReleases.set(false);
-      }
-    }
-  }
-
-  async publishRelease(): Promise<void> {
-    const wsId = this.workspaceId();
-    const tagName = this.releaseTagName().trim();
-    if (!wsId || !tagName) {
-      this.toast.warning('Workspace und Tag-Name sind erforderlich.');
-      return;
-    }
-
-    const name = this.releaseName().trim() || tagName;
-    const targetRef = this.releaseTargetRef().trim();
-    const body = this.releaseBody().trim();
-
-    this.creatingRelease.set(true);
-    try {
-      await this.forgeApi.createRelease(wsId, {
-        layerId: this.layerId() || undefined,
-        tagName,
-        targetRef: targetRef || undefined,
-        name,
-        body: body || undefined,
-        draft: this.releaseDraft(),
-        prerelease: this.releasePrerelease(),
-      });
-      this.toast.success(`Release ${tagName} wurde erfolgreich veröffentlicht.`);
-      this.releaseTagName.set('');
-      this.releaseTargetRef.set('');
-      this.releaseName.set('');
-      this.releaseBody.set('');
-      this.releaseDraft.set(false);
-      this.releasePrerelease.set(false);
-      await this.loadReleases();
-    } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'Release konnte nicht erstellt werden.'));
-    } finally {
-      this.creatingRelease.set(false);
     }
   }
 
@@ -1122,10 +878,5 @@ export class GitForgeCiReposComponent {
       dateStyle: 'short',
       timeStyle: 'short',
     }).format(d);
-  }
-
-  private extractError(err: unknown, fallback: string): string {
-    const candidate = err as { error?: { error?: string; message?: string }; message?: string };
-    return candidate?.error?.error || candidate?.error?.message || candidate?.message || fallback;
   }
 }

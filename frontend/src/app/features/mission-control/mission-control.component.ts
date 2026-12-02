@@ -988,6 +988,8 @@ export class MissionControlComponent {
     });
   });
 
+  private lastWorkspaceId: string | null = null;
+
   constructor() {
     void this.loadWorkflowTemplates();
 
@@ -999,11 +1001,13 @@ export class MissionControlComponent {
     });
 
     effect(() => {
-      const ws = this.state.selectedWorkspace();
-      if (ws) {
+      const wsId = this.state.selectedWorkspaceIdResolved();
+      if (wsId === this.lastWorkspaceId) return;
+      this.lastWorkspaceId = wsId;
+      if (wsId) {
         this.targetLayerId = '';
         untracked(() => this.contextPreview.set(null));
-        void this.loadDocs(ws.id);
+        void this.loadDocs(wsId);
       }
     });
   }

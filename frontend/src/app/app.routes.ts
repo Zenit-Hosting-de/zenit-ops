@@ -109,6 +109,11 @@ export const routes: Routes = [
       ),
   },
   {
+    path: 'git-studio',
+    redirectTo: 'git-client',
+    pathMatch: 'full',
+  },
+  {
     path: 'releases',
     loadComponent: () =>
       import('./features/releases/releases.component').then((m) => m.ReleasesComponent),

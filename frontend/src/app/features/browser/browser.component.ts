@@ -36,6 +36,7 @@ import {
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
+import { extractError } from '../../core/utils/error.util';
 import {
   BrowserAuditFinding,
   BrowserConsoleEntry,
@@ -2705,6 +2706,8 @@ export class BrowserComponent {
     maximumFractionDigits: 2,
   });
 
+  private lastWorkspaceId: string | null = null;
+
   constructor() {
     // Initial status & presets load
     void this.refreshStatus();
@@ -2712,8 +2715,9 @@ export class BrowserComponent {
 
     // React to workspace selection changes
     effect(() => {
-      const ws = this.state.selectedWorkspace();
-      const wsId = ws?.id ?? '';
+      const wsId = this.state.selectedWorkspaceIdResolved();
+      if (wsId === this.lastWorkspaceId) return;
+      this.lastWorkspaceId = wsId;
       untracked(() => {
         this.qaLayerId.set('');
         if (!wsId) {
@@ -2763,7 +2767,7 @@ export class BrowserComponent {
       }
     } catch (err: unknown) {
       this.statusError.set(
-        this.extractError(err, 'Browser-Status konnte nicht abgerufen werden.'),
+        extractError(err, 'Browser-Status konnte nicht abgerufen werden.'),
       );
     } finally {
       this.loadingStatus.set(false);
@@ -2786,7 +2790,7 @@ export class BrowserComponent {
       void this.refreshStatusQuiet();
     } catch (err: unknown) {
       this.toast.error(
-        this.extractError(err, 'Screenshot konnte nicht aufgenommen werden.'),
+        extractError(err, 'Screenshot konnte nicht aufgenommen werden.'),
       );
     } finally {
       this.takingScreenshot.set(false);
@@ -2808,7 +2812,7 @@ export class BrowserComponent {
       await this.refreshStatus();
     } catch (err: unknown) {
       this.toast.error(
-        this.extractError(err, 'Browser-Session konnte nicht beendet werden.'),
+        extractError(err, 'Browser-Session konnte nicht beendet werden.'),
       );
     } finally {
       this.closingSession.set(false);
@@ -2887,7 +2891,7 @@ export class BrowserComponent {
       this.toast.success(`Seite geladen: ${res.title || res.url}`);
     } catch (err: unknown) {
       this.toast.error(
-        this.extractError(err, `URL „${url}“ konnte nicht geöffnet werden.`),
+        extractError(err, `URL „${url}“ konnte nicht geöffnet werden.`),
       );
     } finally {
       this.navigating.set(false);
@@ -2956,7 +2960,7 @@ export class BrowserComponent {
       this.toast.success(`Geklickt: ${res.clicked || selector}`);
     } catch (err: unknown) {
       this.toast.error(
-        this.extractError(err, `Klick auf „${selector}“ fehlgeschlagen.`),
+        extractError(err, `Klick auf „${selector}“ fehlgeschlagen.`),
       );
     } finally {
       this.clicking.set(false);
@@ -2983,7 +2987,7 @@ export class BrowserComponent {
       this.toast.success(`Text in „${selector}“ eingegeben.`);
     } catch (err: unknown) {
       this.toast.error(
-        this.extractError(err, `Eingabe in „${selector}“ fehlgeschlagen.`),
+        extractError(err, `Eingabe in „${selector}“ fehlgeschlagen.`),
       );
     } finally {
       this.typing.set(false);
@@ -3002,7 +3006,7 @@ export class BrowserComponent {
       this.toast.success('JavaScript-Ausdruck ausgeführt.');
     } catch (err: unknown) {
       this.toast.error(
-        this.extractError(err, 'JavaScript-Ausführung fehlgeschlagen.'),
+        extractError(err, 'JavaScript-Ausführung fehlgeschlagen.'),
       );
     } finally {
       this.evaluating.set(false);
@@ -3019,7 +3023,7 @@ export class BrowserComponent {
       this.presets.set(res.scenarios ?? []);
     } catch (err: unknown) {
       this.toast.error(
-        this.extractError(err, 'Test-Vorlagen konnten nicht geladen werden.'),
+        extractError(err, 'Test-Vorlagen konnten nicht geladen werden.'),
       );
     } finally {
       this.loadingPresets.set(false);
@@ -3131,7 +3135,7 @@ export class BrowserComponent {
       }
     } catch (err: unknown) {
       this.toast.error(
-        this.extractError(err, 'E2E-Testlauf konnte nicht ausgeführt werden.'),
+        extractError(err, 'E2E-Testlauf konnte nicht ausgeführt werden.'),
       );
     } finally {
       this.runningTest.set(false);
@@ -3298,7 +3302,7 @@ export class BrowserComponent {
       await this.router.navigate(['/mission-control']);
     } catch (err: unknown) {
       this.toast.error(
-        this.extractError(err, 'QA-Test-Agent konnte nicht gestartet werden.'),
+        extractError(err, 'QA-Test-Agent konnte nicht gestartet werden.'),
       );
     } finally {
       this.launchingQa.set(false);
@@ -3328,7 +3332,7 @@ export class BrowserComponent {
         `A11y & Perf Audit abgeschlossen: Note ${report.grade} (${report.overallScore}/100, ${report.findings.length} Befunde).`,
       );
     } catch (err: unknown) {
-      const msg = this.extractError(
+      const msg = extractError(
         err,
         'A11y & Perf Audit konnte nicht ausgeführt werden.',
       );
@@ -3357,7 +3361,7 @@ export class BrowserComponent {
       await this.router.navigate(['/mission-control']);
     } catch (err: unknown) {
       this.toast.error(
-        this.extractError(
+        extractError(
           err,
           'KI-Behebung für den Audit-Bericht konnte nicht gestartet werden.',
         ),
@@ -3493,19 +3497,4 @@ export class BrowserComponent {
     }
   }
 
-  private extractError(err: unknown, fallback: string): string {
-    if (err && typeof err === 'object') {
-      const maybe = err as { error?: { error?: string; message?: string }; message?: string };
-      if (typeof maybe.error?.error === 'string' && maybe.error.error.trim()) {
-        return maybe.error.error.trim();
-      }
-      if (typeof maybe.error?.message === 'string' && maybe.error.message.trim()) {
-        return maybe.error.message.trim();
-      }
-      if (typeof maybe.message === 'string' && maybe.message.trim()) {
-        return maybe.message.trim();
-      }
-    }
-    return fallback;
-  }
 }

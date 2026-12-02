@@ -40,6 +40,7 @@ import {
 } from '../../core/git-client.models';
 import { DirEntry, FSBrowseResult } from '../../core/models';
 import { WorkstationStateService } from '../../core/stream.service';
+import { extractError } from '../../core/utils/error.util';
 
 type FolderBrowserTarget = 'clone' | 'init' | null;
 
@@ -949,7 +950,7 @@ export class GitClonePanelComponent {
     } catch (err: unknown) {
       this.remoteRepos.set([]);
       this.reposError.set(
-        this.extractError(err, 'Remote-Repositories konnten nicht geladen werden.'),
+        extractError(err, 'Remote-Repositories konnten nicht geladen werden.'),
       );
     } finally {
       this.loadingRepos.set(false);
@@ -1005,7 +1006,7 @@ export class GitClonePanelComponent {
         }
       }
       this.browseError.set(
-        this.extractError(err, 'Ordner konnte nicht geöffnet werden.'),
+        extractError(err, 'Ordner konnte nicht geöffnet werden.'),
       );
     } finally {
       if (seq === this.browseReqSeq) {
@@ -1069,7 +1070,7 @@ export class GitClonePanelComponent {
       this.toast.success(`Repository erfolgreich geklont nach ${res.clone.repoPath}`);
       this.cloned.emit(workspaceId || res.clone.repoPath);
     } catch (err: unknown) {
-      const msg = this.extractError(err, 'Repository konnte nicht geklont werden.');
+      const msg = extractError(err, 'Repository konnte nicht geklont werden.');
       this.cloneError.set(msg);
       this.toast.error(msg);
     } finally {
@@ -1120,7 +1121,7 @@ export class GitClonePanelComponent {
       this.initRemoteUrl.set('');
       this.cloned.emit(res.workspaceId || res.repoPath);
     } catch (err: unknown) {
-      const msg = this.extractError(err, 'Repository konnte nicht initialisiert werden.');
+      const msg = extractError(err, 'Repository konnte nicht initialisiert werden.');
       this.initError.set(msg);
       this.toast.error(msg);
     } finally {
@@ -1134,8 +1135,4 @@ export class GitClonePanelComponent {
     return `${trimmed.slice(0, maxLen).trimEnd()}…`;
   }
 
-  private extractError(err: unknown, fallback: string): string {
-    const candidate = err as { error?: { error?: string; message?: string }; message?: string };
-    return candidate?.error?.error || candidate?.error?.message || candidate?.message || fallback;
-  }
 }
