@@ -559,9 +559,13 @@ export class ApiService {
     );
   }
 
-  retryPipeline(workspaceId: string, runId: string, layerId = ''): Promise<{ run: PipelineRun }> {
+  retryPipeline(workspaceId: string, runId: string, layerId = '', note = ''): Promise<{ run: PipelineRun }> {
+    const body: { layerId: string; note?: string } = { layerId };
+    if (note.trim()) {
+      body.note = note.trim();
+    }
     return firstValueFrom(
-      this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/retry`, { layerId }),
+      this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/retry`, body),
     );
   }
 

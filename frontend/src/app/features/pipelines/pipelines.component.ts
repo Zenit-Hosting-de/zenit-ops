@@ -190,10 +190,45 @@ import {
           </section>
         }
 
-        @if (run.status === 'ABORTED' && run.abortReason) {
-          <z-alert status="danger" title="Pipeline abgebrochen">
-            {{ run.abortReason }}
-          </z-alert>
+        @if (run.status === 'FAILED' || run.status === 'ABORTED' || (run.status === 'BLOCKED' && !run.blockedReason)) {
+          <section class="ops-approval-banner" role="region" aria-label="Pipeline-Lauf direkt fortsetzen">
+            <div class="ops-pipe-node__head">
+              <div class="z-cluster">
+                <z-badge [status]="run.status === 'BLOCKED' ? 'warning' : 'danger'" [dot]="true">
+                  {{ run.status === 'ABORTED' ? 'UNTERBROCHEN' : run.status === 'BLOCKED' ? 'REVIEW / BLOCKIERT' : 'FEHLGESCHLAGEN / TIMEOUT' }}
+                </z-badge>
+                <span class="title-sm">Lauf {{ run.id }} direkt fortsetzen (Ebene: {{ firstResumableLayer(run) || run.startLayer }})</span>
+              </div>
+              <span class="caption z-muted">
+                Worktree &amp; {{ run.humanAnswers?.length ?? 0 }} bisherige Antwort(en) werden automatisch übernommen
+              </span>
+            </div>
+
+            @if (resumeReason(run)) {
+              <p class="body-sm" style="margin: 0;">
+                <strong>Letzter Status:</strong> {{ resumeReason(run) }}
+              </p>
+            }
+
+            <form class="z-stack" (ngSubmit)="continueRun(run.id, firstResumableLayer(run))">
+              <z-field label="Optionaler Fortsetzungshinweis (leer lassen zum direkten Weitermachen)" for="resume-note">
+                <textarea
+                  zInput
+                  id="resume-note"
+                  name="continuationNote"
+                  rows="2"
+                  [(ngModel)]="continuationNote"
+                  placeholder="Optional: z. B. Prüfe den bestehenden Worktree-Stand und setze direkt beim nächsten Schritt fort."
+                ></textarea>
+              </z-field>
+              <div class="z-cluster">
+                <button zBtn="primary" size="sm" type="submit" [loading]="acting()">
+                  <z-icon name="play_arrow" size="sm" />
+                  In diesem Lauf direkt weitermachen
+                </button>
+              </div>
+            </form>
+          </section>
         }
       }
 
@@ -512,10 +547,10 @@ import {
 
                         @if (activeRun(); as run) {
                           <div class="z-cluster">
-                            @if (exec && (exec.status === 'FAILED_HOOK' || exec.status === 'FAILED' || exec.status === 'BLOCKED')) {
+                            @if (exec && (exec.status === 'FAILED_HOOK' || exec.status === 'FAILED' || exec.status === 'BLOCKED' || exec.status === 'ABORTED' || exec.status === 'NEEDS_REVIEW')) {
                               <button zBtn="primary" size="sm" [loading]="acting()" (click)="retryLayer(run.id, l.id)">
                                 <z-icon name="replay" size="sm" />
-                                Retry mit Fehler-Log
+                                {{ exec.status === 'FAILED_HOOK' ? 'Retry mit Fehler-Log' : 'Ebene direkt fortsetzen' }}
                               </button>
                             }
                             @if (exec && (exec.status === 'RUNNING' || exec.status === 'HOOK_RUNNING' || exec.status === 'WAITING_UPSTREAM')) {
@@ -1067,6 +1102,7 @@ export class PipelinesComponent {
   readonly prePlanning = signal(false);
   readonly prePlanPreview = signal<OrchestratorPlan | null>(null);
   humanAnswer = '';
+  continuationNote = '';
   prTitlePrefix = '';
   prDraft = false;
 
@@ -1351,16 +1387,52 @@ export class PipelinesComponent {
     }
   }
 
+  firstResumableLayer(run: PipelineRun): string {
+    const order = run.layerOrder ?? [];
+    for (const id of order) {
+      const st = run.layers?.[id]?.status;
+      if (st === 'FAILED' || st === 'FAILED_HOOK' || st === 'ABORTED' || st === 'BLOCKED' || st === 'NEEDS_REVIEW') {
+        return id;
+      }
+    }
+    return run.blockedLayer || run.startLayer || order[0] || '';
+  }
+
+  resumeReason(run: PipelineRun): string {
+    const lid = this.firstResumableLayer(run);
+    const le = lid ? run.layers?.[lid] : undefined;
+    return le?.lastError || run.blockedReason || run.abortReason || '';
+  }
+
+  async continueRun(runId: string, layerId: string): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    this.acting.set(true);
+    try {
+      const res = await this.api.retryPipeline(ws.id, runId, layerId, this.continuationNote.trim());
+      this.state.upsertPipelineRun(res.run);
+      this.continuationNote = '';
+      this.toast.success(`Lauf ${runId} auf Ebene ${layerId || res.run.startLayer} direkt fortgesetzt (Worktree & Antworten übernommen).`);
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Fortsetzen des Laufs fehlgeschlagen.';
+      this.toast.error(msg);
+    } finally {
+      this.acting.set(false);
+    }
+  }
+
   async retryLayer(runId: string, layerId: string): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
     this.acting.set(true);
     try {
-      const res = await this.api.retryPipeline(ws.id, runId, layerId);
+      const res = await this.api.retryPipeline(ws.id, runId, layerId, this.continuationNote.trim());
       this.state.upsertPipelineRun(res.run);
-      this.toast.success(`Retry für ${layerId} mit Fehler-Log gestartet.`);
-    } catch {
-      this.toast.error('Retry fehlgeschlagen.');
+      this.continuationNote = '';
+      this.toast.success(`Ebene ${layerId} im bestehenden Lauf fortgesetzt.`);
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Fortsetzen fehlgeschlagen.';
+      this.toast.error(msg);
     } finally {
       this.acting.set(false);
     }

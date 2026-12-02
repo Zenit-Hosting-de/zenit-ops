@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/pipeline"
@@ -94,9 +95,15 @@ func (s *Server) handleRetryPipeline(w http.ResponseWriter, r *http.Request) {
 	runID := r.PathValue("runId")
 	var body struct {
 		LayerID string `json:"layerId"`
+		Note    string `json:"note"`
+		Message string `json:"message"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	run, err := s.deps.Pipeline.Retry(id, runID, body.LayerID)
+	note := strings.TrimSpace(body.Note)
+	if note == "" {
+		note = strings.TrimSpace(body.Message)
+	}
+	run, err := s.deps.Pipeline.RetryWithNote(id, runID, body.LayerID, note)
 	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return

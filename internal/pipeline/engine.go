@@ -56,13 +56,17 @@ type runRuntime struct {
 }
 
 type layerInputContext struct {
-	FromLayer       string
-	ContractSummary string
-	UpstreamRequest string
-	UpstreamResult  string
-	RetryErrorLog   string
-	HumanAnswer     string
-	Artifacts       []UpstreamArtifact
+	FromLayer             string
+	ContractSummary       string
+	UpstreamRequest       string
+	UpstreamResult        string
+	RetryErrorLog         string
+	PriorErrorReason      string
+	HumanAnswer           string
+	ContinuationNote      string
+	PriorAnswers          []HumanAnswerRecord
+	WorktreeResumeSummary string
+	Artifacts             []UpstreamArtifact
 }
 
 // Engine orchestrates ephemeral multi-layer agent sessions over the central EventBus
@@ -478,8 +482,17 @@ func (e *Engine) RespondBlocked(workspaceID, runID, layerID, answer string) (*Pi
 	return snap, nil
 }
 
-// Retry re-runs a failed layer (e.g. FAILED_HOOK) with its last error/hook log injected into a fresh session.
+// Retry re-runs or resumes a failed/blocked/aborted layer in the existing run and worktree.
 func (e *Engine) Retry(workspaceID, runID, layerID string) (*PipelineRun, error) {
+	return e.RetryWithNote(workspaceID, runID, layerID, "")
+}
+
+// RetryWithNote continues an existing pipeline run directly from a failed, hook-failed,
+// blocked, aborted, or needs-review layer, reusing its isolated worktree and preserving
+// all previous HumanAnswers plus an optional continuation note.
+func (e *Engine) RetryWithNote(workspaceID, runID, layerID, note string) (*PipelineRun, error) {
+	note = strings.TrimSpace(note)
+
 	e.mu.Lock()
 	rt, ok := e.runs[runID]
 	if !ok || rt.run.WorkspaceID != workspaceID {
@@ -487,19 +500,37 @@ func (e *Engine) Retry(workspaceID, runID, layerID string) (*PipelineRun, error)
 		return nil, errors.New("pipeline run not found")
 	}
 
+	// Refresh workspace & layer configs from store so restarted runs pick up updated paths/settings.
+	if e.store != nil {
+		if latestWS, wsOK := e.store.GetWorkspace(workspaceID); wsOK {
+			rt.workspace = latestWS
+			if rt.layerConfigs == nil {
+				rt.layerConfigs = make(map[string]config.LayerConfig, len(latestWS.Layers))
+			}
+			for _, l := range latestWS.Layers {
+				rt.layerConfigs[l.ID] = l
+			}
+		}
+	}
+
 	targetID := strings.TrimSpace(layerID)
 	if targetID == "" {
 		for _, id := range rt.run.LayerOrder {
 			st := rt.run.Layers[id].Status
-			if st == StateFailedHook || st == StateFailed || st == StateBlocked {
+			if st == StateFailedHook || st == StateFailed || st == StateBlocked || st == StateAborted || st == StateNeedsReview {
 				targetID = id
 				break
+			}
+		}
+		if targetID == "" && rt.run.StartLayer != "" {
+			if _, exists := rt.run.Layers[rt.run.StartLayer]; exists {
+				targetID = rt.run.StartLayer
 			}
 		}
 	}
 	if targetID == "" {
 		e.mu.Unlock()
-		return nil, errors.New("no failed or blocked layer found to retry")
+		return nil, errors.New("no failed, blocked, aborted, or review layer found to continue")
 	}
 
 	le, exists := rt.run.Layers[targetID]
@@ -508,18 +539,31 @@ func (e *Engine) Retry(workspaceID, runID, layerID string) (*PipelineRun, error)
 		return nil, fmt.Errorf("layer %q not found in run", targetID)
 	}
 
-	errLog := le.HookOutput
-	if errLog == "" {
-		errLog = le.LastError
+	hookErrLog := strings.TrimSpace(le.HookOutput)
+	priorReason := strings.TrimSpace(le.LastError)
+	if priorReason == "" {
+		priorReason = strings.TrimSpace(rt.run.BlockedReason)
 	}
-	if errLog == "" {
-		errLog = rt.run.BlockedReason
+	if priorReason == "" {
+		priorReason = strings.TrimSpace(rt.run.AbortReason)
 	}
 
-	if rt.ctx.Err() != nil {
+	if rt.ctx == nil || rt.ctx.Err() != nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		rt.ctx = ctx
 		rt.cancel = cancel
+	}
+	if rt.pendingContext == nil {
+		rt.pendingContext = make(map[string]layerInputContext)
+	}
+
+	if note != "" {
+		rt.run.HumanAnswers = append(rt.run.HumanAnswers, HumanAnswerRecord{
+			Timestamp: time.Now().UTC(),
+			LayerID:   targetID,
+			Question:  "Fortsetzungshinweis des Nutzers",
+			Answer:    note,
+		})
 	}
 
 	le.RetryCount++
@@ -528,22 +572,35 @@ func (e *Engine) Retry(workspaceID, runID, layerID string) (*PipelineRun, error)
 	rt.run.Status = RunRunning
 	rt.run.BlockedLayer = ""
 	rt.run.BlockedReason = ""
+	rt.run.AbortReason = ""
 	rt.run.FinishedAt = time.Time{}
 	rt.activeCount++
 
 	prevCtx := rt.pendingContext[targetID]
-	prevCtx.RetryErrorLog = errLog
+	if hookErrLog != "" {
+		prevCtx.RetryErrorLog = hookErrLog
+	} else {
+		prevCtx.RetryErrorLog = ""
+	}
+	prevCtx.PriorErrorReason = priorReason
+	if note != "" {
+		prevCtx.ContinuationNote = note
+	}
 	rt.pendingContext[targetID] = prevCtx
 
 	prov := le.Provider
 	layerName := le.LayerName
 	retryCnt := le.RetryCount
 
-	e.transitionLocked(rt, targetID, StateQueued, fmt.Sprintf("Retry #%d für Ebene %s mit Fehler-Log gestartet", retryCnt, layerName))
+	transitionMsg := fmt.Sprintf("Lauf auf Ebene %s direkt fortgesetzt (Versuch #%d, Worktree & Antworten bleiben erhalten)", layerName, retryCnt)
+	if hookErrLog != "" {
+		transitionMsg = fmt.Sprintf("Retry #%d für Ebene %s mit Fehler-Log gestartet", retryCnt, layerName)
+	}
+	e.transitionLocked(rt, targetID, StateQueued, transitionMsg)
 	snap := cloneRun(rt.run)
 	e.mu.Unlock()
 
-	e.emitPipelineEvent(workspaceID, targetID, prov, StateQueued, fmt.Sprintf("Retry #%d für %s mit Fehler-Log", retryCnt, layerName), snap)
+	e.emitPipelineEvent(workspaceID, targetID, prov, StateQueued, transitionMsg, snap)
 
 	go e.runLayer(rt, targetID)
 	return snap, nil
@@ -962,6 +1019,18 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 	if subagentSpec != nil {
 		personaBlock = config.RenderSubagentPromptBlock(execDir, *subagentSpec, 3500)
 		allowedTools = append([]string(nil), subagentSpec.AllowedMCPTools...)
+	}
+
+	e.mu.RLock()
+	priorAnswers := append([]HumanAnswerRecord(nil), rt.run.HumanAnswers...)
+	retryCount := le.RetryCount
+	visitCnt := rt.visitCount[layerID]
+	e.mu.RUnlock()
+	if len(priorAnswers) > 0 {
+		inputCtx.PriorAnswers = priorAnswers
+	}
+	if retryCount > 0 || visitCnt > 1 || len(priorAnswers) > 0 || inputCtx.PriorErrorReason != "" || inputCtx.ContinuationNote != "" {
+		inputCtx.WorktreeResumeSummary = buildWorktreeResumeSnapshot(execDir)
 	}
 
 	prompt := buildEphemeralPrompt(layerCfg, ticket, pol, personaBlock, memBlock, sshBlock, plannedTask, inputCtx)
@@ -1738,7 +1807,36 @@ func buildEphemeralPrompt(
 			fmt.Fprintf(&sb, "## Contract-Auszug (kompakt, kein fremder Quellcode)\n%s\n\n", ctx.ContractSummary)
 		}
 	}
-	if ctx.HumanAnswer != "" {
+	if ctx.WorktreeResumeSummary != "" || ctx.PriorErrorReason != "" || ctx.ContinuationNote != "" {
+		sb.WriteString("## Fortsetzung eines bestehenden Laufs (Worktree-Stand beibehalten)\n")
+		sb.WriteString("Du setzt einen bereits laufenden Pipeline-Run im bestehenden Worktree fort. Beginne NICHT von vorne und stelle bereits beantwortete Fragen NICHT erneut — prüfe zuerst den vorhandenen Stand und arbeite nahtlos weiter.\n")
+		if ctx.PriorErrorReason != "" && ctx.RetryErrorLog == "" {
+			fmt.Fprintf(&sb, "- Grund der vorherigen Unterbrechung: %s\n", truncateText(ctx.PriorErrorReason, 800))
+		}
+		if ctx.ContinuationNote != "" {
+			fmt.Fprintf(&sb, "- Aktueller Fortsetzungshinweis des Nutzers: %s\n", ctx.ContinuationNote)
+		}
+		if ctx.WorktreeResumeSummary != "" {
+			fmt.Fprintf(&sb, "\n### Aktueller Stand im wiederverwendeten Worktree\n%s\n", ctx.WorktreeResumeSummary)
+		}
+		sb.WriteString("\n")
+	}
+	if len(ctx.PriorAnswers) > 0 {
+		sb.WriteString("## Bisherige Nutzer-Antworten in diesem Lauf (bereits geklärt — NICHT erneut fragen!)\n")
+		for idx, qa := range ctx.PriorAnswers {
+			q := strings.TrimSpace(qa.Question)
+			a := strings.TrimSpace(qa.Answer)
+			if a == "" {
+				continue
+			}
+			if q != "" {
+				fmt.Fprintf(&sb, "%d. [%s] Frage: %s\n   Antwort: %s\n", idx+1, qa.LayerID, truncateText(q, 400), a)
+			} else {
+				fmt.Fprintf(&sb, "%d. [%s] Antwort: %s\n", idx+1, qa.LayerID, a)
+			}
+		}
+		sb.WriteString("\n")
+	} else if ctx.HumanAnswer != "" {
 		fmt.Fprintf(&sb, "## Antwort des Nutzers auf deine Rückfrage\n%s\n\n", ctx.HumanAnswer)
 	}
 	if ctx.RetryErrorLog != "" {
@@ -1756,6 +1854,48 @@ func buildEphemeralPrompt(
 	sb.WriteString("- Blockiert:\n  STATUS: BLOCKED\n  REASON: <klare Rückfrage an den Nutzer>\n")
 	sb.WriteString("- Fehlgeschlagen:\n  STATUS: FAILED\n  REASON: <klare Fehlerursache>\n")
 	return sb.String()
+}
+
+func buildWorktreeResumeSnapshot(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	var sb strings.Builder
+	st := gitops.Status(ctx, dir)
+	if st.IsGitRepo {
+		if st.Branch != "" {
+			fmt.Fprintf(&sb, "- Branch: `%s` (Pfad: `%s`)\n", st.Branch, dir)
+		}
+		if len(st.ChangedFiles) > 0 {
+			limit := len(st.ChangedFiles)
+			if limit > 25 {
+				limit = 25
+			}
+			sb.WriteString("- Bereits geänderte/untracked Dateien im Worktree:\n")
+			for i := 0; i < limit; i++ {
+				ch := st.ChangedFiles[i]
+				fmt.Fprintf(&sb, "  - [%s] %s\n", ch.Status, ch.Path)
+			}
+			if len(st.ChangedFiles) > limit {
+				fmt.Fprintf(&sb, "  - ... (+%d weitere Dateien)\n", len(st.ChangedFiles)-limit)
+			}
+		} else {
+			sb.WriteString("- Working Tree aktuell sauber (noch keine uncommitteten Änderungen).\n")
+		}
+		logCmd := exec.CommandContext(ctx, "git", "log", "-n", "5", "--oneline")
+		logCmd.Dir = dir
+		if out, err := logCmd.Output(); err == nil {
+			lines := strings.TrimSpace(string(out))
+			if lines != "" {
+				fmt.Fprintf(&sb, "- Letzte Commits im Worktree:\n```\n%s\n```\n", truncateText(lines, 1000))
+			}
+		}
+	}
+	return strings.TrimSpace(sb.String())
 }
 
 func snapshotPipelineDirtyFiles(dir string) map[string]string {

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 )
@@ -227,3 +228,93 @@ func TestProviderAgnosticSmartTierRouting(t *testing.T) {
 		}
 	}
 }
+
+func TestRetryWithNote_ResumesPersistedFailedRunWithPriorAnswers(t *testing.T) {
+	var capturedPrompt string
+	var promptMu sync.Mutex
+
+	prov := &scriptedProvider{
+		handler: func(layerID string, callNum int, req providers.RunRequest) (string, error) {
+			promptMu.Lock()
+			capturedPrompt = req.Prompt
+			promptMu.Unlock()
+			return "STATUS: DONE\nSUMMARY: Nahtlos ab bestehendem Stand fertiggestellt", nil
+		},
+	}
+
+	eng, ws := newTestEngine(t, []config.LayerConfig{
+		{ID: "backend", Name: "Backend", Role: "backend", Path: ".", Provider: "scripted"},
+	}, prov)
+
+	// Persist a FAILED run (e.g. after timeout + daemon restart) containing 2 prior HumanAnswers.
+	failedRun := &PipelineRun{
+		ID:          "pipe-resume-test",
+		WorkspaceID: ws.ID,
+		Ticket:      "A128 DEV-Zertifikat & A116 Fix",
+		StartLayer:  "backend",
+		Status:      RunFailed,
+		LayerOrder:  []string{"backend"},
+		Layers: map[string]*LayerExecution{
+			"backend": {
+				LayerID:   "backend",
+				LayerName: "Backend",
+				Provider:  "scripted",
+				Status:    StateFailed,
+				LastError: "Ebene backend hat Timeout (900s) überschritten",
+			},
+		},
+		HumanAnswers: []HumanAnswerRecord{
+			{LayerID: "backend", Question: "Alte Sitzungen gestoppt?", Answer: "Ja, gestoppt. Erst A128 dann A116."},
+			{LayerID: "backend", Question: "Entscheider & Ausfall?", Answer: "Entscheider Kian, kurzer Ausfall ok."},
+		},
+		CreatedAt: time.Now().UTC().Add(-10 * time.Minute),
+		UpdatedAt: time.Now().UTC().Add(-1 * time.Minute),
+	}
+
+	eng.mu.Lock()
+	eng.runs[failedRun.ID] = eng.buildRestoredRuntime(failedRun)
+	eng.SaveWorkspaceRunsLocked(ws.ID)
+	eng.mu.Unlock()
+
+	// Create a brand new Engine instance (simulating restart after zenit-ops --update) and load persisted runs.
+	reg2 := providers.NewRegistry(config.CustomProviderConfig{})
+	reg2.Register(prov)
+	b2 := bus.New(eng.store.DataDir())
+	eng2 := NewEngine(b2, reg2, eng.store, eng.tracker, eng.guardian)
+	if err := eng2.LoadPersistedRuns(); err != nil {
+		t.Fatalf("LoadPersistedRuns: %v", err)
+	}
+
+	// Continue directly in the existing run without starting over.
+	resumed, err := eng2.RetryWithNote(ws.ID, failedRun.ID, "", "Mach direkt ab dem aktuellen Stand weiter.")
+	if err != nil {
+		t.Fatalf("RetryWithNote: %v", err)
+	}
+	if resumed.ID != failedRun.ID {
+		t.Fatalf("expected same run ID %q, got %q", failedRun.ID, resumed.ID)
+	}
+
+	done := waitForStatus(t, eng2, failedRun.ID, RunDone)
+	if done.Layers["backend"].Status != StateDone {
+		t.Fatalf("expected backend DONE after continuation, got %s", done.Layers["backend"].Status)
+	}
+	if len(done.HumanAnswers) != 3 {
+		t.Fatalf("expected 3 HumanAnswers (2 prior + 1 continuation note), got %d", len(done.HumanAnswers))
+	}
+
+	promptMu.Lock()
+	p := capturedPrompt
+	promptMu.Unlock()
+	for _, want := range []string{
+		"Fortsetzung eines bestehenden Laufs",
+		"Ja, gestoppt. Erst A128 dann A116.",
+		"Entscheider Kian, kurzer Ausfall ok.",
+		"Mach direkt ab dem aktuellen Stand weiter.",
+		"NICHT erneut fragen",
+	} {
+		if !strings.Contains(p, want) {
+			t.Fatalf("resumed prompt missing %q:\n%s", want, p)
+		}
+	}
+}
+
