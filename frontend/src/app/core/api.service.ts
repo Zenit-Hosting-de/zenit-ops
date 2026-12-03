@@ -109,6 +109,8 @@ import {
   QualityReport,
   ReleasePlan,
   RepoAuditResult,
+  RepoChatSession,
+  RepoChatTerminalResult,
   RepoOptimizeResult,
   RepoStatus,
   RuleFile,
@@ -2171,4 +2173,86 @@ export class ApiService {
       this.http.post<{ recent: UserRecent }>('/api/user/recents', item),
     );
   }
+
+  // --- v1.16.0: Multi-Repo Chats ---
+
+  listRepoChats(wsId: string): Promise<{ sessions: RepoChatSession[] }> {
+    return firstValueFrom(
+      this.http.get<{ sessions: RepoChatSession[] }>(
+        `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats`,
+      ),
+    );
+  }
+
+  sendRepoChatMessage(
+    wsId: string,
+    body: {
+      layerIds?: string[];
+      message: string;
+      provider?: string;
+      model?: string;
+      effort?: string;
+      resetSession?: boolean;
+    },
+  ): Promise<{ sessions: RepoChatSession[]; startedLayers: string[] }> {
+    return firstValueFrom(
+      this.http.post<{ sessions: RepoChatSession[]; startedLayers: string[] }>(
+        `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats/send`,
+        body,
+      ),
+    );
+  }
+
+  stopRepoChat(wsId: string, layerId: string): Promise<{ session: RepoChatSession }> {
+    return firstValueFrom(
+      this.http.post<{ session: RepoChatSession }>(
+        `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats/${encodeURIComponent(layerId)}/stop`,
+        {},
+      ),
+    );
+  }
+
+  stopAllRepoChats(wsId: string): Promise<{ stopped: number; sessions: RepoChatSession[] }> {
+    return firstValueFrom(
+      this.http.post<{ stopped: number; sessions: RepoChatSession[] }>(
+        `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats/stop-all`,
+        {},
+      ),
+    );
+  }
+
+  resetRepoChat(wsId: string, layerId: string): Promise<{ session: RepoChatSession }> {
+    return firstValueFrom(
+      this.http.post<{ session: RepoChatSession }>(
+        `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats/${encodeURIComponent(layerId)}/reset`,
+        {},
+      ),
+    );
+  }
+
+  openRepoChatTerminal(
+    wsId: string,
+    layerId: string,
+    body?: { provider?: string; model?: string },
+  ): Promise<RepoChatTerminalResult> {
+    return firstValueFrom(
+      this.http.post<RepoChatTerminalResult>(
+        `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats/${encodeURIComponent(layerId)}/open-terminal`,
+        body ?? {},
+      ),
+    );
+  }
+
+  openRepoChatTerminals(
+    wsId: string,
+    body: { layerIds?: string[]; provider?: string; model?: string },
+  ): Promise<{ results: RepoChatTerminalResult[]; launchedCount: number }> {
+    return firstValueFrom(
+      this.http.post<{ results: RepoChatTerminalResult[]; launchedCount: number }>(
+        `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats/open-terminals`,
+        body,
+      ),
+    );
+  }
 }
+

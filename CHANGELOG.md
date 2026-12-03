@@ -6,6 +6,20 @@ Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 
 ---
 
+## [v1.16.0] - 2026-12-03
+
+### Neue Funktion: Persistente Multi-Repo-Chats (`/chats`) & 1-Klick „Im Terminal fortsetzen“
+- **Eigene „Repo-Chats“-Ansicht (`/chats`, Sidebar unter *Steuerzentrale*, `Ctrl+K` & Shortcut `g r`)**:
+  - Öffnet automatisch **1 normalen, persistenten Chat pro Repository** im Workspace (z. B. `Zenit Backend`, `Zenit Frontend`, `Zenit Daemon`, `zenit-ui` + optional `Steuerer`).
+  - **Broadcast-Eingabe an mehrere Repos gleichzeitig**: Wähle beliebige Repos per Chips aus (Standard: alle Code-Repos, per 1 Klick umschaltbar auf „Alle inkl. Steuerer“), schreibe **eine** Nachricht (`Ctrl+Enter`) und Zenit Ops schreibt sie direkt & parallel in jeden ausgewählten Repo-Chat — ohne Pipeline-Boilerplate.
+  - **Split-Ansicht & Fokus-Modus**: Beobachte alle Repo-Chats gleichzeitig nebeneinander im 2-Spalten-Split-Grid mit Live-Streaming (Text-Deltas & Tool-Call-Pills) oder wechsle in den Vollbild-Fokus-Modus — jeder Repo-Chat hat sein eigenes direktes Antwortfeld für normale Rückfragen.
+- **Echte native CLI-Session-Fortsetzung über alle 4 Provider (`internal/providers/adapters.go`, `internal/repochats/`)**:
+  - Erfasst automatisch native Session-/Konversations-IDs aus dem Live-Stream (`claude` `session_id` → `--resume`, `agy` `conversation_id` inkl. `agy --output-format stream-json`-Parser → `--conversation`, `codex` `thread_id` → `codex exec resume`, `gemini` `session_id` → `--resume`), persistiert jeden Chat atomar in `~/.zenit-ops/repochats/<workspaceId>.json` und fällt bei älteren CLIs oder Provider-Wechsel nahtlos auf kompakten Verlaufskontext zurück.
+- **1-Klick „Im Terminal fortsetzen“ & „Alle im Terminal öffnen“ (`POST /api/workspaces/{id}/repo-chats/{layerId}/open-terminal`)**:
+  - Startet den lokalen Terminal-Emulator (Linux `ghostty`/`kitty`/`alacritty`/`wezterm`/`konsole`/`gnome-terminal`/`xfce4-terminal`/`xterm`, macOS `Terminal.app`, Windows `wt.exe`/`cmd.exe`) direkt im jeweiligen Repo-Ordner mit dem exakten Resume-Befehl (z. B. `cd '/pfad/backend' && claude --resume <id>` oder `agy --conversation <id>`) — auf Headless-/Remote-Servern wird der fertige Befehl automatisch kopiert und direkt zum Einfügen angezeigt.
+
+---
+
 ## [v1.15.1] - 2026-12-03
 
 ### Kritische Bugfixes (Prompt-Übergabe & Live-Status)

@@ -27,6 +27,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/pipeline"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/releases"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/repochats"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/scheduler"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
@@ -49,6 +50,7 @@ type Dependencies struct {
 	Registry    *providers.Registry
 	Runner      *runner.Runner
 	Pipeline    *pipeline.Engine
+	RepoChats   *repochats.Manager
 	Tracker     *telemetry.Tracker
 	Guardian    *telemetry.Guardian
 	Releases    releases.Planner
@@ -67,10 +69,11 @@ type Dependencies struct {
 
 // Server exposes the Zenit Ops REST API, WebSocket/SSE streams, and embedded Angular SPA.
 type Server struct {
-	deps    Dependencies
-	mux     *http.ServeMux
-	dxMu    sync.Mutex
-	dxStore *config.DXStore
+	deps      Dependencies
+	mux       *http.ServeMux
+	dxMu      sync.Mutex
+	dxStore   *config.DXStore
+	repoChats *repochats.Manager
 }
 
 const maxAPIBodyBytes = 10 << 20 // 10 MiB
@@ -87,10 +90,15 @@ func New(deps Dependencies) *Server {
 	if dataDir == "" && deps.Store != nil {
 		dataDir = strings.TrimSpace(deps.Store.DataDir())
 	}
+	rcMgr := deps.RepoChats
+	if rcMgr == nil {
+		rcMgr = repochats.NewManager(dataDir, deps.Registry, deps.Bus, deps.Tracker, deps.Guardian)
+	}
 	s := &Server{
-		deps:    deps,
-		mux:     http.NewServeMux(),
-		dxStore: config.NewDXStore(dataDir),
+		deps:      deps,
+		mux:       http.NewServeMux(),
+		dxStore:   config.NewDXStore(dataDir),
+		repoChats: rcMgr,
 	}
 	s.registerRoutes()
 	return s
@@ -107,6 +115,19 @@ func (s *Server) getDXStore() *config.DXStore {
 		s.dxStore = config.NewDXStore(dataDir)
 	}
 	return s.dxStore
+}
+
+func (s *Server) getRepoChats() *repochats.Manager {
+	s.dxMu.Lock()
+	defer s.dxMu.Unlock()
+	if s.repoChats == nil {
+		dataDir := strings.TrimSpace(s.deps.DataDir)
+		if dataDir == "" && s.deps.Store != nil {
+			dataDir = strings.TrimSpace(s.deps.Store.DataDir())
+		}
+		s.repoChats = repochats.NewManager(dataDir, s.deps.Registry, s.deps.Bus, s.deps.Tracker, s.deps.Guardian)
+	}
+	return s.repoChats
 }
 
 func (s *Server) isAllowedOrigin(r *http.Request, origin string) bool {
@@ -249,6 +270,15 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/stop", s.handleStopWorkspace)
 	api.HandleFunc("DELETE /api/workspaces/{id}/queue/{jobId}", s.handleCancelQueuedJob)
 	api.HandleFunc("GET /api/workspaces/{id}/events", s.handleWorkspaceEvents)
+
+	// Persistent Multi-Repo Chats & 1-Click Local Terminal Continue
+	api.HandleFunc("GET /api/workspaces/{id}/repo-chats", s.handleListRepoChats)
+	api.HandleFunc("POST /api/workspaces/{id}/repo-chats/send", s.handleSendRepoChatMessage)
+	api.HandleFunc("POST /api/workspaces/{id}/repo-chats/stop-all", s.handleStopAllRepoChats)
+	api.HandleFunc("POST /api/workspaces/{id}/repo-chats/open-terminals", s.handleOpenRepoChatTerminals)
+	api.HandleFunc("POST /api/workspaces/{id}/repo-chats/{layerId}/stop", s.handleStopRepoChat)
+	api.HandleFunc("POST /api/workspaces/{id}/repo-chats/{layerId}/reset", s.handleResetRepoChat)
+	api.HandleFunc("POST /api/workspaces/{id}/repo-chats/{layerId}/open-terminal", s.handleOpenRepoChatTerminal)
 
 	// Rules & Policies
 	api.HandleFunc("GET /api/rules/presets", s.handleListRulePresets)
@@ -761,6 +791,9 @@ func (s *Server) handleDeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	s.deps.Runner.StopWorkspace(id, true)
 	if s.deps.DevStack != nil && hadWS {
 		_ = s.deps.DevStack.StopAll(ws)
+	}
+	if s.repoChats != nil {
+		_, _ = s.repoChats.StopAll(id)
 	}
 	if s.deps.Pipeline != nil {
 		for _, run := range s.deps.Pipeline.ListRuns(id) {

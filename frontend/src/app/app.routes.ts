@@ -15,6 +15,19 @@ export const routes: Routes = [
       ),
   },
   {
+    path: 'chats',
+    title: 'Repo-Chats',
+    loadComponent: () =>
+      import('./features/repo-chats/repo-chats.component').then(
+        (m) => m.RepoChatsComponent,
+      ),
+  },
+  {
+    path: 'repo-chats',
+    redirectTo: 'chats',
+    pathMatch: 'full',
+  },
+  {
     path: 'mission-control',
     title: 'Mission Control',
     loadComponent: () =>

@@ -499,6 +499,20 @@ export class CommandPaletteComponent {
         run: () => this.openQuickLaunch.emit(),
       },
       {
+        id: 'action-repo-chats-broadcast',
+        label: 'Nachricht an alle Repo-Chats schreiben',
+        subtitle: selectedWs
+          ? `Multi-Repo-Composer für „${selectedWs.name}“ öffnen und direkt an alle ausgewählten Repos schreiben`
+          : 'Multi-Repo-Composer öffnen und direkt an alle ausgewählten Repos schreiben',
+        category: 'Aktion',
+        icon: 'send',
+        keywords: ['chat', 'chats', 'repo', 'repos', 'alle', 'broadcast', 'nachricht', 'schreiben', 'senden', 'multi-repo'],
+        shortcut: 'g r',
+        badge: 'Multi-Repo',
+        badgeStatus: 'info',
+        run: () => void this.router.navigate(['/chats'], { queryParams: { compose: '1' } }),
+      },
+      {
         id: 'action-toggle-sidebar',
         label: 'Sidebar umschalten',
         subtitle: 'Linke Navigationsleiste für mehr Platz (Kanban, Graph, Git Diff) ein-/ausblenden',
@@ -577,6 +591,18 @@ export class CommandPaletteComponent {
         shortcut: 'g c',
         keywords: ['cockpit', 'start', 'home', 'dashboard', 'playbooks', 'übersicht', 'brief'],
         run: () => void this.router.navigateByUrl('/cockpit'),
+      },
+      {
+        id: 'nav-repo-chats',
+        label: 'Repo-Chats öffnen',
+        subtitle: 'Persistente Chats pro Repository — Nachricht an alle oder einzelne Repos & Terminal-Fortsetzung',
+        category: 'Navigation',
+        icon: 'forum',
+        shortcut: 'g r',
+        keywords: ['chat', 'chats', 'repo', 'repos', 'multi-repo', 'terminal', 'resume', 'nachricht', 'broadcast'],
+        badge: 'Multi-Repo',
+        badgeStatus: 'info',
+        run: () => void this.router.navigateByUrl('/chats'),
       },
       {
         id: 'nav-mission-control',

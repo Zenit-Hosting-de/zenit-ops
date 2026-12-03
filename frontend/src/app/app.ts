@@ -45,7 +45,17 @@ const SIDEBAR_PANEL_COLLAPSED_KEY = 'zenit.sidebar.collapsed';
 const THEME_CYCLE = ['dark', 'light', 'contrast', 'system'] as const;
 
 const GROUP_ROUTE_PREFIXES: Readonly<Record<SidebarGroupId, readonly string[]>> = {
-  control: ['/cockpit', '/mission-control', '/agents', '/subagents', '/pipelines', '/tasks', '/automations'],
+  control: [
+    '/cockpit',
+    '/chats',
+    '/repo-chats',
+    '/mission-control',
+    '/agents',
+    '/subagents',
+    '/pipelines',
+    '/tasks',
+    '/automations',
+  ],
   knowledge: ['/graph', '/memory', '/code', '/rules', '/env-setup', '/telemetry'],
   git: ['/git-client', '/git-studio', '/git-forge', '/worktrees', '/releases', '/repos'],
   infra: ['/services', '/api-studio', '/browser', '/kubernetes', '/ssh', '/providers'],
@@ -127,6 +137,50 @@ export class App implements OnInit, OnDestroy {
   readonly runningSubagentCount = computed<number>(() => {
     const runs = this.state.systemMetrics()?.activeRuns ?? [];
     return runs.filter((r) => r.mode === 'subagent' || r.agentName.startsWith('subagent:')).length;
+  });
+
+  readonly runningRepoChatCount = computed<number>(() => {
+    const statusByLayer = new Map<string, string>();
+    for (const ev of this.state.activeEvents()) {
+      if (ev.data?.['repoChat'] !== true) continue;
+      const session = ev.data['session'] as { layerId?: string; status?: string } | undefined;
+      const layerId =
+        (typeof ev.data['layerId'] === 'string' ? ev.data['layerId'] : '') ||
+        session?.layerId ||
+        '';
+      if (!layerId) continue;
+
+      if (session && typeof session.status === 'string') {
+        statusByLayer.set(layerId, session.status);
+        continue;
+      }
+
+      const kind = typeof ev.data['kind'] === 'string' ? ev.data['kind'] : '';
+      if (kind === 'start' || kind === 'delta' || kind === 'tool') {
+        statusByLayer.set(layerId, 'RUNNING');
+      } else if (kind === 'done' || kind === 'reset' || kind === 'stop') {
+        statusByLayer.set(layerId, 'IDLE');
+      } else if (kind === 'error') {
+        statusByLayer.set(layerId, 'ERROR');
+      }
+    }
+
+    let eventCount = 0;
+    for (const st of statusByLayer.values()) {
+      if (st === 'RUNNING') eventCount += 1;
+    }
+
+    const wsId = this.state.selectedWorkspaceIdResolved();
+    const metricRuns = this.state.systemMetrics()?.activeRuns ?? [];
+    const metricCount = metricRuns.filter(
+      (r) =>
+        (!wsId || r.workspaceId === wsId) &&
+        (r.mode === 'repo-chat' ||
+          r.mode === 'repo_chat' ||
+          r.agentName.startsWith('repo-chat:')),
+    ).length;
+
+    return Math.max(eventCount, metricCount);
   });
 
   readonly themeIcon = computed<string>(() => {

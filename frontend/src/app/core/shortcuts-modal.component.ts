@@ -22,6 +22,7 @@ const CHORD_TIMEOUT_MS = 900;
 
 const GO_CHORD_ROUTES: Readonly<Record<string, string>> = {
   c: '/cockpit',
+  r: '/chats',
   m: '/mission-control',
   p: '/pipelines',
   a: '/agents',
@@ -43,7 +44,7 @@ const GO_CHORD_ROUTES: Readonly<Record<string, string>> = {
       <div class="sm-chord-pill caption" role="status" aria-live="polite">
         <kbd class="sm-kbd mono-sm">g</kbd>
         <span>Gehe zu…</span>
-        <span class="mono-sm z-subtle">c · m · p · a · t · g · k · s · e · d</span>
+        <span class="mono-sm z-subtle">c · r · m · p · a · t · g · k · s · e · d</span>
       </div>
     }
 
@@ -458,6 +459,13 @@ export class ShortcutsModalComponent {
       description: 'Startseite, Live Agent Brief, Spezialisten & AI-Readiness (/cockpit)',
       route: '/cockpit',
       icon: 'dashboard',
+    },
+    {
+      keys: ['g', 'r'],
+      label: 'Repo-Chats',
+      description: 'Persistente Multi-Repo-Chats, Broadcast & 1-Klick-Terminal (/chats)',
+      route: '/chats',
+      icon: 'forum',
     },
     {
       keys: ['g', 'm'],

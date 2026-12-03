@@ -284,6 +284,17 @@
                 </a>
                 <a
                   zSidebarItem
+                  icon="forum"
+                  routerLink="/chats"
+                  routerLinkActive
+                  #rChats="routerLinkActive"
+                  [active]="rChats.isActive"
+                  [count]="runningRepoChatCount() > 0 ? runningRepoChatCount() : null"
+                >
+                  Repo-Chats
+                </a>
+                <a
+                  zSidebarItem
                   icon="hub"
                   routerLink="/mission-control"
                   routerLinkActive

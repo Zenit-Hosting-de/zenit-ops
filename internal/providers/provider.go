@@ -65,6 +65,7 @@ type RunRequest struct {
 	Effort         string            `json:"effort,omitempty"` // "", "low", "medium", "high", "xhigh"
 	ReadOnly       bool              `json:"readOnly,omitempty"`
 	PromptViaStdin bool              `json:"promptViaStdin,omitempty"`
+	SessionID      string            `json:"sessionId,omitempty"`
 	AllowedTools   []string          `json:"allowedTools,omitempty"`
 	ExtraArgs      []string          `json:"extraArgs,omitempty"`
 	Env            map[string]string `json:"env,omitempty"`

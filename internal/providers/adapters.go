@@ -70,6 +70,9 @@ func (a *AntigravityAdapter) BuildCommand(ctx context.Context, req RunRequest) (
 	if effort := strings.TrimSpace(req.Effort); effort != "" && !slugEncodesEffort(model) {
 		args = append(args, "--effort", effort)
 	}
+	if sessionID := strings.TrimSpace(req.SessionID); sessionID != "" {
+		args = append(args, "--conversation", sessionID)
+	}
 	args = append(args, req.ExtraArgs...)
 	cmd := exec.CommandContext(ctx, a.binary, args...)
 	if useStdin {
@@ -80,11 +83,389 @@ func (a *AntigravityAdapter) BuildCommand(ctx context.Context, req RunRequest) (
 }
 
 func (a *AntigravityAdapter) ParseStreamLine(line string, isStderr bool) ParsedLine {
+	return parseAntigravityStreamLine(line, isStderr)
+}
+
+// Run executes Antigravity CLI non-interactively and reconciles per-step stream-json usage
+// with the cumulative terminal "result" event so callers never double-count tokens.
+func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, onLine func(ParsedLine)) error {
+	if onLine == nil {
+		return runNonInteractive(ctx, a, req, nil)
+	}
+
+	stepByIndex := make(map[int64]UsageHint)
+	var anonSteps []UsageHint
+	var lastModel string
+	var lastSessionID string
+	sawStepUsage := false
+	sawAggregateUsage := false
+
+	sumSteps := func() UsageHint {
+		agg := UsageHint{
+			Model:       lastModel,
+			Source:      "antigravity-stream-json-steps",
+			IsAggregate: true,
+		}
+		for _, u := range stepByIndex {
+			agg.InputTokens += u.InputTokens
+			agg.OutputTokens += u.OutputTokens
+			agg.CacheReadTokens += u.CacheReadTokens
+			agg.CacheWriteTokens += u.CacheWriteTokens
+			agg.CostUSD += u.CostUSD
+			if agg.Model == "" && u.Model != "" {
+				agg.Model = u.Model
+			}
+		}
+		for _, u := range anonSteps {
+			agg.InputTokens += u.InputTokens
+			agg.OutputTokens += u.OutputTokens
+			agg.CacheReadTokens += u.CacheReadTokens
+			agg.CacheWriteTokens += u.CacheWriteTokens
+			agg.CostUSD += u.CostUSD
+			if agg.Model == "" && u.Model != "" {
+				agg.Model = u.Model
+			}
+		}
+		return agg
+	}
+
+	wrappedOnLine := func(parsed ParsedLine) {
+		if sid := ExtractSessionID(parsed); sid != "" {
+			lastSessionID = sid
+		}
+		if parsed.Data != nil {
+			if m, ok := parsed.Data["model"].(string); ok && strings.TrimSpace(m) != "" {
+				lastModel = strings.TrimSpace(m)
+			}
+		}
+		if parsed.Usage != nil {
+			if parsed.Usage.Model != "" {
+				lastModel = parsed.Usage.Model
+			}
+			if parsed.Usage.IsAggregate {
+				sawAggregateUsage = true
+				u := *parsed.Usage
+				if u.Model == "" && lastModel != "" {
+					u.Model = lastModel
+				}
+				if sawStepUsage && u.InputTokens == 0 && u.OutputTokens == 0 && u.CacheReadTokens == 0 && u.CacheWriteTokens == 0 {
+					sSum := sumSteps()
+					u.InputTokens = sSum.InputTokens
+					u.OutputTokens = sSum.OutputTokens
+					u.CacheReadTokens = sSum.CacheReadTokens
+					u.CacheWriteTokens = sSum.CacheWriteTokens
+				}
+				parsed.Usage = &u
+				onLine(parsed)
+				return
+			}
+			// Buffer per-step stream-json usage instead of emitting alongside cumulative result usage.
+			if parsed.Data != nil && parsed.Data["stepType"] != nil {
+				sawStepUsage = true
+				if rawIdx, hasIdx := parsed.Data["stepIndex"]; hasIdx {
+					stepByIndex[int64FromAny(rawIdx)] = *parsed.Usage
+				} else {
+					anonSteps = append(anonSteps, *parsed.Usage)
+				}
+				parsed.Usage = nil
+				onLine(parsed)
+				return
+			}
+		}
+		onLine(parsed)
+	}
+
+	err := runNonInteractive(ctx, a, req, wrappedOnLine)
+
+	if !sawAggregateUsage && sawStepUsage {
+		fallbackUsage := sumSteps()
+		data := map[string]any{"stepFallback": true, "model": fallbackUsage.Model}
+		if lastSessionID != "" {
+			data["sessionId"] = lastSessionID
+		}
+		onLine(ParsedLine{
+			EventType: bus.EventMetric,
+			AgentName: req.AgentName,
+			Message:   fmt.Sprintf("Tokens (step-fallback): %d in / %d out", fallbackUsage.InputTokens, fallbackUsage.OutputTokens),
+			Usage:     &fallbackUsage,
+			Data:      data,
+		})
+	}
+	return err
+}
+
+// parseAntigravityStreamLine parses official Antigravity CLI `--output-format stream-json`
+// NDJSON lines (init, step_update, result), single-envelope `--output-format json` results,
+// and falls back cleanly for generic JSON or plain-text stdout.
+func parseAntigravityStreamLine(line string, isStderr bool) ParsedLine {
+	trimmed := strings.TrimSpace(line)
+	if isStderr {
+		return ParsedLine{
+			EventType: bus.EventStderr,
+			Message:   trimmed,
+			Raw:       line,
+		}
+	}
+	if !strings.HasPrefix(trimmed, "{") {
+		return ParsedLine{
+			EventType: bus.EventStdout,
+			Message:   line,
+			Raw:       line,
+		}
+	}
+
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return ParsedLine{
+			EventType: bus.EventStdout,
+			Message:   line,
+			Raw:       line,
+		}
+	}
+
+	if evName, hasEvent := obj["event"].(string); hasEvent && strings.TrimSpace(evName) != "" {
+		switch strings.TrimSpace(evName) {
+		case "init":
+			convID := extractSessionIDFromMap(obj)
+			if convID != "" {
+				obj["sessionId"] = convID
+			}
+			obj["initEvent"] = true
+			if initObj, ok := obj["init"].(map[string]any); ok {
+				if m, ok := initObj["model"].(string); ok && strings.TrimSpace(m) != "" {
+					obj["model"] = strings.TrimSpace(m)
+				}
+			}
+			// Emit as bus.EventTask with empty Message so callers capture Data["sessionId"]
+			// without spamming chat text.
+			return ParsedLine{
+				EventType: bus.EventTask,
+				Message:   "",
+				Raw:       line,
+				Data:      obj,
+			}
+
+		case "step_update":
+			stepObj, _ := obj["step_update"].(map[string]any)
+			if stepObj == nil {
+				stepObj = obj
+			}
+			convID := extractSessionIDFromMap(stepObj)
+			if convID == "" {
+				convID = extractSessionIDFromMap(obj)
+			}
+			if convID != "" {
+				obj["sessionId"] = convID
+			}
+			stepType, _ := stepObj["step_type"].(string)
+			state, _ := stepObj["state"].(string)
+			if stepType != "" {
+				obj["stepType"] = stepType
+			}
+			if state != "" {
+				obj["state"] = state
+			}
+			if rawIdx, hasIdx := stepObj["step_index"]; hasIdx {
+				obj["stepIndex"] = int64FromAny(rawIdx)
+			}
+
+			usage := extractUsageFromMap(stepObj, "antigravity-stream-json")
+			if usage != nil {
+				usage.IsAggregate = false
+			}
+
+			switch stepType {
+			case "agent_response":
+				textDelta, _ := stepObj["text_delta"].(string)
+				obj["delta"] = true
+				return ParsedLine{
+					EventType: bus.EventStdout,
+					Message:   textDelta,
+					Raw:       line,
+					Usage:     usage,
+					Data:      obj,
+				}
+
+			case "tool":
+				toolInfo, _ := stepObj["tool_info"].(map[string]any)
+				toolName, _ := stepObj["tool_name"].(string)
+				toolName = strings.TrimSpace(toolName)
+				if toolName == "" && toolInfo != nil {
+					if n, ok := toolInfo["name"].(string); ok {
+						toolName = strings.TrimSpace(n)
+					}
+				}
+				if toolName != "" {
+					obj["toolName"] = toolName
+				}
+				if toolInfo != nil {
+					obj["toolInfo"] = toolInfo
+					if errMsg := extractErrorMessage(toolInfo, ""); errMsg != "" {
+						obj["toolError"] = errMsg
+					}
+				}
+				msg := formatAntigravityToolMessage(toolName, toolInfo)
+				return ParsedLine{
+					EventType: bus.EventToolCall,
+					ToolName:  toolName,
+					Message:   msg,
+					Raw:       line,
+					Usage:     usage,
+					Data:      obj,
+				}
+
+			default:
+				if subInfo, ok := stepObj["subagent_info"].(map[string]any); ok && len(subInfo) > 0 {
+					obj["subagentInfo"] = subInfo
+					msg := formatAntigravitySubagentMessage(subInfo)
+					obj["toolName"] = "subagent"
+					return ParsedLine{
+						EventType: bus.EventToolCall,
+						ToolName:  "subagent",
+						Message:   msg,
+						Raw:       line,
+						Usage:     usage,
+						Data:      obj,
+					}
+				}
+				if textDelta, ok := stepObj["text_delta"].(string); ok && textDelta != "" {
+					obj["delta"] = true
+					return ParsedLine{
+						EventType: bus.EventStdout,
+						Message:   textDelta,
+						Raw:       line,
+						Usage:     usage,
+						Data:      obj,
+					}
+				}
+				// Internal lifecycle steps (e.g. user_input, checkpoint) stay silent in chat text
+				// while preserving sessionId and optional per-step usage.
+				return ParsedLine{
+					EventType: bus.EventTask,
+					Message:   "",
+					Raw:       line,
+					Usage:     usage,
+					Data:      obj,
+				}
+			}
+
+		case "result":
+			resObj, _ := obj["result"].(map[string]any)
+			if resObj == nil {
+				resObj = obj
+			}
+			return parseAntigravityResultObject(obj, resObj, line, false)
+		}
+	}
+
+	// Single-envelope `--output-format json` object (no `"event"` wrapper).
+	if _, hasStatus := obj["status"].(string); hasStatus {
+		if _, hasConv := obj["conversation_id"].(string); hasConv {
+			return parseAntigravityResultObject(obj, obj, line, true)
+		}
+	}
+
 	return parseGenericOrJSONLine(line, isStderr, "antigravity")
 }
 
-func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, onLine func(ParsedLine)) error {
-	return runNonInteractive(ctx, a, req, onLine)
+func parseAntigravityResultObject(outer, resObj map[string]any, raw string, emitResponseAsMessage bool) ParsedLine {
+	convID := extractSessionIDFromMap(resObj)
+	if convID == "" {
+		convID = extractSessionIDFromMap(outer)
+	}
+	if convID != "" {
+		outer["sessionId"] = convID
+	}
+	status, _ := resObj["status"].(string)
+	status = strings.TrimSpace(status)
+	if status != "" {
+		outer["status"] = status
+	}
+	outer["resultEvent"] = true
+
+	usage := extractUsageFromMap(resObj, "antigravity-stream-json")
+	if usage == nil && resObj != nil {
+		usage = extractUsageFromMap(outer, "antigravity-stream-json")
+	}
+	if usage != nil {
+		usage.IsAggregate = true
+	}
+
+	response, _ := resObj["response"].(string)
+	errMsg := extractErrorMessage(resObj, "")
+	isError := strings.EqualFold(status, "ERROR") ||
+		(status != "" && !strings.EqualFold(status, "SUCCESS") && errMsg != "")
+	if isError {
+		if errMsg == "" {
+			errMsg = fmt.Sprintf("Antigravity run failed (%s)", status)
+		}
+		outer["error"] = errMsg
+		return ParsedLine{
+			EventType: bus.EventStderr,
+			Message:   errMsg,
+			Raw:       raw,
+			Usage:     usage,
+			Data:      outer,
+		}
+	}
+
+	outer["finalResponse"] = response
+	msg := ""
+	if emitResponseAsMessage {
+		msg = response
+	}
+	return ParsedLine{
+		EventType: bus.EventHandoff,
+		Message:   msg,
+		Raw:       raw,
+		Usage:     usage,
+		Data:      outer,
+	}
+}
+
+func formatAntigravityToolMessage(toolName string, toolInfo map[string]any) string {
+	name := strings.TrimSpace(toolName)
+	if name == "" {
+		name = "tool"
+	}
+	var paramSummary string
+	if toolInfo != nil {
+		if params, ok := toolInfo["parameters"].(map[string]any); ok {
+			paramSummary = formatToolParamsSummary(params)
+		}
+	}
+	if paramSummary != "" {
+		return fmt.Sprintf("Tool call: %s (%s)", name, paramSummary)
+	}
+	return "Tool call: " + name
+}
+
+func formatAntigravitySubagentMessage(subInfo map[string]any) string {
+	if list, ok := subInfo["subagents"].([]any); ok && len(list) > 0 {
+		var labels []string
+		for _, item := range list {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			role, _ := m["role"].(string)
+			tName, _ := m["type_name"].(string)
+			role = strings.TrimSpace(role)
+			tName = strings.TrimSpace(tName)
+			switch {
+			case role != "" && tName != "":
+				labels = append(labels, fmt.Sprintf("%s (%s)", role, tName))
+			case role != "":
+				labels = append(labels, role)
+			case tName != "":
+				labels = append(labels, tName)
+			}
+		}
+		if len(labels) > 0 {
+			return "Subagent: " + strings.Join(labels, ", ")
+		}
+	}
+	return "Tool call: subagent"
 }
 
 // --- 2. Claude Code Adapter (claude --output-format stream-json) ---
@@ -121,6 +502,9 @@ func (c *ClaudeCodeAdapter) BuildCommand(ctx context.Context, req RunRequest) (*
 		"--output-format", "stream-json",
 		"--verbose",
 	)
+	if sessionID := strings.TrimSpace(req.SessionID); sessionID != "" {
+		args = append(args, "--resume", sessionID)
+	}
 	if req.ReadOnly {
 		args = append(args, "--permission-mode", "plan", "--disallowedTools", "Edit,Write,NotebookEdit,Bash")
 	} else {
@@ -175,6 +559,10 @@ func (c *ClaudeCodeAdapter) ParseStreamLine(line string, isStderr bool) ParsedLi
 		}
 	}
 
+	if sessionID := extractSessionIDFromMap(obj); sessionID != "" {
+		obj["sessionId"] = sessionID
+	}
+
 	msgType, _ := obj["type"].(string)
 	switch msgType {
 	case "assistant":
@@ -184,6 +572,9 @@ func (c *ClaudeCodeAdapter) ParseStreamLine(line string, isStderr bool) ParsedLi
 	case "system":
 		sub, _ := obj["subtype"].(string)
 		model, _ := obj["model"].(string)
+		if strings.EqualFold(sub, "init") {
+			obj["initEvent"] = true
+		}
 		msg := fmt.Sprintf("Claude session %s", sub)
 		if model != "" {
 			msg += fmt.Sprintf(" (%s)", model)
@@ -226,6 +617,7 @@ func parseClaudeAssistant(obj map[string]any, raw string) ParsedLine {
 	msgObj, _ := obj["message"].(map[string]any)
 	model, _ := msgObj["model"].(string)
 	msgID, _ := msgObj["id"].(string)
+	sessionID := extractSessionIDFromMap(obj)
 	var usage *UsageHint
 	if msgObj != nil {
 		usage = extractUsageFromMap(msgObj, "stream-json")
@@ -268,6 +660,9 @@ func parseClaudeAssistant(obj map[string]any, raw string) ParsedLine {
 		if msgID != "" {
 			data["messageId"] = msgID
 		}
+		if sessionID != "" {
+			data["sessionId"] = sessionID
+		}
 		return ParsedLine{
 			EventType: bus.EventToolCall,
 			ToolName:  strings.Join(toolNames, ", "),
@@ -286,6 +681,9 @@ func parseClaudeAssistant(obj map[string]any, raw string) ParsedLine {
 	if msgID != "" {
 		data["messageId"] = msgID
 	}
+	if sessionID != "" {
+		data["sessionId"] = sessionID
+	}
 	return ParsedLine{
 		EventType: bus.EventChat,
 		Message:   msg,
@@ -296,6 +694,11 @@ func parseClaudeAssistant(obj map[string]any, raw string) ParsedLine {
 }
 
 func parseClaudeResult(obj map[string]any, raw string) ParsedLine {
+	if sessionID := extractSessionIDFromMap(obj); sessionID != "" {
+		obj["sessionId"] = sessionID
+	}
+	obj["resultEvent"] = true
+
 	usage := extractUsageFromMap(obj, "stream-json")
 	if cost := floatFromAny(obj["total_cost_usd"]); cost > 0 {
 		if usage == nil {
@@ -312,7 +715,11 @@ func parseClaudeResult(obj map[string]any, raw string) ParsedLine {
 		usage.IsAggregate = true
 	}
 
-	resultText, _ := obj["result"].(string)
+	rawResultText, _ := obj["result"].(string)
+	if rawResultText != "" {
+		obj["finalResponse"] = rawResultText
+	}
+	resultText := rawResultText
 	isErr, _ := obj["is_error"].(bool)
 	evType := bus.EventHandoff
 	if isErr {
@@ -342,6 +749,7 @@ func (c *ClaudeCodeAdapter) Run(ctx context.Context, req RunRequest, onLine func
 	turnByMsgID := make(map[string]UsageHint)
 	var anonTurns []UsageHint
 	var lastModel string
+	var lastSessionID string
 	sawTurnUsage := false
 	sawAggregateUsage := false
 
@@ -375,6 +783,9 @@ func (c *ClaudeCodeAdapter) Run(ctx context.Context, req RunRequest, onLine func
 	}
 
 	wrappedOnLine := func(parsed ParsedLine) {
+		if sid := ExtractSessionID(parsed); sid != "" {
+			lastSessionID = sid
+		}
 		if parsed.Usage != nil {
 			if parsed.Usage.Model != "" {
 				lastModel = parsed.Usage.Model
@@ -421,12 +832,16 @@ func (c *ClaudeCodeAdapter) Run(ctx context.Context, req RunRequest, onLine func
 	if !sawAggregateUsage && sawTurnUsage {
 		fallbackUsage := sumTurns()
 		agentName := req.AgentName
+		data := map[string]any{"turnFallback": true, "model": fallbackUsage.Model}
+		if lastSessionID != "" {
+			data["sessionId"] = lastSessionID
+		}
 		onLine(ParsedLine{
 			EventType: bus.EventMetric,
 			AgentName: agentName,
 			Message:   fmt.Sprintf("Tokens (turn-fallback): %d in / %d out", fallbackUsage.InputTokens, fallbackUsage.OutputTokens),
 			Usage:     &fallbackUsage,
-			Data:      map[string]any{"turnFallback": true, "model": fallbackUsage.Model},
+			Data:      data,
 		})
 	}
 	return err
@@ -453,7 +868,12 @@ func (c *CodexAdapter) Discover(ctx context.Context) ProviderStatus {
 }
 
 func (c *CodexAdapter) BuildCommand(ctx context.Context, req RunRequest) (*exec.Cmd, error) {
-	args := []string{"exec", "--json"}
+	var args []string
+	if sessionID := strings.TrimSpace(req.SessionID); sessionID != "" {
+		args = []string{"exec", "resume", sessionID, "--json"}
+	} else {
+		args = []string{"exec", "--json"}
+	}
 	if req.ReadOnly {
 		args = append(args, "--sandbox", "read-only")
 	} else {
@@ -517,6 +937,9 @@ func (g *GeminiCLIAdapter) BuildCommand(ctx context.Context, req RunRequest) (*e
 		promptArg = ""
 	}
 	args := []string{"-p", promptArg, "--output-format", "stream-json"}
+	if sessionID := strings.TrimSpace(req.SessionID); sessionID != "" {
+		args = append(args, "--resume", sessionID)
+	}
 	if !req.ReadOnly {
 		args = append(args, "--yolo")
 	}
@@ -654,7 +1077,138 @@ func (c *CustomAdapter) Run(ctx context.Context, req RunRequest, onLine func(Par
 	return runNonInteractive(ctx, c, req, onLine)
 }
 
-// --- Shared JSON/text line parser for Codex, Gemini, Antigravity & Custom ---
+// --- Session ID Extraction & Shared JSON/Text Line Parser ---
+
+// ExtractSessionID returns the normalized provider session, conversation, or thread ID
+// captured on a ParsedLine, or an empty string if none is present.
+func ExtractSessionID(line ParsedLine) string {
+	return extractSessionIDFromMap(line.Data)
+}
+
+func extractSessionIDFromMap(obj map[string]any) string {
+	if len(obj) == 0 {
+		return ""
+	}
+	idKeys := []string{
+		"sessionId",
+		"session_id",
+		"conversation_id",
+		"conversationId",
+		"thread_id",
+		"threadId",
+	}
+	for _, key := range idKeys {
+		if s, ok := obj[key].(string); ok {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	for _, nestedKey := range []string{"step_update", "result", "init", "session", "thread", "message"} {
+		sub, ok := obj[nestedKey].(map[string]any)
+		if !ok || len(sub) == 0 {
+			continue
+		}
+		for _, key := range idKeys {
+			if s, ok := sub[key].(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					return trimmed
+				}
+			}
+		}
+		if nestedKey == "thread" || nestedKey == "session" {
+			if s, ok := sub["id"].(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					return trimmed
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func formatToolParamsSummary(params map[string]any) string {
+	if len(params) == 0 {
+		return ""
+	}
+	priorityKeys := []string{
+		"CommandLine", "command", "cmd",
+		"TargetFile", "AbsolutePath", "file_path", "path", "DirectoryPath", "SearchPath", "Cwd",
+		"Query", "query", "Pattern", "pattern", "Url", "url",
+	}
+	seen := make(map[string]bool, len(params))
+	orderedKeys := make([]string, 0, len(params))
+	for _, k := range priorityKeys {
+		if _, ok := params[k]; ok {
+			orderedKeys = append(orderedKeys, k)
+			seen[k] = true
+		}
+	}
+	var rest []string
+	for k := range params {
+		if !seen[k] {
+			rest = append(rest, k)
+		}
+	}
+	sort.Strings(rest)
+	orderedKeys = append(orderedKeys, rest...)
+
+	parts := make([]string, 0, min(len(orderedKeys), 3))
+	for _, k := range orderedKeys {
+		if len(parts) >= 3 {
+			break
+		}
+		v := formatToolParamValue(params[k])
+		if v == "" {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s=%s", k, v))
+	}
+	return truncateStringRunes(strings.Join(parts, ", "), 180)
+}
+
+func formatToolParamValue(v any) string {
+	if v == nil {
+		return ""
+	}
+	var s string
+	switch val := v.(type) {
+	case string:
+		s = val
+	case bool:
+		if val {
+			return "true"
+		}
+		return "false"
+	case float64:
+		if val == float64(int64(val)) {
+			return fmt.Sprintf("%d", int64(val))
+		}
+		return fmt.Sprintf("%g", val)
+	default:
+		b, err := json.Marshal(val)
+		if err != nil {
+			return ""
+		}
+		s = string(b)
+	}
+	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+	return truncateStringRunes(s, 80)
+}
+
+func truncateStringRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || len(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 1 {
+		return "…"
+	}
+	return string(runes[:maxRunes-1]) + "…"
+}
 
 func extractErrorMessage(obj map[string]any, fallback string) string {
 	if obj == nil {
@@ -703,30 +1257,67 @@ func parseGenericOrJSONLine(line string, isStderr bool, source string) ParsedLin
 	if strings.HasPrefix(trimmed, "{") {
 		var obj map[string]any
 		if err := json.Unmarshal([]byte(trimmed), &obj); err == nil {
+			if sessionID := extractSessionIDFromMap(obj); sessionID != "" {
+				obj["sessionId"] = sessionID
+			}
 			usage := extractUsageFromMap(obj, source+"-json")
 			evType := bus.EventStdout
 			msg := ""
 
 			t, _ := obj["type"].(string)
 			toolName := extractToolNameFromMap(obj)
+			if toolName != "" {
+				obj["toolName"] = toolName
+			}
+
+			// Lifecycle/init events (Codex thread.started/turn.started, Gemini init) capture
+			// sessionId silently without emitting raw JSON as chat/stdout text.
+			if t == "thread.started" || t == "turn.started" || t == "init" {
+				if t == "thread.started" || t == "init" {
+					obj["initEvent"] = true
+				}
+				return ParsedLine{
+					EventType: bus.EventTask,
+					Message:   "",
+					Raw:       line,
+					Usage:     usage,
+					Data:      obj,
+				}
+			}
+
 			switch {
 			case strings.Contains(t, "tool") || toolName != "":
 				evType = bus.EventToolCall
 			case t == "message" || t == "assistant" || t == "response" || t == "item.completed":
 				evType = bus.EventChat
-			case t == "error":
+			case t == "error" || t == "turn.failed":
 				evType = bus.EventError
 			case t == "turn.completed" || t == "result":
 				evType = bus.EventHandoff
-			}
-
-			for _, key := range []string{"text", "content", "message", "delta", "result", "error"} {
-				if s, ok := obj[key].(string); ok && strings.TrimSpace(s) != "" {
-					msg = s
-					break
+				obj["resultEvent"] = true
+				if usage != nil {
+					usage.IsAggregate = true
+				}
+				if resStr, ok := obj["result"].(string); ok && resStr != "" {
+					obj["finalResponse"] = resStr
+				} else if respStr, ok := obj["response"].(string); ok && respStr != "" {
+					obj["finalResponse"] = respStr
+				}
+				if status, _ := obj["status"].(string); strings.EqualFold(strings.TrimSpace(status), "error") || obj["error"] != nil {
+					evType = bus.EventError
 				}
 			}
-			if msg == "" && (t == "error" || obj["error"] != nil) {
+
+			isDelta, _ := obj["delta"].(bool)
+			for _, key := range []string{"text", "content", "message", "delta", "result", "response", "error"} {
+				if s, ok := obj[key].(string); ok {
+					if strings.TrimSpace(s) != "" || (isDelta && s != "") {
+						msg = s
+						break
+					}
+				}
+			}
+			if msg == "" && (t == "error" || t == "turn.failed" || obj["error"] != nil) {
 				msg = extractErrorMessage(obj, "")
 			}
 			if msg == "" {
@@ -739,7 +1330,14 @@ func parseGenericOrJSONLine(line string, isStderr bool, source string) ParsedLin
 				}
 			}
 			if msg == "" && toolName != "" {
-				msg = "Tool call: " + toolName
+				if params, ok := obj["parameters"].(map[string]any); ok {
+					if summary := formatToolParamsSummary(params); summary != "" {
+						msg = fmt.Sprintf("Tool call: %s (%s)", toolName, summary)
+					}
+				}
+				if msg == "" {
+					msg = "Tool call: " + toolName
+				}
 			}
 			if msg == "" && usage != nil {
 				evType = bus.EventMetric
@@ -857,6 +1455,9 @@ func extractUsageFromMap(obj map[string]any, source string) *UsageHint {
 		if v := int64FromAny(m["cache_read_input_tokens"]); v > 0 {
 			u.CacheReadTokens = v
 			found = true
+		} else if v := int64FromAny(m["cache_read_tokens"]); v > 0 {
+			u.CacheReadTokens = v
+			found = true
 		} else if v := int64FromAny(m["cached_input_tokens"]); v > 0 {
 			u.CacheReadTokens = v
 			found = true
@@ -923,7 +1524,7 @@ func extractUsageFromMap(obj map[string]any, source string) *UsageHint {
 						break
 					}
 				}
-				for _, k := range []string{"cache_read_input_tokens", "cached_input_tokens", "cachedContentTokenCount", "cached"} {
+				for _, k := range []string{"cache_read_input_tokens", "cache_read_tokens", "cached_input_tokens", "cachedContentTokenCount", "cached"} {
 					if v := int64FromAny(tokMap[k]); v > 0 {
 						mCacheRead = v
 						break
