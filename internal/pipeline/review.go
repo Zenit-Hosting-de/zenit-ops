@@ -256,7 +256,7 @@ func (e *Engine) MergeRunWorktrees(ctx context.Context, ws config.Workspace, run
 				continue
 			}
 			_ = gitCmd(ctx, workDir, "reset", "HEAD", "--", "state/done_*.md", ".zenit-graph").Run()
-			if cOut, cErr := gitCmd(ctx, workDir, "commit", "-m", commitMsg).CombinedOutput(); cErr != nil {
+			if cOut, cErr := gitCommitCmd(ctx, workDir, commitMsg).CombinedOutput(); cErr != nil {
 				if !strings.Contains(strings.ToLower(string(cOut)), "nothing to commit") {
 					res.Error = fmt.Sprintf("git commit fehlgeschlagen: %s", strings.TrimSpace(string(cOut)))
 					results = append(results, res)
@@ -732,7 +732,7 @@ func NewForgePRCreator(forgeSvc *gitforge.Service) PRCreator {
 			resetCmd := gitCmd(ctx, workDir, "reset", "HEAD", "--", "state/done_*.md")
 			_ = resetCmd.Run()
 
-			commitCmd := gitCmd(ctx, workDir, "commit", "-m", commitMsg)
+			commitCmd := gitCommitCmd(ctx, workDir, commitMsg)
 			if out, err := commitCmd.CombinedOutput(); err != nil {
 				if !strings.Contains(strings.ToLower(string(out)), "nothing to commit") {
 					res.Error = fmt.Sprintf("git commit fehlgeschlagen: %s", strings.TrimSpace(string(out)))
@@ -764,6 +764,18 @@ func NewForgePRCreator(forgeSvc *gitforge.Service) PRCreator {
 		}
 		return res, nil
 	}
+}
+
+func gitCommitCmd(ctx context.Context, dir, message string) *exec.Cmd {
+	var args []string
+	if out, err := gitCmd(ctx, dir, "config", "user.name").Output(); err != nil || strings.TrimSpace(string(out)) == "" {
+		args = append(args, "-c", "user.name=Zenit Ops")
+	}
+	if out, err := gitCmd(ctx, dir, "config", "user.email").Output(); err != nil || strings.TrimSpace(string(out)) == "" {
+		args = append(args, "-c", "user.email=zenit-ops@local")
+	}
+	args = append(args, "commit", "-m", message)
+	return gitCmd(ctx, dir, args...)
 }
 
 func gitCmd(ctx context.Context, dir string, args ...string) *exec.Cmd {

@@ -135,6 +135,8 @@ func initGitRepoForPipelineTest(t *testing.T, fileName, content string) string {
 		}
 	}
 	runGit("init", "-b", "main")
+	runGit("config", "user.name", "Zenit Test")
+	runGit("config", "user.email", "test@zenit.local")
 	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(".zenit-graph/\nstate/\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
