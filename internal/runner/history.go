@@ -14,6 +14,7 @@ const (
 	maxJobHistoryPerWorkspace = 60
 	defaultJobHistoryLimit    = 30
 	maxStoredPromptRunes      = 1200
+	maxStoredRawPromptRunes   = 8000
 	promptTruncatedSuffix     = "\n… [gekürzt]"
 )
 
@@ -54,7 +55,8 @@ func (r *Runner) historyStore() *jobHistoryStore {
 
 // RecordJobHistory persists a finished (completed/failed/canceled) job to the workspace's
 // newest-first job history under <dataDir>/jobs/<workspaceID>.json, truncating oversized
-// prompts (> 1200 characters) and capping retained entries at 60 per workspace.
+// Prompt (> 1200 runes) while preserving RawPrompt up to 8000 runes and capping retained
+// entries at 60 per workspace.
 func (r *Runner) RecordJobHistory(job Job) {
 	store := r.historyStore()
 	if store == nil {
@@ -84,6 +86,31 @@ func (r *Runner) JobHistory(workspaceID string, limit int) []Job {
 		limit = defaultJobHistoryLimit
 	}
 	return store.list(wsID, limit)
+}
+
+// GetHistoryJob returns a job belonging to workspaceID by ID, checking active/tracked
+// in-memory jobs first and falling back to persisted workspace history on disk so callers
+// can inspect or rerun jobs cleanly across daemon restarts.
+func (r *Runner) GetHistoryJob(workspaceID, jobID string) (Job, bool) {
+	if r == nil {
+		return Job{}, false
+	}
+	wsID, ok := validateHistoryWorkspaceID(workspaceID)
+	if !ok {
+		return Job{}, false
+	}
+	id := strings.TrimSpace(jobID)
+	if id == "" {
+		return Job{}, false
+	}
+	if j, found := r.GetJob(id); found && j.WorkspaceID == wsID {
+		return j, true
+	}
+	store := r.historyStore()
+	if store == nil {
+		return Job{}, false
+	}
+	return store.get(wsID, id)
 }
 
 func (s *jobHistoryStore) record(wsID string, job Job) {
@@ -126,6 +153,20 @@ func (s *jobHistoryStore) list(wsID string, limit int) []Job {
 	out := make([]Job, n)
 	copy(out, items[:n])
 	return out
+}
+
+func (s *jobHistoryStore) get(wsID, jobID string) (Job, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.ensureLoadedLocked(wsID)
+
+	for _, item := range s.byWS[wsID] {
+		if item.ID == jobID {
+			return item, true
+		}
+	}
+	return Job{}, false
 }
 
 func (s *jobHistoryStore) ensureLoadedLocked(wsID string) {
@@ -202,15 +243,26 @@ func (s *jobHistoryStore) saveWorkspaceLocked(wsID string, jobs []Job) error {
 	return nil
 }
 
+func truncateRunesWithSuffix(s string, maxRunes int) string {
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	suffixRunes := []rune(promptTruncatedSuffix)
+	keep := maxRunes - len(suffixRunes)
+	if keep < 0 {
+		keep = 0
+	}
+	return strings.TrimRight(string(runes[:keep]), " \t\r\n") + promptTruncatedSuffix
+}
+
 func compactJobForHistory(job Job) Job {
-	runes := []rune(job.Prompt)
-	if len(runes) > maxStoredPromptRunes {
-		suffixRunes := []rune(promptTruncatedSuffix)
-		keep := maxStoredPromptRunes - len(suffixRunes)
-		if keep < 0 {
-			keep = 0
+	job.Prompt = truncateRunesWithSuffix(job.Prompt, maxStoredPromptRunes)
+	job.RawPrompt = truncateRunesWithSuffix(job.RawPrompt, maxStoredRawPromptRunes)
+	if job.DurationSec == 0 && !job.StartedAt.IsZero() && !job.FinishedAt.IsZero() {
+		if d := job.FinishedAt.Sub(job.StartedAt).Seconds(); d > 0 {
+			job.DurationSec = d
 		}
-		job.Prompt = strings.TrimRight(string(runes[:keep]), " \t\r\n") + promptTruncatedSuffix
 	}
 	return job
 }

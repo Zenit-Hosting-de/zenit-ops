@@ -10,12 +10,14 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZBadge,
   ZBadgeStatus,
   ZButton,
   ZCheckbox,
+  ZDialog,
   ZEmptyAction,
   ZEmptyState,
   ZField,
@@ -1030,6 +1032,7 @@ function emptySpec(): SubagentSpecConfig {
                   type="button"
                   [loading]="savingSpec()"
                   (click)="saveCurrentSpec()"
+                  title="Speichern (Strg+S / Cmd+S)"
                 >
                   <z-icon name="save" size="sm" />
                   Speichern
@@ -1054,39 +1057,20 @@ function emptySpec(): SubagentSpecConfig {
                   Direkt testen/starten
                 </button>
                 @if (!isNewDraft() && selectedEditorAgentId()) {
-                  @if (confirmDeleteId() === selectedEditorAgentId()) {
-                    <button
-                      zBtn="danger"
-                      size="sm"
-                      type="button"
-                      [loading]="deletingSpec()"
-                      (click)="deleteCurrentSpec()"
-                    >
-                      Wirklich löschen?
-                    </button>
-                    <button
-                      zBtn="ghost"
-                      size="sm"
-                      type="button"
-                      (click)="confirmDeleteId.set('')"
-                    >
-                      Abbrechen
-                    </button>
-                  } @else {
-                    <button
-                      zBtn="danger"
-                      size="sm"
-                      type="button"
-                      (click)="confirmDeleteId.set(selectedEditorAgentId())"
-                    >
-                      <z-icon name="delete" size="sm" />
-                      Löschen
-                    </button>
-                  }
+                  <button
+                    zBtn="danger"
+                    size="sm"
+                    type="button"
+                    [loading]="deletingSpec()"
+                    (click)="deleteCurrentSpec()"
+                  >
+                    <z-icon name="delete" size="sm" />
+                    Löschen
+                  </button>
                 }
               </div>
 
-              <form class="z-stack" (ngSubmit)="saveCurrentSpec()">
+              <form class="z-stack" (ngSubmit)="saveCurrentSpec()" (keydown)="onEditorKeydown($event)">
                 <datalist id="sa-model-datalist">
                   <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Fast 4x)</option>
                   <option value="gemini-4-neon">Gemini 4 Neon (Planner)</option>
@@ -1467,7 +1451,7 @@ function emptySpec(): SubagentSpecConfig {
                   <z-field
                     label="System-Instruktionen (Markdown Body)"
                     for="sa-body"
-                    hint="Wird direkt unterhalb des YAML-Frontmatters in .agent/agents/<id>.md gespeichert."
+                    hint="Wird direkt unterhalb des YAML-Frontmatters in .agent/agents/<id>.md gespeichert. Strg+S / Cmd+S zum Speichern."
                   >
                     <textarea
                       zInput
@@ -1482,7 +1466,7 @@ function emptySpec(): SubagentSpecConfig {
                 </div>
 
                 <div class="z-cluster">
-                  <button zBtn="primary" type="submit" [loading]="savingSpec()">
+                  <button zBtn="primary" type="submit" [loading]="savingSpec()" title="Speichern (Strg+S / Cmd+S)">
                     <z-icon name="save" size="sm" />
                     Spezifikation speichern
                   </button>
@@ -1674,7 +1658,7 @@ function emptySpec(): SubagentSpecConfig {
                 <z-field
                   label="Optionales gemeinsames Ziel / Fokus-Prompt"
                   for="swarm-prompt"
-                  hint="Leer lassen, um für jeden Spezialisten automatisch seinen konfigurierten Default-Prompt zu nutzen. Wenn ausgefüllt, wird das Ziel mit dem Spezialisten-Fokus kombiniert."
+                  hint="Leer lassen, um für jeden Spezialisten automatisch seinen konfigurierten Default-Prompt zu nutzen. Strg+Enter / Cmd+Enter startet den Swarm."
                 >
                   <textarea
                     zInput
@@ -1682,6 +1666,7 @@ function emptySpec(): SubagentSpecConfig {
                     name="swarmPrompt"
                     rows="2"
                     [(ngModel)]="swarmPrompt"
+                    (keydown)="onSwarmPromptKeydown($event)"
                     placeholder="z. B. Prüfe alle kürzlich geänderten Dateien im Bereich Auth, Pipelines und Subagents auf Schwachstellen, Performance-Engpässe und UI-Konsistenz."
                   ></textarea>
                 </z-field>
@@ -1693,6 +1678,7 @@ function emptySpec(): SubagentSpecConfig {
                     [loading]="launchingSwarm()"
                     [disabled]="selectedSwarmIds().length === 0"
                     (click)="launchSwarm()"
+                    title="Parallel-Swarm starten (Strg+Enter / Cmd+Enter im Prompt)"
                   >
                     <z-icon name="rocket_launch" size="sm" />
                     Ausgewählte parallel starten ({{ selectedSwarmIds().length }})
@@ -2078,6 +2064,7 @@ export class SubagentsComponent {
   private readonly subagentsApi = inject(SubagentsApiService);
   private readonly api = inject(ApiService);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
@@ -2114,7 +2101,6 @@ export class SubagentsComponent {
   readonly savingSpec = signal<boolean>(false);
   readonly deletingSpec = signal<boolean>(false);
   readonly testingSpec = signal<boolean>(false);
-  readonly confirmDeleteId = signal<string>('');
 
   formId = '';
   formTitle = '';
@@ -2377,7 +2363,6 @@ export class SubagentsComponent {
         this.selectedLayerId.set('');
         this.activeDiff.set(null);
         this.mergeResults.set({});
-        this.confirmDeleteId.set('');
         if (wsId) {
           void this.loadWorkspaceData(wsId, '');
         } else {
@@ -2750,13 +2735,11 @@ export class SubagentsComponent {
   // --- Tab 2: Configurator / Editor Actions ---
 
   startNewSubagent(): void {
-    this.confirmDeleteId.set('');
     this.selectedEditorAgentId.set('');
     this.applySpecToForm(emptySpec(), true);
   }
 
   selectInstalledAgent(agent: SubagentAgentFile): void {
-    this.confirmDeleteId.set('');
     const id = agent.spec?.id || this.stripMd(agent.name);
     this.selectedEditorAgentId.set(id);
     const spec: SubagentSpecConfig = agent.spec
@@ -2925,6 +2908,24 @@ export class SubagentsComponent {
     }
   }
 
+  onEditorKeydown(event: KeyboardEvent): void {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      if (!this.savingSpec()) {
+        void this.saveCurrentSpec();
+      }
+    }
+  }
+
+  onSwarmPromptKeydown(event: KeyboardEvent): void {
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+      event.preventDefault();
+      if (!this.launchingSwarm() && this.selectedSwarmIds().length > 0) {
+        void this.launchSwarm();
+      }
+    }
+  }
+
   duplicateCurrentSpec(): void {
     const spec = this.buildSpecFromForm();
     const baseId = spec.id || 'custom-subagent';
@@ -2933,7 +2934,6 @@ export class SubagentsComponent {
     while (this.installedIdSet().has(copyId)) {
       copyId = `${baseId}-copy-${n++}`;
     }
-    this.confirmDeleteId.set('');
     this.selectedEditorAgentId.set('');
     this.applySpecToForm(
       {
@@ -2951,7 +2951,20 @@ export class SubagentsComponent {
   async deleteCurrentSpec(): Promise<void> {
     const ws = this.state.selectedWorkspace();
     const id = this.selectedEditorAgentId();
-    if (!ws || !id) return;
+    if (!ws || !id || this.deletingSpec()) return;
+
+    const label = this.formTitle.trim() ? `${this.formTitle.trim()} (${id})` : id;
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Subagent „${label}“ löschen?`,
+        body: `Die Spezialisten-Datei .agent/agents/${id}.md wird dauerhaft aus dem Workspace entfernt. Dies lässt sich nicht rückgängig machen.`,
+        confirmLabel: 'Löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
+
     this.deletingSpec.set(true);
     try {
       const res = await this.subagentsApi.deleteSubagent(
@@ -2961,7 +2974,6 @@ export class SubagentsComponent {
       );
       const list = res.agents ?? [];
       this.workspaceAgents.set(list);
-      this.confirmDeleteId.set('');
       this.toast.show(`Subagent „${id}“ gelöscht.`, { status: 'warning' });
       if (list.length > 0) {
         this.selectInstalledAgent(list[0]);

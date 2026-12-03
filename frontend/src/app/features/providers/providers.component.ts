@@ -25,14 +25,21 @@ import {
   ZPageHeader,
   ZPanel,
   ZPanelActions,
+  ZSegment,
+  ZSegmentOption,
+  ZSkeleton,
   ZSpecItem,
   ZSpecList,
+  ZTheme,
   ZToast,
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
 import {
   DaemonStatus,
+  DoctorCheck,
+  DoctorCheckStatus,
+  DoctorReport,
   MCPInfo,
   ModelOption,
   ProviderStatus,
@@ -58,12 +65,98 @@ interface MCPClientOption {
   aliases: readonly string[];
 }
 
+interface AccentOption {
+  readonly id: string;
+  readonly label: string;
+}
+
+interface CliSnippet {
+  readonly id: string;
+  readonly label: string;
+  readonly description: string;
+  readonly command: string;
+}
+
+interface DoctorCategoryGroup {
+  readonly key: string;
+  readonly label: string;
+  readonly checks: readonly DoctorCheck[];
+  readonly passCount: number;
+  readonly warnCount: number;
+  readonly failCount: number;
+}
+
 const MCP_CLIENTS: readonly MCPClientOption[] = [
   { id: 'antigravity', label: 'Antigravity', aliases: ['antigravity', 'agy'] },
   { id: 'claude-code', label: 'Claude Code', aliases: ['claude-code', 'claude', 'claude_code'] },
   { id: 'codex', label: 'Codex', aliases: ['codex', 'openai-codex'] },
   { id: 'gemini-cli', label: 'Gemini CLI', aliases: ['gemini-cli', 'gemini', 'gemini_cli'] },
   { id: 'cursor', label: 'Cursor', aliases: ['cursor'] },
+];
+
+const DOCTOR_CATEGORIES: readonly { readonly key: string; readonly label: string }[] = [
+  { key: 'toolchain', label: 'Toolchain' },
+  { key: 'ai-cli', label: 'AI-CLIs' },
+  { key: 'forge', label: 'Git & Forge' },
+  { key: 'daemon', label: 'Daemon' },
+  { key: 'workspaces', label: 'Workspaces' },
+];
+
+const SCHEME_OPTIONS: readonly ZSegmentOption[] = [
+  { value: 'dark', label: 'Dunkel' },
+  { value: 'light', label: 'Hell' },
+  { value: 'contrast', label: 'Hoher Kontrast' },
+  { value: 'system', label: 'System' },
+];
+
+const ACCENT_OPTIONS: readonly AccentOption[] = [
+  { id: 'rot', label: 'Rot' },
+  { id: 'blau', label: 'Blau' },
+  { id: 'gruen', label: 'Grün' },
+  { id: 'violett', label: 'Violett' },
+  { id: 'indigo', label: 'Indigo' },
+  { id: 'orange', label: 'Orange' },
+  { id: 'rose', label: 'Rosé' },
+  { id: 'schwarz', label: 'Schwarz' },
+];
+
+const CLI_QUICK_SNIPPETS: readonly CliSnippet[] = [
+  {
+    id: 'status',
+    label: 'System- & Daemon-Status',
+    description: 'Zeigt laufenden Daemon, Workspaces, aktive Pipelines und Budgets im Terminal.',
+    command: 'zenit-ops status',
+  },
+  {
+    id: 'quickstart',
+    label: 'Projekt sofort registrieren',
+    description: 'Registriert das aktuelle Verzeichnis als Workspace inkl. .agent/ Harness.',
+    command: 'zenit-ops quickstart',
+  },
+  {
+    id: 'doctor-json',
+    label: 'System-Doctor (JSON)',
+    description: 'Maschinenlesbarer Diagnosebericht für Skripte, CI-Prüfungen und Support.',
+    command: 'zenit-ops doctor --json',
+  },
+  {
+    id: 'completion-bash',
+    label: 'Bash Shell-Completion',
+    description: 'Aktiviert Tab-Vervollständigung für alle Subcommands in Bash (~/.bashrc).',
+    command: 'eval "$(zenit-ops completion bash)"',
+  },
+  {
+    id: 'completion-zsh',
+    label: 'Zsh Shell-Completion',
+    description: 'Aktiviert Tab-Vervollständigung für alle Subcommands in Zsh (~/.zshrc).',
+    command: 'eval "$(zenit-ops completion zsh)"',
+  },
+  {
+    id: 'completion-fish',
+    label: 'Fish Shell-Completion',
+    description: 'Aktiviert Tab-Vervollständigung für alle Subcommands in Fish (~/.config/fish/config.fish).',
+    command: 'zenit-ops completion fish | source',
+  },
 ];
 
 @Component({
@@ -78,6 +171,8 @@ const MCP_CLIENTS: readonly MCPClientOption[] = [
     ZDisclosure,
     ZField,
     ZInput,
+    ZSegment,
+    ZSkeleton,
     ZSpecList,
     ZAlert,
     ZAlertAction,
@@ -234,17 +329,416 @@ const MCP_CLIENTS: readonly MCPClientOption[] = [
     .ops-text-reset {
       margin: 0;
     }
+
+    .ops-doctor-groups {
+      display: grid;
+      gap: var(--space-3);
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    @media (min-width: 960px) {
+      .ops-doctor-groups {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    .ops-doctor-group {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      align-content: start;
+      min-width: 0;
+    }
+
+    .ops-doctor-group__head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+    }
+
+    .ops-doctor-checks {
+      display: grid;
+      gap: var(--space-2);
+    }
+
+    .ops-doctor-check {
+      display: grid;
+      gap: var(--space-1);
+      padding: var(--space-2) var(--space-3);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      min-width: 0;
+    }
+
+    .ops-doctor-check__head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+    }
+
+    .ops-doctor-check__name {
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .ops-doctor-hint {
+      display: flex;
+      align-items: flex-start;
+      gap: var(--space-2);
+      margin-top: var(--space-1);
+      padding: var(--space-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--text);
+      overflow-wrap: anywhere;
+    }
+
+    .ops-doctor-hint--warn {
+      background: var(--warning-subtle);
+      border-color: var(--warning);
+    }
+
+    .ops-doctor-hint--warn z-icon {
+      color: var(--warning);
+    }
+
+    .ops-doctor-hint--fail {
+      background: var(--danger-subtle);
+      border-color: var(--danger);
+    }
+
+    .ops-doctor-hint--fail z-icon {
+      color: var(--danger);
+    }
+
+    .ops-skeleton-grid {
+      display: grid;
+      gap: var(--space-3);
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    @media (min-width: 960px) {
+      .ops-skeleton-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    .ops-skeleton-card {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+    }
+
+    .ops-theme-grid {
+      display: grid;
+      gap: var(--space-4);
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    @media (min-width: 960px) {
+      .ops-theme-grid {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+        align-items: start;
+      }
+    }
+
+    .ops-theme-section {
+      display: grid;
+      gap: var(--space-2);
+      align-content: start;
+    }
+
+    .ops-accent-swatch {
+      display: inline-block;
+      width: 12px;
+      height: 12px;
+      border-radius: var(--radius-full);
+      background: var(--accent);
+      border: 1px solid var(--border-control);
+      flex-shrink: 0;
+    }
+
+    .ops-cli-list {
+      display: grid;
+      gap: var(--space-2);
+      padding-top: var(--space-2);
+    }
+
+    .ops-cli-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding: var(--space-2) var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .ops-cli-row__body {
+      display: grid;
+      gap: var(--space-1);
+      min-width: 0;
+      flex: 1 1 260px;
+    }
+
+    .ops-cli-cmd {
+      color: var(--text);
+      overflow-wrap: anywhere;
+    }
   `,
   template: `
     <z-page-header
-      title="Provider-Discovery, Daemon &amp; Setup"
-      sub="Hintergrund-Daemon &amp; OS-Autostart, Self-Updates, LAN-Pairing und lokale AI-CLIs"
+      title="Provider, System-Doctor &amp; Setup"
+      sub="System-Diagnose, Design- &amp; Theme-Studio, Hintergrund-Daemon, Self-Updates, LAN-Pairing und lokale AI-CLIs"
     >
       <button zBtn="primary" size="sm" [loading]="scanning()" (click)="rescan()">
         <z-icon name="refresh" size="sm" />
         PATH neu scannen
       </button>
     </z-page-header>
+
+    <!-- Interactive System Doctor Diagnostics Panel -->
+    <z-panel title="System-Doctor &amp; Diagnose" [busy]="loadingDoctor()">
+      <div class="z-cluster" zPanelActions>
+        @if (doctorReport(); as rep) {
+          <z-badge status="success" [dot]="true">{{ rep.summary.pass }} OK</z-badge>
+          <z-badge
+            [status]="rep.summary.warn > 0 ? 'warning' : 'neutral'"
+            [dot]="rep.summary.warn > 0"
+          >
+            {{ rep.summary.warn }} Hinweise
+          </z-badge>
+          <z-badge
+            [status]="rep.summary.fail > 0 ? 'danger' : 'neutral'"
+            [dot]="rep.summary.fail > 0"
+          >
+            {{ rep.summary.fail }} Fehler
+          </z-badge>
+        }
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [loading]="loadingDoctor()"
+          (click)="runSystemDoctor(true)"
+        >
+          <z-icon name="refresh" size="sm" />
+          Erneut prüfen
+        </button>
+      </div>
+
+      <div class="z-stack">
+        @if (loadingDoctor() && !doctorReport()) {
+          <div class="ops-skeleton-grid" role="status" aria-label="System-Doctor wird ausgeführt">
+            <div class="ops-skeleton-card">
+              <z-skeleton width="38%" />
+              <z-skeleton width="92%" />
+              <z-skeleton width="76%" />
+            </div>
+            <div class="ops-skeleton-card">
+              <z-skeleton width="42%" />
+              <z-skeleton width="88%" />
+              <z-skeleton width="68%" />
+            </div>
+            <div class="ops-skeleton-card">
+              <z-skeleton width="34%" />
+              <z-skeleton width="84%" />
+              <z-skeleton width="72%" />
+            </div>
+            <div class="ops-skeleton-card">
+              <z-skeleton width="46%" />
+              <z-skeleton width="90%" />
+              <z-skeleton width="64%" />
+            </div>
+          </div>
+        } @else if (doctorError(); as docErr) {
+          <z-alert status="danger" title="System-Doctor konnte nicht geladen werden">
+            {{ docErr }}
+          </z-alert>
+        } @else if (doctorReport(); as rep) {
+          <div class="z-cluster">
+            <z-badge [status]="rep.ok ? 'success' : 'danger'" [dot]="true">
+              {{ rep.ok ? 'System betriebsbereit' : 'Handlungsbedarf erkannt' }}
+            </z-badge>
+            <span class="caption z-muted">
+              {{ rep.checks.length }} Prüfungen abgeschlossen
+              @if (rep.checkedAt) {
+                · Stand {{ formatDoctorTimestamp(rep.checkedAt) }}
+              }
+            </span>
+          </div>
+
+          <div class="ops-doctor-groups">
+            @for (group of doctorGroups(); track group.key) {
+              <section class="ops-doctor-group" [attr.aria-label]="group.label">
+                <div class="ops-doctor-group__head">
+                  <span class="title-sm">{{ group.label }}</span>
+                  <div class="z-cluster">
+                    @if (group.failCount > 0) {
+                      <z-badge status="danger" [dot]="true">{{ group.failCount }} Fehler</z-badge>
+                    }
+                    @if (group.warnCount > 0) {
+                      <z-badge status="warning" [dot]="true">{{ group.warnCount }} Hinweise</z-badge>
+                    }
+                    <z-badge status="success">{{ group.passCount }}/{{ group.checks.length }} OK</z-badge>
+                  </div>
+                </div>
+
+                <div class="ops-doctor-checks">
+                  @for (chk of group.checks; track chk.id) {
+                    <article class="ops-doctor-check">
+                      <div class="ops-doctor-check__head">
+                        <div class="z-cluster">
+                          <span class="body-sm ops-doctor-check__name">{{ chk.name }}</span>
+                          @if (chk.version) {
+                            <span class="caption z-mono z-subtle">{{ chk.version }}</span>
+                          }
+                        </div>
+                        <z-badge [status]="doctorStatusBadge(chk.status)" [dot]="true">
+                          {{ doctorStatusLabel(chk.status) }}
+                        </z-badge>
+                      </div>
+
+                      @if (chk.detail) {
+                        <p class="caption z-muted ops-text-reset">{{ chk.detail }}</p>
+                      }
+
+                      @if ((chk.status === 'warn' || chk.status === 'fail') && chk.fixHint) {
+                        <div
+                          class="ops-doctor-hint caption"
+                          [class.ops-doctor-hint--fail]="chk.status === 'fail'"
+                          [class.ops-doctor-hint--warn]="chk.status !== 'fail'"
+                        >
+                          <z-icon
+                            [name]="chk.status === 'fail' ? 'error_outline' : 'lightbulb'"
+                            size="sm"
+                          />
+                          <span>{{ chk.fixHint }}</span>
+                        </div>
+                      }
+                    </article>
+                  }
+                </div>
+              </section>
+            }
+          </div>
+        } @else {
+          <p class="body-sm z-muted ops-text-reset">
+            Noch kein Diagnosebericht geladen. Klicke oben auf „Erneut prüfen“, um Toolchain, AI-CLIs, Forge, Daemon und Workspaces zu prüfen.
+          </p>
+        }
+
+        <z-disclosure
+          title="CLI-Kurzreferenz &amp; Shell-Autovervollständigung"
+          summary="status · quickstart · doctor --json · completion (bash / zsh / fish)"
+        >
+          <div class="ops-cli-list">
+            @for (item of cliSnippets; track item.id) {
+              <div class="ops-cli-row">
+                <div class="ops-cli-row__body">
+                  <div class="z-cluster">
+                    <span class="body-sm ops-doctor-check__name">{{ item.label }}</span>
+                    <span class="caption z-muted">{{ item.description }}</span>
+                  </div>
+                  <code class="mono-sm ops-cli-cmd">{{ item.command }}</code>
+                </div>
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  (click)="copyCliSnippet(item)"
+                >
+                  <z-icon
+                    [name]="copiedCliId() === item.id ? 'check_circle' : 'content_copy'"
+                    size="sm"
+                  />
+                  {{ copiedCliId() === item.id ? 'Kopiert' : 'Kopieren' }}
+                </button>
+              </div>
+            }
+          </div>
+        </z-disclosure>
+      </div>
+    </z-panel>
+
+    <!-- Built-in Design & Theme Studio Panel (ZTheme) -->
+    <z-panel title="Design &amp; Theme Studio">
+      <div class="z-cluster" zPanelActions>
+        <z-badge status="info">{{ themeStatusSummary() }}</z-badge>
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          [disabled]="isDefaultTheme()"
+          (click)="resetTheme()"
+        >
+          Standard
+        </button>
+      </div>
+
+      <div class="ops-theme-grid">
+        <div class="ops-theme-section">
+          <span class="title-sm">Farbschema</span>
+          <z-segment
+            [options]="schemeOptions"
+            [value]="theme.scheme()"
+            (valueChange)="selectScheme($event)"
+            ariaLabel="Farbschema auswählen"
+          />
+          <p class="caption z-muted ops-text-reset">
+            @if (theme.scheme() === 'system') {
+              Folgt der Betriebssystem-Einstellung — aktuell aktiv:
+              <strong>{{ schemeLabel(theme.resolvedScheme()) }}</strong>.
+            } @else {
+              Änderungen werden sofort übernommen und lokal im Browser gespeichert.
+            }
+          </p>
+        </div>
+
+        <div class="ops-theme-section">
+          <span class="title-sm">Akzentfarbe</span>
+          <div class="z-cluster" role="group" aria-label="Akzentfarbe auswählen">
+            @for (acc of accentOptions; track acc.id) {
+              <button
+                [zBtn]="theme.accent() === acc.id ? 'primary' : 'secondary'"
+                size="sm"
+                type="button"
+                [attr.aria-pressed]="theme.accent() === acc.id"
+                (click)="selectAccent(acc.id)"
+              >
+                @if (theme.accent() === acc.id) {
+                  <z-icon name="check" size="sm" />
+                } @else {
+                  <span
+                    class="ops-accent-swatch"
+                    [attr.data-theme]="theme.resolvedScheme()"
+                    [attr.data-accent]="acc.id === 'rot' ? null : acc.id"
+                    aria-hidden="true"
+                  ></span>
+                }
+                <span>{{ acc.label }}</span>
+              </button>
+            }
+          </div>
+          <p class="caption z-muted ops-text-reset">
+            Steuert primäre Aktionen, aktive Navigation und Fokus-Akzente mit WCAG-geprüftem Kontrast.
+          </p>
+        </div>
+      </div>
+    </z-panel>
 
     <!-- Dedicated Antigravity Orchestrator Control Panel -->
     <z-panel title="Antigravity Orchestrator (Gemini 4 Neon + Hydrogen)">
@@ -421,13 +915,22 @@ const MCP_CLIENTS: readonly MCPClientOption[] = [
               </p>
             }
           </div>
+        } @else if (loadingMcp()) {
+          <div class="ops-skeleton-grid" role="status" aria-label="MCP-Konfiguration wird geladen">
+            <div class="ops-skeleton-card">
+              <z-skeleton width="45%" />
+              <z-skeleton width="90%" />
+              <z-skeleton width="70%" />
+            </div>
+            <div class="ops-skeleton-card">
+              <z-skeleton width="40%" />
+              <z-skeleton width="85%" />
+              <z-skeleton width="65%" />
+            </div>
+          </div>
         } @else {
           <p class="body-sm z-muted ops-text-reset">
-            @if (loadingMcp()) {
-              Lade MCP-Server-Konfiguration und verfügbare Tools…
-            } @else {
-              MCP-Konfiguration konnte noch nicht geladen werden. Klicke oben auf „Aktualisieren“.
-            }
+            MCP-Konfiguration konnte noch nicht geladen werden. Klicke oben auf „Aktualisieren“.
           </p>
         }
       </div>
@@ -599,7 +1102,11 @@ const MCP_CLIENTS: readonly MCPClientOption[] = [
                 {{ logErr }}
               </z-alert>
             } @else if (loadingDaemonLogs() && !daemonLogsLoaded()) {
-              <p class="caption z-muted ops-text-reset">Lade Daemon-Logs…</p>
+              <div class="z-stack" role="status" aria-label="Daemon-Logs werden geladen">
+                <z-skeleton width="75%" />
+                <z-skeleton width="92%" />
+                <z-skeleton width="64%" />
+              </div>
             } @else if (!daemonLogs()) {
               <p class="caption z-muted ops-text-reset">
                 Keine Daemon-Log-Einträge vorhanden. Starte den Hintergrund-Daemon per
@@ -713,9 +1220,19 @@ const MCP_CLIENTS: readonly MCPClientOption[] = [
 })
 export class ProvidersComponent implements OnInit {
   readonly state = inject(WorkstationStateService);
+  readonly theme = inject(ZTheme);
   private readonly api = inject(ApiService);
   private readonly http = inject(HttpClient);
   private readonly toast = inject(ZToast);
+
+  readonly schemeOptions = SCHEME_OPTIONS;
+  readonly accentOptions = ACCENT_OPTIONS;
+  readonly cliSnippets = CLI_QUICK_SNIPPETS;
+
+  readonly doctorReport = signal<DoctorReport | null>(null);
+  readonly loadingDoctor = signal<boolean>(false);
+  readonly doctorError = signal<string>('');
+  readonly copiedCliId = signal<string | null>(null);
 
   readonly mcpClients = MCP_CLIENTS;
   readonly mcpInfo = signal<MCPInfo | null>(null);
@@ -742,12 +1259,78 @@ export class ProvidersComponent implements OnInit {
   readonly promptArgsLabel = 'Argumente (nutze {{prompt}} als Platzhalter)';
   readonly promptPlaceholder = '--message {{prompt}}';
 
+  private doctorLoadSeq = 0;
   private mcpLoadSeq = 0;
   private daemonLogsSeq = 0;
   private mcpCopyTimer: ReturnType<typeof setTimeout> | null = null;
+  private cliCopyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  readonly doctorGroups = computed<DoctorCategoryGroup[]>(() => {
+    const rep = this.doctorReport();
+    if (!rep?.checks?.length) return [];
+
+    const byKey = new Map<string, DoctorCheck[]>();
+    for (const chk of rep.checks) {
+      const key = (chk.category || 'other').toLowerCase().trim();
+      const bucket = byKey.get(key);
+      if (bucket) {
+        bucket.push(chk);
+      } else {
+        byKey.set(key, [chk]);
+      }
+    }
+
+    const groups: DoctorCategoryGroup[] = [];
+    const seen = new Set<string>();
+
+    const pushGroup = (key: string, label: string, checks: DoctorCheck[]): void => {
+      if (checks.length === 0) return;
+      let passCount = 0;
+      let warnCount = 0;
+      let failCount = 0;
+      for (const c of checks) {
+        if (c.status === 'pass') passCount++;
+        else if (c.status === 'fail') failCount++;
+        else warnCount++;
+      }
+      groups.push({ key, label, checks, passCount, warnCount, failCount });
+    };
+
+    for (const def of DOCTOR_CATEGORIES) {
+      const checks = byKey.get(def.key);
+      if (checks && checks.length > 0) {
+        seen.add(def.key);
+        pushGroup(def.key, def.label, checks);
+      }
+    }
+
+    for (const [key, checks] of byKey.entries()) {
+      if (!seen.has(key)) {
+        const label = key.charAt(0).toUpperCase() + key.slice(1);
+        pushGroup(key, label, checks);
+      }
+    }
+
+    return groups;
+  });
+
+  readonly isDefaultTheme = computed<boolean>(
+    () => this.theme.scheme() === 'dark' && this.theme.accent() === 'rot',
+  );
+
+  readonly themeStatusSummary = computed<string>(() => {
+    const scheme = this.theme.scheme();
+    const resolved = this.theme.resolvedScheme();
+    const schemePart =
+      scheme === 'system'
+        ? `System (${this.schemeLabel(resolved)})`
+        : this.schemeLabel(scheme);
+    const accentPart = this.accentLabel(this.theme.accent());
+    return `${schemePart} · ${accentPart}`;
+  });
 
   readonly daemonLogsSummary = computed<string>(() => {
-    if (this.loadingDaemonLogs()) return 'Lade Logs…';
+    if (this.loadingDaemonLogs()) return 'Wird geladen…';
     if (this.daemonLogsError()) return 'Fehler beim Laden';
     if (this.daemonLogsLoaded()) {
       const n = this.daemonLogsLineCount();
@@ -800,6 +1383,10 @@ export class ProvidersComponent implements OnInit {
         clearTimeout(this.mcpCopyTimer);
         this.mcpCopyTimer = null;
       }
+      if (this.cliCopyTimer) {
+        clearTimeout(this.cliCopyTimer);
+        this.cliCopyTimer = null;
+      }
     });
 
     effect(() => {
@@ -814,6 +1401,7 @@ export class ProvidersComponent implements OnInit {
 
   async ngOnInit(): Promise<void> {
     await Promise.all([
+      this.runSystemDoctor(false),
       this.state.refreshProviders(),
       this.loadDaemon(),
       this.loadMcpInfo(this.state.selectedWorkspaceId()),
@@ -824,6 +1412,120 @@ export class ProvidersComponent implements OnInit {
       this.customCommand = info.customProvider.command || '';
       this.customFlags = (info.customProvider.nonInteractiveFlags ?? []).join(' ');
       this.customArgs = (info.customProvider.args ?? []).join(' ');
+    }
+  }
+
+  async runSystemDoctor(notify = false): Promise<void> {
+    const seq = ++this.doctorLoadSeq;
+    this.loadingDoctor.set(true);
+    this.doctorError.set('');
+    try {
+      const report = await this.api.getSystemDoctor();
+      if (seq !== this.doctorLoadSeq) return;
+      this.doctorReport.set(report);
+      if (notify) {
+        const s = report.summary;
+        const msg = `System-Doctor: ${s.pass} OK, ${s.warn} Hinweise, ${s.fail} Fehler.`;
+        if (s.fail > 0) {
+          this.toast.show(msg, { status: 'warning' });
+        } else {
+          this.toast.success(msg);
+        }
+      }
+    } catch (err: unknown) {
+      if (seq !== this.doctorLoadSeq) return;
+      const msg =
+        (err as { error?: { error?: string } })?.error?.error ??
+        'System-Doctor konnte nicht ausgeführt werden.';
+      this.doctorError.set(msg);
+      if (notify) {
+        this.toast.error(msg);
+      }
+    } finally {
+      if (seq === this.doctorLoadSeq) {
+        this.loadingDoctor.set(false);
+      }
+    }
+  }
+
+  doctorStatusBadge(status: DoctorCheckStatus): ZBadgeStatus {
+    switch (status) {
+      case 'pass':
+        return 'success';
+      case 'fail':
+        return 'danger';
+      case 'warn':
+      default:
+        return 'warning';
+    }
+  }
+
+  doctorStatusLabel(status: DoctorCheckStatus): string {
+    switch (status) {
+      case 'pass':
+        return 'OK';
+      case 'fail':
+        return 'Fehler';
+      case 'warn':
+      default:
+        return 'Hinweis';
+    }
+  }
+
+  formatDoctorTimestamp(raw: string): string {
+    const dt = new Date(raw);
+    if (Number.isNaN(dt.getTime())) return raw;
+    return dt.toLocaleTimeString('de-DE', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+  }
+
+  selectScheme(scheme: string): void {
+    this.theme.setScheme(scheme);
+  }
+
+  selectAccent(accentId: string): void {
+    this.theme.setAccent(accentId);
+  }
+
+  resetTheme(): void {
+    this.theme.reset();
+    this.toast.show('Design auf Standard (Dunkel · Rot) zurückgesetzt.');
+  }
+
+  schemeLabel(scheme: string): string {
+    switch (scheme) {
+      case 'light':
+        return 'Hell';
+      case 'contrast':
+        return 'Hoher Kontrast';
+      case 'system':
+        return 'System';
+      case 'dark':
+      default:
+        return 'Dunkel';
+    }
+  }
+
+  accentLabel(accentId: string): string {
+    return this.accentOptions.find((a) => a.id === accentId)?.label ?? accentId;
+  }
+
+  async copyCliSnippet(item: CliSnippet): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(item.command);
+      this.copiedCliId.set(item.id);
+      if (this.cliCopyTimer) {
+        clearTimeout(this.cliCopyTimer);
+      }
+      this.cliCopyTimer = setTimeout(() => {
+        this.copiedCliId.set(null);
+      }, 2000);
+      this.toast.success(`Befehl „${item.label}“ kopiert.`);
+    } catch {
+      this.toast.error('Befehl konnte nicht in die Zwischenablage kopiert werden.');
     }
   }
 

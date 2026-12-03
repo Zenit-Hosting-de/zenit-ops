@@ -371,7 +371,12 @@ func selectTaskPipelineLayer(ws config.Workspace, explicitLayerID, taskTargetLay
 		}
 	}
 	for _, l := range ws.Layers {
-		if strings.EqualFold(l.Role, "backend") || strings.EqualFold(l.ID, "backend") {
+		if strings.EqualFold(strings.TrimSpace(l.Role), "orchestrator") || strings.EqualFold(strings.TrimSpace(l.ID), "steuerer") {
+			return l.ID
+		}
+	}
+	for _, l := range ws.Layers {
+		if strings.EqualFold(strings.TrimSpace(l.Role), "backend") || strings.EqualFold(strings.TrimSpace(l.ID), "backend") {
 			return l.ID
 		}
 	}

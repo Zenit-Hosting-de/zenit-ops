@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -66,8 +67,10 @@ type Dependencies struct {
 
 // Server exposes the Zenit Ops REST API, WebSocket/SSE streams, and embedded Angular SPA.
 type Server struct {
-	deps Dependencies
-	mux  *http.ServeMux
+	deps    Dependencies
+	mux     *http.ServeMux
+	dxMu    sync.Mutex
+	dxStore *config.DXStore
 }
 
 const maxAPIBodyBytes = 10 << 20 // 10 MiB
@@ -80,12 +83,30 @@ var eventWSUpgrader = websocket.Upgrader{
 
 // New constructs the configured HTTP handler tree.
 func New(deps Dependencies) *Server {
+	dataDir := strings.TrimSpace(deps.DataDir)
+	if dataDir == "" && deps.Store != nil {
+		dataDir = strings.TrimSpace(deps.Store.DataDir())
+	}
 	s := &Server{
-		deps: deps,
-		mux:  http.NewServeMux(),
+		deps:    deps,
+		mux:     http.NewServeMux(),
+		dxStore: config.NewDXStore(dataDir),
 	}
 	s.registerRoutes()
 	return s
+}
+
+func (s *Server) getDXStore() *config.DXStore {
+	s.dxMu.Lock()
+	defer s.dxMu.Unlock()
+	if s.dxStore == nil {
+		dataDir := strings.TrimSpace(s.deps.DataDir)
+		if dataDir == "" && s.deps.Store != nil {
+			dataDir = strings.TrimSpace(s.deps.Store.DataDir())
+		}
+		s.dxStore = config.NewDXStore(dataDir)
+	}
+	return s.dxStore
 }
 
 func (s *Server) isAllowedOrigin(r *http.Request, origin string) bool {
@@ -120,7 +141,7 @@ func (s *Server) Handler() http.Handler {
 		originAllowed := origin != "" && s.isAllowedOrigin(r, origin)
 		if originAllowed {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Zenit-Token")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Zenit-Token, Last-Event-ID")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		}
 		if r.Method == http.MethodOptions {
@@ -168,8 +189,9 @@ func (s *Server) registerRoutes() {
 	// Protected API router
 	api := http.NewServeMux()
 
-	// System, Daemon, Updates & Providers
+	// System, Daemon, Updates, Doctor & Providers
 	api.HandleFunc("GET /api/system/info", s.handleSystemInfo)
+	api.HandleFunc("GET /api/system/doctor", s.handleSystemDoctor)
 	api.HandleFunc("GET /api/system/daemon", s.handleDaemonStatus)
 	api.HandleFunc("GET /api/system/daemon/logs", s.handleDaemonLogs)
 	api.HandleFunc("POST /api/system/autostart/enable", s.handleEnableAutostart)
@@ -180,6 +202,17 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/providers/discover", s.handleDiscoverProviders)
 	api.HandleFunc("PUT /api/providers/default", s.handleSetDefaultProvider)
 	api.HandleFunc("PUT /api/providers/custom", s.handleSetCustomProvider)
+
+	// Global Search, Saved Templates, Favorites & Recents (v1.15.0 DX)
+	api.HandleFunc("GET /api/search", s.handleGlobalSearch)
+	api.HandleFunc("GET /api/templates", s.handleListTemplates)
+	api.HandleFunc("POST /api/templates", s.handleSaveTemplate)
+	api.HandleFunc("DELETE /api/templates/{tplId}", s.handleDeleteTemplate)
+	api.HandleFunc("GET /api/user/favorites", s.handleListFavorites)
+	api.HandleFunc("POST /api/user/favorites", s.handleAddFavorite)
+	api.HandleFunc("DELETE /api/user/favorites/{favId}", s.handleRemoveFavorite)
+	api.HandleFunc("GET /api/user/recents", s.handleListRecents)
+	api.HandleFunc("POST /api/user/recents", s.handleRecordRecent)
 
 	// Local Filesystem Browser & Git Repo Scanner (Guided Setup)
 	api.HandleFunc("GET /api/fs/browse", s.handleFSBrowse)
@@ -212,6 +245,7 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/subagents/runs/{runId}/merge", s.handleMergeSubagentWorktree)
 	api.HandleFunc("POST /api/workspaces/{id}/subagents/runs/{runId}/cleanup", s.handleCleanupSubagentWorktree)
 	api.HandleFunc("POST /api/workspaces/{id}/run", s.handleRunJob)
+	api.HandleFunc("POST /api/workspaces/{id}/jobs/{jobId}/rerun", s.handleRerunJob)
 	api.HandleFunc("POST /api/workspaces/{id}/stop", s.handleStopWorkspace)
 	api.HandleFunc("DELETE /api/workspaces/{id}/queue/{jobId}", s.handleCancelQueuedJob)
 	api.HandleFunc("GET /api/workspaces/{id}/events", s.handleWorkspaceEvents)
@@ -234,10 +268,16 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("GET /api/workspaces/{id}/pipeline/runs", s.handleListPipelineRuns)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/preplan", s.handlePipelinePrePlan)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/start", s.handleStartPipeline)
+	api.HandleFunc("GET /api/workspaces/{id}/pipeline/{runId}", s.handleGetPipelineRun)
+	api.HandleFunc("DELETE /api/workspaces/{id}/pipeline/{runId}", s.handleDeletePipelineRun)
+	api.HandleFunc("GET /api/workspaces/{id}/pipeline/{runId}/artifacts", s.handleGetPipelineArtifacts)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/approve", s.handleApprovePipeline)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/respond", s.handleRespondPipeline)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/retry", s.handleRetryPipeline)
+	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/retry-hook", s.handleRetryPipelineHook)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/skip-hook", s.handleSkipPipelineHook)
+	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/clone", s.handleClonePipeline)
+	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/merge", s.handleMergePipelineWorktrees)
 	api.HandleFunc("GET /api/workspaces/{id}/pipeline/{runId}/live", s.handleGetPipelineLive)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/abort", s.handleAbortPipeline)
 	api.HandleFunc("GET /api/workspaces/{id}/pipeline/{runId}/review", s.handleReviewPipeline)
@@ -725,7 +765,7 @@ func (s *Server) handleDeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Pipeline != nil {
 		for _, run := range s.deps.Pipeline.ListRuns(id) {
 			if run != nil && (run.Status == pipeline.RunRunning || run.Status == pipeline.RunAwaitingApproval || run.Status == pipeline.RunBlocked) {
-				_, _ = s.deps.Pipeline.Abort(run.ID, "Workspace gelöscht")
+				_, _ = s.deps.Pipeline.Abort(id, run.ID)
 			}
 		}
 	}
@@ -1149,8 +1189,25 @@ func (s *Server) handleGitPush(w http.ResponseWriter, r *http.Request) {
 
 // --- Live Event Bus Streams (WebSocket + SSE) ---
 
+func parseEventFilter(r *http.Request) bus.EventFilter {
+	q := r.URL.Query()
+	agent := strings.TrimSpace(q.Get("agent"))
+	if agent == "" {
+		agent = strings.TrimSpace(q.Get("agentName"))
+	}
+	return bus.EventFilter{
+		WorkspaceID:  strings.TrimSpace(q.Get("workspaceId")),
+		RunID:        strings.TrimSpace(q.Get("runId")),
+		LayerID:      strings.TrimSpace(q.Get("layerId")),
+		Types:        bus.ParseEventTypes(q.Get("types")),
+		ExcludeTypes: bus.ParseEventTypes(q.Get("excludeTypes")),
+		AgentName:    agent,
+	}
+}
+
 func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
-	wsID := r.URL.Query().Get("workspaceId")
+	filter := parseEventFilter(r)
+	wsID := filter.WorkspaceID
 	upgrader := eventWSUpgrader
 	upgrader.CheckOrigin = s.checkWebSocketOrigin
 	conn, err := upgrader.Upgrade(w, r, nil)
@@ -1186,6 +1243,9 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
+			if !filter.IsEmpty() && !bus.MatchesFilter(ev, filter) {
+				continue
+			}
 			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := conn.WriteJSON(ev); err != nil {
 				return
@@ -1208,10 +1268,80 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
 
-	wsID := r.URL.Query().Get("workspaceId")
+	filter := parseEventFilter(r)
+	wsID := filter.WorkspaceID
+
+	sinceID := strings.TrimSpace(r.Header.Get("Last-Event-ID"))
+	if sinceID == "" {
+		sinceID = strings.TrimSpace(r.URL.Query().Get("lastEventId"))
+	}
+	if sinceID == "" {
+		sinceID = strings.TrimSpace(r.URL.Query().Get("sinceId"))
+	}
+
+	tailLimit := 0
+	if rawTail := strings.TrimSpace(r.URL.Query().Get("tail")); rawTail != "" {
+		if n, err := strconv.Atoi(rawTail); err == nil && n > 0 {
+			if n > 500 {
+				n = 500
+			}
+			tailLimit = n
+		}
+	}
+
+	// Subscribe first so live events published during history replay cannot be missed.
 	ch, unsub := s.deps.Bus.Subscribe(wsID)
 	defer unsub()
+
+	_, _ = fmt.Fprint(w, "retry: 3000\n\n")
+	flusher.Flush()
+
+	writeEvent := func(ev bus.Event) {
+		data, err := json.Marshal(ev)
+		if err != nil {
+			return
+		}
+		evType := strings.TrimSpace(string(ev.Type))
+		if evType == "" {
+			evType = "message"
+		}
+		if ev.ID != "" {
+			_, _ = fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", ev.ID, evType, data)
+		} else {
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", evType, data)
+		}
+		flusher.Flush()
+	}
+
+	seen := make(map[string]struct{})
+	if sinceID != "" || tailLimit > 0 {
+		fetchLimit := 500
+		if tailLimit > 0 && sinceID == "" {
+			fetchLimit = tailLimit
+			if !filter.IsEmpty() && fetchLimit < 500 {
+				fetchLimit = min(max(tailLimit*4, 200), 500)
+			}
+		}
+		history := s.deps.Bus.HistorySince(wsID, sinceID, fetchLimit)
+		matched := make([]bus.Event, 0, len(history))
+		for _, ev := range history {
+			if !bus.MatchesFilter(ev, filter) {
+				continue
+			}
+			matched = append(matched, ev)
+		}
+		if tailLimit > 0 && len(matched) > tailLimit {
+			matched = matched[len(matched)-tailLimit:]
+		}
+		for _, ev := range matched {
+			if ev.ID != "" {
+				seen[ev.ID] = struct{}{}
+			}
+			writeEvent(ev)
+		}
+	}
 
 	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
@@ -1224,12 +1354,15 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			data, err := json.Marshal(ev)
-			if err != nil {
+			if !bus.MatchesFilter(ev, filter) {
 				continue
 			}
-			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, data)
-			flusher.Flush()
+			if ev.ID != "" {
+				if _, dup := seen[ev.ID]; dup {
+					continue
+				}
+			}
+			writeEvent(ev)
 		case <-ticker.C:
 			_, _ = fmt.Fprint(w, ": keepalive\n\n")
 			flusher.Flush()

@@ -79,17 +79,54 @@ type GraphHubTab =
   | 'optimizer'
   | 'handoff';
 
-const TAB_OPTIONS: readonly ZSegmentOption[] = [
-  { value: 'graph', label: 'Code Knowledge Graph' },
-  { value: 'api', label: 'API-Verbindungen' },
-  { value: 'multi-project', label: 'Multi-Projekt-Graph' },
-  { value: 'analytics', label: 'Architektur & Impact' },
-  { value: 'guardrails', label: 'Guardrails & Export' },
-  { value: 'intel', label: 'GQL & Planer' },
-  { value: 'lab', label: 'Diff, Clones & Bench' },
+type GraphHubGroup = 'explore' | 'analyze' | 'optimizer' | 'handoff';
+
+interface GraphSubTabOption {
+  value: GraphHubTab;
+  label: string;
+  icon: string;
+}
+
+const GROUP_OPTIONS: readonly ZSegmentOption[] = [
+  { value: 'explore', label: 'Graph & Karten' },
+  { value: 'analyze', label: 'Analyse & Lab' },
   { value: 'optimizer', label: 'AI-Repo-Setup' },
   { value: 'handoff', label: 'Context & Handoff' },
 ];
+
+const SUB_TABS_BY_GROUP: Record<GraphHubGroup, readonly GraphSubTabOption[]> = {
+  explore: [
+    { value: 'graph', label: 'Code Knowledge Graph', icon: 'account_tree' },
+    { value: 'api', label: 'API-Verbindungen', icon: 'cable' },
+    { value: 'multi-project', label: 'Multi-Projekt-Graph', icon: 'hub' },
+  ],
+  analyze: [
+    { value: 'analytics', label: 'Architektur & Impact', icon: 'analytics' },
+    { value: 'guardrails', label: 'Guardrails & Export', icon: 'gavel' },
+    { value: 'intel', label: 'GQL & Planer', icon: 'terminal' },
+    { value: 'lab', label: 'Diff, Clones & Bench', icon: 'science' },
+  ],
+  optimizer: [],
+  handoff: [],
+};
+
+function groupForGraphTab(tab: GraphHubTab): GraphHubGroup {
+  switch (tab) {
+    case 'graph':
+    case 'api':
+    case 'multi-project':
+      return 'explore';
+    case 'analytics':
+    case 'guardrails':
+    case 'intel':
+    case 'lab':
+      return 'analyze';
+    case 'optimizer':
+      return 'optimizer';
+    case 'handoff':
+      return 'handoff';
+  }
+}
 
 const BRIEF_TOKEN_OPTIONS: readonly number[] = [500, 800, 1400, 2400];
 
@@ -157,6 +194,11 @@ const BRIEF_TOKEN_OPTIONS: readonly number[] = [500, 800, 1400, 2400];
       min-width: calc(var(--space-9) * 2.2);
     }
 
+    .gh-nav {
+      display: grid;
+      gap: var(--space-2);
+    }
+
     .gh-tab-bar {
       display: flex;
       flex-wrap: wrap;
@@ -165,9 +207,47 @@ const BRIEF_TOKEN_OPTIONS: readonly number[] = [500, 800, 1400, 2400];
       gap: var(--space-3);
     }
 
-    .gh-tab-bar z-segment {
-      max-width: 100%;
-      overflow-x: auto;
+    .gh-subtab-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-2);
+      padding: var(--space-2);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+    }
+
+    .gh-subtab {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-2);
+      min-height: var(--control-sm);
+      padding: 0 var(--space-3);
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--text-muted);
+      font-family: var(--font-body);
+      cursor: pointer;
+      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+    }
+
+    .gh-subtab:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+
+    .gh-subtab:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
+
+    .gh-subtab--active {
+      background: var(--accent-subtle);
+      border-color: var(--accent);
+      color: var(--text);
+      font-weight: 600;
     }
 
     .gh-brief-panel {
@@ -657,20 +737,46 @@ const BRIEF_TOKEN_OPTIONS: readonly number[] = [500, 800, 1400, 2400];
           </z-alert>
         }
 
-        <!-- Segmented Tab Navigation -->
-        <div class="gh-tab-bar">
-          <z-segment
-            ariaLabel="Code Graph, Repo-Setup und Handoff Bereiche"
-            [options]="tabOptions"
-            [value]="activeTab()"
-            (valueChange)="onSegmentChange($event)"
-          />
-          @if (graph(); as g) {
-            <span class="caption z-muted">
-              Graph-Stand: {{ formatTimestamp(g.generatedAt) }}
-            </span>
+        <!-- 2-Tier Hub Navigation: 4 Primary Groups + Secondary Sub-Bar -->
+        <nav class="gh-nav" aria-label="Code Graph, Analyse, Repo-Setup und Handoff Bereiche">
+          <div class="gh-tab-bar">
+            <z-segment
+              ariaLabel="Hauptbereiche im Graph Hub"
+              [options]="groupOptions"
+              [value]="activeGroup()"
+              (valueChange)="onGroupSegmentChange($event)"
+            />
+            @if (graph(); as g) {
+              <span class="caption z-muted">
+                Graph-Stand: {{ formatTimestamp(g.generatedAt) }}
+              </span>
+            }
+          </div>
+
+          @if (activeSubTabs().length > 0) {
+            <div
+              class="gh-subtab-bar"
+              role="tablist"
+              [attr.aria-label]="activeGroup() === 'explore' ? 'Graph- und Karten-Ansichten' : 'Analyse- und Lab-Werkzeuge'"
+            >
+              @for (sub of activeSubTabs(); track sub.value; let i = $index) {
+                <button
+                  type="button"
+                  role="tab"
+                  class="gh-subtab body-sm"
+                  [class.gh-subtab--active]="activeTab() === sub.value"
+                  [attr.aria-selected]="activeTab() === sub.value"
+                  [attr.tabindex]="activeTab() === sub.value ? 0 : -1"
+                  (click)="setActiveTab(sub.value)"
+                  (keydown)="onSubTabKeydown($event, i)"
+                >
+                  <z-icon [name]="sub.icon" size="sm" />
+                  <span>{{ sub.label }}</span>
+                </button>
+              }
+            </div>
           }
-        </div>
+        </nav>
 
         <!-- ================================================================= -->
         <!-- TAB 1: CODE KNOWLEDGE GRAPH (GRAPH ENGINE v2)                      -->
@@ -1274,6 +1380,7 @@ const BRIEF_TOKEN_OPTIONS: readonly number[] = [500, 800, 1400, 2400];
                           zInput
                           id="gh-query-input"
                           name="graphQuery"
+                          data-page-search
                           [mono]="true"
                           [(ngModel)]="graphQueryInput"
                           placeholder="z. B. AuthService, /api/workspaces, Pipeline, handler"
@@ -2351,11 +2458,20 @@ export class GraphComponent {
   private readonly destroyRef = inject(DestroyRef);
   readonly state = inject(WorkstationStateService);
 
-  readonly tabOptions = TAB_OPTIONS;
+  readonly groupOptions = GROUP_OPTIONS;
   readonly briefTokenOptions = BRIEF_TOKEN_OPTIONS;
   readonly activeTab = signal<GraphHubTab>('graph');
+  readonly activeGroup = computed<GraphHubGroup>(() => groupForGraphTab(this.activeTab()));
+  readonly activeSubTabs = computed<readonly GraphSubTabOption[]>(
+    () => SUB_TABS_BY_GROUP[this.activeGroup()],
+  );
   readonly selectedLayer = signal<string>('');
   readonly refreshingAll = signal(false);
+
+  private readonly lastSubTabByGroup: Record<'explore' | 'analyze', GraphHubTab> = {
+    explore: 'graph',
+    analyze: 'analytics',
+  };
 
   // Tab 1: Code Knowledge Graph & Engine v2 Watcher / Federated state
   readonly graph = signal<CodeGraphSummary | null>(null);
@@ -2598,15 +2714,17 @@ export class GraphComponent {
       this.clearLiveTimers();
     });
 
-    // Deep-link support for /graph?tab=api, /graph?tab=multi-project, etc. (survives F5)
+    // Deep-link support for /graph?tab=api, /graph?tab=multi-project, /graph?tab=v3, etc. (survives F5)
     const initialTab = this.parseTabParam(this.route.snapshot.queryParamMap.get('tab'));
     if (initialTab) {
       this.activeTab.set(initialTab);
+      this.recordLastSubTab(initialTab);
     }
     this.route.queryParamMap.pipe(takeUntilDestroyed()).subscribe((params) => {
       const parsed = this.parseTabParam(params.get('tab'));
       if (parsed && parsed !== this.activeTab()) {
         this.activeTab.set(parsed);
+        this.recordLastSubTab(parsed);
       }
     });
 
@@ -2681,15 +2799,62 @@ export class GraphComponent {
     });
   }
 
-  onSegmentChange(value: string): void {
-    const parsed = this.parseTabParam(value);
-    if (parsed) {
-      this.setActiveTab(parsed);
+  onGroupSegmentChange(value: string): void {
+    switch (value) {
+      case 'explore':
+        this.setActiveTab(this.lastSubTabByGroup.explore);
+        break;
+      case 'analyze':
+        this.setActiveTab(this.lastSubTabByGroup.analyze);
+        break;
+      case 'optimizer':
+        this.setActiveTab('optimizer');
+        break;
+      case 'handoff':
+        this.setActiveTab('handoff');
+        break;
+      default: {
+        const parsed = this.parseTabParam(value);
+        if (parsed) {
+          this.setActiveTab(parsed);
+        }
+      }
     }
+  }
+
+  onSubTabKeydown(event: KeyboardEvent, index: number): void {
+    const subs = this.activeSubTabs();
+    if (subs.length === 0) return;
+    let nextIndex = index;
+    switch (event.key) {
+      case 'ArrowRight':
+        nextIndex = (index + 1) % subs.length;
+        break;
+      case 'ArrowLeft':
+        nextIndex = (index - 1 + subs.length) % subs.length;
+        break;
+      case 'Home':
+        nextIndex = 0;
+        break;
+      case 'End':
+        nextIndex = subs.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    const nextSub = subs[nextIndex];
+    if (!nextSub) return;
+    this.setActiveTab(nextSub.value);
+    const currentBtn = event.currentTarget as HTMLElement | null;
+    const list = currentBtn?.parentElement;
+    const buttons = list?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    buttons?.[nextIndex]?.focus();
   }
 
   setActiveTab(tab: GraphHubTab): void {
     this.activeTab.set(tab);
+    this.recordLastSubTab(tab);
     const currentParam = this.route.snapshot.queryParamMap.get('tab');
     if (currentParam !== tab) {
       void this.router.navigate([], {
@@ -2698,6 +2863,13 @@ export class GraphComponent {
         queryParamsHandling: 'merge',
         replaceUrl: true,
       });
+    }
+  }
+
+  private recordLastSubTab(tab: GraphHubTab): void {
+    const grp = groupForGraphTab(tab);
+    if (grp === 'explore' || grp === 'analyze') {
+      this.lastSubTabByGroup[grp] = tab;
     }
   }
 
@@ -3425,16 +3597,29 @@ export class GraphComponent {
       case 'multi':
         return 'multi-project';
       case 'analytics':
+      case 'v2':
+      case 'impact':
         return 'analytics';
       case 'guardrails':
+      case 'v3':
+      case 'studio':
         return 'guardrails';
       case 'intel':
+      case 'v4':
+      case 'gql':
         return 'intel';
       case 'lab':
+      case 'v5':
+      case 'diff':
+      case 'clones':
+      case 'bench':
         return 'lab';
       case 'optimizer':
+      case 'setup':
+      case 'readiness':
         return 'optimizer';
       case 'handoff':
+      case 'context':
         return 'handoff';
       default:
         return null;

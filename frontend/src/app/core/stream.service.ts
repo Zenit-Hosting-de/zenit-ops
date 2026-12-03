@@ -108,6 +108,7 @@ export class WorkstationStateService {
   private hasConnectedOnce = false;
   private loadedInitialWorkspaceId = '';
   private lastWorkspacesJson = '';
+  private lastReceivedEventId = '';
   private visibilityListenerAttached = false;
 
   private readonly onVisibilityChange = (): void => {
@@ -239,6 +240,7 @@ export class WorkstationStateService {
     this.stopPollingTimer();
     this.closeSocket();
     this.closeEventSource();
+    this.lastReceivedEventId = '';
     this.wsConnected.set(false);
     this.streamMode.set('disconnected');
   }
@@ -582,8 +584,15 @@ export class WorkstationStateService {
   }
 
   private connectSSE(token: string): void {
-    const qs = token ? `?token=${encodeURIComponent(token)}` : '';
-    const url = `/api/events/stream${qs}`;
+    const params = new URLSearchParams();
+    if (token) {
+      params.set('token', token);
+    }
+    if (this.lastReceivedEventId) {
+      params.set('lastEventId', this.lastReceivedEventId);
+    }
+    const qs = params.toString();
+    const url = qs ? `/api/events/stream?${qs}` : '/api/events/stream';
 
     let es: EventSource;
     try {
@@ -619,6 +628,9 @@ export class WorkstationStateService {
     const onEvent = (evt: Event): void => {
       if (this.eventSource !== es) return;
       const msg = evt as MessageEvent<string>;
+      if (typeof msg.lastEventId === 'string' && msg.lastEventId.trim()) {
+        this.lastReceivedEventId = msg.lastEventId.trim();
+      }
       this.handleIncomingFrame(msg.data);
     };
 
@@ -648,6 +660,10 @@ export class WorkstationStateService {
     try {
       const ev = JSON.parse(raw) as BusEvent;
       if (!ev || typeof ev !== 'object') return;
+
+      if (typeof ev.id === 'string' && ev.id.trim()) {
+        this.lastReceivedEventId = ev.id.trim();
+      }
 
       this.lastEvent.set(ev);
       this.lastEventTick.update((n) => n + 1);

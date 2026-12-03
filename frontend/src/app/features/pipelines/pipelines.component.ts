@@ -7,14 +7,18 @@ import {
   inject,
   signal,
 } from '@angular/core';
+import { CdkMenuTrigger } from '@angular/cdk/menu';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZBadge,
   ZBadgeStatus,
   ZButton,
   ZCheckbox,
+  ZDialog,
+  ZDisclosure,
   ZEmptyState,
   ZField,
   ZIcon,
@@ -29,6 +33,7 @@ import {
   ZTableContainer,
   ZToast,
   ZToggle,
+  Z_MENU,
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
@@ -45,10 +50,15 @@ import {
   ModelOption,
   OrchestratorPlan,
   PipelineLiveSnapshot,
+  PipelineMergeResponse,
   PipelineReview,
   PipelineRun,
   ProviderStatus,
+  RunCostSummary,
   SSHGroup,
+  SteuererHubEdge,
+  SteuererHubNode,
+  SteuererHubView,
   SynthesisReport,
   Workspace,
 } from '../../core/models';
@@ -76,12 +86,15 @@ interface LayerReviewFindingItem {
   imports: [
     FormsModule,
     RouterLink,
+    CdkMenuTrigger,
+    Z_MENU,
     ZPageHeader,
     ZPanel,
     ZPanelActions,
     ZButton,
     ZBadge,
     ZCheckbox,
+    ZDisclosure,
     ZField,
     ZInput,
     ZSelect,
@@ -153,6 +166,208 @@ interface LayerReviewFindingItem {
       border-radius: var(--radius-sm);
     }
 
+    .pipe-preplan-box {
+      margin-top: var(--space-3);
+      padding: var(--space-3);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: var(--surface-raised);
+    }
+
+    .pipe-run-summary {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      margin-bottom: var(--space-3);
+      padding: var(--space-2) var(--space-3);
+      border-radius: var(--radius-sm);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+    }
+
+    .pipe-hub-topology {
+      display: grid;
+      gap: var(--space-3);
+    }
+
+    .pipe-hub-rationale {
+      display: grid;
+      gap: var(--space-1);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: var(--radius-sm);
+    }
+
+    .pipe-hub-root {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--accent-subtle);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: var(--radius-sm);
+    }
+
+    .pipe-hub-spokes-grid {
+      display: grid;
+      gap: var(--space-2);
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    }
+
+    .pipe-hub-node {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--border-control);
+      border-radius: var(--radius-sm);
+      align-content: start;
+      min-width: 0;
+    }
+
+    .pipe-hub-node--running {
+      border-left-color: var(--info);
+    }
+
+    .pipe-hub-node--done {
+      border-left-color: var(--success);
+    }
+
+    .pipe-hub-node--warning {
+      border-left-color: var(--warning);
+      background: var(--warning-subtle);
+    }
+
+    .pipe-hub-node--failed {
+      border-left-color: var(--danger);
+      background: var(--danger-subtle);
+    }
+
+    .pipe-hub-node--skipped {
+      background: var(--surface);
+    }
+
+    .pipe-hub-edges {
+      display: grid;
+      gap: var(--space-2);
+      padding-top: var(--space-2);
+      border-top: 1px solid var(--border);
+    }
+
+    .pipe-edge-pill {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-2);
+      padding: var(--space-1) var(--space-2);
+      border-radius: var(--radius-full);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+    }
+
+    .pipe-mediation-queue {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--warning-subtle);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--warning);
+      border-radius: var(--radius-sm);
+    }
+
+    .pipe-mediation-item {
+      display: grid;
+      gap: var(--space-1);
+      padding: var(--space-2);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .pipe-telemetry-box {
+      gap: var(--space-1);
+      padding: var(--space-2);
+      border-radius: var(--radius-sm);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+    }
+
+    .pipe-kpi-bar {
+      margin-bottom: var(--space-3);
+      padding: var(--space-2) var(--space-3);
+      border-radius: var(--radius-sm);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+    }
+
+    .pipe-live-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--space-4);
+      align-items: start;
+    }
+
+    @media (min-width: 1024px) {
+      .pipe-live-grid {
+        grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+      }
+    }
+
+    .pipe-stream-empty {
+      padding: var(--space-3);
+      border: 1px dashed var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .pipe-stream-list {
+      max-height: 420px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface-raised);
+      padding: var(--space-2);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2);
+    }
+
+    .pipe-stream-item {
+      padding: var(--space-2);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-1);
+    }
+
+    .pipe-worktree-card {
+      padding: var(--space-2) var(--space-3);
+      border-radius: var(--radius-sm);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2);
+    }
+
+    .pipe-pr-preview-card {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
     .pipe-layer-table td {
       vertical-align: top;
     }
@@ -183,25 +398,34 @@ interface LayerReviewFindingItem {
       [sub]="state.selectedWorkspace() ? 'Parallele Multi-Repo-Orchestrierung für ' + state.selectedWorkspace()!.name + ' (isolierte git worktrees + Cross-Repo PRs)' : 'Konfigurierbarer Layer-Graph & ephemere Multi-Agent-Pipelines'"
     >
       @if (state.selectedWorkspace(); as ws) {
-        <button zBtn="primary" size="sm" (click)="applySteuererHubPreset()">
+        <button zBtn="secondary" size="sm" type="button" [cdkMenuTriggerFor]="presetMenu">
           <z-icon name="hub" size="sm" />
-          Steuerer-Hub (Steuerer → 4 isolierte Repos)
+          Topologie-Preset ▾
         </button>
-        <button zBtn="secondary" size="sm" (click)="applyAntigravityNeonHydrogenPreset()">
-          <z-icon name="bolt" size="sm" />
-          4 Agenten (Direkt: Backend → FE/Daemon)
-        </button>
-        <button zBtn="secondary" size="sm" (click)="applyAntigravityWithBrowserQAPreset()">
-          <z-icon name="travel_explore" size="sm" />
-          5 Agenten + Browser QA
-        </button>
-        <button zBtn="ghost" size="sm" (click)="addQuickWorker()">
+        <ng-template #presetMenu>
+          <z-menu>
+            <button zMenuItem icon="hub" (triggered)="applySteuererHubPreset()">
+              Steuerer-Hub (Steuerer → 4 isolierte Repos)
+            </button>
+            <button zMenuItem icon="bolt" (triggered)="applyAntigravityNeonHydrogenPreset()">
+              4 Agenten (Direkt: Backend → FE/Daemon)
+            </button>
+            <button zMenuItem icon="travel_explore" (triggered)="applyAntigravityWithBrowserQAPreset()">
+              5 Agenten + Browser QA
+            </button>
+            <z-menu-separator />
+            <button zMenuItem icon="auto_awesome" (triggered)="applyZenitHostingPreset()">
+              4 Agenten (Workspace-Standard-Provider)
+            </button>
+          </z-menu>
+        </ng-template>
+        <button zBtn="ghost" size="sm" type="button" (click)="addQuickWorker()">
           <z-icon name="add" size="sm" />
           + Worker
         </button>
         @if (activeRun(); as run) {
           @if (isRunActive(run)) {
-            <button zBtn="danger" size="sm" (click)="abortRun(run.id)">
+            <button zBtn="danger" size="sm" type="button" (click)="abortRun(run.id)">
               <z-icon name="stop_circle" size="sm" />
               Pipeline abbrechen
             </button>
@@ -248,8 +472,8 @@ interface LayerReviewFindingItem {
                         <span class="caption z-mono z-muted">Ziel-Branch: {{ ap.targetBranch }}</span>
                       }
                       @if (approvals.length > 1) {
-                        <z-badge [status]="isPrimary ? 'warning' : 'neutral'">
-                          {{ isPrimary ? 'Nächste Freigabe' : 'In paralleler Warteschlange' }}
+                        <z-badge [status]="isPrimary ? 'warning' : 'info'">
+                          {{ isPrimary ? 'Gezielte Freigabe' : 'Parallel ausstehend' }}
                         </z-badge>
                       }
                     </div>
@@ -259,18 +483,28 @@ interface LayerReviewFindingItem {
                     <strong>Upstream-Anforderung:</strong> {{ ap.request }}
                   </p>
 
-                  @if (isPrimary) {
-                    <div class="z-cluster">
-                      <button zBtn="primary" size="sm" [loading]="acting()" (click)="decideApproval(run.id, true)">
-                        <z-icon name="check_circle" size="sm" />
-                        Auf Feature-Branch / Worktree starten
-                      </button>
-                      <button zBtn="danger" size="sm" [loading]="acting()" (click)="decideApproval(run.id, false)">
-                        <z-icon name="cancel" size="sm" />
-                        Ablehnen
-                      </button>
-                    </div>
-                  }
+                  <div class="z-cluster">
+                    <button
+                      zBtn="primary"
+                      size="sm"
+                      type="button"
+                      [loading]="acting()"
+                      (click)="decideApproval(run.id, true, ap.targetLayer)"
+                    >
+                      <z-icon name="check_circle" size="sm" />
+                      {{ ap.targetLayer }} freigeben &amp; starten
+                    </button>
+                    <button
+                      zBtn="danger"
+                      size="sm"
+                      type="button"
+                      [loading]="acting()"
+                      (click)="decideApproval(run.id, false, ap.targetLayer)"
+                    >
+                      <z-icon name="cancel" size="sm" />
+                      Ablehnen
+                    </button>
+                  </div>
                 </div>
               }
             </div>
@@ -382,6 +616,7 @@ interface LayerReviewFindingItem {
                     <z-field
                       [label]="'Deine Antwort / Anweisung für ' + item.layerName"
                       [for]="'hitl-answer-' + item.layerId"
+                      hint="Strg+Enter / Cmd+Enter zum schnellen Absenden."
                     >
                       <textarea
                         zInput
@@ -390,6 +625,8 @@ interface LayerReviewFindingItem {
                         rows="2"
                         [ngModel]="getHumanAnswerDraft(item.layerId)"
                         (ngModelChange)="setHumanAnswerDraft(item.layerId, $event)"
+                        (keydown.control.enter)="onHitlSubmitShortcut($event, run.id, item.layerId)"
+                        (keydown.meta.enter)="onHitlSubmitShortcut($event, run.id, item.layerId)"
                         placeholder="z. B. Nutze 5s Heartbeat-Intervall mit Exponential Backoff und dokumentiere das Feld in CONTRACTS.md"
                       ></textarea>
                     </z-field>
@@ -434,13 +671,19 @@ interface LayerReviewFindingItem {
             }
 
             <form class="z-stack" (ngSubmit)="continueRun(run.id, firstResumableLayer(run))">
-              <z-field label="Optionaler Fortsetzungshinweis (leer lassen zum direkten Weitermachen)" for="resume-note">
+              <z-field
+                label="Optionaler Fortsetzungshinweis (leer lassen zum direkten Weitermachen)"
+                for="resume-note"
+                hint="Strg+Enter / Cmd+Enter zum sofortigen Fortsetzen."
+              >
                 <textarea
                   zInput
                   id="resume-note"
                   name="continuationNote"
                   rows="2"
                   [(ngModel)]="continuationNote"
+                  (keydown.control.enter)="onContinueSubmitShortcut($event, run.id, firstResumableLayer(run))"
+                  (keydown.meta.enter)="onContinueSubmitShortcut($event, run.id, firstResumableLayer(run))"
                   placeholder="Optional: z. B. Prüfe den bestehenden Worktree-Stand und setze direkt beim nächsten Schritt fort."
                 ></textarea>
               </z-field>
@@ -449,10 +692,26 @@ interface LayerReviewFindingItem {
                   <z-icon name="play_arrow" size="sm" />
                   In diesem Lauf direkt weitermachen
                 </button>
+                @if (failedLayersCount(run) > 1) {
+                  <button zBtn="secondary" size="sm" type="button" [loading]="acting()" (click)="retryAllFailed(run.id)">
+                    <z-icon name="restart_alt" size="sm" />
+                    Alle fehlgeschlagenen wiederholen ({{ failedLayersCount(run) }})
+                  </button>
+                }
                 @if (hasFailedHook(run)) {
-                  <button zBtn="secondary" size="sm" type="button" [loading]="acting()" (click)="skipHook(run.id, firstResumableLayer(run))">
+                  <button zBtn="secondary" size="sm" type="button" [loading]="acting()" (click)="retryLayerHook(run.id, firstFailedHookLayer(run))">
+                    <z-icon name="terminal" size="sm" />
+                    Nur Hook wiederholen
+                  </button>
+                  <button zBtn="secondary" size="sm" type="button" [loading]="acting()" (click)="skipHook(run.id, firstFailedHookLayer(run))">
                     <z-icon name="check" size="sm" />
                     postHook überspringen &amp; als DONE weiter
+                  </button>
+                }
+                @if (!isRunActive(run)) {
+                  <button zBtn="ghost" size="sm" type="button" [loading]="acting()" (click)="cloneRun(run)">
+                    <z-icon name="content_copy" size="sm" />
+                    Erneut ausführen (Klonen)
                   </button>
                 }
               </div>
@@ -469,7 +728,7 @@ interface LayerReviewFindingItem {
             <z-panel title="Neue Multi-Layer-Pipeline starten">
               @if (layers().length === 0) {
                 <z-alert status="info" title="Noch keine Ebenen konfiguriert">
-                  Klicke oben auf „Steuerer-Hub (Steuerer → 4 isolierte Repos)“ für einen zentralen Steuerer mit isolierten Repos oder wechsle zum Tab „Layer-Konfigurator“.
+                  Klicke oben auf „Topologie-Preset ▾“ (z. B. Steuerer-Hub für einen zentralen Steuerer mit isolierten Repos) oder wechsle zum Tab „Layer-Konfigurator“.
                 </z-alert>
               } @else {
                 @if (hubLayer(); as hub) {
@@ -522,7 +781,7 @@ interface LayerReviewFindingItem {
                   <z-field
                     label="Ticket / Aufgabenbeschreibung"
                     for="pipe-ticket"
-                    [hint]="hubLayer() ? 'Der Steuerer analysiert das Ticket Read-Only über alle Repos, überspringt irrelevante Repos und startet relevante Repos PARALLEL in eigenen Worktrees.' : 'Nachgelagerte Repos (Frontend, Daemon & alle Worker) starten nach Abschluss automatisch PARALLEL in eigenen Worktrees.'"
+                    [hint]="(hubLayer() ? 'Der Steuerer analysiert das Ticket Read-Only über alle Repos, überspringt irrelevante Repos und startet relevante Repos PARALLEL in eigenen Worktrees.' : 'Nachgelagerte Repos (Frontend, Daemon & alle Worker) starten nach Abschluss automatisch PARALLEL in eigenen Worktrees.') + ' (Strg+Enter / Cmd+Enter zum Starten)'"
                   >
                     <textarea
                       zInput
@@ -530,6 +789,8 @@ interface LayerReviewFindingItem {
                       name="ticket"
                       rows="2"
                       [(ngModel)]="ticketPrompt"
+                      (keydown.control.enter)="onTicketSubmitShortcut($event)"
+                      (keydown.meta.enter)="onTicketSubmitShortcut($event)"
                       placeholder="z. B. Neuen Endpunkt für Server-Snapshots im Backend bauen, im Node-Daemon umsetzen und im Frontend mit zenit-ui anzeigen"
                     ></textarea>
                   </z-field>
@@ -557,7 +818,7 @@ interface LayerReviewFindingItem {
                 </form>
 
                 @if (prePlanPreview(); as pp) {
-                  <div class="z-stack" style="margin-top: var(--space-3); padding: var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-md);">
+                  <div class="z-stack pipe-preplan-box">
                     <div class="z-cluster">
                       <z-badge status="info">{{ pp.mode }}</z-badge>
                       <span class="title-sm">Zero-LLM Pre-Plan Vorschau</span>
@@ -574,6 +835,158 @@ interface LayerReviewFindingItem {
                 }
               }
             </z-panel>
+
+            <!-- Steuerer-Hub Topology, Dispatch Rationale & Mediation Queue -->
+            @if (activeHubView(); as hubView) {
+              @let hubRoot = hubRootNode(hubView);
+              @let spokeNodes = hubSpokeNodes(hubView);
+              @let directEdges = hubDirectEdges(hubView);
+              @let mediationEdges = hubMediationEdges(hubView);
+              <z-panel title="Steuerer-Hub Verteilung &amp; Vermittlung">
+                <div class="z-cluster" zPanelActions>
+                  <z-badge status="info" [dot]="true">Hub: {{ hubView.hubLayerId }}</z-badge>
+                  <z-badge status="neutral">{{ spokeNodes.length }} Spokes</z-badge>
+                  @if (hubView.queuedMediations && hubView.queuedMediations.length > 0) {
+                    <z-badge status="warning" [dot]="true">
+                      {{ hubView.queuedMediations.length }} Vermittlung(en) in Warteschlange
+                    </z-badge>
+                  }
+                  @if (hubView.parseWarning) {
+                    <z-badge status="warning" [dot]="true">Plan-Warnung</z-badge>
+                  }
+                </div>
+
+                <div class="pipe-hub-topology">
+                  @if (hubView.parseWarning) {
+                    <z-alert status="warning" title="Steuerer-Plan-Warnung (Fallback-Verteilung aktiv)">
+                      {{ hubView.parseWarning }}
+                    </z-alert>
+                  }
+
+                  @if (hubView.planRationale) {
+                    <div class="pipe-hub-rationale">
+                      <span class="caption z-subtle"><strong>Auswahl- &amp; Verteilungsbegründung:</strong></span>
+                      <p class="body-sm" style="margin: 0;">{{ hubView.planRationale }}</p>
+                    </div>
+                  }
+
+                  @if (hubRoot) {
+                    <div class="pipe-hub-root">
+                      <div class="z-cluster">
+                        <z-icon name="hub" size="sm" />
+                        <span class="title-sm">{{ hubRoot.name }}</span>
+                        <span class="caption z-mono z-subtle">{{ hubRoot.id }}</span>
+                        @if (hubRoot.role) {
+                          <z-badge status="info">{{ hubRoot.role }}</z-badge>
+                        }
+                        @if (hubRoot.access) {
+                          <z-badge [status]="hubRoot.access === 'read-only' ? 'warning' : 'neutral'">{{ hubRoot.access }}</z-badge>
+                        }
+                      </div>
+                      <div class="z-cluster">
+                        <span class="caption z-muted">↓ verteilt an {{ spokeNodes.length }} Repo-Spoke(s)</span>
+                        <z-badge [status]="hubNodeBadgeStatus(hubRoot.status)" [dot]="isLayerActiveStatus(hubRoot.status)">
+                          {{ hubRoot.status }}
+                        </z-badge>
+                      </div>
+                    </div>
+                  }
+
+                  @if (spokeNodes.length > 0) {
+                    <div class="pipe-hub-spokes-grid">
+                      @for (node of spokeNodes; track node.id) {
+                        @let dispatchStatus = hubDispatchStatus(hubView, node.id);
+                        <div class="pipe-hub-node" [class]="hubNodeClass(node.status)">
+                          <div class="ops-pipe-node__head">
+                            <div class="z-cluster">
+                              <span class="title-sm">{{ node.name }}</span>
+                              <span class="caption z-mono z-subtle">{{ node.id }}</span>
+                            </div>
+                            <z-badge [status]="hubNodeBadgeStatus(node.status)" [dot]="isLayerActiveStatus(node.status)">
+                              {{ node.status }}
+                            </z-badge>
+                          </div>
+
+                          <div class="z-cluster">
+                            @if (node.role) {
+                              <z-badge status="info">{{ node.role }}</z-badge>
+                            }
+                            @if (node.access) {
+                              <z-badge [status]="node.access === 'read-only' ? 'warning' : 'neutral'">{{ node.access }}</z-badge>
+                            }
+                            @if (dispatchStatus) {
+                              <z-badge [status]="hubEdgeBadgeStatus(dispatchStatus)">Dispatch: {{ dispatchStatus }}</z-badge>
+                            }
+                          </div>
+
+                          @if (node.skippedReason) {
+                            <div class="caption z-muted">
+                              <strong>Übersprungen:</strong> {{ node.skippedReason }}
+                            </div>
+                          }
+                        </div>
+                      }
+                    </div>
+                  }
+
+                  @if (directEdges.length > 0 || mediationEdges.length > 0) {
+                    <div class="pipe-hub-edges">
+                      @if (directEdges.length > 0) {
+                        <div class="z-cluster">
+                          <span class="caption z-muted"><strong>Direkte Spoke-Ausnahmen:</strong></span>
+                          @for (edge of directEdges; track edge.from + ':' + edge.to + ':' + (edge.status ?? '')) {
+                            <span class="pipe-edge-pill caption z-mono">
+                              <span>{{ edge.from }} ↔ {{ edge.to }}</span>
+                              @if (edge.status) {
+                                <z-badge [status]="hubEdgeBadgeStatus(edge.status)">{{ edge.status }}</z-badge>
+                              }
+                            </span>
+                          }
+                        </div>
+                      }
+
+                      @if (mediationEdges.length > 0) {
+                        <div class="z-cluster">
+                          <span class="caption z-muted"><strong>Aktive Hub-Vermittlungen:</strong></span>
+                          @for (edge of mediationEdges; track edge.from + ':' + edge.to + ':' + (edge.status ?? '')) {
+                            <span class="pipe-edge-pill caption z-mono">
+                              <span>{{ edge.from }} → {{ edge.to }}</span>
+                              @if (edge.status) {
+                                <z-badge [status]="hubEdgeBadgeStatus(edge.status)">{{ edge.status }}</z-badge>
+                              }
+                            </span>
+                          }
+                        </div>
+                      }
+                    </div>
+                  }
+
+                  @if (hubView.queuedMediations && hubView.queuedMediations.length > 0) {
+                    <div class="pipe-mediation-queue" role="region" aria-label="Warteschlange für Hub-Vermittlungen">
+                      <div class="ops-pipe-node__head">
+                        <div class="z-cluster">
+                          <z-badge status="warning" [dot]="true">
+                            Warteschlange für Hub-Vermittlungen ({{ hubView.queuedMediations.length }})
+                          </z-badge>
+                          <span class="caption z-muted">Spokes warten auf sequenzielle Vermittlung durch den Steuerer</span>
+                        </div>
+                      </div>
+                      <div class="z-stack" style="gap: var(--space-2);">
+                        @for (qm of hubView.queuedMediations; track qm.fromLayerId + ':' + qm.targetLayerId + ':' + $index) {
+                          <div class="pipe-mediation-item">
+                            <div class="z-cluster caption z-mono">
+                              <z-badge status="neutral">#{{ $index + 1 }}</z-badge>
+                              <strong>{{ qm.fromLayerId }} → {{ qm.targetLayerId }}</strong>
+                            </div>
+                            <p class="caption z-muted" style="margin: 0; white-space: pre-wrap; word-break: break-word;">{{ qm.request }}</p>
+                          </div>
+                        }
+                      </div>
+                    </div>
+                  }
+                </div>
+              </z-panel>
+            }
 
             <!-- Organisator Plan & Synthesis Banners when active run has plan/synthesis -->
             @if (activeRun(); as run) {
@@ -647,6 +1060,8 @@ interface LayerReviewFindingItem {
             <z-panel title="Visueller Multi-Agent-Graph (DAG · Fan-Out &amp; Fan-In)">
               @if (activeRun(); as run) {
                 <div class="z-cluster" zPanelActions>
+                  @let runTokens = liveRunTotalTokens(run);
+                  @let runCost = liveRunCost(run);
                   <z-badge [status]="runBadgeStatus(run.status)" [dot]="true">{{ run.status }}</z-badge>
                   @if (run.activeLayers && run.activeLayers.length > 1) {
                     <z-badge status="info">{{ run.activeLayers.length }} parallel aktiv</z-badge>
@@ -661,7 +1076,30 @@ interface LayerReviewFindingItem {
                     <z-badge status="info">Verifier-Gate</z-badge>
                   }
                   <z-badge status="neutral">Hops: {{ run.hopCount }}/{{ run.maxHops }}</z-badge>
-                  <button zBtn="secondary" size="sm" (click)="openReviewTab()">
+                  <z-badge status="neutral">{{ formatDuration(liveRunDurationSec(run)) }}</z-badge>
+                  @if (runTokens > 0) {
+                    <z-badge status="neutral">{{ formatTokens(runTokens) }}</z-badge>
+                  }
+                  @if (runCost > 0) {
+                    <z-badge status="neutral">{{ formatCostUsd(runCost) }}</z-badge>
+                  }
+                  @if (failedLayersCount(run) > 1) {
+                    <button zBtn="secondary" size="sm" type="button" [loading]="acting()" (click)="retryAllFailed(run.id)">
+                      <z-icon name="restart_alt" size="sm" />
+                      Alle fehlgeschlagenen wiederholen
+                    </button>
+                  }
+                  @if (!isRunActive(run)) {
+                    <button zBtn="secondary" size="sm" type="button" [loading]="acting()" (click)="cloneRun(run)">
+                      <z-icon name="content_copy" size="sm" />
+                      Erneut ausführen (Klonen)
+                    </button>
+                    <button zBtn="ghost" size="sm" type="button" [loading]="acting()" (click)="deleteRun(run)">
+                      <z-icon name="delete" size="sm" />
+                      Lauf löschen
+                    </button>
+                  }
+                  <button zBtn="secondary" size="sm" type="button" (click)="openReviewTab()">
                     Review &amp; PRs öffnen
                   </button>
                 </div>
@@ -672,6 +1110,42 @@ interface LayerReviewFindingItem {
                 </div>
               }
 
+              @if (activeRun(); as run) {
+                @let runTokens = liveRunTotalTokens(run);
+                @let runCost = liveRunCost(run);
+                @let costSum = liveRunCostSummary(run);
+                @if (costSum || runTokens > 0 || runCost > 0 || liveRunDurationSec(run) > 0) {
+                  <div class="pipe-run-summary caption">
+                    <div class="z-cluster">
+                      <span class="z-mono">Lauf: <strong>{{ run.id }}</strong></span>
+                      <span class="z-mono z-muted">Dauer: <strong>{{ formatDuration(liveRunDurationSec(run)) }}</strong></span>
+                      @if (runTokens > 0) {
+                        <span class="z-mono z-muted">Tokens: <strong>{{ formatTokens(runTokens) }}</strong></span>
+                      }
+                      @if (runCost > 0) {
+                        <span class="z-mono z-muted">Kosten: <strong>{{ formatCostUsd(runCost) }}</strong></span>
+                      }
+                    </div>
+                    @if (costSum) {
+                      <div class="z-cluster">
+                        @if (costSum.neonLayers > 0) {
+                          <z-badge status="info">Neon: {{ costSum.neonLayers }}</z-badge>
+                        }
+                        @if (costSum.hydrogenLayers > 0) {
+                          <z-badge status="success">Hydrogen: {{ costSum.hydrogenLayers }}</z-badge>
+                        }
+                        @if (costSum.otherLayers > 0) {
+                          <z-badge status="neutral">Andere: {{ costSum.otherLayers }}</z-badge>
+                        }
+                        @if (costSum.estimatedQuotaSavedPct > 0) {
+                          <z-badge status="success">~{{ roundPct(costSum.estimatedQuotaSavedPct) }}% Quota gespart</z-badge>
+                        }
+                      </div>
+                    }
+                  </div>
+                }
+              }
+
               @if (layers().length === 0) {
                 <p class="body-sm z-muted" style="margin: 0;">Keine Ebenen definiert.</p>
               } @else {
@@ -680,6 +1154,9 @@ interface LayerReviewFindingItem {
                     @let exec = layerExec(l.id);
                     @let activeModel = exec?.model || l.model || '';
                     @let activeEffort = exec?.effort || l.effort || '';
+                    @let phase = liveLayerPhase(l.id, exec);
+                    @let layerTokens = liveLayerTokens(l.id, exec);
+                    @let layerCost = liveLayerCost(l.id, exec);
                     <div class="ops-pipe-step">
                       <article class="ops-pipe-node" [class]="nodeClass(exec?.status ?? 'IDLE')">
                         <div class="ops-pipe-node__head">
@@ -712,9 +1189,14 @@ interface LayerReviewFindingItem {
                               </div>
                             }
                           </div>
-                          <z-badge [status]="layerBadgeStatus(exec?.status ?? 'IDLE')" [dot]="true">
-                            {{ exec?.status ?? 'IDLE' }}
-                          </z-badge>
+                          <div class="z-cluster">
+                            @if (phase) {
+                              <z-badge [status]="phaseBadgeStatus(phase)">{{ phaseLabel(phase) }}</z-badge>
+                            }
+                            <z-badge [status]="layerBadgeStatus(exec?.status ?? 'IDLE')" [dot]="true">
+                              {{ exec?.status ?? 'IDLE' }}
+                            </z-badge>
+                          </div>
                         </div>
 
                         <div class="ops-pipe-meta caption">
@@ -746,6 +1228,14 @@ interface LayerReviewFindingItem {
                             }
                             @if (exec?.missingOutcomeMarker) {
                               <z-badge status="warning">Kein STATUS-Marker</z-badge>
+                            }
+                            @if (layerTokens > 0) {
+                              <z-badge status="neutral" [title]="layerTokensTooltip(l.id, exec)">
+                                {{ formatTokens(layerTokens) }}
+                              </z-badge>
+                            }
+                            @if (layerCost > 0) {
+                              <z-badge status="neutral">{{ formatCostUsd(layerCost) }}</z-badge>
                             }
                             @if (exec?.prUrl) {
                               <a [href]="exec!.prUrl" target="_blank" rel="noopener noreferrer" class="caption z-mono">PR öffnen ↗</a>
@@ -785,7 +1275,7 @@ interface LayerReviewFindingItem {
                         </div>
 
                         @if (exec && (exec.status === 'RUNNING' || exec.status === 'HOOK_RUNNING' || (exec.eventCount ?? 0) > 0 || (exec.liveChangedFiles?.length ?? 0) > 0)) {
-                          <div class="z-stack" style="gap: var(--space-1); padding: var(--space-2); border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border-subtle);">
+                          <div class="z-stack pipe-telemetry-box">
                             <div class="z-cluster">
                               <z-badge [status]="exec.status === 'RUNNING' ? 'info' : 'neutral'" [dot]="exec.status === 'RUNNING'">
                                 {{ formatDuration(liveElapsedSec(l.id, exec)) }}
@@ -837,20 +1327,54 @@ interface LayerReviewFindingItem {
 
                         @if (activeRun(); as run) {
                           <div class="z-cluster">
+                            @if (exec && exec.status === 'AWAITING_APPROVAL') {
+                              <button zBtn="primary" size="sm" type="button" [loading]="acting()" (click)="decideApproval(run.id, true, l.id)">
+                                <z-icon name="check_circle" size="sm" />
+                                Freigeben
+                              </button>
+                              <button zBtn="danger" size="sm" type="button" [loading]="acting()" (click)="decideApproval(run.id, false, l.id)">
+                                <z-icon name="cancel" size="sm" />
+                                Ablehnen
+                              </button>
+                            }
                             @if (exec && (exec.status === 'FAILED_HOOK' || exec.status === 'FAILED' || exec.status === 'BLOCKED' || exec.status === 'ABORTED' || exec.status === 'NEEDS_REVIEW')) {
-                              <button zBtn="primary" size="sm" [loading]="acting()" (click)="retryLayer(run.id, l.id)">
+                              <button zBtn="primary" size="sm" type="button" [loading]="acting()" (click)="retryLayer(run.id, l.id)">
                                 <z-icon name="replay" size="sm" />
                                 {{ exec.status === 'FAILED_HOOK' ? 'Retry mit Fehler-Log' : 'Ebene direkt fortsetzen' }}
                               </button>
                             }
+                            @if (exec && (exec.status === 'FAILED' || exec.status === 'FAILED_HOOK')) {
+                              <button
+                                zBtn="secondary"
+                                size="sm"
+                                type="button"
+                                [loading]="acting()"
+                                title="Führt nur den postHook erneut aus — ohne LLM-Aufruf oder Token-Verbrauch"
+                                (click)="retryLayerHook(run.id, l.id)"
+                              >
+                                <z-icon name="terminal" size="sm" />
+                                Nur Hook wiederholen
+                              </button>
+                              <button
+                                zBtn="secondary"
+                                size="sm"
+                                type="button"
+                                [loading]="acting()"
+                                title="Wiederholt ausschließlich diesen Layer ohne Downstream-Fan-Out"
+                                (click)="retryLayerOnly(run.id, l.id)"
+                              >
+                                <z-icon name="refresh" size="sm" />
+                                Nur diesen Layer wiederholen
+                              </button>
+                            }
                             @if (exec && exec.status === 'FAILED_HOOK') {
-                              <button zBtn="secondary" size="sm" [loading]="acting()" (click)="skipHook(run.id, l.id)">
+                              <button zBtn="ghost" size="sm" type="button" [loading]="acting()" (click)="skipHook(run.id, l.id)">
                                 <z-icon name="check" size="sm" />
                                 Hook überspringen
                               </button>
                             }
                             @if (exec && (exec.status === 'RUNNING' || exec.status === 'HOOK_RUNNING' || exec.status === 'WAITING_UPSTREAM')) {
-                              <button zBtn="danger" size="sm" [loading]="acting()" (click)="abortRun(run.id)">
+                              <button zBtn="danger" size="sm" type="button" [loading]="acting()" (click)="abortRun(run.id)">
                                 Abbrechen
                               </button>
                             }
@@ -900,29 +1424,32 @@ interface LayerReviewFindingItem {
                       <option value="metrics">Heartbeats &amp; Metriken</option>
                     </select>
                   </z-select>
-                  <button zBtn="secondary" size="sm" [loading]="loadingLive()" (click)="refreshLiveNow()">
+                  <button zBtn="secondary" size="sm" type="button" [loading]="loadingLive()" (click)="refreshLiveNow()">
                     <z-icon name="refresh" size="sm" />
                     Aktualisieren
                   </button>
                 </div>
 
                 <!-- Live KPI Summary Bar -->
-                <div class="z-cluster" style="margin-bottom: var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border-subtle);">
+                <div class="z-cluster pipe-kpi-bar">
                   <z-badge [status]="runBadgeStatus(run.status)" [dot]="run.status === 'RUNNING'">
                     {{ run.status }}
                   </z-badge>
-                  <span class="caption z-mono">Laufzeit: <strong>{{ formatDuration(totalRunElapsedSec(run)) }}</strong></span>
+                  <span class="caption z-mono">Laufzeit: <strong>{{ formatDuration(liveRunDurationSec(run)) }}</strong></span>
                   <span class="caption z-mono">Events: <strong>{{ liveFeedEvents().length }}</strong></span>
                   <span class="caption z-mono">Tools: <strong>{{ totalRunToolCalls(run) }}</strong></span>
                   <span class="caption z-mono">Geänderte Dateien: <strong>{{ totalLiveChangedFiles() }}</strong></span>
-                  <span class="caption z-mono">Kosten: <strong>\${{ liveRunCost(run).toFixed(4) }}</strong></span>
+                  @if (liveRunTotalTokens(run) > 0) {
+                    <span class="caption z-mono">Tokens: <strong>{{ formatTokens(liveRunTotalTokens(run)) }}</strong></span>
+                  }
+                  <span class="caption z-mono">Kosten: <strong>{{ formatCostUsd(liveRunCost(run)) }}</strong></span>
                   @if (liveSnapshot()?.updatedAt; as upd) {
                     <span class="caption z-muted z-mono">Stand: {{ formatTime(upd) }}</span>
                   }
                 </div>
 
-                <!-- 2-Column Live Grid: Stream Left + Worktree Files & Commits Right -->
-                <div style="display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: var(--space-4); align-items: start;">
+                <!-- 2-Column Live Grid: Stream Left + Worktree Files & Commits Right (collapses < 1024px) -->
+                <div class="pipe-live-grid">
                   <!-- Left: Real-Time Agent Stream -->
                   <div class="z-stack" style="gap: var(--space-2);">
                     <div class="ops-pipe-node__head">
@@ -934,14 +1461,14 @@ interface LayerReviewFindingItem {
                       @if (liveOutputTailLines().length > 0) {
                         <pre class="ops-pipe-log mono-sm" style="max-height: 360px; overflow: auto;">{{ liveOutputTailLines().join('\n') }}</pre>
                       } @else {
-                        <div class="caption z-muted" style="padding: var(--space-3); border: 1px dashed var(--border-subtle); border-radius: var(--radius-sm);">
+                        <div class="caption z-muted pipe-stream-empty">
                           Noch keine Stream-Events für diesen Filter eingetroffen. Bei gepufferten CLIs (z. B. <code>agy</code>) erscheinen Worktree-Dateiänderungen und 5s-Heartbeats automatisch hier und rechts.
                         </div>
                       }
                     } @else {
-                      <div style="max-height: 420px; overflow-y: auto; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--surface-2); padding: var(--space-2); display: flex; flex-direction: column; gap: var(--space-2);">
+                      <div class="pipe-stream-list">
                         @for (ev of filteredLiveEvents(); track ev.id) {
-                          <div style="padding: var(--space-2); border-radius: var(--radius-sm); background: var(--surface-1); border: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: var(--space-1);">
+                          <div class="pipe-stream-item">
                             <div class="z-cluster">
                               <span class="caption z-mono z-muted">{{ formatTime(ev.timestamp) }}</span>
                               <z-badge [status]="liveEventBadgeStatus(ev)">{{ liveEventLabel(ev) }}</z-badge>
@@ -967,10 +1494,15 @@ interface LayerReviewFindingItem {
                       <div class="caption z-muted">Lade Live-Worktree-Daten…</div>
                     } @else {
                       @for (ll of liveLayersList(); track ll.layerId) {
-                        <div style="padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: var(--space-2);">
+                        <div class="pipe-worktree-card">
                           <div class="ops-pipe-node__head">
                             <span class="title-sm">{{ ll.layerName }}</span>
-                            <z-badge [status]="layerBadgeStatus(ll.status)" [dot]="ll.status === 'RUNNING'">{{ ll.status }}</z-badge>
+                            <div class="z-cluster">
+                              @if (ll.currentPhase) {
+                                <z-badge [status]="phaseBadgeStatus(ll.currentPhase)">{{ phaseLabel(ll.currentPhase) }}</z-badge>
+                              }
+                              <z-badge [status]="layerBadgeStatus(ll.status)" [dot]="ll.status === 'RUNNING'">{{ ll.status }}</z-badge>
+                            </div>
                           </div>
 
                           <div class="z-cluster">
@@ -978,6 +1510,12 @@ interface LayerReviewFindingItem {
                               <span class="caption z-mono z-muted">{{ ll.branch }}</span>
                             }
                             <span class="caption z-mono z-muted">Laufzeit: {{ formatDuration(ll.elapsedSec) }}</span>
+                            @if ((ll.totalTokens ?? 0) > 0) {
+                              <span class="caption z-mono z-muted">{{ formatTokens(ll.totalTokens!) }}</span>
+                            }
+                            @if ((ll.costUsd ?? 0) > 0) {
+                              <span class="caption z-mono z-muted">{{ formatCostUsd(ll.costUsd!) }}</span>
+                            }
                             @if (ll.status === 'RUNNING' && (ll.timeoutSec ?? 0) > 0) {
                               <span class="caption z-mono z-muted">
                                 Watchdog: {{ formatDuration(ll.idleSec) }} / {{ formatDuration(ll.timeoutSec!) }}
@@ -1096,10 +1634,21 @@ interface LayerReviewFindingItem {
               @let run = activeRun()!;
               <z-panel [title]="'Cross-Repo Review-Center — ' + run.id">
                 <div class="z-cluster" zPanelActions>
-                  <button zBtn="secondary" size="sm" [loading]="loadingReview()" (click)="loadReview(run.id)">
+                  <button zBtn="secondary" size="sm" type="button" [loading]="loadingReview()" (click)="loadReview(run.id)">
                     Diffs aktualisieren
                   </button>
-                  <button zBtn="ghost" size="sm" [loading]="cleaningWorktrees()" (click)="cleanupWorktrees(run.id)">
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [disabled]="isRunActive(run)"
+                    [loading]="mergingWorktrees()"
+                    (click)="mergeWorktreesLocally(run.id)"
+                  >
+                    <z-icon name="merge" size="sm" />
+                    Lokal mergen
+                  </button>
+                  <button zBtn="ghost" size="sm" type="button" [loading]="cleaningWorktrees()" (click)="cleanupWorktrees(run.id)">
                     Worktrees aufräumen
                   </button>
                 </div>
@@ -1112,30 +1661,115 @@ interface LayerReviewFindingItem {
                     <div class="z-cluster" style="align-self: end;">
                       <z-toggle [(checked)]="prDraft" ariaLabel="Als Draft-PR erstellen" />
                       <span class="body-sm">Als Draft-PR erstellen</span>
-                      <button zBtn="primary" [loading]="creatingPRs()" (click)="createLinkedPRs(run.id)">
+                      <button zBtn="secondary" type="button" [loading]="previewingPRs()" (click)="previewLinkedPRs(run.id)">
+                        <z-icon name="visibility" size="sm" />
+                        PR-Vorschau (Dry-Run)
+                      </button>
+                      <button zBtn="primary" type="button" [loading]="creatingPRs()" (click)="createLinkedPRs(run.id)">
                         <z-icon name="call_merge" size="sm" />
                         Verknüpfte GitHub-PRs erstellen ({{ reviewData()?.changedRepos ?? 0 }} Repos)
                       </button>
                     </div>
                   </div>
 
-                  @if (lastPRResults(); as prRes) {
-                    <z-alert status="success" title="Cross-Repo PR-Ergebnis">
+                  @if (lastMergeResult(); as mergeRes) {
+                    <z-alert
+                      [status]="hasMergeErrors(mergeRes) ? 'warning' : 'success'"
+                      title="Lokales Merge-Ergebnis (--no-ff)"
+                    >
                       <div class="z-stack" style="gap: var(--space-1);">
-                        @for (item of prRes.results; track item.layerId) {
+                        @for (m of mergeRes.results; track m.layerId) {
                           <div class="z-cluster caption z-mono">
-                            <z-badge [status]="item.error ? 'danger' : item.skipped ? 'neutral' : 'success'">
-                              {{ item.layerId }}
+                            <z-badge [status]="m.error ? 'danger' : m.merged ? 'success' : 'neutral'">
+                              {{ m.layerName || m.layerId }}
                             </z-badge>
-                            @if (item.url) {
-                              <a [href]="item.url" target="_blank" rel="noopener noreferrer">{{ item.url }}</a>
-                            } @else {
-                              <span>{{ item.error || item.message }}</span>
+                            <span>{{ m.sourceBranch }} → {{ m.targetBranch || 'main' }}</span>
+                            @if (m.commitSha) {
+                              <span class="z-subtle">{{ m.commitSha.slice(0, 8) }}</span>
+                            }
+                            @if (m.error) {
+                              <span>{{ m.error }}</span>
+                            } @else if (m.message) {
+                              <span class="z-muted">{{ m.message }}</span>
                             }
                           </div>
                         }
                       </div>
                     </z-alert>
+                  }
+
+                  @if (lastPRResults(); as prRes) {
+                    @if (prRes.dryRun) {
+                      <z-alert status="info" title="PR-Vorschau (Dry-Run — noch nichts gepusht oder erstellt)">
+                        <div class="z-stack" style="gap: var(--space-2);">
+                          @if (prRes.preview && prRes.preview.length > 0) {
+                            @for (item of prRes.preview; track item.layerId) {
+                              <div class="pipe-pr-preview-card">
+                                <div class="ops-pipe-node__head">
+                                  <div class="z-cluster">
+                                    <z-badge status="info">{{ item.layerName || item.layerId }}</z-badge>
+                                    @if (item.role) {
+                                      <z-badge status="neutral">{{ item.role }}</z-badge>
+                                    }
+                                    @if (item.draft) {
+                                      <z-badge status="warning">Draft</z-badge>
+                                    }
+                                    <span class="caption z-mono">{{ item.branch }} → {{ item.baseBranch || 'main' }}</span>
+                                  </div>
+                                  <span class="caption z-mono z-muted">
+                                    {{ item.changedFiles?.length ?? 0 }} Dateien · {{ item.commitCount ?? 0 }} Commits
+                                  </span>
+                                </div>
+                                <div class="body-sm"><strong>{{ item.title }}</strong></div>
+                                <div class="caption z-mono z-subtle">Repo: {{ item.repoPath }}</div>
+                                @if (item.diffStat || item.body) {
+                                  <z-disclosure title="PR-Body &amp; Diff-Stat anzeigen" [summary]="item.commitMsg || ''">
+                                    <div class="z-stack" style="gap: var(--space-2);">
+                                      @if (item.diffStat) {
+                                        <pre class="ops-pipe-log mono-sm">{{ item.diffStat }}</pre>
+                                      }
+                                      @if (item.body) {
+                                        <pre class="ops-pipe-log mono-sm">{{ item.body }}</pre>
+                                      }
+                                    </div>
+                                  </z-disclosure>
+                                }
+                              </div>
+                            }
+                          }
+                          @if (prRes.results && prRes.results.length > 0) {
+                            @for (item of prRes.results; track item.layerId) {
+                              @if (item.error || item.skipped) {
+                                <div class="z-cluster caption z-mono">
+                                  <z-badge [status]="item.error ? 'danger' : 'neutral'">{{ item.layerId }}</z-badge>
+                                  <span>{{ item.error || item.message }}</span>
+                                </div>
+                              }
+                            }
+                          }
+                          @if ((!prRes.preview || prRes.preview.length === 0) && (!prRes.results || prRes.results.length === 0)) {
+                            <span class="caption z-muted">Keine geänderten Repositories für Pull Requests gefunden.</span>
+                          }
+                        </div>
+                      </z-alert>
+                    } @else {
+                      <z-alert status="success" title="Cross-Repo PR-Ergebnis">
+                        <div class="z-stack" style="gap: var(--space-1);">
+                          @for (item of prRes.results; track item.layerId) {
+                            <div class="z-cluster caption z-mono">
+                              <z-badge [status]="item.error ? 'danger' : item.skipped ? 'neutral' : 'success'">
+                                {{ item.layerId }}
+                              </z-badge>
+                              @if (item.url) {
+                                <a [href]="item.url" target="_blank" rel="noopener noreferrer">{{ item.url }}</a>
+                              } @else {
+                                <span>{{ item.error || item.message }}</span>
+                              }
+                            </div>
+                          }
+                        </div>
+                      </z-alert>
+                    }
                   }
                 </div>
               </z-panel>
@@ -1533,6 +2167,7 @@ export class PipelinesComponent implements OnDestroy {
   readonly state = inject(WorkstationStateService);
   private readonly api = inject(ApiService);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
 
   activeTab = 'live';
   readonly layers = signal<LayerConfig[]>([]);
@@ -1545,10 +2180,13 @@ export class PipelinesComponent implements OnDestroy {
   readonly savingLayers = signal<boolean>(false);
   readonly editingExisting = signal<boolean>(false);
   readonly loadingReview = signal<boolean>(false);
+  readonly previewingPRs = signal<boolean>(false);
   readonly creatingPRs = signal<boolean>(false);
+  readonly mergingWorktrees = signal<boolean>(false);
   readonly cleaningWorktrees = signal<boolean>(false);
   readonly reviewData = signal<PipelineReview | null>(null);
   readonly lastPRResults = signal<LinkedPRsResult | null>(null);
+  readonly lastMergeResult = signal<PipelineMergeResponse | null>(null);
 
   // Live observability state
   readonly liveSnapshot = signal<PipelineLiveSnapshot | null>(null);
@@ -1613,6 +2251,16 @@ export class PipelinesComponent implements OnDestroy {
     return runs.find((r) => r.id === id) ?? runs[0];
   });
 
+  readonly activeHubView = computed<SteuererHubView | null>(() => {
+    const run = this.activeRun();
+    if (!run) return null;
+    const snap = this.liveSnapshot();
+    if (snap && snap.runId === run.id && snap.hubView) {
+      return snap.hubView;
+    }
+    return run.hubView ?? null;
+  });
+
   readonly maxHopsPreview = computed<number>(() => {
     const list = this.layers();
     if (!list.length) return 2;
@@ -1645,6 +2293,14 @@ export class PipelinesComponent implements OnDestroy {
         toolCallCount: le.toolCallCount ?? 0,
         lastActivityAt: le.lastActivityAt,
         lastActivityMsg: le.lastActivityMsg,
+        inputTokens: le.inputTokens,
+        outputTokens: le.outputTokens,
+        cacheTokens: le.cacheTokens,
+        totalTokens: le.totalTokens,
+        costUsd: le.costUsd,
+        currentPhase: le.currentPhase,
+        durationSec: le.durationSec,
+        hookRuntimeSec: le.hookRuntimeSec,
         changedFiles: (le.liveChangedFiles ?? []).map((entry) => {
           const m = /^\[([^\]]+)\]\s*(.+)$/.exec(entry);
           return m ? { status: m[1], path: m[2] } : { status: 'M', path: entry };
@@ -1746,6 +2402,8 @@ export class PipelinesComponent implements OnDestroy {
       const wsId = this.state.selectedWorkspaceIdResolved();
       if (wsId === this.lastWorkspaceId) return;
       this.lastWorkspaceId = wsId;
+      this.lastPRResults.set(null);
+      this.lastMergeResult.set(null);
       if (wsId) {
         void this.loadWorkspacePipelineData(wsId);
       } else {
@@ -1942,11 +2600,116 @@ export class PipelinesComponent implements OnDestroy {
     return exec?.lastActivityMsg || ll?.lastActivityMsg || '';
   }
 
+  liveLayerPhase(layerId: string, exec?: LayerExecution | null): string {
+    const snap = this.liveSnapshot();
+    const run = this.activeRun();
+    const ll = snap && run && snap.runId === run.id ? snap.layers?.find((x) => x.layerId === layerId) : undefined;
+    return (exec?.currentPhase || ll?.currentPhase || '').trim();
+  }
+
+  phaseLabel(phase: string): string {
+    switch (phase.toLowerCase()) {
+      case 'worktree':
+        return 'Phase: Worktree';
+      case 'context':
+        return 'Phase: Context';
+      case 'agent':
+        return 'Phase: Agent';
+      case 'post_hook':
+        return 'Phase: postHook';
+      case 'diff_gate':
+        return 'Phase: Diff-Gate';
+      case 'verifier':
+        return 'Phase: Verifier';
+      default:
+        return `Phase: ${phase}`;
+    }
+  }
+
+  phaseBadgeStatus(phase: string): ZBadgeStatus {
+    switch (phase.toLowerCase()) {
+      case 'agent':
+        return 'info';
+      case 'post_hook':
+      case 'verifier':
+        return 'warning';
+      case 'diff_gate':
+        return 'success';
+      default:
+        return 'neutral';
+    }
+  }
+
+  liveLayerTokens(layerId: string, exec?: LayerExecution | null): number {
+    const snap = this.liveSnapshot();
+    const run = this.activeRun();
+    const ll = snap && run && snap.runId === run.id ? snap.layers?.find((x) => x.layerId === layerId) : undefined;
+    const execSum = (exec?.inputTokens ?? 0) + (exec?.outputTokens ?? 0) + (exec?.cacheTokens ?? 0);
+    const snapSum = (ll?.inputTokens ?? 0) + (ll?.outputTokens ?? 0) + (ll?.cacheTokens ?? 0);
+    return Math.max(exec?.totalTokens ?? 0, ll?.totalTokens ?? 0, execSum, snapSum);
+  }
+
+  layerTokensTooltip(layerId: string, exec?: LayerExecution | null): string {
+    const snap = this.liveSnapshot();
+    const run = this.activeRun();
+    const ll = snap && run && snap.runId === run.id ? snap.layers?.find((x) => x.layerId === layerId) : undefined;
+    const inp = Math.max(exec?.inputTokens ?? 0, ll?.inputTokens ?? 0);
+    const out = Math.max(exec?.outputTokens ?? 0, ll?.outputTokens ?? 0);
+    const cache = Math.max(exec?.cacheTokens ?? 0, ll?.cacheTokens ?? 0);
+    const parts: string[] = [];
+    if (inp > 0) parts.push(`In: ${new Intl.NumberFormat('de-DE').format(inp)}`);
+    if (out > 0) parts.push(`Out: ${new Intl.NumberFormat('de-DE').format(out)}`);
+    if (cache > 0) parts.push(`Cache: ${new Intl.NumberFormat('de-DE').format(cache)}`);
+    return parts.join(' · ');
+  }
+
+  liveLayerCost(layerId: string, exec?: LayerExecution | null): number {
+    const snap = this.liveSnapshot();
+    const run = this.activeRun();
+    const ll = snap && run && snap.runId === run.id ? snap.layers?.find((x) => x.layerId === layerId) : undefined;
+    return Math.max(exec?.costUsd ?? 0, ll?.costUsd ?? 0);
+  }
+
   totalRunElapsedSec(run: PipelineRun): number {
     const now = this.nowTick();
     const start = run.createdAt ? new Date(run.createdAt).getTime() : now;
     const end = run.finishedAt ? new Date(run.finishedAt).getTime() : now;
     return Math.max(0, (end - start) / 1000);
+  }
+
+  liveRunDurationSec(run: PipelineRun): number {
+    const snap = this.liveSnapshot();
+    const snapMatch = snap && snap.runId === run.id ? snap : null;
+    if (run.status === 'RUNNING') {
+      return Math.max(this.totalRunElapsedSec(run), snapMatch?.durationSec ?? 0);
+    }
+    if ((run.durationSec ?? 0) > 0) return run.durationSec!;
+    if ((snapMatch?.durationSec ?? 0) > 0) return snapMatch!.durationSec!;
+    return this.totalRunElapsedSec(run);
+  }
+
+  liveRunTotalTokens(run: PipelineRun): number {
+    const snap = this.liveSnapshot();
+    const snapMatch = snap && snap.runId === run.id ? snap : null;
+    let layerSum = 0;
+    for (const lid of run.layerOrder ?? []) {
+      layerSum += this.liveLayerTokens(lid, run.layers?.[lid]);
+    }
+    return Math.max(
+      snapMatch?.totalTokens ?? 0,
+      snapMatch?.costSummary?.totalTokens ?? 0,
+      run.totalTokens ?? 0,
+      run.costSummary?.totalTokens ?? 0,
+      layerSum,
+    );
+  }
+
+  liveRunCostSummary(run: PipelineRun): RunCostSummary | null {
+    const snap = this.liveSnapshot();
+    if (snap && snap.runId === run.id && snap.costSummary) {
+      return snap.costSummary;
+    }
+    return run.costSummary ?? null;
   }
 
   totalRunToolCalls(run: PipelineRun): number {
@@ -1959,10 +2722,115 @@ export class PipelinesComponent implements OnDestroy {
 
   liveRunCost(run: PipelineRun): number {
     const snap = this.liveSnapshot();
-    if (snap && snap.runId === run.id && snap.runCostUsd > 0) {
-      return snap.runCostUsd;
+    const snapMatch = snap && snap.runId === run.id ? snap : null;
+    let layerSum = 0;
+    for (const lid of run.layerOrder ?? []) {
+      layerSum += this.liveLayerCost(lid, run.layers?.[lid]);
     }
-    return run.runCostUsd ?? 0;
+    return Math.max(
+      snapMatch?.runCostUsd ?? 0,
+      snapMatch?.costUsd ?? 0,
+      snapMatch?.costSummary?.totalCostUsd ?? 0,
+      run.runCostUsd ?? 0,
+      run.costUsd ?? 0,
+      run.costSummary?.totalCostUsd ?? 0,
+      layerSum,
+    );
+  }
+
+  formatTokens(tokens: number): string {
+    return `${new Intl.NumberFormat('de-DE').format(Math.max(0, Math.round(tokens || 0)))}\u00a0Tok`;
+  }
+
+  formatCostUsd(usd: number): string {
+    return `$${Math.max(0, usd || 0).toFixed(4)}`;
+  }
+
+  roundPct(v: number): number {
+    return Math.round(v || 0);
+  }
+
+  hubRootNode(hubView: SteuererHubView): SteuererHubNode | null {
+    return (
+      (hubView.nodes ?? []).find((n) => n.id === hubView.hubLayerId) ??
+      (hubView.nodes ?? []).find((n) => (n.role ?? '').toLowerCase() === 'orchestrator') ??
+      null
+    );
+  }
+
+  hubSpokeNodes(hubView: SteuererHubView): SteuererHubNode[] {
+    return (hubView.nodes ?? []).filter((n) => n.id !== hubView.hubLayerId);
+  }
+
+  hubDirectEdges(hubView: SteuererHubView): SteuererHubEdge[] {
+    return (hubView.edges ?? []).filter((e) => e.kind === 'direct');
+  }
+
+  hubMediationEdges(hubView: SteuererHubView): SteuererHubEdge[] {
+    return (hubView.edges ?? []).filter((e) => e.kind === 'mediation');
+  }
+
+  hubDispatchStatus(hubView: SteuererHubView, nodeId: string): string {
+    const edge = (hubView.edges ?? []).find((e) => e.kind === 'dispatch' && e.to === nodeId);
+    return edge?.status ?? '';
+  }
+
+  isLayerActiveStatus(status: string): boolean {
+    const s = (status || '').toUpperCase();
+    return s === 'RUNNING' || s === 'HOOK_RUNNING' || s === 'PLANNING' || s === 'QUEUED';
+  }
+
+  hubNodeBadgeStatus(status: string): ZBadgeStatus {
+    return this.layerBadgeStatus((status || 'IDLE') as LayerState);
+  }
+
+  hubNodeClass(status: string): string {
+    switch ((status || '').toUpperCase()) {
+      case 'PLANNING':
+      case 'RUNNING':
+      case 'HOOK_RUNNING':
+      case 'QUEUED':
+        return 'pipe-hub-node--running';
+      case 'DONE':
+        return 'pipe-hub-node--done';
+      case 'AWAITING_APPROVAL':
+      case 'WAITING_UPSTREAM':
+      case 'NEEDS_REVIEW':
+      case 'BLOCKED':
+        return 'pipe-hub-node--warning';
+      case 'FAILED':
+      case 'FAILED_HOOK':
+      case 'ABORTED':
+        return 'pipe-hub-node--failed';
+      case 'SKIPPED':
+        return 'pipe-hub-node--skipped';
+      default:
+        return '';
+    }
+  }
+
+  hubEdgeBadgeStatus(status: string): ZBadgeStatus {
+    switch ((status || '').toLowerCase()) {
+      case 'done':
+      case 'completed':
+      case 'passed':
+        return 'success';
+      case 'active':
+      case 'running':
+      case 'dispatched':
+      case 'allowed':
+        return 'info';
+      case 'queued':
+      case 'awaiting_approval':
+      case 'blocked':
+      case 'waiting':
+        return 'warning';
+      case 'failed':
+      case 'aborted':
+        return 'danger';
+      default:
+        return 'neutral';
+    }
   }
 
   formatDuration(sec: number): string {
@@ -2096,6 +2964,7 @@ export class PipelinesComponent implements OnDestroy {
   onSelectRun(runId: string): void {
     this.selectedRunId.set(runId);
     this.lastPRResults.set(null);
+    this.lastMergeResult.set(null);
     if (this.activeTab === 'review' && runId) {
       void this.loadReview(runId);
     }
@@ -2124,6 +2993,24 @@ export class PipelinesComponent implements OnDestroy {
 
   isRunActive(run: PipelineRun): boolean {
     return run.status === 'RUNNING' || run.status === 'AWAITING_APPROVAL' || run.status === 'BLOCKED';
+  }
+
+  onTicketSubmitShortcut(event: Event): void {
+    event.preventDefault();
+    if (this.starting()) return;
+    void this.startPipeline();
+  }
+
+  onHitlSubmitShortcut(event: Event, runId: string, layerId: string): void {
+    event.preventDefault();
+    if (this.acting()) return;
+    void this.submitHumanAnswer(runId, layerId);
+  }
+
+  onContinueSubmitShortcut(event: Event, runId: string, layerId: string): void {
+    event.preventDefault();
+    if (this.acting()) return;
+    void this.continueRun(runId, layerId);
   }
 
   async previewPrePlan(): Promise<void> {
@@ -2166,6 +3053,7 @@ export class PipelinesComponent implements OnDestroy {
       this.state.upsertPipelineRun(res.run);
       this.selectedRunId.set(res.run.id);
       this.lastPRResults.set(null);
+      this.lastMergeResult.set(null);
       this.prePlanPreview.set(null);
       this.toast.success(`Pipeline ${res.run.id} gestartet${this.useWorktrees ? ' (isolierte Worktrees)' : ''}.`);
     } catch (err: unknown) {
@@ -2319,18 +3207,23 @@ export class PipelinesComponent implements OnDestroy {
     }
   }
 
-  async decideApproval(runId: string, approved: boolean): Promise<void> {
+  async decideApproval(runId: string, approved: boolean, layerId = ''): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
     this.acting.set(true);
     try {
-      const res = await this.api.approvePipeline(ws.id, runId, approved);
+      const res = await this.api.approvePipeline(ws.id, runId, approved, '', layerId);
       this.state.upsertPipelineRun(res.run);
-      this.toast.show(approved ? 'Freigabe erteilt — Upstream-Session startet.' : 'Upstream-Anforderung abgelehnt.', {
-        status: approved ? 'success' : 'warning',
-      });
-    } catch {
-      this.toast.error('Freigabe-Aktion fehlgeschlagen.');
+      const targetSuffix = layerId ? ` (${layerId})` : '';
+      this.toast.show(
+        approved
+          ? `Freigabe${targetSuffix} erteilt — Upstream-Session startet.`
+          : `Upstream-Anforderung${targetSuffix} abgelehnt.`,
+        { status: approved ? 'success' : 'warning' },
+      );
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Freigabe-Aktion fehlgeschlagen.';
+      this.toast.error(msg);
     } finally {
       this.acting.set(false);
     }
@@ -2368,6 +3261,26 @@ export class PipelinesComponent implements OnDestroy {
       }
     }
     return run.blockedLayer || run.startLayer || order[0] || '';
+  }
+
+  firstFailedHookLayer(run: PipelineRun): string {
+    const order = run.layerOrder ?? [];
+    for (const id of order) {
+      if (run.layers?.[id]?.status === 'FAILED_HOOK') {
+        return id;
+      }
+    }
+    return this.firstResumableLayer(run);
+  }
+
+  failedLayersCount(run: PipelineRun): number {
+    let count = 0;
+    for (const le of Object.values(run.layers ?? {})) {
+      if (le && (le.status === 'FAILED' || le.status === 'FAILED_HOOK')) {
+        count++;
+      }
+    }
+    return count;
   }
 
   resumeReason(run: PipelineRun): string {
@@ -2440,6 +3353,120 @@ export class PipelinesComponent implements OnDestroy {
     }
   }
 
+  async retryLayerOnly(runId: string, layerId: string): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    this.acting.set(true);
+    try {
+      const res = await this.api.retryPipeline(ws.id, runId, layerId, this.continuationNote.trim(), {
+        layerOnly: true,
+      });
+      this.state.upsertPipelineRun(res.run);
+      this.continuationNote = '';
+      this.toast.success(`Nur Ebene ${layerId} wird isoliert wiederholt (ohne Downstream).`);
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Isolierter Layer-Retry fehlgeschlagen.';
+      this.toast.error(msg);
+    } finally {
+      this.acting.set(false);
+    }
+  }
+
+  async retryLayerHook(runId: string, layerId: string): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    this.acting.set(true);
+    try {
+      const res = await this.api.retryPipelineHook(ws.id, runId, layerId);
+      this.state.upsertPipelineRun(res.run);
+      this.toast.success(`postHook auf ${layerId || 'Ebene'} erneut gestartet (0 LLM-Tokens).`);
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Hook-Wiederholung fehlgeschlagen.';
+      this.toast.error(msg);
+    } finally {
+      this.acting.set(false);
+    }
+  }
+
+  async retryAllFailed(runId: string): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    this.acting.set(true);
+    try {
+      const res = await this.api.retryPipeline(ws.id, runId, '', this.continuationNote.trim(), {
+        allFailed: true,
+      });
+      this.state.upsertPipelineRun(res.run);
+      this.continuationNote = '';
+      this.toast.success(`Alle fehlgeschlagenen Ebenen in Lauf ${runId} werden erneut ausgeführt.`);
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Wiederholen aller fehlgeschlagenen Ebenen fehlgeschlagen.';
+      this.toast.error(msg);
+    } finally {
+      this.acting.set(false);
+    }
+  }
+
+  async cloneRun(run: PipelineRun): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    this.acting.set(true);
+    try {
+      const res = await this.api.clonePipeline(ws.id, run.id);
+      this.state.upsertPipelineRun(res.run);
+      this.selectedRunId.set(res.run.id);
+      this.lastPRResults.set(null);
+      this.lastMergeResult.set(null);
+      this.toast.success(`Lauf ${run.id} geklont → neuer Lauf ${res.run.id} gestartet.`);
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Klonen des Laufs fehlgeschlagen.';
+      this.toast.error(msg);
+    } finally {
+      this.acting.set(false);
+    }
+  }
+
+  async deleteRun(run: PipelineRun): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || this.isRunActive(run)) return;
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Pipeline-Lauf „${run.id}“ löschen?`,
+        body: `Der abgeschlossene Lauf (${run.status}) sowie seine gespeicherten Verlaufs- und Blackboard-Daten werden dauerhaft entfernt. Lokale Git-Branches und Commits bleiben unverändert.`,
+        confirmLabel: 'Lauf löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
+
+    this.acting.set(true);
+    try {
+      await this.api.deletePipelineRun(ws.id, run.id);
+      if (this.liveSnapshot()?.runId === run.id) {
+        this.liveSnapshot.set(null);
+      }
+      if (this.reviewData()?.runId === run.id) {
+        this.reviewData.set(null);
+      }
+      if (this.lastPRResults()?.runId === run.id) {
+        this.lastPRResults.set(null);
+      }
+      if (this.lastMergeResult()?.runId === run.id) {
+        this.lastMergeResult.set(null);
+      }
+      await this.state.loadPipelineRuns(ws.id);
+      const remaining = this.state.activePipelineRuns();
+      this.selectedRunId.set(remaining[0]?.id ?? '');
+      this.toast.success(`Pipeline-Lauf „${run.id}“ gelöscht.`);
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Löschen des Laufs fehlgeschlagen.';
+      this.toast.error(msg);
+    } finally {
+      this.acting.set(false);
+    }
+  }
+
   async abortRun(runId: string): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
@@ -2469,6 +3496,27 @@ export class PipelinesComponent implements OnDestroy {
     }
   }
 
+  async previewLinkedPRs(runId: string): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    this.previewingPRs.set(true);
+    try {
+      const res = await this.api.createLinkedPRs(ws.id, runId, {
+        titlePrefix: this.prTitlePrefix.trim(),
+        draft: this.prDraft,
+        dryRun: true,
+      });
+      this.lastPRResults.set(res);
+      const count = res.preview?.length ?? res.results.filter((r) => !r.error && !r.skipped).length;
+      this.toast.info(`PR-Vorschau (Dry-Run): ${count} Pull Request(s) geplant — noch nichts gepusht.`);
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'PR-Vorschau fehlgeschlagen.';
+      this.toast.error(msg);
+    } finally {
+      this.previewingPRs.set(false);
+    }
+  }
+
   async createLinkedPRs(runId: string): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
@@ -2491,6 +3539,52 @@ export class PipelinesComponent implements OnDestroy {
     }
   }
 
+  hasMergeErrors(res: PipelineMergeResponse): boolean {
+    return (res.results ?? []).some((r) => Boolean(r.error));
+  }
+
+  async mergeWorktreesLocally(runId: string): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    const changedRepos = this.reviewData()?.changedRepos ?? 0;
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: 'Worktree-Branches lokal mergen?',
+        body: `Alle geänderten Layer-Branches${changedRepos > 0 ? ` (${changedRepos} Repos)` : ''} dieses Laufs werden per --no-ff lokal in ihren jeweiligen Basis-Branch gemerged. Uncommittete Änderungen im Worktree werden vorab committet; die Worktrees bleiben erhalten.`,
+        confirmLabel: 'Lokal mergen',
+        cancelLabel: 'Abbrechen',
+        danger: false,
+      }),
+    );
+    if (!confirmed) return;
+
+    this.mergingWorktrees.set(true);
+    try {
+      const res = await this.api.mergePipelineWorktrees(ws.id, runId, 'no-ff', false);
+      this.lastMergeResult.set(res);
+      const mergedRepos = (res.results ?? []).filter((r) => r.merged);
+      const failedRepos = (res.results ?? []).filter((r) => Boolean(r.error));
+      const mergedNames = mergedRepos.map((r) => r.layerName || r.layerId).join(', ');
+      if (failedRepos.length > 0) {
+        this.toast.show(
+          `Lokal gemerged: ${mergedRepos.length} Repo(s)${mergedNames ? ` (${mergedNames})` : ''} · ${failedRepos.length} Fehler.`,
+          { status: 'warning' },
+        );
+      } else if (mergedRepos.length > 0) {
+        this.toast.success(`Lokal gemerged (${mergedRepos.length} Repo(s)): ${mergedNames}`);
+      } else {
+        this.toast.info(res.summary || 'Keine geänderten Branches zum Mergen vorhanden.');
+      }
+      await this.loadReview(runId);
+      await this.state.loadPipelineRuns(ws.id);
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Lokaler Merge fehlgeschlagen.';
+      this.toast.error(msg);
+    } finally {
+      this.mergingWorktrees.set(false);
+    }
+  }
+
   async cleanupWorktrees(runId: string): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
@@ -2506,6 +3600,21 @@ export class PipelinesComponent implements OnDestroy {
     } finally {
       this.cleaningWorktrees.set(false);
     }
+  }
+
+  private async confirmPresetOverwrite(presetLabel: string): Promise<boolean> {
+    const current = this.layers();
+    if (current.length === 0) return true;
+    const names = current.map((l) => l.name || l.id).join(', ');
+    return firstValueFrom(
+      this.dialog.confirm({
+        title: 'Layer-Konfiguration überschreiben?',
+        body: `Das Preset „${presetLabel}“ überschreibt alle ${current.length} bestehenden Layer (${names}). Existierende Repository-Pfade werden nach Rolle möglichst übernommen.`,
+        confirmLabel: 'Preset anwenden',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
   }
 
   /**
@@ -2722,6 +3831,7 @@ export class PipelinesComponent implements OnDestroy {
   async applySteuererHubPreset(): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
+    if (!(await this.confirmPresetOverwrite('Steuerer-Hub (Steuerer → 4 isolierte Repos)'))) return;
     const paths = await this.resolvePresetPaths(ws);
     const preset: LayerConfig[] = [
       {
@@ -2857,6 +3967,7 @@ export class PipelinesComponent implements OnDestroy {
   async applyAntigravityNeonHydrogenPreset(): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
+    if (!(await this.confirmPresetOverwrite('4 Agenten (Direkt: Backend → FE/Daemon)'))) return;
     const paths = await this.resolvePresetPaths(ws);
     const preset: LayerConfig[] = [
       {
@@ -2965,6 +4076,7 @@ export class PipelinesComponent implements OnDestroy {
   async applyAntigravityWithBrowserQAPreset(): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
+    if (!(await this.confirmPresetOverwrite('5 Agenten + Browser QA'))) return;
     const paths = await this.resolvePresetPaths(ws);
     const preset: LayerConfig[] = [
       {
@@ -3094,6 +4206,7 @@ export class PipelinesComponent implements OnDestroy {
   async applyZenitHostingPreset(): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
+    if (!(await this.confirmPresetOverwrite('4 Agenten (Workspace-Standard-Provider)'))) return;
     const paths = await this.resolvePresetPaths(ws);
     const preset: LayerConfig[] = [
       {
@@ -3321,9 +4434,24 @@ export class PipelinesComponent implements OnDestroy {
     void this.saveLayers();
   }
 
-  removeLayer(index: number): void {
+  async removeLayer(index: number): Promise<void> {
+    const target = this.layers()[index];
+    if (!target) return;
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Ebene „${target.name || target.id}“ löschen?`,
+        body: `Die Layer-Konfiguration für „${target.id}“ (${target.path || '.'}) wird aus diesem Workspace entfernt und direkt gespeichert. Lokale Dateien und Repositories bleiben unverändert.`,
+        confirmLabel: 'Ebene löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
     this.layers.update((list) => list.filter((_, i) => i !== index));
-    void this.saveLayers();
+    if (this.startLayer === target.id) {
+      this.startLayer = this.layers()[0]?.id ?? '';
+    }
+    await this.saveLayers();
   }
 
   resetForm(): void {

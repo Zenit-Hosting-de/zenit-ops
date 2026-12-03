@@ -6,6 +6,57 @@ Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 
 ---
 
+## [v1.15.0] - 2026-12-03
+
+### Globale UI-Shell, Quick-Launcher & Tastatur-Ergonomie
+- **Universelles Quick-Launch-Modal (`Ctrl+J` / `Cmd+J`)**: Startet von jeder Route aus ohne Seitenwechsel eine Multi-Repo-Pipeline, einen direkten Agent-Prompt oder eine neue Aufgabe im Task-Board (inkl. gespeicherter Vorlagen).
+- **Aufgewertete Befehlspalette (`Ctrl+K` / `Cmd+K`)**: Integriert die neue serverseitige Live-Suche (`GET /api/search`), zuletzt besuchte Ziele (**MRU / Recents**) sowie 1-Klick-Quick-Actions (u. a. System-Doctor, Farbschema-Wechsel, Schnellstart).
+- **Konfliktfreie Tastaturnavigation & Layout-Ergonomie**:
+  - Neue `g <Taste>`-Navigations-Chords (`g c` Cockpit, `g m` Mission Control, `g p` Pipelines, `g a` Subagent-Studio, `g t` Tasks, `g g` Git Studio, `g k` Graph, `g s` Services, `g e` KI-Umgebung, `g d` Provider & System-Doctor), `/` für sofortigen Fokus auf das aktive Seiten-Suchfeld, `Ctrl+B` für die einklappbare Desktop-Sidebar und `?` für das Shortcut-Overlay.
+  - **Globale Attention-Bar**: Meldet aktive Pipeline-Blocker (`AWAITING_APPROVAL` und `BLOCKED`) permanent über alle Ansichten hinweg mit direktem Sprung zur betroffenen Ebene.
+  - **Klickbare Topbar-Status- & Budget-Pills**, **Live-Toasts mit „Öffnen“-Aktion**, **dynamische Browser-Tab-Titel** pro Ansicht/Status, **`ZTheme`-Unterstützung** (`Dunkel`, `Hell`, `Hoher Kontrast`, `System` & 8 Akzentfarben) sowie behobener **900–959px-Breakpoint** im responsiven Shell-Layout.
+
+### Pipelines & Steuerer-Hub Observability (`/pipelines`)
+- **Per-Layer Token-, Kosten- & Phasen-Observability**: Jede Ebene zeigt Live-Token-Verbrauch, Kosten (`costUsd`), aktuelle Ausführungsphase und Laufzeit an — gebündelt in einer strukturierten **`CostSummary`** pro Pipeline-Lauf.
+- **Visuelle `SteuererHubView`**: Stellt den Hub-and-Spoke-Zustand, die persistierte **Mediations-Warteschlange** (`pendingUpstreamQueue`) und eventuelle JSON-Plan-**Parse-Warnungen** transparent dar.
+- **Paralleles `/live`-Probing & gezielte Steuerung**: Deutlich schnellere Live-Snapshots durch paralleles Probing aller aktiven Worktrees/Layer sowie gezielte Freigabe einzelner wartender Layer per **`layerId`**.
+- **Granulare Recovery-, Merge- & PR-Workflows**: Neue 1-Klick-Aktionen für **„Nur Hook wiederholen“**, **„Nur diesen Layer wiederholen“**, **„Alle fehlgeschlagenen wiederholen“**, **„Klonen“**, **„Lokal mergen“** sowie **„PR-Vorschau (Dry-Run)“** inkl. Rückverlinkung auf erstellte PRs/MRs.
+- **Schutz vor versehentlichem Überschreiben**: Layer-Presets verlangen vor dem Ersetzen bestehender Layer-Konfigurationen eine explizite **`ZDialog.confirm`**-Bestätigung.
+
+### Alltags-DX über alle Module
+- **Cockpit (`/cockpit`)**: Neuer **Inline Quick-Action Composer** direkt auf der Startseite und interaktive **System-Doctor-Pill** mit Statusübersicht.
+- **Provider, System-Doctor & Theme Studio (`/providers`)**:
+  - Neues interaktives **System-Doctor-Diagnosepanel** (`GET /api/system/doctor`) mit Summary-Badges (`OK` / `Hinweise` / `Fehler`), Kategorie-Gruppierung (`Toolchain`, `AI-CLIs`, `Git & Forge`, `Daemon`, `Workspaces`), Versions-/Detailanzeige, konkreten **`fixHint`**-Handlungsempfehlungen bei Warnungen/Fehlern und `<z-skeleton>`-Ladezuständen.
+  - Eingebautes **Design & Theme Studio (`ZTheme`)** für **Farbschema** (`Dunkel`, `Hell`, `Hoher Kontrast`, `System` via `<z-segment>`) und alle **8 Akzentfarben** (`Rot`, `Blau`, `Grün`, `Violett`, `Indigo`, `Orange`, `Rosé`, `Schwarz`).
+  - Aufklappbare **CLI-Kurzreferenz & Shell-Completion-Snippets** (`status`, `quickstart`, `doctor --json`, `completion bash|zsh|fish`) mit 1-Klick-Kopieren.
+- **Task-Board (`/tasks`)**: Schnelles **1-Zeilen Quick-Add**, Live-Suche & Filterung sowie flüssiges **Drag-and-Drop** zwischen Spalten (`@angular/cdk/drag-drop`).
+- **Git Studio (`/git-client`)**: Dateifilter, Tastatur-Navigation durch geänderte Dateien, **Conventional-Commit-Chips**, Commit-Titel-Zeichenzähler und schnelles Committen per **`Ctrl+Enter`**.
+- **Mission Control (`/mission-control`)**: Intelligentes **Live Auto-Scroll** im Event-Stream sowie **1-Klick Job-Wiederholung** auf Basis des unveränderten `RawPrompt`.
+- **Code Knowledge Graph (`/graph`)**: Aufgeräumte Tab-Navigation ohne überladenes Segment-Steuerelement.
+- **SSH-Terminal (`/ssh`) & Services (`/services`)**: Befehls-Historie (`↑`/`↓`), `Ctrl+C`/`Ctrl+D`-Steuerung und saubere ANSI-Bereinigung im SSH-Terminal; intelligentes Live-Log Auto-Scroll und `<z-skeleton>`-Platzhalter in `/services`.
+- **Einheitliche Shortcuts & Sicherheitsabfragen**: **`Ctrl+S` / `Cmd+S`** zum Speichern in allen Editoren (Regeln, Memory, Subagents, Konfigurationen) sowie **`ZDialog.confirm`** vor allen destruktiven Löschaktionen.
+
+### Backend, CLI, System Doctor & MCP (`77 Tools` + `Prompts`)
+- **Neue REST-APIs & DX-Persistenz**:
+  - **`GET /api/search`**: Schnelle globale Suche über Workspaces, Tasks, Memory, Pipelines, Subagents und Code.
+  - **`GET /api/system/doctor`** & gemeinsames Paket **`internal/doctor`**: Einheitliche parallele Systemdiagnose (Toolchain, AI-CLIs, Forge, Daemon, Workspaces) für WebUI und CLI.
+  - **`DXStore`** (`/api/templates`, `/api/user/favorites`, `/api/user/recents`): Persistente Prompt-/Pipeline-Vorlagen, Favoriten und MRU-Verlauf.
+  - **`POST /api/workspaces/{id}/jobs/{jobId}/rerun`**: Wiederholt abgeschlossene oder fehlgeschlagene Agent-Jobs direkt mit dem ursprünglichen `RawPrompt`.
+- **Gehärtetes SSE-Event-Streaming (`internal/bus`, `internal/server`)**: Unterstützung für `id:`-Sequenzen, `retry:`-Direktive, `X-Accel-Buffering: no` für Reverse-Proxys, lückenloses **`Last-Event-ID`-Replay** sowie serverseitige Stream-Filter (`workspace`, `run`, `layer`, `types`, `exclude`).
+- **Neue CLI-Subcommands**: `zenit-ops status`, `zenit-ops quickstart`, `zenit-ops completion bash|zsh|fish|powershell`, `zenit-ops watch`, `zenit-ops daemon`, `zenit-ops version` sowie maschinenlesbares `zenit-ops doctor --json`.
+- **MCP-Server (`77 Live-Tools` + `Prompts`)**:
+  - Neue native **MCP Prompts** (`prompts/list` und `prompts/get` inkl. Platzhalter-Substitution für gespeicherte und eingebaute Vorlagen).
+  - 2 neue Tools: **`zenit_pipeline_status`** (Live-Status & Läufe) und **`zenit_global_search`** (globale Workspace-/Projekt-Suche) — insgesamt **77 Live-Tools**.
+  - **Dynamische Daemon-Port-Erkennung**: CLI- und MCP-Clients erkennen benutzerdefinierte Daemon-Ports automatisch aus `~/.zenit-ops/daemon.json`.
+
+### Fehlerbehebungen
+- **Workspace-Delete `Abort`-Argumentreihenfolge**: Korrigiert vertauschte Argumente beim Abbrechen aktiver Pipeline-Läufe während des Workspace-Löschens.
+- **`selectTaskPipelineLayer` Steuerer-Hub-Priorität**: Bevorzugt bei Steuerer-Hub-Workspaces zuverlässig den `steuerer`-Orchestrator-Layer statt eines beliebigen Spoke-Layers.
+- **`RawPrompt`-Erhalt**: Bewahrt den originalen Benutzer-Prompt unverfälscht getrennt vom angereicherten Kontext-Prompt für saubere Anzeige und 1-Klick-Replays.
+- **Atomares Speichern von `config.json`**: Schreibt Konfigurationsänderungen über eine temporäre Datei mit atomarem Rename, um Datenverlust bei parallelen Schreibvorgängen oder Abstürzen zu verhindern.
+
+---
+
 ## [v1.14.2] - 2026-12-03
 
 ### Verbesserte Einrichtung & 1-Klick-Express-Onboarding (`/setup`, `/cockpit`)
@@ -156,6 +207,9 @@ Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 
 ---
 
+[v1.15.0]: https://github.com/Zenit-Hosting-de/zenit-ops/compare/v1.14.2...v1.15.0
+[v1.14.2]: https://github.com/Zenit-Hosting-de/zenit-ops/compare/v1.14.1...v1.14.2
+[v1.14.1]: https://github.com/Zenit-Hosting-de/zenit-ops/compare/v1.14.0...v1.14.1
 [v1.14.0]: https://github.com/Zenit-Hosting-de/zenit-ops/compare/v1.13.1...v1.14.0
 [v1.13.1]: https://github.com/Zenit-Hosting-de/zenit-ops/compare/v1.13.0...v1.13.1
 [v1.13.0]: https://github.com/Zenit-Hosting-de/zenit-ops/compare/v1.12.0...v1.13.0

@@ -698,9 +698,8 @@ const EFFORT_OPTIONS: readonly { value: string; label: string }[] = [
       border: 2px solid var(--border-control);
       background: var(--surface);
       color: var(--text);
-      font-family: var(--font-display);
-      font-size: var(--text-2xl);
       font-weight: 700;
+      line-height: 1;
       flex-shrink: 0;
     }
 
@@ -753,9 +752,6 @@ const EFFORT_OPTIONS: readonly { value: string; label: string }[] = [
     }
 
     .br-audit-kpi__value {
-      font-family: var(--font-mono);
-      font-size: var(--text-lg);
-      font-weight: 600;
       color: var(--text);
     }
 
@@ -2200,7 +2196,7 @@ const EFFORT_OPTIONS: readonly { value: string; label: string }[] = [
                 <div class="br-audit-hero">
                   <div class="z-cluster">
                     <div
-                      class="br-audit-grade"
+                      class="br-audit-grade heading-1"
                       [class.br-audit-grade--success]="auditGradeTone(rep.grade) === 'success'"
                       [class.br-audit-grade--info]="auditGradeTone(rep.grade) === 'info'"
                       [class.br-audit-grade--warning]="auditGradeTone(rep.grade) === 'warning'"
@@ -2327,7 +2323,7 @@ const EFFORT_OPTIONS: readonly { value: string; label: string }[] = [
                   [class.br-audit-kpi--danger]="rep.metrics.ttfbMs >= 800"
                 >
                   <span class="caption z-muted">TTFB</span>
-                  <span class="br-audit-kpi__value">{{ rep.metrics.ttfbMs }}&nbsp;ms</span>
+                  <span class="br-audit-kpi__value mono-lg">{{ rep.metrics.ttfbMs }}&nbsp;ms</span>
                   <span class="caption z-subtle">Time to First Byte</span>
                 </div>
 
@@ -2337,7 +2333,7 @@ const EFFORT_OPTIONS: readonly { value: string; label: string }[] = [
                   [class.br-audit-kpi--danger]="rep.metrics.domContentLoadedMs >= 2500"
                 >
                   <span class="caption z-muted">DOMContentLoaded</span>
-                  <span class="br-audit-kpi__value">{{ rep.metrics.domContentLoadedMs }}&nbsp;ms</span>
+                  <span class="br-audit-kpi__value mono-lg">{{ rep.metrics.domContentLoadedMs }}&nbsp;ms</span>
                   <span class="caption z-subtle">HTML &amp; DOM bereit</span>
                 </div>
 
@@ -2347,7 +2343,7 @@ const EFFORT_OPTIONS: readonly { value: string; label: string }[] = [
                   [class.br-audit-kpi--danger]="rep.metrics.loadTimeMs >= 4000"
                 >
                   <span class="caption z-muted">Load-Zeit</span>
-                  <span class="br-audit-kpi__value">{{ rep.metrics.loadTimeMs }}&nbsp;ms</span>
+                  <span class="br-audit-kpi__value mono-lg">{{ rep.metrics.loadTimeMs }}&nbsp;ms</span>
                   <span class="caption z-subtle">Vollständiger Seitenaufbau</span>
                 </div>
 
@@ -2357,7 +2353,7 @@ const EFFORT_OPTIONS: readonly { value: string; label: string }[] = [
                   [class.br-audit-kpi--danger]="rep.metrics.domNodeCount >= 2500"
                 >
                   <span class="caption z-muted">DOM-Knoten</span>
-                  <span class="br-audit-kpi__value">{{ rep.metrics.domNodeCount }}</span>
+                  <span class="br-audit-kpi__value mono-lg">{{ rep.metrics.domNodeCount }}</span>
                   <span class="caption z-subtle">Zielwert &lt; 1.500</span>
                 </div>
 
@@ -2366,7 +2362,7 @@ const EFFORT_OPTIONS: readonly { value: string; label: string }[] = [
                   [class.br-audit-kpi--danger]="rep.metrics.missingAltImages > 0"
                 >
                   <span class="caption z-muted">Bilder ohne Alt-Text</span>
-                  <span class="br-audit-kpi__value">{{ rep.metrics.missingAltImages }}</span>
+                  <span class="br-audit-kpi__value mono-lg">{{ rep.metrics.missingAltImages }}</span>
                   <span class="caption z-subtle">von {{ rep.metrics.imageCount }} Bildern</span>
                 </div>
 
@@ -2375,7 +2371,7 @@ const EFFORT_OPTIONS: readonly { value: string; label: string }[] = [
                   [class.br-audit-kpi--danger]="rep.metrics.unlabeledControls > 0"
                 >
                   <span class="caption z-muted">Unbeschriftete Controls</span>
-                  <span class="br-audit-kpi__value">{{ rep.metrics.unlabeledControls }}</span>
+                  <span class="br-audit-kpi__value mono-lg">{{ rep.metrics.unlabeledControls }}</span>
                   <span class="caption z-subtle">Inputs / Buttons ohne Label</span>
                 </div>
 
@@ -2384,7 +2380,7 @@ const EFFORT_OPTIONS: readonly { value: string; label: string }[] = [
                   [class.br-audit-kpi--warn]="rep.metrics.duplicateIdCount > 0"
                 >
                   <span class="caption z-muted">Doppelte IDs</span>
-                  <span class="br-audit-kpi__value">{{ rep.metrics.duplicateIdCount }}</span>
+                  <span class="br-audit-kpi__value mono-lg">{{ rep.metrics.duplicateIdCount }}</span>
                   <span class="caption z-subtle">HTML id-Kollisionen</span>
                 </div>
 
@@ -2393,7 +2389,7 @@ const EFFORT_OPTIONS: readonly { value: string; label: string }[] = [
                   [class.br-audit-kpi--danger]="rep.metrics.consoleErrors > 0 || rep.metrics.networkErrors > 0"
                 >
                   <span class="caption z-muted">Console / Netzwerk</span>
-                  <span class="br-audit-kpi__value">
+                  <span class="br-audit-kpi__value mono-lg">
                     {{ rep.metrics.consoleErrors }} / {{ rep.metrics.networkErrors }}
                   </span>
                   <span class="caption z-subtle">Laufzeit- &amp; HTTP-Fehler</span>

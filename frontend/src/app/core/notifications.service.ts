@@ -1,4 +1,6 @@
-import { Injectable, computed, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
+import { Router } from '@angular/router';
+import { ZToast } from 'zenit-ui';
 import { BusEvent, PipelineRun } from './models';
 
 const STORAGE_KEY = 'zenit_ops_notify';
@@ -6,6 +8,7 @@ const INBOX_STORAGE_KEY = 'zenit_ops_inbox_v1';
 const MAX_DEDUP_TAGS = 500;
 const MAX_INBOX_ITEMS = 60;
 const SERVICE_LOG_THROTTLE_MS = 60_000;
+const TOAST_DEDUP_MS = 10_000;
 
 export type AppNotificationSeverity = 'info' | 'success' | 'warning' | 'danger';
 export type AppNotificationCategory =
@@ -47,6 +50,9 @@ export interface PushNotificationInput {
 
 @Injectable({ providedIn: 'root' })
 export class NotificationsService {
+  private readonly toast = inject(ZToast);
+  private readonly router = inject(Router);
+
   readonly supported = typeof Notification !== 'undefined';
   readonly isSecureBrowserContext =
     typeof window === 'undefined' ? true : Boolean(window.isSecureContext);
@@ -59,6 +65,7 @@ export class NotificationsService {
 
   private readonly sentTags = new Set<string>();
   private readonly serviceLogLastNotified = new Map<string, number>();
+  private readonly recentToastAt = new Map<string, number>();
   private idSeq = 0;
 
   constructor() {
@@ -217,13 +224,18 @@ export class NotificationsService {
     }
 
     const dataState = typeof ev.data?.['state'] === 'string' ? ev.data['state'] : '';
+    const dataKind = typeof ev.data?.['kind'] === 'string' ? ev.data['kind'] : '';
     const layerId = typeof ev.data?.['layerId'] === 'string' ? ev.data['layerId'] : '';
     const run = (ev.data?.['pipelineRun'] as PipelineRun | undefined) ?? undefined;
 
     const runId = run?.id || ev.runId || ev.workspaceId || 'pipeline';
     const ticketLabel = this.truncate(run?.ticket || '', 48);
 
-    if (dataState === 'AWAITING_APPROVAL' || run?.status === 'AWAITING_APPROVAL') {
+    if (
+      dataState === 'AWAITING_APPROVAL' ||
+      dataKind === 'pipeline_approval' ||
+      run?.status === 'AWAITING_APPROVAL'
+    ) {
       const req = run?.pendingApproval;
       const title = ticketLabel
         ? `Pipeline-Freigabe erforderlich (${ticketLabel})`
@@ -232,40 +244,62 @@ export class NotificationsService {
         ? `${req.fromLayer} → ${req.targetLayer}: ${req.request}`
         : ev.message || 'Eine Pipeline-Ebene wartet auf deine Freigabe.';
       const tag = `pipeline:${runId}:AWAITING_APPROVAL:${req?.id || layerId || ev.id}`;
-      return (
-        this.push({
+      const pushed = this.push({
+        title,
+        body,
+        severity: 'warning',
+        category: 'pipeline',
+        timestamp: ev.timestamp,
+        workspaceId: ev.workspaceId,
+        workspaceName,
+        route: '/pipelines',
+        tag,
+      });
+      if (pushed) {
+        this.showActionToast(
+          `pipeline_approval:${runId}:${req?.id || layerId || 'pending'}`,
+          'warning',
           title,
           body,
-          severity: 'warning',
-          category: 'pipeline',
-          timestamp: ev.timestamp,
-          workspaceId: ev.workspaceId,
-          workspaceName,
-          route: '/pipelines',
-          tag,
-        }) !== null
-      );
+          '/pipelines',
+          ev.workspaceId,
+        );
+      }
+      return pushed !== null;
     }
 
-    if (dataState === 'BLOCKED' || run?.status === 'BLOCKED') {
+    if (
+      dataState === 'BLOCKED' ||
+      dataKind === 'pipeline_blocked' ||
+      run?.status === 'BLOCKED'
+    ) {
       const blockedLayer = layerId || run?.blockedLayer || 'Ebene';
       const title = `Pipeline blockiert (${blockedLayer})`;
       const body =
         run?.blockedReason || ev.message || 'Ein Agent ist blockiert und wartet auf deine Antwort.';
       const tag = `pipeline:${runId}:BLOCKED:${blockedLayer}:${run?.updatedAt || ev.id}`;
-      return (
-        this.push({
+      const pushed = this.push({
+        title,
+        body,
+        severity: 'warning',
+        category: 'pipeline',
+        timestamp: ev.timestamp,
+        workspaceId: ev.workspaceId,
+        workspaceName,
+        route: '/pipelines',
+        tag,
+      });
+      if (pushed) {
+        this.showActionToast(
+          `pipeline_blocked:${runId}:${blockedLayer}`,
+          'warning',
           title,
           body,
-          severity: 'warning',
-          category: 'pipeline',
-          timestamp: ev.timestamp,
-          workspaceId: ev.workspaceId,
-          workspaceName,
-          route: '/pipelines',
-          tag,
-        }) !== null
-      );
+          '/pipelines',
+          ev.workspaceId,
+        );
+      }
+      return pushed !== null;
     }
 
     if (dataState === 'FAILED_HOOK') {
@@ -274,62 +308,97 @@ export class NotificationsService {
       const title = `Post-Hook fehlgeschlagen (${targetLayer})`;
       const body = ev.message || `Der Prüf-Hook in ${targetLayer} ist fehlgeschlagen.`;
       const tag = `pipeline:${runId}:FAILED_HOOK:${targetLayer}:${retryCount}`;
-      return (
-        this.push({
+      const pushed = this.push({
+        title,
+        body,
+        severity: 'danger',
+        category: 'pipeline',
+        timestamp: ev.timestamp,
+        workspaceId: ev.workspaceId,
+        workspaceName,
+        route: '/pipelines',
+        tag,
+      });
+      if (pushed) {
+        this.showActionToast(
+          `pipeline_failed:${runId}:hook:${targetLayer}`,
+          'danger',
           title,
           body,
-          severity: 'danger',
-          category: 'pipeline',
-          timestamp: ev.timestamp,
-          workspaceId: ev.workspaceId,
-          workspaceName,
-          route: '/pipelines',
-          tag,
-        }) !== null
-      );
+          '/pipelines',
+          ev.workspaceId,
+        );
+      }
+      return pushed !== null;
     }
 
-    if (dataState === 'FAILED' || run?.status === 'FAILED') {
+    if (
+      dataState === 'FAILED' ||
+      dataKind === 'pipeline_failed' ||
+      run?.status === 'FAILED'
+    ) {
       const targetLayer = layerId ? ` (${layerId})` : '';
       const title = ticketLabel
         ? `Pipeline fehlgeschlagen (${ticketLabel})`
         : `Pipeline fehlgeschlagen${targetLayer}`;
       const body = ev.message || 'Ein Pipeline-Lauf wurde mit Fehlern beendet.';
       const tag = `pipeline:${runId}:FAILED:${layerId || 'run'}`;
-      return (
-        this.push({
+      const pushed = this.push({
+        title,
+        body,
+        severity: 'danger',
+        category: 'pipeline',
+        timestamp: ev.timestamp,
+        workspaceId: ev.workspaceId,
+        workspaceName,
+        route: '/pipelines',
+        tag,
+      });
+      if (pushed) {
+        this.showActionToast(
+          `pipeline_failed:${runId}:${layerId || 'run'}`,
+          'danger',
           title,
           body,
-          severity: 'danger',
-          category: 'pipeline',
-          timestamp: ev.timestamp,
-          workspaceId: ev.workspaceId,
-          workspaceName,
-          route: '/pipelines',
-          tag,
-        }) !== null
-      );
+          '/pipelines',
+          ev.workspaceId,
+        );
+      }
+      return pushed !== null;
     }
 
-    if (run?.status === 'DONE' || (!run && dataState === 'DONE')) {
+    if (
+      run?.status === 'DONE' ||
+      dataKind === 'pipeline_done' ||
+      (!run && dataState === 'DONE')
+    ) {
       const title = ticketLabel
         ? `Pipeline abgeschlossen (${ticketLabel})`
         : 'Pipeline abgeschlossen';
       const body = ev.message || 'Alle Pipeline-Ebenen wurden erfolgreich abgeschlossen.';
       const tag = `pipeline:${runId}:DONE`;
-      return (
-        this.push({
+      const pushed = this.push({
+        title,
+        body,
+        severity: 'success',
+        category: 'pipeline',
+        timestamp: ev.timestamp,
+        workspaceId: ev.workspaceId,
+        workspaceName,
+        route: '/pipelines',
+        tag,
+      });
+      if (pushed) {
+        this.showActionToast(
+          `pipeline_done:${runId}`,
+          'success',
           title,
           body,
-          severity: 'success',
-          category: 'pipeline',
-          timestamp: ev.timestamp,
-          workspaceId: ev.workspaceId,
-          workspaceName,
-          route: '/pipelines',
-          tag,
-        }) !== null
-      );
+          '/pipelines',
+          ev.workspaceId,
+        );
+      }
+      return pushed !== null;
     }
 
     return false;
@@ -343,7 +412,11 @@ export class NotificationsService {
     if (!ev) return false;
 
     // 1. Pipeline lifecycle events
-    if (ev.data?.['pipelineRun'] || typeof ev.data?.['state'] === 'string') {
+    if (
+      ev.data?.['pipelineRun'] ||
+      typeof ev.data?.['state'] === 'string' ||
+      (typeof ev.data?.['kind'] === 'string' && ev.data['kind'].startsWith('pipeline_'))
+    ) {
       if (this.notifyPipelineEvent(ev, workspaceName)) {
         return true;
       }
@@ -397,20 +470,30 @@ export class NotificationsService {
 
       const svcName = ev.agentName || serviceId;
       const title = isCrash ? `Service abgestürzt: ${svcName}` : `Service-Fehler: ${svcName}`;
+      const body = ev.message || `Der Service „${svcName}“ hat einen Fehler gemeldet.`;
       const tag = `devstack:${ev.workspaceId}:${serviceId}:${isCrash ? 'crash' : 'err'}:${ev.id}`;
-      return (
-        this.push({
+      const pushed = this.push({
+        title,
+        body,
+        severity: 'danger',
+        category: 'service',
+        timestamp: ev.timestamp,
+        workspaceId: ev.workspaceId,
+        workspaceName,
+        route: '/services',
+        tag,
+      });
+      if (pushed && isCrash) {
+        this.showActionToast(
+          `service_crash:${ev.workspaceId}:${serviceId}`,
+          'danger',
           title,
-          body: ev.message || `Der Service „${svcName}“ hat einen Fehler gemeldet.`,
-          severity: 'danger',
-          category: 'service',
-          timestamp: ev.timestamp,
-          workspaceId: ev.workspaceId,
-          workspaceName,
-          route: '/services',
-          tag,
-        }) !== null
-      );
+          body,
+          '/services',
+          ev.workspaceId,
+        );
+      }
+      return pushed !== null;
     }
 
     // 4. Scheduled automation failures
@@ -488,6 +571,63 @@ export class NotificationsService {
     }
 
     return false;
+  }
+
+  private showActionToast(
+    dedupKey: string,
+    severity: 'warning' | 'danger' | 'success',
+    title: string,
+    body: string,
+    route: string,
+    workspaceId?: string,
+  ): void {
+    const now = Date.now();
+    const lastAt = this.recentToastAt.get(dedupKey) ?? 0;
+    if (now - lastAt < TOAST_DEDUP_MS) {
+      return;
+    }
+    this.recentToastAt.set(dedupKey, now);
+    if (this.recentToastAt.size > 120) {
+      for (const [k, ts] of this.recentToastAt) {
+        if (now - ts >= TOAST_DEDUP_MS) {
+          this.recentToastAt.delete(k);
+        }
+      }
+    }
+
+    const wsParam = workspaceId && workspaceId !== 'global' ? workspaceId : '';
+    const navigate = (): void => {
+      this.closeDrawer();
+      if (wsParam) {
+        void this.router.navigate([route], { queryParams: { ws: wsParam } });
+      } else {
+        void this.router.navigateByUrl(route);
+      }
+    };
+
+    const text = this.truncate(body || title, 150);
+    const shortTitle = this.truncate(title, 64);
+
+    if (severity === 'warning') {
+      this.toast.warning(text, {
+        title: shortTitle,
+        actionLabel: 'Öffnen',
+        action: navigate,
+      });
+    } else if (severity === 'danger') {
+      this.toast.error(text, {
+        title: shortTitle,
+        actionLabel: 'Öffnen',
+        action: navigate,
+        duration: 10_000,
+      });
+    } else {
+      this.toast.success(text, {
+        title: shortTitle,
+        actionLabel: 'Öffnen',
+        action: navigate,
+      });
+    }
   }
 
   private sendBrowserNotification(title: string, body: string, tag?: string): boolean {

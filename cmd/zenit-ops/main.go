@@ -47,6 +47,9 @@ func main() {
 		if handled, code := cli.Run(os.Args[1:], os.Stdout, os.Stderr, version, dataDir); handled {
 			os.Exit(code)
 		}
+		if handled, code := dispatchMainSubcommand(os.Args[1:], dataDir); handled {
+			os.Exit(code)
+		}
 	}
 
 	port := flag.Int("port", 3333, "HTTP listen port")
@@ -60,6 +63,30 @@ func main() {
 	daemonStatus := flag.Bool("daemon-status", false, "Show background daemon and autostart status")
 	installAutostart := flag.Bool("install-autostart", false, "Register Zenit Ops to start automatically in background on login")
 	uninstallAutostart := flag.Bool("uninstall-autostart", false, "Remove Zenit Ops from OS login autostart")
+
+	flag.Usage = func() {
+		fmt.Fprintf(os.Stderr, `Zenit Ops v%s — DevOps & AI Workstation
+
+Verwendung:
+  zenit-ops [flags]
+  zenit-ops <befehl> [argumente]
+
+Wichtigste Befehle:
+  status        Daemon-, Workspace-, Pipeline- und Kosten-Überblick
+  quickstart    1-Kommando-Onboarding (Single-Repo oder Steuerer-Hub Multi-Repo)
+  doctor        Toolchain-, AI-CLI-, Forge-, Daemon- und Workspace-Diagnose
+  daemon        Hintergrund-Daemon steuern (start | stop | restart | status | logs)
+  open          Zenit Ops Web-/Desktop-UI öffnen
+  watch         Live-Events per SSE vom Daemon streamen
+  completion    Shell-Completion generieren (bash | zsh | fish | powershell)
+  version       Version ausgeben
+  help          Vollständige CLI-Referenz (Graph, Git, Forge, MCP, QA, ...)
+
+Server- & Daemon-Flags:
+`, version)
+		flag.PrintDefaults()
+	}
+
 	flag.Parse()
 
 	if flag.NArg() > 0 {
@@ -456,3 +483,146 @@ func printStartupBanner(localURL, lanURL string, auth *server.Authenticator, dis
 	fmt.Printf("  CLI-Provider:   %s\n", provLine)
 	fmt.Println("================================================================")
 }
+
+func dispatchMainSubcommand(args []string, dataDir string) (bool, int) {
+	if len(args) == 0 {
+		return false, 0
+	}
+	switch strings.TrimSpace(args[0]) {
+	case "daemon":
+		if len(args) < 2 {
+			return false, 0
+		}
+		switch strings.TrimSpace(args[1]) {
+		case "start", "stop", "restart":
+			return true, runDaemonLifecycleCommand(strings.TrimSpace(args[1]), args[2:], dataDir)
+		default:
+			return false, 0
+		}
+	case "open":
+		return true, runOpenCommand(args[1:], dataDir)
+	default:
+		return false, 0
+	}
+}
+
+func runDaemonLifecycleCommand(action string, args []string, dataDir string) int {
+	if strings.TrimSpace(dataDir) == "" {
+		var err error
+		dataDir, err = config.DefaultDataDir()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Fehler beim Auflösen des Datenverzeichnisses: %v\n", err)
+			return 1
+		}
+	}
+
+	defaultHost := "0.0.0.0"
+	defaultPort := 3333
+	if meta, err := daemon.ReadMetadata(dataDir); err == nil {
+		if strings.TrimSpace(meta.Host) != "" {
+			defaultHost = strings.TrimSpace(meta.Host)
+		}
+		if meta.Port > 0 {
+			defaultPort = meta.Port
+		}
+	}
+
+	fs := flag.NewFlagSet("daemon "+action, flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	hostFlag := fs.String("host", defaultHost, "HTTP listen bind address")
+	portFlag := fs.Int("port", defaultPort, "HTTP listen port")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "Fehler: unerwartetes Argument für 'daemon %s': %s\n", action, fs.Arg(0))
+		return 2
+	}
+
+	switch action {
+	case "stop":
+		pid, err := daemon.StopBackground(dataDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Stoppen fehlgeschlagen: %v\n", err)
+			return 1
+		}
+		fmt.Printf("Zenit Ops Daemon (PID %d) gestoppt.\n", pid)
+		return 0
+
+	case "start":
+		pid, logPath, err := daemon.StartBackground(dataDir, "", *hostFlag, *portFlag)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Hintergrund-Start fehlgeschlagen: %v\n", err)
+			return 1
+		}
+		fmt.Printf("Zenit Ops läuft jetzt im Hintergrund (PID %d).\n", pid)
+		fmt.Printf("Local URL (ohne Code): http://127.0.0.1:%d\n", *portFlag)
+		fmt.Printf("LAN URL (mit Code):    http://%s:%d\n", server.DetectLANIP(), *portFlag)
+		fmt.Printf("Log-Datei:             %s\n", logPath)
+		return 0
+
+	case "restart":
+		st := daemon.GetStatus(dataDir, *portFlag)
+		if st.Running {
+			pid, err := daemon.StopBackground(dataDir)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Stoppen beim Neustart fehlgeschlagen: %v\n", err)
+				return 1
+			}
+			fmt.Printf("Zenit Ops Daemon (PID %d) gestoppt.\n", pid)
+		}
+		pid, logPath, err := daemon.StartBackground(dataDir, "", *hostFlag, *portFlag)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Neustart fehlgeschlagen: %v\n", err)
+			return 1
+		}
+		fmt.Printf("Zenit Ops Daemon neu gestartet (PID %d).\n", pid)
+		fmt.Printf("Local URL (ohne Code): http://127.0.0.1:%d\n", *portFlag)
+		fmt.Printf("LAN URL (mit Code):    http://%s:%d\n", server.DetectLANIP(), *portFlag)
+		fmt.Printf("Log-Datei:             %s\n", logPath)
+		return 0
+	default:
+		return 2
+	}
+}
+
+func runOpenCommand(args []string, dataDir string) int {
+	fs := flag.NewFlagSet("open", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	portFlag := fs.Int("port", 0, "Daemon port override")
+	urlFlag := fs.String("url", "", "Explicit target URL")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "Fehler: unerwartetes Argument für 'open': %s\n", fs.Arg(0))
+		return 2
+	}
+
+	targetURL := strings.TrimSpace(*urlFlag)
+	if targetURL == "" {
+		if *portFlag > 0 {
+			targetURL = fmt.Sprintf("http://127.0.0.1:%d", *portFlag)
+		} else {
+			targetURL = cli.DiscoverDaemonURL(dataDir)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_, healthErr := cli.NewDaemonClientWithURL(targetURL, dataDir).Health(ctx)
+	cancel()
+	if healthErr != nil {
+		fmt.Fprintf(os.Stderr, "Hinweis: Zenit Ops Daemon unter %s antwortet derzeit nicht (Start mit: zenit-ops daemon start).\n", targetURL)
+	}
+
+	mode := server.OpenAppWindow(targetURL)
+	fmt.Printf("Öffne Zenit Ops UI: %s (%s)\n", targetURL, mode)
+	return 0
+}
+

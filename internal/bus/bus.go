@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -45,32 +46,161 @@ type Event struct {
 	Data         map[string]any `json:"data,omitempty"`
 }
 
+// EventFilter specifies optional predicates for SSE/WebSocket event stream filtering.
+type EventFilter struct {
+	WorkspaceID  string
+	RunID        string
+	LayerID      string
+	Types        []EventType
+	ExcludeTypes []EventType
+	AgentName    string
+}
+
+// IsEmpty reports whether no filter predicates are configured.
+func (f EventFilter) IsEmpty() bool {
+	return strings.TrimSpace(f.WorkspaceID) == "" &&
+		strings.TrimSpace(f.RunID) == "" &&
+		strings.TrimSpace(f.LayerID) == "" &&
+		len(f.Types) == 0 &&
+		len(f.ExcludeTypes) == 0 &&
+		strings.TrimSpace(f.AgentName) == ""
+}
+
+// Matches evaluates whether ev satisfies all configured predicates in f.
+func (f EventFilter) Matches(ev Event) bool {
+	return MatchesFilter(ev, f)
+}
+
+// MatchesFilter returns true when ev satisfies every non-empty predicate in filter.
+func MatchesFilter(ev Event, filter EventFilter) bool {
+	if wantWS := strings.TrimSpace(filter.WorkspaceID); wantWS != "" {
+		if strings.TrimSpace(ev.WorkspaceID) != wantWS {
+			return false
+		}
+	}
+
+	if wantRun := strings.TrimSpace(filter.RunID); wantRun != "" {
+		runID := strings.TrimSpace(ev.RunID)
+		if runID == "" {
+			runID = eventDataString(ev.Data, "pipelineRunId")
+		}
+		if runID == "" {
+			runID = eventDataString(ev.Data, "runId")
+		}
+		if runID != wantRun {
+			return false
+		}
+	}
+
+	if wantLayer := strings.TrimSpace(filter.LayerID); wantLayer != "" {
+		layerID := eventDataString(ev.Data, "layerId")
+		if !strings.EqualFold(layerID, wantLayer) {
+			return false
+		}
+	}
+
+	if wantAgent := strings.TrimSpace(filter.AgentName); wantAgent != "" {
+		if !strings.EqualFold(strings.TrimSpace(ev.AgentName), wantAgent) {
+			return false
+		}
+	}
+
+	if len(filter.Types) > 0 {
+		hasFilter := false
+		matched := false
+		for _, t := range filter.Types {
+			trimmed := strings.TrimSpace(string(t))
+			if trimmed == "" {
+				continue
+			}
+			hasFilter = true
+			if strings.EqualFold(string(ev.Type), trimmed) {
+				matched = true
+				break
+			}
+		}
+		if hasFilter && !matched {
+			return false
+		}
+	}
+
+	for _, ex := range filter.ExcludeTypes {
+		trimmed := strings.TrimSpace(string(ex))
+		if trimmed != "" && strings.EqualFold(string(ev.Type), trimmed) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// ParseEventTypes parses a comma-separated list of event types into normalized EventTypes.
+func ParseEventTypes(csv string) []EventType {
+	if strings.TrimSpace(csv) == "" {
+		return nil
+	}
+	parts := strings.Split(csv, ",")
+	out := make([]EventType, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.ToLower(strings.TrimSpace(p)); trimmed != "" {
+			out = append(out, EventType(trimmed))
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func eventDataString(data map[string]any, key string) string {
+	if len(data) == 0 {
+		return ""
+	}
+	v, ok := data[key]
+	if !ok || v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
 type subscriber struct {
 	mu          sync.Mutex
 	closed      bool
 	id          string
 	workspaceID string // empty means all workspaces
 	ch          chan Event
+	dropped     atomic.Uint64
 }
 
-func (s *subscriber) send(ev Event) {
+func (s *subscriber) send(ev Event) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return
+		return false
 	}
 	select {
 	case s.ch <- ev:
+		return false
 	default:
 		// Drop oldest event for slow subscriber instead of blocking the bus
+		dropped := false
 		select {
 		case <-s.ch:
+			dropped = true
 		default:
 		}
 		select {
 		case s.ch <- ev:
 		default:
+			dropped = true
 		}
+		if dropped {
+			s.dropped.Add(1)
+		}
+		return dropped
 	}
 }
 
@@ -83,16 +213,39 @@ func (s *subscriber) close() {
 	s.mu.Unlock()
 }
 
+// SubHandle wraps a live Bus subscription with per-subscriber drop statistics.
+type SubHandle struct {
+	Events <-chan Event
+	sub    *subscriber
+	unsub  func()
+}
+
+// DroppedCount returns the number of events dropped for this subscriber because its buffer filled up.
+func (h *SubHandle) DroppedCount() uint64 {
+	if h == nil || h.sub == nil {
+		return 0
+	}
+	return h.sub.dropped.Load()
+}
+
+// Close unsubscribes from the bus and closes the underlying channel (idempotent).
+func (h *SubHandle) Close() {
+	if h != nil && h.unsub != nil {
+		h.unsub()
+	}
+}
+
 // Bus is the central typed event broker with live pub/sub and size-bounded JSONL log persistence.
 type Bus struct {
-	mu          sync.RWMutex
-	logDir      string
-	maxHistory  int
-	maxLogBytes int64
-	history     map[string][]Event
-	subscribers map[string]*subscriber
-	fileMu      sync.RWMutex
-	onPublish   []func(Event)
+	mu           sync.RWMutex
+	logDir       string
+	maxHistory   int
+	maxLogBytes  int64
+	history      map[string][]Event
+	subscribers  map[string]*subscriber
+	fileMu       sync.RWMutex
+	onPublish    []func(Event)
+	totalDropped atomic.Uint64
 }
 
 // New creates a new EventBus writing JSONL logs into logDir (with 5 MiB rotation keeping .1 backup).
@@ -105,6 +258,14 @@ func New(logDir string) *Bus {
 		history:     make(map[string][]Event),
 		subscribers: make(map[string]*subscriber),
 	}
+}
+
+// DroppedCount returns the total number of events dropped across all slow subscribers since bus creation.
+func (b *Bus) DroppedCount() uint64 {
+	if b == nil {
+		return 0
+	}
+	return b.totalDropped.Load()
 }
 
 // SetMaxLogBytes configures the per-workspace JSONL rotation size threshold in bytes.
@@ -162,7 +323,9 @@ func (b *Bus) Publish(ev Event) Event {
 
 	// Non-blocking broadcast to live subscribers
 	for _, s := range subs {
-		s.send(ev)
+		if s.send(ev) {
+			b.totalDropped.Add(1)
+		}
 	}
 
 	return ev
@@ -171,6 +334,13 @@ func (b *Bus) Publish(ev Event) Event {
 // Subscribe returns a read-only event channel and an unsubscribe function.
 // If workspaceID is empty, events from all workspaces are delivered.
 func (b *Bus) Subscribe(workspaceID string) (<-chan Event, func()) {
+	h := b.SubscribeWithStats(workspaceID)
+	return h.Events, h.Close
+}
+
+// SubscribeWithStats returns a SubHandle providing the live event channel, idempotent Close,
+// and per-subscriber DroppedCount tracking for reliable SSE/WebSocket backpressure reporting.
+func (b *Bus) SubscribeWithStats(workspaceID string) *SubHandle {
 	sub := &subscriber{
 		id:          newEventID(),
 		workspaceID: workspaceID,
@@ -191,7 +361,11 @@ func (b *Bus) Subscribe(workspaceID string) (<-chan Event, func()) {
 			existing.close()
 		}
 	}
-	return sub.ch, unsub
+	return &SubHandle{
+		Events: sub.ch,
+		sub:    sub,
+		unsub:  unsub,
+	}
 }
 
 // History returns up to limit recent events sorted by Timestamp ascending.
@@ -229,6 +403,92 @@ func (b *Bus) History(workspaceID string, limit int) []Event {
 
 	disk := b.readJSONL(workspaceID, limit)
 	return mergeUniqueEvents(disk, mem, limit)
+}
+
+// HistorySince returns buffered events for workspaceID (or all workspaces when workspaceID is empty)
+// strictly after sinceID, capped to the most recent limit events.
+// When sinceID is empty or not found in memory or persisted JSONL logs, the last limit events are returned.
+func (b *Bus) HistorySince(workspaceID, sinceID string, limit int) []Event {
+	if limit <= 0 {
+		limit = 200
+	}
+	wsID := strings.TrimSpace(workspaceID)
+	sinceID = strings.TrimSpace(sinceID)
+	if sinceID == "" {
+		res := b.History(wsID, limit)
+		if res == nil {
+			return []Event{}
+		}
+		return res
+	}
+
+	b.mu.RLock()
+	var mem []Event
+	if wsID == "" {
+		for _, evs := range b.history {
+			mem = append(mem, evs...)
+		}
+	} else {
+		mem = append([]Event(nil), b.history[wsID]...)
+	}
+	maxHist := b.maxHistory
+	b.mu.RUnlock()
+
+	if wsID == "" || !isMonotonicTimestamps(mem) {
+		sortEventsAscending(mem)
+	}
+	if after, found := sliceEventsAfterID(mem, sinceID, limit); found {
+		return after
+	}
+
+	readWindow := max(maxHist*2, limit*2)
+	if readWindow < 1000 {
+		readWindow = 1000
+	}
+	var disk []Event
+	if wsID == "" {
+		disk = b.readAllDiskJSONL(readWindow)
+	} else {
+		disk = b.readJSONL(wsID, readWindow)
+	}
+	merged := mergeUniqueEvents(disk, mem, len(disk)+len(mem)+1)
+	if after, found := sliceEventsAfterID(merged, sinceID, limit); found {
+		return after
+	}
+
+	if len(merged) > limit {
+		out := make([]Event, limit)
+		copy(out, merged[len(merged)-limit:])
+		return out
+	}
+	if merged == nil {
+		return []Event{}
+	}
+	return merged
+}
+
+func sliceEventsAfterID(evs []Event, sinceID string, limit int) ([]Event, bool) {
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].ID == sinceID {
+			after := evs[i+1:]
+			if len(after) > limit {
+				after = after[len(after)-limit:]
+			}
+			out := make([]Event, len(after))
+			copy(out, after)
+			return out, true
+		}
+	}
+	return nil, false
+}
+
+func isMonotonicTimestamps(evs []Event) bool {
+	for i := 1; i < len(evs); i++ {
+		if evs[i].Timestamp.Before(evs[i-1].Timestamp) {
+			return false
+		}
+	}
+	return true
 }
 
 // LogFilePath returns the JSONL log file path for a workspace.

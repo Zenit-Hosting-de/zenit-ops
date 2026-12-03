@@ -6,15 +6,31 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitforge"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/worktree"
 )
 
-// ReviewRun inspects git diffs across all repos/worktrees touched by a pipeline run.
+var prNumberURLRe = regexp.MustCompile(`/(?:pull|pulls|merge_requests)/([0-9]+)(?:[/?#]|$)`)
+
+// ReviewRun inspects git diffs across all repos/worktrees touched by a pipeline run in parallel.
 func (e *Engine) ReviewRun(ctx context.Context, workspaceID, runID string) (*PipelineReview, error) {
+	return e.ReviewRunWithOptions(ctx, workspaceID, runID, false, "")
+}
+
+// ReviewRunWithOptions inspects git diffs across non-hub layers of a pipeline run in parallel.
+// When statOnly is true, full unified diff bodies are omitted for faster overview responses.
+// When layerFilter is non-empty, only the matching layer ID is inspected.
+func (e *Engine) ReviewRunWithOptions(ctx context.Context, workspaceID, runID string, statOnly bool, layerFilter string) (*PipelineReview, error) {
 	e.mu.RLock()
 	rt, ok := e.runs[runID]
 	if !ok || rt.run.WorkspaceID != workspaceID {
@@ -24,13 +40,19 @@ func (e *Engine) ReviewRun(ctx context.Context, workspaceID, runID string) (*Pip
 	snap := cloneRun(rt.run)
 	e.mu.RUnlock()
 
+	filterID := strings.TrimSpace(layerFilter)
 	review := &PipelineReview{
 		RunID:       snap.ID,
 		WorkspaceID: snap.WorkspaceID,
 		Ticket:      snap.Ticket,
-		Layers:      make([]gitops.LayerReviewDiff, 0, len(snap.LayerOrder)),
+		Layers:      []gitops.LayerReviewDiff{},
 	}
 
+	type reviewTarget struct {
+		le        *LayerExecution
+		targetDir string
+	}
+	targets := make([]reviewTarget, 0, len(snap.LayerOrder))
 	for _, id := range snap.LayerOrder {
 		le := snap.Layers[id]
 		if le == nil {
@@ -39,32 +61,277 @@ func (e *Engine) ReviewRun(ctx context.Context, workspaceID, runID string) (*Pip
 		if isReadOnlyOrchestrator(le.Role, le.Access) {
 			continue
 		}
+		if filterID != "" && le.LayerID != filterID && id != filterID {
+			continue
+		}
 		targetDir := le.WorkDir
 		if targetDir == "" {
 			targetDir = le.RepoPath
 		}
-		diff := gitops.InspectReviewDiff(ctx, targetDir, le.BaseBranch)
-		diff.LayerID = le.LayerID
-		diff.LayerName = le.LayerName
-		diff.Role = le.Role
-		diff.RepoPath = le.RepoPath
-		diff.UsingWorktree = le.UsingWorktree
-		diff.PRURL = le.PRURL
-		if diff.Branch == "" {
-			diff.Branch = le.Branch
-		}
+		targets = append(targets, reviewTarget{le: le, targetDir: targetDir})
+	}
+
+	if len(targets) == 0 {
+		return review, nil
+	}
+
+	diffs := make([]gitops.LayerReviewDiff, len(targets))
+	var wg sync.WaitGroup
+	wg.Add(len(targets))
+	for i, t := range targets {
+		i, t := i, t
+		go func() {
+			defer wg.Done()
+			var diff gitops.LayerReviewDiff
+			if statOnly {
+				diff = inspectReviewDiffStatOnly(ctx, t.targetDir, t.le.BaseBranch)
+			} else {
+				diff = gitops.InspectReviewDiff(ctx, t.targetDir, t.le.BaseBranch)
+			}
+			diff.LayerID = t.le.LayerID
+			diff.LayerName = t.le.LayerName
+			diff.Role = t.le.Role
+			diff.RepoPath = t.le.RepoPath
+			diff.UsingWorktree = t.le.UsingWorktree
+			diff.PRURL = t.le.PRURL
+			if diff.Branch == "" {
+				diff.Branch = t.le.Branch
+			}
+			diffs[i] = diff
+		}()
+	}
+	wg.Wait()
+
+	for _, diff := range diffs {
 		if diff.HasChanges {
 			review.ChangedRepos++
 		}
-		review.Layers = append(review.Layers, diff)
 	}
-
+	review.Layers = diffs
 	return review, nil
 }
 
-// CreateLinkedPRs pushes branches and creates cross-referenced GitHub Pull Requests across all
-// changed repos in a pipeline run, ordered so upstream dependencies (e.g. zenit-ui, backend)
+func inspectReviewDiffStatOnly(ctx context.Context, workDir, baseBranch string) gitops.LayerReviewDiff {
+	out := gitops.LayerReviewDiff{
+		WorkDir:      workDir,
+		BaseBranch:   strings.TrimSpace(baseBranch),
+		ChangedFiles: []gitops.FileChange{},
+	}
+	if out.BaseBranch != "" && (strings.HasPrefix(out.BaseBranch, "-") || strings.ContainsAny(out.BaseBranch, " \t\r\n\x00")) {
+		out.Error = fmt.Sprintf("ungültiger Base-Branch: %q", baseBranch)
+		return out
+	}
+
+	st := gitops.Status(ctx, workDir)
+	if !st.IsGitRepo {
+		out.Error = "Kein Git-Repository"
+		return out
+	}
+	out.Branch = st.Branch
+
+	seen := make(map[string]bool)
+	for _, f := range st.ChangedFiles {
+		if !seen[f.Path] {
+			seen[f.Path] = true
+			out.ChangedFiles = append(out.ChangedFiles, f)
+		}
+	}
+
+	compareRef := ""
+	if out.BaseBranch != "" && out.BaseBranch != out.Branch {
+		if cntOut, err := gitCmd(ctx, workDir, "rev-list", "--count", out.BaseBranch+"..HEAD", "--").Output(); err == nil {
+			var n int
+			_, _ = fmt.Sscanf(strings.TrimSpace(string(cntOut)), "%d", &n)
+			out.CommitCount = n
+		}
+		if out.CommitCount > 0 {
+			compareRef = out.BaseBranch
+			if nameStatus, err := gitCmd(ctx, workDir, "diff", "--name-status", out.BaseBranch+"...HEAD", "--").Output(); err == nil {
+				for _, line := range strings.Split(strings.TrimSpace(string(nameStatus)), "\n") {
+					fields := strings.Split(line, "\t")
+					if len(fields) < 2 {
+						continue
+					}
+					statusCode := strings.TrimSpace(fields[0])
+					filePath := strings.TrimSpace(fields[len(fields)-1])
+					oldPath := ""
+					if len(fields) >= 3 {
+						oldPath = strings.TrimSpace(fields[1])
+					}
+					if filePath != "" && !seen[filePath] {
+						seen[filePath] = true
+						out.ChangedFiles = append(out.ChangedFiles, gitops.FileChange{
+							Status:  statusCode,
+							Path:    filePath,
+							OldPath: oldPath,
+						})
+					}
+				}
+			}
+		}
+	}
+
+	diffTarget := "HEAD"
+	if compareRef != "" {
+		diffTarget = compareRef
+	}
+	if statOut, err := gitCmd(ctx, workDir, "diff", "--stat", diffTarget, "--").Output(); err == nil {
+		out.DiffStat = strings.TrimSpace(string(statOut))
+	}
+
+	out.HasChanges = len(out.ChangedFiles) > 0 || out.CommitCount > 0 || out.DiffStat != ""
+	return out
+}
+
+// MergeRunWorktrees merges all changed non-hub layer feature branches locally into their main
+// repositories using internal/worktree.MergeIntoMain, auto-committing any uncommitted worktree edits
+// first and optionally cleaning up merged worktrees and branches.
+func (e *Engine) MergeRunWorktrees(ctx context.Context, ws config.Workspace, runID, strategy string, cleanupAfterMerge bool) ([]PipelineMergeLayerResult, error) {
+	strat := strings.ToLower(strings.TrimSpace(strategy))
+	if strat == "" {
+		strat = "no-ff"
+	}
+	switch strat {
+	case "no-ff", "squash", "ff-only":
+	default:
+		return nil, fmt.Errorf("ungültige Merge-Strategie %q (erlaubt: no-ff, squash, ff-only)", strategy)
+	}
+
+	e.mu.RLock()
+	rt, ok := e.runs[runID]
+	if !ok || rt == nil || rt.run == nil || rt.run.WorkspaceID != ws.ID {
+		e.mu.RUnlock()
+		return nil, errors.New("pipeline run not found")
+	}
+	if rt.activeCount > 0 {
+		e.mu.RUnlock()
+		return nil, errors.New("cannot merge worktrees while layers are still running")
+	}
+	snap := cloneRun(rt.run)
+	e.mu.RUnlock()
+
+	review, err := e.ReviewRunWithOptions(ctx, ws.ID, runID, true, "")
+	if err != nil {
+		return nil, err
+	}
+
+	shortTicket := truncateRunes(strings.TrimSpace(snap.Ticket), 72, "...")
+	results := make([]PipelineMergeLayerResult, 0, len(review.Layers))
+	mergedCount := 0
+
+	for _, lr := range review.Layers {
+		le := snap.Layers[lr.LayerID]
+		res := PipelineMergeLayerResult{
+			LayerID:      lr.LayerID,
+			LayerName:    lr.LayerName,
+			RepoPath:     lr.RepoPath,
+			SourceBranch: lr.Branch,
+			Strategy:     strat,
+		}
+
+		if !lr.HasChanges {
+			res.Skipped = true
+			res.Message = "Keine Änderungen vorhanden"
+			results = append(results, res)
+			continue
+		}
+		if strings.TrimSpace(lr.RepoPath) == "" || strings.TrimSpace(lr.Branch) == "" {
+			res.Error = "Repository-Pfad oder Quell-Branch fehlt"
+			results = append(results, res)
+			continue
+		}
+
+		// Commit uncommitted changes in the worktree so worktree.MergeIntoMain merges the complete work,
+		// excluding Zenit's ephemeral state/done_*.md and untracked .zenit-graph cache files.
+		workDir := strings.TrimSpace(lr.WorkDir)
+		if workDir == "" {
+			workDir = lr.RepoPath
+		}
+		forceDirtySource := false
+		if st := gitops.Status(ctx, workDir); st.IsGitRepo && !st.Clean {
+			commitMsg := fmt.Sprintf("feat(%s): %s", lr.LayerID, shortTicket)
+			if addOut, addErr := gitCmd(ctx, workDir, "add", "-A").CombinedOutput(); addErr != nil {
+				res.Error = fmt.Sprintf("git add fehlgeschlagen: %s", strings.TrimSpace(string(addOut)))
+				results = append(results, res)
+				continue
+			}
+			_ = gitCmd(ctx, workDir, "reset", "HEAD", "--", "state/done_*.md", ".zenit-graph").Run()
+			if cOut, cErr := gitCmd(ctx, workDir, "commit", "-m", commitMsg).CombinedOutput(); cErr != nil {
+				if !strings.Contains(strings.ToLower(string(cOut)), "nothing to commit") {
+					res.Error = fmt.Sprintf("git commit fehlgeschlagen: %s", strings.TrimSpace(string(cOut)))
+					results = append(results, res)
+					continue
+				}
+			}
+			if postSt := gitops.Status(ctx, workDir); postSt.IsGitRepo && !postSt.Clean && onlyEphemeralPipelineFilesDirty(postSt.ChangedFiles) {
+				forceDirtySource = true
+			}
+		}
+
+		// Unlink auto-linked dependency symlinks before worktree removal on cleanupAfterMerge.
+		if cleanupAfterMerge && le != nil && le.UsingWorktree && le.WorktreeRoot != "" {
+			for _, rel := range []string{"node_modules", filepath.Join("frontend", "node_modules"), filepath.Join("web", "node_modules")} {
+				dst := filepath.Join(le.WorktreeRoot, rel)
+				if info, lErr := os.Lstat(dst); lErr == nil && info.Mode()&os.ModeSymlink != 0 {
+					_ = os.Remove(dst)
+				}
+			}
+		}
+
+		mergeCommitMsg := fmt.Sprintf("Merge pipeline %s (%s): %s", runID, lr.LayerID, shortTicket)
+		mRes, mErr := worktree.MergeIntoMain(ctx, lr.RepoPath, lr.Branch, worktree.MergeOptions{
+			Strategy:         strat,
+			ForceDirtySource: forceDirtySource,
+			DeleteAfterMerge: cleanupAfterMerge,
+			DeleteBranch:     cleanupAfterMerge,
+			CommitMessage:    mergeCommitMsg,
+		})
+		res.TargetBranch = mRes.TargetBranch
+		res.Merged = mRes.Merged
+		res.CommitSHA = mRes.CommitSHA
+		res.WorktreeDeleted = mRes.WorktreeDeleted
+		res.BranchDeleted = mRes.BranchDeleted
+		res.Message = mRes.Message
+		if mErr != nil {
+			res.Error = mErr.Error()
+		}
+		if mRes.Merged {
+			mergedCount++
+		}
+		if mRes.WorktreeDeleted {
+			e.mu.Lock()
+			if curRT, exists := e.runs[runID]; exists {
+				if curLE := curRT.run.Layers[lr.LayerID]; curLE != nil {
+					curLE.UsingWorktree = false
+					curLE.WorktreeRoot = ""
+					curLE.WorkDir = curLE.RepoPath
+				}
+				e.persistRunLocked(curRT)
+			}
+			e.mu.Unlock()
+		}
+		results = append(results, res)
+	}
+
+	if e.bus != nil {
+		e.bus.Publish(bus.Event{
+			WorkspaceID: ws.ID,
+			Provider:    "pipeline",
+			AgentName:   "master",
+			RunID:       runID,
+			Type:        bus.EventHandoff,
+			Message:     fmt.Sprintf("Lokaler Multi-Repo Merge abgeschlossen (%d/%d Ebenen gemergt, Strategie: %s)", mergedCount, len(results), strat),
+			Data:        map[string]any{"pipelineRunId": runID, "mergeResults": results, "strategy": strat},
+		})
+	}
+
+	return results, nil
+}
+
+// CreateLinkedPRs pushes branches and creates cross-referenced GitHub/GitLab Pull/Merge Requests
+// across all changed repos in a pipeline run, ordered so upstream dependencies (e.g. zenit-ui, backend)
 // are opened first and linked from downstream PRs (frontend, daemon, workers).
+// When req.DryRun is true, it returns planned PR preview metadata without pushing or creating any PRs.
 func (e *Engine) CreateLinkedPRs(ctx context.Context, workspaceID, runID string, req CreatePRsRequest) (*LinkedPRsResult, error) {
 	review, err := e.ReviewRun(ctx, workspaceID, runID)
 	if err != nil {
@@ -79,9 +346,12 @@ func (e *Engine) CreateLinkedPRs(ctx context.Context, workspaceID, runID string,
 	}
 	snap := cloneRun(rt.run)
 	prFn := e.prCreator
+	customPRCreator := e.customPRCreator
+	forgeSvc := e.forgeSvc
+	backlinker := e.prBacklinker
 	e.mu.RUnlock()
 
-	if prFn == nil {
+	if !req.DryRun && prFn == nil {
 		return nil, errors.New("PR creator not configured")
 	}
 
@@ -124,12 +394,34 @@ func (e *Engine) CreateLinkedPRs(ctx context.Context, workspaceID, runID string,
 
 	out := &LinkedPRsResult{
 		RunID:   runID,
+		DryRun:  req.DryRun,
 		Results: make([]gitops.PRResult, 0, len(ordered)),
 	}
+	if req.DryRun {
+		out.Preview = make([]PRPreviewItem, 0, len(ordered))
+	}
+
+	type createdPREntry struct {
+		layerID   string
+		layerName string
+		workDir   string
+		url       string
+	}
+	var createdEntries []createdPREntry
 	createdURLs := make(map[string]string)
 
 	shortTicket := truncateRunes(strings.TrimSpace(snap.Ticket), 72, "...")
 	prefix := strings.TrimSpace(req.TitlePrefix)
+
+	// Precompute planned changed layer titles for dry-run cross-link preview.
+	var plannedChanged []string
+	if req.DryRun {
+		for _, lr := range ordered {
+			if lr.HasChanges {
+				plannedChanged = append(plannedChanged, lr.LayerID)
+			}
+		}
+	}
 
 	for _, lr := range ordered {
 		if !lr.HasChanges {
@@ -159,10 +451,17 @@ func (e *Engine) CreateLinkedPRs(ctx context.Context, workspaceID, runID string,
 		if le != nil && le.HookStatus != "" {
 			fmt.Fprintf(&body, "- **postHook:** `%s`\n", le.HookStatus)
 		}
-		if len(createdURLs) > 0 {
+		if req.DryRun && len(plannedChanged) > 1 {
+			body.WriteString("\n### Geplante verknüpfte PRs\n")
+			for _, otherID := range plannedChanged {
+				if otherID != lr.LayerID {
+					fmt.Fprintf(&body, "- `%s`: *(wird beim Live-Lauf verknüpft)*\n", otherID)
+				}
+			}
+		} else if len(createdEntries) > 0 {
 			body.WriteString("\n### Verknüpfte Upstream-PRs\n")
-			for upID, upURL := range createdURLs {
-				fmt.Fprintf(&body, "- `%s`: %s\n", upID, upURL)
+			for _, entry := range createdEntries {
+				fmt.Fprintf(&body, "- `%s`: %s\n", entry.layerID, entry.url)
 			}
 		}
 		if lr.DiffStat != "" {
@@ -170,6 +469,39 @@ func (e *Engine) CreateLinkedPRs(ctx context.Context, workspaceID, runID string,
 		}
 
 		commitMsg := fmt.Sprintf("feat(%s): %s", lr.LayerID, shortTicket)
+
+		if req.DryRun {
+			changedFiles := make([]string, 0, len(lr.ChangedFiles))
+			for _, f := range lr.ChangedFiles {
+				changedFiles = append(changedFiles, fmt.Sprintf("[%s] %s", f.Status, f.Path))
+			}
+			out.Preview = append(out.Preview, PRPreviewItem{
+				LayerID:      lr.LayerID,
+				LayerName:    lr.LayerName,
+				Role:         lr.Role,
+				RepoPath:     lr.RepoPath,
+				Branch:       lr.Branch,
+				BaseBranch:   lr.BaseBranch,
+				Title:        title,
+				Body:         body.String(),
+				CommitMsg:    commitMsg,
+				Draft:        req.Draft,
+				ChangedFiles: changedFiles,
+				CommitCount:  lr.CommitCount,
+				DiffStat:     lr.DiffStat,
+			})
+			out.Results = append(out.Results, gitops.PRResult{
+				LayerID:  lr.LayerID,
+				RepoPath: lr.RepoPath,
+				Branch:   lr.Branch,
+				Title:    title,
+				Created:  false,
+				Skipped:  false,
+				Message:  "Dry-Run Vorschau (kein Push / kein PR erstellt)",
+			})
+			continue
+		}
+
 		prRes, prErr := prFn(ctx, lr.WorkDir, lr.Branch, title, body.String(), commitMsg, req.Draft)
 		prRes.LayerID = lr.LayerID
 		if prErr != nil && prRes.Error == "" {
@@ -177,6 +509,12 @@ func (e *Engine) CreateLinkedPRs(ctx context.Context, workspaceID, runID string,
 		}
 		if prRes.URL != "" {
 			createdURLs[lr.LayerID] = prRes.URL
+			createdEntries = append(createdEntries, createdPREntry{
+				layerID:   lr.LayerID,
+				layerName: lr.LayerName,
+				workDir:   lr.WorkDir,
+				url:       prRes.URL,
+			})
 			e.mu.Lock()
 			if curRT, exists := e.runs[runID]; exists {
 				if curLE, ok := curRT.run.Layers[lr.LayerID]; ok {
@@ -189,10 +527,29 @@ func (e *Engine) CreateLinkedPRs(ctx context.Context, workspaceID, runID string,
 		out.Results = append(out.Results, prRes)
 	}
 
+	if req.DryRun {
+		return out, nil
+	}
+
+	// Best-effort non-fatal back-link pass: add downstream PR links onto earlier upstream PRs.
+	if len(createdEntries) > 1 {
+		var linkComment strings.Builder
+		fmt.Fprintf(&linkComment, "### Verknüpfte Multi-Repo PRs (Zenit Ops Pipeline `%s`)\n", runID)
+		for _, entry := range createdEntries {
+			fmt.Fprintf(&linkComment, "- **%s** (`%s`): %s\n", entry.layerName, entry.layerID, entry.url)
+		}
+		commentBody := linkComment.String()
+
+		// Comment on all upstream PRs created before the final PR so every PR has the complete cross-link set.
+		for _, entry := range createdEntries[:len(createdEntries)-1] {
+			_ = postPRBacklinkBestEffort(ctx, entry.workDir, entry.url, commentBody, backlinker, forgeSvc, customPRCreator)
+		}
+	}
+
 	e.mu.RLock()
 	var updatedSnap *PipelineRun
 	if curRT, exists := e.runs[runID]; exists {
-		updatedSnap = cloneRun(curRT.run)
+		updatedSnap = snapshotRunLocked(curRT)
 	}
 	e.mu.RUnlock()
 
@@ -201,6 +558,7 @@ func (e *Engine) CreateLinkedPRs(ctx context.Context, workspaceID, runID string,
 			WorkspaceID: workspaceID,
 			Provider:    "pipeline",
 			AgentName:   "master",
+			RunID:       runID,
 			Type:        bus.EventHandoff,
 			Message:     fmt.Sprintf("Cross-Repo PR-Erstellung abgeschlossen (%d PRs verknüpft)", len(createdURLs)),
 			Data:        map[string]any{"pipelineRun": updatedSnap, "prResults": out.Results},
@@ -211,6 +569,81 @@ func (e *Engine) CreateLinkedPRs(ctx context.Context, workspaceID, runID string,
 	}
 
 	return out, nil
+}
+
+func postPRBacklinkBestEffort(
+	ctx context.Context,
+	workDir, prURL, commentBody string,
+	backlinker PRBacklinker,
+	forgeSvc *gitforge.Service,
+	customPRCreator bool,
+) error {
+	if strings.TrimSpace(prURL) == "" || strings.TrimSpace(commentBody) == "" {
+		return nil
+	}
+	if backlinker != nil {
+		return backlinker(ctx, workDir, prURL, commentBody)
+	}
+	if forgeSvc != nil {
+		num, ok := parsePRNumberFromURL(prURL)
+		if !ok {
+			return nil
+		}
+		client, detected, err := forgeSvc.ResolveClient(ctx, workDir, "", "")
+		if err != nil || client == nil || strings.TrimSpace(detected.FullPath) == "" {
+			return nil
+		}
+		commentCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		return client.CommentPullRequest(commentCtx, detected.FullPath, num, commentBody)
+	}
+	if customPRCreator {
+		return nil
+	}
+	if _, err := exec.LookPath("gh"); err != nil {
+		return nil
+	}
+	if !strings.Contains(strings.ToLower(prURL), "/pull/") {
+		return nil
+	}
+	ghCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ghCtx, "gh", "pr", "comment", prURL, "--body", commentBody)
+	if workDir != "" {
+		cmd.Dir = workDir
+	}
+	cmd.Stdin = strings.NewReader("")
+	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GIT_TERMINAL_PROMPT=0", "NO_COLOR=1")
+	return cmd.Run()
+}
+
+func parsePRNumberFromURL(rawURL string) (int, bool) {
+	m := prNumberURLRe.FindStringSubmatch(strings.TrimSpace(rawURL))
+	if len(m) != 2 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+func onlyEphemeralPipelineFilesDirty(files []gitops.FileChange) bool {
+	if len(files) == 0 {
+		return true
+	}
+	for _, f := range files {
+		p := filepath.ToSlash(strings.TrimSpace(f.Path))
+		if p == ".zenit-graph" || strings.HasPrefix(p, ".zenit-graph/") {
+			continue
+		}
+		if strings.HasPrefix(p, "state/done_") && strings.HasSuffix(p, ".md") {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // CleanupWorktrees removes all isolated git worktrees created for a pipeline run.

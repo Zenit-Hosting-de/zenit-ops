@@ -2,8 +2,11 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -33,9 +36,90 @@ func appendLayerOutputTailLocked(rt *runRuntime, layerID, msg string) {
 	rt.outputTail[layerID] = tail
 }
 
+// GetWorkspaceRun returns a thread-safe snapshot of a single pipeline run scoped to wsID.
+func (e *Engine) GetWorkspaceRun(wsID, runID string) (*PipelineRun, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	rt, ok := e.runs[runID]
+	if !ok || rt == nil || rt.run == nil || rt.run.WorkspaceID != wsID {
+		return nil, errors.New("pipeline run not found")
+	}
+	return snapshotRunLocked(rt), nil
+}
+
+// ReadRunArtifacts reads persisted blackboard JSON files (plan.json, synthesis.json, artifacts/*.json)
+// from <dataDir>/pipelines/runs/<runId>/ for a run belonging to wsID.
+func (e *Engine) ReadRunArtifacts(wsID, runID string) (map[string]any, error) {
+	e.mu.RLock()
+	rt, ok := e.runs[runID]
+	if !ok || rt == nil || rt.run == nil || rt.run.WorkspaceID != wsID {
+		e.mu.RUnlock()
+		return nil, errors.New("pipeline run not found")
+	}
+	dataDir := ""
+	if e.store != nil {
+		dataDir = e.store.DataDir()
+	}
+	e.mu.RUnlock()
+
+	artifacts := make(map[string]any)
+	out := map[string]any{
+		"runId":       runID,
+		"workspaceId": wsID,
+		"artifacts":   artifacts,
+	}
+	if strings.TrimSpace(dataDir) == "" {
+		return out, nil
+	}
+
+	safeRunID := sanitizeFileToken(runID)
+	if safeRunID == "" {
+		return out, nil
+	}
+	runDir := filepath.Join(dataDir, "pipelines", "runs", safeRunID)
+
+	if raw, err := os.ReadFile(filepath.Join(runDir, "plan.json")); err == nil {
+		var plan any
+		if json.Unmarshal(raw, &plan) == nil {
+			out["plan"] = plan
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(runDir, "synthesis.json")); err == nil {
+		var synthesis any
+		if json.Unmarshal(raw, &synthesis) == nil {
+			out["synthesis"] = synthesis
+		}
+	}
+
+	artDir := filepath.Join(runDir, "artifacts")
+	if entries, err := os.ReadDir(artDir); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			if !strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".tmp") {
+				continue
+			}
+			raw, readErr := os.ReadFile(filepath.Join(artDir, name))
+			if readErr != nil {
+				continue
+			}
+			var decoded any
+			if json.Unmarshal(raw, &decoded) != nil {
+				continue
+			}
+			key := strings.TrimSuffix(name, ".json")
+			artifacts[key] = decoded
+		}
+	}
+
+	return out, nil
+}
+
 // GetLiveSnapshot returns a rich live observability snapshot for a pipeline run,
-// combining in-memory telemetry, live worktree git status/commits, output tail,
-// and recent EventBus events scoped to runID.
+// combining in-memory telemetry, parallel live worktree git status/commits, output tail,
+// and recent non-metric EventBus events scoped to runID.
 func (e *Engine) GetLiveSnapshot(workspaceID, runID string) (*PipelineLiveSnapshot, error) {
 	e.mu.RLock()
 	rt, ok := e.runs[runID]
@@ -45,11 +129,16 @@ func (e *Engine) GetLiveSnapshot(workspaceID, runID string) (*PipelineLiveSnapsh
 	}
 
 	now := time.Now().UTC()
+	cs := SummarizeRunModels(rt.run)
 	snap := &PipelineLiveSnapshot{
 		RunID:        rt.run.ID,
 		WorkspaceID:  rt.run.WorkspaceID,
 		Status:       rt.run.Status,
 		RunCostUSD:   rt.runCostUSD,
+		TotalTokens:  computeRunTotalTokensLocked(rt.run),
+		DurationSec:  computeRunDurationSec(rt.run, now),
+		CostSummary:  &cs,
+		HubView:      buildSteuererHubViewLocked(rt),
 		UpdatedAt:    now,
 		Layers:       make([]LiveLayerSnapshot, 0, len(rt.run.LayerOrder)),
 		RecentEvents: []bus.Event{},
@@ -108,6 +197,13 @@ func (e *Engine) GetLiveSnapshot(workspaceID, runID string) (*PipelineLiveSnapsh
 			ToolCallCount:   le.ToolCallCount,
 			LastActivityAt:  le.LastActivityAt,
 			LastActivityMsg: le.LastActivityMsg,
+			InputTokens:     le.InputTokens,
+			OutputTokens:    le.OutputTokens,
+			CacheTokens:     le.CacheTokens,
+			TotalTokens:     le.TotalTokens,
+			CostUSD:         le.CostUSD,
+			CurrentPhase:    le.CurrentPhase,
+			HookRuntimeSec:  le.HookRuntimeSec,
 			ChangedFiles:    []LiveFileChange{},
 			RecentCommits:   []string{},
 			OutputTail:      tailCopy,
@@ -123,22 +219,34 @@ func (e *Engine) GetLiveSnapshot(workspaceID, runID string) (*PipelineLiveSnapsh
 	}
 	e.mu.RUnlock()
 
-	// Probe live git status + recent commits outside engine lock
-	for _, pt := range probes {
-		files, commits := probeLiveWorktreeGit(pt.workDir)
-		if len(files) > 0 {
-			snap.Layers[pt.idx].ChangedFiles = files
+	// Probe live git status + recent commits in parallel outside engine lock
+	if len(probes) > 0 {
+		var wg sync.WaitGroup
+		wg.Add(len(probes))
+		for _, pt := range probes {
+			pt := pt
+			go func() {
+				defer wg.Done()
+				files, commits := probeLiveWorktreeGit(pt.workDir)
+				if len(files) > 0 {
+					snap.Layers[pt.idx].ChangedFiles = files
+				}
+				if len(commits) > 0 {
+					snap.Layers[pt.idx].RecentCommits = commits
+				}
+			}()
 		}
-		if len(commits) > 0 {
-			snap.Layers[pt.idx].RecentCommits = commits
-		}
+		wg.Wait()
 	}
 
-	// Collect recent EventBus events scoped to this pipeline run
+	// Collect recent EventBus events scoped to this pipeline run (excluding 5s metric heartbeats)
 	if e.bus != nil {
 		hist := e.bus.History(workspaceID, 300)
 		filtered := make([]bus.Event, 0, 80)
 		for _, ev := range hist {
+			if ev.Type == bus.EventMetric {
+				continue
+			}
 			if eventMatchesPipelineRun(ev, runID) {
 				filtered = append(filtered, ev)
 			}

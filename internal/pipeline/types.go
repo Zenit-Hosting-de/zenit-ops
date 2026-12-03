@@ -207,12 +207,55 @@ type LayerExecution struct {
 	EventCount           int                `json:"eventCount,omitempty"`
 	ToolCallCount        int                `json:"toolCallCount,omitempty"`
 	LiveChangedFiles     []string           `json:"liveChangedFiles,omitempty"`
+	InputTokens          int64              `json:"inputTokens,omitempty"`
+	OutputTokens         int64              `json:"outputTokens,omitempty"`
+	CacheTokens          int64              `json:"cacheTokens,omitempty"`
+	TotalTokens          int64              `json:"totalTokens,omitempty"`
+	CostUSD              float64            `json:"costUsd,omitempty"`
+	CurrentPhase         string             `json:"currentPhase,omitempty"`
+	HookRuntimeSec       float64            `json:"hookRuntimeSec,omitempty"`
+	LayerOnly            bool               `json:"layerOnly,omitempty"`
 }
 
 // LiveFileChange describes a modified/untracked file currently present in a layer's worktree.
 type LiveFileChange struct {
 	Status string `json:"status"`
 	Path   string `json:"path"`
+}
+
+// SteuererHubNode describes a single node (hub or spoke) in the Steuerer Hub-and-Spoke topology.
+type SteuererHubNode struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Role          string `json:"role"`
+	Status        string `json:"status"`
+	Access        string `json:"access,omitempty"`
+	SkippedReason string `json:"skippedReason,omitempty"`
+}
+
+// SteuererHubEdge describes a directed communication or dispatch edge in the Steuerer Hub topology.
+type SteuererHubEdge struct {
+	From   string `json:"from"`
+	To     string `json:"to"`
+	Kind   string `json:"kind"` // "dispatch" | "direct" | "mediation"
+	Status string `json:"status,omitempty"`
+}
+
+// QueuedMediation describes a spoke upstream request currently waiting in the mediation queue.
+type QueuedMediation struct {
+	FromLayerID   string `json:"fromLayerId"`
+	TargetLayerID string `json:"targetLayerId"`
+	Request       string `json:"request"`
+}
+
+// SteuererHubView provides a structured, UI-ready Hub-and-Spoke topology snapshot for orchestrator runs.
+type SteuererHubView struct {
+	HubLayerID       string            `json:"hubLayerId"`
+	PlanRationale    string            `json:"planRationale,omitempty"`
+	ParseWarning     string            `json:"parseWarning,omitempty"`
+	Nodes            []SteuererHubNode `json:"nodes"`
+	Edges            []SteuererHubEdge `json:"edges"`
+	QueuedMediations []QueuedMediation `json:"queuedMediations,omitempty"`
 }
 
 // LiveLayerSnapshot aggregates live runtime metrics, worktree files, commits, and output tail for one layer.
@@ -232,6 +275,13 @@ type LiveLayerSnapshot struct {
 	ToolCallCount   int              `json:"toolCallCount"`
 	LastActivityAt  time.Time        `json:"lastActivityAt,omitempty"`
 	LastActivityMsg string           `json:"lastActivityMsg,omitempty"`
+	InputTokens     int64            `json:"inputTokens,omitempty"`
+	OutputTokens    int64            `json:"outputTokens,omitempty"`
+	CacheTokens     int64            `json:"cacheTokens,omitempty"`
+	TotalTokens     int64            `json:"totalTokens,omitempty"`
+	CostUSD         float64          `json:"costUsd,omitempty"`
+	CurrentPhase    string           `json:"currentPhase,omitempty"`
+	HookRuntimeSec  float64          `json:"hookRuntimeSec,omitempty"`
 	ChangedFiles    []LiveFileChange `json:"changedFiles"`
 	RecentCommits   []string         `json:"recentCommits"`
 	OutputTail      []string         `json:"outputTail"`
@@ -243,6 +293,10 @@ type PipelineLiveSnapshot struct {
 	WorkspaceID  string              `json:"workspaceId"`
 	Status       RunStatus           `json:"status"`
 	RunCostUSD   float64             `json:"runCostUsd"`
+	TotalTokens  int64               `json:"totalTokens,omitempty"`
+	DurationSec  float64             `json:"durationSec,omitempty"`
+	CostSummary  *RunCostSummary     `json:"costSummary,omitempty"`
+	HubView      *SteuererHubView    `json:"hubView,omitempty"`
 	UpdatedAt    time.Time           `json:"updatedAt"`
 	Layers       []LiveLayerSnapshot `json:"layers"`
 	RecentEvents []bus.Event         `json:"recentEvents"`
@@ -255,46 +309,56 @@ type resumeFrame struct {
 	Request       string `json:"request"`
 }
 
+type queuedUpstreamRequest struct {
+	Frame   resumeFrame       `json:"frame"`
+	Context LayerInputContext `json:"context"`
+}
+
 // PipelineRun is the live state snapshot of an end-to-end multi-layer pipeline execution.
 type PipelineRun struct {
-	ID               string                        `json:"id"`
-	WorkspaceID      string                        `json:"workspaceId"`
-	Ticket           string                        `json:"ticket"`
-	StartLayer       string                        `json:"startLayer"`
-	Status           RunStatus                     `json:"status"`
-	UseWorktrees     bool                          `json:"useWorktrees"`
-	AutoPlan         bool                          `json:"autoPlan,omitempty"`
-	EnableVerifier   bool                          `json:"enableVerifier,omitempty"`
-	VerifierAgent    string                        `json:"verifierAgent,omitempty"`
-	StrictOutcome    bool                          `json:"strictOutcome,omitempty"`
-	MaxCostUSD       float64                       `json:"maxCostUsd,omitempty"`
-	RunCostUSD       float64                       `json:"runCostUsd,omitempty"`
-	TimeoutSec       int                           `json:"timeoutSec,omitempty"`
-	ActiveLayers     []string                      `json:"activeLayers,omitempty"`
-	HopCount         int                           `json:"hopCount"`
-	MaxHops          int                           `json:"maxHops"`
-	AutoRetry        bool                          `json:"autoRetry"`
-	CreatedAt        time.Time                     `json:"createdAt"`
-	UpdatedAt        time.Time                     `json:"updatedAt"`
-	FinishedAt       time.Time                     `json:"finishedAt,omitempty"`
-	LayerOrder       []string                      `json:"layerOrder"`
-	Layers           map[string]*LayerExecution    `json:"layers"`
-	Plan             *OrchestratorPlan             `json:"plan,omitempty"`
-	Synthesis        *SynthesisReport              `json:"synthesis,omitempty"`
-	PendingApproval  *ApprovalRequest              `json:"pendingApproval,omitempty"`
-	PendingApprovals map[string]*PendingApproval   `json:"pendingApprovals,omitempty"`
-	BlockedLayer     string                        `json:"blockedLayer,omitempty"`
-	BlockedReason    string                        `json:"blockedReason,omitempty"`
-	BlockedLayers    map[string]string             `json:"blockedLayers,omitempty"`
-	HumanAnswers     []HumanAnswerRecord           `json:"humanAnswers,omitempty"`
-	AbortReason      string                        `json:"abortReason,omitempty"`
-	History          []TransitionRecord            `json:"history"`
-	ResumeStack      []resumeFrame                 `json:"resumeStack,omitempty"`
-	VisitCount       map[string]int                `json:"visitCount,omitempty"`
-	PendingContext   map[string]LayerInputContext  `json:"pendingContext,omitempty"`
-	PendingInputs    map[string][]UpstreamArtifact `json:"pendingInputs,omitempty"`
-	ExpectedParents  map[string][]string           `json:"expectedParents,omitempty"`
-	CompletedParents map[string][]string           `json:"completedParents,omitempty"`
+	ID                   string                             `json:"id"`
+	WorkspaceID          string                             `json:"workspaceId"`
+	Ticket               string                             `json:"ticket"`
+	StartLayer           string                             `json:"startLayer"`
+	Status               RunStatus                          `json:"status"`
+	UseWorktrees         bool                               `json:"useWorktrees"`
+	AutoPlan             bool                               `json:"autoPlan,omitempty"`
+	EnableVerifier       bool                               `json:"enableVerifier,omitempty"`
+	VerifierAgent        string                             `json:"verifierAgent,omitempty"`
+	StrictOutcome        bool                               `json:"strictOutcome,omitempty"`
+	MaxCostUSD           float64                            `json:"maxCostUsd,omitempty"`
+	RunCostUSD           float64                            `json:"runCostUsd,omitempty"`
+	TotalTokens          int64                              `json:"totalTokens,omitempty"`
+	DurationSec          float64                            `json:"durationSec,omitempty"`
+	CostSummary          *RunCostSummary                    `json:"costSummary,omitempty"`
+	HubView              *SteuererHubView                   `json:"hubView,omitempty"`
+	TimeoutSec           int                                `json:"timeoutSec,omitempty"`
+	ActiveLayers         []string                           `json:"activeLayers,omitempty"`
+	HopCount             int                                `json:"hopCount"`
+	MaxHops              int                                `json:"maxHops"`
+	AutoRetry            bool                               `json:"autoRetry"`
+	CreatedAt            time.Time                          `json:"createdAt"`
+	UpdatedAt            time.Time                          `json:"updatedAt"`
+	FinishedAt           time.Time                          `json:"finishedAt,omitempty"`
+	LayerOrder           []string                           `json:"layerOrder"`
+	Layers               map[string]*LayerExecution         `json:"layers"`
+	Plan                 *OrchestratorPlan                  `json:"plan,omitempty"`
+	Synthesis            *SynthesisReport                   `json:"synthesis,omitempty"`
+	PendingApproval      *ApprovalRequest                   `json:"pendingApproval,omitempty"`
+	PendingApprovals     map[string]*PendingApproval        `json:"pendingApprovals,omitempty"`
+	BlockedLayer         string                             `json:"blockedLayer,omitempty"`
+	BlockedReason        string                             `json:"blockedReason,omitempty"`
+	BlockedLayers        map[string]string                  `json:"blockedLayers,omitempty"`
+	HumanAnswers         []HumanAnswerRecord                `json:"humanAnswers,omitempty"`
+	AbortReason          string                             `json:"abortReason,omitempty"`
+	History              []TransitionRecord                 `json:"history"`
+	ResumeStack          []resumeFrame                      `json:"resumeStack,omitempty"`
+	VisitCount           map[string]int                     `json:"visitCount,omitempty"`
+	PendingContext       map[string]LayerInputContext       `json:"pendingContext,omitempty"`
+	PendingInputs        map[string][]UpstreamArtifact      `json:"pendingInputs,omitempty"`
+	PendingUpstreamQueue map[string][]queuedUpstreamRequest `json:"pendingUpstreamQueue,omitempty"`
+	ExpectedParents      map[string][]string                `json:"expectedParents,omitempty"`
+	CompletedParents     map[string][]string                `json:"completedParents,omitempty"`
 }
 
 // StartRequest defines the payload to start a new pipeline run.
@@ -311,6 +375,17 @@ type StartRequest struct {
 	TimeoutSec     int     `json:"timeoutSec,omitempty"`
 }
 
+// RetryOptions configures granular retry behavior for an existing pipeline run.
+type RetryOptions struct {
+	LayerID   string `json:"layerId,omitempty"`
+	Note      string `json:"note,omitempty"`
+	LayerOnly bool   `json:"layerOnly,omitempty"`
+	AllFailed bool   `json:"allFailed,omitempty"`
+	Provider  string `json:"provider,omitempty"`
+	Model     string `json:"model,omitempty"`
+	Effort    string `json:"effort,omitempty"`
+}
+
 // PipelineReview aggregates unified diffs across all repos touched in a pipeline run.
 type PipelineReview struct {
 	RunID        string                   `json:"runId"`
@@ -325,10 +400,47 @@ type CreatePRsRequest struct {
 	TitlePrefix string   `json:"titlePrefix,omitempty"`
 	Draft       bool     `json:"draft,omitempty"`
 	LayerIDs    []string `json:"layerIds,omitempty"`
+	DryRun      bool     `json:"dryRun,omitempty"`
 }
 
-// LinkedPRsResult reports the created/reused Pull Requests for all changed repos in a run.
+// PRPreviewItem describes a planned Pull/Merge Request produced during a dry-run preview.
+type PRPreviewItem struct {
+	LayerID      string   `json:"layerId"`
+	LayerName    string   `json:"layerName"`
+	Role         string   `json:"role,omitempty"`
+	RepoPath     string   `json:"repoPath"`
+	Branch       string   `json:"branch"`
+	BaseBranch   string   `json:"baseBranch,omitempty"`
+	Title        string   `json:"title"`
+	Body         string   `json:"body"`
+	CommitMsg    string   `json:"commitMsg,omitempty"`
+	Draft        bool     `json:"draft,omitempty"`
+	ChangedFiles []string `json:"changedFiles,omitempty"`
+	CommitCount  int      `json:"commitCount,omitempty"`
+	DiffStat     string   `json:"diffStat,omitempty"`
+}
+
+// LinkedPRsResult reports the created/reused Pull Requests (or dry-run preview) for all changed repos in a run.
 type LinkedPRsResult struct {
 	RunID   string            `json:"runId"`
+	DryRun  bool              `json:"dryRun,omitempty"`
 	Results []gitops.PRResult `json:"results"`
+	Preview []PRPreviewItem   `json:"preview,omitempty"`
+}
+
+// PipelineMergeLayerResult reports the local git merge outcome for one layer in a pipeline run.
+type PipelineMergeLayerResult struct {
+	LayerID         string `json:"layerId"`
+	LayerName       string `json:"layerName"`
+	RepoPath        string `json:"repoPath"`
+	SourceBranch    string `json:"sourceBranch"`
+	TargetBranch    string `json:"targetBranch,omitempty"`
+	Strategy        string `json:"strategy,omitempty"`
+	Merged          bool   `json:"merged"`
+	Skipped         bool   `json:"skipped,omitempty"`
+	CommitSHA       string `json:"commitSha,omitempty"`
+	WorktreeDeleted bool   `json:"worktreeDeleted,omitempty"`
+	BranchDeleted   bool   `json:"branchDeleted,omitempty"`
+	Message         string `json:"message,omitempty"`
+	Error           string `json:"error,omitempty"`
 }

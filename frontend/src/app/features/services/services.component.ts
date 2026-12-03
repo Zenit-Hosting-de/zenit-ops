@@ -1,15 +1,18 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  ElementRef,
   OnDestroy,
   computed,
   effect,
   inject,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZAlertAction,
@@ -17,6 +20,7 @@ import {
   ZBadgeStatus,
   ZButton,
   ZCheckbox,
+  ZDialog,
   ZDisclosure,
   ZEmptyAction,
   ZEmptyState,
@@ -31,6 +35,7 @@ import {
   ZSegment,
   ZSegmentOption,
   ZSelect,
+  ZSkeleton,
   ZTable,
   ZTableContainer,
   ZToast,
@@ -116,6 +121,7 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
     ZSelect,
     ZCheckbox,
     ZDisclosure,
+    ZSkeleton,
     ZTableContainer,
     ZTable,
     ZIcon,
@@ -753,7 +759,11 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
               </div>
 
               @if (loadingServices() && !servicesSnapshot()) {
-                <p class="body-sm svc-muted-p">Erkenne lokale Services und prüfe Ports…</p>
+                <div class="z-stack" role="status" aria-busy="true" aria-label="Lokale Services werden geladen">
+                  <z-skeleton width="45%" />
+                  <z-skeleton width="85%" />
+                  <z-skeleton width="68%" />
+                </div>
               } @else if (serviceList().length === 0) {
                 <z-empty-state title="Keine Services erkannt">
                   Für diesen Workspace wurden noch keine Start-Skripte oder Custom-Services gefunden. Lege unten einfach einen eigenen Dev-Service an.
@@ -946,7 +956,7 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                     {{ serviceStatusLabel(sel.status) }}
                   </z-badge>
                   <z-badge status="neutral">
-                    {{ filteredServiceLogs().length }} / {{ serviceLogs().length }} Zeilen
+                    {{ filteredServiceLogs().length }} / {{ visibleServiceLogs().length }} Zeilen
                   </z-badge>
                   <button
                     zBtn="primary"
@@ -994,30 +1004,98 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                       Auto-Refresh (2,5&nbsp;s)
                     </z-checkbox>
 
-                    <button
-                      zBtn="secondary"
-                      size="sm"
-                      type="button"
-                      [loading]="loadingLogs()"
-                      (click)="loadServiceLogs(sel.spec.id, false)"
+                    <z-checkbox
+                      [checked]="logAutoScroll()"
+                      (checkedChange)="onLogAutoScrollToggle($event)"
                     >
-                      <z-icon name="refresh" size="sm" />
-                      Logs aktualisieren
-                    </button>
+                      Live folgen
+                    </z-checkbox>
                   </div>
 
-                  @if (filteredServiceLogs().length === 0) {
+                  <div class="svc-row-between">
+                    <div class="z-cluster">
+                      @if (logAutoScroll()) {
+                        <z-badge status="success" [dot]="true">Live folgen aktiv</z-badge>
+                      } @else {
+                        <z-badge status="warning" [dot]="true">Auto-Scroll pausiert</z-badge>
+                      }
+                    </div>
+
+                    <div class="z-cluster">
+                      <button
+                        [zBtn]="!logAtBottom() || !logAutoScroll() ? 'secondary' : 'ghost'"
+                        size="sm"
+                        type="button"
+                        [disabled]="filteredServiceLogs().length === 0"
+                        (click)="scrollLogsToBottom(true)"
+                      >
+                        <z-icon name="vertical_align_bottom" size="sm" />
+                        Zum Ende
+                      </button>
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        [disabled]="filteredServiceLogs().length === 0"
+                        (click)="copyServiceLogs()"
+                      >
+                        <z-icon name="content_copy" size="sm" />
+                        Kopieren
+                      </button>
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        [disabled]="visibleServiceLogs().length === 0"
+                        (click)="clearServiceLogs()"
+                      >
+                        <z-icon name="delete_sweep" size="sm" />
+                        Leeren
+                      </button>
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        [loading]="loadingLogs()"
+                        (click)="loadServiceLogs(sel.spec.id, false)"
+                      >
+                        <z-icon name="refresh" size="sm" />
+                        Logs aktualisieren
+                      </button>
+                    </div>
+                  </div>
+
+                  @if (loadingLogs() && visibleServiceLogs().length === 0) {
+                    <div
+                      class="svc-log-console"
+                      role="status"
+                      aria-busy="true"
+                      aria-label="Service-Logs werden geladen"
+                    >
+                      <z-skeleton width="70%" />
+                      <z-skeleton width="92%" />
+                      <z-skeleton width="58%" />
+                      <z-skeleton width="84%" />
+                    </div>
+                  } @else if (filteredServiceLogs().length === 0) {
                     <div class="svc-log-console">
                       <p class="body-sm svc-muted-p">
-                        @if (serviceLogs().length === 0) {
-                          Noch keine Log-Ausgaben für „{{ sel.spec.name }}“ vorhanden. Starte den Service, um Live-Logs zu sehen.
+                        @if (visibleServiceLogs().length === 0) {
+                          Noch keine Log-Ausgaben für „{{ sel.spec.name }}“ vorhanden. Starte den Service oder klicke auf „Logs aktualisieren“, um Live-Logs zu sehen.
                         } @else {
                           Keine Log-Zeilen entsprechen dem aktuellen Such- oder Fehler-Filter.
                         }
                       </p>
                     </div>
                   } @else {
-                    <div class="svc-log-console" role="log" aria-live="polite" aria-label="Service-Log-Ausgabe">
+                    <div
+                      #logConsole
+                      class="svc-log-console"
+                      role="log"
+                      aria-live="polite"
+                      aria-label="Service-Log-Ausgabe"
+                      (scroll)="onLogConsoleScroll()"
+                    >
                       @for (line of filteredServiceLogs(); track $index) {
                         <div
                           class="svc-log-row"
@@ -1714,7 +1792,11 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                       <!-- Sub-tab 1: Container Logs -->
                       @if (dockerDetailTab() === 'logs') {
                         @if (loadingContainerLogs() && !containerLogs()) {
-                          <p class="body-sm svc-muted-p">Lade Container-Logs…</p>
+                          <div class="z-stack" role="status" aria-busy="true" aria-label="Container-Logs werden geladen">
+                            <z-skeleton width="75%" />
+                            <z-skeleton width="92%" />
+                            <z-skeleton width="64%" />
+                          </div>
                         } @else {
                           <pre class="ops-code-box mono-sm">{{ containerLogs() || '(Keine Container-Logs vorhanden)' }}</pre>
                         }
@@ -1723,7 +1805,11 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                       <!-- Sub-tab 2: Container Inspect (secrets redacted) -->
                       @if (dockerDetailTab() === 'inspect') {
                         @if (loadingContainerInspect() && !containerInspect()) {
-                          <p class="body-sm svc-muted-p">Lade Container-Metadaten (docker inspect)…</p>
+                          <div class="z-stack" role="status" aria-busy="true" aria-label="Container-Metadaten werden geladen">
+                            <z-skeleton width="50%" />
+                            <z-skeleton width="85%" />
+                            <z-skeleton width="70%" />
+                          </div>
                         } @else if (containerInspectError(); as insErr) {
                           <z-alert status="danger" icon="error" title="Inspect fehlgeschlagen">
                             {{ insErr }}
@@ -1813,7 +1899,10 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
                       <!-- Sub-tab 3: Container Stats (CPU/RAM) -->
                       @if (dockerDetailTab() === 'stats') {
                         @if (loadingContainerStats() && !containerStats()) {
-                          <p class="body-sm svc-muted-p">Lese Live-Ressourcenverbrauch (docker stats --no-stream)…</p>
+                          <div class="z-stack" role="status" aria-busy="true" aria-label="Container-Stats werden geladen">
+                            <z-skeleton width="40%" />
+                            <z-skeleton width="80%" />
+                          </div>
                         } @else if (containerStatsError(); as stErr) {
                           <z-alert status="danger" icon="error" title="Container-Stats fehlgeschlagen">
                             {{ stErr }}
@@ -1928,7 +2017,11 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
               }
             } @else if (loadingDocker()) {
               <z-panel title="Docker &amp; Compose wird geprüft">
-                <p class="body-sm svc-muted-p">Prüfe Docker-Verfügbarkeit, Container und Compose-Stacks…</p>
+                <div class="z-stack" role="status" aria-busy="true" aria-label="Docker-Übersicht wird geladen">
+                  <z-skeleton width="45%" />
+                  <z-skeleton width="85%" />
+                  <z-skeleton width="65%" />
+                </div>
               </z-panel>
             }
           </div>
@@ -1966,7 +2059,11 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
 
             @if (loadingEnv() && !envReport()) {
               <z-panel title=".env &amp; Secret-Scan läuft">
-                <p class="body-sm svc-muted-p">Scanne .env-Dateien, .gitignore-Regeln und getrackte Dateien nach Secret-Leaks…</p>
+                <div class="z-stack" role="status" aria-busy="true" aria-label=".env-Scan läuft">
+                  <z-skeleton width="55%" />
+                  <z-skeleton width="90%" />
+                  <z-skeleton width="70%" />
+                </div>
               </z-panel>
             } @else if (envReport(); as report) {
               <!-- Hygiene Status Header & 1-Click Sync -->
@@ -2446,7 +2543,10 @@ export class ServicesComponent implements OnDestroy {
   private readonly api = inject(ApiService);
   private readonly deepApi = inject(DevOpsDeepApiService);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
   private readonly router = inject(Router);
+
+  private readonly logConsoleRef = viewChild<ElementRef<HTMLDivElement>>('logConsole');
 
   readonly serviceCategories = SERVICE_CATEGORIES;
   readonly restartPolicyOptions = RESTART_POLICY_OPTIONS;
@@ -2481,6 +2581,10 @@ export class ServicesComponent implements OnDestroy {
   readonly logSearchQuery = signal<string>('');
   readonly logErrorsOnly = signal<boolean>(false);
   readonly autoRefreshLogs = signal<boolean>(true);
+  readonly logAutoScroll = signal<boolean>(true);
+  readonly logAtBottom = signal<boolean>(true);
+  private readonly logClearedMarker = signal<{ ts: string; skipSameTs: number } | null>(null);
+  private logProgrammaticScroll = false;
 
   // Custom Service Form
   readonly newSvcName = signal<string>('');
@@ -2655,8 +2759,32 @@ export class ServicesComponent implements OnDestroy {
     return layer ? `${layer.name}${layer.role ? ' (' + layer.role + ')' : ''}` : lid;
   });
 
-  readonly filteredServiceLogs = computed<ServiceLogLine[]>(() => {
+  readonly visibleServiceLogs = computed<ServiceLogLine[]>(() => {
     const lines = this.serviceLogs();
+    const marker = this.logClearedMarker();
+    if (!marker) return lines;
+
+    const markerMs = Date.parse(marker.ts);
+    let skippedSameTs = 0;
+    const out: ServiceLogLine[] = [];
+    for (const line of lines) {
+      const lineMs = Date.parse(line.timestamp);
+      const cmp =
+        Number.isFinite(lineMs) && Number.isFinite(markerMs)
+          ? lineMs - markerMs
+          : line.timestamp.localeCompare(marker.ts);
+      if (cmp < 0) continue;
+      if (cmp === 0 && skippedSameTs < marker.skipSameTs) {
+        skippedSameTs++;
+        continue;
+      }
+      out.push(line);
+    }
+    return out;
+  });
+
+  readonly filteredServiceLogs = computed<ServiceLogLine[]>(() => {
+    const lines = this.visibleServiceLogs();
     const query = this.logSearchQuery().trim().toLowerCase();
     const errorsOnly = this.logErrorsOnly();
 
@@ -2735,6 +2863,9 @@ export class ServicesComponent implements OnDestroy {
         this.servicesError.set('');
         this.selectedServiceId.set('');
         this.serviceLogs.set([]);
+        this.logClearedMarker.set(null);
+        this.logAutoScroll.set(true);
+        this.logAtBottom.set(true);
         this.logSearchQuery.set('');
         this.logErrorsOnly.set(false);
 
@@ -2763,6 +2894,14 @@ export class ServicesComponent implements OnDestroy {
           void this.refreshAll();
         }
       });
+    });
+
+    effect(() => {
+      const count = this.filteredServiceLogs().length;
+      const shouldFollow = this.logAutoScroll();
+      if (count > 0 && shouldFollow) {
+        untracked(() => this.scrollLogsToBottom(false));
+      }
     });
   }
 
@@ -2915,6 +3054,17 @@ export class ServicesComponent implements OnDestroy {
     const ws = this.state.selectedWorkspace();
     if (!ws || svc.spec.autoDiscovered) return;
 
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Service „${svc.spec.name}“ löschen?`,
+        body: `Die benutzerdefinierte Service-Definition (${svc.spec.command}) wird dauerhaft aus diesem Workspace entfernt.`,
+        confirmLabel: 'Löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
+
     this.busyServiceId.set(svc.spec.id);
     this.busyServiceAction.set('delete');
     try {
@@ -2923,6 +3073,7 @@ export class ServicesComponent implements OnDestroy {
       if (this.selectedServiceId() === svc.spec.id) {
         this.selectedServiceId.set('');
         this.serviceLogs.set([]);
+        this.logClearedMarker.set(null);
         this.stopLogPolling();
       }
       await this.loadServices(true);
@@ -2936,6 +3087,9 @@ export class ServicesComponent implements OnDestroy {
 
   selectServiceLogs(svc: ServiceRuntime): void {
     this.selectedServiceId.set(svc.spec.id);
+    this.logClearedMarker.set(null);
+    this.logAutoScroll.set(true);
+    this.logAtBottom.set(true);
     void this.loadServiceLogs(svc.spec.id, false);
     this.syncLogPolling();
   }
@@ -2949,6 +3103,7 @@ export class ServicesComponent implements OnDestroy {
     this.logsLoadInFlight = true;
     if (!silent) {
       this.loadingLogs.set(true);
+      this.logClearedMarker.set(null);
     }
     try {
       const res = await this.api.getServiceLogs(ws.id, serviceId, 250);
@@ -2969,6 +3124,68 @@ export class ServicesComponent implements OnDestroy {
   onAutoRefreshToggle(enabled: boolean): void {
     this.autoRefreshLogs.set(enabled);
     this.syncLogPolling();
+  }
+
+  onLogAutoScrollToggle(enabled: boolean): void {
+    this.logAutoScroll.set(enabled);
+    if (enabled) {
+      this.scrollLogsToBottom(false);
+    }
+  }
+
+  onLogConsoleScroll(): void {
+    const el = this.logConsoleRef()?.nativeElement;
+    if (!el || this.logProgrammaticScroll) return;
+    const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceToBottom <= 28;
+    this.logAtBottom.set(nearBottom);
+    if (!nearBottom && this.logAutoScroll()) {
+      this.logAutoScroll.set(false);
+    }
+  }
+
+  scrollLogsToBottom(enableFollow = false): void {
+    if (enableFollow) {
+      this.logAutoScroll.set(true);
+    }
+    requestAnimationFrame(() => {
+      const el = this.logConsoleRef()?.nativeElement;
+      if (!el) return;
+      this.logProgrammaticScroll = true;
+      el.scrollTop = el.scrollHeight;
+      this.logAtBottom.set(true);
+      requestAnimationFrame(() => {
+        this.logProgrammaticScroll = false;
+      });
+    });
+  }
+
+  copyServiceLogs(): void {
+    const lines = this.filteredServiceLogs();
+    if (lines.length === 0) return;
+    const formatted = lines
+      .map(
+        (line) =>
+          `[${this.formatTime(line.timestamp)}] [${line.stream || 'stdout'}] [${this.logLevelLabel(line.level)}] ${line.text}`,
+      )
+      .join('\n');
+    void this.copyText(formatted, 'Service-Logs');
+  }
+
+  clearServiceLogs(): void {
+    const lines = this.serviceLogs();
+    if (lines.length > 0) {
+      const lastTs = lines[lines.length - 1].timestamp;
+      let sameCount = 0;
+      for (const line of lines) {
+        if (line.timestamp === lastTs) {
+          sameCount++;
+        }
+      }
+      this.logClearedMarker.set({ ts: lastTs, skipSameTs: sameCount });
+    }
+    this.logAtBottom.set(true);
+    this.toast.show('Log-Ansicht geleert.');
   }
 
   private async runPollTick(): Promise<void> {
@@ -3255,6 +3472,17 @@ export class ServicesComponent implements OnDestroy {
     if (!ws) return;
 
     const force = this.dockerRemoveForce();
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Docker-Container „${container.name}“ entfernen?`,
+        body: `Der Container (${container.image}) wird per docker rm${force ? ' -f (erzwungen)' : ''} dauerhaft gelöscht.`,
+        confirmLabel: 'Entfernen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
+
     this.busyContainerId.set(container.id);
     this.busyContainerAction.set('rm');
     try {
@@ -3606,6 +3834,17 @@ export class ServicesComponent implements OnDestroy {
     const rowKey = this.envVarRowKey(v);
     const fileName = this.pickEnvFileForEntry(v) || '.env';
     const layerId = this.resolveLayerIdForEntry(v) || undefined;
+
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Umgebungsvariable „${v.key}“ löschen?`,
+        body: `Der Eintrag ${v.key} wird dauerhaft aus ${fileName}${layerId ? ' (' + layerId + ')' : ''} entfernt.`,
+        confirmLabel: 'Löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
 
     this.deletingEnvVarKey.set(rowKey);
     try {

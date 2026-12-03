@@ -6,14 +6,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/codeindex"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/daemon"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/pipeline"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
@@ -184,6 +189,51 @@ func subagentTools() []toolDefinition {
 					},
 				},
 				"required": []string{"ticket"},
+			},
+		},
+		{
+			Info: ToolInfo{
+				Name:        "zenit_pipeline_status",
+				Category:    "Orchestrierung",
+				Description: "Fragt den Live-Status eines laufenden oder abgeschlossenen Multi-Layer-Pipeline-Runs (inkl. Steuerer-Hub & Layer-Fortschritt) ab oder listet alle Pipeline-Runs des Workspaces auf.",
+			},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"runId": map[string]any{
+						"type":        "string",
+						"description": "Optionale Pipeline-Run-ID (z. B. pipe-...). Wenn leer, werden alle aktuellen Pipeline-Runs des Workspaces aufgelistet.",
+					},
+					"workspaceId": map[string]any{
+						"type":        "string",
+						"description": "Optionale Workspace-ID (Standard: aktiver Workspace).",
+					},
+				},
+			},
+		},
+		{
+			Info: ToolInfo{
+				Name:        "zenit_global_search",
+				Category:    "Code-Suche",
+				Description: "Durchsucht global Workspaces, Tasks, Langzeit-Speicher, Prompt-Vorlagen und Code über den laufenden Zenit Ops Daemon (mit lokalem Workspace-Fallback bei nicht erreichbarem Daemon).",
+			},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query": map[string]any{
+						"type":        "string",
+						"description": "Suchbegriff für die globale Suche über Workspaces, Code, Tasks, Memory und Vorlagen.",
+					},
+					"workspaceId": map[string]any{
+						"type":        "string",
+						"description": "Optionale Workspace-ID zur Eingrenzung der Suche (Standard: aktiver Workspace).",
+					},
+					"limit": map[string]any{
+						"type":        "integer",
+						"description": "Optionale maximale Anzahl Ergebnisse pro Kategorie (Standard: 20).",
+					},
+				},
+				"required": []string{"query"},
 			},
 		},
 	}
@@ -414,14 +464,284 @@ func (s *Server) toolPipelineStart(ctx context.Context, rawArgs json.RawMessage)
 	return toolSuccess(string(body))
 }
 
+func (s *Server) toolPipelineStatus(ctx context.Context, rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		RunID       string `json:"runId"`
+		WorkspaceID string `json:"workspaceId"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_pipeline_status: %v", err))
+	}
+
+	wsID := strings.TrimSpace(args.WorkspaceID)
+	if wsID == "" {
+		wsID = strings.TrimSpace(s.workspaceID)
+	}
+	if wsID == "" {
+		return toolError("Kein Workspace konfiguriert.")
+	}
+	runID := strings.TrimSpace(args.RunID)
+
+	baseURL := s.resolveDaemonBaseURL(ctx)
+	if baseURL == "" {
+		return toolError("Kein laufender Zenit Ops Daemon erreichbar (bitte `zenit-ops --daemon` starten oder ZENIT_OPS_URL setzen).")
+	}
+
+	var endpoint string
+	if runID != "" {
+		endpoint = fmt.Sprintf("%s/api/workspaces/%s/pipeline/%s/live", baseURL, url.PathEscape(wsID), url.PathEscape(runID))
+	} else {
+		endpoint = fmt.Sprintf("%s/api/workspaces/%s/pipeline/runs", baseURL, url.PathEscape(wsID))
+	}
+
+	body, status, err := s.callDaemonJSON(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return toolError(fmt.Sprintf("Pipeline-Status-Abfrage über Daemon fehlgeschlagen: %v", err))
+	}
+	if status < 200 || status >= 300 {
+		return toolError(fmt.Sprintf("Pipeline-Status nicht verfügbar (HTTP %d): %s", status, strings.TrimSpace(string(body))))
+	}
+	return toolSuccess(string(body))
+}
+
+func (s *Server) toolGlobalSearch(ctx context.Context, rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		Query       string `json:"query"`
+		Q           string `json:"q"`
+		WorkspaceID string `json:"workspaceId"`
+		Limit       int    `json:"limit"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_global_search: %v", err))
+	}
+
+	query := strings.TrimSpace(args.Query)
+	if query == "" {
+		query = strings.TrimSpace(args.Q)
+	}
+	if query == "" {
+		return toolError("Parameter 'query' ist erforderlich.")
+	}
+
+	wsID := strings.TrimSpace(args.WorkspaceID)
+	if wsID == "" {
+		wsID = strings.TrimSpace(s.workspaceID)
+	}
+
+	limit := args.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	if baseURL := s.resolveDaemonBaseURL(ctx); baseURL != "" {
+		qParams := url.Values{}
+		qParams.Set("q", query)
+		if wsID != "" {
+			qParams.Set("workspaceId", wsID)
+		}
+		if args.Limit > 0 {
+			qParams.Set("limit", strconv.Itoa(limit))
+		}
+		endpoint := fmt.Sprintf("%s/api/search?%s", baseURL, qParams.Encode())
+		body, status, err := s.callDaemonJSON(ctx, http.MethodGet, endpoint, nil)
+		if err == nil && status >= 200 && status < 300 {
+			return toolSuccess(string(body))
+		}
+	}
+
+	return s.localGlobalSearch(ctx, query, wsID, limit)
+}
+
+func (s *Server) localGlobalSearch(ctx context.Context, query, wsID string, limit int) callToolResult {
+	lowerQ := strings.ToLower(query)
+
+	type searchItem struct {
+		Kind        string `json:"kind"`
+		ID          string `json:"id"`
+		Title       string `json:"title"`
+		Subtitle    string `json:"subtitle,omitempty"`
+		WorkspaceID string `json:"workspaceId,omitempty"`
+		Route       string `json:"route,omitempty"`
+	}
+
+	workspacesSection := []searchItem{}
+	tasksSection := []searchItem{}
+	memorySection := []searchItem{}
+	templatesSection := []searchItem{}
+	codeSection := []searchItem{}
+	unified := []searchItem{}
+
+	appendItem := func(section *[]searchItem, item searchItem) {
+		if len(*section) >= limit {
+			return
+		}
+		*section = append(*section, item)
+		unified = append(unified, item)
+	}
+
+	// 1. Workspaces from local config store
+	if s.dataDir != "" {
+		if cfgStore, err := config.NewStore(s.dataDir); err == nil {
+			for _, ws := range cfgStore.ListWorkspaces() {
+				haystack := strings.ToLower(strings.Join([]string{
+					ws.ID, ws.Name, ws.Path, ws.Group, ws.Description, strings.Join(ws.Tags, " "),
+				}, " "))
+				matched := strings.Contains(haystack, lowerQ)
+				if !matched {
+					for _, l := range ws.Layers {
+						if strings.Contains(strings.ToLower(l.ID+" "+l.Name+" "+l.Role), lowerQ) {
+							matched = true
+							break
+						}
+					}
+				}
+				if matched {
+					appendItem(&workspacesSection, searchItem{
+						Kind:        "workspace",
+						ID:          ws.ID,
+						Title:       ws.Name,
+						Subtitle:    ws.Path,
+						WorkspaceID: ws.ID,
+						Route:       "/workspaces/" + ws.ID,
+					})
+				}
+			}
+		}
+	}
+
+	// 2. Tasks from local task store
+	if s.taskStore != nil && wsID != "" {
+		for _, t := range s.taskStore.List(wsID) {
+			haystack := strings.ToLower(strings.Join([]string{
+				t.ID, t.Title, t.Description, t.TargetLayer, string(t.Status), strings.Join(t.Tags, " "),
+			}, " "))
+			if strings.Contains(haystack, lowerQ) {
+				appendItem(&tasksSection, searchItem{
+					Kind:        "task",
+					ID:          t.ID,
+					Title:       t.Title,
+					Subtitle:    fmt.Sprintf("%s · %s", t.Status, t.Priority),
+					WorkspaceID: t.WorkspaceID,
+					Route:       fmt.Sprintf("/workspaces/%s/tasks", t.WorkspaceID),
+				})
+			}
+		}
+	}
+
+	// 3. Long-term memory entries
+	if s.memStore != nil && wsID != "" {
+		for _, m := range s.memStore.Search(wsID, query, "") {
+			appendItem(&memorySection, searchItem{
+				Kind:        "memory",
+				ID:          m.ID,
+				Title:       m.Title,
+				Subtitle:    string(m.Type),
+				WorkspaceID: wsID,
+				Route:       fmt.Sprintf("/workspaces/%s/memory", wsID),
+			})
+		}
+	}
+
+	// 4. Saved & built-in DX prompt/pipeline templates
+	dxStore := config.NewDXStore(s.dataDir)
+	for _, tpl := range dxStore.ListTemplates(wsID) {
+		haystack := strings.ToLower(strings.Join([]string{
+			tpl.ID, tpl.Title, tpl.Description, tpl.Category, tpl.Kind, tpl.Prompt,
+		}, " "))
+		if strings.Contains(haystack, lowerQ) {
+			appendItem(&templatesSection, searchItem{
+				Kind:        "template",
+				ID:          tpl.ID,
+				Title:       tpl.Title,
+				Subtitle:    tpl.Category,
+				WorkspaceID: tpl.WorkspaceID,
+				Route:       "/templates/" + tpl.ID,
+			})
+		}
+	}
+
+	// 5. Local code search fallback in workspace repository
+	if strings.TrimSpace(s.workspacePath) != "" {
+		if targets, err := s.buildCodeIndexTargets("", ""); err == nil && len(targets) > 0 {
+			if matches, err := codeindex.SearchReposWithOptions(ensureContext(ctx), targets, codeindex.SearchOptions{
+				Query: query,
+				Limit: limit,
+			}); err == nil {
+				for _, m := range matches {
+					loc := fmt.Sprintf("%s:%d", m.File, m.Line)
+					appendItem(&codeSection, searchItem{
+						Kind:        "code",
+						ID:          loc,
+						Title:       loc,
+						Subtitle:    strings.TrimSpace(m.Text),
+						WorkspaceID: wsID,
+						Route:       fmt.Sprintf("/workspaces/%s/code?file=%s&line=%d", wsID, url.QueryEscape(m.File), m.Line),
+					})
+				}
+			}
+		}
+	}
+
+	return toolSuccessJSON(map[string]any{
+		"query":       query,
+		"workspaceId": wsID,
+		"mode":        "local_fallback",
+		"totalCount":  len(unified),
+		"results":     unified,
+		"sections": map[string]any{
+			"workspaces": workspacesSection,
+			"tasks":      tasksSection,
+			"memory":     memorySection,
+			"templates":  templatesSection,
+			"code":       codeSection,
+		},
+	})
+}
+
+func daemonMetadataBaseURL(meta daemon.Metadata) string {
+	if meta.Port <= 0 || meta.Port > 65535 {
+		return ""
+	}
+	host := strings.TrimSpace(meta.Host)
+	host = strings.Trim(host, "[]")
+	switch host {
+	case "", "0.0.0.0", "::", "*":
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(meta.Port))
+}
+
 func (s *Server) resolveDaemonBaseURL(ctx context.Context) string {
 	candidates := []string{}
+	addCandidate := func(raw string) {
+		trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if trimmed == "" {
+			return
+		}
+		for _, existing := range candidates {
+			if existing == trimmed {
+				return
+			}
+		}
+		candidates = append(candidates, trimmed)
+	}
+
 	if daemonURL := s.getDaemonURL(); daemonURL != "" {
-		candidates = append(candidates, strings.TrimRight(daemonURL, "/"))
+		addCandidate(daemonURL)
 	} else if envURL := strings.TrimSpace(os.Getenv("ZENIT_OPS_URL")); envURL != "" {
-		candidates = append(candidates, strings.TrimRight(envURL, "/"))
+		addCandidate(envURL)
 	} else {
-		candidates = append(candidates, "http://127.0.0.1:3333")
+		if strings.TrimSpace(s.dataDir) != "" {
+			if meta, err := daemon.ReadMetadata(s.dataDir); err == nil {
+				if metaURL := daemonMetadataBaseURL(meta); metaURL != "" {
+					addCandidate(metaURL)
+				}
+			}
+		}
+		addCandidate("http://127.0.0.1:3333")
 	}
 
 	client := &http.Client{Timeout: 400 * time.Millisecond}

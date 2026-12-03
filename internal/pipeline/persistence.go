@@ -46,7 +46,7 @@ func (e *Engine) SaveWorkspaceRunsLocked(workspaceID string) {
 			continue
 		}
 		if rt.run.WorkspaceID == workspaceID {
-			snap := cloneRun(rt.run)
+			snap := snapshotRunLocked(rt)
 			copyRuntimeFieldsToSnapshot(rt, snap)
 			runs = append(runs, snap)
 		}
@@ -385,6 +385,14 @@ func (e *Engine) buildRestoredRuntime(run *PipelineRun) *runRuntime {
 	for k, v := range run.PendingInputs {
 		pendingInputs[k] = append([]UpstreamArtifact(nil), v...)
 	}
+	pendingUpstreamQueue := clonePendingUpstreamQueue(run.PendingUpstreamQueue)
+	if pendingUpstreamQueue == nil {
+		pendingUpstreamQueue = make(map[string][]queuedUpstreamRequest)
+	}
+	hubParseWarning := ""
+	if run.HubView != nil {
+		hubParseWarning = strings.TrimSpace(run.HubView.ParseWarning)
+	}
 	expectedParents := make(map[string][]string, len(run.ExpectedParents))
 	for k, v := range run.ExpectedParents {
 		expectedParents[k] = append([]string(nil), v...)
@@ -399,19 +407,22 @@ func (e *Engine) buildRestoredRuntime(run *PipelineRun) *runRuntime {
 	}
 
 	return &runRuntime{
-		run:              cloneRun(run),
-		workspace:        ws,
-		layerConfigs:     layerConfigs,
-		resumeStack:      resumeStack,
-		visitCount:       visitCount,
-		activeCount:      0,
-		runCostUSD:       run.RunCostUSD,
-		cancel:           cancel,
-		ctx:              ctx,
-		pendingContext:   pendingContext,
-		pendingInputs:    pendingInputs,
-		expectedParents:  expectedParents,
-		completedParents: completedParents,
+		run:                  cloneRun(run),
+		workspace:            ws,
+		layerConfigs:         layerConfigs,
+		resumeStack:          resumeStack,
+		visitCount:           visitCount,
+		activeCount:          0,
+		runCostUSD:           run.RunCostUSD,
+		cancel:               cancel,
+		ctx:                  ctx,
+		pendingContext:       pendingContext,
+		pendingInputs:        pendingInputs,
+		pendingUpstreamQueue: pendingUpstreamQueue,
+		expectedParents:      expectedParents,
+		completedParents:     completedParents,
+		hubParseWarning:      hubParseWarning,
+		layerOverrides:       make(map[string]layerRetryOverride),
 	}
 }
 
@@ -443,6 +454,11 @@ func copyRuntimeFieldsToSnapshot(rt *runRuntime, dst *PipelineRun) {
 		dst.PendingInputs = pi
 	} else {
 		dst.PendingInputs = nil
+	}
+	if len(rt.pendingUpstreamQueue) > 0 {
+		dst.PendingUpstreamQueue = clonePendingUpstreamQueue(rt.pendingUpstreamQueue)
+	} else {
+		dst.PendingUpstreamQueue = nil
 	}
 	if len(rt.expectedParents) > 0 {
 		ep := make(map[string][]string, len(rt.expectedParents))

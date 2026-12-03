@@ -450,8 +450,6 @@ const MCP_TOOL_DEFAULT_ARGS: Record<string, string> = {
       padding-left: var(--space-4);
       display: grid;
       gap: var(--space-1);
-      font-family: var(--font-mono);
-      font-size: var(--text-xs);
       color: var(--text-muted);
       word-break: break-word;
     }
@@ -595,7 +593,7 @@ const MCP_TOOL_DEFAULT_ARGS: Record<string, string> = {
                   @if (mig.migrated.length > 0) {
                     <div class="es-migration-group">
                       <span class="caption title-sm">Migriert nach .agent/ ({{ mig.migrated.length }})</span>
-                      <ul class="es-migration-list">
+                      <ul class="es-migration-list mono-sm">
                         @for (item of mig.migrated; track item) {
                           <li>{{ item }}</li>
                         }
@@ -605,7 +603,7 @@ const MCP_TOOL_DEFAULT_ARGS: Record<string, string> = {
                   @if (mig.merged.length > 0) {
                     <div class="es-migration-group">
                       <span class="caption title-sm">Zusammengeführt ({{ mig.merged.length }})</span>
-                      <ul class="es-migration-list">
+                      <ul class="es-migration-list mono-sm">
                         @for (item of mig.merged; track item) {
                           <li>{{ item }}</li>
                         }
@@ -615,7 +613,7 @@ const MCP_TOOL_DEFAULT_ARGS: Record<string, string> = {
                   @if (mig.claudeImported.length > 0) {
                     <div class="es-migration-group">
                       <span class="caption title-sm">Importiert ({{ mig.claudeImported.length }})</span>
-                      <ul class="es-migration-list">
+                      <ul class="es-migration-list mono-sm">
                         @for (item of mig.claudeImported; track item) {
                           <li>{{ item }}</li>
                         }
@@ -625,7 +623,7 @@ const MCP_TOOL_DEFAULT_ARGS: Record<string, string> = {
                   @if (mig.removedLegacy.length > 0) {
                     <div class="es-migration-group">
                       <span class="caption title-sm">Bereinigte Legacy-Pfade ({{ mig.removedLegacy.length }})</span>
-                      <ul class="es-migration-list">
+                      <ul class="es-migration-list mono-sm">
                         @for (item of mig.removedLegacy; track item) {
                           <li>{{ item }}</li>
                         }
@@ -635,7 +633,7 @@ const MCP_TOOL_DEFAULT_ARGS: Record<string, string> = {
                   @if (mig.skipped.length > 0) {
                     <div class="es-migration-group">
                       <span class="caption title-sm">Übersprungen ({{ mig.skipped.length }})</span>
-                      <ul class="es-migration-list">
+                      <ul class="es-migration-list mono-sm">
                         @for (item of mig.skipped; track item) {
                           <li>{{ item }}</li>
                         }

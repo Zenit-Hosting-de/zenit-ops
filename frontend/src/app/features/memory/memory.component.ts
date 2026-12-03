@@ -9,11 +9,13 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZBadge,
   ZBadgeStatus,
   ZButton,
+  ZDialog,
   ZEmptyAction,
   ZEmptyState,
   ZField,
@@ -346,7 +348,7 @@ const MEMORY_TYPE_LABELS: Record<MemoryEntryType, string> = {
                   </button>
                 }
 
-                <form class="z-stack" (ngSubmit)="saveEntry()">
+                <form class="z-stack" (ngSubmit)="saveEntry()" (keydown)="onEntryFormKeydown($event)">
                   <z-field label="Typ" for="ltm-form-type">
                     <z-select>
                       <select id="ltm-form-type" name="entryType" [(ngModel)]="formType">
@@ -370,7 +372,7 @@ const MEMORY_TYPE_LABELS: Record<MemoryEntryType, string> = {
                     />
                   </z-field>
 
-                  <z-field label="Inhalt / Details" for="ltm-form-content">
+                  <z-field label="Inhalt / Details" for="ltm-form-content" hint="Strg+S / Cmd+S oder Strg+Enter zum Speichern">
                     <textarea
                       zInput
                       id="ltm-form-content"
@@ -400,7 +402,7 @@ const MEMORY_TYPE_LABELS: Record<MemoryEntryType, string> = {
                   </div>
 
                   <div class="z-cluster">
-                    <button zBtn="primary" type="submit" [loading]="savingEntry()">
+                    <button zBtn="primary" type="submit" [loading]="savingEntry()" title="Speichern (Strg+S / Strg+Enter)">
                       <z-icon [name]="editingEntryId() ? 'save' : 'add'" size="sm" />
                       {{ editingEntryId() ? 'Änderungen speichern' : 'Eintrag anlegen' }}
                     </button>
@@ -422,7 +424,7 @@ const MEMORY_TYPE_LABELS: Record<MemoryEntryType, string> = {
             <div class="ops-grid-equal">
               <!-- Durable Project Metadata -->
               <z-panel [title]="'Projekt-Metadaten — ' + ws.name">
-                <form class="z-stack" (ngSubmit)="saveProjectMeta()">
+                <form class="z-stack" (ngSubmit)="saveProjectMeta()" (keydown)="onMetaFormKeydown($event)">
                   <z-field label="Beschreibung" for="meta-desc">
                     <textarea
                       zInput
@@ -465,7 +467,7 @@ const MEMORY_TYPE_LABELS: Record<MemoryEntryType, string> = {
                   </div>
 
                   <div>
-                    <button zBtn="primary" size="sm" type="submit" [loading]="savingMeta()">
+                    <button zBtn="primary" size="sm" type="submit" [loading]="savingMeta()" title="Speichern (Strg+S / Cmd+S)">
                       <z-icon name="save" size="sm" />
                       Projekt-Metadaten speichern
                     </button>
@@ -589,6 +591,7 @@ export class MemoryComponent {
   readonly state = inject(WorkstationStateService);
   private readonly api = inject(ApiService);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
 
   private readonly workspaceId = computed(() => this.state.selectedWorkspace()?.id ?? '');
 
@@ -791,9 +794,41 @@ export class MemoryComponent {
     }
   }
 
+  onEntryFormKeydown(event: KeyboardEvent): void {
+    if (!(event.ctrlKey || event.metaKey)) return;
+    const key = event.key.toLowerCase();
+    if (key === 's' || event.key === 'Enter') {
+      event.preventDefault();
+      if (!this.savingEntry()) {
+        void this.saveEntry();
+      }
+    }
+  }
+
+  onMetaFormKeydown(event: KeyboardEvent): void {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      if (!this.savingMeta()) {
+        void this.saveProjectMeta();
+      }
+    }
+  }
+
   async deleteEntry(entry: MemoryEntry): Promise<void> {
     const wsId = this.workspaceId();
     if (!wsId) return;
+
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Wissens-Eintrag „${entry.title}“ löschen?`,
+        body: `Der ${this.typeLabel(entry.type)}-Eintrag wird dauerhaft aus dem Langzeit-Gedächtnis dieses Projekts entfernt.`,
+        confirmLabel: 'Löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
+
     this.busyEntryId.set(entry.id);
     try {
       await this.api.deleteLTM(wsId, entry.id);

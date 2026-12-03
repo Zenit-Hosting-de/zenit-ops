@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  ElementRef,
   computed,
   effect,
   inject,
@@ -9,12 +10,15 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { FormsModule } from '@angular/forms';
 import {
   ZAlert,
   ZBadge,
   ZButton,
   ZEmptyState,
   ZIcon,
+  ZInput,
+  ZInputGroup,
   ZPanel,
   ZPanelActions,
   ZToast,
@@ -35,11 +39,14 @@ import { fileStatusBadge, shortSha } from './git-ui.utils';
   selector: 'app-git-changes-panel',
   standalone: true,
   imports: [
+    FormsModule,
     ZAlert,
     ZBadge,
     ZButton,
     ZEmptyState,
     ZIcon,
+    ZInput,
+    ZInputGroup,
     ZPanel,
     ZPanelActions,
     GitCommitComposerComponent,
@@ -62,7 +69,43 @@ import { fileStatusBadge, shortSha } from './git-ui.utils';
     }
 
     .gcp-col { display: grid; gap: var(--space-4); min-width: 0; }
-    .gcp-file-list { display: grid; gap: var(--space-1); max-height: calc(var(--space-9) * 4.2); overflow-y: auto; }
+    .gcp-filter-bar {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-2) var(--space-3);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+    }
+    .gcp-filter-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-2);
+    }
+    .gcp-filter-input {
+      flex: 1 1 180px;
+      min-width: 0;
+    }
+    .gcp-filter-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      color: var(--text-subtle);
+    }
+    .gcp-file-list {
+      display: grid;
+      gap: var(--space-1);
+      max-height: calc(var(--space-9) * 4.2);
+      overflow-y: auto;
+      border-radius: var(--radius-sm);
+    }
+    .gcp-file-list:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
     .gcp-file-row {
       display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
       padding: var(--space-1) var(--space-2); border: 1px solid var(--border);
@@ -74,6 +117,11 @@ import { fileStatusBadge, shortSha } from './git-ui.utils';
     .gcp-file-select {
       flex: 1 1 auto; display: flex; align-items: center; gap: var(--space-2); min-width: 0;
       padding: var(--space-1) 0; border: 0; background: transparent; color: var(--text); text-align: left; cursor: pointer;
+      border-radius: var(--radius-sm);
+    }
+    .gcp-file-select:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
     }
     .gcp-file-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); }
     .gcp-file-actions { display: inline-flex; align-items: center; gap: var(--space-1); flex-shrink: 0; }
@@ -148,31 +196,82 @@ import { fileStatusBadge, shortSha } from './git-ui.utils';
   template: `
     <div class="gcp-split">
       <div class="gcp-col">
-        <z-panel [title]="'Staged Änderungen (' + (status()?.staged?.length ?? 0) + ')'">
+        @if (totalChangedCount() > 0) {
+          <div class="gcp-filter-bar" role="search" aria-label="Geänderte Dateien filtern">
+            <div class="gcp-filter-row">
+              <div class="gcp-filter-input">
+                <z-input-group icon="search">
+                  <input
+                    zInput
+                    size="sm"
+                    type="search"
+                    data-page-search
+                    aria-label="Geänderte Dateien filtern"
+                    placeholder="Dateien filtern…"
+                    [ngModel]="fileFilter()"
+                    (ngModelChange)="fileFilter.set($event)"
+                    (keydown.escape)="fileFilter.set('')"
+                  />
+                </z-input-group>
+              </div>
+              <z-badge [status]="normalizedFileFilter() ? 'info' : 'neutral'">
+                {{ filteredChangedCount() }} / {{ totalChangedCount() }}
+              </z-badge>
+              @if (fileFilter()) {
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  aria-label="Dateifilter zurücksetzen"
+                  (click)="fileFilter.set('')"
+                >
+                  <z-icon name="close" size="sm" />
+                </button>
+              }
+            </div>
+            <div class="gcp-filter-meta caption">
+              <span>↑↓ / j k: Dateien wechseln · Leertaste: Stage / Unstage</span>
+            </div>
+          </div>
+        }
+
+        <z-panel [title]="stagedPanelTitle()">
           <div class="z-cluster" zPanelActions>
             <button
               zBtn="secondary"
               size="sm"
               type="button"
               [loading]="mutatingFile() === 'unstage-all'"
-              [disabled]="(status()?.staged?.length ?? 0) === 0 || mutatingFile() !== ''"
+              [disabled]="stagedFiles().length === 0 || mutatingFile() !== ''"
               (click)="unstageAll()"
             >
               Alle unstagen
             </button>
           </div>
 
-          @if ((status()?.staged?.length ?? 0) === 0) {
+          @if (stagedFiles().length === 0) {
             <p class="caption gcp-empty-inline">
               Keine gestagten Änderungen. Wähle unten Dateien aus oder aktiviere „Alle Änderungen automatisch stagen“.
             </p>
+          } @else if (filteredStaged().length === 0) {
+            <p class="caption gcp-empty-inline">
+              Keine gestagten Dateien passend zu „{{ fileFilter().trim() }}“.
+            </p>
           } @else {
-            <div class="gcp-file-list" role="list" aria-label="Staged Dateien">
-              @for (file of status()!.staged; track file.path) {
+            <div
+              class="gcp-file-list"
+              role="list"
+              tabindex="0"
+              aria-label="Staged Dateien"
+              (keydown)="onFileListKeydown($event, 'staged')"
+            >
+              @for (file of filteredStaged(); track file.path) {
                 <div class="gcp-file-row" [class.gcp-file-row--active]="isDiffSelected(file.path, true)" role="listitem">
                   <button
                     type="button"
                     class="gcp-file-select"
+                    [attr.data-file-path]="file.path"
+                    data-file-staged="true"
                     [title]="file.oldPath ? file.oldPath + ' → ' + file.path : file.path"
                     (click)="selectDiffFile(file.path, true)"
                   >
@@ -200,7 +299,7 @@ import { fileStatusBadge, shortSha } from './git-ui.utils';
           }
         </z-panel>
 
-        <z-panel [title]="'Unstaged & Untracked (' + unstagedAndUntracked().length + ')'">
+        <z-panel [title]="unstagedPanelTitle()">
           <div class="z-cluster" zPanelActions>
             <button
               zBtn="secondary"
@@ -237,11 +336,28 @@ import { fileStatusBadge, shortSha } from './git-ui.utils';
 
           @if (unstagedAndUntracked().length === 0) {
             <p class="caption gcp-empty-inline">Arbeitsverzeichnis ohne offene Änderungen.</p>
+          } @else if (filteredUnstagedAndUntracked().length === 0) {
+            <p class="caption gcp-empty-inline">
+              Keine unstaged/untracked Dateien passend zu „{{ fileFilter().trim() }}“.
+            </p>
           } @else {
-            <div class="gcp-file-list" role="list" aria-label="Unstaged und Untracked Dateien">
-              @for (file of unstagedAndUntracked(); track file.path) {
+            <div
+              class="gcp-file-list"
+              role="list"
+              tabindex="0"
+              aria-label="Unstaged und Untracked Dateien"
+              (keydown)="onFileListKeydown($event, 'unstaged')"
+            >
+              @for (file of filteredUnstagedAndUntracked(); track file.path) {
                 <div class="gcp-file-row" [class.gcp-file-row--active]="isDiffSelected(file.path, false)" role="listitem">
-                  <button type="button" class="gcp-file-select" [title]="file.path" (click)="selectDiffFile(file.path, false)">
+                  <button
+                    type="button"
+                    class="gcp-file-select"
+                    [attr.data-file-path]="file.path"
+                    data-file-staged="false"
+                    [title]="file.path"
+                    (click)="selectDiffFile(file.path, false)"
+                  >
                     <z-badge [status]="file.untracked ? 'info' : statusBadge(file.worktreeStatus || 'M')">
                       {{ file.untracked ? '?' : file.worktreeStatus || 'M' }}
                     </z-badge>
@@ -405,7 +521,9 @@ export class GitChangesPanelComponent {
 
   private readonly gitApi = inject(GitClientApiService);
   private readonly toast = inject(ZToast);
+  private readonly hostEl = inject<ElementRef<HTMLElement>>(ElementRef);
 
+  readonly fileFilter = signal<string>('');
   readonly mutatingFile = signal<string>('');
   readonly confirmDiscardAll = signal<boolean>(false);
 
@@ -425,6 +543,8 @@ export class GitChangesPanelComponent {
   readonly statusBadge = fileStatusBadge;
   readonly shortShaFn = shortSha;
 
+  readonly stagedFiles = computed<GitFileChange[]>(() => this.status()?.staged ?? []);
+
   readonly unstagedAndUntracked = computed<GitFileChange[]>(() => {
     const st = this.status();
     if (!st) return [];
@@ -438,6 +558,55 @@ export class GitChangesPanelComponent {
     }
     return combined;
   });
+
+  readonly normalizedFileFilter = computed<string>(() => this.fileFilter().trim().toLowerCase());
+
+  readonly filteredStaged = computed<GitFileChange[]>(() => {
+    const q = this.normalizedFileFilter();
+    const list = this.stagedFiles();
+    if (!q) return list;
+    return list.filter(
+      (f) => f.path.toLowerCase().includes(q) || (f.oldPath ?? '').toLowerCase().includes(q),
+    );
+  });
+
+  readonly filteredUnstagedAndUntracked = computed<GitFileChange[]>(() => {
+    const q = this.normalizedFileFilter();
+    const list = this.unstagedAndUntracked();
+    if (!q) return list;
+    return list.filter(
+      (f) => f.path.toLowerCase().includes(q) || (f.oldPath ?? '').toLowerCase().includes(q),
+    );
+  });
+
+  readonly totalChangedCount = computed<number>(
+    () => this.stagedFiles().length + this.unstagedAndUntracked().length,
+  );
+
+  readonly filteredChangedCount = computed<number>(
+    () => this.filteredStaged().length + this.filteredUnstagedAndUntracked().length,
+  );
+
+  readonly stagedPanelTitle = computed<string>(() => {
+    const total = this.stagedFiles().length;
+    const shown = this.filteredStaged().length;
+    return this.normalizedFileFilter()
+      ? `Staged Änderungen (${shown} / ${total})`
+      : `Staged Änderungen (${total})`;
+  });
+
+  readonly unstagedPanelTitle = computed<string>(() => {
+    const total = this.unstagedAndUntracked().length;
+    const shown = this.filteredUnstagedAndUntracked().length;
+    return this.normalizedFileFilter()
+      ? `Unstaged & Untracked (${shown} / ${total})`
+      : `Unstaged & Untracked (${total})`;
+  });
+
+  readonly navigableFiles = computed<Array<{ file: GitFileChange; staged: boolean }>>(() => [
+    ...this.filteredStaged().map((file) => ({ file, staged: true })),
+    ...this.filteredUnstagedAndUntracked().map((file) => ({ file, staged: false })),
+  ]);
 
   readonly selectedDiffIsUntracked = computed<boolean>(() => {
     const p = this.selectedDiffPath();
@@ -473,6 +642,7 @@ export class GitChangesPanelComponent {
   private lastContextKey = '';
   private diffSeq = 0;
   private blameSeq = 0;
+  private restoreKeyboardFocusAfterSync = false;
 
   constructor() {
     effect(() => {
@@ -480,6 +650,7 @@ export class GitChangesPanelComponent {
       if (key !== this.lastContextKey) {
         this.lastContextKey = key;
         untracked(() => {
+          this.fileFilter.set('');
           this.confirmDiscardAll.set(false);
           this.clearDiff();
         });
@@ -495,6 +666,106 @@ export class GitChangesPanelComponent {
       const req = this.inspectPathRequest();
       if (req?.path) untracked(() => this.selectDiffFile(req.path, false));
     });
+  }
+
+  onFileListKeydown(ev: KeyboardEvent, section: 'staged' | 'unstaged'): void {
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const target = ev.target as HTMLElement | null;
+    if (target?.closest('input, textarea, select') || target?.closest('.gcp-file-actions')) {
+      return;
+    }
+
+    if (ev.key === 'ArrowDown' || ev.key === 'j' || ev.key === 'J') {
+      ev.preventDefault();
+      this.stepFileSelection(1, section);
+      return;
+    }
+
+    if (ev.key === 'ArrowUp' || ev.key === 'k' || ev.key === 'K') {
+      ev.preventDefault();
+      this.stepFileSelection(-1, section);
+      return;
+    }
+
+    if (ev.key === ' ' || ev.code === 'Space') {
+      ev.preventDefault();
+      if (this.mutatingFile() !== '') return;
+
+      const focusedBtn = target?.closest<HTMLButtonElement>('button[data-file-path]');
+      let targetPath = focusedBtn?.dataset['filePath'] ?? '';
+      let targetStaged = focusedBtn ? focusedBtn.dataset['fileStaged'] === 'true' : false;
+
+      if (!targetPath) {
+        const items = this.navigableFiles();
+        const active = items.find(
+          (item) =>
+            item.file.path === this.selectedDiffPath() &&
+            item.staged === this.selectedDiffStaged(),
+        );
+        if (active) {
+          targetPath = active.file.path;
+          targetStaged = active.staged;
+        } else {
+          const fallback =
+            section === 'staged'
+              ? this.filteredStaged()[0]
+              : this.filteredUnstagedAndUntracked()[0];
+          if (fallback) {
+            targetPath = fallback.path;
+            targetStaged = section === 'staged';
+            this.selectDiffFile(targetPath, targetStaged);
+          }
+        }
+      }
+
+      if (!targetPath) return;
+      this.restoreKeyboardFocusAfterSync = true;
+      if (targetStaged) {
+        void this.unstageFile(targetPath);
+      } else {
+        void this.stageFile(targetPath);
+      }
+    }
+  }
+
+  private stepFileSelection(delta: 1 | -1, section: 'staged' | 'unstaged'): void {
+    const items = this.navigableFiles();
+    if (items.length === 0) return;
+
+    const currentIdx = items.findIndex(
+      (item) =>
+        item.file.path === this.selectedDiffPath() &&
+        item.staged === this.selectedDiffStaged(),
+    );
+
+    let nextIdx: number;
+    if (currentIdx === -1) {
+      if (section === 'unstaged' && this.filteredUnstagedAndUntracked().length > 0) {
+        nextIdx = delta > 0 ? this.filteredStaged().length : items.length - 1;
+      } else {
+        nextIdx = delta > 0 ? 0 : items.length - 1;
+      }
+    } else {
+      nextIdx = Math.max(0, Math.min(items.length - 1, currentIdx + delta));
+    }
+
+    const next = items[nextIdx];
+    this.selectDiffFile(next.file.path, next.staged);
+    this.focusFileButton(next.file.path, next.staged);
+  }
+
+  private focusFileButton(path: string, staged: boolean): void {
+    const stagedStr = String(staged);
+    const buttons = this.hostEl.nativeElement.querySelectorAll<HTMLButtonElement>(
+      'button[data-file-path]',
+    );
+    for (const btn of Array.from(buttons)) {
+      if (btn.dataset['filePath'] === path && btn.dataset['fileStaged'] === stagedStr) {
+        btn.focus();
+        btn.scrollIntoView({ block: 'nearest' });
+        return;
+      }
+    }
   }
 
   async stageFile(path: string): Promise<void> {
@@ -703,9 +974,13 @@ export class GitChangesPanelComponent {
     this.hunkBusyIndex.set(null);
     this.closeBlame();
     this.blameLines.set([]);
+    this.restoreKeyboardFocusAfterSync = false;
   }
 
   private syncSelectedDiffAfterStatus(st: WorkingTreeStatus): void {
+    const shouldRestoreFocus = this.restoreKeyboardFocusAfterSync;
+    this.restoreKeyboardFocusAfterSync = false;
+
     const currentPath = this.selectedDiffPath();
     if (!currentPath) return;
     const isStaged = this.selectedDiffStaged();
@@ -715,16 +990,30 @@ export class GitChangesPanelComponent {
       (st.untracked ?? []).some((f) => f.path === currentPath) ||
       (st.conflicted ?? []).some((f) => f.path === currentPath);
 
-    if (isStaged && stillInStaged) void this.loadFileDiff(currentPath, true);
-    else if (!isStaged && stillInUnstaged) void this.loadFileDiff(currentPath, false);
-    else if (stillInStaged) {
+    let nextStaged: boolean | null = null;
+    if (isStaged && stillInStaged) {
+      nextStaged = true;
+      void this.loadFileDiff(currentPath, true);
+    } else if (!isStaged && stillInUnstaged) {
+      nextStaged = false;
+      void this.loadFileDiff(currentPath, false);
+    } else if (stillInStaged) {
+      nextStaged = true;
       this.selectedDiffStaged.set(true);
       void this.loadFileDiff(currentPath, true);
     } else if (stillInUnstaged) {
+      nextStaged = false;
       this.selectedDiffStaged.set(false);
       void this.loadFileDiff(currentPath, false);
     } else {
       this.clearDiff();
+    }
+
+    if (shouldRestoreFocus && nextStaged !== null) {
+      const stagedTarget = nextStaged;
+      setTimeout(() => {
+        this.focusFileButton(currentPath, stagedTarget);
+      }, 0);
     }
   }
 

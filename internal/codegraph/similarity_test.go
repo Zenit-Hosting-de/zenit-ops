@@ -607,12 +607,19 @@ func TestDetectDuplicates_RealZenitOpsRepo(t *testing.T) {
 		t.Fatalf("BuildGraph(%s) failed: %v", repoRoot, err)
 	}
 
+	dupBudget := 10 * time.Second
+	simBudget := 3 * time.Second
+	if raceDetectorEnabled {
+		dupBudget = 30 * time.Second
+		simBudget = 12 * time.Second
+	}
+
 	start := time.Now()
 	dupReport := DetectDuplicates(g, repoRoot, 0.55, 25)
 	elapsed := time.Since(start)
 
-	if elapsed >= 10*time.Second {
-		t.Fatalf("DetectDuplicates on real Zenit Ops repo took %v (expected < 10s)", elapsed)
+	if elapsed >= dupBudget {
+		t.Fatalf("DetectDuplicates on real Zenit Ops repo took %v (expected < %v)", elapsed, dupBudget)
 	}
 	if dupReport.AnalyzedFiles < 20 {
 		t.Fatalf("expected >= 20 analyzed files on real Zenit Ops repo, got %d", dupReport.AnalyzedFiles)
@@ -658,8 +665,8 @@ func TestDetectDuplicates_RealZenitOpsRepo(t *testing.T) {
 	simStart := time.Now()
 	simReport := FindSimilarFiles(g, repoRoot, "similarity.go", 5)
 	simElapsed := time.Since(simStart)
-	if simElapsed >= 3*time.Second {
-		t.Fatalf("FindSimilarFiles on real Zenit Ops repo took %v (expected < 3s)", simElapsed)
+	if simElapsed >= simBudget {
+		t.Fatalf("FindSimilarFiles on real Zenit Ops repo took %v (expected < %v)", simElapsed, simBudget)
 	}
 	if simReport.TargetFile != "internal/codegraph/similarity.go" {
 		t.Fatalf("expected TargetFile internal/codegraph/similarity.go, got %q", simReport.TargetFile)

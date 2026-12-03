@@ -29,6 +29,10 @@ import {
   ZPageHeader,
   ZPanel,
   ZPanelActions,
+  ZSegment,
+  ZSegmentOption,
+  ZSelect,
+  ZSkeleton,
   ZTable,
   ZTableContainer,
   ZToast,
@@ -41,17 +45,28 @@ import {
   ContextPressure,
   DetectedSolutionGroup,
   DirEntry,
+  DoctorReport,
   HandoffRecord,
   LayerAuditEntry,
   LayerConfig,
+  PipelineRun,
   ProjectTask,
   QualityCheckResult,
   QualityReport,
+  Workspace,
   WorkspaceAuditReport,
   WorkspaceBundle,
   WorkspaceBundleImportResult,
   WorkspaceOptimizeReport,
 } from '../../core/models';
+
+type CockpitQuickMode = 'pipeline' | 'prompt' | 'task';
+
+const QUICK_MODE_OPTIONS: readonly ZSegmentOption[] = [
+  { value: 'pipeline', label: 'Pipeline' },
+  { value: 'prompt', label: 'Agent-Prompt' },
+  { value: 'task', label: 'Quick-Task' },
+];
 
 interface SpecialistShortcut {
   id: 'security-auditor' | 'code-quality' | 'performance-analyst' | 'ui-ux-reviewer' | 'api-architect';
@@ -240,6 +255,9 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
     ZEmptyAction,
     ZIcon,
     ZDisclosure,
+    ZSegment,
+    ZSelect,
+    ZSkeleton,
     ZTableContainer,
     ZTable,
   ],
@@ -802,10 +820,112 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
       border-left: 3px solid var(--warning);
       border-radius: var(--radius-md);
     }
+
+    .cp-quick-launcher {
+      display: grid;
+      gap: var(--space-3);
+      padding: var(--space-4);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: var(--radius-md);
+    }
+
+    .cp-quick-launcher__head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-3);
+    }
+
+    .cp-quick-launcher__lead {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-3);
+    }
+
+    .cp-quick-launcher__target {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-2);
+    }
+
+    .cp-quick-launcher__select {
+      min-width: calc(var(--space-9) * 2);
+    }
+
+    .cp-quick-launcher__row {
+      display: grid;
+      gap: var(--space-3);
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    @media (min-width: 720px) {
+      .cp-quick-launcher__row {
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: end;
+      }
+    }
+
+    .cp-quick-launcher__textarea {
+      min-height: calc(var(--control-md) * 1.5);
+      resize: vertical;
+    }
+
+    .cp-quick-launcher__foot {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+    }
+
+    .cp-active-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-3);
+      padding: var(--space-3) var(--space-4);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--info);
+      border-radius: var(--radius-md);
+    }
+
+    .cp-skeleton-stack {
+      display: grid;
+      gap: var(--space-3);
+      padding: var(--space-1) 0;
+    }
+
+    .cp-skeleton-row {
+      display: grid;
+      gap: var(--space-3);
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      padding: var(--space-2) 0;
+      border-bottom: 1px solid var(--border);
+    }
   `,
   template: `
     <div class="ops-page">
       <z-page-header title="Projekt-Cockpit" [sub]="headerSubtitle()">
+        @if (doctorReport(); as doc) {
+          <a
+            zBtn="ghost"
+            size="sm"
+            routerLink="/providers"
+            [title]="'System-Doctor: ' + doc.summary.pass + ' OK, ' + doc.summary.warn + ' Warnungen, ' + doc.summary.fail + ' Fehler'"
+          >
+            <z-badge [status]="doctorPillStatus()" [dot]="true">
+              {{ doctorPillLabel() }}
+            </z-badge>
+          </a>
+        }
+
         <button
           zBtn="ghost"
           size="sm"
@@ -1030,6 +1150,133 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
           </z-metrics>
         </section>
 
+        <!-- 1b. Inline Quick-Action Composer -->
+        <section class="cp-quick-launcher" aria-label="Schnellstart für Pipeline, Agent-Prompt oder Quick-Task">
+          <div class="cp-quick-launcher__head">
+            <div class="cp-quick-launcher__lead">
+              <div class="z-cluster">
+                <z-icon name="bolt" size="sm" />
+                <span class="title-sm">Schnellstart</span>
+              </div>
+              <z-segment
+                ariaLabel="Schnellstart-Modus"
+                [options]="quickModeOptions"
+                [value]="quickMode()"
+                (valueChange)="onQuickModeChange($event)"
+              />
+            </div>
+
+            <div class="cp-quick-launcher__target">
+              @if (isQuickHubSelected() && quickMode() !== 'task') {
+                <z-badge status="info" [dot]="true">Steuerer-Hub</z-badge>
+              }
+              @if (workspaceLayers().length > 0) {
+                <div class="cp-quick-launcher__select">
+                  <z-select size="sm">
+                    <select
+                      aria-label="Ziel-Layer oder Steuerer auswählen"
+                      [ngModel]="quickLayerId()"
+                      (ngModelChange)="quickLayerId.set($event)"
+                    >
+                      @if (quickMode() !== 'pipeline') {
+                        <option value="">Master-Orchestrator ({{ ws.name }})</option>
+                      }
+                      @for (layer of workspaceLayers(); track layer.id) {
+                        <option [value]="layer.id">
+                          {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+                        </option>
+                      }
+                    </select>
+                  </z-select>
+                </div>
+              }
+            </div>
+          </div>
+
+          @if (quickMode() === 'pipeline' && workspaceLayers().length === 0) {
+            <div class="cp-quick-launcher__foot">
+              <span class="body-sm cp-muted-p">
+                Für Multi-Repo-Pipelines sind noch keine Layer konfiguriert — wechsle auf „Agent-Prompt“ oder richte Layer ein.
+              </span>
+              <a zBtn="secondary" size="sm" routerLink="/pipelines">
+                <z-icon name="alt_route" size="sm" />
+                Layer konfigurieren
+              </a>
+            </div>
+          } @else {
+            <div class="cp-quick-launcher__row">
+              <textarea
+                zInput
+                rows="2"
+                class="cp-quick-launcher__textarea"
+                aria-label="Auftrag, Ticket oder Quick-Task eingeben"
+                [placeholder]="quickComposerPlaceholder()"
+                [ngModel]="quickInput()"
+                (ngModelChange)="quickInput.set($event)"
+                (keydown)="onQuickComposerKeydown($event)"
+              ></textarea>
+              <div class="z-cluster">
+                <button
+                  zBtn="primary"
+                  type="button"
+                  [loading]="submittingQuick()"
+                  [disabled]="!canSubmitQuick()"
+                  (click)="submitQuickAction()"
+                >
+                  <z-icon [name]="quickSubmitIcon()" size="sm" />
+                  {{ quickSubmitLabel() }}
+                </button>
+              </div>
+            </div>
+
+            <div class="cp-quick-launcher__foot">
+              <span class="caption z-subtle">
+                Strg+Enter zum {{ quickMode() === 'task' ? 'Anlegen' : 'Starten' }} · {{ quickTargetHint() }}
+              </span>
+              @if (quickError(); as qErr) {
+                <span class="caption" style="color: var(--danger);">{{ qErr }}</span>
+              }
+            </div>
+          }
+        </section>
+
+        <!-- 1c. Active Pipelines & Master Job Live Strip -->
+        @if (ws.runtime.activeJob || ws.runtime.queue.length > 0 || activeRunningPipelines().length > 0) {
+          <section class="cp-active-strip" role="status" aria-label="Aktive Jobs und Pipelines">
+            <div class="z-cluster">
+              <z-badge status="info" [dot]="true">AKTIV</z-badge>
+              @if (ws.runtime.activeJob; as job) {
+                <span class="body-sm">
+                  <strong>{{ job.agentName || 'master' }}</strong>
+                  <span class="z-mono z-muted"> · {{ job.provider }}</span>
+                </span>
+              }
+              @if (ws.runtime.queue.length > 0) {
+                <z-badge status="neutral">{{ ws.runtime.queue.length }} in Queue</z-badge>
+              }
+              @for (run of activeRunningPipelines().slice(0, 2); track run.id) {
+                <z-badge [status]="run.status === 'AWAITING_APPROVAL' ? 'warning' : 'info'" [dot]="true">
+                  Pipeline {{ run.id }} · {{ run.status }}
+                </z-badge>
+              }
+            </div>
+            <div class="z-cluster">
+              @if (activeRunningPipelines().length > 0) {
+                <a zBtn="secondary" size="sm" routerLink="/pipelines">
+                  <z-icon name="alt_route" size="sm" />
+                  Pipelines öffnen
+                </a>
+              }
+              @if (ws.runtime.activeJob || ws.runtime.queue.length > 0) {
+                <a zBtn="secondary" size="sm" routerLink="/mission-control">
+                  <z-icon name="hub" size="sm" />
+                  Live-Stream
+                </a>
+              }
+            </div>
+          </section>
+        }
+
         <!-- 2. Proactive Alerts (only shown when actionable) -->
         @if (auditError() || showReadinessBanner() || pressure()?.recommendHandoff || lastHandoff()) {
           <div class="cp-alerts-stack">
@@ -1184,7 +1431,17 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
             </div>
 
             @if (loadingBrief() && !agentBrief()) {
-              <p class="body-sm cp-muted-p">Lade Live Agent Brief aus dem Code Knowledge Graph…</p>
+              <div class="cp-skeleton-stack" role="status" aria-busy="true" aria-label="Live Agent Brief wird geladen">
+                <div class="z-cluster">
+                  <z-skeleton width="76px" />
+                  <z-skeleton width="88px" />
+                  <z-skeleton width="96px" />
+                </div>
+                <z-skeleton width="58%" />
+                <z-skeleton width="94%" />
+                <z-skeleton width="82%" />
+                <z-skeleton width="68%" />
+              </div>
             } @else if (agentBrief(); as brief) {
               <div class="z-stack">
                 <div class="cp-brief-meta">
@@ -1315,162 +1572,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
           </z-panel>
         </div>
 
-        <!-- 5. Qualitäts-Check (Tests & Builds über alle Repos) -->
-        <z-panel title="Qualitäts-Check (Tests &amp; Builds)" headingLevel="2">
-          <div class="z-cluster" zPanelActions>
-            @if (qualityReport(); as qr) {
-              <z-badge [status]="qr.passed ? 'success' : 'danger'" [dot]="true">
-                {{ qr.passed ? 'Bestanden' : 'Fehlgeschlagen' }}
-              </z-badge>
-              <z-badge [status]="qr.failedChecks > 0 ? 'danger' : 'success'">
-                {{ qr.passedChecks }} / {{ qr.totalChecks }}
-              </z-badge>
-            }
-            <button
-              zBtn="primary"
-              size="sm"
-              type="button"
-              [loading]="runningQuality()"
-              [disabled]="runningQuality()"
-              (click)="runQualityChecks()"
-            >
-              <z-icon name="fact_check" size="sm" />
-              Alle Checks starten
-            </button>
-          </div>
-
-          @if (qualityError(); as qErr) {
-            <div style="margin-bottom: var(--space-3);">
-              <z-alert status="danger" title="Qualitäts-Check fehlgeschlagen" icon="error">
-                {{ qErr }}
-                <button
-                  zBtn="secondary"
-                  size="sm"
-                  type="button"
-                  zAlertAction
-                  [loading]="runningQuality()"
-                  (click)="runQualityChecks()"
-                >
-                  Erneut versuchen
-                </button>
-              </z-alert>
-            </div>
-          }
-
-          @if (qualityReport(); as qr) {
-            <div
-              class="cp-quality-summary"
-              [class.cp-quality-summary--failed]="!qr.passed"
-              role="status"
-            >
-              <div class="z-cluster">
-                <z-badge [status]="qr.passed ? 'success' : 'danger'" [dot]="true">
-                  {{ qr.passed ? 'Bestanden' : 'Fehlgeschlagen' }}
-                </z-badge>
-                <z-badge [status]="qr.failedChecks > 0 ? 'warning' : 'success'">
-                  {{ qr.passedChecks }} / {{ qr.totalChecks }} bestanden
-                </z-badge>
-                @if (qr.failedChecks > 0) {
-                  <z-badge status="danger">
-                    {{ qr.failedChecks }} fehlgeschlagen
-                  </z-badge>
-                }
-                <z-badge status="neutral">
-                  Laufzeit {{ formatDurationSec(qr.durationSec) }}
-                </z-badge>
-              </div>
-              <span class="caption z-mono z-muted">
-                Stand: {{ formatTimestamp(qr.createdAt) }}
-              </span>
-            </div>
-
-            @if (qr.checks.length === 0) {
-              <z-empty-state title="Keine automatischen Checks erkannt">
-                In den verbundenen Repositories wurden keine unterstützten Test- oder Build-Skripte gefunden.
-                <button
-                  zBtn="secondary"
-                  type="button"
-                  zEmptyAction
-                  [loading]="runningQuality()"
-                  (click)="runQualityChecks()"
-                >
-                  Erneut prüfen
-                </button>
-              </z-empty-state>
-            } @else {
-              <div class="cp-quality-list">
-                @for (check of qr.checks; track check.id) {
-                  <article
-                    class="cp-quality-row"
-                    [class.cp-quality-row--failed]="!check.passed"
-                  >
-                    <div class="cp-quality-row__head">
-                      <div class="cp-quality-row__info">
-                        <div class="z-cluster">
-                          <span class="title-sm">{{ check.layerName }}</span>
-                          @if (check.stack) {
-                            <z-badge status="info">{{ check.stack }}</z-badge>
-                          }
-                          <z-badge [status]="check.passed ? 'success' : 'danger'" [dot]="true">
-                            {{ check.passed ? 'Bestanden' : 'Fehlgeschlagen' }}
-                          </z-badge>
-                          <span class="caption z-mono z-muted">
-                            {{ formatDurationSec(check.durationSec) }}
-                          </span>
-                          @if (!check.passed) {
-                            <span class="caption z-mono z-subtle">
-                              Exit {{ check.exitCode }}
-                            </span>
-                          }
-                        </div>
-
-                        <div class="z-cluster">
-                          <span class="body-sm">{{ check.name }}</span>
-                          <code class="mono-sm cp-cli-cmd">{{ check.command }}</code>
-                        </div>
-                      </div>
-
-                      <div class="cp-quality-row__actions">
-                        @if (!check.passed) {
-                          <button
-                            zBtn="primary"
-                            size="sm"
-                            type="button"
-                            [loading]="autofixingCheckId() === check.id"
-                            [disabled]="autofixingCheckId() !== ''"
-                            (click)="autofixCheck(check)"
-                          >
-                            <z-icon name="auto_fix_high" size="sm" />
-                            Mit KI fixen
-                          </button>
-                        }
-                      </div>
-                    </div>
-
-                    @if (check.output || !check.passed) {
-                      <z-disclosure
-                        [title]="check.passed ? 'Ausgabe anzeigen' : 'Fehlerausgabe anzeigen'"
-                        [summary]="check.command"
-                        [open]="isQualityCheckOpen(check)"
-                        (openChange)="setQualityCheckOpen(check.id, $event)"
-                      >
-                        <div class="cp-quality-output">
-                          <pre class="ops-pipe-log mono-sm">{{ check.output || '(Keine Konsolenausgabe erfasst)' }}</pre>
-                        </div>
-                      </z-disclosure>
-                    }
-                  </article>
-                }
-              </div>
-            }
-          } @else {
-            <p class="body-sm cp-muted-p">
-              Noch kein Qualitäts-Check ausgeführt. Starte oben „Alle Checks starten“, um Tests &amp; Builds über alle Layer zu prüfen.
-            </p>
-          }
-        </z-panel>
-
-        <!-- 6. Multi-Repo Readiness Matrix -->
+        <!-- 5. Multi-Repo Readiness Matrix -->
         <z-panel title="Multi-Repo Readiness Matrix" headingLevel="2">
           <div class="z-cluster" zPanelActions>
             @if (auditAll(); as a) {
@@ -1613,25 +1715,190 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
                 </table>
               </z-table-container>
             }
+          } @else if (loadingDashboard()) {
+            <div class="cp-skeleton-stack" role="status" aria-busy="true" aria-label="Multi-Repo AI-Readiness wird geladen">
+              <div class="cp-skeleton-row">
+                <z-skeleton width="65%" />
+                <z-skeleton width="50%" />
+                <z-skeleton width="78%" />
+              </div>
+              <div class="cp-skeleton-row">
+                <z-skeleton width="72%" />
+                <z-skeleton width="44%" />
+                <z-skeleton width="64%" />
+              </div>
+              <div class="cp-skeleton-row">
+                <z-skeleton width="56%" />
+                <z-skeleton width="58%" />
+                <z-skeleton width="70%" />
+              </div>
+            </div>
           } @else {
             <p class="body-sm cp-muted-p">
-              @if (loadingDashboard()) {
-                Lade Multi-Repo AI-Readiness…
-              } @else {
-                Noch keine Audit-Daten geladen. Klicke oben auf „Aktualisieren“.
-              }
+              Noch keine Audit-Daten geladen. Klicke oben auf „Aktualisieren“.
             </p>
           }
         </z-panel>
 
-        <!-- 7. Collapsible Secondary Tools: Team-Blueprint, Daily Loop & CLI -->
-        <z-panel title="Team-Blueprint, Daily Loop &amp; CLI-Befehle" headingLevel="2">
+        <!-- 6. Collapsible Secondary Tools: Quality Checks, Team-Blueprint, Daily Loop & CLI -->
+        <z-panel title="Diagnose, Team-Blueprint &amp; CLI-Werkzeuge" headingLevel="2">
           <div class="z-cluster" zPanelActions>
-            <z-badge status="success" [dot]="true">Secret-frei</z-badge>
-            <z-badge status="neutral">Optional aufklappbar</z-badge>
+            @if (qualityReport(); as qr) {
+              <z-badge [status]="qr.passed ? 'success' : 'danger'" [dot]="true">
+                Checks {{ qr.passedChecks }}/{{ qr.totalChecks }}
+              </z-badge>
+            }
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [loading]="runningQuality()"
+              [disabled]="runningQuality()"
+              (click)="runQualityChecks()"
+            >
+              <z-icon name="fact_check" size="sm" />
+              Qualitäts-Checks starten
+            </button>
           </div>
 
           <div class="cp-secondary-stack">
+            <z-disclosure
+              title="Qualitäts-Check (Tests &amp; Builds über alle Repos)"
+              [summary]="qualityDisclosureSummary()"
+              [open]="qualityDisclosureOpen()"
+              (openChange)="qualityDisclosureOpen.set($event)"
+            >
+              <div class="z-stack" style="padding-top: var(--space-3);">
+                @if (qualityError(); as qErr) {
+                  <z-alert status="danger" title="Qualitäts-Check fehlgeschlagen" icon="error">
+                    {{ qErr }}
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      zAlertAction
+                      [loading]="runningQuality()"
+                      (click)="runQualityChecks()"
+                    >
+                      Erneut versuchen
+                    </button>
+                  </z-alert>
+                }
+
+                @if (qualityReport(); as qr) {
+                  <div
+                    class="cp-quality-summary"
+                    [class.cp-quality-summary--failed]="!qr.passed"
+                    role="status"
+                  >
+                    <div class="z-cluster">
+                      <z-badge [status]="qr.passed ? 'success' : 'danger'" [dot]="true">
+                        {{ qr.passed ? 'Bestanden' : 'Fehlgeschlagen' }}
+                      </z-badge>
+                      <z-badge [status]="qr.failedChecks > 0 ? 'warning' : 'success'">
+                        {{ qr.passedChecks }} / {{ qr.totalChecks }} bestanden
+                      </z-badge>
+                      @if (qr.failedChecks > 0) {
+                        <z-badge status="danger">
+                          {{ qr.failedChecks }} fehlgeschlagen
+                        </z-badge>
+                      }
+                      <z-badge status="neutral">
+                        Laufzeit {{ formatDurationSec(qr.durationSec) }}
+                      </z-badge>
+                    </div>
+                    <span class="caption z-mono z-muted">
+                      Stand: {{ formatTimestamp(qr.createdAt) }}
+                    </span>
+                  </div>
+
+                  @if (qr.checks.length === 0) {
+                    <z-empty-state title="Keine automatischen Checks erkannt">
+                      In den verbundenen Repositories wurden keine unterstützten Test- oder Build-Skripte gefunden.
+                      <button
+                        zBtn="secondary"
+                        type="button"
+                        zEmptyAction
+                        [loading]="runningQuality()"
+                        (click)="runQualityChecks()"
+                      >
+                        Erneut prüfen
+                      </button>
+                    </z-empty-state>
+                  } @else {
+                    <div class="cp-quality-list">
+                      @for (check of qr.checks; track check.id) {
+                        <article
+                          class="cp-quality-row"
+                          [class.cp-quality-row--failed]="!check.passed"
+                        >
+                          <div class="cp-quality-row__head">
+                            <div class="cp-quality-row__info">
+                              <div class="z-cluster">
+                                <span class="title-sm">{{ check.layerName }}</span>
+                                @if (check.stack) {
+                                  <z-badge status="info">{{ check.stack }}</z-badge>
+                                }
+                                <z-badge [status]="check.passed ? 'success' : 'danger'" [dot]="true">
+                                  {{ check.passed ? 'Bestanden' : 'Fehlgeschlagen' }}
+                                </z-badge>
+                                <span class="caption z-mono z-muted">
+                                  {{ formatDurationSec(check.durationSec) }}
+                                </span>
+                                @if (!check.passed) {
+                                  <span class="caption z-mono z-subtle">
+                                    Exit {{ check.exitCode }}
+                                  </span>
+                                }
+                              </div>
+
+                              <div class="z-cluster">
+                                <span class="body-sm">{{ check.name }}</span>
+                                <code class="mono-sm cp-cli-cmd">{{ check.command }}</code>
+                              </div>
+                            </div>
+
+                            <div class="cp-quality-row__actions">
+                              @if (!check.passed) {
+                                <button
+                                  zBtn="primary"
+                                  size="sm"
+                                  type="button"
+                                  [loading]="autofixingCheckId() === check.id"
+                                  [disabled]="autofixingCheckId() !== ''"
+                                  (click)="autofixCheck(check)"
+                                >
+                                  <z-icon name="auto_fix_high" size="sm" />
+                                  Mit KI fixen
+                                </button>
+                              }
+                            </div>
+                          </div>
+
+                          @if (check.output || !check.passed) {
+                            <z-disclosure
+                              [title]="check.passed ? 'Ausgabe anzeigen' : 'Fehlerausgabe anzeigen'"
+                              [summary]="check.command"
+                              [open]="isQualityCheckOpen(check)"
+                              (openChange)="setQualityCheckOpen(check.id, $event)"
+                            >
+                              <div class="cp-quality-output">
+                                <pre class="ops-pipe-log mono-sm">{{ check.output || '(Keine Konsolenausgabe erfasst)' }}</pre>
+                              </div>
+                            </z-disclosure>
+                          }
+                        </article>
+                      }
+                    </div>
+                  }
+                } @else {
+                  <p class="body-sm cp-muted-p">
+                    Noch kein Qualitäts-Check ausgeführt. Starte oben „Qualitäts-Checks starten“, um Tests &amp; Builds über alle Layer zu prüfen.
+                  </p>
+                }
+              </div>
+            </z-disclosure>
+
             <z-disclosure
               title="Team-Blueprint (Export &amp; Import)"
               summary="Secret-freies JSON-Bundle für Policies, ADRs, Services &amp; API-Requests"
@@ -1918,18 +2185,28 @@ export class CockpitComponent {
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
+  readonly quickModeOptions = QUICK_MODE_OPTIONS;
   readonly specialistAudits = SPECIALIST_AUDITS;
   readonly compactNavTiles = COMPACT_NAV_TILES;
   readonly dailyLoopSteps = DAILY_LOOP_STEPS;
   readonly cliCommands = CLI_COMMANDS;
 
+  readonly doctorReport = signal<DoctorReport | null>(null);
   readonly auditAll = signal<WorkspaceAuditReport | null>(null);
   readonly pressure = signal<ContextPressure | null>(null);
   readonly tasks = signal<ProjectTask[]>([]);
+  readonly fetchedPipelines = signal<PipelineRun[]>([]);
   readonly qualityReport = signal<QualityReport | null>(null);
   readonly agentBrief = signal<AgentBriefReport | null>(null);
   readonly lastOptimizeResult = signal<WorkspaceOptimizeReport | null>(null);
   readonly lastHandoff = signal<HandoffRecord | null>(null);
+
+  // Inline Quick-Action Composer state
+  readonly quickMode = signal<CockpitQuickMode>('pipeline');
+  readonly quickLayerId = signal<string>('');
+  readonly quickInput = signal<string>('');
+  readonly submittingQuick = signal<boolean>(false);
+  readonly quickError = signal<string>('');
 
   readonly loadingDashboard = signal<boolean>(false);
   readonly loadingBrief = signal<boolean>(false);
@@ -1945,6 +2222,7 @@ export class CockpitComponent {
   readonly auditError = signal<string>('');
   readonly qualityError = signal<string>('');
   readonly expandedQualityChecks = signal<Record<string, boolean>>({});
+  readonly qualityDisclosureOpen = signal<boolean>(false);
   readonly blueprintDisclosureOpen = signal<boolean>(false);
   readonly cliDisclosureOpen = signal<boolean>(false);
   readonly copiedCommand = signal<string>('');
@@ -1988,12 +2266,118 @@ export class CockpitComponent {
   private briefCopyTimer: ReturnType<typeof setTimeout> | null = null;
   private lastWorkspaceId: string | null = null;
 
+  readonly workspaceLayers = computed<LayerConfig[]>(() => {
+    return this.state.selectedWorkspace()?.layers ?? [];
+  });
+
+  readonly doctorIssueCount = computed<number>(() => {
+    const doc = this.doctorReport();
+    if (!doc) return 0;
+    return (doc.summary?.fail ?? 0) + (doc.summary?.warn ?? 0);
+  });
+
+  readonly doctorPillStatus = computed<ZBadgeStatus>(() => {
+    const doc = this.doctorReport();
+    if (!doc) return 'neutral';
+    if ((doc.summary?.fail ?? 0) > 0) return 'danger';
+    if (!doc.ok || (doc.summary?.warn ?? 0) > 0) return 'warning';
+    return 'success';
+  });
+
+  readonly doctorPillLabel = computed<string>(() => {
+    const doc = this.doctorReport();
+    if (!doc) return 'System';
+    const issues = this.doctorIssueCount();
+    if (doc.ok && issues === 0) return 'System OK';
+    return `${issues} ${issues === 1 ? 'System-Hinweis' : 'System-Hinweise'}`;
+  });
+
+  readonly isQuickHubSelected = computed<boolean>(() => {
+    const id = this.quickLayerId();
+    if (!id) return false;
+    const found = this.workspaceLayers().find((l) => l.id === id);
+    return found ? this.isOrchestratorLayer(found) : false;
+  });
+
+  readonly canSubmitQuick = computed<boolean>(() => {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || this.submittingQuick()) return false;
+    if (!this.quickInput().trim()) return false;
+    if (this.quickMode() === 'pipeline') {
+      return Boolean(this.quickLayerId().trim());
+    }
+    return true;
+  });
+
+  readonly quickComposerPlaceholder = computed<string>(() => {
+    switch (this.quickMode()) {
+      case 'pipeline':
+        return this.isQuickHubSelected()
+          ? 'Ticket oder Cross-Repo-Feature für den Steuerer-Hub beschreiben (Strg+Enter zum Starten)…'
+          : 'Ticket oder Aufgabe für die Pipeline beschreiben (Strg+Enter zum Starten)…';
+      case 'prompt':
+        return 'Direkte Anweisung an den Agenten oder Steuerer eingeben (Strg+Enter zum Starten)…';
+      case 'task':
+        return 'Aufgabe fürs Sprint-Board — Zeile 1 = Titel, weitere Zeilen = Beschreibung (Strg+Enter)…';
+    }
+  });
+
+  readonly quickSubmitLabel = computed<string>(() => {
+    return this.quickMode() === 'task' ? 'Anlegen' : 'Starten';
+  });
+
+  readonly quickSubmitIcon = computed<string>(() => {
+    switch (this.quickMode()) {
+      case 'pipeline':
+        return 'alt_route';
+      case 'task':
+        return 'add_task';
+      default:
+        return 'play_arrow';
+    }
+  });
+
+  readonly quickTargetHint = computed<string>(() => {
+    const ws = this.state.selectedWorkspace();
+    const layer = this.workspaceLayers().find((l) => l.id === this.quickLayerId());
+    if (this.quickMode() === 'task') {
+      return layer ? `Task-Board · Layer ${layer.name}` : 'Task-Board · Gesamt-Projekt';
+    }
+    if (layer) {
+      return this.isOrchestratorLayer(layer)
+        ? `Steuerer-Hub (${layer.name}) plant & delegiert`
+        : `Ziel: ${layer.name}`;
+    }
+    return `Master-Orchestrator (${ws?.name ?? 'Workspace'})`;
+  });
+
+  readonly activeRunningPipelines = computed<PipelineRun[]>(() => {
+    const merged = new Map<string, PipelineRun>();
+    for (const run of this.fetchedPipelines()) {
+      merged.set(run.id, run);
+    }
+    for (const run of this.state.activePipelineRuns()) {
+      merged.set(run.id, run);
+    }
+    return Array.from(merged.values()).filter((r) => {
+      const s = String(r.status ?? '').toUpperCase();
+      return s === 'RUNNING' || s === 'AWAITING_APPROVAL' || s === 'QUEUED';
+    });
+  });
+
+  readonly qualityDisclosureSummary = computed<string>(() => {
+    const qr = this.qualityReport();
+    if (!qr) return 'Tests & Builds je Repository auf Knopfdruck ausführen';
+    const statusLabel = qr.passed ? 'Bestanden' : 'Fehlgeschlagen';
+    return `${statusLabel} · ${qr.passedChecks}/${qr.totalChecks} Checks (${this.formatDurationSec(qr.durationSec)})`;
+  });
+
   readonly needsSteuererHubHint = computed<boolean>(() => {
     const ws = this.state.selectedWorkspace();
     if (!ws) return false;
     const layers = ws.layers ?? [];
     if (layers.length < 2) return false;
-    return !layers.some((l) => (l.role ?? '').toLowerCase() === 'orchestrator');
+    return !layers.some((l) => this.isOrchestratorLayer(l));
   });
 
   readonly setupGaps = computed<Array<{ id: string; label: string }>>(() => {
@@ -2099,6 +2483,8 @@ export class CockpitComponent {
   });
 
   constructor() {
+    void this.loadSystemDoctor();
+
     this.destroyRef.onDestroy(() => {
       if (this.copiedResetTimer) {
         clearTimeout(this.copiedResetTimer);
@@ -2118,15 +2504,176 @@ export class CockpitComponent {
         this.onWorkspaceChanged(wsId);
       });
     });
+
+    effect(() => {
+      const layers = this.workspaceLayers();
+      untracked(() => {
+        const current = this.quickLayerId();
+        if (current && !layers.some((l) => l.id === current)) {
+          this.quickLayerId.set(this.defaultQuickLayerId(layers));
+        } else if (!current && this.quickMode() === 'pipeline' && layers.length > 0) {
+          this.quickLayerId.set(this.defaultQuickLayerId(layers));
+        }
+      });
+    });
+  }
+
+  private isOrchestratorLayer(layer: LayerConfig): boolean {
+    const role = (layer.role ?? '').trim().toLowerCase();
+    const id = (layer.id ?? '').trim().toLowerCase();
+    return role === 'orchestrator' || role === 'hub' || role === 'controller' || id === 'steuerer';
+  }
+
+  private defaultQuickLayerId(layers: LayerConfig[]): string {
+    if (layers.length === 0) return '';
+    const hub = layers.find((l) => this.isOrchestratorLayer(l));
+    if (hub) return hub.id;
+    const backend = layers.find((l) => (l.role ?? '').trim().toLowerCase() === 'backend');
+    if (backend) return backend.id;
+    return layers[0].id;
+  }
+
+  private syncQuickLauncherForWorkspace(ws: Workspace | null): void {
+    const layers = ws?.layers ?? [];
+    this.quickError.set('');
+    if (layers.length > 0) {
+      this.quickMode.set('pipeline');
+      this.quickLayerId.set(this.defaultQuickLayerId(layers));
+    } else {
+      this.quickMode.set('prompt');
+      this.quickLayerId.set('');
+    }
+  }
+
+  onQuickModeChange(value: string): void {
+    if (value !== 'pipeline' && value !== 'prompt' && value !== 'task') return;
+    this.quickMode.set(value);
+    this.quickError.set('');
+    const layers = this.workspaceLayers();
+    if (value === 'pipeline' && !this.quickLayerId() && layers.length > 0) {
+      this.quickLayerId.set(this.defaultQuickLayerId(layers));
+    } else if (value === 'prompt' && !this.quickLayerId() && layers.length > 0) {
+      const hub = layers.find((l) => this.isOrchestratorLayer(l));
+      if (hub) {
+        this.quickLayerId.set(hub.id);
+      }
+    }
+  }
+
+  onQuickComposerKeydown(event: KeyboardEvent): void {
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+      event.preventDefault();
+      if (this.canSubmitQuick()) {
+        void this.submitQuickAction();
+      }
+    }
+  }
+
+  async submitQuickAction(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    const text = this.quickInput().trim();
+    if (!ws || !text || this.submittingQuick()) return;
+
+    const mode = this.quickMode();
+    const layerId = this.quickLayerId().trim();
+
+    this.submittingQuick.set(true);
+    this.quickError.set('');
+    try {
+      if (mode === 'pipeline') {
+        if (!layerId) {
+          this.quickError.set('Bitte zuerst einen Start-Layer auswählen.');
+          return;
+        }
+        const selectedLayer = this.workspaceLayers().find((l) => l.id === layerId);
+        const isHub = selectedLayer ? this.isOrchestratorLayer(selectedLayer) : false;
+        const res = await this.api.startPipeline(ws.id, {
+          startLayer: layerId,
+          ticket: text,
+          autoRetry: true,
+          useWorktrees: true,
+          autoPlan: isHub,
+        });
+        if (res.run) {
+          this.state.upsertPipelineRun(res.run);
+          this.fetchedPipelines.update((list) => [res.run, ...list.filter((r) => r.id !== res.run.id)]);
+        }
+        this.quickInput.set('');
+        this.toast.success(
+          isHub
+            ? `Steuerer-Hub Pipeline ${res.run.id} gestartet!`
+            : `Pipeline ${res.run.id} gestartet!`,
+        );
+        await this.router.navigateByUrl('/pipelines');
+      } else if (mode === 'prompt') {
+        const selectedLayer = layerId
+          ? this.workspaceLayers().find((l) => l.id === layerId)
+          : undefined;
+        const provider = selectedLayer?.provider || ws.defaultProvider || this.state.activeProvider();
+        if (selectedLayer) {
+          await this.api.runLayerJob(ws.id, selectedLayer.id, {
+            provider,
+            mode: 'chat',
+            prompt: text,
+          });
+          this.toast.success(`Auftrag an „${selectedLayer.name}“ gestartet.`);
+        } else {
+          await this.api.runPrompt(ws.id, {
+            prompt: text,
+            provider,
+            mode: 'master',
+          });
+          this.toast.success(`Agent-Job in „${ws.name}“ gestartet.`);
+        }
+        this.quickInput.set('');
+        void this.state.refreshWorkspaces();
+        await this.router.navigateByUrl('/mission-control');
+      } else {
+        const lines = text.split('\n');
+        const title = lines[0].trim();
+        const description = lines.slice(1).join('\n').trim() || undefined;
+        const created = await this.api.createTask(ws.id, {
+          title,
+          description,
+          priority: 'medium',
+          targetLayer: layerId || undefined,
+        });
+        if (created) {
+          this.tasks.update((list) => [created, ...list.filter((t) => t.id !== created.id)]);
+        }
+        this.quickInput.set('');
+        this.toast.success(`Task „${title}“ angelegt.`, {
+          actionLabel: 'Zum Board',
+          action: () => void this.router.navigateByUrl('/tasks'),
+        });
+      }
+    } catch (err: unknown) {
+      const msg = extractError(err, 'Schnellstart-Aktion fehlgeschlagen.');
+      this.quickError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.submittingQuick.set(false);
+    }
+  }
+
+  private async loadSystemDoctor(): Promise<void> {
+    try {
+      const report = await this.api.getSystemDoctor();
+      this.doctorReport.set(report);
+    } catch {
+      // Non-blocking status pill: ignore transient doctor errors
+    }
   }
 
   private onWorkspaceChanged(wsId: string): void {
     this.auditError.set('');
     this.qualityError.set('');
     this.briefError.set('');
+    this.quickError.set('');
     this.lastOptimizeResult.set(null);
     this.lastHandoff.set(null);
     this.expandedQualityChecks.set({});
+    this.qualityDisclosureOpen.set(false);
     this.exportedBundle.set(null);
     this.exportedBlueprintJson.set('');
     this.exportPreviewOpen.set(false);
@@ -2134,6 +2681,9 @@ export class CockpitComponent {
     this.blueprintImportError.set('');
     this.importResult.set(null);
     this.dismissedSetupStrip.set(false);
+    this.fetchedPipelines.set([]);
+
+    this.syncQuickLauncherForWorkspace(this.state.selectedWorkspace());
 
     if (!wsId) {
       this.auditAll.set(null);
@@ -2312,6 +2862,7 @@ export class CockpitComponent {
     await Promise.all([
       this.state.refreshWorkspaces(),
       this.state.refreshTelemetry(),
+      this.loadSystemDoctor(),
       ws ? this.loadWorkspaceCockpit(ws.id) : this.loadWelcomeDiscovery(),
     ]);
   }
@@ -2323,12 +2874,13 @@ export class CockpitComponent {
     this.auditError.set('');
     this.briefError.set('');
 
-    const [auditRes, pressureRes, tasksRes, qualityRes, briefRes] = await Promise.allSettled([
+    const [auditRes, pressureRes, tasksRes, qualityRes, briefRes, pipeRes] = await Promise.allSettled([
       this.api.auditWorkspaceAll(workspaceId),
       this.api.getContextPressure(workspaceId),
       this.api.listTasks(workspaceId),
       this.api.getLatestQuality(workspaceId),
       this.api.getGraphBrief(workspaceId, { maxTokens: 800 }),
+      this.api.listPipelineRuns(workspaceId),
     ]);
 
     if (seq !== this.loadSeq) {
@@ -2369,6 +2921,12 @@ export class CockpitComponent {
       this.briefError.set(
         extractError(briefRes.reason, 'Noch kein Code Knowledge Graph für diesen Workspace vorhanden.'),
       );
+    }
+
+    if (pipeRes.status === 'fulfilled') {
+      this.fetchedPipelines.set(pipeRes.value.runs ?? []);
+    } else {
+      this.fetchedPipelines.set([]);
     }
 
     this.loadingBrief.set(false);
@@ -2472,12 +3030,16 @@ export class CockpitComponent {
       }
     }
     this.expandedQualityChecks.set(nextOpen);
+    if (!report.passed) {
+      this.qualityDisclosureOpen.set(true);
+    }
   }
 
   async runQualityChecks(): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws || this.runningQuality()) return;
 
+    this.qualityDisclosureOpen.set(true);
     this.runningQuality.set(true);
     this.qualityError.set('');
     try {

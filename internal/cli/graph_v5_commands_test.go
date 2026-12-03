@@ -511,7 +511,7 @@ func TestRun_GraphV5HelpDocumentsCommandsAnd49Tools(t *testing.T) {
 		"zenit-ops graph-bench",
 		"zenit-ops graph-brief",
 		"zenit-ops migrate-agent",
-		"75 Tools",
+		"77 Tools",
 		"Graph Intelligence v2/v3/v4/v5",
 	} {
 		if !strings.Contains(out, want) {

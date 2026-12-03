@@ -13,11 +13,13 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZBadge,
   ZButton,
   ZCheckbox,
+  ZDialog,
   ZField,
   ZIcon,
   ZInput,
@@ -45,6 +47,9 @@ import {
 
 const MAX_TERMINAL_CHARS = 150_000;
 const MAX_TERMINAL_LINES = 2_000;
+const MAX_CMD_HISTORY = 100;
+const ANSI_CSI_PATTERN = new RegExp('\\u001b\\[[0-9;?]*[A-Za-z]', 'g');
+const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u001b\\\\)', 'g');
 
 @Component({
   selector: 'app-ssh',
@@ -295,8 +300,49 @@ const MAX_TERMINAL_LINES = 2_000;
                     Exit {{ terminalExitCode() }}
                   </z-badge>
                 }
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [disabled]="!connected()"
+                  (click)="sendCtrlC()"
+                  title="Laufenden Befehl unterbrechen (SIGINT / Ctrl+C)"
+                >
+                  Ctrl+C
+                </button>
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [disabled]="!connected()"
+                  (click)="sendCtrlD()"
+                  title="End-of-File senden / Shell beenden (EOF / Ctrl+D)"
+                >
+                  Ctrl+D
+                </button>
+                <button
+                  [zBtn]="terminalAutoScroll() ? 'secondary' : 'ghost'"
+                  size="sm"
+                  type="button"
+                  [attr.aria-pressed]="terminalAutoScroll()"
+                  (click)="toggleTerminalAutoScroll()"
+                  title="Automatisches Mitscrollen zur neuesten Terminal-Ausgabe umschalten"
+                >
+                  <z-icon name="vertical_align_bottom" size="sm" />
+                  {{ terminalAutoScroll() ? 'Auto-Scroll' : 'Auto-Scroll pausiert' }}
+                </button>
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  [disabled]="!terminalOutput()"
+                  (click)="copyToClipboard(terminalOutput(), 'Terminal-Ausgabe')"
+                >
+                  <z-icon name="content_copy" size="sm" />
+                  Kopieren
+                </button>
                 <button zBtn="ghost" size="sm" type="button" (click)="clearTerminalOutput()">
-                  Leeren
+                  Clear
                 </button>
                 <button zBtn="danger" size="sm" type="button" (click)="disconnectTerminal()">
                   Trennen
@@ -315,7 +361,7 @@ const MAX_TERMINAL_LINES = 2_000;
               }
 
               <div class="ops-terminal">
-                <pre #terminalOut class="ops-terminal__out mono-sm">{{ terminalOutput() }}</pre>
+                <pre #terminalOut class="ops-terminal__out mono-sm" (scroll)="onTerminalScroll()">{{ terminalOutput() }}</pre>
                 <form class="ops-inline-input" (ngSubmit)="sendCommand()">
                   <input
                     zInput
@@ -323,7 +369,8 @@ const MAX_TERMINAL_LINES = 2_000;
                     name="cmdInput"
                     [(ngModel)]="cmdInput"
                     [disabled]="!connected()"
-                    placeholder="Befehl eingeben und Enter drücken..."
+                    (keydown)="onTerminalInputKeydown($event)"
+                    placeholder="Befehl eingeben und Enter drücken (↑/↓ Verlauf)..."
                   />
                   <button zBtn="primary" size="sm" type="submit" [disabled]="!connected()">Senden</button>
                 </form>
@@ -953,6 +1000,7 @@ export class SshComponent implements OnInit, OnDestroy {
   private readonly deepApi = inject(DevOpsDeepApiService);
   private readonly auth = inject(AuthService);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
 
   private readonly terminalOutRef = viewChild<ElementRef<HTMLPreElement>>('terminalOut');
 
@@ -983,11 +1031,16 @@ export class SshComponent implements OnInit, OnDestroy {
   readonly activeHost = signal<SSHHost | null>(null);
   readonly connected = signal<boolean>(false);
   readonly terminalOutput = signal<string>('');
+  readonly terminalAutoScroll = signal<boolean>(true);
   readonly terminalCols = signal<number>(120);
   readonly terminalRows = signal<number>(32);
   readonly terminalExitCode = signal<number | null>(null);
   readonly terminalExitMessage = signal<string>('');
   cmdInput = '';
+  private commandHistory: string[] = [];
+  private historyIndex = -1;
+  private historyDraft = '';
+  private terminalProgrammaticScroll = false;
   private socket: WebSocket | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private resizeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1258,6 +1311,17 @@ export class SshComponent implements OnInit, OnDestroy {
   }
 
   async deleteHost(h: SSHHost): Promise<void> {
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `SSH-Host „${h.name}“ entfernen?`,
+        body: `Die Verbindung ${h.user}@${h.host}:${h.port} sowie der zugehörige Host-Eintrag werden dauerhaft entfernt. Aktive Terminal-Sitzungen werden dabei getrennt.`,
+        confirmLabel: 'Entfernen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
+
     if (this.activeHost()?.id === h.id) {
       this.disconnectTerminal();
       this.activeHost.set(null);
@@ -1279,6 +1343,10 @@ export class SshComponent implements OnInit, OnDestroy {
     this.activeHost.set(h);
     this.terminalExitCode.set(null);
     this.terminalExitMessage.set('');
+    this.terminalAutoScroll.set(true);
+    this.commandHistory = [];
+    this.historyIndex = -1;
+    this.historyDraft = '';
     this.terminalOutput.set(`# Öffne WebSocket zu /api/ssh/${h.id}/ws ...\n`);
 
     const initialSize = this.measureTerminalSize();
@@ -1366,10 +1434,82 @@ export class SshComponent implements OnInit, OnDestroy {
     };
   }
 
+  onTerminalInputKeydown(event: KeyboardEvent): void {
+    if (event.key === 'ArrowUp') {
+      if (this.commandHistory.length === 0) return;
+      event.preventDefault();
+      if (this.historyIndex === -1) {
+        this.historyDraft = this.cmdInput;
+        this.historyIndex = this.commandHistory.length - 1;
+      } else if (this.historyIndex > 0) {
+        this.historyIndex--;
+      }
+      this.cmdInput = this.commandHistory[this.historyIndex];
+    } else if (event.key === 'ArrowDown') {
+      if (this.historyIndex === -1) return;
+      event.preventDefault();
+      if (this.historyIndex < this.commandHistory.length - 1) {
+        this.historyIndex++;
+        this.cmdInput = this.commandHistory[this.historyIndex];
+      } else {
+        this.historyIndex = -1;
+        this.cmdInput = this.historyDraft;
+      }
+    }
+  }
+
   sendCommand(): void {
     if (!this.socket || !this.connected() || this.socket.readyState !== WebSocket.OPEN) return;
-    this.socket.send(JSON.stringify({ type: 'input', data: this.cmdInput + '\n' }));
+    const raw = this.cmdInput;
+    const trimmed = raw.trim();
+    if (trimmed && this.commandHistory[this.commandHistory.length - 1] !== trimmed) {
+      this.commandHistory.push(trimmed);
+      if (this.commandHistory.length > MAX_CMD_HISTORY) {
+        this.commandHistory = this.commandHistory.slice(this.commandHistory.length - MAX_CMD_HISTORY);
+      }
+    }
+    this.historyIndex = -1;
+    this.historyDraft = '';
+    this.socket.send(JSON.stringify({ type: 'input', data: raw + '\n' }));
     this.cmdInput = '';
+    this.terminalAutoScroll.set(true);
+    this.scrollTerminalToBottom(true);
+  }
+
+  sendCtrlC(): void {
+    this.sendControlSequence('\x03', 'Ctrl+C');
+  }
+
+  sendCtrlD(): void {
+    this.sendControlSequence('\x04', 'Ctrl+D');
+  }
+
+  private sendControlSequence(seq: string, label: string): void {
+    if (!this.socket || !this.connected() || this.socket.readyState !== WebSocket.OPEN) return;
+    this.socket.send(JSON.stringify({ type: 'input', data: seq }));
+    this.terminalAutoScroll.set(true);
+    this.scrollTerminalToBottom(true);
+    this.toast.show(`${label} an SSH-Sitzung gesendet.`);
+  }
+
+  toggleTerminalAutoScroll(): void {
+    const next = !this.terminalAutoScroll();
+    this.terminalAutoScroll.set(next);
+    if (next) {
+      this.scrollTerminalToBottom(true);
+    }
+  }
+
+  onTerminalScroll(): void {
+    const el = this.terminalOutRef()?.nativeElement;
+    if (!el || this.terminalProgrammaticScroll) return;
+    const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceToBottom <= 24;
+    if (!nearBottom && this.terminalAutoScroll()) {
+      this.terminalAutoScroll.set(false);
+    } else if (nearBottom && !this.terminalAutoScroll()) {
+      this.terminalAutoScroll.set(true);
+    }
   }
 
   clearTerminalOutput(): void {
@@ -1394,10 +1534,21 @@ export class SshComponent implements OnInit, OnDestroy {
     this.connected.set(false);
   }
 
+  private sanitizeTerminalChunk(chunk: string): string {
+    return chunk
+      .replace(ANSI_OSC_PATTERN, '')
+      .replace(ANSI_CSI_PATTERN, '')
+      .replace(/\r\n/g, '\n');
+  }
+
   private appendTerminalOutput(chunk: string): void {
     if (!chunk) return;
-    this.terminalOutput.update((prev) => this.capTerminalScrollback(prev + chunk));
-    this.scrollTerminalToBottom();
+    const clean = this.sanitizeTerminalChunk(chunk);
+    if (!clean) return;
+    this.terminalOutput.update((prev) => this.capTerminalScrollback(prev + clean));
+    if (this.terminalAutoScroll()) {
+      this.scrollTerminalToBottom();
+    }
   }
 
   private capTerminalScrollback(text: string): string {
@@ -1425,12 +1576,16 @@ export class SshComponent implements OnInit, OnDestroy {
     return out;
   }
 
-  private scrollTerminalToBottom(): void {
+  private scrollTerminalToBottom(force = false): void {
+    if (!force && !this.terminalAutoScroll()) return;
     requestAnimationFrame(() => {
       const el = this.terminalOutRef()?.nativeElement;
-      if (el) {
-        el.scrollTop = el.scrollHeight;
-      }
+      if (!el) return;
+      this.terminalProgrammaticScroll = true;
+      el.scrollTop = el.scrollHeight;
+      requestAnimationFrame(() => {
+        this.terminalProgrammaticScroll = false;
+      });
     });
   }
 
@@ -1595,6 +1750,19 @@ export class SshComponent implements OnInit, OnDestroy {
   }
 
   async deleteKey(k: SSHKey): Promise<void> {
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `SSH-Key „${k.name}“ löschen?`,
+        body: k.managed
+          ? `Der verwaltete Private Key (${k.algorithm}) wird unwiderruflich aus dem Key-Vault entfernt. Hosts oder Gruppen, die diesen Key nutzen, verlieren den Zugriff.`
+          : `Der Verweis auf den externen SSH-Key (${k.privateKeyPath}) wird aus dem Key-Vault entfernt. Die lokale Schlüsseldatei bleibt unverändert.`,
+        confirmLabel: 'Löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
+
     try {
       await this.api.deleteSSHKey(k.id);
       if (this.lastGeneratedKey()?.id === k.id) {
@@ -1665,6 +1833,17 @@ export class SshComponent implements OnInit, OnDestroy {
   }
 
   async deleteGroup(g: SSHGroup): Promise<void> {
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `SSH-Gruppe „${g.name}“ löschen?`,
+        body: `Die Gruppe (${g.hostIds.length} Host(s), Modus: ${g.accessMode}) und ihre Befehls-Policies werden dauerhaft gelöscht. Bestehende Hosts bleiben erhalten.`,
+        confirmLabel: 'Löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
+
     if (this.editingGroupId() === g.id) {
       this.cancelEditGroup();
     }

@@ -7,6 +7,28 @@
     <header class="ops-topbar">
       <div class="z-container ops-topbar__inner">
         <div class="ops-topbar__brand-row">
+          <button
+            zBtn="ghost"
+            size="sm"
+            [iconOnly]="true"
+            type="button"
+            class="ops-sidebar-toggle"
+            [attr.aria-expanded]="!sidebarCollapsed()"
+            [attr.aria-label]="
+              sidebarCollapsed()
+                ? 'Sidebar einblenden (' + sidebarShortcut + ')'
+                : 'Sidebar ausblenden (' + sidebarShortcut + ')'
+            "
+            [title]="
+              sidebarCollapsed()
+                ? 'Sidebar einblenden (' + sidebarShortcut + ')'
+                : 'Sidebar ausblenden (' + sidebarShortcut + ')'
+            "
+            (click)="toggleSidebar()"
+          >
+            <z-icon [name]="sidebarCollapsed() ? 'menu' : 'menu_open'" size="sm" />
+          </button>
+
           <a routerLink="/cockpit" class="ops-brand">
             <span class="ops-brand__mark">Z</span>
             <span class="heading-2">Zenit Ops</span>
@@ -47,21 +69,43 @@
         <div class="ops-topbar__stats">
           <div class="ops-topbar__tools">
             <button
+              zBtn="primary"
+              size="sm"
+              type="button"
+              (click)="quickLaunch.open()"
+              [title]="'Schnellstart öffnen (' + quickLaunchShortcut + ')'"
+            >
+              <z-icon name="add" size="sm" />
+              <span>Job starten</span>
+              <span class="caption z-mono">{{ quickLaunchShortcut }}</span>
+            </button>
+            <button
               zBtn="ghost"
               size="sm"
               type="button"
               (click)="palette.open()"
-              title="Command-Palette öffnen (Strg+K)"
+              [title]="'Command-Palette öffnen (' + paletteShortcut + ')'"
             >
               <z-icon name="search" size="sm" />
-              <span class="caption z-mono">Ctrl+K</span>
+              <span class="caption z-mono">{{ paletteShortcut }}</span>
+            </button>
+            <button
+              zBtn="ghost"
+              size="sm"
+              [iconOnly]="true"
+              type="button"
+              (click)="cycleTheme()"
+              [title]="themeTooltip()"
+              [attr.aria-label]="themeTooltip()"
+            >
+              <z-icon [name]="themeIcon()" size="sm" />
             </button>
             <button
               zBtn="ghost"
               size="sm"
               type="button"
               (click)="shortcuts.open()"
-              title="Tastenkürzel anzeigen (Shift+?)"
+              title="Tastenkürzel anzeigen (?)"
             >
               <z-icon name="keyboard" size="sm" />
               <span class="caption z-mono">?</span>
@@ -99,14 +143,18 @@
             </a>
           }
 
-          <div class="z-cluster">
+          <a
+            class="ops-status-link z-cluster"
+            [routerLink]="activePipelineCount() ? '/pipelines' : '/mission-control'"
+            [title]="activePipelineCount() ? 'Aktive Pipelines öffnen' : 'Mission Control öffnen'"
+          >
             <z-badge [status]="(state.systemMetrics()?.activeProcesses ?? 0) > 0 ? 'info' : 'neutral'" [dot]="true">
               {{ state.systemMetrics()?.activeProcesses ?? 0 }} aktiv
             </z-badge>
             @if ((state.systemMetrics()?.queueLength ?? 0) > 0) {
               <z-badge status="warning">{{ state.systemMetrics()?.queueLength }} Queue</z-badge>
             }
-          </div>
+          </a>
 
           <div class="ops-topbar__provider">
             <z-select size="sm">
@@ -124,7 +172,11 @@
             </z-select>
           </div>
 
-          <div class="ops-budget-pill">
+          <a
+            class="ops-budget-pill"
+            routerLink="/telemetry"
+            title="Tokens, Kosten & Budgets öffnen"
+          >
             <div class="ops-budget-pill__row caption">
               <span class="z-mono">{{ formattedTodayTokens() }}&nbsp;Tok</span>
               <span class="z-mono z-muted">${{ formattedTodayCost() }}</span>
@@ -144,7 +196,7 @@
                 [style.width]="weeklyBudgetWidth()"
               ></div>
             </div>
-          </div>
+          </a>
 
           @if (auth.isLocal()) {
             <z-badge status="success" [dot]="true">Lokal</z-badge>
@@ -158,12 +210,40 @@
     </header>
 
     <div class="z-container ops-workspace-frame">
-      <div class="ops-layout">
-        <aside class="ops-sidebar-col">
-          <a zBtn="primary" [block]="true" routerLink="/setup">
-            <z-icon name="add_circle" size="sm" />
-            Projekt &amp; Session starten
+      @if (primaryAttentionRun(); as run) {
+        <div class="ops-attention-bar" role="status" aria-live="polite">
+          <div class="ops-attention-bar__lead">
+            <z-icon
+              class="ops-attention-bar__icon"
+              [name]="run.status === 'AWAITING_APPROVAL' ? 'pending_actions' : 'warning'"
+              size="sm"
+            />
+            <z-badge status="warning" [dot]="true">
+              {{ run.status === 'AWAITING_APPROVAL' ? 'Freigabe erforderlich' : 'Eingabe erforderlich' }}
+            </z-badge>
+            <span class="body-sm ops-attention-bar__text">{{ attentionSummary(run) }}</span>
+            @if (attentionPipelines().length > 1) {
+              <z-badge status="neutral">+{{ attentionPipelines().length - 1 }} weitere</z-badge>
+            }
+          </div>
+          <a zBtn="secondary" size="sm" routerLink="/pipelines">
+            Jetzt prüfen
           </a>
+        </div>
+      }
+
+      <div class="ops-layout" [class.ops-layout--sidebar-collapsed]="sidebarCollapsed()">
+        <aside class="ops-sidebar-col">
+          <div class="ops-sidebar-actions">
+            <button zBtn="primary" [block]="true" type="button" (click)="quickLaunch.open()">
+              <z-icon name="add" size="sm" />
+              Job starten
+            </button>
+            <a zBtn="secondary" size="sm" [block]="true" routerLink="/setup">
+              <z-icon name="add_circle" size="sm" />
+              Projekt einrichten
+            </a>
+          </div>
 
           <z-sidebar ariaLabel="Module">
             <!-- 1. Steuerzentrale -->
@@ -222,9 +302,6 @@
                   [count]="runningSubagentCount() > 0 ? runningSubagentCount() : null"
                 >
                   Subagent-Studio
-                  @if (runningSubagentCount() === 0) {
-                    <span class="ops-nav-pill" aria-hidden="true">Studio</span>
-                  }
                 </a>
                 <a
                   zSidebarItem
@@ -457,7 +534,7 @@
               >
                 <a
                   zSidebarItem
-                  icon="deployed_code"
+                  icon="layers"
                   routerLink="/services"
                   routerLinkActive
                   #rServices="routerLinkActive"
@@ -518,34 +595,6 @@
               </div>
             </section>
           </z-sidebar>
-
-          <z-panel title="Workspaces">
-            <a zBtn="ghost" size="sm" routerLink="/setup" zPanelActions>+ Neu</a>
-            @if (state.workspaces().length === 0) {
-              <p class="body-sm z-muted" style="margin: 0;">
-                Noch kein Projekt eingerichtet. Klicke oben auf „Projekt &amp; Session starten“.
-              </p>
-            } @else {
-              <div class="ops-ws-list">
-                @for (ws of state.workspaces(); track ws.id) {
-                  <button
-                    type="button"
-                    class="ops-ws-item"
-                    [class.ops-ws-item--active]="state.selectedWorkspace()?.id === ws.id"
-                    (click)="selectWorkspace(ws)"
-                  >
-                    <span class="ops-ws-item__meta">
-                      <span class="ops-ws-item__name body-sm">{{ ws.name }}</span>
-                      <span class="caption z-subtle">{{ ws.group || 'Standard' }}</span>
-                    </span>
-                    <z-badge [status]="statusBadge(ws.runtime.status)" [dot]="true">
-                      {{ ws.runtime.status }}
-                    </z-badge>
-                  </button>
-                }
-              </div>
-            }
-          </z-panel>
         </aside>
 
         <main id="inhalt" tabindex="-1" class="ops-page">
@@ -555,9 +604,23 @@
     </div>
   </div>
 
-  <app-command-palette #palette (opened)="shortcuts.close(); notifications.closeDrawer()" />
-  <app-shortcuts-modal #shortcuts (opened)="palette.close(); notifications.closeDrawer()" />
-  <app-notification-drawer (opened)="palette.close(); shortcuts.close()" />
+  <app-command-palette
+    #palette
+    (opened)="shortcuts.close(); quickLaunch.close(); notifications.closeDrawer()"
+    (openQuickLaunch)="quickLaunch.open()"
+    (toggleSidebar)="toggleSidebar()"
+  />
+  <app-quick-launch-modal
+    #quickLaunch
+    (opened)="palette.close(); shortcuts.close(); notifications.closeDrawer()"
+  />
+  <app-shortcuts-modal
+    #shortcuts
+    (opened)="palette.close(); quickLaunch.close(); notifications.closeDrawer()"
+    (toggleSidebar)="toggleSidebar()"
+    (openQuickLaunch)="quickLaunch.toggle()"
+  />
+  <app-notification-drawer (opened)="palette.close(); shortcuts.close(); quickLaunch.close()" />
 }
 
 <z-toast-outlet />

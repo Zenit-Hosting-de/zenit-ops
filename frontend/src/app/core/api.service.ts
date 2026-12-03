@@ -43,6 +43,7 @@ import {
   DiscoveredSSHKey,
   DockerActionResult,
   DockerOverview,
+  DoctorReport,
   DuplicateReport,
   EnvArchAnalyzeResult,
   EnvArchApplyRequest,
@@ -56,6 +57,7 @@ import {
   GitArchDiffReport,
   GitHubIssue,
   GitHubRun,
+  GlobalSearchResponse,
   GQLPreset,
   GQLResult,
   GraphAnalytics,
@@ -93,7 +95,9 @@ import {
   MemoryEntry,
   MemoryEntryType,
   MemorySyncReport,
+  PipelineArtifactsResponse,
   PipelineLiveSnapshot,
+  PipelineMergeResponse,
   PipelineReview,
   PipelineRun,
   PlannedFile,
@@ -110,6 +114,7 @@ import {
   RuleFile,
   RuleItem,
   SavedAPIRequest,
+  SavedTemplate,
   ScheduledTask,
   ScriptRunResult,
   ServiceLogLine,
@@ -128,6 +133,8 @@ import {
   UpdateApplyResult,
   UpdateCheckResult,
   UsageSummary,
+  UserFavorite,
+  UserRecent,
   WorkflowTemplate,
   Workspace,
   WorkspaceAuditReport,
@@ -335,6 +342,36 @@ export class ApiService {
   ): Promise<{ job: Job; runtime: WorkspaceRuntimeState }> {
     return firstValueFrom(
       this.http.post<{ job: Job; runtime: WorkspaceRuntimeState }>(`/api/workspaces/${workspaceId}/run`, payload),
+    );
+  }
+
+  runPrompt(
+    workspaceId: string,
+    payload: {
+      prompt: string;
+      provider?: string;
+      model?: string;
+      effort?: string;
+      mode?: string;
+      agentName?: string;
+      subagent?: string;
+      access?: string;
+      timeoutSec?: number;
+      context?: ContextOptions;
+    },
+  ): Promise<{ job: Job; runtime: WorkspaceRuntimeState }> {
+    return this.runJob(workspaceId, {
+      ...payload,
+      mode: payload.mode ?? 'master',
+    });
+  }
+
+  rerunJob(workspaceId: string, jobId: string): Promise<{ job: Job; runtime: WorkspaceRuntimeState }> {
+    return firstValueFrom(
+      this.http.post<{ job: Job; runtime: WorkspaceRuntimeState }>(
+        `/api/workspaces/${workspaceId}/jobs/${encodeURIComponent(jobId)}/rerun`,
+        {},
+      ),
     );
   }
 
@@ -578,12 +615,17 @@ export class ApiService {
     runId: string,
     approved: boolean,
     reason = '',
+    layerId = '',
   ): Promise<{ run: PipelineRun }> {
+    const body: { approved: boolean; reason: string; layerId?: string } = {
+      approved,
+      reason,
+    };
+    if (layerId.trim()) {
+      body.layerId = layerId.trim();
+    }
     return firstValueFrom(
-      this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/approve`, {
-        approved,
-        reason,
-      }),
+      this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/approve`, body),
     );
   }
 
@@ -601,19 +643,102 @@ export class ApiService {
     );
   }
 
-  retryPipeline(workspaceId: string, runId: string, layerId = '', note = ''): Promise<{ run: PipelineRun }> {
-    const body: { layerId: string; note?: string } = { layerId };
+  retryPipeline(
+    workspaceId: string,
+    runId: string,
+    layerId = '',
+    note = '',
+    opts?: {
+      layerOnly?: boolean;
+      allFailed?: boolean;
+      provider?: string;
+      model?: string;
+      effort?: string;
+    },
+  ): Promise<{ run: PipelineRun }> {
+    const body: {
+      layerId: string;
+      note?: string;
+      layerOnly?: boolean;
+      allFailed?: boolean;
+      provider?: string;
+      model?: string;
+      effort?: string;
+    } = { layerId };
     if (note.trim()) {
       body.note = note.trim();
     }
+    if (opts?.layerOnly !== undefined) body.layerOnly = opts.layerOnly;
+    if (opts?.allFailed !== undefined) body.allFailed = opts.allFailed;
+    if (opts?.provider?.trim()) body.provider = opts.provider.trim();
+    if (opts?.model?.trim()) body.model = opts.model.trim();
+    if (opts?.effort?.trim()) body.effort = opts.effort.trim();
     return firstValueFrom(
       this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/retry`, body),
+    );
+  }
+
+  retryPipelineHook(workspaceId: string, runId: string, layerId = ''): Promise<{ run: PipelineRun }> {
+    return firstValueFrom(
+      this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/retry-hook`, {
+        layerId,
+      }),
     );
   }
 
   skipPipelineHook(workspaceId: string, runId: string, layerId = ''): Promise<{ run: PipelineRun }> {
     return firstValueFrom(
       this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/skip-hook`, { layerId }),
+    );
+  }
+
+  clonePipeline(
+    workspaceId: string,
+    runId: string,
+    overrides?: {
+      ticket?: string;
+      startLayer?: string;
+      autoRetry?: boolean;
+      useWorktrees?: boolean;
+      autoPlan?: boolean;
+      enableVerifier?: boolean;
+      verifierAgent?: string;
+      strictOutcome?: boolean;
+      maxCostUsd?: number;
+      timeoutSec?: number;
+    },
+  ): Promise<{ run: PipelineRun }> {
+    return firstValueFrom(
+      this.http.post<{ run: PipelineRun }>(
+        `/api/workspaces/${workspaceId}/pipeline/${runId}/clone`,
+        overrides ?? {},
+      ),
+    );
+  }
+
+  deletePipelineRun(workspaceId: string, runId: string): Promise<{ deleted: string }> {
+    return firstValueFrom(
+      this.http.delete<{ deleted: string }>(`/api/workspaces/${workspaceId}/pipeline/${runId}`),
+    );
+  }
+
+  mergePipelineWorktrees(
+    workspaceId: string,
+    runId: string,
+    strategy = 'merge',
+    cleanupAfterMerge = false,
+  ): Promise<PipelineMergeResponse> {
+    return firstValueFrom(
+      this.http.post<PipelineMergeResponse>(`/api/workspaces/${workspaceId}/pipeline/${runId}/merge`, {
+        strategy,
+        cleanupAfterMerge,
+      }),
+    );
+  }
+
+  getPipelineArtifacts(workspaceId: string, runId: string): Promise<PipelineArtifactsResponse> {
+    return firstValueFrom(
+      this.http.get<PipelineArtifactsResponse>(`/api/workspaces/${workspaceId}/pipeline/${runId}/artifacts`),
     );
   }
 
@@ -638,7 +763,7 @@ export class ApiService {
   createLinkedPRs(
     workspaceId: string,
     runId: string,
-    payload: { titlePrefix?: string; draft?: boolean; layerIds?: string[] } = {},
+    payload: { titlePrefix?: string; draft?: boolean; layerIds?: string[]; dryRun?: boolean } = {},
   ): Promise<LinkedPRsResult> {
     return firstValueFrom(
       this.http.post<LinkedPRsResult>(`/api/workspaces/${workspaceId}/pipeline/${runId}/prs`, payload),
@@ -1981,9 +2106,69 @@ export class ApiService {
       this.http.get<AgentBriefReport>(`/api/workspaces/${workspaceId}/graph/brief${q}`),
     );
   }
+
+  // --- v1.15.0: Global Search, System Doctor, Templates, Favorites & Recents ---
+
+  globalSearch(q: string, workspaceId?: string, limit?: number): Promise<GlobalSearchResponse> {
+    const params = new URLSearchParams({ q: q.trim() });
+    if (workspaceId?.trim()) params.set('workspaceId', workspaceId.trim());
+    if (limit && limit > 0) params.set('limit', String(limit));
+    return firstValueFrom(
+      this.http.get<GlobalSearchResponse>(`/api/search?${params.toString()}`),
+    );
+  }
+
+  getSystemDoctor(): Promise<DoctorReport> {
+    return firstValueFrom(this.http.get<DoctorReport>('/api/system/doctor'));
+  }
+
+  listTemplates(workspaceId?: string): Promise<{ templates: SavedTemplate[] }> {
+    const q = workspaceId?.trim() ? `?workspaceId=${encodeURIComponent(workspaceId.trim())}` : '';
+    return firstValueFrom(
+      this.http.get<{ templates: SavedTemplate[] }>(`/api/templates${q}`),
+    );
+  }
+
+  saveTemplate(tpl: Partial<SavedTemplate>): Promise<{ template: SavedTemplate }> {
+    return firstValueFrom(
+      this.http.post<{ template: SavedTemplate }>('/api/templates', tpl),
+    );
+  }
+
+  deleteTemplate(id: string): Promise<{ deleted: string }> {
+    return firstValueFrom(
+      this.http.delete<{ deleted: string }>(`/api/templates/${encodeURIComponent(id)}`),
+    );
+  }
+
+  listFavorites(): Promise<{ favorites: UserFavorite[] }> {
+    return firstValueFrom(
+      this.http.get<{ favorites: UserFavorite[] }>('/api/user/favorites'),
+    );
+  }
+
+  addFavorite(fav: Partial<UserFavorite>): Promise<{ favorite: UserFavorite }> {
+    return firstValueFrom(
+      this.http.post<{ favorite: UserFavorite }>('/api/user/favorites', fav),
+    );
+  }
+
+  removeFavorite(id: string): Promise<{ deleted: string }> {
+    return firstValueFrom(
+      this.http.delete<{ deleted: string }>(`/api/user/favorites/${encodeURIComponent(id)}`),
+    );
+  }
+
+  listRecents(limit?: number): Promise<{ recents: UserRecent[] }> {
+    const q = limit && limit > 0 ? `?limit=${limit}` : '';
+    return firstValueFrom(
+      this.http.get<{ recents: UserRecent[] }>(`/api/user/recents${q}`),
+    );
+  }
+
+  recordRecent(item: Partial<UserRecent>): Promise<{ recent: UserRecent }> {
+    return firstValueFrom(
+      this.http.post<{ recent: UserRecent }>('/api/user/recents', item),
+    );
+  }
 }
-
-
-
-
-

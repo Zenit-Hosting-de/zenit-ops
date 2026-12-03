@@ -18,6 +18,7 @@ import {
   ZBadge,
   ZBadgeStatus,
   ZButton,
+  ZDialog,
   ZDisclosure,
   ZEmptyAction,
   ZEmptyState,
@@ -1504,6 +1505,7 @@ export class AutomationsComponent {
   private readonly api = inject(ApiService);
   private readonly http = inject(HttpClient);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly presets = AUTOMATION_PRESETS;
@@ -2105,6 +2107,17 @@ export class AutomationsComponent {
   async deleteTask(task: ExtendedScheduledTask): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws || this.deletingId() === task.id) return;
+
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Automation „${task.name}“ löschen?`,
+        body: `Die geplante Automation (${this.kindLabel(task.kind)}) sowie ihr lokaler Ausführungs-Verlauf werden dauerhaft gelöscht.`,
+        confirmLabel: 'Löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
 
     this.deletingId.set(task.id);
     try {

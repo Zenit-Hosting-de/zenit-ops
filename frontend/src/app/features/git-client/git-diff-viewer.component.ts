@@ -1,13 +1,15 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
   effect,
+  inject,
   input,
   output,
   signal,
 } from '@angular/core';
-import { ZButton, ZEmptyState, ZIcon } from 'zenit-ui';
+import { ZButton, ZEmptyState, ZIcon, ZToast } from 'zenit-ui';
 
 export type DiffLineKind = 'add' | 'del' | 'hunk' | 'meta' | 'ctx';
 export type DiffHunkActionMode = 'none' | 'unstaged' | 'staged';
@@ -97,10 +99,47 @@ function isFileHeaderLine(text: string): boolean {
   imports: [ZButton, ZEmptyState, ZIcon],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
-    .gdv-viewer {
-      background: var(--bg);
+    .gdv-wrap {
+      display: grid;
       border: 1px solid var(--border);
       border-radius: var(--radius-sm);
+      overflow: hidden;
+      background: var(--bg);
+    }
+
+    .gdv-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding: var(--space-1) var(--space-3);
+      background: var(--surface-raised);
+      border-bottom: 1px solid var(--border);
+      font-family: var(--font-body);
+    }
+
+    .gdv-stats {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-2);
+      font-family: var(--font-mono);
+    }
+
+    .gdv-stat-add {
+      color: var(--success);
+    }
+
+    .gdv-stat-del {
+      color: var(--danger);
+    }
+
+    .gdv-stat-meta {
+      color: var(--text-subtle);
+    }
+
+    .gdv-viewer {
+      background: var(--bg);
       font-family: var(--font-mono);
       overflow: auto;
       max-height: calc(var(--space-9) * 9.5);
@@ -181,7 +220,7 @@ function isFileHeaderLine(text: string): boolean {
       align-items: center;
       gap: var(--space-1);
       flex-shrink: 0;
-      font-family: var(--font-sans, inherit);
+      font-family: var(--font-body);
     }
   `,
   template: `
@@ -190,24 +229,44 @@ function isFileHeaderLine(text: string): boolean {
         {{ emptyMessage() }}
       </z-empty-state>
     } @else {
-      <div class="gdv-viewer mono-sm" role="region" [attr.aria-label]="ariaLabel()">
-        @for (block of blocks(); track block.key) {
-          @if (block.kind === 'meta') {
-            @for (line of block.lines; track line.index) {
-              <div
-                class="gdv-line"
-                [class.gdv-line--compact]="!showLineNumbers()"
-                [class.gdv-line--add]="line.kind === 'add'"
-                [class.gdv-line--del]="line.kind === 'del'"
-                [class.gdv-line--hunk]="line.kind === 'hunk'"
-                [class.gdv-line--meta]="line.kind === 'meta'"
-              >
-                @if (showLineNumbers()) {
-                  <span class="gdv-line__num">{{ line.index }}</span>
-                }
-                <span class="gdv-line__code">{{ line.text || ' ' }}</span>
-              </div>
-            }
+      <div class="gdv-wrap">
+        <div class="gdv-toolbar">
+          <div class="gdv-stats mono-sm" aria-label="Diff-Statistik">
+            <span class="gdv-stat-add">+{{ diffStats().additions }}</span>
+            <span class="gdv-stat-del">-{{ diffStats().deletions }}</span>
+            <span class="gdv-stat-meta">{{ lines().length }} Zeilen</span>
+          </div>
+
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            aria-label="Diff in Zwischenablage kopieren"
+            (click)="copyDiff()"
+          >
+            <z-icon [name]="copied() ? 'check' : 'content_copy'" size="sm" />
+            {{ copied() ? 'Kopiert' : 'Diff kopieren' }}
+          </button>
+        </div>
+
+        <div class="gdv-viewer mono-sm" role="region" [attr.aria-label]="ariaLabel()">
+          @for (block of blocks(); track block.key) {
+            @if (block.kind === 'meta') {
+              @for (line of block.lines; track line.index) {
+                <div
+                  class="gdv-line"
+                  [class.gdv-line--compact]="!showLineNumbers()"
+                  [class.gdv-line--add]="line.kind === 'add'"
+                  [class.gdv-line--del]="line.kind === 'del'"
+                  [class.gdv-line--hunk]="line.kind === 'hunk'"
+                  [class.gdv-line--meta]="line.kind === 'meta'"
+                >
+                  @if (showLineNumbers()) {
+                    <span class="gdv-line__num">{{ line.index }}</span>
+                  }
+                  <span class="gdv-line__code">{{ line.text || ' ' }}</span>
+                </div>
+              }
           } @else {
             @if (hunkActionMode() !== 'none' && block.canApply) {
               <div class="gdv-hunk-bar">
@@ -302,6 +361,7 @@ function isFileHeaderLine(text: string): boolean {
             }
           }
         }
+        </div>
       </div>
     }
   `,
@@ -322,14 +382,28 @@ export class GitDiffViewerComponent {
   readonly unstageHunk = output<DiffHunkEvent>();
   readonly discardHunk = output<DiffHunkEvent>();
 
+  private readonly toast = inject(ZToast);
+  private readonly destroyRef = inject(DestroyRef);
+
   readonly confirmDiscardHunkIndex = signal<number | null>(null);
+  readonly copied = signal<boolean>(false);
+
+  private copyResetTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      if (this.copyResetTimer !== null) {
+        clearTimeout(this.copyResetTimer);
+        this.copyResetTimer = null;
+      }
+    });
+
     effect(() => {
-      // Reset pending discard confirmation whenever the diff content or mode changes.
+      // Reset pending discard confirmation and copied state whenever the diff content or mode changes.
       this.diff();
       this.hunkActionMode();
       this.confirmDiscardHunkIndex.set(null);
+      this.copied.set(false);
     });
   }
 
@@ -345,6 +419,16 @@ export class GitDiffViewerComponent {
       text,
       kind: classifyDiffLine(text),
     }));
+  });
+
+  readonly diffStats = computed<{ additions: number; deletions: number }>(() => {
+    let additions = 0;
+    let deletions = 0;
+    for (const line of this.lines()) {
+      if (line.kind === 'add') additions++;
+      else if (line.kind === 'del') deletions++;
+    }
+    return { additions, deletions };
   });
 
   readonly blocks = computed<DiffRenderBlock[]>(() => {
@@ -457,5 +541,37 @@ export class GitDiffViewerComponent {
     this.confirmDiscardHunkIndex.set(null);
     this.discardHunk.emit({ hunkIndex: block.hunkIndex, patch: block.patch });
   }
+
+  async copyDiff(): Promise<void> {
+    const raw = this.diff();
+    if (!raw || !raw.trim()) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(raw);
+      } else {
+        const el = document.createElement('textarea');
+        el.value = raw;
+        el.setAttribute('readonly', '');
+        el.style.position = 'fixed';
+        el.style.opacity = '0';
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand('copy');
+        document.body.removeChild(el);
+      }
+      this.copied.set(true);
+      if (this.copyResetTimer !== null) {
+        clearTimeout(this.copyResetTimer);
+      }
+      this.copyResetTimer = setTimeout(() => {
+        this.copyResetTimer = null;
+        this.copied.set(false);
+      }, 1800);
+      this.toast.success('Diff in die Zwischenablage kopiert.');
+    } catch {
+      this.toast.error('Diff konnte nicht in die Zwischenablage kopiert werden.');
+    }
+  }
 }
+
 

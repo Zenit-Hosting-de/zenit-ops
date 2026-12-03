@@ -1,4 +1,11 @@
 import {
+  CdkDrag,
+  CdkDragDrop,
+  CdkDragPlaceholder,
+  CdkDropList,
+  CdkDropListGroup,
+} from '@angular/cdk/drag-drop';
+import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
@@ -16,11 +23,13 @@ import {
   ZBadge,
   ZBadgeStatus,
   ZButton,
+  ZDialog,
   ZEmptyAction,
   ZEmptyState,
   ZField,
   ZIcon,
   ZInput,
+  ZInputGroup,
   ZPageHeader,
   ZPanel,
   ZPanelActions,
@@ -58,11 +67,26 @@ interface KanbanColumn {
   badgeStatus: ZBadgeStatus;
 }
 
+type PriorityFilterValue = 'all' | TaskPriority;
+
+interface PriorityFilterChip {
+  value: PriorityFilterValue;
+  label: string;
+}
+
 const KANBAN_COLUMNS: readonly KanbanColumn[] = [
   { status: 'backlog', label: 'Backlog', badgeStatus: 'neutral' },
   { status: 'in_progress', label: 'In Arbeit', badgeStatus: 'info' },
   { status: 'review', label: 'Review', badgeStatus: 'warning' },
   { status: 'done', label: 'Erledigt', badgeStatus: 'success' },
+];
+
+const PRIORITY_FILTER_CHIPS: readonly PriorityFilterChip[] = [
+  { value: 'all', label: 'Alle' },
+  { value: 'critical', label: 'Kritisch' },
+  { value: 'high', label: 'Hoch' },
+  { value: 'medium', label: 'Mittel' },
+  { value: 'low', label: 'Niedrig' },
 ];
 
 const PRIORITY_LABELS: Record<TaskPriority, string> = {
@@ -84,6 +108,10 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
   imports: [
     FormsModule,
     RouterLink,
+    CdkDrag,
+    CdkDragPlaceholder,
+    CdkDropList,
+    CdkDropListGroup,
     ZPageHeader,
     ZPanel,
     ZPanelActions,
@@ -91,6 +119,7 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
     ZBadge,
     ZField,
     ZInput,
+    ZInputGroup,
     ZSelect,
     ZEmptyState,
     ZEmptyAction,
@@ -99,6 +128,113 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [
     `
+      :host {
+        display: grid;
+        gap: var(--space-4);
+        min-width: 0;
+      }
+
+      .task-quick-add {
+        display: grid;
+        gap: var(--space-3);
+        padding: var(--space-3);
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
+      }
+
+      .task-quick-add__row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+      }
+
+      .task-quick-add__title {
+        flex: 1 1 260px;
+        min-width: 0;
+      }
+
+      .task-quick-add__priority {
+        flex: 0 0 132px;
+      }
+
+      .task-quick-add__details {
+        display: grid;
+        gap: var(--space-3);
+        padding-top: var(--space-3);
+        border-top: 1px solid var(--border);
+      }
+
+      .task-quick-add__dot {
+        display: inline-block;
+        width: 6px;
+        height: 6px;
+        border-radius: var(--radius-full);
+        background: var(--accent);
+      }
+
+      .task-filter-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+        padding: var(--space-2) var(--space-3);
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
+      }
+
+      .task-filter-bar__search {
+        flex: 1 1 220px;
+        min-width: 0;
+      }
+
+      .task-filter-bar__chips {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-1);
+      }
+
+      .task-chip {
+        display: inline-flex;
+        align-items: center;
+        padding: var(--space-1) var(--space-2);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-full);
+        background: var(--surface-raised);
+        color: var(--text-muted);
+        font-family: var(--font-body);
+        cursor: pointer;
+        transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+      }
+
+      .task-chip:hover {
+        background: var(--surface-hover);
+        border-color: var(--border-control);
+        color: var(--text);
+      }
+
+      .task-chip--active {
+        background: var(--accent-subtle);
+        border-color: var(--accent);
+        color: var(--text);
+      }
+
+      .task-filter-bar__layer {
+        flex: 0 1 180px;
+        min-width: 140px;
+      }
+
+      .task-filter-bar__meta {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+        margin-left: auto;
+      }
+
       .task-board {
         display: grid;
         gap: var(--space-3);
@@ -141,6 +277,23 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
         display: grid;
         gap: var(--space-3);
         min-width: 0;
+        min-height: var(--space-7);
+        border-radius: var(--radius-sm);
+        transition: background-color 120ms ease, outline-color 120ms ease;
+      }
+
+      .task-col__list.cdk-drop-list-receiving {
+        background: var(--accent-subtle);
+        outline: 1px dashed var(--accent);
+        outline-offset: 2px;
+      }
+
+      .task-col__empty {
+        margin: 0;
+        padding: var(--space-3);
+        border: 1px dashed var(--border);
+        border-radius: var(--radius-sm);
+        color: var(--text-subtle);
       }
 
       .task-card {
@@ -152,6 +305,30 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
         border-left: 3px solid var(--border-control);
         border-radius: var(--radius-sm);
         min-width: 0;
+        cursor: grab;
+        box-sizing: border-box;
+      }
+
+      .task-card:active {
+        cursor: grabbing;
+      }
+
+      .task-card.cdk-drag-preview {
+        background: var(--surface-raised);
+        border-color: var(--accent);
+        outline: 2px solid var(--accent-subtle);
+        cursor: grabbing;
+      }
+
+      .task-card.cdk-drag-animating {
+        transition: transform 180ms cubic-bezier(0, 0, 0.2, 1);
+      }
+
+      .task-card-placeholder {
+        min-height: var(--space-7);
+        border: 1px dashed var(--accent);
+        border-radius: var(--radius-sm);
+        background: var(--accent-subtle);
       }
 
       .task-card--editing {
@@ -180,6 +357,19 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
         align-items: flex-start;
         justify-content: space-between;
         gap: var(--space-2);
+      }
+
+      .task-card__title-wrap {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--space-1);
+        min-width: 0;
+      }
+
+      .task-card__grip {
+        color: var(--text-subtle);
+        flex-shrink: 0;
+        margin-top: 2px;
       }
 
       .task-card__title {
@@ -249,81 +439,98 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
       @let ws = state.selectedWorkspace()!;
       @let layers = ws.layers ?? [];
 
-      <!-- Quick-Add Task Panel -->
-      <z-panel title="Schnell-Task anlegen">
-        <div class="z-cluster" zPanelActions>
-          <z-badge status="neutral">{{ tasks().length }} Tasks gesamt</z-badge>
-          @if (inProgressCount() > 0) {
-            <z-badge status="info" [dot]="true">{{ inProgressCount() }} in Arbeit</z-badge>
-          }
+      <!-- Compact 1-Line Inline Quick-Add Bar -->
+      <form class="task-quick-add" (ngSubmit)="createTask()" aria-label="Schnell-Task anlegen">
+        <div class="task-quick-add__row">
+          <div class="task-quick-add__title">
+            <input
+              zInput
+              size="sm"
+              id="task-title"
+              name="newTitle"
+              aria-label="Task-Titel"
+              [(ngModel)]="newTitle"
+              placeholder="Schnell-Task hinzufügen… (Enter zum Erstellen)"
+            />
+          </div>
+
+          <div class="task-quick-add__priority">
+            <z-select size="sm">
+              <select id="task-priority" name="newPriority" aria-label="Priorität" [(ngModel)]="newPriority">
+                <option value="low">Niedrig</option>
+                <option value="medium">Mittel</option>
+                <option value="high">Hoch</option>
+                <option value="critical">Kritisch</option>
+              </select>
+            </z-select>
+          </div>
+
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            [attr.aria-expanded]="quickAddExpanded()"
+            (click)="quickAddExpanded.set(!quickAddExpanded())"
+          >
+            <z-icon [name]="quickAddExpanded() ? 'expand_less' : 'expand_more'" size="sm" />
+            Details
+            @if (!quickAddExpanded() && hasQuickAddDetails()) {
+              <span class="task-quick-add__dot" aria-hidden="true"></span>
+            }
+          </button>
+
+          <button zBtn="primary" size="sm" type="submit" [loading]="creating()">
+            <z-icon name="add" size="sm" />
+            Hinzufügen
+          </button>
         </div>
 
-        <form class="z-stack" (ngSubmit)="createTask()">
-          <div class="ops-form-row">
-            <z-field label="Titel" for="task-title">
-              <input
+        @if (quickAddExpanded()) {
+          <div class="task-quick-add__details">
+            <div class="ops-form-row">
+              <z-field label="Ziel-Layer" for="task-layer">
+                <z-select size="sm">
+                  <select id="task-layer" name="newTargetLayer" [(ngModel)]="newTargetLayer">
+                    <option value="">Gesamt-Projekt</option>
+                    @for (layer of layers; track layer.id) {
+                      <option [value]="layer.id">
+                        {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+                      </option>
+                    }
+                  </select>
+                </z-select>
+              </z-field>
+
+              <z-field label="Tags (kommagetrennt)" for="task-tags">
+                <input
+                  zInput
+                  size="sm"
+                  id="task-tags"
+                  name="newTags"
+                  [(ngModel)]="newTagsText"
+                  placeholder="api, frontend, sprint"
+                />
+              </z-field>
+            </div>
+
+            <z-field
+              label="Beschreibung / Akzeptanzkriterien"
+              for="task-desc"
+              hint="Strg+Enter / Cmd+Enter zum sofortigen Erstellen"
+            >
+              <textarea
                 zInput
-                id="task-title"
-                name="newTitle"
-                [(ngModel)]="newTitle"
-                placeholder="z. B. Snapshot-Endpunkt im Backend & Frontend umsetzen"
-              />
-            </z-field>
-
-            <z-field label="Priorität" for="task-priority">
-              <z-select>
-                <select id="task-priority" name="newPriority" [(ngModel)]="newPriority">
-                  <option value="low">Niedrig</option>
-                  <option value="medium">Mittel</option>
-                  <option value="high">Hoch</option>
-                  <option value="critical">Kritisch</option>
-                </select>
-              </z-select>
-            </z-field>
-
-            <z-field label="Ziel-Layer" for="task-layer">
-              <z-select>
-                <select id="task-layer" name="newTargetLayer" [(ngModel)]="newTargetLayer">
-                  <option value="">Gesamt-Projekt</option>
-                  @for (layer of layers; track layer.id) {
-                    <option [value]="layer.id">
-                      {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
-                    </option>
-                  }
-                </select>
-              </z-select>
-            </z-field>
-
-            <z-field label="Tags (kommagetrennt)" for="task-tags">
-              <input
-                zInput
-                id="task-tags"
-                name="newTags"
-                [(ngModel)]="newTagsText"
-                placeholder="api, frontend, sprint"
-              />
+                id="task-desc"
+                name="newDescription"
+                rows="2"
+                [(ngModel)]="newDescription"
+                (keydown)="onTextareaSubmit($event, 'create')"
+                placeholder="Kurze Spezifikation — wird beim 1-Klick Start direkt als Prompt an Pipeline oder Agent übergeben..."
+              ></textarea>
             </z-field>
           </div>
-
-          <z-field label="Beschreibung / Akzeptanzkriterien" for="task-desc">
-            <textarea
-              zInput
-              id="task-desc"
-              name="newDescription"
-              rows="2"
-              [(ngModel)]="newDescription"
-              placeholder="Kurze Spezifikation — wird beim 1-Klick Start direkt als Prompt an Pipeline oder Agent übergeben..."
-            ></textarea>
-          </z-field>
-
-          <div>
-            <button zBtn="primary" size="sm" type="submit" [loading]="creating()">
-              <z-icon name="add" size="sm" />
-              Task anlegen
-            </button>
-          </div>
-        </form>
-      </z-panel>
+        }
+      </form>
 
       <!-- Full Task Edit Panel -->
       @if (editingTask(); as editTask) {
@@ -419,13 +626,18 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
               </z-field>
             </div>
 
-            <z-field label="Beschreibung / Akzeptanzkriterien" for="edit-task-desc">
+            <z-field
+              label="Beschreibung / Akzeptanzkriterien"
+              for="edit-task-desc"
+              hint="Strg+Enter / Cmd+Enter zum Speichern"
+            >
               <textarea
                 zInput
                 id="edit-task-desc"
                 name="editDescription"
                 rows="3"
                 [(ngModel)]="editDescription"
+                (keydown)="onTextareaSubmit($event, 'edit')"
                 placeholder="Spezifikation, Akzeptanzkriterien oder Notizen..."
               ></textarea>
             </z-field>
@@ -443,29 +655,120 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
         </z-panel>
       }
 
-      <!-- 4-Column Responsive Kanban Board -->
-      <section class="task-board" aria-label="Kanban Task-Board">
+      <!-- Live Search, Priority & Layer Filter Bar -->
+      <div class="task-filter-bar" role="search" aria-label="Tasks filtern">
+        <div class="task-filter-bar__search">
+          <z-input-group icon="search">
+            <input
+              zInput
+              size="sm"
+              type="search"
+              data-page-search
+              aria-label="Tasks durchsuchen"
+              placeholder="Tasks suchen (Titel, Beschreibung, Tag, Branch)…"
+              [ngModel]="searchQuery()"
+              (ngModelChange)="searchQuery.set($event)"
+              (keydown.escape)="searchQuery.set('')"
+            />
+          </z-input-group>
+        </div>
+
+        <div class="task-filter-bar__chips" role="group" aria-label="Prioritätsfilter">
+          @for (chip of priorityFilterChips; track chip.value) {
+            <button
+              type="button"
+              class="task-chip caption"
+              [class.task-chip--active]="priorityFilter() === chip.value"
+              [attr.aria-pressed]="priorityFilter() === chip.value"
+              (click)="priorityFilter.set(chip.value)"
+            >
+              {{ chip.label }}
+            </button>
+          }
+        </div>
+
+        @if (layers.length > 0) {
+          <div class="task-filter-bar__layer">
+            <z-select size="sm">
+              <select
+                aria-label="Nach Ziel-Layer filtern"
+                [ngModel]="layerFilter()"
+                (ngModelChange)="layerFilter.set($event)"
+              >
+                <option value="">Alle Layer</option>
+                <option value="__root__">Gesamt-Projekt</option>
+                @for (layer of layers; track layer.id) {
+                  <option [value]="layer.id">
+                    {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+                  </option>
+                }
+              </select>
+            </z-select>
+          </div>
+        }
+
+        <div class="task-filter-bar__meta">
+          <z-badge [status]="hasActiveFilters() ? 'info' : 'neutral'">
+            @if (hasActiveFilters()) {
+              {{ filteredTasks().length }} / {{ tasks().length }} Tasks
+            } @else {
+              {{ tasks().length }} Tasks
+            }
+          </z-badge>
+          @if (inProgressCount() > 0) {
+            <z-badge status="info" [dot]="true">{{ inProgressCount() }} in Arbeit</z-badge>
+          }
+          @if (hasActiveFilters()) {
+            <button zBtn="ghost" size="sm" type="button" (click)="clearFilters()">
+              <z-icon name="close" size="sm" />
+              Filter zurücksetzen
+            </button>
+          }
+        </div>
+      </div>
+
+      <!-- 4-Column Responsive Kanban Board with Drag-and-Drop -->
+      <section class="task-board" cdkDropListGroup aria-label="Kanban Task-Board">
         @for (col of columns; track col.status) {
-          @let colTasks = tasksForColumn(col.status);
+          @let colTasks = columnsTasks()[col.status];
           <div class="task-col">
             <div class="task-col__head">
               <span class="title-sm">{{ col.label }}</span>
               <z-badge [status]="col.badgeStatus">{{ colTasks.length }}</z-badge>
             </div>
 
-            @if (colTasks.length === 0) {
-              <p class="caption z-subtle" style="margin: 0;">
-                Keine Tasks in „{{ col.label }}“.
-              </p>
-            } @else {
-              <div class="task-col__list">
+            <div
+              class="task-col__list"
+              cdkDropList
+              [cdkDropListData]="col.status"
+              (cdkDropListDropped)="onTaskDrop($event)"
+            >
+              @if (colTasks.length === 0) {
+                <p class="caption task-col__empty">
+                  @if (hasActiveFilters()) {
+                    Keine passenden Tasks in „{{ col.label }}“.
+                  } @else {
+                    Keine Tasks in „{{ col.label }}“ — Karte hier ablegen.
+                  }
+                </p>
+              } @else {
                 @for (task of colTasks; track task.id) {
                   <article
+                    cdkDrag
+                    [cdkDragData]="task"
+                    [cdkDragDisabled]="busyTaskId() === task.id"
                     [class]="priorityCardClass(task.priority)"
                     [class.task-card--editing]="editingTaskId() === task.id"
                   >
+                    <ng-template cdkDragPlaceholder>
+                      <div class="task-card-placeholder"></div>
+                    </ng-template>
+
                     <div class="task-card__head">
-                      <span class="title-sm task-card__title">{{ task.title }}</span>
+                      <div class="task-card__title-wrap">
+                        <z-icon name="drag_indicator" size="sm" class="task-card__grip" aria-hidden="true" />
+                        <span class="title-sm task-card__title">{{ task.title }}</span>
+                      </div>
                       <z-badge [status]="priorityBadgeStatus(task.priority)">
                         {{ priorityLabel(task.priority) }}
                       </z-badge>
@@ -681,8 +984,8 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
                     </div>
                   </article>
                 }
-              </div>
-            }
+              }
+            </div>
           </div>
         }
       </section>
@@ -694,10 +997,12 @@ export class TasksComponent {
   private readonly api = inject(ApiService);
   private readonly http = inject(HttpClient);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly columns = KANBAN_COLUMNS;
+  readonly priorityFilterChips = PRIORITY_FILTER_CHIPS;
 
   private readonly workspaceId = computed(() => this.state.selectedWorkspaceIdResolved());
 
@@ -707,6 +1012,12 @@ export class TasksComponent {
   readonly busyTaskId = signal<string>('');
   readonly launchingTaskId = signal<string>('');
   readonly launchMode = signal<'pipeline' | 'agent' | ''>('');
+
+  // Quick-Add expandable details & board filter state
+  readonly quickAddExpanded = signal(false);
+  readonly searchQuery = signal('');
+  readonly priorityFilter = signal<PriorityFilterValue>('all');
+  readonly layerFilter = signal('');
 
   // Full Task Edit mode state
   readonly editingTaskId = signal<string>('');
@@ -729,6 +1040,69 @@ export class TasksComponent {
   readonly inProgressCount = computed(
     () => this.tasks().filter((t) => t.status === 'in_progress').length,
   );
+
+  readonly hasActiveFilters = computed<boolean>(
+    () =>
+      this.searchQuery().trim().length > 0 ||
+      this.priorityFilter() !== 'all' ||
+      this.layerFilter().length > 0,
+  );
+
+  readonly filteredTasks = computed<ExtendedProjectTask[]>(() => {
+    const q = this.searchQuery().trim().toLowerCase();
+    const prio = this.priorityFilter();
+    const layer = this.layerFilter();
+    const layers = this.state.selectedWorkspace()?.layers ?? [];
+
+    return this.tasks().filter((task) => {
+      if (prio !== 'all' && task.priority !== prio) {
+        return false;
+      }
+      if (layer === '__root__') {
+        if (task.targetLayer) return false;
+      } else if (layer && task.targetLayer !== layer) {
+        return false;
+      }
+      if (q) {
+        const layerName = this.layerLabel(task.targetLayer, layers).toLowerCase();
+        const haystack = [
+          task.title,
+          task.description ?? '',
+          task.branch ?? '',
+          task.targetLayer ?? '',
+          layerName,
+          ...(task.tags ?? []),
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+  });
+
+  readonly columnsTasks = computed<Record<TaskStatus, ExtendedProjectTask[]>>(() => {
+    const grouped: Record<TaskStatus, ExtendedProjectTask[]> = {
+      backlog: [],
+      in_progress: [],
+      review: [],
+      done: [],
+    };
+    for (const task of this.filteredTasks()) {
+      const bucket = grouped[task.status] ?? grouped.backlog;
+      bucket.push(task);
+    }
+    const compare = (a: ExtendedProjectTask, b: ExtendedProjectTask): number => {
+      const rankDiff = (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9);
+      if (rankDiff !== 0) return rankDiff;
+      return (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt);
+    };
+    grouped.backlog.sort(compare);
+    grouped.in_progress.sort(compare);
+    grouped.review.sort(compare);
+    grouped.done.sort(compare);
+    return grouped;
+  });
 
   readonly headerSub = computed(() => {
     const ws = this.state.selectedWorkspace();
@@ -799,9 +1173,40 @@ export class TasksComponent {
     });
   }
 
+  hasQuickAddDetails(): boolean {
+    return Boolean(
+      this.newDescription.trim() || this.newTargetLayer || this.newTagsText.trim(),
+    );
+  }
+
+  clearFilters(): void {
+    this.searchQuery.set('');
+    this.priorityFilter.set('all');
+    this.layerFilter.set('');
+  }
+
+  onTextareaSubmit(ev: KeyboardEvent, action: 'create' | 'edit'): void {
+    if (ev.key !== 'Enter' || !(ev.ctrlKey || ev.metaKey)) return;
+    ev.preventDefault();
+    if (action === 'create') {
+      if (!this.creating()) void this.createTask();
+    } else {
+      if (!this.savingEdit()) void this.saveEdit();
+    }
+  }
+
+  onTaskDrop(event: CdkDragDrop<TaskStatus, TaskStatus, ExtendedProjectTask>): void {
+    const task = event.item.data;
+    const targetStatus = event.container.data;
+    if (!task || !targetStatus || task.status === targetStatus) return;
+    void this.moveTask(task, targetStatus);
+  }
+
   private onWorkspaceChanged(wsId: string): void {
     this.cancelEventReloadTimer();
     this.newTargetLayer = '';
+    this.quickAddExpanded.set(false);
+    this.clearFilters();
     this.editingTaskId.set('');
     if (!wsId) {
       this.loadSeq++;
@@ -887,7 +1292,7 @@ export class TasksComponent {
 
   async createTask(): Promise<void> {
     const wsId = this.workspaceId();
-    if (!wsId) return;
+    if (!wsId || this.creating()) return;
     const title = this.newTitle.trim();
     if (!title) {
       this.toast.error('Bitte einen Task-Titel angeben.');
@@ -986,8 +1391,17 @@ export class TasksComponent {
 
   async moveTask(task: ExtendedProjectTask, status: TaskStatus): Promise<void> {
     const wsId = this.workspaceId();
-    if (!wsId || task.status === status) return;
+    if (!wsId || task.status === status || this.busyTaskId() === task.id) return;
+
+    const previousStatus = task.status;
     this.busyTaskId.set(task.id);
+    this.tasks.update((list) =>
+      list.map((item) => (item.id === task.id ? { ...item, status } : item)),
+    );
+    if (this.editingTaskId() === task.id) {
+      this.editStatus = status;
+    }
+
     try {
       const updated = (await this.api.updateTask(wsId, task.id, { status })) as ExtendedProjectTask;
       this.tasks.update((list) => list.map((item) => (item.id === updated.id ? updated : item)));
@@ -995,6 +1409,12 @@ export class TasksComponent {
         this.editStatus = updated.status;
       }
     } catch {
+      this.tasks.update((list) =>
+        list.map((item) => (item.id === task.id ? { ...item, status: previousStatus } : item)),
+      );
+      if (this.editingTaskId() === task.id) {
+        this.editStatus = previousStatus;
+      }
       this.toast.error('Task-Status konnte nicht aktualisiert werden.');
     } finally {
       this.busyTaskId.set('');
@@ -1057,7 +1477,19 @@ export class TasksComponent {
 
   async deleteTask(task: ExtendedProjectTask): Promise<void> {
     const wsId = this.workspaceId();
-    if (!wsId) return;
+    if (!wsId || this.busyTaskId() === task.id) return;
+
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: 'Task löschen?',
+        body: `Der Task „${task.title}“ wird dauerhaft aus dem Board entfernt. Diese Aktion lässt sich nicht rückgängig machen.`,
+        confirmLabel: 'Löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
+
     this.busyTaskId.set(task.id);
     try {
       await this.api.deleteTask(wsId, task.id);
@@ -1074,13 +1506,7 @@ export class TasksComponent {
   }
 
   tasksForColumn(status: TaskStatus): ExtendedProjectTask[] {
-    return this.tasks()
-      .filter((t) => t.status === status)
-      .sort((a, b) => {
-        const rankDiff = (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9);
-        if (rankDiff !== 0) return rankDiff;
-        return (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt);
-      });
+    return this.columnsTasks()[status];
   }
 
   priorityLabel(priority: TaskPriority): string {

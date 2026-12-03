@@ -17,6 +17,7 @@ import {
   ZBadge,
   ZBadgeStatus,
   ZButton,
+  ZDialog,
   ZEmptyAction,
   ZEmptyState,
   ZField,
@@ -1746,6 +1747,7 @@ export class GitForgeComponent implements OnInit {
   private readonly http = inject(HttpClient);
   private readonly forgeApi = inject(ForgeApiService);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
   private readonly router = inject(Router);
 
   readonly activeTab = signal<string>('instances');
@@ -2071,6 +2073,17 @@ export class GitForgeComponent implements OnInit {
   }
 
   async deleteInstance(inst: ForgeInstance): Promise<void> {
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Forge-Instanz „${inst.name}“ löschen?`,
+        body: `Die konfigurierte ${this.providerLabel(inst.provider)}-Instanz (${inst.baseUrl}) inklusive gespeichertem Access Token wird dauerhaft entfernt.`,
+        confirmLabel: 'Löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
+
     this.deletingInstanceId.set(inst.id);
     try {
       await this.forgeApi.deleteInstance(inst.id);

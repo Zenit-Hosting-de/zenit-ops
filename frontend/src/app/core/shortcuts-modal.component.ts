@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   HostListener,
   inject,
   output,
@@ -17,17 +18,19 @@ interface ShortcutEntry {
   icon: string;
 }
 
-const NAVIGATION_ROUTES: Readonly<Record<string, string>> = {
-  '1': '/cockpit',
-  '2': '/mission-control',
-  '3': '/agents',
-  '4': '/pipelines',
-  '5': '/tasks',
-  '6': '/graph',
-  '7': '/git-client',
-  '8': '/git-forge',
-  '9': '/services',
-  '0': '/worktrees',
+const CHORD_TIMEOUT_MS = 900;
+
+const GO_CHORD_ROUTES: Readonly<Record<string, string>> = {
+  c: '/cockpit',
+  m: '/mission-control',
+  p: '/pipelines',
+  a: '/agents',
+  t: '/tasks',
+  g: '/git-client',
+  k: '/graph',
+  s: '/services',
+  e: '/env-setup',
+  d: '/providers',
 };
 
 @Component({
@@ -36,6 +39,14 @@ const NAVIGATION_ROUTES: Readonly<Record<string, string>> = {
   imports: [ZBadge, ZButton, ZIcon],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
+    @if (chordPending()) {
+      <div class="sm-chord-pill caption" role="status" aria-live="polite">
+        <kbd class="sm-kbd mono-sm">g</kbd>
+        <span>Gehe zu…</span>
+        <span class="mono-sm z-subtle">c · m · p · a · t · g · k · s · e · d</span>
+      </div>
+    }
+
     @if (isOpen()) {
       <div
         class="sm-backdrop"
@@ -56,7 +67,9 @@ const NAVIGATION_ROUTES: Readonly<Record<string, string>> = {
               </span>
               <div class="sm-header__titles">
                 <h2 id="sm-dialog-title" class="title-sm sm-title">Tastenkürzel &amp; Schnellnavigation</h2>
-                <p class="caption sm-subtitle">Globale Shortcuts für Zenit Ops — überall außerhalb von Eingabefeldern aktiv.</p>
+                <p class="caption sm-subtitle">
+                  Konfliktfreie globale Shortcuts für macOS &amp; Linux (DE/EN-Tastaturen) — ohne Browser-Kollisionen.
+                </p>
               </div>
             </div>
             <button
@@ -73,7 +86,7 @@ const NAVIGATION_ROUTES: Readonly<Record<string, string>> = {
           <div class="sm-body">
             <section class="sm-section" aria-label="Allgemeine Steuerung">
               <div class="sm-section__head">
-                <span class="caption sm-section__title">Allgemein &amp; Overlays</span>
+                <span class="caption sm-section__title">Allgemein, Overlays &amp; Editoren</span>
                 <z-badge status="neutral">{{ generalShortcuts.length }}</z-badge>
               </div>
               <div class="sm-list">
@@ -98,9 +111,9 @@ const NAVIGATION_ROUTES: Readonly<Record<string, string>> = {
               </div>
             </section>
 
-            <section class="sm-section" aria-label="Direkte Bereichs-Navigation">
+            <section class="sm-section" aria-label="Schnellnavigation mit g-Chords">
               <div class="sm-section__head">
-                <span class="caption sm-section__title">Direkt-Navigation (Alt+1 bis Alt+0)</span>
+                <span class="caption sm-section__title">Schnellnavigation (g + Taste)</span>
                 <z-badge status="info">{{ navigationShortcuts.length }} Bereiche</z-badge>
               </div>
               <div class="sm-list">
@@ -120,8 +133,11 @@ const NAVIGATION_ROUTES: Readonly<Record<string, string>> = {
                       </div>
                     </div>
                     <div class="sm-keys">
-                      @for (key of item.keys; track key) {
+                      @for (key of item.keys; track key; let isLast = $last) {
                         <kbd class="sm-kbd mono-sm">{{ key }}</kbd>
+                        @if (!isLast) {
+                          <span class="caption z-subtle">dann</span>
+                        }
                       }
                     </div>
                   </button>
@@ -132,10 +148,10 @@ const NAVIGATION_ROUTES: Readonly<Record<string, string>> = {
 
           <footer class="sm-footer caption">
             <span class="sm-footer__hint">
-              <kbd class="sm-kbd mono-sm">Shift</kbd>
-              <span>+</span>
               <kbd class="sm-kbd mono-sm">?</kbd>
               <span>Übersicht umschalten</span>
+              <kbd class="sm-kbd mono-sm">g</kbd>
+              <span>+ Taste für Navigation</span>
               <kbd class="sm-kbd mono-sm">Esc</kbd>
               <span>Schließen</span>
             </span>
@@ -147,6 +163,22 @@ const NAVIGATION_ROUTES: Readonly<Record<string, string>> = {
   `,
   styles: [
     `
+      .sm-chord-pill {
+        position: fixed;
+        left: var(--space-4);
+        bottom: var(--space-4);
+        z-index: var(--z-overlay);
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-2);
+        padding: var(--space-2) var(--space-3);
+        background: var(--surface-raised);
+        border: 1px solid var(--border-control);
+        border-radius: var(--radius-md);
+        box-shadow: var(--shadow-overlay);
+        color: var(--text);
+      }
+
       .sm-backdrop {
         position: fixed;
         inset: 0;
@@ -160,10 +192,10 @@ const NAVIGATION_ROUTES: Readonly<Record<string, string>> = {
 
       .sm-dialog {
         width: 100%;
-        max-width: calc(var(--space-9) * 6.5);
+        max-width: calc(var(--space-9) * 6.8);
         display: grid;
         grid-template-rows: auto minmax(0, 1fr) auto;
-        max-height: 78vh;
+        max-height: 80vh;
         background: var(--surface);
         border: 1px solid var(--border-control);
         border-radius: var(--radius-md);
@@ -239,8 +271,6 @@ const NAVIGATION_ROUTES: Readonly<Record<string, string>> = {
 
       .sm-section__title {
         font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
         color: var(--text-subtle);
       }
 
@@ -355,105 +385,151 @@ const NAVIGATION_ROUTES: Readonly<Record<string, string>> = {
 })
 export class ShortcutsModalComponent {
   private readonly router = inject(Router);
+  private readonly destroyRef = inject(DestroyRef);
 
   readonly opened = output<void>();
+  readonly toggleSidebar = output<void>();
+  readonly openQuickLaunch = output<void>();
+
   readonly isOpen = signal<boolean>(false);
+  readonly chordPending = signal<boolean>(false);
+
+  private readonly isMac =
+    typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+  private readonly modLabel = this.isMac ? '⌘' : 'Ctrl';
+
+  private chordTimer: ReturnType<typeof setTimeout> | null = null;
 
   readonly generalShortcuts: readonly ShortcutEntry[] = [
     {
-      keys: ['Ctrl', 'K'],
-      label: 'Befehlspalette öffnen',
-      description: 'Routen, Workspaces und Schnellaktionen per Suche ausführen (macOS: ⌘K)',
+      keys: [this.modLabel, 'K'],
+      label: 'Befehlspalette & Live-Suche',
+      description: 'Routen, Workspaces, Tasks, Pipelines, Code-Symbole, API-Routen & Schnellaktionen suchen',
       icon: 'search',
     },
     {
-      keys: ['Shift', '?'],
+      keys: [this.modLabel, 'J'],
+      label: 'Quick-Launch (Schnellstart)',
+      description: 'Pipeline starten, Agent-Prompt absenden oder Quick-Task direkt von überall anlegen',
+      icon: 'rocket_launch',
+    },
+    {
+      keys: [this.modLabel, 'B'],
+      label: 'Sidebar ein-/ausblenden',
+      description: 'Linke Navigationsleiste einklappen für maximale Breite in Kanban, Graph, Diff & Streams',
+      icon: 'menu_open',
+    },
+    {
+      keys: ['/'],
+      label: 'Seiten-Suche fokussieren',
+      description: 'Springt direkt in das erste sichtbare Such- oder Filterfeld der aktuellen Seite',
+      icon: 'search',
+    },
+    {
+      keys: [this.modLabel, 'Enter'],
+      label: 'Formular / Prompt absenden',
+      description: 'Startet Pipeline, Agent-Prompt oder Quick-Task direkt aus dem Textfeld',
+      icon: 'play_arrow',
+    },
+    {
+      keys: [this.modLabel, 'S'],
+      label: 'Aktiven Editor speichern',
+      description: 'Speichert geöffnete Regel-, Memory-, Subagent- oder Konfigurationsdateien',
+      icon: 'description',
+    },
+    {
+      keys: ['?'],
       label: 'Tastenkürzel-Übersicht',
       description: 'Dieses Shortcut-Overlay ein- oder ausblenden',
-      icon: 'help',
+      icon: 'keyboard',
     },
     {
       keys: ['Esc'],
       label: 'Overlay schließen',
-      description: 'Aktives Modal, Befehlspalette oder Benachrichtigungs-Drawer schließen',
+      description: 'Aktives Modal, Schnellstart, Befehlspalette oder Benachrichtigungs-Drawer schließen',
       icon: 'close',
     },
   ];
 
   readonly navigationShortcuts: readonly ShortcutEntry[] = [
     {
-      keys: ['Alt', '1'],
+      keys: ['g', 'c'],
       label: 'Projekt-Cockpit',
       description: 'Startseite, Live Agent Brief, Spezialisten & AI-Readiness (/cockpit)',
       route: '/cockpit',
       icon: 'dashboard',
     },
     {
-      keys: ['Alt', '2'],
+      keys: ['g', 'm'],
       label: 'Mission Control',
       description: 'Live-Comms-Stream, Master-Chat & Job-Historie (/mission-control)',
       route: '/mission-control',
       icon: 'hub',
     },
     {
-      keys: ['Alt', '3'],
+      keys: ['g', 'p'],
+      label: 'Pipelines & Ebenen',
+      description: 'Multi-Agent-Workflows, Steuerer-Hub, Freigaben & Cross-Repo-PRs (/pipelines)',
+      route: '/pipelines',
+      icon: 'alt_route',
+    },
+    {
+      keys: ['g', 'a'],
       label: 'Subagent-Studio',
       description: 'Spezialisten-Katalog, eigene Personas & Live-Subagent-Runs (/agents)',
       route: '/agents',
       icon: 'smart_toy',
     },
     {
-      keys: ['Alt', '4'],
-      label: 'Pipelines & Ebenen',
-      description: 'Multi-Agent-Workflows, Presets & Cross-Repo-PRs (/pipelines)',
-      route: '/pipelines',
-      icon: 'alt_route',
-    },
-    {
-      keys: ['Alt', '5'],
+      keys: ['g', 't'],
       label: 'Task-Board',
       description: 'Kanban-Board, Sprint-Queue & 1-Klick-Start (/tasks)',
       route: '/tasks',
       icon: 'view_kanban',
     },
     {
-      keys: ['Alt', '6'],
-      label: 'Graph & API-Map',
-      description: 'Code Knowledge Graph, Multi-Projekt-Graph & API-Verbindungen (/graph)',
-      route: '/graph',
-      icon: 'account_tree',
-    },
-    {
-      keys: ['Alt', '7'],
+      keys: ['g', 'g'],
       label: 'Git Studio',
       description: 'Staging, Diff-Viewer, Branches, Historie, Merge & Stash (/git-client)',
       route: '/git-client',
       icon: 'commit',
     },
     {
-      keys: ['Alt', '8'],
-      label: 'GitHub & GitLab',
-      description: 'PRs/MRs, Issues, CI/CD-Läufe & Remote-Repositories (/git-forge)',
-      route: '/git-forge',
-      icon: 'merge_type',
+      keys: ['g', 'k'],
+      label: 'Graph & API-Map',
+      description: 'Code Knowledge Graph, Multi-Projekt-Graph & API-Verbindungen (/graph)',
+      route: '/graph',
+      icon: 'account_tree',
     },
     {
-      keys: ['Alt', '9'],
+      keys: ['g', 's'],
       label: 'Services, Docker & .env',
       description: 'Lokale Dev-Server, Port-Radar, Docker Compose & Secret-Hygiene (/services)',
       route: '/services',
-      icon: 'deployed_code',
+      icon: 'dns',
     },
     {
-      keys: ['Alt', '0'],
-      label: 'Git Worktrees',
-      description: 'Isolierte Parallel-Sandboxes für Agenten, Diff & sicherer Merge (/worktrees)',
-      route: '/worktrees',
-      icon: 'fork_right',
+      keys: ['g', 'e'],
+      label: 'KI-Umgebung & MCPs',
+      description: 'Automatische Stack-Erkennung, MCP-Server & Kontext-Artefakte (/env-setup)',
+      route: '/env-setup',
+      icon: 'auto_awesome',
+    },
+    {
+      keys: ['g', 'd'],
+      label: 'Provider & System-Doctor',
+      description: 'CLI-Provider, System-Doctor, Daemon-Status, Logs & Updates (/providers)',
+      route: '/providers',
+      icon: 'tune',
     },
   ];
 
+  constructor() {
+    this.destroyRef.onDestroy(() => this.clearChord());
+  }
+
   open(): void {
+    this.clearChord();
     this.opened.emit();
     this.isOpen.set(true);
   }
@@ -471,6 +547,7 @@ export class ShortcutsModalComponent {
   }
 
   navigateTo(route: string): void {
+    this.clearChord();
     this.close();
     void this.router.navigateByUrl(route);
   }
@@ -483,30 +560,127 @@ export class ShortcutsModalComponent {
 
   @HostListener('window:keydown', ['$event'])
   onWindowKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape' && this.isOpen()) {
+    const keyLower = event.key.toLowerCase();
+
+    if (event.key === 'Escape') {
+      if (this.chordPending()) {
+        this.clearChord();
+      }
+      if (this.isOpen()) {
+        event.preventDefault();
+        this.close();
+      }
+      return;
+    }
+
+    // Ctrl+B / Cmd+B toggles desktop sidebar collapse
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && keyLower === 'b') {
       event.preventDefault();
+      this.clearChord();
+      this.toggleSidebar.emit();
+      return;
+    }
+
+    // Ctrl+J / Cmd+J toggles universal Quick-Launch modal
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && keyLower === 'j') {
+      event.preventDefault();
+      this.clearChord();
       this.close();
+      this.openQuickLaunch.emit();
       return;
     }
 
     if (this.isEditableTarget(event.target)) {
+      this.clearChord();
       return;
     }
 
+    // Complete pending `g <key>` navigation chord
+    if (this.chordPending() && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const targetRoute = GO_CHORD_ROUTES[keyLower];
+      this.clearChord();
+      if (targetRoute) {
+        event.preventDefault();
+        this.navigateTo(targetRoute);
+      }
+      return;
+    }
+
+    // Toggle shortcuts help on `?`
     if (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();
       this.toggle();
       return;
     }
 
-    if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-      const digit = this.extractShortcutDigit(event);
-      const targetRoute = digit ? NAVIGATION_ROUTES[digit] : undefined;
-      if (targetRoute) {
+    // Skip single-key page actions while another modal/dialog is open
+    if (this.isOpen() || this.hasOpenDialog()) {
+      return;
+    }
+
+    // Focus first visible search input on `/`
+    if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (this.focusPageSearchInput()) {
         event.preventDefault();
-        this.navigateTo(targetRoute);
+      }
+      return;
+    }
+
+    // Begin `g <key>` navigation chord
+    if (keyLower === 'g' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      event.preventDefault();
+      this.armChord();
+    }
+  }
+
+  private armChord(): void {
+    this.clearChord();
+    this.chordPending.set(true);
+    this.chordTimer = setTimeout(() => {
+      this.chordTimer = null;
+      this.chordPending.set(false);
+    }, CHORD_TIMEOUT_MS);
+  }
+
+  private clearChord(): void {
+    if (this.chordTimer) {
+      clearTimeout(this.chordTimer);
+      this.chordTimer = null;
+    }
+    if (this.chordPending()) {
+      this.chordPending.set(false);
+    }
+  }
+
+  private hasOpenDialog(): boolean {
+    if (typeof document === 'undefined') return false;
+    return document.querySelector('[role="dialog"][aria-modal="true"]') !== null;
+  }
+
+  private focusPageSearchInput(): boolean {
+    if (typeof document === 'undefined') return false;
+    const main = document.querySelector<HTMLElement>('main#inhalt') ?? document.body;
+    const selectors = [
+      'input[type="search"]',
+      'input[placeholder*="Such" i]',
+      'input[placeholder*="Filter" i]',
+      'input[placeholder*="Search" i]',
+      'input[aria-label*="Such" i]',
+      'input[aria-label*="Filter" i]',
+      'input[type="text"]',
+    ];
+
+    for (const sel of selectors) {
+      const candidates = main.querySelectorAll<HTMLInputElement>(sel);
+      for (const input of candidates) {
+        if (input.disabled || input.readOnly) continue;
+        if (input.offsetParent === null) continue;
+        input.focus();
+        input.select();
+        return true;
       }
     }
+    return false;
   }
 
   private isEditableTarget(target: EventTarget | null): boolean {
@@ -518,18 +692,5 @@ export class ShortcutsModalComponent {
       return true;
     }
     return target.isContentEditable || target.closest('[contenteditable="true"]') !== null;
-  }
-
-  private extractShortcutDigit(event: KeyboardEvent): string | null {
-    if (event.key >= '0' && event.key <= '9') {
-      return event.key;
-    }
-    if (event.code.startsWith('Digit') && event.code.length === 6) {
-      const ch = event.code.charAt(5);
-      if (ch >= '0' && ch <= '9') {
-        return ch;
-      }
-    }
-    return null;
   }
 }

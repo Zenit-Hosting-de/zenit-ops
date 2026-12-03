@@ -1069,7 +1069,7 @@ func init() {
 	toolCatalog = append(toolCatalog, wave2Tools()...)
 }
 
-// Catalog returns metadata for all 75 native Zenit Ops MCP tools.
+// Catalog returns metadata for all 77 native Zenit Ops MCP tools.
 func Catalog() []ToolInfo {
 	out := make([]ToolInfo, len(toolCatalog))
 	for i, def := range toolCatalog {
@@ -1343,8 +1343,9 @@ type initializeResult struct {
 }
 
 type serverCapabilities struct {
-	Tools     struct{} `json:"tools"`
-	Resources struct{} `json:"resources"`
+	Tools     struct{}       `json:"tools"`
+	Resources struct{}       `json:"resources"`
+	Prompts   map[string]any `json:"prompts"`
 }
 
 type serverInfo struct {
@@ -1402,6 +1403,42 @@ type resourceContent struct {
 
 type readResourceResult struct {
 	Contents []resourceContent `json:"contents"`
+}
+
+type mcpPromptArgument struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Required    bool   `json:"required,omitempty"`
+}
+
+type mcpPrompt struct {
+	Name        string              `json:"name"`
+	Description string              `json:"description,omitempty"`
+	Arguments   []mcpPromptArgument `json:"arguments,omitempty"`
+}
+
+type promptsListResult struct {
+	Prompts []mcpPrompt `json:"prompts"`
+}
+
+type getPromptParams struct {
+	Name      string            `json:"name"`
+	Arguments map[string]string `json:"arguments,omitempty"`
+}
+
+type promptMessageContent struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type promptMessage struct {
+	Role    string               `json:"role"`
+	Content promptMessageContent `json:"content"`
+}
+
+type getPromptResult struct {
+	Description string          `json:"description,omitempty"`
+	Messages    []promptMessage `json:"messages"`
 }
 
 type cancelNotificationParams struct {
@@ -1629,7 +1666,7 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 
 func isConcurrentMCPMethod(method string) bool {
 	switch method {
-	case "tools/call", "resources/list", "resources/read":
+	case "tools/call", "resources/list", "resources/read", "prompts/list", "prompts/get":
 		return true
 	default:
 		return false
@@ -1700,7 +1737,9 @@ func (s *Server) handleParsedRequest(ctx context.Context, req rpcRequest) *rpcRe
 			ID:      normalizeID(req.ID),
 			Result: initializeResult{
 				ProtocolVersion: protocolVersion,
-				Capabilities:    serverCapabilities{},
+				Capabilities: serverCapabilities{
+					Prompts: map[string]any{},
+				},
 				ServerInfo: serverInfo{
 					Name:    serverName,
 					Version: s.version,
@@ -1841,6 +1880,66 @@ func (s *Server) handleParsedRequest(ctx context.Context, req rpcRequest) *rpcRe
 			Result:  res,
 		}
 
+	case "prompts/list":
+		if isNotification {
+			return nil
+		}
+		return &rpcResponse{
+			JSONRPC: "2.0",
+			ID:      normalizeID(req.ID),
+			Result:  s.buildPromptsList(),
+		}
+
+	case "prompts/get":
+		if isNotification {
+			return nil
+		}
+		var params getPromptParams
+		if len(bytes.TrimSpace(req.Params)) == 0 {
+			return &rpcResponse{
+				JSONRPC: "2.0",
+				ID:      normalizeID(req.ID),
+				Error: &rpcError{
+					Code:    errCodeInvalidParams,
+					Message: "Invalid params: prompt name is required",
+				},
+			}
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return &rpcResponse{
+				JSONRPC: "2.0",
+				ID:      normalizeID(req.ID),
+				Error: &rpcError{
+					Code:    errCodeInvalidParams,
+					Message: fmt.Sprintf("Invalid params: %v", err),
+				},
+			}
+		}
+		promptName := strings.TrimSpace(params.Name)
+		if promptName == "" {
+			return &rpcResponse{
+				JSONRPC: "2.0",
+				ID:      normalizeID(req.ID),
+				Error: &rpcError{
+					Code:    errCodeInvalidParams,
+					Message: "Invalid params: prompt name is required",
+				},
+			}
+		}
+		res, rpcErr := s.getPrompt(promptName, params.Arguments)
+		if rpcErr != nil {
+			return &rpcResponse{
+				JSONRPC: "2.0",
+				ID:      normalizeID(req.ID),
+				Error:   rpcErr,
+			}
+		}
+		return &rpcResponse{
+			JSONRPC: "2.0",
+			ID:      normalizeID(req.ID),
+			Result:  res,
+		}
+
 	default:
 		if isNotification {
 			return nil
@@ -1854,6 +1953,150 @@ func (s *Server) handleParsedRequest(ctx context.Context, req rpcRequest) *rpcRe
 			},
 		}
 	}
+}
+
+func (s *Server) buildPromptsList() promptsListResult {
+	templates := config.NewDXStore(s.dataDir).ListTemplates("")
+	prompts := make([]mcpPrompt, 0, len(templates))
+	for _, tpl := range templates {
+		prompts = append(prompts, mcpPrompt{
+			Name:        tpl.ID,
+			Description: formatPromptDescription(tpl),
+			Arguments:   extractPromptArguments(tpl.Prompt),
+		})
+	}
+	return promptsListResult{Prompts: prompts}
+}
+
+func (s *Server) getPrompt(name string, args map[string]string) (getPromptResult, *rpcError) {
+	templates := config.NewDXStore(s.dataDir).ListTemplates("")
+	var matched *config.SavedTemplate
+	for i := range templates {
+		if templates[i].ID == name {
+			cp := templates[i]
+			matched = &cp
+			break
+		}
+	}
+	if matched == nil {
+		for i := range templates {
+			if strings.EqualFold(templates[i].ID, name) {
+				cp := templates[i]
+				matched = &cp
+				break
+			}
+		}
+	}
+	if matched == nil {
+		return getPromptResult{}, &rpcError{
+			Code:    errCodeInvalidParams,
+			Message: fmt.Sprintf("Prompt not found: %s", name),
+		}
+	}
+
+	rendered := renderPromptText(matched.Prompt, args)
+	return getPromptResult{
+		Description: formatPromptDescription(*matched),
+		Messages: []promptMessage{
+			{
+				Role: "user",
+				Content: promptMessageContent{
+					Type: "text",
+					Text: rendered,
+				},
+			},
+		},
+	}, nil
+}
+
+func formatPromptDescription(tpl config.SavedTemplate) string {
+	title := strings.TrimSpace(tpl.Title)
+	desc := strings.TrimSpace(tpl.Description)
+	switch {
+	case title != "" && desc != "":
+		return title + " — " + desc
+	case title != "":
+		return title
+	default:
+		return desc
+	}
+}
+
+func extractPromptArguments(promptText string) []mcpPromptArgument {
+	seen := make(map[string]bool)
+	args := []mcpPromptArgument{}
+
+	remaining := promptText
+	for {
+		start := strings.Index(remaining, "{{")
+		if start < 0 {
+			break
+		}
+		remaining = remaining[start+2:]
+		end := strings.Index(remaining, "}}")
+		if end < 0 {
+			break
+		}
+		key := strings.TrimSpace(remaining[:end])
+		remaining = remaining[end+2:]
+		if key == "" || seen[key] || strings.ContainsAny(key, " \t\r\n{}") {
+			continue
+		}
+		seen[key] = true
+		args = append(args, mcpPromptArgument{
+			Name:        key,
+			Description: fmt.Sprintf("Wert für Platzhalter {{%s}}.", key),
+			Required:    false,
+		})
+	}
+
+	if !seen["context"] {
+		args = append(args, mcpPromptArgument{
+			Name:        "context",
+			Description: "Optionaler zusätzlicher Kontext, Ticket-Details oder Fokusdateien.",
+			Required:    false,
+		})
+	}
+	return args
+}
+
+func renderPromptText(promptText string, args map[string]string) string {
+	if len(args) == 0 {
+		return promptText
+	}
+	out := promptText
+	keys := make([]string, 0, len(args))
+	for k := range args {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var extras []string
+	var extraContext string
+	for _, k := range keys {
+		val := strings.TrimSpace(args[k])
+		if val == "" {
+			continue
+		}
+		placeholder := "{{" + k + "}}"
+		if strings.Contains(out, placeholder) {
+			out = strings.ReplaceAll(out, placeholder, val)
+			continue
+		}
+		if strings.EqualFold(k, "context") {
+			extraContext = val
+		} else {
+			extras = append(extras, fmt.Sprintf("%s: %s", k, val))
+		}
+	}
+
+	if len(extras) > 0 {
+		out += "\n\n" + strings.Join(extras, "\n")
+	}
+	if extraContext != "" {
+		out += "\n\nZusätzlicher Kontext:\n" + extraContext
+	}
+	return out
 }
 
 const (
@@ -2157,6 +2400,10 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 		return s.toolSubagentCancel(ctx, rawArgs)
 	case "zenit_pipeline_start":
 		return s.toolPipelineStart(ctx, rawArgs)
+	case "zenit_pipeline_status":
+		return s.toolPipelineStatus(ctx, rawArgs)
+	case "zenit_global_search":
+		return s.toolGlobalSearch(ctx, rawArgs)
 	default:
 		if res, ok := s.callForgeTool(ctx, name, rawArgs); ok {
 			return res

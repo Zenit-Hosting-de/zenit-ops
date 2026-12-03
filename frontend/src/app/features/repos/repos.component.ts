@@ -8,6 +8,7 @@ import {
   ZBadge,
   ZBadgeStatus,
   ZButton,
+  ZDialog,
   ZField,
   ZIcon,
   ZInput,
@@ -767,6 +768,7 @@ export class ReposComponent {
   private readonly api = inject(ApiService);
   private readonly http = inject(HttpClient);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
   private readonly router = inject(Router);
 
   newName = '';
@@ -857,6 +859,17 @@ export class ReposComponent {
   }
 
   async removeWorkspace(ws: Workspace): Promise<void> {
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Workspace „${ws.name}“ entfernen?`,
+        body: `Der Workspace (${ws.path}) wird aus der Zenit-Ops-Konfiguration entfernt. Lokale Dateien und Git-Repositories auf der Festplatte bleiben unverändert erhalten.`,
+        confirmLabel: 'Entfernen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
+
     try {
       await this.api.deleteWorkspace(ws.id);
       await this.state.refreshWorkspaces();

@@ -1,10 +1,12 @@
 import { ChangeDetectionStrategy, Component, effect, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZBadge,
   ZButton,
+  ZDialog,
   ZEmptyState,
   ZField,
   ZIcon,
@@ -67,7 +69,7 @@ import { PolicyConfig, RuleFile, RuleItem } from '../../core/models';
       <z-tab-group ariaLabel="Regel-Bereiche" [(value)]="activeTab">
         <!-- TAB 1: Structured No-Code Policies -->
         <z-tab-panel value="policies" label="Guardrails & Policies">
-          <div class="z-stack" style="padding-top: var(--space-4);">
+          <div class="z-stack" style="padding-top: var(--space-4);" (keydown)="onPoliciesKeydown($event)">
             <z-alert status="info" title="Generischer .agent/-Standard · Sicherheits- &amp; Geheimnisschutz aktiv">
               Sensible System- &amp; Geheimnispfade (<strong>.env, .git/</strong>) sind dauerhaft geschützt und
               <strong>Single-Point-of-Contact (SPOC)</strong> über den Master-Orchestrator ist fest verankert.
@@ -173,7 +175,7 @@ import { PolicyConfig, RuleFile, RuleItem } from '../../core/models';
                   </z-field>
 
                   <div>
-                    <button zBtn="primary" size="sm" [loading]="saving()" (click)="savePolicy()">
+                    <button zBtn="primary" size="sm" [loading]="saving()" (click)="savePolicy()" title="Speichern (Strg+S / Cmd+S)">
                       Schutzlisten speichern
                     </button>
                   </div>
@@ -270,13 +272,14 @@ import { PolicyConfig, RuleFile, RuleItem } from '../../core/models';
                       </z-select>
                     </z-field>
                   </div>
-                  <z-field label="Konkrete Anweisung an den Agenten" for="nr-inst">
+                  <z-field label="Konkrete Anweisung an den Agenten" for="nr-inst" hint="Strg+Enter zum Hinzufügen · Strg+S zum Speichern">
                     <textarea
                       zInput
                       id="nr-inst"
                       name="instruction"
                       rows="3"
                       [(ngModel)]="newInstruction"
+                      (keydown)="onCustomRuleKeydown($event)"
                       placeholder="Beschreibe klar, was der Agent einhalten oder vermeiden muss..."
                     ></textarea>
                   </z-field>
@@ -325,9 +328,10 @@ import { PolicyConfig, RuleFile, RuleItem } from '../../core/models';
                     class="ops-editor"
                     [ngModel]="selectedFileContent()"
                     (ngModelChange)="selectedFileContent.set($event)"
+                    (keydown)="onRuleFileEditorKeydown($event)"
                   ></textarea>
                   <div class="z-cluster">
-                    <button zBtn="primary" size="sm" (click)="saveCurrentRuleFile()">
+                    <button zBtn="primary" size="sm" (click)="saveCurrentRuleFile()" title="Speichern (Strg+S / Cmd+S)">
                       .agent/rules/{{ selectedFileName() }} speichern
                     </button>
                     @if (!selectedFileProtected()) {
@@ -335,6 +339,7 @@ import { PolicyConfig, RuleFile, RuleItem } from '../../core/models';
                     } @else {
                       <z-badge status="info">Kern-Regel geschützt</z-badge>
                     }
+                    <span class="caption z-subtle">Strg+S / Cmd+S zum Speichern</span>
                   </div>
                 } @else {
                   <p class="body-sm z-muted" style="margin: 0;">
@@ -391,7 +396,7 @@ import { PolicyConfig, RuleFile, RuleItem } from '../../core/models';
             <z-panel title=".agent/memory.md bearbeiten">
               <div class="z-cluster" zPanelActions>
                 <button zBtn="secondary" size="sm" (click)="loadMemory()">Neu laden</button>
-                <button zBtn="primary" size="sm" [loading]="savingMemory()" (click)="saveMemory()">
+                <button zBtn="primary" size="sm" [loading]="savingMemory()" (click)="saveMemory()" title="Speichern (Strg+S / Cmd+S)">
                   Memory speichern
                 </button>
               </div>
@@ -400,6 +405,7 @@ import { PolicyConfig, RuleFile, RuleItem } from '../../core/models';
                 class="ops-editor"
                 [ngModel]="memoryContent()"
                 (ngModelChange)="memoryContent.set($event)"
+                (keydown)="onMemoryEditorKeydown($event)"
                 placeholder="# Projekt-Gedächtnis&#10;&#10;- Wichtige Architektur-Entscheidungen, Build-Tipps und Konventionen..."
               ></textarea>
             </z-panel>
@@ -413,6 +419,7 @@ export class RulesComponent {
   readonly state = inject(WorkstationStateService);
   private readonly api = inject(ApiService);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
 
   activeTab = 'policies';
   readonly saving = signal(false);
@@ -584,12 +591,58 @@ export class RulesComponent {
     void this.savePolicy();
   }
 
-  removeCustomRule(index: number): void {
+  async removeCustomRule(index: number): Promise<void> {
+    const rule = this.policy().customRules[index];
+    if (!rule) return;
+
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Regel „${rule.title}“ entfernen?`,
+        body: `Die aktive Workspace-Regel (${rule.severity === 'must' ? 'MUSS' : 'SOLL'} · ${rule.category}) wird aus den Policies entfernt und aus .agent/rules/ synchronisiert.`,
+        confirmLabel: 'Entfernen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
+
     this.policy.update((curr) => ({
       ...curr,
-      customRules: curr.customRules.filter((_, i) => i !== index),
+      customRules: curr.customRules.filter((r) => r.id !== rule.id),
     }));
     void this.savePolicy();
+  }
+
+  onPoliciesKeydown(event: KeyboardEvent): void {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      if (!this.saving()) {
+        void this.savePolicy();
+      }
+    }
+  }
+
+  onCustomRuleKeydown(event: KeyboardEvent): void {
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+      event.preventDefault();
+      this.addCustomRule();
+    }
+  }
+
+  onRuleFileEditorKeydown(event: KeyboardEvent): void {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      void this.saveCurrentRuleFile();
+    }
+  }
+
+  onMemoryEditorKeydown(event: KeyboardEvent): void {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      if (!this.savingMemory()) {
+        void this.saveMemory();
+      }
+    }
   }
 
   async savePolicy(): Promise<void> {
@@ -671,6 +724,18 @@ export class RulesComponent {
     const ws = this.state.selectedWorkspace();
     const name = this.selectedFileName();
     if (!ws || !name) return;
+
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Regeldatei „${name}“ löschen?`,
+        body: `Die Datei .agent/rules/${name} wird dauerhaft aus dem Workspace gelöscht. Dies lässt sich nicht rückgängig machen.`,
+        confirmLabel: 'Löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
+
     try {
       await this.api.deleteRuleFile(ws.id, name);
       this.selectedFileName.set('');

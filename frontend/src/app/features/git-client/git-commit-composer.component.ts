@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  ElementRef,
   computed,
   effect,
   inject,
@@ -8,6 +9,7 @@ import {
   output,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
@@ -28,6 +30,9 @@ import { GitClientApiService } from '../../core/git-client-api.service';
 import { WorkingTreeStatus } from '../../core/git-client.models';
 import { DiffFinding, DiffReviewReport } from '../../core/models';
 import { extractError } from '../../core/utils/error.util';
+
+const CONVENTIONAL_PREFIXES = ['feat:', 'fix:', 'refactor:', 'docs:', 'chore:', 'test:'] as const;
+const CONVENTIONAL_PREFIX_RE = /^(feat|fix|refactor|docs|chore|test)(\([^)]*\))?(!)?:\s*/i;
 
 @Component({
   selector: 'app-git-commit-composer',
@@ -51,6 +56,63 @@ import { extractError } from '../../core/utils/error.util';
       gap: var(--space-3);
     }
 
+    .gcc-subject-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+    }
+
+    .gcc-prefix-chips {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-1);
+    }
+
+    .gcc-prefix-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px var(--space-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-full);
+      background: var(--surface-raised);
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      cursor: pointer;
+      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+    }
+
+    .gcc-prefix-chip:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-control);
+      color: var(--text);
+    }
+
+    .gcc-prefix-chip--active {
+      background: var(--accent-subtle);
+      border-color: var(--accent);
+      color: var(--text);
+    }
+
+    .gcc-char-count {
+      color: var(--text-subtle);
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      margin-left: auto;
+    }
+
+    .gcc-char-count--warning {
+      color: var(--warning);
+    }
+
+    .gcc-char-count--danger {
+      color: var(--danger);
+      font-weight: 600;
+    }
+
     .gcc-textarea {
       width: 100%;
       min-height: calc(var(--space-9) * 1.6);
@@ -61,6 +123,10 @@ import { extractError } from '../../core/utils/error.util';
     .gcc-checks {
       display: grid;
       gap: var(--space-2);
+    }
+
+    .gcc-shortcut-hint {
+      color: var(--text-subtle);
     }
 
     .gcc-scan-box {
@@ -131,7 +197,7 @@ import { extractError } from '../../core/utils/error.util';
         </button>
       </div>
 
-      <form class="gcc-composer" (ngSubmit)="submitCommit(false)">
+      <form class="gcc-composer" (ngSubmit)="submitCommit(false)" (keydown)="onComposerKeydown($event)">
         @if (scanError()) {
           <z-alert status="danger" title="Security &amp; Diff-Scan fehlgeschlagen" icon="error">
             {{ scanError() }}
@@ -215,8 +281,35 @@ import { extractError } from '../../core/utils/error.util';
           </div>
         }
 
+        <div class="gcc-subject-bar">
+          <div class="gcc-prefix-chips" role="group" aria-label="Conventional Commit Präfixe">
+            @for (prefix of conventionalPrefixes; track prefix) {
+              <button
+                type="button"
+                class="gcc-prefix-chip mono-sm"
+                [class.gcc-prefix-chip--active]="activeConventionalPrefix() === prefix"
+                [attr.aria-pressed]="activeConventionalPrefix() === prefix"
+                (click)="applyConventionalPrefix(prefix)"
+              >
+                {{ prefix }}
+              </button>
+            }
+          </div>
+
+          <span
+            class="gcc-char-count mono-sm"
+            [class.gcc-char-count--warning]="subjectLength() > 50 && subjectLength() <= 72"
+            [class.gcc-char-count--danger]="subjectLength() > 72"
+            [title]="subjectCounterTitle()"
+            aria-live="polite"
+          >
+            {{ subjectLength() }} / 72
+          </span>
+        </div>
+
         <z-field label="Commit-Betreff (Subject)" for="git-commit-subject" [hint]="commitHint()">
           <input
+            #subjectInput
             zInput
             id="git-commit-subject"
             name="commitSubject"
@@ -258,6 +351,7 @@ import { extractError } from '../../core/utils/error.util';
           <button
             zBtn="secondary"
             type="submit"
+            title="Commit (Strg+Enter / Cmd+Enter)"
             [loading]="committing()"
             [disabled]="!canCommit() || committingAndPushing()"
           >
@@ -268,6 +362,7 @@ import { extractError } from '../../core/utils/error.util';
           <button
             zBtn="primary"
             type="button"
+            title="Commit & Push (Strg+Shift+Enter / Cmd+Shift+Enter)"
             [loading]="committingAndPushing()"
             [disabled]="!canCommit() || committing()"
             (click)="submitCommit(true)"
@@ -288,6 +383,10 @@ import { extractError } from '../../core/utils/error.util';
             Staged prüfen
           </button>
         </div>
+
+        <span class="caption gcc-shortcut-hint">
+          Strg+Enter: Commit · Strg+Shift+Enter: Commit &amp; Push
+        </span>
       </form>
     </z-panel>
   `,
@@ -305,6 +404,10 @@ export class GitCommitComposerComponent {
 
   private readonly gitApi = inject(GitClientApiService);
   private readonly toast = inject(ZToast);
+
+  private readonly subjectInput = viewChild<ElementRef<HTMLInputElement>>('subjectInput');
+
+  readonly conventionalPrefixes = CONVENTIONAL_PREFIXES;
 
   readonly commitSubject = signal<string>('');
   readonly commitBody = signal<string>('');
@@ -331,6 +434,20 @@ export class GitCommitComposerComponent {
     });
   }
 
+  readonly subjectLength = computed<number>(() => this.commitSubject().length);
+
+  readonly subjectCounterTitle = computed<string>(() => {
+    const len = this.subjectLength();
+    if (len > 72) return 'Empfohlene Maximallänge von 72 Zeichen überschritten.';
+    if (len > 50) return 'Empfohlene Richtlänge von 50 Zeichen überschritten.';
+    return 'Zeichenanzahl des Commit-Betreffs (Empfehlung: max. 50–72 Zeichen).';
+  });
+
+  readonly activeConventionalPrefix = computed<string>(() => {
+    const match = this.commitSubject().match(CONVENTIONAL_PREFIX_RE);
+    return match ? `${match[1].toLowerCase()}:` : '';
+  });
+
   readonly canCommit = computed<boolean>(() => {
     const st = this.status();
     if (!this.workspaceId() || !st || !st.isGitRepo) return false;
@@ -353,6 +470,42 @@ export class GitCommitComposerComponent {
     }
     return 'Stage mindestens eine Datei oder aktiviere „Alle Änderungen automatisch stagen“.';
   });
+
+  applyConventionalPrefix(prefix: string): void {
+    const nextType = prefix.replace(/:$/, '');
+    const current = this.commitSubject();
+    const match = current.match(CONVENTIONAL_PREFIX_RE);
+    let nextValue: string;
+    if (match) {
+      const currentType = match[1].toLowerCase();
+      const scope = match[2] ?? '';
+      const bang = match[3] ?? '';
+      const rest = current.slice(match[0].length);
+      if (currentType === nextType.toLowerCase()) {
+        nextValue = rest;
+      } else {
+        nextValue = `${nextType}${scope}${bang}: ${rest}`;
+      }
+    } else {
+      const trimmedStart = current.trimStart();
+      nextValue = trimmedStart ? `${nextType}: ${trimmedStart}` : `${nextType}: `;
+    }
+    this.commitSubject.set(nextValue);
+    setTimeout(() => {
+      const el = this.subjectInput()?.nativeElement;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextValue.length, nextValue.length);
+      }
+    }, 0);
+  }
+
+  onComposerKeydown(ev: KeyboardEvent): void {
+    if (ev.key !== 'Enter' || !(ev.ctrlKey || ev.metaKey)) return;
+    ev.preventDefault();
+    if (this.committing() || this.committingAndPushing() || !this.canCommit()) return;
+    void this.submitCommit(ev.shiftKey);
+  }
 
   onAmendToggle(checked: boolean): void {
     this.commitAmend.set(checked);
@@ -423,7 +576,7 @@ export class GitCommitComposerComponent {
 
   async submitCommit(push: boolean): Promise<void> {
     const wsId = this.workspaceId();
-    if (!wsId || !this.canCommit()) return;
+    if (!wsId || !this.canCommit() || this.committing() || this.committingAndPushing()) return;
     const subject = this.commitSubject().trim() || this.status()?.lastCommitSubject || '';
     if (!subject) {
       this.toast.warning('Bitte einen Commit-Betreff angeben.');

@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   ElementRef,
   computed,
   effect,
@@ -10,13 +11,14 @@ import {
   viewChild,
 } from '@angular/core';
 import { Router } from '@angular/router';
-import { ZBadge, ZBadgeStatus, ZIcon, ZToast } from 'zenit-ui';
+import { ZBadge, ZBadgeStatus, ZIcon, ZTheme, ZToast } from 'zenit-ui';
 import { ApiService } from './api.service';
+import { GlobalSearchHit } from './models';
 import { NotificationsService } from './notifications.service';
 import { WorkstationStateService } from './stream.service';
 import { extractError } from './utils/error.util';
 
-export type PaletteCategory = 'Navigation' | 'Workspace' | 'Aktion';
+export type PaletteCategory = 'Freigabe' | 'Zuletzt' | 'Suche' | 'Navigation' | 'Workspace' | 'Audit' | 'Provider' | 'Aktion';
 
 export interface PaletteCommand {
   id: string;
@@ -27,8 +29,84 @@ export interface PaletteCommand {
   keywords: string[];
   badge?: string;
   badgeStatus?: ZBadgeStatus;
+  shortcut?: string;
+  trackMru?: boolean;
   run: () => void | Promise<void>;
 }
+
+interface SpecialistAuditAction {
+  id: 'security-auditor' | 'code-quality' | 'performance-analyst' | 'ui-ux-reviewer' | 'api-architect';
+  label: string;
+  subtitle: string;
+  icon: string;
+  badge: string;
+  badgeStatus: ZBadgeStatus;
+  keywords: string[];
+  prompt: string;
+}
+
+const MRU_STORAGE_KEY = 'zenit.palette.mru.v1';
+const MAX_MRU_ITEMS = 6;
+const LIVE_SEARCH_DEBOUNCE_MS = 180;
+const THEME_CYCLE = ['dark', 'light', 'contrast', 'system'] as const;
+
+const SPECIALIST_AUDIT_ACTIONS: readonly SpecialistAuditAction[] = [
+  {
+    id: 'security-auditor',
+    label: 'Audit: Security-Auditor',
+    subtitle: 'OWASP Top 10, Secrets, Auth/Session, SSRF & Injection prüfen',
+    icon: 'shield',
+    badge: 'AppSec',
+    badgeStatus: 'danger',
+    keywords: ['audit', 'security', 'sicherheit', 'owasp', 'secrets', 'subagent', 'spezialist'],
+    prompt:
+      'Führe eine vollständige Sicherheitsanalyse (OWASP Top 10, Secrets, Auth/Session, CORS/CSRF/SSRF, Path-Traversal & Injection) für diesen Workspace durch. Liefere priorisierte Findings (CRITICAL/HIGH/MEDIUM/LOW) mit Datei:Zeile und Fix-Vorschlag.',
+  },
+  {
+    id: 'code-quality',
+    label: 'Audit: Code-Qualität',
+    subtitle: 'Komplexität, Duplikate, Architektur-Zyklen & Fehlerbehandlung prüfen',
+    icon: 'verified',
+    badge: 'Quality',
+    badgeStatus: 'info',
+    keywords: ['audit', 'code', 'quality', 'qualität', 'refactor', 'duplikate', 'subagent'],
+    prompt:
+      'Analysiere Code-Qualität, zyklomatische Komplexität, Duplikate/Clones, Architektur-Zyklen, Dead Code und Fehlerbehandlung in diesem Workspace. Liefere konkrete Refactoring-Prioritäten mit Datei:Zeile.',
+  },
+  {
+    id: 'performance-analyst',
+    label: 'Audit: Performance-Analyst',
+    subtitle: 'Hotspots, Latenz, Memory & Bundle-Größe identifizieren',
+    icon: 'speed',
+    badge: 'Perf',
+    badgeStatus: 'warning',
+    keywords: ['audit', 'performance', 'latenz', 'memory', 'bundle', 'speed', 'subagent'],
+    prompt:
+      'Identifiziere Performance-Engpässe, N+1-Abfragen, unnötige Re-Renders, Speicher-Hotspots und Build-/Bundle-Bremsen. Liefere messbare Optimierungsvorschläge mit Datei:Zeile.',
+  },
+  {
+    id: 'ui-ux-reviewer',
+    label: 'Audit: UI/UX-Review',
+    subtitle: 'Barrierefreiheit (A11y), Kontrast, Layout & Token-Konsistenz prüfen',
+    icon: 'palette',
+    badge: 'UI/UX',
+    badgeStatus: 'success',
+    keywords: ['audit', 'ui', 'ux', 'a11y', 'barrierefreiheit', 'design', 'subagent'],
+    prompt:
+      'Prüfe die Benutzeroberfläche auf Barrierefreiheit (A11y), Responsive-Verhalten, klare visuelle Hierarchie, Design-Token-Konsistenz und Bedienbarkeit. Nenne konkrete UI-Verbesserungen mit Datei:Zeile.',
+  },
+  {
+    id: 'api-architect',
+    label: 'Audit: API-Architekt',
+    subtitle: 'Backend-Routen, Contract-Drift, Fehlercodes & Schema-Hygiene prüfen',
+    icon: 'api',
+    badge: 'API',
+    badgeStatus: 'info',
+    keywords: ['audit', 'api', 'contracts', 'drift', 'endpoints', 'schema', 'subagent'],
+    prompt:
+      'Prüfe alle Backend-Routen, Frontend-API-Aufrufe, Contract-Drift, Fehlercodes, Validierung und Rückwärtskompatibilität. Liefere konkrete Schnittstellen-Findings mit Datei:Zeile.',
+  },
+];
 
 @Component({
   selector: 'app-command-palette',
@@ -63,10 +141,11 @@ export interface PaletteCommand {
               aria-autocomplete="list"
               aria-controls="cp-command-list"
               [attr.aria-activedescendant]="activeOptionId()"
-              placeholder="Befehl, Route oder Workspace suchen…"
+              [placeholder]="searchPlaceholder"
               [value]="query()"
               (input)="onQueryInput($event)"
             />
+            <span class="cp-kbd mono-sm">{{ shortcutHint }}</span>
             <span class="cp-kbd mono-sm">ESC</span>
           </div>
 
@@ -75,12 +154,12 @@ export interface PaletteCommand {
             id="cp-command-list"
             class="cp-list"
             role="listbox"
-            aria-label="Verfügbare Befehle"
+            aria-label="Verfügbare Befehle und Suchtreffer"
           >
             @if (filteredCommands().length === 0) {
               <div class="cp-empty">
                 <z-icon name="search_off" size="md" />
-                <p class="body-sm">Keine passenden Befehle für „{{ query() }}“ gefunden.</p>
+                <p class="body-sm">Keine passenden Befehle oder Treffer für „{{ query() }}“ gefunden.</p>
               </div>
             } @else {
               @for (cmd of filteredCommands(); track cmd.id; let idx = $index) {
@@ -108,6 +187,9 @@ export interface PaletteCommand {
                     @if (cmd.badge) {
                       <z-badge [status]="cmd.badgeStatus ?? 'neutral'">{{ cmd.badge }}</z-badge>
                     }
+                    @if (cmd.shortcut) {
+                      <kbd class="cp-kbd mono-sm">{{ cmd.shortcut }}</kbd>
+                    }
                     <span class="cp-category mono-sm">{{ cmd.category }}</span>
                   </span>
                 </button>
@@ -121,7 +203,14 @@ export interface PaletteCommand {
               <span class="cp-kbd mono-sm">↵</span> Ausführen
               <span class="cp-kbd mono-sm">Esc</span> Schließen
             </span>
-            <span class="mono-sm">{{ filteredCommands().length }} Treffer</span>
+            <span class="mono-sm">
+              @if (searchLoading()) {
+                Live-Suche… ·
+              } @else if (searchHits().length > 0) {
+                {{ searchHits().length }} Live ·
+              }
+              {{ filteredCommands().length }} Treffer
+            </span>
           </footer>
         </div>
       </div>
@@ -142,10 +231,10 @@ export interface PaletteCommand {
 
       .cp-dialog {
         width: 100%;
-        max-width: calc(var(--space-9) * 6.5);
+        max-width: calc(var(--space-9) * 7.2);
         display: grid;
         grid-template-rows: auto minmax(0, 1fr) auto;
-        max-height: 72vh;
+        max-height: 74vh;
         background: var(--surface);
         border: 1px solid var(--border-control);
         border-radius: var(--radius-md);
@@ -157,7 +246,7 @@ export interface PaletteCommand {
       .cp-search {
         display: flex;
         align-items: center;
-        gap: var(--space-3);
+        gap: var(--space-2);
         padding: var(--space-3) var(--space-4);
         background: var(--surface-raised);
         border-bottom: 1px solid var(--border);
@@ -321,6 +410,7 @@ export interface PaletteCommand {
         border-radius: var(--radius-sm);
         background: var(--surface-raised);
         color: var(--text-muted);
+        font-family: var(--font-mono);
       }
     `,
   ],
@@ -330,21 +420,152 @@ export class CommandPaletteComponent {
   private readonly api = inject(ApiService);
   private readonly state = inject(WorkstationStateService);
   private readonly notifications = inject(NotificationsService);
+  private readonly theme = inject(ZTheme);
   private readonly toast = inject(ZToast);
+  private readonly destroyRef = inject(DestroyRef);
 
   private readonly searchInput = viewChild<ElementRef<HTMLInputElement>>('searchInput');
   private readonly listContainer = viewChild<ElementRef<HTMLDivElement>>('listContainer');
 
   readonly opened = output<void>();
+  readonly openQuickLaunch = output<void>();
+  readonly toggleSidebar = output<void>();
+
+  readonly isMac =
+    typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+  readonly shortcutHint = this.isMac ? '⌘K' : 'Ctrl+K';
+  readonly quickLaunchHint = this.isMac ? '⌘J' : 'Ctrl+J';
+  readonly sidebarHint = this.isMac ? '⌘B' : 'Ctrl+B';
+  readonly searchPlaceholder =
+    'Befehl, Route, Workspace, Task, Pipeline, Symbol oder API-Route suchen…';
+
   readonly isOpen = signal<boolean>(false);
   readonly query = signal<string>('');
   readonly activeIndex = signal<number>(0);
+  readonly searchLoading = signal<boolean>(false);
+  readonly searchHits = signal<GlobalSearchHit[]>([]);
+  readonly recentIds = signal<string[]>(this.readMruIds());
+
+  private searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private searchSeq = 0;
 
   readonly allCommands = computed<PaletteCommand[]>(() => {
     const selectedWs = this.state.selectedWorkspace();
     const selectedWsId = selectedWs?.id ?? '';
     const notifyEnabled = this.notifications.enabled();
     const unreadCount = this.notifications.unreadCount();
+    const currentScheme = this.theme.scheme();
+    const activeProvider = this.state.activeProvider();
+
+    const approvalCommands: PaletteCommand[] = this.state
+      .activePipelineRuns()
+      .filter((r) => r.status === 'AWAITING_APPROVAL' || r.status === 'BLOCKED')
+      .map((run) => {
+        const isApproval = run.status === 'AWAITING_APPROVAL';
+        const req = run.pendingApproval;
+        const label = isApproval
+          ? req
+            ? `Freigabe prüfen: ${req.fromLayer} → ${req.targetLayer}`
+            : `Pipeline-Freigabe prüfen (${run.id})`
+          : `Blockierte Pipeline beantworten (${run.blockedLayer || run.startLayer})`;
+        const subtitle = isApproval
+          ? req?.request || run.ticket
+          : run.blockedReason || run.ticket;
+        return {
+          id: `approval-${run.id}`,
+          label,
+          subtitle,
+          category: 'Freigabe',
+          icon: isApproval ? 'pending_actions' : 'warning',
+          keywords: ['freigabe', 'approval', 'blocked', 'pipeline', run.id, run.ticket],
+          badge: isApproval ? 'Freigabe' : 'Blockiert',
+          badgeStatus: 'warning',
+          trackMru: false,
+          run: () => void this.router.navigateByUrl('/pipelines'),
+        };
+      });
+
+    const coreQuickActions: PaletteCommand[] = [
+      {
+        id: 'action-quick-launch',
+        label: '+ Job / Pipeline starten',
+        subtitle: 'Schnellstart-Modal für Pipelines, Agent-Prompts und Quick-Tasks öffnen',
+        category: 'Aktion',
+        icon: 'rocket_launch',
+        keywords: ['job', 'pipeline', 'starten', 'prompt', 'task', 'quick', 'launch', 'neu'],
+        shortcut: this.quickLaunchHint,
+        badge: 'Neu',
+        badgeStatus: 'info',
+        run: () => this.openQuickLaunch.emit(),
+      },
+      {
+        id: 'action-toggle-sidebar',
+        label: 'Sidebar umschalten',
+        subtitle: 'Linke Navigationsleiste für mehr Platz (Kanban, Graph, Git Diff) ein-/ausblenden',
+        category: 'Aktion',
+        icon: 'menu_open',
+        keywords: ['sidebar', 'navigation', 'layout', 'platz', 'collapse', 'ausblenden', 'einblenden'],
+        shortcut: this.sidebarHint,
+        run: () => this.toggleSidebar.emit(),
+      },
+      {
+        id: 'action-cycle-theme',
+        label: 'Design-Modus wechseln (Hell/Dunkel/Kontrast)',
+        subtitle: `Aktuell: ${this.schemeLabel(currentScheme)} — wechselt zwischen Dunkel, Hell, Kontrast & System`,
+        category: 'Aktion',
+        icon: this.schemeIcon(currentScheme),
+        keywords: ['theme', 'design', 'dark', 'light', 'hell', 'dunkel', 'kontrast', 'modus', 'farbe'],
+        badge: this.schemeLabel(currentScheme),
+        badgeStatus: 'neutral',
+        run: () => {
+          const idx = THEME_CYCLE.indexOf(currentScheme as (typeof THEME_CYCLE)[number]);
+          const next = THEME_CYCLE[(idx + 1) % THEME_CYCLE.length];
+          this.theme.setScheme(next);
+          this.toast.show(`Design-Modus: ${this.schemeLabel(next)}`, { status: 'info' });
+        },
+      },
+      {
+        id: 'action-system-doctor',
+        label: 'System-Doctor prüfen',
+        subtitle: 'CLI-Provider, Git, Node, Daemon, Berechtigungen & Workspace-Gesundheit diagnostizieren',
+        category: 'Aktion',
+        icon: 'health_and_safety',
+        keywords: ['doctor', 'diagnose', 'system', 'gesundheit', 'health', 'check', 'provider', 'prüfen'],
+        shortcut: 'g d',
+        run: async () => {
+          try {
+            const report = await this.api.getSystemDoctor();
+            const pass = report.summary?.pass ?? 0;
+            const warn = report.summary?.warn ?? 0;
+            const fail = report.summary?.fail ?? 0;
+            const total = pass + warn + fail || report.checks?.length || 0;
+            const text = `${pass}/${total} Checks ok · ${warn} Warnungen · ${fail} Fehler`;
+            if (fail > 0) {
+              this.toast.error(text, {
+                title: 'System-Doctor: Handlungsbedarf',
+                actionLabel: 'Details',
+                action: () => void this.router.navigateByUrl('/providers'),
+                duration: 9000,
+              });
+            } else if (warn > 0) {
+              this.toast.warning(text, {
+                title: 'System-Doctor: Warnungen',
+                actionLabel: 'Details',
+                action: () => void this.router.navigateByUrl('/providers'),
+              });
+            } else {
+              this.toast.success(text, {
+                title: 'System-Doctor: Alles grün',
+                actionLabel: 'Öffnen',
+                action: () => void this.router.navigateByUrl('/providers'),
+              });
+            }
+          } catch {
+            void this.router.navigateByUrl('/providers');
+          }
+        },
+      },
+    ];
 
     const navCommands: PaletteCommand[] = [
       {
@@ -353,6 +574,7 @@ export class CommandPaletteComponent {
         subtitle: 'Tages-Übersicht, Live Agent Brief, Spezialisten-Audits & Qualitäts-Gate',
         category: 'Navigation',
         icon: 'dashboard',
+        shortcut: 'g c',
         keywords: ['cockpit', 'start', 'home', 'dashboard', 'playbooks', 'übersicht', 'brief'],
         run: () => void this.router.navigateByUrl('/cockpit'),
       },
@@ -362,6 +584,7 @@ export class CommandPaletteComponent {
         subtitle: 'Live-Steuerzentrale, Chat-Stream & Agenten-Status',
         category: 'Navigation',
         icon: 'hub',
+        shortcut: 'g m',
         keywords: ['mission', 'control', 'home', 'dashboard', 'chat', 'mc'],
         run: () => void this.router.navigateByUrl('/mission-control'),
       },
@@ -371,6 +594,7 @@ export class CommandPaletteComponent {
         subtitle: '12 kuratierte Spezialisten (Security, Code-Qualität, Performance, UI/UX, API), eigene Personas & Live-Runs',
         category: 'Navigation',
         icon: 'smart_toy',
+        shortcut: 'g a',
         keywords: ['agents', 'subagents', 'studio', 'spezialisten', 'security', 'audit', 'review', 'orchestrator', 'personas'],
         badge: 'Studio',
         badgeStatus: 'info',
@@ -379,10 +603,11 @@ export class CommandPaletteComponent {
       {
         id: 'nav-pipelines',
         label: 'Pipelines & Ebenen',
-        subtitle: 'Multi-Layer-Pipelines, Freigaben & Linked PRs',
+        subtitle: 'Multi-Layer-Pipelines, Steuerer-Hub, Freigaben & Linked PRs',
         category: 'Navigation',
         icon: 'alt_route',
-        keywords: ['pipelines', 'ebenen', 'layers', 'workflow', 'pr', 'approval'],
+        shortcut: 'g p',
+        keywords: ['pipelines', 'ebenen', 'layers', 'workflow', 'pr', 'approval', 'steuerer'],
         run: () => void this.router.navigateByUrl('/pipelines'),
       },
       {
@@ -391,6 +616,7 @@ export class CommandPaletteComponent {
         subtitle: 'Persistentes Kanban-Board mit 1-Klick-Pipeline-Start',
         category: 'Navigation',
         icon: 'view_kanban',
+        shortcut: 'g t',
         keywords: ['tasks', 'kanban', 'board', 'tickets', 'sprint', 'aufgaben'],
         run: () => void this.router.navigateByUrl('/tasks'),
       },
@@ -409,6 +635,7 @@ export class CommandPaletteComponent {
         subtitle: 'Code Knowledge Graph, Architektur-Analyse, 1-Klick AI-Repo-Setup & Context-Guard Handoffs',
         category: 'Navigation',
         icon: 'account_tree',
+        shortcut: 'g k',
         keywords: ['graph', 'graphify', 'knowledge', 'handoff', 'handout', 'context', 'optimize', 'setup', 'god nodes'],
         run: () => void this.router.navigateByUrl('/graph'),
       },
@@ -467,6 +694,7 @@ export class CommandPaletteComponent {
         subtitle: 'Automatische Stack-Erkennung (Angular, React, Go, Python), passende MCP-Server & Regeln',
         category: 'Navigation',
         icon: 'auto_awesome',
+        shortcut: 'g e',
         keywords: ['env', 'umgebung', 'architekt', 'mcp', 'angular', 'react', 'stack', 'init-ai', 'kontext', 'regeln'],
         run: () => void this.router.navigateByUrl('/env-setup'),
       },
@@ -485,6 +713,7 @@ export class CommandPaletteComponent {
         subtitle: 'Zentraler Git-Hub: Änderungen, Diff-Viewer, Commit/Amend, Historie, Branches, Merge/Rebase & Stash',
         category: 'Navigation',
         icon: 'commit',
+        shortcut: 'g g',
         keywords: ['git', 'studio', 'client', 'clone', 'klonen', 'init', 'stage', 'unstage', 'commit', 'amend', 'diff', 'log', 'historie', 'branch', 'merge', 'rebase', 'konflikt', 'stash', 'cherry-pick', 'revert', 'reset', 'remote', 'submodule'],
         badge: 'Hub',
         badgeStatus: 'info',
@@ -531,7 +760,8 @@ export class CommandPaletteComponent {
         label: 'Services, Docker & .env Hygiene',
         subtitle: 'Lokale Dev-Server starten/überwachen, Live-Logs, Port-Radar, Docker Compose & .env-Prüfung',
         category: 'Navigation',
-        icon: 'deployed_code',
+        icon: 'dns',
+        shortcut: 'g s',
         keywords: ['services', 'devstack', 'server', 'docker', 'compose', 'env', 'secret', 'ports', 'logs'],
         run: () => void this.router.navigateByUrl('/services'),
       },
@@ -573,11 +803,12 @@ export class CommandPaletteComponent {
       },
       {
         id: 'nav-providers',
-        label: 'Provider & System',
-        subtitle: 'CLI-Provider, Daemon-Autostart, Logs & Updates',
+        label: 'Provider & System-Doctor',
+        subtitle: 'CLI-Provider, System-Doctor, Daemon-Autostart, Logs & Updates',
         category: 'Navigation',
         icon: 'tune',
-        keywords: ['provider', 'claude', 'codex', 'gemini', 'daemon', 'update', 'einstellungen', 'system'],
+        shortcut: 'g d',
+        keywords: ['provider', 'doctor', 'claude', 'codex', 'gemini', 'daemon', 'update', 'einstellungen', 'system'],
         run: () => void this.router.navigateByUrl('/providers'),
       },
       {
@@ -605,6 +836,52 @@ export class CommandPaletteComponent {
         this.toast.show(`Workspace gewechselt: ${ws.name}`, { status: 'info' });
       },
     }));
+
+    const providerCommands: PaletteCommand[] = this.state.providers().map((p) => {
+      const displayName = p.name || p.id;
+      const isActive = p.id === activeProvider;
+      return {
+        id: `provider-${p.id}`,
+        label: `AI-Provider wechseln: ${displayName}`,
+        subtitle: p.found
+          ? `${p.binary}${p.version ? ' · ' + p.version : ''} — als aktiven Standard-Provider setzen`
+          : `${p.binary} nicht im PATH gefunden`,
+        category: 'Provider',
+        icon: 'swap_horiz',
+        keywords: ['provider', 'ai', 'ki', 'wechseln', 'switch', p.id, displayName, p.binary],
+        badge: isActive ? 'Aktiv' : p.found ? 'Bereit' : 'Fehlt',
+        badgeStatus: isActive ? 'success' : p.found ? 'neutral' : 'warning',
+        run: async () => {
+          await this.state.switchProvider(p.id);
+          this.toast.show(`AI-Provider gewechselt: ${displayName}`, { status: 'info' });
+        },
+      };
+    });
+
+    const specialistCommands: PaletteCommand[] = selectedWs
+      ? SPECIALIST_AUDIT_ACTIONS.map((spec) => ({
+          id: `audit-${spec.id}`,
+          label: `${spec.label} (${selectedWs.name})`,
+          subtitle: spec.subtitle,
+          category: 'Audit',
+          icon: spec.icon,
+          keywords: [...spec.keywords, selectedWs.name],
+          badge: spec.badge,
+          badgeStatus: spec.badgeStatus,
+          run: async () => {
+            try {
+              await this.api.spawnSubagent(selectedWs.id, {
+                subagent: spec.id,
+                prompt: spec.prompt,
+              });
+              this.toast.success(`${spec.label} für „${selectedWs.name}“ gestartet`);
+              void this.router.navigateByUrl('/agents');
+            } catch (err: unknown) {
+              this.toast.error(extractError(err, `${spec.label} konnte nicht gestartet werden.`));
+            }
+          },
+        }))
+      : [];
 
     const wsQuickActions: PaletteCommand[] = selectedWs
       ? [
@@ -713,6 +990,7 @@ export class CommandPaletteComponent {
       : [];
 
     const quickActions: PaletteCommand[] = [
+      ...coreQuickActions,
       ...wsQuickActions,
       {
         id: 'action-open-notifications',
@@ -783,14 +1061,84 @@ export class CommandPaletteComponent {
       },
     ];
 
-    return [...navCommands, ...workspaceCommands, ...quickActions];
+    return [
+      ...approvalCommands,
+      ...quickActions,
+      ...specialistCommands,
+      ...navCommands,
+      ...workspaceCommands,
+      ...providerCommands,
+    ];
   });
+
+  readonly liveSearchCommands = computed<PaletteCommand[]>(() =>
+    this.searchHits().map((hit, i) => ({
+      id: `live-hit-${hit.kind}-${hit.id || i}`,
+      label: hit.title,
+      subtitle:
+        hit.subtitle ||
+        hit.snippet ||
+        [hit.workspaceName, hit.route].filter(Boolean).join(' · ') ||
+        hit.kind,
+      category: 'Suche',
+      icon: this.searchHitIcon(hit),
+      keywords: [hit.title, hit.subtitle ?? '', hit.kind, hit.workspaceName ?? ''],
+      badge: hit.badge || this.searchKindLabel(hit.kind),
+      badgeStatus: this.searchKindBadgeStatus(hit.kind),
+      trackMru: false,
+      run: () => {
+        if (hit.workspaceId && hit.workspaceId !== this.state.selectedWorkspaceIdResolved()) {
+          if (this.state.workspaces().some((w) => w.id === hit.workspaceId)) {
+            this.state.selectWorkspace(hit.workspaceId, false);
+          }
+        }
+        const route = hit.route || '/cockpit';
+        const queryParams = hit.queryParams ? { ...hit.queryParams } : undefined;
+        if (queryParams) {
+          void this.router.navigate([route], { queryParams });
+        } else {
+          void this.router.navigateByUrl(route);
+        }
+        void this.api
+          .recordRecent({
+            kind: hit.kind,
+            label: hit.title,
+            subtitle: hit.subtitle,
+            route,
+            workspaceId: hit.workspaceId,
+            refId: hit.id,
+            icon: this.searchHitIcon(hit),
+          })
+          .catch(() => {
+            // best-effort recent tracking
+          });
+      },
+    })),
+  );
 
   readonly filteredCommands = computed<PaletteCommand[]>(() => {
     const q = this.query().trim().toLowerCase();
     const commands = this.allCommands();
+
     if (!q) {
-      return commands;
+      const mruOrder = this.recentIds();
+      const byId = new Map(commands.map((c) => [c.id, c]));
+      const urgent = commands.filter((c) => c.category === 'Freigabe');
+      const seen = new Set<string>(urgent.map((c) => c.id));
+      const mruItems: PaletteCommand[] = [];
+      for (const id of mruOrder) {
+        if (seen.has(id)) continue;
+        const found = byId.get(id);
+        if (found) {
+          seen.add(id);
+          mruItems.push({
+            ...found,
+            category: 'Zuletzt',
+          });
+        }
+      }
+      const rest = commands.filter((c) => !seen.has(c.id));
+      return [...urgent, ...mruItems, ...rest];
     }
 
     const scored: Array<{ cmd: PaletteCommand; score: number }> = [];
@@ -801,7 +1149,9 @@ export class CommandPaletteComponent {
       }
     }
     scored.sort((a, b) => b.score - a.score);
-    return scored.map((entry) => entry.cmd);
+    const localMatches = scored.map((entry) => entry.cmd);
+    const liveMatches = this.liveSearchCommands();
+    return [...localMatches, ...liveMatches];
   });
 
   readonly activeOptionId = computed<string | null>(() => {
@@ -821,16 +1171,27 @@ export class CommandPaletteComponent {
         });
       }
     });
+
+    this.destroyRef.onDestroy(() => {
+      this.clearSearchDebounce();
+    });
   }
 
   open(): void {
     this.opened.emit();
     this.query.set('');
     this.activeIndex.set(0);
+    this.searchHits.set([]);
+    this.searchLoading.set(false);
+    this.clearSearchDebounce();
     this.isOpen.set(true);
   }
 
   close(): void {
+    this.clearSearchDebounce();
+    this.searchSeq += 1;
+    this.searchLoading.set(false);
+    this.searchHits.set([]);
     this.isOpen.set(false);
   }
 
@@ -885,6 +1246,7 @@ export class CommandPaletteComponent {
     const value = (event.target as HTMLInputElement).value;
     this.query.set(value);
     this.activeIndex.set(0);
+    this.scheduleLiveSearch(value);
   }
 
   setActiveIndex(index: number): void {
@@ -892,8 +1254,53 @@ export class CommandPaletteComponent {
   }
 
   executeCommand(cmd: PaletteCommand): void {
+    if (cmd.trackMru !== false) {
+      this.recordMru(cmd.id);
+    }
     this.close();
     void cmd.run();
+  }
+
+  private scheduleLiveSearch(rawQuery: string): void {
+    this.clearSearchDebounce();
+    const q = rawQuery.trim();
+    if (q.length < 2) {
+      this.searchSeq += 1;
+      this.searchLoading.set(false);
+      this.searchHits.set([]);
+      return;
+    }
+
+    const seq = ++this.searchSeq;
+    this.searchLoading.set(true);
+    this.searchDebounceTimer = setTimeout(() => {
+      this.searchDebounceTimer = null;
+      const wsId = this.state.selectedWorkspaceIdResolved() || undefined;
+      void this.api
+        .globalSearch(q, wsId, 12)
+        .then((res) => {
+          if (seq !== this.searchSeq || !this.isOpen()) return;
+          const items = Array.isArray(res?.hits)
+            ? res.hits
+            : Array.isArray(res?.results)
+              ? res.results
+              : [];
+          this.searchHits.set(items);
+          this.searchLoading.set(false);
+        })
+        .catch(() => {
+          if (seq !== this.searchSeq) return;
+          this.searchHits.set([]);
+          this.searchLoading.set(false);
+        });
+    }, LIVE_SEARCH_DEBOUNCE_MS);
+  }
+
+  private clearSearchDebounce(): void {
+    if (this.searchDebounceTimer) {
+      clearTimeout(this.searchDebounceTimer);
+      this.searchDebounceTimer = null;
+    }
   }
 
   private moveSelection(delta: number): void {
@@ -960,5 +1367,122 @@ export class CommandPaletteComponent {
       hIdx = found + 1;
     }
     return score;
+  }
+
+  private searchHitIcon(hit: GlobalSearchHit): string {
+    if (hit.icon) return hit.icon;
+    switch (hit.kind) {
+      case 'workspace':
+        return 'folder_open';
+      case 'task':
+        return 'view_kanban';
+      case 'pipeline':
+        return 'alt_route';
+      case 'subagent':
+        return 'smart_toy';
+      case 'symbol':
+      case 'file':
+        return 'code';
+      case 'route':
+        return 'api';
+      case 'template':
+        return 'bookmark';
+      case 'memory':
+        return 'psychology';
+      case 'service':
+        return 'dns';
+      default:
+        return 'search';
+    }
+  }
+
+  private searchKindLabel(kind: string): string {
+    switch (kind) {
+      case 'workspace':
+        return 'Workspace';
+      case 'task':
+        return 'Task';
+      case 'pipeline':
+        return 'Pipeline';
+      case 'subagent':
+        return 'Subagent';
+      case 'symbol':
+        return 'Symbol';
+      case 'file':
+        return 'Datei';
+      case 'route':
+        return 'API-Route';
+      case 'template':
+        return 'Vorlage';
+      case 'memory':
+        return 'Speicher';
+      case 'service':
+        return 'Service';
+      default:
+        return 'Treffer';
+    }
+  }
+
+  private searchKindBadgeStatus(kind: string): ZBadgeStatus {
+    switch (kind) {
+      case 'pipeline':
+      case 'route':
+        return 'info';
+      case 'workspace':
+      case 'subagent':
+        return 'success';
+      case 'task':
+        return 'warning';
+      default:
+        return 'neutral';
+    }
+  }
+
+  private schemeLabel(scheme: string): string {
+    switch (scheme) {
+      case 'light':
+        return 'Hell';
+      case 'contrast':
+        return 'Kontrast';
+      case 'system':
+        return 'System';
+      default:
+        return 'Dunkel';
+    }
+  }
+
+  private schemeIcon(scheme: string): string {
+    switch (scheme) {
+      case 'light':
+        return 'light_mode';
+      case 'contrast':
+        return 'contrast';
+      case 'system':
+        return 'brightness_auto';
+      default:
+        return 'dark_mode';
+    }
+  }
+
+  private recordMru(id: string): void {
+    const next = [id, ...this.recentIds().filter((x) => x !== id)].slice(0, MAX_MRU_ITEMS);
+    this.recentIds.set(next);
+    try {
+      localStorage.setItem(MRU_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  private readMruIds(): string[] {
+    try {
+      const raw = localStorage.getItem(MRU_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter((x): x is string => typeof x === 'string').slice(0, MAX_MRU_ITEMS);
+    } catch {
+      return [];
+    }
   }
 }

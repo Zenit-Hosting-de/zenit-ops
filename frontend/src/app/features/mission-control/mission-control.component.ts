@@ -2,12 +2,15 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  ElementRef,
   computed,
   effect,
   inject,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
+import { CdkMenuTrigger } from '@angular/cdk/menu';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import {
@@ -27,6 +30,7 @@ import {
   ZTabGroup,
   ZTabPanel,
   ZToast,
+  Z_MENU,
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
@@ -47,6 +51,7 @@ import {
   imports: [
     FormsModule,
     RouterLink,
+    CdkMenuTrigger,
     ZPageHeader,
     ZPanel,
     ZPanelActions,
@@ -61,6 +66,7 @@ import {
     ZAlert,
     ZEmptyState,
     ZIcon,
+    Z_MENU,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -68,14 +74,6 @@ import {
       title="Mission Control"
       [sub]="state.selectedWorkspace() ? state.selectedWorkspace()!.name + ' — ' + state.selectedWorkspace()!.path : 'Multi-Agent-Orchestrierung & Live-Comms-Bus'"
     >
-      <a zBtn="secondary" size="sm" routerLink="/setup">
-        <z-icon name="add_circle" size="sm" />
-        Projekt &amp; Session
-      </a>
-      <a zBtn="secondary" size="sm" routerLink="/agents">
-        <z-icon name="groups" size="sm" />
-        Subagent-Studio &amp; Spezialisten
-      </a>
       @if (state.selectedWorkspace(); as ws) {
         @if (contextPressure(); as cp) {
           <a
@@ -89,27 +87,66 @@ import {
             </z-badge>
           </a>
         }
-        <button zBtn="primary" size="sm" (click)="triggerQuickAction('round')">
+        <button zBtn="primary" size="sm" type="button" (click)="triggerQuickAction('round')">
           <z-icon name="play_arrow" size="sm" />
           Runde starten
-        </button>
-        <button zBtn="secondary" size="sm" (click)="triggerQuickAction('verifier')">
-          <z-icon name="verified" size="sm" />
-          Verifier prüfen
-        </button>
-        <button zBtn="secondary" size="sm" (click)="createQuickHandoff()" [disabled]="creatingHandoff()">
-          <z-icon name="summarize" size="sm" />
-          Handoff
         </button>
         <button
           zBtn="danger"
           size="sm"
+          type="button"
           [disabled]="ws.runtime.status !== 'RUNNING' && ws.runtime.queue.length === 0"
           (click)="stopKill(false)"
         >
           <z-icon name="stop_circle" size="sm" />
           Stop / Kill
         </button>
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          aria-label="Weitere Mission-Control-Aktionen"
+          [cdkMenuTriggerFor]="mcHeaderMenu"
+        >
+          <z-icon name="more_vert" size="sm" />
+          Aktionen
+        </button>
+        <ng-template #mcHeaderMenu>
+          <z-menu>
+            <button zMenuItem icon="verified" (triggered)="triggerQuickAction('verifier')">
+              Verifier prüfen
+            </button>
+            <button zMenuItem icon="summarize" [disabled]="creatingHandoff()" (triggered)="createQuickHandoff()">
+              Handoff erstellen
+            </button>
+            <z-menu-separator />
+            <a zMenuItem icon="groups" routerLink="/agents">
+              Subagent-Studio &amp; Spezialisten
+            </a>
+            <a zMenuItem icon="add_circle" routerLink="/setup">
+              Projekt &amp; Session
+            </a>
+            <z-menu-separator />
+            <button
+              zMenuItem
+              icon="stop_circle"
+              danger
+              [disabled]="ws.runtime.status !== 'RUNNING' && ws.runtime.queue.length === 0"
+              (triggered)="stopKill(true)"
+            >
+              Prozess &amp; Queue stoppen
+            </button>
+          </z-menu>
+        </ng-template>
+      } @else {
+        <a zBtn="primary" size="sm" routerLink="/setup">
+          <z-icon name="add_circle" size="sm" />
+          Projekt &amp; Session
+        </a>
+        <a zBtn="secondary" size="sm" routerLink="/agents">
+          <z-icon name="groups" size="sm" />
+          Subagent-Studio &amp; Spezialisten
+        </a>
       }
     </z-page-header>
 
@@ -158,10 +195,22 @@ import {
               <input
                 zInput
                 size="sm"
+                data-page-search
                 [ngModel]="searchQuery()"
                 (ngModelChange)="searchQuery.set($event)"
                 placeholder="Stream filtern..."
               />
+              <button
+                [zBtn]="followLive() ? 'secondary' : 'ghost'"
+                size="sm"
+                type="button"
+                [attr.aria-pressed]="followLive()"
+                (click)="toggleFollowLive()"
+                title="Automatisches Mitscrollen bei neuen Events umschalten"
+              >
+                <z-icon [name]="followLive() ? 'vertical_align_bottom' : 'pause_circle'" size="sm" />
+                Live folgen
+              </button>
               <button
                 zBtn="ghost"
                 size="sm"
@@ -174,25 +223,49 @@ import {
               </button>
             </div>
 
-            <div class="ops-stream" aria-live="polite">
-              @if (filteredEvents().length === 0) {
-                <p class="body-sm z-muted" style="margin: 0;">
-                  Noch keine Events in diesem Workspace. Wähle unten eine Schnell-Vorlage oder sende eine Anweisung an den Master-Orchestrator.
-                </p>
-              } @else {
-                @for (ev of filteredEvents(); track ev.id) {
-                  <article class="ops-event" [class]="eventClass(ev)">
-                    <div class="ops-event__head">
-                      <div class="z-cluster">
-                        <z-badge [status]="eventBadgeStatus(ev)">{{ ev.type }}</z-badge>
-                        <span class="title-sm">{{ ev.agentName || 'master' }}</span>
-                        <span class="caption z-muted z-mono">{{ ev.provider }}</span>
+            <div class="mc-stream-wrap">
+              <div #streamEl class="ops-stream" aria-live="polite" (scroll)="onStreamScroll()">
+                @if (filteredEvents().length === 0) {
+                  <p class="body-sm z-muted" style="margin: 0;">
+                    Noch keine Events in diesem Workspace. Wähle unten eine Schnell-Vorlage oder sende eine Anweisung an den Master-Orchestrator.
+                  </p>
+                } @else {
+                  @for (ev of filteredEvents(); track ev.id) {
+                    <article class="ops-event" [class]="eventClass(ev)">
+                      <div class="ops-event__head">
+                        <div class="z-cluster">
+                          <z-badge [status]="eventBadgeStatus(ev)">{{ ev.type }}</z-badge>
+                          <span class="title-sm">{{ ev.agentName || 'master' }}</span>
+                          <span class="caption z-muted z-mono">{{ ev.provider }}</span>
+                        </div>
+                        <span class="caption z-subtle z-mono">{{ formatTime(ev.timestamp) }}</span>
                       </div>
-                      <span class="caption z-subtle z-mono">{{ formatTime(ev.timestamp) }}</span>
-                    </div>
-                    <p class="ops-event__body body-sm">{{ ev.message }}</p>
-                  </article>
+                      <p class="ops-event__body body-sm">{{ ev.message }}</p>
+                    </article>
+                  }
                 }
+              </div>
+
+              @if ((streamScrolledUp() || !followLive()) && filteredEvents().length > 0) {
+                <div class="mc-stream-jump-bar" role="status">
+                  <div class="z-cluster">
+                    <z-badge [status]="followLive() ? 'info' : 'warning'" [dot]="true">
+                      {{ followLive() ? 'Live folgen aktiv' : 'Auto-Scroll pausiert' }}
+                    </z-badge>
+                    @if (pausedNewEvents() > 0) {
+                      <span class="caption z-muted">{{ pausedNewEvents() }} neue Events</span>
+                    }
+                  </div>
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    (click)="jumpToStreamBottom()"
+                  >
+                    <z-icon name="arrow_downward" size="sm" />
+                    Zum Ende
+                  </button>
+                </div>
               }
             </div>
           </z-panel>
@@ -357,7 +430,7 @@ import {
               <z-field
                 label="Auftrag an den Agenten"
                 for="mc-prompt"
-                hint="Subagents antworten niemals direkt an den Nutzer — alle Rückfragen konsolidiert der Master."
+                hint="Strg+Enter zum Senden · Subagents antworten niemals direkt an den Nutzer — alle Rückfragen konsolidiert der Master."
               >
                 <textarea
                   zInput
@@ -365,6 +438,7 @@ import {
                   name="chatPrompt"
                   rows="3"
                   [(ngModel)]="chatPrompt"
+                  (keydown)="onPromptKeydown($event)"
                   placeholder="Beschreibe den nächsten Entwicklungsschritt oder ein Cross-Repo-Feature..."
                 ></textarea>
               </z-field>
@@ -516,12 +590,14 @@ import {
                     class="ops-editor"
                     [ngModel]="handoffContent()"
                     (ngModelChange)="handoffContent.set($event)"
+                    (keydown)="onDocEditorKeydown($event, 'HANDOFF.md')"
                     placeholder="# HANDOFF.md"
                   ></textarea>
                   <div class="z-cluster">
-                    <button zBtn="primary" size="sm" (click)="saveDoc('HANDOFF.md', handoffContent())">
+                    <button zBtn="primary" size="sm" type="button" (click)="saveDoc('HANDOFF.md', handoffContent())">
                       HANDOFF.md speichern
                     </button>
+                    <span class="caption z-subtle">Strg+S</span>
                   </div>
                 </div>
               </z-tab-panel>
@@ -533,12 +609,14 @@ import {
                     class="ops-editor"
                     [ngModel]="contractsContent()"
                     (ngModelChange)="contractsContent.set($event)"
+                    (keydown)="onDocEditorKeydown($event, 'CONTRACTS.md')"
                     placeholder="# CONTRACTS.md"
                   ></textarea>
                   <div class="z-cluster">
-                    <button zBtn="primary" size="sm" (click)="saveDoc('CONTRACTS.md', contractsContent())">
+                    <button zBtn="primary" size="sm" type="button" (click)="saveDoc('CONTRACTS.md', contractsContent())">
                       CONTRACTS.md speichern
                     </button>
+                    <span class="caption z-subtle">Strg+S</span>
                   </div>
                 </div>
               </z-tab-panel>
@@ -600,7 +678,7 @@ import {
                   }
 
                   @if (selectedAgentName()) {
-                    <div class="z-stack" style="padding: var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-md);">
+                    <div class="z-stack" style="padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md);">
                       <span class="caption z-muted"><strong>Subagent direkt delegieren (Spawn)</strong></span>
                       <input
                         zInput
@@ -637,7 +715,7 @@ import {
                     @if (subagentRuns().length > 0) {
                       <div class="z-stack">
                         @for (sr of subagentRuns().slice(0, 6); track sr.id) {
-                          <div style="padding: var(--space-2) var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-md);">
+                          <div style="padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md);">
                             <div class="z-cluster" style="justify-content: space-between;">
                               <div class="z-cluster">
                                 <z-badge [status]="jobStatusBadge(sr.status)" [dot]="true">{{ sr.status }}</z-badge>
@@ -678,11 +756,13 @@ import {
                       class="ops-editor"
                       [ngModel]="selectedAgentContent()"
                       (ngModelChange)="selectedAgentContent.set($event)"
+                      (keydown)="onSubagentEditorKeydown($event)"
                     ></textarea>
                     <div class="z-cluster">
-                      <button zBtn="primary" size="sm" (click)="saveSubagent()">
+                      <button zBtn="primary" size="sm" type="button" (click)="saveSubagent()">
                         .agent/agents/{{ selectedAgentName() }} speichern
                       </button>
+                      <span class="caption z-subtle">Strg+S</span>
                     </div>
                   } @else {
                     <p class="body-sm z-muted" style="margin: 0;">
@@ -733,19 +813,25 @@ import {
                             </div>
                             <span class="caption z-mono z-muted">
                               {{ formatDateTime(job.createdAt) }}
-                              @if (formatJobDuration(job); as dur) {
-                                · {{ dur }}
-                              }
                             </span>
                           </div>
 
-                          @if (job.model || job.effort) {
+                          @if (job.model || job.effort || formatJobDuration(job) || (job.totalTokens && job.totalTokens > 0) || (job.costUsd && job.costUsd > 0)) {
                             <div class="z-cluster">
                               @if (job.model) {
                                 <z-badge [status]="modelBadgeStatus(job.model)">{{ job.model }}</z-badge>
                               }
                               @if (job.effort) {
                                 <z-badge status="neutral">{{ job.effort }}</z-badge>
+                              }
+                              @if (formatJobDuration(job); as dur) {
+                                <z-badge status="neutral">{{ dur }}</z-badge>
+                              }
+                              @if (job.totalTokens && job.totalTokens > 0) {
+                                <z-badge status="neutral">{{ formatTokens(job.totalTokens) }}&nbsp;Tok</z-badge>
+                              }
+                              @if (job.costUsd && job.costUsd > 0) {
+                                <z-badge status="neutral">{{ formatCostUsd(job.costUsd) }}</z-badge>
                               }
                             </div>
                           }
@@ -765,7 +851,9 @@ import {
                               zBtn="secondary"
                               size="sm"
                               type="button"
-                              (click)="replayJob(job)"
+                              [loading]="rerunningJobId() === job.id"
+                              [disabled]="rerunningJobId() !== ''"
+                              (click)="rerunJobNow(job)"
                             >
                               <z-icon name="replay" size="sm" />
                               Wiederholen
@@ -778,6 +866,15 @@ import {
                             >
                               <z-icon name="bolt" size="sm" />
                               Mit Neon eskalieren
+                            </button>
+                            <button
+                              zBtn="ghost"
+                              size="sm"
+                              type="button"
+                              (click)="replayJob(job)"
+                              title="Auftrag zum Anpassen in den Composer übernehmen"
+                            >
+                              In Composer
                             </button>
                           </div>
                         </article>
@@ -912,6 +1009,23 @@ import {
       color: var(--danger);
       word-break: break-word;
     }
+
+    .mc-stream-wrap {
+      display: grid;
+      gap: var(--space-2);
+    }
+
+    .mc-stream-jump-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding: var(--space-2) var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
   `,
 })
 export class MissionControlComponent {
@@ -921,8 +1035,13 @@ export class MissionControlComponent {
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
+  private readonly streamContainer = viewChild<ElementRef<HTMLDivElement>>('streamEl');
+
   readonly typeFilter = signal<string>('all');
   readonly searchQuery = signal<string>('');
+  readonly followLive = signal<boolean>(true);
+  readonly streamScrolledUp = signal<boolean>(false);
+  readonly pausedNewEvents = signal<number>(0);
   readonly sending = signal<boolean>(false);
   readonly contextPressure = signal<ContextPressure | null>(null);
   readonly creatingHandoff = signal<boolean>(false);
@@ -959,7 +1078,10 @@ export class MissionControlComponent {
   });
   readonly jobHistory = signal<Job[]>([]);
   readonly loadingJobHistory = signal<boolean>(false);
+  readonly rerunningJobId = signal<string>('');
   newAgentName = '';
+
+  private readonly numberFmt = new Intl.NumberFormat('de-DE');
 
   readonly effectiveProvider = computed<string>(() => {
     return (
@@ -1011,6 +1133,11 @@ export class MissionControlComponent {
   private reactiveRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private lastSeenEventWorkspaceId = '';
   private lastSeenEventId = '';
+  private lastStreamWorkspaceId = '';
+  private lastStreamEventCount = 0;
+  private isProgrammaticScroll = false;
+  private streamScrollRaf: number | null = null;
+  private programmaticScrollTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
     void this.loadWorkflowTemplates();
@@ -1032,7 +1159,12 @@ export class MissionControlComponent {
       this.reactiveRefreshSeq++;
       if (wsId) {
         this.targetLayerId = '';
-        untracked(() => this.contextPreview.set(null));
+        untracked(() => {
+          this.contextPreview.set(null);
+          this.followLive.set(true);
+          this.streamScrolledUp.set(false);
+          this.pausedNewEvents.set(0);
+        });
         void this.loadDocs(wsId);
       } else {
         this.loadSeq++;
@@ -1061,9 +1193,136 @@ export class MissionControlComponent {
       }
     });
 
+    effect(() => {
+      const wsId = this.state.selectedWorkspaceIdResolved();
+      const events = this.filteredEvents();
+      const shouldFollow = this.followLive();
+
+      untracked(() => {
+        if (this.lastStreamWorkspaceId !== wsId) {
+          this.lastStreamWorkspaceId = wsId;
+          this.lastStreamEventCount = events.length;
+          this.pausedNewEvents.set(0);
+          if (shouldFollow && events.length > 0) {
+            this.scrollStreamToBottom();
+          }
+          return;
+        }
+
+        const delta = Math.max(0, events.length - this.lastStreamEventCount);
+        this.lastStreamEventCount = events.length;
+
+        if (shouldFollow) {
+          if (events.length > 0) {
+            this.scrollStreamToBottom();
+          }
+        } else if (delta > 0) {
+          this.pausedNewEvents.update((n) => n + delta);
+        }
+      });
+    });
+
     this.destroyRef.onDestroy(() => {
       this.clearReactiveRefreshTimer();
+      this.clearStreamScrollTimers();
     });
+  }
+
+  private clearStreamScrollTimers(): void {
+    if (this.streamScrollRaf !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.streamScrollRaf);
+      this.streamScrollRaf = null;
+    }
+    if (this.programmaticScrollTimer !== null) {
+      clearTimeout(this.programmaticScrollTimer);
+      this.programmaticScrollTimer = null;
+    }
+  }
+
+  onStreamScroll(): void {
+    if (this.isProgrammaticScroll) return;
+    const el = this.streamContainer()?.nativeElement;
+    if (!el) return;
+    const maxScroll = el.scrollHeight - el.clientHeight;
+    if (maxScroll <= 8) {
+      this.streamScrolledUp.set(false);
+      return;
+    }
+    const distFromBottom = maxScroll - el.scrollTop;
+    if (distFromBottom > 32) {
+      this.streamScrolledUp.set(true);
+      if (this.followLive()) {
+        this.followLive.set(false);
+      }
+    } else if (distFromBottom <= 24) {
+      this.streamScrolledUp.set(false);
+      if (!this.followLive()) {
+        this.followLive.set(true);
+        this.pausedNewEvents.set(0);
+      }
+    }
+  }
+
+  toggleFollowLive(): void {
+    const next = !this.followLive();
+    this.followLive.set(next);
+    if (next) {
+      this.pausedNewEvents.set(0);
+      this.streamScrolledUp.set(false);
+      this.scrollStreamToBottom();
+    }
+  }
+
+  jumpToStreamBottom(): void {
+    this.followLive.set(true);
+    this.streamScrolledUp.set(false);
+    this.pausedNewEvents.set(0);
+    this.scrollStreamToBottom();
+  }
+
+  private scrollStreamToBottom(): void {
+    this.clearStreamScrollTimers();
+    const run = (): void => {
+      this.streamScrollRaf = null;
+      const el = this.streamContainer()?.nativeElement;
+      if (!el) return;
+      this.isProgrammaticScroll = true;
+      el.scrollTop = el.scrollHeight;
+      this.streamScrolledUp.set(false);
+      this.programmaticScrollTimer = setTimeout(() => {
+        this.programmaticScrollTimer = null;
+        this.isProgrammaticScroll = false;
+      }, 60);
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      this.streamScrollRaf = requestAnimationFrame(run);
+    } else {
+      queueMicrotask(run);
+    }
+  }
+
+  onPromptKeydown(event: KeyboardEvent): void {
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+      event.preventDefault();
+      if (!this.sending() && this.chatPrompt.trim()) {
+        void this.sendChat();
+      }
+    }
+  }
+
+  onDocEditorKeydown(event: KeyboardEvent, name: 'HANDOFF.md' | 'CONTRACTS.md'): void {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      const content = name === 'HANDOFF.md' ? this.handoffContent() : this.contractsContent();
+      void this.saveDoc(name, content);
+    }
+  }
+
+  onSubagentEditorKeydown(event: KeyboardEvent): void {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      void this.saveSubagent();
+    }
   }
 
   private clearReactiveRefreshTimer(): void {
@@ -1271,6 +1530,8 @@ export class MissionControlComponent {
   }
 
   jobSummary(job: Job): string {
+    const raw = (job.rawPrompt ?? '').trim();
+    if (raw) return raw;
     const withSummary = job as Job & { taskSummary?: string };
     const summary = (withSummary.taskSummary ?? '').trim();
     if (summary) return summary;
@@ -1278,16 +1539,35 @@ export class MissionControlComponent {
   }
 
   formatJobDuration(job: Job): string {
-    const startRaw = job.startedAt || job.createdAt;
-    if (!startRaw || !job.finishedAt) return '';
-    const startMs = new Date(startRaw).getTime();
-    const endMs = new Date(job.finishedAt).getTime();
-    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) return '';
-    const sec = Math.max(0, Math.round((endMs - startMs) / 1000));
+    let sec: number | null = null;
+    if (typeof job.durationSec === 'number' && Number.isFinite(job.durationSec) && job.durationSec > 0) {
+      sec = Math.round(job.durationSec);
+    } else {
+      const startRaw = job.startedAt || job.createdAt;
+      if (startRaw && job.finishedAt) {
+        const startMs = new Date(startRaw).getTime();
+        const endMs = new Date(job.finishedAt).getTime();
+        if (!Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs >= startMs) {
+          sec = Math.max(0, Math.round((endMs - startMs) / 1000));
+        }
+      }
+    }
+    if (sec === null) return '';
     if (sec < 60) return `${sec}\u00a0s`;
     const mins = Math.floor(sec / 60);
     const rem = sec % 60;
     return rem > 0 ? `${mins}\u00a0m\u00a0${rem}\u00a0s` : `${mins}\u00a0m`;
+  }
+
+  formatTokens(tokens: number): string {
+    return this.numberFmt.format(Math.round(tokens));
+  }
+
+  formatCostUsd(cost: number): string {
+    if (cost < 0.01) {
+      return `$${cost.toFixed(4)}`;
+    }
+    return `$${cost.toFixed(2)}`;
   }
 
   formatDateTime(ts: string): string {
@@ -1302,6 +1582,25 @@ export class MissionControlComponent {
     });
   }
 
+  async rerunJobNow(job: Job): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || this.rerunningJobId()) return;
+    this.rerunningJobId.set(job.id);
+    try {
+      const res = await this.api.rerunJob(ws.id, job.id);
+      this.toast.success(`Job ${res.job.id} erneut gestartet.`);
+      await this.state.refreshWorkspaces();
+      void this.refreshJobHistory();
+    } catch (err: unknown) {
+      const msg =
+        (err as { error?: { error?: string } })?.error?.error ??
+        'Job konnte nicht erneut gestartet werden.';
+      this.toast.error(msg);
+    } finally {
+      this.rerunningJobId.set('');
+    }
+  }
+
   replayJob(job: Job): void {
     const promptText = this.jobSummary(job);
     this.chatMode = job.mode || 'chat';
@@ -1312,7 +1611,7 @@ export class MissionControlComponent {
     this.selectedModel.set(job.model ?? '');
     this.selectedEffort.set(this.effortDisabled() ? '' : (job.effort ?? ''));
     this.contextPreview.set(null);
-    this.toast.info('Job-Auftrag im Composer übernommen — bereit zum Wiederholen.');
+    this.toast.info('Job-Auftrag im Composer übernommen — bereit zum Anpassen.');
   }
 
   escalateJobWithNeon(job: Job): void {

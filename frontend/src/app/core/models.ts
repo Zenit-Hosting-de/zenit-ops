@@ -75,7 +75,13 @@ export interface Job {
   finishedAt?: string;
   output?: string;
   error?: string;
+  rawPrompt?: string;
+  totalTokens?: number;
+  costUsd?: number;
+  durationSec?: number;
 }
+
+export type AgentJob = Job;
 
 export interface WorkspaceRuntimeState {
   workspaceId: string;
@@ -252,6 +258,15 @@ export interface LayerExecution {
   eventCount?: number;
   toolCallCount?: number;
   liveChangedFiles?: string[];
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheTokens?: number;
+  totalTokens?: number;
+  costUsd?: number;
+  currentPhase?: string;
+  durationSec?: number;
+  hookRuntimeSec?: number;
+  layerOnly?: boolean;
 }
 
 export interface LiveFileChange {
@@ -278,6 +293,14 @@ export interface LiveLayerSnapshot {
   changedFiles: LiveFileChange[];
   recentCommits: string[];
   outputTail: string[];
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheTokens?: number;
+  totalTokens?: number;
+  costUsd?: number;
+  currentPhase?: string;
+  durationSec?: number;
+  hookRuntimeSec?: number;
 }
 
 export interface PipelineLiveSnapshot {
@@ -288,6 +311,15 @@ export interface PipelineLiveSnapshot {
   updatedAt: string;
   layers: LiveLayerSnapshot[];
   recentEvents: BusEvent[];
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheTokens?: number;
+  totalTokens?: number;
+  costUsd?: number;
+  currentPhase?: string;
+  durationSec?: number;
+  costSummary?: RunCostSummary;
+  hubView?: SteuererHubView;
 }
 
 export interface PipelineRun {
@@ -316,11 +348,22 @@ export interface PipelineRun {
   plan?: OrchestratorPlan;
   synthesis?: SynthesisReport;
   pendingApproval?: ApprovalRequest;
+  pendingApprovals?: Record<string, ApprovalRequest>;
   blockedLayer?: string;
   blockedReason?: string;
+  blockedLayers?: Record<string, string>;
   humanAnswers?: HumanAnswerRecord[];
   abortReason?: string;
   history: TransitionRecord[];
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheTokens?: number;
+  totalTokens?: number;
+  costUsd?: number;
+  currentPhase?: string;
+  durationSec?: number;
+  costSummary?: RunCostSummary;
+  hubView?: SteuererHubView;
 }
 
 export interface LayerReviewDiff {
@@ -361,9 +404,27 @@ export interface PRResult {
   error?: string;
 }
 
+export interface PRPreviewItem {
+  layerId: string;
+  layerName: string;
+  role?: string;
+  repoPath: string;
+  branch: string;
+  baseBranch?: string;
+  title: string;
+  body: string;
+  commitMsg?: string;
+  draft?: boolean;
+  changedFiles?: string[];
+  commitCount?: number;
+  diffStat?: string;
+}
+
 export interface LinkedPRsResult {
   runId: string;
+  dryRun?: boolean;
   results: PRResult[];
+  preview?: PRPreviewItem[];
 }
 
 export interface Workspace {
@@ -2686,7 +2747,220 @@ export interface AgentBriefReport {
   summary: string;
 }
 
+// --- v1.15.0: Global Search, System Doctor, Templates, Favorites/Recents, Steuerer-Hub & Pipeline Controls ---
 
+export type GlobalSearchKind =
+  | 'workspace'
+  | 'task'
+  | 'pipeline'
+  | 'subagent'
+  | 'symbol'
+  | 'file'
+  | 'route'
+  | 'template'
+  | 'memory'
+  | 'service'
+  | string;
 
+export interface GlobalSearchHit {
+  id: string;
+  kind: GlobalSearchKind;
+  title: string;
+  subtitle?: string;
+  snippet?: string;
+  workspaceId?: string;
+  workspaceName?: string;
+  route: string;
+  queryParams?: Record<string, string>;
+  badge?: string;
+  icon?: string;
+  score?: number;
+  meta?: Record<string, unknown>;
+}
 
+export interface GlobalSearchResponse {
+  query: string;
+  workspaceId?: string;
+  total?: number;
+  durationMs?: number;
+  hits: GlobalSearchHit[];
+  results?: GlobalSearchHit[];
+  countsByKind?: Record<string, number>;
+}
 
+export type DoctorCheckStatus = 'pass' | 'warn' | 'fail' | string;
+
+export interface DoctorCheck {
+  id: string;
+  category: string;
+  name: string;
+  status: DoctorCheckStatus;
+  detail: string;
+  fixHint?: string;
+  version?: string;
+}
+
+export interface DoctorSummary {
+  pass: number;
+  warn: number;
+  fail: number;
+}
+
+export interface DoctorReport {
+  ok: boolean;
+  checkedAt: string;
+  summary: DoctorSummary;
+  checks: DoctorCheck[];
+}
+
+export type SavedTemplateKind = 'prompt' | 'snippet' | 'pipeline_preset' | string;
+
+export interface TemplatePipelineConfig {
+  startLayer?: string;
+  autoPlan?: boolean;
+  verifyAfterRun?: boolean;
+  maxCostUsd?: number;
+}
+
+export interface SavedTemplate {
+  id: string;
+  kind: SavedTemplateKind;
+  title: string;
+  description?: string;
+  category?: string;
+  prompt: string;
+  workspaceId?: string;
+  builtin?: boolean;
+  createdAt?: string;
+  pipelineConfig?: TemplatePipelineConfig;
+}
+
+export interface UserFavorite {
+  id: string;
+  kind: 'workspace' | 'route' | 'template' | 'pipeline' | 'agent' | string;
+  workspaceId?: string;
+  refId?: string;
+  label: string;
+  subtitle?: string;
+  route?: string;
+  icon?: string;
+  createdAt?: string;
+}
+
+export interface UserRecent {
+  id: string;
+  kind: string;
+  workspaceId?: string;
+  refId?: string;
+  label: string;
+  subtitle?: string;
+  route?: string;
+  icon?: string;
+  visitedAt?: string;
+}
+
+export interface LayerModelSummary {
+  layerId: string;
+  layerName: string;
+  role?: string;
+  provider: string;
+  model: string;
+  effort?: string;
+  routingReason?: string;
+  retries: number;
+  runtimeSec: number;
+  quotaWeight: number;
+}
+
+export interface RunCostSummary {
+  runId: string;
+  totalLayers: number;
+  hydrogenLayers: number;
+  neonLayers: number;
+  otherLayers: number;
+  estimatedQuotaSavedPct: number;
+  layers: LayerModelSummary[];
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheTokens?: number;
+  totalTokens?: number;
+  totalCostUsd?: number;
+}
+
+export interface SteuererHubNode {
+  id: string;
+  name: string;
+  role: string;
+  status: LayerState | string;
+  access?: string;
+  skippedReason?: string;
+}
+
+export interface SteuererHubEdge {
+  from: string;
+  to: string;
+  kind: 'dispatch' | 'direct' | 'mediation' | string;
+  status?: string;
+}
+
+export interface QueuedMediation {
+  fromLayerId: string;
+  targetLayerId: string;
+  request: string;
+}
+
+export interface SteuererHubView {
+  hubLayerId: string;
+  planRationale?: string;
+  parseWarning?: string;
+  nodes: SteuererHubNode[];
+  edges: SteuererHubEdge[];
+  queuedMediations?: QueuedMediation[];
+}
+
+export interface PipelineMergeLayerResult {
+  layerId: string;
+  layerName: string;
+  repoPath: string;
+  sourceBranch: string;
+  targetBranch?: string;
+  strategy?: string;
+  merged: boolean;
+  skipped?: boolean;
+  commitSha?: string;
+  worktreeDeleted?: boolean;
+  branchDeleted?: boolean;
+  message?: string;
+  error?: string;
+}
+
+export interface PipelineMergeResponse {
+  runId: string;
+  workspaceId?: string;
+  strategy?: string;
+  cleanupAfterMerge?: boolean;
+  mergedCount?: number;
+  skippedCount?: number;
+  failedCount?: number;
+  results: PipelineMergeLayerResult[];
+  summary?: string;
+}
+
+export interface PipelineArtifactItem {
+  name: string;
+  path?: string;
+  layerId?: string;
+  kind?: string;
+  sizeBytes?: number;
+  updatedAt?: string;
+  content?: unknown;
+  summary?: string;
+}
+
+export interface PipelineArtifactsResponse {
+  runId: string;
+  workspaceId?: string;
+  artifacts: PipelineArtifactItem[];
+  plan?: OrchestratorPlan;
+  synthesis?: SynthesisReport;
+}

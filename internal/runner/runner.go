@@ -44,31 +44,36 @@ const (
 
 // Job represents an agent task submitted to a workspace/directory lane.
 type Job struct {
-	ID            string    `json:"id"`
-	WorkspaceID   string    `json:"workspaceId"`
-	WorkspacePath string    `json:"workspacePath"`
-	Provider      string    `json:"provider"`
-	Model         string    `json:"model,omitempty"`
-	Effort        string    `json:"effort,omitempty"`
-	AgentName     string    `json:"agentName"`
-	Subagent      string    `json:"subagent,omitempty"`
-	Access        string    `json:"access,omitempty"`
-	LayerID       string    `json:"layerId,omitempty"`
-	Mode          string    `json:"mode"` // chat, round, verifier, new_round, release_notes, handoff, ci_debug, k8s_debug, subagent
-	Prompt        string    `json:"prompt"`
-	TaskSummary   string    `json:"taskSummary,omitempty"`
-	ContextTokens int64     `json:"contextTokens,omitempty"`
-	TimeoutSec    int       `json:"timeoutSec,omitempty"`
-	RunID         string    `json:"runId,omitempty"`
-	SpanID        string    `json:"spanId,omitempty"`
-	ParentSpanID  string    `json:"parentSpanId,omitempty"`
-	AllowedTools  []string  `json:"allowedTools,omitempty"`
-	Status        JobStatus `json:"status"`
-	CreatedAt     time.Time `json:"createdAt"`
-	StartedAt     time.Time `json:"startedAt,omitempty"`
-	FinishedAt    time.Time `json:"finishedAt,omitempty"`
-	Output        string    `json:"output,omitempty"`
-	Error         string    `json:"error,omitempty"`
+	ID            string         `json:"id"`
+	WorkspaceID   string         `json:"workspaceId"`
+	WorkspacePath string         `json:"workspacePath"`
+	Provider      string         `json:"provider"`
+	Model         string         `json:"model,omitempty"`
+	Effort        string         `json:"effort,omitempty"`
+	AgentName     string         `json:"agentName"`
+	Subagent      string         `json:"subagent,omitempty"`
+	Access        string         `json:"access,omitempty"`
+	LayerID       string         `json:"layerId,omitempty"`
+	Mode          string         `json:"mode"` // chat, round, verifier, new_round, release_notes, handoff, ci_debug, k8s_debug, subagent
+	Prompt        string         `json:"prompt"`
+	RawPrompt     string         `json:"rawPrompt,omitempty"`
+	Context       ContextOptions `json:"context,omitempty"`
+	TaskSummary   string         `json:"taskSummary,omitempty"`
+	ContextTokens int64          `json:"contextTokens,omitempty"`
+	TotalTokens   int64          `json:"totalTokens,omitempty"`
+	CostUSD       float64        `json:"costUsd,omitempty"`
+	DurationSec   float64        `json:"durationSec,omitempty"`
+	TimeoutSec    int            `json:"timeoutSec,omitempty"`
+	RunID         string         `json:"runId,omitempty"`
+	SpanID        string         `json:"spanId,omitempty"`
+	ParentSpanID  string         `json:"parentSpanId,omitempty"`
+	AllowedTools  []string       `json:"allowedTools,omitempty"`
+	Status        JobStatus      `json:"status"`
+	CreatedAt     time.Time      `json:"createdAt"`
+	StartedAt     time.Time      `json:"startedAt,omitempty"`
+	FinishedAt    time.Time      `json:"finishedAt,omitempty"`
+	Output        string         `json:"output,omitempty"`
+	Error         string         `json:"error,omitempty"`
 }
 
 // ContextOptions lets callers selectively toggle injected context layers to save tokens intentionally.
@@ -77,6 +82,23 @@ type ContextOptions struct {
 	IncludeMemory   *bool `json:"includeMemory,omitempty"`
 	IncludeGraph    *bool `json:"includeGraph,omitempty"`
 	IncludeSSH      *bool `json:"includeSSH,omitempty"`
+}
+
+func cloneBoolPtr(b *bool) *bool {
+	if b == nil {
+		return nil
+	}
+	v := *b
+	return &v
+}
+
+func cloneContextOptions(in ContextOptions) ContextOptions {
+	return ContextOptions{
+		IncludePolicies: cloneBoolPtr(in.IncludePolicies),
+		IncludeMemory:   cloneBoolPtr(in.IncludeMemory),
+		IncludeGraph:    cloneBoolPtr(in.IncludeGraph),
+		IncludeSSH:      cloneBoolPtr(in.IncludeSSH),
+	}
 }
 
 func boolOrTrue(b *bool) bool {
@@ -434,6 +456,8 @@ func (r *Runner) EnqueueWithOptions(ws config.Workspace, opts EnqueueOptions) (*
 			LayerID:       layerID,
 			Mode:          mode,
 			Prompt:        prompt,
+			RawPrompt:     prompt,
+			Context:       cloneContextOptions(opts.Context),
 			TaskSummary:   taskSummary,
 			RunID:         strings.TrimSpace(opts.RunID),
 			SpanID:        strings.TrimSpace(opts.SpanID),
@@ -468,6 +492,9 @@ func (r *Runner) EnqueueWithOptions(ws config.Workspace, opts EnqueueOptions) (*
 			Data:        map[string]any{"budget": budgetSt},
 		})
 	}
+
+	rawPrompt := prompt
+	capturedContext := cloneContextOptions(opts.Context)
 
 	pol, err := r.store.GetPolicy(ws.ID)
 	if err != nil {
@@ -558,6 +585,8 @@ func (r *Runner) EnqueueWithOptions(ws config.Workspace, opts EnqueueOptions) (*
 		LayerID:       layerID,
 		Mode:          mode,
 		Prompt:        fullPrompt,
+		RawPrompt:     rawPrompt,
+		Context:       capturedContext,
 		TaskSummary:   taskSummary,
 		ContextTokens: contextTokens,
 		TimeoutSec:    timeoutSec,
@@ -745,14 +774,21 @@ func (r *Runner) processLane(workspaceID string, lane *workspaceLane) {
 		lane.mu.Unlock()
 
 		r.updateTrackedJob(jobSnap, false)
-		status, errMsg, output, finishedAt := r.executeJob(ctx, jobSnap)
+		execRes := r.executeJob(ctx, jobSnap)
 		cancel()
 
 		lane.mu.Lock()
-		job.Status = status
-		job.Error = errMsg
-		job.Output = output
-		job.FinishedAt = finishedAt
+		job.Status = execRes.status
+		job.Error = execRes.errMsg
+		job.Output = execRes.output
+		job.FinishedAt = execRes.finishedAt
+		if !job.StartedAt.IsZero() && !execRes.finishedAt.IsZero() {
+			if d := execRes.finishedAt.Sub(job.StartedAt).Seconds(); d >= 0 {
+				job.DurationSec = d
+			}
+		}
+		job.TotalTokens = execRes.totalTokens
+		job.CostUSD = execRes.costUSD
 		finishedSnap := *job
 		lane.active = nil
 		lane.activeCancel = nil
@@ -764,12 +800,21 @@ func (r *Runner) processLane(workspaceID string, lane *workspaceLane) {
 	}
 }
 
-func (r *Runner) executeJob(ctx context.Context, job Job) (status JobStatus, errMsg string, output string, finishedAt time.Time) {
+type jobExecResult struct {
+	status      JobStatus
+	errMsg      string
+	output      string
+	finishedAt  time.Time
+	totalTokens int64
+	costUSD     float64
+}
+
+func (r *Runner) executeJob(ctx context.Context, job Job) (res jobExecResult) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			status = JobFailed
-			errMsg = fmt.Sprintf("Interner Fehler abgefangen (Auto-Recovery): %v", rec)
-			finishedAt = time.Now().UTC()
+			res.status = JobFailed
+			res.errMsg = fmt.Sprintf("Interner Fehler abgefangen (Auto-Recovery): %v", rec)
+			res.finishedAt = time.Now().UTC()
 			if r.bus != nil {
 				r.bus.Publish(bus.Event{
 					WorkspaceID:  job.WorkspaceID,
@@ -780,7 +825,7 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (status JobStatus, err
 					ParentSpanID: job.ParentSpanID,
 					Subagent:     job.Subagent,
 					Type:         bus.EventError,
-					Message:      errMsg,
+					Message:      res.errMsg,
 					Data:         map[string]any{"jobId": job.ID, "status": JobFailed, "recoveredPanic": true},
 				})
 			}
@@ -789,7 +834,7 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (status JobStatus, err
 
 	prov, ok := r.registry.Get(job.Provider)
 	if !ok {
-		return JobFailed, "provider not found", "", time.Now().UTC()
+		return jobExecResult{status: JobFailed, errMsg: "provider not found", finishedAt: time.Now().UTC()}
 	}
 
 	var watchdog *providers.IdleWatchdog
@@ -850,6 +895,8 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (status JobStatus, err
 		if line.Usage != nil {
 			rec := r.tracker.RecordFromHintWithMeta(job.WorkspaceID, job.Provider, line.Usage, usageMeta)
 			recordedExactUsage = true
+			res.totalTokens += rec.TotalTokens
+			res.costUSD += rec.CostUSD
 			r.bus.Publish(bus.Event{
 				WorkspaceID:  job.WorkspaceID,
 				Provider:     job.Provider,
@@ -866,6 +913,8 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (status JobStatus, err
 			telemetry.ApplyMeta(parsedRec, usageMeta)
 			rec := r.tracker.Record(*parsedRec)
 			recordedExactUsage = true
+			res.totalTokens += rec.TotalTokens
+			res.costUSD += rec.CostUSD
 			r.bus.Publish(bus.Event{
 				WorkspaceID:  job.WorkspaceID,
 				Provider:     job.Provider,
@@ -901,12 +950,14 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (status JobStatus, err
 		})
 	})
 
-	capturedOut := gitops.TruncateUTF8Tail(strings.TrimSpace(outputBuf.String()), 32*1024)
+	res.output = gitops.TruncateUTF8Tail(strings.TrimSpace(outputBuf.String()), 32*1024)
 
 	// Character-based fallback if provider emitted no structured usage figures
 	if !recordedExactUsage && (len(job.Prompt) > 0 || outputBuf.Len() > 0) {
 		fallback := telemetry.EstimateFallbackWithMeta(job.WorkspaceID, job.Provider, job.Prompt, outputBuf.String(), usageMeta)
 		rec := r.tracker.Record(fallback)
+		res.totalTokens += rec.TotalTokens
+		res.costUSD += rec.CostUSD
 		r.bus.Publish(bus.Event{
 			WorkspaceID:  job.WorkspaceID,
 			Provider:     job.Provider,
@@ -921,7 +972,7 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (status JobStatus, err
 		})
 	}
 
-	finishedAt = time.Now().UTC()
+	res.finishedAt = time.Now().UTC()
 	if watchdog.TimedOut() || errors.Is(err, context.DeadlineExceeded) {
 		msg := fmt.Sprintf("Job %s nach Inaktivitäts-Timeout (%ds ohne Output/Aktivität) abgebrochen.", job.ID, job.TimeoutSec)
 		r.bus.Publish(bus.Event{
@@ -936,7 +987,9 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (status JobStatus, err
 			Message:      msg,
 			Data:         map[string]any{"jobId": job.ID, "status": JobFailed, "timeoutSec": job.TimeoutSec, "idleTimeout": true},
 		})
-		return JobFailed, msg, capturedOut, finishedAt
+		res.status = JobFailed
+		res.errMsg = msg
+		return res
 	}
 	if errors.Is(err, context.Canceled) {
 		r.bus.Publish(bus.Event{
@@ -951,7 +1004,9 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (status JobStatus, err
 			Message:      fmt.Sprintf("Job %s wurde per Kill-Switch gestoppt.", job.ID),
 			Data:         map[string]any{"jobId": job.ID, "status": JobCanceled},
 		})
-		return JobCanceled, "stopped by user", capturedOut, finishedAt
+		res.status = JobCanceled
+		res.errMsg = "stopped by user"
+		return res
 	}
 	if err != nil {
 		r.bus.Publish(bus.Event{
@@ -966,7 +1021,9 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (status JobStatus, err
 			Message:      fmt.Sprintf("Job %s fehlgeschlagen: %v", job.ID, err),
 			Data:         map[string]any{"jobId": job.ID, "status": JobFailed},
 		})
-		return JobFailed, err.Error(), capturedOut, finishedAt
+		res.status = JobFailed
+		res.errMsg = err.Error()
+		return res
 	}
 
 	// Verify read-only guardrail post-run if enforced.
@@ -986,7 +1043,9 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (status JobStatus, err
 				Message:      msg,
 				Data:         map[string]any{"jobId": job.ID, "status": JobFailed, "violations": violations},
 			})
-			return JobFailed, msg, capturedOut, finishedAt
+			res.status = JobFailed
+			res.errMsg = msg
+			return res
 		}
 	}
 
@@ -999,10 +1058,11 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (status JobStatus, err
 		ParentSpanID: job.ParentSpanID,
 		Subagent:     job.Subagent,
 		Type:         bus.EventHandoff,
-		Message:      fmt.Sprintf("Job %s abgeschlossen (Laufzeit %.1fs).", job.ID, finishedAt.Sub(job.StartedAt).Seconds()),
+		Message:      fmt.Sprintf("Job %s abgeschlossen (Laufzeit %.1fs).", job.ID, res.finishedAt.Sub(job.StartedAt).Seconds()),
 		Data:         map[string]any{"jobId": job.ID, "status": JobCompleted},
 	})
-	return JobCompleted, "", capturedOut, finishedAt
+	res.status = JobCompleted
+	return res
 }
 
 // StopWorkspace immediately kills all active process groups for workspaceID across its directory lanes.

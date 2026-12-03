@@ -5,6 +5,7 @@ import {
   OnDestroy,
   OnInit,
   computed,
+  effect,
   inject,
   signal,
 } from '@angular/core';
@@ -12,24 +13,23 @@ import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } fro
 import { filter } from 'rxjs';
 import {
   ZBadge,
-  ZBadgeStatus,
   ZButton,
   ZIcon,
-  ZPanel,
-  ZPanelActions,
   ZSelect,
   ZSidebar,
   ZSidebarItem,
   ZSkipLink,
+  ZTheme,
   ZToastOutlet,
 } from 'zenit-ui';
 import { AuthService } from './core/auth.service';
 import { CommandPaletteComponent } from './core/command-palette.component';
 import { NotificationDrawerComponent } from './core/notification-drawer.component';
 import { NotificationsService } from './core/notifications.service';
+import { QuickLaunchModalComponent } from './core/quick-launch-modal.component';
 import { ShortcutsModalComponent } from './core/shortcuts-modal.component';
 import { WorkstationStateService } from './core/stream.service';
-import { Workspace } from './core/models';
+import { PipelineRun } from './core/models';
 import { LoginComponent } from './features/login/login.component';
 
 type SidebarGroupId = 'control' | 'knowledge' | 'git' | 'infra';
@@ -41,6 +41,8 @@ interface ProviderOption {
 }
 
 const SIDEBAR_COLLAPSE_KEY = 'zenit.sidebar.collapsedGroups';
+const SIDEBAR_PANEL_COLLAPSED_KEY = 'zenit.sidebar.collapsed';
+const THEME_CYCLE = ['dark', 'light', 'contrast', 'system'] as const;
 
 const GROUP_ROUTE_PREFIXES: Readonly<Record<SidebarGroupId, readonly string[]>> = {
   control: ['/cockpit', '/mission-control', '/agents', '/subagents', '/pipelines', '/tasks', '/automations'],
@@ -59,14 +61,13 @@ const GROUP_ROUTE_PREFIXES: Readonly<Record<SidebarGroupId, readonly string[]>> 
     ZBadge,
     ZButton,
     ZIcon,
-    ZPanel,
-    ZPanelActions,
     ZSelect,
     ZSidebar,
     ZSidebarItem,
     ZToastOutlet,
     LoginComponent,
     CommandPaletteComponent,
+    QuickLaunchModalComponent,
     ShortcutsModalComponent,
     NotificationDrawerComponent,
   ],
@@ -77,11 +78,20 @@ export class App implements OnInit, OnDestroy {
   readonly auth = inject(AuthService);
   readonly state = inject(WorkstationStateService);
   readonly notifications = inject(NotificationsService);
+  readonly theme = inject(ZTheme);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
+  readonly isMac =
+    typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+  readonly paletteShortcut = this.isMac ? '⌘K' : 'Ctrl+K';
+  readonly quickLaunchShortcut = this.isMac ? '⌘J' : 'Ctrl+J';
+  readonly sidebarShortcut = this.isMac ? '⌘B' : 'Ctrl+B';
+
   readonly collapsedGroups = signal<Record<SidebarGroupId, boolean>>(this.readCollapsedGroups());
+  readonly sidebarCollapsed = signal<boolean>(this.readSidebarCollapsed());
   readonly currentPath = signal<string>(this.extractPath(this.router.url));
+  readonly currentRouteTitle = signal<string>(this.resolveRouteTitle());
 
   readonly formattedTodayTokens = computed(() => {
     const n = this.state.usageSummary()?.todayTokens ?? 0;
@@ -106,9 +116,35 @@ export class App implements OnInit, OnDestroy {
     return active > 0 ? active : null;
   });
 
+  readonly attentionPipelines = computed<PipelineRun[]>(() =>
+    this.state
+      .activePipelineRuns()
+      .filter((r) => r.status === 'AWAITING_APPROVAL' || r.status === 'BLOCKED'),
+  );
+
+  readonly primaryAttentionRun = computed<PipelineRun | null>(() => this.attentionPipelines()[0] ?? null);
+
   readonly runningSubagentCount = computed<number>(() => {
     const runs = this.state.systemMetrics()?.activeRuns ?? [];
     return runs.filter((r) => r.mode === 'subagent' || r.agentName.startsWith('subagent:')).length;
+  });
+
+  readonly themeIcon = computed<string>(() => {
+    switch (this.theme.scheme()) {
+      case 'light':
+        return 'light_mode';
+      case 'contrast':
+        return 'contrast';
+      case 'system':
+        return 'brightness_auto';
+      default:
+        return 'dark_mode';
+    }
+  });
+
+  readonly themeTooltip = computed<string>(() => {
+    const label = this.schemeLabel(this.theme.scheme());
+    return `Design-Modus: ${label} (Klicken zum Wechseln)`;
   });
 
   readonly providerOptions = computed<ProviderOption[]>(() => {
@@ -139,8 +175,26 @@ export class App implements OnInit, OnDestroy {
       .pipe(filter((ev): ev is NavigationEnd => ev instanceof NavigationEnd))
       .subscribe((ev) => {
         this.currentPath.set(this.extractPath(ev.urlAfterRedirects || ev.url));
+        this.currentRouteTitle.set(this.resolveRouteTitle());
       });
     this.destroyRef.onDestroy(() => sub.unsubscribe());
+
+    effect(() => {
+      const authenticated = this.auth.authenticated();
+      const routeTitle = this.currentRouteTitle();
+      const wsName = this.state.selectedWorkspace()?.name?.trim() ?? '';
+      const attentionCount = this.attentionPipelines().length;
+
+      if (typeof document === 'undefined') return;
+
+      const formatted = !authenticated
+        ? 'Anmelden — Zenit Ops'
+        : `${attentionCount > 0 ? `(${attentionCount}!) ` : ''}${routeTitle}${wsName ? ` · ${wsName}` : ''} — Zenit Ops`;
+
+      queueMicrotask(() => {
+        document.title = formatted;
+      });
+    });
   }
 
   async ngOnInit(): Promise<void> {
@@ -170,8 +224,29 @@ export class App implements OnInit, OnDestroy {
     void this.state.switchProvider(select.value);
   }
 
-  selectWorkspace(ws: Workspace): void {
-    this.state.selectWorkspace(ws.id);
+  toggleSidebar(): void {
+    const next = !this.sidebarCollapsed();
+    this.sidebarCollapsed.set(next);
+    this.persistSidebarCollapsed(next);
+  }
+
+  cycleTheme(): void {
+    const current = this.theme.scheme();
+    const idx = THEME_CYCLE.indexOf(current as (typeof THEME_CYCLE)[number]);
+    const next = THEME_CYCLE[(idx + 1) % THEME_CYCLE.length];
+    this.theme.setScheme(next);
+  }
+
+  attentionSummary(run: PipelineRun): string {
+    if (run.status === 'AWAITING_APPROVAL') {
+      const req = run.pendingApproval;
+      if (req) {
+        return `${req.fromLayer} → ${req.targetLayer}: ${this.truncate(req.request || run.ticket, 100)}`;
+      }
+      return `Freigabe ausstehend: ${this.truncate(run.ticket, 100)}`;
+    }
+    const layer = run.blockedLayer || run.startLayer || 'Ebene';
+    return `${layer}: ${this.truncate(run.blockedReason || run.ticket, 100)}`;
   }
 
   isGroupCollapsed(group: SidebarGroupId): boolean {
@@ -194,21 +269,38 @@ export class App implements OnInit, OnDestroy {
     );
   }
 
-  statusBadge(status: Workspace['runtime']['status']): ZBadgeStatus {
-    switch (status) {
-      case 'RUNNING':
-        return 'info';
-      case 'BLOCKED':
-        return 'danger';
-      default:
-        return 'success';
-    }
-  }
-
   logout(): void {
     this.state.disconnect();
     this.auth.logout();
     void this.router.navigateByUrl('/cockpit');
+  }
+
+  private resolveRouteTitle(): string {
+    let snap = this.router.routerState.snapshot.root;
+    while (snap.firstChild) {
+      snap = snap.firstChild;
+    }
+    const routeTitle = snap.title?.trim();
+    return routeTitle || 'Projekt-Cockpit';
+  }
+
+  private schemeLabel(scheme: string): string {
+    switch (scheme) {
+      case 'light':
+        return 'Hell';
+      case 'contrast':
+        return 'Kontrast';
+      case 'system':
+        return 'System';
+      default:
+        return 'Dunkel';
+    }
+  }
+
+  private truncate(value: string, maxLen: number): string {
+    const clean = value.trim();
+    if (clean.length <= maxLen) return clean;
+    return `${clean.slice(0, maxLen - 1)}…`;
   }
 
   private extractPath(url: string): string {
@@ -218,6 +310,22 @@ export class App implements OnInit, OnDestroy {
     if (qIdx >= 0 && qIdx < end) end = qIdx;
     if (hashIdx >= 0 && hashIdx < end) end = hashIdx;
     return url.slice(0, end) || '/cockpit';
+  }
+
+  private readSidebarCollapsed(): boolean {
+    try {
+      return localStorage.getItem(SIDEBAR_PANEL_COLLAPSED_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  }
+
+  private persistSidebarCollapsed(collapsed: boolean): void {
+    try {
+      localStorage.setItem(SIDEBAR_PANEL_COLLAPSED_KEY, collapsed ? 'true' : 'false');
+    } catch {
+      // ignore storage errors
+    }
   }
 
   private readCollapsedGroups(): Record<SidebarGroupId, boolean> {
