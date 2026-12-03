@@ -183,6 +183,99 @@ export class App implements OnInit, OnDestroy {
     return Math.max(eventCount, metricCount);
   });
 
+  private readonly pendingRepoChatByLayer = computed<Map<string, { count: number; repoName: string }>>(() => {
+    const map = new Map<string, { count: number; repoName: string }>();
+    for (const ev of this.state.activeEvents()) {
+      if (ev.data?.['repoChat'] !== true) continue;
+      const session = ev.data['session'] as
+        | {
+            layerId?: string;
+            repoName?: string;
+            status?: string;
+            pendingQuestions?: Array<{ answered?: boolean }>;
+          }
+        | undefined;
+      const layerId =
+        (typeof ev.data['layerId'] === 'string' ? ev.data['layerId'] : '') ||
+        session?.layerId ||
+        '';
+      if (!layerId) continue;
+
+      const kind = typeof ev.data['kind'] === 'string' ? ev.data['kind'] : '';
+      const repoName =
+        (typeof session?.repoName === 'string' && session.repoName.trim()) ||
+        (typeof ev.data['repoName'] === 'string' && ev.data['repoName'].trim()) ||
+        map.get(layerId)?.repoName ||
+        layerId;
+
+      if (kind === 'reset' || kind === 'start') {
+        map.delete(layerId);
+        continue;
+      }
+
+      if (session) {
+        if (Array.isArray(session.pendingQuestions)) {
+          const openCount = session.pendingQuestions.filter((q) => !q?.answered).length;
+          if (openCount > 0 && (session.status !== 'RUNNING' || kind === 'questions')) {
+            map.set(layerId, { count: openCount, repoName });
+          } else {
+            map.delete(layerId);
+          }
+        } else if (kind === 'done' || kind === 'stop' || kind === 'error') {
+          map.delete(layerId);
+        }
+        continue;
+      }
+
+      if (kind === 'questions') {
+        const rawQuestions = ev.data['questions'] as Array<{ answered?: boolean }> | undefined;
+        if (Array.isArray(rawQuestions)) {
+          const openCount = rawQuestions.filter((q) => !q?.answered).length;
+          if (openCount > 0) {
+            map.set(layerId, { count: openCount, repoName });
+          } else {
+            map.delete(layerId);
+          }
+        } else if (typeof ev.data['questionCount'] === 'number' && ev.data['questionCount'] > 0) {
+          map.set(layerId, { count: ev.data['questionCount'], repoName });
+        }
+      }
+    }
+    return map;
+  });
+
+  readonly pendingRepoChatQuestionCount = computed<number>(() => {
+    let total = 0;
+    for (const entry of this.pendingRepoChatByLayer().values()) {
+      total += entry.count;
+    }
+    return total;
+  });
+
+  readonly pendingRepoChatReposSummary = computed<string>(() => {
+    const names = Array.from(this.pendingRepoChatByLayer().values())
+      .map((entry) => entry.repoName)
+      .filter(Boolean);
+    if (names.length === 0) return '';
+    if (names.length <= 3) return names.join(', ');
+    return `${names.slice(0, 3).join(', ')} +${names.length - 3}`;
+  });
+
+  readonly repoChatSidebarCount = computed<number | null>(() => {
+    const total = this.runningRepoChatCount() + this.pendingRepoChatQuestionCount();
+    return total > 0 ? total : null;
+  });
+
+  readonly isOnRepoChatsRoute = computed<boolean>(() => {
+    const path = this.currentPath();
+    return (
+      path === '/chats' ||
+      path.startsWith('/chats/') ||
+      path === '/repo-chats' ||
+      path.startsWith('/repo-chats/')
+    );
+  });
+
   readonly themeIcon = computed<string>(() => {
     switch (this.theme.scheme()) {
       case 'light':
@@ -237,7 +330,8 @@ export class App implements OnInit, OnDestroy {
       const authenticated = this.auth.authenticated();
       const routeTitle = this.currentRouteTitle();
       const wsName = this.state.selectedWorkspace()?.name?.trim() ?? '';
-      const attentionCount = this.attentionPipelines().length;
+      const attentionCount =
+        this.attentionPipelines().length + this.pendingRepoChatQuestionCount();
 
       if (typeof document === 'undefined') return;
 

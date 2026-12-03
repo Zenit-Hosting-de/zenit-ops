@@ -232,6 +232,26 @@
         </div>
       }
 
+      @if (pendingRepoChatQuestionCount() > 0 && !isOnRepoChatsRoute()) {
+        <div class="ops-attention-bar" role="status" aria-live="polite">
+          <div class="ops-attention-bar__lead">
+            <z-icon class="ops-attention-bar__icon" name="help_outline" size="sm" />
+            <z-badge status="warning" [dot]="true">Rückfragen</z-badge>
+            <span class="body-sm ops-attention-bar__text">
+              {{ pendingRepoChatQuestionCount() }}
+              {{ pendingRepoChatQuestionCount() === 1 ? 'offene Rückfrage' : 'offene Rückfragen' }}
+              in Repo-Chats
+              @if (pendingRepoChatReposSummary()) {
+                · {{ pendingRepoChatReposSummary() }}
+              }
+            </span>
+          </div>
+          <a zBtn="secondary" size="sm" routerLink="/chats">
+            Antworten
+          </a>
+        </div>
+      }
+
       <div class="ops-layout" [class.ops-layout--sidebar-collapsed]="sidebarCollapsed()">
         <aside class="ops-sidebar-col">
           <div class="ops-sidebar-actions">
@@ -289,7 +309,7 @@
                   routerLinkActive
                   #rChats="routerLinkActive"
                   [active]="rChats.isActive"
-                  [count]="runningRepoChatCount() > 0 ? runningRepoChatCount() : null"
+                  [count]="repoChatSidebarCount()"
                 >
                   Repo-Chats
                 </a>

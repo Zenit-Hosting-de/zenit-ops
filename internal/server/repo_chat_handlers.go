@@ -157,3 +157,63 @@ func (s *Server) handleOpenRepoChatTerminals(w http.ResponseWriter, r *http.Requ
 		"launchedCount": launchedCount,
 	})
 }
+
+func (s *Server) handleAnswerRepoChatQuestions(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	layerID := r.PathValue("layerId")
+	ws, ok := s.deps.Store.GetWorkspace(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	var req repochats.AnswerRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	sess, err := s.getRepoChats().AnswerQuestions(ws, layerID, req)
+	if err != nil {
+		status := http.StatusBadRequest
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "nicht gefunden") || strings.Contains(lower, "not found") {
+			status = http.StatusNotFound
+		} else if strings.Contains(lower, "läuft bereits") || strings.Contains(lower, "already running") {
+			status = http.StatusConflict
+		} else if strings.Contains(lower, "budget") {
+			status = http.StatusTooManyRequests
+		}
+		writeErr(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"session": sess})
+}
+
+func (s *Server) handleAnswerRepoChatQuestionsBatch(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ws, ok := s.deps.Store.GetWorkspace(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	var req repochats.BatchAnswerRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	sessions, startedLayers, err := s.getRepoChats().AnswerBatch(ws, req)
+	if err != nil {
+		status := http.StatusBadRequest
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "läuft bereits") || strings.Contains(lower, "already running") {
+			status = http.StatusConflict
+		} else if strings.Contains(lower, "budget") {
+			status = http.StatusTooManyRequests
+		}
+		writeErr(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"sessions":      sessions,
+		"startedLayers": startedLayers,
+	})
+}

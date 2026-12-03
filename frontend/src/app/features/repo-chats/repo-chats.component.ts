@@ -41,6 +41,9 @@ import {
   BusEvent,
   ModelOption,
   RepoChatMessage,
+  RepoChatQuestion,
+  RepoChatQuestionAnswer,
+  RepoChatQuestionOption,
   RepoChatSession,
   RepoChatTerminalResult,
   RepoChatToolCall,
@@ -49,6 +52,17 @@ import { WorkstationStateService } from '../../core/stream.service';
 import { extractError } from '../../core/utils/error.util';
 
 type RepoChatViewMode = 'split' | 'focus';
+
+interface QuestionDraft {
+  selectedLabels: string[];
+  customText: string;
+}
+
+interface PreparedBatchAnswerItem {
+  layerId: string;
+  repoName: string;
+  answers: RepoChatQuestionAnswer[];
+}
 
 const VIEW_MODE_STORAGE_KEY = 'zenit.repoChats.viewMode.v1';
 
@@ -292,9 +306,22 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
                     <span class="rc-live-dot rc-live-dot--running" title="Chat läuft"></span>
                   } @else if (s.status === 'ERROR') {
                     <span class="rc-live-dot rc-live-dot--error" title="Fehler"></span>
+                  } @else if (pendingQuestionsFor(s).length > 0) {
+                    <span
+                      class="rc-live-dot rc-live-dot--questions"
+                      [title]="pendingQuestionsFor(s).length + ' offene Rückfrage(n)'"
+                    ></span>
                   }
                   <span class="rc-repo-chip__name body-sm">{{ s.repoName }}</span>
                   <span class="rc-repo-chip__role caption">{{ roleLabel(s) }}</span>
+                  @if (pendingQuestionsFor(s).length > 0 && s.status !== 'RUNNING') {
+                    <span
+                      class="rc-repo-chip__qcount mono-sm"
+                      [title]="pendingQuestionsFor(s).length + ' offene Rückfrage(n)'"
+                    >
+                      ?{{ pendingQuestionsFor(s).length }}
+                    </span>
+                  }
                   @if (s.messages.length > 0) {
                     <span class="rc-repo-chip__count mono-sm">{{ s.messages.length }}</span>
                   }
@@ -379,6 +406,130 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
           </div>
         </z-panel>
 
+        <!-- Consolidated Pending Questions Panel across all Repos -->
+        @if (totalPendingQuestions() > 0) {
+          <section
+            class="rc-qa-hub"
+            role="region"
+            aria-label="Offene Rückfragen aus deinen Repos"
+          >
+            <header class="rc-qa-hub__header">
+              <div class="rc-qa-hub__lead">
+                <z-icon name="help_outline" size="sm" class="rc-qa-hub__icon" />
+                <h2 class="title-sm rc-qa-hub__title">
+                  Offene Rückfragen aus deinen Repos ({{ totalPendingQuestions() }})
+                </h2>
+                <z-badge status="warning" [dot]="true">
+                  {{ totalPendingQuestions() }}
+                  {{ totalPendingQuestions() === 1 ? 'offene Frage' : 'offene Fragen' }}
+                  in {{ sessionsWithPendingQuestions().length }}
+                  {{ sessionsWithPendingQuestions().length === 1 ? 'Repo' : 'Repos' }}
+                </z-badge>
+              </div>
+
+              <div class="rc-qa-hub__actions">
+                @if (hasAnyRecommendedOption()) {
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    [disabled]="submittingBatchAnswers()"
+                    (click)="selectAllRecommended()"
+                    title="Alle empfohlenen Antwortoptionen vorauswählen"
+                  >
+                    <z-icon name="auto_awesome" size="sm" />
+                    Empfohlene wählen
+                  </button>
+                }
+                @if (preparedBatchItems().length > 0) {
+                  <button
+                    zBtn="primary"
+                    size="sm"
+                    type="button"
+                    [loading]="submittingBatchAnswers()"
+                    [disabled]="!canSubmitBatchAnswers()"
+                    (click)="submitBatchAnswers()"
+                  >
+                    <z-icon name="send" size="sm" />
+                    Alle vorbereiteten Antworten senden ({{ preparedBatchItems().length }}
+                    {{ preparedBatchItems().length === 1 ? 'Repo' : 'Repos' }})
+                  </button>
+                }
+              </div>
+            </header>
+
+            <div
+              class="rc-qa-hub__grid"
+              [class.rc-qa-hub__grid--single]="sessionsWithPendingQuestions().length === 1"
+            >
+              @for (qSession of sessionsWithPendingQuestions(); track qSession.layerId) {
+                <article class="rc-qa-repo-card">
+                  <div class="rc-qa-repo-card__head">
+                    <div class="rc-qa-repo-card__title-group">
+                      <span class="title-sm rc-qa-repo-card__name">{{ qSession.repoName }}</span>
+                      <z-badge status="neutral">{{ roleLabel(qSession) }}</z-badge>
+                      <z-badge status="warning">
+                        {{ pendingQuestionsFor(qSession).length }}
+                        {{ pendingQuestionsFor(qSession).length === 1 ? 'Frage' : 'Fragen' }}
+                      </z-badge>
+                    </div>
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      (click)="openRepoChatFromQuestions(qSession.layerId)"
+                      [title]="qSession.repoName + ' im Chat öffnen'"
+                    >
+                      <z-icon name="forum" size="sm" />
+                      Im Chat öffnen
+                    </button>
+                  </div>
+
+                  <ng-container
+                    [ngTemplateOutlet]="questionListTpl"
+                    [ngTemplateOutletContext]="{ $implicit: qSession, compact: false }"
+                  />
+
+                  <footer class="rc-qa-repo-card__foot">
+                    <span class="caption rc-muted">
+                      @if (answeredCountForLayer(qSession) > 0) {
+                        {{ answeredCountForLayer(qSession) }} / {{ pendingQuestionsFor(qSession).length }} vorbereitet
+                      } @else {
+                        Option anklicken oder eigene Antwort tippen
+                      }
+                    </span>
+                    <div class="rc-qa-repo-card__foot-actions">
+                      @if (answeredCountForLayer(qSession) > 0) {
+                        <button
+                          zBtn="ghost"
+                          size="sm"
+                          type="button"
+                          [disabled]="isAnsweringLayer(qSession.layerId) || submittingBatchAnswers()"
+                          (click)="clearQuestionDraftsForLayer(qSession.layerId)"
+                        >
+                          Auswahl leeren
+                        </button>
+                      }
+                      <button
+                        zBtn="primary"
+                        size="sm"
+                        type="button"
+                        [loading]="isAnsweringLayer(qSession.layerId)"
+                        [disabled]="!canSubmitLayerAnswers(qSession)"
+                        (click)="submitLayerAnswers(qSession)"
+                      >
+                        <z-icon name="send" size="sm" />
+                        {{ pendingQuestionsFor(qSession).length === 1 ? 'Antwort' : 'Antworten' }}
+                        an {{ qSession.repoName }} senden
+                      </button>
+                    </div>
+                  </footer>
+                </article>
+              }
+            </div>
+          </section>
+        }
+
         <!-- Chat Views -->
         @if (viewMode() === 'split') {
           <div
@@ -406,6 +557,8 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
                 >
                   @if (s.status === 'RUNNING') {
                     <span class="rc-live-dot rc-live-dot--running" title="RUNNING"></span>
+                  } @else if (pendingQuestionsFor(s).length > 0) {
+                    <span class="rc-live-dot rc-live-dot--questions" title="Offene Rückfragen"></span>
                   } @else if (s.providerSessionId) {
                     <span class="rc-live-dot rc-live-dot--session" title="Session fortsetzbar"></span>
                   }
@@ -415,6 +568,11 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
                     <z-badge status="info" [dot]="true">RUNNING</z-badge>
                   } @else if (s.status === 'ERROR') {
                     <z-badge status="danger" [dot]="true">ERROR</z-badge>
+                  } @else if (pendingQuestionsFor(s).length > 0) {
+                    <z-badge status="warning" [dot]="true">
+                      {{ pendingQuestionsFor(s).length }}
+                      {{ pendingQuestionsFor(s).length === 1 ? 'Frage' : 'Fragen' }}
+                    </z-badge>
                   }
                   <span class="rc-focus-tab__count mono-sm">{{ s.messages.length }}</span>
                 </button>
@@ -432,13 +590,110 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
       }
     }
 
+    <!-- Shared Interactive Question List Template (used in Top Hub & Inline Chat Card) -->
+    <ng-template #questionListTpl let-session let-compact="compact">
+      <div class="rc-q-list" [class.rc-q-list--compact]="compact">
+        @for (q of pendingQuestionsFor(session); track q.id; let qIdx = $index) {
+          <div
+            class="rc-q-item"
+            [class.rc-q-item--answered]="hasQuestionDraft(session.layerId, q.id)"
+          >
+            <div class="rc-q-item__head">
+              <div class="rc-q-item__meta">
+                @if (pendingQuestionsFor(session).length > 1) {
+                  <span class="rc-q-item__num mono-sm">{{ qIdx + 1 }}.</span>
+                }
+                @if (q.header) {
+                  <z-badge status="neutral">{{ q.header }}</z-badge>
+                }
+                <z-badge [status]="q.source === 'tool' ? 'info' : 'neutral'">
+                  {{ questionSourceLabel(q.source) }}
+                </z-badge>
+                @if (q.multiSelect) {
+                  <z-badge status="info">Mehrfachauswahl</z-badge>
+                }
+              </div>
+              <p class="rc-q-item__prompt body-sm rc-strong">{{ q.question }}</p>
+            </div>
+
+            @if (q.options.length > 0) {
+              <div
+                class="rc-q-options"
+                [class.rc-q-options--compact]="compact"
+                role="group"
+                [attr.aria-label]="'Antwortoptionen für: ' + q.question"
+              >
+                @for (opt of q.options; track opt.id || opt.label) {
+                  <button
+                    type="button"
+                    class="rc-q-option"
+                    [class.rc-q-option--selected]="isOptionSelected(session.layerId, q.id, opt.label)"
+                    [class.rc-q-option--recommended]="!!opt.recommended"
+                    [attr.aria-pressed]="isOptionSelected(session.layerId, q.id, opt.label)"
+                    [disabled]="isAnsweringLayer(session.layerId) || submittingBatchAnswers()"
+                    (click)="toggleQuestionOption(session.layerId, q, opt)"
+                  >
+                    <span
+                      class="rc-q-option__indicator"
+                      [class.rc-q-option__indicator--multi]="!!q.multiSelect"
+                      aria-hidden="true"
+                    >
+                      @if (isOptionSelected(session.layerId, q.id, opt.label)) {
+                        <z-icon name="check" size="sm" />
+                      }
+                    </span>
+                    <span class="rc-q-option__content">
+                      <span class="rc-q-option__title-row">
+                        <span class="body-sm rc-q-option__label">{{ opt.label }}</span>
+                        @if (opt.recommended) {
+                          <z-badge status="success">Empfohlen</z-badge>
+                        }
+                      </span>
+                      @if (opt.description) {
+                        <span class="caption rc-q-option__desc">{{ opt.description }}</span>
+                      }
+                    </span>
+                  </button>
+                }
+              </div>
+            }
+
+            <div class="rc-q-custom">
+              <input
+                zInput
+                size="sm"
+                type="text"
+                class="rc-q-custom__input"
+                [attr.aria-label]="'Eigene Antwort zu: ' + q.question"
+                [placeholder]="
+                  q.options.length > 0
+                    ? 'Eigene Antwort schreiben… (Enter sendet sofort)'
+                    : 'Antwort schreiben… (Enter sendet sofort)'
+                "
+                [disabled]="isAnsweringLayer(session.layerId) || submittingBatchAnswers()"
+                [ngModel]="getQuestionDraft(session.layerId, q.id).customText"
+                (ngModelChange)="setQuestionCustomText(session.layerId, q.id, $event)"
+                (keydown.enter)="onQuestionCustomEnter($event, session)"
+              />
+            </div>
+          </div>
+        }
+      </div>
+    </ng-template>
+
     <!-- Shared Repo Chat Card Template (used in Split & Focus views) -->
     <ng-template #chatCardTpl let-session let-focused="focused">
       <article
         class="rc-card"
+        [attr.data-card-layer-id]="session.layerId"
         [class.rc-card--focused]="focused"
         [class.rc-card--running]="session.status === 'RUNNING'"
         [class.rc-card--error]="session.status === 'ERROR'"
+        [class.rc-card--questions]="
+          session.status !== 'RUNNING' &&
+          session.status !== 'ERROR' &&
+          pendingQuestionsFor(session).length > 0
+        "
       >
         <header class="rc-card__header">
           <div class="rc-card__head-top">
@@ -448,6 +703,12 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
               <z-badge [status]="statusBadge(session.status)" [dot]="true">
                 {{ session.status }}
               </z-badge>
+              @if (pendingQuestionsFor(session).length > 0) {
+                <z-badge status="warning" [dot]="true">
+                  {{ pendingQuestionsFor(session).length }}
+                  {{ pendingQuestionsFor(session).length === 1 ? 'Frage' : 'Fragen' }}
+                </z-badge>
+              }
               @if (session.providerSessionId) {
                 <z-badge
                   status="success"
@@ -633,6 +894,27 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
                       </div>
                     }
 
+                    @if (answeredQuestionsFor(msg).length > 0) {
+                      <div class="rc-answered-strip">
+                        @for (aq of answeredQuestionsFor(msg); track aq.id) {
+                          <div class="rc-answered-item caption">
+                            <z-icon name="check_circle" size="sm" class="rc-answered-item__icon" />
+                            <span class="rc-answered-item__text">
+                              <span class="rc-muted">Beantwortet</span>
+                              @if (aq.header) {
+                                <span class="rc-muted"> · {{ aq.header }}:</span>
+                              } @else if (aq.question) {
+                                <span class="rc-muted"> · {{ truncateText(aq.question, 64) }}:</span>
+                              } @else {
+                                <span class="rc-muted">:</span>
+                              }
+                              <span class="rc-strong"> {{ aq.answerText || 'Erledigt' }}</span>
+                            </span>
+                          </div>
+                        }
+                      </div>
+                    }
+
                     @if (msg.error) {
                       <div class="rc-msg-error body-sm" role="alert">
                         <z-icon name="error" size="sm" />
@@ -656,6 +938,62 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
                   </div>
                 </div>
               }
+            }
+
+            @if (session.status !== 'RUNNING' && pendingQuestionsFor(session).length > 0) {
+              <section
+                class="rc-inline-qa"
+                role="region"
+                [attr.aria-label]="'Rückfragen aus ' + session.repoName"
+              >
+                <div class="rc-inline-qa__head">
+                  <div class="rc-inline-qa__lead">
+                    <z-icon name="help_outline" size="sm" class="rc-inline-qa__icon" />
+                    <span class="body-sm rc-strong">Rückfragen aus diesem Chat</span>
+                    <z-badge status="warning">
+                      {{ pendingQuestionsFor(session).length }}
+                    </z-badge>
+                  </div>
+                  @if (answeredCountForLayer(session) > 0) {
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      [disabled]="isAnsweringLayer(session.layerId) || submittingBatchAnswers()"
+                      (click)="clearQuestionDraftsForLayer(session.layerId)"
+                    >
+                      Auswahl leeren
+                    </button>
+                  }
+                </div>
+
+                <ng-container
+                  [ngTemplateOutlet]="questionListTpl"
+                  [ngTemplateOutletContext]="{ $implicit: session, compact: true }"
+                />
+
+                <div class="rc-inline-qa__foot">
+                  <span class="caption rc-muted">
+                    @if (answeredCountForLayer(session) > 0) {
+                      {{ answeredCountForLayer(session) }} / {{ pendingQuestionsFor(session).length }} vorbereitet
+                    } @else {
+                      Option wählen oder eigene Antwort tippen
+                    }
+                  </span>
+                  <button
+                    zBtn="primary"
+                    size="sm"
+                    type="button"
+                    [loading]="isAnsweringLayer(session.layerId)"
+                    [disabled]="!canSubmitLayerAnswers(session)"
+                    (click)="submitLayerAnswers(session)"
+                  >
+                    <z-icon name="send" size="sm" />
+                    {{ pendingQuestionsFor(session).length === 1 ? 'Antwort' : 'Antworten' }}
+                    an {{ session.repoName }} senden
+                  </button>
+                </div>
+              </section>
             }
           </div>
 
@@ -835,6 +1173,15 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
         color: var(--text-muted);
       }
 
+      .rc-repo-chip__qcount {
+        padding: 0 var(--space-1);
+        border-radius: var(--radius-sm);
+        background: var(--warning-subtle);
+        border: 1px solid var(--warning);
+        color: var(--text);
+        font-weight: 600;
+      }
+
       .rc-live-dot {
         width: 8px;
         height: 8px;
@@ -849,6 +1196,10 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
 
       .rc-live-dot--error {
         background: var(--danger);
+      }
+
+      .rc-live-dot--questions {
+        background: var(--warning);
       }
 
       .rc-live-dot--session {
@@ -904,6 +1255,345 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
         align-items: center;
         gap: var(--space-3);
         margin-left: auto;
+      }
+
+      /* Consolidated Open Questions Hub */
+      .rc-qa-hub {
+        display: grid;
+        gap: var(--space-3);
+        padding: var(--space-4);
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-left: 3px solid var(--warning);
+        border-radius: var(--radius-md);
+        min-width: 0;
+      }
+
+      .rc-qa-hub__header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-3);
+      }
+
+      .rc-qa-hub__lead {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+        min-width: 0;
+      }
+
+      .rc-qa-hub__icon {
+        color: var(--warning);
+        flex-shrink: 0;
+      }
+
+      .rc-qa-hub__title {
+        margin: 0;
+        color: var(--text);
+      }
+
+      .rc-qa-hub__actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+      }
+
+      .rc-qa-hub__grid {
+        display: grid;
+        gap: var(--space-3);
+        grid-template-columns: minmax(0, 1fr);
+        align-items: start;
+      }
+
+      @media (min-width: 960px) {
+        .rc-qa-hub__grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        .rc-qa-hub__grid--single {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+
+      .rc-qa-repo-card {
+        display: grid;
+        gap: var(--space-3);
+        padding: var(--space-3) var(--space-4);
+        background: var(--surface-raised);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
+        min-width: 0;
+      }
+
+      .rc-qa-repo-card__head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+        padding-bottom: var(--space-2);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .rc-qa-repo-card__title-group {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+        min-width: 0;
+      }
+
+      .rc-qa-repo-card__name {
+        color: var(--text);
+      }
+
+      .rc-qa-repo-card__foot {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+        padding-top: var(--space-2);
+        border-top: 1px solid var(--border);
+      }
+
+      .rc-qa-repo-card__foot-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+        margin-left: auto;
+      }
+
+      /* Interactive Question Items & Clickable Options */
+      .rc-q-list {
+        display: grid;
+        gap: var(--space-3);
+        min-width: 0;
+      }
+
+      .rc-q-list--compact {
+        gap: var(--space-2);
+      }
+
+      .rc-q-item {
+        display: grid;
+        gap: var(--space-2);
+        padding: var(--space-3);
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        min-width: 0;
+        transition: border-color 120ms ease;
+      }
+
+      .rc-q-item--answered {
+        border-color: var(--accent);
+      }
+
+      .rc-q-item__head {
+        display: grid;
+        gap: var(--space-1);
+      }
+
+      .rc-q-item__meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-1);
+      }
+
+      .rc-q-item__num {
+        color: var(--text-muted);
+        font-weight: 600;
+        margin-right: var(--space-1);
+      }
+
+      .rc-q-item__prompt {
+        margin: 0;
+        line-height: 1.45;
+        word-break: break-word;
+      }
+
+      .rc-q-options {
+        display: grid;
+        gap: var(--space-2);
+        grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      }
+
+      .rc-q-options--compact {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .rc-q-option {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--space-2);
+        width: 100%;
+        padding: var(--space-2) var(--space-3);
+        border: 1px solid var(--border-control);
+        border-radius: var(--radius-sm);
+        background: var(--surface-raised);
+        color: var(--text);
+        text-align: left;
+        cursor: pointer;
+        transition: background-color 120ms ease, border-color 120ms ease;
+      }
+
+      .rc-q-option:hover:not(:disabled) {
+        background: var(--surface-hover);
+        border-color: var(--accent);
+      }
+
+      .rc-q-option:focus-visible {
+        outline: 2px solid var(--focus);
+        outline-offset: 2px;
+      }
+
+      .rc-q-option:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+      }
+
+      .rc-q-option--recommended {
+        border-color: var(--success);
+      }
+
+      .rc-q-option--selected {
+        background: var(--accent-subtle);
+        border-color: var(--accent);
+      }
+
+      .rc-q-option__indicator {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 18px;
+        height: 18px;
+        margin-top: 1px;
+        border-radius: var(--radius-full);
+        border: 1px solid var(--border-control);
+        background: var(--surface);
+        color: var(--on-accent);
+        flex-shrink: 0;
+      }
+
+      .rc-q-option__indicator--multi {
+        border-radius: var(--radius-sm);
+      }
+
+      .rc-q-option--selected .rc-q-option__indicator {
+        background: var(--accent);
+        border-color: var(--accent);
+      }
+
+      .rc-q-option__content {
+        display: grid;
+        gap: var(--space-1);
+        min-width: 0;
+        flex: 1 1 auto;
+      }
+
+      .rc-q-option__title-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+      }
+
+      .rc-q-option__label {
+        font-weight: 500;
+        color: var(--text);
+        word-break: break-word;
+      }
+
+      .rc-q-option__desc {
+        color: var(--text-muted);
+        line-height: 1.4;
+        word-break: break-word;
+      }
+
+      .rc-q-custom {
+        display: flex;
+        min-width: 0;
+      }
+
+      .rc-q-custom__input {
+        width: 100%;
+        min-width: 0;
+      }
+
+      /* Answered Questions Summary Strip inside Assistant Bubbles */
+      .rc-answered-strip {
+        display: grid;
+        gap: var(--space-1);
+        padding: var(--space-2);
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-left: 3px solid var(--success);
+        border-radius: var(--radius-sm);
+      }
+
+      .rc-answered-item {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--space-2);
+        min-width: 0;
+      }
+
+      .rc-answered-item__icon {
+        color: var(--success);
+        flex-shrink: 0;
+      }
+
+      .rc-answered-item__text {
+        min-width: 0;
+        word-break: break-word;
+      }
+
+      /* Inline Highlighted Question Block inside Repo Chat Thread */
+      .rc-inline-qa {
+        display: grid;
+        gap: var(--space-2);
+        padding: var(--space-3);
+        background: var(--warning-subtle);
+        border: 1px solid var(--border);
+        border-left: 3px solid var(--warning);
+        border-radius: var(--radius-md);
+        min-width: 0;
+      }
+
+      .rc-inline-qa__head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+      }
+
+      .rc-inline-qa__lead {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+      }
+
+      .rc-inline-qa__icon {
+        color: var(--warning);
+        flex-shrink: 0;
+      }
+
+      .rc-inline-qa__foot {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+        padding-top: var(--space-1);
       }
 
       /* Split & Focus Layouts */
@@ -997,6 +1687,10 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
 
       .rc-card--error {
         border-color: var(--danger);
+      }
+
+      .rc-card--questions {
+        border-color: var(--warning);
       }
 
       .rc-card__header {
@@ -1418,7 +2112,10 @@ export class RepoChatsComponent {
   readonly stoppingAll = signal<boolean>(false);
 
   readonly directDrafts = signal<Record<string, string>>({});
+  readonly questionDrafts = signal<Record<string, QuestionDraft>>({});
   readonly sendingLayers = signal<Record<string, boolean>>({});
+  readonly answeringLayers = signal<Record<string, boolean>>({});
+  readonly submittingBatchAnswers = signal<boolean>(false);
   readonly stoppingLayers = signal<Record<string, boolean>>({});
   readonly resettingLayers = signal<Record<string, boolean>>({});
   readonly terminalLaunchingLayers = signal<Record<string, boolean>>({});
@@ -1428,6 +2125,48 @@ export class RepoChatsComponent {
 
   readonly runningCount = computed<number>(
     () => this.sessions().filter((s) => s.status === 'RUNNING').length,
+  );
+
+  readonly sessionsWithPendingQuestions = computed<RepoChatSession[]>(() =>
+    this.sessions().filter(
+      (s) => s.status !== 'RUNNING' && this.pendingQuestionsFor(s).length > 0,
+    ),
+  );
+
+  readonly totalPendingQuestions = computed<number>(() =>
+    this.sessionsWithPendingQuestions().reduce(
+      (sum, s) => sum + this.pendingQuestionsFor(s).length,
+      0,
+    ),
+  );
+
+  readonly hasAnyRecommendedOption = computed<boolean>(() =>
+    this.sessionsWithPendingQuestions().some((s) =>
+      this.pendingQuestionsFor(s).some((q) => q.options.some((opt) => Boolean(opt.recommended))),
+    ),
+  );
+
+  readonly preparedBatchItems = computed<PreparedBatchAnswerItem[]>(() => {
+    const items: PreparedBatchAnswerItem[] = [];
+    for (const session of this.sessionsWithPendingQuestions()) {
+      if (this.isAnsweringLayer(session.layerId)) continue;
+      const answers = this.buildLayerAnswers(session);
+      if (answers.length > 0) {
+        items.push({
+          layerId: session.layerId,
+          repoName: session.repoName,
+          answers,
+        });
+      }
+    }
+    return items;
+  });
+
+  readonly canSubmitBatchAnswers = computed<boolean>(
+    () =>
+      !this.submittingBatchAnswers() &&
+      this.preparedBatchItems().length > 0 &&
+      Boolean(this.state.selectedWorkspaceIdResolved()),
   );
 
   readonly hasReadOnlyRepo = computed<boolean>(() =>
@@ -1508,6 +2247,9 @@ export class RepoChatsComponent {
         this.processedEventIds.clear();
         this.pinnedBottom.clear();
         this.scrolledUpLayers.set({});
+        this.questionDrafts.set({});
+        this.answeringLayers.set({});
+        this.submittingBatchAnswers.set(false);
         this.cardFallbacks.set({});
         this.terminalFallbackResults.set([]);
         this.loadError.set('');
@@ -1579,6 +2321,274 @@ export class RepoChatsComponent {
     this.scrollLayerToBottomSoon(layerId, true);
   }
 
+  openRepoChatFromQuestions(layerId: string): void {
+    if (this.viewMode() === 'focus') {
+      this.selectFocusedLayer(layerId);
+      return;
+    }
+    queueMicrotask(() => {
+      const root = this.hostEl.nativeElement;
+      const cards = root.querySelectorAll<HTMLElement>('.rc-card');
+      for (const card of cards) {
+        if (card.dataset['cardLayerId'] === layerId) {
+          card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          break;
+        }
+      }
+      this.scrollLayerToBottomSoon(layerId, true);
+    });
+  }
+
+  pendingQuestionsFor(session: RepoChatSession): RepoChatQuestion[] {
+    const list = session.pendingQuestions ?? [];
+    return list.filter((q) => !q.answered);
+  }
+
+  answeredQuestionsFor(msg: RepoChatMessage): RepoChatQuestion[] {
+    const list = msg.questions ?? [];
+    return list.filter((q) => Boolean(q.answered));
+  }
+
+  questionSourceLabel(source?: string): string {
+    const normalized = (source || '').trim().toLowerCase();
+    if (normalized === 'tool') return 'Interaktiv';
+    if (normalized === 'markdown') return 'Erkannt';
+    return source?.trim() || 'Erkannt';
+  }
+
+  getQuestionDraft(layerId: string, questionId: string): QuestionDraft {
+    return (
+      this.questionDrafts()[this.questionDraftKey(layerId, questionId)] ?? {
+        selectedLabels: [],
+        customText: '',
+      }
+    );
+  }
+
+  isOptionSelected(layerId: string, questionId: string, label: string): boolean {
+    return this.getQuestionDraft(layerId, questionId).selectedLabels.includes(label);
+  }
+
+  hasQuestionDraft(layerId: string, questionId: string): boolean {
+    const draft = this.getQuestionDraft(layerId, questionId);
+    return draft.selectedLabels.length > 0 || draft.customText.trim().length > 0;
+  }
+
+  toggleQuestionOption(
+    layerId: string,
+    question: RepoChatQuestion,
+    option: RepoChatQuestionOption,
+  ): void {
+    const key = this.questionDraftKey(layerId, question.id);
+    this.questionDrafts.update((map) => {
+      const prev = map[key] ?? { selectedLabels: [], customText: '' };
+      let nextLabels: string[];
+      if (question.multiSelect) {
+        nextLabels = prev.selectedLabels.includes(option.label)
+          ? prev.selectedLabels.filter((l) => l !== option.label)
+          : [...prev.selectedLabels, option.label];
+      } else {
+        const alreadyOnlySelected =
+          prev.selectedLabels.length === 1 && prev.selectedLabels[0] === option.label;
+        nextLabels = alreadyOnlySelected ? [] : [option.label];
+      }
+      if (nextLabels.length === 0 && !prev.customText.trim()) {
+        if (!(key in map)) return map;
+        const copy = { ...map };
+        delete copy[key];
+        return copy;
+      }
+      return {
+        ...map,
+        [key]: { ...prev, selectedLabels: nextLabels },
+      };
+    });
+  }
+
+  setQuestionCustomText(layerId: string, questionId: string, value: string): void {
+    const key = this.questionDraftKey(layerId, questionId);
+    this.questionDrafts.update((map) => {
+      const prev = map[key] ?? { selectedLabels: [], customText: '' };
+      if (prev.selectedLabels.length === 0 && !value) {
+        if (!(key in map)) return map;
+        const copy = { ...map };
+        delete copy[key];
+        return copy;
+      }
+      return {
+        ...map,
+        [key]: { ...prev, customText: value },
+      };
+    });
+  }
+
+  clearQuestionDraftsForLayer(layerId: string): void {
+    const prefix = `${layerId}:`;
+    this.questionDrafts.update((map) => {
+      let changed = false;
+      const next: Record<string, QuestionDraft> = {};
+      for (const [key, val] of Object.entries(map)) {
+        if (key.startsWith(prefix)) {
+          changed = true;
+        } else {
+          next[key] = val;
+        }
+      }
+      return changed ? next : map;
+    });
+  }
+
+  selectAllRecommended(): void {
+    this.questionDrafts.update((map) => {
+      const next: Record<string, QuestionDraft> = { ...map };
+      for (const session of this.sessionsWithPendingQuestions()) {
+        for (const q of this.pendingQuestionsFor(session)) {
+          const recommended = q.options.filter((opt) => Boolean(opt.recommended));
+          if (recommended.length === 0) continue;
+          const key = this.questionDraftKey(session.layerId, q.id);
+          const prev = next[key] ?? { selectedLabels: [], customText: '' };
+          const labels = q.multiSelect
+            ? recommended.map((o) => o.label)
+            : [recommended[0].label];
+          next[key] = { ...prev, selectedLabels: labels };
+        }
+      }
+      return next;
+    });
+  }
+
+  answeredCountForLayer(session: RepoChatSession): number {
+    return this.buildLayerAnswers(session).length;
+  }
+
+  isAnsweringLayer(layerId: string): boolean {
+    return Boolean(this.answeringLayers()[layerId]);
+  }
+
+  canSubmitLayerAnswers(session: RepoChatSession): boolean {
+    return (
+      session.status !== 'RUNNING' &&
+      !this.isAnsweringLayer(session.layerId) &&
+      !this.submittingBatchAnswers() &&
+      Boolean(this.state.selectedWorkspaceIdResolved()) &&
+      this.buildLayerAnswers(session).length > 0
+    );
+  }
+
+  onQuestionCustomEnter(event: Event, session: RepoChatSession): void {
+    const kb = event as KeyboardEvent;
+    if (kb.isComposing || kb.shiftKey) return;
+    event.preventDefault();
+    if (this.canSubmitLayerAnswers(session)) {
+      void this.submitLayerAnswers(session);
+    }
+  }
+
+  async submitLayerAnswers(session: RepoChatSession): Promise<void> {
+    const wsId = this.state.selectedWorkspaceIdResolved();
+    const answers = this.buildLayerAnswers(session);
+    if (
+      !wsId ||
+      answers.length === 0 ||
+      session.status === 'RUNNING' ||
+      this.isAnsweringLayer(session.layerId) ||
+      this.submittingBatchAnswers()
+    ) {
+      return;
+    }
+
+    this.setLayerFlag(this.answeringLayers, session.layerId, true);
+    try {
+      const body: {
+        answers: RepoChatQuestionAnswer[];
+        provider?: string;
+        model?: string;
+      } = { answers };
+      const provider = this.selectedProvider().trim();
+      const model = this.selectedModel().trim();
+      if (provider) body.provider = provider;
+      if (model) body.model = model;
+
+      const res = await this.api.answerRepoChatQuestions(wsId, session.layerId, body);
+      this.clearQuestionDraftsForLayer(session.layerId);
+      if (res.session) {
+        this.upsertSession(res.session, false);
+      }
+      this.pinnedBottom.set(session.layerId, true);
+      this.setScrolledUp(session.layerId, false);
+      this.scrollLayerToBottomSoon(session.layerId, true);
+      this.toast.success(
+        answers.length === 1
+          ? `Antwort an „${session.repoName}“ gesendet`
+          : `${answers.length} Antworten an „${session.repoName}“ gesendet`,
+      );
+    } catch (err: unknown) {
+      this.toast.error(
+        extractError(err, `Antworten an „${session.repoName}“ konnten nicht gesendet werden`),
+      );
+    } finally {
+      this.setLayerFlag(this.answeringLayers, session.layerId, false);
+    }
+  }
+
+  async submitBatchAnswers(): Promise<void> {
+    const wsId = this.state.selectedWorkspaceIdResolved();
+    const prepared = this.preparedBatchItems();
+    if (!wsId || prepared.length === 0 || this.submittingBatchAnswers()) return;
+
+    this.submittingBatchAnswers.set(true);
+    try {
+      const body: {
+        items: Array<{ layerId: string; answers: RepoChatQuestionAnswer[] }>;
+        provider?: string;
+        model?: string;
+      } = {
+        items: prepared.map((item) => ({
+          layerId: item.layerId,
+          answers: item.answers,
+        })),
+      };
+      const provider = this.selectedProvider().trim();
+      const model = this.selectedModel().trim();
+      if (provider) body.provider = provider;
+      if (model) body.model = model;
+
+      const res = await this.api.answerRepoChatQuestionsBatch(wsId, body);
+      const startedLayers =
+        Array.isArray(res.startedLayers) && res.startedLayers.length > 0
+          ? res.startedLayers
+          : prepared.map((item) => item.layerId);
+
+      for (const layerId of startedLayers) {
+        this.clearQuestionDraftsForLayer(layerId);
+        this.pinnedBottom.set(layerId, true);
+        this.setScrolledUp(layerId, false);
+        this.scrollLayerToBottomSoon(layerId, true);
+      }
+
+      if (Array.isArray(res.sessions) && res.sessions.length > 0) {
+        this.upsertSessions(res.sessions, false);
+      }
+
+      const count = startedLayers.length;
+      this.toast.success(
+        count === 1
+          ? 'Antworten an 1 Repo gesendet'
+          : `Antworten an ${count} Repos gesendet`,
+      );
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, 'Antworten konnten nicht gesendet werden'));
+    } finally {
+      this.submittingBatchAnswers.set(false);
+    }
+  }
+
+  truncateText(value: string, maxLen: number): string {
+    const clean = (value || '').trim();
+    if (clean.length <= maxLen) return clean;
+    return `${clean.slice(0, Math.max(1, maxLen - 1))}…`;
+  }
+
   async refresh(): Promise<void> {
     const wsId = this.state.selectedWorkspaceIdResolved();
     if (!wsId) return;
@@ -1643,6 +2653,7 @@ export class RepoChatsComponent {
 
       const started = res.startedLayers?.length ?? layerIds.length;
       for (const id of layerIds) {
+        this.clearQuestionDraftsForLayer(id);
         this.pinnedBottom.set(id, true);
         this.setScrolledUp(id, false);
         this.scrollLayerToBottomSoon(id, true);
@@ -1699,6 +2710,7 @@ export class RepoChatsComponent {
       const payload = this.buildSendPayload(message, [session.layerId]);
       const res = await this.api.sendRepoChatMessage(wsId, payload);
       this.setDirectDraft(session.layerId, '');
+      this.clearQuestionDraftsForLayer(session.layerId);
       if (Array.isArray(res.sessions) && res.sessions.length > 0) {
         this.mergeServerSessions(res.sessions);
       }
@@ -1783,6 +2795,7 @@ export class RepoChatsComponent {
       if (res.session) {
         this.upsertSession(res.session);
       }
+      this.clearQuestionDraftsForLayer(session.layerId);
       this.dismissCardFallback(session.layerId);
       this.toast.success(`Neuer Chat für „${session.repoName}“ gestartet`);
     } catch (err: unknown) {
@@ -2086,10 +3099,36 @@ export class RepoChatsComponent {
     const layerId =
       (typeof data['layerId'] === 'string' ? data['layerId'] : '') || sessionObj?.layerId || '';
 
-    if (kind === 'start' || kind === 'done' || kind === 'error' || kind === 'reset' || kind === 'stop') {
+    if (kind === 'questions') {
       if (sessionObj && sessionObj.layerId) {
-        this.upsertSession(this.normalizeSession(sessionObj), kind !== 'start');
-        this.scrollLayerToBottomSoon(sessionObj.layerId);
+        this.upsertSession(this.normalizeSession(sessionObj), true);
+        this.scrollLayerToBottomSoon(sessionObj.layerId, true);
+        return;
+      }
+      const rawQuestions = data['questions'] as RepoChatQuestion[] | undefined;
+      if (layerId && Array.isArray(rawQuestions)) {
+        const normalizedQuestions = this.normalizeQuestions(rawQuestions);
+        this.sessions.update((list) =>
+          list.map((s) =>
+            s.layerId === layerId ? { ...s, pendingQuestions: normalizedQuestions } : s,
+          ),
+        );
+        this.scrollLayerToBottomSoon(layerId, true);
+        return;
+      }
+      void this.loadSessions(wsId, false);
+      return;
+    }
+
+    if (kind === 'start' || kind === 'done' || kind === 'error' || kind === 'reset' || kind === 'stop') {
+      if (kind === 'reset' && layerId) {
+        this.clearQuestionDraftsForLayer(layerId);
+      }
+      if (sessionObj && sessionObj.layerId) {
+        const normalized = this.normalizeSession(sessionObj);
+        this.upsertSession(normalized, kind !== 'start');
+        const hasNewQuestions = kind === 'done' && this.pendingQuestionsFor(normalized).length > 0;
+        this.scrollLayerToBottomSoon(sessionObj.layerId, hasNewQuestions);
         return;
       }
       if (kind === 'done' || kind === 'error' || kind === 'reset') {
@@ -2290,6 +3329,23 @@ export class RepoChatsComponent {
     });
   }
 
+  private upsertSessions(incoming: RepoChatSession[], authoritative = false): void {
+    const normalizedList = incoming.map((s) => this.normalizeSession(s));
+    const incomingByLayer = new Map(normalizedList.map((s) => [s.layerId, s]));
+    this.sessions.update((current) => {
+      const next = current.map((cur) => {
+        const inc = incomingByLayer.get(cur.layerId);
+        if (!inc) return cur;
+        incomingByLayer.delete(cur.layerId);
+        return authoritative ? inc : this.mergeSingleSession(cur, inc);
+      });
+      for (const extra of incomingByLayer.values()) {
+        next.push(extra);
+      }
+      return next;
+    });
+  }
+
   private mergeServerSessions(incoming: RepoChatSession[]): void {
     const normalizedList = incoming.map((s) => this.normalizeSession(s));
     this.sessions.update((current) => {
@@ -2352,11 +3408,54 @@ export class RepoChatsComponent {
   }
 
   private normalizeSession(s: RepoChatSession): RepoChatSession {
+    const rawMessages = Array.isArray(s.messages) ? s.messages : [];
+    const messages = rawMessages.map((msg) =>
+      Array.isArray(msg.questions)
+        ? { ...msg, questions: this.normalizeQuestions(msg.questions) }
+        : msg,
+    );
     return {
       ...s,
-      messages: Array.isArray(s.messages) ? s.messages : [],
+      messages,
+      pendingQuestions: this.normalizeQuestions(s.pendingQuestions),
       resumeCommand: s.resumeCommand ?? '',
     };
+  }
+
+  private normalizeQuestions(list?: RepoChatQuestion[] | null): RepoChatQuestion[] {
+    if (!Array.isArray(list)) return [];
+    return list.map((q, idx) => ({
+      ...q,
+      id: q.id?.trim() || `q-${idx}`,
+      options: Array.isArray(q.options)
+        ? q.options.map((opt, optIdx) => ({
+            ...opt,
+            id: opt.id?.trim() || `opt-${idx}-${optIdx}`,
+          }))
+        : [],
+    }));
+  }
+
+  private questionDraftKey(layerId: string, questionId: string): string {
+    return `${layerId}:${questionId}`;
+  }
+
+  private buildLayerAnswers(session: RepoChatSession): RepoChatQuestionAnswer[] {
+    const out: RepoChatQuestionAnswer[] = [];
+    for (const q of this.pendingQuestionsFor(session)) {
+      const draft = this.getQuestionDraft(session.layerId, q.id);
+      const selectedLabels = draft.selectedLabels.map((l) => l.trim()).filter(Boolean);
+      const customText = draft.customText.trim();
+      if (selectedLabels.length === 0 && !customText) continue;
+      const answer: RepoChatQuestionAnswer = {
+        questionId: q.id,
+        question: q.question,
+      };
+      if (selectedLabels.length > 0) answer.selectedLabels = selectedLabels;
+      if (customText) answer.customText = customText;
+      out.push(answer);
+    }
+    return out;
   }
 
   private buildSendPayload(

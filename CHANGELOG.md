@@ -6,6 +6,18 @@ Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 
 ---
 
+## [v1.17.0] - 2026-12-03
+
+### Neue Funktion: Automatische Fragen- & Antwort-Extraktion in Repo-Chats (`/chats`)
+- **Strukturierte CLI-Tool- & Markdown-Extraktion (0 LLM-Calls, Deutsch & Englisch)**:
+  - **Tool-Calls (`internal/providers/adapters.go`)**: Extrahiert strukturierte Rückfragen & Auswahloptionen direkt aus `AskUserQuestion` (Claude Code), `ask_question` (Antigravity CLI) sowie `ask_user` / `request_user_input` (Codex / Gemini) inkl. `header`, `multiSelect` und Option-Beschreibungen.
+  - **Deterministischer Markdown-Extraktor (`internal/repochats/questions.go`)**: Erkennt offene Rückfragen in normalen KI-Antworten zuverlässig (Codeblöcke, URLs, SQL-`?` und Ternary-Operatoren werden sauber ignoriert) inkl. nummerierter (`1.`), buchstabierter (`A)`), Bullet- (`-`), Inline- (`(JWT / Session-Cookie)`) Optionen, `(Empfohlen)`/`(Recommended)`-Kennzeichnung, Mehrfachauswahl-Hinweisen sowie Ja/Nein-Entscheidungsfragen.
+- **Interaktive Fragen- & Antworten-UI (`/chats`, Sidebar & Attention-Bar)**:
+  - **Gebündeltes „Offene Rückfragen aus deinen Repos“-Panel** direkt oben auf `/chats`: Zeigt alle offenen Rückfragen über sämtliche Repos hinweg auf einen Blick mit klickbaren Antwort-Karten, **`Empfohlene wählen`**-Schnellauswahl, Freitext-Antwort (`Enter` sendet sofort) und **Batch-Absenden** (`POST /api/workspaces/{id}/repo-chats/answer-batch`) über mehrere Repos gleichzeitig.
+  - **Inline-Rückfragen direkt in jedem Repo-Chat** (synchronisiert mit dem oberen Panel) inkl. persistenter Historie (`Beantwortet · …`), Live-EventBus-Updates (`kind: "questions"`) sowie globalem Zähler in Sidebar & Attention-Bar, sobald ein Repo auf deine Antwort wartet.
+
+---
+
 ## [v1.16.0] - 2026-12-03
 
 ### Neue Funktion: Persistente Multi-Repo-Chats (`/chats`) & 1-Klick „Im Terminal fortsetzen“

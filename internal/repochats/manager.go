@@ -141,6 +141,14 @@ type pendingLaunch struct {
 	startSnapshot   Session
 }
 
+type layerSendInput struct {
+	layerID           string
+	message           string
+	answeredByID      map[string]string
+	answeredByNorm    map[string]string
+	defaultAnswerText string
+}
+
 // SendMessage sends a natural user message to one or more repository chat sessions in
 // parallel, persisting immediately, streaming live EventBus updates, and returning the
 // updated workspace session snapshots alongside the list of started layer IDs.
@@ -163,6 +171,210 @@ func (m *Manager) SendMessage(ws config.Workspace, req SendRequest) ([]Session, 
 		return nil, nil, err
 	}
 
+	inputs := make([]layerSendInput, 0, len(targets))
+	for _, lid := range targets {
+		inputs = append(inputs, layerSendInput{
+			layerID:           lid,
+			message:           msgText,
+			defaultAnswerText: msgText,
+		})
+	}
+	return m.prepareAndLaunchLocked(ws, ordered, inputs, req.Provider, req.Model, req.Effort, req.ResetSession)
+}
+
+// AnswerQuestions formats structured answers (or a RawMessage override) for a single repo chat
+// layer, marks matching historical questions as answered, clears PendingQuestions, and sends
+// the answer into the session (resuming the native CLI session when available).
+func (m *Manager) AnswerQuestions(ws config.Workspace, layerID string, req AnswerRequest) (Session, error) {
+	if m.registry == nil {
+		return Session{}, errors.New("Provider-Registry ist nicht initialisiert")
+	}
+
+	m.mu.Lock()
+	ordered := m.ensureWorkspaceChatsLocked(ws)
+	lid := strings.TrimSpace(layerID)
+	if lid == "" && len(ws.Layers) == 0 {
+		lid = defaultSingleLayerID
+	}
+	sess, ok := m.sessions[ws.ID][lid]
+	if !ok || sess == nil {
+		m.mu.Unlock()
+		return Session{}, fmt.Errorf("unbekannter Repo-Chat-Layer: %s", lid)
+	}
+
+	formatted := FormatAnswersMessage(sess.PendingQuestions, req)
+	if strings.TrimSpace(formatted) == "" {
+		m.mu.Unlock()
+		return Session{}, errors.New("Antwort darf nicht leer sein")
+	}
+
+	input := buildLayerSendInput(lid, formatted, req)
+	snaps, _, err := m.prepareAndLaunchLocked(ws, ordered, []layerSendInput{input}, req.Provider, req.Model, req.Effort, false)
+	if err != nil {
+		return Session{}, err
+	}
+	for _, s := range snaps {
+		if s.LayerID == lid {
+			return s, nil
+		}
+	}
+	return Session{}, fmt.Errorf("unbekannter Repo-Chat-Layer: %s", lid)
+}
+
+// AnswerBatch answers pending questions across multiple repo chat layers in parallel,
+// sending each layer its own formatted answer message and returning all workspace session
+// snapshots alongside the list of started layer IDs.
+func (m *Manager) AnswerBatch(ws config.Workspace, req BatchAnswerRequest) ([]Session, []string, error) {
+	if m.registry == nil {
+		return nil, nil, errors.New("Provider-Registry ist nicht initialisiert")
+	}
+	if len(req.Items) == 0 {
+		return nil, nil, errors.New("keine Antworten angegeben")
+	}
+
+	m.mu.Lock()
+	ordered := m.ensureWorkspaceChatsLocked(ws)
+	wsMap := m.sessions[ws.ID]
+
+	inputs := make([]layerSendInput, 0, len(req.Items))
+	seen := make(map[string]bool, len(req.Items))
+
+	for _, item := range req.Items {
+		lid := strings.TrimSpace(item.LayerID)
+		if lid == "" && len(ws.Layers) == 0 {
+			lid = defaultSingleLayerID
+		}
+		if lid == "" {
+			m.mu.Unlock()
+			return nil, nil, errors.New("layerId darf nicht leer sein")
+		}
+		if seen[lid] {
+			continue
+		}
+		sess, ok := wsMap[lid]
+		if !ok || sess == nil {
+			m.mu.Unlock()
+			return nil, nil, fmt.Errorf("unbekannter Repo-Chat-Layer: %s", lid)
+		}
+
+		subReq := AnswerRequest{
+			Answers:    item.Answers,
+			RawMessage: item.RawMessage,
+		}
+		formatted := FormatAnswersMessage(sess.PendingQuestions, subReq)
+		if strings.TrimSpace(formatted) == "" {
+			continue
+		}
+		seen[lid] = true
+		inputs = append(inputs, buildLayerSendInput(lid, formatted, subReq))
+	}
+
+	if len(inputs) == 0 {
+		m.mu.Unlock()
+		return nil, nil, errors.New("keine gültigen Antworten angegeben")
+	}
+
+	return m.prepareAndLaunchLocked(ws, ordered, inputs, req.Provider, req.Model, req.Effort, false)
+}
+
+func buildLayerSendInput(layerID, formatted string, req AnswerRequest) layerSendInput {
+	in := layerSendInput{
+		layerID:           layerID,
+		message:           formatted,
+		defaultAnswerText: formatted,
+	}
+	if strings.TrimSpace(req.RawMessage) != "" || len(req.Answers) == 0 {
+		return in
+	}
+	byID := make(map[string]string, len(req.Answers))
+	byNorm := make(map[string]string, len(req.Answers))
+	for _, ans := range req.Answers {
+		ansText := combineAnswerInputText(ans)
+		if ansText == "" {
+			continue
+		}
+		if qid := strings.TrimSpace(ans.QuestionID); qid != "" {
+			byID[qid] = ansText
+		}
+		if norm := normalizeQuestionKey(ans.Question); norm != "" {
+			byNorm[norm] = ansText
+		}
+	}
+	if len(byID) > 0 || len(byNorm) > 0 {
+		in.answeredByID = byID
+		in.answeredByNorm = byNorm
+	}
+	return in
+}
+
+func markQuestionsAnsweredOnSession(sess *Session, in layerSendInput) {
+	if sess == nil {
+		return
+	}
+	hasPending := len(sess.PendingQuestions) > 0
+	hasExplicit := len(in.answeredByID) > 0 || len(in.answeredByNorm) > 0
+	if !hasPending && !hasExplicit {
+		return
+	}
+
+	pendingIDs := make(map[string]bool, len(sess.PendingQuestions))
+	pendingNorms := make(map[string]bool, len(sess.PendingQuestions))
+	for _, pq := range sess.PendingQuestions {
+		if id := strings.TrimSpace(pq.ID); id != "" {
+			pendingIDs[id] = true
+		}
+		if norm := normalizeQuestionKey(pq.Question); norm != "" {
+			pendingNorms[norm] = true
+		}
+	}
+
+	for i := len(sess.Messages) - 1; i >= 0; i-- {
+		if sess.Messages[i].Role != "assistant" || len(sess.Messages[i].Questions) == 0 {
+			continue
+		}
+		for qi := range sess.Messages[i].Questions {
+			q := &sess.Messages[i].Questions[qi]
+			qID := strings.TrimSpace(q.ID)
+			qNorm := normalizeQuestionKey(q.Question)
+
+			if hasExplicit {
+				if ansText, ok := in.answeredByID[qID]; ok {
+					q.Answered = true
+					if strings.TrimSpace(ansText) != "" {
+						q.AnswerText = ansText
+					}
+					continue
+				}
+				if ansText, ok := in.answeredByNorm[qNorm]; ok {
+					q.Answered = true
+					if strings.TrimSpace(ansText) != "" {
+						q.AnswerText = ansText
+					}
+					continue
+				}
+			} else if pendingIDs[qID] || pendingNorms[qNorm] || !q.Answered {
+				q.Answered = true
+				if strings.TrimSpace(q.AnswerText) == "" {
+					q.AnswerText = in.defaultAnswerText
+				}
+			}
+		}
+		break
+	}
+
+	sess.PendingQuestions = nil
+}
+
+// prepareAndLaunchLocked validates and starts turns for inputs while m.mu is held,
+// releasing m.mu before returning or publishing events.
+func (m *Manager) prepareAndLaunchLocked(
+	ws config.Workspace,
+	ordered []string,
+	inputs []layerSendInput,
+	rawProvider, rawModel, rawEffort string,
+	resetSession bool,
+) ([]Session, []string, error) {
+	wsMap := m.sessions[ws.ID]
 	layerCfgByID := make(map[string]config.LayerConfig, len(ws.Layers))
 	for _, l := range ws.Layers {
 		layerCfgByID[strings.TrimSpace(l.ID)] = l
@@ -172,22 +384,31 @@ func (m *Manager) SendMessage(ws config.Workspace, req SendRequest) ([]Session, 
 	var budgetBlocked []string
 	var launches []pendingLaunch
 
-	reqProvider := strings.TrimSpace(req.Provider)
-	reqModel := strings.TrimSpace(req.Model)
-	reqEffort := strings.TrimSpace(req.Effort)
+	reqProvider := strings.TrimSpace(rawProvider)
+	reqModel := strings.TrimSpace(rawModel)
+	reqEffort := strings.TrimSpace(rawEffort)
 	now := time.Now().UTC()
 
-	for _, lid := range targets {
-		sess := wsMap[lid]
+	type resolvedTarget struct {
+		in          layerSendInput
+		sess        *Session
+		effProvider string
+		effModel    string
+		effEffort   string
+	}
+	ready := make([]resolvedTarget, 0, len(inputs))
+
+	for _, in := range inputs {
+		sess := wsMap[in.layerID]
 		if sess == nil {
 			continue
 		}
 		if sess.Status == StatusRunning {
-			skippedRunning = append(skippedRunning, lid)
+			skippedRunning = append(skippedRunning, in.layerID)
 			continue
 		}
 
-		layerCfg, hasLayerCfg := layerCfgByID[lid]
+		layerCfg, hasLayerCfg := layerCfgByID[in.layerID]
 		effProvider, effModel, effEffort := resolveEffectiveAgentConfig(sess, layerCfg, hasLayerCfg, ws.DefaultProvider, reqProvider, reqModel, reqEffort)
 
 		if _, ok := m.registry.Get(effProvider); !ok {
@@ -201,27 +422,44 @@ func (m *Manager) SendMessage(ws config.Workspace, req SendRequest) ([]Session, 
 				if reason == "" {
 					reason = fmt.Sprintf("Budget-Limit für Provider %s erreicht", effProvider)
 				}
-				budgetBlocked = append(budgetBlocked, fmt.Sprintf("%s: %s", lid, reason))
+				budgetBlocked = append(budgetBlocked, fmt.Sprintf("%s: %s", in.layerID, reason))
 				continue
 			}
 		}
 
-		if req.ResetSession {
+		ready = append(ready, resolvedTarget{
+			in:          in,
+			sess:        sess,
+			effProvider: effProvider,
+			effModel:    effModel,
+			effEffort:   effEffort,
+		})
+	}
+
+	for _, rt := range ready {
+		sess := rt.sess
+		lid := rt.in.layerID
+		msgText := rt.in.message
+
+		if resetSession {
 			sess.Messages = []Message{}
+			sess.PendingQuestions = nil
 			sess.ProviderSessionID = ""
 			sess.LastError = ""
 			sess.TotalTokens = 0
 			sess.TotalCostUSD = 0
+		} else {
+			markQuestionsAnsweredOnSession(sess, rt.in)
 		}
 
 		// Never reuse a native session ID from a different provider.
-		if sess.Provider != "" && !strings.EqualFold(sess.Provider, effProvider) {
+		if sess.Provider != "" && !strings.EqualFold(sess.Provider, rt.effProvider) {
 			sess.ProviderSessionID = ""
 		}
 
-		sess.Provider = effProvider
-		sess.Model = effModel
-		sess.Effort = effEffort
+		sess.Provider = rt.effProvider
+		sess.Model = rt.effModel
+		sess.Effort = rt.effEffort
 
 		resumeID := strings.TrimSpace(sess.ProviderSessionID)
 		prompt := buildChatPrompt(msgText, resumeID, sess.Messages)
@@ -236,8 +474,8 @@ func (m *Manager) SendMessage(ws config.Workspace, req SendRequest) ([]Session, 
 			ID:        newID("msg"),
 			Role:      "assistant",
 			Content:   "",
-			Provider:  effProvider,
-			Model:     effModel,
+			Provider:  rt.effProvider,
+			Model:     rt.effModel,
 			CreatedAt: now,
 		}
 		sess.Messages = append(sess.Messages, userMsg, assistantMsg)
@@ -261,9 +499,9 @@ func (m *Manager) SendMessage(ws config.Workspace, req SendRequest) ([]Session, 
 			repoName:        sess.RepoName,
 			repoPath:        sess.RepoPath,
 			readOnly:        sess.ReadOnly,
-			providerID:      effProvider,
-			model:           effModel,
-			effort:          effEffort,
+			providerID:      rt.effProvider,
+			model:           rt.effModel,
+			effort:          rt.effEffort,
 			resumeSessionID: resumeID,
 			prompt:          prompt,
 			rawMessage:      msgText,
@@ -482,6 +720,7 @@ func (m *Manager) ResetChat(ws config.Workspace, layerID string) (Session, error
 	m.runSeq[runKey]++
 
 	sess.Messages = []Message{}
+	sess.PendingQuestions = nil
 	sess.ProviderSessionID = ""
 	sess.Status = StatusIdle
 	sess.ActiveMessageID = ""
@@ -580,6 +819,49 @@ func (m *Manager) executeTurn(launch pendingLaunch) {
 				}
 			}
 			m.mu.Unlock()
+		}
+
+		// Extract structured clarifying questions from native tool call data (e.g. AskUserQuestion / ask_question).
+		if toolQs := ExtractQuestionsFromToolData(line.Data); len(toolQs) > 0 {
+			m.mu.Lock()
+			var qSnap Session
+			var mergedQs []ChatQuestion
+			qChanged := false
+			if m.runSeq[runKey] == launch.gen {
+				if sess := m.sessions[launch.wsID][launch.layerID]; sess != nil {
+					if idx := findMessageIndex(sess.Messages, launch.assistantMsgID); idx >= 0 {
+						merged, changed := mergeQuestions(sess.Messages[idx].Questions, toolQs)
+						if changed {
+							sess.Messages[idx].Questions = merged
+							sess.PendingQuestions = collectUnansweredQuestions(merged)
+							sess.UpdatedAt = time.Now().UTC()
+							mergedQs = cloneQuestions(merged)
+							qSnap = cloneSession(sess)
+							qChanged = true
+						}
+					}
+				}
+			}
+			m.mu.Unlock()
+
+			if qChanged {
+				m.publish(bus.Event{
+					WorkspaceID: launch.wsID,
+					Provider:    launch.providerID,
+					AgentName:   "chat:" + launch.layerID,
+					Type:        bus.EventChat,
+					Message:     fmt.Sprintf("%d Rückfrage(n) erkannt", len(mergedQs)),
+					Data: map[string]any{
+						"repoChat":  true,
+						"layerId":   launch.layerID,
+						"sessionId": launch.sessionID,
+						"messageId": launch.assistantMsgID,
+						"kind":      "questions",
+						"questions": mergedQs,
+						"session":   qSnap,
+					},
+				})
+			}
 		}
 
 		// Track token & cost usage (reconciling per-turn/per-step deltas against aggregate totals).
@@ -916,6 +1198,13 @@ func (m *Manager) finishTurn(
 		}
 		if errText != "" {
 			sess.Messages[idx].Error = errText
+		} else {
+			if len(sess.Messages[idx].Questions) == 0 && strings.TrimSpace(sess.Messages[idx].Content) != "" {
+				if mdQs := ExtractQuestionsFromMarkdown(sess.Messages[idx].Content); len(mdQs) > 0 {
+					sess.Messages[idx].Questions = mdQs
+				}
+			}
+			sess.PendingQuestions = collectUnansweredQuestions(sess.Messages[idx].Questions)
 		}
 		finalContent = sess.Messages[idx].Content
 	}
@@ -951,6 +1240,9 @@ func (m *Manager) finishTurn(
 		"providerSessionId": snap.ProviderSessionID,
 		"resumeCommand":     snap.ResumeCommand,
 		"session":           snap,
+	}
+	if len(snap.PendingQuestions) > 0 {
+		data["questions"] = snap.PendingQuestions
 	}
 	if errText != "" {
 		data["error"] = errText
@@ -1177,6 +1469,14 @@ func (m *Manager) ensureLoadedLocked(workspaceID string) {
 		}
 		if s.Messages == nil {
 			s.Messages = []Message{}
+		}
+		for mi := range s.Messages {
+			if len(s.Messages[mi].Questions) > 0 {
+				s.Messages[mi].Questions = cloneQuestions(s.Messages[mi].Questions)
+			}
+		}
+		if len(s.PendingQuestions) > 0 {
+			s.PendingQuestions = cloneQuestions(s.PendingQuestions)
 		}
 		// Normalize stale RUNNING status left behind by a prior crash/restart.
 		if s.Status == StatusRunning || s.Status == "" {

@@ -2974,11 +2974,39 @@ export interface RepoChatToolCall {
   timestamp: string;
 }
 
+// --- v1.17.0: Interactive Repo-Chat Questions & Answers ---
+
+export interface RepoChatQuestionOption {
+  id: string;
+  label: string;
+  description?: string;
+  recommended?: boolean;
+}
+
+export interface RepoChatQuestion {
+  id: string;
+  header?: string;
+  question: string;
+  multiSelect?: boolean;
+  source: 'tool' | 'markdown' | string;
+  options: RepoChatQuestionOption[];
+  answered?: boolean;
+  answerText?: string;
+}
+
+export interface RepoChatQuestionAnswer {
+  questionId: string;
+  question?: string;
+  selectedLabels?: string[];
+  customText?: string;
+}
+
 export interface RepoChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
   toolCalls?: RepoChatToolCall[];
+  questions?: RepoChatQuestion[];
   provider?: string;
   model?: string;
   tokens?: number;
@@ -3004,6 +3032,7 @@ export interface RepoChatSession {
   activeMessageId?: string;
   lastError?: string;
   messages: RepoChatMessage[];
+  pendingQuestions?: RepoChatQuestion[];
   totalTokens?: number;
   totalCostUsd?: number;
   resumeCommand: string;

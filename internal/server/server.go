@@ -274,8 +274,10 @@ func (s *Server) registerRoutes() {
 	// Persistent Multi-Repo Chats & 1-Click Local Terminal Continue
 	api.HandleFunc("GET /api/workspaces/{id}/repo-chats", s.handleListRepoChats)
 	api.HandleFunc("POST /api/workspaces/{id}/repo-chats/send", s.handleSendRepoChatMessage)
+	api.HandleFunc("POST /api/workspaces/{id}/repo-chats/answer-batch", s.handleAnswerRepoChatQuestionsBatch)
 	api.HandleFunc("POST /api/workspaces/{id}/repo-chats/stop-all", s.handleStopAllRepoChats)
 	api.HandleFunc("POST /api/workspaces/{id}/repo-chats/open-terminals", s.handleOpenRepoChatTerminals)
+	api.HandleFunc("POST /api/workspaces/{id}/repo-chats/{layerId}/answer", s.handleAnswerRepoChatQuestions)
 	api.HandleFunc("POST /api/workspaces/{id}/repo-chats/{layerId}/stop", s.handleStopRepoChat)
 	api.HandleFunc("POST /api/workspaces/{id}/repo-chats/{layerId}/reset", s.handleResetRepoChat)
 	api.HandleFunc("POST /api/workspaces/{id}/repo-chats/{layerId}/open-terminal", s.handleOpenRepoChatTerminal)

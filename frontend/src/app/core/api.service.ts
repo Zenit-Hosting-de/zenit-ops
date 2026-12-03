@@ -109,6 +109,7 @@ import {
   QualityReport,
   ReleasePlan,
   RepoAuditResult,
+  RepoChatQuestionAnswer,
   RepoChatSession,
   RepoChatTerminalResult,
   RepoOptimizeResult,
@@ -2250,6 +2251,48 @@ export class ApiService {
     return firstValueFrom(
       this.http.post<{ results: RepoChatTerminalResult[]; launchedCount: number }>(
         `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats/open-terminals`,
+        body,
+      ),
+    );
+  }
+
+  // --- v1.17.0: Interactive Repo-Chat Questions & Answers ---
+
+  answerRepoChatQuestions(
+    wsId: string,
+    layerId: string,
+    body: {
+      answers: RepoChatQuestionAnswer[];
+      rawMessage?: string;
+      provider?: string;
+      model?: string;
+      effort?: string;
+    },
+  ): Promise<{ session: RepoChatSession }> {
+    return firstValueFrom(
+      this.http.post<{ session: RepoChatSession }>(
+        `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats/${encodeURIComponent(layerId)}/answer`,
+        body,
+      ),
+    );
+  }
+
+  answerRepoChatQuestionsBatch(
+    wsId: string,
+    body: {
+      items: Array<{
+        layerId: string;
+        answers: RepoChatQuestionAnswer[];
+        rawMessage?: string;
+      }>;
+      provider?: string;
+      model?: string;
+      effort?: string;
+    },
+  ): Promise<{ sessions: RepoChatSession[]; startedLayers: string[] }> {
+    return firstValueFrom(
+      this.http.post<{ sessions: RepoChatSession[]; startedLayers: string[] }>(
+        `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats/answer-batch`,
         body,
       ),
     );
