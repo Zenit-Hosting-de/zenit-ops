@@ -417,9 +417,13 @@ func TestDXStoreCRUDTemplatesFavoritesRecentsAndJobRerun(t *testing.T) {
 		t.Fatalf("expected rerun to preserve original Context options, got %+v", rerunResp.Job.Context)
 	}
 
-	// Wait briefly for job worker goroutine to complete so TempDir cleanup is clean
+	// Wait for job worker goroutine to finish BOTH execution AND history persistence
+	// so t.TempDir() cleanup never races with <dataDir>/jobs/<wsId>.json writes.
 	deadline := time.Now().Add(4 * time.Second)
-	for time.Now().Before(deadline) && ranCount.Load() == 0 {
+	for time.Now().Before(deadline) {
+		if ranCount.Load() > 0 && env.srv.deps.Runner.State(ws.ID).Status == runner.StatusIdle {
+			break
+		}
 		time.Sleep(15 * time.Millisecond)
 	}
 	if ranCount.Load() == 0 {
