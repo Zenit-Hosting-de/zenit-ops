@@ -2416,11 +2416,20 @@ export class PipelinesComponent implements OnDestroy {
     effect(() => {
       const wsId = this.state.selectedWorkspaceIdResolved();
       const run = this.activeRun();
-      const runKey = wsId && run ? `${wsId}:${run.id}` : '';
+      const layerSig = run
+        ? Object.entries(run.layers ?? {})
+            .map(([id, le]) => `${id}:${le.status}:${le.hookStatus ?? ''}:${le.finishedAt ?? ''}`)
+            .sort()
+            .join(',')
+        : '';
+      const runKey = wsId && run ? `${wsId}:${run.id}:${run.status}:${layerSig}` : '';
       if (runKey === this.lastLiveRunKey) return;
+      const isStatusTransition =
+        Boolean(wsId && run) &&
+        this.lastLiveRunKey.startsWith(`${wsId}:${run!.id}:`);
       this.lastLiveRunKey = runKey;
       if (wsId && run) {
-        void this.loadLiveSnapshot(wsId, run.id, false);
+        void this.loadLiveSnapshot(wsId, run.id, false, isStatusTransition);
       } else {
         this.liveSnapshot.set(null);
       }
@@ -2478,9 +2487,14 @@ export class PipelinesComponent implements OnDestroy {
     }
   }
 
-  async loadLiveSnapshot(workspaceId: string, runId: string, showSpinner = false): Promise<void> {
+  async loadLiveSnapshot(
+    workspaceId: string,
+    runId: string,
+    showSpinner = false,
+    force = false,
+  ): Promise<void> {
     if (!workspaceId || !runId) return;
-    if (!showSpinner && this.livePollInFlight) return;
+    if (!showSpinner && !force && this.livePollInFlight) return;
     const seq = ++this.liveSnapshotSeq;
     this.livePollInFlight = true;
     if (showSpinner) this.loadingLive.set(true);

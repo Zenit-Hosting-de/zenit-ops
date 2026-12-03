@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -74,6 +75,19 @@ func shouldUseStdinPrompt(req RunRequest) bool {
 		return false
 	}
 	return req.PromptViaStdin || len(req.Prompt) > LargePromptArgvThreshold
+}
+
+// antigravityArgvLimit returns the safe argv byte limit for `agy -p <prompt>`.
+// Unlike Claude Code (where `claude -p` reads stdin when no positional prompt is
+// given), Antigravity CLI's `-p` consumes the next argument as the literal prompt
+// string and ignores stdin. Keeping normal pipeline prompts (typically 6–40 KiB)
+// on `-p` works reliably across all `agy` versions on Unix (MAX_ARG_STRLEN = 128 KiB),
+// while larger prompts or explicit PromptViaStdin fall back to stdin without `-p`.
+func antigravityArgvLimit() int {
+	if runtime.GOOS == "windows" {
+		return 16 * 1024
+	}
+	return 64 * 1024
 }
 
 // UsageHint carries structured token/cost metrics parsed directly from a CLI stream line.

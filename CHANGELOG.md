@@ -6,6 +6,18 @@ Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 
 ---
 
+## [v1.15.1] - 2026-12-03
+
+### Kritische Bugfixes (Prompt-Übergabe & Live-Status)
+- **Claude Code & Antigravity CLI Prompt-Übergabe repariert (`internal/providers/adapters.go`, `provider.go`)**:
+  - Behob den kritischen Regressions-Bug seit `v1.14.0`, bei dem Prompts > 6 KB (u. a. alle Pipeline-Prompts mit Kontext) per `claude -p -` bzw. `agy -p -` aufgerufen wurden — beide CLIs interpretieren `-` nach `-p` als **wörtlichen 1-Zeichen-Prompt `"-"`** statt Stdin (*„Hi! It looks like your message only contained `-`“*).
+  - **Claude Code (`claude`)**: Nutzt bei Stdin-Übergabe sowie bei Prompts mit führendem `-` jetzt korrekt `claude -p --output-format stream-json --verbose …` **ohne** `-`-Argument und übergibt den vollständigen Prompt sauber über `stdin`.
+  - **Antigravity CLI (`agy`)**: Übergibt normale & Pipeline-Prompts bis 64 KiB (Unix) / 16 KiB (Windows) direkt per `-p <prompt>` (bzw. `--prompt=<prompt>` bei führendem `-`) und lässt `-p` bei noch größeren Stdin-Prompts vollständig weg — niemals `-p -`.
+- **Live-Worktree-Status nach Pipeline-Abschluss (`/pipelines`)**:
+  - `Worktree-Status & Dateien (Live)` aktualisiert sich jetzt sofort bei jedem Status- oder Layer-Übergang (z. B. `RUNNING` → `DONE` / `FAILED` / `AWAITING_APPROVAL`), sodass abgeschlossene Ebenen rechts nicht mehr auf `RUNNING` stehen bleiben.
+
+---
+
 ## [v1.15.0] - 2026-12-03
 
 ### Globale UI-Shell, Quick-Launcher & Tastatur-Ergonomie

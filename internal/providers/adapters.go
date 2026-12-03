@@ -51,12 +51,18 @@ func (a *AntigravityAdapter) Discover(ctx context.Context) ProviderStatus {
 }
 
 func (a *AntigravityAdapter) BuildCommand(ctx context.Context, req RunRequest) (*exec.Cmd, error) {
-	useStdin := shouldUseStdinPrompt(req)
-	promptArg := req.Prompt
-	if useStdin {
-		promptArg = "-"
+	useStdin := req.Prompt != "" && (req.PromptViaStdin || len(req.Prompt) > antigravityArgvLimit())
+	var args []string
+	if !useStdin {
+		// NEVER pass `-p -`: agy treats `-` as the literal prompt string and ignores stdin.
+		// If the prompt starts with `-`, use `--prompt=<value>` so CLI flag parsing cannot
+		// confuse a leading dash (e.g. YAML frontmatter `---`) with another option flag.
+		if strings.HasPrefix(req.Prompt, "-") {
+			args = append(args, "--prompt="+req.Prompt)
+		} else {
+			args = append(args, "-p", req.Prompt)
+		}
 	}
-	args := []string{"-p", promptArg}
 	model := strings.TrimSpace(req.Model)
 	if model != "" {
 		args = append(args, "--model", model)
@@ -67,6 +73,7 @@ func (a *AntigravityAdapter) BuildCommand(ctx context.Context, req RunRequest) (
 	args = append(args, req.ExtraArgs...)
 	cmd := exec.CommandContext(ctx, a.binary, args...)
 	if useStdin {
+		// Per Antigravity CLI headless docs: omit `-p` when piping the prompt on stdin.
 		cmd.Stdin = strings.NewReader(req.Prompt)
 	}
 	return cmd, nil
@@ -101,16 +108,19 @@ func (c *ClaudeCodeAdapter) Discover(ctx context.Context) ProviderStatus {
 }
 
 func (c *ClaudeCodeAdapter) BuildCommand(ctx context.Context, req RunRequest) (*exec.Cmd, error) {
-	useStdin := shouldUseStdinPrompt(req)
-	promptArg := req.Prompt
-	if useStdin {
-		promptArg = "-"
+	// Claude Code's `-p` (--print) is a boolean flag; passing `-p -` causes Claude Code
+	// to treat `-` as the literal 1-character prompt string instead of reading stdin!
+	// For large prompts, explicit stdin mode, or prompts starting with `-`, pass `-p`
+	// WITHOUT a positional prompt argument and pipe the full prompt over cmd.Stdin.
+	useStdin := shouldUseStdinPrompt(req) || strings.HasPrefix(strings.TrimSpace(req.Prompt), "-")
+	args := []string{"-p"}
+	if !useStdin {
+		args = append(args, req.Prompt)
 	}
-	args := []string{
-		"-p", promptArg,
+	args = append(args,
 		"--output-format", "stream-json",
 		"--verbose",
-	}
+	)
 	if req.ReadOnly {
 		args = append(args, "--permission-mode", "plan", "--disallowedTools", "Edit,Write,NotebookEdit,Bash")
 	} else {

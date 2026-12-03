@@ -648,20 +648,37 @@ func TestLargePromptDeliveredViaStdin(t *testing.T) {
 		return string(b)
 	}
 
-	// Claude Code: -p - + stdin
+	// Claude Code: `-p` WITHOUT positional `-` + stdin (passing `-p -` sends literal "-" as prompt!)
 	claude := NewClaudeCodeAdapter()
 	claudeCmd, err := claude.BuildCommand(context.Background(), RunRequest{Prompt: largePrompt})
 	if err != nil {
 		t.Fatalf("claude BuildCommand: %v", err)
 	}
-	if len(claudeCmd.Args) < 3 || claudeCmd.Args[1] != "-p" || claudeCmd.Args[2] != "-" {
-		t.Fatalf("expected claude -p - for large prompt, got %v", claudeCmd.Args)
+	if len(claudeCmd.Args) < 3 || claudeCmd.Args[1] != "-p" || claudeCmd.Args[2] != "--output-format" {
+		t.Fatalf("expected claude -p --output-format ... (without literal '-') for large prompt, got %v", claudeCmd.Args)
+	}
+	for _, a := range claudeCmd.Args {
+		if a == "-" {
+			t.Fatalf("claude argv MUST NEVER contain standalone '-' (interpreted as literal prompt): %v", claudeCmd.Args)
+		}
 	}
 	if strings.Contains(strings.Join(claudeCmd.Args, " "), largePrompt[:100]) {
 		t.Fatalf("large prompt must not appear in claude argv")
 	}
 	if got := readAllStdin(t, claudeCmd.Stdin); got != largePrompt {
 		t.Fatalf("claude stdin mismatch: len=%d want=%d", len(got), len(largePrompt))
+	}
+	// Leading-dash prompt for Claude Code must also be piped via stdin to avoid flag misparsing
+	dashPrompt := "---\ntitle: test\n---\nCheck login"
+	claudeDashCmd, err := claude.BuildCommand(context.Background(), RunRequest{Prompt: dashPrompt})
+	if err != nil {
+		t.Fatalf("claude dash BuildCommand: %v", err)
+	}
+	if len(claudeDashCmd.Args) < 3 || claudeDashCmd.Args[1] != "-p" || claudeDashCmd.Args[2] != "--output-format" {
+		t.Fatalf("expected leading-dash prompt to route via stdin for claude, got %v", claudeDashCmd.Args)
+	}
+	if got := readAllStdin(t, claudeDashCmd.Stdin); got != dashPrompt {
+		t.Fatalf("claude dash stdin mismatch: got %q want %q", got, dashPrompt)
 	}
 
 	// Codex: extraArgs before "-" + stdin
@@ -693,17 +710,35 @@ func TestLargePromptDeliveredViaStdin(t *testing.T) {
 		t.Fatalf("gemini stdin mismatch: len=%d want=%d", len(got), len(largePrompt))
 	}
 
-	// Antigravity: -p - + stdin
+	// Antigravity: typical pipeline prompt (~10 KB) stays on `-p <prompt>` (never `-p -`),
+	// while huge prompts (> antigravityArgvLimit) or explicit PromptViaStdin omit `-p` and pipe stdin.
 	agy := NewAntigravityAdapter()
-	agyCmd, err := agy.BuildCommand(context.Background(), RunRequest{Prompt: largePrompt})
+	agyPipelineCmd, err := agy.BuildCommand(context.Background(), RunRequest{Prompt: largePrompt, Model: "gemini-4-neon"})
 	if err != nil {
-		t.Fatalf("agy BuildCommand: %v", err)
+		t.Fatalf("agy pipeline BuildCommand: %v", err)
 	}
-	if len(agyCmd.Args) < 3 || agyCmd.Args[1] != "-p" || agyCmd.Args[2] != "-" {
-		t.Fatalf("expected agy -p - for large prompt, got %v", agyCmd.Args)
+	if len(agyPipelineCmd.Args) < 3 || agyPipelineCmd.Args[1] != "-p" || agyPipelineCmd.Args[2] != largePrompt {
+		t.Fatalf("expected agy to pass typical pipeline prompt directly via -p (never '-'), got args[0..2]=%v", agyPipelineCmd.Args[:min(3, len(agyPipelineCmd.Args))])
 	}
-	if got := readAllStdin(t, agyCmd.Stdin); got != largePrompt {
-		t.Fatalf("agy stdin mismatch: len=%d want=%d", len(got), len(largePrompt))
+	hugeAgyPrompt := strings.Repeat("A", antigravityArgvLimit()+1024)
+	agyHugeCmd, err := agy.BuildCommand(context.Background(), RunRequest{Prompt: hugeAgyPrompt, Model: "gemini-4-neon"})
+	if err != nil {
+		t.Fatalf("agy huge BuildCommand: %v", err)
+	}
+	for _, a := range agyHugeCmd.Args {
+		if a == "-p" || a == "-" {
+			t.Fatalf("agy stdin command MUST omit '-p' and MUST NEVER contain '-': %v", agyHugeCmd.Args)
+		}
+	}
+	if got := readAllStdin(t, agyHugeCmd.Stdin); got != hugeAgyPrompt {
+		t.Fatalf("agy stdin mismatch: len=%d want=%d", len(got), len(hugeAgyPrompt))
+	}
+	agyDashCmd, err := agy.BuildCommand(context.Background(), RunRequest{Prompt: dashPrompt})
+	if err != nil {
+		t.Fatalf("agy dash BuildCommand: %v", err)
+	}
+	if len(agyDashCmd.Args) < 2 || agyDashCmd.Args[1] != "--prompt="+dashPrompt {
+		t.Fatalf("expected agy leading-dash prompt to use --prompt=..., got %v", agyDashCmd.Args)
 	}
 
 	// End-to-end check that runNonInteractive preserves cmd.Stdin instead of overwriting with empty reader.
