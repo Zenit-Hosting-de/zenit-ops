@@ -75,8 +75,8 @@
     },
     {
       "id": "zenit-core-routes-walkthrough",
-      "name": "Zenit Ops Kern-Routen Walkthrough (7 Ansichten)",
-      "description": "Durchläuft /cockpit, /chats, /pipelines, /tasks, /graph, /services und /providers auf http://127.0.0.1:4200 und prüft über alle Routen hinweg auf 0 Konsolen- und 0 Netzwerkfehler inkl. Abschluss-Screenshot.",
+      "name": "Zenit Ops Kern-Routen Walkthrough (8 Ansichten)",
+      "description": "Durchläuft /cockpit, /chats, /pipelines, /tasks, /self-dev, /graph, /services und /providers auf http://127.0.0.1:4200 und prüft über alle Routen hinweg auf 0 Konsolen- und 0 Netzwerkfehler inkl. Abschluss-Screenshot.",
       "baseUrl": "http://127.0.0.1:4200",
       "viewportWidth": 1440,
       "viewportHeight": 900,
@@ -135,6 +135,19 @@
         },
         {
           "action": "navigate",
+          "target": "/self-dev"
+        },
+        {
+          "action": "wait",
+          "timeoutMs": 500
+        },
+        {
+          "action": "assert_selector",
+          "target": "main#inhalt",
+          "timeoutMs": 5000
+        },
+        {
+          "action": "navigate",
           "target": "/graph"
         },
         {
@@ -171,6 +184,42 @@
           "action": "assert_selector",
           "target": "main#inhalt",
           "timeoutMs": 5000
+        },
+        {
+          "action": "assert_no_console_errors"
+        },
+        {
+          "action": "assert_no_network_errors"
+        },
+        {
+          "action": "screenshot"
+        }
+      ]
+    },
+    {
+      "id": "zenit-self-dev-studio",
+      "name": "Zenit Ops Self-Improvement Studio E2E (:4200/self-dev)",
+      "description": "Öffnet /self-dev auf dem isolierten Dev-Stack (:4200 → :3334), prüft nicht-leeren Hauptinhalt (main#inhalt), 0 Konsolen- und 0 Netzwerkfehler und erstellt einen Screenshot.",
+      "baseUrl": "http://127.0.0.1:4200",
+      "viewportWidth": 1440,
+      "viewportHeight": 900,
+      "steps": [
+        {
+          "action": "navigate",
+          "target": "http://127.0.0.1:4200/self-dev"
+        },
+        {
+          "action": "wait",
+          "timeoutMs": 600
+        },
+        {
+          "action": "assert_selector",
+          "target": "main#inhalt",
+          "timeoutMs": 5000
+        },
+        {
+          "action": "eval",
+          "target": "Boolean(document.querySelector('main#inhalt') && document.querySelector('main#inhalt').innerText.trim().length > 0)"
         },
         {
           "action": "assert_no_console_errors"

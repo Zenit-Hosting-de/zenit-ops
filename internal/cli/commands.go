@@ -29,7 +29,7 @@ import (
 
 const defaultDaemonPort = 3333
 
-// Run dispatches Zenit Ops CLI subcommands (status, version, doctor, quickstart, daemon, watch, completion, graph, graph-impact, graph-health, graph-pack, graph-guard, graph-export, graph-history, graph-query, graph-contracts, graph-api, graph-federated, graph-plan, graph-similar, graph-diff, graph-bench, graph-brief, optimize, init-ai, migrate-agent, agents, quality, review, search, handoff, env-check, worktree, forge, git, api-routes, audit, mcp, mcp-config, mcp-probe, help / --help-cli).
+// Run dispatches Zenit Ops CLI subcommands (status, version, doctor, quickstart, daemon, watch, completion, graph, graph-impact, graph-health, graph-pack, graph-guard, graph-export, graph-history, graph-query, graph-contracts, graph-api, graph-federated, graph-plan, graph-similar, graph-diff, graph-bench, graph-brief, optimize, init-ai, migrate-agent, agents, quality, review, search, handoff, env-check, worktree, forge, git, api-routes, audit, self-status, self-verify, self-promote, self-improve, mcp, mcp-config, mcp-probe, help / --help-cli).
 // If args is empty, starts with an unrecognized flag (-...), or uses an unknown subcommand,
 // Run returns (false, 0) so cmd/zenit-ops/main.go can fall through to standard flag parsing.
 func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (handled bool, exitCode int) {
@@ -123,6 +123,14 @@ func Run(args []string, stdout, stderr io.Writer, version, dataDir string) (hand
 		return true, runAPIRoutes(args[1:], stdout, stderr, dataDir)
 	case "audit":
 		return true, runAudit(args[1:], stdout, stderr, dataDir)
+	case "self-status":
+		return true, runSelfStatus(args[1:], stdout, stderr, version, dataDir)
+	case "self-verify":
+		return true, runSelfVerify(args[1:], stdout, stderr, version, dataDir)
+	case "self-promote":
+		return true, runSelfPromote(args[1:], stdout, stderr, version, dataDir)
+	case "self-improve":
+		return true, runSelfImprove(args[1:], stdout, stderr, version, dataDir)
 	case "mcp":
 		return true, runMCP(args[1:], os.Stdin, stdout, stderr, version, dataDir)
 	case "mcp-config":
@@ -944,13 +952,32 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       Note (A–F), Kennzahlen sowie Findings mit CSS-Selektoren an. Mit
       --min-score / --strict Exit-Code 1 bei Unterschreitung oder Konsolenfehlern.
 
+  zenit-ops self-status [pfad] [--port <port>] [--strict] [--json]
+      Prüft Zenit-Ops-Repository, Toolchain (Go/Node/npm/Chrome), .agent/-Harness,
+      isolierten Dev-Stack (:3334/:4200), Produktiv-Daemon sowie Ziel-Binary &
+      Backup (*.prev). Mit --strict Exit-Code 1 falls Repo oder Harness unvollständig.
+
+  zenit-ops self-verify [pfad] [--fast] [--css-only] [--skip-tests] [--browser] [--browser-url <url>] [--json]
+      Führt die plattformübergreifende 6-Gate-Self-Verification-Pipeline (Pure-Go
+      CSS/zenit-ui-Token-Audit, ngc, Angular Build+Embed, go vet, go test -race,
+      Single-Binary-Build & optionales Live-Browser-QA) ohne Bash aus.
+
+  zenit-ops self-promote [pfad] [--target <bin>] [--port 3333] [--fast] [--skip-tests] [--skip-verify] [--browser] [--no-restart] [--rollback] [--json]
+      Baut das verifizierte Single-Binary, prüft Pre-Swap-Health, sichert die
+      aktive Binary als *.prev, tauscht atomar aus, startet den Daemon neu und
+      rollt bei Healthcheck-Fehler automatisch zurück (--rollback zum Wiederherstellen).
+
+  zenit-ops self-improve <aufgabe> [--path <pfad>] [--provider <id>] [--model <m>] [--effort <e>] [--max-iterations 3] [--fast] [--browser] [--browser-url <url>] [--auto-promote] [--port 3333] [--json]
+      Startet den autonomen KI-Self-Improvement-Loop (Implementieren → 6-Gate-
+      Verifikation → Auto-Fix → optionaler Safe Self-Promote) direkt im Terminal.
+
   zenit-ops mcp [--workspace <pfad>]
-      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (77 Tools + native MCP
+      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (80 Tools + native MCP
       Prompts für Code-Graph & Graph Intelligence v2/v3/v4/v5, globale Suche,
       Pipeline-Status, Git-Client, GitHub & GitLab Custom Instances inkl.
       Token-Sync & Release-Publishing, Subagent-Orchestrierung, Langzeit-Speicher,
       Handoffs, Kanban, Browser-QA & Audit, API-Studio, KI-Umgebung & Migration,
-      DevStack, Git-Worktrees & Secret-Hygiene).
+      DevStack, Git-Worktrees, Secret-Hygiene & Self-Development).
 
   zenit-ops mcp-config [pfad] [--client antigravity|claude-code|codex|gemini-cli|cursor]
       Gibt fertige MCP-Konfigurations-Snippets zum Einfügen aus.
@@ -1614,6 +1641,7 @@ var allCLISubcommands = []string{
 	"graph-plan", "graph-similar", "graph-diff", "graph-bench", "graph-brief",
 	"optimize", "init-ai", "migrate-agent", "agents", "quality", "review", "search",
 	"handoff", "env-check", "worktree", "forge", "git", "api-routes", "audit",
+	"self-status", "self-verify", "self-promote", "self-improve",
 	"mcp", "mcp-config", "mcp-probe", "help",
 }
 
@@ -1678,6 +1706,22 @@ _zenit_ops_completions() {
             COMPREPLY=( $(compgen -W "clone init status stage unstage commit log show branches merge rebase cherry-pick revert stash remotes --help" -- "${cur}") )
             return 0
             ;;
+        self-status)
+            COMPREPLY=( $(compgen -W "--port --strict --json --help" -- "${cur}") )
+            return 0
+            ;;
+        self-verify)
+            COMPREPLY=( $(compgen -W "--fast --css-only --skip-tests --browser --browser-url --json --help" -- "${cur}") )
+            return 0
+            ;;
+        self-promote)
+            COMPREPLY=( $(compgen -W "--target --port --fast --skip-tests --skip-verify --browser --no-restart --rollback --json --help" -- "${cur}") )
+            return 0
+            ;;
+        self-improve)
+            COMPREPLY=( $(compgen -W "--path --provider --model --effort --max-iterations --fast --browser --browser-url --auto-promote --port --json --help" -- "${cur}") )
+            return 0
+            ;;
     esac
 
     COMPREPLY=( $(compgen -f -- "${cur}") )
@@ -1732,6 +1776,10 @@ _zenit_ops() {
         'git:Vollständiger Git-Client im Terminal'
         'api-routes:HTTP-API-Routen statisch erkennen'
         'audit:Headless-Browser Lighthouse-Audit ausführen'
+        'self-status:Zenit-Ops Self-Development-Status (Toolchain, Harness, Dev-Stack, Backup)'
+        'self-verify:Plattformübergreifende 6-Gate-Self-Verification ausführen'
+        'self-promote:Sicheres atomares Self-Promote mit Healthcheck & Auto-Rollback'
+        'self-improve:Autonomer KI-Self-Improvement-Loop (Implementieren → Verify → Fix)'
         'mcp:MCP JSON-RPC 2.0 Stdio-Server starten'
         'mcp-config:MCP-Konfigurations-Snippets ausgeben'
         'mcp-probe:MCP-Server per Live-Handshake prüfen'
@@ -1761,6 +1809,18 @@ _zenit_ops() {
             ;;
         git)
             _values 'git action' clone init status stage unstage commit log show branches merge rebase cherry-pick revert stash remotes
+            ;;
+        self-status)
+            _values 'self-status options' --port --strict --json --help
+            ;;
+        self-verify)
+            _values 'self-verify options' --fast --css-only --skip-tests --browser --browser-url --json --help
+            ;;
+        self-promote)
+            _values 'self-promote options' --target --port --fast --skip-tests --skip-verify --browser --no-restart --rollback --json --help
+            ;;
+        self-improve)
+            _values 'self-improve options' --path --provider --model --effort --max-iterations --fast --browser --browser-url --auto-promote --port --json --help
             ;;
         *)
             _files
@@ -1804,6 +1864,39 @@ complete -c zenit-ops -n '__fish_seen_subcommand_from watch' -l layer -d 'Layer-
 complete -c zenit-ops -n '__fish_seen_subcommand_from watch' -l types -d 'Kommagetrennte Event-Typen'
 complete -c zenit-ops -n '__fish_seen_subcommand_from watch' -l exclude -d 'Auszuschließende Event-Typen'
 complete -c zenit-ops -n '__fish_seen_subcommand_from watch' -l json -d 'JSONL-Ausgabe'
+# self-status flags
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-status' -l port -d 'Produktiv-Daemon-Port'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-status' -l strict -d 'Exit-Code 1 falls kein Zenit-Ops-Repo oder Harness unvollständig'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-status' -l json -d 'JSON-Ausgabe'
+# self-verify flags
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-verify' -l fast -d 'Go-Tests ohne -race ausführen'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-verify' -l css-only -d 'Nur Pure-Go CSS & zenit-ui Token-Audit'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-verify' -l skip-tests -d 'Go-Tests überspringen'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-verify' -l browser -d 'Live-Browser-QA aktivieren'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-verify' -l browser-url -d 'Basis-URL für Live-Browser-QA'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-verify' -l json -d 'JSON-Ausgabe'
+# self-promote flags
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-promote' -l target -d 'Ziel-Binary-Pfad'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-promote' -l port -d 'Produktiv-Daemon-Port'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-promote' -l fast -d 'Go-Tests ohne -race ausführen'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-promote' -l skip-tests -d 'Go-Tests überspringen'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-promote' -l skip-verify -d 'Verifikation überspringen'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-promote' -l browser -d 'Live-Browser-QA aktivieren'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-promote' -l no-restart -d 'Daemon-Neustart überspringen'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-promote' -l rollback -d 'Vorheriges *.prev-Backup wiederherstellen'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-promote' -l json -d 'JSON-Ausgabe'
+# self-improve flags
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-improve' -l path -d 'Pfad zum Zenit-Ops-Repository'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-improve' -l provider -d 'KI-Provider-ID'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-improve' -l model -d 'KI-Modell'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-improve' -l effort -d 'Reasoning-Effort'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-improve' -l max-iterations -d 'Maximale Auto-Fix-Runden (1-5)'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-improve' -l fast -d 'Zwischenrunden ohne -race'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-improve' -l browser -d 'Live-Browser-QA aktivieren'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-improve' -l browser-url -d 'Basis-URL für Live-Browser-QA'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-improve' -l auto-promote -d 'Nach bestandener Verifikation automatisch promoten'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-improve' -l port -d 'Produktiv-Daemon-Port'
+complete -c zenit-ops -n '__fish_seen_subcommand_from self-improve' -l json -d 'JSON-Ausgabe'
 `)
 	return sb.String()
 }
@@ -1830,17 +1923,21 @@ Register-ArgumentCompleter -Native -CommandName zenit-ops -ScriptBlock {
 
     $sub = $elements[1].Extent.Text
     $subOptions = switch ($sub) {
-        'daemon'     { @('start', 'stop', 'restart', 'status', 'logs', '--port', '--host', '--tail', '--json') }
-        'completion' { @('bash', 'zsh', 'fish', 'powershell') }
-        'doctor'     { @('--json', '--port', '--strict', '--help') }
-        'status'     { @('--json', '--port', '--url', '--help') }
-        'quickstart' { @('--name', '--group', '--provider', '--no-harness', '--json', '--help') }
-        'watch'      { @('--workspace', '--run', '--layer', '--types', '--exclude', '--agent', '--url', '--json', '--help') }
-        'agents'     { @('list', 'catalog', 'install', 'delete') }
-        'worktree'   { @('list', 'create', 'diff', 'merge', 'remove', 'prune') }
-        'forge'      { @('list', 'add', 'remove', 'test', 'detect', 'issues', 'prs', 'ci', 'status', 'fetch', 'pull', 'push', 'tag', 'changelog', 'release') }
-        'git'        { @('clone', 'init', 'status', 'stage', 'unstage', 'commit', 'log', 'show', 'branches', 'merge', 'rebase', 'cherry-pick', 'revert', 'stash', 'remotes') }
-        default      { @('--help') }
+        'daemon'       { @('start', 'stop', 'restart', 'status', 'logs', '--port', '--host', '--tail', '--json') }
+        'completion'   { @('bash', 'zsh', 'fish', 'powershell') }
+        'doctor'       { @('--json', '--port', '--strict', '--help') }
+        'status'       { @('--json', '--port', '--url', '--help') }
+        'quickstart'   { @('--name', '--group', '--provider', '--no-harness', '--json', '--help') }
+        'watch'        { @('--workspace', '--run', '--layer', '--types', '--exclude', '--agent', '--url', '--json', '--help') }
+        'agents'       { @('list', 'catalog', 'install', 'delete') }
+        'worktree'     { @('list', 'create', 'diff', 'merge', 'remove', 'prune') }
+        'forge'        { @('list', 'add', 'remove', 'test', 'detect', 'issues', 'prs', 'ci', 'status', 'fetch', 'pull', 'push', 'tag', 'changelog', 'release') }
+        'git'          { @('clone', 'init', 'status', 'stage', 'unstage', 'commit', 'log', 'show', 'branches', 'merge', 'rebase', 'cherry-pick', 'revert', 'stash', 'remotes') }
+        'self-status'  { @('--port', '--strict', '--json', '--help') }
+        'self-verify'  { @('--fast', '--css-only', '--skip-tests', '--browser', '--browser-url', '--json', '--help') }
+        'self-promote' { @('--target', '--port', '--fast', '--skip-tests', '--skip-verify', '--browser', '--no-restart', '--rollback', '--json', '--help') }
+        'self-improve' { @('--path', '--provider', '--model', '--effort', '--max-iterations', '--fast', '--browser', '--browser-url', '--auto-promote', '--port', '--json', '--help') }
+        default        { @('--help') }
     }
 
     $subOptions | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {

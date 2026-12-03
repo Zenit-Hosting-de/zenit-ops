@@ -55,6 +55,8 @@ const GROUP_ROUTE_PREFIXES: Readonly<Record<SidebarGroupId, readonly string[]>> 
     '/pipelines',
     '/tasks',
     '/automations',
+    '/self-dev',
+    '/self-improve',
   ],
   knowledge: ['/graph', '/memory', '/code', '/rules', '/env-setup', '/telemetry'],
   git: ['/git-client', '/git-studio', '/git-forge', '/worktrees', '/releases', '/repos'],
@@ -82,6 +84,16 @@ const GROUP_ROUTE_PREFIXES: Readonly<Record<SidebarGroupId, readonly string[]>> 
     NotificationDrawerComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  styles: `
+    .ops-attention-bar--info {
+      background: var(--info-subtle);
+      border-left-color: var(--info);
+    }
+
+    .ops-attention-bar--info .ops-attention-bar__icon {
+      color: var(--info);
+    }
+  `,
   templateUrl: './app.html',
 })
 export class App implements OnInit, OnDestroy {
@@ -273,6 +285,39 @@ export class App implements OnInit, OnDestroy {
       path.startsWith('/chats/') ||
       path === '/repo-chats' ||
       path.startsWith('/repo-chats/')
+    );
+  });
+
+  private readonly latestSelfDevStatus = computed<string>(() => {
+    let latestStatus = '';
+    for (const ev of this.state.activeEvents()) {
+      if (ev.data?.['selfDev'] !== true) continue;
+      const run = ev.data['run'] as { status?: string } | undefined;
+      const status =
+        (typeof run?.status === 'string' && run.status) ||
+        (typeof ev.data['status'] === 'string' ? ev.data['status'] : '');
+      if (status) {
+        latestStatus = status;
+      }
+    }
+    return latestStatus;
+  });
+
+  readonly runningSelfDevCount = computed<number | null>(() =>
+    this.latestSelfDevStatus() === 'RUNNING' ? 1 : null,
+  );
+
+  readonly readyToPromoteSelfDev = computed<boolean>(
+    () => this.latestSelfDevStatus() === 'READY_TO_PROMOTE',
+  );
+
+  readonly isOnSelfDevRoute = computed<boolean>(() => {
+    const path = this.currentPath();
+    return (
+      path === '/self-dev' ||
+      path.startsWith('/self-dev/') ||
+      path === '/self-improve' ||
+      path.startsWith('/self-improve/')
     );
   });
 

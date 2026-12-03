@@ -6,6 +6,24 @@ Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 
 ---
 
+## [v1.19.0] - 2026-12-03
+
+### Neue Funktion: Vollständige In-App Self-Improvement-Integration (WebUI Studio, Cross-Platform Go-Engine, Autonomer Compile→Fix-Loop, CLI & 80 MCP-Tools)
+- **Neues In-App Self-Improvement Studio (`/self-dev`, Sidebar *Steuerzentrale*, `Ctrl+K` & Shortcut `g i`)**:
+  - **Automatische Self-Hosting-Erkennung (`internal/selfdev/detect.go`)**: Erkennt geclonte `zenit-ops`-Workspaces automatisch (inkl. kompaktem **„Zenit Ops Self-Hosting erkannt“-Banner** direkt im `/cockpit` mit 1-Klick-Start für Dev-Stack & 6-Gate-Verify) und zeigt Live-Status von Git-Branch/Dirty, Go/Node/npm/`node_modules`/Chrome-Toolchain, `.agent/`-Harness, isoliertem Dev-Stack (`:3334`/`:4200`), Produktiv-Daemon (`:3333`) sowie Ziel-Binary & `*.prev`-Backup.
+  - **Autonomer Closed-Loop Self-Improve-Runner (`internal/selfdev/autoloop.go`)**: Aufgabe eingeben (`Ctrl+Enter` oder Preset-Chips), Provider/Modell & Max-Auto-Fix-Runden (`1–5`) wählen — Zenit Ops implementiert die Änderung, führt alle Compiler-/CSS-/Test- & optionalen Browser-E2E-Gates aus, füttert bei Fehlern exakte `datei:zeile`-Compiler-/Test-/Browser-Fehler über die native CLI-Session (`--resume`/`--conversation`) zurück in die nächste Auto-Fix-Runde, prüft final immer mit `-race` und meldet bei 100 % Grün **`READY_TO_PROMOTE`** (inkl. Live-Stepper, Streaming-Konsole, globaler Attention-Bar & optionalem Auto-Promote).
+  - **1-Klick Dev-Stack, Compiler-Verify & Safe Self-Promote mit Rollback**: Startet/stoppt `zenit-dev-backend` (`:3334`) & `zenit-dev-frontend` (`:4200`) per 1 Klick, führt Voll-Verifikation, `+ Browser-E2E`, Schnell-Verify oder reinen CSS-Token-Audit mit Echtzeit-EventBus-Fortschritt aus und bietet `ZDialog.confirm`-geschütztes **Safe Self-Promote** (inkl. Pre-Swap Ephemeral-`/api/health`-Boot-Check & `*.prev`-Backup) sowie **1-Klick-Rollback auf `*.prev`**.
+- **Plattformübergreifende Go-Core-Engine (`internal/selfdev/` — Linux, macOS & Windows ohne Bash-Pflicht)**:
+  - **Pure-Go CSS & `zenit-ui` Token Audit (`css_audit.go`)**: Exakte 1:1-CI-Parität ohne `grep`, inklusive Zeilen- & Regel-Diagnostik.
+  - **Pure-Go Frontend-Embed & Cross-Platform Verifier (`verify.go`)**: `npx ngc`, `npm run build`, plattformübergreifende Kopie nach `internal/webui/dist/`, `go vet`, `go test -count=1 -race`, Single-Binary-Smoke-Check (`version` + `doctor --json`) und Live-Headless-Chromium-Audits auf `/cockpit`, `/chats` & `/self-dev`.
+  - **Atomares Self-Promote & Auto-Rollback (`promote.go`)**: Pre-Swap-Healthcheck auf temporärem Port, atomares `*.prev`-Backup, Daemon-Neustart mit `/api/health`-Prüfung und automatischem Rollback bei Fehlschlag sowie persistente Run-Historie (`~/.zenit-ops/selfdev/<wsId>.json`).
+- **10 neue REST-API-Endpoints, 4 Go-CLI-Subcommands & 3 neue MCP-Tools (80 Live-Tools)**:
+  - **REST API (`internal/server/selfdev_handlers.go`)**: `GET /status`, `POST /devstack/{start,stop}`, `POST /verify`, `POST /auto-improve`, `POST /promote`, `POST /rollback`, `GET /runs`, `GET /runs/{runId}`, `POST /runs/{runId}/cancel` unter `/api/workspaces/{id}/self-dev/*`.
+  - **Cross-Platform CLI (`internal/cli/selfdev_commands.go`)**: `zenit-ops self-status`, `zenit-ops self-verify`, `zenit-ops self-promote [--rollback]` und `zenit-ops self-improve "<aufgabe>"` inkl. Bash/Zsh/Fish/PowerShell-Completion & `--json`.
+  - **3 neue native MCP-Tools (`internal/mcp/selfdev_tools.go` — 80 Live-Tools gesamt)**: **`zenit_self_status`**, **`zenit_self_verify`** und **`zenit_self_promote`** (mit sicherem `noRestart: true`-Standard für Agenten) — direkt freigeschaltet in `.agent/agents/self-improver.md` & `.agent/browser-scenarios.json` (`zenit-self-dev-studio` + 8-Routen-Walkthrough).
+
+---
+
 ## [v1.18.0] - 2026-12-03
 
 ### Neue Funktion: Turnkey Self-Improvement Harness — Zenit Ops direkt in Zenit Ops weiterentwickeln

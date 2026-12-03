@@ -27,6 +27,7 @@ const GO_CHORD_ROUTES: Readonly<Record<string, string>> = {
   p: '/pipelines',
   a: '/agents',
   t: '/tasks',
+  i: '/self-dev',
   g: '/git-client',
   k: '/graph',
   s: '/services',
@@ -44,7 +45,7 @@ const GO_CHORD_ROUTES: Readonly<Record<string, string>> = {
       <div class="sm-chord-pill caption" role="status" aria-live="polite">
         <kbd class="sm-kbd mono-sm">g</kbd>
         <span>Gehe zu…</span>
-        <span class="mono-sm z-subtle">c · r · m · p · a · t · g · k · s · e · d</span>
+        <span class="mono-sm z-subtle">c · r · m · p · a · t · i · g · k · s · e · d</span>
       </div>
     }
 
@@ -494,6 +495,13 @@ export class ShortcutsModalComponent {
       description: 'Kanban-Board, Sprint-Queue & 1-Klick-Start (/tasks)',
       route: '/tasks',
       icon: 'view_kanban',
+    },
+    {
+      keys: ['g', 'i'],
+      label: 'Self-Improvement Studio',
+      description: 'Isolierter Dev-Stack (:3334/:4200), 6 Compiler-Gates, Autonomer Loop & Safe Self-Promote (/self-dev)',
+      route: '/self-dev',
+      icon: 'auto_fix_high',
     },
     {
       keys: ['g', 'g'],

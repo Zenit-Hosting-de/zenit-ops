@@ -226,6 +226,9 @@ run_browser_audit() {
   echo "      Auditing http://127.0.0.1:${port}/chats (--min-score 75)..."
   ZENIT_OPS_HOME="$BROWSER_HOME" "$TMP_BIN" audit "http://127.0.0.1:${port}/chats" --min-score 75
 
+  echo "      Auditing http://127.0.0.1:${port}/self-dev (--min-score 75)..."
+  ZENIT_OPS_HOME="$BROWSER_HOME" "$TMP_BIN" audit "http://127.0.0.1:${port}/self-dev" --min-score 75
+
   stop_browser_server
   echo "      Live browser audit passed."
 }
