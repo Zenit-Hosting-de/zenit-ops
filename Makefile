@@ -1,4 +1,4 @@
-.PHONY: all frontend embed test build clean run
+.PHONY: all frontend embed test build clean run css-audit dev verify verify-browser promote
 
 BINARY := zenit-ops
 FRONTEND_DIR := frontend
@@ -12,7 +12,11 @@ frontend:
 embed: frontend
 	rm -rf $(EMBED_DIST)
 	mkdir -p $(EMBED_DIST)
-	cp -R $(FRONTEND_DIR)/dist/zenit-ops/. $(EMBED_DIST)/
+	@if [ -d "$(FRONTEND_DIR)/dist/zenit-ops/browser" ]; then \
+		cp -R $(FRONTEND_DIR)/dist/zenit-ops/browser/. $(EMBED_DIST)/; \
+	else \
+		cp -R $(FRONTEND_DIR)/dist/zenit-ops/. $(EMBED_DIST)/; \
+	fi
 	touch $(EMBED_DIST)/.gitkeep
 
 test:
@@ -23,6 +27,21 @@ build: embed test
 
 run: build
 	./$(BINARY) --port 3333
+
+css-audit:
+	./scripts/self-verify.sh --css-only
+
+dev:
+	./scripts/self-dev.sh
+
+verify:
+	./scripts/self-verify.sh
+
+verify-browser:
+	./scripts/self-verify.sh --browser
+
+promote:
+	./scripts/self-promote.sh
 
 clean:
 	rm -f $(BINARY) $(BINARY).exe

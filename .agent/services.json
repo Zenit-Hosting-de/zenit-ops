@@ -1,0 +1,31 @@
+{
+  "mode": "override",
+  "services": [
+    {
+      "id": "zenit-dev-backend",
+      "name": "Zenit Ops Dev-Backend (:3334, isoliert)",
+      "category": "backend",
+      "command": "go run ./cmd/zenit-ops --headless --port 3334",
+      "workingDir": ".",
+      "port": 3334,
+      "healthUrl": "http://127.0.0.1:3334/api/health",
+      "env": {
+        "ZENIT_OPS_HOME": ".zenit-dev-home"
+      },
+      "restartPolicy": "on-failure"
+    },
+    {
+      "id": "zenit-dev-frontend",
+      "name": "Angular Live-Reload UI (:4200 → :3334)",
+      "category": "frontend",
+      "command": "npm run start:dev",
+      "workingDir": "frontend",
+      "port": 4200,
+      "healthUrl": "http://127.0.0.1:4200",
+      "dependsOn": [
+        "zenit-dev-backend"
+      ],
+      "restartPolicy": "on-failure"
+    }
+  ]
+}

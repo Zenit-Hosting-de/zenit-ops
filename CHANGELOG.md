@@ -6,6 +6,28 @@ Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 
 ---
 
+## [v1.18.0] - 2026-12-03
+
+### Neue Funktion: Turnkey Self-Improvement Harness — Zenit Ops direkt in Zenit Ops weiterentwickeln
+- **Repo-Bundled DevStack Services (`.agent/services.json`, `internal/devstack/discover.go`)**:
+  - `DiscoverServices` liest jetzt deklarative Projekt-Services direkt aus `<repo>/.agent/services.json` (`mode: "override"` oder `"merge"`, automatische Auflösung relativer `workingDir`- und `ZENIT_OPS_HOME`-Pfade, deterministische IDs & `dependsOn`).
+  - Vorkonfiguriert für konfliktfreie Self-Development-Sessions neben laufender `:3333`-Instanz: **`zenit-dev-backend`** (`:3334` mit isoliertem `ZENIT_OPS_HOME=.zenit-dev-home`) und **`zenit-dev-frontend`** (`:4200 → :3334` Live-Reload via `npm run start:dev`).
+- **Repo-Bundled Browser-E2E-Szenarien (`.agent/browser-scenarios.json`, `internal/browser/testrunner.go`, `internal/server/browser_handlers.go`)**:
+  - `ListScenariosForWorkspace` kombiniert benutzerdefinierte Workspace-Szenarien automatisch mit versionierten Repo-Szenarien aus `.agent/browser-scenarios.json` (User-Szenarien behalten Vorrang bei doppelter ID; unterstützt sowohl `{"scenarios": [...]}` als auch rohe Arrays).
+  - Enthält 3 sofort ausführbare E2E-Szenarien in `/browser`: **`zenit-smoke-cockpit`** (`.ops-shell` & `.ops-topbar`, 0 Console-/Network-Errors + Screenshot), **`zenit-repo-chats-e2e`** (`/chats` + nicht-leerer `main#inhalt`) und **`zenit-core-routes-walkthrough`** (alle 7 Kernrouten `/cockpit`, `/chats`, `/pipelines`, `/tasks`, `/graph`, `/services`, `/providers`).
+- **Turnkey `.agent/` Self-Improvement-Harness & Spezialisten-Subagents**:
+  - **`.agentignore`**: Blendet Build-Artefakte, Caches, Lockfiles und `.zenit-dev-home/` token-sparend für Agenten und CodeGraph aus.
+  - **`.agent/quality.json` (`mode: "override"`)**: Alle 6 exakten CI- & Compiler-Gates auf 1 Klick in `/cockpit` oder `zenit-ops quality --strict` — CSS & `zenit-ui` Token Audit, Angular Typecheck (`ngc`), Angular Production Build & `internal/webui/dist`-Embed, `go vet ./...`, `go test -count=1 -race ./...` und Single-Binary-Compiler-Check.
+  - **`.agent/mcp.json`**, **`.agent/AGENTS.md`** & **`.agent/rules/`**: Portabler 77-Tool-MCP-Eintrag (`zenit-ops mcp`), Architektur-/Self-Dev-Handbuch sowie verbindliche Regeln (`01-zenit-ui-tokens.md` mit exaktem CI-Regex & semantischen Tokens, `02-self-improvement-loop.md` mit 5-Schritte-Closed-Loop-Protokoll).
+  - **8 fertige Spezialisten-Subagents (`.agent/agents/*.md`)**: Neuer autonomer **`self-improver`** (CodeGraph → Implementierung → 6-Gate-Compiler/Tests → Live-Browser-QA auf `:4200`/`:3334` → Safe Promote), vorkonfigurierter **`qa-browser-tester`** (`:4200`/`:3334`) sowie `backend-engineer`, `frontend-engineer`, `code-quality`, `security-auditor`, `ui-ux-reviewer` und `architect`.
+- **Isolierter Angular-Proxy, Self-Dev-/Verify-/Promote-Skripte & Makefile-Targets**:
+  - **`frontend/proxy.dev.json`** & neue `package.json`-Skripte (`start:dev` auf `:4200 → :3334`, `typecheck` via `ngc --noEmit`).
+  - **`scripts/self-dev.sh`** (`make dev`): Startet isoliertes Go-Dev-Backend (`:3334`, `.zenit-dev-home`) + Angular Live-Reload (`:4200`) ohne Konflikt mit `:3333`.
+  - **`scripts/self-verify.sh`** (`make verify`, `make verify-browser`, `make css-audit`): Vollständiges lokales 1:1-CI- & Compiler-Gate inkl. `--fast`, `--css-only`, `--skip-tests` sowie `--browser` (Live-Headless-Audit gegen temporäre Binary).
+  - **`scripts/self-promote.sh`** (`make promote`): Verifiziert, baut und tauscht die lokale `zenit-ops`-Binary atomar aus (`*.prev`-Backup), startet den Daemon neu, prüft `/api/health` und führt bei Fehlschlag ein **automatisches Rollback auf `*.prev`** aus.
+
+---
+
 ## [v1.17.0] - 2026-12-03
 
 ### Neue Funktion: Automatische Fragen- & Antwort-Extraktion in Repo-Chats (`/chats`)

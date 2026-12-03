@@ -5,7 +5,9 @@
   "scripts": {
     "ng": "ng",
     "start": "ng serve --proxy-config proxy.conf.json",
+    "start:dev": "ng serve --port 4200 --proxy-config proxy.dev.json",
     "build": "ng build --configuration production",
+    "typecheck": "ngc -p tsconfig.app.json --noEmit",
     "watch": "ng build --watch --configuration development"
   },
   "dependencies": {

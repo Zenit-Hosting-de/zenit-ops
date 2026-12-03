@@ -27,9 +27,11 @@ frontend/out-tsc/
 .env.local
 .env.*.local
 .zenit-graph/
+.zenit-dev-home/
 logs/
 state/
 *.jsonl
+*.prev
 
 # OS / IDE
 .DS_Store
