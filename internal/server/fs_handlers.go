@@ -12,14 +12,25 @@ import (
 
 // DirEntry describes a subdirectory in the local folder browser.
 type DirEntry struct {
-	Name         string   `json:"name"`
-	Path         string   `json:"path"`
-	IsGitRepo    bool     `json:"isGitRepo"`
-	HasHarness   bool     `json:"hasHarness"`
-	HasAgentDir  bool     `json:"hasAgentDir"`
-	HasClaudeDir bool     `json:"hasClaudeDir"`
-	TechStack    []string `json:"techStack"`
-	Registered   bool     `json:"registered"`
+	Name          string   `json:"name"`
+	Path          string   `json:"path"`
+	IsGitRepo     bool     `json:"isGitRepo"`
+	HasHarness    bool     `json:"hasHarness"`
+	HasAgentDir   bool     `json:"hasAgentDir"`
+	HasClaudeDir  bool     `json:"hasClaudeDir"`
+	TechStack     []string `json:"techStack"`
+	SuggestedRole string   `json:"suggestedRole,omitempty"`
+	Registered    bool     `json:"registered"`
+}
+
+// DetectedSolutionGroup groups 2+ sibling Git repositories living under the same parent directory
+// (e.g. /home/user/Hosting/{backend,frontend,zenitd,zenit-ui}) for instant 1-Click Multi-Repo setup.
+type DetectedSolutionGroup struct {
+	Name              string     `json:"name"`
+	ParentPath        string     `json:"parentPath"`
+	Repos             []DirEntry `json:"repos"`
+	SuggestedTopology string     `json:"suggestedTopology"`
+	AlreadyRegistered bool       `json:"alreadyRegistered"`
 }
 
 func isSameOrWithinPath(candidate, base string) bool {
@@ -196,7 +207,8 @@ func (s *Server) handleFSScanRepos(w http.ResponseWriter, r *http.Request) {
 	}
 
 	seen := make(map[string]bool)
-	repos := make([]DirEntry, 0, 24)
+	repos := make([]DirEntry, 0, 32)
+	const maxScanRepos = 60
 
 	addIfRepo := func(dirPath string) {
 		clean := filepath.Clean(dirPath)
@@ -233,7 +245,7 @@ func (s *Server) handleFSScanRepos(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			addIfRepo(p1)
-			if len(repos) >= 40 {
+			if len(repos) >= maxScanRepos {
 				break
 			}
 			// Depth 2 only if p1 itself wasn't already a git repo
@@ -251,13 +263,13 @@ func (s *Server) handleFSScanRepos(w http.ResponseWriter, r *http.Request) {
 						continue
 					}
 					addIfRepo(p2)
-					if len(repos) >= 40 {
+					if len(repos) >= maxScanRepos {
 						break
 					}
 				}
 			}
 		}
-		if len(repos) >= 40 {
+		if len(repos) >= maxScanRepos {
 			break
 		}
 	}
@@ -269,24 +281,145 @@ func (s *Server) handleFSScanRepos(w http.ResponseWriter, r *http.Request) {
 		return strings.ToLower(repos[i].Name) < strings.ToLower(repos[j].Name)
 	})
 
-	writeJSON(w, http.StatusOK, map[string]any{"repos": repos})
+	solutionGroups := buildDetectedSolutionGroups(repos, home)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"repos":          repos,
+		"solutionGroups": solutionGroups,
+	})
+}
+
+func buildDetectedSolutionGroups(repos []DirEntry, homeDir string) []DetectedSolutionGroup {
+	cleanHome := ""
+	if strings.TrimSpace(homeDir) != "" {
+		cleanHome = filepath.Clean(homeDir)
+	}
+	byParent := make(map[string][]DirEntry)
+	for _, r := range repos {
+		parent := filepath.Clean(filepath.Dir(r.Path))
+		if parent == "" || parent == "." || parent == filepath.Dir(parent) {
+			continue
+		}
+		// Never treat $HOME itself as a single multi-repo solution folder
+		if cleanHome != "" && parent == cleanHome {
+			continue
+		}
+		byParent[parent] = append(byParent[parent], r)
+	}
+
+	groups := make([]DetectedSolutionGroup, 0, len(byParent))
+	for parent, members := range byParent {
+		if len(members) < 2 {
+			continue
+		}
+		sort.Slice(members, func(i, j int) bool {
+			ri, rj := roleSortRank(members[i].SuggestedRole), roleSortRank(members[j].SuggestedRole)
+			if ri != rj {
+				return ri < rj
+			}
+			return strings.ToLower(members[i].Name) < strings.ToLower(members[j].Name)
+		})
+		allRegistered := true
+		for _, m := range members {
+			if !m.Registered {
+				allRegistered = false
+				break
+			}
+		}
+		groups = append(groups, DetectedSolutionGroup{
+			Name:              filepath.Base(parent),
+			ParentPath:        parent,
+			Repos:             members,
+			SuggestedTopology: "steuerer-hub",
+			AlreadyRegistered: allRegistered,
+		})
+	}
+
+	sort.Slice(groups, func(i, j int) bool {
+		if groups[i].AlreadyRegistered != groups[j].AlreadyRegistered {
+			return !groups[i].AlreadyRegistered
+		}
+		if len(groups[i].Repos) != len(groups[j].Repos) {
+			return len(groups[i].Repos) > len(groups[j].Repos)
+		}
+		return strings.ToLower(groups[i].Name) < strings.ToLower(groups[j].Name)
+	})
+	return groups
+}
+
+func roleSortRank(role string) int {
+	switch role {
+	case "backend":
+		return 0
+	case "frontend":
+		return 1
+	case "daemon":
+		return 2
+	case "ui-lib":
+		return 3
+	case "worker":
+		return 4
+	default:
+		return 5
+	}
+}
+
+func inferRepoRole(name string, techStack []string) string {
+	n := strings.ToLower(strings.TrimSpace(name))
+	norm := strings.NewReplacer("-", "", "_", "", ".", "").Replace(n)
+	if strings.Contains(n, "ui-lib") || strings.Contains(n, "-ui") || strings.HasSuffix(norm, "ui") ||
+		strings.Contains(n, "design") || strings.Contains(n, "components") {
+		return "ui-lib"
+	}
+	if norm == "zenitd" || strings.HasSuffix(n, "d") && (strings.Contains(n, "zenit") || strings.Contains(n, "node")) ||
+		strings.Contains(n, "daemon") || strings.Contains(n, "wings") || strings.Contains(n, "agent") {
+		return "daemon"
+	}
+	if strings.Contains(n, "worker") || strings.Contains(n, "queue") || strings.Contains(n, "job") ||
+		strings.Contains(n, "cron") || strings.Contains(n, "billing") {
+		return "worker"
+	}
+	if strings.Contains(n, "front") || strings.Contains(n, "web") || strings.Contains(n, "panel") ||
+		strings.Contains(n, "client") || strings.Contains(n, "portal") {
+		return "frontend"
+	}
+	if strings.Contains(n, "back") || strings.Contains(n, "api") || strings.Contains(n, "server") ||
+		strings.Contains(n, "core") {
+		return "backend"
+	}
+	for _, t := range techStack {
+		switch t {
+		case "Angular", "React", "Next.js", "Vue":
+			return "frontend"
+		case "Go", "Rust", "Python", "Java":
+			return "backend"
+		}
+	}
+	return "service"
 }
 
 func (s *Server) registeredWorkspacePaths() map[string]bool {
 	out := make(map[string]bool)
 	for _, ws := range s.deps.Store.ListWorkspaces() {
 		out[filepath.Clean(ws.Path)] = true
+		for _, l := range ws.Layers {
+			if p := resolveWorkspaceLayerPath(ws.Path, l.Path); p != "" {
+				out[filepath.Clean(p)] = true
+			}
+		}
 	}
 	return out
 }
 
 func inspectDirectory(name, full string, registered map[string]bool) DirEntry {
 	clean := filepath.Clean(full)
+	stack := detectTechStack(clean)
 	d := DirEntry{
-		Name:       name,
-		Path:       clean,
-		TechStack:  detectTechStack(clean),
-		Registered: registered[clean],
+		Name:          name,
+		Path:          clean,
+		TechStack:     stack,
+		SuggestedRole: inferRepoRole(name, stack),
+		Registered:    registered[clean],
 	}
 	if _, err := os.Stat(filepath.Join(clean, ".git")); err == nil {
 		d.IsGitRepo = true

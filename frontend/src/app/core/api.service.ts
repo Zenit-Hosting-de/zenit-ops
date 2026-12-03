@@ -37,6 +37,7 @@ import {
   CustomProviderConfig,
   DaemonLogsResponse,
   DaemonStatus,
+  DetectedSolutionGroup,
   DiffReviewReport,
   DirEntry,
   DiscoveredSSHKey,
@@ -179,8 +180,10 @@ export class ApiService {
     return firstValueFrom(this.http.get<FSBrowseResult>(`/api/fs/browse${q}`));
   }
 
-  scanLocalRepos(): Promise<{ repos: DirEntry[] }> {
-    return firstValueFrom(this.http.get<{ repos: DirEntry[] }>('/api/fs/scan-repos'));
+  scanLocalRepos(): Promise<{ repos: DirEntry[]; solutionGroups?: DetectedSolutionGroup[] }> {
+    return firstValueFrom(
+      this.http.get<{ repos: DirEntry[]; solutionGroups?: DetectedSolutionGroup[] }>('/api/fs/scan-repos'),
+    );
   }
 
   checkUpdate(): Promise<UpdateCheckResult> {
@@ -685,9 +688,12 @@ export class ApiService {
     group: string;
     defaultProvider: string;
     setupHarnessAll: boolean;
+    installRecommendedSubagents?: boolean;
     layers: LayerConfig[];
-  }): Promise<{ workspace: Workspace }> {
-    return firstValueFrom(this.http.post<{ workspace: Workspace }>('/api/workspaces/solution', payload));
+  }): Promise<{ workspace: Workspace; installedSubagents?: number }> {
+    return firstValueFrom(
+      this.http.post<{ workspace: Workspace; installedSubagents?: number }>('/api/workspaces/solution', payload),
+    );
   }
 
   getMultiGitStatus(workspaceId: string): Promise<{ repos: LayerRepoStatus[] }> {

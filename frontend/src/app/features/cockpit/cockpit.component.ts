@@ -39,8 +39,11 @@ import { extractError } from '../../core/utils/error.util';
 import {
   AgentBriefReport,
   ContextPressure,
+  DetectedSolutionGroup,
+  DirEntry,
   HandoffRecord,
   LayerAuditEntry,
+  LayerConfig,
   ProjectTask,
   QualityCheckResult,
   QualityReport,
@@ -767,6 +770,38 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
       display: grid;
       gap: var(--space-3);
     }
+
+    .cp-express-grid {
+      display: grid;
+      gap: var(--space-3);
+      grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+      margin-top: var(--space-3);
+      text-align: left;
+    }
+
+    .cp-express-card {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: var(--radius-md);
+      align-content: space-between;
+    }
+
+    .cp-readiness-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-3);
+      padding: var(--space-3) var(--space-4);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--warning);
+      border-radius: var(--radius-md);
+    }
   `,
   template: `
     <div class="ops-page">
@@ -813,27 +848,66 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
       </z-page-header>
 
       @if (!state.selectedWorkspace()) {
-        <z-panel title="Schnellstart in 3 Schritten" headingLevel="2">
+        <z-panel title="Schnellstart — in 1 Klick einsatzbereit" headingLevel="2">
+          @if (welcomeGroups().length > 0) {
+            <div class="z-stack" style="margin-bottom: var(--space-4);">
+              <div class="z-cluster">
+                <z-badge status="info" [dot]="true">AUTO-ERKANNT</z-badge>
+                <span class="title-sm">Erkannte Multi-Repo-Ordner sofort als Steuerer-Hub einrichten</span>
+              </div>
+              <div class="cp-express-grid">
+                @for (grp of welcomeGroups(); track grp.parentPath) {
+                  <article class="cp-express-card">
+                    <div class="z-stack" style="gap: var(--space-1);">
+                      <div class="ops-pipe-node__head">
+                        <span class="title-sm">{{ grp.name }}</span>
+                        <z-badge status="info">{{ grp.repos.length }} Repos</z-badge>
+                      </div>
+                      <span class="caption z-mono z-subtle">{{ grp.parentPath }}</span>
+                      <div class="z-cluster">
+                        @for (r of grp.repos; track r.path) {
+                          <z-badge status="neutral">{{ r.name }} · {{ r.suggestedRole || 'repo' }}</z-badge>
+                        }
+                      </div>
+                    </div>
+                    <div class="z-cluster">
+                      <button
+                        zBtn="primary"
+                        size="sm"
+                        type="button"
+                        [loading]="expressSettingUp() === grp.parentPath"
+                        (click)="quickSetupGroupFromWelcome(grp)"
+                      >
+                        <z-icon name="bolt" size="sm" />
+                        Sofort als Steuerer-Hub einrichten
+                      </button>
+                    </div>
+                  </article>
+                }
+              </div>
+            </div>
+          }
+
           <z-empty-state title="Noch kein Projekt eingerichtet">
-            Verbinde dein erstes lokales Repository oder ein Multi-Repo-Projekt, um Live Agent Brief, Spezialisten-Audits, Code Knowledge Graph und Pipelines per 1-Klick zu nutzen.
+            Verbinde dein erstes lokales Repository oder ein Multi-Repo-Projekt (Steuerer-Hub), um Code Knowledge Graph, Auto-MCP, Spezialisten-Audits und parallele Pipelines per 1-Klick zu nutzen.
 
             <div class="cp-welcome-steps">
               <div class="cp-welcome-step">
                 <div class="cp-loop-title">
                   <span class="cp-step-num caption">1</span>
-                  <span class="title-sm">Repos auswählen</span>
+                  <span class="title-sm">Repos automatisch erkennen</span>
                 </div>
                 <p class="body-sm cp-muted-p">
-                  Einzelnes Repository oder zusammenhängende Ebenen (Backend, Frontend, Infra) im Assistenten wählen.
+                  Ordner mit mehreren Git-Repos werden automatisch gruppiert und direkt mit Rollen (Backend, Frontend, Daemon, UI-Lib) erkannt.
                 </p>
               </div>
               <div class="cp-welcome-step">
                 <div class="cp-loop-title">
                   <span class="cp-step-num caption">2</span>
-                  <span class="title-sm">AI-Readiness aktivieren</span>
+                  <span class="title-sm">1-Klick Komplett-Setup</span>
                 </div>
                 <p class="body-sm cp-muted-p">
-                  Zenit Ops erstellt Code-Graph, .agentignore &amp; .agent/HANDOFF.md nach dem generischen .agent/-Standard.
+                  Zenit Ops richtet Steuerer-Hub, .agent/ Standard, Code-Graph, Auto-MCP und empfohlene Spezialisten parallel ein.
                 </p>
               </div>
               <div class="cp-welcome-step">
@@ -842,19 +916,61 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
                   <span class="title-sm">Direkt losarbeiten</span>
                 </div>
                 <p class="body-sm cp-muted-p">
-                  Starte Spezialisten-Audits, Aufgaben im Chat oder Multi-Repo-Pipelines mit Live-Telemetrie.
+                  Starte Tickets über den Steuerer-Hub, Spezialisten-Audits oder den Live-Chat mit voller Telemetrie.
                 </p>
               </div>
             </div>
 
             <a zBtn="primary" routerLink="/setup" zEmptyAction>
               <z-icon name="rocket_launch" size="sm" />
-              Projekt &amp; Session einrichten
+              Projekt-Assistent öffnen
             </a>
           </z-empty-state>
         </z-panel>
       } @else {
         @let ws = state.selectedWorkspace()!;
+
+        @if (setupGaps().length > 0 && !dismissedSetupStrip()) {
+          <section class="cp-readiness-strip" role="region" aria-label="Einrichtungs-Checkliste">
+            <div class="z-stack" style="gap: var(--space-1); flex: 1; min-width: 240px;">
+              <div class="z-cluster">
+                <z-badge status="warning" [dot]="true">EINRICHTUNG VERVOLLSTÄNDIGEN</z-badge>
+                <span class="title-sm">{{ setupGaps().length }} Schnell-Optimierung(en) verfügbar</span>
+              </div>
+              <div class="z-cluster">
+                @for (gap of setupGaps(); track gap.id) {
+                  <z-badge status="neutral">{{ gap.label }}</z-badge>
+                }
+              </div>
+            </div>
+            <div class="z-cluster">
+              <button
+                zBtn="primary"
+                size="sm"
+                type="button"
+                [loading]="autoCompletingSetup()"
+                (click)="quickAutoCompleteSetup()"
+              >
+                <z-icon name="bolt" size="sm" />
+                1-Klick Komplett-Setup
+              </button>
+              @if (needsSteuererHubHint()) {
+                <a zBtn="secondary" size="sm" routerLink="/pipelines">
+                  <z-icon name="hub" size="sm" />
+                  Steuerer-Hub aktivieren
+                </a>
+              }
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                (click)="dismissedSetupStrip.set(true)"
+              >
+                Ausblenden
+              </button>
+            </div>
+          </section>
+        }
 
         <!-- 1. Compact KPI Strip -->
         <section class="cp-kpi-strip" aria-label="Projekt-Kennzahlen">
@@ -1833,6 +1949,12 @@ export class CockpitComponent {
   readonly cliDisclosureOpen = signal<boolean>(false);
   readonly copiedCommand = signal<string>('');
 
+  // Express Onboarding & Setup Readiness state
+  readonly welcomeGroups = signal<DetectedSolutionGroup[]>([]);
+  readonly expressSettingUp = signal<string>('');
+  readonly dismissedSetupStrip = signal<boolean>(false);
+  readonly autoCompletingSetup = signal<boolean>(false);
+
   // Team-Blueprint (Export & Import) state
   readonly exportingBlueprint = signal<boolean>(false);
   readonly exportedBundle = signal<WorkspaceBundle | null>(null);
@@ -1865,6 +1987,31 @@ export class CockpitComponent {
   private copiedResetTimer: ReturnType<typeof setTimeout> | null = null;
   private briefCopyTimer: ReturnType<typeof setTimeout> | null = null;
   private lastWorkspaceId: string | null = null;
+
+  readonly needsSteuererHubHint = computed<boolean>(() => {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return false;
+    const layers = ws.layers ?? [];
+    if (layers.length < 2) return false;
+    return !layers.some((l) => (l.role ?? '').toLowerCase() === 'orchestrator');
+  });
+
+  readonly setupGaps = computed<Array<{ id: string; label: string }>>(() => {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return [];
+    const gaps: Array<{ id: string; label: string }> = [];
+    if (!ws.hasAgentDir) {
+      gaps.push({ id: 'agent-dir', label: '.agent/ Standard fehlt' });
+    }
+    const a = this.auditAll();
+    if (a !== null && a.averageScore < 75) {
+      gaps.push({ id: 'readiness', label: `AI-Readiness ${a.averageScore}/100` });
+    }
+    if (this.needsSteuererHubHint()) {
+      gaps.push({ id: 'hub', label: 'Steuerer-Hub noch nicht aktiv' });
+    }
+    return gaps;
+  });
 
   readonly headerSubtitle = computed<string>(() => {
     const ws = this.state.selectedWorkspace();
@@ -1986,6 +2133,7 @@ export class CockpitComponent {
     this.blueprintExportError.set('');
     this.blueprintImportError.set('');
     this.importResult.set(null);
+    this.dismissedSetupStrip.set(false);
 
     if (!wsId) {
       this.auditAll.set(null);
@@ -1993,10 +2141,170 @@ export class CockpitComponent {
       this.tasks.set([]);
       this.qualityReport.set(null);
       this.agentBrief.set(null);
+      void this.loadWelcomeDiscovery();
       return;
     }
 
     void this.loadWorkspaceCockpit(wsId);
+  }
+
+  private async loadWelcomeDiscovery(): Promise<void> {
+    try {
+      const res = await this.api.scanLocalRepos();
+      this.welcomeGroups.set(res.solutionGroups ?? []);
+    } catch {
+      this.welcomeGroups.set([]);
+    }
+  }
+
+  private detectedMCPTargetClients(): string[] {
+    const clients = ['agents', 'cursor'];
+    for (const p of this.state.providers()) {
+      if (!p.found) continue;
+      if (p.id === 'antigravity' && !clients.includes('antigravity')) clients.push('antigravity');
+      if (p.id === 'gemini-cli' && !clients.includes('gemini_cli')) clients.push('gemini_cli');
+      if (p.id === 'codex' && !clients.includes('codex')) clients.push('codex');
+    }
+    return clients;
+  }
+
+  async quickSetupGroupFromWelcome(grp: DetectedSolutionGroup): Promise<void> {
+    if (this.expressSettingUp()) return;
+    this.expressSettingUp.set(grp.parentPath);
+    try {
+      const provs = this.state.providers();
+      const preferred =
+        provs.find((p) => p.id === 'antigravity' && p.found)?.id ??
+        provs.find((p) => p.found)?.id ??
+        this.state.activeProvider() ??
+        'antigravity';
+      const isAgy = preferred === 'antigravity';
+      const usedIds = new Set<string>();
+      const makeId = (entry: DirEntry): string => {
+        const role = (entry.suggestedRole ?? 'service').toLowerCase();
+        if (role === 'daemon' && !usedIds.has('daemon') && (entry.name.toLowerCase() === 'zenitd' || entry.name.toLowerCase().includes('daemon'))) {
+          usedIds.add('daemon');
+          return 'daemon';
+        }
+        const base = entry.name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '') || role;
+        let cand = base;
+        let n = 2;
+        while (usedIds.has(cand)) cand = `${base}-${n++}`;
+        usedIds.add(cand);
+        return cand;
+      };
+
+      const spokeMeta = grp.repos.map((r) => ({
+        entry: r,
+        id: makeId(r),
+        role: (r.suggestedRole ?? 'service').toLowerCase(),
+      }));
+      const uiIds = spokeMeta.filter((s) => s.role === 'ui-lib').map((s) => s.id);
+      const spokeIds = spokeMeta.map((s) => s.id);
+
+      const layers: LayerConfig[] = [
+        {
+          id: 'steuerer',
+          name: 'Zenit Steuerer (Hub)',
+          role: 'orchestrator',
+          agentProfile: 'architect',
+          access: 'read-only',
+          path: grp.parentPath,
+          provider: preferred,
+          model: isAgy ? 'gemini-4-neon' : '',
+          effort: isAgy ? 'high' : '',
+          retryModel: isAgy ? 'gemini-4-neon-xhigh' : '',
+          useWorktree: false,
+          triggers: spokeIds,
+          canRequest: spokeIds,
+          requireApproval: false,
+          maxHops: 6,
+        },
+        ...spokeMeta.map((s): LayerConfig => {
+          const isPlanner = s.role === 'backend' || s.role === 'ui-lib';
+          const hook =
+            s.role === 'ui-lib'
+              ? 'npm run build:lib'
+              : s.role === 'frontend'
+                ? 'npm run build'
+                : s.entry.techStack.includes('Go')
+                  ? 'go test ./...'
+                  : '';
+          return {
+            id: s.id,
+            name: s.entry.name,
+            role: s.role,
+            access: 'worktree-write',
+            path: s.entry.path,
+            provider: preferred,
+            model: isAgy ? (isPlanner ? 'gemini-4-neon' : 'gemini-4-hydrogen') : '',
+            effort: isAgy ? 'high' : '',
+            retryModel: isAgy ? (isPlanner ? 'gemini-4-neon-xhigh' : 'gemini-4-neon') : '',
+            postHook: hook,
+            contractFile: s.role === 'ui-lib' ? 'README.md' : 'CONTRACTS.md',
+            useWorktree: true,
+            triggers: [],
+            canRequest: s.role === 'frontend' && uiIds.length > 0 ? [...uiIds, 'steuerer'] : ['steuerer'],
+            requireApproval: s.role === 'ui-lib',
+            autoBranchPrefix: 'feat/agent-',
+            maxHops: 6,
+          };
+        }),
+      ];
+
+      const res = await this.api.createSolution({
+        name: grp.name,
+        group: 'Produkte',
+        defaultProvider: preferred,
+        setupHarnessAll: true,
+        installRecommendedSubagents: true,
+        layers,
+      });
+      const wsId = res.workspace.id;
+
+      await Promise.allSettled([
+        this.api.optimizeWorkspaceAll(wsId, { rebuildGraph: true, installGitHook: false }),
+        this.api.applyEnvArch(wsId, {
+          targetClients: this.detectedMCPTargetClients(),
+          buildCodeGraph: false,
+          seedMemory: true,
+          applyPolicyPreset: true,
+        }),
+      ]);
+
+      await this.state.refreshWorkspaces();
+      this.state.selectWorkspace(wsId);
+      this.toast.success(`Steuerer-Hub „${grp.name}“ (${grp.repos.length} Repos) komplett eingerichtet!`);
+      await this.router.navigateByUrl('/pipelines');
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, 'Express-Setup fehlgeschlagen.'));
+    } finally {
+      this.expressSettingUp.set('');
+    }
+  }
+
+  async quickAutoCompleteSetup(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || this.autoCompletingSetup()) return;
+    this.autoCompletingSetup.set(true);
+    try {
+      await Promise.allSettled([
+        this.api.optimizeWorkspaceAll(ws.id, { rebuildGraph: true, installGitHook: false }),
+        this.api.applyEnvArch(ws.id, {
+          targetClients: this.detectedMCPTargetClients(),
+          buildCodeGraph: false,
+          seedMemory: true,
+          applyPolicyPreset: true,
+        }),
+        this.api.installSubagentTemplates(ws.id, { templateIds: ['recommended'], overwrite: false }),
+      ]);
+      await this.refreshCockpit();
+      this.toast.success('Komplett-Setup abgeschlossen: .agent/, CodeGraph, MCP-Clients & Spezialisten bereit.');
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, 'Komplett-Setup fehlgeschlagen.'));
+    } finally {
+      this.autoCompletingSetup.set(false);
+    }
   }
 
   async refreshCockpit(): Promise<void> {
@@ -2004,7 +2312,7 @@ export class CockpitComponent {
     await Promise.all([
       this.state.refreshWorkspaces(),
       this.state.refreshTelemetry(),
-      ws ? this.loadWorkspaceCockpit(ws.id) : Promise.resolve(),
+      ws ? this.loadWorkspaceCockpit(ws.id) : this.loadWelcomeDiscovery(),
     ]);
   }
 

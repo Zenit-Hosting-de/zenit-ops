@@ -231,9 +231,20 @@ func resolveWorkspaceTargets(ws config.Workspace) []workspaceRepoTarget {
 		}
 	}
 
+	hasConcrete := false
+	for _, layer := range ws.Layers {
+		if !isOrchestratorLayerRole(layer.Role) {
+			hasConcrete = true
+			break
+		}
+	}
+
 	seen := make(map[string]struct{}, len(ws.Layers))
 	targets := make([]workspaceRepoTarget, 0, len(ws.Layers))
 	for i, layer := range ws.Layers {
+		if hasConcrete && isOrchestratorLayerRole(layer.Role) {
+			continue
+		}
 		resolved := resolveRepoPathWithRole(basePath, layer.Path, layer.Role)
 		if resolved == "" {
 			continue

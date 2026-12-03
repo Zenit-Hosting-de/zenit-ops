@@ -498,7 +498,32 @@ func (s *Store) AddSolutionWorkspace(name, group, defaultProvider string, layers
 	if len(layers) == 0 {
 		return Workspace{}, errors.New("at least one repository layer is required")
 	}
-	rootPath := strings.TrimSpace(layers[0].Path)
+	isHubRole := func(role string) bool {
+		switch strings.ToLower(strings.TrimSpace(role)) {
+		case "orchestrator", "master", "controller", "hub":
+			return true
+		default:
+			return false
+		}
+	}
+	// Prefer a concrete non-orchestrator repository (preferring backend) as the primary workspace path,
+	// so read-only Hub/Steuerer layers pointing to a shared parent directory never break repo-scoped tools.
+	rootIdx := 0
+	foundConcrete := false
+	for i, l := range layers {
+		if strings.TrimSpace(l.Path) == "" || isHubRole(l.Role) {
+			continue
+		}
+		if !foundConcrete {
+			rootIdx = i
+			foundConcrete = true
+		}
+		if strings.EqualFold(strings.TrimSpace(l.Role), "backend") {
+			rootIdx = i
+			break
+		}
+	}
+	rootPath := strings.TrimSpace(layers[rootIdx].Path)
 	if rootPath == "" {
 		return Workspace{}, errors.New("first repository layer must specify a valid local path")
 	}

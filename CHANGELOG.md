@@ -6,6 +6,23 @@ Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 
 ---
 
+## [v1.14.2] - 2026-12-03
+
+### Verbesserte Einrichtung & 1-Klick-Express-Onboarding (`/setup`, `/cockpit`)
+- **Automatische Multi-Repo-Ordner-Erkennung (`GET /api/fs/scan-repos`)**:
+  - Gruppiert lokale Git-Repositories automatisch nach gemeinsamen Elternordnern (`solutionGroups`, z. B. `/home/kianh/Hosting` mit `backend`, `frontend`, `zenitd`, `zenit-ui`) und erkennt passende Rollen (`suggestedRole` inkl. `zenitd` → `daemon`, `zenit-ui` → `ui-lib`) automatisch.
+  - **1-Klick-Express-Setup** direkt auf der Startseite (`/cockpit`) und ganz oben im Projekt-Assistenten (`/setup`): Ein einziger Klick auf **„Sofort einrichten (Steuerer-Hub)“** richtet `steuerer` + alle erkannten Repos, `.agent/` Harness, Code Knowledge Graph, Auto-MCP für alle installierten AI-CLIs (`Antigravity`, `Cursor`, `Codex`, `Gemini CLI`, `.agent/`) sowie empfohlene Spezialisten-Subagents komplett ein.
+- **Ordner-Batch-Import & Suche im Assistenten (`/setup`)**:
+  - Neuer Button **„+ Alle X Git-Repos hier übernehmen“** im Ordner-Browser (Pfad einfügen + `Enter` → alle Repos auf einmal hinzufügen) sowie Live-Suchfilter für erkannte Repositories.
+  - **Klare Topologie-Wahl in Schritt 2**: Visuelle 2-Karten-Auswahl (**Steuerer-Hub** als Standard mit optionaler Ausnahme `frontend ↔ zenit-ui` vs. **Direkte Kette**), direkte **„Jetzt komplett einrichten“**-Abkürzung ohne Schritt 3 und übersichtlich eingeklappte Experten-Optionen (`<z-disclosure>`).
+  - **2× schnellere parallele Provisionierung + Live-Fortschrittsanzeige**: CodeGraph/AI-Readiness und Auto-MCP laufen parallel mit Live-Status-Checkliste; beim anschließenden Start startet die Pipeline direkt auf `steuerer`.
+- **Smart Setup-Readiness-Leiste im Cockpit (`/cockpit`)**:
+  - Zeigt bei bestehenden Projekten automatisch fehlende Einrichtungsbausteine (`.agent/`, AI-Readiness, Steuerer-Hub) mit **„1-Klick Komplett-Setup“** und blendet sich automatisch aus, sobald alles vollständig eingerichtet ist.
+- **Hub-sicheres Multi-Repo-Backend (`AddSolutionWorkspace`, `handleCreateSolution`, `OptimizeWorkspace`)**:
+  - Wählt bei Steuerer-Hub-Lösungen automatisch das erste konkrete Repository (bevorzugt `backend`) als primären Workspace-Pfad `ws.Path`, unterstützt atomare Installation empfohlener Subagents (`installRecommendedSubagents`) und spart Read-Only-Hub-Ordner bei Harness-, Audit- und Graph-Optimierung sauber aus.
+
+---
+
 ## [v1.14.1] - 2026-12-03
 
 ### Neue Funktionen

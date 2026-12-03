@@ -24,13 +24,23 @@ type LayerRepoStatus struct {
 	Git          gitops.RepoStatus  `json:"git"`
 }
 
+func isHubOrchestratorRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "orchestrator", "master", "controller", "hub":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) handleCreateSolution(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name            string               `json:"name"`
-		Group           string               `json:"group"`
-		DefaultProvider string               `json:"defaultProvider"`
-		SetupHarnessAll bool                 `json:"setupHarnessAll"`
-		Layers          []config.LayerConfig `json:"layers"`
+		Name                        string               `json:"name"`
+		Group                       string               `json:"group"`
+		DefaultProvider             string               `json:"defaultProvider"`
+		SetupHarnessAll             bool                 `json:"setupHarnessAll"`
+		InstallRecommendedSubagents bool                 `json:"installRecommendedSubagents"`
+		Layers                      []config.LayerConfig `json:"layers"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json payload")
@@ -47,6 +57,9 @@ func (s *Server) handleCreateSolution(w http.ResponseWriter, r *http.Request) {
 	if body.SetupHarnessAll {
 		seen := make(map[string]bool)
 		for _, l := range ws.Layers {
+			if isHubOrchestratorRole(l.Role) {
+				continue
+			}
 			p := resolveWorkspaceLayerPath(ws.Path, l.Path)
 			if seen[p] {
 				continue
@@ -59,12 +72,20 @@ func (s *Server) handleCreateSolution(w http.ResponseWriter, r *http.Request) {
 		ws, _ = s.deps.Store.GetWorkspace(ws.ID)
 	}
 
+	installedSubagents := 0
+	if body.InstallRecommendedSubagents && ws.Path != "" {
+		if installed, err := config.InstallSubagentBundle(ws.Path, []string{"recommended"}, false); err == nil {
+			installedSubagents = len(installed)
+		}
+	}
+
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"workspace": workspaceView{
 			Workspace: ws,
 			Runtime:   s.deps.Runner.State(ws.ID),
 		},
-		"harnessResults": harnessResults,
+		"harnessResults":     harnessResults,
+		"installedSubagents": installedSubagents,
 	})
 }
 

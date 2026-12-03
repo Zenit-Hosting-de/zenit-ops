@@ -707,9 +707,19 @@ export interface DirEntry {
   path: string;
   isGitRepo: boolean;
   hasHarness: boolean;
+  hasAgentDir?: boolean;
   hasClaudeDir: boolean;
   techStack: string[];
+  suggestedRole?: string;
   registered: boolean;
+}
+
+export interface DetectedSolutionGroup {
+  name: string;
+  parentPath: string;
+  repos: DirEntry[];
+  suggestedTopology: 'steuerer-hub' | 'direct' | string;
+  alreadyRegistered: boolean;
 }
 
 export interface FSBrowseResult {
