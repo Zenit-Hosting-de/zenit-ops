@@ -139,6 +139,43 @@ interface LayerReviewFindingItem {
       border: 1px solid var(--border);
       border-radius: var(--radius-sm);
     }
+
+    .pipe-hub-callout {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--accent-subtle);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: var(--radius-sm);
+    }
+
+    .pipe-layer-table td {
+      vertical-align: top;
+    }
+
+    .pipe-path-cell {
+      max-width: 220px;
+      word-break: break-all;
+    }
+
+    .pipe-hook-cell {
+      max-width: 150px;
+      word-break: break-word;
+    }
+
+    .pipe-actions-cell {
+      white-space: nowrap;
+    }
+
+    .pipe-actions-row {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-1);
+    }
   `,
   template: `
     <z-page-header
@@ -146,21 +183,21 @@ interface LayerReviewFindingItem {
       [sub]="state.selectedWorkspace() ? 'Parallele Multi-Repo-Orchestrierung für ' + state.selectedWorkspace()!.name + ' (isolierte git worktrees + Cross-Repo PRs)' : 'Konfigurierbarer Layer-Graph & ephemere Multi-Agent-Pipelines'"
     >
       @if (state.selectedWorkspace(); as ws) {
-        <button zBtn="primary" size="sm" (click)="applyAntigravityNeonHydrogenPreset()">
+        <button zBtn="primary" size="sm" (click)="applySteuererHubPreset()">
+          <z-icon name="hub" size="sm" />
+          Steuerer-Hub (Steuerer → 4 isolierte Repos)
+        </button>
+        <button zBtn="secondary" size="sm" (click)="applyAntigravityNeonHydrogenPreset()">
           <z-icon name="bolt" size="sm" />
-          Antigravity Neon + Hydrogen (Zenit-Hosting 4 Agenten)
+          4 Agenten (Direkt: Backend → FE/Daemon)
         </button>
         <button zBtn="secondary" size="sm" (click)="applyAntigravityWithBrowserQAPreset()">
           <z-icon name="travel_explore" size="sm" />
-          5 Agenten inkl. Browser QA-Test-Agent
-        </button>
-        <button zBtn="secondary" size="sm" (click)="applyZenitHostingPreset()">
-          <z-icon name="auto_fix_high" size="sm" />
-          Preset: Zenit-Hosting (4 Agenten: Backend → Frontend + Daemon ↔ zenit-ui)
+          5 Agenten + Browser QA
         </button>
         <button zBtn="ghost" size="sm" (click)="addQuickWorker()">
           <z-icon name="add" size="sm" />
-          + Worker hinzufügen
+          + Worker
         </button>
         @if (activeRun(); as run) {
           @if (isRunActive(run)) {
@@ -432,9 +469,24 @@ interface LayerReviewFindingItem {
             <z-panel title="Neue Multi-Layer-Pipeline starten">
               @if (layers().length === 0) {
                 <z-alert status="info" title="Noch keine Ebenen konfiguriert">
-                  Nutze oben das 1-Klick-Preset „Zenit-Hosting (4 Agenten: Backend → Frontend + Daemon ↔ zenit-ui)“ oder wechsle zum Tab „Layer-Konfigurator“.
+                  Klicke oben auf „Steuerer-Hub (Steuerer → 4 isolierte Repos)“ für einen zentralen Steuerer mit isolierten Repos oder wechsle zum Tab „Layer-Konfigurator“.
                 </z-alert>
               } @else {
+                @if (hubLayer(); as hub) {
+                  <div class="pipe-hub-callout" style="margin-bottom: var(--space-3);">
+                    <div class="z-cluster">
+                      <z-badge status="info" [dot]="true">STEUERER-HUB AKTIV</z-badge>
+                      <span class="body-sm">
+                        <strong>{{ hub.name }}</strong> (Read-Only) verteilt Aufgaben gezielt &amp; parallel an:
+                        <span class="z-mono">{{ hub.triggers.join(', ') || 'alle Spokes' }}</span>
+                      </span>
+                    </div>
+                    <span class="caption z-muted">
+                      Strikte Repo-Isolation (Cross-Repo nur über <code>{{ hub.id }}</code>, Ausnahme: <code>frontend ↔ zenit-ui</code>)
+                    </span>
+                  </div>
+                }
+
                 <form class="z-stack" (ngSubmit)="startPipeline()">
                   <div class="ops-form-row">
                     <z-field label="Start-Ebene" for="pipe-start-layer">
@@ -470,7 +522,7 @@ interface LayerReviewFindingItem {
                   <z-field
                     label="Ticket / Aufgabenbeschreibung"
                     for="pipe-ticket"
-                    hint="Nachgelagerte Repos (Frontend, Daemon & alle Worker) starten nach API-Änderung automatisch PARALLEL in eigenen Worktrees."
+                    [hint]="hubLayer() ? 'Der Steuerer analysiert das Ticket Read-Only über alle Repos, überspringt irrelevante Repos und startet relevante Repos PARALLEL in eigenen Worktrees.' : 'Nachgelagerte Repos (Frontend, Daemon & alle Worker) starten nach Abschluss automatisch PARALLEL in eigenen Worktrees.'"
                   >
                     <textarea
                       zInput
@@ -1143,23 +1195,13 @@ interface LayerReviewFindingItem {
           <div class="z-stack" style="padding-top: var(--space-4);">
             <z-panel title="Konfigurierte Agent-Ebenen (~/.zenit-ops/config.json)">
               <div class="z-cluster" zPanelActions>
-                <button zBtn="primary" size="sm" (click)="applyAntigravityNeonHydrogenPreset()">
-                  <z-icon name="bolt" size="sm" />
-                  Antigravity Neon + Hydrogen (Zenit-Hosting 4 Agenten)
-                </button>
-                <button zBtn="secondary" size="sm" (click)="applyAntigravityWithBrowserQAPreset()">
-                  <z-icon name="travel_explore" size="sm" />
-                  5 Agenten inkl. Browser QA-Test-Agent
-                </button>
-                <button zBtn="secondary" size="sm" (click)="applyZenitHostingPreset()">
-                  1-Klick-Preset: Zenit-Hosting (4 Agenten)
-                </button>
                 <button zBtn="secondary" size="sm" (click)="autoDetectLayerPaths()">
                   <z-icon name="folder_open" size="sm" />
                   Pfade automatisch erkennen
                 </button>
                 <button zBtn="secondary" size="sm" (click)="addQuickWorker()">
-                  + Weiteren Worker hinzufügen
+                  <z-icon name="add" size="sm" />
+                  + Worker
                 </button>
                 <button zBtn="primary" size="sm" [loading]="savingLayers()" (click)="saveLayers()">
                   Änderungen speichern
@@ -1167,7 +1209,7 @@ interface LayerReviewFindingItem {
               </div>
 
               <z-table-container ariaLabel="Konfigurierte Ebenen">
-                <table zTable>
+                <table zTable class="pipe-layer-table">
                   <thead>
                     <tr>
                       <th>ID / Rolle</th>
@@ -1191,12 +1233,14 @@ interface LayerReviewFindingItem {
                             <div class="z-cluster">
                               <span class="title-sm">{{ l.name }}</span>
                               @if (l.role) {
-                                <z-badge status="info">{{ l.role }}</z-badge>
+                                <z-badge [status]="l.role === 'orchestrator' ? 'warning' : 'info'">
+                                  {{ l.role === 'orchestrator' ? 'Hub / Steuerer' : l.role }}
+                                </z-badge>
                               }
                             </div>
                             <div class="caption z-mono z-subtle">{{ l.id }}</div>
                           </td>
-                          <td class="z-mono caption">{{ l.path || '.' }}</td>
+                          <td class="z-mono caption pipe-path-cell">{{ l.path || '.' }}</td>
                           <td>
                             <div class="z-cluster">
                               <span class="z-mono caption">{{ l.provider || 'Standard' }}</span>
@@ -1210,13 +1254,16 @@ interface LayerReviewFindingItem {
                               <div class="caption z-mono z-subtle">Retry → {{ l.retryModel }}</div>
                             }
                           </td>
-                          <td class="z-mono caption">{{ l.postHook || '—' }}</td>
+                          <td class="z-mono caption pipe-hook-cell">{{ l.postHook || '—' }}</td>
                           <td class="z-mono caption">
                             → {{ l.triggers.join(', ') || '—' }}<br />
                             ↔ {{ l.canRequest.join(', ') || '—' }}
                           </td>
                           <td>
                             <div class="z-cluster">
+                              @if (l.access === 'read-only' || l.role === 'orchestrator') {
+                                <z-badge status="info">Read-Only</z-badge>
+                              }
                               @if (l.useWorktree) {
                                 <z-badge status="success">Worktree</z-badge>
                               }
@@ -1232,8 +1279,8 @@ interface LayerReviewFindingItem {
                               <z-badge status="neutral">Hops {{ l.maxHops }}</z-badge>
                             </div>
                           </td>
-                          <td>
-                            <div class="z-cluster">
+                          <td class="pipe-actions-cell">
+                            <div class="pipe-actions-row">
                               <button zBtn="ghost" size="sm" (click)="editLayer(l)">Bearbeiten</button>
                               <button zBtn="danger" size="sm" (click)="removeLayer(idx)">Löschen</button>
                             </div>
@@ -1256,15 +1303,16 @@ interface LayerReviewFindingItem {
 
                 <div class="ops-form-row">
                   <z-field label="Layer-ID" for="lc-id">
-                    <input zInput id="lc-id" name="id" [mono]="true" [(ngModel)]="formId" placeholder="z. B. backend, frontend, daemon, worker-billing, zenit-ui" />
+                    <input zInput id="lc-id" name="id" [mono]="true" [(ngModel)]="formId" placeholder="z. B. steuerer, backend, frontend, daemon, zenit-ui" />
                   </z-field>
                   <z-field label="Anzeigename" for="lc-name">
-                    <input zInput id="lc-name" name="name" [(ngModel)]="formName" placeholder="z. B. Zenit Node-Daemon" />
+                    <input zInput id="lc-name" name="name" [(ngModel)]="formName" placeholder="z. B. Zenit Steuerer (Hub)" />
                   </z-field>
                   <z-field label="Rolle im Projekt" for="lc-role">
                     <z-select>
                       <select id="lc-role" name="role" [(ngModel)]="formRole">
                         <option value="">Keine spezifische Rolle</option>
+                        <option value="orchestrator">Steuerer / Hub-Orchestrator (Read-Only)</option>
                         <option value="backend">Backend / API</option>
                         <option value="frontend">Frontend / Web-App</option>
                         <option value="daemon">Daemon / Node-Agent</option>
@@ -1277,7 +1325,7 @@ interface LayerReviewFindingItem {
                     </z-select>
                   </z-field>
                   <z-field label="Lokaler Pfad (relativ oder absolut)" for="lc-path">
-                    <input zInput id="lc-path" name="path" [mono]="true" [(ngModel)]="formPath" placeholder="z. B. /pfad/zu/zenit-daemon oder ../zenit-ui" />
+                    <input zInput id="lc-path" name="path" [mono]="true" [(ngModel)]="formPath" placeholder="z. B. /home/kianh/Hosting oder /home/kianh/Hosting/zenitd" />
                   </z-field>
                 </div>
 
@@ -1383,6 +1431,16 @@ interface LayerReviewFindingItem {
                 </div>
 
                 <div class="ops-form-row">
+                  <z-field label="Zugriffsmodus (access)" for="lc-access" hint="Read-Only empfohlen für den Steuerer-Hub.">
+                    <z-select>
+                      <select id="lc-access" name="access" [(ngModel)]="formAccess">
+                        <option value="">Auto (Rolle / Subagent)</option>
+                        <option value="read-only">read-only (nur lesen, kein Worktree)</option>
+                        <option value="worktree-write">worktree-write (isolierter Worktree)</option>
+                        <option value="workspace-write">workspace-write (direkt im Repo)</option>
+                      </select>
+                    </z-select>
+                  </z-field>
                   <z-field label="Auto-Branch-Prefix (schützt main)" for="lc-branch">
                     <input zInput id="lc-branch" name="autoBranchPrefix" [mono]="true" [(ngModel)]="formAutoBranchPrefix" placeholder="feat/agent-" />
                   </z-field>
@@ -1520,6 +1578,9 @@ export class PipelinesComponent implements OnDestroy {
   formName = '';
   formRole = '';
   formRolePrompt = '';
+  formAccess = '';
+  formAgentProfile = '';
+  formDependsOn: string[] = [];
   formPath = '.';
   formProvider = '';
   formModel = '';
@@ -1535,6 +1596,15 @@ export class PipelinesComponent implements OnDestroy {
   formRequireApproval = false;
   formAutoBranchPrefix = 'feat/agent-';
   formMaxHops = 2;
+
+  readonly hubLayer = computed<LayerConfig | null>(() => {
+    return (
+      this.layers().find((l) => {
+        const r = (l.role ?? '').toLowerCase();
+        return r === 'orchestrator' || r === 'hub' || r === 'controller' || r === 'master';
+      }) ?? null
+    );
+  });
 
   readonly activeRun = computed<PipelineRun | null>(() => {
     const runs = this.state.activePipelineRuns();
@@ -1989,7 +2059,8 @@ export class PipelinesComponent implements OnDestroy {
       const list = layerRes.layers ?? [];
       this.layers.set(list);
       if (list.length > 0 && !list.some((l) => l.id === this.startLayer)) {
-        this.startLayer = list[0].id;
+        const hub = list.find((l) => (l.role ?? '').toLowerCase() === 'orchestrator');
+        this.startLayer = hub ? hub.id : list[0].id;
       }
     } catch {
       this.layers.set([]);
@@ -2444,6 +2515,7 @@ export class PipelinesComponent implements OnDestroy {
    * 3. Falling back to sensible relative defaults only if no matching existing directory is found.
    */
   private async resolvePresetPaths(ws: Workspace): Promise<{
+    hub: string;
     backend: string;
     frontend: string;
     daemon: string;
@@ -2533,6 +2605,7 @@ export class PipelinesComponent implements OnDestroy {
 
     const backendPath =
       matchExistingLayer('backend', ['backend', 'zenit-backend', 'api']) ||
+      matchDirectory(['zenitbackend', 'backend', 'api', 'server'], ['Go', 'Node.js'], '') ||
       '.';
     const backendResolved = backendPath === '.' ? ws.path : backendPath;
 
@@ -2546,9 +2619,9 @@ export class PipelinesComponent implements OnDestroy {
       '../zenit-frontend';
 
     const daemonPath =
-      matchExistingLayer('daemon', ['daemon', 'zenit-daemon', 'zenitdaemon']) ||
+      matchExistingLayer('daemon', ['daemon', 'zenitd', 'zenit-daemon', 'zenitdaemon']) ||
       matchDirectory(
-        ['zenitdaemon', 'daemon', 'wings', 'nodeagent'],
+        ['zenitd', 'zenitdaemon', 'daemon', 'wings', 'nodeagent'],
         ['Go', 'Rust', 'Node.js'],
         backendResolved,
       ) ||
@@ -2563,7 +2636,36 @@ export class PipelinesComponent implements OnDestroy {
       ) ||
       '../zenit-ui';
 
+    const computeCommonParent = (candidates: string[]): string => {
+      const absPaths = candidates
+        .map((p) => (p ?? '').trim())
+        .filter((p) => p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p));
+      if (absPaths.length < 2) return '';
+      const sep = absPaths[0].includes('\\') ? '\\' : '/';
+      const parents = absPaths.map((p) => {
+        const clean = p.replace(/[\\/]+$/, '');
+        const idx = clean.lastIndexOf(sep);
+        return idx > 0 ? clean.slice(0, idx) : '';
+      });
+      let common = parents[0];
+      for (let i = 1; i < parents.length; i++) {
+        while (common && parents[i] !== common && !parents[i].startsWith(common + sep)) {
+          const idx = common.lastIndexOf(sep);
+          common = idx > 0 ? common.slice(0, idx) : '';
+        }
+      }
+      if (!common || common === '/' || /^[A-Za-z]:$/.test(common)) return '';
+      return common;
+    };
+
+    const hubPath =
+      matchExistingLayer('orchestrator', ['steuerer', 'hub', 'orchestrator']) ||
+      computeCommonParent([backendResolved, frontendPath, daemonPath, uiLibPath]) ||
+      ws.path ||
+      '.';
+
     return {
+      hub: hubPath,
       backend: backendPath,
       frontend: frontendPath,
       daemon: daemonPath,
@@ -2585,9 +2687,11 @@ export class PipelinesComponent implements OnDestroy {
       const role = (layer.role ?? '').toLowerCase();
       const id = (layer.id ?? '').toLowerCase();
       let candidate = layer.path;
-      if (role === 'frontend' || role === 'qa-browser' || id.includes('front')) {
+      if (role === 'orchestrator' || id === 'steuerer' || id === 'hub') {
+        candidate = resolved.hub;
+      } else if (role === 'frontend' || role === 'qa-browser' || id.includes('front')) {
         candidate = resolved.frontend;
-      } else if (role === 'daemon' || id.includes('daemon')) {
+      } else if (role === 'daemon' || id.includes('daemon') || id.includes('zenitd')) {
         candidate = resolved.daemon;
       } else if (role === 'ui-lib' || id.includes('ui')) {
         candidate = resolved.uiLib;
@@ -2607,6 +2711,140 @@ export class PipelinesComponent implements OnDestroy {
     } else {
       this.toast.info('Layer-Pfade wurden geprüft und gespeichert.');
     }
+  }
+
+  /**
+   * 1-Click Steuerer-Hub (Strict Hub-and-Spoke) Preset:
+   * - steuerer (Read-Only Hub Orchestrator) analyzes across all 4 repos & distributes targeted subtasks in parallel
+   * - backend, daemon (zenitd), zenit-ui NEVER communicate directly with each other (canRequest: ["steuerer"])
+   * - ONLY explicit exception: frontend <-> zenit-ui (frontend canRequest: ["zenit-ui", "steuerer"])
+   */
+  async applySteuererHubPreset(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    const paths = await this.resolvePresetPaths(ws);
+    const preset: LayerConfig[] = [
+      {
+        id: 'steuerer',
+        name: 'Zenit Steuerer (Hub)',
+        role: 'orchestrator',
+        agentProfile: 'architect',
+        access: 'read-only',
+        rolePrompt:
+          'Du bist der zentrale Zenit Steuerer (Hub-Orchestrator). Du arbeitest strikt READ-ONLY, analysierst Ticket, Multi-Projekt-Graph & API-Verbindungen über alle 4 Repos (backend, frontend, daemon/zenitd, zenit-ui) und verteilst fokussierte Teilaufträge als JSON-Plan (irrelevante Repos mit skip=true markieren). Die 4 Repos kommunizieren NIEMALS direkt untereinander (einzige Ausnahme: frontend ↔ zenit-ui) — jede andere Cross-Repo-Abstimmung vermittelst ausschließlich du.',
+        path: paths.hub,
+        provider: 'antigravity',
+        model: 'gemini-4-neon',
+        effort: 'high',
+        retryModel: 'gemini-4-neon-xhigh',
+        postHook: '',
+        contractFile: '',
+        watchPatterns: [],
+        triggerOnlyOnContractChange: false,
+        useWorktree: false,
+        triggers: ['backend', 'frontend', 'daemon', 'zenit-ui'],
+        canRequest: ['backend', 'frontend', 'daemon', 'zenit-ui'],
+        requireApproval: false,
+        autoBranchPrefix: '',
+        maxHops: 6,
+      },
+      {
+        id: 'backend',
+        name: 'Zenit Backend',
+        role: 'backend',
+        access: 'worktree-write',
+        rolePrompt:
+          'Du bist der isolierte Backend-API-Agent für Zenit-Hosting. Arbeite ausschließlich im Backend-Repository, pflege CONTRACTS.md bei API-Änderungen und halte alle Tests grün. Kommuniziere NIEMALS direkt mit frontend, daemon oder zenit-ui — melde Cross-Repo-Bedarf ausschließlich per STATUS: NEEDS_UPSTREAM an TARGET_LAYER: steuerer.',
+        path: paths.backend,
+        provider: 'antigravity',
+        model: 'gemini-4-neon',
+        effort: 'high',
+        retryModel: 'gemini-4-neon-xhigh',
+        postHook: 'go test ./...',
+        contractFile: 'CONTRACTS.md',
+        watchPatterns: ['api/', 'internal/server/', 'routes/', 'handlers/', 'dto/', 'proto/', 'openapi', 'swagger', 'CONTRACTS.md'],
+        triggerOnlyOnContractChange: false,
+        useWorktree: true,
+        triggers: [],
+        canRequest: ['steuerer'],
+        requireApproval: false,
+        autoBranchPrefix: 'feat/agent-',
+        maxHops: 6,
+      },
+      {
+        id: 'frontend',
+        name: 'Zenit Frontend',
+        role: 'frontend',
+        access: 'worktree-write',
+        rolePrompt:
+          'Du bist der Angular-Frontend-Agent für Zenit-Hosting. Arbeite isoliert im Frontend-Repo mit @zenit-hosting/zenit-ui-Komponenten & CSS-Tokens. Einzige erlaubte direkte Repo-Kommunikation ist zenit-ui (TARGET_LAYER: zenit-ui); für alle Backend- oder Daemon-Fragen melde dich ausschließlich beim Steuerer (TARGET_LAYER: steuerer).',
+        path: paths.frontend,
+        provider: 'antigravity',
+        model: 'gemini-4-hydrogen',
+        effort: 'high',
+        retryModel: 'gemini-4-neon',
+        postHook: 'npm run build',
+        contractFile: 'CONTRACTS.md',
+        watchPatterns: ['src/app/core/', 'CONTRACTS.md'],
+        triggerOnlyOnContractChange: false,
+        useWorktree: true,
+        triggers: [],
+        canRequest: ['zenit-ui', 'steuerer'],
+        requireApproval: false,
+        autoBranchPrefix: 'feat/agent-',
+        maxHops: 6,
+      },
+      {
+        id: 'daemon',
+        name: 'Zenit Daemon (zenitd)',
+        role: 'daemon',
+        access: 'worktree-write',
+        rolePrompt:
+          'Du bist der isolierte Node-Daemon-Agent (zenitd) für Zenit-Hosting. Halte Host-/Container-Protokolle, Events und API-Calls stabil & getestet. Kommuniziere NIEMALS direkt mit backend, frontend oder zenit-ui — melde Rückfragen oder API-Änderungsbedarf ausschließlich an TARGET_LAYER: steuerer.',
+        path: paths.daemon,
+        provider: 'antigravity',
+        model: 'gemini-4-hydrogen',
+        effort: 'high',
+        retryModel: 'gemini-4-neon',
+        postHook: 'go test ./...',
+        contractFile: 'CONTRACTS.md',
+        watchPatterns: ['proto/', 'rpc/', 'api/', 'CONTRACTS.md'],
+        triggerOnlyOnContractChange: false,
+        useWorktree: true,
+        triggers: [],
+        canRequest: ['steuerer'],
+        requireApproval: false,
+        autoBranchPrefix: 'feat/agent-',
+        maxHops: 6,
+      },
+      {
+        id: 'zenit-ui',
+        name: 'zenit-ui',
+        role: 'ui-lib',
+        access: 'worktree-write',
+        rolePrompt:
+          'Du bist der Maintainer von zenit-ui. Implementiere angeforderte Komponenten/Props strikt Design-System-konform (nur Tokens, keine Hex-Farben, Gradients oder CSS-Overrides), dokumentiere Exports und baue die Library grün. Kommuniziere nicht direkt mit backend oder daemon — nutze bei Rückfragen TARGET_LAYER: steuerer.',
+        path: paths.uiLib,
+        provider: 'antigravity',
+        model: 'gemini-4-neon',
+        effort: 'high',
+        retryModel: 'gemini-4-neon-xhigh',
+        postHook: 'npm run build:lib',
+        contractFile: 'projects/zenit-ui/README.md',
+        watchPatterns: ['projects/zenit-ui/', 'src/', 'styles/'],
+        triggerOnlyOnContractChange: false,
+        useWorktree: true,
+        triggers: [],
+        canRequest: ['steuerer'],
+        requireApproval: true,
+        autoBranchPrefix: 'feat/agent-',
+        maxHops: 6,
+      },
+    ];
+    this.layers.set(preset);
+    this.startLayer = 'steuerer';
+    await this.saveLayers();
+    this.toast.success('Steuerer-Hub Preset angewendet: steuerer → backend, frontend (↔ zenit-ui), daemon, zenit-ui.');
   }
 
   /**
@@ -2945,7 +3183,8 @@ export class PipelinesComponent implements OnDestroy {
   }
 
   /**
-   * Scales dynamically to N workers: adds a new parallel worker wired into backend.triggers.
+   * Scales dynamically to N workers: adds a new parallel worker wired into the Steuerer Hub
+   * (if present) or fallback backend.triggers.
    */
   async addQuickWorker(): Promise<void> {
     const ws = this.state.selectedWorkspace();
@@ -2956,14 +3195,18 @@ export class PipelinesComponent implements OnDestroy {
       idx++;
     }
     const newId = `worker-${idx}`;
+    const hub = this.hubLayer();
     const backendLayer = current.find((l) => l.role === 'backend' || l.id === 'backend');
+    const parentLayer = hub ?? backendLayer;
 
     const newWorker: LayerConfig = {
       id: newId,
       name: `Worker ${idx}`,
       role: 'worker',
-      rolePrompt:
-        'Du bist ein paralleler Background-Worker-Agent. Halte Jobs, Queues und API-Payloads konsistent zum Backend-Contract und sichere alle Änderungen mit Tests ab.',
+      access: 'worktree-write',
+      rolePrompt: hub
+        ? `Du bist ein isolierter Background-Worker-Agent. Halte Jobs, Queues und Protokolle sauber & getestet. Kommuniziere NIEMALS direkt mit anderen Repos — melde Cross-Repo-Bedarf ausschließlich an TARGET_LAYER: ${hub.id}.`
+        : 'Du bist ein paralleler Background-Worker-Agent. Halte Jobs, Queues und API-Payloads konsistent zum Backend-Contract und sichere alle Änderungen mit Tests ab.',
       path: `../zenit-${newId}`,
       provider: '',
       model: '',
@@ -2973,15 +3216,20 @@ export class PipelinesComponent implements OnDestroy {
       triggerOnlyOnContractChange: false,
       useWorktree: true,
       triggers: [],
-      canRequest: backendLayer ? [backendLayer.id] : [],
+      canRequest: parentLayer ? [parentLayer.id] : [],
       requireApproval: false,
       autoBranchPrefix: 'feat/agent-',
-      maxHops: 2,
+      maxHops: hub ? 6 : 2,
     };
 
     const updated = current.map((l) => {
-      if (backendLayer && l.id === backendLayer.id && !l.triggers.includes(newId)) {
-        return { ...l, triggers: [...l.triggers, newId] };
+      if (parentLayer && l.id === parentLayer.id) {
+        const nextTriggers = l.triggers.includes(newId) ? l.triggers : [...l.triggers, newId];
+        const nextCanRequest =
+          hub && l.id === hub.id && !l.canRequest.includes(newId)
+            ? [...l.canRequest, newId]
+            : l.canRequest;
+        return { ...l, triggers: nextTriggers, canRequest: nextCanRequest };
       }
       return l;
     });
@@ -2991,7 +3239,8 @@ export class PipelinesComponent implements OnDestroy {
     this.activeTab = 'config';
     this.editLayer(newWorker);
     await this.saveLayers();
-    this.toast.success(`Worker „${newId}“ hinzugefügt & parallel an Backend verdrahtet (Pfad bitte anpassen).`);
+    const targetName = parentLayer?.name ?? 'Pipeline';
+    this.toast.success(`Worker „${newId}“ hinzugefügt & an ${targetName} verdrahtet (Pfad bitte anpassen).`);
   }
 
   editLayer(l: LayerConfig): void {
@@ -3000,6 +3249,9 @@ export class PipelinesComponent implements OnDestroy {
     this.formName = l.name;
     this.formRole = l.role ?? '';
     this.formRolePrompt = l.rolePrompt ?? '';
+    this.formAccess = l.access ?? '';
+    this.formAgentProfile = l.agentProfile ?? '';
+    this.formDependsOn = [...(l.dependsOn ?? [])];
     this.formPath = l.path;
     this.formProvider = l.provider ?? '';
     this.formModel = l.model ?? '';
@@ -3024,11 +3276,18 @@ export class PipelinesComponent implements OnDestroy {
       this.toast.error('Bitte eine eindeutige Layer-ID angeben.');
       return;
     }
+    const role = this.formRole.trim();
+    let access = this.formAccess.trim();
+    if (!access && role === 'orchestrator') {
+      access = 'read-only';
+    }
     const cfg: LayerConfig = {
       id,
       name: this.formName.trim() || id,
-      role: this.formRole.trim(),
+      role,
       rolePrompt: this.formRolePrompt.trim(),
+      agentProfile: this.formAgentProfile.trim() || undefined,
+      access: access || undefined,
       path: this.formPath.trim() || '.',
       provider: this.formProvider.trim(),
       model: this.formModel.trim(),
@@ -3038,9 +3297,10 @@ export class PipelinesComponent implements OnDestroy {
       contractFile: this.formContractFile.trim(),
       watchPatterns: this.splitCSV(this.formWatchPatterns),
       triggerOnlyOnContractChange: this.formTriggerOnlyOnContractChange,
-      useWorktree: this.formUseWorktree,
+      useWorktree: access === 'read-only' ? false : this.formUseWorktree,
       sshGroups: [...this.formSSHGroups()],
       triggers: this.splitCSV(this.formTriggers),
+      dependsOn: this.formDependsOn.length > 0 ? [...this.formDependsOn] : undefined,
       canRequest: this.splitCSV(this.formCanRequest),
       requireApproval: this.formRequireApproval,
       autoBranchPrefix: this.formAutoBranchPrefix.trim(),
@@ -3072,6 +3332,9 @@ export class PipelinesComponent implements OnDestroy {
     this.formName = '';
     this.formRole = '';
     this.formRolePrompt = '';
+    this.formAccess = '';
+    this.formAgentProfile = '';
+    this.formDependsOn = [];
     this.formPath = '.';
     this.formProvider = '';
     this.formModel = '';

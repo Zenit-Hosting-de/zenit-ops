@@ -38,22 +38,28 @@ type WorktreeEnsurer func(ctx context.Context, repoPath, worktreeBaseDir, branch
 // PRCreator commits, pushes, and creates/reuses a GitHub Pull Request for one repo layer.
 type PRCreator func(ctx context.Context, workDir, branch, title, body, commitMsg string, draft bool) (gitops.PRResult, error)
 
+type queuedUpstreamRequest struct {
+	Frame   resumeFrame
+	Context layerInputContext
+}
+
 type runRuntime struct {
-	run              *PipelineRun
-	workspace        config.Workspace
-	layerConfigs     map[string]config.LayerConfig
-	resumeStack      []resumeFrame
-	visitCount       map[string]int
-	activeCount      int
-	runCostUSD       float64
-	cancel           context.CancelFunc
-	ctx              context.Context
+	run                  *PipelineRun
+	workspace            config.Workspace
+	layerConfigs         map[string]config.LayerConfig
+	resumeStack          []resumeFrame
+	visitCount           map[string]int
+	activeCount          int
+	runCostUSD           float64
+	cancel               context.CancelFunc
+	ctx                  context.Context
 	// Context injected into the next layer execution (contract diffs, upstream answers, retry logs, HITL answers)
-	pendingContext   map[string]layerInputContext
-	pendingInputs    map[string][]UpstreamArtifact
-	expectedParents  map[string][]string
-	completedParents map[string]map[string]bool
-	outputTail       map[string][]string
+	pendingContext       map[string]layerInputContext
+	pendingInputs        map[string][]UpstreamArtifact
+	pendingUpstreamQueue map[string][]queuedUpstreamRequest
+	expectedParents      map[string][]string
+	completedParents     map[string]map[string]bool
+	outputTail           map[string][]string
 }
 
 const maxInMemoryRuns = 200
@@ -295,13 +301,17 @@ func (e *Engine) StartRun(ws config.Workspace, req StartRequest) (*PipelineRun, 
 		if prov == "" {
 			prov = e.store.Snapshot().DefaultProvider
 		}
-		resolved := resolveLayerDir(ws.Path, l.Path)
+		resolved := resolveLayerExecDir(ws, l)
+		layerAccess := strings.TrimSpace(l.Access)
+		if layerAccess == "" && isOrchestratorRole(l.Role) {
+			layerAccess = config.AccessReadOnly
+		}
 		execMap[l.ID] = &LayerExecution{
 			LayerID:      l.ID,
 			LayerName:    l.Name,
 			Role:         l.Role,
 			AgentProfile: l.AgentProfile,
-			Access:       l.Access,
+			Access:       layerAccess,
 			SpanID:       "span-" + runID + "-" + sanitizeFileToken(l.ID),
 			RepoPath:     resolved,
 			WorkDir:      resolved,
@@ -340,18 +350,19 @@ func (e *Engine) StartRun(ws config.Workspace, req StartRequest) (*PipelineRun, 
 
 	ctx, cancel := context.WithCancel(context.Background())
 	rt := &runRuntime{
-		run:              run,
-		workspace:        ws,
-		layerConfigs:     layerMap,
-		resumeStack:      []resumeFrame{},
-		visitCount:       make(map[string]int),
-		activeCount:      1,
-		cancel:           cancel,
-		ctx:              ctx,
-		pendingContext:   make(map[string]layerInputContext),
-		pendingInputs:    make(map[string][]UpstreamArtifact),
-		expectedParents:  computeReachableExpectedParents(layerMap, startLayerID, nil),
-		completedParents: make(map[string]map[string]bool),
+		run:                  run,
+		workspace:            ws,
+		layerConfigs:         layerMap,
+		resumeStack:          []resumeFrame{},
+		visitCount:           make(map[string]int),
+		activeCount:          1,
+		cancel:               cancel,
+		ctx:                  ctx,
+		pendingContext:       make(map[string]layerInputContext),
+		pendingInputs:        make(map[string][]UpstreamArtifact),
+		pendingUpstreamQueue: make(map[string][]queuedUpstreamRequest),
+		expectedParents:      computeReachableExpectedParents(layerMap, startLayerID, nil),
+		completedParents:     make(map[string]map[string]bool),
 	}
 
 	e.mu.Lock()
@@ -368,15 +379,32 @@ func (e *Engine) StartRun(ws config.Workspace, req StartRequest) (*PipelineRun, 
 }
 
 func (e *Engine) launchFromStart(rt *runRuntime, startLayerID string) {
-	if rt.run.AutoPlan {
-		e.mu.Lock()
-		e.transitionLocked(rt, startLayerID, StatePlanning, "Organisator-Agent erstellt Hybrid-Ausführungsplan")
-		snapPlanStart := cloneRun(rt.run)
-		e.mu.Unlock()
-		e.emitPipelineEvent(rt.workspace.ID, startLayerID, "master", StatePlanning, "Organisator-Agent analysiert Ticket & Code-Graph", snapPlanStart)
-	}
+	e.mu.RLock()
+	startCfg := rt.layerConfigs[startLayerID]
+	startIsHub := isOrchestratorRole(startCfg.Role)
+	ws := rt.workspace
+	runID := rt.run.ID
+	ticket := rt.run.Ticket
+	autoPlan := rt.run.AutoPlan
+	e.mu.RUnlock()
 
-	plan := e.runOrchestratorPlan(rt)
+	var plan *OrchestratorPlan
+	if startIsHub {
+		// When the start layer itself is a live Hub Orchestrator (e.g. "steuerer"),
+		// build only the Zero-LLM graph pre-plan here so the visible Steuerer layer performs
+		// live planning & task distribution without burning a duplicate hidden master LLM call.
+		plan = BuildGraphPrePlan(ws, ticket)
+		e.writeBlackboardArtifact(runID, "plan.json", plan)
+	} else {
+		if autoPlan {
+			e.mu.Lock()
+			e.transitionLocked(rt, startLayerID, StatePlanning, "Organisator-Agent erstellt Hybrid-Ausführungsplan")
+			snapPlanStart := cloneRun(rt.run)
+			e.mu.Unlock()
+			e.emitPipelineEvent(rt.workspace.ID, startLayerID, "master", StatePlanning, "Organisator-Agent analysiert Ticket & Code-Graph", snapPlanStart)
+		}
+		plan = e.runOrchestratorPlan(rt)
+	}
 
 	// Immediately abort without launching layers if the run was canceled during planning.
 	e.mu.Lock()
@@ -866,7 +894,7 @@ func (e *Engine) SkipFailedHook(workspaceID, runID, layerID string) (*PipelineRu
 		e.handleDone(rt, layerCfg, execDir, baseRef, SessionOutcome{
 			Status:  OutcomeDone,
 			Summary: summary,
-		}, nil, false)
+		}, "", "", nil, false)
 	}()
 	return snap, nil
 }
@@ -1243,7 +1271,7 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 	}
 	le := rt.run.Layers[layerID]
 	providerID := le.Provider
-	repoDir := resolveLayerDir(rt.workspace.Path, layerCfg.Path)
+	repoDir := resolveLayerExecDir(rt.workspace, layerCfg)
 
 	// Resolve declarative subagent persona from .agent/agents/*.md (explicit profile -> plan -> role fallback).
 	var subagentSpec *config.SubagentSpec
@@ -1293,6 +1321,10 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 	le.TimeoutSec = timeoutSec
 
 	accessMode := strings.ToLower(strings.TrimSpace(le.Access))
+	if accessMode == "" && isOrchestratorRole(layerCfg.Role) {
+		accessMode = config.AccessReadOnly
+		le.Access = config.AccessReadOnly
+	}
 	isReadOnly := accessMode == config.AccessReadOnly
 	spanID := le.SpanID
 	if spanID == "" {
@@ -1518,21 +1550,44 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 	priorAnswers := append([]HumanAnswerRecord(nil), rt.run.HumanAnswers...)
 	retryCount := le.RetryCount
 	visitCnt := rt.visitCount[layerID]
+	isHubOrchestrator := isOrchestratorRole(layerCfg.Role) && len(rt.workspace.Layers) > 1
+	var hubRunSnap *PipelineRun
+	isHubMediation := inputCtx.UpstreamRequest != "" || inputCtx.UpstreamResult != ""
+	if isHubOrchestrator {
+		hubRunSnap = cloneRun(rt.run)
+		if !isHubMediation {
+			for _, fr := range rt.resumeStack {
+				if fr.TargetLayerID == layerID {
+					isHubMediation = true
+					break
+				}
+			}
+		}
+	}
 	e.mu.RUnlock()
 	if len(priorAnswers) > 0 {
 		inputCtx.PriorAnswers = priorAnswers
 	}
-	if retryCount > 0 || visitCnt > 1 || len(priorAnswers) > 0 || inputCtx.PriorErrorReason != "" || inputCtx.ContinuationNote != "" {
+	if !isReadOnly && (retryCount > 0 || visitCnt > 1 || len(priorAnswers) > 0 || inputCtx.PriorErrorReason != "" || inputCtx.ContinuationNote != "") {
 		inputCtx.WorktreeResumeSummary = buildWorktreeResumeSnapshot(execDir)
 	}
 
 	prompt := buildEphemeralPrompt(layerCfg, ticket, pol, personaBlock, memBlock, sshBlock, plannedTask, inputCtx)
-	var focusFiles []string
-	if plannedTask != nil {
-		focusFiles = plannedTask.FocusFiles
-	}
-	if graphBlock := buildSmartGraphContext(execDir, ticket, focusFiles); graphBlock != "" {
-		prompt = graphBlock + "\n" + prompt
+	if isHubOrchestrator {
+		if hubBlock := buildSteuererHubPromptContext(rt.workspace, layerCfg, hubRunSnap, isHubMediation); hubBlock != "" {
+			prompt = hubBlock + "\n\n" + prompt
+		}
+	} else {
+		var focusFiles []string
+		if plannedTask != nil {
+			focusFiles = plannedTask.FocusFiles
+		}
+		if graphBlock := buildSmartGraphContext(execDir, ticket, focusFiles); graphBlock != "" {
+			prompt = graphBlock + "\n" + prompt
+		}
+		if isoNotice := buildSpokeIsolationNotice(rt.workspace, layerCfg); isoNotice != "" {
+			prompt = isoNotice + "\n\n" + prompt
+		}
 	}
 
 	var outputBuf strings.Builder
@@ -1829,7 +1884,7 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 		return
 
 	default: // OutcomeDone
-		e.handleDone(rt, layerCfg, execDir, baseRef, outcome, hookFn, autoRetry)
+		e.handleDone(rt, layerCfg, execDir, baseRef, outcome, outputBuf.String(), inputCtx.FromLayer, hookFn, autoRetry)
 	}
 }
 
@@ -1887,20 +1942,42 @@ func (e *Engine) handleNeedsUpstream(rt *runRuntime, callerCfg config.LayerConfi
 	}
 
 	rt.run.HopCount++
-	rt.resumeStack = append(rt.resumeStack, resumeFrame{
+	frame := resumeFrame{
 		CallerLayerID: callerCfg.ID,
 		TargetLayerID: targetID,
 		Request:       reqText,
-	})
-	rt.pendingContext[targetID] = layerInputContext{
+	}
+	upstreamCtx := layerInputContext{
 		FromLayer:       callerCfg.ID,
 		UpstreamRequest: reqText,
 		ContractSummary: readContractExcerpt(callerExecDir, callerCfg.ContractFile),
 	}
 
 	targetExec := rt.run.Layers[targetID]
-	targetExec.UpstreamRequest = reqText
 	targetProv := targetExec.Provider
+
+	// If targetID (e.g. central Steuerer Hub or a busy spoke) is already active or awaiting upstream/approval,
+	// queue this request cleanly instead of overwriting pendingContext or spawning a conflicting goroutine.
+	targetBusy := isActiveWorkerState(targetExec.Status) || targetExec.Status == StateWaitingUpstream || targetExec.Status == StateAwaitingApproval
+	if targetBusy {
+		if rt.pendingUpstreamQueue == nil {
+			rt.pendingUpstreamQueue = make(map[string][]queuedUpstreamRequest)
+		}
+		rt.pendingUpstreamQueue[targetID] = append(rt.pendingUpstreamQueue[targetID], queuedUpstreamRequest{
+			Frame:   frame,
+			Context: upstreamCtx,
+		})
+		e.transitionLocked(rt, callerCfg.ID, StateWaitingUpstream, fmt.Sprintf("Wartet in Warteschlange auf %s: %s", targetCfg.Name, reqText))
+		refreshActiveLayersLocked(rt)
+		snap := cloneRun(rt.run)
+		e.mu.Unlock()
+		e.emitPipelineEvent(wsID, callerCfg.ID, prov, StateWaitingUpstream, fmt.Sprintf("%s wartet in Warteschlange auf %s (Hop %d/%d)", callerCfg.Name, targetCfg.Name, snap.HopCount, snap.MaxHops), snap)
+		return
+	}
+
+	rt.resumeStack = append(rt.resumeStack, frame)
+	rt.pendingContext[targetID] = upstreamCtx
+	targetExec.UpstreamRequest = reqText
 
 	e.transitionLocked(rt, callerCfg.ID, StateWaitingUpstream, fmt.Sprintf("Wartet auf Upstream %s: %s", targetCfg.Name, reqText))
 
@@ -1949,6 +2026,8 @@ func (e *Engine) handleDone(
 	execDir string,
 	baseRef string,
 	outcome SessionOutcome,
+	rawOutput string,
+	fromLayer string,
 	hookFn HookRunner,
 	autoRetry bool,
 ) {
@@ -1958,6 +2037,7 @@ func (e *Engine) handleDone(
 	wsID := rt.workspace.ID
 	runCtx := rt.ctx
 	prov := le.Provider
+	leAccess := le.Access
 	e.mu.Unlock()
 
 	// Run postHook if configured (enforcing workspace blockedCommands policy first)
@@ -2093,8 +2173,13 @@ func (e *Engine) handleDone(
 		}
 	}
 
-	// Deterministic Zero-LLM Static Diff-Review Gate (committed baseRef...HEAD + uncommitted + untracked)
-	reviewSafe, reviewFindings := runLayerDiffGate(runCtx, execDir, layerCfg.Name, baseRef)
+	// Deterministic Zero-LLM Static Diff-Review Gate (skipped for read-only Hub/Orchestrator layers)
+	isReadOnlyHub := isReadOnlyOrchestrator(layerCfg.Role, leAccess)
+	reviewSafe := true
+	var reviewFindings []reviewer.Finding
+	if !isReadOnlyHub {
+		reviewSafe, reviewFindings = runLayerDiffGate(runCtx, execDir, layerCfg.Name, baseRef)
+	}
 	e.mu.Lock()
 	safeCopy := reviewSafe
 	le.ReviewSafe = &safeCopy
@@ -2112,7 +2197,10 @@ func (e *Engine) handleDone(
 	}
 
 	// Extract real git API/Contract diff from this repository (never passing foreign internal source code)
-	diffRes := gitops.ContractDiff(runCtx, execDir, layerCfg.ContractFile, layerCfg.WatchPatterns)
+	var diffRes gitops.ContractDiffResult
+	if !isReadOnlyHub {
+		diffRes = gitops.ContractDiff(runCtx, execDir, layerCfg.ContractFile, layerCfg.WatchPatterns)
+	}
 	contractChanged := diffRes.HasContractChange || strings.TrimSpace(outcome.ContractDiff) != ""
 	contractExcerpt := strings.TrimSpace(outcome.ContractDiff)
 	if diffRes.DiffExcerpt != "" {
@@ -2121,7 +2209,7 @@ func (e *Engine) handleDone(
 		}
 		contractExcerpt += fmt.Sprintf("Geänderte API-/Contract-Dateien (%s):\n%s", strings.Join(diffRes.ChangedFiles, ", "), diffRes.DiffExcerpt)
 	}
-	if contractExcerpt == "" {
+	if contractExcerpt == "" && !isReadOnlyHub {
 		contractExcerpt = readContractExcerpt(execDir, layerCfg.ContractFile)
 	}
 
@@ -2153,26 +2241,57 @@ func (e *Engine) handleDone(
 	e.transitionLocked(rt, layerCfg.ID, StateDone, doneMsg)
 
 	// Case A: Was this layer fulfilling a NEEDS_UPSTREAM request? Resume caller!
-	for idx := len(rt.resumeStack) - 1; idx >= 0; idx-- {
-		if rt.resumeStack[idx].TargetLayerID == layerCfg.ID {
-			frame := rt.resumeStack[idx]
-			rt.resumeStack = append(rt.resumeStack[:idx], rt.resumeStack[idx+1:]...)
-
-			rt.pendingContext[frame.CallerLayerID] = layerInputContext{
-				FromLayer:       layerCfg.ID,
-				UpstreamResult:  fmt.Sprintf("Upstream %s hat deine Anforderung (%s) erfolgreich abgeschlossen. Zusammenfassung: %s", layerCfg.Name, frame.Request, outcome.Summary),
-				ContractSummary: contractExcerpt,
+	// Prefer matching CallerLayerID == fromLayer, else pick the oldest (FIFO) frame targeting this layer.
+	resumeIdx := -1
+	if fromLayer != "" {
+		for idx := 0; idx < len(rt.resumeStack); idx++ {
+			if rt.resumeStack[idx].TargetLayerID == layerCfg.ID && rt.resumeStack[idx].CallerLayerID == fromLayer {
+				resumeIdx = idx
+				break
 			}
-			rt.activeCount++
-			e.transitionLocked(rt, frame.CallerLayerID, StateQueued, fmt.Sprintf("Wecke pausierte Ebene %s nach Abschluss von %s", frame.CallerLayerID, layerCfg.Name))
-			refreshActiveLayersLocked(rt)
-			snap := cloneRun(rt.run)
-			e.mu.Unlock()
-
-			e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateDone, fmt.Sprintf("%s abgeschlossen — starte frische Session für %s", layerCfg.Name, frame.CallerLayerID), snap)
-			go e.runLayer(rt, frame.CallerLayerID)
-			return
 		}
+	}
+	if resumeIdx < 0 {
+		for idx := 0; idx < len(rt.resumeStack); idx++ {
+			if rt.resumeStack[idx].TargetLayerID == layerCfg.ID {
+				resumeIdx = idx
+				break
+			}
+		}
+	}
+	if resumeIdx >= 0 {
+		frame := rt.resumeStack[resumeIdx]
+		rt.resumeStack = append(rt.resumeStack[:resumeIdx], rt.resumeStack[resumeIdx+1:]...)
+
+		rt.pendingContext[frame.CallerLayerID] = layerInputContext{
+			FromLayer:       layerCfg.ID,
+			UpstreamResult:  fmt.Sprintf("Upstream %s hat deine Anforderung (%s) erfolgreich abgeschlossen. Zusammenfassung: %s", layerCfg.Name, frame.Request, outcome.Summary),
+			ContractSummary: contractExcerpt,
+		}
+		rt.activeCount++
+		e.transitionLocked(rt, frame.CallerLayerID, StateQueued, fmt.Sprintf("Wecke pausierte Ebene %s nach Abschluss von %s", frame.CallerLayerID, layerCfg.Name))
+
+		relaunchSelf, queuedApproval, _ := e.dequeueNextUpstreamLocked(rt, layerCfg.ID)
+		refreshActiveLayersLocked(rt)
+		snap := cloneRun(rt.run)
+		e.mu.Unlock()
+
+		e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateDone, fmt.Sprintf("%s abgeschlossen — starte frische Session für %s", layerCfg.Name, frame.CallerLayerID), snap)
+		if queuedApproval != nil {
+			e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateAwaitingApproval, fmt.Sprintf("Freigabe erforderlich für %s (%s -> %s): %s", layerCfg.Name, queuedApproval.FromLayer, layerCfg.Name, queuedApproval.Request), snap)
+		}
+		go e.runLayer(rt, frame.CallerLayerID)
+		if relaunchSelf {
+			go e.runLayer(rt, layerCfg.ID)
+		}
+		return
+	}
+
+	// Dynamic Steuerer-Hub Dispatch Plan: when an orchestrator hub finishes its initial planning run,
+	// parse its JSON tasks block and apply focused subtask prompts, acceptance criteria, dependsOn, and skips.
+	var updatedHubPlan *OrchestratorPlan
+	if isOrchestratorRole(layerCfg.Role) && strings.TrimSpace(rawOutput) != "" {
+		updatedHubPlan = e.applyHubDispatchPlanLocked(rt, layerCfg.ID, rawOutput)
 	}
 
 	// Collect all downstream layers (explicit Triggers PLUS any layer whose DependsOn includes this layer).
@@ -2211,17 +2330,30 @@ func (e *Engine) handleDone(
 				}
 			}
 		}
+		relaunchSelf, queuedApproval, _ := e.dequeueNextUpstreamLocked(rt, layerCfg.ID)
 		refreshActiveLayersLocked(rt)
 		snap := cloneRun(rt.run)
 		e.mu.Unlock()
+		if updatedHubPlan != nil {
+			e.writeBlackboardArtifact(rt.run.ID, "plan.json", updatedHubPlan)
+		}
+		if queuedApproval != nil {
+			e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateAwaitingApproval, fmt.Sprintf("Freigabe erforderlich für %s (%s -> %s): %s", layerCfg.Name, queuedApproval.FromLayer, layerCfg.Name, queuedApproval.Request), snap)
+		}
 		if len(readyAfterSkip) > 0 {
 			e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateDone, fmt.Sprintf("%s ohne Contract-Änderung — starte bereite Fan-In Ebenen: %s", layerCfg.Name, strings.Join(readyAfterSkip, ", ")), snap)
 			for _, trigID := range readyAfterSkip {
 				go e.runLayer(rt, trigID)
 			}
+			if relaunchSelf {
+				go e.runLayer(rt, layerCfg.ID)
+			}
 			return
 		}
 		e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateDone, fmt.Sprintf("Keine API-/Contract-Änderung in %s — nachgelagerte Ebenen übersprungen.", layerCfg.Name), snap)
+		if relaunchSelf {
+			go e.runLayer(rt, layerCfg.ID)
+		}
 		return
 	}
 
@@ -2235,6 +2367,9 @@ func (e *Engine) handleDone(
 	var readyCandidates []string
 	var waitingFanIn []string
 	for _, trigID := range downstream {
+		if childLE := rt.run.Layers[trigID]; childLE != nil && childLE.Status == StateSkipped {
+			continue
+		}
 		// Merge upstream artifact without overwriting prior parents' contract diffs
 		rt.pendingInputs[trigID] = append(rt.pendingInputs[trigID], artifact)
 		markParentCompletedLocked(rt, trigID, layerCfg.ID)
@@ -2276,8 +2411,9 @@ func (e *Engine) handleDone(
 		}
 	}
 
-	// Pass 3: All cycle guards passed — queue and increment activeCount atomically.
+	// Pass 3: All cycle guards passed — queue ready candidates (gating approval-protected layers cleanly).
 	var nextTriggers []string
+	var fanOutApprovals []*ApprovalRequest
 	for _, trigID := range readyCandidates {
 		if rt.visitCount[trigID] > 0 {
 			rt.run.HopCount++
@@ -2288,8 +2424,42 @@ func (e *Engine) handleDone(
 			ContractSummary: contractExcerpt,
 			UpstreamResult:  outcome.Summary,
 		}
+		childCfg := rt.layerConfigs[trigID]
+		if childCfg.RequireApproval {
+			plannedBranch := ""
+			if childCfg.AutoBranchPrefix != "" {
+				plannedBranch = childCfg.AutoBranchPrefix + sanitizeFileToken(rt.run.ID+"-"+trigID)
+			}
+			reqDesc := outcome.Summary
+			if leChild := rt.run.Layers[trigID]; leChild != nil && strings.TrimSpace(leChild.SubtaskPrompt) != "" {
+				reqDesc = strings.TrimSpace(leChild.SubtaskPrompt)
+			}
+			if strings.TrimSpace(reqDesc) == "" {
+				reqDesc = rt.run.Ticket
+			}
+			ap := &ApprovalRequest{
+				ID:           newPipelineID(),
+				FromLayer:    layerCfg.ID,
+				TargetLayer:  trigID,
+				Request:      reqDesc,
+				TargetBranch: plannedBranch,
+				CreatedAt:    time.Now().UTC(),
+			}
+			if rt.run.PendingApprovals == nil {
+				rt.run.PendingApprovals = make(map[string]*PendingApproval)
+			}
+			rt.run.PendingApprovals[trigID] = ap
+			syncPendingApprovalLocked(rt)
+			e.transitionLocked(rt, trigID, StateAwaitingApproval, fmt.Sprintf("Wartet auf Freigabe für Auftrag von %s: %s", layerCfg.Name, truncateRunes(reqDesc, 200, "…")))
+			fanOutApprovals = append(fanOutApprovals, ap)
+			continue
+		}
+
 		rt.activeCount++
 		triggerMsg := fmt.Sprintf("Parallel getriggert von %s", layerCfg.Name)
+		if isOrchestratorRole(layerCfg.Role) {
+			triggerMsg = fmt.Sprintf("Vom Steuerer %s beauftragt", layerCfg.Name)
+		}
 		if len(rt.expectedParents[trigID]) > 1 {
 			triggerMsg = fmt.Sprintf("Fan-In bereit (alle Abhängigkeiten erfüllt: %s)", strings.Join(rt.expectedParents[trigID], ", "))
 		}
@@ -2297,16 +2467,36 @@ func (e *Engine) handleDone(
 		nextTriggers = append(nextTriggers, trigID)
 	}
 
+	relaunchSelf, queuedApproval, _ := e.dequeueNextUpstreamLocked(rt, layerCfg.ID)
 	refreshActiveLayersLocked(rt)
 	snap := cloneRun(rt.run)
 	e.mu.Unlock()
 
+	if updatedHubPlan != nil {
+		e.writeBlackboardArtifact(rt.run.ID, "plan.json", updatedHubPlan)
+	}
+	for _, ap := range fanOutApprovals {
+		targetProv := prov
+		if leChild := snap.Layers[ap.TargetLayer]; leChild != nil && leChild.Provider != "" {
+			targetProv = leChild.Provider
+		}
+		e.emitPipelineEvent(wsID, ap.TargetLayer, targetProv, StateAwaitingApproval, fmt.Sprintf("Freigabe erforderlich für %s (%s -> %s): %s", ap.TargetLayer, layerCfg.Name, ap.TargetLayer, truncateRunes(ap.Request, 180, "…")), snap)
+	}
+	if queuedApproval != nil {
+		e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateAwaitingApproval, fmt.Sprintf("Freigabe erforderlich für %s (%s -> %s): %s", layerCfg.Name, queuedApproval.FromLayer, layerCfg.Name, queuedApproval.Request), snap)
+	}
+
 	if len(nextTriggers) == 0 {
 		msg := doneMsg
-		if len(waitingFanIn) > 0 {
+		if len(fanOutApprovals) > 0 {
+			msg = fmt.Sprintf("%s abgeschlossen — Freigabe erforderlich für %d geschützte Ebene(n)", layerCfg.Name, len(fanOutApprovals))
+		} else if len(waitingFanIn) > 0 {
 			msg = fmt.Sprintf("%s abgeschlossen — %s wartet auf weitere Fan-In Abhängigkeiten", layerCfg.Name, strings.Join(waitingFanIn, ", "))
 		}
 		e.emitPipelineEvent(wsID, layerCfg.ID, prov, StateDone, msg, snap)
+		if relaunchSelf {
+			go e.runLayer(rt, layerCfg.ID)
+		}
 		return
 	}
 
@@ -2319,6 +2509,131 @@ func (e *Engine) handleDone(
 	for _, trigID := range nextTriggers {
 		go e.runLayer(rt, trigID)
 	}
+	if relaunchSelf {
+		go e.runLayer(rt, layerCfg.ID)
+	}
+}
+
+// dequeueNextUpstreamLocked pops the next queued NEEDS_UPSTREAM request targeting targetID (if any)
+// and activates it cleanly on resumeStack + pendingContext (honoring RequireApproval if configured).
+func (e *Engine) dequeueNextUpstreamLocked(rt *runRuntime, targetID string) (launchNow bool, approvalNeeded *ApprovalRequest, callerID string) {
+	if rt == nil || rt.run == nil || rt.ctx.Err() != nil || rt.run.Status != RunRunning {
+		return false, nil, ""
+	}
+	queue := rt.pendingUpstreamQueue[targetID]
+	if len(queue) == 0 {
+		return false, nil, ""
+	}
+	next := queue[0]
+	if len(queue) == 1 {
+		delete(rt.pendingUpstreamQueue, targetID)
+	} else {
+		rt.pendingUpstreamQueue[targetID] = queue[1:]
+	}
+
+	targetCfg := rt.layerConfigs[targetID]
+	targetExec := rt.run.Layers[targetID]
+	rt.resumeStack = append(rt.resumeStack, next.Frame)
+	rt.pendingContext[targetID] = next.Context
+	if targetExec != nil {
+		targetExec.UpstreamRequest = next.Frame.Request
+	}
+
+	if targetCfg.RequireApproval {
+		plannedBranch := ""
+		if targetCfg.AutoBranchPrefix != "" {
+			plannedBranch = targetCfg.AutoBranchPrefix + sanitizeFileToken(rt.run.ID+"-"+targetID)
+		}
+		ap := &ApprovalRequest{
+			ID:           newPipelineID(),
+			FromLayer:    next.Frame.CallerLayerID,
+			TargetLayer:  targetID,
+			Request:      next.Frame.Request,
+			TargetBranch: plannedBranch,
+			CreatedAt:    time.Now().UTC(),
+		}
+		if rt.run.PendingApprovals == nil {
+			rt.run.PendingApprovals = make(map[string]*PendingApproval)
+		}
+		rt.run.PendingApprovals[targetID] = ap
+		syncPendingApprovalLocked(rt)
+		e.transitionLocked(rt, targetID, StateAwaitingApproval, fmt.Sprintf("Wartet auf Freigabe für Warteschlangen-Anforderung von %s: %s", next.Frame.CallerLayerID, next.Frame.Request))
+		return false, ap, next.Frame.CallerLayerID
+	}
+
+	rt.activeCount++
+	e.transitionLocked(rt, targetID, StateQueued, fmt.Sprintf("Nächste Warteschlangen-Anforderung von %s gestartet", next.Frame.CallerLayerID))
+	return true, nil, next.Frame.CallerLayerID
+}
+
+// applyHubDispatchPlanLocked parses an orchestrator Hub layer's JSON task distribution block,
+// updates rt.run.Plan and expectedParents, populates subtask prompts & acceptance criteria,
+// and marks explicitly skipped spoke layers as StateSkipped.
+func (e *Engine) applyHubDispatchPlanLocked(rt *runRuntime, hubLayerID, rawOutput string) *OrchestratorPlan {
+	basePlan := rt.run.Plan
+	if basePlan == nil {
+		basePlan = &OrchestratorPlan{
+			Mode:           "zero-llm",
+			SelectedLayers: append([]string(nil), rt.run.LayerOrder...),
+			Tasks:          make(map[string]PlannedLayerTask, len(rt.run.LayerOrder)),
+			GeneratedAt:    time.Now().UTC(),
+		}
+		for _, id := range rt.run.LayerOrder {
+			cfg := rt.layerConfigs[id]
+			basePlan.Tasks[id] = PlannedLayerTask{
+				LayerID:   id,
+				Subagent:  strings.TrimSpace(cfg.AgentProfile),
+				DependsOn: append([]string(nil), cfg.DependsOn...),
+			}
+		}
+	}
+
+	parsed := parseOrchestratorPlanOutput(rawOutput, basePlan)
+	if parsed == nil {
+		return nil
+	}
+	parsed.Mode = "steuerer-hub"
+	parsed.GeneratedAt = time.Now().UTC()
+	if hubTask, ok := parsed.Tasks[hubLayerID]; ok {
+		hubTask.Skip = false
+		parsed.Tasks[hubLayerID] = hubTask
+	}
+
+	rt.run.Plan = parsed
+	rt.expectedParents = computeReachableExpectedParents(rt.layerConfigs, rt.run.StartLayer, parsed)
+
+	for _, id := range rt.run.LayerOrder {
+		if id == hubLayerID {
+			continue
+		}
+		le := rt.run.Layers[id]
+		task, ok := parsed.Tasks[id]
+		if !ok || le == nil {
+			continue
+		}
+		if task.Subagent != "" && le.AgentProfile == "" {
+			le.AgentProfile = task.Subagent
+		}
+		if task.SubtaskPrompt != "" {
+			le.SubtaskPrompt = task.SubtaskPrompt
+		}
+		if len(task.AcceptanceCriteria) > 0 {
+			le.AcceptanceCriteria = append([]string(nil), task.AcceptanceCriteria...)
+		}
+		if len(task.DependsOn) > 0 {
+			le.DependsOn = append([]string(nil), task.DependsOn...)
+		}
+		if task.Skip && le.Status == StateIdle {
+			reason := strings.TrimSpace(task.SkipReason)
+			if reason == "" {
+				reason = fmt.Sprintf("Übersprungen gemäß Steuerer-Plan (%s)", hubLayerID)
+			}
+			e.transitionLocked(rt, id, StateSkipped, reason)
+			e.propagateSkippedLayerLocked(rt, id)
+		}
+	}
+	e.persistRunLocked(rt)
+	return parsed
 }
 
 func markParentCompletedLocked(rt *runRuntime, childID, parentID string) {

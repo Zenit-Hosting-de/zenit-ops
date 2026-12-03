@@ -6,6 +6,22 @@ Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 
 ---
 
+## [v1.14.1] - 2026-12-03
+
+### Neue Funktionen
+- **Steuerer-Hub (Strikte Hub-and-Spoke Multi-Repo-Orchestrierung in `/pipelines`)**:
+  - Neuer erstklassiger **`orchestrator`-Hub-Layer (`steuerer`)**: Arbeitet strikt **Read-Only** im gemeinsamen Elternverzeichnis aller angebundenen Repositories (z. B. `/home/kianh/Hosting`), erhält automatisch die Zero-LLM-CodeGraph-Analyse, die **Multi-Projekt-Abhängigkeitsmatrix** sowie **Cross-Repo-API-Verbindungen**, zerlegt das Ticket dynamisch per JSON-Verteilungsplan und startet nur die relevanten Repos parallel in isolierten Worktrees (irrelevante Repos werden automatisch als `SKIPPED` markiert).
+  - **Strikte Repo-Isolation mit expliziter Ausnahme**: Im 1-Klick-Preset **„Steuerer-Hub (Steuerer → 4 isolierte Repos)“** kommunizieren `backend`, `daemon` (`zenitd`) und `zenit-ui` **niemals direkt untereinander**, sondern vermitteln jeden Cross-Repo-Bedarf ausschließlich über `TARGET_LAYER: steuerer` (`canRequest: ["steuerer"]`); einzige explizit freigegebene Direktverbindung ist **`frontend ↔ zenit-ui`** (`canRequest: ["zenit-ui", "steuerer"]`).
+  - **Konkurrenz-sichere Hub-Vermittlungswarteschlange (`pendingUpstreamQueue`)**: Parallele `NEEDS_UPSTREAM`-Anfragen mehrerer Spokes an denselben Steuerer (oder an einen gerade aktiven Spoke) werden deterministisch per FIFO-Queue nacheinander abgearbeitet, ohne Antworten zu überschreiben oder zu vertauschen.
+  - **Fan-Out-Approval-Gate**: Geschützte Shared-Library-Ebenen wie `zenit-ui` (`requireApproval: true`) pausieren auch bei direkter Beauftragung durch den Steuerer sauber im Status `AWAITING_APPROVAL`, während parallele Geschwister-Repos weiterlaufen.
+  - **Federated-Graph- & Review-Ausschluss für Read-Only-Hubs**: Read-Only-`orchestrator`-Hub-Layer werden im Föderierten Multi-Projekt-Graph (`BuildFederatedGraph`), im `BuildGraphPrePlan`, im Diff-Gate sowie bei `ReviewRun` / `CreateLinkedPRs` sauber ausgespart, damit das übergeordnete Verzeichnis nicht doppelt indiziert wird.
+
+### Verbesserungen & UI-Fixes (`/pipelines`)
+- **1-Klick-Preset „Steuerer-Hub (Steuerer → 4 isolierte Repos)“** inkl. automatischer `zenitd`- & Elternverzeichnis-Erkennung und automatischer Auswahl von `steuerer` als Start-Ebene.
+- **Layer-Konfigurator aufgeräumt**: Doppelte Preset-Buttons im Panel-Header entfernt, Tabellen-Spalten (`Pfad`, `postHook`, `Aktion`) gegen rechtes Abschneiden von *Bearbeiten*/*Löschen* gehärtet, `Hub / Steuerer`- & `Read-Only`-Badges ergänzt, `orchestrator`-Rolle und `access`-Selector (`read-only` / `worktree-write` / `workspace-write`) im Editor hinzugefügt sowie `.ops-form-row` oben ausgerichtet (`align-items: start`).
+
+---
+
 ## [v1.14.0] - 2026-12-02
 
 ### Neue Funktionen

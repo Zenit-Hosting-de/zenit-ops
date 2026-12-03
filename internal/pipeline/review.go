@@ -36,6 +36,9 @@ func (e *Engine) ReviewRun(ctx context.Context, workspaceID, runID string) (*Pip
 		if le == nil {
 			continue
 		}
+		if isReadOnlyOrchestrator(le.Role, le.Access) {
+			continue
+		}
 		targetDir := le.WorkDir
 		if targetDir == "" {
 			targetDir = le.RepoPath

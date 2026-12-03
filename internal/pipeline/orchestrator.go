@@ -39,9 +39,17 @@ func BuildGraphPrePlan(ws config.Workspace, ticket string) *OrchestratorPlan {
 	maxRisk := 0
 	var summaryParts []string
 
+	hasConcrete := false
+	for _, l := range ws.Layers {
+		if !isOrchestratorRole(l.Role) {
+			hasConcrete = true
+			break
+		}
+	}
+
 	for _, l := range ws.Layers {
 		plan.SelectedLayers = append(plan.SelectedLayers, l.ID)
-		layerDir := resolveLayerDir(ws.Path, l.Path)
+		layerDir := resolveLayerExecDir(ws, l)
 
 		task := PlannedLayerTask{
 			LayerID:   l.ID,
@@ -57,7 +65,8 @@ func BuildGraphPrePlan(ws config.Workspace, ticket string) *OrchestratorPlan {
 			}
 		}
 
-		if layerDir != "" && !config.IsProtectedPath(layerDir) {
+		// Do not build a single-repo codegraph on the Hub/Orchestrator parent directory when concrete repos exist.
+		if !(hasConcrete && isOrchestratorRole(l.Role)) && layerDir != "" && !config.IsProtectedPath(layerDir) {
 			if info, err := os.Stat(layerDir); err == nil && info.IsDir() {
 				if g, err := codegraph.LoadOrBuild(layerDir); err == nil && g != nil && len(g.Nodes) > 0 {
 					gp := codegraph.PlanTaskFromGraph(g, nil, layerDir, ticket, nil, 8)
@@ -493,7 +502,7 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 			fmt.Fprintf(&diffSummaryBuf, "- **%s** (`%s`, %s): %s\n", le.LayerName, le.LayerID, le.Status, truncateText(le.Summary, 300))
 		}
 
-		if le.Status == StateDone && snap.EnableVerifier {
+		if le.Status == StateDone && snap.EnableVerifier && !isReadOnlyOrchestrator(le.Role, le.Access) {
 			targetDir := strings.TrimSpace(le.WorkDir)
 			if targetDir == "" {
 				targetDir = strings.TrimSpace(le.RepoPath)
@@ -805,3 +814,249 @@ func (e *Engine) writeBlackboardArtifact(runID, relName string, payload any) {
 	}
 	_ = os.Rename(tmp, full)
 }
+
+// resolveCommonParentDir computes a shared non-root, non-protected parent directory across
+// all concrete (non-orchestrator) layers in a workspace (e.g. /home/kianh/Hosting for
+// /home/kianh/Hosting/{backend,frontend,zenitd,zenit-ui}).
+func resolveCommonParentDir(ws config.Workspace) string {
+	var dirs []string
+	for _, l := range ws.Layers {
+		if isOrchestratorRole(l.Role) {
+			continue
+		}
+		d := resolveLayerDir(ws.Path, l.Path)
+		if d == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(d); err == nil {
+			d = filepath.Clean(abs)
+		}
+		dirs = append(dirs, d)
+	}
+	if len(dirs) < 2 {
+		return ""
+	}
+	parent := filepath.Dir(dirs[0])
+	for _, d := range dirs[1:] {
+		for parent != "" && parent != filepath.Dir(parent) {
+			if d == parent || strings.HasPrefix(d, parent+string(filepath.Separator)) {
+				break
+			}
+			parent = filepath.Dir(parent)
+		}
+	}
+	parent = filepath.Clean(parent)
+	// Reject filesystem root, empty, or protected system directories.
+	if parent == "" || parent == "." || parent == string(filepath.Separator) || parent == filepath.Dir(parent) || config.IsProtectedPath(parent) {
+		return ""
+	}
+	if info, err := os.Stat(parent); err != nil || !info.IsDir() {
+		return ""
+	}
+	return parent
+}
+
+// resolveLayerExecDir resolves the execution directory for a layer, automatically using the
+// common parent directory of sibling repositories for an orchestrator hub whose path is unset/relative ".".
+func resolveLayerExecDir(ws config.Workspace, l config.LayerConfig) string {
+	trimmed := strings.TrimSpace(l.Path)
+	if isOrchestratorRole(l.Role) && (trimmed == "" || trimmed == ".") {
+		if common := resolveCommonParentDir(ws); common != "" {
+			return common
+		}
+	}
+	return resolveLayerDir(ws.Path, l.Path)
+}
+
+// findOrchestratorHubLayer returns the first configured orchestrator/hub layer in ws, if any.
+func findOrchestratorHubLayer(ws config.Workspace) (config.LayerConfig, bool) {
+	for _, l := range ws.Layers {
+		if isOrchestratorRole(l.Role) {
+			return l, true
+		}
+	}
+	return config.LayerConfig{}, false
+}
+
+// buildSpokeIsolationNotice generates an explicit Hub-and-Spoke isolation instruction for spoke layers
+// whenever an orchestrator hub layer is configured in the workspace.
+func buildSpokeIsolationNotice(ws config.Workspace, layerCfg config.LayerConfig) string {
+	if isOrchestratorRole(layerCfg.Role) {
+		return ""
+	}
+	hub, hasHub := findOrchestratorHubLayer(ws)
+	if !hasHub {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("## Hub-and-Spoke Isolationsregel (strikt verbindlich)\n")
+	fmt.Fprintf(&sb, "- Dieser Workspace wird zentral über den Steuerer `%s` (%s) koordiniert.\n", hub.ID, hub.Name)
+	sb.WriteString("- Du darfst ausschließlich in deinem eigenen Repository/Worktree arbeiten und NIEMALS direkt auf fremde Repos zugreifen oder diese ändern.\n")
+	if len(layerCfg.CanRequest) > 0 {
+		fmt.Fprintf(&sb, "- Erlaubte direkte Ziel-Ebenen für `STATUS: NEEDS_UPSTREAM` (canRequest): `%s`.\n", strings.Join(layerCfg.CanRequest, "`, `"))
+		if containsStr(layerCfg.CanRequest, hub.ID) {
+			if len(layerCfg.CanRequest) > 1 {
+				var directRepos []string
+				for _, target := range layerCfg.CanRequest {
+					if target != hub.ID {
+						directRepos = append(directRepos, target)
+					}
+				}
+				fmt.Fprintf(&sb, "- Direkte Repo-Kommunikation ist AUSSCHLIESSLICH erlaubt zu: `%s`. Jede andere Cross-Repo-Abstimmung (z. B. API-Änderungen oder Rückfragen an andere Repos) MUSS über `TARGET_LAYER: %s` laufen.\n", strings.Join(directRepos, "`, `"), hub.ID)
+			} else {
+				fmt.Fprintf(&sb, "- Direkte Kommunikation mit anderen Repos ist VERBOTEN. Melde jeden Cross-Repo-Bedarf (API-Änderungen, Vertragsklärung, Protokoll-Updates) ausschließlich per `STATUS: NEEDS_UPSTREAM` mit `TARGET_LAYER: %s`.\n", hub.ID)
+			}
+		}
+	} else {
+		fmt.Fprintf(&sb, "- Direkte Kommunikation mit anderen Repos ist VERBOTEN. Wenn du Cross-Repo-Klärung brauchst, melde `STATUS: BLOCKED` oder dokumentiere es in `SUMMARY` für `%s`.\n", hub.ID)
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+// buildSteuererHubPromptContext builds the rich Multi-Project + API Connections + Spoke Topology
+// context block injected into an orchestrator/steuerer Hub session.
+func buildSteuererHubPromptContext(ws config.Workspace, hubCfg config.LayerConfig, run *PipelineRun, isMediation bool) string {
+	var sb strings.Builder
+	sb.WriteString("[Zenit Ops Steuerer-Hub — Multi-Repo Orchestrierungs-Kontext]\n")
+	sb.WriteString("STRIKTE HUB-AND-SPOKE ARCHITEKTUR:\n")
+	sb.WriteString("- Du bist der zentrale Steuerer (READ-ONLY) über alle angebundenen Repositories.\n")
+	sb.WriteString("- Verändere, erstelle oder lösche selbst KEINE Quellcode-Dateien — delegiere sämtliche Code-Änderungen gezielt an die zuständigen Spoke-Repos.\n")
+	sb.WriteString("- Die Spoke-Repos sind voneinander isoliert und kommunizieren nur gemäß ihren `canRequest`-Regeln (über dich bzw. explizite Ausnahmen wie frontend ↔ zenit-ui).\n\n")
+
+	sb.WriteString("## Angebundene Spoke-Repositories\n")
+	var dispatchableIDs []string
+	for _, l := range ws.Layers {
+		if l.ID == hubCfg.ID {
+			continue
+		}
+		if containsStr(hubCfg.Triggers, l.ID) || containsStr(hubCfg.CanRequest, l.ID) {
+			dispatchableIDs = append(dispatchableIDs, l.ID)
+		}
+		resolved := resolveLayerExecDir(ws, l)
+		fmt.Fprintf(&sb, "- `%s` (%s, Rolle: %s)\n", l.ID, l.Name, l.Role)
+		if resolved != "" {
+			fmt.Fprintf(&sb, "  - Pfad: `%s`\n", resolved)
+		}
+		if len(l.CanRequest) > 0 {
+			fmt.Fprintf(&sb, "  - Darf direkt anfragen (canRequest): `%s`\n", strings.Join(l.CanRequest, "`, `"))
+		} else {
+			sb.WriteString("  - Darf direkt anfragen (canRequest): keine (voll isoliert)\n")
+		}
+		if l.RequireApproval {
+			sb.WriteString("  - Schutz: erfordert explizite Nutzer-Freigabe vor Start (`requireApproval: true`)\n")
+		}
+		if run != nil && run.Plan != nil {
+			if task, ok := run.Plan.Tasks[l.ID]; ok {
+				if len(task.FocusFiles) > 0 {
+					fmt.Fprintf(&sb, "  - CodeGraph Fokus-Dateien: %s\n", strings.Join(task.FocusFiles, ", "))
+				}
+				if len(task.AffectedRoutes) > 0 {
+					fmt.Fprintf(&sb, "  - Betroffene Routen: %s\n", strings.Join(task.AffectedRoutes, ", "))
+				}
+				if len(task.AffectedTests) > 0 {
+					fmt.Fprintf(&sb, "  - Relevante Tests: %s\n", strings.Join(task.AffectedTests, ", "))
+				}
+			}
+		}
+		if run != nil {
+			if le := run.Layers[l.ID]; le != nil && le.Status != StateIdle {
+				fmt.Fprintf(&sb, "  - Aktueller Laufstatus: `%s`", le.Status)
+				if strings.TrimSpace(le.Summary) != "" {
+					fmt.Fprintf(&sb, " — %s", truncateText(strings.TrimSpace(le.Summary), 320))
+				}
+				sb.WriteByte('\n')
+				if strings.TrimSpace(le.ContractSnippet) != "" {
+					fmt.Fprintf(&sb, "  - Contract-Auszug:\n%s\n", truncateText(strings.TrimSpace(le.ContractSnippet), 600))
+				}
+			}
+		}
+	}
+
+	// Inject compact Federated Multi-Project Graph & API Connections summary (fast cached lookup).
+	if fed, err := codegraph.BuildFederatedGraph(ws, nil); err == nil && fed != nil {
+		if len(fed.ProjectMatrix) > 0 {
+			sb.WriteString("\n## Multi-Projekt-Abhängigkeitsmatrix (CodeGraph)\n")
+			limit := len(fed.ProjectMatrix)
+			if limit > 12 {
+				limit = 12
+			}
+			for i := 0; i < limit; i++ {
+				pm := fed.ProjectMatrix[i]
+				fmt.Fprintf(&sb, "- `%s` → `%s`: %d Links (API: %d, Pakete: %d, Contracts: %d)\n",
+					pm.FromLayer, pm.ToLayer, pm.TotalLinks, pm.APILinkCount, pm.ImportLinkCount, pm.ContractCount)
+			}
+		}
+		if fed.APIConnections != nil && fed.APIConnections.Summary.TotalEndpoints > 0 {
+			s := fed.APIConnections.Summary
+			sb.WriteString("\n## Cross-Repo API-Verbindungen\n")
+			fmt.Fprintf(&sb, "- Endpunkte gesamt: %d (Matched: %d, Method-Mismatch: %d, Broken Calls: %d, Unused: %d, Cross-Repo: %d, Coverage: %d%%, Grade: %s)\n",
+				s.TotalEndpoints, s.MatchedCount, s.MethodMismatchCount, s.BrokenCallCount, s.UnusedRouteCount, s.CrossRepoConnections, s.CoveragePercent, s.HealthGrade)
+
+			// Prioritize mismatched/broken/ticket-relevant endpoints (bounded to keep prompt compact).
+			ticketLower := ""
+			if run != nil {
+				ticketLower = strings.ToLower(run.Ticket)
+			}
+			shown := 0
+			for _, ep := range fed.APIConnections.Endpoints {
+				if shown >= 15 {
+					break
+				}
+				relevant := ep.Status != "matched" ||
+					(ticketLower != "" && (strings.Contains(ticketLower, strings.ToLower(ep.Group)) || strings.Contains(strings.ToLower(ep.Path), strings.TrimSpace(ep.Group))))
+				if !relevant && len(fed.APIConnections.Endpoints) > 15 {
+					continue
+				}
+				var callerLayers []string
+				seenCaller := make(map[string]bool)
+				for _, c := range ep.FrontendCallers {
+					cl := strings.TrimSpace(c.Layer)
+					if cl == "" {
+						cl = "client"
+					}
+					if !seenCaller[cl] {
+						seenCaller[cl] = true
+						callerLayers = append(callerLayers, cl)
+					}
+				}
+				callersStr := "keine"
+				if len(callerLayers) > 0 {
+					callersStr = strings.Join(callerLayers, ", ")
+				}
+				fmt.Fprintf(&sb, "  - [%s] `%s %s` (Backend: `%s`, Callers: %s)\n",
+					ep.Status, ep.Method, ep.Path, ep.BackendLayer, callersStr)
+				shown++
+			}
+		}
+	}
+
+	sb.WriteString("\n## Steuerer-Handlungsanweisung\n")
+	if isMediation {
+		sb.WriteString("Du wurdest während eines laufenden Runs zur Cross-Repo-Vermittlung geweckt (siehe Upstream-Anforderung / Ergebnis unten).\n")
+		sb.WriteString("- Wenn ein anderes Spoke-Repo eine Änderung oder Prüfung durchführen muss, delegiere strikt über:\n")
+		sb.WriteString("  STATUS: NEEDS_UPSTREAM\n  TARGET_LAYER: <erlaubte Spoke-ID>\n  REQUEST: <präziser, konkreter Auftrag für dieses Repo>\n")
+		sb.WriteString("- Wenn du die Anfrage direkt aus Read-Only-Inspektion / bereits vorliegenden Ergebnissen beantworten kannst, schließe mit `STATUS: DONE` und einer klaren `SUMMARY:` für den anfragenden Spoke ab.\n")
+	} else {
+		sb.WriteString("Analysiere das Ticket READ-ONLY über die relevanten Repositories und erstelle einen präzisen JSON-Verteilungsplan für die Spoke-Repos.\n")
+		sb.WriteString("- Markiere Repos, die für dieses Ticket NICHT benötigt werden, explizit mit `\"skip\": true` und einem kurzen `\"skipReason\"`.\n")
+		sb.WriteString("- Alle nicht übersprungenen Repos ohne `dependsOn` starten nach deinem `STATUS: DONE` automatisch PARALLEL in eigenen isolierten Worktrees.\n")
+		sb.WriteString("- Gib GENAU EINEN JSON-Block vor deinem `STATUS: DONE` Block aus:\n")
+		sb.WriteString("```json\n{\n  \"rationale\": \"Kurze Begründung deiner Aufgabenverteilung\",\n  \"tasks\": {\n")
+		if len(dispatchableIDs) == 0 {
+			sb.WriteString("    \"<layerId>\": {\n      \"subtaskPrompt\": \"Präziser Arbeitsauftrag für dieses Repo\",\n      \"acceptanceCriteria\": [\"Kriterium 1\"],\n      \"dependsOn\": [],\n      \"skip\": false,\n      \"skipReason\": \"\"\n    }\n")
+		} else {
+			for idx, id := range dispatchableIDs {
+				comma := ","
+				if idx == len(dispatchableIDs)-1 {
+					comma = ""
+				}
+				fmt.Fprintf(&sb, "    %q: {\n      \"subtaskPrompt\": \"Präziser Arbeitsauftrag für %s (leer lassen wenn skip=true)\",\n      \"acceptanceCriteria\": [\"Kriterium 1\"],\n      \"dependsOn\": [],\n      \"skip\": false,\n      \"skipReason\": \"\"\n    }%s\n", id, id, comma)
+			}
+		}
+		sb.WriteString("  }\n}\n```\n")
+		sb.WriteString("Beende deine Antwort danach zwingend mit `STATUS: DONE` und `SUMMARY: <kurze Übersicht der verteilten Aufgaben>`.\n")
+	}
+
+	return truncateText(strings.TrimSpace(sb.String()), 9000)
+}
+

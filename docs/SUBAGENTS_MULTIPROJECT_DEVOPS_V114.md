@@ -316,6 +316,11 @@ Der neue **Notification-Drawer** (`frontend/src/app/core/notification-drawer.com
 - **IdleWatchdog & Prozessgruppen (`internal/providers/watchdog.go`, `quality`, `scripts`, `pipeline`)**: Worktree-`.git`-Pointer-Unterstützung (`gitdir:`), BFS-Verzeichnis-Sampling ohne Symlink-Escape oder Starvation großer Geschwisterordner sowie sauberes OS-Prozessgruppen-Cleanup auf Unix & Windows.
 - **MCP-Sicherheit, Code-Suche & Updater**: Symlink-Auflösung gegen Protected-Path-Bypass in `internal/mcp/server.go`, Pure-Go Cross-Repo-Code-Suche (`zenit-ops search`, `zenit_code_search`), Quality-Gate-CLI/MCP (`zenit-ops quality`, `zenit_quality_run`), Diff-Review-CLI/MCP (`zenit-ops review`, `zenit_diff_review`), SemVer-2.0.0-konformer Versionsvergleich in `internal/updater/updater.go` und Daemon-Log-Endpunkt (`GET /api/system/daemon/logs`).
 
+### 4.7 Steuerer-Hub: Hub-and-Spoke Multi-Repo-Orchestrierung (`/pipelines`, `v1.14.1`)
+- **Zentraler Read-Only-Steuerer (`role: orchestrator`, `access: read-only`)**: Das 1-Klick-Preset **„Steuerer-Hub (Steuerer → 4 isolierte Repos)“** richtet `steuerer` im gemeinsamen Elternverzeichnis aller Repositories (z. B. `/home/kianh/Hosting`) ein und speist automatisch die Zero-LLM-CodeGraph-Analyse, Multi-Projekt-Abhängigkeitsmatrix und Cross-Repo-API-Verbindungen in seinen Prompt ein.
+- **Dynamische selektive Verteilung**: Nach Read-Only-Analyse gibt der Steuerer einen JSON-Verteilungsplan (`subtaskPrompt`, `acceptanceCriteria`, `dependsOn`, `skip`, `skipReason`) aus. Irrelevante Repos werden sauber übersprungen (`SKIPPED`), relevante Repos starten parallel in eigenen isolierten Git Worktrees.
+- **Strikte Repo-Isolation mit expliziter Ausnahme**: `backend`, `daemon` (`zenitd`) und `zenit-ui` dürfen **niemals direkt untereinander kommunizieren** (`canRequest: ["steuerer"]`). Einzige explizit freigegebene Direktverbindung ist **`frontend ↔ zenit-ui`** (`canRequest: ["zenit-ui", "steuerer"]`). Jede andere Cross-Repo-Abstimmung wird konkurrenz-sicher über die FIFO-Vermittlungswarteschlange (`pendingUpstreamQueue`) des Steuerers geroutet.
+
 ---
 
 ## Weiterführende Dokumentation

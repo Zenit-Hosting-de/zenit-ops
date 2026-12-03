@@ -482,9 +482,20 @@ func resolveFederatedLayers(ws config.Workspace) ([]federatedLayerSpec, string, 
 		}, wsBase, nil
 	}
 
+	hasConcreteLayer := false
+	for _, l := range ws.Layers {
+		if !isOrchestratorLayerRole(l.Role) {
+			hasConcreteLayer = true
+			break
+		}
+	}
+
 	seenIDs := make(map[string]int, len(ws.Layers))
 	specs := make([]federatedLayerSpec, 0, len(ws.Layers))
 	for i, l := range ws.Layers {
+		if hasConcreteLayer && isOrchestratorLayerRole(l.Role) {
+			continue
+		}
 		resolved := resolveRepoPathWithRole(wsBase, l.Path, l.Role)
 		if resolved == "" {
 			continue
@@ -522,6 +533,15 @@ func resolveFederatedLayers(ws config.Workspace) ([]federatedLayerSpec, string, 
 		wsBase = specs[0].Path
 	}
 	return specs, wsBase, nil
+}
+
+func isOrchestratorLayerRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "orchestrator", "master", "controller", "hub":
+		return true
+	default:
+		return false
+	}
 }
 
 func computeCrossLayerLinks(

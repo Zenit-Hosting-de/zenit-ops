@@ -1042,3 +1042,44 @@ func TestMultiWorkspaceGraphEdgeCases(t *testing.T) {
 	}
 }
 
+func TestBuildFederatedGraphSkipsOrchestratorHubLayer(t *testing.T) {
+	t.Parallel()
+
+	hostingRoot := t.TempDir()
+	backendDir := filepath.Join(hostingRoot, "backend")
+	daemonDir := filepath.Join(hostingRoot, "zenitd")
+	writeTestFiles(t, backendDir, map[string]string{
+		"go.mod":  "module example.com/backend\n\ngo 1.22\n",
+		"main.go": "package main\nfunc main() {}\n",
+	})
+	writeTestFiles(t, daemonDir, map[string]string{
+		"go.mod":  "module example.com/zenitd\n\ngo 1.22\n",
+		"main.go": "package main\nfunc main() {}\n",
+	})
+
+	ws := config.Workspace{
+		ID:   "ws-hub",
+		Name: "Zenit Hosting",
+		Path: backendDir,
+		Layers: []config.LayerConfig{
+			{ID: "steuerer", Name: "Zenit Steuerer (Hub)", Role: "orchestrator", Path: hostingRoot},
+			{ID: "backend", Name: "Backend", Role: "backend", Path: backendDir},
+			{ID: "daemon", Name: "Daemon", Role: "daemon", Path: daemonDir},
+		},
+	}
+
+	fed, err := BuildFederatedGraph(ws, nil)
+	if err != nil {
+		t.Fatalf("BuildFederatedGraph: %v", err)
+	}
+	if fed.LayerCount != 2 {
+		t.Fatalf("expected 2 concrete layers (orchestrator hub excluded), got %d", fed.LayerCount)
+	}
+	for _, lg := range fed.Layers {
+		if lg.LayerID == "steuerer" {
+			t.Fatalf("orchestrator hub layer must not be indexed into federated graph")
+		}
+	}
+}
+
+
