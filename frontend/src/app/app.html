@@ -259,6 +259,26 @@
         </div>
       }
 
+      @if (
+        readyToPromoteSelfDev() &&
+        !isOnSelfDevRoute() &&
+        !primaryAttentionRun() &&
+        !(pendingRepoChatQuestionCount() > 0 && !isOnRepoChatsRoute())
+      ) {
+        <div class="ops-attention-bar ops-attention-bar--info" role="status" aria-live="polite">
+          <div class="ops-attention-bar__lead">
+            <z-icon class="ops-attention-bar__icon" name="verified" size="sm" />
+            <z-badge status="info" [dot]="true">Self-Improve bereit</z-badge>
+            <span class="body-sm ops-attention-bar__text">
+              Self-Improvement 100&nbsp;% verifiziert — bereit für Safe Self-Promote auf :3333
+            </span>
+          </div>
+          <a zBtn="secondary" size="sm" routerLink="/self-dev">
+            Self-Improve öffnen
+          </a>
+        </div>
+      }
+
       <div class="ops-layout" [class.ops-layout--sidebar-collapsed]="sidebarCollapsed()">
         <aside class="ops-sidebar-col" aria-label="Seitenleiste">
           <div class="ops-sidebar-actions">
@@ -387,6 +407,17 @@
                   [active]="rAutomations.isActive"
                 >
                   Automationen
+                </a>
+                <a
+                  zSidebarItem
+                  icon="auto_fix_high"
+                  routerLink="/self-dev"
+                  routerLinkActive
+                  #rSelfDev="routerLinkActive"
+                  [active]="rSelfDev.isActive"
+                  [count]="runningSelfDevCount()"
+                >
+                  Self-Improve
                 </a>
               </div>
             </section>

@@ -6,7 +6,7 @@ Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 
 ---
 
-## [v1.18.0] - 2026-12-04
+## [v1.20.0] - 2026-12-04
 
 ### Neue Funktionen
 - **Goals & Autopilot (`/goals`, `internal/autopilot/`)**:
@@ -27,6 +27,46 @@ Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 - **SSH-Client (`internal/sshclient/sshclient.go`)**: Explizite `HostKeyAlgorithms`-Priorisierung für gepinnte Host-Keys + paralleler Flotten-Health-Check & RAM-Key-Unlock-Banner auf `/ssh`.
 - **UI-Dichte & Produkt-Neutralität (`frontend/src/`, `internal/`, `docs/`)**:
   - Einzeilige 41-px-Topbar, kompakte Sidebar-CTA, eingeklappte Erstellungs-/Diagnose-Blöcke auf `/cockpit`, `/goals`, `/pipelines`, `/kubernetes` und `/environments` sowie vollständige Entfernung projektspezifischer Hardcodings.
+
+---
+
+## [v1.19.0] - 2026-12-03
+
+### Neue Funktion: Vollständige In-App Self-Improvement-Integration (WebUI Studio, Cross-Platform Go-Engine, Autonomer Compile→Fix-Loop, CLI & 80 MCP-Tools)
+- **Neues In-App Self-Improvement Studio (`/self-dev`, Sidebar *Steuerzentrale*, `Ctrl+K` & Shortcut `g i`)**:
+  - **Automatische Self-Hosting-Erkennung (`internal/selfdev/detect.go`)**: Erkennt geclonte `zenit-ops`-Workspaces automatisch (inkl. kompaktem **„Zenit Ops Self-Hosting erkannt“-Banner** direkt im `/cockpit` mit 1-Klick-Start für Dev-Stack & 6-Gate-Verify) und zeigt Live-Status von Git-Branch/Dirty, Go/Node/npm/`node_modules`/Chrome-Toolchain, `.agent/`-Harness, isoliertem Dev-Stack (`:3334`/`:4200`), Produktiv-Daemon (`:3333`) sowie Ziel-Binary & `*.prev`-Backup.
+  - **Autonomer Closed-Loop Self-Improve-Runner (`internal/selfdev/autoloop.go`)**: Aufgabe eingeben (`Ctrl+Enter` oder Preset-Chips), Provider/Modell & Max-Auto-Fix-Runden (`1–5`) wählen — Zenit Ops implementiert die Änderung, führt alle Compiler-/CSS-/Test- & optionalen Browser-E2E-Gates aus, füttert bei Fehlern exakte `datei:zeile`-Compiler-/Test-/Browser-Fehler über die native CLI-Session (`--resume`/`--conversation`) zurück in die nächste Auto-Fix-Runde, prüft final immer mit `-race` und meldet bei 100 % Grün **`READY_TO_PROMOTE`** (inkl. Live-Stepper, Streaming-Konsole, globaler Attention-Bar & optionalem Auto-Promote).
+  - **1-Klick Dev-Stack, Compiler-Verify & Safe Self-Promote mit Rollback**: Startet/stoppt `zenit-dev-backend` (`:3334`) & `zenit-dev-frontend` (`:4200`) per 1 Klick, führt Voll-Verifikation, `+ Browser-E2E`, Schnell-Verify oder reinen CSS-Token-Audit mit Echtzeit-EventBus-Fortschritt aus und bietet `ZDialog.confirm`-geschütztes **Safe Self-Promote** (inkl. Pre-Swap Ephemeral-`/api/health`-Boot-Check & `*.prev`-Backup) sowie **1-Klick-Rollback auf `*.prev`**.
+- **Plattformübergreifende Go-Core-Engine (`internal/selfdev/` — Linux, macOS & Windows ohne Bash-Pflicht)**:
+  - **Pure-Go CSS & `zenit-ui` Token Audit (`css_audit.go`)**: Exakte 1:1-CI-Parität ohne `grep`, inklusive Zeilen- & Regel-Diagnostik.
+  - **Pure-Go Frontend-Embed & Cross-Platform Verifier (`verify.go`)**: `npx ngc`, `npm run build`, plattformübergreifende Kopie nach `internal/webui/dist/`, `go vet`, `go test -count=1 -race`, Single-Binary-Smoke-Check (`version` + `doctor --json`) und Live-Headless-Chromium-Audits auf `/cockpit`, `/chats` & `/self-dev`.
+  - **Atomares Self-Promote & Auto-Rollback (`promote.go`)**: Pre-Swap-Healthcheck auf temporärem Port, atomares `*.prev`-Backup, Daemon-Neustart mit `/api/health`-Prüfung und automatischem Rollback bei Fehlschlag sowie persistente Run-Historie (`~/.zenit-ops/selfdev/<wsId>.json`).
+- **10 neue REST-API-Endpoints, 4 Go-CLI-Subcommands & 3 neue MCP-Tools (80 Live-Tools)**:
+  - **REST API (`internal/server/selfdev_handlers.go`)**: `GET /status`, `POST /devstack/{start,stop}`, `POST /verify`, `POST /auto-improve`, `POST /promote`, `POST /rollback`, `GET /runs`, `GET /runs/{runId}`, `POST /runs/{runId}/cancel` unter `/api/workspaces/{id}/self-dev/*`.
+  - **Cross-Platform CLI (`internal/cli/selfdev_commands.go`)**: `zenit-ops self-status`, `zenit-ops self-verify`, `zenit-ops self-promote [--rollback]` und `zenit-ops self-improve "<aufgabe>"` inkl. Bash/Zsh/Fish/PowerShell-Completion & `--json`.
+  - **3 neue native MCP-Tools (`internal/mcp/selfdev_tools.go` — 80 Live-Tools gesamt)**: **`zenit_self_status`**, **`zenit_self_verify`** und **`zenit_self_promote`** (mit sicherem `noRestart: true`-Standard für Agenten) — direkt freigeschaltet in `.agent/agents/self-improver.md` & `.agent/browser-scenarios.json` (`zenit-self-dev-studio` + 8-Routen-Walkthrough).
+
+---
+
+## [v1.18.0] - 2026-12-03
+
+### Neue Funktion: Turnkey Self-Improvement Harness — Zenit Ops direkt in Zenit Ops weiterentwickeln
+- **Repo-Bundled DevStack Services (`.agent/services.json`, `internal/devstack/discover.go`)**:
+  - `DiscoverServices` liest jetzt deklarative Projekt-Services direkt aus `<repo>/.agent/services.json` (`mode: "override"` oder `"merge"`, automatische Auflösung relativer `workingDir`- und `ZENIT_OPS_HOME`-Pfade, deterministische IDs & `dependsOn`).
+  - Vorkonfiguriert für konfliktfreie Self-Development-Sessions neben laufender `:3333`-Instanz: **`zenit-dev-backend`** (`:3334` mit isoliertem `ZENIT_OPS_HOME=.zenit-dev-home`) und **`zenit-dev-frontend`** (`:4200 → :3334` Live-Reload via `npm run start:dev`).
+- **Repo-Bundled Browser-E2E-Szenarien (`.agent/browser-scenarios.json`, `internal/browser/testrunner.go`, `internal/server/browser_handlers.go`)**:
+  - `ListScenariosForWorkspace` kombiniert benutzerdefinierte Workspace-Szenarien automatisch mit versionierten Repo-Szenarien aus `.agent/browser-scenarios.json` (User-Szenarien behalten Vorrang bei doppelter ID; unterstützt sowohl `{"scenarios": [...]}` als auch rohe Arrays).
+  - Enthält 3 sofort ausführbare E2E-Szenarien in `/browser`: **`zenit-smoke-cockpit`** (`.ops-shell` & `.ops-topbar`, 0 Console-/Network-Errors + Screenshot), **`zenit-repo-chats-e2e`** (`/chats` + nicht-leerer `main#inhalt`) und **`zenit-core-routes-walkthrough`** (alle 7 Kernrouten `/cockpit`, `/chats`, `/pipelines`, `/tasks`, `/graph`, `/services`, `/providers`).
+- **Turnkey `.agent/` Self-Improvement-Harness & Spezialisten-Subagents**:
+  - **`.agentignore`**: Blendet Build-Artefakte, Caches, Lockfiles und `.zenit-dev-home/` token-sparend für Agenten und CodeGraph aus.
+  - **`.agent/quality.json` (`mode: "override"`)**: Alle 6 exakten CI- & Compiler-Gates auf 1 Klick in `/cockpit` oder `zenit-ops quality --strict` — CSS & `zenit-ui` Token Audit, Angular Typecheck (`ngc`), Angular Production Build & `internal/webui/dist`-Embed, `go vet ./...`, `go test -count=1 -race ./...` und Single-Binary-Compiler-Check.
+  - **`.agent/mcp.json`**, **`.agent/AGENTS.md`** & **`.agent/rules/`**: Portabler 77-Tool-MCP-Eintrag (`zenit-ops mcp`), Architektur-/Self-Dev-Handbuch sowie verbindliche Regeln (`01-zenit-ui-tokens.md` mit exaktem CI-Regex & semantischen Tokens, `02-self-improvement-loop.md` mit 5-Schritte-Closed-Loop-Protokoll).
+  - **8 fertige Spezialisten-Subagents (`.agent/agents/*.md`)**: Neuer autonomer **`self-improver`** (CodeGraph → Implementierung → 6-Gate-Compiler/Tests → Live-Browser-QA auf `:4200`/`:3334` → Safe Promote), vorkonfigurierter **`qa-browser-tester`** (`:4200`/`:3334`) sowie `backend-engineer`, `frontend-engineer`, `code-quality`, `security-auditor`, `ui-ux-reviewer` und `architect`.
+- **Isolierter Angular-Proxy, Self-Dev-/Verify-/Promote-Skripte & Makefile-Targets**:
+  - **`frontend/proxy.dev.json`** & neue `package.json`-Skripte (`start:dev` auf `:4200 → :3334`, `typecheck` via `ngc --noEmit`).
+  - **`scripts/self-dev.sh`** (`make dev`): Startet isoliertes Go-Dev-Backend (`:3334`, `.zenit-dev-home`) + Angular Live-Reload (`:4200`) ohne Konflikt mit `:3333`.
+  - **`scripts/self-verify.sh`** (`make verify`, `make verify-browser`, `make css-audit`): Vollständiges lokales 1:1-CI- & Compiler-Gate inkl. `--fast`, `--css-only`, `--skip-tests` sowie `--browser` (Live-Headless-Audit gegen temporäre Binary).
+  - **`scripts/self-promote.sh`** (`make promote`): Verifiziert, baut und tauscht die lokale `zenit-ops`-Binary atomar aus (`*.prev`-Backup), startet den Daemon neu, prüft `/api/health` und führt bei Fehlschlag ein **automatisches Rollback auf `*.prev`** aus.
 
 ---
 

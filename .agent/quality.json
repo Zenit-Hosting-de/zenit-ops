@@ -1,0 +1,30 @@
+{
+  "mode": "override",
+  "stack": "Go 1.24 + Angular 22 (zenit-ui)",
+  "checks": [
+    {
+      "name": "CSS & zenit-ui Token Audit",
+      "command": "if grep -rnE '#[0-9a-fA-F]{3,8}|rgba?\\(|hsla?\\(|linear-gradient|radial-gradient|backdrop-filter|text-shadow|!important|@angular/material' frontend/src/styles.css frontend/src/app/; then echo 'CSS & zenit-ui token compliance violation detected. Use zenit-ui semantic tokens only.' >&2; exit 1; else rc=$?; [ \"$rc\" -eq 1 ] || exit \"$rc\"; fi"
+    },
+    {
+      "name": "Angular Typecheck (ngc)",
+      "command": "cd frontend && npx ngc -p tsconfig.app.json --noEmit"
+    },
+    {
+      "name": "Angular Production Build & Embed",
+      "command": "cd frontend && npm run build && cd .. && rm -rf internal/webui/dist && mkdir -p internal/webui/dist && cp -R frontend/dist/zenit-ops/. internal/webui/dist/ && touch internal/webui/dist/.gitkeep"
+    },
+    {
+      "name": "Go Vet",
+      "command": "go vet ./..."
+    },
+    {
+      "name": "Go Tests (-race)",
+      "command": "go test -count=1 -race ./..."
+    },
+    {
+      "name": "Single-Binary Compiler Check",
+      "command": "go build -trimpath -ldflags=\"-s -w\" -o /tmp/zenit-ops-quality-check ./cmd/zenit-ops && /tmp/zenit-ops-quality-check version && rm -f /tmp/zenit-ops-quality-check"
+    }
+  ]
+}

@@ -284,7 +284,7 @@ func TestRun_HelpDocumentsV13CommandsAnd27MCPTools(t *testing.T) {
 		t.Fatalf("help failed: handled=%v code=%d stderr=%q", handled, code, stderr.String())
 	}
 	out := stdout.String()
-	for _, want := range []string{"api-routes", "audit", "77 Tools", "API-Studio"} {
+	for _, want := range []string{"api-routes", "audit", "80 Tools", "API-Studio"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("help output missing %q:\n%s", want, out)
 		}

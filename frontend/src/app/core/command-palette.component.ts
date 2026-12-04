@@ -15,6 +15,7 @@ import { ZBadge, ZBadgeStatus, ZIcon, ZTheme, ZToast } from 'zenit-ui';
 import { ApiService } from './api.service';
 import { GlobalSearchHit, UserFavorite } from './models';
 import { NotificationsService } from './notifications.service';
+import { SelfDevApiService } from './selfdev-api.service';
 import { WorkstationStateService } from './stream.service';
 import { extractError } from './utils/error.util';
 
@@ -513,6 +514,7 @@ const SPECIALIST_AUDIT_ACTIONS: readonly SpecialistAuditAction[] = [
 export class CommandPaletteComponent {
   private readonly router = inject(Router);
   private readonly api = inject(ApiService);
+  private readonly selfDevApi = inject(SelfDevApiService);
   private readonly state = inject(WorkstationStateService);
   private readonly notifications = inject(NotificationsService);
   private readonly theme = inject(ZTheme);
@@ -752,6 +754,18 @@ export class CommandPaletteComponent {
         icon: 'schedule',
         keywords: ['automations', 'zeitplan', 'cron', 'schedule', 'hintergrund', 'daemon', 'automatisch'],
         run: () => void this.router.navigateByUrl('/automations'),
+      },
+      {
+        id: 'nav-self-dev',
+        label: 'Self-Improvement Studio',
+        subtitle: 'Isolierter Dev-Stack (:3334/:4200), 6 Compiler-Gates, Autonomer Loop & Safe Self-Promote',
+        category: 'Navigation',
+        icon: 'auto_fix_high',
+        shortcut: 'g i',
+        keywords: ['self', 'self-dev', 'self-improve', 'promote', 'verify', 'compiler', 'autoloop', 'zenit-ops'],
+        badge: 'Self-Dev',
+        badgeStatus: 'info',
+        run: () => void this.router.navigateByUrl('/self-dev'),
       },
       {
         id: 'nav-graph',
@@ -1107,6 +1121,49 @@ export class CommandPaletteComponent {
                 this.toast.success(`Handoff gespeichert (~${saved} Tokens eingespart).`);
               } catch (err: unknown) {
                 this.toast.error(extractError(err, 'Handoff konnte nicht erstellt werden.'));
+              }
+            },
+          },
+          {
+            id: 'action-self-dev-verify',
+            label: 'Self-Verify (6 Compiler-Gates) starten',
+            subtitle: `CSS-Audit, ngc, Angular-Build+Embed, go vet, go test -race & Binary-Build für „${selectedWs.name}“ starten`,
+            category: 'Aktion',
+            icon: 'verified',
+            keywords: ['self', 'self-dev', 'self-verify', 'verify', 'compiler', 'gates', 'ci', 'race', 'build', 'zenit-ops'],
+            badge: '6 Gates',
+            badgeStatus: 'info',
+            run: async () => {
+              try {
+                await this.selfDevApi.startVerify(selectedWs.id, { withBrowser: false });
+                this.toast.info(`Self-Verify (6 Compiler-Gates) für „${selectedWs.name}“ gestartet.`);
+                void this.router.navigateByUrl('/self-dev');
+              } catch (err: unknown) {
+                this.toast.error(extractError(err, 'Self-Verify konnte nicht gestartet werden.'));
+              }
+            },
+          },
+          {
+            id: 'action-self-dev-stack-start',
+            label: 'Self-Dev-Stack (:3334 + :4200) starten',
+            subtitle: `Isoliertes Go-Backend (:3334) & Angular Live-Reload (:4200) für „${selectedWs.name}“ starten`,
+            category: 'Aktion',
+            icon: 'play_circle',
+            keywords: ['self', 'self-dev', 'devstack', 'dev-stack', '3334', '4200', 'starten', 'isoliert', 'zenit-ops'],
+            badge: ':3334/:4200',
+            badgeStatus: 'info',
+            run: async () => {
+              try {
+                const res = await this.selfDevApi.startDevStack(selectedWs.id);
+                const started = res.started ?? [];
+                this.toast.success(
+                  started.length > 0
+                    ? `Self-Dev-Stack gestartet: ${started.join(', ')}`
+                    : 'Self-Dev-Stack (:3334 + :4200) läuft bereits.',
+                );
+                void this.router.navigateByUrl('/self-dev');
+              } catch (err: unknown) {
+                this.toast.error(extractError(err, 'Self-Dev-Stack konnte nicht gestartet werden.'));
               }
             },
           },

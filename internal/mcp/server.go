@@ -1076,9 +1076,10 @@ func init() {
 	toolCatalog = append(toolCatalog, autopilotTools()...)
 	toolCatalog = append(toolCatalog, environmentTools()...)
 	toolCatalog = append(toolCatalog, k8sTools()...)
+	toolCatalog = append(toolCatalog, selfDevTools()...)
 }
 
-// Catalog returns metadata for all 77 native Zenit Ops MCP tools.
+// Catalog returns metadata for all 96 native Zenit Ops MCP tools.
 func Catalog() []ToolInfo {
 	out := make([]ToolInfo, len(toolCatalog))
 	for i, def := range toolCatalog {
@@ -2423,6 +2424,12 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 		return s.toolPipelineArtifacts(ctx, rawArgs)
 	case "zenit_global_search":
 		return s.toolGlobalSearch(ctx, rawArgs)
+	case "zenit_self_status":
+		return s.toolSelfStatus(ctx, rawArgs)
+	case "zenit_self_verify":
+		return s.toolSelfVerify(ctx, rawArgs)
+	case "zenit_self_promote":
+		return s.toolSelfPromote(ctx, rawArgs)
 	default:
 		if res, ok := s.callForgeTool(ctx, name, rawArgs); ok {
 			return res

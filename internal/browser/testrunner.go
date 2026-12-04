@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -907,6 +908,124 @@ func (m *Manager) ListScenarios(workspaceID string) []TestScenario {
 	defer m.testStoreMu.Unlock()
 
 	return m.readScenariosLocked(workspaceID)
+}
+
+type repoScenariosEnvelope struct {
+	Scenarios []TestScenario `json:"scenarios"`
+}
+
+// ListScenariosForWorkspace returns merged E2E scenarios for workspaceID by combining
+// user-saved scenarios from <dataDir>/browser-scenarios/<workspaceID>.json with optional
+// repo-bundled scenarios from <repoPath>/.agent/browser-scenarios.json.
+// User-saved scenarios take precedence on duplicate IDs, followed by repo-bundled
+// scenarios not overridden by user-saved ones.
+func (m *Manager) ListScenariosForWorkspace(workspaceID, repoPath string) []TestScenario {
+	if m == nil {
+		return []TestScenario{}
+	}
+
+	var saved []TestScenario
+	if m.dataDir != "" {
+		m.testStoreMu.Lock()
+		saved = m.readScenariosLocked(workspaceID)
+		m.testStoreMu.Unlock()
+	}
+
+	bundled := readRepoScenarios(repoPath)
+	if len(bundled) == 0 {
+		if saved == nil {
+			return []TestScenario{}
+		}
+		return saved
+	}
+
+	merged := make([]TestScenario, 0, len(saved)+len(bundled))
+	seenIDs := make(map[string]bool, len(saved)+len(bundled))
+
+	for _, sc := range saved {
+		id := strings.TrimSpace(sc.ID)
+		if id != "" {
+			if seenIDs[id] {
+				continue
+			}
+			seenIDs[id] = true
+		}
+		merged = append(merged, sc)
+	}
+
+	for _, sc := range bundled {
+		id := strings.TrimSpace(sc.ID)
+		if id != "" {
+			if seenIDs[id] {
+				continue
+			}
+			seenIDs[id] = true
+		}
+		merged = append(merged, sc)
+	}
+
+	return merged
+}
+
+func readRepoScenarios(repoPath string) []TestScenario {
+	root := strings.TrimSpace(repoPath)
+	if root == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(root, ".agent", "browser-scenarios.json"))
+	if err != nil {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF}))
+	if len(trimmed) == 0 {
+		return nil
+	}
+
+	var parsed []TestScenario
+	switch trimmed[0] {
+	case '[':
+		if err := json.Unmarshal(trimmed, &parsed); err != nil {
+			return nil
+		}
+	case '{':
+		var env repoScenariosEnvelope
+		if err := json.Unmarshal(trimmed, &env); err != nil {
+			return nil
+		}
+		parsed = env.Scenarios
+	default:
+		return nil
+	}
+
+	if len(parsed) == 0 {
+		return nil
+	}
+
+	out := make([]TestScenario, 0, len(parsed))
+	for idx, sc := range parsed {
+		sc.ID = strings.TrimSpace(sc.ID)
+		sc.Name = strings.TrimSpace(sc.Name)
+		sc.Description = strings.TrimSpace(sc.Description)
+		sc.BaseURL = strings.TrimSpace(sc.BaseURL)
+		if len(sc.Steps) == 0 {
+			continue
+		}
+		if sc.Name == "" {
+			if sc.ID != "" {
+				sc.Name = sc.ID
+			} else {
+				continue
+			}
+		}
+		if sc.ID == "" {
+			sc.ID = fmt.Sprintf("repo-scenario-%d", idx+1)
+		}
+		stepsCopy := make([]TestStep, len(sc.Steps))
+		copy(stepsCopy, sc.Steps)
+		sc.Steps = stepsCopy
+		out = append(out, sc)
+	}
+	return out
 }
 
 // DeleteScenario removes a custom E2E scenario by ID for workspaceID.

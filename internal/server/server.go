@@ -32,6 +32,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/repochats"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/scheduler"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/selfdev"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/tasks"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/telemetry"
@@ -54,6 +55,7 @@ type Dependencies struct {
 	Pipeline    *pipeline.Engine
 	Autopilot   *autopilot.Engine
 	RepoChats   *repochats.Manager
+	SelfDev     *selfdev.Manager
 	Tracker     *telemetry.Tracker
 	Guardian    *telemetry.Guardian
 	Releases    releases.Planner
@@ -78,6 +80,7 @@ type Server struct {
 	dxMu      sync.Mutex
 	dxStore   *config.DXStore
 	repoChats *repochats.Manager
+	selfDev   *selfdev.Manager
 }
 
 const maxAPIBodyBytes = 10 << 20 // 10 MiB
@@ -108,11 +111,26 @@ func New(deps Dependencies) *Server {
 			deps.Environments = envStore
 		}
 	}
+	sdMgr := deps.SelfDev
+	if sdMgr == nil {
+		sdMgr = selfdev.NewManager(selfdev.ManagerOptions{
+			DataDir:  dataDir,
+			Version:  deps.Version,
+			Port:     deps.Port,
+			Bus:      deps.Bus,
+			Registry: deps.Registry,
+			DevStack: deps.DevStack,
+			Browser:  deps.Browser,
+			Tracker:  deps.Tracker,
+			Guardian: deps.Guardian,
+		})
+	}
 	s := &Server{
 		deps:      deps,
 		mux:       http.NewServeMux(),
 		dxStore:   config.NewDXStore(dataDir),
 		repoChats: rcMgr,
+		selfDev:   sdMgr,
 	}
 	s.registerRoutes()
 	return s
@@ -142,6 +160,29 @@ func (s *Server) getRepoChats() *repochats.Manager {
 		s.repoChats = repochats.NewManager(dataDir, s.deps.Registry, s.deps.Bus, s.deps.Tracker, s.deps.Guardian)
 	}
 	return s.repoChats
+}
+
+func (s *Server) getSelfDev() *selfdev.Manager {
+	s.dxMu.Lock()
+	defer s.dxMu.Unlock()
+	if s.selfDev == nil {
+		dataDir := strings.TrimSpace(s.deps.DataDir)
+		if dataDir == "" && s.deps.Store != nil {
+			dataDir = strings.TrimSpace(s.deps.Store.DataDir())
+		}
+		s.selfDev = selfdev.NewManager(selfdev.ManagerOptions{
+			DataDir:  dataDir,
+			Version:  s.deps.Version,
+			Port:     s.deps.Port,
+			Bus:      s.deps.Bus,
+			Registry: s.deps.Registry,
+			DevStack: s.deps.DevStack,
+			Browser:  s.deps.Browser,
+			Tracker:  s.deps.Tracker,
+			Guardian: s.deps.Guardian,
+		})
+	}
+	return s.selfDev
 }
 
 func (s *Server) isAllowedOrigin(r *http.Request, origin string) bool {
@@ -296,6 +337,18 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/repo-chats/{layerId}/stop", s.handleStopRepoChat)
 	api.HandleFunc("POST /api/workspaces/{id}/repo-chats/{layerId}/reset", s.handleResetRepoChat)
 	api.HandleFunc("POST /api/workspaces/{id}/repo-chats/{layerId}/open-terminal", s.handleOpenRepoChatTerminal)
+
+	// Self-Development Control Center (Zenit Ops developing Zenit Ops)
+	api.HandleFunc("GET /api/workspaces/{id}/self-dev/status", s.handleSelfDevStatus)
+	api.HandleFunc("POST /api/workspaces/{id}/self-dev/devstack/start", s.handleSelfDevStartDevStack)
+	api.HandleFunc("POST /api/workspaces/{id}/self-dev/devstack/stop", s.handleSelfDevStopDevStack)
+	api.HandleFunc("POST /api/workspaces/{id}/self-dev/verify", s.handleSelfDevVerify)
+	api.HandleFunc("POST /api/workspaces/{id}/self-dev/auto-improve", s.handleSelfDevAutoImprove)
+	api.HandleFunc("POST /api/workspaces/{id}/self-dev/promote", s.handleSelfDevPromote)
+	api.HandleFunc("POST /api/workspaces/{id}/self-dev/rollback", s.handleSelfDevRollback)
+	api.HandleFunc("GET /api/workspaces/{id}/self-dev/runs", s.handleSelfDevListRuns)
+	api.HandleFunc("GET /api/workspaces/{id}/self-dev/runs/{runId}", s.handleSelfDevGetRun)
+	api.HandleFunc("POST /api/workspaces/{id}/self-dev/runs/{runId}/cancel", s.handleSelfDevCancelRun)
 
 	// Rules & Policies
 	api.HandleFunc("GET /api/rules/presets", s.handleListRulePresets)
@@ -861,6 +914,7 @@ func (s *Server) handleDeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	if s.repoChats != nil {
 		_, _ = s.repoChats.StopAll(id)
 	}
+	s.getSelfDev().CancelWorkspace(id)
 	if s.deps.Pipeline != nil {
 		for _, run := range s.deps.Pipeline.ListRuns(id) {
 			if run != nil && (run.Status == pipeline.RunRunning || run.Status == pipeline.RunAwaitingApproval || run.Status == pipeline.RunBlocked) {

@@ -25,6 +25,7 @@ var (
 	reGoListenPort   = regexp.MustCompile(`(?:127\.0\.0\.1|localhost|0\.0\.0\.0)?:\s*(\d{4,5})\b`)
 	reMakeTarget     = regexp.MustCompile(`^([a-zA-Z0-9][a-zA-Z0-9_.-]*)\s*:(?:[^=]|$)`)
 	reSlugUnsafe     = regexp.MustCompile(`[^a-z0-9]+`)
+	reCleanServiceID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 
 	sharedHealthTransport = &http.Transport{
 		DialContext: (&net.Dialer{
@@ -47,6 +48,12 @@ type discoveryTarget struct {
 	layerRole string
 }
 
+type repoServicesConfig struct {
+	Mode     string        `json:"mode,omitempty"`     // "override" or "merge" (default: "override" when services non-empty)
+	Override bool          `json:"override,omitempty"` // shorthand for mode="override"
+	Services []ServiceSpec `json:"services"`
+}
+
 type nodePackageJSON struct {
 	Name            string            `json:"name"`
 	Scripts         map[string]string `json:"scripts"`
@@ -67,22 +74,40 @@ func DiscoverServices(ws config.Workspace) []ServiceSpec {
 	seenWorkCmd := make(map[string]bool)
 	seenPkgDirs := make(map[string]bool)
 
-	addService := func(spec ServiceSpec, slugParts ...string) {
+	registerService := func(spec ServiceSpec, dedupeByWorkCmd bool, slugParts ...string) {
 		spec.WorkspaceID = ws.ID
 		spec.AutoDiscovered = true
 		spec.WorkingDir = cleanAbsPath(spec.WorkingDir)
 
 		workCmdKey := spec.WorkingDir + "\x00" + strings.TrimSpace(spec.Command)
-		if seenWorkCmd[workCmdKey] {
+		if dedupeByWorkCmd && seenWorkCmd[workCmdKey] {
 			return
 		}
 		seenWorkCmd[workCmdKey] = true
 
-		baseID := buildServiceID(slugParts...)
+		baseID := ""
+		if rawID := strings.TrimSpace(spec.ID); rawID != "" {
+			if reCleanServiceID.MatchString(rawID) {
+				baseID = rawID
+			} else if s := slugify(rawID); s != "" {
+				baseID = buildServiceID(s)
+			}
+		}
+		if baseID == "" {
+			baseID = buildServiceID(slugParts...)
+		}
+
 		if count, exists := usedIDs[baseID]; exists {
-			count++
-			usedIDs[baseID] = count
-			spec.ID = fmt.Sprintf("%s-%d", baseID, count)
+			for {
+				count++
+				cand := fmt.Sprintf("%s-%d", baseID, count)
+				if _, taken := usedIDs[cand]; !taken {
+					usedIDs[baseID] = count
+					usedIDs[cand] = 1
+					spec.ID = cand
+					break
+				}
+			}
 		} else {
 			usedIDs[baseID] = 1
 			spec.ID = baseID
@@ -91,8 +116,17 @@ func DiscoverServices(ws config.Workspace) []ServiceSpec {
 		out = append(out, spec)
 	}
 
+	addService := func(spec ServiceSpec, slugParts ...string) {
+		registerService(spec, true, slugParts...)
+	}
+
 	for _, t := range targets {
 		if !dirExists(t.dir) {
+			continue
+		}
+
+		// 0. Repo-bundled DevStack services (<target>/.agent/services.json)
+		if discoverRepoServices(t, seenPkgDirs, registerService) {
 			continue
 		}
 
@@ -120,6 +154,124 @@ func DiscoverServices(ws config.Workspace) []ServiceSpec {
 	}
 
 	return out
+}
+
+func loadRepoServicesConfig(dir string) (repoServicesConfig, bool) {
+	cfgPath := filepath.Join(dir, ".agent", "services.json")
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil || len(raw) == 0 {
+		return repoServicesConfig{}, false
+	}
+	var cfg repoServicesConfig
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return repoServicesConfig{}, false
+	}
+	if len(cfg.Services) == 0 {
+		return repoServicesConfig{}, false
+	}
+	return cfg, true
+}
+
+func discoverRepoServices(t discoveryTarget, seenPkgDirs map[string]bool, register func(ServiceSpec, bool, ...string)) bool {
+	cfg, ok := loadRepoServicesConfig(t.dir)
+	if !ok {
+		return false
+	}
+
+	shouldOverride := cfg.Override || !strings.EqualFold(strings.TrimSpace(cfg.Mode), "merge")
+	added := 0
+
+	for _, raw := range cfg.Services {
+		cmd := strings.TrimSpace(raw.Command)
+		if cmd == "" {
+			continue
+		}
+
+		name := strings.TrimSpace(raw.Name)
+		if name == "" {
+			if id := strings.TrimSpace(raw.ID); id != "" {
+				name = id
+			} else {
+				name = cmd
+			}
+		}
+
+		category := strings.TrimSpace(raw.Category)
+		if category == "" {
+			category = "custom"
+		}
+
+		workDir := strings.TrimSpace(raw.WorkingDir)
+		if workDir == "" {
+			workDir = t.dir
+		} else if !filepath.IsAbs(workDir) {
+			workDir = filepath.Join(t.dir, workDir)
+		}
+		workDir = cleanAbsPath(workDir)
+
+		port := raw.Port
+		if port < 0 || port > 65535 {
+			port = 0
+		}
+
+		layerID := strings.TrimSpace(raw.LayerID)
+		if layerID == "" {
+			layerID = t.layerID
+		}
+
+		restartPolicy, err := normalizeRestartPolicy(raw.RestartPolicy)
+		if err != nil {
+			restartPolicy = ""
+		}
+
+		maxRestarts := raw.MaxRestarts
+		if maxRestarts < 0 {
+			maxRestarts = 0
+		}
+
+		env := cloneEnvMap(raw.Env)
+		if env != nil {
+			if homeVal, hasHome := env["ZENIT_OPS_HOME"]; hasHome {
+				trimmedHome := strings.TrimSpace(homeVal)
+				if trimmedHome != "" && !filepath.IsAbs(trimmedHome) && !strings.HasPrefix(trimmedHome, "~") {
+					env["ZENIT_OPS_HOME"] = cleanAbsPath(filepath.Join(t.dir, trimmedHome))
+				}
+			}
+		}
+
+		slugParts := []string{}
+		if layerID != "" {
+			slugParts = append(slugParts, layerID)
+		}
+		slugParts = append(slugParts, name)
+
+		register(ServiceSpec{
+			ID:            strings.TrimSpace(raw.ID),
+			Name:          name,
+			Category:      category,
+			Command:       cmd,
+			WorkingDir:    workDir,
+			LayerID:       layerID,
+			Port:          port,
+			HealthURL:     strings.TrimSpace(raw.HealthURL),
+			Env:           env,
+			RestartPolicy: restartPolicy,
+			MaxRestarts:   maxRestarts,
+			DependsOn:     cleanStringSlice(raw.DependsOn),
+			Disabled:      raw.Disabled,
+			Evidence:      ".agent/services.json",
+		}, false, slugParts...)
+		added++
+
+		if shouldOverride && workDir != "" {
+			seenPkgDirs[workDir] = true
+		}
+	}
+
+	if added == 0 {
+		return false
+	}
+	return shouldOverride
 }
 
 func collectDiscoveryTargets(ws config.Workspace) []discoveryTarget {

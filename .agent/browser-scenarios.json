@@ -1,0 +1,236 @@
+{
+  "scenarios": [
+    {
+      "id": "zenit-smoke-cockpit",
+      "name": "Zenit Ops Cockpit Smoke-Test (:4200)",
+      "description": "Öffnet /cockpit auf dem isolierten Dev-Stack (:4200 → :3334), prüft Shell (.ops-shell), Topbar (.ops-topbar), 0 Konsolen- und 0 Netzwerkfehler und erstellt einen Screenshot.",
+      "baseUrl": "http://127.0.0.1:4200",
+      "viewportWidth": 1440,
+      "viewportHeight": 900,
+      "steps": [
+        {
+          "action": "navigate",
+          "target": "http://127.0.0.1:4200/cockpit"
+        },
+        {
+          "action": "wait",
+          "timeoutMs": 600
+        },
+        {
+          "action": "assert_selector",
+          "target": ".ops-shell",
+          "timeoutMs": 5000
+        },
+        {
+          "action": "assert_selector",
+          "target": ".ops-topbar",
+          "timeoutMs": 5000
+        },
+        {
+          "action": "assert_no_console_errors"
+        },
+        {
+          "action": "assert_no_network_errors"
+        },
+        {
+          "action": "screenshot"
+        }
+      ]
+    },
+    {
+      "id": "zenit-repo-chats-e2e",
+      "name": "Zenit Ops Repo-Chats E2E (:4200/chats)",
+      "description": "Öffnet /chats auf dem isolierten Dev-Stack, verifiziert nicht-leeren Hauptinhalt (main#inhalt), 0 Konsolen- und 0 HTTP-4xx/5xx-Netzwerkfehler und erstellt einen Screenshot.",
+      "baseUrl": "http://127.0.0.1:4200",
+      "viewportWidth": 1440,
+      "viewportHeight": 900,
+      "steps": [
+        {
+          "action": "navigate",
+          "target": "http://127.0.0.1:4200/chats"
+        },
+        {
+          "action": "wait",
+          "timeoutMs": 600
+        },
+        {
+          "action": "assert_selector",
+          "target": "main#inhalt",
+          "timeoutMs": 5000
+        },
+        {
+          "action": "eval",
+          "target": "Boolean(document.querySelector('main#inhalt') && document.querySelector('main#inhalt').innerText.trim().length > 0)"
+        },
+        {
+          "action": "assert_no_console_errors"
+        },
+        {
+          "action": "assert_no_network_errors"
+        },
+        {
+          "action": "screenshot"
+        }
+      ]
+    },
+    {
+      "id": "zenit-core-routes-walkthrough",
+      "name": "Zenit Ops Kern-Routen Walkthrough (8 Ansichten)",
+      "description": "Durchläuft /cockpit, /chats, /pipelines, /tasks, /self-dev, /graph, /services und /providers auf http://127.0.0.1:4200 und prüft über alle Routen hinweg auf 0 Konsolen- und 0 Netzwerkfehler inkl. Abschluss-Screenshot.",
+      "baseUrl": "http://127.0.0.1:4200",
+      "viewportWidth": 1440,
+      "viewportHeight": 900,
+      "steps": [
+        {
+          "action": "navigate",
+          "target": "/cockpit"
+        },
+        {
+          "action": "wait",
+          "timeoutMs": 500
+        },
+        {
+          "action": "assert_selector",
+          "target": "main#inhalt",
+          "timeoutMs": 5000
+        },
+        {
+          "action": "navigate",
+          "target": "/chats"
+        },
+        {
+          "action": "wait",
+          "timeoutMs": 500
+        },
+        {
+          "action": "assert_selector",
+          "target": "main#inhalt",
+          "timeoutMs": 5000
+        },
+        {
+          "action": "navigate",
+          "target": "/pipelines"
+        },
+        {
+          "action": "wait",
+          "timeoutMs": 500
+        },
+        {
+          "action": "assert_selector",
+          "target": "main#inhalt",
+          "timeoutMs": 5000
+        },
+        {
+          "action": "navigate",
+          "target": "/tasks"
+        },
+        {
+          "action": "wait",
+          "timeoutMs": 500
+        },
+        {
+          "action": "assert_selector",
+          "target": "main#inhalt",
+          "timeoutMs": 5000
+        },
+        {
+          "action": "navigate",
+          "target": "/self-dev"
+        },
+        {
+          "action": "wait",
+          "timeoutMs": 500
+        },
+        {
+          "action": "assert_selector",
+          "target": "main#inhalt",
+          "timeoutMs": 5000
+        },
+        {
+          "action": "navigate",
+          "target": "/graph"
+        },
+        {
+          "action": "wait",
+          "timeoutMs": 500
+        },
+        {
+          "action": "assert_selector",
+          "target": "main#inhalt",
+          "timeoutMs": 5000
+        },
+        {
+          "action": "navigate",
+          "target": "/services"
+        },
+        {
+          "action": "wait",
+          "timeoutMs": 500
+        },
+        {
+          "action": "assert_selector",
+          "target": "main#inhalt",
+          "timeoutMs": 5000
+        },
+        {
+          "action": "navigate",
+          "target": "/providers"
+        },
+        {
+          "action": "wait",
+          "timeoutMs": 500
+        },
+        {
+          "action": "assert_selector",
+          "target": "main#inhalt",
+          "timeoutMs": 5000
+        },
+        {
+          "action": "assert_no_console_errors"
+        },
+        {
+          "action": "assert_no_network_errors"
+        },
+        {
+          "action": "screenshot"
+        }
+      ]
+    },
+    {
+      "id": "zenit-self-dev-studio",
+      "name": "Zenit Ops Self-Improvement Studio E2E (:4200/self-dev)",
+      "description": "Öffnet /self-dev auf dem isolierten Dev-Stack (:4200 → :3334), prüft nicht-leeren Hauptinhalt (main#inhalt), 0 Konsolen- und 0 Netzwerkfehler und erstellt einen Screenshot.",
+      "baseUrl": "http://127.0.0.1:4200",
+      "viewportWidth": 1440,
+      "viewportHeight": 900,
+      "steps": [
+        {
+          "action": "navigate",
+          "target": "http://127.0.0.1:4200/self-dev"
+        },
+        {
+          "action": "wait",
+          "timeoutMs": 600
+        },
+        {
+          "action": "assert_selector",
+          "target": "main#inhalt",
+          "timeoutMs": 5000
+        },
+        {
+          "action": "eval",
+          "target": "Boolean(document.querySelector('main#inhalt') && document.querySelector('main#inhalt').innerText.trim().length > 0)"
+        },
+        {
+          "action": "assert_no_console_errors"
+        },
+        {
+          "action": "assert_no_network_errors"
+        },
+        {
+          "action": "screenshot"
+        }
+      ]
+    }
+  ]
+}

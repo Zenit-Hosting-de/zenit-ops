@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "zenit-ops": {
+      "command": "zenit-ops",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

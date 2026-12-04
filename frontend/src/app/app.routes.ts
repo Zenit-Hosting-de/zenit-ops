@@ -92,6 +92,19 @@ export const routes: Routes = [
       ),
   },
   {
+    path: 'self-dev',
+    title: 'Self-Improvement Studio',
+    loadComponent: () =>
+      import('./features/self-dev/self-dev.component').then(
+        (m) => m.SelfDevComponent,
+      ),
+  },
+  {
+    path: 'self-improve',
+    redirectTo: 'self-dev',
+    pathMatch: 'full',
+  },
+  {
     path: 'browser',
     title: 'Browser & QA',
     loadComponent: () =>

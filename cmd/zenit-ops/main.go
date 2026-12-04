@@ -34,6 +34,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/releases"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/scheduler"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/selfdev"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/server"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/tasks"
@@ -80,6 +81,10 @@ Wichtigste Befehle:
   daemon        Hintergrund-Daemon steuern (start | stop | restart | status | logs)
   open          Zenit Ops Web-/Desktop-UI öffnen
   watch         Live-Events per SSE vom Daemon streamen
+  self-status   Self-Dev Status (Harness, Toolchain, Dev-Stack, Produktion)
+  self-verify   Self-Dev Compiler-, Test-, CSS- & optional Browser-QA-Gates
+  self-promote  Atomares Self-Promote inkl. Healthcheck & Auto-Rollback
+  self-improve  Autonomer Self-Improvement-Loop (KI -> Verify -> Fix -> Promote)
   completion    Shell-Completion generieren (bash | zsh | fish | powershell)
   version       Version ausgeben
   help          Vollständige CLI-Referenz (Graph, Git, Forge, MCP, QA, ...)
@@ -295,6 +300,23 @@ Server- & Daemon-Flags:
 	}
 	autopilotEngine.Start()
 	defer autopilotEngine.Stop()
+	selfdevMgr := selfdev.NewManager(selfdev.ManagerOptions{
+		DataDir:  dataDir,
+		Version:  version,
+		Port:     *port,
+		Bus:      eventBus,
+		Registry: registry,
+		DevStack: devstackMgr,
+		Browser:  browserMgr,
+		Tracker:  tracker,
+		Guardian: guardian,
+	})
+	defer func() {
+		for _, ws := range store.ListWorkspaces() {
+			selfdevMgr.CancelWorkspace(ws.ID)
+		}
+		selfdevMgr.CancelWorkspace("local")
+	}()
 
 	wsRunner.SetSSHStore(sshStore)
 	wsRunner.SetMemoryStore(memStore)
@@ -382,6 +404,7 @@ Server- & Daemon-Flags:
 		Runner:      wsRunner,
 		Pipeline:    pipeEngine,
 		Autopilot:   autopilotEngine,
+		SelfDev:     selfdevMgr,
 		Tracker:     tracker,
 		Guardian:    guardian,
 		Releases:    relService,
@@ -474,7 +497,9 @@ Server- & Daemon-Flags:
 	}
 	for _, ws := range store.ListWorkspaces() {
 		wsRunner.StopWorkspace(ws.ID, true)
+		selfdevMgr.CancelWorkspace(ws.ID)
 	}
+	selfdevMgr.CancelWorkspace("local")
 	shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer shutCancel()
 	_ = httpServer.Shutdown(shutCtx)

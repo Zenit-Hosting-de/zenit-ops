@@ -368,7 +368,7 @@ func (s *Server) handleListBrowserScenarios(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	scenarios := mgr.ListScenarios(ws.ID)
+	scenarios := mgr.ListScenariosForWorkspace(ws.ID, ws.Path)
 	if scenarios == nil {
 		scenarios = []browser.TestScenario{}
 	}

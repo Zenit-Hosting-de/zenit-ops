@@ -38,6 +38,8 @@ import {
   ZToast,
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
+import { SelfDevApiService } from '../../core/selfdev-api.service';
+import { SelfDevStatus } from '../../core/selfdev.models';
 import { WorkstationStateService } from '../../core/stream.service';
 import { extractError } from '../../core/utils/error.util';
 import {
@@ -921,6 +923,10 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
       padding: var(--space-2) 0;
       border-bottom: 1px solid var(--border);
     }
+
+    .cp-selfdev-meta {
+      margin-top: var(--space-1);
+    }
   `,
   template: `
     <div class="ops-page">
@@ -1065,6 +1071,77 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
               </button>
             </div>
           </section>
+        }
+
+        @if (selfDevStatus(); as sd) {
+          @if (sd.isZenitOpsRepo) {
+            <z-alert
+              status="info"
+              icon="auto_fix_high"
+              title="Zenit Ops Self-Hosting erkannt"
+            >
+              <div class="cp-selfdev-meta">
+                <div class="z-cluster">
+                  <z-badge status="neutral">{{ selfDevVersionBadge(sd) }}</z-badge>
+                  <z-badge
+                    [status]="
+                      sd.devStack.backendHealthy && sd.devStack.frontendHealthy
+                        ? 'success'
+                        : sd.devStack.backendRunning || sd.devStack.frontendRunning
+                          ? 'warning'
+                          : 'neutral'
+                    "
+                    [dot]="true"
+                  >
+                    Dev-Stack :3334/:4200
+                    {{
+                      sd.devStack.backendHealthy && sd.devStack.frontendHealthy
+                        ? 'bereit'
+                        : sd.devStack.backendRunning || sd.devStack.frontendRunning
+                          ? 'startet'
+                          : 'inaktiv'
+                    }}
+                  </z-badge>
+                  <z-badge [status]="sd.harnessReady ? 'success' : 'warning'" [dot]="true">
+                    {{ sd.harnessReady ? 'Harness bereit' : 'Harness unvollständig' }}
+                  </z-badge>
+                  @if (sd.hasBackup) {
+                    <z-badge status="info">*.prev Backup bereit</z-badge>
+                  }
+                </div>
+              </div>
+              <div class="z-cluster" zAlertAction>
+                <a zBtn="primary" size="sm" routerLink="/self-dev">
+                  <z-icon name="auto_fix_high" size="sm" />
+                  Self-Improvement Studio öffnen
+                </a>
+                @if (!isSelfDevStackRunning(sd)) {
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [loading]="startingSelfDevStack()"
+                    [disabled]="startingSelfDevStack()"
+                    (click)="startSelfDevStackFromCockpit()"
+                  >
+                    <z-icon name="play_arrow" size="sm" />
+                    Dev-Stack starten
+                  </button>
+                }
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [loading]="startingSelfDevVerify()"
+                  [disabled]="startingSelfDevVerify() || sd.activeRun?.status === 'RUNNING'"
+                  (click)="startSelfDevVerifyFromCockpit()"
+                >
+                  <z-icon name="verified" size="sm" />
+                  6-Gate Verify starten
+                </button>
+              </div>
+            </z-alert>
+          }
         }
 
         <!-- 1. Compact KPI Strip -->
@@ -2195,6 +2272,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
 export class CockpitComponent {
   readonly state = inject(WorkstationStateService);
   private readonly api = inject(ApiService);
+  private readonly selfDevApi = inject(SelfDevApiService);
   private readonly toast = inject(ZToast);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
@@ -2206,6 +2284,9 @@ export class CockpitComponent {
   readonly cliCommands = CLI_COMMANDS;
 
   readonly doctorReport = signal<DoctorReport | null>(null);
+  readonly selfDevStatus = signal<SelfDevStatus | null>(null);
+  readonly startingSelfDevStack = signal<boolean>(false);
+  readonly startingSelfDevVerify = signal<boolean>(false);
   readonly auditAll = signal<WorkspaceAuditReport | null>(null);
   readonly pressure = signal<ContextPressure | null>(null);
   readonly tasks = signal<ProjectTask[]>([]);
@@ -2744,10 +2825,12 @@ export class CockpitComponent {
     this.importResult.set(null);
     this.dismissedSetupStrip.set(false);
     this.fetchedPipelines.set([]);
+    this.selfDevStatus.set(null);
 
     this.syncQuickLauncherForWorkspace(this.state.selectedWorkspace());
 
     if (!wsId) {
+      this.loadSeq += 1;
       this.auditAll.set(null);
       this.pressure.set(null);
       this.tasks.set([]);
@@ -2936,6 +3019,8 @@ export class CockpitComponent {
     this.auditError.set('');
     this.briefError.set('');
 
+    void this.loadSelfDevStatus(workspaceId, seq);
+
     const [auditRes, pressureRes, tasksRes, qualityRes, briefRes, pipeRes] = await Promise.allSettled([
       this.api.auditWorkspaceAll(workspaceId),
       this.api.getContextPressure(workspaceId),
@@ -2993,6 +3078,72 @@ export class CockpitComponent {
 
     this.loadingBrief.set(false);
     this.loadingDashboard.set(false);
+  }
+
+  private async loadSelfDevStatus(workspaceId: string, seq: number): Promise<void> {
+    try {
+      const status = await this.selfDevApi.getStatus(workspaceId);
+      if (seq !== this.loadSeq) return;
+      this.selfDevStatus.set(status);
+    } catch {
+      if (seq !== this.loadSeq) return;
+      this.selfDevStatus.set(null);
+    }
+  }
+
+  selfDevVersionBadge(sd: SelfDevStatus): string {
+    const parts: string[] = [];
+    if (sd.gitBranch?.trim()) {
+      parts.push(sd.gitBranch.trim());
+    }
+    const rawVer = (sd.currentVersion ?? '').trim();
+    if (rawVer) {
+      parts.push(rawVer.startsWith('v') || rawVer === 'dev' ? rawVer : `v${rawVer}`);
+    }
+    return parts.length > 0 ? parts.join(' · ') : 'zenit-ops';
+  }
+
+  isSelfDevStackRunning(sd: SelfDevStatus): boolean {
+    return Boolean(sd.devStack?.backendRunning && sd.devStack?.frontendRunning);
+  }
+
+  async startSelfDevStackFromCockpit(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || this.startingSelfDevStack()) return;
+
+    this.startingSelfDevStack.set(true);
+    try {
+      const res = await this.selfDevApi.startDevStack(ws.id);
+      if (res.status) {
+        this.selfDevStatus.set(res.status);
+      }
+      const started = res.started ?? [];
+      this.toast.success(
+        started.length > 0
+          ? `Dev-Stack gestartet: ${started.join(', ')}`
+          : 'Isolierter Dev-Stack (:3334 / :4200) läuft bereits.',
+      );
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, 'Dev-Stack konnte nicht gestartet werden.'));
+    } finally {
+      this.startingSelfDevStack.set(false);
+    }
+  }
+
+  async startSelfDevVerifyFromCockpit(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws || this.startingSelfDevVerify()) return;
+
+    this.startingSelfDevVerify.set(true);
+    try {
+      await this.selfDevApi.startVerify(ws.id, { withBrowser: false });
+      this.toast.info('6-Gate Verifikation gestartet — öffne Self-Improvement Studio.');
+      await this.router.navigateByUrl('/self-dev');
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, '6-Gate Verifikation konnte nicht gestartet werden.'));
+    } finally {
+      this.startingSelfDevVerify.set(false);
+    }
   }
 
   async refreshAgentBrief(): Promise<void> {

@@ -220,22 +220,16 @@ import { extractError } from '../../core/utils/error.util';
     .forge-skeleton-row {
       height: 36px;
       border-radius: var(--radius-sm);
-      background: linear-gradient(
-        90deg,
-        var(--surface) 25%,
-        var(--surface-hover) 50%,
-        var(--surface) 75%
-      );
-      background-size: 200% 100%;
-      animation: forge-shimmer 1.4s infinite linear;
+      background: var(--surface-hover);
+      animation: forge-shimmer 1.4s infinite ease-in-out;
     }
 
     @keyframes forge-shimmer {
-      0% {
-        background-position: 200% 0;
+      0%, 100% {
+        opacity: 0.45;
       }
-      100% {
-        background-position: -200% 0;
+      50% {
+        opacity: 0.9;
       }
     }
   `,
