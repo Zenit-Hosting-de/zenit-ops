@@ -108,6 +108,39 @@ func setupTestEnv(t *testing.T, layers []config.LayerConfig, mp *mockProvider) (
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
+	t.Cleanup(func() {
+		eng.Stop()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			allSettled := true
+			for _, r := range pipeEng.ListRuns(ws.ID) {
+				if r == nil {
+					continue
+				}
+				if r.Status != pipeline.RunDone && r.Status != pipeline.RunFailed && r.Status != pipeline.RunAborted {
+					_, _ = pipeEng.Abort(ws.ID, r.ID)
+					allSettled = false
+					continue
+				}
+				if r.Status == pipeline.RunDone && r.AutoMergeToDevelop && r.UseWorktrees {
+					hasAutoMergeHist := false
+					for _, h := range r.History {
+						if strings.Contains(h.Message, "Auto-Merge") {
+							hasAutoMergeHist = true
+							break
+						}
+					}
+					if !hasAutoMergeHist {
+						allSettled = false
+					}
+				}
+			}
+			if allSettled {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+	})
 	return eng, ws, taskStore, pipeEng, evBus
 }
 
