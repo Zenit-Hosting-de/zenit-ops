@@ -1035,12 +1035,16 @@ export interface ProjectBlueprint {
 
 export type TaskStatus = 'backlog' | 'in_progress' | 'review' | 'done';
 export type TaskPriority = 'low' | 'medium' | 'high' | 'critical';
+export type TaskCategory = 'task' | 'bug' | 'incident' | 'feature' | 'chore' | 'support';
+export type TaskTriageStatus = 'pending' | 'running' | 'done' | 'failed' | '';
 
 export interface ProjectTask {
   id: string;
   workspaceId: string;
   title: string;
   description: string;
+  category?: TaskCategory | string;
+  source?: string;
   status: TaskStatus;
   priority: TaskPriority;
   targetLayer?: string;
@@ -1059,8 +1063,28 @@ export interface ProjectTask {
   autoRetryCount?: number;
   lastError?: string;
   releaseTag?: string;
+  autoTriage?: boolean;
+  triageStatus?: TaskTriageStatus;
+  triageSummary?: string;
+  triageRootCause?: string;
+  triageFixPlan?: string;
+  triageAffectedFiles?: string[];
+  triageUpdatedAt?: string;
+  triageError?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface TaskAssistDraft {
+  title: string;
+  description: string;
+  category: string;
+  priority: TaskPriority;
+  targetLayer?: string;
+  tags?: string[];
+  autoTriage: boolean;
+  affectedFiles?: string[];
+  hints?: string[];
 }
 
 export interface CodeSearchMatch {

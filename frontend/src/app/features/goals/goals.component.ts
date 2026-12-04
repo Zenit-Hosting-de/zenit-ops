@@ -9,7 +9,7 @@ import {
   untracked,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import {
   ZAlert,
   ZBadge,
@@ -41,8 +41,10 @@ import {
   BusEvent,
   LayerConfig,
   ProjectTask,
+  TaskCategory,
   TaskPriority,
   TaskStatus,
+  TaskTriageStatus,
 } from '../../core/models';
 import { WorkstationStateService } from '../../core/stream.service';
 import { extractError } from '../../core/utils/error.util';
@@ -82,6 +84,23 @@ const PRIORITY_LABELS: Record<TaskPriority, string> = {
   high: 'Hoch',
   medium: 'Mittel',
   low: 'Niedrig',
+};
+
+const GOAL_TICKET_CATEGORY_OPTIONS: readonly { value: TaskCategory; label: string }[] = [
+  { value: 'task', label: 'Aufgabe' },
+  { value: 'bug', label: 'Bug' },
+  { value: 'feature', label: 'Feature' },
+  { value: 'incident', label: 'Incident' },
+  { value: 'chore', label: 'Chore' },
+];
+
+const CATEGORY_LABELS: Record<string, string> = {
+  task: 'Aufgabe',
+  bug: 'Bug',
+  incident: 'Incident',
+  feature: 'Feature',
+  chore: 'Chore',
+  support: 'Support',
 };
 
 type GoalStatusFilterValue = 'all' | 'active' | 'draft' | 'paused' | 'completed';
@@ -499,7 +518,7 @@ const GOAL_STATUS_FILTER_CHIPS: readonly GoalStatusFilterChip[] = [
         </button>
         <a zBtn="ghost" size="sm" routerLink="/tasks">
           <z-icon name="view_kanban" size="sm" />
-          Task-Board
+          Aufgaben &amp; Tickets
         </a>
         <a zBtn="ghost" size="sm" routerLink="/pipelines">
           <z-icon name="alt_route" size="sm" />
@@ -1211,6 +1230,20 @@ const GOAL_STATUS_FILTER_CHIPS: readonly GoalStatusFilterChip[] = [
                         />
                       </z-field>
 
+                      <z-field label="Kategorie" [for]="'inline-ticket-category-' + goal.id">
+                        <z-select size="sm">
+                          <select
+                            [id]="'inline-ticket-category-' + goal.id"
+                            name="inlineTicketCategory"
+                            [(ngModel)]="inlineTicketCategory"
+                          >
+                            @for (cat of goalTicketCategories; track cat.value) {
+                              <option [value]="cat.value">{{ cat.label }}</option>
+                            }
+                          </select>
+                        </z-select>
+                      </z-field>
+
                       <z-field label="Ziel-Layer" [for]="'inline-ticket-layer-' + goal.id">
                         <z-select size="sm">
                           <select
@@ -1247,6 +1280,9 @@ const GOAL_STATUS_FILTER_CHIPS: readonly GoalStatusFilterChip[] = [
                     </div>
 
                     <div class="z-cluster">
+                      <z-checkbox [(checked)]="inlineTicketAutoTriage">
+                        KI-Triage
+                      </z-checkbox>
                       <button zBtn="primary" size="sm" type="submit" [loading]="savingInlineTicket()">
                         <z-icon name="add" size="sm" />
                         Ticket speichern
@@ -1278,6 +1314,9 @@ const GOAL_STATUS_FILTER_CHIPS: readonly GoalStatusFilterChip[] = [
                           <div class="z-cluster">
                             <span class="goal-ticket-row__index z-mono">{{ idx + 1 }}</span>
                             <span class="title-sm">{{ task.title }}</span>
+                            <z-badge [status]="categoryBadgeStatus(task.category)">
+                              {{ categoryLabel(task.category) }}
+                            </z-badge>
                             <z-badge [status]="taskStatusBadge(task.status)" [dot]="task.status === 'in_progress'">
                               {{ taskStatusLabel(task.status) }}
                             </z-badge>
@@ -1287,6 +1326,14 @@ const GOAL_STATUS_FILTER_CHIPS: readonly GoalStatusFilterChip[] = [
                             <z-badge [status]="task.targetLayer ? 'info' : 'neutral'">
                               {{ layerLabel(task.targetLayer, layers) }}
                             </z-badge>
+                            @if (task.triageStatus) {
+                              <z-badge
+                                [status]="triageBadgeStatus(task.triageStatus)"
+                                [dot]="task.triageStatus === 'running'"
+                              >
+                                {{ triageStatusLabel(task.triageStatus) }}
+                              </z-badge>
+                            }
                           </div>
 
                           <div class="z-cluster">
@@ -1324,8 +1371,44 @@ const GOAL_STATUS_FILTER_CHIPS: readonly GoalStatusFilterChip[] = [
                                 }
                               }
                             }
+
+                            <button
+                              zBtn="ghost"
+                              size="sm"
+                              type="button"
+                              [loading]="triagingTaskId() === task.id || task.triageStatus === 'running'"
+                              [disabled]="triagingTaskId() === task.id || fixingTaskId() === task.id"
+                              (click)="triageGoalTask(task)"
+                            >
+                              <z-icon name="psychology" size="sm" />
+                              KI prüfen
+                            </button>
+
+                            <button
+                              zBtn="secondary"
+                              size="sm"
+                              type="button"
+                              [loading]="fixingTaskId() === task.id"
+                              [disabled]="triagingTaskId() === task.id || fixingTaskId() === task.id"
+                              (click)="fixGoalTask(task)"
+                            >
+                              <z-icon name="build" size="sm" />
+                              Fix
+                            </button>
                           </div>
                         </div>
+
+                        @if (task.triageSummary) {
+                          <div class="caption z-muted">
+                            <strong>KI-Befund:</strong> {{ task.triageSummary }}
+                          </div>
+                        }
+
+                        @if (task.triageError) {
+                          <div class="goal-ticket-error caption">
+                            <strong>Triage-Fehler:</strong> {{ task.triageError }}
+                          </div>
+                        }
 
                         @if (task.lastError) {
                           <div class="goal-ticket-error caption">
@@ -1350,9 +1433,11 @@ export class GoalsComponent {
   private readonly autopilotApi = inject(AutopilotApiService);
   private readonly api = inject(ApiService);
   private readonly toast = inject(ZToast);
+  private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly goalStatusFilterChips = GOAL_STATUS_FILTER_CHIPS;
+  readonly goalTicketCategories = GOAL_TICKET_CATEGORY_OPTIONS;
 
   private readonly workspaceId = computed(() => this.state.selectedWorkspaceIdResolved());
 
@@ -1395,9 +1480,13 @@ export class GoalsComponent {
   // Inline "+ Ticket hinzufügen" form
   readonly addingTicketGoalId = signal('');
   readonly savingInlineTicket = signal(false);
+  readonly triagingTaskId = signal('');
+  readonly fixingTaskId = signal('');
   inlineTicketTitle = '';
+  inlineTicketCategory: TaskCategory = 'task';
   inlineTicketLayer = '';
   inlineTicketDependsOn = '';
+  inlineTicketAutoTriage = false;
 
   readonly activeGoalsCount = computed(
     () => this.goals().filter((g) => g.status === 'active').length,
@@ -1911,15 +2000,19 @@ export class GoalsComponent {
     }
     this.addingTicketGoalId.set(goalId);
     this.inlineTicketTitle = '';
+    this.inlineTicketCategory = 'task';
     this.inlineTicketLayer = '';
     this.inlineTicketDependsOn = '';
+    this.inlineTicketAutoTriage = false;
   }
 
   cancelInlineTicketForm(): void {
     this.addingTicketGoalId.set('');
     this.inlineTicketTitle = '';
+    this.inlineTicketCategory = 'task';
     this.inlineTicketLayer = '';
     this.inlineTicketDependsOn = '';
+    this.inlineTicketAutoTriage = false;
   }
 
   async submitInlineTicket(goal: Goal): Promise<void> {
@@ -1935,6 +2028,8 @@ export class GoalsComponent {
     try {
       await this.api.createTask(wsId, {
         title,
+        category: this.inlineTicketCategory || 'task',
+        autoTriage: this.inlineTicketAutoTriage,
         priority: goal.priority || 'medium',
         status: 'backlog',
         targetLayer: this.inlineTicketLayer || undefined,
@@ -1949,6 +2044,53 @@ export class GoalsComponent {
       this.toast.error(extractError(err, 'Ticket konnte nicht hinzugefügt werden.'));
     } finally {
       this.savingInlineTicket.set(false);
+    }
+  }
+
+  async triageGoalTask(task: ProjectTask): Promise<void> {
+    const wsId = this.workspaceId();
+    if (!wsId || this.triagingTaskId() === task.id || this.fixingTaskId() === task.id) return;
+
+    this.triagingTaskId.set(task.id);
+    try {
+      const res = await this.api.triageTask(wsId, task.id);
+      if (res.task) {
+        this.allTasks.update((list) => list.map((t) => (t.id === res.task.id ? res.task : t)));
+      }
+      this.toast.success(`KI-Prüfung für „${task.title}“ gestartet.`);
+    } catch (err) {
+      this.toast.error(extractError(err, 'KI-Prüfung konnte nicht gestartet werden.'));
+    } finally {
+      this.triagingTaskId.set('');
+    }
+  }
+
+  async fixGoalTask(task: ProjectTask): Promise<void> {
+    const wsId = this.workspaceId();
+    if (!wsId || this.fixingTaskId() === task.id || this.triagingTaskId() === task.id) return;
+
+    this.fixingTaskId.set(task.id);
+    try {
+      const cfg = this.autopilot();
+      const res = await this.api.fixTask(wsId, task.id, {
+        useWorktrees: cfg.useWorktrees,
+        autoMergeToDevelop: cfg.autoMergeToDevelop,
+        enableVerifier: cfg.enableVerifier,
+      });
+      if (res.task) {
+        this.allTasks.update((list) => list.map((t) => (t.id === res.task.id ? res.task : t)));
+      }
+      if (res.run) {
+        this.state.upsertPipelineRun(res.run);
+        this.toast.success(`Fix-Pipeline für „${task.title}“ gestartet.`);
+        void this.router.navigate(['/pipelines'], { queryParams: { runId: res.run.id } });
+      } else {
+        this.toast.success(`Fix für „${task.title}“ gestartet.`);
+      }
+    } catch (err) {
+      this.toast.error(extractError(err, 'Fix-Pipeline konnte nicht gestartet werden.'));
+    } finally {
+      this.fixingTaskId.set('');
     }
   }
 
@@ -2019,6 +2161,56 @@ export class GoalsComponent {
         return 'warning';
       case 'failed':
         return 'danger';
+      default:
+        return 'neutral';
+    }
+  }
+
+  categoryLabel(category?: string): string {
+    const key = (category || 'task').toLowerCase();
+    return CATEGORY_LABELS[key] ?? category ?? 'Aufgabe';
+  }
+
+  categoryBadgeStatus(category?: string): ZBadgeStatus {
+    switch ((category || 'task').toLowerCase()) {
+      case 'bug':
+      case 'incident':
+        return 'danger';
+      case 'feature':
+        return 'info';
+      case 'support':
+        return 'warning';
+      case 'chore':
+      case 'task':
+      default:
+        return 'neutral';
+    }
+  }
+
+  triageStatusLabel(status?: TaskTriageStatus): string {
+    switch (status) {
+      case 'running':
+        return 'KI prüft…';
+      case 'done':
+        return 'KI-Befund bereit';
+      case 'failed':
+        return 'Triage-Fehler';
+      case 'pending':
+        return 'Triage ausstehend';
+      default:
+        return '';
+    }
+  }
+
+  triageBadgeStatus(status?: TaskTriageStatus): ZBadgeStatus {
+    switch (status) {
+      case 'running':
+        return 'info';
+      case 'done':
+        return 'success';
+      case 'failed':
+        return 'danger';
+      case 'pending':
       default:
         return 'neutral';
     }

@@ -48,6 +48,9 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		Description   string         `json:"description"`
 		Status        tasks.Status   `json:"status"`
 		Priority      tasks.Priority `json:"priority"`
+		Category      string         `json:"category"`
+		Source        string         `json:"source"`
+		AutoTriage    bool           `json:"autoTriage"`
 		TargetLayer   string         `json:"targetLayer"`
 		Tags          []string       `json:"tags"`
 		GitHubIssue   int            `json:"githubIssue"`
@@ -73,6 +76,9 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		Description:   body.Description,
 		Status:        body.Status,
 		Priority:      body.Priority,
+		Category:      body.Category,
+		Source:        body.Source,
+		AutoTriage:    body.AutoTriage,
 		TargetLayer:   body.TargetLayer,
 		Tags:          body.Tags,
 		GitHubIssue:   body.GitHubIssue,
@@ -111,6 +117,13 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 			Data:        map[string]any{"task": created},
 		})
 	}
+
+	if created.AutoTriage {
+		if triaging, triageErr := s.startTaskTriageAsync(ws, created, "", "", ""); triageErr == nil {
+			created = triaging
+		}
+	}
+
 	writeJSON(w, http.StatusCreated, created)
 }
 

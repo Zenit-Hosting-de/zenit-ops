@@ -494,9 +494,12 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/ltm/extract", s.handleExtractLTM)
 	api.HandleFunc("GET /api/workspaces/{id}/tasks", s.handleListTasks)
 	api.HandleFunc("POST /api/workspaces/{id}/tasks", s.handleCreateTask)
+	api.HandleFunc("POST /api/workspaces/{id}/tasks/assist", s.handleAssistTask)
 	api.HandleFunc("PUT /api/workspaces/{id}/tasks/{taskId}", s.handleUpdateTask)
 	api.HandleFunc("DELETE /api/workspaces/{id}/tasks/{taskId}", s.handleDeleteTask)
 	api.HandleFunc("POST /api/workspaces/{id}/tasks/{taskId}/launch", s.handleLaunchTask)
+	api.HandleFunc("POST /api/workspaces/{id}/tasks/{taskId}/triage", s.handleTriageTask)
+	api.HandleFunc("POST /api/workspaces/{id}/tasks/{taskId}/fix", s.handleFixTask)
 
 	// Goals & Autopilot Engine
 	api.HandleFunc("GET /api/workspaces/{id}/autopilot", s.handleGetAutopilot)

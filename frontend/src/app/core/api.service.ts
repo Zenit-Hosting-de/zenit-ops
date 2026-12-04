@@ -130,6 +130,7 @@ import {
   SymbolRefactorPreview,
   SystemInfo,
   SystemMetrics,
+  TaskAssistDraft,
   TaskExecutionPlan,
   TaskPriority,
   TaskStatus,
@@ -1041,6 +1042,9 @@ export class ApiService {
     payload: {
       title: string;
       description?: string;
+      category?: string;
+      source?: string;
+      autoTriage?: boolean;
       priority?: TaskPriority;
       status?: TaskStatus;
       targetLayer?: string;
@@ -1060,10 +1064,16 @@ export class ApiService {
     payload: Partial<{
       title: string;
       description: string;
+      category: string;
+      source: string;
+      autoTriage: boolean;
       status: TaskStatus;
       priority: TaskPriority;
       targetLayer: string;
       tags: string[];
+      branch: string;
+      forgeIssueUrl: string;
+      forgeProvider: string;
       pipelineRunId: string;
       prUrls: string[];
     }>,
@@ -1088,6 +1098,44 @@ export class ApiService {
       this.http.post<{ task: ProjectTask; run?: PipelineRun; job?: Job }>(
         `/api/workspaces/${workspaceId}/tasks/${encodeURIComponent(taskId)}/launch`,
         payload,
+      ),
+    );
+  }
+
+  assistTask(
+    workspaceId: string,
+    payload: { rawInput: string; category?: string },
+  ): Promise<{ draft: TaskAssistDraft }> {
+    return firstValueFrom(
+      this.http.post<{ draft: TaskAssistDraft }>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/assist`,
+        payload,
+      ),
+    );
+  }
+
+  triageTask(
+    workspaceId: string,
+    taskId: string,
+    payload?: { provider?: string; model?: string },
+  ): Promise<{ task: ProjectTask }> {
+    return firstValueFrom(
+      this.http.post<{ task: ProjectTask }>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/triage`,
+        payload ?? {},
+      ),
+    );
+  }
+
+  fixTask(
+    workspaceId: string,
+    taskId: string,
+    payload?: { useWorktrees?: boolean; autoMergeToDevelop?: boolean; enableVerifier?: boolean },
+  ): Promise<{ task: ProjectTask; run: PipelineRun }> {
+    return firstValueFrom(
+      this.http.post<{ task: ProjectTask; run: PipelineRun }>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/fix`,
+        payload ?? {},
       ),
     );
   }

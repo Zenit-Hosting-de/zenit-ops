@@ -34,6 +34,24 @@ const (
 	PriorityCritical Priority = "critical"
 )
 
+// Common unified task/ticket categories.
+const (
+	CategoryTask     = "task"
+	CategoryBug      = "bug"
+	CategoryIncident = "incident"
+	CategoryFeature  = "feature"
+	CategoryChore    = "chore"
+	CategorySupport  = "support"
+)
+
+// TriageStatus lifecycle values for background AI triage.
+const (
+	TriageStatusPending = "pending"
+	TriageStatusRunning = "running"
+	TriageStatusDone    = "done"
+	TriageStatusFailed  = "failed"
+)
+
 const (
 	fileLockTimeout  = 10 * time.Second
 	fileLockStaleAge = 15 * time.Second
@@ -46,57 +64,77 @@ var (
 	ErrInvalidTask = errors.New("invalid task")
 )
 
-// Task models a persistent Kanban board item scoped to a single workspace.
+// Task models a persistent Kanban board item / ticket scoped to a single workspace.
 type Task struct {
-	ID            string    `json:"id"`
-	WorkspaceID   string    `json:"workspaceId"`
-	Title         string    `json:"title"`
-	Description   string    `json:"description"`
-	Status        Status    `json:"status"`
-	Priority      Priority  `json:"priority"`
-	TargetLayer   string    `json:"targetLayer,omitempty"`
-	Tags          []string  `json:"tags"`
-	GitHubIssue   int       `json:"githubIssue,omitempty"`
-	PipelineRunID string    `json:"pipelineRunId,omitempty"`
-	JobID         string    `json:"jobId,omitempty"`
-	SubagentRunID string    `json:"subagentRunId,omitempty"`
-	Branch        string    `json:"branch,omitempty"`
-	WorktreePath  string    `json:"worktreePath,omitempty"`
-	ForgeIssueURL  string    `json:"forgeIssueUrl,omitempty"`
-	ForgeProvider  string    `json:"forgeProvider,omitempty"`
-	PRURLs         []string  `json:"prUrls,omitempty"`
-	GoalID         string    `json:"goalId,omitempty"`
-	DependsOn      []string  `json:"dependsOn,omitempty"`
-	AutoRetryCount int       `json:"autoRetryCount,omitempty"`
-	LastError      string    `json:"lastError,omitempty"`
-	ReleaseTag     string    `json:"releaseTag,omitempty"`
-	CreatedAt      time.Time `json:"createdAt"`
-	UpdatedAt      time.Time `json:"updatedAt"`
+	ID                  string     `json:"id"`
+	WorkspaceID         string     `json:"workspaceId"`
+	Title               string     `json:"title"`
+	Description         string     `json:"description"`
+	Status              Status     `json:"status"`
+	Priority            Priority   `json:"priority"`
+	Category            string     `json:"category,omitempty"`
+	Source              string     `json:"source,omitempty"`
+	AutoTriage          bool       `json:"autoTriage,omitempty"`
+	TriageStatus        string     `json:"triageStatus,omitempty"`
+	TriageSummary       string     `json:"triageSummary,omitempty"`
+	TriageRootCause     string     `json:"triageRootCause,omitempty"`
+	TriageFixPlan       string     `json:"triageFixPlan,omitempty"`
+	TriageAffectedFiles []string   `json:"triageAffectedFiles,omitempty"`
+	TriageUpdatedAt     *time.Time `json:"triageUpdatedAt,omitempty"`
+	TriageError         string     `json:"triageError,omitempty"`
+	TargetLayer         string     `json:"targetLayer,omitempty"`
+	Tags                []string   `json:"tags"`
+	GitHubIssue         int        `json:"githubIssue,omitempty"`
+	PipelineRunID       string     `json:"pipelineRunId,omitempty"`
+	JobID               string     `json:"jobId,omitempty"`
+	SubagentRunID       string     `json:"subagentRunId,omitempty"`
+	Branch              string     `json:"branch,omitempty"`
+	WorktreePath        string     `json:"worktreePath,omitempty"`
+	ForgeIssueURL       string     `json:"forgeIssueUrl,omitempty"`
+	ForgeProvider       string     `json:"forgeProvider,omitempty"`
+	PRURLs              []string   `json:"prUrls,omitempty"`
+	GoalID              string     `json:"goalId,omitempty"`
+	DependsOn           []string   `json:"dependsOn,omitempty"`
+	AutoRetryCount      int        `json:"autoRetryCount,omitempty"`
+	LastError           string     `json:"lastError,omitempty"`
+	ReleaseTag          string     `json:"releaseTag,omitempty"`
+	CreatedAt           time.Time  `json:"createdAt"`
+	UpdatedAt           time.Time  `json:"updatedAt"`
 }
 
 // TaskPatch defines partial updates applied to an existing Task.
 // Nil pointer fields are left untouched.
 type TaskPatch struct {
-	Title          *string   `json:"title,omitempty"`
-	Description    *string   `json:"description,omitempty"`
-	Status         *Status   `json:"status,omitempty"`
-	Priority       *Priority `json:"priority,omitempty"`
-	TargetLayer    *string   `json:"targetLayer,omitempty"`
-	Tags           *[]string `json:"tags,omitempty"`
-	GitHubIssue    *int      `json:"githubIssue,omitempty"`
-	PipelineRunID  *string   `json:"pipelineRunId,omitempty"`
-	JobID          *string   `json:"jobId,omitempty"`
-	SubagentRunID  *string   `json:"subagentRunId,omitempty"`
-	Branch         *string   `json:"branch,omitempty"`
-	WorktreePath   *string   `json:"worktreePath,omitempty"`
-	ForgeIssueURL  *string   `json:"forgeIssueUrl,omitempty"`
-	ForgeProvider  *string   `json:"forgeProvider,omitempty"`
-	PRURLs         *[]string `json:"prUrls,omitempty"`
-	GoalID         *string   `json:"goalId,omitempty"`
-	DependsOn      *[]string `json:"dependsOn,omitempty"`
-	AutoRetryCount *int      `json:"autoRetryCount,omitempty"`
-	LastError      *string   `json:"lastError,omitempty"`
-	ReleaseTag     *string   `json:"releaseTag,omitempty"`
+	Title               *string    `json:"title,omitempty"`
+	Description         *string    `json:"description,omitempty"`
+	Status              *Status    `json:"status,omitempty"`
+	Priority            *Priority  `json:"priority,omitempty"`
+	Category            *string    `json:"category,omitempty"`
+	Source              *string    `json:"source,omitempty"`
+	AutoTriage          *bool      `json:"autoTriage,omitempty"`
+	TriageStatus        *string    `json:"triageStatus,omitempty"`
+	TriageSummary       *string    `json:"triageSummary,omitempty"`
+	TriageRootCause     *string    `json:"triageRootCause,omitempty"`
+	TriageFixPlan       *string    `json:"triageFixPlan,omitempty"`
+	TriageAffectedFiles *[]string  `json:"triageAffectedFiles,omitempty"`
+	TriageUpdatedAt     *time.Time `json:"triageUpdatedAt,omitempty"`
+	TriageError         *string    `json:"triageError,omitempty"`
+	TargetLayer         *string    `json:"targetLayer,omitempty"`
+	Tags                *[]string  `json:"tags,omitempty"`
+	GitHubIssue         *int       `json:"githubIssue,omitempty"`
+	PipelineRunID       *string    `json:"pipelineRunId,omitempty"`
+	JobID               *string    `json:"jobId,omitempty"`
+	SubagentRunID       *string    `json:"subagentRunId,omitempty"`
+	Branch              *string    `json:"branch,omitempty"`
+	WorktreePath        *string    `json:"worktreePath,omitempty"`
+	ForgeIssueURL       *string    `json:"forgeIssueUrl,omitempty"`
+	ForgeProvider       *string    `json:"forgeProvider,omitempty"`
+	PRURLs              *[]string  `json:"prUrls,omitempty"`
+	GoalID              *string    `json:"goalId,omitempty"`
+	DependsOn           *[]string  `json:"dependsOn,omitempty"`
+	AutoRetryCount      *int       `json:"autoRetryCount,omitempty"`
+	LastError           *string    `json:"lastError,omitempty"`
+	ReleaseTag          *string    `json:"releaseTag,omitempty"`
 }
 
 type fileStamp struct {
@@ -213,6 +251,7 @@ func (s *Store) reloadWorkspaceLocked(wsID string) error {
 		if loaded[i].Priority == "" {
 			loaded[i].Priority = PriorityMedium
 		}
+		loaded[i].Category = NormalizeCategory(loaded[i].Category)
 		if loaded[i].Tags == nil {
 			loaded[i].Tags = []string{}
 		}
@@ -341,32 +380,53 @@ func (s *Store) Create(workspaceID string, t Task) (Task, error) {
 		return Task{}, fmt.Errorf("%w: autoRetryCount must be non-negative", ErrInvalidTask)
 	}
 
+	triageStatus := strings.ToLower(strings.TrimSpace(t.TriageStatus))
+	if !isValidTriageStatus(triageStatus) {
+		return Task{}, fmt.Errorf("%w: unsupported triageStatus %q", ErrInvalidTask, t.TriageStatus)
+	}
+
+	var triageUpdatedAt *time.Time
+	if t.TriageUpdatedAt != nil && !t.TriageUpdatedAt.IsZero() {
+		ts := t.TriageUpdatedAt.UTC()
+		triageUpdatedAt = &ts
+	}
+
 	now := time.Now().UTC()
 	created := Task{
-		ID:             newTaskID(),
-		WorkspaceID:    wsID,
-		Title:          title,
-		Description:    strings.TrimSpace(t.Description),
-		Status:         status,
-		Priority:       priority,
-		TargetLayer:    strings.TrimSpace(t.TargetLayer),
-		Tags:           cleanStringSlice(t.Tags, true),
-		GitHubIssue:    t.GitHubIssue,
-		PipelineRunID:  strings.TrimSpace(t.PipelineRunID),
-		JobID:          strings.TrimSpace(t.JobID),
-		SubagentRunID:  strings.TrimSpace(t.SubagentRunID),
-		Branch:         strings.TrimSpace(t.Branch),
-		WorktreePath:   strings.TrimSpace(t.WorktreePath),
-		ForgeIssueURL:  strings.TrimSpace(t.ForgeIssueURL),
-		ForgeProvider:  strings.TrimSpace(t.ForgeProvider),
-		PRURLs:         cleanStringSlice(t.PRURLs, false),
-		GoalID:         strings.TrimSpace(t.GoalID),
-		DependsOn:      cleanStringSlice(t.DependsOn, false),
-		AutoRetryCount: t.AutoRetryCount,
-		LastError:      strings.TrimSpace(t.LastError),
-		ReleaseTag:     strings.TrimSpace(t.ReleaseTag),
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		ID:                  newTaskID(),
+		WorkspaceID:         wsID,
+		Title:               title,
+		Description:         strings.TrimSpace(t.Description),
+		Status:              status,
+		Priority:            priority,
+		Category:            NormalizeCategory(t.Category),
+		Source:              strings.ToLower(strings.TrimSpace(t.Source)),
+		AutoTriage:          t.AutoTriage,
+		TriageStatus:        triageStatus,
+		TriageSummary:       strings.TrimSpace(t.TriageSummary),
+		TriageRootCause:     strings.TrimSpace(t.TriageRootCause),
+		TriageFixPlan:       strings.TrimSpace(t.TriageFixPlan),
+		TriageAffectedFiles: cleanStringSlice(t.TriageAffectedFiles, false),
+		TriageUpdatedAt:     triageUpdatedAt,
+		TriageError:         strings.TrimSpace(t.TriageError),
+		TargetLayer:         strings.TrimSpace(t.TargetLayer),
+		Tags:                cleanStringSlice(t.Tags, true),
+		GitHubIssue:         t.GitHubIssue,
+		PipelineRunID:       strings.TrimSpace(t.PipelineRunID),
+		JobID:               strings.TrimSpace(t.JobID),
+		SubagentRunID:       strings.TrimSpace(t.SubagentRunID),
+		Branch:              strings.TrimSpace(t.Branch),
+		WorktreePath:        strings.TrimSpace(t.WorktreePath),
+		ForgeIssueURL:       strings.TrimSpace(t.ForgeIssueURL),
+		ForgeProvider:       strings.TrimSpace(t.ForgeProvider),
+		PRURLs:              cleanStringSlice(t.PRURLs, false),
+		GoalID:              strings.TrimSpace(t.GoalID),
+		DependsOn:           cleanStringSlice(t.DependsOn, false),
+		AutoRetryCount:      t.AutoRetryCount,
+		LastError:           strings.TrimSpace(t.LastError),
+		ReleaseTag:          strings.TrimSpace(t.ReleaseTag),
+		CreatedAt:           now,
+		UpdatedAt:           now,
 	}
 
 	unlock, err := acquireFileLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
@@ -453,6 +513,45 @@ func (s *Store) Update(workspaceID, taskID string, patch TaskPatch) (Task, error
 			return Task{}, fmt.Errorf("%w: unsupported priority %q", ErrInvalidTask, *patch.Priority)
 		}
 		updated.Priority = pr
+	}
+	if patch.Category != nil {
+		updated.Category = NormalizeCategory(*patch.Category)
+	}
+	if patch.Source != nil {
+		updated.Source = strings.ToLower(strings.TrimSpace(*patch.Source))
+	}
+	if patch.AutoTriage != nil {
+		updated.AutoTriage = *patch.AutoTriage
+	}
+	if patch.TriageStatus != nil {
+		ts := strings.ToLower(strings.TrimSpace(*patch.TriageStatus))
+		if !isValidTriageStatus(ts) {
+			return Task{}, fmt.Errorf("%w: unsupported triageStatus %q", ErrInvalidTask, *patch.TriageStatus)
+		}
+		updated.TriageStatus = ts
+	}
+	if patch.TriageSummary != nil {
+		updated.TriageSummary = strings.TrimSpace(*patch.TriageSummary)
+	}
+	if patch.TriageRootCause != nil {
+		updated.TriageRootCause = strings.TrimSpace(*patch.TriageRootCause)
+	}
+	if patch.TriageFixPlan != nil {
+		updated.TriageFixPlan = strings.TrimSpace(*patch.TriageFixPlan)
+	}
+	if patch.TriageAffectedFiles != nil {
+		updated.TriageAffectedFiles = cleanStringSlice(*patch.TriageAffectedFiles, false)
+	}
+	if patch.TriageUpdatedAt != nil {
+		if patch.TriageUpdatedAt.IsZero() {
+			updated.TriageUpdatedAt = nil
+		} else {
+			ts := patch.TriageUpdatedAt.UTC()
+			updated.TriageUpdatedAt = &ts
+		}
+	}
+	if patch.TriageError != nil {
+		updated.TriageError = strings.TrimSpace(*patch.TriageError)
 	}
 	if patch.TargetLayer != nil {
 		updated.TargetLayer = strings.TrimSpace(*patch.TargetLayer)
@@ -952,6 +1051,47 @@ func isValidPriority(pr Priority) bool {
 	}
 }
 
+func isValidTriageStatus(st string) bool {
+	switch st {
+	case "", TriageStatusPending, TriageStatusRunning, TriageStatusDone, TriageStatusFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeCategory converts a task/ticket category into a clean lowercase slug,
+// defaulting to "task" when empty or containing no valid slug characters.
+func NormalizeCategory(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return CategoryTask
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	lastSep := false
+	for _, r := range s {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			lastSep = false
+		case r == '-' || r == '_' || r == ' ' || r == '/':
+			if b.Len() > 0 && !lastSep {
+				b.WriteByte('-')
+				lastSep = true
+			}
+		}
+		if b.Len() >= 32 {
+			break
+		}
+	}
+	slug := strings.Trim(b.String(), "-")
+	if slug == "" {
+		return CategoryTask
+	}
+	return slug
+}
+
 func priorityWeight(pr Priority) int {
 	switch pr {
 	case PriorityCritical:
@@ -1009,6 +1149,15 @@ func cloneTask(t Task) Task {
 		cp.DependsOn = append([]string(nil), t.DependsOn...)
 	} else {
 		cp.DependsOn = nil
+	}
+	if len(t.TriageAffectedFiles) > 0 {
+		cp.TriageAffectedFiles = append([]string(nil), t.TriageAffectedFiles...)
+	} else {
+		cp.TriageAffectedFiles = nil
+	}
+	if t.TriageUpdatedAt != nil {
+		ts := *t.TriageUpdatedAt
+		cp.TriageUpdatedAt = &ts
 	}
 	return cp
 }

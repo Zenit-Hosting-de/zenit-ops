@@ -6,6 +6,20 @@ Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 
 ---
 
+## [v1.21.0] - 2026-12-04
+
+### Neue Funktion: Vereinheitlichte Aufgaben & Tickets mit KI-Erstell-Hilfe, Auto-Triage & 1-Klick-Fix
+- **Unified Aufgaben & Tickets (`/tasks` „Aufgaben & Tickets“ & `/goals`, `internal/tasks/`)**:
+  - Jede Aufgabe ist zugleich ein Ticket mit konfigurierbarer **Kategorie** (`task`, `bug`, `incident`, `feature`, `chore`, `support`), `source` und **`autoTriage`** („KI automatisch prüfen lassen“).
+- **KI-Erstell-Hilfe (`POST /api/workspaces/{id}/tasks/assist`)**:
+  - Wandelt Rohtext, Fehlermeldungen oder Ideen deterministisch (inkl. CodeGraph-Kontext) in einen editierbaren Entwurf um (Titel, Beschreibung, Kategorie, Priorität, Ziel-Layer, Tags, betroffene Dateien, Auto-Triage-Empfehlung).
+- **Automatische KI-Triage (`POST /api/workspaces/{id}/tasks/{taskId}/triage` & automatisch bei Eingang)**:
+  - Prüft eingehende Tickets mit aktiviertem `autoTriage` automatisch non-destruktiv (Read-Only + CodeGraph-Fallback) und speichert **Ist-Zustand** (`triageSummary`), **Ursache** (`triageRootCause`), **Fix-Vorschlag** (`triageFixPlan`) und **betroffene Dateien** (`triageAffectedFiles`).
+- **1-Klick-Fix (`POST /api/workspaces/{id}/tasks/{taskId}/fix`)**:
+  - Startet direkt per Klick auf **`Fix starten`** eine fokussierte Fix-Pipeline inkl. Triage-Kontext, isoliertem Worktree, Verifier und konfiguriertem Auto-Merge.
+
+---
+
 ## [v1.20.0] - 2026-12-04
 
 ### Neue Funktionen

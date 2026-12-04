@@ -41,7 +41,15 @@ import { ApiService } from '../../core/api.service';
 import { AutopilotApiService } from '../../core/autopilot-api.service';
 import { Goal } from '../../core/autopilot.models';
 import { WorkstationStateService } from '../../core/stream.service';
-import { BusEvent, LayerConfig, ProjectTask, TaskPriority, TaskStatus } from '../../core/models';
+import {
+  BusEvent,
+  LayerConfig,
+  ProjectTask,
+  TaskCategory,
+  TaskPriority,
+  TaskStatus,
+  TaskTriageStatus,
+} from '../../core/models';
 
 interface ExtendedProjectTask extends ProjectTask {
   jobId?: string;
@@ -55,6 +63,9 @@ interface ExtendedProjectTask extends ProjectTask {
 interface TaskUpdatePayload {
   title?: string;
   description?: string;
+  category?: string;
+  source?: string;
+  autoTriage?: boolean;
   status?: TaskStatus;
   priority?: TaskPriority;
   targetLayer?: string;
@@ -71,9 +82,20 @@ interface KanbanColumn {
 }
 
 type PriorityFilterValue = 'all' | TaskPriority;
+type CategoryFilterValue = 'all' | TaskCategory;
 
 interface PriorityFilterChip {
   value: PriorityFilterValue;
+  label: string;
+}
+
+interface CategoryOption {
+  value: TaskCategory;
+  label: string;
+}
+
+interface CategoryFilterChip {
+  value: CategoryFilterValue;
   label: string;
 }
 
@@ -83,6 +105,29 @@ const KANBAN_COLUMNS: readonly KanbanColumn[] = [
   { status: 'review', label: 'Review', badgeStatus: 'warning' },
   { status: 'done', label: 'Erledigt', badgeStatus: 'success' },
 ];
+
+const CATEGORY_OPTIONS: readonly CategoryOption[] = [
+  { value: 'task', label: 'Aufgabe' },
+  { value: 'bug', label: 'Bug' },
+  { value: 'incident', label: 'Incident' },
+  { value: 'feature', label: 'Feature' },
+  { value: 'chore', label: 'Chore' },
+  { value: 'support', label: 'Support' },
+];
+
+const CATEGORY_FILTER_CHIPS: readonly CategoryFilterChip[] = [
+  { value: 'all', label: 'Alle' },
+  ...CATEGORY_OPTIONS,
+];
+
+const CATEGORY_LABELS: Record<string, string> = {
+  task: 'Aufgabe',
+  bug: 'Bug',
+  incident: 'Incident',
+  feature: 'Feature',
+  chore: 'Chore',
+  support: 'Support',
+};
 
 const PRIORITY_FILTER_CHIPS: readonly PriorityFilterChip[] = [
   { value: 'all', label: 'Alle' },
@@ -429,6 +474,98 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
         opacity: 0.86;
       }
 
+      .task-assist-box {
+        display: grid;
+        gap: var(--space-2);
+        padding: var(--space-3);
+        background: var(--surface-raised);
+        border: 1px solid var(--border);
+        border-left: 3px solid var(--accent);
+        border-radius: var(--radius-sm);
+      }
+
+      .task-assist-box__head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+      }
+
+      .task-assist-box__hints {
+        display: grid;
+        gap: var(--space-1);
+        padding-top: var(--space-2);
+        border-top: 1px solid var(--border);
+      }
+
+      .task-triage-toggle {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-3);
+        padding: var(--space-2) var(--space-3);
+        background: var(--surface-raised);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+      }
+
+      .task-triage-toggle__text {
+        display: grid;
+        gap: 2px;
+        min-width: 0;
+      }
+
+      .task-triage-box {
+        display: grid;
+        gap: var(--space-2);
+        padding: var(--space-2) var(--space-3);
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-left: 3px solid var(--info);
+        border-radius: var(--radius-sm);
+        min-width: 0;
+      }
+
+      .task-triage-box--done {
+        border-left-color: var(--success);
+      }
+
+      .task-triage-box--failed {
+        border-left-color: var(--danger);
+        background: var(--danger-subtle);
+      }
+
+      .task-triage-box__row {
+        display: grid;
+        gap: 2px;
+        min-width: 0;
+      }
+
+      .task-triage-box__text {
+        margin: 0;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+
+      .task-triage-box__files {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-1);
+      }
+
+      .task-card__triage-switch {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+        padding: var(--space-1) var(--space-2);
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+      }
+
       .task-edit-actions {
         display: flex;
         flex-wrap: wrap;
@@ -441,20 +578,30 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
   ],
   template: `
     <z-page-header
-      title="Task-Board &amp; Sprint-Queue"
+      title="Aufgaben &amp; Tickets"
       [sub]="headerSub()"
     >
       @if (state.selectedWorkspace()) {
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [attr.aria-expanded]="createFormOpen()"
+          (click)="toggleCreateForm()"
+        >
+          <z-icon [name]="createFormOpen() ? 'close' : 'add'" size="sm" />
+          {{ createFormOpen() ? 'Erstell-Hilfe schließen' : 'Neue Aufgabe / Ticket' }}
+        </button>
         <button zBtn="ghost" size="sm" type="button" [loading]="loading()" (click)="loadTasks()">
           <z-icon name="refresh" size="sm" />
-          Board aktualisieren
+          Aktualisieren
         </button>
       }
     </z-page-header>
 
     @if (!state.selectedWorkspace()) {
       <z-empty-state title="Kein Projekt ausgewählt">
-        Wähle links ein Projekt aus oder richte ein neues Multi-Repo-Projekt ein, um Tasks im Kanban-Board zu planen und per 1-Klick an Agenten oder Pipelines zu übergeben.
+        Wähle links ein Projekt aus oder richte ein neues Multi-Repo-Projekt ein, um Aufgaben &amp; Tickets zu verwalten, per KI prüfen zu lassen und per 1-Klick zu fixen.
         <a zBtn="primary" routerLink="/setup" zEmptyAction>Projekt einrichten</a>
       </z-empty-state>
     } @else {
@@ -491,246 +638,435 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
         </a>
       </section>
 
-      <!-- Compact 1-Line Inline Quick-Add Bar -->
-      <form class="task-quick-add" (ngSubmit)="createTask()" aria-label="Schnell-Task anlegen">
-        <div class="task-quick-add__row">
-          <div class="task-quick-add__title">
-            <input
-              zInput
-              size="sm"
-              id="task-title"
-              name="newTitle"
-              aria-label="Task-Titel"
-              [(ngModel)]="newTitle"
-              placeholder="Schnell-Task hinzufügen… (Enter zum Erstellen)"
-            />
+      <!-- Collapsible Create & AI-Assist Panel -->
+      @if (createFormOpen()) {
+        <z-panel id="task-create-panel" title="Neue Aufgabe / Ticket erstellen" headingLevel="2">
+          <div class="z-cluster" zPanelActions>
+            <button zBtn="ghost" size="sm" type="button" (click)="createFormOpen.set(false)">
+              <z-icon name="close" size="sm" />
+              Schließen
+            </button>
           </div>
 
-          <div class="task-quick-add__priority">
-            <z-select size="sm">
-              <select id="task-priority" name="newPriority" aria-label="Priorität" [(ngModel)]="newPriority">
-                <option value="low">Niedrig</option>
-                <option value="medium">Mittel</option>
-                <option value="high">Hoch</option>
-                <option value="critical">Kritisch</option>
-              </select>
-            </z-select>
-          </div>
-
-          <button
-            zBtn="ghost"
-            size="sm"
-            type="button"
-            [attr.aria-expanded]="quickAddExpanded()"
-            (click)="quickAddExpanded.set(!quickAddExpanded())"
-          >
-            <z-icon [name]="quickAddExpanded() ? 'expand_less' : 'expand_more'" size="sm" />
-            Details
-            @if (!quickAddExpanded() && hasQuickAddDetails()) {
-              <span class="task-quick-add__dot" aria-hidden="true"></span>
-            }
-          </button>
-
-          <button zBtn="primary" size="sm" type="submit" [loading]="creating()">
-            <z-icon name="add" size="sm" />
-            Hinzufügen
-          </button>
-        </div>
-
-        @if (quickAddExpanded()) {
-          <div class="task-quick-add__details">
-            <div class="ops-form-row">
-              <z-field label="Ziel-Layer" for="task-layer">
-                <z-select size="sm">
-                  <select id="task-layer" name="newTargetLayer" [(ngModel)]="newTargetLayer">
-                    <option value="">Gesamt-Projekt</option>
-                    @for (layer of layers; track layer.id) {
-                      <option [value]="layer.id">
-                        {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
-                      </option>
-                    }
-                  </select>
-                </z-select>
-              </z-field>
-
-              <z-field label="Tags (kommagetrennt)" for="task-tags">
-                <input
-                  zInput
+          <div class="z-stack">
+            <!-- KI-Erstell-Hilfe -->
+            <div class="task-assist-box">
+              <div class="task-assist-box__head">
+                <div class="z-cluster">
+                  <z-icon name="auto_awesome" size="sm" />
+                  <span class="title-sm">KI-Erstell-Hilfe</span>
+                  <span class="caption z-muted">
+                    Freitext, Fehlermeldung oder Idee einfügen — alle Felder werden editierbar vorausgefüllt.
+                  </span>
+                </div>
+                <button
+                  zBtn="secondary"
                   size="sm"
-                  id="task-tags"
-                  name="newTags"
-                  [(ngModel)]="newTagsText"
-                  placeholder="api, frontend, sprint"
-                />
-              </z-field>
+                  type="button"
+                  [loading]="assisting()"
+                  [disabled]="assisting() || !assistInput.trim()"
+                  (click)="generateAssistDraft()"
+                >
+                  <z-icon name="auto_awesome" size="sm" />
+                  Vorschlag generieren
+                </button>
+              </div>
 
-              <z-field label="Goal (optional)" for="task-goal">
-                <z-select size="sm">
-                  <select id="task-goal" name="newGoalId" [(ngModel)]="newGoalId">
-                    <option value="">Kein Goal</option>
-                    @for (goal of goals(); track goal.id) {
-                      <option [value]="goal.id">{{ goal.title }}</option>
-                    }
-                  </select>
-                </z-select>
-              </z-field>
-
-              <z-field label="Abhängigkeit (optional)" for="task-depends-on">
-                <z-select size="sm">
-                  <select id="task-depends-on" name="newDependsOn" [(ngModel)]="newDependsOn">
-                    <option value="">Keine Abhängigkeit</option>
-                    @for (existing of tasks(); track existing.id) {
-                      <option [value]="existing.id">{{ existing.title }}</option>
-                    }
-                  </select>
-                </z-select>
-              </z-field>
-            </div>
-
-            <z-field
-              label="Beschreibung / Akzeptanzkriterien"
-              for="task-desc"
-              hint="Strg+Enter / Cmd+Enter zum sofortigen Erstellen"
-            >
               <textarea
                 zInput
-                id="task-desc"
-                name="newDescription"
+                id="task-assist-input"
+                name="assistInput"
                 rows="2"
-                [(ngModel)]="newDescription"
-                (keydown)="onTextareaSubmit($event, 'create')"
-                placeholder="Kurze Spezifikation — wird beim 1-Klick Start direkt als Prompt an Pipeline oder Agent übergeben..."
+                [(ngModel)]="assistInput"
+                placeholder="z. B. Fehlermeldung, Stacktrace, Bug-Beobachtung oder Feature-Idee einfügen…"
               ></textarea>
-            </z-field>
-          </div>
-        }
-      </form>
 
-      <!-- Full Task Edit Panel -->
+              @if (assistHints().length > 0 || assistAffectedFiles().length > 0) {
+                <div class="task-assist-box__hints">
+                  @if (assistHints().length > 0) {
+                    <div class="caption z-muted">
+                      <strong>Hinweise:</strong> {{ assistHints().join(' · ') }}
+                    </div>
+                  }
+                  @if (assistAffectedFiles().length > 0) {
+                    <div class="task-triage-box__files">
+                      @for (file of assistAffectedFiles(); track file) {
+                        <z-badge status="neutral"><span class="z-mono">{{ file }}</span></z-badge>
+                      }
+                    </div>
+                  }
+                </div>
+              }
+            </div>
+
+            <!-- Main Create Form -->
+            <form class="z-stack" (ngSubmit)="createTask()" aria-label="Neue Aufgabe oder Ticket anlegen">
+              <div class="ops-form-row">
+                <z-field label="Titel" for="task-title">
+                  <input
+                    zInput
+                    size="sm"
+                    id="task-title"
+                    name="newTitle"
+                    required
+                    [(ngModel)]="newTitle"
+                    placeholder="Kurzer, präziser Titel für Aufgabe oder Ticket…"
+                  />
+                </z-field>
+
+                <z-field label="Kategorie" for="task-category">
+                  <z-select size="sm">
+                    <select id="task-category" name="newCategory" [(ngModel)]="newCategory">
+                      @for (cat of categoryOptions; track cat.value) {
+                        <option [value]="cat.value">{{ cat.label }}</option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+
+                <z-field label="Priorität" for="task-priority">
+                  <z-select size="sm">
+                    <select id="task-priority" name="newPriority" [(ngModel)]="newPriority">
+                      <option value="low">Niedrig</option>
+                      <option value="medium">Mittel</option>
+                      <option value="high">Hoch</option>
+                      <option value="critical">Kritisch</option>
+                    </select>
+                  </z-select>
+                </z-field>
+              </div>
+
+              <div class="ops-form-row">
+                <z-field label="Ziel-Layer" for="task-layer">
+                  <z-select size="sm">
+                    <select id="task-layer" name="newTargetLayer" [(ngModel)]="newTargetLayer">
+                      <option value="">Gesamt-Projekt</option>
+                      @for (layer of layers; track layer.id) {
+                        <option [value]="layer.id">
+                          {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+                        </option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+
+                <z-field label="Tags (kommagetrennt)" for="task-tags">
+                  <input
+                    zInput
+                    size="sm"
+                    id="task-tags"
+                    name="newTags"
+                    [(ngModel)]="newTagsText"
+                    placeholder="api, frontend, auth"
+                  />
+                </z-field>
+
+                <z-field label="Goal (optional)" for="task-goal">
+                  <z-select size="sm">
+                    <select id="task-goal" name="newGoalId" [(ngModel)]="newGoalId">
+                      <option value="">Kein Goal</option>
+                      @for (goal of goals(); track goal.id) {
+                        <option [value]="goal.id">{{ goal.title }}</option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+
+                <z-field label="Abhängigkeit (optional)" for="task-depends-on">
+                  <z-select size="sm">
+                    <select id="task-depends-on" name="newDependsOn" [(ngModel)]="newDependsOn">
+                      <option value="">Keine Abhängigkeit</option>
+                      @for (existing of tasks(); track existing.id) {
+                        <option [value]="existing.id">{{ existing.title }}</option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+              </div>
+
+              <z-field
+                label="Beschreibung / Akzeptanzkriterien"
+                for="task-desc"
+                hint="Strg+Enter / Cmd+Enter zum sofortigen Erstellen"
+              >
+                <textarea
+                  zInput
+                  id="task-desc"
+                  name="newDescription"
+                  rows="3"
+                  [(ngModel)]="newDescription"
+                  (keydown)="onTextareaSubmit($event, 'create')"
+                  placeholder="Spezifikation, Reproduktionsschritte oder Akzeptanzkriterien…"
+                ></textarea>
+              </z-field>
+
+              <div class="task-triage-toggle">
+                <div class="task-triage-toggle__text">
+                  <span class="body-sm"><strong>KI automatisch prüfen lassen (Auto-Triage)</strong></span>
+                  <span class="caption z-muted">
+                    Prüft bei Eingang automatisch Ist-Zustand, Ursache &amp; Fix-Vorschlag
+                  </span>
+                </div>
+                <z-toggle
+                  [checked]="newAutoTriage"
+                  ariaLabel="KI automatisch prüfen lassen (Auto-Triage)"
+                  (checkedChange)="newAutoTriage = $event"
+                />
+              </div>
+
+              <div class="task-edit-actions">
+                <button zBtn="primary" size="sm" type="submit" [loading]="creating()">
+                  <z-icon name="add" size="sm" />
+                  Aufgabe / Ticket anlegen
+                </button>
+                <button zBtn="ghost" size="sm" type="button" [disabled]="creating()" (click)="createFormOpen.set(false)">
+                  Abbrechen
+                </button>
+              </div>
+            </form>
+          </div>
+        </z-panel>
+      }
+
+      <!-- Full Ticket Edit & Triage Detail Panel -->
       @if (editingTask(); as editTask) {
-        <z-panel id="task-edit-panel" [title]="'Task bearbeiten — ' + editTask.title">
+        <z-panel id="task-edit-panel" [title]="'Ticket bearbeiten — ' + editTask.title">
           <div class="z-cluster" zPanelActions>
-            <z-badge status="info">Bearbeitungsmodus</z-badge>
+            <z-badge [status]="categoryBadgeStatus(editTask.category)">
+              {{ categoryLabel(editTask.category) }}
+            </z-badge>
+            @if (editTask.triageStatus) {
+              <z-badge
+                [status]="triageBadgeStatus(editTask.triageStatus)"
+                [dot]="editTask.triageStatus === 'running'"
+              >
+                {{ triageStatusLabel(editTask.triageStatus) }}
+              </z-badge>
+            }
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [loading]="triagingTaskId() === editTask.id || editTask.triageStatus === 'running'"
+              [disabled]="busyTaskId() === editTask.id"
+              (click)="triageTask(editTask)"
+            >
+              <z-icon name="psychology" size="sm" />
+              KI prüfen
+            </button>
+            <button
+              zBtn="primary"
+              size="sm"
+              type="button"
+              [loading]="fixingTaskId() === editTask.id"
+              [disabled]="busyTaskId() === editTask.id"
+              (click)="fixTask(editTask)"
+            >
+              <z-icon name="build" size="sm" />
+              Fix starten
+            </button>
             <button zBtn="ghost" size="sm" type="button" (click)="cancelEdit()">
               <z-icon name="close" size="sm" />
               Abbrechen
             </button>
           </div>
 
-          <form class="z-stack" (ngSubmit)="saveEdit()">
-            <div class="ops-form-row">
-              <z-field label="Titel" for="edit-task-title">
-                <input
+          <div class="z-stack">
+            @if (hasTriageInfo(editTask)) {
+              <div
+                class="task-triage-box"
+                [class.task-triage-box--done]="editTask.triageStatus === 'done'"
+                [class.task-triage-box--failed]="editTask.triageStatus === 'failed'"
+              >
+                <div class="z-cluster">
+                  <z-icon name="psychology" size="sm" />
+                  <span class="title-sm">KI-Triage-Befund</span>
+                  @if (editTask.triageStatus) {
+                    <z-badge
+                      [status]="triageBadgeStatus(editTask.triageStatus)"
+                      [dot]="editTask.triageStatus === 'running'"
+                    >
+                      {{ triageStatusLabel(editTask.triageStatus) }}
+                    </z-badge>
+                  }
+                </div>
+
+                @if (editTask.triageError) {
+                  <div class="task-triage-box__row">
+                    <span class="caption"><strong>Fehler:</strong></span>
+                    <p class="caption task-triage-box__text">{{ editTask.triageError }}</p>
+                  </div>
+                }
+                @if (editTask.triageSummary) {
+                  <div class="task-triage-box__row">
+                    <span class="caption"><strong>Ist-Zustand:</strong></span>
+                    <p class="body-sm task-triage-box__text">{{ editTask.triageSummary }}</p>
+                  </div>
+                }
+                @if (editTask.triageRootCause) {
+                  <div class="task-triage-box__row">
+                    <span class="caption"><strong>Ursache:</strong></span>
+                    <p class="body-sm task-triage-box__text">{{ editTask.triageRootCause }}</p>
+                  </div>
+                }
+                @if (editTask.triageFixPlan) {
+                  <div class="task-triage-box__row">
+                    <span class="caption"><strong>Fix-Vorschlag:</strong></span>
+                    <p class="body-sm task-triage-box__text">{{ editTask.triageFixPlan }}</p>
+                  </div>
+                }
+                @if (editTask.triageAffectedFiles && editTask.triageAffectedFiles.length > 0) {
+                  <div class="task-triage-box__row">
+                    <span class="caption"><strong>Betroffene Dateien:</strong></span>
+                    <div class="task-triage-box__files">
+                      @for (file of editTask.triageAffectedFiles; track file) {
+                        <z-badge status="neutral"><span class="z-mono">{{ file }}</span></z-badge>
+                      }
+                    </div>
+                  </div>
+                }
+              </div>
+            }
+
+            <form class="z-stack" (ngSubmit)="saveEdit()">
+              <div class="ops-form-row">
+                <z-field label="Titel" for="edit-task-title">
+                  <input
+                    zInput
+                    id="edit-task-title"
+                    name="editTitle"
+                    [(ngModel)]="editTitle"
+                    required
+                    placeholder="Ticket-Titel"
+                  />
+                </z-field>
+
+                <z-field label="Kategorie" for="edit-task-category">
+                  <z-select>
+                    <select id="edit-task-category" name="editCategory" [(ngModel)]="editCategory">
+                      @for (cat of categoryOptions; track cat.value) {
+                        <option [value]="cat.value">{{ cat.label }}</option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+
+                <z-field label="Status" for="edit-task-status">
+                  <z-select>
+                    <select id="edit-task-status" name="editStatus" [(ngModel)]="editStatus">
+                      <option value="backlog">Backlog</option>
+                      <option value="in_progress">In Arbeit</option>
+                      <option value="review">Review</option>
+                      <option value="done">Erledigt</option>
+                    </select>
+                  </z-select>
+                </z-field>
+
+                <z-field label="Priorität" for="edit-task-priority">
+                  <z-select>
+                    <select id="edit-task-priority" name="editPriority" [(ngModel)]="editPriority">
+                      <option value="low">Niedrig</option>
+                      <option value="medium">Mittel</option>
+                      <option value="high">Hoch</option>
+                      <option value="critical">Kritisch</option>
+                    </select>
+                  </z-select>
+                </z-field>
+
+                <z-field label="Ziel-Layer" for="edit-task-layer">
+                  <z-select>
+                    <select id="edit-task-layer" name="editTargetLayer" [(ngModel)]="editTargetLayer">
+                      <option value="">Gesamt-Projekt</option>
+                      @for (layer of layers; track layer.id) {
+                        <option [value]="layer.id">
+                          {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+                        </option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+              </div>
+
+              <div class="ops-form-row">
+                <z-field label="Tags (kommagetrennt)" for="edit-task-tags">
+                  <input
+                    zInput
+                    id="edit-task-tags"
+                    name="editTags"
+                    [(ngModel)]="editTagsText"
+                    placeholder="api, frontend, sprint"
+                  />
+                </z-field>
+
+                <z-field label="Branch (optional)" for="edit-task-branch">
+                  <input
+                    zInput
+                    [mono]="true"
+                    id="edit-task-branch"
+                    name="editBranch"
+                    [(ngModel)]="editBranch"
+                    placeholder="z. B. feat/task-editor"
+                  />
+                </z-field>
+
+                <z-field label="Forge-Issue-Link (GitHub / GitLab)" for="edit-task-forge-url">
+                  <input
+                    zInput
+                    [mono]="true"
+                    id="edit-task-forge-url"
+                    name="editForgeIssueUrl"
+                    [(ngModel)]="editForgeIssueUrl"
+                    placeholder="https://github.com/org/repo/issues/42"
+                  />
+                </z-field>
+              </div>
+
+              <z-field
+                label="Beschreibung / Akzeptanzkriterien"
+                for="edit-task-desc"
+                hint="Strg+Enter / Cmd+Enter zum Speichern"
+              >
+                <textarea
                   zInput
-                  id="edit-task-title"
-                  name="editTitle"
-                  [(ngModel)]="editTitle"
-                  required
-                  placeholder="Task-Titel"
+                  id="edit-task-desc"
+                  name="editDescription"
+                  rows="3"
+                  [(ngModel)]="editDescription"
+                  (keydown)="onTextareaSubmit($event, 'edit')"
+                  placeholder="Spezifikation, Akzeptanzkriterien oder Notizen..."
+                ></textarea>
+              </z-field>
+
+              <div class="task-triage-toggle">
+                <div class="task-triage-toggle__text">
+                  <span class="body-sm"><strong>KI automatisch prüfen lassen (Auto-Triage)</strong></span>
+                  <span class="caption z-muted">
+                    Prüft bei Änderungen oder Eingang automatisch Ist-Zustand, Ursache &amp; Fix-Vorschlag
+                  </span>
+                </div>
+                <z-toggle
+                  [checked]="editAutoTriage"
+                  ariaLabel="Auto-Triage für dieses Ticket umschalten"
+                  (checkedChange)="editAutoTriage = $event"
                 />
-              </z-field>
+              </div>
 
-              <z-field label="Status" for="edit-task-status">
-                <z-select>
-                  <select id="edit-task-status" name="editStatus" [(ngModel)]="editStatus">
-                    <option value="backlog">Backlog</option>
-                    <option value="in_progress">In Arbeit</option>
-                    <option value="review">Review</option>
-                    <option value="done">Erledigt</option>
-                  </select>
-                </z-select>
-              </z-field>
-
-              <z-field label="Priorität" for="edit-task-priority">
-                <z-select>
-                  <select id="edit-task-priority" name="editPriority" [(ngModel)]="editPriority">
-                    <option value="low">Niedrig</option>
-                    <option value="medium">Mittel</option>
-                    <option value="high">Hoch</option>
-                    <option value="critical">Kritisch</option>
-                  </select>
-                </z-select>
-              </z-field>
-
-              <z-field label="Ziel-Layer" for="edit-task-layer">
-                <z-select>
-                  <select id="edit-task-layer" name="editTargetLayer" [(ngModel)]="editTargetLayer">
-                    <option value="">Gesamt-Projekt</option>
-                    @for (layer of layers; track layer.id) {
-                      <option [value]="layer.id">
-                        {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
-                      </option>
-                    }
-                  </select>
-                </z-select>
-              </z-field>
-            </div>
-
-            <div class="ops-form-row">
-              <z-field label="Tags (kommagetrennt)" for="edit-task-tags">
-                <input
-                  zInput
-                  id="edit-task-tags"
-                  name="editTags"
-                  [(ngModel)]="editTagsText"
-                  placeholder="api, frontend, sprint"
-                />
-              </z-field>
-
-              <z-field label="Branch (optional)" for="edit-task-branch">
-                <input
-                  zInput
-                  [mono]="true"
-                  id="edit-task-branch"
-                  name="editBranch"
-                  [(ngModel)]="editBranch"
-                  placeholder="z. B. feat/task-editor"
-                />
-              </z-field>
-
-              <z-field label="Forge-Issue-Link (GitHub / GitLab)" for="edit-task-forge-url">
-                <input
-                  zInput
-                  [mono]="true"
-                  id="edit-task-forge-url"
-                  name="editForgeIssueUrl"
-                  [(ngModel)]="editForgeIssueUrl"
-                  placeholder="https://github.com/org/repo/issues/42"
-                />
-              </z-field>
-            </div>
-
-            <z-field
-              label="Beschreibung / Akzeptanzkriterien"
-              for="edit-task-desc"
-              hint="Strg+Enter / Cmd+Enter zum Speichern"
-            >
-              <textarea
-                zInput
-                id="edit-task-desc"
-                name="editDescription"
-                rows="3"
-                [(ngModel)]="editDescription"
-                (keydown)="onTextareaSubmit($event, 'edit')"
-                placeholder="Spezifikation, Akzeptanzkriterien oder Notizen..."
-              ></textarea>
-            </z-field>
-
-            <div class="task-edit-actions">
-              <button zBtn="primary" size="sm" type="submit" [loading]="savingEdit()">
-                <z-icon name="save" size="sm" />
-                Änderungen speichern
-              </button>
-              <button zBtn="ghost" size="sm" type="button" [disabled]="savingEdit()" (click)="cancelEdit()">
-                Abbrechen
-              </button>
-            </div>
-          </form>
+              <div class="task-edit-actions">
+                <button zBtn="primary" size="sm" type="submit" [loading]="savingEdit()">
+                  <z-icon name="save" size="sm" />
+                  Änderungen speichern
+                </button>
+                <button zBtn="ghost" size="sm" type="button" [disabled]="savingEdit()" (click)="cancelEdit()">
+                  Abbrechen
+                </button>
+              </div>
+            </form>
+          </div>
         </z-panel>
       }
 
-      <!-- Live Search, Priority & Layer Filter Bar -->
-      <div class="task-filter-bar" role="search" aria-label="Tasks filtern">
+      <!-- Live Search, Category, Priority & Layer Filter Bar -->
+      <div class="task-filter-bar" role="search" aria-label="Aufgaben und Tickets filtern">
         <div class="task-filter-bar__search">
           <z-input-group icon="search">
             <input
@@ -738,13 +1074,27 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
               size="sm"
               type="search"
               data-page-search
-              aria-label="Tasks durchsuchen"
-              placeholder="Tasks suchen (Titel, Beschreibung, Tag, Branch)…"
+              aria-label="Aufgaben und Tickets durchsuchen"
+              placeholder="Suchen (Titel, Beschreibung, Befund, Tag, Branch)…"
               [ngModel]="searchQuery()"
               (ngModelChange)="searchQuery.set($event)"
               (keydown.escape)="searchQuery.set('')"
             />
           </z-input-group>
+        </div>
+
+        <div class="task-filter-bar__chips" role="group" aria-label="Kategoriefilter">
+          @for (chip of categoryFilterChips; track chip.value) {
+            <button
+              type="button"
+              class="task-chip caption"
+              [class.task-chip--active]="categoryFilter() === chip.value"
+              [attr.aria-pressed]="categoryFilter() === chip.value"
+              (click)="categoryFilter.set(chip.value)"
+            >
+              {{ chip.label }}
+            </button>
+          }
         </div>
 
         <div class="task-filter-bar__chips" role="group" aria-label="Prioritätsfilter">
@@ -784,9 +1134,9 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
         <div class="task-filter-bar__meta">
           <z-badge [status]="hasActiveFilters() ? 'info' : 'neutral'">
             @if (hasActiveFilters()) {
-              {{ filteredTasks().length }} / {{ tasks().length }} Tasks
+              {{ filteredTasks().length }} / {{ tasks().length }} Tickets
             } @else {
-              {{ tasks().length }} Tasks
+              {{ tasks().length }} Tickets
             }
           </z-badge>
           @if (inProgressCount() > 0) {
@@ -802,7 +1152,7 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
       </div>
 
       <!-- 4-Column Responsive Kanban Board with Drag-and-Drop -->
-      <section class="task-board" cdkDropListGroup aria-label="Kanban Task-Board">
+      <section class="task-board" cdkDropListGroup aria-label="Aufgaben und Tickets Board">
         @for (col of columns; track col.status) {
           @let colTasks = columnsTasks()[col.status];
           <div class="task-col">
@@ -820,9 +1170,9 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
               @if (colTasks.length === 0) {
                 <p class="caption task-col__empty">
                   @if (hasActiveFilters()) {
-                    Keine passenden Tasks in „{{ col.label }}“.
+                    Keine passenden Tickets in „{{ col.label }}“.
                   } @else {
-                    Keine Tasks in „{{ col.label }}“ — Karte hier ablegen.
+                    Keine Tickets in „{{ col.label }}“ — Karte hier ablegen.
                   }
                 </p>
               } @else {
@@ -852,8 +1202,21 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
                       <p class="caption z-muted task-card__desc">{{ task.description }}</p>
                     }
 
-                    <!-- Metadata: Target Layer, Goal, Dependencies, Branch, Forge Issue, Tags -->
+                    <!-- Metadata: Category, Triage Status, Target Layer, Goal, Dependencies, Branch, Forge Issue, Tags -->
                     <div class="task-card__section">
+                      <z-badge [status]="categoryBadgeStatus(task.category)">
+                        {{ categoryLabel(task.category) }}
+                      </z-badge>
+
+                      @if (task.triageStatus) {
+                        <z-badge
+                          [status]="triageBadgeStatus(task.triageStatus)"
+                          [dot]="task.triageStatus === 'running'"
+                        >
+                          {{ triageStatusLabel(task.triageStatus) }}
+                        </z-badge>
+                      }
+
                       <z-badge [status]="task.targetLayer ? 'info' : 'neutral'">
                         {{ layerLabel(task.targetLayer, layers) }}
                       </z-badge>
@@ -896,6 +1259,57 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
                       }
                     </div>
 
+                    <!-- Compact Triage Findings on Card -->
+                    @if (hasTriageInfo(task)) {
+                      <div
+                        class="task-triage-box"
+                        [class.task-triage-box--done]="task.triageStatus === 'done'"
+                        [class.task-triage-box--failed]="task.triageStatus === 'failed'"
+                      >
+                        @if (task.triageError) {
+                          <p class="caption task-triage-box__text">
+                            <strong>Triage-Fehler:</strong> {{ task.triageError }}
+                          </p>
+                        }
+                        @if (task.triageSummary) {
+                          <div class="task-triage-box__row">
+                            <span class="caption"><strong>Ist-Zustand:</strong> {{ task.triageSummary }}</span>
+                          </div>
+                        }
+                        @if (task.triageRootCause) {
+                          <div class="task-triage-box__row">
+                            <span class="caption z-muted"><strong>Ursache:</strong> {{ task.triageRootCause }}</span>
+                          </div>
+                        }
+                        @if (task.triageFixPlan) {
+                          <div class="task-triage-box__row">
+                            <span class="caption z-muted"><strong>Fix-Vorschlag:</strong> {{ task.triageFixPlan }}</span>
+                          </div>
+                        }
+                        @if (task.triageAffectedFiles && task.triageAffectedFiles.length > 0) {
+                          <div class="task-triage-box__files">
+                            @for (file of task.triageAffectedFiles.slice(0, 3); track file) {
+                              <z-badge status="neutral"><span class="z-mono">{{ file }}</span></z-badge>
+                            }
+                            @if (task.triageAffectedFiles.length > 3) {
+                              <z-badge status="neutral">+{{ task.triageAffectedFiles.length - 3 }} Dateien</z-badge>
+                            }
+                          </div>
+                        }
+                      </div>
+                    }
+
+                    <!-- Inline Auto-Triage Switch per Ticket -->
+                    <div class="task-card__triage-switch">
+                      <span class="caption z-muted">Auto-Triage</span>
+                      <z-toggle
+                        [checked]="!!task.autoTriage"
+                        [disabled]="busyTaskId() === task.id"
+                        [ariaLabel]="'Auto-Triage für ' + task.title"
+                        (checkedChange)="toggleTaskAutoTriage(task, $event)"
+                      />
+                    </div>
+
                     <!-- Linked Execution Badges: Job, Pipeline Run, PR URLs -->
                     @if (task.jobId || task.pipelineRunId || (task.prUrls && task.prUrls.length > 0)) {
                       <div class="task-card__section">
@@ -907,7 +1321,11 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
                           </a>
                         }
                         @if (task.pipelineRunId) {
-                          <a class="task-badge-link" routerLink="/pipelines">
+                          <a
+                            class="task-badge-link"
+                            routerLink="/pipelines"
+                            [queryParams]="{ runId: task.pipelineRunId }"
+                          >
                             <z-badge status="info">
                               <span class="z-mono">Pipeline {{ task.pipelineRunId.slice(0, 8) }} ↗</span>
                             </z-badge>
@@ -1020,24 +1438,34 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
                       }
                     </div>
 
-                    <!-- Edit, Launch & Delete Actions -->
+                    <!-- Fix, Triage, Agent, Edit & Delete Actions -->
                     <div class="task-card__actions">
-                      @if (layers.length > 0) {
-                        <button
-                          zBtn="primary"
-                          size="sm"
-                          type="button"
-                          [loading]="launchingTaskId() === task.id && launchMode() === 'pipeline'"
-                          [disabled]="busyTaskId() === task.id"
-                          (click)="launchTask(task, 'pipeline')"
-                        >
-                          <z-icon name="play_arrow" size="sm" />
-                          Pipeline starten
-                        </button>
-                      }
+                      <button
+                        zBtn="primary"
+                        size="sm"
+                        type="button"
+                        [loading]="fixingTaskId() === task.id"
+                        [disabled]="busyTaskId() === task.id"
+                        (click)="fixTask(task)"
+                      >
+                        <z-icon name="build" size="sm" />
+                        Fix starten
+                      </button>
 
                       <button
                         zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        [loading]="triagingTaskId() === task.id || task.triageStatus === 'running'"
+                        [disabled]="busyTaskId() === task.id"
+                        (click)="triageTask(task)"
+                      >
+                        <z-icon name="psychology" size="sm" />
+                        KI prüfen
+                      </button>
+
+                      <button
+                        zBtn="ghost"
                         size="sm"
                         type="button"
                         [loading]="launchingTaskId() === task.id && launchMode() === 'agent'"
@@ -1045,7 +1473,7 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
                         (click)="launchTask(task, 'agent')"
                       >
                         <z-icon name="send" size="sm" />
-                        An Agent senden
+                        Agent
                       </button>
 
                       <button
@@ -1091,6 +1519,8 @@ export class TasksComponent {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly columns = KANBAN_COLUMNS;
+  readonly categoryOptions = CATEGORY_OPTIONS;
+  readonly categoryFilterChips = CATEGORY_FILTER_CHIPS;
   readonly priorityFilterChips = PRIORITY_FILTER_CHIPS;
 
   private readonly workspaceId = computed(() => this.state.selectedWorkspaceIdResolved());
@@ -1103,13 +1533,19 @@ export class TasksComponent {
   readonly togglingAutopilot = signal(false);
   readonly loading = signal(false);
   readonly creating = signal(false);
+  readonly assisting = signal(false);
   readonly busyTaskId = signal<string>('');
   readonly launchingTaskId = signal<string>('');
   readonly launchMode = signal<'pipeline' | 'agent' | ''>('');
+  readonly triagingTaskId = signal<string>('');
+  readonly fixingTaskId = signal<string>('');
 
-  // Quick-Add expandable details & board filter state
-  readonly quickAddExpanded = signal(false);
+  // Collapsible create form, AI assist & board filter state
+  readonly createFormOpen = signal(false);
+  readonly assistHints = signal<string[]>([]);
+  readonly assistAffectedFiles = signal<string[]>([]);
   readonly searchQuery = signal('');
+  readonly categoryFilter = signal<CategoryFilterValue>('all');
   readonly priorityFilter = signal<PriorityFilterValue>('all');
   readonly layerFilter = signal('');
 
@@ -1124,6 +1560,8 @@ export class TasksComponent {
 
   editTitle = '';
   editDescription = '';
+  editCategory: TaskCategory | string = 'task';
+  editAutoTriage = false;
   editPriority: TaskPriority = 'medium';
   editStatus: TaskStatus = 'backlog';
   editTargetLayer = '';
@@ -1138,17 +1576,23 @@ export class TasksComponent {
   readonly hasActiveFilters = computed<boolean>(
     () =>
       this.searchQuery().trim().length > 0 ||
+      this.categoryFilter() !== 'all' ||
       this.priorityFilter() !== 'all' ||
       this.layerFilter().length > 0,
   );
 
   readonly filteredTasks = computed<ExtendedProjectTask[]>(() => {
     const q = this.searchQuery().trim().toLowerCase();
+    const cat = this.categoryFilter();
     const prio = this.priorityFilter();
     const layer = this.layerFilter();
     const layers = this.state.selectedWorkspace()?.layers ?? [];
 
     return this.tasks().filter((task) => {
+      if (cat !== 'all') {
+        const taskCat = (task.category || 'task').toLowerCase();
+        if (taskCat !== cat) return false;
+      }
       if (prio !== 'all' && task.priority !== prio) {
         return false;
       }
@@ -1162,6 +1606,11 @@ export class TasksComponent {
         const haystack = [
           task.title,
           task.description ?? '',
+          task.category ?? 'task',
+          this.categoryLabel(task.category),
+          task.triageSummary ?? '',
+          task.triageRootCause ?? '',
+          task.triageFixPlan ?? '',
           task.branch ?? '',
           task.targetLayer ?? '',
           layerName,
@@ -1201,17 +1650,20 @@ export class TasksComponent {
   readonly headerSub = computed(() => {
     const ws = this.state.selectedWorkspace();
     if (!ws) {
-      return 'Persistentes Projekt-Kanban mit 1-Klick-Übergabe an Multi-Repo-Pipelines oder einzelne Agenten';
+      return 'Vereinheitlichte Aufgaben & Tickets mit KI-Erstell-Hilfe, Auto-Triage und 1-Klick-Fix';
     }
     const total = this.tasks().length;
     const active = this.inProgressCount();
     const done = this.tasks().filter((t) => t.status === 'done').length;
-    return `Sprint-Queue für ${ws.name} (${total} Tasks · ${active} in Arbeit · ${done} erledigt)`;
+    return `${ws.name} (${total} Tickets · ${active} in Arbeit · ${done} erledigt)`;
   });
 
-  // Quick-Add form state
+  // Create & AI-Assist form state
+  assistInput = '';
   newTitle = '';
   newDescription = '';
+  newCategory: TaskCategory | string = 'task';
+  newAutoTriage = false;
   newPriority: TaskPriority = 'medium';
   newTargetLayer = '';
   newTagsText = '';
@@ -1269,14 +1721,47 @@ export class TasksComponent {
     });
   }
 
-  hasQuickAddDetails(): boolean {
-    return Boolean(
-      this.newDescription.trim() ||
-        this.newTargetLayer ||
-        this.newTagsText.trim() ||
-        this.newGoalId ||
-        this.newDependsOn,
-    );
+  toggleCreateForm(): void {
+    const next = !this.createFormOpen();
+    this.createFormOpen.set(next);
+    if (next) {
+      setTimeout(() => {
+        document
+          .getElementById('task-create-panel')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 0);
+    }
+  }
+
+  async generateAssistDraft(): Promise<void> {
+    const wsId = this.workspaceId();
+    const rawInput = this.assistInput.trim();
+    if (!wsId || !rawInput || this.assisting()) return;
+
+    this.assisting.set(true);
+    try {
+      const res = await this.api.assistTask(wsId, {
+        rawInput,
+        category: this.newCategory !== 'task' ? this.newCategory : undefined,
+      });
+      const draft = res?.draft;
+      if (draft) {
+        if (draft.title) this.newTitle = draft.title;
+        if (draft.description) this.newDescription = draft.description;
+        if (draft.category) this.newCategory = draft.category;
+        if (draft.priority) this.newPriority = draft.priority;
+        if (draft.targetLayer !== undefined) this.newTargetLayer = draft.targetLayer;
+        if (draft.tags && draft.tags.length > 0) this.newTagsText = draft.tags.join(', ');
+        this.newAutoTriage = Boolean(draft.autoTriage);
+        this.assistHints.set(draft.hints ?? []);
+        this.assistAffectedFiles.set(draft.affectedFiles ?? []);
+        this.toast.success('Vorschlag generiert — Felder können vor dem Anlegen angepasst werden.');
+      }
+    } catch (err: unknown) {
+      this.toast.error(this.extractErrorMessage(err, 'Vorschlag konnte nicht generiert werden.'));
+    } finally {
+      this.assisting.set(false);
+    }
   }
 
   goalLabel(goalId: string): string {
@@ -1304,6 +1789,7 @@ export class TasksComponent {
 
   clearFilters(): void {
     this.searchQuery.set('');
+    this.categoryFilter.set('all');
     this.priorityFilter.set('all');
     this.layerFilter.set('');
   }
@@ -1330,7 +1816,10 @@ export class TasksComponent {
     this.newTargetLayer = '';
     this.newGoalId = '';
     this.newDependsOn = '';
-    this.quickAddExpanded.set(false);
+    this.assistInput = '';
+    this.assistHints.set([]);
+    this.assistAffectedFiles.set([]);
+    this.createFormOpen.set(false);
     this.clearFilters();
     this.editingTaskId.set('');
     if (!wsId) {
@@ -1433,7 +1922,7 @@ export class TasksComponent {
     if (!wsId || this.creating()) return;
     const title = this.newTitle.trim();
     if (!title) {
-      this.toast.error('Bitte einen Task-Titel angeben.');
+      this.toast.error('Bitte einen Titel angeben.');
       return;
     }
 
@@ -1442,6 +1931,8 @@ export class TasksComponent {
       const created = (await this.api.createTask(wsId, {
         title,
         description: this.newDescription.trim() || undefined,
+        category: this.newCategory || 'task',
+        autoTriage: this.newAutoTriage,
         priority: this.newPriority,
         status: 'backlog',
         targetLayer: this.newTargetLayer || undefined,
@@ -1450,14 +1941,24 @@ export class TasksComponent {
         dependsOn: this.newDependsOn ? [this.newDependsOn] : undefined,
       })) as ExtendedProjectTask;
       this.tasks.update((list) => [created, ...list]);
+      this.assistInput = '';
+      this.assistHints.set([]);
+      this.assistAffectedFiles.set([]);
       this.newTitle = '';
       this.newDescription = '';
+      this.newCategory = 'task';
+      this.newAutoTriage = false;
       this.newTagsText = '';
       this.newGoalId = '';
       this.newDependsOn = '';
-      this.toast.success(`Task „${created.title}“ im Backlog angelegt.`);
+      this.createFormOpen.set(false);
+      this.toast.success(
+        created.autoTriage
+          ? `Ticket „${created.title}“ angelegt — KI-Auto-Triage gestartet.`
+          : `Ticket „${created.title}“ im Backlog angelegt.`,
+      );
     } catch (err: unknown) {
-      this.toast.error(this.extractErrorMessage(err, 'Task konnte nicht angelegt werden.'));
+      this.toast.error(this.extractErrorMessage(err, 'Ticket konnte nicht angelegt werden.'));
     } finally {
       this.creating.set(false);
     }
@@ -1467,6 +1968,8 @@ export class TasksComponent {
     this.editingTaskId.set(task.id);
     this.editTitle = task.title;
     this.editDescription = task.description ?? '';
+    this.editCategory = task.category || 'task';
+    this.editAutoTriage = Boolean(task.autoTriage);
     this.editPriority = task.priority;
     this.editStatus = task.status;
     this.editTargetLayer = task.targetLayer ?? '';
@@ -1491,7 +1994,7 @@ export class TasksComponent {
 
     const title = this.editTitle.trim();
     if (!title) {
-      this.toast.error('Bitte einen Task-Titel angeben.');
+      this.toast.error('Bitte einen Titel angeben.');
       return;
     }
 
@@ -1504,6 +2007,8 @@ export class TasksComponent {
     const payload: TaskUpdatePayload = {
       title,
       description: this.editDescription.trim(),
+      category: this.editCategory || 'task',
+      autoTriage: this.editAutoTriage,
       status: this.editStatus,
       priority: this.editPriority,
       targetLayer: this.editTargetLayer,
@@ -1515,19 +2020,113 @@ export class TasksComponent {
 
     this.savingEdit.set(true);
     try {
-      const updated = await firstValueFrom(
-        this.http.put<ExtendedProjectTask>(
-          `/api/workspaces/${encodeURIComponent(wsId)}/tasks/${encodeURIComponent(current.id)}`,
-          payload,
-        ),
-      );
+      const updated = (await this.api.updateTask(wsId, current.id, payload)) as ExtendedProjectTask;
       this.tasks.update((list) => list.map((item) => (item.id === updated.id ? updated : item)));
       this.editingTaskId.set('');
-      this.toast.success(`Task „${updated.title}“ gespeichert.`);
+      this.toast.success(`Ticket „${updated.title}“ gespeichert.`);
     } catch (err: unknown) {
-      this.toast.error(this.extractErrorMessage(err, 'Task konnte nicht gespeichert werden.'));
+      this.toast.error(this.extractErrorMessage(err, 'Ticket konnte nicht gespeichert werden.'));
     } finally {
       this.savingEdit.set(false);
+    }
+  }
+
+  async toggleTaskAutoTriage(task: ExtendedProjectTask, enabled: boolean): Promise<void> {
+    const wsId = this.workspaceId();
+    if (!wsId || this.busyTaskId() === task.id) return;
+
+    const previous = Boolean(task.autoTriage);
+    this.busyTaskId.set(task.id);
+    this.tasks.update((list) =>
+      list.map((item) => (item.id === task.id ? { ...item, autoTriage: enabled } : item)),
+    );
+    if (this.editingTaskId() === task.id) {
+      this.editAutoTriage = enabled;
+    }
+
+    try {
+      const updated = (await this.api.updateTask(wsId, task.id, {
+        autoTriage: enabled,
+      })) as ExtendedProjectTask;
+      this.tasks.update((list) => list.map((item) => (item.id === updated.id ? updated : item)));
+      if (this.editingTaskId() === updated.id) {
+        this.editAutoTriage = Boolean(updated.autoTriage);
+      }
+      this.toast.success(
+        enabled
+          ? `Auto-Triage für „${updated.title}“ aktiviert.`
+          : `Auto-Triage für „${updated.title}“ deaktiviert.`,
+      );
+    } catch (err: unknown) {
+      this.tasks.update((list) =>
+        list.map((item) => (item.id === task.id ? { ...item, autoTriage: previous } : item)),
+      );
+      if (this.editingTaskId() === task.id) {
+        this.editAutoTriage = previous;
+      }
+      this.toast.error(
+        this.extractErrorMessage(err, 'Auto-Triage konnte nicht aktualisiert werden.'),
+      );
+    } finally {
+      this.busyTaskId.set('');
+    }
+  }
+
+  async triageTask(task: ExtendedProjectTask): Promise<void> {
+    const wsId = this.workspaceId();
+    if (!wsId || this.busyTaskId() === task.id) return;
+
+    this.busyTaskId.set(task.id);
+    this.triagingTaskId.set(task.id);
+    try {
+      const res = await this.api.triageTask(wsId, task.id);
+      if (res.task) {
+        const updated = res.task as ExtendedProjectTask;
+        this.tasks.update((list) => list.map((item) => (item.id === updated.id ? updated : item)));
+      }
+      this.toast.success(`KI-Prüfung für „${task.title}“ gestartet.`);
+    } catch (err: unknown) {
+      this.toast.error(
+        this.extractErrorMessage(err, 'KI-Prüfung konnte nicht gestartet werden.'),
+      );
+    } finally {
+      this.busyTaskId.set('');
+      this.triagingTaskId.set('');
+    }
+  }
+
+  async fixTask(task: ExtendedProjectTask): Promise<void> {
+    const wsId = this.workspaceId();
+    if (!wsId || this.busyTaskId() === task.id) return;
+
+    this.busyTaskId.set(task.id);
+    this.fixingTaskId.set(task.id);
+    try {
+      const res = await this.api.fixTask(wsId, task.id, {
+        useWorktrees: true,
+        enableVerifier: true,
+      });
+      if (res.task) {
+        const updated = res.task as ExtendedProjectTask;
+        this.tasks.update((list) => list.map((item) => (item.id === updated.id ? updated : item)));
+        if (this.editingTaskId() === updated.id) {
+          this.editStatus = updated.status;
+        }
+      }
+      if (res.run) {
+        this.state.upsertPipelineRun(res.run);
+        this.toast.success(`Fix-Pipeline für „${task.title}“ gestartet.`);
+        void this.router.navigate(['/pipelines'], { queryParams: { runId: res.run.id } });
+      } else {
+        this.toast.success(`Fix für „${task.title}“ gestartet.`);
+      }
+    } catch (err: unknown) {
+      this.toast.error(
+        this.extractErrorMessage(err, 'Fix-Pipeline konnte nicht gestartet werden.'),
+      );
+    } finally {
+      this.busyTaskId.set('');
+      this.fixingTaskId.set('');
     }
   }
 
@@ -1649,6 +2248,66 @@ export class TasksComponent {
 
   tasksForColumn(status: TaskStatus): ExtendedProjectTask[] {
     return this.columnsTasks()[status];
+  }
+
+  hasTriageInfo(task: ExtendedProjectTask): boolean {
+    return Boolean(
+      task.triageSummary ||
+        task.triageRootCause ||
+        task.triageFixPlan ||
+        task.triageError ||
+        (task.triageAffectedFiles && task.triageAffectedFiles.length > 0),
+    );
+  }
+
+  categoryLabel(category?: string): string {
+    const key = (category || 'task').toLowerCase();
+    return CATEGORY_LABELS[key] ?? category ?? 'Aufgabe';
+  }
+
+  categoryBadgeStatus(category?: string): ZBadgeStatus {
+    switch ((category || 'task').toLowerCase()) {
+      case 'bug':
+      case 'incident':
+        return 'danger';
+      case 'feature':
+        return 'info';
+      case 'support':
+        return 'warning';
+      case 'chore':
+      case 'task':
+      default:
+        return 'neutral';
+    }
+  }
+
+  triageStatusLabel(status?: TaskTriageStatus): string {
+    switch (status) {
+      case 'running':
+        return 'KI prüft…';
+      case 'done':
+        return 'KI-Befund bereit';
+      case 'failed':
+        return 'Triage-Fehler';
+      case 'pending':
+        return 'Triage ausstehend';
+      default:
+        return '';
+    }
+  }
+
+  triageBadgeStatus(status?: TaskTriageStatus): ZBadgeStatus {
+    switch (status) {
+      case 'running':
+        return 'info';
+      case 'done':
+        return 'success';
+      case 'failed':
+        return 'danger';
+      case 'pending':
+      default:
+        return 'neutral';
+    }
   }
 
   priorityLabel(priority: TaskPriority): string {
