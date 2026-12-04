@@ -14,11 +14,13 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/autopilot"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/browser"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/codegraph"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/devstack"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/environments"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitforge"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/handoff"
@@ -50,13 +52,15 @@ type Dependencies struct {
 	Registry    *providers.Registry
 	Runner      *runner.Runner
 	Pipeline    *pipeline.Engine
+	Autopilot   *autopilot.Engine
 	RepoChats   *repochats.Manager
 	Tracker     *telemetry.Tracker
 	Guardian    *telemetry.Guardian
 	Releases    releases.Planner
-	Kubernetes  k8s.Inspector
-	SSH         *sshclient.Store
-	Memory      *memory.Store
+	Kubernetes   k8s.Inspector
+	SSH          *sshclient.Store
+	Environments *environments.Store
+	Memory       *memory.Store
 	Tasks       *tasks.Store
 	Handoff     *handoff.Store
 	Scheduler   *scheduler.Engine
@@ -93,6 +97,16 @@ func New(deps Dependencies) *Server {
 	rcMgr := deps.RepoChats
 	if rcMgr == nil {
 		rcMgr = repochats.NewManager(dataDir, deps.Registry, deps.Bus, deps.Tracker, deps.Guardian)
+	}
+	if deps.Autopilot == nil && dataDir != "" && deps.Store != nil && deps.Tasks != nil {
+		if ap, err := autopilot.NewEngine(dataDir, deps.Store, deps.Tasks, deps.Pipeline, deps.Bus); err == nil {
+			deps.Autopilot = ap
+		}
+	}
+	if deps.Environments == nil && dataDir != "" {
+		if envStore, err := environments.NewStore(dataDir); err == nil {
+			deps.Environments = envStore
+		}
 	}
 	s := &Server{
 		deps:      deps,
@@ -206,6 +220,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
 	s.mux.HandleFunc("POST /api/auth/verify", s.handleAuthVerify)
+	s.mux.HandleFunc("POST /api/workspaces/{id}/webhooks/{provider}", s.handleInboundWebhook)
 
 	// Protected API router
 	api := http.NewServeMux()
@@ -308,6 +323,7 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/retry", s.handleRetryPipeline)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/retry-hook", s.handleRetryPipelineHook)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/skip-hook", s.handleSkipPipelineHook)
+	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/resume", s.handleResumePipeline)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/clone", s.handleClonePipeline)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/merge", s.handleMergePipelineWorktrees)
 	api.HandleFunc("GET /api/workspaces/{id}/pipeline/{runId}/live", s.handleGetPipelineLive)
@@ -345,6 +361,8 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("GET /api/workspaces/{id}/forge/prs/{number}/files", s.handleWorkspaceForgePRFiles)
 	api.HandleFunc("GET /api/workspaces/{id}/forge/prs/{number}/comments", s.handleWorkspaceForgePRComments)
 	api.HandleFunc("POST /api/workspaces/{id}/forge/prs/{number}/review", s.handleWorkspaceForgePRReview)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/prs/{number}/ai-review", s.handleWorkspaceForgePRAIReview)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/prs/{number}/ai-fix", s.handleWorkspaceForgePRAIFix)
 	api.HandleFunc("POST /api/workspaces/{id}/forge/prs/{number}/merge", s.handleWorkspaceForgeMergePR)
 	api.HandleFunc("POST /api/workspaces/{id}/forge/prs/{number}/comment", s.handleWorkspaceForgeCommentPR)
 	api.HandleFunc("GET /api/workspaces/{id}/forge/pipelines", s.handleWorkspaceForgePipelines)
@@ -364,6 +382,9 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/forge/tags", s.handleWorkspaceForgeCreateTag)
 	api.HandleFunc("POST /api/workspaces/{id}/forge/releases/changelog", s.handleWorkspaceForgeChangelog)
 	api.HandleFunc("GET /api/workspaces/{id}/forge/releases/plan", s.handleWorkspaceForgeUnifiedReleasePlan)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/releases/preflight", s.handleWorkspaceForgeReleasePreflight)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/releases/ai-plan", s.handleWorkspaceForgeReleaseAIPlan)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/releases/multi-plan", s.handleWorkspaceForgeMultiReleasePlan)
 	api.HandleFunc("POST /api/workspaces/{id}/forge/releases/publish", s.handleWorkspaceForgePublishRelease)
 
 	// Full Git Client (Clone, Init, Staging, Hunk Patch, Diff, Commit, History, Blame, Branches, Merge/Rebase, 3-Way Conflicts, Stash, Remotes, Submodules & Tags)
@@ -423,6 +444,18 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("PUT /api/workspaces/{id}/tasks/{taskId}", s.handleUpdateTask)
 	api.HandleFunc("DELETE /api/workspaces/{id}/tasks/{taskId}", s.handleDeleteTask)
 	api.HandleFunc("POST /api/workspaces/{id}/tasks/{taskId}/launch", s.handleLaunchTask)
+
+	// Goals & Autopilot Engine
+	api.HandleFunc("GET /api/workspaces/{id}/autopilot", s.handleGetAutopilot)
+	api.HandleFunc("PUT /api/workspaces/{id}/autopilot", s.handleUpdateAutopilot)
+	api.HandleFunc("POST /api/workspaces/{id}/autopilot/tick", s.handleTickAutopilot)
+	api.HandleFunc("GET /api/workspaces/{id}/goals", s.handleListGoals)
+	api.HandleFunc("POST /api/workspaces/{id}/goals", s.handleCreateGoal)
+	api.HandleFunc("PUT /api/workspaces/{id}/goals/{goalId}", s.handleUpdateGoal)
+	api.HandleFunc("DELETE /api/workspaces/{id}/goals/{goalId}", s.handleDeleteGoal)
+	api.HandleFunc("POST /api/workspaces/{id}/goals/{goalId}/decompose", s.handleDecomposeGoal)
+	api.HandleFunc("POST /api/workspaces/{id}/goals/{goalId}/start", s.handleStartGoal)
+	api.HandleFunc("POST /api/workspaces/{id}/goals/{goalId}/pause", s.handlePauseGoal)
 	api.HandleFunc("GET /api/workspaces/{id}/code/search", s.handleCodeSearch)
 	api.HandleFunc("GET /api/workspaces/{id}/code/file", s.handleCodeFilePreview)
 	api.HandleFunc("GET /api/workspaces/{id}/code/todos", s.handleCodeTodos)
@@ -534,6 +567,7 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/worktrees/lock", s.handleLockWorktree)
 	api.HandleFunc("POST /api/workspaces/{id}/worktrees/unlock", s.handleUnlockWorktree)
 	api.HandleFunc("POST /api/workspaces/{id}/worktrees/launch-agent", s.handleLaunchWorktreeAgent)
+	api.HandleFunc("POST /api/workspaces/{id}/worktrees/pr", s.handleCreateWorktreePR)
 	api.HandleFunc("GET /api/workspaces/{id}/api-studio/state", s.handleAPIStudioState)
 	api.HandleFunc("POST /api/workspaces/{id}/api-studio/execute", s.handleAPIStudioExecute)
 	api.HandleFunc("POST /api/workspaces/{id}/api-studio/saved", s.handleAPIStudioSaveRequest)
@@ -556,6 +590,29 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/ssh-exec", s.handleAgentSSHExec)
 	api.HandleFunc("POST /api/workspaces/{id}/layers/{layerId}/ssh-exec", s.handleAgentSSHExec)
 
+	// Workspace Environments (K8s, Browser-QA, Knowledge & PostgreSQL Explorer)
+	api.HandleFunc("GET /api/workspaces/{id}/environments", s.handleListEnvironments)
+	api.HandleFunc("POST /api/workspaces/{id}/environments", s.handleCreateEnvironment)
+	api.HandleFunc("POST /api/workspaces/{id}/environments/preset", s.handleCreateEnvironmentPreset)
+	api.HandleFunc("PUT /api/workspaces/{id}/environments/{envId}", s.handleUpdateEnvironment)
+	api.HandleFunc("DELETE /api/workspaces/{id}/environments/{envId}", s.handleDeleteEnvironment)
+	api.HandleFunc("GET /api/workspaces/{id}/environments/{envId}/k8s", s.handleEnvironmentK8s)
+	api.HandleFunc("POST /api/workspaces/{id}/environments/{envId}/knowledge", s.handleAddEnvironmentKnowledge)
+	api.HandleFunc("DELETE /api/workspaces/{id}/environments/{envId}/knowledge/{entryId}", s.handleDeleteEnvironmentKnowledge)
+	api.HandleFunc("POST /api/workspaces/{id}/environments/{envId}/db/test", s.handleEnvironmentDBTest)
+	api.HandleFunc("GET /api/workspaces/{id}/environments/{envId}/db/tables", s.handleEnvironmentDBTables)
+	api.HandleFunc("POST /api/workspaces/{id}/environments/{envId}/db/query", s.handleEnvironmentDBQuery)
+	api.HandleFunc("POST /api/workspaces/{id}/environments/{envId}/browser-test", s.handleEnvironmentBrowserTest)
+	api.HandleFunc("POST /api/workspaces/{id}/environments/{envId}/health", s.handleEnvironmentHealth)
+	api.HandleFunc("GET /api/workspaces/{id}/environments/{envId}/k8s/pods/{podName}/logs", s.handleEnvironmentK8sPodLogs)
+	api.HandleFunc("GET /api/workspaces/{id}/environments/{envId}/db/snippets", s.handleListEnvironmentDBSnippets)
+	api.HandleFunc("POST /api/workspaces/{id}/environments/{envId}/db/snippets", s.handleCreateEnvironmentDBSnippet)
+	api.HandleFunc("DELETE /api/workspaces/{id}/environments/{envId}/db/snippets/{snippetId}", s.handleDeleteEnvironmentDBSnippet)
+
+	// Inbound GitHub / GitLab Webhooks configuration
+	api.HandleFunc("GET /api/workspaces/{id}/webhooks/config", s.handleGetWebhookConfig)
+	api.HandleFunc("PUT /api/workspaces/{id}/webhooks/config", s.handleUpdateWebhookConfig)
+
 	// Live Event Bus Streams (WebSocket + SSE)
 	api.HandleFunc("GET /api/events/ws", s.handleEventsWS)
 	api.HandleFunc("GET /api/events/stream", s.handleEventsSSE)
@@ -572,8 +629,11 @@ func (s *Server) registerRoutes() {
 
 	// DevOps Module 2: Kubernetes (Inspector, Workloads, Logs, YAML, Describe & Deep Ops)
 	api.HandleFunc("GET /api/k8s/overview", s.handleK8sOverview)
+	api.HandleFunc("POST /api/k8s/transport", s.handleK8sSetTransport)
 	api.HandleFunc("POST /api/k8s/context", s.handleK8sSwitchContext)
 	api.HandleFunc("GET /api/k8s/namespaces", s.handleK8sNamespaces)
+	api.HandleFunc("POST /api/k8s/namespaces", s.handleK8sCreateNamespace)
+	api.HandleFunc("GET /api/k8s/nodes", s.handleK8sNodes)
 	api.HandleFunc("GET /api/k8s/pods", s.handleK8sPods)
 	api.HandleFunc("GET /api/k8s/workloads", s.handleK8sWorkloads)
 	api.HandleFunc("GET /api/k8s/describe", s.handleK8sDescribe)
@@ -582,6 +642,7 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/k8s/rollout-restart", s.handleK8sRolloutRestart)
 	api.HandleFunc("POST /api/k8s/scale", s.handleK8sScaleDeployment)
 	api.HandleFunc("POST /api/k8s/pods/delete", s.handleK8sDeletePod)
+	api.HandleFunc("POST /api/k8s/exec", s.handleK8sExec)
 	api.HandleFunc("POST /api/k8s/debug", s.handleK8sDebugPod)
 
 	// DevOps Module 3: SSH Key Vault, SSH Groups, Host Exec & WebSocket Terminal
@@ -597,6 +658,9 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("GET /api/ssh/keys/discover", s.handleDiscoverSSHKeys)
 	api.HandleFunc("POST /api/ssh/keys/generate", s.handleGenerateSSHKey)
 	api.HandleFunc("POST /api/ssh/keys/import", s.handleImportSSHKey)
+	api.HandleFunc("POST /api/ssh/keys/{keyId}/assign", s.handleAssignSSHKeyToHosts)
+	api.HandleFunc("POST /api/ssh/keys/{keyId}/unlock", s.handleUnlockSSHKey)
+	api.HandleFunc("POST /api/ssh/keys/{keyId}/lock", s.handleLockSSHKey)
 	api.HandleFunc("DELETE /api/ssh/keys/{keyId}", s.handleDeleteSSHKey)
 	api.HandleFunc("GET /api/ssh/groups", s.handleListSSHGroups)
 	api.HandleFunc("POST /api/ssh/groups", s.handleCreateSSHGroup)

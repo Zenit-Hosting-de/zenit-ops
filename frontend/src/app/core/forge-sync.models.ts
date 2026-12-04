@@ -201,3 +201,61 @@ export interface UnifiedReleasePlan {
   remoteReleases: ForgeRelease[];
   remoteReleasesError?: string;
 }
+
+export interface ReleasePreflightRequest {
+  layerId?: string;
+  targetRef?: string;
+  tag?: string;
+}
+
+export interface ReleasePreflightCheck {
+  id?: string;
+  name: string;
+  status: 'pass' | 'warn' | 'fail' | string;
+  message?: string;
+  detail?: string;
+}
+
+export interface ReleasePreflightMergedPR {
+  number: number;
+  title: string;
+  author?: string;
+  url?: string;
+}
+
+export interface ReleasePreflightTask {
+  id: string;
+  title: string;
+  status?: string;
+}
+
+export interface ReleasePreflightResult {
+  ok?: boolean;
+  ready?: boolean;
+  score?: number;
+  readinessScore?: number;
+  verdict?: 'READY' | 'WARN' | 'BLOCKED' | string;
+  summary?: string;
+  checks: ReleasePreflightCheck[];
+  mergedPRs?: ReleasePreflightMergedPR[];
+  completedTasks?: ReleasePreflightTask[];
+  commitCount?: number;
+  targetRef?: string;
+  tag?: string;
+}
+
+export interface AIReleasePlanRequest {
+  layerId?: string;
+  targetTag?: string;
+  provider?: string;
+  model?: string;
+  instructions?: string;
+}
+
+export interface AIReleasePlanResult {
+  ok?: boolean;
+  job?: { id: string; status?: string; provider?: string; model?: string };
+  jobId?: string;
+  message?: string;
+}
+

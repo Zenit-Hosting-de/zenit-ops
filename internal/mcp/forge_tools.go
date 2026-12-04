@@ -65,15 +65,15 @@ func forgeTools() []toolDefinition {
 			Info: ToolInfo{
 				Name:        "zenit_forge_issues",
 				Category:    forgeToolCategory,
-				Description: "Listet, erstellt oder kommentiert GitHub Issues oder GitLab Issues (inkl. GitHub Enterprise und selbstgehostetem GitLab).",
+				Description: "Listet, erstellt, kommentiert oder ändert den Status (open/closed) von GitHub Issues oder GitLab Issues (inkl. GitHub Enterprise und selbstgehostetem GitLab).",
 			},
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"action": map[string]any{
 						"type":        "string",
-						"description": "Auszuführende Aktion: list, create oder comment.",
-						"enum":        []string{"list", "create", "comment"},
+						"description": "Auszuführende Aktion: list, create, comment oder state.",
+						"enum":        []string{"list", "create", "comment", "state"},
 					},
 					"path": map[string]any{
 						"type":        "string",
@@ -89,7 +89,7 @@ func forgeTools() []toolDefinition {
 					},
 					"state": map[string]any{
 						"type":        "string",
-						"description": "Optionaler Status-Filter für action='list': open, closed oder all (Standard: open).",
+						"description": "Status-Filter für action='list' (open, closed, all) oder Ziel-Status für action='state' (open, closed).",
 						"enum":        []string{"open", "closed", "all"},
 					},
 					"limit": map[string]any{
@@ -111,7 +111,7 @@ func forgeTools() []toolDefinition {
 					},
 					"number": map[string]any{
 						"type":        "integer",
-						"description": "Issue-Nummer / GitLab-IID (erforderlich für action='comment').",
+						"description": "Issue-Nummer / GitLab-IID (erforderlich für action='comment' und action='state').",
 					},
 				},
 				"required": []string{"action"},
@@ -121,15 +121,15 @@ func forgeTools() []toolDefinition {
 			Info: ToolInfo{
 				Name:        "zenit_forge_prs",
 				Category:    forgeToolCategory,
-				Description: "Listet, erstellt, mergt oder kommentiert GitHub Pull Requests oder GitLab Merge Requests (inkl. selbstgehosteter Instanzen).",
+				Description: "Listet, inspiziert (detail/files/comments), reviewt, erstellt, mergt oder kommentiert GitHub Pull Requests oder GitLab Merge Requests (inkl. selbstgehosteter Instanzen).",
 			},
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"action": map[string]any{
 						"type":        "string",
-						"description": "Auszuführende Aktion: list, create, merge oder comment.",
-						"enum":        []string{"list", "create", "merge", "comment"},
+						"description": "Auszuführende Aktion: list, detail, files, comments, review, create, merge oder comment.",
+						"enum":        []string{"list", "detail", "files", "comments", "review", "create", "merge", "comment"},
 					},
 					"path": map[string]any{
 						"type":        "string",
@@ -158,7 +158,7 @@ func forgeTools() []toolDefinition {
 					},
 					"body": map[string]any{
 						"type":        "string",
-						"description": "Beschreibung (action='create') oder Kommentartext (erforderlich für action='comment').",
+						"description": "Beschreibung (action='create'), Review-Kommentar (action='review') oder Kommentartext (erforderlich für action='comment').",
 					},
 					"sourceBranch": map[string]any{
 						"type":        "string",
@@ -174,12 +174,31 @@ func forgeTools() []toolDefinition {
 					},
 					"number": map[string]any{
 						"type":        "integer",
-						"description": "PR-Nummer / MR-IID (erforderlich für action='merge' und action='comment').",
+						"description": "PR-Nummer / MR-IID (erforderlich für detail, files, comments, review, merge, comment).",
 					},
 					"method": map[string]any{
 						"type":        "string",
 						"description": "Optionale Merge-Methode für action='merge': merge, squash oder rebase.",
 						"enum":        []string{"merge", "squash", "rebase"},
+					},
+					"event": map[string]any{
+						"type":        "string",
+						"description": "Review-Entscheidung für action='review': APPROVE, REQUEST_CHANGES oder COMMENT.",
+						"enum":        []string{"APPROVE", "REQUEST_CHANGES", "COMMENT"},
+					},
+					"comments": map[string]any{
+						"type":        "array",
+						"description": "Optionale Inline-Kommentare für action='review' ({path, line, side, body}).",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"path": map[string]any{"type": "string"},
+								"line": map[string]any{"type": "integer"},
+								"side": map[string]any{"type": "string", "enum": []string{"LEFT", "RIGHT"}},
+								"body": map[string]any{"type": "string"},
+							},
+							"required": []string{"path", "line", "body"},
+						},
 					},
 				},
 				"required": []string{"action"},
@@ -189,15 +208,15 @@ func forgeTools() []toolDefinition {
 			Info: ToolInfo{
 				Name:        "zenit_forge_pipelines",
 				Category:    forgeToolCategory,
-				Description: "Listet GitHub Actions Workflow-Runs oder GitLab CI Pipelines, ruft Fehler-Logs fehlgeschlagener Jobs ab oder startet eine Pipeline erneut.",
+				Description: "Listet GitHub Actions Workflow-Runs oder GitLab CI Pipelines, ruft Fehler-/Job-Logs ab, startet Pipelines neu oder bricht laufende Pipelines ab.",
 			},
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"action": map[string]any{
 						"type":        "string",
-						"description": "Auszuführende Aktion: list, logs oder retry.",
-						"enum":        []string{"list", "logs", "retry"},
+						"description": "Auszuführende Aktion: list, logs, job_log, retry oder cancel.",
+						"enum":        []string{"list", "logs", "job_log", "retry", "cancel"},
 					},
 					"path": map[string]any{
 						"type":        "string",
@@ -213,7 +232,11 @@ func forgeTools() []toolDefinition {
 					},
 					"pipelineId": map[string]any{
 						"type":        "string",
-						"description": "ID des Workflow-Runs oder der GitLab-Pipeline (erforderlich für action='logs' und action='retry').",
+						"description": "ID des Workflow-Runs oder der GitLab-Pipeline (erforderlich für action='logs', 'retry' und 'cancel').",
+					},
+					"jobId": map[string]any{
+						"type":        "string",
+						"description": "ID eines einzelnen CI-Jobs (erforderlich für action='job_log').",
 					},
 					"limit": map[string]any{
 						"type":        "integer",
@@ -653,28 +676,52 @@ func (s *Server) toolForgeIssues(ctx context.Context, rawArgs json.RawMessage) c
 			"commented":  true,
 		})
 
+	case "state":
+		if args.Number <= 0 {
+			return toolError("Parameter 'number' (> 0) ist für action='state' erforderlich.")
+		}
+		targetState := strings.ToLower(strings.TrimSpace(args.State))
+		if targetState != "open" && targetState != "closed" {
+			return toolError(fmt.Sprintf("Parameter 'state' muss 'open' oder 'closed' sein (erhalten: %q).", args.State))
+		}
+		issue, err := client.UpdateIssueState(runCtx, detected.FullPath, args.Number, targetState)
+		if err != nil {
+			return toolError(fmt.Sprintf("Issue-Status #%d konnte nicht auf %q geändert werden: %v", args.Number, targetState, err))
+		}
+		return toolSuccessJSON(map[string]any{
+			"action":     action,
+			"provider":   detected.Provider,
+			"instanceId": detected.InstanceID,
+			"repo":       detected.FullPath,
+			"number":     args.Number,
+			"state":      targetState,
+			"issue":      issue,
+		})
+
 	default:
-		return toolError(fmt.Sprintf("Unbekannte Aktion %q für zenit_forge_issues (erlaubt: list, create, comment).", args.Action))
+		return toolError(fmt.Sprintf("Unbekannte Aktion %q für zenit_forge_issues (erlaubt: list, create, comment, state).", args.Action))
 	}
 }
 
 func (s *Server) toolForgePRs(ctx context.Context, rawArgs json.RawMessage) callToolResult {
 	var args struct {
-		Action        string `json:"action"`
-		Path          string `json:"path"`
-		InstanceID    string `json:"instanceId"`
-		Repo          string `json:"repo"`
-		State         string `json:"state"`
-		Limit         int    `json:"limit"`
-		Title         string `json:"title"`
-		Body          string `json:"body"`
-		SourceBranch  string `json:"sourceBranch"`
-		TargetBranch  string `json:"targetBranch"`
-		Draft         bool   `json:"draft"`
-		Number        int    `json:"number"`
-		Method        string `json:"method"`
-		CommitMessage string `json:"commitMessage"`
-		DeleteBranch  bool   `json:"deleteBranch"`
+		Action        string                         `json:"action"`
+		Path          string                         `json:"path"`
+		InstanceID    string                         `json:"instanceId"`
+		Repo          string                         `json:"repo"`
+		State         string                         `json:"state"`
+		Limit         int                            `json:"limit"`
+		Title         string                         `json:"title"`
+		Body          string                         `json:"body"`
+		SourceBranch  string                         `json:"sourceBranch"`
+		TargetBranch  string                         `json:"targetBranch"`
+		Draft         bool                           `json:"draft"`
+		Number        int                            `json:"number"`
+		Method        string                         `json:"method"`
+		CommitMessage string                         `json:"commitMessage"`
+		DeleteBranch  bool                           `json:"deleteBranch"`
+		Event         string                         `json:"event"`
+		Comments      []gitforge.ReviewInlineComment `json:"comments"`
 	}
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_forge_prs: %v", err))
@@ -784,8 +831,91 @@ func (s *Server) toolForgePRs(ctx context.Context, rawArgs json.RawMessage) call
 			"commented":  true,
 		})
 
+	case "detail":
+		if args.Number <= 0 {
+			return toolError("Parameter 'number' (> 0) ist für action='detail' erforderlich.")
+		}
+		pr, err := client.GetPullRequest(runCtx, detected.FullPath, args.Number)
+		if err != nil {
+			return toolError(fmt.Sprintf("Pull/Merge Request #%d konnte nicht geladen werden: %v", args.Number, err))
+		}
+		return toolSuccessJSON(map[string]any{
+			"action":      action,
+			"provider":    detected.Provider,
+			"instanceId":  detected.InstanceID,
+			"repo":        detected.FullPath,
+			"pullRequest": pr,
+		})
+
+	case "files":
+		if args.Number <= 0 {
+			return toolError("Parameter 'number' (> 0) ist für action='files' erforderlich.")
+		}
+		files, err := client.ListPullRequestFiles(runCtx, detected.FullPath, args.Number)
+		if err != nil {
+			return toolError(fmt.Sprintf("Geänderte Dateien für PR/MR #%d konnten nicht geladen werden: %v", args.Number, err))
+		}
+		if files == nil {
+			files = []gitforge.PRFileDiff{}
+		}
+		return toolSuccessJSON(map[string]any{
+			"action":     action,
+			"provider":   detected.Provider,
+			"instanceId": detected.InstanceID,
+			"repo":       detected.FullPath,
+			"number":     args.Number,
+			"count":      len(files),
+			"files":      files,
+		})
+
+	case "comments":
+		if args.Number <= 0 {
+			return toolError("Parameter 'number' (> 0) ist für action='comments' erforderlich.")
+		}
+		comments, err := client.ListPullRequestComments(runCtx, detected.FullPath, args.Number)
+		if err != nil {
+			return toolError(fmt.Sprintf("Kommentare für PR/MR #%d konnten nicht geladen werden: %v", args.Number, err))
+		}
+		if comments == nil {
+			comments = []gitforge.PRComment{}
+		}
+		return toolSuccessJSON(map[string]any{
+			"action":     action,
+			"provider":   detected.Provider,
+			"instanceId": detected.InstanceID,
+			"repo":       detected.FullPath,
+			"number":     args.Number,
+			"count":      len(comments),
+			"comments":   comments,
+		})
+
+	case "review":
+		if args.Number <= 0 {
+			return toolError("Parameter 'number' (> 0) ist für action='review' erforderlich.")
+		}
+		event := strings.ToUpper(strings.TrimSpace(args.Event))
+		if event == "" {
+			event = "COMMENT"
+		}
+		reviewRes, err := client.SubmitPullRequestReview(runCtx, detected.FullPath, args.Number, gitforge.SubmitReviewRequest{
+			Event:    event,
+			Body:     args.Body,
+			Comments: args.Comments,
+		})
+		if err != nil {
+			return toolError(fmt.Sprintf("Review für PR/MR #%d konnte nicht übermittelt werden: %v", args.Number, err))
+		}
+		return toolSuccessJSON(map[string]any{
+			"action":     action,
+			"provider":   detected.Provider,
+			"instanceId": detected.InstanceID,
+			"repo":       detected.FullPath,
+			"number":     args.Number,
+			"review":     reviewRes,
+		})
+
 	default:
-		return toolError(fmt.Sprintf("Unbekannte Aktion %q für zenit_forge_prs (erlaubt: list, create, merge, comment).", args.Action))
+		return toolError(fmt.Sprintf("Unbekannte Aktion %q für zenit_forge_prs (erlaubt: list, detail, files, comments, review, create, merge, comment).", args.Action))
 	}
 }
 
@@ -796,6 +926,7 @@ func (s *Server) toolForgePipelines(ctx context.Context, rawArgs json.RawMessage
 		InstanceID string         `json:"instanceId"`
 		Repo       string         `json:"repo"`
 		PipelineID flexibleString `json:"pipelineId"`
+		JobID      flexibleString `json:"jobId"`
 		Limit      int            `json:"limit"`
 	}
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
@@ -870,8 +1001,42 @@ func (s *Server) toolForgePipelines(ctx context.Context, rawArgs json.RawMessage
 			"retried":    true,
 		})
 
+	case "job_log":
+		jobID := strings.TrimSpace(string(args.JobID))
+		if jobID == "" {
+			return toolError("Parameter 'jobId' ist für action='job_log' erforderlich.")
+		}
+		jobLog, err := client.GetPipelineJobLog(runCtx, detected.FullPath, jobID)
+		if err != nil {
+			return toolError(fmt.Sprintf("Job-Log für %q konnte nicht geladen werden: %v", jobID, err))
+		}
+		return toolSuccessJSON(map[string]any{
+			"action":     action,
+			"provider":   detected.Provider,
+			"instanceId": detected.InstanceID,
+			"repo":       detected.FullPath,
+			"jobLog":     jobLog,
+		})
+
+	case "cancel":
+		pipelineID := strings.TrimSpace(string(args.PipelineID))
+		if pipelineID == "" {
+			return toolError("Parameter 'pipelineId' ist für action='cancel' erforderlich.")
+		}
+		if err := client.CancelPipeline(runCtx, detected.FullPath, pipelineID); err != nil {
+			return toolError(fmt.Sprintf("Pipeline %q konnte nicht abgebrochen werden: %v", pipelineID, err))
+		}
+		return toolSuccessJSON(map[string]any{
+			"action":     action,
+			"provider":   detected.Provider,
+			"instanceId": detected.InstanceID,
+			"repo":       detected.FullPath,
+			"pipelineId": pipelineID,
+			"canceled":   true,
+		})
+
 	default:
-		return toolError(fmt.Sprintf("Unbekannte Aktion %q für zenit_forge_pipelines (erlaubt: list, logs, retry).", args.Action))
+		return toolError(fmt.Sprintf("Unbekannte Aktion %q für zenit_forge_pipelines (erlaubt: list, logs, job_log, retry, cancel).", args.Action))
 	}
 }
 

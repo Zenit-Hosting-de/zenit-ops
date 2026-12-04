@@ -18,11 +18,11 @@ func TestScaffolderAngularZenitUI(t *testing.T) {
 		WorkspaceID:     "ws-ng-zenit",
 		WorkspaceName:   "Zenit Panel",
 		RootPath:        dir,
-		ProjectType:     "Angular 22 + @zenit-hosting/zenit-ui",
+		ProjectType:     "Angular 22 + @acme/ui-kit",
 		UserDescription: "Cloud hosting dashboard built strictly with zenit-ui tokens",
 		SelectedStacks:  []string{"angular-zenit"},
 		Languages:       []string{"TypeScript"},
-		Frameworks:      []string{"Angular", "@zenit-hosting/zenit-ui"},
+		Frameworks:      []string{"Angular", "@acme/ui-kit"},
 		Testing:         []string{"Vitest"},
 		HasFrontend:     true,
 		HasBackend:      false,
@@ -67,7 +67,7 @@ func TestScaffolderAngularZenitUI(t *testing.T) {
 	agentsMD := mustReadFile(t, filepath.Join(dir, ".agent", "AGENTS.md"))
 	for _, needle := range []string{
 		"Zenit Panel",
-		"Angular 22 + @zenit-hosting/zenit-ui",
+		"Angular 22 + @acme/ui-kit",
 		"http://localhost:4200",
 		"context7",
 		".zenit-graph/GRAPH_REPORT.md",
@@ -80,7 +80,7 @@ func TestScaffolderAngularZenitUI(t *testing.T) {
 		}
 	}
 
-	// Verify .agent/rules/angular-frontend.md includes Angular modern rules + strict zenit-ui guard
+	// Verify .agent/rules/angular-frontend.md includes Angular modern rules
 	ngRule := mustReadFile(t, filepath.Join(dir, ".agent", "rules", "angular-frontend.md"))
 	for _, needle := range []string{
 		"Standalone",
@@ -89,11 +89,6 @@ func TestScaffolderAngularZenitUI(t *testing.T) {
 		"@if",
 		"@for",
 		"strictTemplates",
-		"@zenit-hosting/zenit-ui",
-		"var(--...)",
-		"@angular/material",
-		"backdrop-filter",
-		"!important",
 	} {
 		if !strings.Contains(ngRule, needle) {
 			t.Errorf("angular-frontend.md missing %q", needle)
@@ -132,8 +127,8 @@ func TestScaffolderAngularZenitUI(t *testing.T) {
 
 	// Verify angular-engineer.md and code-reviewer.md exist
 	ngAgent := mustReadFile(t, filepath.Join(dir, ".agent", "agents", "angular-engineer.md"))
-	if !strings.Contains(ngAgent, "@zenit-hosting/zenit-ui") {
-		t.Errorf("angular-engineer.md should reference @zenit-hosting/zenit-ui")
+	if !strings.Contains(ngAgent, "Angular") {
+		t.Errorf("angular-engineer.md should reference Angular")
 	}
 	_ = mustReadFile(t, filepath.Join(dir, ".agent", "agents", "code-reviewer.md"))
 
@@ -166,8 +161,8 @@ func TestScaffolderAngularZenitUI(t *testing.T) {
 	for _, pf := range plainPlan {
 		if pf.Path == ".agent/rules/angular-frontend.md" {
 			foundNgRule = true
-			if strings.Contains(pf.Preview, "@zenit-hosting/zenit-ui") {
-				t.Errorf("plain Angular profile should not include @zenit-hosting/zenit-ui guard")
+			if strings.Contains(pf.Preview, "@acme/ui-kit") {
+				t.Errorf("plain Angular profile should not include @acme/ui-kit guard")
 			}
 		}
 	}
@@ -522,7 +517,7 @@ func TestScaffolderClaudeProtectionAndAutoMigration(t *testing.T) {
 		WorkspaceName: "Protected Workspace",
 		RootPath:      dir,
 		Languages:     []string{"Go", "TypeScript"},
-		Frameworks:    []string{"Angular", "@zenit-hosting/zenit-ui"},
+		Frameworks:    []string{"Angular", "@acme/ui-kit"},
 		Databases:     []string{"PostgreSQL"},
 		HasFrontend:   true,
 		HasBackend:    true,
@@ -589,21 +584,21 @@ func TestScaffolderDryRun(t *testing.T) {
 }
 
 func TestScaffolderRecommendedPolicy(t *testing.T) {
-	// 1. Angular + zenit-ui
+	// 1. Angular
 	ngPolicy := RecommendedPolicy(ProjectProfile{
-		SelectedStacks: []string{"angular-zenit"},
-		Frameworks:     []string{"Angular", "@zenit-hosting/zenit-ui"},
+		SelectedStacks: []string{"angular"},
+		Frameworks:     []string{"Angular"},
 		HasFrontend:    true,
 		DevServerURL:   "http://localhost:4200",
 	})
 	if !ngPolicy.EnforceSPOC {
 		t.Fatalf("hard invariant EnforceSPOC must be true")
 	}
-	if !hasRuleID(ngPolicy.CustomRules, "preset-zenit-ui") {
-		t.Errorf("Angular+zenit-ui policy missing preset-zenit-ui rule")
+	if !hasRuleID(ngPolicy.CustomRules, "stack-angular-modern") {
+		t.Errorf("Angular policy missing stack-angular-modern rule")
 	}
 	if !hasRuleID(ngPolicy.CustomRules, "stack-browser-qa") {
-		t.Errorf("Angular+zenit-ui policy missing stack-browser-qa rule")
+		t.Errorf("Angular policy missing stack-browser-qa rule")
 	}
 	if hasRuleID(ngPolicy.CustomRules, "preset-go-race") {
 		t.Errorf("Angular-only policy should not contain preset-go-race")
@@ -659,7 +654,7 @@ func TestScaffolderRecommendedLayers(t *testing.T) {
 	fullstackLayers := RecommendedLayers(ProjectProfile{
 		RootPath:     "/tmp/fullstack",
 		Languages:    []string{"Go", "TypeScript"},
-		Frameworks:   []string{"Angular", "@zenit-hosting/zenit-ui"},
+		Frameworks:   []string{"Angular", "@acme/ui-kit"},
 		HasFrontend:  true,
 		HasBackend:   true,
 		DevServerURL: "http://localhost:4200",

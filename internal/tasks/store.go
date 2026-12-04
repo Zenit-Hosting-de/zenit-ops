@@ -62,31 +62,41 @@ type Task struct {
 	SubagentRunID string    `json:"subagentRunId,omitempty"`
 	Branch        string    `json:"branch,omitempty"`
 	WorktreePath  string    `json:"worktreePath,omitempty"`
-	ForgeIssueURL string    `json:"forgeIssueUrl,omitempty"`
-	ForgeProvider string    `json:"forgeProvider,omitempty"`
-	PRURLs        []string  `json:"prUrls,omitempty"`
-	CreatedAt     time.Time `json:"createdAt"`
-	UpdatedAt     time.Time `json:"updatedAt"`
+	ForgeIssueURL  string    `json:"forgeIssueUrl,omitempty"`
+	ForgeProvider  string    `json:"forgeProvider,omitempty"`
+	PRURLs         []string  `json:"prUrls,omitempty"`
+	GoalID         string    `json:"goalId,omitempty"`
+	DependsOn      []string  `json:"dependsOn,omitempty"`
+	AutoRetryCount int       `json:"autoRetryCount,omitempty"`
+	LastError      string    `json:"lastError,omitempty"`
+	ReleaseTag     string    `json:"releaseTag,omitempty"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
 }
 
 // TaskPatch defines partial updates applied to an existing Task.
 // Nil pointer fields are left untouched.
 type TaskPatch struct {
-	Title         *string   `json:"title,omitempty"`
-	Description   *string   `json:"description,omitempty"`
-	Status        *Status   `json:"status,omitempty"`
-	Priority      *Priority `json:"priority,omitempty"`
-	TargetLayer   *string   `json:"targetLayer,omitempty"`
-	Tags          *[]string `json:"tags,omitempty"`
-	GitHubIssue   *int      `json:"githubIssue,omitempty"`
-	PipelineRunID *string   `json:"pipelineRunId,omitempty"`
-	JobID         *string   `json:"jobId,omitempty"`
-	SubagentRunID *string   `json:"subagentRunId,omitempty"`
-	Branch        *string   `json:"branch,omitempty"`
-	WorktreePath  *string   `json:"worktreePath,omitempty"`
-	ForgeIssueURL *string   `json:"forgeIssueUrl,omitempty"`
-	ForgeProvider *string   `json:"forgeProvider,omitempty"`
-	PRURLs        *[]string `json:"prUrls,omitempty"`
+	Title          *string   `json:"title,omitempty"`
+	Description    *string   `json:"description,omitempty"`
+	Status         *Status   `json:"status,omitempty"`
+	Priority       *Priority `json:"priority,omitempty"`
+	TargetLayer    *string   `json:"targetLayer,omitempty"`
+	Tags           *[]string `json:"tags,omitempty"`
+	GitHubIssue    *int      `json:"githubIssue,omitempty"`
+	PipelineRunID  *string   `json:"pipelineRunId,omitempty"`
+	JobID          *string   `json:"jobId,omitempty"`
+	SubagentRunID  *string   `json:"subagentRunId,omitempty"`
+	Branch         *string   `json:"branch,omitempty"`
+	WorktreePath   *string   `json:"worktreePath,omitempty"`
+	ForgeIssueURL  *string   `json:"forgeIssueUrl,omitempty"`
+	ForgeProvider  *string   `json:"forgeProvider,omitempty"`
+	PRURLs         *[]string `json:"prUrls,omitempty"`
+	GoalID         *string   `json:"goalId,omitempty"`
+	DependsOn      *[]string `json:"dependsOn,omitempty"`
+	AutoRetryCount *int      `json:"autoRetryCount,omitempty"`
+	LastError      *string   `json:"lastError,omitempty"`
+	ReleaseTag     *string   `json:"releaseTag,omitempty"`
 }
 
 type fileStamp struct {
@@ -327,28 +337,36 @@ func (s *Store) Create(workspaceID string, t Task) (Task, error) {
 	if t.GitHubIssue < 0 {
 		return Task{}, fmt.Errorf("%w: githubIssue must be non-negative", ErrInvalidTask)
 	}
+	if t.AutoRetryCount < 0 {
+		return Task{}, fmt.Errorf("%w: autoRetryCount must be non-negative", ErrInvalidTask)
+	}
 
 	now := time.Now().UTC()
 	created := Task{
-		ID:            newTaskID(),
-		WorkspaceID:   wsID,
-		Title:         title,
-		Description:   strings.TrimSpace(t.Description),
-		Status:        status,
-		Priority:      priority,
-		TargetLayer:   strings.TrimSpace(t.TargetLayer),
-		Tags:          cleanStringSlice(t.Tags, true),
-		GitHubIssue:   t.GitHubIssue,
-		PipelineRunID: strings.TrimSpace(t.PipelineRunID),
-		JobID:         strings.TrimSpace(t.JobID),
-		SubagentRunID: strings.TrimSpace(t.SubagentRunID),
-		Branch:        strings.TrimSpace(t.Branch),
-		WorktreePath:  strings.TrimSpace(t.WorktreePath),
-		ForgeIssueURL: strings.TrimSpace(t.ForgeIssueURL),
-		ForgeProvider: strings.TrimSpace(t.ForgeProvider),
-		PRURLs:        cleanStringSlice(t.PRURLs, false),
-		CreatedAt:     now,
-		UpdatedAt:     now,
+		ID:             newTaskID(),
+		WorkspaceID:    wsID,
+		Title:          title,
+		Description:    strings.TrimSpace(t.Description),
+		Status:         status,
+		Priority:       priority,
+		TargetLayer:    strings.TrimSpace(t.TargetLayer),
+		Tags:           cleanStringSlice(t.Tags, true),
+		GitHubIssue:    t.GitHubIssue,
+		PipelineRunID:  strings.TrimSpace(t.PipelineRunID),
+		JobID:          strings.TrimSpace(t.JobID),
+		SubagentRunID:  strings.TrimSpace(t.SubagentRunID),
+		Branch:         strings.TrimSpace(t.Branch),
+		WorktreePath:   strings.TrimSpace(t.WorktreePath),
+		ForgeIssueURL:  strings.TrimSpace(t.ForgeIssueURL),
+		ForgeProvider:  strings.TrimSpace(t.ForgeProvider),
+		PRURLs:         cleanStringSlice(t.PRURLs, false),
+		GoalID:         strings.TrimSpace(t.GoalID),
+		DependsOn:      cleanStringSlice(t.DependsOn, false),
+		AutoRetryCount: t.AutoRetryCount,
+		LastError:      strings.TrimSpace(t.LastError),
+		ReleaseTag:     strings.TrimSpace(t.ReleaseTag),
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}
 
 	unlock, err := acquireFileLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
@@ -471,6 +489,24 @@ func (s *Store) Update(workspaceID, taskID string, patch TaskPatch) (Task, error
 	}
 	if patch.PRURLs != nil {
 		updated.PRURLs = cleanStringSlice(*patch.PRURLs, false)
+	}
+	if patch.GoalID != nil {
+		updated.GoalID = strings.TrimSpace(*patch.GoalID)
+	}
+	if patch.DependsOn != nil {
+		updated.DependsOn = cleanStringSlice(*patch.DependsOn, false)
+	}
+	if patch.AutoRetryCount != nil {
+		if *patch.AutoRetryCount < 0 {
+			return Task{}, fmt.Errorf("%w: autoRetryCount must be non-negative", ErrInvalidTask)
+		}
+		updated.AutoRetryCount = *patch.AutoRetryCount
+	}
+	if patch.LastError != nil {
+		updated.LastError = strings.TrimSpace(*patch.LastError)
+	}
+	if patch.ReleaseTag != nil {
+		updated.ReleaseTag = strings.TrimSpace(*patch.ReleaseTag)
 	}
 	updated.UpdatedAt = time.Now().UTC()
 
@@ -612,6 +648,149 @@ func (s *Store) UpdateByJobID(wsID, jobID, status string) ([]Task, error) {
 	}
 	s.byWS[cleanWS] = next
 	return updated, nil
+}
+
+// ListByGoal returns all tasks for a workspace belonging to goalID, sorted by priority weight
+// descending, then CreatedAt ascending (oldest first) for predictable execution order.
+func (s *Store) ListByGoal(wsID, goalID string) []Task {
+	wsID = strings.TrimSpace(wsID)
+	goalID = strings.TrimSpace(goalID)
+	if wsID == "" || goalID == "" {
+		return []Task{}
+	}
+	s.refreshWorkspaceIfChanged(wsID)
+
+	s.mu.RLock()
+	items := s.byWS[wsID]
+	out := make([]Task, 0)
+	for _, t := range items {
+		if t.GoalID == goalID {
+			out = append(out, cloneTask(t))
+		}
+	}
+	s.mu.RUnlock()
+
+	sort.Slice(out, func(i, j int) bool {
+		wi, wj := priorityWeight(out[i].Priority), priorityWeight(out[j].Priority)
+		if wi != wj {
+			return wi > wj
+		}
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// FindNextReady returns the highest-priority backlog task in wsID (optionally filtered to goalID)
+// whose DependsOn task IDs are all satisfied (either missing/deleted or in StatusReview/StatusDone).
+// Priority order: critical > high > medium > low, tie-broken by oldest CreatedAt.
+func (s *Store) FindNextReady(wsID, goalID string) (Task, bool) {
+	wsID = strings.TrimSpace(wsID)
+	goalID = strings.TrimSpace(goalID)
+	if wsID == "" {
+		return Task{}, false
+	}
+	s.refreshWorkspaceIfChanged(wsID)
+
+	s.mu.RLock()
+	items := s.byWS[wsID]
+	byID := make(map[string]Status, len(items))
+	for _, t := range items {
+		byID[t.ID] = t.Status
+	}
+
+	candidates := make([]Task, 0)
+	for _, t := range items {
+		if t.Status != StatusBacklog {
+			continue
+		}
+		if goalID != "" && t.GoalID != goalID {
+			continue
+		}
+		ready := true
+		for _, depID := range t.DependsOn {
+			depID = strings.TrimSpace(depID)
+			if depID == "" || depID == t.ID {
+				continue
+			}
+			depStatus, exists := byID[depID]
+			if !exists {
+				// Missing/deleted dependencies are considered satisfied.
+				continue
+			}
+			if depStatus != StatusReview && depStatus != StatusDone {
+				ready = false
+				break
+			}
+		}
+		if ready {
+			candidates = append(candidates, cloneTask(t))
+		}
+	}
+	s.mu.RUnlock()
+
+	if len(candidates) == 0 {
+		return Task{}, false
+	}
+
+	sort.Slice(candidates, func(i, j int) bool {
+		wi, wj := priorityWeight(candidates[i].Priority), priorityWeight(candidates[j].Priority)
+		if wi != wj {
+			return wi > wj
+		}
+		if !candidates[i].CreatedAt.Equal(candidates[j].CreatedAt) {
+			return candidates[i].CreatedAt.Before(candidates[j].CreatedAt)
+		}
+		return candidates[i].ID < candidates[j].ID
+	})
+	return candidates[0], true
+}
+
+// DeleteByGoal deletes all tasks belonging to goalID in wsID and returns the number of deleted tasks.
+func (s *Store) DeleteByGoal(wsID, goalID string) (int, error) {
+	cleanWS, err := validateWorkspaceID(wsID)
+	if err != nil {
+		return 0, err
+	}
+	goalID = strings.TrimSpace(goalID)
+	if goalID == "" {
+		return 0, nil
+	}
+
+	unlock, err := acquireFileLock(s.workspaceFilePath(cleanWS)+".lock", fileLockTimeout, fileLockStaleAge)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.reloadWorkspaceLocked(cleanWS); err != nil {
+		return 0, err
+	}
+
+	current := s.byWS[cleanWS]
+	next := make([]Task, 0, len(current))
+	deleted := 0
+	for _, t := range current {
+		if t.GoalID == goalID {
+			deleted++
+			continue
+		}
+		next = append(next, t)
+	}
+	if deleted == 0 {
+		return 0, nil
+	}
+
+	if err := s.saveWorkspaceLocked(cleanWS, next); err != nil {
+		return 0, err
+	}
+	s.byWS[cleanWS] = next
+	return deleted, nil
 }
 
 // Delete removes a task from a workspace and persists the updated list atomically.
@@ -825,6 +1004,11 @@ func cloneTask(t Task) Task {
 		cp.PRURLs = append([]string(nil), t.PRURLs...)
 	} else {
 		cp.PRURLs = nil
+	}
+	if len(t.DependsOn) > 0 {
+		cp.DependsOn = append([]string(nil), t.DependsOn...)
+	} else {
+		cp.DependsOn = nil
 	}
 	return cp
 }

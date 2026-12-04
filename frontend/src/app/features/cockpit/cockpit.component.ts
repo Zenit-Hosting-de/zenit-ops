@@ -298,14 +298,26 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
     /* Compact KPI Strip */
     .cp-kpi-strip {
       display: grid;
-      gap: var(--space-3);
-      padding: var(--space-4);
+      gap: var(--space-2);
+      padding: var(--space-3);
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
     }
 
+    .cp-kpi-strip z-metric {
+      padding: var(--space-2) var(--space-3);
+    }
+
     .cp-kpi-strip__head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+    }
+
+    .cp-collapsed-summary {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
@@ -321,15 +333,15 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
     /* Quick Specialist Audit Bar */
     .cp-specialist-bar {
       display: grid;
-      gap: var(--space-3);
-      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: var(--space-2);
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
     }
 
     .cp-specialist-card {
       display: grid;
       grid-template-rows: auto 1fr auto;
       gap: var(--space-2);
-      padding: var(--space-3);
+      padding: var(--space-2) var(--space-3);
       background: var(--surface-raised);
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
@@ -913,19 +925,6 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
   template: `
     <div class="ops-page">
       <z-page-header title="Projekt-Cockpit" [sub]="headerSubtitle()">
-        @if (doctorReport(); as doc) {
-          <a
-            zBtn="ghost"
-            size="sm"
-            routerLink="/providers"
-            [title]="'System-Doctor: ' + doc.summary.pass + ' OK, ' + doc.summary.warn + ' Warnungen, ' + doc.summary.fail + ' Fehler'"
-          >
-            <z-badge [status]="doctorPillStatus()" [dot]="true">
-              {{ doctorPillLabel() }}
-            </z-badge>
-          </a>
-        }
-
         <button
           zBtn="ghost"
           size="sm"
@@ -937,34 +936,10 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
           Aktualisieren
         </button>
 
-        <a zBtn="secondary" size="sm" routerLink="/setup">
+        <a zBtn="primary" size="sm" routerLink="/setup">
           <z-icon name="add_circle" size="sm" />
           + Projekt
         </a>
-
-        @if (state.selectedWorkspace()) {
-          <button
-            zBtn="secondary"
-            size="sm"
-            type="button"
-            [loading]="creatingHandoff()"
-            (click)="quickHandoff()"
-          >
-            <z-icon name="compress" size="sm" />
-            Handoff
-          </button>
-
-          <button
-            zBtn="primary"
-            size="sm"
-            type="button"
-            [loading]="optimizingAll()"
-            (click)="optimizeAll()"
-          >
-            <z-icon name="auto_fix_high" size="sm" />
-            Repos optimieren
-          </button>
-        }
       </z-page-header>
 
       @if (!state.selectedWorkspace()) {
@@ -1100,16 +1075,6 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
               <z-badge [status]="ws.runtime.status === 'RUNNING' ? 'info' : ws.runtime.status === 'BLOCKED' ? 'danger' : 'success'" [dot]="true">
                 {{ ws.runtime.status }}
               </z-badge>
-              @if (auditAll(); as a) {
-                <z-badge [status]="readinessBadgeStatus(a.averageScore)">
-                  Readiness Note {{ a.grade }} ({{ a.readyRepos }}/{{ a.totalRepos }})
-                </z-badge>
-              }
-              @if (pressure(); as p) {
-                <z-badge [status]="pressureBadgeStatus(p.level)" [dot]="true">
-                  Kontext {{ pressureLevelLabel(p.level) }}
-                </z-badge>
-              }
             </div>
             <div class="z-cluster">
               <a zBtn="ghost" size="sm" routerLink="/agents">
@@ -1141,11 +1106,6 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
               label="Offene Tasks"
               [value]="'' + openTasksCount()"
               [sub]="tasksSub()"
-            />
-            <z-metric
-              label="Tokens heute"
-              [value]="todayTokensDisplay()"
-              [sub]="todayTokensSub()"
             />
           </z-metrics>
         </section>
@@ -1397,7 +1357,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
 
         <!-- 4. 2-Column Core Intelligence: Live Agent Brief + Architecture & Quick Shortcuts -->
         <div class="ops-grid-2">
-          <!-- Left: Live Agent Brief Card -->
+          <!-- Left: Live Agent Brief Card (collapsed by default) -->
           <z-panel title="Live Agent Brief" headingLevel="2">
             <div class="z-cluster" zPanelActions>
               @if (agentBrief(); as brief) {
@@ -1406,18 +1366,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
                 </z-badge>
                 <z-badge status="neutral">~{{ formatNumber(brief.estimatedTokens) }} Tok</z-badge>
               }
-              <button
-                zBtn="ghost"
-                size="sm"
-                type="button"
-                [loading]="loadingBrief()"
-                (click)="refreshAgentBrief()"
-                title="Agent Brief neu laden"
-              >
-                <z-icon name="refresh" size="sm" />
-                Refresh
-              </button>
-              @if (agentBrief()?.briefMarkdown) {
+              @if (showAgentBrief() && agentBrief()?.briefMarkdown) {
                 <button
                   zBtn="secondary"
                   size="sm"
@@ -1428,9 +1377,46 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
                   {{ briefCopied() ? 'Kopiert' : 'Kopieren' }}
                 </button>
               }
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                [attr.aria-expanded]="showAgentBrief()"
+                (click)="showAgentBrief.set(!showAgentBrief())"
+              >
+                <z-icon [name]="showAgentBrief() ? 'expand_less' : 'expand_more'" size="sm" />
+                {{ showAgentBrief() ? 'Einklappen' : 'Anzeigen' }}
+              </button>
             </div>
 
-            @if (loadingBrief() && !agentBrief()) {
+            @if (!showAgentBrief()) {
+              <div class="cp-collapsed-summary">
+                <span class="body-sm cp-muted-p">{{ agentBriefSummary() }}</span>
+                <div class="z-cluster">
+                  @if (agentBrief()?.briefMarkdown) {
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      (click)="copyAgentBrief()"
+                    >
+                      <z-icon [name]="briefCopied() ? 'check_circle' : 'content_copy'" size="sm" />
+                      {{ briefCopied() ? 'Kopiert' : 'Kopieren' }}
+                    </button>
+                  }
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    [loading]="loadingBrief()"
+                    (click)="refreshAgentBrief()"
+                    title="Agent Brief neu laden"
+                  >
+                    <z-icon name="refresh" size="sm" />
+                  </button>
+                </div>
+              </div>
+            } @else if (loadingBrief() && !agentBrief()) {
               <div class="cp-skeleton-stack" role="status" aria-busy="true" aria-label="Live Agent Brief wird geladen">
                 <div class="z-cluster">
                   <z-skeleton width="76px" />
@@ -1740,14 +1726,12 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
           }
         </z-panel>
 
-        <!-- 6. Collapsible Secondary Tools: Quality Checks, Team-Blueprint, Daily Loop & CLI -->
+        <!-- 6. Collapsible Secondary Tools: Quality Checks, Team-Blueprint, Daily Loop & CLI (collapsed by default) -->
         <z-panel title="Diagnose, Team-Blueprint &amp; CLI-Werkzeuge" headingLevel="2">
           <div class="z-cluster" zPanelActions>
-            @if (qualityReport(); as qr) {
-              <z-badge [status]="qr.passed ? 'success' : 'danger'" [dot]="true">
-                Checks {{ qr.passedChecks }}/{{ qr.totalChecks }}
-              </z-badge>
-            }
+            <z-badge [status]="diagnosticsBadgeStatus()" [dot]="true">
+              {{ diagnosticsHeaderSummary() }}
+            </z-badge>
             <button
               zBtn="secondary"
               size="sm"
@@ -1757,11 +1741,38 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
               (click)="runQualityChecks()"
             >
               <z-icon name="fact_check" size="sm" />
-              Qualitäts-Checks starten
+              Checks starten
+            </button>
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              [attr.aria-expanded]="showDiagnostics()"
+              (click)="showDiagnostics.set(!showDiagnostics())"
+            >
+              <z-icon [name]="showDiagnostics() ? 'expand_less' : 'expand_more'" size="sm" />
+              {{ showDiagnostics() ? 'Einklappen' : 'Öffnen' }}
             </button>
           </div>
 
-          <div class="cp-secondary-stack">
+          @if (!showDiagnostics()) {
+            <div class="cp-collapsed-summary">
+              <span class="body-sm cp-muted-p">{{ diagnosticsCollapsedSummary() }}</span>
+              @if (doctorReport(); as doc) {
+                <a
+                  zBtn="ghost"
+                  size="sm"
+                  routerLink="/providers"
+                  [title]="'System-Doctor: ' + doc.summary.pass + ' OK, ' + doc.summary.warn + ' Warnungen, ' + doc.summary.fail + ' Fehler'"
+                >
+                  <z-badge [status]="doctorPillStatus()" [dot]="true">
+                    {{ doctorPillLabel() }}
+                  </z-badge>
+                </a>
+              }
+            </div>
+          } @else {
+            <div class="cp-secondary-stack">
             <z-disclosure
               title="Qualitäts-Check (Tests &amp; Builds über alle Repos)"
               [summary]="qualityDisclosureSummary()"
@@ -2032,10 +2043,12 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
 
                     <z-field
                       label="Blueprint-JSON (Datei laden oder direkt einfügen)"
+                      for="cp-blueprint-json"
                       hint="Vor dem Anwenden kannst du jederzeit einen risikofreien Trockenlauf starten."
                     >
                       <textarea
                         zInput
+                        id="cp-blueprint-json"
                         rows="5"
                         class="mono-sm"
                         placeholder='{"schemaVersion": "zenit-ops-blueprint/v1", ...}'
@@ -2173,6 +2186,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
               </div>
             </z-disclosure>
           </div>
+          }
         </z-panel>
       }
     </div>
@@ -2222,6 +2236,8 @@ export class CockpitComponent {
   readonly auditError = signal<string>('');
   readonly qualityError = signal<string>('');
   readonly expandedQualityChecks = signal<Record<string, boolean>>({});
+  readonly showAgentBrief = signal<boolean>(false);
+  readonly showDiagnostics = signal<boolean>(false);
   readonly qualityDisclosureOpen = signal<boolean>(false);
   readonly blueprintDisclosureOpen = signal<boolean>(false);
   readonly cliDisclosureOpen = signal<boolean>(false);
@@ -2370,6 +2386,50 @@ export class CockpitComponent {
     if (!qr) return 'Tests & Builds je Repository auf Knopfdruck ausführen';
     const statusLabel = qr.passed ? 'Bestanden' : 'Fehlgeschlagen';
     return `${statusLabel} · ${qr.passedChecks}/${qr.totalChecks} Checks (${this.formatDurationSec(qr.durationSec)})`;
+  });
+
+  readonly agentBriefSummary = computed<string>(() => {
+    const brief = this.agentBrief();
+    if (!brief) {
+      if (this.loadingBrief()) return 'Live Agent Brief wird geladen…';
+      return 'Noch kein Code-Graph-Brief — zum Anzeigen oder Bauen aufklappen.';
+    }
+    return `${this.formatNumber(brief.totalFiles)} Dateien · ${this.formatNumber(brief.totalNodes)} Knoten · ${brief.cycleCount} Zyklen · API-Coverage ${brief.contractCoverage}\u00a0%`;
+  });
+
+  readonly diagnosticsBadgeStatus = computed<ZBadgeStatus>(() => {
+    const qr = this.qualityReport();
+    if (qr) {
+      return qr.passed ? 'success' : 'danger';
+    }
+    const doc = this.doctorReport();
+    if (doc) {
+      return this.doctorPillStatus();
+    }
+    return 'neutral';
+  });
+
+  readonly diagnosticsHeaderSummary = computed<string>(() => {
+    const qr = this.qualityReport();
+    const docIssues = this.doctorIssueCount();
+    if (qr) {
+      const hintSuffix = docIssues > 0 ? ` · ${docIssues} Hinweise` : '';
+      return `Diagnose: ${qr.passedChecks}/${qr.totalChecks} OK${hintSuffix}`;
+    }
+    const doc = this.doctorReport();
+    if (doc) {
+      const total = (doc.summary?.pass ?? 0) + (doc.summary?.warn ?? 0) + (doc.summary?.fail ?? 0);
+      return `Diagnose: ${doc.summary?.pass ?? 0}/${total} OK · ${docIssues} Hinweise`;
+    }
+    return 'Diagnose: Bereit';
+  });
+
+  readonly diagnosticsCollapsedSummary = computed<string>(() => {
+    const qr = this.qualityReport();
+    if (qr) {
+      return `${this.qualityDisclosureSummary()} · Team-Blueprint & CLI-Werkzeuge`;
+    }
+    return 'Qualitäts-Checks, Team-Blueprint (Export/Import) & CLI-Werkzeuge eingeklappt.';
   });
 
   readonly needsSteuererHubHint = computed<boolean>(() => {
@@ -2673,6 +2733,8 @@ export class CockpitComponent {
     this.lastOptimizeResult.set(null);
     this.lastHandoff.set(null);
     this.expandedQualityChecks.set({});
+    this.showAgentBrief.set(false);
+    this.showDiagnostics.set(false);
     this.qualityDisclosureOpen.set(false);
     this.exportedBundle.set(null);
     this.exportedBlueprintJson.set('');
@@ -2732,7 +2794,7 @@ export class CockpitComponent {
       const usedIds = new Set<string>();
       const makeId = (entry: DirEntry): string => {
         const role = (entry.suggestedRole ?? 'service').toLowerCase();
-        if (role === 'daemon' && !usedIds.has('daemon') && (entry.name.toLowerCase() === 'zenitd' || entry.name.toLowerCase().includes('daemon'))) {
+        if (role === 'daemon' && !usedIds.has('daemon') && entry.name.toLowerCase().includes('daemon')) {
           usedIds.add('daemon');
           return 'daemon';
         }
@@ -2755,7 +2817,7 @@ export class CockpitComponent {
       const layers: LayerConfig[] = [
         {
           id: 'steuerer',
-          name: 'Zenit Steuerer (Hub)',
+          name: 'Hub Orchestrator',
           role: 'orchestrator',
           agentProfile: 'architect',
           access: 'read-only',
@@ -3017,20 +3079,15 @@ export class CockpitComponent {
     }
   }
 
-  private applyQualityReport(report: QualityReport | null): void {
+  private applyQualityReport(report: QualityReport | null, autoExpand = false): void {
     this.qualityReport.set(report);
     if (!report) {
       this.expandedQualityChecks.set({});
       return;
     }
-    const nextOpen: Record<string, boolean> = {};
-    for (const check of report.checks ?? []) {
-      if (!check.passed) {
-        nextOpen[check.id] = true;
-      }
-    }
-    this.expandedQualityChecks.set(nextOpen);
-    if (!report.passed) {
+    this.expandedQualityChecks.set({});
+    if (autoExpand) {
+      this.showDiagnostics.set(true);
       this.qualityDisclosureOpen.set(true);
     }
   }
@@ -3039,12 +3096,13 @@ export class CockpitComponent {
     const ws = this.state.selectedWorkspace();
     if (!ws || this.runningQuality()) return;
 
+    this.showDiagnostics.set(true);
     this.qualityDisclosureOpen.set(true);
     this.runningQuality.set(true);
     this.qualityError.set('');
     try {
       const res = await this.api.runQualityChecks(ws.id);
-      this.applyQualityReport(res.report);
+      this.applyQualityReport(res.report, true);
       if (res.report.passed) {
         this.toast.success(
           `Alle ${res.report.passedChecks}/${res.report.totalChecks} Checks bestanden (${this.formatDurationSec(res.report.durationSec)}).`,

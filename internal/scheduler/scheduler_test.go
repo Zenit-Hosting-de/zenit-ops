@@ -1181,3 +1181,195 @@ func TestKindPipelineAndKindScriptExecutors(t *testing.T) {
 		t.Fatalf("KindPipeline unexpected result: summary=%q err=%v ticket=%q", pipeSum, err, capturedTicket)
 	}
 }
+
+func TestCancelRunning(t *testing.T) {
+	started := make(chan struct{}, 2)
+	var attempts atomic.Int32
+
+	eng, err := NewEngine(t.TempDir(), nil, func(ctx context.Context, task Task) (string, error) {
+		attempts.Add(1)
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return "aborted", ctx.Err()
+	})
+	if err != nil {
+		t.Fatalf("NewEngine failed: %v", err)
+	}
+	eng.retryBackoff = time.Millisecond
+
+	if cap(eng.sem) != 8 {
+		t.Fatalf("expected scheduler semaphore capacity 8, got %d", cap(eng.sem))
+	}
+
+	// Non-running and empty IDs return false.
+	if eng.CancelRunning("ws-1", "") {
+		t.Fatalf("expected CancelRunning false for empty taskID")
+	}
+	if eng.CancelRunning("ws-1", "sched-nonexistent") {
+		t.Fatalf("expected CancelRunning false for unknown taskID")
+	}
+
+	task, err := eng.Create("ws-cancel", Task{
+		Name:            "Stuck Automation",
+		Kind:            KindRepoAudit,
+		IntervalMinutes: 60,
+		MaxRetries:      2,
+		Enabled:         true,
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+
+	// Not running yet -> false.
+	if eng.CancelRunning("ws-cancel", task.ID) {
+		t.Fatalf("expected CancelRunning false before task starts")
+	}
+
+	// RunNow in background, then cancel via CancelRunning.
+	type runRes struct {
+		task Task
+		err  error
+	}
+	done := make(chan runRes, 1)
+	go func() {
+		resTask, runErr := eng.RunNow(context.Background(), "ws-cancel", task.ID)
+		done <- runRes{task: resTask, err: runErr}
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for task to start")
+	}
+
+	// Wrong workspace must not cancel the task.
+	if eng.CancelRunning("ws-other", task.ID) {
+		t.Fatalf("expected CancelRunning false for mismatched workspaceID")
+	}
+	// Matching workspace cancels cleanly.
+	if !eng.CancelRunning("ws-cancel", task.ID) {
+		t.Fatalf("expected CancelRunning true for running task")
+	}
+	// Second cancel returns false.
+	if eng.CancelRunning("ws-cancel", task.ID) {
+		t.Fatalf("expected second CancelRunning call to return false")
+	}
+
+	select {
+	case res := <-done:
+		if !errors.Is(res.err, context.Canceled) {
+			t.Fatalf("expected context.Canceled error, got %v", res.err)
+		}
+		if res.task.LastStatus != StatusError {
+			t.Fatalf("expected LastStatus=%q after cancel, got %q", StatusError, res.task.LastStatus)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for canceled task to exit")
+	}
+
+	// Canceled task must NOT retry despite MaxRetries=2.
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("expected canceled task not to retry (attempts=1), got %d", got)
+	}
+
+	// Also verify canceling a Tick-dispatched task leaves parent context intact.
+	parentCtx, parentCancel := context.WithCancel(context.Background())
+	defer parentCancel()
+
+	past := time.Now().UTC().Add(-time.Minute)
+	eng.mu.Lock()
+	eng.tasks[0].NextRunAt = &past
+	eng.mu.Unlock()
+
+	if n := eng.Tick(parentCtx, time.Now().UTC()); n != 1 {
+		t.Fatalf("expected Tick to dispatch 1 task, got %d", n)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Tick task to start")
+	}
+	if !eng.CancelRunning("ws-cancel", task.ID) {
+		t.Fatalf("expected CancelRunning true for Tick-dispatched task")
+	}
+	eng.WaitIdle()
+	if parentCtx.Err() != nil {
+		t.Fatalf("expected parent daemon context to remain active, got %v", parentCtx.Err())
+	}
+}
+
+func TestMaxRetriesClampingAndBackoff(t *testing.T) {
+	var attempts atomic.Int32
+	var failUntil atomic.Int32
+
+	eng, err := NewEngine(t.TempDir(), nil, func(ctx context.Context, task Task) (string, error) {
+		n := attempts.Add(1)
+		if n <= failUntil.Load() {
+			return fmt.Sprintf("transient error on attempt %d", n), fmt.Errorf("boom-%d", n)
+		}
+		return fmt.Sprintf("succeeded on attempt %d", n), nil
+	})
+	if err != nil {
+		t.Fatalf("NewEngine failed: %v", err)
+	}
+	eng.retryBackoff = time.Millisecond
+
+	// Clamping checks on Create and Update.
+	tLow, err := eng.Create("ws-retry", Task{Name: "Low", Kind: KindRepoAudit, MaxRetries: -5, Enabled: true})
+	if err != nil || tLow.MaxRetries != 0 {
+		t.Fatalf("expected MaxRetries clamped to 0, got %d (err=%v)", tLow.MaxRetries, err)
+	}
+	tHigh, err := eng.Create("ws-retry", Task{Name: "High", Kind: KindRepoAudit, MaxRetries: 99, Enabled: true})
+	if err != nil || tHigh.MaxRetries != 2 {
+		t.Fatalf("expected MaxRetries clamped to 2, got %d (err=%v)", tHigh.MaxRetries, err)
+	}
+	tUpd, err := eng.Update("ws-retry", tLow.ID, TaskPatch{MaxRetries: intPtr(1)})
+	if err != nil || tUpd.MaxRetries != 1 {
+		t.Fatalf("expected updated MaxRetries=1, got %d (err=%v)", tUpd.MaxRetries, err)
+	}
+
+	// Case 1: MaxRetries=2, fails twice, succeeds on 3rd attempt.
+	attempts.Store(0)
+	failUntil.Store(2)
+	ran, err := eng.RunNow(context.Background(), "ws-retry", tHigh.ID)
+	if err != nil {
+		t.Fatalf("expected task to succeed on 3rd attempt, got err=%v", err)
+	}
+	if attempts.Load() != 3 {
+		t.Fatalf("expected 3 attempts, got %d", attempts.Load())
+	}
+	if ran.LastStatus != StatusOK || ran.RunCount != 1 || !strings.Contains(ran.LastSummary, "succeeded on attempt 3") {
+		t.Fatalf("unexpected task result after retry recovery: %+v", ran)
+	}
+
+	// Case 2: MaxRetries=1, always fails -> 2 attempts total, StatusError.
+	attempts.Store(0)
+	failUntil.Store(10)
+	ranFail, err := eng.RunNow(context.Background(), "ws-retry", tUpd.ID)
+	if err == nil {
+		t.Fatalf("expected error after exhausting retries")
+	}
+	if attempts.Load() != 2 {
+		t.Fatalf("expected 2 attempts (1 initial + 1 retry), got %d", attempts.Load())
+	}
+	if ranFail.LastStatus != StatusError || ranFail.RunCount != 1 {
+		t.Fatalf("unexpected task state after exhausted retries: %+v", ranFail)
+	}
+
+	// Case 3: MaxRetries=0 -> single attempt only.
+	tZero, err := eng.Create("ws-retry", Task{Name: "Zero", Kind: KindRepoAudit, MaxRetries: 0, Enabled: true})
+	if err != nil {
+		t.Fatalf("Create Zero failed: %v", err)
+	}
+	attempts.Store(0)
+	failUntil.Store(10)
+	if _, err := eng.RunNow(context.Background(), "ws-retry", tZero.ID); err == nil {
+		t.Fatalf("expected error for MaxRetries=0")
+	}
+	if attempts.Load() != 1 {
+		t.Fatalf("expected exactly 1 attempt for MaxRetries=0, got %d", attempts.Load())
+	}
+}

@@ -98,12 +98,12 @@ func NormalizePolicy(p PolicyConfig) PolicyConfig {
 func BuiltinRulePresets() []RuleItem {
 	return []RuleItem{
 		{
-			ID:          "preset-zenit-ui",
-			Title:       "Zenit-UI Design-Regeln (nur Tokens)",
+			ID:          "preset-design-system-tokens",
+			Title:       "Design-System (nur CSS-Tokens)",
 			Category:    "architecture",
 			Severity:    "must",
 			Enabled:     true,
-			Instruction: "Nutze im Frontend ausschließlich @zenit-hosting/zenit-ui Komponenten und CSS-Tokens (var(--...)). Keine Hex-Literale, kein @angular/material, keine Gradients, kein backdrop-filter und kein !important.",
+			Instruction: "Nutze im Frontend ausschließlich die definierten Design-System-Komponenten und CSS-Tokens (var(--...)) statt fester Hex-Literale oder `!important`.",
 		},
 		{
 			ID:          "preset-go-race",

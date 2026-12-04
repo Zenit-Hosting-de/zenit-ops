@@ -19,7 +19,7 @@ func setupFullstackTestWorkspace(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 
-	// Frontend: Angular + @zenit-hosting/zenit-ui
+	// Frontend: Angular + @acme/ui-kit
 	frontendDir := filepath.Join(root, "frontend")
 	if err := os.MkdirAll(filepath.Join(frontendDir, "src"), 0o755); err != nil {
 		t.Fatalf("mkdir frontend: %v", err)
@@ -33,7 +33,7 @@ func setupFullstackTestWorkspace(t *testing.T) string {
   },
   "dependencies": {
     "@angular/core": "^22.0.0",
-    "@zenit-hosting/zenit-ui": "^1.4.0"
+    "@acme/ui-kit": "^1.4.0"
   },
   "devDependencies": {
     "typescript": "^5.8.0"
@@ -141,8 +141,8 @@ func TestCatalog(t *testing.T) {
 	wsDir := t.TempDir()
 	resp := Catalog(wsDir, "/custom/bin/zenit-ops")
 
-	if len(resp.Stacks) < 10 {
-		t.Fatalf("expected at least 10 stack presets, got %d", len(resp.Stacks))
+	if len(resp.Stacks) < 9 {
+		t.Fatalf("expected at least 9 stack presets, got %d", len(resp.Stacks))
 	}
 	if len(resp.MCPServers) != 12 {
 		t.Fatalf("expected 12 curated MCP servers, got %d", len(resp.MCPServers))
@@ -188,7 +188,7 @@ func TestAnalyze(t *testing.T) {
 	if strings.TrimSpace(res.ClaudeProtectedMsg) == "" || !strings.Contains(res.ClaudeProtectedMsg, ".agent/") {
 		t.Fatalf("unexpected ClaudeProtectedMsg: %q", res.ClaudeProtectedMsg)
 	}
-	if len(res.StackPresets) < 10 {
+	if len(res.StackPresets) < 9 {
 		t.Fatalf("expected StackPresets populated, got %d", len(res.StackPresets))
 	}
 	if len(res.RecommendedMCPs) != 12 || res.RecommendedMCPs[0].ID != "zenit-ops" {
@@ -286,7 +286,7 @@ func TestSeedProjectMemory_IdempotentAndSyncsMarkdown(t *testing.T) {
 		ProjectType:   "Angular 22 + Go Backend",
 		Summary:       "Fullstack Workspace mit Angular und Go.",
 		Languages:     []string{"TypeScript", "Go"},
-		Frameworks:    []string{"Angular", "@zenit-hosting/zenit-ui", "Gin"},
+		Frameworks:    []string{"Angular", "@acme/ui-kit", "Gin"},
 		Databases:     []string{"PostgreSQL"},
 		DevOps:        []string{"Docker"},
 		HasFrontend:   true,
@@ -548,17 +548,17 @@ func TestApply_RealRun_FullStack_Graph_Memory_Policy_And_Idempotency(t *testing.
 	if err != nil {
 		t.Fatalf("GetPolicy: %v", err)
 	}
-	var hasZenitUIRule, hasGoRule bool
+	var hasAngularRule, hasGoRule bool
 	for _, r := range pol.CustomRules {
-		if r.ID == "preset-zenit-ui" {
-			hasZenitUIRule = true
+		if r.ID == "stack-angular-modern" {
+			hasAngularRule = true
 		}
 		if r.ID == "preset-go-race" {
 			hasGoRule = true
 		}
 	}
-	if !hasZenitUIRule || !hasGoRule {
-		t.Fatalf("expected preset-zenit-ui & preset-go-race rules applied, got %+v", pol.CustomRules)
+	if !hasAngularRule || !hasGoRule {
+		t.Fatalf("expected stack-angular-modern & preset-go-race rules applied, got %+v", pol.CustomRules)
 	}
 
 	assertProtectedClaudeIntact(t, claudeSettingsPath, claudeSettingsContent, claudeMDPath, claudeMDContent)
@@ -672,7 +672,7 @@ func TestBuildArchitectPrompt(t *testing.T) {
 		Summary:         "Angular Frontend mit zenit-ui und Go Backend.",
 		UserDescription: "Monorepo für Rechnungsstellung und Kundenportal.",
 		Languages:       []string{"TypeScript", "Go"},
-		Frameworks:      []string{"Angular", "@zenit-hosting/zenit-ui", "Gin"},
+		Frameworks:      []string{"Angular", "@acme/ui-kit", "Gin"},
 		Databases:       []string{"PostgreSQL"},
 		DevOps:          []string{"Docker"},
 		HasFrontend:     true,
@@ -720,7 +720,7 @@ func TestBuildArchitectPrompt(t *testing.T) {
 		"Zenit Billing",
 		"Angular 22 + Go Backend",
 		"TypeScript, Go",
-		"Angular, @zenit-hosting/zenit-ui, Gin",
+		"Angular, @acme/ui-kit, Gin",
 		"PostgreSQL",
 		"http://127.0.0.1:4200",
 		"`zenit-ops` (core)",

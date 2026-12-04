@@ -2,6 +2,8 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import {
+  AIReleasePlanRequest,
+  AIReleasePlanResult,
   ChangelogRequest,
   ChangelogResult,
   CreateTagRequest,
@@ -13,6 +15,8 @@ import {
   GitSyncStatus,
   PublishReleaseRequest,
   PublishReleaseResult,
+  ReleasePreflightRequest,
+  ReleasePreflightResult,
   SwitchBranchRequest,
   TagResult,
   UnifiedReleasePlan,
@@ -161,6 +165,30 @@ export class ForgeSyncApiService {
       this.http.post<PublishReleaseResult>(
         `/api/workspaces/${encodeURIComponent(workspaceId)}/forge/releases/publish`,
         req,
+      ),
+    );
+  }
+
+  runReleasePreflight(
+    workspaceId: string,
+    req?: ReleasePreflightRequest,
+  ): Promise<ReleasePreflightResult> {
+    return firstValueFrom(
+      this.http.post<ReleasePreflightResult>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/forge/releases/preflight`,
+        req ?? {},
+      ),
+    );
+  }
+
+  launchAIReleasePlan(
+    workspaceId: string,
+    req?: AIReleasePlanRequest,
+  ): Promise<AIReleasePlanResult> {
+    return firstValueFrom(
+      this.http.post<AIReleasePlanResult>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/forge/releases/ai-plan`,
+        req ?? {},
       ),
     );
   }

@@ -24,7 +24,7 @@ type DirEntry struct {
 }
 
 // DetectedSolutionGroup groups 2+ sibling Git repositories living under the same parent directory
-// (e.g. /home/user/Hosting/{backend,frontend,zenitd,zenit-ui}) for instant 1-Click Multi-Repo setup.
+// (e.g. /path/to/workspace/{backend,frontend,worker,ui-lib}) for instant 1-Click Multi-Repo setup.
 type DetectedSolutionGroup struct {
 	Name              string     `json:"name"`
 	ParentPath        string     `json:"parentPath"`
@@ -371,8 +371,7 @@ func inferRepoRole(name string, techStack []string) string {
 		strings.Contains(n, "design") || strings.Contains(n, "components") {
 		return "ui-lib"
 	}
-	if norm == "zenitd" || strings.HasSuffix(n, "d") && (strings.Contains(n, "zenit") || strings.Contains(n, "node")) ||
-		strings.Contains(n, "daemon") || strings.Contains(n, "wings") || strings.Contains(n, "agent") {
+	if strings.Contains(n, "daemon") || strings.Contains(n, "agent") || strings.Contains(n, "node") {
 		return "daemon"
 	}
 	if strings.Contains(n, "worker") || strings.Contains(n, "queue") || strings.Contains(n, "job") ||

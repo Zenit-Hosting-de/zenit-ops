@@ -1111,7 +1111,10 @@ const IMPACT_DEPTH_OPTIONS: readonly number[] = [1, 2, 3, 4, 5, 6];
                             <button
                               zBtn="ghost"
                               size="sm"
+                              [iconOnly]="true"
                               type="button"
+                              title="Prüf-Befehl kopieren"
+                              aria-label="Prüf-Befehl kopieren"
                               (click)="copyText(cmd, 'Befehl')"
                             >
                               <z-icon name="content_copy" size="sm" />

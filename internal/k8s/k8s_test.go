@@ -16,7 +16,7 @@ current-context: prod-eu
 clusters:
   - name: zenit-prod
     cluster:
-      server: https://k8s.zenit-hosting.de:6443
+      server: https://k8s.example.com:6443
 contexts:
   - name: prod-eu
     context:
@@ -36,7 +36,7 @@ contexts:
 	if ov.CurrentContext != "prod-eu" || len(ov.Contexts) != 1 {
 		t.Fatalf("unexpected overview: %+v", ov)
 	}
-	if ov.Contexts[0].Server != "https://k8s.zenit-hosting.de:6443" || !ov.Contexts[0].Current {
+	if ov.Contexts[0].Server != "https://k8s.example.com:6443" || !ov.Contexts[0].Current {
 		t.Fatalf("unexpected context entry: %+v", ov.Contexts[0])
 	}
 }
@@ -423,7 +423,7 @@ func TestDeepK8sOperationsAndValidation(t *testing.T) {
     {
       "kind": "Ingress",
       "metadata": {"name": "zenit-ing", "namespace": "prod"},
-      "spec": {"ingressClassName": "nginx", "rules": [{"host": "api.zenit-hosting.de"}]},
+      "spec": {"ingressClassName": "nginx", "rules": [{"host": "api.example.com"}]},
       "status": {"loadBalancer": {"ingress": [{"ip": "203.0.113.10"}]}}
     }
   ]
@@ -445,7 +445,7 @@ func TestDeepK8sOperationsAndValidation(t *testing.T) {
 	if len(wl.Services) != 1 || wl.Services[0].ClusterIP != "10.96.0.15" {
 		t.Fatalf("unexpected Services: %+v", wl.Services)
 	}
-	if len(wl.Ingresses) != 1 || len(wl.Ingresses[0].Hosts) != 1 || wl.Ingresses[0].Hosts[0] != "api.zenit-hosting.de" {
+	if len(wl.Ingresses) != 1 || len(wl.Ingresses[0].Hosts) != 1 || wl.Ingresses[0].Hosts[0] != "api.example.com" {
 		t.Fatalf("unexpected Ingresses: %+v", wl.Ingresses)
 	}
 

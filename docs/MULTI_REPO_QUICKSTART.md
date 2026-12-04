@@ -1,6 +1,6 @@
-# Multi-Repo Quickstart-Guide: Backend, Frontend, `zenitdaemon` & `zenit-ui` (`v1.9.0`)
+# Multi-Repo Quickstart-Guide: Backend, Frontend, Daemon/Worker & UI-Library (`v1.9.0`)
 
-Diese Schritt-für-Schritt-Anleitung zeigt dir mit echten Screenshots aus **Zenit Ops `v1.9.0`**, wie du ein zusammenhängendes 4-Repository-Projekt (**Backend**, **Frontend**, **`zenitdaemon`** und **`zenit-ui`**) nach dem generischen **`.agent/`-Standard** einrichtest, Altlasten (`.agents/` / `.claude/`) automatisch migrierst und deinen ersten Auftrag startest.
+Diese Schritt-für-Schritt-Anleitung zeigt dir mit echten Screenshots aus **Zenit Ops `v1.9.0`**, wie du ein zusammenhängendes 4-Repository-Projekt (**Backend**, **Frontend**, **`daemon`** und **`ui-lib`**) nach dem generischen **`.agent/`-Standard** einrichtest, Altlasten (`.agents/` / `.claude/`) automatisch migrierst und deinen ersten Auftrag startest.
 
 ---
 
@@ -8,14 +8,14 @@ Diese Schritt-für-Schritt-Anleitung zeigt dir mit echten Screenshots aus **Zeni
 
 ```mermaid
 flowchart LR
-    BE["zenit-backend (Backend / API)"] -->|API-Diff: parallel| FE["zenit-frontend (Web-App)"]
-    BE -->|API-Diff: parallel| DM["zenitdaemon (Node-Agent)"]
-    FE -.->|Freigabe-Workflow| UI["zenit-ui (UI-Library)"]
+    BE["backend (Backend / API)"] -->|API-Diff: parallel| FE["frontend (Web-App)"]
+    BE -->|API-Diff: parallel| DM["daemon (Worker / Agent)"]
+    FE -.->|Freigabe-Workflow| UI["ui-lib (UI-Library)"]
 ```
 
 - **Isolierte `git worktrees`:** Jeder Agent arbeitet in einem eigenen Worktree unter `~/.zenit-ops/worktrees/` — dein lokaler Editor bleibt jederzeit sauber.
-- **Smart-Trigger:** Ändert das Backend nur interne Logik ohne API-Änderung, werden Frontend und `zenitdaemon` automatisch übersprungen (spart Tokens).
-- **Freigabe-Gate für `zenit-ui`:** Nur das Frontend darf neue Shared-Komponenten anfordern; der `zenit-ui`-Agent startet erst nach deiner 1-Klick-Freigabe.
+- **Smart-Trigger:** Ändert das Backend nur interne Logik ohne API-Änderung, werden Frontend und `daemon` automatisch übersprungen (spart Tokens).
+- **Freigabe-Gate für `ui-lib`:** Nur das Frontend darf neue Shared-Komponenten anfordern; der `ui-lib`-Agent startet erst nach deiner 1-Klick-Freigabe.
 - **Herstellerneutraler `.agent/`-Standard:** Alle Regeln, Subagents, MCP-Server, Memory- und Handoff-Dateien liegen einheitlich unter **`.agent/`** und **`.agentignore`**. Sensible Dateien (`.env`, `.git/`, `.access_token`, private Keys) sind über `IsProtectedPath` geschützt.
 
 ---
@@ -46,10 +46,10 @@ zenit-ops --port 3333
 
 | Repository | Rolle im Wizard | Aufgabe in der Orchestrierung |
 | :--- | :--- | :--- |
-| `zenit-backend` | **`Backend (API / Control Plane)`** | Führt API-, Datenmodell- und Business-Logik-Änderungen aus; triggert Downstream-Repos |
-| `zenit-frontend` | **`Frontend (Web-App)`** | Reagiert **parallel** auf Backend-API-Diffs; darf `zenit-ui`-Komponenten anfordern |
-| `zenitdaemon` | **`Daemon (Node-Agent)`** | Reagiert **parallel** auf Backend-API-/Protokoll-Änderungen |
-| `zenit-ui` | **`UI-Library (zenit-ui, Freigabe)`** | Isolierte Shared-Library — wird nur nach expliziter Freigabe bearbeitet |
+| `backend` | **`Backend (API / Control Plane)`** | Führt API-, Datenmodell- und Business-Logik-Änderungen aus; triggert Downstream-Repos |
+| `frontend` | **`Frontend (Web-App)`** | Reagiert **parallel** auf Backend-API-Diffs; darf `ui-lib`-Komponenten anfordern |
+| `daemon` | **`Daemon (Worker / Node-Agent)`** | Reagiert **parallel** auf Backend-API-/Protokoll-Änderungen |
+| `ui-lib` | **`UI-Library (Shared UI, Freigabe)`** | Isolierte Shared-Library — wird nur nach expliziter Freigabe bearbeitet |
 
 ![Schritt 1: Multi-Repo Auswahl im Setup-Wizard](./images/quickstart/01-setup-wizard-repos.png)
 
@@ -61,10 +61,10 @@ zenit-ops --port 3333
 
 In **Schritt 2** verdrahtet Zenit Ops automatisch den vollständigen Abhängigkeits-Graphen für alle 4 Repositories:
 
-- **`zenit-backend`** → *Triggert parallel bei API-Änderung:* `zenit-frontend`, `zenitdaemon`
-- **`zenit-frontend`** → *Darf anfordern:* `zenit-ui`, `zenit-backend`
-- **`zenit-ui`** → *Freigabe nötig* (isolierte Shared-Ebene)
-- **`zenitdaemon`** → *Darf anfordern:* `zenit-backend`
+- **`backend`** → *Triggert parallel bei API-Änderung:* `frontend`, `daemon`
+- **`frontend`** → *Darf anfordern:* `ui-lib`, `backend`
+- **`ui-lib`** → *Freigabe nötig* (isolierte Shared-Ebene)
+- **`daemon`** → *Darf anfordern:* `backend`
 
 ![Schritt 2: Automatisch verdrahteter Abhängigkeits-Graph und Schutz-Check](./images/quickstart/02-setup-wizard-architecture.png)
 
@@ -85,20 +85,20 @@ Klicke anschließend auf **Projekt anlegen & einrichten**.
 1. **Automatische Migration auf `.agent/`:** Falls ein Repo noch ein älteres `.agents/`-Verzeichnis, `.agentsignore` oder `.claude/`/`CLAUDE.md` enthält, zeigt das obere Panel automatisch **`Migration verfügbar`** an.
    - Klicke auf **Dry-Run prüfen**, um alle geplanten Verschiebungen und Imports vorab zu prüfen (ohne Dateien zu ändern).
    - Klicke auf **Jetzt auf `.agent/` migrieren**, um alle 4 Ebenen sauber und nicht-destruktiv auf **`.agent/`** umzustellen.
-2. **Stack-Erkennung & 49 MCP-Tools:** Zenit Ops erkennt den Multi-Repo-Stack (z. B. `Angular 21 + Go Backend (Multi-Repo)` inkl. `@zenit-hosting/zenit-ui`) und schreibt passende Regeln, Subagents sowie `.agent/mcp.json` (inkl. `zenit-ops` mit **49 Live-Tools**).
+2. **Stack-Erkennung & 49 MCP-Tools:** Zenit Ops erkennt den Multi-Repo-Stack (z. B. `Angular + Go Backend (Multi-Repo)` inkl. Shared UI-Library) und schreibt passende Regeln, Subagents sowie `.agent/mcp.json` (inkl. `zenit-ops` mit **49 Live-Tools**).
 3. Klicke auf **Sofort einrichten** (deterministisch, ohne Token-Verbrauch) oder **KI-Architekt starten (Autonom)** für maßgeschneiderte Detail-Regeln.
 
 ![Schritt 3: Generischer .agent/-Standard, Dry-Run-Migration und Stack-Erkennung](./images/quickstart/03-env-setup-agent-migration.png)
 
 Alternativ direkt über die CLI für alle 4 Repos:
 ```bash
-zenit-ops migrate-agent /pfad/zu/zenit-backend
-zenit-ops migrate-agent /pfad/zu/zenit-frontend
-zenit-ops migrate-agent /pfad/zu/zenitdaemon
-zenit-ops migrate-agent /pfad/zu/zenit-ui
+zenit-ops migrate-agent ~/projects/backend
+zenit-ops migrate-agent ~/projects/frontend
+zenit-ops migrate-agent ~/projects/daemon
+zenit-ops migrate-agent ~/projects/ui-lib
 
 # MCP-Server & 49 Tools live testen
-zenit-ops mcp-probe /pfad/zu/zenit-backend
+zenit-ops mcp-probe ~/projects/backend
 ```
 
 ---
@@ -108,7 +108,7 @@ zenit-ops mcp-probe /pfad/zu/zenit-backend
 Öffne **`/graph`** (*Graph, Setup & Handoff*):
 
 - Der **Live-Watcher** überwacht automatisch alle 4 Repos im Hintergrund, baut inkrementell im Millisekunden-Bereich neu und erzeugt automatisch das kompakte Onboarding-Briefing `.zenit-graph/agent-brief.md`.
-- Klicke auf **Federated Multi-Repo (4)**, um die kombinierte Architektur über Backend, Frontend, `zenitdaemon` und `zenit-ui` hinweg zu analysieren.
+- Klicke auf **Federated Multi-Repo (4)**, um die kombinierte Architektur über `backend`, `frontend`, `daemon` und `ui-lib` hinweg zu analysieren.
 - Im Tab **GQL, Contracts & Planer** kannst du vor dem ersten Auftrag sofort prüfen, ob alle Frontend-API-Aufrufe zu deinen Backend-Routen passen (**API-Contract-Drift-Radar**).
 
 ![Schritt 4: Code Knowledge Graph Hub mit Live-Watcher und Federated Multi-Repo](./images/quickstart/04-code-graph-hub.png)
@@ -121,12 +121,12 @@ Für den Start haben sich **zwei aufeinanderfolgende Aufträge** bewährt:
 
 ### 5A. Initialer Onboarding-Auftrag (Bestandsaufnahme ohne Code-Edits) — `/mission-control`
 
-Öffne **`/mission-control`**, wähle als Ziel **Gesamt-Projekt (`Zenit-Hosting`)** und starte als erste Runde eine saubere Bestandsaufnahme, damit `CONTRACTS.md`, `HANDOFF.md` und `.agent/memory.md` mit echtem Projekt-Wissen gefüllt werden:
+Öffne **`/mission-control`**, wähle als Ziel **Gesamt-Projekt (`My-Platform`)** und starte als erste Runde eine saubere Bestandsaufnahme, damit `CONTRACTS.md`, `HANDOFF.md` und `.agent/memory.md` mit echtem Projekt-Wissen gefüllt werden:
 
 ```text
-Führe eine vollständige Erstaufnahme dieses Multi-Repo-Projekts (zenit-backend, zenit-frontend, zenitdaemon, zenit-ui) durch:
+Führe eine vollständige Erstaufnahme dieses Multi-Repo-Projekts (backend, frontend, daemon, ui-lib) durch:
 1. Nutze zuerst die MCP-Tools `zenit_graph_brief`, `zenit_graph_contracts` und `zenit_graph_health`.
-2. Dokumentiere die aktuellen API-Verträge zwischen Backend, Frontend und zenitdaemon sowie die wichtigsten zenit-ui-Komponenten-Grenzen in CONTRACTS.md.
+2. Dokumentiere die aktuellen API-Verträge zwischen Backend, Frontend und Daemon sowie die wichtigsten ui-lib-Komponenten-Grenzen in CONTRACTS.md.
 3. Prüfe den Build- und Test-Status je Repo und liste offene Architektur-Risiken, fehlende Tests oder API-Contract-Abweichungen priorisiert auf.
 4. Nimm noch KEINE produktiven Code-Änderungen vor — schreibe die Ergebnisse strukturiert in HANDOFF.md und melde eine kompakte Übersicht zurück.
 ```
@@ -141,22 +141,22 @@ Klicke auf **Runde starten** — der Master-Orchestrator arbeitet den Auftrag ab
 
 Sobald deine Verträge stehen, startest du echte Multi-Repo-Features unter **`/pipelines`** (*Pipelines & Ebenen*):
 
-1. Wähle als **Start-Ebene** `zenit-backend (backend)`.
+1. Wähle als **Start-Ebene** `backend`.
 2. Achte darauf, dass **Isolierte `git worktrees` (Editor bleibt sauber)** aktiviert ist.
 3. Trage dein Feature-Ticket ein — Beispiel:
 
 ```text
-Implementiere GET /api/nodes/{id}/metrics inkl. Unit-Tests im Backend, Host-Metrik-Übermittlung im zenitdaemon und Node-Dashboard-Anzeige im Frontend mit @zenit-hosting/zenit-ui.
-Falls eine neue generische Komponente benötigt wird, fordere sie über den zenit-ui-Freigabe-Workflow an statt Inline-Workarounds zu bauen.
+Implementiere GET /api/nodes/{id}/metrics inkl. Unit-Tests im Backend, Host-Metrik-Übermittlung im daemon und Node-Dashboard-Anzeige im Frontend mit der Shared UI-Library (ui-lib).
+Falls eine neue generische Komponente benötigt wird, fordere sie über den ui-lib-Freigabe-Workflow an statt Inline-Workarounds zu bauen.
 Nutze vor den Edits `zenit_graph_plan` und `zenit_graph_context_pack` und verifiziere alle Builds & Tests.
 ```
 
 4. Klicke auf **Pipeline starten**:
-   - **`zenit-backend`** implementiert den Endpunkt + Unit-Tests im eigenen Worktree.
-   - Nach erfolgreichem Backend-Abschluss starten **`zenit-frontend`** und **`zenitdaemon` automatisch parallel** mit dem kompakten API-Diff.
-   - Fordert das Frontend eine Erweiterung in **`zenit-ui`** an, pausiert der Schritt sauber bis zu deiner **1-Klick-Freigabe**.
+   - **`backend`** implementiert den Endpunkt + Unit-Tests im eigenen Worktree.
+   - Nach erfolgreichem Backend-Abschluss starten **`frontend`** und **`daemon` automatisch parallel** mit dem kompakten API-Diff.
+   - Fordert das Frontend eine Erweiterung in **`ui-lib`** an, pausiert der Schritt sauber bis zu deiner **1-Klick-Freigabe**.
 
-![Schritt 5B: Multi-Layer-Pipeline über Backend, Frontend, zenitdaemon und zenit-ui](./images/quickstart/06-pipelines-multi-layer.png)
+![Schritt 5B: Multi-Layer-Pipeline über Backend, Frontend, Daemon und UI-Library](./images/quickstart/06-pipelines-multi-layer.png)
 
 ---
 

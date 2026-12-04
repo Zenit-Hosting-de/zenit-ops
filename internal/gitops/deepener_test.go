@@ -25,7 +25,7 @@ func initTempGitRepo(t *testing.T) string {
 	dir := t.TempDir()
 	mustGit(t, dir, "init", "-b", "main")
 	mustGit(t, dir, "config", "user.name", "GitOps Test")
-	mustGit(t, dir, "config", "user.email", "test@zenit-hosting.de")
+	mustGit(t, dir, "config", "user.email", "test@example.com")
 	mustGit(t, dir, "config", "commit.gpgsign", "false")
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Test Repo\n"), 0o644); err != nil {
 		t.Fatal(err)

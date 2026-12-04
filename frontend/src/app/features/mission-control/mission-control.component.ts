@@ -176,7 +176,7 @@ import {
         </z-alert>
       }
 
-      <div class="ops-grid-2">
+      <div class="mc-layout-grid">
         <!-- Left column: Live Comms Stream + Master Chat -->
         <div class="z-stack">
           <z-panel title="Live-Comms-Stream">
@@ -196,6 +196,7 @@ import {
                 zInput
                 size="sm"
                 data-page-search
+                aria-label="Event-Stream filtern"
                 [ngModel]="searchQuery()"
                 (ngModelChange)="searchQuery.set($event)"
                 placeholder="Stream filtern..."
@@ -587,7 +588,7 @@ import {
                 <div class="z-stack" style="padding-top: var(--space-3);">
                   <textarea
                     zInput
-                    class="ops-editor"
+                    class="ops-editor mc-harness-editor"
                     [ngModel]="handoffContent()"
                     (ngModelChange)="handoffContent.set($event)"
                     (keydown)="onDocEditorKeydown($event, 'HANDOFF.md')"
@@ -606,7 +607,7 @@ import {
                 <div class="z-stack" style="padding-top: var(--space-3);">
                   <textarea
                     zInput
-                    class="ops-editor"
+                    class="ops-editor mc-harness-editor"
                     [ngModel]="contractsContent()"
                     (ngModelChange)="contractsContent.set($event)"
                     (keydown)="onDocEditorKeydown($event, 'CONTRACTS.md')"
@@ -890,6 +891,23 @@ import {
     }
   `,
   styles: `
+    .mc-layout-grid {
+      display: grid;
+      gap: var(--space-5);
+      grid-template-columns: minmax(0, 1fr);
+      align-items: start;
+    }
+
+    @media (min-width: 1280px) {
+      .mc-layout-grid {
+        grid-template-columns: minmax(0, 1.45fr) minmax(380px, 1fr);
+      }
+    }
+
+    .mc-harness-editor {
+      min-height: 260px;
+    }
+
     .mc-field--dimmed {
       opacity: 0.55;
     }

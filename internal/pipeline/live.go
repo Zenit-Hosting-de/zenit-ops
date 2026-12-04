@@ -29,6 +29,9 @@ func appendLayerOutputTailLocked(rt *runRuntime, layerID, msg string) {
 		rt.outputTail = make(map[string][]string)
 	}
 	trimmed = truncateRunes(trimmed, 320, "…")
+	if existing := rt.outputTail[layerID]; len(existing) > 0 && existing[len(existing)-1] == trimmed {
+		return
+	}
 	tail := append(rt.outputTail[layerID], trimmed)
 	if len(tail) > maxLiveOutputTailLines {
 		tail = tail[len(tail)-maxLiveOutputTailLines:]
@@ -130,11 +133,22 @@ func (e *Engine) GetLiveSnapshot(workspaceID, runID string) (*PipelineLiveSnapsh
 
 	now := time.Now().UTC()
 	cs := SummarizeRunModels(rt.run)
+	runCostUSD := rt.runCostUSD
+	if runCostUSD <= 0 {
+		runCostUSD = rt.run.RunCostUSD
+	}
+	if runCostUSD <= 0 {
+		for _, le := range rt.run.Layers {
+			if le != nil && le.CostUSD > 0 {
+				runCostUSD += le.CostUSD
+			}
+		}
+	}
 	snap := &PipelineLiveSnapshot{
 		RunID:        rt.run.ID,
 		WorkspaceID:  rt.run.WorkspaceID,
 		Status:       rt.run.Status,
-		RunCostUSD:   rt.runCostUSD,
+		RunCostUSD:   runCostUSD,
 		TotalTokens:  computeRunTotalTokensLocked(rt.run),
 		DurationSec:  computeRunDurationSec(rt.run, now),
 		CostSummary:  &cs,
@@ -358,6 +372,7 @@ func (e *Engine) startLayerLiveMonitor(
 		lastCommitSig := ""
 		lastEvCount := -1
 		lastToolCalls := -1
+		lastTotalTokens := int64(-1)
 		lastHeartbeatAt := time.Now().UTC()
 		if execDir != "" {
 			initFiles, initCommits := probeLiveWorktreeGit(execDir)
@@ -427,6 +442,10 @@ func (e *Engine) startLayerLiveMonitor(
 				toolCalls := le.ToolCallCount
 				evCount := le.EventCount
 				runCost := rt.runCostUSD
+				layerCost := le.CostUSD
+				layerTokens := le.TotalTokens
+				totalTokens := computeRunTotalTokensLocked(rt.run)
+				rt.run.TotalTokens = totalTokens
 				lastActMsg := le.LastActivityMsg
 				lastActAt := le.LastActivityAt
 				e.mu.Unlock()
@@ -461,14 +480,18 @@ func (e *Engine) startLayerLiveMonitor(
 							"eventCount":      evCount,
 							"toolCallCount":   toolCalls,
 							"runCostUsd":      runCost,
+							"layerCostUsd":    layerCost,
+							"layerTokens":     layerTokens,
+							"totalTokens":     totalTokens,
 							"lastActivityAt":  lastActAt,
 							"lastActivityMsg": lastActMsg,
 						},
 					})
 					lastEvCount = evCount
 					lastToolCalls = toolCalls
+					lastTotalTokens = totalTokens
 					lastHeartbeatAt = now
-				} else if evCount != lastEvCount || toolCalls != lastToolCalls || now.Sub(lastHeartbeatAt) >= idleHeartbeatInterval {
+				} else if evCount != lastEvCount || toolCalls != lastToolCalls || totalTokens != lastTotalTokens || now.Sub(lastHeartbeatAt) >= idleHeartbeatInterval {
 					e.bus.Publish(bus.Event{
 						WorkspaceID: wsID,
 						Provider:    providerID,
@@ -487,11 +510,15 @@ func (e *Engine) startLayerLiveMonitor(
 							"eventCount":      evCount,
 							"toolCallCount":   toolCalls,
 							"runCostUsd":      runCost,
+							"layerCostUsd":    layerCost,
+							"layerTokens":     layerTokens,
+							"totalTokens":     totalTokens,
 							"lastActivityMsg": lastActMsg,
 						},
 					})
 					lastEvCount = evCount
 					lastToolCalls = toolCalls
+					lastTotalTokens = totalTokens
 					lastHeartbeatAt = now
 				}
 			}

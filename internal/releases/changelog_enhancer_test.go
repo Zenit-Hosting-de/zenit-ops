@@ -119,10 +119,10 @@ func TestBuildCompareURL(t *testing.T) {
 			name:     "github standard",
 			provider: "github",
 			baseURL:  "https://github.com/",
-			fullPath: "/Zenit-Hosting-de/zenit-ops.git/",
+			fullPath: "/acme-org/demo-app.git/",
 			fromTag:  "v0.1.0",
 			toTag:    "v0.2.0",
-			want:     "https://github.com/Zenit-Hosting-de/zenit-ops/compare/v0.1.0...v0.2.0",
+			want:     "https://github.com/acme-org/demo-app/compare/v0.1.0...v0.2.0",
 		},
 		{
 			name:     "github default baseURL",
@@ -219,7 +219,7 @@ func TestBuildEnhancedChangelog(t *testing.T) {
 		"v2.0.0",
 		"github",
 		"https://github.com",
-		"Zenit-Hosting-de/zenit-ops",
+		"acme-org/demo-app",
 		commits,
 	)
 
@@ -239,7 +239,7 @@ func TestBuildEnhancedChangelog(t *testing.T) {
 		t.Fatalf("expected SecurityCount=2, got %d", res.SecurityCount)
 	}
 
-	wantCompare := "https://github.com/Zenit-Hosting-de/zenit-ops/compare/v1.2.0...v2.0.0"
+	wantCompare := "https://github.com/acme-org/demo-app/compare/v1.2.0...v2.0.0"
 	if res.CompareURL != wantCompare {
 		t.Fatalf("CompareURL = %q, want %q", res.CompareURL, wantCompare)
 	}

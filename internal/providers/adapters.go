@@ -50,6 +50,22 @@ func (a *AntigravityAdapter) Discover(ctx context.Context) ProviderStatus {
 	return st
 }
 
+func hasOutputFormatFlag(args []string) bool {
+	return hasCLIFlag(args, "--output-format", "-output-format")
+}
+
+func hasCLIFlag(args []string, names ...string) bool {
+	for _, arg := range args {
+		trimmed := strings.TrimSpace(arg)
+		for _, name := range names {
+			if trimmed == name || strings.HasPrefix(trimmed, name+"=") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (a *AntigravityAdapter) BuildCommand(ctx context.Context, req RunRequest) (*exec.Cmd, error) {
 	useStdin := req.Prompt != "" && (req.PromptViaStdin || len(req.Prompt) > antigravityArgvLimit())
 	var args []string
@@ -61,6 +77,22 @@ func (a *AntigravityAdapter) BuildCommand(ctx context.Context, req RunRequest) (
 			args = append(args, "--prompt="+req.Prompt)
 		} else {
 			args = append(args, "-p", req.Prompt)
+		}
+	}
+	if !hasOutputFormatFlag(req.ExtraArgs) {
+		args = append(args, "--output-format", "stream-json")
+	}
+	// Run headless Antigravity sessions in Turbo / autonomous mode
+	// (`--dangerously-skip-permissions`) unless the caller specifies `--sandbox`
+	// or opts out via `ZENIT_AGY_NO_TURBO=1`.
+	// Do NOT pass `--mode auto` automatically: many accounts emit a stderr warning
+	// ("--mode auto is not available for this account") while
+	// `--dangerously-skip-permissions` already sets permission_mode=always-proceed.
+	noTurbo := strings.EqualFold(strings.TrimSpace(req.Env["ZENIT_AGY_NO_TURBO"]), "1") ||
+		strings.EqualFold(strings.TrimSpace(req.Env["ZENIT_AGY_NO_TURBO"]), "true")
+	if !noTurbo && !hasCLIFlag(req.ExtraArgs, "--sandbox", "-sandbox") {
+		if !hasCLIFlag(req.ExtraArgs, "--dangerously-skip-permissions") {
+			args = append(args, "--dangerously-skip-permissions")
 		}
 	}
 	model := strings.TrimSpace(req.Model)
@@ -97,8 +129,50 @@ func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, onLine fun
 	var anonSteps []UsageHint
 	var lastModel string
 	var lastSessionID string
+	var lastStepStatusSig string
 	sawStepUsage := false
 	sawAggregateUsage := false
+
+	// Coalesce streaming text_delta token fragments into complete newline-delimited lines
+	// so line-oriented consumers (pipeline SUMMARY:, STATUS:, JSON plan parsers) never see
+	// words or JSON keys split across artificial newlines.
+	var deltaBuf strings.Builder
+	var deltaMeta ParsedLine
+	flushDelta := func() {
+		if deltaBuf.Len() == 0 {
+			return
+		}
+		rem := strings.TrimSuffix(deltaBuf.String(), "\r")
+		deltaBuf.Reset()
+		emit := deltaMeta
+		emit.EventType = bus.EventStdout
+		emit.Message = rem
+		emit.Usage = nil
+		onLine(emit)
+	}
+	emitDeltaChunk := func(parsed ParsedLine) {
+		if parsed.Message == "" {
+			return
+		}
+		deltaMeta = parsed
+		deltaBuf.WriteString(parsed.Message)
+		s := deltaBuf.String()
+		for {
+			idx := strings.IndexByte(s, '\n')
+			if idx < 0 {
+				break
+			}
+			lineText := strings.TrimSuffix(s[:idx], "\r")
+			emit := deltaMeta
+			emit.EventType = bus.EventStdout
+			emit.Message = lineText
+			emit.Usage = nil
+			onLine(emit)
+			s = s[idx+1:]
+		}
+		deltaBuf.Reset()
+		deltaBuf.WriteString(s)
+	}
 
 	sumSteps := func() UsageHint {
 		agg := UsageHint{
@@ -138,11 +212,25 @@ func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, onLine fun
 				lastModel = strings.TrimSpace(m)
 			}
 		}
+		isDelta := parsed.EventType == bus.EventStdout && parsed.Data != nil && parsed.Data["delta"] == true
+		isStepStatus := parsed.Data != nil && parsed.Data["stepStatus"] == true
+		if isStepStatus && parsed.Message != "" {
+			sig := fmt.Sprintf("%v|%v|%v|%s", parsed.Data["stepIndex"], parsed.Data["stepType"], parsed.Data["state"], parsed.Message)
+			if sig == lastStepStatusSig {
+				parsed.Message = ""
+			} else {
+				lastStepStatusSig = sig
+			}
+		} else if parsed.Message != "" {
+			lastStepStatusSig = ""
+		}
+
 		if parsed.Usage != nil {
 			if parsed.Usage.Model != "" {
 				lastModel = parsed.Usage.Model
 			}
 			if parsed.Usage.IsAggregate {
+				flushDelta()
 				sawAggregateUsage = true
 				u := *parsed.Usage
 				if u.Model == "" && lastModel != "" {
@@ -159,7 +247,9 @@ func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, onLine fun
 				onLine(parsed)
 				return
 			}
-			// Buffer per-step stream-json usage instead of emitting alongside cumulative result usage.
+			// Buffer per-step stream-json usage instead of emitting alongside cumulative result usage,
+			// while attaching a cumulative liveUsage snapshot in Data so live UI/API consumers can
+			// display running token progress without double-counting in Telemetry Tracker.
 			if parsed.Data != nil && parsed.Data["stepType"] != nil {
 				sawStepUsage = true
 				if rawIdx, hasIdx := parsed.Data["stepIndex"]; hasIdx {
@@ -167,15 +257,39 @@ func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, onLine fun
 				} else {
 					anonSteps = append(anonSteps, *parsed.Usage)
 				}
+				liveAgg := sumSteps()
+				liveTotal := liveAgg.InputTokens + liveAgg.OutputTokens + liveAgg.CacheReadTokens + liveAgg.CacheWriteTokens
+				if liveTotal > 0 || liveAgg.CostUSD > 0 {
+					parsed.Data["liveUsage"] = map[string]any{
+						"inputTokens":      liveAgg.InputTokens,
+						"outputTokens":     liveAgg.OutputTokens,
+						"cacheReadTokens":  liveAgg.CacheReadTokens,
+						"cacheWriteTokens": liveAgg.CacheWriteTokens,
+						"totalTokens":      liveTotal,
+						"costUsd":          liveAgg.CostUSD,
+						"model":            liveAgg.Model,
+					}
+				}
 				parsed.Usage = nil
+				if isDelta {
+					emitDeltaChunk(parsed)
+					return
+				}
+				flushDelta()
 				onLine(parsed)
 				return
 			}
 		}
+		if isDelta {
+			emitDeltaChunk(parsed)
+			return
+		}
+		flushDelta()
 		onLine(parsed)
 	}
 
 	err := runNonInteractive(ctx, a, req, wrappedOnLine)
+	flushDelta()
 
 	if !sawAggregateUsage && sawStepUsage {
 		fallbackUsage := sumSteps()
@@ -265,8 +379,11 @@ func parseAntigravityStreamLine(line string, isStderr bool) ParsedLine {
 			if state != "" {
 				obj["state"] = state
 			}
-			if rawIdx, hasIdx := stepObj["step_index"]; hasIdx {
-				obj["stepIndex"] = int64FromAny(rawIdx)
+			var stepIdx int64
+			rawIdx, hasIdx := stepObj["step_index"]
+			if hasIdx {
+				stepIdx = int64FromAny(rawIdx)
+				obj["stepIndex"] = stepIdx
 			}
 
 			usage := extractUsageFromMap(stepObj, "antigravity-stream-json")
@@ -350,11 +467,52 @@ func parseAntigravityStreamLine(line string, isStderr bool) ParsedLine {
 						Data:      obj,
 					}
 				}
-				// Internal lifecycle steps (e.g. user_input, checkpoint) stay silent in chat text
+				toolInfo, _ := stepObj["tool_info"].(map[string]any)
+				toolName, _ := stepObj["tool_name"].(string)
+				toolName = strings.TrimSpace(toolName)
+				if toolName == "" && toolInfo != nil {
+					if n, ok := toolInfo["name"].(string); ok {
+						toolName = strings.TrimSpace(n)
+					}
+				}
+				cleanStepType := strings.TrimSpace(stepType)
+				// Internal lifecycle steps (user_input, checkpoint) stay silent in chat text
 				// while preserving sessionId and optional per-step usage.
+				if toolName == "" && toolInfo == nil && (cleanStepType == "" || cleanStepType == "user_input" || cleanStepType == "checkpoint") {
+					return ParsedLine{
+						EventType: bus.EventTask,
+						Message:   "",
+						Raw:       line,
+						Usage:     usage,
+						Data:      obj,
+					}
+				}
+				displayName := toolName
+				if displayName == "" {
+					displayName = cleanStepType
+				}
+				msg := formatAntigravityStepStatusMessage(stepIdx, hasIdx, displayName, state, toolInfo)
+				obj["stepStatus"] = true
+				if toolInfo != nil {
+					obj["toolInfo"] = toolInfo
+					if errMsg := extractErrorMessage(toolInfo, ""); errMsg != "" {
+						obj["toolError"] = errMsg
+					}
+				}
+				if toolName != "" || toolInfo != nil || isAntigravityToolStepType(cleanStepType) {
+					obj["toolName"] = displayName
+					return ParsedLine{
+						EventType: bus.EventToolCall,
+						ToolName:  displayName,
+						Message:   msg,
+						Raw:       line,
+						Usage:     usage,
+						Data:      obj,
+					}
+				}
 				return ParsedLine{
 					EventType: bus.EventTask,
-					Message:   "",
+					Message:   msg,
 					Raw:       line,
 					Usage:     usage,
 					Data:      obj,
@@ -450,6 +608,38 @@ func formatAntigravityToolMessage(toolName string, toolInfo map[string]any) stri
 		return fmt.Sprintf("Tool call: %s (%s)", name, paramSummary)
 	}
 	return "Tool call: " + name
+}
+
+func isAntigravityToolStepType(stepType string) bool {
+	switch strings.ToLower(strings.TrimSpace(stepType)) {
+	case "", "user_input", "checkpoint", "agent_response", "thinking", "reasoning", "planning", "planner_response", "status", "heartbeat":
+		return false
+	default:
+		return true
+	}
+}
+
+func formatAntigravityStepStatusMessage(stepIndex int64, hasStepIndex bool, name, state string, toolInfo map[string]any) string {
+	label := strings.TrimSpace(name)
+	if label == "" {
+		label = "step"
+	}
+	var b strings.Builder
+	if hasStepIndex {
+		fmt.Fprintf(&b, "[step %d] ", stepIndex)
+	}
+	b.WriteString(label)
+	if st := strings.TrimSpace(state); st != "" {
+		fmt.Fprintf(&b, " (%s)", st)
+	}
+	if toolInfo != nil {
+		if params, ok := toolInfo["parameters"].(map[string]any); ok {
+			if summary := formatToolParamsSummary(params); summary != "" {
+				fmt.Fprintf(&b, ": %s", summary)
+			}
+		}
+	}
+	return b.String()
 }
 
 func formatAntigravitySubagentMessage(subInfo map[string]any) string {

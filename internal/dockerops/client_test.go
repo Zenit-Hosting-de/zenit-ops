@@ -16,23 +16,23 @@ func TestOverview_DockerAvailable(t *testing.T) {
 	wsDir := t.TempDir()
 	composePath := filepath.Join(wsDir, "docker-compose.yml")
 	composeYAML := `
-name: zenit-app
+name: demo-app
 services:
   postgres:
     image: postgres:16
   redis:
     image: redis:7
   api:
-    image: zenit/api:dev
+    image: demo/api:dev
 `
 	if err := os.WriteFile(composePath, []byte(composeYAML), 0o600); err != nil {
 		t.Fatalf("write compose file: %v", err)
 	}
 
 	psOutput := strings.Join([]string{
-		"aaa111\tzenit-app-postgres-1\tpostgres:16\trunning\tUp 2 hours (healthy)\t0.0.0.0:5432->5432/tcp\tzenit-app\tpostgres",
-		"bbb222\tzenit-app-api-1\tzenit/api:dev\trunning\tUp 1 hour\t0.0.0.0:8080->8080/tcp\tzenit-app\tapi",
-		"ccc333\tzenit-app-redis-1\tredis:7\texited\tExited (0) 10 minutes ago\t\tzenit-app\tredis",
+		"aaa111\tdemo-app-postgres-1\tpostgres:16\trunning\tUp 2 hours (healthy)\t0.0.0.0:5432->5432/tcp\tdemo-app\tpostgres",
+		"bbb222\tdemo-app-api-1\tdemo/api:dev\trunning\tUp 1 hour\t0.0.0.0:8080->8080/tcp\tdemo-app\tapi",
+		"ccc333\tdemo-app-redis-1\tredis:7\texited\tExited (0) 10 minutes ago\t\tdemo-app\tredis",
 		"ddd444\tstandalone-nginx\tnginx:alpine\trunning\tUp 3 days\t80/tcp\t\t",
 	}, "\n")
 
@@ -80,7 +80,7 @@ services:
 	if len(ov.Containers) != 4 {
 		t.Fatalf("expected 4 containers, got %d", len(ov.Containers))
 	}
-	if ov.Containers[0].Project != "zenit-app" || ov.Containers[0].Service != "postgres" {
+	if ov.Containers[0].Project != "demo-app" || ov.Containers[0].Service != "postgres" {
 		t.Errorf("unexpected compose labels on container[0]: %+v", ov.Containers[0])
 	}
 	if ov.Containers[2].State != "exited" || ov.Containers[2].Ports != "" {
@@ -93,8 +93,8 @@ services:
 	if len(ov.Stacks) != 1 {
 		t.Fatalf("expected 1 stack, got %d", len(ov.Stacks))
 	}
-	if ov.Stacks[0].Name != "zenit-app" {
-		t.Errorf("expected stack name zenit-app, got %q", ov.Stacks[0].Name)
+	if ov.Stacks[0].Name != "demo-app" {
+		t.Errorf("expected stack name demo-app, got %q", ov.Stacks[0].Name)
 	}
 	if ov.Stacks[0].RunningHint != 2 {
 		t.Errorf("expected RunningHint=2 (postgres + api running, redis exited), got %d", ov.Stacks[0].RunningHint)

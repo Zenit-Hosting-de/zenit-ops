@@ -1047,22 +1047,22 @@ func TestBuildFederatedGraphSkipsOrchestratorHubLayer(t *testing.T) {
 
 	hostingRoot := t.TempDir()
 	backendDir := filepath.Join(hostingRoot, "backend")
-	daemonDir := filepath.Join(hostingRoot, "zenitd")
+	daemonDir := filepath.Join(hostingRoot, "nodedaemon")
 	writeTestFiles(t, backendDir, map[string]string{
 		"go.mod":  "module example.com/backend\n\ngo 1.22\n",
 		"main.go": "package main\nfunc main() {}\n",
 	})
 	writeTestFiles(t, daemonDir, map[string]string{
-		"go.mod":  "module example.com/zenitd\n\ngo 1.22\n",
+		"go.mod":  "module example.com/nodedaemon\n\ngo 1.22\n",
 		"main.go": "package main\nfunc main() {}\n",
 	})
 
 	ws := config.Workspace{
 		ID:   "ws-hub",
-		Name: "Zenit Hosting",
+		Name: "Acme Platform",
 		Path: backendDir,
 		Layers: []config.LayerConfig{
-			{ID: "steuerer", Name: "Zenit Steuerer (Hub)", Role: "orchestrator", Path: hostingRoot},
+			{ID: "steuerer", Name: "Hub Orchestrator (Steuerer)", Role: "orchestrator", Path: hostingRoot},
 			{ID: "backend", Name: "Backend", Role: "backend", Path: backendDir},
 			{ID: "daemon", Name: "Daemon", Role: "daemon", Path: daemonDir},
 		},

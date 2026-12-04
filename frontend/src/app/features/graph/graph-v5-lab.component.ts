@@ -663,7 +663,14 @@ const BRIEF_TOKEN_OPTIONS: readonly number[] = [500, 800, 1400, 2400];
                           </div>
                         </div>
 
-                        <div class="gv5-meter" role="progressbar" [attr.aria-valuenow]="clampPercent(match.similarityPct)" aria-valuemin="0" aria-valuemax="100">
+                        <div
+                          class="gv5-meter"
+                          role="progressbar"
+                          [attr.aria-label]="'Ähnlichkeit mit ' + match.file + ': ' + clampPercent(match.similarityPct) + ' Prozent'"
+                          [attr.aria-valuenow]="clampPercent(match.similarityPct)"
+                          aria-valuemin="0"
+                          aria-valuemax="100"
+                        >
                           <div
                             class="gv5-meter__fill"
                             [class.gv5-meter__fill--high]="match.similarityPct >= 75"

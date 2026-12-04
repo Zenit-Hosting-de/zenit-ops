@@ -878,14 +878,18 @@ const CLI_QUICK_SNIPPETS: readonly CliSnippet[] = [
           <div class="ops-mcp-snippet-box">
             <div class="ops-mcp-snippet-head">
               <div class="z-cluster" role="tablist" aria-label="MCP-Client auswählen">
-                @for (client of mcpClients; track client.id) {
+                @for (client of mcpClients; track client.id; let idx = $index) {
                   <button
                     [zBtn]="selectedMcpClient() === client.id ? 'primary' : 'secondary'"
                     size="sm"
                     type="button"
                     role="tab"
+                    [id]="'mcp-tab-' + client.id"
+                    aria-controls="mcp-snippet-panel"
                     [attr.aria-selected]="selectedMcpClient() === client.id"
+                    [tabindex]="selectedMcpClient() === client.id ? 0 : -1"
                     (click)="selectMcpClient(client.id)"
+                    (keydown)="onMcpTabKeydown($event, idx)"
                   >
                     {{ client.label }}
                   </button>
@@ -907,13 +911,19 @@ const CLI_QUICK_SNIPPETS: readonly CliSnippet[] = [
               </button>
             </div>
 
-            @if (selectedMcpSnippet(); as snippet) {
-              <pre class="ops-code-box mono-sm">{{ snippet }}</pre>
-            } @else {
-              <p class="caption z-muted ops-text-reset">
-                Für diesen Client ist kein Konfigurations-Snippet hinterlegt.
-              </p>
-            }
+            <div
+              id="mcp-snippet-panel"
+              role="tabpanel"
+              [attr.aria-labelledby]="'mcp-tab-' + selectedMcpClient()"
+            >
+              @if (selectedMcpSnippet(); as snippet) {
+                <pre class="ops-code-box mono-sm">{{ snippet }}</pre>
+              } @else {
+                <p class="caption z-muted ops-text-reset">
+                  Für diesen Client ist kein Konfigurations-Snippet hinterlegt.
+                </p>
+              }
+            </div>
           </div>
         } @else if (loadingMcp()) {
           <div class="ops-skeleton-grid" role="status" aria-label="MCP-Konfiguration wird geladen">
@@ -1549,6 +1559,30 @@ export class ProvidersComponent implements OnInit {
   selectMcpClient(clientId: string): void {
     this.selectedMcpClient.set(clientId);
     this.copiedMcpSnippet.set(false);
+  }
+
+  onMcpTabKeydown(event: KeyboardEvent, index: number): void {
+    const total = this.mcpClients.length;
+    if (total === 0) return;
+    let nextIdx = index;
+    if (event.key === 'ArrowRight') {
+      nextIdx = (index + 1) % total;
+    } else if (event.key === 'ArrowLeft') {
+      nextIdx = (index - 1 + total) % total;
+    } else if (event.key === 'Home') {
+      nextIdx = 0;
+    } else if (event.key === 'End') {
+      nextIdx = total - 1;
+    } else {
+      return;
+    }
+    event.preventDefault();
+    const nextClient = this.mcpClients[nextIdx];
+    this.selectMcpClient(nextClient.id);
+    queueMicrotask(() => {
+      const el = document.getElementById(`mcp-tab-${nextClient.id}`);
+      el?.focus();
+    });
   }
 
   mcpCategoryLabel(category: string): string {

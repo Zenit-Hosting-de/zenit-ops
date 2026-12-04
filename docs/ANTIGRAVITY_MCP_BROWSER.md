@@ -21,7 +21,7 @@ Zenit Ops startet beim Hochfahren (und bei Refresh in `/providers`) automatisch 
 
 | Modell-ID | Rolle / Tier | Effort-Flag (`--effort`) | Typischer Einsatz |
 | --- | --- | --- | --- |
-| `gemini-4-neon` | `planner` | unterstützt (`low`/`medium`/`high`) | Architektur, Planung, API-Contracts, Backend, `zenit-ui` & Browser-QA |
+| `gemini-4-neon` | `planner` | unterstützt (`low`/`medium`/`high`) | Architektur, Planung, API-Contracts, Backend, `ui-lib` & Browser-QA |
 | `gemini-4-neon-xhigh` | `deep` | im Slug enthalten *(kein `--effort`)* | Maximale Reasoning-Tiefe für komplexe Bugs, Reviews & Retry-Eskalation |
 | `gemini-4-hydrogen` | `fast` | unterstützt (`low`/`medium`/`high`) | Schnelle Ausführung & Implementation (~4× sparsamer im Quota) |
 | `gemini-4-hydrogen-high` | `fast` | im Slug enthalten *(kein `--effort`)* | Schnelle Ausführung mit erhöhtem Reasoning für UI & Worker |
@@ -45,27 +45,27 @@ Wenn für einen Pipeline-Layer der Provider `antigravity` aktiv ist (oder als Wo
   → Eskaliert bei Retry (`retryCount > 0`) automatisch auf **`gemini-4-neon` (`high`)**
 - **Explizite Konfiguration:** Ein individuell gesetztes `model` / `retryModel` im Layer hat immer Vorrang.
 
-### Schritt 4: Das 4-Agenten-Preset anwenden (`Backend → Frontend + Daemon ↔ zenit-ui`)
+### Schritt 4: Das 4-Agenten-Preset anwenden (`Backend → Frontend + Daemon ↔ UI-Lib`)
 1. Lege unter **Projekt & Session starten (`/setup`)** ein Multi-Repo-Projekt an (oder öffne ein bestehendes Projekt).
-2. Wechsle zu **Pipelines & Ebenen (`/pipelines`)** und klicke oben auf **„Antigravity Neon + Hydrogen (Zenit-Hosting 4 Agenten)“**.
+2. Wechsle zu **Pipelines & Ebenen (`/pipelines`)** und klicke oben auf **„Antigravity Neon + Hydrogen (Multi-Repo 4 Agenten)“**.
 3. Passe bei Bedarf die Repository-Pfade der 4 vorkonfigurierten Layer an:
 
 | Layer-ID | Rolle | Provider & Start-Modell | Retry-Eskalation | Zusammenspiel & Schutz |
 | --- | --- | --- | --- | --- |
 | `backend` | `backend` | `antigravity` / `gemini-4-neon` (`high`) | `gemini-4-neon-xhigh` | Post-Hook `go test ./...`, isolierter Worktree, triggert `frontend` & `daemon` parallel nur bei Contract-Änderung (`CONTRACTS.md`, `watchPatterns`) |
-| `frontend` | `frontend` | `antigravity` / `gemini-4-hydrogen` (`high`) | `gemini-4-neon` | Post-Hook `npm run build`, isolierter Worktree, darf via `NEEDS_UPSTREAM` Komponenten bei `zenit-ui` anfordern |
-| `zenit-ui` | `ui-lib` | `antigravity` / `gemini-4-neon` (`high`) | `gemini-4-neon-xhigh` | Post-Hook `npm run build:lib`, isolierter Worktree, **`requireApproval: true`** (menschliche Freigabe vor Upstream-Änderung) |
+| `frontend` | `frontend` | `antigravity` / `gemini-4-hydrogen` (`high`) | `gemini-4-neon` | Post-Hook `npm run build`, isolierter Worktree, darf via `NEEDS_UPSTREAM` Komponenten bei `ui-lib` anfordern |
+| `ui-lib` | `ui-lib` | `antigravity` / `gemini-4-neon` (`high`) | `gemini-4-neon-xhigh` | Post-Hook `npm run build:lib`, isolierter Worktree, **`requireApproval: true`** (menschliche Freigabe vor Upstream-Änderung) |
 | `daemon` | `daemon` | `antigravity` / `gemini-4-hydrogen` (`high`) | `gemini-4-neon` | Post-Hook `go test ./...`, isolierter Worktree, läuft parallel zu `frontend`, darf `backend` anfragen |
 
 ### Schritt 5: Das 5-Agenten-Preset inkl. Browser-QA-Test-Agent (`qa-browser`)
-Für ein vollständiges **5-Agenten-Setup** (`Backend → Frontend + Daemon ↔ zenit-ui`, gefolgt von `Frontend → Browser QA-Agent`) bietet Zenit Ops zwei Wege:
+Für ein vollständiges **5-Agenten-Setup** (`Backend → Frontend + Daemon ↔ UI-Lib`, gefolgt von `Frontend → Browser QA-Agent`) bietet Zenit Ops zwei Wege:
 
 **Option A — 1-Klick 5-Agenten-Preset in `/pipelines`:**
 1. Klicke in **Pipelines & Ebenen (`/pipelines`)** auf **„5 Agenten inkl. Browser QA-Test-Agent“**.
 2. Zenit Ops ergänzt das 4-Agenten-Preset automatisch um den 5. Layer `qa-browser` und verdrahtet `frontend` → `triggers: ["qa-browser"]`:
    - **ID / Rolle:** `qa-browser` / `qa-browser` (*Browser QA-Test-Agent (E2E / CDP)*)
    - **Provider & Modell:** `antigravity` / `gemini-4-neon` (`high`), Retry-Eskalation auf `gemini-4-neon-xhigh`
-   - **Pfad & Isolation:** Frontend-Repo (z. B. `../zenit-frontend`), isolierter Git Worktree (`useWorktree: true`)
+   - **Pfad & Isolation:** Frontend-Repo (z. B. `../frontend`), isolierter Git Worktree (`useWorktree: true`)
    - **Rückkopplung:** Prüft die laufende UI End-to-End über `zenit_browser_navigate`, `zenit_browser_dom`, `zenit_browser_test` und `zenit_browser_console` und meldet reproduzierbare UI-Fehler über `canRequest: ["frontend"]` (`STATUS: NEEDS_UPSTREAM`) direkt zurück an den Frontend-Agenten.
 
 **Option B — On-Demand als dedizierter `qa-browser`-Agent (`/browser`):**
@@ -349,7 +349,7 @@ Oder mit benutzerdefinierten E2E-Schritten inkl. der neuen `v1.14.0`-Aktionen (`
     "steps": [
       { "action": "viewport", "value": "1440x900" },
       { "action": "navigate", "target": "http://127.0.0.1:4200/login" },
-      { "action": "type", "target": "input[name='email']", "value": "dev@zenit-hosting.de" },
+      { "action": "type", "target": "input[name='email']", "value": "dev@example.com" },
       { "action": "type", "target": "input[name='password']", "value": "secret-dev-pw" },
       { "action": "press_key", "target": "input[name='password']", "value": "Enter" },
       { "action": "assert_url", "value": "/dashboard", "timeoutMs": 3000 },

@@ -12,7 +12,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
@@ -94,6 +94,24 @@ const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u0
             Zenit Ops speichert niemals Passwörter im Klartext. Wähle einen Key aus dem Key-Vault, erbe den Standard-Key
             über eine SSH-Gruppe oder gib einen lokalen Key-Pfad an (z. B. <span class="z-mono">~/.ssh/id_ed25519</span>).
           </z-alert>
+
+          @if (lockedKeys().length > 0) {
+            <z-alert status="warning" title="Passphrase-geschützte SSH-Keys sind im RAM gesperrt">
+              <div class="z-cluster" style="justify-content: space-between; width: 100%;">
+                <span>
+                  Gesperrte Keys:
+                  @for (lk of lockedKeys(); track lk.id; let last = $last) {
+                    <strong class="z-mono">{{ lk.name }}</strong>{{ last ? '' : ', ' }}
+                  }
+                  — bitte im Key-Vault per Passphrase im RAM entsperren, damit SSH &amp; Kubernetes-over-SSH funktionieren.
+                </span>
+                <button zBtn="primary" size="sm" type="button" (click)="jumpToUnlockKey(lockedKeys()[0])">
+                  <z-icon name="lock_open" size="sm" />
+                  Key entsperren
+                </button>
+              </div>
+            </z-alert>
+          }
 
           <z-panel [title]="editingHostId() ? 'SSH-Host bearbeiten' : 'Neuen SSH-Host anlegen'">
             @if (editingHostId()) {
@@ -204,6 +222,24 @@ const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u0
           }
 
           <z-panel [title]="'Gespeicherte Hosts (' + hosts().length + ')'">
+            <div class="z-cluster" zPanelActions>
+              @if (fleetSummary(); as fs) {
+                <z-badge [status]="fs.online === fs.total ? 'success' : (fs.online > 0 ? 'warning' : 'danger')" [dot]="true">
+                  {{ fs.online }}/{{ fs.total }} Online
+                </z-badge>
+              }
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [loading]="testingFleet()"
+                [disabled]="hosts().length === 0 || testingFleet()"
+                (click)="testAllHosts()"
+              >
+                <z-icon name="network_check" size="sm" />
+                Alle Hosts testen
+              </button>
+            </div>
             <z-table-container ariaLabel="SSH Hosts">
               <table zTable>
                 <thead>
@@ -224,7 +260,18 @@ const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u0
                     @for (h of hosts(); track h.id) {
                       <tr>
                         <td>
-                          <div class="title-sm">{{ h.name }}</div>
+                          <div class="z-cluster">
+                            <div class="title-sm">{{ h.name }}</div>
+                            @if (hostHealth()[h.id]; as health) {
+                              <z-badge
+                                [status]="health.ok ? 'success' : 'danger'"
+                                [dot]="true"
+                                [title]="health.error || ('Online (' + health.latencyMs + ' ms)')"
+                              >
+                                {{ health.ok ? ('Online · ' + health.latencyMs + ' ms') : 'Offline' }}
+                              </z-badge>
+                            }
+                          </div>
                           @if (h.description) {
                             <div class="caption z-muted">{{ h.description }}</div>
                           }
@@ -260,6 +307,16 @@ const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u0
                             </button>
                             <button zBtn="primary" size="sm" (click)="connectTerminal(h)">
                               Terminal öffnen
+                            </button>
+                            <button
+                              zBtn="secondary"
+                              size="sm"
+                              type="button"
+                              title="Kubernetes-Ansicht mit kubectl über diesen SSH-Host öffnen"
+                              [loading]="openingK8sHostId() === h.id"
+                              (click)="openInKubernetes(h)"
+                            >
+                              Kubernetes (SSH)
                             </button>
                             <button
                               zBtn="secondary"
@@ -402,7 +459,7 @@ const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u0
                       id="gen-key-name"
                       name="genKeyName"
                       [(ngModel)]="genKeyName"
-                      placeholder="z. B. Zenit Daemon Deploy"
+                      placeholder="z. B. Service Deploy Key"
                     />
                   </z-field>
                   <z-field label="Kommentar (optional)" for="gen-key-comment">
@@ -572,8 +629,8 @@ const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u0
                   <tr>
                     <th>Name</th>
                     <th>Algorithmus</th>
+                    <th>Verwendet auf Servern</th>
                     <th>Fingerprint</th>
-                    <th>Pfad</th>
                     <th>Aktionen</th>
                   </tr>
                 </thead>
@@ -581,7 +638,7 @@ const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u0
                   @if (keys().length === 0) {
                     <tr>
                       <td colspan="5" class="z-muted">
-                        Noch keine SSH-Keys im Vault. Generiere einen neuen Ed25519-Key oder scanne <span class="z-mono">~/.ssh</span>.
+                        Noch keine SSH-Keys im Vault. Generiere einen neuen Ed25519-Key, füge deinen Private Key oben ein oder scanne <span class="z-mono">~/.ssh</span>.
                       </td>
                     </tr>
                   } @else {
@@ -593,25 +650,161 @@ const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u0
                             <z-badge [status]="k.managed ? 'info' : 'neutral'">
                               {{ k.managed ? 'Vault (0600)' : 'Extern' }}
                             </z-badge>
+                            @if (k.unlocked) {
+                              <z-badge status="success">Entsperrt (RAM)</z-badge>
+                            } @else if (k.encrypted) {
+                              <z-badge status="warning">Passphrase nötig</z-badge>
+                            }
                           </div>
                         </td>
                         <td class="z-mono">{{ k.algorithm }}</td>
+                        <td>
+                          @let usedHosts = hostsUsingKey(k.id);
+                          @if (usedHosts.length === 0) {
+                            <span class="caption z-muted">Noch keinem Server zugewiesen</span>
+                          } @else {
+                            <div class="z-cluster">
+                              @for (uh of usedHosts; track uh.id) {
+                                <z-badge status="success">{{ uh.name }}</z-badge>
+                              }
+                            </div>
+                          }
+                        </td>
                         <td class="z-mono caption">{{ k.fingerprint }}</td>
-                        <td class="z-mono caption">{{ k.privateKeyPath }}</td>
                         <td>
                           <div class="z-cluster">
+                            @if (k.unlocked) {
+                              <button
+                                zBtn="secondary"
+                                size="sm"
+                                type="button"
+                                (click)="lockKey(k)"
+                              >
+                                Sperren
+                              </button>
+                            } @else if (k.encrypted) {
+                              <button
+                                zBtn="primary"
+                                size="sm"
+                                type="button"
+                                (click)="toggleUnlockKey(k)"
+                              >
+                                Entsperren (Passphrase)
+                              </button>
+                            }
+                            <button
+                              zBtn="primary"
+                              size="sm"
+                              type="button"
+                              (click)="toggleAssignKey(k)"
+                            >
+                              Servern zuweisen
+                            </button>
                             <button
                               zBtn="secondary"
                               size="sm"
+                              type="button"
+                              (click)="newHostWithKey(k)"
+                            >
+                              + Server
+                            </button>
+                            <button
+                              zBtn="secondary"
+                              size="sm"
+                              type="button"
                               (click)="copyToClipboard(k.publicKey, 'Public Key (' + k.name + ')')"
                             >
                               <z-icon name="content_copy" size="sm" />
                               Public Key
                             </button>
-                            <button zBtn="danger" size="sm" (click)="deleteKey(k)">Löschen</button>
+                            <button zBtn="danger" size="sm" type="button" (click)="deleteKey(k)">Löschen</button>
                           </div>
                         </td>
                       </tr>
+                      @if (unlockingKeyId() === k.id) {
+                        <tr>
+                          <td colspan="5">
+                            <form
+                              class="z-cluster"
+                              style="padding: var(--space-3); background: var(--surface-subtle, var(--surface-raised)); border-radius: var(--radius-md); border: 1px solid var(--border); flex-wrap: wrap;"
+                              (ngSubmit)="submitUnlockKey(k)"
+                            >
+                              <span class="title-sm">Key „{{ k.name }}“ entsperren (nur im RAM, nie gespeichert):</span>
+                              <input
+                                zInput
+                                type="password"
+                                name="unlockPassphrase"
+                                autocomplete="off"
+                                [(ngModel)]="unlockPassphrase"
+                                placeholder="SSH-Key Passphrase eingeben…"
+                                style="min-width: 260px;"
+                              />
+                              <button
+                                zBtn="primary"
+                                size="sm"
+                                type="submit"
+                                [disabled]="unlockingKey() || !unlockPassphrase"
+                              >
+                                {{ unlockingKey() ? 'Prüfe…' : 'Entsperren' }}
+                              </button>
+                              <button zBtn="ghost" size="sm" type="button" (click)="unlockingKeyId.set(null)">
+                                Abbrechen
+                              </button>
+                            </form>
+                          </td>
+                        </tr>
+                      }
+                      @if (assigningKeyId() === k.id) {
+                        <tr>
+                          <td colspan="5">
+                            <div class="z-stack" style="padding: var(--space-3); background: var(--surface-subtle, var(--surface-raised)); border-radius: var(--radius-md); border: 1px solid var(--border);">
+                              <div class="z-cluster" style="justify-content: space-between;">
+                                <span class="title-sm">Key „{{ k.name }}“ mehreren Servern zuweisen</span>
+                                <div class="z-cluster">
+                                  <button zBtn="ghost" size="sm" type="button" (click)="selectAllHostsForAssign()">
+                                    Alle auswählen
+                                  </button>
+                                  <button zBtn="ghost" size="sm" type="button" (click)="assigningKeyId.set(null)">
+                                    Schließen
+                                  </button>
+                                </div>
+                              </div>
+                              @if (hosts().length === 0) {
+                                <div class="z-cluster">
+                                  <span class="body-sm z-muted">Noch keine SSH-Server angelegt.</span>
+                                  <button zBtn="primary" size="sm" type="button" (click)="newHostWithKey(k)">
+                                    Ersten Server mit diesem Key anlegen
+                                  </button>
+                                </div>
+                              } @else {
+                                <div class="z-cluster" style="flex-wrap: wrap; gap: var(--space-3);">
+                                  @for (h of hosts(); track h.id) {
+                                    <label class="z-cluster" style="cursor: pointer; padding: 4px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm);">
+                                      <input
+                                        type="checkbox"
+                                        [checked]="assignHostSelection().includes(h.id)"
+                                        (change)="toggleAssignHost(h.id, $any($event.target).checked)"
+                                      />
+                                      <span class="body-sm"><strong>{{ h.name }}</strong> ({{ h.user }}&#64;{{ h.host }})</span>
+                                    </label>
+                                  }
+                                </div>
+                                <div class="z-cluster">
+                                  <button
+                                    zBtn="primary"
+                                    size="sm"
+                                    type="button"
+                                    [disabled]="assigningKey() || assignHostSelection().length === 0"
+                                    (click)="submitAssignKey(k)"
+                                  >
+                                    {{ assigningKey() ? 'Wird zugewiesen…' : 'Key auf ' + assignHostSelection().length + ' Server(n) setzen' }}
+                                  </button>
+                                </div>
+                              }
+                            </div>
+                          </td>
+                        </tr>
+                      }
                     }
                   }
                 </tbody>
@@ -999,6 +1192,7 @@ export class SshComponent implements OnInit, OnDestroy {
   private readonly api = inject(ApiService);
   private readonly deepApi = inject(DevOpsDeepApiService);
   private readonly auth = inject(AuthService);
+  private readonly router = inject(Router);
   private readonly toast = inject(ZToast);
   private readonly dialog = inject(ZDialog);
 
@@ -1017,8 +1211,23 @@ export class SshComponent implements OnInit, OnDestroy {
   readonly editingHostId = signal<string | null>(null);
   readonly savingHost = signal<boolean>(false);
   readonly testingHostId = signal<string | null>(null);
+  readonly testingFleet = signal<boolean>(false);
+  readonly openingK8sHostId = signal<string | null>(null);
+  readonly hostHealth = signal<Record<string, SSHExecResult>>({});
   readonly resettingHostKeyId = signal<string | null>(null);
   readonly lastHostTest = signal<SSHExecResult | null>(null);
+
+  readonly lockedKeys = computed<SSHKey[]>(() =>
+    this.keys().filter((k) => k.encrypted && !k.unlocked),
+  );
+
+  readonly fleetSummary = computed<{ online: number; total: number } | null>(() => {
+    const map = this.hostHealth();
+    const keys = Object.keys(map);
+    if (keys.length === 0) return null;
+    const online = keys.filter((id) => map[id]?.ok).length;
+    return { online, total: keys.length };
+  });
   readonly hostGroupIds = signal<string[]>([]);
   hostName = '';
   hostAddress = '';
@@ -1051,6 +1260,12 @@ export class SshComponent implements OnInit, OnDestroy {
   };
 
   // Tab 2: Key Vault
+  readonly assigningKeyId = signal<string | null>(null);
+  readonly assignHostSelection = signal<string[]>([]);
+  readonly assigningKey = signal(false);
+  readonly unlockingKeyId = signal<string | null>(null);
+  readonly unlockingKey = signal(false);
+  unlockPassphrase = '';
   readonly generatingKey = signal<boolean>(false);
   readonly lastGeneratedKey = signal<SSHKey | null>(null);
   readonly discoveringKeys = signal<boolean>(false);
@@ -1276,6 +1491,7 @@ export class SshComponent implements OnInit, OnDestroy {
     try {
       const res = await this.api.testSSHHost(h.id);
       this.lastHostTest.set(res);
+      this.hostHealth.update((m) => ({ ...m, [h.id]: res }));
       if (res.ok) {
         this.toast.success(`Verbindung zu „${h.name}“ OK (${res.latencyMs} ms).`);
       } else {
@@ -1285,6 +1501,52 @@ export class SshComponent implements OnInit, OnDestroy {
       this.toast.error(this.extractErr(err, `Test für „${h.name}“ fehlgeschlagen.`));
     } finally {
       this.testingHostId.set(null);
+    }
+  }
+
+  async testAllHosts(): Promise<void> {
+    const list = this.hosts();
+    if (list.length === 0) return;
+    this.testingFleet.set(true);
+    try {
+      const results = await Promise.allSettled(
+        list.map(async (h) => ({ id: h.id, res: await this.api.testSSHHost(h.id) })),
+      );
+      const next: Record<string, SSHExecResult> = { ...this.hostHealth() };
+      let okCount = 0;
+      for (const r of results) {
+        if (r.status === 'fulfilled') {
+          next[r.value.id] = r.value.res;
+          if (r.value.res.ok) okCount++;
+        }
+      }
+      this.hostHealth.set(next);
+      if (okCount === list.length) {
+        this.toast.success(`Fleet-Check: Alle ${okCount}/${list.length} Server online.`);
+      } else {
+        this.toast.warning(`Fleet-Check: ${okCount}/${list.length} Server online.`);
+      }
+    } finally {
+      this.testingFleet.set(false);
+    }
+  }
+
+  jumpToUnlockKey(k: SSHKey): void {
+    this.activeTab.set('keys');
+    this.unlockingKeyId.set(k.id);
+    this.unlockPassphrase = '';
+  }
+
+  async openInKubernetes(h: SSHHost): Promise<void> {
+    this.openingK8sHostId.set(h.id);
+    try {
+      await this.deepApi.setK8sTransport(h.id);
+      this.toast.success(`Kubernetes-Transport auf SSH (${h.name}) gesetzt.`);
+      void this.router.navigate(['/kubernetes']);
+    } catch (err) {
+      this.toast.error(this.extractErr(err, `Kubernetes-Transport für „${h.name}“ fehlgeschlagen.`));
+    } finally {
+      this.openingK8sHostId.set(null);
     }
   }
 
@@ -1747,6 +2009,92 @@ export class SshComponent implements OnInit, OnDestroy {
     } finally {
       this.importingKey.set(false);
     }
+  }
+
+  toggleUnlockKey(k: SSHKey): void {
+    if (this.unlockingKeyId() === k.id) {
+      this.unlockingKeyId.set(null);
+      this.unlockPassphrase = '';
+      return;
+    }
+    this.unlockingKeyId.set(k.id);
+    this.unlockPassphrase = '';
+  }
+
+  async submitUnlockKey(k: SSHKey): Promise<void> {
+    if (!this.unlockPassphrase) return;
+    this.unlockingKey.set(true);
+    try {
+      await this.api.unlockSSHKey(k.id, this.unlockPassphrase);
+      this.unlockPassphrase = '';
+      this.unlockingKeyId.set(null);
+      await this.loadAll();
+      this.toast.show(`SSH-Key „${k.name}“ im Arbeitsspeicher entsperrt.`);
+    } catch (err) {
+      this.toast.error(this.extractErr(err, 'Passphrase ungültig.'));
+    } finally {
+      this.unlockingKey.set(false);
+    }
+  }
+
+  async lockKey(k: SSHKey): Promise<void> {
+    try {
+      await this.api.lockSSHKey(k.id);
+      await this.loadAll();
+      this.toast.show(`SSH-Key „${k.name}“ wieder gesperrt.`);
+    } catch (err) {
+      this.toast.error(this.extractErr(err, 'Key konnte nicht gesperrt werden.'));
+    }
+  }
+
+  hostsUsingKey(keyId: string): SSHHost[] {
+    return this.hosts().filter((h) => h.keyId === keyId);
+  }
+
+  toggleAssignKey(k: SSHKey): void {
+    if (this.assigningKeyId() === k.id) {
+      this.assigningKeyId.set(null);
+      return;
+    }
+    this.assigningKeyId.set(k.id);
+    this.assignHostSelection.set(this.hostsUsingKey(k.id).map((h) => h.id));
+  }
+
+  toggleAssignHost(hostId: string, checked: boolean): void {
+    const cur = this.assignHostSelection();
+    if (checked) {
+      if (!cur.includes(hostId)) this.assignHostSelection.set([...cur, hostId]);
+    } else {
+      this.assignHostSelection.set(cur.filter((id) => id !== hostId));
+    }
+  }
+
+  selectAllHostsForAssign(): void {
+    this.assignHostSelection.set(this.hosts().map((h) => h.id));
+  }
+
+  async submitAssignKey(k: SSHKey): Promise<void> {
+    const ids = this.assignHostSelection();
+    if (ids.length === 0) return;
+    this.assigningKey.set(true);
+    try {
+      const res = await this.api.assignSSHKeyToHosts(k.id, ids);
+      await this.loadAll();
+      this.assigningKeyId.set(null);
+      this.toast.show(`SSH-Key „${k.name}“ auf ${res.count} Server(n) zugewiesen.`);
+    } catch (err) {
+      this.toast.error(this.extractErr(err, 'Key-Zuweisung fehlgeschlagen.'));
+    } finally {
+      this.assigningKey.set(false);
+    }
+  }
+
+  newHostWithKey(k: SSHKey): void {
+    this.editingHostId.set(null);
+    this.hostKeyId = k.id;
+    this.hostKeyPath = '';
+    this.activeTab.set('hosts');
+    this.toast.show(`Neuer Server nutzt SSH-Key „${k.name}“.`);
   }
 
   async deleteKey(k: SSHKey): Promise<void> {

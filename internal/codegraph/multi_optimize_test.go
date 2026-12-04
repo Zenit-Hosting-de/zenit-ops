@@ -322,20 +322,20 @@ func TestOptimizeWorkspace_PartialFailureAndHomeExpansion(t *testing.T) {
 
 func TestOptimizeWorkspace_SmartSiblingLayerResolution(t *testing.T) {
 	hosting := t.TempDir()
-	backendDir := createMiniServiceRepo(t, filepath.Join(hosting, "zenit-backend"), "example.com/zenit-backend")
+	backendDir := createMiniServiceRepo(t, filepath.Join(hosting, "acme-backend"), "example.com/acme-backend")
 	frontendDir := createMiniServiceRepo(t, filepath.Join(hosting, "frontend"), "example.com/frontend")
-	daemonDir := createMiniServiceRepo(t, filepath.Join(hosting, "zenitdaemon"), "example.com/zenitdaemon")
-	uiDir := createMiniServiceRepo(t, filepath.Join(hosting, "zenit-ui"), "example.com/zenit-ui")
+	daemonDir := createMiniServiceRepo(t, filepath.Join(hosting, "nodedaemon"), "example.com/nodedaemon")
+	uiDir := createMiniServiceRepo(t, filepath.Join(hosting, "acme-ui"), "example.com/acme-ui")
 
 	ws := config.Workspace{
-		ID:   "ws-zenit-hosting",
-		Name: "Zenit Hosting",
+		ID:   "ws-acme-platform",
+		Name: "Acme Platform",
 		Path: backendDir,
 		Layers: []config.LayerConfig{
-			{ID: "backend", Name: "Zenit Backend", Role: "backend", Path: "."},
-			{ID: "frontend", Name: "Zenit Frontend", Role: "frontend", Path: "../zenit-frontend"},
-			{ID: "daemon", Name: "Zenit Daemon", Role: "daemon", Path: "../zenit-daemon"},
-			{ID: "zenit-ui", Name: "zenit-ui", Role: "ui-lib", Path: "../zenit-ui"},
+			{ID: "backend", Name: "Acme Backend", Role: "backend", Path: "."},
+			{ID: "frontend", Name: "Acme Frontend", Role: "frontend", Path: "../acme-frontend"},
+			{ID: "daemon", Name: "Node Daemon", Role: "daemon", Path: "../node-daemon"},
+			{ID: "acme-ui", Name: "acme-ui", Role: "ui-lib", Path: "../acme-ui"},
 		},
 	}
 

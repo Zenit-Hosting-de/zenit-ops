@@ -107,14 +107,17 @@ interface AntigravityEfficiency {
     }
 
     <z-panel title="Provider-Budgets (Warnung ab 75 %, Auto-Pause ab 95 %)">
+      <p class="caption z-muted" style="margin: 0 0 var(--space-3) 0;">
+        Token-Limits zählen nur aktive (nicht-gecachte) Input-/Output-Tokens. Prompt-Cache-Reads werden separat ausgewiesen und fließen über die realen USD-Kosten ins Budget ein.
+      </p>
       <z-table-container ariaLabel="Provider-Budgets">
         <table zTable>
           <thead>
             <tr>
               <th>Provider</th>
-              <th zNum>Heute (Tokens)</th>
-              <th zNum>Woche (Tokens)</th>
-              <th zNum>Kosten (Woche)</th>
+              <th zNum>Heute (aktive Tokens)</th>
+              <th zNum>Woche (aktive Tokens)</th>
+              <th zNum>Kosten (Heute / Woche)</th>
               <th>Status</th>
               <th>Aktion</th>
             </tr>
@@ -123,9 +126,22 @@ interface AntigravityEfficiency {
             @for (b of budgetList(); track b.provider) {
               <tr>
                 <td class="z-mono">{{ b.provider }}</td>
-                <td zNum>{{ formatNum(b.dailyTokens) }} / {{ formatNum(b.dailyTokenLimit) }} ({{ b.dailyPercent }}&nbsp;%)</td>
-                <td zNum>{{ formatNum(b.weeklyTokens) }} / {{ formatNum(b.weeklyTokenLimit) }} ({{ b.weeklyPercent }}&nbsp;%)</td>
-                <td zNum>\${{ formatCost(b.weeklyCostUsd) }} / \${{ formatCost(b.weeklyCostLimit) }}</td>
+                <td zNum>
+                  <div>{{ formatNum(b.dailyTokens) }} / {{ formatNum(b.dailyTokenLimit) }} ({{ b.dailyTokenPercent ?? b.dailyPercent }}&nbsp;%)</div>
+                  @if ((b.dailyCacheTokens ?? 0) > 0) {
+                    <div class="caption z-muted">+ {{ formatNum(b.dailyCacheTokens ?? 0) }} Cache-Reads</div>
+                  }
+                </td>
+                <td zNum>
+                  <div>{{ formatNum(b.weeklyTokens) }} / {{ formatNum(b.weeklyTokenLimit) }} ({{ b.weeklyTokenPercent ?? b.weeklyPercent }}&nbsp;%)</div>
+                  @if ((b.weeklyCacheTokens ?? 0) > 0) {
+                    <div class="caption z-muted">+ {{ formatNum(b.weeklyCacheTokens ?? 0) }} Cache-Reads</div>
+                  }
+                </td>
+                <td zNum>
+                  <div>Heute: \${{ formatCost(b.dailyCostUsd) }} / \${{ formatCost(b.dailyCostLimit) }} ({{ b.dailyCostPercent ?? 0 }}&nbsp;%)</div>
+                  <div class="caption z-muted">Woche: \${{ formatCost(b.weeklyCostUsd) }} / \${{ formatCost(b.weeklyCostLimit) }} ({{ b.weeklyCostPercent ?? 0 }}&nbsp;%)</div>
+                </td>
                 <td>
                   @if (b.paused) {
                     <z-badge status="danger" [dot]="true">Pausiert</z-badge>

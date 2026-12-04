@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/codegraph"
@@ -769,6 +770,17 @@ func TestWave2TaskHandlersModeJobIDFallbackAndForgeFields(t *testing.T) {
 		FallbackMode string     `json:"fallbackMode"`
 		Notice       string     `json:"notice"`
 	}](t, launchRec.Body.Bytes())
+	if launchResp.Job.ID != "" {
+		jobID := launchResp.Job.ID
+		t.Cleanup(func() {
+			env.wsRunner.CancelJob(ws.ID, jobID)
+			waitCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if _, _, err := env.wsRunner.WaitJob(waitCtx, jobID); err != nil {
+				t.Errorf("wait for launched task job %s cleanup: %v", jobID, err)
+			}
+		})
+	}
 
 	if launchResp.Job.Mode != "task" {
 		t.Fatalf("expected job.Mode == \"task\", got %q", launchResp.Job.Mode)

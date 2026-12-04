@@ -3,6 +3,8 @@ import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import {
   DetectedForgeRepo,
+  ForgeAIFixResponse,
+  ForgeAIReviewResponse,
   ForgeCIJobLog,
   ForgeCIPipeline,
   ForgeCloneResult,
@@ -263,6 +265,44 @@ export class ForgeApiService {
       this.http.post<{ review: ForgePRReviewResult; repo: DetectedForgeRepo }>(
         `/api/workspaces/${encodeURIComponent(workspaceId)}/forge/prs/${number}/review`,
         payload,
+      ),
+    );
+  }
+
+  aiReviewPR(
+    workspaceId: string,
+    prNumber: number,
+    req?: {
+      layerId?: string;
+      launchAgent?: boolean;
+      autoSubmitReview?: boolean;
+      provider?: string;
+      model?: string;
+    },
+  ): Promise<ForgeAIReviewResponse> {
+    return firstValueFrom(
+      this.http.post<ForgeAIReviewResponse>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/forge/prs/${prNumber}/ai-review`,
+        req ?? {},
+      ),
+    );
+  }
+
+  aiFixPR(
+    workspaceId: string,
+    prNumber: number,
+    req?: {
+      layerId?: string;
+      instructions?: string;
+      usePipeline?: boolean;
+      provider?: string;
+      model?: string;
+    },
+  ): Promise<ForgeAIFixResponse> {
+    return firstValueFrom(
+      this.http.post<ForgeAIFixResponse>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/forge/prs/${prNumber}/ai-fix`,
+        req ?? {},
       ),
     );
   }

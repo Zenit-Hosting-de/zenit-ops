@@ -771,9 +771,9 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
 
   zenit-ops quickstart [pfad] [--name <name>] [--group <gruppe>] [--no-harness] [--json]
       Intelligentes 1-Kommando-Onboarding: Erkennt Multi-Repo-Ordner (>=2
-      Git-Repos wie backend, frontend, zenitd, zenit-ui) und legt automatisch
+      Git-Repos wie backend, frontend, worker, ui-lib) und legt automatisch
       einen Steuerer-Hub Solution-Workspace (Read-Only Hub + Spoke-Repos mit
-      frontend -> zenit-ui Ausnahme) an — oder registriert ein Einzel-Repo,
+      frontend -> ui-lib Ausnahme) an — oder registriert ein Einzel-Repo,
       initialisiert .agent/ und gibt die UI-URL aus.
 
   zenit-ops doctor [--json] [--port <port>] [--strict]
@@ -2185,8 +2185,7 @@ func inferQuickstartRepoRole(name string, techStack []string) string {
 		strings.Contains(n, "design") || strings.Contains(n, "components") {
 		return "ui-lib"
 	}
-	if norm == "zenitd" || (strings.HasSuffix(n, "d") && (strings.Contains(n, "zenit") || strings.Contains(n, "node"))) ||
-		strings.Contains(n, "daemon") || strings.Contains(n, "wings") || strings.Contains(n, "agent") {
+	if strings.Contains(n, "daemon") || strings.Contains(n, "agent") || strings.Contains(n, "node") {
 		return "daemon"
 	}
 	if strings.Contains(n, "worker") || strings.Contains(n, "queue") || strings.Contains(n, "job") ||
@@ -2275,7 +2274,7 @@ func buildSteuererHubLayers(solutionName, parentDir string, repos []quickstartRe
 
 	hubName := strings.TrimSpace(solutionName)
 	if hubName == "" {
-		hubName = "Zenit"
+		hubName = "Workspace"
 	}
 
 	layers := make([]config.LayerConfig, 0, len(assigned)+1)
@@ -2300,7 +2299,7 @@ func buildSteuererHubLayers(solutionName, parentDir string, repos []quickstartRe
 	for _, r := range assigned {
 		canReq := []string{"steuerer"}
 		if r.Role == "frontend" && len(uiLibIDs) > 0 {
-			// Explicit Steuerer-Hub exception: frontend may request UI components directly from ui-lib (e.g. zenit-ui).
+			// Explicit Steuerer-Hub exception: frontend may request UI components directly from ui-lib.
 			canReq = append(append([]string(nil), uiLibIDs...), "steuerer")
 		}
 		contractFile := "CONTRACTS.md"

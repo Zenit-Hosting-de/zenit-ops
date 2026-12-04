@@ -154,6 +154,63 @@ func (s *Server) handleImportSSHKey(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, key)
 }
 
+func (s *Server) handleAssignSSHKeyToHosts(w http.ResponseWriter, r *http.Request) {
+	keyID := strings.TrimSpace(r.PathValue("keyId"))
+	var body struct {
+		HostIDs []string `json:"hostIds"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	updated, err := s.deps.SSH.AssignKeyToHosts(keyID, body.HostIDs)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "not found") {
+			writeErr(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"keyId":   keyID,
+		"updated": updated,
+		"count":   len(updated),
+	})
+}
+
+func (s *Server) handleUnlockSSHKey(w http.ResponseWriter, r *http.Request) {
+	keyID := strings.TrimSpace(r.PathValue("keyId"))
+	var body struct {
+		Passphrase string `json:"passphrase"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if err := s.deps.SSH.UnlockKey(keyID, body.Passphrase); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "not found") {
+			writeErr(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"keyId":    keyID,
+		"unlocked": true,
+	})
+}
+
+func (s *Server) handleLockSSHKey(w http.ResponseWriter, r *http.Request) {
+	keyID := strings.TrimSpace(r.PathValue("keyId"))
+	s.deps.SSH.LockKey(keyID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"keyId":    keyID,
+		"unlocked": false,
+	})
+}
+
 func (s *Server) handleDeleteSSHKey(w http.ResponseWriter, r *http.Request) {
 	keyID := r.PathValue("keyId")
 	if err := s.deps.SSH.DeleteKey(keyID); err != nil {

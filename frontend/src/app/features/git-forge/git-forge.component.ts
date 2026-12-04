@@ -38,6 +38,8 @@ import { ApiService } from '../../core/api.service';
 import { ForgeApiService } from '../../core/forge-api.service';
 import {
   DetectedForgeRepo,
+  ForgeAIFixResponse,
+  ForgeAIReviewResponse,
   ForgeConnectionTestResult,
   ForgeInstance,
   ForgeIssue,
@@ -46,6 +48,7 @@ import {
   ForgePRReviewEvent,
   ForgeProvider,
   ForgePullRequest,
+  ForgeReviewInlineComment,
 } from '../../core/forge.models';
 import { WorkstationStateService } from '../../core/stream.service';
 import { extractError } from '../../core/utils/error.util';
@@ -143,7 +146,7 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
     }
 
     .forge-title-btn:hover {
-      color: var(--accent);
+      color: var(--accent-text);
       text-decoration: underline;
     }
 
@@ -287,6 +290,61 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
       background: var(--surface-raised);
       border: 1px solid var(--border);
       border-radius: var(--radius-sm);
+    }
+
+    .forge-ai-bar {
+      display: grid;
+      gap: var(--space-3);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: var(--radius-sm);
+    }
+
+    .forge-ai-finding-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: var(--space-2);
+      padding: var(--space-2);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .forge-inline-queue {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-2) var(--space-3);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .forge-inline-queue-item {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding: var(--space-2);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .forge-file-header-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding-right: var(--space-2);
+    }
+
+    .forge-file-header-row .forge-file-toggle {
+      flex: 1 1 auto;
+      min-width: 0;
     }
   `,
   template: `
@@ -459,7 +517,7 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
                       (ngModelChange)="formBaseUrl.set($event)"
                       [placeholder]="
                         formProvider() === 'gitlab'
-                          ? 'https://git.zenit-hosting.de'
+                          ? 'https://git.example.com'
                           : 'https://github.com oder https://github.company.local'
                       "
                     />
@@ -520,7 +578,7 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
                       [mono]="true"
                       [ngModel]="formDefaultNamespace()"
                       (ngModelChange)="formDefaultNamespace.set($event)"
-                      placeholder="z. B. Zenit-Hosting-de oder team/backend"
+                      placeholder="z. B. my-org oder team/backend"
                     />
                   </z-field>
                 </div>
@@ -906,6 +964,7 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
                                       target="_blank"
                                       rel="noopener noreferrer"
                                       title="Auf Forge öffnen"
+                                      [attr.aria-label]="'Pull Request ' + prPrefix(pr) + pr.number + ' auf Forge öffnen'"
                                     >
                                       <z-icon name="open_in_new" size="sm" />
                                     </a>
@@ -1117,6 +1176,154 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
                       <pre class="forge-pr-body body-sm">{{ activePR.body }}</pre>
                     }
 
+                    <!-- AI PR / MR Review & Auto-Fix Toolbar -->
+                    <div class="forge-ai-bar" role="region" aria-label="KI-Review und Auto-Fix">
+                      <div class="forge-pr-meta" style="padding: 0; border: 0; background: transparent;">
+                        <div class="z-cluster">
+                          <z-icon name="smart_toy" size="sm" />
+                          <span class="title-sm">KI-Review &amp; Auto-Fix</span>
+                          @if (aiReviewResult(); as aiRev) {
+                            <z-badge
+                              [status]="
+                                (aiRev.criticalCount ?? 0) > 0
+                                  ? 'danger'
+                                  : (aiRev.warningCount ?? 0) > 0
+                                    ? 'warning'
+                                    : 'success'
+                              "
+                              [dot]="true"
+                            >
+                              Statik-Check: {{ aiRev.criticalCount ?? 0 }} krit. /
+                              {{ aiRev.warningCount ?? 0 }} Warn.
+                              @if (aiRev.verdict) {
+                                · {{ aiRev.verdict }}
+                              }
+                            </z-badge>
+                          }
+                          @if (prNeedsAttention(activePR)) {
+                            <z-badge status="warning" [dot]="true">
+                              Konflikte / Änderungen angefordert
+                            </z-badge>
+                          }
+                        </div>
+
+                        <div class="z-cluster">
+                          <button
+                            zBtn="secondary"
+                            size="sm"
+                            type="button"
+                            [loading]="runningAIReview()"
+                            (click)="runAIReviewPR(activePR)"
+                          >
+                            <z-icon name="auto_awesome" size="sm" />
+                            Mit KI reviewen
+                          </button>
+                          <button
+                            [zBtn]="prNeedsAttention(activePR) ? 'primary' : 'secondary'"
+                            size="sm"
+                            type="button"
+                            [loading]="runningAIFix()"
+                            (click)="toggleAIFixPanel()"
+                          >
+                            <z-icon name="build" size="sm" />
+                            Mit KI fixen / Konflikte lösen
+                          </button>
+                        </div>
+                      </div>
+
+                      @if (showAIFixInput()) {
+                        <div class="z-stack" style="gap: var(--space-2);">
+                          <z-field
+                            label="Optionale Anweisungen für den KI-Fix"
+                            for="pr-ai-fix-instructions"
+                            hint="z. B. Merge-Konflikte auflösen, Review-Feedback umsetzen oder fehlschlagende Tests reparieren."
+                          >
+                            <input
+                              zInput
+                              id="pr-ai-fix-instructions"
+                              name="aiFixInstructions"
+                              [ngModel]="aiFixInstructions()"
+                              (ngModelChange)="aiFixInstructions.set($event)"
+                              placeholder="Optionale Fix-Anweisungen …"
+                            />
+                          </z-field>
+                          <div class="z-cluster">
+                            <button
+                              zBtn="primary"
+                              size="sm"
+                              type="button"
+                              [loading]="runningAIFix()"
+                              (click)="runAIFixPR(activePR)"
+                            >
+                              <z-icon name="play_arrow" size="sm" />
+                              KI-Fix jetzt starten
+                            </button>
+                            <button
+                              zBtn="ghost"
+                              size="sm"
+                              type="button"
+                              (click)="showAIFixInput.set(false)"
+                            >
+                              Abbrechen
+                            </button>
+                          </div>
+                        </div>
+                      }
+
+                      @if (aiReviewResult(); as aiRev) {
+                        @if (aiRev.job?.id || aiRev.jobId) {
+                          <z-alert status="info" title="KI-Reviewer-Job gestartet">
+                            Job <code class="mono-sm">{{ aiRev.job?.id || aiRev.jobId }}</code> wurde in die Warteschlange eingereiht.
+                            @if (aiRev.summary) {
+                              {{ aiRev.summary }}
+                            }
+                          </z-alert>
+                        } @else if (aiRev.summary) {
+                          <p class="body-sm z-muted" style="margin: 0;">{{ aiRev.summary }}</p>
+                        }
+
+                        @if (aiRev.findings && aiRev.findings.length > 0) {
+                          <div class="z-stack" style="gap: var(--space-1);">
+                            <span class="caption z-muted">
+                              <strong>Sofort-Befunde ({{ aiRev.findings.length }}):</strong>
+                            </span>
+                            @for (f of aiRev.findings.slice(0, 10); track $index) {
+                              <div class="forge-ai-finding-row caption">
+                                <z-badge
+                                  [status]="
+                                    f.severity === 'critical' || f.severity === 'high'
+                                      ? 'danger'
+                                      : f.severity === 'warning' || f.severity === 'medium'
+                                        ? 'warning'
+                                        : 'info'
+                                  "
+                                >
+                                  {{ f.severity }}
+                                </z-badge>
+                                @if (f.file) {
+                                  <span class="z-mono">
+                                    {{ f.file }}{{ f.line ? ':' + f.line : '' }}
+                                  </span>
+                                }
+                                <span>{{ f.message }}</span>
+                              </div>
+                            }
+                          </div>
+                        }
+                      }
+
+                      @if (aiFixResult(); as aiFix) {
+                        <z-alert status="success" title="KI-Auto-Fix gestartet">
+                          {{
+                            aiFix.message ||
+                              'Auto-Fix-Auftrag wurde gestartet (' +
+                                (aiFix.job?.id || aiFix.jobId || aiFix.run?.id || aiFix.runId || 'aktiv') +
+                                ').'
+                          }}
+                        </z-alert>
+                      }
+                    </div>
+
                     <!-- Changed Files with Expandable Patch Diffs -->
                     <div class="forge-files-stack">
                       <div class="forge-pr-meta" style="padding: var(--space-2) var(--space-3);">
@@ -1155,34 +1362,46 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
                         @for (file of prFiles(); track file.path) {
                           @let expanded = isPRFileExpanded(file.path);
                           <div class="forge-file-card">
-                            <button
-                              type="button"
-                              class="forge-file-toggle"
-                              (click)="togglePRFileExpand(file.path)"
-                            >
-                              <div class="z-cluster">
-                                <z-icon [name]="expanded ? 'expand_more' : 'chevron_right'" size="sm" />
-                                <z-badge [status]="prFileStatusBadge(file.status)">
-                                  {{ file.status }}
-                                </z-badge>
-                                <span class="mono-sm">
-                                  @if (file.oldPath && file.oldPath !== file.path) {
-                                    <span class="z-muted">{{ file.oldPath }} → </span>
+                            <div class="forge-file-header-row">
+                              <button
+                                type="button"
+                                class="forge-file-toggle"
+                                (click)="togglePRFileExpand(file.path)"
+                              >
+                                <div class="z-cluster">
+                                  <z-icon [name]="expanded ? 'expand_more' : 'chevron_right'" size="sm" />
+                                  <z-badge [status]="prFileStatusBadge(file.status)">
+                                    {{ file.status }}
+                                  </z-badge>
+                                  <span class="mono-sm">
+                                    @if (file.oldPath && file.oldPath !== file.path) {
+                                      <span class="z-muted">{{ file.oldPath }} → </span>
+                                    }
+                                    {{ file.path }}
+                                  </span>
+                                  @if (file.binary) {
+                                    <z-badge status="neutral">Binär</z-badge>
                                   }
-                                  {{ file.path }}
-                                </span>
-                                @if (file.binary) {
-                                  <z-badge status="neutral">Binär</z-badge>
-                                }
-                                @if (file.truncated) {
-                                  <z-badge status="warning">Gekürzt</z-badge>
-                                }
-                              </div>
-                              <div class="z-cluster">
-                                <span class="forge-stat-add mono-sm">+{{ file.additions }}</span>
-                                <span class="forge-stat-del mono-sm">-{{ file.deletions }}</span>
-                              </div>
-                            </button>
+                                  @if (file.truncated) {
+                                    <z-badge status="warning">Gekürzt</z-badge>
+                                  }
+                                </div>
+                                <div class="z-cluster">
+                                  <span class="forge-stat-add mono-sm">+{{ file.additions }}</span>
+                                  <span class="forge-stat-del mono-sm">-{{ file.deletions }}</span>
+                                </div>
+                              </button>
+                              <button
+                                zBtn="ghost"
+                                size="sm"
+                                type="button"
+                                (click)="prefillInlineComment(file.path)"
+                                [title]="'Inline-Kommentar für ' + file.path + ' hinzufügen'"
+                              >
+                                <z-icon name="add_comment" size="sm" />
+                                + Inline-Kommentar
+                              </button>
+                            </div>
 
                             @if (expanded) {
                               <div class="forge-file-diff-wrap">
@@ -1241,6 +1460,8 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
                                     [href]="comment.url"
                                     target="_blank"
                                     rel="noopener noreferrer"
+                                    title="Kommentar auf Forge öffnen"
+                                    aria-label="Kommentar auf Forge öffnen"
                                   >
                                     <z-icon name="open_in_new" size="sm" />
                                   </a>
@@ -1292,7 +1513,7 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
                         [hint]="
                           prReviewEvent() === 'APPROVE'
                             ? 'Optional bei Approve — z. B. LGTM oder kurze Hinweise.'
-                            : 'Erforderlich für Request Changes und Comment.'
+                            : 'Erforderlich für Request Changes und Comment (oder mindestens 1 Inline-Kommentar).'
                         "
                       >
                         <textarea
@@ -1306,6 +1527,111 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
                         ></textarea>
                       </z-field>
 
+                      <!-- Inline Diff Comments Builder -->
+                      <div class="forge-inline-queue">
+                        <div class="forge-pr-meta" style="padding: 0; border: 0; background: transparent;">
+                          <span class="title-sm">
+                            Inline-Diff-Kommentare ({{ prInlineComments().length }})
+                          </span>
+                          <span class="caption z-muted">
+                            Werden gesammelt mit diesem Review übermittelt
+                          </span>
+                        </div>
+
+                        <div class="ops-form-row">
+                          <z-field label="Dateipfad" for="pr-inline-path">
+                            @if (prFiles().length > 0) {
+                              <z-select size="sm">
+                                <select
+                                  id="pr-inline-path"
+                                  name="inlineCommentPath"
+                                  [ngModel]="inlineCommentPath()"
+                                  (ngModelChange)="inlineCommentPath.set($event)"
+                                >
+                                  <option value="">Datei wählen …</option>
+                                  @for (file of prFiles(); track file.path) {
+                                    <option [value]="file.path">{{ file.path }}</option>
+                                  }
+                                </select>
+                              </z-select>
+                            } @else {
+                              <input
+                                zInput
+                                size="sm"
+                                id="pr-inline-path"
+                                name="inlineCommentPath"
+                                [mono]="true"
+                                [ngModel]="inlineCommentPath()"
+                                (ngModelChange)="inlineCommentPath.set($event)"
+                                placeholder="z. B. src/app/main.ts"
+                              />
+                            }
+                          </z-field>
+
+                          <z-field label="Zeile" for="pr-inline-line">
+                            <input
+                              zInput
+                              size="sm"
+                              id="pr-inline-line"
+                              name="inlineCommentLine"
+                              type="number"
+                              min="1"
+                              [ngModel]="inlineCommentLine()"
+                              (ngModelChange)="inlineCommentLine.set($event)"
+                              placeholder="z. B. 42"
+                            />
+                          </z-field>
+
+                          <z-field label="Inline-Kommentar" for="pr-inline-body">
+                            <input
+                              zInput
+                              size="sm"
+                              id="pr-inline-body"
+                              name="inlineCommentBody"
+                              [ngModel]="inlineCommentBody()"
+                              (ngModelChange)="inlineCommentBody.set($event)"
+                              placeholder="Hinweis zu dieser Zeile …"
+                            />
+                          </z-field>
+                        </div>
+
+                        <div class="z-cluster">
+                          <button
+                            zBtn="secondary"
+                            size="sm"
+                            type="button"
+                            (click)="addInlineComment()"
+                          >
+                            <z-icon name="add_comment" size="sm" />
+                            Inline-Kommentar vormerken
+                          </button>
+                        </div>
+
+                        @if (prInlineComments().length > 0) {
+                          <div class="z-stack" style="gap: var(--space-1);">
+                            @for (ic of prInlineComments(); track $index) {
+                              <div class="forge-inline-queue-item">
+                                <div class="z-stack" style="gap: 2px; min-width: 0;">
+                                  <div class="z-cluster">
+                                    <z-badge status="info">{{ ic.path }}:{{ ic.line }}</z-badge>
+                                  </div>
+                                  <span class="body-sm">{{ ic.body }}</span>
+                                </div>
+                                <button
+                                  zBtn="ghost"
+                                  size="sm"
+                                  type="button"
+                                  aria-label="Inline-Kommentar entfernen"
+                                  (click)="removeInlineComment($index)"
+                                >
+                                  <z-icon name="close" size="sm" />
+                                </button>
+                              </div>
+                            }
+                          </div>
+                        }
+                      </div>
+
                       <div class="z-cluster">
                         <button
                           zBtn="primary"
@@ -1314,7 +1640,11 @@ type MergeMethod = 'merge' | 'squash' | 'rebase';
                           [loading]="submittingPRReview()"
                         >
                           <z-icon name="send" size="sm" />
-                          Review absenden ({{ prReviewEventLabel(prReviewEvent()) }})
+                          Review absenden ({{ prReviewEventLabel(prReviewEvent()) }}
+                          @if (prInlineComments().length > 0) {
+                            · {{ prInlineComments().length }} Inline
+                          }
+                          )
                         </button>
                       </div>
                     </form>
@@ -1800,6 +2130,18 @@ export class GitForgeComponent implements OnInit {
   readonly prReviewBody = signal<string>('');
   readonly submittingPRReview = signal<boolean>(false);
 
+  // Inline diff comments & AI PR Review / Fix state
+  readonly prInlineComments = signal<ForgeReviewInlineComment[]>([]);
+  readonly inlineCommentPath = signal<string>('');
+  readonly inlineCommentLine = signal<number | string>('');
+  readonly inlineCommentBody = signal<string>('');
+  readonly runningAIReview = signal<boolean>(false);
+  readonly aiReviewResult = signal<ForgeAIReviewResponse | null>(null);
+  readonly runningAIFix = signal<boolean>(false);
+  readonly showAIFixInput = signal<boolean>(false);
+  readonly aiFixInstructions = signal<string>('');
+  readonly aiFixResult = signal<ForgeAIFixResponse | null>(null);
+
   // Create PR form state
   readonly newPRTitle = signal<string>('');
   readonly newPRSourceBranch = signal<string>('');
@@ -2203,6 +2545,14 @@ export class GitForgeComponent implements OnInit {
     this.prComments.set([]);
     this.expandedPRFiles.set({});
     this.prDetailError.set('');
+    this.aiReviewResult.set(null);
+    this.aiFixResult.set(null);
+    this.showAIFixInput.set(false);
+    this.aiFixInstructions.set('');
+    this.prInlineComments.set([]);
+    this.inlineCommentPath.set('');
+    this.inlineCommentLine.set('');
+    this.inlineCommentBody.set('');
     this.loadingPRDetail.set(true);
 
     try {
@@ -2271,6 +2621,107 @@ export class GitForgeComponent implements OnInit {
     this.prDetailError.set('');
     this.prReviewEvent.set('APPROVE');
     this.prReviewBody.set('');
+    this.prInlineComments.set([]);
+    this.inlineCommentPath.set('');
+    this.inlineCommentLine.set('');
+    this.inlineCommentBody.set('');
+    this.aiReviewResult.set(null);
+    this.aiFixResult.set(null);
+    this.showAIFixInput.set(false);
+    this.aiFixInstructions.set('');
+  }
+
+  prNeedsAttention(pr: ForgePullRequest): boolean {
+    const m = (pr.mergeable || '').toLowerCase();
+    return (
+      m === 'dirty' ||
+      m === 'conflicting' ||
+      m === 'conflict' ||
+      m === 'cannot_be_merged' ||
+      m === 'blocked' ||
+      this.prReviewEvent() === 'REQUEST_CHANGES'
+    );
+  }
+
+  prefillInlineComment(path: string): void {
+    this.inlineCommentPath.set(path);
+    if (!this.inlineCommentLine()) {
+      this.inlineCommentLine.set(1);
+    }
+    this.toast.info(`Datei „${path}“ im Inline-Kommentar-Formular vorausgewählt.`);
+  }
+
+  addInlineComment(): void {
+    const path = this.inlineCommentPath().trim();
+    const lineNum = Number(this.inlineCommentLine());
+    const body = this.inlineCommentBody().trim();
+    if (!path || !Number.isInteger(lineNum) || lineNum < 1 || !body) {
+      this.toast.warning('Bitte Dateipfad, gültige Zeilennummer (≥ 1) und Kommentartext angeben.');
+      return;
+    }
+    this.prInlineComments.update((list) => [
+      ...list,
+      { path, line: lineNum, side: 'RIGHT', body },
+    ]);
+    this.inlineCommentBody.set('');
+  }
+
+  removeInlineComment(index: number): void {
+    this.prInlineComments.update((list) => list.filter((_, idx) => idx !== index));
+  }
+
+  async runAIReviewPR(pr: ForgePullRequest): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    this.runningAIReview.set(true);
+    try {
+      const res = await this.forgeApi.aiReviewPR(ws.id, pr.number, {
+        layerId: this.selectedLayerId() || undefined,
+        launchAgent: true,
+        provider: this.state.activeProvider(),
+      });
+      this.aiReviewResult.set(res);
+      const jobId = res.job?.id || res.jobId;
+      if (jobId) {
+        this.toast.success(
+          `KI-Review für ${this.prPrefix(pr)}${pr.number} gestartet (Job ${jobId}).`,
+        );
+      } else {
+        this.toast.success(
+          `Statische PR-Analyse für ${this.prPrefix(pr)}${pr.number} abgeschlossen.`,
+        );
+      }
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, 'KI-Review konnte nicht gestartet werden.'));
+    } finally {
+      this.runningAIReview.set(false);
+    }
+  }
+
+  toggleAIFixPanel(): void {
+    this.showAIFixInput.update((open) => !open);
+  }
+
+  async runAIFixPR(pr: ForgePullRequest): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    this.runningAIFix.set(true);
+    try {
+      const res = await this.forgeApi.aiFixPR(ws.id, pr.number, {
+        layerId: this.selectedLayerId() || undefined,
+        instructions: this.aiFixInstructions().trim() || undefined,
+        provider: this.state.activeProvider(),
+      });
+      this.aiFixResult.set(res);
+      this.showAIFixInput.set(false);
+      this.toast.success(
+        `KI-Auto-Fix für ${this.prPrefix(pr)}${pr.number} gestartet.`,
+      );
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, 'KI-Auto-Fix konnte nicht gestartet werden.'));
+    } finally {
+      this.runningAIFix.set(false);
+    }
   }
 
   isPRFileExpanded(path: string): boolean {
@@ -2298,9 +2749,10 @@ export class GitForgeComponent implements OnInit {
     if (!ws) return;
     const event = this.prReviewEvent();
     const body = this.prReviewBody().trim();
-    if (event !== 'APPROVE' && !body) {
+    const inlineComments = this.prInlineComments();
+    if (event !== 'APPROVE' && !body && inlineComments.length === 0) {
       this.toast.warning(
-        `Bitte eine Review-Nachricht für „${this.prReviewEventLabel(event)}“ eingeben.`,
+        `Bitte eine Review-Nachricht oder mindestens einen Inline-Kommentar für „${this.prReviewEventLabel(event)}“ eingeben.`,
       );
       return;
     }
@@ -2311,11 +2763,13 @@ export class GitForgeComponent implements OnInit {
         layerId: this.selectedLayerId() || undefined,
         event,
         body: body || undefined,
+        comments: inlineComments.length > 0 ? inlineComments : undefined,
       });
       this.toast.success(
         `Review (${res.review?.state || event}) für ${this.prPrefix(pr)}${pr.number} übermittelt.`,
       );
       this.prReviewBody.set('');
+      this.prInlineComments.set([]);
       await this.openPRDetail(pr);
     } catch (err: unknown) {
       this.toast.error(extractError(err, 'PR-Review konnte nicht übermittelt werden.'));

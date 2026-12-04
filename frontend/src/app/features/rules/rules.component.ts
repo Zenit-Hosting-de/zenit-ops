@@ -369,7 +369,7 @@ import { PolicyConfig, RuleFile, RuleItem } from '../../core/models';
                         <option value="Architektur">Architektur</option>
                         <option value="API-Contract">API-Contract</option>
                         <option value="Build & Tests">Build &amp; Tests</option>
-                        <option value="UI / zenit-ui">UI / zenit-ui</option>
+                        <option value="UI / Design-System">UI / Design-System</option>
                         <option value="Infrastruktur / SSH">Infrastruktur / SSH</option>
                       </select>
                     </z-select>

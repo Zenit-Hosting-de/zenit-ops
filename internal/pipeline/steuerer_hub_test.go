@@ -3,12 +3,14 @@ package pipeline
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 )
@@ -30,11 +32,11 @@ func waitForRunStatus(t *testing.T, eng *Engine, wsID, runID string, want RunSta
 
 func makeSteuererHubTestLayers(t *testing.T, hubPath string) (string, []config.LayerConfig) {
 	t.Helper()
-	hostingDir := t.TempDir()
-	backendDir := filepath.Join(hostingDir, "backend")
-	frontendDir := filepath.Join(hostingDir, "frontend")
-	daemonDir := filepath.Join(hostingDir, "zenitd")
-	uiDir := filepath.Join(hostingDir, "zenit-ui")
+	workspaceDir := t.TempDir()
+	backendDir := filepath.Join(workspaceDir, "backend")
+	frontendDir := filepath.Join(workspaceDir, "frontend")
+	daemonDir := filepath.Join(workspaceDir, "node-daemon")
+	uiDir := filepath.Join(workspaceDir, "ui-lib")
 	for _, d := range []string{backendDir, frontendDir, daemonDir, uiDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatalf("MkdirAll %s: %v", d, err)
@@ -46,7 +48,7 @@ func makeSteuererHubTestLayers(t *testing.T, hubPath string) (string, []config.L
 		layers[i].UseWorktree = false
 		layers[i].PostHook = ""
 	}
-	return hostingDir, layers
+	return workspaceDir, layers
 }
 
 func TestSteuererHubSelectiveDispatchAndPromptInjection(t *testing.T) {
@@ -69,17 +71,17 @@ func TestSteuererHubSelectiveDispatchAndPromptInjection(t *testing.T) {
 				return "Analysiere alle 4 Repos read-only...\n" +
 					"```json\n" +
 					"{\n" +
-					"  \"rationale\": \"Prüfe zenitd Integration über Backend, Daemon und Frontend; zenit-ui unverändert\",\n" +
+					"  \"rationale\": \"Prüfe Daemon-Integration über Backend, Daemon und Frontend; ui-lib unverändert\",\n" +
 					"  \"tasks\": {\n" +
-					"    \"backend\": { \"subtaskPrompt\": \"Prüfe /api/v1/nodes Endpunkte für zenitd\", \"acceptanceCriteria\": [\"Node-Heartbeat-Schema passt\"], \"skip\": false },\n" +
+					"    \"backend\": { \"subtaskPrompt\": \"Prüfe /api/v1/nodes Endpunkte für Daemon\", \"acceptanceCriteria\": [\"Node-Heartbeat-Schema passt\"], \"skip\": false },\n" +
 					"    \"frontend\": { \"subtaskPrompt\": \"Prüfe Node-Status-Anzeige im Dashboard\", \"acceptanceCriteria\": [\"Status-Badge aktuell\"], \"skip\": false },\n" +
-					"    \"daemon\": { \"subtaskPrompt\": \"Prüfe zenitd Heartbeat-Client gegen Backend\", \"acceptanceCriteria\": [\"Reconnect & Auth ok\"], \"skip\": false },\n" +
-					"    \"zenit-ui\": { \"subtaskPrompt\": \"\", \"skip\": true, \"skipReason\": \"Keine neuen Design-System-Komponenten benötigt\" }\n" +
+					"    \"daemon\": { \"subtaskPrompt\": \"Prüfe Daemon Heartbeat-Client gegen Backend\", \"acceptanceCriteria\": [\"Reconnect & Auth ok\"], \"skip\": false },\n" +
+					"    \"ui-lib\": { \"subtaskPrompt\": \"\", \"skip\": true, \"skipReason\": \"Keine neuen Design-System-Komponenten benötigt\" }\n" +
 					"  }\n" +
 					"}\n" +
 					"```\n" +
 					"STATUS: DONE\n" +
-					"SUMMARY: Aufgaben an backend, frontend und daemon verteilt; zenit-ui übersprungen.", nil
+					"SUMMARY: Aufgaben an backend, frontend und daemon verteilt; ui-lib übersprungen.", nil
 			}
 			return "STATUS: DONE\nSUMMARY: " + layerID + " erfolgreich geprüft.", nil
 		},
@@ -88,7 +90,7 @@ func TestSteuererHubSelectiveDispatchAndPromptInjection(t *testing.T) {
 	eng, ws := newTestEngine(t, layers, sp)
 	run, err := eng.StartRun(ws, StartRequest{
 		StartLayer: "steuerer",
-		Ticket:     "Überprüfe die zenitd Integration",
+		Ticket:     "Überprüfe die Daemon-Integration",
 		AutoPlan:   true,
 	})
 	if err != nil {
@@ -113,16 +115,16 @@ func TestSteuererHubSelectiveDispatchAndPromptInjection(t *testing.T) {
 	if filepath.Clean(hubReq.WorkspacePath) != filepath.Clean(hostingDir) {
 		t.Fatalf("expected steuerer WorkspacePath=%q (common parent dir), got %q", hostingDir, hubReq.WorkspacePath)
 	}
-	if !strings.Contains(hubReq.Prompt, "Steuerer-Hub") || !strings.Contains(hubReq.Prompt, "zenitd") {
+	if !strings.Contains(hubReq.Prompt, "Steuerer-Hub") || !strings.Contains(hubReq.Prompt, "node-daemon") {
 		t.Fatalf("expected Hub context with sibling repo paths in steuerer prompt")
 	}
 
 	// Verify selective skip + focused prompts + isolation notices on spokes
-	if final.Layers["zenit-ui"].Status != StateSkipped {
-		t.Fatalf("expected zenit-ui StateSkipped, got %s", final.Layers["zenit-ui"].Status)
+	if final.Layers["ui-lib"].Status != StateSkipped {
+		t.Fatalf("expected ui-lib StateSkipped, got %s", final.Layers["ui-lib"].Status)
 	}
-	if _, ranUI := capturedReqs["zenit-ui"]; ranUI {
-		t.Fatalf("zenit-ui must not execute when skipped by steuerer")
+	if _, ranUI := capturedReqs["ui-lib"]; ranUI {
+		t.Fatalf("ui-lib must not execute when skipped by steuerer")
 	}
 	for _, id := range []string{"backend", "frontend", "daemon"} {
 		if final.Layers[id].Status != StateDone {
@@ -136,7 +138,7 @@ func TestSteuererHubSelectiveDispatchAndPromptInjection(t *testing.T) {
 			t.Fatalf("expected Hub-and-Spoke isolation notice in %s prompt", id)
 		}
 	}
-	if !strings.Contains(capturedReqs["daemon"].Prompt, "Prüfe zenitd Heartbeat-Client gegen Backend") {
+	if !strings.Contains(capturedReqs["daemon"].Prompt, "Prüfe Daemon Heartbeat-Client gegen Backend") {
 		t.Fatalf("expected steuerer subtaskPrompt injected into daemon prompt")
 	}
 	if final.Plan == nil || final.Plan.Mode != "steuerer-hub" {
@@ -163,7 +165,7 @@ func TestSteuererHubStrictIsolationRejectsDirectDaemonToBackend(t *testing.T) {
 			switch layerID {
 			case "steuerer":
 				return "```json\n" +
-					"{\"tasks\": {\"backend\": {\"skip\": true}, \"frontend\": {\"skip\": true}, \"zenit-ui\": {\"skip\": true}, \"daemon\": {\"subtaskPrompt\": \"Check zenitd\", \"skip\": false}}}\n" +
+					"{\"tasks\": {\"backend\": {\"skip\": true}, \"frontend\": {\"skip\": true}, \"ui-lib\": {\"skip\": true}, \"daemon\": {\"subtaskPrompt\": \"Check daemon\", \"skip\": false}}}\n" +
 					"```\nSTATUS: DONE\nSUMMARY: Nur daemon prüfen.", nil
 			case "daemon":
 				// Forbidden direct spoke-to-spoke call!
@@ -210,7 +212,7 @@ func TestSteuererHubMediatedDelegationDaemonViaSteuererToBackend(t *testing.T) {
 				case 1:
 					// Initial dispatch: only daemon runs first
 					return "```json\n" +
-						"{\"tasks\": {\"backend\": {\"skip\": true}, \"frontend\": {\"skip\": true}, \"zenit-ui\": {\"skip\": true}, \"daemon\": {\"subtaskPrompt\": \"Prüfe zenitd Protokoll\", \"skip\": false}}}\n" +
+						"{\"tasks\": {\"backend\": {\"skip\": true}, \"frontend\": {\"skip\": true}, \"ui-lib\": {\"skip\": true}, \"daemon\": {\"subtaskPrompt\": \"Prüfe Daemon Protokoll\", \"skip\": false}}}\n" +
 						"```\nSTATUS: DONE\nSUMMARY: Starte daemon-Prüfung.", nil
 				case 2:
 					// Woken by daemon NEEDS_UPSTREAM -> delegate to backend!
@@ -232,7 +234,7 @@ func TestSteuererHubMediatedDelegationDaemonViaSteuererToBackend(t *testing.T) {
 				if !strings.Contains(req.Prompt, "Backend hat protocolVersion ergänzt") {
 					t.Errorf("expected steuerer mediation result in resumed daemon prompt")
 				}
-				return "STATUS: DONE\nSUMMARY: zenitd Heartbeat inkl. protocolVersion verifiziert.", nil
+				return "STATUS: DONE\nSUMMARY: nodedaemon Heartbeat inkl. protocolVersion verifiziert.", nil
 			case "backend":
 				if !strings.Contains(req.Prompt, "Ergänze protocolVersion") {
 					t.Errorf("expected steuerer delegated request in backend prompt")
@@ -247,7 +249,7 @@ func TestSteuererHubMediatedDelegationDaemonViaSteuererToBackend(t *testing.T) {
 	eng, ws := newTestEngine(t, layers, sp)
 	run, err := eng.StartRun(ws, StartRequest{
 		StartLayer: "steuerer",
-		Ticket:     "zenitd protocolVersion abgleichen",
+		Ticket:     "nodedaemon protocolVersion abgleichen",
 	})
 	if err != nil {
 		t.Fatalf("StartRun: %v", err)
@@ -275,19 +277,19 @@ func TestSteuererHubFrontendDirectZenitUIException(t *testing.T) {
 			switch layerID {
 			case "steuerer":
 				return "```json\n" +
-					"{\"tasks\": {\"backend\": {\"skip\": true}, \"daemon\": {\"skip\": true}, \"zenit-ui\": {\"skip\": true}, \"frontend\": {\"subtaskPrompt\": \"Neue Server-Card bauen\", \"skip\": false}}}\n" +
+					"{\"tasks\": {\"backend\": {\"skip\": true}, \"daemon\": {\"skip\": true}, \"ui-lib\": {\"skip\": true}, \"frontend\": {\"subtaskPrompt\": \"Neue Server-Card bauen\", \"skip\": false}}}\n" +
 					"```\nSTATUS: DONE\nSUMMARY: Starte frontend.", nil
 			case "frontend":
 				if callNum == 1 {
-					// Explicit allowed exception: frontend -> zenit-ui directly!
-					return "STATUS: NEEDS_UPSTREAM\nTARGET_LAYER: zenit-ui\nREQUEST: Neue Variante z-status-pill hinzufügen", nil
+					// Explicit allowed exception: frontend -> ui-lib directly!
+					return "STATUS: NEEDS_UPSTREAM\nTARGET_LAYER: ui-lib\nREQUEST: Neue Variante status-pill hinzufügen", nil
 				}
-				if !strings.Contains(req.Prompt, "z-status-pill exportiert") {
-					t.Errorf("expected zenit-ui summary in resumed frontend prompt")
+				if !strings.Contains(req.Prompt, "status-pill exportiert") {
+					t.Errorf("expected ui-lib summary in resumed frontend prompt")
 				}
-				return "STATUS: DONE\nSUMMARY: Frontend nutzt z-status-pill aus zenit-ui.", nil
-			case "zenit-ui":
-				return "STATUS: DONE\nSUMMARY: z-status-pill exportiert.", nil
+				return "STATUS: DONE\nSUMMARY: Frontend nutzt status-pill aus ui-lib.", nil
+			case "ui-lib":
+				return "STATUS: DONE\nSUMMARY: status-pill exportiert.", nil
 			default:
 				return "STATUS: DONE\nSUMMARY: ok", nil
 			}
@@ -297,25 +299,25 @@ func TestSteuererHubFrontendDirectZenitUIException(t *testing.T) {
 	eng, ws := newTestEngine(t, layers, sp)
 	run, err := eng.StartRun(ws, StartRequest{
 		StartLayer: "steuerer",
-		Ticket:     "Frontend nutzt neue zenit-ui Komponente",
+		Ticket:     "Frontend nutzt neue ui-lib Komponente",
 	})
 	if err != nil {
 		t.Fatalf("StartRun: %v", err)
 	}
 
-	// zenit-ui has requireApproval=true, so pipeline pauses for human approval
+	// ui-lib has requireApproval=true, so pipeline pauses for human approval
 	awaiting := waitForRunStatus(t, eng, ws.ID, run.ID, RunAwaitingApproval, 5*time.Second)
-	if awaiting.PendingApproval == nil || awaiting.PendingApproval.FromLayer != "frontend" || awaiting.PendingApproval.TargetLayer != "zenit-ui" {
-		t.Fatalf("expected approval frontend -> zenit-ui, got %+v", awaiting.PendingApproval)
+	if awaiting.PendingApproval == nil || awaiting.PendingApproval.FromLayer != "frontend" || awaiting.PendingApproval.TargetLayer != "ui-lib" {
+		t.Fatalf("expected approval frontend -> ui-lib, got %+v", awaiting.PendingApproval)
 	}
 
-	if _, err := eng.ApproveLayer(ws.ID, run.ID, "zenit-ui", true, "freigegeben"); err != nil {
+	if _, err := eng.ApproveLayer(ws.ID, run.ID, "ui-lib", true, "freigegeben"); err != nil {
 		t.Fatalf("ApproveLayer: %v", err)
 	}
 
 	final := waitForRunStatus(t, eng, ws.ID, run.ID, RunDone, 5*time.Second)
-	if final.Layers["frontend"].Status != StateDone || final.Layers["zenit-ui"].Status != StateDone {
-		t.Fatalf("expected frontend and zenit-ui DONE, got frontend=%s zenit-ui=%s", final.Layers["frontend"].Status, final.Layers["zenit-ui"].Status)
+	if final.Layers["frontend"].Status != StateDone || final.Layers["ui-lib"].Status != StateDone {
+		t.Fatalf("expected frontend and ui-lib DONE, got frontend=%s ui-lib=%s", final.Layers["frontend"].Status, final.Layers["ui-lib"].Status)
 	}
 }
 
@@ -333,7 +335,7 @@ func TestSteuererHubConcurrentSpokeRequestsQueuedCleanly(t *testing.T) {
 			case "steuerer":
 				if callNum == 1 {
 					return "```json\n" +
-						"{\"tasks\": {\"backend\": {\"skip\": true}, \"zenit-ui\": {\"skip\": true}, \"frontend\": {\"subtaskPrompt\": \"Check FE\", \"skip\": false}, \"daemon\": {\"subtaskPrompt\": \"Check Daemon\", \"skip\": false}}}\n" +
+						"{\"tasks\": {\"backend\": {\"skip\": true}, \"ui-lib\": {\"skip\": true}, \"frontend\": {\"subtaskPrompt\": \"Check FE\", \"skip\": false}, \"daemon\": {\"subtaskPrompt\": \"Check Daemon\", \"skip\": false}}}\n" +
 						"```\nSTATUS: DONE\nSUMMARY: Starte frontend & daemon parallel.", nil
 				}
 				// Slow slightly so the second spoke hits pendingUpstreamQueue while steuerer is busy!
@@ -415,8 +417,8 @@ func TestSteuererHubDirectFanOutApprovalGateForZenitUI(t *testing.T) {
 		handler: func(layerID string, callNum int, req providers.RunRequest) (string, error) {
 			if layerID == "steuerer" {
 				return "```json\n" +
-					"{\"tasks\": {\"backend\": {\"subtaskPrompt\": \"API fertigstellen\", \"skip\": false}, \"zenit-ui\": {\"subtaskPrompt\": \"Neuen Token ergänzen\", \"skip\": false}, \"frontend\": {\"skip\": true}, \"daemon\": {\"skip\": true}}}\n" +
-					"```\nSTATUS: DONE\nSUMMARY: Starte backend & zenit-ui.", nil
+					"{\"tasks\": {\"backend\": {\"subtaskPrompt\": \"API fertigstellen\", \"skip\": false}, \"ui-lib\": {\"subtaskPrompt\": \"Neuen Token ergänzen\", \"skip\": false}, \"frontend\": {\"skip\": true}, \"daemon\": {\"skip\": true}}}\n" +
+					"```\nSTATUS: DONE\nSUMMARY: Starte backend & ui-lib.", nil
 			}
 			return "STATUS: DONE\nSUMMARY: " + layerID + " fertig", nil
 		},
@@ -425,7 +427,7 @@ func TestSteuererHubDirectFanOutApprovalGateForZenitUI(t *testing.T) {
 	eng, ws := newTestEngine(t, layers, sp)
 	run, err := eng.StartRun(ws, StartRequest{
 		StartLayer: "steuerer",
-		Ticket:     "Backend + zenit-ui direkt vom Steuerer",
+		Ticket:     "Backend + ui-lib direkt vom Steuerer",
 	})
 	if err != nil {
 		t.Fatalf("StartRun: %v", err)
@@ -433,18 +435,202 @@ func TestSteuererHubDirectFanOutApprovalGateForZenitUI(t *testing.T) {
 
 	awaiting := waitForRunStatus(t, eng, ws.ID, run.ID, RunAwaitingApproval, 5*time.Second)
 	if awaiting.Layers["backend"].Status != StateDone {
-		t.Fatalf("expected backend DONE while zenit-ui awaits approval, got %s", awaiting.Layers["backend"].Status)
+		t.Fatalf("expected backend DONE while ui-lib awaits approval, got %s", awaiting.Layers["backend"].Status)
 	}
-	if awaiting.Layers["zenit-ui"].Status != StateAwaitingApproval {
-		t.Fatalf("expected zenit-ui StateAwaitingApproval, got %s", awaiting.Layers["zenit-ui"].Status)
+	if awaiting.Layers["ui-lib"].Status != StateAwaitingApproval {
+		t.Fatalf("expected ui-lib StateAwaitingApproval, got %s", awaiting.Layers["ui-lib"].Status)
 	}
 
-	if _, err := eng.ApproveLayer(ws.ID, run.ID, "zenit-ui", true, "ok"); err != nil {
+	if _, err := eng.ApproveLayer(ws.ID, run.ID, "ui-lib", true, "ok"); err != nil {
 		t.Fatalf("ApproveLayer: %v", err)
 	}
 
 	final := waitForRunStatus(t, eng, ws.ID, run.ID, RunDone, 5*time.Second)
-	if final.Layers["zenit-ui"].Status != StateDone {
-		t.Fatalf("expected zenit-ui StateDone after approval, got %s", final.Layers["zenit-ui"].Status)
+	if final.Layers["ui-lib"].Status != StateDone {
+		t.Fatalf("expected ui-lib StateDone after approval, got %s", final.Layers["ui-lib"].Status)
+	}
+}
+
+func TestSteuererHubPromptIncludesSpeedRule(t *testing.T) {
+	hubDir := t.TempDir()
+	_, layers := makeSteuererHubTestLayers(t, hubDir)
+	ws := config.Workspace{
+		ID:     "ws-speed",
+		Name:   "SpeedTest",
+		Path:   hubDir,
+		Layers: layers,
+	}
+	hubCfg := layers[0]
+
+	planPrompt := buildSteuererHubPromptContext(ws, hubCfg, nil, false)
+	for _, want := range []string{
+		"SPEED-REGEL",
+		"dotnet test",
+		"go test ./...",
+		"ng test",
+		"npm test",
+		"CodeGraph",
+		`"skip": true`,
+		"tasks",
+	} {
+		if !strings.Contains(planPrompt, want) {
+			t.Fatalf("expected steuerer planning prompt to contain %q, got:\n%s", want, planPrompt)
+		}
+	}
+
+	mediationPrompt := buildSteuererHubPromptContext(ws, hubCfg, nil, true)
+	if !strings.Contains(mediationPrompt, "Cross-Repo-Vermittlung") {
+		t.Fatalf("expected mediation prompt to preserve mediation instructions")
+	}
+}
+
+type liveUsageStreamingProvider struct {
+	id         string
+	midRunGate chan struct{}
+	midRunHit  chan struct{}
+}
+
+func (p *liveUsageStreamingProvider) ID() string     { return p.id }
+func (p *liveUsageStreamingProvider) Name() string   { return "LiveUsageProvider" }
+func (p *liveUsageStreamingProvider) Binary() string { return "live-usage-mock" }
+func (p *liveUsageStreamingProvider) Discover(ctx context.Context) providers.ProviderStatus {
+	return providers.ProviderStatus{ID: p.id, Name: p.Name(), Found: true}
+}
+func (p *liveUsageStreamingProvider) BuildCommand(ctx context.Context, req providers.RunRequest) (*exec.Cmd, error) {
+	return exec.CommandContext(ctx, "true"), nil
+}
+func (p *liveUsageStreamingProvider) ParseStreamLine(line string, isStderr bool) providers.ParsedLine {
+	return providers.ParsedLine{EventType: bus.EventChat, Message: line}
+}
+func (p *liveUsageStreamingProvider) Run(ctx context.Context, req providers.RunRequest, onLine func(providers.ParsedLine)) error {
+	// 1. Emit deferred antigravity step_update line (Usage=nil, raw has usage JSON): must NOT be double-counted via ParseUsageLine.
+	onLine(providers.ParsedLine{
+		EventType: bus.EventChat,
+		AgentName: req.AgentName,
+		Message:   "step 1 thinking",
+		Raw:       `{"type":"step_update","usage":{"input_tokens":9999,"output_tokens":9999}}`,
+		Data:      map[string]any{"stepType": "thinking", "stepIndex": int64(1)},
+	})
+	// 2. Emit empty UsageHint (0 tokens, 0 cost): must NOT falsely mark exact usage if nothing else arrives.
+	onLine(providers.ParsedLine{
+		EventType: bus.EventChat,
+		AgentName: req.AgentName,
+		Message:   "empty hint",
+		Usage:     &providers.UsageHint{Model: "claude-sonnet-4-6", Source: "stream-json"},
+	})
+	// 3. Emit live per-turn incremental UsageHint (IsAggregate=false).
+	onLine(providers.ParsedLine{
+		EventType: bus.EventChat,
+		AgentName: req.AgentName,
+		Message:   "turn 1 progress",
+		Usage: &providers.UsageHint{
+			Model:        "claude-sonnet-4-6",
+			InputTokens:  600,
+			OutputTokens: 150,
+			CostUSD:      0.04,
+			Source:       "stream-json",
+			IsAggregate:  false,
+		},
+	})
+	// Signal test to inspect live snapshot mid-run before completion.
+	close(p.midRunHit)
+	select {
+	case <-p.midRunGate:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	// 4. Emit final aggregate UsageHint (IsAggregate=true) covering the whole session (turn 1 + turn 2).
+	onLine(providers.ParsedLine{
+		EventType: bus.EventHandoff,
+		AgentName: req.AgentName,
+		Message:   "STATUS: DONE\nSUMMARY: Live usage verified",
+		Usage: &providers.UsageHint{
+			Model:           "claude-sonnet-4-6",
+			InputTokens:     1000,
+			OutputTokens:    300,
+			CacheReadTokens: 200,
+			CostUSD:         0.09,
+			Source:          "stream-json",
+			IsAggregate:     true,
+		},
+	})
+	return nil
+}
+
+func TestLiveUsageStreamingAndAggregateReconciliation(t *testing.T) {
+	prov := &liveUsageStreamingProvider{
+		id:         "live-usage-prov",
+		midRunGate: make(chan struct{}),
+		midRunHit:  make(chan struct{}),
+	}
+	layers := []config.LayerConfig{
+		{
+			ID:       "backend",
+			Name:     "Backend",
+			Path:     ".",
+			Role:     "backend",
+			Provider: prov.id,
+		},
+	}
+	eng, ws, _, _, _ := newTestEngineWithProviders(t, layers, prov)
+	useWT := false
+	run, err := eng.StartRun(ws, StartRequest{
+		StartLayer:   "backend",
+		Ticket:       "Verify live usage streaming and aggregate reconciliation",
+		UseWorktrees: &useWT,
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+
+	// Wait until turn 1 live usage has been emitted while layer is still RUNNING.
+	select {
+	case <-prov.midRunHit:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for mid-run usage emission")
+	}
+
+	live, err := eng.GetLiveSnapshot(ws.ID, run.ID)
+	if err != nil {
+		t.Fatalf("GetLiveSnapshot mid-run: %v", err)
+	}
+	if live.TotalTokens != 750 {
+		t.Fatalf("expected live mid-run TotalTokens=750 (600+150), got %d", live.TotalTokens)
+	}
+	if live.RunCostUSD < 0.039 || live.RunCostUSD > 0.041 {
+		t.Fatalf("expected live mid-run RunCostUSD≈0.04, got %.5f", live.RunCostUSD)
+	}
+	if len(live.Layers) != 1 || live.Layers[0].TotalTokens != 750 || live.Layers[0].CostUSD < 0.039 {
+		t.Fatalf("expected live layer metrics populated mid-run, got %+v", live.Layers)
+	}
+
+	// Unblock final aggregate emission and wait for run completion.
+	close(prov.midRunGate)
+	final := waitForRunStatus(t, eng, ws.ID, run.ID, RunDone, 5*time.Second)
+
+	le := final.Layers["backend"]
+	if le.InputTokens != 1000 || le.OutputTokens != 300 || le.CacheTokens != 200 || le.TotalTokens != 1500 {
+		t.Fatalf("expected exact reconciled aggregate tokens (1000/300/200/1500), got in=%d out=%d cache=%d total=%d",
+			le.InputTokens, le.OutputTokens, le.CacheTokens, le.TotalTokens)
+	}
+	if le.CostUSD < 0.089 || le.CostUSD > 0.091 {
+		t.Fatalf("expected exact reconciled layer CostUSD≈0.09, got %.5f", le.CostUSD)
+	}
+	if final.RunCostUSD < 0.089 || final.RunCostUSD > 0.091 {
+		t.Fatalf("expected exact reconciled RunCostUSD≈0.09, got %.5f", final.RunCostUSD)
+	}
+	if final.TotalTokens != 1500 {
+		t.Fatalf("expected final run TotalTokens=1500, got %d", final.TotalTokens)
+	}
+
+	// Ensure NO char-fallback record was persisted since stream-json delivered exact tokens.
+	_, _, _, _, _, recs := eng.tracker.Aggregate(time.Now().UTC())
+	if len(recs) == 0 {
+		t.Fatalf("expected recorded telemetry entries for stream-json usage")
+	}
+	for _, rec := range recs {
+		if rec.Source == "char-fallback" || rec.Estimated {
+			t.Fatalf("unexpected char-fallback usage record when stream-json delivered exact tokens: %+v", rec)
+		}
 	}
 }

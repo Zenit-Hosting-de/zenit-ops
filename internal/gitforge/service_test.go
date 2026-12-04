@@ -44,7 +44,7 @@ func TestDetectRepo_GitHubAndGitLabImplicit(t *testing.T) {
 		t.Fatalf("NewService: %v", err)
 	}
 
-	ghRepo := initTempGitRepo(t, filepath.Join(t.TempDir(), "gh-app"), "origin", "git@github.com:Zenit-Hosting-de/zenit-ops.git")
+	ghRepo := initTempGitRepo(t, filepath.Join(t.TempDir(), "gh-app"), "origin", "git@github.com:acme-org/zenit-ops.git")
 	gotGH := svc.DetectRepo(ctx, ghRepo)
 	if !gotGH.Detected {
 		t.Fatalf("expected github.com repo to be detected, got error: %q", gotGH.Error)
@@ -55,10 +55,10 @@ func TestDetectRepo_GitHubAndGitLabImplicit(t *testing.T) {
 	if gotGH.InstanceID != "" {
 		t.Fatalf("expected empty InstanceID for implicit github.com, got %q", gotGH.InstanceID)
 	}
-	if gotGH.Owner != "Zenit-Hosting-de" || gotGH.Repo != "zenit-ops" || gotGH.FullPath != "Zenit-Hosting-de/zenit-ops" {
+	if gotGH.Owner != "acme-org" || gotGH.Repo != "zenit-ops" || gotGH.FullPath != "acme-org/zenit-ops" {
 		t.Fatalf("unexpected parsed path: owner=%q repo=%q fullPath=%q", gotGH.Owner, gotGH.Repo, gotGH.FullPath)
 	}
-	if gotGH.WebURL != "https://github.com/Zenit-Hosting-de/zenit-ops" {
+	if gotGH.WebURL != "https://github.com/acme-org/zenit-ops" {
 		t.Fatalf("unexpected WebURL: %q", gotGH.WebURL)
 	}
 
@@ -88,14 +88,14 @@ func TestDetectRepo_CustomSelfHostedGitLabAndNestedSubgroup(t *testing.T) {
 	added, err := svc.Store().Add(InstanceConfig{
 		Name:     "Zenit GitLab",
 		Provider: ProviderGitLab,
-		BaseURL:  "https://git.zenit-hosting.de",
+		BaseURL:  "https://git.example.com",
 		Token:    "glpat-test-secret-123456",
 	})
 	if err != nil {
 		t.Fatalf("Store.Add: %v", err)
 	}
 
-	repoDir := initTempGitRepo(t, filepath.Join(t.TempDir(), "api"), "origin", "git@git.zenit-hosting.de:zenit/core/api.git")
+	repoDir := initTempGitRepo(t, filepath.Join(t.TempDir(), "api"), "origin", "git@git.example.com:zenit/core/api.git")
 	got := svc.DetectRepo(ctx, repoDir)
 	if !got.Detected {
 		t.Fatalf("expected self-hosted GitLab repo to be detected, got error: %q", got.Error)
@@ -115,7 +115,7 @@ func TestDetectRepo_CustomSelfHostedGitLabAndNestedSubgroup(t *testing.T) {
 	if got.Owner != "zenit/core" || got.Repo != "api" || got.FullPath != "zenit/core/api" {
 		t.Fatalf("unexpected subgroup parsing: owner=%q repo=%q fullPath=%q", got.Owner, got.Repo, got.FullPath)
 	}
-	if got.WebURL != "https://git.zenit-hosting.de/zenit/core/api" {
+	if got.WebURL != "https://git.example.com/zenit/core/api" {
 		t.Fatalf("unexpected WebURL: %q", got.WebURL)
 	}
 }
@@ -170,7 +170,7 @@ func TestDetectWorkspace_MultiLayerAndSingleRepo(t *testing.T) {
 	_, err = svc.Store().Add(InstanceConfig{
 		Name:     "Zenit GitLab",
 		Provider: ProviderGitLab,
-		BaseURL:  "https://git.zenit-hosting.de",
+		BaseURL:  "https://git.example.com",
 		Token:    "glpat-workspace-token-9999",
 	})
 	if err != nil {
@@ -178,8 +178,8 @@ func TestDetectWorkspace_MultiLayerAndSingleRepo(t *testing.T) {
 	}
 
 	rootDir := t.TempDir()
-	backendDir := initTempGitRepo(t, filepath.Join(rootDir, "backend"), "origin", "git@git.zenit-hosting.de:zenit/core/backend.git")
-	frontendDir := initTempGitRepo(t, filepath.Join(rootDir, "frontend"), "origin", "https://github.com/Zenit-Hosting-de/zenit-frontend.git")
+	backendDir := initTempGitRepo(t, filepath.Join(rootDir, "backend"), "origin", "git@git.example.com:zenit/core/backend.git")
+	frontendDir := initTempGitRepo(t, filepath.Join(rootDir, "frontend"), "origin", "https://github.com/acme-org/zenit-frontend.git")
 	missingDir := filepath.Join(rootDir, "missing-service")
 
 	ws := config.Workspace{
@@ -211,7 +211,7 @@ func TestDetectWorkspace_MultiLayerAndSingleRepo(t *testing.T) {
 	if results[1].LayerID != "layer-frontend" || results[1].LayerName != "Frontend Panel" {
 		t.Fatalf("unexpected layer 1 metadata: %+v", results[1])
 	}
-	if !results[1].Detected || results[1].Provider != ProviderGitHub || results[1].FullPath != "Zenit-Hosting-de/zenit-frontend" {
+	if !results[1].Detected || results[1].Provider != ProviderGitHub || results[1].FullPath != "acme-org/zenit-frontend" {
 		t.Fatalf("unexpected layer 1 detection: %+v", results[1])
 	}
 	if results[1].RepoPath != frontendDir {
@@ -323,7 +323,7 @@ func TestClientForInstanceAndResolveClient(t *testing.T) {
 	added, err := svc.Store().Add(InstanceConfig{
 		Name:     "Corp GitLab",
 		Provider: ProviderGitLab,
-		BaseURL:  "https://git.zenit-hosting.de",
+		BaseURL:  "https://git.example.com",
 		Token:    "glpat-super-secret-9876",
 	})
 	if err != nil {
@@ -352,7 +352,7 @@ func TestClientForInstanceAndResolveClient(t *testing.T) {
 	if !detected.Detected || detected.FullPath != "zenit/core/daemon" || detected.Owner != "zenit/core" || detected.Repo != "daemon" {
 		t.Fatalf("unexpected resolved repo: %+v", detected)
 	}
-	if detected.WebURL != "https://git.zenit-hosting.de/zenit/core/daemon" {
+	if detected.WebURL != "https://git.example.com/zenit/core/daemon" {
 		t.Fatalf("unexpected WebURL: %q", detected.WebURL)
 	}
 
@@ -410,24 +410,24 @@ func TestCloneRepo_ValidationAndHTTPAuthArgs(t *testing.T) {
 
 	glCfg, err := buildGitHTTPAuthConfig(InstanceConfig{
 		Provider: ProviderGitLab,
-		BaseURL:  "https://git.zenit-hosting.de",
+		BaseURL:  "https://git.example.com",
 		Token:    "glpat_secret456",
-	}, "https://git.zenit-hosting.de/zenit/core/api.git")
+	}, "https://git.example.com/zenit/core/api.git")
 	if err != nil {
 		t.Fatalf("buildGitHTTPAuthConfig GitLab failed: %v", err)
 	}
 	wantGLAuth := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("oauth2:glpat_secret456"))
 	if len(glCfg) != 2 ||
 		glCfg[0].Key != "credential.helper" || glCfg[0].Value != "" ||
-		glCfg[1].Key != "http.https://git.zenit-hosting.de/.extraHeader" || glCfg[1].Value != wantGLAuth {
+		glCfg[1].Key != "http.https://git.example.com/.extraHeader" || glCfg[1].Value != wantGLAuth {
 		t.Fatalf("unexpected GitLab HTTP auth config: %#v", glCfg)
 	}
 
 	sshCfg, err := buildGitHTTPAuthConfig(InstanceConfig{
 		Provider: ProviderGitLab,
-		BaseURL:  "https://git.zenit-hosting.de",
+		BaseURL:  "https://git.example.com",
 		Token:    "glpat_secret456",
-	}, "git@git.zenit-hosting.de:zenit/core/api.git")
+	}, "git@git.example.com:zenit/core/api.git")
 	if err != nil || len(sshCfg) != 0 {
 		t.Fatalf("expected no HTTP auth config for SSH URL, got: %#v (err=%v)", sshCfg, err)
 	}

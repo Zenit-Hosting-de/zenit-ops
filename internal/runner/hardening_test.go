@@ -448,13 +448,13 @@ func TestSpawnSubagentAtomicConcurrencySlotsAndLimits(t *testing.T) {
 
 	r := New(evBus, reg, store, tracker, telemetry.NewGuardian(tracker, store), telemetry.NewMetricsCollector())
 
-	// Default must be 8; clamping to 1..20 must work.
-	if got := r.MaxParallelSubagents(); got != 8 {
-		t.Fatalf("default MaxParallelSubagents = %d, want 8", got)
+	// Default must be 12; clamping to 1..32 must work.
+	if got := r.MaxParallelSubagents(); got != 12 {
+		t.Fatalf("default MaxParallelSubagents = %d, want 12", got)
 	}
 	r.SetMaxParallelSubagents(99)
-	if got := r.MaxParallelSubagents(); got != 20 {
-		t.Fatalf("clamped MaxParallelSubagents = %d, want 20", got)
+	if got := r.MaxParallelSubagents(); got != 32 {
+		t.Fatalf("clamped MaxParallelSubagents = %d, want 32", got)
 	}
 	r.SetMaxParallelSubagents(2)
 	if got := r.MaxParallelSubagents(); got != 2 {

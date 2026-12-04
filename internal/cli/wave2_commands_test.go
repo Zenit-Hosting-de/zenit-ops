@@ -329,7 +329,7 @@ func TestWave2_WorktreeDiffMergeRemove(t *testing.T) {
 	}
 	runGitCmd(t, repo, "init")
 	runGitCmd(t, repo, "config", "user.name", "Zenit Test")
-	runGitCmd(t, repo, "config", "user.email", "test@zenit-hosting.de")
+	runGitCmd(t, repo, "config", "user.email", "test@example.com")
 	runGitCmd(t, repo, "add", "README.md")
 	runGitCmd(t, repo, "commit", "-m", "chore: init")
 
@@ -785,7 +785,7 @@ func TestWave2_ReviewCommand(t *testing.T) {
 	})
 	runGitCmd(t, repo, "init")
 	runGitCmd(t, repo, "config", "user.name", "Zenit Test")
-	runGitCmd(t, repo, "config", "user.email", "test@zenit-hosting.de")
+	runGitCmd(t, repo, "config", "user.email", "test@example.com")
 	runGitCmd(t, repo, "add", "main.go")
 	runGitCmd(t, repo, "commit", "-m", "chore: initial commit")
 

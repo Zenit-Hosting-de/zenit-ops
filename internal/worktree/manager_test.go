@@ -15,7 +15,7 @@ func initTestRepo(t *testing.T) string {
 
 	runTestGit(t, dir, "init", "-b", "main")
 	runTestGit(t, dir, "config", "user.name", "Zenit Test")
-	runTestGit(t, dir, "config", "user.email", "test@zenit-hosting.de")
+	runTestGit(t, dir, "config", "user.email", "test@example.com")
 	runTestGit(t, dir, "config", "commit.gpgsign", "false")
 
 	readme := filepath.Join(dir, "README.md")

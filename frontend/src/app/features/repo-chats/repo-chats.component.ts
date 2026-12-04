@@ -198,6 +198,7 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
             <button
               zBtn="ghost"
               size="sm"
+              [iconOnly]="true"
               type="button"
               aria-label="Hinweis schließen"
               (click)="dismissTerminalFallbacks()"
@@ -295,6 +296,7 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
                   [class.rc-repo-chip--running]="s.status === 'RUNNING'"
                   [class.rc-repo-chip--readonly]="s.readOnly"
                   [attr.aria-pressed]="isLayerSelected(s.layerId)"
+                  [attr.aria-label]="repoChipAriaLabel(s)"
                   (click)="toggleLayerSelection(s.layerId)"
                 >
                   <span class="rc-repo-chip__check" aria-hidden="true">
@@ -303,12 +305,13 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
                     }
                   </span>
                   @if (s.status === 'RUNNING') {
-                    <span class="rc-live-dot rc-live-dot--running" title="Chat läuft"></span>
+                    <span class="rc-live-dot rc-live-dot--running" aria-hidden="true" title="Chat läuft"></span>
                   } @else if (s.status === 'ERROR') {
-                    <span class="rc-live-dot rc-live-dot--error" title="Fehler"></span>
+                    <span class="rc-live-dot rc-live-dot--error" aria-hidden="true" title="Fehler"></span>
                   } @else if (pendingQuestionsFor(s).length > 0) {
                     <span
                       class="rc-live-dot rc-live-dot--questions"
+                      aria-hidden="true"
                       [title]="pendingQuestionsFor(s).length + ' offene Rückfrage(n)'"
                     ></span>
                   }
@@ -546,21 +549,25 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
         } @else {
           <div class="rc-focus-wrap">
             <nav class="rc-focus-tabs" role="tablist" aria-label="Repository-Chats">
-              @for (s of sessions(); track s.layerId) {
+              @for (s of sessions(); track s.layerId; let idx = $index) {
                 <button
                   type="button"
                   role="tab"
+                  [id]="'rc-tab-' + s.layerId"
+                  [attr.aria-controls]="'rc-panel-' + s.layerId"
                   class="rc-focus-tab"
                   [class.rc-focus-tab--active]="focusedSession()?.layerId === s.layerId"
                   [attr.aria-selected]="focusedSession()?.layerId === s.layerId"
+                  [tabindex]="focusedSession()?.layerId === s.layerId ? 0 : -1"
                   (click)="selectFocusedLayer(s.layerId)"
+                  (keydown)="onFocusTabKeydown($event, idx)"
                 >
                   @if (s.status === 'RUNNING') {
-                    <span class="rc-live-dot rc-live-dot--running" title="RUNNING"></span>
+                    <span class="rc-live-dot rc-live-dot--running" aria-hidden="true" title="RUNNING"></span>
                   } @else if (pendingQuestionsFor(s).length > 0) {
-                    <span class="rc-live-dot rc-live-dot--questions" title="Offene Rückfragen"></span>
+                    <span class="rc-live-dot rc-live-dot--questions" aria-hidden="true" title="Offene Rückfragen"></span>
                   } @else if (s.providerSessionId) {
-                    <span class="rc-live-dot rc-live-dot--session" title="Session fortsetzbar"></span>
+                    <span class="rc-live-dot rc-live-dot--session" aria-hidden="true" title="Session fortsetzbar"></span>
                   }
                   <span class="body-sm rc-focus-tab__name">{{ s.repoName }}</span>
                   <span class="caption rc-muted">{{ roleLabel(s) }}</span>
@@ -685,6 +692,9 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
     <ng-template #chatCardTpl let-session let-focused="focused">
       <article
         class="rc-card"
+        [attr.role]="focused ? 'tabpanel' : null"
+        [attr.id]="focused ? 'rc-panel-' + session.layerId : null"
+        [attr.aria-labelledby]="focused ? 'rc-tab-' + session.layerId : null"
         [attr.data-card-layer-id]="session.layerId"
         [class.rc-card--focused]="focused"
         [class.rc-card--running]="session.status === 'RUNNING'"
@@ -740,6 +750,7 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
                 [loading]="isTerminalLaunching(session.layerId)"
                 (click)="openInTerminal(session)"
                 [title]="'Chat in lokalem Terminal öffnen (' + session.repoPath + ')'"
+                [attr.aria-label]="'Chat für ' + session.repoName + ' im lokalen Terminal öffnen'"
               >
                 <z-icon name="terminal" size="sm" />
                 Terminal
@@ -750,6 +761,7 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
                 type="button"
                 (click)="copyResumeCommand(session)"
                 [title]="'Befehl kopieren: ' + session.resumeCommand"
+                [attr.aria-label]="'Resume-Befehl für ' + session.repoName + ' kopieren'"
               >
                 <z-icon name="content_copy" size="sm" />
                 Befehl kopieren
@@ -762,6 +774,7 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
                   [loading]="isStoppingLayer(session.layerId)"
                   (click)="stopSession(session)"
                   title="Laufende Antwort stoppen"
+                  [attr.aria-label]="'Laufende Antwort für ' + session.repoName + ' stoppen'"
                 >
                   <z-icon name="stop" size="sm" />
                   Stop
@@ -775,6 +788,7 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
                 [disabled]="session.status === 'RUNNING'"
                 (click)="resetSession(session)"
                 title="Neuen Chat für dieses Repo starten"
+                [attr.aria-label]="'Neuen Chat für ' + session.repoName + ' starten'"
               >
                 <z-icon name="restart_alt" size="sm" />
                 Neu
@@ -816,6 +830,7 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
             [class.rc-messages--focused]="focused"
             [attr.data-layer-id]="session.layerId"
             role="log"
+            tabindex="0"
             [attr.aria-label]="'Chat-Verlauf für ' + session.repoName"
             aria-live="polite"
             (scroll)="onThreadScroll($event, session.layerId)"
@@ -1003,6 +1018,7 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
               size="sm"
               type="button"
               class="rc-scroll-btn"
+              [attr.aria-label]="'Im Chat-Verlauf von ' + session.repoName + ' ganz nach unten scrollen'"
               (click)="jumpToBottom(session.layerId)"
             >
               <z-icon name="vertical_align_bottom" size="sm" />
@@ -1062,6 +1078,7 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
             [disabled]="!canSendDirect(session)"
             (click)="sendDirect(session)"
             [title]="'Nachricht direkt an ' + session.repoName + ' senden (' + submitHint + ')'"
+            [attr.aria-label]="'Nachricht direkt an ' + session.repoName + ' senden'"
           >
             <z-icon name="send" size="sm" />
             Senden
@@ -1672,8 +1689,8 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
 
       /* Repo Chat Card */
       .rc-card {
-        display: grid;
-        grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+        display: flex;
+        flex-direction: column;
         background: var(--surface);
         border: 1px solid var(--border);
         border-radius: var(--radius-md);
@@ -1769,6 +1786,7 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
       /* Message Thread */
       .rc-thread-wrap {
         position: relative;
+        flex: 1 1 auto;
         min-height: 0;
         display: flex;
         flex-direction: column;
@@ -1777,12 +1795,18 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
       .rc-messages {
         display: flex;
         flex-direction: column;
+        flex: 1 1 auto;
         gap: var(--space-3);
         height: 410px;
         overflow-y: auto;
         padding: var(--space-4);
         background: var(--bg);
         scrollbar-width: thin;
+      }
+
+      .rc-messages:focus-visible {
+        outline: 2px solid var(--focus);
+        outline-offset: -2px;
       }
 
       .rc-messages--focused {
@@ -2077,6 +2101,12 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
         border: 1px solid var(--border);
         border-radius: var(--radius-md);
       }
+      @media (prefers-reduced-motion: reduce) {
+        .rc-live-dot--running,
+        .rc-cursor {
+          animation: none;
+        }
+      }
     `,
   ],
 })
@@ -2319,6 +2349,55 @@ export class RepoChatsComponent {
   selectFocusedLayer(layerId: string): void {
     this.focusedLayerId.set(layerId);
     this.scrollLayerToBottomSoon(layerId, true);
+  }
+
+  onFocusTabKeydown(event: KeyboardEvent, index: number): void {
+    const list = this.sessions();
+    const total = list.length;
+    if (total === 0) return;
+
+    let nextIdx = index;
+    if (event.key === 'ArrowRight') {
+      nextIdx = (index + 1) % total;
+    } else if (event.key === 'ArrowLeft') {
+      nextIdx = (index - 1 + total) % total;
+    } else if (event.key === 'Home') {
+      nextIdx = 0;
+    } else if (event.key === 'End') {
+      nextIdx = total - 1;
+    } else {
+      return;
+    }
+
+    event.preventDefault();
+    const nextSession = list[nextIdx];
+    this.selectFocusedLayer(nextSession.layerId);
+    queueMicrotask(() => {
+      const root = this.hostEl.nativeElement;
+      const tab = root.querySelector<HTMLElement>(`#rc-tab-${CSS.escape(nextSession.layerId)}`);
+      tab?.focus();
+    });
+  }
+
+  repoChipAriaLabel(session: RepoChatSession): string {
+    const parts: string[] = [session.repoName, this.roleLabel(session)];
+    if (session.status === 'RUNNING') {
+      parts.push('läuft');
+    } else if (session.status === 'ERROR') {
+      parts.push('Fehler');
+    }
+    const qCount = this.pendingQuestionsFor(session).length;
+    if (qCount > 0 && session.status !== 'RUNNING') {
+      parts.push(qCount === 1 ? '1 offene Rückfrage' : `${qCount} offene Rückfragen`);
+    }
+    if (session.messages.length > 0) {
+      parts.push(
+        session.messages.length === 1
+          ? '1 Nachricht'
+          : `${session.messages.length} Nachrichten`,
+      );
+    }
+    return parts.join(', ');
   }
 
   openRepoChatFromQuestions(layerId: string): void {

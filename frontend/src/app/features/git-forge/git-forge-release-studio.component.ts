@@ -16,6 +16,7 @@ import {
   ZBadgeStatus,
   ZButton,
   ZCheckbox,
+  ZDisclosure,
   ZEmptyAction,
   ZEmptyState,
   ZField,
@@ -28,11 +29,16 @@ import {
   ZTableContainer,
   ZToast,
 } from 'zenit-ui';
+import { AutopilotApiService } from '../../core/autopilot-api.service';
+import { MultiRepoReleaseLayerPlan, MultiRepoReleasePlan } from '../../core/autopilot.models';
 import { DetectedForgeRepo, ForgeInstance, ForgeProvider } from '../../core/forge.models';
 import { ForgeSyncApiService } from '../../core/forge-sync-api.service';
 import {
+  AIReleasePlanResult,
   ChangelogResult,
   PublishReleaseResult,
+  ReleasePreflightCheck,
+  ReleasePreflightResult,
   ReleaseStepStatus,
   TagResult,
   UnifiedReleasePlan,
@@ -59,6 +65,7 @@ interface BumpOptionButton {
     ZBadge,
     ZButton,
     ZCheckbox,
+    ZDisclosure,
     ZEmptyAction,
     ZEmptyState,
     ZField,
@@ -266,6 +273,50 @@ interface BumpOptionButton {
       flex-wrap: wrap;
       gap: var(--space-2);
     }
+
+    .rel-preflight-grid {
+      display: grid;
+      gap: var(--space-2);
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    }
+
+    .rel-preflight-item {
+      display: grid;
+      gap: var(--space-1);
+      padding: var(--space-2) var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .rel-preflight-item--pass {
+      border-left-color: var(--success);
+    }
+
+    .rel-preflight-item--warn {
+      border-left-color: var(--warning);
+    }
+
+    .rel-preflight-item--fail {
+      border-left-color: var(--danger);
+    }
+
+    .rel-matrix-notes {
+      display: grid;
+      gap: 4px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .rel-matrix-blocker {
+      color: var(--danger);
+    }
+
+    .rel-matrix-warning {
+      color: var(--warning);
+    }
   `,
   template: `
     <div class="rel-stack">
@@ -397,6 +448,235 @@ interface BumpOptionButton {
             {{ planError() }}
           </z-alert>
         }
+
+        <!-- 1b. Release Preflight & KI-Planung -->
+        <z-panel title="Release Preflight &amp; KI-Planung">
+          <div class="z-cluster" zPanelActions>
+            @if (preflightResult(); as pf) {
+              @let score = pf.readinessScore ?? pf.score;
+              @if (score !== undefined) {
+                <z-badge
+                  [status]="score >= 80 ? 'success' : score >= 50 ? 'warning' : 'danger'"
+                  [dot]="true"
+                >
+                  Readiness: {{ score }}%
+                </z-badge>
+              }
+              @if (pf.verdict) {
+                <z-badge [status]="preflightVerdictStatus(pf.verdict)">
+                  {{ pf.verdict }}
+                </z-badge>
+              }
+            }
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [loading]="runningPreflight()"
+              (click)="runPreflight()"
+            >
+              <z-icon name="verified" size="sm" />
+              Preflight prüfen
+            </button>
+            <button
+              zBtn="primary"
+              size="sm"
+              type="button"
+              [loading]="launchingAIPlan()"
+              (click)="launchAIPlan()"
+            >
+              <z-icon name="smart_toy" size="sm" />
+              KI-Release-Planer starten
+            </button>
+          </div>
+
+          <div class="rel-section">
+            @if (preflightError()) {
+              <z-alert status="danger" title="Preflight-Prüfung fehlgeschlagen" icon="error">
+                {{ preflightError() }}
+              </z-alert>
+            }
+
+            @if (aiPlanResult(); as aiPlan) {
+              <z-alert status="success" title="KI-Release-Planer gestartet" icon="smart_toy">
+                {{
+                  aiPlan.message ||
+                    'Release-Planungs-Job ' +
+                      (aiPlan.job?.id || aiPlan.jobId || '') +
+                      ' wurde in Mission Control eingereiht.'
+                }}
+              </z-alert>
+            }
+
+            @if (preflightResult(); as pf) {
+              @if (pf.summary) {
+                <p class="body-sm z-muted" style="margin: 0;">{{ pf.summary }}</p>
+              }
+
+              @if (pf.checks && pf.checks.length > 0) {
+                <div class="rel-preflight-grid">
+                  @for (chk of pf.checks; track chk.id || chk.name) {
+                    <div
+                      class="rel-preflight-item"
+                      [class.rel-preflight-item--pass]="chk.status === 'pass' || chk.status === 'ok'"
+                      [class.rel-preflight-item--warn]="chk.status === 'warn' || chk.status === 'warning'"
+                      [class.rel-preflight-item--fail]="chk.status === 'fail' || chk.status === 'error'"
+                    >
+                      <div class="rel-release-head">
+                        <span class="title-sm">{{ chk.name }}</span>
+                        <z-badge [status]="preflightCheckStatus(chk)">
+                          {{ chk.status }}
+                        </z-badge>
+                      </div>
+                      @if (chk.message || chk.detail) {
+                        <span class="caption z-muted">{{ chk.message || chk.detail }}</span>
+                      }
+                    </div>
+                  }
+                </div>
+              }
+
+              @if ((pf.mergedPRs?.length ?? 0) > 0 || (pf.completedTasks?.length ?? 0) > 0) {
+                <div class="z-cluster">
+                  @if (pf.mergedPRs && pf.mergedPRs.length > 0) {
+                    <z-badge status="info">{{ pf.mergedPRs.length }} gemergte PRs / MRs enthalten</z-badge>
+                  }
+                  @if (pf.completedTasks && pf.completedTasks.length > 0) {
+                    <z-badge status="success">{{ pf.completedTasks.length }} abgeschlossene Tasks</z-badge>
+                  }
+                </div>
+              }
+            } @else if (!preflightError()) {
+              <p class="body-sm z-muted" style="margin: 0;">
+                Prüfe Arbeitsbaum, Checkliste, Security-Scan, CI-Status und offene Commits vor dem Release oder starte den KI-Release-Planer.
+              </p>
+            }
+          </div>
+        </z-panel>
+
+        <!-- 1c. Multi-Repo Release-Matrix -->
+        <z-panel title="Multi-Repo Release-Matrix">
+          <div class="z-cluster" zPanelActions>
+            @if (multiPlan(); as mp) {
+              <z-badge [status]="mp.allReady ? 'success' : 'warning'" [dot]="true">
+                {{ mp.allReady ? 'Alle Repos bereit' : 'Blocker vorhanden' }}
+              </z-badge>
+              <z-badge status="neutral">{{ mp.layers.length }} Repos</z-badge>
+            }
+            <button
+              zBtn="primary"
+              size="sm"
+              type="button"
+              [loading]="loadingMultiPlan()"
+              (click)="loadMultiRepoReleasePlan()"
+            >
+              <z-icon name="hub" size="sm" />
+              Alle Repos analysieren
+            </button>
+          </div>
+
+          <z-disclosure
+            title="Release-Reihenfolge &amp; Bereitschafts-Matrix"
+            [summary]="multiMatrixSummary()"
+            [(open)]="multiMatrixOpen"
+          >
+            <div class="rel-section" style="padding-top: var(--space-2);">
+              @if (multiPlanError()) {
+                <z-alert status="danger" title="Multi-Repo-Analyse fehlgeschlagen" icon="error">
+                  {{ multiPlanError() }}
+                </z-alert>
+              }
+
+              @if (multiPlan(); as mp) {
+                @if (mp.layers.length === 0) {
+                  <p class="body-sm z-muted" style="margin: 0;">
+                    Keine Multi-Repo-Layer in diesem Workspace gefunden.
+                  </p>
+                } @else {
+                  <z-table-container>
+                    <table zTable aria-label="Multi-Repo Release-Matrix">
+                      <thead>
+                        <tr>
+                          <th>#</th>
+                          <th>Repo &amp; Rolle</th>
+                          <th>Aktueller Tag</th>
+                          <th>Vorschlag &amp; Bump</th>
+                          <th>Commits</th>
+                          <th>Dirty Files</th>
+                          <th>Readiness</th>
+                          <th>Blocker &amp; Warnungen</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        @for (layer of mp.layers; track layer.layerId; let idx = $index) {
+                          <tr>
+                            <td class="z-mono">{{ idx + 1 }}</td>
+                            <td>
+                              <div class="z-stack" style="gap: 2px;">
+                                <span class="title-sm">{{ layer.name || layer.layerId }}</span>
+                                @if (layer.role) {
+                                  <z-badge status="neutral">{{ layer.role }}</z-badge>
+                                }
+                              </div>
+                            </td>
+                            <td class="z-mono">{{ layer.currentTag || '—' }}</td>
+                            <td>
+                              <div class="z-cluster">
+                                <span class="z-mono"><strong>{{ layer.suggestedTag || '—' }}</strong></span>
+                                @if (layer.bumpType) {
+                                  <z-badge [status]="bumpTypeBadgeStatus(layer.bumpType)">
+                                    {{ layer.bumpType }}
+                                  </z-badge>
+                                }
+                              </div>
+                            </td>
+                            <td class="z-mono">{{ layer.commitsCount }}</td>
+                            <td>
+                              <z-badge [status]="layer.dirtyFiles > 0 ? 'warning' : 'success'">
+                                {{ layer.dirtyFiles }}
+                              </z-badge>
+                            </td>
+                            <td>
+                              <div class="z-cluster">
+                                <z-badge
+                                  [status]="layer.ready ? 'success' : layer.score >= 50 ? 'warning' : 'danger'"
+                                  [dot]="true"
+                                >
+                                  {{ layer.score }}%
+                                </z-badge>
+                                <span class="caption z-muted">
+                                  {{ layer.ready ? 'Bereit' : 'Blockiert' }}
+                                </span>
+                              </div>
+                            </td>
+                            <td>
+                              @if ((layer.blockers?.length ?? 0) === 0 && (layer.warnings?.length ?? 0) === 0) {
+                                <span class="caption z-muted">Keine</span>
+                              } @else {
+                                <ul class="rel-matrix-notes caption">
+                                  @for (b of layer.blockers ?? []; track b) {
+                                    <li class="rel-matrix-blocker">• {{ b }}</li>
+                                  }
+                                  @for (w of layer.warnings ?? []; track w) {
+                                    <li class="rel-matrix-warning">• {{ w }}</li>
+                                  }
+                                </ul>
+                              }
+                            </td>
+                          </tr>
+                        }
+                      </tbody>
+                    </table>
+                  </z-table-container>
+                }
+              } @else if (!multiPlanError()) {
+                <p class="body-sm z-muted" style="margin: 0;">
+                  Klicke auf „Alle Repos analysieren“, um alle Workspace-Repos in Release-Reihenfolge (z. B. ui-lib → backend → frontend) auf Tags, Commits, Dirty Files und Blocker zu prüfen.
+                </p>
+              }
+            </div>
+          </z-disclosure>
+        </z-panel>
 
         @if (!plan() && !loadingPlan() && !planError()) {
           <z-empty-state title="Noch kein Release-Plan geladen">
@@ -549,16 +829,6 @@ interface BumpOptionButton {
                     >
                       <z-icon name="undo" size="sm" />
                       Entwurf zurücksetzen
-                    </button>
-                    <button
-                      zBtn="secondary"
-                      size="sm"
-                      type="button"
-                      [disabled]="!releaseBody().trim()"
-                      (click)="copyMarkdown()"
-                    >
-                      <z-icon name="content_copy" size="sm" />
-                      Kopieren
                     </button>
                   </div>
 
@@ -1117,6 +1387,7 @@ export class GitForgeReleaseStudioComponent {
   readonly state = inject(WorkstationStateService);
   private readonly http = inject(HttpClient);
   private readonly syncApi = inject(ForgeSyncApiService);
+  private readonly autopilotApi = inject(AutopilotApiService);
   private readonly toast = inject(ZToast);
 
   // Plan & Changelog state
@@ -1160,6 +1431,26 @@ export class GitForgeReleaseStudioComponent {
   readonly checklist = signal<ChecklistItem[]>([]);
   readonly savingChecklist = signal<boolean>(false);
 
+  // Release Preflight & AI Release Planner state
+  readonly runningPreflight = signal<boolean>(false);
+  readonly preflightResult = signal<ReleasePreflightResult | null>(null);
+  readonly preflightError = signal<string>('');
+  readonly launchingAIPlan = signal<boolean>(false);
+  readonly aiPlanResult = signal<AIReleasePlanResult | null>(null);
+
+  // Multi-Repo Release Matrix state
+  readonly loadingMultiPlan = signal<boolean>(false);
+  readonly multiPlan = signal<MultiRepoReleasePlan | null>(null);
+  readonly multiPlanError = signal<string>('');
+  multiMatrixOpen = false;
+
+  readonly multiMatrixSummary = computed<string>(() => {
+    const mp = this.multiPlan();
+    if (!mp) return 'Noch nicht analysiert';
+    const readyCount = mp.layers.filter((l: MultiRepoReleaseLayerPlan) => l.ready).length;
+    return `${readyCount}/${mp.layers.length} Repos bereit`;
+  });
+
   private planReqSeq = 0;
   private changelogReqSeq = 0;
 
@@ -1174,13 +1465,22 @@ export class GitForgeReleaseStudioComponent {
   readonly bumpButtons = computed<BumpOptionButton[]>(() => {
     const opts = this.activeChangelog()?.bumpOptions;
     if (!opts) return [];
-    return [
+    const raw: BumpOptionButton[] = [
       { key: 'recommended', label: 'Empfohlen', version: opts.recommended, bumpParam: '' },
       { key: 'patch', label: 'Patch', version: opts.patch, bumpParam: 'patch' },
       { key: 'minor', label: 'Minor', version: opts.minor, bumpParam: 'minor' },
       { key: 'major', label: 'Major', version: opts.major, bumpParam: 'major' },
       { key: 'prerelease', label: 'Pre-Release', version: opts.prerelease, bumpParam: 'prerelease' },
     ];
+    const seen = new Set<string>();
+    return raw.filter((item) => {
+      const v = (item.version || '').trim();
+      if (!v || seen.has(v)) {
+        return false;
+      }
+      seen.add(v);
+      return true;
+    });
   });
 
   readonly enabledPipelineStepCount = computed<number>(() => {
@@ -1239,6 +1539,11 @@ export class GitForgeReleaseStudioComponent {
       this.selectedInstanceId.set('');
       this.publishResult.set(null);
       this.lastTagResult.set(null);
+      this.preflightResult.set(null);
+      this.preflightError.set('');
+      this.aiPlanResult.set(null);
+      this.multiPlan.set(null);
+      this.multiPlanError.set('');
       this.showExistingChangelog.set(false);
 
       if (wsId) {
@@ -1250,6 +1555,45 @@ export class GitForgeReleaseStudioComponent {
         this.planError.set('');
       }
     });
+  }
+
+  async loadMultiRepoReleasePlan(): Promise<void> {
+    const wsId = this.workspaceId();
+    if (!wsId || this.loadingMultiPlan()) return;
+    this.loadingMultiPlan.set(true);
+    this.multiPlanError.set('');
+    this.multiMatrixOpen = true;
+    try {
+      const res = await this.autopilotApi.getMultiRepoReleasePlan(wsId);
+      this.multiPlan.set(res);
+      if (res.allReady) {
+        this.toast.success(`Alle ${res.layers.length} Repos sind release-bereit.`);
+      } else {
+        this.toast.show(
+          `Multi-Repo-Analyse abgeschlossen (${res.layers.length} Repos geprüft).`,
+          { status: 'info' },
+        );
+      }
+    } catch (err: unknown) {
+      this.multiPlanError.set(
+        extractError(err, 'Multi-Repo Release-Matrix konnte nicht geladen werden.'),
+      );
+    } finally {
+      this.loadingMultiPlan.set(false);
+    }
+  }
+
+  bumpTypeBadgeStatus(bumpType: string): ZBadgeStatus {
+    switch ((bumpType || '').toLowerCase()) {
+      case 'major':
+        return 'danger';
+      case 'minor':
+        return 'info';
+      case 'patch':
+        return 'success';
+      default:
+        return 'neutral';
+    }
   }
 
   async loadPlan(opts?: {
@@ -1526,6 +1870,63 @@ export class GitForgeReleaseStudioComponent {
     } finally {
       this.refining.set(false);
     }
+  }
+
+  async runPreflight(): Promise<void> {
+    const wsId = this.workspaceId();
+    if (!wsId) return;
+    this.runningPreflight.set(true);
+    this.preflightError.set('');
+    try {
+      const res = await this.syncApi.runReleasePreflight(wsId, {
+        layerId: this.layerId() || undefined,
+        targetRef: this.targetRef().trim() || undefined,
+        tag: this.tagName().trim() || undefined,
+      });
+      this.preflightResult.set(res);
+      this.toast.success('Release-Preflight abgeschlossen.');
+    } catch (err: unknown) {
+      const msg = extractError(err, 'Preflight-Prüfung fehlgeschlagen.');
+      this.preflightError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.runningPreflight.set(false);
+    }
+  }
+
+  async launchAIPlan(): Promise<void> {
+    const wsId = this.workspaceId();
+    if (!wsId) return;
+    this.launchingAIPlan.set(true);
+    try {
+      const res = await this.syncApi.launchAIReleasePlan(wsId, {
+        layerId: this.layerId() || undefined,
+        targetTag: this.tagName().trim() || undefined,
+        provider: this.state.activeProvider(),
+      });
+      this.aiPlanResult.set(res);
+      this.toast.success('KI-Release-Planer gestartet — Status erscheint in Mission Control.');
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, 'KI-Release-Planer konnte nicht gestartet werden.'));
+    } finally {
+      this.launchingAIPlan.set(false);
+    }
+  }
+
+  preflightCheckStatus(check: ReleasePreflightCheck): ZBadgeStatus {
+    const s = (check.status || '').toLowerCase();
+    if (s === 'pass' || s === 'ok' || s === 'success') return 'success';
+    if (s === 'warn' || s === 'warning') return 'warning';
+    if (s === 'fail' || s === 'failed' || s === 'error') return 'danger';
+    return 'neutral';
+  }
+
+  preflightVerdictStatus(verdict: string): ZBadgeStatus {
+    const v = (verdict || '').toUpperCase();
+    if (v === 'READY' || v === 'PASS' || v === 'OK') return 'success';
+    if (v === 'WARN' || v === 'WARNING') return 'warning';
+    if (v === 'BLOCKED' || v === 'FAIL' || v === 'FAILED') return 'danger';
+    return 'neutral';
   }
 
   async copyMarkdown(): Promise<void> {

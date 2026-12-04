@@ -199,13 +199,19 @@ func (e *Engine) runOrchestratorPlan(rt *runRuntime) *OrchestratorPlan {
 		outBuf.WriteByte('\n')
 		if line.Usage != nil {
 			rec := e.tracker.RecordFromHintWithMeta(ws.ID, providerID, line.Usage, usageMeta)
-			e.addRunCost(rt, rec.CostUSD)
-			recordedUsage = true
-		} else if parsedRec, ok := telemetry.ParseUsageLine(ws.ID, providerID, line.Raw); ok {
-			telemetry.ApplyMeta(parsedRec, usageMeta)
-			rec := e.tracker.Record(*parsedRec)
-			e.addRunCost(rt, rec.CostUSD)
-			recordedUsage = true
+			if rec.TotalTokens > 0 || rec.CostUSD > 0 {
+				e.addRunCost(rt, rec.CostUSD)
+				recordedUsage = true
+			}
+		} else if !isDeferredStepLine(line) {
+			if parsedRec, ok := telemetry.ParseUsageLine(ws.ID, providerID, line.Raw); ok {
+				telemetry.ApplyMeta(parsedRec, usageMeta)
+				rec := e.tracker.Record(*parsedRec)
+				if rec.TotalTokens > 0 || rec.CostUSD > 0 {
+					e.addRunCost(rt, rec.CostUSD)
+					recordedUsage = true
+				}
+			}
 		}
 	})
 
@@ -258,6 +264,8 @@ func buildOrchestratorPlanPrompt(ws config.Workspace, ticket string, prePlan *Or
 			fmt.Fprintf(&sb, "  Relevante Tests: %s\n", strings.Join(t.AffectedTests, ", "))
 		}
 	}
+
+	sb.WriteString("\n## Planungs-Speed-Regel\nBleibe strikt schnell: führe KEINE kompletten Test-Suiten (`dotnet test`, `go test ./...`, `ng test`, `npm test`) aus — nutze CodeGraph + gezielte Quelltext-Stichproben und liefere den JSON-Delegationsplan (`tasks`-Map mit `\"skip\": true` für unbetroffene Repos) zügig, da Spoke-Worker und Verifier die Tests selbst ausführen.\n")
 
 	sb.WriteString("\n## Ausgabeformat (EXAKT EIN JSON-Block, Read-Only — verändere keine Dateien!)\n")
 	sb.WriteString("```json\n")
@@ -651,13 +659,19 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 					vOut.WriteByte('\n')
 					if line.Usage != nil {
 						rec := e.tracker.RecordFromHintWithMeta(ws.ID, providerID, line.Usage, vMeta)
-						e.addRunCost(rt, rec.CostUSD)
-						recorded = true
-					} else if parsedRec, ok := telemetry.ParseUsageLine(ws.ID, providerID, line.Raw); ok {
-						telemetry.ApplyMeta(parsedRec, vMeta)
-						rec := e.tracker.Record(*parsedRec)
-						e.addRunCost(rt, rec.CostUSD)
-						recorded = true
+						if rec.TotalTokens > 0 || rec.CostUSD > 0 {
+							e.addRunCost(rt, rec.CostUSD)
+							recorded = true
+						}
+					} else if !isDeferredStepLine(line) {
+						if parsedRec, ok := telemetry.ParseUsageLine(ws.ID, providerID, line.Raw); ok {
+							telemetry.ApplyMeta(parsedRec, vMeta)
+							rec := e.tracker.Record(*parsedRec)
+							if rec.TotalTokens > 0 || rec.CostUSD > 0 {
+								e.addRunCost(rt, rec.CostUSD)
+								recorded = true
+							}
+						}
 					}
 				})
 				vWatchdog.Stop()
@@ -816,8 +830,8 @@ func (e *Engine) writeBlackboardArtifact(runID, relName string, payload any) {
 }
 
 // resolveCommonParentDir computes a shared non-root, non-protected parent directory across
-// all concrete (non-orchestrator) layers in a workspace (e.g. /home/kianh/Hosting for
-// /home/kianh/Hosting/{backend,frontend,zenitd,zenit-ui}).
+// all concrete (non-orchestrator) layers in a workspace (e.g. /path/to/workspace for
+// /path/to/workspace/{backend,frontend,worker,ui-lib}).
 func resolveCommonParentDir(ws config.Workspace) string {
 	var dirs []string
 	for _, l := range ws.Layers {
@@ -921,7 +935,7 @@ func buildSteuererHubPromptContext(ws config.Workspace, hubCfg config.LayerConfi
 	sb.WriteString("STRIKTE HUB-AND-SPOKE ARCHITEKTUR:\n")
 	sb.WriteString("- Du bist der zentrale Steuerer (READ-ONLY) über alle angebundenen Repositories.\n")
 	sb.WriteString("- Verändere, erstelle oder lösche selbst KEINE Quellcode-Dateien — delegiere sämtliche Code-Änderungen gezielt an die zuständigen Spoke-Repos.\n")
-	sb.WriteString("- Die Spoke-Repos sind voneinander isoliert und kommunizieren nur gemäß ihren `canRequest`-Regeln (über dich bzw. explizite Ausnahmen wie frontend ↔ zenit-ui).\n\n")
+	sb.WriteString("- Die Spoke-Repos sind voneinander isoliert und kommunizieren nur gemäß ihren `canRequest`-Regeln (über dich bzw. explizite Ausnahmen wie frontend ↔ ui-lib).\n\n")
 
 	sb.WriteString("## Angebundene Spoke-Repositories\n")
 	var dispatchableIDs []string
@@ -1038,6 +1052,7 @@ func buildSteuererHubPromptContext(ws config.Workspace, hubCfg config.LayerConfi
 		sb.WriteString("- Wenn du die Anfrage direkt aus Read-Only-Inspektion / bereits vorliegenden Ergebnissen beantworten kannst, schließe mit `STATUS: DONE` und einer klaren `SUMMARY:` für den anfragenden Spoke ab.\n")
 	} else {
 		sb.WriteString("Analysiere das Ticket READ-ONLY über die relevanten Repositories und erstelle einen präzisen JSON-Verteilungsplan für die Spoke-Repos.\n")
+		sb.WriteString("- SPEED-REGEL (Planungsphase): Bleibe strikt schnell — führe KEINE kompletten Test-Suiten aus (`dotnet test`, `go test ./...`, `ng test`, `npm test`). Nutze stattdessen CodeGraph + gezielte Quelltext-Stichproben und liefere den strukturierten JSON-Delegationsplan (mit `tasks`-Map und `\"skip\": true` für unbetroffene Repos) zügig, da die Spoke-Worker und Verifier die Tests selbst ausführen.\n")
 		sb.WriteString("- Markiere Repos, die für dieses Ticket NICHT benötigt werden, explizit mit `\"skip\": true` und einem kurzen `\"skipReason\"`.\n")
 		sb.WriteString("- Alle nicht übersprungenen Repos ohne `dependsOn` starten nach deinem `STATUS: DONE` automatisch PARALLEL in eigenen isolierten Worktrees.\n")
 		sb.WriteString("- Gib GENAU EINEN JSON-Block vor deinem `STATUS: DONE` Block aus:\n")

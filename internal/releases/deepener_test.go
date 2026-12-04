@@ -53,7 +53,7 @@ func TestBreakingChangeInCommitBodyAndDraftSections(t *testing.T) {
 	}
 
 	// BuildEnhancedChangelog counts both body-breaking commits and security commit.
-	enhanced := BuildEnhancedChangelog("zenit-ops", "v1.4.2", "v2.0.0", "github", "https://github.com", "Zenit-Hosting-de/zenit-ops", commits)
+	enhanced := BuildEnhancedChangelog("demo-app", "v1.4.2", "v2.0.0", "github", "https://github.com", "acme-org/demo-app", commits)
 	if enhanced.BreakingCount != 2 {
 		t.Fatalf("BreakingCount = %d, want 2", enhanced.BreakingCount)
 	}

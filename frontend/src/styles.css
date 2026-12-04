@@ -11,6 +11,7 @@
 /* Wide application container for workstation layout */
 :root {
   --container: 1520px;
+  --header: 52px;
 }
 
 /* Workstation Shell */
@@ -34,32 +35,37 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
-  padding-block: var(--space-2);
+  gap: var(--space-2);
+  padding-block: var(--space-1);
 }
 
 .ops-topbar__brand-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
   min-width: 0;
 }
 
 .ops-topbar__ws {
-  min-width: 190px;
-  max-width: 280px;
+  width: 160px;
+  min-width: 140px;
+  max-width: 180px;
+  flex-shrink: 1;
 }
 
 .ops-topbar__provider {
-  min-width: 155px;
-  max-width: 220px;
+  width: 130px;
+  min-width: 120px;
+  max-width: 150px;
+  flex-shrink: 1;
 }
 
 .ops-topbar__tools {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
+  flex-shrink: 0;
 }
 
 .ops-bell-btn {
@@ -89,6 +95,8 @@
   font-weight: 700;
   color: var(--text);
   text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ops-brand__mark {
@@ -108,7 +116,16 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+@media (min-width: 1200px) {
+  .ops-topbar__inner,
+  .ops-topbar__brand-row,
+  .ops-topbar__stats {
+    flex-wrap: nowrap;
+  }
 }
 
 .ops-sidebar-toggle {
@@ -118,11 +135,13 @@
 .ops-topbar a.ops-status-link {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
   padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-sm);
   color: var(--text);
   text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background-color 120ms ease;
 }
 
@@ -138,12 +157,14 @@
 .ops-topbar a.ops-budget-pill,
 .ops-budget-pill {
   display: grid;
-  gap: var(--space-1);
-  min-width: calc(var(--space-9) * 1.8);
+  gap: 2px;
+  min-width: 152px;
   padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-sm);
   color: var(--text);
   text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background-color 120ms ease;
 }
 
@@ -303,6 +324,11 @@
   background: var(--surface-raised);
 }
 
+.ops-nav-group__toggle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
 .ops-nav-group__label {
   display: inline-flex;
   align-items: center;
@@ -341,6 +367,7 @@
   display: grid;
   gap: var(--space-5);
   grid-template-columns: minmax(0, 1fr);
+  align-items: start;
 }
 
 @media (min-width: 1024px) {
@@ -643,9 +670,54 @@
   border-color: var(--border-control);
 }
 
+.ops-repo-card:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
 .ops-repo-card--selected {
   border-color: var(--accent);
   background: var(--accent-subtle);
 }
+
+/* Ensure single dropdown caret & clean text alignment on <select> controls */
+body select,
+.z-root select.z-select,
+.z-root .z-select select,
+.z-root z-select select {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  background-image: none;
+  line-height: 1.35;
+  padding-right: var(--space-6);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+body select::-ms-expand,
+.z-root select.z-select::-ms-expand,
+.z-root .z-select select::-ms-expand,
+.z-root z-select select::-ms-expand {
+  display: none;
+}
+
+body z-select[size='sm'] select,
+body select.z-select--sm,
+.z-root select.z-select--sm,
+.z-root .z-select--sm select,
+.z-root z-select[size='sm'] select {
+  height: var(--control-sm);
+  padding-block: 0;
+  line-height: 1.25;
+}
+
+.ops-sidebar-actions {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: var(--space-2);
+}
+
 
 

@@ -42,8 +42,8 @@ func findTech(techs []DetectedTech, id string) (DetectedTech, bool) {
 
 func TestStackPresets(t *testing.T) {
 	presets := StackPresets()
-	if len(presets) != 10 {
-		t.Fatalf("expected 10 curated stack presets, got %d", len(presets))
+	if len(presets) != 9 {
+		t.Fatalf("expected 9 curated stack presets, got %d", len(presets))
 	}
 
 	want := map[string]struct {
@@ -52,16 +52,15 @@ func TestStackPresets(t *testing.T) {
 		devURL   string
 		mcps     []string
 	}{
-		"angular":       {"Angular (Standalone & Signals)", "frontend", "http://127.0.0.1:4200", []string{"zenit-ops", "angular-cli", "context7", "playwright"}},
-		"angular-zenit": {"Angular + @zenit-hosting/zenit-ui", "frontend", "http://127.0.0.1:4200", []string{"zenit-ops", "angular-cli", "context7", "playwright"}},
-		"react":         {"React + Vite / TypeScript", "frontend", "http://127.0.0.1:5173", []string{"zenit-ops", "context7", "playwright"}},
-		"nextjs":        {"Next.js Fullstack (App Router)", "fullstack", "http://127.0.0.1:3000", []string{"zenit-ops", "context7", "playwright", "postgres"}},
-		"vue":           {"Vue 3 / Nuxt", "frontend", "http://127.0.0.1:5173", []string{"zenit-ops", "context7", "playwright"}},
-		"svelte":        {"Svelte / SvelteKit", "frontend", "http://127.0.0.1:5173", []string{"zenit-ops", "context7", "playwright"}},
-		"go":            {"Go Backend / CLI / Microservice", "backend", "http://127.0.0.1:8080", []string{"zenit-ops", "context7", "github"}},
-		"node-ts":       {"Node.js / TypeScript API (Express/NestJS/Fastify)", "backend", "http://127.0.0.1:3000", []string{"zenit-ops", "context7", "postgres"}},
-		"python":        {"Python / FastAPI / Django", "backend", "http://127.0.0.1:8000", []string{"zenit-ops", "context7", "postgres"}},
-		"rust":          {"Rust / Cargo / Axum", "systems", "http://127.0.0.1:8080", []string{"zenit-ops", "context7"}},
+		"angular": {"Angular (Standalone & Signals)", "frontend", "http://127.0.0.1:4200", []string{"zenit-ops", "angular-cli", "context7", "playwright"}},
+		"react":   {"React + Vite / TypeScript", "frontend", "http://127.0.0.1:5173", []string{"zenit-ops", "context7", "playwright"}},
+		"nextjs":  {"Next.js Fullstack (App Router)", "fullstack", "http://127.0.0.1:3000", []string{"zenit-ops", "context7", "playwright", "postgres"}},
+		"vue":     {"Vue 3 / Nuxt", "frontend", "http://127.0.0.1:5173", []string{"zenit-ops", "context7", "playwright"}},
+		"svelte":  {"Svelte / SvelteKit", "frontend", "http://127.0.0.1:5173", []string{"zenit-ops", "context7", "playwright"}},
+		"go":      {"Go Backend / CLI / Microservice", "backend", "http://127.0.0.1:8080", []string{"zenit-ops", "context7", "github"}},
+		"node-ts": {"Node.js / TypeScript API (Express/NestJS/Fastify)", "backend", "http://127.0.0.1:3000", []string{"zenit-ops", "context7", "postgres"}},
+		"python":  {"Python / FastAPI / Django", "backend", "http://127.0.0.1:8000", []string{"zenit-ops", "context7", "postgres"}},
+		"rust":    {"Rust / Cargo / Axum", "systems", "http://127.0.0.1:8080", []string{"zenit-ops", "context7"}},
 	}
 
 	seen := make(map[string]bool)
@@ -109,7 +108,7 @@ func TestDetectRepo_AngularZenitUI_AndIgnoresClaudeFiles(t *testing.T) {
 		},
 		"dependencies": {
 			"@angular/core": "^22.1.0",
-			"@zenit-hosting/zenit-ui": "^0.3.0",
+			"@acme/ui-kit": "^0.3.0",
 			"tailwindcss": "^4.0.0",
 			"primeng": "^19.0.0"
 		},
@@ -142,10 +141,6 @@ func TestDetectRepo_AngularZenitUI_AndIgnoresClaudeFiles(t *testing.T) {
 	ang, ok := findTech(layer.Techs, "angular")
 	if !ok || ang.Version != "22.1.0" {
 		t.Fatalf("expected angular 22.1.0, got %+v (ok=%v)", ang, ok)
-	}
-	zui, ok := findTech(layer.Techs, "zenit-ui")
-	if !ok || zui.Version != "0.3.0" {
-		t.Fatalf("expected zenit-ui 0.3.0, got %+v (ok=%v)", zui, ok)
 	}
 	if !containsStr(layer.Frameworks, "Tailwind CSS") || !containsStr(layer.Frameworks, "PrimeNG") {
 		t.Errorf("expected Tailwind CSS and PrimeNG in Frameworks, got %v", layer.Frameworks)
@@ -414,7 +409,7 @@ func TestDetectWorkspace_MultiRepoSolution(t *testing.T) {
 		"scripts": {"build": "ng build", "test": "ng test"},
 		"dependencies": {
 			"@angular/core": "^22.1.0",
-			"zenit-ui": "npm:@zenit-hosting/zenit-ui@^0.2.4"
+			"zenit-ui": "npm:@acme/ui-kit@^0.2.4"
 		},
 		"devDependencies": {
 			"typescript": "^5.8.0",
@@ -451,8 +446,8 @@ func TestDetectWorkspace_MultiRepoSolution(t *testing.T) {
 	if profile.ProjectType != "Angular 22 + Go Backend (Multi-Repo)" {
 		t.Errorf("ProjectType = %q, want Angular 22 + Go Backend (Multi-Repo)", profile.ProjectType)
 	}
-	if !containsStr(profile.SelectedStacks, "angular-zenit") || !containsStr(profile.SelectedStacks, "go") {
-		t.Errorf("SelectedStacks = %v, expected angular-zenit and go", profile.SelectedStacks)
+	if !containsStr(profile.SelectedStacks, "angular") || !containsStr(profile.SelectedStacks, "go") {
+		t.Errorf("SelectedStacks = %v, expected angular and go", profile.SelectedStacks)
 	}
 	if !containsStr(profile.Testing, "Playwright") || !containsStr(profile.Testing, "Storybook") {
 		t.Errorf("expected Playwright and Storybook in Testing, got %v", profile.Testing)
@@ -480,8 +475,8 @@ func TestDetectWorkspace_ProjectHintAndSelectedStacksOverride(t *testing.T) {
 	}
 
 	req := AnalyzeRequest{
-		ProjectHint:    "Angular 22 Frontend mit zenit-ui, Tailwind, Go API, Postgres, Redis, Docker, k8s und Playwright",
-		SelectedStacks: []string{"angular-zenit", "go", "postgres"},
+		ProjectHint:    "Angular 22 Frontend mit Tailwind, Go API, Postgres, Redis, Docker, k8s und Playwright",
+		SelectedStacks: []string{"angular", "go", "postgres"},
 		DevServerURL:   "http://127.0.0.1:4321",
 	}
 
@@ -496,7 +491,7 @@ func TestDetectWorkspace_ProjectHintAndSelectedStacksOverride(t *testing.T) {
 	if !profile.HasFrontend || !profile.HasBackend || !profile.HasDocker || !profile.HasKubernetes {
 		t.Errorf("flags mismatch: fe=%v be=%v docker=%v k8s=%v", profile.HasFrontend, profile.HasBackend, profile.HasDocker, profile.HasKubernetes)
 	}
-	for _, id := range []string{"angular", "zenit-ui", "tailwindcss", "go", "postgres", "redis", "docker", "kubernetes", "playwright"} {
+	for _, id := range []string{"angular", "tailwindcss", "go", "postgres", "redis", "docker", "kubernetes", "playwright"} {
 		tech, ok := findTech(profile.Techs, id)
 		if !ok {
 			t.Errorf("expected hinted/selected tech %q to be present", id)
@@ -573,9 +568,6 @@ func TestDetectWorkspace_LiveZenitOpsSmoke(t *testing.T) {
 		t.Errorf("zenit-ops must detect Angular from frontend/package.json")
 	} else if !strings.HasPrefix(ang.Version, "22.") {
 		t.Errorf("expected Angular 22.x in zenit-ops, got %q", ang.Version)
-	}
-	if _, ok := findTech(profile.Techs, "zenit-ui"); !ok {
-		t.Errorf("zenit-ops must detect @zenit-hosting/zenit-ui alias from frontend/package.json")
 	}
 	if profile.DevServerURL != "http://127.0.0.1:4200" {
 		t.Errorf("DevServerURL = %q, want http://127.0.0.1:4200", profile.DevServerURL)

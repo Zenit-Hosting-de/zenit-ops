@@ -165,7 +165,7 @@ Die thread-sichere **`codegraph.Engine`** hält aktive Graphen heiß im Arbeitss
 ### Federated Multi-Repo Graph (`internal/codegraph/federated.go`)
 Für **Multi-Repo Solutions** (z. B. `Backend + Frontend + UI-Lib + Daemon`) aggregiert `BuildFederatedGraph` die Einzelgraphen aller Layer in einer `FederatedGraphSummary`:
 
-- **Automatische Cross-Layer Links (`CrossLayerLink`)**: Analysiert Frontend-/Client-Layer nach HTTP-Aufrufen, die auf erkannte Backend-Routen treffen, sowie nach Paket-Imports zwischen Layern (z. B. Angular-App → `@zenit-hosting/zenit-ui`) und dokumentiert jede Brücke als `fromLayer:fromNode → toLayer:toNode` (inkl. `relation` und optionaler `route`).
+- **Automatische Cross-Layer Links (`CrossLayerLink`)**: Analysiert Frontend-/Client-Layer nach HTTP-Aufrufen, die auf erkannte Backend-Routen treffen, sowie nach Paket-Imports zwischen Layern (z. B. Angular-App → `@my-org/ui-lib`) und dokumentiert jede Brücke als `fromLayer:fromNode → toLayer:toNode` (inkl. `relation` und optionaler `route`).
 - **Unified Graph**: Bündelt auf Wunsch alle Layer mit Namespacing (`<layerId>:<nodeId>`) in einem einheitlichen `unified`-Gesamtgraph, der direkt im interaktiven Canvas unter `/graph` erkundet werden kann.
 
 ---

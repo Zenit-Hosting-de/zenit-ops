@@ -16,8 +16,8 @@ import (
 
 func TestForgeSyncToolsSchema(t *testing.T) {
 	defs := forgeSyncTools()
-	if len(defs) != 3 {
-		t.Fatalf("expected 3 forge sync tools, got %d", len(defs))
+	if len(defs) != 4 {
+		t.Fatalf("expected 4 forge sync tools, got %d", len(defs))
 	}
 
 	expectedProps := map[string][]string{
@@ -36,6 +36,9 @@ func TestForgeSyncToolsSchema(t *testing.T) {
 			"name", "body", "draft", "prerelease", "writeChangelogFile",
 			"commitChangelog", "commitMessage", "pushBranch", "createTag",
 			"tagMessage", "pushTag", "publishForgeRelease", "useTokenHttps",
+		},
+		"zenit_release_plan": {
+			"path", "workspaceId", "workspaceName",
 		},
 	}
 
@@ -521,5 +524,57 @@ func TestCallForgeSyncToolsEndToEnd(t *testing.T) {
 	}
 	if bareRC := runGitIn(bareDir, "rev-parse", "refs/tags/v1.1.1-rc.1"); bareRC == "" {
 		t.Fatalf("expected tag v1.1.1-rc.1 to exist in bare remote")
+	}
+}
+
+func TestMCPReleasePlanTool(t *testing.T) {
+	dataDir := t.TempDir()
+	repoDir := t.TempDir()
+
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init")
+	runGit("config", "user.name", "Tester")
+	runGit("config", "user.email", "tester@example.com")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("# app\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "README.md")
+	runGit("commit", "-m", "chore: init")
+	runGit("tag", "v1.2.0")
+
+	if err := os.WriteFile(filepath.Join(repoDir, "feat.go"), []byte("package app\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "feat.go")
+	runGit("commit", "-m", "feat: add release plan mcp tool")
+
+	srv, err := NewServer(Options{
+		DataDir:       dataDir,
+		WorkspacePath: repoDir,
+		WorkspaceID:   "ws-rel",
+		Version:       "test",
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	res := srv.dispatchTool(context.Background(), "zenit_release_plan", json.RawMessage(`{}`))
+	if res.IsError || len(res.Content) == 0 {
+		t.Fatalf("zenit_release_plan failed: %+v", res)
+	}
+	out := res.Content[0].Text
+	if !strings.Contains(out, `"latestTag": "v1.2.0"`) || !strings.Contains(out, `"suggestedNext": "v1.3.0"`) {
+		t.Fatalf("unexpected version suggestion in zenit_release_plan:\n%s", out)
+	}
+	if !strings.Contains(out, `"suggestedBump": "minor"`) || !strings.Contains(out, `"checklistTotal": 5`) {
+		t.Fatalf("expected minor bump and default checklist in zenit_release_plan:\n%s", out)
 	}
 }

@@ -144,3 +144,91 @@ func TestMCPSubagentOrchestrationTools(t *testing.T) {
 		t.Fatalf("unexpected zenit_pipeline_start: %+v", pipeRes)
 	}
 }
+
+func TestMCPPipelineControlPlaneTools(t *testing.T) {
+	dataDir := t.TempDir()
+	wsDir := t.TempDir()
+
+	srv, err := NewServer(Options{
+		DataDir:       dataDir,
+		WorkspacePath: wsDir,
+		WorkspaceID:   "ws-ctrl",
+		Version:       "test",
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	var seenApprove, seenRespond, seenRetry, seenPRs, seenArtifacts bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/health":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/workspaces/ws-ctrl/pipeline/pipe-9/approve":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["approved"] == true && body["layerId"] == "backend" {
+				seenApprove = true
+			}
+			_, _ = w.Write([]byte(`{"run":{"id":"pipe-9","status":"RUNNING"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/workspaces/ws-ctrl/pipeline/pipe-9/respond":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["answer"] == "Use PostgreSQL" && body["layerId"] == "backend" {
+				seenRespond = true
+			}
+			_, _ = w.Write([]byte(`{"run":{"id":"pipe-9","status":"RUNNING"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/workspaces/ws-ctrl/pipeline/pipe-9/retry":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["allFailed"] == true && body["note"] == "Fix lint" {
+				seenRetry = true
+			}
+			_, _ = w.Write([]byte(`{"run":{"id":"pipe-9","status":"RUNNING"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/workspaces/ws-ctrl/pipeline/pipe-9/prs":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["titlePrefix"] == "feat:" && body["draft"] == true && body["dryRun"] == true {
+				seenPRs = true
+			}
+			_, _ = w.Write([]byte(`{"runId":"pipe-9","dryRun":true,"results":[]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/workspaces/ws-ctrl/pipeline/pipe-9/artifacts":
+			seenArtifacts = true
+			_, _ = w.Write([]byte(`{"runId":"pipe-9","artifacts":{"synthesis.json":{"verdict":"PASS"}}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+	srv.SetDaemonURL(ts.URL)
+
+	ctx := context.Background()
+
+	res := srv.dispatchTool(ctx, "zenit_pipeline_approve", json.RawMessage(`{"workspaceId":"ws-ctrl","runId":"pipe-9","layerId":"backend"}`))
+	if res.IsError || !seenApprove {
+		t.Fatalf("zenit_pipeline_approve failed: seen=%v res=%+v", seenApprove, res)
+	}
+
+	res = srv.dispatchTool(ctx, "zenit_pipeline_respond", json.RawMessage(`{"workspaceId":"ws-ctrl","runId":"pipe-9","layerId":"backend","answer":"Use PostgreSQL"}`))
+	if res.IsError || !seenRespond {
+		t.Fatalf("zenit_pipeline_respond failed: seen=%v res=%+v", seenRespond, res)
+	}
+
+	res = srv.dispatchTool(ctx, "zenit_pipeline_retry", json.RawMessage(`{"workspaceId":"ws-ctrl","runId":"pipe-9","allFailed":true,"note":"Fix lint"}`))
+	if res.IsError || !seenRetry {
+		t.Fatalf("zenit_pipeline_retry failed: seen=%v res=%+v", seenRetry, res)
+	}
+
+	res = srv.dispatchTool(ctx, "zenit_pipeline_create_prs", json.RawMessage(`{"workspaceId":"ws-ctrl","runId":"pipe-9","titlePrefix":"feat:","draft":true,"dryRun":true}`))
+	if res.IsError || !seenPRs {
+		t.Fatalf("zenit_pipeline_create_prs failed: seen=%v res=%+v", seenPRs, res)
+	}
+
+	res = srv.dispatchTool(ctx, "zenit_pipeline_artifacts", json.RawMessage(`{"workspaceId":"ws-ctrl","runId":"pipe-9"}`))
+	if res.IsError || !seenArtifacts || !strings.Contains(res.Content[0].Text, "synthesis.json") {
+		t.Fatalf("zenit_pipeline_artifacts failed: seen=%v res=%+v", seenArtifacts, res)
+	}
+}

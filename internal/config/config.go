@@ -85,10 +85,11 @@ type BudgetLimit struct {
 
 // Config is the central persisted configuration (~/.zenit-ops/config.json).
 type Config struct {
-	Workspaces      []Workspace            `json:"workspaces"`
-	DefaultProvider string                 `json:"defaultProvider"`
-	CustomProvider  CustomProviderConfig   `json:"customProvider"`
-	Budgets         map[string]BudgetLimit `json:"budgets"`
+	Workspaces             []Workspace            `json:"workspaces"`
+	DefaultProvider        string                 `json:"defaultProvider"`
+	CustomProvider         CustomProviderConfig   `json:"customProvider"`
+	Budgets                map[string]BudgetLimit `json:"budgets"`
+	K8sProtectedNamespaces []string               `json:"k8sProtectedNamespaces,omitempty"`
 }
 
 // Store provides thread-safe access and persistence for Config.
@@ -229,6 +230,9 @@ func (s *Store) Snapshot() Config {
 	cp.Budgets = make(map[string]BudgetLimit, len(s.cfg.Budgets))
 	for k, v := range s.cfg.Budgets {
 		cp.Budgets[k] = v
+	}
+	if len(s.cfg.K8sProtectedNamespaces) > 0 {
+		cp.K8sProtectedNamespaces = append([]string(nil), s.cfg.K8sProtectedNamespaces...)
 	}
 	return cp
 }
@@ -401,6 +405,36 @@ func (s *Store) GetBudget(provider string) BudgetLimit {
 	}
 }
 
+// GetK8sProtectedNamespaces returns the user-configured additional protected Kubernetes namespaces.
+func (s *Store) GetK8sProtectedNamespaces() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.cfg.K8sProtectedNamespaces) == 0 {
+		return []string{}
+	}
+	out := make([]string, len(s.cfg.K8sProtectedNamespaces))
+	copy(out, s.cfg.K8sProtectedNamespaces)
+	return out
+}
+
+// SetK8sProtectedNamespaces updates the persisted list of additional protected Kubernetes namespaces.
+func (s *Store) SetK8sProtectedNamespaces(namespaces []string) error {
+	cleaned := make([]string, 0, len(namespaces))
+	seen := make(map[string]bool, len(namespaces))
+	for _, raw := range namespaces {
+		ns := strings.ToLower(strings.TrimSpace(raw))
+		if ns == "" || seen[ns] {
+			continue
+		}
+		seen[ns] = true
+		cleaned = append(cleaned, ns)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg.K8sProtectedNamespaces = cleaned
+	return s.saveLocked()
+}
+
 // GetLayers returns the configured pipeline layers for a workspace.
 func (s *Store) GetLayers(workspaceID string) ([]LayerConfig, error) {
 	s.mu.RLock()
@@ -520,7 +554,7 @@ func (s *Store) SetWorkspaceSSHGroups(workspaceID string, groups []string) ([]st
 }
 
 // AddSolutionWorkspace creates a multi-repo workspace (one logical project spanning multiple
-// local Git repositories such as Backend, Frontend, and zenit-ui) in a single atomic call.
+// local Git repositories such as Backend, Frontend, and UI Library) in a single atomic call.
 func (s *Store) AddSolutionWorkspace(name, group, defaultProvider string, layers []LayerConfig) (Workspace, error) {
 	if len(layers) == 0 {
 		return Workspace{}, errors.New("at least one repository layer is required")

@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -66,12 +68,12 @@ func autoHealNPMHook(dir, cmd, lower string) hookResolution {
 
 	// 1. No package.json at root: check if this is actually a Go repo (common wizard fallback bug)
 	if fileExistsRegular(filepath.Join(dir, "go.mod")) {
-		return hookResolution{
+		return applyGoTestScoping(hookResolution{
 			Dir:     dir,
 			Command: "go test ./...",
 			Healed:  true,
 			Reason:  fmt.Sprintf("Auto-Heal: kein package.json, aber go.mod erkannt → führe 'go test ./...' statt %q aus", cmd),
-		}
+		})
 	}
 
 	// 2. Check common frontend subdirectories for package.json
@@ -179,17 +181,17 @@ func validatePackageJSONScript(dir, cmd, lower, pkgPath string, fromSubdir bool)
 
 func autoHealGoHook(dir, cmd string) hookResolution {
 	if fileExistsRegular(filepath.Join(dir, "go.mod")) {
-		return hookResolution{Dir: dir, Command: cmd}
+		return applyGoTestScoping(hookResolution{Dir: dir, Command: cmd})
 	}
 	for _, sub := range []string{"backend", "server", "api", "daemon"} {
 		subDir := filepath.Join(dir, sub)
 		if fileExistsRegular(filepath.Join(subDir, "go.mod")) {
-			return hookResolution{
+			return applyGoTestScoping(hookResolution{
 				Dir:     subDir,
 				Command: cmd,
 				Healed:  true,
 				Reason:  fmt.Sprintf("Auto-Heal: go.mod in Unterordner '%s/' gefunden → führe %q dort aus", sub, cmd),
-			}
+			})
 		}
 	}
 	if fileExistsRegular(filepath.Join(dir, "package.json")) {
@@ -202,6 +204,198 @@ func autoHealGoHook(dir, cmd string) hookResolution {
 		Healed:  true,
 		Reason:  fmt.Sprintf("Auto-Heal: postHook %q übersprungen (kein go.mod gefunden)", cmd),
 	}
+}
+
+const gitScopeTimeout = 5 * time.Second
+
+func applyGoTestScoping(res hookResolution) hookResolution {
+	if res.Skip || res.Dir == "" || res.Command == "" {
+		return res
+	}
+	scopedCmd, pkgs, ok := scopeGoTestCommand(res.Dir, res.Command)
+	if !ok {
+		return res
+	}
+	res.Command = scopedCmd
+	res.Healed = true
+	scopeReason := fmt.Sprintf("Auto-Scope: Go-Tests auf %d geänderte Pakete begrenzt (%s)", len(pkgs), strings.Join(pkgs, ", "))
+	if len(pkgs) == 1 {
+		scopeReason = fmt.Sprintf("Auto-Scope: Go-Tests auf 1 geändertes Paket begrenzt (%s)", pkgs[0])
+	}
+	if res.Reason != "" {
+		res.Reason = res.Reason + " | " + scopeReason
+	} else {
+		res.Reason = scopeReason
+	}
+	return res
+}
+
+// scopeGoTestCommand rewrites a `go test ... ./...` command so that `./...` is replaced
+// with the sorted list of Go packages that contain changed `.go` files in the git worktree.
+// If go.mod/go.sum changed, no `.go` files changed, or git inspection fails, it keeps `./...`.
+func scopeGoTestCommand(dir, cmd string) (string, []string, bool) {
+	fields := strings.Fields(cmd)
+	if len(fields) < 3 || !strings.EqualFold(fields[0], "go") || !strings.EqualFold(fields[1], "test") {
+		return cmd, nil, false
+	}
+
+	wildcardIdx := -1
+	for i := 2; i < len(fields); i++ {
+		if isShellOperator(fields[i]) {
+			break
+		}
+		if fields[i] == "./..." {
+			wildcardIdx = i
+			break
+		}
+	}
+	if wildcardIdx < 0 {
+		return cmd, nil, false
+	}
+
+	pkgs, ok := changedGoPackages(dir)
+	if !ok || len(pkgs) == 0 {
+		return cmd, nil, false
+	}
+
+	out := make([]string, 0, len(fields)-1+len(pkgs))
+	out = append(out, fields[:wildcardIdx]...)
+	out = append(out, pkgs...)
+	out = append(out, fields[wildcardIdx+1:]...)
+	return strings.Join(out, " "), pkgs, true
+}
+
+func isShellOperator(tok string) bool {
+	return tok == "&&" || tok == "||" || tok == ";" || tok == "|"
+}
+
+func changedGoPackages(dir string) ([]string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), gitScopeTimeout)
+	defer cancel()
+
+	topCmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel")
+	topCmd.Dir = dir
+	topOut, err := topCmd.Output()
+	if err != nil {
+		return nil, false
+	}
+	repoRoot := canonicalDir(strings.TrimSpace(string(topOut)))
+	moduleDir := canonicalDir(dir)
+
+	changedPaths := make(map[string]struct{})
+	addPath := func(p string) {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			changedPaths[p] = struct{}{}
+		}
+	}
+
+	statusCmd := exec.CommandContext(ctx, "git", "status", "--porcelain", "-uall", "-z")
+	statusCmd.Dir = dir
+	statusOut, statusErr := statusCmd.Output()
+	if statusErr == nil {
+		entries := bytes.Split(statusOut, []byte{0})
+		for i := 0; i < len(entries); i++ {
+			entry := entries[i]
+			if len(entry) < 4 {
+				continue
+			}
+			x, y := entry[0], entry[1]
+			addPath(string(entry[3:]))
+			if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
+				i++
+				if i < len(entries) && len(entries[i]) > 0 {
+					addPath(string(entries[i]))
+				}
+			}
+		}
+	}
+
+	diffCmd := exec.CommandContext(ctx, "git", "diff", "--name-only", "-z", "HEAD")
+	diffCmd.Dir = dir
+	diffOut, diffErr := diffCmd.Output()
+	if diffErr == nil {
+		for _, entry := range bytes.Split(diffOut, []byte{0}) {
+			if len(entry) > 0 {
+				addPath(string(entry))
+			}
+		}
+	}
+
+	if statusErr != nil && diffErr != nil {
+		return nil, false
+	}
+	if len(changedPaths) == 0 {
+		return nil, false
+	}
+
+	pkgSet := make(map[string]struct{})
+	for gitPath := range changedPaths {
+		absPath := filepath.Join(repoRoot, filepath.FromSlash(gitPath))
+		relPath, relErr := filepath.Rel(moduleDir, absPath)
+		if relErr != nil || relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) {
+			continue
+		}
+		base := filepath.Base(relPath)
+		if base == "go.mod" || base == "go.sum" {
+			return nil, false
+		}
+		if !strings.HasSuffix(base, ".go") {
+			continue
+		}
+		pkgRelDir := filepath.Dir(relPath)
+		pkgAbsDir := filepath.Join(moduleDir, pkgRelDir)
+		if !dirHasGoFiles(pkgAbsDir) {
+			continue
+		}
+		pkgSpec := "."
+		if pkgRelDir != "." {
+			pkgSpec = "./" + filepath.ToSlash(pkgRelDir)
+		}
+		pkgSet[pkgSpec] = struct{}{}
+	}
+
+	if len(pkgSet) == 0 {
+		return nil, false
+	}
+
+	pkgs := make([]string, 0, len(pkgSet))
+	for pkg := range pkgSet {
+		pkgs = append(pkgs, pkg)
+	}
+	sort.Strings(pkgs)
+	return pkgs, true
+}
+
+func canonicalDir(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return filepath.Clean(p)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(abs)
+}
+
+func dirHasGoFiles(absDir string) bool {
+	entries, err := os.ReadDir(absDir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+			continue
+		}
+		if strings.HasSuffix(name, ".go") {
+			return true
+		}
+	}
+	return false
 }
 
 func fileExistsRegular(p string) bool {

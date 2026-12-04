@@ -207,6 +207,37 @@ import { extractError } from '../../core/utils/error.util';
       resize: vertical;
       font-family: var(--font-mono);
     }
+
+    .forge-skeleton-stack {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+    }
+
+    .forge-skeleton-row {
+      height: 36px;
+      border-radius: var(--radius-sm);
+      background: linear-gradient(
+        90deg,
+        var(--surface) 25%,
+        var(--surface-hover) 50%,
+        var(--surface) 75%
+      );
+      background-size: 200% 100%;
+      animation: forge-shimmer 1.4s infinite linear;
+    }
+
+    @keyframes forge-shimmer {
+      0% {
+        background-position: 200% 0;
+      }
+      100% {
+        background-position: -200% 0;
+      }
+    }
   `,
   template: `
     @if (mode() === 'ci') {
@@ -242,6 +273,16 @@ import { extractError } from '../../core/utils/error.util';
               <z-empty-state title="Kein Workspace ausgewählt">
                 Wähle zuerst einen Workspace aus, um GitHub Actions Workflow-Runs oder GitLab CI Pipelines anzuzeigen.
               </z-empty-state>
+            } @else if (loadingPipelines() && pipelines().length === 0) {
+              <div class="forge-skeleton-stack" role="status" aria-live="polite" aria-label="CI-Pipelines werden geladen">
+                <div class="z-cluster">
+                  <z-icon name="sync" size="sm" />
+                  <span class="body-sm z-muted">Lade CI/CD Pipelines und Workflow-Runs …</span>
+                </div>
+                <div class="forge-skeleton-row"></div>
+                <div class="forge-skeleton-row"></div>
+                <div class="forge-skeleton-row"></div>
+              </div>
             } @else if (!loadingPipelines() && pipelines().length === 0 && !pipelineError()) {
               <z-empty-state title="Keine CI-Pipelines gefunden">
                 Für das aktuelle Repository wurden keine GitHub Actions Runs oder GitLab CI Pipelines gefunden.
@@ -635,14 +676,14 @@ import { extractError } from '../../core/utils/error.util';
                   <z-field
                     label="Zielverzeichnis"
                     for="forge-clone-target"
-                    hint="Basisordner auf dem Host, z. B. ~/Hosting"
+                    hint="Basisordner auf dem Host, z. B. ~/projects"
                   >
                     <input
                       zInput
                       id="forge-clone-target"
                       name="cloneTargetDir"
                       type="text"
-                      placeholder="~/Hosting"
+                      placeholder="z. B. ~/projects"
                       [ngModel]="cloneTargetDir()"
                       (ngModelChange)="cloneTargetDir.set($event)"
                     />
@@ -753,7 +794,7 @@ export class GitForgeCiReposComponent {
   readonly reposError = signal<string>('');
 
   readonly cloneUrl = signal<string>('');
-  readonly cloneTargetDir = signal<string>('~/Hosting');
+  readonly cloneTargetDir = signal<string>('');
   readonly cloneFolderName = signal<string>('');
   readonly addAsWorkspace = signal<boolean>(true);
   readonly cloning = signal<boolean>(false);

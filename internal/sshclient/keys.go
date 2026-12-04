@@ -26,6 +26,8 @@ type SSHKey struct {
 	PublicKey      string    `json:"publicKey"`
 	Fingerprint    string    `json:"fingerprint"`
 	Managed        bool      `json:"managed"`
+	Encrypted      bool      `json:"encrypted,omitempty"`
+	Unlocked       bool      `json:"unlocked,omitempty"`
 	CreatedAt      time.Time `json:"createdAt"`
 }
 
@@ -70,13 +72,99 @@ func (s *Store) saveKeysLocked() error {
 	return os.Rename(tmp, s.keysFile)
 }
 
-// ListKeys returns all registered SSH keys (public metadata only).
+// ListKeys returns all registered SSH keys (public metadata only + live session unlock status).
 func (s *Store) ListKeys() []SSHKey {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]SSHKey, len(s.keys))
-	copy(out, s.keys)
+	for i, k := range s.keys {
+		if _, ok := s.unlockedSigners[k.ID]; ok {
+			k.Unlocked = true
+		}
+		if !k.Encrypted && k.PrivateKeyPath != "" {
+			if raw, err := os.ReadFile(expandKeyPath(k.PrivateKeyPath)); err == nil {
+				if _, pErr := ssh.ParsePrivateKey(raw); pErr != nil {
+					var passErr *ssh.PassphraseMissingError
+					if errors.As(pErr, &passErr) {
+						k.Encrypted = true
+					}
+				}
+			}
+		}
+		out[i] = k
+	}
 	return out
+}
+
+// UnlockKey decrypts a passphrase-protected SSH key into session-only RAM (never persisted to disk).
+func (s *Store) UnlockKey(keyID, passphrase string) error {
+	keyID = strings.TrimSpace(keyID)
+	if keyID == "" {
+		return errors.New("keyId is required")
+	}
+	if passphrase == "" {
+		return errors.New("passphrase is required")
+	}
+
+	k, ok := s.GetKey(keyID)
+	if !ok {
+		return fmt.Errorf("ssh key %q not found", keyID)
+	}
+	resolved := expandKeyPath(k.PrivateKeyPath)
+	raw, err := os.ReadFile(resolved)
+	if err != nil {
+		return fmt.Errorf("read key file: %w", err)
+	}
+	signer, err := ssh.ParsePrivateKeyWithPassphrase(raw, []byte(passphrase))
+	if err != nil {
+		return fmt.Errorf("Passphrase ungültig oder Key konnte nicht entsperrt werden: %w", err)
+	}
+
+	s.mu.Lock()
+	if s.unlockedSigners == nil {
+		s.unlockedSigners = make(map[string]ssh.Signer)
+	}
+	s.unlockedSigners[k.ID] = signer
+	if resolved != "" {
+		s.unlockedSigners["path:"+filepath.Clean(resolved)] = signer
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+// LockKey removes a previously unlocked SSH key signer from memory.
+func (s *Store) LockKey(keyID string) {
+	keyID = strings.TrimSpace(keyID)
+	if keyID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.unlockedSigners, keyID)
+	for _, k := range s.keys {
+		if k.ID == keyID && k.PrivateKeyPath != "" {
+			delete(s.unlockedSigners, "path:"+filepath.Clean(expandKeyPath(k.PrivateKeyPath)))
+		}
+	}
+}
+
+func (s *Store) getUnlockedSigner(keyID, keyPath string) ssh.Signer {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.unlockedSigners == nil {
+		return nil
+	}
+	if keyID != "" {
+		if sig, ok := s.unlockedSigners[keyID]; ok {
+			return sig
+		}
+	}
+	if keyPath != "" {
+		if sig, ok := s.unlockedSigners["path:"+filepath.Clean(expandKeyPath(keyPath))]; ok {
+			return sig
+		}
+	}
+	return nil
 }
 
 // GetKey retrieves an SSH key by ID.
@@ -196,21 +284,39 @@ func (s *Store) ImportKey(name, rawPrivateKey, existingPath string) (SSHKey, err
 		managed = false
 	}
 
+	var pubKey ssh.PublicKey
+	var pubLine string
 	signer, err := ssh.ParsePrivateKey(privBytes)
 	if err != nil {
-		if managed && finalPath != "" {
-			_ = os.Remove(finalPath)
-			_ = os.Remove(finalPath + ".pub")
-		}
-		return SSHKey{}, fmt.Errorf("parse SSH private key: %w", err)
-	}
-
-	pubKey := signer.PublicKey()
-	pubLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pubKey)))
-	// Try reading comment from companion .pub file if external
-	if !managed {
-		if pubRaw, pErr := os.ReadFile(finalPath + ".pub"); pErr == nil && strings.TrimSpace(string(pubRaw)) != "" {
+		var passErr *ssh.PassphraseMissingError
+		if !managed && errors.As(err, &passErr) {
+			// Passphrase-protected local key (used via ssh-agent / SSH_AUTH_SOCK at dial time):
+			// derive public key metadata from the companion .pub file.
+			pubRaw, pErr := os.ReadFile(finalPath + ".pub")
+			if pErr != nil || strings.TrimSpace(string(pubRaw)) == "" {
+				return SSHKey{}, fmt.Errorf("passphrase-protected key requires companion %s.pub file for ssh-agent usage: %w", finalPath, err)
+			}
+			parsedPub, _, _, _, parsePubErr := ssh.ParseAuthorizedKey(pubRaw)
+			if parsePubErr != nil {
+				return SSHKey{}, fmt.Errorf("parse companion public key %s.pub: %w", finalPath, parsePubErr)
+			}
+			pubKey = parsedPub
 			pubLine = strings.TrimSpace(string(pubRaw))
+		} else {
+			if managed && finalPath != "" {
+				_ = os.Remove(finalPath)
+				_ = os.Remove(finalPath + ".pub")
+			}
+			return SSHKey{}, fmt.Errorf("parse SSH private key: %w", err)
+		}
+	} else {
+		pubKey = signer.PublicKey()
+		pubLine = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pubKey)))
+		// Try reading comment from companion .pub file if external
+		if !managed {
+			if pubRaw, pErr := os.ReadFile(finalPath + ".pub"); pErr == nil && strings.TrimSpace(string(pubRaw)) != "" {
+				pubLine = strings.TrimSpace(string(pubRaw))
+			}
 		}
 	}
 
@@ -347,6 +453,58 @@ func sanitizeKeyName(s string) string {
 		return "key"
 	}
 	return b.String()
+}
+
+// AssignKeyToHosts assigns an existing vault SSH key to one or more SSH hosts at once,
+// clearing any legacy manual KeyPath override on those hosts so they all share the vault key.
+func (s *Store) AssignKeyToHosts(keyID string, hostIDs []string) ([]Host, error) {
+	keyID = strings.TrimSpace(keyID)
+	if keyID == "" {
+		return nil, errors.New("keyId is required")
+	}
+	if len(hostIDs) == 0 {
+		return nil, errors.New("at least one hostId is required")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	keyFound := false
+	for _, k := range s.keys {
+		if k.ID == keyID {
+			keyFound = true
+			break
+		}
+	}
+	if !keyFound {
+		return nil, fmt.Errorf("ssh key %q not found", keyID)
+	}
+
+	want := make(map[string]bool, len(hostIDs))
+	for _, id := range hostIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			want[trimmed] = true
+		}
+	}
+	if len(want) == 0 {
+		return nil, errors.New("at least one valid hostId is required")
+	}
+
+	updated := make([]Host, 0, len(want))
+	for i := range s.hosts {
+		if want[s.hosts[i].ID] {
+			s.hosts[i].KeyID = keyID
+			s.hosts[i].KeyPath = ""
+			updated = append(updated, s.hosts[i])
+		}
+	}
+	if len(updated) == 0 {
+		return nil, errors.New("no matching ssh hosts found")
+	}
+	if err := s.saveLocked(); err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 func newKeyID() string {

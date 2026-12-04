@@ -89,7 +89,7 @@ const QUALITY_TEST_IDS: readonly string[] = [
   'refactoring-specialist',
 ];
 
-const MAX_PARALLEL_SWARM = 20;
+const MAX_PARALLEL_SWARM = 32;
 
 const ICON_PRESETS: readonly string[] = [
   'shield',
@@ -678,7 +678,7 @@ function emptySpec(): SubagentSpecConfig {
         [sub]="
           state.selectedWorkspace()
             ? state.selectedWorkspace()!.name +
-              ' — Konfigurierbare Spezialisten (Sicherheit, Qualität, Performance, UI/UX & mehr · bis zu 20 parallel)'
+              ' — Konfigurierbare Spezialisten (Sicherheit, Qualität, Performance, UI/UX & mehr · bis zu 32 parallel)'
             : 'Konfigurierbare Subagent-Spezialisten, Editor & Parallel-Swarm'
         "
       >
@@ -1143,6 +1143,8 @@ function emptySpec(): SubagentSpecConfig {
                         type="button"
                         class="sa-pill"
                         [class.sa-pill--active]="formIcon === ic"
+                        [attr.aria-pressed]="formIcon === ic"
+                        [attr.aria-label]="'Icon ' + ic + ' wählen'"
                         (click)="formIcon = ic"
                         [title]="ic"
                       >
@@ -1486,7 +1488,7 @@ function emptySpec(): SubagentSpecConfig {
         @if (activeTab() === 'swarm') {
           <div class="z-stack">
             <!-- Section A: Multi-Specialist Swarm Launcher -->
-            <z-panel title="1-Klick Multi-Spezialisten-Swarm (bis zu 20 Subagents parallel)">
+            <z-panel title="1-Klick Multi-Spezialisten-Swarm (bis zu 32 Subagents parallel)">
               <div class="z-cluster" zPanelActions>
                 <z-badge [status]="activeRunsCount() >= maxParallelSwarm ? 'danger' : activeRunsCount() > 0 ? 'info' : 'success'" [dot]="activeRunsCount() > 0">
                   {{ activeRunsCount() }} / {{ maxParallelSwarm }} parallel aktiv

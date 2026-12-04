@@ -41,7 +41,7 @@ func relPipeTestInitRepo(t *testing.T, dir, remoteURL string) string {
 	}
 	relPipeTestRunGit(t, dir, nil, "init", "-b", "main")
 	relPipeTestRunGit(t, dir, nil, "config", "user.name", "Zenit Tester")
-	relPipeTestRunGit(t, dir, nil, "config", "user.email", "tester@zenit-hosting.de")
+	relPipeTestRunGit(t, dir, nil, "config", "user.email", "tester@example.com")
 	if remoteURL != "" {
 		relPipeTestRunGit(t, dir, nil, "remote", "add", "origin", remoteURL)
 	}
@@ -148,7 +148,7 @@ func TestBuildReleaseChangelog_SemVerBumpsGroupingAndCompareURLs(t *testing.T) {
 	_, err = svc.Store().Add(InstanceConfig{
 		Name:     "Zenit GitLab",
 		Provider: ProviderGitLab,
-		BaseURL:  "https://git.zenit-hosting.de",
+		BaseURL:  "https://git.example.com",
 		Token:    "glpat-changelog-token-1234",
 	})
 	if err != nil {
@@ -156,7 +156,7 @@ func TestBuildReleaseChangelog_SemVerBumpsGroupingAndCompareURLs(t *testing.T) {
 	}
 
 	t.Run("GitLabBreakingAndAllSections", func(t *testing.T) {
-		repoDir := relPipeTestInitRepo(t, filepath.Join(t.TempDir(), "api"), "git@git.zenit-hosting.de:zenit/core/api.git")
+		repoDir := relPipeTestInitRepo(t, filepath.Join(t.TempDir(), "api"), "git@git.example.com:zenit/core/api.git")
 		baseTime := time.Date(2026, 11, 10, 8, 0, 0, 0, time.UTC)
 
 		relPipeTestCommitFile(t, repoDir, "README.md", "# API\n", "chore: initial commit", baseTime)
@@ -194,7 +194,7 @@ func TestBuildReleaseChangelog_SemVerBumpsGroupingAndCompareURLs(t *testing.T) {
 			t.Fatalf("unexpected counts: breaking=%d feat=%d fix=%d", res.BreakingCount, res.FeatureCount, res.FixCount)
 		}
 
-		wantCompare := "https://git.zenit-hosting.de/zenit/core/api/-/compare/v1.2.3...v2.0.0"
+		wantCompare := "https://git.example.com/zenit/core/api/-/compare/v1.2.3...v2.0.0"
 		if res.CompareURL != wantCompare {
 			t.Fatalf("expected GitLab CompareURL %q, got %q", wantCompare, res.CompareURL)
 		}

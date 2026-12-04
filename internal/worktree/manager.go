@@ -38,7 +38,7 @@ func List(ctx context.Context, dataDir, wsID, repoPath string) (ListResponse, er
 
 	var managedBase string
 	if strings.TrimSpace(dataDir) != "" {
-		if isProtectedPath(dataDir) || isProtectedPath(wsID) {
+		if isProtectedDataDir(dataDir) || isProtectedPath(wsID) {
 			return resp, config.ErrProtectedPath
 		}
 		managedBase = canonicalPath(filepath.Join(dataDir, "worktrees", sanitizeID(wsID)))
@@ -101,7 +101,7 @@ func Create(ctx context.Context, dataDir, wsID, repoPath string, req CreateReque
 	if strings.TrimSpace(dataDir) == "" {
 		return zero, errors.New("dataDir darf nicht leer sein")
 	}
-	if isProtectedPath(dataDir) || isProtectedPath(wsID) {
+	if isProtectedDataDir(dataDir) || isProtectedPath(wsID) {
 		return zero, config.ErrProtectedPath
 	}
 
@@ -1150,15 +1150,53 @@ func hasShellMeta(s string) bool {
 	return strings.ContainsAny(s, "~^")
 }
 
+// isProtectedDataDir allows Zenit Ops's own ~/.zenit-ops data directory while still
+// rejecting .git, .ssh, .env, or secret files passed as dataDir.
+func isProtectedDataDir(p string) bool {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return false
+	}
+	slash := filepath.ToSlash(filepath.Clean(trimmed))
+	if strings.EqualFold(filepath.Base(slash), ".zenit-ops") {
+		parent := filepath.Dir(slash)
+		if parent == "." || parent == "/" || parent == slash {
+			return false
+		}
+		return isProtectedPath(parent)
+	}
+	return isProtectedPath(trimmed)
+}
+
 func isProtectedPath(p string) bool {
 	trimmed := strings.TrimSpace(p)
 	if trimmed == "" {
 		return false
 	}
+	slash := filepath.ToSlash(filepath.Clean(trimmed))
+	// Managed worktrees live under <dataDir>/worktrees/<wsID>/<slug> where <dataDir> is
+	// typically ~/.zenit-ops. Strip the trusted .zenit-ops/worktrees/ prefix so the
+	// directory itself is allowed while any .git/.env/.ssh/secret subpath inside remains blocked.
+	const marker = "/.zenit-ops/worktrees/"
+	lower := strings.ToLower(slash)
+	if idx := strings.Index(lower, marker); idx >= 0 {
+		prefix := slash[:idx]
+		rest := slash[idx+len(marker):]
+		if prefix != "" && config.IsProtectedPath(prefix) {
+			return true
+		}
+		if rest == "" {
+			return false
+		}
+		return isProtectedPath(rest)
+	}
+	if strings.HasSuffix(lower, "/.zenit-ops/worktrees") {
+		prefix := slash[:len(slash)-len("/.zenit-ops/worktrees")]
+		return prefix != "" && config.IsProtectedPath(prefix)
+	}
 	if config.IsProtectedPath(trimmed) {
 		return true
 	}
-	slash := filepath.ToSlash(filepath.Clean(trimmed))
 	if config.IsProtectedPath(slash + "/") {
 		return true
 	}

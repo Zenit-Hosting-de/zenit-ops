@@ -167,7 +167,7 @@ func TestRun_MCPProbeAndHelpDocumentation(t *testing.T) {
 		t.Fatalf("mcp-probe failed: handled=%v code=%d stdout=%q stderr=%q", handled, code, out.String(), errBuf.String())
 	}
 	text := out.String()
-	for _, want := range []string{"Zenit Ops MCP-Server Live-Probe", "[OK]", "zenit-ops", "2024-11-05", "77 Tools", "Ergebnis: 1/1 MCP-Server erreichbar."} {
+	for _, want := range []string{"Zenit Ops MCP-Server Live-Probe", "[OK]", "zenit-ops", "2024-11-05", "93 Tools", "Ergebnis: 1/1 MCP-Server erreichbar."} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("mcp-probe output missing %q:\n%s", want, text)
 		}
@@ -176,7 +176,7 @@ func TestRun_MCPProbeAndHelpDocumentation(t *testing.T) {
 	// 2. mcp-probe with --server zenit-ops
 	var fOut, fErr bytes.Buffer
 	handled, code = Run([]string{"mcp-probe", repo, "--server", "zenit-ops"}, &fOut, &fErr, "1.3.0", dataDir)
-	if !handled || code != 0 || !strings.Contains(fOut.String(), "77 Tools") {
+	if !handled || code != 0 || !strings.Contains(fOut.String(), "93 Tools") {
 		t.Fatalf("mcp-probe --server zenit-ops failed: handled=%v code=%d out=%q err=%q", handled, code, fOut.String(), fErr.String())
 	}
 

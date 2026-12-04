@@ -6,6 +6,30 @@ Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 
 ---
 
+## [v1.18.0] - 2026-12-04
+
+### Neue Funktionen
+- **Goals & Autopilot (`/goals`, `internal/autopilot/`)**:
+  - Zielbasierte Multi-Repo-Orchestrierung mit abhängigkeitsgeordneten Tasks, paralleler Ausführung, automatischem Retry, Verifier-Fix-Loops und Budget-Auto-Recovery (`CanResumeBudgetBlocked`).
+  - **Konfigurierbarer Auto-Merge nach Verifier-PASS**: Frei konfigurierbarer `autoMergeTargetBranch` (Standard `develop`) und konfigurierbare `protectedBranches` (Standard `main, master, prod, production, release/*, hotfix/*` inkl. `prefix/*`-Globs), Erkennung bereits committeter Worktrees (`commitsAheadOfBranch`) sowie persistierte Auto-Merge-History auf jedem `PipelineRun`.
+- **Environments & DB Studio (`/environments`, `internal/environments/`, `internal/sshclient/tunnel.go`)**:
+  - Verwaltung von Prod-/Staging-/Dev-Umgebungen mit Health-Checks, Kubernetes-Anbindung (Lazy-Load), Browser-Test-Credentials, Knowledge-Base und sicherer PostgreSQL-Abfragekonsole (inkl. SSH-Tunnel- & K8s-over-SSH-Transport und Produktions-Schreibschutz).
+- **Kubernetes-over-SSH & konfigurierbare Guardrails (`/kubernetes`, `internal/k8s/ssh_transport.go`, `internal/mcp/k8s_tools.go`)**:
+  - Remote-`kubectl` über SSH-Hosts, Auto-Discovery von `~/.kube/*.config`, Nodes-Tab, abgesicherte `kubectl`-Konsole mit frei konfigurierbaren `protectedNamespaces` und Test-Namespace sowie 3 neue MCP-Tools (`zenit_k8s_nodes`, `zenit_k8s_exec`, `zenit_k8s_create_namespace`).
+- **Webhooks & Event-Trigger (`internal/webhooks/`, `internal/server/webhook_handlers.go`)**:
+  - Eingehende GitHub-/GitLab-Webhooks & Event-Trigger für automatische Pipelines.
+
+### Verbesserungen & Bugfixes
+- **Provider, Live-Logs & Telemetrie (`internal/providers/adapters.go`, `internal/pipeline/`, `internal/telemetry/`)**:
+  - `AntigravityAdapter`: `--output-format stream-json` + `--dangerously-skip-permissions` Turbo-Mode (opt-out über `ZENIT_AGY_NO_TURBO=1` / `--sandbox`), Zeilenpufferung für `text_delta`, deduplizierte Tool-Step-Statuszeilen für `/live` sowie kumulative `liveUsage`-Previews ohne Doppelzählung im `Telemetry Tracker`.
+  - `RunCostSummary` summiert `totalCostUsd`, `totalTokensIn` und `totalTokensOut`; `computeRunDurationSec` schließt stundenlange `BLOCKED`/`AWAITING_APPROVAL`-Wartezeiten bei Resumes aus; `CacheReadTokens` werden im Budget-Token-Limit-Zähler nicht mehr fälschlich gegen das Token-Limit gezählt.
+  - Robuster Steuerer-JSON-Plan-Parser (`parseHubDispatchPlan`), Diff-gescopte Go-Post-Hooks (`hook_heal.go`), gehärtete Diff-Review-Secret-Erkennung (`internal/reviewer/`) und Autopilot-Schutz gegen Abort-Retry-Loops & Orphan-Pipelines.
+- **SSH-Client (`internal/sshclient/sshclient.go`)**: Explizite `HostKeyAlgorithms`-Priorisierung für gepinnte Host-Keys + paralleler Flotten-Health-Check & RAM-Key-Unlock-Banner auf `/ssh`.
+- **UI-Dichte & Produkt-Neutralität (`frontend/src/`, `internal/`, `docs/`)**:
+  - Einzeilige 41-px-Topbar, kompakte Sidebar-CTA, eingeklappte Erstellungs-/Diagnose-Blöcke auf `/cockpit`, `/goals`, `/pipelines`, `/kubernetes` und `/environments` sowie vollständige Entfernung projektspezifischer Hardcodings.
+
+---
+
 ## [v1.17.0] - 2026-12-03
 
 ### Neue Funktion: Automatische Fragen- & Antwort-Extraktion in Repo-Chats (`/chats`)

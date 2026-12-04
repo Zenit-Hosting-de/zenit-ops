@@ -76,7 +76,7 @@ func TestRepoChatsHTTPHandlersEndToEnd(t *testing.T) {
 	parentDir := t.TempDir()
 	backendDir := filepath.Join(parentDir, "backend")
 	frontendDir := filepath.Join(parentDir, "frontend")
-	daemonDir := filepath.Join(parentDir, "zenitd")
+	daemonDir := filepath.Join(parentDir, "nodedaemon")
 	uiDir := filepath.Join(parentDir, "zenit-ui")
 	for _, d := range []string{backendDir, frontendDir, daemonDir, uiDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -85,10 +85,10 @@ func TestRepoChatsHTTPHandlersEndToEnd(t *testing.T) {
 	}
 
 	ws, err := env.store.AddSolutionWorkspace("Zenit Platform", "Produkte", "claude-code", []config.LayerConfig{
-		{ID: "steuerer", Name: "Zenit Steuerer", Role: "orchestrator", Access: "read-only", Path: parentDir, Provider: "claude-code"},
-		{ID: "backend", Name: "Zenit Backend", Role: "backend", Access: "worktree-write", Path: backendDir, Provider: "claude-code"},
-		{ID: "frontend", Name: "Zenit Frontend", Role: "frontend", Access: "worktree-write", Path: frontendDir, Provider: "claude-code"},
-		{ID: "daemon", Name: "Zenit Daemon", Role: "daemon", Access: "worktree-write", Path: daemonDir, Provider: "claude-code"},
+		{ID: "steuerer", Name: "Hub Orchestrator", Role: "orchestrator", Access: "read-only", Path: parentDir, Provider: "claude-code"},
+		{ID: "backend", Name: "Backend", Role: "backend", Access: "worktree-write", Path: backendDir, Provider: "claude-code"},
+		{ID: "frontend", Name: "Frontend", Role: "frontend", Access: "worktree-write", Path: frontendDir, Provider: "claude-code"},
+		{ID: "daemon", Name: "Service Daemon", Role: "daemon", Access: "worktree-write", Path: daemonDir, Provider: "claude-code"},
 		{ID: "zenit-ui", Name: "zenit-ui", Role: "ui-lib", Access: "worktree-write", Path: uiDir, Provider: "claude-code"},
 	})
 	if err != nil {
@@ -336,8 +336,8 @@ func TestRepoChatsQuestionsExtractAndBatchAnswerHTTP(t *testing.T) {
 	}
 
 	ws, err := env.store.AddSolutionWorkspace("Zenit QA", "Produkte", "claude-code", []config.LayerConfig{
-		{ID: "backend", Name: "Zenit Backend", Role: "backend", Path: backendDir, Provider: "claude-code"},
-		{ID: "frontend", Name: "Zenit Frontend", Role: "frontend", Path: frontendDir, Provider: "claude-code"},
+		{ID: "backend", Name: "Backend", Role: "backend", Path: backendDir, Provider: "claude-code"},
+		{ID: "frontend", Name: "Frontend", Role: "frontend", Path: frontendDir, Provider: "claude-code"},
 	})
 	if err != nil {
 		t.Fatalf("AddSolutionWorkspace: %v", err)

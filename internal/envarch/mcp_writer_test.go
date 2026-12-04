@@ -425,7 +425,7 @@ model = "o4-mini"
 		{
 			ID:        "zenit.docs",
 			Transport: "http",
-			URL:       "https://docs.zenit-hosting.de/mcp",
+			URL:       "https://docs.example.com/mcp",
 		},
 	}
 
@@ -470,7 +470,7 @@ model = "o4-mini"
 		`[mcp_servers.github.env]`,
 		`GITHUB_PERSONAL_ACCESS_TOKEN = "${GITHUB_PERSONAL_ACCESS_TOKEN}"`,
 		`[mcp_servers."zenit.docs"]`,
-		`url = "https://docs.zenit-hosting.de/mcp"`,
+		`url = "https://docs.example.com/mcp"`,
 	} {
 		if !strings.Contains(firstContent, mustHave) {
 			t.Errorf("expected managed TOML snippet %q missing:\n%s", mustHave, firstContent)
@@ -570,7 +570,7 @@ inline-srv = { command = "my-inline-mcp" }
 
 	mcps := []MCPServerSpec{
 		{ID: "github", Transport: "stdio", Command: "npx", Args: []string{"-y", "@modelcontextprotocol/server-github"}},
-		{ID: "zenit.docs", Transport: "http", URL: "https://docs.zenit-hosting.de/mcp"},
+		{ID: "zenit.docs", Transport: "http", URL: "https://docs.example.com/mcp"},
 		{ID: "inline-srv", Transport: "stdio", Command: "npx", Args: []string{"-y", "inline-srv"}},
 		{ID: "context7", Transport: "stdio", Command: "npx", Args: []string{"-y", "@upstash/context7-mcp"}},
 	}

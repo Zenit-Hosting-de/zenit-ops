@@ -235,7 +235,7 @@ func TestGitClientCommands_SanitizeURLAndText(t *testing.T) {
 		t.Fatalf("sanitizeGitClientURL lost repo host/path: %q", gotURL)
 	}
 
-	sshURL := "git@github.com:Zenit-Hosting-de/zenit-ops.git"
+	sshURL := "git@github.com:acme-org/demo-app.git"
 	if got := sanitizeGitClientURL(sshURL); got != sshURL {
 		t.Fatalf("sanitizeGitClientURL altered SCP SSH URL: got %q, want %q", got, sshURL)
 	}

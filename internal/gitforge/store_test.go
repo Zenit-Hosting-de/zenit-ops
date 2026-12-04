@@ -22,14 +22,14 @@ func TestParseRemoteURL(t *testing.T) {
 	}{
 		{
 			name:         "github https with .git",
-			raw:          "https://github.com/Zenit-Hosting-de/zenit-ops.git",
+			raw:          "https://github.com/acme-org/zenit-ops.git",
 			wantHost:     "github.com",
 			wantScheme:   "https",
 			wantBaseURL:  "https://github.com",
 			wantProvider: ProviderGitHub,
-			wantOwner:    "Zenit-Hosting-de",
+			wantOwner:    "acme-org",
 			wantRepo:     "zenit-ops",
-			wantFullPath: "Zenit-Hosting-de/zenit-ops",
+			wantFullPath: "acme-org/zenit-ops",
 		},
 		{
 			name:         "github ssh scp-style",
@@ -214,8 +214,8 @@ func TestResolveAPIBaseURL(t *testing.T) {
 		},
 		{
 			name: "custom self-hosted gitlab with port",
-			inst: InstanceConfig{Provider: ProviderGitLab, BaseURL: "git.zenit-hosting.de:8443/"},
-			want: "https://git.zenit-hosting.de:8443/api/v4",
+			inst: InstanceConfig{Provider: ProviderGitLab, BaseURL: "git.example.com:8443/"},
+			want: "https://git.example.com:8443/api/v4",
 		},
 		{
 			name: "explicit apiBaseUrl trimmed",
@@ -276,7 +276,7 @@ func TestStoreCRUDAndTokenPreservation(t *testing.T) {
 		Name:             "GitHub Cloud",
 		Provider:         ProviderGitHub,
 		Token:            "ghp_secretTokenValue9876",
-		DefaultNamespace: "Zenit-Hosting-de",
+		DefaultNamespace: "acme-org",
 		IsDefault:        true,
 	})
 	if err != nil {
@@ -321,14 +321,14 @@ func TestStoreCRUDAndTokenPreservation(t *testing.T) {
 	gl1, err := store.Add(InstanceConfig{
 		Name:      "GitLab Primary",
 		Provider:  ProviderGitLab,
-		BaseURL:   "git.zenit-hosting.de/",
+		BaseURL:   "git.example.com/",
 		Token:     "glpat-firstToken1111",
 		IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("Add GitLab 1 failed: %v", err)
 	}
-	if gl1.BaseURL != "https://git.zenit-hosting.de" || gl1.APIBaseURL != "https://git.zenit-hosting.de/api/v4" {
+	if gl1.BaseURL != "https://git.example.com" || gl1.APIBaseURL != "https://git.example.com/api/v4" {
 		t.Errorf("unexpected normalized URLs for gl1: base=%q api=%q", gl1.BaseURL, gl1.APIBaseURL)
 	}
 
@@ -359,7 +359,7 @@ func TestStoreCRUDAndTokenPreservation(t *testing.T) {
 	// Update with empty token must preserve existing token.
 	updated, err := store.Update(gl1.ID, InstanceConfig{
 		Name:               "Zenit GitLab",
-		BaseURL:            "https://git.zenit-hosting.de:8443/",
+		BaseURL:            "https://git.example.com:8443/",
 		DefaultNamespace:   "zenit-ops",
 		InsecureSkipVerify: true,
 		IsDefault:          true,
@@ -368,7 +368,7 @@ func TestStoreCRUDAndTokenPreservation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Update failed: %v", err)
 	}
-	if updated.Name != "Zenit GitLab" || updated.BaseURL != "https://git.zenit-hosting.de:8443" || updated.APIBaseURL != "https://git.zenit-hosting.de:8443/api/v4" {
+	if updated.Name != "Zenit GitLab" || updated.BaseURL != "https://git.example.com:8443" || updated.APIBaseURL != "https://git.example.com:8443/api/v4" {
 		t.Errorf("unexpected updated fields: %+v", updated)
 	}
 	if !updated.HasToken || updated.Token != "" || !updated.InsecureSkipVerify || updated.DefaultNamespace != "zenit-ops" {
@@ -481,7 +481,7 @@ func TestStorePersistenceAcrossReload(t *testing.T) {
 	added, err := store1.Add(InstanceConfig{
 		Name:               "Self-Hosted GitLab",
 		Provider:           ProviderGitLab,
-		BaseURL:            "https://git.zenit-hosting.de:8443",
+		BaseURL:            "https://git.example.com:8443",
 		Token:              "glpat-persistedSecret9999",
 		DefaultNamespace:   "zenit/infra",
 		InsecureSkipVerify: true,
@@ -514,8 +514,8 @@ func TestStorePersistenceAcrossReload(t *testing.T) {
 	if got.ID != added.ID ||
 		got.Name != "Self-Hosted GitLab" ||
 		got.Provider != ProviderGitLab ||
-		got.BaseURL != "https://git.zenit-hosting.de:8443" ||
-		got.APIBaseURL != "https://git.zenit-hosting.de:8443/api/v4" ||
+		got.BaseURL != "https://git.example.com:8443" ||
+		got.APIBaseURL != "https://git.example.com:8443/api/v4" ||
 		got.Token != "glpat-persistedSecret9999" ||
 		got.Username != "devops-bot" ||
 		got.DefaultNamespace != "zenit/infra" ||

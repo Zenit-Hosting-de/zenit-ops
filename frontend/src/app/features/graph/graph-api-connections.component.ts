@@ -321,8 +321,17 @@ const STATUS_FILTER_OPTIONS: readonly { value: APIStatusFilter; label: string }[
       opacity: 0.24;
     }
 
-    .gac-flow-node:focus {
+    .gac-flow-node:focus:not(:focus-visible) {
       outline: none;
+    }
+
+    .gac-flow-node:focus-visible {
+      outline: none;
+    }
+
+    .gac-flow-node:focus-visible .gac-flow-card {
+      stroke: var(--focus);
+      stroke-width: 2.5;
     }
 
     .gac-flow-card {
@@ -1493,8 +1502,10 @@ const STATUS_FILTER_OPTIONS: readonly { value: APIStatusFilter; label: string }[
                           <button
                             zBtn="ghost"
                             size="sm"
+                            [iconOnly]="true"
                             type="button"
                             title="Im API-Studio testen"
+                            [attr.aria-label]="'Endpunkt ' + ep.method + ' ' + ep.path + ' im API-Studio testen'"
                             (click)="$event.stopPropagation(); openInApiStudio(ep)"
                           >
                             <z-icon name="api" size="sm" />
@@ -1502,8 +1513,10 @@ const STATUS_FILTER_OPTIONS: readonly { value: APIStatusFilter; label: string }[
                           <button
                             zBtn="ghost"
                             size="sm"
+                            [iconOnly]="true"
                             type="button"
                             title="Mit API-Architekt prüfen"
+                            [attr.aria-label]="'Endpunkt ' + ep.method + ' ' + ep.path + ' mit API-Architekt prüfen'"
                             (click)="$event.stopPropagation(); checkWithApiArchitect(ep)"
                           >
                             <z-icon name="psychology" size="sm" />

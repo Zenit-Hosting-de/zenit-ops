@@ -65,7 +65,7 @@ func (s *Server) ping(w http.ResponseWriter, r *http.Request) {}
 	if initGit {
 		runGitCmd(t, root, "init")
 		runGitCmd(t, root, "config", "user.name", "Zenit Test")
-		runGitCmd(t, root, "config", "user.email", "test@zenit-hosting.de")
+		runGitCmd(t, root, "config", "user.email", "test@example.com")
 		runGitCmd(t, root, "add", "go.mod", "internal/auth/token.go", "internal/api/server.go")
 		runGitCmd(t, root, "commit", "-m", "feat: initial service")
 		// Make an uncommitted change so gitops.Status detects live dirty files

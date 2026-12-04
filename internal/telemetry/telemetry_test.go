@@ -785,3 +785,54 @@ func TestTrackerSkipsEmptyRecordAndMetricsCollectorSafe(t *testing.T) {
 	}
 }
 
+
+func TestBudgetExcludesCacheReadsFromTokenLimit(t *testing.T) {
+	dir := t.TempDir()
+	store, err := config.NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	tracker, err := NewTracker(dir)
+	if err != nil {
+		t.Fatalf("NewTracker failed: %v", err)
+	}
+	guardian := NewGuardian(tracker, store)
+
+	if err := store.SetBudget("antigravity", config.BudgetLimit{
+		DailyTokenLimit:  2_000_000,
+		WeeklyTokenLimit: 10_000_000,
+		DailyCostUSD:     25,
+		WeeklyCostUSD:    120,
+		AutoPauseAt95:    true,
+	}); err != nil {
+		t.Fatalf("SetBudget failed: %v", err)
+	}
+
+	// Simulate a multi-turn agent run with 7.3M prompt cache reads, 300k input, 60k output, $3.40 cost.
+	tracker.Record(UsageRecord{
+		WorkspaceID:     "ws-1",
+		Provider:        "antigravity",
+		InputTokens:     300_000,
+		OutputTokens:    60_000,
+		CacheReadTokens: 7_300_000,
+		TotalTokens:     7_660_000,
+		CostUSD:         3.40,
+	})
+
+	ok, st := guardian.AllowRun("antigravity")
+	if !ok || st.Paused || st.HardStopped || st.Warning {
+		t.Fatalf("expected cache-heavy run to stay well within budget, got ok=%v st=%+v", ok, st)
+	}
+	if st.DailyTokens != 360_000 {
+		t.Fatalf("expected daily billable tokens 360000, got %d", st.DailyTokens)
+	}
+	if st.DailyCacheTokens != 7_300_000 {
+		t.Fatalf("expected daily cache tokens 7300000, got %d", st.DailyCacheTokens)
+	}
+	if st.DailyTokenPercent != 18.0 {
+		t.Fatalf("expected dailyTokenPercent 18.0, got %.1f", st.DailyTokenPercent)
+	}
+	if st.DailyCostPercent != 13.6 {
+		t.Fatalf("expected dailyCostPercent 13.6, got %.1f", st.DailyCostPercent)
+	}
+}

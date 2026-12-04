@@ -37,7 +37,7 @@ func advCloneTestRunGit(t *testing.T, dir string, args ...string) string {
 func advCloneTestConfigIdentity(t *testing.T, dir string) {
 	t.Helper()
 	advCloneTestRunGit(t, dir, "config", "user.name", "Zenit Clone Test")
-	advCloneTestRunGit(t, dir, "config", "user.email", "clone-test@zenit-hosting.de")
+	advCloneTestRunGit(t, dir, "config", "user.email", "clone-test@example.com")
 }
 
 func advCloneTestWriteFile(t *testing.T, dir, relPath, content string) {
@@ -188,11 +188,11 @@ func TestAdvCloneUnitValidationAndAuthArgs(t *testing.T) {
 	// Leading '~' expansion
 	fakeHome := t.TempDir()
 	t.Setenv("HOME", fakeHome)
-	expanded, err := advCloneExpandTargetDir("~/Hosting/apps")
+	expanded, err := advCloneExpandTargetDir("~/projects/apps")
 	if err != nil {
 		t.Fatalf("advCloneExpandTargetDir: %v", err)
 	}
-	wantExpanded := filepath.Join(fakeHome, "Hosting", "apps")
+	wantExpanded := filepath.Join(fakeHome, "projects", "apps")
 	if expanded != wantExpanded {
 		t.Fatalf("expected expanded path %q, got %q", wantExpanded, expanded)
 	}
@@ -334,7 +334,7 @@ func TestCloneAdvanced_SmartHTTP_OptionsAuthTLSFallbackAndRedaction(t *testing.T
 		res, err := svc.CloneAdvanced(ctx, gitops.AdvancedCloneRequest{
 			InstanceID: inst.ID,
 			CloneURL:   srv.URL + "/acme/app.git",
-			TargetDir:  "~/Hosting/nested-parent",
+			TargetDir:  "~/projects/nested-parent",
 			FolderName: "custom-app",
 			Branch:     "develop",
 			Depth:      1,
@@ -343,7 +343,7 @@ func TestCloneAdvanced_SmartHTTP_OptionsAuthTLSFallbackAndRedaction(t *testing.T
 			t.Fatalf("CloneAdvanced failed: %v", err)
 		}
 
-		wantRepoPath := filepath.Join(fakeHome, "Hosting", "nested-parent", "custom-app")
+		wantRepoPath := filepath.Join(fakeHome, "projects", "nested-parent", "custom-app")
 		if res.RepoPath != wantRepoPath {
 			t.Fatalf("expected RepoPath=%q, got %q", wantRepoPath, res.RepoPath)
 		}

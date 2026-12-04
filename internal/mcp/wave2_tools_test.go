@@ -711,7 +711,7 @@ func TestGitCloneAddAsWorkspaceAndNonProtectedDirs(t *testing.T) {
 			seedDir := filepath.Join(t.TempDir(), "seed")
 			runTestGit(t, filepath.Dir(seedDir), "clone", bareDir, seedDir)
 			runTestGit(t, seedDir, "config", "user.name", "Wave2 Bot")
-			runTestGit(t, seedDir, "config", "user.email", "wave2@zenit-hosting.de")
+			runTestGit(t, seedDir, "config", "user.email", "wave2@example.com")
 			runTestGit(t, seedDir, "config", "commit.gpgsign", "false")
 			runTestGit(t, seedDir, "checkout", "-B", "main")
 			if err := os.WriteFile(filepath.Join(seedDir, "README.md"), []byte("# Cloned Demo\n"), 0o644); err != nil {
@@ -1219,7 +1219,7 @@ func TestWave2Tool_DiffReview(t *testing.T) {
 
 	runTestGit(t, repoDir, "init")
 	runTestGit(t, repoDir, "config", "user.name", "Wave2 Reviewer")
-	runTestGit(t, repoDir, "config", "user.email", "review@zenit-hosting.de")
+	runTestGit(t, repoDir, "config", "user.email", "review@example.com")
 	runTestGit(t, repoDir, "config", "commit.gpgsign", "false")
 
 	if err := os.WriteFile(filepath.Join(repoDir, "app.js"), []byte("export const version = '1.0.0';\n"), 0o644); err != nil {
@@ -1367,7 +1367,7 @@ func TestWave2Tool_WorktreeManage(t *testing.T) {
 
 	runTestGit(t, repoDir, "init")
 	runTestGit(t, repoDir, "config", "user.name", "Wave2 Worktree")
-	runTestGit(t, repoDir, "config", "user.email", "wt@zenit-hosting.de")
+	runTestGit(t, repoDir, "config", "user.email", "wt@example.com")
 	runTestGit(t, repoDir, "config", "commit.gpgsign", "false")
 	runTestGit(t, repoDir, "checkout", "-B", "main")
 

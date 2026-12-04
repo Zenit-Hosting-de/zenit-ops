@@ -9,8 +9,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -41,6 +43,9 @@ type Overview struct {
 	Contexts         []ContextInfo `json:"contexts"`
 	KubectlAvailable bool          `json:"kubectlAvailable"`
 	KubectlVersion   string        `json:"kubectlVersion,omitempty"`
+	Transport        string        `json:"transport,omitempty"`
+	SSHHostID        string        `json:"sshHostId,omitempty"`
+	SSHHostName      string        `json:"sshHostName,omitempty"`
 	Error            string        `json:"error,omitempty"`
 }
 
@@ -106,10 +111,15 @@ type Inspector interface {
 	PodEvents(ctx context.Context, kubeContext, namespace, podName string) (string, error)
 }
 
-// Service implements Inspector using kubeconfig files and kubectl when present in PATH.
+// Service implements Inspector using kubeconfig files and kubectl when present in PATH,
+// or remotely over an SSH host when configured via SetSSHRunner / SetTransportSSH.
 type Service struct {
+	mu                 sync.RWMutex
 	kubeconfigOverride string
 	execFn             func(ctx context.Context, extraEnv []string, args ...string) (string, error)
+	sshRunner          SSHRunner
+	sshHostID          string
+	sshHostLookup      func(hostID string) (string, bool)
 }
 
 // NewService creates a new Kubernetes Inspector/Service.
@@ -135,7 +145,30 @@ func (s *Service) resolveKubeconfigPaths() []string {
 	if err != nil || home == "" {
 		return nil
 	}
-	return []string{filepath.Join(home, ".kube", "config")}
+	defaultCfg := filepath.Join(home, ".kube", "config")
+	if _, err := os.Stat(defaultCfg); err == nil {
+		return []string{defaultCfg}
+	}
+	// Fallback: discover *.config / *.yaml / *.yml files in ~/.kube/
+	kubeDir := filepath.Join(home, ".kube")
+	entries, err := os.ReadDir(kubeDir)
+	if err == nil {
+		var discovered []string
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			lower := strings.ToLower(entry.Name())
+			if strings.HasSuffix(lower, ".config") || strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml") {
+				discovered = append(discovered, filepath.Join(kubeDir, entry.Name()))
+			}
+		}
+		sort.Strings(discovered)
+		if len(discovered) > 0 {
+			return discovered
+		}
+	}
+	return []string{defaultCfg}
 }
 
 func (s *Service) resolveKubeconfigPath() string {
@@ -178,11 +211,18 @@ type rawKubeConfig struct {
 
 // Overview reads all configured kubeconfig files (supporting multi-file KUBECONFIG merging)
 // and checks kubectl availability without deprecated --short flags.
+// When SSH transport is active, it inspects the remote host's kubectl and contexts over SSH.
 func (s *Service) Overview(ctx context.Context) Overview {
+	mode, hostID, hostName := s.Transport()
+	if mode == "ssh" && hostID != "" {
+		return s.overviewOverSSH(ctx, hostID, hostName)
+	}
+
 	cfgPaths := s.resolveKubeconfigPaths()
 	ov := Overview{
 		KubeconfigPath: strings.Join(cfgPaths, string(os.PathListSeparator)),
 		Contexts:       []ContextInfo{},
+		Transport:      "local",
 	}
 
 	if s.execFn != nil {
@@ -437,6 +477,15 @@ func (s *Service) kubeconfigEnv() []string {
 			return []string{"KUBECONFIG=" + strings.Join(parts, string(os.PathListSeparator))}
 		}
 	}
+	// If ~/.kube/config does not exist but fallback *.config/*.yaml files were discovered, pass them via KUBECONFIG.
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		defaultCfg := filepath.Join(home, ".kube", "config")
+		if _, err := os.Stat(defaultCfg); err != nil {
+			if discovered := s.resolveKubeconfigPaths(); len(discovered) > 0 && (len(discovered) > 1 || discovered[0] != defaultCfg) {
+				return []string{"KUBECONFIG=" + strings.Join(discovered, string(os.PathListSeparator))}
+			}
+		}
+	}
 	return nil
 }
 
@@ -444,10 +493,23 @@ func (s *Service) runKubectlRaw(ctx context.Context, args ...string) (string, er
 	if s.execFn != nil {
 		return s.execFn(ctx, s.kubeconfigEnv(), args...)
 	}
+	s.mu.RLock()
+	runner := s.sshRunner
+	hostID := s.sshHostID
+	s.mu.RUnlock()
+	if runner != nil && hostID != "" {
+		return s.runKubectlOverSSH(ctx, runner, hostID, args...)
+	}
 	return runKubectlWithEnv(ctx, s.kubeconfigEnv(), args...)
 }
 
 func (s *Service) runKubectl(ctx context.Context, args ...string) (string, error) {
+	s.mu.RLock()
+	useSSH := s.sshRunner != nil && s.sshHostID != ""
+	s.mu.RUnlock()
+	if useSSH {
+		return s.runKubectlRaw(ctx, args...)
+	}
 	return s.runKubectlRaw(ctx, s.withKubeconfigArgs(args)...)
 }
 

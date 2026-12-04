@@ -69,25 +69,15 @@
         <div class="ops-topbar__stats">
           <div class="ops-topbar__tools">
             <button
-              zBtn="primary"
-              size="sm"
-              type="button"
-              (click)="quickLaunch.open()"
-              [title]="'Schnellstart öffnen (' + quickLaunchShortcut + ')'"
-            >
-              <z-icon name="add" size="sm" />
-              <span>Job starten</span>
-              <span class="caption z-mono">{{ quickLaunchShortcut }}</span>
-            </button>
-            <button
               zBtn="ghost"
               size="sm"
               type="button"
               (click)="palette.open()"
               [title]="'Command-Palette öffnen (' + paletteShortcut + ')'"
+              [attr.aria-label]="'Command-Palette öffnen (' + paletteShortcut + ')'"
             >
               <z-icon name="search" size="sm" />
-              <span class="caption z-mono">{{ paletteShortcut }}</span>
+              <span class="caption z-mono" aria-hidden="true">{{ paletteShortcut }}</span>
             </button>
             <button
               zBtn="ghost"
@@ -106,9 +96,10 @@
               type="button"
               (click)="shortcuts.open()"
               title="Tastenkürzel anzeigen (?)"
+              aria-label="Tastenkürzel anzeigen (?)"
             >
               <z-icon name="keyboard" size="sm" />
-              <span class="caption z-mono">?</span>
+              <span class="caption z-mono" aria-hidden="true">?</span>
             </button>
             <button
               zBtn="ghost"
@@ -147,6 +138,11 @@
             class="ops-status-link z-cluster"
             [routerLink]="activePipelineCount() ? '/pipelines' : '/mission-control'"
             [title]="activePipelineCount() ? 'Aktive Pipelines öffnen' : 'Mission Control öffnen'"
+            [attr.aria-label]="
+              (state.systemMetrics()?.activeProcesses ?? 0) +
+              ' aktive Prozesse — ' +
+              (activePipelineCount() ? 'Aktive Pipelines öffnen' : 'Mission Control öffnen')
+            "
           >
             <z-badge [status]="(state.systemMetrics()?.activeProcesses ?? 0) > 0 ? 'info' : 'neutral'" [dot]="true">
               {{ state.systemMetrics()?.activeProcesses ?? 0 }} aktiv
@@ -176,16 +172,27 @@
             class="ops-budget-pill"
             routerLink="/telemetry"
             title="Tokens, Kosten & Budgets öffnen"
+            [attr.aria-label]="
+              'Tokens, Kosten und Budgets öffnen: ' +
+              formattedTodayTokens() +
+              ' Tokens heute, ' +
+              state.weeklyBudgetPercent() +
+              ' Prozent Wochenbudget'
+            "
           >
             <div class="ops-budget-pill__row caption">
               <span class="z-mono">{{ formattedTodayTokens() }}&nbsp;Tok</span>
               <span class="z-mono z-muted">${{ formattedTodayCost() }}</span>
-              <span class="z-mono">{{ state.weeklyBudgetPercent() }}&nbsp;% Woche</span>
+              @if (state.weeklyBudgetPercent() > 0) {
+                <span class="z-mono">{{ state.weeklyBudgetPercent() }}&nbsp;%</span>
+              }
             </div>
             <div
               class="ops-bar"
               role="progressbar"
+              aria-label="Wöchentliches Token-Budget"
               [attr.aria-valuenow]="state.weeklyBudgetPercent()"
+              [attr.aria-valuetext]="state.weeklyBudgetPercent() + ' Prozent genutzt'"
               aria-valuemin="0"
               aria-valuemax="100"
             >
@@ -253,15 +260,21 @@
       }
 
       <div class="ops-layout" [class.ops-layout--sidebar-collapsed]="sidebarCollapsed()">
-        <aside class="ops-sidebar-col">
+        <aside class="ops-sidebar-col" aria-label="Seitenleiste">
           <div class="ops-sidebar-actions">
-            <button zBtn="primary" [block]="true" type="button" (click)="quickLaunch.open()">
+            <button
+              zBtn="primary"
+              size="sm"
+              type="button"
+              [title]="'Schnellstart öffnen (' + quickLaunchShortcut + ')'"
+              (click)="quickLaunch.open()"
+            >
               <z-icon name="add" size="sm" />
               Job starten
             </button>
-            <a zBtn="secondary" size="sm" [block]="true" routerLink="/setup">
+            <a zBtn="secondary" size="sm" routerLink="/setup" title="Neues Projekt einrichten">
               <z-icon name="add_circle" size="sm" />
-              Projekt einrichten
+              Projekt
             </a>
           </div>
 
@@ -301,6 +314,16 @@
                   [active]="rCockpit.isActive"
                 >
                   Projekt-Cockpit
+                </a>
+                <a
+                  zSidebarItem
+                  icon="rocket_launch"
+                  routerLink="/goals"
+                  routerLinkActive
+                  #rGoals="routerLinkActive"
+                  [active]="rGoals.isActive"
+                >
+                  Goals &amp; Autopilot
                 </a>
                 <a
                   zSidebarItem
@@ -592,6 +615,16 @@
                   [active]="rBrowser.isActive"
                 >
                   Browser &amp; QA
+                </a>
+                <a
+                  zSidebarItem
+                  icon="storage"
+                  routerLink="/environments"
+                  routerLinkActive
+                  #rEnvironments="routerLinkActive"
+                  [active]="rEnvironments.isActive"
+                >
+                  Environments &amp; DB
                 </a>
                 <a
                   zSidebarItem

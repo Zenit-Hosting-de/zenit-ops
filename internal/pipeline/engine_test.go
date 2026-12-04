@@ -452,7 +452,7 @@ func TestPipelineMultiRepoAPIChangeAndSmartSkip(t *testing.T) {
 	layers := []config.LayerConfig{
 		{
 			ID:                          "backend",
-			Name:                        "Zenit Backend",
+			Name:                        "Backend",
 			Role:                        "backend",
 			Path:                        backendRepo,
 			Provider:                    "scripted",
@@ -464,7 +464,7 @@ func TestPipelineMultiRepoAPIChangeAndSmartSkip(t *testing.T) {
 		},
 		{
 			ID:         "frontend",
-			Name:       "Zenit Frontend",
+			Name:       "Frontend",
 			Role:       "frontend",
 			Path:       frontendRepo,
 			Provider:   "scripted",
@@ -545,7 +545,7 @@ func TestPipelineStrictDependencyIsolationBackendCannotRequestUI(t *testing.T) {
 	}
 }
 
-// 7. Zenit-Hosting 4+ Agent Workflow: Backend triggers Frontend + Daemon + Worker-2 in TRUE PARALLEL
+// 7. Acme-Platform 4+ Agent Workflow: Backend triggers Frontend + Daemon + Worker-2 in TRUE PARALLEL
 // inside isolated git worktrees, while Frontend requests zenit-ui (Approval), followed by Cross-Repo Review & Linked PRs.
 func TestPipelineZenitHostingParallelWorkersWorktreeAndLinkedPRs(t *testing.T) {
 	initGitRepo := func(name string, files map[string]string) string {
@@ -640,7 +640,7 @@ func TestPipelineZenitHostingParallelWorkersWorktreeAndLinkedPRs(t *testing.T) {
 	layers := []config.LayerConfig{
 		{
 			ID:                          "backend",
-			Name:                        "Zenit Backend",
+			Name:                        "Backend",
 			Role:                        "backend",
 			RolePrompt:                  "Du bist der Backend-API-Spezialist.",
 			Path:                        backendRepo,
@@ -655,7 +655,7 @@ func TestPipelineZenitHostingParallelWorkersWorktreeAndLinkedPRs(t *testing.T) {
 		},
 		{
 			ID:               "frontend",
-			Name:             "Zenit Frontend",
+			Name:             "Frontend",
 			Role:             "frontend",
 			Path:             frontendRepo,
 			Provider:         "scripted",
@@ -666,7 +666,7 @@ func TestPipelineZenitHostingParallelWorkersWorktreeAndLinkedPRs(t *testing.T) {
 		},
 		{
 			ID:               "daemon",
-			Name:             "Zenit Daemon",
+			Name:             "Service Daemon",
 			Role:             "daemon",
 			Path:             daemonRepo,
 			Provider:         "scripted",
@@ -762,7 +762,7 @@ func TestPipelineZenitHostingParallelWorkersWorktreeAndLinkedPRs(t *testing.T) {
 	var frontendPRBody string
 	eng.SetPRCreator(func(ctx context.Context, workDir, branch, title, body, commitMsg string, draft bool) (gitops.PRResult, error) {
 		prOrder = append(prOrder, title)
-		if strings.Contains(title, "Zenit Frontend") {
+		if strings.Contains(title, "Frontend") {
 			frontendPRBody = body
 		}
 		return gitops.PRResult{
@@ -781,7 +781,7 @@ func TestPipelineZenitHostingParallelWorkersWorktreeAndLinkedPRs(t *testing.T) {
 	if len(prs.Results) != 5 {
 		t.Fatalf("expected 5 PR results, got %d", len(prs.Results))
 	}
-	if !strings.Contains(prOrder[0], "zenit-ui") || !strings.Contains(prOrder[1], "Zenit Backend") {
+	if !strings.Contains(prOrder[0], "zenit-ui") || !strings.Contains(prOrder[1], "Backend") {
 		t.Fatalf("expected upstream PRs (zenit-ui, backend) to be created first, got order: %v", prOrder)
 	}
 	if !strings.Contains(frontendPRBody, "Verknüpfte Upstream-PRs") || !strings.Contains(frontendPRBody, "zenit-ui") {
@@ -815,7 +815,7 @@ func TestPipelineHumanInTheLoopRespondBlocked(t *testing.T) {
 	layers := []config.LayerConfig{
 		{
 			ID:         "daemon",
-			Name:       "Zenit Daemon",
+			Name:       "Service Daemon",
 			Role:       "daemon",
 			RolePrompt: "Du bist der Node-Daemon-Agent.",
 			Path:       t.TempDir(),

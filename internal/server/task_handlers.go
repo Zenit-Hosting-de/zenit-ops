@@ -59,6 +59,9 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		ForgeIssueURL string         `json:"forgeIssueUrl"`
 		ForgeProvider string         `json:"forgeProvider"`
 		PRURLs        []string       `json:"prUrls"`
+		GoalID        string         `json:"goalId"`
+		DependsOn     []string       `json:"dependsOn"`
+		ReleaseTag    string         `json:"releaseTag"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json payload")
@@ -81,6 +84,9 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		ForgeIssueURL: body.ForgeIssueURL,
 		ForgeProvider: body.ForgeProvider,
 		PRURLs:        body.PRURLs,
+		GoalID:        body.GoalID,
+		DependsOn:     body.DependsOn,
+		ReleaseTag:    body.ReleaseTag,
 	})
 	if err != nil {
 		if errors.Is(err, tasks.ErrInvalidTask) {
@@ -89,6 +95,10 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+
+	if s.deps.Autopilot != nil {
+		s.deps.Autopilot.NotifyWorkspace(ws.ID)
 	}
 
 	if s.deps.Bus != nil {
@@ -124,6 +134,8 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	prevTask, _ := s.deps.Tasks.Get(ws.ID, taskID)
+
 	updated, err := s.deps.Tasks.Update(ws.ID, taskID, patch)
 	if err != nil {
 		if errors.Is(err, tasks.ErrNotFound) {
@@ -136,6 +148,53 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+
+	// If the task was manually marked as done, automatically abort any still-active linked pipeline
+	// so it does not keep burning CPU/tokens as an orphan run.
+	if updated.Status == tasks.StatusDone && s.deps.Pipeline != nil {
+		runID := strings.TrimSpace(updated.PipelineRunID)
+		if runID == "" {
+			runID = strings.TrimSpace(prevTask.PipelineRunID)
+		}
+		if runID != "" {
+			if run, runErr := s.deps.Pipeline.GetWorkspaceRun(ws.ID, runID); runErr == nil && run != nil {
+				switch run.Status {
+				case pipeline.RunRunning, pipeline.RunBlocked, pipeline.RunAwaitingApproval:
+					if _, abortErr := s.deps.Pipeline.Abort(ws.ID, runID); abortErr == nil {
+						// Re-assert StatusDone in case a synchronous RunAborted lifecycle callback
+						// mutated the linked task status during Abort.
+						doneStatus := tasks.StatusDone
+						prevErr := updated.LastError
+						if restored, restoreErr := s.deps.Tasks.Update(ws.ID, updated.ID, tasks.TaskPatch{
+							Status:    &doneStatus,
+							LastError: &prevErr,
+						}); restoreErr == nil {
+							updated = restored
+						}
+						if s.deps.Bus != nil {
+							s.deps.Bus.Publish(bus.Event{
+								WorkspaceID: ws.ID,
+								Provider:    "zenit-ops",
+								AgentName:   "tasks",
+								RunID:       runID,
+								Type:        bus.EventTask,
+								Message:     fmt.Sprintf("Laufende Pipeline %s automatisch abgebrochen (Task %q manuell als erledigt markiert)", runID, updated.Title),
+								Data: map[string]any{
+									"taskId": updated.ID,
+									"runId":  runID,
+									"reason": "Task manuell als erledigt markiert",
+								},
+							})
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if updated.Status == tasks.StatusDone && s.deps.Autopilot != nil {
+		s.deps.Autopilot.NotifyWorkspace(ws.ID)
 	}
 
 	writeJSON(w, http.StatusOK, updated)

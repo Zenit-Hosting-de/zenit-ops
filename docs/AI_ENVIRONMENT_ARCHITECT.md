@@ -91,7 +91,7 @@ Bevor auch nur eine Konfigurationsdatei geschrieben wird, erstellt `internal/env
 
 | Kategorie | Erkannte Technologien / Presets | Typische Erkennungsmerkmale (`evidence`) |
 | --- | --- | --- |
-| **Frontend & UI** | **Angular**, **Angular + `@zenit-hosting/zenit-ui` (`zenit-ui`)**, **React**, **Next.js**, **Vue**, **Svelte** | `angular.json`, `package.json`-Dependencies (`@angular/core`, `@zenit-hosting/zenit-ui`, `react`, `next`, `vue`, `svelte`), Vite-/TS-Konfigurationen |
+| **Frontend & UI** | **Angular**, **React**, **Next.js**, **Vue**, **Svelte** | `angular.json`, `package.json`-Dependencies (`@angular/core`, `react`, `next`, `vue`, `svelte`), Vite-/TS-Konfigurationen |
 | **Backend & Systems** | **Go**, **Node.js / TypeScript**, **Python** (FastAPI, Django, Flask), **Rust** | `go.mod`, `tsconfig.json` / `package.json`, `pyproject.toml` / `requirements.txt`, `Cargo.toml` |
 | **Datenbanken & Cache** | **PostgreSQL (`postgres`)**, **SQLite (`sqlite`)**, **MongoDB (`mongo`)**, **Redis (`redis`)** | Treiber in `go.mod`/`package.json`/`pyproject.toml`, `docker-compose.yml`, Prisma-/Migrations-Dateien, `.env.example` |
 | **DevOps & Git** | **Docker / Docker Compose**, **Kubernetes**, **GitHub** | `Dockerfile`, `docker-compose*.yml`, K8s-Manifeste/Helm/Kustomize, `.github/` & GitHub-Remote |
@@ -106,8 +106,8 @@ Jede erkannte Technologie wird als `DetectedTech` mit exakter Version, Fundstell
 
 **Eigene Projekt-Hinweise & Stack-Overrides:**
 Manche Architekturentscheidungen stehen noch nicht im Code (z. B. bei einem frischen Greenfield-Projekt). Über folgende Felder im Analyse-Schritt (`AnalyzeRequest`) kannst du den Fingerprint gezielt steuern:
-- **`projectHint`** (Freitext): z. B. *„Angular 22 Frontend mit zenit-ui und Go REST-API auf PostgreSQL mit Playwright E2E-Tests“* — wird beim Fingerprinting, in `AGENTS.md`, in den Regeln und vom autonomen `env-architect`-Agenten berücksichtigt.
-- **`selectedStacks`** (Explizite Stack-Preset-IDs): z. B. `["angular-zenit", "go", "postgres", "playwright"]` (verfügbare Haupt-Presets: `angular`, `angular-zenit`, `react`, `nextjs`, `vue`, `svelte`, `go`, `node-ts`, `python`, `rust` sowie DB-/DevOps-/Testing-IDs) — überschreibt oder ergänzt die Auto-Erkennung mit Konfidenz `user_override`.
+- **`projectHint`** (Freitext): z. B. *„Angular 22 Frontend mit Shared UI-Library und Go REST-API auf PostgreSQL mit Playwright E2E-Tests“* — wird beim Fingerprinting, in `AGENTS.md`, in den Regeln und vom autonomen `env-architect`-Agenten berücksichtigt.
+- **`selectedStacks`** (Explizite Stack-Preset-IDs): z. B. `["angular", "go", "postgres", "playwright"]` (verfügbare Haupt-Presets: `angular`, `react`, `nextjs`, `vue`, `svelte`, `go`, `node-ts`, `python`, `rust` sowie DB-/DevOps-/Testing-IDs) — überschreibt oder ergänzt die Auto-Erkennung mit Konfidenz `user_override`.
 - **`devServerUrl`**: Eigene lokale Dev-URL für Browser-QA und Playwright-Konfiguration.
 
 ---
@@ -121,7 +121,7 @@ Auf Basis des `ProjectProfile` wählt Zenit Ops aus einem **kuratierten Katalog 
 | MCP-Server-ID | Name & Paket / Befehl | Kategorie | Automatische Trigger | Hinweise & optionale Env-Variablen |
 | --- | --- | --- | --- | --- |
 | **`zenit-ops`** | **Zenit Ops Core (49 Live-Tools)**<br>`zenit-ops mcp --workspace <pfad>` | `core` | **Immer aktiv** (`selectedByDefault`) | Native Go-Single-Binary (0 externe Laufzeiten): 25 Code-Graph-, 2 Memory-, 1 Handoff-, 2 Task-Board-, 9 Browser-QA/Audit-, 5 DevStack/Worktree/EnvVault-, 2 API-Studio- & **3 EnvArch-/Migrations-Tools** (`zenit_env_analyze`, `zenit_env_status`, `zenit_migrate_agent`). |
-| **`angular-cli`** | **Angular CLI MCP (`@angular/cli mcp`)**<br>`npx -y @angular/cli mcp` | `frontend` | `angular`, `angular-zenit` | Offizieller Angular-MCP-Server für Best Practices, Workspace-Kontext, Standalone/Signals-Dokumentation & Projekt-Inspektion. Benötigt Node.js (`requiresNode`). |
+| **`angular-cli`** | **Angular CLI MCP (`@angular/cli mcp`)**<br>`npx -y @angular/cli mcp` | `frontend` | `angular` | Offizieller Angular-MCP-Server für Best Practices, Workspace-Kontext, Standalone/Signals-Dokumentation & Projekt-Inspektion. Benötigt Node.js (`requiresNode`). |
 | **`context7`** | **Context7 Docs**<br>`npx -y @upstash/context7-mcp` | `docs` | `angular`, `react`, `nextjs`, `vue`, `svelte`, `go`, `node-ts`, `python`, `rust`, `typescript` | Liefert versionsgenaue, aktuelle Library- und Framework-Dokumentation direkt in den Agenten-Kontext (verhindert veraltete API-Halluzinationen). |
 | **`playwright`** | **Playwright Browser**<br>`npx -y @playwright/mcp@latest` | `browser` | `playwright`, `frontend`, `angular`, `react`, `nextjs`, `vue`, `svelte` | Ergänzt den eingebauten Zenit-CDP-Browser um vollständige Playwright-E2E-Automation und Accessibility-Tree-Inspektion. |
 | **`github`** | **GitHub**<br>`npx -y @modelcontextprotocol/server-github` | `git` | `github` (`hasGitHub`) | Zugriff auf Issues, Pull Requests, Reviews & Repository-Suche. Benötigt `GITHUB_PERSONAL_ACCESS_TOKEN`. |
@@ -199,8 +199,8 @@ MCP-Server allein machen noch keine starke AI-Umgebung — entscheidend ist das 
 
 | Baustein | Zielpfad(e) | Zweck & Nutzen |
 | --- | --- | --- |
-| **Stack-Regeln** | `.agent/rules/*.md` | Kompakte, verbindliche Leitplanken passend zum erkannten Stack (z. B. Angular Standalone/Signals + `@zenit-hosting/zenit-ui` Konventionen, Go Idioms & Error-Handling, SQL/Migrations-Sicherheit, Test-Pflichten) plus optionales Policy-Preset (`applyPolicyPreset`). |
-| **Spezialisierte Subagents** | `.agent/agents/*.md` | Rollenspezifische Agenten-Profile, passend zu den erkannten Layern:<br>• **`angular-engineer`** — Angular-22-/TypeScript- & `zenit-ui`-Komponenten, Signals, Routing & Styling<br>• **`backend-engineer`** — API-Design, Geschäftslogik, Datenbank-Zugriffe, Tests & Contracts<br>• **`qa-browser-tester`** — E2E-Browser-Checks über CDP/Playwright, Konsolen-/Netzwerkfehler-Prüfung & Re-Verifikation<br>• **`code-reviewer`** — Diff-Prüfung, Sicherheits-/Secret-Checks, Architektur- & Contract-Konformität |
+| **Stack-Regeln** | `.agent/rules/*.md` | Kompakte, verbindliche Leitplanken passend zum erkannten Stack (z. B. Angular Standalone/Signals & UI-Library-Konventionen, Go Idioms & Error-Handling, SQL/Migrations-Sicherheit, Test-Pflichten) plus optionales Policy-Preset (`applyPolicyPreset`). |
+| **Spezialisierte Subagents** | `.agent/agents/*.md` | Rollenspezifische Agenten-Profile, passend zu den erkannten Layern:<br>• **`angular-engineer`** — Angular-/TypeScript- & Shared-UI-Komponenten, Signals, Routing & Styling<br>• **`backend-engineer`** — API-Design, Geschäftslogik, Datenbank-Zugriffe, Tests & Contracts<br>• **`qa-browser-tester`** — E2E-Browser-Checks über CDP/Playwright, Konsolen-/Netzwerkfehler-Prüfung & Re-Verifikation<br>• **`code-reviewer`** — Diff-Prüfung, Sicherheits-/Secret-Checks, Architektur- & Contract-Konformität |
 | **Kontext & Ignore-Dateien** | `AGENTS.md`, `CONTRACTS.md`, `.gitignore`, `.geminiignore`, `.agentignore` | Kompakte Einstiegs-Landkarte für alle Agenten (Stack-Übersicht, Build-/Test-Befehle, Dev-URL, MCP-Hinweise) sowie Ignore-Listen, damit `node_modules`, Build-Artefakte und `.zenit-graph/`-Caches das Kontextfenster nicht verschwenden. |
 | **Code Knowledge Graph** | `.zenit-graph/graph.json`, `.zenit-graph/GRAPH_REPORT.md` (+ optional `.git/hooks/post-commit`) | Lokaler, kostenloser Architektur-Scan (~0,2 s, 0 LLM-Calls) über `buildCodeGraph: true`. Identifiziert God Nodes, Subsysteme und Abhängigkeiten; mit `installGitHook: true` aktualisiert sich der Graph nach jedem Commit automatisch. |
 | **Langzeit-Speicher-ADRs** | `~/.zenit-ops/memory/<workspace-id>.json` & `.agent/memory.md` | Mit `seedMemory: true` legt Zenit Ops initiale Architektur-Entscheidungen (ADRs), Stack-Konventionen und Dev-/Build-Hinweise im persistenten Langzeit-Speicher ab — sofort abrufbar über `zenit_memory_search`. |
@@ -236,7 +236,7 @@ zenit-ops migrate-agent [pfad] [--dry-run] [--no-claude] [--keep-legacy] [--json
 | Argument / Flag | Beschreibung | Beispiel |
 | --- | --- | --- |
 | `[pfad]` | Ziel-Repository oder Workspace-Verzeichnis (Standard: aktuelles Verzeichnis `.`). | `zenit-ops init-ai ./mein-projekt` |
-| `--stack <liste>` | Kommagetrennte Stack-Presets als explizite Ergänzung/Override zur Auto-Erkennung. | `--stack angular-zenit,go,postgres` |
+| `--stack <liste>` | Kommagetrennte Stack-Presets als explizite Ergänzung/Override zur Auto-Erkennung. | `--stack angular,go,postgres` |
 | `--clients <liste>` | Kommagetrennte MCP-Client-Ziele für den nicht-destruktiven Merge (`agent`, `cursor`, `vscode`, `project_mcp`, `antigravity`, `gemini_cli`, `codex`). | `--clients agent,cursor,antigravity` |
 | `--dry-run` | Führt Analyse / Planung / Migration als Vorschau aus, **schreibt aber nichts auf die Festplatte**. | `--dry-run` |
 | `--no-claude` | (`migrate-agent`) Überspringt den optionalen Read-Only-Import aus `.claude/` / `CLAUDE.md`. | `--no-claude` |

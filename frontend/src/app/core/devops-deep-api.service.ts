@@ -296,6 +296,44 @@ export interface K8sActionResponse {
   output: string;
 }
 
+export interface K8sTransportResponse {
+  ok: boolean;
+  transport: 'local' | 'ssh' | string;
+  sshHostId?: string;
+  overview: K8sOverview;
+}
+
+export interface K8sNodeInfo {
+  name: string;
+  status: string;
+  roles: string[];
+  version?: string;
+  internalIP?: string;
+  osImage?: string;
+  kernelVersion?: string;
+  runtime?: string;
+  createdAt?: string;
+}
+
+export interface K8sCreateNamespaceResponse {
+  created: boolean;
+  name: string;
+  output: string;
+  namespaces: string[];
+}
+
+export interface K8sExecResult {
+  command: string;
+  args?: string[];
+  transport: string;
+  sshHostId?: string;
+  sshHostName?: string;
+  ok: boolean;
+  output: string;
+  error?: string;
+  durationMs: number;
+}
+
 // --- SSH Deep Ops ---
 
 export interface DeepSSHHost extends SSHHost {
@@ -628,6 +666,43 @@ export class DevOpsDeepApiService {
         namespace,
         name,
         ...(context?.trim() ? { context: context.trim() } : {}),
+      }),
+    );
+  }
+
+  setK8sTransport(sshHostId: string): Promise<K8sTransportResponse> {
+    return firstValueFrom(
+      this.http.post<K8sTransportResponse>('/api/k8s/transport', { sshHostId }),
+    );
+  }
+
+  listK8sNodes(context?: string): Promise<{ nodes: K8sNodeInfo[] }> {
+    const qs = context?.trim() ? `?context=${encodeURIComponent(context.trim())}` : '';
+    return firstValueFrom(this.http.get<{ nodes: K8sNodeInfo[] }>(`/api/k8s/nodes${qs}`));
+  }
+
+  createK8sNamespace(
+    name: string,
+    labels?: Record<string, string>,
+  ): Promise<K8sCreateNamespaceResponse> {
+    return firstValueFrom(
+      this.http.post<K8sCreateNamespaceResponse>('/api/k8s/namespaces', {
+        name,
+        ...(labels ? { labels } : {}),
+      }),
+    );
+  }
+
+  execKubectl(
+    command: string,
+    namespace?: string,
+    sshHostId?: string,
+  ): Promise<K8sExecResult> {
+    return firstValueFrom(
+      this.http.post<K8sExecResult>('/api/k8s/exec', {
+        command,
+        ...(namespace?.trim() ? { namespace: namespace.trim() } : {}),
+        ...(sshHostId?.trim() ? { sshHostId: sshHostId.trim() } : {}),
       }),
     );
   }

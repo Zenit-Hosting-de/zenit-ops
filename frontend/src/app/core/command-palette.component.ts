@@ -13,12 +13,21 @@ import {
 import { Router } from '@angular/router';
 import { ZBadge, ZBadgeStatus, ZIcon, ZTheme, ZToast } from 'zenit-ui';
 import { ApiService } from './api.service';
-import { GlobalSearchHit } from './models';
+import { GlobalSearchHit, UserFavorite } from './models';
 import { NotificationsService } from './notifications.service';
 import { WorkstationStateService } from './stream.service';
 import { extractError } from './utils/error.util';
 
-export type PaletteCategory = 'Freigabe' | 'Zuletzt' | 'Suche' | 'Navigation' | 'Workspace' | 'Audit' | 'Provider' | 'Aktion';
+export type PaletteCategory =
+  | 'Favoriten'
+  | 'Freigabe'
+  | 'Zuletzt'
+  | 'Suche'
+  | 'Navigation'
+  | 'Workspace'
+  | 'Audit'
+  | 'Provider'
+  | 'Aktion';
 
 export interface PaletteCommand {
   id: string;
@@ -137,6 +146,7 @@ const SPECIALIST_AUDIT_ACTIONS: readonly SpecialistAuditAction[] = [
               type="text"
               class="cp-search__input body-sm"
               role="combobox"
+              aria-label="Befehle, Workspaces und Aktionen suchen"
               aria-expanded="true"
               aria-autocomplete="list"
               aria-controls="cp-command-list"
@@ -163,11 +173,14 @@ const SPECIALIST_AUDIT_ACTIONS: readonly SpecialistAuditAction[] = [
               </div>
             } @else {
               @for (cmd of filteredCommands(); track cmd.id; let idx = $index) {
-                <button
-                  type="button"
+                @if (!query().trim() && cmd.category === 'Favoriten' && idx === 0) {
+                  <div class="cp-section-label caption">★ Favoriten</div>
+                }
+                <div
                   class="cp-item"
                   [id]="'cp-opt-' + idx"
                   role="option"
+                  tabindex="-1"
                   [attr.aria-selected]="idx === activeIndex()"
                   [class.cp-item--active]="idx === activeIndex()"
                   (mouseenter)="setActiveIndex(idx)"
@@ -191,8 +204,32 @@ const SPECIALIST_AUDIT_ACTIONS: readonly SpecialistAuditAction[] = [
                       <kbd class="cp-kbd mono-sm">{{ cmd.shortcut }}</kbd>
                     }
                     <span class="cp-category mono-sm">{{ cmd.category }}</span>
+                    @if (canFavorite(cmd)) {
+                      <button
+                        type="button"
+                        class="cp-star-btn"
+                        [class.cp-star-btn--active]="isFavorite(cmd)"
+                        [disabled]="togglingFavoriteId() === cmd.id"
+                        [attr.aria-label]="
+                          isFavorite(cmd)
+                            ? 'Aus Favoriten entfernen: ' + cmd.label
+                            : 'Als Favorit merken: ' + cmd.label
+                        "
+                        [title]="isFavorite(cmd) ? 'Aus Favoriten entfernen' : 'Als Favorit merken'"
+                        (click)="toggleFavorite($event, cmd)"
+                      >
+                        {{ isFavorite(cmd) ? '★' : '☆' }}
+                      </button>
+                    }
                   </span>
-                </button>
+                </div>
+                @if (
+                  !query().trim() &&
+                  cmd.category === 'Favoriten' &&
+                  idx === favoriteSectionEndIndex()
+                ) {
+                  <div class="cp-section-divider" aria-hidden="true"></div>
+                }
               }
             }
           </div>
@@ -249,7 +286,12 @@ const SPECIALIST_AUDIT_ACTIONS: readonly SpecialistAuditAction[] = [
         gap: var(--space-2);
         padding: var(--space-3) var(--space-4);
         background: var(--surface-raised);
-        border-bottom: 1px solid var(--border);
+        border-bottom: 2px solid var(--border);
+        transition: border-color 120ms ease;
+      }
+
+      .cp-search:focus-within {
+        border-bottom-color: var(--focus);
       }
 
       .cp-search__icon {
@@ -262,10 +304,13 @@ const SPECIALIST_AUDIT_ACTIONS: readonly SpecialistAuditAction[] = [
         min-width: 0;
         height: var(--control-sm);
         border: 0;
-        outline: none;
         background: transparent;
         color: var(--text);
         font-family: var(--font-body);
+      }
+
+      .cp-search__input:focus {
+        outline: none;
       }
 
       .cp-search__input::placeholder {
@@ -381,6 +426,56 @@ const SPECIALIST_AUDIT_ACTIONS: readonly SpecialistAuditAction[] = [
         color: var(--text-subtle);
       }
 
+      .cp-section-label {
+        padding: var(--space-1) var(--space-3) 0;
+        color: var(--text-subtle);
+        font-weight: 600;
+        letter-spacing: 0.02em;
+      }
+
+      .cp-section-divider {
+        height: 1px;
+        margin: var(--space-1) var(--space-2);
+        background: var(--border);
+      }
+
+      .cp-star-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 24px;
+        padding: 0;
+        border: 1px solid transparent;
+        border-radius: var(--radius-sm);
+        background: transparent;
+        color: var(--text-subtle);
+        font-size: 14px;
+        line-height: 1;
+        cursor: pointer;
+        transition: color 100ms ease, background-color 100ms ease, border-color 100ms ease;
+      }
+
+      .cp-star-btn:hover:not(:disabled) {
+        background: var(--surface-raised);
+        border-color: var(--border);
+        color: var(--warning);
+      }
+
+      .cp-star-btn--active {
+        color: var(--warning);
+      }
+
+      .cp-star-btn:disabled {
+        opacity: 0.5;
+        cursor: wait;
+      }
+
+      .cp-star-btn:focus-visible {
+        outline: 2px solid var(--focus);
+        outline-offset: 1px;
+      }
+
       .cp-footer {
         display: flex;
         flex-wrap: wrap;
@@ -445,9 +540,12 @@ export class CommandPaletteComponent {
   readonly searchLoading = signal<boolean>(false);
   readonly searchHits = signal<GlobalSearchHit[]>([]);
   readonly recentIds = signal<string[]>(this.readMruIds());
+  readonly favorites = signal<UserFavorite[]>([]);
+  readonly togglingFavoriteId = signal<string>('');
 
   private searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private searchSeq = 0;
+  private favoritesLoadSeq = 0;
 
   readonly allCommands = computed<PaletteCommand[]>(() => {
     const selectedWs = this.state.selectedWorkspace();
@@ -1149,8 +1247,42 @@ export class CommandPaletteComponent {
     if (!q) {
       const mruOrder = this.recentIds();
       const byId = new Map(commands.map((c) => [c.id, c]));
-      const urgent = commands.filter((c) => c.category === 'Freigabe');
-      const seen = new Set<string>(urgent.map((c) => c.id));
+      const seen = new Set<string>();
+
+      const favoriteItems: PaletteCommand[] = [];
+      for (const fav of this.favorites()) {
+        const refId = (fav.refId || '').trim();
+        const found = refId ? byId.get(refId) : undefined;
+        if (found && !seen.has(found.id)) {
+          seen.add(found.id);
+          favoriteItems.push({
+            ...found,
+            category: 'Favoriten',
+          });
+        } else if (!found && fav.route) {
+          const syntheticId = `fav-${fav.id}`;
+          if (!seen.has(syntheticId)) {
+            seen.add(syntheticId);
+            const route = fav.route;
+            favoriteItems.push({
+              id: syntheticId,
+              label: fav.label,
+              subtitle: fav.subtitle || route,
+              category: 'Favoriten',
+              icon: fav.icon || 'star',
+              keywords: ['favorit', fav.label, fav.subtitle ?? '', route],
+              trackMru: false,
+              run: () => void this.router.navigateByUrl(route),
+            });
+          }
+        }
+      }
+
+      const urgent = commands.filter((c) => c.category === 'Freigabe' && !seen.has(c.id));
+      for (const item of urgent) {
+        seen.add(item.id);
+      }
+
       const mruItems: PaletteCommand[] = [];
       for (const id of mruOrder) {
         if (seen.has(id)) continue;
@@ -1164,7 +1296,7 @@ export class CommandPaletteComponent {
         }
       }
       const rest = commands.filter((c) => !seen.has(c.id));
-      return [...urgent, ...mruItems, ...rest];
+      return [...favoriteItems, ...urgent, ...mruItems, ...rest];
     }
 
     const scored: Array<{ cmd: PaletteCommand; score: number }> = [];
@@ -1178,6 +1310,19 @@ export class CommandPaletteComponent {
     const localMatches = scored.map((entry) => entry.cmd);
     const liveMatches = this.liveSearchCommands();
     return [...localMatches, ...liveMatches];
+  });
+
+  readonly favoriteSectionEndIndex = computed<number>(() => {
+    const list = this.filteredCommands();
+    let lastIdx = -1;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].category === 'Favoriten') {
+        lastIdx = i;
+      } else {
+        break;
+      }
+    }
+    return lastIdx >= 0 && lastIdx < list.length - 1 ? lastIdx : -1;
   });
 
   readonly activeOptionId = computed<string | null>(() => {
@@ -1211,6 +1356,7 @@ export class CommandPaletteComponent {
     this.searchLoading.set(false);
     this.clearSearchDebounce();
     this.isOpen.set(true);
+    void this.loadFavorites();
   }
 
   close(): void {
@@ -1285,6 +1431,74 @@ export class CommandPaletteComponent {
     }
     this.close();
     void cmd.run();
+  }
+
+  canFavorite(cmd: PaletteCommand): boolean {
+    return cmd.category !== 'Freigabe' && cmd.category !== 'Suche';
+  }
+
+  isFavorite(cmd: PaletteCommand): boolean {
+    return Boolean(this.findFavoriteForCommand(cmd));
+  }
+
+  async toggleFavorite(event: MouseEvent, cmd: PaletteCommand): Promise<void> {
+    event.stopPropagation();
+    event.preventDefault();
+    if (!this.canFavorite(cmd) || this.togglingFavoriteId()) return;
+
+    const existing = this.findFavoriteForCommand(cmd);
+    this.togglingFavoriteId.set(cmd.id);
+    try {
+      if (existing) {
+        await this.api.removeFavorite(existing.id);
+        this.favorites.update((list) => list.filter((f) => f.id !== existing.id));
+        this.toast.show(`Aus Favoriten entfernt: ${cmd.label}`);
+      } else {
+        const res = await this.api.addFavorite({
+          kind: this.favoriteKindForCommand(cmd),
+          refId: cmd.id,
+          label: cmd.label,
+          subtitle: cmd.subtitle,
+          icon: cmd.icon,
+          workspaceId: this.state.selectedWorkspaceIdResolved() || undefined,
+        });
+        if (res?.favorite) {
+          this.favorites.update((list) => [
+            res.favorite,
+            ...list.filter((f) => f.id !== res.favorite.id),
+          ]);
+        }
+        this.toast.success(`Als Favorit gespeichert: ${cmd.label}`);
+      }
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, 'Favorit konnte nicht aktualisiert werden.'));
+    } finally {
+      this.togglingFavoriteId.set('');
+    }
+  }
+
+  private findFavoriteForCommand(cmd: PaletteCommand): UserFavorite | undefined {
+    return this.favorites().find(
+      (f) => f.refId === cmd.id || `fav-${f.id}` === cmd.id,
+    );
+  }
+
+  private favoriteKindForCommand(cmd: PaletteCommand): UserFavorite['kind'] {
+    if (cmd.id.startsWith('ws-')) return 'workspace';
+    if (cmd.id.startsWith('audit-')) return 'agent';
+    return 'route';
+  }
+
+  private async loadFavorites(): Promise<void> {
+    const seq = ++this.favoritesLoadSeq;
+    try {
+      const res = await this.api.listFavorites();
+      if (seq !== this.favoritesLoadSeq) return;
+      this.favorites.set(Array.isArray(res?.favorites) ? res.favorites : []);
+    } catch {
+      if (seq !== this.favoritesLoadSeq) return;
+      // keep existing favorites on transient failure
+    }
   }
 
   private scheduleLiveSearch(rawQuery: string): void {

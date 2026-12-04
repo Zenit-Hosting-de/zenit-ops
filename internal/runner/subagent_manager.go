@@ -18,14 +18,14 @@ import (
 )
 
 const (
-	defaultMaxParallelSubagents  = 8
-	maxAllowedParallelSubagents  = 20
+	defaultMaxParallelSubagents  = 12
+	maxAllowedParallelSubagents  = 32
 	maxTrackedSubagentRuns       = 100
-	maxRetainedSubagentWorktrees = 8
+	maxRetainedSubagentWorktrees = 12
 	staleSubagentWorktreeMaxAge  = 24 * time.Hour
 )
 
-// SetMaxParallelSubagents updates the per-workspace concurrent subagent limit (clamped to 1..20).
+// SetMaxParallelSubagents updates the per-workspace concurrent subagent limit (clamped to 1..32).
 func (r *Runner) SetMaxParallelSubagents(limit int) {
 	if limit < 1 {
 		limit = 1

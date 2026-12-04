@@ -363,10 +363,16 @@ func (e *Engine) StartRun(ws config.Workspace, req StartRequest) (*PipelineRun, 
 		MaxCostUSD:     req.MaxCostUSD,
 		TimeoutSec:     req.TimeoutSec,
 		ActiveLayers:   []string{},
-		HopCount:       0,
-		MaxHops:        maxHops,
-		AutoRetry:      req.AutoRetry,
-		CreatedAt:      now,
+		HopCount:            0,
+		MaxHops:             maxHops,
+		AutoRetry:           req.AutoRetry,
+		AutoCreatePRs:         req.AutoCreatePRs,
+		AutoPRDraft:           req.AutoPRDraft,
+		AutoMergeToDevelop:    req.AutoMergeToDevelop,
+		AutoMergeTargetBranch: strings.TrimSpace(req.AutoMergeTargetBranch),
+		ProtectedBranches:     cleanBranchPatterns(req.ProtectedBranches),
+		MaxVerifierFixLoops:   req.MaxVerifierFixLoops,
+		CreatedAt:           now,
 		UpdatedAt:      now,
 		LayerOrder:     order,
 		Layers:         execMap,
@@ -417,16 +423,22 @@ func (e *Engine) CloneRun(ws config.Workspace, sourceRunID string, overrides Sta
 	src := rt.run
 	useWT := src.UseWorktrees
 	req := StartRequest{
-		StartLayer:     src.StartLayer,
-		Ticket:         src.Ticket,
-		AutoRetry:      src.AutoRetry,
-		UseWorktrees:   &useWT,
-		AutoPlan:       src.AutoPlan,
-		EnableVerifier: src.EnableVerifier,
-		VerifierAgent:  src.VerifierAgent,
-		StrictOutcome:  src.StrictOutcome,
-		MaxCostUSD:     src.MaxCostUSD,
-		TimeoutSec:     src.TimeoutSec,
+		StartLayer:          src.StartLayer,
+		Ticket:              src.Ticket,
+		AutoRetry:           src.AutoRetry,
+		UseWorktrees:        &useWT,
+		AutoPlan:            src.AutoPlan,
+		EnableVerifier:      src.EnableVerifier,
+		VerifierAgent:       src.VerifierAgent,
+		StrictOutcome:       src.StrictOutcome,
+		MaxCostUSD:          src.MaxCostUSD,
+		TimeoutSec:          src.TimeoutSec,
+		AutoCreatePRs:         src.AutoCreatePRs,
+		AutoPRDraft:           src.AutoPRDraft,
+		AutoMergeToDevelop:    src.AutoMergeToDevelop,
+		AutoMergeTargetBranch: src.AutoMergeTargetBranch,
+		ProtectedBranches:     append([]string(nil), src.ProtectedBranches...),
+		MaxVerifierFixLoops:   src.MaxVerifierFixLoops,
 	}
 	e.mu.RUnlock()
 
@@ -460,6 +472,24 @@ func (e *Engine) CloneRun(ws config.Workspace, sourceRunID string, overrides Sta
 	if overrides.TimeoutSec != 0 {
 		req.TimeoutSec = overrides.TimeoutSec
 	}
+	if overrides.AutoCreatePRs {
+		req.AutoCreatePRs = true
+	}
+	if overrides.AutoPRDraft {
+		req.AutoPRDraft = true
+	}
+	if overrides.AutoMergeToDevelop {
+		req.AutoMergeToDevelop = true
+	}
+	if trimmed := strings.TrimSpace(overrides.AutoMergeTargetBranch); trimmed != "" {
+		req.AutoMergeTargetBranch = trimmed
+	}
+	if len(overrides.ProtectedBranches) > 0 {
+		req.ProtectedBranches = cleanBranchPatterns(overrides.ProtectedBranches)
+	}
+	if overrides.MaxVerifierFixLoops > 0 {
+		req.MaxVerifierFixLoops = overrides.MaxVerifierFixLoops
+	}
 
 	if len(ws.Layers) == 0 && e.store != nil {
 		if latestWS, exists := e.store.GetWorkspace(ws.ID); exists {
@@ -467,6 +497,314 @@ func (e *Engine) CloneRun(ws config.Workspace, sourceRunID string, overrides Sta
 		}
 	}
 	return e.StartRun(ws, req)
+}
+
+// ResumeRun recovers a FAILED, ABORTED, or BLOCKED multi-repo pipeline run from its last
+// completed checkpoint. All DONE and SKIPPED layers remain intact (preserving their worktrees,
+// summaries, PR URLs, and artifacts). Non-completed layers are reset to IDLE and the frontier
+// layers whose dependencies are satisfied are launched immediately.
+// CanResumeBudgetBlocked returns true when runID is currently BLOCKED due to a
+// provider budget limit AND that provider's budget now allows running again.
+func (e *Engine) CanResumeBudgetBlocked(runID string) bool {
+	runID = strings.TrimSpace(runID)
+	if runID == "" || e.guardian == nil {
+		return false
+	}
+	e.mu.RLock()
+	rt, ok := e.runs[runID]
+	if !ok || rt == nil || rt.run == nil || rt.run.Status != RunBlocked {
+		e.mu.RUnlock()
+		return false
+	}
+	reason := strings.ToLower(strings.TrimSpace(rt.run.BlockedReason))
+	if !strings.Contains(reason, "budget") {
+		e.mu.RUnlock()
+		return false
+	}
+	providerID := ""
+	if rt.run.BlockedLayer != "" {
+		if ls, exists := rt.run.Layers[rt.run.BlockedLayer]; exists && ls != nil {
+			providerID = strings.TrimSpace(ls.Provider)
+		}
+	}
+	if providerID == "" {
+		for _, ls := range rt.run.Layers {
+			if ls != nil && ls.Status == StateBlocked && strings.TrimSpace(ls.Provider) != "" {
+				providerID = strings.TrimSpace(ls.Provider)
+				break
+			}
+		}
+	}
+	e.mu.RUnlock()
+	if providerID == "" {
+		return false
+	}
+	allowed, _ := e.guardian.AllowRun(providerID)
+	return allowed
+}
+
+func (e *Engine) ResumeRun(ws config.Workspace, runID string) (*PipelineRun, error) {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return nil, errors.New("pipeline run id is required")
+	}
+
+	e.mu.Lock()
+	rt, ok := e.runs[runID]
+	if !ok || rt == nil || rt.run == nil || rt.run.WorkspaceID != ws.ID {
+		e.mu.Unlock()
+		return nil, errors.New("pipeline run not found")
+	}
+
+	switch rt.run.Status {
+	case RunFailed, RunAborted, RunBlocked:
+		// Resumable states.
+	case RunRunning:
+		e.mu.Unlock()
+		return nil, errors.New("pipeline run is already running")
+	case RunDone:
+		e.mu.Unlock()
+		return nil, errors.New("pipeline run is already completed")
+	default:
+		e.mu.Unlock()
+		return nil, fmt.Errorf("pipeline run cannot be resumed from status %s", rt.run.Status)
+	}
+
+	// Refresh workspace & layer configs if available.
+	if len(ws.Layers) > 0 {
+		rt.workspace = ws
+		if rt.layerConfigs == nil {
+			rt.layerConfigs = make(map[string]config.LayerConfig, len(ws.Layers))
+		}
+		for _, l := range ws.Layers {
+			rt.layerConfigs[l.ID] = l
+		}
+	} else if e.store != nil {
+		if latestWS, wsOK := e.store.GetWorkspace(ws.ID); wsOK {
+			rt.workspace = latestWS
+			if rt.layerConfigs == nil {
+				rt.layerConfigs = make(map[string]config.LayerConfig, len(latestWS.Layers))
+			}
+			for _, l := range latestWS.Layers {
+				rt.layerConfigs[l.ID] = l
+			}
+		}
+	}
+
+	if rt.expectedParents == nil && len(rt.layerConfigs) > 0 {
+		rt.expectedParents = computeReachableExpectedParents(rt.layerConfigs, rt.run.StartLayer, rt.run.Plan)
+	}
+	if rt.completedParents == nil {
+		rt.completedParents = make(map[string]map[string]bool)
+	}
+
+	// Keep DONE and SKIPPED layers intact; reset all other non-idle layers to IDLE.
+	wasInterrupted := make(map[string]bool)
+	anyDone := false
+	for _, id := range rt.run.LayerOrder {
+		le := rt.run.Layers[id]
+		if le == nil {
+			continue
+		}
+		switch le.Status {
+		case StateDone:
+			anyDone = true
+		case StateSkipped:
+			// Preserve skipped layers intact.
+		case StateIdle:
+			// Already idle.
+		default:
+			if le.Status == StateFailed || le.Status == StateFailedHook || le.Status == "HOOK_FAILED" ||
+				le.Status == StateAborted || le.Status == StateBlocked || le.Status == StateNeedsReview ||
+				le.Status == StateRunning || le.Status == StateQueued || le.Status == StatePlanning ||
+				le.Status == StateHookRunning || le.Status == StateWaitingUpstream {
+				wasInterrupted[id] = true
+			}
+			le.Status = StateIdle
+			le.LastError = ""
+			le.HookStatus = ""
+			le.CurrentPhase = ""
+			le.FinishedAt = time.Time{}
+		}
+	}
+
+	// Synchronize completedParents from preserved DONE/SKIPPED layers so Fan-In barriers stay consistent.
+	for _, childID := range rt.run.LayerOrder {
+		parents := rt.expectedParents[childID]
+		for _, p := range parents {
+			if ple := rt.run.Layers[p]; ple != nil && (ple.Status == StateDone || ple.Status == StateSkipped) {
+				if rt.completedParents[childID] == nil {
+					rt.completedParents[childID] = make(map[string]bool)
+				}
+				rt.completedParents[childID][p] = true
+			}
+		}
+	}
+
+	// Helper: checks whether all DependsOn and expectedParents of layerID are DONE or SKIPPED.
+	depsSatisfied := func(layerID string) bool {
+		le := rt.run.Layers[layerID]
+		if le != nil {
+			for _, dep := range le.DependsOn {
+				dep = strings.TrimSpace(dep)
+				if dep == "" || dep == layerID {
+					continue
+				}
+				if depLE, exists := rt.run.Layers[dep]; exists && depLE != nil {
+					if depLE.Status != StateDone && depLE.Status != StateSkipped {
+						return false
+					}
+				}
+			}
+		}
+		if cfg, exists := rt.layerConfigs[layerID]; exists {
+			for _, dep := range cfg.DependsOn {
+				dep = strings.TrimSpace(dep)
+				if dep == "" || dep == layerID {
+					continue
+				}
+				if depLE, ok := rt.run.Layers[dep]; ok && depLE != nil {
+					if depLE.Status != StateDone && depLE.Status != StateSkipped {
+						return false
+					}
+				}
+			}
+		}
+		for _, parent := range rt.expectedParents[layerID] {
+			if pLE, exists := rt.run.Layers[parent]; exists && pLE != nil {
+				if pLE.Status != StateDone && pLE.Status != StateSkipped {
+					return false
+				}
+			}
+		}
+		return true
+	}
+
+	// Determine frontier layers to launch.
+	frontier := make([]string, 0)
+	inFrontier := make(map[string]bool)
+	addFrontier := func(id string) {
+		if id == "" || inFrontier[id] {
+			return
+		}
+		le := rt.run.Layers[id]
+		if le == nil || le.Status != StateIdle {
+			return
+		}
+		inFrontier[id] = true
+		frontier = append(frontier, id)
+	}
+
+	if !anyDone {
+		if startLE := rt.run.Layers[rt.run.StartLayer]; startLE != nil && startLE.Status == StateIdle {
+			addFrontier(rt.run.StartLayer)
+		}
+	} else {
+		// 1. Layers triggered by DONE layers or whose explicit DependsOn are all satisfied.
+		triggeredByDone := make(map[string]bool)
+		for _, id := range rt.run.LayerOrder {
+			le := rt.run.Layers[id]
+			if le == nil || le.Status != StateDone {
+				continue
+			}
+			if cfg, exists := rt.layerConfigs[id]; exists {
+				for _, trig := range cfg.Triggers {
+					triggeredByDone[trig] = true
+				}
+			}
+		}
+
+		for _, id := range rt.run.LayerOrder {
+			le := rt.run.Layers[id]
+			if le == nil || le.Status != StateIdle {
+				continue
+			}
+			hasExplicitDeps := len(le.DependsOn) > 0 || len(rt.expectedParents[id]) > 0
+			if (wasInterrupted[id] || triggeredByDone[id] || hasExplicitDeps) && depsSatisfied(id) {
+				addFrontier(id)
+			}
+		}
+	}
+
+	// Fallback: if no frontier was identified, launch any IDLE layer with satisfied dependencies,
+	// or StartLayer if it is IDLE.
+	if len(frontier) == 0 {
+		for _, id := range rt.run.LayerOrder {
+			if le := rt.run.Layers[id]; le != nil && le.Status == StateIdle && depsSatisfied(id) {
+				addFrontier(id)
+			}
+		}
+	}
+	if len(frontier) == 0 {
+		if startLE := rt.run.Layers[rt.run.StartLayer]; startLE != nil && startLE.Status == StateIdle {
+			addFrontier(rt.run.StartLayer)
+		}
+	}
+	if len(frontier) == 0 {
+		e.mu.Unlock()
+		return nil, errors.New("no resumable frontier layers found in pipeline run")
+	}
+
+	if rt.ctx == nil || rt.ctx.Err() != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		rt.ctx = ctx
+		rt.cancel = cancel
+	}
+
+	rt.run.Status = RunRunning
+	rt.run.FinishedAt = time.Time{}
+	rt.run.AbortReason = ""
+	rt.run.BlockedLayer = ""
+	rt.run.BlockedReason = ""
+	rt.run.BlockedLayers = nil
+	rt.run.PendingApproval = nil
+	rt.run.PendingApprovals = nil
+
+	type launchMeta struct {
+		layerID string
+		prov    string
+		msg     string
+	}
+	launches := make([]launchMeta, 0, len(frontier))
+	for _, id := range frontier {
+		le := rt.run.Layers[id]
+		rt.activeCount++
+		msg := fmt.Sprintf("Pipeline-Resume: Starte Frontier-Ebene %s (abgeschlossene Ebenen bleiben erhalten)", le.LayerName)
+		e.transitionLocked(rt, id, StateQueued, msg)
+		launches = append(launches, launchMeta{
+			layerID: id,
+			prov:    le.Provider,
+			msg:     msg,
+		})
+	}
+
+	refreshActiveLayersLocked(rt)
+	refreshRunDerivedFieldsLocked(rt)
+	e.persistRunLocked(rt)
+	snap := cloneRun(rt.run)
+	e.mu.Unlock()
+
+	if e.bus != nil {
+		e.bus.Publish(bus.Event{
+			WorkspaceID: ws.ID,
+			Provider:    "pipeline",
+			AgentName:   "pipeline",
+			RunID:       runID,
+			Type:        bus.EventHandoff,
+			Message:     fmt.Sprintf("Pipeline %s fortgesetzt (Resume) — Frontier-Ebenen: %s", runID, strings.Join(frontier, ", ")),
+			Data: map[string]any{
+				"pipelineRunId":  runID,
+				"frontierLayers": frontier,
+				"pipelineRun":    snap,
+			},
+		})
+	}
+
+	for _, lm := range launches {
+		e.emitPipelineEvent(ws.ID, lm.layerID, lm.prov, StateQueued, lm.msg, snap)
+		go e.runLayer(rt, lm.layerID)
+	}
+	return snap, nil
 }
 
 // DeleteRun removes a non-running pipeline run from memory, persisted history, and its blackboard artifact directory.
@@ -1522,11 +1860,14 @@ func (e *Engine) onWorkerExit(rt *runRuntime, layerID string) {
 
 	e.mu.Lock()
 	var finalSnap *PipelineRun
+	var fixTargets []string
+	var fixSnap *PipelineRun
+	var fixIter, fixMaxLoops int
+	var fixFindings string
 	runID := rt.run.ID
 	if rt.run.Status == RunRunning && rt.activeCount == 0 && rt.ctx.Err() == nil {
 		rt.run.Synthesis = synthesis
 		if changesRequested {
-			finalLayerState = StateNeedsReview
 			reason := strings.TrimSpace(synthesis.VerifierOutput)
 			if reason == "" {
 				reason = strings.TrimSpace(synthesis.Summary)
@@ -1534,25 +1875,71 @@ func (e *Engine) onWorkerExit(rt *runRuntime, layerID string) {
 			if reason == "" {
 				reason = "Verifier meldet VERDICT: CHANGES_REQUESTED"
 			}
-			if _, exists := rt.run.Layers[reviewLayerID]; !exists {
-				if len(synthesis.CompletedLayers) > 0 {
-					reviewLayerID = synthesis.CompletedLayers[len(synthesis.CompletedLayers)-1]
-				} else {
-					reviewLayerID = rt.run.StartLayer
+
+			maxLoops := effectiveMaxVerifierFixLoops(rt.run.AutoRetry, rt.run.MaxVerifierFixLoops)
+			withinBudget := rt.run.MaxCostUSD <= 0 || rt.runCostUSD < rt.run.MaxCostUSD
+			if rt.run.AutoRetry && maxLoops > 0 && rt.run.VerifierFixCount < maxLoops && withinBudget {
+				for _, id := range rt.run.LayerOrder {
+					le := rt.run.Layers[id]
+					if le == nil || le.Status != StateDone {
+						continue
+					}
+					if isReadOnlyOrchestrator(le.Role, le.Access) {
+						continue
+					}
+					if cfg, ok := rt.layerConfigs[id]; ok && isOrchestratorRole(cfg.Role) {
+						continue
+					}
+					fixTargets = append(fixTargets, id)
 				}
 			}
-			if le := rt.run.Layers[reviewLayerID]; le != nil {
-				le.LastError = reason
-				le.CurrentPhase = "verifier"
+
+			if len(fixTargets) > 0 {
+				rt.run.VerifierFixCount++
+				fixIter = rt.run.VerifierFixCount
+				fixMaxLoops = maxLoops
+				fixFindings = reason
+				retryLog := fmt.Sprintf("[Verifier-Fix-Loop %d/%d — VERDICT: CHANGES_REQUESTED]\n%s", fixIter, fixMaxLoops, reason)
+				for _, tid := range fixTargets {
+					le := rt.run.Layers[tid]
+					le.RetryCount++
+					le.LastError = reason
+					le.CurrentPhase = "verifier-fix"
+					le.LayerOnly = true
+					prevCtx := rt.pendingContext[tid]
+					prevCtx.RetryErrorLog = retryLog
+					prevCtx.PriorErrorReason = fmt.Sprintf("Verifier fordert Änderungen an (Fix-Loop %d/%d)", fixIter, fixMaxLoops)
+					rt.pendingContext[tid] = prevCtx
+					rt.activeCount++
+					e.transitionLocked(rt, tid, StateQueued, fmt.Sprintf("Autonomer Verifier-Fix-Loop (%d/%d): behebe Verifier-Befunde auf %s", fixIter, fixMaxLoops, le.LayerName))
+				}
+				refreshActiveLayersLocked(rt)
+				refreshRunDerivedFieldsLocked(rt)
+				e.persistRunLocked(rt)
+				fixSnap = cloneRun(rt.run)
+			} else {
+				finalLayerState = StateNeedsReview
+				if _, exists := rt.run.Layers[reviewLayerID]; !exists {
+					if len(synthesis.CompletedLayers) > 0 {
+						reviewLayerID = synthesis.CompletedLayers[len(synthesis.CompletedLayers)-1]
+					} else {
+						reviewLayerID = rt.run.StartLayer
+					}
+				}
+				if le := rt.run.Layers[reviewLayerID]; le != nil {
+					le.LastError = reason
+					le.CurrentPhase = "verifier"
+				}
+				rt.run.Status = RunBlocked
+				if rt.run.BlockedLayers == nil {
+					rt.run.BlockedLayers = make(map[string]string)
+				}
+				rt.run.BlockedLayers[reviewLayerID] = reason
+				rt.run.BlockedLayer = reviewLayerID
+				rt.run.BlockedReason = reason
+				e.transitionLocked(rt, reviewLayerID, StateNeedsReview, fmt.Sprintf("Verifier fordert Änderungen an: %s", truncateRunes(reason, 400, "…")))
+				finalSnap = cloneRun(rt.run)
 			}
-			rt.run.Status = RunBlocked
-			if rt.run.BlockedLayers == nil {
-				rt.run.BlockedLayers = make(map[string]string)
-			}
-			rt.run.BlockedLayers[reviewLayerID] = reason
-			rt.run.BlockedLayer = reviewLayerID
-			rt.run.BlockedReason = reason
-			e.transitionLocked(rt, reviewLayerID, StateNeedsReview, fmt.Sprintf("Verifier fordert Änderungen an: %s", truncateRunes(reason, 400, "…")))
 		} else {
 			if le := rt.run.Layers[layerID]; le != nil && le.Status == StateDone {
 				le.CurrentPhase = "done"
@@ -1561,10 +1948,37 @@ func (e *Engine) onWorkerExit(rt *runRuntime, layerID string) {
 			rt.run.FinishedAt = time.Now().UTC()
 			refreshRunDerivedFieldsLocked(rt)
 			e.persistRunLocked(rt)
+			finalSnap = cloneRun(rt.run)
 		}
-		finalSnap = cloneRun(rt.run)
 	}
 	e.mu.Unlock()
+
+	if len(fixTargets) > 0 {
+		fixMsg := fmt.Sprintf("Autonomer Verifier→Builder Fix-Loop (%d/%d) gestartet für Ebenen: %s", fixIter, fixMaxLoops, strings.Join(fixTargets, ", "))
+		e.emitPipelineEvent(wsID, fixTargets[0], "pipeline", StateQueued, fixMsg, fixSnap)
+		e.bus.Publish(bus.Event{
+			WorkspaceID: wsID,
+			Provider:    "pipeline",
+			AgentName:   "master",
+			RunID:       runID,
+			SpanID:      fmt.Sprintf("span-verifier-fix-%s-%d", runID, fixIter),
+			Subagent:    "master",
+			Type:        bus.EventHandoff,
+			Message:     fixMsg,
+			Data: map[string]any{
+				"pipelineRun":         fixSnap,
+				"synthesis":           synthesis,
+				"verifierFixCount":    fixIter,
+				"maxVerifierFixLoops": fixMaxLoops,
+				"targetLayers":        fixTargets,
+				"findings":            truncateRunes(fixFindings, 1200, "…"),
+			},
+		})
+		for _, tid := range fixTargets {
+			go e.runLayer(rt, tid)
+		}
+		return
+	}
 
 	if finalSnap == nil {
 		return
@@ -1592,6 +2006,134 @@ func (e *Engine) onWorkerExit(rt *runRuntime, layerID string) {
 		})
 	}
 	e.notifyRunLifecycle(finalSnap)
+
+	if !changesRequested && finalSnap.Status == RunDone {
+		if finalSnap.AutoCreatePRs && finalSnap.AutoMergeToDevelop && finalSnap.UseWorktrees {
+			go func() {
+				e.autoCreateLinkedPRs(wsID, runID, finalSnap.AutoPRDraft)
+				e.autoMergeRunToDevelop(wsID, runID)
+			}()
+		} else if finalSnap.AutoCreatePRs {
+			go e.autoCreateLinkedPRs(wsID, runID, finalSnap.AutoPRDraft)
+		} else if finalSnap.AutoMergeToDevelop && finalSnap.UseWorktrees {
+			go e.autoMergeRunToDevelop(wsID, runID)
+		}
+	}
+}
+
+func effectiveMaxVerifierFixLoops(autoRetry bool, configured int) int {
+	if !autoRetry {
+		return 0
+	}
+	if configured <= 0 {
+		return 1
+	}
+	if configured > 3 {
+		return 3
+	}
+	return configured
+}
+
+func (e *Engine) autoCreateLinkedPRs(workspaceID, runID string, draft bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	review, err := e.ReviewRunWithOptions(ctx, workspaceID, runID, true, "")
+	if err != nil {
+		e.recordAutoPRError(workspaceID, runID, fmt.Sprintf("Auto-PR Review fehlgeschlagen: %v", err), nil)
+		return
+	}
+	if review == nil || review.ChangedRepos == 0 {
+		return
+	}
+
+	res, err := e.CreateLinkedPRs(ctx, workspaceID, runID, CreatePRsRequest{
+		Draft: draft,
+	})
+	var errMsgs []string
+	if err != nil {
+		errMsgs = append(errMsgs, err.Error())
+	}
+	createdCount := 0
+	if res != nil {
+		for _, item := range res.Results {
+			if strings.TrimSpace(item.URL) != "" {
+				createdCount++
+			}
+			if strings.TrimSpace(item.Error) != "" {
+				errMsgs = append(errMsgs, fmt.Sprintf("%s: %s", item.LayerID, item.Error))
+			}
+		}
+	}
+	if len(errMsgs) > 0 {
+		e.recordAutoPRError(workspaceID, runID, strings.Join(errMsgs, "; "), res)
+		return
+	}
+	if createdCount == 0 {
+		return
+	}
+
+	e.mu.Lock()
+	var snap *PipelineRun
+	if rt, ok := e.runs[runID]; ok && rt != nil && rt.run != nil {
+		rt.run.AutoPRError = ""
+		e.persistRunLocked(rt)
+		snap = cloneRun(rt.run)
+	}
+	e.mu.Unlock()
+
+	if snap != nil {
+		e.bus.Publish(bus.Event{
+			WorkspaceID: workspaceID,
+			Provider:    "pipeline",
+			AgentName:   "master",
+			RunID:       runID,
+			Type:        bus.EventHandoff,
+			Message:     fmt.Sprintf("Auto-PR abgeschlossen: %d verknüpfte(r) Pull Request(s) erstellt", createdCount),
+			Data: map[string]any{
+				"autoCreatePRs": true,
+				"pipelineRun":   snap,
+				"prResults":     res.Results,
+			},
+		})
+	}
+}
+
+func (e *Engine) recordAutoPRError(workspaceID, runID, errMsg string, res *LinkedPRsResult) {
+	e.mu.Lock()
+	var snap *PipelineRun
+	if rt, ok := e.runs[runID]; ok && rt != nil && rt.run != nil {
+		rt.run.AutoPRError = errMsg
+		rt.run.History = append(rt.run.History, TransitionRecord{
+			Timestamp: time.Now().UTC(),
+			LayerID:   rt.run.StartLayer,
+			State:     StateDone,
+			Message:   "Auto-PR Fehler: " + errMsg,
+		})
+		e.persistRunLocked(rt)
+		snap = cloneRun(rt.run)
+	}
+	e.mu.Unlock()
+
+	data := map[string]any{
+		"autoCreatePRs": true,
+		"error":         errMsg,
+	}
+	if snap != nil {
+		data["pipelineRun"] = snap
+	}
+	if res != nil {
+		data["prResults"] = res.Results
+	}
+	e.bus.Publish(bus.Event{
+		WorkspaceID: workspaceID,
+		Provider:    "pipeline",
+		AgentName:   "master",
+		RunID:       runID,
+		Type:        bus.EventError,
+		Message:     fmt.Sprintf("Auto-PR Fehler für Pipeline %s: %s", runID, errMsg),
+		Data:        data,
+	})
 }
 
 func (e *Engine) runLayer(rt *runRuntime, layerID string) {
@@ -1963,6 +2505,8 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 	var outputBuf strings.Builder
 	var errorOutBuf strings.Builder
 	recordedExactUsage := false
+	var livePartialIn, livePartialOut, livePartialCache, livePartialTotal int64
+	var livePartialCost float64
 	usageMeta := telemetry.UsageMeta{
 		Model:       resolvedModel,
 		Purpose:     "pipeline",
@@ -1984,6 +2528,8 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 
 	var costLimitHit bool
 	var costAtLimit float64
+	layerMaxTokens := layerCfg.MaxTokens
+	tokenBudgetWarned := false
 
 	e.mu.Lock()
 	le.CurrentPhase = "agent"
@@ -2016,15 +2562,48 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 		}
 
 		var usageRec *telemetry.UsageRecord
+		usageIsAggregate := false
+		usageIsLivePreview := false
 		if line.Usage != nil {
 			rec := e.tracker.RecordFromHintWithMeta(wsID, providerID, line.Usage, usageMeta)
-			recordedExactUsage = true
-			usageRec = &rec
-		} else if parsedRec, ok := telemetry.ParseUsageLine(wsID, providerID, line.Raw); ok {
-			telemetry.ApplyMeta(parsedRec, usageMeta)
-			rec := e.tracker.Record(*parsedRec)
-			recordedExactUsage = true
-			usageRec = &rec
+			if rec.TotalTokens > 0 || rec.CostUSD > 0 {
+				recordedExactUsage = true
+				usageRec = &rec
+				usageIsAggregate = line.Usage.IsAggregate
+			}
+		} else if liveMap, ok := line.Data["liveUsage"].(map[string]any); ok && len(liveMap) > 0 {
+			// Cumulative per-step live preview from AntigravityAdapter.Run (never persisted to Tracker
+			// so the terminal IsAggregate event remains the single source of billing truth).
+			inTok := int64FromMap(liveMap, "inputTokens")
+			outTok := int64FromMap(liveMap, "outputTokens")
+			cacheRead := int64FromMap(liveMap, "cacheReadTokens")
+			cacheWrite := int64FromMap(liveMap, "cacheWriteTokens")
+			totTok := int64FromMap(liveMap, "totalTokens")
+			costUSD := float64FromMap(liveMap, "costUsd")
+			if totTok == 0 && (inTok > 0 || outTok > 0 || cacheRead > 0 || cacheWrite > 0) {
+				totTok = inTok + outTok + cacheRead + cacheWrite
+			}
+			if totTok > 0 || costUSD > 0 {
+				preview := telemetry.UsageRecord{
+					InputTokens:      inTok,
+					OutputTokens:     outTok,
+					CacheReadTokens:  cacheRead,
+					CacheWriteTokens: cacheWrite,
+					TotalTokens:      totTok,
+					CostUSD:          costUSD,
+				}
+				usageRec = &preview
+				usageIsLivePreview = true
+			}
+		} else if !isDeferredStepLine(line) {
+			if parsedRec, ok := telemetry.ParseUsageLine(wsID, providerID, line.Raw); ok {
+				telemetry.ApplyMeta(parsedRec, usageMeta)
+				rec := e.tracker.Record(*parsedRec)
+				if rec.TotalTokens > 0 || rec.CostUSD > 0 {
+					recordedExactUsage = true
+					usageRec = &rec
+				}
+			}
 		}
 
 		nowLine := time.Now().UTC()
@@ -2035,13 +2614,51 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 		activityLabel = truncateRunes(activityLabel, 160, "…")
 
 		var triggerCostCancel bool
+		var emitTokenWarn bool
+		var usedTokensAtWarn int64
+		var hasLiveUsage bool
+		var liveRunCost, liveLayerCost float64
+		var liveLayerTokens, liveRunTokens int64
 		e.mu.Lock()
 		if usageRec != nil {
+			if (usageIsAggregate || usageIsLivePreview) && (livePartialTotal > 0 || livePartialCost > 0) {
+				subtractLayerUsageLocked(rt, le, livePartialIn, livePartialOut, livePartialCache, livePartialTotal, livePartialCost)
+				livePartialIn, livePartialOut, livePartialCache, livePartialTotal = 0, 0, 0, 0
+				livePartialCost = 0
+			}
 			accumulateLayerUsageLocked(rt, le, *usageRec)
+			if !usageIsAggregate {
+				cacheTok := usageRec.CacheReadTokens + usageRec.CacheWriteTokens
+				totTok := usageRec.TotalTokens
+				if totTok == 0 && (usageRec.InputTokens > 0 || usageRec.OutputTokens > 0 || cacheTok > 0) {
+					totTok = usageRec.InputTokens + usageRec.OutputTokens + cacheTok
+				}
+				livePartialIn += usageRec.InputTokens
+				livePartialOut += usageRec.OutputTokens
+				livePartialCache += cacheTok
+				livePartialTotal += totTok
+				livePartialCost += usageRec.CostUSD
+			}
+			hasLiveUsage = true
+			liveRunCost = rt.runCostUSD
+			liveLayerCost = le.CostUSD
+			liveLayerTokens = le.TotalTokens
+			liveRunTokens = rt.run.TotalTokens
 			if maxCostUSD > 0 && rt.runCostUSD >= maxCostUSD && !costLimitHit {
 				costLimitHit = true
 				costAtLimit = rt.runCostUSD
 				triggerCostCancel = true
+			}
+			if layerMaxTokens > 0 && le.TotalTokens > layerMaxTokens && !tokenBudgetWarned {
+				tokenBudgetWarned = true
+				emitTokenWarn = true
+				usedTokensAtWarn = le.TotalTokens
+				rt.run.History = append(rt.run.History, TransitionRecord{
+					Timestamp: nowLine,
+					LayerID:   layerID,
+					State:     StateRunning,
+					Message:   fmt.Sprintf("Token-Budget überschritten (%d / %d Tokens)", usedTokensAtWarn, layerMaxTokens),
+				})
 			}
 		}
 		le.LastActivityAt = nowLine
@@ -2055,6 +2672,26 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 		appendLayerOutputTailLocked(rt, layerID, line.Message)
 		e.mu.Unlock()
 
+		if emitTokenWarn {
+			e.bus.Publish(bus.Event{
+				WorkspaceID: wsID,
+				Provider:    providerID,
+				AgentName:   "pipeline:" + layerID,
+				RunID:       runID,
+				SpanID:      spanID,
+				Subagent:    subagentName,
+				Type:        bus.EventError,
+				Message:     fmt.Sprintf("Token-Budget-Warnung auf Ebene %s: %d / %d Tokens überschritten", layerCfg.Name, usedTokensAtWarn, layerMaxTokens),
+				Data: map[string]any{
+					"pipelineRunId": runID,
+					"layerId":       layerID,
+					"warning":       "token_budget_exceeded",
+					"usedTokens":    usedTokensAtWarn,
+					"maxTokens":     layerMaxTokens,
+				},
+			})
+		}
+
 		if triggerCostCancel {
 			layerRunCancel()
 		}
@@ -2062,6 +2699,12 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 		evData := map[string]any{"pipelineRunId": runID, "layerId": layerID}
 		if line.ToolName != "" {
 			evData["toolName"] = line.ToolName
+		}
+		if hasLiveUsage {
+			evData["runCostUsd"] = liveRunCost
+			evData["layerCostUsd"] = liveLayerCost
+			evData["layerTokens"] = liveLayerTokens
+			evData["totalTokens"] = liveRunTokens
 		}
 		e.bus.Publish(bus.Event{
 			WorkspaceID: wsID,
@@ -2080,13 +2723,45 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 	if !recordedExactUsage && (len(prompt) > 0 || outputBuf.Len() > 0) {
 		fallback := telemetry.EstimateFallbackWithMeta(wsID, providerID, prompt, outputBuf.String(), usageMeta)
 		rec := e.tracker.Record(fallback)
+		var emitTokenWarn bool
+		var usedTokensAtWarn int64
 		e.mu.Lock()
 		accumulateLayerUsageLocked(rt, le, rec)
 		if maxCostUSD > 0 && rt.runCostUSD >= maxCostUSD && !costLimitHit {
 			costLimitHit = true
 			costAtLimit = rt.runCostUSD
 		}
+		if layerMaxTokens > 0 && le.TotalTokens > layerMaxTokens && !tokenBudgetWarned {
+			tokenBudgetWarned = true
+			emitTokenWarn = true
+			usedTokensAtWarn = le.TotalTokens
+			rt.run.History = append(rt.run.History, TransitionRecord{
+				Timestamp: time.Now().UTC(),
+				LayerID:   layerID,
+				State:     StateRunning,
+				Message:   fmt.Sprintf("Token-Budget überschritten (%d / %d Tokens)", usedTokensAtWarn, layerMaxTokens),
+			})
+		}
 		e.mu.Unlock()
+		if emitTokenWarn {
+			e.bus.Publish(bus.Event{
+				WorkspaceID: wsID,
+				Provider:    providerID,
+				AgentName:   "pipeline:" + layerID,
+				RunID:       runID,
+				SpanID:      spanID,
+				Subagent:    subagentName,
+				Type:        bus.EventError,
+				Message:     fmt.Sprintf("Token-Budget-Warnung auf Ebene %s: %d / %d Tokens überschritten", layerCfg.Name, usedTokensAtWarn, layerMaxTokens),
+				Data: map[string]any{
+					"pipelineRunId": runID,
+					"layerId":       layerID,
+					"warning":       "token_budget_exceeded",
+					"usedTokens":    usedTokensAtWarn,
+					"maxTokens":     layerMaxTokens,
+				},
+			})
+		}
 	}
 
 	if costLimitHit {
@@ -3001,8 +3676,8 @@ func (e *Engine) applyHubDispatchPlanLocked(rt *runRuntime, hubLayerID, rawOutpu
 		}
 	}
 
-	parsed := parseOrchestratorPlanOutput(rawOutput, basePlan)
-	if parsed == nil || !extractHubDispatchHasTasks(rawOutput) {
+	parsed := parseHubDispatchPlan(rawOutput, basePlan)
+	if parsed == nil {
 		warn := fmt.Sprintf("Steuerer (%s) lieferte keinen gültigen JSON-Verteilungsplan — falle auf Standard-Fan-Out zurück.", hubLayerID)
 		rt.hubParseWarning = warn
 		rt.run.History = append(rt.run.History, TransitionRecord{
@@ -3298,6 +3973,77 @@ func (e *Engine) emitHubParseWarning(wsID, hubLayerID, provider, warn string, sn
 	})
 }
 
+// isDeferredStepLine reports whether a provider adapter intentionally stripped per-step usage
+// from line.Usage because it emits a cumulative aggregate UsageHint at session end.
+func int64FromMap(m map[string]any, key string) int64 {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0
+	}
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	case float64:
+		return int64(n)
+	default:
+		return 0
+	}
+}
+
+func float64FromMap(m map[string]any, key string) float64 {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0
+	}
+	switch n := v.(type) {
+	case float64:
+		return n
+	case int64:
+		return float64(n)
+	case int:
+		return float64(n)
+	default:
+		return 0
+	}
+}
+
+func isDeferredStepLine(line providers.ParsedLine) bool {
+	return line.Data != nil && line.Data["stepType"] != nil
+}
+
+func subtractLayerUsageLocked(rt *runRuntime, le *LayerExecution, inTok, outTok, cacheTok, totalTok int64, costUSD float64) {
+	if rt == nil || rt.run == nil {
+		return
+	}
+	if le != nil {
+		le.InputTokens = maxInt64(0, le.InputTokens-inTok)
+		le.OutputTokens = maxInt64(0, le.OutputTokens-outTok)
+		le.CacheTokens = maxInt64(0, le.CacheTokens-cacheTok)
+		le.TotalTokens = maxInt64(0, le.TotalTokens-totalTok)
+		le.CostUSD -= costUSD
+		if le.CostUSD < 0 {
+			le.CostUSD = 0
+		}
+	}
+	if costUSD > 0 {
+		rt.runCostUSD -= costUSD
+		if rt.runCostUSD < 0 {
+			rt.runCostUSD = 0
+		}
+		rt.run.RunCostUSD = rt.runCostUSD
+	}
+	rt.run.TotalTokens = computeRunTotalTokensLocked(rt.run)
+}
+
+func maxInt64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
 func accumulateLayerUsageLocked(rt *runRuntime, le *LayerExecution, rec telemetry.UsageRecord) {
 	if rt == nil || rt.run == nil {
 		return
@@ -3345,11 +4091,44 @@ func computeRunDurationSec(run *PipelineRun, now time.Time) float64 {
 	if !run.FinishedAt.IsZero() {
 		end = run.FinishedAt
 	}
-	d := end.Sub(run.CreatedAt).Seconds()
-	if d < 0 {
-		return 0
+	wallSec := end.Sub(run.CreatedAt).Seconds()
+	if wallSec < 0 {
+		wallSec = 0
 	}
-	return d
+
+	var activeLayerSec float64
+	for _, le := range run.Layers {
+		if le == nil {
+			continue
+		}
+		if le.RuntimeSec > 0 {
+			activeLayerSec += le.RuntimeSec
+			continue
+		}
+		if le.FinishedAt.IsZero() && !le.StartedAt.IsZero() &&
+			(le.Status == StateRunning || le.Status == StateHookRunning || le.Status == StatePlanning) {
+			if d := now.Sub(le.StartedAt).Seconds(); d > 0 {
+				activeLayerSec += d
+			}
+		}
+	}
+
+	if activeLayerSec > 0 {
+		wasPausedOrResumed := run.Status == RunBlocked || run.Status == RunAwaitingApproval
+		if !wasPausedOrResumed {
+			for _, rec := range run.History {
+				if rec.State == StateBlocked || rec.State == StateNeedsReview || strings.Contains(rec.Message, "Pipeline-Resume") {
+					wasPausedOrResumed = true
+					break
+				}
+			}
+		}
+		if (wasPausedOrResumed && wallSec > activeLayerSec) || wallSec > activeLayerSec*1.5+60 {
+			return activeLayerSec
+		}
+	}
+
+	return wallSec
 }
 
 // refreshRunDerivedFieldsLocked updates rt.run's derived observability fields (TotalTokens, DurationSec,
@@ -3386,29 +4165,523 @@ func snapshotRunLocked(rt *runRuntime) *PipelineRun {
 	return snap
 }
 
+type hubDispatchTaskEntry struct {
+	Subagent           string
+	SubtaskPrompt      string
+	AcceptanceCriteria []string
+	FocusFiles         []string
+	AffectedRoutes     []string
+	AffectedTests      []string
+	DependsOn          []string
+	Skip               bool
+	SkipReason         string
+}
+
+type hubDispatchPlanPayload struct {
+	Rationale string
+	Tasks     map[string]hubDispatchTaskEntry
+}
+
+type jsonObjectCandidate struct {
+	raw    string
+	fenced bool
+}
+
 func extractHubDispatchHasTasks(raw string) bool {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return false
-	}
-	var jsonStr string
-	if matches := jsonFenceRe.FindAllStringSubmatch(trimmed, -1); len(matches) > 0 {
-		jsonStr = matches[len(matches)-1][1]
-	} else if start := strings.Index(trimmed, "{"); start >= 0 {
-		if end := strings.LastIndex(trimmed, "}"); end > start {
-			jsonStr = trimmed[start : end+1]
+	candidates := extractJSONObjectCandidates(raw)
+	for _, cand := range candidates {
+		if payload, ok := parseHubDispatchPayload(cand.raw, nil); ok && len(payload.Tasks) > 0 {
+			return true
 		}
 	}
-	if jsonStr == "" {
+	return false
+}
+
+// parseHubDispatchPlan robustly extracts and normalizes a Steuerer Hub JSON dispatch plan
+// from raw agent output. It tolerates surrounding prose, trailing STATUS/SUMMARY markers,
+// multiple Markdown code fences, and common top-level/per-task schema aliases.
+func parseHubDispatchPlan(raw string, base *OrchestratorPlan) *OrchestratorPlan {
+	if base == nil || strings.TrimSpace(raw) == "" {
+		return nil
+	}
+
+	knownExact := make(map[string]string, len(base.Tasks))
+	knownFold := make(map[string]string, len(base.Tasks))
+	for id := range base.Tasks {
+		knownExact[id] = id
+		knownFold[strings.ToLower(strings.TrimSpace(id))] = id
+	}
+	resolveLayerID := func(rawID string) (string, bool) {
+		trimmed := strings.TrimSpace(rawID)
+		if trimmed == "" {
+			return "", false
+		}
+		if id, ok := knownExact[trimmed]; ok {
+			return id, true
+		}
+		if id, ok := knownFold[strings.ToLower(trimmed)]; ok {
+			return id, true
+		}
+		return "", false
+	}
+
+	candidates := extractJSONObjectCandidates(raw)
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	var best *hubDispatchPlanPayload
+	bestMatched := -1
+	bestFenced := false
+
+	for _, cand := range candidates {
+		payload, ok := parseHubDispatchPayload(cand.raw, knownFold)
+		if !ok || len(payload.Tasks) == 0 {
+			continue
+		}
+		matched := 0
+		for rawID := range payload.Tasks {
+			if _, exists := resolveLayerID(rawID); exists {
+				matched++
+			}
+		}
+		if len(base.Tasks) > 0 && matched == 0 {
+			continue
+		}
+		if best == nil ||
+			matched > bestMatched ||
+			(matched == bestMatched && cand.fenced && !bestFenced) ||
+			(matched == bestMatched && cand.fenced == bestFenced) {
+			best = payload
+			bestMatched = matched
+			bestFenced = cand.fenced
+		}
+	}
+	if best == nil {
+		return nil
+	}
+
+	merged := *base
+	merged.Tasks = make(map[string]PlannedLayerTask, len(base.Tasks))
+	for id, baseTask := range base.Tasks {
+		merged.Tasks[id] = baseTask
+	}
+
+	for rawID, override := range best.Tasks {
+		id, ok := resolveLayerID(rawID)
+		if !ok {
+			continue
+		}
+		t := merged.Tasks[id]
+		if override.Subagent != "" {
+			t.Subagent = override.Subagent
+		}
+		if override.SubtaskPrompt != "" {
+			t.SubtaskPrompt = override.SubtaskPrompt
+		}
+		if len(override.AcceptanceCriteria) > 0 {
+			t.AcceptanceCriteria = append([]string(nil), override.AcceptanceCriteria...)
+		}
+		if len(override.FocusFiles) > 0 {
+			t.FocusFiles = append([]string(nil), override.FocusFiles...)
+		}
+		if len(override.AffectedRoutes) > 0 {
+			t.AffectedRoutes = append([]string(nil), override.AffectedRoutes...)
+		}
+		if len(override.AffectedTests) > 0 {
+			t.AffectedTests = append([]string(nil), override.AffectedTests...)
+		}
+		if len(override.DependsOn) > 0 {
+			deps := make([]string, 0, len(override.DependsOn))
+			for _, dep := range override.DependsOn {
+				if canonicalDep, found := resolveLayerID(dep); found {
+					deps = append(deps, canonicalDep)
+				} else if trimmedDep := strings.TrimSpace(dep); trimmedDep != "" {
+					deps = append(deps, trimmedDep)
+				}
+			}
+			if len(deps) > 0 {
+				t.DependsOn = deps
+			}
+		}
+		t.Skip = override.Skip
+		t.SkipReason = override.SkipReason
+		merged.Tasks[id] = t
+	}
+
+	if strings.TrimSpace(best.Rationale) != "" {
+		merged.Rationale = strings.TrimSpace(best.Rationale)
+	}
+
+	selected := make([]string, 0, len(base.SelectedLayers))
+	for _, id := range base.SelectedLayers {
+		if !merged.Tasks[id].Skip {
+			selected = append(selected, id)
+		}
+	}
+	if len(selected) > 0 {
+		merged.SelectedLayers = selected
+	}
+	return &merged
+}
+
+func extractJSONObjectCandidates(raw string) []jsonObjectCandidate {
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	seen := make(map[string]struct{})
+	var out []jsonObjectCandidate
+	add := func(s string, fenced bool) {
+		trimmed := strings.TrimSpace(s)
+		if trimmed == "" || !json.Valid([]byte(trimmed)) {
+			return
+		}
+		if _, dup := seen[trimmed]; dup {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, jsonObjectCandidate{raw: trimmed, fenced: fenced})
+	}
+
+	for _, block := range extractFencedCodeBlocks(normalized) {
+		trimmed := strings.TrimSpace(block)
+		if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") && json.Valid([]byte(trimmed)) {
+			add(trimmed, true)
+			continue
+		}
+		for _, obj := range scanBalancedJSONObjects(block) {
+			add(obj, true)
+		}
+	}
+
+	for _, obj := range scanBalancedJSONObjects(normalized) {
+		add(obj, false)
+	}
+	return out
+}
+
+func extractFencedCodeBlocks(text string) []string {
+	lines := strings.Split(text, "\n")
+	var blocks []string
+	inFence := false
+	fenceTicks := 0
+	var current []string
+
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if !inFence {
+			if ticks := leadingBacktickCount(trimmed); ticks >= 3 {
+				inFence = true
+				fenceTicks = ticks
+				current = current[:0]
+			}
+			continue
+		}
+		if ticks := leadingBacktickCount(trimmed); ticks >= fenceTicks && strings.TrimSpace(trimmed[ticks:]) == "" {
+			blocks = append(blocks, strings.Join(current, "\n"))
+			inFence = false
+			fenceTicks = 0
+			current = current[:0]
+			continue
+		}
+		current = append(current, line)
+	}
+	return blocks
+}
+
+func leadingBacktickCount(s string) int {
+	n := 0
+	for n < len(s) && s[n] == '`' {
+		n++
+	}
+	return n
+}
+
+func scanBalancedJSONObjects(text string) []string {
+	var out []string
+	for i := 0; i < len(text); i++ {
+		if text[i] != '{' {
+			continue
+		}
+		end, ok := findMatchingJSONBrace(text, i)
+		if !ok {
+			continue
+		}
+		candidate := strings.TrimSpace(text[i : end+1])
+		if json.Valid([]byte(candidate)) {
+			out = append(out, candidate)
+			i = end
+		}
+	}
+	return out
+}
+
+func findMatchingJSONBrace(text string, start int) (int, bool) {
+	depth := 0
+	inString := false
+	escaped := false
+	for i := start; i < len(text); i++ {
+		ch := text[i]
+		if inString {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch ch {
+		case '"':
+			inString = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i, true
+			}
+		}
+	}
+	return -1, false
+}
+
+func parseHubDispatchPayload(jsonStr string, knownFold map[string]string) (*hubDispatchPlanPayload, bool) {
+	var topObj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(jsonStr), &topObj); err != nil || len(topObj) == 0 {
+		return nil, false
+	}
+
+	rationale := extractJSONStringField(topObj, "rationale", "reasoning", "summary", "reason", "notes")
+	containerKeys := []string{"tasks", "layers", "delegations", "spokes", "dispatch", "assignments", "targets", "repos", "repositories"}
+	wrapperKeys := []string{"plan", "dispatchPlan", "dispatch_plan", "distribution", "distributionPlan", "distribution_plan"}
+
+	// 1. Check wrapper keys like "plan": { "tasks": ... } or "plan": { "backend": ... } or "plan": [...]
+	if rawWrapper, ok := lookupRawJSONCI(topObj, wrapperKeys...); ok {
+		var wrapperObj map[string]json.RawMessage
+		if err := json.Unmarshal(rawWrapper, &wrapperObj); err == nil && len(wrapperObj) > 0 {
+			if rationale == "" {
+				rationale = extractJSONStringField(wrapperObj, "rationale", "reasoning", "summary", "reason", "notes")
+			}
+			if rawNested, hasNested := lookupRawJSONCI(wrapperObj, containerKeys...); hasNested {
+				if tasks := parseHubTaskCollection(rawNested); len(tasks) > 0 {
+					return &hubDispatchPlanPayload{Rationale: rationale, Tasks: tasks}, true
+				}
+			}
+		}
+		if tasks := parseHubTaskCollection(rawWrapper); len(tasks) > 0 {
+			return &hubDispatchPlanPayload{Rationale: rationale, Tasks: tasks}, true
+		}
+	}
+
+	// 2. Check direct container keys like "tasks", "layers", "delegations", etc.
+	if rawContainer, ok := lookupRawJSONCI(topObj, containerKeys...); ok {
+		if tasks := parseHubTaskCollection(rawContainer); len(tasks) > 0 {
+			return &hubDispatchPlanPayload{Rationale: rationale, Tasks: tasks}, true
+		}
+	}
+
+	// 3. Fallback: top-level object directly maps known layer IDs to task entries.
+	if len(knownFold) > 0 {
+		directTasks := make(map[string]hubDispatchTaskEntry)
+		for k, v := range topObj {
+			if _, isKnown := knownFold[strings.ToLower(strings.TrimSpace(k))]; !isKnown {
+				continue
+			}
+			if entry, ok := parseHubTaskEntry(v); ok {
+				directTasks[strings.TrimSpace(k)] = entry
+			}
+		}
+		if len(directTasks) > 0 {
+			return &hubDispatchPlanPayload{Rationale: rationale, Tasks: directTasks}, true
+		}
+	}
+
+	return nil, false
+}
+
+func parseHubTaskCollection(raw json.RawMessage) map[string]hubDispatchTaskEntry {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil
+	}
+
+	tasks := make(map[string]hubDispatchTaskEntry)
+	switch trimmed[0] {
+	case '{':
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &obj); err != nil {
+			return nil
+		}
+		for k, v := range obj {
+			key := strings.TrimSpace(k)
+			if key == "" {
+				continue
+			}
+			vTrim := bytes.TrimSpace(v)
+			if len(vTrim) == 0 {
+				continue
+			}
+			// Ignore metadata strings inside a flat plan wrapper (e.g. rationale/summary/mode).
+			if vTrim[0] != '{' && isHubPlanMetaKey(key) {
+				continue
+			}
+			if entry, ok := parseHubTaskEntry(vTrim); ok {
+				tasks[key] = entry
+			}
+		}
+	case '[':
+		var arr []json.RawMessage
+		if err := json.Unmarshal(trimmed, &arr); err != nil {
+			return nil
+		}
+		for _, elem := range arr {
+			var obj map[string]json.RawMessage
+			if err := json.Unmarshal(elem, &obj); err != nil || len(obj) == 0 {
+				continue
+			}
+			layerID := extractJSONStringField(obj, "layerId", "layer_id", "layer", "id", "target", "targetLayer", "target_layer", "spoke", "repo", "repository", "name")
+			if layerID == "" {
+				continue
+			}
+			if entry, ok := parseHubTaskEntry(elem); ok {
+				tasks[layerID] = entry
+			}
+		}
+	}
+	return tasks
+}
+
+func isHubPlanMetaKey(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "rationale", "reasoning", "summary", "reason", "notes", "mode", "status", "version":
+		return true
+	default:
 		return false
 	}
-	var decoded struct {
-		Tasks map[string]json.RawMessage `json:"tasks"`
+}
+
+func parseHubTaskEntry(raw json.RawMessage) (hubDispatchTaskEntry, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return hubDispatchTaskEntry{}, false
 	}
-	if err := json.Unmarshal([]byte(jsonStr), &decoded); err != nil {
+	if trimmed[0] == '"' {
+		var prompt string
+		if err := json.Unmarshal(trimmed, &prompt); err != nil {
+			return hubDispatchTaskEntry{}, false
+		}
+		prompt = strings.TrimSpace(prompt)
+		if prompt == "" {
+			return hubDispatchTaskEntry{}, false
+		}
+		return hubDispatchTaskEntry{SubtaskPrompt: prompt}, true
+	}
+	if trimmed[0] != '{' {
+		return hubDispatchTaskEntry{}, false
+	}
+
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return hubDispatchTaskEntry{}, false
+	}
+
+	entry := hubDispatchTaskEntry{
+		Subagent:           extractJSONStringField(obj, "subagent", "agent", "agentProfile", "agent_profile", "profile"),
+		SubtaskPrompt:      extractJSONStringField(obj, "subtaskPrompt", "subtask_prompt", "prompt", "task", "instruction", "instructions", "description", "objective", "goal"),
+		AcceptanceCriteria: extractJSONStringSliceField(obj, "acceptanceCriteria", "acceptance_criteria", "acceptance", "criteria", "checks", "verification"),
+		FocusFiles:         extractJSONStringSliceField(obj, "focusFiles", "focus_files", "files", "targetFiles", "target_files", "paths", "relevantFiles", "relevant_files"),
+		AffectedRoutes:     extractJSONStringSliceField(obj, "affectedRoutes", "affected_routes", "routes", "endpoints"),
+		AffectedTests:      extractJSONStringSliceField(obj, "affectedTests", "affected_tests", "tests", "testFiles", "test_files"),
+		DependsOn:          extractJSONStringSliceField(obj, "dependsOn", "depends_on", "dependencies", "after", "requires"),
+		Skip:               extractJSONBoolField(obj, "skip", "skipped", "ignore", "disabled"),
+		SkipReason:         extractJSONStringField(obj, "skipReason", "skip_reason"),
+	}
+	if !entry.Skip {
+		status := strings.ToLower(extractJSONStringField(obj, "status", "action"))
+		if status == "skip" || status == "skipped" {
+			entry.Skip = true
+		}
+	}
+	if entry.Skip && entry.SkipReason == "" {
+		entry.SkipReason = extractJSONStringField(obj, "reason")
+	}
+	return entry, true
+}
+
+func lookupRawJSONCI(obj map[string]json.RawMessage, keys ...string) (json.RawMessage, bool) {
+	for _, k := range keys {
+		if v, ok := obj[k]; ok {
+			return v, true
+		}
+	}
+	for _, k := range keys {
+		for actualKey, v := range obj {
+			if strings.EqualFold(actualKey, k) {
+				return v, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func extractJSONStringField(obj map[string]json.RawMessage, keys ...string) string {
+	raw, ok := lookupRawJSONCI(obj, keys...)
+	if !ok {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+
+func extractJSONBoolField(obj map[string]json.RawMessage, keys ...string) bool {
+	raw, ok := lookupRawJSONCI(obj, keys...)
+	if !ok {
 		return false
 	}
-	return len(decoded.Tasks) > 0
+	var b bool
+	if err := json.Unmarshal(raw, &b); err == nil {
+		return b
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return strings.EqualFold(strings.TrimSpace(s), "true")
+	}
+	return false
+}
+
+func extractJSONStringSliceField(obj map[string]json.RawMessage, keys ...string) []string {
+	raw, ok := lookupRawJSONCI(obj, keys...)
+	if !ok {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var slice []string
+	if err := json.Unmarshal(trimmed, &slice); err == nil {
+		out := make([]string, 0, len(slice))
+		for _, item := range slice {
+			if s := strings.TrimSpace(item); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	var single string
+	if err := json.Unmarshal(trimmed, &single); err == nil {
+		if s := strings.TrimSpace(single); s != "" {
+			return []string{s}
+		}
+	}
+	return nil
 }
 
 func hubEdgeStatusForLayer(le *LayerExecution) string {
@@ -3736,6 +5009,9 @@ func buildEphemeralPrompt(
 	sb.WriteString("\n")
 	if strings.TrimSpace(layer.RolePrompt) != "" {
 		fmt.Fprintf(&sb, "## Rollen-Anweisungen für diesen Agenten\n%s\n\n", strings.TrimSpace(layer.RolePrompt))
+	}
+	if layer.MaxTokens > 0 {
+		fmt.Fprintf(&sb, "## Token-Budget\nHalte deinen gesamten Token-Verbrauch auf dieser Ebene strikt innerhalb des Budgets von maximal %d Tokens. Arbeite fokussiert, vermeide unnötiges Einlesen großer Dateien und fasse Ausgaben prägnant zusammen.\n\n", layer.MaxTokens)
 	}
 	fmt.Fprintf(&sb, "## Ticket\n%s\n\n", ticket)
 
@@ -4066,6 +5342,11 @@ func cloneRun(src *PipelineRun) *PipelineRun {
 	cp := *src
 	cp.LayerOrder = append([]string(nil), src.LayerOrder...)
 	cp.ActiveLayers = append([]string(nil), src.ActiveLayers...)
+	if len(src.ProtectedBranches) > 0 {
+		cp.ProtectedBranches = append([]string(nil), src.ProtectedBranches...)
+	} else {
+		cp.ProtectedBranches = nil
+	}
 	cp.Layers = make(map[string]*LayerExecution, len(src.Layers))
 	for k, v := range src.Layers {
 		lcp := *v

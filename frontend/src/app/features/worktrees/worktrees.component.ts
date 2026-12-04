@@ -28,6 +28,7 @@ import {
   ZPanelActions,
   ZSelect,
   ZToast,
+  ZToggle,
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
 import { WorkstationStateService } from '../../core/stream.service';
@@ -63,6 +64,26 @@ interface WorktreeMergeFormState {
   deleteBranch: boolean;
 }
 
+interface WorktreePRResponse {
+  pr?: {
+    id?: string | number;
+    number?: number;
+    title?: string;
+    url?: string;
+    draft?: boolean;
+    state?: string;
+  };
+  url?: string;
+}
+
+interface CreatedWorktreePR {
+  worktreePath: string;
+  branch: string;
+  title: string;
+  url: string;
+  draft: boolean;
+}
+
 @Component({
   selector: 'app-worktrees',
   imports: [
@@ -77,6 +98,7 @@ interface WorktreeMergeFormState {
     ZInput,
     ZSelect,
     ZCheckbox,
+    ZToggle,
     ZAlert,
     ZEmptyState,
     ZEmptyAction,
@@ -168,6 +190,22 @@ interface WorktreeMergeFormState {
       border: 1px solid var(--border);
       border-left: 3px solid var(--accent);
       border-radius: var(--radius-sm);
+    }
+
+    .wt-pr-box {
+      display: grid;
+      gap: var(--space-3);
+      padding: var(--space-3);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--info);
+      border-radius: var(--radius-sm);
+    }
+
+    .wt-pr-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-2);
     }
 
     .wt-merge-bar {
@@ -595,6 +633,8 @@ interface WorktreeMergeFormState {
             <div class="wt-list">
               @for (wt of worktrees(); track wt.path) {
                 @let agentOpen = agentFormPath() === wt.path;
+                @let prOpen = prFormPath() === wt.path;
+                @let createdPr = createdPrs()[wt.path];
                 @let dirty = wt.dirtyCount > 0 || wt.untracked > 0;
                 @let mergeCfg = getMergeConfig(wt.path);
                 <article
@@ -692,7 +732,10 @@ interface WorktreeMergeFormState {
                         <button
                           zBtn="ghost"
                           size="sm"
+                          [iconOnly]="true"
                           type="button"
+                          title="Agenten-Formular schließen"
+                          aria-label="Agenten-Formular schließen"
                           (click)="closeAgentForm()"
                         >
                           <z-icon name="close" size="sm" />
@@ -787,6 +830,122 @@ interface WorktreeMergeFormState {
                     </div>
                   }
 
+                  <!-- Inline PR / MR Created Banner -->
+                  @if (createdPr) {
+                    <z-alert
+                      status="success"
+                      icon="merge_type"
+                      [title]="createdPr.draft ? 'Draft PR / MR erstellt' : 'PR / MR erstellt'"
+                    >
+                      <div class="wt-row-between">
+                        <span class="body-sm">{{ createdPr.title }}</span>
+                        <div class="z-cluster">
+                          @if (createdPr.url) {
+                            <a
+                              zBtn="secondary"
+                              size="sm"
+                              [href]="createdPr.url"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              <z-icon name="open_in_new" size="sm" />
+                              PR / MR öffnen
+                            </a>
+                          }
+                          <button
+                            zBtn="ghost"
+                            size="sm"
+                            type="button"
+                            (click)="dismissCreatedPr(wt.path)"
+                          >
+                            Ausblenden
+                          </button>
+                        </div>
+                      </div>
+                    </z-alert>
+                  }
+
+                  <!-- Inline PR / MR Creation Panel -->
+                  @if (prOpen && !wt.isMain) {
+                    <div class="wt-pr-box">
+                      <div class="wt-row-between">
+                        <span class="title-sm">
+                          PR / MR für <span class="z-mono">{{ wt.branch || wt.path }}</span> erstellen
+                        </span>
+                        <button
+                          zBtn="ghost"
+                          size="sm"
+                          [iconOnly]="true"
+                          type="button"
+                          title="PR-Formular schließen"
+                          aria-label="PR-Formular schließen"
+                          (click)="closePrForm()"
+                        >
+                          <z-icon name="close" size="sm" />
+                        </button>
+                      </div>
+
+                      <z-field label="Titel" [for]="'wt-pr-title-' + wt.id">
+                        <input
+                          zInput
+                          [id]="'wt-pr-title-' + wt.id"
+                          type="text"
+                          [ngModel]="prTitle()"
+                          (ngModelChange)="prTitle.set($event)"
+                          placeholder="z. B. feat: OAuth2-Login implementieren"
+                        />
+                      </z-field>
+
+                      <z-field label="Beschreibung (optional)" [for]="'wt-pr-body-' + wt.id">
+                        <textarea
+                          zInput
+                          [id]="'wt-pr-body-' + wt.id"
+                          rows="3"
+                          [ngModel]="prBody()"
+                          (ngModelChange)="prBody.set($event)"
+                          placeholder="Zusammenfassung der Änderungen, Tests oder Hinweise für das Review…"
+                        ></textarea>
+                      </z-field>
+
+                      <div class="wt-pr-toggle">
+                        <z-toggle
+                          [checked]="prDraft()"
+                          (checkedChange)="prDraft.set($event)"
+                          ariaLabel="Als Draft erstellen"
+                        />
+                        <span class="body-sm">Als Draft</span>
+                      </div>
+
+                      @if (prError()) {
+                        <z-alert status="danger" icon="error" title="PR / MR fehlgeschlagen">
+                          {{ prError() }}
+                        </z-alert>
+                      }
+
+                      <div class="z-cluster">
+                        <button
+                          zBtn="primary"
+                          size="sm"
+                          type="button"
+                          [loading]="creatingPrPath() === wt.path"
+                          [disabled]="!prTitle().trim() || creatingPrPath() === wt.path"
+                          (click)="createWorktreePr(wt)"
+                        >
+                          <z-icon name="merge_type" size="sm" />
+                          PR / MR erstellen
+                        </button>
+                        <button
+                          zBtn="ghost"
+                          size="sm"
+                          type="button"
+                          (click)="closePrForm()"
+                        >
+                          Abbrechen
+                        </button>
+                      </div>
+                    </div>
+                  }
+
                   <!-- Merge Options Bar (non-main branches) -->
                   @if (!wt.isMain && !wt.isDetached && wt.branch) {
                     <div class="wt-merge-bar">
@@ -856,6 +1015,17 @@ interface WorktreeMergeFormState {
                       </button>
 
                       @if (!wt.isMain) {
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          [disabled]="wt.isDetached || !wt.branch"
+                          (click)="togglePrForm(wt)"
+                        >
+                          <z-icon name="merge_type" size="sm" />
+                          {{ prOpen ? 'PR-Formular schließen' : 'PR / MR erstellen' }}
+                        </button>
+
                         <button
                           zBtn="secondary"
                           size="sm"
@@ -955,6 +1125,15 @@ export class WorktreesComponent {
   readonly launchingAgentPath = signal('');
   readonly launchedJob = signal<{ job: Job; worktreePath: string; branch: string } | null>(null);
 
+  // Inline PR / MR creation state
+  readonly prFormPath = signal('');
+  readonly prTitle = signal('');
+  readonly prBody = signal('');
+  readonly prDraft = signal(false);
+  readonly creatingPrPath = signal('');
+  readonly prError = signal('');
+  readonly createdPrs = signal<Record<string, CreatedWorktreePR>>({});
+
   private lastWorkspaceId = '';
   private loadEpoch = 0;
   private readonly numberFmt = new Intl.NumberFormat('de-DE');
@@ -1021,6 +1200,12 @@ export class WorktreesComponent {
         this.agentFormPath.set('');
         this.agentPrompt.set('');
         this.agentEffort.set('');
+        this.prFormPath.set('');
+        this.prTitle.set('');
+        this.prBody.set('');
+        this.prDraft.set(false);
+        this.prError.set('');
+        this.createdPrs.set({});
         this.mergeConfigMap.set({});
         this.forceRemoveMap.set({});
         this.removeDeleteBranchMap.set({});
@@ -1037,6 +1222,8 @@ export class WorktreesComponent {
     this.activeDiff.set(null);
     this.lastMergeResult.set(null);
     this.agentFormPath.set('');
+    this.closePrForm();
+    this.createdPrs.set({});
     void this.loadWorktrees();
   }
 
@@ -1157,6 +1344,78 @@ export class WorktreesComponent {
   closeAgentForm(): void {
     this.agentFormPath.set('');
     this.agentPrompt.set('');
+  }
+
+  togglePrForm(wt: WorktreeInfo): void {
+    if (this.prFormPath() === wt.path) {
+      this.closePrForm();
+      return;
+    }
+    this.prFormPath.set(wt.path);
+    this.prTitle.set((wt.lastCommitMsg || wt.branch || '').trim());
+    this.prBody.set('');
+    this.prDraft.set(false);
+    this.prError.set('');
+  }
+
+  closePrForm(): void {
+    this.prFormPath.set('');
+    this.prTitle.set('');
+    this.prBody.set('');
+    this.prDraft.set(false);
+    this.prError.set('');
+  }
+
+  dismissCreatedPr(path: string): void {
+    this.createdPrs.update((prev) => {
+      const next = { ...prev };
+      delete next[path];
+      return next;
+    });
+  }
+
+  async createWorktreePr(wt: WorktreeInfo): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    const title = this.prTitle().trim();
+    if (!ws || wt.isMain || !title || this.creatingPrPath()) return;
+
+    this.creatingPrPath.set(wt.path);
+    this.prError.set('');
+    try {
+      const res = await firstValueFrom(
+        this.http.post<WorktreePRResponse>(
+          `/api/workspaces/${encodeURIComponent(ws.id)}/worktrees/pr`,
+          {
+            worktreePath: wt.path,
+            layerId: this.selectedLayerId().trim() || undefined,
+            title,
+            body: this.prBody().trim(),
+            draft: this.prDraft(),
+          },
+        ),
+      );
+      const url = (res.url || res.pr?.url || '').trim();
+      const created: CreatedWorktreePR = {
+        worktreePath: wt.path,
+        branch: wt.branch || wt.path,
+        title: (res.pr?.title || title).trim(),
+        url,
+        draft: res.pr?.draft ?? this.prDraft(),
+      };
+      this.createdPrs.update((prev) => ({ ...prev, [wt.path]: created }));
+      this.toast.success(
+        created.draft
+          ? `Draft PR / MR „${created.title}“ erstellt.`
+          : `PR / MR „${created.title}“ erstellt.`,
+      );
+      this.closePrForm();
+    } catch (err: unknown) {
+      const msg = this.extractError(err, 'PR / MR konnte nicht erstellt werden.');
+      this.prError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.creatingPrPath.set('');
+    }
   }
 
   onAgentProviderChange(providerId: string): void {
@@ -1362,6 +1621,10 @@ export class WorktreesComponent {
       if (this.agentFormPath() === wt.path) {
         this.closeAgentForm();
       }
+      if (this.prFormPath() === wt.path) {
+        this.closePrForm();
+      }
+      this.dismissCreatedPr(wt.path);
       this.toast.success(
         res.branchDeleted
           ? `Worktree „${wt.branch || wt.path}“ inklusive Branch entfernt.`

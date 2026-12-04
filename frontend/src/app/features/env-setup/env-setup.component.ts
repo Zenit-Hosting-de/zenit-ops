@@ -784,7 +784,7 @@ const MCP_TOOL_DEFAULT_ARGS: Record<string, string> = {
                     rows="2"
                     [ngModel]="projectHint()"
                     (ngModelChange)="projectHint.set($event)"
-                    placeholder="z. B. Angular 22 SaaS-Frontend mit zenit-ui, Go REST API, PostgreSQL und Docker"
+                    placeholder="z. B. Web-Frontend mit Design-System, Go REST API, PostgreSQL und Docker"
                   ></textarea>
                 </z-field>
 

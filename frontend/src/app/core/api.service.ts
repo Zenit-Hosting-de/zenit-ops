@@ -534,6 +534,36 @@ export class ApiService {
     return firstValueFrom(this.http.post<SSHKey>('/api/ssh/keys/import', payload));
   }
 
+  assignSSHKeyToHosts(
+    keyId: string,
+    hostIds: string[],
+  ): Promise<{ keyId: string; updated: SSHHost[]; count: number }> {
+    return firstValueFrom(
+      this.http.post<{ keyId: string; updated: SSHHost[]; count: number }>(
+        `/api/ssh/keys/${encodeURIComponent(keyId)}/assign`,
+        { hostIds },
+      ),
+    );
+  }
+
+  unlockSSHKey(keyId: string, passphrase: string): Promise<{ keyId: string; unlocked: boolean }> {
+    return firstValueFrom(
+      this.http.post<{ keyId: string; unlocked: boolean }>(
+        `/api/ssh/keys/${encodeURIComponent(keyId)}/unlock`,
+        { passphrase },
+      ),
+    );
+  }
+
+  lockSSHKey(keyId: string): Promise<{ keyId: string; unlocked: boolean }> {
+    return firstValueFrom(
+      this.http.post<{ keyId: string; unlocked: boolean }>(
+        `/api/ssh/keys/${encodeURIComponent(keyId)}/lock`,
+        {},
+      ),
+    );
+  }
+
   deleteSSHKey(keyId: string): Promise<{ deleted: string }> {
     return firstValueFrom(this.http.delete<{ deleted: string }>(`/api/ssh/keys/${encodeURIComponent(keyId)}`));
   }
@@ -604,6 +634,12 @@ export class ApiService {
       enableVerifier?: boolean;
       verifierAgent?: string;
       strictOutcome?: boolean;
+      autoCreatePRs?: boolean;
+      autoPRDraft?: boolean;
+      autoMergeToDevelop?: boolean;
+      autoMergeTargetBranch?: string;
+      protectedBranches?: string[];
+      maxVerifierFixLoops?: number;
       maxCostUsd?: number;
       timeoutSec?: number;
     },
@@ -707,6 +743,12 @@ export class ApiService {
       enableVerifier?: boolean;
       verifierAgent?: string;
       strictOutcome?: boolean;
+      autoCreatePRs?: boolean;
+      autoPRDraft?: boolean;
+      autoMergeToDevelop?: boolean;
+      autoMergeTargetBranch?: string;
+      protectedBranches?: string[];
+      maxVerifierFixLoops?: number;
       maxCostUsd?: number;
       timeoutSec?: number;
     },
@@ -1004,6 +1046,9 @@ export class ApiService {
       targetLayer?: string;
       tags?: string[];
       githubIssue?: number;
+      goalId?: string;
+      dependsOn?: string[];
+      releaseTag?: string;
     },
   ): Promise<ProjectTask> {
     return firstValueFrom(this.http.post<ProjectTask>(`/api/workspaces/${workspaceId}/tasks`, payload));

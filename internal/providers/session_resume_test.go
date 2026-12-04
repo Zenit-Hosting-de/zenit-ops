@@ -56,6 +56,7 @@ func TestSessionResumeBuildCommand_AllAdapters(t *testing.T) {
 		}
 		wantShort := []string{
 			"agy", "-p", "follow up question",
+			"--dangerously-skip-permissions",
 			"--model", "gemini-4-neon",
 			"--effort", "high",
 			"--conversation", "c3b66b04-872b-4fbe-a3a4-058a026ef20a",
@@ -74,7 +75,7 @@ func TestSessionResumeBuildCommand_AllAdapters(t *testing.T) {
 		if err != nil {
 			t.Fatalf("agy dash BuildCommand: %v", err)
 		}
-		wantDash := []string{"agy", "--prompt=" + dashPrompt, "--conversation", "conv-dash-1"}
+		wantDash := []string{"agy", "--prompt=" + dashPrompt, "--output-format", "stream-json", "--dangerously-skip-permissions", "--conversation", "conv-dash-1"}
 		if !reflect.DeepEqual(dashCmd.Args, wantDash) {
 			t.Fatalf("agy dash args mismatch:\ngot:  %#v\nwant: %#v", dashCmd.Args, wantDash)
 		}
@@ -89,7 +90,7 @@ func TestSessionResumeBuildCommand_AllAdapters(t *testing.T) {
 		if err != nil {
 			t.Fatalf("agy huge BuildCommand: %v", err)
 		}
-		wantStdin := []string{"agy", "--model", "gemini-4-neon", "--conversation", "conv-stdin-99"}
+		wantStdin := []string{"agy", "--output-format", "stream-json", "--dangerously-skip-permissions", "--model", "gemini-4-neon", "--conversation", "conv-stdin-99"}
 		if !reflect.DeepEqual(stdinCmd.Args, wantStdin) {
 			t.Fatalf("agy huge stdin args mismatch:\ngot:  %#v\nwant: %#v", stdinCmd.Args, wantStdin)
 		}
@@ -112,7 +113,7 @@ func TestSessionResumeBuildCommand_AllAdapters(t *testing.T) {
 		if err != nil {
 			t.Fatalf("agy explicit stdin BuildCommand: %v", err)
 		}
-		if !reflect.DeepEqual(explicitStdinCmd.Args, []string{"agy", "--conversation", "conv-explicit-stdin"}) {
+		if !reflect.DeepEqual(explicitStdinCmd.Args, []string{"agy", "--output-format", "stream-json", "--dangerously-skip-permissions", "--conversation", "conv-explicit-stdin"}) {
 			t.Fatalf("unexpected explicit stdin args: %#v", explicitStdinCmd.Args)
 		}
 		assertNoStandaloneDashArg(t, "antigravity", explicitStdinCmd.Args)
@@ -128,7 +129,7 @@ func TestSessionResumeBuildCommand_AllAdapters(t *testing.T) {
 		if err != nil {
 			t.Fatalf("agy blank session BuildCommand: %v", err)
 		}
-		if !reflect.DeepEqual(blankCmd.Args, []string{"agy", "-p", "fresh chat"}) {
+		if !reflect.DeepEqual(blankCmd.Args, []string{"agy", "-p", "fresh chat", "--output-format", "stream-json", "--dangerously-skip-permissions"}) {
 			t.Fatalf("expected no --conversation for whitespace SessionID, got %#v", blankCmd.Args)
 		}
 	})
@@ -543,6 +544,97 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"conv-run-1","statu
 	}
 }
 
+func TestAntigravityPipelineStreamJSONUsage(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fixture requires POSIX shell")
+	}
+
+	makeFakeAgy := func(t *testing.T, emitResult bool) string {
+		t.Helper()
+		dir := t.TempDir()
+		scriptPath := filepath.Join(dir, "agy")
+		resultLine := ""
+		if emitResult {
+			resultLine = `printf '%s\n' '{"event":"result","result":{"conversation_id":"conv-pipe-1","status":"SUCCESS","response":"Pipeline done","num_turns":1,"usage":{"input_tokens":4200,"output_tokens":310,"cache_read_tokens":1500}}}'`
+		}
+		// Only emit NDJSON when `--output-format stream-json` is actually passed on argv,
+		// mirroring real `agy` CLI behavior (default output format is plain text).
+		script := `#!/bin/sh
+has_stream_json=0
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--output-format" ] && [ "$arg" = "stream-json" ]; then
+    has_stream_json=1
+  fi
+  if [ "$arg" = "--output-format=stream-json" ]; then
+    has_stream_json=1
+  fi
+  prev="$arg"
+done
+if [ "$has_stream_json" -ne 1 ]; then
+  printf 'Plain text response without stream-json\n'
+  exit 0
+fi
+printf '%s\n' '{"event":"init","conversation_id":"conv-pipe-1","init":{"cwd":"/repo","model":"gemini-4-neon-xhigh"}}'
+printf '%s\n' '{"event":"step_update","step_update":{"conversation_id":"conv-pipe-1","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"Pipeline done","usage":{"input_tokens":4200,"output_tokens":310,"cache_read_tokens":1500}}}'
+` + resultLine + "\n"
+		if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+			t.Fatalf("write fake agy: %v", err)
+		}
+		return scriptPath
+	}
+
+	t.Run("pipeline run emits antigravity-stream-json usage without ExtraArgs", func(t *testing.T) {
+		adapter := &AntigravityAdapter{binary: makeFakeAgy(t, true)}
+		var usageEvents []UsageHint
+		err := adapter.Run(context.Background(), RunRequest{
+			Prompt:    "run pipeline layer",
+			Model:     "gemini-4-neon-xhigh",
+			Mode:      "pipeline",
+			AgentName: "pipeline:builder",
+		}, func(line ParsedLine) {
+			if line.Usage != nil {
+				usageEvents = append(usageEvents, *line.Usage)
+			}
+		})
+		if err != nil {
+			t.Fatalf("pipeline agy Run failed: %v", err)
+		}
+		if len(usageEvents) != 1 {
+			t.Fatalf("expected 1 structured usage event (not char-fallback), got %d: %+v", len(usageEvents), usageEvents)
+		}
+		u := usageEvents[0]
+		if u.Source != "antigravity-stream-json" || !u.IsAggregate || u.InputTokens != 4200 || u.OutputTokens != 310 || u.CacheReadTokens != 1500 || u.Model != "gemini-4-neon-xhigh" {
+			t.Fatalf("unexpected pipeline usage: %+v", u)
+		}
+	})
+
+	t.Run("pipeline run without terminal result falls back to antigravity-stream-json-steps", func(t *testing.T) {
+		adapter := &AntigravityAdapter{binary: makeFakeAgy(t, false)}
+		var usageEvents []UsageHint
+		err := adapter.Run(context.Background(), RunRequest{
+			Prompt:    "run pipeline layer",
+			Model:     "gemini-4-neon-xhigh",
+			Mode:      "pipeline",
+			AgentName: "pipeline:verifier",
+		}, func(line ParsedLine) {
+			if line.Usage != nil {
+				usageEvents = append(usageEvents, *line.Usage)
+			}
+		})
+		if err != nil {
+			t.Fatalf("pipeline agy Run (step fallback) failed: %v", err)
+		}
+		if len(usageEvents) != 1 {
+			t.Fatalf("expected 1 step-fallback usage event, got %d: %+v", len(usageEvents), usageEvents)
+		}
+		u := usageEvents[0]
+		if u.Source != "antigravity-stream-json-steps" || !u.IsAggregate || u.InputTokens != 4200 || u.OutputTokens != 310 || u.CacheReadTokens != 1500 || u.Model != "gemini-4-neon-xhigh" {
+			t.Fatalf("unexpected step-fallback usage: %+v", u)
+		}
+	})
+}
+
 func TestClaudeCodexGeminiSessionIDAndStreamParsing(t *testing.T) {
 	t.Run("Claude Code extracts session_id on system/init, assistant (text+tool), and result + finalResponse", func(t *testing.T) {
 		claude := NewClaudeCodeAdapter()
@@ -689,6 +781,139 @@ func TestClaudeCodexGeminiSessionIDAndStreamParsing(t *testing.T) {
 		}
 		if got := ExtractSessionID(ParsedLine{Data: map[string]any{"step_update": map[string]any{"conversation_id": "c-nested"}}}); got != "c-nested" {
 			t.Fatalf("expected c-nested, got %q", got)
+		}
+	})
+}
+
+func TestAntigravityDeltaLineBuffering(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake agy test is unix-only")
+	}
+	dir := t.TempDir()
+	fakeAgy := filepath.Join(dir, "fake-agy")
+	script := `#!/bin/sh
+printf '%s\n' '{"event":"init","conversation_id":"conv-buf-1","init":{"model":"gemini-4-neon"}}'
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"step_type":"agent_response","text_delta":"STATUS: DO"}}'
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"step_type":"agent_response","text_delta":"NE\nSUMMARY: Read-on"}}'
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"step_type":"agent_response","text_delta":"ly Prüfung abgeschlossen"}}'
+printf '%s\n' '{"event":"result","result":{"status":"ok","conversation_id":"conv-buf-1","usage":{"input_tokens":100,"output_tokens":50}}}'
+`
+	if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake agy: %v", err)
+	}
+	adapter := &AntigravityAdapter{binary: fakeAgy}
+	var stdoutLines []string
+	err := adapter.Run(context.Background(), RunRequest{Prompt: "test"}, func(pl ParsedLine) {
+		if pl.EventType == bus.EventStdout {
+			stdoutLines = append(stdoutLines, pl.Message)
+		}
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if len(stdoutLines) != 2 || stdoutLines[0] != "STATUS: DONE" || stdoutLines[1] != "SUMMARY: Read-only Prüfung abgeschlossen" {
+		t.Fatalf("expected 2 coalesced lines [STATUS: DONE, SUMMARY: Read-only Prüfung abgeschlossen], got %q", stdoutLines)
+	}
+}
+
+func TestAntigravityStepUpdateToolStatusAndLiveUsage(t *testing.T) {
+	agy := NewAntigravityAdapter()
+
+	t.Run("step_update with tool step_type without text_delta produces readable status line", func(t *testing.T) {
+		runCmdLine := `{"event":"step_update","step_update":{"conversation_id":"conv-step-1","step_index":3,"state":"DONE","step_type":"run_command"}}`
+		p1 := agy.ParseStreamLine(runCmdLine, false)
+		if p1.EventType != bus.EventToolCall {
+			t.Fatalf("expected bus.EventToolCall for run_command step_type, got %s", p1.EventType)
+		}
+		if p1.ToolName != "run_command" {
+			t.Fatalf("expected ToolName=run_command, got %q", p1.ToolName)
+		}
+		if p1.Message != "[step 3] run_command (DONE)" {
+			t.Fatalf("unexpected Message: got %q, want %q", p1.Message, "[step 3] run_command (DONE)")
+		}
+		if p1.Data["stepStatus"] != true {
+			t.Fatalf("expected Data[stepStatus]=true, got %#v", p1.Data["stepStatus"])
+		}
+
+		viewFileLine := `{"event":"step_update","step_update":{"conversation_id":"conv-step-1","step_index":5,"state":"ACTIVE","step_type":"view_file","tool_info":{"name":"view_file","parameters":{"Path":"internal/providers/adapters.go"}}}}`
+		p2 := agy.ParseStreamLine(viewFileLine, false)
+		if p2.EventType != bus.EventToolCall || p2.ToolName != "view_file" {
+			t.Fatalf("unexpected view_file event: type=%s tool=%q", p2.EventType, p2.ToolName)
+		}
+		if !strings.HasPrefix(p2.Message, "[step 5] view_file (ACTIVE)") || !strings.Contains(p2.Message, "adapters.go") {
+			t.Fatalf("expected step status + param summary, got %q", p2.Message)
+		}
+
+		thinkingLine := `{"event":"step_update","step_update":{"conversation_id":"conv-step-1","step_index":2,"state":"ACTIVE","step_type":"thinking"}}`
+		p3 := agy.ParseStreamLine(thinkingLine, false)
+		if p3.EventType != bus.EventTask || p3.ToolName != "" {
+			t.Fatalf("expected EventTask without ToolName for thinking step, got type=%s tool=%q", p3.EventType, p3.ToolName)
+		}
+		if p3.Message != "[step 2] thinking (ACTIVE)" {
+			t.Fatalf("unexpected thinking status message: %q", p3.Message)
+		}
+	})
+
+	t.Run("Run deduplicates identical step status heartbeats and attaches cumulative liveUsage without double-counting", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("shell script fake agy test is unix-only")
+		}
+		dir := t.TempDir()
+		fakeAgy := filepath.Join(dir, "fake-agy")
+		script := `#!/bin/sh
+printf '%s\n' '{"event":"init","conversation_id":"conv-live-1","init":{"model":"gemini-4-neon"}}'
+printf '%s\n' '{"event":"step_update","step_update":{"conversation_id":"conv-live-1","step_index":3,"state":"ACTIVE","step_type":"run_command"}}'
+printf '%s\n' '{"event":"step_update","step_update":{"conversation_id":"conv-live-1","step_index":3,"state":"ACTIVE","step_type":"run_command"}}'
+printf '%s\n' '{"event":"step_update","step_update":{"conversation_id":"conv-live-1","step_index":3,"state":"DONE","step_type":"run_command","usage":{"input_tokens":500,"output_tokens":120,"cache_read_tokens":200}}}'
+printf '%s\n' '{"event":"step_update","step_update":{"conversation_id":"conv-live-1","step_index":4,"state":"DONE","step_type":"replace_file_content","usage":{"input_tokens":700,"output_tokens":180,"cache_read_tokens":300}}}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"conv-live-1","status":"SUCCESS","response":"All done","usage":{"input_tokens":1200,"output_tokens":300,"cache_read_tokens":500}}}'
+`
+		if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
+			t.Fatalf("write fake agy: %v", err)
+		}
+		adapter := &AntigravityAdapter{binary: fakeAgy}
+		var nonEmptyMsgs []string
+		var liveUsages []map[string]any
+		var usageEvents []UsageHint
+
+		err := adapter.Run(context.Background(), RunRequest{Prompt: "live test"}, func(pl ParsedLine) {
+			if pl.Message != "" {
+				nonEmptyMsgs = append(nonEmptyMsgs, pl.Message)
+			}
+			if pl.Data != nil {
+				if lu, ok := pl.Data["liveUsage"].(map[string]any); ok {
+					liveUsages = append(liveUsages, lu)
+				}
+			}
+			if pl.Usage != nil {
+				usageEvents = append(usageEvents, *pl.Usage)
+			}
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+
+		wantMsgs := []string{
+			"[step 3] run_command (ACTIVE)",
+			"[step 3] run_command (DONE)",
+			"[step 4] replace_file_content (DONE)",
+		}
+		if !reflect.DeepEqual(nonEmptyMsgs, wantMsgs) {
+			t.Fatalf("unexpected deduplicated step messages:\ngot:  %#v\nwant: %#v", nonEmptyMsgs, wantMsgs)
+		}
+
+		if len(liveUsages) != 2 {
+			t.Fatalf("expected 2 cumulative liveUsage snapshots during run, got %d: %#v", len(liveUsages), liveUsages)
+		}
+		if liveUsages[0]["inputTokens"] != int64(500) || liveUsages[0]["outputTokens"] != int64(120) || liveUsages[0]["totalTokens"] != int64(820) {
+			t.Fatalf("unexpected first liveUsage snapshot: %#v", liveUsages[0])
+		}
+		if liveUsages[1]["inputTokens"] != int64(1200) || liveUsages[1]["outputTokens"] != int64(300) || liveUsages[1]["totalTokens"] != int64(2000) {
+			t.Fatalf("unexpected second cumulative liveUsage snapshot: %#v", liveUsages[1])
+		}
+
+		if len(usageEvents) != 1 || !usageEvents[0].IsAggregate || usageEvents[0].InputTokens != 1200 || usageEvents[0].OutputTokens != 300 {
+			t.Fatalf("expected exactly 1 aggregate UsageHint (no double-counting), got %#v", usageEvents)
 		}
 	})
 }

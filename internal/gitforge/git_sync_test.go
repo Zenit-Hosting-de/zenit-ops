@@ -34,7 +34,7 @@ func syncTestRunGit(t *testing.T, dir string, args ...string) string {
 func syncTestConfigIdentity(t *testing.T, dir string) {
 	t.Helper()
 	syncTestRunGit(t, dir, "config", "user.name", "Zenit Sync Test")
-	syncTestRunGit(t, dir, "config", "user.email", "sync-test@zenit-hosting.de")
+	syncTestRunGit(t, dir, "config", "user.email", "sync-test@example.com")
 }
 
 func syncTestWriteFile(t *testing.T, dir, relPath, content string) {
@@ -96,9 +96,9 @@ func TestSyncBuildAuthArgsAndTransientHTTPSURL(t *testing.T) {
 	glToken := "glpat_unit_test_secret_67890"
 	glCfg, err := buildGitHTTPAuthConfig(InstanceConfig{
 		Provider: ProviderGitLab,
-		BaseURL:  "https://git.zenit-hosting.de",
+		BaseURL:  "https://git.example.com",
 		Token:    glToken,
-	}, "https://git.zenit-hosting.de/zenit/core/api.git")
+	}, "https://git.example.com/zenit/core/api.git")
 	if err != nil {
 		t.Fatalf("buildGitHTTPAuthConfig GitLab failed: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestSyncBuildAuthArgsAndTransientHTTPSURL(t *testing.T) {
 	wantGLHeader := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("oauth2:"+glToken))
 	if len(glCfg) != 2 ||
 		glCfg[0].Key != "credential.helper" || glCfg[0].Value != "" ||
-		glCfg[1].Key != "http.https://git.zenit-hosting.de/.extraHeader" || glCfg[1].Value != wantGLHeader {
+		glCfg[1].Key != "http.https://git.example.com/.extraHeader" || glCfg[1].Value != wantGLHeader {
 		t.Fatalf("unexpected GitLab auth config: %#v", glCfg)
 	}
 
@@ -121,17 +121,17 @@ func TestSyncBuildAuthArgsAndTransientHTTPSURL(t *testing.T) {
 
 	if sshCfg, err := buildGitHTTPAuthConfig(InstanceConfig{
 		Provider: ProviderGitLab,
-		BaseURL:  "https://git.zenit-hosting.de",
+		BaseURL:  "https://git.example.com",
 		Token:    glToken,
-	}, "git@git.zenit-hosting.de:zenit/core/api.git"); err != nil || len(sshCfg) != 0 {
+	}, "git@git.example.com:zenit/core/api.git"); err != nil || len(sshCfg) != 0 {
 		t.Fatalf("expected nil auth config for SSH URL, got %#v (err=%v)", sshCfg, err)
 	}
 
 	// Transient HTTPS URL derivation
 	if got := buildTransientHTTPSURL(InstanceConfig{
 		Provider: ProviderGitLab,
-		BaseURL:  "https://git.zenit-hosting.de/",
-	}, "zenit/core/api"); got != "https://git.zenit-hosting.de/zenit/core/api.git" {
+		BaseURL:  "https://git.example.com/",
+	}, "zenit/core/api"); got != "https://git.example.com/zenit/core/api.git" {
 		t.Fatalf("unexpected transient GitLab HTTPS URL: %q", got)
 	}
 	if got := buildTransientHTTPSURL(InstanceConfig{

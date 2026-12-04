@@ -468,3 +468,124 @@ func TestCallForgeToolCustomGitLab(t *testing.T) {
 		t.Fatalf("expected validation error for missing issue title, got handled=%v res=%+v", handled, errRes)
 	}
 }
+
+func TestMCPForgeControlPlaneExtendedActions(t *testing.T) {
+	var issueStateUpdated, prReviewed, pipelineCanceled bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		p := strings.TrimPrefix(r.URL.Path, "/api/v3")
+		switch {
+		case r.Method == http.MethodGet && p == "/repos/acme/app/pulls/42":
+			_, _ = w.Write([]byte(`{"number":42,"title":"Add MCP review","state":"open","html_url":"https://github.com/acme/app/pull/42","head":{"ref":"feat/mcp"},"base":{"ref":"main"},"user":{"login":"dev"}}`))
+		case r.Method == http.MethodGet && p == "/repos/acme/app/pulls/42/files":
+			_, _ = w.Write([]byte(`[{"filename":"internal/mcp/forge_tools.go","status":"modified","additions":20,"deletions":2,"patch":"@@ -1,2 +1,4 @@"}]`))
+		case r.Method == http.MethodGet && p == "/repos/acme/app/issues/42/comments":
+			_, _ = w.Write([]byte(`[{"id":10,"body":"Looks good","user":{"login":"rev"},"created_at":"2026-01-01T10:00:00Z"}]`))
+		case r.Method == http.MethodGet && p == "/repos/acme/app/pulls/42/comments":
+			_, _ = w.Write([]byte(`[{"id":11,"body":"Nitpick","path":"internal/mcp/forge_tools.go","line":42,"user":{"login":"rev"},"created_at":"2026-01-01T10:05:00Z"}]`))
+		case r.Method == http.MethodPost && p == "/repos/acme/app/pulls/42/reviews":
+			prReviewed = true
+			_, _ = w.Write([]byte(`{"id":99,"state":"APPROVED","body":"LGTM","user":{"login":"bot"},"submitted_at":"2026-01-01T10:10:00Z"}`))
+		case r.Method == http.MethodPatch && p == "/repos/acme/app/issues/7":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["state"] == "closed" {
+				issueStateUpdated = true
+			}
+			_, _ = w.Write([]byte(`{"number":7,"title":"Bug","state":"closed","html_url":"https://github.com/acme/app/issues/7","user":{"login":"dev"}}`))
+		case r.Method == http.MethodGet && p == "/repos/acme/app/actions/jobs/9001":
+			_, _ = w.Write([]byte(`{"id":9001,"name":"go-test","status":"completed","conclusion":"failure"}`))
+		case r.Method == http.MethodGet && p == "/repos/acme/app/actions/jobs/9001/logs":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("FAIL TestSomething\n"))
+		case r.Method == http.MethodPost && p == "/repos/acme/app/actions/runs/500/cancel":
+			pipelineCanceled = true
+			w.WriteHeader(http.StatusAccepted)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	dataDir := t.TempDir()
+	wsDir := t.TempDir()
+	store, err := gitforge.NewStore(dataDir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	inst, err := store.Add(gitforge.InstanceConfig{
+		Name:     "GitHub Mock",
+		Provider: gitforge.ProviderGitHub,
+		BaseURL:  ts.URL,
+		Token:    "ghp_test_token",
+	})
+	if err != nil {
+		t.Fatalf("store.Add: %v", err)
+	}
+
+	srv, err := NewServer(Options{
+		DataDir:       dataDir,
+		WorkspacePath: wsDir,
+		WorkspaceID:   "ws-forge-ext",
+		Version:       "test",
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	ctx := context.Background()
+	call := func(name string, payload map[string]any) string {
+		t.Helper()
+		payload["instanceId"] = inst.ID
+		payload["repo"] = "acme/app"
+		raw, _ := json.Marshal(payload)
+		res := srv.dispatchTool(ctx, name, raw)
+		if res.IsError || len(res.Content) == 0 {
+			t.Fatalf("%s(%v) failed: %+v", name, payload["action"], res)
+		}
+		return res.Content[0].Text
+	}
+
+	// PR detail, files, comments, review
+	if out := call("zenit_forge_prs", map[string]any{"action": "detail", "number": 42}); !strings.Contains(out, "Add MCP review") {
+		t.Fatalf("unexpected detail output: %s", out)
+	}
+	if out := call("zenit_forge_prs", map[string]any{"action": "files", "number": 42}); !strings.Contains(out, "internal/mcp/forge_tools.go") {
+		t.Fatalf("unexpected files output: %s", out)
+	}
+	if out := call("zenit_forge_prs", map[string]any{"action": "comments", "number": 42}); !strings.Contains(out, "Nitpick") {
+		t.Fatalf("unexpected comments output: %s", out)
+	}
+	if out := call("zenit_forge_prs", map[string]any{
+		"action": "review",
+		"number": 42,
+		"event":  "APPROVE",
+		"body":   "LGTM",
+	}); !prReviewed || !strings.Contains(out, "APPROVED") {
+		t.Fatalf("unexpected review output (called=%v): %s", prReviewed, out)
+	}
+
+	// Issue state update
+	if out := call("zenit_forge_issues", map[string]any{
+		"action": "state",
+		"number": 7,
+		"state":  "closed",
+	}); !issueStateUpdated || !strings.Contains(out, `"state": "closed"`) {
+		t.Fatalf("unexpected issue state output (updated=%v): %s", issueStateUpdated, out)
+	}
+
+	// Pipeline job_log and cancel
+	if out := call("zenit_forge_pipelines", map[string]any{
+		"action": "job_log",
+		"jobId":  "9001",
+	}); !strings.Contains(out, "FAIL TestSomething") {
+		t.Fatalf("unexpected job_log output: %s", out)
+	}
+	if out := call("zenit_forge_pipelines", map[string]any{
+		"action":     "cancel",
+		"pipelineId": "500",
+	}); !pipelineCanceled || !strings.Contains(out, `"canceled": true`) {
+		t.Fatalf("unexpected cancel output (canceled=%v): %s", pipelineCanceled, out)
+	}
+}

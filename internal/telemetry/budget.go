@@ -12,24 +12,30 @@ import (
 
 // BudgetStatus reports daily and weekly budget utilization and warning/pause states.
 type BudgetStatus struct {
-	Provider         string  `json:"provider"`
-	DailyTokens      int64   `json:"dailyTokens"`
-	DailyTokenLimit  int64   `json:"dailyTokenLimit"`
-	DailyCostUSD     float64 `json:"dailyCostUsd"`
-	DailyCostLimit   float64 `json:"dailyCostLimit"`
-	DailyPercent     float64 `json:"dailyPercent"`
-	WeeklyTokens     int64   `json:"weeklyTokens"`
-	WeeklyTokenLimit int64   `json:"weeklyTokenLimit"`
-	WeeklyCostUSD    float64 `json:"weeklyCostUsd"`
-	WeeklyCostLimit  float64 `json:"weeklyCostLimit"`
-	WeeklyPercent    float64 `json:"weeklyPercent"`
-	MaxPercent       float64 `json:"maxPercent"`
-	Warning          bool    `json:"warning"`                 // >= 75%
-	Paused           bool    `json:"paused"`                  // (>= 95% && AutoPauseAt95) || HardStopped
-	AutoPauseAt95    bool    `json:"autoPauseAt95"`
-	HardStopAt100    bool    `json:"hardStopAt100,omitempty"` // whether >= 100% hard block is enabled
-	HardStopped      bool    `json:"hardStopped,omitempty"`   // >= 100% of a non-zero explicit limit && (AutoPauseAt95 || HardStopAt100)
-	Reason           string  `json:"reason,omitempty"`
+	Provider           string  `json:"provider"`
+	DailyTokens        int64   `json:"dailyTokens"`
+	DailyCacheTokens   int64   `json:"dailyCacheTokens,omitempty"`
+	DailyTokenLimit    int64   `json:"dailyTokenLimit"`
+	DailyTokenPercent  float64 `json:"dailyTokenPercent,omitempty"`
+	DailyCostUSD       float64 `json:"dailyCostUsd"`
+	DailyCostLimit     float64 `json:"dailyCostLimit"`
+	DailyCostPercent   float64 `json:"dailyCostPercent,omitempty"`
+	DailyPercent       float64 `json:"dailyPercent"`
+	WeeklyTokens       int64   `json:"weeklyTokens"`
+	WeeklyCacheTokens  int64   `json:"weeklyCacheTokens,omitempty"`
+	WeeklyTokenLimit   int64   `json:"weeklyTokenLimit"`
+	WeeklyTokenPercent float64 `json:"weeklyTokenPercent,omitempty"`
+	WeeklyCostUSD      float64 `json:"weeklyCostUsd"`
+	WeeklyCostLimit    float64 `json:"weeklyCostLimit"`
+	WeeklyCostPercent  float64 `json:"weeklyCostPercent,omitempty"`
+	WeeklyPercent      float64 `json:"weeklyPercent"`
+	MaxPercent         float64 `json:"maxPercent"`
+	Warning            bool    `json:"warning"`                 // >= 75%
+	Paused             bool    `json:"paused"`                  // (>= 95% && AutoPauseAt95) || HardStopped
+	AutoPauseAt95      bool    `json:"autoPauseAt95"`
+	HardStopAt100      bool    `json:"hardStopAt100,omitempty"` // whether >= 100% hard block is enabled
+	HardStopped        bool    `json:"hardStopped,omitempty"`   // >= 100% of a non-zero explicit limit && (AutoPauseAt95 || HardStopAt100)
+	Reason             string  `json:"reason,omitempty"`
 }
 
 // WorkspaceCostSummary summarizes daily, weekly, and all-time usage scoped to one workspace.
@@ -246,12 +252,23 @@ func EvaluateBudget(provider string, agg ProviderAggregate, limit config.BudgetL
 }
 
 // EvaluateBudgetWithHardStop evaluates provider utilization with configurable >=100% hard blocking.
+// Prompt cache reads (DailyCacheRead / WeeklyCacheRead) are excluded from the token-limit numerator
+// because cached prefix re-reads are heavily discounted and already reflected accurately in CostUSD.
 func EvaluateBudgetWithHardStop(provider string, agg ProviderAggregate, limit config.BudgetLimit, hardStopAt100 bool) BudgetStatus {
-	dailyTokPct := percent(float64(agg.DailyTokens), float64(limit.DailyTokenLimit))
+	dailyBillable := agg.DailyTokens - agg.DailyCacheRead
+	if dailyBillable < 0 {
+		dailyBillable = 0
+	}
+	weeklyBillable := agg.WeeklyTokens - agg.WeeklyCacheRead
+	if weeklyBillable < 0 {
+		weeklyBillable = 0
+	}
+
+	dailyTokPct := percent(float64(dailyBillable), float64(limit.DailyTokenLimit))
 	dailyCostPct := percent(agg.DailyCostUSD, limit.DailyCostUSD)
 	dailyPct := math.Max(dailyTokPct, dailyCostPct)
 
-	weeklyTokPct := percent(float64(agg.WeeklyTokens), float64(limit.WeeklyTokenLimit))
+	weeklyTokPct := percent(float64(weeklyBillable), float64(limit.WeeklyTokenLimit))
 	weeklyCostPct := percent(agg.WeeklyCostUSD, limit.WeeklyCostUSD)
 	weeklyPct := math.Max(weeklyTokPct, weeklyCostPct)
 
@@ -271,24 +288,30 @@ func EvaluateBudgetWithHardStop(provider string, agg ProviderAggregate, limit co
 	}
 
 	return BudgetStatus{
-		Provider:         provider,
-		DailyTokens:      agg.DailyTokens,
-		DailyTokenLimit:  limit.DailyTokenLimit,
-		DailyCostUSD:     roundUSD(agg.DailyCostUSD),
-		DailyCostLimit:   limit.DailyCostUSD,
-		DailyPercent:     round1(dailyPct),
-		WeeklyTokens:     agg.WeeklyTokens,
-		WeeklyTokenLimit: limit.WeeklyTokenLimit,
-		WeeklyCostUSD:    roundUSD(agg.WeeklyCostUSD),
-		WeeklyCostLimit:  limit.WeeklyCostUSD,
-		WeeklyPercent:    round1(weeklyPct),
-		MaxPercent:       round1(maxPct),
-		Warning:          warning,
-		Paused:           paused,
-		AutoPauseAt95:    limit.AutoPauseAt95,
-		HardStopAt100:    hardStopAt100,
-		HardStopped:      hardStopped,
-		Reason:           reason,
+		Provider:           provider,
+		DailyTokens:        dailyBillable,
+		DailyCacheTokens:   agg.DailyCacheRead,
+		DailyTokenLimit:    limit.DailyTokenLimit,
+		DailyTokenPercent:  round1(dailyTokPct),
+		DailyCostUSD:       roundUSD(agg.DailyCostUSD),
+		DailyCostLimit:     limit.DailyCostUSD,
+		DailyCostPercent:   round1(dailyCostPct),
+		DailyPercent:       round1(dailyPct),
+		WeeklyTokens:       weeklyBillable,
+		WeeklyCacheTokens:  agg.WeeklyCacheRead,
+		WeeklyTokenLimit:   limit.WeeklyTokenLimit,
+		WeeklyTokenPercent: round1(weeklyTokPct),
+		WeeklyCostUSD:      roundUSD(agg.WeeklyCostUSD),
+		WeeklyCostLimit:    limit.WeeklyCostUSD,
+		WeeklyCostPercent:  round1(weeklyCostPct),
+		WeeklyPercent:      round1(weeklyPct),
+		MaxPercent:         round1(maxPct),
+		Warning:            warning,
+		Paused:             paused,
+		AutoPauseAt95:      limit.AutoPauseAt95,
+		HardStopAt100:      hardStopAt100,
+		HardStopped:        hardStopped,
+		Reason:             reason,
 	}
 }
 

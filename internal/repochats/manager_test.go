@@ -51,7 +51,7 @@ func makeMultiRepoWorkspace(t *testing.T) (string, config.Workspace) {
 	root := t.TempDir()
 	backendDir := filepath.Join(root, "backend")
 	frontendDir := filepath.Join(root, "frontend")
-	daemonDir := filepath.Join(root, "zenitd")
+	daemonDir := filepath.Join(root, "nodedaemon")
 	uiDir := filepath.Join(root, "zenit-ui")
 	for _, d := range []string{backendDir, frontendDir, daemonDir, uiDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -60,14 +60,14 @@ func makeMultiRepoWorkspace(t *testing.T) (string, config.Workspace) {
 	}
 
 	ws := config.Workspace{
-		ID:              "ws-zenit-hosting",
-		Name:            "Zenit Hosting",
+		ID:              "ws-acme-platform",
+		Name:            "Acme Platform",
 		Path:            backendDir,
 		DefaultProvider: "claude-code",
 		Layers: []config.LayerConfig{
 			{
 				ID:       "steuerer",
-				Name:     "Zenit Steuerer (Hub)",
+				Name:     "Hub Orchestrator (Steuerer)",
 				Role:     "orchestrator",
 				Access:   "read-only",
 				Path:     "",
@@ -77,7 +77,7 @@ func makeMultiRepoWorkspace(t *testing.T) (string, config.Workspace) {
 			},
 			{
 				ID:       "backend",
-				Name:     "Zenit Backend",
+				Name:     "Backend",
 				Role:     "backend",
 				Path:     backendDir,
 				Provider: "claude-code",
@@ -86,7 +86,7 @@ func makeMultiRepoWorkspace(t *testing.T) (string, config.Workspace) {
 			},
 			{
 				ID:       "frontend",
-				Name:     "Zenit Frontend",
+				Name:     "Frontend",
 				Role:     "frontend",
 				Path:     frontendDir,
 				Provider: "claude-code",
@@ -94,7 +94,7 @@ func makeMultiRepoWorkspace(t *testing.T) (string, config.Workspace) {
 			},
 			{
 				ID:       "daemon",
-				Name:     "Zenit Daemon",
+				Name:     "Service Daemon",
 				Role:     "daemon",
 				Path:     daemonDir,
 				Provider: "claude-code",
@@ -174,7 +174,7 @@ func TestEnsureWorkspaceChats_MultiRepoAndSingleRepo(t *testing.T) {
 	// Verify snapshots are deep-cloned (caller mutation does not leak into manager state).
 	sessions[1].RepoName = "MUTATED"
 	again := mgr.EnsureWorkspaceChats(ws)
-	if again[1].RepoName != "Zenit Backend" {
+	if again[1].RepoName != "Backend" {
 		t.Fatalf("expected deep clone protection, got mutated RepoName %q", again[1].RepoName)
 	}
 

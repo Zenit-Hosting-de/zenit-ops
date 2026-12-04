@@ -52,10 +52,13 @@ const (
 	MinTimeoutMinutes      = 1
 	MaxTimeoutMinutes      = 180 // 3 hours
 	DefaultTimeoutMinutes  = 15
+	MinMaxRetries          = 0
+	MaxMaxRetries          = 2
 	MaxHistoryEntries      = 15
 	DefaultTickInterval    = 30 * time.Second
 
-	maxConcurrentTickTasks = 4
+	maxConcurrentTickTasks = 8
+	defaultRetryBackoff    = 2 * time.Second
 	safetyHandoffLookback  = 12 * time.Hour
 	gitStatusTimeout       = 5 * time.Second
 )
@@ -88,6 +91,7 @@ type Task struct {
 	IntervalMinutes int            `json:"intervalMinutes"`
 	CronExpr        string         `json:"cronExpr,omitempty"`
 	TimeoutMinutes  int            `json:"timeoutMinutes,omitempty"`
+	MaxRetries      int            `json:"maxRetries,omitempty"`
 	Enabled         bool           `json:"enabled"`
 	LayerID         string         `json:"layerId,omitempty"`
 	Prompt          string         `json:"prompt,omitempty"`
@@ -112,6 +116,7 @@ type TaskPatch struct {
 	IntervalMinutes *int    `json:"intervalMinutes,omitempty"`
 	CronExpr        *string `json:"cronExpr,omitempty"`
 	TimeoutMinutes  *int    `json:"timeoutMinutes,omitempty"`
+	MaxRetries      *int    `json:"maxRetries,omitempty"`
 	Enabled         *bool   `json:"enabled,omitempty"`
 	LayerID         *string `json:"layerId,omitempty"`
 	Prompt          *string `json:"prompt,omitempty"`
@@ -141,6 +146,11 @@ type ExecutorOptions struct {
 	ScriptRunner    ScriptRunner
 }
 
+type runningCancel struct {
+	wsID   string
+	cancel context.CancelFunc
+}
+
 // Engine manages persistent scheduled automations, background execution, and event emission.
 type Engine struct {
 	mu           sync.RWMutex
@@ -149,11 +159,13 @@ type Engine struct {
 	exec         ExecutorFunc
 	tasks        []Task
 	running      map[string]bool
+	cancelFuncs  map[string]runningCancel
 	sem          chan struct{}
 	activeWG     sync.WaitGroup
 	started      bool
 	stopDone     chan struct{}
 	tickInterval time.Duration
+	retryBackoff time.Duration
 	nowFn        func() time.Time
 }
 
@@ -173,14 +185,38 @@ func NewEngine(dataDir string, eventBus *bus.Bus, exec ExecutorFunc) (*Engine, e
 		exec:         exec,
 		tasks:        []Task{},
 		running:      make(map[string]bool),
+		cancelFuncs:  make(map[string]runningCancel),
 		sem:          make(chan struct{}, maxConcurrentTickTasks),
 		tickInterval: DefaultTickInterval,
+		retryBackoff: defaultRetryBackoff,
 		nowFn:        func() time.Time { return time.Now().UTC() },
 	}
 	if err := e.load(); err != nil {
 		return nil, err
 	}
 	return e, nil
+}
+
+// CancelRunning cancels an actively executing (or queued) scheduled task cleanly without
+// stopping the scheduler daemon. Returns true if a matching running task was canceled.
+func (e *Engine) CancelRunning(wsID, taskID string) bool {
+	wsID = strings.TrimSpace(wsID)
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return false
+	}
+
+	e.mu.Lock()
+	entry, ok := e.cancelFuncs[taskID]
+	if !ok || (wsID != "" && entry.wsID != wsID) {
+		e.mu.Unlock()
+		return false
+	}
+	delete(e.cancelFuncs, taskID)
+	e.mu.Unlock()
+
+	entry.cancel()
+	return true
 }
 
 // SetExecutor attaches or replaces the task execution function in a thread-safe manner.
@@ -300,6 +336,7 @@ func (e *Engine) Create(workspaceID string, input Task) (Task, error) {
 
 	interval := clampInterval(input.IntervalMinutes)
 	timeoutMin := clampTimeoutMinutes(input.TimeoutMinutes)
+	maxRetries := clampMaxRetries(input.MaxRetries)
 	now := e.now()
 
 	task := Task{
@@ -310,6 +347,7 @@ func (e *Engine) Create(workspaceID string, input Task) (Task, error) {
 		IntervalMinutes: interval,
 		CronExpr:        cronExpr,
 		TimeoutMinutes:  timeoutMin,
+		MaxRetries:      maxRetries,
 		Enabled:         input.Enabled,
 		LayerID:         strings.TrimSpace(input.LayerID),
 		Prompt:          strings.TrimSpace(input.Prompt),
@@ -391,6 +429,9 @@ func (e *Engine) Update(workspaceID, id string, patch TaskPatch) (Task, error) {
 	}
 	if patch.TimeoutMinutes != nil {
 		updated.TimeoutMinutes = clampTimeoutMinutes(*patch.TimeoutMinutes)
+	}
+	if patch.MaxRetries != nil {
+		updated.MaxRetries = clampMaxRetries(*patch.MaxRetries)
 	}
 	if patch.Enabled != nil {
 		updated.Enabled = *patch.Enabled
@@ -494,12 +535,15 @@ func (e *Engine) RunNow(ctx context.Context, workspaceID, id string) (Task, erro
 	}
 
 	taskID := e.tasks[idx].ID
+	taskWSID := e.tasks[idx].WorkspaceID
+	taskCtx, taskCancel := context.WithCancel(ctx)
 	e.running[taskID] = true
+	e.cancelFuncs[taskID] = runningCancel{wsID: taskWSID, cancel: taskCancel}
 	e.tasks[idx].LastStatus = StatusRunning
 	taskSnap := cloneTask(e.tasks[idx])
 	e.mu.Unlock()
 
-	return e.executeReservedTask(ctx, taskSnap, execFn, time.Time{})
+	return e.executeReservedTask(taskCtx, taskCancel, taskSnap, execFn, time.Time{})
 }
 
 // Tick checks all enabled tasks whose NextRunAt is due at or before now, reserves their per-task
@@ -521,6 +565,8 @@ func (e *Engine) Tick(ctx context.Context, now time.Time) int {
 	type dispatchedTask struct {
 		task       Task
 		prevStatus string
+		ctx        context.Context
+		cancel     context.CancelFunc
 	}
 
 	e.mu.Lock()
@@ -539,12 +585,16 @@ func (e *Engine) Tick(ctx context.Context, now time.Time) int {
 		if e.running[t.ID] {
 			continue
 		}
+		taskCtx, taskCancel := context.WithCancel(ctx)
 		prevStatus := t.LastStatus
 		e.running[t.ID] = true
+		e.cancelFuncs[t.ID] = runningCancel{wsID: t.WorkspaceID, cancel: taskCancel}
 		t.LastStatus = StatusRunning
 		dispatched = append(dispatched, dispatchedTask{
 			task:       cloneTask(*t),
 			prevStatus: prevStatus,
+			ctx:        taskCtx,
+			cancel:     taskCancel,
 		})
 	}
 	e.mu.Unlock()
@@ -560,9 +610,11 @@ func (e *Engine) Tick(ctx context.Context, now time.Time) int {
 			select {
 			case e.sem <- struct{}{}:
 				defer func() { <-e.sem }()
-			case <-ctx.Done():
+			case <-d.ctx.Done():
+				d.cancel()
 				e.mu.Lock()
 				delete(e.running, d.task.ID)
+				delete(e.cancelFuncs, d.task.ID)
 				if curIdx := e.findIndexLocked(d.task.WorkspaceID, d.task.ID); curIdx >= 0 && e.tasks[curIdx].LastStatus == StatusRunning {
 					e.tasks[curIdx].LastStatus = d.prevStatus
 				}
@@ -570,29 +622,66 @@ func (e *Engine) Tick(ctx context.Context, now time.Time) int {
 				return
 			}
 
-			_, _ = e.executeReservedTask(ctx, d.task, execFn, now)
+			_, _ = e.executeReservedTask(d.ctx, d.cancel, d.task, execFn, now)
 		}(item)
 	}
 
 	return len(dispatched)
 }
 
-func (e *Engine) executeReservedTask(ctx context.Context, taskSnap Task, execFn ExecutorFunc, refNow time.Time) (Task, error) {
+func (e *Engine) executeReservedTask(taskCtx context.Context, taskCancel context.CancelFunc, taskSnap Task, execFn ExecutorFunc, refNow time.Time) (Task, error) {
 	taskID := taskSnap.ID
 	wsID := taskSnap.WorkspaceID
 
 	defer func() {
+		if taskCancel != nil {
+			taskCancel()
+		}
 		e.mu.Lock()
 		delete(e.running, taskID)
+		delete(e.cancelFuncs, taskID)
 		e.mu.Unlock()
 	}()
 
 	timeout := time.Duration(clampTimeoutMinutes(taskSnap.TimeoutMinutes)) * time.Minute
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	runCtx, cancel := context.WithTimeout(taskCtx, timeout)
 	defer cancel()
 
+	maxRetries := clampMaxRetries(taskSnap.MaxRetries)
+	e.mu.RLock()
+	backoff := e.retryBackoff
+	e.mu.RUnlock()
+
 	start := e.now()
-	summary, execErr := execFn(runCtx, taskSnap)
+	var summary string
+	var execErr error
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		if attempt > 0 {
+			if runCtx.Err() != nil {
+				execErr = runCtx.Err()
+				break
+			}
+			if backoff > 0 {
+				timer := time.NewTimer(backoff)
+				select {
+				case <-timer.C:
+				case <-runCtx.Done():
+					timer.Stop()
+					execErr = runCtx.Err()
+				}
+				if runCtx.Err() != nil {
+					break
+				}
+			}
+		}
+		summary, execErr = execFn(runCtx, taskSnap)
+		if execErr == nil {
+			break
+		}
+		if runCtx.Err() != nil || errors.Is(execErr, context.Canceled) || errors.Is(execErr, context.DeadlineExceeded) {
+			break
+		}
+	}
 	finished := e.now()
 	durSec := roundSec(finished.Sub(start))
 	if durSec < 0 {
@@ -1100,6 +1189,16 @@ func clampTimeoutMinutes(minutes int) int {
 	return minutes
 }
 
+func clampMaxRetries(n int) int {
+	if n <= MinMaxRetries {
+		return MinMaxRetries
+	}
+	if n > MaxMaxRetries {
+		return MaxMaxRetries
+	}
+	return n
+}
+
 func computeNextRun(task Task, after time.Time) (time.Time, error) {
 	ref := after.UTC()
 	if expr := strings.TrimSpace(task.CronExpr); expr != "" {
@@ -1154,6 +1253,7 @@ func (e *Engine) load() error {
 	for i := range loaded {
 		loaded[i].IntervalMinutes = clampInterval(loaded[i].IntervalMinutes)
 		loaded[i].TimeoutMinutes = clampTimeoutMinutes(loaded[i].TimeoutMinutes)
+		loaded[i].MaxRetries = clampMaxRetries(loaded[i].MaxRetries)
 		if loaded[i].LastStatus == StatusRunning {
 			loaded[i].LastStatus = ""
 			coalesced = true

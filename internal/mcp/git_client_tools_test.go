@@ -53,7 +53,7 @@ func gitClientTestInitRepo(t *testing.T) string {
 	gitClientTestRunGit(t, repoDir, "init")
 	gitClientTestRunGit(t, repoDir, "checkout", "-b", "main")
 	gitClientTestRunGit(t, repoDir, "config", "user.name", "Zenit Tester")
-	gitClientTestRunGit(t, repoDir, "config", "user.email", "tester@zenit-hosting.de")
+	gitClientTestRunGit(t, repoDir, "config", "user.email", "tester@example.com")
 	gitClientTestRunGit(t, repoDir, "config", "commit.gpgsign", "false")
 	gitClientTestRunGit(t, repoDir, "config", "tag.gpgsign", "false")
 
@@ -320,7 +320,7 @@ func TestCallGitCloneToolEndToEnd(t *testing.T) {
 	seedDir := filepath.Join(t.TempDir(), "seed")
 	gitClientTestRunGit(t, filepath.Dir(seedDir), "clone", bareDir, seedDir)
 	gitClientTestRunGit(t, seedDir, "config", "user.name", "Seed Bot")
-	gitClientTestRunGit(t, seedDir, "config", "user.email", "seed@zenit-hosting.de")
+	gitClientTestRunGit(t, seedDir, "config", "user.email", "seed@example.com")
 	gitClientTestRunGit(t, seedDir, "config", "commit.gpgsign", "false")
 	gitClientTestRunGit(t, seedDir, "checkout", "-B", "main")
 	gitClientTestWriteFile(t, seedDir, "app.go", "package main\n// v1\n")

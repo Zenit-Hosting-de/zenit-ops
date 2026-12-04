@@ -47,6 +47,7 @@ const THEME_CYCLE = ['dark', 'light', 'contrast', 'system'] as const;
 const GROUP_ROUTE_PREFIXES: Readonly<Record<SidebarGroupId, readonly string[]>> = {
   control: [
     '/cockpit',
+    '/goals',
     '/chats',
     '/repo-chats',
     '/mission-control',
@@ -58,7 +59,7 @@ const GROUP_ROUTE_PREFIXES: Readonly<Record<SidebarGroupId, readonly string[]>> 
   ],
   knowledge: ['/graph', '/memory', '/code', '/rules', '/env-setup', '/telemetry'],
   git: ['/git-client', '/git-studio', '/git-forge', '/worktrees', '/releases', '/repos'],
-  infra: ['/services', '/api-studio', '/browser', '/kubernetes', '/ssh', '/providers'],
+  infra: ['/services', '/api-studio', '/browser', '/environments', '/kubernetes', '/ssh', '/providers'],
 };
 
 @Component({
@@ -105,12 +106,15 @@ export class App implements OnInit, OnDestroy {
 
   readonly formattedTodayTokens = computed(() => {
     const n = this.state.usageSummary()?.todayTokens ?? 0;
+    if (n >= 10_000) {
+      return new Intl.NumberFormat('de-DE', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
+    }
     return new Intl.NumberFormat('de-DE').format(n);
   });
 
   readonly formattedTodayCost = computed(() => {
     const c = this.state.usageSummary()?.todayCostUsd ?? 0;
-    return new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 4 }).format(c);
+    return new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(c);
   });
 
   readonly weeklyBudgetWidth = computed(() => {

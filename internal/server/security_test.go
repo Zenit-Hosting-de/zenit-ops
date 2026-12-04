@@ -502,12 +502,12 @@ func TestSecurityFSBrowseBlocksProtectedDirectories(t *testing.T) {
 	fakeHome := t.TempDir()
 	t.Setenv("HOME", fakeHome)
 
-	zenitDir := filepath.Join(fakeHome, ".zenit-ops")
+	opsDir := filepath.Join(fakeHome, ".zenit-ops")
 	sshDir := filepath.Join(fakeHome, ".ssh")
 	sshSubDir := filepath.Join(sshDir, "keys")
 	safeDir := filepath.Join(fakeHome, "projects", "demo")
 	gitDir := filepath.Join(safeDir, ".git")
-	for _, d := range []string{zenitDir, sshSubDir, gitDir} {
+	for _, d := range []string{opsDir, sshSubDir, gitDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatalf("mkdir %s: %v", d, err)
 		}
@@ -524,7 +524,7 @@ func TestSecurityFSBrowseBlocksProtectedDirectories(t *testing.T) {
 	blockedPaths := []string{
 		"~/.zenit-ops",
 		"~/.ssh",
-		zenitDir,
+		opsDir,
 		sshDir,
 		sshSubDir,
 		gitDir,
@@ -562,7 +562,7 @@ func TestSecurityFSBrowseBlocksProtectedDirectories(t *testing.T) {
 		"folderName": "evil-repo",
 	}, http.StatusForbidden)
 	env.doJSON(t, http.MethodPost, "/api/git/init", map[string]any{
-		"parentDir":  zenitDir,
+		"parentDir":  opsDir,
 		"folderName": "evil-repo",
 	}, http.StatusForbidden)
 }

@@ -87,54 +87,79 @@ func TestAntigravityBuildCommand(t *testing.T) {
 		wantArgs []string
 	}{
 		{
-			name:     "prompt only uses -p syntax",
+			name:     "prompt only uses -p syntax with stream-json and turbo flag without --mode auto",
 			req:      RunRequest{Prompt: "fix unit tests"},
-			wantArgs: []string{"agy", "-p", "fix unit tests"},
+			wantArgs: []string{"agy", "-p", "fix unit tests", "--output-format", "stream-json", "--dangerously-skip-permissions"},
 		},
 		{
 			name:     "model and effort appended for base model",
 			req:      RunRequest{Prompt: "plan api", Model: "gemini-4-neon", Effort: "high"},
-			wantArgs: []string{"agy", "-p", "plan api", "--model", "gemini-4-neon", "--effort", "high"},
+			wantArgs: []string{"agy", "-p", "plan api", "--output-format", "stream-json", "--dangerously-skip-permissions", "--model", "gemini-4-neon", "--effort", "high"},
 		},
 		{
 			name:     "effort appended when model is empty",
 			req:      RunRequest{Prompt: "quick fix", Effort: "medium"},
-			wantArgs: []string{"agy", "-p", "quick fix", "--effort", "medium"},
+			wantArgs: []string{"agy", "-p", "quick fix", "--output-format", "stream-json", "--dangerously-skip-permissions", "--effort", "medium"},
 		},
 		{
 			name:     "skip effort when model ends with -xhigh",
 			req:      RunRequest{Prompt: "deep review", Model: "gemini-4-neon-xhigh", Effort: "high"},
-			wantArgs: []string{"agy", "-p", "deep review", "--model", "gemini-4-neon-xhigh"},
+			wantArgs: []string{"agy", "-p", "deep review", "--output-format", "stream-json", "--dangerously-skip-permissions", "--model", "gemini-4-neon-xhigh"},
 		},
 		{
 			name:     "skip effort when model ends with -high",
 			req:      RunRequest{Prompt: "ui task", Model: "gemini-4-hydrogen-high", Effort: "medium"},
-			wantArgs: []string{"agy", "-p", "ui task", "--model", "gemini-4-hydrogen-high"},
+			wantArgs: []string{"agy", "-p", "ui task", "--output-format", "stream-json", "--dangerously-skip-permissions", "--model", "gemini-4-hydrogen-high"},
 		},
 		{
 			name:     "skip effort when model ends with -medium",
 			req:      RunRequest{Prompt: "task", Model: "gemini-4-neon-medium", Effort: "low"},
-			wantArgs: []string{"agy", "-p", "task", "--model", "gemini-4-neon-medium"},
+			wantArgs: []string{"agy", "-p", "task", "--output-format", "stream-json", "--dangerously-skip-permissions", "--model", "gemini-4-neon-medium"},
 		},
 		{
 			name:     "skip effort when model ends with -low",
 			req:      RunRequest{Prompt: "task", Model: "gemini-4-hydrogen-low", Effort: "high"},
-			wantArgs: []string{"agy", "-p", "task", "--model", "gemini-4-hydrogen-low"},
+			wantArgs: []string{"agy", "-p", "task", "--output-format", "stream-json", "--dangerously-skip-permissions", "--model", "gemini-4-hydrogen-low"},
 		},
 		{
 			name:     "skip effort for orchestrator slug",
 			req:      RunRequest{Prompt: "coordinate", Model: "gemini-4-orchestrator", Effort: "high"},
-			wantArgs: []string{"agy", "-p", "coordinate", "--model", "gemini-4-orchestrator"},
+			wantArgs: []string{"agy", "-p", "coordinate", "--output-format", "stream-json", "--dangerously-skip-permissions", "--model", "gemini-4-orchestrator"},
 		},
 		{
 			name:     "skip effort for uppercase orchestrator slug with whitespace",
 			req:      RunRequest{Prompt: "coordinate", Model: "  Antigravity-Orchestrator-v2  ", Effort: "xhigh"},
-			wantArgs: []string{"agy", "-p", "coordinate", "--model", "Antigravity-Orchestrator-v2"},
+			wantArgs: []string{"agy", "-p", "coordinate", "--output-format", "stream-json", "--dangerously-skip-permissions", "--model", "Antigravity-Orchestrator-v2"},
 		},
 		{
 			name:     "extra args appended after model and effort",
 			req:      RunRequest{Prompt: "hello", Model: "gemini-4-carbon", Effort: "xhigh", ExtraArgs: []string{"--json", "--no-color"}},
-			wantArgs: []string{"agy", "-p", "hello", "--model", "gemini-4-carbon", "--effort", "xhigh", "--json", "--no-color"},
+			wantArgs: []string{"agy", "-p", "hello", "--output-format", "stream-json", "--dangerously-skip-permissions", "--model", "gemini-4-carbon", "--effort", "xhigh", "--json", "--no-color"},
+		},
+		{
+			name:     "explicit --output-format in ExtraArgs is not duplicated",
+			req:      RunRequest{Prompt: "hello", Model: "gemini-4-neon-xhigh", ExtraArgs: []string{"--output-format", "json"}},
+			wantArgs: []string{"agy", "-p", "hello", "--dangerously-skip-permissions", "--model", "gemini-4-neon-xhigh", "--output-format", "json"},
+		},
+		{
+			name:     "explicit --output-format=text in ExtraArgs is not duplicated",
+			req:      RunRequest{Prompt: "hello", Model: "gemini-4-neon-xhigh", ExtraArgs: []string{"--output-format=text"}},
+			wantArgs: []string{"agy", "-p", "hello", "--dangerously-skip-permissions", "--model", "gemini-4-neon-xhigh", "--output-format=text"},
+		},
+		{
+			name:     "ZENIT_AGY_NO_TURBO=1 disables automatic turbo flags",
+			req:      RunRequest{Prompt: "safe run", Env: map[string]string{"ZENIT_AGY_NO_TURBO": "1"}},
+			wantArgs: []string{"agy", "-p", "safe run", "--output-format", "stream-json"},
+		},
+		{
+			name:     "explicit --sandbox disables automatic turbo flags",
+			req:      RunRequest{Prompt: "sandbox run", ExtraArgs: []string{"--sandbox"}},
+			wantArgs: []string{"agy", "-p", "sandbox run", "--output-format", "stream-json", "--sandbox"},
+		},
+		{
+			name:     "explicit --dangerously-skip-permissions in ExtraArgs is not duplicated",
+			req:      RunRequest{Prompt: "already turbo", ExtraArgs: []string{"--dangerously-skip-permissions"}},
+			wantArgs: []string{"agy", "-p", "already turbo", "--output-format", "stream-json", "--dangerously-skip-permissions"},
 		},
 	}
 

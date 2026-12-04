@@ -15,6 +15,12 @@ export const routes: Routes = [
       ),
   },
   {
+    path: 'goals',
+    title: 'Goals & Autopilot — Zenit Ops',
+    loadComponent: () =>
+      import('./features/goals/goals.component').then((m) => m.GoalsComponent),
+  },
+  {
     path: 'chats',
     title: 'Repo-Chats',
     loadComponent: () =>
@@ -147,6 +153,14 @@ export const routes: Routes = [
     title: 'Releases',
     loadComponent: () =>
       import('./features/releases/releases.component').then((m) => m.ReleasesComponent),
+  },
+  {
+    path: 'environments',
+    title: 'Environments & DB — Zenit Ops',
+    loadComponent: () =>
+      import('./features/environments/environments.component').then(
+        (m) => m.EnvironmentsComponent,
+      ),
   },
   {
     path: 'kubernetes',

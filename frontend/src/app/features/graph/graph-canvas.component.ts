@@ -214,8 +214,13 @@ const NODE_LIMIT_OPTIONS: readonly number[] = [40, 80, 140];
       opacity: 0.28;
     }
 
-    .gc-node:focus {
+    .gc-node:focus:not(:focus-visible) {
       outline: none;
+    }
+
+    .gc-node:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
     }
 
     .gc-node-label {

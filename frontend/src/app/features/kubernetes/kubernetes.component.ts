@@ -1,3 +1,4 @@
+import { HttpClient } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -9,6 +10,7 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZBadge,
@@ -18,6 +20,7 @@ import {
   ZEmptyState,
   ZField,
   ZIcon,
+  ZInput,
   ZNum,
   ZPageHeader,
   ZPanel,
@@ -35,15 +38,17 @@ import {
   DeepK8sPodLogs,
   DevOpsDeepApiService,
   K8sDeploymentInfo,
+  K8sExecResult,
   K8sIngressInfo,
+  K8sNodeInfo,
   K8sServiceInfo,
   K8sWorkloadList,
 } from '../../core/devops-deep-api.service';
 import { WorkstationStateService } from '../../core/stream.service';
 import { extractError } from '../../core/utils/error.util';
-import { K8sOverview, LayerConfig, Workspace } from '../../core/models';
+import { K8sOverview, LayerConfig, SSHHost, Workspace } from '../../core/models';
 
-type K8sViewTab = 'pods' | 'workloads';
+type K8sViewTab = 'pods' | 'workloads' | 'nodes' | 'console';
 type K8sResourceKind = 'pod' | 'deployment' | 'service' | 'ingress';
 type K8sInspectorMode = 'describe' | 'yaml';
 
@@ -70,6 +75,7 @@ const INSPECTOR_MODE_OPTIONS: readonly ZSegmentOption[] = [
     ZCheckbox,
     ZEmptyState,
     ZField,
+    ZInput,
     ZSelect,
     ZSegment,
     ZTableContainer,
@@ -83,31 +89,50 @@ const INSPECTOR_MODE_OPTIONS: readonly ZSegmentOption[] = [
     '(document:keydown.escape)': 'onEscapeKey()',
   },
   styles: `
+    .k8s-control-bar {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3) var(--space-4);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+    }
+
+    .k8s-control-bar__status {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-2);
+    }
+
+    .k8s-control-bar__row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: flex-start;
+      gap: var(--space-3);
+    }
+
+    .k8s-control-field {
+      min-width: 180px;
+      flex: 1 1 200px;
+      max-width: 300px;
+    }
+
+    .k8s-control-bar__actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-2);
+      margin-left: auto;
+    }
+
     .k8s-toolbar {
       display: flex;
       flex-wrap: wrap;
       align-items: flex-end;
       justify-content: space-between;
       gap: var(--space-3);
-    }
-
-    .k8s-toolbar__controls {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: flex-end;
-      gap: var(--space-3);
-      flex: 1 1 260px;
-      min-width: 0;
-    }
-
-    .k8s-ctx-field {
-      min-width: 220px;
-      flex: 0 1 320px;
-    }
-
-    .k8s-ns-field {
-      min-width: 200px;
-      flex: 0 1 280px;
     }
 
     .k8s-scale-controls {
@@ -192,6 +217,40 @@ const INSPECTOR_MODE_OPTIONS: readonly ZSegmentOption[] = [
       gap: var(--space-1);
       margin-top: var(--space-1);
     }
+
+    .k8s-console-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-2);
+    }
+
+    .k8s-console-input {
+      flex: 1 1 320px;
+      min-width: 220px;
+      font-family: var(--font-mono);
+    }
+
+    .k8s-ns-create-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: var(--surface-raised);
+    }
+
+    .k8s-guardrail-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: var(--space-3);
+      padding: var(--space-3);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: var(--surface-raised);
+    }
   `,
   template: `
     <div class="ops-page">
@@ -203,67 +262,171 @@ const INSPECTOR_MODE_OPTIONS: readonly ZSegmentOption[] = [
           zBtn="secondary"
           size="sm"
           type="button"
-          [loading]="loadingOverview()"
-          (click)="loadOverview()"
+          [loading]="isRefreshing()"
+          (click)="refreshAll()"
         >
-          <z-icon name="refresh" size="sm" />
-          Neu erkennen
+          @if (!isRefreshing()) {
+            <z-icon name="refresh" size="sm" />
+          }
+          Aktualisieren
         </button>
       </z-page-header>
 
       @if (overview(); as ov) {
-        <!-- Kubeconfig Status & Quick Context-Wechsler -->
-        <z-panel title="Kubeconfig, kubectl &amp; Kontext-Wechsler" headingLevel="2">
-          <div class="z-stack">
-            <div class="z-cluster">
+        <!-- Kompakte Cluster- & Kontext-Steuerleiste -->
+        <section class="k8s-control-bar" aria-label="Cluster- und Kontext-Steuerleiste">
+          <div class="k8s-control-bar__status">
+            @if (ov.transport === 'ssh' && ov.sshHostId) {
+              <z-badge status="info" [dot]="true">SSH: {{ ov.sshHostName || ov.sshHostId }}</z-badge>
+            } @else {
+              <z-badge status="neutral" [dot]="true">Transport: Lokal</z-badge>
+            }
+            @if (ov.kubeconfigFound) {
+              <z-badge status="success" [dot]="true">kubeconfig</z-badge>
+            } @else {
+              <z-badge status="warning" [dot]="true">keine kubeconfig</z-badge>
+            }
+            @if (ov.kubectlAvailable) {
+              <z-badge status="success" [dot]="true">kubectl</z-badge>
+              @if (ov.kubectlVersion) {
+                <span class="caption z-subtle z-mono">{{ ov.kubectlVersion }}</span>
+              }
+            } @else {
+              <z-badge status="neutral" [dot]="true">kubectl nicht im PATH</z-badge>
+            }
+            @if (ov.kubeconfigPath) {
               <span class="caption z-muted z-mono">{{ ov.kubeconfigPath }}</span>
-              @if (ov.kubeconfigFound) {
-                <z-badge status="success" [dot]="true">kubeconfig erkannt</z-badge>
-              } @else {
-                <z-badge status="warning" [dot]="true">keine kubeconfig gefunden</z-badge>
-              }
-              @if (ov.kubectlAvailable) {
-                <z-badge status="success" [dot]="true">kubectl verfügbar</z-badge>
-                @if (ov.kubectlVersion) {
-                  <span class="caption z-subtle z-mono">{{ ov.kubectlVersion }}</span>
-                }
-              } @else {
-                <z-badge status="neutral" [dot]="true">kubectl nicht im PATH</z-badge>
-              }
+            }
+            @if (switchingTransport()) {
+              <z-badge status="info" [dot]="true">Wechsle Transport…</z-badge>
+            }
+            @if (switchingContext(); as swCtx) {
+              <z-badge status="info" [dot]="true">Wechsle zu {{ swCtx }}…</z-badge>
+            }
+          </div>
+
+          <div class="k8s-control-bar__row">
+            <div class="k8s-control-field">
+              <z-field label="Transport" for="k8s-transport-select">
+                <z-select size="sm">
+                  <select
+                    id="k8s-transport-select"
+                    name="k8sTransport"
+                    [disabled]="switchingTransport()"
+                    [ngModel]="selectedSSHHostId()"
+                    (ngModelChange)="switchTransport($event)"
+                  >
+                    <option value="">Lokal (lokales kubectl)</option>
+                    @for (h of sshHosts(); track h.id) {
+                      <option [value]="h.id">SSH · {{ h.name }} ({{ h.user }}@{{ h.host }})</option>
+                    }
+                  </select>
+                </z-select>
+              </z-field>
             </div>
 
             @if (ov.kubectlAvailable && ov.contexts.length > 0) {
-              <div class="k8s-toolbar">
-                <div class="k8s-ctx-field">
-                  <z-field
-                    label="Aktiver Cluster-Kontext (kubectl use-context)"
-                    for="k8s-ctx-switcher"
-                  >
-                    <z-select size="sm">
-                      <select
-                        id="k8s-ctx-switcher"
-                        name="k8sContext"
-                        [disabled]="!!switchingContext()"
-                        [ngModel]="selectedContext()"
-                        (ngModelChange)="switchContext($event)"
-                      >
-                        @for (ctx of ov.contexts; track ctx.name) {
-                          <option [value]="ctx.name">
-                            {{ ctx.name }}{{ ctx.current ? ' (aktiv)' : '' }} — {{ ctx.cluster }}
-                          </option>
-                        }
-                      </select>
-                    </z-select>
-                  </z-field>
-                </div>
-
-                @if (switchingContext(); as swCtx) {
-                  <z-badge status="info" [dot]="true">Wechsle Kontext zu {{ swCtx }}…</z-badge>
-                }
+              <div class="k8s-control-field">
+                <z-field label="Kontext" for="k8s-ctx-switcher">
+                  <z-select size="sm">
+                    <select
+                      id="k8s-ctx-switcher"
+                      name="k8sContext"
+                      [disabled]="!!switchingContext()"
+                      [ngModel]="selectedContext()"
+                      (ngModelChange)="switchContext($event)"
+                    >
+                      @for (ctx of ov.contexts; track ctx.name) {
+                        <option [value]="ctx.name">
+                          {{ ctx.name }}{{ ctx.current ? ' (aktiv)' : '' }} — {{ ctx.cluster }}
+                        </option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
               </div>
             }
+
+            @if (ov.kubectlAvailable && (selectedContext() || ov.transport === 'ssh')) {
+              <div class="k8s-control-field">
+                <z-field label="Namespace" for="k8s-ns">
+                  <z-select size="sm">
+                    <select
+                      id="k8s-ns"
+                      [ngModel]="selectedNamespace()"
+                      (ngModelChange)="onNamespaceChange($event)"
+                    >
+                      <option value="_all">Alle Namespaces</option>
+                      @for (ns of namespaces(); track ns) {
+                        <option [value]="ns">{{ ns }}</option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+              </div>
+            }
+
+            <div class="k8s-control-bar__actions">
+              @if (ov.kubectlAvailable && (selectedContext() || ov.transport === 'ssh')) {
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  (click)="toggleCreateNamespace()"
+                >
+                  <z-icon name="add" size="sm" />
+                  Namespace
+                </button>
+              }
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                [attr.aria-expanded]="showContextsTable()"
+                (click)="toggleContextsTable()"
+              >
+                <z-icon [name]="showContextsTable() ? 'expand_less' : 'expand_more'" size="sm" />
+                Cluster &amp; Kontexte ({{ ov.contexts.length }})
+              </button>
+            </div>
           </div>
-        </z-panel>
+
+          @if (showCreateNamespace()) {
+            <div class="k8s-ns-create-row">
+              <div style="flex: 1 1 240px; min-width: 180px;">
+                <z-field label="Neuer Namespace (DNS-1123, z. B. sandbox oder dev-test)" for="k8s-new-ns">
+                  <input
+                    zInput
+                    id="k8s-new-ns"
+                    type="text"
+                    placeholder="z. B. sandbox oder dev-test"
+                    [ngModel]="newNamespaceName()"
+                    (ngModelChange)="newNamespaceName.set($event)"
+                    (keydown.enter)="createNamespace()"
+                  />
+                </z-field>
+              </div>
+              <button
+                zBtn="primary"
+                size="sm"
+                type="button"
+                [loading]="creatingNamespace()"
+                [disabled]="!newNamespaceName().trim()"
+                (click)="createNamespace()"
+              >
+                Anlegen &amp; auswählen
+              </button>
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                (click)="showCreateNamespace.set(false)"
+              >
+                Abbrechen
+              </button>
+            </div>
+          }
+        </section>
 
         @if (ov.error) {
           <z-alert status="danger" title="Fehler beim Lesen der kubeconfig">
@@ -271,75 +434,77 @@ const INSPECTOR_MODE_OPTIONS: readonly ZSegmentOption[] = [
           </z-alert>
         }
 
-        <!-- Available Contexts Table -->
-        <z-panel title="Verfügbare Cluster &amp; Kontexte" headingLevel="2">
-          <z-table-container ariaLabel="Kubernetes Kontexte">
-            <table zTable>
-              <thead>
-                <tr>
-                  <th>Kontext</th>
-                  <th>Cluster</th>
-                  <th>API-Server</th>
-                  <th>Standard-Namespace</th>
-                  <th>Status</th>
-                  <th>Aktion</th>
-                </tr>
-              </thead>
-              <tbody>
-                @if (ov.contexts.length === 0) {
+        <!-- Collapsible Available Contexts Table -->
+        @if (showContextsTable()) {
+          <z-panel title="Verfügbare Cluster &amp; Kontexte" headingLevel="2">
+            <z-table-container ariaLabel="Kubernetes Kontexte">
+              <table zTable>
+                <thead>
                   <tr>
-                    <td colspan="6" class="z-muted">Keine Kontexte in ~/.kube/config vorhanden.</td>
+                    <th>Kontext</th>
+                    <th>Cluster</th>
+                    <th>API-Server</th>
+                    <th>Standard-Namespace</th>
+                    <th>Status</th>
+                    <th>Aktion</th>
                   </tr>
-                } @else {
-                  @for (ctx of ov.contexts; track ctx.name) {
+                </thead>
+                <tbody>
+                  @if (ov.contexts.length === 0) {
                     <tr>
-                      <td class="z-mono">{{ ctx.name }}</td>
-                      <td class="z-mono">{{ ctx.cluster }}</td>
-                      <td class="z-mono caption">{{ ctx.server || '—' }}</td>
-                      <td class="z-mono">{{ ctx.namespace || 'default' }}</td>
-                      <td>
-                        @if (ctx.name === selectedContext() || ctx.current) {
-                          <z-badge status="info" [dot]="true">Aktiv</z-badge>
-                        } @else {
-                          <z-badge status="neutral">Bereit</z-badge>
-                        }
-                      </td>
-                      <td>
-                        <button
-                          [zBtn]="ctx.name === selectedContext() ? 'ghost' : 'secondary'"
-                          size="sm"
-                          type="button"
-                          [disabled]="!ov.kubectlAvailable || !!switchingContext()"
-                          [loading]="switchingContext() === ctx.name"
-                          (click)="switchContext(ctx.name)"
-                        >
-                          {{ ctx.name === selectedContext() ? 'Neu laden' : 'Kontext wechseln' }}
-                        </button>
-                      </td>
+                      <td colspan="6" class="z-muted">Keine Kontexte in ~/.kube/config vorhanden.</td>
                     </tr>
+                  } @else {
+                    @for (ctx of ov.contexts; track ctx.name) {
+                      <tr>
+                        <td class="z-mono">{{ ctx.name }}</td>
+                        <td class="z-mono">{{ ctx.cluster }}</td>
+                        <td class="z-mono caption">{{ ctx.server || '—' }}</td>
+                        <td class="z-mono">{{ ctx.namespace || 'default' }}</td>
+                        <td>
+                          @if (ctx.name === selectedContext() || ctx.current) {
+                            <z-badge status="info" [dot]="true">Aktiv</z-badge>
+                          } @else {
+                            <z-badge status="neutral">Bereit</z-badge>
+                          }
+                        </td>
+                        <td>
+                          @if (ctx.name === selectedContext()) {
+                            <span class="caption z-muted">Aktiver Kontext</span>
+                          } @else {
+                            <button
+                              zBtn="secondary"
+                              size="sm"
+                              type="button"
+                              [disabled]="!ov.kubectlAvailable || !!switchingContext()"
+                              [loading]="switchingContext() === ctx.name"
+                              (click)="switchContext(ctx.name)"
+                            >
+                              Kontext wechseln
+                            </button>
+                          }
+                        </td>
+                      </tr>
+                    }
                   }
-                }
-              </tbody>
-            </table>
-          </z-table-container>
-        </z-panel>
+                </tbody>
+              </table>
+            </z-table-container>
+          </z-panel>
+        }
 
-        <!-- Cluster Resources: Pods & Workloads -->
-        @if (ov.kubectlAvailable && selectedContext()) {
-          <z-panel [title]="'Cluster-Ressourcen — Kontext ' + selectedContext()" headingLevel="2">
-            <div class="z-cluster" zPanelActions>
-              <button
-                zBtn="secondary"
-                size="sm"
-                type="button"
-                [loading]="loadingResources()"
-                (click)="refreshNamespaceData()"
-              >
-                <z-icon name="refresh" size="sm" />
-                Aktualisieren
-              </button>
-            </div>
+        @if (ov.kubectlAvailable && !selectedContext() && ov.transport !== 'ssh') {
+          <z-alert status="info" title="Kein Cluster-Kontext aktiv">
+            Wähle oben einen lokalen Kontext oder einen SSH-Transport aus, um Cluster-Ressourcen zu laden.
+          </z-alert>
+        }
 
+        <!-- Cluster Resources: Pods, Workloads, Nodes & kubectl Konsole -->
+        @if (ov.kubectlAvailable && (selectedContext() || ov.transport === 'ssh')) {
+          <z-panel
+            [title]="'Cluster-Ressourcen — ' + (ov.transport === 'ssh' ? ('SSH: ' + (ov.sshHostName || ov.sshHostId)) : ('Kontext ' + selectedContext()))"
+            headingLevel="2"
+          >
             <div class="z-stack">
               <div class="k8s-toolbar">
                 <z-segment
@@ -348,27 +513,10 @@ const INSPECTOR_MODE_OPTIONS: readonly ZSegmentOption[] = [
                   [value]="activeView()"
                   (valueChange)="onViewChange($event)"
                 />
-
-                <div class="k8s-ns-field">
-                  <z-field label="Namespace" for="k8s-ns">
-                    <z-select size="sm">
-                      <select
-                        id="k8s-ns"
-                        [ngModel]="selectedNamespace()"
-                        (ngModelChange)="onNamespaceChange($event)"
-                      >
-                        <option value="_all">Alle Namespaces</option>
-                        @for (ns of namespaces(); track ns) {
-                          <option [value]="ns">{{ ns }}</option>
-                        }
-                      </select>
-                    </z-select>
-                  </z-field>
-                </div>
               </div>
 
               @if (podError()) {
-                <z-alert status="warning" title="kubectl Abfrage fehlgeschlagen">
+                <z-alert status="warning" title="Cluster-Abfrage fehlgeschlagen">
                   {{ podError() }}
                 </z-alert>
               }
@@ -392,7 +540,7 @@ const INSPECTOR_MODE_OPTIONS: readonly ZSegmentOption[] = [
                       @if (pods().length === 0) {
                         <tr>
                           <td colspan="7" class="z-muted">
-                            {{ loadingResources() ? 'Lade Pods…' : 'Keine Pods gefunden.' }}
+                            {{ loadingResources() ? 'Lade Pods…' : (podError() ? 'Keine Pods verfügbar (siehe Hinweis oben).' : 'Keine Pods gefunden.') }}
                           </td>
                         </tr>
                       } @else {
@@ -461,7 +609,9 @@ const INSPECTOR_MODE_OPTIONS: readonly ZSegmentOption[] = [
                                   [disabled]="deletingPodKey() === podKey(pod)"
                                   (click)="deletePod(pod)"
                                 >
-                                  <z-icon name="restart_alt" size="sm" />
+                                  @if (deletingPodKey() !== podKey(pod)) {
+                                    <z-icon name="restart_alt" size="sm" />
+                                  }
                                   Neu starten
                                 </button>
                               </div>
@@ -506,7 +656,7 @@ const INSPECTOR_MODE_OPTIONS: readonly ZSegmentOption[] = [
                           @if (deployments().length === 0) {
                             <tr>
                               <td colspan="6" class="z-muted">
-                                {{ loadingResources() ? 'Lade Deployments…' : 'Keine Deployments gefunden.' }}
+                                {{ loadingResources() ? 'Lade Deployments…' : (workloadError() ? 'Keine Deployments verfügbar (siehe Hinweis oben).' : 'Keine Deployments gefunden.') }}
                               </td>
                             </tr>
                           } @else {
@@ -556,7 +706,9 @@ const INSPECTOR_MODE_OPTIONS: readonly ZSegmentOption[] = [
                                       [disabled]="restartingDepKey() === depId"
                                       (click)="rolloutRestart(dep)"
                                     >
-                                      <z-icon name="restart_alt" size="sm" />
+                                      @if (restartingDepKey() !== depId) {
+                                        <z-icon name="restart_alt" size="sm" />
+                                      }
                                       Rollout Restart
                                     </button>
                                     <button
@@ -710,6 +862,185 @@ const INSPECTOR_MODE_OPTIONS: readonly ZSegmentOption[] = [
                   </div>
                 </div>
               }
+
+              <!-- VIEW 3: NODES -->
+              @if (activeView() === 'nodes') {
+                <z-table-container ariaLabel="Kubernetes Cluster Nodes">
+                  <table zTable>
+                    <thead>
+                      <tr>
+                        <th>Node</th>
+                        <th>Status</th>
+                        <th>Rollen</th>
+                        <th>Version</th>
+                        <th>Internal IP</th>
+                        <th>OS / Runtime</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @if (nodes().length === 0) {
+                        <tr>
+                          <td colspan="6" class="z-muted">
+                            {{ loadingResources() ? 'Lade Nodes…' : (podError() ? 'Keine Nodes verfügbar (siehe Hinweis oben).' : 'Keine Nodes gefunden.') }}
+                          </td>
+                        </tr>
+                      } @else {
+                        @for (node of nodes(); track node.name) {
+                          <tr>
+                            <td class="z-mono">{{ node.name }}</td>
+                            <td>
+                              <z-badge [status]="node.status === 'Ready' ? 'success' : 'danger'" [dot]="true">
+                                {{ node.status }}
+                              </z-badge>
+                            </td>
+                            <td>
+                              <div class="z-cluster">
+                                @for (r of node.roles; track r) {
+                                  <z-badge [status]="r === 'control-plane' ? 'info' : 'neutral'">{{ r }}</z-badge>
+                                }
+                              </div>
+                            </td>
+                            <td class="z-mono">{{ node.version || '—' }}</td>
+                            <td class="z-mono">{{ node.internalIP || '—' }}</td>
+                            <td class="caption z-muted">
+                              {{ node.osImage || '—' }}
+                              @if (node.runtime) {
+                                · <span class="z-mono">{{ node.runtime }}</span>
+                              }
+                            </td>
+                          </tr>
+                        }
+                      }
+                    </tbody>
+                  </table>
+                </z-table-container>
+              }
+
+              <!-- VIEW 4: INTERACTIVE KUBECTL KONSOLE -->
+              @if (activeView() === 'console') {
+                <div class="z-stack" style="gap: var(--space-3);">
+                  <div class="k8s-guardrail-grid">
+                    <z-field
+                      label="Test-Namespace (für Smoke-Presets &amp; + Namespace erstellen)"
+                      for="k8s-test-ns"
+                    >
+                      <input
+                        zInput
+                        id="k8s-test-ns"
+                        type="text"
+                        [mono]="true"
+                        placeholder="z. B. sandbox oder dev-test"
+                        [ngModel]="testNamespace()"
+                        (ngModelChange)="onTestNamespaceChange($event)"
+                      />
+                    </z-field>
+                    <z-field
+                      label="Geschützte Namespaces (kommagetrennt, für Guardrails)"
+                      for="k8s-protected-ns"
+                      hint="Frei erweiterbar, z. B. um prod, postgres."
+                    >
+                      <input
+                        zInput
+                        id="k8s-protected-ns"
+                        type="text"
+                        [mono]="true"
+                        placeholder="kube-system, kube-public, kube-node-lease, default, ingress-nginx, cert-manager"
+                        [ngModel]="protectedNamespacesText()"
+                        (ngModelChange)="protectedNamespacesText.set($event)"
+                      />
+                    </z-field>
+                  </div>
+
+                  <div class="z-cluster">
+                    <span class="caption z-muted">Schnellbefehle zum Testen:</span>
+                    <button zBtn="ghost" size="sm" type="button" (click)="runConsolePreset('get nodes -o wide')">
+                      get nodes
+                    </button>
+                    <button zBtn="ghost" size="sm" type="button" (click)="runConsolePreset('get pods -n ' + effectiveTestNamespace() + ' -o wide')">
+                      get pods ({{ effectiveTestNamespace() }})
+                    </button>
+                    <button zBtn="ghost" size="sm" type="button" (click)="runConsolePreset('get all -n ' + effectiveTestNamespace())">
+                      get all ({{ effectiveTestNamespace() }})
+                    </button>
+                    <button zBtn="ghost" size="sm" type="button" (click)="runConsolePreset('get events -n ' + effectiveTestNamespace() + ' --sort-by=.lastTimestamp')">
+                      events ({{ effectiveTestNamespace() }})
+                    </button>
+                    <button zBtn="secondary" size="sm" type="button" (click)="runConsolePreset('run test-nginx --image=nginx:alpine --port=80 -n ' + configuredTestNamespace())">
+                      Test-Pod starten (nginx)
+                    </button>
+                    <button zBtn="secondary" size="sm" type="button" (click)="runConsolePreset('create deployment smoke-test --image=nginx:alpine --replicas=2 -n ' + configuredTestNamespace())">
+                      Test-Deployment (2×)
+                    </button>
+                    <button zBtn="ghost" size="sm" type="button" (click)="runConsolePreset('rollout status deployment/smoke-test -n ' + configuredTestNamespace() + ' --timeout=15s')">
+                      Rollout-Status
+                    </button>
+                    <button zBtn="ghost" size="sm" type="button" (click)="runConsolePreset('delete deployment,service,pod --all -n ' + configuredTestNamespace())">
+                      Test-NS aufräumen
+                    </button>
+                  </div>
+
+                  <div class="k8s-console-bar">
+                    <span class="z-mono caption z-muted">kubectl</span>
+                    <input
+                      zInput
+                      class="k8s-console-input"
+                      type="text"
+                      [placeholder]="'z. B. get pods -n ' + configuredTestNamespace() + ' -o wide'"
+                      [ngModel]="consoleCommand()"
+                      (ngModelChange)="consoleCommand.set($event)"
+                      (keydown.enter)="runConsoleCommand()"
+                    />
+                    <button
+                      zBtn="primary"
+                      size="sm"
+                      type="button"
+                      [loading]="runningConsole()"
+                      [disabled]="!consoleCommand().trim()"
+                      (click)="runConsoleCommand()"
+                    >
+                      Ausführen
+                    </button>
+                  </div>
+
+                  <p class="caption z-muted" style="margin: 0;">
+                    Sicherheits-Guardrails aktiv: Secrets sowie mutierende Befehle auf geschützte Namespaces (<code>{{ protectedNamespacesList().join(', ') || 'kube-system, default' }}</code>) sind blockiert. Test-Namespace: <code>{{ configuredTestNamespace() }}</code>.
+                  </p>
+
+                  @if (consoleResult(); as res) {
+                    <div class="z-stack" style="gap: var(--space-2);">
+                      <div class="z-cluster">
+                        <z-badge [status]="res.ok ? 'success' : 'danger'" [dot]="true">
+                          {{ res.ok ? 'OK' : 'Fehler' }}
+                        </z-badge>
+                        <z-badge status="info">
+                          {{ res.transport === 'ssh' ? ('SSH: ' + (res.sshHostName || res.sshHostId)) : 'Lokal' }}
+                        </z-badge>
+                        <span class="caption z-mono z-muted">{{ res.durationMs }} ms</span>
+                        <span class="caption z-mono z-subtle">kubectl {{ (res.args ?? []).join(' ') }}</span>
+                      </div>
+                      @if (res.error) {
+                        <z-alert status="danger" title="kubectl Fehler">
+                          {{ res.error }}
+                        </z-alert>
+                      }
+                      @if (res.output) {
+                        <pre class="ops-code-box mono-sm">{{ res.output }}</pre>
+                      }
+                    </div>
+                  }
+
+                  @if (consoleHistory().length > 0) {
+                    <div class="z-cluster">
+                      <span class="caption z-muted">Verlauf:</span>
+                      @for (cmd of consoleHistory(); track cmd) {
+                        <button zBtn="ghost" size="sm" type="button" (click)="runConsolePreset(cmd)">
+                          <span class="z-mono">{{ cmd }}</span>
+                        </button>
+                      }
+                    </div>
+                  }
+                </div>
+              }
             </div>
           </z-panel>
         }
@@ -743,7 +1074,9 @@ const INSPECTOR_MODE_OPTIONS: readonly ZSegmentOption[] = [
                 [disabled]="deletingPodKey() === podKey(pod)"
                 (click)="deletePod(pod)"
               >
-                <z-icon name="restart_alt" size="sm" />
+                @if (deletingPodKey() !== podKey(pod)) {
+                  <z-icon name="restart_alt" size="sm" />
+                }
                 Pod neu starten (Delete)
               </button>
               <button
@@ -840,7 +1173,9 @@ const INSPECTOR_MODE_OPTIONS: readonly ZSegmentOption[] = [
                   [disabled]="!debugWorkspaceId()"
                   (click)="debugSelectedPod()"
                 >
-                  <z-icon name="bug_report" size="sm" />
+                  @if (!startingDebug()) {
+                    <z-icon name="bug_report" size="sm" />
+                  }
                   Mit KI debuggen
                 </button>
               </div>
@@ -922,7 +1257,9 @@ const INSPECTOR_MODE_OPTIONS: readonly ZSegmentOption[] = [
                   [loading]="inspectorLoading()"
                   (click)="loadInspectorContent()"
                 >
-                  <z-icon name="refresh" size="sm" />
+                  @if (!inspectorLoading()) {
+                    <z-icon name="refresh" size="sm" />
+                  }
                   Aktualisieren
                 </button>
                 <button
@@ -962,6 +1299,7 @@ const INSPECTOR_MODE_OPTIONS: readonly ZSegmentOption[] = [
   `,
 })
 export class KubernetesComponent implements OnInit {
+  private readonly http = inject(HttpClient);
   private readonly api = inject(ApiService);
   private readonly deepApi = inject(DevOpsDeepApiService);
   readonly state = inject(WorkstationStateService);
@@ -973,12 +1311,33 @@ export class KubernetesComponent implements OnInit {
   // Cluster & context state
   readonly overview = signal<K8sOverview | null>(null);
   readonly loadingOverview = signal<boolean>(false);
+  readonly showContextsTable = signal<boolean>(false);
+  readonly sshHosts = signal<SSHHost[]>([]);
+  readonly selectedSSHHostId = signal<string>('');
+  readonly switchingTransport = signal<boolean>(false);
   readonly selectedContext = signal<string>('');
   readonly switchingContext = signal<string>('');
   readonly namespaces = signal<string[]>([]);
   readonly selectedNamespace = signal<string>('_all');
   readonly activeView = signal<K8sViewTab>('pods');
   readonly loadingResources = signal<boolean>(false);
+  readonly isRefreshing = computed<boolean>(() => this.loadingOverview() || this.loadingResources());
+
+  // Namespace creation & guardrail config state
+  readonly testNamespace = signal<string>('sandbox');
+  readonly protectedNamespacesText = signal<string>(
+    'kube-system, kube-public, kube-node-lease, default, ingress-nginx, cert-manager',
+  );
+  readonly showCreateNamespace = signal<boolean>(false);
+  readonly newNamespaceName = signal<string>('sandbox');
+  readonly creatingNamespace = signal<boolean>(false);
+
+  // Nodes & Interactive kubectl Console state
+  readonly nodes = signal<K8sNodeInfo[]>([]);
+  readonly consoleCommand = signal<string>('get pods -n sandbox -o wide');
+  readonly runningConsole = signal<boolean>(false);
+  readonly consoleResult = signal<K8sExecResult | null>(null);
+  readonly consoleHistory = signal<string[]>([]);
 
   // Pods & Workloads state
   readonly pods = signal<DeepK8sPodInfo[]>([]);
@@ -1026,7 +1385,27 @@ export class KubernetesComponent implements OnInit {
   readonly viewTabOptions = computed<readonly ZSegmentOption[]>(() => [
     { value: 'pods', label: `Pods (${this.pods().length})` },
     { value: 'workloads', label: `Workloads (${this.totalWorkloadsCount()})` },
+    { value: 'nodes', label: `Nodes (${this.nodes().length})` },
+    { value: 'console', label: 'kubectl Konsole' },
   ]);
+
+  readonly configuredTestNamespace = computed<string>(
+    () => this.testNamespace().trim().toLowerCase() || 'sandbox',
+  );
+
+  readonly protectedNamespacesList = computed<string[]>(() =>
+    this.protectedNamespacesText()
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0),
+  );
+
+  readonly effectiveTestNamespace = computed<string>(() => {
+    const ns = this.selectedNamespace();
+    if (ns && ns !== '_all') return ns;
+    const configured = this.configuredTestNamespace();
+    return this.namespaces().includes(configured) ? configured : 'default';
+  });
 
   readonly debugWorkspace = computed<Workspace | null>(() => {
     const id = this.debugWorkspaceId();
@@ -1053,7 +1432,153 @@ export class KubernetesComponent implements OnInit {
   }
 
   ngOnInit(): void {
+    void this.loadSSHHosts();
     void this.loadOverview();
+  }
+
+  private async loadSSHHosts(): Promise<void> {
+    try {
+      const res = await this.api.listSSHHosts();
+      this.sshHosts.set(res.hosts ?? []);
+    } catch {
+      // optional
+    }
+  }
+
+  toggleContextsTable(): void {
+    this.showContextsTable.update((v) => !v);
+  }
+
+  async refreshAll(): Promise<void> {
+    await this.loadOverview();
+  }
+
+  private isBadRequestError(err: unknown): boolean {
+    return typeof err === 'object' && err !== null && (err as { status?: number }).status === 400;
+  }
+
+  async switchTransport(sshHostId: string): Promise<void> {
+    const target = (sshHostId ?? '').trim();
+    const seq = ++this.contextSeq;
+    this.switchingTransport.set(true);
+    this.podError.set('');
+    this.workloadError.set('');
+    this.closePodLogs();
+    this.closeInspector();
+
+    try {
+      const res = await this.deepApi.setK8sTransport(target);
+      if (seq !== this.contextSeq) return;
+      this.selectedSSHHostId.set(res.sshHostId ?? '');
+      if (res.overview) {
+        this.overview.set(res.overview);
+      }
+      const ov = res.overview ?? this.overview();
+      const label = target ? `SSH: ${ov?.sshHostName || target}` : 'Lokal (kubectl)';
+      this.toast.success(`Kubernetes-Transport gewechselt: ${label}`);
+      if (ov?.kubectlAvailable && (ov.currentContext || ov.contexts?.[0]?.name || ov.transport === 'ssh')) {
+        const ctx = ov.currentContext || ov.contexts?.[0]?.name || '';
+        await this.loadContextResources(ctx, seq);
+      } else {
+        this.selectedContext.set('');
+        this.namespaces.set([]);
+        this.pods.set([]);
+        this.nodes.set([]);
+        this.workloads.set(null);
+        this.loadingResources.set(false);
+      }
+    } catch (err: unknown) {
+      if (seq !== this.contextSeq) return;
+      this.loadingResources.set(false);
+      this.toast.error(extractError(err, 'SSH-Transport konnte nicht gewechselt werden.'));
+    } finally {
+      if (seq === this.contextSeq) {
+        this.switchingTransport.set(false);
+      }
+    }
+  }
+
+  onTestNamespaceChange(value: string): void {
+    this.testNamespace.set(value);
+    const trimmed = value.trim().toLowerCase();
+    if (trimmed) {
+      this.newNamespaceName.set(trimmed);
+    }
+  }
+
+  toggleCreateNamespace(): void {
+    this.showCreateNamespace.update((v) => {
+      const next = !v;
+      if (next) {
+        this.newNamespaceName.set(this.configuredTestNamespace());
+      }
+      return next;
+    });
+  }
+
+  async createNamespace(): Promise<void> {
+    const name = this.newNamespaceName().trim().toLowerCase();
+    if (!name) return;
+    this.creatingNamespace.set(true);
+    try {
+      const res = await this.deepApi.createK8sNamespace(name, { purpose: 'testing' });
+      if (res.namespaces?.length) {
+        this.namespaces.set(res.namespaces);
+      } else if (!this.namespaces().includes(res.name)) {
+        this.namespaces.update((list) => [...list, res.name].sort());
+      }
+      this.selectedNamespace.set(res.name);
+      this.showCreateNamespace.set(false);
+      this.toast.success(`Namespace „${res.name}“ bereit & ausgewählt.`);
+      await this.refreshNamespaceData();
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, `Namespace „${name}“ konnte nicht angelegt werden.`));
+    } finally {
+      this.creatingNamespace.set(false);
+    }
+  }
+
+  runConsolePreset(command: string): void {
+    this.consoleCommand.set(command);
+    void this.runConsoleCommand();
+  }
+
+  async runConsoleCommand(): Promise<void> {
+    const cmd = this.consoleCommand().trim();
+    if (!cmd) return;
+    this.runningConsole.set(true);
+    try {
+      const ns = this.effectiveTestNamespace();
+      const sshHostId = this.selectedSSHHostId().trim();
+      const protectedNamespaces = this.protectedNamespacesList();
+      const res = await firstValueFrom(
+        this.http.post<K8sExecResult>('/api/k8s/exec', {
+          command: cmd,
+          ...(ns ? { namespace: ns } : {}),
+          ...(sshHostId ? { sshHostId } : {}),
+          ...(protectedNamespaces.length > 0 ? { protectedNamespaces } : {}),
+        }),
+      );
+      this.consoleResult.set(res);
+      this.consoleHistory.update((hist) => [cmd, ...hist.filter((c) => c !== cmd)].slice(0, 8));
+      if (res.ok && /\b(create|delete|run|scale|apply|rollout)\b/i.test(cmd)) {
+        void this.refreshNamespaceData();
+      }
+    } catch (err: unknown) {
+      const msg = extractError(err, 'kubectl-Ausführung fehlgeschlagen.');
+      this.consoleResult.set({
+        command: cmd,
+        transport: this.selectedSSHHostId() ? 'ssh' : 'local',
+        sshHostId: this.selectedSSHHostId() || undefined,
+        ok: false,
+        output: '',
+        error: msg,
+        durationMs: 0,
+      });
+      this.toast.error(msg);
+    } finally {
+      this.runningConsole.set(false);
+    }
   }
 
   onEscapeKey(): void {
@@ -1069,17 +1594,23 @@ export class KubernetesComponent implements OnInit {
       const ov = await this.api.getK8sOverview();
       if (seq !== this.contextSeq) return;
       this.overview.set(ov);
+      this.selectedSSHHostId.set(ov.sshHostId ?? '');
       const targetCtx = ov.currentContext || ov.contexts?.[0]?.name || '';
-      if (ov.kubectlAvailable && targetCtx) {
+      if (ov.kubectlAvailable && (targetCtx || ov.transport === 'ssh')) {
         await this.loadContextResources(targetCtx, seq);
       } else {
         this.selectedContext.set('');
         this.namespaces.set([]);
         this.pods.set([]);
+        this.nodes.set([]);
         this.workloads.set(null);
+        this.podError.set('');
+        this.workloadError.set('');
+        this.loadingResources.set(false);
       }
     } catch (err: unknown) {
       if (seq !== this.contextSeq) return;
+      this.loadingResources.set(false);
       this.toast.error(extractError(err, 'Kubernetes-Übersicht konnte nicht geladen werden.'));
     } finally {
       if (seq === this.contextSeq) {
@@ -1137,6 +1668,7 @@ export class KubernetesComponent implements OnInit {
     this.workloadError.set('');
     this.closePodLogs();
     this.closeInspector();
+    this.loadingResources.set(true);
 
     try {
       const nsRes = await this.api.getK8sNamespaces(ctxName);
@@ -1150,15 +1682,30 @@ export class KubernetesComponent implements OnInit {
     } catch (err: unknown) {
       if (seq !== this.contextSeq) return;
       this.namespaces.set([]);
-      this.podError.set(extractError(err, 'Namespaces nicht erreichbar.'));
+      const msg = extractError(
+        err,
+        'Cluster oder Kontext nicht erreichbar — bitte Kontext oder SSH-Transport prüfen.',
+      );
+      this.podError.set(msg);
+      if (this.isBadRequestError(err)) {
+        this.pods.set([]);
+        this.nodes.set([]);
+        this.workloads.set(null);
+        this.workloadError.set(msg);
+        this.loadingResources.set(false);
+        return;
+      }
     }
 
-    if (seq !== this.contextSeq) return;
+    if (seq !== this.contextSeq) {
+      this.loadingResources.set(false);
+      return;
+    }
     await this.refreshNamespaceData();
   }
 
   onViewChange(value: string): void {
-    if (value === 'pods' || value === 'workloads') {
+    if (value === 'pods' || value === 'workloads' || value === 'nodes' || value === 'console') {
       this.activeView.set(value);
     }
   }
@@ -1170,7 +1717,11 @@ export class KubernetesComponent implements OnInit {
 
   async refreshNamespaceData(): Promise<void> {
     const ctx = this.selectedContext();
-    if (!ctx) return;
+    const isSSH = this.overview()?.transport === 'ssh';
+    if (!ctx && !isSSH) {
+      this.loadingResources.set(false);
+      return;
+    }
 
     const ns = this.selectedNamespace();
     const seq = ++this.nsDataSeq;
@@ -1181,12 +1732,19 @@ export class KubernetesComponent implements OnInit {
     this.workloadError.set('');
 
     try {
-      const [podsOutcome, workloadsOutcome] = await Promise.allSettled([
+      const [podsOutcome, workloadsOutcome, nodesOutcome] = await Promise.allSettled([
         this.api.getK8sPods(ctx, ns),
         this.deepApi.listWorkloads(ctx, ns),
+        this.deepApi.listK8sNodes(ctx),
       ]);
 
       if (seq !== this.nsDataSeq || ctxEpoch !== this.contextSeq) return;
+
+      if (nodesOutcome.status === 'fulfilled') {
+        this.nodes.set(nodesOutcome.value.nodes ?? []);
+      } else {
+        this.nodes.set([]);
+      }
 
       if (podsOutcome.status === 'fulfilled') {
         const list = (podsOutcome.value.pods ?? []) as DeepK8sPodInfo[];
@@ -1202,7 +1760,12 @@ export class KubernetesComponent implements OnInit {
         }
       } else {
         this.pods.set([]);
-        this.podError.set(extractError(podsOutcome.reason, 'Pods konnten nicht geladen werden.'));
+        this.podError.set(
+          extractError(
+            podsOutcome.reason,
+            'Pods konnten nicht geladen werden — bitte Kontext oder SSH-Transport prüfen.',
+          ),
+        );
       }
 
       if (workloadsOutcome.status === 'fulfilled') {
@@ -1215,11 +1778,14 @@ export class KubernetesComponent implements OnInit {
           ingresses: [],
         });
         this.workloadError.set(
-          extractError(workloadsOutcome.reason, 'Workloads konnten nicht geladen werden.'),
+          extractError(
+            workloadsOutcome.reason,
+            'Workloads konnten nicht geladen werden — bitte Kontext oder SSH-Transport prüfen.',
+          ),
         );
       }
     } finally {
-      if (seq === this.nsDataSeq && ctxEpoch === this.contextSeq) {
+      if (seq === this.nsDataSeq) {
         this.loadingResources.set(false);
       }
     }

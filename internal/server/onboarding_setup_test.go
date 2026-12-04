@@ -12,20 +12,20 @@ import (
 )
 
 func TestInferRepoRoleAndSolutionGroupDetection(t *testing.T) {
-	hosting := filepath.Join(t.TempDir(), "Hosting")
+	workspace := filepath.Join(t.TempDir(), "Workspace")
 	repos := []DirEntry{
-		{Name: "zenit-ui", Path: filepath.Join(hosting, "zenit-ui"), IsGitRepo: true, TechStack: []string{"Angular"}, SuggestedRole: inferRepoRole("zenit-ui", []string{"Angular"})},
-		{Name: "zenitd", Path: filepath.Join(hosting, "zenitd"), IsGitRepo: true, TechStack: []string{"Go"}, SuggestedRole: inferRepoRole("zenitd", []string{"Go"})},
-		{Name: "frontend", Path: filepath.Join(hosting, "frontend"), IsGitRepo: true, TechStack: []string{"Angular"}, SuggestedRole: inferRepoRole("frontend", []string{"Angular"})},
-		{Name: "backend", Path: filepath.Join(hosting, "backend"), IsGitRepo: true, TechStack: []string{"Go"}, SuggestedRole: inferRepoRole("backend", []string{"Go"})},
+		{Name: "ui-lib", Path: filepath.Join(workspace, "ui-lib"), IsGitRepo: true, TechStack: []string{"Angular"}, SuggestedRole: inferRepoRole("ui-lib", []string{"Angular"})},
+		{Name: "node-daemon", Path: filepath.Join(workspace, "node-daemon"), IsGitRepo: true, TechStack: []string{"Go"}, SuggestedRole: inferRepoRole("node-daemon", []string{"Go"})},
+		{Name: "frontend", Path: filepath.Join(workspace, "frontend"), IsGitRepo: true, TechStack: []string{"Angular"}, SuggestedRole: inferRepoRole("frontend", []string{"Angular"})},
+		{Name: "backend", Path: filepath.Join(workspace, "backend"), IsGitRepo: true, TechStack: []string{"Go"}, SuggestedRole: inferRepoRole("backend", []string{"Go"})},
 		{Name: "standalone", Path: filepath.Join(t.TempDir(), "standalone"), IsGitRepo: true, TechStack: []string{"Go"}, SuggestedRole: inferRepoRole("standalone", []string{"Go"})},
 	}
 
 	if repos[0].SuggestedRole != "ui-lib" {
-		t.Fatalf("expected zenit-ui -> ui-lib, got %q", repos[0].SuggestedRole)
+		t.Fatalf("expected ui-lib -> ui-lib, got %q", repos[0].SuggestedRole)
 	}
 	if repos[1].SuggestedRole != "daemon" {
-		t.Fatalf("expected zenitd -> daemon, got %q", repos[1].SuggestedRole)
+		t.Fatalf("expected node-daemon -> daemon, got %q", repos[1].SuggestedRole)
 	}
 	if repos[2].SuggestedRole != "frontend" {
 		t.Fatalf("expected frontend -> frontend, got %q", repos[2].SuggestedRole)
@@ -34,12 +34,12 @@ func TestInferRepoRoleAndSolutionGroupDetection(t *testing.T) {
 		t.Fatalf("expected backend -> backend, got %q", repos[3].SuggestedRole)
 	}
 
-	groups := buildDetectedSolutionGroups(repos, filepath.Dir(hosting))
+	groups := buildDetectedSolutionGroups(repos, filepath.Dir(workspace))
 	if len(groups) != 1 {
 		t.Fatalf("expected 1 detected solution group, got %d (%+v)", len(groups), groups)
 	}
 	g := groups[0]
-	if g.Name != "Hosting" || g.SuggestedTopology != "steuerer-hub" || len(g.Repos) != 4 {
+	if g.Name != "Workspace" || g.SuggestedTopology != "steuerer-hub" || len(g.Repos) != 4 {
 		t.Fatalf("unexpected group metadata: %+v", g)
 	}
 	// Verify deterministic role sort order: backend, frontend, daemon, ui-lib
@@ -57,7 +57,7 @@ func TestCreateSolutionWithSteuererHubAndRecommendedSubagents(t *testing.T) {
 
 	hostingDir := t.TempDir()
 	backendDir := filepath.Join(hostingDir, "backend")
-	daemonDir := filepath.Join(hostingDir, "zenitd")
+	daemonDir := filepath.Join(hostingDir, "nodedaemon")
 	for _, d := range []string{backendDir, daemonDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatalf("MkdirAll %s: %v", d, err)
@@ -79,7 +79,7 @@ func TestCreateSolutionWithSteuererHubAndRecommendedSubagents(t *testing.T) {
 		"layers": []config.LayerConfig{
 			{
 				ID:         "steuerer",
-				Name:       "Zenit Steuerer (Hub)",
+				Name:       "Hub Orchestrator (Steuerer)",
 				Role:       "orchestrator",
 				Access:     config.AccessReadOnly,
 				Path:       hostingDir,
@@ -97,7 +97,7 @@ func TestCreateSolutionWithSteuererHubAndRecommendedSubagents(t *testing.T) {
 			},
 			{
 				ID:         "daemon",
-				Name:       "zenitd",
+				Name:       "nodedaemon",
 				Role:       "daemon",
 				Path:       daemonDir,
 				CanRequest: []string{"steuerer"},

@@ -46,15 +46,16 @@ type Host struct {
 // Store manages persisted SSH hosts, SSH keys (Key Vault), and SSH groups inside ~/.zenit-ops/
 // and provides both WebSocket PTY terminal sessions and policy-enforced agent command execution.
 type Store struct {
-	mu             sync.RWMutex
-	filePath       string
-	keysDir        string
-	keysFile       string
-	groupsFile     string
-	knownHostsPath string // optional override (defaults to ~/.ssh/known_hosts)
-	hosts          []Host
-	keys           []SSHKey
-	groups         []SSHGroup
+	mu              sync.RWMutex
+	filePath        string
+	keysDir         string
+	keysFile        string
+	groupsFile      string
+	knownHostsPath  string // optional override (defaults to ~/.ssh/known_hosts)
+	hosts           []Host
+	keys            []SSHKey
+	groups          []SSHGroup
+	unlockedSigners map[string]ssh.Signer // session-only in-memory signers; NEVER persisted
 }
 
 // NewStore opens or creates SSH hosts, keys, and groups stores inside dataDir.
@@ -63,13 +64,14 @@ func NewStore(dataDir string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{
-		filePath:   filepath.Join(dataDir, "hosts.json"),
-		keysDir:    filepath.Join(dataDir, "keys"),
-		keysFile:   filepath.Join(dataDir, "ssh_keys.json"),
-		groupsFile: filepath.Join(dataDir, "ssh_groups.json"),
-		hosts:      []Host{},
-		keys:       []SSHKey{},
-		groups:     []SSHGroup{},
+		filePath:        filepath.Join(dataDir, "hosts.json"),
+		keysDir:         filepath.Join(dataDir, "keys"),
+		keysFile:        filepath.Join(dataDir, "ssh_keys.json"),
+		groupsFile:      filepath.Join(dataDir, "ssh_groups.json"),
+		hosts:           []Host{},
+		keys:            []SSHKey{},
+		groups:          []SSHGroup{},
+		unlockedSigners: make(map[string]ssh.Signer),
 	}
 	if err := s.load(); err != nil {
 		return nil, err
@@ -634,17 +636,25 @@ func (s *Store) dialHost(ctx context.Context, host Host) (*ssh.Client, error) {
 		ctx = context.Background()
 	}
 	keyPath, _ := s.ResolveHostKeyPath(host)
-	authMethods, cleanupAuth, err := loadSSHAuthMethods(keyPath)
-	if err != nil {
-		return nil, fmt.Errorf("SSH-Key konnte nicht geladen werden (%s): %w", keyPath, err)
+	var authMethods []ssh.AuthMethod
+	cleanupAuth := func() {}
+	if unlocked := s.getUnlockedSigner(host.KeyID, keyPath); unlocked != nil {
+		authMethods = []ssh.AuthMethod{ssh.PublicKeys(unlocked)}
+	} else {
+		var err error
+		authMethods, cleanupAuth, err = loadSSHAuthMethods(keyPath)
+		if err != nil {
+			return nil, fmt.Errorf("SSH-Key konnte nicht geladen werden (%s): %w", keyPath, err)
+		}
 	}
 	defer cleanupAuth()
 
 	sshCfg := &ssh.ClientConfig{
-		User:            host.User,
-		Auth:            authMethods,
-		HostKeyCallback: s.hostKeyCallback(host),
-		Timeout:         10 * time.Second,
+		User:              host.User,
+		Auth:              authMethods,
+		HostKeyCallback:   s.hostKeyCallback(host),
+		HostKeyAlgorithms: preferredHostKeyAlgorithms(host),
+		Timeout:           10 * time.Second,
 	}
 
 	addr := net.JoinHostPort(host.Host, fmt.Sprintf("%d", host.Port))
@@ -840,6 +850,45 @@ func (s *Store) pinHostKey(hostID, pubLine, fp string) {
 			return
 		}
 	}
+}
+
+// preferredHostKeyAlgorithms returns an ordered list of SSH host key algorithms.
+// If the host already has a pinned key in hosts.json, its algorithm is placed first so
+// the handshake negotiates the exact pinned key type instead of triggering a false mismatch.
+func preferredHostKeyAlgorithms(h Host) []string {
+	defaults := []string{
+		ssh.KeyAlgoED25519,
+		ssh.KeyAlgoECDSA256,
+		ssh.KeyAlgoECDSA384,
+		ssh.KeyAlgoECDSA521,
+		ssh.KeyAlgoRSASHA512,
+		ssh.KeyAlgoRSASHA256,
+		ssh.KeyAlgoRSA,
+	}
+	pinned := strings.TrimSpace(h.HostKey)
+	if pinned == "" {
+		return defaults
+	}
+	parsed, _, _, _, err := ssh.ParseAuthorizedKey([]byte(pinned))
+	if err != nil || parsed == nil {
+		return defaults
+	}
+	want := []string{}
+	switch parsed.Type() {
+	case ssh.KeyAlgoRSA:
+		want = append(want, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA)
+	default:
+		want = append(want, parsed.Type())
+	}
+	seen := make(map[string]bool, len(defaults)+len(want))
+	out := make([]string, 0, len(defaults)+len(want))
+	for _, alg := range append(want, defaults...) {
+		if !seen[alg] {
+			seen[alg] = true
+			out = append(out, alg)
+		}
+	}
+	return out
 }
 
 func verifyPinnedKey(hostname string, h Host, key ssh.PublicKey, presentedFP string) error {

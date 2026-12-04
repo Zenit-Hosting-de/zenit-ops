@@ -185,7 +185,19 @@ func subagentTools() []toolDefinition {
 					},
 					"autoRetry": map[string]any{
 						"type":        "boolean",
-						"description": "Optional: true aktiviert automatischen 1x-Retry mit Modell-Eskalation bei postHook-Fehlern.",
+						"description": "Optional: true aktiviert automatischen Retry bei postHook-Fehlern sowie autonomen Verifier→Builder Fix-Loop.",
+					},
+					"autoCreatePRs": map[string]any{
+						"type":        "boolean",
+						"description": "Optional: true erstellt nach erfolgreichem Abschluss automatisch verknüpfte Pull/Merge Requests für alle geänderten Ebenen.",
+					},
+					"autoPRDraft": map[string]any{
+						"type":        "boolean",
+						"description": "Optional: true erstellt automatische Pull/Merge Requests als Draft.",
+					},
+					"maxVerifierFixLoops": map[string]any{
+						"type":        "integer",
+						"description": "Optional: maximale Anzahl autonomer Verifier→Builder Fix-Iterationen bei autoRetry=true (Standard: 1, Maximum: 3).",
 					},
 				},
 				"required": []string{"ticket"},
@@ -209,6 +221,176 @@ func subagentTools() []toolDefinition {
 						"description": "Optionale Workspace-ID (Standard: aktiver Workspace).",
 					},
 				},
+			},
+		},
+		{
+			Info: ToolInfo{
+				Name:        "zenit_pipeline_approve",
+				Category:    "Orchestrierung",
+				Description: "Gibt eine wartende Upstream-Freigabe (AWAITING_APPROVAL) eines Multi-Layer-Pipeline-Runs frei oder lehnt sie ab.",
+			},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"workspaceId": map[string]any{
+						"type":        "string",
+						"description": "Optionale Workspace-ID (Standard: aktiver Workspace).",
+					},
+					"runId": map[string]any{
+						"type":        "string",
+						"description": "Pipeline-Run-ID (z. B. pipe-...).",
+					},
+					"layerId": map[string]any{
+						"type":        "string",
+						"description": "Optionale Ziel-Ebene (Layer-ID) bei mehreren parallelen Freigaben.",
+					},
+					"approved": map[string]any{
+						"type":        "boolean",
+						"description": "Optional: true genehmigt (Standard: true), false lehnt die Freigabe ab.",
+					},
+					"reason": map[string]any{
+						"type":        "string",
+						"description": "Optionaler Kommentar bzw. Ablehnungsgrund.",
+					},
+				},
+				"required": []string{"runId"},
+			},
+		},
+		{
+			Info: ToolInfo{
+				Name:        "zenit_pipeline_respond",
+				Category:    "Orchestrierung",
+				Description: "Beantwortet eine Rückfrage einer blockierten Pipeline-Ebene (BLOCKED) und setzt den Pipeline-Run nahtlos fort.",
+			},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"workspaceId": map[string]any{
+						"type":        "string",
+						"description": "Optionale Workspace-ID (Standard: aktiver Workspace).",
+					},
+					"runId": map[string]any{
+						"type":        "string",
+						"description": "Pipeline-Run-ID (z. B. pipe-...).",
+					},
+					"answer": map[string]any{
+						"type":        "string",
+						"description": "Konkrete Antwort auf die Rückfrage des blockierten Agenten.",
+					},
+					"layerId": map[string]any{
+						"type":        "string",
+						"description": "Optionale Layer-ID, falls mehrere Ebenen blockiert sind.",
+					},
+				},
+				"required": []string{"runId", "answer"},
+			},
+		},
+		{
+			Info: ToolInfo{
+				Name:        "zenit_pipeline_retry",
+				Category:    "Orchestrierung",
+				Description: "Startet eine fehlgeschlagene, abgebrochene oder gestoppte Ebene (oder alle fehlgeschlagenen Ebenen) eines Pipeline-Runs gezielt neu.",
+			},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"workspaceId": map[string]any{
+						"type":        "string",
+						"description": "Optionale Workspace-ID (Standard: aktiver Workspace).",
+					},
+					"runId": map[string]any{
+						"type":        "string",
+						"description": "Pipeline-Run-ID (z. B. pipe-...).",
+					},
+					"layerId": map[string]any{
+						"type":        "string",
+						"description": "Optionale Layer-ID für gezielten Retry einer Ebene.",
+					},
+					"allFailed": map[string]any{
+						"type":        "boolean",
+						"description": "Optional: true startet alle fehlgeschlagenen Ebenen parallel neu.",
+					},
+					"note": map[string]any{
+						"type":        "string",
+						"description": "Optionaler Fortsetzungshinweis / Korrekturanweisung für den Retry.",
+					},
+					"layerOnly": map[string]any{
+						"type":        "boolean",
+						"description": "Optional: true führt nur diese Ebene ohne Downstream-Trigger aus.",
+					},
+					"provider": map[string]any{
+						"type":        "string",
+						"description": "Optionaler Provider-Override für diesen Retry.",
+					},
+					"model": map[string]any{
+						"type":        "string",
+						"description": "Optionaler Modell-Override für diesen Retry.",
+					},
+					"effort": map[string]any{
+						"type":        "string",
+						"description": "Optionaler Reasoning-Effort-Override für diesen Retry.",
+					},
+				},
+				"required": []string{"runId"},
+			},
+		},
+		{
+			Info: ToolInfo{
+				Name:        "zenit_pipeline_create_prs",
+				Category:    "Orchestrierung",
+				Description: "Pusht Branches und erstellt verknüpfte Cross-Repo Pull/Merge Requests (oder eine Dry-Run-Vorschau) für alle geänderten Ebenen eines Pipeline-Runs.",
+			},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"workspaceId": map[string]any{
+						"type":        "string",
+						"description": "Optionale Workspace-ID (Standard: aktiver Workspace).",
+					},
+					"runId": map[string]any{
+						"type":        "string",
+						"description": "Pipeline-Run-ID (z. B. pipe-...).",
+					},
+					"titlePrefix": map[string]any{
+						"type":        "string",
+						"description": "Optionales Präfix für die PR/MR-Titel (z. B. 'feat:').",
+					},
+					"draft": map[string]any{
+						"type":        "boolean",
+						"description": "Optional: true erstellt Pull/Merge Requests als Entwurf (Draft).",
+					},
+					"dryRun": map[string]any{
+						"type":        "boolean",
+						"description": "Optional: true liefert nur eine Vorschau ohne Push oder PR-Erstellung.",
+					},
+					"layerIds": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "Optionale Liste von Layer-IDs zur Eingrenzung der PR-Erstellung.",
+					},
+				},
+				"required": []string{"runId"},
+			},
+		},
+		{
+			Info: ToolInfo{
+				Name:        "zenit_pipeline_artifacts",
+				Category:    "Orchestrierung",
+				Description: "Liest alle gespeicherten Blackboard-Artefakte (Plan, Layer-Ergebnisse, Synthesis-Report) eines Pipeline-Runs aus.",
+			},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"workspaceId": map[string]any{
+						"type":        "string",
+						"description": "Optionale Workspace-ID (Standard: aktiver Workspace).",
+					},
+					"runId": map[string]any{
+						"type":        "string",
+						"description": "Pipeline-Run-ID (z. B. pipe-...).",
+					},
+				},
+				"required": []string{"runId"},
 			},
 		},
 		{
@@ -500,6 +682,192 @@ func (s *Server) toolPipelineStatus(ctx context.Context, rawArgs json.RawMessage
 	}
 	if status < 200 || status >= 300 {
 		return toolError(fmt.Sprintf("Pipeline-Status nicht verfügbar (HTTP %d): %s", status, strings.TrimSpace(string(body))))
+	}
+	return toolSuccess(string(body))
+}
+
+func (s *Server) resolvePipelineTarget(ctx context.Context, rawWorkspaceID, rawRunID string) (baseURL, wsID, runID string, errMsg string) {
+	wsID = strings.TrimSpace(rawWorkspaceID)
+	if wsID == "" {
+		wsID = strings.TrimSpace(s.workspaceID)
+	}
+	if wsID == "" {
+		return "", "", "", "Kein Workspace konfiguriert."
+	}
+	runID = strings.TrimSpace(rawRunID)
+	if runID == "" {
+		return "", "", "", "Parameter 'runId' ist erforderlich."
+	}
+	baseURL = s.resolveDaemonBaseURL(ctx)
+	if baseURL == "" {
+		return "", "", "", "Kein laufender Zenit Ops Daemon erreichbar (bitte `zenit-ops --daemon` starten oder ZENIT_OPS_URL setzen)."
+	}
+	return baseURL, wsID, runID, ""
+}
+
+func (s *Server) toolPipelineApprove(ctx context.Context, rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		WorkspaceID string `json:"workspaceId"`
+		RunID       string `json:"runId"`
+		LayerID     string `json:"layerId"`
+		Approved    *bool  `json:"approved"`
+		Reason      string `json:"reason"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_pipeline_approve: %v", err))
+	}
+	baseURL, wsID, runID, errMsg := s.resolvePipelineTarget(ctx, args.WorkspaceID, args.RunID)
+	if errMsg != "" {
+		return toolError(errMsg)
+	}
+
+	approved := true
+	if args.Approved != nil {
+		approved = *args.Approved
+	}
+	payload := map[string]any{
+		"approved": approved,
+		"layerId":  strings.TrimSpace(args.LayerID),
+		"reason":   strings.TrimSpace(args.Reason),
+	}
+	endpoint := fmt.Sprintf("%s/api/workspaces/%s/pipeline/%s/approve", baseURL, url.PathEscape(wsID), url.PathEscape(runID))
+	body, status, err := s.callDaemonJSON(ctx, http.MethodPost, endpoint, payload)
+	if err != nil {
+		return toolError(fmt.Sprintf("Pipeline-Freigabe über Daemon fehlgeschlagen: %v", err))
+	}
+	if status < 200 || status >= 300 {
+		return toolError(fmt.Sprintf("Pipeline-Freigabe abgelehnt (HTTP %d): %s", status, strings.TrimSpace(string(body))))
+	}
+	return toolSuccess(string(body))
+}
+
+func (s *Server) toolPipelineRespond(ctx context.Context, rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		WorkspaceID string `json:"workspaceId"`
+		RunID       string `json:"runId"`
+		LayerID     string `json:"layerId"`
+		Answer      string `json:"answer"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_pipeline_respond: %v", err))
+	}
+	if strings.TrimSpace(args.Answer) == "" {
+		return toolError("Parameter 'answer' ist erforderlich.")
+	}
+	baseURL, wsID, runID, errMsg := s.resolvePipelineTarget(ctx, args.WorkspaceID, args.RunID)
+	if errMsg != "" {
+		return toolError(errMsg)
+	}
+
+	payload := map[string]any{
+		"layerId": strings.TrimSpace(args.LayerID),
+		"answer":  strings.TrimSpace(args.Answer),
+	}
+	endpoint := fmt.Sprintf("%s/api/workspaces/%s/pipeline/%s/respond", baseURL, url.PathEscape(wsID), url.PathEscape(runID))
+	body, status, err := s.callDaemonJSON(ctx, http.MethodPost, endpoint, payload)
+	if err != nil {
+		return toolError(fmt.Sprintf("Pipeline-Antwort über Daemon fehlgeschlagen: %v", err))
+	}
+	if status < 200 || status >= 300 {
+		return toolError(fmt.Sprintf("Pipeline-Antwort abgelehnt (HTTP %d): %s", status, strings.TrimSpace(string(body))))
+	}
+	return toolSuccess(string(body))
+}
+
+func (s *Server) toolPipelineRetry(ctx context.Context, rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		WorkspaceID string `json:"workspaceId"`
+		RunID       string `json:"runId"`
+		LayerID     string `json:"layerId"`
+		AllFailed   bool   `json:"allFailed"`
+		Note        string `json:"note"`
+		LayerOnly   bool   `json:"layerOnly"`
+		Provider    string `json:"provider"`
+		Model       string `json:"model"`
+		Effort      string `json:"effort"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_pipeline_retry: %v", err))
+	}
+	baseURL, wsID, runID, errMsg := s.resolvePipelineTarget(ctx, args.WorkspaceID, args.RunID)
+	if errMsg != "" {
+		return toolError(errMsg)
+	}
+
+	payload := pipeline.RetryOptions{
+		LayerID:   strings.TrimSpace(args.LayerID),
+		AllFailed: args.AllFailed,
+		Note:      strings.TrimSpace(args.Note),
+		LayerOnly: args.LayerOnly,
+		Provider:  strings.TrimSpace(args.Provider),
+		Model:     strings.TrimSpace(args.Model),
+		Effort:    strings.TrimSpace(args.Effort),
+	}
+	endpoint := fmt.Sprintf("%s/api/workspaces/%s/pipeline/%s/retry", baseURL, url.PathEscape(wsID), url.PathEscape(runID))
+	body, status, err := s.callDaemonJSON(ctx, http.MethodPost, endpoint, payload)
+	if err != nil {
+		return toolError(fmt.Sprintf("Pipeline-Retry über Daemon fehlgeschlagen: %v", err))
+	}
+	if status < 200 || status >= 300 {
+		return toolError(fmt.Sprintf("Pipeline-Retry abgelehnt (HTTP %d): %s", status, strings.TrimSpace(string(body))))
+	}
+	return toolSuccess(string(body))
+}
+
+func (s *Server) toolPipelineCreatePRs(ctx context.Context, rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		WorkspaceID string   `json:"workspaceId"`
+		RunID       string   `json:"runId"`
+		TitlePrefix string   `json:"titlePrefix"`
+		Draft       bool     `json:"draft"`
+		DryRun      bool     `json:"dryRun"`
+		LayerIDs    []string `json:"layerIds"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_pipeline_create_prs: %v", err))
+	}
+	baseURL, wsID, runID, errMsg := s.resolvePipelineTarget(ctx, args.WorkspaceID, args.RunID)
+	if errMsg != "" {
+		return toolError(errMsg)
+	}
+
+	payload := pipeline.CreatePRsRequest{
+		TitlePrefix: strings.TrimSpace(args.TitlePrefix),
+		Draft:       args.Draft,
+		DryRun:      args.DryRun,
+		LayerIDs:    args.LayerIDs,
+	}
+	endpoint := fmt.Sprintf("%s/api/workspaces/%s/pipeline/%s/prs", baseURL, url.PathEscape(wsID), url.PathEscape(runID))
+	body, status, err := s.callDaemonJSON(ctx, http.MethodPost, endpoint, payload)
+	if err != nil {
+		return toolError(fmt.Sprintf("Pipeline-PR-Erstellung über Daemon fehlgeschlagen: %v", err))
+	}
+	if status < 200 || status >= 300 {
+		return toolError(fmt.Sprintf("Pipeline-PR-Erstellung abgelehnt (HTTP %d): %s", status, strings.TrimSpace(string(body))))
+	}
+	return toolSuccess(string(body))
+}
+
+func (s *Server) toolPipelineArtifacts(ctx context.Context, rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		WorkspaceID string `json:"workspaceId"`
+		RunID       string `json:"runId"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_pipeline_artifacts: %v", err))
+	}
+	baseURL, wsID, runID, errMsg := s.resolvePipelineTarget(ctx, args.WorkspaceID, args.RunID)
+	if errMsg != "" {
+		return toolError(errMsg)
+	}
+
+	endpoint := fmt.Sprintf("%s/api/workspaces/%s/pipeline/%s/artifacts", baseURL, url.PathEscape(wsID), url.PathEscape(runID))
+	body, status, err := s.callDaemonJSON(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return toolError(fmt.Sprintf("Pipeline-Artefakte über Daemon fehlgeschlagen: %v", err))
+	}
+	if status < 200 || status >= 300 {
+		return toolError(fmt.Sprintf("Pipeline-Artefakte nicht verfügbar (HTTP %d): %s", status, strings.TrimSpace(string(body))))
 	}
 	return toolSuccess(string(body))
 }

@@ -243,7 +243,15 @@ const CONVENTIONAL_PREFIX_RE = /^(feat|fix|refactor|docs|chore|test)(\([^)]*\))?
                     Vorschlag übernehmen
                   </button>
                 }
-                <button zBtn="ghost" size="sm" type="button" (click)="clearScanReport()">
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  [iconOnly]="true"
+                  type="button"
+                  title="Scan-Bericht schließen"
+                  aria-label="Scan-Bericht schließen"
+                  (click)="clearScanReport()"
+                >
                   <z-icon name="close" size="sm" />
                 </button>
               </div>

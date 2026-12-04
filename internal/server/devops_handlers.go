@@ -59,7 +59,46 @@ type (
 	k8sPodDeleter interface {
 		DeletePod(ctx context.Context, namespace, name string) (string, error)
 	}
+	k8sTransportSwitcher interface {
+		SetTransportSSH(hostID string) error
+		WithSSHHost(hostID string) *k8s.Service
+	}
+	k8sNodeLister interface {
+		Nodes(ctx context.Context, kubeContext string) ([]k8s.NodeInfo, error)
+	}
+	k8sNamespaceCreator interface {
+		CreateNamespace(ctx context.Context, name string, labels map[string]string) (string, error)
+	}
+	k8sNamespaceCreatorWithProtected interface {
+		CreateNamespaceWithProtected(ctx context.Context, name string, labels map[string]string, protectedNamespaces []string) (string, error)
+	}
+	k8sCommandRunner interface {
+		RunCommand(ctx context.Context, rawCommand, defaultNamespace string) (k8s.KubectlExecResult, error)
+	}
+	k8sCommandRunnerWithProtected interface {
+		RunCommandWithProtected(ctx context.Context, rawCommand, defaultNamespace string, protectedNamespaces []string) (k8s.KubectlExecResult, error)
+	}
 )
+
+func (s *Server) mergedK8sProtectedNamespaces(extra []string) []string {
+	var out []string
+	if s.deps.Store != nil {
+		out = append(out, s.deps.Store.GetK8sProtectedNamespaces()...)
+	}
+	out = append(out, extra...)
+	return out
+}
+
+func (s *Server) k8sForSSHHost(sshHostID string) k8s.Inspector {
+	trimmed := strings.TrimSpace(sshHostID)
+	if trimmed == "" || s.deps.Kubernetes == nil {
+		return s.deps.Kubernetes
+	}
+	if sw, ok := s.deps.Kubernetes.(k8sTransportSwitcher); ok {
+		return sw.WithSSHHost(trimmed)
+	}
+	return s.deps.Kubernetes
+}
 
 func isK8sBlockedSecurityErr(err error) bool {
 	if err == nil {
@@ -439,6 +478,148 @@ func (s *Server) handleK8sDeletePod(w http.ResponseWriter, r *http.Request) {
 		"name":      name,
 		"output":    strings.TrimSpace(out),
 	})
+}
+
+func (s *Server) handleK8sSetTransport(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Kubernetes == nil {
+		writeErr(w, http.StatusServiceUnavailable, "kubernetes service not configured")
+		return
+	}
+	sw, ok := s.deps.Kubernetes.(k8sTransportSwitcher)
+	if !ok {
+		writeErr(w, http.StatusNotImplemented, "kubernetes SSH transport switching not supported")
+		return
+	}
+	var body struct {
+		SSHHostID string `json:"sshHostId"`
+	}
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	if err := sw.SetTransportSSH(strings.TrimSpace(body.SSHHostID)); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ov := s.deps.Kubernetes.Overview(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"transport": ov.Transport,
+		"sshHostId": ov.SSHHostID,
+		"overview":  ov,
+	})
+}
+
+func (s *Server) handleK8sNodes(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Kubernetes == nil {
+		writeErr(w, http.StatusServiceUnavailable, "kubernetes service not configured")
+		return
+	}
+	op, ok := s.deps.Kubernetes.(k8sNodeLister)
+	if !ok {
+		writeErr(w, http.StatusNotImplemented, "kubernetes node listing not supported")
+		return
+	}
+	ctxName := strings.TrimSpace(r.URL.Query().Get("context"))
+	nodes, err := op.Nodes(r.Context(), ctxName)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if nodes == nil {
+		nodes = []k8s.NodeInfo{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"nodes": nodes,
+	})
+}
+
+func (s *Server) handleK8sCreateNamespace(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Kubernetes == nil {
+		writeErr(w, http.StatusServiceUnavailable, "kubernetes service not configured")
+		return
+	}
+	op, ok := s.deps.Kubernetes.(k8sNamespaceCreator)
+	if !ok {
+		writeErr(w, http.StatusNotImplemented, "kubernetes namespace creation not supported")
+		return
+	}
+	var body struct {
+		Name                string            `json:"name"`
+		Labels              map[string]string `json:"labels"`
+		ProtectedNamespaces []string          `json:"protectedNamespaces"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	name := strings.ToLower(strings.TrimSpace(body.Name))
+	if name == "" {
+		writeErr(w, http.StatusBadRequest, "namespace name is required")
+		return
+	}
+	var (
+		out string
+		err error
+	)
+	if opProt, ok := s.deps.Kubernetes.(k8sNamespaceCreatorWithProtected); ok {
+		out, err = opProt.CreateNamespaceWithProtected(r.Context(), name, body.Labels, s.mergedK8sProtectedNamespaces(body.ProtectedNamespaces))
+	} else {
+		out, err = op.CreateNamespace(r.Context(), name, body.Labels)
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	namespaces, _ := s.deps.Kubernetes.Namespaces(r.Context(), "")
+	if namespaces == nil {
+		namespaces = []string{}
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"created":    true,
+		"name":       name,
+		"output":     out,
+		"namespaces": namespaces,
+	})
+}
+
+func (s *Server) handleK8sExec(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Kubernetes == nil {
+		writeErr(w, http.StatusServiceUnavailable, "kubernetes service not configured")
+		return
+	}
+	var body struct {
+		Command             string   `json:"command"`
+		Namespace           string   `json:"namespace"`
+		SSHHostID           string   `json:"sshHostId"`
+		ProtectedNamespaces []string `json:"protectedNamespaces"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	target := s.k8sForSSHHost(body.SSHHostID)
+	var (
+		res k8s.KubectlExecResult
+		err error
+	)
+	if opProt, ok := target.(k8sCommandRunnerWithProtected); ok {
+		res, err = opProt.RunCommandWithProtected(r.Context(), body.Command, body.Namespace, s.mergedK8sProtectedNamespaces(body.ProtectedNamespaces))
+	} else if op, ok := target.(k8sCommandRunner); ok {
+		res, err = op.RunCommand(r.Context(), body.Command, body.Namespace)
+	} else {
+		writeErr(w, http.StatusNotImplemented, "kubernetes command execution not supported")
+		return
+	}
+	if err != nil {
+		if isK8sBlockedSecurityErr(err) {
+			writeErr(w, http.StatusForbidden, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleK8sDebugPod(w http.ResponseWriter, r *http.Request) {

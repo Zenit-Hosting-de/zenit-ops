@@ -101,6 +101,10 @@ var nonSecretKeySuffixes = []string{
 	"placeholder", "regex", "pattern", "prefix", "suffix", "type",
 	"name", "count", "len", "length", "timeout", "ttl", "expiry",
 	"duration", "format", "env", "var", "keyname",
+	"service", "provider", "factory", "handler", "manager", "store",
+	"repository", "repo", "validator", "generator", "resolver",
+	"middleware", "scheme", "claim", "cookie", "issuer", "audience",
+	"endpoint", "route", "section",
 }
 
 var placeholderTokens = []string{
@@ -846,16 +850,39 @@ func detectSecretFindings(repoName, file string, lineNum int, content string) []
 		})
 	}
 
-	// 2. Generic secret assignments (do NOT blanket-exempt lines containing env lookup markers;
-	//    instead skip only values that are themselves env lookups, and also catch hardcoded fallbacks).
-	for _, m := range reGenericSecret.FindAllStringSubmatch(content, -1) {
-		if len(m) != 4 {
+	// 2. Generic secret assignments (skip heuristic generic checks in test files;
+	//    high-confidence key formats like sk-, ghp_, AKIA, BEGIN PRIVATE KEY are already caught above).
+	if isTestFile(file) {
+		return out
+	}
+
+	// Do NOT blanket-exempt lines containing env lookup markers;
+	// instead skip only values that are themselves env lookups, and also catch hardcoded fallbacks.
+	for _, idx := range reGenericSecret.FindAllStringSubmatchIndex(content, -1) {
+		if len(idx) != 8 || idx[2] < 0 || idx[3] < 0 {
 			continue
 		}
-		keyName := strings.ToLower(m[1])
-		val := m[2]
-		if val == "" {
-			val = m[3]
+		rawKey := content[idx[2]:idx[3]]
+		keyName := strings.ToLower(rawKey)
+		isQuoted := idx[4] >= 0 && idx[5] > idx[4]
+		var val string
+		if isQuoted {
+			val = content[idx[4]:idx[5]]
+		} else if idx[6] >= 0 && idx[7] > idx[6] {
+			// In programming language source files, unquoted RHS tokens are code expressions
+			// (DI lookups, method calls, type/variable references), never hardcoded string literals.
+			if isSourceCodeFile(file) {
+				continue
+			}
+			if !hasValidUnquotedTerminator(content, idx[7]) {
+				continue
+			}
+			val = content[idx[6]:idx[7]]
+			if isLikelyUnquotedCodeValue(val) {
+				continue
+			}
+		} else {
+			continue
 		}
 		if isEnvLookupValue(val) || alreadyCovered(val) {
 			continue
@@ -868,7 +895,7 @@ func detectSecretFindings(repoName, file string, lineNum int, content string) []
 				Repo:     repoName,
 				File:     file,
 				Line:     lineNum,
-				Message:  fmt.Sprintf("Möglicherweise hartcodiertes Secret (%s) im Diff erkannt", m[1]),
+				Message:  fmt.Sprintf("Möglicherweise hartcodiertes Secret (%s) im Diff erkannt", rawKey),
 				Snippet:  redactLine(content, val, "***REDACTED***"),
 			})
 		}
@@ -910,6 +937,111 @@ func isEnvLookupValue(val string) bool {
 		}
 	}
 	return false
+}
+
+func isTestFile(path string) bool {
+	if path == "" {
+		return false
+	}
+	lower := strings.ToLower(filepath.ToSlash(path))
+	base := filepath.Base(lower)
+	return strings.HasSuffix(base, "_test.go") ||
+		strings.HasSuffix(base, "tests.cs") ||
+		strings.HasSuffix(base, "test.cs") ||
+		strings.HasSuffix(base, ".spec.ts") ||
+		strings.HasSuffix(base, ".spec.tsx") ||
+		strings.HasSuffix(base, ".test.ts") ||
+		strings.HasSuffix(base, ".test.tsx") ||
+		strings.HasSuffix(base, ".spec.js") ||
+		strings.HasSuffix(base, ".spec.jsx") ||
+		strings.HasSuffix(base, ".test.js") ||
+		strings.HasSuffix(base, ".test.jsx") ||
+		strings.HasSuffix(base, "_test.py") ||
+		strings.HasPrefix(base, "test_") ||
+		strings.HasSuffix(base, "test.java") ||
+		strings.HasSuffix(base, "tests.java") ||
+		strings.HasSuffix(base, "_test.rs") ||
+		strings.Contains("/"+lower, "/tests/") ||
+		strings.Contains("/"+lower, "/test/") ||
+		strings.Contains("/"+lower, "/__tests__/") ||
+		strings.Contains("/"+lower, "/fixtures/") ||
+		strings.Contains("/"+lower, "/testdata/")
+}
+
+func isSourceCodeFile(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".go", ".cs", ".csx", ".fs", ".vb",
+		".ts", ".tsx", ".mts", ".cts",
+		".js", ".jsx", ".mjs", ".cjs",
+		".py", ".pyi",
+		".java", ".kt", ".kts", ".scala", ".groovy",
+		".rs", ".rb", ".php",
+		".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp",
+		".swift", ".m", ".mm", ".dart", ".lua", ".zig", ".ex", ".exs",
+		".json", ".jsonc", ".toml":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasValidUnquotedTerminator(content string, endIdx int) bool {
+	if endIdx >= len(content) {
+		return true
+	}
+	switch content[endIdx] {
+	case ' ', '\t', '\r', '\n', ';', ',', '#', '}', ']':
+		return true
+	default:
+		return false
+	}
+}
+
+func isLikelyUnquotedCodeValue(val string) bool {
+	v := strings.TrimSpace(val)
+	if v == "" {
+		return true
+	}
+	// Reject dotted identifier chains such as "scope.ServiceProvider.GetRequiredService"
+	if strings.Contains(v, ".") {
+		parts := strings.Split(v, ".")
+		allIdent := true
+		for _, p := range parts {
+			if !isIdentifierToken(p) {
+				allIdent = false
+				break
+			}
+		}
+		if allIdent {
+			return true
+		}
+	}
+	// Unquoted generic secret values in config/env files must contain at least one digit;
+	// pure alphabetic/underscore/hyphen tokens are typically type names, enums, or variable references.
+	for _, r := range v {
+		if r >= '0' && r <= '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isIdentifierToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		isLetter := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_'
+		isDigit := r >= '0' && r <= '9'
+		if i == 0 && !isLetter {
+			return false
+		}
+		if !isLetter && !isDigit {
+			return false
+		}
+	}
+	return true
 }
 
 func isLikelyDBPassword(pass string) bool {

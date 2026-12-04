@@ -56,7 +56,6 @@ interface ProvisionStep {
 
 const WIZARD_STACK_CHIPS: readonly WizardStackChip[] = [
   { id: 'angular', label: 'Angular' },
-  { id: 'angular-zenit-ui', label: 'Angular + zenit-ui' },
   { id: 'react', label: 'React' },
   { id: 'nextjs', label: 'Next.js' },
   { id: 'vue', label: 'Vue' },
@@ -389,9 +388,9 @@ const WIZARD_STACK_CHIPS: readonly WizardStackChip[] = [
                       >
                         <option value="backend">Backend (API / Control Plane)</option>
                         <option value="frontend">Frontend (Web-App)</option>
-                        <option value="daemon">Daemon (zenitd / Node-Agent)</option>
+                        <option value="daemon">Daemon (Service / Node-Agent)</option>
                         <option value="worker">Worker (Background / Queue)</option>
-                        <option value="ui-lib">UI-Library (zenit-ui, Freigabe)</option>
+                        <option value="ui-lib">UI-Library (ui-lib, Freigabe)</option>
                         <option value="service">Service / Infra</option>
                       </select>
                     </z-select>
@@ -449,7 +448,7 @@ const WIZARD_STACK_CHIPS: readonly WizardStackChip[] = [
                 [mono]="true"
                 [(ngModel)]="manualPath"
                 name="manualPath"
-                placeholder="Pfad einfügen (z. B. /home/kianh/Hosting) und Enter drücken..."
+                placeholder="Pfad einfügen (z. B. /path/to/workspace) und Enter drücken..."
                 (keyup.enter)="browse(manualPath)"
               />
               <button zBtn="secondary" size="sm" type="button" (click)="browse(manualPath)">Öffnen</button>
@@ -545,8 +544,8 @@ const WIZARD_STACK_CHIPS: readonly WizardStackChip[] = [
         <z-panel title="Schritt 2: Architektur &amp; Standard-Einstellungen">
           <div class="z-stack">
             <div class="ops-form-row">
-              <z-field label="Projektname (z. B. Zenit-Hosting)" for="wiz-name">
-                <input zInput id="wiz-name" name="projectName" [(ngModel)]="projectName" placeholder="Zenit-Hosting" />
+              <z-field label="Projektname (z. B. Mein-Projekt)" for="wiz-name">
+                <input zInput id="wiz-name" name="projectName" [(ngModel)]="projectName" placeholder="Mein-Projekt" />
               </z-field>
               <z-field label="Gruppe" for="wiz-group">
                 <input zInput id="wiz-group" name="projectGroup" [(ngModel)]="projectGroup" placeholder="Produkte / Kunden" />
@@ -605,7 +604,7 @@ const WIZARD_STACK_CHIPS: readonly WizardStackChip[] = [
                         ariaLabel="Ausnahme erlauben: Frontend darf UI-Library direkt anfragen"
                       />
                       <div>
-                        <div class="title-sm">Direkte Ausnahme erlauben: Frontend ↔ UI-Library (zenit-ui)</div>
+                        <div class="title-sm">Direkte Ausnahme erlauben: Frontend ↔ UI-Library (ui-lib)</div>
                         <div class="caption z-muted">
                           Alle anderen Repos bleiben strikt über den Steuerer isoliert; die UI-Library bleibt per Freigabe geschützt.
                         </div>
@@ -796,7 +795,7 @@ const WIZARD_STACK_CHIPS: readonly WizardStackChip[] = [
                     id="wiz-project-hint"
                     name="projectHint"
                     [(ngModel)]="projectHint"
-                    placeholder="z. B. Angular 22 Frontend + Go REST API + zenitd Daemon — leer lassen für Auto-Erkennung"
+                    placeholder="z. B. Web-Frontend + Go REST API + Worker/Daemon — leer lassen für Auto-Erkennung"
                   />
                 </z-field>
               </div>
@@ -859,7 +858,7 @@ const WIZARD_STACK_CHIPS: readonly WizardStackChip[] = [
                 name="sessionPrompt"
                 rows="3"
                 [(ngModel)]="sessionPrompt"
-                placeholder="z. B. Überprüfe die zenitd Integration über Backend, Daemon und Frontend"
+                placeholder="z. B. Überprüfe die Service-Integration über Backend, Worker/Daemon und Frontend"
               ></textarea>
             </z-field>
 
@@ -964,7 +963,7 @@ export class ProjectWizardComponent implements OnInit {
       label: 'Cross-Repo API + Daemon + UI Feature',
       mode: 'chat',
       description: 'Zerlegt ein neues Feature über Backend, Frontend, Daemon & UI-Lib mit isolierten Worktrees.',
-      prompt: 'Setze folgendes Cross-Repo-Feature sauber in Backend, Frontend, Daemon und bei Bedarf zenit-ui inkl. Tests um: ',
+      prompt: 'Setze folgendes Cross-Repo-Feature sauber in Backend, Frontend, Daemon und bei Bedarf ui-lib inkl. Tests um: ',
     },
     {
       id: 'round',
@@ -1027,7 +1026,7 @@ export class ProjectWizardComponent implements OnInit {
       const hubProvider = this.selectedProvider;
       const hubLayer: LayerConfig = {
         id: 'steuerer',
-        name: 'Zenit Steuerer (Hub)',
+        name: 'Hub Orchestrator',
         role: 'orchestrator',
         agentProfile: 'architect',
         access: 'read-only',
@@ -1257,7 +1256,7 @@ export class ProjectWizardComponent implements OnInit {
   }
 
   /**
-   * 1-Click Express Setup for an auto-detected multi-repo folder (e.g. /home/kianh/Hosting).
+   * 1-Click Express Setup for an auto-detected multi-repo folder (e.g. /path/to/workspace).
    */
   async quickSetupSolutionGroup(grp: DetectedSolutionGroup): Promise<void> {
     this.loadSolutionReposFromEntries(grp.repos, grp.name);
@@ -1654,7 +1653,7 @@ export class ProjectWizardComponent implements OnInit {
           ? `Du bist der Angular/Web-Frontend-Agent. Arbeite isoliert im Frontend-Repo. Einzige erlaubte direkte Repo-Kommunikation ist ${uiLibIds.join(', ')}; für alle Backend- oder Daemon-Fragen melde dich ausschließlich beim Steuerer (TARGET_LAYER: steuerer).`
           : 'Du bist der isolierte Frontend-Agent. Melde jeden Cross-Repo-Bedarf ausschließlich per STATUS: NEEDS_UPSTREAM an TARGET_LAYER: steuerer.';
       case 'daemon':
-        return 'Du bist der isolierte Node-Daemon-Agent (zenitd). Halte Host-/Container-Protokolle & Tests stabil. Kommuniziere NIEMALS direkt mit anderen Repos — melde Rückfragen ausschließlich an TARGET_LAYER: steuerer.';
+        return 'Du bist der isolierte Service-/Daemon-Agent. Halte Protokolle & Tests stabil. Kommuniziere NIEMALS direkt mit anderen Repos — melde Rückfragen ausschließlich an TARGET_LAYER: steuerer.';
       case 'ui-lib':
         return 'Du bist der Maintainer der Shared UI-Library. Implementiere Komponenten/Props strikt Design-System-konform (nur Tokens, keine Hex-Farben oder Overrides) und baue die Library grün. Nutze bei Rückfragen TARGET_LAYER: steuerer.';
       case 'worker':
@@ -1683,7 +1682,7 @@ export class ProjectWizardComponent implements OnInit {
       case 'daemon':
         return ['proto/', 'rpc/', 'api/', 'CONTRACTS.md'];
       case 'ui-lib':
-        return ['projects/zenit-ui/', 'src/', 'styles/', 'public-api', 'README.md'];
+        return ['src/', 'styles/', 'public-api', 'README.md'];
       default:
         return ['CONTRACTS.md'];
     }
@@ -1728,7 +1727,7 @@ export class ProjectWizardComponent implements OnInit {
     if (n.includes('ui-lib') || n.includes('-ui') || norm.endsWith('ui') || n.includes('design') || n.includes('components')) {
       return 'ui-lib';
     }
-    if (norm === 'zenitd' || n.includes('daemon') || n.includes('agent') || n.includes('wings')) {
+    if (n.includes('daemon') || n.includes('agent') || n.includes('node-agent')) {
       return 'daemon';
     }
     if (n.includes('worker') || n.includes('queue') || n.includes('job') || n.includes('cron') || n.includes('billing')) {
@@ -1744,7 +1743,7 @@ export class ProjectWizardComponent implements OnInit {
   }
 
   private makeUniqueLayerId(name: string, role: string, existing: Set<string>): string {
-    if (role === 'daemon' && !existing.has('daemon') && (name.toLowerCase() === 'zenitd' || name.toLowerCase().includes('daemon'))) {
+    if (role === 'daemon' && !existing.has('daemon') && name.toLowerCase().includes('daemon')) {
       return 'daemon';
     }
     const candidate = name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '') || role;

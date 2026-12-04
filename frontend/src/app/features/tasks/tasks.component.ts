@@ -35,8 +35,11 @@ import {
   ZPanelActions,
   ZSelect,
   ZToast,
+  ZToggle,
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
+import { AutopilotApiService } from '../../core/autopilot-api.service';
+import { Goal } from '../../core/autopilot.models';
 import { WorkstationStateService } from '../../core/stream.service';
 import { BusEvent, LayerConfig, ProjectTask, TaskPriority, TaskStatus } from '../../core/models';
 
@@ -124,6 +127,7 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
     ZEmptyState,
     ZEmptyAction,
     ZIcon,
+    ZToggle,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [
@@ -141,6 +145,24 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
         background: var(--surface);
         border: 1px solid var(--border);
         border-radius: var(--radius-md);
+      }
+
+      .task-autopilot-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-3);
+        padding: var(--space-2) var(--space-3);
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-left: 3px solid var(--border-control);
+        border-radius: var(--radius-md);
+      }
+
+      .task-autopilot-bar--active {
+        border-left-color: var(--success);
+        background: color-mix(in srgb, var(--success) 4%, var(--surface));
       }
 
       .task-quick-add__row {
@@ -439,6 +461,36 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
       @let ws = state.selectedWorkspace()!;
       @let layers = ws.layers ?? [];
 
+      <!-- Compact Autopilot Status Bar -->
+      <section
+        class="task-autopilot-bar"
+        [class.task-autopilot-bar--active]="autopilotEnabled()"
+        aria-label="Autopilot-Status"
+      >
+        <div class="z-cluster">
+          <z-toggle
+            [checked]="autopilotEnabled()"
+            [disabled]="togglingAutopilot()"
+            ariaLabel="Autopilot umschalten"
+            (checkedChange)="toggleAutopilot($event)"
+          />
+          <z-badge [status]="autopilotEnabled() ? 'success' : 'neutral'" [dot]="true">
+            Autopilot {{ autopilotEnabled() ? 'AN' : 'AUS' }}
+          </z-badge>
+          <span class="caption z-muted">
+            @if (autopilotEnabled()) {
+              {{ autopilotActiveRuns() }} aktive Pipeline(s) · {{ autopilotQueuedTasks() }} wartend · {{ goals().length }} Goals
+            } @else {
+              Manueller Modus · {{ goals().length }} Goals hinterlegt
+            }
+          </span>
+        </div>
+        <a zBtn="secondary" size="sm" routerLink="/goals">
+          <z-icon name="rocket_launch" size="sm" />
+          Goals &amp; Autopilot öffnen
+        </a>
+      </section>
+
       <!-- Compact 1-Line Inline Quick-Add Bar -->
       <form class="task-quick-add" (ngSubmit)="createTask()" aria-label="Schnell-Task anlegen">
         <div class="task-quick-add__row">
@@ -510,6 +562,28 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
                   [(ngModel)]="newTagsText"
                   placeholder="api, frontend, sprint"
                 />
+              </z-field>
+
+              <z-field label="Goal (optional)" for="task-goal">
+                <z-select size="sm">
+                  <select id="task-goal" name="newGoalId" [(ngModel)]="newGoalId">
+                    <option value="">Kein Goal</option>
+                    @for (goal of goals(); track goal.id) {
+                      <option [value]="goal.id">{{ goal.title }}</option>
+                    }
+                  </select>
+                </z-select>
+              </z-field>
+
+              <z-field label="Abhängigkeit (optional)" for="task-depends-on">
+                <z-select size="sm">
+                  <select id="task-depends-on" name="newDependsOn" [(ngModel)]="newDependsOn">
+                    <option value="">Keine Abhängigkeit</option>
+                    @for (existing of tasks(); track existing.id) {
+                      <option [value]="existing.id">{{ existing.title }}</option>
+                    }
+                  </select>
+                </z-select>
               </z-field>
             </div>
 
@@ -778,11 +852,25 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
                       <p class="caption z-muted task-card__desc">{{ task.description }}</p>
                     }
 
-                    <!-- Metadata: Target Layer, Branch, Forge Issue, Tags -->
+                    <!-- Metadata: Target Layer, Goal, Dependencies, Branch, Forge Issue, Tags -->
                     <div class="task-card__section">
                       <z-badge [status]="task.targetLayer ? 'info' : 'neutral'">
                         {{ layerLabel(task.targetLayer, layers) }}
                       </z-badge>
+
+                      @if (task.goalId) {
+                        <a class="task-badge-link" routerLink="/goals">
+                          <z-badge status="info">
+                            Goal: {{ goalLabel(task.goalId) }}
+                          </z-badge>
+                        </a>
+                      }
+
+                      @if (task.dependsOn && task.dependsOn.length > 0) {
+                        <z-badge status="warning">
+                          {{ task.dependsOn.length }} {{ task.dependsOn.length === 1 ? 'Abhängigkeit' : 'Abhängigkeiten' }}
+                        </z-badge>
+                      }
 
                       @if (task.branch) {
                         <z-badge status="neutral">
@@ -995,6 +1083,7 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
 export class TasksComponent {
   readonly state = inject(WorkstationStateService);
   private readonly api = inject(ApiService);
+  private readonly autopilotApi = inject(AutopilotApiService);
   private readonly http = inject(HttpClient);
   private readonly toast = inject(ZToast);
   private readonly dialog = inject(ZDialog);
@@ -1007,6 +1096,11 @@ export class TasksComponent {
   private readonly workspaceId = computed(() => this.state.selectedWorkspaceIdResolved());
 
   readonly tasks = signal<ExtendedProjectTask[]>([]);
+  readonly goals = signal<Goal[]>([]);
+  readonly autopilotEnabled = signal(false);
+  readonly autopilotActiveRuns = signal(0);
+  readonly autopilotQueuedTasks = signal(0);
+  readonly togglingAutopilot = signal(false);
   readonly loading = signal(false);
   readonly creating = signal(false);
   readonly busyTaskId = signal<string>('');
@@ -1121,6 +1215,8 @@ export class TasksComponent {
   newPriority: TaskPriority = 'medium';
   newTargetLayer = '';
   newTagsText = '';
+  newGoalId = '';
+  newDependsOn = '';
 
   private loadSeq = 0;
   private lastWorkspaceId: string | null = null;
@@ -1175,8 +1271,35 @@ export class TasksComponent {
 
   hasQuickAddDetails(): boolean {
     return Boolean(
-      this.newDescription.trim() || this.newTargetLayer || this.newTagsText.trim(),
+      this.newDescription.trim() ||
+        this.newTargetLayer ||
+        this.newTagsText.trim() ||
+        this.newGoalId ||
+        this.newDependsOn,
     );
+  }
+
+  goalLabel(goalId: string): string {
+    const found = this.goals().find((g) => g.id === goalId);
+    if (!found) return goalId.slice(0, 8);
+    return found.title.length > 26 ? `${found.title.slice(0, 25)}…` : found.title;
+  }
+
+  async toggleAutopilot(enabled: boolean): Promise<void> {
+    const wsId = this.workspaceId();
+    if (!wsId || this.togglingAutopilot()) return;
+    this.togglingAutopilot.set(true);
+    try {
+      const res = await this.autopilotApi.updateAutopilot(wsId, { enabled });
+      this.autopilotEnabled.set(Boolean(res.autopilot?.enabled));
+      this.toast.success(
+        res.autopilot?.enabled ? 'Autopilot aktiviert.' : 'Autopilot pausiert.',
+      );
+    } catch {
+      this.toast.error('Autopilot-Status konnte nicht geändert werden.');
+    } finally {
+      this.togglingAutopilot.set(false);
+    }
   }
 
   clearFilters(): void {
@@ -1205,12 +1328,18 @@ export class TasksComponent {
   private onWorkspaceChanged(wsId: string): void {
     this.cancelEventReloadTimer();
     this.newTargetLayer = '';
+    this.newGoalId = '';
+    this.newDependsOn = '';
     this.quickAddExpanded.set(false);
     this.clearFilters();
     this.editingTaskId.set('');
     if (!wsId) {
       this.loadSeq++;
       this.tasks.set([]);
+      this.goals.set([]);
+      this.autopilotEnabled.set(false);
+      this.autopilotActiveRuns.set(0);
+      this.autopilotQueuedTasks.set(0);
       this.loading.set(false);
       return;
     }
@@ -1271,13 +1400,22 @@ export class TasksComponent {
       this.loading.set(true);
     }
     try {
-      const res = await firstValueFrom(
-        this.http.get<{ tasks: ExtendedProjectTask[] }>(
-          `/api/workspaces/${encodeURIComponent(wsId)}/tasks`,
+      const [res, apSnap] = await Promise.all([
+        firstValueFrom(
+          this.http.get<{ tasks: ExtendedProjectTask[] }>(
+            `/api/workspaces/${encodeURIComponent(wsId)}/tasks`,
+          ),
         ),
-      );
+        this.autopilotApi.getAutopilot(wsId).catch(() => null),
+      ]);
       if (seq !== this.loadSeq) return;
       this.tasks.set(res.tasks ?? []);
+      if (apSnap) {
+        this.autopilotEnabled.set(Boolean(apSnap.autopilot?.enabled));
+        this.autopilotActiveRuns.set(apSnap.activeRuns ?? 0);
+        this.autopilotQueuedTasks.set(apSnap.queuedTasks ?? 0);
+        this.goals.set(apSnap.goals ?? []);
+      }
     } catch {
       if (seq !== this.loadSeq) return;
       if (!silent) {
@@ -1308,11 +1446,15 @@ export class TasksComponent {
         status: 'backlog',
         targetLayer: this.newTargetLayer || undefined,
         tags: this.splitCSV(this.newTagsText),
+        goalId: this.newGoalId || undefined,
+        dependsOn: this.newDependsOn ? [this.newDependsOn] : undefined,
       })) as ExtendedProjectTask;
       this.tasks.update((list) => [created, ...list]);
       this.newTitle = '';
       this.newDescription = '';
       this.newTagsText = '';
+      this.newGoalId = '';
+      this.newDependsOn = '';
       this.toast.success(`Task „${created.title}“ im Backlog angelegt.`);
     } catch (err: unknown) {
       this.toast.error(this.extractErrorMessage(err, 'Task konnte nicht angelegt werden.'));

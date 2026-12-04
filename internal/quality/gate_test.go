@@ -3,9 +3,11 @@ package quality
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -541,5 +543,164 @@ func TestRunWorkspace_CIEnvCanceledAndProcessGroupKill(t *testing.T) {
 			t.Fatalf("process group kill took too long (%s); child process may have lingered", elapsed)
 		}
 	})
+}
+
+func TestQualityHistoryPersistenceAndRingCap(t *testing.T) {
+	dataDir := t.TempDir()
+	wsID := "ws-history-test"
+
+	// Missing history returns empty slice and nil error.
+	initial, err := LoadHistory(dataDir, wsID)
+	if err != nil {
+		t.Fatalf("LoadHistory on missing file returned error: %v", err)
+	}
+	if initial == nil || len(initial) != 0 {
+		t.Fatalf("expected non-nil empty history slice, got %#v", initial)
+	}
+
+	// Path traversal workspace ID is rejected.
+	if _, err := LoadHistory(dataDir, "../escape"); err == nil {
+		t.Fatalf("expected error for traversal workspace ID")
+	}
+
+	// Save 25 reports and verify ring cap keeps the latest 20 compact summaries.
+	baseTime := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	for i := 1; i <= 25; i++ {
+		rep := &Report{
+			ID:            fmt.Sprintf("qrep-%02d", i),
+			WorkspaceID:   wsID,
+			WorkspaceName: "History WS",
+			Passed:        i%2 == 0,
+			TotalChecks:   3,
+			PassedChecks:  2,
+			FailedChecks:  1,
+			DurationSec:   float64(i) * 0.5,
+			CreatedAt:     baseTime.Add(time.Duration(i) * time.Minute),
+			Checks: []CheckResult{
+				{
+					ID:     fmt.Sprintf("chk-%02d", i),
+					Name:   "Verbose Check",
+					Output: strings.Repeat("log-line ", 100),
+				},
+			},
+		}
+		if err := SaveReport(dataDir, rep); err != nil {
+			t.Fatalf("SaveReport #%d failed: %v", i, err)
+		}
+	}
+
+	// Verify file exists at <dataDir>/quality/<wsID>_history.json with 0600 permissions.
+	histPath := filepath.Join(dataDir, "quality", wsID+"_history.json")
+	info, err := os.Stat(histPath)
+	if err != nil {
+		t.Fatalf("stat history file failed: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("expected history file perm 0600, got %o", perm)
+	}
+
+	hist, err := LoadHistory(dataDir, wsID)
+	if err != nil {
+		t.Fatalf("LoadHistory failed: %v", err)
+	}
+	if len(hist) != maxHistoryEntries {
+		t.Fatalf("expected %d history entries, got %d", maxHistoryEntries, len(hist))
+	}
+	// Entries 1..5 must have been evicted; entries 6..25 retained in order.
+	if hist[0].ID != "qrep-06" || hist[len(hist)-1].ID != "qrep-25" {
+		t.Fatalf("unexpected ring cap bounds: first=%q last=%q", hist[0].ID, hist[len(hist)-1].ID)
+	}
+	for idx, entry := range hist {
+		if len(entry.Checks) != 0 {
+			t.Fatalf("expected compact history entry %d to omit Checks, got %d checks", idx, len(entry.Checks))
+		}
+		if entry.TotalChecks != 3 || entry.PassedChecks != 2 || entry.FailedChecks != 1 {
+			t.Fatalf("unexpected summary counts at index %d: %+v", idx, entry)
+		}
+		if entry.CreatedAt.IsZero() || entry.DurationSec <= 0 {
+			t.Fatalf("expected timestamp and duration preserved at index %d: %+v", idx, entry)
+		}
+	}
+
+	// Concurrent SaveReport + LoadHistory calls must remain race-free and respect ring cap.
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for j := 0; j < 4; j++ {
+				_ = SaveReport(dataDir, &Report{
+					ID:           fmt.Sprintf("qrep-c-%d-%d", worker, j),
+					WorkspaceID:  wsID,
+					Passed:       true,
+					TotalChecks:  1,
+					PassedChecks: 1,
+					DurationSec:  0.25,
+					CreatedAt:    time.Now().UTC(),
+				})
+				_, _ = LoadHistory(dataDir, wsID)
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	finalHist, err := LoadHistory(dataDir, wsID)
+	if err != nil {
+		t.Fatalf("LoadHistory after concurrent writes failed: %v", err)
+	}
+	if len(finalHist) != maxHistoryEntries {
+		t.Fatalf("expected ring cap %d after concurrent writes, got %d", maxHistoryEntries, len(finalHist))
+	}
+}
+
+func TestCustomCheckTimeoutClampingAndExecution(t *testing.T) {
+	repo := t.TempDir()
+	writeFile(t, filepath.Join(repo, ".agent", "quality.json"), `{
+		"mode": "override",
+		"stack": "Custom",
+		"checks": [
+			{"name": "Default Timeout", "command": "echo default"},
+			{"name": "Too Low", "command": "echo low", "timeoutSec": 3},
+			{"name": "Valid Custom", "command": "echo valid", "timeoutSec": 45},
+			{"name": "Too High", "command": "echo high", "timeoutSec": 9999}
+		]
+	}`)
+
+	stack, checks := DetectChecks(repo, "")
+	if stack != "Custom" || len(checks) != 4 {
+		t.Fatalf("unexpected detected checks: stack=%q checks=%+v", stack, checks)
+	}
+
+	if checks[0].TimeoutSec != 0 || resolveCheckTimeout(checks[0].TimeoutSec) != 180*time.Second {
+		t.Fatalf("expected default timeout 180s for unset TimeoutSec, got sec=%d dur=%s", checks[0].TimeoutSec, resolveCheckTimeout(checks[0].TimeoutSec))
+	}
+	if checks[1].TimeoutSec != 10 || resolveCheckTimeout(checks[1].TimeoutSec) != 10*time.Second {
+		t.Fatalf("expected clamped min timeout 10s, got sec=%d dur=%s", checks[1].TimeoutSec, resolveCheckTimeout(checks[1].TimeoutSec))
+	}
+	if checks[2].TimeoutSec != 45 || resolveCheckTimeout(checks[2].TimeoutSec) != 45*time.Second {
+		t.Fatalf("expected custom timeout 45s, got sec=%d dur=%s", checks[2].TimeoutSec, resolveCheckTimeout(checks[2].TimeoutSec))
+	}
+	if checks[3].TimeoutSec != 600 || resolveCheckTimeout(checks[3].TimeoutSec) != 600*time.Second {
+		t.Fatalf("expected clamped max timeout 600s, got sec=%d dur=%s", checks[3].TimeoutSec, resolveCheckTimeout(checks[3].TimeoutSec))
+	}
+
+	// Verify RunWorkspace executes custom-timeout checks and records them in history.
+	dataDir := t.TempDir()
+	ws := config.Workspace{
+		ID:   "ws-custom-timeout",
+		Name: "Custom Timeout WS",
+		Path: repo,
+	}
+	rep, err := RunWorkspace(context.Background(), dataDir, ws, "")
+	if err != nil {
+		t.Fatalf("RunWorkspace failed: %v", err)
+	}
+	if !rep.Passed || rep.TotalChecks != 4 {
+		t.Fatalf("expected 4 passing checks, got passed=%v total=%d", rep.Passed, rep.TotalChecks)
+	}
+	hist, err := LoadHistory(dataDir, ws.ID)
+	if err != nil || len(hist) != 1 || hist[0].ID != rep.ID {
+		t.Fatalf("expected RunWorkspace to append report to history, got hist=%+v err=%v", hist, err)
+	}
 }
 

@@ -72,13 +72,13 @@ func TestRun_CompletionAllFourShells(t *testing.T) {
 
 func TestRun_QuickstartSteuererHubMultiRepoAndSingleRepo(t *testing.T) {
 	dataDir := t.TempDir()
-	solutionDir := filepath.Join(t.TempDir(), "Hosting")
+	solutionDir := filepath.Join(t.TempDir(), "Workspace")
 
 	repoDefs := map[string]map[string]string{
-		"backend":  {"go.mod": "module example.com/backend\n\ngo 1.24\n"},
-		"frontend": {"package.json": `{"name":"frontend"}`, "angular.json": `{}`},
-		"zenitd":   {"go.mod": "module example.com/zenitd\n\ngo 1.24\n"},
-		"zenit-ui": {"package.json": `{"name":"zenit-ui"}`},
+		"backend":     {"go.mod": "module example.com/backend\n\ngo 1.24\n"},
+		"frontend":    {"package.json": `{"name":"frontend"}`, "angular.json": `{}`},
+		"node-daemon": {"go.mod": "module example.com/node-daemon\n\ngo 1.24\n"},
+		"ui-lib":      {"package.json": `{"name":"ui-lib"}`},
 	}
 	for repoName, files := range repoDefs {
 		repoPath := filepath.Join(solutionDir, repoName)
@@ -133,16 +133,16 @@ func TestRun_QuickstartSteuererHubMultiRepoAndSingleRepo(t *testing.T) {
 	if hub.Role != "orchestrator" || hub.Access != config.AccessReadOnly || filepath.Clean(hub.Path) != filepath.Clean(solutionDir) {
 		t.Fatalf("unexpected steuerer hub layer: %+v", hub)
 	}
-	for _, spokeID := range []string{"backend", "frontend", "daemon", "zenit-ui"} {
+	for _, spokeID := range []string{"backend", "frontend", "daemon", "ui-lib"} {
 		if !slices.Contains(hub.Triggers, spokeID) || !slices.Contains(hub.CanRequest, spokeID) {
 			t.Fatalf("steuerer hub missing spoke %q in triggers=%v canRequest=%v", spokeID, hub.Triggers, hub.CanRequest)
 		}
 	}
 
-	// Verify strict Hub-and-Spoke routing with frontend -> zenit-ui exception
+	// Verify strict Hub-and-Spoke routing with frontend -> ui-lib exception
 	frontend := byID["frontend"]
-	if frontend.Role != "frontend" || !slices.Contains(frontend.CanRequest, "zenit-ui") || !slices.Contains(frontend.CanRequest, "steuerer") {
-		t.Fatalf("frontend layer must allow direct zenit-ui exception + steuerer: %+v", frontend)
+	if frontend.Role != "frontend" || !slices.Contains(frontend.CanRequest, "ui-lib") || !slices.Contains(frontend.CanRequest, "steuerer") {
+		t.Fatalf("frontend layer must allow direct ui-lib exception + steuerer: %+v", frontend)
 	}
 	backend := byID["backend"]
 	if backend.Role != "backend" || !slices.Equal(backend.CanRequest, []string{"steuerer"}) {
@@ -152,9 +152,9 @@ func TestRun_QuickstartSteuererHubMultiRepoAndSingleRepo(t *testing.T) {
 	if daemonLayer.Role != "daemon" || !slices.Equal(daemonLayer.CanRequest, []string{"steuerer"}) {
 		t.Fatalf("daemon layer must only request steuerer, got %+v", daemonLayer)
 	}
-	uiLib := byID["zenit-ui"]
+	uiLib := byID["ui-lib"]
 	if uiLib.Role != "ui-lib" || !uiLib.RequireApproval || !slices.Equal(uiLib.CanRequest, []string{"steuerer"}) {
-		t.Fatalf("zenit-ui layer must be ui-lib with RequireApproval=true and canRequest=[steuerer], got %+v", uiLib)
+		t.Fatalf("ui-lib layer must be ui-lib with RequireApproval=true and canRequest=[steuerer], got %+v", uiLib)
 	}
 
 	// Verify .agent/ harness was initialized in all 4 concrete spokes, NEVER in read-only hub parent

@@ -14,7 +14,6 @@ import (
 // stackSignals captures normalized technology flags extracted from a ProjectProfile.
 type stackSignals struct {
 	hasAngular     bool
-	hasZenitUI     bool
 	hasReact       bool
 	hasNextJS      bool
 	hasVue         bool
@@ -249,16 +248,7 @@ func RecommendedPolicy(profile ProjectProfile) config.PolicyConfig {
 		Instruction: "Speichere niemals Klartext-Passwörter, API-Keys oder Tokens im Code oder in Konfigurationsdateien. Validiere alle externen Eingaben und Pfade gegen Path-Traversal.",
 	})
 
-	if sig.hasZenitUI {
-		addRule(config.RuleItem{
-			ID:          "preset-zenit-ui",
-			Title:       "Zenit-UI Design-Regeln (nur CSS-Tokens)",
-			Category:    "architecture",
-			Severity:    "must",
-			Enabled:     true,
-			Instruction: "Nutze im Angular-Frontend ausschließlich @zenit-hosting/zenit-ui Komponenten und CSS-Tokens (var(--...)). Keine Hex-Literale, kein @angular/material, keine Gradients, kein backdrop-filter und kein !important.",
-		})
-	} else if sig.hasAngular {
+	if sig.hasAngular {
 		addRule(config.RuleItem{
 			ID:          "stack-angular-modern",
 			Title:       "Angular Moderne Architektur (Standalone, OnPush, Signals)",
@@ -471,7 +461,7 @@ func RecommendedLayers(profile ProjectProfile) []config.LayerConfig {
 				ID:           id,
 				Name:         name,
 				Role:         role,
-				RolePrompt:   buildLayerRolePrompt(role, lp.PrimaryStack, lp.Frameworks, lp.TestCommand, devURL, sig.hasZenitUI),
+				RolePrompt:   buildLayerRolePrompt(role, lp.PrimaryStack, lp.Frameworks, lp.TestCommand, devURL),
 				Path:         repoPath,
 				Provider:     "antigravity",
 				Model:        model,
@@ -569,7 +559,7 @@ func RecommendedLayers(profile ProjectProfile) []config.LayerConfig {
 			ID:           "backend",
 			Name:         "Backend & Contracts",
 			Role:         "backend",
-			RolePrompt:   buildLayerRolePrompt("backend", backendStack, profile.Frameworks, backendTest, devURL, false),
+			RolePrompt:   buildLayerRolePrompt("backend", backendStack, profile.Frameworks, backendTest, devURL),
 			Path:         rootPath,
 			Provider:     "antigravity",
 			Model:        pipeline.ModelAntigravityNeon,
@@ -586,7 +576,7 @@ func RecommendedLayers(profile ProjectProfile) []config.LayerConfig {
 			ID:           "frontend",
 			Name:         "Frontend UI",
 			Role:         "frontend",
-			RolePrompt:   buildLayerRolePrompt("frontend", frontendStack, profile.Frameworks, frontendTest, devURL, sig.hasZenitUI),
+			RolePrompt:   buildLayerRolePrompt("frontend", frontendStack, profile.Frameworks, frontendTest, devURL),
 			Path:         rootPath,
 			Provider:     "antigravity",
 			Model:        pipeline.ModelAntigravityHydrogen,
@@ -721,10 +711,6 @@ func extractStackSignals(p ProjectProfile) stackSignals {
 
 	// Frontend stacks
 	sig.hasAngular = hasAny("angular", "@angular/")
-	sig.hasZenitUI = hasAny("zenit-ui", "angular-zenit", "@zenit-hosting/zenit-ui")
-	if sig.hasZenitUI {
-		sig.hasAngular = true
-	}
 	sig.hasNextJS = hasAny("next.js", "nextjs") || hasExactOrWord("next")
 	sig.hasReact = sig.hasNextJS || hasAny("react", "preact")
 	sig.hasVue = hasAny("vue", "nuxt")
@@ -1044,9 +1030,6 @@ func buildRuleSpecs(profile ProjectProfile, sig stackSignals, mcps []MCPServerSp
 
 	if sig.hasAngular {
 		summary := "Angular Standalone, OnPush, Signals, modern control flow, and strictTemplates rules"
-		if sig.hasZenitUI {
-			summary = "Angular Standalone/OnPush/Signals rules + strict @zenit-hosting/zenit-ui CSS-token-only guard"
-		}
 		specs = append(specs, artifactSpec{
 			relPath:  ".agent/rules/angular-frontend.md",
 			category: "rules",
@@ -1159,9 +1142,6 @@ func buildAgentSpecs(profile ProjectProfile, sig stackSignals) []artifactSpec {
 
 	if sig.hasAngular {
 		summary := "Senior Angular Engineer subagent persona"
-		if sig.hasZenitUI {
-			summary = "Senior Angular & @zenit-hosting/zenit-ui Engineer subagent persona"
-		}
 		specs = append(specs, artifactSpec{
 			relPath:  ".agent/agents/angular-engineer.md",
 			category: "subagent",
@@ -1351,9 +1331,6 @@ func renderContractsMD(profile ProjectProfile, sig stackSignals) string {
 		sb.WriteString("## Frontend TypeScript & UI Contracts\n")
 		sb.WriteString("- Mirror backend DTOs with strict TypeScript `interface` / `type` definitions — never `any` at API boundaries.\n")
 		sb.WriteString("- Validate untrusted external payloads and handle loading, empty, and error states explicitly.\n")
-		if sig.hasZenitUI {
-			sb.WriteString("- **Design System Contract (`@zenit-hosting/zenit-ui`):** All UI primitives and visual tokens MUST come from `@zenit-hosting/zenit-ui` and CSS variables (`var(--...)`). No hex literals, no `@angular/material`, no gradients, no `backdrop-filter`, no `!important`.\n")
-		}
 		sb.WriteString("\n")
 	}
 
@@ -1439,18 +1416,6 @@ func renderAngularRuleMD(_ ProjectProfile, sig stackSignals) string {
 	sb.WriteString("- **Modern Control Flow:** Use built-in `@if`, `@else`, `@for (...; track ...)`, `@switch`, and `@defer` blocks. Never write legacy `*ngIf` or `*ngFor`.\n")
 	sb.WriteString("- **Strict Templates & TypeScript:** Keep `strictTemplates: true` and TypeScript `strict: true` passing with zero `any`, zero unsafe casts, and explicit return types on public service methods.\n")
 	sb.WriteString("- **Routing & Data Access:** Lazy-load feature routes (`loadComponent` / `loadChildren`), inject dependencies with `inject()`, and isolate HTTP/API mapping inside typed services matching `.agent/CONTRACTS.md`.\n")
-
-	if sig.hasZenitUI {
-		sb.WriteString("\n## STRICT `@zenit-hosting/zenit-ui` Design System Guard\n")
-		sb.WriteString("- **Components:** Use `@zenit-hosting/zenit-ui` primitives exclusively for buttons, inputs, dialogs, tables, badges, and layout surfaces before writing custom markup.\n")
-		sb.WriteString("- **CSS-Tokens-Only Policy:** All colors, spacing, radii, typography, borders, and shadows MUST reference Zenit CSS custom properties (`var(--...)`).\n")
-		sb.WriteString("- **FORBIDDEN Patterns:**\n")
-		sb.WriteString("  - NO hardcoded color literals (`#hex`, `rgb(...)`, `rgba(...)`, `hsl(...)`).\n")
-		sb.WriteString("  - NO `@angular/material` imports or CDK styling overrides.\n")
-		sb.WriteString("  - NO CSS gradients (`linear-gradient`, `radial-gradient`, `conic-gradient`).\n")
-		sb.WriteString("  - NO `backdrop-filter` / blur glassmorphism hacks.\n")
-		sb.WriteString("  - NO `!important` declarations.\n")
-	}
 
 	sb.WriteString("\n## Verification\n")
 	sb.WriteString("- Run the Angular build and test suite before handoff and verify UI flows with `zenit_browser_*` tools (zero console errors).\n")
@@ -1738,9 +1703,6 @@ func renderAngularEngineerAgentMD(profile ProjectProfile, sig stackSignals) stri
 	sb.WriteString("- Inspect `.zenit-graph/GRAPH_REPORT.md` and run `zenit_graph_query` before modifying shared services or components.\n")
 	sb.WriteString("- Implement Standalone Components with `ChangeDetectionStrategy.OnPush`, Angular Signals (`signal`, `computed`, `input`, `output`), and `@if`/`@for` control flow.\n")
 	sb.WriteString("- Keep API DTOs and TypeScript interfaces synchronized with `.agent/CONTRACTS.md`.\n")
-	if sig.hasZenitUI {
-		sb.WriteString("- Enforce the `@zenit-hosting/zenit-ui` CSS-token-only policy (`var(--...)` only; zero hex colors, zero `@angular/material`, zero gradients, zero `backdrop-filter`, zero `!important`).\n")
-	}
 	sb.WriteString("\n## Verification & Handoff\n")
 	fmt.Fprintf(&sb, "- Run `%s` and verify rendered views against `%s` (or hand off to `qa-browser-tester`).\n", defaultFrontendTestCmd(sig), devURL)
 	sb.WriteString("- Report changed files, test output, and contract impacts back to the orchestrator.\n")
@@ -1979,7 +1941,7 @@ func inferLayerRole(lp LayerProfile) string {
 	}
 	joined := strings.ToLower(strings.Join(append(append([]string{lp.LayerID, lp.LayerName, lp.PrimaryStack}, lp.Frameworks...), lp.Languages...), " "))
 	switch {
-	case strings.Contains(joined, "zenit-ui") || strings.Contains(joined, "ui-lib") || strings.Contains(joined, "design-system"):
+	case strings.Contains(joined, "ui-lib") || strings.Contains(joined, "design-system"):
 		return "ui-lib"
 	case strings.Contains(joined, "qa") || strings.Contains(joined, "e2e") || strings.Contains(joined, "playwright"):
 		return "qa-browser"
@@ -1994,7 +1956,7 @@ func inferLayerRole(lp LayerProfile) string {
 	}
 }
 
-func buildLayerRolePrompt(role, stack string, frameworks []string, testCmd, devURL string, hasZenitUI bool) string {
+func buildLayerRolePrompt(role, stack string, frameworks []string, testCmd, devURL string) string {
 	if stack == "" && len(frameworks) > 0 {
 		stack = strings.Join(uniqueStrings(frameworks), ", ")
 	}
@@ -2009,9 +1971,6 @@ func buildLayerRolePrompt(role, stack string, frameworks []string, testCmd, devU
 		parts = append(parts, fmt.Sprintf("Own shared UI primitives and design tokens (%s). Keep exports backward-compatible.", stack))
 	case "frontend":
 		parts = append(parts, fmt.Sprintf("Implement frontend views and state (%s) strictly following .agent/CONTRACTS.md.", stack))
-		if hasZenitUI {
-			parts = append(parts, "Strictly enforce @zenit-hosting/zenit-ui components and CSS tokens (var(--...)) only.")
-		}
 		if devURL != "" {
 			parts = append(parts, fmt.Sprintf("Target dev server: %s.", devURL))
 		}
@@ -2168,9 +2127,7 @@ func projectTypeDisplay(profile ProjectProfile, sig stackSignals) string {
 		return pt
 	}
 	var parts []string
-	if sig.hasZenitUI {
-		parts = append(parts, "Angular + @zenit-hosting/zenit-ui")
-	} else if sig.hasAngular {
+	if sig.hasAngular {
 		parts = append(parts, "Angular")
 	}
 	if sig.hasNextJS {
@@ -2213,9 +2170,7 @@ func projectTypeDisplay(profile ProjectProfile, sig stackSignals) string {
 
 func describeFrontendStack(profile ProjectProfile, sig stackSignals) string {
 	var parts []string
-	if sig.hasZenitUI {
-		parts = append(parts, "Angular + @zenit-hosting/zenit-ui")
-	} else if sig.hasAngular {
+	if sig.hasAngular {
 		parts = append(parts, "Angular")
 	}
 	if sig.hasNextJS {

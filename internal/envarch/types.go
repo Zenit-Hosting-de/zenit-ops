@@ -117,7 +117,7 @@ type PlannedFile struct {
 
 // AnalyzeRequest lets users specify or override project stack hints and goals before provisioning.
 type AnalyzeRequest struct {
-	ProjectHint    string   `json:"projectHint,omitempty"`    // e.g. "Angular 22 Frontend mit zenit-ui und Go API"
+	ProjectHint    string   `json:"projectHint,omitempty"`    // e.g. "Angular Frontend mit Design-System und Go API"
 	SelectedStacks []string `json:"selectedStacks,omitempty"` // explicit stack IDs e.g. ["angular", "go", "postgres"]
 	DevServerURL   string   `json:"devServerUrl,omitempty"`
 	BinaryPath     string   `json:"binaryPath,omitempty"`

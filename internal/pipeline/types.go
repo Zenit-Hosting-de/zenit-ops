@@ -314,6 +314,12 @@ type queuedUpstreamRequest struct {
 	Context LayerInputContext `json:"context"`
 }
 
+// DefaultAutoMergeTargetBranch is the fallback local target branch for Auto-Merge when unspecified.
+const DefaultAutoMergeTargetBranch = "develop"
+
+// DefaultProtectedBranches lists branch names and prefix/* patterns that Auto-Merge never targets by default.
+var DefaultProtectedBranches = []string{"main", "master", "prod", "production", "release/*", "hotfix/*"}
+
 // PipelineRun is the live state snapshot of an end-to-end multi-layer pipeline execution.
 type PipelineRun struct {
 	ID                   string                             `json:"id"`
@@ -337,6 +343,14 @@ type PipelineRun struct {
 	HopCount             int                                `json:"hopCount"`
 	MaxHops              int                                `json:"maxHops"`
 	AutoRetry            bool                               `json:"autoRetry"`
+	AutoCreatePRs         bool                               `json:"autoCreatePRs,omitempty"`
+	AutoPRDraft           bool                               `json:"autoPRDraft,omitempty"`
+	AutoMergeToDevelop    bool                               `json:"autoMergeToDevelop,omitempty"`
+	AutoMergeTargetBranch string                             `json:"autoMergeTargetBranch,omitempty"`
+	ProtectedBranches     []string                           `json:"protectedBranches,omitempty"`
+	MaxVerifierFixLoops   int                                `json:"maxVerifierFixLoops,omitempty"`
+	VerifierFixCount     int                                `json:"verifierFixCount,omitempty"`
+	AutoPRError          string                             `json:"autoPrError,omitempty"`
 	CreatedAt            time.Time                          `json:"createdAt"`
 	UpdatedAt            time.Time                          `json:"updatedAt"`
 	FinishedAt           time.Time                          `json:"finishedAt,omitempty"`
@@ -363,16 +377,22 @@ type PipelineRun struct {
 
 // StartRequest defines the payload to start a new pipeline run.
 type StartRequest struct {
-	StartLayer     string  `json:"startLayer"`
-	Ticket         string  `json:"ticket"`
-	AutoRetry      bool    `json:"autoRetry"`
-	UseWorktrees   *bool   `json:"useWorktrees,omitempty"`
-	AutoPlan       bool    `json:"autoPlan,omitempty"`
-	EnableVerifier bool    `json:"enableVerifier,omitempty"`
-	VerifierAgent  string  `json:"verifierAgent,omitempty"`
-	StrictOutcome  bool    `json:"strictOutcome,omitempty"`
-	MaxCostUSD     float64 `json:"maxCostUsd,omitempty"`
-	TimeoutSec     int     `json:"timeoutSec,omitempty"`
+	StartLayer          string  `json:"startLayer"`
+	Ticket              string  `json:"ticket"`
+	AutoRetry           bool    `json:"autoRetry"`
+	UseWorktrees        *bool   `json:"useWorktrees,omitempty"`
+	AutoPlan            bool    `json:"autoPlan,omitempty"`
+	EnableVerifier      bool    `json:"enableVerifier,omitempty"`
+	VerifierAgent       string  `json:"verifierAgent,omitempty"`
+	StrictOutcome       bool    `json:"strictOutcome,omitempty"`
+	MaxCostUSD          float64 `json:"maxCostUsd,omitempty"`
+	TimeoutSec          int     `json:"timeoutSec,omitempty"`
+	AutoCreatePRs         bool     `json:"autoCreatePRs,omitempty"`
+	AutoPRDraft           bool     `json:"autoPRDraft,omitempty"`
+	AutoMergeToDevelop    bool     `json:"autoMergeToDevelop,omitempty"`
+	AutoMergeTargetBranch string   `json:"autoMergeTargetBranch,omitempty"`
+	ProtectedBranches     []string `json:"protectedBranches,omitempty"`
+	MaxVerifierFixLoops   int      `json:"maxVerifierFixLoops,omitempty"`
 }
 
 // RetryOptions configures granular retry behavior for an existing pipeline run.

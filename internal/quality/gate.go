@@ -23,16 +23,23 @@ import (
 
 const (
 	defaultCheckTimeout = 3 * time.Minute
-	maxConcurrentRepos  = 4
+	minCheckTimeoutSec  = 10
+	maxCheckTimeoutSec  = 600
+	maxConcurrentRepos  = 8
 	maxOutputBytes      = 12 * 1024
+	maxHistoryEntries   = 20
 )
 
-var checkTimeout = defaultCheckTimeout
+var (
+	checkTimeout = defaultCheckTimeout
+	historyMu    sync.Mutex
+)
 
 // PlannedCheck describes a single build, lint, test, or hook command detected for a repo.
 type PlannedCheck struct {
-	Name    string `json:"name"`
-	Command string `json:"command"`
+	Name       string `json:"name"`
+	Command    string `json:"command"`
+	TimeoutSec int    `json:"timeoutSec,omitempty"`
 }
 
 // CustomQualityConfig is loaded from <repoPath>/.agent/quality.json to merge or override
@@ -84,7 +91,7 @@ type packageJSON struct {
 func DetectChecks(repoPath, postHook string) (string, []PlannedCheck) {
 	checks := make([]PlannedCheck, 0, 6)
 	seen := make(map[string]bool)
-	addCheck := func(name, command string) {
+	addCheckWithTimeout := func(name, command string, timeoutSec int) {
 		cmd := strings.TrimSpace(command)
 		if cmd == "" {
 			return
@@ -99,9 +106,13 @@ func DetectChecks(repoPath, postHook string) (string, []PlannedCheck) {
 			label = "Custom Check"
 		}
 		checks = append(checks, PlannedCheck{
-			Name:    label,
-			Command: cmd,
+			Name:       label,
+			Command:    cmd,
+			TimeoutSec: clampCheckTimeoutSec(timeoutSec),
 		})
+	}
+	addCheck := func(name, command string) {
+		addCheckWithTimeout(name, command, 0)
 	}
 
 	if hook := strings.TrimSpace(postHook); hook != "" {
@@ -111,7 +122,7 @@ func DetectChecks(repoPath, postHook string) (string, []PlannedCheck) {
 	customCfg, hasCustomCfg := loadCustomQualityConfig(repoPath)
 	if hasCustomCfg && customCfg.isOverride() {
 		for _, c := range customCfg.Checks {
-			addCheck(c.Name, c.Command)
+			addCheckWithTimeout(c.Name, c.Command, c.TimeoutSec)
 		}
 		stack := strings.TrimSpace(customCfg.Stack)
 		if stack == "" {
@@ -176,7 +187,7 @@ func DetectChecks(repoPath, postHook string) (string, []PlannedCheck) {
 	// Merge custom checks from .agent/quality.json when present (mode != override).
 	if hasCustomCfg {
 		for _, c := range customCfg.Checks {
-			addCheck(c.Name, c.Command)
+			addCheckWithTimeout(c.Name, c.Command, c.TimeoutSec)
 		}
 		if len(stacks) == 0 && strings.TrimSpace(customCfg.Stack) != "" {
 			addStack(strings.TrimSpace(customCfg.Stack))
@@ -414,9 +425,9 @@ type repoGroup struct {
 }
 
 // RunWorkspace detects and runs quality checks across the workspace's target layers (or a single
-// layer if layerFilter is specified), running distinct repositories in parallel (up to 4) while
+// layer if layerFilter is specified), running distinct repositories in parallel (up to 8) while
 // executing checks within the same repository sequentially. The latest report is persisted
-// atomically to <dataDir>/quality/<workspaceID>.json.
+// atomically to <dataDir>/quality/<workspaceID>.json and appended to rolling quality history.
 func RunWorkspace(ctx context.Context, dataDir string, ws config.Workspace, layerFilter string) (*Report, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -531,7 +542,7 @@ func RunWorkspace(ctx context.Context, dataDir string, ws config.Workspace, laye
 	}
 
 	if strings.TrimSpace(dataDir) != "" && strings.TrimSpace(ws.ID) != "" {
-		if err := saveReport(dataDir, rep); err != nil {
+		if err := SaveReport(dataDir, rep); err != nil {
 			return rep, fmt.Errorf("persist quality report: %w", err)
 		}
 	}
@@ -556,6 +567,41 @@ func LoadLatest(dataDir, workspaceID string) (*Report, bool) {
 		rep.Checks = []CheckResult{}
 	}
 	return &rep, true
+}
+
+// LoadHistory loads the rolling quality report history (up to 20 compact summaries)
+// persisted at <dataDir>/quality/<wsID>_history.json.
+func LoadHistory(dataDir, wsID string) ([]Report, error) {
+	path, ok := historyPath(dataDir, wsID)
+	if !ok {
+		return nil, errors.New("invalid dataDir or workspaceID")
+	}
+
+	historyMu.Lock()
+	defer historyMu.Unlock()
+
+	return loadHistoryLocked(path)
+}
+
+func loadHistoryLocked(path string) ([]Report, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return []Report{}, nil
+		}
+		return nil, err
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return []Report{}, nil
+	}
+	var history []Report
+	if err := json.Unmarshal(raw, &history); err != nil {
+		return nil, err
+	}
+	if history == nil {
+		history = []Report{}
+	}
+	return history, nil
 }
 
 // BuildAutofixPrompt finds the requested failed check (or the first failed check if checkID is empty)
@@ -664,9 +710,29 @@ func resolveTargets(ws config.Workspace, layerFilter string) ([]layerTarget, err
 	return targets, nil
 }
 
+func clampCheckTimeoutSec(sec int) int {
+	if sec <= 0 {
+		return 0
+	}
+	if sec < minCheckTimeoutSec {
+		return minCheckTimeoutSec
+	}
+	if sec > maxCheckTimeoutSec {
+		return maxCheckTimeoutSec
+	}
+	return sec
+}
+
+func resolveCheckTimeout(timeoutSec int) time.Duration {
+	if clamped := clampCheckTimeoutSec(timeoutSec); clamped > 0 {
+		return time.Duration(clamped) * time.Second
+	}
+	return checkTimeout
+}
+
 func runSingleCheck(ctx context.Context, target layerTarget, stack string, pc PlannedCheck) CheckResult {
 	start := time.Now()
-	checkCtx, cancel := context.WithTimeout(ctx, checkTimeout)
+	checkCtx, cancel := context.WithTimeout(ctx, resolveCheckTimeout(pc.TimeoutSec))
 	defer cancel()
 
 	var cmd *exec.Cmd
@@ -739,21 +805,68 @@ func withEnvVar(env []string, key, val string) []string {
 	return append(out, prefix+val)
 }
 
-func saveReport(dataDir string, rep *Report) error {
+// SaveReport atomically persists rep as the latest report at <dataDir>/quality/<wsID>.json
+// and appends a compact summary entry to rolling history at <dataDir>/quality/<wsID>_history.json
+// (keeping the most recent 20 entries).
+func SaveReport(dataDir string, rep *Report) error {
+	if rep == nil {
+		return errors.New("report is nil")
+	}
 	targetPath, ok := reportPath(dataDir, rep.WorkspaceID)
 	if !ok {
 		return errors.New("invalid dataDir or workspaceID")
 	}
+	histPath, ok := historyPath(dataDir, rep.WorkspaceID)
+	if !ok {
+		return errors.New("invalid dataDir or workspaceID")
+	}
+
+	historyMu.Lock()
+	defer historyMu.Unlock()
+
+	if err := writeAtomicJSON(targetPath, ".quality-*.tmp", rep); err != nil {
+		return err
+	}
+
+	history, err := loadHistoryLocked(histPath)
+	if err != nil {
+		// Recover cleanly if an existing history file is corrupted by starting fresh.
+		history = []Report{}
+	}
+	history = append(history, compactReportSummary(rep))
+	if len(history) > maxHistoryEntries {
+		history = append([]Report(nil), history[len(history)-maxHistoryEntries:]...)
+	}
+	return writeAtomicJSON(histPath, ".quality-history-*.tmp", history)
+}
+
+func compactReportSummary(rep *Report) Report {
+	return Report{
+		ID:            rep.ID,
+		WorkspaceID:   rep.WorkspaceID,
+		WorkspaceName: rep.WorkspaceName,
+		Passed:        rep.Passed,
+		Canceled:      rep.Canceled,
+		Error:         rep.Error,
+		TotalChecks:   rep.TotalChecks,
+		PassedChecks:  rep.PassedChecks,
+		FailedChecks:  rep.FailedChecks,
+		DurationSec:   rep.DurationSec,
+		CreatedAt:     rep.CreatedAt,
+	}
+}
+
+func writeAtomicJSON(targetPath, tmpPattern string, v any) error {
 	dir := filepath.Dir(targetPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	raw, err := json.MarshalIndent(rep, "", "  ")
+	raw, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
 
-	tmp, err := os.CreateTemp(dir, ".quality-*.tmp")
+	tmp, err := os.CreateTemp(dir, tmpPattern)
 	if err != nil {
 		return err
 	}
@@ -793,6 +906,18 @@ func reportPath(dataDir, workspaceID string) (string, bool) {
 		return "", false
 	}
 	return filepath.Join(dd, "quality", wsID+".json"), true
+}
+
+func historyPath(dataDir, workspaceID string) (string, bool) {
+	dd := strings.TrimSpace(dataDir)
+	wsID := strings.TrimSpace(workspaceID)
+	if dd == "" || wsID == "" {
+		return "", false
+	}
+	if strings.Contains(wsID, "/") || strings.Contains(wsID, `\`) || strings.Contains(wsID, "..") {
+		return "", false
+	}
+	return filepath.Join(dd, "quality", wsID+"_history.json"), true
 }
 
 func resolveLayerPath(wsPath, layerPath string) string {

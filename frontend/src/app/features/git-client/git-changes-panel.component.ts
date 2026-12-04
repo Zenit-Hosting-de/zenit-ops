@@ -424,7 +424,16 @@ import { fileStatusBadge, shortSha } from './git-ui.utils';
                   {{ blameOpen() ? 'Blame schließen' : 'Blame' }}
                 </button>
               }
-              <button zBtn="ghost" size="sm" type="button" [loading]="loadingDiff()" (click)="reloadSelectedDiff()">
+              <button
+                zBtn="ghost"
+                size="sm"
+                [iconOnly]="true"
+                type="button"
+                title="Diff neu laden"
+                aria-label="Diff neu laden"
+                [loading]="loadingDiff()"
+                (click)="reloadSelectedDiff()"
+              >
                 <z-icon name="refresh" size="sm" />
               </button>
             }

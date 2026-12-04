@@ -162,10 +162,48 @@ const PRIORITY_OPTIONS: readonly { value: TaskPriority; label: string }[] = [
         gap: var(--space-2);
       }
 
+      .ql-chips-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+      }
+
+      .ql-save-tpl-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+        padding: var(--space-2);
+        background: var(--surface-raised);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+      }
+
+      .ql-save-tpl-input {
+        flex: 1 1 180px;
+        min-width: 0;
+      }
+
       .ql-chips {
         display: flex;
         flex-wrap: wrap;
         gap: var(--space-2);
+      }
+
+      .ql-chip-wrap {
+        display: inline-flex;
+        align-items: stretch;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface-raised);
+        overflow: hidden;
+        transition: border-color 120ms ease;
+      }
+
+      .ql-chip-wrap:hover {
+        border-color: var(--border-control);
       }
 
       .ql-chip {
@@ -173,24 +211,48 @@ const PRIORITY_OPTIONS: readonly { value: TaskPriority; label: string }[] = [
         align-items: center;
         gap: var(--space-1);
         padding: var(--space-1) var(--space-2);
-        border: 1px solid var(--border);
-        border-radius: var(--radius-sm);
-        background: var(--surface-raised);
+        border: 0;
+        background: transparent;
         color: var(--text-muted);
         cursor: pointer;
         font-family: var(--font-body);
-        transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+        transition: background-color 120ms ease, color 120ms ease;
       }
 
       .ql-chip:hover {
         background: var(--surface-hover);
-        border-color: var(--border-control);
         color: var(--text);
       }
 
-      .ql-chip:focus-visible {
+      .ql-chip:focus-visible,
+      .ql-chip-del:focus-visible {
         outline: 2px solid var(--focus);
-        outline-offset: 2px;
+        outline-offset: -2px;
+      }
+
+      .ql-chip-del {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0 var(--space-2);
+        border: 0;
+        border-left: 1px solid var(--border);
+        background: transparent;
+        color: var(--text-subtle);
+        cursor: pointer;
+        font-size: 13px;
+        line-height: 1;
+        transition: background-color 120ms ease, color 120ms ease;
+      }
+
+      .ql-chip-del:hover:not(:disabled) {
+        background: var(--danger-subtle);
+        color: var(--danger);
+      }
+
+      .ql-chip-del:disabled {
+        opacity: 0.5;
+        cursor: wait;
       }
 
       .ql-toggles {
@@ -418,24 +480,84 @@ const PRIORITY_OPTIONS: readonly { value: TaskPriority; label: string }[] = [
               }
             </div>
 
-            @if (visibleTemplates().length > 0) {
-              <div class="ql-chips-block">
+            <div class="ql-chips-block">
+              <div class="ql-chips-header">
                 <span class="caption z-subtle">Gespeicherte Vorlagen</span>
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  (click)="toggleSaveTemplate()"
+                >
+                  <z-icon name="bookmark_add" size="sm" />
+                  Als Vorlage speichern
+                </button>
+              </div>
+
+              @if (saveTemplateOpen()) {
+                <div class="ql-save-tpl-row">
+                  <input
+                    zInput
+                    type="text"
+                    class="ql-save-tpl-input"
+                    aria-label="Vorlagenname"
+                    placeholder="Name der Vorlage…"
+                    [value]="templateName()"
+                    (input)="onTemplateNameInput($event)"
+                    (keydown.enter)="saveCurrentAsTemplate()"
+                  />
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [loading]="savingTemplate()"
+                    [disabled]="!canSaveTemplate()"
+                    (click)="saveCurrentAsTemplate()"
+                  >
+                    <z-icon name="save" size="sm" />
+                    Speichern
+                  </button>
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    (click)="closeSaveTemplate()"
+                  >
+                    Abbrechen
+                  </button>
+                </div>
+              }
+
+              @if (visibleTemplates().length > 0) {
                 <div class="ql-chips">
                   @for (tpl of visibleTemplates(); track tpl.id) {
-                    <button
-                      type="button"
-                      class="ql-chip caption"
-                      [title]="tpl.description || tpl.title"
-                      (click)="applyTemplate(tpl)"
-                    >
-                      <z-icon name="bookmark" size="sm" />
-                      <span>{{ tpl.title }}</span>
-                    </button>
+                    <span class="ql-chip-wrap">
+                      <button
+                        type="button"
+                        class="ql-chip caption"
+                        [title]="tpl.description || tpl.title"
+                        (click)="applyTemplate(tpl)"
+                      >
+                        <z-icon name="bookmark" size="sm" />
+                        <span>{{ tpl.title }}</span>
+                      </button>
+                      @if (!tpl.builtin) {
+                        <button
+                          type="button"
+                          class="ql-chip-del caption"
+                          [disabled]="deletingTemplateId() === tpl.id"
+                          [attr.aria-label]="'Vorlage ' + tpl.title + ' löschen'"
+                          title="Vorlage löschen"
+                          (click)="deleteTemplate($event, tpl)"
+                        >
+                          ×
+                        </button>
+                      }
+                    </span>
                   }
                 </div>
-              </div>
-            }
+              }
+            </div>
 
             @if (activeTab() === 'pipeline') {
               @if (state.workspaces().length > 0 && workspaceLayers().length === 0) {
@@ -634,6 +756,10 @@ export class QuickLaunchModalComponent {
   readonly taskPriority = signal<TaskPriority>('medium');
   readonly taskTargetLayer = signal<string>('');
   readonly templates = signal<SavedTemplate[]>([]);
+  readonly saveTemplateOpen = signal<boolean>(false);
+  readonly templateName = signal<string>('');
+  readonly savingTemplate = signal<boolean>(false);
+  readonly deletingTemplateId = signal<string>('');
   readonly submitting = signal<boolean>(false);
   readonly errorMsg = signal<string>('');
 
@@ -672,6 +798,24 @@ export class QuickLaunchModalComponent {
       })
       .slice(0, 8);
   });
+
+  readonly currentTemplatePrompt = computed<string>(() => {
+    switch (this.activeTab()) {
+      case 'pipeline':
+        return this.ticket().trim();
+      case 'prompt':
+        return this.promptText().trim();
+      case 'task':
+        return this.taskDescription().trim() || this.taskTitle().trim();
+    }
+  });
+
+  readonly canSaveTemplate = computed<boolean>(
+    () =>
+      !this.savingTemplate() &&
+      this.templateName().trim().length > 0 &&
+      this.currentTemplatePrompt().length > 0,
+  );
 
   readonly canSubmit = computed<boolean>(() => {
     const ws = this.activeWorkspace();
@@ -732,6 +876,8 @@ export class QuickLaunchModalComponent {
       this.activeTab.set(tab);
     }
     this.errorMsg.set('');
+    this.saveTemplateOpen.set(false);
+    this.templateName.set('');
     const wsId = this.state.selectedWorkspaceIdResolved();
     this.selectedWsId.set(wsId);
     this.syncDefaultsForWorkspace(wsId);
@@ -742,6 +888,8 @@ export class QuickLaunchModalComponent {
   close(): void {
     this.isOpen.set(false);
     this.errorMsg.set('');
+    this.saveTemplateOpen.set(false);
+    this.templateName.set('');
   }
 
   toggle(): void {
@@ -847,6 +995,91 @@ export class QuickLaunchModalComponent {
       }
     }
     this.errorMsg.set('');
+  }
+
+  toggleSaveTemplate(): void {
+    if (this.saveTemplateOpen()) {
+      this.closeSaveTemplate();
+      return;
+    }
+    this.saveTemplateOpen.set(true);
+    if (!this.templateName().trim() && this.activeTab() === 'task' && this.taskTitle().trim()) {
+      this.templateName.set(this.taskTitle().trim());
+    }
+  }
+
+  closeSaveTemplate(): void {
+    this.saveTemplateOpen.set(false);
+    this.templateName.set('');
+  }
+
+  onTemplateNameInput(event: Event): void {
+    this.templateName.set((event.target as HTMLInputElement).value);
+    if (this.errorMsg()) this.errorMsg.set('');
+  }
+
+  async saveCurrentAsTemplate(): Promise<void> {
+    const title = this.templateName().trim();
+    const prompt = this.currentTemplatePrompt();
+    if (!title || this.savingTemplate()) return;
+    if (!prompt) {
+      this.errorMsg.set('Bitte zuerst einen Text oder Prompt eingeben, bevor die Vorlage gespeichert wird.');
+      return;
+    }
+
+    const tab = this.activeTab();
+    const kind = tab === 'pipeline' ? 'pipeline_preset' : tab === 'prompt' ? 'prompt' : 'snippet';
+    const wsId = this.selectedWsId().trim() || undefined;
+
+    this.savingTemplate.set(true);
+    this.errorMsg.set('');
+    try {
+      const res = await this.api.saveTemplate({
+        kind,
+        title,
+        description: tab === 'task' ? this.taskTitle().trim() || undefined : undefined,
+        prompt,
+        workspaceId: wsId,
+        pipelineConfig:
+          tab === 'pipeline'
+            ? {
+                startLayer: this.startLayer().trim() || undefined,
+                autoPlan: this.autoPlan(),
+              }
+            : undefined,
+      });
+      if (res?.template) {
+        this.templates.update((list) => [
+          res.template,
+          ...list.filter((item) => item.id !== res.template.id),
+        ]);
+      }
+      this.closeSaveTemplate();
+      this.toast.success(`Vorlage „${title}“ gespeichert.`);
+    } catch (err: unknown) {
+      const msg = extractError(err, 'Vorlage konnte nicht gespeichert werden.');
+      this.errorMsg.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.savingTemplate.set(false);
+    }
+  }
+
+  async deleteTemplate(event: MouseEvent, tpl: SavedTemplate): Promise<void> {
+    event.stopPropagation();
+    event.preventDefault();
+    if (tpl.builtin || this.deletingTemplateId()) return;
+
+    this.deletingTemplateId.set(tpl.id);
+    try {
+      await this.api.deleteTemplate(tpl.id);
+      this.templates.update((list) => list.filter((item) => item.id !== tpl.id));
+      this.toast.success(`Vorlage „${tpl.title}“ gelöscht.`);
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, 'Vorlage konnte nicht gelöscht werden.'));
+    } finally {
+      this.deletingTemplateId.set('');
+    }
   }
 
   goToSetup(): void {

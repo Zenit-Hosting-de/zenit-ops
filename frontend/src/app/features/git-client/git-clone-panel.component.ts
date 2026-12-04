@@ -391,14 +391,14 @@ interface CloneSuccessInfo {
                 <z-field
                   label="Zielverzeichnis"
                   for="git-clone-target-dir"
-                  hint="Basisordner auf dem Host, Standard: ~/Hosting"
+                  hint="Basisordner auf dem Host, Standard: ~/projects"
                 >
                   <input
                     zInput
                     id="git-clone-target-dir"
                     name="cloneTargetDir"
                     type="text"
-                    placeholder="~/Hosting"
+                    placeholder="~/projects"
                     [ngModel]="cloneTargetDir()"
                     (ngModelChange)="cloneTargetDir.set($event)"
                   />
@@ -626,14 +626,14 @@ interface CloneSuccessInfo {
               <z-field
                 label="Übergeordnetes Verzeichnis"
                 for="git-init-parent-dir"
-                hint="Standard: ~/Hosting"
+                hint="Standard: ~/projects"
               >
                 <input
                   zInput
                   id="git-init-parent-dir"
                   name="initParentDir"
                   type="text"
-                  placeholder="~/Hosting"
+                  placeholder="~/projects"
                   [ngModel]="initParentDir()"
                   (ngModelChange)="initParentDir.set($event)"
                 />
@@ -864,7 +864,7 @@ export class GitClonePanelComponent {
 
   // Clone form state
   readonly cloneUrl = signal<string>('');
-  readonly cloneTargetDir = signal<string>('~/Hosting');
+  readonly cloneTargetDir = signal<string>('~/projects');
   readonly cloneFolderName = signal<string>('');
   readonly cloneBranch = signal<string>('');
   readonly cloneDepth = signal<string>('');
@@ -877,7 +877,7 @@ export class GitClonePanelComponent {
   readonly lastCloneSuccess = signal<CloneSuccessInfo | null>(null);
 
   // Init repo form state
-  readonly initParentDir = signal<string>('~/Hosting');
+  readonly initParentDir = signal<string>('~/projects');
   readonly initFolderName = signal<string>('');
   readonly initDefaultBranch = signal<string>('main');
   readonly initGitignoreKind = signal<string>('');

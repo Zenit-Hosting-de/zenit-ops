@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitforge"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/releases"
 )
 
 func forgeSyncTools() []toolDefinition {
@@ -238,6 +242,30 @@ func forgeSyncTools() []toolDefinition {
 				"required": []string{"tagName"},
 			},
 		},
+		{
+			Info: ToolInfo{
+				Name:        "zenit_release_plan",
+				Category:    forgeToolCategory,
+				Description: "Liefert den vollständigen Release-Plan inkl. Git-Tags, Commits seit letztem Tag, empfohlenem SemVer-Bump, Changelog-Entwurf und persistenter Release-Checkliste.",
+			},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"path": map[string]any{
+						"type":        "string",
+						"description": "Optionaler lokaler Repository-Pfad (Standard: aktiver Workspace).",
+					},
+					"workspaceId": map[string]any{
+						"type":        "string",
+						"description": "Optionale Workspace-ID für die persistente Release-Checkliste (Standard: aktiver Workspace).",
+					},
+					"workspaceName": map[string]any{
+						"type":        "string",
+						"description": "Optionaler Anzeigename für den Changelog-Entwurf.",
+					},
+				},
+			},
+		},
 	}
 }
 
@@ -249,6 +277,8 @@ func (s *Server) callForgeSyncTool(ctx context.Context, name string, rawArgs jso
 		return s.toolForgeChangelog(ctx, rawArgs), true
 	case "zenit_forge_release_publish":
 		return s.toolForgeReleasePublish(ctx, rawArgs), true
+	case "zenit_release_plan":
+		return s.toolReleasePlan(ctx, rawArgs), true
 	default:
 		return callToolResult{}, false
 	}
@@ -541,4 +571,116 @@ func (s *Server) toolForgeReleasePublish(ctx context.Context, rawArgs json.RawMe
 	}
 
 	return toolSuccessJSON(res)
+}
+
+func (s *Server) toolReleasePlan(ctx context.Context, rawArgs json.RawMessage) callToolResult {
+	var args struct {
+		Path          string `json:"path"`
+		WorkspaceID   string `json:"workspaceId"`
+		WorkspaceName string `json:"workspaceName"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_release_plan: %v", err))
+	}
+
+	repoPath, err := s.requireForgeSyncRepoPath(args.Path)
+	if err != nil {
+		return toolError(err.Error())
+	}
+
+	wsID := strings.TrimSpace(args.WorkspaceID)
+	if wsID == "" {
+		wsID = strings.TrimSpace(s.workspaceID)
+	}
+	if wsID == "" {
+		wsID = filepath.Base(repoPath)
+	}
+	wsName := strings.TrimSpace(args.WorkspaceName)
+	if wsName == "" {
+		wsName = filepath.Base(repoPath)
+	}
+
+	dataDir := strings.TrimSpace(s.dataDir)
+	if dataDir == "" {
+		dataDir = os.TempDir()
+	}
+	relSvc, err := releases.NewService(dataDir)
+	if err != nil {
+		return toolError(fmt.Sprintf("Release-Service konnte nicht initialisiert werden: %v", err))
+	}
+
+	plan, err := relSvc.Plan(ensureContext(ctx), wsID, wsName, repoPath)
+	if err != nil {
+		return toolError(fmt.Sprintf("Release-Plan konnte nicht erstellt werden: %v", err))
+	}
+
+	completed := 0
+	for _, item := range plan.Checklist {
+		if item.Done {
+			completed++
+		}
+	}
+	suggestedBump := inferSemVerBump(plan.LatestTag, plan.SuggestedNext)
+
+	return toolSuccessJSON(map[string]any{
+		"workspaceId":        plan.WorkspaceID,
+		"workspaceName":      plan.WorkspaceName,
+		"repoPath":           repoPath,
+		"latestTag":          plan.LatestTag,
+		"tags":               plan.Tags,
+		"suggestedNext":      plan.SuggestedNext,
+		"suggestedBump":      suggestedBump,
+		"commitCount":        len(plan.Commits),
+		"commits":            plan.Commits,
+		"draftMarkdown":      plan.DraftMarkdown,
+		"checklist":          plan.Checklist,
+		"checklistCompleted": completed,
+		"checklistTotal":     len(plan.Checklist),
+		"ready":              len(plan.Checklist) > 0 && completed == len(plan.Checklist),
+	})
+}
+
+func inferSemVerBump(latestTag, suggestedNext string) string {
+	parseSemVer := func(tag string) (int, int, int, bool) {
+		trimmed := strings.TrimPrefix(strings.TrimSpace(tag), "v")
+		if idx := strings.IndexAny(trimmed, "-+"); idx >= 0 {
+			trimmed = trimmed[:idx]
+		}
+		parts := strings.Split(trimmed, ".")
+		if len(parts) < 3 {
+			return 0, 0, 0, false
+		}
+		maj, err1 := strconv.Atoi(parts[0])
+		min, err2 := strconv.Atoi(parts[1])
+		pat, err3 := strconv.Atoi(parts[2])
+		if err1 != nil || err2 != nil || err3 != nil {
+			return 0, 0, 0, false
+		}
+		return maj, min, pat, true
+	}
+
+	oldMaj, oldMin, oldPat, okOld := parseSemVer(latestTag)
+	newMaj, newMin, newPat, okNew := parseSemVer(suggestedNext)
+	if !okNew {
+		return "patch"
+	}
+	if !okOld {
+		if newMaj > 0 {
+			return "major"
+		}
+		if newMin > 0 {
+			return "minor"
+		}
+		return "patch"
+	}
+	switch {
+	case newMaj > oldMaj:
+		return "major"
+	case newMin > oldMin:
+		return "minor"
+	case newPat > oldPat:
+		return "patch"
+	default:
+		return "none"
+	}
 }

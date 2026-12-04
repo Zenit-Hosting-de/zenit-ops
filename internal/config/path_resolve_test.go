@@ -8,10 +8,10 @@ import (
 
 func TestResolveLayerPath_ExactAndSmartSiblingResolution(t *testing.T) {
 	hostingDir := t.TempDir()
-	backendDir := filepath.Join(hostingDir, "zenit-backend")
+	backendDir := filepath.Join(hostingDir, "acme-backend")
 	frontendDir := filepath.Join(hostingDir, "frontend")
-	daemonDir := filepath.Join(hostingDir, "zenitdaemon")
-	uiDir := filepath.Join(hostingDir, "zenit-ui")
+	daemonDir := filepath.Join(hostingDir, "nodedaemon")
+	uiDir := filepath.Join(hostingDir, "acme-ui")
 
 	for _, d := range []string{backendDir, frontendDir, daemonDir, uiDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -19,20 +19,20 @@ func TestResolveLayerPath_ExactAndSmartSiblingResolution(t *testing.T) {
 		}
 	}
 	_ = os.WriteFile(filepath.Join(frontendDir, "angular.json"), []byte("{}"), 0o644)
-	_ = os.WriteFile(filepath.Join(daemonDir, "go.mod"), []byte("module example.com/zenitdaemon\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(daemonDir, "go.mod"), []byte("module example.com/nodedaemon\n"), 0o644)
 
 	// 1. Exact existing path resolves directly
-	if got := ResolveLayerPath(backendDir, "../zenit-ui", "ui-lib"); got != uiDir {
+	if got := ResolveLayerPath(backendDir, "../acme-ui", "ui-lib"); got != uiDir {
 		t.Fatalf("exact match: got %q, want %q", got, uiDir)
 	}
 
-	// 2. Separator-insensitive match: ../zenit-daemon -> zenitdaemon
-	if got := ResolveLayerPath(backendDir, "../zenit-daemon", "daemon"); got != daemonDir {
+	// 2. Separator-insensitive match: ../node-daemon -> nodedaemon
+	if got := ResolveLayerPath(backendDir, "../node-daemon", "daemon"); got != daemonDir {
 		t.Fatalf("separator-insensitive match: got %q, want %q", got, daemonDir)
 	}
 
-	// 3. Stripped-prefix match: ../zenit-frontend -> frontend
-	if got := ResolveLayerPath(backendDir, "../zenit-frontend", "frontend"); got != frontendDir {
+	// 3. Stripped-prefix match: ../acme-frontend -> frontend
+	if got := ResolveLayerPath(backendDir, "../acme-frontend", "frontend"); got != frontendDir {
 		t.Fatalf("stripped-prefix match: got %q, want %q", got, frontendDir)
 	}
 

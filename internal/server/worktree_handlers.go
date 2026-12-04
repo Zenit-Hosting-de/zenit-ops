@@ -55,13 +55,35 @@ func canonicalWorktreePath(p string) string {
 	return filepath.Clean(abs)
 }
 
+func isProtectedWorktreePath(p string) bool {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return false
+	}
+	slash := filepath.ToSlash(filepath.Clean(trimmed))
+	const marker = "/.zenit-ops/worktrees/"
+	lower := strings.ToLower(slash)
+	if idx := strings.Index(lower, marker); idx >= 0 {
+		prefix := slash[:idx]
+		rest := slash[idx+len(marker):]
+		if prefix != "" && config.IsProtectedPath(prefix) {
+			return true
+		}
+		if rest == "" {
+			return false
+		}
+		return config.IsProtectedPath(rest)
+	}
+	return config.IsProtectedPath(trimmed)
+}
+
 func (s *Server) verifyWorkspaceWorktree(ctx context.Context, ws config.Workspace, layerID, wtPath string) (worktree.WorktreeInfo, string, bool) {
 	trimmed := strings.TrimSpace(wtPath)
-	if trimmed == "" || config.IsProtectedPath(trimmed) {
+	if trimmed == "" || isProtectedWorktreePath(trimmed) {
 		return worktree.WorktreeInfo{}, "", false
 	}
 	targetCanon := canonicalWorktreePath(trimmed)
-	if targetCanon == "" || config.IsProtectedPath(targetCanon) {
+	if targetCanon == "" || isProtectedWorktreePath(targetCanon) {
 		return worktree.WorktreeInfo{}, "", false
 	}
 
@@ -510,5 +532,71 @@ func (s *Server) handleLaunchWorktreeAgent(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"job":     job,
 		"runtime": s.deps.Runner.State(ws.ID),
+	})
+}
+
+func (s *Server) handleCreateWorktreePR(w http.ResponseWriter, r *http.Request) {
+	if !s.requireForge(w) {
+		return
+	}
+	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+
+	var body struct {
+		WorktreePath string `json:"worktreePath"`
+		LayerID      string `json:"layerId"`
+		Title        string `json:"title"`
+		Body         string `json:"body"`
+		TargetBranch string `json:"targetBranch"`
+		Draft        bool   `json:"draft"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+
+	wtPath := strings.TrimSpace(body.WorktreePath)
+	if wtPath == "" {
+		writeErr(w, http.StatusBadRequest, "worktreePath is required")
+		return
+	}
+	title := strings.TrimSpace(body.Title)
+	if title == "" {
+		writeErr(w, http.StatusBadRequest, "title is required")
+		return
+	}
+	if config.IsProtectedPath(wtPath) {
+		writeErr(w, http.StatusForbidden, config.ErrProtectedPath.Error())
+		return
+	}
+
+	matched, _, valid := s.verifyWorkspaceWorktree(r.Context(), ws, body.LayerID, wtPath)
+	if !valid {
+		writeErr(w, http.StatusForbidden, "worktreePath is not a registered worktree of this workspace")
+		return
+	}
+
+	pr, err := s.deps.Forge.CreatePRForWorktree(
+		r.Context(),
+		matched.Path,
+		strings.TrimSpace(body.TargetBranch),
+		matched.Branch,
+		title,
+		body.Body,
+		body.Draft,
+	)
+	if err != nil {
+		writeErr(w, forgeErrorStatus(err, http.StatusBadRequest), err.Error())
+		return
+	}
+
+	s.attachPRToMatchingTasks(ws.ID, "", matched.Branch, strings.TrimSpace(pr.URL))
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"pr":  pr,
+		"url": pr.URL,
 	})
 }

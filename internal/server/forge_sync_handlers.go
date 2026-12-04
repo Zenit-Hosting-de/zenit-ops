@@ -1,13 +1,20 @@
 package server
 
 import (
+	"context"
+	"fmt"
 	"net/http"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitforge"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/releases"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/reviewer"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/tasks"
 )
 
 type workspaceRepoTarget struct {
@@ -465,7 +472,8 @@ func (s *Server) handleWorkspaceForgeUnifiedReleasePlan(w http.ResponseWriter, r
 
 	checklist := []releases.ChecklistItem{}
 	if s.deps.Releases != nil {
-		if plan, planErr := s.deps.Releases.Plan(r.Context(), target.ws.ID, target.targetName, target.repoPath); planErr == nil && plan != nil && plan.Checklist != nil {
+		checklistKey := releaseChecklistKey(target.ws.ID, target.layer)
+		if plan, planErr := s.deps.Releases.Plan(r.Context(), checklistKey, target.targetName, target.repoPath); planErr == nil && plan != nil && plan.Checklist != nil {
 			checklist = plan.Checklist
 		}
 	}
@@ -546,4 +554,608 @@ func (s *Server) handleWorkspaceForgePublishRelease(w http.ResponseWriter, r *ht
 		return
 	}
 	writeJSON(w, http.StatusCreated, res)
+}
+
+func releaseChecklistKey(wsID string, layer *config.LayerConfig) string {
+	if layer != nil && strings.TrimSpace(layer.ID) != "" {
+		return wsID + ":" + strings.TrimSpace(layer.ID)
+	}
+	return wsID
+}
+
+func normalizeBranchRef(ref string) string {
+	trimmed := strings.TrimSpace(ref)
+	trimmed = strings.TrimPrefix(trimmed, "refs/heads/")
+	trimmed = strings.TrimPrefix(trimmed, "refs/tags/")
+	return trimmed
+}
+
+func (s *Server) buildReleasePreflight(ctx context.Context, target *workspaceRepoTarget, instanceID, repoOverride, targetRef, tag string) (releases.ReleasePreflightReport, gitforge.ChangelogResult) {
+	checks := make([]releases.PreflightCheck, 0, 5)
+
+	// 1. working_tree: gitops.Status clean check
+	st := gitops.Status(ctx, target.repoPath)
+	resolvedRef := strings.TrimSpace(targetRef)
+	if resolvedRef == "" {
+		resolvedRef = strings.TrimSpace(st.Branch)
+	}
+	if !st.IsGitRepo {
+		checks = append(checks, releases.PreflightCheck{
+			ID:      "working_tree",
+			Label:   "Git Working Tree",
+			Status:  "fail",
+			Message: "Kein gueltiges Git-Repository unter dem Zielpfad gefunden",
+		})
+	} else if st.Clean {
+		checks = append(checks, releases.PreflightCheck{
+			ID:      "working_tree",
+			Label:   "Git Working Tree",
+			Status:  "pass",
+			Message: "Arbeitsverzeichnis ist sauber",
+		})
+	} else {
+		dirtyFiles := make([]string, 0, 5)
+		for i, cf := range st.ChangedFiles {
+			if i >= 5 {
+				break
+			}
+			dirtyFiles = append(dirtyFiles, cf.Path)
+		}
+		details := strings.Join(dirtyFiles, ", ")
+		if len(st.ChangedFiles) > 5 {
+			details += fmt.Sprintf(" (+%d weitere)", len(st.ChangedFiles)-5)
+		}
+		checks = append(checks, releases.PreflightCheck{
+			ID:      "working_tree",
+			Label:   "Git Working Tree",
+			Status:  "warn",
+			Message: fmt.Sprintf("%d uncommittete Aenderung(en) im Arbeitsverzeichnis", len(st.ChangedFiles)),
+			Details: details,
+		})
+	}
+
+	// 2. checklist: persisted release checklist for (ws.ID, layerID)
+	checklistKey := releaseChecklistKey(target.ws.ID, target.layer)
+	if s.deps.Releases != nil {
+		plan, planErr := s.deps.Releases.Plan(ctx, checklistKey, target.targetName, target.repoPath)
+		if planErr != nil || plan == nil {
+			errMsg := "Checkliste konnte nicht geladen werden"
+			if planErr != nil {
+				errMsg = planErr.Error()
+			}
+			checks = append(checks, releases.PreflightCheck{
+				ID:      "checklist",
+				Label:   "Release-Checkliste",
+				Status:  "warn",
+				Message: errMsg,
+			})
+		} else {
+			total := len(plan.Checklist)
+			done := 0
+			openLabels := make([]string, 0)
+			for _, item := range plan.Checklist {
+				if item.Done {
+					done++
+				} else if len(openLabels) < 4 {
+					openLabels = append(openLabels, item.Label)
+				}
+			}
+			if total == 0 || done == total {
+				checks = append(checks, releases.PreflightCheck{
+					ID:      "checklist",
+					Label:   "Release-Checkliste",
+					Status:  "pass",
+					Message: fmt.Sprintf("Alle %d Checklisten-Punkte erledigt", total),
+				})
+			} else {
+				checks = append(checks, releases.PreflightCheck{
+					ID:      "checklist",
+					Label:   "Release-Checkliste",
+					Status:  "warn",
+					Message: fmt.Sprintf("%d von %d Checklisten-Punkten noch offen", total-done, total),
+					Details: strings.Join(openLabels, "; "),
+				})
+			}
+		}
+	} else {
+		checks = append(checks, releases.PreflightCheck{
+			ID:      "checklist",
+			Label:   "Release-Checkliste",
+			Status:  "warn",
+			Message: "Release-Checklisten-Service nicht verfuegbar",
+		})
+	}
+
+	// 3. security_scan: Zero-LLM static security & diff scan
+	layerFilter := ""
+	if target.layer != nil {
+		layerFilter = target.layer.ID
+	}
+	scanRep, _, scanErr := reviewer.ScanWorkspace(ctx, target.ws, layerFilter)
+	if scanErr != nil {
+		checks = append(checks, releases.PreflightCheck{
+			ID:      "security_scan",
+			Label:   "Security & Diff Scan",
+			Status:  "warn",
+			Message: "Sicherheits-Scan konnte nicht ausgefuehrt werden",
+			Details: scanErr.Error(),
+		})
+	} else if scanRep.CriticalCount > 0 {
+		checks = append(checks, releases.PreflightCheck{
+			ID:      "security_scan",
+			Label:   "Security & Diff Scan",
+			Status:  "fail",
+			Message: fmt.Sprintf("%d kritische Sicherheits-/Diff-Befunde blockieren das Release", scanRep.CriticalCount),
+			Details: fmt.Sprintf("%d kritisch, %d Warnungen, %d Hinweise", scanRep.CriticalCount, scanRep.WarningCount, scanRep.InfoCount),
+		})
+	} else if scanRep.WarningCount > 0 {
+		checks = append(checks, releases.PreflightCheck{
+			ID:      "security_scan",
+			Label:   "Security & Diff Scan",
+			Status:  "warn",
+			Message: fmt.Sprintf("%d Warnung(en) im Sicherheits-/Diff-Scan", scanRep.WarningCount),
+			Details: fmt.Sprintf("%d Warnungen, %d Hinweise", scanRep.WarningCount, scanRep.InfoCount),
+		})
+	} else {
+		checks = append(checks, releases.PreflightCheck{
+			ID:      "security_scan",
+			Label:   "Security & Diff Scan",
+			Status:  "pass",
+			Message: "Keine Sicherheits- oder Diff-Befunde",
+		})
+	}
+
+	// 4. ci_status & includedPRs (best-effort via Forge)
+	includedPRs := []releases.IncludedPR{}
+	client, detected, resolveErr := s.deps.Forge.ResolveClient(ctx, target.repoPath, instanceID, repoOverride)
+	if resolveErr != nil || strings.TrimSpace(detected.FullPath) == "" {
+		detail := ""
+		if resolveErr != nil {
+			detail = resolveErr.Error()
+		}
+		checks = append(checks, releases.PreflightCheck{
+			ID:      "ci_status",
+			Label:   "CI Pipeline Status",
+			Status:  "warn",
+			Message: "Kein Forge-Remote fuer CI-Status aufgeloest",
+			Details: detail,
+		})
+	} else {
+		pipelines, pErr := client.ListPipelines(ctx, detected.FullPath, 15)
+		if pErr != nil {
+			checks = append(checks, releases.PreflightCheck{
+				ID:      "ci_status",
+				Label:   "CI Pipeline Status",
+				Status:  "warn",
+				Message: "CI-Pipelines konnten nicht abgerufen werden",
+				Details: pErr.Error(),
+			})
+		} else {
+			var matchedPipeline *gitforge.CIPipeline
+			normTarget := normalizeBranchRef(resolvedRef)
+			for i := range pipelines {
+				p := pipelines[i]
+				if normTarget == "" || strings.EqualFold(normalizeBranchRef(p.Ref), normTarget) {
+					pCopy := p
+					matchedPipeline = &pCopy
+					break
+				}
+			}
+			if matchedPipeline == nil {
+				checks = append(checks, releases.PreflightCheck{
+					ID:      "ci_status",
+					Label:   "CI Pipeline Status",
+					Status:  "warn",
+					Message: fmt.Sprintf("Keine CI-Pipeline fuer Branch %s gefunden", fallbackDash(normTarget)),
+				})
+			} else {
+				stLower := strings.ToLower(strings.TrimSpace(matchedPipeline.Status))
+				switch stLower {
+				case "success", "passed":
+					checks = append(checks, releases.PreflightCheck{
+						ID:      "ci_status",
+						Label:   "CI Pipeline Status",
+						Status:  "pass",
+						Message: fmt.Sprintf("Pipeline #%s (%s) erfolgreich", matchedPipeline.ID, fallbackDash(matchedPipeline.Name)),
+						Details: matchedPipeline.URL,
+					})
+				case "failed", "failure":
+					checks = append(checks, releases.PreflightCheck{
+						ID:      "ci_status",
+						Label:   "CI Pipeline Status",
+						Status:  "fail",
+						Message: fmt.Sprintf("Pipeline #%s (%s) fehlgeschlagen", matchedPipeline.ID, fallbackDash(matchedPipeline.Name)),
+						Details: matchedPipeline.URL,
+					})
+				default:
+					checks = append(checks, releases.PreflightCheck{
+						ID:      "ci_status",
+						Label:   "CI Pipeline Status",
+						Status:  "warn",
+						Message: fmt.Sprintf("Pipeline #%s Status: %s", matchedPipeline.ID, fallbackDash(matchedPipeline.Status)),
+						Details: matchedPipeline.URL,
+					})
+				}
+			}
+		}
+
+		// Best-effort merged/closed PRs (capped to 25)
+		prs, prErr := client.ListPullRequests(ctx, detected.FullPath, "merged", 25)
+		if prErr != nil || len(prs) == 0 {
+			if closedPRs, cErr := client.ListPullRequests(ctx, detected.FullPath, "closed", 25); cErr == nil && len(closedPRs) > 0 {
+				prs = closedPRs
+			}
+		}
+		for i, pr := range prs {
+			if i >= 25 {
+				break
+			}
+			includedPRs = append(includedPRs, releases.IncludedPR{
+				Number: pr.Number,
+				Title:  pr.Title,
+				Author: pr.Author,
+				URL:    pr.URL,
+				State:  pr.State,
+			})
+		}
+	}
+
+	// 5. changelog_commits: unreleased commits since last tag
+	changelog, chErr := s.deps.Forge.BuildReleaseChangelog(ctx, target.repoPath, gitforge.ChangelogRequest{
+		InstanceID: instanceID,
+		RepoName:   target.targetName,
+	})
+	if chErr != nil {
+		checks = append(checks, releases.PreflightCheck{
+			ID:      "changelog_commits",
+			Label:   "Unveroeffentlichte Commits",
+			Status:  "warn",
+			Message: "Commits seit letztem Tag konnten nicht ermittelt werden",
+			Details: chErr.Error(),
+		})
+	} else if len(changelog.Commits) > 0 {
+		sinceLabel := "Initial-Commit"
+		if strings.TrimSpace(changelog.LatestTag) != "" {
+			sinceLabel = changelog.LatestTag
+		}
+		checks = append(checks, releases.PreflightCheck{
+			ID:      "changelog_commits",
+			Label:   "Unveroeffentlichte Commits",
+			Status:  "pass",
+			Message: fmt.Sprintf("%d unveroeffentlichte Commit(s) seit %s", len(changelog.Commits), sinceLabel),
+		})
+	} else {
+		checks = append(checks, releases.PreflightCheck{
+			ID:      "changelog_commits",
+			Label:   "Unveroeffentlichte Commits",
+			Status:  "warn",
+			Message: "Keine neuen Commits seit dem letzten Tag gefunden",
+		})
+	}
+
+	// Collect completed / review tasks from s.deps.Tasks (best-effort)
+	includedTasks := []releases.IncludedTask{}
+	if s.deps.Tasks != nil {
+		for _, t := range s.deps.Tasks.List(target.ws.ID) {
+			if t.Status != tasks.StatusDone && t.Status != tasks.StatusReview {
+				continue
+			}
+			if target.layer != nil && strings.TrimSpace(t.TargetLayer) != "" && t.TargetLayer != target.layer.ID {
+				continue
+			}
+			includedTasks = append(includedTasks, releases.IncludedTask{
+				ID:       t.ID,
+				Title:    t.Title,
+				Status:   string(t.Status),
+				Priority: string(t.Priority),
+				Branch:   t.Branch,
+			})
+			if len(includedTasks) >= 25 {
+				break
+			}
+		}
+	}
+
+	resolvedTag := firstNonEmptyTrimmed(tag, changelog.NextTag)
+	report := releases.ReleasePreflightReport{
+		WorkspaceID:   target.ws.ID,
+		WorkspaceName: target.ws.Name,
+		LayerID:       target.layerID,
+		Tag:           resolvedTag,
+		TargetRef:     resolvedRef,
+		Checks:        checks,
+		IncludedPRs:   includedPRs,
+		IncludedTasks: includedTasks,
+		EvaluatedAt:   time.Now().UTC(),
+	}
+	releases.EvaluatePreflight(&report)
+	return report, changelog
+}
+
+func (s *Server) handleWorkspaceForgeReleasePreflight(w http.ResponseWriter, r *http.Request) {
+	if !s.requireForge(w) {
+		return
+	}
+	var body struct {
+		LayerID    string `json:"layerId"`
+		InstanceID string `json:"instanceId"`
+		Repo       string `json:"repo"`
+		TargetRef  string `json:"targetRef"`
+		Tag        string `json:"tag"`
+	}
+	if err := decodeForgeJSON(r, &body, true); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+
+	target, ok := s.resolveWorkspaceRepoTarget(w, r, body.LayerID)
+	if !ok {
+		return
+	}
+
+	instanceID := firstNonEmptyTrimmed(body.InstanceID, r.URL.Query().Get("instanceId"))
+	repoOverride := firstNonEmptyTrimmed(body.Repo, r.URL.Query().Get("repo"))
+
+	report, _ := s.buildReleasePreflight(r.Context(), target, instanceID, repoOverride, strings.TrimSpace(body.TargetRef), strings.TrimSpace(body.Tag))
+	writeJSON(w, http.StatusOK, report)
+}
+
+func (s *Server) handleWorkspaceForgeReleaseAIPlan(w http.ResponseWriter, r *http.Request) {
+	if !s.requireForge(w) {
+		return
+	}
+	if s.deps.Runner == nil {
+		writeErr(w, http.StatusServiceUnavailable, "runner service not available")
+		return
+	}
+	var body struct {
+		LayerID      string `json:"layerId"`
+		InstanceID   string `json:"instanceId"`
+		Repo         string `json:"repo"`
+		TargetTag    string `json:"targetTag"`
+		TargetRef    string `json:"targetRef"`
+		Provider     string `json:"provider"`
+		Model        string `json:"model"`
+		Effort       string `json:"effort"`
+		Instructions string `json:"instructions"`
+	}
+	if err := decodeForgeJSON(r, &body, true); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+
+	target, ok := s.resolveWorkspaceRepoTarget(w, r, body.LayerID)
+	if !ok {
+		return
+	}
+
+	instanceID := firstNonEmptyTrimmed(body.InstanceID, r.URL.Query().Get("instanceId"))
+	repoOverride := firstNonEmptyTrimmed(body.Repo, r.URL.Query().Get("repo"))
+
+	preflightReport, changelog := s.buildReleasePreflight(r.Context(), target, instanceID, repoOverride, strings.TrimSpace(body.TargetRef), strings.TrimSpace(body.TargetTag))
+	suggestedTag := firstNonEmptyTrimmed(body.TargetTag, changelog.NextTag, "v0.1.0")
+	if preflightReport.Tag == "" {
+		preflightReport.Tag = suggestedTag
+	}
+
+	prompt := releases.BuildAIReleasePlanPrompt(preflightReport, changelog.LatestTag, suggestedTag, changelog.Markdown, strings.TrimSpace(body.Instructions))
+
+	scopedWS := target.ws
+	scopedWS.Path = target.repoPath
+
+	prov := strings.TrimSpace(body.Provider)
+	if prov == "" && target.layer != nil && strings.TrimSpace(target.layer.Provider) != "" {
+		prov = strings.TrimSpace(target.layer.Provider)
+	}
+	if prov == "" {
+		prov = strings.TrimSpace(target.ws.DefaultProvider)
+	}
+	if prov == "" && s.deps.Store != nil {
+		prov = strings.TrimSpace(s.deps.Store.Snapshot().DefaultProvider)
+	}
+
+	layerID := ""
+	if target.layer != nil {
+		layerID = target.layer.ID
+	}
+
+	job, err := s.deps.Runner.EnqueueWithOptions(scopedWS, runner.EnqueueOptions{
+		Provider:    prov,
+		Model:       strings.TrimSpace(body.Model),
+		Effort:      strings.TrimSpace(body.Effort),
+		Mode:        "release_plan",
+		Prompt:      prompt,
+		AgentName:   "master->release-planner",
+		LayerID:     layerID,
+		TaskSummary: fmt.Sprintf("AI Release Plan %s (%s)", suggestedTag, target.targetName),
+	})
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"jobId":        job.ID,
+		"status":       "queued",
+		"preflight":    preflightReport,
+		"suggestedTag": suggestedTag,
+	})
+}
+
+type multiRepoReleaseLayerPlan struct {
+	LayerID      string   `json:"layerId"`
+	Name         string   `json:"name"`
+	Role         string   `json:"role"`
+	CurrentTag   string   `json:"currentTag"`
+	SuggestedTag string   `json:"suggestedTag"`
+	BumpType     string   `json:"bumpType"`
+	CommitsCount int      `json:"commitsCount"`
+	DirtyFiles   int      `json:"dirtyFiles"`
+	Ready        bool     `json:"ready"`
+	Score        int      `json:"score"`
+	Blockers     []string `json:"blockers"`
+	Warnings     []string `json:"warnings"`
+}
+
+func isReleaseOrchestratorLayer(l config.LayerConfig) bool {
+	switch strings.ToLower(strings.TrimSpace(l.Role)) {
+	case "orchestrator", "master", "controller", "hub":
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(l.Access), config.AccessReadOnly)
+}
+
+func multiReleaseLayerRank(role string) int {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "ui-lib", "uilib", "shared", "contracts", "sdk":
+		return 0
+	case "backend", "api", "server":
+		return 1
+	case "daemon", "worker", "service", "agent":
+		return 2
+	case "frontend", "web", "app", "ui", "client":
+		return 3
+	default:
+		return 4
+	}
+}
+
+func inferChangelogBumpType(ch gitforge.ChangelogResult) string {
+	switch {
+	case ch.BreakingCount > 0:
+		return "major"
+	case ch.FeatureCount > 0:
+		return "minor"
+	case len(ch.Commits) > 0:
+		return "patch"
+	default:
+		return "none"
+	}
+}
+
+func (s *Server) handleWorkspaceForgeMultiReleasePlan(w http.ResponseWriter, r *http.Request) {
+	if !s.requireForge(w) {
+		return
+	}
+	if s.deps.Store == nil {
+		writeErr(w, http.StatusServiceUnavailable, "workspace store not available")
+		return
+	}
+	wsID := strings.TrimSpace(r.PathValue("id"))
+	ws, ok := s.deps.Store.GetWorkspace(wsID)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+
+	var body struct {
+		InstanceID string `json:"instanceId"`
+	}
+	if err := decodeForgeJSON(r, &body, true); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	instanceID := firstNonEmptyTrimmed(body.InstanceID, r.URL.Query().Get("instanceId"))
+
+	type targetItem struct {
+		target *workspaceRepoTarget
+		name   string
+		role   string
+		rank   int
+		index  int
+	}
+
+	items := make([]targetItem, 0, max(1, len(ws.Layers)))
+	for i, l := range ws.Layers {
+		if isReleaseOrchestratorLayer(l) {
+			continue
+		}
+		lCopy := l
+		name := strings.TrimSpace(l.Name)
+		if name == "" {
+			name = l.ID
+		}
+		role := strings.TrimSpace(l.Role)
+		if role == "" {
+			role = "other"
+		}
+		items = append(items, targetItem{
+			target: &workspaceRepoTarget{
+				ws:         ws,
+				layer:      &lCopy,
+				layerID:    l.ID,
+				targetName: name,
+				repoPath:   resolveWorkspaceLayerPath(ws.Path, l.Path),
+			},
+			name:  name,
+			role:  role,
+			rank:  multiReleaseLayerRank(role),
+			index: i,
+		})
+	}
+
+	if len(items) == 0 {
+		items = append(items, targetItem{
+			target: &workspaceRepoTarget{
+				ws:         ws,
+				layer:      nil,
+				layerID:    "root",
+				targetName: ws.Name,
+				repoPath:   ws.Path,
+			},
+			name:  ws.Name,
+			role:  "root",
+			rank:  0,
+			index: 0,
+		})
+	} else {
+		sort.SliceStable(items, func(i, j int) bool {
+			if items[i].rank != items[j].rank {
+				return items[i].rank < items[j].rank
+			}
+			return items[i].index < items[j].index
+		})
+	}
+
+	layerPlans := make([]multiRepoReleaseLayerPlan, 0, len(items))
+	allReady := true
+	for _, item := range items {
+		report, changelog := s.buildReleasePreflight(r.Context(), item.target, instanceID, "", "", "")
+		st := gitops.Status(r.Context(), item.target.repoPath)
+		dirtyFiles := len(st.ChangedFiles)
+
+		blockers := report.Blockers
+		if blockers == nil {
+			blockers = []string{}
+		}
+		warnings := report.Warnings
+		if warnings == nil {
+			warnings = []string{}
+		}
+		suggestedTag := firstNonEmptyTrimmed(changelog.NextTag, changelog.BumpOptions.Recommended, "v0.1.0")
+		if !report.Ready {
+			allReady = false
+		}
+
+		layerPlans = append(layerPlans, multiRepoReleaseLayerPlan{
+			LayerID:      item.target.layerID,
+			Name:         item.name,
+			Role:         item.role,
+			CurrentTag:   strings.TrimSpace(changelog.LatestTag),
+			SuggestedTag: suggestedTag,
+			BumpType:     inferChangelogBumpType(changelog),
+			CommitsCount: len(changelog.Commits),
+			DirtyFiles:   dirtyFiles,
+			Ready:        report.Ready,
+			Score:        report.Score,
+			Blockers:     blockers,
+			Warnings:     warnings,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"workspaceId": ws.ID,
+		"layers":      layerPlans,
+		"allReady":    allReady,
+	})
 }

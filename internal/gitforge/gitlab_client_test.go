@@ -15,8 +15,8 @@ import (
 func TestGitLabClient_SelfHostedNestedSubgroup(t *testing.T) {
 	const (
 		testToken       = "glpat-supersecret12345678"
-		nestedFullPath  = "zenit-hosting/core/backend"
-		encodedFullPath = "zenit-hosting%2Fcore%2Fbackend"
+		nestedFullPath  = "acme/core/backend"
+		encodedFullPath = "acme%2Fcore%2Fbackend"
 		projectPrefix   = "/api/v4/projects/" + encodedFullPath
 	)
 
@@ -86,13 +86,13 @@ func TestGitLabClient_SelfHostedNestedSubgroup(t *testing.T) {
 				{
 					"id": 101,
 					"name": "backend",
-					"path_with_namespace": "zenit-hosting/core/backend",
+					"path_with_namespace": "acme/core/backend",
 					"description": "Core API backend",
 					"visibility": "private",
 					"default_branch": "main",
-					"web_url": "https://git.zenit-hosting.de/zenit-hosting/core/backend",
-					"http_url_to_repo": "https://git.zenit-hosting.de/zenit-hosting/core/backend.git",
-					"ssh_url_to_repo": "git@git.zenit-hosting.de:zenit-hosting/core/backend.git",
+					"web_url": "https://git.example.com/acme/core/backend",
+					"http_url_to_repo": "https://git.example.com/acme/core/backend.git",
+					"ssh_url_to_repo": "git@git.example.com:acme/core/backend.git",
 					"star_count": 12,
 					"open_issues_count": 4,
 					"last_activity_at": "2026-11-01T10:00:00Z"
@@ -100,7 +100,7 @@ func TestGitLabClient_SelfHostedNestedSubgroup(t *testing.T) {
 			]`)
 
 		case r.Method == http.MethodGet && escapedPath == projectPrefix:
-			_, _ = io.WriteString(w, `{"id":101,"name":"backend","path_with_namespace":"zenit-hosting/core/backend","default_branch":"develop"}`)
+			_, _ = io.WriteString(w, `{"id":101,"name":"backend","path_with_namespace":"acme/core/backend","default_branch":"develop"}`)
 
 		case r.Method == http.MethodGet && escapedPath == projectPrefix+"/repository/branches":
 			if got := r.URL.Query().Get("per_page"); got != "25" {
@@ -127,7 +127,7 @@ func TestGitLabClient_SelfHostedNestedSubgroup(t *testing.T) {
 					"author": {"username": "alice"},
 					"labels": ["bug", "security"],
 					"assignees": [{"username": "bob"}],
-					"web_url": "https://git.zenit-hosting.de/zenit-hosting/core/backend/-/issues/42",
+					"web_url": "https://git.example.com/acme/core/backend/-/issues/42",
 					"created_at": "2026-11-01T08:00:00Z",
 					"updated_at": "2026-11-01T09:00:00Z"
 				}
@@ -149,7 +149,7 @@ func TestGitLabClient_SelfHostedNestedSubgroup(t *testing.T) {
 				"state": "opened",
 				"author": {"username": "zenit-bot"},
 				"labels": ["ops", "metrics"],
-				"web_url": "https://git.zenit-hosting.de/zenit-hosting/core/backend/-/issues/43"
+				"web_url": "https://git.example.com/acme/core/backend/-/issues/43"
 			}`)
 
 		case r.Method == http.MethodPost && escapedPath == projectPrefix+"/issues/43/notes":
@@ -180,7 +180,7 @@ func TestGitLabClient_SelfHostedNestedSubgroup(t *testing.T) {
 					"author": {"username": "alice"},
 					"source_branch": "feat/gitforge",
 					"target_branch": "main",
-					"web_url": "https://git.zenit-hosting.de/zenit-hosting/core/backend/-/merge_requests/12",
+					"web_url": "https://git.example.com/acme/core/backend/-/merge_requests/12",
 					"detailed_merge_status": "mergeable",
 					"labels": ["feature"]
 				}
@@ -204,7 +204,7 @@ func TestGitLabClient_SelfHostedNestedSubgroup(t *testing.T) {
 				"author": {"username": "zenit-bot"},
 				"source_branch": "feat/subgroups",
 				"target_branch": "develop",
-				"web_url": "https://git.zenit-hosting.de/zenit-hosting/core/backend/-/merge_requests/13"
+				"web_url": "https://git.example.com/acme/core/backend/-/merge_requests/13"
 			}`)
 
 		case r.Method == http.MethodPut && escapedPath == projectPrefix+"/merge_requests/13/merge":
@@ -232,10 +232,10 @@ func TestGitLabClient_SelfHostedNestedSubgroup(t *testing.T) {
 
 		case r.Method == http.MethodGet && escapedPath == projectPrefix+"/pipelines":
 			_, _ = io.WriteString(w, `[
-				{"id":5004,"ref":"main","sha":"sha4","status":"failed","web_url":"https://git.zenit-hosting.de/zenit-hosting/core/backend/-/pipelines/5004"},
-				{"id":5003,"ref":"main","sha":"sha3","status":"running","web_url":"https://git.zenit-hosting.de/zenit-hosting/core/backend/-/pipelines/5003"},
-				{"id":5002,"ref":"main","sha":"sha2","status":"created","web_url":"https://git.zenit-hosting.de/zenit-hosting/core/backend/-/pipelines/5002"},
-				{"id":5001,"ref":"main","sha":"sha1","status":"success","web_url":"https://git.zenit-hosting.de/zenit-hosting/core/backend/-/pipelines/5001"}
+				{"id":5004,"ref":"main","sha":"sha4","status":"failed","web_url":"https://git.example.com/acme/core/backend/-/pipelines/5004"},
+				{"id":5003,"ref":"main","sha":"sha3","status":"running","web_url":"https://git.example.com/acme/core/backend/-/pipelines/5003"},
+				{"id":5002,"ref":"main","sha":"sha2","status":"created","web_url":"https://git.example.com/acme/core/backend/-/pipelines/5002"},
+				{"id":5001,"ref":"main","sha":"sha1","status":"success","web_url":"https://git.example.com/acme/core/backend/-/pipelines/5001"}
 			]`)
 
 		case r.Method == http.MethodGet && strings.HasPrefix(escapedPath, projectPrefix+"/pipelines/") && strings.HasSuffix(escapedPath, "/jobs"):
@@ -245,8 +245,8 @@ func TestGitLabClient_SelfHostedNestedSubgroup(t *testing.T) {
 			mu.Unlock()
 			if pid == "5004" {
 				_, _ = io.WriteString(w, `[
-					{"id":701,"name":"build","stage":"build","status":"success","web_url":"https://git.zenit-hosting.de/zenit-hosting/core/backend/-/jobs/701"},
-					{"id":702,"name":"test","stage":"test","status":"failed","web_url":"https://git.zenit-hosting.de/zenit-hosting/core/backend/-/jobs/702"}
+					{"id":701,"name":"build","stage":"build","status":"success","web_url":"https://git.example.com/acme/core/backend/-/jobs/701"},
+					{"id":702,"name":"test","stage":"test","status":"failed","web_url":"https://git.example.com/acme/core/backend/-/jobs/702"}
 				]`)
 			} else {
 				_, _ = io.WriteString(w, `[{"id":710,"name":"lint","stage":"lint","status":"running"}]`)
@@ -270,7 +270,7 @@ func TestGitLabClient_SelfHostedNestedSubgroup(t *testing.T) {
 					"name": "Release 2.1.0",
 					"description": "Bug fixes and improvements",
 					"released_at": "2026-11-01T12:00:00Z",
-					"_links": {"self": "https://git.zenit-hosting.de/zenit-hosting/core/backend/-/releases/v2.1.0"}
+					"_links": {"self": "https://git.example.com/acme/core/backend/-/releases/v2.1.0"}
 				}
 			]`)
 
@@ -288,7 +288,7 @@ func TestGitLabClient_SelfHostedNestedSubgroup(t *testing.T) {
 				"name": "Release 2.2.0",
 				"description": "New GitLab integration",
 				"released_at": "2026-11-02T12:00:00Z",
-				"_links": {"self": "https://git.zenit-hosting.de/zenit-hosting/core/backend/-/releases/v2.2.0"}
+				"_links": {"self": "https://git.example.com/acme/core/backend/-/releases/v2.2.0"}
 			}`)
 
 		default:

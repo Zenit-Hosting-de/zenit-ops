@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/apistudio"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/autopilot"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/browser"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/cli"
@@ -23,6 +24,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/daemon"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/devstack"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/environments"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitforge"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/handoff"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/k8s"
@@ -223,6 +225,17 @@ Server- & Daemon-Flags:
 	if err != nil {
 		log.Fatalf("init ssh store: %v", err)
 	}
+	k8sService.SetSSHRunner(sshStore, func(hostID string) (string, bool) {
+		h, ok := sshStore.Get(hostID)
+		if !ok {
+			return "", false
+		}
+		return h.Name, true
+	})
+	envStore, err := environments.NewStore(dataDir)
+	if err != nil {
+		log.Fatalf("init environments store: %v", err)
+	}
 	memStore, err := memory.NewStore(dataDir)
 	if err != nil {
 		log.Fatalf("init long-term memory store: %v", err)
@@ -276,6 +289,12 @@ Server- & Daemon-Flags:
 	if err != nil {
 		log.Fatalf("init gitforge service: %v", err)
 	}
+	autopilotEngine, err := autopilot.NewEngine(dataDir, store, taskStore, pipeEngine, eventBus)
+	if err != nil {
+		log.Fatalf("init autopilot engine: %v", err)
+	}
+	autopilotEngine.Start()
+	defer autopilotEngine.Stop()
 
 	wsRunner.SetSSHStore(sshStore)
 	wsRunner.SetMemoryStore(memStore)
@@ -295,6 +314,7 @@ Server- & Daemon-Flags:
 	pipeEngine.SetSSHStore(sshStore)
 	pipeEngine.SetMemoryStore(memStore)
 	pipeEngine.SetPRCreator(pipeline.NewForgePRCreator(forgeService))
+	pipeEngine.SetForgeService(forgeService)
 	pipeEngine.SetRunLifecycleCallback(func(run *pipeline.PipelineRun) {
 		if run == nil || run.WorkspaceID == "" || run.ID == "" {
 			return
@@ -333,6 +353,7 @@ Server- & Daemon-Flags:
 				_, _ = taskStore.UpdateByPipelineRun(run.WorkspaceID, run.ID, "", prURLs)
 			}
 		}
+		autopilotEngine.OnPipelineUpdate(run)
 	})
 	graphEngine.SetMemoryStore(memStore)
 	if err := pipeEngine.LoadPersistedRuns(); err != nil {
@@ -360,12 +381,14 @@ Server- & Daemon-Flags:
 		Registry:    registry,
 		Runner:      wsRunner,
 		Pipeline:    pipeEngine,
+		Autopilot:   autopilotEngine,
 		Tracker:     tracker,
 		Guardian:    guardian,
 		Releases:    relService,
-		Kubernetes:  k8sService,
-		SSH:         sshStore,
-		Memory:      memStore,
+		Kubernetes:   k8sService,
+		SSH:          sshStore,
+		Environments: envStore,
+		Memory:       memStore,
 		Tasks:       taskStore,
 		Handoff:     handoffStore,
 		Scheduler:   schedEngine,

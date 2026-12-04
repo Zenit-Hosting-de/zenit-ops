@@ -28,6 +28,9 @@ type RunCostSummary struct {
 	NeonLayers             int                 `json:"neonLayers"`
 	OtherLayers            int                 `json:"otherLayers"`
 	EstimatedQuotaSavedPct float64             `json:"estimatedQuotaSavedPct"` // % quota saved vs running all Antigravity layers on Neon
+	TotalCostUSD           float64             `json:"totalCostUsd,omitempty"`
+	TotalTokensIn          int64               `json:"totalTokensIn,omitempty"`
+	TotalTokensOut         int64               `json:"totalTokensOut,omitempty"`
 	Layers                 []LayerModelSummary `json:"layers"`
 }
 
@@ -123,6 +126,10 @@ func SummarizeRunModels(run *PipelineRun) RunCostSummary {
 			antigravityBaseline += 1.0
 		}
 
+		summary.TotalCostUSD += le.CostUSD
+		summary.TotalTokensIn += le.InputTokens
+		summary.TotalTokensOut += le.OutputTokens
+
 		summary.Layers = append(summary.Layers, LayerModelSummary{
 			LayerID:       layerID,
 			LayerName:     layerName,
@@ -138,6 +145,10 @@ func SummarizeRunModels(run *PipelineRun) RunCostSummary {
 	}
 
 	summary.TotalLayers = len(summary.Layers)
+	if summary.TotalCostUSD == 0 && run.RunCostUSD > 0 {
+		summary.TotalCostUSD = run.RunCostUSD
+	}
+	summary.TotalCostUSD = math.Round(summary.TotalCostUSD*10000) / 10000
 
 	if antigravityBaseline > 0 {
 		savedPct := ((antigravityBaseline - antigravityActual) / antigravityBaseline) * 100.0

@@ -333,6 +333,13 @@ export interface PipelineRun {
   enableVerifier?: boolean;
   verifierAgent?: string;
   strictOutcome?: boolean;
+  autoCreatePRs?: boolean;
+  autoPRDraft?: boolean;
+  autoMergeToDevelop?: boolean;
+  autoMergeTargetBranch?: string;
+  protectedBranches?: string[];
+  maxVerifierFixLoops?: number;
+  verifierFixCount?: number;
   maxCostUsd?: number;
   runCostUsd?: number;
   timeoutSec?: number;
@@ -659,19 +666,27 @@ export interface ProviderAggregate {
 export interface BudgetStatus {
   provider: string;
   dailyTokens: number;
+  dailyCacheTokens?: number;
   dailyTokenLimit: number;
+  dailyTokenPercent?: number;
   dailyCostUsd: number;
   dailyCostLimit: number;
+  dailyCostPercent?: number;
   dailyPercent: number;
   weeklyTokens: number;
+  weeklyCacheTokens?: number;
   weeklyTokenLimit: number;
+  weeklyTokenPercent?: number;
   weeklyCostUsd: number;
   weeklyCostLimit: number;
+  weeklyCostPercent?: number;
   weeklyPercent: number;
   maxPercent: number;
   warning: boolean;
   paused: boolean;
   autoPauseAt95: boolean;
+  hardStopAt100?: boolean;
+  hardStopped?: boolean;
   reason?: string;
 }
 
@@ -823,6 +838,9 @@ export interface K8sOverview {
   contexts: K8sContextInfo[];
   kubectlAvailable: boolean;
   kubectlVersion?: string;
+  transport?: 'local' | 'ssh' | string;
+  sshHostId?: string;
+  sshHostName?: string;
   error?: string;
 }
 
@@ -857,6 +875,8 @@ export interface SSHKey {
   publicKey: string;
   fingerprint: string;
   managed: boolean;
+  encrypted?: boolean;
+  unlocked?: boolean;
   createdAt: string;
 }
 
@@ -1034,6 +1054,11 @@ export interface ProjectTask {
   forgeIssueUrl?: string;
   forgeProvider?: string;
   prUrls?: string[];
+  goalId?: string;
+  dependsOn?: string[];
+  autoRetryCount?: number;
+  lastError?: string;
+  releaseTag?: string;
   createdAt: string;
   updatedAt: string;
 }

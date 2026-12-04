@@ -527,10 +527,10 @@ func TestHBRemotesCRUD(t *testing.T) {
 		t.Fatalf("expected empty non-nil remotes, got %#v err=%v", remotes, err)
 	}
 
-	if res, err := AddRemote(ctx, dir, "origin", "https://github.com/zenit-hosting/demo.git"); err != nil || !res.Success {
+	if res, err := AddRemote(ctx, dir, "origin", "https://github.com/acme-org/demo.git"); err != nil || !res.Success {
 		t.Fatalf("AddRemote(origin) failed: %+v %v", res, err)
 	}
-	if res, err := AddRemote(ctx, dir, "upstream", "git@github.com:zenit-hosting/upstream.git"); err != nil || !res.Success {
+	if res, err := AddRemote(ctx, dir, "upstream", "git@github.com:acme-org/upstream.git"); err != nil || !res.Success {
 		t.Fatalf("AddRemote(upstream) failed: %+v %v", res, err)
 	}
 
@@ -545,14 +545,14 @@ func TestHBRemotesCRUD(t *testing.T) {
 	for _, r := range remotes {
 		byName[r.Name] = r
 	}
-	if byName["origin"].FetchURL != "https://github.com/zenit-hosting/demo.git" || byName["origin"].PushURL != "https://github.com/zenit-hosting/demo.git" {
+	if byName["origin"].FetchURL != "https://github.com/acme-org/demo.git" || byName["origin"].PushURL != "https://github.com/acme-org/demo.git" {
 		t.Fatalf("unexpected origin remote: %+v", byName["origin"])
 	}
-	if byName["upstream"].FetchURL != "git@github.com:zenit-hosting/upstream.git" {
+	if byName["upstream"].FetchURL != "git@github.com:acme-org/upstream.git" {
 		t.Fatalf("unexpected upstream remote: %+v", byName["upstream"])
 	}
 
-	if res, err := SetRemoteURL(ctx, dir, "origin", "https://github.com/zenit-hosting/demo-v2.git"); err != nil || !res.Success {
+	if res, err := SetRemoteURL(ctx, dir, "origin", "https://github.com/acme-org/demo-v2.git"); err != nil || !res.Success {
 		t.Fatalf("SetRemoteURL failed: %+v %v", res, err)
 	}
 	remotes, err = ListRemotes(ctx, dir)
@@ -560,7 +560,7 @@ func TestHBRemotesCRUD(t *testing.T) {
 		t.Fatalf("ListRemotes after set-url failed: %v", err)
 	}
 	for _, r := range remotes {
-		if r.Name == "origin" && r.FetchURL != "https://github.com/zenit-hosting/demo-v2.git" {
+		if r.Name == "origin" && r.FetchURL != "https://github.com/acme-org/demo-v2.git" {
 			t.Fatalf("expected updated origin URL, got %+v", r)
 		}
 	}

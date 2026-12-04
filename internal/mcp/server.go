@@ -20,12 +20,15 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/autopilot"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/browser"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/codegraph"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/environments"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/handoff"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/tasks"
 )
 
@@ -87,6 +90,9 @@ type Server struct {
 	memStore     *memory.Store
 	handoffStore *handoff.Store
 	taskStore    *tasks.Store
+	autopilot    *autopilot.Engine
+	envStore     *environments.Store
+	sshStore     *sshclient.Store
 
 	// Optional test hook used exclusively by package tests to deterministically test concurrency & cancellation.
 	testToolHook func(ctx context.Context, name string, rawArgs json.RawMessage) (callToolResult, bool)
@@ -1067,6 +1073,9 @@ func init() {
 	toolCatalog = append(toolCatalog, forgeSyncTools()...)
 	toolCatalog = append(toolCatalog, gitClientTools()...)
 	toolCatalog = append(toolCatalog, wave2Tools()...)
+	toolCatalog = append(toolCatalog, autopilotTools()...)
+	toolCatalog = append(toolCatalog, environmentTools()...)
+	toolCatalog = append(toolCatalog, k8sTools()...)
 }
 
 // Catalog returns metadata for all 77 native Zenit Ops MCP tools.
@@ -2402,6 +2411,16 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 		return s.toolPipelineStart(ctx, rawArgs)
 	case "zenit_pipeline_status":
 		return s.toolPipelineStatus(ctx, rawArgs)
+	case "zenit_pipeline_approve":
+		return s.toolPipelineApprove(ctx, rawArgs)
+	case "zenit_pipeline_respond":
+		return s.toolPipelineRespond(ctx, rawArgs)
+	case "zenit_pipeline_retry":
+		return s.toolPipelineRetry(ctx, rawArgs)
+	case "zenit_pipeline_create_prs":
+		return s.toolPipelineCreatePRs(ctx, rawArgs)
+	case "zenit_pipeline_artifacts":
+		return s.toolPipelineArtifacts(ctx, rawArgs)
 	case "zenit_global_search":
 		return s.toolGlobalSearch(ctx, rawArgs)
 	default:
@@ -2415,6 +2434,15 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 			return res
 		}
 		if res, ok := s.callWave2Tool(ctx, name, rawArgs); ok {
+			return res
+		}
+		if res, ok := s.callAutopilotTool(ctx, name, rawArgs); ok {
+			return res
+		}
+		if res, ok := s.callEnvironmentTool(ctx, name, rawArgs); ok {
+			return res
+		}
+		if res, ok := s.callK8sTool(ctx, name, rawArgs); ok {
 			return res
 		}
 		return toolError(fmt.Sprintf("Unbekanntes Tool: %s", name))

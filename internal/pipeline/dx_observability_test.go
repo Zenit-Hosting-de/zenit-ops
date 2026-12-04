@@ -313,7 +313,7 @@ func TestSteuererHubViewParseWarningAndQueuedMediationPersistence(t *testing.T) 
 						"\"backend\": {\"subtaskPrompt\": \"API\", \"skip\": false}," +
 						"\"frontend\": {\"subtaskPrompt\": \"UI\", \"skip\": false}," +
 						"\"daemon\": {\"skip\": true, \"skipReason\": \"Kein Daemon-Bezug\"}," +
-						"\"zenit-ui\": {\"skip\": true, \"skipReason\": \"Keine neuen Komponenten\"}" +
+						"\"ui-lib\": {\"skip\": true, \"skipReason\": \"Keine neuen Komponenten\"}" +
 						"}}\n```\nSTATUS: DONE\nSUMMARY: Plan verteilt.", nil
 				}
 				return "STATUS: DONE\nSUMMARY: ok", nil
@@ -344,12 +344,12 @@ func TestSteuererHubViewParseWarningAndQueuedMediationPersistence(t *testing.T) 
 		}
 		foundSkipReason := false
 		for _, n := range final.HubView.Nodes {
-			if n.ID == "zenit-ui" && n.Status == string(StateSkipped) && n.SkippedReason == "Keine neuen Komponenten" {
+			if n.ID == "ui-lib" && n.Status == string(StateSkipped) && n.SkippedReason == "Keine neuen Komponenten" {
 				foundSkipReason = true
 			}
 		}
 		if !foundSkipReason {
-			t.Fatalf("expected zenit-ui node with SkippedReason, got nodes: %+v", final.HubView.Nodes)
+			t.Fatalf("expected ui-lib node with SkippedReason, got nodes: %+v", final.HubView.Nodes)
 		}
 		hasDispatch := false
 		hasDirect := false
@@ -357,7 +357,7 @@ func TestSteuererHubViewParseWarningAndQueuedMediationPersistence(t *testing.T) 
 			if edge.From == "steuerer" && edge.To == "backend" && edge.Kind == "dispatch" && edge.Status == "done" {
 				hasDispatch = true
 			}
-			if edge.From == "frontend" && edge.To == "zenit-ui" && edge.Kind == "direct" {
+			if edge.From == "frontend" && edge.To == "ui-lib" && edge.Kind == "direct" {
 				hasDirect = true
 			}
 		}
@@ -428,10 +428,10 @@ func TestSteuererHubViewParseWarningAndQueuedMediationPersistence(t *testing.T) 
 			UpdatedAt:   now,
 			LayerOrder:  []string{"steuerer", "backend", "frontend", "daemon", "zenit-ui"},
 			Layers: map[string]*LayerExecution{
-				"steuerer": {LayerID: "steuerer", LayerName: "Zenit Steuerer (Hub)", Role: "orchestrator", Access: config.AccessReadOnly, Status: StateDone},
-				"backend":  {LayerID: "backend", LayerName: "Zenit Backend", Role: "backend", Status: StateDone},
-				"frontend": {LayerID: "frontend", LayerName: "Zenit Frontend", Role: "frontend", Status: StateWaitingUpstream},
-				"daemon":   {LayerID: "daemon", LayerName: "Zenit Daemon", Role: "daemon", Status: StateWaitingUpstream},
+				"steuerer": {LayerID: "steuerer", LayerName: "Hub Orchestrator (Steuerer)", Role: "orchestrator", Access: config.AccessReadOnly, Status: StateDone},
+				"backend":  {LayerID: "backend", LayerName: "Backend", Role: "backend", Status: StateDone},
+				"frontend": {LayerID: "frontend", LayerName: "Frontend", Role: "frontend", Status: StateWaitingUpstream},
+				"daemon":   {LayerID: "daemon", LayerName: "Service Daemon", Role: "daemon", Status: StateWaitingUpstream},
 				"zenit-ui": {LayerID: "zenit-ui", LayerName: "zenit-ui", Role: "ui-lib", Status: StateAwaitingApproval},
 			},
 			PendingApproval: &ApprovalRequest{

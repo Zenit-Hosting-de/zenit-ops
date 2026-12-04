@@ -29,18 +29,6 @@ func StackPresets() []StackPreset {
 			RecommendedMCP: []string{"zenit-ops", "angular-cli", "context7", "playwright"},
 		},
 		{
-			ID:             "angular-zenit",
-			Label:          "Angular + @zenit-hosting/zenit-ui",
-			Category:       "frontend",
-			Description:    "Angular-Anwendung mit dem @zenit-hosting/zenit-ui Design-System, Standalone-Komponenten und Signals.",
-			Frameworks:     []string{"Angular", "@zenit-hosting/zenit-ui"},
-			Languages:      []string{"TypeScript"},
-			DefaultDevURL:  "http://127.0.0.1:4200",
-			DefaultBuild:   "npm run build",
-			DefaultTest:    "npm test",
-			RecommendedMCP: []string{"zenit-ops", "angular-cli", "context7", "playwright"},
-		},
-		{
 			ID:             "react",
 			Label:          "React + Vite / TypeScript",
 			Category:       "frontend",
@@ -753,9 +741,6 @@ func inspectPackageJSON(repoRoot, dir, sub, pkgPath, relPkg string, acc *techAcc
 	if ver, ok := deps["@angular/core"]; ok {
 		acc.add(DetectedTech{ID: "angular", Name: "Angular", Category: "frontend", Version: cleanVersion(ver), Confidence: "high", Evidence: relPkg})
 	}
-	if zenitVer, ok := detectZenitUI(deps); ok {
-		acc.add(DetectedTech{ID: "zenit-ui", Name: "@zenit-hosting/zenit-ui", Category: "ui", Version: cleanVersion(zenitVer), Confidence: "high", Evidence: relPkg})
-	}
 	if ver, ok := deps["next"]; ok {
 		acc.add(DetectedTech{ID: "nextjs", Name: "Next.js", Category: "frontend", Version: cleanVersion(ver), Confidence: "high", Evidence: relPkg})
 	}
@@ -950,27 +935,6 @@ func inspectPackageJSON(repoRoot, dir, sub, pkgPath, relPkg string, acc *techAcc
 	}
 
 	return res
-}
-
-func detectZenitUI(deps map[string]string) (string, bool) {
-	if ver, ok := deps["@zenit-hosting/zenit-ui"]; ok {
-		return ver, true
-	}
-	if ver, ok := deps["zenit-ui"]; ok {
-		return ver, true
-	}
-	// Check npm alias values deterministically
-	keys := make([]string, 0, len(deps))
-	for k := range deps {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		if strings.Contains(deps[k], "@zenit-hosting/zenit-ui") {
-			return deps[k], true
-		}
-	}
-	return "", false
 }
 
 func detectStorybook(deps map[string]string) (string, bool) {
@@ -1570,8 +1534,6 @@ func findTerraformEvidence(repoPath string) string {
 func normalizeStackID(raw string) string {
 	s := strings.TrimSpace(strings.ToLower(raw))
 	switch s {
-	case "angular-zenit", "angular+zenit-ui", "zenit-angular":
-		return "angular-zenit"
 	case "angular", "ng":
 		return "angular"
 	case "react", "react-vite":
@@ -1608,12 +1570,6 @@ func applyStackToken(token, evidence string, acc *techAccumulator) {
 	case "angular":
 		acc.add(DetectedTech{ID: "angular", Name: "Angular", Category: "frontend", Confidence: "user_override", Evidence: evidence})
 		acc.add(DetectedTech{ID: "typescript", Name: "TypeScript", Category: "language", Confidence: "user_override", Evidence: evidence})
-	case "angular-zenit":
-		acc.add(DetectedTech{ID: "angular", Name: "Angular", Category: "frontend", Confidence: "user_override", Evidence: evidence})
-		acc.add(DetectedTech{ID: "zenit-ui", Name: "@zenit-hosting/zenit-ui", Category: "ui", Confidence: "user_override", Evidence: evidence})
-		acc.add(DetectedTech{ID: "typescript", Name: "TypeScript", Category: "language", Confidence: "user_override", Evidence: evidence})
-	case "zenit-ui":
-		acc.add(DetectedTech{ID: "zenit-ui", Name: "@zenit-hosting/zenit-ui", Category: "ui", Confidence: "user_override", Evidence: evidence})
 	case "react":
 		acc.add(DetectedTech{ID: "react", Name: "React", Category: "frontend", Confidence: "user_override", Evidence: evidence})
 		acc.add(DetectedTech{ID: "typescript", Name: "TypeScript", Category: "language", Confidence: "user_override", Evidence: evidence})
@@ -1714,7 +1670,6 @@ type hintRule struct {
 var (
 	angularVerHintRe = regexp.MustCompile(`(?i)\bangular\s+(\d+(?:\.\d+)?)\b`)
 	hintRules        = []hintRule{
-		{regexp.MustCompile(`(?i)(@zenit-hosting/zenit-ui|\bzenit[- ]?ui\b)`), []string{"zenit-ui"}, ""},
 		{regexp.MustCompile(`(?i)\bangular\b`), []string{"angular"}, "angular"},
 		{regexp.MustCompile(`(?i)\bnext(?:\.?js)?\b`), []string{"nextjs"}, "nextjs"},
 		{regexp.MustCompile(`(?i)\breact\b`), []string{"react"}, "react"},
@@ -1777,17 +1732,12 @@ func parseProjectHint(hint string, acc *techAccumulator) []string {
 			acc.byID["angular"] = t
 		}
 	}
-	if acc.has("angular") && acc.has("zenit-ui") && !seen["angular-zenit"] {
-		matchedStacks = append(matchedStacks, "angular-zenit")
-	}
 	return matchedStacks
 }
 
 func inferStackPresets(acc *techAccumulator) []string {
 	var out []string
-	if acc.has("angular") && acc.has("zenit-ui") {
-		out = append(out, "angular-zenit")
-	} else if acc.has("angular") {
+	if acc.has("angular") {
 		out = append(out, "angular")
 	}
 	if acc.has("nextjs") {
@@ -1910,9 +1860,6 @@ func buildPrimaryStack(acc *techAccumulator, isMultiRepo bool) string {
 	case acc.has("angular"):
 		t, _ := acc.get("angular")
 		frontendPart = formatWithMajor("Angular", t.Version)
-		if acc.has("zenit-ui") && !hasBackendTech(acc) {
-			frontendPart += " + @zenit-hosting/zenit-ui"
-		}
 	case acc.has("nextjs"):
 		t, _ := acc.get("nextjs")
 		frontendPart = formatWithMajor("Next.js", t.Version) + " Fullstack"
@@ -2091,7 +2038,7 @@ func cleanVersion(raw string) string {
 	if s == "" || s == "*" || strings.EqualFold(s, "latest") {
 		return ""
 	}
-	// Handle npm alias syntax like "npm:@zenit-hosting/zenit-ui@^0.2.4"
+	// Handle npm alias syntax like "npm:@scope/pkg@^0.2.4"
 	if strings.HasPrefix(s, "npm:") {
 		if idx := strings.LastIndex(s, "@"); idx > 4 {
 			s = s[idx+1:]

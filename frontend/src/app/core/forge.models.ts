@@ -205,3 +205,39 @@ export interface ForgeCloneResult {
   message: string;
 }
 
+export interface ForgeAIReviewFinding {
+  severity: 'critical' | 'warning' | 'info' | string;
+  category?: string;
+  file?: string;
+  line?: number;
+  message: string;
+  rule?: string;
+}
+
+export interface ForgeAIReviewResponse {
+  ok?: boolean;
+  prNumber?: number;
+  verdict?: 'PASS' | 'WARN' | 'CHANGES_REQUESTED' | 'FAIL' | string;
+  summary?: string;
+  criticalCount?: number;
+  warningCount?: number;
+  infoCount?: number;
+  findings?: ForgeAIReviewFinding[];
+  job?: { id: string; status?: string; provider?: string; model?: string };
+  jobId?: string;
+  review?: ForgePRReviewResult;
+  repo?: DetectedForgeRepo;
+}
+
+export interface ForgeAIFixResponse {
+  ok?: boolean;
+  prNumber?: number;
+  job?: { id: string; status?: string; provider?: string; model?: string };
+  jobId?: string;
+  run?: { id: string; status?: string };
+  runId?: string;
+  message?: string;
+  repo?: DetectedForgeRepo;
+}
+
+

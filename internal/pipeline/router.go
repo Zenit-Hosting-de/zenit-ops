@@ -194,7 +194,7 @@ func IsNeonModel(model string) bool {
 	return strings.Contains(strings.ToLower(strings.TrimSpace(model)), "neon")
 }
 
-// AntigravityPresetLayers returns a ready-to-use 4-layer Zenit-Hosting workspace configuration
+// AntigravityPresetLayers returns a ready-to-use 4-layer multi-repo workspace configuration
 // combining Antigravity Neon (for contract/architecture layers) with Hydrogen (for fast execution layers)
 // and automatic retry escalation targets.
 func AntigravityPresetLayers(backendPath, frontendPath, uiPath, daemonPath string) []config.LayerConfig {
@@ -258,34 +258,34 @@ func AntigravityPresetLayers(backendPath, frontendPath, uiPath, daemonPath strin
 	}
 }
 
-// SteuererHubPresetLayers returns a strict Hub-and-Spoke 5-layer Zenit-Hosting configuration:
-// - steuerer (read-only Hub Orchestrator) distributes tasks to backend, frontend, daemon (zenitd), and zenit-ui.
+// SteuererHubPresetLayers returns a strict Hub-and-Spoke 5-layer multi-repo configuration:
+// - steuerer (read-only Hub Orchestrator) distributes tasks to backend, frontend, daemon, and ui-lib.
 // - None of the 4 repositories communicate directly with each other (all cross-repo coordination routes through steuerer),
-//   with the sole explicit exception that frontend may directly request zenit-ui.
+//   with the sole explicit exception that frontend may directly request ui-lib.
 func SteuererHubPresetLayers(hubPath, backendPath, frontendPath, uiPath, daemonPath string) []config.LayerConfig {
 	return []config.LayerConfig{
 		{
 			ID:           "steuerer",
-			Name:         "Zenit Steuerer (Hub)",
+			Name:         "Hub Orchestrator (Steuerer)",
 			Role:         "orchestrator",
 			AgentProfile: "architect",
 			Access:       config.AccessReadOnly,
-			RolePrompt:   "Du bist der zentrale Zenit Steuerer (Hub-Orchestrator). Du arbeitest strikt READ-ONLY, analysierst Ticket, Multi-Projekt-Graph & API-Verbindungen über alle 4 Repos (backend, frontend, daemon/zenitd, zenit-ui) und verteilst fokussierte Teilaufträge. Die 4 Repos kommunizieren NIEMALS direkt untereinander (einzige Ausnahme: frontend ↔ zenit-ui) — jede andere Cross-Repo-Abstimmung läuft ausschließlich über dich.",
+			RolePrompt:   "Du bist der zentrale Hub-Orchestrator (Steuerer). Du arbeitest strikt READ-ONLY, analysierst Ticket, Multi-Projekt-Graph & API-Verbindungen über alle angebundenen Repos (backend, frontend, daemon, ui-lib) und verteilst fokussierte Teilaufträge. Die Spoke-Repos kommunizieren NIEMALS direkt untereinander (einzige Ausnahme: frontend ↔ ui-lib) — jede andere Cross-Repo-Abstimmung läuft ausschließlich über dich.",
 			Path:         strings.TrimSpace(hubPath),
 			Provider:     "antigravity",
 			Model:        ModelAntigravityNeon,
 			Effort:       "high",
 			RetryModel:   ModelAntigravityNeonXHigh,
 			UseWorktree:  false,
-			Triggers:     []string{"backend", "frontend", "daemon", "zenit-ui"},
-			CanRequest:   []string{"backend", "frontend", "daemon", "zenit-ui"},
+			Triggers:     []string{"backend", "frontend", "daemon", "ui-lib"},
+			CanRequest:   []string{"backend", "frontend", "daemon", "ui-lib"},
 			MaxHops:      6,
 		},
 		{
 			ID:          "backend",
-			Name:        "Zenit Backend",
+			Name:        "Backend",
 			Role:        "backend",
-			RolePrompt:  "Du bist der isolierte Backend-Agent für Zenit-Hosting. Arbeite ausschließlich im Backend-Repository, pflege CONTRACTS.md bei API-Änderungen und halte alle Tests grün. Kommuniziere NIEMALS direkt mit frontend, daemon oder zenit-ui — melde Cross-Repo-Bedarf ausschließlich per STATUS: NEEDS_UPSTREAM an TARGET_LAYER: steuerer.",
+			RolePrompt:  "Du bist der isolierte Backend-Agent. Arbeite ausschließlich im Backend-Repository, pflege CONTRACTS.md bei API-Änderungen und halte alle Tests grün. Kommuniziere NIEMALS direkt mit frontend, daemon oder ui-lib — melde Cross-Repo-Bedarf ausschließlich per STATUS: NEEDS_UPSTREAM an TARGET_LAYER: steuerer.",
 			Path:        strings.TrimSpace(backendPath),
 			Provider:    "antigravity",
 			Model:       ModelAntigravityNeon,
@@ -298,9 +298,9 @@ func SteuererHubPresetLayers(hubPath, backendPath, frontendPath, uiPath, daemonP
 		},
 		{
 			ID:          "frontend",
-			Name:        "Zenit Frontend",
+			Name:        "Frontend",
 			Role:        "frontend",
-			RolePrompt:  "Du bist der Angular-Frontend-Agent für Zenit-Hosting. Arbeite isoliert im Frontend-Repo mit @zenit-hosting/zenit-ui Tokens. Einzige erlaubte direkte Repo-Kommunikation ist zenit-ui (TARGET_LAYER: zenit-ui); für alle Backend- oder Daemon-Fragen melde dich ausschließlich beim Steuerer (TARGET_LAYER: steuerer).",
+			RolePrompt:  "Du bist der isolierte Frontend-Agent. Arbeite isoliert im Frontend-Repo mit den definierten Design-System-Komponenten und CSS-Tokens. Einzige erlaubte direkte Repo-Kommunikation ist ui-lib (TARGET_LAYER: ui-lib); für alle Backend- oder Daemon-Fragen melde dich ausschließlich beim Steuerer (TARGET_LAYER: steuerer).",
 			Path:        strings.TrimSpace(frontendPath),
 			Provider:    "antigravity",
 			Model:       ModelAntigravityHydrogen,
@@ -308,14 +308,14 @@ func SteuererHubPresetLayers(hubPath, backendPath, frontendPath, uiPath, daemonP
 			RetryModel:  ModelAntigravityNeon,
 			UseWorktree: true,
 			Triggers:    []string{},
-			CanRequest:  []string{"zenit-ui", "steuerer"},
+			CanRequest:  []string{"ui-lib", "steuerer"},
 			MaxHops:     6,
 		},
 		{
 			ID:          "daemon",
-			Name:        "Zenit Daemon (zenitd)",
+			Name:        "Service / Daemon",
 			Role:        "daemon",
-			RolePrompt:  "Du bist der isolierte Node-Daemon-Agent (zenitd) für Zenit-Hosting. Arbeite ausschließlich im Daemon-Repo und halte Host-/Container-Protokolle & Tests sauber. Kommuniziere NIEMALS direkt mit backend, frontend oder zenit-ui — melde Rückfragen oder API-Änderungsbedarf ausschließlich an TARGET_LAYER: steuerer.",
+			RolePrompt:  "Du bist der isolierte Service-/Daemon-Agent. Arbeite ausschließlich im Daemon-Repo und halte Host-/Service-Protokolle & Tests sauber. Kommuniziere NIEMALS direkt mit backend, frontend oder ui-lib — melde Rückfragen oder API-Änderungsbedarf ausschließlich an TARGET_LAYER: steuerer.",
 			Path:        strings.TrimSpace(daemonPath),
 			Provider:    "antigravity",
 			Model:       ModelAntigravityHydrogen,
@@ -327,10 +327,10 @@ func SteuererHubPresetLayers(hubPath, backendPath, frontendPath, uiPath, daemonP
 			MaxHops:     6,
 		},
 		{
-			ID:              "zenit-ui",
-			Name:            "zenit-ui",
+			ID:              "ui-lib",
+			Name:            "UI Library",
 			Role:            "ui-lib",
-			RolePrompt:      "Du bist der Maintainer von zenit-ui. Implementiere angeforderte Komponenten/Props strikt Design-System-konform (nur Tokens, keine Hex-Farben, Gradients oder CSS-Overrides) und baue die Library grün. Kommuniziere nicht direkt mit backend oder daemon — nutze bei Rückfragen TARGET_LAYER: steuerer.",
+			RolePrompt:      "Du bist der Maintainer der UI Library (ui-lib). Implementiere angeforderte Komponenten/Props strikt Design-System-konform (nur CSS-Tokens, keine festen Hex-Farben oder !important) und baue die Library grün. Kommuniziere nicht direkt mit backend oder daemon — nutze bei Rückfragen TARGET_LAYER: steuerer.",
 			Path:            strings.TrimSpace(uiPath),
 			Provider:        "antigravity",
 			Model:           ModelAntigravityNeon,

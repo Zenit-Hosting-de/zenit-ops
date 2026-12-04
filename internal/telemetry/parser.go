@@ -53,18 +53,21 @@ type UsageMeta struct {
 
 // ProviderAggregate summarizes usage for a provider over a time window.
 type ProviderAggregate struct {
-	Provider       string  `json:"provider"`
-	DailyTokens    int64   `json:"dailyTokens"`
-	DailyInput     int64   `json:"dailyInput"`
-	DailyOutput    int64   `json:"dailyOutput"`
-	DailyCache     int64   `json:"dailyCache"`
-	DailyCostUSD   float64 `json:"dailyCostUsd"`
-	WeeklyTokens   int64   `json:"weeklyTokens"`
-	WeeklyCostUSD  float64 `json:"weeklyCostUsd"`
-	TotalTokens    int64   `json:"totalTokens"`
-	TotalCostUSD   float64 `json:"totalCostUsd"`
-	EstimatedCount int     `json:"estimatedCount"`
-	ExactCount     int     `json:"exactCount"`
+	Provider        string  `json:"provider"`
+	DailyTokens     int64   `json:"dailyTokens"`
+	DailyInput      int64   `json:"dailyInput"`
+	DailyOutput     int64   `json:"dailyOutput"`
+	DailyCache      int64   `json:"dailyCache"`
+	DailyCacheRead  int64   `json:"dailyCacheRead,omitempty"`
+	DailyCostUSD    float64 `json:"dailyCostUsd"`
+	WeeklyTokens    int64   `json:"weeklyTokens"`
+	WeeklyCache     int64   `json:"weeklyCache,omitempty"`
+	WeeklyCacheRead int64   `json:"weeklyCacheRead,omitempty"`
+	WeeklyCostUSD   float64 `json:"weeklyCostUsd"`
+	TotalTokens     int64   `json:"totalTokens"`
+	TotalCostUSD    float64 `json:"totalCostUsd"`
+	EstimatedCount  int     `json:"estimatedCount"`
+	ExactCount      int     `json:"exactCount"`
 }
 
 // UsageSummary is returned to the UI for top-bar & telemetry dashboard.
@@ -759,6 +762,8 @@ func (t *Tracker) Aggregate(now time.Time) (int64, float64, int64, float64, map[
 		if dayTS, err := time.Parse("2006-01-02", ru.Day); err == nil {
 			if !dayTS.Before(startOfWeek) {
 				agg.WeeklyTokens += ru.TotalTokens
+				agg.WeeklyCache += ru.CacheTokens
+				agg.WeeklyCacheRead += ru.CacheTokens
 				agg.WeeklyCostUSD += ru.CostUSD
 				weekTok += ru.TotalTokens
 				weekCost += ru.CostUSD
@@ -768,6 +773,7 @@ func (t *Tracker) Aggregate(now time.Time) (int64, float64, int64, float64, map[
 				agg.DailyInput += ru.InputTokens
 				agg.DailyOutput += ru.OutputTokens
 				agg.DailyCache += ru.CacheTokens
+				agg.DailyCacheRead += ru.CacheTokens
 				agg.DailyCostUSD += ru.CostUSD
 				todayTok += ru.TotalTokens
 				todayCost += ru.CostUSD
@@ -779,7 +785,8 @@ func (t *Tracker) Aggregate(now time.Time) (int64, float64, int64, float64, map[
 	for _, r := range t.records {
 		agg := byProv[r.Provider]
 		agg.Provider = r.Provider
-		agg.TotalTokens += r.TotalTokens
+		tok := effectiveTotalTokens(r)
+		agg.TotalTokens += tok
 		agg.TotalCostUSD += r.CostUSD
 		if r.Estimated {
 			agg.EstimatedCount++
@@ -789,18 +796,21 @@ func (t *Tracker) Aggregate(now time.Time) (int64, float64, int64, float64, map[
 
 		ts := r.Timestamp.UTC()
 		if !ts.Before(startOfWeek) {
-			agg.WeeklyTokens += r.TotalTokens
+			agg.WeeklyTokens += tok
+			agg.WeeklyCache += r.CacheReadTokens + r.CacheWriteTokens
+			agg.WeeklyCacheRead += r.CacheReadTokens
 			agg.WeeklyCostUSD += r.CostUSD
-			weekTok += r.TotalTokens
+			weekTok += tok
 			weekCost += r.CostUSD
 		}
 		if !ts.Before(startOfDay) {
-			agg.DailyTokens += r.TotalTokens
+			agg.DailyTokens += tok
 			agg.DailyInput += r.InputTokens
 			agg.DailyOutput += r.OutputTokens
 			agg.DailyCache += r.CacheReadTokens + r.CacheWriteTokens
+			agg.DailyCacheRead += r.CacheReadTokens
 			agg.DailyCostUSD += r.CostUSD
-			todayTok += r.TotalTokens
+			todayTok += tok
 			todayCost += r.CostUSD
 		}
 		byProv[r.Provider] = agg

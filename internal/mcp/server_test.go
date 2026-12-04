@@ -25,8 +25,8 @@ import (
 
 func TestCatalogAndBuildInfo(t *testing.T) {
 	catalog := Catalog()
-	if len(catalog) != 77 {
-		t.Fatalf("expected 77 tools in catalog, got %d", len(catalog))
+	if len(catalog) != 93 {
+		t.Fatalf("expected 93 tools in catalog, got %d", len(catalog))
 	}
 
 	expectedTools := map[string]string{
@@ -89,6 +89,11 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 		"zenit_subagent_cancel":        "Orchestrierung",
 		"zenit_pipeline_start":         "Orchestrierung",
 		"zenit_pipeline_status":        "Orchestrierung",
+		"zenit_pipeline_approve":       "Orchestrierung",
+		"zenit_pipeline_respond":       "Orchestrierung",
+		"zenit_pipeline_retry":         "Orchestrierung",
+		"zenit_pipeline_create_prs":    "Orchestrierung",
+		"zenit_pipeline_artifacts":     "Orchestrierung",
 		"zenit_subagents_manage":       "Orchestrierung",
 		"zenit_forge_instances":        "GitHub & GitLab",
 		"zenit_forge_issues":           "GitHub & GitLab",
@@ -99,6 +104,7 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 		"zenit_forge_git_sync":         "GitHub & GitLab",
 		"zenit_forge_changelog":        "GitHub & GitLab",
 		"zenit_forge_release_publish":  "GitHub & GitLab",
+		"zenit_release_plan":           "GitHub & GitLab",
 		"zenit_git_clone":              "Git-Client",
 		"zenit_git_changes":            "Git-Client",
 		"zenit_git_history":            "Git-Client",
@@ -107,6 +113,16 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 		"zenit_diff_review":            "Qualität & Review",
 		"zenit_code_search":            "Code-Suche",
 		"zenit_global_search":          "Code-Suche",
+		"zenit_goal_create":            "Autopilot",
+		"zenit_goal_status":            "Autopilot",
+		"zenit_autopilot_control":      "Autopilot",
+		"zenit_env_list":               "Environments",
+		"zenit_env_knowledge":          "Environments",
+		"zenit_env_db_query":           "Environments",
+		"zenit_env_context":            "Environments",
+		"zenit_k8s_nodes":              "Kubernetes",
+		"zenit_k8s_exec":               "Kubernetes",
+		"zenit_k8s_create_namespace":   "Kubernetes",
 	}
 	seen := make(map[string]bool, len(catalog))
 	for _, item := range catalog {
@@ -143,8 +159,8 @@ func TestCatalogAndBuildInfo(t *testing.T) {
 	if len(info.Args) != 3 || info.Args[0] != "mcp" || info.Args[1] != "--workspace" || info.Args[2] != "/srv/projects/my app" {
 		t.Fatalf("unexpected args: %#v", info.Args)
 	}
-	if len(info.Tools) != 77 {
-		t.Fatalf("expected 77 tools in Info, got %d", len(info.Tools))
+	if len(info.Tools) != 93 {
+		t.Fatalf("expected 93 tools in Info, got %d", len(info.Tools))
 	}
 
 	requiredKeys := []string{"antigravity", "claude-code", "codex", "gemini-cli", "cursor"}
@@ -448,8 +464,8 @@ func TestServeStdioEndToEnd(t *testing.T) {
 	listResp := readResp()
 	listRes := listResp["result"].(map[string]any)
 	toolsSlice := listRes["tools"].([]any)
-	if len(toolsSlice) != 77 {
-		t.Fatalf("expected 77 tools from tools/list, got %d", len(toolsSlice))
+	if len(toolsSlice) != 93 {
+		t.Fatalf("expected 93 tools from tools/list, got %d", len(toolsSlice))
 	}
 	listedNames := make(map[string]bool, len(toolsSlice))
 	for _, rawTool := range toolsSlice {
@@ -1223,7 +1239,7 @@ func TestServeStdioEnvToolsEndToEnd(t *testing.T) {
   "name": "zenit-web",
   "dependencies": {
     "@angular/core": "^22.0.0",
-    "@zenit-hosting/zenit-ui": "^1.2.0"
+    "@acme/ui-kit": "^1.2.0"
   },
   "devDependencies": {
     "typescript": "^5.8.0"
@@ -1420,7 +1436,7 @@ func TestCallLocalTool_DevStackWorktreeAndEnvCheck(t *testing.T) {
 	// Initialize Git repo for worktree tools
 	runTestGit(t, repoDir, "init")
 	runTestGit(t, repoDir, "config", "user.name", "Zenit Test")
-	runTestGit(t, repoDir, "config", "user.email", "test@zenit-hosting.de")
+	runTestGit(t, repoDir, "config", "user.email", "test@example.com")
 	runTestGit(t, repoDir, "add", "go.mod", "cmd/app/main.go", "internal/auth/service.go", "internal/db/store.go", ".gitignore", ".env.example")
 	runTestGit(t, repoDir, "commit", "-m", "feat: initial commit")
 
@@ -1570,8 +1586,8 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 	if native.ProtocolVersion != protocolVersion {
 		t.Fatalf("expected protocolVersion %q, got %q", protocolVersion, native.ProtocolVersion)
 	}
-	if native.ToolCount != 77 || len(native.Tools) != 77 {
-		t.Fatalf("expected 77 tools from live JSON-RPC handshake, got toolCount=%d len=%d", native.ToolCount, len(native.Tools))
+	if native.ToolCount != 93 || len(native.Tools) != 93 {
+		t.Fatalf("expected 93 tools from live JSON-RPC handshake, got toolCount=%d len=%d", native.ToolCount, len(native.Tools))
 	}
 
 	// 2. Write .agent/mcp.json with zenit-ops + a broken server + an HTTP server, and test filterIDs
@@ -1606,8 +1622,8 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 	for _, r := range allRes {
 		byID[r.ID] = r
 	}
-	if !byID["zenit-ops"].OK || byID["zenit-ops"].ToolCount != 77 {
-		t.Fatalf("expected zenit-ops OK with 77 tools, got %+v", byID["zenit-ops"])
+	if !byID["zenit-ops"].OK || byID["zenit-ops"].ToolCount != 93 {
+		t.Fatalf("expected zenit-ops OK with 93 tools, got %+v", byID["zenit-ops"])
 	}
 	if byID["missing-bin"].OK || byID["missing-bin"].Error == "" || byID["missing-bin"].Tools == nil {
 		t.Fatalf("expected missing-bin failure with non-nil Tools slice, got %+v", byID["missing-bin"])

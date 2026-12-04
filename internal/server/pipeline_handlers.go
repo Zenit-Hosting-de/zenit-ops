@@ -270,6 +270,30 @@ func (s *Server) handleSkipPipelineHook(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusAccepted, map[string]any{"run": run})
 }
 
+func (s *Server) handleResumePipeline(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	runID := r.PathValue("runId")
+	ws, ok := s.deps.Store.GetWorkspace(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	if s.deps.Pipeline == nil {
+		writeErr(w, http.StatusServiceUnavailable, "pipeline engine not configured")
+		return
+	}
+	run, err := s.deps.Pipeline.ResumeRun(ws, runID)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "not found") {
+			writeErr(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, run)
+}
+
 func (s *Server) handleClonePipeline(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	runID := r.PathValue("runId")

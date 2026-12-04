@@ -758,3 +758,147 @@ func TestScanWorkspaceWithOptions_StagedAndRangeScopes(t *testing.T) {
 	}
 }
 
+func TestAnalyzeDiff_HardenedGenericSecretDetection(t *testing.T) {
+	t.Run("normal DI lookups, method calls, type names and variable references are never flagged", func(t *testing.T) {
+		diff := `diff --git a/src/Program.cs b/src/Program.cs
+--- a/src/Program.cs
++++ b/src/Program.cs
+@@ -1,2 +1,10 @@
+ using Microsoft.Extensions.DependencyInjection;
++var tokens = scope.ServiceProvider.GetRequiredService<IBrowserTransferTokenService>();
++var tokenSvc = scope.ServiceProvider.GetService<IBrowserTransferTokenService>();
++var rawSvc = scope.ServiceProvider.GetService(typeof(IBrowserTransferTokenService));
++var authToken = new BrowserTransferTokenService();
++var accessToken = await tokenSvc.IssueBrowserTransferTokenAsync(ct);
++var clientSecret = options.Value.BrowserTransferSecret;
++var tokenKey = config["Secret:BrowserTransferToken"];
++var tokenService = "IBrowserTransferTokenService";
+diff --git a/frontend/src/auth.ts b/frontend/src/auth.ts
+--- a/frontend/src/auth.ts
++++ b/frontend/src/auth.ts
+@@ -1,1 +1,4 @@
+ export interface AuthCtx {
++  token: IBrowserTransferTokenService;
++  accessToken: BrowserTransferTokenPayload;
+ }
++const bearerToken = existingBrowserTransferToken;
+diff --git a/internal/auth/handler.go b/internal/auth/handler.go
+--- a/internal/auth/handler.go
++++ b/internal/auth/handler.go
+@@ -1,1 +1,2 @@
+ package auth
++authToken := req.AuthorizationToken
+diff --git a/config.yaml b/config.yaml
+--- a/config.yaml
++++ b/config.yaml
+@@ -1,1 +1,3 @@
+ auth:
++  token_service: IBrowserTransferTokenService
++  tokens: scope.ServiceProvider.GetRequiredService<IBrowserTransferTokenService>()
+`
+		findings, _, _, _, _ := AnalyzeDiff("app", diff)
+		if len(findings) != 0 {
+			t.Fatalf("expected 0 findings for DI lookups, calls, type names, and var refs, got %d:\n%+v", len(findings), findings)
+		}
+	})
+
+	t.Run("test fixtures in test files are ignored, but real key formats in test files are still blocked", func(t *testing.T) {
+		rawOpenAI := "sk-proj-" + "AbCdEfGhIjKlMnOpQrStUvWxYz123456"
+		rawGH := "ghp_" + "AbCdEfGhIjKlMnOpQrStUvWxYz123456"
+		rawAWS := "AKIA" + "9876543210ABCDEF"
+		rawPEM := "-----BEGIN RSA PRIVATE KEY-----"
+
+		diff := fmt.Sprintf(`diff --git a/tests/BrowserTransferTokenTests.cs b/tests/BrowserTransferTokenTests.cs
+--- a/tests/BrowserTransferTokenTests.cs
++++ b/tests/BrowserTransferTokenTests.cs
+@@ -1,1 +1,4 @@
+ public class BrowserTransferTokenTests {
++  var tokens = scope.ServiceProvider.GetRequiredService<IBrowserTransferTokenService>();
++  var token = "browser_transfer_fixture_9f8e7d6c5b4a";
++  var leaked = "%s";
+ }
+diff --git a/internal/auth/client_test.go b/internal/auth/client_test.go
+--- a/internal/auth/client_test.go
++++ b/internal/auth/client_test.go
+@@ -1,1 +1,4 @@
+ package auth
++api_key := "local_fixture_key_9f8e7d6c5b4a"
++gh := "%s"
++pem := "%s"
+diff --git a/frontend/src/auth.spec.ts b/frontend/src/auth.spec.ts
+--- a/frontend/src/auth.spec.ts
++++ b/frontend/src/auth.spec.ts
+@@ -1,1 +1,3 @@
+ describe("auth", () => {
++  const password = "FixturePassword_9f8e7d6c5b4a";
++  const awsKey = "%s";
+ });
+`, rawOpenAI, rawGH, rawPEM, rawAWS)
+
+		findings, _, _, _, _ := AnalyzeDiff("app", diff)
+		if len(findings) != 4 {
+			t.Fatalf("expected exactly 4 high-confidence secret findings in test files (fixtures ignored), got %d:\n%+v", len(findings), findings)
+		}
+		for i, f := range findings {
+			if f.Severity != "critical" || f.Category != "secret" {
+				t.Errorf("finding[%d] = (%s/%s), want (critical/secret)", i, f.Severity, f.Category)
+			}
+			for _, raw := range []string{rawOpenAI, rawGH, rawAWS} {
+				if strings.Contains(f.Snippet, raw) {
+					t.Errorf("finding[%d] leaked raw secret %q in snippet: %q", i, raw, f.Snippet)
+				}
+			}
+		}
+	})
+
+	t.Run("real hardcoded secrets in production files are still blocked", func(t *testing.T) {
+		rawCS := "ProdLiveKey_9f8e7d6c5b4a3210"
+		rawTS := "s3cr3t_Pr0d_9f8e7d6c5b4a"
+		rawGo := "SuperSecretProdPass_98765!"
+		rawYAML := "YamlProdKey_9f8e7d6c5b4a3210"
+
+		diff := fmt.Sprintf(`diff --git a/src/AuthController.cs b/src/AuthController.cs
+--- a/src/AuthController.cs
++++ b/src/AuthController.cs
+@@ -1,1 +1,2 @@
+ public class AuthController {
++  var apiKey = "%s";
+ }
+diff --git a/frontend/src/client.ts b/frontend/src/client.ts
+--- a/frontend/src/client.ts
++++ b/frontend/src/client.ts
+@@ -1,1 +1,2 @@
+ export function init() {
++  const clientSecret = '%s';
+ }
+diff --git a/internal/auth/db.go b/internal/auth/db.go
+--- a/internal/auth/db.go
++++ b/internal/auth/db.go
+@@ -1,1 +1,2 @@
+ package auth
++password := "%s"
+diff --git a/deploy/config.yaml b/deploy/config.yaml
+--- a/deploy/config.yaml
++++ b/deploy/config.yaml
+@@ -1,1 +1,2 @@
+ service:
++  api_key: %s
+`, rawCS, rawTS, rawGo, rawYAML)
+
+		findings, _, _, _, _ := AnalyzeDiff("app", diff)
+		if len(findings) != 4 {
+			t.Fatalf("expected 4 critical secret findings for hardcoded secrets, got %d:\n%+v", len(findings), findings)
+		}
+		for i, f := range findings {
+			if f.Severity != "critical" || f.Category != "secret" {
+				t.Errorf("finding[%d] = (%s/%s), want (critical/secret)", i, f.Severity, f.Category)
+			}
+			for _, raw := range []string{rawCS, rawTS, rawGo, rawYAML} {
+				if strings.Contains(f.Snippet, raw) {
+					t.Errorf("finding[%d] leaked raw secret %q in snippet: %q", i, raw, f.Snippet)
+				}
+			}
+		}
+	})
+}
+

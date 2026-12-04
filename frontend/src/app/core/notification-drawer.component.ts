@@ -296,6 +296,7 @@ const FILTER_TABS: readonly FilterTab[] = [
               <button
                 zBtn="ghost"
                 size="sm"
+                [iconOnly]="true"
                 type="button"
                 aria-label="Benachrichtigungen schließen"
                 (click)="close()"
@@ -307,14 +308,18 @@ const FILTER_TABS: readonly FilterTab[] = [
 
           <div class="nd-toolbar">
             <div class="nd-filters" role="tablist" aria-label="Benachrichtigungen filtern">
-              @for (tab of filterTabs; track tab.id) {
+              @for (tab of filterTabs; track tab.id; let idx = $index) {
                 <button
                   type="button"
                   role="tab"
+                  [id]="'nd-tab-' + tab.id"
+                  aria-controls="nd-notification-panel"
                   class="nd-filter-btn caption"
                   [class.nd-filter-btn--active]="activeFilter() === tab.id"
                   [attr.aria-selected]="activeFilter() === tab.id"
+                  [tabindex]="activeFilter() === tab.id ? 0 : -1"
                   (click)="activeFilter.set(tab.id)"
+                  (keydown)="onFilterTabKeydown($event, idx)"
                 >
                   <span>{{ tab.label }}</span>
                   @if (filterCount(tab.id) > 0) {
@@ -351,7 +356,12 @@ const FILTER_TABS: readonly FilterTab[] = [
             </div>
           </div>
 
-          <div class="nd-list" role="list" aria-label="Eingehende Meldungen">
+          <div
+            id="nd-notification-panel"
+            class="nd-list"
+            role="tabpanel"
+            [attr.aria-labelledby]="'nd-tab-' + activeFilter()"
+          >
             @if (filteredItems().length === 0) {
               <div class="nd-empty">
                 <z-icon name="notifications_none" size="md" />
@@ -368,10 +378,10 @@ const FILTER_TABS: readonly FilterTab[] = [
               </div>
             } @else {
               @for (item of filteredItems(); track item.id) {
-                <div
-                  role="listitem"
+                <article
                   tabindex="0"
                   class="nd-item"
+                  [attr.aria-label]="(item.read ? '' : 'Ungelesen: ') + item.title"
                   [class.nd-item--unread]="!item.read"
                   [class.nd-item--success]="item.severity === 'success'"
                   [class.nd-item--warning]="item.severity === 'warning'"
@@ -384,7 +394,7 @@ const FILTER_TABS: readonly FilterTab[] = [
                   <div class="nd-item__top">
                     <div class="nd-item__title-wrap">
                       @if (!item.read) {
-                        <span class="nd-item__unread-dot" aria-label="Ungelesen"></span>
+                        <span class="nd-item__unread-dot" aria-hidden="true"></span>
                       }
                       <z-icon [name]="categoryIcon(item.category)" size="sm" />
                       <span class="body-sm nd-item__title">{{ item.title }}</span>
@@ -414,7 +424,7 @@ const FILTER_TABS: readonly FilterTab[] = [
                     </div>
                     <span class="caption mono-sm z-subtle">{{ formatTime(item.timestamp) }}</span>
                   </div>
-                </div>
+                </article>
               }
             }
           </div>
@@ -505,6 +515,30 @@ export class NotificationDrawerComponent {
       event.preventDefault();
       this.close();
     }
+  }
+
+  onFilterTabKeydown(event: KeyboardEvent, index: number): void {
+    const total = this.filterTabs.length;
+    if (total === 0) return;
+    let nextIdx = index;
+    if (event.key === 'ArrowRight') {
+      nextIdx = (index + 1) % total;
+    } else if (event.key === 'ArrowLeft') {
+      nextIdx = (index - 1 + total) % total;
+    } else if (event.key === 'Home') {
+      nextIdx = 0;
+    } else if (event.key === 'End') {
+      nextIdx = total - 1;
+    } else {
+      return;
+    }
+    event.preventDefault();
+    const nextTab = this.filterTabs[nextIdx];
+    this.activeFilter.set(nextTab.id);
+    queueMicrotask(() => {
+      const el = document.getElementById(`nd-tab-${nextTab.id}`);
+      el?.focus();
+    });
   }
 
   openNotification(item: AppNotification): void {

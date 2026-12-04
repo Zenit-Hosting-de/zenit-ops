@@ -23,7 +23,7 @@ func createAngularGoFixture(t *testing.T) string {
   },
   "dependencies": {
     "@angular/core": "^22.0.0",
-    "@zenit-hosting/zenit-ui": "^1.4.0"
+    "@acme/ui-kit": "^1.4.0"
   },
   "devDependencies": {
     "typescript": "^5.8.0"

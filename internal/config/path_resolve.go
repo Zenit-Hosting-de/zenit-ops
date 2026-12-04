@@ -15,10 +15,10 @@ import (
 //  2. If the exact directory does not exist, search immediate subdirectories of
 //     candidate parent directories (parent of exactPath, wsBasePath, parent of wsBasePath)
 //     for an unambiguous existing match using:
-//     - Case-insensitive exact basename match (e.g. Zenit-Frontend <-> zenit-frontend)
-//     - Separator-insensitive alphanumeric match (e.g. zenitdaemon <-> zenit-daemon)
-//     - Stripped-prefix / role-alias match (e.g. ../zenit-frontend -> frontend, web, panel;
-//     ../zenit-daemon -> daemon, zenitdaemon), preferring repos whose tech stack matches the role.
+//     - Case-insensitive exact basename match (e.g. App-Frontend <-> app-frontend)
+//     - Separator-insensitive alphanumeric match (e.g. nodedaemon <-> node-daemon)
+//     - Stripped-prefix / role-alias match (e.g. ../app-frontend -> frontend, web, panel;
+//     ../node-daemon -> daemon, agent), preferring repos whose tech stack matches the role.
 //
 // Protected paths and hidden directories are never returned. If no unambiguous existing
 // directory is found, the cleaned exact path is returned unchanged so callers report
@@ -147,7 +147,7 @@ func findMatchingSubdir(parentDir, wantBase, role, wsBase string) string {
 		return ""
 	}
 
-	// Tier 1: Exact case-insensitive match (e.g. Zenit-Frontend <-> zenit-frontend)
+	// Tier 1: Exact case-insensitive match (e.g. App-Frontend <-> app-frontend)
 	var tier1 []cand
 	for _, c := range subdirs {
 		if strings.EqualFold(c.name, wantBase) {
@@ -158,7 +158,7 @@ func findMatchingSubdir(parentDir, wantBase, role, wsBase string) string {
 		return tier1[0].path
 	}
 
-	// Tier 2: Separator-insensitive alphanumeric match (e.g. zenitdaemon <-> zenit-daemon)
+	// Tier 2: Separator-insensitive alphanumeric match (e.g. nodedaemon <-> node-daemon)
 	if wantNorm != "" {
 		var tier2 []cand
 		for _, c := range subdirs {
@@ -181,7 +181,7 @@ func findMatchingSubdir(parentDir, wantBase, role, wsBase string) string {
 		return ""
 	}
 
-	// Tier 3a: Exact match on stripped suffix (e.g. ../zenit-frontend -> frontend, ../zenit-daemon -> daemon)
+	// Tier 3a: Exact match on stripped suffix (e.g. ../app-frontend -> frontend, ../node-daemon -> daemon)
 	if suffix != "" {
 		var exactSuffix []cand
 		for _, c := range subdirs {
@@ -243,7 +243,7 @@ func extractTrailingRoleToken(wantBase string) string {
 	if inferRoleFromToken(last) != "" {
 		return last
 	}
-	// Handle compound names without separator such as zenitdaemon or zenitfrontend
+	// Handle compound names without separator such as nodedaemon or appfrontend
 	norm := normalizeRepoToken(lower)
 	for _, known := range []string{"frontend", "backend", "daemon", "worker", "uilib", "ui"} {
 		if strings.HasSuffix(norm, known) {
@@ -257,7 +257,7 @@ func inferRoleFromToken(tok string) string {
 	switch tok {
 	case "frontend", "front", "web", "panel", "client":
 		return "frontend"
-	case "daemon", "agent", "wings":
+	case "daemon", "agent", "node":
 		return "daemon"
 	case "backend", "back", "api", "server":
 		return "backend"
@@ -279,9 +279,9 @@ func roleAliasKeywords(role, suffix string) []string {
 	case "frontend", "qa-browser":
 		list = append(list, "frontend", "front", "web", "panel", "client", "app")
 	case "daemon":
-		list = append(list, "daemon", "wings", "nodeagent")
+		list = append(list, "daemon", "agent", "node", "nodeagent")
 	case "ui-lib":
-		list = append(list, "zenitui", "uilib", "designsystem", "components", "ui")
+		list = append(list, "uilib", "designsystem", "components", "ui")
 	case "backend":
 		list = append(list, "backend", "api", "server")
 	case "worker":
