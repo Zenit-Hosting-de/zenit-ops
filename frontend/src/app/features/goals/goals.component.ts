@@ -736,7 +736,7 @@ const GOAL_STATUS_FILTER_CHIPS: readonly GoalStatusFilterChip[] = [
             <div class="ap-toggle-card">
               <div class="ap-toggle-card__text">
                 <span class="body-sm"><strong>Verifier-Gate</strong></span>
-                <span class="caption z-muted">Read-Only Qualitätsprüfung vor Abschluss</span>
+                <span class="caption z-muted">Automatische Qualitätsprüfung vor Abschluss</span>
               </div>
               <z-toggle
                 [checked]="autopilot().enableVerifier"

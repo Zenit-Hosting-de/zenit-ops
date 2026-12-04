@@ -1236,9 +1236,39 @@ func snapshotGitDirtyFiles(dir string) map[string]string {
 	return out
 }
 
+func isEphemeralReadOnlyPath(raw string) bool {
+	p := strings.ToLower(filepath.ToSlash(strings.TrimSpace(raw)))
+	p = strings.TrimPrefix(p, "./")
+	if p == "" {
+		return true
+	}
+	base := filepath.Base(p)
+	switch base {
+	case "handoff.md", "contracts.md", ".ds_store", "thumbs.db":
+		return true
+	}
+	for _, ext := range []string{".log", ".tmp", ".jsonl", ".pid", ".bak"} {
+		if strings.HasSuffix(base, ext) {
+			return true
+		}
+	}
+	for _, prefix := range []string{
+		".zenit-graph/", ".agent/", ".claude/", ".cursor/", ".angular/", ".cache/",
+		"state/", "logs/", "bin/", "obj/", "dist/", "coverage/", "testresults/", "node_modules/",
+	} {
+		if strings.HasPrefix(p, prefix) || strings.Contains(p, "/"+prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func diffDirtySnapshots(before, after map[string]string) []string {
 	var changed []string
 	for p, st := range after {
+		if isEphemeralReadOnlyPath(p) {
+			continue
+		}
 		if prev, ok := before[p]; !ok || prev != st {
 			changed = append(changed, p)
 		}

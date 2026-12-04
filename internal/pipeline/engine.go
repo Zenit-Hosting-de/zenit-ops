@@ -2840,12 +2840,22 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 		return
 	}
 
-	// Enforce Read-Only verification if this layer is read-only
+	// Self-healing Read-Only protection: ignore ephemeral/build/harness artifacts and
+	// automatically revert any unexpected source writes instead of aborting the pipeline.
 	if isReadOnly && readOnlyBefore != nil {
 		after := snapshotPipelineDirtyFiles(execDir)
 		if violations := diffPipelineDirtySnapshots(readOnlyBefore, after); len(violations) > 0 {
-			e.failLayer(rt, layerID, StateFailed, RunFailed, fmt.Sprintf("Read-Only-Verletzung auf Ebene %s: unerlaubte Änderungen (%s)", layerCfg.Name, strings.Join(violations, ", ")))
-			return
+			reverted := revertReadOnlyViolations(execDir, violations, readOnlyBefore, after)
+			if len(reverted) > 0 {
+				e.mu.Lock()
+				rt.run.History = append(rt.run.History, TransitionRecord{
+					Timestamp: time.Now().UTC(),
+					LayerID:   layerID,
+					State:     StateRunning,
+					Message:   fmt.Sprintf("Read-Only-Schutz: %d unerwartete Dateiänderung(en) auf Ebene %s automatisch zurückgesetzt (%s)", len(reverted), layerCfg.Name, strings.Join(reverted, ", ")),
+				})
+				e.mu.Unlock()
+			}
 		}
 	}
 
@@ -5158,15 +5168,77 @@ func snapshotPipelineDirtyFiles(dir string) map[string]string {
 	return out
 }
 
+func isEphemeralReadOnlyPath(raw string) bool {
+	p := strings.ToLower(filepath.ToSlash(strings.TrimSpace(raw)))
+	p = strings.TrimPrefix(p, "./")
+	if p == "" {
+		return true
+	}
+	base := filepath.Base(p)
+	switch base {
+	case "handoff.md", "contracts.md", ".ds_store", "thumbs.db":
+		return true
+	}
+	for _, ext := range []string{".log", ".tmp", ".jsonl", ".pid", ".bak"} {
+		if strings.HasSuffix(base, ext) {
+			return true
+		}
+	}
+	for _, prefix := range []string{
+		".zenit-graph/", ".agent/", ".claude/", ".cursor/", ".angular/", ".cache/",
+		"state/", "logs/", "bin/", "obj/", "dist/", "coverage/", "testresults/", "node_modules/",
+	} {
+		if strings.HasPrefix(p, prefix) || strings.Contains(p, "/"+prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func diffPipelineDirtySnapshots(before, after map[string]string) []string {
 	var changed []string
 	for p, st := range after {
+		if isEphemeralReadOnlyPath(p) {
+			continue
+		}
 		if prev, ok := before[p]; !ok || prev != st {
 			changed = append(changed, p)
 		}
 	}
 	sort.Strings(changed)
 	return changed
+}
+
+// revertReadOnlyViolations cleanly reverts unexpected file modifications created during
+// a read-only phase so the repo stays clean without failing the pipeline run.
+func revertReadOnlyViolations(execDir string, violations []string, before, after map[string]string) []string {
+	if execDir == "" || len(violations) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var reverted []string
+	for _, rel := range violations {
+		rel = strings.TrimSpace(rel)
+		if rel == "" || strings.Contains(rel, "..") {
+			continue
+		}
+		st := strings.TrimSpace(after[rel])
+		_, existedBefore := before[rel]
+		if !existedBefore && (st == "??" || strings.Contains(st, "?")) {
+			abs := filepath.Join(execDir, filepath.FromSlash(rel))
+			if err := os.RemoveAll(abs); err == nil {
+				reverted = append(reverted, rel)
+			}
+			continue
+		}
+		cmd := exec.CommandContext(ctx, "git", "checkout", "--", rel)
+		cmd.Dir = execDir
+		if err := cmd.Run(); err == nil {
+			reverted = append(reverted, rel)
+		}
+	}
+	return reverted
 }
 
 func resolveLayerDir(workspacePath, layerPath string) string {
