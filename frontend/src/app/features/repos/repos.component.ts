@@ -170,6 +170,11 @@ interface ExtendedDiffReviewReport extends DiffReviewReport {
       color: var(--text);
     }
 
+    .repos-scripts-scroll {
+      max-height: 360px;
+      overflow-y: auto;
+    }
+
     .repos-script-out {
       display: grid;
       gap: var(--space-2);
@@ -196,10 +201,11 @@ interface ExtendedDiffReviewReport extends DiffReviewReport {
     }
   `,
   template: `
-    <z-page-header
-      title="Repos, Workspaces & Harness"
-      sub="Lokale Git-Repositories & Multi-Repo-Projekte verwalten, 1-Klick .agent/-Harness einrichten und Git-Aktionen ausführen"
-    >
+    <div class="ops-page">
+      <z-page-header
+        title="Repos, Workspaces & Harness"
+        sub="Lokale Git-Repositories & Multi-Repo-Projekte verwalten, 1-Klick .agent/-Harness einrichten und Git-Aktionen ausführen"
+      >
       <a zBtn="secondary" size="sm" routerLink="/git-client">
         <z-icon name="commit" size="sm" />
         Git Studio
@@ -239,7 +245,7 @@ interface ExtendedDiffReviewReport extends DiffReviewReport {
           </z-field>
         </div>
         <div>
-          <button zBtn="primary" type="submit" [loading]="adding()">
+          <button zBtn="primary" size="sm" type="submit" [loading]="adding()">
             <z-icon name="add" size="sm" />
             Workspace registrieren
           </button>
@@ -359,10 +365,10 @@ interface ExtendedDiffReviewReport extends DiffReviewReport {
                       }
                     </td>
                     <td class="z-mono caption">
-                      @if (repo.layer.triggers.length > 0) {
+                      @if ((repo.layer.triggers?.length ?? 0) > 0) {
                         <div>→ {{ repo.layer.triggers.join(', ') }}</div>
                       }
-                      @if (repo.layer.canRequest.length > 0) {
+                      @if ((repo.layer.canRequest?.length ?? 0) > 0) {
                         <div>↔ req: {{ repo.layer.canRequest.join(', ') }}</div>
                       }
                       @if (repo.layer.triggerOnlyOnContractChange) {
@@ -381,7 +387,7 @@ interface ExtendedDiffReviewReport extends DiffReviewReport {
                           @if (repo.git.clean) {
                             <z-badge status="success" [dot]="true">Sauber</z-badge>
                           } @else {
-                            <z-badge status="warning" [dot]="true">{{ repo.git.changedFiles.length }} geändert</z-badge>
+                            <z-badge status="warning" [dot]="true">{{ repo.git.changedFiles?.length ?? 0 }} geändert</z-badge>
                           }
                         </div>
                         @if (repo.git.lastCommit; as c) {
@@ -676,7 +682,7 @@ interface ExtendedDiffReviewReport extends DiffReviewReport {
             </z-alert>
           }
 
-          <z-table-container ariaLabel="Projekt-Skripte">
+          <z-table-container class="repos-scripts-scroll" ariaLabel="Projekt-Skripte">
             <table zTable>
               <thead>
                 <tr>
@@ -761,6 +767,7 @@ interface ExtendedDiffReviewReport extends DiffReviewReport {
         </div>
       </z-panel>
     }
+    </div>
   `,
 })
 export class ReposComponent {

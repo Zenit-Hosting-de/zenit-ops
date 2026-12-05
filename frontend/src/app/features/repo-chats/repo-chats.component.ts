@@ -121,28 +121,32 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
   template: `
     <z-page-header
       title="Repo-Chats"
-      sub="Normale persistente Chats pro Repository — Nachricht an alle oder einzelne Repos schreiben &amp; bei Bedarf im Terminal fortsetzen"
+      sub="Persistente KI-Chats pro Repository — direkt im Browser oder im lokalen Terminal fortsetzen"
     >
-      <z-segment
-        [options]="viewModeOptions"
-        [value]="viewMode()"
-        (valueChange)="setViewMode($event)"
-        ariaLabel="Ansichtsmodus der Repo-Chats"
-      />
+      @if (sessions().length > 1) {
+        <z-segment
+          [options]="viewModeOptions"
+          [value]="viewMode()"
+          (valueChange)="setViewMode($event)"
+          ariaLabel="Ansichtsmodus der Repo-Chats"
+        />
+      }
 
       @if (state.selectedWorkspace()) {
-        <button
-          zBtn="secondary"
-          size="sm"
-          type="button"
-          [loading]="openingAllTerminals()"
-          [disabled]="sessions().length === 0 || openingAllTerminals()"
-          (click)="openAllInTerminals()"
-          title="Ausgewählte (oder alle Code-)Repos direkt im lokalen Terminal öffnen"
-        >
-          <z-icon name="terminal" size="sm" />
-          Alle im Terminal öffnen
-        </button>
+        @if (sessions().length > 1) {
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [loading]="openingAllTerminals()"
+            [disabled]="sessions().length === 0 || openingAllTerminals()"
+            (click)="openAllInTerminals()"
+            title="Ausgewählte (oder alle Code-)Repos direkt im lokalen Terminal öffnen"
+          >
+            <z-icon name="terminal" size="sm" />
+            Alle im Terminal öffnen
+          </button>
+        }
 
         @if (runningCount() > 0) {
           <button
@@ -261,8 +265,9 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
           <a zBtn="secondary" routerLink="/repos" zEmptyAction>Workspaces &amp; Repos öffnen</a>
         </z-empty-state>
       } @else {
-        <!-- Top Multi-Repo Broadcast Composer -->
-        <z-panel title="An mehrere Repos gleichzeitig schreiben" [headingLevel]="2">
+        @if (sessions().length > 1) {
+          <!-- Top Multi-Repo Broadcast Composer (only shown when multiple repos exist) -->
+          <z-panel title="An mehrere Repos gleichzeitig schreiben" [headingLevel]="2">
           <div class="z-cluster" zPanelActions>
             <z-badge [status]="selectedLayerIds().length > 0 ? 'info' : 'neutral'">
               {{ selectedLayerIds().length }} / {{ sessions().length }} ausgewählt
@@ -395,6 +400,7 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
                 <span class="caption rc-subtle mono-sm">{{ submitHint }}</span>
                 <button
                   zBtn="primary"
+                  size="sm"
                   type="button"
                   [loading]="sendingBroadcast()"
                   [disabled]="!canSendBroadcast()"
@@ -408,6 +414,53 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
             </div>
           </div>
         </z-panel>
+        } @else {
+          <!-- Compact Single-Repo Provider & Model Bar -->
+          <div class="rc-single-toolbar">
+            <span class="caption z-muted">KI-Konfiguration</span>
+            <div class="rc-composer__options">
+              <z-select size="sm" class="rc-select-compact">
+                <select
+                  aria-label="Provider für Repo-Chat"
+                  [ngModel]="selectedProvider()"
+                  (ngModelChange)="onProviderOverrideChange($event)"
+                >
+                  <option value="">Workspace-Standard ({{ defaultProviderLabel() }})</option>
+                  @for (p of availableProviders(); track p.id) {
+                    <option [value]="p.id">
+                      {{ p.found ? '✓ ' : '✗ ' }}{{ p.name || p.id }}
+                    </option>
+                  }
+                </select>
+              </z-select>
+
+              @if (selectedProviderModels().length > 0) {
+                <z-select size="sm" class="rc-select-compact">
+                  <select
+                    aria-label="Modell (optional)"
+                    [ngModel]="selectedModel()"
+                    (ngModelChange)="selectedModel.set($event)"
+                  >
+                    <option value="">Standard-Modell</option>
+                    @for (m of selectedProviderModels(); track m.id) {
+                      <option [value]="m.id">{{ m.label || m.id }}</option>
+                    }
+                  </select>
+                </z-select>
+              } @else {
+                <input
+                  zInput
+                  size="sm"
+                  class="rc-model-input"
+                  aria-label="Modell (optional)"
+                  placeholder="Modell (optional)"
+                  [ngModel]="selectedModel()"
+                  (ngModelChange)="selectedModel.set($event)"
+                />
+              }
+            </div>
+          </div>
+        }
 
         <!-- Consolidated Pending Questions Panel across all Repos -->
         @if (totalPendingQuestions() > 0) {
@@ -839,7 +892,11 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
               <div class="rc-empty-thread">
                 <z-icon name="forum" size="md" class="rc-empty-thread__icon" />
                 <p class="body-sm rc-muted">
-                  Noch keine Nachrichten in „{{ session.repoName }}“ — schreibe unten direkt in diesen Chat oder nutze die Leiste oben für alle Repos.
+                  @if (sessions().length > 1) {
+                    Noch keine Nachrichten in „{{ session.repoName }}“ — schreibe unten direkt in diesen Chat oder nutze die Leiste oben für alle Repos.
+                  } @else {
+                    Noch keine Nachrichten in „{{ session.repoName }}“ — schreibe unten direkt deine Frage oder Aufgabe.
+                  }
                 </p>
               </div>
             } @else {
@@ -1257,9 +1314,21 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
         min-width: 0;
       }
 
+      .rc-single-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+        padding: var(--space-2) var(--space-3);
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
+      }
+
       .rc-select-compact {
         min-width: 170px;
-        max-width: 240px;
+        max-width: 280px;
       }
 
       .rc-model-input {
@@ -1797,9 +1866,10 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
         flex-direction: column;
         flex: 1 1 auto;
         gap: var(--space-3);
-        height: 410px;
+        min-height: 180px;
+        max-height: 380px;
         overflow-y: auto;
-        padding: var(--space-4);
+        padding: var(--space-3) var(--space-4);
         background: var(--bg);
         scrollbar-width: thin;
       }
@@ -1810,9 +1880,9 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
       }
 
       .rc-messages--focused {
-        height: 60vh;
-        min-height: 440px;
-        max-height: 760px;
+        height: 56vh;
+        min-height: 260px;
+        max-height: 620px;
       }
 
       .rc-empty-thread {

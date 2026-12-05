@@ -193,8 +193,8 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
 
     .svc-card {
       display: grid;
-      gap: var(--space-3);
-      padding: var(--space-4);
+      gap: var(--space-2);
+      padding: var(--space-3);
       background: var(--surface-raised);
       border: 1px solid var(--border);
       border-left: 3px solid var(--border-control);

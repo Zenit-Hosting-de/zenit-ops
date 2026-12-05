@@ -369,7 +369,7 @@ const MAX_AGENT_STREAM_CHARS = 200_000;
                   <div class="z-cluster" zPanelActions>
                     <z-badge status="neutral">Isoliert auf :3334 / :4200</z-badge>
                     @if (s.gitDirty) {
-                      <z-badge status="warning" dot>{{ s.changedFiles }} lokal geändert</z-badge>
+                      <z-badge status="warning" dot>{{ changedFilesCount(s) }} lokal geändert</z-badge>
                     } @else {
                       <z-badge status="success" dot>Working Tree sauber</z-badge>
                     }
@@ -1496,7 +1496,7 @@ const MAX_AGENT_STREAM_CHARS = 200_000;
       .sd-task-textarea {
         width: 100%;
         resize: vertical;
-        min-height: calc(var(--space-9) * 2.1);
+        min-height: 112px;
       }
 
       .sd-checks-box {
@@ -2845,11 +2845,19 @@ export class SelfDevComponent {
     return clean.startsWith('v') ? clean : `v${clean}`;
   }
 
+  changedFilesCount(s: SelfDevStatus): number {
+    if (Array.isArray(s.changedFiles)) {
+      return s.changedFiles.length;
+    }
+    return typeof s.changedFiles === 'number' ? s.changedFiles : 0;
+  }
+
   gitMetricSub(s: SelfDevStatus): string {
     const branch = s.gitBranch || 'detached';
     const commit = s.gitCommit ? ` (${s.gitCommit.slice(0, 7)})` : '';
+    const count = this.changedFilesCount(s);
     const state = s.gitDirty
-      ? `${s.changedFiles} ${s.changedFiles === 1 ? 'Datei geändert' : 'Dateien geändert'}`
+      ? `${count} ${count === 1 ? 'Datei geändert' : 'Dateien geändert'}`
       : 'sauber';
     return `${branch}${commit} · ${state}`;
   }

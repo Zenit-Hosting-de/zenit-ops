@@ -798,7 +798,9 @@ const GOAL_STATUS_FILTER_CHIPS: readonly GoalStatusFilterChip[] = [
       @if (isCreateGoalOpen()) {
         <z-panel title="Neues Goal anlegen &amp; zerlegen" headingLevel="2">
           <div class="z-cluster" zPanelActions>
-            <z-badge status="info">{{ layers.length }} Repos im Workspace</z-badge>
+            <z-badge status="info">
+              {{ layers.length || 1 }} {{ (layers.length || 1) === 1 ? 'Repo' : 'Repos' }} im Workspace
+            </z-badge>
             @if (goals().length > 0) {
               <button zBtn="ghost" size="sm" type="button" (click)="showCreateGoal.set(false)">
                 <z-icon name="close" size="sm" />
@@ -828,7 +830,7 @@ const GOAL_STATUS_FILTER_CHIPS: readonly GoalStatusFilterChip[] = [
               zInput
               id="goal-description"
               name="goalDescription"
-              rows="3"
+              rows="2"
               [(ngModel)]="newDescription"
               placeholder="Beschreibe gewünschte API-Endpunkte, UI-Komponenten, Tests und Abnahmekriterien…"
             ></textarea>

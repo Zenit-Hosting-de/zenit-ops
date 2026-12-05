@@ -336,7 +336,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
     .cp-specialist-bar {
       display: grid;
       gap: var(--space-2);
-      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
     }
 
     .cp-specialist-card {
@@ -448,15 +448,26 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
     /* Featured Architecture & Graph Shortcut Cards */
     .cp-arch-shortcuts {
       display: grid;
-      gap: var(--space-3);
+      gap: var(--space-2);
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    @media (min-width: 900px) {
+      .cp-arch-shortcuts {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .cp-arch-shortcuts > .cp-mini-grid {
+        grid-column: 1 / -1;
+      }
     }
 
     .cp-feature-link {
       display: flex;
-      align-items: flex-start;
+      align-items: center;
       justify-content: space-between;
       gap: var(--space-3);
-      padding: var(--space-3) var(--space-4);
+      padding: var(--space-2) var(--space-3);
       background: var(--surface-raised);
       border: 1px solid var(--border);
       border-left: 3px solid var(--accent);
@@ -464,6 +475,14 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
       color: var(--text);
       text-decoration: none;
       transition: background-color 120ms ease, border-color 120ms ease;
+    }
+
+    .cp-feature-link__end {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-2);
+      flex-shrink: 0;
+      white-space: nowrap;
     }
 
     .cp-feature-link:hover {
@@ -507,7 +526,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
     .cp-mini-tile {
       display: grid;
       gap: var(--space-1);
-      padding: var(--space-3);
+      padding: var(--space-2) var(--space-3);
       background: var(--surface-raised);
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
@@ -944,7 +963,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
 
         <a zBtn="primary" size="sm" routerLink="/setup">
           <z-icon name="add_circle" size="sm" />
-          + Projekt
+          Projekt
         </a>
       </z-page-header>
 
@@ -992,41 +1011,41 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
           <z-empty-state title="Noch kein Projekt eingerichtet">
             Verbinde dein erstes lokales Repository oder ein Multi-Repo-Projekt (Steuerer-Hub), um Code Knowledge Graph, Auto-MCP, Spezialisten-Audits und parallele Pipelines per 1-Klick zu nutzen.
 
-            <div class="cp-welcome-steps">
-              <div class="cp-welcome-step">
-                <div class="cp-loop-title">
-                  <span class="cp-step-num caption">1</span>
-                  <span class="title-sm">Repos automatisch erkennen</span>
-                </div>
-                <p class="body-sm cp-muted-p">
-                  Ordner mit mehreren Git-Repos werden automatisch gruppiert und direkt mit Rollen (Backend, Frontend, Daemon, UI-Lib) erkannt.
-                </p>
-              </div>
-              <div class="cp-welcome-step">
-                <div class="cp-loop-title">
-                  <span class="cp-step-num caption">2</span>
-                  <span class="title-sm">1-Klick Komplett-Setup</span>
-                </div>
-                <p class="body-sm cp-muted-p">
-                  Zenit Ops richtet Steuerer-Hub, .agent/ Standard, Code-Graph, Auto-MCP und empfohlene Spezialisten parallel ein.
-                </p>
-              </div>
-              <div class="cp-welcome-step">
-                <div class="cp-loop-title">
-                  <span class="cp-step-num caption">3</span>
-                  <span class="title-sm">Direkt losarbeiten</span>
-                </div>
-                <p class="body-sm cp-muted-p">
-                  Starte Tickets über den Steuerer-Hub, Spezialisten-Audits oder den Live-Chat mit voller Telemetrie.
-                </p>
-              </div>
-            </div>
-
-            <a zBtn="primary" routerLink="/setup" zEmptyAction>
+            <a zBtn="primary" size="sm" routerLink="/setup" zEmptyAction>
               <z-icon name="rocket_launch" size="sm" />
               Projekt-Assistent öffnen
             </a>
           </z-empty-state>
+
+          <div class="cp-welcome-steps">
+            <div class="cp-welcome-step">
+              <div class="cp-loop-title">
+                <span class="cp-step-num caption">1</span>
+                <span class="title-sm">Repos automatisch erkennen</span>
+              </div>
+              <p class="body-sm cp-muted-p">
+                Ordner mit mehreren Git-Repos werden automatisch gruppiert und direkt mit Rollen (Backend, Frontend, Daemon, UI-Lib) erkannt.
+              </p>
+            </div>
+            <div class="cp-welcome-step">
+              <div class="cp-loop-title">
+                <span class="cp-step-num caption">2</span>
+                <span class="title-sm">1-Klick Komplett-Setup</span>
+              </div>
+              <p class="body-sm cp-muted-p">
+                Zenit Ops richtet Steuerer-Hub, .agent/ Standard, Code-Graph, Auto-MCP und empfohlene Spezialisten parallel ein.
+              </p>
+            </div>
+            <div class="cp-welcome-step">
+              <div class="cp-loop-title">
+                <span class="cp-step-num caption">3</span>
+                <span class="title-sm">Direkt losarbeiten</span>
+              </div>
+              <p class="body-sm cp-muted-p">
+                Starte Tickets über den Steuerer-Hub, Spezialisten-Audits oder den Live-Chat mit voller Telemetrie.
+              </p>
+            </div>
+          </div>
         </z-panel>
       } @else {
         @let ws = state.selectedWorkspace()!;
@@ -1432,10 +1451,8 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
           </div>
         </z-panel>
 
-        <!-- 4. 2-Column Core Intelligence: Live Agent Brief + Architecture & Quick Shortcuts -->
-        <div class="ops-grid-2">
-          <!-- Left: Live Agent Brief Card (collapsed by default) -->
-          <z-panel title="Live Agent Brief" headingLevel="2">
+        <!-- 4. Core Intelligence: Live Agent Brief + Architecture & Quick Shortcuts -->
+        <z-panel title="Live Agent Brief" headingLevel="2">
             <div class="z-cluster" zPanelActions>
               @if (agentBrief(); as brief) {
                 <z-badge [status]="readinessBadgeStatus(brief.healthScore)">
@@ -1579,7 +1596,7 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
                     </span>
                   </div>
                 </div>
-                <div class="z-cluster">
+                <div class="cp-feature-link__end">
                   @if (agentBrief(); as brief) {
                     <z-badge [status]="brief.contractCoverage >= 80 ? 'success' : 'warning'">
                       {{ brief.contractCoverage }}&nbsp;%
@@ -1607,8 +1624,11 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
                     </span>
                   </div>
                 </div>
-                <div class="z-cluster">
-                  <z-badge status="info">{{ state.workspaces().length }} Projekte</z-badge>
+                <div class="cp-feature-link__end">
+                  <z-badge status="info">
+                    {{ state.workspaces().length }}
+                    {{ state.workspaces().length === 1 ? 'Projekt' : 'Projekte' }}
+                  </z-badge>
                   <z-icon name="arrow_forward" size="sm" />
                 </div>
               </a>
@@ -1633,7 +1653,6 @@ const CLI_COMMANDS: readonly CliCommandItem[] = [
               </div>
             </div>
           </z-panel>
-        </div>
 
         <!-- 5. Multi-Repo Readiness Matrix -->
         <z-panel title="Multi-Repo Readiness Matrix" headingLevel="2">

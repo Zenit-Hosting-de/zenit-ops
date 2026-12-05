@@ -40,7 +40,7 @@ interface ProviderOption {
   found: boolean;
 }
 
-const SIDEBAR_COLLAPSE_KEY = 'zenit.sidebar.collapsedGroups';
+const SIDEBAR_COLLAPSE_KEY = 'zenit.sidebar.collapsedGroups.v2';
 const SIDEBAR_PANEL_COLLAPSED_KEY = 'zenit.sidebar.collapsed';
 const THEME_CYCLE = ['dark', 'light', 'contrast', 'system'] as const;
 
@@ -526,11 +526,16 @@ export class App implements OnInit, OnDestroy {
   }
 
   private readCollapsedGroups(): Record<SidebarGroupId, boolean> {
+    const activePath = this.extractPath(this.router.url);
+    const hasActive = (group: SidebarGroupId): boolean =>
+      GROUP_ROUTE_PREFIXES[group].some(
+        (prefix) => activePath === prefix || activePath.startsWith(`${prefix}/`),
+      );
     const defaults: Record<SidebarGroupId, boolean> = {
       control: false,
-      knowledge: false,
-      git: false,
-      infra: false,
+      knowledge: !hasActive('knowledge'),
+      git: !hasActive('git'),
+      infra: !hasActive('infra'),
     };
     try {
       const raw = localStorage.getItem(SIDEBAR_COLLAPSE_KEY);

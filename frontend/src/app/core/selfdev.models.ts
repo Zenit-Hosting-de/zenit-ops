@@ -93,7 +93,7 @@ export interface SelfDevStatus {
   gitBranch?: string;
   gitCommit?: string;
   gitDirty: boolean;
-  changedFiles: number;
+  changedFiles: string[] | number;
   targetBinary?: string;
   backupBinary?: string;
   hasBackup: boolean;

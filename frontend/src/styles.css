@@ -8,10 +8,29 @@
 @import '@fontsource/jetbrains-mono/400.css';
 @import '@fontsource/jetbrains-mono/600.css';
 
-/* Wide application container for workstation layout */
+/* Full-width workstation container to minimize empty margins and horizontal scrolling */
 :root {
-  --container: 1520px;
-  --header: 52px;
+  --container: 100%;
+  --header: 46px;
+  --sidebar: 220px;
+  --control-md: 34px;
+}
+
+.z-root .z-container {
+  max-width: var(--container);
+  padding-inline: var(--space-3);
+}
+
+@media (min-width: 1024px) {
+  .z-root .z-container {
+    padding-inline: var(--space-4);
+  }
+}
+
+@media (max-width: 640px) {
+  :root {
+    --control-md: 40px;
+  }
 }
 
 /* Workstation Shell */
@@ -55,9 +74,9 @@
 }
 
 .ops-topbar__provider {
-  width: 130px;
-  min-width: 120px;
-  max-width: 150px;
+  width: 152px;
+  min-width: 136px;
+  max-width: 168px;
   flex-shrink: 1;
 }
 
@@ -65,6 +84,8 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
+  padding-right: var(--space-2);
+  border-right: 1px solid var(--border);
   flex-shrink: 0;
 }
 
@@ -103,13 +124,19 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: var(--space-6);
-  height: var(--space-6);
+  width: 26px;
+  height: 26px;
   border-radius: var(--radius-sm);
   background: var(--accent);
   color: var(--on-accent);
   font-family: var(--font-display);
+  font-size: 14px;
   font-weight: 700;
+}
+
+.ops-brand .heading-2 {
+  font-size: 16px;
+  line-height: 22px;
 }
 
 .ops-topbar__stats {
@@ -120,7 +147,7 @@
   min-width: 0;
 }
 
-@media (min-width: 1200px) {
+@media (min-width: 1080px) {
   .ops-topbar__inner,
   .ops-topbar__brand-row,
   .ops-topbar__stats {
@@ -243,12 +270,12 @@
 
 /* Main workspace frame: Sidebar + Content */
 .ops-workspace-frame {
-  padding-block: var(--space-5) var(--space-8);
+  padding-block: var(--space-3) var(--space-5);
 }
 
 .ops-layout {
   display: grid;
-  gap: var(--space-5);
+  gap: var(--space-3);
   grid-template-columns: minmax(0, 1fr);
   align-items: start;
 }
@@ -259,7 +286,7 @@
   }
 
   .ops-layout {
-    grid-template-columns: calc(var(--sidebar) + var(--space-5)) minmax(0, 1fr);
+    grid-template-columns: var(--sidebar) minmax(0, 1fr);
   }
 
   .ops-layout--sidebar-collapsed {
@@ -272,27 +299,65 @@
 
   .ops-sidebar-col {
     position: sticky;
-    top: calc(var(--header) + var(--space-3));
-    max-height: calc(100vh - var(--header) - var(--space-5));
+    top: calc(var(--header) + var(--space-2));
+    max-height: calc(100vh - var(--header) - var(--space-4));
     overflow-y: auto;
+    overflow-x: hidden;
     scrollbar-width: thin;
   }
 }
 
 .ops-sidebar-col {
   display: grid;
-  gap: var(--space-4);
+  gap: var(--space-2);
+  min-width: 0;
+  overflow-x: hidden;
+}
+
+.ops-sidebar-col .z-side {
+  width: 100%;
+  padding: var(--space-2);
+  gap: var(--space-2);
+}
+
+.ops-sidebar-col .z-side__item {
+  height: 28px;
+  padding: 0 var(--space-2);
+  gap: var(--space-2);
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 640px) {
+  .ops-sidebar-col .z-side__item {
+    height: auto;
+    min-height: var(--control-md);
+  }
 }
 
 .ops-sidebar-actions {
   display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
   gap: var(--space-2);
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.ops-sidebar-actions .z-btn {
+  padding: 0 var(--space-2);
+  font-size: 13px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Collapsible 4-Group Navigation */
 .ops-nav-group {
   display: grid;
-  gap: 2px;
+  gap: 1px;
 }
 
 .ops-nav-group + .ops-nav-group {
@@ -304,17 +369,18 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-2);
+  gap: var(--space-1);
   width: 100%;
-  padding: var(--space-1) var(--space-3);
+  padding: 2px var(--space-2);
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-subtle);
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
+  white-space: nowrap;
   cursor: pointer;
   transition: color 120ms ease, background-color 120ms ease;
 }
@@ -359,13 +425,13 @@
 /* Page & Grid Helpers */
 .ops-page {
   display: grid;
-  gap: var(--space-5);
+  gap: var(--space-3);
   min-width: 0;
 }
 
 .ops-grid-2 {
   display: grid;
-  gap: var(--space-5);
+  gap: var(--space-3);
   grid-template-columns: minmax(0, 1fr);
   align-items: start;
 }
@@ -378,7 +444,7 @@
 
 .ops-grid-equal {
   display: grid;
-  gap: var(--space-5);
+  gap: var(--space-3);
   grid-template-columns: minmax(0, 1fr);
 }
 
@@ -390,14 +456,14 @@
 
 .ops-form-row {
   display: grid;
-  gap: var(--space-3);
+  gap: var(--space-2) var(--space-3);
   grid-template-columns: minmax(0, 1fr);
   align-items: start;
 }
 
 @media (min-width: 720px) {
   .ops-form-row {
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   }
 }
 
@@ -680,43 +746,138 @@
   background: var(--accent-subtle);
 }
 
-/* Ensure single dropdown caret & clean text alignment on <select> controls */
-body select,
-.z-root select.z-select,
+/* Workstation density refinements for zenit-ui components */
+.z-root .z-pagehead {
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.z-root .z-pagehead > :first-child {
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.z-root .z-pagehead__title {
+  font-size: 20px;
+  line-height: 26px;
+}
+
+.z-root .z-pagehead__sub {
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.z-root .z-btn--sm {
+  height: 30px;
+  padding: 0 var(--space-2);
+  font-size: 13px;
+  gap: var(--space-1);
+}
+
+@media (max-width: 640px) {
+  .z-root .z-btn--sm {
+    height: var(--control-md);
+    padding: 0 var(--space-3);
+  }
+}
+
+.z-root .z-panel__header {
+  padding: var(--space-2) var(--space-3);
+  flex-wrap: wrap;
+}
+
+.z-root .z-panel__body {
+  padding: var(--space-3);
+}
+
+.z-root .z-panel__body--flush {
+  padding: 0;
+}
+
+.z-root .z-stack {
+  gap: var(--space-3);
+}
+
+.z-root .z-tabs {
+  gap: var(--space-4);
+}
+
+.z-root .z-tab {
+  height: var(--control-sm);
+  font-size: 13px;
+}
+
+.z-root .z-table th {
+  padding: var(--space-2) var(--space-3);
+}
+
+.z-root .z-table td {
+  padding: var(--space-2) var(--space-3);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  vertical-align: middle;
+}
+
+.z-root .z-table td .z-cluster {
+  gap: var(--space-1);
+}
+
+.z-root .z-empty {
+  padding: var(--space-4) var(--space-4);
+}
+
+.z-root .z-metric {
+  padding: var(--space-2) var(--space-3);
+}
+
+.z-root .z-metric__value {
+  font-size: 17px;
+  line-height: 22px;
+}
+
+.z-root .z-metric__sub {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.z-root .z-badge {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.z-root .z-alert {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.z-root .z-alert__text {
+  flex: 1 1 260px;
+}
+
+/* Ensure single dropdown caret & clean vertical text centering on <select> controls */
 .z-root .z-select select,
 .z-root z-select select {
   appearance: none;
   -webkit-appearance: none;
   -moz-appearance: none;
   background-image: none;
-  line-height: 1.35;
-  padding-right: var(--space-6);
+  line-height: normal;
+  padding-block: 0;
+  padding-right: 34px;
+  vertical-align: middle;
   text-overflow: ellipsis;
-  overflow: hidden;
   white-space: nowrap;
 }
 
-body select::-ms-expand,
-.z-root select.z-select::-ms-expand,
-.z-root .z-select select::-ms-expand,
-.z-root z-select select::-ms-expand {
+.z-root .z-select select::picker-icon,
+.z-root z-select select::picker-icon {
   display: none;
 }
 
-body z-select[size='sm'] select,
-body select.z-select--sm,
-.z-root select.z-select--sm,
-.z-root .z-select--sm select,
-.z-root z-select[size='sm'] select {
-  height: var(--control-sm);
-  padding-block: 0;
-  line-height: 1.25;
-}
-
-.ops-sidebar-actions {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: var(--space-2);
+.z-root .z-select select::-ms-expand,
+.z-root z-select select::-ms-expand {
+  display: none;
 }
 
 

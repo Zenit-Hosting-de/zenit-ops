@@ -2369,7 +2369,7 @@ interface RunWorktreeChangesSummary {
                 </button>
                 <button zBtn="secondary" size="sm" (click)="addQuickWorker()">
                   <z-icon name="add" size="sm" />
-                  + Worker
+                  Worker
                 </button>
                 <button zBtn="primary" size="sm" [loading]="savingLayers()" (click)="saveLayers()">
                   Änderungen speichern
