@@ -527,11 +527,29 @@ export class ApiService {
     return firstValueFrom(this.http.get<{ keys: DiscoveredSSHKey[] }>('/api/ssh/keys/discover'));
   }
 
-  generateSSHKey(name: string, comment = ''): Promise<SSHKey> {
-    return firstValueFrom(this.http.post<SSHKey>('/api/ssh/keys/generate', { name, comment }));
+  generateSSHKey(
+    name: string,
+    comment = '',
+    passphrase = '',
+    savePassphrase = false,
+  ): Promise<SSHKey> {
+    return firstValueFrom(
+      this.http.post<SSHKey>('/api/ssh/keys/generate', {
+        name,
+        comment,
+        passphrase: passphrase || undefined,
+        savePassphrase: passphrase ? savePassphrase : false,
+      }),
+    );
   }
 
-  importSSHKey(payload: { name: string; privateKey?: string; privateKeyPath?: string }): Promise<SSHKey> {
+  importSSHKey(payload: {
+    name: string;
+    privateKey?: string;
+    privateKeyPath?: string;
+    passphrase?: string;
+    savePassphrase?: boolean;
+  }): Promise<SSHKey> {
     return firstValueFrom(this.http.post<SSHKey>('/api/ssh/keys/import', payload));
   }
 
@@ -547,20 +565,37 @@ export class ApiService {
     );
   }
 
-  unlockSSHKey(keyId: string, passphrase: string): Promise<{ keyId: string; unlocked: boolean }> {
+  unlockSSHKey(
+    keyId: string,
+    passphrase: string,
+    remember = false,
+  ): Promise<{ keyId: string; unlocked: boolean; hasSavedPassphrase?: boolean }> {
     return firstValueFrom(
-      this.http.post<{ keyId: string; unlocked: boolean }>(
+      this.http.post<{ keyId: string; unlocked: boolean; hasSavedPassphrase?: boolean }>(
         `/api/ssh/keys/${encodeURIComponent(keyId)}/unlock`,
-        { passphrase },
+        { passphrase, remember },
       ),
     );
   }
 
-  lockSSHKey(keyId: string): Promise<{ keyId: string; unlocked: boolean }> {
+  lockSSHKey(
+    keyId: string,
+    forgetPassphrase = false,
+  ): Promise<{ keyId: string; unlocked: boolean; hasSavedPassphrase?: boolean }> {
     return firstValueFrom(
-      this.http.post<{ keyId: string; unlocked: boolean }>(
+      this.http.post<{ keyId: string; unlocked: boolean; hasSavedPassphrase?: boolean }>(
         `/api/ssh/keys/${encodeURIComponent(keyId)}/lock`,
-        {},
+        { forgetPassphrase },
+      ),
+    );
+  }
+
+  deleteSSHKeyPassphrase(
+    keyId: string,
+  ): Promise<{ keyId: string; unlocked: boolean; hasSavedPassphrase: boolean }> {
+    return firstValueFrom(
+      this.http.delete<{ keyId: string; unlocked: boolean; hasSavedPassphrase: boolean }>(
+        `/api/ssh/keys/${encodeURIComponent(keyId)}/passphrase`,
       ),
     );
   }

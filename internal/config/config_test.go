@@ -117,6 +117,8 @@ func TestIsProtectedPath(t *testing.T) {
 		"hosts.json",
 		"ssh_keys.json",
 		"ssh_groups.json",
+		"ssh_key_passphrases.enc",
+		"keys/.vault.key",
 		"/tmp/data/forges.json",
 	}
 	for _, p := range mustProtect {

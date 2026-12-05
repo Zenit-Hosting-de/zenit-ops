@@ -121,14 +121,16 @@ func (s *Server) handleDiscoverSSHKeys(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGenerateSSHKey(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name    string `json:"name"`
-		Comment string `json:"comment"`
+		Name           string `json:"name"`
+		Comment        string `json:"comment"`
+		Passphrase     string `json:"passphrase"`
+		SavePassphrase bool   `json:"savePassphrase"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	key, err := s.deps.SSH.GenerateEd25519Key(body.Name, body.Comment)
+	key, err := s.deps.SSH.GenerateEd25519KeyWithPassphrase(body.Name, body.Comment, body.Passphrase, body.SavePassphrase)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -141,12 +143,14 @@ func (s *Server) handleImportSSHKey(w http.ResponseWriter, r *http.Request) {
 		Name           string `json:"name"`
 		PrivateKey     string `json:"privateKey"`
 		PrivateKeyPath string `json:"privateKeyPath"`
+		Passphrase     string `json:"passphrase"`
+		SavePassphrase bool   `json:"savePassphrase"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	key, err := s.deps.SSH.ImportKey(body.Name, body.PrivateKey, body.PrivateKeyPath)
+	key, err := s.deps.SSH.ImportKeyWithPassphrase(body.Name, body.PrivateKey, body.PrivateKeyPath, body.Passphrase, body.SavePassphrase)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -182,13 +186,16 @@ func (s *Server) handleAssignSSHKeyToHosts(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleUnlockSSHKey(w http.ResponseWriter, r *http.Request) {
 	keyID := strings.TrimSpace(r.PathValue("keyId"))
 	var body struct {
-		Passphrase string `json:"passphrase"`
+		Passphrase     string `json:"passphrase"`
+		Remember       bool   `json:"remember"`
+		SavePassphrase bool   `json:"savePassphrase"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	if err := s.deps.SSH.UnlockKey(keyID, body.Passphrase); err != nil {
+	remember := body.Remember || body.SavePassphrase
+	if err := s.deps.SSH.UnlockKeyWithOptions(keyID, body.Passphrase, remember); err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "not found") {
 			writeErr(w, http.StatusNotFound, err.Error())
 			return
@@ -197,17 +204,45 @@ func (s *Server) handleUnlockSSHKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"keyId":    keyID,
-		"unlocked": true,
+		"keyId":              keyID,
+		"unlocked":           true,
+		"hasSavedPassphrase": s.deps.SSH.HasSavedPassphrase(keyID),
 	})
 }
 
 func (s *Server) handleLockSSHKey(w http.ResponseWriter, r *http.Request) {
 	keyID := strings.TrimSpace(r.PathValue("keyId"))
-	s.deps.SSH.LockKey(keyID)
+	var body struct {
+		ForgetPassphrase bool `json:"forgetPassphrase"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+	}
+	if err := s.deps.SSH.LockKeyWithOptions(keyID, body.ForgetPassphrase); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"keyId":    keyID,
-		"unlocked": false,
+		"keyId":              keyID,
+		"unlocked":           false,
+		"hasSavedPassphrase": s.deps.SSH.HasSavedPassphrase(keyID),
+	})
+}
+
+func (s *Server) handleDeleteSSHKeyPassphrase(w http.ResponseWriter, r *http.Request) {
+	keyID := strings.TrimSpace(r.PathValue("keyId"))
+	if err := s.deps.SSH.DeleteKeyPassphrase(keyID); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "not found") {
+			writeErr(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"keyId":              keyID,
+		"unlocked":           false,
+		"hasSavedPassphrase": false,
 	})
 }
 

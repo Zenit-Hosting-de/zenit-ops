@@ -1149,3 +1149,154 @@ func TestSSHAuthSockFallbackForPassphraseKey(t *testing.T) {
 	}
 }
 
+func TestSavedPassphraseVaultAutoUnlockAndZeroPlaintext(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.knownHostsPath = filepath.Join(dir, "known_hosts")
+
+	const passphrase = "ultra-secret-vault-passphrase-2026!"
+
+	// 1. Generate a passphrase-protected Ed25519 key and save passphrase encrypted in vault
+	genKey, err := store.GenerateEd25519KeyWithPassphrase("Encrypted Prod Key", "prod@zenit", passphrase, true)
+	if err != nil {
+		t.Fatalf("GenerateEd25519KeyWithPassphrase: %v", err)
+	}
+	if !genKey.Encrypted || !genKey.Unlocked || !genKey.HasSavedPassphrase {
+		t.Fatalf("expected encrypted+unlocked+hasSavedPassphrase, got %+v", genKey)
+	}
+
+	// Verify the private key on disk is actually passphrase-protected
+	rawPriv, err := os.ReadFile(genKey.PrivateKeyPath)
+	if err != nil {
+		t.Fatalf("read private key: %v", err)
+	}
+	if _, err := ssh.ParsePrivateKey(rawPriv); err == nil {
+		t.Fatalf("expected generated key on disk to require passphrase")
+	}
+
+	// Verify plaintext passphrase NEVER appears in ssh_keys.json or ssh_key_passphrases.enc
+	keysJSON, err := os.ReadFile(filepath.Join(dir, "ssh_keys.json"))
+	if err != nil {
+		t.Fatalf("read ssh_keys.json: %v", err)
+	}
+	if strings.Contains(string(keysJSON), passphrase) {
+		t.Fatalf("SECURITY VIOLATION: plaintext passphrase leaked into ssh_keys.json")
+	}
+	encFile := filepath.Join(dir, passphraseVaultFileName)
+	encInfo, err := os.Stat(encFile)
+	if err != nil {
+		t.Fatalf("stat %s: %v", encFile, err)
+	}
+	if encInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 permissions on %s, got %o", encFile, encInfo.Mode().Perm())
+	}
+	encRaw, err := os.ReadFile(encFile)
+	if err != nil {
+		t.Fatalf("read %s: %v", encFile, err)
+	}
+	if strings.Contains(string(encRaw), passphrase) {
+		t.Fatalf("SECURITY VIOLATION: plaintext passphrase leaked into %s", encFile)
+	}
+
+	// 2. Reload store from disk (simulating daemon restart) -> key must auto-unlock!
+	reloaded, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("reload NewStore: %v", err)
+	}
+	reloaded.knownHostsPath = filepath.Join(dir, "known_hosts")
+	t.Setenv("SSH_AUTH_SOCK", "")
+
+	list := reloaded.ListKeys()
+	if len(list) != 1 || !list[0].Encrypted || !list[0].Unlocked || !list[0].HasSavedPassphrase {
+		t.Fatalf("expected auto-unlocked key after restart, got %+v", list)
+	}
+
+	// Verify SSH connection works immediately after restart without re-entering passphrase
+	pubKey, _, _, _, err := ssh.ParseAuthorizedKey([]byte(genKey.PublicKey))
+	if err != nil {
+		t.Fatalf("parse pub key: %v", err)
+	}
+	addr, _, stopSSH := startInProcessSSHServer(t, pubKey, nil)
+	defer stopSSH()
+	hostStr, portStr, _ := net.SplitHostPort(addr)
+	var port int
+	for _, c := range portStr {
+		port = port*10 + int(c-'0')
+	}
+	h, err := reloaded.Add(Host{
+		Name:  "AutoUnlock Host",
+		Host:  hostStr,
+		Port:  port,
+		User:  "deploy",
+		KeyID: genKey.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := reloaded.ExecOnHost(context.Background(), h.ID, "whoami")
+	if !res.OK || res.Output != "ran:whoami" {
+		t.Fatalf("expected SSH exec with auto-unlocked key to succeed, got %+v", res)
+	}
+
+	// 3. Delete saved passphrase -> key is locked and stays locked across restart
+	if err := reloaded.DeleteKeyPassphrase(genKey.ID); err != nil {
+		t.Fatalf("DeleteKeyPassphrase: %v", err)
+	}
+	reloaded2, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("reload2 NewStore: %v", err)
+	}
+	k2, ok := reloaded2.GetKey(genKey.ID)
+	if !ok || k2.Unlocked || k2.HasSavedPassphrase {
+		t.Fatalf("expected locked key without saved passphrase after deletion, got %+v", k2)
+	}
+
+	// 4. Unlock with remember=true re-saves passphrase
+	if err := reloaded2.UnlockKeyWithOptions(genKey.ID, passphrase, true); err != nil {
+		t.Fatalf("UnlockKeyWithOptions: %v", err)
+	}
+	k3, _ := reloaded2.GetKey(genKey.ID)
+	if !k3.Unlocked || !k3.HasSavedPassphrase {
+		t.Fatalf("expected unlocked + saved passphrase after UnlockKeyWithOptions(remember=true), got %+v", k3)
+	}
+
+	// 5. Import encrypted PEM with passphrase + savePassphrase=true
+	_, priv2, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encPEMBlock, err := ssh.MarshalPrivateKeyWithPassphrase(priv2, "imported@zenit", []byte("import-pass-99"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encPEM := string(pem.EncodeToMemory(encPEMBlock))
+
+	// Without passphrase -> should fail cleanly
+	if _, err := reloaded2.ImportKeyWithPassphrase("No Pass PEM", encPEM, "", "", false); err == nil {
+		t.Fatalf("expected encrypted PEM import without passphrase to fail")
+	}
+	// With wrong passphrase -> should fail cleanly
+	if _, err := reloaded2.ImportKeyWithPassphrase("Wrong Pass PEM", encPEM, "", "wrong-pass", true); err == nil {
+		t.Fatalf("expected encrypted PEM import with wrong passphrase to fail")
+	}
+	// With correct passphrase + savePassphrase=true -> should succeed & persist
+	impKey, err := reloaded2.ImportKeyWithPassphrase("Encrypted PEM", encPEM, "", "import-pass-99", true)
+	if err != nil {
+		t.Fatalf("ImportKeyWithPassphrase: %v", err)
+	}
+	if !impKey.Encrypted || !impKey.Unlocked || !impKey.HasSavedPassphrase {
+		t.Fatalf("expected encrypted+unlocked+hasSavedPassphrase on imported PEM, got %+v", impKey)
+	}
+
+	// DeleteKey must also remove saved passphrase
+	if err := reloaded2.DeleteKey(impKey.ID); err != nil {
+		t.Fatalf("DeleteKey: %v", err)
+	}
+	if reloaded2.HasSavedPassphrase(impKey.ID) {
+		t.Fatalf("expected DeleteKey to remove saved passphrase")
+	}
+}
+

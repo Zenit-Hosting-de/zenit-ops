@@ -55,7 +55,7 @@ func IsProtectedPath(relPath string, extraPatterns ...string) bool {
 		return true
 	}
 	switch base {
-	case "forges.json", "config.json", "hosts.json", "ssh_keys.json", "ssh_groups.json":
+	case "forges.json", "config.json", "hosts.json", "ssh_keys.json", "ssh_groups.json", "ssh_key_passphrases.enc", ".vault.key":
 		return true
 	}
 

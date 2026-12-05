@@ -717,6 +717,7 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/ssh/keys/{keyId}/assign", s.handleAssignSSHKeyToHosts)
 	api.HandleFunc("POST /api/ssh/keys/{keyId}/unlock", s.handleUnlockSSHKey)
 	api.HandleFunc("POST /api/ssh/keys/{keyId}/lock", s.handleLockSSHKey)
+	api.HandleFunc("DELETE /api/ssh/keys/{keyId}/passphrase", s.handleDeleteSSHKeyPassphrase)
 	api.HandleFunc("DELETE /api/ssh/keys/{keyId}", s.handleDeleteSSHKey)
 	api.HandleFunc("GET /api/ssh/groups", s.handleListSSHGroups)
 	api.HandleFunc("POST /api/ssh/groups", s.handleCreateSSHGroup)

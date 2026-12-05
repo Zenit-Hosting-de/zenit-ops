@@ -96,14 +96,14 @@ const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u0
           </z-alert>
 
           @if (lockedKeys().length > 0) {
-            <z-alert status="warning" title="Passphrase-geschützte SSH-Keys sind im RAM gesperrt">
+            <z-alert status="warning" title="Passphrase-geschützte SSH-Keys sind gesperrt">
               <div class="z-cluster" style="justify-content: space-between; width: 100%;">
                 <span>
                   Gesperrte Keys:
                   @for (lk of lockedKeys(); track lk.id; let last = $last) {
                     <strong class="z-mono">{{ lk.name }}</strong>{{ last ? '' : ', ' }}
                   }
-                  — bitte im Key-Vault per Passphrase im RAM entsperren, damit SSH &amp; Kubernetes-over-SSH funktionieren.
+                  — bitte im Key-Vault per Passphrase entsperren (optional verschlüsselt im Vault speichern), damit SSH &amp; Kubernetes-over-SSH funktionieren.
                 </span>
                 <button zBtn="primary" size="sm" type="button" (click)="jumpToUnlockKey(lockedKeys()[0])">
                   <z-icon name="lock_open" size="sm" />
@@ -442,10 +442,11 @@ const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u0
       <!-- ================================================================= -->
       <z-tab-panel value="keys" label="SSH-Keys (Vault)">
         <div class="z-stack" style="padding-top: var(--space-4);">
-          <z-alert status="info" title="Sicherer Key-Vault (0600, keine Passwörter)">
+          <z-alert status="info" title="Sicherer Key-Vault (0600, AES-256-GCM Passphrase-Vault)">
             Verwaltete Private Keys werden mit <span class="z-mono">0600</span>-Rechten lokal unter
-            <span class="z-mono">~/.zenit-ops/keys/</span> abgelegt und niemals in JSON-Dateien serialisiert oder über
-            die API ausgeliefert.
+            <span class="z-mono">~/.zenit-ops/keys/</span> abgelegt. Optionale Key-Passphrases werden getrennt mit
+            <span class="z-mono">AES-256-GCM</span> verschlüsselt gespeichert und niemals im Klartext in JSON-Dateien
+            oder über die API ausgeliefert.
           </z-alert>
 
           <div class="ops-grid-equal">
@@ -473,6 +474,27 @@ const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u0
                     />
                   </z-field>
                 </div>
+                <z-field label="Passphrase (optional)" for="gen-key-passphrase">
+                  <input
+                    zInput
+                    id="gen-key-passphrase"
+                    name="genKeyPassphrase"
+                    type="password"
+                    autocomplete="new-password"
+                    [(ngModel)]="genKeyPassphrase"
+                    placeholder="Leer lassen für unverschlüsselten Key…"
+                  />
+                </z-field>
+                @if (genKeyPassphrase) {
+                  <label class="z-cluster" style="cursor: pointer;">
+                    <input
+                      type="checkbox"
+                      name="genKeySavePassphrase"
+                      [(ngModel)]="genKeySavePassphrase"
+                    />
+                    <span class="body-sm">Passphrase verschlüsselt im Vault speichern (Auto-Entsperrung nach Neustart)</span>
+                  </label>
+                }
                 <div>
                   <button zBtn="primary" type="submit" [loading]="generatingKey()">
                     <z-icon name="vpn_key" size="sm" />
@@ -531,7 +553,7 @@ const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u0
                 </div>
 
                 <z-field
-                  label="Oder OpenSSH/PEM Private-Key-Inhalt (passwortfrei, wird mit 0600 im Vault gespeichert)"
+                  label="Oder OpenSSH/PEM Private-Key-Inhalt (optional mit Passphrase, wird mit 0600 im Vault gespeichert)"
                   for="imp-key-pem"
                 >
                   <textarea
@@ -543,6 +565,29 @@ const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u0
                     placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;..."
                   ></textarea>
                 </z-field>
+
+                <z-field label="Passphrase (optional, für verschlüsselte SSH-Keys)" for="imp-key-passphrase">
+                  <input
+                    zInput
+                    id="imp-key-passphrase"
+                    name="importKeyPassphrase"
+                    type="password"
+                    autocomplete="off"
+                    [(ngModel)]="importKeyPassphrase"
+                    placeholder="Passphrase eingeben, falls der Key geschützt ist…"
+                  />
+                </z-field>
+
+                @if (importKeyPassphrase) {
+                  <label class="z-cluster" style="cursor: pointer;">
+                    <input
+                      type="checkbox"
+                      name="importKeySavePassphrase"
+                      [(ngModel)]="importKeySavePassphrase"
+                    />
+                    <span class="body-sm">Passphrase verschlüsselt im Vault speichern (Auto-Entsperrung nach Neustart)</span>
+                  </label>
+                }
 
                 <div>
                   <button zBtn="primary" type="submit" [loading]="importingKey()">
@@ -606,11 +651,11 @@ const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u0
                           <button
                             zBtn="primary"
                             size="sm"
-                            [disabled]="dk.encrypted || isKeyPathRegistered(dk.privateKeyPath)"
+                            [disabled]="isKeyPathRegistered(dk.privateKeyPath)"
                             [loading]="registeringKeyPath() === dk.privateKeyPath"
                             (click)="registerDiscoveredKey(dk)"
                           >
-                            Registrieren
+                            {{ dk.encrypted ? 'Mit Passphrase registrieren' : 'Registrieren' }}
                           </button>
                         </td>
                       </tr>
@@ -650,8 +695,12 @@ const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u0
                             <z-badge [status]="k.managed ? 'info' : 'neutral'">
                               {{ k.managed ? 'Vault (0600)' : 'Extern' }}
                             </z-badge>
-                            @if (k.unlocked) {
+                            @if (k.hasSavedPassphrase && k.unlocked) {
+                              <z-badge status="success">Passphrase gespeichert</z-badge>
+                            } @else if (k.unlocked) {
                               <z-badge status="success">Entsperrt (RAM)</z-badge>
+                            } @else if (k.hasSavedPassphrase) {
+                              <z-badge status="warning">Gespeichert (gesperrt)</z-badge>
                             } @else if (k.encrypted) {
                               <z-badge status="warning">Passphrase nötig</z-badge>
                             }
@@ -682,6 +731,16 @@ const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u0
                               >
                                 Sperren
                               </button>
+                              @if (k.encrypted && !k.hasSavedPassphrase) {
+                                <button
+                                  zBtn="secondary"
+                                  size="sm"
+                                  type="button"
+                                  (click)="toggleUnlockKey(k)"
+                                >
+                                  Passphrase speichern
+                                </button>
+                              }
                             } @else if (k.encrypted) {
                               <button
                                 zBtn="primary"
@@ -690,6 +749,16 @@ const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u0
                                 (click)="toggleUnlockKey(k)"
                               >
                                 Entsperren (Passphrase)
+                              </button>
+                            }
+                            @if (k.hasSavedPassphrase) {
+                              <button
+                                zBtn="secondary"
+                                size="sm"
+                                type="button"
+                                (click)="deleteSavedPassphrase(k)"
+                              >
+                                Passphrase entfernen
                               </button>
                             }
                             <button
@@ -725,31 +794,43 @@ const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u0
                         <tr>
                           <td colspan="5">
                             <form
-                              class="z-cluster"
-                              style="padding: var(--space-3); background: var(--surface-subtle, var(--surface-raised)); border-radius: var(--radius-md); border: 1px solid var(--border); flex-wrap: wrap;"
+                              class="z-stack"
+                              style="padding: var(--space-3); background: var(--surface-raised); border-radius: var(--radius-md); border: 1px solid var(--border); gap: var(--space-2);"
                               (ngSubmit)="submitUnlockKey(k)"
                             >
-                              <span class="title-sm">Key „{{ k.name }}“ entsperren (nur im RAM, nie gespeichert):</span>
-                              <input
-                                zInput
-                                type="password"
-                                name="unlockPassphrase"
-                                autocomplete="off"
-                                [(ngModel)]="unlockPassphrase"
-                                placeholder="SSH-Key Passphrase eingeben…"
-                                style="min-width: 260px;"
-                              />
-                              <button
-                                zBtn="primary"
-                                size="sm"
-                                type="submit"
-                                [disabled]="unlockingKey() || !unlockPassphrase"
-                              >
-                                {{ unlockingKey() ? 'Prüfe…' : 'Entsperren' }}
-                              </button>
-                              <button zBtn="ghost" size="sm" type="button" (click)="unlockingKeyId.set(null)">
-                                Abbrechen
-                              </button>
+                              <div class="z-cluster" style="flex-wrap: wrap;">
+                                <span class="title-sm">Passphrase für Key „{{ k.name }}“:</span>
+                                <input
+                                  zInput
+                                  type="password"
+                                  name="unlockPassphrase"
+                                  autocomplete="off"
+                                  [(ngModel)]="unlockPassphrase"
+                                  placeholder="SSH-Key Passphrase eingeben…"
+                                  style="min-width: 260px;"
+                                />
+                                <button
+                                  zBtn="primary"
+                                  size="sm"
+                                  type="submit"
+                                  [disabled]="unlockingKey() || !unlockPassphrase"
+                                >
+                                  {{ unlockingKey() ? 'Prüfe…' : (unlockRememberPassphrase ? 'Entsperren & speichern' : 'Nur im RAM entsperren') }}
+                                </button>
+                                <button zBtn="ghost" size="sm" type="button" (click)="unlockingKeyId.set(null)">
+                                  Abbrechen
+                                </button>
+                              </div>
+                              <label class="z-cluster" style="cursor: pointer;">
+                                <input
+                                  type="checkbox"
+                                  name="unlockRememberPassphrase"
+                                  [(ngModel)]="unlockRememberPassphrase"
+                                />
+                                <span class="caption z-muted">
+                                  Passphrase verschlüsselt (AES-256-GCM) im lokalen Vault speichern — Key wird nach Neustart automatisch entsperrt
+                                </span>
+                              </label>
                             </form>
                           </td>
                         </tr>
@@ -1266,6 +1347,7 @@ export class SshComponent implements OnInit, OnDestroy {
   readonly unlockingKeyId = signal<string | null>(null);
   readonly unlockingKey = signal(false);
   unlockPassphrase = '';
+  unlockRememberPassphrase = true;
   readonly generatingKey = signal<boolean>(false);
   readonly lastGeneratedKey = signal<SSHKey | null>(null);
   readonly discoveringKeys = signal<boolean>(false);
@@ -1273,9 +1355,13 @@ export class SshComponent implements OnInit, OnDestroy {
   readonly importingKey = signal<boolean>(false);
   genKeyName = '';
   genKeyComment = '';
+  genKeyPassphrase = '';
+  genKeySavePassphrase = true;
   importKeyName = '';
   importKeyPath = '';
   importKeyPem = '';
+  importKeyPassphrase = '';
+  importKeySavePassphrase = true;
 
   // Tab 3: SSH Groups, Multi-Host Tester & Workspace Assignment
   readonly editingGroupId = signal<string | null>(null);
@@ -1535,6 +1621,7 @@ export class SshComponent implements OnInit, OnDestroy {
     this.activeTab.set('keys');
     this.unlockingKeyId.set(k.id);
     this.unlockPassphrase = '';
+    this.unlockRememberPassphrase = true;
   }
 
   async openInKubernetes(h: SSHHost): Promise<void> {
@@ -1937,12 +2024,24 @@ export class SshComponent implements OnInit, OnDestroy {
     }
     this.generatingKey.set(true);
     try {
-      const created = await this.api.generateSSHKey(this.genKeyName.trim(), this.genKeyComment.trim());
+      const created = await this.api.generateSSHKey(
+        this.genKeyName.trim(),
+        this.genKeyComment.trim(),
+        this.genKeyPassphrase,
+        this.genKeySavePassphrase,
+      );
       this.lastGeneratedKey.set(created);
       this.genKeyName = '';
       this.genKeyComment = '';
+      this.genKeyPassphrase = '';
+      this.genKeySavePassphrase = true;
       await this.loadAll();
-      this.toast.success(`Ed25519 Key „${created.name}“ erstellt (0600).`);
+      const suffix = created.hasSavedPassphrase
+        ? ' (Passphrase verschlüsselt gespeichert)'
+        : created.encrypted
+          ? ' (Passphrase im RAM entsperrt)'
+          : ' (0600)';
+      this.toast.success(`Ed25519 Key „${created.name}“ erstellt${suffix}.`);
     } catch (err) {
       this.toast.error(this.extractErr(err, 'Key-Generierung fehlgeschlagen.'));
     } finally {
@@ -1965,6 +2064,15 @@ export class SshComponent implements OnInit, OnDestroy {
   }
 
   async registerDiscoveredKey(dk: DiscoveredSSHKey): Promise<void> {
+    if (dk.encrypted && !dk.publicKey) {
+      this.importKeyName = dk.name;
+      this.importKeyPath = dk.privateKeyPath;
+      this.importKeyPem = '';
+      this.importKeyPassphrase = '';
+      this.importKeySavePassphrase = true;
+      this.toast.show(`Pfad für „${dk.name}“ übernommen — bitte Passphrase im Import-Formular eingeben.`);
+      return;
+    }
     this.registeringKeyPath.set(dk.privateKeyPath);
     try {
       const created = await this.api.importSSHKey({
@@ -1972,7 +2080,14 @@ export class SshComponent implements OnInit, OnDestroy {
         privateKeyPath: dk.privateKeyPath,
       });
       await this.loadAll();
-      this.toast.success(`Key „${created.name}“ im Vault registriert.`);
+      if (dk.encrypted) {
+        this.unlockingKeyId.set(created.id);
+        this.unlockPassphrase = '';
+        this.unlockRememberPassphrase = true;
+        this.toast.success(`Key „${created.name}“ registriert — Passphrase jetzt eingeben & optional speichern.`);
+      } else {
+        this.toast.success(`Key „${created.name}“ im Vault registriert.`);
+      }
     } catch (err) {
       this.toast.error(this.extractErr(err, 'Key konnte nicht registriert werden.'));
     } finally {
@@ -1984,6 +2099,8 @@ export class SshComponent implements OnInit, OnDestroy {
     const name = this.importKeyName.trim();
     const pem = this.importKeyPem.trim();
     const path = this.importKeyPath.trim();
+    const passphrase = this.importKeyPassphrase;
+    const savePassphrase = this.importKeySavePassphrase;
     if (!name) {
       this.toast.error('Bitte gib einen Key-Namen an.');
       return;
@@ -1998,12 +2115,21 @@ export class SshComponent implements OnInit, OnDestroy {
         name,
         privateKey: pem || undefined,
         privateKeyPath: pem ? undefined : path,
+        passphrase: passphrase || undefined,
+        savePassphrase: passphrase ? savePassphrase : false,
       });
       this.importKeyName = '';
       this.importKeyPath = '';
       this.importKeyPem = '';
+      this.importKeyPassphrase = '';
+      this.importKeySavePassphrase = true;
       await this.loadAll();
-      this.toast.success(`SSH-Key „${created.name}“ importiert.`);
+      const suffix = created.hasSavedPassphrase
+        ? ' (Passphrase verschlüsselt gespeichert)'
+        : created.unlocked
+          ? ' (im RAM entsperrt)'
+          : '';
+      this.toast.success(`SSH-Key „${created.name}“ importiert${suffix}.`);
     } catch (err) {
       this.toast.error(this.extractErr(err, 'Key-Import fehlgeschlagen.'));
     } finally {
@@ -2019,17 +2145,22 @@ export class SshComponent implements OnInit, OnDestroy {
     }
     this.unlockingKeyId.set(k.id);
     this.unlockPassphrase = '';
+    this.unlockRememberPassphrase = true;
   }
 
   async submitUnlockKey(k: SSHKey): Promise<void> {
     if (!this.unlockPassphrase) return;
     this.unlockingKey.set(true);
     try {
-      await this.api.unlockSSHKey(k.id, this.unlockPassphrase);
+      const res = await this.api.unlockSSHKey(k.id, this.unlockPassphrase, this.unlockRememberPassphrase);
       this.unlockPassphrase = '';
       this.unlockingKeyId.set(null);
       await this.loadAll();
-      this.toast.show(`SSH-Key „${k.name}“ im Arbeitsspeicher entsperrt.`);
+      if (res.hasSavedPassphrase) {
+        this.toast.success(`SSH-Key „${k.name}“ entsperrt und Passphrase verschlüsselt gespeichert.`);
+      } else {
+        this.toast.show(`SSH-Key „${k.name}“ im Arbeitsspeicher entsperrt.`);
+      }
     } catch (err) {
       this.toast.error(this.extractErr(err, 'Passphrase ungültig.'));
     } finally {
@@ -2041,9 +2172,19 @@ export class SshComponent implements OnInit, OnDestroy {
     try {
       await this.api.lockSSHKey(k.id);
       await this.loadAll();
-      this.toast.show(`SSH-Key „${k.name}“ wieder gesperrt.`);
+      this.toast.show(`SSH-Key „${k.name}“ im RAM gesperrt.`);
     } catch (err) {
       this.toast.error(this.extractErr(err, 'Key konnte nicht gesperrt werden.'));
+    }
+  }
+
+  async deleteSavedPassphrase(k: SSHKey): Promise<void> {
+    try {
+      await this.api.deleteSSHKeyPassphrase(k.id);
+      await this.loadAll();
+      this.toast.show(`Gespeicherte Passphrase für „${k.name}“ gelöscht und Key gesperrt.`);
+    } catch (err) {
+      this.toast.error(this.extractErr(err, 'Gespeicherte Passphrase konnte nicht gelöscht werden.'));
     }
   }
 

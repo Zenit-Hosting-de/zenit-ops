@@ -17,18 +17,19 @@ import (
 )
 
 // SSHKey represents metadata for a managed or externally referenced SSH private key.
-// Private key bytes are NEVER serialized into JSON or returned by any API endpoint.
+// Private key bytes and passphrases are NEVER serialized into ssh_keys.json or returned by any API endpoint.
 type SSHKey struct {
-	ID             string    `json:"id"`
-	Name           string    `json:"name"`
-	Algorithm      string    `json:"algorithm"`
-	PrivateKeyPath string    `json:"privateKeyPath"`
-	PublicKey      string    `json:"publicKey"`
-	Fingerprint    string    `json:"fingerprint"`
-	Managed        bool      `json:"managed"`
-	Encrypted      bool      `json:"encrypted,omitempty"`
-	Unlocked       bool      `json:"unlocked,omitempty"`
-	CreatedAt      time.Time `json:"createdAt"`
+	ID                 string    `json:"id"`
+	Name               string    `json:"name"`
+	Algorithm          string    `json:"algorithm"`
+	PrivateKeyPath     string    `json:"privateKeyPath"`
+	PublicKey          string    `json:"publicKey"`
+	Fingerprint        string    `json:"fingerprint"`
+	Managed            bool      `json:"managed"`
+	Encrypted          bool      `json:"encrypted,omitempty"`
+	Unlocked           bool      `json:"unlocked,omitempty"`
+	HasSavedPassphrase bool      `json:"hasSavedPassphrase,omitempty"`
+	CreatedAt          time.Time `json:"createdAt"`
 }
 
 // DiscoveredKey describes a local SSH key found in ~/.ssh during auto-discovery.
@@ -72,7 +73,7 @@ func (s *Store) saveKeysLocked() error {
 	return os.Rename(tmp, s.keysFile)
 }
 
-// ListKeys returns all registered SSH keys (public metadata only + live session unlock status).
+// ListKeys returns all registered SSH keys (public metadata only + live unlock & saved-passphrase status).
 func (s *Store) ListKeys() []SSHKey {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -80,6 +81,9 @@ func (s *Store) ListKeys() []SSHKey {
 	for i, k := range s.keys {
 		if _, ok := s.unlockedSigners[k.ID]; ok {
 			k.Unlocked = true
+		}
+		if _, ok := s.savedPassphrases[k.ID]; ok {
+			k.HasSavedPassphrase = true
 		}
 		if !k.Encrypted && k.PrivateKeyPath != "" {
 			if raw, err := os.ReadFile(expandKeyPath(k.PrivateKeyPath)); err == nil {
@@ -98,6 +102,13 @@ func (s *Store) ListKeys() []SSHKey {
 
 // UnlockKey decrypts a passphrase-protected SSH key into session-only RAM (never persisted to disk).
 func (s *Store) UnlockKey(keyID, passphrase string) error {
+	return s.UnlockKeyWithOptions(keyID, passphrase, false)
+}
+
+// UnlockKeyWithOptions decrypts a passphrase-protected SSH key into RAM and, when remember is true,
+// stores the passphrase encrypted with AES-256-GCM in the local vault (0600) so the key auto-unlocks
+// across restarts.
+func (s *Store) UnlockKeyWithOptions(keyID, passphrase string, remember bool) error {
 	keyID = strings.TrimSpace(keyID)
 	if keyID == "" {
 		return errors.New("keyId is required")
@@ -121,6 +132,12 @@ func (s *Store) UnlockKey(keyID, passphrase string) error {
 	}
 
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if remember {
+		if err := s.storeEncryptedPassphraseLocked(k.ID, passphrase); err != nil {
+			return fmt.Errorf("Passphrase konnte nicht im Vault gespeichert werden: %w", err)
+		}
+	}
 	if s.unlockedSigners == nil {
 		s.unlockedSigners = make(map[string]ssh.Signer)
 	}
@@ -128,15 +145,20 @@ func (s *Store) UnlockKey(keyID, passphrase string) error {
 	if resolved != "" {
 		s.unlockedSigners["path:"+filepath.Clean(resolved)] = signer
 	}
-	s.mu.Unlock()
 	return nil
 }
 
 // LockKey removes a previously unlocked SSH key signer from memory.
 func (s *Store) LockKey(keyID string) {
+	_ = s.LockKeyWithOptions(keyID, false)
+}
+
+// LockKeyWithOptions removes a previously unlocked SSH key signer from memory and,
+// when forgetPassphrase is true, also deletes any encrypted passphrase persisted for keyID.
+func (s *Store) LockKeyWithOptions(keyID string, forgetPassphrase bool) error {
 	keyID = strings.TrimSpace(keyID)
 	if keyID == "" {
-		return
+		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -146,6 +168,13 @@ func (s *Store) LockKey(keyID string) {
 			delete(s.unlockedSigners, "path:"+filepath.Clean(expandKeyPath(k.PrivateKeyPath)))
 		}
 	}
+	if forgetPassphrase {
+		if _, ok := s.savedPassphrases[keyID]; ok {
+			delete(s.savedPassphrases, keyID)
+			return s.savePassphrasesLocked()
+		}
+	}
+	return nil
 }
 
 func (s *Store) getUnlockedSigner(keyID, keyPath string) ssh.Signer {
@@ -173,6 +202,12 @@ func (s *Store) GetKey(id string) (SSHKey, bool) {
 	defer s.mu.RUnlock()
 	for _, k := range s.keys {
 		if k.ID == id {
+			if _, ok := s.unlockedSigners[k.ID]; ok {
+				k.Unlocked = true
+			}
+			if _, ok := s.savedPassphrases[k.ID]; ok {
+				k.HasSavedPassphrase = true
+			}
 			return k, true
 		}
 	}
@@ -182,6 +217,13 @@ func (s *Store) GetKey(id string) (SSHKey, bool) {
 // GenerateEd25519Key generates a new OpenSSH Ed25519 key pair natively in Go, stores the private key
 // with 0600 permissions inside ~/.zenit-ops/keys/, and returns the key metadata + public key.
 func (s *Store) GenerateEd25519Key(name, comment string) (SSHKey, error) {
+	return s.GenerateEd25519KeyWithPassphrase(name, comment, "", false)
+}
+
+// GenerateEd25519KeyWithPassphrase generates a new OpenSSH Ed25519 key pair, optionally encrypted with
+// passphrase. When passphrase is non-empty and savePassphrase is true, the passphrase is encrypted with
+// AES-256-GCM in the local vault so the key auto-unlocks across restarts.
+func (s *Store) GenerateEd25519KeyWithPassphrase(name, comment, passphrase string, savePassphrase bool) (SSHKey, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return SSHKey{}, errors.New("key name is required")
@@ -195,7 +237,15 @@ func (s *Store) GenerateEd25519Key(name, comment string) (SSHKey, error) {
 	if err != nil {
 		return SSHKey{}, fmt.Errorf("generate ed25519 key: %w", err)
 	}
-	pemBlock, err := ssh.MarshalPrivateKey(priv, comment)
+
+	var pemBlock *pem.Block
+	encrypted := false
+	if passphrase != "" {
+		pemBlock, err = ssh.MarshalPrivateKeyWithPassphrase(priv, comment, []byte(passphrase))
+		encrypted = true
+	} else {
+		pemBlock, err = ssh.MarshalPrivateKey(priv, comment)
+	}
 	if err != nil {
 		return SSHKey{}, fmt.Errorf("marshal openssh private key: %w", err)
 	}
@@ -208,6 +258,14 @@ func (s *Store) GenerateEd25519Key(name, comment string) (SSHKey, error) {
 	pubLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub))) + " " + comment
 	fp := ssh.FingerprintSHA256(sshPub)
 
+	var unlockedSigner ssh.Signer
+	if encrypted {
+		unlockedSigner, err = ssh.NewSignerFromKey(priv)
+		if err != nil {
+			return SSHKey{}, fmt.Errorf("create signer from generated key: %w", err)
+		}
+	}
+
 	keyID := newKeyID()
 	if err := os.MkdirAll(s.keysDir, 0o700); err != nil {
 		return SSHKey{}, fmt.Errorf("create keys dir: %w", err)
@@ -219,7 +277,7 @@ func (s *Store) GenerateEd25519Key(name, comment string) (SSHKey, error) {
 	}
 	_ = os.WriteFile(pubPath, []byte(pubLine+"\n"), 0o644)
 
-	k := SSHKey{
+	stored := SSHKey{
 		ID:             keyID,
 		Name:           name,
 		Algorithm:      "ssh-ed25519",
@@ -227,21 +285,50 @@ func (s *Store) GenerateEd25519Key(name, comment string) (SSHKey, error) {
 		PublicKey:      pubLine,
 		Fingerprint:    fp,
 		Managed:        true,
+		Encrypted:      encrypted,
 		CreatedAt:      time.Now().UTC(),
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.keys = append(s.keys, k)
+	if encrypted && savePassphrase {
+		if err := s.storeEncryptedPassphraseLocked(keyID, passphrase); err != nil {
+			_ = os.Remove(privPath)
+			_ = os.Remove(pubPath)
+			return SSHKey{}, fmt.Errorf("save encrypted passphrase: %w", err)
+		}
+	}
+	s.keys = append(s.keys, stored)
 	if err := s.saveKeysLocked(); err != nil {
 		return SSHKey{}, err
 	}
-	return k, nil
+	if unlockedSigner != nil {
+		if s.unlockedSigners == nil {
+			s.unlockedSigners = make(map[string]ssh.Signer)
+		}
+		s.unlockedSigners[keyID] = unlockedSigner
+		s.unlockedSigners["path:"+filepath.Clean(privPath)] = unlockedSigner
+	}
+
+	out := stored
+	if unlockedSigner != nil {
+		out.Unlocked = true
+	}
+	if encrypted && savePassphrase {
+		out.HasSavedPassphrase = true
+	}
+	return out, nil
 }
 
 // ImportKey registers either an existing local key path (e.g. ~/.ssh/id_ed25519) or imports
 // raw OpenSSH/PEM private key content securely into ~/.zenit-ops/keys/ with 0600 permissions.
 func (s *Store) ImportKey(name, rawPrivateKey, existingPath string) (SSHKey, error) {
+	return s.ImportKeyWithPassphrase(name, rawPrivateKey, existingPath, "", false)
+}
+
+// ImportKeyWithPassphrase registers a local key path or imports raw PEM/OpenSSH private key content,
+// supporting passphrase-protected keys and optional AES-256-GCM encrypted passphrase persistence.
+func (s *Store) ImportKeyWithPassphrase(name, rawPrivateKey, existingPath, passphrase string, savePassphrase bool) (SSHKey, error) {
 	name = strings.TrimSpace(name)
 	rawPrivateKey = strings.TrimSpace(rawPrivateKey)
 	existingPath = strings.TrimSpace(existingPath)
@@ -256,22 +343,13 @@ func (s *Store) ImportKey(name, rawPrivateKey, existingPath string) (SSHKey, err
 	var privBytes []byte
 	var finalPath string
 	var managed bool
+	var encrypted bool
+	var pubKey ssh.PublicKey
+	var pubLine string
+	var unlockedSigner ssh.Signer
 
 	if rawPrivateKey != "" {
 		privBytes = []byte(rawPrivateKey + "\n")
-		signer, err := ssh.ParsePrivateKey(privBytes)
-		if err != nil {
-			return SSHKey{}, fmt.Errorf("invalid SSH private key (passphrase-protected keys must be unencrypted for non-interactive agents): %w", err)
-		}
-		if err := os.MkdirAll(s.keysDir, 0o700); err != nil {
-			return SSHKey{}, fmt.Errorf("create keys dir: %w", err)
-		}
-		finalPath = filepath.Join(s.keysDir, keyID)
-		if err := os.WriteFile(finalPath, privBytes, 0o600); err != nil {
-			return SSHKey{}, fmt.Errorf("write imported private key: %w", err)
-		}
-		pubLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))
-		_ = os.WriteFile(finalPath+".pub", []byte(pubLine+"\n"), 0o644)
 		managed = true
 	} else {
 		resolved := expandKeyPath(existingPath)
@@ -284,35 +362,46 @@ func (s *Store) ImportKey(name, rawPrivateKey, existingPath string) (SSHKey, err
 		managed = false
 	}
 
-	var pubKey ssh.PublicKey
-	var pubLine string
 	signer, err := ssh.ParsePrivateKey(privBytes)
 	if err != nil {
 		var passErr *ssh.PassphraseMissingError
-		if !managed && errors.As(err, &passErr) {
-			// Passphrase-protected local key (used via ssh-agent / SSH_AUTH_SOCK at dial time):
-			// derive public key metadata from the companion .pub file.
-			pubRaw, pErr := os.ReadFile(finalPath + ".pub")
-			if pErr != nil || strings.TrimSpace(string(pubRaw)) == "" {
-				return SSHKey{}, fmt.Errorf("passphrase-protected key requires companion %s.pub file for ssh-agent usage: %w", finalPath, err)
+		if errors.As(err, &passErr) {
+			encrypted = true
+			if passphrase != "" {
+				decSigner, decErr := ssh.ParsePrivateKeyWithPassphrase(privBytes, []byte(passphrase))
+				if decErr != nil {
+					return SSHKey{}, fmt.Errorf("Passphrase ungültig oder Private Key konnte nicht entsperrt werden: %w", decErr)
+				}
+				unlockedSigner = decSigner
+				pubKey = decSigner.PublicKey()
+				pubLine = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pubKey)))
+				if !managed {
+					if pubRaw, pErr := os.ReadFile(finalPath + ".pub"); pErr == nil && strings.TrimSpace(string(pubRaw)) != "" {
+						pubLine = strings.TrimSpace(string(pubRaw))
+					}
+				}
+			} else if !managed {
+				// Passphrase-protected local key without passphrase supplied at import time:
+				// derive public key metadata from the companion .pub file so it can be unlocked later.
+				pubRaw, pErr := os.ReadFile(finalPath + ".pub")
+				if pErr != nil || strings.TrimSpace(string(pubRaw)) == "" {
+					return SSHKey{}, fmt.Errorf("Passphrase-geschützter Key benötigt entweder die Passphrase beim Import oder eine %s.pub Datei: %w", finalPath, err)
+				}
+				parsedPub, _, _, _, parsePubErr := ssh.ParseAuthorizedKey(pubRaw)
+				if parsePubErr != nil {
+					return SSHKey{}, fmt.Errorf("parse companion public key %s.pub: %w", finalPath, parsePubErr)
+				}
+				pubKey = parsedPub
+				pubLine = strings.TrimSpace(string(pubRaw))
+			} else {
+				return SSHKey{}, fmt.Errorf("Passphrase-geschützter Private Key erkannt — bitte gib die Passphrase beim Import an: %w", err)
 			}
-			parsedPub, _, _, _, parsePubErr := ssh.ParseAuthorizedKey(pubRaw)
-			if parsePubErr != nil {
-				return SSHKey{}, fmt.Errorf("parse companion public key %s.pub: %w", finalPath, parsePubErr)
-			}
-			pubKey = parsedPub
-			pubLine = strings.TrimSpace(string(pubRaw))
 		} else {
-			if managed && finalPath != "" {
-				_ = os.Remove(finalPath)
-				_ = os.Remove(finalPath + ".pub")
-			}
 			return SSHKey{}, fmt.Errorf("parse SSH private key: %w", err)
 		}
 	} else {
 		pubKey = signer.PublicKey()
 		pubLine = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pubKey)))
-		// Try reading comment from companion .pub file if external
 		if !managed {
 			if pubRaw, pErr := os.ReadFile(finalPath + ".pub"); pErr == nil && strings.TrimSpace(string(pubRaw)) != "" {
 				pubLine = strings.TrimSpace(string(pubRaw))
@@ -320,7 +409,18 @@ func (s *Store) ImportKey(name, rawPrivateKey, existingPath string) (SSHKey, err
 		}
 	}
 
-	k := SSHKey{
+	if managed {
+		if err := os.MkdirAll(s.keysDir, 0o700); err != nil {
+			return SSHKey{}, fmt.Errorf("create keys dir: %w", err)
+		}
+		finalPath = filepath.Join(s.keysDir, keyID)
+		if err := os.WriteFile(finalPath, privBytes, 0o600); err != nil {
+			return SSHKey{}, fmt.Errorf("write imported private key: %w", err)
+		}
+		_ = os.WriteFile(finalPath+".pub", []byte(pubLine+"\n"), 0o644)
+	}
+
+	stored := SSHKey{
 		ID:             keyID,
 		Name:           name,
 		Algorithm:      pubKey.Type(),
@@ -328,19 +428,46 @@ func (s *Store) ImportKey(name, rawPrivateKey, existingPath string) (SSHKey, err
 		PublicKey:      pubLine,
 		Fingerprint:    ssh.FingerprintSHA256(pubKey),
 		Managed:        managed,
+		Encrypted:      encrypted,
 		CreatedAt:      time.Now().UTC(),
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.keys = append(s.keys, k)
+	if encrypted && passphrase != "" && savePassphrase {
+		if err := s.storeEncryptedPassphraseLocked(keyID, passphrase); err != nil {
+			if managed && finalPath != "" {
+				_ = os.Remove(finalPath)
+				_ = os.Remove(finalPath + ".pub")
+			}
+			return SSHKey{}, fmt.Errorf("save encrypted passphrase: %w", err)
+		}
+	}
+	s.keys = append(s.keys, stored)
 	if err := s.saveKeysLocked(); err != nil {
 		return SSHKey{}, err
 	}
-	return k, nil
+	if unlockedSigner != nil {
+		if s.unlockedSigners == nil {
+			s.unlockedSigners = make(map[string]ssh.Signer)
+		}
+		s.unlockedSigners[keyID] = unlockedSigner
+		if finalPath != "" {
+			s.unlockedSigners["path:"+filepath.Clean(finalPath)] = unlockedSigner
+		}
+	}
+
+	out := stored
+	if unlockedSigner != nil {
+		out.Unlocked = true
+	}
+	if encrypted && passphrase != "" && savePassphrase {
+		out.HasSavedPassphrase = true
+	}
+	return out, nil
 }
 
-// DeleteKey removes a key from the store (and deletes its managed private key file on disk).
+// DeleteKey removes a key from the store (and deletes its managed private key file and any saved passphrase).
 func (s *Store) DeleteKey(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -349,6 +476,14 @@ func (s *Store) DeleteKey(id string) error {
 			if k.Managed && k.PrivateKeyPath != "" {
 				_ = os.Remove(k.PrivateKeyPath)
 				_ = os.Remove(k.PrivateKeyPath + ".pub")
+			}
+			delete(s.unlockedSigners, id)
+			if k.PrivateKeyPath != "" {
+				delete(s.unlockedSigners, "path:"+filepath.Clean(expandKeyPath(k.PrivateKeyPath)))
+			}
+			if _, ok := s.savedPassphrases[id]; ok {
+				delete(s.savedPassphrases, id)
+				_ = s.savePassphrasesLocked()
 			}
 			s.keys = append(s.keys[:i], s.keys[i+1:]...)
 			// Clear references on hosts and groups

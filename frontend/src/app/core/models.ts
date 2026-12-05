@@ -877,6 +877,7 @@ export interface SSHKey {
   managed: boolean;
   encrypted?: boolean;
   unlocked?: boolean;
+  hasSavedPassphrase?: boolean;
   createdAt: string;
 }
 

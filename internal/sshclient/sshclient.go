@@ -46,16 +46,20 @@ type Host struct {
 // Store manages persisted SSH hosts, SSH keys (Key Vault), and SSH groups inside ~/.zenit-ops/
 // and provides both WebSocket PTY terminal sessions and policy-enforced agent command execution.
 type Store struct {
-	mu              sync.RWMutex
-	filePath        string
-	keysDir         string
-	keysFile        string
-	groupsFile      string
-	knownHostsPath  string // optional override (defaults to ~/.ssh/known_hosts)
-	hosts           []Host
-	keys            []SSHKey
-	groups          []SSHGroup
-	unlockedSigners map[string]ssh.Signer // session-only in-memory signers; NEVER persisted
+	mu                  sync.RWMutex
+	filePath            string
+	keysDir             string
+	keysFile            string
+	groupsFile          string
+	passphraseVaultFile string
+	vaultKeyFile        string
+	knownHostsPath      string // optional override (defaults to ~/.ssh/known_hosts)
+	hosts               []Host
+	keys                []SSHKey
+	groups              []SSHGroup
+	unlockedSigners     map[string]ssh.Signer // in-memory signers (populated on unlock or auto-unlock from encrypted vault)
+	savedPassphrases    map[string]string     // keyID -> AES-256-GCM encrypted base64 passphrase
+	vaultKey            []byte                // 32-byte AES-256 key loaded from keys/.vault.key (0600)
 }
 
 // NewStore opens or creates SSH hosts, keys, and groups stores inside dataDir.
@@ -63,15 +67,19 @@ func NewStore(dataDir string) (*Store, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err
 	}
+	keysDir := filepath.Join(dataDir, "keys")
 	s := &Store{
-		filePath:        filepath.Join(dataDir, "hosts.json"),
-		keysDir:         filepath.Join(dataDir, "keys"),
-		keysFile:        filepath.Join(dataDir, "ssh_keys.json"),
-		groupsFile:      filepath.Join(dataDir, "ssh_groups.json"),
-		hosts:           []Host{},
-		keys:            []SSHKey{},
-		groups:          []SSHGroup{},
-		unlockedSigners: make(map[string]ssh.Signer),
+		filePath:            filepath.Join(dataDir, "hosts.json"),
+		keysDir:             keysDir,
+		keysFile:            filepath.Join(dataDir, "ssh_keys.json"),
+		groupsFile:          filepath.Join(dataDir, "ssh_groups.json"),
+		passphraseVaultFile: filepath.Join(dataDir, passphraseVaultFileName),
+		vaultKeyFile:        filepath.Join(keysDir, vaultKeyFileName),
+		hosts:               []Host{},
+		keys:                []SSHKey{},
+		groups:              []SSHGroup{},
+		unlockedSigners:     make(map[string]ssh.Signer),
+		savedPassphrases:    make(map[string]string),
 	}
 	if err := s.load(); err != nil {
 		return nil, err
@@ -82,6 +90,10 @@ func NewStore(dataDir string) (*Store, error) {
 	if err := s.loadGroups(); err != nil {
 		return nil, err
 	}
+	if err := s.loadPassphrases(); err != nil {
+		return nil, err
+	}
+	s.autoUnlockSavedPassphrases()
 	return s, nil
 }
 
