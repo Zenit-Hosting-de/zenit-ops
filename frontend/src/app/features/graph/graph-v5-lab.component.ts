@@ -1950,6 +1950,22 @@ export class GraphV5LabComponent {
         const ctxKey = `${wsId}::${layer}`;
         if (ctxKey === this.lastContextKey) return;
         this.lastContextKey = ctxKey;
+        // Invalidate requests still in flight for the previous workspace/layer.
+        this.similarSeq++;
+        this.duplicateSeq++;
+        this.gitDiffSeq++;
+        this.refactorSeq++;
+        this.briefSeq++;
+        this.memorySyncSeq++;
+        this.benchmarkSeq++;
+        this.loadingSimilar.set(false);
+        this.loadingDuplicates.set(false);
+        this.loadingGitDiff.set(false);
+        this.loadingRefactor.set(false);
+        this.loadingBrief.set(false);
+        this.writingBrief.set(false);
+        this.syncingMemory.set(false);
+        this.runningBenchmark.set(false);
         this.similarityReport.set(null);
         this.similarityError.set('');
         this.duplicateReport.set(null);

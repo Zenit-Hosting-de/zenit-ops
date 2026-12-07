@@ -1947,6 +1947,11 @@ export class GraphV4IntelComponent {
         if (contextChanged) {
           this.lastContextKey = ctxKey;
           this.lastGraphStamp = graphStamp;
+          // Drop planner/call-chain results still in flight for the previous workspace/layer.
+          this.planSeq++;
+          this.callChainSeq++;
+          this.planningTask.set(false);
+          this.tracingCallChain.set(false);
           this.gqlResult.set(null);
           this.gqlPresets.set([]);
           this.contractReport.set(null);

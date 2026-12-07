@@ -693,20 +693,6 @@ export class DevOpsDeepApiService {
     );
   }
 
-  execKubectl(
-    command: string,
-    namespace?: string,
-    sshHostId?: string,
-  ): Promise<K8sExecResult> {
-    return firstValueFrom(
-      this.http.post<K8sExecResult>('/api/k8s/exec', {
-        command,
-        ...(namespace?.trim() ? { namespace: namespace.trim() } : {}),
-        ...(sshHostId?.trim() ? { sshHostId: sshHostId.trim() } : {}),
-      }),
-    );
-  }
-
   // --- SSH Deep Ops ---
 
   resetHostKey(hostId: string): Promise<SSHResetHostKeyResponse> {

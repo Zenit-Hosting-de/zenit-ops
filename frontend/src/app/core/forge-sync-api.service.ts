@@ -150,10 +150,9 @@ export class ForgeSyncApiService {
       fetchTags: opts?.fetchTags,
       bump: opts?.bump,
     });
+    const url = `/api/workspaces/${encodeURIComponent(workspaceId)}/forge/releases/plan${q}`;
     return firstValueFrom(
-      this.http.get<UnifiedReleasePlan>(
-        `/api/workspaces/${encodeURIComponent(workspaceId)}/forge/releases/plan${q}`,
-      ),
+      opts?.fetchTags ? this.http.post<UnifiedReleasePlan>(url, {}) : this.http.get<UnifiedReleasePlan>(url),
     );
   }
 

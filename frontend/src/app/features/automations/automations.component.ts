@@ -43,6 +43,8 @@ import {
   ModelOption,
   ProjectScript,
   ScheduledTask,
+  WebhookConfig,
+  WebhookDelivery,
 } from '../../core/models';
 
 type ExtendedAutomationKind = AutomationKind | 'pipeline' | 'script' | 'webhook' | 'ssh_check' | 'deploy';
@@ -2046,6 +2048,52 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
             </div>
           }
         </z-panel>
+
+        <!-- 4. Eingehende Webhooks -->
+        @if (webhookConfig(); as wh) {
+          <z-panel title="Eingehende Webhooks" headingLevel="2">
+            <div class="z-cluster" zPanelActions>
+              <z-badge [status]="wh.enabled ? 'success' : 'neutral'" [dot]="true">
+                {{ wh.enabled ? 'Aktiv' : 'Deaktiviert' }}
+              </z-badge>
+              <z-badge [status]="wh.hasSecret ? 'success' : 'warning'">
+                {{ wh.hasSecret ? 'Secret gesetzt' : 'Kein Secret' }}
+              </z-badge>
+            </div>
+            <div class="z-cluster">
+              <z-badge [status]="wh.autoCreateTaskOnIssue ? 'info' : 'neutral'">
+                Issue → Task{{ wh.issueLabelFilter ? ' (' + wh.issueLabelFilter + ')' : '' }}
+              </z-badge>
+              <z-badge [status]="wh.autoReviewOnPR ? 'info' : 'neutral'">PR-Review</z-badge>
+              <z-badge [status]="wh.autoAlertOnCIFailure ? 'info' : 'neutral'">CI-Alarm</z-badge>
+            </div>
+            @if (webhookDeliveries().length === 0) {
+              <p class="body-sm auto-muted-p" style="padding-top: var(--space-2);">
+                Noch keine Zustellungen empfangen.
+              </p>
+            } @else {
+              <div class="auto-history-list">
+                @for (d of webhookDeliveries(); track d.id) {
+                  <div class="auto-history-row" [class.auto-history-row--error]="d.status === 'rejected'">
+                    <div class="auto-history-row__head">
+                      <div class="z-cluster">
+                        <z-badge [status]="d.status === 'processed' ? 'success' : d.status === 'rejected' ? 'danger' : 'neutral'">
+                          {{ d.actionTaken || d.status }}
+                        </z-badge>
+                        @if ((d.count ?? 0) > 1) {
+                          <z-badge status="neutral">×{{ d.count }}</z-badge>
+                        }
+                        <span class="caption z-mono z-muted">{{ d.provider }} · {{ d.eventType }}</span>
+                      </div>
+                      <span class="caption z-mono z-subtle">{{ formatTimestamp(d.receivedAt) }}</span>
+                    </div>
+                    <p class="auto-history-summary body-sm">{{ d.summary }}</p>
+                  </div>
+                }
+              </div>
+            }
+          </z-panel>
+        }
       }
     </div>
   `,
@@ -2078,6 +2126,8 @@ export class AutomationsComponent {
   readonly triggeringEvent = signal<boolean>(false);
   readonly testingWebhook = signal<boolean>(false);
   readonly expandedHistory = signal<Record<string, boolean>>({});
+  readonly webhookConfig = signal<WebhookConfig | null>(null);
+  readonly webhookDeliveries = signal<WebhookDelivery[]>([]);
 
   // Custom Create form state
   readonly formName = signal<string>('');
@@ -2282,13 +2332,15 @@ export class AutomationsComponent {
     this.formScriptId.set('');
     this.formSubagent.set('');
     this.expandedHistory.set({});
+    this.schedules.set([]);
+    this.projectScripts.set([]);
+    this.subagents.set([]);
+    this.webhookConfig.set(null);
+    this.webhookDeliveries.set([]);
 
     if (!wsId) {
       this.loadSeq++;
       this.auxLoadSeq++;
-      this.schedules.set([]);
-      this.projectScripts.set([]);
-      this.subagents.set([]);
       return;
     }
 
@@ -2331,11 +2383,19 @@ export class AutomationsComponent {
 
   private async loadWorkspaceOptions(workspaceId: string): Promise<void> {
     const seq = ++this.auxLoadSeq;
-    const [scriptsRes, agentsRes] = await Promise.allSettled([
+    const [scriptsRes, agentsRes, webhookRes] = await Promise.allSettled([
       this.api.listProjectScripts(workspaceId),
       this.api.listSubagents(workspaceId),
+      this.api.getWebhookConfig(workspaceId),
     ]);
     if (seq !== this.auxLoadSeq) return;
+    if (webhookRes.status === 'fulfilled') {
+      this.webhookConfig.set(webhookRes.value.config);
+      this.webhookDeliveries.set((webhookRes.value.deliveries ?? []).slice(0, 20));
+    } else {
+      this.webhookConfig.set(null);
+      this.webhookDeliveries.set([]);
+    }
     if (scriptsRes.status === 'fulfilled') {
       this.projectScripts.set(scriptsRes.value.scripts ?? []);
     } else {
@@ -2350,6 +2410,8 @@ export class AutomationsComponent {
 
   private async loadSchedules(workspaceId: string, silent = false): Promise<void> {
     const seq = ++this.loadSeq;
+    // A silent reload that supersedes a visible one must take over its loading flag, or it sticks.
+    silent = silent && !this.loading();
     if (!silent) {
       this.loading.set(true);
       this.loadError.set('');
@@ -2404,7 +2466,7 @@ export class AutomationsComponent {
           } satisfies AutomationCreatePayload,
         ),
       );
-      this.upsertSchedule(res.schedule);
+      this.upsertSchedule(res.schedule, ws.id);
       this.toast.success(`Automation „${res.schedule.name}“ aktiviert.`);
     } catch (err: unknown) {
       this.toast.error(
@@ -2541,7 +2603,7 @@ export class AutomationsComponent {
           payload,
         ),
       );
-      this.upsertSchedule(res.schedule);
+      this.upsertSchedule(res.schedule, ws.id);
       this.formName.set('');
       this.formPrompt.set('');
       this.formCronExpr.set('');
@@ -2674,7 +2736,7 @@ export class AutomationsComponent {
           patch,
         ),
       );
-      this.upsertSchedule(res.schedule);
+      this.upsertSchedule(res.schedule, ws.id);
       this.editingId.set('');
       this.toast.success(`Automation „${res.schedule.name}“ gespeichert.`);
     } catch (err: unknown) {
@@ -2698,7 +2760,7 @@ export class AutomationsComponent {
           { enabled } satisfies AutomationPatchPayload,
         ),
       );
-      this.upsertSchedule(res.schedule);
+      this.upsertSchedule(res.schedule, ws.id);
       if (this.editingId() === res.schedule.id) {
         this.editEnabled.set(res.schedule.enabled);
       }
@@ -2718,6 +2780,17 @@ export class AutomationsComponent {
     const ws = this.state.selectedWorkspace();
     if (!ws || this.runningId() === task.id) return;
 
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Automation „${task.name}“ jetzt ausführen?`,
+        body: `Die Automation (${this.kindLabel(task.kind)}) wird sofort außerhalb ihres Zeitplans gestartet, inklusive verketteter Folge-Automationen und Webhook-Benachrichtigungen.`,
+        confirmLabel: 'Jetzt ausführen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed || this.runningId() === task.id) return;
+
     this.runningId.set(task.id);
     try {
       const res = await firstValueFrom(
@@ -2726,7 +2799,7 @@ export class AutomationsComponent {
           {},
         ),
       );
-      this.upsertSchedule(res.schedule);
+      this.upsertSchedule(res.schedule, ws.id);
       if (res.schedule.lastStatus === 'error') {
         this.toast.error(
           `Ausführung von „${res.schedule.name}“ fehlgeschlagen.`,
@@ -3026,7 +3099,8 @@ export class AutomationsComponent {
     return { value: parsed };
   }
 
-  private upsertSchedule(schedule: ExtendedScheduledTask): void {
+  private upsertSchedule(schedule: ExtendedScheduledTask, workspaceId: string): void {
+    if (this.state.selectedWorkspaceIdResolved() !== workspaceId) return;
     this.schedules.update((list) => {
       const idx = list.findIndex((item) => item.id === schedule.id);
       if (idx >= 0) {

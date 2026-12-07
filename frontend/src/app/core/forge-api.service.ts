@@ -429,43 +429,4 @@ export class ForgeApiService {
       ),
     );
   }
-
-  listReleases(
-    workspaceId: string,
-    opts?: { layerId?: string; instanceId?: string; repo?: string; limit?: number },
-  ): Promise<{ repo: DetectedForgeRepo; releases: ForgeRelease[] }> {
-    const q = this.buildQuery({
-      layerId: opts?.layerId,
-      instanceId: opts?.instanceId,
-      repo: opts?.repo,
-      limit: opts?.limit,
-    });
-    return firstValueFrom(
-      this.http.get<{ repo: DetectedForgeRepo; releases: ForgeRelease[] }>(
-        `/api/workspaces/${encodeURIComponent(workspaceId)}/forge/releases${q}`,
-      ),
-    );
-  }
-
-  createRelease(
-    workspaceId: string,
-    payload: {
-      layerId?: string;
-      instanceId?: string;
-      repo?: string;
-      tagName: string;
-      targetRef?: string;
-      name: string;
-      body?: string;
-      draft?: boolean;
-      prerelease?: boolean;
-    },
-  ): Promise<{ release: ForgeRelease; repo: DetectedForgeRepo }> {
-    return firstValueFrom(
-      this.http.post<{ release: ForgeRelease; repo: DetectedForgeRepo }>(
-        `/api/workspaces/${encodeURIComponent(workspaceId)}/forge/releases`,
-        payload,
-      ),
-    );
-  }
 }

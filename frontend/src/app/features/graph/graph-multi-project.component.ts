@@ -1756,6 +1756,8 @@ export class GraphMultiProjectComponent {
     this.expandedPairs.set(new Set());
     this.visibleLayers.set(new Set());
     this.selectedCanvasNode.set(null);
+    this.impactSeq++; // drop a blast-radius result still in flight for the previous graph
+    this.simulatingImpact.set(false);
     this.impactReport.set(null);
     this.impactError.set('');
     this.clearImpactHighlights();

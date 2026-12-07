@@ -9,11 +9,13 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZBadge,
   ZBadgeStatus,
   ZButton,
+  ZDialog,
   ZEmptyState,
   ZField,
   ZIcon,
@@ -763,6 +765,7 @@ export class GitForgeCiReposComponent {
   private readonly state = inject(WorkstationStateService);
   private readonly toast = inject(ZToast);
   private readonly router = inject(Router);
+  private readonly dialog = inject(ZDialog);
 
   // CI Pipelines state
   readonly pipelines = signal<ForgeCIPipeline[]>([]);
@@ -874,6 +877,7 @@ export class GitForgeCiReposComponent {
       const res = await this.forgeApi.getPipelineLogs(wsId, pipeline.id, {
         layerId: this.layerId() || undefined,
       });
+      if (wsId !== this.workspaceId()) return;
       this.selectedLogPipeline.set(pipeline);
       this.pipelineLog.set(res.log ?? '');
     } catch (err: unknown) {
@@ -951,6 +955,16 @@ export class GitForgeCiReposComponent {
   async cancelPipeline(pipeline: ForgeCIPipeline): Promise<void> {
     const wsId = this.workspaceId();
     if (!wsId) return;
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Pipeline ${pipeline.id} abbrechen?`,
+        body: `„${pipeline.name || 'CI Pipeline'}“ auf ${pipeline.ref || 'unbekanntem Ref'} wird auf der Forge abgebrochen; laufende Jobs (auch Deployments) stoppen sofort.`,
+        confirmLabel: 'Pipeline abbrechen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed || wsId !== this.workspaceId()) return;
     this.cancelingId.set(pipeline.id);
     try {
       await this.forgeApi.cancelPipeline(wsId, pipeline.id, {
@@ -987,6 +1001,8 @@ export class GitForgeCiReposComponent {
   onInstanceChange(instanceId: string): void {
     this.selectedInstanceId.set(instanceId);
     this.reposError.set('');
+    this.remoteRepos.set([]);
+    this.reposLoadedOnce.set(false);
   }
 
   async loadInstanceRepos(): Promise<void> {
@@ -999,6 +1015,7 @@ export class GitForgeCiReposComponent {
     this.reposError.set('');
     try {
       const res = await this.forgeApi.listInstanceRepos(forgeId, this.repoSearch().trim(), 40);
+      if (forgeId !== this.selectedInstanceId()) return;
       this.remoteRepos.set(res.repos ?? []);
       this.reposLoadedOnce.set(true);
     } catch (err: unknown) {

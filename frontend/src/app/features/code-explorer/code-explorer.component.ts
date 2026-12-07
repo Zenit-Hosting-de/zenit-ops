@@ -919,6 +919,7 @@ export class CodeExplorerComponent {
   private lastWorkspaceId = '';
   private searchSeq = 0;
   private previewSeq = 0;
+  private todoSeq = 0;
 
   readonly layers = computed<LayerConfig[]>(() => this.state.selectedWorkspace()?.layers ?? []);
 
@@ -987,6 +988,8 @@ export class CodeExplorerComponent {
       this.lastWorkspaceId = wsId;
       this.searchSeq++;
       this.previewSeq++;
+      this.todoSeq++;
+      this.scanningTodos.set(false);
 
       this.selectedLayer = '';
       this.selectedTodoLayer = '';
@@ -1271,17 +1274,22 @@ export class CodeExplorerComponent {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
 
+    const seq = ++this.todoSeq;
     this.scanningTodos.set(true);
     this.todoError.set('');
     try {
       const res = await this.api.scanCodeTodos(ws.id, this.selectedTodoLayer);
+      if (seq !== this.todoSeq) return;
       this.todos.set(res.todos ?? []);
       this.todosScanned.set(true);
     } catch (err: unknown) {
+      if (seq !== this.todoSeq) return;
       this.todoError.set(this.extractError(err, 'TODO-Scan konnte nicht ausgeführt werden.'));
       this.toast.error('TODO-Scan fehlgeschlagen.');
     } finally {
-      this.scanningTodos.set(false);
+      if (seq === this.todoSeq) {
+        this.scanningTodos.set(false);
+      }
     }
   }
 

@@ -16,6 +16,7 @@ import {
   ZBadge,
   ZButton,
   ZCheckbox,
+  ZDialog,
   ZEmptyAction,
   ZEmptyState,
   ZField,
@@ -1085,6 +1086,7 @@ export class WorktreesComponent {
   private readonly api = inject(ApiService);
   private readonly http = inject(HttpClient);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
   readonly state = inject(WorkstationStateService);
 
   // State signals
@@ -1602,6 +1604,22 @@ export class WorktreesComponent {
 
     const force = this.isForceRemove(wt.path);
     const deleteBranch = !wt.isDetached && Boolean(wt.branch) && this.isRemoveDeleteBranch(wt.path);
+    if (force || deleteBranch) {
+      const consequences = [
+        force ? 'Uncommittete Änderungen im Worktree gehen verloren (Force).' : '',
+        deleteBranch ? `Der Branch „${wt.branch}“ wird gelöscht.` : '',
+      ].filter(Boolean);
+      const confirmed = await firstValueFrom(
+        this.dialog.confirm({
+          title: `Worktree „${wt.branch || wt.path}“ entfernen?`,
+          body: `Verzeichnis ${wt.path} wird entfernt. ${consequences.join(' ')} Das lässt sich nicht rückgängig machen.`,
+          confirmLabel: 'Entfernen',
+          cancelLabel: 'Abbrechen',
+          danger: true,
+        }),
+      );
+      if (!confirmed) return;
+    }
     this.removingPath.set(wt.path);
     try {
       const res = await firstValueFrom(

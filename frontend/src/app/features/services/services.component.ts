@@ -2054,7 +2054,7 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
               icon="verified_user"
               title="Sicherheits- &amp; Geheimnisschutz (.env, .git/) · Lokale Maskierung aktiv"
             >
-              Sensible System- &amp; Geheimnispfade (<code class="mono-sm">.env</code>, <code class="mono-sm">.git/</code>) sowie die generische <code class="mono-sm">.agent/</code>-Struktur bleiben strikt geschützt. Alle Umgebungsvariablen werden in der Oberfläche zu 100&nbsp;% maskiert angezeigt und niemals im Klartext protokolliert.
+              Sensible System- &amp; Geheimnispfade (<code class="mono-sm">.env</code>, <code class="mono-sm">.git/</code>) sowie die generische <code class="mono-sm">.agent/</code>-Struktur bleiben strikt geschützt. Secret-Werte werden in der Oberfläche vollständig maskiert und niemals im Klartext protokolliert; unkritische Werte erscheinen gekürzt als Vorschau.
             </z-alert>
 
             @if (loadingEnv() && !envReport()) {
@@ -2267,7 +2267,7 @@ const SECRET_KEY_PATTERN = /(secret|token|password|passwd|pwd|api[_-]?key|privat
               </z-panel>
 
               <!-- Environment Variables Table (100% masked) + Inline Local Setter -->
-              <z-panel title="Umgebungsvariablen (100&nbsp;% maskiert)" headingLevel="2">
+              <z-panel title="Umgebungsvariablen (Secrets maskiert)" headingLevel="2">
                 <div class="z-cluster" zPanelActions>
                   <z-badge status="neutral">
                     {{ filteredEnvVars().length }} / {{ (report.variables ?? []).length }} Variablen
@@ -3409,6 +3409,22 @@ export class ServicesComponent implements OnDestroy {
   async runComposeAction(stack: ComposeStackInfo, action: DockerComposeAction): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
+
+    if (action === 'down' || action === 'down_volumes') {
+      const withVolumes = action === 'down_volumes';
+      const confirmed = await firstValueFrom(
+        this.dialog.confirm({
+          title: `Compose-Stack „${stack.name}“ herunterfahren?`,
+          body: withVolumes
+            ? `docker compose down -v stoppt und entfernt alle Container des Stacks und löscht dessen benannte Volumes. Die Daten darin gehen unwiderruflich verloren.`
+            : `docker compose down stoppt und entfernt alle Container und Netzwerke des Stacks. Volumes bleiben erhalten.`,
+          confirmLabel: withVolumes ? 'Down + Volumes löschen' : 'Herunterfahren',
+          cancelLabel: 'Abbrechen',
+          danger: withVolumes,
+        }),
+      );
+      if (!confirmed) return;
+    }
 
     this.busyStackPath.set(stack.filePath);
     this.busyStackAction.set(action);

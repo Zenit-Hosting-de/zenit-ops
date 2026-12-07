@@ -639,6 +639,8 @@ export class MemoryComponent {
   // Blueprint import state
   readonly importJsonText = signal<string>('');
 
+  private loadSeq = 0;
+
   private readonly dateFormatter = new Intl.DateTimeFormat('de-DE', {
     dateStyle: 'short',
     timeStyle: 'short',
@@ -655,6 +657,7 @@ export class MemoryComponent {
       }
       this.syncMetaForm(ws.description ?? '', ws.group ?? '', ws.tags ?? [], Boolean(ws.pinned));
       this.exportedBlueprintJson.set('');
+      this.entries.set([]);
       this.resetEntryForm();
       void this.loadEntries(wsId);
     });
@@ -670,21 +673,23 @@ export class MemoryComponent {
   async loadEntries(explicitWorkspaceId?: string): Promise<void> {
     const wsId = explicitWorkspaceId ?? this.workspaceId();
     if (!wsId) return;
+    const seq = ++this.loadSeq;
     this.loadingEntries.set(true);
     try {
       const q = this.searchQuery.trim();
       const res = q
         ? await this.api.searchLTM(wsId, q, this.filterType)
         : await this.api.listLTM(wsId, this.filterType);
+      if (seq !== this.loadSeq || this.workspaceId() !== wsId) return;
       const sorted = [...(res.entries ?? [])].sort((a, b) => {
         if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
         return (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt);
       });
       this.entries.set(sorted);
     } catch {
-      this.toast.error('Langzeit-Wissen konnte nicht geladen werden.');
+      if (seq === this.loadSeq) this.toast.error('Langzeit-Wissen konnte nicht geladen werden.');
     } finally {
-      this.loadingEntries.set(false);
+      if (seq === this.loadSeq) this.loadingEntries.set(false);
     }
   }
 
@@ -695,6 +700,7 @@ export class MemoryComponent {
   }
 
   async extractFromLatestPipeline(wsId: string): Promise<void> {
+    if (this.extracting()) return;
     this.extracting.set(true);
     try {
       const res = await this.api.extractLTM(wsId);
@@ -731,7 +737,7 @@ export class MemoryComponent {
 
   async saveEntry(): Promise<void> {
     const wsId = this.workspaceId();
-    if (!wsId) return;
+    if (!wsId || this.savingEntry()) return;
     const title = this.formTitle.trim();
     const content = this.formContent.trim();
     if (!title || !content) {
@@ -846,7 +852,7 @@ export class MemoryComponent {
 
   async saveProjectMeta(): Promise<void> {
     const wsId = this.workspaceId();
-    if (!wsId) return;
+    if (!wsId || this.savingMeta()) return;
     this.savingMeta.set(true);
     try {
       const updated = await this.api.updateProjectMeta(wsId, {
@@ -855,12 +861,15 @@ export class MemoryComponent {
         tags: this.splitCSV(this.metaTagsText),
         pinned: this.metaPinned,
       });
-      this.syncMetaForm(
-        updated.description ?? '',
-        updated.group ?? '',
-        updated.tags ?? [],
-        Boolean(updated.pinned),
-      );
+      // Still refresh after a switch: the form of the saved workspace is re-synced from the workspace list.
+      if (this.workspaceId() === wsId) {
+        this.syncMetaForm(
+          updated.description ?? '',
+          updated.group ?? '',
+          updated.tags ?? [],
+          Boolean(updated.pinned),
+        );
+      }
       await this.state.refreshWorkspaces();
       this.toast.success('Projekt-Metadaten dauerhaft gespeichert.');
     } catch (err: unknown) {
@@ -876,6 +885,7 @@ export class MemoryComponent {
     this.exporting.set(true);
     try {
       const blueprint = await this.api.exportProjectBlueprint(ws.id);
+      if (this.workspaceId() !== ws.id) return;
       const formatted = JSON.stringify(blueprint, null, 2);
       this.exportedBlueprintJson.set(formatted);
 
@@ -955,6 +965,7 @@ export class MemoryComponent {
       return;
     }
 
+    if (this.importing()) return;
     this.importing.set(true);
     try {
       const res = await this.api.importProjectBlueprint(parsed);

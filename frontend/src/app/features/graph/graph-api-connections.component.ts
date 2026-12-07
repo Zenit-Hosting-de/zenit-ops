@@ -1862,6 +1862,8 @@ export class GraphApiConnectionsComponent {
       this.autoSelectInitialEndpoint(map.endpoints ?? []);
     } catch (err: unknown) {
       if (seq !== this.loadSeq) return;
+      // Drop the previous map: it may belong to another workspace/layer/scope.
+      this.fetchedMap.set(null);
       const msg = this.extractError(err, 'API-Verbindungen konnten nicht geladen werden.');
       this.error.set(msg);
       this.toast.error(msg);

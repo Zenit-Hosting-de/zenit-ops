@@ -110,6 +110,8 @@ import {
   PolicyConfig,
   ProjectBlueprint,
   ProjectScript,
+  WebhookConfig,
+  WebhookDelivery,
   ProjectTask,
   ProviderStatus,
   QualityReport,
@@ -161,23 +163,19 @@ import {
   WorktreeMergeResult,
 } from './models';
 
+/** Without `confirm`, repository-defined commands come back as a preview and nothing is spawned. */
+export interface MCPProbeResponse {
+  results: MCPProbeResult[];
+  requiresConfirmation?: boolean;
+  commands?: { id: string; command: string; args: string[]; envKeys: string[]; source: string }[];
+}
+
 @Injectable({ providedIn: 'root' })
 export class ApiService {
   private readonly http = inject(HttpClient);
 
   getSystemInfo(): Promise<SystemInfo> {
     return firstValueFrom(this.http.get<SystemInfo>('/api/system/info'));
-  }
-
-  getDaemonStatus(): Promise<DaemonStatus> {
-    return firstValueFrom(this.http.get<DaemonStatus>('/api/system/daemon'));
-  }
-
-  getDaemonLogs(tail = 200): Promise<DaemonLogsResponse> {
-    const params = new URLSearchParams();
-    if (tail > 0) params.set('tail', String(tail));
-    const q = params.toString() ? `?${params.toString()}` : '';
-    return firstValueFrom(this.http.get<DaemonLogsResponse>(`/api/system/daemon/logs${q}`));
   }
 
   enableAutostart(): Promise<{ status: DaemonStatus; path: string; message: string }> {
@@ -276,12 +274,6 @@ export class ApiService {
     return firstValueFrom(this.http.get<{ agents: AgentFile[] }>(`/api/workspaces/${workspaceId}/agents`));
   }
 
-  getSubagentCatalog(): Promise<{ templates: SubagentTemplate[]; categories: string[] }> {
-    return firstValueFrom(
-      this.http.get<{ templates: SubagentTemplate[]; categories: string[] }>('/api/subagents/catalog'),
-    );
-  }
-
   installSubagentTemplates(
     workspaceId: string,
     payload: { templateId?: string; templateIds?: string[]; overwrite?: boolean; layerId?: string },
@@ -317,12 +309,6 @@ export class ApiService {
       this.http.get<{ runs: SubagentRun[]; runtime: WorkspaceRuntimeState }>(
         `/api/workspaces/${workspaceId}/subagents/runs`,
       ),
-    );
-  }
-
-  getSubagentRun(workspaceId: string, runId: string): Promise<{ run: SubagentRun }> {
-    return firstValueFrom(
-      this.http.get<{ run: SubagentRun }>(`/api/workspaces/${workspaceId}/subagents/runs/${runId}`),
     );
   }
 
@@ -437,29 +423,6 @@ export class ApiService {
     return firstValueFrom(this.http.put<BudgetStatus>(`/api/telemetry/budgets/${encodeURIComponent(provider)}`, limit));
   }
 
-  getReleasePlan(workspaceId: string, layerId = ''): Promise<ReleasePlan> {
-    const q = layerId ? `?layerId=${encodeURIComponent(layerId)}` : '';
-    return firstValueFrom(this.http.get<ReleasePlan>(`/api/releases/${workspaceId}${q}`));
-  }
-
-  updateReleaseChecklist(
-    workspaceId: string,
-    checklist: ChecklistItem[],
-    layerId = '',
-  ): Promise<{ checklist: ChecklistItem[] }> {
-    const body: { checklist: ChecklistItem[]; layerId?: string } = { checklist };
-    if (layerId) body.layerId = layerId;
-    return firstValueFrom(
-      this.http.put<{ checklist: ChecklistItem[] }>(`/api/releases/${workspaceId}/checklist`, body),
-    );
-  }
-
-  refineReleaseNotes(workspaceId: string, provider?: string, layerId = ''): Promise<{ job: Job }> {
-    const body: { provider?: string; layerId?: string } = { provider };
-    if (layerId) body.layerId = layerId;
-    return firstValueFrom(this.http.post<{ job: Job }>(`/api/releases/${workspaceId}/refine`, body));
-  }
-
   getK8sOverview(): Promise<K8sOverview> {
     return firstValueFrom(this.http.get<K8sOverview>('/api/k8s/overview'));
   }
@@ -517,12 +480,6 @@ export class ApiService {
 
   testSSHHost(hostId: string): Promise<SSHExecResult> {
     return firstValueFrom(this.http.post<SSHExecResult>(`/api/ssh/hosts/${encodeURIComponent(hostId)}/test`, {}));
-  }
-
-  execSSHHost(hostId: string, command: string): Promise<SSHExecResult> {
-    return firstValueFrom(
-      this.http.post<SSHExecResult>(`/api/ssh/hosts/${encodeURIComponent(hostId)}/exec`, { command }),
-    );
   }
 
   listSSHKeys(): Promise<{ keys: SSHKey[] }> {
@@ -735,6 +692,7 @@ export class ApiService {
       provider?: string;
       model?: string;
       effort?: string;
+      maxCostUsd?: number;
     },
   ): Promise<{ run: PipelineRun }> {
     const body: {
@@ -745,6 +703,7 @@ export class ApiService {
       provider?: string;
       model?: string;
       effort?: string;
+      maxCostUsd?: number;
     } = { layerId };
     if (note.trim()) {
       body.note = note.trim();
@@ -754,6 +713,7 @@ export class ApiService {
     if (opts?.provider?.trim()) body.provider = opts.provider.trim();
     if (opts?.model?.trim()) body.model = opts.model.trim();
     if (opts?.effort?.trim()) body.effort = opts.effort.trim();
+    if (opts?.maxCostUsd && opts.maxCostUsd > 0) body.maxCostUsd = opts.maxCostUsd;
     return firstValueFrom(
       this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/retry`, body),
     );
@@ -985,35 +945,6 @@ export class ApiService {
     );
   }
 
-  listGitHubIssues(workspaceId: string, limit = 20): Promise<{ issues: GitHubIssue[]; error?: string }> {
-    return firstValueFrom(
-      this.http.get<{ issues: GitHubIssue[]; error?: string }>(
-        `/api/workspaces/${workspaceId}/github/issues?limit=${limit}`,
-      ),
-    );
-  }
-
-  listGitHubRuns(workspaceId: string, limit = 15): Promise<{ runs: GitHubRun[]; error?: string }> {
-    return firstValueFrom(
-      this.http.get<{ runs: GitHubRun[]; error?: string }>(
-        `/api/workspaces/${workspaceId}/github/runs?limit=${limit}`,
-      ),
-    );
-  }
-
-  debugGitHubRun(
-    workspaceId: string,
-    runId: string,
-    payload: { layerId?: string; usePipeline?: boolean } = {},
-  ): Promise<{ job?: Job; run?: PipelineRun }> {
-    return firstValueFrom(
-      this.http.post<{ job?: Job; run?: PipelineRun }>(
-        `/api/workspaces/${workspaceId}/github/runs/${encodeURIComponent(runId)}/debug`,
-        payload,
-      ),
-    );
-  }
-
   getWorkspaceMemory(workspaceId: string): Promise<WorkspaceMemory> {
     return firstValueFrom(this.http.get<WorkspaceMemory>(`/api/workspaces/${workspaceId}/memory`));
   }
@@ -1033,7 +964,7 @@ export class ApiService {
   // --- v0.7.0: Durable Project Blueprints & Meta ---
 
   exportProjectBlueprint(workspaceId: string): Promise<ProjectBlueprint> {
-    return firstValueFrom(this.http.get<ProjectBlueprint>(`/api/workspaces/${workspaceId}/export`));
+    return firstValueFrom(this.http.post<ProjectBlueprint>(`/api/workspaces/${workspaceId}/export`, {}));
   }
 
   importProjectBlueprint(blueprint: ProjectBlueprint): Promise<{ workspace: Workspace; importedMemories: number }> {
@@ -1205,22 +1136,6 @@ export class ApiService {
   }
 
   // --- v0.7.0: Cross-Repo Code Explorer & TODO Radar ---
-
-  searchCode(workspaceId: string, query: string, layer = '', limit = 100): Promise<{ matches: CodeSearchMatch[] }> {
-    const params = new URLSearchParams({ q: query, limit: String(limit) });
-    if (layer) params.set('layer', layer);
-    return firstValueFrom(
-      this.http.get<{ matches: CodeSearchMatch[] }>(`/api/workspaces/${workspaceId}/code/search?${params.toString()}`),
-    );
-  }
-
-  previewCodeFile(workspaceId: string, file: string, layer = ''): Promise<CodeFilePreview> {
-    const params = new URLSearchParams({ path: file });
-    if (layer) params.set('layer', layer);
-    return firstValueFrom(
-      this.http.get<CodeFilePreview>(`/api/workspaces/${workspaceId}/code/file?${params.toString()}`),
-    );
-  }
 
   scanCodeTodos(workspaceId: string, layer = ''): Promise<{ todos: CodeTodoItem[] }> {
     const q = layer ? `?layer=${encodeURIComponent(layer)}` : '';
@@ -1413,68 +1328,10 @@ export class ApiService {
     );
   }
 
-  createAutomation(
-    workspaceId: string,
-    payload: {
-      name: string;
-      kind: AutomationKind;
-      intervalMinutes: number;
-      cronExpr?: string;
-      timeoutMinutes?: number;
-      enabled?: boolean;
-      layerId?: string;
-      prompt?: string;
-      scriptId?: string;
-      subagent?: string;
-      provider?: string;
-      model?: string;
-      effort?: string;
-    },
-  ): Promise<{ schedule: ScheduledTask }> {
-    return firstValueFrom(
-      this.http.post<{ schedule: ScheduledTask }>(`/api/workspaces/${workspaceId}/automations`, payload),
-    );
-  }
-
-  updateAutomation(
-    workspaceId: string,
-    scheduleId: string,
-    payload: Partial<{
-      name: string;
-      intervalMinutes: number;
-      cronExpr: string;
-      timeoutMinutes: number;
-      enabled: boolean;
-      layerId: string;
-      prompt: string;
-      scriptId: string;
-      subagent: string;
-      provider: string;
-      model: string;
-      effort: string;
-    }>,
-  ): Promise<{ schedule: ScheduledTask }> {
-    return firstValueFrom(
-      this.http.put<{ schedule: ScheduledTask }>(
-        `/api/workspaces/${workspaceId}/automations/${encodeURIComponent(scheduleId)}`,
-        payload,
-      ),
-    );
-  }
-
   deleteAutomation(workspaceId: string, scheduleId: string): Promise<{ deleted: string }> {
     return firstValueFrom(
       this.http.delete<{ deleted: string }>(
         `/api/workspaces/${workspaceId}/automations/${encodeURIComponent(scheduleId)}`,
-      ),
-    );
-  }
-
-  runAutomationNow(workspaceId: string, scheduleId: string): Promise<{ schedule: ScheduledTask }> {
-    return firstValueFrom(
-      this.http.post<{ schedule: ScheduledTask }>(
-        `/api/workspaces/${workspaceId}/automations/${encodeURIComponent(scheduleId)}/run`,
-        {},
       ),
     );
   }
@@ -1486,15 +1343,17 @@ export class ApiService {
     );
   }
 
-  launchAIDiffReview(
-    workspaceId: string,
-    payload: { layerId?: string; provider?: string; model?: string; effort?: string } = {},
-  ): Promise<{ job: Job; report: DiffReviewReport; runtime: WorkspaceRuntimeState }> {
+  getWebhookConfig(workspaceId: string): Promise<{ config: WebhookConfig; deliveries: WebhookDelivery[] }> {
     return firstValueFrom(
-      this.http.post<{ job: Job; report: DiffReviewReport; runtime: WorkspaceRuntimeState }>(
-        `/api/workspaces/${workspaceId}/review/ai`,
-        payload,
+      this.http.get<{ config: WebhookConfig; deliveries: WebhookDelivery[] }>(
+        `/api/workspaces/${workspaceId}/webhooks/config`,
       ),
+    );
+  }
+
+  updateWebhookConfig(workspaceId: string, config: Partial<WebhookConfig>): Promise<{ config: WebhookConfig }> {
+    return firstValueFrom(
+      this.http.put<{ config: WebhookConfig }>(`/api/workspaces/${workspaceId}/webhooks/config`, config),
     );
   }
 
@@ -1605,10 +1464,6 @@ export class ApiService {
   }
 
   // --- v1.1.0: Autonomous AI Environment Architect & Smart MCP Provisioner ---
-
-  getEnvArchCatalog(): Promise<EnvArchCatalog> {
-    return firstValueFrom(this.http.get<EnvArchCatalog>('/api/envarch/catalog'));
-  }
 
   analyzeEnvArch(
     workspaceId: string,
@@ -1763,39 +1618,9 @@ export class ApiService {
     );
   }
 
-  controlComposeStack(
-    workspaceId: string,
-    payload: { filePath: string; action: 'up' | 'down' | 'restart' | 'ps' },
-  ): Promise<DockerActionResult> {
-    return firstValueFrom(
-      this.http.post<DockerActionResult>(`/api/workspaces/${workspaceId}/docker/compose`, payload),
-    );
-  }
-
   scanEnvVault(workspaceId: string): Promise<EnvVaultReport> {
     return firstValueFrom(
       this.http.get<EnvVaultReport>(`/api/workspaces/${workspaceId}/env/report`),
-    );
-  }
-
-  syncEnvVault(
-    workspaceId: string,
-    payload: { targetFile?: string; keys?: string[]; ensureGitIgnore?: boolean } = {},
-  ): Promise<EnvVaultSyncResult> {
-    return firstValueFrom(
-      this.http.post<EnvVaultSyncResult>(`/api/workspaces/${workspaceId}/env/sync`, payload),
-    );
-  }
-
-  setEnvVaultVariable(
-    workspaceId: string,
-    payload: { targetFile?: string; key: string; value: string },
-  ): Promise<{ saved: boolean; key: string; targetFile: string }> {
-    return firstValueFrom(
-      this.http.post<{ saved: boolean; key: string; targetFile: string }>(
-        `/api/workspaces/${workspaceId}/env/set`,
-        payload,
-      ),
     );
   }
 
@@ -1815,66 +1640,18 @@ export class ApiService {
     );
   }
 
-  getWorktreeDiff(workspaceId: string, wtPath: string, layerId = ''): Promise<WorktreeDiffSummary> {
-    const params = new URLSearchParams({ path: wtPath });
-    if (layerId) params.set('layerId', layerId);
-    return firstValueFrom(
-      this.http.get<WorktreeDiffSummary>(
-        `/api/workspaces/${workspaceId}/worktrees/diff?${params.toString()}`,
-      ),
-    );
-  }
-
-  removeWorktree(
-    workspaceId: string,
-    payload: { path: string; force?: boolean; layerId?: string },
-  ): Promise<{ removed: string }> {
-    return firstValueFrom(
-      this.http.post<{ removed: string }>(`/api/workspaces/${workspaceId}/worktrees/remove`, payload),
-    );
-  }
-
   pruneWorktrees(workspaceId: string, layerId = ''): Promise<{ output: string }> {
     return firstValueFrom(
       this.http.post<{ output: string }>(`/api/workspaces/${workspaceId}/worktrees/prune`, { layerId }),
     );
   }
 
-  mergeWorktree(
-    workspaceId: string,
-    payload: { branch: string; layerId?: string },
-  ): Promise<WorktreeMergeResult> {
-    return firstValueFrom(
-      this.http.post<WorktreeMergeResult>(`/api/workspaces/${workspaceId}/worktrees/merge`, payload),
-    );
-  }
-
-  launchWorktreeAgent(
-    workspaceId: string,
-    payload: {
-      worktreePath: string;
-      branch: string;
-      prompt: string;
-      provider?: string;
-      model?: string;
-      effort?: string;
-      layerId?: string;
-    },
-  ): Promise<{ job: Job; runtime: WorkspaceRuntimeState }> {
-    return firstValueFrom(
-      this.http.post<{ job: Job; runtime: WorkspaceRuntimeState }>(
-        `/api/workspaces/${workspaceId}/worktrees/launch-agent`,
-        payload,
-      ),
-    );
-  }
-
   probeMCPServers(
     workspaceId: string,
-    payload: { serverIds?: string[] } = {},
-  ): Promise<{ results: MCPProbeResult[] }> {
+    payload: { serverIds?: string[]; confirm?: boolean } = {},
+  ): Promise<MCPProbeResponse> {
     return firstValueFrom(
-      this.http.post<{ results: MCPProbeResult[] }>(
+      this.http.post<MCPProbeResponse>(
         `/api/workspaces/${workspaceId}/mcp/probe`,
         payload,
       ),
@@ -2091,8 +1868,9 @@ export class ApiService {
     const params = new URLSearchParams({ limit: String(limit) });
     if (layer) params.set('layer', layer);
     return firstValueFrom(
-      this.http.get<GraphHistoryReport>(
+      this.http.post<GraphHistoryReport>(
         `/api/workspaces/${workspaceId}/graph/history?${params.toString()}`,
+        {},
       ),
     );
   }
@@ -2172,10 +1950,10 @@ export class ApiService {
   getGraphBackgroundIntel(workspaceId: string, layer = '', refresh = false): Promise<BackgroundIntelReport> {
     const params = new URLSearchParams();
     if (layer) params.set('layer', layer);
-    if (refresh) params.set('refresh', 'true');
     const q = params.toString() ? `?${params.toString()}` : '';
+    const url = `/api/workspaces/${workspaceId}/graph/intel${q}`;
     return firstValueFrom(
-      this.http.get<BackgroundIntelReport>(`/api/workspaces/${workspaceId}/graph/intel${q}`),
+      refresh ? this.http.post<BackgroundIntelReport>(url, {}) : this.http.get<BackgroundIntelReport>(url),
     );
   }
 
@@ -2262,8 +2040,9 @@ export class ApiService {
     if (opts.maxTokens && opts.maxTokens > 0) params.set('maxTokens', String(opts.maxTokens));
     if (opts.write) params.set('write', 'true');
     const q = params.toString() ? `?${params.toString()}` : '';
+    const url = `/api/workspaces/${workspaceId}/graph/brief${q}`;
     return firstValueFrom(
-      this.http.get<AgentBriefReport>(`/api/workspaces/${workspaceId}/graph/brief${q}`),
+      opts.write ? this.http.post<AgentBriefReport>(url, {}) : this.http.get<AgentBriefReport>(url),
     );
   }
 
@@ -2316,13 +2095,6 @@ export class ApiService {
   removeFavorite(id: string): Promise<{ deleted: string }> {
     return firstValueFrom(
       this.http.delete<{ deleted: string }>(`/api/user/favorites/${encodeURIComponent(id)}`),
-    );
-  }
-
-  listRecents(limit?: number): Promise<{ recents: UserRecent[] }> {
-    const q = limit && limit > 0 ? `?limit=${limit}` : '';
-    return firstValueFrom(
-      this.http.get<{ recents: UserRecent[] }>(`/api/user/recents${q}`),
     );
   }
 
@@ -2452,12 +2224,6 @@ export class ApiService {
         `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats/answer-batch`,
         body,
       ),
-    );
-  }
-
-  getGlobalPRReviewConfig(): Promise<{ global: PRReviewPolicy; effective: PRReviewPolicy }> {
-    return firstValueFrom(
-      this.http.get<{ global: PRReviewPolicy; effective: PRReviewPolicy }>('/api/settings/pr-review'),
     );
   }
 

@@ -2185,6 +2185,8 @@ export class SelfDevComponent {
         this.processedEventIds.clear();
         this.notifiedFinishedRunIds.clear();
         this.promotePortDirty = false;
+        this.promoteSkipVerify.set(false);
+        this.loopAutoPromote.set(false);
         this.selectedRunId.set('');
         this.detailedRunById.set({});
         this.liveAgentStreamByRun.set({});
@@ -2497,7 +2499,7 @@ export class SelfDevComponent {
     this.startingDevStack.set(true);
     try {
       const res = await this.api.startDevStack(wsId);
-      if (res.status) {
+      if (res.status && wsId === this.activeWorkspaceId) {
         this.applyStatusSnapshot(res.status);
       }
       const started = res.started ?? [];
@@ -2519,7 +2521,7 @@ export class SelfDevComponent {
     this.stoppingDevStack.set(true);
     try {
       const res = await this.api.stopDevStack(wsId);
-      if (res.status) {
+      if (res.status && wsId === this.activeWorkspaceId) {
         this.applyStatusSnapshot(res.status);
       }
       const stopped = res.stopped ?? [];
@@ -2569,7 +2571,7 @@ export class SelfDevComponent {
     this.startingAutoLoop.set(true);
     try {
       const res = await this.api.startAutoImprove(wsId, req);
-      if (res.run) {
+      if (res.run && wsId === this.activeWorkspaceId) {
         this.liveAgentStreamByRun.update((map) => ({ ...map, [res.run.id]: '' }));
         this.upsertRun(res.run);
         this.selectedRunId.set(res.run.id);
@@ -2589,7 +2591,7 @@ export class SelfDevComponent {
     this.startingVerifyPreset.set(preset);
     try {
       const res = await this.api.startVerify(wsId, req);
-      if (res.run) {
+      if (res.run && wsId === this.activeWorkspaceId) {
         this.upsertRun(res.run);
         this.selectedRunId.set(res.run.id);
       }
@@ -2618,9 +2620,9 @@ export class SelfDevComponent {
     const confirmed = await firstValueFrom(
       this.dialog.confirm({
         title: `Neue Binary sicher auf :${port} promoten?`,
-        body: noRestart
+        body: (skipVerify && !fromReadyBanner ? 'Verifikation wird übersprungen. ' : '') + (noRestart
           ? `Die aktuelle Binary wird als *.prev gesichert und die neue Single-Binary ohne automatischen Daemon-Neustart installiert.`
-          : `Die aktuelle Binary wird als *.prev gesichert, atomar ersetzt und der Dienst auf :${port} neu gestartet. Bei fehlgeschlagenem /api/health-Check erfolgt ein automatisches Rollback auf *.prev.`,
+          : `Die aktuelle Binary wird als *.prev gesichert, atomar ersetzt und der Dienst auf :${port} neu gestartet. Bei fehlgeschlagenem /api/health-Check erfolgt ein automatisches Rollback auf *.prev.`),
         confirmLabel: `Auf :${port} promoten`,
         cancelLabel: 'Abbrechen',
       }),
@@ -2638,7 +2640,7 @@ export class SelfDevComponent {
     this.startingPromote.set(true);
     try {
       const res = await this.api.startPromote(wsId, req);
-      if (res.run) {
+      if (res.run && wsId === this.activeWorkspaceId) {
         this.upsertRun(res.run);
         this.selectedRunId.set(res.run.id);
         if (res.run.restartScheduled) {
@@ -2684,7 +2686,7 @@ export class SelfDevComponent {
         port,
         noRestart,
       });
-      if (res.run) {
+      if (res.run && wsId === this.activeWorkspaceId) {
         this.upsertRun(res.run);
         this.selectedRunId.set(res.run.id);
         if (res.run.restartScheduled) {
@@ -2713,7 +2715,7 @@ export class SelfDevComponent {
     this.cancelingRun.set(true);
     try {
       const res = await this.api.cancelRun(wsId, runId);
-      if (res.run) {
+      if (res.run && wsId === this.activeWorkspaceId) {
         this.upsertRun(res.run);
       }
       this.toast.info(res.canceled ? 'Lauf abgebrochen' : 'Abbruch angefordert');
@@ -2740,7 +2742,7 @@ export class SelfDevComponent {
     this.loadingRunDetail.set(true);
     try {
       const res = await this.api.getRun(wsId, run.id);
-      if (res.run) {
+      if (res.run && wsId === this.activeWorkspaceId) {
         this.upsertRun(res.run);
       }
     } catch {

@@ -65,6 +65,11 @@ import { PolicyConfig, RuleFile, RuleItem } from '../../core/models';
         Wähle links ein Projekt aus oder starte den Einrichtungs-Assistenten, um individuelle Regeln &amp; Policies zu konfigurieren.
         <a zBtn="primary" routerLink="/setup" zEmptyAction>Projekt einrichten</a>
       </z-empty-state>
+    } @else if (loadError()) {
+      <z-alert status="danger" title="Regeln &amp; Policies konnten nicht geladen werden" icon="error">
+        {{ loadError() }} Speichern ist gesperrt, bis die Daten erfolgreich geladen wurden.
+        <button zBtn="secondary" size="sm" (click)="reload()">Erneut laden</button>
+      </z-alert>
     } @else {
       <z-tab-group ariaLabel="Regel-Bereiche" [(value)]="activeTab">
         <!-- TAB 1: Structured No-Code Policies -->
@@ -431,6 +436,9 @@ export class RulesComponent {
   readonly selectedFileContent = signal<string>('');
   readonly selectedFileProtected = signal<boolean>(false);
   readonly memoryContent = signal<string>('');
+  readonly loadError = signal<string | null>(null);
+  private loadedWorkspaceId: string | null = null;
+  private loadSeq = 0;
 
   readonly policy = signal<PolicyConfig>({
     protectClaudeFiles: true,
@@ -480,36 +488,62 @@ export class RulesComponent {
   }
 
   async loadAll(workspaceId: string): Promise<void> {
+    const seq = ++this.loadSeq;
+    this.loadedWorkspaceId = null;
+    this.loadError.set(null);
     try {
       const [polRes] = await Promise.all([
         this.api.getPolicies(workspaceId),
-        this.loadRuleFiles(workspaceId),
-        this.loadMemory(workspaceId),
+        this.loadRuleFiles(workspaceId, seq),
+        this.loadMemory(workspaceId, seq),
       ]);
+      if (seq !== this.loadSeq || !this.isCurrent(workspaceId)) return;
       this.applyLoadedPolicy(polRes.policy, polRes.promptPreview);
+      this.loadedWorkspaceId = workspaceId;
     } catch {
-      // ignore
+      this.failLoad(workspaceId, 'Policies konnten nicht vom Server geladen werden.', seq);
     }
   }
 
-  async loadMemory(workspaceId?: string): Promise<void> {
+  reload(): void {
+    const id = this.state.selectedWorkspaceIdResolved();
+    if (id) void this.loadAll(id);
+  }
+
+  private isCurrent(workspaceId: string): boolean {
+    return this.state.selectedWorkspaceIdResolved() === workspaceId;
+  }
+
+  // Only the latest load may raise the banner; standalone sub-loads pass the current seq.
+  private failLoad(workspaceId: string, message: string, seq: number): void {
+    if (seq === this.loadSeq && this.isCurrent(workspaceId)) this.loadError.set(message);
+  }
+
+  // Saves PUT the full object; refuse them unless the current workspace was loaded cleanly.
+  private canSave(workspaceId: string): boolean {
+    if (!this.loadError() && this.loadedWorkspaceId === workspaceId) return true;
+    this.toast.error('Speichern gesperrt: Daten dieses Workspaces sind nicht vollständig geladen.');
+    return false;
+  }
+
+  async loadMemory(workspaceId?: string, seq = this.loadSeq): Promise<void> {
     const id = workspaceId ?? this.state.selectedWorkspace()?.id;
     if (!id) return;
     try {
       const mem = await this.api.getWorkspaceMemory(id);
-      this.memoryContent.set(mem.content ?? '');
+      if (this.isCurrent(id)) this.memoryContent.set(mem.content ?? '');
     } catch {
-      this.memoryContent.set('');
+      this.failLoad(id, 'Projekt-Gedächtnis (.agent/memory.md) konnte nicht geladen werden.', seq);
     }
   }
 
   async saveMemory(): Promise<void> {
     const ws = this.state.selectedWorkspace();
-    if (!ws) return;
+    if (!ws || !this.canSave(ws.id)) return;
     this.savingMemory.set(true);
     try {
       const mem = await this.api.saveWorkspaceMemory(ws.id, this.memoryContent());
-      this.memoryContent.set(mem.content ?? '');
+      if (this.isCurrent(ws.id)) this.memoryContent.set(mem.content ?? '');
       this.toast.success('Projekt-Gedächtnis (.agent/memory.md) gespeichert.');
     } catch {
       this.toast.error('Memory konnte nicht gespeichert werden.');
@@ -527,7 +561,7 @@ export class RulesComponent {
     this.savingMemory.set(true);
     try {
       const mem = await this.api.appendWorkspaceMemory(ws.id, this.memCategory, this.memEntry.trim());
-      this.memoryContent.set(mem.content ?? '');
+      if (this.isCurrent(ws.id)) this.memoryContent.set(mem.content ?? '');
       this.memEntry = '';
       this.toast.success('Learning im Projekt-Gedächtnis gespeichert.');
     } catch {
@@ -647,7 +681,7 @@ export class RulesComponent {
 
   async savePolicy(): Promise<void> {
     const ws = this.state.selectedWorkspace();
-    if (!ws) return;
+    if (!ws || !this.canSave(ws.id)) return;
     this.saving.set(true);
     try {
       const payload: PolicyConfig = {
@@ -656,7 +690,7 @@ export class RulesComponent {
         blockedCommands: this.splitCSV(this.blockedCommandsText),
       };
       const res = await this.api.setPolicies(ws.id, payload);
-      this.applyLoadedPolicy(res.policy, res.promptPreview);
+      if (this.isCurrent(ws.id)) this.applyLoadedPolicy(res.policy, res.promptPreview);
       await this.loadRuleFiles(ws.id);
       this.toast.success('Regeln & Policies gespeichert und synchronisiert.');
     } catch {
@@ -666,11 +700,12 @@ export class RulesComponent {
     }
   }
 
-  async loadRuleFiles(workspaceId?: string): Promise<void> {
+  async loadRuleFiles(workspaceId?: string, seq = this.loadSeq): Promise<void> {
     const id = workspaceId ?? this.state.selectedWorkspace()?.id;
     if (!id) return;
     try {
       const res = await this.api.listRuleFiles(id);
+      if (!this.isCurrent(id)) return;
       const list = res.rules ?? [];
       this.ruleFiles.set(list);
       if (list.length > 0) {
@@ -684,7 +719,7 @@ export class RulesComponent {
         this.selectedFileProtected.set(false);
       }
     } catch {
-      // ignore
+      this.failLoad(id, 'Regeldateien (.agent/rules/) konnten nicht geladen werden.', seq);
     }
   }
 
@@ -710,7 +745,7 @@ export class RulesComponent {
   async saveCurrentRuleFile(): Promise<void> {
     const ws = this.state.selectedWorkspace();
     const name = this.selectedFileName();
-    if (!ws || !name) return;
+    if (!ws || !name || !this.canSave(ws.id)) return;
     try {
       await this.api.saveRuleFile(ws.id, name, this.selectedFileContent());
       await this.loadRuleFiles(ws.id);

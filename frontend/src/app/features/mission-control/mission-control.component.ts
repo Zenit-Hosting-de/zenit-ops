@@ -1083,6 +1083,8 @@ export class MissionControlComponent {
   activeDocTab = 'handoff';
   readonly handoffContent = signal<string>('');
   readonly contractsContent = signal<string>('');
+  /** Workspace whose harness docs are in the editors; saving is blocked until they loaded. */
+  private docsWorkspaceId = '';
   readonly subagents = signal<AgentFile[]>([]);
   readonly subagentRuns = signal<SubagentRun[]>([]);
   readonly spawningSubagent = signal(false);
@@ -1486,11 +1488,12 @@ export class MissionControlComponent {
 
   async loadDocs(workspaceId: string): Promise<void> {
     const seq = ++this.loadSeq;
+    this.docsWorkspaceId = '';
     this.loadingJobHistory.set(true);
     try {
       const [h, c, a, pressure, history, subRuns] = await Promise.all([
-        this.api.readDoc(workspaceId, 'HANDOFF.md').catch(() => ({ name: 'HANDOFF.md', content: '' })),
-        this.api.readDoc(workspaceId, 'CONTRACTS.md').catch(() => ({ name: 'CONTRACTS.md', content: '' })),
+        this.api.readDoc(workspaceId, 'HANDOFF.md').catch(() => null),
+        this.api.readDoc(workspaceId, 'CONTRACTS.md').catch(() => null),
         this.api.listSubagents(workspaceId).catch(() => ({ agents: [] })),
         this.api.getContextPressure(workspaceId, this.selectedModel() || '').catch(() => null),
         this.api.getJobHistory(workspaceId, 25).catch(() => ({ jobs: [] })),
@@ -1499,8 +1502,8 @@ export class MissionControlComponent {
       if (seq !== this.loadSeq || this.state.selectedWorkspaceIdResolved() !== workspaceId) {
         return;
       }
-      this.handoffContent.set(h.content ?? '');
-      this.contractsContent.set(c.content ?? '');
+      this.handoffContent.set(h?.content ?? '');
+      this.contractsContent.set(c?.content ?? '');
       this.contextPressure.set(pressure);
       this.jobHistory.set(history.jobs ?? []);
       this.subagentRuns.set(subRuns.runs ?? []);
@@ -1512,6 +1515,11 @@ export class MissionControlComponent {
       } else {
         this.selectedAgentName.set('');
         this.selectedAgentContent.set('');
+      }
+      if (h && c) {
+        this.docsWorkspaceId = workspaceId;
+      } else {
+        this.toast.error('Harness-Dateien konnten nicht geladen werden — Speichern ist gesperrt, bitte neu laden.');
       }
     } finally {
       if (seq === this.loadSeq) {
@@ -1526,6 +1534,7 @@ export class MissionControlComponent {
     this.loadingJobHistory.set(true);
     try {
       const res = await this.api.getJobHistory(ws.id, 25);
+      if (this.state.selectedWorkspaceIdResolved() !== ws.id) return;
       this.jobHistory.set(res.jobs ?? []);
     } catch {
       this.toast.error('Job-Historie konnte nicht aktualisiert werden.');
@@ -1654,9 +1663,11 @@ export class MissionControlComponent {
         layerId: this.targetLayerId || undefined,
         trigger: this.contextPressure()?.recommendHandoff ? 'context_threshold' : 'manual',
       });
-      this.handoffContent.set(res.handoff.markdown);
       const updatedPressure = await this.api.getContextPressure(ws.id, this.selectedModel() || '').catch(() => null);
-      this.contextPressure.set(updatedPressure);
+      if (this.state.selectedWorkspaceIdResolved() === ws.id) {
+        this.handoffContent.set(res.handoff.markdown);
+        this.contextPressure.set(updatedPressure);
+      }
       this.toast.success(
         `Handoff erstellt (~${res.handoff.tokenEstimate} Tokens). Öffne den Graph-/Handoff-Hub zum Fortsetzen in einer frischen Session.`,
       );
@@ -1687,6 +1698,10 @@ export class MissionControlComponent {
   async saveDoc(name: 'HANDOFF.md' | 'CONTRACTS.md', content: string): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
+    if (this.docsWorkspaceId !== ws.id) {
+      this.toast.error(`${name} ist noch nicht geladen — Speichern abgebrochen.`);
+      return;
+    }
     try {
       await this.api.writeDoc(ws.id, name, content);
       this.toast.success(`${name} gespeichert.`);
@@ -1699,6 +1714,10 @@ export class MissionControlComponent {
     const ws = this.state.selectedWorkspace();
     const name = this.selectedAgentName();
     if (!ws || !name) return;
+    if (this.docsWorkspaceId !== ws.id) {
+      this.toast.error('Subagents sind noch nicht geladen — Speichern abgebrochen.');
+      return;
+    }
     try {
       await this.api.saveSubagent(ws.id, name, this.selectedAgentContent());
       this.toast.success(`Subagent ${name} gespeichert.`);
@@ -1713,6 +1732,7 @@ export class MissionControlComponent {
     if (!ws) return;
     try {
       const res = await this.api.listSubagentRuns(ws.id);
+      if (this.state.selectedWorkspaceIdResolved() !== ws.id) return;
       this.subagentRuns.set(res.runs ?? []);
     } catch {
       // ignore transient errors
@@ -1823,6 +1843,7 @@ export class MissionControlComponent {
         layerId: this.targetLayerId || undefined,
         context: this.buildContextOptions(),
       });
+      if (this.state.selectedWorkspaceIdResolved() !== ws.id) return;
       this.contextPreview.set(breakdown);
     } catch (err: unknown) {
       const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Token-Vorschau konnte nicht geladen werden.';
@@ -1839,7 +1860,7 @@ export class MissionControlComponent {
 
   async sendChat(): Promise<void> {
     const ws = this.state.selectedWorkspace();
-    if (!ws || !this.chatPrompt.trim()) return;
+    if (!ws || !this.chatPrompt.trim() || this.sending()) return;
     this.sending.set(true);
     try {
       const provider = this.effectiveProvider();
@@ -1886,6 +1907,7 @@ export class MissionControlComponent {
       this.toast.error('Bitte zuerst ein Feature oder eine Aufgabe im Textfeld beschreiben.');
       return;
     }
+    if (this.sending()) return;
     this.sending.set(true);
     try {
       const startLayer =
@@ -1913,7 +1935,8 @@ export class MissionControlComponent {
 
   async triggerQuickAction(mode: 'round' | 'verifier' | 'new_round'): Promise<void> {
     const ws = this.state.selectedWorkspace();
-    if (!ws) return;
+    if (!ws || this.sending()) return;
+    this.sending.set(true);
     try {
       await this.api.runJob(ws.id, {
         provider: this.effectiveProvider(),
@@ -1929,6 +1952,8 @@ export class MissionControlComponent {
     } catch (err: unknown) {
       const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Fehler beim Starten.';
       this.toast.error(msg);
+    } finally {
+      this.sending.set(false);
     }
   }
 

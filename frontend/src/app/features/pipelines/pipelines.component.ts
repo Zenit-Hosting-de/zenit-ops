@@ -36,7 +36,6 @@ import {
   Z_MENU,
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
-import { AutopilotApiService } from '../../core/autopilot-api.service';
 import { WorkstationStateService } from '../../core/stream.service';
 import { PipelinePrReviewTabComponent } from './pr-review-tab.component';
 import {
@@ -962,8 +961,17 @@ interface RunWorktreeChangesSummary {
           <section class="ops-approval-banner" role="region" aria-label="Pipeline-Lauf fortsetzen">
             <div class="pipe-resume-compact">
               <div class="pipe-resume-compact__main">
+                @let budgetBlock = isBudgetBlock(run.blockedReason ?? '') || isBudgetBlock(resumeReason(run));
                 <z-badge [status]="run.status === 'BLOCKED' ? 'warning' : 'danger'" [dot]="true">
-                  {{ run.status === 'ABORTED' ? 'UNTERBROCHEN' : run.status === 'BLOCKED' ? 'REVIEW / BLOCKIERT' : 'FEHLGESCHLAGEN / TIMEOUT' }}
+                  {{
+                    budgetBlock
+                      ? 'BUDGET / KOSTENLIMIT'
+                      : run.status === 'ABORTED'
+                        ? 'UNTERBROCHEN'
+                        : run.status === 'BLOCKED'
+                          ? 'REVIEW / BLOCKIERT'
+                          : 'FEHLGESCHLAGEN' + (isTimeoutReason(resumeReason(run)) ? ' / TIMEOUT' : '')
+                  }}
                 </z-badge>
                 @if (failedBannerStats.total > 0) {
                   <z-badge [status]="failedBannerStats.done > 0 ? 'success' : 'neutral'">
@@ -1006,6 +1014,30 @@ interface RunWorktreeChangesSummary {
                 </button>
               </div>
             </div>
+
+            @if (budgetBlock) {
+              <p class="body-sm z-muted" style="margin: 0;">Budget in Telemetrie anheben und dann fortsetzen</p>
+              @if (isRunCostCapBlock(run)) {
+                <form class="z-cluster" (ngSubmit)="retryWithHigherCostCap(run)">
+                  <z-field label="Neues Kostenlimit (USD)" for="retry-max-cost">
+                    <input
+                      zInput
+                      id="retry-max-cost"
+                      name="retryMaxCostUsd"
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      [ngModel]="retryMaxCostUsd ?? (run.maxCostUsd ?? 0) * 2"
+                      (ngModelChange)="retryMaxCostUsd = $event"
+                    />
+                  </z-field>
+                  <button zBtn="primary" size="sm" type="submit" [loading]="acting()">
+                    <z-icon name="play_arrow" size="sm" />
+                    Mit höherem Limit fortsetzen
+                  </button>
+                </form>
+              }
+            }
 
             @if (showResumeForm()) {
               @if (failedBannerStats.done > 0) {
@@ -1075,6 +1107,30 @@ interface RunWorktreeChangesSummary {
             }
           </section>
         }
+
+        @if (run.autoPrError) {
+          <z-alert status="danger" title="Auto-PR fehlgeschlagen" icon="error">
+            {{ run.autoPrError }}
+            <button zBtn="secondary" size="sm" type="button" zAlertAction (click)="openReviewTab()">Review &amp; PRs öffnen</button>
+          </z-alert>
+        }
+        @if (run.autoMergeStatus === 'failed' || run.autoMergeStatus === 'skipped') {
+          <z-alert
+            status="danger"
+            [title]="run.autoMergeStatus === 'failed' ? 'Auto-Merge fehlgeschlagen' : 'Auto-Merge übersprungen'"
+            icon="error"
+          >
+            {{ run.autoMergeError }}
+            <button zBtn="secondary" size="sm" type="button" zAlertAction (click)="openReviewTab()">Review &amp; PRs öffnen</button>
+          </z-alert>
+        }
+      }
+
+      @if (layersLoadError()) {
+        <z-alert status="danger" title="Layer-Konfiguration konnte nicht geladen werden" icon="error">
+          {{ layersLoadError() }} Speichern und Presets sind gesperrt, bis die Layer erfolgreich geladen wurden.
+          <button zBtn="secondary" size="sm" type="button" (click)="loadWorkspacePipelineData(ws.id)">Erneut laden</button>
+        </z-alert>
       }
 
       <z-tab-group ariaLabel="Pipeline Ansichten" [(value)]="activeTab" (valueChange)="onTabChange($event)">
@@ -1084,7 +1140,7 @@ interface RunWorktreeChangesSummary {
             @if (state.activePipelineRuns().length > 0) {
               <div class="pipe-run-selector-bar">
                 <div class="pipe-run-selector-bar__control">
-                  <label for="pipe-run-select" class="caption"><strong>Aktiver Run:</strong></label>
+                  <label for="pipe-run-select" class="caption"><strong>Lauf</strong></label>
                   <div class="pipe-run-selector-bar__select">
                     <z-select size="sm">
                       <select
@@ -1093,9 +1149,21 @@ interface RunWorktreeChangesSummary {
                         (ngModelChange)="onSelectRun($event)"
                         name="selectedRun"
                       >
-                        @for (r of state.activePipelineRuns(); track r.id) {
-                          @let rStats = runLayerStats(r);
-                          <option [value]="r.id">{{ r.id }} · {{ r.status }} ({{ rStats.done }}/{{ rStats.total }} DONE) · {{ r.ticket.slice(0, 48) }}</option>
+                        @if (actionableRuns().length > 0) {
+                          <optgroup label="Aktion nötig / laufend">
+                            @for (r of actionableRuns(); track r.id) {
+                              @let rStats = runLayerStats(r);
+                              <option [value]="r.id">{{ r.id }} · {{ r.status }} ({{ rStats.done }}/{{ rStats.total }} DONE) · {{ r.ticket.slice(0, 48) }}</option>
+                            }
+                          </optgroup>
+                        }
+                        @if (finishedRuns().length > 0) {
+                          <optgroup label="Abgeschlossen">
+                            @for (r of finishedRuns(); track r.id) {
+                              @let rStats = runLayerStats(r);
+                              <option [value]="r.id">{{ r.id }} · {{ r.status }} ({{ rStats.done }}/{{ rStats.total }} DONE) · {{ r.ticket.slice(0, 48) }}</option>
+                            }
+                          </optgroup>
                         }
                       </select>
                     </z-select>
@@ -1103,6 +1171,9 @@ interface RunWorktreeChangesSummary {
                 </div>
                 <div class="z-cluster">
                   <z-badge status="neutral">{{ state.activePipelineRuns().length }} Runs</z-badge>
+                  @if (actionableRuns().length > 0) {
+                    <z-badge status="neutral">{{ actionableRuns().length }} brauchen Aktion</z-badge>
+                  }
                   @if (activeRun(); as run) {
                     <z-badge [status]="runBadgeStatus(run.status)" [dot]="true">{{ run.status }}</z-badge>
                   }
@@ -1524,6 +1595,10 @@ interface RunWorktreeChangesSummary {
                       <z-alert status="danger" title="Verifier-Gate meldet CHANGES_REQUESTED — Pipeline pausiert zur Nachbesserung">
                         Bitte prüfe die untenstehenden Verifier-Findings und starte die betroffene Ebene nach Behebung bzw. mit Anweisung neu.
                       </z-alert>
+                    } @else if (syn.verifierVerdict === 'UNVERIFIED') {
+                      <z-alert status="warning" title="Verifier ohne gültiges Urteil — Auto-Merge, Auto-PR und Auto-Deploy gesperrt">
+                        Der Verifier ist fehlgeschlagen oder hat kein VERDICT geliefert. Prüfe die Änderungen manuell, bevor du mergst, oder starte die letzte Ebene neu, damit der Verifier erneut läuft.
+                      </z-alert>
                     }
                     <p class="body-sm" style="margin: 0;">{{ syn.summary }}</p>
                     @if (syn.verifierOutput) {
@@ -1585,10 +1660,10 @@ interface RunWorktreeChangesSummary {
                     <z-badge status="info">Verifier-Gate</z-badge>
                   }
                   @if (run.autoCreatePRs) {
-                    <z-badge status="info">Auto-PRs{{ run.autoPRDraft ? ' (Draft)' : '' }}</z-badge>
+                    <z-badge [status]="run.autoPrError ? 'danger' : 'info'">Auto-PRs{{ run.autoPRDraft ? ' (Draft)' : '' }}</z-badge>
                   }
                   @if (run.autoMergeToDevelop) {
-                    <z-badge status="success">Auto-Merge → {{ runAutoMergeTarget(run) }}</z-badge>
+                    <z-badge [status]="run.autoMergeStatus === 'failed' || run.autoMergeStatus === 'skipped' ? 'danger' : 'success'">Auto-Merge → {{ runAutoMergeTarget(run) }}</z-badge>
                   }
                   @if (run.maxVerifierFixLoops && run.maxVerifierFixLoops > 0) {
                     <z-badge status="neutral">
@@ -3467,7 +3542,6 @@ interface RunWorktreeChangesSummary {
 export class PipelinesComponent implements OnDestroy {
   readonly state = inject(WorkstationStateService);
   private readonly api = inject(ApiService);
-  private readonly autopilotApi = inject(AutopilotApiService);
   private readonly toast = inject(ZToast);
   private readonly dialog = inject(ZDialog);
 
@@ -3484,6 +3558,9 @@ export class PipelinesComponent implements OnDestroy {
   readonly starting = signal<boolean>(false);
   readonly acting = signal<boolean>(false);
   readonly savingLayers = signal<boolean>(false);
+  readonly layersLoadError = signal<string | null>(null);
+  private layersLoadedFor: string | null = null;
+  private layersLoadSeq = 0;
   readonly editingExisting = signal<boolean>(false);
   readonly loadingReview = signal<boolean>(false);
   readonly previewingPRs = signal<boolean>(false);
@@ -3536,6 +3613,7 @@ export class PipelinesComponent implements OnDestroy {
   readonly prePlanPreview = signal<OrchestratorPlan | null>(null);
   humanAnswer = '';
   continuationNote = '';
+  retryMaxCostUsd: number | null = null;
   prTitlePrefix = '';
   prDraft = false;
   prAutoMergeWhenGreen = true;
@@ -3579,6 +3657,11 @@ export class PipelinesComponent implements OnDestroy {
   formAutoDeploy = false;
   formAutoCleanupAfterDeploy = false;
   formMaxHops = 2;
+
+  readonly actionableRuns = computed(() =>
+    this.state.activePipelineRuns().filter((r) => ['RUNNING', 'AWAITING_APPROVAL', 'BLOCKED', 'FAILED', 'ABORTED'].includes(r.status)),
+  );
+  readonly finishedRuns = computed(() => this.state.activePipelineRuns().filter((r) => r.status === 'DONE'));
 
   readonly configuredDeployLayers = computed<LayerConfig[]>(() =>
     this.layers().filter(
@@ -4346,6 +4429,9 @@ export class PipelinesComponent implements OnDestroy {
   }
 
   async loadWorkspacePipelineData(workspaceId: string): Promise<void> {
+    const seq = ++this.layersLoadSeq;
+    this.layersLoadedFor = null;
+    this.layersLoadError.set(null);
     try {
       const [layerRes, sshRes, hostRes] = await Promise.all([
         this.api.getLayers(workspaceId),
@@ -4354,6 +4440,7 @@ export class PipelinesComponent implements OnDestroy {
         this.state.loadPipelineRuns(workspaceId),
         this.providers().length === 0 ? this.loadProviders() : Promise.resolve(),
       ]);
+      if (seq !== this.layersLoadSeq || this.state.selectedWorkspaceIdResolved() !== workspaceId) return;
       this.sshGroups.set(sshRes.groups ?? []);
       this.sshHosts.set(hostRes.hosts ?? []);
       const list = layerRes.layers ?? [];
@@ -4362,9 +4449,19 @@ export class PipelinesComponent implements OnDestroy {
         const hub = list.find((l) => (l.role ?? '').toLowerCase() === 'orchestrator');
         this.startLayer = hub ? hub.id : list[0].id;
       }
+      this.layersLoadedFor = workspaceId;
     } catch {
+      if (seq !== this.layersLoadSeq || this.state.selectedWorkspaceIdResolved() !== workspaceId) return;
       this.layers.set([]);
+      this.layersLoadError.set('Die Layer dieses Workspaces konnten nicht vom Server geladen werden.');
     }
+  }
+
+  // Layer saves PUT the full list; refuse them unless the current workspace was loaded cleanly.
+  private canSaveLayers(workspaceId: string): boolean {
+    if (!this.layersLoadError() && this.layersLoadedFor === workspaceId) return true;
+    this.toast.error('Speichern gesperrt: Layer dieses Workspaces sind nicht vollständig geladen.');
+    return false;
   }
 
   toggleFormSSHGroup(groupId: string, checked: boolean): void {
@@ -4888,12 +4985,12 @@ export class PipelinesComponent implements OnDestroy {
     if (ext.blockedLayers) {
       for (const [lid, reason] of Object.entries(ext.blockedLayers)) {
         const trimmed = (reason ?? '').trim();
-        if (lid && trimmed) {
+        if (lid && trimmed && !this.isBudgetBlock(trimmed)) {
           map.set(lid, trimmed);
         }
       }
     }
-    if (run.status === 'BLOCKED' && run.blockedReason?.trim()) {
+    if (run.status === 'BLOCKED' && run.blockedReason?.trim() && !this.isBudgetBlock(run.blockedReason)) {
       const key = run.blockedLayer || this.firstResumableLayer(run) || 'agent';
       if (!map.has(key)) {
         map.set(key, run.blockedReason.trim());
@@ -4927,6 +5024,19 @@ export class PipelinesComponent implements OnDestroy {
     });
   }
 
+  // Budget stops are not agent questions: an answer cannot lift the limit.
+  isBudgetBlock(reason: string): boolean {
+    return /budget|kostenlimit/i.test(reason);
+  }
+
+  isRunCostCapBlock(run: PipelineRun): boolean {
+    return /kostenlimit/i.test(run.blockedReason ?? '') || /kostenlimit/i.test(this.resumeReason(run));
+  }
+
+  isTimeoutReason(reason: string): boolean {
+    return /timeout|zeitüberschreitung|inaktiv\/stuck/i.test(reason);
+  }
+
   isVerifierChangesRequested(run: PipelineRun): boolean {
     const syn = run.synthesis;
     if (!syn) return false;
@@ -4938,7 +5048,7 @@ export class PipelinesComponent implements OnDestroy {
   verifierBadgeStatus(syn: SynthesisReport): ZBadgeStatus {
     const vv = (syn.verifierVerdict || syn.verdict || '').toUpperCase();
     if (vv === 'CHANGES_REQUESTED' || vv === 'FAILED' || vv === 'FAIL') return 'danger';
-    if (vv === 'WARN') return 'warning';
+    if (vv === 'WARN' || vv === 'UNVERIFIED') return 'warning';
     if (vv === 'PASS' || vv === 'OK') return 'success';
     return 'info';
   }
@@ -4984,6 +5094,18 @@ export class PipelinesComponent implements OnDestroy {
   async decideApproval(runId: string, approved: boolean, layerId = ''): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
+    if (!approved) {
+      const confirmed = await firstValueFrom(
+        this.dialog.confirm({
+          title: `Anforderung${layerId ? ` (${layerId})` : ''} ablehnen?`,
+          body: 'Ablehnen bricht den Lauf ab.',
+          confirmLabel: 'Ablehnen',
+          cancelLabel: 'Zurück',
+          danger: true,
+        }),
+      );
+      if (!confirmed) return;
+    }
     this.acting.set(true);
     try {
       const res = await this.api.approvePipeline(ws.id, runId, approved, '', layerId);
@@ -4992,7 +5114,7 @@ export class PipelinesComponent implements OnDestroy {
       this.toast.show(
         approved
           ? `Freigabe${targetSuffix} erteilt — Upstream-Session startet.`
-          : `Upstream-Anforderung${targetSuffix} abgelehnt.`,
+          : `Upstream-Anforderung${targetSuffix} abgelehnt — Lauf abgebrochen.`,
         { status: approved ? 'success' : 'warning' },
       );
     } catch (err: unknown) {
@@ -5183,6 +5305,29 @@ export class PipelinesComponent implements OnDestroy {
     }
   }
 
+  async retryWithHigherCostCap(run: PipelineRun): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    const maxCostUsd = Number(this.retryMaxCostUsd ?? (run.maxCostUsd ?? 0) * 2);
+    if (!ws) return;
+    // The engine ignores caps that do not raise the current one, so the run would block again at once.
+    if (!(maxCostUsd > (run.maxCostUsd ?? 0))) {
+      this.toast.error(`Das neue Kostenlimit muss über dem bisherigen (${this.formatCostUsd(run.maxCostUsd ?? 0)}) liegen.`);
+      return;
+    }
+    this.acting.set(true);
+    try {
+      const res = await this.api.retryPipeline(ws.id, run.id, this.firstResumableLayer(run), '', { maxCostUsd });
+      this.state.upsertPipelineRun(res.run);
+      this.retryMaxCostUsd = null;
+      this.toast.success(`Lauf ${run.id} wird mit Kostenlimit ${this.formatCostUsd(maxCostUsd)} fortgesetzt.`);
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Fortsetzen mit höherem Limit fehlgeschlagen.';
+      this.toast.error(msg);
+    } finally {
+      this.acting.set(false);
+    }
+  }
+
   async cloneRun(run: PipelineRun): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
@@ -5255,27 +5400,19 @@ export class PipelinesComponent implements OnDestroy {
     return run.status === 'FAILED' || run.status === 'ABORTED' || run.status === 'BLOCKED';
   }
 
-  async resumeRun(runId: string): Promise<void> {
-    const ws = this.state.selectedWorkspace();
-    if (!ws) return;
-    this.acting.set(true);
-    try {
-      const resumed = await this.autopilotApi.resumePipeline(ws.id, runId);
-      this.state.upsertPipelineRun(resumed);
-      this.selectedRunId.set(resumed.id);
-      this.showResumeForm.set(false);
-      void this.loadLiveSnapshot(ws.id, resumed.id, true);
-      this.toast.success(`Pipeline ${resumed.id} wird fortgesetzt.`);
-    } catch {
-      this.toast.error('Pipeline konnte nicht fortgesetzt werden.');
-    } finally {
-      this.acting.set(false);
-    }
-  }
-
   async abortRun(runId: string): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Lauf „${runId}“ abbrechen?`,
+        body: 'Laufende Agent-Sessions werden beendet; der Lauf kann später fortgesetzt werden.',
+        confirmLabel: 'Abbrechen',
+        cancelLabel: 'Weiterlaufen lassen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
     this.acting.set(true);
     try {
       const res = await this.api.abortPipeline(ws.id, runId);
@@ -5698,6 +5835,16 @@ export class PipelinesComponent implements OnDestroy {
   async cleanupWorktrees(runId: string): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: 'Isolierte Worktrees aufräumen?',
+        body: 'Alle isolierten Worktrees dieses Laufs werden entfernt. Uncommittete Änderungen werden vorab als WIP-Commit auf dem Layer-Branch gesichert; die Worktree-Verzeichnisse lassen sich nicht wiederherstellen.',
+        confirmLabel: 'Aufräumen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
     this.cleaningWorktrees.set(true);
     try {
       const res = await this.api.cleanupPipelineWorktrees(ws.id, runId);
@@ -5713,6 +5860,8 @@ export class PipelinesComponent implements OnDestroy {
   }
 
   private async confirmPresetOverwrite(presetLabel: string): Promise<boolean> {
+    const wsId = this.state.selectedWorkspaceIdResolved();
+    if (!this.canSaveLayers(wsId)) return false;
     const current = this.layers();
     if (current.length === 0) return true;
     const names = current.map((l) => l.name || l.id).join(', ');
@@ -5901,6 +6050,7 @@ export class PipelinesComponent implements OnDestroy {
       return;
     }
     const resolved = await this.resolvePresetPaths(ws);
+    if (this.state.selectedWorkspaceIdResolved() !== ws.id) return;
     let updatedCount = 0;
     const next = current.map((layer) => {
       const role = (layer.role ?? '').toLowerCase();
@@ -5943,6 +6093,7 @@ export class PipelinesComponent implements OnDestroy {
     if (!ws) return;
     if (!(await this.confirmPresetOverwrite('Multi-Repo Hub-&-Spoke (Hub → 4 isolierte Repos)'))) return;
     const paths = await this.resolvePresetPaths(ws);
+    if (this.state.selectedWorkspaceIdResolved() !== ws.id) return;
     const preset: LayerConfig[] = [
       {
         id: 'steuerer',
@@ -6079,6 +6230,7 @@ export class PipelinesComponent implements OnDestroy {
     if (!ws) return;
     if (!(await this.confirmPresetOverwrite('4 Agenten (Direkt: Backend → FE/Service)'))) return;
     const paths = await this.resolvePresetPaths(ws);
+    if (this.state.selectedWorkspaceIdResolved() !== ws.id) return;
     const preset: LayerConfig[] = [
       {
         id: 'backend',
@@ -6188,6 +6340,7 @@ export class PipelinesComponent implements OnDestroy {
     if (!ws) return;
     if (!(await this.confirmPresetOverwrite('5 Agenten + Browser QA'))) return;
     const paths = await this.resolvePresetPaths(ws);
+    if (this.state.selectedWorkspaceIdResolved() !== ws.id) return;
     const preset: LayerConfig[] = [
       {
         id: 'backend',
@@ -6318,6 +6471,7 @@ export class PipelinesComponent implements OnDestroy {
     if (!ws) return;
     if (!(await this.confirmPresetOverwrite('4 Agenten (Workspace-Standard-Provider)'))) return;
     const paths = await this.resolvePresetPaths(ws);
+    if (this.state.selectedWorkspaceIdResolved() !== ws.id) return;
     const preset: LayerConfig[] = [
       {
         id: 'backend',
@@ -6593,6 +6747,7 @@ export class PipelinesComponent implements OnDestroy {
   async removeLayer(index: number): Promise<void> {
     const target = this.layers()[index];
     if (!target) return;
+    const wsId = this.state.selectedWorkspaceIdResolved();
     const confirmed = await firstValueFrom(
       this.dialog.confirm({
         title: `Ebene „${target.name || target.id}“ löschen?`,
@@ -6602,7 +6757,7 @@ export class PipelinesComponent implements OnDestroy {
         danger: true,
       }),
     );
-    if (!confirmed) return;
+    if (!confirmed || this.state.selectedWorkspaceIdResolved() !== wsId) return;
     this.layers.update((list) =>
       list
         .filter((_, i) => i !== index)
@@ -6672,11 +6827,11 @@ export class PipelinesComponent implements OnDestroy {
 
   async saveLayers(): Promise<void> {
     const ws = this.state.selectedWorkspace();
-    if (!ws) return;
+    if (!ws || !this.canSaveLayers(ws.id)) return;
     this.savingLayers.set(true);
     try {
       const res = await this.api.setLayers(ws.id, this.layers());
-      this.layers.set(res.layers ?? []);
+      if (this.state.selectedWorkspaceIdResolved() === ws.id) this.layers.set(res.layers ?? []);
       await this.state.refreshWorkspaces();
       this.toast.success('Layer-Konfiguration gespeichert.');
     } catch (err: unknown) {

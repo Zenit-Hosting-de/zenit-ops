@@ -960,6 +960,7 @@ export class GitForgeSyncComponent {
         this.lastContextKey = contextKey;
         this.lastResult.set(null);
         this.lastTagResult.set(null);
+        this.pushForceWithLease.set(false);
       }
 
       if (!wsId) {
@@ -1136,6 +1137,7 @@ export class GitForgeSyncComponent {
       this.toast.error(msg);
     } finally {
       this.pushing.set(false);
+      this.pushForceWithLease.set(false);
     }
   }
 
@@ -1145,6 +1147,7 @@ export class GitForgeSyncComponent {
     if (!wsId || !target || this.switchingBranch() || this.creatingBranch()) return;
 
     this.switchingBranch.set(target);
+    this.pushForceWithLease.set(false);
     try {
       const res = await this.syncApi.switchBranch(wsId, {
         layerId: this.layerId() || undefined,

@@ -371,6 +371,9 @@ export interface PipelineRun {
   maxCostUsd?: number;
   runCostUsd?: number;
   timeoutSec?: number;
+  autoPrError?: string;
+  autoMergeStatus?: 'pending' | 'merged' | 'failed' | 'skipped';
+  autoMergeError?: string;
   activeLayers?: string[];
   hopCount: number;
   maxHops: number;
@@ -1489,6 +1492,30 @@ export interface ScheduledTask {
 }
 
 export type AutomationSchedule = ScheduledTask;
+
+export interface WebhookConfig {
+  enabled: boolean;
+  secret?: string;
+  hasSecret: boolean;
+  autoCreateTaskOnIssue: boolean;
+  issueLabelFilter: string;
+  autoReviewOnPR: boolean;
+  autoAlertOnCIFailure: boolean;
+  updatedAt?: string;
+}
+
+export interface WebhookDelivery {
+  id: string;
+  workspaceId: string;
+  provider: string;
+  eventType: string;
+  summary: string;
+  actionTaken?: string;
+  status: 'processed' | 'ignored' | 'rejected';
+  taskId?: string;
+  receivedAt: string;
+  count?: number;
+}
 
 export interface DiffFinding {
   severity: 'critical' | 'warning' | 'info';

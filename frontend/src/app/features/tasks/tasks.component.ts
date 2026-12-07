@@ -1202,6 +1202,16 @@ const PRIORITY_RANK: Record<TaskPriority, number> = {
                       <p class="caption z-muted task-card__desc">{{ task.description }}</p>
                     }
 
+                    @if (isParked(task)) {
+                      <div class="task-card__section" [title]="task.lastError">
+                        <z-badge status="danger" [dot]="true">
+                          {{ task.lastError!.startsWith('Pipeline manuell abgebrochen') ? 'Geparkt nach Abbruch' : 'Geparkt nach Fehlversuchen' }}
+                        </z-badge>
+                        <span class="caption z-muted">Kein Auto-Retry — „← Backlog“ reiht neu ein.</span>
+                      </div>
+                      <p class="caption task-card__desc">{{ task.lastError }}</p>
+                    }
+
                     <!-- Metadata: Category, Triage Status, Target Layer, Goal, Dependencies, Branch, Forge Issue, Tags -->
                     <div class="task-card__section">
                       <z-badge [status]="categoryBadgeStatus(task.category)">
@@ -1745,7 +1755,7 @@ export class TasksComponent {
         category: this.newCategory !== 'task' ? this.newCategory : undefined,
       });
       const draft = res?.draft;
-      if (draft) {
+      if (draft && this.workspaceId() === wsId) {
         if (draft.title) this.newTitle = draft.title;
         if (draft.description) this.newDescription = draft.description;
         if (draft.category) this.newCategory = draft.category;
@@ -1776,6 +1786,7 @@ export class TasksComponent {
     this.togglingAutopilot.set(true);
     try {
       const res = await this.autopilotApi.updateAutopilot(wsId, { enabled });
+      if (this.workspaceId() !== wsId) return;
       this.autopilotEnabled.set(Boolean(res.autopilot?.enabled));
       this.toast.success(
         res.autopilot?.enabled ? 'Autopilot aktiviert.' : 'Autopilot pausiert.',
@@ -1822,10 +1833,11 @@ export class TasksComponent {
     this.createFormOpen.set(false);
     this.clearFilters();
     this.editingTaskId.set('');
+    // Never leave the previous workspace's board actionable (or shown) under the new one.
+    this.tasks.set([]);
+    this.goals.set([]);
     if (!wsId) {
       this.loadSeq++;
-      this.tasks.set([]);
-      this.goals.set([]);
       this.autopilotEnabled.set(false);
       this.autopilotActiveRuns.set(0);
       this.autopilotQueuedTasks.set(0);
@@ -1885,6 +1897,8 @@ export class TasksComponent {
     const wsId = explicitWorkspaceId ?? this.workspaceId();
     if (!wsId) return;
     const seq = ++this.loadSeq;
+    // A silent reload that supersedes a visible one must take over its loading flag, or it sticks.
+    silent = silent && !this.loading();
     if (!silent) {
       this.loading.set(true);
     }
@@ -2128,6 +2142,11 @@ export class TasksComponent {
       this.busyTaskId.set('');
       this.fixingTaskId.set('');
     }
+  }
+
+  /** Autopilot parks a task after exhausted retries or a manual abort as in_progress + lastError and never retries it. */
+  isParked(task: ExtendedProjectTask): boolean {
+    return task.status === 'in_progress' && !!task.lastError?.trim();
   }
 
   async moveTask(task: ExtendedProjectTask, status: TaskStatus): Promise<void> {

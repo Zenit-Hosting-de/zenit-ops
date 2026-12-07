@@ -2659,6 +2659,7 @@ export class RepoChatsComponent {
       if (model) body.model = model;
 
       const res = await this.api.answerRepoChatQuestions(wsId, session.layerId, body);
+      if (wsId !== this.activeWorkspaceId) return;
       this.clearQuestionDraftsForLayer(session.layerId);
       if (res.session) {
         this.upsertSession(res.session, false);
@@ -2703,6 +2704,7 @@ export class RepoChatsComponent {
       if (model) body.model = model;
 
       const res = await this.api.answerRepoChatQuestionsBatch(wsId, body);
+      if (wsId !== this.activeWorkspaceId) return;
       const startedLayers =
         Array.isArray(res.startedLayers) && res.startedLayers.length > 0
           ? res.startedLayers
@@ -2794,7 +2796,9 @@ export class RepoChatsComponent {
     try {
       const payload = this.buildSendPayload(message, layerIds);
       const res = await this.api.sendRepoChatMessage(wsId, payload);
+      // Clear even after a switch, or the already-sent text is one click away from going to the new workspace.
       this.broadcastText.set('');
+      if (wsId !== this.activeWorkspaceId) return;
 
       if (Array.isArray(res.sessions) && res.sessions.length > 0) {
         this.mergeServerSessions(res.sessions);
@@ -2858,6 +2862,7 @@ export class RepoChatsComponent {
     try {
       const payload = this.buildSendPayload(message, [session.layerId]);
       const res = await this.api.sendRepoChatMessage(wsId, payload);
+      if (wsId !== this.activeWorkspaceId) return;
       this.setDirectDraft(session.layerId, '');
       this.clearQuestionDraftsForLayer(session.layerId);
       if (Array.isArray(res.sessions) && res.sessions.length > 0) {
@@ -2886,6 +2891,7 @@ export class RepoChatsComponent {
     this.setLayerFlag(this.stoppingLayers, session.layerId, true);
     try {
       const res = await this.api.stopRepoChat(wsId, session.layerId);
+      if (wsId !== this.activeWorkspaceId) return;
       if (res.session) {
         this.upsertSession(res.session);
       }
@@ -2901,9 +2907,21 @@ export class RepoChatsComponent {
     const wsId = this.state.selectedWorkspaceIdResolved();
     if (!wsId || this.stoppingAll()) return;
 
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Alle ${this.runningCount()} laufenden Repo-Chats stoppen?`,
+        body: 'Die laufenden Antworten werden in allen Repos sofort abgebrochen.',
+        confirmLabel: 'Alle stoppen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
+
     this.stoppingAll.set(true);
     try {
       const res = await this.api.stopAllRepoChats(wsId);
+      if (wsId !== this.activeWorkspaceId) return;
       if (Array.isArray(res.sessions) && res.sessions.length > 0) {
         this.mergeServerSessions(res.sessions);
       }
@@ -2941,6 +2959,7 @@ export class RepoChatsComponent {
     this.setLayerFlag(this.resettingLayers, session.layerId, true);
     try {
       const res = await this.api.resetRepoChat(wsId, session.layerId);
+      if (wsId !== this.activeWorkspaceId) return;
       if (res.session) {
         this.upsertSession(res.session);
       }
@@ -2968,6 +2987,7 @@ export class RepoChatsComponent {
     try {
       const body = this.buildTerminalBody();
       const res = await this.api.openRepoChatTerminal(wsId, session.layerId, body);
+      if (wsId !== this.activeWorkspaceId) return;
       if (res.launched) {
         this.dismissCardFallback(session.layerId);
         const termName = res.terminal ? ` (${res.terminal})` : '';
@@ -3017,6 +3037,7 @@ export class RepoChatsComponent {
         layerIds: targetLayers,
         ...this.buildTerminalBody(),
       });
+      if (wsId !== this.activeWorkspaceId) return;
       const results = res.results ?? [];
       const launched = res.launchedCount ?? results.filter((r) => r.launched).length;
       const notLaunched = results.filter((r) => !r.launched);

@@ -1761,7 +1761,7 @@ export class GraphAnalyticsComponent {
         focus: focus || undefined,
         layer: this.layerId() || undefined,
       });
-      this.refactorJobId.set(res.job.id);
+      if (wsId === this.workspaceId()) this.refactorJobId.set(res.job.id);
       this.toast.success(
         `KI-Architektur-Refactoring gestartet (Job ${res.job.id}) — Fortschritt im Mission Control.`,
       );
@@ -1847,6 +1847,7 @@ export class GraphAnalyticsComponent {
         maxHops: this.impactMaxHops(),
         layer: this.layerId() || undefined,
       });
+      if (wsId !== this.workspaceId()) return;
       this.impactReport.set(report);
       this.emitImpactHighlights(report);
       this.toast.success(
@@ -1899,6 +1900,7 @@ export class GraphAnalyticsComponent {
         includeTests: this.packIncludeTests(),
         layer: this.layerId() || undefined,
       });
+      if (wsId !== this.workspaceId()) return;
       this.packResult.set(res);
       this.highlightPackedFiles(res);
       this.toast.success(
@@ -1940,6 +1942,7 @@ export class GraphAnalyticsComponent {
     this.symbolError.set('');
     try {
       const res = await this.api.lookupGraphSymbol(wsId, query, this.layerId());
+      if (wsId !== this.workspaceId()) return;
       this.symbolResult.set(res);
       if (res.found) {
         this.highlightSymbolResult(res);

@@ -917,8 +917,10 @@ export class ReposComponent {
     this.loadingMulti.set(true);
     try {
       const res = await this.api.getMultiGitStatus(workspaceId);
+      if (this.state.selectedWorkspace()?.id !== workspaceId) return;
       this.multiRepos.set(res.repos ?? []);
     } catch {
+      if (this.state.selectedWorkspace()?.id !== workspaceId) return;
       this.multiRepos.set([]);
     } finally {
       this.loadingMulti.set(false);
@@ -928,9 +930,11 @@ export class ReposComponent {
   async loadGit(workspaceId: string): Promise<void> {
     try {
       const st = await this.api.getGitStatus(workspaceId);
+      if (this.state.selectedWorkspace()?.id !== workspaceId) return;
       this.gitStatus.set(st);
       this.diffOutput.set('');
     } catch {
+      if (this.state.selectedWorkspace()?.id !== workspaceId) return;
       this.gitStatus.set(null);
     }
   }
@@ -938,6 +942,7 @@ export class ReposComponent {
   async loadDiff(workspaceId: string, file: string): Promise<void> {
     try {
       const res = await this.api.getGitDiff(workspaceId, file);
+      if (this.state.selectedWorkspace()?.id !== workspaceId) return;
       this.diffOutput.set(res.diff || 'Keine uncommitteten Diff-Änderungen vorhanden.');
     } catch {
       this.toast.error('Diff konnte nicht geladen werden.');

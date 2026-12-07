@@ -4,6 +4,8 @@ import { catchError, firstValueFrom, throwError } from 'rxjs';
 import { AuthStatus } from './models';
 
 const STORAGE_KEY = 'zenit_ops_access_token';
+// Owned by NotificationsService; removed here without injecting it to avoid circular DI.
+const INBOX_STORAGE_KEY = 'zenit_ops_inbox_v1';
 const AUTH_BYPASS_PATHS = ['/api/auth/verify', '/api/auth/status'];
 
 @Injectable({ providedIn: 'root' })
@@ -31,6 +33,7 @@ export class AuthService {
     this.token.set('');
     try {
       localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(INBOX_STORAGE_KEY);
     } catch {
       // ignore storage restrictions
     }

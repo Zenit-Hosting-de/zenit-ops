@@ -12,7 +12,6 @@ import {
   MultiRepoReleasePlan,
   TickResult,
 } from './autopilot.models';
-import { PipelineRun } from './models';
 
 @Injectable({ providedIn: 'root' })
 export class AutopilotApiService {
@@ -47,28 +46,11 @@ export class AutopilotApiService {
     );
   }
 
-  listGoals(workspaceId: string): Promise<{ goals: Goal[] }> {
-    return firstValueFrom(
-      this.http.get<{ goals: Goal[] }>(
-        `/api/workspaces/${encodeURIComponent(workspaceId)}/goals`,
-      ),
-    );
-  }
-
   createGoal(workspaceId: string, req: CreateGoalRequest): Promise<CreateGoalResponse> {
     return firstValueFrom(
       this.http.post<CreateGoalResponse>(
         `/api/workspaces/${encodeURIComponent(workspaceId)}/goals`,
         req,
-      ),
-    );
-  }
-
-  updateGoal(workspaceId: string, goalId: string, patch: Partial<Goal>): Promise<Goal> {
-    return firstValueFrom(
-      this.http.put<Goal>(
-        `/api/workspaces/${encodeURIComponent(workspaceId)}/goals/${encodeURIComponent(goalId)}`,
-        patch,
       ),
     );
   }
@@ -112,15 +94,6 @@ export class AutopilotApiService {
     return firstValueFrom(
       this.http.post<{ goal: Goal }>(
         `/api/workspaces/${encodeURIComponent(workspaceId)}/goals/${encodeURIComponent(goalId)}/pause`,
-        {},
-      ),
-    );
-  }
-
-  resumePipeline(workspaceId: string, runId: string): Promise<PipelineRun> {
-    return firstValueFrom(
-      this.http.post<PipelineRun>(
-        `/api/workspaces/${encodeURIComponent(workspaceId)}/pipeline/${encodeURIComponent(runId)}/resume`,
         {},
       ),
     );

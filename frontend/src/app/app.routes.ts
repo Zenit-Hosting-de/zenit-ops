@@ -16,7 +16,7 @@ export const routes: Routes = [
   },
   {
     path: 'goals',
-    title: 'Goals & Autopilot — Zenit Ops',
+    title: 'Goals & Autopilot',
     loadComponent: () =>
       import('./features/goals/goals.component').then((m) => m.GoalsComponent),
   },
@@ -169,7 +169,7 @@ export const routes: Routes = [
   },
   {
     path: 'environments',
-    title: 'Environments & DB — Zenit Ops',
+    title: 'Environments & DB',
     loadComponent: () =>
       import('./features/environments/environments.component').then(
         (m) => m.EnvironmentsComponent,

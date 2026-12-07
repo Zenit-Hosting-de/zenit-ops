@@ -9,11 +9,13 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZBadge,
   ZBadgeStatus,
   ZButton,
+  ZDialog,
   ZDisclosure,
   ZEmptyAction,
   ZEmptyState,
@@ -2529,6 +2531,7 @@ export class EnvironmentsComponent {
   private readonly coreApi = inject(ApiService);
   private readonly state = inject(WorkstationStateService);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
 
   readonly knowledgeCategories = KNOWLEDGE_CATEGORIES;
 
@@ -2625,6 +2628,8 @@ export class EnvironmentsComponent {
   readonly sqlMaxRows = signal<number>(100);
   readonly runningQuery = signal<boolean>(false);
   readonly queryResult = signal<DBQueryResult | null>(null);
+  // Latest request per action; an older one finishing must not clear the flag of a newer one.
+  private readonly envReqs = { k8s: 0, db: 0, tables: 0, query: 0 };
   readonly dbSnippets = signal<EnvSQLSnippet[]>([]);
   readonly loadingSnippets = signal<boolean>(false);
   readonly snippetsError = signal<string | null>(null);
@@ -2881,6 +2886,10 @@ export class EnvironmentsComponent {
   }
 
   private resetTabTransientState(): void {
+    this.loadingK8s.set(false);
+    this.testingDb.set(false);
+    this.loadingTables.set(false);
+    this.runningQuery.set(false);
     this.k8sSnapshot.set(null);
     this.closePodLogs();
     this.browserTestResult.set(null);
@@ -3004,12 +3013,18 @@ export class EnvironmentsComponent {
     const env = this.selectedEnv();
     if (!wsId || !env) return;
 
-    const confirmText = env.protected
-      ? `ACHTUNG: „${env.name}“ ist geschützt! Wirklich dauerhaft löschen?`
-      : `Umgebung „${env.name}“ wirklich löschen?`;
-    if (typeof window !== 'undefined' && !window.confirm(confirmText)) {
-      return;
-    }
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Umgebung „${env.name}“ löschen?`,
+        body: env.protected
+          ? `ACHTUNG: „${env.name}“ ist als geschützt markiert. Die Umgebung wird dauerhaft entfernt.`
+          : `Die Umgebung „${env.name}“ wird dauerhaft entfernt.`,
+        confirmLabel: 'Löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
 
     this.deletingEnv.set(true);
     this.errorMsg.set(null);
@@ -3140,9 +3155,11 @@ export class EnvironmentsComponent {
     if (!wsId || !env) return;
 
     this.loadingK8s.set(true);
+    const req = ++this.envReqs.k8s;
     this.errorMsg.set(null);
     try {
       const snap = await this.api.getEnvironmentK8s(wsId, env.id);
+      if (this.selectedEnvId() !== env.id) return;
       this.k8sSnapshot.set({
         namespace: snap.namespace ?? env.kubeNamespace ?? '',
         kubeContext: snap.kubeContext ?? env.kubeContext ?? '',
@@ -3153,9 +3170,10 @@ export class EnvironmentsComponent {
         error: snap.error,
       });
     } catch (err) {
+      if (this.selectedEnvId() !== env.id) return;
       this.errorMsg.set(extractError(err));
     } finally {
-      this.loadingK8s.set(false);
+      if (req === this.envReqs.k8s) this.loadingK8s.set(false);
     }
   }
 
@@ -3290,14 +3308,17 @@ export class EnvironmentsComponent {
     if (!wsId || !env) return;
 
     this.testingDb.set(true);
+    const req = ++this.envReqs.db;
     this.dbTestResult.set(null);
     try {
       const res = await this.api.testDatabase(wsId, env.id);
+      if (this.selectedEnvId() !== env.id) return;
       this.dbTestResult.set(res);
     } catch (err) {
+      if (this.selectedEnvId() !== env.id) return;
       this.dbTestResult.set({ ok: false, error: extractError(err) });
     } finally {
-      this.testingDb.set(false);
+      if (req === this.envReqs.db) this.testingDb.set(false);
     }
   }
 
@@ -3307,18 +3328,21 @@ export class EnvironmentsComponent {
     if (!wsId || !env) return;
 
     this.loadingTables.set(true);
+    const req = ++this.envReqs.tables;
     this.dbTablesError.set(null);
     try {
       const res = await this.api.listDatabaseTables(wsId, env.id);
+      if (this.selectedEnvId() !== env.id) return;
       this.dbTables.set(res.tables ?? []);
       this.dbTablesAccessPath.set(res.accessPath ?? '');
       if (res.error) {
         this.dbTablesError.set(res.error);
       }
     } catch (err) {
+      if (this.selectedEnvId() !== env.id) return;
       this.dbTablesError.set(extractError(err));
     } finally {
-      this.loadingTables.set(false);
+      if (req === this.envReqs.tables) this.loadingTables.set(false);
     }
   }
 
@@ -3341,16 +3365,19 @@ export class EnvironmentsComponent {
     if (!wsId || !env || !query) return;
 
     this.runningQuery.set(true);
+    const req = ++this.envReqs.query;
     try {
       const res = await this.api.queryDatabase(wsId, env.id, {
         query,
         maxRows: this.sqlMaxRows() || 100,
       });
+      if (this.selectedEnvId() !== env.id) return;
       this.queryResult.set(res);
     } catch (err) {
+      if (this.selectedEnvId() !== env.id) return;
       this.queryResult.set({ ok: false, error: extractError(err) });
     } finally {
-      this.runningQuery.set(false);
+      if (req === this.envReqs.query) this.runningQuery.set(false);
     }
   }
 

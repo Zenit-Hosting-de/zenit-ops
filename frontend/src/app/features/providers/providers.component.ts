@@ -159,6 +159,8 @@ const CLI_QUICK_SNIPPETS: readonly CliSnippet[] = [
   },
 ];
 
+const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
 @Component({
   selector: 'app-providers',
   imports: [
@@ -180,6 +182,13 @@ const CLI_QUICK_SNIPPETS: readonly CliSnippet[] = [
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
+    .ops-env-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+      gap: var(--space-2);
+      align-items: center;
+    }
+
     .ops-daemon-logs {
       display: grid;
       gap: var(--space-2);
@@ -1193,7 +1202,7 @@ const CLI_QUICK_SNIPPETS: readonly CliSnippet[] = [
 
     <div class="ops-grid-equal">
       <z-panel title="Custom CLI-Provider konfigurieren">
-        <form class="z-stack" (ngSubmit)="saveCustom()">
+        <form class="z-stack" (ngSubmit)="saveCustom()" (input)="customEdited = true">
           <z-field label="Anzeigename" for="cp-label">
             <input zInput id="cp-label" name="label" [(ngModel)]="customLabel" placeholder="Mein Lokaler Agent" />
           </z-field>
@@ -1205,6 +1214,40 @@ const CLI_QUICK_SNIPPETS: readonly CliSnippet[] = [
           </z-field>
           <z-field [label]="promptArgsLabel" for="cp-args">
             <input zInput id="cp-args" name="args" [mono]="true" [(ngModel)]="customArgs" [placeholder]="promptPlaceholder" />
+          </z-field>
+          <z-field label="Umgebungsvariablen" hint="Gespeicherte Werte bleiben verborgen; leer lassen = unverändert.">
+            <div class="z-stack">
+              @for (row of customEnv; track row; let i = $index) {
+                <div class="ops-env-row">
+                  <input
+                    zInput
+                    [mono]="true"
+                    [name]="'env-key-' + i"
+                    [(ngModel)]="row.key"
+                    [readonly]="row.stored"
+                    [invalid]="!envKeyValid(row.key)"
+                    placeholder="API_KEY"
+                    aria-label="Variablenname"
+                  />
+                  <input
+                    zInput
+                    [mono]="true"
+                    type="password"
+                    autocomplete="off"
+                    [name]="'env-val-' + i"
+                    [(ngModel)]="row.value"
+                    [placeholder]="row.stored ? '•••••• (gespeichert)' : 'Wert'"
+                    aria-label="Wert"
+                  />
+                  <button zBtn="ghost" size="sm" type="button" (click)="removeEnvRow(i)">Entfernen</button>
+                </div>
+              }
+              <div>
+                <button zBtn="secondary" size="sm" type="button" (click)="customEnv.push({ key: '', value: '', stored: false }); customEdited = true">
+                  Variable hinzufügen
+                </button>
+              </div>
+            </div>
           </z-field>
           <div>
             <button zBtn="primary" type="submit" [loading]="savingCustom()">Custom-Provider speichern</button>
@@ -1383,6 +1426,9 @@ export class ProvidersComponent implements OnInit {
   customCommand = '';
   customFlags = '';
   customArgs = '{{prompt}}';
+  customEdited = false;
+  /** stored rows carry no value: '' means "keep the server-side secret". */
+  customEnv: { key: string; value: string; stored: boolean }[] = [];
 
   private readonly destroyRef = inject(DestroyRef);
   private lastWorkspaceId: string | null = null;
@@ -1407,6 +1453,19 @@ export class ProvidersComponent implements OnInit {
         void this.loadMcpInfo(wsId);
       });
     });
+
+    // systemInfo may arrive after init; fill the form then, but never over the user's edits.
+    effect(() => {
+      const cp = this.state.systemInfo()?.customProvider;
+      if (!cp || this.customEdited) return;
+      this.customLabel = cp.label || 'Custom CLI';
+      this.customCommand = cp.command || '';
+      this.customFlags = (cp.nonInteractiveFlags ?? []).join(' ');
+      this.customArgs = (cp.args ?? []).join(' ');
+      this.customEnv = Object.keys(cp.env ?? {})
+        .sort()
+        .map((key) => ({ key, value: '', stored: true }));
+    });
   }
 
   async ngOnInit(): Promise<void> {
@@ -1416,13 +1475,6 @@ export class ProvidersComponent implements OnInit {
       this.loadDaemon(),
       this.loadMcpInfo(this.state.selectedWorkspaceId()),
     ]);
-    const info = this.state.systemInfo();
-    if (info?.customProvider) {
-      this.customLabel = info.customProvider.label || 'Custom CLI';
-      this.customCommand = info.customProvider.command || '';
-      this.customFlags = (info.customProvider.nonInteractiveFlags ?? []).join(' ');
-      this.customArgs = (info.customProvider.args ?? []).join(' ');
-    }
   }
 
   async runSystemDoctor(notify = false): Promise<void> {
@@ -1864,6 +1916,23 @@ export class ProvidersComponent implements OnInit {
   }
 
   async saveCustom(): Promise<void> {
+    const info = this.state.systemInfo();
+    if (!info || this.savingCustom()) {
+      if (!info) this.toast.error('Systeminfo nicht geladen — bitte erst „Aktualisieren“, sonst würde die gespeicherte Konfiguration überschrieben.');
+      return;
+    }
+    const rows = this.customEnv.filter((r) => r.key.trim() || r.value);
+    const bad = rows.find((r) => !ENV_KEY_RE.test(r.key.trim()));
+    if (bad) {
+      this.toast.error(`Ungültiger Variablenname „${bad.key}“ — erlaubt: Buchstaben, Ziffern, _ (nicht mit Ziffer beginnend).`);
+      return;
+    }
+    const env: Record<string, string> = {};
+    for (const r of rows) env[r.key.trim()] = r.value;
+    if (Object.keys(env).length !== rows.length) {
+      this.toast.error('Variablenname doppelt vergeben.');
+      return;
+    }
     this.savingCustom.set(true);
     try {
       const res = await this.api.setCustomProvider({
@@ -1871,8 +1940,11 @@ export class ProvidersComponent implements OnInit {
         command: this.customCommand.trim(),
         nonInteractiveFlags: this.customFlags.trim() ? this.customFlags.trim().split(/\s+/) : [],
         args: this.customArgs.trim() ? this.customArgs.trim().split(/\s+/) : [],
+        // Empty values keep the stored secret server-side; keys left out are deleted.
+        env,
       });
       this.state.providers.set(res.providers ?? []);
+      this.customEdited = false;
       await this.state.refreshSystemInfo();
       this.toast.success('Custom CLI-Provider gespeichert und geprüft.');
     } catch {
@@ -1880,5 +1952,14 @@ export class ProvidersComponent implements OnInit {
     } finally {
       this.savingCustom.set(false);
     }
+  }
+
+  envKeyValid(key: string): boolean {
+    return key.trim() === '' || ENV_KEY_RE.test(key.trim());
+  }
+
+  removeEnvRow(i: number): void {
+    this.customEnv.splice(i, 1);
+    this.customEdited = true;
   }
 }

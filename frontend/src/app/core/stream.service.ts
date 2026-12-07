@@ -126,6 +126,7 @@ export class WorkstationStateService {
 
   constructor() {
     const unsubUnauthorized = this.auth.onUnauthorized(() => {
+      this.notifications.clearAll();
       this.disconnect();
     });
 
@@ -369,12 +370,22 @@ export class WorkstationStateService {
 
   async loadPipelineRuns(workspaceId: string): Promise<void> {
     if (!workspaceId) return;
+    // Entries still identical to these after the request are not newer than the snapshot.
+    const before = new Set(this.pipelineRunsByWorkspace()[workspaceId] ?? []);
     try {
       const res = await this.api.listPipelineRuns(workspaceId);
-      this.pipelineRunsByWorkspace.update((map) => ({
-        ...map,
-        [workspaceId]: res.runs ?? [],
-      }));
+      // Merge instead of replace: WebSocket upserts may have landed while the request was in flight.
+      this.pipelineRunsByWorkspace.update((map) => {
+        const live = new Map((map[workspaceId] ?? []).map((r) => [r.id, r]));
+        const snapshot = (res.runs ?? []).map((r) => {
+          const cur = live.get(r.id);
+          live.delete(r.id);
+          return cur && Date.parse(cur.updatedAt) > Date.parse(r.updatedAt) ? cur : r;
+        });
+        // Missing from the snapshot: keep only runs upserted during the request, drop the rest as deleted.
+        const fresh = [...live.values()].filter((r) => !before.has(r));
+        return { ...map, [workspaceId]: [...fresh, ...snapshot] };
+      });
     } catch {
       // ignore
     }
@@ -393,10 +404,16 @@ export class WorkstationStateService {
     if (!workspaceId) return;
     try {
       const res = await this.api.getWorkspaceEvents(workspaceId, 250);
-      this.eventsByWorkspace.update((map) => ({
-        ...map,
-        [workspaceId]: res.events ?? [],
-      }));
+      // Merge instead of replace: WebSocket frames may have landed while the request was in flight.
+      this.eventsByWorkspace.update((map) => {
+        const snapshot = res.events ?? [];
+        const ids = new Set(snapshot.map((e) => e.id));
+        const next = [...snapshot, ...(map[workspaceId] ?? []).filter((e) => !ids.has(e.id))].sort(
+          (a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp),
+        );
+        if (next.length > 400) next.splice(0, next.length - 400);
+        return { ...map, [workspaceId]: next };
+      });
     } catch {
       // ignore
     }

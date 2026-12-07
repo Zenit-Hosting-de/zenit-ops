@@ -430,19 +430,30 @@ export class NotificationsService {
         ? `Budget-Limit erreicht (${providerLabel})`
         : `Budget-Warnung (${providerLabel})`;
       const tag = `budget:${ev.workspaceId}:${providerLabel}:${isError ? 'paused' : 'warn'}:${ev.id}`;
-      return (
-        this.push({
+      const body = ev.message || 'Das konfigurierte Token-/Kostenbudget wurde überschritten.';
+      const pushed = this.push({
+        title,
+        body,
+        severity: isError ? 'danger' : 'warning',
+        category: 'budget',
+        timestamp: ev.timestamp,
+        workspaceId: ev.workspaceId,
+        workspaceName,
+        route: '/telemetry',
+        tag,
+      });
+      if (pushed && isError) {
+        this.showActionToast(
+          `budget_refused:${ev.workspaceId}:${providerLabel}`,
+          'danger',
           title,
-          body: ev.message || 'Das konfigurierte Token-/Kostenbudget wurde überschritten.',
-          severity: isError ? 'danger' : 'warning',
-          category: 'budget',
-          timestamp: ev.timestamp,
-          workspaceId: ev.workspaceId,
-          workspaceName,
-          route: '/telemetry',
-          tag,
-        }) !== null
-      );
+          body,
+          '/telemetry',
+          ev.workspaceId,
+          'Budget-Einstellungen',
+        );
+      }
+      return pushed !== null;
     }
 
     // 3. DevStack service crashes & critical service errors
@@ -580,6 +591,7 @@ export class NotificationsService {
     body: string,
     route: string,
     workspaceId?: string,
+    actionLabel = 'Öffnen',
   ): void {
     const now = Date.now();
     const lastAt = this.recentToastAt.get(dedupKey) ?? 0;
@@ -611,20 +623,20 @@ export class NotificationsService {
     if (severity === 'warning') {
       this.toast.warning(text, {
         title: shortTitle,
-        actionLabel: 'Öffnen',
+        actionLabel,
         action: navigate,
       });
     } else if (severity === 'danger') {
       this.toast.error(text, {
         title: shortTitle,
-        actionLabel: 'Öffnen',
+        actionLabel,
         action: navigate,
         duration: 10_000,
       });
     } else {
       this.toast.success(text, {
         title: shortTitle,
-        actionLabel: 'Öffnen',
+        actionLabel,
         action: navigate,
       });
     }

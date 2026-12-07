@@ -7,6 +7,7 @@ import {
   inject,
   input,
   signal,
+  untracked,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
@@ -17,6 +18,7 @@ import {
   ZBadgeStatus,
   ZButton,
   ZCheckbox,
+  ZDialog,
   ZDisclosure,
   ZEmptyAction,
   ZEmptyState,
@@ -1484,6 +1486,7 @@ export class GitForgeReleaseStudioComponent {
   private readonly syncApi = inject(ForgeSyncApiService);
   private readonly autopilotApi = inject(AutopilotApiService);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
 
   // Plan & Changelog state
   readonly plan = signal<UnifiedReleasePlan | null>(null);
@@ -1631,25 +1634,30 @@ export class GitForgeReleaseStudioComponent {
     effect(() => {
       const wsId = this.workspaceId();
       const lid = this.layerId();
-      this.selectedInstanceId.set('');
-      this.publishResult.set(null);
-      this.lastTagResult.set(null);
-      this.preflightResult.set(null);
-      this.preflightError.set('');
-      this.aiPlanResult.set(null);
-      this.multiPlan.set(null);
-      this.multiPlanError.set('');
-      this.showExistingChangelog.set(false);
-
-      if (wsId) {
-        void this.loadPlan({ workspaceId: wsId, layerId: lid });
-      } else {
-        this.plan.set(null);
-        this.activeChangelog.set(null);
-        this.checklist.set([]);
-        this.planError.set('');
-      }
+      // loadPlan reads selectedInstanceId synchronously; tracking it would reset every instance override.
+      untracked(() => this.resetForWorkspace(wsId, lid));
     });
+  }
+
+  private resetForWorkspace(wsId: string, lid: string): void {
+    this.selectedInstanceId.set('');
+    this.publishResult.set(null);
+    this.lastTagResult.set(null);
+    this.preflightResult.set(null);
+    this.preflightError.set('');
+    this.aiPlanResult.set(null);
+    this.multiPlan.set(null);
+    this.multiPlanError.set('');
+    this.showExistingChangelog.set(false);
+
+    // Clear the previous workspace's plan so a failed load cannot leave it publishable under the new one.
+    this.plan.set(null);
+    this.activeChangelog.set(null);
+    this.checklist.set([]);
+    this.planError.set('');
+    if (wsId) {
+      void this.loadPlan({ workspaceId: wsId, layerId: lid });
+    }
   }
 
   async loadMultiRepoReleasePlan(): Promise<void> {
@@ -1817,7 +1825,7 @@ export class GitForgeReleaseStudioComponent {
         repoName: this.activeChangelog()?.repoName || this.activeLayerConfig()?.name || this.plan()?.workspaceName || undefined,
         useTokenHttps: this.useTokenHttps() || undefined,
       });
-      if (seq !== this.changelogReqSeq) return;
+      if (seq !== this.changelogReqSeq || wsId !== this.workspaceId()) return;
 
       this.activeChangelog.set(updated);
       this.releaseBody.set(updated.markdown ?? '');
@@ -1865,6 +1873,25 @@ export class GitForgeReleaseStudioComponent {
     const commitMsg = this.commitMessage().trim();
     const shouldWriteChangelog = this.writeChangelogFile();
     const shouldCommitChangelog = shouldWriteChangelog && this.commitChangelog();
+
+    const steps = [
+      shouldWriteChangelog && 'CHANGELOG.md schreiben',
+      shouldCommitChangelog && 'committen',
+      this.pushBranch() && 'Branch pushen',
+      this.createTag() && `Tag ${tag} erstellen`,
+      this.pushTag() && 'Tag pushen',
+      this.publishForgeRelease() && (this.draft() ? 'Draft-Release anlegen' : 'Release veröffentlichen'),
+    ].filter(Boolean);
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Release ${tag} veröffentlichen?`,
+        body: `Folgende Schritte werden ausgeführt: ${steps.join(', ')}. Gepushte Tags und veröffentlichte Releases lassen sich nicht automatisch zurücknehmen.`,
+        confirmLabel: 'Veröffentlichen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed || this.publishing() || wsId !== this.workspaceId()) return;
 
     this.publishing.set(true);
     this.publishResult.set(null);
@@ -1917,6 +1944,19 @@ export class GitForgeReleaseStudioComponent {
     if (!wsId || !tag) {
       this.toast.warning('Workspace und Tag-Name sind erforderlich.');
       return;
+    }
+
+    if (this.pushTag()) {
+      const confirmed = await firstValueFrom(
+        this.dialog.confirm({
+          title: `Git-Tag ${tag} erstellen und pushen?`,
+          body: 'Der Tag wird zum Remote gepusht und ist danach für alle sichtbar.',
+          confirmLabel: 'Erstellen & pushen',
+          cancelLabel: 'Abbrechen',
+          danger: true,
+        }),
+      );
+      if (!confirmed || this.creatingTagOnly() || wsId !== this.workspaceId()) return;
     }
 
     this.creatingTagOnly.set(true);
@@ -1989,6 +2029,7 @@ export class GitForgeReleaseStudioComponent {
         targetRef: this.targetRef().trim() || undefined,
         tag: this.tagName().trim() || undefined,
       });
+      if (wsId !== this.workspaceId()) return;
       this.preflightResult.set(res);
       this.toast.success('Release-Preflight abgeschlossen.');
     } catch (err: unknown) {

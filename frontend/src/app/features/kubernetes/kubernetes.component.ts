@@ -17,6 +17,7 @@ import {
   ZBadgeStatus,
   ZButton,
   ZCheckbox,
+  ZDialog,
   ZEmptyState,
   ZField,
   ZIcon,
@@ -1304,6 +1305,7 @@ export class KubernetesComponent implements OnInit {
   private readonly deepApi = inject(DevOpsDeepApiService);
   readonly state = inject(WorkstationStateService);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
   private readonly router = inject(Router);
 
   readonly inspectorModeOptions = INSPECTOR_MODE_OPTIONS;
@@ -1860,6 +1862,15 @@ export class KubernetesComponent implements OnInit {
   async deletePod(pod: DeepK8sPodInfo): Promise<void> {
     const key = this.podKey(pod);
     if (this.deletingPodKey()) return;
+    if (
+      !(await this.confirmK8sAction(
+        `Pod „${pod.name}“ löschen?`,
+        `Pod „${pod.namespace}/${pod.name}“ wird gelöscht. Gehört er zu einem Controller, startet dieser ihn neu.`,
+        'Pod löschen',
+      ))
+    ) {
+      return;
+    }
 
     this.deletingPodKey.set(key);
     try {
@@ -1885,6 +1896,16 @@ export class KubernetesComponent implements OnInit {
   async rolloutRestart(dep: K8sDeploymentInfo): Promise<void> {
     const key = this.resourceKey(dep.namespace, dep.name);
     if (this.restartingDepKey()) return;
+    if (
+      !(await this.confirmK8sAction(
+        `Rollout Restart für „${dep.name}“?`,
+        `Alle Pods von Deployment „${dep.namespace}/${dep.name}“ werden schrittweise neu gestartet.`,
+        'Neu starten',
+        false,
+      ))
+    ) {
+      return;
+    }
 
     this.restartingDepKey.set(key);
     try {
@@ -1904,6 +1925,16 @@ export class KubernetesComponent implements OnInit {
     const replicas = Math.max(0, Math.floor(targetReplicas));
     const key = this.resourceKey(dep.namespace, dep.name);
     if (this.scalingDepKey()) return;
+    if (
+      replicas === 0 &&
+      !(await this.confirmK8sAction(
+        `Deployment „${dep.name}“ auf 0 skalieren?`,
+        `Deployment „${dep.namespace}/${dep.name}“ wird auf 0 Replicas skaliert — alle Pods werden beendet und der Dienst ist nicht mehr erreichbar.`,
+        'Auf 0 skalieren',
+      ))
+    ) {
+      return;
+    }
 
     this.scalingDepKey.set(key);
     try {
@@ -1919,6 +1950,24 @@ export class KubernetesComponent implements OnInit {
     } finally {
       this.scalingDepKey.set('');
     }
+  }
+
+  private confirmK8sAction(
+    title: string,
+    body: string,
+    confirmLabel: string,
+    danger = true,
+  ): Promise<boolean> {
+    const ctx = this.selectedContext() || 'Standard-Kontext';
+    return firstValueFrom(
+      this.dialog.confirm({
+        title,
+        body: `${body} Kontext: „${ctx}“.`,
+        confirmLabel,
+        cancelLabel: 'Abbrechen',
+        danger,
+      }),
+    );
   }
 
   // --- Describe / YAML Inspector Drawer ---

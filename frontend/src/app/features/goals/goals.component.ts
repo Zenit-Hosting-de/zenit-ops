@@ -1613,13 +1613,14 @@ export class GoalsComponent {
     this.bulkGoalId.set('');
     this.loadError.set('');
     this.lastTickMessage.set('');
+    // Never show (or create goals from) the previous workspace's autopilot config under the new one.
+    this.goals.set([]);
+    this.allTasks.set([]);
+    this.activeRuns.set(0);
+    this.queuedTasks.set(0);
+    this.autopilot.set({ ...DEFAULT_AUTOPILOT_CONFIG });
     if (!wsId) {
       this.loadSeq++;
-      this.goals.set([]);
-      this.allTasks.set([]);
-      this.activeRuns.set(0);
-      this.queuedTasks.set(0);
-      this.autopilot.set({ ...DEFAULT_AUTOPILOT_CONFIG });
       return;
     }
     void this.loadAll(wsId);
@@ -1656,6 +1657,8 @@ export class GoalsComponent {
     const wsId = explicitWorkspaceId ?? this.workspaceId();
     if (!wsId) return;
     const seq = ++this.loadSeq;
+    // Superseding a visible load: take over its loading/error state, or `loading` would stick (and block createGoal).
+    silent = silent && !this.loading();
     if (!silent) {
       this.loading.set(true);
       this.loadError.set('');
@@ -1665,7 +1668,7 @@ export class GoalsComponent {
         this.autopilotApi.getAutopilot(wsId),
         this.api.listTasks(wsId).catch(() => ({ tasks: [] as ProjectTask[] })),
       ]);
-      if (seq !== this.loadSeq) return;
+      if (seq !== this.loadSeq || this.workspaceId() !== wsId) return;
       this.autopilot.set({ ...DEFAULT_AUTOPILOT_CONFIG, ...(snapshot.autopilot ?? {}) });
       this.goals.set(snapshot.goals ?? []);
       this.activeRuns.set(snapshot.activeRuns ?? 0);
@@ -1714,6 +1717,7 @@ export class GoalsComponent {
     this.savingConfig.set(true);
     try {
       const res = await this.autopilotApi.updateAutopilot(wsId, patch);
+      if (this.workspaceId() !== wsId) return;
       this.autopilot.set({ ...DEFAULT_AUTOPILOT_CONFIG, ...(res.autopilot ?? {}) });
       if (patch.enabled !== undefined) {
         this.toast.success(patch.enabled ? 'Autopilot aktiviert.' : 'Autopilot pausiert.');
@@ -1759,6 +1763,11 @@ export class GoalsComponent {
     const title = this.newTitle.trim();
     if (!title) {
       this.toast.error('Bitte einen Goal-Titel angeben.');
+      return;
+    }
+    if (this.loadError() || this.loading()) {
+      // The goal payload copies the autopilot config; before a successful load it would pin defaults.
+      this.toast.error('Autopilot-Konfiguration nicht geladen — bitte zuerst neu laden.');
       return;
     }
 

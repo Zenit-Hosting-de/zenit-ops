@@ -11,6 +11,7 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZAlertAction,
@@ -19,6 +20,7 @@ import {
   ZBadgeStatus,
   ZButton,
   ZCheckbox,
+  ZDialog,
   ZDisclosure,
   ZEmptyAction,
   ZEmptyState,
@@ -2453,6 +2455,7 @@ export class GraphComponent {
   private readonly api = inject(ApiService);
   private readonly intelApi = inject(GraphIntelApiService);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
@@ -2754,14 +2757,12 @@ export class GraphComponent {
         this.resumeProvider.set('');
         this.resumeModel.set('');
         this.resetHandoffForm();
+        this.graph.set(null);
+        this.audit.set(null);
+        this.pressure.set(null);
+        this.handoffs.set([]);
 
-        if (!ws) {
-          this.graph.set(null);
-          this.audit.set(null);
-          this.pressure.set(null);
-          this.handoffs.set([]);
-          return;
-        }
+        if (!ws) return;
         void this.refreshActiveWorkspace();
       });
     });
@@ -3024,6 +3025,7 @@ export class GraphComponent {
       if (res.status) {
         this.watcherStatus.set(res.status);
       }
+      if (!this.isCurrent(ws.id)) return;
       if (!this.selectedLayer() && res.graph) {
         this.graph.set(res.graph);
       } else {
@@ -3083,8 +3085,10 @@ export class GraphComponent {
     this.federatedError.set('');
     try {
       const res = await this.api.getGraphFederated(ws.id);
+      if (!this.isCurrent(ws.id)) return;
       this.federatedGraph.set(res);
     } catch (err: unknown) {
+      if (!this.isCurrent(ws.id)) return;
       this.federatedError.set(
         this.extractError(err, 'Federated Multi-Repo Graph konnte nicht geladen werden.'),
       );
@@ -3162,6 +3166,7 @@ export class GraphComponent {
     this.graphError.set('');
     try {
       const res = await this.api.buildCodeGraph(ws.id, layer);
+      if (!this.isCurrent(ws.id) || layer !== this.selectedLayer()) return;
       this.graph.set(res);
       this.graphRevision.update((v) => v + 1);
       this.resetGraphSubViews();
@@ -3195,8 +3200,10 @@ export class GraphComponent {
     this.queryError.set('');
     try {
       const res = await this.api.queryCodeGraph(ws.id, q, this.selectedLayer());
+      if (!this.isCurrent(ws.id)) return;
       this.queryResult.set(res);
     } catch (err: unknown) {
+      if (!this.isCurrent(ws.id)) return;
       this.queryError.set(this.extractError(err, 'Graph-Abfrage fehlgeschlagen.'));
     } finally {
       this.queryingGraph.set(false);
@@ -3217,6 +3224,7 @@ export class GraphComponent {
     this.pathError.set('');
     try {
       const res = await this.api.traceCodeGraphPath(ws.id, from, to, this.selectedLayer());
+      if (!this.isCurrent(ws.id)) return;
       this.pathResult.set(res);
       if (res.found && res.nodes && res.nodes.length > 0) {
         this.highlightSource.set('path');
@@ -3255,8 +3263,10 @@ export class GraphComponent {
     this.explainError.set('');
     try {
       const res = await this.api.explainCodeGraphNode(ws.id, nodeId, this.selectedLayer());
+      if (!this.isCurrent(ws.id) || this.selectedNodeId() !== nodeId) return;
       this.explainedNode.set(res);
     } catch (err: unknown) {
+      if (!this.isCurrent(ws.id) || this.selectedNodeId() !== nodeId) return;
       this.explainedNode.set(null);
       this.explainError.set(this.extractError(err, 'Knoten-Details konnten nicht geladen werden.'));
     } finally {
@@ -3280,8 +3290,10 @@ export class GraphComponent {
     this.auditError.set('');
     try {
       const res = await this.api.auditRepoReadiness(ws.id, this.selectedLayer());
+      if (!this.isCurrent(ws.id)) return;
       this.audit.set(res);
     } catch (err: unknown) {
+      if (!this.isCurrent(ws.id)) return;
       this.auditError.set(this.extractError(err, 'AI-Readiness Audit konnte nicht geladen werden.'));
     } finally {
       this.loadingAudit.set(false);
@@ -3300,6 +3312,7 @@ export class GraphComponent {
         installGitHook: this.installGitHook(),
         rebuildGraph: true,
       });
+      if (!this.isCurrent(ws.id)) return;
       this.optimizeResult.set(res);
       if (res.audit) {
         this.audit.set(res.audit);
@@ -3330,8 +3343,10 @@ export class GraphComponent {
     this.pressureError.set('');
     try {
       const res = await this.api.getContextPressure(ws.id, this.pressureModel());
+      if (!this.isCurrent(ws.id)) return;
       this.pressure.set(res);
     } catch (err: unknown) {
+      if (!this.isCurrent(ws.id)) return;
       this.pressureError.set(this.extractError(err, 'Kontext-Auslastung konnte nicht geladen werden.'));
     } finally {
       this.loadingPressure.set(false);
@@ -3346,8 +3361,10 @@ export class GraphComponent {
     this.handoffError.set('');
     try {
       const res = await this.api.listHandoffs(ws.id);
+      if (!this.isCurrent(ws.id)) return;
       this.handoffs.set(res.handoffs ?? []);
     } catch (err: unknown) {
+      if (!this.isCurrent(ws.id)) return;
       this.handoffError.set(this.extractError(err, 'Handoffs konnten nicht geladen werden.'));
     } finally {
       this.loadingHandoffs.set(false);
@@ -3386,6 +3403,7 @@ export class GraphComponent {
         nextSteps: nextSteps.length > 0 ? nextSteps : undefined,
         trigger,
       });
+      if (!this.isCurrent(ws.id)) return;
       this.handoffs.update((list) => [res.handoff, ...list.filter((item) => item.id !== res.handoff.id)]);
       this.resetHandoffForm();
       this.toast.success(
@@ -3406,6 +3424,17 @@ export class GraphComponent {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
 
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Handoff „${handoff.title || handoff.id}“ löschen?`,
+        body: 'Das gespeicherte Handoff wird dauerhaft entfernt und kann nicht mehr für eine frische Session genutzt werden.',
+        confirmLabel: 'Löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed || !this.isCurrent(ws.id)) return;
+
     this.deletingHandoffId.set(handoff.id);
     try {
       await this.api.deleteHandoff(ws.id, handoff.id);
@@ -3420,7 +3449,7 @@ export class GraphComponent {
 
   async resumeHandoff(handoff: HandoffRecord): Promise<void> {
     const ws = this.state.selectedWorkspace();
-    if (!ws) return;
+    if (!ws || this.resumingHandoffId()) return;
 
     this.resumingHandoffId.set(handoff.id);
     try {
@@ -3689,6 +3718,10 @@ export class GraphComponent {
     this.explainedNode.set(null);
     this.explainError.set('');
     this.clearCanvasHighlights();
+  }
+
+  private isCurrent(wsId: string): boolean {
+    return this.state.selectedWorkspace()?.id === wsId;
   }
 
   private isNotFoundError(err: unknown): boolean {

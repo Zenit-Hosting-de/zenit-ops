@@ -9,12 +9,14 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZBadge,
   ZBadgeStatus,
   ZButton,
   ZCheckbox,
+  ZDialog,
   ZDisclosure,
   ZEmptyAction,
   ZEmptyState,
@@ -2029,6 +2031,7 @@ export class ApiStudioComponent {
   private readonly api = inject(ApiService);
   private readonly deepApi = inject(DevOpsDeepApiService);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
   readonly state = inject(WorkstationStateService);
 
   readonly httpMethods = HTTP_METHODS;
@@ -2532,6 +2535,17 @@ export class ApiStudioComponent {
     if (!ws || this.deletingEnvId()) return;
 
     const epoch = this.workspaceEpoch;
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Umgebung „${env.name}“ löschen?`,
+        body: `Die Umgebung mit ${this.objectKeysCount(env.variables)} Variablen (inkl. gespeicherter Secrets) wird dauerhaft entfernt.`,
+        confirmLabel: 'Löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed || epoch !== this.workspaceEpoch || this.deletingEnvId()) return;
+
     this.deletingEnvId.set(env.id);
     try {
       await this.deepApi.deleteEnvironment(ws.id, env.id);
@@ -3115,9 +3129,11 @@ export class ApiStudioComponent {
       followRedirects: this.followRedirects(),
     };
 
+    const epoch = this.workspaceEpoch;
     this.savingRequest.set(true);
     try {
       const res = await this.deepApi.saveAPIRequest(ws.id, payload);
+      if (epoch !== this.workspaceEpoch) return;
       this.activeSavedId.set(res.request.id);
       this.requestName.set(res.request.name);
       this.toast.success(`Request „${res.request.name}“ gespeichert.`);
@@ -3131,11 +3147,24 @@ export class ApiStudioComponent {
 
   async deleteSavedRequest(req: DeepSavedAPIRequest): Promise<void> {
     const ws = this.state.selectedWorkspace();
-    if (!ws) return;
+    if (!ws || this.deletingSavedId()) return;
+
+    const epoch = this.workspaceEpoch;
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Request „${req.name}“ löschen?`,
+        body: `Der gespeicherte Request (${this.normalizeMethod(req.method)} ${req.url}) wird dauerhaft entfernt.`,
+        confirmLabel: 'Löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed || epoch !== this.workspaceEpoch || this.deletingSavedId()) return;
 
     this.deletingSavedId.set(req.id);
     try {
       await this.api.deleteSavedAPIRequest(ws.id, req.id);
+      if (epoch !== this.workspaceEpoch) return;
       if (this.activeSavedId() === req.id) {
         this.activeSavedId.set('');
       }
@@ -3171,6 +3200,7 @@ export class ApiStudioComponent {
       focusParts.push(`Netzwerk-/Laufzeitfehler: ${res.error}`);
     }
 
+    const epoch = this.workspaceEpoch;
     this.debuggingWithAI.set(true);
     try {
       const result = await this.api.debugAPIResponseWithAI(ws.id, {
@@ -3182,6 +3212,7 @@ export class ApiStudioComponent {
         routeLine: src?.line || undefined,
         focus: focusParts.length > 0 ? focusParts.join('\n\n') : undefined,
       });
+      if (epoch !== this.workspaceEpoch) return;
 
       this.launchedDebugJob.set({
         job: result.job,

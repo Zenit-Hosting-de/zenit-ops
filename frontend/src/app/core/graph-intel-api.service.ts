@@ -220,10 +220,9 @@ export class GraphIntelApiService {
       params.set('write', 'true');
     }
     const qs = params.toString() ? `?${params.toString()}` : '';
+    const url = `/api/workspaces/${encodeURIComponent(workspaceId)}/graph/brief${qs}`;
     return firstValueFrom(
-      this.http.get<AgentBriefResponse>(
-        `/api/workspaces/${encodeURIComponent(workspaceId)}/graph/brief${qs}`,
-      ),
+      opts?.write ? this.http.post<AgentBriefResponse>(url, {}) : this.http.get<AgentBriefResponse>(url),
     );
   }
 }

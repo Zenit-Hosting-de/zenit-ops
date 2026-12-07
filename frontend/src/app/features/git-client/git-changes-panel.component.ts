@@ -11,10 +11,12 @@ import {
   untracked,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZBadge,
   ZButton,
+  ZDialog,
   ZEmptyState,
   ZIcon,
   ZInput,
@@ -530,6 +532,7 @@ export class GitChangesPanelComponent {
 
   private readonly gitApi = inject(GitClientApiService);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
   private readonly hostEl = inject<ElementRef<HTMLElement>>(ElementRef);
 
   readonly fileFilter = signal<string>('');
@@ -808,6 +811,18 @@ export class GitChangesPanelComponent {
   }
 
   async discardFile(file: GitFileChange): Promise<void> {
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Änderungen in „${file.path}“ verwerfen?`,
+        body: file.untracked
+          ? 'Die ungetrackte Datei wird gelöscht. Das lässt sich nicht rückgängig machen.'
+          : 'Die nicht gestagten Änderungen dieser Datei gehen unwiderruflich verloren.',
+        confirmLabel: 'Verwerfen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
     await this.runFileMutation(`discard::${file.path}`, async () => {
       const res = await this.gitApi.discard(this.workspaceId(), {
         layerId: this.layerId() || undefined,

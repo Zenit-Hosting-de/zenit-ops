@@ -10,9 +10,11 @@ import {
   viewChild,
 } from '@angular/core';
 import { Router } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZBadge,
   ZButton,
+  ZDialog,
   ZField,
   ZIcon,
   ZInput,
@@ -730,6 +732,7 @@ export class QuickLaunchModalComponent {
   private readonly api = inject(ApiService);
   private readonly router = inject(Router);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
 
   private readonly pipelineInput = viewChild<ElementRef<HTMLTextAreaElement>>('pipelineInput');
   private readonly promptInput = viewChild<ElementRef<HTMLTextAreaElement>>('promptInput');
@@ -907,7 +910,8 @@ export class QuickLaunchModalComponent {
   }
 
   onDocumentKeydown(event: KeyboardEvent): void {
-    if (!this.isOpen()) return;
+    // A confirm dialog above the modal already handled (and prevented) this key.
+    if (!this.isOpen() || event.defaultPrevented) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       this.close();
@@ -1069,6 +1073,16 @@ export class QuickLaunchModalComponent {
     event.stopPropagation();
     event.preventDefault();
     if (tpl.builtin || this.deletingTemplateId()) return;
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Vorlage „${tpl.title}“ löschen?`,
+        body: 'Die gespeicherte Vorlage wird dauerhaft entfernt.',
+        confirmLabel: 'Löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
 
     this.deletingTemplateId.set(tpl.id);
     try {

@@ -305,7 +305,13 @@ const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u0
                               <z-icon name="network_check" size="sm" />
                               Test
                             </button>
-                            <button zBtn="primary" size="sm" (click)="connectTerminal(h)">
+                            <button
+                              zBtn="primary"
+                              size="sm"
+                              [disabled]="!!readOnlyGroupOf(h)"
+                              [title]="readOnlyGroupOf(h) ? readOnlyTerminalHint : ''"
+                              (click)="connectTerminal(h)"
+                            >
                               Terminal öffnen
                             </button>
                             <button
@@ -1643,6 +1649,16 @@ export class SshComponent implements OnInit, OnDestroy {
 
   async resetHostKey(h: SSHHost): Promise<void> {
     if (this.resettingHostKeyId()) return;
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Host-Key für „${h.name}“ zurücksetzen?`,
+        body: `Der gepinnte Host-Key von ${h.user}@${h.host}:${h.port} wird entfernt. Beim nächsten Verbindungsaufbau wird jeder vom Server präsentierte Key ungeprüft neu gepinnt.`,
+        confirmLabel: 'Zurücksetzen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
     this.resettingHostKeyId.set(h.id);
     try {
       await this.deepApi.resetHostKey(h.id);
@@ -1687,7 +1703,18 @@ export class SshComponent implements OnInit, OnDestroy {
     }
   }
 
+  readonly readOnlyTerminalHint = 'Host gehört zu einer Read-only-Gruppe: kein interaktives Terminal';
+
+  /** Mirrors the server: any group mode other than read-write blocks the interactive terminal. */
+  readOnlyGroupOf(h: SSHHost): SSHGroup | null {
+    return this.groups().find((g) => g.accessMode !== 'read-write' && g.hostIds.includes(h.id)) ?? null;
+  }
+
   connectTerminal(h: SSHHost): void {
+    if (this.readOnlyGroupOf(h)) {
+      this.toast.error(this.readOnlyTerminalHint);
+      return;
+    }
     this.disconnectTerminal();
     this.activeHost.set(h);
     this.terminalExitCode.set(null);
@@ -1772,14 +1799,31 @@ export class SshComponent implements OnInit, OnDestroy {
       this.appendTerminalOutput('\n[error] WebSocket-Verbindungsfehler aufgetreten.\n');
     };
 
-    ws.onclose = () => {
+    ws.onclose = async (evt) => {
       if (this.socket !== ws) return;
+      const wasOpen = this.connected();
       this.stopTerminalResizeObserver();
       this.connected.set(false);
       this.socket = null;
-      if (!receivedExitFrame) {
-        this.appendTerminalOutput('\n[Verbindung geschlossen]\n');
+      if (receivedExitFrame) return;
+      let reason = '[Verbindung geschlossen]';
+      if (evt.code === 1009) {
+        reason = '[Eingabe zu groß: einzelne Eingaben über 1 MiB werden abgelehnt — Verbindung getrennt]';
+      } else if (!wasOpen) {
+        // A refused upgrade (HTTP 403) is invisible to the WebSocket API; infer it from fresh group modes.
+        try {
+          this.groups.set((await this.api.listSSHGroups()).groups ?? []);
+        } catch {
+          // keep the known groups
+        }
+        if (this.socket !== null || this.activeHost()?.id !== h.id) return;
+        reason = this.readOnlyGroupOf(h)
+          ? `[${this.readOnlyTerminalHint}]`
+          : '[Verbindung konnte nicht aufgebaut werden — Host, Schlüssel und Server-Log prüfen]';
+      } else if (evt.reason) {
+        reason = `[Verbindung geschlossen: ${evt.reason}]`;
       }
+      this.appendTerminalOutput(`\n${reason}\n`);
     };
   }
 
@@ -2179,6 +2223,16 @@ export class SshComponent implements OnInit, OnDestroy {
   }
 
   async deleteSavedPassphrase(k: SSHKey): Promise<void> {
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Gespeicherte Passphrase für „${k.name}“ löschen?`,
+        body: 'Die verschlüsselt gespeicherte Passphrase wird entfernt und der Key gesperrt. Zum Entsperren muss die Passphrase danach erneut eingegeben werden.',
+        confirmLabel: 'Löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
     try {
       await this.api.deleteSSHKeyPassphrase(k.id);
       await this.loadAll();
@@ -2357,6 +2411,7 @@ export class SshComponent implements OnInit, OnDestroy {
     this.testGroupId.set(groupId);
     this.testHostFilter = '';
     this.execError.set('');
+    this.execResults.set([]);
   }
 
   async runGroupCommand(): Promise<void> {
@@ -2370,11 +2425,27 @@ export class SshComponent implements OnInit, OnDestroy {
       this.toast.error('Bitte gib einen Befehl ein.');
       return;
     }
+    const grp = this.selectedTestGroup();
+    // read-only groups are restricted server-side; read-write runs anything on every host
+    if (grp?.accessMode === 'read-write') {
+      const filter = this.testHostFilter;
+      const confirmed = await firstValueFrom(
+        this.dialog.confirm({
+          title: `Befehl auf „${grp.name}“ ausführen?`,
+          body: `„${cmd}“ wird ${filter ? `auf ${this.hostNameById(filter)}` : `parallel auf allen ${grp.hostIds.length} Host(s)`} der read-write-Gruppe ausgeführt.`,
+          confirmLabel: 'Ausführen',
+          cancelLabel: 'Abbrechen',
+          danger: true,
+        }),
+      );
+      if (!confirmed || this.testGroupId() !== gid) return;
+    }
     this.execRunning.set(true);
     this.execError.set('');
     this.execResults.set([]);
     try {
       const res = await this.api.execSSHGroup(gid, cmd, this.testHostFilter);
+      if (this.testGroupId() !== gid) return;
       const list = res.results ?? [];
       this.execResults.set(list);
       const okCount = list.filter((r) => r.ok).length;

@@ -3207,6 +3207,15 @@ export class SubagentsComponent {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
     const strategy = this.getMergeStrategy(runId);
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Worktree von ${runId} in Main mergen?`,
+        body: `Die Änderungen des Subagent-Worktrees werden per „${strategy}“ in den Hauptbranch gemergt.`,
+        confirmLabel: 'Mergen',
+        cancelLabel: 'Abbrechen',
+      }),
+    );
+    if (!confirmed) return;
     this.mergingRunId.set(runId);
     try {
       const result = await this.subagentsApi.mergeRunWorktree(ws.id, runId, strategy);
@@ -3226,6 +3235,16 @@ export class SubagentsComponent {
   async cleanupWorktree(runId: string): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Worktree von ${runId} aufräumen?`,
+        body: 'Das Worktree-Verzeichnis wird gelöscht. Nicht gemergte Änderungen gehen dabei unwiderruflich verloren.',
+        confirmLabel: 'Aufräumen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
     this.cleaningRunId.set(runId);
     try {
       const res = await this.subagentsApi.cleanupRunWorktree(ws.id, runId);

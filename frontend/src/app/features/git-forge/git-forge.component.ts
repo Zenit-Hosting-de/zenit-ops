@@ -2790,6 +2790,16 @@ export class GitForgeComponent implements OnInit {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
     const method = this.getMergeMethod(pr.number);
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `${this.prPrefix(pr)}${pr.number} mergen?`,
+        body: `„${pr.title}“ (${pr.sourceBranch} → ${pr.targetBranch}) wird auf dem Remote per „${method}“ gemergt. Das lässt sich nicht rückgängig machen.`,
+        confirmLabel: 'Mergen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
     this.mergingPRNumber.set(pr.number);
     try {
       await this.forgeApi.mergePR(ws.id, pr.number, {

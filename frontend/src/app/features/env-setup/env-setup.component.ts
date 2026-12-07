@@ -9,12 +9,14 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZBadge,
   ZBadgeStatus,
   ZButton,
   ZCheckbox,
+  ZDialog,
   ZDisclosure,
   ZEmptyAction,
   ZEmptyState,
@@ -1695,6 +1697,7 @@ const MCP_TOOL_DEFAULT_ARGS: Record<string, string> = {
 export class EnvSetupComponent {
   private readonly api = inject(ApiService);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
   private readonly router = inject(Router);
   readonly state = inject(WorkstationStateService);
 
@@ -2270,7 +2273,27 @@ export class EnvSetupComponent {
     this.probingMcp.set(true);
     this.probeError.set('');
     try {
-      const res = await this.api.probeMCPServers(ws.id, {});
+      let res = await this.api.probeMCPServers(ws.id, {});
+      if (res.requiresConfirmation) {
+        // The confirm dialog renders the body as one line of text, so the list is numbered inline.
+        const commands = res.commands ?? [];
+        const sources = [...new Set(commands.map((c) => c.source))].join(', ');
+        const lines = commands.map((c, i) => {
+          const env = c.envKeys.length ? ` (Env: ${c.envKeys.join(', ')})` : '';
+          return `(${i + 1}) ${c.id}: „${[c.command, ...c.args].join(' ')}“${env}`;
+        });
+        const confirmed = await firstValueFrom(
+          this.dialog.confirm({
+            title: 'Befehle aus der Workspace-Konfiguration ausführen?',
+            body: `Der Live-Handshake startet ${lines.length} Befehl(e) aus ${sources} als lokale Prozesse — nur bestätigen, wenn du dieser Konfiguration vertraust. ${lines.join('; ')}.`,
+            confirmLabel: 'Ausführen',
+            cancelLabel: 'Abbrechen',
+            danger: true,
+          }),
+        );
+        if (!confirmed) return;
+        res = await this.api.probeMCPServers(ws.id, { confirm: true });
+      }
       const results = res.results ?? [];
       this.probeResults.set(results);
       const okCount = results.filter((r) => r.ok).length;

@@ -9,6 +9,7 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZAlertAction,
@@ -16,6 +17,7 @@ import {
   ZBadgeStatus,
   ZButton,
   ZCheckbox,
+  ZDialog,
   ZDisclosure,
   ZEmptyAction,
   ZEmptyState,
@@ -2732,6 +2734,7 @@ export class BrowserComponent {
   private readonly api = inject(ApiService);
   private readonly deepApi = inject(DevOpsDeepApiService);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
   private readonly router = inject(Router);
 
   readonly mainTabOptions = MAIN_TAB_OPTIONS;
@@ -3380,6 +3383,9 @@ export class BrowserComponent {
         })),
       });
       const saved = res.scenario;
+      this.toast.success(`Szenario „${saved.name}“ dauerhaft gespeichert.`);
+      // Workspace switched during save: don't bind A's scenario id to B's editor/list.
+      if (this.state.selectedWorkspaceIdResolved() !== ws.id) return;
       this.activeScenarioId.set(saved.id);
       this.scenarioName.set(saved.name);
       this.savedScenarios.update((list) => {
@@ -3388,7 +3394,6 @@ export class BrowserComponent {
           ? list.map((s) => (s.id === saved.id ? saved : s))
           : [saved, ...list];
       });
-      this.toast.success(`Szenario „${saved.name}“ dauerhaft gespeichert.`);
     } catch (err: unknown) {
       this.toast.error(extractError(err, 'E2E-Szenario konnte nicht gespeichert werden.'));
     } finally {
@@ -3399,6 +3404,17 @@ export class BrowserComponent {
   async deleteSavedScenario(sc: BrowserTestScenario): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws || this.deletingScenarioId()) return;
+
+    const confirmed = await firstValueFrom(
+      this.dialog.confirm({
+        title: `Szenario „${sc.name}“ löschen?`,
+        body: 'Das gespeicherte E2E-Szenario wird dauerhaft aus dem Workspace entfernt.',
+        confirmLabel: 'Löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      }),
+    );
+    if (!confirmed) return;
 
     this.deletingScenarioId.set(sc.id);
     try {
@@ -3492,7 +3508,7 @@ export class BrowserComponent {
     try {
       const res = await this.api.runBrowserTest(workspaceId, scenario);
       const run: DeepBrowserTestRunResult = res.run;
-      this.testRuns.update((list) => [run, ...list.filter((r) => r.id !== run.id)]);
+      if (this.state.selectedWorkspaceIdResolved() === workspaceId) this.testRuns.update((list) => [run, ...list.filter((r) => r.id !== run.id)]);
       if (run.finalScreenshot) {
         this.screenshotUrl.set(run.finalScreenshot);
       }
@@ -3666,7 +3682,7 @@ export class BrowserComponent {
         runSmokeFirst: this.qaRunSmokeFirst(),
       });
 
-      if (res.smokeRun) {
+      if (res.smokeRun && this.state.selectedWorkspaceIdResolved() === ws.id) {
         this.testRuns.update((list) => [
           res.smokeRun!,
           ...list.filter((r) => r.id !== res.smokeRun!.id),

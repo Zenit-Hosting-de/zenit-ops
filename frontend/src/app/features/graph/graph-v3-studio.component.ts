@@ -1954,7 +1954,8 @@ export class GraphV3StudioComponent {
 
   async saveArchRules(): Promise<void> {
     const wsId = this.workspaceId();
-    if (!wsId) return;
+    if (!wsId || this.savingRules()) return;
+    const ctxKey = this.lastContextKey;
     this.savingRules.set(true);
     this.guardError.set('');
     try {
@@ -1962,6 +1963,8 @@ export class GraphV3StudioComponent {
         rules: this.editableRules(),
         layer: this.layerId() || undefined,
       });
+      // Workspace/layer switched meanwhile: don't load A's rules into B's editor (next save would write them to B).
+      if (ctxKey !== this.lastContextKey) return;
       this.guardReport.set(updated);
       this.editableRules.set((updated.rules ?? []).map((r) => ({ ...r })));
       this.rulesDirty.set(false);
@@ -1969,6 +1972,7 @@ export class GraphV3StudioComponent {
         `Regeln in .agent/arch-rules.json gespeichert · Compliance ${updated.grade} (${updated.complianceScore}/100)`,
       );
     } catch (err: unknown) {
+      if (ctxKey !== this.lastContextKey) return;
       const msg = this.extractError(err, 'Regeln konnten nicht gespeichert werden.');
       this.guardError.set(msg);
       this.toast.error(msg);
@@ -2112,6 +2116,7 @@ export class GraphV3StudioComponent {
       return;
     }
 
+    const ctxKey = this.lastContextKey;
     this.extractingSubgraph.set(true);
     this.subgraphError.set('');
     try {
@@ -2121,6 +2126,7 @@ export class GraphV3StudioComponent {
         maxHops: this.subgraphHops(),
         layer: this.layerId() || undefined,
       });
+      if (ctxKey !== this.lastContextKey) return;
       this.subgraphResult.set(res);
       this.emitSubgraphHighlights(res);
       this.toast.success(
@@ -2165,6 +2171,7 @@ export class GraphV3StudioComponent {
     const wsId = this.workspaceId();
     if (!wsId) return;
 
+    const ctxKey = this.lastContextKey;
     this.exportingDiagram.set(true);
     this.exportError.set('');
     try {
@@ -2176,6 +2183,7 @@ export class GraphV3StudioComponent {
         maxNodes: this.exportMaxNodes(),
         layer: this.layerId() || undefined,
       });
+      if (ctxKey !== this.lastContextKey) return;
       this.exportResult.set(res);
       this.toast.success(
         `Diagramm (${res.format.toUpperCase()}) generiert: ${res.nodeCount} Knoten · ${res.edgeCount} Kanten`,

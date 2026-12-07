@@ -10,6 +10,7 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZAlertAction,
@@ -35,6 +36,7 @@ import {
   ZSkeleton,
   ZTable,
   ZTableContainer,
+  ZDialog,
   ZToast,
 } from 'zenit-ui';
 import { ApiService } from '../../core/api.service';
@@ -2293,6 +2295,7 @@ export class CockpitComponent {
   private readonly api = inject(ApiService);
   private readonly selfDevApi = inject(SelfDevApiService);
   private readonly toast = inject(ZToast);
+  private readonly dialog = inject(ZDialog);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -3032,6 +3035,8 @@ export class CockpitComponent {
   }
 
   private async loadWorkspaceCockpit(workspaceId: string): Promise<void> {
+    // Post-action reloads (optimize, handoff) must not pull a previous workspace into the current view.
+    if (workspaceId !== this.state.selectedWorkspaceIdResolved()) return;
     const seq = ++this.loadSeq;
     this.loadingDashboard.set(true);
     this.loadingBrief.set(true);
@@ -3133,7 +3138,7 @@ export class CockpitComponent {
     this.startingSelfDevStack.set(true);
     try {
       const res = await this.selfDevApi.startDevStack(ws.id);
-      if (res.status) {
+      if (res.status && ws.id === this.state.selectedWorkspaceIdResolved()) {
         this.selfDevStatus.set(res.status);
       }
       const started = res.started ?? [];
@@ -3173,8 +3178,10 @@ export class CockpitComponent {
     this.briefError.set('');
     try {
       const brief = await this.api.getGraphBrief(ws.id, { maxTokens: 800 });
+      if (ws.id !== this.state.selectedWorkspaceIdResolved()) return;
       this.agentBrief.set(brief);
     } catch (err: unknown) {
+      if (ws.id !== this.state.selectedWorkspaceIdResolved()) return;
       this.agentBrief.set(null);
       this.briefError.set(extractError(err, 'Agent Brief konnte nicht geladen werden.'));
     } finally {
@@ -3272,6 +3279,7 @@ export class CockpitComponent {
     this.qualityError.set('');
     try {
       const res = await this.api.runQualityChecks(ws.id);
+      if (ws.id !== this.state.selectedWorkspaceIdResolved()) return;
       this.applyQualityReport(res.report, true);
       if (res.report.passed) {
         this.toast.success(
@@ -3333,7 +3341,7 @@ export class CockpitComponent {
       const report = await this.api.optimizeWorkspaceAll(ws.id, {
         rebuildGraph: true,
       });
-      this.lastOptimizeResult.set(report);
+      if (ws.id === this.state.selectedWorkspaceIdResolved()) this.lastOptimizeResult.set(report);
       const delta = report.averageScoreAfter - report.averageScoreBefore;
       const deltaText = delta > 0 ? ` (+${delta} Punkte)` : '';
       this.toast.success(
@@ -3383,7 +3391,7 @@ export class CockpitComponent {
     this.creatingHandoff.set(true);
     try {
       const res = await this.api.createHandoff(ws.id, { trigger });
-      this.lastHandoff.set(res.handoff);
+      if (ws.id === this.state.selectedWorkspaceIdResolved()) this.lastHandoff.set(res.handoff);
       this.toast.success(
         `Handoff erstellt (~${this.formatNumber(res.handoff.savedTokensEstimate)} Tokens eingespart)`,
       );
@@ -3424,9 +3432,11 @@ export class CockpitComponent {
     try {
       const bundle = await this.api.exportWorkspaceSnapshot(ws.id);
       const prettyJson = JSON.stringify(bundle, null, 2);
-      this.exportedBundle.set(bundle);
-      this.exportedBlueprintJson.set(prettyJson);
-      this.exportPreviewOpen.set(false);
+      if (ws.id === this.state.selectedWorkspaceIdResolved()) {
+        this.exportedBundle.set(bundle);
+        this.exportedBlueprintJson.set(prettyJson);
+        this.exportPreviewOpen.set(false);
+      }
 
       const filename = `${this.slugifyFilename(bundle.workspaceName || ws.name)}-blueprint.json`;
       const blob = new Blob([prettyJson], { type: 'application/json;charset=utf-8' });
@@ -3522,19 +3532,47 @@ export class CockpitComponent {
       return;
     }
 
+    const request = {
+      bundle,
+      importPolicy: this.importPolicy(),
+      importMemory: this.importMemory(),
+      importServices: this.importServices(),
+      importApiRequests: this.importApiRequests(),
+    };
+
+    if (!dryRun) {
+      // The confirmation must list the commands/hooks the import would activate, even without a prior preview.
+      let warnings: string[] = [];
+      this.importingBlueprint.set(true);
+      this.importingDryRun.set(false);
+      try {
+        warnings = (await this.api.importWorkspaceSnapshot(ws.id, { ...request, dryRun: true })).warnings ?? [];
+      } catch (err: unknown) {
+        this.blueprintImportError.set(extractError(err, 'Trockenlauf für Team-Blueprint fehlgeschlagen.'));
+        return;
+      } finally {
+        this.importingBlueprint.set(false);
+      }
+      const confirmed = await firstValueFrom(
+        this.dialog.confirm({
+          title: `Team-Blueprint in „${ws.name}“ importieren?`,
+          body:
+            'Die ausgewählten Bestandteile (Policies, Memory-ADRs, Services, API-Requests) und Workspace-Metadaten dieses Workspaces werden mit dem Blueprint überschrieben bzw. ergänzt.' +
+            (warnings.length ? ` Hinweise: ${warnings.map((w) => `• ${w}`).join(' ')}` : ''),
+          confirmLabel: 'Importieren',
+          cancelLabel: 'Abbrechen',
+          danger: true,
+        }),
+      );
+      if (!confirmed || ws.id !== this.state.selectedWorkspaceIdResolved()) return;
+    }
+
     this.importingBlueprint.set(true);
     this.importingDryRun.set(dryRun);
     this.blueprintImportError.set('');
     try {
-      const result = await this.api.importWorkspaceSnapshot(ws.id, {
-        bundle,
-        importPolicy: this.importPolicy(),
-        importMemory: this.importMemory(),
-        importServices: this.importServices(),
-        importApiRequests: this.importApiRequests(),
-        dryRun,
-      });
-      this.importResult.set(result);
+      const result = await this.api.importWorkspaceSnapshot(ws.id, { ...request, dryRun });
+      if (ws.id === this.state.selectedWorkspaceIdResolved()) this.importResult.set(result);
       if (dryRun) {
         this.toast.info(result.message || 'Trockenlauf abgeschlossen — prüfe die Vorschau.');
       } else {
