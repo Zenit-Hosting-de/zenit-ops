@@ -660,7 +660,7 @@ func TestBudgetGuardian_HardStopAt100AndCheckMidRunBudget(t *testing.T) {
 
 	// At 96% -> warning only, AllowRun and CheckMidRunBudget both allow!
 	tracker.Record(UsageRecord{WorkspaceID: "ws-1", Provider: "antigravity", TotalTokens: 960, CostUSD: 0.01})
-	if ok, st := guardian.AllowRun("antigravity"); !ok || !st.Warning || st.Paused || st.HardStopped {
+	if ok, st, _ := guardian.AllowRun("antigravity"); !ok || !st.Warning || st.Paused || st.HardStopped {
 		t.Fatalf("expected 96%% with AutoPauseAt95=false to allow run (warning only), got ok=%v st=%+v", ok, st)
 	}
 	if ok, st := guardian.CheckMidRunBudget("antigravity"); !ok || st.HardStopped {
@@ -669,7 +669,7 @@ func TestBudgetGuardian_HardStopAt100AndCheckMidRunBudget(t *testing.T) {
 
 	// Push to 100% -> HardStopAt100 enforces hard block in BOTH AllowRun and CheckMidRunBudget!
 	tracker.Record(UsageRecord{WorkspaceID: "ws-1", Provider: "antigravity", TotalTokens: 40, CostUSD: 0.01})
-	if ok, st := guardian.AllowRun("antigravity"); ok || !st.HardStopped || !st.Paused {
+	if ok, st, _ := guardian.AllowRun("antigravity"); ok || !st.HardStopped || !st.Paused {
 		t.Fatalf("expected hard block at 100%% in AllowRun, got ok=%v st=%+v", ok, st)
 	}
 	if ok, st := guardian.CheckMidRunBudget("antigravity"); ok || !st.HardStopped {
@@ -678,7 +678,7 @@ func TestBudgetGuardian_HardStopAt100AndCheckMidRunBudget(t *testing.T) {
 
 	// Disabling HardStopAt100 when AutoPauseAt95=false allows runs even above 100%.
 	guardian.SetHardStopAt100(false)
-	if ok, st := guardian.AllowRun("antigravity"); !ok || st.HardStopped || st.Paused {
+	if ok, st, _ := guardian.AllowRun("antigravity"); !ok || st.HardStopped || st.Paused {
 		t.Fatalf("expected AllowRun=true when both AutoPauseAt95 and HardStopAt100 are disabled, got ok=%v st=%+v", ok, st)
 	}
 	if ok, st := guardian.CheckMidRunBudget("antigravity"); !ok || st.HardStopped {
@@ -695,7 +695,7 @@ func TestBudgetGuardian_HardStopAt100AndCheckMidRunBudget(t *testing.T) {
 		t.Fatalf("SetBudget claude-code: %v", err)
 	}
 	tracker.Record(UsageRecord{WorkspaceID: "ws-1", Provider: "claude-code", TotalTokens: 960, CostUSD: 0.01})
-	if ok, st := guardian.AllowRun("claude-code"); ok || !st.Paused || st.HardStopped {
+	if ok, st, _ := guardian.AllowRun("claude-code"); ok || !st.Paused || st.HardStopped {
 		t.Fatalf("expected AllowRun blocked (auto-pause) at 96%%, got ok=%v st=%+v", ok, st)
 	}
 	if ok, st := guardian.CheckMidRunBudget("claude-code"); !ok || st.HardStopped {
@@ -712,7 +712,7 @@ func TestBudgetGuardian_HardStopAt100AndCheckMidRunBudget(t *testing.T) {
 		t.Fatalf("SetBudget custom: %v", err)
 	}
 	tracker.Record(UsageRecord{WorkspaceID: "ws-1", Provider: "custom", TotalTokens: 9_000_000, CostUSD: 500})
-	if ok, st := guardian.AllowRun("custom"); !ok || st.Paused || st.HardStopped {
+	if ok, st, _ := guardian.AllowRun("custom"); !ok || st.Paused || st.HardStopped {
 		t.Fatalf("expected unlimited (0) budget never to block, got ok=%v st=%+v", ok, st)
 	}
 }
@@ -785,7 +785,6 @@ func TestTrackerSkipsEmptyRecordAndMetricsCollectorSafe(t *testing.T) {
 	}
 }
 
-
 func TestBudgetExcludesCacheReadsFromTokenLimit(t *testing.T) {
 	dir := t.TempDir()
 	store, err := config.NewStore(dir)
@@ -819,7 +818,7 @@ func TestBudgetExcludesCacheReadsFromTokenLimit(t *testing.T) {
 		CostUSD:         3.40,
 	})
 
-	ok, st := guardian.AllowRun("antigravity")
+	ok, st, _ := guardian.AllowRun("antigravity")
 	if !ok || st.Paused || st.HardStopped || st.Warning {
 		t.Fatalf("expected cache-heavy run to stay well within budget, got ok=%v st=%+v", ok, st)
 	}
@@ -834,5 +833,46 @@ func TestBudgetExcludesCacheReadsFromTokenLimit(t *testing.T) {
 	}
 	if st.DailyCostPercent != 13.6 {
 		t.Fatalf("expected dailyCostPercent 13.6, got %.1f", st.DailyCostPercent)
+	}
+}
+
+func TestBudgetGuardian_AdmissionEstimate(t *testing.T) {
+	dir := t.TempDir()
+	store, err := config.NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	tracker, err := NewTracker(dir)
+	if err != nil {
+		t.Fatalf("NewTracker failed: %v", err)
+	}
+	guardian := NewGuardian(tracker, store)
+
+	// No limit at all: the per-run estimate must never pause the provider, however many runs start.
+	if err := store.SetBudget("codex", config.BudgetLimit{AutoPauseAt95: true}); err != nil {
+		t.Fatalf("SetBudget codex: %v", err)
+	}
+	for i := 0; i < 200; i++ {
+		if ok, st, _ := guardian.AllowRun("codex"); !ok {
+			t.Fatalf("start %d refused without any budget limit: %+v", i, st)
+		}
+	}
+
+	// 90% used with auto-pause at 95%: five starts fit (90..94%), the sixth is refused with a reason.
+	if err := store.SetBudget("antigravity", config.BudgetLimit{DailyCostUSD: 100, AutoPauseAt95: true}); err != nil {
+		t.Fatalf("SetBudget antigravity: %v", err)
+	}
+	tracker.Record(UsageRecord{WorkspaceID: "ws-1", Provider: "antigravity", CostUSD: 90})
+	for i := 0; i < 5; i++ {
+		if ok, st, _ := guardian.AllowRun("antigravity"); !ok {
+			t.Fatalf("start %d refused below the pause threshold: %+v", i, st)
+		}
+	}
+	if ok, st, _ := guardian.AllowRun("antigravity"); ok || !strings.Contains(st.Reason, "antigravity") {
+		t.Fatalf("expected the sixth start to be refused with a reason, got ok=%v st=%+v", ok, st)
+	}
+	// Probing with Check does not count as an admission.
+	if st := guardian.Check("antigravity"); st.Paused {
+		t.Fatalf("Check must report real usage only, got %+v", st)
 	}
 }

@@ -449,6 +449,15 @@ func TestSteuererHubDirectFanOutApprovalGateForZenitUI(t *testing.T) {
 	if final.Layers["ui-lib"].Status != StateDone {
 		t.Fatalf("expected ui-lib StateDone after approval, got %s", final.Layers["ui-lib"].Status)
 	}
+	skipMsg := ""
+	for _, h := range final.History {
+		if h.LayerID == "frontend" && h.State == StateSkipped {
+			skipMsg = h.Message
+		}
+	}
+	if skipMsg == "" || final.Layers["frontend"].Summary != skipMsg {
+		t.Fatalf("skipped layer must carry its skip reason as summary, got %q (history %q)", final.Layers["frontend"].Summary, skipMsg)
+	}
 }
 
 func TestSteuererHubPromptIncludesSpeedRule(t *testing.T) {

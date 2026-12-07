@@ -53,10 +53,15 @@ type ActionResult struct {
 	Output  string `json:"output"`
 }
 
+// literalPathspecEnv makes per-file commands match file names exactly (no glob/magic). Not set in RunGit
+// globally because `git stash -u` relies on ":/" magic internally.
+var literalPathspecEnv = []string{"GIT_LITERAL_PATHSPECS=1"}
+
 func runGit(ctx context.Context, repoPath string, args ...string) (string, error) {
 	res, err := RunGit(ctx, RunOptions{
 		Dir:     repoPath,
 		Timeout: DefaultGitTimeout,
+		Env:     literalPathspecEnv,
 	}, args...)
 	if err != nil {
 		return res.Combined(), err
@@ -68,6 +73,7 @@ func runGitMutating(ctx context.Context, repoPath string, args ...string) (strin
 	res, err := RunGit(ctx, RunOptions{
 		Dir:      repoPath,
 		Timeout:  DefaultGitTimeout,
+		Env:      literalPathspecEnv,
 		Mutating: true,
 	}, args...)
 	if err != nil {
@@ -168,11 +174,26 @@ func WIPCommit(ctx context.Context, repoPath, message string) (ActionResult, err
 	// Unstage any ephemeral pipeline state/done_*.md marker files before committing.
 	unstagePipelineDoneFiles(ctx, repoPath)
 
-	out, err := runGitMutating(ctx, repoPath, "commit", "-m", message)
+	// Without a fallback identity the commit fails on machines with no git user configured,
+	// and callers that snapshot work before deleting a worktree would never clean up.
+	out, err := runGitMutating(ctx, repoPath, append(IdentityFallbackArgs(ctx, repoPath), "commit", "-m", message)...)
 	if err != nil {
 		return ActionResult{Action: "wip-commit", Success: false, Output: out}, err
 	}
 	return ActionResult{Action: "wip-commit", Success: true, Output: strings.TrimSpace(out)}, nil
+}
+
+// IdentityFallbackArgs returns `-c user.name=…`/`-c user.email=…` pairs for whichever git
+// identity fields are unset in repoPath, so commits work on machines without a git user.
+func IdentityFallbackArgs(ctx context.Context, repoPath string) []string {
+	var args []string
+	if name, _ := runGit(ctx, repoPath, "config", "user.name"); strings.TrimSpace(name) == "" {
+		args = append(args, "-c", "user.name=Zenit Ops")
+	}
+	if email, _ := runGit(ctx, repoPath, "config", "user.email"); strings.TrimSpace(email) == "" {
+		args = append(args, "-c", "user.email=zenit-ops@local")
+	}
+	return args
 }
 
 // unstagePipelineDoneFiles removes any staged state/done_*.md files from the index.
@@ -220,6 +241,7 @@ func Push(ctx context.Context, repoPath string) (ActionResult, error) {
 }
 
 // ListTags returns git tags sorted by newest creation/commit date first, breaking same-second ties by descending version refname.
+// Tags starting with '-' (only creatable by a hostile remote) are skipped.
 func ListTags(ctx context.Context, repoPath string) ([]string, error) {
 	out, err := runGit(ctx, repoPath, "tag", "--sort=-v:refname", "--sort=-creatordate")
 	if err != nil {
@@ -227,7 +249,7 @@ func ListTags(ctx context.Context, repoPath string) ([]string, error) {
 	}
 	var tags []string
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		if t := strings.TrimSpace(line); t != "" {
+		if t := strings.TrimSpace(line); t != "" && !strings.HasPrefix(t, "-") {
 			tags = append(tags, t)
 		}
 	}
@@ -248,7 +270,13 @@ func CommitsSince(ctx context.Context, repoPath, sinceTag string, limit int) ([]
 		if strings.HasPrefix(tag, "-") || hbHasControlOrSpace(tag, false) {
 			return nil, fmt.Errorf("invalid sinceTag %q", sinceTag)
 		}
-		rangeArg = fmt.Sprintf("%s..HEAD", tag)
+		// Prefer the tag when a branch has the same name, but keep SHAs and branches working.
+		if !strings.HasPrefix(tag, "refs/") {
+			if _, err := runGit(ctx, repoPath, "rev-parse", "--verify", "--quiet", "refs/tags/"+tag); err == nil {
+				tag = "refs/tags/" + tag
+			}
+		}
+		rangeArg = tag + "..HEAD"
 	}
 	out, err := runGit(ctx, repoPath, "log", fmt.Sprintf("-n%d", limit), "--pretty=format:%x1e%H%x1f%h%x1f%s%x1f%an%x1f%aI%x1f%b", rangeArg, "--")
 	if err != nil {
@@ -341,7 +369,7 @@ func EnsureFeatureBranch(ctx context.Context, repoPath, prefix, suffix string) (
 		}, nil
 	}
 	// Branch may already exist -> switch to it
-	if _, err := runGitMutating(ctx, repoPath, "checkout", cleanTarget); err != nil {
+	if _, err := runGitMutating(ctx, repoPath, "checkout", cleanTarget, "--"); err != nil {
 		return BranchResult{Branch: st.Branch, Message: err.Error()}, err
 	}
 	return BranchResult{

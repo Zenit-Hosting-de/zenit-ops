@@ -69,7 +69,9 @@ func (r RunResult) Combined() string {
 
 // LimitedBuffer is an io.Writer that stores up to limit bytes and silently discards
 // overflow bytes so subprocess pipes never block or trigger OOM on huge diffs.
+// It is safe for concurrent use (e.g. shared as cmd.Stdout and cmd.Stderr).
 type LimitedBuffer struct {
+	mu        sync.Mutex
 	limit     int
 	buf       bytes.Buffer
 	truncated bool
@@ -88,6 +90,8 @@ func (b *LimitedBuffer) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	remaining := b.limit - b.buf.Len()
 	if remaining <= 0 {
 		b.truncated = true
@@ -104,21 +108,81 @@ func (b *LimitedBuffer) Write(p []byte) (int, error) {
 
 // String returns the captured content as a string.
 func (b *LimitedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	return b.buf.String()
 }
 
 // Bytes returns the captured bytes.
 func (b *LimitedBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	return b.buf.Bytes()
 }
 
 // Len returns the number of captured bytes.
 func (b *LimitedBuffer) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	return b.buf.Len()
 }
 
 // Truncated reports whether output exceeded the buffer limit.
 func (b *LimitedBuffer) Truncated() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.truncated
+}
+
+// TailBuffer is a concurrency-safe io.Writer that keeps only the trailing limit bytes,
+// so a runaway process cannot grow memory while its latest output stays available.
+type TailBuffer struct {
+	mu        sync.Mutex
+	limit     int
+	buf       []byte
+	truncated bool
+}
+
+// NewTailBuffer creates a TailBuffer keeping the last limit bytes (defaults to DefaultMaxGitOutputBytes).
+func NewTailBuffer(limit int) *TailBuffer {
+	if limit <= 0 {
+		limit = DefaultMaxGitOutputBytes
+	}
+	return &TailBuffer{limit: limit}
+}
+
+// Write appends p, dropping the oldest bytes beyond the limit; it never fails.
+func (b *TailBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	n := len(p)
+	if n >= b.limit {
+		b.buf = append(b.buf[:0], p[n-b.limit:]...)
+		b.truncated = true
+		return n, nil
+	}
+	if len(b.buf)+n > b.limit {
+		overflow := len(b.buf) + n - b.limit
+		copy(b.buf, b.buf[overflow:])
+		b.buf = b.buf[:len(b.buf)-overflow]
+		b.truncated = true
+	}
+	b.buf = append(b.buf, p...)
+	return n, nil
+}
+
+// String returns the retained tail; after truncation it may start inside a UTF-8 rune.
+func (b *TailBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.buf)
+}
+
+// Truncated reports whether older output was dropped.
+func (b *TailBuffer) Truncated() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	return b.truncated
 }
 
@@ -285,20 +349,20 @@ func resolveRepoLockKey(ctx context.Context, repoPath string) string {
 	dotGit := filepath.Join(absDir, ".git")
 	if info, statErr := os.Lstat(dotGit); statErr == nil {
 		if info.IsDir() {
-			return canonicalizePath(dotGit)
+			return CanonicalizePath(dotGit)
 		}
 		// Worktree or submodule .git file -> resolve via git rev-parse --git-common-dir.
 		if commonDir := probeGitCommonDir(ctx, absDir); commonDir != "" {
 			return commonDir
 		}
-		return canonicalizePath(absDir)
+		return CanonicalizePath(absDir)
 	}
 
 	// Nested subdirectory or bare repo: probe --git-common-dir.
 	if commonDir := probeGitCommonDir(ctx, absDir); commonDir != "" {
 		return commonDir
 	}
-	return canonicalizePath(absDir)
+	return CanonicalizePath(absDir)
 }
 
 func probeGitCommonDir(ctx context.Context, absDir string) string {
@@ -324,10 +388,12 @@ func probeGitCommonDir(ctx context.Context, absDir string) string {
 	if !filepath.IsAbs(common) {
 		common = filepath.Join(absDir, common)
 	}
-	return canonicalizePath(common)
+	return CanonicalizePath(common)
 }
 
-func canonicalizePath(p string) string {
+// CanonicalizePath returns the absolute, symlink-resolved form of p. For paths that do not
+// exist yet it resolves the nearest existing ancestor and re-joins the remainder.
+func CanonicalizePath(p string) string {
 	abs, err := filepath.Abs(strings.TrimSpace(p))
 	if err != nil {
 		return filepath.Clean(p)
@@ -428,8 +494,8 @@ func RunGit(ctx context.Context, opts RunOptions, args ...string) (RunResult, er
 }
 
 var (
-	gitEmbeddedURLRe  = regexp.MustCompile(`(?i)\b(?:https?|ssh|git)://[^\s'"<>]+`)
-	gitAuthHeaderRe   = regexp.MustCompile(`(?i)(authorization\s*:\s*)(?:basic|bearer|token)\s+[^\s'"]+`)
+	gitEmbeddedURLRe = regexp.MustCompile(`(?i)\b(?:https?|ssh|git)://[^\s'"<>]+`)
+	gitAuthHeaderRe  = regexp.MustCompile(`(?i)(authorization\s*:\s*)(?:basic|bearer|token)\s+[^\s'"]+`)
 )
 
 // safeGitSubcmd returns a concise sanitized & redacted label for error messages,
@@ -542,6 +608,10 @@ func buildGitEnv(baseEnv, extraEnv []string, configs []GitConfigKV) []string {
 			continue
 		}
 		if stripInheritedGitConfig && isGitConfigEnvKey(k) {
+			continue
+		}
+		// git refuses to combine these with the GIT_LITERAL_PATHSPECS that per-file commands set.
+		if uk := strings.ToUpper(k); uk == "GIT_GLOB_PATHSPECS" || uk == "GIT_NOGLOB_PATHSPECS" || uk == "GIT_ICASE_PATHSPECS" {
 			continue
 		}
 		setKV(k, v)

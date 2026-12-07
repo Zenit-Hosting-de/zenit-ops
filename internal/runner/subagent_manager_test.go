@@ -12,6 +12,7 @@ import (
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/telemetry"
 )
@@ -359,5 +360,157 @@ func TestSpawnSubagentWorktreeCleanupAndPrune(t *testing.T) {
 	}
 	if _, err := os.Stat(staleDir); !os.IsNotExist(err) {
 		t.Fatalf("expected stale dir %s to be removed, stat err=%v", staleDir, err)
+	}
+}
+
+func TestPruneSubagentWorktreesKeepsWorkAndHonoursKeepWorktree(t *testing.T) {
+	dataDir := t.TempDir()
+	repo := t.TempDir()
+	git := func(dir string, args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git(repo, "init")
+	git(repo, "config", "user.email", "test@zenit.local")
+	git(repo, "config", "user.name", "Zenit Test")
+	_ = os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\n"), 0o644)
+	git(repo, "add", "app.go")
+	git(repo, "commit", "-m", "init")
+
+	store, err := config.NewStore(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := New(bus.New(filepath.Join(dataDir, "logs")), providers.NewRegistry(config.CustomProviderConfig{}), store, nil, nil, nil)
+
+	old := time.Now().UTC().Add(-48 * time.Hour)
+	mk := func(id string, keep bool) *SubagentRun {
+		wtBase := filepath.Join(dataDir, "worktrees", "subagents", id)
+		res, err := gitops.EnsureWorktree(context.Background(), repo, wtBase, "subagent/", id)
+		if err != nil {
+			t.Fatalf("EnsureWorktree: %v", err)
+		}
+		_ = os.WriteFile(filepath.Join(res.WorktreeRoot, id+".go"), []byte("package app\n"), 0o644)
+		sr := &SubagentRun{ID: id, RepoPath: repo, WorkDir: res.WorkDir, WorktreeRoot: res.WorktreeRoot, UsingWorktree: true,
+			KeepWorktree: keep, Branch: res.Branch, Status: JobCompleted, CreatedAt: old, FinishedAt: old}
+		r.subagentsMu.Lock()
+		r.subagents[id] = sr
+		r.subagentsMu.Unlock()
+		return sr
+	}
+	dirty := mk("sub-dirty", false)
+	kept := mk("sub-kept", true)
+	dirtyRoot, dirtyBranch := dirty.WorktreeRoot, dirty.Branch
+
+	r.PruneSubagentWorktrees(24 * time.Hour)
+
+	if _, err := os.Stat(dirtyRoot); !os.IsNotExist(err) {
+		t.Fatalf("expected expired worktree to be pruned, stat err=%v", err)
+	}
+	if files := git(repo, "show", "--name-only", "--pretty=format:", dirtyBranch); !strings.Contains(files, "sub-dirty.go") {
+		t.Fatalf("expected uncommitted work saved on branch %s, got %q", dirtyBranch, files)
+	}
+	if _, err := os.Stat(filepath.Join(kept.WorktreeRoot, "sub-kept.go")); err != nil {
+		t.Fatalf("expected KeepWorktree worktree to survive pruning: %v", err)
+	}
+}
+
+// newMergeTestRunner sets up a repo without any git identity and a runner whose mock
+// subagent writes feature.go into its worktree.
+func newMergeTestRunner(t *testing.T) (*Runner, config.Workspace, string) {
+	t.Helper()
+	emptyHome := t.TempDir()
+	t.Setenv("HOME", emptyHome)
+	t.Setenv("XDG_CONFIG_HOME", emptyHome)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(emptyHome, "gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+	dataDir := t.TempDir()
+	wsDir := t.TempDir()
+	git := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = wsDir
+		cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, string(out))
+		}
+	}
+	git("init", "-b", "main")
+	_ = os.WriteFile(filepath.Join(wsDir, "app.go"), []byte("package app\n"), 0o644)
+	git("add", "app.go")
+	git("-c", "user.name=Setup", "-c", "user.email=setup@local", "commit", "-m", "init")
+
+	store, err := config.NewStore(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := store.AddWorkspace("MergeRepo", wsDir, "Core", "mock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker, _ := telemetry.NewTracker(dataDir)
+	reg := providers.NewRegistry(config.CustomProviderConfig{})
+	reg.Register(&mockSubagentProvider{id: "mock", runFn: func(ctx context.Context, req providers.RunRequest, onLine func(providers.ParsedLine)) error {
+		_ = os.WriteFile(filepath.Join(req.WorkspacePath, "feature.go"), []byte("package app\nfunc Feature() {}\n"), 0o644)
+		onLine(providers.ParsedLine{EventType: bus.EventChat, Message: "SUMMARY: added feature.go"})
+		return nil
+	}})
+	r := New(bus.New(filepath.Join(dataDir, "logs")), reg, store, tracker, telemetry.NewGuardian(tracker, store), telemetry.NewMetricsCollector())
+	return r, ws, wsDir
+}
+
+func spawnKeptSubagent(t *testing.T, r *Runner, ws config.Workspace) string {
+	t.Helper()
+	run, err := r.SpawnSubagent(context.Background(), ws, SpawnSubagentRequest{
+		Subagent: "builder", Prompt: "Create feature.go", UseWorktree: true, KeepWorktree: true, Wait: true,
+	})
+	if err != nil {
+		t.Fatalf("SpawnSubagent: %v", err)
+	}
+	return run.ID
+}
+
+func TestMergeSubagentWorktreeWithoutGitIdentity(t *testing.T) {
+	for _, strategy := range []string{"merge", "squash", "cherry-pick"} {
+		t.Run(strategy, func(t *testing.T) {
+			r, ws, wsDir := newMergeTestRunner(t)
+			id := spawnKeptSubagent(t, r, ws)
+			res, err := r.MergeSubagentWorktree(context.Background(), ws, id, strategy)
+			if err != nil {
+				t.Fatalf("merge %s: %v", strategy, err)
+			}
+			if !res.Merged {
+				t.Fatalf("expected merged result, got %+v", res)
+			}
+			if _, err := os.Stat(filepath.Join(wsDir, "feature.go")); err != nil {
+				t.Fatalf("feature.go missing after %s: %v", strategy, err)
+			}
+		})
+	}
+}
+
+func TestMergeSubagentWorktreeIgnoresUntrackedTargetFiles(t *testing.T) {
+	r, ws, wsDir := newMergeTestRunner(t)
+	id := spawnKeptSubagent(t, r, ws)
+	for _, p := range []string{".agent/agents/x.md", ".zenit-graph/cache"} {
+		_ = os.MkdirAll(filepath.Dir(filepath.Join(wsDir, p)), 0o755)
+		_ = os.WriteFile(filepath.Join(wsDir, p), []byte("x"), 0o644)
+	}
+	if _, err := r.MergeSubagentWorktree(context.Background(), ws, id, "merge"); err != nil {
+		t.Fatalf("merge with untracked target files: %v", err)
+	}
+
+	r2, ws2, wsDir2 := newMergeTestRunner(t)
+	id2 := spawnKeptSubagent(t, r2, ws2)
+	_ = os.WriteFile(filepath.Join(wsDir2, "app.go"), []byte("package app // edited\n"), 0o644)
+	_, err := r2.MergeSubagentWorktree(context.Background(), ws2, id2, "merge")
+	if err == nil || !strings.Contains(err.Error(), "uncommitted changes") {
+		t.Fatalf("expected uncommitted changes error for tracked edit, got %v", err)
 	}
 }

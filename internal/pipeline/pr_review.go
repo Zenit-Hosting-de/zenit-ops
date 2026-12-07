@@ -17,6 +17,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitforge"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/reviewer"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/telemetry"
 )
 
@@ -180,21 +181,7 @@ func (e *Engine) appendPRReviewReport(report PRReviewReport) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}
-	tmp, err := os.CreateTemp(dir, "pr-review-*.tmp")
-	if err != nil {
-		return
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return
-	}
-	_ = os.Rename(tmpPath, path)
+	_ = config.WriteFileAtomic(path, raw, 0o600)
 }
 
 // ListWorkspaceOpenPRs scans all repositories/layers in a workspace in parallel and returns
@@ -405,7 +392,9 @@ func (e *Engine) ReviewForgePR(ctx context.Context, ws config.Workspace, req Rev
 		return nil, fmt.Errorf("Review-Provider %q ist nicht verfügbar", provID)
 	}
 	if e.guardian != nil {
-		if allowed, budgetSt := e.guardian.AllowRun(provID); !allowed {
+		allowed, budgetSt, releaseBudget := e.guardian.AllowRun(provID)
+		defer releaseBudget()
+		if !allowed {
 			return nil, fmt.Errorf("Budget-Limit für %s erreicht: %s", provID, budgetSt.Reason)
 		}
 	}
@@ -807,7 +796,8 @@ func buildForgePRReviewPrompt(
 			}
 			clipped := truncateText(patch, perFile)
 			remaining -= len([]rune(clipped))
-			fmt.Fprintf(&sb, "```diff\n%s\n```\n", clipped)
+			fence := reviewer.CodeFence(clipped)
+			fmt.Fprintf(&sb, "%sdiff\n%s\n%s\n", fence, clipped, fence)
 		}
 	}
 

@@ -92,6 +92,7 @@ func newTestEngine(t *testing.T, layers []config.LayerConfig, sp *scriptedProvid
 	t.Cleanup(func() {
 		// Wait briefly for final async bus/persist writes before TempDir RemoveAll runs (LIFO).
 		time.Sleep(60 * time.Millisecond)
+		eng.FlushPersistence()
 	})
 	return eng, ws
 }
@@ -525,12 +526,12 @@ func TestPipelineStrictDependencyIsolationBackendCannotRequestUI(t *testing.T) {
 			MaxHops:    2,
 		},
 		{
-			ID:         "zenit-ui",
-			Name:       "zenit-ui",
-			Role:       "ui-lib",
-			Path:       t.TempDir(),
-			Provider:   "scripted",
-			MaxHops:    2,
+			ID:       "zenit-ui",
+			Name:     "zenit-ui",
+			Role:     "ui-lib",
+			Path:     t.TempDir(),
+			Provider: "scripted",
+			MaxHops:  2,
 		},
 	}
 
@@ -793,6 +794,9 @@ func TestPipelineZenitHostingParallelWorkersWorktreeAndLinkedPRs(t *testing.T) {
 	if err != nil || removed != 5 {
 		t.Fatalf("expected 5 worktrees cleaned up, got removed=%d err=%v", removed, err)
 	}
+	if _, err := os.Stat(filepath.Join(eng.store.DataDir(), "worktrees", run.ID)); !os.IsNotExist(err) {
+		t.Fatalf("empty run worktree dir must be removed after cleanup, stat err=%v", err)
+	}
 }
 
 // 8. Interactive Human-in-the-Loop: BLOCKED agent asks a question, user responds via RespondBlocked, agent resumes & completes.
@@ -852,4 +856,404 @@ func TestPipelineHumanInTheLoopRespondBlocked(t *testing.T) {
 	}
 }
 
+func waitForLayerStatus(t *testing.T, eng *Engine, runID, layerID string, want LayerState) *PipelineRun {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if run, ok := eng.GetRun(runID); ok && run.Layers[layerID] != nil && run.Layers[layerID].Status == want {
+			return run
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	run, _ := eng.GetRun(runID)
+	t.Fatalf("timed out waiting for layer %s status %s (run: %+v)", layerID, want, run)
+	return nil
+}
 
+func doneLine(onLine func(providers.ParsedLine)) {
+	onLine(providers.ParsedLine{EventType: bus.EventChat, Message: "STATUS: DONE\nSUMMARY: ok"})
+}
+
+func TestStaleCancelledWorkerDoesNotSettleRetriedRun(t *testing.T) {
+	started := make(chan struct{}, 1)
+	up := &usageProvider{handler: func(ctx context.Context, layerID string, callNum int, req providers.RunRequest, onLine func(providers.ParsedLine)) error {
+		if callNum == 1 {
+			started <- struct{}{}
+			<-ctx.Done()
+			time.Sleep(50 * time.Millisecond)
+			return context.Canceled
+		}
+		doneLine(onLine)
+		return nil
+	}}
+	eng, ws := newTestEngine(t, []config.LayerConfig{
+		{ID: "backend", Name: "Backend", Role: "backend", Path: t.TempDir(), Provider: "scripted"},
+	}, &scriptedProvider{})
+	eng.registry.Register(up)
+
+	run, err := eng.StartRun(ws, StartRequest{StartLayer: "backend", Ticket: "x"})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("provider never started")
+	}
+	if _, err := eng.Abort(ws.ID, run.ID); err != nil {
+		t.Fatalf("Abort: %v", err)
+	}
+	retrySnap, err := eng.Retry(ws.ID, run.ID, "backend")
+	if err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+	final := waitForStatus(t, eng, run.ID, RunDone)
+	for _, h := range final.History[len(retrySnap.History):] {
+		if strings.Contains(h.Message, "Session abgebrochen") {
+			t.Fatalf("stale worker wrote %q after the retry", h.Message)
+		}
+	}
+	if final.AutoMergeStatus != "" || final.AutoMergeError != "" {
+		t.Fatalf("run without auto-merge must leave the merge outcome empty, got %q/%q", final.AutoMergeStatus, final.AutoMergeError)
+	}
+}
+
+func TestFailingSiblingDoesNotSettleRunWhileOtherLayerRuns(t *testing.T) {
+	bStarted := make(chan struct{}, 1)
+	release := make(chan struct{})
+	sp := &scriptedProvider{handler: func(layerID string, callNum int, req providers.RunRequest) (string, error) {
+		switch layerID {
+		case "a":
+			return "", errors.New("boom")
+		case "b":
+			bStarted <- struct{}{}
+			<-release
+		}
+		return "STATUS: DONE\nSUMMARY: ok", nil
+	}}
+	eng, ws := newTestEngine(t, []config.LayerConfig{
+		{ID: "hub", Name: "Hub", Role: "backend", Path: t.TempDir(), Provider: "scripted", Triggers: []string{"a", "b"}},
+		{ID: "a", Name: "A", Role: "backend", Path: t.TempDir(), Provider: "scripted"},
+		{ID: "b", Name: "B", Role: "backend", Path: t.TempDir(), Provider: "scripted"},
+	}, sp)
+	run, err := eng.StartRun(ws, StartRequest{StartLayer: "hub", Ticket: "x"})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	select {
+	case <-bStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("layer b never started")
+	}
+	mid := waitForLayerStatus(t, eng, run.ID, "a", StateFailed)
+	if mid.Status != RunRunning {
+		t.Fatalf("run must stay RUNNING while b is in flight, got %s", mid.Status)
+	}
+	if _, err := eng.ResumeRun(ws, run.ID); err == nil || !strings.Contains(err.Error(), "laufende Ebenen") {
+		t.Fatalf("ResumeRun while b runs must be refused, got %v", err)
+	}
+	close(release)
+	final := waitForStatus(t, eng, run.ID, RunFailed)
+	if final.Layers["b"].Status != StateDone {
+		t.Fatalf("expected b DONE, got %s", final.Layers["b"].Status)
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.calls["b"] != 1 {
+		t.Fatalf("expected b's provider to be called once, got %d", sp.calls["b"])
+	}
+}
+
+func TestFailingSiblingPostHookDoesNotSettleRunWhileOtherLayerRuns(t *testing.T) {
+	bStarted := make(chan struct{}, 1)
+	release := make(chan struct{})
+	sp := &scriptedProvider{handler: func(layerID string, callNum int, req providers.RunRequest) (string, error) {
+		if layerID == "b" {
+			bStarted <- struct{}{}
+			<-release
+		}
+		return "STATUS: DONE\nSUMMARY: ok", nil
+	}}
+	eng, ws := newTestEngine(t, []config.LayerConfig{
+		{ID: "hub", Name: "Hub", Role: "backend", Path: t.TempDir(), Provider: "scripted", Triggers: []string{"a", "b"}},
+		{ID: "a", Name: "A", Role: "backend", Path: t.TempDir(), Provider: "scripted", PostHook: "make check"},
+		{ID: "b", Name: "B", Role: "backend", Path: t.TempDir(), Provider: "scripted"},
+	}, sp)
+	eng.SetHookRunner(func(ctx context.Context, layerDir, command string) (string, error) {
+		return "lint failed", errors.New("exit status 2")
+	})
+	run, err := eng.StartRun(ws, StartRequest{StartLayer: "hub", Ticket: "x"})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	<-bStarted
+	mid := waitForLayerStatus(t, eng, run.ID, "a", StateFailedHook)
+	if mid.Status != RunRunning {
+		close(release)
+		t.Fatalf("run must stay RUNNING while b is in flight, got %s", mid.Status)
+	}
+	close(release)
+	final := waitForStatus(t, eng, run.ID, RunFailed)
+	if final.Layers["b"].Status != StateDone {
+		t.Fatalf("expected b DONE, got %s", final.Layers["b"].Status)
+	}
+}
+
+func TestProviderErrorKeepsStderrTailInLastError(t *testing.T) {
+	up := &usageProvider{handler: func(ctx context.Context, layerID string, callNum int, req providers.RunRequest, onLine func(providers.ParsedLine)) error {
+		onLine(providers.ParsedLine{EventType: bus.EventStderr, Message: "invalid model xyz"})
+		return errors.New("exit status 1")
+	}}
+	eng, ws := newTestEngine(t, []config.LayerConfig{
+		{ID: "backend", Name: "Backend", Role: "backend", Path: t.TempDir(), Provider: "scripted"},
+	}, &scriptedProvider{})
+	eng.registry.Register(up)
+	run, err := eng.StartRun(ws, StartRequest{StartLayer: "backend", Ticket: "x"})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	final := waitForStatus(t, eng, run.ID, RunFailed)
+	if got := final.Layers["backend"].LastError; !strings.Contains(got, "invalid model xyz") {
+		t.Fatalf("LastError must carry the provider's stderr, got %q", got)
+	}
+}
+
+func TestTailTextKeepsTheEnd(t *testing.T) {
+	long := strings.Repeat("x", 10*1024) + "\nFAIL: TestLast"
+	got := tailText(long, 3000)
+	if !strings.HasSuffix(got, "FAIL: TestLast") || !strings.HasPrefix(got, "[gekürzt] …") {
+		t.Fatalf("tailText must keep the last line behind a cut marker, got prefix %q suffix %q", got[:20], got[len(got)-20:])
+	}
+	if tailText("short", 3000) != "short" {
+		t.Fatal("short input must pass unchanged")
+	}
+}
+
+func TestPostHookAutoRetryKeepsUpstreamResult(t *testing.T) {
+	var mu sync.Mutex
+	retryPrompt := ""
+	sp := &scriptedProvider{handler: func(layerID string, callNum int, req providers.RunRequest) (string, error) {
+		if layerID == "down" && callNum == 2 {
+			mu.Lock()
+			retryPrompt = req.Prompt
+			mu.Unlock()
+		}
+		return "STATUS: DONE\nSUMMARY: " + layerID + " erledigt", nil
+	}}
+	eng, ws := newTestEngine(t, []config.LayerConfig{
+		{ID: "up", Name: "Up", Role: "backend", Path: t.TempDir(), Provider: "scripted", Triggers: []string{"down"}},
+		{ID: "down", Name: "Down", Role: "frontend", Path: t.TempDir(), Provider: "scripted", PostHook: "make check"},
+	}, sp)
+	hookCalls := 0
+	eng.SetHookRunner(func(ctx context.Context, layerDir, command string) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		hookCalls++
+		if hookCalls == 1 {
+			return "lint failed", errors.New("exit status 2")
+		}
+		return "ok", nil
+	})
+	run, err := eng.StartRun(ws, StartRequest{StartLayer: "up", Ticket: "x", AutoRetry: true})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	waitForStatus(t, eng, run.ID, RunDone)
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(retryPrompt, "## Ergebnis der vorherigen Ebene") || !strings.Contains(retryPrompt, "lint failed") {
+		t.Fatalf("postHook retry prompt must keep the upstream result and the hook log, got:\n%s", retryPrompt)
+	}
+}
+
+func TestTransientHealKeepsModelAndRetryCount(t *testing.T) {
+	var mu sync.Mutex
+	var models []string
+	healPrompt := ""
+	up := &usageProvider{handler: func(ctx context.Context, layerID string, callNum int, req providers.RunRequest, onLine func(providers.ParsedLine)) error {
+		if layerID == "up" {
+			doneLine(onLine)
+			return nil
+		}
+		mu.Lock()
+		models = append(models, req.Model)
+		if callNum == 2 {
+			healPrompt = req.Prompt
+		}
+		mu.Unlock()
+		if callNum == 1 {
+			return errors.New("429 Too Many Requests")
+		}
+		doneLine(onLine)
+		return nil
+	}}
+	eng, ws := newTestEngine(t, []config.LayerConfig{
+		{ID: "up", Name: "Up", Role: "backend", Path: t.TempDir(), Provider: "scripted", Triggers: []string{"backend"}},
+		{ID: "backend", Name: "Backend", Role: "backend", Path: t.TempDir(), Provider: "scripted", Model: "base-model", RetryModel: "big-model"},
+	}, &scriptedProvider{})
+	eng.registry.Register(up)
+	run, err := eng.StartRun(ws, StartRequest{StartLayer: "up", Ticket: "x"})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	var final *PipelineRun
+	for time.Now().Before(deadline) {
+		if r, ok := eng.GetRun(run.ID); ok && r.Status == RunDone {
+			final = r
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if final == nil {
+		t.Fatal("run did not finish after the transient heal")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(models) != 2 || models[0] != "base-model" || models[1] != "base-model" {
+		t.Fatalf("transient retry must keep the model, got %v", models)
+	}
+	if rc := final.Layers["backend"].RetryCount; rc != 0 {
+		t.Fatalf("transient heal must not bump RetryCount, got %d", rc)
+	}
+	if !strings.Contains(healPrompt, "## Ergebnis der vorherigen Ebene") {
+		t.Fatalf("healed attempt must keep the upstream result, got:\n%s", healPrompt)
+	}
+}
+
+func TestVerifierIsCancelledAtRunCostCap(t *testing.T) {
+	var mu sync.Mutex
+	cancelled := false
+	up := &usageProvider{handler: func(ctx context.Context, layerID string, callNum int, req providers.RunRequest, onLine func(providers.ParsedLine)) error {
+		if req.Mode != "verifier" {
+			doneLine(onLine)
+			return nil
+		}
+		onLine(providers.ParsedLine{EventType: bus.EventChat, Message: "VERDICT: PASS", Usage: &providers.UsageHint{InputTokens: 1000, OutputTokens: 100, CostUSD: 5}})
+		select {
+		case <-ctx.Done():
+			mu.Lock()
+			cancelled = true
+			mu.Unlock()
+			return ctx.Err()
+		case <-time.After(3 * time.Second):
+			return nil
+		}
+	}}
+	eng, ws := newTestEngine(t, []config.LayerConfig{
+		{ID: "backend", Name: "Backend", Role: "backend", Path: t.TempDir(), Provider: "scripted"},
+	}, &scriptedProvider{})
+	eng.registry.Register(up)
+	run, err := eng.StartRun(ws, StartRequest{StartLayer: "backend", Ticket: "x", EnableVerifier: true, MaxCostUSD: 1})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	final := waitForStatus(t, eng, run.ID, RunDone)
+	mu.Lock()
+	defer mu.Unlock()
+	if !cancelled {
+		t.Fatal("verifier must be cancelled once the run cost cap is reached")
+	}
+	if final.Synthesis == nil || final.Synthesis.VerifierVerdict != VerifierVerdictUnverified || !strings.Contains(final.Synthesis.Summary, "Kostenlimit während Verifier erreicht") {
+		t.Fatalf("expected UNVERIFIED with cost-cap note, got %+v", final.Synthesis)
+	}
+}
+
+func TestRetryCanRaiseRunCostCap(t *testing.T) {
+	up := &usageProvider{handler: func(ctx context.Context, layerID string, callNum int, req providers.RunRequest, onLine func(providers.ParsedLine)) error {
+		if callNum == 1 {
+			onLine(providers.ParsedLine{EventType: bus.EventChat, Message: "STATUS: DONE\nSUMMARY: teuer", Usage: &providers.UsageHint{InputTokens: 1000, OutputTokens: 100, CostUSD: 2}})
+			return nil
+		}
+		doneLine(onLine)
+		return nil
+	}}
+	eng, ws := newTestEngine(t, []config.LayerConfig{
+		{ID: "backend", Name: "Backend", Role: "backend", Path: t.TempDir(), Provider: "scripted"},
+	}, &scriptedProvider{})
+	eng.registry.Register(up)
+	run, err := eng.StartRun(ws, StartRequest{StartLayer: "backend", Ticket: "x", MaxCostUSD: 1})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	blocked := waitForStatus(t, eng, run.ID, RunBlocked)
+	if !strings.Contains(blocked.Layers["backend"].LastError, "Retry mit höherem Kostenlimit fortsetzen") {
+		t.Fatalf("cap message must point at the retry, got %q", blocked.Layers["backend"].LastError)
+	}
+	if _, err := eng.RetryWithOptions(ws.ID, run.ID, RetryOptions{LayerID: "backend", MaxCostUSD: 10}); err != nil {
+		t.Fatalf("RetryWithOptions: %v", err)
+	}
+	final := waitForStatus(t, eng, run.ID, RunDone)
+	if final.MaxCostUSD != 10 {
+		t.Fatalf("expected raised cap 10, got %v", final.MaxCostUSD)
+	}
+}
+
+func TestRejectKeepsDoneRequesterAndResumeSkipsIt(t *testing.T) {
+	sp := &scriptedProvider{handler: func(layerID string, callNum int, req providers.RunRequest) (string, error) {
+		return "STATUS: DONE\nSUMMARY: " + layerID + " ok", nil
+	}}
+	eng, ws := newTestEngine(t, []config.LayerConfig{
+		{ID: "a", Name: "A", Role: "backend", Path: t.TempDir(), Provider: "scripted", Triggers: []string{"b"}},
+		{ID: "b", Name: "B", Role: "frontend", Path: t.TempDir(), Provider: "scripted", RequireApproval: true},
+	}, sp)
+	run, err := eng.StartRun(ws, StartRequest{StartLayer: "a", Ticket: "x"})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	waitForStatus(t, eng, run.ID, RunAwaitingApproval)
+	rejected, err := eng.ApproveLayer(ws.ID, run.ID, "b", false, "nein")
+	if err != nil {
+		t.Fatalf("ApproveLayer: %v", err)
+	}
+	if rejected.Layers["a"].Status != StateDone {
+		t.Fatalf("reject must keep the DONE requester, got %s", rejected.Layers["a"].Status)
+	}
+	if _, err := eng.ResumeRun(ws, run.ID); err != nil {
+		t.Fatalf("ResumeRun: %v", err)
+	}
+	waitForStatus(t, eng, run.ID, RunDone)
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.calls["a"] != 1 {
+		t.Fatalf("DONE requester must not run again, got %d calls", sp.calls["a"])
+	}
+}
+
+func TestRetryOnReusedWorktreeKeepsBaseBranch(t *testing.T) {
+	sp := &scriptedProvider{handler: func(layerID string, callNum int, req providers.RunRequest) (string, error) {
+		if callNum == 1 {
+			return "", errors.New("boom")
+		}
+		return "STATUS: DONE\nSUMMARY: ok", nil
+	}}
+	eng, ws := newTestEngine(t, []config.LayerConfig{
+		{ID: "backend", Name: "Backend", Role: "backend", Path: t.TempDir(), Provider: "scripted"},
+	}, sp)
+	wtDir := t.TempDir()
+	var mu sync.Mutex
+	ensures := 0
+	eng.SetWorktreeEnsurer(func(ctx context.Context, repoPath, worktreeBaseDir, branchPrefix, suffix string) (gitops.WorktreeResult, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		ensures++
+		base := "main"
+		if ensures > 1 {
+			base = "feat/x" // a reused worktree reports its own branch as base
+		}
+		return gitops.WorktreeResult{WorktreeRoot: wtDir, WorkDir: wtDir, Branch: "feat/x", BaseBranch: base, Reused: ensures > 1}, nil
+	})
+	useWT := true
+	run, err := eng.StartRun(ws, StartRequest{StartLayer: "backend", Ticket: "x", UseWorktrees: &useWT})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	waitForStatus(t, eng, run.ID, RunFailed)
+	if _, err := eng.Retry(ws.ID, run.ID, "backend"); err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+	final := waitForStatus(t, eng, run.ID, RunDone)
+	if got := final.Layers["backend"].BaseBranch; got != "main" {
+		t.Fatalf("retry must keep the original base branch, got %q", got)
+	}
+}

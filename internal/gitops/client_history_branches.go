@@ -288,10 +288,6 @@ func hbValidateRemoteURL(rawURL string) (string, error) {
 	}
 }
 
-func hbTruncateUTF8(s string, maxBytes int, suffix string) string {
-	return TruncateUTF8WithSuffix(s, maxBytes, suffix)
-}
-
 func hbParseCommitRecords(raw string) []CommitLogEntry {
 	entries := []CommitLogEntry{}
 	if strings.TrimSpace(raw) == "" {
@@ -557,7 +553,7 @@ func CommitLog(ctx context.Context, repoPath, query, branch, author, filePath st
 		args = append(args, "--")
 	}
 
-	out, err := hbRunGit(ctx, dir, hbDefaultTimeout, nil, args...)
+	out, err := hbRunGit(ctx, dir, hbDefaultTimeout, literalPathspecEnv, args...)
 	if err != nil {
 		errLower := strings.ToLower(err.Error())
 		if strings.Contains(errLower, "does not have any commits yet") ||
@@ -633,7 +629,7 @@ func CommitDetails(ctx context.Context, repoPath, sha string) (CommitDetail, err
 	if err != nil {
 		return detail, err
 	}
-	detail.Diff = hbTruncateUTF8(diffOut, hbMaxCommitDiffBytes, "\n... [diff truncated]\n")
+	detail.Diff = TruncateUTF8WithSuffix(diffOut, hbMaxCommitDiffBytes, "\n... [diff truncated]\n")
 	return detail, nil
 }
 
@@ -1078,7 +1074,7 @@ func StashDiff(ctx context.Context, repoPath, ref string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return hbTruncateUTF8(out, hbMaxStashDiffBytes, "\n... [stash diff truncated]\n"), nil
+	return TruncateUTF8WithSuffix(out, hbMaxStashDiffBytes, "\n... [stash diff truncated]\n"), nil
 }
 
 // ApplyStash applies (or pops) a stash entry identified by ref (stash@{N}).

@@ -150,33 +150,9 @@ func (s *Store) SaveBackupSnapshot(workspaceID string, bp ProjectBlueprint) (str
 	}
 
 	targetPath := filepath.Join(backupDir, safeID+".json")
-	tmpFile, err := os.CreateTemp(backupDir, safeID+".*.tmp")
-	if err != nil {
-		return "", fmt.Errorf("create temp backup file: %w", err)
+	if err := WriteFileAtomic(targetPath, raw, 0o600); err != nil {
+		return "", fmt.Errorf("write backup snapshot: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return "", fmt.Errorf("chmod temp backup file: %w", err)
-	}
-	if _, err := tmpFile.Write(raw); err != nil {
-		_ = tmpFile.Close()
-		return "", fmt.Errorf("write temp backup file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return "", fmt.Errorf("close temp backup file: %w", err)
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		return "", fmt.Errorf("rename backup snapshot: %w", err)
-	}
-	cleanupTmp = false
 	return targetPath, nil
 }
 
@@ -196,7 +172,7 @@ func (s *Store) ImportBlueprint(bp ProjectBlueprint) (Workspace, error) {
 		return Workspace{}, ErrProtectedPath
 	}
 
-	absRoot, err := filepath.Abs(expandHome(rawRoot))
+	absRoot, err := filepath.Abs(ExpandHome(rawRoot))
 	if err != nil {
 		return Workspace{}, fmt.Errorf("invalid workspace path: %w", err)
 	}
@@ -316,7 +292,7 @@ func normalizeBlueprintLayers(absRoot string, layers []LayerConfig) ([]LayerConf
 		if rawPath == "" {
 			l.Path = absRoot
 		} else {
-			expanded := expandHome(rawPath)
+			expanded := ExpandHome(rawPath)
 			candidate := expanded
 			if !filepath.IsAbs(candidate) {
 				joined := filepath.Join(absRoot, candidate)

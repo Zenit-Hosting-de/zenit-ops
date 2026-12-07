@@ -15,11 +15,11 @@ import (
 
 // mockBlockingProvider simulates a long-running agent to verify mutex locking & kill-switch.
 type mockBlockingProvider struct {
-	id         string
-	running    atomic.Int32
-	maxConc    atomic.Int32
-	startedCh  chan string
-	releaseCh  chan struct{}
+	id        string
+	running   atomic.Int32
+	maxConc   atomic.Int32
+	startedCh chan string
+	releaseCh chan struct{}
 }
 
 func (m *mockBlockingProvider) ID() string     { return m.id }
@@ -154,4 +154,43 @@ func TestRunnerMutexLockQueueAndKillSwitch(t *testing.T) {
 	if mock.maxConc.Load() != 1 {
 		t.Fatalf("mutex lock violated: max concurrent processes = %d (want 1)", mock.maxConc.Load())
 	}
+}
+
+func TestRunnerQueuedJobNotDoubleCountedByBudgetAdmission(t *testing.T) {
+	dataDir := t.TempDir()
+	store, err := config.NewStore(dataDir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	ws, err := store.AddWorkspace("BudgetRepo", t.TempDir(), "Core", "mock")
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	if err := store.SetBudget("mock", config.BudgetLimit{DailyCostUSD: 100, AutoPauseAt95: true}); err != nil {
+		t.Fatalf("SetBudget: %v", err)
+	}
+	tracker, err := telemetry.NewTracker(dataDir)
+	if err != nil {
+		t.Fatalf("NewTracker: %v", err)
+	}
+	// 94.5% used: one admission estimate (1%) still fits below the 95% pause, a second one would not.
+	tracker.Record(telemetry.UsageRecord{WorkspaceID: ws.ID, Provider: "mock", CostUSD: 94.5})
+	reg := providers.NewRegistry(config.CustomProviderConfig{})
+	mock := &mockBlockingProvider{id: "mock", startedCh: make(chan string, 1), releaseCh: make(chan struct{})}
+	reg.Register(mock)
+	r := New(bus.New(dataDir+"/logs"), reg, store, tracker, telemetry.NewGuardian(tracker, store), telemetry.NewMetricsCollector())
+
+	job, err := r.Enqueue(ws, "mock", "chat", "Job 1", "master")
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	select {
+	case <-mock.startedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("admitted job was refused when dequeued: %+v", r.State(ws.ID))
+	}
+	close(mock.releaseCh)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _, _ = r.WaitJob(ctx, job.ID)
 }

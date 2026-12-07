@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -248,13 +249,13 @@ func (m *Manager) runPromotePipeline(
 	}
 
 	// CLI mode: Stop existing daemon, start new binary, verify /api/health, auto-rollback on failure!
-	healthURL := fmt.Sprintf("http://127.0.0.1:%d/api/health", port)
+	bindHost, healthURL := m.daemonBindAndHealthURL(port)
 	ctrl := m.getDaemonCtrl()
 
 	restartCmdStr := fmt.Sprintf("daemon stop && daemon start %s --port %d && GET %s", target, port, healthURL)
 	st, ok = m.executeStep(ctx, run, "promote-restart", "Daemon-Neustart & Live-Healthcheck", "promote", 0, restartCmdStr, func() (int, string, bool, error) {
 		_, _ = ctrl.Stop(m.dataDir)
-		pid, logPath, startErr := ctrl.Start(m.dataDir, target, "0.0.0.0", port)
+		pid, logPath, startErr := ctrl.Start(m.dataDir, target, bindHost, port)
 		if startErr != nil {
 			return 1, fmt.Sprintf("Start des neuen Daemons fehlgeschlagen: %v", startErr), false, startErr
 		}
@@ -281,7 +282,7 @@ func (m *Manager) runPromotePipeline(
 			if err := restoreBackupBinary(target, backup); err != nil {
 				return 1, fmt.Sprintf("Rollback fehlgeschlagen: %v", err), false, err
 			}
-			pid, _, startErr := ctrl.Start(m.dataDir, target, "0.0.0.0", port)
+			pid, _, startErr := ctrl.Start(m.dataDir, target, bindHost, port)
 			if startErr != nil {
 				return 1, fmt.Sprintf("Vorherige Binary wiederhergestellt (%s), aber Neustart fehlgeschlagen: %v", target, startErr), false, startErr
 			}
@@ -345,12 +346,12 @@ func (m *Manager) runRollbackPipeline(
 		return true, fmt.Sprintf("Rollback erfolgreich (%s) — Neustart übersprungen (--no-restart).", target)
 	}
 
-	healthURL := fmt.Sprintf("http://127.0.0.1:%d/api/health", port)
+	bindHost, healthURL := m.daemonBindAndHealthURL(port)
 	ctrl := m.getDaemonCtrl()
 	restartCmd := fmt.Sprintf("daemon stop && daemon start %s --port %d && GET %s", target, port, healthURL)
 	st, ok = m.executeStep(ctx, run, "rollback-restart", "Daemon mit Backup-Binary neu starten", "rollback", 0, restartCmd, func() (int, string, bool, error) {
 		_, _ = ctrl.Stop(m.dataDir)
-		pid, logPath, startErr := ctrl.Start(m.dataDir, target, "0.0.0.0", port)
+		pid, logPath, startErr := ctrl.Start(m.dataDir, target, bindHost, port)
 		if startErr != nil {
 			return 1, fmt.Sprintf("Neustart nach Rollback fehlgeschlagen: %v", startErr), false, startErr
 		}
@@ -512,6 +513,20 @@ func copyFileAtomic(src, dst string, mode os.FileMode) error {
 	}
 	cleanup = false
 	return nil
+}
+
+// daemonBindAndHealthURL returns the bind host the daemon was running with (read before Stop clears
+// daemon.json) and the matching local health URL.
+func (m *Manager) daemonBindAndHealthURL(port int) (bindHost, healthURL string) {
+	bindHost = "0.0.0.0"
+	if meta, err := daemon.ReadMetadata(m.dataDir); err == nil && strings.TrimSpace(meta.Host) != "" {
+		bindHost = strings.TrimSpace(meta.Host)
+	}
+	probeHost := strings.Trim(bindHost, "[]")
+	if probeHost == "0.0.0.0" || probeHost == "::" {
+		probeHost = "127.0.0.1"
+	}
+	return bindHost, "http://" + net.JoinHostPort(probeHost, strconv.Itoa(port)) + "/api/health"
 }
 
 func scheduleDetachedSelfRestart(targetBinary string, port int) {

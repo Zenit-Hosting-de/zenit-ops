@@ -346,7 +346,7 @@ func (e *Engine) TickWorkspace(wsID string) TickResult {
 
 	if e.pipeEngine == nil {
 		res.Message = "Pipeline-Engine nicht verfügbar"
-		_, _ = e.store.SetConfig(wsID, cfg)
+		e.saveTickStatus(wsID, cfg)
 		return res
 	}
 
@@ -408,7 +408,7 @@ func (e *Engine) TickWorkspace(wsID string) TickResult {
 	}
 
 	if cfgDirty {
-		_, _ = e.store.SetConfig(wsID, cfg)
+		e.saveTickStatus(wsID, cfg)
 	}
 
 	if res.Message == "" {
@@ -478,7 +478,9 @@ func (e *Engine) reconcileOrphanedInProgressTasks(
 
 		run, exists := runsByID[runID]
 		if !exists {
-			if !t.UpdatedAt.IsZero() && now.Sub(t.UpdatedAt) < orphanGrace {
+			// LastError marks a task parked after exhausted retries or a manual abort; its run aging out
+			// of persistence (or a restart) must not requeue it.
+			if t.LastError != "" || (!t.UpdatedAt.IsZero() && now.Sub(t.UpdatedAt) < orphanGrace) {
 				continue
 			}
 			backlog := tasks.StatusBacklog
@@ -497,13 +499,20 @@ func (e *Engine) reconcileOrphanedInProgressTasks(
 		switch run.Status {
 		case pipeline.RunDone:
 			nextStatus := tasks.StatusReview
+			lastErr := ""
 			if run.AutoMergeToDevelop && !isChangesRequested(run) {
-				nextStatus = tasks.StatusDone
+				var wait bool
+				if nextStatus, lastErr, wait = autoMergeTaskOutcome(run); wait {
+					// A restart mid-merge leaves "pending" persisted forever; the merge itself times out within minutes.
+					if run.FinishedAt.IsZero() || now.Sub(run.FinishedAt) < staleAutoMergeAfter {
+						continue
+					}
+					nextStatus, lastErr = tasks.StatusReview, "Auto-Merge-Ergebnis unbekannt (Neustart während des Merges?) — bitte manuell prüfen"
+				}
 			}
-			emptyErr := ""
 			if _, err := e.taskStore.Update(wsID, t.ID, tasks.TaskPatch{
 				Status:    &nextStatus,
-				LastError: &emptyErr,
+				LastError: &lastErr,
 			}); err == nil {
 				healed++
 			}
@@ -730,11 +739,13 @@ func (e *Engine) OnPipelineUpdate(run *pipeline.PipelineRun) {
 				continue
 			}
 			if run.AutoMergeToDevelop && !changesRequested {
-				done := tasks.StatusDone
-				emptyErr := ""
+				next, lastErr, wait := autoMergeTaskOutcome(run)
+				if wait {
+					continue
+				}
 				_, _ = e.taskStore.Update(wsID, t.ID, tasks.TaskPatch{
-					Status:    &done,
-					LastError: &emptyErr,
+					Status:    &next,
+					LastError: &lastErr,
 				})
 			} else if t.Status != tasks.StatusReview {
 				review := tasks.StatusReview
@@ -860,7 +871,10 @@ func (e *Engine) OnPipelineUpdate(run *pipeline.PipelineRun) {
 					},
 				})
 			} else {
+				// The lifecycle hook already moved the task to backlog; take it out of the ready set like a manual abort.
+				inProg := tasks.StatusInProgress
 				_, _ = e.taskStore.Update(wsID, t.ID, tasks.TaskPatch{
+					Status:    &inProg,
 					LastError: &errMsg,
 				})
 				if hasGoal && goal.StopOnFailure && goal.Status == GoalActive {
@@ -884,7 +898,9 @@ func (e *Engine) OnPipelineUpdate(run *pipeline.PipelineRun) {
 					cfg.Enabled = false
 					cfg.LastError = errMsg
 					cfg.LastAction = fmt.Sprintf("Autopilot nach Fehler in Task %q pausiert", t.Title)
-					_, _ = e.store.SetConfig(wsID, cfg)
+					_, _ = e.store.UpdateConfig(wsID, func(c *WorkspaceConfig) {
+						c.Enabled, c.LastError, c.LastAction = false, cfg.LastError, cfg.LastAction
+					})
 				}
 			}
 		}
@@ -892,13 +908,34 @@ func (e *Engine) OnPipelineUpdate(run *pipeline.PipelineRun) {
 	}
 }
 
+// staleAutoMergeAfter bounds how long a task waits on a "pending" auto-merge (PR + merge each time out after 2 min).
+const staleAutoMergeAfter = 15 * time.Minute
+
+// autoMergeTaskOutcome maps a finished auto-merge run to the task status; wait is true while the
+// merge is still pending. An empty status (runs from before the field existed) counts as merged.
+func autoMergeTaskOutcome(run *pipeline.PipelineRun) (status tasks.Status, lastErr string, wait bool) {
+	switch run.AutoMergeStatus {
+	case "pending":
+		return "", "", true
+	case "failed", "skipped":
+		lastErr = strings.TrimSpace(run.AutoMergeError)
+		if lastErr == "" {
+			lastErr = "Auto-Merge nicht durchgeführt (" + run.AutoMergeStatus + ")"
+		}
+		return tasks.StatusReview, lastErr, false
+	}
+	return tasks.StatusDone, "", false
+}
+
 func isChangesRequested(run *pipeline.PipelineRun) bool {
 	if run == nil || run.Synthesis == nil {
 		return false
 	}
+	// UNVERIFIED blocks the engine's auto-merge, so the task must stay in review like CHANGES_REQUESTED.
 	return run.Synthesis.Verdict == "CHANGES_REQUESTED" ||
 		run.Synthesis.Verdict == "FAILED" ||
-		run.Synthesis.VerifierVerdict == "CHANGES_REQUESTED"
+		run.Synthesis.VerifierVerdict == "CHANGES_REQUESTED" ||
+		run.Synthesis.VerifierVerdict == pipeline.VerifierVerdictUnverified
 }
 
 func extractRunError(run *pipeline.PipelineRun) string {
@@ -938,7 +975,12 @@ func (e *Engine) GetConfig(wsID string) WorkspaceConfig {
 
 // SetConfig updates the workspace Autopilot configuration and wakes the loop if enabled.
 func (e *Engine) SetConfig(wsID string, cfg WorkspaceConfig) (WorkspaceConfig, error) {
-	saved, err := e.store.SetConfig(wsID, cfg)
+	return e.UpdateConfig(wsID, func(c *WorkspaceConfig) { *c = cfg })
+}
+
+// UpdateConfig atomically applies mutate to the workspace Autopilot configuration and wakes the loop if enabled.
+func (e *Engine) UpdateConfig(wsID string, mutate func(*WorkspaceConfig)) (WorkspaceConfig, error) {
+	saved, err := e.store.UpdateConfig(wsID, mutate)
 	if err != nil {
 		return WorkspaceConfig{}, err
 	}
@@ -1057,4 +1099,12 @@ func (e *Engine) PauseGoal(wsID, goalID string) (Goal, error) {
 	}
 	updated.Progress = e.ComputeGoalProgress(wsID, updated.ID)
 	return updated, nil
+}
+
+// saveTickStatus persists only the tick's status fields: the tick read cfg before slow work, and
+// writing all of it back would revert settings the user saved in the meantime.
+func (e *Engine) saveTickStatus(wsID string, cfg WorkspaceConfig) {
+	_, _ = e.store.UpdateConfig(wsID, func(c *WorkspaceConfig) {
+		c.LastTickAt, c.LastAction, c.LastError = cfg.LastTickAt, cfg.LastAction, cfg.LastError
+	})
 }

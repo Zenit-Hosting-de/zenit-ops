@@ -30,6 +30,9 @@ const (
 	defaultFallbackProvID  = "claude-code"
 	defaultSingleLayerID   = "main"
 	defaultSingleLayerRole = "workspace"
+	// maxStoredMessages bounds a chat transcript; the whole session is persisted and cloned into
+	// every bus event, so an endless chat would grow memory, disk and event size without limit.
+	maxStoredMessages = 400
 )
 
 type workspaceStoreFile struct {
@@ -139,6 +142,7 @@ type pendingLaunch struct {
 	cancel          context.CancelFunc
 	gen             uint64
 	startSnapshot   Session
+	releaseBudget   func()
 }
 
 type layerSendInput struct {
@@ -395,6 +399,7 @@ func (m *Manager) prepareAndLaunchLocked(
 		effProvider string
 		effModel    string
 		effEffort   string
+		release     func()
 	}
 	ready := make([]resolvedTarget, 0, len(inputs))
 
@@ -413,18 +418,20 @@ func (m *Manager) prepareAndLaunchLocked(
 
 		if _, ok := m.registry.Get(effProvider); !ok {
 			m.mu.Unlock()
+			for _, r := range ready {
+				r.release()
+			}
 			return nil, nil, fmt.Errorf("unbekannter Provider: %s", effProvider)
 		}
 
-		if m.guardian != nil {
-			if allowed, budgetSt := m.guardian.AllowRun(effProvider); !allowed {
-				reason := strings.TrimSpace(budgetSt.Reason)
-				if reason == "" {
-					reason = fmt.Sprintf("Budget-Limit für Provider %s erreicht", effProvider)
-				}
-				budgetBlocked = append(budgetBlocked, fmt.Sprintf("%s: %s", in.layerID, reason))
-				continue
+		allowed, budgetSt, release := m.guardian.AllowRun(effProvider)
+		if !allowed {
+			reason := strings.TrimSpace(budgetSt.Reason)
+			if reason == "" {
+				reason = fmt.Sprintf("Budget-Limit für Provider %s erreicht", effProvider)
 			}
+			budgetBlocked = append(budgetBlocked, fmt.Sprintf("%s: %s", in.layerID, reason))
+			continue
 		}
 
 		ready = append(ready, resolvedTarget{
@@ -433,6 +440,7 @@ func (m *Manager) prepareAndLaunchLocked(
 			effProvider: effProvider,
 			effModel:    effModel,
 			effEffort:   effEffort,
+			release:     release,
 		})
 	}
 
@@ -479,6 +487,9 @@ func (m *Manager) prepareAndLaunchLocked(
 			CreatedAt: now,
 		}
 		sess.Messages = append(sess.Messages, userMsg, assistantMsg)
+		if n := len(sess.Messages); n > maxStoredMessages {
+			sess.Messages = append([]Message(nil), sess.Messages[n-maxStoredMessages:]...)
+		}
 		sess.Status = StatusRunning
 		sess.ActiveMessageID = assistantMsg.ID
 		sess.LastError = ""
@@ -509,6 +520,7 @@ func (m *Manager) prepareAndLaunchLocked(
 			cancel:          cancel,
 			gen:             gen,
 			startSnapshot:   cloneSession(sess),
+			releaseBudget:   rt.release,
 		})
 	}
 
@@ -759,6 +771,7 @@ func (m *Manager) ResetChat(ws config.Workspace, layerID string) (Session, error
 func (m *Manager) executeTurn(launch pendingLaunch) {
 	defer m.wg.Done()
 	defer launch.cancel()
+	defer launch.releaseBudget()
 
 	startedAt := time.Now().UTC()
 	runKey := makeRunKey(launch.wsID, launch.layerID)
@@ -1687,21 +1700,12 @@ func isReadOnlyLayer(l config.LayerConfig) bool {
 	if strings.EqualFold(strings.TrimSpace(l.Access), "read-only") {
 		return true
 	}
-	return isOrchestratorRole(l.Role)
-}
-
-func isOrchestratorRole(role string) bool {
-	switch strings.ToLower(strings.TrimSpace(role)) {
-	case "orchestrator", "master", "controller", "hub":
-		return true
-	default:
-		return false
-	}
+	return config.IsOrchestratorRole(l.Role)
 }
 
 func resolveLayerChatPath(ws config.Workspace, l config.LayerConfig) string {
 	trimmed := strings.TrimSpace(l.Path)
-	if isOrchestratorRole(l.Role) && (trimmed == "" || trimmed == ".") {
+	if config.IsOrchestratorRole(l.Role) && (trimmed == "" || trimmed == ".") {
 		if common := resolveCommonParentDir(ws); common != "" {
 			return common
 		}
@@ -1715,7 +1719,7 @@ func resolveLayerChatPath(ws config.Workspace, l config.LayerConfig) string {
 func resolveCommonParentDir(ws config.Workspace) string {
 	var dirs []string
 	for _, l := range ws.Layers {
-		if isOrchestratorRole(l.Role) {
+		if config.IsOrchestratorRole(l.Role) {
 			continue
 		}
 		raw := strings.TrimSpace(l.Path)
@@ -1920,58 +1924,17 @@ func findMessageIndex(msgs []Message, id string) int {
 }
 
 func writeFileAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmpFile, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return err
-	}
-	if _, err := tmpFile.Write(data); err != nil {
-		_ = tmpFile.Close()
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return config.WriteFileAtomic(path, data, 0o600)
 }
 
 func makeRunKey(workspaceID, layerID string) string {
 	return workspaceID + ":" + layerID
 }
 
-func sanitizeID(id string) string {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return "workspace"
-	}
-	var sb strings.Builder
-	for _, r := range id {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			sb.WriteRune(r)
-		} else {
-			sb.WriteByte('_')
-		}
-	}
-	return sb.String()
-}
+func sanitizeID(id string) string { return config.SanitizeID(id, "workspace") }
 
 func newID(prefix string) string {
 	var b [8]byte

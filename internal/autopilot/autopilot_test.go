@@ -97,6 +97,7 @@ func setupTestEnv(t *testing.T, layers []config.LayerConfig, mp *mockProvider) (
 	reg.Register(mp)
 
 	pipeEng := pipeline.NewEngine(evBus, reg, wsStore, tracker, guardian)
+	t.Cleanup(pipeEng.FlushPersistence)
 	pipeEng.SetBranchEnsurer(func(ctx context.Context, repoPath, prefix, suffix string) (gitops.BranchResult, error) {
 		return gitops.BranchResult{Branch: prefix + suffix, Created: true}, nil
 	})
@@ -730,5 +731,134 @@ func TestOnPipelineUpdate_RunDoneAutoMergeAndPreservesDone(t *testing.T) {
 	})
 	if got, _ := taskStore.Get(ws.ID, tAlreadyDone.ID); got.Status != tasks.StatusDone {
 		t.Fatalf("expected already-done task to remain StatusDone on RunDone, got %s", got.Status)
+	}
+}
+
+func TestOnPipelineUpdate_RunFailedRetriesExhaustedLeavesReadySet(t *testing.T) {
+	eng, ws, taskStore, _, _ := setupTestEnv(t, []config.LayerConfig{
+		{ID: "backend", Name: "Backend", Role: "backend"},
+	}, nil)
+	if _, err := eng.SetConfig(ws.ID, WorkspaceConfig{Enabled: true, MaxConcurrentPipelines: 2}); err != nil {
+		t.Fatalf("SetConfig: %v", err)
+	}
+	goal, err := eng.CreateGoal(ws.ID, Goal{Title: "Exhausted", Priority: tasks.PriorityHigh, MaxRetriesPerTask: 1})
+	if err != nil {
+		t.Fatalf("CreateGoal: %v", err)
+	}
+	if _, err := eng.StartGoal(ws.ID, goal.ID); err != nil {
+		t.Fatalf("StartGoal: %v", err)
+	}
+	// The lifecycle hook sets the task back to backlog before OnPipelineUpdate runs.
+	task, err := taskStore.Create(ws.ID, tasks.Task{
+		Title:          "Always fails",
+		GoalID:         goal.ID,
+		Status:         tasks.StatusBacklog,
+		Priority:       tasks.PriorityHigh,
+		TargetLayer:    "backend",
+		PipelineRunID:  "pipe-exhausted",
+		AutoRetryCount: 1,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	eng.OnPipelineUpdate(&pipeline.PipelineRun{
+		ID:          "pipe-exhausted",
+		WorkspaceID: ws.ID,
+		Status:      pipeline.RunFailed,
+		AbortReason: "deterministic failure",
+	})
+
+	got, _ := taskStore.Get(ws.ID, task.ID)
+	if got.Status == tasks.StatusBacklog {
+		t.Fatalf("expected exhausted task to leave backlog, got %s", got.Status)
+	}
+	if got.LastError == "" {
+		t.Fatalf("expected LastError to be set")
+	}
+	if res := eng.TickWorkspace(ws.ID); len(res.Started) != 0 {
+		t.Fatalf("expected no new run for exhausted task, got %+v", res)
+	}
+}
+
+func TestOnPipelineUpdate_RunDoneUnverifiedStaysInReview(t *testing.T) {
+	eng, ws, taskStore, _, _ := setupTestEnv(t, []config.LayerConfig{
+		{ID: "backend", Name: "Backend", Role: "backend"},
+	}, nil)
+	task, err := taskStore.Create(ws.ID, tasks.Task{Title: "Unverified", Status: tasks.StatusInProgress, PipelineRunID: "pipe-unverified"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	eng.OnPipelineUpdate(&pipeline.PipelineRun{
+		ID:                 "pipe-unverified",
+		WorkspaceID:        ws.ID,
+		Status:             pipeline.RunDone,
+		AutoMergeToDevelop: true,
+		Synthesis:          &pipeline.SynthesisReport{Verdict: "PASS", VerifierVerdict: pipeline.VerifierVerdictUnverified},
+	})
+	if got, _ := taskStore.Get(ws.ID, task.ID); got.Status != tasks.StatusReview {
+		t.Fatalf("UNVERIFIED run skips auto-merge, task must stay in review, got %s", got.Status)
+	}
+}
+
+func TestReconcileKeepsParkedTaskWhoseRunAgedOut(t *testing.T) {
+	eng, ws, taskStore, _, _ := setupTestEnv(t, []config.LayerConfig{
+		{ID: "backend", Name: "Backend", Role: "backend"},
+	}, nil)
+	parked, err := taskStore.Create(ws.ID, tasks.Task{
+		Title: "Exhausted", Status: tasks.StatusInProgress, PipelineRunID: "pipe-pruned",
+		AutoRetryCount: 1, LastError: "deterministic failure",
+	})
+	if err != nil {
+		t.Fatalf("Create parked: %v", err)
+	}
+	lost, err := taskStore.Create(ws.ID, tasks.Task{Title: "Lost run", Status: tasks.StatusInProgress, PipelineRunID: "pipe-lost"})
+	if err != nil {
+		t.Fatalf("Create lost: %v", err)
+	}
+
+	later := time.Now().UTC().Add(time.Hour)
+	eng.reconcileOrphanedInProgressTasks(ws.ID, taskStore.List(ws.ID), map[string]*pipeline.PipelineRun{}, map[string]Goal{}, later)
+
+	if got, _ := taskStore.Get(ws.ID, parked.ID); got.Status != tasks.StatusInProgress || got.PipelineRunID != "pipe-pruned" {
+		t.Fatalf("parked task must not be requeued when its run is gone, got status=%s run=%q", got.Status, got.PipelineRunID)
+	}
+	if got, _ := taskStore.Get(ws.ID, lost.ID); got.Status != tasks.StatusBacklog {
+		t.Fatalf("running task whose run vanished must be requeued, got %s", got.Status)
+	}
+}
+
+func TestStoreUpdateConfigConcurrentFieldsNotLost(t *testing.T) {
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	const wsID = "ws-concurrent"
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = st.UpdateConfig(wsID, func(c *WorkspaceConfig) { c.AutoCreatePRs = true })
+		}()
+		go func() {
+			defer wg.Done()
+			_, _ = st.UpdateConfig(wsID, func(c *WorkspaceConfig) { c.MaxConcurrentPipelines = 7 })
+		}()
+	}
+	wg.Wait()
+	if got := st.GetConfig(wsID); !got.AutoCreatePRs || got.MaxConcurrentPipelines != 7 {
+		t.Fatalf("concurrent partial updates lost a field: %+v", got)
+	}
+
+	// A tick that read the config before the user disabled Autopilot must not re-enable it.
+	stale, _ := st.SetConfig(wsID, WorkspaceConfig{Enabled: true, MaxConcurrentPipelines: 7})
+	if _, err := st.UpdateConfig(wsID, func(c *WorkspaceConfig) { c.Enabled = false }); err != nil {
+		t.Fatal(err)
+	}
+	stale.LastAction = "tick"
+	(&Engine{store: st}).saveTickStatus(wsID, stale)
+	if got := st.GetConfig(wsID); got.Enabled || got.LastAction != "tick" {
+		t.Fatalf("tick status write reverted user settings: %+v", got)
 	}
 }

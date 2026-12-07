@@ -221,7 +221,7 @@ func TestHBCommitDetailsAndUTF8Truncation(t *testing.T) {
 
 	// UTF-8 safe truncation check
 	multibyte := strings.Repeat("äöü🚀€", 200)
-	truncated := hbTruncateUTF8(multibyte, 64, "\n... [truncated]")
+	truncated := TruncateUTF8WithSuffix(multibyte, 64, "\n... [truncated]")
 	if len(truncated) > 64 {
 		t.Fatalf("expected len <= 64, got %d", len(truncated))
 	}

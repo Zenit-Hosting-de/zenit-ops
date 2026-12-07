@@ -27,7 +27,9 @@ func newPersistenceTestEngine(t *testing.T, dataDir string) (*Engine, *config.St
 	}
 	guardian := telemetry.NewGuardian(tracker, store)
 	reg := providers.NewRegistry(config.CustomProviderConfig{})
-	return NewEngine(evBus, reg, store, tracker, guardian), store
+	eng := NewEngine(evBus, reg, store, tracker, guardian)
+	t.Cleanup(eng.FlushPersistence)
+	return eng, store
 }
 
 func TestPipelinePersistenceSaveAndReloadAcrossRestart(t *testing.T) {
@@ -136,6 +138,7 @@ func TestPipelinePersistenceSaveAndReloadAcrossRestart(t *testing.T) {
 	eng1.runs[staleRun.ID] = eng1.buildRestoredRuntime(staleRun)
 	eng1.SaveWorkspaceRunsLocked(ws.ID)
 	eng1.mu.Unlock()
+	eng1.FlushPersistence()
 
 	// Verify file location and 0600 permissions
 	persistedPath := filepath.Join(dataDir, "pipelines", ws.ID+".json")
@@ -275,5 +278,176 @@ func TestPipelinePersistenceRetentionLimitAndConcurrency(t *testing.T) {
 	}
 	if restored[len(restored)-1].ID != "pipe-015" {
 		t.Fatalf("expected oldest retained run pipe-015 last, got %s", restored[len(restored)-1].ID)
+	}
+}
+
+// Snapshots are written outside e.mu; concurrent transitions (and RLock persists) must still leave
+// the newest state on disk, never an older snapshot that finished writing later.
+func TestPipelinePersistenceConcurrentTransitionsKeepLatestState(t *testing.T) {
+	dataDir := t.TempDir()
+	eng, store := newPersistenceTestEngine(t, dataDir)
+	ws, err := store.AddWorkspace("Hammer", t.TempDir(), "Core", "claude-code")
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	now := time.Now().UTC()
+	eng.mu.Lock()
+	eng.runs["pipe-hammer"] = eng.buildRestoredRuntime(&PipelineRun{
+		ID: "pipe-hammer", WorkspaceID: ws.ID, Status: RunRunning, StartLayer: "main",
+		CreatedAt: now, UpdatedAt: now, LayerOrder: []string{"main"},
+		Layers: map[string]*LayerExecution{"main": {LayerID: "main", Status: StateRunning}},
+	})
+	eng.mu.Unlock()
+
+	const workers, steps = 8, 40
+	counter := 0
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < steps; i++ {
+				eng.mu.Lock()
+				counter++
+				rt := eng.runs["pipe-hammer"]
+				rt.run.Ticket = fmt.Sprintf("step-%d", counter)
+				rt.run.History = append(rt.run.History, TransitionRecord{Timestamp: time.Now().UTC(), LayerID: "main", State: StateRunning})
+				eng.persistRunLocked(rt)
+				eng.mu.Unlock()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for i := 0; i < steps/4; i++ {
+				eng.PersistWorkspaceRuns(ws.ID)
+			}
+		}()
+	}
+	wg.Wait()
+	eng.FlushPersistence()
+
+	raw, err := os.ReadFile(filepath.Join(dataDir, "pipelines", ws.ID+".json"))
+	if err != nil {
+		t.Fatalf("read persisted runs: %v", err)
+	}
+	runs, _, err := decodePersistedRuns(raw)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("decode persisted runs: %v (%d runs)", err, len(runs))
+	}
+	want := fmt.Sprintf("step-%d", workers*steps)
+	if runs[0].Ticket != want || len(runs[0].History) != workers*steps {
+		t.Fatalf("persisted ticket=%q history=%d, want %q / %d", runs[0].Ticket, len(runs[0].History), want, workers*steps)
+	}
+}
+
+func TestRunsPersisterRetriesFailedWriteAlertsOnceAndFlushIsBounded(t *testing.T) {
+	oldBase, oldMax, oldFlush := persistRetryBase, persistRetryMax, persistFlushTimeout
+	persistRetryBase, persistRetryMax, persistFlushTimeout = time.Millisecond, 5*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { persistRetryBase, persistRetryMax, persistFlushTimeout = oldBase, oldMax, oldFlush })
+
+	root := t.TempDir()
+	dir := filepath.Join(root, "pipelines")
+	// A regular file where the directory should be makes every write fail.
+	if err := os.WriteFile(dir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	alerts := 0
+	p := &runsPersister{alert: func(string, error) { mu.Lock(); alerts++; mu.Unlock() }}
+	path := filepath.Join(dir, "ws.json")
+	p.submit(path, persistJob{seq: p.nextSeq(), dir: dir, raw: []byte(`{"v":1}`)})
+
+	start := time.Now()
+	p.flush()
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("flush must give up on a failing disk, took %v", d)
+	}
+	p.mu.Lock()
+	_, stillPending := p.pending[path]
+	failures := p.failures
+	p.mu.Unlock()
+	if !stillPending && failures == 0 {
+		t.Fatal("failed snapshot must stay pending for retry")
+	}
+	mu.Lock()
+	gotAlerts := alerts
+	mu.Unlock()
+	if gotAlerts != 1 {
+		t.Fatalf("want exactly one alert per failure streak, got %d", gotAlerts)
+	}
+
+	// Disk recovers: the newest snapshot is written by the retry loop.
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	p.submit(path, persistJob{seq: p.nextSeq(), dir: dir, raw: []byte(`{"v":2}`)})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, err := os.ReadFile(path); err == nil && string(raw) == `{"v":2}` {
+			p.flush()
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("snapshot was not written after the disk recovered")
+}
+
+func TestHealStaleRunKeepsRunParkedAtApprovalGate(t *testing.T) {
+	mk := func(status RunStatus) *PipelineRun {
+		return &PipelineRun{
+			ID: "r", Status: status, StartLayer: "be", LayerOrder: []string{"be", "fe"},
+			Layers: map[string]*LayerExecution{
+				"be": {LayerID: "be", Status: StateAwaitingApproval},
+				"fe": {LayerID: "fe", Status: StateWaitingUpstream},
+			},
+			PendingApprovals: map[string]*PendingApproval{"be": {TargetLayer: "be", FromLayer: "fe"}},
+		}
+	}
+	parked := mk(RunAwaitingApproval)
+	if healStaleRunningRun(parked) {
+		t.Fatal("a run parked at an approval gate must not be healed")
+	}
+	if len(parked.PendingApprovals) != 1 || parked.Layers["fe"].Status != StateWaitingUpstream {
+		t.Fatalf("parked run must keep its approvals and waiting layer, got %+v", parked)
+	}
+	running := mk(RunRunning)
+	if !healStaleRunningRun(running) || running.Status != RunAborted {
+		t.Fatalf("a RUNNING run must still heal to ABORTED, got %s", running.Status)
+	}
+}
+
+func TestResumeAfterRestartFinishesRunWhoseLayersAreDone(t *testing.T) {
+	sp := &scriptedProvider{handler: func(layerID string, callNum int, req providers.RunRequest) (string, error) {
+		return "STATUS: DONE\nSUMMARY: ok", nil
+	}}
+	eng, ws := newTestEngine(t, []config.LayerConfig{
+		{ID: "backend", Name: "Backend", Role: "backend", Path: t.TempDir(), Provider: "scripted"},
+	}, sp)
+	run, err := eng.StartRun(ws, StartRequest{StartLayer: "backend", Ticket: "x"})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	waitForStatus(t, eng, run.ID, RunDone)
+
+	// Simulate a restart during synthesis: the layer is DONE, the run was healed to ABORTED.
+	eng.mu.Lock()
+	rt := eng.runs[run.ID]
+	rt.run.Status = RunAborted
+	rt.run.AbortReason = pipelineCrashAbortNote
+	rt.run.Synthesis = nil
+	rt.cancel()
+	eng.mu.Unlock()
+
+	if _, err := eng.ResumeRun(ws, run.ID); err != nil {
+		t.Fatalf("ResumeRun: %v", err)
+	}
+	final := waitForStatus(t, eng, run.ID, RunDone)
+	if final.Synthesis == nil || final.AbortReason != "" {
+		t.Fatalf("resumed run must synthesize and clear the abort reason, got synthesis=%v reason=%q", final.Synthesis, final.AbortReason)
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.calls["backend"] != 1 {
+		t.Fatalf("DONE layer must not run again, got %d calls", sp.calls["backend"])
 	}
 }

@@ -324,72 +324,74 @@ var DefaultProtectedBranches = []string{"main", "master", "prod", "production", 
 
 // PipelineRun is the live state snapshot of an end-to-end multi-layer pipeline execution.
 type PipelineRun struct {
-	ID                   string                             `json:"id"`
-	WorkspaceID          string                             `json:"workspaceId"`
-	Ticket               string                             `json:"ticket"`
-	StartLayer           string                             `json:"startLayer"`
-	Status               RunStatus                          `json:"status"`
-	UseWorktrees         bool                               `json:"useWorktrees"`
-	AutoPlan             bool                               `json:"autoPlan,omitempty"`
-	EnableVerifier       bool                               `json:"enableVerifier,omitempty"`
-	VerifierAgent        string                             `json:"verifierAgent,omitempty"`
-	StrictOutcome        bool                               `json:"strictOutcome,omitempty"`
-	MaxCostUSD           float64                            `json:"maxCostUsd,omitempty"`
-	RunCostUSD           float64                            `json:"runCostUsd,omitempty"`
-	TotalTokens          int64                              `json:"totalTokens,omitempty"`
-	DurationSec          float64                            `json:"durationSec,omitempty"`
-	CostSummary          *RunCostSummary                    `json:"costSummary,omitempty"`
-	HubView              *SteuererHubView                   `json:"hubView,omitempty"`
-	TimeoutSec           int                                `json:"timeoutSec,omitempty"`
-	ActiveLayers         []string                           `json:"activeLayers,omitempty"`
-	HopCount             int                                `json:"hopCount"`
-	MaxHops              int                                `json:"maxHops"`
-	AutoRetry            bool                               `json:"autoRetry"`
+	ID                    string                             `json:"id"`
+	WorkspaceID           string                             `json:"workspaceId"`
+	Ticket                string                             `json:"ticket"`
+	StartLayer            string                             `json:"startLayer"`
+	Status                RunStatus                          `json:"status"`
+	UseWorktrees          bool                               `json:"useWorktrees"`
+	AutoPlan              bool                               `json:"autoPlan,omitempty"`
+	EnableVerifier        bool                               `json:"enableVerifier,omitempty"`
+	VerifierAgent         string                             `json:"verifierAgent,omitempty"`
+	StrictOutcome         bool                               `json:"strictOutcome,omitempty"`
+	MaxCostUSD            float64                            `json:"maxCostUsd,omitempty"`
+	RunCostUSD            float64                            `json:"runCostUsd,omitempty"`
+	TotalTokens           int64                              `json:"totalTokens,omitempty"`
+	DurationSec           float64                            `json:"durationSec,omitempty"`
+	CostSummary           *RunCostSummary                    `json:"costSummary,omitempty"`
+	HubView               *SteuererHubView                   `json:"hubView,omitempty"`
+	TimeoutSec            int                                `json:"timeoutSec,omitempty"`
+	ActiveLayers          []string                           `json:"activeLayers,omitempty"`
+	HopCount              int                                `json:"hopCount"`
+	MaxHops               int                                `json:"maxHops"`
+	AutoRetry             bool                               `json:"autoRetry"`
 	AutoCreatePRs         bool                               `json:"autoCreatePRs,omitempty"`
 	AutoPRDraft           bool                               `json:"autoPRDraft,omitempty"`
 	AutoMergeToDevelop    bool                               `json:"autoMergeToDevelop,omitempty"`
 	AutoMergeTargetBranch string                             `json:"autoMergeTargetBranch,omitempty"`
 	ProtectedBranches     []string                           `json:"protectedBranches,omitempty"`
 	MaxVerifierFixLoops   int                                `json:"maxVerifierFixLoops,omitempty"`
-	VerifierFixCount     int                                `json:"verifierFixCount,omitempty"`
-	AutoPRError          string                             `json:"autoPrError,omitempty"`
-	DeployResults        []PipelineDeployLayerResult        `json:"deployResults,omitempty"`
-	CreatedAt            time.Time                          `json:"createdAt"`
-	UpdatedAt            time.Time                          `json:"updatedAt"`
-	FinishedAt           time.Time                          `json:"finishedAt,omitempty"`
-	LayerOrder           []string                           `json:"layerOrder"`
-	Layers               map[string]*LayerExecution         `json:"layers"`
-	Plan                 *OrchestratorPlan                  `json:"plan,omitempty"`
-	Synthesis            *SynthesisReport                   `json:"synthesis,omitempty"`
-	PendingApproval      *ApprovalRequest                   `json:"pendingApproval,omitempty"`
-	PendingApprovals     map[string]*PendingApproval        `json:"pendingApprovals,omitempty"`
-	BlockedLayer         string                             `json:"blockedLayer,omitempty"`
-	BlockedReason        string                             `json:"blockedReason,omitempty"`
-	BlockedLayers        map[string]string                  `json:"blockedLayers,omitempty"`
-	HumanAnswers         []HumanAnswerRecord                `json:"humanAnswers,omitempty"`
-	AbortReason          string                             `json:"abortReason,omitempty"`
-	History              []TransitionRecord                 `json:"history"`
-	ResumeStack          []resumeFrame                      `json:"resumeStack,omitempty"`
-	VisitCount           map[string]int                     `json:"visitCount,omitempty"`
-	PendingContext       map[string]LayerInputContext       `json:"pendingContext,omitempty"`
-	PendingInputs        map[string][]UpstreamArtifact      `json:"pendingInputs,omitempty"`
-	PendingUpstreamQueue map[string][]queuedUpstreamRequest `json:"pendingUpstreamQueue,omitempty"`
-	ExpectedParents      map[string][]string                `json:"expectedParents,omitempty"`
-	CompletedParents     map[string][]string                `json:"completedParents,omitempty"`
+	VerifierFixCount      int                                `json:"verifierFixCount,omitempty"`
+	AutoPRError           string                             `json:"autoPrError,omitempty"`
+	AutoMergeStatus       string                             `json:"autoMergeStatus,omitempty"` // pending, merged, failed, skipped
+	AutoMergeError        string                             `json:"autoMergeError,omitempty"`
+	DeployResults         []PipelineDeployLayerResult        `json:"deployResults,omitempty"`
+	CreatedAt             time.Time                          `json:"createdAt"`
+	UpdatedAt             time.Time                          `json:"updatedAt"`
+	FinishedAt            time.Time                          `json:"finishedAt,omitempty"`
+	LayerOrder            []string                           `json:"layerOrder"`
+	Layers                map[string]*LayerExecution         `json:"layers"`
+	Plan                  *OrchestratorPlan                  `json:"plan,omitempty"`
+	Synthesis             *SynthesisReport                   `json:"synthesis,omitempty"`
+	PendingApproval       *ApprovalRequest                   `json:"pendingApproval,omitempty"`
+	PendingApprovals      map[string]*PendingApproval        `json:"pendingApprovals,omitempty"`
+	BlockedLayer          string                             `json:"blockedLayer,omitempty"`
+	BlockedReason         string                             `json:"blockedReason,omitempty"`
+	BlockedLayers         map[string]string                  `json:"blockedLayers,omitempty"`
+	HumanAnswers          []HumanAnswerRecord                `json:"humanAnswers,omitempty"`
+	AbortReason           string                             `json:"abortReason,omitempty"`
+	History               []TransitionRecord                 `json:"history"`
+	ResumeStack           []resumeFrame                      `json:"resumeStack,omitempty"`
+	VisitCount            map[string]int                     `json:"visitCount,omitempty"`
+	PendingContext        map[string]LayerInputContext       `json:"pendingContext,omitempty"`
+	PendingInputs         map[string][]UpstreamArtifact      `json:"pendingInputs,omitempty"`
+	PendingUpstreamQueue  map[string][]queuedUpstreamRequest `json:"pendingUpstreamQueue,omitempty"`
+	ExpectedParents       map[string][]string                `json:"expectedParents,omitempty"`
+	CompletedParents      map[string][]string                `json:"completedParents,omitempty"`
 }
 
 // StartRequest defines the payload to start a new pipeline run.
 type StartRequest struct {
-	StartLayer          string  `json:"startLayer"`
-	Ticket              string  `json:"ticket"`
-	AutoRetry           bool    `json:"autoRetry"`
-	UseWorktrees        *bool   `json:"useWorktrees,omitempty"`
-	AutoPlan            bool    `json:"autoPlan,omitempty"`
-	EnableVerifier      bool    `json:"enableVerifier,omitempty"`
-	VerifierAgent       string  `json:"verifierAgent,omitempty"`
-	StrictOutcome       bool    `json:"strictOutcome,omitempty"`
-	MaxCostUSD          float64 `json:"maxCostUsd,omitempty"`
-	TimeoutSec          int     `json:"timeoutSec,omitempty"`
+	StartLayer            string   `json:"startLayer"`
+	Ticket                string   `json:"ticket"`
+	AutoRetry             bool     `json:"autoRetry"`
+	UseWorktrees          *bool    `json:"useWorktrees,omitempty"`
+	AutoPlan              bool     `json:"autoPlan,omitempty"`
+	EnableVerifier        bool     `json:"enableVerifier,omitempty"`
+	VerifierAgent         string   `json:"verifierAgent,omitempty"`
+	StrictOutcome         bool     `json:"strictOutcome,omitempty"`
+	MaxCostUSD            float64  `json:"maxCostUsd,omitempty"`
+	TimeoutSec            int      `json:"timeoutSec,omitempty"`
 	AutoCreatePRs         bool     `json:"autoCreatePRs,omitempty"`
 	AutoPRDraft           bool     `json:"autoPRDraft,omitempty"`
 	AutoMergeToDevelop    bool     `json:"autoMergeToDevelop,omitempty"`
@@ -407,6 +409,8 @@ type RetryOptions struct {
 	Provider  string `json:"provider,omitempty"`
 	Model     string `json:"model,omitempty"`
 	Effort    string `json:"effort,omitempty"`
+	// MaxCostUSD raises the run's per-run cost cap before relaunch; lower values are ignored.
+	MaxCostUSD float64 `json:"maxCostUsd,omitempty"`
 }
 
 // PipelineReview aggregates unified diffs across all repos touched in a pipeline run.

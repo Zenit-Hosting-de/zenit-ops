@@ -195,74 +195,10 @@ func IsNeonModel(model string) bool {
 	return strings.Contains(strings.ToLower(strings.TrimSpace(model)), "neon")
 }
 
-// AntigravityPresetLayers returns a ready-to-use 4-layer multi-repo workspace configuration
-// combining Antigravity Neon (for contract/architecture layers) with Hydrogen (for fast execution layers)
-// and automatic retry escalation targets.
-func AntigravityPresetLayers(backendPath, frontendPath, uiPath, daemonPath string) []config.LayerConfig {
-	return []config.LayerConfig{
-		{
-			ID:          "backend",
-			Name:        "Backend",
-			Role:        "backend",
-			Path:        strings.TrimSpace(backendPath),
-			Provider:    "antigravity",
-			Model:       ModelAntigravityNeon,
-			Effort:      "high",
-			RetryModel:  ModelAntigravityNeonXHigh,
-			UseWorktree: true,
-			Triggers:    []string{"frontend", "daemon"},
-			CanRequest:  []string{},
-			MaxHops:     2,
-		},
-		{
-			ID:          "ui-lib",
-			Name:        "UI Library",
-			Role:        "ui-lib",
-			Path:        strings.TrimSpace(uiPath),
-			Provider:    "antigravity",
-			Model:       ModelAntigravityNeon,
-			Effort:      "high",
-			RetryModel:  ModelAntigravityNeonXHigh,
-			UseWorktree: true,
-			Triggers:    []string{"frontend"},
-			CanRequest:  []string{},
-			MaxHops:     2,
-		},
-		{
-			ID:          "frontend",
-			Name:        "Frontend",
-			Role:        "frontend",
-			Path:        strings.TrimSpace(frontendPath),
-			Provider:    "antigravity",
-			Model:       ModelAntigravityHydrogen,
-			Effort:      "high",
-			RetryModel:  ModelAntigravityNeon,
-			UseWorktree: true,
-			Triggers:    []string{},
-			CanRequest:  []string{"backend", "ui-lib"},
-			MaxHops:     2,
-		},
-		{
-			ID:          "daemon",
-			Name:        "Daemon",
-			Role:        "daemon",
-			Path:        strings.TrimSpace(daemonPath),
-			Provider:    "antigravity",
-			Model:       ModelAntigravityHydrogen,
-			Effort:      "high",
-			RetryModel:  ModelAntigravityNeon,
-			UseWorktree: true,
-			Triggers:    []string{},
-			CanRequest:  []string{"backend"},
-			MaxHops:     2,
-		},
-	}
-}
-
 // SteuererHubPresetLayers returns a strict Hub-and-Spoke 5-layer multi-repo configuration:
-// - steuerer (read-only Hub Orchestrator) distributes tasks to backend, frontend, daemon, and ui-lib.
-// - None of the 4 repositories communicate directly with each other (all cross-repo coordination routes through steuerer),
-//   with the sole explicit exception that frontend may directly request ui-lib.
+//   - steuerer (read-only Hub Orchestrator) distributes tasks to backend, frontend, daemon, and ui-lib.
+//   - None of the 4 repositories communicate directly with each other (all cross-repo coordination routes through steuerer),
+//     with the sole explicit exception that frontend may directly request ui-lib.
 func SteuererHubPresetLayers(hubPath, backendPath, frontendPath, uiPath, daemonPath string) []config.LayerConfig {
 	return []config.LayerConfig{
 		{
@@ -346,17 +282,8 @@ func SteuererHubPresetLayers(hubPath, backendPath, frontendPath, uiPath, daemonP
 	}
 }
 
-func isOrchestratorRole(role string) bool {
-	switch strings.ToLower(strings.TrimSpace(role)) {
-	case "orchestrator", "master", "controller", "hub":
-		return true
-	default:
-		return false
-	}
-}
-
 func isReadOnlyOrchestrator(role, access string) bool {
-	if !isOrchestratorRole(role) {
+	if !config.IsOrchestratorRole(role) {
 		return false
 	}
 	acc := strings.ToLower(strings.TrimSpace(access))

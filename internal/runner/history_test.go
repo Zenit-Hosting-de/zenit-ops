@@ -305,15 +305,15 @@ func TestMaybeAutoHandoffThresholdAndCooldown(t *testing.T) {
 	// claude-sonnet-4-6 practical context window is 180,000 tokens.
 	// 140,000 tokens = ~77.8% (< 80%): must NOT trigger auto-handoff.
 	tracker.Record(telemetry.UsageRecord{
-		Timestamp:   time.Now().UTC(),
-		WorkspaceID: ws.ID,
-		Provider:    "claude-code",
-		Model:       "claude-sonnet-4-6",
-		JobID:       "job-below",
-		InputTokens: 120_000,
+		Timestamp:    time.Now().UTC(),
+		WorkspaceID:  ws.ID,
+		Provider:     "claude-code",
+		Model:        "claude-sonnet-4-6",
+		JobID:        "job-below",
+		InputTokens:  120_000,
 		OutputTokens: 20_000,
-		TotalTokens: 140_000,
-		Source:      "stream-json",
+		TotalTokens:  140_000,
+		Source:       "stream-json",
 	})
 
 	if rec, ok := r.MaybeAutoHandoff(ws, "claude-sonnet-4-6"); ok || rec != nil {
@@ -325,15 +325,15 @@ func TestMaybeAutoHandoffThresholdAndCooldown(t *testing.T) {
 
 	// Add 10,000 more tokens -> 150,000 / 180,000 = 83.3% (>= 80%): MUST trigger!
 	tracker.Record(telemetry.UsageRecord{
-		Timestamp:   time.Now().UTC(),
-		WorkspaceID: ws.ID,
-		Provider:    "claude-code",
-		Model:       "claude-sonnet-4-6",
-		JobID:       "job-critical",
-		InputTokens: 8_000,
+		Timestamp:    time.Now().UTC(),
+		WorkspaceID:  ws.ID,
+		Provider:     "claude-code",
+		Model:        "claude-sonnet-4-6",
+		JobID:        "job-critical",
+		InputTokens:  8_000,
 		OutputTokens: 2_000,
-		TotalTokens: 10_000,
-		Source:      "stream-json",
+		TotalTokens:  10_000,
+		Source:       "stream-json",
 	})
 
 	rec, triggered := r.MaybeAutoHandoff(ws, "claude-sonnet-4-6")

@@ -33,63 +33,63 @@ type DeployProfile struct {
 // LayerConfig defines an architectural layer (often its own Git repository with its own agent)
 // within a multi-repo workspace/solution.
 type LayerConfig struct {
-	ID                          string   `json:"id"`
-	Name                        string   `json:"name"`
-	Role                        string   `json:"role,omitempty"` // backend, frontend, daemon, worker, ui-lib, infra, service
-	RolePrompt                  string   `json:"rolePrompt,omitempty"`
-	AgentProfile                string   `json:"agentProfile,omitempty"` // optional .agent/agents/<name>.md reference
-	Access                      string   `json:"access,omitempty"`       // read-only, workspace-write, worktree-write
-	Path                        string   `json:"path"`
-	Provider                    string   `json:"provider,omitempty"`
-	Model                       string   `json:"model,omitempty"`
-	Effort                      string   `json:"effort,omitempty"` // low, medium, high, xhigh
-	RetryModel                  string   `json:"retryModel,omitempty"`
-	PostHook                    string   `json:"postHook,omitempty"`
-	ContractFile                string   `json:"contractFile,omitempty"`
-	WatchPatterns               []string `json:"watchPatterns,omitempty"`
-	TriggerOnlyOnContractChange bool     `json:"triggerOnlyOnContractChange,omitempty"`
-	UseWorktree                 bool     `json:"useWorktree,omitempty"`
-	SSHGroups                   []string `json:"sshGroups,omitempty"`
-	Triggers                    []string `json:"triggers"`
-	DependsOn                   []string `json:"dependsOn,omitempty"` // explicit upstream dependencies (Fan-In barrier)
-	CanRequest                  []string `json:"canRequest"`
-	RequireApproval             bool     `json:"requireApproval"`
-	AutoBranchPrefix            string   `json:"autoBranchPrefix,omitempty"`
-	TargetBranch                string   `json:"targetBranch,omitempty"`         // PR/MR & Auto-Merge target branch (e.g. main, develop)
-	AutoMergeWhenGreen          bool     `json:"autoMergeWhenGreen,omitempty"`   // enable GitLab MWPS / GitHub auto-merge on created MRs/PRs
-	DeployMode                  string   `json:"deployMode,omitempty"`           // "", "none", "gitlab-ci", "ssh"
-	DeployEnvironment           string   `json:"deployEnvironment,omitempty"`    // e.g. "dev", "staging", "prod"
-	DeployTarget                string   `json:"deployTarget,omitempty"`         // SSH host/group ID or name (e.g. "dev", "zenitd-dev") or CI env label
-	DeployPreCommand            string   `json:"deployPreCommand,omitempty"`     // optional local command in repo/worktree before SSH deploy
-	DeployCommand               string   `json:"deployCommand,omitempty"`        // remote shell command executed via SSH when deployMode=="ssh"
-	DeployHealthCheckURL        string   `json:"deployHealthCheckUrl,omitempty"` // optional HTTP(S) URL or "ssh:<cmd>" health check after deploy
-	DeployRollbackCommand       string   `json:"deployRollbackCommand,omitempty"`
-	DeployAfterMerge            bool     `json:"deployAfterMerge,omitempty"`       // wait for MR/PR merge + post-merge CI build before running SSH deploy
+	ID                          string          `json:"id"`
+	Name                        string          `json:"name"`
+	Role                        string          `json:"role,omitempty"` // backend, frontend, daemon, worker, ui-lib, infra, service
+	RolePrompt                  string          `json:"rolePrompt,omitempty"`
+	AgentProfile                string          `json:"agentProfile,omitempty"` // optional .agent/agents/<name>.md reference
+	Access                      string          `json:"access,omitempty"`       // read-only, workspace-write, worktree-write
+	Path                        string          `json:"path"`
+	Provider                    string          `json:"provider,omitempty"`
+	Model                       string          `json:"model,omitempty"`
+	Effort                      string          `json:"effort,omitempty"` // low, medium, high, xhigh
+	RetryModel                  string          `json:"retryModel,omitempty"`
+	PostHook                    string          `json:"postHook,omitempty"`
+	ContractFile                string          `json:"contractFile,omitempty"`
+	WatchPatterns               []string        `json:"watchPatterns,omitempty"`
+	TriggerOnlyOnContractChange bool            `json:"triggerOnlyOnContractChange,omitempty"`
+	UseWorktree                 bool            `json:"useWorktree,omitempty"`
+	SSHGroups                   []string        `json:"sshGroups,omitempty"`
+	Triggers                    []string        `json:"triggers"`
+	DependsOn                   []string        `json:"dependsOn,omitempty"` // explicit upstream dependencies (Fan-In barrier)
+	CanRequest                  []string        `json:"canRequest"`
+	RequireApproval             bool            `json:"requireApproval"`
+	AutoBranchPrefix            string          `json:"autoBranchPrefix,omitempty"`
+	TargetBranch                string          `json:"targetBranch,omitempty"`         // PR/MR & Auto-Merge target branch (e.g. main, develop)
+	AutoMergeWhenGreen          bool            `json:"autoMergeWhenGreen,omitempty"`   // enable GitLab MWPS / GitHub auto-merge on created MRs/PRs
+	DeployMode                  string          `json:"deployMode,omitempty"`           // "", "none", "gitlab-ci", "ssh"
+	DeployEnvironment           string          `json:"deployEnvironment,omitempty"`    // e.g. "dev", "staging", "prod"
+	DeployTarget                string          `json:"deployTarget,omitempty"`         // SSH host/group ID or name (e.g. "dev", "zenitd-dev") or CI env label
+	DeployPreCommand            string          `json:"deployPreCommand,omitempty"`     // optional local command in repo/worktree before SSH deploy
+	DeployCommand               string          `json:"deployCommand,omitempty"`        // remote shell command executed via SSH when deployMode=="ssh"
+	DeployHealthCheckURL        string          `json:"deployHealthCheckUrl,omitempty"` // optional HTTP(S) URL or "ssh:<cmd>" health check after deploy
+	DeployRollbackCommand       string          `json:"deployRollbackCommand,omitempty"`
+	DeployAfterMerge            bool            `json:"deployAfterMerge,omitempty"`       // wait for MR/PR merge + post-merge CI build before running SSH deploy
 	AutoDeploy                  bool            `json:"autoDeploy,omitempty"`             // automatically run deploy after green pipeline completion
 	AutoCleanupAfterDeploy      bool            `json:"autoCleanupAfterDeploy,omitempty"` // automatically clean up worktrees after successful deploy
 	DeployProfiles              []DeployProfile `json:"deployProfiles,omitempty"`         // multi-environment deploy profiles (dev, staging, prod)
 	MaxHops                     int             `json:"maxHops"`
-	TimeoutSec                  int      `json:"timeoutSec,omitempty"`
-	MaxTokens                   int64    `json:"maxTokens,omitempty"`
+	TimeoutSec                  int             `json:"timeoutSec,omitempty"`
+	MaxTokens                   int64           `json:"maxTokens,omitempty"`
 }
 
 // Workspace represents a managed local Git repository or multi-repo project.
 type Workspace struct {
-	ID              string        `json:"id"`
-	Name            string        `json:"name"`
-	Path            string        `json:"path"`
-	Group           string        `json:"group"`
-	Description     string        `json:"description,omitempty"`
-	Tags            []string      `json:"tags,omitempty"`
-	Pinned          bool          `json:"pinned,omitempty"`
-	Archived        bool          `json:"archived,omitempty"`
-	DefaultProvider string        `json:"defaultProvider"`
-	CreatedAt       time.Time     `json:"createdAt"`
-	UpdatedAt       time.Time     `json:"updatedAt,omitempty"`
-	HasHarness          bool          `json:"hasHarness"`
-	HasAgentDir         bool          `json:"hasAgentDir"`
-	HasClaudeDir        bool          `json:"hasClaudeDir"`
-	NeedsAgentMigration bool          `json:"needsAgentMigration"`
+	ID                  string          `json:"id"`
+	Name                string          `json:"name"`
+	Path                string          `json:"path"`
+	Group               string          `json:"group"`
+	Description         string          `json:"description,omitempty"`
+	Tags                []string        `json:"tags,omitempty"`
+	Pinned              bool            `json:"pinned,omitempty"`
+	Archived            bool            `json:"archived,omitempty"`
+	DefaultProvider     string          `json:"defaultProvider"`
+	CreatedAt           time.Time       `json:"createdAt"`
+	UpdatedAt           time.Time       `json:"updatedAt,omitempty"`
+	HasHarness          bool            `json:"hasHarness"`
+	HasAgentDir         bool            `json:"hasAgentDir"`
+	HasClaudeDir        bool            `json:"hasClaudeDir"`
+	NeedsAgentMigration bool            `json:"needsAgentMigration"`
 	SSHGroups           []string        `json:"sshGroups,omitempty"`
 	Layers              []LayerConfig   `json:"layers"`
 	Policy              *PolicyConfig   `json:"policy,omitempty"`
@@ -305,33 +305,9 @@ func (s *Store) saveLocked() error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create config directory: %w", err)
 	}
-	tmpFile, err := os.CreateTemp(dir, "config-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp config file: %w", err)
+	if err := WriteFileAtomic(s.cfgPath, raw, 0o600); err != nil {
+		return fmt.Errorf("write config file: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("chmod temp config file: %w", err)
-	}
-	if _, err := tmpFile.Write(raw); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("write temp config file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close temp config file: %w", err)
-	}
-	if err := os.Rename(tmpPath, s.cfgPath); err != nil {
-		return fmt.Errorf("rename config file: %w", err)
-	}
-	cleanup = false
 	return nil
 }
 
@@ -457,7 +433,7 @@ func (s *Store) AddWorkspace(name, rawPath, group, defaultProvider string) (Work
 	if rawPath == "" {
 		return Workspace{}, errors.New("workspace path is required")
 	}
-	absPath, err := filepath.Abs(expandHome(rawPath))
+	absPath, err := filepath.Abs(ExpandHome(rawPath))
 	if err != nil {
 		return Workspace{}, fmt.Errorf("invalid path: %w", err)
 	}
@@ -662,7 +638,7 @@ func (s *Store) SetLayers(workspaceID string, layers []LayerConfig) ([]LayerConf
 		l.RolePrompt = strings.TrimSpace(l.RolePrompt)
 		l.Path = strings.TrimSpace(l.Path)
 		if l.Path != "" {
-			l.Path = expandHome(l.Path)
+			l.Path = ExpandHome(l.Path)
 		}
 		l.Provider = strings.TrimSpace(l.Provider)
 		l.Model = strings.TrimSpace(l.Model)
@@ -744,26 +720,28 @@ func (s *Store) SetWorkspaceSSHGroups(workspaceID string, groups []string) ([]st
 	return nil, errors.New("workspace not found")
 }
 
+// IsOrchestratorRole reports whether a layer role marks a hub/orchestrator layer.
+func IsOrchestratorRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "orchestrator", "master", "controller", "hub":
+		return true
+	default:
+		return false
+	}
+}
+
 // AddSolutionWorkspace creates a multi-repo workspace (one logical project spanning multiple
 // local Git repositories such as Backend, Frontend, and UI Library) in a single atomic call.
 func (s *Store) AddSolutionWorkspace(name, group, defaultProvider string, layers []LayerConfig) (Workspace, error) {
 	if len(layers) == 0 {
 		return Workspace{}, errors.New("at least one repository layer is required")
 	}
-	isHubRole := func(role string) bool {
-		switch strings.ToLower(strings.TrimSpace(role)) {
-		case "orchestrator", "master", "controller", "hub":
-			return true
-		default:
-			return false
-		}
-	}
 	// Prefer a concrete non-orchestrator repository (preferring backend) as the primary workspace path,
 	// so read-only Hub/Steuerer layers pointing to a shared parent directory never break repo-scoped tools.
 	rootIdx := 0
 	foundConcrete := false
 	for i, l := range layers {
-		if strings.TrimSpace(l.Path) == "" || isHubRole(l.Role) {
+		if strings.TrimSpace(l.Path) == "" || IsOrchestratorRole(l.Role) {
 			continue
 		}
 		if !foundConcrete {
@@ -779,7 +757,7 @@ func (s *Store) AddSolutionWorkspace(name, group, defaultProvider string, layers
 	if rootPath == "" {
 		return Workspace{}, errors.New("first repository layer must specify a valid local path")
 	}
-	absRoot, err := filepath.Abs(expandHome(rootPath))
+	absRoot, err := filepath.Abs(ExpandHome(rootPath))
 	if err != nil {
 		return Workspace{}, fmt.Errorf("invalid root path: %w", err)
 	}
@@ -810,7 +788,7 @@ func (s *Store) AddSolutionWorkspace(name, group, defaultProvider string, layers
 			layers[i].Path = absRoot
 			continue
 		}
-		absP, err := filepath.Abs(expandHome(p))
+		absP, err := filepath.Abs(ExpandHome(p))
 		if err != nil {
 			return Workspace{}, fmt.Errorf("invalid path for layer %s: %w", layers[i].ID, err)
 		}
@@ -930,10 +908,25 @@ func enrichWorkspace(ws Workspace) Workspace {
 	return ws
 }
 
-func expandHome(p string) string {
+// ExpandHome expands a leading "~" or "~/" to the user's home directory.
+func ExpandHome(p string) string {
 	if strings.HasPrefix(p, "~/") || p == "~" {
 		if home, err := os.UserHomeDir(); err == nil {
 			return filepath.Join(home, strings.TrimPrefix(p, "~"))
+		}
+	}
+	return p
+}
+
+// ExpandHomePath is like ExpandHome but also expands the Windows form `~\`
+// and returns the home directory as-is (uncleaned) for "~".
+func ExpandHomePath(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" {
+				return home
+			}
+			return filepath.Join(home, p[2:])
 		}
 	}
 	return p

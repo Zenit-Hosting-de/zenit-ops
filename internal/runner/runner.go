@@ -152,9 +152,10 @@ type workspaceLane struct {
 }
 
 type jobTrackerEntry struct {
-	mu   sync.RWMutex
-	job  Job
-	done chan struct{}
+	mu      sync.RWMutex
+	job     Job
+	done    chan struct{}
+	release func() // budget reservation taken at Enqueue; nil once released
 }
 
 // Runner enforces per-directory mutex locking (max 1 writing process per repo/worktree path)
@@ -189,7 +190,7 @@ func New(
 	guardian *telemetry.Guardian,
 	collector *telemetry.MetricsCollector,
 ) *Runner {
-	return &Runner{
+	r := &Runner{
 		lanes:                make(map[string]*workspaceLane),
 		jobs:                 make(map[string]*jobTrackerEntry),
 		subagents:            make(map[string]*SubagentRun),
@@ -203,6 +204,8 @@ func New(
 		guardian:             guardian,
 		collector:            collector,
 	}
+	r.loadKeptSubagents()
+	return r
 }
 
 // SetSSHStore attaches the SSH store so agents receive their scoped SSH group context.
@@ -433,8 +436,14 @@ func (r *Runner) EnqueueWithOptions(ws config.Workspace, opts EnqueueOptions) (*
 		}
 	}
 
-	// Budget Guardian check (75% warning / 95% auto-pause)
-	allowed, budgetSt := r.guardian.AllowRun(providerID)
+	// Budget Guardian check (75% warning / 95% auto-pause); the reservation moves to the tracked job below.
+	allowed, budgetSt, releaseBudget := r.guardian.AllowRun(providerID)
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			releaseBudget()
+		}
+	}()
 	if !allowed {
 		lane := r.getLane(ws.ID, workDir)
 		lane.mu.Lock()
@@ -599,9 +608,11 @@ func (r *Runner) EnqueueWithOptions(ws config.Workspace, opts EnqueueOptions) (*
 	}
 
 	trackerEntry := &jobTrackerEntry{
-		job:  *job,
-		done: make(chan struct{}),
+		job:     *job,
+		done:    make(chan struct{}),
+		release: releaseBudget,
 	}
+	handedOff = true
 	r.mu.Lock()
 	r.jobs[job.ID] = trackerEntry
 	if len(r.jobs) > 250 {
@@ -678,13 +689,37 @@ func (r *Runner) updateTrackedJob(job Job, finish bool) {
 	}
 	entry.mu.Lock()
 	entry.job = job
+	var release func()
+	if finish {
+		release, entry.release = entry.release, nil
+	}
 	entry.mu.Unlock()
+	if release != nil {
+		release()
+	}
 	if finish {
 		select {
 		case <-entry.done:
 		default:
 			close(entry.done)
 		}
+	}
+}
+
+// releaseJobBudget ends jobID's budget reservation once the job has recorded real usage.
+func (r *Runner) releaseJobBudget(jobID string) {
+	r.mu.Lock()
+	entry := r.jobs[jobID]
+	r.mu.Unlock()
+	if entry == nil {
+		return
+	}
+	entry.mu.Lock()
+	release := entry.release
+	entry.release = nil
+	entry.mu.Unlock()
+	if release != nil {
+		release()
 	}
 }
 
@@ -736,9 +771,9 @@ func (r *Runner) processLane(workspaceID string, lane *workspaceLane) {
 		job := lane.queue[0]
 		lane.queue = lane.queue[1:]
 
-		// Re-check budget before starting queued job
-		allowed, budgetSt := r.guardian.AllowRun(job.Provider)
-		if !allowed {
+		// Re-check budget before starting queued job; Check, not AllowRun: Enqueue already counted this job's admission.
+		budgetSt := r.guardian.Check(job.Provider)
+		if budgetSt.Paused || budgetSt.HardStopped {
 			job.Status = JobFailed
 			job.Error = budgetSt.Reason
 			job.FinishedAt = time.Now().UTC()
@@ -849,7 +884,7 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (res jobExecResult) {
 	isReadOnly := strings.EqualFold(job.Access, config.AccessReadOnly)
 	var beforeFiles map[string]string
 	if isReadOnly && strings.TrimSpace(job.WorkspacePath) != "" {
-		beforeFiles = snapshotGitDirtyFiles(job.WorkspacePath)
+		beforeFiles = gitops.SnapshotDirtyFiles(job.WorkspacePath)
 	}
 
 	r.bus.Publish(bus.Event{
@@ -864,6 +899,20 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (res jobExecResult) {
 		Message:      fmt.Sprintf("Starte %s (%s) — Job %s", prov.Name(), job.Mode, job.ID),
 		Data:         map[string]any{"jobId": job.ID, "mode": job.Mode, "subagent": job.Subagent, "access": job.Access},
 	})
+
+	execCtx, stopForBudget := context.WithCancel(execCtx)
+	defer stopForBudget()
+	var budgetStopReason string
+	checkBudget := func() {
+		r.releaseJobBudget(job.ID)
+		if budgetStopReason != "" {
+			return
+		}
+		if ok, st := r.guardian.CheckMidRunBudget(job.Provider); !ok {
+			budgetStopReason = st.Reason
+			stopForBudget()
+		}
+	}
 
 	var outputBuf strings.Builder
 	recordedExactUsage := false
@@ -897,6 +946,7 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (res jobExecResult) {
 			recordedExactUsage = true
 			res.totalTokens += rec.TotalTokens
 			res.costUSD += rec.CostUSD
+			checkBudget()
 			r.bus.Publish(bus.Event{
 				WorkspaceID:  job.WorkspaceID,
 				Provider:     job.Provider,
@@ -915,6 +965,7 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (res jobExecResult) {
 			recordedExactUsage = true
 			res.totalTokens += rec.TotalTokens
 			res.costUSD += rec.CostUSD
+			checkBudget()
 			r.bus.Publish(bus.Event{
 				WorkspaceID:  job.WorkspaceID,
 				Provider:     job.Provider,
@@ -973,6 +1024,24 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (res jobExecResult) {
 	}
 
 	res.finishedAt = time.Now().UTC()
+	if budgetStopReason != "" {
+		msg := fmt.Sprintf("Job %s wegen Budget-Hard-Stop während der Ausführung gestoppt: %s", job.ID, budgetStopReason)
+		r.bus.Publish(bus.Event{
+			WorkspaceID:  job.WorkspaceID,
+			Provider:     job.Provider,
+			AgentName:    "budget-guardian",
+			RunID:        job.RunID,
+			SpanID:       job.SpanID,
+			ParentSpanID: job.ParentSpanID,
+			Subagent:     job.Subagent,
+			Type:         bus.EventError,
+			Message:      msg,
+			Data:         map[string]any{"jobId": job.ID, "status": JobFailed, "budgetStop": true},
+		})
+		res.status = JobFailed
+		res.errMsg = msg
+		return res
+	}
 	if watchdog.TimedOut() || errors.Is(err, context.DeadlineExceeded) {
 		msg := fmt.Sprintf("Job %s nach Inaktivitäts-Timeout (%ds ohne Output/Aktivität) abgebrochen.", job.ID, job.TimeoutSec)
 		r.bus.Publish(bus.Event{
@@ -1028,8 +1097,8 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (res jobExecResult) {
 
 	// Verify read-only guardrail post-run if enforced.
 	if isReadOnly && beforeFiles != nil {
-		afterFiles := snapshotGitDirtyFiles(job.WorkspacePath)
-		if violations := diffDirtySnapshots(beforeFiles, afterFiles); len(violations) > 0 {
+		afterFiles := gitops.SnapshotDirtyFiles(job.WorkspacePath)
+		if violations := gitops.DiffDirtySnapshots(beforeFiles, afterFiles); len(violations) > 0 {
 			msg := fmt.Sprintf("Read-Only-Verletzung durch Subagent %s: unerlaubte Dateiänderungen erkannt (%s)", job.AgentName, strings.Join(violations, ", "))
 			r.bus.Publish(bus.Event{
 				WorkspaceID:  job.WorkspaceID,
@@ -1220,61 +1289,6 @@ func (r *Runner) SystemMetrics() telemetry.SystemMetrics {
 		l.mu.Unlock()
 	}
 	return r.collector.Collect(active, totalQueue)
-}
-
-func snapshotGitDirtyFiles(dir string) map[string]string {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	st := gitops.Status(ctx, dir)
-	if !st.IsGitRepo {
-		return nil
-	}
-	out := make(map[string]string, len(st.ChangedFiles))
-	for _, ch := range st.ChangedFiles {
-		out[ch.Path] = ch.Status
-	}
-	return out
-}
-
-func isEphemeralReadOnlyPath(raw string) bool {
-	p := strings.ToLower(filepath.ToSlash(strings.TrimSpace(raw)))
-	p = strings.TrimPrefix(p, "./")
-	if p == "" {
-		return true
-	}
-	base := filepath.Base(p)
-	switch base {
-	case "handoff.md", "contracts.md", ".ds_store", "thumbs.db":
-		return true
-	}
-	for _, ext := range []string{".log", ".tmp", ".jsonl", ".pid", ".bak"} {
-		if strings.HasSuffix(base, ext) {
-			return true
-		}
-	}
-	for _, prefix := range []string{
-		".zenit-graph/", ".agent/", ".claude/", ".cursor/", ".angular/", ".cache/",
-		"state/", "logs/", "bin/", "obj/", "dist/", "coverage/", "testresults/", "node_modules/",
-	} {
-		if strings.HasPrefix(p, prefix) || strings.Contains(p, "/"+prefix) {
-			return true
-		}
-	}
-	return false
-}
-
-func diffDirtySnapshots(before, after map[string]string) []string {
-	var changed []string
-	for p, st := range after {
-		if isEphemeralReadOnlyPath(p) {
-			continue
-		}
-		if prev, ok := before[p]; !ok || prev != st {
-			changed = append(changed, p)
-		}
-	}
-	sort.Strings(changed)
-	return changed
 }
 
 func buildSPOCPrompt(policy config.PolicyConfig, mode, userPrompt string) string {

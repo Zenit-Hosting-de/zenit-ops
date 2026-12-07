@@ -39,11 +39,11 @@ type SystemMetrics struct {
 
 // MetricsCollector samples host CPU/RAM and Go runtime metrics without heavy dependencies.
 type MetricsCollector struct {
-	mu           sync.Mutex
-	startedAt    time.Time
-	lastIdle     uint64
-	lastTotal    uint64
-	hasLastCPU   bool
+	mu         sync.Mutex
+	startedAt  time.Time
+	lastIdle   uint64
+	lastTotal  uint64
+	hasLastCPU bool
 }
 
 // NewMetricsCollector creates a new MetricsCollector.

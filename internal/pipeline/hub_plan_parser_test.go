@@ -62,9 +62,6 @@ SUMMARY: Plan verteilt an {backend, frontend, daemon}; zenit-ui übersprungen.`
 	if parsed == nil {
 		t.Fatalf("expected valid parsed plan, got nil")
 	}
-	if !extractHubDispatchHasTasks(raw) {
-		t.Fatalf("expected extractHubDispatchHasTasks to return true")
-	}
 	if parsed.Rationale != "Backend + Daemon + Frontend prüfen; zenit-ui unverändert" {
 		t.Fatalf("unexpected rationale: %q", parsed.Rationale)
 	}

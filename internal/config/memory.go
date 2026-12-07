@@ -52,6 +52,9 @@ func ReadMemory(workspaceID, workspacePath string) WorkspaceMemory {
 		return mem
 	}
 	ensureLegacyAgentsDirMigrated(workspacePath)
+	if ConfineToWorkspace(workspacePath, path) != nil {
+		return mem
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return mem
@@ -156,9 +159,9 @@ func RenderMemoryPromptBlock(workspacePath string) string {
 
 	budget := maxMemoryPromptChars - utf8.RuneCountInString(header) - utf8.RuneCountInString(ellipsis)
 	if budget <= 0 {
-		return truncateRunes(header, maxMemoryPromptChars)
+		return TruncateRunes(header, maxMemoryPromptChars)
 	}
-	truncatedBody := strings.TrimRight(truncateRunes(body, budget), " \t\r\n")
+	truncatedBody := strings.TrimRight(TruncateRunes(body, budget), " \t\r\n")
 	return header + truncatedBody + ellipsis
 }
 
@@ -171,42 +174,19 @@ func validateMemoryTarget(workspacePath string) (string, error) {
 	if IsProtectedPath(clean) || IsProtectedPath(path) {
 		return "", ErrProtectedPath
 	}
+	if err := ConfineToWorkspace(clean, path); err != nil {
+		return "", err
+	}
 	return path, nil
 }
 
 func writeMemoryFileAtomic(path, content string) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create %s dir: %w", AgentDirName, err)
 	}
-
-	tmp, err := os.CreateTemp(dir, ".memory-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp memory file: %w", err)
+	if err := WriteFileAtomic(path, []byte(content), 0o644); err != nil {
+		return fmt.Errorf("write memory file: %w", err)
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmp.Chmod(0o644); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("chmod temp memory file: %w", err)
-	}
-	if _, err := tmp.WriteString(content); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp memory file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp memory file: %w", err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("rename memory file: %w", err)
-	}
-	cleanup = false
 	return nil
 }
 
@@ -228,7 +208,8 @@ func sanitizeMemoryEntry(entry string) string {
 	return strings.TrimSpace(e)
 }
 
-func truncateRunes(s string, max int) string {
+// TruncateRunes returns at most the first max runes of s; max <= 0 yields "".
+func TruncateRunes(s string, max int) string {
 	if max <= 0 {
 		return ""
 	}

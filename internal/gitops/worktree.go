@@ -19,7 +19,7 @@ var managedWorktreeBases sync.Map // canonical baseDir string -> struct{}
 // so RemoveWorktree can safely clean up pruned worktrees strictly inside it.
 func RegisterManagedWorktreeBase(baseDir string) {
 	if trimmed := strings.TrimSpace(baseDir); trimmed != "" {
-		managedWorktreeBases.Store(canonicalizePath(trimmed), struct{}{})
+		managedWorktreeBases.Store(CanonicalizePath(trimmed), struct{}{})
 	}
 }
 
@@ -110,6 +110,12 @@ func EnsureWorktree(ctx context.Context, repoPath, worktreeBaseDir, branchPrefix
 	if b, bErr := runGit(ctx, repoRoot, "rev-parse", "--abbrev-ref", "HEAD"); bErr == nil {
 		baseBranch = strings.TrimSpace(b)
 	}
+	// A detached checkout has no branch name; pin the base to its commit so later diffs still resolve.
+	if baseBranch == "" || baseBranch == "HEAD" {
+		if sha, sErr := runGit(ctx, repoRoot, "rev-parse", "HEAD"); sErr == nil {
+			baseBranch = strings.TrimSpace(sha)
+		}
+	}
 	res.BaseBranch = baseBranch
 	res.Branch = targetBranch
 
@@ -123,7 +129,7 @@ func EnsureWorktree(ctx context.Context, repoPath, worktreeBaseDir, branchPrefix
 	RegisterManagedWorktreeBase(absBaseDir)
 
 	wtRoot := filepath.Join(absBaseDir, safeSuffix)
-	if !isStrictSubpath(canonicalizePath(absBaseDir), canonicalizePath(wtRoot)) {
+	if !isStrictSubpath(CanonicalizePath(absBaseDir), CanonicalizePath(wtRoot)) {
 		return res, errors.New("invalid worktree path outside worktreeBaseDir")
 	}
 	res.WorktreeRoot = wtRoot
@@ -192,8 +198,10 @@ func linkWorktreeDependencies(ctx context.Context, repoRoot, wtRoot string) {
 		if parentInfo, pErr := os.Stat(filepath.Dir(dst)); pErr != nil || !parentInfo.IsDir() {
 			continue
 		}
-		// Only link if git ignores this path so git status stays completely clean
-		if _, ignErr := runGit(ctx, wtRoot, "check-ignore", "-q", "--", filepath.ToSlash(rel)); ignErr != nil {
+		// Only link if git ignores this path so git status stays completely clean. Not runGit: check-ignore
+		// rejects GIT_LITERAL_PATHSPECS. No trailing slash: git sees the link as a file, which a
+		// directory-only "node_modules/" pattern does not ignore.
+		if _, ignErr := RunGit(ctx, RunOptions{Dir: wtRoot, Timeout: DefaultGitTimeout}, "check-ignore", "-q", "--", filepath.ToSlash(rel)); ignErr != nil {
 			continue
 		}
 		_ = os.Symlink(src, dst)
@@ -212,12 +220,12 @@ func RemoveWorktree(ctx context.Context, repoPath, worktreeRoot string) error {
 		return fmt.Errorf("invalid worktree path %q: cannot start with '-'", worktreeRoot)
 	}
 
-	canonWT := canonicalizePath(trimmedWT)
+	canonWT := CanonicalizePath(trimmedWT)
 	if canonWT == "" || canonWT == string(filepath.Separator) || canonWT == "." {
 		return fmt.Errorf("refusing to remove unsafe worktree path: %q", worktreeRoot)
 	}
 	if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
-		if canonWT == canonicalizePath(home) {
+		if canonWT == CanonicalizePath(home) {
 			return fmt.Errorf("refusing to remove home directory: %q", worktreeRoot)
 		}
 	}
@@ -225,9 +233,9 @@ func RemoveWorktree(ctx context.Context, repoPath, worktreeRoot string) error {
 	canonRepo := ""
 	if strings.TrimSpace(repoPath) != "" {
 		if topRaw, err := runGit(ctx, repoPath, "rev-parse", "--show-toplevel"); err == nil && strings.TrimSpace(topRaw) != "" {
-			canonRepo = canonicalizePath(strings.TrimSpace(topRaw))
+			canonRepo = CanonicalizePath(strings.TrimSpace(topRaw))
 		} else {
-			canonRepo = canonicalizePath(repoPath)
+			canonRepo = CanonicalizePath(repoPath)
 		}
 	}
 	if canonRepo != "" && (canonWT == canonRepo || isStrictSubpath(canonWT, canonRepo)) {
@@ -269,7 +277,7 @@ func isManagedWorktreeFallbackTarget(canonRepo, canonWT string) bool {
 
 	// 1. Strictly inside <repo>/.zenit-worktrees
 	if canonRepo != "" {
-		repoWTBase := canonicalizePath(filepath.Join(canonRepo, ".zenit-worktrees"))
+		repoWTBase := CanonicalizePath(filepath.Join(canonRepo, ".zenit-worktrees"))
 		if isStrictSubpath(repoWTBase, canonWT) {
 			return true
 		}
@@ -290,7 +298,7 @@ func isManagedWorktreeFallbackTarget(canonRepo, canonWT string) bool {
 
 	// 3. Strictly inside ~/.zenit-ops/worktrees (handles post-restart cleanup of managed worktrees)
 	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		defaultBase := canonicalizePath(filepath.Join(home, ".zenit-ops", "worktrees"))
+		defaultBase := CanonicalizePath(filepath.Join(home, ".zenit-ops", "worktrees"))
 		if isStrictSubpath(defaultBase, canonWT) {
 			return true
 		}

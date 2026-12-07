@@ -1235,3 +1235,37 @@ func TestSendMessage_AntigravityRealStreamJSONParserIntegration(t *testing.T) {
 		t.Fatalf("expected 450 total tokens from aggregate result usage, got %d", sess.TotalTokens)
 	}
 }
+
+func TestSendMessage_CapsStoredTranscript(t *testing.T) {
+	reg := providers.NewRegistry(config.CustomProviderConfig{})
+	reg.Register(&fakeProvider{id: "claude-code", name: "Claude Code", binary: "claude",
+		runFn: func(_ context.Context, _ providers.RunRequest, onLine func(providers.ParsedLine)) error {
+			onLine(providers.ParsedLine{EventType: bus.EventStdout, Message: "ok"})
+			return nil
+		}})
+	mgr := NewManager(t.TempDir(), reg, nil, nil, nil)
+	ws := config.Workspace{ID: "ws-cap", Name: "Cap", Path: t.TempDir(), DefaultProvider: "claude-code"}
+	mgr.EnsureWorkspaceChats(ws)
+
+	mgr.mu.Lock()
+	sess := mgr.sessions[ws.ID][defaultSingleLayerID]
+	for i := 0; i < maxStoredMessages; i++ {
+		sess.Messages = append(sess.Messages, Message{ID: fmt.Sprintf("old-%d", i), Role: "user", Content: "old"})
+	}
+	mgr.mu.Unlock()
+
+	if _, _, err := mgr.SendMessage(ws, SendRequest{Message: "new"}); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	sessions := waitForAllIdle(t, mgr, ws, 5*time.Second)
+	msgs := sessions[0].Messages
+	if len(msgs) != maxStoredMessages {
+		t.Fatalf("stored %d messages, want %d", len(msgs), maxStoredMessages)
+	}
+	if last := msgs[len(msgs)-1]; last.Role != "assistant" || last.Content != "ok" {
+		t.Fatalf("newest assistant reply lost: %+v", last)
+	}
+	if msgs[0].ID != "old-2" {
+		t.Fatalf("expected the two oldest messages to be dropped, first is %s", msgs[0].ID)
+	}
+}

@@ -2,10 +2,13 @@ package pipeline
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -91,7 +94,7 @@ func BuildGraphPrePlan(ws config.Workspace, ticket string) *OrchestratorPlan {
 
 	hasConcrete := false
 	for _, l := range ws.Layers {
-		if !isOrchestratorRole(l.Role) {
+		if !config.IsOrchestratorRole(l.Role) {
 			hasConcrete = true
 			break
 		}
@@ -129,7 +132,7 @@ func BuildGraphPrePlan(ws config.Workspace, ticket string) *OrchestratorPlan {
 
 			res := prePlanResult{layerID: l.ID, task: task}
 			// Do not build a single-repo codegraph on the Hub/Orchestrator parent directory when concrete repos exist.
-			if !(hasConcrete && isOrchestratorRole(l.Role)) && layerDir != "" && !config.IsProtectedPath(layerDir) {
+			if !(hasConcrete && config.IsOrchestratorRole(l.Role)) && layerDir != "" && !config.IsProtectedPath(layerDir) {
 				if info, err := os.Stat(layerDir); err == nil && info.IsDir() {
 					if g, err := loadGraphCached(layerDir); err == nil && g != nil && len(g.Nodes) > 0 {
 						gp := codegraph.PlanTaskFromGraph(g, nil, layerDir, ticket, nil, 8)
@@ -214,7 +217,9 @@ func (e *Engine) runOrchestratorPlan(rt *runRuntime) *OrchestratorPlan {
 		return prePlan
 	}
 
-	if allowed, _ := e.guardian.AllowRun(providerID); !allowed {
+	allowed, _, releaseBudget := e.guardian.AllowRun(providerID)
+	defer releaseBudget()
+	if !allowed {
 		e.writeBlackboardArtifact(runID, "plan.json", prePlan)
 		return prePlan
 	}
@@ -658,11 +663,14 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 					fmt.Fprintf(&layerDiffBlocks, "- Geänderte Dateien (%d): %s\n", len(rd.ChangedFiles), strings.Join(fileList, ", "))
 				}
 				if strings.TrimSpace(rd.DiffStat) != "" {
-					fmt.Fprintf(&layerDiffBlocks, "- Diff-Stat:\n```\n%s\n```\n", truncateText(rd.DiffStat, 1200))
+					stat := truncateText(rd.DiffStat, 1200)
+					fence := reviewer.CodeFence(stat)
+					fmt.Fprintf(&layerDiffBlocks, "- Diff-Stat:\n%s\n%s\n%s\n", fence, stat, fence)
 				}
 				if strings.TrimSpace(rd.Diff) != "" {
 					excerpt := truncateText(rd.Diff, perLayerLimit)
-					fmt.Fprintf(&layerDiffBlocks, "- Git-Diff (baseBranch...HEAD + Working Tree):\n```diff\n%s\n```\n", excerpt)
+					fence := reviewer.CodeFence(excerpt)
+					fmt.Fprintf(&layerDiffBlocks, "- Git-Diff (baseBranch...HEAD + Working Tree):\n%sdiff\n%s\n%s\n", fence, excerpt, fence)
 				}
 			}
 			layerDiffBlocks.WriteByte('\n')
@@ -675,9 +683,46 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 		report.Verdict = "WARN"
 	}
 
+	diffHash := ""
+	h := sha256.New()
+	diffBytes := 0
+	for _, dt := range diffTargets {
+		h.Write([]byte(dt.diff.Diff))
+		h.Write([]byte(dt.diff.DiffStat))
+		diffBytes += len(dt.diff.Diff) + len(dt.diff.DiffStat)
+		// The diff lists untracked files by name only, so their size and mtime stand in for content.
+		for _, f := range dt.diff.ChangedFiles {
+			if f.Status != "??" && f.Status != "?" {
+				continue
+			}
+			if fi, err := os.Stat(filepath.Join(dt.targetDir, f.Path)); err == nil {
+				fmt.Fprintf(h, "%s|%d|%d\n", f.Path, fi.Size(), fi.ModTime().UnixNano())
+			}
+		}
+	}
+	if diffBytes > 0 { // no visible diff (e.g. no git repo) proves nothing about an unchanged tree
+		diffHash = hex.EncodeToString(h.Sum(nil))
+	}
+	e.mu.Lock()
+	prevDiffHash := rt.lastVerifiedDiffHash
+	rt.lastVerifiedDiffHash = diffHash
+	e.mu.Unlock()
+	prev := snap.Synthesis
+	// A fix loop that changed nothing cannot change the verdict: reuse it instead of paying for another verifier run.
+	reuseVerdict := snap.EnableVerifier && snap.VerifierFixCount > 0 && prev != nil && prev.VerifierVerdict == "CHANGES_REQUESTED" &&
+		diffHash != "" && diffHash == prevDiffHash
+	if reuseVerdict {
+		report.VerifierAgent = prev.VerifierAgent
+		report.VerifierVerdict = prev.VerifierVerdict
+		report.Verdict = "CHANGES_REQUESTED"
+		report.VerifierOutput = prev.VerifierOutput
+		report.AffectedLayers = append([]string(nil), prev.AffectedLayers...)
+	}
+
 	// Optional Read-Only Verifier Subagent pass
+	verifierNote := "Verifier wurde nicht ausgeführt (Provider nicht verfügbar, gesperrt oder Budget erschöpft)"
 	withinBudget := snap.MaxCostUSD <= 0 || currentCost < snap.MaxCostUSD
-	if snap.EnableVerifier && runCtx.Err() == nil && len(report.CompletedLayers) > 0 && withinBudget {
+	if snap.EnableVerifier && !reuseVerdict && runCtx.Err() == nil && len(report.CompletedLayers) > 0 && withinBudget {
 		verifierDir := ws.Path
 		if len(report.CompletedLayers) == 1 {
 			if single := snap.Layers[report.CompletedLayers[0]]; single != nil {
@@ -708,7 +753,9 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 			}
 		}
 		if prov, ok := e.registry.Get(providerID); ok {
-			if allowed, _ := e.guardian.AllowRun(providerID); allowed {
+			allowed, _, releaseBudget := e.guardian.AllowRun(providerID)
+			defer releaseBudget()
+			if allowed {
 				var vSpec *config.SubagentSpec
 				if sp, found := config.LoadSubagent(verifierDir, verifierRef); found {
 					vSpec = &sp
@@ -740,6 +787,9 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 					vPrompt.WriteString("## Worktrees, Branches & tatsächliche Git-Diffs\n")
 					vPrompt.WriteString(layerDiffBlocks.String())
 				}
+				if prev != nil && snap.VerifierFixCount > 0 && strings.TrimSpace(prev.VerifierOutput) != "" {
+					fmt.Fprintf(&vPrompt, "\n## Befunde der vorherigen Prüfung\n%s\n\nPrüfe zuerst, ob diese Befunde behoben sind.\n", tailText(prev.VerifierOutput, 1500))
+				}
 				vPrompt.WriteString("\nPrüfe die Änderungen strikt im Read-Only-Modus und beginne dein Urteil mit `VERDICT: PASS` oder `VERDICT: CHANGES_REQUESTED`.\n")
 				if len(diffTargets) > 1 {
 					vPrompt.WriteString("Wenn `VERDICT: CHANGES_REQUESTED` zutrifft, gib direkt darunter `AFFECTED_LAYERS: <kommagetrennte Layer-IDs>` an, damit nur die tatsächlich betroffenen Repos nachgebessert werden.\n")
@@ -755,7 +805,22 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 					JobID:       snap.ID,
 				}
 				recorded := false
-				_ = prov.Run(vWatchdog.Context(), providers.RunRequest{
+				vCtx, vCancel := context.WithCancel(vWatchdog.Context())
+				costCapHit := false
+				checkCostCap := func(total float64) {
+					if costCapHit {
+						return
+					}
+					if snap.MaxCostUSD > 0 && total >= snap.MaxCostUSD {
+						costCapHit = true
+					} else if ok, _ := e.guardian.CheckMidRunBudget(providerID); !ok {
+						costCapHit = true
+					}
+					if costCapHit {
+						vCancel()
+					}
+				}
+				runErr := prov.Run(vCtx, providers.RunRequest{
 					WorkspaceID:   ws.ID,
 					WorkspacePath: verifierDir,
 					Prompt:        vPrompt.String(),
@@ -771,7 +836,7 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 					if line.Usage != nil {
 						rec := e.tracker.RecordFromHintWithMeta(ws.ID, providerID, line.Usage, vMeta)
 						if rec.TotalTokens > 0 || rec.CostUSD > 0 {
-							e.addRunCost(rt, rec.CostUSD)
+							checkCostCap(e.addRunCost(rt, rec.CostUSD))
 							recorded = true
 						}
 					} else if !isDeferredStepLine(line) {
@@ -779,12 +844,13 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 							telemetry.ApplyMeta(parsedRec, vMeta)
 							rec := e.tracker.Record(*parsedRec)
 							if rec.TotalTokens > 0 || rec.CostUSD > 0 {
-								e.addRunCost(rt, rec.CostUSD)
+								checkCostCap(e.addRunCost(rt, rec.CostUSD))
 								recorded = true
 							}
 						}
 					}
 				})
+				vCancel()
 				vWatchdog.Stop()
 				if !recorded && vOut.Len() > 0 {
 					rec := e.tracker.Record(telemetry.EstimateFallbackWithMeta(ws.ID, providerID, vPrompt.String(), vOut.String(), vMeta))
@@ -792,18 +858,35 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 				}
 
 				outStr := strings.TrimSpace(vOut.String())
-				report.VerifierOutput = truncateText(outStr, 3000)
+				report.VerifierOutput = tailText(outStr, 3000)
 				verdict := parseVerifierVerdict(outStr)
+				if costCapHit {
+					verdict = "" // an interrupted review is no verdict
+				}
 				switch verdict {
 				case "CHANGES_REQUESTED":
 					report.VerifierVerdict = "CHANGES_REQUESTED"
 					report.Verdict = "CHANGES_REQUESTED"
 					report.AffectedLayers = parseVerifierAffectedLayers(outStr, snap.Layers)
 				case "PASS":
-					report.VerifierVerdict = "PASS"
+					if runErr == nil {
+						report.VerifierVerdict = "PASS"
+					}
+				}
+				if costCapHit {
+					verifierNote = "Kostenlimit während Verifier erreicht"
+				} else if runErr != nil {
+					verifierNote = fmt.Sprintf("Verifier-Lauf fehlgeschlagen: %v", runErr)
+				} else {
+					verifierNote = "Verifier lieferte kein gültiges VERDICT"
 				}
 			}
 		}
+	}
+
+	unverified := snap.EnableVerifier && len(report.CompletedLayers) > 0 && report.VerifierVerdict == ""
+	if unverified {
+		report.VerifierVerdict = VerifierVerdictUnverified
 	}
 
 	report.Summary = fmt.Sprintf(
@@ -817,6 +900,12 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 		report.WarningFindings,
 		report.Verdict,
 	)
+	if unverified {
+		report.Summary += fmt.Sprintf(" Verifier: UNVERIFIED — %s; Auto-Merge, Auto-PR und Auto-Deploy gesperrt.", verifierNote)
+	}
+	if reuseVerdict {
+		report.Summary += " Verifier: Fix-Loop ohne Diff-Änderung — vorheriges Urteil übernommen."
+	}
 
 	e.writeBlackboardArtifact(snap.ID, "synthesis.json", report)
 	return report
@@ -837,7 +926,7 @@ func computeReachableExpectedParents(layerConfigs map[string]config.LayerConfig,
 		if _, ok := layerConfigs[child]; !ok {
 			return
 		}
-		if !containsStr(reverseDeps[parent], child) {
+		if !slices.Contains(reverseDeps[parent], child) {
 			reverseDeps[parent] = append(reverseDeps[parent], child)
 		}
 	}
@@ -947,7 +1036,7 @@ func (e *Engine) writeBlackboardArtifact(runID, relName string, payload any) {
 func resolveCommonParentDir(ws config.Workspace) string {
 	var dirs []string
 	for _, l := range ws.Layers {
-		if isOrchestratorRole(l.Role) {
+		if config.IsOrchestratorRole(l.Role) {
 			continue
 		}
 		d := resolveLayerDir(ws.Path, l.Path)
@@ -986,7 +1075,7 @@ func resolveCommonParentDir(ws config.Workspace) string {
 // common parent directory of sibling repositories for an orchestrator hub whose path is unset/relative ".".
 func resolveLayerExecDir(ws config.Workspace, l config.LayerConfig) string {
 	trimmed := strings.TrimSpace(l.Path)
-	if isOrchestratorRole(l.Role) && (trimmed == "" || trimmed == ".") {
+	if config.IsOrchestratorRole(l.Role) && (trimmed == "" || trimmed == ".") {
 		if common := resolveCommonParentDir(ws); common != "" {
 			return common
 		}
@@ -997,7 +1086,7 @@ func resolveLayerExecDir(ws config.Workspace, l config.LayerConfig) string {
 // findOrchestratorHubLayer returns the first configured orchestrator/hub layer in ws, if any.
 func findOrchestratorHubLayer(ws config.Workspace) (config.LayerConfig, bool) {
 	for _, l := range ws.Layers {
-		if isOrchestratorRole(l.Role) {
+		if config.IsOrchestratorRole(l.Role) {
 			return l, true
 		}
 	}
@@ -1007,7 +1096,7 @@ func findOrchestratorHubLayer(ws config.Workspace) (config.LayerConfig, bool) {
 // buildSpokeIsolationNotice generates an explicit Hub-and-Spoke isolation instruction for spoke layers
 // whenever an orchestrator hub layer is configured in the workspace.
 func buildSpokeIsolationNotice(ws config.Workspace, layerCfg config.LayerConfig) string {
-	if isOrchestratorRole(layerCfg.Role) {
+	if config.IsOrchestratorRole(layerCfg.Role) {
 		return ""
 	}
 	hub, hasHub := findOrchestratorHubLayer(ws)
@@ -1020,7 +1109,7 @@ func buildSpokeIsolationNotice(ws config.Workspace, layerCfg config.LayerConfig)
 	sb.WriteString("- Du darfst ausschließlich in deinem eigenen Repository/Worktree arbeiten und NIEMALS direkt auf fremde Repos zugreifen oder diese ändern.\n")
 	if len(layerCfg.CanRequest) > 0 {
 		fmt.Fprintf(&sb, "- Erlaubte direkte Ziel-Ebenen für `STATUS: NEEDS_UPSTREAM` (canRequest): `%s`.\n", strings.Join(layerCfg.CanRequest, "`, `"))
-		if containsStr(layerCfg.CanRequest, hub.ID) {
+		if slices.Contains(layerCfg.CanRequest, hub.ID) {
 			if len(layerCfg.CanRequest) > 1 {
 				var directRepos []string
 				for _, target := range layerCfg.CanRequest {
@@ -1055,7 +1144,7 @@ func buildSteuererHubPromptContext(ws config.Workspace, hubCfg config.LayerConfi
 		if l.ID == hubCfg.ID {
 			continue
 		}
-		if containsStr(hubCfg.Triggers, l.ID) || containsStr(hubCfg.CanRequest, l.ID) {
+		if slices.Contains(hubCfg.Triggers, l.ID) || slices.Contains(hubCfg.CanRequest, l.ID) {
 			dispatchableIDs = append(dispatchableIDs, l.ID)
 		}
 		resolved := resolveLayerExecDir(ws, l)
@@ -1194,8 +1283,11 @@ func buildSteuererHubPromptContext(ws config.Workspace, hubCfg config.LayerConfi
 	return strings.TrimSpace(instr.String())
 }
 
+// VerifierVerdictUnverified marks an enabled verifier that errored or gave no verdict; it blocks auto actions.
+const VerifierVerdictUnverified = "UNVERIFIED"
+
 // parseVerifierVerdict extracts PASS or CHANGES_REQUESTED while avoiding false positives
-// on negated prose like "No CHANGES_REQUESTED".
+// on negated prose like "No CHANGES_REQUESTED"; it returns "" when no verdict is present.
 func parseVerifierVerdict(out string) string {
 	trimmed := strings.TrimSpace(out)
 	if trimmed == "" {
@@ -1229,7 +1321,7 @@ func parseVerifierVerdict(out string) string {
 	if strings.Contains(upper, "CHANGES_REQUESTED") && !strings.Contains(upper, "NO CHANGES_REQUESTED") && !strings.Contains(upper, "KEINE CHANGES_REQUESTED") {
 		return "CHANGES_REQUESTED"
 	}
-	return "PASS"
+	return ""
 }
 
 // parseVerifierAffectedLayers extracts valid layer IDs listed after AFFECTED_LAYERS: in verifier output.
@@ -1277,4 +1369,3 @@ func parseVerifierAffectedLayers(out string, layers map[string]*LayerExecution) 
 	}
 	return matched
 }
-

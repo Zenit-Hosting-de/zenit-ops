@@ -558,8 +558,8 @@ func TestAutoMergeToDevelop_RecordsHistoryOnDirtyRepoError(t *testing.T) {
 	gitOutputInDir(t, wtDir, "add", "feature.go")
 	gitOutputInDir(t, wtDir, "commit", "-m", "feat(frontend): add feature")
 
-	// Dirty the main repository on develop so worktree.MergeIntoMain fails cleanly.
-	if err := os.WriteFile(filepath.Join(repoDir, "dirty_untracked.txt"), []byte("dirty\n"), 0o644); err != nil {
+	// Dirty a tracked file of the main repository on develop so worktree.MergeIntoMain fails cleanly.
+	if err := os.WriteFile(filepath.Join(repoDir, "app.go"), []byte("package app\n// dirty\n"), 0o644); err != nil {
 		t.Fatalf("write dirty file: %v", err)
 	}
 
@@ -624,6 +624,68 @@ func TestAutoMergeToDevelop_RecordsHistoryOnDirtyRepoError(t *testing.T) {
 	}
 }
 
+// Zenit writes .zenit-graph/ into the user's checkout; that untracked cache must not block auto-merge.
+func TestAutoMergeToDevelop_IgnoresUntrackedFilesInMainCheckout(t *testing.T) {
+	repoDir := t.TempDir()
+	initPipelineGitRepo(t, repoDir)
+	gitOutputInDir(t, repoDir, "branch", "-M", "main")
+	gitOutputInDir(t, repoDir, "branch", "develop")
+
+	wtDir := filepath.Join(t.TempDir(), "wt-untracked-main")
+	branchName := "feat/agent-untracked-main-backend"
+	gitOutputInDir(t, repoDir, "worktree", "add", "-b", branchName, wtDir, "develop")
+	if err := os.WriteFile(filepath.Join(wtDir, "feature.go"), []byte("package app\n"), 0o644); err != nil {
+		t.Fatalf("write feature.go: %v", err)
+	}
+	gitOutputInDir(t, wtDir, "add", "feature.go")
+	gitOutputInDir(t, wtDir, "commit", "-m", "feat(backend): add feature")
+
+	if err := os.MkdirAll(filepath.Join(repoDir, ".zenit-graph"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, ".zenit-graph", "graph.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	eng, ws := newTestEngine(t, []config.LayerConfig{
+		{ID: "backend", Name: "Backend", Role: "backend", Path: repoDir, Provider: "scripted"},
+	}, &scriptedProvider{})
+	now := time.Now().UTC()
+	runID := "pipe-untracked-main"
+	eng.mu.Lock()
+	eng.runs[runID] = &runRuntime{
+		run: &PipelineRun{
+			ID: runID, WorkspaceID: ws.ID, Ticket: "Untracked cache", StartLayer: "backend",
+			Status: RunDone, UseWorktrees: true, AutoMergeToDevelop: true, AutoCreatePRs: true,
+			CreatedAt: now.Add(-time.Minute), UpdatedAt: now, FinishedAt: now,
+			LayerOrder: []string{"backend"},
+			Layers: map[string]*LayerExecution{
+				"backend": {
+					LayerID: "backend", LayerName: "Backend", Role: "backend",
+					RepoPath: repoDir, WorkDir: wtDir, WorktreeRoot: wtDir, UsingWorktree: true,
+					BaseBranch: "develop", Branch: branchName, Status: StateDone,
+				},
+			},
+		},
+		workspace: ws,
+	}
+	eng.mu.Unlock()
+
+	results, err := eng.AutoMergeRunToDevelop(context.Background(), ws.ID, runID)
+	if err != nil {
+		t.Fatalf("AutoMergeRunToDevelop: %v", err)
+	}
+	if len(results) != 1 || !results[0].Merged {
+		t.Fatalf("expected merge despite untracked .zenit-graph/, got: %+v", results)
+	}
+	if files := gitOutputInDir(t, repoDir, "ls-tree", "--name-only", "refs/heads/develop"); !strings.Contains(files, "feature.go") {
+		t.Fatalf("expected feature.go on develop, got:\n%s", files)
+	}
+	if head := gitOutputInDir(t, repoDir, "rev-parse", "--abbrev-ref", "HEAD"); head != "main" {
+		t.Fatalf("expected user checkout back on main, got %q", head)
+	}
+}
+
 func TestComputeRunDurationSec_ResumedRunUsesActiveLayerRuntime(t *testing.T) {
 	now := time.Date(2026, 12, 4, 10, 53, 56, 0, time.UTC)
 
@@ -666,8 +728,8 @@ func TestComputeRunDurationSec_ResumedRunUsesActiveLayerRuntime(t *testing.T) {
 
 	t.Run("zero layer runtime falls back to wall-clock", func(t *testing.T) {
 		run := &PipelineRun{
-			Status:     RunRunning,
-			CreatedAt:  now.Add(-15 * time.Second),
+			Status:    RunRunning,
+			CreatedAt: now.Add(-15 * time.Second),
 			Layers: map[string]*LayerExecution{
 				"backend": {LayerID: "backend", Status: StateQueued, RuntimeSec: 0},
 			},

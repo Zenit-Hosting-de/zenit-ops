@@ -313,7 +313,7 @@ func (m *Manager) Rollback(ctx context.Context, ws config.Workspace, opts Rollba
 
 // StartAutoLoop starts an autonomous implement -> verify -> fix (and optional promote) loop asynchronously.
 func (m *Manager) StartAutoLoop(ws config.Workspace, opts AutoLoopOptions) (Run, error) {
-	providerID, prov, maxIter, err := m.prepareAutoLoop(ws, opts)
+	providerID, prov, maxIter, releaseBudget, err := m.prepareAutoLoop(ws, opts)
 	if err != nil {
 		return Run{}, err
 	}
@@ -329,6 +329,7 @@ func (m *Manager) StartAutoLoop(ws config.Workspace, opts AutoLoopOptions) (Run,
 	})
 	if err != nil {
 		cancel()
+		releaseBudget()
 		return Run{}, err
 	}
 
@@ -336,6 +337,7 @@ func (m *Manager) StartAutoLoop(ws config.Workspace, opts AutoLoopOptions) (Run,
 	go func() {
 		defer m.wg.Done()
 		defer cancel()
+		defer releaseBudget()
 		status, summary, errMsg := m.runAutoLoop(runCtx, ws, run, providerID, prov, maxIter, opts)
 		m.finalizeRun(run, status, summary, errMsg)
 	}()
@@ -347,10 +349,11 @@ func (m *Manager) RunAutoLoopSync(ctx context.Context, ws config.Workspace, opts
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	providerID, prov, maxIter, err := m.prepareAutoLoop(ws, opts)
+	providerID, prov, maxIter, releaseBudget, err := m.prepareAutoLoop(ws, opts)
 	if err != nil {
 		return Run{}, err
 	}
+	defer releaseBudget()
 	wsID := normalizeWorkspaceID(ws.ID)
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -627,42 +630,11 @@ func (m *Manager) persistWorkspaceLocked(wsID string) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic0600(dir, ".selfdev-*.tmp", m.runsFilePath(wsID), payload)
+	return config.WriteFileAtomic(m.runsFilePath(wsID), payload, 0o600)
 }
 
 func (m *Manager) runsFilePath(wsID string) string {
 	return filepath.Join(m.dataDir, "selfdev", sanitizeFileID(wsID)+".json")
-}
-
-func writeFileAtomic0600(dir, pattern, target string, payload []byte) error {
-	tmpFile, err := os.CreateTemp(dir, pattern)
-	if err != nil {
-		return err
-	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := tmpFile.Write(payload); err != nil {
-		_ = tmpFile.Close()
-		return err
-	}
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
 }
 
 func normalizeWorkspaceID(wsID string) string {

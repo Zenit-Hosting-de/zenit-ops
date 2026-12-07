@@ -219,10 +219,10 @@ func TestDXStoreFavoritesAndRecentsRingBuffer(t *testing.T) {
 	}
 
 	fav2, err := store.AddFavorite(UserFavorite{
-		Kind:   FavoriteKindAgent,
-		RefID:  "verifier",
-		Label:  "Verifier Persona",
-		Route:  "/agents/verifier",
+		Kind:  FavoriteKindAgent,
+		RefID: "verifier",
+		Label: "Verifier Persona",
+		Route: "/agents/verifier",
 	})
 	if err != nil {
 		t.Fatalf("AddFavorite 2: %v", err)

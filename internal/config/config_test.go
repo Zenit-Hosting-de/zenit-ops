@@ -64,6 +64,23 @@ func TestSetupHarnessCreatesAgentDirAndPreservesClaudeFiles(t *testing.T) {
 		}
 	}
 
+	// Code-graph cache must not be committed by `git add -A`; an existing .gitignore gets it appended once.
+	gi := filepath.Join(wsDir, ".gitignore")
+	if raw, _ := os.ReadFile(gi); !strings.Contains(string(raw), "\n.zenit-graph/\n") {
+		t.Fatalf(".gitignore must ignore .zenit-graph/, got:\n%s", raw)
+	}
+	if err := os.WriteFile(gi, []byte("node_modules/\nstate/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := SetupHarness(wsDir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if raw, _ := os.ReadFile(gi); strings.Count(string(raw), ".zenit-graph/") != 1 || !strings.HasPrefix(string(raw), "node_modules/\nstate/\n") {
+		t.Fatalf("expected .zenit-graph/ appended exactly once, got:\n%s", raw)
+	}
+
 	// Verify .agentignore excludes security-sensitive defaults
 	rawIgn, err := os.ReadFile(filepath.Join(wsDir, ".agentignore"))
 	if err != nil {
@@ -120,6 +137,25 @@ func TestIsProtectedPath(t *testing.T) {
 		"ssh_key_passphrases.enc",
 		"keys/.vault.key",
 		"/tmp/data/forges.json",
+		"/home/user/.aws/credentials",
+		".kube/config",
+		"/home/user/.gnupg/pubring.kbx",
+		"/home/user/.config/gh/hosts.yml",
+		".config/gcloud/credentials.db",
+		"/home/user/.netrc",
+		".git-credentials",
+		"~/.aws/config",
+		"/root/.kube/config",
+		"/Users/me/.aws/credentials",
+		"C:/Users/me/.kube/config",
+		"//?/C:/Users/me/.aws/credentials",
+		"infra/deploy/.git-credentials",
+		"/srv/app/.netrc",
+		"/home/user/.npmrc",
+		".pypirc",
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		mustProtect = append(mustProtect, filepath.Join(home, ".kube", "config"))
 	}
 	for _, p := range mustProtect {
 		if !IsProtectedPath(p) {
@@ -140,6 +176,12 @@ func TestIsProtectedPath(t *testing.T) {
 		".github/workflows/ci.yml",
 		"tsconfig.json",
 		"package.json",
+		// Same names inside a project are project files (IaC repos ship .kube/ and .aws/ config).
+		"infra/.kube/values.yaml",
+		"/home/user/code/infra/.aws/config",
+		"/srv/repos/helm/.kube/kind.yaml",
+		"tools/.config/gh/extensions.yml",
+		"web/.npmrc",
 	}
 	for _, p := range mustAllow {
 		if IsProtectedPath(p) {
@@ -153,6 +195,20 @@ func TestIsProtectedPath(t *testing.T) {
 	}
 	if !IsProtectedPath("config/prod.toml", "prod.toml") {
 		t.Error("expected extra file pattern to protect config/prod.toml")
+	}
+}
+
+func TestIsProtectedPathSymlinkedHome(t *testing.T) {
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip(err)
+	}
+	t.Setenv("HOME", link)
+	t.Setenv("USERPROFILE", link)
+	resolved, _ := filepath.EvalSymlinks(real)
+	if !IsProtectedPath(filepath.Join(resolved, ".aws", "credentials")) {
+		t.Fatal("expected .aws under the resolved home directory to be protected")
 	}
 }
 

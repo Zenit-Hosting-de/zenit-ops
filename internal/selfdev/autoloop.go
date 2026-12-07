@@ -25,15 +25,17 @@ const (
 	deltaThrottleInterval  = 120 * time.Millisecond
 )
 
-func (m *Manager) prepareAutoLoop(ws config.Workspace, opts AutoLoopOptions) (string, providers.AgentProvider, int, error) {
+// prepareAutoLoop resolves the provider and admits the loop against the budget; the returned
+// release ends that budget reservation and must be called once the loop has finished.
+func (m *Manager) prepareAutoLoop(ws config.Workspace, opts AutoLoopOptions) (string, providers.AgentProvider, int, func(), error) {
 	if strings.TrimSpace(opts.Task) == "" {
-		return "", nil, 0, errors.New("task is required for auto-loop")
+		return "", nil, 0, nil, errors.New("task is required for auto-loop")
 	}
 	if !IsZenitOpsRepo(ws.Path) {
-		return "", nil, 0, ErrNotZenitOpsRepo
+		return "", nil, 0, nil, ErrNotZenitOpsRepo
 	}
 	if m == nil || m.registry == nil {
-		return "", nil, 0, errors.New("provider registry is not configured")
+		return "", nil, 0, nil, errors.New("provider registry is not configured")
 	}
 
 	providerID := strings.TrimSpace(opts.Provider)
@@ -46,17 +48,16 @@ func (m *Manager) prepareAutoLoop(ws config.Workspace, opts AutoLoopOptions) (st
 
 	prov, ok := m.registry.Get(providerID)
 	if !ok || prov == nil {
-		return "", nil, 0, fmt.Errorf("provider %q not found in registry", providerID)
+		return "", nil, 0, nil, fmt.Errorf("provider %q not found in registry", providerID)
 	}
 
-	if m.guardian != nil {
-		if allowed, st := m.guardian.AllowRun(providerID); !allowed {
-			reason := strings.TrimSpace(st.Reason)
-			if reason == "" {
-				reason = fmt.Sprintf("Budget-Limit für Provider %s erreicht", providerID)
-			}
-			return "", nil, 0, errors.New(reason)
+	allowed, st, release := m.guardian.AllowRun(providerID)
+	if !allowed {
+		reason := strings.TrimSpace(st.Reason)
+		if reason == "" {
+			reason = fmt.Sprintf("Budget-Limit für Provider %s erreicht", providerID)
 		}
+		return "", nil, 0, nil, errors.New(reason)
 	}
 
 	maxIter := opts.MaxIterations
@@ -70,7 +71,7 @@ func (m *Manager) prepareAutoLoop(ws config.Workspace, opts AutoLoopOptions) (st
 		maxIter = maxAutoLoopMaxIter
 	}
 
-	return providerID, prov, maxIter, nil
+	return providerID, prov, maxIter, release, nil
 }
 
 func (m *Manager) runAutoLoop(

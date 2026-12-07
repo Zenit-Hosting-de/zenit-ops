@@ -219,11 +219,15 @@ func SyncPolicyRuleFile(workspacePath string, p PolicyConfig) error {
 		// Only auto-sync if harness rules directory exists
 		return nil
 	}
+	target := filepath.Join(rulesDir, "10-zenit-ops-policies.md")
+	if err := ConfineToWorkspace(workspacePath, target); err != nil {
+		return err
+	}
 	var sb strings.Builder
 	sb.WriteString("# Regel 10 — Zenit Ops Konfigurierte Policies\n\n")
 	sb.WriteString("_Automatisch verwaltet über Zenit Ops → Regeln & Policies._\n\n")
 	sb.WriteString(RenderPolicyPromptBlock(p))
-	return os.WriteFile(filepath.Join(rulesDir, "10-zenit-ops-policies.md"), []byte(sb.String()), 0o644)
+	return WriteFileAtomic(resolveConfinedLink(target), []byte(sb.String()), 0o644)
 }
 
 // ListRuleFiles returns all markdown rule files in .agent/rules/.
@@ -245,7 +249,7 @@ func ListRuleFiles(workspacePath string) ([]RuleFile, error) {
 		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
 			continue
 		}
-		if IsProtectedPath(e.Name()) {
+		if IsProtectedPath(e.Name()) || ConfineToWorkspace(workspacePath, filepath.Join(dir, e.Name())) != nil {
 			continue
 		}
 		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
@@ -280,10 +284,23 @@ func SaveRuleFile(workspacePath, fileName, content string) error {
 	}
 	ensureLegacyAgentsDirMigrated(workspacePath)
 	dir := filepath.Join(workspacePath, AgentDirName, "rules")
+	target := filepath.Join(dir, base)
+	if err := ConfineToWorkspace(workspacePath, target); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, base), []byte(content), 0o644)
+	return WriteFileAtomic(resolveConfinedLink(target), []byte(content), 0o644)
+}
+
+// resolveConfinedLink returns the symlink target of an already confined path, so an atomic
+// rename updates the linked file instead of replacing an in-workspace symlink.
+func resolveConfinedLink(p string) string {
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		return real
+	}
+	return p
 }
 
 // DeleteRuleFile removes a custom rule file from .agent/rules/, protecting core rule 00.
@@ -294,6 +311,9 @@ func DeleteRuleFile(workspacePath, fileName string) error {
 	}
 	ensureLegacyAgentsDirMigrated(workspacePath)
 	full := filepath.Join(workspacePath, AgentDirName, "rules", base)
+	if err := ConfineToWorkspace(workspacePath, filepath.Dir(full)); err != nil {
+		return err
+	}
 	err := os.Remove(full)
 	if errors.Is(err, os.ErrNotExist) {
 		return errors.New("Regeldatei nicht gefunden")

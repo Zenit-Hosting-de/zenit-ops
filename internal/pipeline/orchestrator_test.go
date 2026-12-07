@@ -277,12 +277,14 @@ func TestRetryWithNote_ResumesPersistedFailedRunWithPriorAnswers(t *testing.T) {
 	eng.runs[failedRun.ID] = eng.buildRestoredRuntime(failedRun)
 	eng.SaveWorkspaceRunsLocked(ws.ID)
 	eng.mu.Unlock()
+	eng.FlushPersistence()
 
 	// Create a brand new Engine instance (simulating restart after zenit-ops --update) and load persisted runs.
 	reg2 := providers.NewRegistry(config.CustomProviderConfig{})
 	reg2.Register(prov)
 	b2 := bus.New(eng.store.DataDir())
 	eng2 := NewEngine(b2, reg2, eng.store, eng.tracker, eng.guardian)
+	t.Cleanup(eng2.FlushPersistence)
 	if err := eng2.LoadPersistedRuns(); err != nil {
 		t.Fatalf("LoadPersistedRuns: %v", err)
 	}
@@ -408,4 +410,55 @@ func TestRunLayerDiffGate_UntrackedSecretsAndLocaleHelpers(t *testing.T) {
 	}
 }
 
+func TestVerifierFixLoopSkipsUnchangedDiffAndPassesFindings(t *testing.T) {
+	for _, changeOnFix := range []bool{false, true} {
+		repoDir := t.TempDir()
+		initPipelineGitRepo(t, repoDir)
+		var mu sync.Mutex
+		var verifierPrompts []string
+		up := &usageProvider{handler: func(ctx context.Context, layerID string, callNum int, req providers.RunRequest, onLine func(providers.ParsedLine)) error {
+			if req.Mode == "verifier" {
+				mu.Lock()
+				verifierPrompts = append(verifierPrompts, req.Prompt)
+				mu.Unlock()
+				onLine(providers.ParsedLine{EventType: bus.EventChat, Message: "VERDICT: CHANGES_REQUESTED\nFinding-XYZ: nil check fehlt"})
+				return nil
+			}
+			if callNum == 1 || changeOnFix {
+				body := "package app\nfunc Hello() string { return \"pass " + strings.Repeat("x", callNum) + "\" }\n"
+				if err := os.WriteFile(filepath.Join(req.WorkspacePath, "app.go"), []byte(body), 0o644); err != nil {
+					return err
+				}
+			}
+			onLine(providers.ParsedLine{EventType: bus.EventChat, Message: "STATUS: DONE\nSUMMARY: fix"})
+			return nil
+		}}
+		eng, ws := newTestEngine(t, []config.LayerConfig{
+			{ID: "backend", Name: "Backend", Role: "backend", Path: repoDir, Provider: "scripted"},
+		}, &scriptedProvider{})
+		eng.registry.Register(up)
+		ws.Path = repoDir
 
+		run, err := eng.StartRun(ws, StartRequest{StartLayer: "backend", Ticket: "x", AutoRetry: true, EnableVerifier: true, MaxVerifierFixLoops: 1})
+		if err != nil {
+			t.Fatalf("StartRun: %v", err)
+		}
+		final := waitForStatus(t, eng, run.ID, RunBlocked)
+		if final.VerifierFixCount != 1 || final.Synthesis == nil || final.Synthesis.VerifierVerdict != "CHANGES_REQUESTED" {
+			t.Fatalf("changeOnFix=%v: expected one fix loop ending in CHANGES_REQUESTED, got fix=%d synthesis=%+v", changeOnFix, final.VerifierFixCount, final.Synthesis)
+		}
+		mu.Lock()
+		if !changeOnFix && len(verifierPrompts) != 1 {
+			t.Fatalf("unchanged diff must not re-run the verifier, got %d runs", len(verifierPrompts))
+		}
+		if changeOnFix {
+			if len(verifierPrompts) != 2 {
+				t.Fatalf("changed diff must re-run the verifier, got %d runs", len(verifierPrompts))
+			}
+			if p := verifierPrompts[1]; !strings.Contains(p, "Befunde der vorherigen Prüfung") || !strings.Contains(p, "Finding-XYZ") {
+				t.Fatalf("second verifier prompt must carry the previous findings, got:\n%s", p)
+			}
+		}
+		mu.Unlock()
+	}
+}

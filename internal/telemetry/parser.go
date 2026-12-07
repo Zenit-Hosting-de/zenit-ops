@@ -13,10 +13,38 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 )
 
-const maxUsageRecords = 25000
+const (
+	maxUsageRecords = 25000
+	// Bounds for one record's claimed usage: far above any real run, low enough that
+	// summing every stored record can never overflow int64 or reach +Inf.
+	maxRecordTokens  int64 = 1 << 40
+	maxRecordCostUSD       = 1e6
+)
+
+func clampTokens(v int64) int64 {
+	return min(max(v, 0), maxRecordTokens)
+}
+
+// sanitizeUsage clamps hostile or corrupt CLI-reported values (negative, overflowed,
+// NaN/Inf) so they can neither lower budget totals nor break JSON persistence.
+func sanitizeUsage(rec *UsageRecord) {
+	rec.InputTokens = clampTokens(rec.InputTokens)
+	rec.OutputTokens = clampTokens(rec.OutputTokens)
+	rec.CacheReadTokens = clampTokens(rec.CacheReadTokens)
+	rec.CacheWriteTokens = clampTokens(rec.CacheWriteTokens)
+	rec.ContextTokens = clampTokens(rec.ContextTokens)
+	rec.TotalTokens = clampTokens(rec.TotalTokens)
+	switch {
+	case math.IsNaN(rec.CostUSD) || rec.CostUSD < 0:
+		rec.CostUSD = 0
+	case rec.CostUSD > maxRecordCostUSD:
+		rec.CostUSD = maxRecordCostUSD
+	}
+}
 
 // UsageRecord stores a single token & cost measurement.
 type UsageRecord struct {
@@ -143,6 +171,10 @@ func (t *Tracker) load() error {
 	if recs == nil {
 		recs = []UsageRecord{}
 	}
+	// Records persisted before sanitizing existed may still carry overflowed negatives.
+	for i := range recs {
+		sanitizeUsage(&recs[i])
+	}
 	t.records = recs
 
 	// Optionally load persisted evicted daily rollups if present.
@@ -157,38 +189,6 @@ func (t *Tracker) load() error {
 			}
 		}
 	}
-	return nil
-}
-
-func writeFileAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	tmpFile, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return err
-	}
-	if _, err := tmpFile.Write(data); err != nil {
-		_ = tmpFile.Close()
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	cleanup = false
 	return nil
 }
 
@@ -209,7 +209,7 @@ func (t *Tracker) saveLocked() error {
 		if err != nil {
 			return err
 		}
-		if err := writeFileAtomic(t.usagePath, raw); err != nil {
+		if err := config.WriteFileAtomic(t.usagePath, raw, 0o600); err != nil {
 			return err
 		}
 		t.dirty = false
@@ -229,7 +229,7 @@ func (t *Tracker) saveLocked() error {
 		if err != nil {
 			return err
 		}
-		if err := writeFileAtomic(t.rollupPath, raw); err != nil {
+		if err := config.WriteFileAtomic(t.rollupPath, raw, 0o600); err != nil {
 			return err
 		}
 		t.rollupsDirty = false
@@ -275,6 +275,7 @@ func (t *Tracker) Record(rec UsageRecord) UsageRecord {
 	if rec.Purpose != "" {
 		rec.Purpose = NormalizePurpose(rec.Purpose)
 	}
+	sanitizeUsage(&rec)
 	if rec.TotalTokens == 0 {
 		rec.TotalTokens = rec.InputTokens + rec.OutputTokens + rec.CacheReadTokens + rec.CacheWriteTokens
 	}
@@ -492,6 +493,15 @@ var (
 // ParseUsageLine extracts token and cost metrics from JSON streams (Claude stream-json,
 // Codex/Gemini usage blocks) or plain-text usage summaries.
 func ParseUsageLine(workspaceID, provider, line string) (*UsageRecord, bool) {
+	rec, ok := parseUsageLine(workspaceID, provider, line)
+	if ok {
+		sanitizeUsage(rec)
+		rec.TotalTokens = rec.InputTokens + rec.OutputTokens + rec.CacheReadTokens + rec.CacheWriteTokens
+	}
+	return rec, ok
+}
+
+func parseUsageLine(workspaceID, provider, line string) (*UsageRecord, bool) {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" {
 		return nil, false

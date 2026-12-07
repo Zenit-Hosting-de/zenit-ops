@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,6 +27,8 @@ type DeployRunOptions struct {
 	DryRun           bool     `json:"dryRun,omitempty"`
 	SkipWaitForMerge bool     `json:"skipWaitForMerge,omitempty"`
 	Async            bool     `json:"async,omitempty"`
+	// autoTriggered restricts the run to profiles with AutoTrigger and without RequireApproval.
+	autoTriggered bool
 }
 
 // DeployRun executes the configured deployment strategy (SSH server deploy or GitLab CI status)
@@ -49,7 +52,7 @@ func (e *Engine) StartAsyncDeploy(workspaceID, runID string, opts DeployRunOptio
 	}
 	if !opts.SkipWaitForMerge {
 		for _, prev := range rt.run.DeployResults {
-			if prev.Status == "running" && (len(opts.LayerIDs) == 0 || containsStr(opts.LayerIDs, prev.LayerID)) {
+			if prev.Status == "running" && (len(opts.LayerIDs) == 0 || slices.Contains(opts.LayerIDs, prev.LayerID)) {
 				e.mu.Unlock()
 				return fmt.Errorf("Deploy für Ebene %q läuft bereits (Phase: %s)", prev.LayerID, prev.Phase)
 			}
@@ -98,7 +101,7 @@ func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID st
 	if !opts.DryRun && !opts.SkipWaitForMerge {
 		for _, prev := range rt.run.DeployResults {
 			if prev.Status == "running" {
-				if len(opts.LayerIDs) == 0 || containsStr(opts.LayerIDs, prev.LayerID) {
+				if len(opts.LayerIDs) == 0 || slices.Contains(opts.LayerIDs, prev.LayerID) {
 					e.mu.RUnlock()
 					return nil, fmt.Errorf("Deploy für Ebene %q läuft bereits (Phase: %s)", prev.LayerID, prev.Phase)
 				}
@@ -151,6 +154,9 @@ func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID st
 		cfg := layerCfgs[id]
 		prof, hasProf := resolveDeployProfile(cfg, opts.Environment, opts.ReleaseTag)
 		if !hasProf {
+			continue
+		}
+		if opts.autoTriggered && (!prof.AutoTrigger || prof.RequireApproval) {
 			continue
 		}
 		mode := strings.ToLower(strings.TrimSpace(prof.Mode))
@@ -966,7 +972,6 @@ func runPostDeployHealthCheck(ctx context.Context, sshStore *sshclient.Store, ss
 
 func resolveSSHTargetLabel(sshStore *sshclient.Store, target string) (string, error) {
 	needle := strings.TrimSpace(target)
-	needleFold := strings.ToLower(needle)
 	for _, h := range sshStore.List() {
 		if h.ID == needle || strings.EqualFold(strings.TrimSpace(h.Name), needle) || strings.EqualFold(strings.TrimSpace(h.Host), needle) {
 			if h.Name != "" {
@@ -976,7 +981,7 @@ func resolveSSHTargetLabel(sshStore *sshclient.Store, target string) (string, er
 		}
 	}
 	for _, g := range sshStore.ListGroups() {
-		if g.ID == needle || strings.EqualFold(strings.TrimSpace(g.Name), needle) || strings.Contains(strings.ToLower(g.Name), needleFold) {
+		if g.ID == needle || strings.EqualFold(strings.TrimSpace(g.Name), needle) {
 			return g.Name, nil
 		}
 	}
@@ -985,7 +990,6 @@ func resolveSSHTargetLabel(sshStore *sshclient.Store, target string) (string, er
 
 func executeSSHDeploy(ctx context.Context, sshStore *sshclient.Store, target, command string) (sshclient.ExecResult, string, error) {
 	needle := strings.TrimSpace(target)
-	needleFold := strings.ToLower(needle)
 
 	// 1. Match single SSH host by ID, Name, or Host address.
 	hosts := sshStore.List()
@@ -1003,7 +1007,7 @@ func executeSSHDeploy(ctx context.Context, sshStore *sshclient.Store, target, co
 	// 2. Match SSH group by ID or Name.
 	groups := sshStore.ListGroups()
 	for _, g := range groups {
-		if g.ID == needle || strings.EqualFold(strings.TrimSpace(g.Name), needle) || strings.Contains(strings.ToLower(g.Name), needleFold) {
+		if g.ID == needle || strings.EqualFold(strings.TrimSpace(g.Name), needle) {
 			groupRes, err := sshStore.ExecOnGroup(ctx, g.ID, "", command)
 			if err != nil {
 				return sshclient.ExecResult{OK: false, Error: err.Error()}, g.Name, err
@@ -1076,5 +1080,5 @@ func (e *Engine) hasAutoDeployLayers(workspaceID, runID string) (needPRs bool, n
 func (e *Engine) autoDeployRun(workspaceID, runID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
-	_, _ = e.DeployRunWithOptions(ctx, workspaceID, runID, DeployRunOptions{})
+	_, _ = e.DeployRunWithOptions(ctx, workspaceID, runID, DeployRunOptions{autoTriggered: true})
 }

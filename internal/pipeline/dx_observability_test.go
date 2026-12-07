@@ -114,6 +114,7 @@ func newTestEngineWithProviders(t *testing.T, layers []config.LayerConfig, provs
 	})
 	t.Cleanup(func() {
 		time.Sleep(60 * time.Millisecond)
+		eng.FlushPersistence()
 	})
 	return eng, ws, store, evBus, dataDir
 }
@@ -463,6 +464,7 @@ func TestSteuererHubViewParseWarningAndQueuedMediationPersistence(t *testing.T) 
 		eng1.runs[runID] = rt
 		eng1.SaveWorkspaceRunsLocked(ws.ID)
 		eng1.mu.Unlock()
+		eng1.FlushPersistence()
 
 		// Simulate daemon restart with a brand-new Engine reading the same dataDir
 		eng2, _ := newPersistenceTestEngine(t, dataDir)

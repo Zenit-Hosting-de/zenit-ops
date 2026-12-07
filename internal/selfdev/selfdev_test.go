@@ -92,6 +92,7 @@ type fakeDaemonCtrl struct {
 	stopCalls    int
 	startCalls   int
 	startedExes  []string
+	startedHosts []string
 	failStartErr error
 }
 
@@ -121,6 +122,7 @@ func (f *fakeDaemonCtrl) Start(dataDir, exePath, host string, port int) (int, st
 	defer f.mu.Unlock()
 	f.startCalls++
 	f.startedExes = append(f.startedExes, exePath)
+	f.startedHosts = append(f.startedHosts, host)
 	if f.failStartErr != nil {
 		return 0, "", f.failStartErr
 	}
@@ -811,4 +813,38 @@ func TestInProcessSelfRestartHookAndSafety(t *testing.T) {
 			targetBin, hookCalled.Load(), hookTarget, hookPort)
 	}
 	_ = fmt.Sprintf("verified %s", run.ID)
+}
+
+func TestRollbackRestartKeepsRecordedDaemonHost(t *testing.T) {
+	repo := createFakeZenitRepo(t)
+	dataDir := t.TempDir()
+	ws := config.Workspace{ID: "ws-host", Name: "Zenit Ops", Path: repo}
+	targetBin := filepath.Join(t.TempDir(), binaryName())
+	mustWriteFile(t, targetBin, "broken")
+	mustWriteFile(t, targetBin+".prev", "good")
+	if err := daemon.WriteDaemonPID(dataDir, 1001, "192.168.10.5", 3333); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeDaemon := &fakeDaemonCtrl{running: true, bgRunning: true, mode: daemon.ModeBackground, pid: 1001, port: 3333}
+	mgr := NewManager(ManagerOptions{DataDir: dataDir, Version: "1.19.0", Port: 3333, DisableSelfRestart: true})
+	mgr.daemonCtrl = fakeDaemon
+	mgr.healthTimeout = 150 * time.Millisecond
+	mgr.healthPollInterval = 20 * time.Millisecond
+	var probed string
+	mgr.healthProber = func(ctx context.Context, rawURL string) bool {
+		probed = rawURL
+		return true
+	}
+
+	run, err := mgr.Rollback(context.Background(), ws, RollbackOptions{TargetBinary: targetBin, Port: 3333})
+	if err != nil || run.Status != StatusPassed {
+		t.Fatalf("Rollback: err=%v run=%+v", err, run)
+	}
+	if len(fakeDaemon.startedHosts) != 1 || fakeDaemon.startedHosts[0] != "192.168.10.5" {
+		t.Fatalf("expected restart on recorded host, got %v", fakeDaemon.startedHosts)
+	}
+	if probed != "http://192.168.10.5:3333/api/health" {
+		t.Fatalf("expected health probe on recorded host, got %q", probed)
+	}
 }

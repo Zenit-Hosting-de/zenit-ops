@@ -21,6 +21,8 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/browser"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/devstack"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/procgroup"
 )
 
 const (
@@ -47,56 +49,15 @@ type cmdResult struct {
 
 type cmdRunnerFunc func(ctx context.Context, spec cmdSpec) (cmdResult, error)
 
-// tailBuffer is a concurrency-safe writer retaining only the trailing maxBytes bytes.
-type tailBuffer struct {
-	mu        sync.Mutex
-	maxBytes  int
-	buf       []byte
-	truncated bool
-}
-
-func newTailBuffer(maxBytes int) *tailBuffer {
-	if maxBytes <= 0 {
-		maxBytes = maxStepOutputBytes
-	}
-	return &tailBuffer{
-		maxBytes: maxBytes,
-		buf:      make([]byte, 0, min(maxBytes, 4096)),
-	}
-}
-
-func (b *tailBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	n := len(p)
-	if n >= b.maxBytes {
-		b.buf = append(b.buf[:0], p[n-b.maxBytes:]...)
-		b.truncated = true
-		return n, nil
-	}
-	if len(b.buf)+n > b.maxBytes {
-		overflow := len(b.buf) + n - b.maxBytes
-		copy(b.buf, b.buf[overflow:])
-		b.buf = b.buf[:len(b.buf)-overflow]
-		b.truncated = true
-	}
-	b.buf = append(b.buf, p...)
-	return n, nil
-}
-
-func (b *tailBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	data := b.buf
-	if b.truncated {
-		// Advance past any split leading UTF-8 rune after trimming the front.
+// tailText returns the trimmed output retained by b, minus a rune split by dropping older bytes.
+func tailText(b *gitops.TailBuffer) string {
+	data := b.String()
+	if b.Truncated() {
 		for len(data) > 0 && !utf8.RuneStart(data[0]) {
 			data = data[1:]
 		}
 	}
-	return strings.TrimSpace(string(data))
+	return strings.TrimSpace(data)
 }
 
 func truncateTailString(s string, maxBytes int) string {
@@ -245,7 +206,7 @@ func execCommand(ctx context.Context, spec cmdSpec) (cmdResult, error) {
 	cmd.Env = env
 	configureProcessGroup(cmd)
 
-	outBuf := newTailBuffer(maxStepOutputBytes)
+	outBuf := gitops.NewTailBuffer(maxStepOutputBytes)
 	cmd.Stdout = outBuf
 	cmd.Stderr = outBuf
 
@@ -257,7 +218,7 @@ func execCommand(ctx context.Context, spec cmdSpec) (cmdResult, error) {
 	go func() {
 		select {
 		case <-ctx.Done():
-			_ = killProcessGroup(cmd)
+			_ = procgroup.Stop(cmd)
 		case <-doneCh:
 		}
 	}()
@@ -265,7 +226,7 @@ func execCommand(ctx context.Context, spec cmdSpec) (cmdResult, error) {
 	waitErr := cmd.Wait()
 	close(doneCh)
 
-	output := outBuf.String()
+	output := tailText(outBuf)
 	if ctx.Err() != nil {
 		return cmdResult{ExitCode: -1, Output: output}, ctx.Err()
 	}
@@ -718,7 +679,7 @@ func (m *Manager) startEphemeralServer(ctx context.Context, binPath string) (str
 
 	cmd := exec.Command(binPath, "--headless", "--host", "127.0.0.1", "--port", strconv.Itoa(port))
 	cmd.Stdin = nil
-	outBuf := newTailBuffer(8 * 1024)
+	outBuf := gitops.NewTailBuffer(8 * 1024)
 	cmd.Stdout = outBuf
 	cmd.Stderr = outBuf
 	cmd.Env = append(os.Environ(), "ZENIT_OPS_HOME="+ephemeralHome)
@@ -737,7 +698,7 @@ func (m *Manager) startEphemeralServer(ctx context.Context, binPath string) (str
 	var stopOnce sync.Once
 	cleanup := func() {
 		stopOnce.Do(func() {
-			_ = killProcessGroup(cmd)
+			_ = procgroup.Stop(cmd)
 			select {
 			case <-exitCh:
 			case <-time.After(3 * time.Second):
@@ -755,7 +716,7 @@ func (m *Manager) startEphemeralServer(ctx context.Context, binPath string) (str
 		select {
 		case waitErr := <-exitCh:
 			cleanup()
-			return "", nil, fmt.Errorf("ephemeral server exited prematurely (%v): %s", waitErr, outBuf.String())
+			return "", nil, fmt.Errorf("ephemeral server exited prematurely (%v): %s", waitErr, tailText(outBuf))
 		case <-ctx.Done():
 			cleanup()
 			return "", nil, ctx.Err()
@@ -772,7 +733,7 @@ func (m *Manager) startEphemeralServer(ctx context.Context, binPath string) (str
 		if time.Now().After(deadline) {
 			cleanup()
 			return "", nil, fmt.Errorf("ephemeral server did not become healthy on %s within %s: %s",
-				healthURL, m.getHealthTimeout(), outBuf.String())
+				healthURL, m.getHealthTimeout(), tailText(outBuf))
 		}
 
 		timer := time.NewTimer(pollInterval)
@@ -781,7 +742,7 @@ func (m *Manager) startEphemeralServer(ctx context.Context, binPath string) (str
 		case waitErr := <-exitCh:
 			timer.Stop()
 			cleanup()
-			return "", nil, fmt.Errorf("ephemeral server exited prematurely (%v): %s", waitErr, outBuf.String())
+			return "", nil, fmt.Errorf("ephemeral server exited prematurely (%v): %s", waitErr, tailText(outBuf))
 		case <-ctx.Done():
 			timer.Stop()
 			cleanup()

@@ -3,6 +3,7 @@ package reviewer
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -66,9 +67,9 @@ type ScanOptions struct {
 }
 
 var (
-	reHunkHeader = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
-	reDiffGit    = regexp.MustCompile(`^diff --git a/(.+?) b/(.+)$`)
-	reGitRange   = regexp.MustCompile(`^[A-Za-z0-9._/@~^+-]+(?:\.\.\.?)[A-Za-z0-9._/@~^+-]+$`)
+	reHunkHeader  = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
+	reDiffGit     = regexp.MustCompile(`^diff --git a/(.+?) b/(.+)$`)
+	reGitRange    = regexp.MustCompile(`^[A-Za-z0-9._/@~^+-]+(?:\.\.\.?)[A-Za-z0-9._/@~^+-]+$`)
 	reZenitIgnore = regexp.MustCompile(`(?i)(?://|#|/\*)\s*zenit-ignore\b`)
 
 	// High-confidence secret detection patterns
@@ -88,11 +89,11 @@ var (
 	reEnvKeyFallback = regexp.MustCompile(`(?i)(?:process\.env\.|import\.meta\.env\.|(?:os\.getenv|os\.lookupenv|getenv|env\.get)\s*\(\s*["'` + "`" + `]|os\.environ(?:\.get)?\s*[\[(]\s*["'` + "`" + `])([a-z0-9_.-]*(?:api[_-]?key|secret(?:[_-]?key)?|password|passwd|access[_-]?token|auth[_-]?token|private[_-]?token|bearer[_-]?token|client[_-]?secret|token)[a-z0-9_.-]*)[^\r\n]*?(?:\|\||\?\?|\bor\b)\s*["'` + "`" + `]([^"'` + "`" + `\r\n]{10,})["'` + "`" + `]`)
 
 	// Debug leftover patterns
-	reConsoleLog  = regexp.MustCompile(`\bconsole\.log\s*\(`)
-	reDebugger    = regexp.MustCompile(`\bdebugger\s*;`)
-	reFmtDebug    = regexp.MustCompile(`(?i)\bfmt\.Print(?:ln|f)?\s*\(\s*["'\x60]debug\b`)
-	rePdbTrace    = regexp.MustCompile(`\bpdb\.set_trace\s*\(`)
-	reTodoRemove  = regexp.MustCompile(`(?i)TODO\s*\(\s*remove\s*\)`)
+	reConsoleLog = regexp.MustCompile(`\bconsole\.log\s*\(`)
+	reDebugger   = regexp.MustCompile(`\bdebugger\s*;`)
+	reFmtDebug   = regexp.MustCompile(`(?i)\bfmt\.Print(?:ln|f)?\s*\(\s*["'\x60]debug\b`)
+	rePdbTrace   = regexp.MustCompile(`\bpdb\.set_trace\s*\(`)
+	reTodoRemove = regexp.MustCompile(`(?i)TODO\s*\(\s*remove\s*\)`)
 )
 
 var nonSecretKeySuffixes = []string{
@@ -136,6 +137,8 @@ func AnalyzeDiff(repoName, unifiedDiff string) (findings []Finding, changedFiles
 	currentFile := ""
 	currentLine := 0
 	fileAdditions := 0
+	// Remaining old/new lines of the current hunk: inside a hunk, "+++ x" / "--- x" are content, not headers.
+	oldRem, newRem := 0, 0
 
 	registerFile := func(path string) {
 		p := normalizeDiffPath(path)
@@ -198,6 +201,24 @@ func AnalyzeDiff(repoName, unifiedDiff string) (findings []Finding, changedFiles
 	for _, rawLine := range lines {
 		line := strings.TrimSuffix(rawLine, "\r")
 
+		inHunk := false
+		if oldRem > 0 || newRem > 0 {
+			inHunk = true
+			switch {
+			case strings.HasPrefix(line, "+"):
+				newRem--
+			case strings.HasPrefix(line, "-"):
+				oldRem--
+			case strings.HasPrefix(line, " ") || line == "":
+				oldRem--
+				newRem--
+			case strings.HasPrefix(line, "\\"):
+			default:
+				inHunk = false
+				oldRem, newRem = 0, 0
+			}
+		}
+
 		// Start of a new file diff section
 		if strings.HasPrefix(line, "diff --git ") {
 			flushFile()
@@ -212,7 +233,7 @@ func AnalyzeDiff(repoName, unifiedDiff string) (findings []Finding, changedFiles
 		}
 
 		// File header for destination file (supports synthetic diffs without "diff --git")
-		if strings.HasPrefix(line, "+++ ") {
+		if !inHunk && strings.HasPrefix(line, "+++ ") {
 			target := strings.TrimSpace(strings.TrimPrefix(line, "+++ "))
 			if target == "/dev/null" {
 				// Deleted file; keep currentFile from diff --git if present
@@ -232,7 +253,7 @@ func AnalyzeDiff(repoName, unifiedDiff string) (findings []Finding, changedFiles
 		}
 
 		// Skip old file header
-		if strings.HasPrefix(line, "--- ") {
+		if !inHunk && strings.HasPrefix(line, "--- ") {
 			continue
 		}
 
@@ -253,10 +274,11 @@ func AnalyzeDiff(repoName, unifiedDiff string) (findings []Finding, changedFiles
 
 		// Unified diff hunk header
 		if strings.HasPrefix(line, "@@ ") {
-			if m := reHunkHeader.FindStringSubmatch(line); len(m) == 2 {
-				if n, err := strconv.Atoi(m[1]); err == nil {
+			if m := reHunkHeader.FindStringSubmatch(line); len(m) == 4 {
+				if n, err := strconv.Atoi(m[2]); err == nil {
 					currentLine = n
 				}
+				oldRem, newRem = hunkCount(m[1]), hunkCount(m[3])
 			}
 			continue
 		}
@@ -463,7 +485,11 @@ func ScanWorkspaceWithOptions(ctx context.Context, ws config.Workspace, opts Sca
 		}
 		rep.ScannedRepos++
 
-		diffText, _ := collectRepoDiffByScope(ctx, cleanPath, scopeMode, rangeSpec)
+		diffText, err := collectRepoDiffByScope(ctx, cleanPath, scopeMode, rangeSpec)
+		if err != nil {
+			// Fail closed: an unreadable diff must not yield an empty, "safe" report.
+			return Report{}, "", fmt.Errorf("diff for repository %s: %w", t.name, err)
+		}
 		hasDiff := strings.TrimSpace(diffText) != ""
 
 		var repoDiffBuf strings.Builder
@@ -594,10 +620,12 @@ func BuildAIReviewPrompt(rep Report, diffText string) string {
 			if f.Line > 0 {
 				loc = fmt.Sprintf("%s:%d", loc, f.Line)
 			}
-			fmt.Fprintf(&sb, "- [%s][%s] %s — %s", strings.ToUpper(f.Severity), f.Category, loc, f.Message)
+			entry := fmt.Sprintf("- [%s][%s] %s — %s", strings.ToUpper(f.Severity), f.Category, loc, f.Message)
 			if strings.TrimSpace(f.Snippet) != "" {
-				fmt.Fprintf(&sb, " (`%s`)", f.Snippet)
+				entry += fmt.Sprintf(" (`%s`)", f.Snippet)
 			}
+			// File names (e.g. untracked paths) may contain newlines; keep each finding on one prompt line.
+			sb.WriteString(strings.NewReplacer("\r", " ", "\n", " ").Replace(entry))
 			sb.WriteString("\n")
 		}
 		if len(rep.Findings) > limit {
@@ -610,9 +638,10 @@ func BuildAIReviewPrompt(rep Report, diffText string) string {
 		diffBlock = "(kein Diff vorhanden)"
 	}
 
-	sb.WriteString("\nUnified Diff:\n```diff\n")
+	fence := CodeFence(diffBlock)
+	sb.WriteString("\nUnified Diff:\n" + fence + "diff\n")
 	sb.WriteString(diffBlock)
-	sb.WriteString("\n```\n\n")
+	sb.WriteString("\n" + fence + "\n\n")
 
 	sb.WriteString(`Aufgabe (als erfahrener Senior Engineer auf Deutsch):
 Prüfe den obigen Diff und die statischen Befunde gründlich vor dem Commit auf:
@@ -628,6 +657,18 @@ Strukturiere dein Review klar in:
 - **Fazit** (Freigabe oder Nachbesserung erforderlich)`)
 
 	return sb.String()
+}
+
+// hunkCount parses an optional unified-diff hunk length (omitted means 1).
+func hunkCount(s string) int {
+	if s == "" {
+		return 1
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 func hasInlineIgnore(content string) bool {
@@ -1398,11 +1439,7 @@ func resolveLayerPath(wsPath, layerPath string) string {
 	if p == "" {
 		return wsPath
 	}
-	if strings.HasPrefix(p, "~/") || p == "~" {
-		if home, err := os.UserHomeDir(); err == nil {
-			p = filepath.Join(home, strings.TrimPrefix(p, "~"))
-		}
-	}
+	p = config.ExpandHome(p)
 	if filepath.IsAbs(p) {
 		return filepath.Clean(p)
 	}
@@ -1620,6 +1657,16 @@ func ScanUntrackedFiles(ctx context.Context, repoName, repoPath string) (finding
 	return findings, changedFiles, additions, touchedPaths, diffBuf.String()
 }
 
+// CodeFence returns a backtick fence longer than any backtick run in content, so untrusted content
+// (diffs, comments) cannot close the fence and smuggle instructions into a prompt.
+func CodeFence(content string) string {
+	fence := "```"
+	for strings.Contains(content, fence) {
+		fence += "`"
+	}
+	return fence
+}
+
 func runGit(ctx context.Context, repoPath string, args ...string) (string, error) {
 	runCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -1632,14 +1679,17 @@ func runGit(ctx context.Context, repoPath string, args ...string) (string, error
 		"LC_ALL=C",
 		"LANGUAGE=C",
 	)
-	var out bytes.Buffer
+	out := cappedBuffer{max: maxGitOutputBytes}
 	var stderr bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if out.over {
+			return "", fmt.Errorf("git %s: %w (%d bytes)", strings.Join(args, " "), errGitOutputTooLarge, maxGitOutputBytes)
+		}
 		return "", fmt.Errorf("git %s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
-	return out.String(), nil
+	return out.buf.String(), nil
 }
 
 func clipSnippet(s string) string {
@@ -1675,4 +1725,24 @@ func fallbackString(val, fallback string) string {
 		return strings.TrimSpace(val)
 	}
 	return fallback
+}
+
+// maxGitOutputBytes bounds buffered git stdout so a huge diff in a hostile repo cannot exhaust memory.
+var maxGitOutputBytes = 64 << 20
+
+var errGitOutputTooLarge = errors.New("git output exceeds size limit")
+
+// cappedBuffer must not embed bytes.Buffer: its ReadFrom would let io.Copy bypass Write.
+type cappedBuffer struct {
+	buf  bytes.Buffer
+	max  int
+	over bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if b.buf.Len()+len(p) > b.max {
+		b.over = true
+		return 0, errGitOutputTooLarge
+	}
+	return b.buf.Write(p)
 }

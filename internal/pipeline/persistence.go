@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -20,7 +21,138 @@ const (
 	pipelineCrashAbortNote       = "Prozess vor Neustart beendet"
 )
 
-var persistFileMu sync.Mutex
+// runsPersister writes run snapshots outside e.mu: callers marshal under the lock and hand the bytes
+// over; a single drain goroutine writes the newest pending snapshot per file (latest wins).
+// A failed write stays pending and is retried with backoff until it succeeds or is superseded.
+type runsPersister struct {
+	mu       sync.Mutex
+	idle     *sync.Cond
+	seq      uint64
+	latest   map[string]uint64 // newest seq accepted per file; older submissions are dropped
+	pending  map[string]persistJob
+	draining bool
+	failures int                 // consecutive failed writes; 0 when healthy
+	lastErr  error               // most recent write error of the current streak
+	alert    func(string, error) // called once per streak when persisting keeps failing (file path, error)
+}
+
+type persistJob struct {
+	seq uint64
+	dir string
+	raw []byte
+}
+
+var (
+	persistRetryBase    = 250 * time.Millisecond
+	persistRetryMax     = 30 * time.Second
+	persistAlertAfter   = 3
+	persistFlushTimeout = 5 * time.Second
+)
+
+// nextSeq orders snapshots; call it before taking the snapshot.
+func (p *runsPersister) nextSeq() uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.seq++
+	return p.seq
+}
+
+func (p *runsPersister) submit(path string, job persistJob) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.latest == nil {
+		p.latest = make(map[string]uint64)
+		p.pending = make(map[string]persistJob)
+		p.idle = sync.NewCond(&p.mu)
+	}
+	if job.seq <= p.latest[path] {
+		return
+	}
+	p.latest[path] = job.seq
+	p.pending[path] = job
+	if !p.draining {
+		p.draining = true
+		go p.drain()
+	}
+}
+
+func (p *runsPersister) drain() {
+	p.mu.Lock()
+	for len(p.pending) > 0 {
+		var path string
+		var job persistJob
+		for path, job = range p.pending {
+			break
+		}
+		delete(p.pending, path)
+		p.mu.Unlock()
+		err := os.MkdirAll(job.dir, 0o700)
+		if err == nil {
+			err = config.WriteFileAtomic(path, job.raw, 0o600)
+		}
+		p.mu.Lock()
+		if err == nil {
+			if p.failures > 0 {
+				log.Printf("pipeline: persisting run snapshots works again after %d failed attempt(s)", p.failures)
+				p.failures, p.lastErr = 0, nil
+			}
+			continue
+		}
+		if _, newer := p.pending[path]; !newer {
+			p.pending[path] = job
+		}
+		p.failures++
+		p.lastErr = err
+		if p.failures == 1 {
+			log.Printf("pipeline: persisting run snapshot %s failed, retrying with backoff: %v", path, err)
+		}
+		alert := p.alert
+		if p.failures != persistAlertAfter {
+			alert = nil
+		}
+		wait := min(persistRetryBase<<min(p.failures-1, 10), persistRetryMax)
+		p.mu.Unlock()
+		if alert != nil {
+			alert(path, err)
+		}
+		time.Sleep(wait)
+		p.mu.Lock()
+	}
+	p.draining = false
+	p.idle.Broadcast()
+	p.mu.Unlock()
+}
+
+// flush blocks until every submitted snapshot is on disk, or gives up after persistFlushTimeout
+// so a failing disk cannot hang shutdown.
+func (p *runsPersister) flush() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.draining {
+		return
+	}
+	deadline := time.Now().Add(persistFlushTimeout)
+	wake := time.AfterFunc(persistFlushTimeout, func() {
+		p.mu.Lock()
+		p.idle.Broadcast()
+		p.mu.Unlock()
+	})
+	defer wake.Stop()
+	for p.draining {
+		if !time.Now().Before(deadline) {
+			log.Printf("pipeline: giving up on %d unsaved run snapshot(s) after %v: %v", len(p.pending), persistFlushTimeout, p.lastErr)
+			return
+		}
+		p.idle.Wait()
+	}
+}
+
+// FlushPersistence blocks until all pending run snapshots are written (shutdown, tests).
+func (e *Engine) FlushPersistence() {
+	if e != nil {
+		e.persist.flush()
+	}
+}
 
 type persistedWorkspaceRuns struct {
 	WorkspaceID string         `json:"workspaceId"`
@@ -29,8 +161,8 @@ type persistedWorkspaceRuns struct {
 }
 
 // SaveWorkspaceRunsLocked collects all pipeline runs for workspaceID, sorts them newest-first
-// (keeping up to 50 runs), and writes them atomically to <dataDir>/pipelines/<workspaceId>.json.
-// Caller must hold e.mu (either Lock or RLock).
+// (keeping up to 50 runs) and queues them for an atomic write to <dataDir>/pipelines/<workspaceId>.json
+// that happens outside e.mu (see FlushPersistence). Caller must hold e.mu (either Lock or RLock).
 func (e *Engine) SaveWorkspaceRunsLocked(workspaceID string) {
 	if e == nil || e.store == nil {
 		return
@@ -39,6 +171,7 @@ func (e *Engine) SaveWorkspaceRunsLocked(workspaceID string) {
 	if !ok {
 		return
 	}
+	seq := e.persist.nextSeq()
 
 	runs := make([]*PipelineRun, 0)
 	for _, rt := range e.runs {
@@ -73,41 +206,7 @@ func (e *Engine) SaveWorkspaceRunsLocked(workspaceID string) {
 	}
 
 	dir := filepath.Join(e.store.DataDir(), "pipelines")
-	targetPath := filepath.Join(dir, safeID+".json")
-
-	persistFileMu.Lock()
-	defer persistFileMu.Unlock()
-
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return
-	}
-	tmpFile, err := os.CreateTemp(dir, safeID+".*.tmp")
-	if err != nil {
-		return
-	}
-	tmpPath := tmpFile.Name()
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return
-	}
-	if _, err := tmpFile.Write(raw); err != nil {
-		_ = tmpFile.Close()
-		return
-	}
-	if err := tmpFile.Close(); err != nil {
-		return
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		return
-	}
-	cleanupTmp = false
+	e.persist.submit(filepath.Join(dir, safeID+".json"), persistJob{seq: seq, dir: dir, raw: raw})
 }
 
 // persistRunLocked is an internal convenience helper for saving the workspace runs
@@ -120,14 +219,15 @@ func (e *Engine) persistRunLocked(rt *runRuntime) {
 }
 
 // PersistWorkspaceRuns is a thread-safe wrapper that snapshots and persists all runs
-// for workspaceID to disk.
+// for workspaceID to disk before returning.
 func (e *Engine) PersistWorkspaceRuns(workspaceID string) {
 	if e == nil {
 		return
 	}
 	e.mu.RLock()
-	defer e.mu.RUnlock()
 	e.SaveWorkspaceRunsLocked(workspaceID)
+	e.mu.RUnlock()
+	e.FlushPersistence()
 }
 
 // LoadPersistedRuns scans <dataDir>/pipelines/*.json on startup and restores historical
@@ -203,6 +303,7 @@ func (e *Engine) LoadPersistedRuns() error {
 		e.SaveWorkspaceRunsLocked(wsID)
 	}
 	e.mu.Unlock()
+	e.FlushPersistence()
 
 	if len(loadErrs) > 0 {
 		return fmt.Errorf("some pipeline persistence files could not be loaded: %s", strings.Join(loadErrs, "; "))
@@ -270,7 +371,8 @@ func healStaleRunningRun(run *PipelineRun) bool {
 		if le == nil {
 			continue
 		}
-		if isInFlightLayerState(le.Status) {
+		// A WAITING_UPSTREAM layer of a run parked at a gate is not in flight.
+		if isInFlightLayerState(le.Status) && (le.Status != StateWaitingUpstream || run.Status == RunRunning) {
 			hasInFlightLayer = true
 			break
 		}
@@ -423,6 +525,7 @@ func (e *Engine) buildRestoredRuntime(run *PipelineRun) *runRuntime {
 		completedParents:     completedParents,
 		hubParseWarning:      hubParseWarning,
 		layerOverrides:       make(map[string]layerRetryOverride),
+		transientHeals:       make(map[string]int),
 	}
 }
 

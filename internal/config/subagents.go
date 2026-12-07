@@ -310,9 +310,15 @@ func SaveSubagentSpec(workspacePath string, spec SubagentSpec) (SubagentSpec, er
 	if IsProtectedPath(targetPath) {
 		return SubagentSpec{}, ErrProtectedPath
 	}
+	if err := ConfineToWorkspace(ws, targetPath); err != nil {
+		return SubagentSpec{}, err
+	}
 
 	rendered := RenderSubagentMarkdown(spec)
-	if err := writeFileAtomic(targetPath, []byte(rendered), 0o644); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return SubagentSpec{}, fmt.Errorf("write subagent %s: %w", fileName, err)
+	}
+	if err := WriteFileAtomic(targetPath, []byte(rendered), 0o644); err != nil {
 		return SubagentSpec{}, fmt.Errorf("write subagent %s: %w", fileName, err)
 	}
 
@@ -336,6 +342,9 @@ func DeleteSubagentSpec(workspacePath, ref string) error {
 
 	ensureLegacyAgentsDirMigrated(ws)
 	dir := filepath.Join(ws, AgentDirName, "agents")
+	if err := ConfineToWorkspace(ws, dir); err != nil {
+		return err
+	}
 
 	// Try direct filename / normalized ID match first, then scan parsed specs by ID.
 	base := cleanRef
@@ -653,40 +662,6 @@ func ResolveDocPath(workspacePath, name string) string {
 		return agentCandidate
 	}
 	return filepath.Join(workspacePath, name)
-}
-
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".subagent-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
 }
 
 func splitYAMLFrontmatter(raw string) (frontmatter, body string, ok bool) {

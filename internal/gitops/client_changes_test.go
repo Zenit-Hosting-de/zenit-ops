@@ -165,45 +165,6 @@ func TestWorkingStatus_FullCategorizationAndUpstream(t *testing.T) {
 	}
 }
 
-func TestWorkingStatus_PorcelainParserUnit(t *testing.T) {
-	raw := strings.Join([]string{
-		"## main...origin/main [ahead 1]",
-		`R  "old -> a.txt" -> "new \"quoted\" b.txt"`,
-		`?? "caf\303\251.txt"`,
-		"DD conflict_dd.txt",
-		"AU conflict_au.txt",
-		"UD conflict_ud.txt",
-		"UA conflict_ua.txt",
-		"DU conflict_du.txt",
-		"AA conflict_aa.txt",
-		"UU conflict_uu.txt",
-	}, "\n") + "\n"
-
-	st := WorkingTreeStatus{
-		Staged:     []FileChange{},
-		Unstaged:   []FileChange{},
-		Untracked:  []FileChange{},
-		Conflicted: []FileChange{},
-		Files:      []FileChange{},
-	}
-	branch := chgParsePorcelainStatus(raw, &st)
-	if branch != "main" {
-		t.Fatalf("expected header branch 'main', got %q", branch)
-	}
-	if len(st.Staged) != 1 {
-		t.Fatalf("expected 1 staged entry, got %+v", st.Staged)
-	}
-	if st.Staged[0].OldPath != "old -> a.txt" || st.Staged[0].Path != `new "quoted" b.txt` {
-		t.Fatalf("unexpected quoted rename parse: %+v", st.Staged[0])
-	}
-	if len(st.Untracked) != 1 || st.Untracked[0].Path != "café.txt" {
-		t.Fatalf("expected UTF-8 unquoted 'café.txt', got %+v", st.Untracked)
-	}
-	if len(st.Conflicted) != 7 {
-		t.Fatalf("expected all 7 conflicted XY codes to be categorized as Conflicted, got %d", len(st.Conflicted))
-	}
-}
-
 func TestWorkingStatus_InProgressOps(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
@@ -659,5 +620,37 @@ func TestInitRepository_OptionsValidationAndCIIdentity(t *testing.T) {
 	}
 	if st2 := WorkingStatus(ctx, tildeRes.RepoPath); !st2.IsGitRepo || !st2.Clean || st2.HeadSHA == "" {
 		t.Fatalf("unexpected WorkingStatus for empty initial commit repo: %+v", st2)
+	}
+}
+
+func TestPerFileOpsTreatPathsLiterally(t *testing.T) {
+	ctx := context.Background()
+	repo := chgTestInitRepo(t, false)
+	chgTestWriteFile(t, repo, "app/[id]/page.tsx", "id\n")
+	chgTestWriteFile(t, repo, "app/d/page.tsx", "d\n")
+	chgTestRunGit(t, repo, "add", "-A")
+	chgTestRunGit(t, repo, "commit", "-m", "init")
+
+	chgTestWriteFile(t, repo, "app/[id]/page.tsx", "id changed\n")
+	chgTestWriteFile(t, repo, "app/d/page.tsx", "d changed\n")
+
+	if res, err := StageFiles(ctx, repo, []string{"app/[id]/page.tsx"}, false); err != nil || !res.Success {
+		t.Fatalf("StageFiles: %v (%+v)", err, res)
+	}
+	if staged := chgTestRunGit(t, repo, "diff", "--cached", "--name-only"); strings.Contains(staged, "app/d/page.tsx") {
+		t.Fatalf("staging app/[id]/page.tsx also staged app/d/page.tsx: %q", staged)
+	}
+	if res, err := UnstageFiles(ctx, repo, []string{"app/[id]/page.tsx"}, false); err != nil || !res.Success {
+		t.Fatalf("UnstageFiles: %v (%+v)", err, res)
+	}
+
+	if res, err := DiscardFiles(ctx, repo, []string{"app/[id]/page.tsx"}, false); err != nil || !res.Success {
+		t.Fatalf("DiscardFiles: %v (%+v)", err, res)
+	}
+	if got := chgTestReadFile(t, repo, "app/[id]/page.tsx"); got != "id\n" {
+		t.Fatalf("expected app/[id]/page.tsx restored, got %q", got)
+	}
+	if got := chgTestReadFile(t, repo, "app/d/page.tsx"); got != "d changed\n" {
+		t.Fatalf("discarding app/[id]/page.tsx reverted app/d/page.tsx: %q", got)
 	}
 }

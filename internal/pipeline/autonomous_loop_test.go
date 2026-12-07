@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,6 +47,8 @@ func TestAutonomousVerifierFixLoop_FixesAndPasses(t *testing.T) {
 			mu.Lock()
 			builderPrompts = append(builderPrompts, req.Prompt)
 			mu.Unlock()
+			// Each builder pass changes the diff, so the verifier re-checks it.
+			_ = os.WriteFile(filepath.Join(req.WorkspacePath, "fix.go"), []byte(fmt.Sprintf("package app\n// pass %d\n", callNum)), 0o644)
 			onLine(providers.ParsedLine{
 				EventType: bus.EventChat,
 				Message:   "STATUS: DONE\nSUMMARY: Implemented fix",
@@ -142,6 +145,7 @@ func TestAutonomousVerifierFixLoop_StopsAtMaxLoops(t *testing.T) {
 			mu.Lock()
 			builderCalls++
 			mu.Unlock()
+			_ = os.WriteFile(filepath.Join(req.WorkspacePath, "fix.go"), []byte(fmt.Sprintf("package app\n// pass %d\n", callNum)), 0o644)
 			onLine(providers.ParsedLine{
 				EventType: bus.EventChat,
 				Message:   "STATUS: DONE\nSUMMARY: Attempted fix",

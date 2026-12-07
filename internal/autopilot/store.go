@@ -13,7 +13,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/tasks"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/wsfile"
 )
 
 var (
@@ -28,29 +30,13 @@ type workspaceRecord struct {
 	Goals  []Goal          `json:"goals"`
 }
 
-type fileStamp struct {
-	exists  bool
-	modTime time.Time
-	size    int64
-}
-
-func (a fileStamp) equal(b fileStamp) bool {
-	if a.exists != b.exists {
-		return false
-	}
-	if !a.exists {
-		return true
-	}
-	return a.size == b.size && a.modTime.Equal(b.modTime)
-}
-
 // Store persists per-workspace Autopilot configuration and Goals atomically under
 // <dataDir>/autopilot/<wsID>.json.
 type Store struct {
 	mu     sync.RWMutex
 	dir    string
 	byWS   map[string]*workspaceRecord
-	stamps map[string]fileStamp
+	stamps map[string]wsfile.Stamp
 }
 
 // NewStore opens or initializes the Autopilot store under <dataDir>/autopilot.
@@ -66,7 +52,7 @@ func NewStore(dataDir string) (*Store, error) {
 	s := &Store{
 		dir:    dir,
 		byWS:   make(map[string]*workspaceRecord),
-		stamps: make(map[string]fileStamp),
+		stamps: make(map[string]wsfile.Stamp),
 	}
 	if err := s.loadAll(); err != nil {
 		return nil, err
@@ -102,16 +88,8 @@ func (s *Store) loadAll() error {
 	return nil
 }
 
-func (s *Store) statWorkspaceFile(wsID string) fileStamp {
-	info, err := os.Stat(s.workspaceFilePath(wsID))
-	if err != nil {
-		return fileStamp{exists: false}
-	}
-	return fileStamp{
-		exists:  true,
-		modTime: info.ModTime(),
-		size:    info.Size(),
-	}
+func (s *Store) statWorkspaceFile(wsID string) wsfile.Stamp {
+	return wsfile.Stat(s.workspaceFilePath(wsID))
 }
 
 func (s *Store) reloadWorkspaceLocked(wsID string) error {
@@ -123,7 +101,7 @@ func (s *Store) reloadWorkspaceLocked(wsID string) error {
 				Config: DefaultWorkspaceConfig(),
 				Goals:  []Goal{},
 			}
-			s.stamps[wsID] = fileStamp{exists: false}
+			s.stamps[wsID] = wsfile.Stamp{}
 			return nil
 		}
 		return fmt.Errorf("stat autopilot file %s: %w", filepath.Base(target), err)
@@ -136,7 +114,7 @@ func (s *Store) reloadWorkspaceLocked(wsID string) error {
 				Config: DefaultWorkspaceConfig(),
 				Goals:  []Goal{},
 			}
-			s.stamps[wsID] = fileStamp{exists: false}
+			s.stamps[wsID] = wsfile.Stamp{}
 			return nil
 		}
 		return fmt.Errorf("read autopilot file %s: %w", filepath.Base(target), err)
@@ -166,11 +144,7 @@ func (s *Store) reloadWorkspaceLocked(wsID string) error {
 	}
 
 	s.byWS[wsID] = &rec
-	s.stamps[wsID] = fileStamp{
-		exists:  true,
-		modTime: info.ModTime(),
-		size:    info.Size(),
-	}
+	s.stamps[wsID] = wsfile.StampContent(info, raw)
 	return nil
 }
 
@@ -182,14 +156,14 @@ func (s *Store) refreshWorkspaceIfChanged(wsID string) {
 	s.mu.RLock()
 	prev, known := s.stamps[wsID]
 	s.mu.RUnlock()
-	if known && prev.equal(cur) {
+	if known && prev.Equal(cur) {
 		return
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur = s.statWorkspaceFile(wsID)
-	if prev, known = s.stamps[wsID]; known && prev.equal(cur) {
+	if prev, known = s.stamps[wsID]; known && prev.Equal(cur) {
 		return
 	}
 	_ = s.reloadWorkspaceLocked(wsID)
@@ -223,33 +197,9 @@ func (s *Store) saveWorkspaceLocked(wsID string, rec *workspaceRecord) error {
 	}
 	target := s.workspaceFilePath(wsID)
 
-	tmpFile, err := os.CreateTemp(s.dir, wsID+".*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp autopilot file: %w", err)
+	if err := config.WriteFileAtomic(target, raw, 0o600); err != nil {
+		return fmt.Errorf("write autopilot file: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("chmod temp autopilot file: %w", err)
-	}
-	if _, err := tmpFile.Write(raw); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("write temp autopilot file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close temp autopilot file: %w", err)
-	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		return fmt.Errorf("rename autopilot file: %w", err)
-	}
-	cleanup = false
 
 	s.stamps[wsID] = s.statWorkspaceFile(wsID)
 	return nil
@@ -271,11 +221,16 @@ func (s *Store) GetConfig(wsID string) WorkspaceConfig {
 
 // SetConfig normalizes and persists the WorkspaceConfig for wsID.
 func (s *Store) SetConfig(wsID string, cfg WorkspaceConfig) (WorkspaceConfig, error) {
+	return s.UpdateConfig(wsID, func(c *WorkspaceConfig) { *c = cloneConfig(cfg) })
+}
+
+// UpdateConfig applies mutate to the current WorkspaceConfig for wsID and persists the result,
+// all under the store lock, so concurrent partial updates cannot overwrite each other.
+func (s *Store) UpdateConfig(wsID string, mutate func(*WorkspaceConfig)) (WorkspaceConfig, error) {
 	cleanWS, err := validateWorkspaceID(wsID)
 	if err != nil {
 		return WorkspaceConfig{}, err
 	}
-	norm := normalizeConfig(cfg)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -283,8 +238,12 @@ func (s *Store) SetConfig(wsID string, cfg WorkspaceConfig) (WorkspaceConfig, er
 		return WorkspaceConfig{}, err
 	}
 	rec := s.ensureRecordLocked(cleanWS)
-	rec.Config = norm
+	prev := rec.Config
+	next := cloneConfig(rec.Config)
+	mutate(&next)
+	rec.Config = normalizeConfig(next)
 	if err := s.saveWorkspaceLocked(cleanWS, rec); err != nil {
+		rec.Config = prev
 		return WorkspaceConfig{}, err
 	}
 	return cloneConfig(rec.Config), nil
@@ -384,30 +343,30 @@ func (s *Store) CreateGoal(wsID string, goal Goal) (Goal, error) {
 	}
 
 	created := Goal{
-		ID:                  newGoalID(),
-		WorkspaceID:         cleanWS,
-		Title:               title,
-		Description:         strings.TrimSpace(goal.Description),
-		Status:              status,
-		Priority:            priority,
-		TargetLayers:        cleanStringSlice(goal.TargetLayers),
+		ID:                    newGoalID(),
+		WorkspaceID:           cleanWS,
+		Title:                 title,
+		Description:           strings.TrimSpace(goal.Description),
+		Status:                status,
+		Priority:              priority,
+		TargetLayers:          config.CleanStringSlice(goal.TargetLayers),
 		AutoCreatePRs:         goal.AutoCreatePRs,
 		AutoPRDraft:           goal.AutoPRDraft,
 		AutoMergeToDevelop:    goal.AutoMergeToDevelop,
 		AutoMergeTargetBranch: strings.TrimSpace(goal.AutoMergeTargetBranch),
-		ProtectedBranches:     cleanStringSlice(goal.ProtectedBranches),
+		ProtectedBranches:     config.CleanStringSlice(goal.ProtectedBranches),
 		UseWorktrees:          goal.UseWorktrees,
-		EnableVerifier:      goal.EnableVerifier,
-		MaxVerifierFixLoops: maxFix,
-		AutoPlan:            goal.AutoPlan,
-		MaxRetriesPerTask:   maxRetries,
-		MaxConcurrentRuns:   maxConc,
-		StopOnFailure:       goal.StopOnFailure,
-		TargetReleaseTag:    strings.TrimSpace(goal.TargetReleaseTag),
-		CreatedAt:           now,
-		UpdatedAt:           now,
-		StartedAt:           cloneTimePtr(goal.StartedAt),
-		CompletedAt:         cloneTimePtr(goal.CompletedAt),
+		EnableVerifier:        goal.EnableVerifier,
+		MaxVerifierFixLoops:   maxFix,
+		AutoPlan:              goal.AutoPlan,
+		MaxRetriesPerTask:     maxRetries,
+		MaxConcurrentRuns:     maxConc,
+		StopOnFailure:         goal.StopOnFailure,
+		TargetReleaseTag:      strings.TrimSpace(goal.TargetReleaseTag),
+		CreatedAt:             now,
+		UpdatedAt:             now,
+		StartedAt:             cloneTimePtr(goal.StartedAt),
+		CompletedAt:           cloneTimePtr(goal.CompletedAt),
 	}
 
 	s.mu.Lock()
@@ -477,7 +436,7 @@ func (s *Store) UpdateGoal(wsID, goalID string, patch GoalPatch) (Goal, error) {
 		g.Priority = pr
 	}
 	if patch.TargetLayers != nil {
-		g.TargetLayers = cleanStringSlice(*patch.TargetLayers)
+		g.TargetLayers = config.CleanStringSlice(*patch.TargetLayers)
 	}
 	if patch.AutoCreatePRs != nil {
 		g.AutoCreatePRs = *patch.AutoCreatePRs
@@ -492,7 +451,7 @@ func (s *Store) UpdateGoal(wsID, goalID string, patch GoalPatch) (Goal, error) {
 		g.AutoMergeTargetBranch = strings.TrimSpace(*patch.AutoMergeTargetBranch)
 	}
 	if patch.ProtectedBranches != nil {
-		g.ProtectedBranches = cleanStringSlice(*patch.ProtectedBranches)
+		g.ProtectedBranches = config.CleanStringSlice(*patch.ProtectedBranches)
 	}
 	if patch.UseWorktrees != nil {
 		g.UseWorktrees = *patch.UseWorktrees
@@ -590,7 +549,7 @@ func normalizeConfig(cfg WorkspaceConfig) WorkspaceConfig {
 		cfg.MaxVerifierFixLoops = 0
 	}
 	cfg.AutoMergeTargetBranch = strings.TrimSpace(cfg.AutoMergeTargetBranch)
-	cfg.ProtectedBranches = cleanStringSlice(cfg.ProtectedBranches)
+	cfg.ProtectedBranches = config.CleanStringSlice(cfg.ProtectedBranches)
 	cfg.DefaultStartLayer = strings.TrimSpace(cfg.DefaultStartLayer)
 	cfg.LastAction = strings.TrimSpace(cfg.LastAction)
 	cfg.LastError = strings.TrimSpace(cfg.LastError)
@@ -635,11 +594,11 @@ func cloneTimePtr(t *time.Time) *time.Time {
 }
 
 func validateWorkspaceID(wsID string) (string, error) {
-	wsID = strings.TrimSpace(wsID)
-	if wsID == "" || wsID == "." || wsID == ".." || strings.ContainsAny(wsID, `/\`) || filepath.Base(wsID) != wsID {
-		return "", fmt.Errorf("%w: invalid workspace id %q", ErrInvalidGoal, wsID)
+	id, ok := wsfile.CleanID(wsID)
+	if !ok {
+		return "", fmt.Errorf("%w: invalid workspace id %q", ErrInvalidGoal, strings.TrimSpace(wsID))
 	}
-	return wsID, nil
+	return id, nil
 }
 
 func isValidGoalStatus(st GoalStatus) bool {
@@ -673,29 +632,6 @@ func priorityWeight(pr tasks.Priority) int {
 	default:
 		return 0
 	}
-}
-
-func cleanStringSlice(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(in))
-	out := make([]string, 0, len(in))
-	for _, raw := range in {
-		v := strings.TrimSpace(raw)
-		if v == "" {
-			continue
-		}
-		if _, ok := seen[v]; ok {
-			continue
-		}
-		seen[v] = struct{}{}
-		out = append(out, v)
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }
 
 func newGoalID() string {

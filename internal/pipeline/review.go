@@ -261,6 +261,13 @@ func (e *Engine) MergeRunWorktrees(ctx context.Context, ws config.Workspace, run
 			results = append(results, res)
 			continue
 		}
+		// Without a worktree the work dir is the user's main checkout: never stage/commit there.
+		if le == nil || !le.UsingWorktree {
+			res.Skipped = true
+			res.Message = "Kein Worktree aktiv"
+			results = append(results, res)
+			continue
+		}
 		if strings.TrimSpace(lr.RepoPath) == "" || strings.TrimSpace(lr.Branch) == "" {
 			res.Error = "Repository-Pfad oder Quell-Branch fehlt"
 			results = append(results, res)
@@ -496,13 +503,17 @@ func formatAutoMergeHistoryMessage(targetBranch string, res PipelineMergeLayerRe
 
 func (e *Engine) recordAutoMergeHistory(runID, targetBranch string, results []PipelineMergeLayerResult, topErr error) *PipelineRun {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-
 	rt, ok := e.runs[runID]
 	if !ok || rt == nil || rt.run == nil {
+		e.mu.Unlock()
 		return nil
 	}
 	now := time.Now().UTC()
+	status, statusErr := autoMergeOutcome(targetBranch, results, topErr)
+	if rt.run.AutoMergeToDevelop {
+		rt.run.AutoMergeStatus = status
+		rt.run.AutoMergeError = statusErr
+	}
 	if topErr != nil {
 		rt.run.History = append(rt.run.History, TransitionRecord{
 			Timestamp: now,
@@ -533,7 +544,40 @@ func (e *Engine) recordAutoMergeHistory(runID, targetBranch string, results []Pi
 	}
 	rt.run.UpdatedAt = now
 	e.persistRunLocked(rt)
-	return cloneRun(rt.run)
+	snap := cloneRun(rt.run)
+	notify := rt.run.AutoMergeToDevelop
+	e.mu.Unlock()
+	if notify {
+		e.notifyRunLifecycle(snap)
+	}
+	return snap
+}
+
+// autoMergeOutcome condenses merge results into the run's AutoMergeStatus ("merged", "failed", "skipped") and reason.
+func autoMergeOutcome(targetBranch string, results []PipelineMergeLayerResult, topErr error) (string, string) {
+	if topErr != nil {
+		return "failed", topErr.Error()
+	}
+	if len(results) == 0 {
+		return "skipped", "Keine geeigneten Worktree-Ebenen vorhanden"
+	}
+	var failed, skipped []string
+	for _, res := range results {
+		switch {
+		case strings.TrimSpace(res.Error) != "":
+			failed = append(failed, res.LayerID+": "+strings.TrimSpace(res.Error))
+		case res.Skipped && strings.HasPrefix(strings.TrimSpace(res.Message), "Auto-Merge übersprungen"):
+			// Only skips of repos with changes (target branch missing, dirty checkout) carry this prefix.
+			skipped = append(skipped, formatAutoMergeHistoryMessage(targetBranch, res))
+		}
+	}
+	if len(failed) > 0 {
+		return "failed", strings.Join(failed, "; ")
+	}
+	if len(skipped) > 0 {
+		return "skipped", strings.Join(skipped, "; ")
+	}
+	return "merged", ""
 }
 
 // AutoMergeRunToDevelop automatically merges completed worktree layer branches into the
@@ -560,7 +604,7 @@ func (e *Engine) AutoMergeRunToDevelop(ctx context.Context, workspaceID, runID s
 		return nil, nil
 	}
 	if syn := rt.run.Synthesis; syn != nil {
-		if syn.Verdict == "CHANGES_REQUESTED" || syn.Verdict == "FAILED" || syn.VerifierVerdict == "CHANGES_REQUESTED" || syn.CriticalFindings > 0 {
+		if syn.Verdict == "CHANGES_REQUESTED" || syn.Verdict == "FAILED" || syn.VerifierVerdict == "CHANGES_REQUESTED" || syn.VerifierVerdict == VerifierVerdictUnverified || syn.CriticalFindings > 0 {
 			e.mu.RUnlock()
 			return nil, fmt.Errorf("auto-merge blocked by review/verifier gate (verdict=%s, verifier=%s, critical=%d)", syn.Verdict, syn.VerifierVerdict, syn.CriticalFindings)
 		}
@@ -699,7 +743,7 @@ func (e *Engine) AutoMergeRunToDevelop(ctx context.Context, workspaceID, runID s
 		prevBranch := strings.TrimSpace(string(headOut))
 		switchedFrom := ""
 		if prevBranch != targetBranch {
-			if repoSt := gitops.Status(ctx, lr.RepoPath); !repoSt.IsGitRepo || !repoSt.Clean {
+			if repoSt := gitops.Status(ctx, lr.RepoPath); !repoSt.IsGitRepo || hasTrackedChanges(repoSt.ChangedFiles) {
 				res.Skipped = true
 				res.Message = fmt.Sprintf("Auto-Merge übersprungen für %s: Haupt-Repository auf %q ist nicht sauber", lr.LayerID, prevBranch)
 				skippedCount++
@@ -1184,6 +1228,17 @@ func parsePRNumberFromURL(rawURL string) (int, bool) {
 	return n, true
 }
 
+// hasTrackedChanges ignores untracked files (Zenit's own .zenit-graph/ cache in the user's checkout):
+// git checkout/merge refuse to overwrite them anyway.
+func hasTrackedChanges(files []gitops.FileChange) bool {
+	for _, f := range files {
+		if !f.Untracked {
+			return true
+		}
+	}
+	return false
+}
+
 func onlyEphemeralPipelineFilesDirty(files []gitops.FileChange) bool {
 	if len(files) == 0 {
 		return true
@@ -1229,6 +1284,9 @@ func (e *Engine) CleanupWorktrees(ctx context.Context, workspaceID, runID string
 
 	removed := 0
 	for _, t := range targets {
+		if err := commitWIPIfDirty(ctx, t.wtRoot, runID, t.layerID); err != nil {
+			continue
+		}
 		if err := gitops.RemoveWorktree(ctx, t.repo, t.wtRoot); err == nil {
 			removed++
 			e.mu.Lock()
@@ -1244,7 +1302,29 @@ func (e *Engine) CleanupWorktrees(ctx context.Context, workspaceID, runID string
 			e.mu.Unlock()
 		}
 	}
+	if e.store != nil {
+		// os.Remove only deletes an empty dir, so a run dir still holding a kept worktree survives.
+		_ = os.Remove(filepath.Join(e.store.DataDir(), "worktrees", runID))
+	}
 	return removed, nil
+}
+
+// commitWIPIfDirty commits uncommitted worktree edits to the layer branch so a forced
+// worktree removal never discards work.
+func commitWIPIfDirty(ctx context.Context, dir, runID, layerID string) error {
+	st := gitops.Status(ctx, dir)
+	if !st.IsGitRepo || st.Clean || onlyEphemeralPipelineFilesDirty(st.ChangedFiles) {
+		return nil
+	}
+	if out, err := gitCmd(ctx, dir, "add", "-A").CombinedOutput(); err != nil {
+		return fmt.Errorf("git add: %s", strings.TrimSpace(string(out)))
+	}
+	_ = gitCmd(ctx, dir, "reset", "-q", "HEAD", "--", "state/done_*.md", ".zenit-graph").Run()
+	msg := fmt.Sprintf("wip(%s): uncommitted work before worktree cleanup (pipeline %s)", layerID, runID)
+	if out, err := gitCommitCmd(ctx, dir, msg).CombinedOutput(); err != nil && !strings.Contains(strings.ToLower(string(out)), "nothing to commit") {
+		return fmt.Errorf("git commit: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // NewForgePRCreator builds a PRCreator backed by gitforge.Service so multi-repo pipelines

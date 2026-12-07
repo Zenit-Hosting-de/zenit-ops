@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 )
 
 const (
@@ -213,33 +215,9 @@ func (s *jobHistoryStore) saveWorkspaceLocked(wsID string, jobs []Job) error {
 	}
 
 	target := filepath.Join(s.dir, wsID+".json")
-	tmpFile, err := os.CreateTemp(s.dir, wsID+".*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp job history file: %w", err)
+	if err := config.WriteFileAtomic(target, raw, 0o600); err != nil {
+		return fmt.Errorf("write job history file: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("chmod temp job history file: %w", err)
-	}
-	if _, err := tmpFile.Write(raw); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("write temp job history file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close temp job history file: %w", err)
-	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		return fmt.Errorf("rename job history file: %w", err)
-	}
-	cleanup = false
 	return nil
 }
 

@@ -42,11 +42,27 @@ func IsProtectedPath(relPath string, extraPatterns ...string) bool {
 	lower := strings.ToLower(clean)
 	base := strings.ToLower(filepath.Base(clean))
 
-	for _, seg := range strings.Split(lower, "/") {
+	segs := strings.Split(lower, "/")
+	for i, seg := range segs {
 		switch seg {
 		case ".git", ".zenit-ops", ".ssh":
 			return true
+		case ".aws", ".kube", ".gnupg":
+			if isHomeDirSegs(segs[:i]) {
+				return true
+			}
+		case ".npmrc", ".pypirc": // registry tokens in the user's home; a project's own .npmrc is a project file
+			if i == len(segs)-1 && isHomeDirSegs(segs[:i]) {
+				return true
+			}
+		case ".config": // gh and gcloud keep OAuth tokens here
+			if i+1 < len(segs) && (segs[i+1] == "gh" || segs[i+1] == "gcloud") && isHomeDirSegs(segs[:i]) {
+				return true
+			}
 		}
+	}
+	if base == ".netrc" || base == ".git-credentials" {
+		return true
 	}
 	if base == ".access_token" || base == ".env" || (strings.HasPrefix(base, ".env.") && base != ".env.example" && base != ".env.sample" && base != ".env.template" && base != ".env.dist") {
 		return true
@@ -74,6 +90,46 @@ func IsProtectedPath(relPath string, extraPatterns ...string) bool {
 		}
 	}
 	return false
+}
+
+// isHomeDirSegs reports whether the lowercased slash path segments name a home directory, where
+// .aws/.kube/.gnupg hold credentials; the same names inside a project (an IaC repo's .kube/) are project files.
+// A relative path counts when it starts there (it may be relative to a workspace registered at $HOME).
+func isHomeDirSegs(parent []string) bool {
+	rel := true
+	for _, s := range parent {
+		if s != "" && s != "." && s != ".." && s != "~" {
+			rel = false
+			break
+		}
+	}
+	if rel && (len(parent) == 0 || parent[0] != "") {
+		return true
+	}
+	joined := strings.Join(parent, "/")
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if joined == strings.ToLower(filepath.ToSlash(filepath.Clean(home))) {
+			return true
+		}
+		// Callers also check symlink-resolved paths: HOME=/home/u -> /data/u yields /data/u/.aws.
+		if real, err := filepath.EvalSymlinks(home); err == nil && joined == strings.ToLower(filepath.ToSlash(real)) {
+			return true
+		}
+	}
+	if joined == "/root" {
+		return true
+	}
+	// /home/<user>, /Users/<user>, C:/Users/<user>, //?/C:/Users/<user>
+	n := len(parent)
+	if n < 2 || (parent[n-2] != "home" && parent[n-2] != "users") || parent[n-1] == "" {
+		return false
+	}
+	for _, s := range parent[:n-2] {
+		if s != "" && s != "?" && !strings.HasSuffix(s, ":") {
+			return false
+		}
+	}
+	return n > 2
 }
 
 // SetupHarness creates the vendor-neutral .agent/ workspace harness without EVER overwriting
@@ -117,13 +173,13 @@ func SetupHarness(workspacePath string) (*HarnessResult, error) {
 	}
 
 	templates := map[string]string{
-		"AGENTS.md":                                         defaultAgentsMD,
-		"CONTRACTS.md":                                      defaultContractsMD,
-		"HANDOFF.md":                                        defaultHandoffMD,
+		"AGENTS.md":    defaultAgentsMD,
+		"CONTRACTS.md": defaultContractsMD,
+		"HANDOFF.md":   defaultHandoffMD,
 		AgentDirName + "/rules/00-single-point-of-contact.md": defaultSpocRuleMD,
-		AgentDirName + "/agents/master.md":                  defaultMasterAgentMD,
-		AgentDirName + "/agents/builder.md":                 defaultBuilderAgentMD,
-		AgentDirName + "/agents/verifier.md":                defaultVerifierAgentMD,
+		AgentDirName + "/agents/master.md":                    defaultMasterAgentMD,
+		AgentDirName + "/agents/builder.md":                   defaultBuilderAgentMD,
+		AgentDirName + "/agents/verifier.md":                  defaultVerifierAgentMD,
 	}
 
 	// Deterministic order
@@ -155,6 +211,7 @@ func SetupHarness(workspacePath string) (*HarnessResult, error) {
 		"logs/",
 		".access_token",
 		"*.jsonl",
+		".zenit-graph/",
 	}
 	if status, err := ensureIgnoreEntries(filepath.Join(workspacePath, ".gitignore"), gitignoreEntries); err != nil {
 		return nil, err
@@ -256,6 +313,9 @@ func ReadDoc(workspacePath, name string) (string, error) {
 		return "", ErrProtectedPath
 	}
 	full := ResolveDocPath(workspacePath, name)
+	if err := ConfineToWorkspace(workspacePath, full); err != nil {
+		return "", err
+	}
 	raw, err := os.ReadFile(full)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -280,7 +340,13 @@ func WriteDoc(workspacePath, name, content string) error {
 	}
 	agentTarget := filepath.Join(workspacePath, AgentDirName, name)
 	rootTarget := filepath.Join(workspacePath, name)
+	if err := ConfineToWorkspace(workspacePath, rootTarget); err != nil {
+		return err
+	}
 	if _, err := os.Stat(agentTarget); err == nil {
+		if err := ConfineToWorkspace(workspacePath, agentTarget); err != nil {
+			return err
+		}
 		if err := os.WriteFile(agentTarget, []byte(content), 0o644); err != nil {
 			return err
 		}
@@ -311,10 +377,10 @@ func ListSubagents(workspacePath string) ([]AgentFile, error) {
 		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
 			continue
 		}
-		if IsProtectedPath(e.Name()) {
+		full := filepath.Join(dir, e.Name())
+		if IsProtectedPath(e.Name()) || ConfineToWorkspace(workspacePath, full) != nil {
 			continue
 		}
-		full := filepath.Join(dir, e.Name())
 		raw, err := os.ReadFile(full)
 		if err != nil {
 			continue
@@ -350,6 +416,9 @@ func SaveSubagent(workspacePath, fileName, content string) error {
 	}
 	ensureLegacyAgentsDirMigrated(workspacePath)
 	dir := filepath.Join(workspacePath, AgentDirName, "agents")
+	if err := ConfineToWorkspace(workspacePath, filepath.Join(dir, base)); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}

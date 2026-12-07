@@ -125,3 +125,34 @@ func TestEnsureWorktreeAndReviewDiff(t *testing.T) {
 	}
 }
 
+func TestEnsureWorktreeLinksIgnoredNodeModules(t *testing.T) {
+	for pattern, wantLink := range map[string]bool{
+		"node_modules\n": true,
+		// Git sees the link as a file; a directory-only pattern would leave "?? node_modules" for `git add -A`.
+		"node_modules/\n": false,
+	} {
+		repoDir := chgTestInitRepo(t, false)
+		chgTestWriteFile(t, repoDir, ".gitignore", pattern)
+		chgTestWriteFile(t, repoDir, "node_modules/dep/index.js", "x\n")
+		chgTestRunGit(t, repoDir, "add", "-A")
+		chgTestRunGit(t, repoDir, "commit", "-m", "init")
+
+		wt, err := EnsureWorktree(context.Background(), repoDir, t.TempDir(), "feat/agent-", "deps")
+		if err != nil {
+			t.Fatalf("EnsureWorktree failed: %v", err)
+		}
+		info, lErr := os.Lstat(filepath.Join(wt.WorktreeRoot, "node_modules"))
+		if linked := lErr == nil && info.Mode()&os.ModeSymlink != 0; linked != wantLink {
+			t.Fatalf(".gitignore %q: node_modules linked=%v, want %v", pattern, linked, wantLink)
+		}
+		if status := chgTestRunGit(t, wt.WorktreeRoot, "status", "--porcelain"); strings.TrimSpace(status) != "" {
+			t.Fatalf(".gitignore %q: worktree must stay clean, got %q", pattern, status)
+		}
+		if err := RemoveWorktree(context.Background(), repoDir, wt.WorktreeRoot); err != nil {
+			t.Fatalf("RemoveWorktree failed: %v", err)
+		}
+		if _, err := os.Stat(wt.WorktreeRoot); !os.IsNotExist(err) {
+			t.Fatalf("expected worktree directory to be removed")
+		}
+	}
+}

@@ -132,9 +132,9 @@ func TestFanInWakesChildDeclaredOnlyViaDependsOn(t *testing.T) {
 	}
 }
 
-// 2. Diamond DAG with TriggerOnlyOnContractChange skip propagation:
-//    (a) Partial skip: B skipped while A completes -> join wakes and runs!
-//    (b) Full skip: both B1 and B2 skipped -> join is skipped and run finishes cleanly without deadlock!
+//  2. Diamond DAG with TriggerOnlyOnContractChange skip propagation:
+//     (a) Partial skip: B skipped while A completes -> join wakes and runs!
+//     (b) Full skip: both B1 and B2 skipped -> join is skipped and run finishes cleanly without deadlock!
 func TestDiamondContractSkipPropagationNoDeadlock(t *testing.T) {
 	t.Run("partial skip wakes diamond join", func(t *testing.T) {
 		rootDir := t.TempDir()
@@ -282,8 +282,8 @@ func TestMidLoopMaxHopsAbortDoesNotLeakActiveCount(t *testing.T) {
 	}
 }
 
-// 4. onWorkerExit deadlock detection: when activeCount drops to 0 and a layer remains in
-//    StateWaitingUpstream with unsatisfied parents, fail fast instead of hanging in RunRunning forever.
+//  4. onWorkerExit deadlock detection: when activeCount drops to 0 and a layer remains in
+//     StateWaitingUpstream with unsatisfied parents, fail fast instead of hanging in RunRunning forever.
 func TestOnWorkerExitDetectsUnsatisfiedWaitingUpstreamDeadlock(t *testing.T) {
 	rootDir := t.TempDir()
 	layers := []config.LayerConfig{
@@ -432,8 +432,8 @@ func TestProcessGroupIsolationCancelsBackgroundChildProcess(t *testing.T) {
 	}
 }
 
-// 7. Verifier CHANGES_REQUESTED enforces RunBlocked / StateNeedsReview, receives committed diffs & worktree info,
-//    runs single-layer verifier in active worktree, and accumulates planner + layer + verifier costs.
+//  7. Verifier CHANGES_REQUESTED enforces RunBlocked / StateNeedsReview, receives committed diffs & worktree info,
+//     runs single-layer verifier in active worktree, and accumulates planner + layer + verifier costs.
 func TestVerifierChangesRequestedBlocksRunReceivesDiffAndTracksCost(t *testing.T) {
 	repoDir := t.TempDir()
 	_ = initPipelineGitRepo(t, repoDir)
@@ -683,6 +683,7 @@ func TestPersistenceRoundTripAndParallelFanOutApprovals(t *testing.T) {
 		eng1.runs[run.ID] = eng1.buildRestoredRuntime(run)
 		eng1.SaveWorkspaceRunsLocked(ws.ID)
 		eng1.mu.Unlock()
+		eng1.FlushPersistence()
 
 		eng2, _ := newPersistenceTestEngine(t, dataDir)
 		if err := eng2.LoadPersistedRuns(); err != nil {

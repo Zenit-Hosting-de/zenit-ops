@@ -432,33 +432,4 @@ func TestModelHelpersAndPresets(t *testing.T) {
 	if IsNeonModel("gemini-4-hydrogen") || IsNeonModel("claude-sonnet-4-5") {
 		t.Errorf("expected IsNeonModel to reject non-neon models")
 	}
-
-	layers := AntigravityPresetLayers("/repos/backend", "/repos/frontend", "/repos/zenit-ui", "/repos/daemon")
-	if len(layers) != 4 {
-		t.Fatalf("expected 4 preset layers, got %d", len(layers))
-	}
-
-	wantFirst := map[string]string{
-		"backend":  ModelAntigravityNeon,
-		"ui-lib":   ModelAntigravityNeon,
-		"frontend": ModelAntigravityHydrogen,
-		"daemon":   ModelAntigravityHydrogen,
-	}
-	wantRetry := map[string]string{
-		"backend":  ModelAntigravityNeonXHigh,
-		"ui-lib":   ModelAntigravityNeonXHigh,
-		"frontend": ModelAntigravityNeon,
-		"daemon":   ModelAntigravityNeon,
-	}
-
-	for _, l := range layers {
-		m0, _, _ := ResolveExecutionModel(l, l.Provider, 0)
-		if m0 != wantFirst[l.ID] {
-			t.Errorf("layer %s attempt 0 model = %q, want %q", l.ID, m0, wantFirst[l.ID])
-		}
-		m1, _, _ := ResolveExecutionModel(l, l.Provider, 1)
-		if m1 != wantRetry[l.ID] {
-			t.Errorf("layer %s retry model = %q, want %q", l.ID, m1, wantRetry[l.ID])
-		}
-	}
 }

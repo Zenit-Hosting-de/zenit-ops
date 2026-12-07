@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -91,6 +93,7 @@ type SubagentRun struct {
 	WorktreeRoot    string             `json:"worktreeRoot,omitempty"`
 	WorktreeCleaned bool               `json:"worktreeCleaned,omitempty"`
 	UsingWorktree   bool               `json:"usingWorktree,omitempty"`
+	KeepWorktree    bool               `json:"keepWorktree,omitempty"`
 	Branch          string             `json:"branch,omitempty"`
 	BaseBranch      string             `json:"baseBranch,omitempty"`
 	Provider        string             `json:"provider"`
@@ -179,21 +182,11 @@ func (r *Runner) SpawnSubagent(ctx context.Context, ws config.Workspace, req Spa
 		subRef = "builder"
 	}
 
-	// Look up subagent persona in target layer first, then workspace root.
-	spec, hasSpec := config.LoadSubagent(targetDir, subRef)
-	if !hasSpec && targetDir != ws.Path {
-		spec, hasSpec = config.LoadSubagent(ws.Path, subRef)
-	}
-	if !hasSpec {
-		spec = config.ParseSubagentMarkdown(subRef+".md", "", "# "+subRef+"\n")
-	}
+	spec := resolveSpawnPersona(targetDir, ws.Path, subRef)
 
 	access := strings.ToLower(strings.TrimSpace(req.Access))
 	if access == "" {
-		access = spec.Access
-	}
-	if access == "" {
-		access = config.AccessWorktreeWrite
+		access = personaAccess(spec)
 	}
 
 	// Atomically reserve a concurrency slot BEFORE worktree creation and enqueueing
@@ -351,6 +344,7 @@ func (r *Runner) SpawnSubagent(ctx context.Context, ws config.Workspace, req Spa
 		WorkDir:       workDir,
 		WorktreeRoot:  worktreeRoot,
 		UsingWorktree: usingWorktree,
+		KeepWorktree:  req.KeepWorktree,
 		Branch:        branch,
 		BaseBranch:    baseBranch,
 		Provider:      job.Provider,
@@ -373,13 +367,18 @@ func (r *Runner) SpawnSubagent(ctx context.Context, ws config.Workspace, req Spa
 	}
 	slotHeld = false
 	evicted := r.pruneSubagentRunsLocked()
+	if sr.KeepWorktree && sr.UsingWorktree {
+		r.persistKeptSubagentsLocked()
+	}
 	snap := cloneSubagentRun(sr)
 	r.subagentsMu.Unlock()
 
 	if len(evicted) > 0 {
 		go func(items []worktreeCleanupTarget) {
 			for _, it := range items {
-				cleanupSubagentWorktreeDir(it.repoPath, it.wtRoot, it.wtBase)
+				if saveSubagentWorktreeWork(it.wtRoot) {
+					cleanupSubagentWorktreeDir(it.repoPath, it.wtRoot, it.wtBase)
+				}
 			}
 		}(evicted)
 	}
@@ -503,6 +502,9 @@ func (r *Runner) SpawnSubagent(ctx context.Context, ws config.Workspace, req Spa
 				cur.WorkDir = targetDir
 				cur.WorktreeCleaned = true
 			}
+			if cur.KeepWorktree {
+				r.persistKeptSubagentsLocked()
+			}
 		}
 		r.subagentsMu.Unlock()
 	}()
@@ -522,6 +524,44 @@ func (r *Runner) SpawnSubagent(ctx context.Context, ws config.Workspace, req Spa
 	}
 
 	return snap, nil
+}
+
+// resolveSpawnPersona looks up a subagent persona in the target layer first, then the workspace root,
+// and falls back to a name-inferred persona.
+func resolveSpawnPersona(targetDir, wsPath, subRef string) config.SubagentSpec {
+	spec, hasSpec := config.LoadSubagent(targetDir, subRef)
+	if !hasSpec && targetDir != wsPath {
+		spec, hasSpec = config.LoadSubagent(wsPath, subRef)
+	}
+	if !hasSpec {
+		spec = config.ParseSubagentMarkdown(subRef+".md", "", "# "+subRef+"\n")
+	}
+	return spec
+}
+
+func personaAccess(spec config.SubagentSpec) string {
+	if a := strings.ToLower(strings.TrimSpace(spec.Access)); a != "" {
+		return a
+	}
+	return config.AccessWorktreeWrite
+}
+
+// SubagentPersonaAccess returns the access SpawnSubagent applies to req when req.Access is empty.
+func SubagentPersonaAccess(ws config.Workspace, req SpawnSubagentRequest) string {
+	targetDir := ws.Path
+	if layerID := strings.TrimSpace(req.LayerID); layerID != "" {
+		for _, l := range ws.Layers {
+			if l.ID == layerID {
+				targetDir = resolveRunnerLayerPath(ws.Path, l.Path, l.Role)
+				break
+			}
+		}
+	}
+	subRef := strings.TrimSpace(req.Subagent)
+	if subRef == "" {
+		subRef = "builder"
+	}
+	return personaAccess(resolveSpawnPersona(targetDir, ws.Path, subRef))
 }
 
 // ListSubagentRuns returns all tracked subagent runs for workspaceID (newest first).
@@ -623,12 +663,6 @@ func (r *Runner) CancelSubagentRun(workspaceID, runID string) (*SubagentRun, err
 	return nil, errors.New("subagent run not found")
 }
 
-func (r *Runner) activeSubagentCount(workspaceID string) int {
-	r.subagentsMu.RLock()
-	defer r.subagentsMu.RUnlock()
-	return r.activeSubagentCountLocked(workspaceID)
-}
-
 func (r *Runner) activeSubagentCountLocked(workspaceID string) int {
 	count := 0
 	for _, sr := range r.subagents {
@@ -640,6 +674,7 @@ func (r *Runner) activeSubagentCountLocked(workspaceID string) int {
 }
 
 type worktreeCleanupTarget struct {
+	id       string
 	repoPath string
 	wtRoot   string
 	wtBase   string
@@ -789,18 +824,23 @@ func (r *Runner) MergeSubagentWorktree(ctx context.Context, ws config.Workspace,
 		return res, fmt.Errorf("source branch %q is identical to target branch %q", cp.Branch, targetBranch)
 	}
 
+	// Untracked files (agent notes, graph caches) never block a merge; only tracked edits do.
 	mainStatus := gitops.Status(repoCtx, cp.RepoPath)
-	if !mainStatus.Clean {
+	if !mainStatus.IsGitRepo {
+		return res, errors.New("target repository status could not be read")
+	}
+	if hasTrackedChanges(mainStatus.ChangedFiles) {
 		return res, errors.New("target repository has uncommitted changes — commit or stash before merging subagent worktree")
 	}
 
 	mergeMsg := fmt.Sprintf("Merge subagent/%s (%s)", cp.SubagentID, cp.ID)
 	var gitOut gitops.RunResult
 	var mergeErr error
+	identity := gitops.IdentityFallbackArgs(repoCtx, cp.RepoPath)
 
 	switch normStrategy {
 	case "merge":
-		gitOut, mergeErr = gitops.RunGit(repoCtx, gitops.RunOptions{Dir: cp.RepoPath, Mutating: true}, "merge", "--no-ff", cp.Branch, "-m", mergeMsg)
+		gitOut, mergeErr = gitops.RunGit(repoCtx, gitops.RunOptions{Dir: cp.RepoPath, Mutating: true}, append(identity, "merge", "--no-ff", cp.Branch, "-m", mergeMsg)...)
 		if mergeErr != nil {
 			_, _ = gitops.RunGit(repoCtx, gitops.RunOptions{Dir: cp.RepoPath, Mutating: true}, "merge", "--abort")
 		}
@@ -811,7 +851,7 @@ func (r *Runner) MergeSubagentWorktree(ctx context.Context, ws config.Workspace,
 		if mergeErr != nil {
 			_, _ = gitops.RunGit(repoCtx, gitops.RunOptions{Dir: cp.RepoPath, Mutating: true}, "reset", "--merge")
 		} else {
-			commitOut, commitErr := gitops.RunGit(repoCtx, gitops.RunOptions{Dir: cp.RepoPath, Mutating: true}, "commit", "-m", mergeMsg)
+			commitOut, commitErr := gitops.RunGit(repoCtx, gitops.RunOptions{Dir: cp.RepoPath, Mutating: true}, append(identity, "commit", "-m", mergeMsg)...)
 			gitOut.Stdout = strings.TrimSpace(gitOut.Stdout + "\n" + commitOut.Stdout)
 			gitOut.Stderr = strings.TrimSpace(gitOut.Stderr + "\n" + commitOut.Stderr)
 			if commitErr != nil && !strings.Contains(strings.ToLower(commitOut.Combined()), "nothing to commit") {
@@ -824,7 +864,7 @@ func (r *Runner) MergeSubagentWorktree(ctx context.Context, ws config.Workspace,
 			base = targetBranch
 		}
 		rangeSpec := base + ".." + cp.Branch
-		gitOut, mergeErr = gitops.RunGit(repoCtx, gitops.RunOptions{Dir: cp.RepoPath, Mutating: true}, "cherry-pick", rangeSpec)
+		gitOut, mergeErr = gitops.RunGit(repoCtx, gitops.RunOptions{Dir: cp.RepoPath, Mutating: true}, append(identity, "cherry-pick", rangeSpec)...)
 		if mergeErr != nil {
 			_, _ = gitops.RunGit(repoCtx, gitops.RunOptions{Dir: cp.RepoPath, Mutating: true}, "cherry-pick", "--abort")
 		}
@@ -890,10 +930,83 @@ func (r *Runner) CleanupSubagentWorktree(workspaceID, runID string) error {
 	sr.WorktreeRoot = ""
 	sr.WorkDir = sr.RepoPath
 	sr.WorktreeCleaned = true
+	if sr.KeepWorktree {
+		r.persistKeptSubagentsLocked()
+	}
 	r.subagentsMu.Unlock()
 
 	cleanupSubagentWorktreeDir(repoPath, wtRoot, wtBase)
 	return nil
+}
+
+func (r *Runner) keptSubagentsPath() string {
+	return filepath.Join(r.store.DataDir(), "subagent_worktrees.json")
+}
+
+// persistKeptSubagentsLocked records the runs whose worktree the user asked to keep, so after a
+// restart they are tracked again instead of being swept as orphans. Caller holds subagentsMu.
+func (r *Runner) persistKeptSubagentsLocked() {
+	if r.store == nil {
+		return
+	}
+	kept := []SubagentRun{}
+	for _, sr := range r.subagents {
+		if !sr.KeepWorktree || !sr.UsingWorktree || sr.WorktreeRoot == "" {
+			continue
+		}
+		kept = append(kept, SubagentRun{
+			ID:            sr.ID,
+			WorkspaceID:   sr.WorkspaceID,
+			SubagentID:    sr.SubagentID,
+			LayerID:       sr.LayerID,
+			RepoPath:      sr.RepoPath,
+			WorkDir:       sr.WorkDir,
+			WorktreeRoot:  sr.WorktreeRoot,
+			UsingWorktree: true,
+			KeepWorktree:  true,
+			Branch:        sr.Branch,
+			BaseBranch:    sr.BaseBranch,
+			Provider:      sr.Provider,
+			Status:        sr.Status,
+			CreatedAt:     sr.CreatedAt,
+			FinishedAt:    sr.FinishedAt,
+		})
+	}
+	sort.Slice(kept, func(i, j int) bool { return kept[i].ID < kept[j].ID })
+	data, err := json.MarshalIndent(kept, "", "  ")
+	if err == nil {
+		err = config.WriteFileAtomic(r.keptSubagentsPath(), data, 0o600)
+	}
+	if err != nil {
+		log.Printf("runner: persisting kept subagent worktrees failed: %v", err)
+	}
+}
+
+// loadKeptSubagents restores the kept-worktree runs recorded before a restart.
+func (r *Runner) loadKeptSubagents() {
+	if r.store == nil {
+		return
+	}
+	raw, err := os.ReadFile(r.keptSubagentsPath())
+	if err != nil {
+		return
+	}
+	var kept []SubagentRun
+	if err := json.Unmarshal(raw, &kept); err != nil {
+		log.Printf("runner: ignoring unreadable %s: %v", r.keptSubagentsPath(), err)
+		return
+	}
+	for i := range kept {
+		sr := &kept[i]
+		if sr.ID == "" || sr.WorktreeRoot == "" {
+			continue
+		}
+		if sr.Status == JobQueued || sr.Status == JobRunning {
+			sr.Status = JobFailed
+			sr.Error = "Daemon-Neustart während der Ausführung"
+		}
+		r.subagents[sr.ID] = sr
+	}
 }
 
 // PruneSubagentWorktrees removes stale/orphaned subagent worktree directories under
@@ -913,7 +1026,6 @@ func (r *Runner) PruneSubagentWorktrees(maxAge time.Duration) int {
 		id         string
 		finishedAt time.Time
 		createdAt  time.Time
-		active     bool
 	}
 	var inactiveWTs []trackedWT
 	for id, sr := range r.subagents {
@@ -924,6 +1036,9 @@ func (r *Runner) PruneSubagentWorktrees(maxAge time.Duration) int {
 		}
 		if sr.UsingWorktree && sr.WorktreeRoot != "" {
 			activeOrTracked[id] = true
+			if sr.KeepWorktree {
+				continue
+			}
 			inactiveWTs = append(inactiveWTs, trackedWT{
 				id:         id,
 				finishedAt: sr.FinishedAt,
@@ -953,15 +1068,11 @@ func (r *Runner) PruneSubagentWorktrees(maxAge time.Duration) int {
 		if retained > maxRetainedSubagentWorktrees || expired {
 			if sr, exists := r.subagents[it.id]; exists {
 				toClean = append(toClean, worktreeCleanupTarget{
+					id:       sr.ID,
 					repoPath: sr.RepoPath,
 					wtRoot:   sr.WorktreeRoot,
 					wtBase:   filepath.Join(subagentsRoot, sr.ID),
 				})
-				sr.UsingWorktree = false
-				sr.WorktreeRoot = ""
-				sr.WorkDir = sr.RepoPath
-				sr.WorktreeCleaned = true
-				delete(activeOrTracked, it.id)
 				retained--
 			}
 		}
@@ -970,6 +1081,23 @@ func (r *Runner) PruneSubagentWorktrees(maxAge time.Duration) int {
 
 	removed := 0
 	for _, target := range toClean {
+		if !saveSubagentWorktreeWork(target.wtRoot) {
+			continue
+		}
+		r.subagentsMu.Lock()
+		sr, exists := r.subagents[target.id]
+		stillIdle := exists && sr.WorktreeRoot == target.wtRoot && sr.Status != JobQueued && sr.Status != JobRunning
+		if stillIdle {
+			sr.UsingWorktree = false
+			sr.WorktreeRoot = ""
+			sr.WorkDir = sr.RepoPath
+			sr.WorktreeCleaned = true
+		}
+		r.subagentsMu.Unlock()
+		if !stillIdle {
+			continue
+		}
+		delete(activeOrTracked, target.id)
 		cleanupSubagentWorktreeDir(target.repoPath, target.wtRoot, target.wtBase)
 		removed++
 	}
@@ -993,6 +1121,17 @@ func (r *Runner) PruneSubagentWorktrees(maxAge time.Duration) int {
 			}
 		}
 		fullDir := filepath.Join(subagentsRoot, name)
+		saved := true
+		if kids, kErr := os.ReadDir(fullDir); kErr == nil {
+			for _, k := range kids {
+				if k.IsDir() && !saveSubagentWorktreeWork(filepath.Join(fullDir, k.Name())) {
+					saved = false
+				}
+			}
+		}
+		if !saved {
+			continue
+		}
 		if rmErr := os.RemoveAll(fullDir); rmErr == nil {
 			removed++
 		}
@@ -1005,6 +1144,33 @@ func (r *Runner) subagentWorktreeBaseDir(subRunID string) string {
 		return ""
 	}
 	return filepath.Join(r.store.DataDir(), "worktrees", "subagents", subRunID)
+}
+
+// saveSubagentWorktreeWork commits uncommitted changes in wtRoot as WIP on its branch so pruning
+// never destroys a result; false means the worktree must not be removed.
+func saveSubagentWorktreeWork(wtRoot string) bool {
+	if strings.TrimSpace(wtRoot) == "" {
+		return true
+	}
+	// Only a linked worktree root has its own .git; never let git walk up into an enclosing repo.
+	if _, err := os.Lstat(filepath.Join(wtRoot, ".git")); err != nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	st := gitops.Status(ctx, wtRoot)
+	if !st.IsGitRepo {
+		return false
+	}
+	if st.Clean {
+		return true
+	}
+	if _, err := gitops.WIPCommit(ctx, wtRoot, "wip: auto-saved subagent worktree before pruning"); err != nil {
+		// WIPCommit skips ephemeral state/done_*.md files; an empty index means nothing else was left to save.
+		_, diffErr := gitops.RunGit(ctx, gitops.RunOptions{Dir: wtRoot, Timeout: 10 * time.Second}, "diff", "--cached", "--quiet")
+		return diffErr == nil
+	}
+	return true
 }
 
 func cleanupSubagentWorktreeDir(repoPath, wtRoot, wtBase string) {
@@ -1042,6 +1208,9 @@ func (r *Runner) pruneSubagentRunsLocked() []worktreeCleanupTarget {
 	for _, it := range all {
 		if len(r.subagents) <= maxTrackedSubagentRuns {
 			break
+		}
+		if sr, exists := r.subagents[it.id]; exists && sr.KeepWorktree && sr.UsingWorktree {
+			continue
 		}
 		if !it.active {
 			if sr, exists := r.subagents[it.id]; exists && sr.UsingWorktree && sr.WorktreeRoot != "" {
@@ -1140,4 +1309,13 @@ func newSubagentRunID() string {
 	var b [4]byte
 	_, _ = rand.Read(b[:])
 	return "sub-" + hex.EncodeToString(b[:])
+}
+
+func hasTrackedChanges(files []gitops.FileChange) bool {
+	for _, f := range files {
+		if !f.Untracked {
+			return true
+		}
+	}
+	return false
 }

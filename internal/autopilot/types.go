@@ -31,55 +31,55 @@ type GoalProgress struct {
 // Goal represents a high-level engineering objective decomposed into dependency-ordered
 // workspace tasks and executed autonomously by the Autopilot engine.
 type Goal struct {
-	ID                  string         `json:"id"`
-	WorkspaceID         string         `json:"workspaceId"`
-	Title               string         `json:"title"`
-	Description         string         `json:"description"`
-	Status              GoalStatus     `json:"status"`
-	Priority            tasks.Priority `json:"priority"`
-	TargetLayers        []string       `json:"targetLayers,omitempty"`
+	ID                    string         `json:"id"`
+	WorkspaceID           string         `json:"workspaceId"`
+	Title                 string         `json:"title"`
+	Description           string         `json:"description"`
+	Status                GoalStatus     `json:"status"`
+	Priority              tasks.Priority `json:"priority"`
+	TargetLayers          []string       `json:"targetLayers,omitempty"`
 	AutoCreatePRs         bool           `json:"autoCreatePRs,omitempty"`
 	AutoPRDraft           bool           `json:"autoPRDraft,omitempty"`
 	AutoMergeToDevelop    bool           `json:"autoMergeToDevelop,omitempty"`
 	AutoMergeTargetBranch string         `json:"autoMergeTargetBranch,omitempty"`
 	ProtectedBranches     []string       `json:"protectedBranches,omitempty"`
 	UseWorktrees          bool           `json:"useWorktrees,omitempty"`
-	EnableVerifier      bool           `json:"enableVerifier,omitempty"`
-	MaxVerifierFixLoops int            `json:"maxVerifierFixLoops,omitempty"`
-	AutoPlan            bool           `json:"autoPlan,omitempty"`
-	MaxRetriesPerTask   int            `json:"maxRetriesPerTask,omitempty"`
-	MaxConcurrentRuns   int            `json:"maxConcurrentRuns,omitempty"`
-	StopOnFailure       bool           `json:"stopOnFailure,omitempty"`
-	TargetReleaseTag    string         `json:"targetReleaseTag,omitempty"`
-	Progress            GoalProgress   `json:"progress"`
-	CreatedAt           time.Time      `json:"createdAt"`
-	UpdatedAt           time.Time      `json:"updatedAt"`
-	StartedAt           *time.Time     `json:"startedAt,omitempty"`
-	CompletedAt         *time.Time     `json:"completedAt,omitempty"`
+	EnableVerifier        bool           `json:"enableVerifier,omitempty"`
+	MaxVerifierFixLoops   int            `json:"maxVerifierFixLoops,omitempty"`
+	AutoPlan              bool           `json:"autoPlan,omitempty"`
+	MaxRetriesPerTask     int            `json:"maxRetriesPerTask,omitempty"`
+	MaxConcurrentRuns     int            `json:"maxConcurrentRuns,omitempty"`
+	StopOnFailure         bool           `json:"stopOnFailure,omitempty"`
+	TargetReleaseTag      string         `json:"targetReleaseTag,omitempty"`
+	Progress              GoalProgress   `json:"progress"`
+	CreatedAt             time.Time      `json:"createdAt"`
+	UpdatedAt             time.Time      `json:"updatedAt"`
+	StartedAt             *time.Time     `json:"startedAt,omitempty"`
+	CompletedAt           *time.Time     `json:"completedAt,omitempty"`
 }
 
 // GoalPatch defines partial updates applied to an existing Goal. Nil pointer fields are untouched.
 type GoalPatch struct {
-	Title               *string         `json:"title,omitempty"`
-	Description         *string         `json:"description,omitempty"`
-	Status              *GoalStatus     `json:"status,omitempty"`
-	Priority            *tasks.Priority `json:"priority,omitempty"`
-	TargetLayers        *[]string       `json:"targetLayers,omitempty"`
+	Title                 *string         `json:"title,omitempty"`
+	Description           *string         `json:"description,omitempty"`
+	Status                *GoalStatus     `json:"status,omitempty"`
+	Priority              *tasks.Priority `json:"priority,omitempty"`
+	TargetLayers          *[]string       `json:"targetLayers,omitempty"`
 	AutoCreatePRs         *bool           `json:"autoCreatePRs,omitempty"`
 	AutoPRDraft           *bool           `json:"autoPRDraft,omitempty"`
 	AutoMergeToDevelop    *bool           `json:"autoMergeToDevelop,omitempty"`
 	AutoMergeTargetBranch *string         `json:"autoMergeTargetBranch,omitempty"`
 	ProtectedBranches     *[]string       `json:"protectedBranches,omitempty"`
 	UseWorktrees          *bool           `json:"useWorktrees,omitempty"`
-	EnableVerifier      *bool           `json:"enableVerifier,omitempty"`
-	MaxVerifierFixLoops *int            `json:"maxVerifierFixLoops,omitempty"`
-	AutoPlan            *bool           `json:"autoPlan,omitempty"`
-	MaxRetriesPerTask   *int            `json:"maxRetriesPerTask,omitempty"`
-	MaxConcurrentRuns   *int            `json:"maxConcurrentRuns,omitempty"`
-	StopOnFailure       *bool           `json:"stopOnFailure,omitempty"`
-	TargetReleaseTag    *string         `json:"targetReleaseTag,omitempty"`
-	StartedAt           *time.Time      `json:"startedAt,omitempty"`
-	CompletedAt         *time.Time      `json:"completedAt,omitempty"`
+	EnableVerifier        *bool           `json:"enableVerifier,omitempty"`
+	MaxVerifierFixLoops   *int            `json:"maxVerifierFixLoops,omitempty"`
+	AutoPlan              *bool           `json:"autoPlan,omitempty"`
+	MaxRetriesPerTask     *int            `json:"maxRetriesPerTask,omitempty"`
+	MaxConcurrentRuns     *int            `json:"maxConcurrentRuns,omitempty"`
+	StopOnFailure         *bool           `json:"stopOnFailure,omitempty"`
+	TargetReleaseTag      *string         `json:"targetReleaseTag,omitempty"`
+	StartedAt             *time.Time      `json:"startedAt,omitempty"`
+	CompletedAt           *time.Time      `json:"completedAt,omitempty"`
 }
 
 // WorkspaceConfig configures autonomous background pipeline dispatch for a single workspace.

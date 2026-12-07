@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/procgroup"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 )
 
@@ -433,9 +434,12 @@ func runStreamingHook(ctx context.Context, layerDir, command string, onLine func
 	}
 	cmd.Stdin = strings.NewReader("")
 	cmd.Env = append(os.Environ(), "CI=true", "FORCE_COLOR=0", "NG_CLI_ANALYTICS=false")
-	configureHookProcessGroup(cmd)
+	// Windows: no separate process group; Stop kills the tree via taskkill /T.
+	if runtime.GOOS != "windows" {
+		procgroup.Configure(cmd)
+	}
 	cmd.Cancel = func() error {
-		return killHookProcessGroup(cmd)
+		return procgroup.Stop(cmd)
 	}
 	cmd.WaitDelay = 2 * time.Second
 
@@ -454,18 +458,41 @@ func runStreamingHook(ctx context.Context, layerDir, command string, onLine func
 
 	var bufMu sync.Mutex
 	var outBuf strings.Builder
+	emit := func(line string, isStderr bool) {
+		bufMu.Lock()
+		outBuf.WriteString(line)
+		outBuf.WriteByte('\n')
+		bufMu.Unlock()
+		if onLine != nil && strings.TrimSpace(line) != "" {
+			onLine(line, isStderr)
+		}
+	}
+	// Reads line by line and truncates over-long lines while still draining the pipe,
+	// so a huge single-line output can never stall the hook until the idle timeout.
 	readStream := func(r io.Reader, isStderr bool) {
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 0, 64*1024), 512*1024)
-		for sc.Scan() {
-			line := sc.Text()
-			wd.Touch()
-			bufMu.Lock()
-			outBuf.WriteString(line)
-			outBuf.WriteByte('\n')
-			bufMu.Unlock()
-			if onLine != nil && strings.TrimSpace(line) != "" {
-				onLine(line, isStderr)
+		br := bufio.NewReaderSize(r, 64*1024)
+		var line []byte
+		truncated := false
+		for {
+			chunk, isPrefix, err := br.ReadLine()
+			if len(chunk) > 0 {
+				wd.Touch()
+				if room := maxHookLineBytes - len(line); room >= len(chunk) {
+					line = append(line, chunk...)
+				} else {
+					line = append(line, chunk[:max(room, 0)]...)
+					truncated = true
+				}
+			}
+			if err != nil {
+				if len(line) > 0 {
+					emit(hookLineString(line, truncated), isStderr)
+				}
+				return
+			}
+			if !isPrefix {
+				emit(hookLineString(line, truncated), isStderr)
+				line, truncated = line[:0], false
 			}
 		}
 	}
@@ -487,6 +514,15 @@ func runStreamingHook(ctx context.Context, layerDir, command string, onLine func
 		return outBuf.String(), fmt.Errorf("postHook Inaktivitäts-Timeout (%v ohne Output)", defaultHookIdleTimeout)
 	}
 	return outBuf.String(), waitErr
+}
+
+const maxHookLineBytes = 512 * 1024
+
+func hookLineString(line []byte, truncated bool) string {
+	if truncated {
+		return string(line) + " …[Zeile gekürzt]"
+	}
+	return string(line)
 }
 
 // isTransientProviderError detects temporary network, rate-limit, or upstream API outages

@@ -3,7 +3,9 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -55,15 +57,6 @@ type AgentMigrationResult struct {
 	Skipped        []string `json:"skipped"`
 	RemovedLegacy  []string `json:"removedLegacy"`
 	Summary        string   `json:"summary"`
-}
-
-// AgentDir returns <workspacePath>/.agent.
-func AgentDir(workspacePath string) string {
-	clean := strings.TrimSpace(workspacePath)
-	if clean == "" {
-		return ""
-	}
-	return filepath.Join(clean, AgentDirName)
 }
 
 // EnsureAgentDirMigrated runs a fast, idempotent, non-destructive automatic migration of
@@ -199,6 +192,12 @@ func MigrateAgentDir(workspacePath string, opts AgentMigrationOptions) (AgentMig
 		RemovedLegacy:  []string{},
 	}
 
+	for _, name := range []string{AgentDirName, LegacyAgentsDirName} {
+		if fi, err := os.Lstat(filepath.Join(clean, name)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return res, fmt.Errorf("%s is a symlink: %w", name, ErrProtectedPath)
+		}
+	}
+
 	targetDir := filepath.Join(clean, AgentDirName)
 
 	// 1. Migrate legacy .agents/ directory -> .agent/
@@ -213,7 +212,7 @@ func MigrateAgentDir(workspacePath string, opts AgentMigrationOptions) (AgentMig
 	legacyIgnore := filepath.Join(clean, LegacyAgentsIgnoreFileName)
 	targetIgnore := filepath.Join(clean, AgentIgnoreFileName)
 	if legIgnInfo, err := os.Stat(legacyIgnore); err == nil && !legIgnInfo.IsDir() {
-		if err := migrateIgnoreFile(legacyIgnore, targetIgnore, opts, &res); err != nil {
+		if err := migrateIgnoreFile(clean, legacyIgnore, targetIgnore, opts, &res); err != nil {
 			return res, err
 		}
 	}
@@ -250,7 +249,9 @@ func migrateLegacyTree(root, legacyDir, targetDir string, opts AgentMigrationOpt
 			dirs = append(dirs, p)
 			return nil
 		}
-		files = append(files, p)
+		if d.Type().IsRegular() {
+			files = append(files, p)
+		}
 		return nil
 	})
 	if err != nil {
@@ -267,7 +268,7 @@ func migrateLegacyTree(root, legacyDir, targetDir string, opts AgentMigrationOpt
 		dst := filepath.Join(targetDir, rel)
 		dstLabel := filepath.ToSlash(filepath.Join(AgentDirName, relSlash))
 
-		raw, err := os.ReadFile(src)
+		raw, err := readAgentSource(root, src, false)
 		if err != nil {
 			continue
 		}
@@ -276,9 +277,10 @@ func migrateLegacyTree(root, legacyDir, targetDir string, opts AgentMigrationOpt
 			outBytes = rewriteLegacyAgentRefs(raw)
 		}
 
-		if existingBytes, statErr := os.ReadFile(dst); statErr == nil {
+		if lexists(dst) {
+			existingBytes, readErr := readAgentSource(root, dst, false)
 			// Target already exists: never overwrite different user content!
-			if bytes.Equal(bytes.TrimSpace(existingBytes), bytes.TrimSpace(outBytes)) ||
+			if readErr == nil && bytes.Equal(bytes.TrimSpace(existingBytes), bytes.TrimSpace(outBytes)) ||
 				bytes.Equal(bytes.TrimSpace(existingBytes), bytes.TrimSpace(raw)) {
 				// Identical content already safely in .agent/ -> clean up legacy duplicate.
 				if opts.RemoveEmptyLegacy && !opts.DryRun {
@@ -295,10 +297,7 @@ func migrateLegacyTree(root, legacyDir, targetDir string, opts AgentMigrationOpt
 		}
 
 		if !opts.DryRun {
-			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-				return fmt.Errorf("create target dir for %s: %w", dstLabel, err)
-			}
-			if err := os.WriteFile(dst, outBytes, 0o644); err != nil {
+			if err := writeAgentTarget(root, dst, outBytes); err != nil {
 				return fmt.Errorf("write migrated file %s: %w", dstLabel, err)
 			}
 			if opts.RemoveEmptyLegacy {
@@ -325,9 +324,13 @@ func migrateLegacyTree(root, legacyDir, targetDir string, opts AgentMigrationOpt
 	return nil
 }
 
-func migrateIgnoreFile(legacyPath, targetPath string, opts AgentMigrationOptions, res *AgentMigrationResult) error {
-	raw, err := os.ReadFile(legacyPath)
+func migrateIgnoreFile(root, legacyPath, targetPath string, opts AgentMigrationOptions, res *AgentMigrationResult) error {
+	raw, err := readAgentSource(root, legacyPath, false)
 	if err != nil {
+		return nil
+	}
+	if fi, err := os.Lstat(targetPath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		res.Skipped = append(res.Skipped, AgentIgnoreFileName+" (Symlink)")
 		return nil
 	}
 	var entries []string
@@ -378,16 +381,13 @@ func migrateIgnoreFile(legacyPath, targetPath string, opts AgentMigrationOptions
 func importClaudeIntoAgentDir(root, targetDir string, opts AgentMigrationOptions, res *AgentMigrationResult) error {
 	// 1. CLAUDE.md -> .agent/rules/05-imported-instructions.md
 	claudeMDPath := filepath.Join(root, "CLAUDE.md")
-	if raw, err := os.ReadFile(claudeMDPath); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+	if raw, err := readAgentSource(root, claudeMDPath, true); err == nil && len(bytes.TrimSpace(raw)) > 0 {
 		dst := filepath.Join(targetDir, "rules", "05-imported-instructions.md")
 		dstLabel := AgentDirName + "/rules/05-imported-instructions.md"
-		if !pathExists(dst) {
+		if !lexists(dst) {
 			content := "# Importierte Projekt-Anweisungen (aus CLAUDE.md)\n\n" + strings.TrimSpace(string(raw)) + "\n"
 			if !opts.DryRun {
-				if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-					return err
-				}
-				if err := os.WriteFile(dst, []byte(content), 0o644); err != nil {
+				if err := writeAgentTarget(root, dst, []byte(content)); err != nil {
 					return err
 				}
 			}
@@ -401,19 +401,19 @@ func importClaudeIntoAgentDir(root, targetDir string, opts AgentMigrationOptions
 	}
 
 	// 2. .claude/agents/*.md -> .agent/agents/*.md
-	importMarkdownSubdir(filepath.Join(claudeDir, "agents"), filepath.Join(targetDir, "agents"), "", opts, res)
+	importMarkdownSubdir(root, filepath.Join(claudeDir, "agents"), filepath.Join(targetDir, "agents"), "", opts, res)
 
 	// 3. .claude/rules/*.md & .claude/commands/*.md -> .agent/rules/imported-*.md
-	importMarkdownSubdir(filepath.Join(claudeDir, "rules"), filepath.Join(targetDir, "rules"), "imported-", opts, res)
-	importMarkdownSubdir(filepath.Join(claudeDir, "commands"), filepath.Join(targetDir, "rules"), "imported-cmd-", opts, res)
+	importMarkdownSubdir(root, filepath.Join(claudeDir, "rules"), filepath.Join(targetDir, "rules"), "imported-", opts, res)
+	importMarkdownSubdir(root, filepath.Join(claudeDir, "commands"), filepath.Join(targetDir, "rules"), "imported-cmd-", opts, res)
 
 	// 4. .claude/settings.json mcpServers -> merge into .agent/mcp.json (only missing keys)
 	settingsPath := filepath.Join(claudeDir, "settings.json")
-	if raw, err := os.ReadFile(settingsPath); err == nil {
+	if raw, err := readAgentSource(root, settingsPath, true); err == nil {
 		var parsed map[string]any
 		if json.Unmarshal(raw, &parsed) == nil {
 			if rawServers, ok := parsed["mcpServers"].(map[string]any); ok && len(rawServers) > 0 {
-				mergeMCPServersIntoAgent(filepath.Join(targetDir, "mcp.json"), rawServers, opts, res)
+				mergeMCPServersIntoAgent(root, filepath.Join(targetDir, "mcp.json"), rawServers, opts, res)
 			}
 		}
 	}
@@ -421,7 +421,7 @@ func importClaudeIntoAgentDir(root, targetDir string, opts AgentMigrationOptions
 	return nil
 }
 
-func importMarkdownSubdir(srcDir, dstDir, prefix string, opts AgentMigrationOptions, res *AgentMigrationResult) {
+func importMarkdownSubdir(root, srcDir, dstDir, prefix string, opts AgentMigrationOptions, res *AgentMigrationResult) {
 	entries, err := os.ReadDir(srcDir)
 	if err != nil {
 		return
@@ -433,18 +433,15 @@ func importMarkdownSubdir(srcDir, dstDir, prefix string, opts AgentMigrationOpti
 		name := prefix + e.Name()
 		dst := filepath.Join(dstDir, name)
 		relLabel := filepath.ToSlash(filepath.Join(AgentDirName, filepath.Base(dstDir), name))
-		if pathExists(dst) {
+		if lexists(dst) {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(srcDir, e.Name()))
+		raw, err := readAgentSource(root, filepath.Join(srcDir, e.Name()), true)
 		if err != nil || len(bytes.TrimSpace(raw)) == 0 {
 			continue
 		}
 		if !opts.DryRun {
-			if err := os.MkdirAll(dstDir, 0o755); err != nil {
-				continue
-			}
-			if err := os.WriteFile(dst, raw, 0o644); err != nil {
+			if err := writeAgentTarget(root, dst, raw); err != nil {
 				continue
 			}
 		}
@@ -452,11 +449,11 @@ func importMarkdownSubdir(srcDir, dstDir, prefix string, opts AgentMigrationOpti
 	}
 }
 
-func mergeMCPServersIntoAgent(targetMCPPath string, imported map[string]any, opts AgentMigrationOptions, res *AgentMigrationResult) {
+func mergeMCPServersIntoAgent(root, targetMCPPath string, imported map[string]any, opts AgentMigrationOptions, res *AgentMigrationResult) {
 	doc := map[string]any{
 		"mcpServers": map[string]any{},
 	}
-	if raw, err := os.ReadFile(targetMCPPath); err == nil {
+	if raw, err := readAgentSource(root, targetMCPPath, false); err == nil {
 		var existing map[string]any
 		if json.Unmarshal(raw, &existing) == nil && existing != nil {
 			doc = existing
@@ -479,15 +476,12 @@ func mergeMCPServersIntoAgent(targetMCPPath string, imported map[string]any, opt
 		return
 	}
 	if !opts.DryRun {
-		if err := os.MkdirAll(filepath.Dir(targetMCPPath), 0o755); err != nil {
-			return
-		}
 		out, err := json.MarshalIndent(doc, "", "  ")
 		if err != nil {
 			return
 		}
 		out = append(out, '\n')
-		if err := os.WriteFile(targetMCPPath, out, 0o644); err != nil {
+		if err := writeAgentTarget(root, targetMCPPath, out); err != nil {
 			return
 		}
 	}
@@ -504,6 +498,52 @@ func rewriteLegacyAgentRefs(raw []byte) []byte {
 	s = strings.ReplaceAll(s, ".agents/", ".agent/")
 	s = strings.ReplaceAll(s, ".agentsignore", ".agentignore")
 	return []byte(s)
+}
+
+const maxAgentMigrateFileBytes = 1 << 20
+
+// readAgentSource reads a regular file of at most 1 MiB. With follow=false a symlink is refused;
+// with follow=true it is read only when its target stays inside root.
+func readAgentSource(root, p string, follow bool) ([]byte, error) {
+	stat := os.Lstat
+	if follow {
+		if err := ConfineToWorkspace(root, p); err != nil {
+			return nil, err
+		}
+		stat = os.Stat
+	}
+	fi, err := stat(p)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > maxAgentMigrateFileBytes {
+		return nil, errors.New("not a regular file of at most 1 MiB")
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxAgentMigrateFileBytes))
+}
+
+// writeAgentTarget writes dst only when it stays inside root and is not itself a symlink.
+func writeAgentTarget(root, dst string, data []byte) error {
+	if err := ConfineToWorkspace(root, dst); err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(dst); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return ErrProtectedPath
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(dst, data, 0o644)
+}
+
+func lexists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
 }
 
 func pathExists(p string) bool {

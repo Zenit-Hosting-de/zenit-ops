@@ -110,10 +110,10 @@ func TestResolveAutoHealedHook_GoTestDiffScoping(t *testing.T) {
 
 func TestResolveAutoHealedHook_GoTestScoping_RootPackage(t *testing.T) {
 	repo := initTestGoGitRepo(t, map[string]string{
-		"go.mod":      "module example.com/app\n\ngo 1.22\n",
-		"main.go":     "package main\n",
-		"pkg/a/a.go":  "package a\n",
-		"pkg/b/b.go":  "package b\n",
+		"go.mod":     "module example.com/app\n\ngo 1.22\n",
+		"main.go":    "package main\n",
+		"pkg/a/a.go": "package a\n",
+		"pkg/b/b.go": "package b\n",
 	})
 
 	writeRepoFile(t, repo, "main.go", "package main\n// changed\n")
@@ -180,10 +180,10 @@ func TestResolveAutoHealedHook_GoTestScoping_OnlyNonGoOrDeletedDir(t *testing.T)
 
 func TestResolveAutoHealedHook_GoTestScoping_SubdirModule(t *testing.T) {
 	repo := initTestGoGitRepo(t, map[string]string{
-		"backend/go.mod":           "module example.com/backend\n\ngo 1.22\n",
-		"backend/internal/a/a.go":  "package a\n",
-		"backend/internal/b/b.go":  "package b\n",
-		"frontend/package.json":    `{"name":"fe"}`,
+		"backend/go.mod":          "module example.com/backend\n\ngo 1.22\n",
+		"backend/internal/a/a.go": "package a\n",
+		"backend/internal/b/b.go": "package b\n",
+		"frontend/package.json":   `{"name":"fe"}`,
 	})
 
 	writeRepoFile(t, repo, "backend/internal/a/a.go", "package a\n// changed\n")

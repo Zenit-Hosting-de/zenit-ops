@@ -104,7 +104,7 @@ func NewDXStore(dataDir string) *DXStore {
 	dd := strings.TrimSpace(dataDir)
 	var filePath string
 	if dd != "" {
-		dd = filepath.Clean(expandHome(dd))
+		dd = filepath.Clean(ExpandHome(dd))
 		filePath = filepath.Join(dd, dxStateFile)
 	}
 	s := &DXStore{
@@ -535,33 +535,9 @@ func (s *DXStore) saveLocked() error {
 		return fmt.Errorf("marshal dx state: %w", err)
 	}
 
-	tmpFile, err := os.CreateTemp(dir, "dx_state-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp dx state file: %w", err)
+	if err := WriteFileAtomic(s.path, raw, 0o600); err != nil {
+		return fmt.Errorf("write dx state file: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("chmod temp dx state file: %w", err)
-	}
-	if _, err := tmpFile.Write(raw); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("write temp dx state file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close temp dx state file: %w", err)
-	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
-		return fmt.Errorf("rename dx state file: %w", err)
-	}
-	cleanup = false
 	if info, err := os.Stat(s.path); err == nil {
 		s.lastMod = info.ModTime()
 		s.lastSize = info.Size()

@@ -29,7 +29,7 @@ func ResolveLayerPath(wsBasePath, rawPath string, roleHint ...string) string {
 	if p == "" {
 		return base
 	}
-	p = expandHome(p)
+	p = ExpandHome(p)
 	if !filepath.IsAbs(p) && base != "" {
 		p = filepath.Join(base, p)
 	}
@@ -59,12 +59,56 @@ func ResolveLayerPath(wsBasePath, rawPath string, roleHint ...string) string {
 	return exact
 }
 
+// ConfineToWorkspace returns ErrProtectedPath unless target, with every symlink resolved
+// (for a missing file: in its nearest existing ancestor), stays inside the resolved workspace
+// and outside its protected paths. Repo content can plant symlinks, so lexical checks are not enough.
+func ConfineToWorkspace(workspacePath, target string) error {
+	root, rootOK := resolveExistingPrefix(workspacePath)
+	real, ok := resolveExistingPrefix(target)
+	if !rootOK || !ok || root == "" {
+		return ErrProtectedPath
+	}
+	rel, err := filepath.Rel(root, real)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || IsProtectedPath(rel) {
+		return ErrProtectedPath
+	}
+	return nil
+}
+
+// resolveExistingPrefix resolves symlinks in the longest existing prefix of p and re-joins the rest.
+// It fails on a dangling symlink, whose eventual target cannot be checked.
+func resolveExistingPrefix(p string) (string, bool) {
+	abs := cleanAbsPath(p)
+	if abs == "" {
+		return "", false
+	}
+	rest := ""
+	for cur := abs; ; {
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(real, rest), true
+		}
+		if fi, err := os.Lstat(cur); err == nil {
+			// A non-link may have been created concurrently between the two calls.
+			if real, err := filepath.EvalSymlinks(cur); err == nil && fi.Mode()&os.ModeSymlink == 0 {
+				return filepath.Join(real, rest), true
+			}
+			return "", false
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs, true
+		}
+		rest = filepath.Join(filepath.Base(cur), rest)
+		cur = parent
+	}
+}
+
 func cleanAbsPath(raw string) string {
 	p := strings.TrimSpace(raw)
 	if p == "" {
 		return ""
 	}
-	p = expandHome(p)
+	p = ExpandHome(p)
 	if abs, err := filepath.Abs(p); err == nil {
 		return filepath.Clean(abs)
 	}
