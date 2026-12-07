@@ -50,19 +50,19 @@ func TestIsLikelySecretKeyAndMaskValue(t *testing.T) {
 		}
 	}
 
-	// Short secrets (<= 6 chars)
-	if got := MaskValue("API_KEY", "abc"); got != "•••• (3)" {
-		t.Errorf("MaskValue short secret = %q, want %q", got, "•••• (3)")
+	// Short secrets (<= 12 chars) reveal neither characters nor length
+	if got := MaskValue("API_KEY", "abc"); got != "••••••" {
+		t.Errorf("MaskValue short secret = %q, want %q", got, "••••••")
 	}
-	if got := MaskValue("API_SECRET", "123456"); got != "•••• (6)" {
-		t.Errorf("MaskValue 6-char secret = %q, want %q", got, "•••• (6)")
+	if got := MaskValue("API_SECRET", "pass123"); got != "••••••" {
+		t.Errorf("MaskValue 7-char secret = %q, want %q", got, "••••••")
 	}
 
-	// Long secret (> 6 chars)
+	// Long secret (> 12 chars) reveals only its length
 	longSecret := "super-secret-value-99"
 	gotLong := MaskValue("API_SECRET", longSecret)
-	if gotLong != "sup••••99" {
-		t.Errorf("MaskValue long secret = %q, want %q", gotLong, "sup••••99")
+	if gotLong != "•••• (21)" {
+		t.Errorf("MaskValue long secret = %q, want %q", gotLong, "•••• (21)")
 	}
 	if strings.Contains(gotLong, longSecret) {
 		t.Errorf("MaskValue leaked raw secret: %q", gotLong)

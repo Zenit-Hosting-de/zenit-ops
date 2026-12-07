@@ -225,12 +225,33 @@ func TestSelfDevAutoImproveAndRollbackValidation(t *testing.T) {
 		"task": "Improve cockpit status banner",
 	}, http.StatusBadRequest)
 
-	// 3. POST /self-dev/rollback when no backup (.prev) exists -> 404 Not Found
-	binDir := t.TempDir()
-	targetBin := filepath.Join(binDir, "zenit-ops")
+	// The active binary resolves to $HOME/.local/bin/zenit-ops once PATH has no zenit-ops.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", "")
+	targetBin := filepath.Join(home, ".local", "bin", "zenit-ops")
+	if err := os.MkdirAll(filepath.Dir(targetBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3a. POST /self-dev/promote|rollback with any other targetBinary -> 403 (any local caller could pick it)
+	elsewhere := filepath.Join(t.TempDir(), "zenit-ops")
+	if err := os.WriteFile(elsewhere+".prev", []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []string{"promote", "rollback"} {
+		env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/self-dev/"+route, map[string]any{
+			"targetBinary": elsewhere,
+			"noRestart":    true,
+		}, http.StatusForbidden)
+	}
+	if _, err := os.Stat(elsewhere); !os.IsNotExist(err) {
+		t.Fatalf("rejected rollback still wrote %s: %v", elsewhere, err)
+	}
+
+	// 3b. POST /self-dev/rollback when no backup (.prev) exists -> 404 Not Found
 	env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/self-dev/rollback", map[string]any{
-		"targetBinary": targetBin,
-		"noRestart":    true,
+		"noRestart": true,
 	}, http.StatusNotFound)
 
 	// 4. POST /self-dev/rollback with valid .prev backup and noRestart=true -> 200 OK
@@ -240,8 +261,13 @@ func TestSelfDevAutoImproveAndRollbackValidation(t *testing.T) {
 	if err := os.WriteFile(targetBin+".prev", []byte("healthy-v1"), 0o755); err != nil {
 		t.Fatalf("write backup binary: %v", err)
 	}
+	// The active binary named through a symlink (e.g. /usr/local/bin/zenit-ops) is accepted and uses the real backup.
+	alias := filepath.Join(t.TempDir(), "zenit-ops")
+	if err := os.Symlink(targetBin, alias); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
 	rawRollback := env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/self-dev/rollback", map[string]any{
-		"targetBinary": targetBin,
+		"targetBinary": alias,
 		"noRestart":    true,
 	}, http.StatusOK)
 	rbResp := decodeJSON[struct {

@@ -16,6 +16,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 )
 
 const (
@@ -33,6 +36,18 @@ type ProbeTarget struct {
 	Args    []string          `json:"args"`
 	Env     map[string]string `json:"env,omitempty"`
 	WorkDir string            `json:"workDir,omitempty"`
+	// Source is the workspace config file the target came from; empty for the built-in native server.
+	Source string `json:"source,omitempty"`
+}
+
+// ProbePlanEntry describes a process the prober would spawn from a workspace MCP config.
+// Env values are never exposed, only their keys.
+type ProbePlanEntry struct {
+	ID      string   `json:"id"`
+	Command string   `json:"command"`
+	Args    []string `json:"args"`
+	EnvKeys []string `json:"envKeys"`
+	Source  string   `json:"source"`
 }
 
 // ProbeResult captures the outcome of probing an MCP server via initialize + tools/list.
@@ -121,7 +136,7 @@ func ProbeStdioServer(ctx context.Context, target ProbeTarget) ProbeResult {
 		res.LatencyMs = time.Since(start).Milliseconds()
 		return res
 	}
-	stderrCap := &limitedBuffer{limit: maxStderrCapture}
+	stderrCap := gitops.NewLimitedBuffer(maxStderrCapture)
 	cmd.Stderr = stderrCap
 
 	if err := cmd.Start(); err != nil {
@@ -176,10 +191,13 @@ func ProbeStdioServer(ctx context.Context, target ProbeTarget) ProbeResult {
 // `.agents/mcp.json` if present) in workspacePath (always ensuring the native `zenit-ops`
 // server is included as fallback), applies optional filterIDs, and probes all matching MCP
 // servers concurrently while preserving deterministic order.
-func ProbeWorkspaceConfigs(ctx context.Context, workspacePath, binaryPath string, filterIDs []string) []ProbeResult {
+// Commands from the workspace config are repository-controlled, so unless confirmed is true
+// nothing is spawned when any such command matches: the second return value then lists
+// what would be executed and results is nil.
+func ProbeWorkspaceConfigs(ctx context.Context, workspacePath, binaryPath string, filterIDs []string, confirmed bool) ([]ProbeResult, []ProbePlanEntry) {
 	wsPath := strings.TrimSpace(workspacePath)
 	if wsPath != "" {
-		expanded := expandHomePath(wsPath)
+		expanded := config.ExpandHomePath(wsPath)
 		if abs, err := filepath.Abs(expanded); err == nil {
 			wsPath = filepath.Clean(abs)
 		} else {
@@ -222,9 +240,27 @@ func ProbeWorkspaceConfigs(ctx context.Context, workspacePath, binaryPath string
 		}
 	}
 
+	if !confirmed {
+		var plan []ProbePlanEntry
+		for _, t := range filteredTargets {
+			if t.Source == "" {
+				continue
+			}
+			envKeys := make([]string, 0, len(t.Env))
+			for k := range t.Env {
+				envKeys = append(envKeys, k)
+			}
+			sort.Strings(envKeys)
+			plan = append(plan, ProbePlanEntry{ID: t.ID, Command: t.Command, Args: nonNilStrings(t.Args), EnvKeys: envKeys, Source: t.Source})
+		}
+		if len(plan) > 0 {
+			return nil, plan
+		}
+	}
+
 	total := len(filteredTargets) + len(filteredNonStdio)
 	if total == 0 {
-		return []ProbeResult{}
+		return []ProbeResult{}, nil
 	}
 
 	results := make([]ProbeResult, len(filteredTargets))
@@ -239,7 +275,7 @@ func ProbeWorkspaceConfigs(ctx context.Context, workspacePath, binaryPath string
 	wg.Wait()
 
 	results = append(results, filteredNonStdio...)
-	return results
+	return results, nil
 }
 
 // CallLocalTool instantiates a local native MCP Server with opts and directly dispatches
@@ -597,6 +633,7 @@ func loadWorkspaceProbeTargets(wsPath, binPath string) ([]ProbeTarget, []ProbeRe
 
 	if wsPath != "" && !isProtectedPath(wsPath) {
 		var raw []byte
+		var source string
 		for _, candidate := range []string{
 			filepath.Join(wsPath, ".agent", "mcp.json"),
 			filepath.Join(wsPath, ".agents", "mcp.json"),
@@ -606,6 +643,7 @@ func loadWorkspaceProbeTargets(wsPath, binPath string) ([]ProbeTarget, []ProbeRe
 			}
 			if data, err := os.ReadFile(candidate); err == nil && len(bytes.TrimSpace(data)) > 0 {
 				raw = data
+				source = candidate
 				break
 			}
 		}
@@ -615,50 +653,50 @@ func loadWorkspaceProbeTargets(wsPath, binPath string) ([]ProbeTarget, []ProbeRe
 				Servers    map[string]mcpJSONEntry `json:"servers"`
 			}
 			if jsonErr := json.Unmarshal(raw, &parsed); jsonErr == nil {
-					entries := parsed.MCPServers
-					if len(entries) == 0 && len(parsed.Servers) > 0 {
-						entries = parsed.Servers
+				entries := parsed.MCPServers
+				if len(entries) == 0 && len(parsed.Servers) > 0 {
+					entries = parsed.Servers
+				}
+				ids := make([]string, 0, len(entries))
+				for id := range entries {
+					ids = append(ids, id)
+				}
+				sort.Slice(ids, func(i, j int) bool {
+					if ids[i] == serverName && ids[j] != serverName {
+						return true
 					}
-					ids := make([]string, 0, len(entries))
-					for id := range entries {
-						ids = append(ids, id)
+					if ids[j] == serverName && ids[i] != serverName {
+						return false
 					}
-					sort.Slice(ids, func(i, j int) bool {
-						if ids[i] == serverName && ids[j] != serverName {
-							return true
-						}
-						if ids[j] == serverName && ids[i] != serverName {
-							return false
-						}
-						return ids[i] < ids[j]
-					})
+					return ids[i] < ids[j]
+				})
 
-					for _, id := range ids {
-						entry := entries[id]
-						cleanID := strings.TrimSpace(id)
-						if cleanID == "" {
-							continue
-						}
-						if strings.EqualFold(cleanID, serverName) {
-							hasZenit = true
-						}
+				for _, id := range ids {
+					entry := entries[id]
+					cleanID := strings.TrimSpace(id)
+					if cleanID == "" {
+						continue
+					}
+					if strings.EqualFold(cleanID, serverName) {
+						hasZenit = true
+					}
 
-						cmd := strings.TrimSpace(entry.Command)
-						if strings.EqualFold(cleanID, serverName) && cmd == serverName && isGoTestBinary(binPath) {
-							cmd = binPath
-						}
-						if cmd == "" && strings.TrimSpace(entry.URL) != "" {
-							nonStdio = append(nonStdio, ProbeResult{
-								ID:      cleanID,
-								Name:    cleanID,
-								Command: strings.TrimSpace(entry.URL),
-								Args:    []string{},
-								OK:      false,
-								Tools:   []string{},
-								Error:   "HTTP/SSE-Server werden vom Stdio-Handshake-Prober nicht direkt geprüft.",
-							})
-							continue
-						}
+					cmd := strings.TrimSpace(entry.Command)
+					if strings.EqualFold(cleanID, serverName) && cmd == serverName && isGoTestBinary(binPath) {
+						cmd = binPath
+					}
+					if cmd == "" && strings.TrimSpace(entry.URL) != "" {
+						nonStdio = append(nonStdio, ProbeResult{
+							ID:      cleanID,
+							Name:    cleanID,
+							Command: strings.TrimSpace(entry.URL),
+							Args:    []string{},
+							OK:      false,
+							Tools:   []string{},
+							Error:   "HTTP/SSE-Server werden vom Stdio-Handshake-Prober nicht direkt geprüft.",
+						})
+						continue
+					}
 
 					targets = append(targets, ProbeTarget{
 						ID:      cleanID,
@@ -667,6 +705,7 @@ func loadWorkspaceProbeTargets(wsPath, binPath string) ([]ProbeTarget, []ProbeRe
 						Args:    nonNilStrings(entry.Args),
 						Env:     entry.Env,
 						WorkDir: wsPath,
+						Source:  source,
 					})
 				}
 			}
@@ -736,30 +775,4 @@ func sanitizeProbeError(msg string, env map[string]string) string {
 		}
 	}
 	return out
-}
-
-type limitedBuffer struct {
-	mu    sync.Mutex
-	buf   bytes.Buffer
-	limit int
-}
-
-func (l *limitedBuffer) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.limit > 0 && l.buf.Len() < l.limit {
-		remaining := l.limit - l.buf.Len()
-		if len(p) > remaining {
-			_, _ = l.buf.Write(p[:remaining])
-		} else {
-			_, _ = l.buf.Write(p)
-		}
-	}
-	return len(p), nil
-}
-
-func (l *limitedBuffer) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.String()
 }

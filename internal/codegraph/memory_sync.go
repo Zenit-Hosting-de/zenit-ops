@@ -13,7 +13,8 @@ import (
 )
 
 const (
-	memorySyncSource = "codegraph-auto"
+	memorySyncSource          = "codegraph-auto"
+	memorySyncMaxContentBytes = 8 * 1024
 
 	memTitleArchOverview = "[Graph] Architektur-Überblick & God-Nodes"
 	memTitleSubsystems   = "[Graph] Subsystem-Struktur & Kopplung"
@@ -204,7 +205,8 @@ func SyncGraphToMemoryWithContext(
 	// Idempotent upsert by normalized exact title.
 	for _, cand := range candidates {
 		normTitle := normalizeMemoryTitleKey(cand.title)
-		trimmedContent := strings.TrimSpace(cand.content)
+		// Content embeds repo-controlled strings (route literals, arch-rule names) up to 512 KB each.
+		trimmedContent := truncateUTF8(strings.TrimSpace(cand.content), memorySyncMaxContentBytes)
 		tagsCopy := make([]string, len(cand.tags))
 		copy(tagsCopy, cand.tags)
 

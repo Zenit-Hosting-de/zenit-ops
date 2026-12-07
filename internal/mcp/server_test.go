@@ -1251,19 +1251,19 @@ func TestServeStdioEnvToolsEndToEnd(t *testing.T) {
     "typescript": "^5.8.0"
   }
 }`,
-		"backend/go.mod":                   "module example.com/zenit-api\n\ngo 1.24.0\n\nrequire github.com/jackc/pgx/v5 v5.7.0\n",
-		".agent/AGENTS.md":                "# Agents\n",
-		".agent/CONTRACTS.md":             "# Contracts\n",
-		".agent/HANDOFF.md":               "# Handoff\n",
-		".agent/memory.md":                "# Memory\n",
-		".agent/mcp.json":                 `{"mcpServers":{"zenit-ops":{"command":"zenit-ops","args":["mcp"]}}}` + "\n",
-		".agent/rules/angular-zenit.md":   "# Angular Zenit UI\n",
-		".agent/rules/go-backend.md":      "# Go Backend\n",
-		".agent/agents/frontend-dev.md":   "# Frontend Dev\n",
-		".agent/agents/backend-dev.md":    "# Backend Dev\n",
-		".agent/agents/qa-browser.md":     "# QA Browser\n",
-		".claude/settings.json":            `{"keep":"strictly-untouched"}` + "\n",
-		"CLAUDE.md":                        "# Protected\n",
+		"backend/go.mod":                "module example.com/zenit-api\n\ngo 1.24.0\n\nrequire github.com/jackc/pgx/v5 v5.7.0\n",
+		".agent/AGENTS.md":              "# Agents\n",
+		".agent/CONTRACTS.md":           "# Contracts\n",
+		".agent/HANDOFF.md":             "# Handoff\n",
+		".agent/memory.md":              "# Memory\n",
+		".agent/mcp.json":               `{"mcpServers":{"zenit-ops":{"command":"zenit-ops","args":["mcp"]}}}` + "\n",
+		".agent/rules/angular-zenit.md": "# Angular Zenit UI\n",
+		".agent/rules/go-backend.md":    "# Go Backend\n",
+		".agent/agents/frontend-dev.md": "# Frontend Dev\n",
+		".agent/agents/backend-dev.md":  "# Backend Dev\n",
+		".agent/agents/qa-browser.md":   "# QA Browser\n",
+		".claude/settings.json":         `{"keep":"strictly-untouched"}` + "\n",
+		"CLAUDE.md":                     "# Protected\n",
 	}
 	for rel, content := range fixtureFiles {
 		full := filepath.Join(repoDir, filepath.FromSlash(rel))
@@ -1578,7 +1578,10 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 	}
 
 	// 1. ProbeWorkspaceConfigs without .agent/mcp.json -> auto-includes native zenit-ops and performs real JSON-RPC 2.0 handshake returning 49 tools
-	results := ProbeWorkspaceConfigs(context.Background(), repoDir, testBin, nil)
+	results, plan := ProbeWorkspaceConfigs(context.Background(), repoDir, testBin, nil, false)
+	if len(plan) != 0 {
+		t.Fatalf("native-only probe must not require confirmation, got plan %+v", plan)
+	}
 	if len(results) != 1 {
 		t.Fatalf("expected 1 default probe result (zenit-ops), got %d: %+v", len(results), results)
 	}
@@ -1620,7 +1623,14 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 		t.Fatalf("write .agent/mcp.json: %v", err)
 	}
 
-	allRes := ProbeWorkspaceConfigs(context.Background(), repoDir, testBin, nil)
+	// Unconfirmed: repository-defined commands are only previewed, never spawned.
+	preview, plan := ProbeWorkspaceConfigs(context.Background(), repoDir, testBin, nil, false)
+	if preview != nil || len(plan) != 2 || plan[0].ID != "zenit-ops" || plan[1].ID != "missing-bin" ||
+		plan[1].Command != "/nonexistent/zenit-missing-mcp-binary" || !strings.HasSuffix(plan[1].Source, filepath.Join(".agent", "mcp.json")) {
+		t.Fatalf("expected preview of 2 repo commands and no results, got results=%+v plan=%+v", preview, plan)
+	}
+
+	allRes, _ := ProbeWorkspaceConfigs(context.Background(), repoDir, testBin, nil, true)
 	if len(allRes) != 3 {
 		t.Fatalf("expected 3 probe results, got %d: %+v", len(allRes), allRes)
 	}
@@ -1647,19 +1657,19 @@ func TestProbeWorkspaceConfigsAndStdioServer(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(legacyRepo, ".agents", "mcp.json"), []byte(legacyMCP), 0o644); err != nil {
 		t.Fatalf("write legacy .agents/mcp.json: %v", err)
 	}
-	legacyRes := ProbeWorkspaceConfigs(context.Background(), legacyRepo, testBin, nil)
+	legacyRes, _ := ProbeWorkspaceConfigs(context.Background(), legacyRepo, testBin, nil, false)
 	if len(legacyRes) != 2 {
 		t.Fatalf("expected 2 probe results from legacy .agents/mcp.json fallback (zenit-ops + remote-http), got %d: %+v", len(legacyRes), legacyRes)
 	}
 
 	// Filter to zenit-ops only
-	filtered := ProbeWorkspaceConfigs(context.Background(), repoDir, testBin, []string{"zenit-ops"})
+	filtered, _ := ProbeWorkspaceConfigs(context.Background(), repoDir, testBin, []string{"zenit-ops"}, true)
 	if len(filtered) != 1 || filtered[0].ID != "zenit-ops" || !filtered[0].OK {
 		t.Fatalf("expected filtered single OK zenit-ops result, got %+v", filtered)
 	}
 
 	// Non-matching filter returns non-nil empty slice
-	empty := ProbeWorkspaceConfigs(context.Background(), repoDir, testBin, []string{"does-not-exist"})
+	empty, _ := ProbeWorkspaceConfigs(context.Background(), repoDir, testBin, []string{"does-not-exist"}, false)
 	if empty == nil || len(empty) != 0 {
 		t.Fatalf("expected non-nil empty slice for unmatched filter, got %#v", empty)
 	}
@@ -3237,11 +3247,11 @@ func TestMigrateAgentToolJSONRPC(t *testing.T) {
 
 	// Seed legacy .agents/, .agentsignore, CLAUDE.md, and .claude/settings.json
 	seedFiles := map[string]string{
-		".agents/AGENTS.md":        "# Legacy Agents\nSee .agents/rules/custom.md and .agentsignore\n",
-		".agents/rules/custom.md":  "# Custom Rule\n",
-		".agentsignore":            "node_modules/\n.claude/\nCLAUDE.md\ncustom-cache/\n",
-		"CLAUDE.md":                "# Existing Claude Instructions\nKeep read-only.\n",
-		".claude/settings.json":    `{"mcpServers":{"claude-custom":{"command":"node","args":["server.js"]}}}` + "\n",
+		".agents/AGENTS.md":       "# Legacy Agents\nSee .agents/rules/custom.md and .agentsignore\n",
+		".agents/rules/custom.md": "# Custom Rule\n",
+		".agentsignore":           "node_modules/\n.claude/\nCLAUDE.md\ncustom-cache/\n",
+		"CLAUDE.md":               "# Existing Claude Instructions\nKeep read-only.\n",
+		".claude/settings.json":   `{"mcpServers":{"claude-custom":{"command":"node","args":["server.js"]}}}` + "\n",
 	}
 	for rel, content := range seedFiles {
 		full := filepath.Join(repoDir, filepath.FromSlash(rel))
@@ -3388,6 +3398,21 @@ func TestMigrateAgentToolJSONRPC(t *testing.T) {
 	}
 }
 
+func TestServeStdioSurvivesOversizedLine(t *testing.T) {
+	srv, err := NewServer(Options{DataDir: t.TempDir(), WorkspacePath: t.TempDir(), Version: "test"})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
 
-
-
+	huge := `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"` + strings.Repeat("a", maxScanToken+10) + `"}}`
+	in := strings.NewReader(huge + "\n" + `{"jsonrpc":"2.0","id":2,"method":"ping"}` + "\n")
+	var out bytes.Buffer
+	if err := srv.ServeStdio(context.Background(), in, &out); err != nil {
+		t.Fatalf("ServeStdio must keep serving after an oversized line, got %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], `"code":-32600`) || !strings.Contains(lines[1], `"id":2`) {
+		t.Fatalf("want invalid-request error then ping reply, got %q", out.String())
+	}
+}

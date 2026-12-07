@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/wsfile"
 )
 
 const (
@@ -430,11 +431,6 @@ func MaxContextWindowForModel(model string) int64 {
 	}
 }
 
-// ModelContextWindow returns the practical working-context token threshold for a model.
-func ModelContextWindow(model string) int64 {
-	return MaxContextWindowForModel(model)
-}
-
 // EvaluatePressure computes context utilization against the model's practical working
 // window and determines whether a Session Handoff should be recommended.
 func EvaluatePressure(workspaceID, model string, recentTokensSinceHandoff int64, recentJobCount int, lastHandoffAt *time.Time) ContextPressure {
@@ -674,38 +670,17 @@ func writeRepoHandoff(repoPath, markdown string) error {
 	}
 	_ = config.EnsureAgentDirMigrated(cleanRepo)
 	agentDir := filepath.Join(cleanRepo, config.AgentDirName)
+	target := filepath.Join(agentDir, "HANDOFF.md")
+	if err := config.ConfineToWorkspace(cleanRepo, target); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(agentDir, 0o755); err != nil {
 		return fmt.Errorf("create %s directory: %w", config.AgentDirName, err)
 	}
-	target := filepath.Join(agentDir, "HANDOFF.md")
 
-	tmpFile, err := os.CreateTemp(agentDir, "HANDOFF.*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp HANDOFF.md: %w", err)
+	if err := config.WriteFileAtomic(target, []byte(markdown), 0o644); err != nil {
+		return fmt.Errorf("write HANDOFF.md: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmpFile.Chmod(0o644); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("chmod temp HANDOFF.md: %w", err)
-	}
-	if _, err := tmpFile.WriteString(markdown); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("write temp HANDOFF.md: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close temp HANDOFF.md: %w", err)
-	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		return fmt.Errorf("rename HANDOFF.md: %w", err)
-	}
-	cleanup = false
 	return nil
 }
 
@@ -719,33 +694,9 @@ func (s *Store) saveWorkspaceLocked(workspaceID string, list []HandoffRecord) er
 	}
 	target := filepath.Join(s.dir, workspaceID+".json")
 
-	tmpFile, err := os.CreateTemp(s.dir, workspaceID+".*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp handoff file: %w", err)
+	if err := config.WriteFileAtomic(target, raw, 0o600); err != nil {
+		return fmt.Errorf("write handoff file: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("chmod temp handoff file: %w", err)
-	}
-	if _, err := tmpFile.Write(raw); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("write temp handoff file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close temp handoff file: %w", err)
-	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		return fmt.Errorf("rename handoff file: %w", err)
-	}
-	cleanup = false
 	return nil
 }
 
@@ -775,8 +726,8 @@ func normalizeTrigger(trigger string) string {
 }
 
 func validateWorkspaceID(workspaceID string) (string, error) {
-	wsID := strings.TrimSpace(workspaceID)
-	if wsID == "" || wsID == "." || wsID == ".." || strings.ContainsAny(wsID, `/\`) || filepath.Base(wsID) != wsID {
+	wsID, ok := wsfile.CleanID(workspaceID)
+	if !ok {
 		return "", fmt.Errorf("%w: invalid workspace id %q", ErrInvalidInput, workspaceID)
 	}
 	return wsID, nil

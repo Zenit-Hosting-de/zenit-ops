@@ -13,7 +13,22 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 )
 
-const contractMaxReadBytes = 512 * 1024
+// Calls and routes both grow with repo size, so a generated repo makes matching and the
+// matched links quadratic: 20k calls × 20k routes took 50 s, 200 × 10k allocated 4 GB.
+const (
+	contractMaxReadBytes  = 512 * 1024
+	contractMaxMatchPairs = 25_000_000 // a few seconds of route matching
+	contractMaxLinks      = 20_000
+)
+
+// contractCapCalls keeps the (sorted) calls whose matching fits contractMaxMatchPairs.
+// shortcut: calls beyond the budget are not analyzed; index routes by segment if real repos hit it.
+func contractCapCalls(calls []contractFrontendCall, routes int) []contractFrontendCall {
+	if routes > 0 && len(calls) > contractMaxMatchPairs/routes {
+		return calls[:max(1, contractMaxMatchPairs/routes)]
+	}
+	return calls
+}
 
 var (
 	// Matches quoted or template-literal API URLs starting with /api/, including query strings and ${...} expressions.
@@ -277,6 +292,10 @@ func AnalyzeContractDrift(g *CodeGraphSummary, rootPath string) ContractDriftRep
 		}
 		return frontendCalls[i].method < frontendCalls[j].method
 	})
+	var trunc contractTruncation
+	allCalls := len(frontendCalls)
+	frontendCalls = contractCapCalls(frontendCalls, len(backendRoutes))
+	trunc.skippedCalls = allCalls - len(frontendCalls)
 
 	// 3. Match every Frontend API call against normalized backend route templates.
 	matchedBackendIDs := make(map[string]bool, len(backendRoutes))
@@ -288,7 +307,8 @@ func AnalyzeContractDrift(g *CodeGraphSummary, rootPath string) ContractDriftRep
 	seenMatches := make(map[matchKey]bool)
 
 	for _, call := range frontendCalls {
-		matches, mismatched := contractMatchRoutes(call, backendRoutes)
+		matches, mismatched, dropped := contractMatchRoutes(call, backendRoutes)
+		trunc.dropRoutes(dropped)
 		if len(matches) == 0 && len(mismatched) > 0 {
 			// Path matched backend route(s), but HTTP verb does not match!
 			availMethods := make([]string, 0, len(mismatched))
@@ -339,6 +359,10 @@ func AnalyzeContractDrift(g *CodeGraphSummary, rootPath string) ContractDriftRep
 
 		for _, br := range matches {
 			matchedBackendIDs[br.nodeID] = true
+			if len(report.MatchedContracts) >= contractMaxLinks {
+				trunc.droppedLinks++
+				continue
+			}
 			mk := matchKey{
 				frontendFile: call.frontendFile,
 				callRoute:    call.normPath,
@@ -369,6 +393,20 @@ func AnalyzeContractDrift(g *CodeGraphSummary, rootPath string) ContractDriftRep
 	// 4. Identify unused backend routes (0 matched frontend callers).
 	for _, br := range backendRoutes {
 		if matchedBackendIDs[br.nodeID] {
+			continue
+		}
+		if trunc.unanalysed(br.nodeID) {
+			report.NotAnalyzedRoutes = append(report.NotAnalyzedRoutes, ContractLink{
+				Status:        "not_analyzed",
+				Method:        br.method,
+				BackendMethod: br.method,
+				Route:         br.rawPath,
+				BackendRoute:  br.displayRoute,
+				BackendFile:   br.file,
+				BackendLine:   br.line,
+				Handler:       br.handler,
+				Detail:        fmt.Sprintf("Backend-Route %s wurde wegen eines Analyse-Limits nicht vollständig abgeglichen.", br.displayRoute),
+			})
 			continue
 		}
 		report.UnusedRoutes = append(report.UnusedRoutes, ContractLink{
@@ -433,6 +471,9 @@ func AnalyzeContractDrift(g *CodeGraphSummary, rootPath string) ContractDriftRep
 	report.MethodMismatchCount = len(report.MethodMismatches)
 	report.BrokenCallCount = len(report.BrokenCalls)
 	report.UnusedRouteCount = len(report.UnusedRoutes)
+	report.NotAnalyzedRouteCount = len(report.NotAnalyzedRoutes)
+	report.TruncationNote = trunc.note(report.NotAnalyzedRouteCount)
+	report.Truncated = report.TruncationNote != ""
 
 	if report.TotalBackendRoutes == 0 {
 		report.CoveragePercent = 100
@@ -442,6 +483,9 @@ func AnalyzeContractDrift(g *CodeGraphSummary, rootPath string) ContractDriftRep
 
 	report.HealthGrade = contractComputeHealthGrade(report.BrokenCallCount+report.MethodMismatchCount, report.CoveragePercent)
 	report.Summary = contractBuildSummary(report, len(matchedBackendIDs))
+	if report.Truncated {
+		report.Summary += " " + report.TruncationNote
+	}
 
 	return report
 }
@@ -897,7 +941,8 @@ func contractNormalizeFrontendAPIURL(raw string) string {
 // contractMatchRoutes separates true matches from HTTP method mismatches.
 // When the frontend explicitly specifies an HTTP verb (e.g. DELETE) and the backend only
 // registers another verb (e.g. GET) on that path, matched is nil and mismatched holds the path-matched routes.
-func contractMatchRoutes(call contractFrontendCall, backendRoutes []contractBackendRoute) (matched []contractBackendRoute, mismatched []contractBackendRoute) {
+// dropped lists candidate routes cut off by maxRouteFallbackMatches (never analysed for this call).
+func contractMatchRoutes(call contractFrontendCall, backendRoutes []contractBackendRoute) (matched, mismatched, dropped []contractBackendRoute) {
 	exactMatches := make([]contractBackendRoute, 0)
 	paramMatches := make([]contractBackendRoute, 0)
 	prefixMatches := make([]contractBackendRoute, 0)
@@ -921,7 +966,15 @@ func contractMatchRoutes(call contractFrontendCall, backendRoutes []contractBack
 		candidates = prefixMatches
 	}
 	if len(candidates) == 0 {
-		return nil, nil
+		return nil, nil, nil
+	}
+	// Same bound as the graph's route links: one call can match thousands of generated routes.
+	capped := func(rs []contractBackendRoute) []contractBackendRoute {
+		if len(rs) > maxRouteFallbackMatches {
+			dropped = rs[maxRouteFallbackMatches:]
+			return rs[:maxRouteFallbackMatches]
+		}
+		return rs
 	}
 
 	// If an explicit HTTP method was detected on the frontend call, enforce HTTP verb compatibility!
@@ -933,18 +986,58 @@ func contractMatchRoutes(call contractFrontendCall, backendRoutes []contractBack
 			}
 		}
 		if len(methodFiltered) > 0 {
-			return methodFiltered, nil
+			matched = capped(methodFiltered)
+			return matched, nil, dropped
 		}
 		// Never treat a wrong HTTP verb as matched! Report as explicit method_mismatch.
-		return nil, candidates
+		mismatched = capped(candidates)
+		return nil, mismatched, dropped
 	}
 
-	return candidates, nil
+	matched = capped(candidates)
+	return matched, nil, dropped
 }
 
-func contractFindMatchingRoutes(call contractFrontendCall, backendRoutes []contractBackendRoute) []contractBackendRoute {
-	matched, _ := contractMatchRoutes(call, backendRoutes)
-	return matched
+// contractTruncation counts the work a matching cap dropped; zero value means nothing was cut off.
+type contractTruncation struct {
+	skippedCalls  int             // calls past contractMaxMatchPairs, never matched
+	droppedRoutes map[string]bool // route node IDs cut by maxRouteFallbackMatches
+	droppedLinks  int             // caller links past contractMaxLinks
+}
+
+func (t *contractTruncation) dropRoutes(rs []contractBackendRoute) {
+	for _, br := range rs {
+		if t.droppedRoutes == nil {
+			t.droppedRoutes = map[string]bool{}
+		}
+		t.droppedRoutes[br.nodeID] = true
+	}
+}
+
+// unanalysed reports whether an unmatched route may have callers the caps kept from being matched.
+func (t *contractTruncation) unanalysed(routeID string) bool {
+	return t.skippedCalls > 0 || t.droppedRoutes[routeID]
+}
+
+func (t *contractTruncation) note(notAnalysed int) string {
+	var parts []string
+	if t.skippedCalls > 0 {
+		parts = append(parts, fmt.Sprintf("%d Frontend-Aufrufe nicht abgeglichen (Limit %d Aufruf×Route-Paare)", t.skippedCalls, contractMaxMatchPairs))
+	}
+	if len(t.droppedRoutes) > 0 {
+		parts = append(parts, fmt.Sprintf("%d Routen-Kandidaten über dem Limit von %d Treffern pro Aufruf übersprungen", len(t.droppedRoutes), maxRouteFallbackMatches))
+	}
+	if t.droppedLinks > 0 {
+		parts = append(parts, fmt.Sprintf("%d Aufrufer-Verknüpfungen über dem Limit von %d nicht aufgeführt", t.droppedLinks, contractMaxLinks))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	msg := "Analyse gekürzt: " + strings.Join(parts, "; ") + "."
+	if notAnalysed > 0 {
+		msg += fmt.Sprintf(" %d Backend-Routen ohne erkannten Aufrufer sind als „nicht analysiert“ markiert statt „ungenutzt“.", notAnalysed)
+	}
+	return msg
 }
 
 // contractMatchKind returns 3 for exact normalized match, 2 for segment-wise parameterized match,

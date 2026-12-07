@@ -444,9 +444,9 @@ def load_user(uid):
 def list_users():
     return load_user(1)
 `,
-		"generated/skip_me.py": "def should_not_appear():\n    pass\n",
-		"pyapp/noise.gen.py":   "def also_ignored():\n    pass\n",
-		"rustsvc/src/lib.rs":   "pub mod engine;\npub fn boot() {}\n",
+		"generated/skip_me.py":  "def should_not_appear():\n    pass\n",
+		"pyapp/noise.gen.py":    "def also_ignored():\n    pass\n",
+		"rustsvc/src/lib.rs":    "pub mod engine;\npub fn boot() {}\n",
 		"rustsvc/src/engine.rs": "pub struct Engine;\npub fn run() {}\n",
 		"specs/openapi.yaml": `openapi: 3.0.3
 info:

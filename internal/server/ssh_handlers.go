@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -79,10 +80,30 @@ func (s *Server) handleExecSSHHost(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "command is required")
 		return
 	}
+	if err := s.sshHostPolicyErr(hostID, cmd); err != nil {
+		writeErr(w, http.StatusForbidden, err.Error())
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	res := s.deps.SSH.ExecOnHost(ctx, hostID, cmd)
 	writeJSON(w, http.StatusOK, res)
+}
+
+// sshHostPolicyErr applies the policy of every SSH group containing hostID, so commands sent to a host
+// directly (host exec, kubectl over SSH) cannot bypass a read-only or allowlisted group.
+func (s *Server) sshHostPolicyErr(hostID, cmd string) error {
+	if s.deps.SSH == nil {
+		return nil
+	}
+	for _, grp := range s.deps.SSH.ListGroups() {
+		if slices.Contains(grp.HostIDs, hostID) {
+			if err := sshclient.CheckGroupCommandAllowed(grp, cmd); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Server) handleResetSSHHostKey(w http.ResponseWriter, r *http.Request) {
@@ -458,7 +479,7 @@ func (s *Server) handleAgentSSHExec(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	if !containsString(allowedGroups, groupID) {
+	if !slices.Contains(allowedGroups, groupID) {
 		reason := fmt.Sprintf("SSH-Gruppe %q ist für %s nicht freigegeben", groupID, agentName)
 		publishAudit("[SSH Audit · BLOCKED] "+reason, map[string]any{
 			"tool":    "ssh-exec",
@@ -559,13 +580,4 @@ func (s *Server) handleAgentSSHExec(w http.ResponseWriter, r *http.Request) {
 		"command":     cmd,
 		"results":     results,
 	})
-}
-
-func containsString(list []string, target string) bool {
-	for _, item := range list {
-		if item == target {
-			return true
-		}
-	}
-	return false
 }

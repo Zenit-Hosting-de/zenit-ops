@@ -80,11 +80,6 @@ func ReadAccessToken(dataDir string) string {
 	return strings.TrimSpace(string(raw))
 }
 
-// NewDaemonClient creates a DaemonClient auto-discovered from dataDir.
-func NewDaemonClient(dataDir string) *DaemonClient {
-	return NewDaemonClientWithURL(DiscoverDaemonURL(dataDir), dataDir)
-}
-
 // NewDaemonClientWithURL creates a DaemonClient targeting an explicit baseURL while reading token auth from dataDir.
 func NewDaemonClientWithURL(baseURL, dataDir string) *DaemonClient {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")

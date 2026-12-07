@@ -306,3 +306,20 @@ func TestEnvironmentHandlersDBSafetyK8sAndBrowserQA(t *testing.T) {
 		}
 	})
 }
+
+func TestEnvironmentHealthBlocksOwnPort(t *testing.T) {
+	t.Setenv("ZENIT_OPS_PORT", "4310")
+	env := newIntegrationEnv(t, "test-env-token")
+	ws := decodeJSON[config.Workspace](t, env.doJSON(t, http.MethodPost, "/api/workspaces", map[string]any{
+		"name": "Self", "path": t.TempDir(),
+	}, http.StatusCreated))
+	created := decodeJSON[environments.Environment](t, env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/environments", map[string]any{
+		"name": "Self", "slug": "self", "kind": "dev", "healthUrl": "http://127.0.0.1:4310/api/health",
+	}, http.StatusCreated))
+
+	res := decodeJSON[environments.HealthProbeResult](t, env.doJSON(t, http.MethodPost,
+		"/api/workspaces/"+ws.ID+"/environments/"+created.ID+"/health", nil, http.StatusOK))
+	if res.OK || !strings.Contains(res.Error, "eigenen Zenit-Ops-Port") {
+		t.Fatalf("own-port probe not blocked: %+v", res)
+	}
+}

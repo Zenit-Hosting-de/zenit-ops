@@ -227,7 +227,7 @@ func subagentTools() []toolDefinition {
 			Info: ToolInfo{
 				Name:        "zenit_pipeline_approve",
 				Category:    "Orchestrierung",
-				Description: "Gibt eine wartende Upstream-Freigabe (AWAITING_APPROVAL) eines Multi-Layer-Pipeline-Runs frei oder lehnt sie ab.",
+				Description: "Lehnt eine wartende Upstream-Freigabe (AWAITING_APPROVAL) eines Multi-Layer-Pipeline-Runs ab (approved=false). Freigeben ist über MCP gesperrt und nur in der Zenit-Oberfläche möglich.",
 			},
 			InputSchema: map[string]any{
 				"type": "object",
@@ -246,7 +246,7 @@ func subagentTools() []toolDefinition {
 					},
 					"approved": map[string]any{
 						"type":        "boolean",
-						"description": "Optional: true genehmigt (Standard: true), false lehnt die Freigabe ab.",
+						"description": "Muss false sein (Ablehnung); approved=true wird über MCP abgelehnt.",
 					},
 					"reason": map[string]any{
 						"type":        "string",
@@ -507,6 +507,12 @@ func (s *Server) toolSubagentSpawn(ctx context.Context, rawArgs json.RawMessage)
 	if strings.TrimSpace(req.Prompt) == "" {
 		return toolError("Parameter 'prompt' ist erforderlich.")
 	}
+	req.TimeoutSec = min(req.TimeoutSec, 86400)
+	if a := strings.TrimSpace(req.Access); a != "" {
+		if base := runner.SubagentPersonaAccess(s.resolveWorkspaceConfig(), req); subagentAccessLevel(a) > subagentAccessLevel(base) {
+			return toolError(fmt.Sprintf("access=%q lockert die konfigurierte Zugriffsstufe %q der Persona %q und ist über MCP nicht erlaubt. Bitte die Persona selbst in der Zenit-Oberfläche anpassen.", a, base, req.Subagent))
+		}
+	}
 
 	// Prefer live Zenit Ops daemon so spawned subagents appear in Mission Control & share EventBus/Budget.
 	if baseURL := s.resolveDaemonBaseURL(ctx); baseURL != "" {
@@ -519,7 +525,12 @@ func (s *Server) toolSubagentSpawn(ctx context.Context, rawArgs json.RawMessage)
 		}
 	}
 
-	// Local standalone fallback when daemon is not running
+	// Local standalone fallback when daemon is not running. Inside an agent launched by Zenit
+	// (ZENIT_OPS_SPOC=1) every MCP process would get its own runner and parallel limit, so nested
+	// spawns would multiply unbounded and outlive their parent; those must go through the daemon.
+	if os.Getenv("ZENIT_OPS_SPOC") == "1" {
+		return toolError("Verschachtelte Subagents (aus einem von Zenit gestarteten Agenten) laufen nur über den Zenit-Ops-Daemon, damit Parallel- und Budget-Limits greifen. Bitte den Daemon starten bzw., falls er läuft, diesen Workspace dort registrieren.")
+	}
 	lr, ws, err := s.ensureLocalRunner()
 	if err != nil {
 		return toolError(fmt.Sprintf("Subagent konnte weder über Daemon noch lokal gestartet werden: %v", err))
@@ -529,6 +540,19 @@ func (s *Server) toolSubagentSpawn(ctx context.Context, rawArgs json.RawMessage)
 		return toolError(fmt.Sprintf("Subagent-Start fehlgeschlagen: %v", err))
 	}
 	return toolSuccessJSON(map[string]any{"run": run, "mode": "local"})
+}
+
+// subagentAccessLevel orders access modes the way SpawnSubagent applies them; unknown values write
+// into the main checkout and therefore rank as workspace-write.
+func subagentAccessLevel(access string) int {
+	switch strings.ToLower(strings.TrimSpace(access)) {
+	case config.AccessReadOnly:
+		return 0
+	case config.AccessWorktreeWrite:
+		return 1
+	default:
+		return 2
+	}
 }
 
 func (s *Server) toolSubagentStatus(ctx context.Context, rawArgs json.RawMessage) callToolResult {
@@ -629,6 +653,10 @@ func (s *Server) toolPipelineStart(ctx context.Context, rawArgs json.RawMessage)
 	if strings.TrimSpace(req.Ticket) == "" {
 		return toolError("Parameter 'ticket' ist erforderlich.")
 	}
+	req.TimeoutSec = min(req.TimeoutSec, 86400)
+	if req.AutoMergeToDevelop || strings.TrimSpace(req.AutoMergeTargetBranch) != "" || len(req.ProtectedBranches) > 0 {
+		return toolError("Auto-Merge, Ziel-Branch und geschützte Branches sind über MCP nicht erlaubt. Bitte diese Pipeline-Optionen selbst in der Zenit-Oberfläche setzen.")
+	}
 
 	baseURL := s.resolveDaemonBaseURL(ctx)
 	if baseURL == "" {
@@ -716,15 +744,16 @@ func (s *Server) toolPipelineApprove(ctx context.Context, rawArgs json.RawMessag
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_pipeline_approve: %v", err))
 	}
+	// The approval gate exists so a human signs off; an agent must only be able to reject.
+	if args.Approved == nil || *args.Approved {
+		return toolError("Freigeben (approved=true) ist über MCP nicht erlaubt. Bitte die Freigabe selbst in der Zenit-Oberfläche erteilen; über MCP ist nur Ablehnen (approved=false) möglich.")
+	}
 	baseURL, wsID, runID, errMsg := s.resolvePipelineTarget(ctx, args.WorkspaceID, args.RunID)
 	if errMsg != "" {
 		return toolError(errMsg)
 	}
 
-	approved := true
-	if args.Approved != nil {
-		approved = *args.Approved
-	}
+	approved := false
 	payload := map[string]any{
 		"approved": approved,
 		"layerId":  strings.TrimSpace(args.LayerID),

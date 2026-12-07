@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 )
@@ -31,6 +32,7 @@ type APIConnectionSummary struct {
 	MethodMismatchCount  int               `json:"methodMismatchCount"`
 	BrokenCallCount      int               `json:"brokenCallCount"`
 	UnusedRouteCount     int               `json:"unusedRouteCount"`
+	NotAnalyzedCount     int               `json:"notAnalyzedCount,omitempty"`
 	CrossRepoConnections int               `json:"crossRepoConnections"`
 	CoveragePercent      int               `json:"coveragePercent"` // 0-100
 	HealthGrade          string            `json:"healthGrade"`     // A-F
@@ -60,7 +62,7 @@ type APIEndpointConnection struct {
 	Path               string          `json:"path"`
 	NormPath           string          `json:"normPath"`
 	Group              string          `json:"group"`
-	Status             string          `json:"status"` // "matched", "method_mismatch", "broken_call", "unused_route"
+	Status             string          `json:"status"` // "matched", "method_mismatch", "broken_call", "unused_route", "not_analyzed"
 	BackendLayer       string          `json:"backendLayer,omitempty"`
 	BackendFile        string          `json:"backendFile,omitempty"`
 	BackendLine        int             `json:"backendLine,omitempty"`
@@ -78,6 +80,9 @@ type APIConnectionMap struct {
 	Endpoints  []APIEndpointConnection `json:"endpoints"`
 	GraphNodes []GraphNode             `json:"graphNodes"`
 	GraphEdges []GraphEdge             `json:"graphEdges"`
+	// Truncated is set only when an analysis cap dropped calls, route candidates or caller links.
+	Truncated      bool   `json:"truncated,omitempty"`
+	TruncationNote string `json:"truncationNote,omitempty"`
 }
 
 var (
@@ -387,9 +392,17 @@ func analyzeAPIConnectionsInternal(layers []apiLayerInput, unifiedGraph *CodeGra
 		}
 		return frontendCalls[i].method < frontendCalls[j].method
 	})
+	var trunc contractTruncation
+	allCalls := len(frontendCalls)
+	frontendCalls = contractCapCalls(frontendCalls, len(backendRoutes))
+	trunc.skippedCalls = allCalls - len(frontendCalls)
 
 	// 3. Extract backend handler query parameters once per backend route (caching file reads).
-	fileBytesCache := make(map[string][]byte)
+	srcCache := &apiSrcCache{
+		files:     map[string]*apiSrcFile{},
+		goPkgs:    map[*CodeGraphSummary]map[string][]string{},
+		pkgBodies: map[apiPkgHandlerKey]string{},
+	}
 	backendQueryParams := make(map[string][]string, len(backendRoutes))
 	for _, br := range backendRoutes {
 		cleanRoot := layerRootByID[br.layer]
@@ -397,7 +410,7 @@ func analyzeAPIConnectionsInternal(layers []apiLayerInput, unifiedGraph *CodeGra
 			continue
 		}
 		lg := layerGraphByID[br.layer]
-		qParams := extractBackendHandlerQueryParams(cleanRoot, br.file, br.line, br.handler, lg, fileBytesCache)
+		qParams := extractBackendHandlerQueryParams(cleanRoot, br.file, br.line, br.handler, lg, srcCache)
 		if len(qParams) > 0 {
 			backendQueryParams[br.nodeID] = qParams
 		}
@@ -434,6 +447,7 @@ func analyzeAPIConnectionsInternal(layers []apiLayerInput, unifiedGraph *CodeGra
 	brokenOrder := make([]string, 0)
 	crossRepoCount := 0
 	seenCrossRepo := make(map[string]bool)
+	links := 0 // matched + method-mismatch callers recorded, bounded by contractMaxLinks
 
 	recordCrossRepo := func(callerLayer, callerFile, backendLayer, endpointID string) {
 		if callerLayer == "" || backendLayer == "" || callerLayer == backendLayer {
@@ -447,13 +461,19 @@ func analyzeAPIConnectionsInternal(layers []apiLayerInput, unifiedGraph *CodeGra
 	}
 
 	for _, call := range frontendCalls {
-		matches, mismatched := contractMatchRoutes(call, backendRoutes)
+		matches, mismatched, dropped := contractMatchRoutes(call, backendRoutes)
+		trunc.dropRoutes(dropped)
 		switch {
 		case len(matches) > 0:
 			for _, br := range matches {
 				matchedBackendIDs[br.nodeID] = true
 				ep := endpointsByRouteID[br.nodeID]
 				ep.Status = "matched"
+				if links >= contractMaxLinks {
+					trunc.droppedLinks++
+					continue
+				}
+				links++
 
 				caller := APICallerInfo{
 					Layer:        call.layer,
@@ -558,6 +578,11 @@ func analyzeAPIConnectionsInternal(layers []apiLayerInput, unifiedGraph *CodeGra
 		if !matchedBackendIDs[routeID] {
 			ep.Status = "method_mismatch"
 			for _, call := range badCalls {
+				if links >= contractMaxLinks {
+					trunc.droppedLinks++
+					continue
+				}
+				links++
 				msg := fmt.Sprintf("HTTP-Methoden-Konflikt: Frontend (%s) ruft %s auf, Backend definiert nur %s %s.",
 					call.frontendFile, call.method, ep.Method, ep.Path)
 				ep.MismatchDetails = appendUnique(ep.MismatchDetails, msg)
@@ -578,6 +603,11 @@ func analyzeAPIConnectionsInternal(layers []apiLayerInput, unifiedGraph *CodeGra
 			byVerb := make(map[string]*APIEndpointConnection)
 			verbOrder := make([]string, 0)
 			for _, call := range badCalls {
+				if links >= contractMaxLinks {
+					trunc.droppedLinks++
+					continue
+				}
+				links++
 				vKey := fmt.Sprintf("mismatch:%s %s", call.method, call.normPath)
 				if ep.BackendLayer != "" {
 					vKey = ep.BackendLayer + "::" + vKey
@@ -624,6 +654,16 @@ func analyzeAPIConnectionsInternal(layers []apiLayerInput, unifiedGraph *CodeGra
 			}
 		}
 	}
+
+	notAnalyzed := 0
+	for _, id := range endpointOrder {
+		if ep := endpointsByRouteID[id]; ep.Status == "unused_route" && trunc.unanalysed(id) {
+			ep.Status = "not_analyzed"
+			ep.MismatchDetails = append(ep.MismatchDetails, "Wegen eines Analyse-Limits nicht vollständig abgeglichen – möglicherweise doch genutzt.")
+			notAnalyzed++
+		}
+	}
+	truncationNote := trunc.note(notAnalyzed)
 
 	// 5. Assemble sorted Endpoints slice and domain Group summaries.
 	endpoints := make([]APIEndpointConnection, 0, len(endpointOrder)+len(virtualMismatches)+len(brokenOrder))
@@ -716,6 +756,9 @@ func analyzeAPIConnectionsInternal(layers []apiLayerInput, unifiedGraph *CodeGra
 	} else if crossRepoCount > 0 {
 		summaryText = fmt.Sprintf("%s Cross-Projekt-Verbindungen: %d.", summaryText, crossRepoCount)
 	}
+	if truncationNote != "" {
+		summaryText += " " + truncationNote
+	}
 
 	// 6. Build dedicated 3-tier API Flow Subgraph:
 	//    Frontend Component --(IMPORTS/INJECTS/CALLS)--> Frontend Service --(CALLS/METHOD_MISMATCH/BROKEN_CALL)--> API Endpoint --(HANDLED_BY)--> Backend Handler
@@ -730,15 +773,18 @@ func analyzeAPIConnectionsInternal(layers []apiLayerInput, unifiedGraph *CodeGra
 			MethodMismatchCount:  methodMismatchEndpoints,
 			BrokenCallCount:      brokenEndpoints,
 			UnusedRouteCount:     unusedEndpoints,
+			NotAnalyzedCount:     notAnalyzed,
 			CrossRepoConnections: crossRepoCount,
 			CoveragePercent:      coverage,
 			HealthGrade:          healthGrade,
 			Groups:               groups,
 			Summary:              summaryText,
 		},
-		Endpoints:  endpoints,
-		GraphNodes: graphNodes,
-		GraphEdges: graphEdges,
+		Endpoints:      endpoints,
+		GraphNodes:     graphNodes,
+		GraphEdges:     graphEdges,
+		Truncated:      truncationNote != "",
+		TruncationNote: truncationNote,
 	}
 }
 
@@ -796,6 +842,8 @@ func apiEndpointStatusRank(status string) int {
 		return 2
 	case "unused_route":
 		return 3
+	case "not_analyzed":
+		return 4
 	default:
 		return 4
 	}
@@ -816,6 +864,50 @@ func sortAPICallers(callers []APICallerInfo) {
 	})
 }
 
+// apiSrcCache holds per-analysis parsed backend files and handler lookups: generated repos register
+// thousands of routes per file, and rescanning the file (and its package) per route was quadratic.
+type apiSrcCache struct {
+	files     map[string]*apiSrcFile                    // rootPath + "\x00" + rel; nil when unreadable
+	goPkgs    map[*CodeGraphSummary]map[string][]string // package dir -> non-test Go files in graph order
+	pkgBodies map[apiPkgHandlerKey]string               // handler body found in a sibling file of the package
+}
+
+type apiPkgHandlerKey struct {
+	g             *CodeGraphSummary
+	dir, function string
+}
+
+type apiSrcFile struct {
+	lines    []string
+	tokLines map[string][]int  // identifier -> ascending indices of the lines containing it
+	bodies   map[string]string // handler name -> body, "" when not declared in this file
+}
+
+func isAPIIdentRune(r rune) bool {
+	return r == '_' || r == '$' || unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+func newAPISrcFile(raw []byte) *apiSrcFile {
+	f := &apiSrcFile{lines: strings.Split(string(raw), "\n"), tokLines: map[string][]int{}, bodies: map[string]string{}}
+	for i, line := range f.lines {
+		for _, tok := range strings.FieldsFunc(line, func(r rune) bool { return !isAPIIdentRune(r) }) {
+			if idx := f.tokLines[tok]; len(idx) == 0 || idx[len(idx)-1] != i {
+				f.tokLines[tok] = append(idx, i)
+			}
+		}
+	}
+	return f
+}
+
+func (f *apiSrcFile) handlerBody(name, ext string) string {
+	body, ok := f.bodies[name]
+	if !ok {
+		body = extractHandlerBodySnippet(f, name, ext)
+		f.bodies[name] = body
+	}
+	return body
+}
+
 // extractBackendHandlerQueryParams inspects the backend handler function body (in Go, TS/JS, or Python)
 // to extract statically accessed query parameter keys (e.g. `r.URL.Query().Get("q")`, `req.query.search`).
 func extractBackendHandlerQueryParams(
@@ -824,24 +916,23 @@ func extractBackendHandlerQueryParams(
 	backendLine int,
 	handlerName string,
 	g *CodeGraphSummary,
-	fileCache map[string][]byte,
+	cache *apiSrcCache,
 ) []string {
-	readCached := func(rel string) ([]byte, bool) {
+	readCached := func(rel string) *apiSrcFile {
 		key := rootPath + "\x00" + rel
-		if cached, ok := fileCache[key]; ok {
-			return cached, len(cached) > 0
+		if cached, ok := cache.files[key]; ok {
+			return cached
 		}
-		raw, ok := contractReadSafeFile(rootPath, rel)
-		if !ok {
-			fileCache[key] = nil
-			return nil, false
+		var f *apiSrcFile
+		if raw, ok := contractReadSafeFile(rootPath, rel); ok {
+			f = newAPISrcFile(raw)
 		}
-		fileCache[key] = raw
-		return raw, true
+		cache.files[key] = f
+		return f
 	}
 
-	raw, ok := readCached(backendFile)
-	if !ok {
+	src := readCached(backendFile)
+	if src == nil {
 		return nil
 	}
 
@@ -854,29 +945,38 @@ func extractBackendHandlerQueryParams(
 	ext := strings.ToLower(path.Ext(backendFile))
 	body := ""
 	if shortHandler != "" {
-		body = extractHandlerBodySnippet(string(raw), shortHandler, ext)
+		body = src.handlerBody(shortHandler, ext)
 		// For Go, the route registration file often references a handler method in another file of the same package.
 		if body == "" && ext == ".go" && g != nil {
-			pkgDir := path.Dir(backendFile)
-			for _, n := range g.Nodes {
-				if n.Kind != "file" || n.Language != "go" || n.File == "" || n.File == backendFile || isTestFile(n.File) {
-					continue
-				}
-				if path.Dir(n.File) != pkgDir {
-					continue
-				}
-				if otherRaw, okOther := readCached(n.File); okOther {
-					if found := extractHandlerBodySnippet(string(otherRaw), shortHandler, ext); found != "" {
-						body = found
-						break
+			pkgFiles, ok := cache.goPkgs[g]
+			if !ok {
+				pkgFiles = map[string][]string{}
+				for _, n := range g.Nodes {
+					if n.Kind == "file" && n.Language == "go" && n.File != "" && !isTestFile(n.File) {
+						pkgFiles[path.Dir(n.File)] = append(pkgFiles[path.Dir(n.File)], n.File)
 					}
 				}
+				cache.goPkgs[g] = pkgFiles
 			}
+			// backendFile does not declare the handler (body is empty), so the first declaring
+			// sibling is the same for every route of the package.
+			key := apiPkgHandlerKey{g: g, dir: path.Dir(backendFile), function: shortHandler}
+			found, cached := cache.pkgBodies[key]
+			for _, rel := range pkgFiles[key.dir] {
+				if cached || found != "" {
+					break
+				}
+				if other := readCached(rel); other != nil && rel != backendFile {
+					found = other.handlerBody(shortHandler, ext)
+				}
+			}
+			cache.pkgBodies[key] = found
+			body = found
 		}
 	}
 	if body == "" && backendLine > 0 {
 		// Inline anonymous handler fallback (e.g. app.get('/api/x', (req, res) => { ... })).
-		body = extractInlineRouteSnippet(string(raw), backendLine)
+		body = extractInlineRouteSnippet(src.lines, backendLine)
 	}
 	if body == "" {
 		return nil
@@ -954,8 +1054,17 @@ func extractBackendHandlerQueryParams(
 	return params
 }
 
-func extractHandlerBodySnippet(src, handlerName, ext string) string {
-	lines := strings.Split(src, "\n")
+func extractHandlerBodySnippet(src *apiSrcFile, handlerName, ext string) string {
+	lines := src.lines
+	// The patterns below put non-identifier characters (or line start) around the name, so only
+	// lines holding it as a whole token can match; a name that is no identifier declares nothing.
+	if strings.IndexFunc(handlerName, func(r rune) bool { return !isAPIIdentRune(r) }) >= 0 {
+		return ""
+	}
+	candidates := src.tokLines[handlerName]
+	if len(candidates) == 0 {
+		return ""
+	}
 	escaped := regexp.QuoteMeta(handlerName)
 	var declRe *regexp.Regexp
 	switch ext {
@@ -969,8 +1078,8 @@ func extractHandlerBodySnippet(src, handlerName, ext string) string {
 
 	startIdx := -1
 	pyIndent := 0
-	for i, line := range lines {
-		if m := declRe.FindStringSubmatch(line); m != nil {
+	for _, i := range candidates {
+		if m := declRe.FindStringSubmatch(lines[i]); m != nil {
 			startIdx = i
 			if ext == ".py" && len(m) > 1 {
 				pyIndent = len(m[1])
@@ -1017,8 +1126,7 @@ func extractHandlerBodySnippet(src, handlerName, ext string) string {
 	return strings.Join(lines[startIdx:endIdx], "\n")
 }
 
-func extractInlineRouteSnippet(src string, startLine int) string {
-	lines := strings.Split(src, "\n")
+func extractInlineRouteSnippet(lines []string, startLine int) string {
 	if startLine <= 0 || startLine > len(lines) {
 		return ""
 	}

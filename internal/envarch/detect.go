@@ -3,6 +3,7 @@ package envarch
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -679,7 +680,7 @@ type packageJSONFile struct {
 
 func inspectPackageJSON(repoRoot, dir, sub, pkgPath, relPkg string, acc *techAccumulator) inspectResult {
 	var res inspectResult
-	raw, err := os.ReadFile(pkgPath)
+	raw, err := readManifest(pkgPath)
 	if err != nil {
 		return res
 	}
@@ -1013,7 +1014,7 @@ func formatJSScriptCmd(pm, script string) string {
 
 func inspectPrismaSchema(dir, sub string, acc *techAccumulator) {
 	schemaPath := filepath.Join(dir, "prisma", "schema.prisma")
-	raw, err := os.ReadFile(schemaPath)
+	raw, err := readManifest(schemaPath)
 	if err != nil {
 		return
 	}
@@ -1033,7 +1034,7 @@ func inspectPrismaSchema(dir, sub string, acc *techAccumulator) {
 }
 
 func inspectGoMod(goModPath, relMod string, acc *techAccumulator) {
-	raw, err := os.ReadFile(goModPath)
+	raw, err := readManifest(goModPath)
 	if err != nil {
 		return
 	}
@@ -1167,7 +1168,7 @@ func inspectPython(dir, sub, pyProjPath, reqTxtPath string, acc *techAccumulator
 	evidence := ""
 	pyVersion := ""
 
-	if raw, err := os.ReadFile(pyProjPath); err == nil {
+	if raw, err := readManifest(pyProjPath); err == nil {
 		evidence = relEvidence(sub, "pyproject.toml")
 		text := string(raw)
 		combined.WriteString(text)
@@ -1176,7 +1177,7 @@ func inspectPython(dir, sub, pyProjPath, reqTxtPath string, acc *techAccumulator
 			pyVersion = cleanVersion(m[1])
 		}
 	}
-	if raw, err := os.ReadFile(reqTxtPath); err == nil {
+	if raw, err := readManifest(reqTxtPath); err == nil {
 		if evidence == "" {
 			evidence = relEvidence(sub, "requirements.txt")
 		}
@@ -1266,7 +1267,7 @@ func inspectPython(dir, sub, pyProjPath, reqTxtPath string, acc *techAccumulator
 
 func inspectCargoToml(cargoPath, relCargo string, acc *techAccumulator) inspectResult {
 	var res inspectResult
-	raw, err := os.ReadFile(cargoPath)
+	raw, err := readManifest(cargoPath)
 	if err != nil {
 		return res
 	}
@@ -1318,7 +1319,7 @@ type composerJSONFile struct {
 
 func inspectComposerJSON(compPath, relComp string, acc *techAccumulator) inspectResult {
 	var res inspectResult
-	raw, err := os.ReadFile(compPath)
+	raw, err := readManifest(compPath)
 	if err != nil {
 		return res
 	}
@@ -1363,7 +1364,7 @@ func inspectJava(dir, sub string, acc *techAccumulator) (inspectResult, bool) {
 	var content, evidence string
 	switch {
 	case fileExists(pomPath):
-		raw, err := os.ReadFile(pomPath)
+		raw, err := readManifest(pomPath)
 		if err != nil {
 			return res, false
 		}
@@ -1374,7 +1375,7 @@ func inspectJava(dir, sub string, acc *techAccumulator) (inspectResult, bool) {
 		res.testCmd = "mvn test"
 		acc.add(DetectedTech{ID: "maven", Name: "Maven", Category: "package_manager", Confidence: "high", Evidence: evidence})
 	case fileExists(gradlePath):
-		raw, err := os.ReadFile(gradlePath)
+		raw, err := readManifest(gradlePath)
 		if err != nil {
 			return res, false
 		}
@@ -1385,7 +1386,7 @@ func inspectJava(dir, sub string, acc *techAccumulator) (inspectResult, bool) {
 		res.testCmd = "./gradlew test"
 		acc.add(DetectedTech{ID: "gradle", Name: "Gradle", Category: "package_manager", Confidence: "high", Evidence: evidence})
 	case fileExists(gradleKtsPath):
-		raw, err := os.ReadFile(gradleKtsPath)
+		raw, err := readManifest(gradleKtsPath)
 		if err != nil {
 			return res, false
 		}
@@ -1435,7 +1436,7 @@ func inspectDotNet(dir, sub string, acc *techAccumulator) (inspectResult, bool) 
 	acc.add(DetectedTech{ID: "dotnet", Name: ".NET", Category: "backend", Confidence: "high", Evidence: evidence})
 	acc.add(DetectedTech{ID: "dotnet-cli", Name: "dotnet", Category: "package_manager", Confidence: "high", Evidence: evidence})
 
-	if raw, err := os.ReadFile(filepath.Join(dir, csprojFiles[0])); err == nil {
+	if raw, err := readManifest(filepath.Join(dir, csprojFiles[0])); err == nil {
 		lower := strings.ToLower(string(raw))
 		if strings.Contains(lower, "npgsql") {
 			acc.add(DetectedTech{ID: "postgres", Name: "PostgreSQL", Category: "database", Confidence: "high", Evidence: evidence})
@@ -1495,7 +1496,7 @@ func inspectDevOps(repoPath string, acc *techAccumulator) {
 	}
 
 	// GitHub remote in .git/config (read-only)
-	if raw, err := os.ReadFile(filepath.Join(repoPath, ".git", "config")); err == nil {
+	if raw, err := readManifest(filepath.Join(repoPath, ".git", "config")); err == nil {
 		if strings.Contains(strings.ToLower(string(raw)), "github.com") {
 			acc.add(DetectedTech{ID: "github", Name: "GitHub", Category: "devops", Confidence: "high", Evidence: ".git/config"})
 		}
@@ -1968,19 +1969,6 @@ func buildPrimaryStack(acc *techAccumulator, isMultiRepo bool) string {
 	return result
 }
 
-func hasBackendTech(acc *techAccumulator) bool {
-	for _, t := range acc.list() {
-		if t.Category == "backend" {
-			return true
-		}
-		switch t.ID {
-		case "go", "python", "rust", "php", "java", "csharp":
-			return true
-		}
-	}
-	return false
-}
-
 func buildGermanSummary(p ProjectProfile, isMultiRepo bool) string {
 	var parts []string
 	if isMultiRepo {
@@ -2073,4 +2061,23 @@ func fileExists(path string) bool {
 func dirExists(path string) bool {
 	st, err := os.Stat(path)
 	return err == nil && st.IsDir()
+}
+
+const maxManifestBytes = 8 << 20
+
+// readManifest reads a repo file only when it is a regular, bounded file: a repo symlink to /dev/zero or a FIFO must not hang or exhaust memory.
+func readManifest(path string) ([]byte, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() || st.Size() > maxManifestBytes {
+		return nil, fmt.Errorf("%s: not a regular file of at most %d bytes", path, maxManifestBytes)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxManifestBytes))
 }

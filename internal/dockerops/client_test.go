@@ -540,27 +540,6 @@ func TestValidateContainerID_DotsAndSafety(t *testing.T) {
 	}
 }
 
-func TestLimitedBufferCapsOutput(t *testing.T) {
-	lb := &limitedBuffer{limit: 64}
-	chunk := strings.Repeat("A", 50)
-	if _, err := lb.Write([]byte(chunk)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := lb.Write([]byte(chunk)); err != nil {
-		t.Fatal(err)
-	}
-	if !lb.truncated {
-		t.Fatal("expected limitedBuffer.truncated == true")
-	}
-	out := lb.String()
-	if !strings.Contains(out, "output truncated") {
-		t.Errorf("expected truncation marker in output, got %q", out)
-	}
-	if len(out) > 160 {
-		t.Errorf("expected bounded output size, got %d", len(out))
-	}
-}
-
 func TestDiscoverComposeStacks_Depth2AndOverrideFiles(t *testing.T) {
 	wsDir := t.TempDir()
 

@@ -220,33 +220,6 @@ func (e *Engine) Rebuild(rootPath string) (*CodeGraphSummary, error) {
 	return g, nil
 }
 
-// Invalidate evicts the cached graph, hot GraphIndex, and background intel entries for rootPath from memory.
-func (e *Engine) Invalidate(rootPath string) {
-	if e == nil {
-		return
-	}
-	_, key, err := normalizeEngineRoot(rootPath)
-	if err != nil {
-		trimmed := strings.TrimSpace(rootPath)
-		if trimmed == "" {
-			return
-		}
-		key = canonicalPathKey(filepath.Clean(trimmed))
-	}
-	e.mu.Lock()
-	delete(e.cache, key)
-	e.mu.Unlock()
-
-	e.indexMu.Lock()
-	delete(e.indexCache, key)
-	e.indexMu.Unlock()
-
-	e.intelMu.Lock()
-	delete(e.intelCache, key)
-	delete(e.intelLocks, key)
-	e.intelMu.Unlock()
-}
-
 // Close stops any background watcher and intelligence loops and releases all cached graphs,
 // indexes, intel reports, and store references held by Engine.
 func (e *Engine) Close() {
@@ -343,7 +316,7 @@ func normalizeEngineRoot(rootPath string) (cleanRoot string, key string, err err
 	if trimmed == "" {
 		return "", "", errors.New("rootPath must not be empty")
 	}
-	expanded := expandHomePath(trimmed)
+	expanded := config.ExpandHomePath(trimmed)
 	if abs, absErr := filepath.Abs(expanded); absErr == nil {
 		cleanRoot = filepath.Clean(abs)
 	} else {

@@ -49,6 +49,7 @@ func (s *Server) handleProbeMCPServers(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ServerIDs []string `json:"serverIds"`
 		LayerID   string   `json:"layerId"`
+		Confirm   bool     `json:"confirm"`
 	}
 	if err := decodeOptionalJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json payload")
@@ -61,7 +62,15 @@ func (s *Server) handleProbeMCPServers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	results := mcp.ProbeWorkspaceConfigs(r.Context(), targetPath, resolveEnvArchBinaryPath(), body.ServerIDs)
+	results, plan := mcp.ProbeWorkspaceConfigs(r.Context(), targetPath, resolveEnvArchBinaryPath(), body.ServerIDs, body.Confirm)
+	if len(plan) > 0 {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"results":              []mcp.ProbeResult{},
+			"requiresConfirmation": true,
+			"commands":             plan,
+		})
+		return
+	}
 	if results == nil {
 		results = []mcp.ProbeResult{}
 	}

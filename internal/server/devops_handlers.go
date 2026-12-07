@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/environments"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitforge"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/k8s"
@@ -63,6 +65,9 @@ type (
 		SetTransportSSH(hostID string) error
 		WithSSHHost(hostID string) *k8s.Service
 	}
+	k8sTransportReporter interface {
+		Transport() (mode, hostID, hostName string)
+	}
 	k8sNodeLister interface {
 		Nodes(ctx context.Context, kubeContext string) ([]k8s.NodeInfo, error)
 	}
@@ -84,9 +89,71 @@ func (s *Server) mergedK8sProtectedNamespaces(extra []string) []string {
 	var out []string
 	if s.deps.Store != nil {
 		out = append(out, s.deps.Store.GetK8sProtectedNamespaces()...)
+		if s.deps.Environments != nil {
+			for _, ws := range s.deps.Store.ListWorkspaces() {
+				for _, env := range s.deps.Environments.List(ws.ID) {
+					if env.Protected || env.Kind == environments.KindProd {
+						out = append(out, env.KubeNamespace)
+					}
+				}
+			}
+		}
 	}
 	out = append(out, extra...)
 	return out
+}
+
+// k8sMutationBlocked applies the kubectl console's protected-namespace rule to the dedicated mutation endpoints.
+func (s *Server) k8sMutationBlocked(w http.ResponseWriter, ns, kubectlCmd string) bool {
+	if ns == "" {
+		writeErr(w, http.StatusBadRequest, "namespace is required")
+		return true
+	}
+	// "default" is where dev workloads live; the UI buttons stay usable there unless the user protected it.
+	configured := s.mergedK8sProtectedNamespaces(nil)
+	userProtected := slices.ContainsFunc(configured, func(c string) bool { return strings.EqualFold(strings.TrimSpace(c), ns) })
+	if k8s.BuildProtectedNamespaceSet(configured)[strings.ToLower(ns)] && (!strings.EqualFold(ns, "default") || userProtected) {
+		writeErr(w, http.StatusForbidden, fmt.Sprintf("namespace %q is protected", ns))
+		return true
+	}
+	return s.k8sSSHPolicyBlocked(w, "", kubectlCmd+" -n "+ns)
+}
+
+// k8sContextMismatch refuses a mutation meant for a context other than the active one:
+// the mutation methods always act on kubectl's current context.
+func (s *Server) k8sContextMismatch(w http.ResponseWriter, r *http.Request, ctxName string) bool {
+	if ctxName == "" {
+		return false
+	}
+	var cur string
+	if cc, ok := s.deps.Kubernetes.(interface{ CurrentContext(context.Context) string }); ok {
+		cur = cc.CurrentContext(r.Context()) // one kubectl call instead of a full Overview (several SSH round trips)
+	} else {
+		cur = s.deps.Kubernetes.Overview(r.Context()).CurrentContext
+	}
+	if cur = strings.TrimSpace(cur); cur != "" && cur != ctxName {
+		writeErr(w, http.StatusConflict, fmt.Sprintf("Kontext %q ist nicht aktiv (aktiv: %q). Bitte zuerst den Kontext wechseln.", ctxName, cur))
+		return true
+	}
+	return false
+}
+
+// k8sSSHPolicyBlocked enforces the SSH group policy of the host kubectl runs on (explicit or global SSH transport).
+func (s *Server) k8sSSHPolicyBlocked(w http.ResponseWriter, sshHostID, kubectlCmd string) bool {
+	hostID := strings.TrimSpace(sshHostID)
+	if t, ok := s.deps.Kubernetes.(k8sTransportReporter); ok && hostID == "" {
+		if mode, id, _ := t.Transport(); mode == "ssh" {
+			hostID = id
+		}
+	}
+	if hostID == "" {
+		return false
+	}
+	if err := s.sshHostPolicyErr(hostID, kubectlCmd); err != nil {
+		writeErr(w, http.StatusForbidden, err.Error())
+		return true
+	}
+	return false
 }
 
 func (s *Server) k8sForSSHHost(sshHostID string) k8s.Inspector {
@@ -353,6 +420,9 @@ func (s *Server) handleK8sRolloutRestart(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, "name is required")
 		return
 	}
+	if s.k8sContextMismatch(w, r, ctxName) || s.k8sMutationBlocked(w, ns, "kubectl rollout restart deployment/"+name) {
+		return
+	}
 
 	out, err := op.RolloutRestartDeployment(r.Context(), ns, name)
 	if err != nil {
@@ -399,6 +469,9 @@ func (s *Server) handleK8sScaleDeployment(w http.ResponseWriter, r *http.Request
 	}
 	if body.Replicas == nil {
 		writeErr(w, http.StatusBadRequest, "replicas is required")
+		return
+	}
+	if s.k8sContextMismatch(w, r, ctxName) || s.k8sMutationBlocked(w, ns, "kubectl scale deployment/"+name) {
 		return
 	}
 
@@ -461,6 +534,9 @@ func (s *Server) handleK8sDeletePod(w http.ResponseWriter, r *http.Request) {
 	}
 	if name == "" {
 		writeErr(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	if s.k8sContextMismatch(w, r, ctxName) || s.k8sMutationBlocked(w, ns, "kubectl delete pod "+name) {
 		return
 	}
 
@@ -596,6 +672,13 @@ func (s *Server) handleK8sExec(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	kubectlCmd := strings.TrimSpace(body.Command)
+	if !strings.HasPrefix(strings.ToLower(kubectlCmd), "kubectl ") {
+		kubectlCmd = "kubectl " + kubectlCmd
+	}
+	if s.k8sSSHPolicyBlocked(w, body.SSHHostID, kubectlCmd) {
 		return
 	}
 	target := s.k8sForSSHHost(body.SSHHostID)
@@ -966,7 +1049,7 @@ Aufgabe:
 		if startLayer == "" {
 			startLayer = ws.Layers[0].ID
 		}
-		run, err := s.deps.Pipeline.StartRun(ws, pipeline.StartRequest{
+		run, err := s.pipelineStarter(r)(ws, pipeline.StartRequest{
 			StartLayer: startLayer,
 			Ticket:     prompt,
 			AutoRetry:  true,

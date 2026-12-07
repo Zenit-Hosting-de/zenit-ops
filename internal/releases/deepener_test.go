@@ -46,21 +46,6 @@ func TestBreakingChangeInCommitBodyAndDraftSections(t *testing.T) {
 		t.Fatalf("suggestNextVersion = %q, want v2.0.0", next)
 	}
 
-	// ComputeBumpSuggestion must also recommend Major bump.
-	bump := ComputeBumpSuggestion("v1.4.2", commits)
-	if bump.Recommended != "v2.0.0" {
-		t.Fatalf("ComputeBumpSuggestion.Recommended = %q, want v2.0.0", bump.Recommended)
-	}
-
-	// BuildEnhancedChangelog counts both body-breaking commits and security commit.
-	enhanced := BuildEnhancedChangelog("demo-app", "v1.4.2", "v2.0.0", "github", "https://github.com", "acme-org/demo-app", commits)
-	if enhanced.BreakingCount != 2 {
-		t.Fatalf("BreakingCount = %d, want 2", enhanced.BreakingCount)
-	}
-	if enhanced.SecurityCount != 1 {
-		t.Fatalf("SecurityCount = %d, want 1", enhanced.SecurityCount)
-	}
-
 	// GenerateDraftMarkdown includes Breaking Changes AND Sicherheit sections.
 	draft := GenerateDraftMarkdown("zenit-ops", "v1.4.2", next, commits)
 	for _, want := range []string{

@@ -771,9 +771,6 @@ func TestCronParsingMatchingAndNext(t *testing.T) {
 	if !next.Equal(want) {
 		t.Fatalf("Next(*/15) = %v, want %v", next, want)
 	}
-	if !sched.Matches(want) || sched.Matches(want.Add(time.Minute)) {
-		t.Fatalf("Matches mismatch for */15")
-	}
 
 	// 2. Lists and ranges (5,30 9-17 * * 1-5 -> weekdays 09:05, 09:30, ..., 17:30)
 	weekdaySched, err := ParseCron("5,30 9-17 * * 1-5")
@@ -796,7 +793,7 @@ func TestCronParsingMatchingAndNext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseCron dow=7: %v", err)
 	}
-	if !sun7.Matches(time.Date(2026, 6, 14, 3, 0, 0, 0, time.UTC)) {
+	if nextSun, err := sun7.Next(time.Date(2026, 6, 13, 3, 0, 0, 0, time.UTC)); err != nil || !nextSun.Equal(time.Date(2026, 6, 14, 3, 0, 0, 0, time.UTC)) {
 		t.Fatal("expected dow=7 to match Sunday")
 	}
 	daily, err := ParseCron("@daily")
@@ -990,11 +987,11 @@ func TestCronScheduleAndStartupMissedRunCoalesce(t *testing.T) {
 }
 
 type mockScheduledProvider struct {
-	mu       sync.Mutex
-	id       string
-	lastReq  providers.RunRequest
-	output   string
-	runErr   error
+	mu      sync.Mutex
+	id      string
+	lastReq providers.RunRequest
+	output  string
+	runErr  error
 }
 
 func (m *mockScheduledProvider) ID() string     { return m.id }
@@ -1182,125 +1179,6 @@ func TestKindPipelineAndKindScriptExecutors(t *testing.T) {
 	}
 }
 
-func TestCancelRunning(t *testing.T) {
-	started := make(chan struct{}, 2)
-	var attempts atomic.Int32
-
-	eng, err := NewEngine(t.TempDir(), nil, func(ctx context.Context, task Task) (string, error) {
-		attempts.Add(1)
-		select {
-		case started <- struct{}{}:
-		default:
-		}
-		<-ctx.Done()
-		return "aborted", ctx.Err()
-	})
-	if err != nil {
-		t.Fatalf("NewEngine failed: %v", err)
-	}
-	eng.retryBackoff = time.Millisecond
-
-	if cap(eng.sem) != 8 {
-		t.Fatalf("expected scheduler semaphore capacity 8, got %d", cap(eng.sem))
-	}
-
-	// Non-running and empty IDs return false.
-	if eng.CancelRunning("ws-1", "") {
-		t.Fatalf("expected CancelRunning false for empty taskID")
-	}
-	if eng.CancelRunning("ws-1", "sched-nonexistent") {
-		t.Fatalf("expected CancelRunning false for unknown taskID")
-	}
-
-	task, err := eng.Create("ws-cancel", Task{
-		Name:            "Stuck Automation",
-		Kind:            KindRepoAudit,
-		IntervalMinutes: 60,
-		MaxRetries:      2,
-		Enabled:         true,
-	})
-	if err != nil {
-		t.Fatalf("Create failed: %v", err)
-	}
-
-	// Not running yet -> false.
-	if eng.CancelRunning("ws-cancel", task.ID) {
-		t.Fatalf("expected CancelRunning false before task starts")
-	}
-
-	// RunNow in background, then cancel via CancelRunning.
-	type runRes struct {
-		task Task
-		err  error
-	}
-	done := make(chan runRes, 1)
-	go func() {
-		resTask, runErr := eng.RunNow(context.Background(), "ws-cancel", task.ID)
-		done <- runRes{task: resTask, err: runErr}
-	}()
-
-	select {
-	case <-started:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for task to start")
-	}
-
-	// Wrong workspace must not cancel the task.
-	if eng.CancelRunning("ws-other", task.ID) {
-		t.Fatalf("expected CancelRunning false for mismatched workspaceID")
-	}
-	// Matching workspace cancels cleanly.
-	if !eng.CancelRunning("ws-cancel", task.ID) {
-		t.Fatalf("expected CancelRunning true for running task")
-	}
-	// Second cancel returns false.
-	if eng.CancelRunning("ws-cancel", task.ID) {
-		t.Fatalf("expected second CancelRunning call to return false")
-	}
-
-	select {
-	case res := <-done:
-		if !errors.Is(res.err, context.Canceled) {
-			t.Fatalf("expected context.Canceled error, got %v", res.err)
-		}
-		if res.task.LastStatus != StatusError {
-			t.Fatalf("expected LastStatus=%q after cancel, got %q", StatusError, res.task.LastStatus)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for canceled task to exit")
-	}
-
-	// Canceled task must NOT retry despite MaxRetries=2.
-	if got := attempts.Load(); got != 1 {
-		t.Fatalf("expected canceled task not to retry (attempts=1), got %d", got)
-	}
-
-	// Also verify canceling a Tick-dispatched task leaves parent context intact.
-	parentCtx, parentCancel := context.WithCancel(context.Background())
-	defer parentCancel()
-
-	past := time.Now().UTC().Add(-time.Minute)
-	eng.mu.Lock()
-	eng.tasks[0].NextRunAt = &past
-	eng.mu.Unlock()
-
-	if n := eng.Tick(parentCtx, time.Now().UTC()); n != 1 {
-		t.Fatalf("expected Tick to dispatch 1 task, got %d", n)
-	}
-	select {
-	case <-started:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for Tick task to start")
-	}
-	if !eng.CancelRunning("ws-cancel", task.ID) {
-		t.Fatalf("expected CancelRunning true for Tick-dispatched task")
-	}
-	eng.WaitIdle()
-	if parentCtx.Err() != nil {
-		t.Fatalf("expected parent daemon context to remain active, got %v", parentCtx.Err())
-	}
-}
-
 func TestMaxRetriesClampingAndBackoff(t *testing.T) {
 	var attempts atomic.Int32
 	var failUntil atomic.Int32
@@ -1371,5 +1249,152 @@ func TestMaxRetriesClampingAndBackoff(t *testing.T) {
 	}
 	if attempts.Load() != 1 {
 		t.Fatalf("expected exactly 1 attempt for MaxRetries=0, got %d", attempts.Load())
+	}
+}
+
+func TestLoadAndTickSkipEventTriggeredTasks(t *testing.T) {
+	dataDir := t.TempDir()
+	stale := time.Now().UTC().Add(-time.Hour)
+	seed := []Task{
+		{ID: "sched-ev-nil", WorkspaceID: "ws-ev", Name: "Rollback", Kind: KindRepoAudit, IntervalMinutes: 30, Enabled: true, TriggerEvent: TriggerDeployFailed},
+		{ID: "sched-ev-stale", WorkspaceID: "ws-ev", Name: "Legacy", Kind: KindRepoAudit, IntervalMinutes: 30, Enabled: true, TriggerEvent: TriggerDeployFailed, NextRunAt: &stale},
+	}
+	raw, err := json.Marshal(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "schedules.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var ran atomic.Int32
+	eng, err := NewEngine(dataDir, nil, func(ctx context.Context, task Task) (string, error) {
+		ran.Add(1)
+		return "ok", nil
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	for _, id := range []string{"sched-ev-nil", "sched-ev-stale"} {
+		if tk, _ := eng.Get("ws-ev", id); tk.NextRunAt != nil {
+			t.Fatalf("expected nil NextRunAt for event task %s after load, got %v", id, tk.NextRunAt)
+		}
+	}
+	if n := eng.Tick(context.Background(), time.Now().Add(48*time.Hour)); n != 0 {
+		t.Fatalf("expected no timer dispatch for event tasks, got %d", n)
+	}
+	eng.WaitIdle()
+	if ran.Load() != 0 {
+		t.Fatalf("expected 0 executions, got %d", ran.Load())
+	}
+}
+
+func TestPipelineCompletedNeverTriggersPipelineAutomation(t *testing.T) {
+	var ran []string
+	var mu sync.Mutex
+	eng, err := NewEngine(t.TempDir(), nil, func(ctx context.Context, task Task) (string, error) {
+		mu.Lock()
+		ran = append(ran, task.Name)
+		mu.Unlock()
+		return "ok", nil
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	loop := Task{Name: "Follow-up pipeline", Kind: KindPipeline, Prompt: "x", Enabled: true, TriggerEvent: TriggerPipelineCompleted}
+	if _, err := eng.Create("ws-loop", loop); !errors.Is(err, ErrInvalidTask) {
+		t.Fatalf("Create must reject a pipeline automation on pipeline.completed, got %v", err)
+	}
+	loop.TriggerEvent = ""
+	created, err := eng.Create("ws-loop", loop)
+	if err != nil {
+		t.Fatalf("Create %s: %v", loop.Name, err)
+	}
+	ev := TriggerPipelineCompleted
+	if _, err := eng.Update("ws-loop", created.ID, TaskPatch{TriggerEvent: &ev}); !errors.Is(err, ErrInvalidTask) {
+		t.Fatalf("Update must reject switching a pipeline automation to pipeline.completed, got %v", err)
+	}
+	if _, err := eng.Create("ws-loop", Task{Name: "Audit after pipeline", Kind: KindRepoAudit, Enabled: true, TriggerEvent: TriggerPipelineCompleted}); err != nil {
+		t.Fatalf("Create audit: %v", err)
+	}
+	// A legacy task persisted before the validation existed is still never dispatched.
+	eng.mu.Lock()
+	for i := range eng.tasks {
+		if eng.tasks[i].ID == created.ID {
+			eng.tasks[i].TriggerEvent = TriggerPipelineCompleted
+		}
+	}
+	eng.mu.Unlock()
+	if n := eng.TriggerEvent(context.Background(), "ws-loop", TriggerPipelineCompleted); n != 1 {
+		t.Fatalf("expected only the audit to be dispatched, got %d", n)
+	}
+	eng.WaitIdle()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ran) != 1 || ran[0] != "Audit after pipeline" {
+		t.Fatalf("pipeline automation on pipeline.completed would re-trigger itself forever, ran %v", ran)
+	}
+}
+
+// A chain started by pipeline.completed (audit -> onSuccess pipeline) would loop like a direct trigger.
+func TestPipelineCompletedChainCannotStartPipelineAutomation(t *testing.T) {
+	var ran []string
+	var mu sync.Mutex
+	eng, err := NewEngine(t.TempDir(), nil, func(ctx context.Context, task Task) (string, error) {
+		mu.Lock()
+		ran = append(ran, task.Name)
+		mu.Unlock()
+		return "ok", nil
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	pipe, err := eng.Create("ws-chain", Task{Name: "Follow-up pipeline", Kind: KindPipeline, Prompt: "x", Enabled: true})
+	if err != nil {
+		t.Fatalf("Create pipeline: %v", err)
+	}
+	audit, err := eng.Create("ws-chain", Task{Name: "Audit after pipeline", Kind: KindRepoAudit, Enabled: true, TriggerEvent: TriggerPipelineCompleted, OnSuccessTaskID: pipe.ID})
+	if err != nil {
+		t.Fatalf("Create audit: %v", err)
+	}
+	eng.TriggerEvent(context.Background(), "ws-chain", TriggerPipelineCompleted)
+	eng.WaitIdle()
+	mu.Lock()
+	got := append([]string(nil), ran...)
+	ran = nil
+	mu.Unlock()
+	if len(got) != 1 || got[0] != "Audit after pipeline" {
+		t.Fatalf("pipeline.completed chain must not start the pipeline automation, ran %v", got)
+	}
+
+	// The same chain started by hand still runs the pipeline.
+	if _, err := eng.RunNow(context.Background(), "ws-chain", audit.ID); err != nil {
+		t.Fatalf("RunNow: %v", err)
+	}
+	eng.WaitIdle()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ran) != 2 || ran[1] != "Follow-up pipeline" {
+		t.Fatalf("manual chain must still reach the pipeline automation, ran %v", ran)
+	}
+}
+
+func TestDeployAutomationIgnoresDeployEventOfItsOwnEnvironment(t *testing.T) {
+	if got := deployTaskEnv(Task{Prompt: "Prod:dry-run | v1.2.3"}); got != "prod" {
+		t.Fatalf("deployTaskEnv = %q, want prod", got)
+	}
+	if got := deployTaskEnv(Task{}); got != "dev" {
+		t.Fatalf("deployTaskEnv default = %q, want dev", got)
+	}
+	e := &Engine{
+		exec:        func(context.Context, Task) (string, error) { return "", nil },
+		running:     map[string]bool{},
+		cancelFuncs: map[string]runningCancel{},
+		tasks: []Task{{
+			ID: "d1", WorkspaceID: "ws", Enabled: true, Kind: KindDeploy,
+			TriggerEvent: TriggerDeploySucceeded, Prompt: "prod",
+		}},
+	}
+	if n := e.triggerEvent(context.Background(), "ws", TriggerDeploySucceeded, "prod"); n != 0 {
+		t.Fatalf("prod deploy event re-triggered the prod deploy automation (%d dispatched)", n)
 	}
 }

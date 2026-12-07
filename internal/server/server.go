@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
+	"os"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,35 +45,35 @@ import (
 
 // Dependencies bundles all core services wired into the HTTP server.
 type Dependencies struct {
-	Version     string
-	DataDir     string
-	Port        int
-	LocalURL    string
-	LANURL      string
-	Auth        *Authenticator
-	Store       *config.Store
-	Bus         *bus.Bus
-	Registry    *providers.Registry
-	Runner      *runner.Runner
-	Pipeline    *pipeline.Engine
-	Autopilot   *autopilot.Engine
-	RepoChats   *repochats.Manager
-	SelfDev     *selfdev.Manager
-	Tracker     *telemetry.Tracker
-	Guardian    *telemetry.Guardian
-	Releases    releases.Planner
+	Version      string
+	DataDir      string
+	Port         int
+	LocalURL     string
+	LANURL       string
+	Auth         *Authenticator
+	Store        *config.Store
+	Bus          *bus.Bus
+	Registry     *providers.Registry
+	Runner       *runner.Runner
+	Pipeline     *pipeline.Engine
+	Autopilot    *autopilot.Engine
+	RepoChats    *repochats.Manager
+	SelfDev      *selfdev.Manager
+	Tracker      *telemetry.Tracker
+	Guardian     *telemetry.Guardian
+	Releases     releases.Planner
 	Kubernetes   k8s.Inspector
 	SSH          *sshclient.Store
 	Environments *environments.Store
 	Memory       *memory.Store
-	Tasks       *tasks.Store
-	Handoff     *handoff.Store
-	Scheduler   *scheduler.Engine
-	Browser     *browser.Manager
-	DevStack    *devstack.Manager
-	GraphEngine *codegraph.Engine
-	Forge       *gitforge.Service
-	Updater     *updater.Updater
+	Tasks        *tasks.Store
+	Handoff      *handoff.Store
+	Scheduler    *scheduler.Engine
+	Browser      *browser.Manager
+	DevStack     *devstack.Manager
+	GraphEngine  *codegraph.Engine
+	Forge        *gitforge.Service
+	Updater      *updater.Updater
 }
 
 // Server exposes the Zenit Ops REST API, WebSocket/SSE streams, and embedded Angular SPA.
@@ -81,6 +84,8 @@ type Server struct {
 	dxStore   *config.DXStore
 	repoChats *repochats.Manager
 	selfDev   *selfdev.Manager
+	// triageInFlight holds "<wsID>/<taskID>" keys of running triage AI runs.
+	triageInFlight sync.Map
 }
 
 const maxAPIBodyBytes = 10 << 20 // 10 MiB
@@ -199,6 +204,45 @@ func (s *Server) checkWebSocketOrigin(r *http.Request) bool {
 	return checkWebSocketOriginWithConfig(r, s.deps.Port, s.deps.LocalURL, s.deps.LANURL)
 }
 
+// isAllowedHost rejects Host headers that do not name this machine (DNS rebinding).
+// ZENIT_ALLOWED_HOSTS: comma-separated extra hostnames, e.g. a reverse-proxy domain.
+func (s *Server) isAllowedHost(r *http.Request) bool {
+	host, _, _ := parseHostPort(r.Host, false)
+	if host == "" {
+		return false
+	}
+	if isLoopbackHost(host) || isAllowedLANHost(host, s.deps.LANURL) {
+		return true
+	}
+	if u, err := url.Parse(strings.TrimSpace(s.deps.LocalURL)); err == nil && strings.EqualFold(u.Hostname(), host) {
+		return true
+	}
+	if hn, err := os.Hostname(); err == nil {
+		hn = strings.ToLower(hn)
+		if host == hn || host == hn+".local" {
+			return true
+		}
+	}
+	for _, h := range strings.Split(os.Getenv("ZENIT_ALLOWED_HOSTS"), ",") {
+		if strings.EqualFold(strings.TrimSpace(h), host) {
+			return true
+		}
+	}
+	if trustProxyEnv() && isTrustedReverseProxy(r) {
+		if _, _, ok := parseValidForwardedHost(r.Header.Get("X-Forwarded-Host"), false); ok {
+			return true
+		}
+	}
+	return false
+}
+
+const inboundWebhookPattern = "POST /api/workspaces/{id}/webhooks/{provider}"
+
+func (s *Server) isInboundWebhookRoute(r *http.Request) bool {
+	_, pattern := s.mux.Handler(r)
+	return pattern == inboundWebhookPattern
+}
+
 // Handler returns the root http.Handler with panic recovery, strict CORS/CSRF protection,
 // API request body limits, and security headers.
 func (s *Server) Handler() http.Handler {
@@ -206,9 +250,14 @@ func (s *Server) Handler() http.Handler {
 		defer func() {
 			if rec := recover(); rec != nil {
 				log.Printf("[zenit-ops] HTTP panic recovered on %s %s: %v\n%s", r.Method, r.URL.Path, rec, string(debug.Stack()))
-				writeErr(w, http.StatusInternalServerError, fmt.Sprintf("Interner Serverfehler abgefangen (Auto-Recovery): %v", rec))
+				writeErr(w, http.StatusInternalServerError, "Interner Serverfehler abgefangen (Auto-Recovery)")
 			}
 		}()
+		// Inbound webhooks authenticate by their secret and arrive via tunnels (ngrok, cloudflared) that keep the public Host.
+		if !s.isAllowedHost(r) && !s.isInboundWebhookRoute(r) {
+			writeErr(w, http.StatusForbidden, "forbidden: host not allowed (add it to ZENIT_ALLOWED_HOSTS)")
+			return
+		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Add("Vary", "Origin")
@@ -261,7 +310,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
 	s.mux.HandleFunc("POST /api/auth/verify", s.handleAuthVerify)
-	s.mux.HandleFunc("POST /api/workspaces/{id}/webhooks/{provider}", s.handleInboundWebhook)
+	s.mux.HandleFunc(inboundWebhookPattern, s.handleInboundWebhook)
 
 	// Protected API router
 	api := http.NewServeMux()
@@ -446,6 +495,7 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/forge/tags", s.handleWorkspaceForgeCreateTag)
 	api.HandleFunc("POST /api/workspaces/{id}/forge/releases/changelog", s.handleWorkspaceForgeChangelog)
 	api.HandleFunc("GET /api/workspaces/{id}/forge/releases/plan", s.handleWorkspaceForgeUnifiedReleasePlan)
+	api.HandleFunc("POST /api/workspaces/{id}/forge/releases/plan", s.handleWorkspaceForgeUnifiedReleasePlan)
 	api.HandleFunc("POST /api/workspaces/{id}/forge/releases/preflight", s.handleWorkspaceForgeReleasePreflight)
 	api.HandleFunc("POST /api/workspaces/{id}/forge/releases/ai-plan", s.handleWorkspaceForgeReleaseAIPlan)
 	api.HandleFunc("POST /api/workspaces/{id}/forge/releases/multi-plan", s.handleWorkspaceForgeMultiReleasePlan)
@@ -492,6 +542,7 @@ func (s *Server) registerRoutes() {
 
 	// Workspace Persistent Memory (.agent/memory.md & LTM), Blueprints, Tasks, Code Search & Scoped Agent SSH Access
 	api.HandleFunc("GET /api/workspaces/{id}/export", s.handleExportWorkspace)
+	api.HandleFunc("POST /api/workspaces/{id}/export", s.handleExportWorkspace)
 	api.HandleFunc("POST /api/workspaces/import", s.handleImportWorkspace)
 	api.HandleFunc("PATCH /api/workspaces/{id}/meta", s.handleUpdateWorkspaceMeta)
 	api.HandleFunc("GET /api/workspaces/{id}/memory", s.handleGetWorkspaceMemory)
@@ -542,6 +593,7 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("GET /api/workspaces/{id}/graph/arch-guard", s.handleGraphArchGuard)
 	api.HandleFunc("PUT /api/workspaces/{id}/graph/arch-guard/rules", s.handleSaveGraphArchRules)
 	api.HandleFunc("GET /api/workspaces/{id}/graph/history", s.handleGraphHistory)
+	api.HandleFunc("POST /api/workspaces/{id}/graph/history", s.handleGraphHistory)
 	api.HandleFunc("POST /api/workspaces/{id}/graph/subgraph", s.handleGraphSubgraph)
 	api.HandleFunc("POST /api/workspaces/{id}/graph/export", s.handleGraphExport)
 	api.HandleFunc("POST /api/workspaces/{id}/graph/gql", s.handleGraphGQL)
@@ -550,6 +602,7 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/graph/plan", s.handleGraphTaskPlan)
 	api.HandleFunc("POST /api/workspaces/{id}/graph/callchain", s.handleGraphCallChain)
 	api.HandleFunc("GET /api/workspaces/{id}/graph/intel", s.handleGraphBackgroundIntel)
+	api.HandleFunc("POST /api/workspaces/{id}/graph/intel", s.handleGraphBackgroundIntel)
 	api.HandleFunc("GET /api/workspaces/{id}/graph/similar", s.handleGraphSimilar)
 	api.HandleFunc("GET /api/workspaces/{id}/graph/duplicates", s.handleGraphDuplicates)
 	api.HandleFunc("GET /api/workspaces/{id}/graph/git-diff", s.handleGraphGitArchDiff)
@@ -557,6 +610,7 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/graph/memory-sync", s.handleGraphMemorySync)
 	api.HandleFunc("POST /api/workspaces/{id}/graph/benchmark", s.handleGraphBenchmark)
 	api.HandleFunc("GET /api/workspaces/{id}/graph/brief", s.handleGraphBrief)
+	api.HandleFunc("POST /api/workspaces/{id}/graph/brief", s.handleGraphBrief)
 	api.HandleFunc("GET /api/graph/watcher/status", s.handleGraphWatcherStatus)
 	api.HandleFunc("POST /api/graph/watcher/toggle", s.handleGraphWatcherToggle)
 	api.HandleFunc("GET /api/workspaces/{id}/repo/audit", s.handleAuditRepoReadiness)
@@ -795,7 +849,7 @@ func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 		"dataDir":         s.deps.Store.DataDir(),
 		"tokenPath":       s.deps.Auth.TokenPath(),
 		"defaultProvider": cfg.DefaultProvider,
-		"customProvider":  cfg.CustomProvider,
+		"customProvider":  maskedCustomProvider(cfg.CustomProvider),
 		"localSession":    local,
 	}
 	// Expose LAN access code in UI only to verified local loopback sessions so user can pair phone/tablet easily
@@ -810,7 +864,7 @@ func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"providers":       s.deps.Registry.Statuses(),
 		"defaultProvider": cfg.DefaultProvider,
-		"customProvider":  cfg.CustomProvider,
+		"customProvider":  maskedCustomProvider(cfg.CustomProvider),
 	})
 }
 
@@ -846,6 +900,18 @@ func (s *Server) handleSetCustomProvider(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
+	// Keys absent from body.Env are deleted; empty or masked values keep the stored secret.
+	// Any value containing "••••" is a mask (older UIs sent "abc••••yz") and must never become the secret.
+	stored := s.deps.Store.Snapshot().CustomProvider.Env
+	for k, v := range body.Env {
+		masked := strings.Contains(v, "••••")
+		if old, ok := stored[k]; ok && (v == "" || masked) {
+			body.Env[k] = old
+		} else if masked {
+			writeErr(w, http.StatusBadRequest, "env "+k+": masked value without stored secret")
+			return
+		}
+	}
 	if err := s.deps.Store.SetCustomProvider(body); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -853,9 +919,24 @@ func (s *Server) handleSetCustomProvider(w http.ResponseWriter, r *http.Request)
 	s.deps.Registry.UpdateCustom(body)
 	statuses := s.deps.Registry.DiscoverAll(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"customProvider": body,
+		"customProvider": maskedCustomProvider(body),
 		"providers":      statuses,
 	})
+}
+
+const envValueMask = "••••••"
+
+// maskedCustomProvider returns a copy whose Env values (often API keys) are replaced by envValueMask.
+func maskedCustomProvider(c config.CustomProviderConfig) config.CustomProviderConfig {
+	if len(c.Env) == 0 {
+		return c
+	}
+	env := make(map[string]string, len(c.Env))
+	for k := range c.Env {
+		env[k] = envValueMask
+	}
+	c.Env = env
+	return c
 }
 
 // --- Workspaces, Harness, Docs, Subagents, Runner ---
@@ -1742,6 +1823,18 @@ func (s *Server) handleDeleteSSHHost(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSSHTerminalWS(w http.ResponseWriter, r *http.Request) {
 	hostID := r.PathValue("hostId")
+	if s.deps.SSH == nil {
+		writeErr(w, http.StatusServiceUnavailable, "ssh store not configured")
+		return
+	}
+	// An interactive shell cannot be checked against a command policy, so read-only hosts get no terminal.
+	// Same predicate as CheckGroupCommandAllowed: every mode other than read-write is read-only.
+	for _, grp := range s.deps.SSH.ListGroups() {
+		if grp.AccessMode != sshclient.AccessReadWrite && slices.Contains(grp.HostIDs, hostID) {
+			writeErr(w, http.StatusForbidden, fmt.Sprintf("Host gehört zur Read-only-Gruppe %q: kein interaktives Terminal.", grp.Name))
+			return
+		}
+	}
 	s.deps.SSH.HandleTerminalWS(w, r, hostID)
 }
 

@@ -2,7 +2,6 @@ package codegraph
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -321,7 +320,7 @@ func WriteAgentBriefFile(rootPath string, report AgentBriefReport) (string, erro
 	if config.IsProtectedPath(dir) || config.IsProtectedPath(target) {
 		return "", config.ErrProtectedPath
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := mkdirInRepo(cleanRoot, dir); err != nil {
 		return "", fmt.Errorf("create .zenit-graph dir: %w", err)
 	}
 	if err := writeFileAtomic(target, []byte(report.BriefMarkdown), 0o644); err != nil {

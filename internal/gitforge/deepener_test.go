@@ -20,11 +20,11 @@ func TestGitHubClient_ReviewWorkflowAndCIControl(t *testing.T) {
 	const token = "ghp_review_workflow_test_token"
 
 	var (
-		gotReviewEvent   string
-		gotReviewInline  int
-		gotIssueState    string
-		gotAssignees     []string
-		gotCancelCalled  bool
+		gotReviewEvent  string
+		gotReviewInline int
+		gotIssueState   string
+		gotAssignees    []string
+		gotCancelCalled bool
 	)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -250,12 +250,12 @@ func TestGitLabClient_ReviewWorkflowFallbackAndCIControl(t *testing.T) {
 	const prefix = "/api/v4/projects/" + encoded
 
 	var (
-		gotApprove        bool
-		gotDiscussion     bool
-		gotStateEvent     string
-		gotJobsPerPage    string
-		gotCancelCalled   bool
-		diffsReturn404    = true
+		gotApprove      bool
+		gotDiscussion   bool
+		gotStateEvent   string
+		gotJobsPerPage  string
+		gotCancelCalled bool
+		diffsReturn404  = true
 	)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -707,20 +707,6 @@ func TestStoreUpdate_PartialPreservationAndPatch(t *testing.T) {
 	}
 	if cleared.DefaultNamespace != "" || cleared.InsecureSkipVerify || cleared.IsDefault {
 		t.Fatalf("explicit clear JSON did not clear fields: %+v", cleared)
-	}
-
-	// 3. Store.UpdatePatch with explicit pointers.
-	ns := "core-team"
-	skip := true
-	patched, err := store.UpdatePatch(created.ID, InstancePatch{
-		DefaultNamespace:   &ns,
-		InsecureSkipVerify: &skip,
-	})
-	if err != nil {
-		t.Fatalf("Store.UpdatePatch failed: %v", err)
-	}
-	if patched.DefaultNamespace != "core-team" || !patched.InsecureSkipVerify || patched.Name != "Renamed GitLab" {
-		t.Fatalf("unexpected UpdatePatch result: %+v", patched)
 	}
 }
 

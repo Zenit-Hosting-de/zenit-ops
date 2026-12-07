@@ -1,7 +1,6 @@
 package k8s
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,13 +15,15 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 )
 
 const (
-	defaultKubectlTimeout  = 20 * time.Second
-	maxKubectlOutputBytes  = 2 * 1024 * 1024 // 2 MiB stdout cap
-	maxKubectlStderrBytes  = 64 * 1024       // 64 KiB stderr cap
-	maxScaleReplicas       = 1000
+	defaultKubectlTimeout = 20 * time.Second
+	maxKubectlOutputBytes = 2 * 1024 * 1024 // 2 MiB stdout cap
+	maxKubectlStderrBytes = 64 * 1024       // 64 KiB stderr cap
+	maxScaleReplicas      = 1000
 )
 
 // ContextInfo describes a single kubeconfig context entry (read-only).
@@ -169,14 +170,6 @@ func (s *Service) resolveKubeconfigPaths() []string {
 		}
 	}
 	return []string{defaultCfg}
-}
-
-func (s *Service) resolveKubeconfigPath() string {
-	paths := s.resolveKubeconfigPaths()
-	if len(paths) == 0 {
-		return ""
-	}
-	return strings.Join(paths, string(os.PathListSeparator))
 }
 
 func cleanPathList(raw string) []string {
@@ -762,13 +755,7 @@ func clampTailLines(tailLines int) int {
 	if tailLines <= 0 {
 		return defaultPodLogTail
 	}
-	if tailLines < minPodLogTail {
-		return minPodLogTail
-	}
-	if tailLines > maxPodLogTail {
-		return maxPodLogTail
-	}
-	return tailLines
+	return min(max(tailLines, minPodLogTail), maxPodLogTail)
 }
 
 func buildPodLogsArgs(kubeContext, namespace, podName string, tailLines int) ([]string, error) {
@@ -927,6 +914,15 @@ func isKubectlSortError(err error) bool {
 		strings.Contains(msg, "jsonpath") ||
 		strings.Contains(msg, "cannot sort") ||
 		strings.Contains(msg, "field is not found")
+}
+
+// CurrentContext returns kubectl's active context ("" when unset or unreadable) with a single kubectl call.
+func (s *Service) CurrentContext(ctx context.Context) string {
+	out, err := s.runKubectl(ctx, "config", "current-context")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
 }
 
 // SwitchContext switches the active kubeconfig context via `kubectl config use-context`.
@@ -1221,40 +1217,6 @@ func formatReady(ready, total int) string {
 	return fmt.Sprintf("%d/%d", ready, total)
 }
 
-// limitedBuffer caps captured process output to maxBytes to prevent OOM on massive kubectl responses.
-type limitedBuffer struct {
-	buf       bytes.Buffer
-	maxBytes  int
-	truncated bool
-}
-
-func (l *limitedBuffer) Write(p []byte) (int, error) {
-	origLen := len(p)
-	if l.maxBytes <= 0 {
-		return origLen, nil
-	}
-	remaining := l.maxBytes - l.buf.Len()
-	if remaining <= 0 {
-		l.truncated = true
-		return origLen, nil
-	}
-	if len(p) > remaining {
-		_, _ = l.buf.Write(p[:remaining])
-		l.truncated = true
-		return origLen, nil
-	}
-	_, _ = l.buf.Write(p)
-	return origLen, nil
-}
-
-func (l *limitedBuffer) String() string {
-	return l.buf.String()
-}
-
-func runKubectl(ctx context.Context, args ...string) (string, error) {
-	return runKubectlWithEnv(ctx, nil, args...)
-}
-
 func runKubectlWithEnv(ctx context.Context, extraEnv []string, args ...string) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1267,8 +1229,8 @@ func runKubectlWithEnv(ctx context.Context, extraEnv []string, args ...string) (
 	if len(extraEnv) > 0 {
 		cmd.Env = mergeEnvOverrides(os.Environ(), extraEnv)
 	}
-	out := &limitedBuffer{maxBytes: maxKubectlOutputBytes}
-	stderr := &limitedBuffer{maxBytes: maxKubectlStderrBytes}
+	out := gitops.NewLimitedBuffer(maxKubectlOutputBytes)
+	stderr := gitops.NewLimitedBuffer(maxKubectlStderrBytes)
 	cmd.Stdout = out
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
@@ -1279,7 +1241,7 @@ func runKubectlWithEnv(ctx context.Context, extraEnv []string, args ...string) (
 		return "", &KubectlError{Message: msg}
 	}
 	res := out.String()
-	if out.truncated && !hasJSONOutputArg(args) {
+	if out.Truncated() && !hasJSONOutputArg(args) {
 		res += "\n... [output truncated at 2 MiB]"
 	}
 	return res, nil

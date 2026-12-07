@@ -95,6 +95,11 @@ func (s *Server) handleBrowserDOM(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// GET must not launch Chromium (it is reachable cross-site); snapshot only an existing session.
+	if !mgr.Status().Running {
+		writeErr(w, http.StatusConflict, "no active browser session — navigate first")
+		return
+	}
 	maxChars := 4000
 	if raw := strings.TrimSpace(r.URL.Query().Get("maxChars")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {

@@ -3,7 +3,6 @@ package environments
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
@@ -58,20 +57,27 @@ func ValidateSQLSafety(sql string, readOnly bool) error {
 	if trimmed == "" {
 		return errors.New("SQL query is empty")
 	}
+	// psql reads stdin lines as C strings: a NUL hides the rest of its line from psql, not from these checks.
+	if strings.ContainsRune(trimmed, 0) {
+		return errors.New("NUL bytes are not allowed in SQL queries")
+	}
 
 	// Allow psql read-only meta-commands (\d, \dt, \d+, \dt+) when single-line without semicolons.
 	if strings.HasPrefix(trimmed, `\`) {
-		if strings.ContainsAny(trimmed, "\n\r;") {
+		// A second backslash starts another meta-command; backquotes run shell commands in meta-command args.
+		if strings.ContainsAny(trimmed, "\n\r;`") || strings.Count(trimmed, `\`) > 1 {
 			return errors.New("multi-line or chained psql meta-commands are not allowed")
 		}
-		fields := strings.Fields(trimmed)
-		cmd := fields[0]
+		cmd := strings.Fields(trimmed)[0]
 		if cmd == `\d` || cmd == `\dt` || cmd == `\d+` || cmd == `\dt+` {
 			return nil
 		}
-		if readOnly {
-			return fmt.Errorf("psql meta-command %q is not permitted in read-only mode", cmd)
-		}
+		return fmt.Errorf("psql meta-command %q is not permitted", cmd)
+	}
+	// psql runs backslash meta-commands (\!, \o |cmd, \copy ... program) anywhere in its stdin, and its
+	// lexer's view of E'..' escapes can differ from stripSQLCommentsAndLiterals, so no backslash at all.
+	if strings.Contains(trimmed, `\`) {
+		return errors.New("backslashes (psql meta-commands) are not allowed in SQL queries")
 	}
 
 	stripped := stripSQLCommentsAndLiterals(trimmed)
@@ -126,7 +132,8 @@ func stripSQLCommentsAndLiterals(s string) string {
 		// Line comment --
 		if i+1 < n && s[i] == '-' && s[i+1] == '-' {
 			i += 2
-			for i < n && s[i] != '\n' {
+			// The PostgreSQL lexer also ends a line comment at a bare CR.
+			for i < n && s[i] != '\n' && s[i] != '\r' {
 				i++
 			}
 			b.WriteByte(' ')
@@ -184,10 +191,12 @@ func stripSQLCommentsAndLiterals(s string) string {
 			b.WriteByte(' ')
 			continue
 		}
-		// Dollar-quoted string $tag$...$tag$
-		if s[i] == '$' {
+		// Dollar-quoted string $tag$...$tag$. Inside an identifier (x$a$) or as $1 the lexer sees no
+		// quote, and a tag cannot start with a digit; treating those as quotes would hide a ';'.
+		if s[i] == '$' && (i == 0 || !isSQLIdentByte(s[i-1])) && !(i+1 < n && s[i+1] >= '0' && s[i+1] <= '9') {
 			endTag := i + 1
-			for endTag < n && (unicode.IsLetter(rune(s[endTag])) || unicode.IsDigit(rune(s[endTag])) || s[endTag] == '_') {
+			// Tag bytes as in the PostgreSQL lexer ([A-Za-z0-9_\200-\377]), so a UTF-8 tag like $é$ is a quote too.
+			for endTag < n && s[endTag] != '$' && isSQLIdentByte(s[endTag]) {
 				endTag++
 			}
 			if endTag < n && s[endTag] == '$' {
@@ -206,6 +215,10 @@ func stripSQLCommentsAndLiterals(s string) string {
 		i++
 	}
 	return b.String()
+}
+
+func isSQLIdentByte(c byte) bool {
+	return c == '_' || c == '$' || c >= 0x80 || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
 func tokenizeSQLIdentifiers(s string) []string {
@@ -249,6 +262,11 @@ func RunPostgresQuery(ctx context.Context, env Environment, sshStore *sshclient.
 		}
 	}
 
+	// Remote modes send the password as the first stdin line; a newline would leak the rest into psql as SQL.
+	if strings.ContainsAny(env.Database.Password, "\r\n") {
+		return DBQueryResult{OK: false, DurationMs: time.Since(start).Milliseconds(), Error: "database password must not contain line breaks"}
+	}
+
 	if maxRows <= 0 {
 		maxRows = defaultDBMaxRows
 	}
@@ -290,7 +308,7 @@ func RunPostgresQuery(ctx context.Context, env Environment, sshStore *sshclient.
 	switch mode {
 	case DBAccessDirect:
 		accessPath = fmt.Sprintf("direct (%s:%d/%s)", host, port, db.Database)
-		stdout, stderr, runErr = runLocalPsql(ctx, host, port, db.Database, db.Username, db.Password, sslMode, query)
+		stdout, stderr, runErr = runLocalPsql(ctx, host, port, db.Database, db.Username, db.Password, sslMode, query, effectiveReadOnly)
 
 	case DBAccessSSHTunnel:
 		if sshStore == nil {
@@ -314,11 +332,11 @@ func RunPostgresQuery(ctx context.Context, env Environment, sshStore *sshclient.
 			localHost, localPortStr, _ := net.SplitHostPort(localAddr)
 			localPort, _ := strconv.Atoi(localPortStr)
 			accessPath = fmt.Sprintf("ssh_tunnel (%s -> %s)", db.SSHHostID, remoteAddr)
-			stdout, stderr, runErr = runLocalPsql(ctx, localHost, localPort, db.Database, db.Username, db.Password, sslMode, query)
+			stdout, stderr, runErr = runLocalPsql(ctx, localHost, localPort, db.Database, db.Username, db.Password, sslMode, query, effectiveReadOnly)
 		} else {
 			accessPath = fmt.Sprintf("ssh_remote_psql (%s -> %s)", db.SSHHostID, remoteAddr)
-			remoteCmd := buildRemotePsqlCommand(host, port, db.Database, db.Username, db.Password, sslMode, query)
-			stdout, stderr, runErr = sshStore.RunRemoteCommand(ctx, db.SSHHostID, remoteCmd)
+			remoteCmd := buildRemotePsqlCommand(host, port, db.Database, db.Username, sslMode, effectiveReadOnly)
+			stdout, stderr, runErr = sshStore.RunRemoteCommandWithStdin(ctx, db.SSHHostID, remoteCmd, strings.NewReader(psqlStdin(db.Password, query)))
 		}
 
 	case DBAccessSSHK8sExec:
@@ -333,8 +351,8 @@ func RunPostgresQuery(ctx context.Context, env Environment, sshStore *sshclient.
 			ns = "default"
 		}
 		accessPath = fmt.Sprintf("ssh_k8s_exec (%s -> ns/%s)", db.SSHHostID, ns)
-		remoteCmd := buildK8sExecPsqlCommand(env, query)
-		stdout, stderr, runErr = sshStore.RunRemoteCommand(ctx, db.SSHHostID, remoteCmd)
+		remoteCmd := buildK8sExecPsqlCommand(env, effectiveReadOnly)
+		stdout, stderr, runErr = sshStore.RunRemoteCommandWithStdin(ctx, db.SSHHostID, remoteCmd, strings.NewReader(psqlStdin(db.Password, query)))
 	}
 
 	durationMs := time.Since(start).Milliseconds()
@@ -453,7 +471,7 @@ func ParseTSVResult(raw string, maxRows int) (columns []string, rows [][]string,
 	return columns, rows, truncated
 }
 
-func runLocalPsql(ctx context.Context, host string, port int, database, username, password, sslMode, query string) (string, string, error) {
+func runLocalPsql(ctx context.Context, host string, port int, database, username, password, sslMode, query string, readOnly bool) (string, string, error) {
 	psqlPath, err := exec.LookPath("psql")
 	if err != nil {
 		return "", "", errors.New("psql binary not found in PATH")
@@ -484,6 +502,9 @@ func runLocalPsql(ctx context.Context, host string, port int, database, username
 	if sslMode != "" {
 		envVars = append(envVars, "PGSSLMODE="+sslMode)
 	}
+	if readOnly {
+		envVars = append(envVars, "PGOPTIONS="+readOnlyPGOptions)
+	}
 	cmd.Env = envVars
 
 	var stdoutBuf, stderrBuf bytes.Buffer
@@ -494,14 +515,13 @@ func runLocalPsql(ctx context.Context, host string, port int, database, username
 	return stdoutBuf.String(), stderrBuf.String(), runErr
 }
 
-func buildRemotePsqlCommand(host string, port int, database, username, password, sslMode, query string) string {
-	b64SQL := base64.StdEncoding.EncodeToString([]byte(query + "\n"))
+func buildRemotePsqlCommand(host string, port int, database, username, sslMode string, readOnly bool) string {
 	var envParts []string
-	if password != "" {
-		envParts = append(envParts, "PGPASSWORD="+shellQuote(password))
-	}
 	if sslMode != "" {
 		envParts = append(envParts, "PGSSLMODE="+shellQuote(sslMode))
+	}
+	if readOnly {
+		envParts = append(envParts, "PGOPTIONS="+shellQuote(readOnlyPGOptions))
 	}
 	var psqlArgs []string
 	psqlArgs = append(psqlArgs,
@@ -518,20 +538,15 @@ func buildRemotePsqlCommand(host string, port int, database, username, password,
 	if database != "" {
 		psqlArgs = append(psqlArgs, "-d", shellQuote(database))
 	}
-	prefix := ""
-	if len(envParts) > 0 {
-		prefix = "env " + strings.Join(envParts, " ") + " "
-	}
-	return fmt.Sprintf("printf '%%s' %s | base64 -d | %s%s", shellQuote(b64SQL), prefix, strings.Join(psqlArgs, " "))
+	return "exec sh -c " + shellQuote(psqlFromStdinScript(envParts, psqlArgs))
 }
 
-func buildK8sExecPsqlCommand(env Environment, query string) string {
+func buildK8sExecPsqlCommand(env Environment, readOnly bool) string {
 	db := env.Database
 	ns := strings.TrimSpace(env.KubeNamespace)
 	if ns == "" {
 		ns = "default"
 	}
-	b64SQL := base64.StdEncoding.EncodeToString([]byte(query + "\n"))
 
 	kubectlBase := "kubectl"
 	if ctxName := strings.TrimSpace(env.KubeContext); ctxName != "" {
@@ -560,11 +575,11 @@ func buildK8sExecPsqlCommand(env Environment, query string) string {
 	}
 
 	var envArgs []string
-	if db.Password != "" {
-		envArgs = append(envArgs, "PGPASSWORD="+shellQuote(db.Password))
-	}
 	if db.SSLMode != "" {
 		envArgs = append(envArgs, "PGSSLMODE="+shellQuote(db.SSLMode))
+	}
+	if readOnly {
+		envArgs = append(envArgs, "PGOPTIONS="+shellQuote(readOnlyPGOptions))
 	}
 
 	var psqlArgs []string
@@ -581,20 +596,31 @@ func buildK8sExecPsqlCommand(env Environment, query string) string {
 		psqlArgs = append(psqlArgs, "-d", shellQuote(db.Database))
 	}
 
-	envPrefix := ""
-	if len(envArgs) > 0 {
-		envPrefix = "env " + strings.Join(envArgs, " ") + " "
-	}
-
-	return fmt.Sprintf(`%s; if [ -z "$POD" ]; then echo %s >&2; exit 1; fi; printf '%%s' %s | base64 -d | %s exec -i "$POD"%s -- %s%s`,
+	script := fmt.Sprintf(`%s; if [ -z "$POD" ]; then echo %s >&2; exit 1; fi; %s exec -i "$POD"%s -- sh -c %s`,
 		resolvePod,
 		shellQuote("no running postgres pod found in namespace "+ns),
-		shellQuote(b64SQL),
 		kubectlBase,
 		containerFlag,
-		envPrefix,
-		strings.Join(psqlArgs, " "),
+		shellQuote(psqlFromStdinScript(envArgs, psqlArgs)),
 	)
+	return "exec sh -c " + shellQuote(script)
+}
+
+const readOnlyPGOptions = "-c default_transaction_read_only=on"
+
+// psqlFromStdinScript returns a POSIX sh script that reads the password from the first stdin line
+// and execs psql on the remaining stdin, so the password never appears in any argv.
+func psqlFromStdinScript(envParts, psqlArgs []string) string {
+	envPrefix := ""
+	if len(envParts) > 0 {
+		envPrefix = "env " + strings.Join(envParts, " ") + " "
+	}
+	return `IFS= read -r p; if [ -n "$p" ]; then PGPASSWORD=$p; export PGPASSWORD; fi; exec ` + envPrefix + strings.Join(psqlArgs, " ")
+}
+
+// psqlStdin is the SSH session stdin consumed by psqlFromStdinScript: password line, then SQL.
+func psqlStdin(password, query string) string {
+	return password + "\n" + query + "\n"
 }
 
 func shellQuote(s string) string {

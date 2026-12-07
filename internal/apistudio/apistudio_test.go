@@ -237,9 +237,9 @@ func TestDiscoverRoutesLiveZenitOps(t *testing.T) {
 	}
 
 	mustFind := map[string]bool{
-		"GET /api/health":                         false,
-		"GET /api/workspaces":                     false,
-		"POST /api/workspaces":                    false,
+		"GET /api/health":                           false,
+		"GET /api/workspaces":                       false,
+		"POST /api/workspaces":                      false,
 		"GET /api/workspaces/{id}/api-studio/state": false,
 	}
 	for _, r := range routes {
@@ -546,15 +546,15 @@ func main() {
 		Method: "post",
 		URL:    "http://127.0.0.1:8080/ping",
 		Headers: map[string]string{
-			"Authorization":     "Bearer super-secret-jwt",
-			"Cookie":            "session=abc123",
-			"Set-Cookie":        "sid=xyz",
-			"X-API-Key":         "live_key_999",
-			"X-Zenit-Token":     "ztok_secret",
-			"X-Custom-Token":    "custom_tok",
-			"X-Webhook-Secret":  "whsec_12345",
-			"Content-Type":      "application/json",
-			"X-Correlation-Id":  "corr-42",
+			"Authorization":    "Bearer super-secret-jwt",
+			"Cookie":           "session=abc123",
+			"Set-Cookie":       "sid=xyz",
+			"X-API-Key":        "live_key_999",
+			"X-Zenit-Token":    "ztok_secret",
+			"X-Custom-Token":   "custom_tok",
+			"X-Webhook-Secret": "whsec_12345",
+			"Content-Type":     "application/json",
+			"X-Correlation-Id": "corr-42",
 		},
 		Body: `{"hello":"world"}`,
 		Assertions: []AssertionSpec{
@@ -797,7 +797,7 @@ func TestEnvironmentsAuthInterpolationAndTemplateRedaction(t *testing.T) {
 	if savedEnv.Variables["BASE_URL"] != srv.URL {
 		t.Errorf("non-secret BASE_URL altered: %q", savedEnv.Variables["BASE_URL"])
 	}
-	if savedEnv.Variables["API_TOKEN"] == rawToken || !strings.Contains(savedEnv.Variables["API_TOKEN"], "••••") {
+	if savedEnv.Variables["API_TOKEN"] != "••••••" {
 		t.Errorf("expected secret API_TOKEN masked on SaveEnvironment return, got %q", savedEnv.Variables["API_TOKEN"])
 	}
 
@@ -825,6 +825,18 @@ func TestEnvironmentsAuthInterpolationAndTemplateRedaction(t *testing.T) {
 	resolved := store.ResolveEnvironmentVariables(ws.ID, savedEnv.ID)
 	if resolved["API_TOKEN"] != rawToken {
 		t.Fatalf("expected raw secret preserved across masked update, got %q", resolved["API_TOKEN"])
+	}
+
+	// A tab opened before the mask format changed sends the old "abc••••yz" form back.
+	if _, err := store.SaveEnvironment(ws.ID, APIEnvironment{
+		ID:        savedEnv.ID,
+		Name:      "Local Dev Updated",
+		Variables: map[string]string{"BASE_URL": srv.URL, "API_TOKEN": legacyMaskSecretEnvValue(rawToken), "SHARED_KEY": "from_env_override", "TENANT_KEY": "tenant_key_777"},
+	}); err != nil {
+		t.Fatalf("legacy-mask SaveEnvironment failed: %v", err)
+	}
+	if got := store.ResolveEnvironmentVariables(ws.ID, savedEnv.ID)["API_TOKEN"]; got != rawToken {
+		t.Fatalf("legacy mask stored as the secret: %q", got)
 	}
 
 	// 3. SaveRequest preserves {{var}} templates in Authorization & Auth while still redacting raw literals

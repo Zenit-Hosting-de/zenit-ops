@@ -14,6 +14,9 @@ const (
 	gqlDefaultLimit = 30
 	gqlMinLimit     = 1
 	gqlMaxLimit     = 150
+	// Every term is evaluated against every node (and its edges/symbols), so cost grows with both.
+	gqlMaxQueryLen = 512
+	gqlMaxTerms    = 32
 )
 
 // DefaultGQLPresets returns 8 curated German Graph Query Language presets covering
@@ -677,9 +680,15 @@ func parseGQLQuery(query string) (gqlParsedQuery, error) {
 		limit:      gqlDefaultLimit,
 	}
 
+	if len(query) > gqlMaxQueryLen {
+		return out, fmt.Errorf("Abfrage zu lang (max. %d Zeichen)", gqlMaxQueryLen)
+	}
 	rawTokens, err := tokenizeGQL(query)
 	if err != nil {
 		return out, err
+	}
+	if len(rawTokens) > gqlMaxTerms {
+		return out, fmt.Errorf("zu viele Terme in der Abfrage (max. %d)", gqlMaxTerms)
 	}
 
 	for _, tok := range rawTokens {

@@ -409,9 +409,9 @@ func canonicalizePathForContainment(rawPath, baseDir string) (cleanAbs string, r
 		return "", "", fmt.Errorf("Pfad enthält ungültige NUL-Bytes")
 	}
 
-	expanded := expandHomePath(trimmed)
+	expanded := config.ExpandHomePath(trimmed)
 	if !filepath.IsAbs(expanded) && strings.TrimSpace(baseDir) != "" {
-		expanded = filepath.Join(expandHomePath(baseDir), expanded)
+		expanded = filepath.Join(config.ExpandHomePath(baseDir), expanded)
 	}
 	absPath, absErr := filepath.Abs(expanded)
 	if absErr != nil {

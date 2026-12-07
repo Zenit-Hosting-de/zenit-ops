@@ -99,10 +99,20 @@ func PreviewSymbolRefactor(g *CodeGraphSummary, idx *GraphIndex, rootPath, symbo
 
 	checkNewName := targetName != "" && targetName != sym
 	canReadDisk := cleanRoot != "" && !isProtectedCodegraphPath(cleanRoot)
+	// Node paths may come from a committed graph.json; resolve symlinks so snippets never come from
+	// files outside the repository.
+	realRoot, rootErr := filepath.EvalSymlinks(cleanRoot)
+	canReadDisk = canReadDisk && rootErr == nil
 
 	if canReadDisk {
 		for _, rel := range filePaths {
-			absPath := filepath.Join(cleanRoot, filepath.FromSlash(rel))
+			absPath, err := filepath.EvalSymlinks(filepath.Join(cleanRoot, filepath.FromSlash(rel)))
+			if err != nil {
+				continue
+			}
+			if r, err := filepath.Rel(realRoot, absPath); err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) || config.IsProtectedPath(r) {
+				continue
+			}
 			fi, err := os.Stat(absPath)
 			if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxFileBytes {
 				continue

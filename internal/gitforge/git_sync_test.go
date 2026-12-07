@@ -679,3 +679,43 @@ func TestSyncMockHTTPServer_AuthHeadersTLSFallbackAndSecretRedaction(t *testing.
 		}
 	})
 }
+
+func TestSyncSwitchBranch_ExistingLocalBranchKeepsRealError(t *testing.T) {
+	ctx := context.Background()
+	svc, err := NewService(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	_, cloneA, cloneB := syncTestInitBareAndClones(t)
+
+	// Remote-only branch is checked out as a tracking branch.
+	syncTestRunGit(t, cloneA, "checkout", "-b", "feat/remote-only")
+	syncTestWriteFile(t, cloneA, "remote.txt", "remote\n")
+	syncTestRunGit(t, cloneA, "add", "remote.txt")
+	syncTestRunGit(t, cloneA, "commit", "-m", "remote branch")
+	syncTestRunGit(t, cloneA, "push", "-u", "origin", "feat/remote-only")
+	syncTestRunGit(t, cloneB, "fetch", "origin")
+	res, err := svc.SwitchBranch(ctx, cloneB, SwitchBranchRequest{Branch: "feat/remote-only"})
+	if err != nil || !res.OK || res.Branch != "feat/remote-only" {
+		t.Fatalf("remote-only switch failed: res=%+v err=%v", res, err)
+	}
+
+	// Existing local branch + conflicting dirty tree surfaces git's own error.
+	syncTestRunGit(t, cloneB, "checkout", "main")
+	syncTestRunGit(t, cloneA, "checkout", "feat/remote-only")
+	syncTestWriteFile(t, cloneA, "README.md", "# changed on branch\n")
+	syncTestRunGit(t, cloneA, "commit", "-am", "edit readme")
+	syncTestRunGit(t, cloneA, "push")
+	syncTestRunGit(t, cloneB, "checkout", "feat/remote-only")
+	syncTestRunGit(t, cloneB, "pull")
+	syncTestRunGit(t, cloneB, "checkout", "main")
+	syncTestWriteFile(t, cloneB, "README.md", "# local edit conflicting with feat/remote-only\n")
+
+	res, err = svc.SwitchBranch(ctx, cloneB, SwitchBranchRequest{Branch: "feat/remote-only"})
+	if err == nil || res.OK {
+		t.Fatalf("expected switch to fail with dirty conflicting tree, got %+v", res)
+	}
+	if !strings.Contains(res.Error+res.Output, "would be overwritten") || strings.Contains(res.Error+res.Output, "already exists") {
+		t.Fatalf("expected git's 'would be overwritten' error, got error=%q output=%q", res.Error, res.Output)
+	}
+}

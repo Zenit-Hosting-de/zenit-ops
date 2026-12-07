@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/selfdev"
 )
+
+const selfPromoteOptInFile = "allow-mcp-self-promote"
 
 func selfDevTools() []toolDefinition {
 	return []toolDefinition{
@@ -78,7 +82,7 @@ func selfDevTools() []toolDefinition {
 			Info: ToolInfo{
 				Name:        "zenit_self_promote",
 				Category:    "Self-Improvement",
-				Description: "Baut, verifiziert und installiert ein neues lokales Zenit-Ops-Single-Binary atomar inkl. Ephemeral-Healthcheck, *.prev-Backup und automatischem Rollback bei Fehlschlag (oder führt explizites Rollback aus). Standardmäßig noRestart=true im MCP-Kontext, damit der Host-Daemon nicht mitten im Agent-Turn beendet wird.",
+				Description: "Baut, verifiziert und installiert ein neues lokales Zenit-Ops-Single-Binary atomar inkl. Ephemeral-Healthcheck, *.prev-Backup und automatischem Rollback bei Fehlschlag (oder führt explizites Rollback aus). Über MCP nur aktiv, wenn im Datenverzeichnis die Datei allow-mcp-self-promote liegt; Ziel ist immer die automatisch aufgelöste aktive Binary, die Vorab-Verifikation ist Pflicht. Standardmäßig noRestart=true im MCP-Kontext, damit der Host-Daemon nicht mitten im Agent-Turn beendet wird.",
 			},
 			InputSchema: map[string]any{
 				"type": "object",
@@ -86,10 +90,6 @@ func selfDevTools() []toolDefinition {
 					"path": map[string]any{
 						"type":        "string",
 						"description": "Optionaler lokaler Pfad zum Zenit-Ops-Repository innerhalb der Workspace-Grenzen (Standard: aktiver Workspace).",
-					},
-					"targetBinary": map[string]any{
-						"type":        "string",
-						"description": "Optionaler Zielpfad der zu installierenden bzw. wiederherzustellenden zenit-ops Binary (Standard: automatisch aufgelöste aktive Binary).",
 					},
 					"port": map[string]any{
 						"type":        "integer",
@@ -103,10 +103,6 @@ func selfDevTools() []toolDefinition {
 						"type":        "boolean",
 						"description": "Optional: true überspringt go test bei der Vorab-Verifikation (Standard: false).",
 					},
-					"skipVerify": map[string]any{
-						"type":        "boolean",
-						"description": "Optional: true überspringt die Vorab-Verifikation vor dem Binary-Build (Standard: false).",
-					},
 					"withBrowser": map[string]any{
 						"type":        "boolean",
 						"description": "Optional: true führt vor dem Promote zusätzlich Live-Headless-Browser-Audits aus (Standard: false).",
@@ -118,7 +114,7 @@ func selfDevTools() []toolDefinition {
 					},
 					"rollback": map[string]any{
 						"type":        "boolean",
-						"description": "Optional: true stellt atomar die vorherige Backup-Binary (<targetBinary>.prev) wieder her statt neu zu bauen (Standard: false).",
+						"description": "Optional: true stellt atomar die vorherige Backup-Binary (<aktive Binary>.prev) wieder her statt neu zu bauen (Standard: false).",
 					},
 				},
 			},
@@ -148,21 +144,6 @@ func (s *Server) resolveSelfDevWorkspace(explicitPath string) (config.Workspace,
 	}
 	ws.Path = resolved
 	return ws, nil
-}
-
-func validateSelfDevTargetBinary(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", nil
-	}
-	cleanAbs, resolved, err := canonicalizePathForContainment(trimmed, "")
-	if err != nil {
-		return "", fmt.Errorf("Ungültiger targetBinary-Pfad: %w", err)
-	}
-	if isProtectedPath(cleanAbs) || isProtectedPath(resolved) {
-		return "", fmt.Errorf("Geschützter Zielpfad darf nicht verwendet werden: %s", cleanAbs)
-	}
-	return cleanAbs, nil
 }
 
 func toolJSONResult(v any, isError bool) callToolResult {
@@ -261,16 +242,22 @@ func (s *Server) toolSelfPromote(ctx context.Context, rawArgs json.RawMessage) c
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return toolError(fmt.Sprintf("Ungültige Parameter für zenit_self_promote: %v", err))
 	}
+	// A workspace only has to look like the zenit-ops repo, so agents must not swap binaries unless the
+	// operator opted in. The opt-in is a file in the data dir: an env var could be set by a repo's .mcp.json.
+	if _, err := os.Stat(filepath.Join(s.dataDir, selfPromoteOptInFile)); strings.TrimSpace(s.dataDir) == "" || err != nil {
+		return toolError("zenit_self_promote ist über MCP deaktiviert. Zum Aktivieren die leere Datei " + selfPromoteOptInFile + " im Zenit-Ops-Datenverzeichnis anlegen oder Self-Promote über die Oberfläche/CLI ausführen.")
+	}
+	if strings.TrimSpace(args.TargetBinary) != "" {
+		return toolError("targetBinary wird über MCP nicht unterstützt; das Ziel ist immer die automatisch aufgelöste aktive zenit-ops Binary.")
+	}
+	if args.SkipVerify {
+		return toolError("skipVerify wird über MCP nicht unterstützt; die Vorab-Verifikation ist Pflicht.")
+	}
 	if args.Port < 0 || args.Port > 65535 {
 		return toolError(fmt.Sprintf("Ungültiger Port %d (erlaubt: 1–65535).", args.Port))
 	}
 
 	ws, err := s.resolveSelfDevWorkspace(args.Path)
-	if err != nil {
-		return toolError(err.Error())
-	}
-
-	targetBinary, err := validateSelfDevTargetBinary(args.TargetBinary)
 	if err != nil {
 		return toolError(err.Error())
 	}
@@ -289,9 +276,8 @@ func (s *Server) toolSelfPromote(ctx context.Context, rawArgs json.RawMessage) c
 
 	if args.Rollback {
 		run, rbErr := mgr.Rollback(runCtx, ws, selfdev.RollbackOptions{
-			TargetBinary: targetBinary,
-			Port:         port,
-			NoRestart:    noRestart,
+			Port:      port,
+			NoRestart: noRestart,
 		})
 		if rbErr != nil {
 			return toolError(fmt.Sprintf("Self-Rollback fehlgeschlagen: %v", rbErr))
@@ -301,13 +287,11 @@ func (s *Server) toolSelfPromote(ctx context.Context, rawArgs json.RawMessage) c
 	}
 
 	run, promErr := mgr.RunPromoteSync(runCtx, ws, selfdev.PromoteOptions{
-		TargetBinary: targetBinary,
-		Port:         port,
-		Fast:         args.Fast,
-		SkipTests:    args.SkipTests,
-		SkipVerify:   args.SkipVerify,
-		WithBrowser:  args.WithBrowser,
-		NoRestart:    noRestart,
+		Port:        port,
+		Fast:        args.Fast,
+		SkipTests:   args.SkipTests,
+		WithBrowser: args.WithBrowser,
+		NoRestart:   noRestart,
 	})
 	if promErr != nil {
 		return toolError(fmt.Sprintf("Self-Promote fehlgeschlagen: %v", promErr))

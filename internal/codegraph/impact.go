@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	impactDefaultMaxHops = 3
-	impactMinMaxHops     = 1
-	impactMaxMaxHops     = 5
-	impactGitTimeout     = 3 * time.Second
+	impactDefaultMaxHops  = 3
+	impactMinMaxHops      = 1
+	impactMaxMaxHops      = 5
+	impactGitTimeout      = 3 * time.Second
+	impactMaxFuzzyTargets = 64
 )
 
 // AnalyzeImpact computes the downstream blast radius of modifying one or more target files,
@@ -75,8 +76,17 @@ func AnalyzeImpact(g *CodeGraphSummary, targets []string, maxHops int) ImpactRep
 	}
 
 	seedSet := make(map[string]bool, len(cleanTargets))
+	fuzzyLookups, fuzzySkipped := 0, 0
 	for _, t := range cleanTargets {
-		if n, ok := resolveNode(g, t); ok && !seedSet[n.ID] {
+		n, ok := nodeByID[t]
+		// resolveNode scans the whole graph per call; huge target lists (agent input, mass git diffs) must not multiply that.
+		if !ok && fuzzyLookups < impactMaxFuzzyTargets {
+			fuzzyLookups++
+			n, ok = resolveNode(g, t)
+		} else if !ok {
+			fuzzySkipped++
+		}
+		if ok && !seedSet[n.ID] {
 			if config.IsProtectedPath(n.ID) || config.IsProtectedPath(n.File) {
 				continue
 			}
@@ -85,8 +95,15 @@ func AnalyzeImpact(g *CodeGraphSummary, targets []string, maxHops int) ImpactRep
 		}
 	}
 
+	if fuzzySkipped > 0 {
+		report.Truncated = true
+		report.TruncationNote = fmt.Sprintf("%d Ziele ohne exakte Knoten-ID nicht aufgelöst (Limit %d unscharfe Suchen); der Impact kann größer sein.", fuzzySkipped, impactMaxFuzzyTargets)
+	}
 	if len(report.ResolvedSeeds) == 0 {
 		report.Summary = "Keine der angegebenen Ziele konnten im Code-Graph aufgelöst werden."
+		if report.Truncated {
+			report.Summary += " " + report.TruncationNote
+		}
 		return report
 	}
 
@@ -367,12 +384,17 @@ func AnalyzeImpact(g *CodeGraphSummary, targets []string, maxHops int) ImpactRep
 		}
 
 		kind := impactClassifyNode(n, st.distance, st.viaTest, st.hasStructural)
+		score := math.Round(st.score*1000) / 1000
+		// Weights/PageRank may come from a repo-committed graph.json; JSON cannot encode Inf/NaN.
+		if math.IsInf(score, 0) || math.IsNaN(score) {
+			score = 0
+		}
 		impacted := ImpactedNode{
 			Node:       n,
 			Distance:   st.distance,
 			Via:        st.via,
 			ImpactKind: kind,
-			Score:      math.Round(st.score*1000) / 1000,
+			Score:      score,
 		}
 		report.AffectedNodes = append(report.AffectedNodes, impacted)
 
@@ -418,6 +440,9 @@ func AnalyzeImpact(g *CodeGraphSummary, targets []string, maxHops int) ImpactRep
 	report.RiskScore, report.RiskLevel = impactComputeRisk(report, maxGraphPR)
 	report.RecommendedCmds = impactBuildCommands(report)
 	report.Summary = impactBuildSummary(report)
+	if report.Truncated {
+		report.Summary += " " + report.TruncationNote
+	}
 
 	return report
 }
@@ -673,7 +698,15 @@ func impactBuildCommands(report ImpactReport) []string {
 		if dir == "" || dir == "." || dir == "/" {
 			return "./..."
 		}
-		return "./" + strings.TrimPrefix(dir, "./") + "/..."
+		pkg := "./" + strings.TrimPrefix(dir, "./") + "/..."
+		// Directory names come from the repo and these commands are pasted into shells and agent prompts.
+		if strings.IndexFunc(pkg, func(r rune) bool {
+			return !(r == '/' || r == '.' || r == '_' || r == '-' || r == '@' || r == '+' ||
+				(r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9'))
+		}) >= 0 {
+			return "'" + strings.ReplaceAll(pkg, "'", `'\''`) + "'"
+		}
+		return pkg
 	}
 
 	if len(goTestPkgs) > 0 {

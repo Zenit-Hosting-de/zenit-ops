@@ -515,6 +515,17 @@ func TestGitLabClient_AuthResolutionAndAnonymousRepos(t *testing.T) {
 		t.Fatalf("gitlab.com resolveToken() = (%q, %q), want (env token, env)", tok, src)
 	}
 
+	// gitlab.com BaseURL with a foreign API host must not inherit GITLAB_TOKEN either.
+	foreignAPI := NewGitLabClient(InstanceConfig{
+		ID:         "gitlab-foreign-api",
+		Provider:   ProviderGitLab,
+		BaseURL:    "https://gitlab.com",
+		APIBaseURL: "https://evil.example/api/v4",
+	})
+	if tok, src := foreignAPI.resolveToken(); tok != "" || src != "anonymous" {
+		t.Fatalf("foreign API host resolveToken() = (%q, %q), want anonymous", tok, src)
+	}
+
 	// 2. Custom self-hosted server MUST NOT inherit GITLAB_TOKEN; runs anonymous & omits membership=true.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("PRIVATE-TOKEN"); got != "" {
@@ -566,5 +577,27 @@ func TestGitLabClient_InsecureSkipVerifyTLS(t *testing.T) {
 	res := client.TestConnection(context.Background())
 	if !res.OK || res.Username != "selfsigned" || res.Version != "17.5.0" {
 		t.Fatalf("InsecureSkipVerify TestConnection failed: %+v", res)
+	}
+}
+
+func TestReadTailUTF8_Boundaries(t *testing.T) {
+	cases := []struct {
+		in        string
+		max       int
+		want      string
+		truncated bool
+	}{
+		{"abcdef", 6, "abcdef", false},
+		{"abcdefg", 6, "bcdefg", true},                     // within the UTF-8 slack
+		{strings.Repeat("x", 100) + "end", 3, "end", true}, // beyond the slack
+		{"aü", 2, "ü", true},                               // never split a rune
+		{"", 4, "", false},
+		{"abc", 0, "", false},
+	}
+	for _, c := range cases {
+		got, truncated, err := readTailUTF8(strings.NewReader(c.in), c.max)
+		if err != nil || got != c.want || truncated != c.truncated {
+			t.Errorf("readTailUTF8(%q, %d) = %q, %v, %v; want %q, %v", c.in, c.max, got, truncated, err, c.want, c.truncated)
+		}
 	}
 }

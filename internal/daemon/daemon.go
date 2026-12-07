@@ -38,6 +38,7 @@ type Metadata struct {
 	Host      string `json:"host,omitempty"`
 	Port      int    `json:"port,omitempty"`
 	StartedAt string `json:"startedAt,omitempty"`
+	Exe       string `json:"exe,omitempty"`
 }
 
 // Status describes the background daemon and OS autostart state.
@@ -71,26 +72,6 @@ func LogFilePath(dataDir string) string {
 	return filepath.Join(dataDir, "daemon.log")
 }
 
-// WritePID writes the current process PID into dataDir/zenit-ops.pid.
-// If daemon.json already records this exact PID as a background daemon, that mode is preserved;
-// otherwise the process is recorded as ModeForeground.
-func WritePID(dataDir string, pid int) error {
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return err
-	}
-	if err := os.WriteFile(PIDFilePath(dataDir), []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
-		return err
-	}
-	if existing, err := ReadMetadata(dataDir); err == nil && existing.PID == pid && existing.Mode == ModeBackground {
-		return nil
-	}
-	return writeMetadata(dataDir, Metadata{
-		PID:       pid,
-		Mode:      ModeForeground,
-		StartedAt: time.Now().UTC().Format(time.RFC3339),
-	})
-}
-
 // WriteDaemonPID writes PID and background daemon metadata (ModeBackground) into dataDir.
 func WriteDaemonPID(dataDir string, pid int, host string, port int) error {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
@@ -105,6 +86,7 @@ func WriteDaemonPID(dataDir string, pid int, host string, port int) error {
 		Host:      strings.TrimSpace(host),
 		Port:      port,
 		StartedAt: time.Now().UTC().Format(time.RFC3339),
+		Exe:       processExe(pid),
 	})
 }
 
@@ -122,6 +104,7 @@ func WriteForegroundPID(dataDir string, pid int, host string, port int) error {
 		Host:      strings.TrimSpace(host),
 		Port:      port,
 		StartedAt: time.Now().UTC().Format(time.RFC3339),
+		Exe:       processExe(pid),
 	})
 }
 
@@ -295,6 +278,10 @@ func StopBackground(dataDir string) (int, error) {
 		ClearPID(dataDir, pid)
 		return pid, errors.New("Daemon-Prozess lief nicht mehr (verwaiste PID-Datei entfernt)")
 	}
+	if !isDaemonProcess(dataDir, pid) {
+		ClearPID(dataDir, pid)
+		return pid, fmt.Errorf("PID %d gehört nicht (mehr) zum Zenit Ops Daemon — nicht beendet, verwaiste PID-Datei entfernt", pid)
+	}
 	if err := stopProcess(pid); err != nil {
 		return pid, err
 	}
@@ -315,6 +302,30 @@ func StopBackground(dataDir string) (int, error) {
 	}
 	ClearPID(dataDir, pid)
 	return pid, nil
+}
+
+// isDaemonProcess reports whether pid still runs the executable recorded for it, so a stale
+// PID file whose PID was reused by an unrelated process is never killed.
+func isDaemonProcess(dataDir string, pid int) bool {
+	exe := processExe(pid)
+	if exe == "" {
+		return false
+	}
+	if meta, err := ReadMetadata(dataDir); err == nil && meta.PID == pid && strings.TrimSpace(meta.Exe) != "" {
+		return exeBaseName(exe) == exeBaseName(meta.Exe)
+	}
+	// Metadata from before Exe was recorded: accept renamed release assets like zenit-ops_linux_amd64.
+	return strings.HasPrefix(exeBaseName(exe), "zenit-ops")
+}
+
+// exeBaseName normalizes an executable path for comparison. Self-update and rollback rename the
+// running binary aside (.old/.prev/.failed) before replacing it, so /proc/<pid>/exe can show that name.
+func exeBaseName(p string) string {
+	b := strings.ToLower(filepath.Base(strings.TrimSpace(p)))
+	for _, suffix := range []string{".failed", ".prev", ".old"} {
+		b = strings.TrimSuffix(b, suffix)
+	}
+	return strings.TrimSuffix(b, ".exe")
 }
 
 // GetStatus inspects both daemon runtime (distinguishing background daemon vs foreground process)

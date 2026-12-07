@@ -75,7 +75,7 @@ func forgeSyncTools() []toolDefinition {
 					},
 					"forceWithLease": map[string]any{
 						"type":        "boolean",
-						"description": "Optional für action='push': true nutzt --force-with-lease statt regulärem Push.",
+						"description": "Nicht unterstützt: action='push' mit forceWithLease=true wird abgelehnt. Force-Push nur durch den Nutzer in der Oberfläche oder per CLI.",
 					},
 					"create": map[string]any{
 						"type":        "boolean",
@@ -333,6 +333,10 @@ func (s *Server) toolForgeGitSync(ctx context.Context, rawArgs json.RawMessage) 
 	action := strings.ToLower(strings.TrimSpace(args.Action))
 	if action == "" {
 		action = "status"
+	}
+	// Rewriting remote history needs a human decision; agents get no force-push path.
+	if action == "push" && args.ForceWithLease {
+		return toolError("Force-Push (forceWithLease) ist über MCP nicht erlaubt. Bitte den Force-Push selbst in der Zenit-Oberfläche oder per CLI ausführen.")
 	}
 
 	repoPath, err := s.requireForgeSyncRepoPath(args.Path)

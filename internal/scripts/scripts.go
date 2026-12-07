@@ -2,10 +2,12 @@ package scripts
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -14,17 +16,17 @@ import (
 	"runtime"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/procgroup"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/quality"
 )
 
 const (
 	defaultRunTimeout = 2 * time.Minute
 	maxOutputBytes    = 16 * 1024
-	maxCaptureBytes   = 256 * 1024
 	maxDescBytes      = 140
 )
 
@@ -256,19 +258,24 @@ func RunByID(ctx context.Context, ws config.Workspace, scriptID string) (RunResu
 	}
 	cmd.Dir = target.RepoPath
 	cmd.Env = buildScriptEnv(target.RepoPath, ws.Path)
-	configureProcGroup(cmd)
+	procgroup.Configure(cmd)
 	cmd.Cancel = func() error {
-		return killProcGroup(cmd)
+		return procgroup.Kill(cmd)
 	}
 	cmd.WaitDelay = 2 * time.Second
 
-	outBuf := newBoundedTailBuffer(maxCaptureBytes)
+	outBuf := quality.NewHeadTailBuffer(maxOutputBytes/4, maxOutputBytes*3/4-quality.MarkerRoom)
 	cmd.Stdout = outBuf
 	cmd.Stderr = outBuf
 
 	runErr := cmd.Run()
-	rawOut, wasTruncated := outBuf.StringAndTruncated()
-	output := truncateTailUTF8(strings.TrimSpace(rawOut), maxOutputBytes, wasTruncated)
+	// Exit 0 with a background child still holding stdout: the exit code decides the result.
+	// Only such children are reaped; one with redirected output ("nohup srv >log 2>&1 &") was meant to outlive the script.
+	if errors.Is(runErr, exec.ErrWaitDelay) {
+		reapLeftoverGroup(cmd)
+		runErr = nil
+	}
+	output := strings.TrimSpace(outBuf.String())
 
 	ok := runErr == nil
 	exitCode := 0
@@ -455,7 +462,7 @@ func discoverNestedNPMScripts(t layerTarget, repoPath string, add func(ProjectSc
 
 func discoverNPMScripts(t layerTarget, dir, rootRepoPath, namePrefix string, add func(ProjectScript)) {
 	pkgPath := filepath.Join(dir, "package.json")
-	raw, err := os.ReadFile(pkgPath)
+	raw, err := readRepoFile(pkgPath)
 	if err != nil {
 		return
 	}
@@ -513,7 +520,7 @@ func discoverNPMScripts(t layerTarget, dir, rootRepoPath, namePrefix string, add
 }
 
 func discoverPythonScripts(t layerTarget, repoPath string, add func(ProjectScript)) {
-	pyprojectRaw, pyprojectErr := os.ReadFile(filepath.Join(repoPath, "pyproject.toml"))
+	pyprojectRaw, pyprojectErr := readRepoFile(filepath.Join(repoPath, "pyproject.toml"))
 	pyprojectLower := strings.ToLower(string(pyprojectRaw))
 
 	hasPyProject := pyprojectErr == nil
@@ -604,14 +611,13 @@ func discoverMakeTargets(t layerTarget, repoPath string, add func(ProjectScript)
 		return
 	}
 
-	f, err := os.Open(makePath)
+	raw, err := readRepoFile(makePath)
 	if err != nil {
 		return
 	}
-	defer f.Close()
 
 	seenTarget := make(map[string]bool)
-	scanner := bufio.NewScanner(f)
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
 	for scanner.Scan() {
 		line := scanner.Text()
 		m := reMakeTarget.FindStringSubmatch(line)
@@ -687,11 +693,7 @@ func resolveLayerPath(wsPath, layerPath string) string {
 	if p == "" {
 		return wsPath
 	}
-	if strings.HasPrefix(p, "~/") || p == "~" {
-		if home, err := os.UserHomeDir(); err == nil {
-			p = filepath.Join(home, strings.TrimPrefix(p, "~"))
-		}
-	}
+	p = config.ExpandHome(p)
 	if filepath.IsAbs(p) {
 		return filepath.Clean(p)
 	}
@@ -709,6 +711,36 @@ func hasComposeFile(dir string) bool {
 		}
 	}
 	return false
+}
+
+// reapLeftoverGroup kills children a finished command left running in its process group.
+// Unix only: the group id stays reserved while members live, whereas Windows taskkill by
+// PID could hit an unrelated process that reused the exited leader's PID.
+func reapLeftoverGroup(cmd *exec.Cmd) {
+	if runtime.GOOS != "windows" {
+		_ = procgroup.Kill(cmd)
+	}
+}
+
+// maxRepoFileBytes caps how much of one repo-controlled config file is read.
+const maxRepoFileBytes = 1 << 20
+
+// readRepoFile reads at most maxRepoFileBytes of a regular file: a repo symlink to
+// /dev/zero or a FIFO would otherwise exhaust daemon memory or block forever.
+func readRepoFile(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: not a regular file", path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxRepoFileBytes))
 }
 
 func fileExists(path string) bool {
@@ -733,74 +765,8 @@ func clipDescription(s string) string {
 	return s[:end] + "..."
 }
 
-func truncateTailUTF8(s string, maxBytes int, forcePrefix bool) string {
-	if maxBytes <= 0 || (!forcePrefix && len(s) <= maxBytes) {
-		return s
-	}
-	const prefix = "... (Ausgabe gekürzt, letzte ~16KB)\n"
-	keep := maxBytes - len(prefix)
-	if keep <= 0 {
-		keep = maxBytes
-	}
-	if len(s) <= keep {
-		return prefix + s
-	}
-	start := len(s) - keep
-	for start < len(s) && !utf8.RuneStart(s[start]) {
-		start++
-	}
-	return prefix + s[start:]
-}
-
 func roundSec(d time.Duration) float64 {
 	return math.Round(d.Seconds()*100) / 100
-}
-
-// boundedTailBuffer keeps at most capBytes of the trailing bytes written to it,
-// ensuring constant memory usage even if a runaway script floods stdout/stderr.
-type boundedTailBuffer struct {
-	mu        sync.Mutex
-	buf       []byte
-	capBytes  int
-	truncated bool
-}
-
-func newBoundedTailBuffer(capBytes int) *boundedTailBuffer {
-	if capBytes <= 0 {
-		capBytes = maxCaptureBytes
-	}
-	return &boundedTailBuffer{capBytes: capBytes}
-}
-
-func (b *boundedTailBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	origLen := len(p)
-	if origLen == 0 {
-		return 0, nil
-	}
-	if origLen >= b.capBytes {
-		b.buf = append(b.buf[:0], p[origLen-b.capBytes:]...)
-		b.truncated = true
-		return origLen, nil
-	}
-
-	total := len(b.buf) + origLen
-	if total > b.capBytes {
-		excess := total - b.capBytes
-		copy(b.buf, b.buf[excess:])
-		b.buf = b.buf[:len(b.buf)-excess]
-		b.truncated = true
-	}
-	b.buf = append(b.buf, p...)
-	return origLen, nil
-}
-
-func (b *boundedTailBuffer) StringAndTruncated() (string, bool) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return string(b.buf), b.truncated
 }
 
 // buildScriptEnv loads os.Environ() and overlays .env and .env.local from wsPath (fallback)
@@ -862,7 +828,7 @@ type envKV struct {
 }
 
 func parseScriptDotEnv(path string) []envKV {
-	raw, err := os.ReadFile(path)
+	raw, err := readRepoFile(path)
 	if err != nil || len(raw) == 0 {
 		return nil
 	}
@@ -894,17 +860,17 @@ func parseScriptDotEnv(path string) []envKV {
 			sb.WriteString(valRaw[1:])
 			for {
 				s := sb.String()
-				if pos := findScriptClosingQuote(s, quote); pos >= 0 {
+				if pos := config.FindClosingQuote(s, quote); pos >= 0 {
 					val = s[:pos]
 					if quote == '"' {
-						val = unescapeScriptDoubleQuoted(val)
+						val = config.UnescapeDoubleQuoted(val)
 					}
 					break
 				}
 				if i+1 >= len(lines) {
 					val = s
 					if quote == '"' {
-						val = unescapeScriptDoubleQuoted(val)
+						val = config.UnescapeDoubleQuoted(val)
 					}
 					break
 				}
@@ -927,51 +893,4 @@ func parseScriptDotEnv(path string) []envKV {
 		out = append(out, envKV{key: key, val: val})
 	}
 	return out
-}
-
-func findScriptClosingQuote(s string, quote byte) int {
-	escaped := false
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if quote == '"' {
-			if escaped {
-				escaped = false
-				continue
-			}
-			if ch == '\\' {
-				escaped = true
-				continue
-			}
-		}
-		if ch == quote {
-			return i
-		}
-	}
-	return -1
-}
-
-func unescapeScriptDoubleQuoted(s string) string {
-	var sb strings.Builder
-	sb.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' && i+1 < len(s) {
-			i++
-			switch s[i] {
-			case 'n':
-				sb.WriteByte('\n')
-			case 'r':
-				sb.WriteByte('\r')
-			case 't':
-				sb.WriteByte('\t')
-			case '"', '\\':
-				sb.WriteByte(s[i])
-			default:
-				sb.WriteByte('\\')
-				sb.WriteByte(s[i])
-			}
-			continue
-		}
-		sb.WriteByte(s[i])
-	}
-	return sb.String()
 }

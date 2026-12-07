@@ -21,11 +21,11 @@ const (
 )
 
 var (
-	reTemplateVar       = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*\}\}`)
-	reAuthSchemePrefix  = regexp.MustCompile(`(?i)^\s*(?:bearer|basic|token|apikey|api-key|digest)\s+`)
-	reCookieKeyPrefix   = regexp.MustCompile(`(?i)(?:^|;\s*)[A-Za-z0-9_.-]+=`)
-	reURICredsValue     = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@`)
-	reHighSignalSecret  = regexp.MustCompile(`(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{10,}|glpat-[A-Za-z0-9_-]{20,}|(?:sk|rk)_live_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[A-Za-z0-9-]{10,})`)
+	reTemplateVar      = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*\}\}`)
+	reAuthSchemePrefix = regexp.MustCompile(`(?i)^\s*(?:bearer|basic|token|apikey|api-key|digest)\s+`)
+	reCookieKeyPrefix  = regexp.MustCompile(`(?i)(?:^|;\s*)[A-Za-z0-9_.-]+=`)
+	reURICredsValue    = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@`)
+	reHighSignalSecret = regexp.MustCompile(`(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{10,}|glpat-[A-Za-z0-9_-]{20,}|(?:sk|rk)_live_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[A-Za-z0-9-]{10,})`)
 )
 
 type persistedWorkspace struct {
@@ -237,7 +237,7 @@ func (s *Store) SaveEnvironment(wsID string, env APIEnvironment) (APIEnvironment
 		prevVars := data.Environments[existingIdx].Variables
 		for k, v := range cleanVars {
 			if prev, ok := prevVars[k]; ok && isSensitiveEnvVar(k, prev) {
-				if v == redactedValue || v == maskSecretEnvValue(prev) {
+				if v == redactedValue || v == maskSecretEnvValue(prev) || v == legacyMaskSecretEnvValue(prev) {
 					cleanVars[k] = prev
 				}
 			}
@@ -438,33 +438,9 @@ func (s *Store) saveLocked(wsID string, data persistedWorkspace) error {
 		return fmt.Errorf("marshal apistudio state: %w", err)
 	}
 
-	tmpFile, err := os.CreateTemp(s.dir, ".apistudio-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp file: %w", err)
+	if err := config.WriteFileAtomic(targetPath, raw, 0o600); err != nil {
+		return fmt.Errorf("write apistudio state: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("chmod temp file: %w", err)
-	}
-	if _, err := tmpFile.Write(raw); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("write temp file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close temp file: %w", err)
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		return fmt.Errorf("rename temp file: %w", err)
-	}
-	cleanup = false
 	return nil
 }
 
@@ -550,7 +526,15 @@ func maskSecretEnvValue(val string) string {
 	if val == "" {
 		return ""
 	}
+	return "••••••"
+}
+
+// legacyMaskSecretEnvValue is the older mask format; a tab opened before the upgrade still sends it back.
+func legacyMaskSecretEnvValue(val string) string {
 	runes := []rune(val)
+	if len(runes) == 0 {
+		return ""
+	}
 	if len(runes) <= 6 {
 		return "••••"
 	}

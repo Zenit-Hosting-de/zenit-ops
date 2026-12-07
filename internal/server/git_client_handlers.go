@@ -74,6 +74,34 @@ func (s *Server) resolveWorkspaceGitTarget(w http.ResponseWriter, r *http.Reques
 	}, true
 }
 
+const errGitDirPath = "invalid file path: .git access is not allowed"
+
+// isGitDirSegment also matches the variants case-insensitive and NTFS filesystems map onto .git.
+func isGitDirSegment(seg string) bool {
+	s := strings.ToLower(strings.TrimRight(seg, ". "))
+	return s == ".git" || strings.HasPrefix(s, ".git:") || strings.HasPrefix(s, "git~")
+}
+
+// reachesGitDir reports whether relPath names, or resolves through symlinks into, a .git
+// directory of the repository; writing there (e.g. core.fsmonitor in .git/config) runs code.
+func reachesGitDir(repoPath, relPath string) bool {
+	for _, seg := range strings.FieldsFunc(relPath, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if isGitDirSegment(seg) {
+			return true
+		}
+	}
+	rel, err := filepath.Rel(gitops.CanonicalizePath(repoPath), gitops.CanonicalizePath(filepath.Join(repoPath, relPath)))
+	if err != nil {
+		return true
+	}
+	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+		if isGitDirSegment(seg) {
+			return true
+		}
+	}
+	return false
+}
+
 func parseNonNegativeIntQuery(raw string, def, maxVal int) int {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -178,11 +206,14 @@ func (s *Server) handleGitInitRepo(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "folderName is required")
 		return
 	}
-	if absParent, err := filepath.Abs(strings.TrimSpace(req.ParentDir)); err == nil {
-		if s.isRestrictedBrowsePathOrTarget(absParent) || s.isRestrictedBrowsePathOrTarget(filepath.Join(absParent, req.FolderName)) {
-			writeErr(w, http.StatusForbidden, "access denied: protected destination path")
-			return
-		}
+	absParent, err := filepath.Abs(expandLeadingTilde(req.ParentDir))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid parentDir")
+		return
+	}
+	if s.isRestrictedPathWithAncestors(filepath.Join(absParent, strings.TrimSpace(req.FolderName))) {
+		writeErr(w, http.StatusForbidden, "access denied: protected destination path")
+		return
 	}
 
 	res, err := gitops.InitRepository(r.Context(), req)
@@ -252,6 +283,10 @@ func (s *Server) handleGitClientFileDiff(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	staged := parseForgeBoolQuery(q.Get("staged"))
+	if reachesGitDir(target.repoPath, filePath) {
+		writeErr(w, http.StatusBadRequest, errGitDirPath)
+		return
+	}
 
 	diff, err := gitops.FileDiff(r.Context(), target.repoPath, filePath, staged)
 	if err != nil {
@@ -317,6 +352,12 @@ func (s *Server) handleGitClientDiscard(w http.ResponseWriter, r *http.Request) 
 	target, ok := s.resolveWorkspaceGitTarget(w, r, body.LayerID)
 	if !ok {
 		return
+	}
+	for _, p := range body.Paths {
+		if reachesGitDir(target.repoPath, p) {
+			writeErr(w, http.StatusBadRequest, errGitDirPath)
+			return
+		}
 	}
 
 	res, err := gitops.DiscardFiles(r.Context(), target.repoPath, body.Paths, body.IncludeUntracked)
@@ -506,6 +547,10 @@ func (s *Server) handleGitClientConflictDetail(w http.ResponseWriter, r *http.Re
 		writeErr(w, http.StatusBadRequest, "path is required")
 		return
 	}
+	if reachesGitDir(target.repoPath, relPath) {
+		writeErr(w, http.StatusBadRequest, errGitDirPath)
+		return
+	}
 
 	detail, err := gitops.GetConflictDetails(r.Context(), target.repoPath, relPath)
 	if err != nil {
@@ -541,6 +586,10 @@ func (s *Server) handleGitClientSaveConflict(w http.ResponseWriter, r *http.Requ
 
 	target, ok := s.resolveWorkspaceGitTarget(w, r, body.LayerID)
 	if !ok {
+		return
+	}
+	if reachesGitDir(target.repoPath, relPath) {
+		writeErr(w, http.StatusBadRequest, errGitDirPath)
 		return
 	}
 

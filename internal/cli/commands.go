@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -148,40 +150,28 @@ func runDoctor(args []string, stdout, stderr io.Writer, version, dataDir string,
 	port := 0
 	asJSON := false
 	strict := false
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--port" || arg == "-port":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --port benötigt eine Portnummer.")
-				return 2
-			}
-			i++
-			p, err := strconv.Atoi(args[i])
-			if err != nil || p <= 0 || p > 65535 {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Port %q.\n", args[i])
-				return 2
-			}
-			port = p
-		case strings.HasPrefix(arg, "--port="):
-			raw := strings.TrimPrefix(arg, "--port=")
-			p, err := strconv.Atoi(raw)
-			if err != nil || p <= 0 || p > 65535 {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Port %q.\n", raw)
-				return 2
-			}
-			port = p
-		case arg == "--json":
-			asJSON = true
-		case arg == "--strict":
-			strict = true
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops doctor [--json] [--port <port>] [--strict]")
-			return 0
-		default:
-			fmt.Fprintf(stderr, "Fehler: unbekanntes Argument für doctor: %s\n", arg)
+	var portRaw *string
+	fs := newFlagSet("doctor", stderr)
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops doctor [--json] [--port <port>] [--strict]") }
+	fs.Func("port", "", func(v string) error { portRaw = &v; return nil })
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.BoolVar(&strict, "strict", false, "")
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		return 0
+	} else if err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "Fehler: unbekanntes Argument für doctor: %s\n", fs.Arg(0))
+		return 2
+	}
+	if portRaw != nil {
+		p, err := strconv.Atoi(*portRaw)
+		if err != nil || p <= 0 || p > 65535 {
+			fmt.Fprintf(stderr, "Fehler: ungültiger Port %q.\n", *portRaw)
 			return 2
 		}
+		port = p
 	}
 
 	if lookPath == nil {
@@ -376,35 +366,25 @@ func doctorBinaryLabel(c doctor.Check) string {
 
 func runGraph(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 	quiet := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--quiet" || arg == "-q":
-			quiet = true
-		case strings.HasPrefix(arg, "--quiet="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--quiet="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --quiet: %s\n", arg)
-				return 2
-			}
-			quiet = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops graph [pfad] [--quiet]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für graph: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("graph", stderr)
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops graph [pfad] [--quiet]") }
+	fs.BoolVar(&quiet, "quiet", false, "")
+	fs.BoolVar(&quiet, "q", false, "")
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
 	}
 
 	absPath, err := resolveExistingDir(repoArg)
@@ -452,38 +432,30 @@ func runGraph(args []string, stdout, stderr io.Writer) int {
 
 func runOptimize(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 	installHook := false
 	rebuildGraph := true
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--hook":
-			installHook = true
-		case strings.HasPrefix(arg, "--hook="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--hook="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --hook: %s\n", arg)
-				return 2
-			}
-			installHook = v
-		case arg == "--no-rebuild":
-			rebuildGraph = false
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops optimize [pfad] [--hook]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für optimize: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	noRebuild := false
+	fs := newFlagSet("optimize", stderr)
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops optimize [pfad] [--hook]") }
+	fs.BoolVar(&installHook, "hook", false, "")
+	fs.BoolVar(&noRebuild, "no-rebuild", false, "")
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	if noRebuild {
+		rebuildGraph = false
 	}
 
 	absPath, err := resolveExistingDir(repoArg)
@@ -534,45 +506,26 @@ func runOptimize(args []string, stdout, stderr io.Writer) int {
 
 func runHandoff(args []string, stdout, stderr io.Writer, dataDir string) int {
 	repoArg := "."
-	pathSet := false
 	title := ""
 	summary := ""
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--title":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --title benötigt einen Wert.")
-				return 2
-			}
-			i++
-			title = args[i]
-		case strings.HasPrefix(arg, "--title="):
-			title = strings.TrimPrefix(arg, "--title=")
-		case arg == "--summary":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --summary benötigt einen Wert.")
-				return 2
-			}
-			i++
-			summary = args[i]
-		case strings.HasPrefix(arg, "--summary="):
-			summary = strings.TrimPrefix(arg, "--summary=")
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, `Verwendung: zenit-ops handoff [pfad] [--title "..."] [--summary "..."]`)
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für handoff: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("handoff", stderr)
+	fs.Usage = func() { fmt.Fprintln(stdout, `Verwendung: zenit-ops handoff [pfad] [--title "..."] [--summary "..."]`) }
+	fs.StringVar(&title, "title", "", "")
+	fs.StringVar(&summary, "summary", "", "")
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
 	}
 
 	absPath, err := resolveExistingDir(repoArg)
@@ -651,36 +604,24 @@ func runHandoff(args []string, stdout, stderr io.Writer, dataDir string) int {
 
 func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, version, dataDir string) int {
 	var workspacePath, workspaceID string
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--workspace" || arg == "-w":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --workspace benötigt einen Pfad.")
-				return 2
-			}
-			i++
-			workspacePath = args[i]
-		case strings.HasPrefix(arg, "--workspace="):
-			workspacePath = strings.TrimPrefix(arg, "--workspace=")
-		case arg == "--workspace-id":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --workspace-id benötigt eine ID.")
-				return 2
-			}
-			i++
-			workspaceID = args[i]
-		case strings.HasPrefix(arg, "--workspace-id="):
-			workspaceID = strings.TrimPrefix(arg, "--workspace-id=")
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops mcp [--workspace <pfad>] [--workspace-id <id>]")
-			return 0
-		case !strings.HasPrefix(arg, "-") && workspacePath == "":
-			workspacePath = arg
-		default:
-			fmt.Fprintf(stderr, "Fehler: unbekanntes Argument %q für 'mcp'.\n", arg)
-			return 2
-		}
+	fs := newFlagSet("mcp", stderr)
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops mcp [--workspace <pfad>] [--workspace-id <id>]") }
+	fs.StringVar(&workspacePath, "workspace", "", "")
+	fs.StringVar(&workspacePath, "w", "", "")
+	fs.StringVar(&workspaceID, "workspace-id", "", "")
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 0 && workspacePath == "" {
+		workspacePath, pos = pos[0], pos[1:]
+	}
+	if len(pos) > 0 {
+		fmt.Fprintf(stderr, "Fehler: unbekanntes Argument %q für 'mcp'.\n", pos[0])
+		return 2
 	}
 	if strings.TrimSpace(workspacePath) == "" {
 		workspacePath = "."
@@ -711,28 +652,27 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, version, d
 
 func runMCPConfig(args []string, stdout, stderr io.Writer) int {
 	var targetPath, client string
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--client" || arg == "-c":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --client benötigt einen Namen (antigravity, claude-code, codex, gemini-cli, cursor).")
-				return 2
-			}
-			i++
-			client = strings.ToLower(strings.TrimSpace(args[i]))
-		case strings.HasPrefix(arg, "--client="):
-			client = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(arg, "--client=")))
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops mcp-config [pfad] [--client antigravity|claude-code|codex|gemini-cli|cursor]")
-			return 0
-		case !strings.HasPrefix(arg, "-") && targetPath == "":
-			targetPath = arg
-		default:
-			fmt.Fprintf(stderr, "Fehler: unbekanntes Argument %q für 'mcp-config'.\n", arg)
-			return 2
-		}
+	fs := newFlagSet("mcp-config", stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops mcp-config [pfad] [--client antigravity|claude-code|codex|gemini-cli|cursor]")
 	}
+	fs.StringVar(&client, "client", "", "")
+	fs.StringVar(&client, "c", "", "")
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: unbekanntes Argument %q für 'mcp-config'.\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		targetPath = pos[0]
+	}
+	client = strings.ToLower(strings.TrimSpace(client))
 	if strings.TrimSpace(targetPath) == "" {
 		targetPath = "."
 	}
@@ -982,9 +922,11 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
   zenit-ops mcp-config [pfad] [--client antigravity|claude-code|codex|gemini-cli|cursor]
       Gibt fertige MCP-Konfigurations-Snippets zum Einfügen aus.
 
-  zenit-ops mcp-probe [pfad] [--server <id>]
+  zenit-ops mcp-probe [pfad] [--server <id>] [--yes]
       Prüft konfigurierte MCP-Server per Live-JSON-RPC-2.0-Handshake
       (initialize + tools/list) und zeigt Latenz, Protokoll & Tool-Anzahl.
+      Befehle aus .agent/mcp.json werden vorher angezeigt und erst nach
+      Bestätigung (y/N) oder mit --yes ausgeführt.
 
   zenit-ops help | zenit-ops --help-cli
       Zeigt diese CLI-Kurzreferenz an.
@@ -1159,17 +1101,17 @@ func formatDoctorBadge(useColor bool, status string) string {
 
 func runVersion(args []string, stdout, stderr io.Writer, version string) int {
 	asJSON := false
-	for _, arg := range args {
-		switch arg {
-		case "--json":
-			asJSON = true
-		case "--help", "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops version [--json]")
-			return 0
-		default:
-			fmt.Fprintf(stderr, "Fehler: unbekanntes Argument für version: %s\n", arg)
-			return 2
-		}
+	fs := newFlagSet("version", stderr)
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops version [--json]") }
+	fs.BoolVar(&asJSON, "json", false, "")
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		return 0
+	} else if err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "Fehler: unbekanntes Argument für version: %s\n", fs.Arg(0))
+		return 2
 	}
 	ver := displayVersion(version)
 	if asJSON {
@@ -1231,48 +1173,30 @@ func runStatus(args []string, stdout, stderr io.Writer, version, dataDir string)
 	port := 0
 	customURL := ""
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--json":
-			asJSON = true
-		case arg == "--port" || arg == "-port":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --port benötigt eine Portnummer.")
-				return 2
-			}
-			i++
-			p, err := strconv.Atoi(args[i])
-			if err != nil || p <= 0 || p > 65535 {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Port %q.\n", args[i])
-				return 2
-			}
-			port = p
-		case strings.HasPrefix(arg, "--port="):
-			raw := strings.TrimPrefix(arg, "--port=")
-			p, err := strconv.Atoi(raw)
-			if err != nil || p <= 0 || p > 65535 {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Port %q.\n", raw)
-				return 2
-			}
-			port = p
-		case arg == "--url":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --url benötigt eine URL.")
-				return 2
-			}
-			i++
-			customURL = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--url="):
-			customURL = strings.TrimSpace(strings.TrimPrefix(arg, "--url="))
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops status [--json] [--port <port>] [--url <url>]")
-			return 0
-		default:
-			fmt.Fprintf(stderr, "Fehler: unbekanntes Argument für status: %s\n", arg)
+	var portRaw *string
+	fs := newFlagSet("status", stderr)
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops status [--json] [--port <port>] [--url <url>]") }
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Func("port", "", func(v string) error { portRaw = &v; return nil })
+	fs.StringVar(&customURL, "url", "", "")
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		return 0
+	} else if err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "Fehler: unbekanntes Argument für status: %s\n", fs.Arg(0))
+		return 2
+	}
+	if portRaw != nil {
+		p, err := strconv.Atoi(*portRaw)
+		if err != nil || p <= 0 || p > 65535 {
+			fmt.Fprintf(stderr, "Fehler: ungültiger Port %q.\n", *portRaw)
 			return 2
 		}
+		port = p
 	}
+	customURL = strings.TrimSpace(customURL)
 
 	resolvedDataDir := resolveDataDir(dataDir)
 	effectivePort := port
@@ -1490,36 +1414,28 @@ Unterbefehle:
 
 	case "logs":
 		tail := 100
-		for i := 0; i < len(rest); i++ {
-			arg := rest[i]
-			switch {
-			case arg == "--tail" || arg == "-n":
-				if i+1 >= len(rest) {
-					fmt.Fprintln(stderr, "Fehler: --tail benötigt eine Zeilenzahl.")
-					return true, 2
-				}
-				i++
-				n, err := strconv.Atoi(rest[i])
-				if err != nil || n <= 0 {
-					fmt.Fprintf(stderr, "Fehler: ungültige Zeilenzahl %q.\n", rest[i])
-					return true, 2
-				}
-				tail = n
-			case strings.HasPrefix(arg, "--tail="):
-				raw := strings.TrimPrefix(arg, "--tail=")
-				n, err := strconv.Atoi(raw)
-				if err != nil || n <= 0 {
-					fmt.Fprintf(stderr, "Fehler: ungültige Zeilenzahl %q.\n", raw)
-					return true, 2
-				}
-				tail = n
-			case arg == "--help" || arg == "-h":
-				fmt.Fprintln(stdout, "Verwendung: zenit-ops daemon logs [--tail <zeilen>]")
-				return true, 0
-			default:
-				fmt.Fprintf(stderr, "Fehler: unbekanntes Argument für daemon logs: %s\n", arg)
+		var tailRaw *string
+		fs := newFlagSet("daemon logs", stderr)
+		fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops daemon logs [--tail <zeilen>]") }
+		tailFlag := func(v string) error { tailRaw = &v; return nil }
+		fs.Func("tail", "", tailFlag)
+		fs.Func("n", "", tailFlag)
+		if err := fs.Parse(rest); errors.Is(err, flag.ErrHelp) {
+			return true, 0
+		} else if err != nil {
+			return true, 2
+		}
+		if fs.NArg() > 0 {
+			fmt.Fprintf(stderr, "Fehler: unbekanntes Argument für daemon logs: %s\n", fs.Arg(0))
+			return true, 2
+		}
+		if tailRaw != nil {
+			n, err := strconv.Atoi(*tailRaw)
+			if err != nil || n <= 0 {
+				fmt.Fprintf(stderr, "Fehler: ungültige Zeilenzahl %q.\n", *tailRaw)
 				return true, 2
 			}
+			tail = n
 		}
 		logs, err := daemon.ReadDaemonLogs(resolvedDataDir, tail)
 		if err != nil {
@@ -1536,38 +1452,27 @@ Unterbefehle:
 	default: // status
 		asJSON := false
 		port := 0
-		for i := 0; i < len(rest); i++ {
-			arg := rest[i]
-			switch {
-			case arg == "--json":
-				asJSON = true
-			case arg == "--port" || arg == "-port":
-				if i+1 >= len(rest) {
-					fmt.Fprintln(stderr, "Fehler: --port benötigt eine Portnummer.")
-					return true, 2
-				}
-				i++
-				p, err := strconv.Atoi(rest[i])
-				if err != nil || p <= 0 || p > 65535 {
-					fmt.Fprintf(stderr, "Fehler: ungültiger Port %q.\n", rest[i])
-					return true, 2
-				}
-				port = p
-			case strings.HasPrefix(arg, "--port="):
-				raw := strings.TrimPrefix(arg, "--port=")
-				p, err := strconv.Atoi(raw)
-				if err != nil || p <= 0 || p > 65535 {
-					fmt.Fprintf(stderr, "Fehler: ungültiger Port %q.\n", raw)
-					return true, 2
-				}
-				port = p
-			case arg == "--help" || arg == "-h":
-				fmt.Fprintln(stdout, "Verwendung: zenit-ops daemon status [--port <port>] [--json]")
-				return true, 0
-			default:
-				fmt.Fprintf(stderr, "Fehler: unbekanntes Argument für daemon status: %s\n", arg)
+		var portRaw *string
+		fs := newFlagSet("daemon status", stderr)
+		fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops daemon status [--port <port>] [--json]") }
+		fs.BoolVar(&asJSON, "json", false, "")
+		fs.Func("port", "", func(v string) error { portRaw = &v; return nil })
+		if err := fs.Parse(rest); errors.Is(err, flag.ErrHelp) {
+			return true, 0
+		} else if err != nil {
+			return true, 2
+		}
+		if fs.NArg() > 0 {
+			fmt.Fprintf(stderr, "Fehler: unbekanntes Argument für daemon status: %s\n", fs.Arg(0))
+			return true, 2
+		}
+		if portRaw != nil {
+			p, err := strconv.Atoi(*portRaw)
+			if err != nil || p <= 0 || p > 65535 {
+				fmt.Fprintf(stderr, "Fehler: ungültiger Port %q.\n", *portRaw)
 				return true, 2
 			}
+			port = p
 		}
 		if port <= 0 {
 			port = DiscoverDaemonPort(resolvedDataDir)
@@ -1966,62 +1871,42 @@ type quickstartRepo struct {
 
 func runQuickstart(args []string, stdout, stderr io.Writer, dataDir string) int {
 	dirArg := "."
-	pathSet := false
 	customName := ""
 	customGroup := ""
 	customProvider := ""
 	initHarness := true
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--name":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --name benötigt einen Wert.")
-				return 2
-			}
-			i++
-			customName = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--name="):
-			customName = strings.TrimSpace(strings.TrimPrefix(arg, "--name="))
-		case arg == "--group":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --group benötigt einen Wert.")
-				return 2
-			}
-			i++
-			customGroup = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--group="):
-			customGroup = strings.TrimSpace(strings.TrimPrefix(arg, "--group="))
-		case arg == "--provider":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --provider benötigt einen Wert.")
-				return 2
-			}
-			i++
-			customProvider = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--provider="):
-			customProvider = strings.TrimSpace(strings.TrimPrefix(arg, "--provider="))
-		case arg == "--no-harness":
-			initHarness = false
-		case arg == "--json":
-			asJSON = true
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops quickstart [dir] [--name <name>] [--group <gruppe>] [--provider <id>] [--no-harness] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für quickstart: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			dirArg = arg
-			pathSet = true
-		}
+	noHarness := false
+	fs := newFlagSet("quickstart", stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops quickstart [dir] [--name <name>] [--group <gruppe>] [--provider <id>] [--no-harness] [--json]")
 	}
+	fs.StringVar(&customName, "name", "", "")
+	fs.StringVar(&customGroup, "group", "", "")
+	fs.StringVar(&customProvider, "provider", "", "")
+	fs.BoolVar(&noHarness, "no-harness", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		dirArg = pos[0]
+	}
+	if noHarness {
+		initHarness = false
+	}
+	customName = strings.TrimSpace(customName)
+	customGroup = strings.TrimSpace(customGroup)
+	customProvider = strings.TrimSpace(customProvider)
 
 	absDir, err := resolveExistingDir(dirArg)
 	if err != nil {
@@ -2433,82 +2318,33 @@ func runWatchWithContext(ctx context.Context, args []string, stdout, stderr io.W
 	var wsID, runID, layerID, typesCSV, excludeCSV, agentName, customURL string
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--workspace" || arg == "-w":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --workspace benötigt eine Workspace-ID.")
-				return 2
-			}
-			i++
-			wsID = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--workspace="):
-			wsID = strings.TrimSpace(strings.TrimPrefix(arg, "--workspace="))
-		case arg == "--run":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --run benötigt eine Run-ID.")
-				return 2
-			}
-			i++
-			runID = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--run="):
-			runID = strings.TrimSpace(strings.TrimPrefix(arg, "--run="))
-		case arg == "--layer":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --layer benötigt eine Layer-ID.")
-				return 2
-			}
-			i++
-			layerID = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--layer="):
-			layerID = strings.TrimSpace(strings.TrimPrefix(arg, "--layer="))
-		case arg == "--types":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --types benötigt eine kommagetrennte Liste (z. B. task,chat,error).")
-				return 2
-			}
-			i++
-			typesCSV = args[i]
-		case strings.HasPrefix(arg, "--types="):
-			typesCSV = strings.TrimPrefix(arg, "--types=")
-		case arg == "--exclude":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --exclude benötigt eine kommagetrennte Liste.")
-				return 2
-			}
-			i++
-			excludeCSV = args[i]
-		case strings.HasPrefix(arg, "--exclude="):
-			excludeCSV = strings.TrimPrefix(arg, "--exclude=")
-		case arg == "--agent":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --agent benötigt einen Agent-Namen.")
-				return 2
-			}
-			i++
-			agentName = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--agent="):
-			agentName = strings.TrimSpace(strings.TrimPrefix(arg, "--agent="))
-		case arg == "--url":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --url benötigt eine Daemon-URL.")
-				return 2
-			}
-			i++
-			customURL = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--url="):
-			customURL = strings.TrimSpace(strings.TrimPrefix(arg, "--url="))
-		case arg == "--json":
-			asJSON = true
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops watch [--workspace <id>] [--run <id>] [--layer <id>] [--types <csv>] [--exclude <csv>] [--agent <name>] [--url <url>] [--json]")
-			return 0
-		default:
-			fmt.Fprintf(stderr, "Fehler: unbekanntes Argument für watch: %s\n", arg)
-			return 2
-		}
+	fs := newFlagSet("watch", stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops watch [--workspace <id>] [--run <id>] [--layer <id>] [--types <csv>] [--exclude <csv>] [--agent <name>] [--url <url>] [--json]")
 	}
+	fs.StringVar(&wsID, "workspace", "", "")
+	fs.StringVar(&wsID, "w", "", "")
+	fs.StringVar(&runID, "run", "", "")
+	fs.StringVar(&layerID, "layer", "", "")
+	fs.StringVar(&typesCSV, "types", "", "")
+	fs.StringVar(&excludeCSV, "exclude", "", "")
+	fs.StringVar(&agentName, "agent", "", "")
+	fs.StringVar(&customURL, "url", "", "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		return 0
+	} else if err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "Fehler: unbekanntes Argument für watch: %s\n", fs.Arg(0))
+		return 2
+	}
+	wsID = strings.TrimSpace(wsID)
+	runID = strings.TrimSpace(runID)
+	layerID = strings.TrimSpace(layerID)
+	agentName = strings.TrimSpace(agentName)
+	customURL = strings.TrimSpace(customURL)
 
 	resolvedDataDir := resolveDataDir(dataDir)
 	client := NewDaemonClientWithURL(customURL, resolvedDataDir)

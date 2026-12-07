@@ -12,9 +12,9 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
 )
 
-// handleExportWorkspace handles GET /api/workspaces/{id}/export.
-// It exports a portable ProjectBlueprint (including structured memories if configured),
-// persists a backup snapshot under <dataDir>/backups/<workspaceID>.json, and returns the blueprint JSON.
+// handleExportWorkspace handles GET and POST /api/workspaces/{id}/export.
+// It exports a portable ProjectBlueprint (including structured memories if configured) and returns the blueprint JSON.
+// Only POST (covered by the CSRF check) also persists a backup snapshot under <dataDir>/backups/<workspaceID>.json.
 func (s *Server) handleExportWorkspace(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	bp, err := s.deps.Store.ExportBlueprint(id)
@@ -27,8 +27,10 @@ func (s *Server) handleExportWorkspace(w http.ResponseWriter, r *http.Request) {
 		bp.MemoryEntries = s.deps.Memory.List(id, "")
 	}
 
-	if backupPath, err := s.deps.Store.SaveBackupSnapshot(id, bp); err == nil && backupPath != "" {
-		w.Header().Set("X-Zenit-Backup-Path", backupPath)
+	if r.Method == http.MethodPost {
+		if backupPath, err := s.deps.Store.SaveBackupSnapshot(id, bp); err == nil && backupPath != "" {
+			w.Header().Set("X-Zenit-Backup-Path", backupPath)
+		}
 	}
 
 	if dl := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("download"))); dl == "1" || dl == "true" {

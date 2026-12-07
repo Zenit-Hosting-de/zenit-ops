@@ -1,10 +1,12 @@
 package server
 
 import (
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -285,7 +287,23 @@ func TestPipelineResumeHandler(t *testing.T) {
 	_ = env.store.SetCustomProvider(customCfg)
 	env.srv.deps.Registry.UpdateCustom(customCfg)
 
-	rawRes := env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/pipeline/"+run2.ID+"/resume", map[string]any{}, http.StatusAccepted)
+	// Resume is refused with 409 until the aborted worker has exited.
+	resumePath := "/api/workspaces/" + ws.ID + "/pipeline/" + run2.ID + "/resume"
+	var rawRes []byte
+	for deadline := time.Now().Add(5 * time.Second); rawRes == nil; time.Sleep(25 * time.Millisecond) {
+		resp, err := env.client.Post(env.ts.URL+resumePath, "application/json", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatalf("POST %s: %v", resumePath, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		switch {
+		case resp.StatusCode == http.StatusAccepted:
+			rawRes = body
+		case resp.StatusCode != http.StatusConflict || time.Now().After(deadline):
+			t.Fatalf("POST %s: got status %d, want 202; body=%s", resumePath, resp.StatusCode, body)
+		}
+	}
 	resumed := decodeJSON[pipeline.PipelineRun](t, rawRes)
 	if resumed.ID != run2.ID {
 		t.Fatalf("expected resumed run ID %s, got %s", run2.ID, resumed.ID)

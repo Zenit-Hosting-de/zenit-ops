@@ -197,6 +197,38 @@ func TestWebhookHandlersConfigAndInboundFlows(t *testing.T) {
 		t.Fatalf("expected bus.EventError to be published for CI pipeline failure")
 	}
 
+	// 6b. Replays of the same signed payload are answered as duplicate and coalesced in the log
+	for i := 0; i < 2; i++ {
+		req = httptest.NewRequest(http.MethodPost, "/api/workspaces/"+ws.ID+"/webhooks/github", bytes.NewReader(prPayload))
+		req.SetPathValue("id", ws.ID)
+		req.SetPathValue("provider", "github")
+		req.Header.Set("X-GitHub-Event", "pull_request")
+		req.Header.Set("X-Hub-Signature-256", signGitHubPayload(secret, prPayload))
+		rr = httptest.NewRecorder()
+		env.srv.handleInboundWebhook(rr, req)
+		if rr.Code != http.StatusOK || !bytes.Contains(rr.Body.Bytes(), []byte(`"duplicate"`)) {
+			t.Fatalf("replay %d: expected duplicate, got %d: %s", i+1, rr.Code, rr.Body.String())
+		}
+		whStore, err := env.srv.webhookStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, err := whStore.ListDeliveries(ws.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dup *webhooks.Delivery
+		for j := range list {
+			if list[j].ActionTaken == "duplicate" {
+				dup = &list[j]
+				break
+			}
+		}
+		if dup == nil || dup.Count != i+1 {
+			t.Fatalf("replay %d: expected duplicate entry with count %d, got %+v", i+1, i+1, dup)
+		}
+	}
+
 	// 7. GET config now lists recorded deliveries
 	req = httptest.NewRequest(http.MethodGet, "/api/workspaces/"+ws.ID+"/webhooks/config", nil)
 	req.SetPathValue("id", ws.ID)

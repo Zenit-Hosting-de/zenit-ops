@@ -73,6 +73,7 @@ func TestAuthMiddleware(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, tc.target, nil)
 			req.RemoteAddr = tc.remoteAddr
+			req.Host = "127.0.0.1:3333"
 			for k, v := range tc.headers {
 				req.Header.Set(k, v)
 			}

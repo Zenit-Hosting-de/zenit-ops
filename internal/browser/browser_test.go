@@ -477,7 +477,7 @@ func TestCustomScenariosCRUDAndPersistedJSONOmitsBase64(t *testing.T) {
 	defer func() { _ = mgr.Close() }()
 
 	wsID := "ws-custom-1"
-	if got := mgr.ListScenarios(wsID); len(got) != 0 {
+	if got := mgr.ListScenariosForWorkspace(wsID, ""); len(got) != 0 {
 		t.Fatalf("expected 0 initial scenarios, got %d", len(got))
 	}
 
@@ -526,16 +526,16 @@ func TestCustomScenariosCRUDAndPersistedJSONOmitsBase64(t *testing.T) {
 		t.Errorf("unexpected updated scenario: %+v", updated)
 	}
 
-	list := mgr.ListScenarios(wsID)
+	list := mgr.ListScenariosForWorkspace(wsID, "")
 	if len(list) != 1 || list[0].Name != "Login Smoke v2" {
-		t.Fatalf("unexpected ListScenarios result: %+v", list)
+		t.Fatalf("unexpected ListScenariosForWorkspace result: %+v", list)
 	}
 
 	// Delete
 	if err := mgr.DeleteScenario(wsID, saved.ID); err != nil {
 		t.Fatalf("DeleteScenario failed: %v", err)
 	}
-	if len(mgr.ListScenarios(wsID)) != 0 {
+	if len(mgr.ListScenariosForWorkspace(wsID, "")) != 0 {
 		t.Errorf("expected 0 scenarios after delete")
 	}
 	if err := mgr.DeleteScenario(wsID, "missing-id"); err == nil {

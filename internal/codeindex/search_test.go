@@ -508,3 +508,20 @@ func TestSearchReposWithOptions_RegexCaseGlobAndContext(t *testing.T) {
 	}
 }
 
+func TestSearchRepos_SymlinkedRepoRoot(t *testing.T) {
+	real := t.TempDir()
+	if err := os.WriteFile(filepath.Join(real, "main.go"), []byte("package main // needle\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "repo-link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip("symlinks unsupported:", err)
+	}
+	matches, err := SearchRepos(context.Background(), []RepoTarget{{LayerID: "root", RepoPath: link}}, "needle", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 1 || matches[0].File != "main.go" {
+		t.Fatalf("expected 1 match in main.go via symlinked root, got %+v", matches)
+	}
+}

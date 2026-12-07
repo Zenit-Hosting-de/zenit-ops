@@ -20,8 +20,8 @@ const (
 // nodes, and renders a Mermaid diagram plus German summary.
 func ExtractSubgraph(g *CodeGraphSummary, idx *GraphIndex, req SubgraphRequest) SubgraphResult {
 	direction := normalizeSubgraphDirection(req.Direction)
-	maxHops := clampSubgraphHops(req.MaxHops)
-	maxNodes := clampSubgraphNodes(req.MaxNodes)
+	maxHops := clampOrDefault(req.MaxHops, subgraphDefaultMaxHops, subgraphMinMaxHops, subgraphMaxMaxHops)
+	maxNodes := clampOrDefault(req.MaxNodes, subgraphDefaultMaxNodes, subgraphMinMaxNodes, subgraphMaxMaxNodes)
 
 	res := SubgraphResult{
 		Seeds:       []GraphNode{},
@@ -47,7 +47,11 @@ func ExtractSubgraph(g *CodeGraphSummary, idx *GraphIndex, req SubgraphRequest) 
 	// 1. Resolve seeds deterministically and deduplicate while preserving input order.
 	seenSeeds := make(map[string]bool, len(req.Seeds))
 	seeds := make([]GraphNode, 0, len(req.Seeds))
-	for _, rawSeed := range req.Seeds {
+	for i, rawSeed := range req.Seeds {
+		// resolveNode scans the whole graph; seeds past maxNodes could never be selected anyway.
+		if i >= maxNodes {
+			break
+		}
 		seedNode, ok := resolveNode(g, rawSeed)
 		if !ok || seenSeeds[seedNode.ID] {
 			continue
@@ -56,6 +60,10 @@ func ExtractSubgraph(g *CodeGraphSummary, idx *GraphIndex, req SubgraphRequest) 
 		seeds = append(seeds, seedNode)
 	}
 
+	var notes []string
+	if skipped := len(req.Seeds) - maxNodes; skipped > 0 {
+		notes = append(notes, fmt.Sprintf("%d Startknoten über dem Knotenlimit von %d ignoriert", skipped, maxNodes))
+	}
 	if len(seeds) == 0 {
 		res.Summary = "Keine passenden Startknoten im Code-Graph gefunden."
 		return res
@@ -127,8 +135,9 @@ func ExtractSubgraph(g *CodeGraphSummary, idx *GraphIndex, req SubgraphRequest) 
 		sortNodesByAuthority(cands)
 
 		nextFrontier := make([]string, 0, len(cands))
-		for _, n := range cands {
+		for i, n := range cands {
 			if len(selected) >= maxNodes {
+				notes = append(notes, fmt.Sprintf("Knotenlimit %d erreicht: %d Nachbarn in Hop %d und weitere Hops nicht aufgenommen, Einstiegs-/Endknoten daher unvollständig", maxNodes, len(cands)-i, hop+1))
 				break
 			}
 			selected[n.ID] = n
@@ -211,6 +220,11 @@ func ExtractSubgraph(g *CodeGraphSummary, idx *GraphIndex, req SubgraphRequest) 
 		"Subgraph um %d Startknoten (%s, max. %d Hops): %d Knoten, %d Kanten, %d Einstiegspunkte, %d Endknoten.",
 		len(res.Seeds), res.Direction, res.MaxHops, len(res.Nodes), len(res.Edges), len(res.EntryPoints), len(res.LeafNodes),
 	)
+	if len(notes) > 0 {
+		res.Truncated = true
+		res.TruncationNote = "Subgraph gekürzt: " + strings.Join(notes, "; ") + "."
+		res.Summary += " " + res.TruncationNote
+	}
 
 	return res
 }
@@ -226,30 +240,12 @@ func normalizeSubgraphDirection(raw string) string {
 	}
 }
 
-func clampSubgraphHops(v int) int {
+// clampOrDefault returns def for v <= 0, otherwise v clamped to [lo, hi].
+func clampOrDefault(v, def, lo, hi int) int {
 	if v <= 0 {
-		return subgraphDefaultMaxHops
+		return def
 	}
-	if v < subgraphMinMaxHops {
-		return subgraphMinMaxHops
-	}
-	if v > subgraphMaxMaxHops {
-		return subgraphMaxMaxHops
-	}
-	return v
-}
-
-func clampSubgraphNodes(v int) int {
-	if v <= 0 {
-		return subgraphDefaultMaxNodes
-	}
-	if v < subgraphMinMaxNodes {
-		return subgraphMinMaxNodes
-	}
-	if v > subgraphMaxMaxNodes {
-		return subgraphMaxMaxNodes
-	}
-	return v
+	return min(max(v, lo), hi)
 }
 
 func buildRelationFilter(relations []string) map[string]bool {

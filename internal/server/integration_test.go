@@ -164,6 +164,9 @@ func newIntegrationEnv(t *testing.T, token string) *integrationEnv {
 		devstackMgr.StopAllGlobal()
 		ts.Close()
 		_ = browserMgr.Close()
+		// Runs write their state in the background; settle them before TempDir is removed.
+		pipeEngine.AbortAllActive()
+		pipeEngine.FlushPersistence()
 	})
 
 	return env
@@ -362,7 +365,7 @@ func TestIntegrationAuthLocalVsLAN(t *testing.T) {
 	// 2. Simulated LAN requests via httptest.NewRequest + srv.Handler().ServeHTTP enforce Bearer auth.
 	t.Run("lan_requests_require_valid_token", func(t *testing.T) {
 		// Public health endpoint remains accessible from LAN without token.
-		healthReq := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+		healthReq := httptest.NewRequest(http.MethodGet, "http://192.168.1.50:3333/api/health", nil)
 		healthReq.RemoteAddr = "192.168.10.55:49152"
 		healthRec := httptest.NewRecorder()
 		handler.ServeHTTP(healthRec, healthReq)
@@ -371,7 +374,7 @@ func TestIntegrationAuthLocalVsLAN(t *testing.T) {
 		}
 
 		// Protected endpoint from LAN without token -> 401 Unauthorized.
-		noTokReq := httptest.NewRequest(http.MethodGet, "/api/workspaces", nil)
+		noTokReq := httptest.NewRequest(http.MethodGet, "http://192.168.1.50:3333/api/workspaces", nil)
 		noTokReq.RemoteAddr = "192.168.10.55:49152"
 		noTokRec := httptest.NewRecorder()
 		handler.ServeHTTP(noTokRec, noTokReq)
@@ -380,7 +383,7 @@ func TestIntegrationAuthLocalVsLAN(t *testing.T) {
 		}
 
 		// Protected endpoint from LAN with wrong Bearer token -> 401 Unauthorized.
-		badTokReq := httptest.NewRequest(http.MethodGet, "/api/workspaces", nil)
+		badTokReq := httptest.NewRequest(http.MethodGet, "http://192.168.1.50:3333/api/workspaces", nil)
 		badTokReq.RemoteAddr = "192.168.10.55:49152"
 		badTokReq.Header.Set("Authorization", "Bearer WRONG999")
 		badTokRec := httptest.NewRecorder()
@@ -390,7 +393,7 @@ func TestIntegrationAuthLocalVsLAN(t *testing.T) {
 		}
 
 		// Protected endpoint from LAN with valid Bearer token -> 200 OK.
-		okReq := httptest.NewRequest(http.MethodGet, "/api/workspaces", nil)
+		okReq := httptest.NewRequest(http.MethodGet, "http://192.168.1.50:3333/api/workspaces", nil)
 		okReq.RemoteAddr = "192.168.10.55:49152"
 		okReq.Header.Set("Authorization", "Bearer "+testToken)
 		okRec := httptest.NewRecorder()
@@ -400,7 +403,7 @@ func TestIntegrationAuthLocalVsLAN(t *testing.T) {
 		}
 
 		// Authenticated LAN GET /api/system/info must NOT leak lanAccessToken.
-		lanSysReq := httptest.NewRequest(http.MethodGet, "/api/system/info", nil)
+		lanSysReq := httptest.NewRequest(http.MethodGet, "http://192.168.1.50:3333/api/system/info", nil)
 		lanSysReq.RemoteAddr = "192.168.10.55:49152"
 		lanSysReq.Header.Set("Authorization", "Bearer "+testToken)
 		lanSysRec := httptest.NewRecorder()
@@ -417,7 +420,7 @@ func TestIntegrationAuthLocalVsLAN(t *testing.T) {
 		}
 
 		// Loopback with reverse-proxy X-Forwarded-For header is treated as non-local -> 401 without token.
-		proxyReq := httptest.NewRequest(http.MethodGet, "/api/workspaces", nil)
+		proxyReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3333/api/workspaces", nil)
 		proxyReq.RemoteAddr = "127.0.0.1:49152"
 		proxyReq.Header.Set("X-Forwarded-For", "10.0.0.25")
 		proxyRec := httptest.NewRecorder()
@@ -427,7 +430,7 @@ func TestIntegrationAuthLocalVsLAN(t *testing.T) {
 		}
 
 		// Loopback with X-Forwarded-For succeeds when valid Bearer token is provided.
-		proxyAuthedReq := httptest.NewRequest(http.MethodGet, "/api/workspaces", nil)
+		proxyAuthedReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3333/api/workspaces", nil)
 		proxyAuthedReq.RemoteAddr = "127.0.0.1:49152"
 		proxyAuthedReq.Header.Set("X-Forwarded-For", "10.0.0.25")
 		proxyAuthedReq.Header.Set("Authorization", "Bearer "+testToken)
@@ -438,7 +441,7 @@ func TestIntegrationAuthLocalVsLAN(t *testing.T) {
 		}
 
 		// POST /api/auth/verify validates LAN tokens accurately.
-		verifyBadReq := httptest.NewRequest(http.MethodPost, "/api/auth/verify", strings.NewReader(`{"token":"NOPE"}`))
+		verifyBadReq := httptest.NewRequest(http.MethodPost, "http://192.168.1.50:3333/api/auth/verify", strings.NewReader(`{"token":"NOPE"}`))
 		verifyBadReq.RemoteAddr = "192.168.10.55:49152"
 		verifyBadRec := httptest.NewRecorder()
 		handler.ServeHTTP(verifyBadRec, verifyBadReq)
@@ -446,7 +449,7 @@ func TestIntegrationAuthLocalVsLAN(t *testing.T) {
 			t.Fatalf("LAN POST /api/auth/verify invalid token: got %d, want 401", verifyBadRec.Code)
 		}
 
-		verifyGoodReq := httptest.NewRequest(http.MethodPost, "/api/auth/verify", strings.NewReader(`{"token":"`+testToken+`"}`))
+		verifyGoodReq := httptest.NewRequest(http.MethodPost, "http://192.168.1.50:3333/api/auth/verify", strings.NewReader(`{"token":"`+testToken+`"}`))
 		verifyGoodReq.RemoteAddr = "192.168.10.55:49152"
 		verifyGoodRec := httptest.NewRecorder()
 		handler.ServeHTTP(verifyGoodRec, verifyGoodReq)

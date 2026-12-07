@@ -1,7 +1,6 @@
 package sshclient
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,39 +10,14 @@ import (
 	"sync"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 )
 
 const (
 	maxRemoteStdoutBytes = 2 * 1024 * 1024 // 2 MiB
 	maxRemoteStderrBytes = 128 * 1024      // 128 KiB
 )
-
-// limitedBuffer captures up to limit bytes and discards any excess without returning an error.
-type limitedBuffer struct {
-	mu    sync.Mutex
-	buf   bytes.Buffer
-	limit int
-}
-
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	rem := b.limit - b.buf.Len()
-	if rem > 0 {
-		if len(p) <= rem {
-			_, _ = b.buf.Write(p)
-		} else {
-			_, _ = b.buf.Write(p[:rem])
-		}
-	}
-	return len(p), nil
-}
-
-func (b *limitedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
 
 // OpenLocalTunnel opens a local TCP port-forwarding listener (127.0.0.1:0) that tunnels
 // connections through the specified SSH host to remoteAddr (e.g. "127.0.0.1:5432" or "postgres.svc:5432").
@@ -131,6 +105,11 @@ func forwardTunnelConn(client *ssh.Client, localConn net.Conn, remoteAddr string
 // RunRemoteCommand executes a single non-interactive command on the configured SSH host,
 // respecting ctx cancellation and capping stdout to 2 MiB and stderr to 128 KiB.
 func (s *Store) RunRemoteCommand(ctx context.Context, hostID, command string) (string, string, error) {
+	return s.RunRemoteCommandWithStdin(ctx, hostID, command, nil)
+}
+
+// RunRemoteCommandWithStdin is RunRemoteCommand with stdin fed to the remote command (nil for none).
+func (s *Store) RunRemoteCommandWithStdin(ctx context.Context, hostID, command string, stdin io.Reader) (string, string, error) {
 	if s == nil {
 		return "", "", errors.New("ssh store is nil")
 	}
@@ -166,10 +145,11 @@ func (s *Store) RunRemoteCommand(ctx context.Context, hostID, command string) (s
 	}
 	defer session.Close()
 
-	stdoutBuf := &limitedBuffer{limit: maxRemoteStdoutBytes}
-	stderrBuf := &limitedBuffer{limit: maxRemoteStderrBytes}
+	stdoutBuf := gitops.NewLimitedBuffer(maxRemoteStdoutBytes)
+	stderrBuf := gitops.NewLimitedBuffer(maxRemoteStderrBytes)
 	session.Stdout = stdoutBuf
 	session.Stderr = stderrBuf
+	session.Stdin = stdin
 
 	if err := session.Start(command); err != nil {
 		return stdoutBuf.String(), stderrBuf.String(), fmt.Errorf("ssh start command: %w", err)

@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -213,11 +214,12 @@ func maskSecret(val string) string {
 	if strings.ContainsAny(val, "\r\n") || strings.Contains(val, "PRIVATE KEY") {
 		return "••••••"
 	}
-	runes := []rune(val)
-	if len(runes) <= 6 {
-		return fmt.Sprintf("•••• (%d)", len(runes))
+	// No characters of the value are revealed; short values also hide their length.
+	n := utf8.RuneCountInString(val)
+	if n <= 12 {
+		return "••••••"
 	}
-	return string(runes[:3]) + "••••" + string(runes[len(runes)-2:])
+	return fmt.Sprintf("•••• (%d)", n)
 }
 
 type scanTarget struct {
@@ -998,37 +1000,9 @@ func writeFileStrict0600(targetPath string, data []byte) error {
 }
 
 func writeFileModeAtomic(targetPath string, data []byte, mode os.FileMode) error {
-	dir := filepath.Dir(targetPath)
-	tmp, err := os.CreateTemp(dir, ".envvault-tmp-*")
-	if err != nil {
+	if err := config.WriteFileAtomic(targetPath, data, mode); err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpName, mode); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, targetPath); err != nil {
-		return err
-	}
-	cleanup = false
 	return os.Chmod(targetPath, mode)
 }
 
@@ -1104,7 +1078,7 @@ func discoverEnvFiles(repoPath string, isPrimary bool) []discoveredEnvFile {
 				continue
 			}
 			existingSet[name] = true
-			if !containsString(canonicalExample, name) && !containsString(canonicalLocal, name) {
+			if !slices.Contains(canonicalExample, name) && !slices.Contains(canonicalLocal, name) {
 				if isExampleEnvFile(name) {
 					extraExamples = append(extraExamples, name)
 				} else {
@@ -1139,15 +1113,6 @@ func discoverEnvFiles(repoPath string, isPrimary bool) []discoveredEnvFile {
 	}
 
 	return result
-}
-
-func containsString(slice []string, target string) bool {
-	for _, s := range slice {
-		if s == target {
-			return true
-		}
-	}
-	return false
 }
 
 func parseEnvFile(path string) ([]parsedEnvEntry, error) {

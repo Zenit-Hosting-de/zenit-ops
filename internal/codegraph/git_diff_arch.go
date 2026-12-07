@@ -161,8 +161,8 @@ func ComputeGitArchDiff(g *CodeGraphSummary, rootPath, baseRef string) (GitArchD
 			}
 		}
 		if ch.status == "added" || ch.status == "modified" {
-			if currRaw, readErr := os.ReadFile(absPath); readErr == nil {
-				if len(currRaw) <= maxFileBytes && !isLikelyBinary(currRaw) {
+			if currRaw, readErr := readRegularFile(absPath, maxFileBytes); readErr == nil {
+				if !isLikelyBinary(currRaw) {
 					currPF = parseSourceFile(absPath, ch.relPath, ch.lang, ch.kind, currRaw)
 				}
 			}

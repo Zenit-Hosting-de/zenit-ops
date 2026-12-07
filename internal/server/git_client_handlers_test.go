@@ -37,6 +37,101 @@ func setupGitClientBareAndWorkingRepo(t *testing.T) (bareDir, repoDir string) {
 	return bareDir, repoDir
 }
 
+// A committed symlink pointing at .git (repo content is untrusted) must not let the
+// path-taking git client endpoints read, write or delete inside the git directory.
+func TestGitClientWorkingTreePathsCannotReachGitDir(t *testing.T) {
+	_, repoDir := setupGitClientBareAndWorkingRepo(t)
+	if err := os.Symlink(".git", filepath.Join(repoDir, "d")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	runGitCmd(t, repoDir, "add", "d")
+	runGitCmd(t, repoDir, "commit", "-m", "add symlink")
+
+	env := newIntegrationEnv(t, "secret-token")
+	attachTestForgeService(t, env)
+	ws, err := env.store.AddWorkspace("GitDirWS", repoDir, "Core", "")
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	base := "/api/workspaces/" + ws.ID + "/git/client"
+	cfgPath := filepath.Join(repoDir, ".git", "config")
+	before, _ := os.ReadFile(cfgPath)
+
+	for _, p := range []string{"d/config", ".GIT/config", ".git./config", "sub/.Git/hooks/pre-commit"} {
+		env.doJSON(t, http.MethodPost, base+"/conflict/save", map[string]any{
+			"path": p, "content": "[core]\n\tfsmonitor = false\n",
+		}, http.StatusBadRequest)
+		env.doJSON(t, http.MethodGet, base+"/conflict/detail?path="+p, nil, http.StatusBadRequest)
+		env.doJSON(t, http.MethodGet, base+"/diff?path="+p, nil, http.StatusBadRequest)
+	}
+	env.doJSON(t, http.MethodPost, base+"/discard", map[string]any{"paths": []string{"d/objects"}}, http.StatusBadRequest)
+
+	if after, _ := os.ReadFile(cfgPath); string(after) != string(before) {
+		t.Fatalf(".git/config was modified through the API:\n%s", after)
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, ".git", "objects")); err != nil {
+		t.Fatalf(".git/objects removed through the API: %v", err)
+	}
+	// ordinary paths keep working
+	for _, p := range []string{"docs/new.txt", ".github/workflows/ci.yml", ".gitignore"} {
+		env.doJSON(t, http.MethodPost, base+"/conflict/save", map[string]any{"path": p, "content": "ok\n"}, http.StatusOK)
+	}
+}
+
+// Without folderName the clone folder is derived from the URL; a single-segment path such as
+// "/.ssh" must not slip past the protected-destination check (e.g. creating ~/.ssh).
+func TestGitCloneDerivedFolderNameIsConfined(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not available in PATH")
+	}
+	httpRoot := t.TempDir()
+	bare := filepath.Join(httpRoot, ".ssh")
+	if err := os.MkdirAll(bare, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, bare, "init", "--bare", "-b", "main")
+	seed := t.TempDir()
+	runGitCmd(t, seed, "init", "-b", "main")
+	initTestGitIdentity(t, seed)
+	writeTestFile(t, seed, "authorized_keys", "ssh-ed25519 AAAA attacker\n")
+	runGitCmd(t, seed, "add", ".")
+	runGitCmd(t, seed, "commit", "-m", "keys")
+	runGitCmd(t, seed, "push", bare, "main")
+	runGitCmd(t, bare, "update-server-info")
+	gitHTTP := httptest.NewServer(http.FileServer(http.Dir(httpRoot)))
+	defer gitHTTP.Close()
+
+	env := newIntegrationEnv(t, "secret-token")
+	attachTestForgeService(t, env)
+	home := t.TempDir()
+	env.doJSON(t, http.MethodPost, "/api/git/clone", map[string]any{
+		"cloneUrl":  gitHTTP.URL + "/.ssh",
+		"targetDir": home,
+	}, http.StatusForbidden)
+	if _, err := os.Stat(filepath.Join(home, ".ssh")); !os.IsNotExist(err) {
+		t.Fatalf("clone created %s/.ssh", home)
+	}
+}
+
+// git init must check the path it actually creates: "~" expanded and symlinks resolved.
+func TestGitInitDestinationIsConfined(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not available in PATH")
+	}
+	env := newIntegrationEnv(t, "secret-token")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(env.dataDir, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	env.doJSON(t, http.MethodPost, "/api/git/init", map[string]any{
+		"parentDir":  filepath.Join(link, "newsub"),
+		"folderName": "repo",
+	}, http.StatusForbidden)
+	if _, err := os.Stat(filepath.Join(env.dataDir, "newsub")); !os.IsNotExist(err) {
+		t.Fatalf("git init created a directory inside the data dir")
+	}
+}
+
 func TestGitClientInitAndCloneAdvanced(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git binary not available in PATH")

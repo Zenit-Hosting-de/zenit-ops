@@ -16,6 +16,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/pipeline"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/tasks"
 )
 
@@ -334,4 +335,138 @@ func TestTaskOneClickFixEndpointStartsPipelineWithTriageContextAndAutopilotDefau
 	}
 
 	waitForPipelineTerminal(t, env, ws.ID, fixResp.Run.ID)
+}
+
+// blockingRunProvider keeps every run active until its context is canceled.
+type blockingRunProvider struct{ triageMockProvider }
+
+func (p *blockingRunProvider) BuildCommand(ctx context.Context, req providers.RunRequest) (*exec.Cmd, error) {
+	return exec.CommandContext(ctx, "sleep", "30"), nil
+}
+func (p *blockingRunProvider) Run(ctx context.Context, req providers.RunRequest, onLine func(providers.ParsedLine)) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestTaskSecondLaunchWhileRunActiveIsRejected(t *testing.T) {
+	env := newIntegrationEnv(t, "double-launch-token")
+	env.srv.deps.Registry.Register(&blockingRunProvider{triageMockProvider{id: "block-mock"}})
+
+	repoDir := t.TempDir()
+	ws, err := env.store.AddWorkspace("DoubleLaunch", repoDir, "Core", "block-mock")
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	if _, err := env.store.SetLayers(ws.ID, []config.LayerConfig{
+		{ID: "backend", Name: "Backend", Role: "backend", Path: repoDir, Provider: "block-mock"},
+	}); err != nil {
+		t.Fatalf("SetLayers: %v", err)
+	}
+	env.doJSON(t, http.MethodPut, "/api/workspaces/"+ws.ID+"/autopilot", map[string]any{
+		"useWorktrees": false, "enableVerifier": false, "autoPlan": false,
+	}, http.StatusOK)
+	created, err := env.srv.deps.Tasks.Create(ws.ID, tasks.Task{Title: "Slow task", TargetLayer: "backend"})
+	if err != nil {
+		t.Fatalf("Tasks.Create: %v", err)
+	}
+
+	base := "/api/workspaces/" + ws.ID + "/tasks/" + created.ID
+	first := decodeJSON[struct {
+		Run pipeline.PipelineRun `json:"run"`
+	}](t, env.doJSON(t, http.MethodPost, base+"/fix", map[string]any{}, http.StatusAccepted))
+	t.Cleanup(func() { waitForPipelineTerminal(t, env, ws.ID, first.Run.ID) })
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		run, err := env.srv.deps.Pipeline.GetWorkspaceRun(ws.ID, first.Run.ID)
+		if err == nil && run.Status == pipeline.RunRunning {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("first run never became RUNNING: %+v %v", run, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	env.doJSON(t, http.MethodPost, base+"/fix", map[string]any{}, http.StatusConflict)
+	env.doJSON(t, http.MethodPost, base+"/launch", map[string]any{"mode": "pipeline"}, http.StatusConflict)
+	if got, _ := env.srv.deps.Tasks.Get(ws.ID, created.ID); got.PipelineRunID != first.Run.ID {
+		t.Fatalf("task relinked to %q, want %q", got.PipelineRunID, first.Run.ID)
+	}
+	if n := len(env.srv.deps.Pipeline.ListRuns(ws.ID)); n != 1 {
+		t.Fatalf("expected exactly 1 pipeline run, got %d", n)
+	}
+
+	if _, err := env.srv.deps.Pipeline.Abort(ws.ID, first.Run.ID); err != nil {
+		t.Fatalf("Abort: %v", err)
+	}
+	waitForPipelineTerminal(t, env, ws.ID, first.Run.ID)
+	env.doJSON(t, http.MethodPost, base+"/fix", map[string]any{}, http.StatusAccepted)
+	for _, run := range env.srv.deps.Pipeline.ListRuns(ws.ID) {
+		_, _ = env.srv.deps.Pipeline.Abort(ws.ID, run.ID)
+		waitForPipelineTerminal(t, env, ws.ID, run.ID)
+	}
+}
+
+func TestTaskSecondAgentLaunchWhileJobActiveIsRejected(t *testing.T) {
+	env := newIntegrationEnv(t, "double-agent-launch-token")
+	env.srv.deps.Registry.Register(&blockingRunProvider{triageMockProvider{id: "block-agent-mock"}})
+	ws, err := env.store.AddWorkspace("DoubleAgentLaunch", t.TempDir(), "Core", "block-agent-mock")
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	created, err := env.srv.deps.Tasks.Create(ws.ID, tasks.Task{Title: "Slow agent task"})
+	if err != nil {
+		t.Fatalf("Tasks.Create: %v", err)
+	}
+	base := "/api/workspaces/" + ws.ID + "/tasks/" + created.ID
+	first := decodeJSON[struct {
+		Job runner.Job `json:"job"`
+	}](t, env.doJSON(t, http.MethodPost, base+"/launch", map[string]any{"mode": "agent"}, http.StatusAccepted))
+	t.Cleanup(func() {
+		env.srv.deps.Runner.StopWorkspace(ws.ID, true)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _, _ = env.srv.deps.Runner.WaitJob(ctx, first.Job.ID)
+	})
+	env.doJSON(t, http.MethodPost, base+"/launch", map[string]any{"mode": "agent"}, http.StatusConflict)
+	if n := len(env.srv.deps.Runner.JobHistory(ws.ID, 10)); n > 1 {
+		t.Fatalf("expected at most 1 job, got %d", n)
+	}
+}
+
+func TestTaskTriageRetriggerWhileRunningIsRejected(t *testing.T) {
+	env := newIntegrationEnv(t, "triage-inflight-token")
+	env.srv.deps.Registry.Register(&triageMockProvider{id: "inflight-mock", output: "ok"})
+	ws, err := env.store.AddWorkspace("TriageInFlight", t.TempDir(), "Core", "inflight-mock")
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	created, err := env.srv.deps.Tasks.Create(ws.ID, tasks.Task{Title: "Flaky login"})
+	if err != nil {
+		t.Fatalf("Tasks.Create: %v", err)
+	}
+	path := "/api/workspaces/" + ws.ID + "/tasks/" + created.ID + "/triage"
+	key := ws.ID + "/" + created.ID
+
+	// A run holds the key while the task shows "running": a second trigger must not start another AI run.
+	running := tasks.TriageStatusRunning
+	if _, err := env.srv.deps.Tasks.Update(ws.ID, created.ID, tasks.TaskPatch{TriageStatus: &running}); err != nil {
+		t.Fatal(err)
+	}
+	tok := &triageToken{}
+	env.srv.triageInFlight.Store(key, tok)
+	env.doJSON(t, http.MethodPost, path, map[string]any{}, http.StatusConflict)
+
+	// A run that just took the key has not yet marked the task "running": a concurrent trigger must still be refused.
+	done := tasks.TriageStatusDone
+	if _, err := env.srv.deps.Tasks.Update(ws.ID, created.ID, tasks.TaskPatch{TriageStatus: &done}); err != nil {
+		t.Fatal(err)
+	}
+	env.doJSON(t, http.MethodPost, path, map[string]any{}, http.StatusConflict)
+
+	// Once that run has persisted its result, a re-trigger may take over even before it released the key.
+	tok.done.Store(true)
+	env.doJSON(t, http.MethodPost, path, map[string]any{}, http.StatusAccepted)
+	waitForTaskTriageTerminal(t, env, ws.ID, created.ID)
 }

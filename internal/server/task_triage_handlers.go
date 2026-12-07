@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/autopilot"
@@ -102,6 +103,10 @@ func (s *Server) handleTriageTask(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, tasks.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, err.Error())
+			return
+		}
+		if errors.Is(err, errTriageInFlight) {
+			writeErr(w, http.StatusConflict, err.Error())
 			return
 		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -206,8 +211,15 @@ func (s *Server) handleFixTask(w http.ResponseWriter, r *http.Request) {
 	}
 	startLayer := selectTaskPipelineLayer(ws, explicitLayer, targetLayer)
 
+	taskLaunchMu.Lock()
+	defer taskLaunchMu.Unlock()
+	if runID, active := s.activeTaskPipelineRun(ws.ID, task.ID); active {
+		writeErr(w, http.StatusConflict, "task already has an active run: "+runID)
+		return
+	}
+
 	prompt := tasks.BuildFixTicketPrompt(task)
-	run, err := s.deps.Pipeline.StartRun(ws, pipeline.StartRequest{
+	run, err := s.pipelineStarter(r)(ws, pipeline.StartRequest{
 		StartLayer:            startLayer,
 		Ticket:                prompt,
 		AutoRetry:             true,
@@ -228,9 +240,11 @@ func (s *Server) handleFixTask(w http.ResponseWriter, r *http.Request) {
 
 	inProgress := tasks.StatusInProgress
 	runID := run.ID
+	empty := ""
 	updated, err := s.deps.Tasks.Update(ws.ID, task.ID, tasks.TaskPatch{
 		Status:        &inProgress,
 		PipelineRunID: &runID,
+		LastError:     &empty,
 	})
 	if err != nil {
 		task.Status = inProgress
@@ -256,7 +270,20 @@ func (s *Server) handleFixTask(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// errTriageInFlight is returned when a triage for the task is still running.
+var errTriageInFlight = errors.New("triage for this task is already running")
+
+// triageToken owns a triageInFlight key; done is set once its run has persisted the result.
+type triageToken struct{ done atomic.Bool }
+
 func (s *Server) startTaskTriageAsync(ws config.Workspace, task tasks.Task, providerID, model, effort string) (tasks.Task, error) {
+	key, tok := ws.ID+"/"+task.ID, &triageToken{}
+	if old, busy := s.triageInFlight.LoadOrStore(key, tok); busy {
+		// Take over only from a run that already persisted its result; the task status lags a run that is just starting.
+		if ot, _ := old.(*triageToken); ot == nil || !ot.done.Load() || !s.triageInFlight.CompareAndSwap(key, old, tok) {
+			return tasks.Task{}, errTriageInFlight
+		}
+	}
 	runningStatus := tasks.TriageStatusRunning
 	emptyErr := ""
 	updated, err := s.deps.Tasks.Update(ws.ID, task.ID, tasks.TaskPatch{
@@ -264,6 +291,7 @@ func (s *Server) startTaskTriageAsync(ws config.Workspace, task tasks.Task, prov
 		TriageError:  &emptyErr,
 	})
 	if err != nil {
+		s.triageInFlight.CompareAndDelete(key, tok)
 		return tasks.Task{}, err
 	}
 
@@ -278,7 +306,11 @@ func (s *Server) startTaskTriageAsync(ws config.Workspace, task tasks.Task, prov
 		})
 	}
 
-	go s.runTaskTriage(ws, updated, providerID, model, effort)
+	go func() {
+		defer s.triageInFlight.CompareAndDelete(key, tok)
+		s.runTaskTriage(ws, updated, providerID, model, effort)
+		tok.done.Store(true)
+	}()
 	return updated, nil
 }
 

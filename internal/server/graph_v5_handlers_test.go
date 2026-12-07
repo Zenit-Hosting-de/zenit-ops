@@ -596,7 +596,7 @@ func TestGraphV5EndpointsEndToEnd(t *testing.T) {
 	}
 
 	// Token-budgeted brief WITH write=true -> persists .zenit-graph/agent-brief.md
-	rawBriefWrite := env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/brief?maxTokens=600&write=true", nil, http.StatusOK)
+	rawBriefWrite := env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/graph/brief?maxTokens=600&write=true", nil, http.StatusOK)
 	briefWrite := decodeJSON[codegraph.AgentBriefReport](t, rawBriefWrite)
 	if strings.TrimSpace(briefWrite.BriefMarkdown) == "" {
 		t.Fatalf("expected non-empty briefMarkdown with maxTokens=600&write=true")
@@ -708,4 +708,67 @@ func TestGraphV5ProtectedPathRejected(t *testing.T) {
 	env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/graph/benchmark", map[string]any{
 		"layer": "secret",
 	}, http.StatusForbidden)
+}
+
+func TestWritingRoutesNeedPOST(t *testing.T) {
+	env := newIntegrationEnv(t, "cross-site-get-token")
+	repoDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repoDir, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws := addTestWorkspace(t, env, "cross-site", repoDir)
+
+	do := func(method, path string, hdr map[string]string) int {
+		t.Helper()
+		req, err := http.NewRequest(method, env.ts.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		resp, err := env.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	base := "/api/workspaces/" + ws.ID
+	brief := filepath.Join(repoDir, ".zenit-graph", "agent-brief.md")
+	history := filepath.Join(repoDir, ".zenit-graph", "history.jsonl")
+	writing := []string{base + "/graph/brief?write=true", base + "/graph/history"}
+	crossSite := map[string]string{"Sec-Fetch-Site": "cross-site"}
+	// GET forms stay available but are pure reads, so a cross-site GET has no side effect.
+	for _, path := range append(writing, base+"/graph/brief") {
+		if got := do(http.MethodGet, path, crossSite); got != http.StatusOK {
+			t.Fatalf("GET %s: got %d, want 200", path, got)
+		}
+	}
+	// The writing POST forms are covered by the global CSRF check.
+	for _, hdr := range []map[string]string{crossSite, {"Origin": "https://evil.example"}} {
+		for _, path := range append(writing, base+"/forge/releases/plan?fetchTags=true") {
+			if got := do(http.MethodPost, path, hdr); got != http.StatusForbidden {
+				t.Fatalf("POST %s with %v: got %d, want 403", path, hdr, got)
+			}
+		}
+	}
+	for _, p := range []string{brief, history} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("GET or cross-site POST wrote %s: %v", p, err)
+		}
+	}
+
+	sameOrigin := map[string]string{"Sec-Fetch-Site": "same-origin"}
+	for _, path := range writing {
+		if got := do(http.MethodPost, path, sameOrigin); got != http.StatusOK {
+			t.Fatalf("same-origin POST %s: got %d", path, got)
+		}
+	}
+	for _, p := range []string{brief, history} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("same-origin POST did not write %s: %v", p, err)
+		}
+	}
 }

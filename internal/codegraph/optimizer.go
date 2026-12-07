@@ -1,6 +1,7 @@
 package codegraph
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -212,7 +213,7 @@ func AuditRepo(workspaceID, layerID, repoPath string) RepoAuditResult {
 	result.Checks = append(result.Checks, memoryCheck)
 
 	// 6. graph_git_hook (10 pts)
-	postCommitRel := ".git/hooks/post-commit"
+	postCommitFull, postCommitRel, hookBlocked := postCommitHookTarget(cleanPath)
 	refreshScriptRel := filepath.ToSlash(filepath.Join(graphDirName, "refresh-hook.sh"))
 	hookCheck := RepoReadinessCheck{
 		ID:       "graph_git_hook",
@@ -221,25 +222,26 @@ func AuditRepo(workspaceID, layerID, repoPath string) RepoAuditResult {
 		Weight:   10,
 		FilePath: postCommitRel,
 	}
-	postCommitFull := filepath.Join(cleanPath, filepath.FromSlash(postCommitRel))
 	refreshScriptFull := filepath.Join(cleanPath, filepath.FromSlash(refreshScriptRel))
 	hookHasMarker := false
-	if rawHook, err := os.ReadFile(postCommitFull); err == nil {
+	if rawHook, err := readRegularFile(postCommitFull, maxFileBytes); err == nil && hookBlocked == "" {
 		lowerHook := strings.ToLower(string(rawHook))
 		if strings.Contains(lowerHook, hookMarkerZenitOps) || strings.Contains(lowerHook, hookMarkerZenitGraph) {
 			hookHasMarker = true
 		}
 	}
 	hasRefreshScript := fileExistsNonDir(refreshScriptFull)
-	if hookHasMarker {
+	switch {
+	case hookHasMarker:
 		hookCheck.Passed = true
-		hookCheck.FilePath = postCommitRel
-		hookCheck.Detail = ".git/hooks/post-commit enthält den Zenit-Ops Graph-Refresh-Hook."
-	} else if hasRefreshScript {
+		hookCheck.Detail = postCommitRel + " enthält den Zenit-Ops Graph-Refresh-Hook."
+	case hasRefreshScript:
 		hookCheck.Passed = true
 		hookCheck.FilePath = refreshScriptRel
-		hookCheck.Detail = ".zenit-graph/refresh-hook.sh für automatische Graph-Aktualisierung vorhanden."
-	} else {
+		hookCheck.Detail = strings.TrimSpace(".zenit-graph/refresh-hook.sh für automatische Graph-Aktualisierung vorhanden. " + hookBlocked)
+	case hookBlocked != "":
+		hookCheck.Detail = hookBlocked
+	default:
 		hookCheck.Detail = "Kein post-commit Graph-Hook oder .zenit-graph/refresh-hook.sh eingerichtet."
 		result.Recommendations = append(result.Recommendations, "Auto-Refresh-Hook installieren, damit der Code Knowledge Graph nach Commits aktuell bleibt.")
 	}
@@ -282,7 +284,7 @@ func OptimizeRepo(workspaceID, layerID, repoPath string, opts OptimizeOptions) (
 
 	// 1. Ensure .agent/ directory and core agent docs (strictly non-destructive)
 	agentDir := filepath.Join(cleanPath, config.AgentDirName)
-	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+	if err := mkdirInRepo(cleanPath, agentDir); err != nil {
 		return res, fmt.Errorf("create %s: %w", config.AgentDirName, err)
 	}
 
@@ -358,12 +360,13 @@ func OptimizeRepo(workspaceID, layerID, repoPath string, opts OptimizeOptions) (
 	res.Graph = graphSummary
 
 	readmeFull := filepath.Join(cleanPath, filepath.FromSlash(graphReadmeRel))
+	// Also guards refresh-hook.sh below, which lands in the same directory.
+	if err := mkdirInRepo(cleanPath, filepath.Dir(readmeFull)); err != nil {
+		return res, err
+	}
 	if fileExistsNonDir(readmeFull) {
 		res.Skipped = append(res.Skipped, graphReadmeRel)
 	} else {
-		if err := os.MkdirAll(filepath.Dir(readmeFull), 0o755); err != nil {
-			return res, err
-		}
 		if err := writeFileAtomic(readmeFull, []byte(optimizerGraphReadmeMD), 0o644); err != nil {
 			return res, fmt.Errorf("write %s: %w", graphReadmeRel, err)
 		}
@@ -371,6 +374,7 @@ func OptimizeRepo(workspaceID, layerID, repoPath string, opts OptimizeOptions) (
 	}
 
 	// 4. Optional non-blocking git post-commit hook & refresh script
+	hookNote := ""
 	if opts.InstallGitHook {
 		refreshRel := filepath.ToSlash(filepath.Join(graphDirName, "refresh-hook.sh"))
 		refreshFull := filepath.Join(cleanPath, filepath.FromSlash(refreshRel))
@@ -383,13 +387,16 @@ func OptimizeRepo(workspaceID, layerID, repoPath string, opts OptimizeOptions) (
 			res.Created = append(res.Created, refreshRel)
 		}
 
-		gitHooksDir := filepath.Join(cleanPath, ".git", "hooks")
-		if info, err := os.Stat(gitHooksDir); err == nil && info.IsDir() {
-			hookStatus, err := ensurePostCommitHook(gitHooksDir)
+		hookPath, hookRel, blocked := postCommitHookTarget(cleanPath)
+		if blocked != "" {
+			res.Skipped = append(res.Skipped, hookRel)
+			hookNote = blocked
+		} else if info, err := os.Stat(filepath.Dir(hookPath)); err == nil && info.IsDir() {
+			hookStatus, err := ensurePostCommitHook(hookPath)
 			if err != nil {
 				return res, fmt.Errorf("install post-commit hook: %w", err)
 			}
-			recordOptimizeStatus(&res, ".git/hooks/post-commit", hookStatus)
+			recordOptimizeStatus(&res, hookRel, hookStatus)
 		}
 	}
 
@@ -399,6 +406,9 @@ func OptimizeRepo(workspaceID, layerID, repoPath string, opts OptimizeOptions) (
 		"AI-Repo-Setup abgeschlossen: %d erstellt, %d aktualisiert, %d unverändert. Score: %d/100 (Note %s).",
 		len(res.Created), len(res.Updated), len(res.Skipped), res.Audit.Score, res.Audit.Grade,
 	)
+	if hookNote != "" {
+		res.Message += " " + hookNote
+	}
 	return res, nil
 }
 
@@ -435,8 +445,12 @@ func ensureAgentIgnore(repoPath string) (string, error) {
 	if config.IsProtectedPath(target) {
 		return "skipped", config.ErrProtectedPath
 	}
+	// Merging through a link would copy its target, possibly a file outside the repo, into the repo.
+	if fi, err := os.Lstat(target); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return "skipped", nil
+	}
 
-	existingBytes, err := os.ReadFile(target)
+	existingBytes, err := readRegularFile(target, maxFileBytes)
 	created := false
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -485,13 +499,108 @@ func ensureAgentIgnore(repoPath string) (string, error) {
 	return "updated", nil
 }
 
-func ensurePostCommitHook(gitHooksDir string) (string, error) {
-	hookPath := filepath.Join(gitHooksDir, "post-commit")
+// legacyPostCommitSnippet ran the repo-tracked refresh-hook.sh, so a cloned repo (or an agent
+// editing the worktree) chose what every commit executes; ensurePostCommitHook replaces it.
+const legacyPostCommitSnippet = "\n# zenit-ops: non-blocking zenit-graph refresh marker\n" +
+	"if [ -x \"$(git rev-parse --show-toplevel 2>/dev/null)/.zenit-graph/refresh-hook.sh\" ]; then\n" +
+	"  \"$(git rev-parse --show-toplevel)/.zenit-graph/refresh-hook.sh\" >/dev/null 2>&1 &\n" +
+	"fi\n"
 
-	snippet := "\n# zenit-ops: non-blocking zenit-graph refresh marker\n" +
-		"if [ -x \"$(git rev-parse --show-toplevel 2>/dev/null)/.zenit-graph/refresh-hook.sh\" ]; then\n" +
-		"  \"$(git rev-parse --show-toplevel)/.zenit-graph/refresh-hook.sh\" >/dev/null 2>&1 &\n" +
-		"fi\n"
+// postCommitSnippet only writes the marker itself and refuses symlinks, which a repo can plant.
+const postCommitSnippet = "\n# zenit-ops: non-blocking zenit-graph refresh marker\n" +
+	"zenit_graph_dir=\"$(git rev-parse --show-toplevel 2>/dev/null)/.zenit-graph\"\n" +
+	"if [ -d \"$zenit_graph_dir\" ] && [ ! -L \"$zenit_graph_dir\" ] && [ ! -L \"$zenit_graph_dir/.last-commit\" ]; then\n" +
+	"  date -u +\"%Y-%m-%dT%H:%M:%SZ\" > \"$zenit_graph_dir/.last-commit\" 2>/dev/null || true\n" +
+	"fi\n"
+
+// postCommitHookTarget resolves the post-commit hook git actually runs (core.hooksPath, worktrees),
+// its repo-relative display path, and a German reason when the refresh snippet must not go there.
+func postCommitHookTarget(repo string) (hookPath, rel, blocked string) {
+	hookPath, rel = filepath.Join(repo, ".git", "hooks", "post-commit"), ".git/hooks/post-commit"
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "git", "-C", repo, "rev-parse", "--path-format=absolute",
+		"--show-toplevel", "--git-common-dir", "--git-path", "hooks").Output()
+	// Without git (or for a subdirectory layer) keep the plain .git/hooks location.
+	if lines := strings.Split(strings.TrimSpace(string(out)), "\n"); err == nil && len(lines) == 3 && sameDir(lines[0], repo) {
+		hooksDir := filepath.Clean(lines[2])
+		hookPath = filepath.Join(hooksDir, "post-commit")
+		if r, ok := relInside(repo, hooksDir); ok {
+			rel = filepath.ToSlash(filepath.Join(r, "post-commit"))
+		} else if _, ok := relInside(lines[1], hooksDir); ok {
+			rel = filepath.ToSlash(hookPath) // linked worktree: hooks live in the main repository's git dir
+		} else {
+			return hookPath, filepath.ToSlash(hookPath), fmt.Sprintf("Nicht installierbar: core.hooksPath zeigt auf %s außerhalb des Repositorys.", filepath.ToSlash(hooksDir))
+		}
+	}
+
+	existing, _ := readRegularFile(hookPath, maxFileBytes)
+	lower := strings.ToLower(string(existing))
+	switch {
+	case strings.Contains(filepath.ToSlash(rel), ".husky/") || strings.Contains(lower, "husky"):
+		return hookPath, rel, fmt.Sprintf("Nicht installierbar: Git-Hooks werden von husky verwaltet (%s). Graph-Refresh dort selbst eintragen.", filepath.ToSlash(filepath.Dir(rel)))
+	case strings.Contains(lower, "lefthook") || fileExistsNonDir(filepath.Join(repo, "lefthook.yml")) || fileExistsNonDir(filepath.Join(repo, ".lefthook.yml")) ||
+		fileExistsNonDir(filepath.Join(repo, "lefthook.yaml")) || fileExistsNonDir(filepath.Join(repo, ".lefthook.yaml")):
+		return hookPath, rel, "Nicht installierbar: Git-Hooks werden von lefthook verwaltet. Graph-Refresh in der lefthook-Konfiguration eintragen."
+	case len(strings.TrimSpace(string(existing))) > 0 && !isShellHook(string(existing)):
+		return hookPath, rel, fmt.Sprintf("Nicht installierbar: vorhandener Hook %s ist kein sh/bash-Skript; Shell-Code wird nicht angehängt.", rel)
+	}
+	return hookPath, rel, ""
+}
+
+// isShellHook reports whether a hook's shebang runs sh or bash.
+func isShellHook(content string) bool {
+	first, _, _ := strings.Cut(content, "\n")
+	fields := strings.Fields(strings.TrimPrefix(strings.TrimSpace(first), "#!"))
+	if !strings.HasPrefix(strings.TrimSpace(first), "#!") || len(fields) == 0 {
+		return false
+	}
+	interp := filepath.Base(fields[0])
+	for _, f := range fields[1:] {
+		if interp != "env" {
+			break
+		}
+		if !strings.HasPrefix(f, "-") {
+			interp = filepath.Base(f)
+		}
+	}
+	return interp == "sh" || interp == "bash"
+}
+
+func sameDir(a, b string) bool {
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	return errA == nil && errB == nil && ra == rb
+}
+
+// relInside returns target relative to root when target lies inside root (symlinks resolved).
+func relInside(root, target string) (string, bool) {
+	rr, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", false
+	}
+	rt, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		// A missing hooks dir is resolved lexically below the resolved root.
+		parent, perr := filepath.EvalSymlinks(filepath.Dir(target))
+		if perr != nil {
+			return "", false
+		}
+		rt = filepath.Join(parent, filepath.Base(target))
+	}
+	r, err := filepath.Rel(rr, rt)
+	if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) || filepath.IsAbs(r) {
+		return "", false
+	}
+	return r, true
+}
+
+func ensurePostCommitHook(hookPath string) (string, error) {
+	snippet := postCommitSnippet
+	// A linked hook (e.g. to a tracked scripts/post-commit) would be replaced by a detached copy.
+	if fi, err := os.Lstat(hookPath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return "skipped", nil
+	}
 
 	existingBytes, err := os.ReadFile(hookPath)
 	if err != nil {
@@ -499,13 +608,20 @@ func ensurePostCommitHook(gitHooksDir string) (string, error) {
 			return "", err
 		}
 		content := "#!/bin/sh\n" + snippet
-		if err := writeFileAtomicRaw(hookPath, []byte(content), 0o755); err != nil {
+		if err := config.WriteFileAtomic(hookPath, []byte(content), 0o755); err != nil {
 			return "", err
 		}
 		return "created", nil
 	}
 
 	existing := string(existingBytes)
+	if strings.Contains(existing, legacyPostCommitSnippet) {
+		upgraded := strings.Replace(existing, legacyPostCommitSnippet, snippet, 1)
+		if err := config.WriteFileAtomic(hookPath, []byte(upgraded), 0o755); err != nil {
+			return "", err
+		}
+		return "updated", nil
+	}
 	lower := strings.ToLower(existing)
 	if strings.Contains(lower, hookMarkerZenitOps) || strings.Contains(lower, hookMarkerZenitGraph) {
 		return "skipped", nil
@@ -517,7 +633,7 @@ func ensurePostCommitHook(gitHooksDir string) (string, error) {
 		sb.WriteString("\n")
 	}
 	sb.WriteString(snippet)
-	if err := writeFileAtomicRaw(hookPath, []byte(sb.String()), 0o755); err != nil {
+	if err := config.WriteFileAtomic(hookPath, []byte(sb.String()), 0o755); err != nil {
 		return "", err
 	}
 	return "updated", nil
@@ -529,7 +645,7 @@ func readFirstExistingFile(repoPath string, names []string) (string, string) {
 		if config.IsProtectedPath(full) {
 			continue
 		}
-		raw, err := os.ReadFile(full)
+		raw, err := readRegularFile(full, maxFileBytes)
 		if err == nil {
 			return name, string(raw)
 		}

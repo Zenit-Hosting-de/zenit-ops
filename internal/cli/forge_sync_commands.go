@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"strconv"
@@ -71,45 +73,29 @@ func runForgeSyncSubcommand(subcmd string, args []string, stdout, stderr io.Writ
 
 func runForgeStatus(args []string, stdout, stderr io.Writer, svc *gitforge.Service) int {
 	repoArg := "."
-	pathSet := false
 	instanceID := ""
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--instance" || arg == "-i":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --instance benötigt eine Instanz-ID.")
-				return 2
-			}
-			i++
-			instanceID = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--instance="):
-			instanceID = strings.TrimSpace(strings.TrimPrefix(arg, "--instance="))
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops forge status [pfad] [--instance <id>] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für forge status: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge status: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("forge status", stderr)
+	fs.StringVar(&instanceID, "instance", "", "")
+	fs.StringVar(&instanceID, "i", "", "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops forge status [pfad] [--instance <id>] [--json]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
 	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge status: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	instanceID = strings.TrimSpace(instanceID)
 
 	absPath, err := resolveExistingDir(repoArg)
 	if err != nil {
@@ -149,82 +135,44 @@ func runForgeStatus(args []string, stdout, stderr io.Writer, svc *gitforge.Servi
 
 func runForgeFetch(args []string, stdout, stderr io.Writer, svc *gitforge.Service) int {
 	repoArg := "."
-	pathSet := false
 	req := gitforge.GitFetchRequest{
 		Tags: true,
 	}
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--instance" || arg == "-i":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --instance benötigt eine Instanz-ID.")
-				return 2
-			}
-			i++
-			req.InstanceID = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--instance="):
-			req.InstanceID = strings.TrimSpace(strings.TrimPrefix(arg, "--instance="))
-		case arg == "--remote" || arg == "-r":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --remote benötigt einen Remote-Namen.")
-				return 2
-			}
-			i++
-			req.Remote = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--remote="):
-			req.Remote = strings.TrimSpace(strings.TrimPrefix(arg, "--remote="))
-		case arg == "--prune":
-			req.Prune = true
-		case strings.HasPrefix(arg, "--prune="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--prune=", stderr)
-			if !ok {
-				return 2
-			}
-			req.Prune = v
-		case arg == "--no-tags":
-			req.Tags = false
-		case arg == "--tags":
-			req.Tags = true
-		case strings.HasPrefix(arg, "--tags="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--tags=", stderr)
-			if !ok {
-				return 2
-			}
-			req.Tags = v
-		case arg == "--https-token":
-			req.UseTokenHTTPS = true
-		case strings.HasPrefix(arg, "--https-token="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--https-token=", stderr)
-			if !ok {
-				return 2
-			}
-			req.UseTokenHTTPS = v
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops forge fetch [pfad] [--instance <id>] [--remote <name>] [--prune] [--no-tags] [--https-token] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für forge fetch: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge fetch: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("forge fetch", stderr)
+	fs.StringVar(&req.InstanceID, "instance", "", "")
+	fs.StringVar(&req.InstanceID, "i", "", "")
+	fs.StringVar(&req.Remote, "remote", "", "")
+	fs.StringVar(&req.Remote, "r", "", "")
+	fs.BoolVar(&req.Prune, "prune", false, "")
+	fs.BoolVar(&req.Tags, "tags", true, "")
+	fs.BoolFunc("no-tags", "", func(s string) error {
+		v, err := strconv.ParseBool(s)
+		req.Tags = !v
+		return err
+	})
+	fs.BoolVar(&req.UseTokenHTTPS, "https-token", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops forge fetch [pfad] [--instance <id>] [--remote <name>] [--prune] [--no-tags] [--https-token] [--json]")
 	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge fetch: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	req.InstanceID = strings.TrimSpace(req.InstanceID)
+	req.Remote = strings.TrimSpace(req.Remote)
 
 	absPath, err := resolveExistingDir(repoArg)
 	if err != nil {
@@ -245,87 +193,40 @@ func runForgeFetch(args []string, stdout, stderr io.Writer, svc *gitforge.Servic
 
 func runForgePull(args []string, stdout, stderr io.Writer, svc *gitforge.Service) int {
 	repoArg := "."
-	pathSet := false
 	var req gitforge.GitPullRequest
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--rebase":
-			req.Rebase = true
-		case strings.HasPrefix(arg, "--rebase="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--rebase=", stderr)
-			if !ok {
-				return 2
-			}
-			req.Rebase = v
-		case arg == "--autostash":
-			req.Autostash = true
-		case strings.HasPrefix(arg, "--autostash="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--autostash=", stderr)
-			if !ok {
-				return 2
-			}
-			req.Autostash = v
-		case arg == "--branch" || arg == "-b":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --branch benötigt einen Branch-Namen.")
-				return 2
-			}
-			i++
-			req.Branch = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--branch="):
-			req.Branch = strings.TrimSpace(strings.TrimPrefix(arg, "--branch="))
-		case arg == "--remote" || arg == "-r":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --remote benötigt einen Remote-Namen.")
-				return 2
-			}
-			i++
-			req.Remote = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--remote="):
-			req.Remote = strings.TrimSpace(strings.TrimPrefix(arg, "--remote="))
-		case arg == "--instance" || arg == "-i":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --instance benötigt eine Instanz-ID.")
-				return 2
-			}
-			i++
-			req.InstanceID = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--instance="):
-			req.InstanceID = strings.TrimSpace(strings.TrimPrefix(arg, "--instance="))
-		case arg == "--https-token":
-			req.UseTokenHTTPS = true
-		case strings.HasPrefix(arg, "--https-token="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--https-token=", stderr)
-			if !ok {
-				return 2
-			}
-			req.UseTokenHTTPS = v
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops forge pull [pfad] [--rebase] [--autostash] [--branch <name>] [--remote <name>] [--instance <id>] [--https-token] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für forge pull: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge pull: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("forge pull", stderr)
+	fs.BoolVar(&req.Rebase, "rebase", false, "")
+	fs.BoolVar(&req.Autostash, "autostash", false, "")
+	fs.StringVar(&req.Branch, "branch", "", "")
+	fs.StringVar(&req.Branch, "b", "", "")
+	fs.StringVar(&req.Remote, "remote", "", "")
+	fs.StringVar(&req.Remote, "r", "", "")
+	fs.StringVar(&req.InstanceID, "instance", "", "")
+	fs.StringVar(&req.InstanceID, "i", "", "")
+	fs.BoolVar(&req.UseTokenHTTPS, "https-token", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops forge pull [pfad] [--rebase] [--autostash] [--branch <name>] [--remote <name>] [--instance <id>] [--https-token] [--json]")
 	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge pull: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	req.Branch = strings.TrimSpace(req.Branch)
+	req.Remote = strings.TrimSpace(req.Remote)
+	req.InstanceID = strings.TrimSpace(req.InstanceID)
 
 	absPath, err := resolveExistingDir(repoArg)
 	if err != nil {
@@ -346,104 +247,45 @@ func runForgePull(args []string, stdout, stderr io.Writer, svc *gitforge.Service
 
 func runForgePush(args []string, stdout, stderr io.Writer, svc *gitforge.Service) int {
 	repoArg := "."
-	pathSet := false
 	var req gitforge.GitPushRequest
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--branch" || arg == "-b":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --branch benötigt einen Branch-Namen.")
-				return 2
-			}
-			i++
-			req.Branch = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--branch="):
-			req.Branch = strings.TrimSpace(strings.TrimPrefix(arg, "--branch="))
-		case arg == "--remote" || arg == "-r":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --remote benötigt einen Remote-Namen.")
-				return 2
-			}
-			i++
-			req.Remote = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--remote="):
-			req.Remote = strings.TrimSpace(strings.TrimPrefix(arg, "--remote="))
-		case arg == "--commit" || arg == "-m":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --commit benötigt eine Commit-Nachricht.")
-				return 2
-			}
-			i++
-			req.CommitMessage = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--commit="):
-			req.CommitMessage = strings.TrimSpace(strings.TrimPrefix(arg, "--commit="))
-		case arg == "--tags":
-			req.PushTags = true
-		case strings.HasPrefix(arg, "--tags="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--tags=", stderr)
-			if !ok {
-				return 2
-			}
-			req.PushTags = v
-		case arg == "--upstream" || arg == "-u":
-			req.SetUpstream = true
-		case strings.HasPrefix(arg, "--upstream="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--upstream=", stderr)
-			if !ok {
-				return 2
-			}
-			req.SetUpstream = v
-		case arg == "--force-with-lease":
-			req.ForceWithLease = true
-		case strings.HasPrefix(arg, "--force-with-lease="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--force-with-lease=", stderr)
-			if !ok {
-				return 2
-			}
-			req.ForceWithLease = v
-		case arg == "--instance" || arg == "-i":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --instance benötigt eine Instanz-ID.")
-				return 2
-			}
-			i++
-			req.InstanceID = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--instance="):
-			req.InstanceID = strings.TrimSpace(strings.TrimPrefix(arg, "--instance="))
-		case arg == "--https-token":
-			req.UseTokenHTTPS = true
-		case strings.HasPrefix(arg, "--https-token="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--https-token=", stderr)
-			if !ok {
-				return 2
-			}
-			req.UseTokenHTTPS = v
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops forge push [pfad] [--branch <name>] [--remote <name>] [--commit <msg>] [--tags] [--upstream] [--force-with-lease] [--instance <id>] [--https-token] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für forge push: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge push: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("forge push", stderr)
+	fs.StringVar(&req.Branch, "branch", "", "")
+	fs.StringVar(&req.Branch, "b", "", "")
+	fs.StringVar(&req.Remote, "remote", "", "")
+	fs.StringVar(&req.Remote, "r", "", "")
+	fs.StringVar(&req.CommitMessage, "commit", "", "")
+	fs.StringVar(&req.CommitMessage, "m", "", "")
+	fs.BoolVar(&req.PushTags, "tags", false, "")
+	fs.BoolVar(&req.SetUpstream, "upstream", false, "")
+	fs.BoolVar(&req.SetUpstream, "u", false, "")
+	fs.BoolVar(&req.ForceWithLease, "force-with-lease", false, "")
+	fs.StringVar(&req.InstanceID, "instance", "", "")
+	fs.StringVar(&req.InstanceID, "i", "", "")
+	fs.BoolVar(&req.UseTokenHTTPS, "https-token", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops forge push [pfad] [--branch <name>] [--remote <name>] [--commit <msg>] [--tags] [--upstream] [--force-with-lease] [--instance <id>] [--https-token] [--json]")
 	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge push: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	req.Branch = strings.TrimSpace(req.Branch)
+	req.Remote = strings.TrimSpace(req.Remote)
+	req.CommitMessage = strings.TrimSpace(req.CommitMessage)
+	req.InstanceID = strings.TrimSpace(req.InstanceID)
 
 	absPath, err := resolveExistingDir(repoArg)
 	if err != nil {
@@ -464,93 +306,48 @@ func runForgePush(args []string, stdout, stderr io.Writer, svc *gitforge.Service
 
 func runForgeTag(args []string, stdout, stderr io.Writer, svc *gitforge.Service) int {
 	repoArg := "."
-	pathSet := false
 	req := gitforge.CreateTagRequest{
 		Annotated: true,
 	}
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--target":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --target benötigt eine Git-Referenz (z. B. HEAD oder Commit-SHA).")
-				return 2
-			}
-			i++
-			req.TargetRef = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--target="):
-			req.TargetRef = strings.TrimSpace(strings.TrimPrefix(arg, "--target="))
-		case arg == "--message" || arg == "-m":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --message benötigt eine Tag-Nachricht.")
-				return 2
-			}
-			i++
-			req.Message = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--message="):
-			req.Message = strings.TrimSpace(strings.TrimPrefix(arg, "--message="))
-		case arg == "--lightweight":
-			req.Annotated = false
-		case strings.HasPrefix(arg, "--lightweight="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--lightweight=", stderr)
-			if !ok {
-				return 2
-			}
-			req.Annotated = !v
-		case arg == "--push":
-			req.Push = true
-		case strings.HasPrefix(arg, "--push="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--push=", stderr)
-			if !ok {
-				return 2
-			}
-			req.Push = v
-		case arg == "--instance" || arg == "-i":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --instance benötigt eine Instanz-ID.")
-				return 2
-			}
-			i++
-			req.InstanceID = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--instance="):
-			req.InstanceID = strings.TrimSpace(strings.TrimPrefix(arg, "--instance="))
-		case arg == "--https-token":
-			req.UseTokenHTTPS = true
-		case strings.HasPrefix(arg, "--https-token="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--https-token=", stderr)
-			if !ok {
-				return 2
-			}
-			req.UseTokenHTTPS = v
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops forge tag <tagName> [pfad] [--target <ref>] [--message <msg>] [--lightweight] [--push] [--instance <id>] [--https-token] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für forge tag: %s\n", arg)
-			return 2
-		default:
-			if req.TagName == "" {
-				req.TagName = strings.TrimSpace(arg)
-				continue
-			}
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge tag: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("forge tag", stderr)
+	fs.StringVar(&req.TargetRef, "target", "", "")
+	fs.StringVar(&req.Message, "message", "", "")
+	fs.StringVar(&req.Message, "m", "", "")
+	fs.BoolFunc("lightweight", "", func(s string) error {
+		v, err := strconv.ParseBool(s)
+		req.Annotated = !v
+		return err
+	})
+	fs.BoolVar(&req.Push, "push", false, "")
+	fs.StringVar(&req.InstanceID, "instance", "", "")
+	fs.StringVar(&req.InstanceID, "i", "", "")
+	fs.BoolVar(&req.UseTokenHTTPS, "https-token", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops forge tag <tagName> [pfad] [--target <ref>] [--message <msg>] [--lightweight] [--push] [--instance <id>] [--https-token] [--json]")
 	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 2 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge tag: %s\n", pos[2])
+		return 2
+	}
+	if len(pos) > 0 {
+		req.TagName = strings.TrimSpace(pos[0])
+	}
+	if len(pos) > 1 {
+		repoArg = pos[1]
+	}
+	req.TargetRef = strings.TrimSpace(req.TargetRef)
+	req.Message = strings.TrimSpace(req.Message)
+	req.InstanceID = strings.TrimSpace(req.InstanceID)
 
 	if req.TagName == "" {
 		fmt.Fprintln(stderr, "Fehler: <tagName> ist erforderlich (Verwendung: zenit-ops forge tag <tagName> [pfad] [--push]).")
@@ -603,108 +400,47 @@ func runForgeTag(args []string, stdout, stderr io.Writer, svc *gitforge.Service)
 
 func runForgeChangelog(args []string, stdout, stderr io.Writer, svc *gitforge.Service) int {
 	repoArg := "."
-	pathSet := false
 	var req gitforge.ChangelogRequest
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--from":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --from benötigt einen Start-Tag.")
-				return 2
-			}
-			i++
-			req.FromTag = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--from="):
-			req.FromTag = strings.TrimSpace(strings.TrimPrefix(arg, "--from="))
-		case arg == "--next":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --next benötigt den Ziel-Tag (z. B. v1.2.0).")
-				return 2
-			}
-			i++
-			req.NextTag = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--next="):
-			req.NextTag = strings.TrimSpace(strings.TrimPrefix(arg, "--next="))
-		case arg == "--bump":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --bump benötigt patch, minor, major oder prerelease.")
-				return 2
-			}
-			i++
-			req.Bump = strings.ToLower(strings.TrimSpace(args[i]))
-		case strings.HasPrefix(arg, "--bump="):
-			req.Bump = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(arg, "--bump=")))
-		case arg == "--fetch":
-			req.FetchTags = true
-		case strings.HasPrefix(arg, "--fetch="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--fetch=", stderr)
-			if !ok {
-				return 2
-			}
-			req.FetchTags = v
-		case arg == "--max-commits":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --max-commits benötigt eine positive Ganzzahl.")
-				return 2
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --max-commits %q (erwartet >= 1).\n", args[i])
-				return 2
-			}
-			req.MaxCommits = n
-		case strings.HasPrefix(arg, "--max-commits="):
-			raw := strings.TrimPrefix(arg, "--max-commits=")
-			n, err := strconv.Atoi(raw)
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --max-commits %q (erwartet >= 1).\n", raw)
-				return 2
-			}
-			req.MaxCommits = n
-		case arg == "--instance" || arg == "-i":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --instance benötigt eine Instanz-ID.")
-				return 2
-			}
-			i++
-			req.InstanceID = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--instance="):
-			req.InstanceID = strings.TrimSpace(strings.TrimPrefix(arg, "--instance="))
-		case arg == "--https-token":
-			req.UseTokenHTTPS = true
-		case strings.HasPrefix(arg, "--https-token="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--https-token=", stderr)
-			if !ok {
-				return 2
-			}
-			req.UseTokenHTTPS = v
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops forge changelog [pfad] [--from <tag>] [--next <tag>] [--bump patch|minor|major|prerelease] [--fetch] [--instance <id>] [--https-token] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für forge changelog: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge changelog: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
+	fs := newFlagSet("forge changelog", stderr)
+	fs.StringVar(&req.FromTag, "from", "", "")
+	fs.StringVar(&req.NextTag, "next", "", "")
+	fs.StringVar(&req.Bump, "bump", "", "")
+	fs.BoolVar(&req.FetchTags, "fetch", false, "")
+	fs.Func("max-commits", "", func(v string) error {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return fmt.Errorf("ungültiger Wert für --max-commits %q (erwartet >= 1)", v)
 		}
+		req.MaxCommits = n
+		return nil
+	})
+	fs.StringVar(&req.InstanceID, "instance", "", "")
+	fs.StringVar(&req.InstanceID, "i", "", "")
+	fs.BoolVar(&req.UseTokenHTTPS, "https-token", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops forge changelog [pfad] [--from <tag>] [--next <tag>] [--bump patch|minor|major|prerelease] [--fetch] [--instance <id>] [--https-token] [--json]")
 	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge changelog: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	req.FromTag = strings.TrimSpace(req.FromTag)
+	req.NextTag = strings.TrimSpace(req.NextTag)
+	req.Bump = strings.ToLower(strings.TrimSpace(req.Bump))
+	req.InstanceID = strings.TrimSpace(req.InstanceID)
 
 	switch req.Bump {
 	case "", "patch", "minor", "major", "prerelease":
@@ -742,7 +478,6 @@ func runForgeChangelog(args []string, stdout, stderr io.Writer, svc *gitforge.Se
 
 func runForgeRelease(args []string, stdout, stderr io.Writer, svc *gitforge.Service) int {
 	repoArg := "."
-	pathSet := false
 	req := gitforge.PublishReleaseRequest{
 		CreateTag:           true,
 		PublishForgeRelease: true,
@@ -750,170 +485,70 @@ func runForgeRelease(args []string, stdout, stderr io.Writer, svc *gitforge.Serv
 	pushTagExplicit := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--tag" || arg == "-t":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --tag benötigt einen Tag-Namen (z. B. v1.2.0).")
-				return 2
-			}
-			i++
-			req.TagName = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--tag="):
-			req.TagName = strings.TrimSpace(strings.TrimPrefix(arg, "--tag="))
-		case arg == "--name" || arg == "-n":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --name benötigt einen Release-Titel.")
-				return 2
-			}
-			i++
-			req.Name = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--name="):
-			req.Name = strings.TrimSpace(strings.TrimPrefix(arg, "--name="))
-		case arg == "--body":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --body benötigt Markdown-Text.")
-				return 2
-			}
-			i++
-			req.Body = args[i]
-		case strings.HasPrefix(arg, "--body="):
-			req.Body = strings.TrimPrefix(arg, "--body=")
-		case arg == "--target":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --target benötigt eine Ziel-Referenz.")
-				return 2
-			}
-			i++
-			req.TargetRef = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--target="):
-			req.TargetRef = strings.TrimSpace(strings.TrimPrefix(arg, "--target="))
-		case arg == "--repo":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --repo benötigt einen Repository-Pfad (z. B. owner/repo).")
-				return 2
-			}
-			i++
-			req.Repo = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--repo="):
-			req.Repo = strings.TrimSpace(strings.TrimPrefix(arg, "--repo="))
-		case arg == "--commit-message":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --commit-message benötigt eine Commit-Nachricht.")
-				return 2
-			}
-			i++
-			req.CommitMessage = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--commit-message="):
-			req.CommitMessage = strings.TrimSpace(strings.TrimPrefix(arg, "--commit-message="))
-		case arg == "--tag-message":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --tag-message benötigt eine Tag-Nachricht.")
-				return 2
-			}
-			i++
-			req.TagMessage = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--tag-message="):
-			req.TagMessage = strings.TrimSpace(strings.TrimPrefix(arg, "--tag-message="))
-		case arg == "--write-changelog":
-			req.WriteChangelogFile = true
-		case strings.HasPrefix(arg, "--write-changelog="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--write-changelog=", stderr)
-			if !ok {
-				return 2
-			}
-			req.WriteChangelogFile = v
-		case arg == "--commit-changelog":
-			req.CommitChangelog = true
-		case strings.HasPrefix(arg, "--commit-changelog="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--commit-changelog=", stderr)
-			if !ok {
-				return 2
-			}
-			req.CommitChangelog = v
-		case arg == "--push-branch":
-			req.PushBranch = true
-		case strings.HasPrefix(arg, "--push-branch="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--push-branch=", stderr)
-			if !ok {
-				return 2
-			}
-			req.PushBranch = v
-		case arg == "--no-tag":
-			req.CreateTag = false
-		case arg == "--push-tag":
-			req.PushTag = true
-			pushTagExplicit = true
-		case strings.HasPrefix(arg, "--push-tag="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--push-tag=", stderr)
-			if !ok {
-				return 2
-			}
-			req.PushTag = v
-			pushTagExplicit = true
-		case arg == "--no-push-tag":
-			req.PushTag = false
-			pushTagExplicit = true
-		case arg == "--no-forge-release":
-			req.PublishForgeRelease = false
-		case arg == "--draft":
-			req.Draft = true
-		case strings.HasPrefix(arg, "--draft="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--draft=", stderr)
-			if !ok {
-				return 2
-			}
-			req.Draft = v
-		case arg == "--prerelease":
-			req.Prerelease = true
-		case strings.HasPrefix(arg, "--prerelease="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--prerelease=", stderr)
-			if !ok {
-				return 2
-			}
-			req.Prerelease = v
-		case arg == "--instance" || arg == "-i":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --instance benötigt eine Instanz-ID.")
-				return 2
-			}
-			i++
-			req.InstanceID = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--instance="):
-			req.InstanceID = strings.TrimSpace(strings.TrimPrefix(arg, "--instance="))
-		case arg == "--https-token":
-			req.UseTokenHTTPS = true
-		case strings.HasPrefix(arg, "--https-token="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--https-token=", stderr)
-			if !ok {
-				return 2
-			}
-			req.UseTokenHTTPS = v
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseForgeSyncBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops forge release [pfad] --tag <vX.Y.Z> [--name <title>] [--body <md>] [--target <ref>] [--repo <owner/repo>] [--write-changelog] [--commit-changelog] [--push-branch] [--no-tag] [--push-tag|--no-push-tag] [--no-forge-release] [--draft] [--prerelease] [--instance <id>] [--https-token] [--json]")
-			fmt.Fprintln(stdout, "Standardwerte: Tag erstellen aktiv (außer --no-tag), Forge-Release aktiv (außer --no-forge-release), Tag-Push aktiv wenn --push-branch oder Forge-Release aktiv ist (abschaltbar via --no-push-tag).")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für forge release: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge release: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("forge release", stderr)
+	fs.StringVar(&req.TagName, "tag", "", "")
+	fs.StringVar(&req.TagName, "t", "", "")
+	fs.StringVar(&req.Name, "name", "", "")
+	fs.StringVar(&req.Name, "n", "", "")
+	fs.StringVar(&req.Body, "body", "", "")
+	fs.StringVar(&req.TargetRef, "target", "", "")
+	fs.StringVar(&req.Repo, "repo", "", "")
+	fs.StringVar(&req.CommitMessage, "commit-message", "", "")
+	fs.StringVar(&req.TagMessage, "tag-message", "", "")
+	fs.BoolVar(&req.WriteChangelogFile, "write-changelog", false, "")
+	fs.BoolVar(&req.CommitChangelog, "commit-changelog", false, "")
+	fs.BoolVar(&req.PushBranch, "push-branch", false, "")
+	fs.BoolFunc("no-tag", "", func(s string) error {
+		v, err := strconv.ParseBool(s)
+		req.CreateTag = !v
+		return err
+	})
+	fs.BoolFunc("push-tag", "", func(s string) error {
+		v, err := strconv.ParseBool(s)
+		req.PushTag, pushTagExplicit = v, true
+		return err
+	})
+	fs.BoolFunc("no-push-tag", "", func(s string) error {
+		v, err := strconv.ParseBool(s)
+		req.PushTag, pushTagExplicit = !v, true
+		return err
+	})
+	fs.BoolFunc("no-forge-release", "", func(s string) error {
+		v, err := strconv.ParseBool(s)
+		req.PublishForgeRelease = !v
+		return err
+	})
+	fs.BoolVar(&req.Draft, "draft", false, "")
+	fs.BoolVar(&req.Prerelease, "prerelease", false, "")
+	fs.StringVar(&req.InstanceID, "instance", "", "")
+	fs.StringVar(&req.InstanceID, "i", "", "")
+	fs.BoolVar(&req.UseTokenHTTPS, "https-token", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops forge release [pfad] --tag <vX.Y.Z> [--name <title>] [--body <md>] [--target <ref>] [--repo <owner/repo>] [--write-changelog] [--commit-changelog] [--push-branch] [--no-tag] [--push-tag|--no-push-tag] [--no-forge-release] [--draft] [--prerelease] [--instance <id>] [--https-token] [--json]")
+		fmt.Fprintln(stdout, "Standardwerte: Tag erstellen aktiv (außer --no-tag), Forge-Release aktiv (außer --no-forge-release), Tag-Push aktiv wenn --push-branch oder Forge-Release aktiv ist (abschaltbar via --no-push-tag).")
 	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge release: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	req.TagName = strings.TrimSpace(req.TagName)
+	req.Name = strings.TrimSpace(req.Name)
+	req.TargetRef = strings.TrimSpace(req.TargetRef)
+	req.Repo = strings.TrimSpace(req.Repo)
+	req.CommitMessage = strings.TrimSpace(req.CommitMessage)
+	req.TagMessage = strings.TrimSpace(req.TagMessage)
+	req.InstanceID = strings.TrimSpace(req.InstanceID)
 
 	if req.TagName == "" {
 		fmt.Fprintln(stderr, "Fehler: --tag <vX.Y.Z> ist erforderlich (Verwendung: zenit-ops forge release [pfad] --tag <vX.Y.Z>).")
@@ -1205,16 +840,6 @@ func printForgeReleaseResult(stdout io.Writer, res gitforge.PublishReleaseResult
 	if strings.TrimSpace(res.Error) != "" {
 		fmt.Fprintf(stdout, "\n  Fehler:       %s\n", res.Error)
 	}
-}
-
-func parseForgeSyncBoolFlag(arg, prefix string, stderr io.Writer) (bool, bool) {
-	v, err := strconv.ParseBool(strings.TrimPrefix(arg, prefix))
-	if err != nil {
-		flagName := strings.TrimSuffix(prefix, "=")
-		fmt.Fprintf(stderr, "Fehler: ungültiger Wert für %s: %s\n", flagName, arg)
-		return false, false
-	}
-	return v, true
 }
 
 func forgeSyncShortSHA(sha string) string {

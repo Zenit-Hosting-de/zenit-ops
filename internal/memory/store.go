@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/wsfile"
 )
 
 // EntryType categorizes structured long-term knowledge items per workspace.
@@ -60,22 +61,6 @@ type workspaceFile struct {
 	Entries     []Entry `json:"entries"`
 }
 
-type fileStamp struct {
-	exists  bool
-	modTime time.Time
-	size    int64
-}
-
-func (a fileStamp) equal(b fileStamp) bool {
-	if a.exists != b.exists {
-		return false
-	}
-	if !a.exists {
-		return true
-	}
-	return a.size == b.size && a.modTime.Equal(b.modTime)
-}
-
 // Store persists structured per-workspace long-term memory in <dataDir>/memory/<workspaceId>.json.
 // Reads verify on-disk mtime/size and writes acquire a cross-process advisory lockfile +
 // reload-before-mutate so daemon and MCP subprocesses never overwrite each other.
@@ -83,7 +68,7 @@ type Store struct {
 	mu      sync.RWMutex
 	dir     string
 	entries map[string][]Entry
-	stamps  map[string]fileStamp
+	stamps  map[string]wsfile.Stamp
 }
 
 // ValidEntryType reports whether t is one of the supported EntryType values.
@@ -109,7 +94,7 @@ func NewStore(dataDir string) (*Store, error) {
 	s := &Store{
 		dir:     memDir,
 		entries: make(map[string][]Entry),
-		stamps:  make(map[string]fileStamp),
+		stamps:  make(map[string]wsfile.Stamp),
 	}
 	if err := s.loadAll(); err != nil {
 		return nil, err
@@ -121,16 +106,8 @@ func (s *Store) workspaceFilePath(wsID string) string {
 	return filepath.Join(s.dir, wsID+".json")
 }
 
-func (s *Store) statWorkspaceFile(wsID string) fileStamp {
-	info, err := os.Stat(s.workspaceFilePath(wsID))
-	if err != nil {
-		return fileStamp{exists: false}
-	}
-	return fileStamp{
-		exists:  true,
-		modTime: info.ModTime(),
-		size:    info.Size(),
-	}
+func (s *Store) statWorkspaceFile(wsID string) wsfile.Stamp {
+	return wsfile.Stat(s.workspaceFilePath(wsID))
 }
 
 func (s *Store) reloadWorkspaceLocked(wsID string) error {
@@ -139,7 +116,7 @@ func (s *Store) reloadWorkspaceLocked(wsID string) error {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			s.entries[wsID] = []Entry{}
-			s.stamps[wsID] = fileStamp{exists: false}
+			s.stamps[wsID] = wsfile.Stamp{}
 			return nil
 		}
 		return fmt.Errorf("stat memory file %s: %w", filepath.Base(target), err)
@@ -148,7 +125,7 @@ func (s *Store) reloadWorkspaceLocked(wsID string) error {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			s.entries[wsID] = []Entry{}
-			s.stamps[wsID] = fileStamp{exists: false}
+			s.stamps[wsID] = wsfile.Stamp{}
 			return nil
 		}
 		return fmt.Errorf("read memory file %s: %w", filepath.Base(target), err)
@@ -158,11 +135,7 @@ func (s *Store) reloadWorkspaceLocked(wsID string) error {
 		return fmt.Errorf("parse memory file %s: %w", filepath.Base(target), err)
 	}
 	s.entries[wsID] = entries
-	s.stamps[wsID] = fileStamp{
-		exists:  true,
-		modTime: info.ModTime(),
-		size:    info.Size(),
-	}
+	s.stamps[wsID] = wsfile.StampContent(info, raw)
 	return nil
 }
 
@@ -172,14 +145,14 @@ func (s *Store) refreshWorkspaceIfChanged(wsID string) {
 	s.mu.RLock()
 	prev, known := s.stamps[wsID]
 	s.mu.RUnlock()
-	if known && prev.equal(cur) {
+	if known && prev.Equal(cur) {
 		return
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur = s.statWorkspaceFile(wsID)
-	if prev, known = s.stamps[wsID]; known && prev.equal(cur) {
+	if prev, known = s.stamps[wsID]; known && prev.Equal(cur) {
 		return
 	}
 	_ = s.reloadWorkspaceLocked(wsID)
@@ -332,7 +305,7 @@ func (s *Store) Create(workspaceID string, e Entry) (Entry, error) {
 		created.ID = newEntryID()
 	}
 
-	unlock, err := acquireFileLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
+	unlock, err := wsfile.AcquireLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -383,7 +356,7 @@ func (s *Store) Update(workspaceID, entryID string, patch Entry) (Entry, error) 
 		}
 	}
 
-	unlock, err := acquireFileLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
+	unlock, err := wsfile.AcquireLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -449,7 +422,7 @@ func (s *Store) Delete(workspaceID, entryID string) error {
 		return ErrNotFound
 	}
 
-	unlock, err := acquireFileLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
+	unlock, err := wsfile.AcquireLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
 	if err != nil {
 		return err
 	}
@@ -493,7 +466,7 @@ func (s *Store) ImportEntries(workspaceID string, entries []Entry) int {
 		return 0
 	}
 
-	unlock, err := acquireFileLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
+	unlock, err := wsfile.AcquireLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
 	if err != nil {
 		return 0
 	}
@@ -676,7 +649,7 @@ func (s *Store) RenderRelevantPromptBlock(workspaceID, ticketQuery string, maxCh
 	const header = "## Langzeit-Speicher (Projekt-Wissen & ADRs)\n"
 	headerRunes := utf8.RuneCountInString(header)
 	if maxChars <= headerRunes {
-		return truncateRunes(header, maxChars)
+		return config.TruncateRunes(header, maxChars)
 	}
 
 	var sb strings.Builder
@@ -696,7 +669,7 @@ func (s *Store) RenderRelevantPromptBlock(workspaceID, ticketQuery string, maxCh
 			return true
 		}
 		if remaining >= minExcerpt && remaining > 4 {
-			truncated := strings.TrimRight(truncateRunes(line, remaining-4), " \t\r\n") + "...\n"
+			truncated := strings.TrimRight(config.TruncateRunes(line, remaining-4), " \t\r\n") + "...\n"
 			if tRunes := utf8.RuneCountInString(truncated); tRunes <= remaining {
 				sb.WriteString(truncated)
 				usedRunes += tRunes
@@ -760,11 +733,11 @@ func (s *Store) ExtractFromPipelineSummary(
 		if layerTag != "" {
 			title = fmt.Sprintf("[%s] %s", layerTag, titleCore)
 		}
-		title = truncateRunes(title, 96)
+		title = config.TruncateRunes(title, 96)
 
-		content := truncateRunes(body, maxExtractedContent)
+		content := config.TruncateRunes(body, maxExtractedContent)
 		if cleanTicket != "" {
-			content = fmt.Sprintf("Ticket: %s\n%s", truncateRunes(cleanTicket, 140), content)
+			content = fmt.Sprintf("Ticket: %s\n%s", config.TruncateRunes(cleanTicket, 140), content)
 		}
 
 		tags := []string{"auto-extracted", "pipeline"}
@@ -797,19 +770,19 @@ func (s *Store) ExtractFromPipelineSummary(
 
 		var title string
 		if q != "" {
-			title = "Entscheidung: " + truncateRunes(firstClause(q, 76), 76)
+			title = "Entscheidung: " + config.TruncateRunes(firstClause(q, 76), 76)
 		} else {
-			title = "Klärung: " + truncateRunes(firstClause(a, 76), 76)
+			title = "Klärung: " + config.TruncateRunes(firstClause(a, 76), 76)
 		}
 
 		var contentBuilder strings.Builder
 		if cleanTicket != "" {
-			fmt.Fprintf(&contentBuilder, "Ticket: %s\n", truncateRunes(cleanTicket, 140))
+			fmt.Fprintf(&contentBuilder, "Ticket: %s\n", config.TruncateRunes(cleanTicket, 140))
 		}
 		if q != "" {
-			fmt.Fprintf(&contentBuilder, "Frage: %s\n", truncateRunes(q, 320))
+			fmt.Fprintf(&contentBuilder, "Frage: %s\n", config.TruncateRunes(q, 320))
 		}
-		fmt.Fprintf(&contentBuilder, "Antwort: %s", truncateRunes(a, 420))
+		fmt.Fprintf(&contentBuilder, "Antwort: %s", config.TruncateRunes(a, 420))
 
 		candidates = append(candidates, Entry{
 			WorkspaceID: wsID,
@@ -826,7 +799,7 @@ func (s *Store) ExtractFromPipelineSummary(
 		return []Entry{}, nil
 	}
 
-	unlock, err := acquireFileLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
+	unlock, err := wsfile.AcquireLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
 	if err != nil {
 		return nil, err
 	}
@@ -968,79 +941,12 @@ func (s *Store) saveWorkspaceLocked(workspaceID string, entries []Entry) error {
 	data = append(data, '\n')
 
 	targetPath := s.workspaceFilePath(workspaceID)
-	tmp, err := os.CreateTemp(s.dir, ".ltm-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp memory store file: %w", err)
+	if err := config.WriteFileAtomic(targetPath, data, 0o600); err != nil {
+		return fmt.Errorf("write memory store file: %w", err)
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("chmod temp memory store file: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp memory store file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp memory store file: %w", err)
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		return fmt.Errorf("rename memory store file: %w", err)
-	}
-	cleanup = false
 
 	s.stamps[workspaceID] = s.statWorkspaceFile(workspaceID)
 	return nil
-}
-
-// acquireFileLock creates an atomic cross-process advisory lockfile using O_CREATE|O_EXCL,
-// retrying up to timeout and automatically recovering stale locks older than staleAfter.
-func acquireFileLock(lockPath string, timeout, staleAfter time.Duration) (func(), error) {
-	if timeout <= 0 {
-		timeout = fileLockTimeout
-	}
-	if staleAfter <= 0 {
-		staleAfter = fileLockStaleAge
-	}
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
-		return nil, fmt.Errorf("ensure lock dir: %w", err)
-	}
-
-	deadline := time.Now().Add(timeout)
-	backoff := 2 * time.Millisecond
-	for {
-		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			_, _ = fmt.Fprintf(f, "%d %d\n", os.Getpid(), time.Now().UTC().UnixNano())
-			_ = f.Close()
-			return func() {
-				_ = os.Remove(lockPath)
-			}, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return nil, fmt.Errorf("acquire lock %s: %w", filepath.Base(lockPath), err)
-		}
-
-		if info, statErr := os.Stat(lockPath); statErr == nil && time.Since(info.ModTime()) > staleAfter {
-			_ = os.Remove(lockPath)
-			continue
-		}
-
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("timeout acquiring lock %s after %s", filepath.Base(lockPath), timeout)
-		}
-		time.Sleep(backoff)
-		if backoff < 20*time.Millisecond {
-			backoff *= 2
-		}
-	}
 }
 
 // --- Scoring, sorting & formatting helpers ---
@@ -1078,9 +984,9 @@ var queryStopWords = map[string]struct{}{
 }
 
 type corpusStats struct {
-	docCount   int
-	avgDocLen  float64
-	docFreq    map[string]int
+	docCount  int
+	avgDocLen float64
+	docFreq   map[string]int
 }
 
 func buildCorpusStats(entries []Entry, tokens []string) corpusStats {
@@ -1515,7 +1421,7 @@ func firstClause(s string, maxLen int) string {
 			return strings.TrimSpace(s[:idx])
 		}
 	}
-	return strings.TrimRight(truncateRunes(s, maxLen), " ,;:-")
+	return strings.TrimRight(config.TruncateRunes(s, maxLen), " ,;:-")
 }
 
 func inferEntryType(text string) EntryType {
@@ -1543,23 +1449,6 @@ func containsAnyKeyword(lower string, keywords ...string) bool {
 		}
 	}
 	return false
-}
-
-func truncateRunes(s string, max int) string {
-	if max <= 0 {
-		return ""
-	}
-	if utf8.RuneCountInString(s) <= max {
-		return s
-	}
-	count := 0
-	for idx := range s {
-		if count == max {
-			return s[:idx]
-		}
-		count++
-	}
-	return s
 }
 
 func newEntryID() string {

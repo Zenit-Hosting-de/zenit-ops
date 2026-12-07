@@ -439,7 +439,8 @@ func (s *Server) handleWorkspaceForgeUnifiedReleasePlan(w http.ResponseWriter, r
 	instanceID := strings.TrimSpace(q.Get("instanceId"))
 	repoOverride := strings.TrimSpace(q.Get("repo"))
 	bump := strings.TrimSpace(q.Get("bump"))
-	fetchTags := parseForgeBoolQuery(q.Get("fetchTags"))
+	// Fetching tags from the remote needs POST (CSRF-checked); GET ?fetchTags=true plans from local tags.
+	fetchTags := r.Method == http.MethodPost && parseForgeBoolQuery(q.Get("fetchTags"))
 	useTokenHTTPS := parseForgeBoolQuery(q.Get("useTokenHttps"))
 
 	syncStatus, syncErr := s.deps.Forge.SyncStatus(r.Context(), target.repoPath, instanceID)
@@ -584,7 +585,7 @@ func (s *Server) buildReleasePreflight(ctx context.Context, target *workspaceRep
 			ID:      "working_tree",
 			Label:   "Git Working Tree",
 			Status:  "fail",
-			Message: "Kein gueltiges Git-Repository unter dem Zielpfad gefunden",
+			Message: "Kein gültiges Git-Repository unter dem Zielpfad gefunden",
 		})
 	} else if st.Clean {
 		checks = append(checks, releases.PreflightCheck{
@@ -609,7 +610,7 @@ func (s *Server) buildReleasePreflight(ctx context.Context, target *workspaceRep
 			ID:      "working_tree",
 			Label:   "Git Working Tree",
 			Status:  "warn",
-			Message: fmt.Sprintf("%d uncommittete Aenderung(en) im Arbeitsverzeichnis", len(st.ChangedFiles)),
+			Message: fmt.Sprintf("%d uncommittete Änderung(en) im Arbeitsverzeichnis", len(st.ChangedFiles)),
 			Details: details,
 		})
 	}
@@ -662,7 +663,7 @@ func (s *Server) buildReleasePreflight(ctx context.Context, target *workspaceRep
 			ID:      "checklist",
 			Label:   "Release-Checkliste",
 			Status:  "warn",
-			Message: "Release-Checklisten-Service nicht verfuegbar",
+			Message: "Release-Checklisten-Service nicht verfügbar",
 		})
 	}
 
@@ -677,7 +678,7 @@ func (s *Server) buildReleasePreflight(ctx context.Context, target *workspaceRep
 			ID:      "security_scan",
 			Label:   "Security & Diff Scan",
 			Status:  "warn",
-			Message: "Sicherheits-Scan konnte nicht ausgefuehrt werden",
+			Message: "Sicherheits-Scan konnte nicht ausgeführt werden",
 			Details: scanErr.Error(),
 		})
 	} else if scanRep.CriticalCount > 0 {
@@ -717,7 +718,7 @@ func (s *Server) buildReleasePreflight(ctx context.Context, target *workspaceRep
 			ID:      "ci_status",
 			Label:   "CI Pipeline Status",
 			Status:  "warn",
-			Message: "Kein Forge-Remote fuer CI-Status aufgeloest",
+			Message: "Kein Forge-Remote für CI-Status aufgelöst",
 			Details: detail,
 		})
 	} else {
@@ -746,7 +747,7 @@ func (s *Server) buildReleasePreflight(ctx context.Context, target *workspaceRep
 					ID:      "ci_status",
 					Label:   "CI Pipeline Status",
 					Status:  "warn",
-					Message: fmt.Sprintf("Keine CI-Pipeline fuer Branch %s gefunden", fallbackDash(normTarget)),
+					Message: fmt.Sprintf("Keine CI-Pipeline für Branch %s gefunden", fallbackDash(normTarget)),
 				})
 			} else {
 				stLower := strings.ToLower(strings.TrimSpace(matchedPipeline.Status))
@@ -808,7 +809,7 @@ func (s *Server) buildReleasePreflight(ctx context.Context, target *workspaceRep
 	if chErr != nil {
 		checks = append(checks, releases.PreflightCheck{
 			ID:      "changelog_commits",
-			Label:   "Unveroeffentlichte Commits",
+			Label:   "Unveröffentlichte Commits",
 			Status:  "warn",
 			Message: "Commits seit letztem Tag konnten nicht ermittelt werden",
 			Details: chErr.Error(),
@@ -820,14 +821,14 @@ func (s *Server) buildReleasePreflight(ctx context.Context, target *workspaceRep
 		}
 		checks = append(checks, releases.PreflightCheck{
 			ID:      "changelog_commits",
-			Label:   "Unveroeffentlichte Commits",
+			Label:   "Unveröffentlichte Commits",
 			Status:  "pass",
-			Message: fmt.Sprintf("%d unveroeffentlichte Commit(s) seit %s", len(changelog.Commits), sinceLabel),
+			Message: fmt.Sprintf("%d unveröffentlichte Commit(s) seit %s", len(changelog.Commits), sinceLabel),
 		})
 	} else {
 		checks = append(checks, releases.PreflightCheck{
 			ID:      "changelog_commits",
-			Label:   "Unveroeffentlichte Commits",
+			Label:   "Unveröffentlichte Commits",
 			Status:  "warn",
 			Message: "Keine neuen Commits seit dem letzten Tag gefunden",
 		})

@@ -236,8 +236,12 @@ func TestGraphV3EndpointsEndToEnd(t *testing.T) {
 		t.Fatalf("expected reloaded GET /arch-guard to use project_file with violations, got %+v", guardReload)
 	}
 
-	// 4. GET /api/workspaces/{id}/graph/history
-	rawHist := env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/history?limit=15", nil, http.StatusOK)
+	// 4. GET /api/workspaces/{id}/graph/history only reads; POST records a checkpoint.
+	histFilePath := filepath.Join(fix.repoDir, ".zenit-graph", "history.jsonl")
+	if empty := decodeJSON[codegraph.GraphHistoryReport](t, env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/history", nil, http.StatusOK)); len(empty.Points) != 0 {
+		t.Fatalf("GET history must not record a checkpoint, got %+v", empty)
+	}
+	rawHist := env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/graph/history?limit=15", nil, http.StatusOK)
 	hist := decodeJSON[codegraph.GraphHistoryReport](t, rawHist)
 	if len(hist.Points) < 1 {
 		t.Fatalf("expected at least 1 history checkpoint, got %+v", hist)
@@ -248,7 +252,6 @@ func TestGraphV3EndpointsEndToEnd(t *testing.T) {
 	if hist.Latest.NodeCount == 0 || hist.Latest.FileCount == 0 {
 		t.Fatalf("expected populated latest checkpoint counts, got %+v", hist.Latest)
 	}
-	histFilePath := filepath.Join(fix.repoDir, ".zenit-graph", "history.jsonl")
 	if _, err := os.Stat(histFilePath); err != nil {
 		t.Fatalf("expected %s to exist on disk: %v", histFilePath, err)
 	}

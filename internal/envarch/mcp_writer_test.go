@@ -538,8 +538,8 @@ model = "o4-mini"
 	if err := os.WriteFile(codexPath, []byte(brokenTOML), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := PlanMCPConfigs(wsDir, homeDir, []string{"codex"}, updatedMCPs); err == nil {
-		t.Errorf("expected error for malformed Codex TOML marker block, got nil")
+	if pf, err := PlanMCPConfigs(wsDir, homeDir, []string{"codex"}, updatedMCPs); err != nil || len(pf) != 1 || pf[0].Action != "skip" || pf[0].Error == "" {
+		t.Errorf("expected codex to be skipped with an error for a malformed marker block, got %+v %v", pf, err)
 	}
 }
 
@@ -733,8 +733,8 @@ func TestMCPWriterClaudeProtectionAndValidation(t *testing.T) {
 	if err := os.WriteFile(corruptPath, []byte(corruptContent), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := WriteMCPConfigs(wsDir, homeDir, []string{"cursor"}, testSampleMCPs(), false); err == nil {
-		t.Errorf("expected error when merging corrupt JSON file, got nil")
+	if pf, written, err := WriteMCPConfigs(wsDir, homeDir, []string{"cursor"}, testSampleMCPs(), false); err != nil || len(written) != 0 || len(pf) != 1 || pf[0].Error == "" {
+		t.Errorf("expected cursor to be skipped with an error for corrupt JSON, got %+v %v %v", pf, written, err)
 	}
 	stillCorrupt, err := os.ReadFile(corruptPath)
 	if err != nil {
@@ -742,5 +742,110 @@ func TestMCPWriterClaudeProtectionAndValidation(t *testing.T) {
 	}
 	if string(stillCorrupt) != corruptContent {
 		t.Errorf("corrupt existing JSON file should not have been overwritten")
+	}
+}
+
+func TestWriteMCPConfigsKeepsUserScopeDotfileSymlink(t *testing.T) {
+	wsDir, homeDir, dotfiles := t.TempDir(), t.TempDir(), t.TempDir()
+	real := filepath.Join(dotfiles, "gemini-settings.json")
+	if err := os.WriteFile(real, []byte(`{"theme":"dark"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(homeDir, ".gemini", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	if _, _, err := WriteMCPConfigs(wsDir, homeDir, []string{"gemini_cli"}, testSampleMCPs(), false); err != nil {
+		t.Fatalf("WriteMCPConfigs: %v", err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("dotfile symlink was replaced by a regular file: %v", err)
+	}
+	if raw, _ := os.ReadFile(real); !strings.Contains(string(raw), "mcpServers") || !strings.Contains(string(raw), "dark") {
+		t.Fatalf("symlink target not updated: %s", raw)
+	}
+}
+
+func TestMCPWriterCodexTOMLRootLevelMCPServers(t *testing.T) {
+	mcps := []MCPServerSpec{
+		{ID: "github", Transport: "stdio", Command: "npx", Args: []string{"-y", "@modelcontextprotocol/server-github"}},
+		{ID: "context7", Transport: "stdio", Command: "npx", Args: []string{"-y", "@upstash/context7-mcp"}},
+	}
+
+	dotted := "model = \"o3\"\nmcp_servers.github.command = \"/usr/local/bin/gh-mcp\"\n\n[profiles.fast]\nmodel = \"o4-mini\"\n"
+	got, err := mcpMergeCodexTOML(dotted, mcps)
+	if err != nil {
+		t.Fatalf("merge with root dotted mcp_servers keys: %v", err)
+	}
+	if strings.Contains(got, "[mcp_servers.github]") {
+		t.Errorf("redefined github server already set via root dotted keys (invalid TOML):\n%s", got)
+	}
+	if !strings.Contains(got, "[mcp_servers.context7]") {
+		t.Errorf("non-conflicting server missing:\n%s", got)
+	}
+
+	inline := "mcp_servers = { github = { command = \"/usr/local/bin/gh-mcp\" } }\n"
+	if got, err := mcpMergeCodexTOML(inline, mcps); err == nil {
+		t.Errorf("appending [mcp_servers.*] tables to an inline mcp_servers table yields invalid TOML, want error:\n%s", got)
+	}
+}
+
+func TestMCPWriterJSONRejectsTrailingContent(t *testing.T) {
+	for _, existing := range []string{
+		"{\"theme\":\"dark\"}\n// keep: previous mcpServers block\n",
+		"{\"theme\":\"dark\"}\n{\"mcpServers\":{\"mine\":{\"command\":\"x\"}}}\n",
+	} {
+		if got, err := mcpMergeJSONConfig([]byte(existing), "gemini_cli", testSampleMCPs()); err == nil {
+			t.Errorf("content after the top-level JSON value was silently dropped:\n%s", got)
+		}
+	}
+	if _, err := mcpMergeJSONConfig([]byte("{\"theme\":\"dark\"}\n\n"), "gemini_cli", testSampleMCPs()); err != nil {
+		t.Errorf("trailing whitespace must still merge: %v", err)
+	}
+}
+
+// An unmergeable client config is reported on that client only; the other clients are still written.
+func TestWriteMCPConfigsSkipsUnmergeableClient(t *testing.T) {
+	wsDir, homeDir := t.TempDir(), t.TempDir()
+	codexPath := filepath.Join(homeDir, ".codex", "config.toml")
+	geminiPath := filepath.Join(homeDir, ".gemini", "settings.json")
+	inline := "mcp_servers = { github = { command = \"x\" } }\n"
+	trailing := "{\"theme\":\"dark\"}\n// mine\n"
+	for p, c := range map[string]string{codexPath: inline, geminiPath: trailing} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(c), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	planned, written, err := WriteMCPConfigs(wsDir, homeDir, []string{"codex", "gemini_cli", "cursor"}, testSampleMCPs(), false)
+	if err != nil {
+		t.Fatalf("WriteMCPConfigs: %v", err)
+	}
+	if len(written) != 1 || written[0] != "cursor" {
+		t.Fatalf("written = %v, want [cursor]", written)
+	}
+	for _, pf := range planned {
+		switch pf.Path {
+		case codexPath:
+			if pf.Action != "skip" || !strings.Contains(pf.Error, "[mcp_servers.<name>]") || !strings.Contains(pf.Error, codexPath) {
+				t.Errorf("codex: %+v", pf)
+			}
+		case geminiPath:
+			if pf.Action != "skip" || !strings.Contains(pf.Error, "Kommentare entfernen") {
+				t.Errorf("gemini: %+v", pf)
+			}
+		}
+	}
+	if got, _ := os.ReadFile(codexPath); string(got) != inline {
+		t.Errorf("codex config modified:\n%s", got)
+	}
+	if got, _ := os.ReadFile(geminiPath); string(got) != trailing {
+		t.Errorf("gemini config modified:\n%s", got)
 	}
 }

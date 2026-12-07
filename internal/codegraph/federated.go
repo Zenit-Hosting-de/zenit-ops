@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -484,7 +486,7 @@ func resolveFederatedLayers(ws config.Workspace) ([]federatedLayerSpec, string, 
 
 	hasConcreteLayer := false
 	for _, l := range ws.Layers {
-		if !isOrchestratorLayerRole(l.Role) {
+		if !config.IsOrchestratorRole(l.Role) {
 			hasConcreteLayer = true
 			break
 		}
@@ -493,7 +495,7 @@ func resolveFederatedLayers(ws config.Workspace) ([]federatedLayerSpec, string, 
 	seenIDs := make(map[string]int, len(ws.Layers))
 	specs := make([]federatedLayerSpec, 0, len(ws.Layers))
 	for i, l := range ws.Layers {
-		if hasConcreteLayer && isOrchestratorLayerRole(l.Role) {
+		if hasConcreteLayer && config.IsOrchestratorRole(l.Role) {
 			continue
 		}
 		resolved := resolveRepoPathWithRole(wsBase, l.Path, l.Role)
@@ -533,15 +535,6 @@ func resolveFederatedLayers(ws config.Workspace) ([]federatedLayerSpec, string, 
 		wsBase = specs[0].Path
 	}
 	return specs, wsBase, nil
-}
-
-func isOrchestratorLayerRole(role string) bool {
-	switch strings.ToLower(strings.TrimSpace(role)) {
-	case "orchestrator", "master", "controller", "hub":
-		return true
-	default:
-		return false
-	}
 }
 
 func computeCrossLayerLinks(
@@ -673,6 +666,7 @@ func computeCrossLayerLinks(
 	}
 
 	// Helper to link a client/caller node in srcLayer against matching backend routes in other layers.
+	var sortedRouteNorms []string
 	matchEndpointAgainstRoutes := func(srcLayerID, srcNSNode, rawEndpoint, preferredRel string) {
 		norm := normalizeRouteTemplate(rawEndpoint)
 		if norm == "" || norm == "/" || norm == "/api" {
@@ -703,24 +697,25 @@ func computeCrossLayerLinks(
 		if strings.Count(norm, "/") < 2 {
 			return
 		}
-		for rNorm, targets := range routesByNorm {
-			if rNorm == "/" || rNorm == "/api" || strings.Count(rNorm, "/") < 2 {
+		if sortedRouteNorms == nil {
+			sortedRouteNorms = slices.Sorted(maps.Keys(routesByNorm))
+		}
+		for _, rNorm := range routePrefixMatches(norm, routesByNorm, sortedRouteNorms) {
+			if strings.Count(rNorm, "/") < 2 {
 				continue
 			}
-			if strings.HasPrefix(norm, rNorm+"/") || strings.HasPrefix(rNorm, norm+"/") {
-				for _, t := range targets {
-					if t.layerID == srcLayerID {
-						continue
-					}
-					addLink(CrossLayerLink{
-						FromLayer: srcLayerID,
-						FromNode:  srcNSNode,
-						ToLayer:   t.layerID,
-						ToNode:    t.nsNodeID,
-						Relation:  "REFERENCES",
-						Route:     t.routePath,
-					})
+			for _, t := range routesByNorm[rNorm] {
+				if t.layerID == srcLayerID {
+					continue
 				}
+				addLink(CrossLayerLink{
+					FromLayer: srcLayerID,
+					FromNode:  srcNSNode,
+					ToLayer:   t.layerID,
+					ToNode:    t.nsNodeID,
+					Relation:  "REFERENCES",
+					Route:     t.routePath,
+				})
 			}
 		}
 	}
@@ -1083,13 +1078,8 @@ func extractCrossLayerImports(lang string, raw []byte) []string {
 	return out
 }
 
-func readNPMPackageName(rootPath string) string {
-	name, _ := readNPMPackageMeta(rootPath)
-	return name
-}
-
 func readNPMPackageMeta(rootPath string) (name, mainEntry string) {
-	raw, err := os.ReadFile(filepath.Join(rootPath, "package.json"))
+	raw, err := readRegularFile(filepath.Join(rootPath, "package.json"), maxFileBytes)
 	if err != nil {
 		return "", ""
 	}
@@ -1210,34 +1200,6 @@ func cloneGraphSummary(src *CodeGraphSummary) CodeGraphSummary {
 		copy(cp.Edges, src.Edges)
 	}
 	return cp
-}
-
-func buildUnifiedGodNodes(nodes []GraphNode) []GraphNode {
-	godNodes := make([]GraphNode, 0, min(maxGodNodes, len(nodes)))
-	for _, n := range nodes {
-		if len(godNodes) >= maxGodNodes {
-			break
-		}
-		if n.Degree > 0 {
-			godNodes = append(godNodes, n)
-		}
-	}
-	if len(godNodes) == 0 && len(nodes) > 0 {
-		fallback := append([]GraphNode(nil), nodes...)
-		sort.Slice(fallback, func(i, j int) bool {
-			if len(fallback[i].Symbols) != len(fallback[j].Symbols) {
-				return len(fallback[i].Symbols) > len(fallback[j].Symbols)
-			}
-			return fallback[i].ID < fallback[j].ID
-		})
-		for _, n := range fallback {
-			if len(godNodes) >= maxGodNodes {
-				break
-			}
-			godNodes = append(godNodes, n)
-		}
-	}
-	return godNodes
 }
 
 func buildUnifiedSubsystems(nodes []GraphNode, edges []GraphEdge, nodeMap map[string]GraphNode) []GraphSubsystem {

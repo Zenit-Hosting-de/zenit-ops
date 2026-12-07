@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -72,7 +71,7 @@ func (s *Service) BuildReleaseChangelog(ctx context.Context, repoPath string, re
 		ctx = context.Background()
 	}
 
-	dir, err := relPipeValidateRepoDir(repoPath)
+	dir, err := syncValidateRepoDir(repoPath)
 	if err != nil {
 		return ChangelogResult{}, err
 	}
@@ -100,7 +99,7 @@ func (s *Service) BuildReleaseChangelog(ctx context.Context, repoPath string, re
 		}
 	} else {
 		if descOut, dErr := relPipeRunGit(ctx, dir, serviceGitDetectTimeout, "", "describe", "--tags", "--abbrev=0"); dErr == nil {
-			if cand := strings.TrimSpace(descOut); cand != "" {
+			if cand := strings.TrimSpace(descOut); cand != "" && !strings.HasPrefix(cand, "-") {
 				fromTag = cand
 			}
 		}
@@ -182,7 +181,7 @@ func (s *Service) CreateAndPushTag(ctx context.Context, repoPath string, req Cre
 		TargetRef: targetRef,
 	}
 
-	dir, err := relPipeValidateRepoDir(repoPath)
+	dir, err := syncValidateRepoDir(repoPath)
 	if err != nil {
 		res.Error = err.Error()
 		return res, err
@@ -292,7 +291,7 @@ func (s *Service) PublishRelease(ctx context.Context, repoPath string, req Publi
 		Steps:       make([]ReleaseStepStatus, 0, 6),
 	}
 
-	dir, err := relPipeValidateRepoDir(repoPath)
+	dir, err := syncValidateRepoDir(repoPath)
 	if err != nil {
 		res.Error = err.Error()
 		return res, err
@@ -583,18 +582,6 @@ func (s *Service) PublishRelease(ctx context.Context, repoPath string, req Publi
 }
 
 // --- Unexported release pipeline helpers (all prefixed with relPipe) ---
-
-func relPipeValidateRepoDir(repoPath string) (string, error) {
-	dir := strings.TrimSpace(repoPath)
-	if dir == "" {
-		return "", errors.New("Repository-Pfad fehlt")
-	}
-	st, err := os.Stat(dir)
-	if err != nil || !st.IsDir() {
-		return "", fmt.Errorf("Verzeichnis existiert nicht: %s", dir)
-	}
-	return dir, nil
-}
 
 func relPipeValidateTagName(tagName string) error {
 	if tagName == "" {

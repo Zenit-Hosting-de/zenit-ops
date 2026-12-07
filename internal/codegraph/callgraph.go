@@ -13,22 +13,9 @@ const (
 	maxTestsEdgesPerFile    = 10
 )
 
-// resolveCallAndTestEdges resolves deep semantic CALLS, INJECTS, USES_TYPE, and TESTS edges
+// resolveCallAndTestEdgesWithContext resolves deep semantic CALLS, INJECTS, USES_TYPE, and TESTS edges
 // across Go, TypeScript/JavaScript/Angular, Python, and Rust files.
 // Guards against self-edges and caps per-file edge fanout to keep graphs crisp and high-signal.
-func resolveCallAndTestEdges(
-	files []*parsedFile,
-	goModule string,
-	nodeMap map[string]GraphNode,
-	addEdge func(from, to, relation, confidence string),
-) {
-	var mods []goModuleInfo
-	if goModule != "" {
-		mods = []goModuleInfo{{ModPath: goModule, Dir: "."}}
-	}
-	resolveCallAndTestEdgesWithContext(files, mods, nil, nodeMap, addEdge)
-}
-
 func resolveCallAndTestEdgesWithContext(
 	files []*parsedFile,
 	goModules []goModuleInfo,
@@ -46,9 +33,9 @@ func resolveCallAndTestEdgesWithContext(
 	// Go symbol indexes
 	goPkgNameByDir := make(map[string]string)
 	goNonTestDirFiles := make(map[string][]*parsedFile)
-	goSymOwner := make(map[string]string)                      // pkgDir::ExportedSym -> relPath
-	goLocalSymOwner := make(map[string]string)                 // pkgDir::Sym -> relPath
-	goTypeOwner := make(map[string]string)                     // pkgDir::ExportedType -> relPath
+	goSymOwner := make(map[string]string)                              // pkgDir::ExportedSym -> relPath
+	goLocalSymOwner := make(map[string]string)                         // pkgDir::Sym -> relPath
+	goTypeOwner := make(map[string]string)                             // pkgDir::ExportedType -> relPath
 	goPkgStructFields := make(map[string]map[string]map[string]string) // pkgDir -> structName -> fieldName -> fieldType
 	goUniqueTypeOwner := make(map[string]string)
 	goUniqueFuncOwner := make(map[string]string)
@@ -614,19 +601,6 @@ func lookupUniqueOwner(m map[string]string, key string) string {
 	return owner
 }
 
-func resolveGoImportDir(imp, goModule string) string {
-	if goModule == "" || imp == "" {
-		return ""
-	}
-	if imp == goModule {
-		return "."
-	}
-	if strings.HasPrefix(imp, goModule+"/") {
-		return strings.TrimPrefix(imp, goModule+"/")
-	}
-	return ""
-}
-
 func resolveGoImportDirMulti(imp string, goModules []goModuleInfo) string {
 	if imp == "" || len(goModules) == 0 {
 		return ""
@@ -652,14 +626,6 @@ func resolveGoImportDirMulti(imp string, goModules []goModuleInfo) string {
 	return ""
 }
 
-func buildGoImportAliasMap(pf *parsedFile, goModule string, goPkgNameByDir map[string]string) map[string]string {
-	var mods []goModuleInfo
-	if goModule != "" {
-		mods = []goModuleInfo{{ModPath: goModule, Dir: "."}}
-	}
-	return buildGoImportAliasMapMulti(pf, mods, goPkgNameByDir)
-}
-
 func buildGoImportAliasMapMulti(pf *parsedFile, goModules []goModuleInfo, goPkgNameByDir map[string]string) map[string]string {
 	aliases := make(map[string]string, len(pf.Imports))
 	for _, imp := range pf.Imports {
@@ -679,10 +645,6 @@ func buildGoImportAliasMapMulti(pf *parsedFile, goModules []goModuleInfo, goPkgN
 		}
 	}
 	return aliases
-}
-
-func resolveAllTSImports(pf *parsedFile, fileSet map[string]*parsedFile) []string {
-	return resolveAllTSImportsWithConfigs(pf, fileSet, nil)
 }
 
 func resolveAllTSImportsWithConfigs(pf *parsedFile, fileSet map[string]*parsedFile, tsConfigs []tsConfigInfo) []string {

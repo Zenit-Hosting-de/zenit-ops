@@ -144,6 +144,11 @@ func (s *Server) handleGraphHistory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Only POST (CSRF-checked) records a new checkpoint; GET just reads the history file.
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusOK, codegraph.LoadHistory(repoPath, limit))
+		return
+	}
 	report, err := s.graphEngine().RecordAndLoadHistory(repoPath, limit)
 	if err != nil {
 		writeGraphLoadErr(w, err)

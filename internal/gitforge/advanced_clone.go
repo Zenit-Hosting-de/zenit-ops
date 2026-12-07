@@ -270,7 +270,7 @@ func (s *Service) advCloneDeleteRemoteRef(ctx context.Context, operation, repoPa
 			}
 		}
 
-		args = []string{"push", remoteArg, "--delete", refSpec}
+		args = []string{"push", "--delete", "--", remoteArg, refSpec}
 		return args, authCfg, authUsed, nil
 	}
 

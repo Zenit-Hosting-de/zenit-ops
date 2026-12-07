@@ -7,8 +7,8 @@ type ServiceSpec struct {
 	ID             string            `json:"id"`
 	WorkspaceID    string            `json:"workspaceId"`
 	Name           string            `json:"name"`
-	Category       string            `json:"category"` // "frontend", "backend", "database", "worker", "custom"
-	Command        string            `json:"command"`  // e.g. "npm run dev" or "go run ./cmd/zenit-ops"
+	Category       string            `json:"category"`   // "frontend", "backend", "database", "worker", "custom"
+	Command        string            `json:"command"`    // e.g. "npm run dev" or "go run ./cmd/zenit-ops"
 	WorkingDir     string            `json:"workingDir"` // absolute path
 	LayerID        string            `json:"layerId,omitempty"`
 	Port           int               `json:"port,omitempty"`
@@ -66,6 +66,7 @@ type WorkspaceServicesSnapshot struct {
 	RunningCount int              `json:"runningCount"`
 	HealthyCount int              `json:"healthyCount"`
 	ErrorCount   int              `json:"errorCount"`
+	Warnings     []string         `json:"warnings,omitempty"` // discovery notes, e.g. a manifest over the read limit
 }
 
 // CreateServiceRequest adds or updates a custom service in a workspace.

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -258,6 +259,24 @@ func (s *Server) inferLiveDevStackBaseURL(ws config.Workspace) string {
 	return bestURL
 }
 
+// readSmallRegularFile reads path only when it resolves to a regular file of at most 1 MiB,
+// so a repository symlink to a device such as /dev/zero cannot exhaust memory.
+func readSmallRegularFile(path string) ([]byte, error) {
+	// Stat before Open: opening a FIFO would block.
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file of at most 1 MiB")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return nil, errors.New("not a regular file of at most 1 MiB")
+	}
+	return io.ReadAll(io.LimitReader(f, 1<<20))
+}
+
 func loadAPIStudioDotEnvPreviewVars(wsPath string) map[string]string {
 	out := make(map[string]string)
 	wsPath = strings.TrimSpace(wsPath)
@@ -265,7 +284,7 @@ func loadAPIStudioDotEnvPreviewVars(wsPath string) map[string]string {
 		return out
 	}
 	for _, fname := range []string{".env", ".env.local"} {
-		raw, err := os.ReadFile(filepath.Join(wsPath, fname))
+		raw, err := readSmallRegularFile(filepath.Join(wsPath, fname))
 		if err != nil || len(raw) == 0 {
 			continue
 		}

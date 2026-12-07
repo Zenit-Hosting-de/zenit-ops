@@ -19,10 +19,12 @@ import (
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/procgroup"
 )
 
 const (
 	maxLogLines               = 500
+	maxLogLineBytes           = 16 * 1024
 	defaultHealthProbe        = 600 * time.Millisecond
 	defaultPortProbe          = 200 * time.Millisecond
 	stopGraceTimeout          = 2 * time.Second
@@ -91,7 +93,7 @@ func NewManager(dataDir string, eventBus *bus.Bus) *Manager {
 // Snapshot merges auto-discovered and custom services for ws, evaluates live runtime status,
 // TCP port availability/conflicts, and HTTP health probes (600ms timeout) without holding locks.
 func (m *Manager) Snapshot(ws config.Workspace) WorkspaceServicesSnapshot {
-	specs := m.mergedSpecs(ws)
+	specs, warnings := m.mergedSpecs(ws)
 	runtimes := make([]ServiceRuntime, len(specs))
 
 	m.mu.RLock()
@@ -169,6 +171,7 @@ func (m *Manager) Snapshot(ws config.Workspace) WorkspaceServicesSnapshot {
 		RunningCount: runningCount,
 		HealthyCount: healthyCount,
 		ErrorCount:   errorCount,
+		Warnings:     warnings,
 	}
 }
 
@@ -240,7 +243,7 @@ func (m *Manager) SaveCustomService(ws config.Workspace, req CreateServiceReques
 		Env:            cloneEnvMap(req.Env),
 		RestartPolicy:  restartPolicy,
 		MaxRestarts:    req.MaxRestarts,
-		DependsOn:      cleanStringSlice(req.DependsOn),
+		DependsOn:      config.CleanStringSlice(req.DependsOn),
 		Disabled:       req.Disabled,
 		AutoDiscovered: false,
 		Evidence:       "custom",
@@ -397,7 +400,7 @@ func (m *Manager) launchProcessLocked(
 		cmd.Dir = workDir
 	}
 	cmd.Env = buildCommandEnv(workDir, ws.Path, spec.Env)
-	configureProcGroup(cmd)
+	procgroup.Configure(cmd)
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -699,7 +702,8 @@ func (m *Manager) scheduleRestart(
 
 func (m *Manager) streamPipe(wsID string, spec ServiceSpec, svc *managedService, cmd *exec.Cmd, stream string, r io.Reader) {
 	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	scanner.Buffer(make([]byte, 0, 4096), maxLogLineBytes)
+	scanner.Split(scanLogLines)
 	for scanner.Scan() {
 		text := scanner.Text()
 		level := classifyLogLevel(text)
@@ -724,6 +728,55 @@ func (m *Manager) streamPipe(wsID string, spec ServiceSpec, svc *managedService,
 			})
 		}
 	}
+}
+
+// scanLogLines is bufio.ScanLines, but emits over-long lines in maxLogLineBytes chunks:
+// bufio.ErrTooLong would end the read loop and leave the service blocked on a full pipe.
+func scanLogLines(data []byte, atEOF bool) (int, []byte, error) {
+	advance, token, err := bufio.ScanLines(data, atEOF)
+	if advance == 0 && token == nil && err == nil && len(data) >= maxLogLineBytes {
+		// Cut before a rune that would straddle the chunk edge, so both chunks stay valid UTF-8.
+		n := maxLogLineBytes
+		for i := n - 1; i >= n-utf8.UTFMax; i-- {
+			if utf8.RuneStart(data[i]) {
+				if !utf8.FullRune(data[i:n]) {
+					n = i
+				}
+				break
+			}
+		}
+		// Nor inside an ANSI escape sequence, which would garble colours in the log view.
+		for i := n - 1; i > 0 && i >= n-ansiSplitLookBack; i-- {
+			if data[i] == 0x1b {
+				if !ansiSequenceComplete(data[i:n]) {
+					n = i
+				}
+				break
+			}
+		}
+		return n, data[:n], nil
+	}
+	return advance, token, err
+}
+
+// ansiSplitLookBack bounds the search for an unfinished escape sequence before a chunk edge.
+const ansiSplitLookBack = 64
+
+// ansiSequenceComplete reports whether seq (starting at ESC) ends within seq: CSI sequences
+// (ESC [ params… final byte 0x40–0x7E) need their final byte, other escapes one byte after ESC.
+func ansiSequenceComplete(seq []byte) bool {
+	if len(seq) < 2 {
+		return false
+	}
+	if seq[1] != '[' {
+		return true
+	}
+	for _, c := range seq[2:] {
+		if c >= 0x40 && c <= 0x7e {
+			return true
+		}
+	}
+	return false
 }
 
 // Stop gracefully terminates the process group of a running service and marks it stopped.
@@ -762,13 +815,13 @@ func (m *Manager) Stop(wsID, serviceID string) (ServiceRuntime, error) {
 	done := svc.done
 	m.mu.Unlock()
 
-	_ = terminateProcGroup(cmd)
+	_ = procgroup.Terminate(cmd)
 
 	if done != nil {
 		select {
 		case <-done:
 		case <-time.After(stopGraceTimeout):
-			_ = killProcGroup(cmd)
+			_ = procgroup.Kill(cmd)
 			select {
 			case <-done:
 			case <-time.After(stopKillWaitTimeout):
@@ -778,18 +831,22 @@ func (m *Manager) Stop(wsID, serviceID string) (ServiceRuntime, error) {
 
 	now := time.Now().UTC()
 	m.mu.Lock()
-	if svc.restartCancel != nil {
-		svc.restartCancel()
-		svc.restartCancel = nil
-	}
 	if svc.cmd == cmd {
 		svc.cmd = nil
 		svc.pid = 0
 		svc.stoppedAt = &now
 	}
-	svc.gen++
-	svc.status = "stopped"
-	svc.stopping = false
+	// A concurrent Start may already run a new process; marking it stopped here would let
+	// the next Start replace it untracked, so nothing could ever stop it again.
+	if svc.cmd == nil {
+		if svc.restartCancel != nil {
+			svc.restartCancel()
+			svc.restartCancel = nil
+		}
+		svc.gen++
+		svc.status = "stopped"
+		svc.stopping = false
+	}
 	rt := buildRuntimeLocked(svc.spec, svc)
 	m.mu.Unlock()
 
@@ -805,7 +862,7 @@ func (m *Manager) Restart(ws config.Workspace, serviceID string) (ServiceRuntime
 // StartAll starts all enabled discovered and custom services in ws in topological dependency order
 // and returns the updated snapshot.
 func (m *Manager) StartAll(ws config.Workspace) WorkspaceServicesSnapshot {
-	specs := m.mergedSpecs(ws)
+	specs, _ := m.mergedSpecs(ws)
 	enabled := make([]ServiceSpec, 0, len(specs))
 	for _, spec := range specs {
 		if spec.Disabled {
@@ -1061,8 +1118,8 @@ func (m *Manager) RecentErrorLogs(wsID, serviceID string, limit int) []LogLine {
 	return out
 }
 
-func (m *Manager) mergedSpecs(ws config.Workspace) []ServiceSpec {
-	discovered := DiscoverServices(ws)
+func (m *Manager) mergedSpecs(ws config.Workspace) ([]ServiceSpec, []string) {
+	discovered, warnings := DiscoverServicesWithWarnings(ws)
 
 	m.mu.Lock()
 	custom := append([]ServiceSpec(nil), m.ensureCustomLoadedLocked(ws.ID)...)
@@ -1104,11 +1161,12 @@ func (m *Manager) mergedSpecs(ws config.Workspace) []ServiceSpec {
 	})
 
 	merged = append(merged, remainingCustom...)
-	return merged
+	return merged, warnings
 }
 
 func (m *Manager) findSpec(ws config.Workspace, serviceID string) (ServiceSpec, bool) {
-	for _, spec := range m.mergedSpecs(ws) {
+	specs, _ := m.mergedSpecs(ws)
+	for _, spec := range specs {
 		if spec.ID == serviceID {
 			return spec, true
 		}
@@ -1117,7 +1175,7 @@ func (m *Manager) findSpec(ws config.Workspace, serviceID string) (ServiceSpec, 
 }
 
 func (m *Manager) customFilePath(wsID string) string {
-	return filepath.Join(m.dataDir, "devstack", sanitizeWorkspaceID(wsID)+".json")
+	return filepath.Join(m.dataDir, "devstack", config.SanitizeID(wsID, "default")+".json")
 }
 
 func (m *Manager) ensureCustomLoadedLocked(wsID string) []ServiceSpec {
@@ -1170,28 +1228,8 @@ func (m *Manager) persistCustomLocked(wsID string, specs []ServiceSpec) error {
 	}
 
 	target := m.customFilePath(wsID)
-	tmpFile, err := os.CreateTemp(dir, ".devstack-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp file: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-
-	if _, err := tmpFile.Write(raw); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("write temp file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("close temp file: %w", err)
-	}
-	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("chmod temp file: %w", err)
-	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("rename custom services file: %w", err)
+	if err := config.WriteFileAtomic(target, raw, 0o600); err != nil {
+		return fmt.Errorf("write custom services file: %w", err)
 	}
 	return nil
 }
@@ -1341,7 +1379,7 @@ type dotEnvKV struct {
 }
 
 func parseDotEnvFile(path string) []dotEnvKV {
-	raw, err := os.ReadFile(path)
+	raw, err := readRepoFile(path)
 	if err != nil || len(raw) == 0 {
 		return nil
 	}
@@ -1378,10 +1416,10 @@ func parseDotEnvFile(path string) []dotEnvKV {
 			closed := false
 			for {
 				s := buf.String()
-				if pos := findClosingQuote(s, quote); pos >= 0 {
+				if pos := config.FindClosingQuote(s, quote); pos >= 0 {
 					val := s[:pos]
 					if quote == '"' {
-						val = unescapeDoubleQuoted(val)
+						val = config.UnescapeDoubleQuoted(val)
 					}
 					out = append(out, dotEnvKV{key: key, value: val})
 					closed = true
@@ -1397,7 +1435,7 @@ func parseDotEnvFile(path string) []dotEnvKV {
 			if !closed {
 				val := buf.String()
 				if quote == '"' {
-					val = unescapeDoubleQuoted(val)
+					val = config.UnescapeDoubleQuoted(val)
 				}
 				out = append(out, dotEnvKV{key: key, value: val})
 			}
@@ -1417,53 +1455,6 @@ func parseDotEnvFile(path string) []dotEnvKV {
 	return out
 }
 
-func findClosingQuote(s string, quote byte) int {
-	escaped := false
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if quote == '"' {
-			if escaped {
-				escaped = false
-				continue
-			}
-			if ch == '\\' {
-				escaped = true
-				continue
-			}
-		}
-		if ch == quote {
-			return i
-		}
-	}
-	return -1
-}
-
-func unescapeDoubleQuoted(s string) string {
-	var sb strings.Builder
-	sb.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' && i+1 < len(s) {
-			i++
-			switch s[i] {
-			case 'n':
-				sb.WriteByte('\n')
-			case 'r':
-				sb.WriteByte('\r')
-			case 't':
-				sb.WriteByte('\t')
-			case '"', '\\':
-				sb.WriteByte(s[i])
-			default:
-				sb.WriteByte('\\')
-				sb.WriteByte(s[i])
-			}
-			continue
-		}
-		sb.WriteByte(s[i])
-	}
-	return sb.String()
-}
-
 func normalizeRestartPolicy(raw string) (string, error) {
 	p := strings.ToLower(strings.TrimSpace(raw))
 	switch p {
@@ -1472,26 +1463,6 @@ func normalizeRestartPolicy(raw string) (string, error) {
 	default:
 		return "", fmt.Errorf("invalid restartPolicy %q (allowed: never, on-failure, always)", raw)
 	}
-}
-
-func cleanStringSlice(src []string) []string {
-	if len(src) == 0 {
-		return nil
-	}
-	seen := make(map[string]bool, len(src))
-	out := make([]string, 0, len(src))
-	for _, s := range src {
-		trimmed := strings.TrimSpace(s)
-		if trimmed == "" || seen[trimmed] {
-			continue
-		}
-		seen[trimmed] = true
-		out = append(out, trimmed)
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }
 
 func cloneServiceSpec(spec ServiceSpec) ServiceSpec {
@@ -1513,22 +1484,6 @@ func cloneEnvMap(src map[string]string) map[string]string {
 		dst[k] = v
 	}
 	return dst
-}
-
-func sanitizeWorkspaceID(id string) string {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return "default"
-	}
-	var sb strings.Builder
-	for _, r := range id {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			sb.WriteRune(r)
-		} else {
-			sb.WriteByte('_')
-		}
-	}
-	return sb.String()
 }
 
 func truncateText(s string, maxLen int) string {

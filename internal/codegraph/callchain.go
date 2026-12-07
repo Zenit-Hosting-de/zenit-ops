@@ -2,6 +2,7 @@ package codegraph
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -14,6 +15,7 @@ const (
 	callChainMinMaxHops        = 1
 	callChainMaxMaxHops        = 10
 	callChainMaxExpandedStates = 12000
+	callChainMaxQueuedStates   = 4 * callChainMaxExpandedStates
 )
 
 // callChainStructuralRelations lists directed structural dependency edges in priority order
@@ -40,8 +42,8 @@ type callChainStep struct {
 // structural edges first, falling back to undirected simple paths), and renders a compact
 // Mermaid flowchart LR plus a concise German summary.
 func TraceCallChains(g *CodeGraphSummary, idx *GraphIndex, fromQuery, toQuery string, maxPaths, maxHops int) CallChainReport {
-	maxPaths = clampCallChainMaxPaths(maxPaths)
-	maxHops = clampCallChainMaxHops(maxHops)
+	maxPaths = clampOrDefault(maxPaths, callChainDefaultMaxPaths, callChainMinMaxPaths, callChainMaxMaxPaths)
+	maxHops = clampOrDefault(maxHops, callChainDefaultMaxHops, callChainMinMaxHops, callChainMaxMaxHops)
 
 	report := CallChainReport{
 		From:      strings.TrimSpace(fromQuery),
@@ -109,16 +111,26 @@ func TraceCallChains(g *CodeGraphSummary, idx *GraphIndex, fromQuery, toQuery st
 	}
 
 	// Phase 1: Directed structural paths (IMPORTS, CALLS, ROUTES_TO, INJECTS, USES_TYPE, REFERENCES, DEFINES).
-	paths := enumerateSimplePaths(idx, fromNode.ID, toNode.ID, maxPaths, maxHops, true)
+	paths, capped := enumerateSimplePaths(idx, fromNode.ID, toNode.ID, maxPaths, maxHops, true)
 
 	// Phase 2: Fallback to undirected simple paths if no directed structural chain exists.
 	if len(paths) == 0 {
-		paths = enumerateSimplePaths(idx, fromNode.ID, toNode.ID, maxPaths, maxHops, false)
+		var cappedUndirected bool
+		paths, cappedUndirected = enumerateSimplePaths(idx, fromNode.ID, toNode.ID, maxPaths, maxHops, false)
+		capped = capped || cappedUndirected
+	}
+	if capped {
+		report.Truncated = true
+		report.TruncationNote = fmt.Sprintf("Pfadsuche nach %d untersuchten bzw. %d vorgemerkten Zwischenpfaden abgebrochen: weitere (auch kürzere alternative) Ketten sind möglich.",
+			callChainMaxExpandedStates, callChainMaxQueuedStates)
 	}
 
 	if len(paths) == 0 {
 		report.Summary = fmt.Sprintf("Keine Call-Chain zwischen %s und %s innerhalb von max. %d Hops gefunden.",
 			callChainNodeLabel(fromNode), callChainNodeLabel(toNode), maxHops)
+		if capped {
+			report.Summary += " " + report.TruncationNote
+		}
 		return report
 	}
 
@@ -127,6 +139,9 @@ func TraceCallChains(g *CodeGraphSummary, idx *GraphIndex, fromQuery, toQuery st
 	report.Paths = paths
 	report.Mermaid = renderCallChainMermaid(fromNode.ID, toNode.ID, paths)
 	report.Summary = formatCallChainReportSummary(fromNode, toNode, paths, maxHops)
+	if capped {
+		report.Summary += " " + report.TruncationNote
+	}
 	return report
 }
 
@@ -143,10 +158,11 @@ func resolveCallChainTarget(g *CodeGraphSummary, idx *GraphIndex, query string) 
 	return GraphNode{}, false
 }
 
-func enumerateSimplePaths(idx *GraphIndex, startID, endID string, maxPaths, maxHops int, directed bool) []CallChainPath {
+// capped reports that a state budget cut the search short before maxPaths chains were found.
+func enumerateSimplePaths(idx *GraphIndex, startID, endID string, maxPaths, maxHops int, directed bool) (found []CallChainPath, capped bool) {
 	distToTarget := computeReverseDistances(idx, endID, maxHops, directed)
 	if _, reachable := distToTarget[startID]; !reachable {
-		return nil
+		return nil, false
 	}
 
 	stepCache := make(map[string][]callChainStep)
@@ -166,8 +182,9 @@ func enumerateSimplePaths(idx *GraphIndex, startID, endID string, maxPaths, maxH
 
 	queue := []pathState{{nodeIDs: []string{startID}, edges: nil}}
 	seenPathKeys := make(map[string]bool)
-	found := make([]CallChainPath, 0, maxPaths)
+	found = make([]CallChainPath, 0, maxPaths)
 	popped := 0
+	queueFull := false
 
 	for head := 0; head < len(queue) && len(found) < maxPaths && popped < callChainMaxExpandedStates; head++ {
 		cur := queue[head]
@@ -182,13 +199,21 @@ func enumerateSimplePaths(idx *GraphIndex, startID, endID string, maxPaths, maxH
 		for _, step := range getSteps(lastID) {
 			nextID := step.nextID
 			// Strictly avoid cycles within any candidate path.
-			if containsNodeID(cur.nodeIDs, nextID) {
+			if slices.Contains(cur.nodeIDs, nextID) {
 				continue
 			}
 
 			// Exact reverse-BFS reachability pruning.
 			remDist, ok := distToTarget[nextID]
 			if !ok || curHops+1+remDist > maxHops {
+				continue
+			}
+			// Each pop may enqueue every neighbour; hubs reached via many paths would otherwise exhaust memory.
+			if nextID != endID && curHops+1 >= maxHops {
+				continue
+			}
+			if nextID != endID && len(queue) >= callChainMaxQueuedStates {
+				queueFull = true
 				continue
 			}
 
@@ -212,16 +237,15 @@ func enumerateSimplePaths(idx *GraphIndex, startID, endID string, maxPaths, maxH
 				continue
 			}
 
-			if curHops+1 < maxHops {
-				queue = append(queue, pathState{
-					nodeIDs: nextNodeIDs,
-					edges:   nextEdges,
-				})
-			}
+			queue = append(queue, pathState{
+				nodeIDs: nextNodeIDs,
+				edges:   nextEdges,
+			})
 		}
 	}
 
-	return found
+	unexplored := popped >= callChainMaxExpandedStates && popped < len(queue)
+	return found, len(found) < maxPaths && (queueFull || unexplored)
 }
 
 // computeReverseDistances runs a bounded reverse BFS from endID up to maxHops so
@@ -509,39 +533,4 @@ func callChainNodeLabel(n GraphNode) string {
 		return s
 	}
 	return n.ID
-}
-
-func containsNodeID(ids []string, target string) bool {
-	for _, id := range ids {
-		if id == target {
-			return true
-		}
-	}
-	return false
-}
-
-func clampCallChainMaxPaths(v int) int {
-	if v <= 0 {
-		return callChainDefaultMaxPaths
-	}
-	if v < callChainMinMaxPaths {
-		return callChainMinMaxPaths
-	}
-	if v > callChainMaxMaxPaths {
-		return callChainMaxMaxPaths
-	}
-	return v
-}
-
-func clampCallChainMaxHops(v int) int {
-	if v <= 0 {
-		return callChainDefaultMaxHops
-	}
-	if v < callChainMinMaxHops {
-		return callChainMinMaxHops
-	}
-	if v > callChainMaxMaxHops {
-		return callChainMaxMaxHops
-	}
-	return v
 }

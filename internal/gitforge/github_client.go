@@ -70,7 +70,12 @@ func NewGitHubClient(inst InstanceConfig) *GitHubClient {
 	}
 	inst.APIBaseURL = apiBase
 
-	token, authSource := githubResolveToken(inst, host)
+	// Ambient tokens are scoped by the host requests actually go to, not the display BaseURL.
+	tokenHost := githubExtractHost(InstanceConfig{APIBaseURL: apiBase})
+	if tokenHost == "api."+host {
+		tokenHost = host // GHE.com: gh CLI knows octo.ghe.com, the API lives on api.octo.ghe.com
+	}
+	token, authSource := githubResolveToken(inst, tokenHost)
 	httpClient := newHardenedHTTPClient(githubHTTPTimeout, inst.InsecureSkipVerify, false)
 
 	return &GitHubClient{
@@ -1079,11 +1084,6 @@ func (c *GitHubClient) doJSONWithHeaders(ctx context.Context, method, path strin
 	return resp.Header, nil
 }
 
-func (c *GitHubClient) fetchJobLogTail(ctx context.Context, path string, maxBytes int) (string, error) {
-	out, _, err := c.fetchJobLogTailWithTrunc(ctx, path, maxBytes)
-	return out, err
-}
-
 func (c *GitHubClient) fetchJobLogTailWithTrunc(ctx context.Context, path string, maxBytes int) (string, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1110,12 +1110,11 @@ func (c *GitHubClient) fetchJobLogTailWithTrunc(ctx context.Context, path string
 		return "", false, githubReadAPIError(resp)
 	}
 
-	rawTail, truncated, err := githubReadTailWithTrunc(resp.Body, maxBytes)
+	trimmed, truncated, err := readTailUTF8(resp.Body, maxBytes)
 	if err != nil {
 		return "", false, fmt.Errorf("read job log: %w", err)
 	}
-	trimmed := githubTailUTF8(rawTail, maxBytes)
-	return trimmed, truncated || len(trimmed) < len(rawTail), nil
+	return trimmed, truncated, nil
 }
 
 func (c *GitHubClient) applyHeaders(req *http.Request, hasBody bool) {
@@ -1486,71 +1485,6 @@ func computePerJobLogBudget(jobCount, maxPerJob, totalBudget int) int {
 		budget = 512
 	}
 	return budget
-}
-
-func githubReadTail(r io.Reader, maxBytes int) ([]byte, error) {
-	data, _, err := githubReadTailWithTrunc(r, maxBytes)
-	return data, err
-}
-
-func githubReadTailWithTrunc(r io.Reader, maxBytes int) ([]byte, bool, error) {
-	if maxBytes <= 0 {
-		return nil, false, nil
-	}
-	capSize := maxBytes + 4
-	ring := make([]byte, capSize)
-	buf := make([]byte, 8192)
-	var pos int
-	var wrapped bool
-	var totalRead int64
-
-	for {
-		n, err := r.Read(buf)
-		if n > 0 {
-			totalRead += int64(n)
-			chunk := buf[:n]
-			if len(chunk) >= capSize {
-				copy(ring, chunk[len(chunk)-capSize:])
-				pos = 0
-				wrapped = true
-			} else {
-				first := capSize - pos
-				if len(chunk) <= first {
-					copy(ring[pos:], chunk)
-					pos += len(chunk)
-					if pos == capSize {
-						pos = 0
-						wrapped = true
-					}
-				} else {
-					copy(ring[pos:], chunk[:first])
-					rem := len(chunk) - first
-					copy(ring[0:], chunk[first:])
-					pos = rem
-					wrapped = true
-				}
-			}
-		}
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, false, err
-		}
-	}
-
-	truncated := totalRead > int64(maxBytes)
-	if !wrapped {
-		return ring[:pos], truncated, nil
-	}
-	out := make([]byte, capSize)
-	copy(out, ring[pos:])
-	copy(out[capSize-pos:], ring[:pos])
-	return out, truncated, nil
-}
-
-func githubTailUTF8(data []byte, maxBytes int) string {
-	return gitops.TruncateUTF8Tail(string(data), maxBytes)
 }
 
 // --- GitHub API response DTOs & mappers ---

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 )
 
 func initTestRepo(t *testing.T) string {
@@ -85,8 +87,8 @@ func TestCreateAndList(t *testing.T) {
 	if created.IsMain {
 		t.Errorf("expected created worktree to have IsMain=false")
 	}
-	expectedPath := canonicalPath(filepath.Join(dataDir, "worktrees", sanitizeID(wsID), "feature-auth"))
-	if canonicalPath(created.Path) != expectedPath {
+	expectedPath := gitops.CanonicalizePath(filepath.Join(dataDir, "worktrees", sanitizeID(wsID), "feature-auth"))
+	if gitops.CanonicalizePath(created.Path) != expectedPath {
 		t.Errorf("expected path %q, got %q", expectedPath, created.Path)
 	}
 
@@ -260,10 +262,10 @@ func TestMergeIntoMainAndSafetyGuards(t *testing.T) {
 	runTestGit(t, wt.Path, "add", "feature.go")
 	runTestGit(t, wt.Path, "commit", "-m", "add feature.go")
 
-	// 1. Dirty main must be rejected cleanly with German error.
-	dirtyFile := filepath.Join(repo, "dirty.tmp")
-	if err := os.WriteFile(dirtyFile, []byte("uncommitted"), 0o644); err != nil {
-		t.Fatalf("write dirty.tmp: %v", err)
+	// 1. Dirty main (tracked edit) must be rejected cleanly with German error.
+	readmePath := filepath.Join(repo, "README.md")
+	if err := os.WriteFile(readmePath, []byte("# Zenit Ops\nuncommitted\n"), 0o644); err != nil {
+		t.Fatalf("write README.md: %v", err)
 	}
 	dirtyRes, dirtyErr := MergeIntoMain(ctx, repo, wt.Branch)
 	if dirtyErr == nil {
@@ -275,8 +277,14 @@ func TestMergeIntoMainAndSafetyGuards(t *testing.T) {
 	if !strings.Contains(dirtyErr.Error(), "uncommittete") {
 		t.Errorf("expected German dirty-main error message, got %q", dirtyErr.Error())
 	}
-	if err := os.Remove(dirtyFile); err != nil {
-		t.Fatalf("remove dirty.tmp: %v", err)
+	runTestGit(t, repo, "checkout", "--", "README.md")
+
+	// Untracked files (Zenit's own .zenit-graph/ cache in the user's checkout) must not block the merge.
+	if err := os.MkdirAll(filepath.Join(repo, ".zenit-graph"), 0o755); err != nil {
+		t.Fatalf("mkdir .zenit-graph: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".zenit-graph", "graph.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatalf("write graph.json: %v", err)
 	}
 
 	// 2. Merging main into itself must be rejected.
@@ -300,6 +308,9 @@ func TestMergeIntoMainAndSafetyGuards(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(repo, "feature.go")); err != nil {
 		t.Fatalf("expected feature.go to appear in main after merge: %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(repo, ".zenit-graph")); err != nil {
+		t.Fatalf("remove .zenit-graph: %v", err)
 	}
 
 	// 4. Conflicting merge must automatically abort and leave main clean.
@@ -389,7 +400,7 @@ func TestRemoveAndPrune(t *testing.T) {
 	}
 	foundPrunable := false
 	for _, wt := range listBeforePrune.Worktrees {
-		if canonicalPath(wt.Path) == canonicalPath(wtPrune.Path) && wt.Prunable {
+		if gitops.CanonicalizePath(wt.Path) == gitops.CanonicalizePath(wtPrune.Path) && wt.Prunable {
 			foundPrunable = true
 		}
 	}
@@ -472,5 +483,37 @@ func TestSecurityValidationAndProtectedClaudePaths(t *testing.T) {
 	}
 	if _, err := MergeIntoMain(ctx, repo, "agent/foo;touch pwned"); err == nil {
 		t.Errorf("expected MergeIntoMain with shell metachar branch to fail")
+	}
+}
+
+func TestMergeIntoMainWithoutGitIdentity(t *testing.T) {
+	ctx := context.Background()
+	repo := initTestRepo(t)
+	runTestGit(t, repo, "config", "--unset", "user.name")
+	runTestGit(t, repo, "config", "--unset", "user.email")
+	emptyHome := t.TempDir()
+	t.Setenv("HOME", emptyHome)
+	t.Setenv("XDG_CONFIG_HOME", emptyHome)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(emptyHome, "gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+	for _, strategy := range []string{"no-ff", "squash"} {
+		wt, err := Create(ctx, t.TempDir(), "ws1", repo, CreateRequest{Name: "noident-" + strategy})
+		if err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(wt.Path, strategy+".go"), []byte("package x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runTestGit(t, wt.Path, "add", ".")
+		runTestGit(t, wt.Path, "-c", "user.name=Setup", "-c", "user.email=setup@local", "commit", "-m", "feature")
+
+		res, err := MergeIntoMain(ctx, repo, wt.Branch, MergeOptions{Strategy: strategy})
+		if err != nil || !res.Merged {
+			t.Fatalf("%s merge without git identity failed: %v (%+v)", strategy, err, res)
+		}
+		if _, err := os.Stat(filepath.Join(repo, strategy+".go")); err != nil {
+			t.Fatalf("%s merge did not bring the file into main: %v", strategy, err)
+		}
 	}
 }

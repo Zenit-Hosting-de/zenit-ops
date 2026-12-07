@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 )
 
 const (
@@ -821,7 +823,7 @@ func (m *Manager) persistTestRun(workspaceID string, run TestRunResult) error {
 		return err
 	}
 
-	return writeFileAtomic0600(dir, ".runs-*.tmp", m.testRunsPath(workspaceID), payload)
+	return config.WriteFileAtomic(m.testRunsPath(workspaceID), payload, 0o600)
 }
 
 func (m *Manager) readTestRunsLocked(workspaceID string) []TestRunResult {
@@ -892,22 +894,10 @@ func (m *Manager) SaveScenario(workspaceID string, sc TestScenario) (TestScenari
 	if err != nil {
 		return TestScenario{}, err
 	}
-	if err := writeFileAtomic0600(dir, ".scenarios-*.tmp", m.scenariosPath(workspaceID), payload); err != nil {
+	if err := config.WriteFileAtomic(m.scenariosPath(workspaceID), payload, 0o600); err != nil {
 		return TestScenario{}, err
 	}
 	return sc, nil
-}
-
-// ListScenarios returns all persisted custom E2E scenarios for workspaceID.
-func (m *Manager) ListScenarios(workspaceID string) []TestScenario {
-	if m == nil || m.dataDir == "" {
-		return []TestScenario{}
-	}
-
-	m.testStoreMu.Lock()
-	defer m.testStoreMu.Unlock()
-
-	return m.readScenariosLocked(workspaceID)
 }
 
 type repoScenariosEnvelope struct {
@@ -1066,7 +1056,7 @@ func (m *Manager) DeleteScenario(workspaceID, scenarioID string) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic0600(dir, ".scenarios-*.tmp", m.scenariosPath(workspaceID), payload)
+	return config.WriteFileAtomic(m.scenariosPath(workspaceID), payload, 0o600)
 }
 
 func (m *Manager) readScenariosLocked(workspaceID string) []TestScenario {
@@ -1083,34 +1073,6 @@ func (m *Manager) readScenariosLocked(workspaceID string) []TestScenario {
 
 func (m *Manager) scenariosPath(workspaceID string) string {
 	return filepath.Join(m.dataDir, "browser-scenarios", sanitizeWorkspaceFileID(workspaceID)+".json")
-}
-
-func writeFileAtomic0600(dir, pattern, target string, payload []byte) error {
-	tmpFile, err := os.CreateTemp(dir, pattern)
-	if err != nil {
-		return err
-	}
-	tmpPath := tmpFile.Name()
-
-	if _, err := tmpFile.Write(payload); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	return nil
 }
 
 func sanitizeWorkspaceFileID(id string) string {

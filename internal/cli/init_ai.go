@@ -1,11 +1,12 @@
 package cli
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/codegraph"
@@ -37,7 +38,6 @@ var (
 
 func runInitAI(args []string, stdout, stderr io.Writer, dataDir string) int {
 	repoArg := "."
-	pathSet := false
 	var stacks []string
 	var hint string
 	var devURL string
@@ -47,89 +47,34 @@ func runInitAI(args []string, stdout, stderr io.Writer, dataDir string) int {
 	installHook := false
 	dryRun := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--stack":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --stack benötigt eine kommagetrennte Liste (z. B. --stack angular,go,postgres).")
-				return 2
-			}
-			i++
-			stacks = append(stacks, splitCSVArg(args[i])...)
-		case strings.HasPrefix(arg, "--stack="):
-			stacks = append(stacks, splitCSVArg(strings.TrimPrefix(arg, "--stack="))...)
-		case arg == "--hint":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --hint benötigt eine Projektbeschreibung.")
-				return 2
-			}
-			i++
-			hint = args[i]
-		case strings.HasPrefix(arg, "--hint="):
-			hint = strings.TrimPrefix(arg, "--hint=")
-		case arg == "--dev-url":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --dev-url benötigt eine URL (z. B. http://127.0.0.1:4200).")
-				return 2
-			}
-			i++
-			devURL = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--dev-url="):
-			devURL = strings.TrimSpace(strings.TrimPrefix(arg, "--dev-url="))
-		case arg == "--clients":
-			if i+1 >= len(args) {
-				fmt.Fprintf(stderr, "Fehler: --clients benötigt eine Liste (%s).\n", strings.Join(validInitAIClientsOrder, ", "))
-				return 2
-			}
-			i++
-			clientsExplicit = true
-			clients = append(clients, splitCSVArg(args[i])...)
-		case strings.HasPrefix(arg, "--clients="):
-			clientsExplicit = true
-			clients = append(clients, splitCSVArg(strings.TrimPrefix(arg, "--clients="))...)
-		case arg == "--mcps":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --mcps benötigt eine kommagetrennte Liste von MCP-Server-IDs.")
-				return 2
-			}
-			i++
-			explicitMCPs = append(explicitMCPs, splitCSVArg(args[i])...)
-		case strings.HasPrefix(arg, "--mcps="):
-			explicitMCPs = append(explicitMCPs, splitCSVArg(strings.TrimPrefix(arg, "--mcps="))...)
-		case arg == "--hook":
-			installHook = true
-		case strings.HasPrefix(arg, "--hook="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--hook="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --hook: %s\n", arg)
-				return 2
-			}
-			installHook = v
-		case arg == "--dry-run":
-			dryRun = true
-		case strings.HasPrefix(arg, "--dry-run="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--dry-run="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --dry-run: %s\n", arg)
-				return 2
-			}
-			dryRun = v
-		case arg == "--help" || arg == "-h":
-			printInitAIUsage(stdout)
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für init-ai: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("init-ai", stderr)
+	fs.Usage = func() { printInitAIUsage(stdout) }
+	fs.Func("stack", "", func(v string) error { stacks = append(stacks, splitCSVArg(v)...); return nil })
+	fs.StringVar(&hint, "hint", "", "")
+	fs.StringVar(&devURL, "dev-url", "", "")
+	fs.Func("clients", "", func(v string) error {
+		clientsExplicit = true
+		clients = append(clients, splitCSVArg(v)...)
+		return nil
+	})
+	fs.Func("mcps", "", func(v string) error { explicitMCPs = append(explicitMCPs, splitCSVArg(v)...); return nil })
+	fs.BoolVar(&installHook, "hook", false, "")
+	fs.BoolVar(&dryRun, "dry-run", false, "")
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
 	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	devURL = strings.TrimSpace(devURL)
 
 	if !clientsExplicit {
 		clients = append([]string{}, defaultInitAIClients...)
@@ -263,6 +208,9 @@ func runInitAI(args []string, stdout, stderr io.Writer, dataDir string) int {
 	}
 	for _, f := range contextFiles {
 		fmt.Fprintf(stdout, "  %s %-36s (%s)\n", actionSymbol(f.Action), f.Path, f.Category)
+		if f.Error != "" {
+			fmt.Fprintf(stdout, "      %s\n", f.Error)
+		}
 	}
 
 	if dryRun {

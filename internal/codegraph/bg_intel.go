@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -853,7 +852,7 @@ func persistIntelDigestBestEffort(cleanRoot string, report BackgroundIntelReport
 	if config.IsProtectedPath(dir) || config.IsProtectedPath(target) {
 		return
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := mkdirInRepo(cleanRoot, dir); err != nil {
 		return
 	}
 	data, err := json.MarshalIndent(report, "", "  ")

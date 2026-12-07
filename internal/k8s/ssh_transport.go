@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -78,10 +80,8 @@ func BuildProtectedNamespaceSet(extra []string) map[string]bool {
 
 var mutatingKubectlVerbs = map[string]bool{
 	"delete":   true,
-	"drain":    true,
 	"cordon":   true,
 	"uncordon": true,
-	"taint":    true,
 	"replace":  true,
 	"patch":    true,
 	"edit":     true,
@@ -94,6 +94,74 @@ var mutatingKubectlVerbs = map[string]bool{
 	"expose":   true,
 	"annotate": true,
 	"label":    true,
+	// Not mutating API verbs, but they run code in or write into pods of the target namespace.
+	"exec":      true,
+	"debug":     true,
+	"autoscale": true,
+	"reconcile": true, // auth reconcile writes RBAC objects
+}
+
+// Commands refused outright: cp/kustomize read or write files on the kubectl host, drain/taint evict pods of
+// every namespace (protected ones included), certificate approve mints client credentials like create token.
+var blockedKubectlVerbs = map[string]bool{"cp": true, "kustomize": true, "drain": true, "taint": true, "certificate": true}
+
+// Flags that redirect kubectl to another API server, swap credentials, print raw kubeconfig/API/Secret data
+// (--resolve, --show-secrets, --vmodule response-body logging), or read/write files on the kubectl host.
+var blockedKubectlFlags = []string{
+	"--server", "--kubeconfig", "--token", "--as", "--as-group", "--as-uid", "--username", "--password",
+	"--client-certificate", "--client-key", "--certificate-authority", "--insecure-skip-tls-verify",
+	"--tls-server-name", "--raw", "--flatten", "--resolve", "--show-secrets", "--vmodule",
+	"--profile-output", "--from-file", "--from-env-file",
+}
+
+// -o go-template-file=/path, jsonpath-file, custom-columns-file print a local file of the kubectl host (e.g. the raw kubeconfig).
+var reFileOutputFormat = regexp.MustCompile(`(template|jsonpath|columns)-?file`)
+
+// Long flags that never take the next token as their value in an allowed command (booleans, and the
+// optional-value flags --dry-run/--validate/--cascade). Unlisted flags are assumed to take a value.
+var boolKubectlFlags = map[string]bool{
+	"--all": true, "--all-containers": true, "--all-namespaces": true, "--allow-missing-template-keys": true,
+	"--command": true, "--delete-emptydir-data": true, "--follow": true, "--force": true, "--force-conflicts": true,
+	"--ignore-errors": true, "--ignore-not-found": true, "--interactive": true, "--list": true, "--local": true,
+	"--minify": true, "--no-headers": true, "--now": true, "--output-watch-events": true, "--overwrite": true,
+	"--previous": true, "--privileged": true, "--prune": true, "--quiet": true, "--recursive": true, "--rm": true,
+	"--save-config": true, "--server-side": true, "--show-kind": true, "--show-labels": true,
+	"--show-managed-fields": true, "--stdin": true, "--timestamps": true, "--tty": true, "--wait": true,
+	"--watch": true, "--watch-only": true, "--dry-run": true, "--validate": true, "--cascade": true,
+}
+
+// Built-in kubectl commands; anything else would run a kubectl-<name> plugin binary (e.g. view-secret).
+var knownKubectlCommands = map[string]bool{
+	"annotate": true, "api-resources": true, "api-versions": true, "apply": true, "attach": true, "auth": true,
+	"autoscale": true, "certificate": true, "cluster-info": true, "completion": true, "config": true, "cordon": true,
+	"cp": true, "create": true, "debug": true, "delete": true, "describe": true, "diff": true, "drain": true,
+	"edit": true, "events": true, "exec": true, "explain": true, "expose": true, "get": true, "help": true,
+	"kustomize": true, "label": true, "logs": true, "options": true, "patch": true, "plugin": true,
+	"port-forward": true, "proxy": true, "replace": true, "rollout": true, "run": true, "scale": true, "set": true,
+	"taint": true, "top": true, "uncordon": true, "version": true, "wait": true,
+}
+
+// Root-level boolean flags; cobra does not take the next token as their value.
+var rootBoolKubectlFlags = map[string]bool{
+	"--disable-compression": true, "--insecure-skip-tls-verify": true, "--match-server-version": true, "--warnings-as-errors": true,
+	"--help": true, "-h": true,
+}
+
+// Shorthands that are boolean in every kubectl command that defines them (-f/-p are booleans only in logs).
+var kubectlBoolShorthands = map[byte]bool{'A': true, 'R': true, 'i': true, 'q': true, 't': true, 'w': true}
+
+// Commands whose arguments after "--" are a container command rather than kubectl arguments.
+var commandAfterDashKubectlVerbs = map[string]bool{"exec": true, "run": true, "debug": true, "create": true}
+
+// Read-only subcommands of otherwise mutating or flagged commands ("auth can-i delete pods" deletes nothing).
+var readOnlyKubectlSubcommands = map[string]map[string]bool{
+	"auth":    {"can-i": true, "whoami": true},
+	"rollout": {"status": true, "history": true},
+}
+
+var kubeconfigMutatingSubcommands = []string{
+	"set", "set-cluster", "set-credentials", "set-context", "unset",
+	"delete-cluster", "delete-context", "delete-user", "rename-context",
 }
 
 // SetSSHRunner wires an SSH command runner and optional host-name lookup into the Kubernetes service.
@@ -460,11 +528,21 @@ func (s *Service) RunCommandWithProtected(ctx context.Context, rawCommand, defau
 		return res, err
 	}
 
-	if err := validateInteractiveKubectlArgs(args, defaultNamespace, protectedNamespaces); err != nil {
+	// An unusable default would be validated as the target but never passed to kubectl.
+	ns, err := validateKubeNamespace(defaultNamespace)
+	nsGiven := false
+	if err == nil {
+		nsGiven, err = validateInteractiveKubectlArgs(args, ns, protectedNamespaces)
+	}
+	if err != nil {
 		res.Args = args
 		res.Error = err.Error()
 		res.DurationMs = time.Since(started).Milliseconds()
 		return res, err
+	}
+	// Run in the namespace that was validated, not in the kubeconfig context's namespace.
+	if !nsGiven && ns != "" && ns != "_all" {
+		args = append([]string{"--namespace=" + ns}, args...)
 	}
 
 	res.Args = args
@@ -480,57 +558,235 @@ func (s *Service) RunCommandWithProtected(ctx context.Context, rawCommand, defau
 	return res, nil
 }
 
-func validateInteractiveKubectlArgs(args []string, defaultNamespace string, extraProtected []string) error {
-	// Block reading raw Kubernetes Secrets via get/describe/edit/patch/etc.
+// validateInteractiveKubectlArgs enforces the console guardrails and reports whether args select namespaces themselves.
+// Checks are deliberately token-based (any position before "--") so flag values placed before the verb cannot hide it.
+func validateInteractiveKubectlArgs(args []string, defaultNamespace string, extraProtected []string) (bool, error) {
+	verbIdx := kubectlCommandIndex(args)
 	verb := ""
+	if verbIdx >= 0 {
+		verb = strings.ToLower(strings.TrimSpace(args[verbIdx]))
+	}
+	explicitNS, allNS, bulk, positional, fromFile, printsObjects := false, false, false, false, false, false
 	targetNS := strings.TrimSpace(defaultNamespace)
+	if targetNS == "_all" {
+		targetNS = "" // no single namespace: kubectl would fall back to the kubeconfig context's namespace
+	}
+	var words []string
 	for i := 0; i < len(args); i++ {
 		tok := strings.TrimSpace(args[i])
 		lower := strings.ToLower(tok)
-		if verb == "" && !strings.HasPrefix(tok, "-") {
-			verb = lower
-		}
-		if lower == "secret" || lower == "secrets" || strings.HasPrefix(lower, "secret/") || strings.HasPrefix(lower, "secrets/") || strings.Contains(lower, ",secret") {
-			return &KubectlError{Message: "reading or modifying Kubernetes Secrets is blocked for security"}
-		}
-		if tok == "-n" || tok == "--namespace" {
-			if i+1 < len(args) {
-				targetNS = strings.TrimSpace(args[i+1])
+		if tok == "--" && !positional {
+			if commandAfterDashKubectlVerbs[verb] {
+				break // container command of exec/run/debug, not kubectl arguments
 			}
-		} else if strings.HasPrefix(tok, "--namespace=") {
-			targetNS = strings.TrimSpace(strings.TrimPrefix(tok, "--namespace="))
-		} else if strings.HasPrefix(tok, "-n=") {
-			targetNS = strings.TrimSpace(strings.TrimPrefix(tok, "-n="))
+			positional = true // everything after "--" is a resource argument for kubectl ("get -- secrets")
+			continue
+		}
+		value := lower
+		if j := strings.IndexByte(lower, '='); strings.HasPrefix(tok, "-") && j >= 0 {
+			value = lower[j+1:] // e.g. --from=secret/db-creds
+		}
+		if isSecretRef(value) {
+			return false, &KubectlError{Message: "reading or modifying Kubernetes Secrets is blocked for security"}
+		}
+		if reFileOutputFormat.MatchString(lower) {
+			return false, &KubectlError{Message: "file-based output formats (go-template-file, jsonpath-file, custom-columns-file) read files on the kubectl host and are blocked in the web console"}
+		}
+		if positional || !strings.HasPrefix(tok, "-") {
+			words = append(words, lower)
+			continue
+		}
+		for _, f := range blockedKubectlFlags {
+			if lower == f || strings.HasPrefix(lower, f+"=") {
+				return false, &KubectlError{Message: fmt.Sprintf("kubectl flag %q is blocked for security in the web console", f)}
+			}
+		}
+		// pflag reads "-itn ns" as -i -t -n ns and "-RA" as -R -A: skip leading boolean shorthands.
+		if len(tok) > 2 && tok[1] != '-' {
+			k := 1
+			for ; k < len(tok) && (kubectlBoolShorthands[tok[k]] || (verb == "logs" && (tok[k] == 'f' || tok[k] == 'p'))); k++ {
+				allNS = allNS || tok[k] == 'A'
+			}
+			if k == len(tok) {
+				continue
+			}
+			tok, lower = "-"+tok[k:], "-"+lower[k:]
+		}
+		// pflag takes the next token as the value even if it starts with "-": "--cache-dir -n x" or "--cache-dir --"
+		// would hide a namespace flag or "--" from kubectl while these checks still count it.
+		if i+1 < len(args) && strings.HasPrefix(strings.TrimSpace(args[i+1]), "-") && kubectlFlagTakesNext(tok, verb) {
+			return false, &KubectlError{Message: fmt.Sprintf("ambiguous kubectl flag %q followed by %q: write %s=<value> (or %s=true for a boolean flag)", tok, strings.TrimSpace(args[i+1]), tok, tok)}
+		}
+		switch {
+		case strings.HasPrefix(tok, "-s"):
+			return false, &KubectlError{Message: "kubectl flag \"-s\" (--server) is blocked for security in the web console"}
+		case tok == "-n" || tok == "--namespace" || tok == "--context":
+			if i+1 < len(args) {
+				if tok != "--context" {
+					targetNS, explicitNS = strings.TrimSpace(args[i+1]), true
+				}
+				i++
+			}
+		case strings.HasPrefix(tok, "--namespace="):
+			targetNS, explicitNS = strings.TrimSpace(strings.TrimPrefix(tok, "--namespace=")), true
+		case strings.HasPrefix(tok, "-n"):
+			targetNS, explicitNS = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(tok, "-n"), "=")), true
+		case tok == "-A" || boolFlagOn(lower, "--all-namespaces"):
+			allNS = true
+		case boolFlagOn(lower, "--all") || strings.HasPrefix(tok, "-l") || strings.HasPrefix(lower, "--selector") || strings.HasPrefix(lower, "--field-selector"):
+			bulk = true
+		case strings.HasPrefix(tok, "-v") || tok == "--v" || strings.HasPrefix(tok, "--v="):
+			level := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(tok, "--v"), "-v"), "=")
+			if level == "" && i+1 < len(args) {
+				level = strings.TrimSpace(args[i+1])
+			}
+			if n, err := strconv.Atoi(level); err != nil || n >= 8 {
+				return false, &KubectlError{Message: "kubectl verbosity -v=8 and higher logs API response bodies (Secrets included) and is blocked in the web console"}
+			}
+		case verb != "logs" && (strings.HasPrefix(tok, "-f") || strings.HasPrefix(tok, "-k") || strings.HasPrefix(lower, "--filename") || strings.HasPrefix(lower, "--kustomize")):
+			fromFile = true
+		case strings.HasPrefix(tok, "-o") || strings.HasPrefix(lower, "--output") || strings.HasPrefix(lower, "--template"):
+			printsObjects = true
 		}
 	}
 
+	if !knownKubectlCommands[verb] {
+		return explicitNS, &KubectlError{Message: fmt.Sprintf("%q is not a built-in kubectl command (plugins are not allowed in the web console)", verb)}
+	}
 	// Block interactive terminal-only verbs that would hang headless execution.
 	if verb == "edit" || verb == "proxy" || verb == "port-forward" || verb == "attach" {
-		return &KubectlError{Message: fmt.Sprintf("interactive verb %q is not supported in the web console", verb)}
+		return explicitNS, &KubectlError{Message: fmt.Sprintf("interactive verb %q is not supported in the web console", verb)}
+	}
+	if blockedKubectlVerbs[verb] {
+		return explicitNS, &KubectlError{Message: fmt.Sprintf("kubectl %s is blocked for security in the web console (host files, node-wide eviction or credential minting)", verb)}
+	}
+	// The kind is hidden in the manifest, so "get -f db-secret.yaml -o yaml" would print a Secret.
+	if fromFile && printsObjects {
+		return explicitNS, &KubectlError{Message: "printing objects selected by -f/-k (-o/--template) is blocked for security: a manifest can name a Secret"}
+	}
+
+	if slices.Contains(words, "config") && slices.Contains(words, "view") {
+		return explicitNS, &KubectlError{Message: "kubectl config view prints kubeconfig credentials (auth-provider tokens, exec env) and is blocked in the web console; use config get-contexts"}
+	}
+	if slices.Contains(words, "config") {
+		for _, sub := range kubeconfigMutatingSubcommands {
+			if slices.Contains(words, sub) {
+				return explicitNS, &KubectlError{Message: fmt.Sprintf("modifying the kubeconfig (config %s) is blocked for security in the web console", sub)}
+			}
+		}
+	}
+
+	if slices.Contains(words, "create") && slices.Contains(words, "token") {
+		return explicitNS, &KubectlError{Message: "minting service account tokens (create token) is blocked for security"}
+	}
+
+	mutating := ""
+	for _, w := range words {
+		if mutatingKubectlVerbs[w] {
+			mutating = w
+			break
+		}
+	}
+	// Only when the subcommand directly follows the command and nothing precedes it, so cobra resolves the same one.
+	if len(words) > 0 && words[0] == verb && verbIdx+1 < len(args) && readOnlyKubectlSubcommands[verb][strings.ToLower(strings.TrimSpace(args[verbIdx+1]))] {
+		mutating = ""
+	}
+	if mutating == "" {
+		return explicitNS || allNS, nil
 	}
 
 	// Block mutating commands against protected namespaces (system defaults + user-configured namespaces).
-	if mutatingKubectlVerbs[verb] {
-		protected := BuildProtectedNamespaceSet(extraProtected)
-		nsLower := strings.ToLower(strings.TrimSpace(targetNS))
-		if protected[nsLower] {
-			return &KubectlError{Message: fmt.Sprintf("mutating kubectl verb %q is blocked for security on protected namespace %q (use a non-protected namespace like sandbox)", verb, nsLower)}
+	protected := BuildProtectedNamespaceSet(extraProtected)
+	if allNS {
+		return explicitNS, &KubectlError{Message: fmt.Sprintf("mutating kubectl verb %q across all namespaces is blocked for security (protected namespaces would be affected)", mutating)}
+	}
+	nsLower := strings.ToLower(targetNS)
+	if nsLower == "" {
+		return explicitNS, &KubectlError{Message: fmt.Sprintf("mutating kubectl verb %q requires an explicit namespace (-n), the kubeconfig default may be protected", mutating)}
+	}
+	if protected[nsLower] {
+		return explicitNS, &KubectlError{Message: fmt.Sprintf("mutating kubectl verb %q is blocked for security on protected namespace %q (use a non-protected namespace like sandbox)", mutating, nsLower)}
+	}
+	// Also block mutating Namespace objects that are protected: `delete ns a kube-system`, `delete namespace/kube-system`, `delete ns --all`.
+	if slices.ContainsFunc(words, isNamespaceRef) {
+		if bulk {
+			return explicitNS, &KubectlError{Message: "mutating namespaces by --all or selector is blocked for security"}
 		}
-		// Also block `kubectl delete namespace <protected>`
-		if verb == "delete" {
-			for i := 1; i < len(args)-1; i++ {
-				k := strings.ToLower(args[i])
-				if k == "ns" || k == "namespace" || k == "namespaces" {
-					cand := strings.ToLower(strings.TrimSpace(args[i+1]))
-					if protected[cand] {
-						return &KubectlError{Message: fmt.Sprintf("deleting protected namespace %q is blocked for security", cand)}
-					}
+		for _, w := range words {
+			for _, part := range strings.Split(w, ",") {
+				if name := part[strings.LastIndexByte(part, '/')+1:]; protected[name] {
+					return explicitNS, &KubectlError{Message: fmt.Sprintf("mutating protected namespace %q is blocked for security", name)}
 				}
 			}
 		}
 	}
+	return explicitNS || allNS, nil
+}
 
-	return nil
+// kubectlCommandIndex locates the command word like cobra does: a flag without "=" before it
+// consumes the next token unless it is a root-level boolean flag. Returns -1 if there is none.
+func kubectlCommandIndex(args []string) int {
+	for i := 0; i < len(args); i++ {
+		tok := strings.TrimSpace(args[i])
+		if tok == "--" {
+			return -1
+		}
+		if !strings.HasPrefix(tok, "-") {
+			return i
+		}
+		if !strings.Contains(tok, "=") && (strings.HasPrefix(tok, "--") || len(tok) == 2) && !rootBoolKubectlFlags[strings.ToLower(tok)] {
+			i++
+		}
+	}
+	return -1
+}
+
+// kubectlFlagTakesNext reports whether pflag may read the token after flag tok (a combined shorthand reduced
+// to its last letter) as the flag's value.
+func kubectlFlagTakesNext(tok, verb string) bool {
+	switch {
+	case strings.Contains(tok, "=") || rootBoolKubectlFlags[tok] || boolKubectlFlags[tok]:
+		return false
+	case strings.HasPrefix(tok, "--"):
+		return true
+	}
+	return len(tok) == 2 && !kubectlBoolShorthands[tok[1]] && (verb != "logs" || (tok[1] != 'f' && tok[1] != 'p'))
+}
+
+// boolFlagOn reports whether lower sets the boolean flag name to anything but an explicit false ("--all=1" is true).
+func boolFlagOn(lower, name string) bool {
+	v, ok := strings.CutPrefix(lower, name+"=")
+	if !ok {
+		return lower == name
+	}
+	b, err := strconv.ParseBool(v)
+	return err != nil || b
+}
+
+func isNamespaceRef(arg string) bool {
+	for _, part := range strings.Split(arg, ",") {
+		if j := strings.IndexAny(part, "./"); j >= 0 {
+			part = part[:j]
+		}
+		if part == "ns" || part == "namespace" || part == "namespaces" {
+			return true
+		}
+	}
+	return false
+}
+
+// isSecretRef reports whether a kubectl resource argument names Secrets, including lists
+// ("pods,secrets"), kind/name ("secret/db") and group-qualified forms ("secrets.v1.").
+func isSecretRef(arg string) bool {
+	for _, part := range strings.Split(arg, ",") {
+		if j := strings.IndexAny(part, "./"); j >= 0 {
+			part = part[:j]
+		}
+		if part == "secret" || part == "secrets" {
+			return true
+		}
+	}
+	return false
 }
 
 func splitKubectlCommand(raw string) ([]string, error) {

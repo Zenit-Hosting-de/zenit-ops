@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -1199,11 +1200,11 @@ func NewServer(opts Options) (*Server, error) {
 		}
 		dataDir = defDir
 	}
-	dataDir = filepath.Clean(expandHomePath(dataDir))
+	dataDir = filepath.Clean(config.ExpandHomePath(dataDir))
 
 	wsPath := strings.TrimSpace(opts.WorkspacePath)
 	if wsPath != "" {
-		expanded := expandHomePath(wsPath)
+		expanded := config.ExpandHomePath(wsPath)
 		if abs, err := filepath.Abs(expanded); err == nil {
 			wsPath = filepath.Clean(abs)
 		} else {
@@ -1228,7 +1229,7 @@ func NewServer(opts Options) (*Server, error) {
 	}
 	if wsID != "" && wsPath == "" {
 		if ws, ok := cfgStore.GetWorkspace(wsID); ok && strings.TrimSpace(ws.Path) != "" {
-			candidate := filepath.Clean(expandHomePath(ws.Path))
+			candidate := filepath.Clean(config.ExpandHomePath(ws.Path))
 			if abs, err := filepath.Abs(candidate); err == nil {
 				candidate = filepath.Clean(abs)
 			}
@@ -1317,11 +1318,6 @@ func (s *Server) Close() error {
 // WorkspaceID returns the resolved workspace identifier used for store queries.
 func (s *Server) WorkspaceID() string {
 	return s.workspaceID
-}
-
-// WorkspacePath returns the resolved workspace root path.
-func (s *Server) WorkspacePath() string {
-	return s.workspacePath
 }
 
 // --- JSON-RPC 2.0 / MCP Wire Types ---
@@ -1488,24 +1484,30 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 	defer serveCancel()
 
 	type scanResult struct {
-		line string
-		err  error
-		eof  bool
+		line    string
+		err     error
+		eof     bool
+		tooLong bool
 	}
 
 	lines := make(chan scanResult, 1)
 	go func() {
 		defer close(lines)
-		scanner := bufio.NewScanner(r)
-		scanner.Buffer(make([]byte, 0, 64*1024), maxScanToken)
-		for scanner.Scan() {
-			lines <- scanResult{line: scanner.Text()}
+		br := bufio.NewReaderSize(r, 64*1024)
+		for {
+			line, tooLong, err := readBoundedLine(br, maxScanToken)
+			if tooLong || line != "" {
+				lines <- scanResult{line: line, tooLong: tooLong}
+			}
+			if errors.Is(err, io.EOF) {
+				lines <- scanResult{eof: true}
+				return
+			}
+			if err != nil {
+				lines <- scanResult{err: err}
+				return
+			}
 		}
-		if err := scanner.Err(); err != nil {
-			lines <- scanResult{err: err}
-			return
-		}
-		lines <- scanResult{eof: true}
 	}()
 
 	var (
@@ -1584,6 +1586,21 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 				serveCancel()
 				wg.Wait()
 				return fmt.Errorf("read stdio: %w", item.err)
+			}
+			if item.tooLong {
+				resp := &rpcResponse{
+					JSONRPC: "2.0",
+					ID:      json.RawMessage("null"),
+					Error: &rpcError{
+						Code:    errCodeInvalidRequest,
+						Message: fmt.Sprintf("Invalid Request: message exceeds %d bytes", maxScanToken),
+					},
+				}
+				if wErr := safeWrite(resp); wErr != nil {
+					wg.Wait()
+					return fmt.Errorf("write stdio response: %w", wErr)
+				}
+				continue
 			}
 			trimmed := strings.TrimSpace(item.line)
 			if trimmed == "" {
@@ -1671,6 +1688,26 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 				return fmt.Errorf("write stdio response: %w", wErr)
 			}
 		}
+	}
+}
+
+// readBoundedLine reads one newline-terminated line. A line longer than max is consumed and
+// discarded (tooLong) so one oversized message cannot terminate the whole stdio session.
+func readBoundedLine(br *bufio.Reader, max int) (line string, tooLong bool, err error) {
+	var buf []byte
+	for {
+		chunk, readErr := br.ReadSlice('\n')
+		if !tooLong {
+			if len(buf)+len(bytes.TrimRight(chunk, "\r\n")) > max {
+				tooLong, buf = true, nil
+			} else {
+				buf = append(buf, chunk...)
+			}
+		}
+		if errors.Is(readErr, bufio.ErrBufferFull) {
+			continue
+		}
+		return strings.TrimRight(string(buf), "\r\n"), tooLong, readErr
 	}
 }
 
@@ -2293,7 +2330,13 @@ func (s *Server) buildToolsList() toolsListResult {
 	return toolsListResult{Tools: tools}
 }
 
-func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.RawMessage) callToolResult {
+func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.RawMessage) (res callToolResult) {
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintf(os.Stderr, "zenit-ops mcp: panic in tool %s: %v\n%s", name, r, debug.Stack())
+			res = toolError(fmt.Sprintf("Interner Fehler in Tool %s.", name))
+		}
+	}()
 	if s.testToolHook != nil {
 		if res, handled := s.testToolHook(ctx, name, rawArgs); handled {
 			return res
@@ -2475,7 +2518,7 @@ func (s *Server) toolGraphQuery(rawArgs json.RawMessage) callToolResult {
 		return toolError(err.Error())
 	}
 
-	maxNodes := args.MaxNodes
+	maxNodes := min(args.MaxNodes, 200)
 	if maxNodes <= 0 {
 		maxNodes = 20
 	}
@@ -2958,7 +3001,7 @@ func (s *Server) toolBrowserNavigate(ctx context.Context, rawArgs json.RawMessag
 
 	if args.ViewportWidth > 0 || args.ViewportHeight > 0 {
 		st := mgr.Status()
-		w, h := args.ViewportWidth, args.ViewportHeight
+		w, h := min(args.ViewportWidth, 8192), min(args.ViewportHeight, 8192)
 		if w == 0 {
 			w = st.ViewportWidth
 			if w <= 0 {
@@ -2995,7 +3038,7 @@ func (s *Server) toolBrowserDOM(ctx context.Context, rawArgs json.RawMessage) ca
 	}
 	mgr := s.ensureBrowser()
 
-	snap, err := mgr.DOMSnapshot(ensureContext(ctx), args.MaxChars)
+	snap, err := mgr.DOMSnapshot(ensureContext(ctx), min(args.MaxChars, 200000))
 	if err != nil {
 		return toolError(fmt.Sprintf("DOM-Snapshot fehlgeschlagen: %v", err))
 	}
@@ -3219,6 +3262,13 @@ func (s *Server) toolBrowserTest(ctx context.Context, rawArgs json.RawMessage) c
 	preset := strings.ToLower(strings.TrimSpace(args.Preset))
 	if preset != "" && len(args.Steps) > 0 {
 		return toolError("Bitte entweder 'preset' oder benutzerdefinierte 'steps' angeben, nicht beides.")
+	}
+
+	for i := range args.Steps {
+		args.Steps[i].TimeoutMs = min(args.Steps[i].TimeoutMs, 60000)
+		if n, err := strconv.Atoi(strings.TrimSpace(args.Steps[i].Value)); err == nil && n > 60000 && strings.EqualFold(strings.TrimSpace(args.Steps[i].Action), "wait") {
+			args.Steps[i].Value = "60000"
+		}
 	}
 
 	// Also validate any explicit navigate targets in custom steps against SSRF / metadata policies.
@@ -3457,7 +3507,7 @@ func canonicalMatchVariants(rawPath string) (absClean string, resolved string) {
 	if trimmed == "" {
 		return "", ""
 	}
-	expanded := expandHomePath(trimmed)
+	expanded := config.ExpandHomePath(trimmed)
 	if abs, err := filepath.Abs(expanded); err == nil {
 		absClean = filepath.Clean(abs)
 	} else {
@@ -3530,12 +3580,12 @@ func matchWorkspaceIDByPath(cfgStore *config.Store, rawPath string) string {
 	}
 
 	for _, ws := range cfgStore.ListWorkspaces() {
-		wsExpanded := strings.TrimSpace(expandHomePath(ws.Path))
+		wsExpanded := strings.TrimSpace(config.ExpandHomePath(ws.Path))
 		if wsExpanded != "" {
 			consider(ws.ID, wsExpanded)
 		}
 		for _, layer := range ws.Layers {
-			lp := strings.TrimSpace(expandHomePath(layer.Path))
+			lp := strings.TrimSpace(config.ExpandHomePath(layer.Path))
 			if lp == "" {
 				continue
 			}
@@ -3571,16 +3621,4 @@ func fallbackWorkspaceID(workspacePath string) string {
 
 func isProtectedPath(p string) bool {
 	return config.IsProtectedPath(p)
-}
-
-func expandHomePath(p string) string {
-	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			if p == "~" {
-				return home
-			}
-			return filepath.Join(home, p[2:])
-		}
-	}
-	return p
 }

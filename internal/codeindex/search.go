@@ -885,6 +885,10 @@ func walkRepoTextFiles(ctx context.Context, repoPath string, pathFilter *globMat
 	if err != nil {
 		return nil
 	}
+	// WalkDir does not descend into a symlinked root; resolve it so symlinked workspaces are searchable.
+	if resolved, err := filepath.EvalSymlinks(absRoot); err == nil {
+		absRoot = resolved
+	}
 	info, err := os.Stat(absRoot)
 	if err != nil || !info.IsDir() {
 		return nil

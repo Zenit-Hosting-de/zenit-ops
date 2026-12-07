@@ -24,15 +24,6 @@ type LayerRepoStatus struct {
 	Git          gitops.RepoStatus  `json:"git"`
 }
 
-func isHubOrchestratorRole(role string) bool {
-	switch strings.ToLower(strings.TrimSpace(role)) {
-	case "orchestrator", "master", "controller", "hub":
-		return true
-	default:
-		return false
-	}
-}
-
 func (s *Server) handleCreateSolution(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name                        string               `json:"name"`
@@ -57,7 +48,7 @@ func (s *Server) handleCreateSolution(w http.ResponseWriter, r *http.Request) {
 	if body.SetupHarnessAll {
 		seen := make(map[string]bool)
 		for _, l := range ws.Layers {
-			if isHubOrchestratorRole(l.Role) {
+			if config.IsOrchestratorRole(l.Role) {
 				continue
 			}
 			p := resolveWorkspaceLayerPath(ws.Path, l.Path)

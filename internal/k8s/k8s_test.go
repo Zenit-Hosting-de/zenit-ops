@@ -509,15 +509,15 @@ func TestDeepK8sOperationsAndValidation(t *testing.T) {
 	}
 }
 
-func TestLimitedBufferCap(t *testing.T) {
-	lb := &limitedBuffer{maxBytes: 16}
-	n, err := lb.Write([]byte("0123456789abcdefXYZ"))
-	if err != nil || n != 19 {
-		t.Fatalf("Write returned (%d, %v), want (19, nil)", n, err)
+func TestCurrentContext(t *testing.T) {
+	svc := NewService()
+	svc.execFn = func(_ context.Context, _ []string, args ...string) (string, error) {
+		if n := len(args); n < 2 || args[n-2] != "config" || args[n-1] != "current-context" {
+			t.Fatalf("unexpected kubectl args %v", args)
+		}
+		return "prod\n", nil
 	}
-	if !lb.truncated || lb.String() != "0123456789abcdef" {
-		t.Fatalf("unexpected limitedBuffer state: truncated=%v content=%q", lb.truncated, lb.String())
+	if got := svc.CurrentContext(context.Background()); got != "prod" {
+		t.Fatalf("CurrentContext = %q, want prod", got)
 	}
 }
-
-

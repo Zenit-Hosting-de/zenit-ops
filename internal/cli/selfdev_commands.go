@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -27,65 +28,37 @@ const (
 
 func runSelfStatus(args []string, stdout, stderr io.Writer, version, dataDir string) int {
 	repoArg := "."
-	pathSet := false
 	port := 0
 	strict := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--port" || arg == "-port":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --port benötigt eine Portnummer.")
-				return 2
-			}
-			i++
-			p, err := parseSelfDevPort(args[i])
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			port = p
-		case strings.HasPrefix(arg, "--port="):
-			p, err := parseSelfDevPort(strings.TrimPrefix(arg, "--port="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			port = p
-		case arg == "--strict":
-			strict = true
-		case strings.HasPrefix(arg, "--strict="):
-			v, err := parseSelfDevBoolFlag("--strict", strings.TrimPrefix(arg, "--strict="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			strict = v
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := parseSelfDevBoolFlag("--json", strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, selfStatusUsage)
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für self-status: %s\n", arg)
+	var portRaw *string
+	fs := newFlagSet("self-status", stderr)
+	fs.Usage = func() { fmt.Fprintln(stdout, selfStatusUsage) }
+	fs.Func("port", "", func(v string) error { portRaw = &v; return nil })
+	fs.BoolVar(&strict, "strict", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	if portRaw != nil {
+		p, err := parseSelfDevPort(*portRaw)
+		if err != nil {
+			fmt.Fprintf(stderr, "Fehler: %v\n", err)
 			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
 		}
+		port = p
 	}
 
 	absPath, err := resolveExistingDir(repoArg)
@@ -134,82 +107,32 @@ func runSelfStatus(args []string, stdout, stderr io.Writer, version, dataDir str
 
 func runSelfVerify(args []string, stdout, stderr io.Writer, version, dataDir string) int {
 	repoArg := "."
-	pathSet := false
 	opts := selfdev.VerifyOptions{}
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--fast":
-			opts.Fast = true
-		case strings.HasPrefix(arg, "--fast="):
-			v, err := parseSelfDevBoolFlag("--fast", strings.TrimPrefix(arg, "--fast="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			opts.Fast = v
-		case arg == "--css-only":
-			opts.CSSOnly = true
-		case strings.HasPrefix(arg, "--css-only="):
-			v, err := parseSelfDevBoolFlag("--css-only", strings.TrimPrefix(arg, "--css-only="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			opts.CSSOnly = v
-		case arg == "--skip-tests":
-			opts.SkipTests = true
-		case strings.HasPrefix(arg, "--skip-tests="):
-			v, err := parseSelfDevBoolFlag("--skip-tests", strings.TrimPrefix(arg, "--skip-tests="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			opts.SkipTests = v
-		case arg == "--browser":
-			opts.WithBrowser = true
-		case strings.HasPrefix(arg, "--browser="):
-			v, err := parseSelfDevBoolFlag("--browser", strings.TrimPrefix(arg, "--browser="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			opts.WithBrowser = v
-		case arg == "--browser-url":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --browser-url benötigt eine URL.")
-				return 2
-			}
-			i++
-			opts.BrowserURL = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--browser-url="):
-			opts.BrowserURL = strings.TrimSpace(strings.TrimPrefix(arg, "--browser-url="))
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := parseSelfDevBoolFlag("--json", strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, selfVerifyUsage)
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für self-verify: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("self-verify", stderr)
+	fs.Usage = func() { fmt.Fprintln(stdout, selfVerifyUsage) }
+	fs.BoolVar(&opts.Fast, "fast", false, "")
+	fs.BoolVar(&opts.CSSOnly, "css-only", false, "")
+	fs.BoolVar(&opts.SkipTests, "skip-tests", false, "")
+	fs.BoolVar(&opts.WithBrowser, "browser", false, "")
+	fs.StringVar(&opts.BrowserURL, "browser-url", "", "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
 	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	opts.BrowserURL = strings.TrimSpace(opts.BrowserURL)
 
 	absPath, err := resolveExistingDir(repoArg)
 	if err != nil {
@@ -257,7 +180,6 @@ func runSelfVerify(args []string, stdout, stderr io.Writer, version, dataDir str
 
 func runSelfPromote(args []string, stdout, stderr io.Writer, version, dataDir string) int {
 	repoArg := "."
-	pathSet := false
 	targetBinary := ""
 	port := 0
 	fast := false
@@ -268,115 +190,41 @@ func runSelfPromote(args []string, stdout, stderr io.Writer, version, dataDir st
 	rollback := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--target":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --target benötigt einen Binary-Pfad.")
-				return 2
-			}
-			i++
-			targetBinary = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--target="):
-			targetBinary = strings.TrimSpace(strings.TrimPrefix(arg, "--target="))
-		case arg == "--port" || arg == "-port":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --port benötigt eine Portnummer.")
-				return 2
-			}
-			i++
-			p, err := parseSelfDevPort(args[i])
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			port = p
-		case strings.HasPrefix(arg, "--port="):
-			p, err := parseSelfDevPort(strings.TrimPrefix(arg, "--port="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			port = p
-		case arg == "--fast":
-			fast = true
-		case strings.HasPrefix(arg, "--fast="):
-			v, err := parseSelfDevBoolFlag("--fast", strings.TrimPrefix(arg, "--fast="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			fast = v
-		case arg == "--skip-tests":
-			skipTests = true
-		case strings.HasPrefix(arg, "--skip-tests="):
-			v, err := parseSelfDevBoolFlag("--skip-tests", strings.TrimPrefix(arg, "--skip-tests="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			skipTests = v
-		case arg == "--skip-verify":
-			skipVerify = true
-		case strings.HasPrefix(arg, "--skip-verify="):
-			v, err := parseSelfDevBoolFlag("--skip-verify", strings.TrimPrefix(arg, "--skip-verify="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			skipVerify = v
-		case arg == "--browser":
-			withBrowser = true
-		case strings.HasPrefix(arg, "--browser="):
-			v, err := parseSelfDevBoolFlag("--browser", strings.TrimPrefix(arg, "--browser="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			withBrowser = v
-		case arg == "--no-restart":
-			noRestart = true
-		case strings.HasPrefix(arg, "--no-restart="):
-			v, err := parseSelfDevBoolFlag("--no-restart", strings.TrimPrefix(arg, "--no-restart="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			noRestart = v
-		case arg == "--rollback":
-			rollback = true
-		case strings.HasPrefix(arg, "--rollback="):
-			v, err := parseSelfDevBoolFlag("--rollback", strings.TrimPrefix(arg, "--rollback="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			rollback = v
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := parseSelfDevBoolFlag("--json", strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, selfPromoteUsage)
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für self-promote: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	var portRaw *string
+	fs := newFlagSet("self-promote", stderr)
+	fs.Usage = func() { fmt.Fprintln(stdout, selfPromoteUsage) }
+	fs.StringVar(&targetBinary, "target", "", "")
+	fs.Func("port", "", func(v string) error { portRaw = &v; return nil })
+	fs.BoolVar(&fast, "fast", false, "")
+	fs.BoolVar(&skipTests, "skip-tests", false, "")
+	fs.BoolVar(&skipVerify, "skip-verify", false, "")
+	fs.BoolVar(&withBrowser, "browser", false, "")
+	fs.BoolVar(&noRestart, "no-restart", false, "")
+	fs.BoolVar(&rollback, "rollback", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
 	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	if portRaw != nil {
+		p, err := parseSelfDevPort(*portRaw)
+		if err != nil {
+			fmt.Fprintf(stderr, "Fehler: %v\n", err)
+			return 2
+		}
+		port = p
+	}
+	targetBinary = strings.TrimSpace(targetBinary)
 
 	absPath, err := resolveExistingDir(repoArg)
 	if err != nil {
@@ -462,140 +310,49 @@ func runSelfImprove(args []string, stdout, stderr io.Writer, version, dataDir st
 	}
 	port := 0
 	asJSON := false
-	var taskParts []string
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--path":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --path benötigt einen Verzeichnispfad.")
-				return 2
-			}
-			i++
-			repoArg = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--path="):
-			repoArg = strings.TrimSpace(strings.TrimPrefix(arg, "--path="))
-		case arg == "--provider":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --provider benötigt eine Provider-ID.")
-				return 2
-			}
-			i++
-			opts.Provider = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--provider="):
-			opts.Provider = strings.TrimSpace(strings.TrimPrefix(arg, "--provider="))
-		case arg == "--model":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --model benötigt einen Modellnamen.")
-				return 2
-			}
-			i++
-			opts.Model = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--model="):
-			opts.Model = strings.TrimSpace(strings.TrimPrefix(arg, "--model="))
-		case arg == "--effort":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --effort benötigt einen Wert (z. B. low, medium, high).")
-				return 2
-			}
-			i++
-			opts.Effort = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--effort="):
-			opts.Effort = strings.TrimSpace(strings.TrimPrefix(arg, "--effort="))
-		case arg == "--max-iterations":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --max-iterations benötigt eine Zahl zwischen 1 und 5.")
-				return 2
-			}
-			i++
-			n, err := parseSelfDevIterations(args[i])
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			opts.MaxIterations = n
-		case strings.HasPrefix(arg, "--max-iterations="):
-			n, err := parseSelfDevIterations(strings.TrimPrefix(arg, "--max-iterations="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			opts.MaxIterations = n
-		case arg == "--fast":
-			opts.FastVerify = true
-		case strings.HasPrefix(arg, "--fast="):
-			v, err := parseSelfDevBoolFlag("--fast", strings.TrimPrefix(arg, "--fast="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			opts.FastVerify = v
-		case arg == "--browser":
-			opts.WithBrowser = true
-		case strings.HasPrefix(arg, "--browser="):
-			v, err := parseSelfDevBoolFlag("--browser", strings.TrimPrefix(arg, "--browser="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			opts.WithBrowser = v
-		case arg == "--browser-url":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --browser-url benötigt eine URL.")
-				return 2
-			}
-			i++
-			opts.BrowserURL = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--browser-url="):
-			opts.BrowserURL = strings.TrimSpace(strings.TrimPrefix(arg, "--browser-url="))
-		case arg == "--auto-promote":
-			opts.AutoPromote = true
-		case strings.HasPrefix(arg, "--auto-promote="):
-			v, err := parseSelfDevBoolFlag("--auto-promote", strings.TrimPrefix(arg, "--auto-promote="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			opts.AutoPromote = v
-		case arg == "--port" || arg == "-port":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --port benötigt eine Portnummer.")
-				return 2
-			}
-			i++
-			p, err := parseSelfDevPort(args[i])
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			port = p
-		case strings.HasPrefix(arg, "--port="):
-			p, err := parseSelfDevPort(strings.TrimPrefix(arg, "--port="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			port = p
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := parseSelfDevBoolFlag("--json", strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: %v\n", err)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, selfImproveUsage)
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für self-improve: %s\n", arg)
-			return 2
-		default:
-			taskParts = append(taskParts, arg)
-		}
+	var portRaw, iterRaw *string
+	fs := newFlagSet("self-improve", stderr)
+	fs.Usage = func() { fmt.Fprintln(stdout, selfImproveUsage) }
+	fs.StringVar(&repoArg, "path", repoArg, "")
+	fs.StringVar(&opts.Provider, "provider", "", "")
+	fs.StringVar(&opts.Model, "model", "", "")
+	fs.StringVar(&opts.Effort, "effort", "", "")
+	fs.Func("max-iterations", "", func(v string) error { iterRaw = &v; return nil })
+	fs.BoolVar(&opts.FastVerify, "fast", false, "")
+	fs.BoolVar(&opts.WithBrowser, "browser", false, "")
+	fs.StringVar(&opts.BrowserURL, "browser-url", "", "")
+	fs.BoolVar(&opts.AutoPromote, "auto-promote", false, "")
+	fs.Func("port", "", func(v string) error { portRaw = &v; return nil })
+	fs.BoolVar(&asJSON, "json", false, "")
+	taskParts, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
 	}
+	if err != nil {
+		return 2
+	}
+	if iterRaw != nil {
+		n, err := parseSelfDevIterations(*iterRaw)
+		if err != nil {
+			fmt.Fprintf(stderr, "Fehler: %v\n", err)
+			return 2
+		}
+		opts.MaxIterations = n
+	}
+	if portRaw != nil {
+		p, err := parseSelfDevPort(*portRaw)
+		if err != nil {
+			fmt.Fprintf(stderr, "Fehler: %v\n", err)
+			return 2
+		}
+		port = p
+	}
+	repoArg = strings.TrimSpace(repoArg)
+	opts.Provider = strings.TrimSpace(opts.Provider)
+	opts.Model = strings.TrimSpace(opts.Model)
+	opts.Effort = strings.TrimSpace(opts.Effort)
+	opts.BrowserURL = strings.TrimSpace(opts.BrowserURL)
 
 	opts.Task = strings.TrimSpace(strings.Join(taskParts, " "))
 	if opts.Task == "" {
@@ -872,14 +629,6 @@ func parseSelfDevIterations(raw string) (int, error) {
 		return 0, fmt.Errorf("ungültiger Wert für --max-iterations %q (erwartet 1-5)", raw)
 	}
 	return n, nil
-}
-
-func parseSelfDevBoolFlag(flagName, raw string) (bool, error) {
-	v, err := strconv.ParseBool(strings.TrimSpace(raw))
-	if err != nil {
-		return false, fmt.Errorf("ungültiger Wert für %s: %q", flagName, raw)
-	}
-	return v, nil
 }
 
 func stepStatusBadge(status string) string {

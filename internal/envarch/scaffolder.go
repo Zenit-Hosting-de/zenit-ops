@@ -3,6 +3,7 @@ package envarch
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -789,13 +790,33 @@ func extractStackSignals(p ProjectProfile) stackSignals {
 
 // --- Planning & Non-Destructive File Status ---
 
+// escapesRoot reports whether path, resolved through symlinks of its nearest existing ancestor, leaves root.
+func escapesRoot(root, path string) bool {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return false
+	}
+	for p := path; ; p = filepath.Dir(p) {
+		real, err := filepath.EvalSymlinks(p)
+		if err == nil {
+			rel, err := filepath.Rel(realRoot, real)
+			return err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+		}
+		if !errors.Is(err, fs.ErrNotExist) || filepath.Dir(p) == p {
+			return true
+		}
+	}
+}
+
 func planMarkdownArtifact(rootPath string, spec artifactSpec) PlannedFile {
 	action := "create"
 	preview := spec.content
 
 	if strings.TrimSpace(rootPath) != "" {
 		full := filepath.Join(rootPath, filepath.FromSlash(spec.relPath))
-		if raw, err := os.ReadFile(full); err == nil {
+		if escapesRoot(rootPath, full) {
+			action, preview = "skip", ""
+		} else if raw, err := os.ReadFile(full); err == nil {
 			if strings.TrimSpace(string(raw)) != "" {
 				action = "skip"
 				preview = string(raw)
@@ -831,6 +852,10 @@ func planAgentsIgnore(rootPath string, sig stackSignals) PlannedFile {
 	}
 
 	fullPath := filepath.Join(rootPath, ".agentignore")
+	if escapesRoot(rootPath, fullPath) {
+		pf.Action, pf.Preview = "skip", ""
+		return pf
+	}
 	existingBytes, err := os.ReadFile(fullPath)
 	if err != nil {
 		return pf
@@ -2303,35 +2328,8 @@ func containsFold(list []string, target string) bool {
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".zenit-scaffolder-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return config.WriteFileAtomic(path, data, perm)
 }

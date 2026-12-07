@@ -121,6 +121,7 @@ func TestForgeSyncToolsSchema(t *testing.T) {
 		{name: "sync switch_branch missing branch", tool: "zenit_forge_git_sync", args: json.RawMessage(`{"action":"switch_branch"}`)},
 		{name: "sync tag missing tagName", tool: "zenit_forge_git_sync", args: json.RawMessage(`{"action":"tag"}`)},
 		{name: "sync protected path", tool: "zenit_forge_git_sync", args: protectedPathJSON},
+		{name: "sync push forceWithLease", tool: "zenit_forge_git_sync", args: json.RawMessage(`{"action":"push","forceWithLease":true}`)},
 		{name: "changelog invalid bump", tool: "zenit_forge_changelog", args: json.RawMessage(`{"bump":"gigantic"}`)},
 		{name: "changelog negative maxCommits", tool: "zenit_forge_changelog", args: json.RawMessage(`{"maxCommits":-5}`)},
 		{name: "release missing tagName", tool: "zenit_forge_release_publish", args: json.RawMessage(`{}`)},
@@ -133,6 +134,11 @@ func TestForgeSyncToolsSchema(t *testing.T) {
 		if !res.IsError {
 			t.Errorf("%s: expected IsError=true, got %+v", tc.name, res)
 		}
+	}
+
+	res, _ := srv.callForgeSyncTool(context.Background(), "zenit_forge_git_sync", json.RawMessage(`{"action":"push","forceWithLease":true}`))
+	if len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "Force-Push") {
+		t.Fatalf("expected force-push rejection message, got %+v", res)
 	}
 }
 

@@ -8,9 +8,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 )
 
 var (
@@ -21,7 +24,16 @@ var (
 type workspaceState struct {
 	Config     Config     `json:"config"`
 	Deliveries []Delivery `json:"deliveries"`
+	// Rejected holds deliveries refused before authentication, kept apart so spam cannot evict real entries.
+	Rejected []Delivery `json:"rejected,omitempty"`
+	// SeenKeys remembers recent delivery IDs and body hashes (newest last) for replay protection.
+	SeenKeys []string `json:"seenKeys,omitempty"`
 }
+
+const (
+	maxRejectedDeliveries = 5
+	maxSeenKeys           = 1000
+)
 
 // Store persists per-workspace webhook configuration and recent delivery logs
 // atomically under <dataDir>/webhooks/<wsID>.json with 0600 permissions.
@@ -98,39 +110,9 @@ func (s *Store) saveLocked(wsID string, st workspaceState) error {
 		return fmt.Errorf("webhooks: ensure store directory: %w", err)
 	}
 
-	tmp, err := os.CreateTemp(s.dir, wsID+".tmp.*")
-	if err != nil {
-		return fmt.Errorf("webhooks: create temp file: %w", err)
+	if err := config.WriteFileAtomic(s.filePath(wsID), data, 0o600); err != nil {
+		return fmt.Errorf("webhooks: write state file: %w", err)
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("webhooks: chmod temp file: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("webhooks: write temp file: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("webhooks: sync temp file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("webhooks: close temp file: %w", err)
-	}
-
-	target := s.filePath(wsID)
-	if err := os.Rename(tmpPath, target); err != nil {
-		return fmt.Errorf("webhooks: rename temp file: %w", err)
-	}
-	cleanup = false
 	return nil
 }
 
@@ -200,6 +182,9 @@ func (s *Store) RecordDelivery(wsID string, d Delivery) (Delivery, error) {
 	if strings.TrimSpace(d.ID) == "" {
 		d.ID = newDeliveryID()
 	}
+	// Rejected deliveries are logged before authentication; EventType is the raw event header (up to 1 MiB).
+	d.EventType = config.TruncateRunes(d.EventType, 128)
+	d.Summary = config.TruncateRunes(d.Summary, 1024)
 	d.WorkspaceID = id
 	if d.ReceivedAt.IsZero() {
 		d.ReceivedAt = time.Now().UTC()
@@ -219,6 +204,85 @@ func (s *Store) RecordDelivery(wsID string, d Delivery) (Delivery, error) {
 	return d, nil
 }
 
+// RecordRejected logs a delivery refused before authentication in a small separate list,
+// coalescing it into the newest entry when provider and reason match.
+func (s *Store) RecordRejected(wsID string, d Delivery) error {
+	id, err := validateWorkspaceID(wsID)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	st, err := s.loadLocked(id)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	if len(st.Rejected) > 0 && st.Rejected[0].Provider == d.Provider && st.Rejected[0].ActionTaken == d.ActionTaken {
+		st.Rejected[0].Count = max(st.Rejected[0].Count, 1) + 1
+		st.Rejected[0].ReceivedAt = now
+	} else {
+		d.ID = newDeliveryID()
+		d.EventType = config.TruncateRunes(d.EventType, 128)
+		d.Summary = config.TruncateRunes(d.Summary, 1024)
+		d.WorkspaceID = id
+		d.ReceivedAt = now
+		d.Count = 1
+		st.Rejected = append([]Delivery{d}, st.Rejected...)
+		if len(st.Rejected) > maxRejectedDeliveries {
+			st.Rejected = st.Rejected[:maxRejectedDeliveries]
+		}
+	}
+	return s.saveLocked(id, st)
+}
+
+// MarkSeen atomically records the given delivery keys and reports whether any of them was seen before.
+func (s *Store) MarkSeen(wsID string, keys ...string) (bool, error) {
+	id, err := validateWorkspaceID(wsID)
+	if err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	st, err := s.loadLocked(id)
+	if err != nil {
+		return false, err
+	}
+	for _, k := range keys {
+		if k != "" && slices.Contains(st.SeenKeys, k) {
+			return true, nil
+		}
+	}
+	for _, k := range keys {
+		if k != "" {
+			st.SeenKeys = append(st.SeenKeys, k)
+		}
+	}
+	if len(st.SeenKeys) > maxSeenKeys {
+		st.SeenKeys = st.SeenKeys[len(st.SeenKeys)-maxSeenKeys:]
+	}
+	return false, s.saveLocked(id, st)
+}
+
+// ForgetSeen removes delivery keys again, so a provider retry of a delivery that failed is processed.
+func (s *Store) ForgetSeen(wsID string, keys ...string) error {
+	id, err := validateWorkspaceID(wsID)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	st, err := s.loadLocked(id)
+	if err != nil {
+		return err
+	}
+	st.SeenKeys = slices.DeleteFunc(st.SeenKeys, func(k string) bool { return slices.Contains(keys, k) })
+	return s.saveLocked(id, st)
+}
+
 // ListDeliveries returns the recent webhook deliveries for wsID (newest first).
 func (s *Store) ListDeliveries(wsID string) ([]Delivery, error) {
 	id, err := validateWorkspaceID(wsID)
@@ -232,8 +296,8 @@ func (s *Store) ListDeliveries(wsID string) ([]Delivery, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Delivery, len(st.Deliveries))
-	copy(out, st.Deliveries)
+	out := append(slices.Clone(st.Deliveries), st.Rejected...)
+	slices.SortStableFunc(out, func(a, b Delivery) int { return b.ReceivedAt.Compare(a.ReceivedAt) })
 	return out, nil
 }
 

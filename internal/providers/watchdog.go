@@ -169,12 +169,17 @@ func resolveGitDir(workDir string) string {
 	return ""
 }
 
+const maxWorkDirClockSkew = 5 * time.Minute
+
 // latestWorkDirActivity scans workDir (bounded to prevent overhead on huge repos)
 // to detect file writes or git index updates newer than since.
 func latestWorkDirActivity(workDir string, since time.Time) (time.Time, bool) {
 	var newest time.Time
+	// A far-future mtime (touch -d 2099 …) would count as activity forever and disable the timeout;
+	// the slack keeps fresh files on clock-skewed network filesystems/containers counting.
+	latestPlausible := time.Now().Add(maxWorkDirClockSkew)
 	consider := func(t time.Time) {
-		if t.After(newest) {
+		if t.After(newest) && !t.After(latestPlausible) {
 			newest = t
 		}
 	}

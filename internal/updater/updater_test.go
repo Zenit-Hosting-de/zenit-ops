@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -154,6 +155,22 @@ func TestUpdaterRejectsBadSHA256(t *testing.T) {
 	if string(got) != "original-safe" {
 		t.Fatalf("original binary must stay intact on checksum failure, got %q", string(got))
 	}
+	assertOnlyTarget := func() {
+		t.Helper()
+		entries, _ := os.ReadDir(filepath.Dir(targetBin))
+		if len(entries) != 1 {
+			t.Fatalf("partial download left behind: %v", entries)
+		}
+	}
+	assertOnlyTarget()
+
+	// An oversized download is refused and leaves nothing behind.
+	defer func(old int64) { maxBinaryBytes = old }(maxBinaryBytes)
+	maxBinaryBytes = 8
+	if _, err := u.Apply(context.Background(), targetBin); err == nil || !strings.Contains(err.Error(), "Limit") {
+		t.Fatalf("expected size limit error, got %v", err)
+	}
+	assertOnlyTarget()
 }
 
 func TestUpdaterFailsClosedWhenChecksumsMissing(t *testing.T) {

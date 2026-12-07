@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/quality"
 )
 
 func TestDiscoverWorkspace_AllSourcesAndNestedFrontend(t *testing.T) {
@@ -92,22 +93,22 @@ _helper:
 		source  string
 		command string
 	}{
-		"core:go:test":             {source: "go", command: "go test -race ./..."},
-		"core:go:vet":              {source: "go", command: "go vet ./..."},
-		"core:go:build":            {source: "go", command: "go build ./..."},
-		"core:npm:frontend:dev":    {source: "npm", command: "npm run dev"},
-		"core:npm:frontend:build":  {source: "npm", command: "npm run build"},
-		"core:npm:frontend:test":   {source: "npm", command: "npm run test"},
-		"core:npm:frontend:lint":   {source: "npm", command: "npm run lint"},
-		"core:make:build":          {source: "make", command: "make build"},
-		"core:make:test-unit":      {source: "make", command: "make test-unit"},
-		"core:cargo:test":          {source: "cargo", command: "cargo test"},
-		"core:cargo:check":         {source: "cargo", command: "cargo check"},
-		"core:python:pytest":       {source: "python", command: "pytest"},
-		"core:docker:ps":           {source: "docker", command: "docker compose ps"},
-		"web:hook:post-hook":       {source: "hook", command: "echo hook-ok"},
-		"web:npm:start":            {source: "npm", command: "npm run start"},
-		"web:docker:ps":            {source: "docker", command: "docker compose ps"},
+		"core:go:test":            {source: "go", command: "go test -race ./..."},
+		"core:go:vet":             {source: "go", command: "go vet ./..."},
+		"core:go:build":           {source: "go", command: "go build ./..."},
+		"core:npm:frontend:dev":   {source: "npm", command: "npm run dev"},
+		"core:npm:frontend:build": {source: "npm", command: "npm run build"},
+		"core:npm:frontend:test":  {source: "npm", command: "npm run test"},
+		"core:npm:frontend:lint":  {source: "npm", command: "npm run lint"},
+		"core:make:build":         {source: "make", command: "make build"},
+		"core:make:test-unit":     {source: "make", command: "make test-unit"},
+		"core:cargo:test":         {source: "cargo", command: "cargo test"},
+		"core:cargo:check":        {source: "cargo", command: "cargo check"},
+		"core:python:pytest":      {source: "python", command: "pytest"},
+		"core:docker:ps":          {source: "docker", command: "docker compose ps"},
+		"web:hook:post-hook":      {source: "hook", command: "echo hook-ok"},
+		"web:npm:start":           {source: "npm", command: "npm run start"},
+		"web:docker:ps":           {source: "docker", command: "docker compose ps"},
 	}
 
 	for id, want := range expected {
@@ -385,13 +386,13 @@ func TestDiscoverWorkspace_PackageManagersPythonToolsAndNestedWithoutGoMod(t *te
 	}
 
 	wantCmds := map[string]string{
-		"mono:npm:frontend:build":   "pnpm run build",
-		"mono:npm:web:test":         "yarn run test",
-		"mono:npm:apps/mobile:dev":  "bun run dev",
-		"py-uv:python:pytest":       "uv run pytest",
-		"py-uv:python:ruff":         "uv run ruff check .",
-		"py-poetry:python:pytest":   "poetry run pytest",
-		"py-poetry:python:ruff":     "poetry run ruff check .",
+		"mono:npm:frontend:build":  "pnpm run build",
+		"mono:npm:web:test":        "yarn run test",
+		"mono:npm:apps/mobile:dev": "bun run dev",
+		"py-uv:python:pytest":      "uv run pytest",
+		"py-uv:python:ruff":        "uv run ruff check .",
+		"py-poetry:python:pytest":  "poetry run pytest",
+		"py-poetry:python:ruff":    "poetry run ruff check .",
 	}
 	if runtime.GOOS != "windows" {
 		wantCmds["py-venv:python:pytest"] = ".venv/bin/pytest"
@@ -415,8 +416,8 @@ func TestDiscoverWorkspace_PackageManagersPythonToolsAndNestedWithoutGoMod(t *te
 }
 
 func TestRunByID_TimeoutProcessGroupKillAndBoundedBuffer(t *testing.T) {
-	// Test boundedTailBuffer directly with > 512 KiB of writes
-	buf := newBoundedTailBuffer(maxCaptureBytes)
+	// Test the capture buffer directly with > 512 KiB of writes
+	buf := quality.NewHeadTailBuffer(maxOutputBytes/4, maxOutputBytes*3/4-quality.MarkerRoom)
 	chunk := strings.Repeat("X", 64*1024)
 	for i := 0; i < 10; i++ {
 		if _, err := buf.Write([]byte(chunk)); err != nil {
@@ -424,15 +425,15 @@ func TestRunByID_TimeoutProcessGroupKillAndBoundedBuffer(t *testing.T) {
 		}
 	}
 	_, _ = buf.Write([]byte("\nFINAL_BOUNDED_TAIL"))
-	out, truncated := buf.StringAndTruncated()
-	if !truncated {
-		t.Errorf("expected boundedTailBuffer to report truncated=true")
+	out := buf.String()
+	if !buf.Truncated() {
+		t.Errorf("expected TailBuffer to report truncated=true")
 	}
-	if len(out) > maxCaptureBytes {
-		t.Fatalf("boundedTailBuffer exceeded cap: len=%d cap=%d", len(out), maxCaptureBytes)
+	if len(out) > maxOutputBytes {
+		t.Fatalf("TailBuffer exceeded cap: len=%d cap=%d", len(out), maxOutputBytes)
 	}
 	if !strings.HasSuffix(out, "FINAL_BOUNDED_TAIL") {
-		t.Errorf("boundedTailBuffer lost tail marker")
+		t.Errorf("TailBuffer lost tail marker")
 	}
 
 	if runtime.GOOS == "windows" {

@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/apistudio"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/browser"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/daemon"
 )
 
 const maxMCPBodyPreviewBytes = 8192
@@ -40,10 +42,9 @@ func (s *Server) ensureBrowser() *browser.Manager {
 		s.browser = browser.NewManager(s.dataDir)
 	}
 	mgr := s.browser
-	daemon := strings.TrimSpace(s.daemonURL)
 	s.mu.Unlock()
-	if daemon != "" {
-		mgr.SetSelfListenAddr(daemon)
+	for _, addr := range s.selfDaemonAddrs() {
+		browser.RegisterSelfListenAddr(addr)
 	}
 	return mgr
 }
@@ -54,40 +55,34 @@ func (s *Server) getDaemonURL() string {
 	return strings.TrimSpace(s.daemonURL)
 }
 
+// selfDaemonAddrs lists every address the admin API may listen on; the SSRF guards block all of
+// them. The stdio MCP process is never told the daemon URL, and a ZENIT_OPS_URL pointing at a
+// reverse proxy must not unblock the loopback port, so all sources and the default port count.
+func (s *Server) selfDaemonAddrs() []string {
+	addrs := []string{"http://127.0.0.1:3333"}
+	if u := s.getDaemonURL(); u != "" {
+		addrs = append(addrs, u)
+	}
+	if u := strings.TrimSpace(os.Getenv("ZENIT_OPS_URL")); u != "" {
+		addrs = append(addrs, u)
+	}
+	if strings.TrimSpace(s.dataDir) != "" {
+		if meta, err := daemon.ReadMetadata(s.dataDir); err == nil {
+			if u := daemonMetadataBaseURL(meta); u != "" {
+				addrs = append(addrs, u)
+			}
+		}
+	}
+	return addrs
+}
+
 func (s *Server) checkSelfSSRF(targetURL string) error {
 	parsed, err := url.Parse(strings.TrimSpace(targetURL))
 	if err != nil || parsed == nil {
 		return nil
 	}
-	if apistudio.IsSelfTarget(parsed) {
+	if apistudio.IsSelfTarget(parsed, s.selfDaemonAddrs()...) {
 		return fmt.Errorf("Ziel %q durch Self-SSRF-Schutz blockiert (interne Zenit-Ops-API nicht erreichbar)", parsed.Host)
-	}
-	if daemon := s.getDaemonURL(); daemon != "" {
-		if du, dErr := url.Parse(daemon); dErr == nil && du != nil && du.Host != "" {
-			dPort := du.Port()
-			if dPort == "" {
-				if strings.EqualFold(du.Scheme, "https") {
-					dPort = "443"
-				} else {
-					dPort = "80"
-				}
-			}
-			tPort := parsed.Port()
-			if tPort == "" {
-				if strings.EqualFold(parsed.Scheme, "https") {
-					tPort = "443"
-				} else {
-					tPort = "80"
-				}
-			}
-			if dPort != "" && dPort == tPort {
-				h := strings.ToLower(strings.Trim(strings.TrimSpace(parsed.Hostname()), "[]"))
-				dh := strings.ToLower(strings.Trim(strings.TrimSpace(du.Hostname()), "[]"))
-				if h == dh || h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "0.0.0.0" || h == "::" {
-					return fmt.Errorf("Ziel %q durch Self-SSRF-Schutz blockiert (interne Zenit-Ops-API nicht erreichbar)", parsed.Host)
-				}
-			}
-		}
 	}
 	return nil
 }
@@ -166,6 +161,8 @@ func (s *Server) toolAPIRequest(ctx context.Context, rawArgs json.RawMessage) ca
 		Body:       args.Body,
 		TimeoutMs:  args.TimeoutMs,
 		Assertions: args.Assertions,
+		// Redirect hops are re-checked inside Execute, which only knows this process's registry.
+		SelfListenAddrs: s.selfDaemonAddrs(),
 	}, true)
 
 	if execResp.Error != "" {

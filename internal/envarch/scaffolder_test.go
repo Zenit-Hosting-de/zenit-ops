@@ -866,3 +866,59 @@ func hasRuleID(rules []config.RuleItem, id string) bool {
 	}
 	return false
 }
+
+func TestPlansDoNotFollowSymlinksOutOfWorkspace(t *testing.T) {
+	ws := t.TempDir()
+	outside := t.TempDir()
+	write := func(p, s string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(target, name string) {
+		t.Helper()
+		if err := os.Symlink(target, filepath.Join(ws, name)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	write(filepath.Join(outside, "notes.md"), "leakme notes")
+	write(filepath.Join(outside, "ignore"), "leakme-ignore\n")
+	write(filepath.Join(outside, "creds.json"), `{"auths":{"leakme":{}}}`)
+	if err := os.MkdirAll(filepath.Join(ws, ".agent"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link(filepath.Join(outside, "notes.md"), ".agent/AGENTS.md")
+	link(filepath.Join(outside, "ignore"), ".agentignore")
+	link(filepath.Join(outside, "creds.json"), ".mcp.json")
+	if err := os.MkdirAll(filepath.Join(outside, "cursordir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link(filepath.Join(outside, "cursordir"), ".cursor")
+
+	profile := ProjectProfile{WorkspaceID: "ws-link", WorkspaceName: "Link", RootPath: ws}
+	planned, _, _, _, err := WriteContextArtifacts(profile, nil, false)
+	if err != nil {
+		t.Fatalf("WriteContextArtifacts: %v", err)
+	}
+	for _, pf := range planned {
+		if strings.Contains(pf.Preview, "leakme") {
+			t.Errorf("%s preview leaks symlink target content", pf.Path)
+		}
+	}
+	if raw, _ := os.ReadFile(filepath.Join(outside, "notes.md")); string(raw) != "leakme notes" {
+		t.Errorf("outside file modified: %q", raw)
+	}
+
+	for _, id := range []string{"project_mcp", "cursor"} {
+		if _, err := PlanMCPConfigs(ws, t.TempDir(), []string{id}, nil); !errors.Is(err, config.ErrProtectedPath) {
+			t.Errorf("PlanMCPConfigs(%s) through symlink: want ErrProtectedPath, got %v", id, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(outside, "cursordir", "mcp.json")); err == nil {
+		t.Error("cursor config written outside workspace")
+	}
+}

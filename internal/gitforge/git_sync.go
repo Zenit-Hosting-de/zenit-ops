@@ -208,7 +208,7 @@ func (s *Service) Fetch(ctx context.Context, repoPath string, req GitFetchReques
 		if req.Tags {
 			args = append(args, "--tags")
 		}
-		args = append(args, remoteArg)
+		args = append(args, "--", remoteArg)
 		if useTransient && target.remoteName != "" {
 			args = append(args, fmt.Sprintf("+refs/heads/*:refs/remotes/%s/*", target.remoteName))
 		}
@@ -289,6 +289,13 @@ func (s *Service) Pull(ctx context.Context, repoPath string, req GitPullRequest)
 	if pullBranch == "" {
 		pullBranch = syncResolvePullBranch(ctx, dir, target.remoteName, currentBranch)
 	}
+	if pullBranch != "" && pullBranch != "HEAD" {
+		if err := syncValidateBranchName(pullBranch); err != nil {
+			res.Branch = currentBranch
+			res.Error = err.Error()
+			return res, err
+		}
+	}
 	if pullBranch != "" {
 		res.Branch = pullBranch
 	} else {
@@ -325,7 +332,7 @@ func (s *Service) Pull(ctx context.Context, repoPath string, req GitPullRequest)
 		if req.Autostash {
 			args = append(args, "--autostash")
 		}
-		args = append(args, remoteArg)
+		args = append(args, "--", remoteArg)
 
 		if useTransient {
 			refBranch := pullBranch
@@ -471,7 +478,7 @@ func (s *Service) Push(ctx context.Context, repoPath string, req GitPushRequest)
 		if req.ForceWithLease {
 			args = append(args, "--force-with-lease")
 		}
-		args = append(args, remoteArg, branch)
+		args = append(args, "--", remoteArg, branch)
 		return args, authCfg, activeURL, remoteArg, authUsed, nil
 	}
 
@@ -507,7 +514,7 @@ func (s *Service) Push(ctx context.Context, repoPath string, req GitPushRequest)
 	}
 
 	if req.PushTags {
-		tagOut, tagErr := syncRunGitConfig(ctx, dir, syncGitNetworkTimeout, target.inst.Token, authCfg, true, "push", remoteArg, "--tags")
+		tagOut, tagErr := syncRunGitConfig(ctx, dir, syncGitNetworkTimeout, target.inst.Token, authCfg, true, "push", "--tags", "--", remoteArg)
 		if trimmed := strings.TrimSpace(tagOut); trimmed != "" {
 			outputs = append(outputs, trimmed)
 		}
@@ -559,18 +566,20 @@ func (s *Service) SwitchBranch(ctx context.Context, repoPath string, req SwitchB
 		out    string
 		runErr error
 	)
+	// A trailing "--" makes git treat the argument as a revision only, never as a file to restore.
 	if req.Create {
 		args := []string{"checkout", "-b", branch}
 		if startPoint != "" {
 			args = append(args, startPoint)
 		}
-		out, runErr = syncRunGitConfig(ctx, dir, syncGitLocalTimeout, "", nil, true, args...)
+		out, runErr = syncRunGitConfig(ctx, dir, syncGitLocalTimeout, "", nil, true, append(args, "--")...)
 	} else {
-		out, runErr = syncRunGitConfig(ctx, dir, syncGitLocalTimeout, "", nil, true, "checkout", branch)
-		if runErr != nil {
+		out, runErr = syncRunGitConfig(ctx, dir, syncGitLocalTimeout, "", nil, true, "checkout", branch, "--")
+		// Only a missing local branch warrants the tracking fallback; otherwise keep git's real error.
+		if runErr != nil && !syncLocalBranchExists(ctx, dir, branch) {
 			// If branch only exists on remote (e.g. origin/<branch>), check out tracking branch.
 			if trackingRef := syncFindRemoteTrackingBranch(ctx, dir, branch); trackingRef != "" {
-				trackOut, trackErr := syncRunGitConfig(ctx, dir, syncGitLocalTimeout, "", nil, true, "checkout", "-t", trackingRef)
+				trackOut, trackErr := syncRunGitConfig(ctx, dir, syncGitLocalTimeout, "", nil, true, "checkout", "-t", trackingRef, "--")
 				out = trackOut
 				runErr = trackErr
 			}
@@ -675,34 +684,13 @@ func (s *Service) syncResolveTarget(ctx context.Context, dir, instanceID, remote
 	return info, nil
 }
 
-func syncIsHTTPURL(rawURL string) bool {
-	return isHTTPURL(rawURL)
-}
-
-func syncIsSSHURL(rawURL string) bool {
-	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" {
-		return false
-	}
-	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix(lower, "ssh://") || strings.HasPrefix(trimmed, "git@") {
-		return true
-	}
-	if !strings.Contains(trimmed, "://") {
-		if parsed, err := ParseRemoteURL(trimmed); err == nil && parsed.Scheme == "ssh" {
-			return true
-		}
-	}
-	return false
-}
-
 func syncDetermineAuthMode(remoteURL string, hasToken bool) string {
 	switch {
-	case syncIsHTTPURL(remoteURL) && hasToken:
+	case isHTTPURL(remoteURL) && hasToken:
 		return "pat-https"
-	case syncIsSSHURL(remoteURL) && hasToken:
+	case isSSHURL(remoteURL) && hasToken:
 		return "pat-https-fallback"
-	case syncIsSSHURL(remoteURL):
+	case isSSHURL(remoteURL):
 		return "ssh"
 	default:
 		return "anonymous"
@@ -711,9 +699,9 @@ func syncDetermineAuthMode(remoteURL string, hasToken bool) string {
 
 func syncAuthUsedForDirect(remoteURL string, hasToken bool) string {
 	switch {
-	case syncIsHTTPURL(remoteURL) && hasToken:
+	case isHTTPURL(remoteURL) && hasToken:
 		return "pat-https"
-	case syncIsSSHURL(remoteURL):
+	case isSSHURL(remoteURL):
 		return "ssh"
 	default:
 		return "anonymous"
@@ -902,6 +890,11 @@ func syncResolvePullBranch(ctx context.Context, dir, remoteName, currentBranch s
 	return ""
 }
 
+func syncLocalBranchExists(ctx context.Context, dir, branch string) bool {
+	_, err := syncRunGitConfig(ctx, dir, syncGitLocalTimeout, "", nil, false, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	return err == nil
+}
+
 func syncFindRemoteTrackingBranch(ctx context.Context, dir, branch string) string {
 	candidates := []string{"origin"}
 	if remoteName, _, err := detectGitRemoteURL(ctx, dir); err == nil && remoteName != "" && remoteName != "origin" {
@@ -910,7 +903,7 @@ func syncFindRemoteTrackingBranch(ctx context.Context, dir, branch string) strin
 	for _, remote := range candidates {
 		ref := fmt.Sprintf("refs/remotes/%s/%s", remote, branch)
 		if _, err := runServiceGit(ctx, dir, syncGitLocalTimeout, "", "show-ref", "--verify", "--quiet", ref); err == nil {
-			return remote + "/" + branch
+			return ref
 		}
 	}
 	return ""

@@ -1,7 +1,6 @@
 package dockerops
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -16,10 +15,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 )
 
 const (
@@ -92,44 +91,6 @@ func NewClientWithRunner(r CmdRunner) *Client {
 	return &Client{runner: r}
 }
 
-type limitedBuffer struct {
-	mu        sync.Mutex
-	buf       bytes.Buffer
-	limit     int
-	truncated bool
-}
-
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	origLen := len(p)
-	if b.limit <= 0 {
-		return origLen, nil
-	}
-	rem := b.limit - b.buf.Len()
-	if rem <= 0 {
-		b.truncated = true
-		return origLen, nil
-	}
-	if len(p) > rem {
-		_, _ = b.buf.Write(p[:rem])
-		b.truncated = true
-		return origLen, nil
-	}
-	_, _ = b.buf.Write(p)
-	return origLen, nil
-}
-
-func (b *limitedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !b.truncated {
-		return b.buf.String()
-	}
-	return b.buf.String() + "\n... [output truncated at 2 MiB]"
-}
-
 func defaultCmdRunner(ctx context.Context, dir, name string, args ...string) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -138,11 +99,14 @@ func defaultCmdRunner(ctx context.Context, dir, name string, args ...string) (st
 	if strings.TrimSpace(dir) != "" {
 		cmd.Dir = dir
 	}
-	buf := &limitedBuffer{limit: maxCmdOutputBytes}
+	buf := gitops.NewLimitedBuffer(maxCmdOutputBytes)
 	cmd.Stdout = buf
 	cmd.Stderr = buf
 	err := cmd.Run()
 	out := buf.String()
+	if buf.Truncated() {
+		out += "\n... [output truncated at 2 MiB]"
+	}
 	if err != nil {
 		return out, fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
 	}
@@ -836,7 +800,6 @@ func (c *Client) DiscoverComposeStacks(ws config.Workspace) []ComposeStack {
 	type scanRoot struct {
 		dir       string
 		layerName string
-		isWSRoot  bool
 	}
 
 	var roots []scanRoot

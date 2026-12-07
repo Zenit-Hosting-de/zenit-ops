@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -19,49 +21,20 @@ func runGraphQuery(args []string, stdout, stderr io.Writer) int {
 	refresh := false
 	explicitQuery := ""
 	querySet := false
-	var positional []string
-
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--presets" || arg == "-p":
-			showPresets = true
-		case strings.HasPrefix(arg, "--presets="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--presets="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --presets: %s\n", arg)
-				return 2
-			}
-			showPresets = v
-		case arg == "--query" || arg == "-q":
-			if i+1 >= len(args) {
-				fmt.Fprintf(stderr, "Fehler: %s benötigt eine GQL-Abfrage.\n", arg)
-				return 2
-			}
-			i++
-			explicitQuery = strings.TrimSpace(args[i])
-			querySet = true
-		case strings.HasPrefix(arg, "--query="):
-			explicitQuery = strings.TrimSpace(strings.TrimPrefix(arg, "--query="))
-			querySet = true
-		case arg == "--refresh":
-			refresh = true
-		case strings.HasPrefix(arg, "--refresh="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--refresh="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --refresh: %s\n", arg)
-				return 2
-			}
-			refresh = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, `Verwendung: zenit-ops graph-query [pfad] "<gql>" [--presets]`)
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für graph-query: %s\n", arg)
-			return 2
-		default:
-			positional = append(positional, arg)
-		}
+	fs := newFlagSet("graph-query", stderr)
+	fs.BoolVar(&showPresets, "presets", false, "")
+	fs.BoolVar(&showPresets, "p", false, "")
+	setQuery := func(v string) error { explicitQuery, querySet = strings.TrimSpace(v), true; return nil }
+	fs.Func("query", "", setQuery)
+	fs.Func("q", "", setQuery)
+	fs.BoolVar(&refresh, "refresh", false, "")
+	fs.Usage = func() { fmt.Fprintln(stdout, `Verwendung: zenit-ops graph-query [pfad] "<gql>" [--presets]`) }
+	positional, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
 	}
 
 	if showPresets {
@@ -237,47 +210,27 @@ func truncateCell(s string, maxLen int) string {
 
 func runGraphContracts(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 	strict := false
 	refresh := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--strict":
-			strict = true
-		case strings.HasPrefix(arg, "--strict="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--strict="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --strict: %s\n", arg)
-				return 2
-			}
-			strict = v
-		case arg == "--refresh":
-			refresh = true
-		case strings.HasPrefix(arg, "--refresh="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--refresh="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --refresh: %s\n", arg)
-				return 2
-			}
-			refresh = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-contracts [pfad] [--strict]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für graph-contracts: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("graph-contracts", stderr)
+	fs.BoolVar(&strict, "strict", false, "")
+	fs.BoolVar(&refresh, "refresh", false, "")
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-contracts [pfad] [--strict]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
 	}
-
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
 	absPath, err := resolveExistingDir(repoArg)
 	if err != nil {
 		fmt.Fprintf(stderr, "Fehler: %v\n", err)
@@ -385,84 +338,39 @@ func formatContractBackendLocation(link codegraph.ContractLink) string {
 
 func runGraphPlan(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 	task := ""
 	var focusFiles []string
 	maxSteps := cliGraphV4DefaultPlanSteps
 	refresh := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--task" || arg == "-t":
-			if i+1 >= len(args) {
-				fmt.Fprintf(stderr, "Fehler: %s benötigt eine Aufgabenbeschreibung.\n", arg)
-				return 2
-			}
-			i++
-			task = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--task="):
-			task = strings.TrimSpace(strings.TrimPrefix(arg, "--task="))
-		case arg == "--focus":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --focus benötigt eine kommaseparierte Liste von Dateien.")
-				return 2
-			}
-			i++
-			focusFiles = append(focusFiles, splitCSVItems(args[i])...)
-		case strings.HasPrefix(arg, "--focus="):
-			focusFiles = append(focusFiles, splitCSVItems(strings.TrimPrefix(arg, "--focus="))...)
-		case arg == "--steps" || arg == "--max-steps":
-			if i+1 >= len(args) {
-				fmt.Fprintf(stderr, "Fehler: %s benötigt eine positive Ganzzahl.\n", arg)
-				return 2
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültige Schrittanzahl %q (erwartet >= 1).\n", args[i])
-				return 2
-			}
-			maxSteps = n
-		case strings.HasPrefix(arg, "--steps="):
-			raw := strings.TrimPrefix(arg, "--steps=")
-			n, err := strconv.Atoi(raw)
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültige Schrittanzahl %q (erwartet >= 1).\n", raw)
-				return 2
-			}
-			maxSteps = n
-		case strings.HasPrefix(arg, "--max-steps="):
-			raw := strings.TrimPrefix(arg, "--max-steps=")
-			n, err := strconv.Atoi(raw)
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültige Schrittanzahl %q (erwartet >= 1).\n", raw)
-				return 2
-			}
-			maxSteps = n
-		case arg == "--refresh":
-			refresh = true
-		case strings.HasPrefix(arg, "--refresh="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--refresh="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --refresh: %s\n", arg)
-				return 2
-			}
-			refresh = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, `Verwendung: zenit-ops graph-plan [pfad] --task "<aufgabe>" [--focus <csv>] [--steps 10]`)
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für graph-plan: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("graph-plan", stderr)
+	fs.StringVar(&task, "task", "", "")
+	fs.StringVar(&task, "t", "", "")
+	fs.Func("focus", "", func(v string) error { focusFiles = append(focusFiles, splitCSVItems(v)...); return nil })
+	fs.Var((*decimalInt)(&maxSteps), "steps", "")
+	fs.Var((*decimalInt)(&maxSteps), "max-steps", "")
+	fs.BoolVar(&refresh, "refresh", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, `Verwendung: zenit-ops graph-plan [pfad] --task "<aufgabe>" [--focus <csv>] [--steps 10]`)
+	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	task = strings.TrimSpace(task)
+	if maxSteps <= 0 {
+		fmt.Fprintf(stderr, "Fehler: ungültige Schrittanzahl %q (erwartet >= 1).\n", strconv.Itoa(maxSteps))
+		return 2
 	}
 
 	if task == "" {

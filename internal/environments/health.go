@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/netguard"
 )
 
 const (
@@ -85,9 +87,16 @@ func ProbeHealth(ctx context.Context, env Environment) HealthProbeResult {
 			if len(ips) == 0 {
 				return nil, fmt.Errorf("failed to resolve host %q", host)
 			}
+			// Checked at dial time so every redirect hop is covered too.
+			if netguard.IsSelfHostPort(host, port) {
+				return nil, errors.New("blocked health probe target (Zenit Ops selbst)")
+			}
 			for _, ipAddr := range ips {
 				if isBlockedHealthProbeIP(ipAddr.IP) {
 					return nil, fmt.Errorf("blocked health probe target IP %s (cloud metadata / link-local)", ipAddr.IP.String())
+				}
+				if netguard.IsSelfHostPort(ipAddr.IP.String(), port) {
+					return nil, errors.New("blocked health probe target (Zenit Ops selbst)")
 				}
 			}
 			// Dial the first resolved safe IP directly to prevent DNS rebinding.

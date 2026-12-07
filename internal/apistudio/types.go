@@ -65,6 +65,9 @@ type ExecuteRequest struct {
 	Auth            *APIAuthConfig    `json:"auth,omitempty"`
 	FollowRedirects *bool             `json:"followRedirects,omitempty"`
 	Variables       map[string]string `json:"variables,omitempty"`
+	// SelfListenAddrs are extra Zenit Ops listen addresses to block (redirects included) when the
+	// caller's process has no registered self address, e.g. the stdio MCP server.
+	SelfListenAddrs []string `json:"-"`
 }
 
 // ExecuteResponse captures the live HTTP response, timing, and assertion results.

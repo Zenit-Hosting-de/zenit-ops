@@ -8,26 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
-	"time"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 )
 
 // DefaultChangelogMaxBytes is the default read cap for ReadExistingChangelog.
 const DefaultChangelogMaxBytes = 16384
-
-// BumpSuggestion holds SemVer version candidates and the recommended bump with a German explanation.
-type BumpSuggestion struct {
-	LatestTag   string `json:"latestTag"`
-	Recommended string `json:"recommended"`
-	Patch       string `json:"patch"`
-	Minor       string `json:"minor"`
-	Major       string `json:"major"`
-	Prerelease  string `json:"prerelease"`
-	Reason      string `json:"reason"`
-}
 
 // ChangelogFileResult summarizes the outcome of creating or updating CHANGELOG.md.
 type ChangelogFileResult struct {
@@ -38,20 +26,7 @@ type ChangelogFileResult struct {
 	BytesWritten   int    `json:"bytesWritten"`
 }
 
-// EnhancedChangelog contains a categorized Markdown changelog, optional compare link, and change counts.
-type EnhancedChangelog struct {
-	PrevTag       string `json:"prevTag"`
-	NextTag       string `json:"nextTag"`
-	CompareURL    string `json:"compareUrl,omitempty"`
-	Markdown      string `json:"markdown"`
-	BreakingCount int    `json:"breakingCount"`
-	FeatureCount  int    `json:"featureCount"`
-	FixCount      int    `json:"fixCount"`
-	SecurityCount int    `json:"securityCount"`
-}
-
 var (
-	semverTagRe          = regexp.MustCompile(`^([vV])?(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
 	conventionalCommitRe = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9_-]*)(?:\(([^)]*)\))?(!)?:\s*(.*)$`)
 	cveMentionRe         = regexp.MustCompile(`(?i)\bcve-\d{4}-\d+\b`)
 )
@@ -121,113 +96,6 @@ func parseConventionalCommit(subject string) parsedCommit {
 	return pc
 }
 
-func parseSemVer(tag string) (prefix string, major, minor, patch int, ok bool) {
-	m := semverTagRe.FindStringSubmatch(strings.TrimSpace(tag))
-	if len(m) != 5 {
-		return "", 0, 0, 0, false
-	}
-	maj, err1 := strconv.Atoi(m[2])
-	min, err2 := strconv.Atoi(m[3])
-	pat, err3 := strconv.Atoi(m[4])
-	if err1 != nil || err2 != nil || err3 != nil {
-		return "", 0, 0, 0, false
-	}
-	return strings.ToLower(m[1]), maj, min, pat, true
-}
-
-// ComputeBumpSuggestion parses SemVer (with or without leading "v"), computes patch/minor/major/prerelease
-// candidates, and picks the recommended next version with a clear German explanation.
-func ComputeBumpSuggestion(latestTag string, commits []gitops.CommitInfo) BumpSuggestion {
-	tag := strings.TrimSpace(latestTag)
-	if tag == "" {
-		return BumpSuggestion{
-			LatestTag:   "",
-			Recommended: "v0.1.0",
-			Patch:       "v0.0.1",
-			Minor:       "v0.1.0",
-			Major:       "v1.0.0",
-			Prerelease:  "v0.1.0-rc.1",
-			Reason:      "Kein vorheriges Tag vorhanden — initiales Release v0.1.0 empfohlen.",
-		}
-	}
-
-	prefix, maj, min, pat, ok := parseSemVer(tag)
-	if !ok {
-		return BumpSuggestion{
-			LatestTag:   tag,
-			Recommended: tag + "-next",
-			Patch:       tag + "-patch",
-			Minor:       tag + "-minor",
-			Major:       tag + "-major",
-			Prerelease:  tag + "-rc.1",
-			Reason:      fmt.Sprintf("Tag %q entspricht keinem SemVer-Format — Fallback-Vorschlag verwendet.", tag),
-		}
-	}
-
-	patchVer := fmt.Sprintf("%s%d.%d.%d", prefix, maj, min, pat+1)
-	minorVer := fmt.Sprintf("%s%d.%d.%d", prefix, maj, min+1, 0)
-	majorVer := fmt.Sprintf("%s%d.%d.%d", prefix, maj+1, 0, 0)
-	prereleaseVer := minorVer + "-rc.1"
-
-	var breakingCount, featCount, fixCount, secCount int
-	for _, c := range commits {
-		pc := parseCommit(c)
-		if pc.breaking {
-			breakingCount++
-		}
-		if pc.typ == "feat" || pc.typ == "feature" {
-			featCount++
-		}
-		if pc.typ == "fix" || pc.typ == "bugfix" || pc.typ == "hotfix" {
-			fixCount++
-		}
-		if pc.security {
-			secCount++
-		}
-	}
-
-	out := BumpSuggestion{
-		LatestTag:  tag,
-		Patch:      patchVer,
-		Minor:      minorVer,
-		Major:      majorVer,
-		Prerelease: prereleaseVer,
-	}
-
-	switch {
-	case breakingCount > 0:
-		out.Recommended = majorVer
-		if breakingCount == 1 {
-			out.Reason = fmt.Sprintf("Major-Bump empfohlen (1 Breaking Change seit %s erkannt).", tag)
-		} else {
-			out.Reason = fmt.Sprintf("Major-Bump empfohlen (%d Breaking Changes seit %s erkannt).", breakingCount, tag)
-		}
-	case featCount > 0:
-		out.Recommended = minorVer
-		if featCount == 1 {
-			out.Reason = fmt.Sprintf("Minor-Bump empfohlen (1 neues Feature seit %s erkannt).", tag)
-		} else {
-			out.Reason = fmt.Sprintf("Minor-Bump empfohlen (%d neue Features seit %s erkannt).", featCount, tag)
-		}
-	default:
-		out.Recommended = patchVer
-		switch {
-		case len(commits) == 0:
-			out.Reason = fmt.Sprintf("Patch-Bump als Standard (keine neuen Commits seit %s).", tag)
-		case secCount > 0 && fixCount > 0:
-			out.Reason = fmt.Sprintf("Patch-Bump empfohlen (Sicherheits- und Fehlerbehebungen seit %s ohne Breaking Changes).", tag)
-		case secCount > 0:
-			out.Reason = fmt.Sprintf("Patch-Bump empfohlen (Sicherheitsänderungen seit %s ohne Breaking Changes).", tag)
-		case fixCount > 0:
-			out.Reason = fmt.Sprintf("Patch-Bump empfohlen (Fehlerbehebungen seit %s ohne neue Features oder Breaking Changes).", tag)
-		default:
-			out.Reason = fmt.Sprintf("Patch-Bump empfohlen (Wartungs-, Doku- oder Refactoring-Änderungen seit %s).", tag)
-		}
-	}
-
-	return out
-}
-
 func escapeTagForPath(tag string) string {
 	parts := strings.Split(tag, "/")
 	for i, part := range parts {
@@ -284,105 +152,6 @@ func BuildCompareURL(provider, baseURL, fullPath, fromTag, toTag string) string 
 		return fmt.Sprintf("%s/%s/-/compare/%s...%s", base, repoPath, escapedFrom, escapedTo)
 	default:
 		return ""
-	}
-}
-
-// BuildEnhancedChangelog categorizes Conventional Commits, builds an optional compare link,
-// and returns accurate category counts alongside formatted German Markdown.
-func BuildEnhancedChangelog(repoName, latestTag, nextVersion, provider, baseURL, fullPath string, commits []gitops.CommitInfo) EnhancedChangelog {
-	name := strings.TrimSpace(repoName)
-	prev := strings.TrimSpace(latestTag)
-	next := strings.TrimSpace(nextVersion)
-
-	var breaking, features, fixes, security, refactors, docs, other []gitops.CommitInfo
-	for _, c := range commits {
-		pc := parseCommit(c)
-		switch {
-		case pc.breaking:
-			breaking = append(breaking, c)
-		case pc.security:
-			security = append(security, c)
-		case pc.typ == "feat" || pc.typ == "feature":
-			features = append(features, c)
-		case pc.typ == "fix" || pc.typ == "bugfix" || pc.typ == "hotfix":
-			fixes = append(fixes, c)
-		case pc.typ == "refactor" || pc.typ == "perf":
-			refactors = append(refactors, c)
-		case pc.typ == "docs" || pc.typ == "doc":
-			docs = append(docs, c)
-		default:
-			other = append(other, c)
-		}
-	}
-
-	compareURL := BuildCompareURL(provider, baseURL, fullPath, prev, next)
-
-	headingVer := next
-	if headingVer == "" {
-		headingVer = "Unreleased"
-	}
-
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "## %s (%s)\n\n", headingVer, time.Now().Format("2006-01-02"))
-
-	prefix := ""
-	if name != "" {
-		prefix = name + " — "
-	}
-	if prev != "" {
-		fmt.Fprintf(&sb, "_%sÄnderungen seit `%s` (%d Commits)_\n\n", prefix, prev, len(commits))
-	} else {
-		fmt.Fprintf(&sb, "_%sInitiales Release (%d Commits)_\n\n", prefix, len(commits))
-	}
-
-	writeGroup := func(title string, list []gitops.CommitInfo) {
-		if len(list) == 0 {
-			return
-		}
-		fmt.Fprintf(&sb, "### %s\n", title)
-		for _, c := range list {
-			subj := strings.TrimSpace(c.Subject)
-			short := strings.TrimSpace(c.Short)
-			author := strings.TrimSpace(c.Author)
-			switch {
-			case short != "" && author != "":
-				fmt.Fprintf(&sb, "- %s (`%s`, %s)\n", subj, short, author)
-			case short != "":
-				fmt.Fprintf(&sb, "- %s (`%s`)\n", subj, short)
-			case author != "":
-				fmt.Fprintf(&sb, "- %s (%s)\n", subj, author)
-			default:
-				fmt.Fprintf(&sb, "- %s\n", subj)
-			}
-		}
-		sb.WriteString("\n")
-	}
-
-	writeGroup("Breaking Changes", breaking)
-	writeGroup("Neue Features", features)
-	writeGroup("Fehlerbehebungen", fixes)
-	writeGroup("Sicherheit", security)
-	writeGroup("Refactoring & Performance", refactors)
-	writeGroup("Dokumentation", docs)
-	writeGroup("Sonstige Änderungen", other)
-
-	if len(commits) == 0 {
-		sb.WriteString("_Keine neuen Commits seit dem letzten Tag gefunden._\n\n")
-	}
-
-	if compareURL != "" {
-		fmt.Fprintf(&sb, "**Vollständiger Vergleich:** [%s...%s](%s)\n", prev, next, compareURL)
-	}
-
-	return EnhancedChangelog{
-		PrevTag:       prev,
-		NextTag:       next,
-		CompareURL:    compareURL,
-		Markdown:      strings.TrimRight(sb.String(), "\n") + "\n",
-		BreakingCount: len(breaking),
-		FeatureCount:  len(features),
-		FixCount:      len(fixes),
-		SecurityCount: len(security),
 	}
 }
 
@@ -599,36 +368,9 @@ func PrependChangelogFile(repoPath, tagName, sectionMarkdown string) (ChangelogF
 	}
 
 	data := []byte(finalContent)
-	tmp, err := os.CreateTemp(filepath.Dir(targetPath), ".CHANGELOG-*.tmp")
-	if err != nil {
-		return ChangelogFileResult{}, fmt.Errorf("temporäre CHANGELOG.md konnte nicht erstellt werden: %w", err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(filePerm); err != nil {
-		_ = tmp.Close()
-		return ChangelogFileResult{}, fmt.Errorf("temporäre CHANGELOG.md Berechtigungen fehlgeschlagen: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return ChangelogFileResult{}, fmt.Errorf("temporäre CHANGELOG.md konnte nicht geschrieben werden: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return ChangelogFileResult{}, fmt.Errorf("temporäre CHANGELOG.md Sync fehlgeschlagen: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return ChangelogFileResult{}, fmt.Errorf("temporäre CHANGELOG.md konnte nicht geschlossen werden: %w", err)
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
+	if err := config.WriteFileAtomic(targetPath, data, filePerm); err != nil {
 		return ChangelogFileResult{}, fmt.Errorf("CHANGELOG.md konnte nicht atomar aktualisiert werden: %w", err)
 	}
-	cleanup = false
 
 	return ChangelogFileResult{
 		Path:           targetPath,

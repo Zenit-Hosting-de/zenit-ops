@@ -22,6 +22,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/devstack"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/dockerops"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/environments"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/envvault"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitforge"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
@@ -1134,4 +1135,113 @@ func TestWave2AutomationsAndDiffReviewScope(t *testing.T) {
 
 	// 6. Invalid scope returns 400 Bad Request
 	doDevOpsMuxJSON(t, mux, http.MethodGet, "/api/workspaces/"+ws.ID+"/review/diff?scope=range:--exec=evil", nil, http.StatusBadRequest)
+}
+
+func TestK8sMutationEndpointsHonourProtectedNamespaces(t *testing.T) {
+	env := newIntegrationEnv(t, "k8s-protected-token")
+	fake := &fakeDeepK8s{currentContext: "dev-local"}
+	env.srv.deps.Kubernetes = fake
+	mux := newWave2DevOpsTestMux(env.srv)
+
+	ws, err := env.srv.deps.Store.AddWorkspace("shop", t.TempDir(), "", "")
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	if _, err := env.srv.deps.Environments.Create(ws.ID, environments.Environment{Name: "Live", Protected: true, KubeNamespace: "shop-live"}); err != nil {
+		t.Fatalf("create protected environment: %v", err)
+	}
+
+	for _, ns := range []string{"kube-system", "shop-live"} {
+		doDevOpsMuxJSON(t, mux, http.MethodPost, "/api/k8s/pods/delete", map[string]any{"namespace": ns, "name": "web-1"}, http.StatusForbidden)
+		doDevOpsMuxJSON(t, mux, http.MethodPost, "/api/k8s/scale", map[string]any{"namespace": ns, "name": "api", "replicas": 0}, http.StatusForbidden)
+		doDevOpsMuxJSON(t, mux, http.MethodPost, "/api/k8s/rollout-restart", map[string]any{"namespace": ns, "name": "api"}, http.StatusForbidden)
+	}
+	// Without a namespace kubectl would act on the kubeconfig default, which may be protected.
+	doDevOpsMuxJSON(t, mux, http.MethodPost, "/api/k8s/pods/delete", map[string]any{"name": "web-1"}, http.StatusBadRequest)
+	if fake.lastDeletedPod != "" {
+		t.Fatalf("protected pod delete reached kubectl: %q", fake.lastDeletedPod)
+	}
+	doDevOpsMuxJSON(t, mux, http.MethodPost, "/api/k8s/pods/delete", map[string]any{"namespace": "shop-dev", "name": "web-1"}, http.StatusOK)
+}
+
+func TestDirectSSHExecHonoursGroupPolicy(t *testing.T) {
+	env := newIntegrationEnv(t, "ssh-policy-token")
+	host, err := env.srv.deps.SSH.Add(sshclient.Host{Name: "prod-db", Host: "192.0.2.10", Port: 22, User: "ops"})
+	if err != nil {
+		t.Fatalf("SSH.Add: %v", err)
+	}
+	if _, err := env.srv.deps.SSH.UpsertGroup(sshclient.SSHGroup{Name: "prod-ro", HostIDs: []string{host.ID}, AccessMode: sshclient.AccessReadOnly}); err != nil {
+		t.Fatalf("UpsertGroup: %v", err)
+	}
+
+	env.doJSON(t, http.MethodPost, "/api/ssh/hosts/"+host.ID+"/exec", map[string]any{"command": "rm -rf /var/lib/postgresql"}, http.StatusForbidden)
+	env.doJSON(t, http.MethodPost, "/api/k8s/exec", map[string]any{"command": "delete deploy api -n shop", "sshHostId": host.ID}, http.StatusForbidden)
+	env.doJSON(t, http.MethodGet, "/api/ssh/"+host.ID+"/ws", nil, http.StatusForbidden)
+}
+
+func TestCodeViewerRefusesCredentialStores(t *testing.T) {
+	env := newIntegrationEnv(t, "cred-store-token")
+	home := t.TempDir()
+	files := map[string]string{
+		".aws/credentials":     "aws_secret_access_key = leakme\n",
+		".kube/config":         "token: leakme\n",
+		".config/gh/hosts.yml": "oauth_token: leakme\n",
+		".gnupg/gpg.conf":      "leakme\n",
+		".netrc":               "machine example.com password leakme\n",
+		".git-credentials":     "https://u:leakme@example.com\n",
+	}
+	for rel, content := range files {
+		p := filepath.Join(home, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A workspace registered at the home directory must not expose the user's credential stores.
+	ws, err := env.srv.deps.Store.AddWorkspace("home", home, "", "")
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	for rel := range files {
+		env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/code/file?path="+url.QueryEscape(rel), nil, http.StatusForbidden)
+	}
+	raw := env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/code/search?q=leakme", nil, http.StatusOK)
+	if strings.Contains(string(raw), "leakme") {
+		t.Fatalf("code search exposed credential store content: %s", raw)
+	}
+}
+
+func TestSideEffectingGETsAreNotCrossSiteTriggerable(t *testing.T) {
+	env := newIntegrationEnv(t, "get-side-effects-token")
+
+	// GET /api/browser/dom must not launch Chromium when no session exists.
+	env.doJSON(t, http.MethodGet, "/api/browser/dom", nil, http.StatusConflict)
+	if env.browserMgr.Status().Running {
+		t.Fatal("GET /api/browser/dom launched a browser session")
+	}
+
+	ws, err := env.srv.deps.Store.AddWorkspace("exp", t.TempDir(), "", "")
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, env.ts.URL+"/api/workspaces/"+ws.ID+"/export", nil)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	resp, err := env.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("read-only export GET: got %d, want 200", resp.StatusCode)
+	}
+	backup := filepath.Join(env.srv.deps.Store.DataDir(), "backups", ws.ID+".json")
+	if _, err := os.Stat(backup); !os.IsNotExist(err) {
+		t.Fatalf("export GET wrote a backup file (stat err=%v)", err)
+	}
+	env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/export", nil, http.StatusOK)
+	if _, err := os.Stat(backup); err != nil {
+		t.Fatalf("export POST should write the backup: %v", err)
+	}
 }

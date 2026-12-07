@@ -212,24 +212,23 @@ func detectCommunitiesInternal(g *CodeGraphSummary) communityDetectionState {
 	multiGroups := make([]groupSummary, 0, len(rawGroups))
 	allGroups := make([]groupSummary, 0, len(rawGroups))
 
+	// One pass over edges instead of one pass per group (groups x edges on large graphs).
+	internalByLabel := make(map[int]int)
+	externalByLabel := make(map[int]int)
+	for _, ce := range directedEdges {
+		lf, lt := labels[ce.fromIdx], labels[ce.toIdx]
+		if lf == lt {
+			internalByLabel[lf]++
+		} else {
+			externalByLabel[lf]++
+			externalByLabel[lt]++
+		}
+	}
+
 	buildGroupSummary := func(rawLbl int, members []int) groupSummary {
 		domSub := pickDominantSubsystem(eligible, members)
-		memberSet := make(map[int]bool, len(members))
-		for _, m := range members {
-			memberSet[m] = true
-		}
-
-		internal := 0
-		external := 0
-		for _, ce := range directedEdges {
-			inFrom := memberSet[ce.fromIdx]
-			inTo := memberSet[ce.toIdx]
-			if inFrom && inTo {
-				internal++
-			} else if inFrom || inTo {
-				external++
-			}
-		}
+		internal := internalByLabel[rawLbl]
+		external := externalByLabel[rawLbl]
 
 		firstID := eligible[members[0]].ID
 		for _, m := range members[1:] {

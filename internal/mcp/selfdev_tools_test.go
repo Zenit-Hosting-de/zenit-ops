@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -238,8 +239,9 @@ func TestSelfDevTool_VerifyCSSOnly(t *testing.T) {
 
 func TestSelfDevTool_PromoteRollbackAndProtectedPaths(t *testing.T) {
 	repoDir := createSyntheticZenitOpsRepo(t, "")
+	dataDir := t.TempDir()
 	srv, err := NewServer(Options{
-		DataDir:       t.TempDir(),
+		DataDir:       dataDir,
 		WorkspacePath: repoDir,
 		Version:       "1.19.0-test",
 	})
@@ -248,11 +250,31 @@ func TestSelfDevTool_PromoteRollbackAndProtectedPaths(t *testing.T) {
 	}
 	defer srv.Close()
 
+	// 0. Without the opt-in file the tool refuses to promote or roll back; an env var is not enough.
+	t.Setenv("ZENIT_SELFDEV_MCP_PROMOTE", "1")
+	offRes := srv.dispatchTool(context.Background(), "zenit_self_promote", json.RawMessage(`{"rollback":true}`))
+	if !offRes.IsError || len(offRes.Content) == 0 || !strings.Contains(offRes.Content[0].Text, selfPromoteOptInFile) {
+		t.Fatalf("expected opt-in error without %s, got %+v", selfPromoteOptInFile, offRes)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, selfPromoteOptInFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default target resolution falls back to $HOME/.local/bin/zenit-ops when nothing is on PATH.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PATH", t.TempDir())
+	binDir := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("mkdir bin dir: %v", err)
+	}
+	targetBin := filepath.Join(binDir, binaryNameForTest())
+	backupBin := targetBin + ".prev"
+
 	// 1. Rollback when no .prev backup exists -> clean error result.
-	missingTarget := filepath.Join(t.TempDir(), "zenit-ops")
 	noBackupArgs, _ := json.Marshal(map[string]any{
-		"rollback":     true,
-		"targetBinary": missingTarget,
+		"rollback": true,
 	})
 	noBackupRes := srv.dispatchTool(context.Background(), "zenit_self_promote", noBackupArgs)
 	if !noBackupRes.IsError {
@@ -263,9 +285,6 @@ func TestSelfDevTool_PromoteRollbackAndProtectedPaths(t *testing.T) {
 	}
 
 	// 2. Rollback with existing .prev backup and omitted noRestart -> defaults to noRestart=true and restores atomically.
-	binDir := t.TempDir()
-	targetBin := filepath.Join(binDir, "zenit-ops")
-	backupBin := targetBin + ".prev"
 	if err := os.WriteFile(targetBin, []byte("broken-v2-binary"), 0o755); err != nil {
 		t.Fatalf("write targetBin: %v", err)
 	}
@@ -274,8 +293,7 @@ func TestSelfDevTool_PromoteRollbackAndProtectedPaths(t *testing.T) {
 	}
 
 	rbArgs, _ := json.Marshal(map[string]any{
-		"rollback":     true,
-		"targetBinary": targetBin,
+		"rollback": true,
 	})
 	rbRes := srv.dispatchTool(context.Background(), "zenit_self_promote", rbArgs)
 	if rbRes.IsError {
@@ -319,20 +337,25 @@ func TestSelfDevTool_PromoteRollbackAndProtectedPaths(t *testing.T) {
 		t.Fatalf("expected protected repo path to be rejected, got %+v", protPathRes)
 	}
 
-	// 4. Protected targetBinary rejection (.ssh/id_rsa and .zenit-ops/config.json).
-	for _, badTarget := range []string{
-		filepath.Join(t.TempDir(), ".ssh", "id_rsa"),
-		filepath.Join(t.TempDir(), ".zenit-ops", "config.json"),
+	// 4. targetBinary and skipVerify are not accepted over MCP.
+	for _, badArgs := range []map[string]any{
+		{"targetBinary": filepath.Join(home, ".local", "bin", "git")},
+		{"rollback": true, "targetBinary": targetBin},
+		{"skipVerify": true},
 	} {
-		badArgs, _ := json.Marshal(map[string]any{
-			"rollback":     true,
-			"targetBinary": badTarget,
-		})
-		badRes := srv.dispatchTool(context.Background(), "zenit_self_promote", badArgs)
+		raw, _ := json.Marshal(badArgs)
+		badRes := srv.dispatchTool(context.Background(), "zenit_self_promote", raw)
 		if !badRes.IsError {
-			t.Errorf("expected protected targetBinary %q to be rejected, got %+v", badTarget, badRes)
+			t.Errorf("expected %v to be rejected, got %+v", badArgs, badRes)
 		}
 	}
+}
+
+func binaryNameForTest() string {
+	if runtime.GOOS == "windows" {
+		return "zenit-ops.exe"
+	}
+	return "zenit-ops"
 }
 
 func TestSelfDevTools_ListedViaJSONRPC(t *testing.T) {

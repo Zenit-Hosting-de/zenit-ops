@@ -249,8 +249,9 @@ func (s *Server) handleGraphBrief(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Writing the brief file needs POST (CSRF-checked); GET ?write=true stays a pure read.
 	rawWrite := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("write")))
-	shouldWrite := rawWrite == "true" || rawWrite == "1" || rawWrite == "yes"
+	shouldWrite := r.Method == http.MethodPost && (rawWrite == "true" || rawWrite == "1" || rawWrite == "yes")
 
 	layerID := strings.TrimSpace(r.URL.Query().Get("layer"))
 	if layerID == "" {

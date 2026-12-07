@@ -102,13 +102,6 @@ func autopilotTools() []toolDefinition {
 	}
 }
 
-// SetAutopilotEngine injects a live Autopilot Engine (e.g. from the Zenit Ops daemon).
-func (s *Server) SetAutopilotEngine(eng *autopilot.Engine) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.autopilot = eng
-}
-
 func (s *Server) ensureAutopilotEngine() (*autopilot.Engine, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

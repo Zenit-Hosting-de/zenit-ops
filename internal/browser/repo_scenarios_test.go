@@ -48,11 +48,6 @@ func TestListScenariosForWorkspace_ArrayFormat(t *testing.T) {
 ]`)
 
 	wsID := "ws-array-1"
-	// Existing ListScenarios must stay unchanged (only user-saved scenarios).
-	if savedOnly := mgr.ListScenarios(wsID); len(savedOnly) != 0 {
-		t.Fatalf("expected ListScenarios to return 0 user-saved scenarios, got %d", len(savedOnly))
-	}
-
 	list := mgr.ListScenariosForWorkspace(wsID, repoDir)
 	if len(list) != 2 {
 		t.Fatalf("expected 2 repo-bundled scenarios, got %d: %+v", len(list), list)

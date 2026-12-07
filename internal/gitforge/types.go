@@ -65,19 +65,6 @@ func (c *InstanceConfig) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// InstancePatch defines explicit pointer-based partial updates for Store.UpdatePatch.
-type InstancePatch struct {
-	Name               *string       `json:"name,omitempty"`
-	Provider           *ProviderType `json:"provider,omitempty"`
-	BaseURL            *string       `json:"baseUrl,omitempty"`
-	APIBaseURL         *string       `json:"apiBaseUrl,omitempty"`
-	Token              *string       `json:"token,omitempty"`
-	Username           *string       `json:"username,omitempty"`
-	DefaultNamespace   *string       `json:"defaultNamespace,omitempty"`
-	InsecureSkipVerify *bool         `json:"insecureSkipVerify,omitempty"`
-	IsDefault          *bool         `json:"isDefault,omitempty"`
-}
-
 // ConnectionTestResult reports the result of testing connectivity & authentication against a forge instance.
 type ConnectionTestResult struct {
 	OK          bool         `json:"ok"`

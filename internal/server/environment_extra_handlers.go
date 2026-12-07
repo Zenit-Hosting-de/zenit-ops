@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/apistudio"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/environments"
 )
 
@@ -48,6 +51,20 @@ func (s *Server) handleEnvironmentHealth(w http.ResponseWriter, r *http.Request)
 	env, found := s.deps.Environments.Get(ws.ID, envID)
 	if !found {
 		writeErr(w, http.StatusNotFound, "environment not found")
+		return
+	}
+
+	// Loopback requests to the daemon skip token auth, so probing its own port must stay blocked.
+	target := strings.TrimSpace(env.HealthURL)
+	if target == "" {
+		target = strings.TrimSpace(env.BaseURL)
+	}
+	if u, err := url.Parse(target); err == nil && apistudio.IsSelfTarget(u) {
+		writeJSON(w, http.StatusOK, environments.HealthProbeResult{
+			URL:       target,
+			Error:     "Health-Check auf den eigenen Zenit-Ops-Port ist gesperrt (SSRF-Schutz).",
+			CheckedAt: time.Now().UTC(),
+		})
 		return
 	}
 

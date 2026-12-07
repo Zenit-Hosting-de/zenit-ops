@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/tasks"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/webhooks"
 )
@@ -119,8 +122,11 @@ func (s *Server) handleUpdateWebhookConfig(w http.ResponseWriter, r *http.Reques
 	if body.Enabled != nil {
 		cfg.Enabled = *body.Enabled
 	}
+	// Empty or masked input keeps the stored secret (same rule as webhooks.Store.SetConfig).
 	if body.Secret != nil {
-		cfg.Secret = *body.Secret
+		if sec := strings.TrimSpace(*body.Secret); sec != "" && sec != webhooks.RedactedSecretMask {
+			cfg.Secret = sec
+		}
 	}
 	if body.AutoCreateTaskOnIssue != nil {
 		cfg.AutoCreateTaskOnIssue = *body.AutoCreateTaskOnIssue
@@ -133,6 +139,11 @@ func (s *Server) handleUpdateWebhookConfig(w http.ResponseWriter, r *http.Reques
 	}
 	if body.AutoAlertOnCIFailure != nil {
 		cfg.AutoAlertOnCIFailure = *body.AutoAlertOnCIFailure
+	}
+
+	if cfg.Enabled && strings.TrimSpace(cfg.Secret) == "" {
+		writeErr(w, http.StatusBadRequest, "Webhooks können nur mit gesetztem Secret aktiviert werden")
+		return
 	}
 
 	updated, err := store.SetConfig(ws.ID, cfg)
@@ -189,7 +200,7 @@ func (s *Server) handleInboundWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !cfg.Enabled {
-		_, _ = store.RecordDelivery(ws.ID, webhooks.Delivery{
+		_ = store.RecordRejected(ws.ID, webhooks.Delivery{
 			Provider:    provider,
 			EventType:   eventHeader,
 			Summary:     "Inbound webhook rejected: webhooks disabled",
@@ -200,24 +211,52 @@ func (s *Server) handleInboundWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The route is public: without a secret there is nothing to authenticate the sender with.
+	valid := false
 	if strings.TrimSpace(cfg.Secret) != "" {
-		valid := false
 		if provider == webhooks.ProviderGitHub {
 			valid = webhooks.VerifyGitHubSignature(cfg.Secret, rawBody, r.Header.Get("X-Hub-Signature-256"))
 		} else {
 			valid = webhooks.VerifyGitLabToken(cfg.Secret, r.Header.Get("X-Gitlab-Token"))
 		}
-		if !valid {
-			_, _ = store.RecordDelivery(ws.ID, webhooks.Delivery{
-				Provider:    provider,
-				EventType:   eventHeader,
-				Summary:     "Inbound webhook rejected: invalid signature or token",
-				ActionTaken: "invalid_signature",
-				Status:      webhooks.StatusRejected,
-			})
-			writeErr(w, http.StatusUnauthorized, "invalid webhook signature")
-			return
-		}
+	}
+	if !valid {
+		_ = store.RecordRejected(ws.ID, webhooks.Delivery{
+			Provider:    provider,
+			EventType:   eventHeader,
+			Summary:     "Inbound webhook rejected: missing secret, invalid signature or token",
+			ActionTaken: "invalid_signature",
+			Status:      webhooks.StatusRejected,
+		})
+		writeErr(w, http.StatusUnauthorized, "invalid webhook signature")
+		return
+	}
+
+	// Delivery headers are not covered by the GitHub signature, so the signed body hash is always checked too.
+	bodySum := sha256.Sum256(rawBody)
+	seenKeys := []string{"sha256:" + hex.EncodeToString(bodySum[:])}
+	deliveryHeader := r.Header.Get("X-GitHub-Delivery")
+	if provider == webhooks.ProviderGitLab {
+		deliveryHeader = r.Header.Get("X-Gitlab-Event-UUID")
+	}
+	if h := strings.TrimSpace(deliveryHeader); h != "" {
+		seenKeys = append(seenKeys, provider+":"+config.TruncateRunes(h, 128))
+	}
+	duplicate, err := store.MarkSeen(ws.ID, seenKeys...)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if duplicate {
+		_ = store.RecordRejected(ws.ID, webhooks.Delivery{
+			Provider:    provider,
+			EventType:   eventHeader,
+			Summary:     "Wiederholte Zustellung ignoriert",
+			ActionTaken: "duplicate",
+			Status:      webhooks.StatusIgnored,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "duplicate"})
+		return
 	}
 
 	ev, err := webhooks.ParseEvent(provider, eventHeader, rawBody)
@@ -262,6 +301,7 @@ func (s *Server) handleInboundWebhook(w http.ResponseWriter, r *http.Request) {
 					GitHubIssue:   ev.Number,
 				})
 				if createErr != nil {
+					_ = store.ForgetSeen(ws.ID, seenKeys...)
 					writeErr(w, http.StatusInternalServerError, fmt.Sprintf("failed to create task from webhook: %v", createErr))
 					return
 				}

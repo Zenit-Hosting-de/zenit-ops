@@ -1,7 +1,6 @@
 package sshclient
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -16,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 )
 
 // AccessMode controls whether agents assigned to an SSH group may only inspect or also modify hosts.
@@ -107,6 +108,24 @@ var readOnlyDeniedCommands = map[string]bool{
 	"iptables":     true,
 	"ufw":          true,
 	"firewall-cmd": true,
+	// Shells, interpreters and command runners execute arbitrary nested commands.
+	"sh":      true,
+	"bash":    true,
+	"zsh":     true,
+	"dash":    true,
+	"ash":     true,
+	"fish":    true,
+	"ksh":     true,
+	"busybox": true,
+	"env":     true,
+	"xargs":   true,
+	"nohup":   true,
+	"eval":    true,
+	"exec":    true,
+	"perl":    true,
+	"ruby":    true,
+	"node":    true,
+	"php":     true,
 }
 
 var readOnlyDeniedSubcommands = map[string]map[string]bool{
@@ -464,17 +483,7 @@ func checkReadOnlyViolation(command string) (string, bool) {
 		}
 		base := commandBasename(tok)
 		switch base {
-		case "env":
-			idx++
-			for idx < len(fields) && (strings.HasPrefix(fields[idx], "-") || isEnvAssignmentToken(fields[idx])) {
-				if fields[idx] == "-u" || fields[idx] == "--unset" || fields[idx] == "-c" || fields[idx] == "--chdir" {
-					idx += 2
-					continue
-				}
-				idx++
-			}
-			continue
-		case "nohup", "time", "command", "builtin":
+		case "time", "command", "builtin":
 			idx++
 			for idx < len(fields) && strings.HasPrefix(fields[idx], "-") {
 				idx++
@@ -514,15 +523,15 @@ func checkReadOnlyViolation(command string) (string, bool) {
 	cmd := commandBasename(fields[idx])
 	args := fields[idx+1:]
 
-	if readOnlyDeniedCommands[cmd] {
+	if (readOnlyDeniedCommands[cmd] || strings.HasPrefix(cmd, "python")) && !isReadOnlyInfoProbe(cmd, args) {
 		return cmd, true
 	}
 
 	switch cmd {
 	case "systemctl":
-		if sub := firstSubcommand(args, map[string]bool{
+		if sub := deniedPositional(args, map[string]bool{
 			"-h": true, "--host": true, "-m": true, "--machine": true, "-p": true, "--property": true, "-t": true, "--type": true,
-		}); sub != "" && readOnlyDeniedSubcommands["systemctl"][sub] {
+		}, readOnlyDeniedSubcommands["systemctl"]); sub != "" {
 			return "systemctl " + sub, true
 		}
 	case "service":
@@ -535,32 +544,32 @@ func checkReadOnlyViolation(command string) (string, bool) {
 		pos := positionalArgs(args, map[string]bool{
 			"-h": true, "--host": true, "-c": true, "--context": true, "--config": true, "-l": true, "--log-level": true,
 		})
-		if len(pos) > 0 {
-			if readOnlyDeniedSubcommands["docker"][pos[0]] {
-				return "docker " + pos[0], true
+		for _, p := range pos {
+			if readOnlyDeniedSubcommands["docker"][p] {
+				return "docker " + p, true
 			}
-			if pos[0] == "compose" && len(pos) > 1 && readOnlyDeniedDockerComposeSubcommands[pos[1]] {
-				return "docker compose " + pos[1], true
+			if len(pos) > 1 && pos[0] == "compose" && readOnlyDeniedDockerComposeSubcommands[p] {
+				return "docker compose " + p, true
 			}
 		}
 	case "docker-compose":
-		if sub := firstSubcommand(args, map[string]bool{
+		if sub := deniedPositional(args, map[string]bool{
 			"-f": true, "--file": true, "-p": true, "--project-name": true, "--profile": true, "--env-file": true,
-		}); sub != "" && readOnlyDeniedDockerComposeSubcommands[sub] {
+		}, readOnlyDeniedDockerComposeSubcommands); sub != "" {
 			return "docker-compose " + sub, true
 		}
 	case "kubectl":
-		if sub := firstSubcommand(args, map[string]bool{
+		if sub := deniedPositional(args, map[string]bool{
 			"-n": true, "--namespace": true, "--context": true, "--kubeconfig": true,
 			"--cluster": true, "--user": true, "-s": true, "--server": true,
 			"-l": true, "--selector": true, "-o": true, "--output": true,
-		}); sub != "" && readOnlyDeniedSubcommands["kubectl"][sub] {
+		}, readOnlyDeniedSubcommands["kubectl"]); sub != "" {
 			return "kubectl " + sub, true
 		}
 	case "git":
-		if sub := firstSubcommand(args, map[string]bool{
+		if sub := deniedPositional(args, map[string]bool{
 			"-c": true, "--git-dir": true, "--work-tree": true, "--namespace": true,
-		}); sub != "" && readOnlyDeniedSubcommands["git"][sub] {
+		}, readOnlyDeniedSubcommands["git"]); sub != "" {
 			return "git " + sub, true
 		}
 	case "sed":
@@ -593,6 +602,21 @@ func checkReadOnlyViolation(command string) (string, bool) {
 	return "", false
 }
 
+// isReadOnlyInfoProbe lets a denied runner print information without executing anything:
+// bare `env` lists the environment, `node -v` / `python3 --version` print a version.
+func isReadOnlyInfoProbe(cmd string, args []string) bool {
+	if cmd == "env" {
+		return len(args) == 0
+	}
+	if len(args) != 1 {
+		return false
+	}
+	interpreter := strings.HasPrefix(cmd, "python") || cmd == "node" || cmd == "perl" || cmd == "php" || cmd == "ruby"
+	shell := cmd == "bash" || cmd == "zsh" || cmd == "fish" || cmd == "ksh"
+	// args are lowercased, so `python3 -V` arrives as -v; for shells -v would mean verbose, not version.
+	return (interpreter || shell) && args[0] == "--version" || interpreter && args[0] == "-v"
+}
+
 func isEnvAssignmentToken(tok string) bool {
 	eq := strings.IndexByte(tok, '=')
 	if eq <= 0 {
@@ -618,12 +642,15 @@ func commandBasename(tok string) string {
 	return path.Base(strings.ReplaceAll(cleaned, `\`, "/"))
 }
 
-func firstSubcommand(args []string, flagsWithValue map[string]bool) string {
-	pos := positionalArgs(args, flagsWithValue)
-	if len(pos) == 0 {
-		return ""
+// deniedPositional checks every positional argument, since unknown value-taking flags
+// (e.g. `kubectl -v 5 delete`) shift the real subcommand out of first position.
+func deniedPositional(args []string, flagsWithValue, denied map[string]bool) string {
+	for _, p := range positionalArgs(args, flagsWithValue) {
+		if denied[p] {
+			return p
+		}
 	}
-	return pos[0]
+	return ""
 }
 
 func positionalArgs(args []string, flagsWithValue map[string]bool) []string {
@@ -682,9 +709,10 @@ func (s *Store) ExecOnHost(ctx context.Context, hostID, command string) ExecResu
 	}
 	defer session.Close()
 
-	var stdout, stderr bytes.Buffer
-	session.Stdout = &stdout
-	session.Stderr = &stderr
+	stdout := gitops.NewLimitedBuffer(maxRemoteStdoutBytes)
+	stderr := gitops.NewLimitedBuffer(maxRemoteStderrBytes)
+	session.Stdout = stdout
+	session.Stderr = stderr
 
 	doneCh := make(chan error, 1)
 	go func() {
@@ -700,11 +728,11 @@ func (s *Store) ExecOnHost(ctx context.Context, hostID, command string) ExecResu
 	case runErr := <-doneCh:
 		res.LatencyMs = time.Since(start).Milliseconds()
 		combined := strings.TrimSpace(stdout.String())
-		if stderr.Len() > 0 {
+		if errOut := stderr.String(); errOut != "" {
 			if combined != "" {
 				combined += "\n"
 			}
-			combined += strings.TrimSpace(stderr.String())
+			combined += strings.TrimSpace(errOut)
 		}
 		res.Output = combined
 		if runErr != nil {

@@ -149,7 +149,7 @@ func RecordHistoryPoint(rootPath string, g *CodeGraphSummary) (GraphHistoryPoint
 		existing = existing[len(existing)-maxHistoryPoints:]
 	}
 
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := mkdirInRepo(cleanRoot, dir); err != nil {
 		return GraphHistoryPoint{}, err
 	}
 

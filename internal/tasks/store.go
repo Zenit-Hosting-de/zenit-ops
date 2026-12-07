@@ -12,6 +12,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/wsfile"
 )
 
 // Status represents a Kanban column state for a project task.
@@ -137,22 +140,6 @@ type TaskPatch struct {
 	ReleaseTag          *string    `json:"releaseTag,omitempty"`
 }
 
-type fileStamp struct {
-	exists  bool
-	modTime time.Time
-	size    int64
-}
-
-func (a fileStamp) equal(b fileStamp) bool {
-	if a.exists != b.exists {
-		return false
-	}
-	if !a.exists {
-		return true
-	}
-	return a.size == b.size && a.modTime.Equal(b.modTime)
-}
-
 // Store persists workspace Kanban tasks permanently under <dataDir>/tasks/<workspaceId>.json.
 // Reads verify on-disk file metadata (mtime/size) and writes acquire a cross-process advisory
 // lockfile + reload-before-mutate so multiple processes (daemon + MCP CLI) never clobber updates.
@@ -160,7 +147,7 @@ type Store struct {
 	mu     sync.RWMutex
 	dir    string
 	byWS   map[string][]Task
-	stamps map[string]fileStamp
+	stamps map[string]wsfile.Stamp
 }
 
 // NewStore opens or initializes a persistent task store under <dataDir>/tasks.
@@ -176,7 +163,7 @@ func NewStore(dataDir string) (*Store, error) {
 	s := &Store{
 		dir:    dir,
 		byWS:   make(map[string][]Task),
-		stamps: make(map[string]fileStamp),
+		stamps: make(map[string]wsfile.Stamp),
 	}
 	if err := s.loadAll(); err != nil {
 		return nil, err
@@ -218,7 +205,7 @@ func (s *Store) reloadWorkspaceLocked(wsID string) error {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			s.byWS[wsID] = []Task{}
-			s.stamps[wsID] = fileStamp{exists: false}
+			s.stamps[wsID] = wsfile.Stamp{}
 			return nil
 		}
 		return fmt.Errorf("stat task file %s: %w", filepath.Base(target), err)
@@ -228,7 +215,7 @@ func (s *Store) reloadWorkspaceLocked(wsID string) error {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			s.byWS[wsID] = []Task{}
-			s.stamps[wsID] = fileStamp{exists: false}
+			s.stamps[wsID] = wsfile.Stamp{}
 			return nil
 		}
 		return fmt.Errorf("read task file %s: %w", filepath.Base(target), err)
@@ -257,24 +244,12 @@ func (s *Store) reloadWorkspaceLocked(wsID string) error {
 		}
 	}
 	s.byWS[wsID] = loaded
-	s.stamps[wsID] = fileStamp{
-		exists:  true,
-		modTime: info.ModTime(),
-		size:    info.Size(),
-	}
+	s.stamps[wsID] = wsfile.StampContent(info, raw)
 	return nil
 }
 
-func (s *Store) statWorkspaceFile(wsID string) fileStamp {
-	info, err := os.Stat(s.workspaceFilePath(wsID))
-	if err != nil {
-		return fileStamp{exists: false}
-	}
-	return fileStamp{
-		exists:  true,
-		modTime: info.ModTime(),
-		size:    info.Size(),
-	}
+func (s *Store) statWorkspaceFile(wsID string) wsfile.Stamp {
+	return wsfile.Stat(s.workspaceFilePath(wsID))
 }
 
 // refreshWorkspaceIfChanged checks the on-disk file mtime/size and reloads the workspace cache
@@ -288,14 +263,14 @@ func (s *Store) refreshWorkspaceIfChanged(wsID string) {
 	s.mu.RLock()
 	prev, known := s.stamps[wsID]
 	s.mu.RUnlock()
-	if known && prev.equal(cur) {
+	if known && prev.Equal(cur) {
 		return
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur = s.statWorkspaceFile(wsID)
-	if prev, known = s.stamps[wsID]; known && prev.equal(cur) {
+	if prev, known = s.stamps[wsID]; known && prev.Equal(cur) {
 		return
 	}
 	_ = s.reloadWorkspaceLocked(wsID)
@@ -429,7 +404,7 @@ func (s *Store) Create(workspaceID string, t Task) (Task, error) {
 		UpdatedAt:           now,
 	}
 
-	unlock, err := acquireFileLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
+	unlock, err := wsfile.AcquireLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
 	if err != nil {
 		return Task{}, err
 	}
@@ -464,7 +439,7 @@ func (s *Store) Update(workspaceID, taskID string, patch TaskPatch) (Task, error
 		return Task{}, ErrNotFound
 	}
 
-	unlock, err := acquireFileLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
+	unlock, err := wsfile.AcquireLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
 	if err != nil {
 		return Task{}, err
 	}
@@ -641,7 +616,7 @@ func (s *Store) UpdateByPipelineRun(wsID, runID, status string, prURLs []string)
 	}
 	cleanedPRs := cleanStringSlice(prURLs, false)
 
-	unlock, err := acquireFileLock(s.workspaceFilePath(cleanWS)+".lock", fileLockTimeout, fileLockStaleAge)
+	unlock, err := wsfile.AcquireLock(s.workspaceFilePath(cleanWS)+".lock", fileLockTimeout, fileLockStaleAge)
 	if err != nil {
 		return nil, err
 	}
@@ -707,7 +682,7 @@ func (s *Store) UpdateByJobID(wsID, jobID, status string) ([]Task, error) {
 		}
 	}
 
-	unlock, err := acquireFileLock(s.workspaceFilePath(cleanWS)+".lock", fileLockTimeout, fileLockStaleAge)
+	unlock, err := wsfile.AcquireLock(s.workspaceFilePath(cleanWS)+".lock", fileLockTimeout, fileLockStaleAge)
 	if err != nil {
 		return nil, err
 	}
@@ -858,7 +833,7 @@ func (s *Store) DeleteByGoal(wsID, goalID string) (int, error) {
 		return 0, nil
 	}
 
-	unlock, err := acquireFileLock(s.workspaceFilePath(cleanWS)+".lock", fileLockTimeout, fileLockStaleAge)
+	unlock, err := wsfile.AcquireLock(s.workspaceFilePath(cleanWS)+".lock", fileLockTimeout, fileLockStaleAge)
 	if err != nil {
 		return 0, err
 	}
@@ -903,7 +878,7 @@ func (s *Store) Delete(workspaceID, taskID string) error {
 		return ErrNotFound
 	}
 
-	unlock, err := acquireFileLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
+	unlock, err := wsfile.AcquireLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
 	if err != nil {
 		return err
 	}
@@ -949,85 +924,17 @@ func (s *Store) saveWorkspaceLocked(workspaceID string, list []Task) error {
 	}
 	target := s.workspaceFilePath(workspaceID)
 
-	tmpFile, err := os.CreateTemp(s.dir, workspaceID+".*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp task file: %w", err)
+	if err := config.WriteFileAtomic(target, raw, 0o600); err != nil {
+		return fmt.Errorf("write task file: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("chmod temp task file: %w", err)
-	}
-	if _, err := tmpFile.Write(raw); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("write temp task file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close temp task file: %w", err)
-	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		return fmt.Errorf("rename task file: %w", err)
-	}
-	cleanup = false
 
 	s.stamps[workspaceID] = s.statWorkspaceFile(workspaceID)
 	return nil
 }
 
-// acquireFileLock creates an atomic cross-process advisory lockfile using O_CREATE|O_EXCL,
-// retrying with short backoff up to timeout and recovering stale lockfiles older than staleAfter.
-func acquireFileLock(lockPath string, timeout, staleAfter time.Duration) (func(), error) {
-	if timeout <= 0 {
-		timeout = fileLockTimeout
-	}
-	if staleAfter <= 0 {
-		staleAfter = fileLockStaleAge
-	}
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
-		return nil, fmt.Errorf("ensure lock dir: %w", err)
-	}
-
-	deadline := time.Now().Add(timeout)
-	backoff := 2 * time.Millisecond
-	for {
-		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			_, _ = fmt.Fprintf(f, "%d %d\n", os.Getpid(), time.Now().UTC().UnixNano())
-			_ = f.Close()
-			return func() {
-				_ = os.Remove(lockPath)
-			}, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return nil, fmt.Errorf("acquire lock %s: %w", filepath.Base(lockPath), err)
-		}
-
-		// Recover stale locks left behind by crashed processes.
-		if info, statErr := os.Stat(lockPath); statErr == nil && time.Since(info.ModTime()) > staleAfter {
-			_ = os.Remove(lockPath)
-			continue
-		}
-
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("timeout acquiring lock %s after %s", filepath.Base(lockPath), timeout)
-		}
-		time.Sleep(backoff)
-		if backoff < 20*time.Millisecond {
-			backoff *= 2
-		}
-	}
-}
-
 func validateWorkspaceID(workspaceID string) (string, error) {
-	wsID := strings.TrimSpace(workspaceID)
-	if wsID == "" || wsID == "." || wsID == ".." || strings.ContainsAny(wsID, `/\`) || filepath.Base(wsID) != wsID {
+	wsID, ok := wsfile.CleanID(workspaceID)
+	if !ok {
 		return "", fmt.Errorf("%w: invalid workspace id %q", ErrInvalidTask, workspaceID)
 	}
 	return wsID, nil

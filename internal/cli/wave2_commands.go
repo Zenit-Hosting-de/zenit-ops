@@ -3,12 +3,14 @@ package cli
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,77 +33,42 @@ const (
 
 func runGraphAPI(args []string, stdout, stderr io.Writer, dataDir string) int {
 	repoArg := "."
-	pathSet := false
 	federated := false
 	strict := false
 	refresh := false
 	asJSON := false
 	var workspaceSelectors []string
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--federated" || arg == "-f":
-			federated = true
-		case strings.HasPrefix(arg, "--federated="):
-			v, err := parseCLIBoolArg(arg, "--federated=")
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --federated: %s\n", arg)
-				return 2
-			}
-			federated = v
-		case arg == "--workspaces" || arg == "-w":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --workspaces benötigt eine kommaseparierte Liste von Workspace-IDs.")
-				return 2
-			}
-			i++
-			workspaceSelectors = append(workspaceSelectors, splitCSVItems(args[i])...)
-			federated = true
-		case strings.HasPrefix(arg, "--workspaces="):
-			workspaceSelectors = append(workspaceSelectors, splitCSVItems(strings.TrimPrefix(arg, "--workspaces="))...)
-			federated = true
-		case arg == "--strict":
-			strict = true
-		case strings.HasPrefix(arg, "--strict="):
-			v, err := parseCLIBoolArg(arg, "--strict=")
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --strict: %s\n", arg)
-				return 2
-			}
-			strict = v
-		case arg == "--refresh":
-			refresh = true
-		case strings.HasPrefix(arg, "--refresh="):
-			v, err := parseCLIBoolArg(arg, "--refresh=")
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --refresh: %s\n", arg)
-				return 2
-			}
-			refresh = v
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := parseCLIBoolArg(arg, "--json=")
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-api [pfad] [--federated] [--workspaces id1,id2] [--strict] [--refresh] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für graph-api: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für graph-api: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("graph-api", stderr)
+	fs.BoolVar(&federated, "federated", false, "")
+	fs.BoolVar(&federated, "f", false, "")
+	// --workspaces implies --federated at the position it appears, so a later --federated=false still wins.
+	addWorkspaces := func(v string) error {
+		workspaceSelectors = append(workspaceSelectors, splitCSVItems(v)...)
+		federated = true
+		return nil
+	}
+	fs.Func("workspaces", "", addWorkspaces)
+	fs.Func("w", "", addWorkspaces)
+	fs.BoolVar(&strict, "strict", false, "")
+	fs.BoolVar(&refresh, "refresh", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-api [pfad] [--federated] [--workspaces id1,id2] [--strict] [--refresh] [--json]")
+	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für graph-api: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
 	}
 
 	resolvedDataDir := resolveDataDir(dataDir)
@@ -290,83 +257,44 @@ type federatedCLIOutput struct {
 
 func runGraphFederated(args []string, stdout, stderr io.Writer, dataDir string) int {
 	repoArg := "."
-	pathSet := false
 	var workspaceSelectors []string
 	impactTarget := ""
 	maxHops := cliWave2DefaultFederatedHops
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--workspaces" || arg == "-w":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --workspaces benötigt eine kommaseparierte Liste von Workspace-IDs.")
-				return 2
-			}
-			i++
-			workspaceSelectors = append(workspaceSelectors, splitCSVItems(args[i])...)
-		case strings.HasPrefix(arg, "--workspaces="):
-			workspaceSelectors = append(workspaceSelectors, splitCSVItems(strings.TrimPrefix(arg, "--workspaces="))...)
-		case arg == "--impact" || arg == "-i":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --impact benötigt einen Zielknoten, Dateipfad oder eine API-Route.")
-				return 2
-			}
-			i++
-			impactTarget = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--impact="):
-			impactTarget = strings.TrimSpace(strings.TrimPrefix(arg, "--impact="))
-		case arg == "--hops":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --hops benötigt eine positive Ganzzahl.")
-				return 2
-			}
-			i++
-			n, err := parsePositiveIntArg(args[i])
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --hops %q (erwartet >= 1).\n", args[i])
-				return 2
-			}
-			maxHops = n
-		case strings.HasPrefix(arg, "--hops="):
-			raw := strings.TrimPrefix(arg, "--hops=")
-			n, err := parsePositiveIntArg(raw)
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --hops %q (erwartet >= 1).\n", raw)
-				return 2
-			}
-			maxHops = n
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := parseCLIBoolArg(arg, "--json=")
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-federated [pfad] [--workspaces id1,id2] [--impact <ziel>] [--hops 4] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für graph-federated: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für graph-federated: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("graph-federated", stderr)
+	addWorkspaces := func(v string) error { workspaceSelectors = append(workspaceSelectors, splitCSVItems(v)...); return nil }
+	fs.Func("workspaces", "", addWorkspaces)
+	fs.Func("w", "", addWorkspaces)
+	fs.StringVar(&impactTarget, "impact", "", "")
+	fs.StringVar(&impactTarget, "i", "", "")
+	fs.Var((*decimalInt)(&maxHops), "hops", "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-federated [pfad] [--workspaces id1,id2] [--impact <ziel>] [--hops 4] [--json]")
+	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für graph-federated: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	impactTarget = strings.TrimSpace(impactTarget)
+	if maxHops <= 0 {
+		fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --hops %q (erwartet >= 1).\n", strconv.Itoa(maxHops))
+		return 2
 	}
 
 	resolvedDataDir := resolveDataDir(dataDir)
-	var (
-		fed *codegraph.FederatedGraphSummary
-		err error
-	)
+	var fed *codegraph.FederatedGraphSummary
 
 	if len(workspaceSelectors) > 0 {
 		workspaces, resolveErr := resolveWorkspacesBySelectors(resolvedDataDir, workspaceSelectors)
@@ -643,43 +571,25 @@ func runAgentsList(args []string, stdout, stderr io.Writer) int {
 	pathSet := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--path" || arg == "-p":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --path benötigt ein Verzeichnis.")
-				return 2
-			}
-			i++
-			repoArg = args[i]
-			pathSet = true
-		case strings.HasPrefix(arg, "--path="):
-			repoArg = strings.TrimPrefix(arg, "--path=")
-			pathSet = true
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := parseCLIBoolArg(arg, "--json=")
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops agents list [pfad] [--path <pfad>] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für agents list: %s\n", arg)
+	fs := newFlagSet("agents list", stderr)
+	setPath := func(v string) error { repoArg, pathSet = v, true; return nil }
+	fs.Func("path", "", setPath)
+	fs.Func("p", "", setPath)
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops agents list [pfad] [--path <pfad>] [--json]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	for _, p := range pos {
+		if pathSet {
+			fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für agents list: %s\n", p)
 			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für agents list: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
 		}
+		repoArg, pathSet = p, true
 	}
 
 	absPath, err := resolveExistingDir(repoArg)
@@ -744,59 +654,32 @@ func runAgentsCatalog(args []string, stdout, stderr io.Writer) int {
 	repoArg := ""
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--category" || arg == "-c":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --category benötigt eine Kategorie (z. B. security, quality, performance, ui, api).")
-				return 2
-			}
-			i++
-			categoryFilter = strings.ToLower(strings.TrimSpace(args[i]))
-		case strings.HasPrefix(arg, "--category="):
-			categoryFilter = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(arg, "--category=")))
-		case arg == "--recommended" || arg == "-r":
-			onlyRecommended = true
-		case strings.HasPrefix(arg, "--recommended="):
-			v, err := parseCLIBoolArg(arg, "--recommended=")
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --recommended: %s\n", arg)
-				return 2
-			}
-			onlyRecommended = v
-		case arg == "--path" || arg == "-p":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --path benötigt ein Verzeichnis.")
-				return 2
-			}
-			i++
-			repoArg = args[i]
-		case strings.HasPrefix(arg, "--path="):
-			repoArg = strings.TrimPrefix(arg, "--path=")
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := parseCLIBoolArg(arg, "--json=")
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops agents catalog [--category <kat>] [--recommended] [--path <pfad>] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für agents catalog: %s\n", arg)
-			return 2
-		default:
-			if repoArg != "" {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für agents catalog: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-		}
+	fs := newFlagSet("agents catalog", stderr)
+	fs.StringVar(&categoryFilter, "category", "", "")
+	fs.StringVar(&categoryFilter, "c", "", "")
+	fs.BoolVar(&onlyRecommended, "recommended", false, "")
+	fs.BoolVar(&onlyRecommended, "r", false, "")
+	fs.StringVar(&repoArg, "path", "", "")
+	fs.StringVar(&repoArg, "p", "", "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops agents catalog [--category <kat>] [--recommended] [--path <pfad>] [--json]")
 	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	for _, p := range pos {
+		if repoArg != "" {
+			fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für agents catalog: %s\n", p)
+			return 2
+		}
+		repoArg = p
+	}
+	categoryFilter = strings.ToLower(strings.TrimSpace(categoryFilter))
 
 	installedSet := make(map[string]bool)
 	if strings.TrimSpace(repoArg) != "" {
@@ -864,45 +747,23 @@ func runAgentsInstall(args []string, stdout, stderr io.Writer) int {
 	asJSON := false
 	var requested []string
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--path" || arg == "-p":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --path benötigt ein Verzeichnis.")
-				return 2
-			}
-			i++
-			repoArg = args[i]
-		case strings.HasPrefix(arg, "--path="):
-			repoArg = strings.TrimPrefix(arg, "--path=")
-		case arg == "--overwrite":
-			overwrite = true
-		case strings.HasPrefix(arg, "--overwrite="):
-			v, err := parseCLIBoolArg(arg, "--overwrite=")
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --overwrite: %s\n", arg)
-				return 2
-			}
-			overwrite = v
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := parseCLIBoolArg(arg, "--json=")
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops agents install <id|all|recommended> [id2...] [--path <pfad>] [--overwrite] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für agents install: %s\n", arg)
-			return 2
-		default:
-			requested = append(requested, splitCSVItems(arg)...)
-		}
+	fs := newFlagSet("agents install", stderr)
+	fs.StringVar(&repoArg, "path", repoArg, "")
+	fs.StringVar(&repoArg, "p", repoArg, "")
+	fs.BoolVar(&overwrite, "overwrite", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops agents install <id|all|recommended> [id2...] [--path <pfad>] [--overwrite] [--json]")
+	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	for _, p := range pos {
+		requested = append(requested, splitCSVItems(p)...)
 	}
 
 	if len(requested) == 0 {
@@ -963,36 +824,22 @@ func runAgentsDelete(args []string, stdout, stderr io.Writer) int {
 	asJSON := false
 	var targets []string
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--path" || arg == "-p":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --path benötigt ein Verzeichnis.")
-				return 2
-			}
-			i++
-			repoArg = args[i]
-		case strings.HasPrefix(arg, "--path="):
-			repoArg = strings.TrimPrefix(arg, "--path=")
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := parseCLIBoolArg(arg, "--json=")
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops agents delete <id> [id2...] [--path <pfad>] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für agents delete: %s\n", arg)
-			return 2
-		default:
-			targets = append(targets, splitCSVItems(arg)...)
-		}
+	fs := newFlagSet("agents delete", stderr)
+	fs.StringVar(&repoArg, "path", repoArg, "")
+	fs.StringVar(&repoArg, "p", repoArg, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops agents delete <id> [id2...] [--path <pfad>] [--json]")
+	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	for _, p := range pos {
+		targets = append(targets, splitCSVItems(p)...)
 	}
 
 	if len(targets) == 0 {
@@ -1034,56 +881,33 @@ func runAgentsDelete(args []string, stdout, stderr io.Writer) int {
 
 func runQualityCommand(args []string, stdout, stderr io.Writer, dataDir string) int {
 	repoArg := "."
-	pathSet := false
 	layerFilter := ""
 	strict := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--layer" || arg == "-l":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --layer benötigt eine Layer-ID.")
-				return 2
-			}
-			i++
-			layerFilter = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--layer="):
-			layerFilter = strings.TrimSpace(strings.TrimPrefix(arg, "--layer="))
-		case arg == "--strict":
-			strict = true
-		case strings.HasPrefix(arg, "--strict="):
-			v, err := parseCLIBoolArg(arg, "--strict=")
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --strict: %s\n", arg)
-				return 2
-			}
-			strict = v
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := parseCLIBoolArg(arg, "--json=")
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops quality [pfad] [--layer <id>] [--strict] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für quality: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für quality: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("quality", stderr)
+	fs.StringVar(&layerFilter, "layer", "", "")
+	fs.StringVar(&layerFilter, "l", "", "")
+	fs.BoolVar(&strict, "strict", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops quality [pfad] [--layer <id>] [--strict] [--json]")
 	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für quality: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	layerFilter = strings.TrimSpace(layerFilter)
 
 	absPath, err := resolveExistingDir(repoArg)
 	if err != nil {
@@ -1169,66 +993,37 @@ func printQualityReport(stdout io.Writer, absPath string, rep *quality.Report) {
 
 func runReviewCommand(args []string, stdout, stderr io.Writer, dataDir string) int {
 	repoArg := "."
-	pathSet := false
 	scope := "working"
 	layerFilter := ""
 	strict := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--scope" || arg == "-s":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --scope benötigt 'working', 'staged' oder 'range:<refA>..<refB>'.")
-				return 2
-			}
-			i++
-			scope = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--scope="):
-			scope = strings.TrimSpace(strings.TrimPrefix(arg, "--scope="))
-		case arg == "--layer" || arg == "-l":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --layer benötigt eine Layer-ID.")
-				return 2
-			}
-			i++
-			layerFilter = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--layer="):
-			layerFilter = strings.TrimSpace(strings.TrimPrefix(arg, "--layer="))
-		case arg == "--strict":
-			strict = true
-		case strings.HasPrefix(arg, "--strict="):
-			v, err := parseCLIBoolArg(arg, "--strict=")
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --strict: %s\n", arg)
-				return 2
-			}
-			strict = v
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := parseCLIBoolArg(arg, "--json=")
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops review [pfad] [--scope working|staged|range:<refA>..<refB>] [--layer <id>] [--strict] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für review: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für review: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("review", stderr)
+	fs.StringVar(&scope, "scope", scope, "")
+	fs.StringVar(&scope, "s", scope, "")
+	fs.StringVar(&layerFilter, "layer", "", "")
+	fs.StringVar(&layerFilter, "l", "", "")
+	fs.BoolVar(&strict, "strict", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops review [pfad] [--scope working|staged|range:<refA>..<refB>] [--layer <id>] [--strict] [--json]")
 	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für review: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	scope = strings.TrimSpace(scope)
+	layerFilter = strings.TrimSpace(layerFilter)
 
 	absPath, err := resolveExistingDir(repoArg)
 	if err != nil {
@@ -1339,121 +1134,46 @@ func runSearchCommand(args []string, stdout, stderr io.Writer, dataDir string) i
 		positional    []string
 	)
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--regex" || arg == "-E":
-			useRegex = true
-		case strings.HasPrefix(arg, "--regex="):
-			v, err := parseCLIBoolArg(arg, "--regex=")
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --regex: %s\n", arg)
-				return 2
-			}
-			useRegex = v
-		case arg == "--case" || arg == "-c" || arg == "--case-sensitive":
-			caseSensitive = true
-		case strings.HasPrefix(arg, "--case="):
-			v, err := parseCLIBoolArg(arg, "--case=")
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --case: %s\n", arg)
-				return 2
-			}
-			caseSensitive = v
-		case strings.HasPrefix(arg, "--case-sensitive="):
-			v, err := parseCLIBoolArg(arg, "--case-sensitive=")
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --case-sensitive: %s\n", arg)
-				return 2
-			}
-			caseSensitive = v
-		case arg == "--glob" || arg == "-g":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --glob benötigt ein Dateimuster (z. B. *.go oder src/**/*.ts).")
-				return 2
-			}
-			i++
-			pathGlob = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--glob="):
-			pathGlob = strings.TrimSpace(strings.TrimPrefix(arg, "--glob="))
-		case arg == "--todos" || arg == "-t":
-			todosMode = true
-		case strings.HasPrefix(arg, "--todos="):
-			v, err := parseCLIBoolArg(arg, "--todos=")
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --todos: %s\n", arg)
-				return 2
-			}
-			todosMode = v
-		case arg == "--limit" || arg == "-l":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --limit benötigt eine positive Ganzzahl.")
-				return 2
-			}
-			i++
-			n, err := parsePositiveIntArg(args[i])
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiges Limit %q (erwartet >= 1).\n", args[i])
-				return 2
-			}
-			limit = n
-		case strings.HasPrefix(arg, "--limit="):
-			raw := strings.TrimPrefix(arg, "--limit=")
-			n, err := parsePositiveIntArg(raw)
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiges Limit %q (erwartet >= 1).\n", raw)
-				return 2
-			}
-			limit = n
-		case arg == "--context" || arg == "-C":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --context benötigt eine Ganzzahl >= 0.")
-				return 2
-			}
-			i++
-			n, err := parseNonNegIntArg(args[i])
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --context %q (erwartet >= 0).\n", args[i])
-				return 2
-			}
-			contextLines = n
-		case strings.HasPrefix(arg, "--context="):
-			raw := strings.TrimPrefix(arg, "--context=")
-			n, err := parseNonNegIntArg(raw)
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --context %q (erwartet >= 0).\n", raw)
-				return 2
-			}
-			contextLines = n
-		case arg == "--path" || arg == "-p":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --path benötigt ein Verzeichnis.")
-				return 2
-			}
-			i++
-			repoArg = args[i]
-			pathExplicit = true
-		case strings.HasPrefix(arg, "--path="):
-			repoArg = strings.TrimPrefix(arg, "--path=")
-			pathExplicit = true
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := parseCLIBoolArg(arg, "--json=")
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops search <query> [pfad] [--regex] [--case] [--glob <muster>] [--todos] [--limit N] [--context N] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für search: %s\n", arg)
-			return 2
-		default:
-			positional = append(positional, arg)
+	fs := newFlagSet("search", stderr)
+	fs.BoolVar(&useRegex, "regex", false, "")
+	fs.BoolVar(&useRegex, "E", false, "")
+	fs.BoolVar(&caseSensitive, "case", false, "")
+	fs.BoolVar(&caseSensitive, "case-sensitive", false, "")
+	fs.BoolVar(&caseSensitive, "c", false, "")
+	fs.StringVar(&pathGlob, "glob", "", "")
+	fs.StringVar(&pathGlob, "g", "", "")
+	fs.BoolVar(&todosMode, "todos", false, "")
+	fs.BoolVar(&todosMode, "t", false, "")
+	setLimit := func(v string) error {
+		n, err := parsePositiveIntArg(v)
+		if err != nil {
+			return fmt.Errorf("ungültiges Limit %q (erwartet >= 1)", v)
 		}
+		limit = n
+		return nil
+	}
+	fs.Func("limit", "", setLimit)
+	fs.Func("l", "", setLimit)
+	fs.Var((*decimalInt)(&contextLines), "context", "")
+	fs.Var((*decimalInt)(&contextLines), "C", "")
+	setPath := func(v string) error { repoArg, pathExplicit = v, true; return nil }
+	fs.Func("path", "", setPath)
+	fs.Func("p", "", setPath)
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops search <query> [pfad] [--regex] [--case] [--glob <muster>] [--todos] [--limit N] [--context N] [--json]")
+	}
+	positional, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	pathGlob = strings.TrimSpace(pathGlob)
+	if contextLines < 0 {
+		fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --context %q (erwartet >= 0).\n", strconv.Itoa(contextLines))
+		return 2
 	}
 
 	query := ""
@@ -1814,18 +1534,6 @@ func printSearchTodosReport(stdout io.Writer, absPath string, multiLayer bool, q
 // Shared parsing helpers
 // ---------------------------------------------------------------------------
 
-func parseCLIBoolArg(arg, prefix string) (bool, error) {
-	raw := strings.TrimSpace(strings.TrimPrefix(arg, prefix))
-	switch strings.ToLower(raw) {
-	case "true", "1", "yes":
-		return true, nil
-	case "false", "0", "no":
-		return false, nil
-	default:
-		return false, fmt.Errorf("invalid boolean %q", raw)
-	}
-}
-
 func parsePositiveIntArg(raw string) (int, error) {
 	var n int
 	if _, err := fmt.Sscanf(strings.TrimSpace(raw), "%d", &n); err != nil || n <= 0 {
@@ -1835,14 +1543,6 @@ func parsePositiveIntArg(raw string) (int, error) {
 		return 0, fmt.Errorf("invalid positive integer %q", raw)
 	}
 	return n, nil
-}
-
-func parseNonNegIntArg(raw string) (int, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "0" {
-		return 0, nil
-	}
-	return parsePositiveIntArg(trimmed)
 }
 
 func isExistingDirPath(raw string) bool {

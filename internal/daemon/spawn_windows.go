@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -50,4 +51,20 @@ func stopProcess(pid int) error {
 
 func forceKillProcess(pid int) error {
 	return stopProcess(pid)
+}
+
+// processExe returns the image name of pid, or "" when it cannot be determined.
+func processExe(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	out, err := exec.Command("tasklist", "/FI", "PID eq "+strconv.Itoa(pid), "/NH", "/FO", "CSV").Output()
+	if err != nil {
+		return ""
+	}
+	line := strings.TrimSpace(string(out))
+	if !strings.HasPrefix(line, `"`) {
+		return ""
+	}
+	return strings.Trim(strings.SplitN(line, ",", 2)[0], `"`)
 }

@@ -95,21 +95,6 @@ func ParseCron(expr string) (CronSchedule, error) {
 	return sched, nil
 }
 
-// Matches reports whether t (evaluated in UTC at minute resolution) matches the cron schedule.
-func (c CronSchedule) Matches(t time.Time) bool {
-	u := t.UTC()
-	if (c.minMask & (1 << uint(u.Minute()))) == 0 {
-		return false
-	}
-	if (c.hourMask & (1 << uint(u.Hour()))) == 0 {
-		return false
-	}
-	if (c.monMask & (1 << uint(u.Month()))) == 0 {
-		return false
-	}
-	return c.matchesDay(u)
-}
-
 func (c CronSchedule) matchesDay(u time.Time) bool {
 	domMatch := (c.domMask & (1 << uint(u.Day()))) != 0
 	dowMatch := (c.dowMask & (1 << uint(u.Weekday()))) != 0

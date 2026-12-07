@@ -26,7 +26,7 @@ type GQLResult struct {
 
 // ContractLink maps a Frontend API call to its Backend route handler (or flags a method mismatch/broken/unused contract).
 type ContractLink struct {
-	Status        string   `json:"status"` // "matched", "method_mismatch", "broken_frontend_call", "unused_backend_route"
+	Status        string   `json:"status"` // "matched", "method_mismatch", "broken_frontend_call", "unused_backend_route", "not_analyzed"
 	Method        string   `json:"method,omitempty"`
 	BackendMethod string   `json:"backendMethod,omitempty"`
 	Route         string   `json:"route"`
@@ -56,6 +56,11 @@ type ContractDriftReport struct {
 	UnusedRoutes        []ContractLink `json:"unusedRoutes"`
 	MatchedContracts    []ContractLink `json:"matchedContracts"`
 	Summary             string         `json:"summary"`
+	// NotAnalyzedRoutes are unmatched routes an analysis cap may have hidden callers for (not "unused").
+	NotAnalyzedRoutes     []ContractLink `json:"notAnalyzedRoutes,omitempty"`
+	NotAnalyzedRouteCount int            `json:"notAnalyzedRouteCount,omitempty"`
+	Truncated             bool           `json:"truncated,omitempty"`
+	TruncationNote        string         `json:"truncationNote,omitempty"`
 }
 
 // TaskPlanStep represents a single dependency-ordered implementation or verification step generated from the graph.
@@ -97,15 +102,18 @@ type CallChainPath struct {
 
 // CallChainReport returns up to N distinct shortest/alternative call chains between two targets.
 type CallChainReport struct {
-	From       string          `json:"from"`
-	To         string          `json:"to"`
-	FromNode   *GraphNode      `json:"fromNode,omitempty"`
-	ToNode     *GraphNode      `json:"toNode,omitempty"`
-	Found      bool            `json:"found"`
-	PathCount  int             `json:"pathCount"`
-	Paths      []CallChainPath `json:"paths"`
-	Mermaid    string          `json:"mermaid,omitempty"`
-	Summary    string          `json:"summary"`
+	From      string          `json:"from"`
+	To        string          `json:"to"`
+	FromNode  *GraphNode      `json:"fromNode,omitempty"`
+	ToNode    *GraphNode      `json:"toNode,omitempty"`
+	Found     bool            `json:"found"`
+	PathCount int             `json:"pathCount"`
+	Paths     []CallChainPath `json:"paths"`
+	Mermaid   string          `json:"mermaid,omitempty"`
+	Summary   string          `json:"summary"`
+	// Truncated is set only when the state budget stopped the search before maxPaths chains were found.
+	Truncated      bool   `json:"truncated,omitempty"`
+	TruncationNote string `json:"truncationNote,omitempty"`
 }
 
 // BackgroundAlert represents a proactive architectural warning discovered continuously in the background.

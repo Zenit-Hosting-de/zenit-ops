@@ -212,7 +212,7 @@ func TestHandleListOrders(t *testing.T) {
 	// Verify nested go.mod + go.work resolution.
 	workRepo := t.TempDir()
 	writeTestFiles(t, workRepo, map[string]string{
-		"go.work": "go 1.22\n\nuse (\n\t./services/billing\n\t./libs/money\n)\n",
+		"go.work":           "go 1.22\n\nuse (\n\t./services/billing\n\t./libs/money\n)\n",
 		"libs/money/go.mod": "module example.com/libs/money\n\ngo 1.22\n",
 		"libs/money/euro/format.go": `package euro
 
@@ -331,10 +331,10 @@ func TestPythonRelativeImportsAndRustWorkspaceResolution(t *testing.T) {
 	repo := t.TempDir()
 	writeTestFiles(t, repo, map[string]string{
 		// Python relative imports
-		"pkg/__init__.py":    "",
-		"pkg/core/engine.py": "def run_engine():\n    return True\n",
+		"pkg/__init__.py":     "",
+		"pkg/core/engine.py":  "def run_engine():\n    return True\n",
 		"pkg/sub/__init__.py": "",
-		"pkg/sub/utils.py":   "def helper():\n    return 42\n",
+		"pkg/sub/utils.py":    "def helper():\n    return 42\n",
 		"pkg/sub/worker.py": `from . import utils
 from ..core import engine
 
@@ -342,14 +342,14 @@ def execute():
     return engine.run_engine() and utils.helper()
 `,
 		// Rust Cargo workspace with self::, crate::, and cross-crate imports
-		"Cargo.toml": "[workspace]\nmembers = [\"crates/app\", \"crates/shared-core\"]\n",
-		"crates/shared-core/Cargo.toml": "[package]\nname = \"shared-core\"\nversion = \"0.1.0\"\n",
-		"crates/shared-core/src/lib.rs": "pub mod models;\n",
+		"Cargo.toml":                       "[workspace]\nmembers = [\"crates/app\", \"crates/shared-core\"]\n",
+		"crates/shared-core/Cargo.toml":    "[package]\nname = \"shared-core\"\nversion = \"0.1.0\"\n",
+		"crates/shared-core/src/lib.rs":    "pub mod models;\n",
 		"crates/shared-core/src/models.rs": "pub struct Order { pub id: String }\n",
-		"crates/app/Cargo.toml": "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
-		"crates/app/src/lib.rs": "pub mod config;\npub mod api;\n",
-		"crates/app/src/config.rs": "pub struct Settings;\n",
-		"crates/app/src/api/handler.rs": "pub fn serve() {}\n",
+		"crates/app/Cargo.toml":            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+		"crates/app/src/lib.rs":            "pub mod config;\npub mod api;\n",
+		"crates/app/src/config.rs":         "pub struct Settings;\n",
+		"crates/app/src/api/handler.rs":    "pub fn serve() {}\n",
 		"crates/app/src/api/mod.rs": `pub mod handler;
 use self::handler::serve;
 use crate::config::Settings;
@@ -410,8 +410,8 @@ func TestTSConfigPathsAndBaseURLResolution(t *testing.T) {
   }
 }
 `,
-		"src/models/order.ts":              "export interface Order { id: string; }\n",
-		"src/shared/money.ts":              "export function formatEuro(v: number): string { return `${v} EUR`; }\n",
+		"src/models/order.ts":                "export interface Order { id: string; }\n",
+		"src/shared/money.ts":                "export function formatEuro(v: number): string { return `${v} EUR`; }\n",
 		"src/services/api/orders.service.ts": "export class OrdersService { load() { return []; } }\n",
 		"src/pages/orders.component.ts": `import { Order } from '@/models/order';
 import { formatEuro } from '~/money';
@@ -1081,5 +1081,3 @@ func TestBuildFederatedGraphSkipsOrchestratorHubLayer(t *testing.T) {
 		}
 	}
 }
-
-

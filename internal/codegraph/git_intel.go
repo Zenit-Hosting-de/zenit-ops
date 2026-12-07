@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"math"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -365,7 +364,7 @@ func gitIntelLoadCache(cachePath, headSHA string) (GitIntel, bool) {
 	if config.IsProtectedPath(cachePath) {
 		return GitIntel{}, false
 	}
-	raw, err := os.ReadFile(cachePath)
+	raw, err := readRegularFile(cachePath, maxGraphStateBytes)
 	if err != nil {
 		return GitIntel{}, false
 	}
@@ -390,7 +389,7 @@ func gitIntelSaveCache(rootPath, cachePath string, intel GitIntel) {
 	if config.IsProtectedPath(dir) || config.IsProtectedPath(cachePath) {
 		return
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := mkdirInRepo(rootPath, dir); err != nil {
 		return
 	}
 	raw, err := json.MarshalIndent(intel, "", "  ")

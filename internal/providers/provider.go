@@ -18,6 +18,7 @@ import (
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/procgroup"
 )
 
 // ModelOption describes an available model preset or live-discovered model for a provider.
@@ -302,6 +303,12 @@ func extractFlags(helpText string) []string {
 // runNonInteractive executes cmd with closed stdin, isolated process group,
 // line-by-line streaming, and reliable process-group termination on context cancel.
 func runNonInteractive(ctx context.Context, provider AgentProvider, req RunRequest, onLine func(ParsedLine)) error {
+	// These values become separate argv entries; "--yolo" as a model would be parsed as a flag by the CLI.
+	for _, v := range []string{req.Model, req.Effort, req.SessionID} {
+		if strings.HasPrefix(strings.TrimSpace(v), "-") {
+			return fmt.Errorf("ungültiger Modell-/Effort-/Session-Wert %q: darf nicht mit '-' beginnen", v)
+		}
+	}
 	cmd, err := provider.BuildCommand(ctx, req)
 	if err != nil {
 		return err
@@ -310,8 +317,16 @@ func runNonInteractive(ctx context.Context, provider AgentProvider, req RunReque
 		cmd.Dir = req.WorkspacePath
 	}
 
-	// Enforce strictly non-interactive environment
-	env := os.Environ()
+	// Enforce strictly non-interactive environment. The daemon's API token is never handed to agent CLIs,
+	// which run repository code.
+	var env []string
+	const tokenPrefix = "ZENIT_OPS_TOKEN="
+	for _, kv := range os.Environ() {
+		// EqualFold: Windows env names are case-insensitive, so os.Getenv also finds "zenit_ops_token".
+		if len(kv) < len(tokenPrefix) || !strings.EqualFold(kv[:len(tokenPrefix)], tokenPrefix) {
+			env = append(env, kv)
+		}
+	}
 	env = append(env,
 		"CI=true",
 		"TERM=dumb",
@@ -328,7 +343,10 @@ func runNonInteractive(ctx context.Context, provider AgentProvider, req RunReque
 	if cmd.Stdin == nil {
 		cmd.Stdin = strings.NewReader("")
 	}
-	configureProcessGroup(cmd)
+	// Windows: no separate process group; Stop kills the tree via taskkill /T.
+	if runtime.GOOS != "windows" {
+		procgroup.Configure(cmd)
+	}
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -348,7 +366,7 @@ func runNonInteractive(ctx context.Context, provider AgentProvider, req RunReque
 	go func() {
 		select {
 		case <-ctx.Done():
-			_ = killProcessGroup(cmd)
+			_ = procgroup.Stop(cmd)
 		case <-doneCh:
 		}
 	}()

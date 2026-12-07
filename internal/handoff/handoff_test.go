@@ -54,9 +54,6 @@ func TestModelContextWindow(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		if got := ModelContextWindow(tc.model); got != tc.want {
-			t.Errorf("ModelContextWindow(%q) = %d, want %d", tc.model, got, tc.want)
-		}
 		if got := MaxContextWindowForModel(tc.model); got != tc.want {
 			t.Errorf("MaxContextWindowForModel(%q) = %d, want %d", tc.model, got, tc.want)
 		}

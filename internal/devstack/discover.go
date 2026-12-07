@@ -2,6 +2,7 @@ package devstack
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -46,6 +47,14 @@ type discoveryTarget struct {
 	layerID   string
 	layerName string
 	layerRole string
+	warnings  *[]string
+}
+
+// noteOversized records a warning when path exceeds maxRepoFileBytes, which leaves it unparseable.
+func (t discoveryTarget) noteOversized(path string) {
+	if info, err := os.Stat(path); err == nil && info.Size() > maxRepoFileBytes && t.warnings != nil {
+		*t.warnings = append(*t.warnings, fmt.Sprintf("%s ist größer als %d MiB (Lese-Limit) und wurde bei der Service-Erkennung übersprungen.", path, maxRepoFileBytes>>20))
+	}
 }
 
 type repoServicesConfig struct {
@@ -64,9 +73,19 @@ type nodePackageJSON struct {
 // DiscoverServices inspects the workspace root and all configured layers (deduplicating paths)
 // to detect runnable local development services with deterministic, URL-safe IDs.
 func DiscoverServices(ws config.Workspace) []ServiceSpec {
+	specs, _ := DiscoverServicesWithWarnings(ws)
+	return specs
+}
+
+// DiscoverServicesWithWarnings also returns German notes on manifests that were skipped (e.g. over the read limit).
+func DiscoverServicesWithWarnings(ws config.Workspace) ([]ServiceSpec, []string) {
 	targets := collectDiscoveryTargets(ws)
 	if len(targets) == 0 {
-		return []ServiceSpec{}
+		return []ServiceSpec{}, nil
+	}
+	var warnings []string
+	for i := range targets {
+		targets[i].warnings = &warnings
 	}
 
 	out := make([]ServiceSpec, 0, 8)
@@ -153,12 +172,12 @@ func DiscoverServices(ws config.Workspace) []ServiceSpec {
 		}
 	}
 
-	return out
+	return out, warnings
 }
 
 func loadRepoServicesConfig(dir string) (repoServicesConfig, bool) {
 	cfgPath := filepath.Join(dir, ".agent", "services.json")
-	raw, err := os.ReadFile(cfgPath)
+	raw, err := readRepoFile(cfgPath)
 	if err != nil || len(raw) == 0 {
 		return repoServicesConfig{}, false
 	}
@@ -175,6 +194,7 @@ func loadRepoServicesConfig(dir string) (repoServicesConfig, bool) {
 func discoverRepoServices(t discoveryTarget, seenPkgDirs map[string]bool, register func(ServiceSpec, bool, ...string)) bool {
 	cfg, ok := loadRepoServicesConfig(t.dir)
 	if !ok {
+		t.noteOversized(filepath.Join(t.dir, ".agent", "services.json"))
 		return false
 	}
 
@@ -257,7 +277,7 @@ func discoverRepoServices(t discoveryTarget, seenPkgDirs map[string]bool, regist
 			Env:           env,
 			RestartPolicy: restartPolicy,
 			MaxRestarts:   maxRestarts,
-			DependsOn:     cleanStringSlice(raw.DependsOn),
+			DependsOn:     config.CleanStringSlice(raw.DependsOn),
 			Disabled:      raw.Disabled,
 			Evidence:      ".agent/services.json",
 		}, false, slugParts...)
@@ -379,7 +399,7 @@ func discoverNodeServices(t discoveryTarget, seenPkgDirs map[string]bool, add fu
 		}
 
 		pkgPath := filepath.Join(pkgDir, "package.json")
-		raw, err := os.ReadFile(pkgPath)
+		raw, err := readRepoFile(pkgPath)
 		if err != nil {
 			continue
 		}
@@ -387,6 +407,7 @@ func discoverNodeServices(t discoveryTarget, seenPkgDirs map[string]bool, add fu
 
 		var pkg nodePackageJSON
 		if err := json.Unmarshal(raw, &pkg); err != nil {
+			t.noteOversized(pkgPath)
 			continue
 		}
 		if len(pkg.Scripts) == 0 {
@@ -596,7 +617,7 @@ func extractScriptPort(script string, fallback int) int {
 
 func discoverGoServices(t discoveryTarget, add func(ServiceSpec, ...string)) {
 	goModPath := filepath.Join(t.dir, "go.mod")
-	goModRaw, err := os.ReadFile(goModPath)
+	goModRaw, err := readRepoFile(goModPath)
 	if err != nil {
 		return
 	}
@@ -704,7 +725,7 @@ func inferGoPort(binaryName, moduleName, mainFile string) int {
 		return 3333
 	}
 
-	raw, err := os.ReadFile(mainFile)
+	raw, err := readRepoFile(mainFile)
 	if err == nil {
 		content := string(raw)
 		if matches := reGoListenPort.FindAllStringSubmatch(content, 8); len(matches) > 0 {
@@ -724,7 +745,7 @@ func discoverPythonServices(t discoveryTarget, add func(ServiceSpec, ...string))
 	var combined strings.Builder
 	evidenceFiles := make([]string, 0, 2)
 	for _, fn := range []string{"pyproject.toml", "requirements.txt"} {
-		if raw, err := os.ReadFile(filepath.Join(t.dir, fn)); err == nil {
+		if raw, err := readRepoFile(filepath.Join(t.dir, fn)); err == nil {
 			combined.WriteString(strings.ToLower(string(raw)))
 			combined.WriteByte('\n')
 			evidenceFiles = append(evidenceFiles, fn)
@@ -878,7 +899,7 @@ func detectPythonASGITarget(dir string) string {
 
 func discoverRustServices(t discoveryTarget, add func(ServiceSpec, ...string)) {
 	cargoPath := filepath.Join(t.dir, "Cargo.toml")
-	raw, err := os.ReadFile(cargoPath)
+	raw, err := readRepoFile(cargoPath)
 	if err != nil {
 		return
 	}
@@ -942,15 +963,14 @@ func discoverMakeService(t discoveryTarget, add func(ServiceSpec, ...string)) {
 		return
 	}
 
-	f, err := os.Open(makeFile)
+	raw, err := readRepoFile(makeFile)
 	if err != nil {
 		return
 	}
-	defer f.Close()
 
 	hasDev := false
 	hasServe := false
-	scanner := bufio.NewScanner(f)
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
 	for scanner.Scan() {
 		line := scanner.Text()
 		if strings.HasPrefix(line, "\t") || strings.HasPrefix(line, " ") || strings.HasPrefix(line, "#") {
@@ -1074,6 +1094,27 @@ func cleanAbsPath(p string) string {
 		return filepath.Clean(abs)
 	}
 	return filepath.Clean(p)
+}
+
+// maxRepoFileBytes caps how much of one repo-controlled config file is read.
+const maxRepoFileBytes = 1 << 20
+
+// readRepoFile reads at most maxRepoFileBytes of a regular file: a repo symlink to
+// /dev/zero or a FIFO would otherwise exhaust daemon memory or block forever.
+func readRepoFile(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: not a regular file", path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxRepoFileBytes))
 }
 
 func dirExists(p string) bool {

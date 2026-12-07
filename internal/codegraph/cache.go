@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -14,6 +13,8 @@ import (
 const (
 	cacheFileName      = "cache.json"
 	cacheSchemaVersion = 3
+	// maxGraphStateBytes caps reads of .zenit-graph state files (cache.json, graph.json, ...).
+	maxGraphStateBytes = 256 << 20
 )
 
 type cachedFileEntry struct {
@@ -50,7 +51,7 @@ func loadParseCache(rootPath string) *parseCache {
 		return newParseCache()
 	}
 
-	raw, err := os.ReadFile(target)
+	raw, err := readRegularFile(target, maxGraphStateBytes)
 	if err != nil || len(raw) == 0 {
 		return newParseCache()
 	}
@@ -85,7 +86,7 @@ func saveParseCache(rootPath string, c *parseCache) error {
 		return config.ErrProtectedPath
 	}
 
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := mkdirInRepo(cleanRoot, dir); err != nil {
 		return err
 	}
 

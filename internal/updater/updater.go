@@ -19,9 +19,12 @@ import (
 )
 
 const (
-	DefaultRepo   = "Zenit-Hosting-de/zenit-ops"
+	DefaultRepo    = "Zenit-Hosting-de/zenit-ops"
 	DefaultAPIBase = "https://api.github.com"
 )
+
+// maxBinaryBytes caps the release binary download; real builds are far smaller.
+var maxBinaryBytes int64 = 500 << 20
 
 // ReleaseAsset describes a downloadable file attached to a GitHub Release.
 type ReleaseAsset struct {
@@ -307,9 +310,16 @@ func (u *Updater) downloadToFile(ctx context.Context, url string, dst io.Writer)
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
+	if resp.ContentLength > maxBinaryBytes {
+		return "", fmt.Errorf("Download zu groß (%d Bytes, Limit %d)", resp.ContentLength, maxBinaryBytes)
+	}
 	hasher := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(dst, hasher), resp.Body); err != nil {
+	n, err := io.Copy(io.MultiWriter(dst, hasher), io.LimitReader(resp.Body, maxBinaryBytes+1))
+	if err != nil {
 		return "", err
+	}
+	if n > maxBinaryBytes {
+		return "", fmt.Errorf("Download überschreitet das Limit von %d Bytes", maxBinaryBytes)
 	}
 	return hex.EncodeToString(hasher.Sum(nil)), nil
 }

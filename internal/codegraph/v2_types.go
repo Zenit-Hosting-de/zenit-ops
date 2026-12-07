@@ -38,25 +38,25 @@ type DependencyCycle struct {
 
 // SubsystemMetric reports Robert C. Martin style coupling & instability metrics per subsystem.
 type SubsystemMetric struct {
-	Name            string   `json:"name"`
-	NodeCount       int      `json:"nodeCount"`
-	InternalEdges   int      `json:"internalEdges"`
+	Name             string  `json:"name"`
+	NodeCount        int     `json:"nodeCount"`
+	InternalEdges    int     `json:"internalEdges"`
 	AfferentCoupling int     `json:"afferentCoupling"` // Ca: incoming from other subsystems
 	EfferentCoupling int     `json:"efferentCoupling"` // Ce: outgoing to other subsystems
-	Instability     float64  `json:"instability"`      // Ce / (Ca + Ce), 0=stable, 1=unstable
-	Cohesion        float64  `json:"cohesion"`         // internal / (internal + external)
-	AvgPageRank     float64  `json:"avgPageRank"`
-	TopHub          string   `json:"topHub,omitempty"`
+	Instability      float64 `json:"instability"`      // Ce / (Ca + Ce), 0=stable, 1=unstable
+	Cohesion         float64 `json:"cohesion"`         // internal / (internal + external)
+	AvgPageRank      float64 `json:"avgPageRank"`
+	TopHub           string  `json:"topHub,omitempty"`
 }
 
 // OrphanCandidate identifies a non-entrypoint, non-test code file with zero incoming graph references.
 type OrphanCandidate struct {
-	NodeID     string `json:"nodeId"`
-	File       string `json:"file"`
-	Language   string `json:"language"`
-	Subsystem  string `json:"subsystem"`
-	OutDegree  int    `json:"outDegree"`
-	Reason     string `json:"reason"`
+	NodeID    string `json:"nodeId"`
+	File      string `json:"file"`
+	Language  string `json:"language"`
+	Subsystem string `json:"subsystem"`
+	OutDegree int    `json:"outDegree"`
+	Reason    string `json:"reason"`
 }
 
 // GitHotspot highlights a file combining high architectural centrality (PageRank/Degree) with high Git churn.
@@ -132,6 +132,8 @@ type ImpactReport struct {
 	AffectedSubsys  []string       `json:"affectedSubsystems"`
 	Summary         string         `json:"summary"`
 	RecommendedCmds []string       `json:"recommendedCommands"`
+	Truncated       bool           `json:"truncated,omitempty"`
+	TruncationNote  string         `json:"truncationNote,omitempty"`
 }
 
 // ContextPackRequest configures token-budgeted intelligent context packing for an AI task.
@@ -173,13 +175,13 @@ type ContextPackResult struct {
 
 // SymbolLookupResult returns exact definition, callers, callees, and test links for a queried symbol.
 type SymbolLookupResult struct {
-	Query       string       `json:"query"`
-	Found       bool         `json:"found"`
-	Matches     []SymbolDef  `json:"matches"`
-	OwnerNodes  []GraphNode  `json:"ownerNodes"`
-	Callers     []GraphNode  `json:"callers"`
-	Callees     []GraphNode  `json:"callees"`
-	Tests       []GraphNode  `json:"tests"`
+	Query      string      `json:"query"`
+	Found      bool        `json:"found"`
+	Matches    []SymbolDef `json:"matches"`
+	OwnerNodes []GraphNode `json:"ownerNodes"`
+	Callers    []GraphNode `json:"callers"`
+	Callees    []GraphNode `json:"callees"`
+	Tests      []GraphNode `json:"tests"`
 }
 
 // WatcherStatus describes the live background graph watcher state for a workspace.

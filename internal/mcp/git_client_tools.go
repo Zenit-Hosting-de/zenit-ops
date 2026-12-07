@@ -394,6 +394,10 @@ func (s *Server) isProtectedGitTargetPath(absPath string) bool {
 		}
 	}
 
+	if s.isHomeAutoloadTarget(clean, slash) {
+		return true
+	}
+
 	if dataDir := strings.TrimSpace(s.dataDir); dataDir != "" {
 		home, homeErr := os.UserHomeDir()
 		if absData, resolvedData, err := canonicalizePathForContainment(dataDir, ""); err == nil {
@@ -409,6 +413,45 @@ func (s *Server) isProtectedGitTargetPath(absPath string) bool {
 		}
 	}
 	return false
+}
+
+// isHomeAutoloadTarget reports targets in a hidden, bin, Library or AppData directory directly below home:
+// a fresh directory there can be picked up as config or executed (~/.config/git/config core.fsmonitor,
+// ~/.local/bin and ~/bin on PATH, ~/.config/autostart, ~/Library/LaunchAgents, %APPDATA%\...\Startup).
+// slash is clean in lower-case slash form.
+func (s *Server) isHomeAutoloadTarget(clean, slash string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return false
+	}
+	homeAbs, homeResolved, err := canonicalizePathForContainment(home, "")
+	if err != nil {
+		return false
+	}
+	hit := false
+	// Both spellings: on a symlinked home (/home -> /var/home) resolved targets only carry the real path.
+	for _, h := range []string{homeAbs, homeResolved} {
+		homeSlash := strings.TrimRight(strings.ToLower(filepath.ToSlash(h)), "/")
+		if rest, ok := strings.CutPrefix(slash, homeSlash+"/"); ok {
+			first, _, _ := strings.Cut(rest, "/")
+			hit = hit || strings.HasPrefix(first, ".") || first == "bin" || first == "library" || first == "appdata"
+		}
+	}
+	if !hit {
+		return false
+	}
+	// A workspace the user keeps there (~/.dotfiles, ~/Library/Mobile Documents/…) is fair game: agents
+	// already write in it. A root at or above home never counts, or it would lift the rule everywhere.
+	_, target, err := canonicalizePathForContainment(clean, "")
+	if err != nil {
+		return true
+	}
+	for _, root := range s.allowedWorkspaceRoots() {
+		if !isPathWithinAnyRoot(homeResolved, []string{root}) && isPathWithinAnyRoot(target, []string{root}) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) resolveSafeGitTargetDir(candidates ...string) (string, error) {

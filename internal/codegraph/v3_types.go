@@ -42,8 +42,8 @@ type ArchRule struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
 	Description string   `json:"description,omitempty"`
-	Kind        string   `json:"kind"` // "forbid_edge", "max_cycles", "max_fan_out", "max_complexity", "require_tests"
-	Severity    string   `json:"severity"` // "critical", "warning", "info"
+	Kind        string   `json:"kind"`                  // "forbid_edge", "max_cycles", "max_fan_out", "max_complexity", "require_tests"
+	Severity    string   `json:"severity"`              // "critical", "warning", "info"
 	FromPattern string   `json:"fromPattern,omitempty"` // glob/prefix matched against source node ID or subsystem
 	ToPattern   string   `json:"toPattern,omitempty"`   // glob/prefix matched against target node ID or subsystem
 	Relations   []string `json:"relations,omitempty"`   // optional edge relation filter (empty => structural edges)
@@ -144,26 +144,29 @@ type SubgraphRequest struct {
 
 // SubgraphResult returns a focused k-hop dependency subgraph with Mermaid diagram and prompt summary.
 type SubgraphResult struct {
-	Seeds        []GraphNode `json:"seeds"`
-	Direction    string      `json:"direction"`
-	MaxHops      int         `json:"maxHops"`
-	Nodes        []GraphNode `json:"nodes"`
-	Edges        []GraphEdge `json:"edges"`
-	EntryPoints  []string    `json:"entryPoints"`
-	LeafNodes    []string    `json:"leafNodes"`
-	Mermaid      string      `json:"mermaid"`
-	Summary      string      `json:"summary"`
+	Seeds       []GraphNode `json:"seeds"`
+	Direction   string      `json:"direction"`
+	MaxHops     int         `json:"maxHops"`
+	Nodes       []GraphNode `json:"nodes"`
+	Edges       []GraphEdge `json:"edges"`
+	EntryPoints []string    `json:"entryPoints"`
+	LeafNodes   []string    `json:"leafNodes"`
+	Mermaid     string      `json:"mermaid"`
+	Summary     string      `json:"summary"`
+	// Truncated is set only when the seed or node cap dropped nodes.
+	Truncated      bool   `json:"truncated,omitempty"`
+	TruncationNote string `json:"truncationNote,omitempty"`
 }
 
 // ExportOptions configures Mermaid, DOT, or Markdown Architecture Digest export.
 type ExportOptions struct {
-	Format      string   `json:"format"` // "mermaid", "dot", "markdown"
-	Focus       string   `json:"focus,omitempty"`
-	Subsystem   string   `json:"subsystem,omitempty"`
-	MaxHops     int      `json:"maxHops,omitempty"`
-	MaxNodes    int      `json:"maxNodes,omitempty"`
-	Relations   []string `json:"relations,omitempty"`
-	ClusterBy   string   `json:"clusterBy,omitempty"` // "subsystem" (default), "community", "none"
+	Format    string   `json:"format"` // "mermaid", "dot", "markdown"
+	Focus     string   `json:"focus,omitempty"`
+	Subsystem string   `json:"subsystem,omitempty"`
+	MaxHops   int      `json:"maxHops,omitempty"`
+	MaxNodes  int      `json:"maxNodes,omitempty"`
+	Relations []string `json:"relations,omitempty"`
+	ClusterBy string   `json:"clusterBy,omitempty"` // "subsystem" (default), "community", "none"
 }
 
 // ExportResult holds the rendered diagram or digest ready to copy or embed.

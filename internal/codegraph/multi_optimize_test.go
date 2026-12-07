@@ -103,10 +103,10 @@ func TestAuditWorkspace_MultiRepoDedupAndOrder(t *testing.T) {
 		Name: "Zenit Platform",
 		Path: base,
 		Layers: []config.LayerConfig{
-			{ID: "api", Name: "Backend API", Role: "backend", Path: "api"},             // relative path
-			{ID: "api-dup", Name: "API Duplicate", Role: "worker", Path: apiDir},     // duplicate absolute path -> must be deduplicated
-			{ID: "web", Name: "Web Frontend", Role: "frontend", Path: "./web"},       // relative ./ path
-			{ID: "worker", Name: "Async Worker", Role: "worker", Path: workerDir},    // absolute path
+			{ID: "api", Name: "Backend API", Role: "backend", Path: "api"},        // relative path
+			{ID: "api-dup", Name: "API Duplicate", Role: "worker", Path: apiDir},  // duplicate absolute path -> must be deduplicated
+			{ID: "web", Name: "Web Frontend", Role: "frontend", Path: "./web"},    // relative ./ path
+			{ID: "worker", Name: "Async Worker", Role: "worker", Path: workerDir}, // absolute path
 		},
 	}
 
@@ -312,10 +312,10 @@ func TestOptimizeWorkspace_PartialFailureAndHomeExpansion(t *testing.T) {
 
 	// Verify ~/ expansion resolves against UserHomeDir
 	if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
-		got := expandHomePath("~/projects/demo")
+		got := config.ExpandHomePath("~/projects/demo")
 		want := filepath.Join(home, "projects/demo")
 		if got != want {
-			t.Fatalf("expandHomePath = %q, want %q", got, want)
+			t.Fatalf("ExpandHomePath = %q, want %q", got, want)
 		}
 	}
 }
@@ -353,4 +353,3 @@ func TestOptimizeWorkspace_SmartSiblingLayerResolution(t *testing.T) {
 		}
 	}
 }
-

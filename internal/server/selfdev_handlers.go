@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
@@ -42,6 +44,30 @@ func selfDevErrorStatus(err error) int {
 		}
 		return http.StatusBadRequest
 	}
+}
+
+// checkHTTPSelfDevTarget allows only the auto-resolved active binary over HTTP, like the MCP tool:
+// a request-chosen path would let any local caller install a workspace build at an arbitrary path.
+// A path naming the active binary through a symlink (/usr/local/bin -> install dir) is accepted and
+// cleared, so the manager uses the resolved binary and its .prev backup.
+func checkHTTPSelfDevTarget(w http.ResponseWriter, raw *string) bool {
+	if strings.TrimSpace(*raw) == "" {
+		return true
+	}
+	want, _, _ := selfdev.ResolveTargetBinary("")
+	got, _, _ := selfdev.ResolveTargetBinary(*raw)
+	real := func(p string) string {
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
+		return filepath.Clean(p)
+	}
+	if got != "" && want != "" && (real(got) == real(want) || (runtime.GOOS == "windows" && strings.EqualFold(real(got), real(want)))) {
+		*raw = ""
+		return true
+	}
+	writeErr(w, http.StatusForbidden, "targetBinary must be the active zenit-ops binary ("+want+"); use the CLI for other targets")
+	return false
 }
 
 func resolveSelfDevServiceIDs(snap devstack.WorkspaceServicesSnapshot, includeDisabled bool) (backendID, frontendID string) {
@@ -238,6 +264,9 @@ func (s *Server) handleSelfDevPromote(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json payload")
 		return
 	}
+	if !checkHTTPSelfDevTarget(w, &opts.TargetBinary) {
+		return
+	}
 	opts.InProcessSelfRestart = true
 	if opts.Port <= 0 {
 		opts.Port = s.defaultSelfDevPort()
@@ -261,6 +290,9 @@ func (s *Server) handleSelfDevRollback(w http.ResponseWriter, r *http.Request) {
 	var opts selfdev.RollbackOptions
 	if err := decodeOptionalJSON(r, &opts); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	if !checkHTTPSelfDevTarget(w, &opts.TargetBinary) {
 		return
 	}
 	if opts.Port <= 0 {

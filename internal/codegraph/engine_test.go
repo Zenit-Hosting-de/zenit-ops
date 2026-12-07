@@ -84,7 +84,7 @@ func TestEngineGetRebuildInvalidate(t *testing.T) {
 		t.Fatalf("expected hot in-memory cache hit to return same *CodeGraphSummary pointer")
 	}
 
-	// Add a new file on disk; hot cache should still return g1 until Rebuild/Invalidate.
+	// Add a new file on disk; hot cache should still return g1 until Rebuild.
 	addedPath := filepath.Join(repo, "extra.go")
 	if err := os.WriteFile(addedPath, []byte("package main\n\nfunc ExtraHelper() {}\n"), 0o644); err != nil {
 		t.Fatalf("write extra.go: %v", err)
@@ -127,12 +127,6 @@ func TestEngineGetRebuildInvalidate(t *testing.T) {
 	}
 	if st.CacheHitRate <= 0 {
 		t.Fatalf("expected positive CacheHitRate after cache hits, got %d", st.CacheHitRate)
-	}
-
-	// Invalidate evicts from hot cache.
-	eng.Invalidate(repo)
-	if eng.CachedCount() != 0 {
-		t.Fatalf("expected CachedCount == 0 after Invalidate, got %d", eng.CachedCount())
 	}
 
 	// Concurrent Get + Rebuild stress test (exercises single-flight and race safety).
@@ -587,22 +581,6 @@ func TestEngineInvalidateAndCloseEvictAllCaches(t *testing.T) {
 	eng.intelMu.RUnlock()
 	if idxLen != 1 || intelLen != 1 || lockLen != 1 {
 		t.Fatalf("expected populated engine-scoped caches, got index=%d intel=%d locks=%d", idxLen, intelLen, lockLen)
-	}
-
-	// Invalidate must evict graph, index, intel cache, and sweep lock for repo
-	eng.Invalidate(repo)
-	if eng.CachedCount() != 0 {
-		t.Fatalf("expected CachedCount == 0 after Invalidate, got %d", eng.CachedCount())
-	}
-	eng.indexMu.RLock()
-	idxAfter := len(eng.indexCache)
-	eng.indexMu.RUnlock()
-	eng.intelMu.RLock()
-	intelAfter := len(eng.intelCache)
-	lockAfter := len(eng.intelLocks)
-	eng.intelMu.RUnlock()
-	if idxAfter != 0 || intelAfter != 0 || lockAfter != 0 {
-		t.Fatalf("expected all engine-scoped caches evicted on Invalidate, got index=%d intel=%d locks=%d", idxAfter, intelAfter, lockAfter)
 	}
 
 	// Re-populate and verify Close clears everything cleanly

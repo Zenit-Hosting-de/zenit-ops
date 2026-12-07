@@ -104,19 +104,19 @@ type RunLog struct {
 
 // Task models a persistent scheduled automation belonging to a workspace.
 type Task struct {
-	ID              string         `json:"id"`
-	WorkspaceID     string         `json:"workspaceId"`
-	Name            string         `json:"name"`
-	Kind            AutomationKind `json:"kind"`
-	IntervalMinutes int            `json:"intervalMinutes"`
-	CronExpr        string         `json:"cronExpr,omitempty"`
-	TimeoutMinutes  int            `json:"timeoutMinutes,omitempty"`
-	MaxRetries      int            `json:"maxRetries,omitempty"`
-	Enabled         bool           `json:"enabled"`
-	LayerID         string         `json:"layerId,omitempty"`
-	Prompt          string         `json:"prompt,omitempty"`
-	ScriptID        string         `json:"scriptId,omitempty"`
-	Subagent        string         `json:"subagent,omitempty"`
+	ID               string         `json:"id"`
+	WorkspaceID      string         `json:"workspaceId"`
+	Name             string         `json:"name"`
+	Kind             AutomationKind `json:"kind"`
+	IntervalMinutes  int            `json:"intervalMinutes"`
+	CronExpr         string         `json:"cronExpr,omitempty"`
+	TimeoutMinutes   int            `json:"timeoutMinutes,omitempty"`
+	MaxRetries       int            `json:"maxRetries,omitempty"`
+	Enabled          bool           `json:"enabled"`
+	LayerID          string         `json:"layerId,omitempty"`
+	Prompt           string         `json:"prompt,omitempty"`
+	ScriptID         string         `json:"scriptId,omitempty"`
+	Subagent         string         `json:"subagent,omitempty"`
 	Provider         string         `json:"provider,omitempty"`
 	Model            string         `json:"model,omitempty"`
 	Effort           string         `json:"effort,omitempty"`
@@ -126,27 +126,27 @@ type Task struct {
 	NotifyWebhookURL string         `json:"notifyWebhookUrl,omitempty"` // Optional Discord/Slack/n8n alert webhook URL
 	NotifyOn         string         `json:"notifyOn,omitempty"`         // "error" (default), "success", "always"
 	LastRunAt        *time.Time     `json:"lastRunAt,omitempty"`
-	NextRunAt       *time.Time     `json:"nextRunAt,omitempty"`
-	LastStatus      string         `json:"lastStatus,omitempty"` // "ok", "error", "running"
-	LastSummary     string         `json:"lastSummary,omitempty"`
-	RunCount        int            `json:"runCount"`
-	History         []RunLog       `json:"history,omitempty"`
-	CreatedAt       time.Time      `json:"createdAt"`
+	NextRunAt        *time.Time     `json:"nextRunAt,omitempty"`
+	LastStatus       string         `json:"lastStatus,omitempty"` // "ok", "error", "running"
+	LastSummary      string         `json:"lastSummary,omitempty"`
+	RunCount         int            `json:"runCount"`
+	History          []RunLog       `json:"history,omitempty"`
+	CreatedAt        time.Time      `json:"createdAt"`
 }
 
 // TaskPatch defines partial updates applied to an existing scheduled Task.
 // Nil pointer fields are left untouched.
 type TaskPatch struct {
-	Name            *string `json:"name,omitempty"`
-	IntervalMinutes *int    `json:"intervalMinutes,omitempty"`
-	CronExpr        *string `json:"cronExpr,omitempty"`
-	TimeoutMinutes  *int    `json:"timeoutMinutes,omitempty"`
-	MaxRetries      *int    `json:"maxRetries,omitempty"`
-	Enabled         *bool   `json:"enabled,omitempty"`
-	LayerID         *string `json:"layerId,omitempty"`
-	Prompt          *string `json:"prompt,omitempty"`
-	ScriptID        *string `json:"scriptId,omitempty"`
-	Subagent        *string `json:"subagent,omitempty"`
+	Name             *string `json:"name,omitempty"`
+	IntervalMinutes  *int    `json:"intervalMinutes,omitempty"`
+	CronExpr         *string `json:"cronExpr,omitempty"`
+	TimeoutMinutes   *int    `json:"timeoutMinutes,omitempty"`
+	MaxRetries       *int    `json:"maxRetries,omitempty"`
+	Enabled          *bool   `json:"enabled,omitempty"`
+	LayerID          *string `json:"layerId,omitempty"`
+	Prompt           *string `json:"prompt,omitempty"`
+	ScriptID         *string `json:"scriptId,omitempty"`
+	Subagent         *string `json:"subagent,omitempty"`
 	Provider         *string `json:"provider,omitempty"`
 	Model            *string `json:"model,omitempty"`
 	Effort           *string `json:"effort,omitempty"`
@@ -230,28 +230,6 @@ func NewEngine(dataDir string, eventBus *bus.Bus, exec ExecutorFunc) (*Engine, e
 		return nil, err
 	}
 	return e, nil
-}
-
-// CancelRunning cancels an actively executing (or queued) scheduled task cleanly without
-// stopping the scheduler daemon. Returns true if a matching running task was canceled.
-func (e *Engine) CancelRunning(wsID, taskID string) bool {
-	wsID = strings.TrimSpace(wsID)
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
-		return false
-	}
-
-	e.mu.Lock()
-	entry, ok := e.cancelFuncs[taskID]
-	if !ok || (wsID != "" && entry.wsID != wsID) {
-		e.mu.Unlock()
-		return false
-	}
-	delete(e.cancelFuncs, taskID)
-	e.mu.Unlock()
-
-	entry.cancel()
-	return true
 }
 
 // SetExecutor attaches or replaces the task execution function in a thread-safe manner.
@@ -388,19 +366,19 @@ func (e *Engine) Create(workspaceID string, input Task) (Task, error) {
 	now := e.now()
 
 	task := Task{
-		ID:              newTaskID(),
-		WorkspaceID:     wsID,
-		Name:            name,
-		Kind:            kind,
-		IntervalMinutes: interval,
-		CronExpr:        cronExpr,
-		TimeoutMinutes:  timeoutMin,
-		MaxRetries:      maxRetries,
-		Enabled:         input.Enabled,
-		LayerID:         strings.TrimSpace(input.LayerID),
-		Prompt:          strings.TrimSpace(input.Prompt),
-		ScriptID:        strings.TrimSpace(input.ScriptID),
-		Subagent:        strings.TrimSpace(input.Subagent),
+		ID:               newTaskID(),
+		WorkspaceID:      wsID,
+		Name:             name,
+		Kind:             kind,
+		IntervalMinutes:  interval,
+		CronExpr:         cronExpr,
+		TimeoutMinutes:   timeoutMin,
+		MaxRetries:       maxRetries,
+		Enabled:          input.Enabled,
+		LayerID:          strings.TrimSpace(input.LayerID),
+		Prompt:           strings.TrimSpace(input.Prompt),
+		ScriptID:         strings.TrimSpace(input.ScriptID),
+		Subagent:         strings.TrimSpace(input.Subagent),
 		Provider:         strings.TrimSpace(input.Provider),
 		Model:            strings.TrimSpace(input.Model),
 		Effort:           strings.TrimSpace(input.Effort),
@@ -411,6 +389,9 @@ func (e *Engine) Create(workspaceID string, input Task) (Task, error) {
 		NotifyOn:         normalizeNotifyOn(input.NotifyOn),
 		RunCount:         0,
 		CreatedAt:        now,
+	}
+	if err := validateTriggerLoop(task); err != nil {
+		return Task{}, err
 	}
 	if task.Enabled && task.TriggerEvent == "" {
 		next, err := computeNextRun(task, now)
@@ -530,6 +511,9 @@ func (e *Engine) Update(workspaceID, id string, patch TaskPatch) (Task, error) {
 		updated.NotifyOn = normalizeNotifyOn(*patch.NotifyOn)
 	}
 
+	if err := validateTriggerLoop(updated); err != nil {
+		return Task{}, err
+	}
 	if !updated.Enabled || updated.TriggerEvent != "" {
 		updated.NextRunAt = nil
 	} else if !wasEnabled || scheduleChanged || updated.NextRunAt == nil {
@@ -651,7 +635,7 @@ func (e *Engine) Tick(ctx context.Context, now time.Time) int {
 	dispatched := make([]dispatchedTask, 0)
 	for i := range e.tasks {
 		t := &e.tasks[i]
-		if !t.Enabled || t.NextRunAt == nil || t.NextRunAt.After(now) {
+		if !t.Enabled || t.TriggerEvent != "" || t.NextRunAt == nil || t.NextRunAt.After(now) {
 			continue
 		}
 		if e.running[t.ID] {
@@ -893,8 +877,9 @@ func (e *Engine) executeReservedTask(taskCtx context.Context, taskCancel context
 			nextVisited[updated.ID] = true
 			nextVisited[nextTaskID] = true
 			e.dispatchChainedTask(updated.WorkspaceID, nextTaskID, chainState{
-				depth:   cs.depth + 1,
-				visited: nextVisited,
+				depth:                 cs.depth + 1,
+				visited:               nextVisited,
+				fromPipelineCompleted: cs.fromPipelineCompleted,
 			})
 		}
 	}
@@ -913,6 +898,8 @@ type chainStateKeyType struct{}
 type chainState struct {
 	depth   int
 	visited map[string]bool
+	// fromPipelineCompleted: the chain started on pipeline.completed, so a pipeline task in it would loop.
+	fromPipelineCompleted bool
 }
 
 func chainStateFromContext(ctx context.Context) chainState {
@@ -922,6 +909,15 @@ func chainStateFromContext(ctx context.Context) chainState {
 		}
 	}
 	return chainState{depth: 0, visited: map[string]bool{}}
+}
+
+// validateTriggerLoop rejects a pipeline automation triggered by pipeline.completed: the run it starts
+// would complete and re-trigger it forever, so TriggerEvent never dispatches it.
+func validateTriggerLoop(t Task) error {
+	if t.Kind == KindPipeline && t.TriggerEvent == TriggerPipelineCompleted {
+		return fmt.Errorf("%w: a pipeline automation cannot be triggered by %s (it would re-trigger itself)", ErrInvalidTask, TriggerPipelineCompleted)
+	}
+	return nil
 }
 
 func normalizeTriggerEvent(raw string) string {
@@ -969,7 +965,8 @@ func (e *Engine) handleBusEvent(ctx context.Context, ev bus.Event) {
 	if rawEv, ok := ev.Data["event"].(string); ok {
 		evName := normalizeTriggerEvent(rawEv)
 		if evName != "" {
-			e.TriggerEvent(ctx, wsID, evName)
+			env, _ := ev.Data["environment"].(string)
+			e.triggerEvent(ctx, wsID, evName, env)
 			return
 		}
 	}
@@ -983,6 +980,20 @@ func (e *Engine) handleBusEvent(ctx context.Context, ev bus.Event) {
 // TriggerEvent dispatches all enabled automations in workspaceID subscribed to eventName.
 // Returns the number of dispatched tasks.
 func (e *Engine) TriggerEvent(ctx context.Context, workspaceID, eventName string) int {
+	return e.triggerEvent(ctx, workspaceID, eventName, "")
+}
+
+// deployTaskEnv is the target environment of a deploy automation ("env[:dry-run][|tag]", default dev).
+func deployTaskEnv(t Task) string {
+	env := strings.TrimSpace(strings.SplitN(strings.TrimSpace(t.Prompt), "|", 2)[0])
+	env = strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.ToLower(env), ":dry-run")))
+	if env == "" {
+		return "dev"
+	}
+	return env
+}
+
+func (e *Engine) triggerEvent(ctx context.Context, workspaceID, eventName, sourceEnv string) int {
 	wsID := strings.TrimSpace(workspaceID)
 	evName := normalizeTriggerEvent(eventName)
 	if wsID == "" || evName == "" {
@@ -1011,7 +1022,18 @@ func (e *Engine) TriggerEvent(ctx context.Context, workspaceID, eventName string
 		if t.WorkspaceID != wsID || !t.Enabled || t.TriggerEvent != evName || e.running[t.ID] {
 			continue
 		}
+		// The pipeline it starts would complete and re-trigger it forever.
+		if evName == TriggerPipelineCompleted && t.Kind == KindPipeline {
+			continue
+		}
+		// A deploy automation must not react to the deploy event of its own target environment.
+		if t.Kind == KindDeploy && sourceEnv != "" && strings.EqualFold(strings.TrimSpace(sourceEnv), deployTaskEnv(*t)) {
+			continue
+		}
 		taskCtx, taskCancel := context.WithCancel(ctx)
+		if evName == TriggerPipelineCompleted {
+			taskCtx = context.WithValue(taskCtx, chainStateKeyType{}, chainState{visited: map[string]bool{}, fromPipelineCompleted: true})
+		}
 		prevStatus := t.LastStatus
 		e.running[t.ID] = true
 		e.cancelFuncs[t.ID] = runningCancel{wsID: t.WorkspaceID, cancel: taskCancel}
@@ -1058,7 +1080,7 @@ func (e *Engine) dispatchChainedTask(workspaceID, taskID string, nextState chain
 		return
 	}
 	idx := e.findIndexLocked(workspaceID, taskID)
-	if idx < 0 || !e.tasks[idx].Enabled {
+	if idx < 0 || !e.tasks[idx].Enabled || (nextState.fromPipelineCompleted && e.tasks[idx].Kind == KindPipeline) {
 		e.mu.Unlock()
 		return
 	}
@@ -1697,7 +1719,9 @@ func (e *Engine) load() error {
 		}
 		// Missed-run coalesce on startup: advance stale NextRunAt cleanly into the future
 		// instead of firing a stampede of missed schedules immediately on daemon restart.
-		if loaded[i].Enabled && (loaded[i].NextRunAt == nil || loaded[i].NextRunAt.Before(now)) {
+		if loaded[i].TriggerEvent != "" {
+			loaded[i].NextRunAt = nil
+		} else if loaded[i].Enabled && (loaded[i].NextRunAt == nil || loaded[i].NextRunAt.Before(now)) {
 			if nextRun, err := computeNextRun(loaded[i], now); err == nil {
 				loaded[i].NextRunAt = &nextRun
 				coalesced = true
@@ -1725,33 +1749,9 @@ func (e *Engine) saveTasksLocked(list []Task) error {
 		return fmt.Errorf("create scheduler dir: %w", err)
 	}
 
-	tmp, err := os.CreateTemp(dir, ".schedules-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp schedules file: %w", err)
+	if err := config.WriteFileAtomic(e.path, raw, 0o600); err != nil {
+		return fmt.Errorf("write schedules file: %w", err)
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("chmod temp schedules file: %w", err)
-	}
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp schedules file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp schedules file: %w", err)
-	}
-	if err := os.Rename(tmpPath, e.path); err != nil {
-		return fmt.Errorf("rename schedules file: %w", err)
-	}
-	cleanup = false
 	return nil
 }
 

@@ -143,10 +143,10 @@ func TestBusMatchesFilter(t *testing.T) {
 		AgentName:   "PIPELINE:BACKEND",
 		Types:       ParseEventTypes("task, error"),
 	}
-	if !f.Matches(evPipeline) {
+	if !MatchesFilter(evPipeline, f) {
 		t.Fatalf("expected filter %+v to match %+v", f, evPipeline)
 	}
-	if f.Matches(evFallbackRun) {
+	if MatchesFilter(evFallbackRun, f) {
 		t.Fatalf("expected filter %+v NOT to match frontend event", f)
 	}
 

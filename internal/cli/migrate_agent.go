@@ -2,59 +2,44 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
-	"strconv"
-	"strings"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 )
 
 func runMigrateAgent(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 	opts := config.DefaultAgentMigrationOptions()
-	asJSON := false
+	var asJSON, noClaude, keepLegacy bool
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--dry-run":
-			opts.DryRun = true
-		case strings.HasPrefix(arg, "--dry-run="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--dry-run="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --dry-run: %s\n", arg)
-				return 2
-			}
-			opts.DryRun = v
-		case arg == "--no-claude":
-			opts.IncludeClaude = false
-		case arg == "--keep-legacy":
-			opts.RemoveEmptyLegacy = false
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			printMigrateAgentUsage(stdout)
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für migrate-agent: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("migrate-agent", stderr)
+	fs.Usage = func() { printMigrateAgentUsage(stdout) }
+	fs.BoolVar(&opts.DryRun, "dry-run", opts.DryRun, "")
+	fs.BoolVar(&noClaude, "no-claude", false, "")
+	fs.BoolVar(&keepLegacy, "keep-legacy", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	if noClaude {
+		opts.IncludeClaude = false
+	}
+	if keepLegacy {
+		opts.RemoveEmptyLegacy = false
 	}
 
 	absPath, err := resolveExistingDir(repoArg)

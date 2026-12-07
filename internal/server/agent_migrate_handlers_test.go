@@ -20,12 +20,12 @@ func seedLegacyAgentRepo(t *testing.T, dir string) (claudeMD string, claudeSetti
 	claudeSettings = "{\n  \"mcpServers\": {\n    \"legacy-docs\": {\n      \"command\": \"npx\",\n      \"args\": [\"-y\", \"@example/docs-mcp\"]\n    }\n  }\n}\n"
 
 	files := map[string]string{
-		".agents/memory.md":          "# Project Memory\nSee .agents/rules/00-style.md and .agentsignore.\n",
-		".agents/rules/00-style.md":  "# Style Rules\nKeep docs in .agents/ synchronized.\n",
-		".agents/agents/reviewer.md": "# Code Reviewer\nVerify changes thoroughly.\n",
-		".agentsignore":              "node_modules/\ndist/\n.claude/\nCLAUDE.md\n",
-		"CLAUDE.md":                  claudeMD,
-		".claude/settings.json":      claudeSettings,
+		".agents/memory.md":           "# Project Memory\nSee .agents/rules/00-style.md and .agentsignore.\n",
+		".agents/rules/00-style.md":   "# Style Rules\nKeep docs in .agents/ synchronized.\n",
+		".agents/agents/reviewer.md":  "# Code Reviewer\nVerify changes thoroughly.\n",
+		".agentsignore":               "node_modules/\ndist/\n.claude/\nCLAUDE.md\n",
+		"CLAUDE.md":                   claudeMD,
+		".claude/settings.json":       claudeSettings,
 		".claude/agents/architect.md": "# Claude Architect\nDesign clean interfaces.\n",
 		".claude/rules/security.md":   "# Security Rule\nNever commit secrets.\n",
 	}

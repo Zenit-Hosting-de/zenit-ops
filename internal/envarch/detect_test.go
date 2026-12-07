@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 )
@@ -579,4 +580,31 @@ func TestDetectWorkspace_LiveZenitOpsSmoke(t *testing.T) {
 		t.Errorf("Summary must not be empty")
 	}
 	t.Logf("Live zenit-ops fingerprint: ProjectType=%q Summary=%q TechCount=%d", profile.ProjectType, profile.Summary, len(profile.Techs))
+}
+
+func TestDetectRepoSkipsDeviceFileManifests(t *testing.T) {
+	if fi, err := os.Stat("/dev/zero"); err != nil || fi.Mode().IsRegular() {
+		t.Skip("/dev/zero unavailable")
+	}
+	root := t.TempDir()
+	writeTestFile(t, root, "package.json", `{"dependencies":{"react":"18.0.0"}}`)
+	for _, rel := range []string{"go.mod", "prisma/schema.prisma", "backend/package.json"} {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("/dev/zero", full); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	done := make(chan LayerProfile, 1)
+	go func() { done <- DetectRepo(root, "root", "x", "") }()
+	select {
+	case layer := <-done:
+		if _, ok := findTech(layer.Techs, "react"); !ok {
+			t.Errorf("regular manifest no longer detected: %+v", layer.Techs)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("DetectRepo kept reading a /dev/zero manifest symlink")
+	}
 }

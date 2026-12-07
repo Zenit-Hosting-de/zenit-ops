@@ -471,6 +471,11 @@ func buildSimilarityCorpus(g *CodeGraphSummary, rootPath string) *similarityCorp
 		if isProtectedCodegraphPath(effectiveRoot) {
 			return corpus
 		}
+		realRoot, err := filepath.EvalSymlinks(effectiveRoot)
+		if err != nil {
+			return corpus
+		}
+		effectiveRoot = realRoot
 	}
 
 	type candidateFile struct {
@@ -625,15 +630,20 @@ func buildSimilarityCorpus(g *CodeGraphSummary, rootPath string) *similarityCorp
 	return corpus
 }
 
+// similarityResolveDiskPath confines node paths (possibly from a repo-committed graph.json) to the symlink-resolved root.
 func similarityResolveDiskPath(effectiveRoot, slashRel string) (string, bool) {
 	nativeRel := filepath.FromSlash(slashRel)
-	if filepath.IsAbs(nativeRel) {
-		return filepath.Clean(nativeRel), true
-	}
 	if effectiveRoot == "" {
 		return filepath.Clean(nativeRel), true
 	}
-	fullPath := filepath.Clean(filepath.Join(effectiveRoot, nativeRel))
+	fullPath := nativeRel
+	if !filepath.IsAbs(nativeRel) {
+		fullPath = filepath.Join(effectiveRoot, nativeRel)
+	}
+	fullPath, err := filepath.EvalSymlinks(fullPath)
+	if err != nil {
+		return "", false
+	}
 	relCheck, err := filepath.Rel(effectiveRoot, fullPath)
 	if err != nil {
 		return "", false
@@ -945,12 +955,6 @@ func similarityUsesHashComments(lang string) bool {
 	default:
 		return false
 	}
-}
-
-// similarityStripComments strips // and /* ... */ comments while respecting string literals.
-// For language-aware '#' comment handling (Python/Shell/YAML/TOML only), use similarityStripCommentsForLang.
-func similarityStripComments(raw []byte) []byte {
-	return similarityStripCommentsForLang(raw, "")
 }
 
 // similarityStripCommentsForLang strips language-appropriate comments while respecting string literals

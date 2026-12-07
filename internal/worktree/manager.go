@@ -33,7 +33,7 @@ func List(ctx context.Context, dataDir, wsID, repoPath string) (ListResponse, er
 	if err != nil {
 		return resp, err
 	}
-	canonRoot := canonicalPath(repoRoot)
+	canonRoot := gitops.CanonicalizePath(repoRoot)
 	resp.RepoPath = canonRoot
 
 	var managedBase string
@@ -41,7 +41,7 @@ func List(ctx context.Context, dataDir, wsID, repoPath string) (ListResponse, er
 		if isProtectedDataDir(dataDir) || isProtectedPath(wsID) {
 			return resp, config.ErrProtectedPath
 		}
-		managedBase = canonicalPath(filepath.Join(dataDir, "worktrees", sanitizeID(wsID)))
+		managedBase = gitops.CanonicalizePath(filepath.Join(dataDir, "worktrees", sanitizeID(wsID)))
 		if isProtectedPath(managedBase) {
 			return resp, config.ErrProtectedPath
 		}
@@ -55,7 +55,7 @@ func List(ctx context.Context, dataDir, wsID, repoPath string) (ListResponse, er
 	entries := parseWorktreePorcelain(stdout)
 	for i := range entries {
 		wt := &entries[i]
-		canonWT := canonicalPath(wt.Path)
+		canonWT := gitops.CanonicalizePath(wt.Path)
 		wt.Path = canonWT
 
 		if i == 0 || canonWT == canonRoot {
@@ -167,11 +167,11 @@ func Create(ctx context.Context, dataDir, wsID, repoPath string, req CreateReque
 		return zero, fmt.Errorf("git worktree add fehlgeschlagen: %w (%s)", err, combineOutput(stdout, stderr))
 	}
 
-	canonTarget := canonicalPath(targetPath)
+	canonTarget := gitops.CanonicalizePath(targetPath)
 	listResp, err := List(ctx, dataDir, wsID, repoRoot)
 	if err == nil {
 		for _, wt := range listResp.Worktrees {
-			if canonicalPath(wt.Path) == canonTarget {
+			if gitops.CanonicalizePath(wt.Path) == canonTarget {
 				return wt, nil
 			}
 		}
@@ -225,7 +225,7 @@ func DiffAgainst(ctx context.Context, wtPath, baseRef string, maxBytes int) (Dif
 		return summary, fmt.Errorf("Worktree-Pfad ist kein Verzeichnis: %s", trimmed)
 	}
 
-	canonWT := canonicalPath(trimmed)
+	canonWT := gitops.CanonicalizePath(trimmed)
 	if isProtectedPath(canonWT) {
 		return summary, config.ErrProtectedPath
 	}
@@ -380,7 +380,7 @@ func DiffAgainst(ctx context.Context, wtPath, baseRef string, maxBytes int) (Dif
 
 	combinedDiff := diffBuf.String()
 	if len(combinedDiff) > maxBytes {
-		summary.Diff = truncateUTF8(combinedDiff, maxBytes)
+		summary.Diff = gitops.TruncateUTF8(combinedDiff, maxBytes)
 		summary.Truncated = true
 	} else {
 		summary.Diff = combinedDiff
@@ -415,8 +415,8 @@ func Remove(ctx context.Context, repoPath, wtPath string, force bool, opts ...Re
 		return err
 	}
 
-	canonRoot := canonicalPath(repoRoot)
-	canonWT := canonicalPath(trimmedWT)
+	canonRoot := gitops.CanonicalizePath(repoRoot)
+	canonWT := gitops.CanonicalizePath(trimmedWT)
 	if isProtectedPath(canonWT) {
 		return config.ErrProtectedPath
 	}
@@ -435,7 +435,7 @@ func Remove(ctx context.Context, repoPath, wtPath string, force bool, opts ...Re
 	if stdout, _, listErr := runGit(ctx, repoRoot, "worktree", "list", "--porcelain"); listErr == nil {
 		entries := parseWorktreePorcelain(stdout)
 		for i, wt := range entries {
-			wtCanon := canonicalPath(wt.Path)
+			wtCanon := gitops.CanonicalizePath(wt.Path)
 			isMain := i == 0 || wtCanon == canonRoot
 			if isMain {
 				mainBranch = wt.Branch
@@ -489,8 +489,8 @@ func LockWorktree(ctx context.Context, repoPath, wtPath, reason string) error {
 		return err
 	}
 
-	canonRoot := canonicalPath(repoRoot)
-	canonWT := canonicalPath(trimmedWT)
+	canonRoot := gitops.CanonicalizePath(repoRoot)
+	canonWT := gitops.CanonicalizePath(trimmedWT)
 	if isProtectedPath(canonWT) {
 		return config.ErrProtectedPath
 	}
@@ -539,8 +539,8 @@ func UnlockWorktree(ctx context.Context, repoPath, wtPath string) error {
 		return err
 	}
 
-	canonRoot := canonicalPath(repoRoot)
-	canonWT := canonicalPath(trimmedWT)
+	canonRoot := gitops.CanonicalizePath(repoRoot)
+	canonWT := gitops.CanonicalizePath(trimmedWT)
 	if isProtectedPath(canonWT) {
 		return config.ErrProtectedPath
 	}
@@ -577,8 +577,9 @@ func Prune(ctx context.Context, repoPath string) (string, error) {
 }
 
 // MergeIntoMain safely merges sourceBranch into the currently checked-out main
-// branch of repoPath. It refuses to run if repoPath or the source worktree has
-// uncommitted changes (unless MergeOptions.ForceDirtySource is true), supports
+// branch of repoPath. It refuses to run if repoPath has uncommitted changes to tracked
+// files or the source worktree has any uncommitted changes (unless
+// MergeOptions.ForceDirtySource is true), supports
 // "no-ff" (default), "squash", and "ff-only" strategies, automatically cleans up
 // on conflicts so the main repository is never left half-merged, and optionally
 // removes the linked worktree and/or deletes sourceBranch after a successful merge.
@@ -640,8 +641,9 @@ func MergeIntoMain(ctx context.Context, repoPath, sourceBranch string, opts ...M
 		return res, errors.New(msg)
 	}
 
-	// Check main worktree cleanliness.
-	statusOut, statusErrOut, err := runGit(ctx, repoRoot, "status", "--porcelain")
+	// Check main worktree cleanliness. Untracked files (e.g. Zenit's own .zenit-graph/ cache) do not
+	// block: git merge itself refuses to overwrite them.
+	statusOut, statusErrOut, err := runGit(ctx, repoRoot, "status", "--porcelain", "--untracked-files=no")
 	if err != nil {
 		msg := fmt.Sprintf("Status des Haupt-Repositories konnte nicht geprüft werden: %s", combineOutput(statusOut, statusErrOut))
 		res.Message = msg
@@ -654,11 +656,11 @@ func MergeIntoMain(ctx context.Context, repoPath, sourceBranch string, opts ...M
 	}
 
 	// Locate any linked worktree checked out on validatedSource and reject dirty source unless forced.
-	canonRoot := canonicalPath(repoRoot)
+	canonRoot := gitops.CanonicalizePath(repoRoot)
 	sourceWTPath := ""
 	if wtListOut, _, wtErr := runGit(ctx, repoRoot, "worktree", "list", "--porcelain"); wtErr == nil {
 		for i, wt := range parseWorktreePorcelain(wtListOut) {
-			wtCanon := canonicalPath(wt.Path)
+			wtCanon := gitops.CanonicalizePath(wt.Path)
 			if i == 0 || wtCanon == canonRoot {
 				continue
 			}
@@ -693,10 +695,12 @@ func MergeIntoMain(ctx context.Context, repoPath, sourceBranch string, opts ...M
 		}
 	}
 
+	// Merge and squash commits need a committer identity, which machines without a git user lack.
+	identity := gitops.IdentityFallbackArgs(ctx, repoRoot)
 	var combined string
 	switch strategy {
 	case "no-ff":
-		mergeOut, mergeErrOut, mergeErr := runGitMutating(ctx, repoRoot, "merge", "--no-ff", validatedSource, "-m", commitMsg)
+		mergeOut, mergeErrOut, mergeErr := runGitMutating(ctx, repoRoot, append(identity, "merge", "--no-ff", validatedSource, "-m", commitMsg)...)
 		combined = combineOutput(mergeOut, mergeErrOut)
 		res.Output = combined
 		if mergeErr != nil {
@@ -745,7 +749,7 @@ func MergeIntoMain(ctx context.Context, repoPath, sourceBranch string, opts ...M
 
 		// Commit squashed staged changes if any exist.
 		if _, _, quietErr := runGit(ctx, repoRoot, "diff", "--cached", "--quiet"); quietErr != nil {
-			cOut, cErrOut, cErr := runGitMutating(ctx, repoRoot, "commit", "-m", commitMsg)
+			cOut, cErrOut, cErr := runGitMutating(ctx, repoRoot, append(identity, "commit", "-m", commitMsg)...)
 			commitCombined := combineOutput(cOut, cErrOut)
 			if commitCombined != "" {
 				if res.Output != "" {
@@ -823,7 +827,7 @@ func resolveRepoRoot(ctx context.Context, repoPath string) (string, error) {
 		return "", fmt.Errorf("Repository-Pfad ist kein Verzeichnis: %s", trimmed)
 	}
 
-	canon := canonicalPath(trimmed)
+	canon := gitops.CanonicalizePath(trimmed)
 	if isProtectedPath(canon) {
 		return "", config.ErrProtectedPath
 	}
@@ -1025,7 +1029,7 @@ func detectWorktreeBaseBranch(ctx context.Context, canonWT, currentBranch string
 		return ""
 	}
 	mainWT := entries[0]
-	mainCanon := canonicalPath(mainWT.Path)
+	mainCanon := gitops.CanonicalizePath(mainWT.Path)
 	if mainCanon == canonWT {
 		return ""
 	}
@@ -1037,13 +1041,13 @@ func detectWorktreeBaseBranch(ctx context.Context, canonWT, currentBranch string
 }
 
 func isMainWorktreePath(ctx context.Context, repoRoot, canonWT string) bool {
-	canonRoot := canonicalPath(repoRoot)
+	canonRoot := gitops.CanonicalizePath(repoRoot)
 	if canonWT == canonRoot {
 		return true
 	}
 	if stdout, _, err := runGit(ctx, repoRoot, "worktree", "list", "--porcelain"); err == nil {
 		for i, wt := range parseWorktreePorcelain(stdout) {
-			wtCanon := canonicalPath(wt.Path)
+			wtCanon := gitops.CanonicalizePath(wt.Path)
 			if (i == 0 || wtCanon == canonRoot) && wtCanon == canonWT {
 				return true
 			}
@@ -1208,44 +1212,12 @@ func isProtectedPath(p string) bool {
 	return false
 }
 
-// canonicalPath resolves symlinks on p or on its deepest existing ancestor so
-// comparisons remain consistent even before target directories are created.
-func canonicalPath(p string) string {
-	abs, err := filepath.Abs(strings.TrimSpace(p))
-	if err != nil {
-		return filepath.Clean(p)
-	}
-	if realPath, err := filepath.EvalSymlinks(abs); err == nil {
-		return filepath.Clean(realPath)
-	}
-
-	// Walk up until we find an existing ancestor, resolve symlinks there, and re-join.
-	var suffix []string
-	cur := abs
-	for {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return filepath.Clean(abs)
-		}
-		suffix = append([]string{filepath.Base(cur)}, suffix...)
-		cur = parent
-		if realParent, err := filepath.EvalSymlinks(cur); err == nil {
-			parts := append([]string{realParent}, suffix...)
-			return filepath.Clean(filepath.Join(parts...))
-		}
-	}
-}
-
 func isSubpath(base, target string) bool {
-	canonBase := canonicalPath(base)
-	canonTarget := canonicalPath(target)
+	canonBase := gitops.CanonicalizePath(base)
+	canonTarget := gitops.CanonicalizePath(target)
 	rel, err := filepath.Rel(canonBase, canonTarget)
 	if err != nil {
 		return false
 	}
 	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-func truncateUTF8(s string, maxBytes int) string {
-	return gitops.TruncateUTF8(s, maxBytes)
 }

@@ -191,3 +191,27 @@ func TestLatestWorkDirActivity_DoesNotStarveLateDirsPast2000Entries(t *testing.T
 		t.Fatalf("expected zzz_src/handler.go modification to be detected past 2500 early files, got newest=%v ok=%v", newest, ok)
 	}
 }
+
+func TestLatestWorkDirActivity_IgnoresFutureMtime(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "future.txt")
+	if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(100 * 365 * 24 * time.Hour)
+	if err := os.Chtimes(p, future, future); err != nil {
+		t.Fatal(err)
+	}
+	if newest, ok := latestWorkDirActivity(dir, time.Now().Add(-time.Hour)); ok || newest.After(time.Now()) {
+		t.Fatalf("future mtime must not count as activity (it would disable the idle timeout): newest=%v ok=%v", newest, ok)
+	}
+
+	// A file server whose clock runs a minute ahead stamps every fresh write "in the future".
+	skewed := time.Now().Add(time.Minute)
+	if err := os.Chtimes(p, skewed, skewed); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := latestWorkDirActivity(dir, time.Now().Add(-time.Hour)); !ok {
+		t.Fatal("a write with a slightly skewed future mtime must still count as activity")
+	}
+}

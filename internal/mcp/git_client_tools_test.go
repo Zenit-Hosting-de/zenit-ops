@@ -9,10 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitforge"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 )
@@ -1036,5 +1038,82 @@ func TestMCPPathConfinementAndSelfSSRF(t *testing.T) {
 		if res := srv.toolServiceLogs(context.Background(), svcArgs); !res.IsError {
 			t.Errorf("toolServiceLogs(%q) MUST be blocked by self-SSRF/metadata/loopback guard", u)
 		}
+	}
+}
+
+func TestGitCloneRefusesAutoloadDirsUnderHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	srv := &Server{dataDir: t.TempDir(), workspacePath: t.TempDir()}
+	for _, args := range []map[string]any{
+		// ~/.config/git/config is read as global git config (core.fsmonitor runs commands).
+		{"action": "clone", "cloneUrl": "https://example.com/acme/git.git", "targetDir": "~/.config"},
+		{"action": "clone", "cloneUrl": "https://example.com/acme/bin.git", "targetDir": "~/.local"},
+		{"action": "clone", "cloneUrl": "https://example.com/acme/bin.git", "targetDir": "~"},
+		{"action": "clone", "cloneUrl": "https://example.com/acme/LaunchAgents.git", "targetDir": "~/Library"},
+		{"action": "init", "parentDir": home, "folderName": "bin"},
+		{"action": "init", "parentDir": filepath.Join(home, ".config"), "folderName": "autostart"},
+	} {
+		raw, _ := json.Marshal(args)
+		res, _ := srv.callGitClientTool(context.Background(), "zenit_git_clone", raw)
+		if !res.IsError || !strings.Contains(res.Content[0].Text, "Geschützter") {
+			t.Fatalf("zenit_git_clone %s must be refused, got %+v", raw, res)
+		}
+	}
+	for _, dir := range []string{"bin", ".config"} {
+		if _, err := os.Stat(filepath.Join(home, dir)); err == nil {
+			t.Fatalf("refused clone/init created ~/%s", dir)
+		}
+	}
+	// Ordinary project directories below home stay allowed.
+	if got, err := srv.resolveSafeGitTargetDir(filepath.Join(home, "projects")); err != nil || got == "" {
+		t.Fatalf("~/projects must stay a valid clone target, got %q, %v", got, err)
+	}
+
+	// Inside a workspace the user registered below a hidden dir, cloning stays allowed.
+	store, err := config.NewStore(srv.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dotfiles := filepath.Join(home, ".dotfiles")
+	if err := os.MkdirAll(dotfiles, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddWorkspace("dotfiles", dotfiles, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.resolveSafeGitTargetDir("~/.dotfiles/vendor"); err != nil {
+		t.Fatalf("clone into a registered workspace must stay allowed: %v", err)
+	}
+	if _, err := srv.resolveSafeGitTargetDir("~/.config"); err == nil {
+		t.Fatal("a registered workspace must not lift the rule for its sibling ~/.config")
+	}
+}
+
+func TestGitCloneAutoloadRuleHoldsOnSymlinkedHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	base := t.TempDir()
+	realHome := filepath.Join(base, "var", "home", "u")
+	if err := os.MkdirAll(filepath.Join(realHome, ".config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkHome := filepath.Join(base, "home-u")
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+	// e.g. a symlink committed in a previously cloned repo
+	if err := os.MkdirAll(filepath.Join(realHome, "code"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(realHome, ".config"), filepath.Join(realHome, "code", "cfg")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", linkHome)
+	srv := &Server{dataDir: t.TempDir(), workspacePath: t.TempDir()}
+	if _, err := srv.resolveSafeGitTargetDir("~/code/cfg/autostart"); err == nil {
+		t.Fatal("a symlink into ~/.config must be refused on a symlinked home")
 	}
 }

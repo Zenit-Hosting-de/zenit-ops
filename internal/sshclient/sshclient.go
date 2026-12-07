@@ -3,6 +3,7 @@ package sshclient
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -302,12 +303,14 @@ type TerminalMessage struct {
 var sshKeepaliveInterval = 25 * time.Second
 
 const (
-	defaultPTYCols = 120
-	defaultPTYRows = 30
-	minPTYCols     = 10
-	maxPTYCols     = 500
-	minPTYRows     = 5
-	maxPTYRows     = 200
+	sshHandshakeTimeout     = 30 * time.Second
+	maxTerminalMessageBytes = 1 << 20
+	defaultPTYCols          = 120
+	defaultPTYRows          = 30
+	minPTYCols              = 10
+	maxPTYCols              = 500
+	minPTYRows              = 5
+	maxPTYRows              = 200
 )
 
 func parseTerminalSize(r *http.Request) (cols, rows int) {
@@ -442,6 +445,7 @@ func (s *Store) HandleTerminalWS(w http.ResponseWriter, r *http.Request, hostID 
 		return
 	}
 	defer conn.Close()
+	conn.SetReadLimit(maxTerminalMessageBytes)
 
 	var writeMu sync.Mutex
 	var wsClosed atomic.Bool
@@ -571,6 +575,13 @@ func (s *Store) HandleTerminalWS(w http.ResponseWriter, r *http.Request, hostID 
 			case <-sessionCtx.Done():
 				return
 			case <-ticker.C:
+				// The read loop cannot notice a gone browser while it is blocked writing stdin; a failing ping can.
+				if pingErr := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); pingErr != nil {
+					_ = session.Close()
+					_ = client.Close()
+					_ = conn.Close()
+					return
+				}
 				_, _, kaErr := client.SendRequest("keepalive@openssh.com", true, nil)
 				if kaErr != nil {
 					_ = session.Close()
@@ -665,7 +676,7 @@ func (s *Store) dialHost(ctx context.Context, host Host) (*ssh.Client, error) {
 		User:              host.User,
 		Auth:              authMethods,
 		HostKeyCallback:   s.hostKeyCallback(host),
-		HostKeyAlgorithms: preferredHostKeyAlgorithms(host),
+		HostKeyAlgorithms: preferredHostKeyAlgorithms(host, s.resolveKnownHostsPath()),
 		Timeout:           10 * time.Second,
 	}
 
@@ -676,11 +687,18 @@ func (s *Store) dialHost(ctx context.Context, host Host) (*ssh.Client, error) {
 		return nil, fmt.Errorf("TCP-Verbindung fehlgeschlagen: %w", err)
 	}
 
+	// NewClientConn has no timeout of its own: a server that accepts but stays silent would block forever.
+	deadline := time.Now().Add(sshHandshakeTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	_ = rawConn.SetDeadline(deadline)
 	c, chans, reqs, err := ssh.NewClientConn(rawConn, addr, sshCfg)
 	if err != nil {
 		_ = rawConn.Close()
 		return nil, fmt.Errorf("SSH-Handshake/Auth fehlgeschlagen: %w", err)
 	}
+	_ = rawConn.SetDeadline(time.Time{})
 	return ssh.NewClient(c, chans, reqs), nil
 }
 
@@ -810,17 +828,20 @@ func (s *Store) verifyOrPinHostKey(hostID, hostname string, remote net.Addr, key
 	// 2. Verify against ~/.ssh/known_hosts if present
 	if khPath := s.resolveKnownHostsPath(); khPath != "" {
 		if info, statErr := os.Stat(khPath); statErr == nil && !info.IsDir() {
-			if cb, khErr := knownhosts.New(khPath); khErr == nil {
-				if verifyErr := cb(hostname, remote, key); verifyErr == nil {
-					// Matched known_hosts: also pin on host entry for defense-in-depth
-					s.pinHostKey(hostID, presentedPub, presentedFP)
-					return nil
-				} else {
-					var keyErr *knownhosts.KeyError
-					if errors.As(verifyErr, &keyErr) && len(keyErr.Want) > 0 {
-						return fmt.Errorf("SSH-Host-Key-Konflikt in known_hosts für %s (erhalten %s) — möglicher MITM-Angriff: %w", hostname, presentedFP, verifyErr)
-					}
-				}
+			cb, khErr := knownhosts.New(khPath)
+			if khErr != nil {
+				return fmt.Errorf("known_hosts (%s) konnte nicht gelesen werden: %w", khPath, khErr)
+			}
+			verifyErr := cb(hostname, remote, key)
+			if verifyErr == nil {
+				// Matched known_hosts: also pin on host entry for defense-in-depth
+				s.pinHostKey(hostID, presentedPub, presentedFP)
+				return nil
+			}
+			// Only a host absent from known_hosts may fall through to TOFU; revoked keys etc. are rejected.
+			var keyErr *knownhosts.KeyError
+			if !errors.As(verifyErr, &keyErr) || len(keyErr.Want) > 0 {
+				return fmt.Errorf("SSH-Host-Key-Konflikt in known_hosts für %s (erhalten %s) — möglicher MITM-Angriff: %w", hostname, presentedFP, verifyErr)
 			}
 		}
 	}
@@ -865,9 +886,10 @@ func (s *Store) pinHostKey(hostID, pubLine, fp string) {
 }
 
 // preferredHostKeyAlgorithms returns an ordered list of SSH host key algorithms.
-// If the host already has a pinned key in hosts.json, its algorithm is placed first so
-// the handshake negotiates the exact pinned key type instead of triggering a false mismatch.
-func preferredHostKeyAlgorithms(h Host) []string {
+// If the host already has a pinned key in hosts.json (or, when unpinned, entries in known_hosts),
+// those algorithms are placed first so the handshake negotiates a key type that can be verified
+// instead of triggering a false mismatch.
+func preferredHostKeyAlgorithms(h Host, knownHostsPath string) []string {
 	defaults := []string{
 		ssh.KeyAlgoED25519,
 		ssh.KeyAlgoECDSA256,
@@ -877,20 +899,27 @@ func preferredHostKeyAlgorithms(h Host) []string {
 		ssh.KeyAlgoRSASHA256,
 		ssh.KeyAlgoRSA,
 	}
-	pinned := strings.TrimSpace(h.HostKey)
-	if pinned == "" {
-		return defaults
+	var types []string
+	if pinned := strings.TrimSpace(h.HostKey); pinned != "" {
+		parsed, _, _, _, err := ssh.ParseAuthorizedKey([]byte(pinned))
+		if err != nil || parsed == nil {
+			return defaults
+		}
+		types = []string{parsed.Type()}
+	} else if strings.TrimSpace(h.HostKeyFingerprint) == "" {
+		types = knownHostKeyTypes(knownHostsPath, net.JoinHostPort(h.Host, strconv.Itoa(h.Port)))
 	}
-	parsed, _, _, _, err := ssh.ParseAuthorizedKey([]byte(pinned))
-	if err != nil || parsed == nil {
+	if len(types) == 0 {
 		return defaults
 	}
 	want := []string{}
-	switch parsed.Type() {
-	case ssh.KeyAlgoRSA:
-		want = append(want, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA)
-	default:
-		want = append(want, parsed.Type())
+	for _, t := range types {
+		switch t {
+		case ssh.KeyAlgoRSA:
+			want = append(want, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA)
+		default:
+			want = append(want, t)
+		}
 	}
 	seen := make(map[string]bool, len(defaults)+len(want))
 	out := make([]string, 0, len(defaults)+len(want))
@@ -901,6 +930,31 @@ func preferredHostKeyAlgorithms(h Host) []string {
 		}
 	}
 	return out
+}
+
+// knownHostKeyTypes lists the key types known_hosts holds for address ("host:port").
+func knownHostKeyTypes(knownHostsPath, address string) []string {
+	if knownHostsPath == "" {
+		return nil
+	}
+	cb, err := knownhosts.New(knownHostsPath)
+	if err != nil {
+		return nil
+	}
+	// A probe key that matches no entry makes the callback report every known key for the host.
+	probe, err := ssh.NewPublicKey(ed25519.PublicKey(make([]byte, ed25519.PublicKeySize)))
+	if err != nil {
+		return nil
+	}
+	var keyErr *knownhosts.KeyError
+	if !errors.As(cb(address, &net.TCPAddr{}, probe), &keyErr) {
+		return nil
+	}
+	types := make([]string, 0, len(keyErr.Want))
+	for _, k := range keyErr.Want {
+		types = append(types, k.Key.Type())
+	}
+	return types
 }
 
 func verifyPinnedKey(hostname string, h Host, key ssh.PublicKey, presentedFP string) error {

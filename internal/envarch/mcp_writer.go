@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -159,6 +160,10 @@ func PlanMCPConfigs(workspacePath, userHome string, targetClientIDs []string, mc
 		if mcpIsProtectedPath(target.ConfigPath) {
 			return nil, fmt.Errorf("%w: %s", config.ErrProtectedPath, target.ConfigPath)
 		}
+		// User-scope targets stay symlink-friendly (dotfile managers); repo content must not redirect reads or writes.
+		if target.Scope == "workspace" && escapesRoot(wsPath, target.ConfigPath) {
+			return nil, fmt.Errorf("%w: %s resolves outside the workspace", config.ErrProtectedPath, target.ConfigPath)
+		}
 
 		existingRaw, exists, err := mcpReadExistingFile(target.ConfigPath)
 		if err != nil {
@@ -175,7 +180,10 @@ func PlanMCPConfigs(workspacePath, userHome string, targetClientIDs []string, mc
 			return nil, fmt.Errorf("unsupported config format %q for client %q", target.Format, target.ID)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("plan %s MCP config (%s): %w", target.ID, target.ConfigPath, err)
+			// Only this client is skipped; the others are still planned and written.
+			msg := fmt.Sprintf("%s nicht aktualisiert: %v", target.ConfigPath, err)
+			planned = append(planned, PlannedFile{Path: target.ConfigPath, Action: "skip", Category: "mcp", Summary: msg, Error: msg})
+			continue
 		}
 
 		action := "create"
@@ -236,6 +244,9 @@ func WriteMCPConfigs(workspacePath, userHome string, targetClientIDs []string, m
 	for i, pf := range planned {
 		clientID := requestedIDs[i]
 		target := targetByID[clientID]
+		if pf.Action == "skip" {
+			continue
+		}
 
 		if mcpIsProtectedPath(pf.Path) {
 			return planned, writtenClientIDs, fmt.Errorf("%w: %s", config.ErrProtectedPath, pf.Path)
@@ -268,7 +279,14 @@ func WriteMCPConfigs(workspacePath, userHome string, targetClientIDs []string, m
 			return planned, writtenClientIDs, fmt.Errorf("stat target %s: %w", pf.Path, statErr)
 		}
 
-		if err := mcpWriteFileAtomic(pf.Path, []byte(pf.Preview), filePerm); err != nil {
+		writePath := pf.Path
+		if target.Scope == "user" {
+			// Write through a dotfile-manager symlink instead of replacing it with a regular file.
+			if real, err := filepath.EvalSymlinks(writePath); err == nil {
+				writePath = real
+			}
+		}
+		if err := config.WriteFileAtomic(writePath, []byte(pf.Preview), filePerm); err != nil {
 			return planned, writtenClientIDs, fmt.Errorf("write %s MCP config (%s): %w", target.ID, pf.Path, err)
 		}
 
@@ -387,7 +405,11 @@ func mcpMergeJSONConfig(existingRaw []byte, clientID string, mcps []MCPServerSpe
 		dec := json.NewDecoder(bytes.NewReader(existingRaw))
 		dec.UseNumber()
 		if err := dec.Decode(&root); err != nil {
-			return "", fmt.Errorf("parse existing JSON: %w", err)
+			return "", fmt.Errorf("vorhandene Datei ist kein gültiges JSON (%w). Bitte die Datei reparieren und erneut ausführen", err)
+		}
+		// Rewriting would silently drop trailing comments or a second object.
+		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+			return "", errors.New("nach dem ersten JSON-Objekt folgt weiterer Inhalt (z. B. Kommentare oder ein zweites Objekt), der beim Umschreiben verloren ginge. Bitte den nachfolgenden Inhalt bzw. die Kommentare entfernen und erneut ausführen")
 		}
 		if root == nil {
 			root = make(map[string]any)
@@ -540,7 +562,10 @@ func mcpMergeCodexTOML(existing string, mcps []MCPServerSpec) (string, error) {
 	} else {
 		outsideLines = lines
 	}
-	externalServers := mcpExtractCodexServerIDs(outsideLines)
+	externalServers, inlineTable := mcpExtractCodexServerIDs(outsideLines)
+	if inlineTable {
+		return "", errors.New("mcp_servers ist als Inline-Tabelle (mcp_servers = { … }) definiert; dort können keine Server ergänzt werden, ohne die Datei zu beschädigen. Bitte die Inline-Tabelle in einzelne [mcp_servers.<name>]-Abschnitte umwandeln und erneut ausführen")
+	}
 	block := mcpRenderCodexManagedBlock(mcps, externalServers)
 
 	if beginIdx != -1 && endIdx != -1 {
@@ -559,10 +584,12 @@ func mcpMergeCodexTOML(existing string, mcps []MCPServerSpec) (string, error) {
 
 // mcpExtractCodexServerIDs scans TOML lines outside the Zenit Ops managed markers and
 // returns the set of server IDs already defined under [mcp_servers.<id>] (or directly
-// inside an [mcp_servers] table).
-func mcpExtractCodexServerIDs(lines []string) map[string]bool {
-	found := make(map[string]bool)
+// inside an [mcp_servers] table, or via root-level dotted keys). inlineTable reports a root
+// `mcp_servers = { ... }` inline table, which no [mcp_servers.<id>] header may extend.
+func mcpExtractCodexServerIDs(lines []string) (found map[string]bool, inlineTable bool) {
+	found = make(map[string]bool)
 	inMCPServersTable := false
+	atRoot := true
 
 	for _, rawLine := range lines {
 		line := strings.TrimSpace(mcpStripTOMLComment(rawLine))
@@ -572,6 +599,7 @@ func mcpExtractCodexServerIDs(lines []string) map[string]bool {
 
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 			inMCPServersTable = false
+			atRoot = false
 			// Ignore array-of-tables [[...]] when checking standard table headers,
 			// though still strip double brackets just in case.
 			inner := line[1 : len(line)-1]
@@ -587,17 +615,20 @@ func mcpExtractCodexServerIDs(lines []string) map[string]bool {
 			continue
 		}
 
-		if inMCPServersTable {
-			if eqIdx := mcpIndexUnquoted(line, '='); eqIdx > 0 {
-				segs := mcpParseTOMLKeyPath(line[:eqIdx])
-				if len(segs) >= 1 && segs[0] != "" {
-					found[segs[0]] = true
-				}
+		if eqIdx := mcpIndexUnquoted(line, '='); eqIdx > 0 {
+			segs := mcpParseTOMLKeyPath(line[:eqIdx])
+			switch {
+			case inMCPServersTable && len(segs) >= 1 && segs[0] != "":
+				found[segs[0]] = true
+			case atRoot && len(segs) >= 2 && segs[0] == "mcp_servers" && segs[1] != "":
+				found[segs[1]] = true
+			case atRoot && len(segs) == 1 && segs[0] == "mcp_servers":
+				inlineTable = true
 			}
 		}
 	}
 
-	return found
+	return found, inlineTable
 }
 
 // mcpStripTOMLComment removes any trailing # comment outside of quoted TOML strings.
@@ -879,44 +910,8 @@ func mcpEnsureOneTimeBackup(path string) error {
 	if err != nil {
 		return fmt.Errorf("read existing file for backup %s: %w", path, err)
 	}
-	if err := mcpWriteFileAtomic(backupPath, raw, 0o600); err != nil {
+	if err := config.WriteFileAtomic(backupPath, raw, 0o600); err != nil {
 		return fmt.Errorf("write backup %s: %w", backupPath, err)
 	}
-	return nil
-}
-
-func mcpWriteFileAtomic(targetPath string, content []byte, perm fs.FileMode) error {
-	dir := filepath.Dir(targetPath)
-	tmpFile, err := os.CreateTemp(dir, ".zenit-mcp-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp file: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-	success := false
-	defer func() {
-		if !success {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := tmpFile.Write(content); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("write temp file: %w", err)
-	}
-	if err := tmpFile.Sync(); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("sync temp file: %w", err)
-	}
-	if err := tmpFile.Chmod(perm); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("chmod temp file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close temp file: %w", err)
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		return fmt.Errorf("rename temp file to %s: %w", targetPath, err)
-	}
-	success = true
 	return nil
 }

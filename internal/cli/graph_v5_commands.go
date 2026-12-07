@@ -2,6 +2,8 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"math"
@@ -29,7 +31,6 @@ func writeCLIJSON(stdout io.Writer, v any) int {
 
 func runGraphSimilar(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 	targetFile := ""
 	duplicates := false
 	minSim := cliGraphV5DefaultMinSimilarity
@@ -37,107 +38,42 @@ func runGraphSimilar(args []string, stdout, stderr io.Writer) int {
 	asJSON := false
 	refresh := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--file" || arg == "-f":
-			if i+1 >= len(args) {
-				fmt.Fprintf(stderr, "Fehler: %s benötigt einen Dateipfad.\n", arg)
-				return 2
-			}
-			i++
-			targetFile = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--file="):
-			targetFile = strings.TrimSpace(strings.TrimPrefix(arg, "--file="))
-		case arg == "--duplicates" || arg == "-d":
-			duplicates = true
-		case strings.HasPrefix(arg, "--duplicates="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--duplicates="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --duplicates: %s\n", arg)
-				return 2
-			}
-			duplicates = v
-		case arg == "--min" || arg == "--min-similarity":
-			if i+1 >= len(args) {
-				fmt.Fprintf(stderr, "Fehler: %s benötigt eine Zahl zwischen 0 und 1 (z. B. 0.5).\n", arg)
-				return 2
-			}
-			i++
-			v, err := strconv.ParseFloat(args[i], 64)
-			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > 1 {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Schwellenwert %q für %s (erwartet > 0 und <= 1).\n", args[i], arg)
-				return 2
-			}
-			minSim = v
-		case strings.HasPrefix(arg, "--min="):
-			raw := strings.TrimPrefix(arg, "--min=")
-			v, err := strconv.ParseFloat(raw, 64)
-			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > 1 {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Schwellenwert %q für --min (erwartet > 0 und <= 1).\n", raw)
-				return 2
-			}
-			minSim = v
-		case strings.HasPrefix(arg, "--min-similarity="):
-			raw := strings.TrimPrefix(arg, "--min-similarity=")
-			v, err := strconv.ParseFloat(raw, 64)
-			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > 1 {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Schwellenwert %q für --min-similarity (erwartet > 0 und <= 1).\n", raw)
-				return 2
-			}
-			minSim = v
-		case arg == "--limit" || arg == "-l":
-			if i+1 >= len(args) {
-				fmt.Fprintf(stderr, "Fehler: %s benötigt eine positive Ganzzahl.\n", arg)
-				return 2
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiges Limit %q (erwartet >= 1).\n", args[i])
-				return 2
-			}
-			limit = n
-		case strings.HasPrefix(arg, "--limit="):
-			raw := strings.TrimPrefix(arg, "--limit=")
-			n, err := strconv.Atoi(raw)
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiges Limit %q (erwartet >= 1).\n", raw)
-				return 2
-			}
-			limit = n
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--refresh":
-			refresh = true
-		case strings.HasPrefix(arg, "--refresh="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--refresh="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --refresh: %s\n", arg)
-				return 2
-			}
-			refresh = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-similar [pfad] [--file <datei>] [--duplicates] [--min 0.5] [--limit 15] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für graph-similar: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("graph-similar", stderr)
+	fs.StringVar(&targetFile, "file", "", "")
+	fs.StringVar(&targetFile, "f", "", "")
+	fs.BoolVar(&duplicates, "duplicates", false, "")
+	fs.BoolVar(&duplicates, "d", false, "")
+	fs.Float64Var(&minSim, "min", minSim, "")
+	fs.Float64Var(&minSim, "min-similarity", minSim, "")
+	fs.Var((*decimalInt)(&limit), "limit", "")
+	fs.Var((*decimalInt)(&limit), "l", "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.BoolVar(&refresh, "refresh", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-similar [pfad] [--file <datei>] [--duplicates] [--min 0.5] [--limit 15] [--json]")
+	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	targetFile = strings.TrimSpace(targetFile)
+	if math.IsNaN(minSim) || math.IsInf(minSim, 0) || minSim <= 0 || minSim > 1 {
+		fmt.Fprintf(stderr, "Fehler: ungültiger Schwellenwert %q für --min (erwartet > 0 und <= 1).\n", strconv.FormatFloat(minSim, 'g', -1, 64))
+		return 2
+	}
+	if limit <= 0 {
+		fmt.Fprintf(stderr, "Fehler: ungültiges Limit %q (erwartet >= 1).\n", strconv.Itoa(limit))
+		return 2
 	}
 
 	absPath, err := resolveExistingDir(repoArg)
@@ -259,63 +195,34 @@ func printGraphDuplicatesReport(stdout io.Writer, absPath string, report codegra
 
 func runGraphDiff(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 	baseRef := cliGraphV5DefaultBaseRef
 	asJSON := false
 	refresh := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--base" || arg == "-b":
-			if i+1 >= len(args) {
-				fmt.Fprintf(stderr, "Fehler: %s benötigt eine Git-Referenz (z. B. HEAD~1 oder main).\n", arg)
-				return 2
-			}
-			i++
-			baseRef = strings.TrimSpace(args[i])
-			if baseRef == "" {
-				fmt.Fprintf(stderr, "Fehler: %s darf nicht leer sein.\n", arg)
-				return 2
-			}
-		case strings.HasPrefix(arg, "--base="):
-			baseRef = strings.TrimSpace(strings.TrimPrefix(arg, "--base="))
-			if baseRef == "" {
-				fmt.Fprintln(stderr, "Fehler: --base darf nicht leer sein.")
-				return 2
-			}
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--refresh":
-			refresh = true
-		case strings.HasPrefix(arg, "--refresh="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--refresh="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --refresh: %s\n", arg)
-				return 2
-			}
-			refresh = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-diff [pfad] [--base HEAD~1] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für graph-diff: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("graph-diff", stderr)
+	fs.StringVar(&baseRef, "base", baseRef, "")
+	fs.StringVar(&baseRef, "b", baseRef, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.BoolVar(&refresh, "refresh", false, "")
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-diff [pfad] [--base HEAD~1] [--json]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	baseRef = strings.TrimSpace(baseRef)
+	if baseRef == "" {
+		fmt.Fprintln(stderr, "Fehler: --base darf nicht leer sein.")
+		return 2
 	}
 
 	absPath, err := resolveExistingDir(repoArg)
@@ -430,35 +337,24 @@ func printGraphDiffReport(stdout io.Writer, absPath string, report codegraph.Git
 
 func runGraphBench(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-bench [pfad] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für graph-bench: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("graph-bench", stderr)
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-bench [pfad] [--json]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
 	}
 
 	absPath, err := resolveExistingDir(repoArg)
@@ -504,74 +400,37 @@ func printGraphBenchScorecard(stdout io.Writer, absPath string, report codegraph
 
 func runGraphBrief(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 	maxTokens := cliGraphV5DefaultBriefTokens
 	writeFile := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--tokens" || arg == "--max-tokens" || arg == "-t":
-			if i+1 >= len(args) {
-				fmt.Fprintf(stderr, "Fehler: %s benötigt eine positive Ganzzahl (z. B. 800).\n", arg)
-				return 2
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiges Token-Budget %q (erwartet >= 1).\n", args[i])
-				return 2
-			}
-			maxTokens = n
-		case strings.HasPrefix(arg, "--tokens="):
-			raw := strings.TrimPrefix(arg, "--tokens=")
-			n, err := strconv.Atoi(raw)
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiges Token-Budget %q (erwartet >= 1).\n", raw)
-				return 2
-			}
-			maxTokens = n
-		case strings.HasPrefix(arg, "--max-tokens="):
-			raw := strings.TrimPrefix(arg, "--max-tokens=")
-			n, err := strconv.Atoi(raw)
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiges Token-Budget %q (erwartet >= 1).\n", raw)
-				return 2
-			}
-			maxTokens = n
-		case arg == "--write" || arg == "-w":
-			writeFile = true
-		case strings.HasPrefix(arg, "--write="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--write="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --write: %s\n", arg)
-				return 2
-			}
-			writeFile = v
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-brief [pfad] [--tokens 800] [--write] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für graph-brief: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("graph-brief", stderr)
+	fs.Var((*decimalInt)(&maxTokens), "tokens", "")
+	fs.Var((*decimalInt)(&maxTokens), "max-tokens", "")
+	fs.Var((*decimalInt)(&maxTokens), "t", "")
+	fs.BoolVar(&writeFile, "write", false, "")
+	fs.BoolVar(&writeFile, "w", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-brief [pfad] [--tokens 800] [--write] [--json]")
+	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	if maxTokens <= 0 {
+		fmt.Fprintf(stderr, "Fehler: ungültiges Token-Budget %q (erwartet >= 1).\n", strconv.Itoa(maxTokens))
+		return 2
 	}
 
 	absPath, err := resolveExistingDir(repoArg)

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 )
 
 func TestDiff_BaseBranchPlusUncommittedAndUntrackedPreview(t *testing.T) {
@@ -214,7 +216,7 @@ func TestRemoveDeleteBranchLockUnlockAndRefValidation(t *testing.T) {
 	}
 	foundLocked := false
 	for _, item := range listedLocked.Worktrees {
-		if canonicalPath(item.Path) == canonicalPath(wt.Path) && item.Locked {
+		if gitops.CanonicalizePath(item.Path) == gitops.CanonicalizePath(wt.Path) && item.Locked {
 			foundLocked = true
 		}
 	}

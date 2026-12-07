@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -16,9 +17,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/procgroup"
 )
 
 const (
@@ -215,7 +216,7 @@ func (c CustomQualityConfig) isOverride() bool {
 
 func loadCustomQualityConfig(repoPath string) (CustomQualityConfig, bool) {
 	cfgPath := filepath.Join(repoPath, ".agent", "quality.json")
-	raw, err := os.ReadFile(cfgPath)
+	raw, err := readRepoFile(cfgPath)
 	if err != nil {
 		return CustomQualityConfig{}, false
 	}
@@ -301,7 +302,7 @@ func detectJSPackageManager(repoPath, pkgDir string) string {
 
 func detectJSChecks(repoPath, pkgDir, subdir, namePrefix string, isAngular bool, addCheck func(name, command string)) {
 	pkgPath := filepath.Join(pkgDir, "package.json")
-	raw, err := os.ReadFile(pkgPath)
+	raw, err := readRepoFile(pkgPath)
 	if err != nil {
 		return
 	}
@@ -360,7 +361,7 @@ func detectPythonChecks(repoPath string, addCheck func(name, command string)) bo
 
 	pyprojectText := ""
 	if hasPyproject {
-		if raw, err := os.ReadFile(pyprojectPath); err == nil {
+		if raw, err := readRepoFile(pyprojectPath); err == nil {
 			pyprojectText = strings.ToLower(string(raw))
 		}
 	}
@@ -743,10 +744,20 @@ func runSingleCheck(ctx context.Context, target layerTarget, stack string, pc Pl
 	}
 	cmd.Dir = target.repoPath
 	cmd.Env = withEnvVar(os.Environ(), "CI", "true")
-	configureProcessGroup(cmd)
+	procgroup.Configure(cmd)
+	cmd.Cancel = func() error { return procgroup.Kill(cmd) }
+	cmd.WaitDelay = 2 * time.Second
 
-	rawOut, err := cmd.CombinedOutput()
-	out := truncateTailUTF8(strings.TrimSpace(string(rawOut)), maxOutputBytes)
+	outBuf := NewHeadTailBuffer(maxOutputBytes/3, maxOutputBytes*2/3-MarkerRoom)
+	cmd.Stdout = outBuf
+	cmd.Stderr = outBuf
+	err := cmd.Run()
+	reapLeftoverGroup(cmd)
+	// Exit 0 with a background child still holding stdout: the exit code decides the gate.
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil
+	}
+	out := strings.TrimSpace(outBuf.String())
 
 	passed := err == nil
 	exitCode := 0
@@ -793,6 +804,15 @@ func runSingleCheck(ctx context.Context, target layerTarget, stack string, pc Pl
 	}
 }
 
+// reapLeftoverGroup kills children a finished command left running in its process group.
+// Unix only: the group id stays reserved while members live, whereas Windows taskkill by
+// PID could hit an unrelated process that reused the exited leader's PID.
+func reapLeftoverGroup(cmd *exec.Cmd) {
+	if runtime.GOOS != "windows" {
+		_ = procgroup.Kill(cmd)
+	}
+}
+
 func withEnvVar(env []string, key, val string) []string {
 	prefix := key + "="
 	out := make([]string, 0, len(env)+1)
@@ -824,7 +844,7 @@ func SaveReport(dataDir string, rep *Report) error {
 	historyMu.Lock()
 	defer historyMu.Unlock()
 
-	if err := writeAtomicJSON(targetPath, ".quality-*.tmp", rep); err != nil {
+	if err := writeAtomicJSON(targetPath, rep); err != nil {
 		return err
 	}
 
@@ -837,7 +857,7 @@ func SaveReport(dataDir string, rep *Report) error {
 	if len(history) > maxHistoryEntries {
 		history = append([]Report(nil), history[len(history)-maxHistoryEntries:]...)
 	}
-	return writeAtomicJSON(histPath, ".quality-history-*.tmp", history)
+	return writeAtomicJSON(histPath, history)
 }
 
 func compactReportSummary(rep *Report) Report {
@@ -856,44 +876,15 @@ func compactReportSummary(rep *Report) Report {
 	}
 }
 
-func writeAtomicJSON(targetPath, tmpPattern string, v any) error {
-	dir := filepath.Dir(targetPath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+func writeAtomicJSON(targetPath string, v any) error {
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o700); err != nil {
 		return err
 	}
 	raw, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-
-	tmp, err := os.CreateTemp(dir, tmpPattern)
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return config.WriteFileAtomic(targetPath, raw, 0o600)
 }
 
 func reportPath(dataDir, workspaceID string) (string, bool) {
@@ -925,35 +916,36 @@ func resolveLayerPath(wsPath, layerPath string) string {
 	if p == "" {
 		return wsPath
 	}
-	if strings.HasPrefix(p, "~/") || p == "~" {
-		if home, err := os.UserHomeDir(); err == nil {
-			p = filepath.Join(home, strings.TrimPrefix(p, "~"))
-		}
-	}
+	p = config.ExpandHome(p)
 	if filepath.IsAbs(p) {
 		return filepath.Clean(p)
 	}
 	return filepath.Clean(filepath.Join(wsPath, p))
 }
 
-func truncateTailUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 || len(s) <= maxBytes {
-		return s
-	}
-	const prefix = "... (Ausgabe gekürzt, letzte ~12KB)\n"
-	keep := maxBytes - len(prefix)
-	if keep <= 0 {
-		keep = maxBytes
-	}
-	start := len(s) - keep
-	for start < len(s) && !utf8.RuneStart(s[start]) {
-		start++
-	}
-	return prefix + s[start:]
-}
-
 func normalizeCommandKey(cmd string) string {
 	return strings.Join(strings.Fields(cmd), " ")
+}
+
+// maxRepoFileBytes caps how much of one repo-controlled config file is read.
+const maxRepoFileBytes = 1 << 20
+
+// readRepoFile reads at most maxRepoFileBytes of a regular file: a repo symlink to
+// /dev/zero or a FIFO would otherwise exhaust daemon memory or block forever.
+func readRepoFile(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: not a regular file", path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxRepoFileBytes))
 }
 
 func fileExists(path string) bool {

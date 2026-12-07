@@ -4,9 +4,11 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -300,5 +302,55 @@ func TestStorePersistenceSecretRedactionAndDeliveryCap(t *testing.T) {
 	}
 	if len(deliveries) != MaxDeliveries {
 		t.Fatalf("expected %d deliveries capped, got %d", MaxDeliveries, len(deliveries))
+	}
+}
+
+// Rejected deliveries are logged before authentication, with the event header as EventType.
+func TestRecordDeliveryCapsHeaderSizedFields(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	huge := strings.Repeat("A", 1<<20)
+	for i := 0; i < MaxDeliveries; i++ {
+		if _, err := store.RecordDelivery("ws-1", Delivery{
+			Provider:  ProviderGitHub,
+			EventType: huge,
+			Summary:   huge,
+			Status:    StatusRejected,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	info, err := os.Stat(filepath.Join(dir, "webhooks", "ws-1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() > 256*1024 {
+		t.Fatalf("delivery log grew to %d bytes from unauthenticated header data", info.Size())
+	}
+}
+
+// Entries written before Delivery.Count existed load as count 0 and still coalesce correctly.
+func TestRejectedCountBackwardCompatible(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"config":{},"deliveries":[],"rejected":[{"id":"d1","provider":"github","actionTaken":"rejected_signature","receivedAt":"2024-01-01T00:00:00Z"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "webhooks", "ws.json"), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordRejected("ws", Delivery{Provider: "github", ActionTaken: "rejected_signature"}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := store.ListDeliveries("ws")
+	if err != nil || len(list) != 1 || list[0].Count != 2 {
+		t.Fatalf("list = %+v, err = %v", list, err)
+	}
+	if raw, _ := json.Marshal(Delivery{ID: "x"}); strings.Contains(string(raw), "count") {
+		t.Fatalf("count must be omitted when unset: %s", raw)
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -233,7 +232,7 @@ func resolveWorkspaceTargets(ws config.Workspace) []workspaceRepoTarget {
 
 	hasConcrete := false
 	for _, layer := range ws.Layers {
-		if !isOrchestratorLayerRole(layer.Role) {
+		if !config.IsOrchestratorRole(layer.Role) {
 			hasConcrete = true
 			break
 		}
@@ -242,7 +241,7 @@ func resolveWorkspaceTargets(ws config.Workspace) []workspaceRepoTarget {
 	seen := make(map[string]struct{}, len(ws.Layers))
 	targets := make([]workspaceRepoTarget, 0, len(ws.Layers))
 	for i, layer := range ws.Layers {
-		if hasConcrete && isOrchestratorLayerRole(layer.Role) {
+		if hasConcrete && config.IsOrchestratorRole(layer.Role) {
 			continue
 		}
 		resolved := resolveRepoPathWithRole(basePath, layer.Path, layer.Role)
@@ -283,18 +282,6 @@ func resolveRepoPathWithRole(wsBasePath, rawPath, role string) string {
 		return wsBasePath
 	}
 	return config.ResolveLayerPath(wsBasePath, p, role)
-}
-
-func expandHomePath(p string) string {
-	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			if p == "~" {
-				return home
-			}
-			return filepath.Join(home, p[2:])
-		}
-	}
-	return p
 }
 
 func canonicalPathKey(p string) string {

@@ -85,13 +85,13 @@ func (c *GitLabClient) Instance() InstanceConfig {
 
 // resolveToken resolves the auth token and source according to priority:
 // 1. inst.Token -> "pat"
-// 2. GITLAB_TOKEN / GL_TOKEN (only when host is gitlab.com or empty) -> "env"
+// 2. GITLAB_TOKEN / GL_TOKEN (only when the API host is gitlab.com or empty) -> "env"
 // 3. anonymous -> "anonymous"
 func (c *GitLabClient) resolveToken() (token string, authSource string) {
 	if tok := strings.TrimSpace(c.inst.Token); tok != "" {
 		return tok, "pat"
 	}
-	if isGitLabComOrEmpty(c.inst.BaseURL) {
+	if isGitLabComOrEmpty(c.apiBaseURL) {
 		if tok := strings.TrimSpace(os.Getenv("GITLAB_TOKEN")); tok != "" {
 			return tok, "env"
 		}
@@ -221,7 +221,7 @@ func (c *GitLabClient) doTextTailWithTrunc(ctx context.Context, method, apiPath 
 		return "", false, parseGitLabAPIError(method, apiPath, resp)
 	}
 
-	return glReadTailUTF8WithTrunc(io.LimitReader(resp.Body, gitlabMaxLogStreamBytes), maxBytes)
+	return readTailUTF8(io.LimitReader(resp.Body, gitlabMaxLogStreamBytes), maxBytes)
 }
 
 type gitlabAPIError struct {
@@ -1444,46 +1444,19 @@ func (c *GitLabClient) CreateRelease(ctx context.Context, fullPath string, req C
 	return c.toRelease(fullPath, created), nil
 }
 
-func glReadTailUTF8(r io.Reader, maxBytes int) (string, error) {
-	out, _, err := glReadTailUTF8WithTrunc(r, maxBytes)
-	return out, err
-}
-
-func glReadTailUTF8WithTrunc(r io.Reader, maxBytes int) (string, bool, error) {
+// readTailUTF8 drains r and returns at most its last maxBytes as valid UTF-8, and whether anything was cut.
+func readTailUTF8(r io.Reader, maxBytes int) (string, bool, error) {
 	if maxBytes <= 0 {
 		return "", false, nil
 	}
-	keep := maxBytes + utf8.UTFMax
-	var buf []byte
-	chunk := make([]byte, 32*1024)
-	var totalRead int64
-	for {
-		n, err := r.Read(chunk)
-		if n > 0 {
-			totalRead += int64(n)
-			if n >= keep {
-				buf = append(buf[:0], chunk[n-keep:n]...)
-			} else {
-				buf = append(buf, chunk[:n]...)
-				if len(buf) > keep {
-					copy(buf, buf[len(buf)-keep:])
-					buf = buf[:keep]
-				}
-			}
-		}
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return "", false, err
-		}
+	// The extra utf8.UTFMax bytes let the UTF-8 trim cut at a rune boundary.
+	tail := gitops.NewTailBuffer(maxBytes + utf8.UTFMax)
+	if _, err := io.Copy(tail, r); err != nil {
+		return "", false, err
 	}
-	trimmed := glUTF8Tail(string(buf), maxBytes)
-	return trimmed, totalRead > int64(maxBytes) || len(trimmed) < len(buf), nil
-}
-
-func glUTF8Tail(s string, maxBytes int) string {
-	return gitops.TruncateUTF8Tail(s, maxBytes)
+	raw := tail.String()
+	trimmed := gitops.TruncateUTF8Tail(raw, maxBytes)
+	return trimmed, tail.Truncated() || len(trimmed) < len(raw), nil
 }
 
 func glFirstNonEmpty(values ...string) string {

@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -90,6 +92,9 @@ type GraphQueryResult struct {
 	MatchedNodes   []GraphNode `json:"matchedNodes"`
 	RelatedEdges   []GraphEdge `json:"relatedEdges"`
 	ContextSnippet string      `json:"contextSnippet"`
+	// Truncated is set only when the per-query prefix-scan cap skipped search terms.
+	Truncated      bool   `json:"truncated,omitempty"`
+	TruncationNote string `json:"truncationNote,omitempty"`
 }
 
 // GraphPathResult describes the shortest dependency path between two nodes.
@@ -112,6 +117,13 @@ type GraphNodeExplain struct {
 
 // BuildGraph scans rootPath locally (no LLM or external binaries) and builds a deterministic Code Knowledge Graph.
 func BuildGraph(rootPath string) (*CodeGraphSummary, error) {
+	g, _, err := buildGraph(rootPath, nil)
+	return g, err
+}
+
+// buildGraph is BuildGraph with an optional in-memory parse cache (see scanRepositoryIncremental);
+// it also returns the refreshed cache.
+func buildGraph(rootPath string, memCache *parseCache) (*CodeGraphSummary, *parseCache, error) {
 	buildStart := time.Now()
 	cleanRoot := filepath.Clean(strings.TrimSpace(rootPath))
 	if cleanRoot == "" || cleanRoot == "." {
@@ -121,12 +133,12 @@ func BuildGraph(rootPath string) (*CodeGraphSummary, error) {
 		}
 	}
 	if isProtectedCodegraphPath(cleanRoot) {
-		return nil, config.ErrProtectedPath
+		return nil, nil, config.ErrProtectedPath
 	}
 
-	files, goModule, buildStats, err := scanRepositoryIncremental(cleanRoot)
+	files, goModule, outCache, buildStats, err := scanRepositoryIncremental(cleanRoot, memCache)
 	if err != nil {
-		return nil, fmt.Errorf("scan repository %s: %w", cleanRoot, err)
+		return nil, nil, fmt.Errorf("scan repository %s: %w", cleanRoot, err)
 	}
 
 	nodeMap := make(map[string]GraphNode, len(files)*2)
@@ -263,6 +275,7 @@ func BuildGraph(rootPath string) (*CodeGraphSummary, error) {
 	tsConfigs := loadTSConfigs(cleanRoot)
 
 	// Pass 3: Resolve imports, API calls, SQL references, and Markdown cross-references.
+	var sortedRouteNorms []string
 	for _, pf := range files {
 		switch pf.Language {
 		case "go":
@@ -295,11 +308,12 @@ func BuildGraph(rootPath string) (*CodeGraphSummary, error) {
 				}
 				// Prefix fallback for parameterized API calls like /api/workspaces/{param}/...
 				if norm != "/" && norm != "/api" && strings.Count(norm, "/") >= 2 {
-					for rNorm, routes := range routeByNormalizedPath {
-						if rNorm != "/" && rNorm != "/api" && (strings.HasPrefix(norm, rNorm+"/") || strings.HasPrefix(rNorm, norm+"/")) {
-							for _, routeID := range routes {
-								addEdge(pf.RelPath, routeID, "REFERENCES", "INFERRED")
-							}
+					if sortedRouteNorms == nil {
+						sortedRouteNorms = slices.Sorted(maps.Keys(routeByNormalizedPath))
+					}
+					for _, rNorm := range routePrefixMatches(norm, routeByNormalizedPath, sortedRouteNorms) {
+						for _, routeID := range routeByNormalizedPath[rNorm] {
+							addEdge(pf.RelPath, routeID, "REFERENCES", "INFERRED")
 						}
 					}
 				}
@@ -463,7 +477,7 @@ func BuildGraph(rootPath string) (*CodeGraphSummary, error) {
 	summary.BuildStats = &buildStats
 	normalizeGraphSlices(summary)
 
-	return summary, nil
+	return summary, outCache, nil
 }
 
 func sortGraphEdges(edges []GraphEdge) {
@@ -589,7 +603,7 @@ func WriteArtifacts(rootPath string, g *CodeGraphSummary) (graphPath, reportPath
 	if config.IsProtectedPath(dir) {
 		return "", "", config.ErrProtectedPath
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := mkdirInRepo(cleanRoot, dir); err != nil {
 		return "", "", fmt.Errorf("create %s: %w", graphDirName, err)
 	}
 
@@ -637,7 +651,7 @@ func loadGraphIfExists(rootPath string) (*CodeGraphSummary, error) {
 		return nil, os.ErrNotExist
 	}
 	graphPath := filepath.Join(cleanRoot, graphDirName, graphJSONName)
-	raw, err := os.ReadFile(graphPath)
+	raw, err := readRegularFile(graphPath, maxGraphStateBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -734,7 +748,11 @@ func Query(g *CodeGraphSummary, query string, maxNodes int) GraphQueryResult {
 			}
 		}
 	} else {
-		hits := idx.SearchBM25(res.Query, maxNodes+1)
+		hits, skippedPrefix := idx.searchBM25(res.Query, maxNodes+1)
+		if skippedPrefix > 0 {
+			res.Truncated = true
+			res.TruncationNote = fmt.Sprintf("Präfix-Suche für %d Suchbegriffe übersprungen (Limit %d pro Anfrage); Treffer können fehlen.", skippedPrefix, bm25MaxPrefixScans)
+		}
 		directNodes = make([]GraphNode, 0, len(hits))
 		for _, h := range hits {
 			directNodes = append(directNodes, h.Node)
@@ -843,6 +861,9 @@ func Query(g *CodeGraphSummary, query string, maxNodes int) GraphQueryResult {
 	res.MatchedNodes = matched
 	res.RelatedEdges = related
 	res.ContextSnippet = formatQuerySnippet(res.Query, matched, related)
+	if res.Truncated {
+		res.ContextSnippet += "\n" + res.TruncationNote
+	}
 	return res
 }
 
@@ -1366,6 +1387,28 @@ func formatRouteID(method, routePath string) string {
 
 var reRouteParam = regexp.MustCompile(`(\{[^}]+\}|:[A-Za-z_][A-Za-z0-9_]*)`)
 
+// maxRouteFallbackMatches bounds the routes linked to one API URL by prefix: a generated spec
+// with tens of thousands of routes under one prefix would otherwise add an edge per route per call.
+const maxRouteFallbackMatches = 64
+
+// routePrefixMatches returns the route templates (keys of byNorm, excluding "/" and "/api") that are
+// a path prefix of norm or have norm as a path prefix. sortedNorms holds the sorted keys of byNorm.
+func routePrefixMatches[V any](norm string, byNorm map[string]V, sortedNorms []string) []string {
+	var out []string
+	for i := strings.LastIndexByte(norm, '/'); i > 0; i = strings.LastIndexByte(norm[:i], '/') {
+		if p := norm[:i]; p != "/api" {
+			if _, ok := byNorm[p]; ok {
+				out = append(out, p)
+			}
+		}
+	}
+	prefix := norm + "/"
+	for j := sort.SearchStrings(sortedNorms, prefix); j < len(sortedNorms) && strings.HasPrefix(sortedNorms[j], prefix) && len(out) < maxRouteFallbackMatches; j++ {
+		out = append(out, sortedNorms[j])
+	}
+	return out
+}
+
 func normalizeRouteTemplate(p string) string {
 	p = strings.TrimSpace(p)
 	if idx := strings.IndexByte(p, '?'); idx >= 0 {
@@ -1633,8 +1676,8 @@ func parseTSConfigRecursive(cleanRoot, cfgPath string, depth int, visited map[st
 	}
 	visited[absCfg] = true
 
-	raw, err := os.ReadFile(absCfg)
-	if err != nil || len(raw) == 0 || len(raw) > maxFileBytes {
+	raw, err := readRegularFile(absCfg, maxFileBytes)
+	if err != nil || len(raw) == 0 {
 		return "", false, nil
 	}
 	var parsed rawTSConfigJSON
@@ -2095,40 +2138,42 @@ func isProtectedCodegraphPath(p string) bool {
 	return false
 }
 
+// mkdirInRepo creates dir below root one component at a time and refuses any component that is a
+// symlink or not a directory: a hostile repo can commit .zenit-graph as a link to any directory.
+func mkdirInRepo(root, dir string) error {
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return config.ErrProtectedPath
+	}
+	cur := root
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		fi, err := os.Lstat(cur)
+		if errors.Is(err, fs.ErrNotExist) {
+			if err = os.Mkdir(cur, 0o755); err == nil {
+				continue
+			}
+			if !errors.Is(err, fs.ErrExist) {
+				return err
+			}
+			fi, err = os.Lstat(cur)
+		}
+		if err != nil {
+			return err
+		}
+		if !fi.IsDir() {
+			return fmt.Errorf("refusing to write through %s: not a directory", cur)
+		}
+	}
+	return nil
+}
+
 func writeFileAtomic(target string, data []byte, perm os.FileMode) error {
 	if isProtectedCodegraphPath(target) {
 		return config.ErrProtectedPath
 	}
-	return writeFileAtomicRaw(target, data, perm)
-}
-
-func writeFileAtomicRaw(target string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(target)
-	tmp, err := os.CreateTemp(dir, ".zenit-tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, target); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return config.WriteFileAtomic(target, data, perm)
 }

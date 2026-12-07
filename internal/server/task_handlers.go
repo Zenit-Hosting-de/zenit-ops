@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
@@ -277,6 +278,13 @@ func (s *Server) handleLaunchTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	taskLaunchMu.Lock()
+	defer taskLaunchMu.Unlock()
+	if runID, active := s.activeTaskPipelineRun(ws.ID, task.ID); active {
+		writeErr(w, http.StatusConflict, "task already has an active run: "+runID)
+		return
+	}
+
 	prompt := buildTaskTicketPrompt(task)
 	inProgress := tasks.StatusInProgress
 
@@ -286,7 +294,7 @@ func (s *Server) handleLaunchTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		startLayer := selectTaskPipelineLayer(ws, body.LayerID, task.TargetLayer)
-		run, err := s.deps.Pipeline.StartRun(ws, pipeline.StartRequest{
+		run, err := s.pipelineStarter(r)(ws, pipeline.StartRequest{
 			StartLayer:   startLayer,
 			Ticket:       prompt,
 			AutoRetry:    true,
@@ -298,9 +306,11 @@ func (s *Server) handleLaunchTask(w http.ResponseWriter, r *http.Request) {
 		}
 
 		runID := run.ID
+		empty := ""
 		updated, err := s.deps.Tasks.Update(ws.ID, task.ID, tasks.TaskPatch{
 			Status:        &inProgress,
 			PipelineRunID: &runID,
+			LastError:     &empty,
 		})
 		if err != nil {
 			task.Status = inProgress
@@ -396,6 +406,38 @@ func (s *Server) handleLaunchTask(w http.ResponseWriter, r *http.Request) {
 		resp["notice"] = "Workspace hat keine konfigurierten Pipeline-Layer — Task wurde automatisch im Single-Agent-Modus gestartet."
 	}
 	writeJSON(w, http.StatusAccepted, resp)
+}
+
+// taskLaunchMu serializes check-then-start of task runs so two concurrent launches cannot both pass the check.
+var taskLaunchMu sync.Mutex
+
+// activeTaskPipelineRun returns the task's linked pipeline run or agent job while it still runs: a second
+// launch would orphan it, and marking the task done would then abort only the newer run.
+func (s *Server) activeTaskPipelineRun(wsID, taskID string) (string, bool) {
+	if s.deps.Tasks == nil {
+		return "", false
+	}
+	t, ok := s.deps.Tasks.Get(wsID, taskID)
+	if !ok {
+		return "", false
+	}
+	if s.deps.Runner != nil && strings.TrimSpace(t.JobID) != "" {
+		if job, found := s.deps.Runner.GetJob(t.JobID); found && (job.Status == runner.JobQueued || job.Status == runner.JobRunning) {
+			return t.JobID, true
+		}
+	}
+	if s.deps.Pipeline == nil || strings.TrimSpace(t.PipelineRunID) == "" {
+		return "", false
+	}
+	run, err := s.deps.Pipeline.GetWorkspaceRun(wsID, t.PipelineRunID)
+	if err != nil || run == nil {
+		return "", false
+	}
+	switch run.Status {
+	case pipeline.RunRunning, pipeline.RunBlocked, pipeline.RunAwaitingApproval:
+		return t.PipelineRunID, true
+	}
+	return "", false
 }
 
 func buildTaskTicketPrompt(task tasks.Task) string {

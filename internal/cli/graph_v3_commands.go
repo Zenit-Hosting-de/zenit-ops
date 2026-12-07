@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"strconv"
@@ -17,55 +19,28 @@ const (
 
 func runGraphGuard(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 	initRules := false
 	strict := false
 	refresh := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--init":
-			initRules = true
-		case strings.HasPrefix(arg, "--init="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--init="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --init: %s\n", arg)
-				return 2
-			}
-			initRules = v
-		case arg == "--strict":
-			strict = true
-		case strings.HasPrefix(arg, "--strict="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--strict="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --strict: %s\n", arg)
-				return 2
-			}
-			strict = v
-		case arg == "--refresh":
-			refresh = true
-		case strings.HasPrefix(arg, "--refresh="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--refresh="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --refresh: %s\n", arg)
-				return 2
-			}
-			refresh = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-guard [pfad] [--init] [--strict]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für graph-guard: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("graph-guard", stderr)
+	fs.BoolVar(&initRules, "init", false, "")
+	fs.BoolVar(&strict, "strict", false, "")
+	fs.BoolVar(&refresh, "refresh", false, "")
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-guard [pfad] [--init] [--strict]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
 	}
 
 	absPath, err := resolveExistingDir(repoArg)
@@ -161,7 +136,6 @@ func printGraphGuardReport(stdout io.Writer, absPath string, report codegraph.Ar
 
 func runGraphExport(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 	format := "mermaid"
 	focus := ""
 	subsystem := ""
@@ -190,147 +164,56 @@ func runGraphExport(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--format" || arg == "-f":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --format benötigt einen Wert (mermaid, dot oder markdown).")
-				return 2
-			}
-			i++
-			f, ok := parseFormat(args[i])
-			if !ok {
-				fmt.Fprintf(stderr, "Fehler: ungültiges Format %q (erlaubt: mermaid, dot, markdown).\n", args[i])
-				return 2
-			}
-			format = f
-		case strings.HasPrefix(arg, "--format="):
-			raw := strings.TrimPrefix(arg, "--format=")
-			f, ok := parseFormat(raw)
-			if !ok {
-				fmt.Fprintf(stderr, "Fehler: ungültiges Format %q (erlaubt: mermaid, dot, markdown).\n", raw)
-				return 2
-			}
-			format = f
-		case arg == "--focus":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --focus benötigt einen Knoten- oder Dateinamen.")
-				return 2
-			}
-			i++
-			focus = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--focus="):
-			focus = strings.TrimSpace(strings.TrimPrefix(arg, "--focus="))
-		case arg == "--subsystem":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --subsystem benötigt einen Subsystem-Namen.")
-				return 2
-			}
-			i++
-			subsystem = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--subsystem="):
-			subsystem = strings.TrimSpace(strings.TrimPrefix(arg, "--subsystem="))
-		case arg == "--hops" || arg == "--max-hops":
-			if i+1 >= len(args) {
-				fmt.Fprintf(stderr, "Fehler: %s benötigt eine positive Ganzzahl.\n", arg)
-				return 2
-			}
-			i++
-			h, err := strconv.Atoi(args[i])
-			if err != nil || h <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültige Hop-Anzahl %q (erwartet >= 1).\n", args[i])
-				return 2
-			}
-			maxHops = h
-		case strings.HasPrefix(arg, "--hops="):
-			raw := strings.TrimPrefix(arg, "--hops=")
-			h, err := strconv.Atoi(raw)
-			if err != nil || h <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültige Hop-Anzahl %q (erwartet >= 1).\n", raw)
-				return 2
-			}
-			maxHops = h
-		case strings.HasPrefix(arg, "--max-hops="):
-			raw := strings.TrimPrefix(arg, "--max-hops=")
-			h, err := strconv.Atoi(raw)
-			if err != nil || h <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültige Hop-Anzahl %q (erwartet >= 1).\n", raw)
-				return 2
-			}
-			maxHops = h
-		case arg == "--max-nodes":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --max-nodes benötigt eine positive Ganzzahl.")
-				return 2
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültige Knotenzahl %q (erwartet >= 1).\n", args[i])
-				return 2
-			}
-			maxNodes = n
-		case strings.HasPrefix(arg, "--max-nodes="):
-			raw := strings.TrimPrefix(arg, "--max-nodes=")
-			n, err := strconv.Atoi(raw)
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültige Knotenzahl %q (erwartet >= 1).\n", raw)
-				return 2
-			}
-			maxNodes = n
-		case arg == "--cluster" || arg == "--cluster-by":
-			if i+1 >= len(args) {
-				fmt.Fprintf(stderr, "Fehler: %s benötigt einen Wert (subsystem, community oder none).\n", arg)
-				return 2
-			}
-			i++
-			c, ok := parseCluster(args[i])
-			if !ok {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Cluster-Modus %q (erlaubt: subsystem, community, none).\n", args[i])
-				return 2
-			}
-			clusterBy = c
-		case strings.HasPrefix(arg, "--cluster="):
-			raw := strings.TrimPrefix(arg, "--cluster=")
-			c, ok := parseCluster(raw)
-			if !ok {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Cluster-Modus %q (erlaubt: subsystem, community, none).\n", raw)
-				return 2
-			}
-			clusterBy = c
-		case strings.HasPrefix(arg, "--cluster-by="):
-			raw := strings.TrimPrefix(arg, "--cluster-by=")
-			c, ok := parseCluster(raw)
-			if !ok {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Cluster-Modus %q (erlaubt: subsystem, community, none).\n", raw)
-				return 2
-			}
-			clusterBy = c
-		case arg == "--relations":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --relations benötigt eine kommaseparierte Liste von Relationen.")
-				return 2
-			}
-			i++
-			relations = append(relations, splitCSVItems(args[i])...)
-		case strings.HasPrefix(arg, "--relations="):
-			relations = append(relations, splitCSVItems(strings.TrimPrefix(arg, "--relations="))...)
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-export [pfad] [--format mermaid|dot|markdown] [--focus <node>] [--subsystem <name>] [--hops 2] [--max-nodes 50] [--cluster subsystem|community|none]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für graph-export: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("graph-export", stderr)
+	fs.StringVar(&format, "format", format, "")
+	fs.StringVar(&format, "f", format, "")
+	fs.StringVar(&focus, "focus", "", "")
+	fs.StringVar(&subsystem, "subsystem", "", "")
+	fs.Var((*decimalInt)(&maxHops), "hops", "")
+	fs.Var((*decimalInt)(&maxHops), "max-hops", "")
+	fs.Var((*decimalInt)(&maxNodes), "max-nodes", "")
+	fs.StringVar(&clusterBy, "cluster", clusterBy, "")
+	fs.StringVar(&clusterBy, "cluster-by", clusterBy, "")
+	fs.Func("relations", "", func(v string) error { relations = append(relations, splitCSVItems(v)...); return nil })
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-export [pfad] [--format mermaid|dot|markdown] [--focus <node>] [--subsystem <name>] [--hops 2] [--max-nodes 50] [--cluster subsystem|community|none]")
 	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	focus = strings.TrimSpace(focus)
+	subsystem = strings.TrimSpace(subsystem)
+	f, ok := parseFormat(format)
+	if !ok {
+		fmt.Fprintf(stderr, "Fehler: ungültiges Format %q (erlaubt: mermaid, dot, markdown).\n", format)
+		return 2
+	}
+	format = f
+	if maxHops <= 0 {
+		fmt.Fprintf(stderr, "Fehler: ungültige Hop-Anzahl %q (erwartet >= 1).\n", strconv.Itoa(maxHops))
+		return 2
+	}
+	if maxNodes <= 0 {
+		fmt.Fprintf(stderr, "Fehler: ungültige Knotenzahl %q (erwartet >= 1).\n", strconv.Itoa(maxNodes))
+		return 2
+	}
+	c, ok := parseCluster(clusterBy)
+	if !ok {
+		fmt.Fprintf(stderr, "Fehler: ungültiger Cluster-Modus %q (erlaubt: subsystem, community, none).\n", clusterBy)
+		return 2
+	}
+	clusterBy = c
 
 	absPath, err := resolveExistingDir(repoArg)
 	if err != nil {
@@ -365,46 +248,29 @@ func runGraphExport(args []string, stdout, stderr io.Writer) int {
 
 func runGraphHistory(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 	limit := cliGraphV3DefaultHistoryLimit
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--limit" || arg == "-n":
-			if i+1 >= len(args) {
-				fmt.Fprintf(stderr, "Fehler: %s benötigt eine positive Ganzzahl.\n", arg)
-				return 2
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiges Limit %q (erwartet >= 1).\n", args[i])
-				return 2
-			}
-			limit = n
-		case strings.HasPrefix(arg, "--limit="):
-			raw := strings.TrimPrefix(arg, "--limit=")
-			n, err := strconv.Atoi(raw)
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiges Limit %q (erwartet >= 1).\n", raw)
-				return 2
-			}
-			limit = n
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-history [pfad] [--limit 20]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für graph-history: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("graph-history", stderr)
+	fs.Var((*decimalInt)(&limit), "limit", "")
+	fs.Var((*decimalInt)(&limit), "n", "")
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-history [pfad] [--limit 20]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	if limit <= 0 {
+		fmt.Fprintf(stderr, "Fehler: ungültiges Limit %q (erwartet >= 1).\n", strconv.Itoa(limit))
+		return 2
 	}
 
 	absPath, err := resolveExistingDir(repoArg)

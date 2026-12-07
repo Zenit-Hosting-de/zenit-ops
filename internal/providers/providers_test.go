@@ -157,6 +157,11 @@ func TestAntigravityBuildCommand(t *testing.T) {
 			wantArgs: []string{"agy", "-p", "sandbox run", "--output-format", "stream-json", "--sandbox"},
 		},
 		{
+			name:     "read-only uses --sandbox and drops skip-permissions from ExtraArgs",
+			req:      RunRequest{Prompt: "review pr", ReadOnly: true, ExtraArgs: []string{"--dangerously-skip-permissions", "-dangerously-skip-permissions=true", "--no-color"}},
+			wantArgs: []string{"agy", "-p", "review pr", "--output-format", "stream-json", "--sandbox", "--no-color"},
+		},
+		{
 			name:     "explicit --dangerously-skip-permissions in ExtraArgs is not duplicated",
 			req:      RunRequest{Prompt: "already turbo", ExtraArgs: []string{"--dangerously-skip-permissions"}},
 			wantArgs: []string{"agy", "-p", "already turbo", "--output-format", "stream-json", "--dangerously-skip-permissions"},
@@ -1014,4 +1019,42 @@ func TestGeminiCLINestedStatsModelsTokensParsing(t *testing.T) {
 	}
 }
 
+func TestRunNonInteractive_RejectsFlagLikeModelAndHidesDaemonToken(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fixture requires POSIX shell")
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	scriptPath := filepath.Join(dir, "env.sh")
+	script := "#!/bin/sh\ntouch " + marker + "\necho \"token=${ZENIT_OPS_TOKEN:-unset} lower=${zenit_ops_token:-unset}\"\n"
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZENIT_OPS_TOKEN", "daemon-secret")
+	// Windows resolves env names case-insensitively, so the daemon would use this spelling too.
+	t.Setenv("zenit_ops_token", "daemon-secret")
 
+	// Gemini parses `--model --yolo` as an empty model plus --yolo, lifting a read-only run.
+	gem := &GeminiCLIAdapter{binary: scriptPath}
+	for _, req := range []RunRequest{
+		{Prompt: "x", Model: "--yolo", ReadOnly: true},
+		{Prompt: "x", Effort: "-y", ReadOnly: true},
+		{Prompt: "x", SessionID: "--approval-mode=yolo", ReadOnly: true},
+	} {
+		if err := gem.Run(context.Background(), req, nil); err == nil {
+			t.Fatalf("Run(%+v) = nil, want rejection of flag-like value", req)
+		}
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("CLI must not be started with a flag-like model/effort/session value")
+	}
+
+	var out strings.Builder
+	custom := NewCustomAdapter(config.CustomProviderConfig{Command: scriptPath})
+	if err := custom.Run(context.Background(), RunRequest{Prompt: "go"}, func(l ParsedLine) { out.WriteString(l.Message) }); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !strings.Contains(out.String(), "token=unset lower=unset") {
+		t.Fatalf("ZENIT_OPS_TOKEN leaked to the agent CLI: %q", out.String())
+	}
+}

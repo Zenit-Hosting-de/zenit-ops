@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/url"
@@ -15,46 +17,33 @@ import (
 
 func runAPIRoutes(args []string, stdout, stderr io.Writer, dataDir string) int {
 	repoArg := "."
-	pathSet := false
 	methodFilter := ""
 	pathFilter := ""
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--method" || arg == "-m":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --method benötigt eine HTTP-Methode (z. B. GET, POST, PUT, PATCH, DELETE).")
-				return 2
-			}
-			i++
-			methodFilter = strings.ToUpper(strings.TrimSpace(args[i]))
-		case strings.HasPrefix(arg, "--method="):
-			methodFilter = strings.ToUpper(strings.TrimSpace(strings.TrimPrefix(arg, "--method=")))
-		case arg == "--filter" || arg == "-f":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --filter benötigt einen Suchtext.")
-				return 2
-			}
-			i++
-			pathFilter = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--filter="):
-			pathFilter = strings.TrimSpace(strings.TrimPrefix(arg, "--filter="))
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops api-routes [pfad] [--method GET|POST|...] [--filter <text>]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für api-routes: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("api-routes", stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops api-routes [pfad] [--method GET|POST|...] [--filter <text>]")
 	}
+	fs.StringVar(&methodFilter, "method", "", "")
+	fs.StringVar(&methodFilter, "m", "", "")
+	fs.StringVar(&pathFilter, "filter", "", "")
+	fs.StringVar(&pathFilter, "f", "", "")
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	methodFilter = strings.ToUpper(strings.TrimSpace(methodFilter))
+	pathFilter = strings.TrimSpace(pathFilter)
 
 	absPath, err := resolveExistingDir(repoArg)
 	if err != nil {
@@ -177,65 +166,38 @@ func runAuditWithRunner(
 	targetURL := ""
 	minScore := 0
 	minScoreSet := false
+	minScoreRaw := ""
 	strict := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--min-score":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --min-score benötigt eine Zahl zwischen 0 und 100.")
-				return 2
-			}
-			i++
-			n, err := strconv.Atoi(strings.TrimSpace(args[i]))
-			if err != nil || n < 0 || n > 100 {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --min-score %q (erwartet 0–100).\n", args[i])
-				return 2
-			}
-			minScore = n
-			minScoreSet = true
-		case strings.HasPrefix(arg, "--min-score="):
-			raw := strings.TrimSpace(strings.TrimPrefix(arg, "--min-score="))
-			n, err := strconv.Atoi(raw)
-			if err != nil || n < 0 || n > 100 {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --min-score %q (erwartet 0–100).\n", raw)
-				return 2
-			}
-			minScore = n
-			minScoreSet = true
-		case arg == "--strict":
-			strict = true
-		case strings.HasPrefix(arg, "--strict="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--strict="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --strict: %s\n", arg)
-				return 2
-			}
-			strict = v
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops audit <url> [--min-score <0-100>] [--strict] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für audit: %s\n", arg)
+	fs := newFlagSet("audit", stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops audit <url> [--min-score <0-100>] [--strict] [--json]")
+	}
+	fs.Func("min-score", "", func(v string) error { minScoreRaw, minScoreSet = v, true; return nil })
+	fs.BoolVar(&strict, "strict", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für audit: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		targetURL = strings.TrimSpace(pos[0])
+	}
+	if minScoreSet {
+		n, err := strconv.Atoi(strings.TrimSpace(minScoreRaw))
+		if err != nil || n < 0 || n > 100 {
+			fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --min-score %q (erwartet 0–100).\n", minScoreRaw)
 			return 2
-		default:
-			if targetURL != "" {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für audit: %s\n", arg)
-				return 2
-			}
-			targetURL = strings.TrimSpace(arg)
 		}
+		minScore = n
 	}
 
 	if targetURL == "" {

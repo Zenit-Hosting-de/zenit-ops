@@ -1299,4 +1299,3 @@ func TestSavedPassphraseVaultAutoUnlockAndZeroPlaintext(t *testing.T) {
 		t.Fatalf("expected DeleteKey to remove saved passphrase")
 	}
 }
-

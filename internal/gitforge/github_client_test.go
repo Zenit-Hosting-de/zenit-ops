@@ -63,12 +63,24 @@ func TestGitHubClient_AuthResolution(t *testing.T) {
 		t.Setenv("GH_TOKEN", "gho_env_token_123")
 		t.Setenv("GITHUB_TOKEN", "")
 		c := NewGitHubClient(InstanceConfig{
-			ID:         "gh-env",
-			BaseURL:    "https://github.com",
-			APIBaseURL: "http://127.0.0.1:1",
+			ID:      "gh-env",
+			BaseURL: "https://github.com",
 		})
 		if c.authSource != "env" || c.token != "gho_env_token_123" {
 			t.Fatalf("got authSource=%q token=%q, want env/gho_env_token_123", c.authSource, c.token)
+		}
+	})
+
+	t.Run("env token NOT used for github.com with foreign apiBaseUrl", func(t *testing.T) {
+		t.Setenv("GH_TOKEN", "gho_env_token_123")
+		t.Setenv("GITHUB_TOKEN", "")
+		c := NewGitHubClient(InstanceConfig{
+			ID:         "gh-foreign-api",
+			BaseURL:    "https://github.com",
+			APIBaseURL: "http://127.0.0.1:1",
+		})
+		if c.token != "" || c.authSource != "anonymous" {
+			t.Fatalf("foreign API host must not get GH_TOKEN; got authSource=%q token=%q", c.authSource, c.token)
 		}
 	})
 

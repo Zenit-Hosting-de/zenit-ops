@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -251,6 +253,9 @@ func (s *Server) validateCloneDestination(targetDir, folderName, cloneURL string
 		return http.StatusForbidden, "access denied: protected destination path"
 	}
 
+	if fn == "" {
+		fn = derivedCloneFolderName(cloneURL)
+	}
 	if fn != "" {
 		joined := filepath.Join(absTD, fn)
 		if s.isRestrictedPathWithAncestors(joined) {
@@ -264,14 +269,24 @@ func (s *Server) validateCloneDestination(targetDir, folderName, cloneURL string
 			filepath.Clean(filepath.Dir(joined)) != filepath.Clean(absTD) {
 			return http.StatusBadRequest, "invalid folderName: path traversal is not allowed"
 		}
-	} else if parsed, parseErr := gitforge.ParseRemoteURL(strings.TrimSpace(cloneURL)); parseErr == nil && strings.TrimSpace(parsed.Repo) != "" {
-		joined := filepath.Join(absTD, strings.TrimSpace(parsed.Repo))
-		if s.isRestrictedPathWithAncestors(joined) {
-			return http.StatusForbidden, "access denied: protected destination path"
-		}
 	}
 
 	return 0, ""
+}
+
+// derivedCloneFolderName mirrors gitforge.deriveFolderNameFromURL, the folder the clone uses when none is given.
+func derivedCloneFolderName(cloneURL string) string {
+	raw := strings.TrimSpace(cloneURL)
+	if parsed, err := gitforge.ParseRemoteURL(raw); err == nil && strings.TrimSpace(parsed.Repo) != "" {
+		return strings.TrimSpace(parsed.Repo)
+	}
+	if u, err := url.Parse(raw); err == nil {
+		base := strings.TrimSuffix(path.Base(strings.TrimRight(u.Path, "/")), ".git")
+		if base != "" && base != "." && base != "/" {
+			return base
+		}
+	}
+	return ""
 }
 
 func (s *Server) handleListForgeRepos(w http.ResponseWriter, r *http.Request) {
@@ -1465,7 +1480,8 @@ func buildPRAIReviewPrompt(target *workspaceForgeTarget, pr gitforge.PullRequest
 		sb.WriteString(cbuf.String())
 	}
 
-	sb.WriteString("\n## Diff-Auszug\n```diff\n")
+	fence := reviewer.CodeFence(diffExcerpt)
+	sb.WriteString("\n## Diff-Auszug\n" + fence + "diff\n")
 	if strings.TrimSpace(diffExcerpt) == "" {
 		sb.WriteString("(Kein Diff-Text verfuegbar)\n")
 	} else {
@@ -1474,7 +1490,7 @@ func buildPRAIReviewPrompt(target *workspaceForgeTarget, pr gitforge.PullRequest
 			sb.WriteString("\n")
 		}
 	}
-	sb.WriteString("```\n")
+	sb.WriteString(fence + "\n")
 
 	sb.WriteString(`
 ## Review-Kriterien & Aufgabe
@@ -1769,7 +1785,7 @@ func (s *Server) handleWorkspaceForgePRAIFix(w http.ResponseWriter, r *http.Requ
 		if startLayer == "" {
 			startLayer = target.ws.Layers[0].ID
 		}
-		run, runErr := s.deps.Pipeline.StartRun(target.ws, pipeline.StartRequest{
+		run, runErr := s.pipelineStarter(r)(target.ws, pipeline.StartRequest{
 			StartLayer: startLayer,
 			Ticket:     prompt,
 			AutoRetry:  true,

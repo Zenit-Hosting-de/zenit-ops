@@ -11,6 +11,8 @@ import (
 const (
 	defaultBM25K1 = 1.2
 	defaultBM25B  = 0.75
+
+	bm25MaxPrefixScans = 8
 )
 
 // ScoredNode pairs a GraphNode with its hybrid BM25 + PageRank relevance score.
@@ -142,7 +144,7 @@ func BuildIndex(g *CodeGraphSummary) *GraphIndex {
 				entry.File = n.File
 			}
 			idx.symbolIndex[key] = append(idx.symbolIndex[key], entry)
-			idx.symbolOwners[key] = appendUnique(idx.symbolOwners[key], n.ID)
+			idx.addSymbolOwner(key, n.ID)
 			seenSym[key] = true
 		}
 		for _, sym := range n.Symbols {
@@ -151,7 +153,7 @@ func BuildIndex(g *CodeGraphSummary) *GraphIndex {
 				continue
 			}
 			key := strings.ToLower(name)
-			idx.symbolOwners[key] = appendUnique(idx.symbolOwners[key], n.ID)
+			idx.addSymbolOwner(key, n.ID)
 			if !seenSym[key] {
 				idx.symbolIndex[key] = append(idx.symbolIndex[key], SymbolDef{
 					Name: name,
@@ -237,6 +239,13 @@ func BuildIndex(g *CodeGraphSummary) *GraphIndex {
 	return idx
 }
 
+// addSymbolOwner dedupes against the last owner only (nodes are indexed in sequence); a full scan is quadratic for widely shared symbols.
+func (idx *GraphIndex) addSymbolOwner(key, id string) {
+	if owners := idx.symbolOwners[key]; len(owners) == 0 || owners[len(owners)-1] != id {
+		idx.symbolOwners[key] = append(owners, id)
+	}
+}
+
 // Node returns the GraphNode with the given ID in O(1) time.
 func (idx *GraphIndex) Node(id string) (GraphNode, bool) {
 	if idx == nil {
@@ -316,8 +325,14 @@ func (idx *GraphIndex) Neighbors(id string) []GraphNode {
 // SearchBM25 ranks nodes using BM25 over split code tokens combined with exact/prefix
 // identifier boosts and a PageRank authority multiplier (1 + pageRank*15).
 func (idx *GraphIndex) SearchBM25(query string, limit int) []ScoredNode {
+	hits, _ := idx.searchBM25(query, limit)
+	return hits
+}
+
+// searchBM25 also returns how many query tokens skipped the prefix fallback because of bm25MaxPrefixScans.
+func (idx *GraphIndex) searchBM25(query string, limit int) (results []ScoredNode, skippedPrefix int) {
 	if idx == nil || len(idx.nodes) == 0 {
-		return []ScoredNode{}
+		return []ScoredNode{}, 0
 	}
 	if limit <= 0 {
 		limit = 20
@@ -338,7 +353,7 @@ func (idx *GraphIndex) SearchBM25(query string, limit int) []ScoredNode {
 			score := n.PageRank*100.0 + float64(n.Degree)*0.01
 			out[i] = ScoredNode{Node: n, Score: roundFloat(score, 6)}
 		}
-		return out
+		return out, 0
 	}
 
 	qLower := strings.ToLower(qTrim)
@@ -353,6 +368,7 @@ func (idx *GraphIndex) SearchBM25(query string, limit int) []ScoredNode {
 	}
 
 	bm25Scores := make(map[string]float64)
+	prefixScans := 0
 	for _, tok := range uniqueQTokens {
 		if posting, ok := idx.postings[tok]; ok {
 			idf := idx.idf[tok]
@@ -361,8 +377,11 @@ func (idx *GraphIndex) SearchBM25(query string, limit int) []ScoredNode {
 			}
 			continue
 		}
-		// Prefix fallback when exact token is absent (e.g. partial identifier query)
-		if len(tok) >= 3 {
+		// Prefix fallback when exact token is absent; each scans all postings, so it is capped per query.
+		if len(tok) >= 3 && prefixScans >= bm25MaxPrefixScans {
+			skippedPrefix++
+		} else if len(tok) >= 3 {
+			prefixScans++
 			for indexedTok, posting := range idx.postings {
 				if strings.HasPrefix(indexedTok, tok) {
 					idf := idx.idf[indexedTok]
@@ -400,7 +419,7 @@ func (idx *GraphIndex) SearchBM25(query string, limit int) []ScoredNode {
 		}
 	}
 
-	results := make([]ScoredNode, 0, len(candidateIDs))
+	results = make([]ScoredNode, 0, len(candidateIDs))
 	for id := range candidateIDs {
 		n, ok := idx.nodes[id]
 		if !ok {
@@ -433,7 +452,7 @@ func (idx *GraphIndex) SearchBM25(query string, limit int) []ScoredNode {
 	if len(results) > limit {
 		results = results[:limit]
 	}
-	return results
+	return results, skippedPrefix
 }
 
 func (idx *GraphIndex) bm25TermScore(nodeID string, tfCount int, idf float64) float64 {

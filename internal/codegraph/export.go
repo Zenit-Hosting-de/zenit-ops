@@ -19,8 +19,8 @@ const (
 // Mermaid flowchart, Graphviz DOT digraph, or compact AI-ready Markdown Architecture Digest.
 func ExportGraph(g *CodeGraphSummary, opts ExportOptions) ExportResult {
 	format := normalizeExportFormat(opts.Format)
-	maxNodes := clampExportMaxNodes(opts.MaxNodes)
-	maxHops := clampSubgraphHops(opts.MaxHops)
+	maxNodes := clampOrDefault(opts.MaxNodes, exportDefaultMaxNodes, exportMinMaxNodes, exportMaxMaxNodes)
+	maxHops := clampOrDefault(opts.MaxHops, subgraphDefaultMaxHops, subgraphMinMaxHops, subgraphMaxMaxHops)
 	clusterBy := normalizeExportClusterBy(opts.ClusterBy)
 	relFilter := buildRelationFilter(opts.Relations)
 
@@ -87,19 +87,6 @@ func normalizeExportClusterBy(raw string) string {
 	default:
 		return "subsystem"
 	}
-}
-
-func clampExportMaxNodes(v int) int {
-	if v <= 0 {
-		return exportDefaultMaxNodes
-	}
-	if v < exportMinMaxNodes {
-		return exportMinMaxNodes
-	}
-	if v > exportMaxMaxNodes {
-		return exportMaxMaxNodes
-	}
-	return v
 }
 
 func selectExportSlice(g *CodeGraphSummary, opts ExportOptions, maxNodes, maxHops int, relFilter map[string]bool) ([]GraphNode, []GraphEdge, bool) {

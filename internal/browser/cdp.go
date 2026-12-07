@@ -25,6 +25,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/netguard"
 	"github.com/gorilla/websocket"
 )
 
@@ -36,6 +37,7 @@ const (
 	maxTrackedRequests        = 500
 	maxRetainedScreenshots    = 100
 	maxErrorResponseBodyBytes = 4096
+	maxConsoleTextBytes       = 8192
 	errBodyFetchTimeout       = 1500 * time.Millisecond
 	cdpStartupTimeout         = 35 * time.Second
 	cdpDefaultCallTimeout     = 30 * time.Second
@@ -199,36 +201,10 @@ type trackedRequest struct {
 	ResourceType string
 }
 
-var (
-	browserSelfListenMu    sync.RWMutex
-	browserSelfListenAddrs []string
-
-	browserMetadataPrefixes = []netip.Prefix{
-		netip.MustParsePrefix("169.254.0.0/16"),
-		netip.MustParsePrefix("fe80::/10"),
-		netip.MustParsePrefix("fd00:ec2::254/128"),
-		netip.MustParsePrefix("100.100.100.200/32"),
-	}
-)
-
 // RegisterSelfListenAddr registers Zenit Ops's own HTTP listen address (e.g. "127.0.0.1:4310" or ":3333")
 // so headless browser navigation and audits cannot target Zenit Ops's own admin HTTP API.
 // Passing an empty string clears previously registered addresses.
-func RegisterSelfListenAddr(addr string) {
-	browserSelfListenMu.Lock()
-	defer browserSelfListenMu.Unlock()
-	trimmed := strings.TrimSpace(addr)
-	if trimmed == "" {
-		browserSelfListenAddrs = nil
-		return
-	}
-	for _, existing := range browserSelfListenAddrs {
-		if existing == trimmed {
-			return
-		}
-	}
-	browserSelfListenAddrs = append(browserSelfListenAddrs, trimmed)
-}
+func RegisterSelfListenAddr(addr string) { netguard.RegisterSelfListenAddr(addr) }
 
 // Manager controls a lazily-started, reusable headless Chromium CDP session.
 type Manager struct {
@@ -364,6 +340,19 @@ func (m *Manager) ensureSession(ctx context.Context) (*cdpSession, error) {
 			_ = sess.close()
 			return nil, fmt.Errorf("cdp %s failed: %w", method, err)
 		}
+	}
+	// Every request (redirect hops, JS navigations, subresources) is re-checked by the SSRF guard
+	// inside the browser; see handleCDPEvent "Fetch.requestPaused".
+	if _, err := sess.guard.call(initCtx, "Fetch.enable", map[string]any{
+		"patterns": []map[string]any{{"urlPattern": "*"}},
+	}); err != nil {
+		_ = sess.close()
+		return nil, fmt.Errorf("cdp Fetch.enable failed: %w", err)
+	}
+	// Headless Chrome otherwise saves page-triggered downloads to ~/Downloads, outside the temp profile.
+	if _, err := sess.guard.call(initCtx, "Browser.setDownloadBehavior", map[string]any{"behavior": "deny"}); err != nil {
+		_ = sess.close()
+		return nil, fmt.Errorf("cdp Browser.setDownloadBehavior failed: %w", err)
 	}
 
 	// Ensure emulated viewport matches Manager state from the start.
@@ -501,7 +490,7 @@ func (m *Manager) navigateInternal(ctx context.Context, targetURL string, clearL
 
 	currentURL := rawURL
 	title := ""
-	if metaVal, evalErr := m.Eval(ctx, `({url: location.href, title: document.title || ""})`); evalErr == nil {
+	if metaVal, evalErr := m.Eval(ctx, `({url: location.href, title: (document.title || "").slice(0, 1024)})`); evalErr == nil {
 		if mp, ok := metaVal.(map[string]any); ok {
 			if u, ok := mp["url"].(string); ok && u != "" {
 				currentURL = u
@@ -1533,6 +1522,8 @@ func (m *Manager) ClearLogs() {
 }
 
 func (m *Manager) appendConsole(entry ConsoleEntry) {
+	// A page can log strings of hundreds of MiB; 200 of them would exhaust the process.
+	entry.Text = truncateUTF8Bytes(entry.Text, maxConsoleTextBytes)
 	m.stateMu.Lock()
 	defer m.stateMu.Unlock()
 
@@ -1681,6 +1672,19 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 
 func (m *Manager) handleCDPEvent(sess *cdpSession, method string, params json.RawMessage) {
 	switch method {
+	case "Fetch.requestPaused":
+		var ev struct {
+			RequestID string `json:"requestId"`
+			Request   struct {
+				URL string `json:"url"`
+			} `json:"request"`
+		}
+		if err := json.Unmarshal(params, &ev); err != nil || ev.RequestID == "" || sess == nil {
+			return
+		}
+		// Answer off the read loop: sess.call needs readLoop to deliver its response.
+		go m.answerPausedRequest(sess, ev.RequestID, ev.Request.URL)
+
 	case "Runtime.consoleAPICalled":
 		var ev struct {
 			Type string `json:"type"`
@@ -1917,6 +1921,7 @@ type cdpSession struct {
 	userDataDir string
 	ws          *websocket.Conn
 	onEvent     func(sess *cdpSession, method string, params json.RawMessage)
+	guard       *cdpSession // browser-target session that answers Fetch.requestPaused
 
 	writeMu   sync.Mutex
 	nextID    atomic.Int64
@@ -1929,6 +1934,15 @@ type cdpSession struct {
 	done      chan struct{}
 	closeOnce sync.Once
 	closed    atomic.Bool
+}
+
+// browserNeedsNoSandbox reports whether Chrome must run without its sandbox: Chrome refuses to start
+// sandboxed as root, and containers without user namespaces can opt out via ZENIT_BROWSER_NO_SANDBOX=1.
+func browserNeedsNoSandbox() bool {
+	if v := strings.TrimSpace(os.Getenv("ZENIT_BROWSER_NO_SANDBOX")); v == "1" || strings.EqualFold(v, "true") {
+		return true
+	}
+	return os.Geteuid() == 0
 }
 
 func startCDPSession(
@@ -1944,7 +1958,6 @@ func startCDPSession(
 
 	args := []string{
 		"--headless=new",
-		"--no-sandbox",
 		"--disable-gpu",
 		"--disable-dev-shm-usage",
 		"--disable-extensions",
@@ -1956,8 +1969,11 @@ func startCDPSession(
 		"--remote-debugging-port=0",
 		"--user-data-dir=" + userDataDir,
 		fmt.Sprintf("--window-size=%d,%d", width, height),
-		"about:blank",
 	}
+	if browserNeedsNoSandbox() {
+		args = append(args, "--no-sandbox")
+	}
+	args = append(args, "about:blank")
 
 	cmd := exec.Command(bin, args...)
 	cmd.Stdout = io.Discard
@@ -2015,6 +2031,10 @@ func startCDPSession(
 	case browserWS = <-wsURLCh:
 	case tail := <-stderrTailCh:
 		cleanupLaunch()
+		// Docker without user namespaces, AppArmor-restricted unprivileged userns (Ubuntu 24.04), some CI.
+		if lower := strings.ToLower(tail); !browserNeedsNoSandbox() && (strings.Contains(lower, "sandbox") || strings.Contains(lower, "namespace")) {
+			return nil, fmt.Errorf("browser sandbox could not start in this environment; set ZENIT_BROWSER_NO_SANDBOX=1 to run Chrome without it (only in an isolated container/VM): %s", strings.TrimSpace(tail))
+		}
 		return nil, fmt.Errorf("browser exited before DevTools became ready: %s", strings.TrimSpace(tail))
 	case <-startCtx.Done():
 		cleanupLaunch()
@@ -2042,17 +2062,40 @@ func startCDPSession(
 		return nil, fmt.Errorf("connect CDP WebSocket %q: %w", pageWS, err)
 	}
 
-	sess := &cdpSession{
-		cmd:         cmd,
-		userDataDir: userDataDir,
-		ws:          wsConn,
+	// Browser-target connection: Fetch interception there also covers popups, OOPIFs and workers,
+	// which a page-target Fetch.enable does not see.
+	guardConn, _, err := dialer.DialContext(startCtx, browserWS, nil)
+	if err != nil {
+		_ = wsConn.Close()
+		cleanupLaunch()
+		return nil, fmt.Errorf("connect CDP browser WebSocket %q: %w", browserWS, err)
+	}
+	guard := &cdpSession{
+		ws:          guardConn,
 		onEvent:     onEvent,
 		pending:     make(map[int64]chan cdpMessage),
 		loadWaiters: make(map[chan struct{}]struct{}),
 		done:        make(chan struct{}),
 	}
 
+	sess := &cdpSession{
+		cmd:         cmd,
+		userDataDir: userDataDir,
+		ws:          wsConn,
+		onEvent:     onEvent,
+		guard:       guard,
+		pending:     make(map[int64]chan cdpMessage),
+		loadWaiters: make(map[chan struct{}]struct{}),
+		done:        make(chan struct{}),
+	}
+
+	go guard.readLoop()
 	go sess.readLoop()
+	go func() {
+		// Without the guard connection Chrome drops interception, so the browser must not outlive it.
+		<-guard.done
+		_ = sess.close()
+	}()
 	return sess, nil
 }
 
@@ -2252,6 +2295,9 @@ func (s *cdpSession) close() error {
 	var closeErr error
 	s.closeOnce.Do(func() {
 		s.closed.Store(true)
+		if s.guard != nil {
+			_ = s.guard.close()
+		}
 		if s.ws != nil {
 			s.writeMu.Lock()
 			_ = s.ws.WriteControl(
@@ -2288,6 +2334,53 @@ func (m *Manager) ValidateTargetURL(ctx context.Context, targetURL string) error
 	return err
 }
 
+// answerPausedRequest always resolves a Fetch.requestPaused event; an unanswered one hangs the page.
+func (m *Manager) answerPausedRequest(sess *cdpSession, requestID, rawURL string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if m.interceptAllowed(ctx, rawURL) {
+		_, _ = sess.call(ctx, "Fetch.continueRequest", map[string]any{"requestId": requestID})
+		return
+	}
+	_, _ = sess.call(ctx, "Fetch.failRequest", map[string]any{"requestId": requestID, "errorReason": "BlockedByClient"})
+}
+
+// interceptAllowed applies the navigation SSRF guard to a request the browser is about to send.
+func (m *Manager) interceptAllowed(ctx context.Context, rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "data", "blob", "about":
+		return true
+	case "ws":
+		u.Scheme = "http"
+	case "wss":
+		u.Scheme = "https"
+	}
+	_, err = m.validateNavigationURL(ctx, u.String())
+	return err == nil
+}
+
+// browserIsNonCanonicalNumericHost reports hosts a browser would parse as IPv4 (e.g. "2130706433",
+// "0x7f.1", "0177.0.0.1") that are not canonical dotted IPv4, so the guard cannot classify them.
+func browserIsNonCanonicalNumericHost(host string) bool {
+	if _, err := netip.ParseAddr(host); err == nil {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	last := labels[len(labels)-1]
+	if last == "" {
+		return false
+	}
+	if strings.HasPrefix(last, "0x") {
+		last = last[2:]
+		return strings.Trim(last, "0123456789abcdef") == ""
+	}
+	return strings.Trim(last, "0123456789") == ""
+}
+
 func (m *Manager) validateNavigationURL(ctx context.Context, rawURL string) (*url.URL, error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil || parsed == nil {
@@ -2297,36 +2390,41 @@ func (m *Manager) validateNavigationURL(ctx context.Context, rawURL string) (*ur
 	if (scheme != "http" && scheme != "https") || parsed.Host == "" {
 		return nil, fmt.Errorf("invalid target URL %q: only http:// and https:// URLs with a host are allowed", rawURL)
 	}
-	host := browserNormalizeHost(parsed.Hostname())
+	host := netguard.NormalizeHost(parsed.Hostname())
 	if host == "" {
 		return nil, fmt.Errorf("invalid target URL %q: host is required", rawURL)
 	}
-	if browserIsBlockedMetadataHost(host) {
+	if browserIsNonCanonicalNumericHost(host) {
+		return nil, fmt.Errorf("target URL %q blocked: numeric host must be canonical dotted IPv4", rawURL)
+	}
+	if netguard.IsBlockedMetadataHost(host) {
 		return nil, fmt.Errorf("target URL %q blocked by cloud metadata/link-local SSRF policy", rawURL)
 	}
-	port := browserEffectivePort(parsed)
+	port := netguard.EffectivePort(parsed)
 	if m.isSelfTarget(host, port) {
 		return nil, fmt.Errorf("target URL %q blocked by self-SSRF policy (Zenit Ops internal API cannot be targeted)", rawURL)
 	}
 
-	// Best-effort DNS resolution check when host is not an IP literal to block DNS-rebinding to IMDS/link-local.
-	if _, parseErr := netip.ParseAddr(host); parseErr != nil && host != "localhost" {
+	// DNS check for non-IP hosts blocks rebinding to IMDS/link-local/self; an unresolvable host is
+	// blocked because the browser may still resolve it differently (e.g. IDN forms of loopback).
+	if _, parseErr := netip.ParseAddr(host); parseErr != nil && !netguard.IsLocalhostName(host) {
 		if ctx == nil {
 			ctx = context.Background()
 		}
 		lookupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		ips, lookupErr := net.DefaultResolver.LookupIPAddr(lookupCtx, host)
 		cancel()
-		if lookupErr == nil {
-			for _, ipAddr := range ips {
-				if addr, ok := netip.AddrFromSlice(ipAddr.IP); ok {
-					unmapped := addr.Unmap()
-					if browserIsBlockedMetadataAddr(unmapped) {
-						return nil, fmt.Errorf("resolved IP %s for %q blocked by cloud metadata/link-local SSRF policy", unmapped.String(), host)
-					}
-					if (unmapped.IsLoopback() || unmapped.IsUnspecified()) && m.isSelfPort(port) {
-						return nil, fmt.Errorf("resolved loopback target %s:%s blocked by self-SSRF policy", unmapped.String(), port)
-					}
+		if lookupErr != nil {
+			return nil, fmt.Errorf("target URL %q blocked: DNS lookup for %q failed: %v", rawURL, host, lookupErr)
+		}
+		for _, ipAddr := range ips {
+			if addr, ok := netip.AddrFromSlice(ipAddr.IP); ok {
+				unmapped := addr.Unmap()
+				if netguard.IsBlockedMetadataAddr(unmapped) {
+					return nil, fmt.Errorf("resolved IP %s for %q blocked by cloud metadata/link-local SSRF policy", unmapped.String(), host)
+				}
+				if (unmapped.IsLoopback() || unmapped.IsUnspecified()) && m.isSelfPort(port) {
+					return nil, fmt.Errorf("resolved loopback target %s:%s blocked by self-SSRF policy", unmapped.String(), port)
 				}
 			}
 		}
@@ -2335,164 +2433,19 @@ func (m *Manager) validateNavigationURL(ctx context.Context, rawURL string) (*ur
 	return parsed, nil
 }
 
-func browserNormalizeHost(host string) string {
-	h := strings.ToLower(strings.TrimSpace(host))
-	h = strings.TrimPrefix(h, "[")
-	h = strings.TrimSuffix(h, "]")
-	h = strings.TrimRight(h, ".")
-	return h
-}
-
-func browserEffectivePort(u *url.URL) string {
-	if p := strings.TrimSpace(u.Port()); p != "" {
-		return p
+func (m *Manager) instanceSelfListenAddr() string {
+	if m == nil {
+		return ""
 	}
-	if strings.EqualFold(u.Scheme, "https") {
-		return "443"
-	}
-	return "80"
-}
-
-func browserIsBlockedMetadataHost(host string) bool {
-	h := browserNormalizeHost(host)
-	switch h {
-	case "metadata.google.internal", "metadata.goog", "metadata.internal", "instance-data", "169.254.169.254", "100.100.100.200", "fd00:ec2::254":
-		return true
-	}
-	if addr, err := netip.ParseAddr(h); err == nil {
-		return browserIsBlockedMetadataAddr(addr)
-	}
-	return false
-}
-
-func browserIsBlockedMetadataAddr(addr netip.Addr) bool {
-	if !addr.IsValid() {
-		return false
-	}
-	a := addr.Unmap()
-	if a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() {
-		return true
-	}
-	for _, pfx := range browserMetadataPrefixes {
-		if pfx.Contains(a) {
-			return true
-		}
-	}
-	return false
-}
-
-func browserIsLoopbackOrUnspecified(host string) bool {
-	h := browserNormalizeHost(host)
-	switch h {
-	case "127.0.0.1", "localhost", "::1", "0.0.0.0", "::":
-		return true
-	}
-	if addr, err := netip.ParseAddr(h); err == nil {
-		a := addr.Unmap()
-		return a.IsLoopback() || a.IsUnspecified()
-	}
-	return false
-}
-
-func browserParseHostPortSpec(spec string) (host, port string) {
-	s := strings.TrimSpace(spec)
-	if s == "" {
-		return "", ""
-	}
-	if strings.Contains(s, "://") {
-		if u, err := url.Parse(s); err == nil {
-			return browserNormalizeHost(u.Hostname()), browserEffectivePort(u)
-		}
-	}
-	if strings.HasPrefix(s, ":") {
-		return "", strings.TrimPrefix(s, ":")
-	}
-	if h, p, err := net.SplitHostPort(s); err == nil {
-		return browserNormalizeHost(h), strings.TrimSpace(p)
-	}
-	if _, err := strconv.Atoi(s); err == nil {
-		return "", s
-	}
-	return browserNormalizeHost(s), ""
+	m.stateMu.RLock()
+	defer m.stateMu.RUnlock()
+	return m.selfListenAddr
 }
 
 func (m *Manager) isSelfPort(port string) bool {
-	p := strings.TrimSpace(port)
-	if p == "" {
-		return false
-	}
-
-	hasExplicit := false
-	if envPort := strings.TrimSpace(os.Getenv("ZENIT_OPS_PORT")); envPort != "" {
-		hasExplicit = true
-		if p == envPort {
-			return true
-		}
-	}
-	if envURL := strings.TrimSpace(os.Getenv("ZENIT_OPS_URL")); envURL != "" {
-		if _, ep := browserParseHostPortSpec(envURL); ep != "" {
-			hasExplicit = true
-			if p == ep {
-				return true
-			}
-		}
-	}
-	if m != nil {
-		m.stateMu.RLock()
-		instAddr := m.selfListenAddr
-		m.stateMu.RUnlock()
-		if instAddr != "" {
-			if _, ip := browserParseHostPortSpec(instAddr); ip != "" {
-				hasExplicit = true
-				if p == ip {
-					return true
-				}
-			}
-		}
-	}
-	browserSelfListenMu.RLock()
-	for _, spec := range browserSelfListenAddrs {
-		if _, rp := browserParseHostPortSpec(spec); rp != "" {
-			hasExplicit = true
-			if p == rp {
-				browserSelfListenMu.RUnlock()
-				return true
-			}
-		}
-	}
-	browserSelfListenMu.RUnlock()
-
-	if !hasExplicit {
-		return p == "3333"
-	}
-	return false
+	return netguard.IsSelfPort(port, m.instanceSelfListenAddr())
 }
 
 func (m *Manager) isSelfTarget(host, port string) bool {
-	normHost := browserNormalizeHost(host)
-	p := strings.TrimSpace(port)
-	if normHost == "" || p == "" {
-		return false
-	}
-	if browserIsLoopbackOrUnspecified(normHost) && m.isSelfPort(p) {
-		return true
-	}
-	if m != nil {
-		m.stateMu.RLock()
-		instAddr := m.selfListenAddr
-		m.stateMu.RUnlock()
-		if instAddr != "" {
-			if ih, ip := browserParseHostPortSpec(instAddr); ip != "" && ip == p && ih != "" && ih == normHost {
-				return true
-			}
-		}
-	}
-	browserSelfListenMu.RLock()
-	defer browserSelfListenMu.RUnlock()
-	for _, spec := range browserSelfListenAddrs {
-		if rh, rp := browserParseHostPortSpec(spec); rp != "" && rp == p && rh != "" && rh == normHost {
-			return true
-		}
-	}
-	return false
+	return netguard.IsSelfHostPort(host, port, m.instanceSelfListenAddr())
 }

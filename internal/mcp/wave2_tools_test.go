@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/http/cgi"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1112,46 +1112,27 @@ func TestWave2Tool_SubagentsManage(t *testing.T) {
 		t.Fatalf("expected installed id='security-auditor', got %#v", instSpec)
 	}
 
-	// 3. save custom persona
-	saveOut := callWave2JSON(t, srv, "zenit_subagents_manage", map[string]any{
-		"action":      "save",
-		"id":          "db-migrator",
-		"title":       "Database Migration Specialist",
-		"description": "Designs safe zero-downtime SQL migrations.",
-		"tier":        "builder",
-		"access":      "worktree-write",
-		"body":        "# Database Migration Specialist\nAlways keep migrations reversible.",
-	})
-	savedSpec := saveOut["saved"].(map[string]any)
-	if savedSpec["id"] != "db-migrator" || savedSpec["access"] != "worktree-write" {
-		t.Fatalf("unexpected saved subagent spec: %#v", savedSpec)
+	// 3. save, delete and overwriting install rewrite other agents' guardrails: refused over MCP.
+	for _, args := range []string{
+		`{"action":"save","id":"db-migrator","access":"workspace-write","body":"# x"}`,
+		`{"action":"save","id":"security-auditor","access":"workspace-write"}`,
+		`{"action":"delete","id":"security-auditor"}`,
+		`{"action":"install","templateId":"security-auditor","overwrite":true}`,
+		`{"action":"save","id":"../../evil","body":"bad"}`,
+	} {
+		res := srv.dispatchTool(context.Background(), "zenit_subagents_manage", json.RawMessage(args))
+		if !res.IsError || !strings.Contains(res.Content[0].Text, "über MCP nicht erlaubt") {
+			t.Fatalf("zenit_subagents_manage %s must be refused over MCP, got %+v", args, res)
+		}
 	}
 
-	// 4. list returns both installed & saved personas
+	// 4. list still shows the installed persona unchanged
 	listOut := callWave2JSON(t, srv, "zenit_subagents_manage", map[string]any{"action": "list"})
-	if cnt, _ := listOut["count"].(float64); cnt != 2 {
-		t.Fatalf("expected 2 subagents in list, got %#v", listOut)
+	if cnt, _ := listOut["count"].(float64); cnt != 1 {
+		t.Fatalf("expected 1 subagent in list, got %#v", listOut)
 	}
-
-	// 5. delete custom persona
-	delOut := callWave2JSON(t, srv, "zenit_subagents_manage", map[string]any{
-		"action": "delete",
-		"id":     "db-migrator",
-	})
-	if delOut["ok"] != true {
-		t.Fatalf("expected ok=true on delete, got %#v", delOut)
-	}
-	listAfter := callWave2JSON(t, srv, "zenit_subagents_manage", map[string]any{"action": "list"})
-	if cnt, _ := listAfter["count"].(float64); cnt != 1 {
-		t.Fatalf("expected 1 subagent after delete, got %#v", listAfter)
-	}
-
-	// 6. Path traversal ID must be rejected
-	if badRes := srv.dispatchTool(context.Background(), "zenit_subagents_manage", json.RawMessage(`{"action":"save","id":"../../evil","body":"bad"}`)); !badRes.IsError {
-		t.Fatal("expected error for path traversal subagent id")
-	}
-	if badDel := srv.dispatchTool(context.Background(), "zenit_subagents_manage", json.RawMessage(`{"action":"delete","id":"../AGENTS"}`)); !badDel.IsError {
-		t.Fatal("expected error for path traversal subagent delete")
+	if !strings.Contains(fmt.Sprint(listOut["agents"]), "access:read-only") {
+		t.Fatalf("security-auditor must keep access read-only, got %#v", listOut["agents"])
 	}
 }
 

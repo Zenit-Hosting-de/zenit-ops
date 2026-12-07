@@ -42,8 +42,8 @@ func wave2Tools() []toolDefinition {
 					},
 					"statusFilter": map[string]any{
 						"type":        "string",
-						"description": "Optionaler Status-Filter für Endpunkte: matched, method_mismatch, broken_call oder unused_route.",
-						"enum":        []string{"matched", "method_mismatch", "broken_call", "unused_route"},
+						"description": "Optionaler Status-Filter für Endpunkte: matched, method_mismatch, broken_call, unused_route oder not_analyzed.",
+						"enum":        []string{"matched", "method_mismatch", "broken_call", "unused_route", "not_analyzed"},
 					},
 				},
 			},
@@ -81,7 +81,7 @@ func wave2Tools() []toolDefinition {
 			Info: ToolInfo{
 				Name:        "zenit_subagents_manage",
 				Category:    "Orchestrierung",
-				Description: "Verwaltet konfigurierbare Subagent-Personas in .agent/agents/*.md: Auflisten (list), Built-in-Katalog abrufen (catalog), Vorlagen installieren (install), benutzerdefinierte Personas speichern (save) oder entfernen (delete).",
+				Description: "Verwaltet konfigurierbare Subagent-Personas in .agent/agents/*.md: Auflisten (list), Built-in-Katalog abrufen (catalog) und fehlende Vorlagen installieren (install). Speichern (save), Entfernen (delete) und Überschreiben (overwrite) sind über MCP gesperrt und nur in der Zenit-Oberfläche möglich.",
 			},
 			InputSchema: map[string]any{
 				"type": "object",
@@ -388,9 +388,9 @@ func (s *Server) toolGraphAPIConnections(rawArgs json.RawMessage) callToolResult
 
 	statusFilter := strings.ToLower(strings.TrimSpace(args.StatusFilter))
 	switch statusFilter {
-	case "", "matched", "method_mismatch", "broken_call", "unused_route":
+	case "", "matched", "method_mismatch", "broken_call", "unused_route", "not_analyzed":
 	default:
-		return toolError(fmt.Sprintf("Ungültiger statusFilter %q (erlaubt: matched, method_mismatch, broken_call, unused_route).", args.StatusFilter))
+		return toolError(fmt.Sprintf("Ungültiger statusFilter %q (erlaubt: matched, method_mismatch, broken_call, unused_route, not_analyzed).", args.StatusFilter))
 	}
 
 	groupFilter := strings.TrimSpace(args.Group)
@@ -722,6 +722,10 @@ func (s *Server) toolSubagentsManage(rawArgs json.RawMessage) callToolResult {
 	if action == "" {
 		action = "list"
 	}
+	// Personas carry other agents' guardrails (access, allowedMcpTools, provider); an agent must not rewrite them.
+	if action == "save" || action == "delete" || (action == "install" && args.Overwrite) {
+		return toolError(fmt.Sprintf("zenit_subagents_manage action=%q ist über MCP nicht erlaubt, weil Personas Zugriffsstufe, erlaubte MCP-Tools und Provider anderer Agenten festlegen. Bitte Personas selbst in der Zenit-Oberfläche (Subagents) bearbeiten.", action))
+	}
 
 	switch action {
 	case "list":
@@ -876,7 +880,7 @@ func (s *Server) toolSubagentsManage(rawArgs json.RawMessage) callToolResult {
 			spec.MaxTokens = args.MaxTokens
 		}
 		if args.TimeoutSec > 0 {
-			spec.TimeoutSec = args.TimeoutSec
+			spec.TimeoutSec = min(args.TimeoutSec, 86400)
 		}
 		if args.EscalateOnRetry {
 			spec.EscalateOnRetry = true
@@ -1039,7 +1043,7 @@ func (s *Server) buildCodeIndexTargets(explicitPath, layerFilter string) ([]code
 			if filter != "" && !strings.EqualFold(layer.ID, filter) && !strings.EqualFold(layer.Name, filter) {
 				continue
 			}
-			lp := strings.TrimSpace(expandHomePath(layer.Path))
+			lp := strings.TrimSpace(config.ExpandHomePath(layer.Path))
 			if lp == "" {
 				continue
 			}

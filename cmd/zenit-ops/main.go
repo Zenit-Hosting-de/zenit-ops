@@ -281,16 +281,9 @@ Server- & Daemon-Flags:
 						env = strings.ToLower(envPart)
 					}
 				}
-				runs := pipeEngine.ListRuns(ws.ID)
-				var targetRunID string
-				for _, r := range runs {
-					if r.Status == pipeline.RunDone {
-						targetRunID = r.ID
-						break
-					}
-				}
-				if targetRunID == "" {
-					return "", fmt.Errorf("kein abgeschlossener Pipeline-Lauf (DONE) für Workspace %s vorhanden", ws.Name)
+				targetRunID, err := latestAutoDeployableRun(pipeEngine.ListRuns(ws.ID), ws.Name)
+				if err != nil {
+					return "", err
 				}
 				var layerIDs []string
 				if lid := strings.TrimSpace(task.LayerID); lid != "" {
@@ -387,11 +380,8 @@ Server- & Daemon-Flags:
 		if wsID == "" || jobID == "" {
 			return
 		}
-		switch strings.ToLower(strings.TrimSpace(status)) {
-		case "done":
-			_, _ = taskStore.UpdateByJobID(wsID, jobID, string(tasks.StatusReview))
-		case "failed", "canceled":
-			_, _ = taskStore.UpdateByJobID(wsID, jobID, string(tasks.StatusBacklog))
+		if next, ok := taskStatusForJob(status); ok {
+			_, _ = taskStore.UpdateByJobID(wsID, jobID, string(next))
 		}
 	})
 
@@ -454,34 +444,34 @@ Server- & Daemon-Flags:
 	browserMgr.SetSelfListenAddr(localURL)
 
 	srv := server.New(server.Dependencies{
-		Version:     version,
-		DataDir:     dataDir,
-		Port:        *port,
-		LocalURL:    localURL,
-		LANURL:      lanURL,
-		Auth:        auth,
-		Store:       store,
-		Bus:         eventBus,
-		Registry:    registry,
-		Runner:      wsRunner,
-		Pipeline:    pipeEngine,
-		Autopilot:   autopilotEngine,
-		SelfDev:     selfdevMgr,
-		Tracker:     tracker,
-		Guardian:    guardian,
-		Releases:    relService,
+		Version:      version,
+		DataDir:      dataDir,
+		Port:         *port,
+		LocalURL:     localURL,
+		LANURL:       lanURL,
+		Auth:         auth,
+		Store:        store,
+		Bus:          eventBus,
+		Registry:     registry,
+		Runner:       wsRunner,
+		Pipeline:     pipeEngine,
+		Autopilot:    autopilotEngine,
+		SelfDev:      selfdevMgr,
+		Tracker:      tracker,
+		Guardian:     guardian,
+		Releases:     relService,
 		Kubernetes:   k8sService,
 		SSH:          sshStore,
 		Environments: envStore,
 		Memory:       memStore,
-		Tasks:       taskStore,
-		Handoff:     handoffStore,
-		Scheduler:   schedEngine,
-		Browser:     browserMgr,
-		DevStack:    devstackMgr,
-		GraphEngine: graphEngine,
-		Forge:       forgeService,
-		Updater:     selfUpdater,
+		Tasks:        taskStore,
+		Handoff:      handoffStore,
+		Scheduler:    schedEngine,
+		Browser:      browserMgr,
+		DevStack:     devstackMgr,
+		GraphEngine:  graphEngine,
+		Forge:        forgeService,
+		Updater:      selfUpdater,
 	})
 
 	httpServer := &http.Server{
@@ -507,7 +497,7 @@ Server- & Daemon-Flags:
 		defer daemon.ClearPID(dataDir, os.Getpid())
 	}
 
-	printStartupBanner(localURL, lanURL, auth, discovered)
+	printStartupBanner(localURL, lanURL, *host, auth, discovered)
 
 	// Start periodic live metrics broadcast, scheduled automations, and live Code Graph watcher
 	bgCtx, bgCancel := context.WithCancel(context.Background())
@@ -567,9 +557,21 @@ Server- & Daemon-Flags:
 	if err := httpServer.Shutdown(shutCtx); err != nil {
 		_ = httpServer.Close()
 	}
+	// Run snapshots are written asynchronously; transitions from stopping workers must reach disk.
+	pipeEngine.FlushPersistence()
 }
 
-func printStartupBanner(localURL, lanURL string, auth *server.Authenticator, discovered []providers.ProviderStatus) {
+// isLoopbackHost reports whether the --host bind address only listens on loopback.
+func isLoopbackHost(host string) bool {
+	h := strings.Trim(strings.TrimSpace(host), "[]")
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func printStartupBanner(localURL, lanURL, bindHost string, auth *server.Authenticator, discovered []providers.ProviderStatus) {
 	var foundNames []string
 	for _, p := range discovered {
 		if p.Found {
@@ -585,8 +587,12 @@ func printStartupBanner(localURL, lanURL string, auth *server.Authenticator, dis
 	fmt.Printf("  Zenit Ops v%s — DevOps & AI Workstation\n", version)
 	fmt.Println("================================================================")
 	fmt.Printf("  Lokal (direkt): %s  (kein Zugangscode nötig)\n", localURL)
-	fmt.Printf("  LAN-Netzwerk:   %s  (Zugangscode erforderlich)\n", lanURL)
-	fmt.Printf("  LAN-Code:       %s\n", auth.Token())
+	if isLoopbackHost(bindHost) {
+		fmt.Println("  LAN-Netzwerk:   deaktiviert (--host bindet nur Loopback)")
+	} else {
+		fmt.Printf("  LAN-Netzwerk:   %s  (Zugangscode erforderlich)\n", lanURL)
+		fmt.Printf("  LAN-Code:       %s\n", auth.Token())
+	}
 	if auth.TokenPath() != "" {
 		fmt.Printf("  Token-Datei:    %s\n", auth.TokenPath())
 	} else {
@@ -738,3 +744,29 @@ func runOpenCommand(args []string, dataDir string) int {
 	return 0
 }
 
+// latestAutoDeployableRun picks the newest DONE run (runs are newest first) for a scheduled deploy.
+// An UNVERIFIED newest run is refused rather than skipped: falling back to an older run would
+// deploy stale code; only a manual deploy may pick an unverified run.
+func latestAutoDeployableRun(runs []*pipeline.PipelineRun, wsName string) (string, error) {
+	for _, r := range runs {
+		if r == nil || r.Status != pipeline.RunDone {
+			continue
+		}
+		if r.Synthesis != nil && r.Synthesis.VerifierVerdict == pipeline.VerifierVerdictUnverified {
+			return "", fmt.Errorf("neuester abgeschlossener Pipeline-Lauf %s für Workspace %s ist nicht verifiziert (UNVERIFIED) — nur manueller Deploy möglich", r.ID, wsName)
+		}
+		return r.ID, nil
+	}
+	return "", fmt.Errorf("kein abgeschlossener Pipeline-Lauf (DONE) für Workspace %s vorhanden", wsName)
+}
+
+// taskStatusForJob maps a terminal runner job status to the status of the task that launched it.
+func taskStatusForJob(status string) (tasks.Status, bool) {
+	switch runner.JobStatus(status) {
+	case runner.JobCompleted:
+		return tasks.StatusReview, true
+	case runner.JobFailed, runner.JobCanceled:
+		return tasks.StatusBacklog, true
+	}
+	return "", false
+}

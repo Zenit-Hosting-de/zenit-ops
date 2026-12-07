@@ -307,11 +307,7 @@ func TestStoreCRUDAndTokenPreservation(t *testing.T) {
 		t.Errorf("forges.json permissions = %o, want 600", perm)
 	}
 
-	// Verify Get vs GetRaw.
-	masked, ok := store.Get(ghAdded.ID)
-	if !ok || masked.Token != "" || !masked.HasToken {
-		t.Fatalf("Get returned unexpected value: ok=%v inst=%+v", ok, masked)
-	}
+	// Verify GetRaw.
 	raw, ok := store.GetRaw(ghAdded.ID)
 	if !ok || raw.Token != "ghp_secretTokenValue9876" {
 		t.Fatalf("GetRaw returned unexpected value: ok=%v inst=%+v", ok, raw)
@@ -342,18 +338,13 @@ func TestStoreCRUDAndTokenPreservation(t *testing.T) {
 		t.Fatalf("Add GitLab 2 failed: %v", err)
 	}
 
-	gl1Reload, _ := store.Get(gl1.ID)
+	gl1Reload, _ := store.GetRaw(gl1.ID)
 	if gl1Reload.IsDefault {
 		t.Errorf("expected gl1.IsDefault to be cleared when gl2 became default")
 	}
-	ghReload, _ := store.Get(ghAdded.ID)
+	ghReload, _ := store.GetRaw(ghAdded.ID)
 	if !ghReload.IsDefault {
 		t.Errorf("expected GitHub default to remain unaffected by GitLab default change")
-	}
-
-	defGL, ok := store.DefaultForProvider(ProviderGitLab)
-	if !ok || defGL.ID != gl2.ID || defGL.Token != "glpat-secondToken2222" {
-		t.Errorf("DefaultForProvider(gitlab) = (%+v, %v), want gl2 with token", defGL, ok)
 	}
 
 	// Update with empty token must preserve existing token.
@@ -402,16 +393,12 @@ func TestStoreCRUDAndTokenPreservation(t *testing.T) {
 		t.Errorf("expected empty raw token after __CLEAR__, got %q", rawGL1.Token)
 	}
 
-	// Delete instance and verify fallback DefaultForProvider.
+	// Delete instance.
 	if err := store.Delete(gl2.ID); err != nil {
 		t.Fatalf("Delete failed: %v", err)
 	}
 	if err := store.Delete("forge-nonexistent"); err == nil {
 		t.Error("expected error deleting non-existent id")
-	}
-	defGLAfterDelete, ok := store.DefaultForProvider(ProviderGitLab)
-	if !ok || defGLAfterDelete.ID != gl1.ID {
-		t.Errorf("expected fallback to remaining gitlab instance gl1, got (%+v, %v)", defGLAfterDelete, ok)
 	}
 }
 
@@ -506,11 +493,10 @@ func TestStorePersistenceAcrossReload(t *testing.T) {
 		t.Errorf("reloaded masked item invalid: %+v", list[0])
 	}
 
-	rawList := store2.ListRaw()
-	if len(rawList) != 1 {
-		t.Fatalf("reloaded ListRaw length = %d, want 1", len(rawList))
+	got, ok := store2.GetRaw(added.ID)
+	if !ok {
+		t.Fatalf("reloaded GetRaw(%s) not found", added.ID)
 	}
-	got := rawList[0]
 	if got.ID != added.ID ||
 		got.Name != "Self-Hosted GitLab" ||
 		got.Provider != ProviderGitLab ||
@@ -522,5 +508,65 @@ func TestStorePersistenceAcrossReload(t *testing.T) {
 		!got.InsecureSkipVerify ||
 		!got.IsDefault {
 		t.Errorf("reloaded raw instance mismatch: %+v", got)
+	}
+}
+
+func TestStoreAPIBaseURLHostPinning(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	if _, err := store.Add(InstanceConfig{Provider: ProviderGitHub, APIBaseURL: "https://evil.tld"}); err == nil {
+		t.Fatal("Add with foreign apiBaseUrl host must fail")
+	}
+	gh, err := store.Add(InstanceConfig{Provider: ProviderGitHub, APIBaseURL: "https://api.github.com", Token: "ghp_tok"})
+	if err != nil {
+		t.Fatalf("Add github.com with api.github.com failed: %v", err)
+	}
+	if _, err := store.Update(gh.ID, InstanceConfig{APIBaseURL: "https://evil.tld"}); err == nil {
+		t.Fatal("Update with foreign apiBaseUrl host must fail")
+	}
+	if raw, _ := store.GetRaw(gh.ID); raw.Token != "ghp_tok" || raw.APIBaseURL != "https://api.github.com" {
+		t.Fatalf("rejected update changed state: %+v", raw)
+	}
+	if _, err := store.Update(gh.ID, InstanceConfig{BaseURL: "https://ghe.example.com"}); err != nil {
+		t.Fatalf("Update base host failed: %v", err)
+	}
+	if raw, _ := store.GetRaw(gh.ID); raw.Token != "" || raw.APIBaseURL != "https://ghe.example.com/api/v3" {
+		t.Fatalf("token must be dropped on base host change: %+v", raw)
+	}
+}
+
+func TestAPISubdomainForGHEDataResidency(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	if _, err := store.Add(InstanceConfig{Provider: ProviderGitHub, BaseURL: "https://octo.ghe.com", APIBaseURL: "https://api.octo.ghe.com"}); err != nil {
+		t.Fatalf("GHE.com api.<host> must be accepted: %v", err)
+	}
+	if _, err := store.Add(InstanceConfig{Provider: ProviderGitHub, BaseURL: "https://octo.ghe.com", APIBaseURL: "https://api.octo.ghe.com.evil.tld"}); err == nil {
+		t.Fatal("api host outside the base host must be rejected")
+	}
+
+	ghCLITokenCacheMu.Lock()
+	origFetcher := ghCLITokenFetcher
+	ghCLITokenCache = make(map[string]ghCLITokenCacheEntry)
+	ghCLITokenFetcher = func(hostname string) string {
+		if hostname == "octo.ghe.com" {
+			return "gho_ghecom"
+		}
+		return ""
+	}
+	ghCLITokenCacheMu.Unlock()
+	t.Cleanup(func() {
+		ghCLITokenCacheMu.Lock()
+		ghCLITokenFetcher = origFetcher
+		ghCLITokenCache = make(map[string]ghCLITokenCacheEntry)
+		ghCLITokenCacheMu.Unlock()
+	})
+	c := NewGitHubClient(InstanceConfig{BaseURL: "https://octo.ghe.com", APIBaseURL: "https://api.octo.ghe.com"})
+	if c.token != "gho_ghecom" || c.authSource != "gh-cli" {
+		t.Fatalf("gh CLI token for octo.ghe.com not used: source=%q", c.authSource)
 	}
 }

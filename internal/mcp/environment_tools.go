@@ -144,13 +144,6 @@ func (s *Server) SetEnvironmentStore(st *environments.Store) {
 	s.envStore = st
 }
 
-// SetSSHStore injects a shared sshclient.Store (e.g. from the Zenit Ops daemon).
-func (s *Server) SetSSHStore(st *sshclient.Store) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.sshStore = st
-}
-
 func (s *Server) ensureEnvStore() (*environments.Store, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

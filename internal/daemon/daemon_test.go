@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -12,8 +13,8 @@ import (
 
 func TestPIDLifecycleAndLinuxAutostart(t *testing.T) {
 	dataDir := t.TempDir()
-	if err := WritePID(dataDir, os.Getpid()); err != nil {
-		t.Fatalf("WritePID: %v", err)
+	if err := WriteForegroundPID(dataDir, os.Getpid(), "127.0.0.1", 3333); err != nil {
+		t.Fatalf("WriteForegroundPID: %v", err)
 	}
 	pid, err := ReadPID(dataDir)
 	if err != nil || pid != os.Getpid() {
@@ -64,7 +65,7 @@ func TestDaemonModeDistinctionBetweenBackgroundAndForeground(t *testing.T) {
 	dataDir := t.TempDir()
 	pid := os.Getpid()
 
-	// 1. Foreground PID via WriteForegroundPID / WritePID
+	// 1. Foreground PID via WriteForegroundPID
 	if err := WriteForegroundPID(dataDir, pid, "127.0.0.1", 3333); err != nil {
 		t.Fatalf("WriteForegroundPID: %v", err)
 	}
@@ -80,15 +81,6 @@ func TestDaemonModeDistinctionBetweenBackgroundAndForeground(t *testing.T) {
 	stBG := GetStatus(dataDir, 0)
 	if !stBG.Running || !stBG.BackgroundRunning || stBG.Mode != ModeBackground || stBG.Port != 4444 || stBG.StartedAt == "" {
 		t.Fatalf("expected background mode with port 4444, got %+v", stBG)
-	}
-
-	// 3. Subsequent WritePID for the same PID (as called during headless startup) preserves background mode
-	if err := WritePID(dataDir, pid); err != nil {
-		t.Fatalf("WritePID: %v", err)
-	}
-	stBG2 := GetStatus(dataDir, 4444)
-	if !stBG2.BackgroundRunning || stBG2.Mode != ModeBackground {
-		t.Fatalf("WritePID overwrote background mode: %+v", stBG2)
 	}
 
 	// 4. ClearPID cleans up both PID and daemon.json metadata
@@ -181,4 +173,127 @@ func TestReadDaemonLogs(t *testing.T) {
 	if all != sb.String() {
 		t.Errorf("ReadDaemonLogs(default) mismatch:\ngot:  %q\nwant: %q", all, sb.String())
 	}
+}
+
+func TestStopBackgroundDoesNotKillReusedPID(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sleep")
+	}
+	dataDir := t.TempDir()
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start child: %v", err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	defer func() {
+		_ = cmd.Process.Kill()
+		<-exited
+	}()
+	pid := cmd.Process.Pid
+	// Stale PID file: the recorded daemon executable no longer matches the process behind the PID.
+	if err := os.WriteFile(PIDFilePath(dataDir), []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeMetadata(dataDir, Metadata{PID: pid, Mode: ModeBackground, Exe: "/opt/zenit/zenit-ops"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := StopBackground(dataDir); err == nil {
+		t.Fatalf("expected StopBackground to refuse an unrelated process")
+	}
+	select {
+	case <-exited:
+		t.Fatalf("unrelated process %d was killed", pid)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if _, err := ReadPID(dataDir); err == nil {
+		t.Errorf("expected stale PID file to be removed")
+	}
+}
+
+func TestHelperDaemonSleep(t *testing.T) {
+	if os.Getenv("ZENIT_DAEMON_TEST_HELPER") != "1" {
+		t.Skip("helper process for daemon stop tests")
+	}
+	time.Sleep(30 * time.Second)
+}
+
+// startHelperDaemon runs this test binary under name as a stand-in daemon; exited closes when it is reaped.
+func startHelperDaemon(t *testing.T, name string) (string, int, <-chan struct{}) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(bin, raw, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "-test.run=^TestHelperDaemonSleep$")
+	cmd.Env = append(os.Environ(), "ZENIT_DAEMON_TEST_HELPER=1")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start helper: %v", err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-exited
+	})
+	return bin, cmd.Process.Pid, exited
+}
+
+func TestStopBackgroundStopsRealDaemonAfterRenames(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("relies on /proc/<pid>/exe following renames")
+	}
+	t.Run("binary moved aside and deleted by rollback", func(t *testing.T) {
+		dataDir := t.TempDir()
+		bin, pid, exited := startHelperDaemon(t, "zenit-ops")
+		if err := WriteDaemonPID(dataDir, pid, "127.0.0.1", 3333); err != nil {
+			t.Fatal(err)
+		}
+		// restoreBackupBinary renames the running target to .failed and removes it.
+		if err := os.Rename(bin, bin+".failed"); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(bin + ".failed")
+		if _, err := StopBackground(dataDir); err != nil {
+			t.Fatalf("StopBackground: %v", err)
+		}
+		select {
+		case <-exited:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("daemon %d still running", pid)
+		}
+	})
+	t.Run("legacy metadata without exe and renamed release asset", func(t *testing.T) {
+		dataDir := t.TempDir()
+		_, pid, exited := startHelperDaemon(t, "zenit-ops_linux_amd64")
+		if err := os.WriteFile(PIDFilePath(dataDir), []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMetadata(dataDir, Metadata{PID: pid, Mode: ModeBackground}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := StopBackground(dataDir); err != nil {
+			t.Fatalf("StopBackground: %v", err)
+		}
+		select {
+		case <-exited:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("daemon %d still running", pid)
+		}
+	})
 }

@@ -301,15 +301,12 @@ func TestTestInstance_UpdatesCachedUsernameInStore(t *testing.T) {
 		t.Fatalf("expected PRIVATE-TOKEN %q, got %q", expectedToken, gotPrivateToken)
 	}
 
-	stored, ok := svc.Store().Get(added.ID)
+	stored, ok := svc.Store().GetRaw(added.ID)
 	if !ok {
 		t.Fatalf("expected instance %q in store", added.ID)
 	}
 	if stored.Username != "zenit-bot" {
 		t.Fatalf("expected cached username 'zenit-bot' in store, got %q", stored.Username)
-	}
-	if stored.Token != "" {
-		t.Fatalf("expected masked token in Store.Get, got non-empty token")
 	}
 }
 

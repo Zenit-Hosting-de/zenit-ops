@@ -2,11 +2,14 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -144,102 +147,48 @@ func printGitClientUsage(w io.Writer) {
 func runGitClone(args []string, stdout, stderr io.Writer, dataDir string) int {
 	var req gitops.AdvancedCloneRequest
 	targetDirArg := "."
-	targetDirSet := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--folder":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --folder benötigt einen Ordnernamen.")
-				return 2
-			}
-			i++
-			req.FolderName = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--folder="):
-			req.FolderName = strings.TrimSpace(strings.TrimPrefix(arg, "--folder="))
-		case arg == "--branch" || arg == "-b":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --branch benötigt einen Branch-Namen.")
-				return 2
-			}
-			i++
-			req.Branch = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--branch="):
-			req.Branch = strings.TrimSpace(strings.TrimPrefix(arg, "--branch="))
-		case arg == "--depth":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --depth benötigt eine positive Ganzzahl.")
-				return 2
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --depth %q (erwartet >= 1).\n", args[i])
-				return 2
-			}
-			req.Depth = n
-		case strings.HasPrefix(arg, "--depth="):
-			raw := strings.TrimPrefix(arg, "--depth=")
-			n, err := strconv.Atoi(raw)
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --depth %q (erwartet >= 1).\n", raw)
-				return 2
-			}
-			req.Depth = n
-		case arg == "--recursive":
-			req.Recursive = true
-		case strings.HasPrefix(arg, "--recursive="):
-			v, ok := parseGitClientBoolFlag(arg, "--recursive=", stderr)
-			if !ok {
-				return 2
-			}
-			req.Recursive = v
-		case arg == "--instance" || arg == "-i":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --instance benötigt eine Instanz-ID.")
-				return 2
-			}
-			i++
-			req.InstanceID = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--instance="):
-			req.InstanceID = strings.TrimSpace(strings.TrimPrefix(arg, "--instance="))
-		case arg == "--https-token":
-			req.UseTokenHTTPS = true
-		case strings.HasPrefix(arg, "--https-token="):
-			v, ok := parseGitClientBoolFlag(arg, "--https-token=", stderr)
-			if !ok {
-				return 2
-			}
-			req.UseTokenHTTPS = v
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseGitClientBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops git clone <url> [zielordner] [--folder <name>] [--branch <name>] [--depth <n>] [--recursive] [--instance <id>] [--https-token] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für git clone: %s\n", arg)
-			return 2
-		default:
-			if req.CloneURL == "" {
-				req.CloneURL = strings.TrimSpace(arg)
-				continue
-			}
-			if targetDirSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git clone: %s\n", arg)
-				return 2
-			}
-			targetDirArg = arg
-			targetDirSet = true
+	fs := newFlagSet("git clone", stderr)
+	fs.StringVar(&req.FolderName, "folder", "", "")
+	fs.StringVar(&req.Branch, "branch", "", "")
+	fs.StringVar(&req.Branch, "b", "", "")
+	fs.Func("depth", "", func(v string) error {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return fmt.Errorf("ungültiger Wert für --depth %q (erwartet >= 1)", v)
 		}
+		req.Depth = n
+		return nil
+	})
+	fs.BoolVar(&req.Recursive, "recursive", false, "")
+	fs.StringVar(&req.InstanceID, "instance", "", "")
+	fs.StringVar(&req.InstanceID, "i", "", "")
+	fs.BoolVar(&req.UseTokenHTTPS, "https-token", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops git clone <url> [zielordner] [--folder <name>] [--branch <name>] [--depth <n>] [--recursive] [--instance <id>] [--https-token] [--json]")
 	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 2 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git clone: %s\n", pos[2])
+		return 2
+	}
+	if len(pos) > 0 {
+		req.CloneURL = strings.TrimSpace(pos[0])
+	}
+	if len(pos) > 1 {
+		targetDirArg = pos[1]
+	}
+	req.FolderName = strings.TrimSpace(req.FolderName)
+	req.Branch = strings.TrimSpace(req.Branch)
+	req.InstanceID = strings.TrimSpace(req.InstanceID)
 
 	if req.CloneURL == "" {
 		fmt.Fprintln(stderr, "Fehler: <url> ist erforderlich (Verwendung: zenit-ops git clone <url> [zielordner]).")
@@ -286,79 +235,37 @@ func runGitInit(args []string, stdout, stderr io.Writer) int {
 	parentArg := ""
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--branch" || arg == "-b":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --branch benötigt einen Branch-Namen.")
-				return 2
-			}
-			i++
-			req.DefaultBranch = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--branch="):
-			req.DefaultBranch = strings.TrimSpace(strings.TrimPrefix(arg, "--branch="))
-		case arg == "--readme":
-			req.CreateReadme = true
-		case strings.HasPrefix(arg, "--readme="):
-			v, ok := parseGitClientBoolFlag(arg, "--readme=", stderr)
-			if !ok {
-				return 2
-			}
-			req.CreateReadme = v
-		case arg == "--gitignore":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --gitignore benötigt einen Typ (node, go, python, generic).")
-				return 2
-			}
-			i++
-			req.GitignoreKind = strings.ToLower(strings.TrimSpace(args[i]))
-		case strings.HasPrefix(arg, "--gitignore="):
-			req.GitignoreKind = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(arg, "--gitignore=")))
-		case arg == "--commit":
-			req.InitialCommit = true
-		case strings.HasPrefix(arg, "--commit="):
-			v, ok := parseGitClientBoolFlag(arg, "--commit=", stderr)
-			if !ok {
-				return 2
-			}
-			req.InitialCommit = v
-		case arg == "--remote":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --remote benötigt eine Remote-URL.")
-				return 2
-			}
-			i++
-			req.RemoteURL = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--remote="):
-			req.RemoteURL = strings.TrimSpace(strings.TrimPrefix(arg, "--remote="))
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseGitClientBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops git init <elternordner> <ordnername> [--branch main] [--readme] [--gitignore node|go|python|generic] [--commit] [--remote <url>] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für git init: %s\n", arg)
-			return 2
-		default:
-			if parentArg == "" {
-				parentArg = strings.TrimSpace(arg)
-				continue
-			}
-			if req.FolderName == "" {
-				req.FolderName = strings.TrimSpace(arg)
-				continue
-			}
-			fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git init: %s\n", arg)
-			return 2
-		}
+	fs := newFlagSet("git init", stderr)
+	fs.StringVar(&req.DefaultBranch, "branch", req.DefaultBranch, "")
+	fs.StringVar(&req.DefaultBranch, "b", req.DefaultBranch, "")
+	fs.BoolVar(&req.CreateReadme, "readme", false, "")
+	fs.StringVar(&req.GitignoreKind, "gitignore", "", "")
+	fs.BoolVar(&req.InitialCommit, "commit", false, "")
+	fs.StringVar(&req.RemoteURL, "remote", "", "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops git init <elternordner> <ordnername> [--branch main] [--readme] [--gitignore node|go|python|generic] [--commit] [--remote <url>] [--json]")
 	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 2 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git init: %s\n", pos[2])
+		return 2
+	}
+	if len(pos) > 0 {
+		parentArg = strings.TrimSpace(pos[0])
+	}
+	if len(pos) > 1 {
+		req.FolderName = strings.TrimSpace(pos[1])
+	}
+	req.DefaultBranch = strings.TrimSpace(req.DefaultBranch)
+	req.GitignoreKind = strings.ToLower(strings.TrimSpace(req.GitignoreKind))
+	req.RemoteURL = strings.TrimSpace(req.RemoteURL)
 
 	if parentArg == "" || req.FolderName == "" {
 		fmt.Fprintln(stderr, "Fehler: <elternordner> und <ordnername> sind erforderlich (Verwendung: zenit-ops git init <elternordner> <ordnername>).")
@@ -419,34 +326,24 @@ func runGitInit(args []string, stdout, stderr io.Writer) int {
 
 func runGitStatus(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseGitClientBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops git status [pfad] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für git status: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git status: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("git status", stderr)
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops git status [pfad] [--json]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git status: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
 	}
 
 	absPath, err := resolveExistingDir(repoArg)
@@ -492,44 +389,24 @@ func runGitStageOrUnstage(isStage bool, args []string, stdout, stderr io.Writer)
 
 	all := false
 	asJSON := false
-	afterDashDash := false
-	var preDashPositionals []string
+	fs := newFlagSet("git "+cmdName, stderr)
+	fs.BoolVar(&all, "all", false, "")
+	fs.BoolVar(&all, "A", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintf(stdout, "Verwendung: zenit-ops git %s [pfad] [--all | <datei>...] [--json]\n", cmdName)
+	}
+	// Paths after "--" are files; positionals before it may name the repository.
 	var postDashFiles []string
-
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if afterDashDash {
-			postDashFiles = append(postDashFiles, arg)
-			continue
-		}
-		switch {
-		case arg == "--":
-			afterDashDash = true
-		case arg == "--all" || arg == "-A":
-			all = true
-		case strings.HasPrefix(arg, "--all="):
-			v, ok := parseGitClientBoolFlag(arg, "--all=", stderr)
-			if !ok {
-				return 2
-			}
-			all = v
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseGitClientBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintf(stdout, "Verwendung: zenit-ops git %s [pfad] [--all | <datei>...] [--json]\n", cmdName)
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für git %s: %s\n", cmdName, arg)
-			return 2
-		default:
-			preDashPositionals = append(preDashPositionals, arg)
-		}
+	if i := slices.Index(args, "--"); i >= 0 {
+		args, postDashFiles = args[:i], args[i+1:]
+	}
+	preDashPositionals, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
 	}
 
 	repoArg := "."
@@ -596,72 +473,35 @@ func runGitStageOrUnstage(isStage bool, args []string, stdout, stderr io.Writer)
 
 func runGitCommit(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 	var req gitops.CommitRequest
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "-m" || arg == "--message":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: -m / --message benötigt eine Commit-Nachricht.")
-				return 2
-			}
-			i++
-			req.Message = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--message="):
-			req.Message = strings.TrimSpace(strings.TrimPrefix(arg, "--message="))
-		case strings.HasPrefix(arg, "-m="):
-			req.Message = strings.TrimSpace(strings.TrimPrefix(arg, "-m="))
-		case arg == "--body":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --body benötigt einen Beschreibungstext.")
-				return 2
-			}
-			i++
-			req.Body = args[i]
-		case strings.HasPrefix(arg, "--body="):
-			req.Body = strings.TrimPrefix(arg, "--body=")
-		case arg == "--amend":
-			req.Amend = true
-		case strings.HasPrefix(arg, "--amend="):
-			v, ok := parseGitClientBoolFlag(arg, "--amend=", stderr)
-			if !ok {
-				return 2
-			}
-			req.Amend = v
-		case arg == "--all" || arg == "-a":
-			req.StageAll = true
-		case strings.HasPrefix(arg, "--all="):
-			v, ok := parseGitClientBoolFlag(arg, "--all=", stderr)
-			if !ok {
-				return 2
-			}
-			req.StageAll = v
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseGitClientBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops git commit [pfad] -m <nachricht> [--body <text>] [--amend] [--all] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für git commit: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git commit: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("git commit", stderr)
+	fs.StringVar(&req.Message, "message", "", "")
+	fs.StringVar(&req.Message, "m", "", "")
+	fs.StringVar(&req.Body, "body", "", "")
+	fs.BoolVar(&req.Amend, "amend", false, "")
+	fs.BoolVar(&req.StageAll, "all", false, "")
+	fs.BoolVar(&req.StageAll, "a", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops git commit [pfad] -m <nachricht> [--body <text>] [--amend] [--all] [--json]")
 	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git commit: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	req.Message = strings.TrimSpace(req.Message)
 
 	if !req.Amend && req.Message == "" {
 		fmt.Fprintln(stderr, "Fehler: -m <nachricht> ist erforderlich (Verwendung: zenit-ops git commit [pfad] -m <nachricht>).")
@@ -710,7 +550,6 @@ func runGitCommit(args []string, stdout, stderr io.Writer) int {
 
 func runGitLog(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 	limit := cliGitDefaultLogLim
 	skip := 0
 	query := ""
@@ -719,108 +558,46 @@ func runGitLog(args []string, stdout, stderr io.Writer) int {
 	filePath := ""
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--limit" || arg == "-n":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --limit benötigt eine positive Ganzzahl.")
-				return 2
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --limit %q (erwartet >= 1).\n", args[i])
-				return 2
-			}
-			limit = n
-		case strings.HasPrefix(arg, "--limit="):
-			raw := strings.TrimPrefix(arg, "--limit=")
-			n, err := strconv.Atoi(raw)
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --limit %q (erwartet >= 1).\n", raw)
-				return 2
-			}
-			limit = n
-		case arg == "--skip":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --skip benötigt eine Ganzzahl >= 0.")
-				return 2
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n < 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --skip %q (erwartet >= 0).\n", args[i])
-				return 2
-			}
-			skip = n
-		case strings.HasPrefix(arg, "--skip="):
-			raw := strings.TrimPrefix(arg, "--skip=")
-			n, err := strconv.Atoi(raw)
-			if err != nil || n < 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --skip %q (erwartet >= 0).\n", raw)
-				return 2
-			}
-			skip = n
-		case arg == "--query" || arg == "-q":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --query benötigt einen Suchbegriff.")
-				return 2
-			}
-			i++
-			query = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--query="):
-			query = strings.TrimSpace(strings.TrimPrefix(arg, "--query="))
-		case arg == "--branch" || arg == "-b":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --branch benötigt einen Branch-Namen.")
-				return 2
-			}
-			i++
-			branch = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--branch="):
-			branch = strings.TrimSpace(strings.TrimPrefix(arg, "--branch="))
-		case arg == "--author":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --author benötigt einen Autorennamen.")
-				return 2
-			}
-			i++
-			author = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--author="):
-			author = strings.TrimSpace(strings.TrimPrefix(arg, "--author="))
-		case arg == "--file":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --file benötigt einen Dateipfad.")
-				return 2
-			}
-			i++
-			filePath = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--file="):
-			filePath = strings.TrimSpace(strings.TrimPrefix(arg, "--file="))
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseGitClientBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops git log [pfad] [--limit 20] [--query <text>] [--branch <name>] [--author <name>] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für git log: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git log: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("git log", stderr)
+	fs.Var((*decimalInt)(&limit), "limit", "")
+	fs.Var((*decimalInt)(&limit), "n", "")
+	fs.Var((*decimalInt)(&skip), "skip", "")
+	fs.StringVar(&query, "query", "", "")
+	fs.StringVar(&query, "q", "", "")
+	fs.StringVar(&branch, "branch", "", "")
+	fs.StringVar(&branch, "b", "", "")
+	fs.StringVar(&author, "author", "", "")
+	fs.StringVar(&filePath, "file", "", "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops git log [pfad] [--limit 20] [--query <text>] [--branch <name>] [--author <name>] [--json]")
 	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git log: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	if limit <= 0 {
+		fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --limit %q (erwartet >= 1).\n", strconv.Itoa(limit))
+		return 2
+	}
+	if skip < 0 {
+		fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --skip %q (erwartet >= 0).\n", strconv.Itoa(skip))
+		return 2
+	}
+	query = strings.TrimSpace(query)
+	branch = strings.TrimSpace(branch)
+	author = strings.TrimSpace(author)
+	filePath = strings.TrimSpace(filePath)
 
 	absPath, err := resolveExistingDir(repoArg)
 	if err != nil {
@@ -855,38 +632,27 @@ func runGitLog(args []string, stdout, stderr io.Writer) int {
 func runGitShow(args []string, stdout, stderr io.Writer) int {
 	sha := ""
 	repoArg := "."
-	pathSet := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseGitClientBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops git show <sha> [pfad] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für git show: %s\n", arg)
-			return 2
-		default:
-			if sha == "" {
-				sha = strings.TrimSpace(arg)
-				continue
-			}
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git show: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("git show", stderr)
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops git show <sha> [pfad] [--json]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 2 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git show: %s\n", pos[2])
+		return 2
+	}
+	if len(pos) > 0 {
+		sha = strings.TrimSpace(pos[0])
+	}
+	if len(pos) > 1 {
+		repoArg = pos[1]
 	}
 
 	if sha == "" {
@@ -928,34 +694,24 @@ func runGitShow(args []string, stdout, stderr io.Writer) int {
 
 func runGitBranches(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseGitClientBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops git branches [pfad] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für git branches: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git branches: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("git branches", stderr)
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops git branches [pfad] [--json]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git branches: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
 	}
 
 	absPath, err := resolveExistingDir(repoArg)
@@ -991,56 +747,33 @@ func runGitBranches(args []string, stdout, stderr io.Writer) int {
 func runGitMerge(args []string, stdout, stderr io.Writer) int {
 	branch := ""
 	repoArg := "."
-	pathSet := false
 	noFF := false
 	squash := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--no-ff":
-			noFF = true
-		case strings.HasPrefix(arg, "--no-ff="):
-			v, ok := parseGitClientBoolFlag(arg, "--no-ff=", stderr)
-			if !ok {
-				return 2
-			}
-			noFF = v
-		case arg == "--squash":
-			squash = true
-		case strings.HasPrefix(arg, "--squash="):
-			v, ok := parseGitClientBoolFlag(arg, "--squash=", stderr)
-			if !ok {
-				return 2
-			}
-			squash = v
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseGitClientBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops git merge <branch> [pfad] [--no-ff] [--squash] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für git merge: %s\n", arg)
-			return 2
-		default:
-			if branch == "" {
-				branch = strings.TrimSpace(arg)
-				continue
-			}
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git merge: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("git merge", stderr)
+	fs.BoolVar(&noFF, "no-ff", false, "")
+	fs.BoolVar(&squash, "squash", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops git merge <branch> [pfad] [--no-ff] [--squash] [--json]")
+	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 2 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git merge: %s\n", pos[2])
+		return 2
+	}
+	if len(pos) > 0 {
+		branch = strings.TrimSpace(pos[0])
+	}
+	if len(pos) > 1 {
+		repoArg = pos[1]
 	}
 
 	if branch == "" {
@@ -1068,38 +801,27 @@ func runGitMerge(args []string, stdout, stderr io.Writer) int {
 func runGitRebase(args []string, stdout, stderr io.Writer) int {
 	branch := ""
 	repoArg := "."
-	pathSet := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseGitClientBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops git rebase <branch> [pfad] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für git rebase: %s\n", arg)
-			return 2
-		default:
-			if branch == "" {
-				branch = strings.TrimSpace(arg)
-				continue
-			}
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git rebase: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("git rebase", stderr)
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops git rebase <branch> [pfad] [--json]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 2 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git rebase: %s\n", pos[2])
+		return 2
+	}
+	if len(pos) > 0 {
+		branch = strings.TrimSpace(pos[0])
+	}
+	if len(pos) > 1 {
+		repoArg = pos[1]
 	}
 
 	if branch == "" {
@@ -1123,38 +845,27 @@ func runGitRebase(args []string, stdout, stderr io.Writer) int {
 func runGitCherryPick(args []string, stdout, stderr io.Writer) int {
 	sha := ""
 	repoArg := "."
-	pathSet := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseGitClientBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops git cherry-pick <sha> [pfad] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für git cherry-pick: %s\n", arg)
-			return 2
-		default:
-			if sha == "" {
-				sha = strings.TrimSpace(arg)
-				continue
-			}
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git cherry-pick: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("git cherry-pick", stderr)
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops git cherry-pick <sha> [pfad] [--json]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 2 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git cherry-pick: %s\n", pos[2])
+		return 2
+	}
+	if len(pos) > 0 {
+		sha = strings.TrimSpace(pos[0])
+	}
+	if len(pos) > 1 {
+		repoArg = pos[1]
 	}
 
 	if sha == "" {
@@ -1178,38 +889,27 @@ func runGitCherryPick(args []string, stdout, stderr io.Writer) int {
 func runGitRevert(args []string, stdout, stderr io.Writer) int {
 	sha := ""
 	repoArg := "."
-	pathSet := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseGitClientBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops git revert <sha> [pfad] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für git revert: %s\n", arg)
-			return 2
-		default:
-			if sha == "" {
-				sha = strings.TrimSpace(arg)
-				continue
-			}
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git revert: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("git revert", stderr)
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops git revert <sha> [pfad] [--json]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 2 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git revert: %s\n", pos[2])
+		return 2
+	}
+	if len(pos) > 0 {
+		sha = strings.TrimSpace(pos[0])
+	}
+	if len(pos) > 1 {
+		repoArg = pos[1]
 	}
 
 	if sha == "" {
@@ -1276,55 +976,24 @@ func runGitStash(args []string, stdout, stderr io.Writer) int {
 	asJSON := false
 	msgFlag := ""
 	msgFlagSet := false
-	var positionals []string
 
-	for i := 0; i < len(actionArgs); i++ {
-		arg := actionArgs[i]
-		switch {
-		case arg == "--untracked" || arg == "-u":
-			includeUntracked = true
-		case strings.HasPrefix(arg, "--untracked="):
-			v, ok := parseGitClientBoolFlag(arg, "--untracked=", stderr)
-			if !ok {
-				return 2
-			}
-			includeUntracked = v
-		case arg == "--keep-index":
-			keepIndex = true
-		case strings.HasPrefix(arg, "--keep-index="):
-			v, ok := parseGitClientBoolFlag(arg, "--keep-index=", stderr)
-			if !ok {
-				return 2
-			}
-			keepIndex = v
-		case arg == "-m" || arg == "--message":
-			if i+1 >= len(actionArgs) {
-				fmt.Fprintln(stderr, "Fehler: --message benötigt eine Stash-Nachricht.")
-				return 2
-			}
-			i++
-			msgFlag = strings.TrimSpace(actionArgs[i])
-			msgFlagSet = true
-		case strings.HasPrefix(arg, "--message="):
-			msgFlag = strings.TrimSpace(strings.TrimPrefix(arg, "--message="))
-			msgFlagSet = true
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseGitClientBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops git stash [list|save [nachricht]|apply [ref]|pop [ref]|drop [ref]] [pfad] [--untracked] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für git stash %s: %s\n", action, arg)
-			return 2
-		default:
-			positionals = append(positionals, arg)
-		}
+	fs := newFlagSet("git stash "+action, stderr)
+	fs.BoolVar(&includeUntracked, "untracked", false, "")
+	fs.BoolVar(&includeUntracked, "u", false, "")
+	fs.BoolVar(&keepIndex, "keep-index", false, "")
+	setMsg := func(v string) error { msgFlag, msgFlagSet = strings.TrimSpace(v), true; return nil }
+	fs.Func("message", "", setMsg)
+	fs.Func("m", "", setMsg)
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops git stash [list|save [nachricht]|apply [ref]|pop [ref]|drop [ref]] [pfad] [--untracked] [--json]")
+	}
+	positionals, err := parseInterspersed(fs, actionArgs)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
 	}
 
 	if action != "save" && (includeUntracked || keepIndex || msgFlagSet) {
@@ -1450,34 +1119,24 @@ func runGitStash(args []string, stdout, stderr io.Writer) int {
 
 func runGitRemotes(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, ok := parseGitClientBoolFlag(arg, "--json=", stderr)
-			if !ok {
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops git remotes [pfad] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für git remotes: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git remotes: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("git remotes", stderr)
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops git remotes [pfad] [--json]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für git remotes: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
 	}
 
 	absPath, err := resolveExistingDir(repoArg)
@@ -1848,16 +1507,6 @@ func printGitActionResult(stdout io.Writer, operation, absPath string, res gitop
 	fmt.Fprintln(stdout, "================================================================")
 	fmt.Fprintf(stdout, "  Status:       %s\n", statusLabel)
 	writeGitClientIndentedOutput(stdout, res.Output)
-}
-
-func parseGitClientBoolFlag(arg, prefix string, stderr io.Writer) (bool, bool) {
-	v, err := strconv.ParseBool(strings.TrimPrefix(arg, prefix))
-	if err != nil {
-		flagName := strings.TrimSuffix(prefix, "=")
-		fmt.Fprintf(stderr, "Fehler: ungültiger Wert für %s: %s\n", flagName, arg)
-		return false, false
-	}
-	return v, true
 }
 
 func gitClientShortSHA(sha string) string {

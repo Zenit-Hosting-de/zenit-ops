@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"strconv"
@@ -65,74 +67,38 @@ func splitCSVItems(raw string) []string {
 
 func runGraphImpact(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 	var targets []string
 	useDiff := false
 	maxHops := cliGraphV2DefaultHops
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--target" || arg == "-t":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --target benötigt eine kommaseparierte Liste von Zielen.")
-				return 2
-			}
-			i++
-			targets = append(targets, splitCSVItems(args[i])...)
-		case strings.HasPrefix(arg, "--target="):
-			targets = append(targets, splitCSVItems(strings.TrimPrefix(arg, "--target="))...)
-		case arg == "--diff" || arg == "-d":
-			useDiff = true
-		case strings.HasPrefix(arg, "--diff="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--diff="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --diff: %s\n", arg)
-				return 2
-			}
-			useDiff = v
-		case arg == "--hops" || arg == "--max-hops":
-			if i+1 >= len(args) {
-				fmt.Fprintf(stderr, "Fehler: %s benötigt eine positive Ganzzahl.\n", arg)
-				return 2
-			}
-			i++
-			h, err := strconv.Atoi(args[i])
-			if err != nil || h <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültige Hop-Anzahl %q (erwartet >= 1).\n", args[i])
-				return 2
-			}
-			maxHops = h
-		case strings.HasPrefix(arg, "--hops="):
-			raw := strings.TrimPrefix(arg, "--hops=")
-			h, err := strconv.Atoi(raw)
-			if err != nil || h <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültige Hop-Anzahl %q (erwartet >= 1).\n", raw)
-				return 2
-			}
-			maxHops = h
-		case strings.HasPrefix(arg, "--max-hops="):
-			raw := strings.TrimPrefix(arg, "--max-hops=")
-			h, err := strconv.Atoi(raw)
-			if err != nil || h <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültige Hop-Anzahl %q (erwartet >= 1).\n", raw)
-				return 2
-			}
-			maxHops = h
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-impact [pfad] [--target <csv> | --diff] [--hops 3]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für graph-impact: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("graph-impact", stderr)
+	addTarget := func(v string) error { targets = append(targets, splitCSVItems(v)...); return nil }
+	fs.Func("target", "", addTarget)
+	fs.Func("t", "", addTarget)
+	fs.BoolVar(&useDiff, "diff", false, "")
+	fs.BoolVar(&useDiff, "d", false, "")
+	fs.Var((*decimalInt)(&maxHops), "hops", "")
+	fs.Var((*decimalInt)(&maxHops), "max-hops", "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-impact [pfad] [--target <csv> | --diff] [--hops 3]")
+	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	if maxHops <= 0 {
+		fmt.Fprintf(stderr, "Fehler: ungültige Hop-Anzahl %q (erwartet >= 1).\n", strconv.Itoa(maxHops))
+		return 2
 	}
 
 	if useDiff && len(targets) > 0 {
@@ -250,35 +216,24 @@ func printGraphImpactReport(stdout io.Writer, absPath string, useDiff bool, repo
 
 func runGraphHealth(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 	refresh := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--refresh":
-			refresh = true
-		case strings.HasPrefix(arg, "--refresh="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--refresh="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --refresh: %s\n", arg)
-				return 2
-			}
-			refresh = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-health [pfad] [--refresh]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für graph-health: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("graph-health", stderr)
+	fs.BoolVar(&refresh, "refresh", false, "")
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops graph-health [pfad] [--refresh]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
 	}
 
 	absPath, err := resolveExistingDir(repoArg)
@@ -403,7 +358,6 @@ func printGraphHealthReport(stdout io.Writer, absPath string, g *codegraph.CodeG
 
 func runGraphPack(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 	task := ""
 	var focusFiles []string
 	maxTokens := cliGraphV2DefaultTokens
@@ -411,107 +365,42 @@ func runGraphPack(args []string, stdout, stderr io.Writer) int {
 	includeSnippets := false
 	includeTests := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--task":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --task benötigt eine Aufgabenbeschreibung.")
-				return 2
-			}
-			i++
-			task = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--task="):
-			task = strings.TrimSpace(strings.TrimPrefix(arg, "--task="))
-		case arg == "--focus":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --focus benötigt eine kommaseparierte Liste von Dateien.")
-				return 2
-			}
-			i++
-			focusFiles = append(focusFiles, splitCSVItems(args[i])...)
-		case strings.HasPrefix(arg, "--focus="):
-			focusFiles = append(focusFiles, splitCSVItems(strings.TrimPrefix(arg, "--focus="))...)
-		case arg == "--tokens" || arg == "--max-tokens":
-			if i+1 >= len(args) {
-				fmt.Fprintf(stderr, "Fehler: %s benötigt eine positive Token-Anzahl.\n", arg)
-				return 2
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiges Token-Budget %q (erwartet > 0).\n", args[i])
-				return 2
-			}
-			maxTokens = n
-		case strings.HasPrefix(arg, "--tokens="):
-			raw := strings.TrimPrefix(arg, "--tokens=")
-			n, err := strconv.Atoi(raw)
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiges Token-Budget %q (erwartet > 0).\n", raw)
-				return 2
-			}
-			maxTokens = n
-		case strings.HasPrefix(arg, "--max-tokens="):
-			raw := strings.TrimPrefix(arg, "--max-tokens=")
-			n, err := strconv.Atoi(raw)
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiges Token-Budget %q (erwartet > 0).\n", raw)
-				return 2
-			}
-			maxTokens = n
-		case arg == "--max-files":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --max-files benötigt eine positive Ganzzahl.")
-				return 2
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültige Dateianzahl %q (erwartet > 0).\n", args[i])
-				return 2
-			}
-			maxFiles = n
-		case strings.HasPrefix(arg, "--max-files="):
-			raw := strings.TrimPrefix(arg, "--max-files=")
-			n, err := strconv.Atoi(raw)
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültige Dateianzahl %q (erwartet > 0).\n", raw)
-				return 2
-			}
-			maxFiles = n
-		case arg == "--snippets":
-			includeSnippets = true
-		case strings.HasPrefix(arg, "--snippets="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--snippets="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --snippets: %s\n", arg)
-				return 2
-			}
-			includeSnippets = v
-		case arg == "--tests":
-			includeTests = true
-		case strings.HasPrefix(arg, "--tests="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--tests="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --tests: %s\n", arg)
-				return 2
-			}
-			includeTests = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, `Verwendung: zenit-ops graph-pack [pfad] --task "<aufgabe>" [--tokens 4000] [--snippets] [--tests]`)
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für graph-pack: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
+	fs := newFlagSet("graph-pack", stderr)
+	fs.StringVar(&task, "task", "", "")
+	fs.Func("focus", "", func(v string) error { focusFiles = append(focusFiles, splitCSVItems(v)...); return nil })
+	fs.Var((*decimalInt)(&maxTokens), "tokens", "")
+	fs.Var((*decimalInt)(&maxTokens), "max-tokens", "")
+	fs.Func("max-files", "", func(v string) error {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return fmt.Errorf("ungültige Dateianzahl %q (erwartet > 0)", v)
 		}
+		maxFiles = n
+		return nil
+	})
+	fs.BoolVar(&includeSnippets, "snippets", false, "")
+	fs.BoolVar(&includeTests, "tests", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, `Verwendung: zenit-ops graph-pack [pfad] --task "<aufgabe>" [--tokens 4000] [--snippets] [--tests]`)
+	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
+	}
+	task = strings.TrimSpace(task)
+	if maxTokens <= 0 {
+		fmt.Fprintf(stderr, "Fehler: ungültiges Token-Budget %q (erwartet > 0).\n", strconv.Itoa(maxTokens))
+		return 2
 	}
 
 	if task == "" {

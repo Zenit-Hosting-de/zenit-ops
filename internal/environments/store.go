@@ -1,6 +1,7 @@
 package environments
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 )
 
 var (
@@ -26,6 +29,7 @@ type Store struct {
 	mu      sync.RWMutex
 	baseDir string
 	cache   map[string][]Environment
+	raws    map[string][]byte // file content the cache entry was parsed from
 }
 
 // NewStore opens or creates the environments store inside dataDir.
@@ -40,6 +44,7 @@ func NewStore(dataDir string) (*Store, error) {
 	return &Store{
 		baseDir: baseDir,
 		cache:   make(map[string][]Environment),
+		raws:    make(map[string][]byte),
 	}, nil
 }
 
@@ -59,17 +64,20 @@ func (s *Store) filePath(wsID string) string {
 }
 
 func (s *Store) loadLocked(wsID string) ([]Environment, error) {
-	if cached, ok := s.cache[wsID]; ok {
-		return cached, nil
-	}
 	path := s.filePath(wsID)
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			s.cache[wsID] = []Environment{}
+			delete(s.raws, wsID)
 			return s.cache[wsID], nil
 		}
 		return nil, fmt.Errorf("read environments file: %w", err)
+	}
+	// The daemon and `zenit-ops mcp` subprocesses share this file; mtime+size would miss a same-size
+	// rewrite within one timestamp tick, so the parsed cache is keyed on the file content.
+	if cached, ok := s.cache[wsID]; ok && bytes.Equal(raw, s.raws[wsID]) {
+		return cached, nil
 	}
 	var loaded []Environment
 	if len(strings.TrimSpace(string(raw))) > 0 {
@@ -84,6 +92,7 @@ func (s *Store) loadLocked(wsID string) ([]Environment, error) {
 		loaded[i] = normalizeStoredEnv(wsID, loaded[i])
 	}
 	s.cache[wsID] = loaded
+	s.raws[wsID] = raw
 	return loaded, nil
 }
 
@@ -96,19 +105,12 @@ func (s *Store) saveLocked(wsID string, envs []Environment) error {
 		return err
 	}
 	target := s.filePath(wsID)
-	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
+	// Unique temp file: a fixed "<file>.tmp" is clobbered when two processes save at once.
+	if err := config.WriteFileAtomic(target, raw, 0o600); err != nil {
 		return err
 	}
 	s.cache[wsID] = envs
+	s.raws[wsID] = raw
 	return nil
 }
 
@@ -319,7 +321,7 @@ func (s *Store) AddKnowledge(wsID, envID string, entry KnowledgeEntry) (Knowledg
 	}
 	entry.Category = normalizeKnowledgeCategory(entry.Category)
 	entry.Source = normalizeKnowledgeSource(entry.Source)
-	entry.Tags = cleanStringSlice(entry.Tags)
+	entry.Tags = config.CleanStringSlice(entry.Tags)
 	entry.CreatedAt = now
 	entry.UpdatedAt = now
 
@@ -554,7 +556,7 @@ func normalizeIncomingEnv(env Environment, existing *Environment, now time.Time)
 	env.BaseURL = strings.TrimSpace(env.BaseURL)
 	env.HealthURL = strings.TrimSpace(env.HealthURL)
 	env.LoginURL = strings.TrimSpace(env.LoginURL)
-	env.TestRoutes = cleanStringSlice(env.TestRoutes)
+	env.TestRoutes = config.CleanStringSlice(env.TestRoutes)
 
 	// Database defaults & password preservation
 	db := env.Database
@@ -660,7 +662,7 @@ func normalizeIncomingEnv(env Environment, existing *Environment, now time.Time)
 		k.Category = normalizeKnowledgeCategory(k.Category)
 		k.Title = strings.TrimSpace(k.Title)
 		k.Content = strings.TrimSpace(k.Content)
-		k.Tags = cleanStringSlice(k.Tags)
+		k.Tags = config.CleanStringSlice(k.Tags)
 		k.Source = normalizeKnowledgeSource(k.Source)
 		if k.Title == "" && k.Content == "" {
 			continue
@@ -775,26 +777,6 @@ func ensureUniqueSlug(candidate, ignoreID string, existing []Environment) string
 		}
 	}
 	return candidate + "-" + newID("s")
-}
-
-func cleanStringSlice(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	seen := make(map[string]bool, len(in))
-	out := make([]string, 0, len(in))
-	for _, s := range in {
-		trimmed := strings.TrimSpace(s)
-		if trimmed == "" || seen[trimmed] {
-			continue
-		}
-		seen[trimmed] = true
-		out = append(out, trimmed)
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }
 
 func newID(prefix string) string {

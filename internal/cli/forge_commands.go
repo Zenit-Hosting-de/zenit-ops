@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -136,27 +138,19 @@ func sanitizeForgeInstanceForOutput(inst gitforge.InstanceConfig) gitforge.Insta
 func runForgeList(args []string, stdout, stderr io.Writer, dataDir string) int {
 	asJSON := false
 
-	for _, arg := range args {
-		switch {
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops forge list [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für forge list: %s\n", arg)
-			return 2
-		default:
-			fmt.Fprintf(stderr, "Fehler: unerwartetes Positionsargument für forge list: %s\n", arg)
-			return 2
-		}
+	fs := newFlagSet("forge list", stderr)
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops forge list [--json]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 0 {
+		fmt.Fprintf(stderr, "Fehler: unerwartetes Positionsargument für forge list: %s\n", pos[0])
+		return 2
 	}
 
 	svc, err := gitforge.NewService(resolveDataDir(dataDir))
@@ -229,122 +223,48 @@ func runForgeAdd(args []string, stdout, stderr io.Writer, dataDir string) int {
 		asJSON    bool
 	)
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--name" || arg == "-n":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --name benötigt einen Instanznamen.")
-				return 2
-			}
-			i++
-			name = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--name="):
-			name = strings.TrimSpace(strings.TrimPrefix(arg, "--name="))
-		case arg == "--provider" || arg == "-p":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --provider benötigt 'github' oder 'gitlab'.")
-				return 2
-			}
-			i++
-			provider = strings.ToLower(strings.TrimSpace(args[i]))
-		case strings.HasPrefix(arg, "--provider="):
-			provider = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(arg, "--provider=")))
-		case arg == "--url" || arg == "--base-url":
-			if i+1 >= len(args) {
-				fmt.Fprintf(stderr, "Fehler: %s benötigt eine Basis-URL (z. B. https://gitlab.firma.de).\n", arg)
-				return 2
-			}
-			i++
-			baseURL = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--url="):
-			baseURL = strings.TrimSpace(strings.TrimPrefix(arg, "--url="))
-		case strings.HasPrefix(arg, "--base-url="):
-			baseURL = strings.TrimSpace(strings.TrimPrefix(arg, "--base-url="))
-		case arg == "--api-url" || arg == "--api-base-url":
-			if i+1 >= len(args) {
-				fmt.Fprintf(stderr, "Fehler: %s benötigt eine API-URL.\n", arg)
-				return 2
-			}
-			i++
-			apiURL = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--api-url="):
-			apiURL = strings.TrimSpace(strings.TrimPrefix(arg, "--api-url="))
-		case strings.HasPrefix(arg, "--api-base-url="):
-			apiURL = strings.TrimSpace(strings.TrimPrefix(arg, "--api-base-url="))
-		case arg == "--token" || arg == "-t":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --token benötigt ein Personal Access Token.")
-				return 2
-			}
-			i++
-			token = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--token="):
-			token = strings.TrimSpace(strings.TrimPrefix(arg, "--token="))
-		case arg == "--token-env":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --token-env benötigt den Namen einer Umgebungsvariable (z. B. GITLAB_TOKEN).")
-				return 2
-			}
-			i++
-			tokenEnv = strings.TrimSpace(args[i])
-			if tokenEnv == "" {
-				fmt.Fprintln(stderr, "Fehler: --token-env benötigt einen nicht-leeren Variablennamen.")
-				return 2
-			}
-		case strings.HasPrefix(arg, "--token-env="):
-			tokenEnv = strings.TrimSpace(strings.TrimPrefix(arg, "--token-env="))
-			if tokenEnv == "" {
-				fmt.Fprintln(stderr, "Fehler: --token-env benötigt einen nicht-leeren Variablennamen.")
-				return 2
-			}
-		case arg == "--namespace":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --namespace benötigt eine Organisation oder Gruppe.")
-				return 2
-			}
-			i++
-			namespace = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--namespace="):
-			namespace = strings.TrimSpace(strings.TrimPrefix(arg, "--namespace="))
-		case arg == "--insecure":
-			insecure = true
-		case strings.HasPrefix(arg, "--insecure="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--insecure="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --insecure: %s\n", arg)
-				return 2
-			}
-			insecure = v
-		case arg == "--default":
-			isDefault = true
-		case strings.HasPrefix(arg, "--default="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--default="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --default: %s\n", arg)
-				return 2
-			}
-			isDefault = v
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops forge add --name <name> --provider github|gitlab --url <baseUrl> [--api-url <url>] [--token <pat> | --token-env <envVar>] [--namespace <ns>] [--insecure] [--default] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für forge add: %s\n", arg)
-			return 2
-		default:
-			fmt.Fprintf(stderr, "Fehler: unerwartetes Positionsargument für forge add: %s\n", arg)
-			return 2
+	fs := newFlagSet("forge add", stderr)
+	fs.StringVar(&name, "name", "", "")
+	fs.StringVar(&name, "n", "", "")
+	fs.StringVar(&provider, "provider", "", "")
+	fs.StringVar(&provider, "p", "", "")
+	fs.StringVar(&baseURL, "url", "", "")
+	fs.StringVar(&baseURL, "base-url", "", "")
+	fs.StringVar(&apiURL, "api-url", "", "")
+	fs.StringVar(&apiURL, "api-base-url", "", "")
+	fs.StringVar(&token, "token", "", "")
+	fs.StringVar(&token, "t", "", "")
+	fs.Func("token-env", "", func(v string) error {
+		tokenEnv = strings.TrimSpace(v)
+		if tokenEnv == "" {
+			return errors.New("--token-env benötigt einen nicht-leeren Variablennamen")
 		}
+		return nil
+	})
+	fs.StringVar(&namespace, "namespace", "", "")
+	fs.BoolVar(&insecure, "insecure", false, "")
+	fs.BoolVar(&isDefault, "default", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops forge add --name <name> --provider github|gitlab --url <baseUrl> [--api-url <url>] [--token <pat> | --token-env <envVar>] [--namespace <ns>] [--insecure] [--default] [--json]")
 	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 0 {
+		fmt.Fprintf(stderr, "Fehler: unerwartetes Positionsargument für forge add: %s\n", pos[0])
+		return 2
+	}
+	name = strings.TrimSpace(name)
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	baseURL = strings.TrimSpace(baseURL)
+	apiURL = strings.TrimSpace(apiURL)
+	token = strings.TrimSpace(token)
+	namespace = strings.TrimSpace(namespace)
 
 	if provider != string(gitforge.ProviderGitHub) && provider != string(gitforge.ProviderGitLab) {
 		fmt.Fprintln(stderr, "Fehler: --provider ist erforderlich und muss 'github' oder 'gitlab' sein.")
@@ -430,30 +350,22 @@ func runForgeRemove(args []string, stdout, stderr io.Writer, dataDir string) int
 	id := ""
 	asJSON := false
 
-	for _, arg := range args {
-		switch {
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops forge remove <id> [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für forge remove: %s\n", arg)
-			return 2
-		default:
-			if id != "" {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge remove: %s\n", arg)
-				return 2
-			}
-			id = strings.TrimSpace(arg)
-		}
+	fs := newFlagSet("forge remove", stderr)
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops forge remove <id> [--json]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge remove: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		id = strings.TrimSpace(pos[0])
 	}
 
 	if id == "" {
@@ -487,30 +399,22 @@ func runForgeTest(args []string, stdout, stderr io.Writer, dataDir string) int {
 	id := ""
 	asJSON := false
 
-	for _, arg := range args {
-		switch {
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops forge test <id> [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für forge test: %s\n", arg)
-			return 2
-		default:
-			if id != "" {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge test: %s\n", arg)
-				return 2
-			}
-			id = strings.TrimSpace(arg)
-		}
+	fs := newFlagSet("forge test", stderr)
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops forge test <id> [--json]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge test: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		id = strings.TrimSpace(pos[0])
 	}
 
 	if id == "" {
@@ -577,34 +481,24 @@ func runForgeTest(args []string, stdout, stderr io.Writer, dataDir string) int {
 
 func runForgeDetect(args []string, stdout, stderr io.Writer, dataDir string) int {
 	repoArg := "."
-	pathSet := false
 	asJSON := false
 
-	for _, arg := range args {
-		switch {
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops forge detect [pfad] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für forge detect: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge detect: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("forge detect", stderr)
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops forge detect [pfad] [--json]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge detect: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
 	}
 
 	absPath, err := resolveExistingDir(repoArg)
@@ -680,79 +574,38 @@ func runForgeIssues(args []string, stdout, stderr io.Writer, dataDir string) int
 	limit := cliForgeDefaultIssuesLimit
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--state" || arg == "-s":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --state benötigt 'open', 'closed' oder 'all'.")
-				return 2
-			}
-			i++
-			state = strings.ToLower(strings.TrimSpace(args[i]))
-		case strings.HasPrefix(arg, "--state="):
-			state = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(arg, "--state=")))
-		case arg == "--instance" || arg == "-i":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --instance benötigt eine Instanz-ID.")
-				return 2
-			}
-			i++
-			instanceID = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--instance="):
-			instanceID = strings.TrimSpace(strings.TrimPrefix(arg, "--instance="))
-		case arg == "--repo":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --repo benötigt einen Repository-Pfad (z. B. owner/repo).")
-				return 2
-			}
-			i++
-			repoOverride = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--repo="):
-			repoOverride = strings.TrimSpace(strings.TrimPrefix(arg, "--repo="))
-		case arg == "--limit" || arg == "-l":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --limit benötigt eine positive Ganzzahl.")
-				return 2
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiges Limit %q (erwartet >= 1).\n", args[i])
-				return 2
-			}
-			limit = n
-		case strings.HasPrefix(arg, "--limit="):
-			raw := strings.TrimPrefix(arg, "--limit=")
-			n, err := strconv.Atoi(raw)
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiges Limit %q (erwartet >= 1).\n", raw)
-				return 2
-			}
-			limit = n
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops forge issues [pfad] [--state open|closed|all] [--instance <id>] [--limit 20] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für forge issues: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge issues: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("forge issues", stderr)
+	fs.StringVar(&state, "state", state, "")
+	fs.StringVar(&state, "s", state, "")
+	fs.StringVar(&instanceID, "instance", "", "")
+	fs.StringVar(&instanceID, "i", "", "")
+	fs.StringVar(&repoOverride, "repo", "", "")
+	fs.Var((*decimalInt)(&limit), "limit", "")
+	fs.Var((*decimalInt)(&limit), "l", "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops forge issues [pfad] [--state open|closed|all] [--instance <id>] [--limit 20] [--json]")
+	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge issues: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg, pathSet = pos[0], true
+	}
+	state = strings.ToLower(strings.TrimSpace(state))
+	instanceID = strings.TrimSpace(instanceID)
+	repoOverride = strings.TrimSpace(repoOverride)
+	if limit <= 0 {
+		fmt.Fprintf(stderr, "Fehler: ungültiges Limit %q (erwartet >= 1).\n", strconv.Itoa(limit))
+		return 2
 	}
 
 	switch state {
@@ -839,79 +692,38 @@ func runForgePRs(args []string, stdout, stderr io.Writer, dataDir string) int {
 	limit := cliForgeDefaultPRsLimit
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--state" || arg == "-s":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --state benötigt 'open', 'closed' oder 'all'.")
-				return 2
-			}
-			i++
-			state = strings.ToLower(strings.TrimSpace(args[i]))
-		case strings.HasPrefix(arg, "--state="):
-			state = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(arg, "--state=")))
-		case arg == "--instance" || arg == "-i":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --instance benötigt eine Instanz-ID.")
-				return 2
-			}
-			i++
-			instanceID = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--instance="):
-			instanceID = strings.TrimSpace(strings.TrimPrefix(arg, "--instance="))
-		case arg == "--repo":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --repo benötigt einen Repository-Pfad (z. B. owner/repo).")
-				return 2
-			}
-			i++
-			repoOverride = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--repo="):
-			repoOverride = strings.TrimSpace(strings.TrimPrefix(arg, "--repo="))
-		case arg == "--limit" || arg == "-l":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --limit benötigt eine positive Ganzzahl.")
-				return 2
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiges Limit %q (erwartet >= 1).\n", args[i])
-				return 2
-			}
-			limit = n
-		case strings.HasPrefix(arg, "--limit="):
-			raw := strings.TrimPrefix(arg, "--limit=")
-			n, err := strconv.Atoi(raw)
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiges Limit %q (erwartet >= 1).\n", raw)
-				return 2
-			}
-			limit = n
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops forge prs [pfad] [--state open|closed|all] [--instance <id>] [--limit 20] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für forge prs: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge prs: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("forge prs", stderr)
+	fs.StringVar(&state, "state", state, "")
+	fs.StringVar(&state, "s", state, "")
+	fs.StringVar(&instanceID, "instance", "", "")
+	fs.StringVar(&instanceID, "i", "", "")
+	fs.StringVar(&repoOverride, "repo", "", "")
+	fs.Var((*decimalInt)(&limit), "limit", "")
+	fs.Var((*decimalInt)(&limit), "l", "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops forge prs [pfad] [--state open|closed|all] [--instance <id>] [--limit 20] [--json]")
+	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge prs: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg, pathSet = pos[0], true
+	}
+	state = strings.ToLower(strings.TrimSpace(state))
+	instanceID = strings.TrimSpace(instanceID)
+	repoOverride = strings.TrimSpace(repoOverride)
+	if limit <= 0 {
+		fmt.Fprintf(stderr, "Fehler: ungültiges Limit %q (erwartet >= 1).\n", strconv.Itoa(limit))
+		return 2
 	}
 
 	switch state {
@@ -1006,70 +818,35 @@ func runForgeCI(args []string, stdout, stderr io.Writer, dataDir string) int {
 	limit := cliForgeDefaultCILimit
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--instance" || arg == "-i":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --instance benötigt eine Instanz-ID.")
-				return 2
-			}
-			i++
-			instanceID = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--instance="):
-			instanceID = strings.TrimSpace(strings.TrimPrefix(arg, "--instance="))
-		case arg == "--repo":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --repo benötigt einen Repository-Pfad (z. B. owner/repo).")
-				return 2
-			}
-			i++
-			repoOverride = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--repo="):
-			repoOverride = strings.TrimSpace(strings.TrimPrefix(arg, "--repo="))
-		case arg == "--limit" || arg == "-l":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --limit benötigt eine positive Ganzzahl.")
-				return 2
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiges Limit %q (erwartet >= 1).\n", args[i])
-				return 2
-			}
-			limit = n
-		case strings.HasPrefix(arg, "--limit="):
-			raw := strings.TrimPrefix(arg, "--limit=")
-			n, err := strconv.Atoi(raw)
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiges Limit %q (erwartet >= 1).\n", raw)
-				return 2
-			}
-			limit = n
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops forge ci [pfad] [--instance <id>] [--limit 15] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für forge ci: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge ci: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("forge ci", stderr)
+	fs.StringVar(&instanceID, "instance", "", "")
+	fs.StringVar(&instanceID, "i", "", "")
+	fs.StringVar(&repoOverride, "repo", "", "")
+	fs.Var((*decimalInt)(&limit), "limit", "")
+	fs.Var((*decimalInt)(&limit), "l", "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops forge ci [pfad] [--instance <id>] [--limit 15] [--json]")
+	}
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente für forge ci: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg, pathSet = pos[0], true
+	}
+	instanceID = strings.TrimSpace(instanceID)
+	repoOverride = strings.TrimSpace(repoOverride)
+	if limit <= 0 {
+		fmt.Fprintf(stderr, "Fehler: ungültiges Limit %q (erwartet >= 1).\n", strconv.Itoa(limit))
+		return 2
 	}
 
 	absPath := ""

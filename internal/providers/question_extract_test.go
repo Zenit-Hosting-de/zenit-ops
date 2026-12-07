@@ -3,6 +3,7 @@ package providers
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
@@ -464,4 +465,19 @@ func TestExtractStructuredQuestionsEdgeCasesAndHelper(t *testing.T) {
 			t.Fatalf("expected nil for empty ParsedLine, got %#v", got)
 		}
 	})
+}
+
+func TestClaudeCodeToolResultUserLineIsSummarized(t *testing.T) {
+	content := strings.Repeat("x", 20*1024)
+	line := `{"type":"user","session_id":"sess-1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"` + content + `"}]}}`
+	parsed := (&ClaudeCodeAdapter{}).ParseStreamLine(line, false)
+	if parsed.EventType != bus.EventStdout || len(parsed.Message) >= 64 || strings.Contains(parsed.Message, "xxx") {
+		t.Fatalf("expected short stdout summary, got type=%s message=%q", parsed.EventType, parsed.Message)
+	}
+	if parsed.Raw != line || parsed.Usage != nil {
+		t.Fatalf("expected Raw kept and no usage, got usage=%+v", parsed.Usage)
+	}
+	if qs := ExtractQuestionsFromParsedLine(parsed); len(qs) != 0 {
+		t.Fatalf("tool_result must not yield questions, got %#v", qs)
+	}
 }

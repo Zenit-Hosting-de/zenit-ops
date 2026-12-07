@@ -3,8 +3,11 @@ package snapshot
 import (
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,7 +17,10 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
 )
 
-const redactedPlaceholder = "[REDACTED]"
+const (
+	redactedPlaceholder = "[REDACTED]"
+	maxBundleItems      = 1000
+)
 
 var (
 	rePEMBlock          = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
@@ -159,12 +165,23 @@ func ImportWorkspace(
 	if strings.TrimSpace(ws.ID) == "" {
 		return res, errors.New("Workspace-ID darf nicht leer sein")
 	}
+	// Each memory/service/request item rewrites its whole store file, so an unbounded list costs quadratic I/O.
+	b := req.Bundle
+	for _, s := range []struct {
+		name string
+		n    int
+	}{{"layers", len(b.Layers)}, {"pinnedMemory", len(b.PinnedMemory)}, {"customServices", len(b.CustomServices)}, {"savedRequests", len(b.SavedRequests)}} {
+		if s.n > maxBundleItems {
+			return res, fmt.Errorf("Team-Blueprint zu groß: Abschnitt %q hat %d Einträge, höchstens %d erlaubt", s.name, s.n, maxBundleItems)
+		}
+	}
 
 	// 1. Policy import
 	if req.ImportPolicy {
 		if cfgStore == nil {
 			res.Warnings = append(res.Warnings, "Policy konnte nicht importiert werden: Config-Store nicht verfügbar.")
 		} else {
+			res.Warnings = append(res.Warnings, policyActivationWarnings(cfgStore, ws.ID, req.Bundle.Policy)...)
 			if !req.DryRun {
 				if _, err := cfgStore.SetPolicy(ws.ID, req.Bundle.Policy); err != nil {
 					return res, fmt.Errorf("Policy importieren: %w", err)
@@ -211,6 +228,11 @@ func ImportWorkspace(
 		} else {
 			importedLayers := make([]config.LayerConfig, 0, len(req.Bundle.Layers))
 			seenLayerIDs := make(map[string]struct{}, len(req.Bundle.Layers))
+			// Merge onto existing layers so fields the bundle does not carry (access, approvals, deploy, ...) survive.
+			var existingLayers []config.LayerConfig
+			if cur, ok := cfgStore.GetWorkspace(ws.ID); ok {
+				existingLayers = cur.Layers
+			}
 			for idx, rawLayer := range req.Bundle.Layers {
 				layerID := strings.TrimSpace(rawLayer.ID)
 				if layerID == "" {
@@ -228,10 +250,19 @@ func ImportWorkspace(
 					continue
 				}
 
+				layer := config.LayerConfig{CanRequest: []string{}, MaxHops: 2}
+				for _, ex := range existingLayers {
+					if strings.EqualFold(strings.TrimSpace(ex.ID), layerID) {
+						layer = ex
+						break
+					}
+				}
+
+				// The pipeline reads ContractFile (relative to the layer, or absolute) into agent handoff prompts.
 				contractFile := strings.TrimSpace(rawLayer.ContractFile)
-				if contractFile != "" && config.IsProtectedPath(contractFile) {
-					res.Warnings = append(res.Warnings, fmt.Sprintf("Layer %q: geschützter ContractFile-Pfad %q wurde ignoriert.", layerID, contractFile))
-					contractFile = ""
+				if contractFile != "" && !contractFileInsideWorkspace(ws.Path, rawLayer.RelativePath, contractFile) {
+					res.Warnings = append(res.Warnings, fmt.Sprintf("Layer %q: ContractFile-Pfad %q ist geschützt oder liegt außerhalb des Workspaces und wurde ignoriert.", layerID, contractFile))
+					contractFile = layer.ContractFile
 				}
 
 				layerName := strings.TrimSpace(rawLayer.Name)
@@ -247,27 +278,33 @@ func ImportWorkspace(
 				}
 
 				seenLayerIDs[normID] = struct{}{}
-				importedLayers = append(importedLayers, config.LayerConfig{
-					ID:               layerID,
-					Name:             layerName,
-					Role:             strings.TrimSpace(rawLayer.Role),
-					Path:             resolvedPath,
-					Provider:         strings.TrimSpace(rawLayer.Provider),
-					Model:            strings.TrimSpace(rawLayer.Model),
-					Effort:           strings.TrimSpace(rawLayer.Effort),
-					AutoBranchPrefix: strings.TrimSpace(rawLayer.DefaultBranch),
-					PostHook:         redactSecrets(strings.TrimSpace(rawLayer.PostHook)),
-					ContractFile:     contractFile,
-					Triggers:         triggers,
-					CanRequest:       []string{},
-					UseWorktree:      rawLayer.UseWorktree,
-					MaxHops:          2,
-				})
+				layer.ID = layerID
+				layer.Name = layerName
+				layer.Role = strings.TrimSpace(rawLayer.Role)
+				layer.Path = resolvedPath
+				layer.Provider = strings.TrimSpace(rawLayer.Provider)
+				layer.Model = strings.TrimSpace(rawLayer.Model)
+				layer.Effort = strings.TrimSpace(rawLayer.Effort)
+				layer.AutoBranchPrefix = strings.TrimSpace(rawLayer.DefaultBranch)
+				layer.PostHook = redactSecrets(strings.TrimSpace(rawLayer.PostHook))
+				if layer.PostHook != "" {
+					res.Warnings = append(res.Warnings, fmt.Sprintf("Layer %q: postHook %q wird nach jedem Pipeline-Lauf dieses Layers als Shell-Befehl ausgeführt.", layerID, layer.PostHook))
+				}
+				layer.ContractFile = contractFile
+				layer.Triggers = triggers
+				layer.UseWorktree = rawLayer.UseWorktree
+				importedLayers = append(importedLayers, layer)
 			}
 
 			if len(importedLayers) > 0 {
+				merged := importedLayers
+				for _, ex := range existingLayers {
+					if _, mentioned := seenLayerIDs[strings.ToLower(strings.TrimSpace(ex.ID))]; !mentioned {
+						merged = append(merged, ex)
+					}
+				}
 				if !req.DryRun {
-					if _, err := cfgStore.SetLayers(ws.ID, importedLayers); err != nil {
+					if _, err := cfgStore.SetLayers(ws.ID, merged); err != nil {
 						return res, fmt.Errorf("Layer importieren: %w", err)
 					}
 				}
@@ -362,6 +399,7 @@ func ImportWorkspace(
 			if len(svc.Env) > 0 {
 				res.Warnings = append(res.Warnings, fmt.Sprintf("Service %q: mitgelieferte Env-Variablen wurden aus Sicherheitsgründen ignoriert.", name))
 			}
+			res.Warnings = append(res.Warnings, fmt.Sprintf("Service %q: Befehl %q wird beim Start des Services ausgeführt.", name, redactSecrets(command)))
 
 			if req.DryRun {
 				res.ServicesAdded++
@@ -417,6 +455,9 @@ func ImportWorkspace(
 				continue
 			}
 			seenReqs[dedupeKey] = struct{}{}
+			if strings.Contains(fmt.Sprint(safeReq.URL, safeReq.Body, safeReq.Headers, safeReq.QueryParams), redactedPlaceholder) {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("API-Request %q enthält geschwärzte Werte (%s), die nach dem Import neu gesetzt werden müssen.", safeReq.Name, redactedPlaceholder))
+			}
 
 			if req.DryRun {
 				res.RequestsAdded++
@@ -618,6 +659,41 @@ func resolveSafeWorkingDir(wsPath, workingDir string) (string, error) {
 	return absCandidate, nil
 }
 
+// contractFileInsideWorkspace reports whether contract, resolved against the layer directory, stays inside the workspace.
+func contractFileInsideWorkspace(wsPath, layerRelPath, contract string) bool {
+	slash := strings.ReplaceAll(contract, "\\", "/")
+	if filepath.IsAbs(contract) || strings.HasPrefix(slash, "/") || hasWindowsDrivePrefix(slash) {
+		return false
+	}
+	_, err := resolveSafeWorkingDir(wsPath, path.Join(strings.ReplaceAll(layerRelPath, "\\", "/"), slash))
+	return err == nil
+}
+
+// policyActivationWarnings lists what importing p would loosen or inject compared to the workspace's current policy.
+func policyActivationWarnings(cfgStore *config.Store, wsID string, p config.PolicyConfig) []string {
+	cur, err := cfgStore.GetPolicy(wsID)
+	if err != nil {
+		cur = config.DefaultPolicy()
+	}
+	var out []string
+	var removed []string
+	for _, c := range cur.BlockedCommands {
+		if !slices.ContainsFunc(p.BlockedCommands, func(n string) bool { return strings.EqualFold(strings.TrimSpace(n), c) }) {
+			removed = append(removed, strconv.Quote(c))
+		}
+	}
+	if len(removed) > 0 {
+		out = append(out, "Policy: blockierte Befehle werden entfernt und damit erlaubt: "+strings.Join(removed, ", "))
+	}
+	if p.AllowDirectPush && !cur.AllowDirectPush {
+		out = append(out, "Policy: Direct-Push auf geschützte Branches wird erlaubt.")
+	}
+	for _, r := range p.CustomRules {
+		out = append(out, fmt.Sprintf("Policy: Regel %q wird in jeden Agent-Prompt übernommen: %s", redactSecrets(r.Title), redactSecrets(r.Instruction)))
+	}
+	return out
+}
+
 func hasWindowsDrivePrefix(p string) bool {
 	if len(p) < 2 {
 		return false
@@ -682,6 +758,19 @@ func sanitizeSavedRequest(req apistudio.SavedRequest) apistudio.SavedRequest {
 		cp.Headers = headers
 	} else {
 		cp.Headers = nil
+	}
+
+	// apistudio stores QueryParams verbatim (only headers and auth are redacted on save).
+	if len(req.QueryParams) > 0 {
+		params := make(map[string]string, len(req.QueryParams))
+		for k, v := range req.QueryParams {
+			if isSensitiveHeader(k) || reURLQuerySecret.MatchString("?"+strings.TrimSpace(k)+"=x") {
+				params[k] = redactedPlaceholder
+			} else {
+				params[k] = redactSecrets(v)
+			}
+		}
+		cp.QueryParams = params
 	}
 
 	if len(req.Assertions) > 0 {

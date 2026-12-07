@@ -8,11 +8,13 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -129,7 +131,7 @@ func loadIgnoreMatcher(rootPath string) *ignoreMatcher {
 	m := &ignoreMatcher{}
 	for _, name := range []string{config.AgentIgnoreFileName, config.LegacyAgentsIgnoreFileName, ".zenitignore"} {
 		full := filepath.Join(rootPath, name)
-		raw, err := os.ReadFile(full)
+		raw, err := readRegularFile(full, maxFileBytes)
 		if err != nil {
 			continue
 		}
@@ -210,8 +212,21 @@ func readGoModulePath(rootPath string) string {
 	return readGoModulePathFromFile(filepath.Join(rootPath, "go.mod"))
 }
 
+// readRegularFile reads p only when it resolves to a regular file of at most limit bytes: repo
+// content can symlink fixed-name files (go.mod, tsconfig.json, ...) to /dev/zero or a FIFO.
+func readRegularFile(p string, limit int64) ([]byte, error) {
+	fi, err := os.Stat(p)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > limit {
+		return nil, fs.ErrInvalid
+	}
+	return os.ReadFile(p)
+}
+
 func readGoModulePathFromFile(goModPath string) string {
-	raw, err := os.ReadFile(goModPath)
+	raw, err := readRegularFile(goModPath, maxFileBytes)
 	if err != nil {
 		return ""
 	}
@@ -230,7 +245,7 @@ func readGoModulePathFromFile(goModPath string) string {
 }
 
 func parseGoWorkUseDirs(goWorkPath string) []string {
-	raw, err := os.ReadFile(goWorkPath)
+	raw, err := readRegularFile(goWorkPath, maxFileBytes)
 	if err != nil {
 		return nil
 	}
@@ -396,12 +411,10 @@ type scanWorkerResult struct {
 	skipped      bool
 }
 
-func scanRepository(rootPath string) ([]*parsedFile, string, error) {
-	files, goModule, _, err := scanRepositoryIncremental(rootPath)
-	return files, goModule, err
-}
-
-func scanRepositoryIncremental(rootPath string) (files []*parsedFile, goModule string, stats BuildStats, err error) {
+// scanRepositoryIncremental parses rootPath reusing the parse cache. With memCache == nil the
+// cache is loaded from and persisted to <rootPath>/.zenit-graph/cache.json; otherwise memCache
+// is used and the disk cache is never touched (benchmarks). The refreshed cache is returned.
+func scanRepositoryIncremental(rootPath string, memCache *parseCache) (files []*parsedFile, goModule string, outCache *parseCache, stats BuildStats, err error) {
 	start := time.Now()
 	workers := max(2, min(runtime.GOMAXPROCS(0), 8))
 	stats = BuildStats{
@@ -411,26 +424,34 @@ func scanRepositoryIncremental(rootPath string) (files []*parsedFile, goModule s
 
 	info, statErr := os.Stat(rootPath)
 	if statErr != nil {
-		return nil, "", stats, statErr
+		return nil, "", nil, stats, statErr
 	}
 	if !info.IsDir() {
-		return nil, "", stats, fs.ErrInvalid
+		return nil, "", nil, stats, fs.ErrInvalid
 	}
 
 	ignores := loadIgnoreMatcher(rootPath)
 	goModule = readGoModulePath(rootPath)
-	oldCache := loadParseCache(rootPath)
+	oldCache := memCache
+	if oldCache == nil {
+		oldCache = loadParseCache(rootPath)
+	}
 
 	// Phase 1: Walk directory sequentially collecting candidate file metadata.
+	// WalkDir does not descend into a root that is itself a symlink (e.g. a linked workspace).
+	walkRoot := rootPath
+	if resolved, evalErr := filepath.EvalSymlinks(rootPath); evalErr == nil {
+		walkRoot = resolved
+	}
 	var candidates []scanCandidate
-	walkErr := filepath.WalkDir(rootPath, func(fullPath string, d fs.DirEntry, walkItemErr error) error {
+	walkErr := filepath.WalkDir(walkRoot, func(fullPath string, d fs.DirEntry, walkItemErr error) error {
 		if walkItemErr != nil {
 			return nil
 		}
-		if fullPath == rootPath {
+		if fullPath == walkRoot {
 			return nil
 		}
-		rel, relErr := filepath.Rel(rootPath, fullPath)
+		rel, relErr := filepath.Rel(walkRoot, fullPath)
 		if relErr != nil {
 			return nil
 		}
@@ -498,7 +519,7 @@ func scanRepositoryIncremental(rootPath string) (files []*parsedFile, goModule s
 	})
 	if walkErr != nil && walkErr != fs.SkipAll {
 		stats.DurationMs = time.Since(start).Milliseconds()
-		return nil, goModule, stats, walkErr
+		return nil, goModule, nil, stats, walkErr
 	}
 
 	// Phase 2: Bounded parallel worker pool writing to pre-allocated result slice by index (race-free).
@@ -558,7 +579,7 @@ func scanRepositoryIncremental(rootPath string) (files []*parsedFile, goModule s
 	})
 
 	// Best-effort persistence of incremental parse cache into .zenit-graph/cache.json.
-	if cacheDirty && len(newCache.Entries) > 0 {
+	if memCache == nil && cacheDirty && len(newCache.Entries) > 0 {
 		_ = saveParseCache(rootPath, newCache)
 	}
 
@@ -577,7 +598,7 @@ func scanRepositoryIncremental(rootPath string) (files []*parsedFile, goModule s
 		EngineVersion: "v2.0",
 	}
 
-	return files, goModule, stats, nil
+	return files, goModule, newCache, stats, nil
 }
 
 func parseCandidateWithCache(c scanCandidate, oldCache *parseCache) scanWorkerResult {
@@ -1473,12 +1494,12 @@ func isHTTPMethod(s string) bool {
 // --- TypeScript / JavaScript / Angular Parser ---
 
 var (
-	reTSImportFrom     = regexp.MustCompile(`(?m)^\s*(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]`)
-	reTSRequire        = regexp.MustCompile(`(?:require|import)\(\s*['"]([^'"]+)['"]\s*\)`)
-	reTSExportDecl     = regexp.MustCompile(`(?m)^\s*export\s+(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:class|interface|type|enum|function|const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
-	reTSNgDecorator    = regexp.MustCompile(`@(Component|Injectable|Directive|Pipe|NgModule)\s*\(`)
-	reTSClassAfterNg   = regexp.MustCompile(`(?s)@(?:Component|Injectable|Directive|Pipe|NgModule)\s*\(.*?\bclass\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
-	reTSNgRoute        = regexp.MustCompile(`path\s*:\s*['"]([^'"]+)['"]`)
+	reTSImportFrom        = regexp.MustCompile(`(?m)^\s*(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]`)
+	reTSRequire           = regexp.MustCompile(`(?:require|import)\(\s*['"]([^'"]+)['"]\s*\)`)
+	reTSExportDecl        = regexp.MustCompile(`(?m)^\s*export\s+(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:class|interface|type|enum|function|const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
+	reTSNgDecorator       = regexp.MustCompile(`@(Component|Injectable|Directive|Pipe|NgModule)\s*\(`)
+	reTSClassAfterNg      = regexp.MustCompile(`(?s)@(?:Component|Injectable|Directive|Pipe|NgModule)\s*\(.*?\bclass\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
+	reTSNgRoute           = regexp.MustCompile(`path\s*:\s*['"]([^'"]+)['"]`)
 	reTSAPIURL            = regexp.MustCompile("['\"`](/api/[A-Za-z0-9_./:${}-]+)['\"`]")
 	reTSExtendedAPIURL    = regexp.MustCompile("['\"`](/(?:(?:api|v[0-9]+|auth|rpc|trpc|oauth|webhooks?)/[A-Za-z0-9_./:${}-]+|(?:graphql|ws|health|healthz|ready|readyz|metrics)(?:/[A-Za-z0-9_./:${}-]*)?))['\"`]")
 	reTSHTTPClientHint    = regexp.MustCompile(`(?i)\b(?:fetch|axios|http|httpClient|api|apiClient|client|WebSocket|EventSource)\b|\.\s*(?:get|post|put|patch|delete|head|options)\s*(?:<[^>]*>)?\s*\(`)
@@ -2400,15 +2421,13 @@ func extractSchemaMap(doc map[string]any, pf *parsedFile) bool {
 	pf.Kind = "schema"
 
 	if paths, ok := doc["paths"].(map[string]any); ok {
-		keys := sortedMapKeys(paths)
-		for _, p := range keys {
+		for _, p := range slices.Sorted(maps.Keys(paths)) {
 			if !strings.HasPrefix(p, "/") {
 				continue
 			}
 			if methodsMap, ok := paths[p].(map[string]any); ok {
-				mKeys := sortedMapKeys(methodsMap)
 				added := false
-				for _, m := range mKeys {
+				for _, m := range slices.Sorted(maps.Keys(methodsMap)) {
 					if isHTTPMethod(m) {
 						pf.Routes = append(pf.Routes, parsedRoute{
 							Method: strings.ToUpper(m),
@@ -2428,31 +2447,22 @@ func extractSchemaMap(doc map[string]any, pf *parsedFile) bool {
 
 	if comps, ok := doc["components"].(map[string]any); ok {
 		if schemas, ok := comps["schemas"].(map[string]any); ok {
-			pf.Symbols = append(pf.Symbols, sortedMapKeys(schemas)...)
+			pf.Symbols = append(pf.Symbols, slices.Sorted(maps.Keys(schemas))...)
 		}
 	}
 	if defs, ok := doc["$defs"].(map[string]any); ok {
-		pf.Symbols = append(pf.Symbols, sortedMapKeys(defs)...)
+		pf.Symbols = append(pf.Symbols, slices.Sorted(maps.Keys(defs))...)
 	}
 	if defs, ok := doc["definitions"].(map[string]any); ok {
-		pf.Symbols = append(pf.Symbols, sortedMapKeys(defs)...)
+		pf.Symbols = append(pf.Symbols, slices.Sorted(maps.Keys(defs))...)
 	}
 	if props, ok := doc["properties"].(map[string]any); ok && len(pf.Symbols) == 0 {
-		pf.Symbols = append(pf.Symbols, sortedMapKeys(props)...)
+		pf.Symbols = append(pf.Symbols, slices.Sorted(maps.Keys(props))...)
 	}
 	if title, ok := doc["title"].(string); ok && strings.TrimSpace(title) != "" {
 		pf.Symbols = append([]string{strings.TrimSpace(title)}, pf.Symbols...)
 	}
 	return true
-}
-
-func sortedMapKeys(m map[string]any) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }
 
 func dedupeLimitStrings(in []string, limit int) []string {

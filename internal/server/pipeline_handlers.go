@@ -153,6 +153,15 @@ func (s *Server) handleGetPipelineLive(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, snap)
 }
 
+// pipelineStarter picks StartRunByUser for UI button actions. Only the browser UI sends an (allowed)
+// Origin; MCP, CLI and scripts do not and keep the start gate.
+func (s *Server) pipelineStarter(r *http.Request) func(config.Workspace, pipeline.StartRequest) (*pipeline.PipelineRun, error) {
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && s.isAllowedOrigin(r, origin) {
+		return s.deps.Pipeline.StartRunByUser
+	}
+	return s.deps.Pipeline.StartRun
+}
+
 func (s *Server) handleStartPipeline(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	ws, ok := s.deps.Store.GetWorkspace(id)
@@ -165,7 +174,7 @@ func (s *Server) handleStartPipeline(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json payload")
 		return
 	}
-	run, err := s.deps.Pipeline.StartRun(ws, req)
+	run, err := s.pipelineStarter(r)(ws, req)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -210,14 +219,15 @@ func (s *Server) handleRetryPipeline(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	runID := r.PathValue("runId")
 	var body struct {
-		LayerID   string `json:"layerId"`
-		Note      string `json:"note"`
-		Message   string `json:"message"`
-		LayerOnly bool   `json:"layerOnly"`
-		AllFailed bool   `json:"allFailed"`
-		Provider  string `json:"provider"`
-		Model     string `json:"model"`
-		Effort    string `json:"effort"`
+		LayerID    string  `json:"layerId"`
+		Note       string  `json:"note"`
+		Message    string  `json:"message"`
+		LayerOnly  bool    `json:"layerOnly"`
+		AllFailed  bool    `json:"allFailed"`
+		Provider   string  `json:"provider"`
+		Model      string  `json:"model"`
+		Effort     string  `json:"effort"`
+		MaxCostUSD float64 `json:"maxCostUsd"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	note := strings.TrimSpace(body.Note)
@@ -225,13 +235,14 @@ func (s *Server) handleRetryPipeline(w http.ResponseWriter, r *http.Request) {
 		note = strings.TrimSpace(body.Message)
 	}
 	run, err := s.deps.Pipeline.RetryWithOptions(id, runID, pipeline.RetryOptions{
-		LayerID:   strings.TrimSpace(body.LayerID),
-		Note:      note,
-		LayerOnly: body.LayerOnly,
-		AllFailed: body.AllFailed,
-		Provider:  strings.TrimSpace(body.Provider),
-		Model:     strings.TrimSpace(body.Model),
-		Effort:    strings.TrimSpace(body.Effort),
+		LayerID:    strings.TrimSpace(body.LayerID),
+		Note:       note,
+		LayerOnly:  body.LayerOnly,
+		AllFailed:  body.AllFailed,
+		Provider:   strings.TrimSpace(body.Provider),
+		Model:      strings.TrimSpace(body.Model),
+		Effort:     strings.TrimSpace(body.Effort),
+		MaxCostUSD: body.MaxCostUSD,
 	})
 	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())

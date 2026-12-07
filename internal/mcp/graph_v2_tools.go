@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	graphV2GitCommitWindow  = 200
-	graphV2GitCountTimeout  = 2 * time.Second
+	graphV2GitCommitWindow = 200
+	graphV2GitCountTimeout = 2 * time.Second
 )
 
 type graphAnalyticsResponse struct {
@@ -59,13 +59,6 @@ func graphHasPageRank(g *codegraph.CodeGraphSummary) bool {
 		}
 	}
 	return false
-}
-
-func ensureGraphPageRank(g *codegraph.CodeGraphSummary) {
-	if graphHasPageRank(g) {
-		return
-	}
-	codegraph.ComputePageRank(g, 0, 0)
 }
 
 func (s *Server) ensureGraphEnriched(rootPath string, g *codegraph.CodeGraphSummary) {

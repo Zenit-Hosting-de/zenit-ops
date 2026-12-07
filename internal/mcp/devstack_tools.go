@@ -18,6 +18,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/devstack"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/envarch"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/envvault"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/netguard"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/worktree"
 )
 
@@ -26,13 +27,6 @@ const (
 	maxServiceLogLimit     = 500
 	maxServiceLogFileBytes = 64 * 1024
 )
-
-var serviceHealthMetadataPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("169.254.0.0/16"),     // IPv4 link-local & AWS/GCP/Azure IMDS
-	netip.MustParsePrefix("fe80::/10"),          // IPv6 link-local
-	netip.MustParsePrefix("fd00:ec2::254/128"),  // AWS IPv6 IMDS
-	netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud metadata
-}
 
 type serviceStatusItem struct {
 	Spec            devstack.ServiceSpec `json:"spec"`
@@ -421,44 +415,8 @@ func ensureContext(ctx context.Context) context.Context {
 	return ctx
 }
 
-func normalizeHealthHost(host string) string {
-	h := strings.ToLower(strings.TrimSpace(host))
-	h = strings.TrimPrefix(h, "[")
-	h = strings.TrimSuffix(h, "]")
-	h = strings.TrimRight(h, ".")
-	return h
-}
-
-func isBlockedHealthMetadataAddr(addr netip.Addr) bool {
-	if !addr.IsValid() {
-		return false
-	}
-	a := addr.Unmap()
-	if a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() {
-		return true
-	}
-	for _, pfx := range serviceHealthMetadataPrefixes {
-		if pfx.Contains(a) {
-			return true
-		}
-	}
-	return false
-}
-
-func isBlockedHealthMetadataHost(host string) bool {
-	h := normalizeHealthHost(host)
-	switch h {
-	case "metadata.google.internal", "metadata.goog", "metadata.internal", "instance-data", "169.254.169.254", "100.100.100.200", "fd00:ec2::254":
-		return true
-	}
-	if addr, err := netip.ParseAddr(h); err == nil {
-		return isBlockedHealthMetadataAddr(addr)
-	}
-	return false
-}
-
 func isStrictLoopbackHost(host string) bool {
-	h := normalizeHealthHost(host)
+	h := netguard.NormalizeHost(host)
 	switch h {
 	case "localhost", "127.0.0.1", "::1":
 		return true
@@ -475,11 +433,11 @@ func (s *Server) validateServiceHealthURL(rawURL string) (*url.URL, error) {
 	if err != nil || parsedURL == nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
 		return nil, fmt.Errorf("%q (erwartet http:// oder https://)", rawURL)
 	}
-	host := normalizeHealthHost(parsedURL.Hostname())
+	host := netguard.NormalizeHost(parsedURL.Hostname())
 	if host == "" {
 		return nil, fmt.Errorf("%q: Host fehlt", rawURL)
 	}
-	if isBlockedHealthMetadataHost(host) {
+	if netguard.IsBlockedMetadataHost(host) {
 		return nil, fmt.Errorf("Host %q durch Cloud-Metadata-/Link-Local-SSRF-Schutz blockiert", host)
 	}
 	if err := s.checkSelfSSRF(trimmed); err != nil {
@@ -510,8 +468,8 @@ func (s *Server) probeHTTPHealthDetailed(ctx context.Context, rawURL string) (ok
 				if splitErr != nil {
 					return nil, splitErr
 				}
-				normHost := normalizeHealthHost(host)
-				if isBlockedHealthMetadataHost(normHost) {
+				normHost := netguard.NormalizeHost(host)
+				if netguard.IsBlockedMetadataHost(normHost) {
 					return nil, fmt.Errorf("Host %q durch Cloud-Metadata-SSRF-Schutz blockiert", normHost)
 				}
 				ips, lookupErr := net.DefaultResolver.LookupIPAddr(dialCtx, normHost)
@@ -528,7 +486,7 @@ func (s *Server) probeHTTPHealthDetailed(ctx context.Context, rawURL string) (ok
 						continue
 					}
 					unmapped := parsedIP.Unmap()
-					if isBlockedHealthMetadataAddr(unmapped) {
+					if netguard.IsBlockedMetadataAddr(unmapped) {
 						return nil, fmt.Errorf("aufgelöste IP %s für %q durch Cloud-Metadata-SSRF-Schutz blockiert", unmapped.String(), normHost)
 					}
 					if !unmapped.IsLoopback() {
@@ -634,10 +592,10 @@ func (s *Server) readWorkspaceServiceLogFiles(matched *devstack.ServiceSpec, ser
 	}
 
 	type logFileCandidate struct {
-		absPath  string
-		relPath  string
-		modTime  time.Time
-		score    int
+		absPath string
+		relPath string
+		modTime time.Time
+		score   int
 	}
 
 	needleID := strings.ToLower(strings.TrimSpace(serviceID))

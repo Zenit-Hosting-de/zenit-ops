@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"bufio"
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -24,55 +27,28 @@ type envCheckJSONOutput struct {
 
 func runEnvCheck(args []string, stdout, stderr io.Writer, dataDir string) int {
 	repoArg := "."
-	pathSet := false
 	syncMissing := false
 	strict := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--sync":
-			syncMissing = true
-		case strings.HasPrefix(arg, "--sync="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--sync="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --sync: %s\n", arg)
-				return 2
-			}
-			syncMissing = v
-		case arg == "--strict":
-			strict = true
-		case strings.HasPrefix(arg, "--strict="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--strict="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --strict: %s\n", arg)
-				return 2
-			}
-			strict = v
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops env-check [pfad] [--sync] [--strict] [--json]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für env-check: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("env-check", stderr)
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops env-check [pfad] [--sync] [--strict] [--json]") }
+	fs.BoolVar(&syncMissing, "sync", false, "")
+	fs.BoolVar(&strict, "strict", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
 	}
 
 	absPath, err := resolveExistingDir(repoArg)
@@ -259,24 +235,22 @@ func printWorktreeUsage(w io.Writer) {
 
 func runWorktreeList(args []string, stdout, stderr io.Writer, dataDir string) int {
 	repoArg := "."
-	pathSet := false
 
-	for _, arg := range args {
-		switch {
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops worktree list [pfad]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für worktree list: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("worktree list", stderr)
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops worktree list [pfad]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
 	}
 
 	absPath, err := resolveExistingDir(repoArg)
@@ -342,65 +316,36 @@ func runWorktreeCreate(args []string, stdout, stderr io.Writer, dataDir string) 
 	pathSet := false
 	existing := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--branch" || arg == "-b":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --branch benötigt einen Branch-Namen.")
-				return 2
-			}
-			i++
-			branch = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--branch="):
-			branch = strings.TrimSpace(strings.TrimPrefix(arg, "--branch="))
-		case arg == "--base":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --base benötigt eine Git-Ref (Branch, Tag oder Commit).")
-				return 2
-			}
-			i++
-			baseRef = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--base="):
-			baseRef = strings.TrimSpace(strings.TrimPrefix(arg, "--base="))
-		case arg == "--existing":
-			existing = true
-		case strings.HasPrefix(arg, "--existing="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--existing="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --existing: %s\n", arg)
-				return 2
-			}
-			existing = v
-		case arg == "--path":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --path benötigt ein Verzeichnis.")
-				return 2
-			}
-			i++
-			repoArg = args[i]
-			pathSet = true
-		case strings.HasPrefix(arg, "--path="):
-			repoArg = strings.TrimPrefix(arg, "--path=")
-			pathSet = true
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops worktree create <name> [--branch <branch>] [--base <ref>] [--existing] [pfad]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für worktree create: %s\n", arg)
-			return 2
-		default:
-			if name == "" {
-				name = strings.TrimSpace(arg)
-			} else if !pathSet {
-				repoArg = arg
-				pathSet = true
-			} else {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-		}
+	fs := newFlagSet("worktree create", stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops worktree create <name> [--branch <branch>] [--base <ref>] [--existing] [pfad]")
 	}
+	fs.StringVar(&branch, "branch", "", "")
+	fs.StringVar(&branch, "b", "", "")
+	fs.StringVar(&baseRef, "base", "", "")
+	fs.BoolVar(&existing, "existing", false, "")
+	fs.Func("path", "", func(v string) error { repoArg, pathSet = v, true; return nil })
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 0 {
+		name = strings.TrimSpace(pos[0])
+		pos = pos[1:]
+	}
+	if len(pos) > 0 && !pathSet {
+		repoArg, pathSet = pos[0], true
+		pos = pos[1:]
+	}
+	if len(pos) > 0 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[0])
+		return 2
+	}
+	branch = strings.TrimSpace(branch)
+	baseRef = strings.TrimSpace(baseRef)
 
 	if name == "" {
 		fmt.Fprintln(stderr, "Fehler: worktree create benötigt einen Namen (z. B. zenit-ops worktree create feature-auth).")
@@ -530,84 +475,44 @@ func runWorktreeDiff(args []string, stdout, stderr io.Writer, dataDir string) in
 	maxBytes := 0
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--base" || arg == "-b":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --base benötigt eine Git-Ref (Branch, Tag oder Commit).")
-				return 2
-			}
-			i++
-			baseRef = strings.TrimSpace(args[i])
-		case strings.HasPrefix(arg, "--base="):
-			baseRef = strings.TrimSpace(strings.TrimPrefix(arg, "--base="))
-		case arg == "--stat":
-			statOnly = true
-		case strings.HasPrefix(arg, "--stat="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--stat="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --stat: %s\n", arg)
-				return 2
-			}
-			statOnly = v
-		case arg == "--max-bytes":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --max-bytes benötigt eine positive Ganzzahl.")
-				return 2
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --max-bytes: %s\n", args[i])
-				return 2
-			}
-			maxBytes = n
-		case strings.HasPrefix(arg, "--max-bytes="):
-			raw := strings.TrimPrefix(arg, "--max-bytes=")
-			n, err := strconv.Atoi(raw)
-			if err != nil || n <= 0 {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --max-bytes: %s\n", raw)
-				return 2
-			}
-			maxBytes = n
-		case arg == "--path":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --path benötigt ein Verzeichnis.")
-				return 2
-			}
-			i++
-			repoArg = args[i]
-			pathSet = true
-		case strings.HasPrefix(arg, "--path="):
-			repoArg = strings.TrimPrefix(arg, "--path=")
-			pathSet = true
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops worktree diff <worktree-pfad-oder-name> [--base <ref>] [--stat] [--path <repo>] [--json] [repo-pfad]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für worktree diff: %s\n", arg)
+	var maxBytesRaw *string
+	fs := newFlagSet("worktree diff", stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops worktree diff <worktree-pfad-oder-name> [--base <ref>] [--stat] [--path <repo>] [--json] [repo-pfad]")
+	}
+	fs.StringVar(&baseRef, "base", "", "")
+	fs.StringVar(&baseRef, "b", "", "")
+	fs.BoolVar(&statOnly, "stat", false, "")
+	fs.Func("max-bytes", "", func(v string) error { maxBytesRaw = &v; return nil })
+	fs.Func("path", "", func(v string) error { repoArg, pathSet = v, true; return nil })
+	fs.BoolVar(&asJSON, "json", false, "")
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 0 {
+		target = strings.TrimSpace(pos[0])
+		pos = pos[1:]
+	}
+	if len(pos) > 0 && !pathSet {
+		repoArg, pathSet = pos[0], true
+		pos = pos[1:]
+	}
+	if len(pos) > 0 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[0])
+		return 2
+	}
+	baseRef = strings.TrimSpace(baseRef)
+	if maxBytesRaw != nil {
+		n, err := strconv.Atoi(*maxBytesRaw)
+		if err != nil || n <= 0 {
+			fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --max-bytes: %s\n", *maxBytesRaw)
 			return 2
-		default:
-			if target == "" {
-				target = strings.TrimSpace(arg)
-			} else if !pathSet {
-				repoArg = arg
-				pathSet = true
-			} else {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
 		}
+		maxBytes = n
 	}
 
 	if target == "" {
@@ -680,92 +585,39 @@ func runWorktreeMerge(args []string, stdout, stderr io.Writer, dataDir string) i
 	forceDirty := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--strategy" || arg == "-s":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --strategy benötigt 'no-ff', 'squash' oder 'ff-only'.")
-				return 2
-			}
-			i++
-			strategy = strings.ToLower(strings.TrimSpace(args[i]))
-		case strings.HasPrefix(arg, "--strategy="):
-			strategy = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(arg, "--strategy=")))
-		case arg == "--delete-after-merge":
-			deleteAfterMerge = true
-		case strings.HasPrefix(arg, "--delete-after-merge="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--delete-after-merge="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --delete-after-merge: %s\n", arg)
-				return 2
-			}
-			deleteAfterMerge = v
-		case arg == "--delete-branch":
-			deleteBranch = true
-		case strings.HasPrefix(arg, "--delete-branch="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--delete-branch="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --delete-branch: %s\n", arg)
-				return 2
-			}
-			deleteBranch = v
-		case arg == "--force-dirty":
-			forceDirty = true
-		case strings.HasPrefix(arg, "--force-dirty="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--force-dirty="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --force-dirty: %s\n", arg)
-				return 2
-			}
-			forceDirty = v
-		case arg == "--message" || arg == "-m":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --message benötigt eine Commit-Nachricht.")
-				return 2
-			}
-			i++
-			commitMsg = args[i]
-		case strings.HasPrefix(arg, "--message="):
-			commitMsg = strings.TrimPrefix(arg, "--message=")
-		case arg == "--path":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --path benötigt ein Verzeichnis.")
-				return 2
-			}
-			i++
-			repoArg = args[i]
-			pathSet = true
-		case strings.HasPrefix(arg, "--path="):
-			repoArg = strings.TrimPrefix(arg, "--path=")
-			pathSet = true
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, `Verwendung: zenit-ops worktree merge <branch-oder-name> [--strategy no-ff|squash|ff-only] [--delete-after-merge] [--delete-branch] [--force-dirty] [--message "..."] [--path <repo>] [--json] [repo-pfad]`)
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für worktree merge: %s\n", arg)
-			return 2
-		default:
-			if target == "" {
-				target = strings.TrimSpace(arg)
-			} else if !pathSet {
-				repoArg = arg
-				pathSet = true
-			} else {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-		}
+	fs := newFlagSet("worktree merge", stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, `Verwendung: zenit-ops worktree merge <branch-oder-name> [--strategy no-ff|squash|ff-only] [--delete-after-merge] [--delete-branch] [--force-dirty] [--message "..."] [--path <repo>] [--json] [repo-pfad]`)
 	}
+	fs.StringVar(&strategy, "strategy", "", "")
+	fs.StringVar(&strategy, "s", "", "")
+	fs.BoolVar(&deleteAfterMerge, "delete-after-merge", false, "")
+	fs.BoolVar(&deleteBranch, "delete-branch", false, "")
+	fs.BoolVar(&forceDirty, "force-dirty", false, "")
+	fs.StringVar(&commitMsg, "message", "", "")
+	fs.StringVar(&commitMsg, "m", "", "")
+	fs.Func("path", "", func(v string) error { repoArg, pathSet = v, true; return nil })
+	fs.BoolVar(&asJSON, "json", false, "")
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 0 {
+		target = strings.TrimSpace(pos[0])
+		pos = pos[1:]
+	}
+	if len(pos) > 0 && !pathSet {
+		repoArg, pathSet = pos[0], true
+		pos = pos[1:]
+	}
+	if len(pos) > 0 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[0])
+		return 2
+	}
+	strategy = strings.ToLower(strings.TrimSpace(strategy))
 
 	if target == "" {
 		fmt.Fprintln(stderr, "Fehler: worktree merge benötigt einen Quell-Branch oder Worktree-Namen.")
@@ -874,64 +726,33 @@ func runWorktreeRemove(args []string, stdout, stderr io.Writer, dataDir string) 
 	deleteBranch := false
 	asJSON := false
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--force" || arg == "-f":
-			force = true
-		case strings.HasPrefix(arg, "--force="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--force="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --force: %s\n", arg)
-				return 2
-			}
-			force = v
-		case arg == "--delete-branch":
-			deleteBranch = true
-		case strings.HasPrefix(arg, "--delete-branch="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--delete-branch="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --delete-branch: %s\n", arg)
-				return 2
-			}
-			deleteBranch = v
-		case arg == "--path":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --path benötigt ein Verzeichnis.")
-				return 2
-			}
-			i++
-			repoArg = args[i]
-			pathSet = true
-		case strings.HasPrefix(arg, "--path="):
-			repoArg = strings.TrimPrefix(arg, "--path=")
-			pathSet = true
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "--json="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
-			if err != nil {
-				fmt.Fprintf(stderr, "Fehler: ungültiger Wert für --json: %s\n", arg)
-				return 2
-			}
-			asJSON = v
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops worktree remove <worktree-pfad-oder-name> [--force] [--delete-branch] [--path <repo>] [--json] [repo-pfad]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für worktree remove: %s\n", arg)
-			return 2
-		default:
-			if target == "" {
-				target = strings.TrimSpace(arg)
-			} else if !pathSet {
-				repoArg = arg
-				pathSet = true
-			} else {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-		}
+	fs := newFlagSet("worktree remove", stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops worktree remove <worktree-pfad-oder-name> [--force] [--delete-branch] [--path <repo>] [--json] [repo-pfad]")
+	}
+	fs.BoolVar(&force, "force", false, "")
+	fs.BoolVar(&force, "f", false, "")
+	fs.BoolVar(&deleteBranch, "delete-branch", false, "")
+	fs.Func("path", "", func(v string) error { repoArg, pathSet = v, true; return nil })
+	fs.BoolVar(&asJSON, "json", false, "")
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 0 {
+		target = strings.TrimSpace(pos[0])
+		pos = pos[1:]
+	}
+	if len(pos) > 0 && !pathSet {
+		repoArg, pathSet = pos[0], true
+		pos = pos[1:]
+	}
+	if len(pos) > 0 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[0])
+		return 2
 	}
 
 	if target == "" {
@@ -980,24 +801,22 @@ func runWorktreeRemove(args []string, stdout, stderr io.Writer, dataDir string) 
 
 func runWorktreePrune(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
 
-	for _, arg := range args {
-		switch {
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops worktree prune [pfad]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für worktree prune: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("worktree prune", stderr)
+	fs.Usage = func() { fmt.Fprintln(stdout, "Verwendung: zenit-ops worktree prune [pfad]") }
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
 	}
 
 	absPath, err := resolveExistingDir(repoArg)
@@ -1028,35 +847,32 @@ func runWorktreePrune(args []string, stdout, stderr io.Writer) int {
 
 func runMCPProbe(args []string, stdout, stderr io.Writer) int {
 	repoArg := "."
-	pathSet := false
+	confirmed := false
 	var filterIDs []string
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--server" || arg == "-s":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "Fehler: --server benötigt eine MCP-Server-ID.")
-				return 2
-			}
-			i++
-			filterIDs = append(filterIDs, splitCommaValues(args[i])...)
-		case strings.HasPrefix(arg, "--server="):
-			filterIDs = append(filterIDs, splitCommaValues(strings.TrimPrefix(arg, "--server="))...)
-		case arg == "--help" || arg == "-h":
-			fmt.Fprintln(stdout, "Verwendung: zenit-ops mcp-probe [pfad] [--server <id>]")
-			return 0
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintf(stderr, "Fehler: unbekannte Option für mcp-probe: %s\n", arg)
-			return 2
-		default:
-			if pathSet {
-				fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", arg)
-				return 2
-			}
-			repoArg = arg
-			pathSet = true
-		}
+	fs := newFlagSet("mcp-probe", stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Verwendung: zenit-ops mcp-probe [pfad] [--server <id>] [--yes]")
+		fmt.Fprintln(stdout, "  --yes, -y  Befehle aus .agent/mcp.json ohne Rückfrage ausführen")
+	}
+	fs.BoolVar(&confirmed, "yes", false, "")
+	fs.BoolVar(&confirmed, "y", false, "")
+	serverFlag := func(v string) error { filterIDs = append(filterIDs, splitCommaValues(v)...); return nil }
+	fs.Func("server", "", serverFlag)
+	fs.Func("s", "", serverFlag)
+	pos, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "Fehler: zu viele Positionsargumente: %s\n", pos[1])
+		return 2
+	}
+	if len(pos) == 1 {
+		repoArg = pos[0]
 	}
 
 	absPath, err := resolveExistingDir(repoArg)
@@ -1073,7 +889,31 @@ func runMCPProbe(args []string, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	results := mcp.ProbeWorkspaceConfigs(ctx, absPath, exePath, filterIDs)
+	results, plan := mcp.ProbeWorkspaceConfigs(ctx, absPath, exePath, filterIDs, confirmed)
+	if len(plan) > 0 {
+		fmt.Fprintln(stdout, "Die Live-Probe würde folgende Befehle aus der Workspace-Konfiguration ausführen:")
+		for _, p := range plan {
+			fmt.Fprintf(stdout, "  %-18s %s\n", p.ID, strings.Join(append([]string{p.Command}, p.Args...), " "))
+			if len(p.EnvKeys) > 0 {
+				fmt.Fprintf(stdout, "  %-18s env: %s\n", "", strings.Join(p.EnvKeys, ", "))
+			}
+			fmt.Fprintf(stdout, "  %-18s Quelle: %s\n", "", p.Source)
+		}
+		if !stdinIsTerminal() {
+			fmt.Fprintln(stderr, "Fehler: Ausführung nicht bestätigt. Mit --yes erneut starten, um die Befehle auszuführen.")
+			return 1
+		}
+		fmt.Fprint(stdout, "Diese Befehle jetzt ausführen? [y/N] ")
+		answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		if a := strings.ToLower(strings.TrimSpace(answer)); a != "y" && a != "j" && a != "yes" && a != "ja" {
+			fmt.Fprintln(stderr, "Abgebrochen, nichts ausgeführt.")
+			return 1
+		}
+		// Fresh timeout: the prompt may have outlasted the original one.
+		confirmCtx, confirmCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer confirmCancel()
+		results, _ = mcp.ProbeWorkspaceConfigs(confirmCtx, absPath, exePath, filterIDs, true)
+	}
 
 	fmt.Fprintf(stdout, "Zenit Ops MCP-Server Live-Probe: %s\n", absPath)
 	fmt.Fprintln(stdout, "================================================================")
@@ -1167,4 +1007,9 @@ func splitCommaValues(raw string) []string {
 		}
 	}
 	return out
+}
+
+func stdinIsTerminal() bool {
+	info, err := os.Stdin.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }

@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 )
 
 // EventType enumerates all structured communication event categories.
@@ -64,11 +66,6 @@ func (f EventFilter) IsEmpty() bool {
 		len(f.Types) == 0 &&
 		len(f.ExcludeTypes) == 0 &&
 		strings.TrimSpace(f.AgentName) == ""
-}
-
-// Matches evaluates whether ev satisfies all configured predicates in f.
-func (f EventFilter) Matches(ev Event) bool {
-	return MatchesFilter(ev, f)
 }
 
 // MatchesFilter returns true when ev satisfies every non-empty predicate in filter.
@@ -493,7 +490,7 @@ func isMonotonicTimestamps(evs []Event) bool {
 
 // LogFilePath returns the JSONL log file path for a workspace.
 func (b *Bus) LogFilePath(workspaceID string) string {
-	return filepath.Join(b.logDir, sanitizeID(workspaceID)+".jsonl")
+	return filepath.Join(b.logDir, config.SanitizeID(workspaceID, "global")+".jsonl")
 }
 
 func (b *Bus) appendJSONL(ev Event) error {
@@ -648,22 +645,6 @@ func sortEventsAscending(evs []Event) {
 		}
 		return evs[i].ID < evs[j].ID
 	})
-}
-
-func sanitizeID(id string) string {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return "global"
-	}
-	var sb strings.Builder
-	for _, r := range id {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			sb.WriteRune(r)
-		} else {
-			sb.WriteByte('_')
-		}
-	}
-	return sb.String()
 }
 
 func newEventID() string {

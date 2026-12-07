@@ -303,7 +303,12 @@ func TestGraphV4EndpointsEndToEnd(t *testing.T) {
 	}
 
 	// Call with ?refresh=true must trigger a fresh sweep and increment totalSweeps
-	rawIntelRefresh := env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/intel?refresh=true", nil, http.StatusOK)
+	// GET never forces a sweep, even with the legacy ?refresh=true.
+	rawIntelGet := env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/intel?refresh=true", nil, http.StatusOK)
+	if got := decodeJSON[codegraph.BackgroundIntelReport](t, rawIntelGet).TotalSweeps; got != intel1.TotalSweeps {
+		t.Fatalf("GET ?refresh=true must not sweep, totalSweeps %d -> %d", intel1.TotalSweeps, got)
+	}
+	rawIntelRefresh := env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/graph/intel", map[string]any{}, http.StatusOK)
 	intelRefresh := decodeJSON[codegraph.BackgroundIntelReport](t, rawIntelRefresh)
 	if intelRefresh.TotalSweeps != intel1.TotalSweeps+1 {
 		t.Fatalf("expected refreshed intel totalSweeps == %d, got %d", intel1.TotalSweeps+1, intelRefresh.TotalSweeps)
@@ -370,5 +375,5 @@ func TestGraphV4ProtectedPathRejected(t *testing.T) {
 		"from":  "pre-commit",
 		"to":    "pre-commit",
 	}, http.StatusForbidden)
-	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/intel?layer=secret&refresh=true", nil, http.StatusForbidden)
+	env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/graph/intel?layer=secret", map[string]any{}, http.StatusForbidden)
 }

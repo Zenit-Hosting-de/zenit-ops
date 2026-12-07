@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 )
 
 const (
@@ -104,31 +106,6 @@ func (s *Store) List() []InstanceConfig {
 	return out
 }
 
-// ListRaw returns a full copy of all configured forge instances including raw tokens.
-func (s *Store) ListRaw() []InstanceConfig {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	out := make([]InstanceConfig, 0, len(s.instances))
-	for _, inst := range s.instances {
-		out = append(out, rawInstance(inst))
-	}
-	return out
-}
-
-// Get returns a masked copy of the forge instance with the given ID.
-func (s *Store) Get(id string) (InstanceConfig, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	for _, inst := range s.instances {
-		if inst.ID == id {
-			return maskInstance(inst), true
-		}
-	}
-	return InstanceConfig{}, false
-}
-
 // GetRaw returns a full copy (including token) of the forge instance with the given ID.
 func (s *Store) GetRaw(id string) (InstanceConfig, bool) {
 	s.mu.RLock()
@@ -157,6 +134,9 @@ func (s *Store) Add(inst InstanceConfig) (InstanceConfig, error) {
 
 	if api := strings.TrimSpace(inst.APIBaseURL); api != "" {
 		inst.APIBaseURL = normalizeAPIBaseURL(api)
+		if err := validateAPIBaseURL(inst.BaseURL, inst.APIBaseURL); err != nil {
+			return InstanceConfig{}, err
+		}
 	} else {
 		inst.APIBaseURL = ResolveAPIBaseURL(inst)
 	}
@@ -209,7 +189,7 @@ func (s *Store) Add(inst InstanceConfig) (InstanceConfig, error) {
 // Update modifies an existing forge instance by ID and returns the masked copy.
 // When patch.Token is empty, the existing token is preserved; pass "__CLEAR__" to remove it.
 // Partial updates preserve existing DefaultNamespace, InsecureSkipVerify, and IsDefault unless
-// explicitly set via JSON fields, non-zero values, "__CLEAR__" sentinel, or Store.UpdatePatch.
+// explicitly set via JSON fields, non-zero values, or "__CLEAR__" sentinel.
 func (s *Store) Update(id string, patch InstanceConfig) (InstanceConfig, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -238,6 +218,7 @@ func (s *Store) Update(id string, patch InstanceConfig) (InstanceConfig, error) 
 		updated.Name = name
 	}
 
+	oldHost := urlHost(updated.BaseURL)
 	baseURLChanged := false
 	if strings.TrimSpace(patch.BaseURL) != "" {
 		normalized := NormalizeBaseURL(updated.Provider, patch.BaseURL)
@@ -252,6 +233,9 @@ func (s *Store) Update(id string, patch InstanceConfig) (InstanceConfig, error) 
 
 	if api := strings.TrimSpace(patch.APIBaseURL); api != "" {
 		updated.APIBaseURL = normalizeAPIBaseURL(api)
+		if err := validateAPIBaseURL(updated.BaseURL, updated.APIBaseURL); err != nil {
+			return InstanceConfig{}, err
+		}
 	} else if baseURLChanged || providerChanged || strings.TrimSpace(updated.APIBaseURL) == "" {
 		updated.APIBaseURL = ""
 		updated.APIBaseURL = ResolveAPIBaseURL(updated)
@@ -261,6 +245,9 @@ func (s *Store) Update(id string, patch InstanceConfig) (InstanceConfig, error) 
 		updated.Token = ""
 	} else if tok := strings.TrimSpace(patch.Token); tok != "" {
 		updated.Token = tok
+	} else if urlHost(updated.BaseURL) != oldHost {
+		// A stored token must never follow the instance to a different host.
+		updated.Token = ""
 	}
 	updated.HasToken = updated.Token != ""
 	updated.TokenHint = MaskToken(updated.Token)
@@ -306,51 +293,6 @@ func (s *Store) Update(id string, patch InstanceConfig) (InstanceConfig, error) 
 	}
 
 	return maskInstance(updated), nil
-}
-
-// UpdatePatch applies explicit pointer-based partial updates to an existing forge instance,
-// allowing callers in Go to distinguish omitted fields (nil) from explicit false or empty values.
-func (s *Store) UpdatePatch(id string, patch InstancePatch) (InstanceConfig, error) {
-	var cfg InstanceConfig
-	if patch.Name != nil {
-		cfg.Name = *patch.Name
-	}
-	if patch.Provider != nil {
-		cfg.Provider = *patch.Provider
-	}
-	if patch.BaseURL != nil {
-		cfg.BaseURL = *patch.BaseURL
-	}
-	if patch.APIBaseURL != nil {
-		cfg.APIBaseURL = *patch.APIBaseURL
-	}
-	if patch.Token != nil {
-		if strings.TrimSpace(*patch.Token) == "" {
-			cfg.Token = TokenClearSentinel
-		} else {
-			cfg.Token = *patch.Token
-		}
-	}
-	if patch.Username != nil {
-		if strings.TrimSpace(*patch.Username) == "" {
-			cfg.Username = TokenClearSentinel
-		} else {
-			cfg.Username = *patch.Username
-		}
-	}
-	if patch.DefaultNamespace != nil {
-		cfg.DefaultNamespace = *patch.DefaultNamespace
-		cfg.defaultNamespaceSet = true
-	}
-	if patch.InsecureSkipVerify != nil {
-		cfg.InsecureSkipVerify = *patch.InsecureSkipVerify
-		cfg.insecureSkipVerifySet = true
-	}
-	if patch.IsDefault != nil {
-		cfg.IsDefault = *patch.IsDefault
-		cfg.isDefaultSet = true
-	}
-	return s.Update(id, cfg)
 }
 
 // SetUsername updates the cached username for the specified forge instance.
@@ -445,38 +387,6 @@ func (s *Store) FindByHost(host string) (InstanceConfig, bool) {
 	return InstanceConfig{}, false
 }
 
-// DefaultForProvider returns the default raw instance for the given provider,
-// falling back to the first configured instance for that provider if none is marked default.
-func (s *Store) DefaultForProvider(provider ProviderType) (InstanceConfig, bool) {
-	want := ProviderType(strings.ToLower(strings.TrimSpace(string(provider))))
-	if want == "" {
-		return InstanceConfig{}, false
-	}
-
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	var first *InstanceConfig
-	for i := range s.instances {
-		inst := s.instances[i]
-		if inst.Provider != want {
-			continue
-		}
-		if inst.IsDefault {
-			return rawInstance(inst), true
-		}
-		if first == nil {
-			cp := inst
-			first = &cp
-		}
-	}
-
-	if first != nil {
-		return rawInstance(*first), true
-	}
-	return InstanceConfig{}, false
-}
-
 func (s *Store) indexByIDLocked(id string) int {
 	for i := range s.instances {
 		if s.instances[i].ID == id {
@@ -517,41 +427,9 @@ func (s *Store) saveLocked() error {
 	}
 	data = append(data, '\n')
 
-	tmp, err := os.CreateTemp(dir, ".forges-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp forge store file: %w", err)
+	if err := config.WriteFileAtomic(s.path, data, 0o600); err != nil {
+		return fmt.Errorf("write forge store file: %w", err)
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("chmod temp forge store file: %w", err)
-	}
-
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp forge store file: %w", err)
-	}
-
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("sync temp forge store file: %w", err)
-	}
-
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp forge store file: %w", err)
-	}
-
-	if err := os.Rename(tmpPath, s.path); err != nil {
-		return fmt.Errorf("commit forge store file: %w", err)
-	}
-	cleanup = false
 	return nil
 }
 
@@ -574,6 +452,27 @@ func validateBaseURL(baseURL string) error {
 		return fmt.Errorf("invalid forge baseUrl %q", baseURL)
 	}
 	return nil
+}
+
+func urlHost(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
+// validateAPIBaseURL keeps API requests (and the token sent with them) on the forge's own host.
+func validateAPIBaseURL(baseURL, apiBaseURL string) error {
+	baseHost, apiHost := urlHost(baseURL), urlHost(apiBaseURL)
+	if apiHost == "" {
+		return fmt.Errorf("invalid forge apiBaseUrl %q", apiBaseURL)
+	}
+	// api.<host>: github.com and GHE.com data residency (octo.ghe.com -> api.octo.ghe.com).
+	if apiHost == baseHost || apiHost == "api."+baseHost {
+		return nil
+	}
+	return fmt.Errorf("forge apiBaseUrl host %q must match baseUrl host %q", apiHost, baseHost)
 }
 
 func normalizeAPIBaseURL(raw string) string {

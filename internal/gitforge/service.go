@@ -61,11 +61,6 @@ func NewClient(inst InstanceConfig) (Client, error) {
 	}
 }
 
-// NewClient constructs a GitHubClient or GitLabClient according to inst.Provider.
-func (s *Service) NewClient(inst InstanceConfig) (Client, error) {
-	return NewClient(inst)
-}
-
 // ClientForInstance loads a configured instance (including its raw PAT) by ID and returns
 // a ready Client together with a masked InstanceConfig safe for external responses.
 func (s *Service) ClientForInstance(instanceID string) (Client, InstanceConfig, error) {

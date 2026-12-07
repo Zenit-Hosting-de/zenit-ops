@@ -62,6 +62,8 @@ type Delivery struct {
 	Status      string    `json:"status"`
 	TaskID      string    `json:"taskId,omitempty"`
 	ReceivedAt  time.Time `json:"receivedAt"`
+	// Count is how many identical rejected deliveries were coalesced into this entry.
+	Count int `json:"count,omitempty"`
 }
 
 // ParsedEvent is the provider-agnostic normalized representation of an inbound webhook payload.

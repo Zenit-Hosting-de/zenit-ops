@@ -65,6 +65,7 @@ func TestMCPSubagentOrchestrationTools(t *testing.T) {
 
 	// Disable probing real port 3333 during local test
 	srv.SetDaemonURL("http://127.0.0.1:1")
+	t.Setenv("ZENIT_OPS_SPOC", "")
 
 	// 1. zenit_agents_list returns parsed frontmatter specs
 	listRes := srv.dispatchTool(context.Background(), "zenit_agents_list", json.RawMessage(`{}`))
@@ -143,6 +144,11 @@ func TestMCPSubagentOrchestrationTools(t *testing.T) {
 	if pipeRes.IsError || !strings.Contains(pipeRes.Content[0].Text, "pipe-123") {
 		t.Fatalf("unexpected zenit_pipeline_start: %+v", pipeRes)
 	}
+	for _, extra := range []string{`"autoMergeToDevelop": true`, `"autoMergeTargetBranch": "main"`, `"protectedBranches": ["none"]`} {
+		if res := srv.dispatchTool(context.Background(), "zenit_pipeline_start", json.RawMessage(`{"ticket": "x", `+extra+`}`)); !res.IsError {
+			t.Fatalf("zenit_pipeline_start with %s must be refused over MCP: %+v", extra, res)
+		}
+	}
 }
 
 func TestMCPPipelineControlPlaneTools(t *testing.T) {
@@ -170,7 +176,7 @@ func TestMCPPipelineControlPlaneTools(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/workspaces/ws-ctrl/pipeline/pipe-9/approve":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			if body["approved"] == true && body["layerId"] == "backend" {
+			if body["approved"] == false && body["layerId"] == "backend" {
 				seenApprove = true
 			}
 			_, _ = w.Write([]byte(`{"run":{"id":"pipe-9","status":"RUNNING"}}`))
@@ -207,9 +213,15 @@ func TestMCPPipelineControlPlaneTools(t *testing.T) {
 
 	ctx := context.Background()
 
-	res := srv.dispatchTool(ctx, "zenit_pipeline_approve", json.RawMessage(`{"workspaceId":"ws-ctrl","runId":"pipe-9","layerId":"backend"}`))
+	// Approving an approval gate is a human decision: refused over MCP (default and explicit true).
+	for _, args := range []string{`{"workspaceId":"ws-ctrl","runId":"pipe-9","layerId":"backend"}`, `{"workspaceId":"ws-ctrl","runId":"pipe-9","layerId":"backend","approved":true}`} {
+		if res := srv.dispatchTool(ctx, "zenit_pipeline_approve", json.RawMessage(args)); !res.IsError || seenApprove {
+			t.Fatalf("zenit_pipeline_approve %s must be refused over MCP: seen=%v res=%+v", args, seenApprove, res)
+		}
+	}
+	res := srv.dispatchTool(ctx, "zenit_pipeline_approve", json.RawMessage(`{"workspaceId":"ws-ctrl","runId":"pipe-9","layerId":"backend","approved":false}`))
 	if res.IsError || !seenApprove {
-		t.Fatalf("zenit_pipeline_approve failed: seen=%v res=%+v", seenApprove, res)
+		t.Fatalf("zenit_pipeline_approve reject failed: seen=%v res=%+v", seenApprove, res)
 	}
 
 	res = srv.dispatchTool(ctx, "zenit_pipeline_respond", json.RawMessage(`{"workspaceId":"ws-ctrl","runId":"pipe-9","layerId":"backend","answer":"Use PostgreSQL"}`))
@@ -230,5 +242,35 @@ func TestMCPPipelineControlPlaneTools(t *testing.T) {
 	res = srv.dispatchTool(ctx, "zenit_pipeline_artifacts", json.RawMessage(`{"workspaceId":"ws-ctrl","runId":"pipe-9"}`))
 	if res.IsError || !seenArtifacts || !strings.Contains(res.Content[0].Text, "synthesis.json") {
 		t.Fatalf("zenit_pipeline_artifacts failed: seen=%v res=%+v", seenArtifacts, res)
+	}
+}
+
+func TestMCPSubagentSpawnCannotLoosenPersonaAccess(t *testing.T) {
+	wsDir := t.TempDir()
+	if _, err := config.SetupHarness(wsDir); err != nil {
+		t.Fatalf("SetupHarness: %v", err)
+	}
+	srv, err := NewServer(Options{DataDir: t.TempDir(), WorkspacePath: wsDir, Version: "test"})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+	srv.SetDaemonURL("http://127.0.0.1:1")
+	// Stop before the local runner: the nesting gate answers once the access gate is passed.
+	t.Setenv("ZENIT_OPS_SPOC", "1")
+
+	for _, tc := range []struct{ args, wantErr string }{
+		{`{"subagent":"verifier","prompt":"x","access":"workspace-write"}`, "lockert"},
+		{`{"subagent":"verifier","prompt":"x","access":"worktree-write"}`, "lockert"},
+		{`{"subagent":"builder","prompt":"x","access":"workspace-write"}`, "lockert"},
+		{`{"subagent":"builder","prompt":"x","access":"rw"}`, "lockert"},
+		{`{"subagent":"verifier","prompt":"x","access":"read-only"}`, "Verschachtelte"},
+		{`{"subagent":"builder","prompt":"x","access":"worktree-write"}`, "Verschachtelte"},
+		{`{"subagent":"builder","prompt":"x"}`, "Verschachtelte"},
+	} {
+		res := srv.dispatchTool(context.Background(), "zenit_subagent_spawn", json.RawMessage(tc.args))
+		if !res.IsError || !strings.Contains(res.Content[0].Text, tc.wantErr) {
+			t.Errorf("spawn %s: want error containing %q, got %+v", tc.args, tc.wantErr, res)
+		}
 	}
 }

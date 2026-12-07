@@ -95,24 +95,26 @@ type MCPServerSpec struct {
 
 // MCPClientTarget identifies an AI client config location that Zenit Ops can safely generate or merge.
 type MCPClientTarget struct {
-	ID           string `json:"id"` // agents, cursor, vscode, project_mcp, antigravity, gemini_cli, codex
-	Label        string `json:"label"`
-	Scope        string `json:"scope"` // workspace, user
-	ConfigPath   string `json:"configPath"`
-	Format       string `json:"format"` // json, toml
-	Exists       bool   `json:"exists"`
-	SafeDefault  bool   `json:"safeDefault"`
-	Description  string `json:"description"`
+	ID          string `json:"id"` // agents, cursor, vscode, project_mcp, antigravity, gemini_cli, codex
+	Label       string `json:"label"`
+	Scope       string `json:"scope"` // workspace, user
+	ConfigPath  string `json:"configPath"`
+	Format      string `json:"format"` // json, toml
+	Exists      bool   `json:"exists"`
+	SafeDefault bool   `json:"safeDefault"`
+	Description string `json:"description"`
 }
 
 // PlannedFile previews a file that will be created, merged, or skipped during environment provisioning.
 type PlannedFile struct {
 	Path      string `json:"path"`
-	Action    string `json:"action"` // create, merge, update, skip
+	Action    string `json:"action"`   // create, merge, update, skip
 	Category  string `json:"category"` // mcp, rules, subagent, context, ignore, graph
 	Summary   string `json:"summary"`
 	Preview   string `json:"preview,omitempty"`
 	Protected bool   `json:"protected,omitempty"`
+	// Error explains why this file was skipped (e.g. an existing config that cannot be merged safely).
+	Error string `json:"error,omitempty"`
 }
 
 // AnalyzeRequest lets users specify or override project stack hints and goals before provisioning.
@@ -138,37 +140,37 @@ type AnalyzeResult struct {
 
 // ApplyRequest configures deterministic AI environment provisioning.
 type ApplyRequest struct {
-	ProjectHint        string          `json:"projectHint,omitempty"`
-	SelectedStacks     []string        `json:"selectedStacks,omitempty"`
-	DevServerURL       string          `json:"devServerUrl,omitempty"`
-	SelectedMCPIDs     []string        `json:"selectedMcpIds,omitempty"`
-	CustomMCPs         []MCPServerSpec `json:"customMcps,omitempty"`
-	TargetClients      []string        `json:"targetClients,omitempty"` // e.g. ["agents", "cursor", "antigravity"]
-	BuildCodeGraph     *bool           `json:"buildCodeGraph,omitempty"`
-	InstallGitHook     bool            `json:"installGitHook,omitempty"`
-	SeedMemory         *bool           `json:"seedMemory,omitempty"`
-	ApplyPolicyPreset  bool            `json:"applyPolicyPreset,omitempty"`
-	DryRun             bool            `json:"dryRun,omitempty"`
-	BinaryPath         string          `json:"binaryPath,omitempty"`
+	ProjectHint       string          `json:"projectHint,omitempty"`
+	SelectedStacks    []string        `json:"selectedStacks,omitempty"`
+	DevServerURL      string          `json:"devServerUrl,omitempty"`
+	SelectedMCPIDs    []string        `json:"selectedMcpIds,omitempty"`
+	CustomMCPs        []MCPServerSpec `json:"customMcps,omitempty"`
+	TargetClients     []string        `json:"targetClients,omitempty"` // e.g. ["agents", "cursor", "antigravity"]
+	BuildCodeGraph    *bool           `json:"buildCodeGraph,omitempty"`
+	InstallGitHook    bool            `json:"installGitHook,omitempty"`
+	SeedMemory        *bool           `json:"seedMemory,omitempty"`
+	ApplyPolicyPreset bool            `json:"applyPolicyPreset,omitempty"`
+	DryRun            bool            `json:"dryRun,omitempty"`
+	BinaryPath        string          `json:"binaryPath,omitempty"`
 }
 
 // ApplyResult summarizes every artifact created, merged, or skipped during environment provisioning.
 type ApplyResult struct {
-	WorkspaceID        string          `json:"workspaceId"`
-	Profile            ProjectProfile  `json:"profile"`
-	DryRun             bool            `json:"dryRun"`
-	AppliedMCPs        []MCPServerSpec `json:"appliedMcps"`
-	WrittenClients     []string        `json:"writtenClients"`
-	Files              []PlannedFile   `json:"files"`
-	CreatedCount       int             `json:"createdCount"`
-	UpdatedCount       int             `json:"updatedCount"`
-	SkippedCount       int             `json:"skippedCount"`
-	MemorySeededCount  int             `json:"memorySeededCount"`
-	GraphNodes         int             `json:"graphNodes"`
-	GraphEdges         int             `json:"graphEdges"`
-	ReadinessScore     int             `json:"readinessScore"`
-	ReadinessGrade     string          `json:"readinessGrade"`
-	Message            string          `json:"message"`
+	WorkspaceID       string          `json:"workspaceId"`
+	Profile           ProjectProfile  `json:"profile"`
+	DryRun            bool            `json:"dryRun"`
+	AppliedMCPs       []MCPServerSpec `json:"appliedMcps"`
+	WrittenClients    []string        `json:"writtenClients"`
+	Files             []PlannedFile   `json:"files"`
+	CreatedCount      int             `json:"createdCount"`
+	UpdatedCount      int             `json:"updatedCount"`
+	SkippedCount      int             `json:"skippedCount"`
+	MemorySeededCount int             `json:"memorySeededCount"`
+	GraphNodes        int             `json:"graphNodes"`
+	GraphEdges        int             `json:"graphEdges"`
+	ReadinessScore    int             `json:"readinessScore"`
+	ReadinessGrade    string          `json:"readinessGrade"`
+	Message           string          `json:"message"`
 }
 
 // AISetupRequest extends ApplyRequest with parameters for launching the autonomous AI Architect agent.

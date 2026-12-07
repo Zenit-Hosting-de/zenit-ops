@@ -54,9 +54,9 @@ type VaultReport struct {
 
 // SyncRequest asks EnvVault to non-destructively append missing keys into local .env.
 type SyncRequest struct {
-	TargetFile     string   `json:"targetFile,omitempty"`     // defaults to ".env"
-	Keys           []string `json:"keys,omitempty"`           // empty => sync all missing keys
-	EnsureGitIgnore bool    `json:"ensureGitIgnore,omitempty"`
+	TargetFile      string   `json:"targetFile,omitempty"` // defaults to ".env"
+	Keys            []string `json:"keys,omitempty"`       // empty => sync all missing keys
+	EnsureGitIgnore bool     `json:"ensureGitIgnore,omitempty"`
 }
 
 // SyncResult reports what SyncMissing wrote safely.

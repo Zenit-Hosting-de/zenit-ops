@@ -90,7 +90,19 @@ func (a *AntigravityAdapter) BuildCommand(ctx context.Context, req RunRequest) (
 	// `--dangerously-skip-permissions` already sets permission_mode=always-proceed.
 	noTurbo := strings.EqualFold(strings.TrimSpace(req.Env["ZENIT_AGY_NO_TURBO"]), "1") ||
 		strings.EqualFold(strings.TrimSpace(req.Env["ZENIT_AGY_NO_TURBO"]), "true")
-	if !noTurbo && !hasCLIFlag(req.ExtraArgs, "--sandbox", "-sandbox") {
+	extraArgs := req.ExtraArgs
+	if req.ReadOnly {
+		extraArgs = nil
+		for _, a := range req.ExtraArgs {
+			if hasCLIFlag([]string{a}, "--dangerously-skip-permissions", "-dangerously-skip-permissions") {
+				continue
+			}
+			extraArgs = append(extraArgs, a)
+		}
+		if !hasCLIFlag(extraArgs, "--sandbox", "-sandbox") {
+			args = append(args, "--sandbox")
+		}
+	} else if !noTurbo && !hasCLIFlag(req.ExtraArgs, "--sandbox", "-sandbox") {
 		if !hasCLIFlag(req.ExtraArgs, "--dangerously-skip-permissions") {
 			args = append(args, "--dangerously-skip-permissions")
 		}
@@ -105,7 +117,7 @@ func (a *AntigravityAdapter) BuildCommand(ctx context.Context, req RunRequest) (
 	if sessionID := strings.TrimSpace(req.SessionID); sessionID != "" {
 		args = append(args, "--conversation", sessionID)
 	}
-	args = append(args, req.ExtraArgs...)
+	args = append(args, extraArgs...)
 	cmd := exec.CommandContext(ctx, a.binary, args...)
 	if useStdin {
 		// Per Antigravity CLI headless docs: omit `-p` when piping the prompt on stdin.
@@ -786,6 +798,18 @@ func (c *ClaudeCodeAdapter) ParseStreamLine(line string, isStderr bool) ParsedLi
 			Message:   msg,
 			Raw:       line,
 			Data:      obj,
+		}
+	case "user":
+		// Tool results echo whole file contents; forward only their size, keeping the session id.
+		var data map[string]any
+		if sid, _ := obj["sessionId"].(string); sid != "" {
+			data = map[string]any{"sessionId": sid}
+		}
+		return ParsedLine{
+			EventType: bus.EventStdout,
+			Message:   fmt.Sprintf("Tool-Ergebnis (%d Bytes)", len(line)),
+			Raw:       line,
+			Data:      data,
 		}
 	case "error":
 		errMsg := extractErrorMessage(obj, trimmed)
@@ -2565,4 +2589,3 @@ func curatedModelsForProvider(id string) []ModelOption {
 		return []ModelOption{}
 	}
 }
-

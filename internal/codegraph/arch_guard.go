@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path"
 	"path/filepath"
 	"sort"
@@ -122,7 +121,7 @@ func LoadArchRules(rootPath string, g *CodeGraphSummary) (rules []ArchRule, sour
 	}
 	_ = config.EnsureAgentDirMigrated(filepath.Clean(strings.TrimSpace(rootPath)))
 
-	raw, err := os.ReadFile(absPath)
+	raw, err := readRegularFile(absPath, maxFileBytes)
 	if err != nil || len(raw) == 0 {
 		return DefaultArchRules(g), "smart_defaults", absPath
 	}
@@ -170,8 +169,8 @@ func SaveArchRules(rootPath string, rules []ArchRule) (string, error) {
 		normRules = append(normRules, r)
 	}
 
-	dir := filepath.Dir(absTarget)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	dir := filepath.Dir(target)
+	if err := mkdirInRepo(cleanRoot, dir); err != nil {
 		return "", fmt.Errorf("create arch rules dir %s: %w", dir, err)
 	}
 
@@ -225,13 +224,13 @@ func EvaluateArchRules(rootPath string, g *CodeGraphSummary, overrideRules []Arc
 
 	// Build lightweight graph indexes once so all rules evaluate in <2ms.
 	var (
-		nodeMap       map[string]GraphNode
-		fileNodes     []GraphNode
-		structOutCnt  map[string]int
-		totalDeg      map[string]int
-		hasTestsEdge  map[string]bool
-		cycles        []DependencyCycle
-		cyclesLoaded  bool
+		nodeMap      map[string]GraphNode
+		fileNodes    []GraphNode
+		structOutCnt map[string]int
+		totalDeg     map[string]int
+		hasTestsEdge map[string]bool
+		cycles       []DependencyCycle
+		cyclesLoaded bool
 	)
 
 	if g != nil {

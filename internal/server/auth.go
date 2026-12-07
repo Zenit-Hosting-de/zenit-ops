@@ -309,7 +309,9 @@ func IsLocalRequest(r *http.Request) bool {
 		strings.TrimSpace(r.Header.Get("Forwarded")) != "" {
 		return false
 	}
-	return isLoopbackRemoteAddr(r.RemoteAddr)
+	// A local reverse proxy forwards the public hostname, so a loopback peer alone does not prove a local user.
+	host, _, _ := parseHostPort(r.Host, false)
+	return isLoopbackRemoteAddr(r.RemoteAddr) && isLoopbackHost(host)
 }
 
 func isLoopbackRemoteAddr(remoteAddr string) bool {
@@ -329,9 +331,10 @@ func isTrustedReverseProxy(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	if isLoopbackRemoteAddr(r.RemoteAddr) {
-		return true
-	}
+	return isLoopbackRemoteAddr(r.RemoteAddr) || trustProxyEnv()
+}
+
+func trustProxyEnv() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("ZENIT_TRUST_PROXY"))) {
 	case "1", "true", "yes", "on":
 		return true
@@ -401,7 +404,7 @@ func (a *Authenticator) Verify(candidate string) bool {
 	return subtle.ConstantTimeCompare([]byte(c), []byte(a.token)) == 1
 }
 
-// ExtractToken extracts the token from Authorization Bearer header, X-Zenit-Token header, or ?token= query param.
+// ExtractToken extracts the token from Authorization Bearer header, X-Zenit-Token header, or (stream routes only) ?token= query param.
 func ExtractToken(r *http.Request) string {
 	if auth := r.Header.Get("Authorization"); auth != "" {
 		if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
@@ -411,10 +414,19 @@ func ExtractToken(r *http.Request) string {
 	if hdr := r.Header.Get("X-Zenit-Token"); hdr != "" {
 		return strings.TrimSpace(hdr)
 	}
-	if q := r.URL.Query().Get("token"); q != "" {
-		return strings.TrimSpace(q)
+	// shortcut: static code still travels in WS/SSE URLs, replace with single-use stream tickets when a reverse proxy is the normal deployment
+	if isStreamPath(r.URL.Path) {
+		if q := r.URL.Query().Get("token"); q != "" {
+			return strings.TrimSpace(q)
+		}
 	}
 	return ""
+}
+
+// isStreamPath reports WebSocket/SSE routes, where browsers cannot send auth headers.
+func isStreamPath(p string) bool {
+	return p == "/api/events/ws" || p == "/api/events/stream" ||
+		(strings.HasPrefix(p, "/api/ssh/") && strings.HasSuffix(p, "/ws"))
 }
 
 // Middleware protects network API and WebSocket/SSE routes with token authentication,

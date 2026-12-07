@@ -212,8 +212,8 @@ func (s *Server) handleGraphBackgroundIntel(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	refresh := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("refresh")), "true")
-	report, err := s.graphEngine().GetBackgroundIntel(repoPath, refresh)
+	// A forced sweep appends a history checkpoint and rewrites LTM entries, so only POST (CSRF-checked) forces it.
+	report, err := s.graphEngine().GetBackgroundIntel(repoPath, r.Method == http.MethodPost)
 	if err != nil {
 		writeGraphLoadErr(w, err)
 		return

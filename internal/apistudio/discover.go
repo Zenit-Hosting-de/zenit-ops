@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -17,7 +18,10 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 )
 
-const maxDiscoverFileBytes = 512 * 1024 // 512 KiB
+const (
+	maxDiscoverFileBytes = 512 * 1024 // 512 KiB
+	maxSmallFileBytes    = 1 << 20
+)
 
 var skipDirNames = map[string]bool{
 	".git":         true,
@@ -264,7 +268,7 @@ func InferBaseURL(ws config.Workspace) string {
 	hasPython := false
 
 	for _, r := range roots {
-		if data, err := os.ReadFile(filepath.Join(r.absPath, "go.mod")); err == nil {
+		if data, err := readSmallRegularFile(filepath.Join(r.absPath, "go.mod")); err == nil {
 			if strings.Contains(strings.ToLower(string(data)), "zenit-ops") {
 				return "http://127.0.0.1:3333"
 			}
@@ -980,7 +984,7 @@ func extractOpenAPIJSON(relPath string, raw []byte, layerName string) []Discover
 		return nil
 	}
 
-	lines := strings.Split(string(raw), "\n")
+	keyLines := jsonStringLines(strings.Split(string(raw), "\n"))
 	out := make([]DiscoveredRoute, 0)
 
 	// Sort keys for deterministic line lookup ordering.
@@ -995,7 +999,7 @@ func extractOpenAPIJSON(relPath string, raw []byte, layerName string) []Discover
 			continue
 		}
 		ops := spec.Paths[routePath]
-		pathLine := findJSONKeyLine(lines, routePath, 0)
+		pathLine := firstLineFrom(keyLines, routePath, 1)
 
 		methodKeys := make([]string, 0, len(ops))
 		for m := range ops {
@@ -1018,7 +1022,7 @@ func extractOpenAPIJSON(relPath string, raw []byte, layerName string) []Discover
 			if desc == "" {
 				desc = strings.TrimSpace(opMeta.Description)
 			}
-			line := findJSONKeyLine(lines, mKey, pathLine-1)
+			line := firstLineFrom(keyLines, mKey, pathLine)
 			if line <= 0 {
 				line = pathLine
 			}
@@ -1052,15 +1056,35 @@ func yamlMappingLookup(node *yaml.Node, key string) *yaml.Node {
 	return nil
 }
 
-func findJSONKeyLine(lines []string, key string, startIdx int) int {
-	if startIdx < 0 {
-		startIdx = 0
-	}
-	quoted := `"` + key + `"`
-	for i := startIdx; i < len(lines); i++ {
-		if strings.Contains(lines[i], quoted) {
-			return i + 1
+// jsonStringLines indexes, in one pass, the ascending 1-based lines on which each quoted string
+// appears; a per-key rescan of the file is quadratic on hostile specs.
+func jsonStringLines(lines []string) map[string][]int {
+	idx := make(map[string][]int)
+	for i, ln := range lines {
+		for {
+			a := strings.IndexByte(ln, '"')
+			if a < 0 {
+				break
+			}
+			b := strings.IndexByte(ln[a+1:], '"')
+			if b < 0 {
+				break
+			}
+			tok := ln[a+1 : a+1+b]
+			if l := idx[tok]; len(l) == 0 || l[len(l)-1] != i+1 {
+				idx[tok] = append(l, i+1)
+			}
+			ln = ln[a+b+2:]
 		}
+	}
+	return idx
+}
+
+// firstLineFrom returns the first line >= from on which key appears as a quoted string, or 1.
+func firstLineFrom(idx map[string][]int, key string, from int) int {
+	l := idx[key]
+	if i := sort.SearchInts(l, from); i < len(l) {
+		return l[i]
 	}
 	return 1
 }
@@ -1156,4 +1180,17 @@ func deterministicRouteID(method, routePath, file string, line int) string {
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
+}
+
+// readSmallRegularFile reads path only when it resolves to a regular file of at most 1 MiB,
+// so a repository symlink to a device such as /dev/zero cannot exhaust memory.
+func readSmallRegularFile(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxSmallFileBytes {
+		return nil, errors.New("not a regular file of at most 1 MiB")
+	}
+	return os.ReadFile(path)
 }

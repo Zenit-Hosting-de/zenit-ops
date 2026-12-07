@@ -188,6 +188,7 @@ func TestWave2AuthReverseProxyOriginCheck(t *testing.T) {
 
 	// End-to-end check through Server.Handler(): TLS proxy POST succeeds with valid token,
 	// while Sec-Fetch-Site: cross-site and evil Origin are still blocked with 403.
+	t.Setenv("ZENIT_ALLOWED_HOSTS", "ops.example.com")
 	env := newIntegrationEnv(t, "PROXYTOK")
 	h := env.srv.Handler()
 	wsDir := t.TempDir()
@@ -687,7 +688,7 @@ func RegisterRoutes(mux *http.ServeMux) {
 	}
 
 	// 6. handleGraphBrief with layer + maxTokens + write=true
-	briefRec := callHandlerJSON(t, env.srv.handleGraphBrief, http.MethodGet,
+	briefRec := callHandlerJSON(t, env.srv.handleGraphBrief, http.MethodPost,
 		"/api/workspaces/"+wsBackend.ID+"/graph/brief?layer=backend&maxTokens=500&write=true",
 		map[string]string{"id": wsBackend.ID}, nil)
 	if briefRec.Code != http.StatusOK {
@@ -831,7 +832,7 @@ func TestWave2MCPProbeAndCallLayerIDSupport(t *testing.T) {
 	probeRec := callHandlerJSON(t, env.srv.handleProbeMCPServers, http.MethodPost,
 		"/api/workspaces/"+ws.ID+"/mcp/probe",
 		map[string]string{"id": ws.ID},
-		map[string]any{"layerId": "backend"},
+		map[string]any{"layerId": "backend", "confirm": true},
 	)
 	if probeRec.Code != http.StatusOK {
 		t.Fatalf("handleProbeMCPServers(layerId=backend) got %d, want 200 (%s)", probeRec.Code, probeRec.Body.String())
