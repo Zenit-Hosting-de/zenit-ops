@@ -6,6 +6,59 @@ Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 
 ---
 
+## [Unveröffentlicht]
+
+### Sicherheit
+- **Host-Prüfung gegen DNS-Rebinding**: Anfragen mit fremdem `Host`-Header werden mit 403 abgewiesen. Erlaubt sind Loopback-Namen, lokale Interface-IPs, `LocalURL`/`LANURL`, der Rechnername sowie Namen aus **`ZENIT_ALLOWED_HOSTS`** (kommagetrennt, z. B. für Reverse-Proxy- oder Tailscale-Namen). Token-freier Zugriff gilt nur noch bei Loopback-Peer **und** Loopback-`Host`.
+- **Zugangscode**: `?token=` wird nur noch auf den Stream-Routen (`/api/events/ws`, `/api/events/stream`, `/api/ssh/{id}/ws`) akzeptiert; `ZENIT_OPS_TOKEN` wird nicht mehr an Agenten-CLIs vererbt.
+- **Webhooks** lassen sich nur mit Secret aktivieren; Zustellungen ohne Secret werden mit 401 abgelehnt.
+- **Forge-Token** gehen nur an den zur Instanz passenden Host (`api.<host>` erlaubt); bei Hostwechsel wird das gespeicherte Token verworfen.
+- **Read-only wird durchgesetzt**: Antigravity- und Gemini-Läufe (kein `--dangerously-skip-permissions`, keine Flag-artigen Modellnamen), SSH-Read-only-Gruppen (auch bei direktem Host-Exec, kubectl über SSH; kein interaktives Terminal), DB-Abfragen (keine psql-Backslash-Befehle, `default_transaction_read_only`).
+- **Kubernetes**: Geschützte Namespaces gelten auch für Neustart, Skalieren und Pod-Löschen (in `default` nur, wenn ausdrücklich geschützt); Änderungen werden abgelehnt, wenn der gewählte Kontext nicht der aktive ist. Die kubectl-Konsole lässt nur eingebaute Befehle zu und verweigert u. a. Plugins, `cp`, `kustomize`, `drain`, `taint`, `certificate`, `edit`, `proxy`, `port-forward`, `config view`/`set*`, `create token`, Secret-Zugriffe, `--raw`, `--server`, `--token`, `--as*`, `--kubeconfig`, Datei-Ausgabeformate (`-o …-file=`), `--from-file`, `-v` ab 8 sowie Änderungen ohne expliziten, ungeschützten Namespace. Wert-Flags vor einem mit `-` beginnenden Wert müssen als `--flag=wert` geschrieben werden (z. B. `--tail=-1`).
+- **MCP-Tools** können Schutzregeln nicht mehr lockern: kein Überschreiben von Personas, kein Hochstufen der Zugriffsstufe, keine Selbst-Freigabe von Approval-Gates, kein Auto-Merge-Override, kein Force-Push. `zenit_self_promote` ist nur aktiv, wenn im Datenverzeichnis die Datei **`allow-mcp-self-promote`** liegt. Die MCP-Probe führt Befehle aus `.agent/mcp.json` erst nach Bestätigung aus (CLI: `--yes`).
+- **Browser-Automation**: Jede Anfrage des gesteuerten Chrome läuft durch den SSRF-Schutz (eigene Admin-API, Cloud-Metadata); Chrome startet mit Sandbox (abschaltbar per **`ZENIT_BROWSER_NO_SANDBOX=1`**, automatisch als root); Seiten-Downloads sind deaktiviert.
+- **Git**: Pfade werden wörtlich behandelt (`GIT_LITERAL_PATHSPECS`), Refs und Remotes validiert und mit `--` abgetrennt; der Konflikt-Editor erreicht `.git/` nicht mehr; Klon- und Init-Ziele sind eingegrenzt.
+- **Symlinks und Zugangsdaten**: `.agent/`-Dateien, Harness-Dokumente, Graph-Artefakte und die KI-Umgebungs-Einrichtung folgen keinen Symlinks aus dem Workspace heraus; `.git-credentials`, `.netrc`, `.aws`, `.kube`, `.gnupg` u. a. sind als geschützte Pfade nicht lesbar.
+- **Secrets** werden vollständig maskiert (EnvVault, API-Studio, Env-Werte eigener Provider); DB-Passwörter stehen nicht mehr in Kommandozeilen.
+- **Release-Workflow**: Tag-Eingabe wird validiert, bestehende Release-Assets werden nicht überschrieben.
+- **Webhooks**: Wiederholte Zustellungen (gleicher signierter Inhalt oder gleiche Delivery-ID) werden erkannt und nur einmal verarbeitet.
+- **Budgets**: Übergroße, negative oder ungültige Token- und Kostenwerte aus CLI-Ausgaben können Budgets nicht mehr aushebeln; gleichzeitig startende Läufe werden gegen das Limit gezählt (jeder Start der letzten zwei Minuten pauschal mit 1 %).
+- **Analysierte Repositories**: Größen- und Symlink-Prüfungen beim Lesen von Manifesten und Konfigurationsdateien; Obergrenzen für Graph-Abfragen (GQL: 512 Byte, 32 Terme) und Analysen; der Post-Commit-Hook führt kein im Repo versioniertes Skript mehr aus.
+- **Schreibende Routen** (`export`, `graph/brief?write=true`, `graph/history`, `graph/intel?refresh=true`, `forge/releases/plan?fetchTags=true`) sind jetzt `POST`; die `GET`-Formen lesen nur noch.
+- **Health-Checks** auf den eigenen Zenit-Ops-Port werden auch nach Weiterleitungen gesperrt (Prüfung beim Verbindungsaufbau).
+- **Claude-Adapter**: Tool-Ergebnisse werden nicht mehr als Rohinhalt (z. B. gelesene Dateien) weitergereicht, nur noch mit ihrer Größe.
+
+### Geändert
+- **Auto-Deploy** läuft nur für Profile mit `autoDeploy` und ohne Freigabepflicht (`prod` nie automatisch); SSH-Deploy-Ziele müssen exakt benannt sein.
+- **Verifier**: Fehler oder fehlendes Urteil ergeben `UNVERIFIED` und blockieren Auto-Merge, Auto-PR und Auto-Deploy.
+- **Read-only-Auto-Revert** sichert betroffene Dateien vorher nach `<Datenverzeichnis>/readonly-reverts/` (14 Tage); Worktree-Aufräumen sichert offene Änderungen per WIP-Commit, `keepWorktree` wird beachtet.
+- **Autopilot** parkt Tasks nach ausgeschöpften Retries, statt sie endlos neu zu starten; Event-Automationen feuern nicht mehr per Timer; `pipeline.completed` wird ausgelöst (nicht für Pipeline-Automationen).
+- **CLI**: Flag-Parsing über die Go-Standardbibliothek. Fehlermeldungen bei falschen Flags sind die von `flag`; `--` beendet die Flags; Bool-Werte nur `true`/`false`/`1`/`0`; Positionspfad und Pfad-Flag gleichzeitig ist ein Fehler.
+- **Oberfläche**: Rückfragen vor zerstörerischen Aktionen; Speichern ist nach fehlgeschlagenem Laden gesperrt; Daten eines anderen Workspace werden nach einem Wechsel verworfen.
+- **Laufzustand** wird außerhalb der Engine-Sperre und mit fsync geschrieben.
+- **Start aus der Oberfläche** gilt als Freigabe einer Start-Ebene mit Freigabepflicht; Starts über API, MCP oder CLI warten weiterhin auf die Freigabe.
+- **Auto-Merge-Ergebnis** (`autoMergeStatus`, `autoMergeError`, `autoPrError`) wird am Lauf gespeichert und in der Pipeline-Ansicht angezeigt. Der Autopilot setzt Tasks erst nach tatsächlichem Merge auf Done; bleibt das Ergebnis nach einem Neustart 15 Minuten offen, geht der Task zur manuellen Prüfung auf Review.
+- **Kosten**: Wiederholungen nach vorübergehenden Fehlern (z. B. 429) wechseln nicht mehr auf ein teureres Modell; der Verifier hält das Kostenlimit pro Lauf ein; Retry kann das Limit anheben („Retry mit höherem Kostenlimit“, der neue Wert muss über dem bisherigen liegen). Budget-Sperren zeigen kein Antwortfeld mehr.
+- **Verifier-Fix-Loop**: Hat der Fix nichts geändert, wird das bisherige Urteil übernommen statt erneut geprüft; der Fixer erhält die vorherigen Befunde.
+- **Fehlerursache** steht in `lastError` und im Fehlerbanner; Auto-Heal und Fixer bekommen das Ende der Ausgabe und das Ergebnis der vorherigen Ebene.
+- **Neustart**: An einem Freigabe-Gate geparkte Läufe bleiben erhalten; während Verifier oder Synthese unterbrochene Läufe lassen sich fortsetzen.
+- **Webhooks**: Konfiguration und Zustellprotokoll in den Automationen; wiederholte Zustellungen erscheinen im Protokoll als `duplicate`.
+- **Pipeline-Ansicht**: Abbrechen und Ablehnen mit Rückfrage; die Laufauswahl gruppiert Läufe, die eine Aktion brauchen.
+- **Startbanner** zeigt bei Bindung an Loopback keine LAN-URL mehr an.
+
+### Behoben
+- Engine-Deadlock beim Retry nach Layer-Änderung, verlorene `.agent/rules` in Worktree-Layern, hängende Hooks bei überlangen Ausgabezeilen, Blueprint-Import mit Feldverlust, `daemon stop` auf fremde Prozesse, Speichern des eigenen Providers löschte dessen API-Keys, Out-of-Memory durch Geräte-Symlinks im analysierten Repo.
+- Ein fehlschlagender Post-Hook einer Nachbar-Ebene oder ein veralteter abgebrochener Worker beendet den Lauf nicht mehr, solange andere Ebenen noch laufen.
+- Ablehnen einer Freigabe lässt die anfragende, fertige Ebene auf `DONE`; übersprungene Ebenen nennen den Grund; wiederverwendete Worktrees behalten ihren Basis-Branch; bei losgelöstem HEAD wird der Worktree auf den Commit gepinnt.
+- Pipeline-Merge, Auto-Merge sowie Subagent-Merge, -Squash und -Cherry-Pick funktionieren ohne konfigurierte Git-Identität; unversionierte Dateien im Ziel blockieren den Subagent-Merge nicht mehr; `git_sync` meldet beim Checkout eines vorhandenen lokalen Branches den echten Fehler.
+- Ein erneuter Task-Start löscht den alten `lastError`; im Agent-Modus gestartete Tasks wechseln nach Abschluss auf Review statt dauerhaft „In Arbeit“ zu bleiben.
+
+### Bekannte Grenzen
+- Die kubectl-Konsole filtert auf Kommandozeilen-Ebene. Das hält Versehen und bekannte Umgehungen auf, ist aber keine vollständige Grenze: Cluster-weite Objekte (Nodes, CRDs, ClusterRoleBindings), privilegierte Pods und Manifeste aus Dateien oder URLs lassen sich so nicht zuverlässig eingrenzen. Für eine harte Grenze die Konsole mit einer auf Namespaces beschränkten kubeconfig (RBAC) betreiben.
+- Agenten laufen als derselbe Betriebssystem-Nutzer wie Zenit Ops und können die Admin-API über Loopback direkt aufrufen. Read-only und die MCP-Sperren schützen vor Versehen und einfacher Fehlleitung, sind aber keine harte Grenze gegen einen böswilligen Agenten; dafür ist eine Sandbox auf Betriebssystem-Ebene nötig.
+
+---
+
 ## [v1.21.0] - 2026-12-04
 
 ### Neue Funktion: Vereinheitlichte Aufgaben & Tickets mit KI-Erstell-Hilfe, Auto-Triage & 1-Klick-Fix

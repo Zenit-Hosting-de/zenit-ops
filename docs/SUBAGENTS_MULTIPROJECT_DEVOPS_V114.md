@@ -157,7 +157,7 @@ zenit-ops agents delete devops-sre --path /pfad/zum/projekt
 ```
 
 #### MCP (`zenit_subagents_manage` & Orchestrierungs-Tools)
-Externe AI-Agenten verwalten und starten Spezialisten direkt über das neue MCP-Tool **`zenit_subagents_manage`** (`action`: `list` | `catalog` | `install` | `save` | `delete`) im Zusammenspiel mit den 6 bestehenden Orchestrierungs-Tools (`zenit_agents_list`, `zenit_subagent_spawn`, `zenit_subagent_status`, `zenit_subagent_result`, `zenit_subagent_cancel`, `zenit_pipeline_start`):
+Externe AI-Agenten verwalten und starten Spezialisten direkt über das neue MCP-Tool **`zenit_subagents_manage`** (`action`: `list` | `catalog` | `install`; `save`, `delete` und Überschreiben sind über MCP gesperrt und nur in der WebUI/CLI möglich) im Zusammenspiel mit den 6 bestehenden Orchestrierungs-Tools (`zenit_agents_list`, `zenit_subagent_spawn`, `zenit_subagent_status`, `zenit_subagent_result`, `zenit_subagent_cancel`, `zenit_pipeline_start`):
 
 ```json
 {
