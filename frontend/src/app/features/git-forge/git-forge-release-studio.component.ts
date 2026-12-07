@@ -9,6 +9,7 @@ import {
   signal,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import {
   ZAlert,
@@ -43,7 +44,7 @@ import {
   TagResult,
   UnifiedReleasePlan,
 } from '../../core/forge-sync.models';
-import { ChecklistItem } from '../../core/models';
+import { ChecklistItem, LayerConfig } from '../../core/models';
 import { WorkstationStateService } from '../../core/stream.service';
 import { extractError } from '../../core/utils/error.util';
 
@@ -61,6 +62,7 @@ interface BumpOptionButton {
   standalone: true,
   imports: [
     FormsModule,
+    RouterLink,
     ZAlert,
     ZBadge,
     ZButton,
@@ -316,6 +318,54 @@ interface BumpOptionButton {
 
     .rel-matrix-warning {
       color: var(--warning);
+    }
+
+    .rel-commits-scroll {
+      max-height: 360px;
+      overflow-y: auto;
+      border-radius: var(--radius-sm);
+    }
+
+    .rel-commits-scroll thead th {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      background: var(--surface-raised);
+    }
+
+    .rel-col-nowrap {
+      white-space: nowrap;
+      width: 1%;
+      min-width: 76px;
+    }
+
+    .rel-commit-cell {
+      display: grid;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .rel-commit-subject {
+      overflow-wrap: anywhere;
+    }
+
+    .rel-commit-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-2);
+    }
+
+    .rel-deploy-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding: var(--space-2) var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: var(--radius-sm);
     }
   `,
   template: `
@@ -887,6 +937,36 @@ interface BumpOptionButton {
                   </div>
 
                   <div class="rel-section">
+                    @if (activeLayerConfig(); as lcfg) {
+                      @if ((lcfg.deployMode && lcfg.deployMode !== 'none') || (lcfg.deployProfiles?.length ?? 0) > 0) {
+                        <div class="rel-deploy-bar">
+                          <div class="z-cluster">
+                            <span class="caption z-muted">Deploy-Strategie:</span>
+                            @if (lcfg.deployMode && lcfg.deployMode !== 'none') {
+                              <z-badge status="info">
+                                {{ lcfg.deployEnvironment || 'dev' }}: {{ lcfg.deployMode }}{{ lcfg.deployTarget ? ' → ' + lcfg.deployTarget : '' }}
+                              </z-badge>
+                            }
+                            @for (prof of lcfg.deployProfiles ?? []; track prof.environment + '-' + prof.mode) {
+                              <z-badge [status]="prof.environment === 'prod' ? 'warning' : 'neutral'">
+                                {{ prof.environment }}: {{ prof.mode }}{{ prof.target ? ' → ' + prof.target : '' }}
+                              </z-badge>
+                            }
+                            @if (lcfg.autoMergeWhenGreen) {
+                              <z-badge status="success">Auto-Merge</z-badge>
+                            }
+                            @if (lcfg.deployRollbackCommand) {
+                              <z-badge status="success">Rollback bereit</z-badge>
+                            }
+                          </div>
+                          <a zBtn="ghost" size="sm" routerLink="/pipelines">
+                            <z-icon name="rocket_launch" size="sm" />
+                            Im Release-Flow deployen
+                          </a>
+                        </div>
+                      }
+                    }
+
                     @if (p.dirtyCount > 0) {
                       <z-alert
                         status="warning"
@@ -1181,36 +1261,43 @@ interface BumpOptionButton {
                     ')'
                   "
                 >
-                  <z-table-container ariaLabel="Commits seit letztem Tag">
-                    <table zTable>
-                      <thead>
-                        <tr>
-                          <th>Hash</th>
-                          <th>Nachricht</th>
-                          <th>Autor</th>
-                          <th>Datum</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        @if (cl.commits.length === 0) {
+                  <div class="rel-commits-scroll">
+                    <z-table-container ariaLabel="Commits seit letztem Tag">
+                      <table zTable>
+                        <thead>
                           <tr>
-                            <td colspan="4" class="z-muted">
-                              Keine neuen Commits seit dem letzten Tag vorhanden.
-                            </td>
+                            <th class="rel-col-nowrap">Hash</th>
+                            <th>Nachricht &amp; Metadaten</th>
                           </tr>
-                        } @else {
-                          @for (c of cl.commits; track c.hash) {
+                        </thead>
+                        <tbody>
+                          @if (cl.commits.length === 0) {
                             <tr>
-                              <td class="z-mono mono-sm">{{ c.short || shortSha(c.hash) }}</td>
-                              <td>{{ c.subject }}</td>
-                              <td class="z-muted">{{ c.author }}</td>
-                              <td class="mono-sm z-muted">{{ formatDate(c.date) }}</td>
+                              <td colspan="2" class="z-muted">
+                                Keine neuen Commits seit dem letzten Tag vorhanden.
+                              </td>
                             </tr>
+                          } @else {
+                            @for (c of cl.commits; track c.hash) {
+                              <tr>
+                                <td class="z-mono mono-sm rel-col-nowrap">{{ c.short || shortSha(c.hash) }}</td>
+                                <td>
+                                  <div class="rel-commit-cell">
+                                    <span class="body-sm rel-commit-subject">{{ c.subject }}</span>
+                                    <div class="rel-commit-meta caption z-muted">
+                                      <span>{{ c.author }}</span>
+                                      <span aria-hidden="true">·</span>
+                                      <span class="mono-sm">{{ formatDate(c.date) }}</span>
+                                    </div>
+                                  </div>
+                                </td>
+                              </tr>
+                            }
                           }
-                        }
-                      </tbody>
-                    </table>
-                  </z-table-container>
+                        </tbody>
+                      </table>
+                    </z-table-container>
+                  </div>
                 </z-panel>
               </div>
 
@@ -1248,7 +1335,7 @@ interface BumpOptionButton {
                     <div class="ops-check-list">
                       @for (item of checklist(); track item.id; let i = $index) {
                         <div class="ops-check-row">
-                          <div class="z-cluster">
+                          <div class="ops-check-row__label">
                             <z-checkbox
                               [checked]="item.done"
                               (checkedChange)="toggleChecklistItem(i, $event)"
@@ -1381,8 +1468,16 @@ interface BumpOptionButton {
 export class GitForgeReleaseStudioComponent {
   readonly workspaceId = input.required<string>();
   readonly layerId = input<string>('');
+  readonly initialTag = input<string>('');
   readonly instances = input<ForgeInstance[]>([]);
   readonly detected = input<DetectedForgeRepo | null>(null);
+
+  readonly activeLayerConfig = computed<LayerConfig | null>(() => {
+    const ws = this.state.selectedWorkspace();
+    const lid = this.layerId().trim();
+    if (!ws?.layers?.length || !lid) return null;
+    return ws.layers.find((l) => l.id === lid) ?? null;
+  });
 
   readonly state = inject(WorkstationStateService);
   private readonly http = inject(HttpClient);
@@ -1626,13 +1721,24 @@ export class GitForgeReleaseStudioComponent {
       this.activeChangelog.set(result.changelog);
       this.checklist.set((result.checklist ?? []).map((item) => ({ ...item })));
 
-      const nextTag = result.changelog?.nextTag || result.changelog?.bumpOptions?.recommended || '';
-      this.selectedBump.set('recommended');
+      const requestedTag = this.initialTag().trim();
+      const nextTag =
+        requestedTag ||
+        result.changelog?.nextTag ||
+        result.changelog?.bumpOptions?.recommended ||
+        '';
+      this.selectedBump.set(requestedTag ? 'custom' : 'recommended');
       this.tagName.set(nextTag);
-      this.releaseName.set(this.buildReleaseTitle(result.workspaceName, result.changelog?.repoName, nextTag));
+      this.releaseName.set(
+        this.buildReleaseTitle(result.workspaceName, result.changelog?.repoName, nextTag),
+      );
       this.targetRef.set(result.branch || '');
       this.releaseBody.set(result.changelog?.markdown ?? '');
       this.prerelease.set(this.looksLikePrerelease(nextTag));
+
+      if (requestedTag && requestedTag !== (result.changelog?.nextTag || '').trim()) {
+        void this.runGenerateChangelog({ nextTag: requestedTag });
+      }
 
       if (opts?.fetchTags) {
         this.toast.success('Tags vom Remote aktualisiert und Release-Plan neu berechnet.');
@@ -1708,7 +1814,7 @@ export class GitForgeReleaseStudioComponent {
         instanceId: this.selectedInstanceId() || undefined,
         bump: params.bump,
         nextTag: params.nextTag,
-        repoName: this.plan()?.workspaceName || this.activeChangelog()?.repoName || undefined,
+        repoName: this.activeChangelog()?.repoName || this.activeLayerConfig()?.name || this.plan()?.workspaceName || undefined,
         useTokenHttps: this.useTokenHttps() || undefined,
       });
       if (seq !== this.changelogReqSeq) return;
@@ -2082,7 +2188,8 @@ export class GitForgeReleaseStudioComponent {
     repoName?: string,
     version?: string,
   ): string {
-    const base = (workspaceName || repoName || '').trim();
+    const layerName = this.activeLayerConfig()?.name || '';
+    const base = (repoName || layerName || workspaceName || '').trim();
     const ver = (version || '').trim();
     if (base && ver) return `${base} ${ver}`;
     return ver || base;

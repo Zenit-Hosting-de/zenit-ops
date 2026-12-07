@@ -1368,12 +1368,12 @@ const MAX_AGENT_STREAM_CHARS = 200_000;
                     }
 
                     <!-- Runner Log Tail -->
-                    @if ((run.logTail ?? []).length > 0) {
+                    @if (logTailLineCount(run.logTail) > 0) {
                       <z-disclosure
                         title="Runner-Protokoll (letzte Zeilen)"
-                        [summary]="(run.logTail ?? []).length + ' Zeilen'"
+                        [summary]="logTailLineCount(run.logTail) + ' Zeilen'"
                       >
-                        <pre class="sd-log-pre mono-sm">{{ (run.logTail ?? []).join('\n') }}</pre>
+                        <pre class="sd-log-pre mono-sm">{{ formatLogTail(run.logTail) }}</pre>
                       </z-disclosure>
                     }
                   </div>
@@ -3116,6 +3116,18 @@ export class SelfDevComponent {
     const mins = Math.floor(sec / 60);
     const rem = Math.round(sec % 60);
     return `${mins} m ${rem} s`;
+  }
+
+  formatLogTail(logTail?: string[] | string | null): string {
+    if (!logTail) return '';
+    return Array.isArray(logTail) ? logTail.join('\n') : String(logTail);
+  }
+
+  logTailLineCount(logTail?: string[] | string | null): number {
+    if (!logTail) return 0;
+    if (Array.isArray(logTail)) return logTail.length;
+    const trimmed = String(logTail).trim();
+    return trimmed ? trimmed.split('\n').length : 0;
   }
 
   formatTimestamp(iso?: string): string {

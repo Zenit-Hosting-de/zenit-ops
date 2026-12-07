@@ -370,6 +370,26 @@ func InspectReviewDiff(ctx context.Context, workDir, baseBranch string) LayerRev
 	if statOut, err := runGit(ctx, workDir, "diff", "--stat", diffTarget, "--"); err == nil {
 		out.DiffStat = strings.TrimSpace(statOut)
 	}
+	var untracked []string
+	for _, f := range st.ChangedFiles {
+		if f.Status == "??" || f.Status == "?" {
+			untracked = append(untracked, f.Path)
+		}
+	}
+	if len(untracked) > 0 {
+		preview := untracked
+		extra := ""
+		if len(preview) > 3 {
+			extra = fmt.Sprintf(" (+%d weitere)", len(preview)-3)
+			preview = preview[:3]
+		}
+		note := fmt.Sprintf("+ %d untracked: %s%s", len(untracked), strings.Join(preview, ", "), extra)
+		if out.DiffStat != "" {
+			out.DiffStat += "\n" + note
+		} else {
+			out.DiffStat = note
+		}
+	}
 	if diffOut, err := runGit(ctx, workDir, "diff", diffTarget, "--"); err == nil {
 		trimmed := strings.TrimSpace(diffOut)
 		if len(trimmed) > 24000 {

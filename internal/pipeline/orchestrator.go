@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
@@ -23,10 +24,62 @@ const (
 	defaultLayerTimeoutSec    = 1200 // 20 minutes inactivity/stall watchdog (resets on any stream or file activity)
 	defaultPlannerTimeoutSec  = 300  // 5 minutes inactivity/stall watchdog for orchestrator decomposition
 	defaultVerifierTimeoutSec = 600  // 10 minutes inactivity/stall watchdog for post-run read-only verifier
+	graphCacheTTL             = 30 * time.Second
+	maxGraphCacheEntries      = 64
 )
 
+type cachedGraphEntry struct {
+	graph     *codegraph.CodeGraphSummary
+	fetchedAt time.Time
+}
+
+var (
+	graphCacheMu sync.Mutex
+	graphCache   = make(map[string]cachedGraphEntry)
+)
+
+// loadGraphCached avoids re-reading and unmarshaling .zenit-graph/graph.json from disk
+// multiple times across pre-planning, prompt building, and multi-layer scheduling.
+func loadGraphCached(dir string) (*codegraph.CodeGraphSummary, error) {
+	cleanDir := filepath.Clean(strings.TrimSpace(dir))
+	if cleanDir == "" || cleanDir == "." {
+		return nil, os.ErrNotExist
+	}
+	now := time.Now()
+	graphCacheMu.Lock()
+	if entry, ok := graphCache[cleanDir]; ok && now.Sub(entry.fetchedAt) < graphCacheTTL && entry.graph != nil {
+		g := entry.graph
+		graphCacheMu.Unlock()
+		return g, nil
+	}
+	graphCacheMu.Unlock()
+
+	g, err := codegraph.LoadOrBuild(cleanDir)
+	if err != nil || g == nil {
+		return g, err
+	}
+
+	graphCacheMu.Lock()
+	if len(graphCache) >= maxGraphCacheEntries {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, v := range graphCache {
+			if oldestKey == "" || v.fetchedAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = v.fetchedAt
+			}
+		}
+		if oldestKey != "" {
+			delete(graphCache, oldestKey)
+		}
+	}
+	graphCache[cleanDir] = cachedGraphEntry{graph: g, fetchedAt: time.Now()}
+	graphCacheMu.Unlock()
+	return g, nil
+}
+
 // BuildGraphPrePlan builds a deterministic Zero-LLM execution plan across all configured
-// workspace layers using codegraph.PlanTaskFromGraph (affected files, routes, tests, risk).
+// workspace layers in parallel using codegraph.PlanTaskFromGraph (affected files, routes, tests, risk).
 func BuildGraphPrePlan(ws config.Workspace, ticket string) *OrchestratorPlan {
 	plan := &OrchestratorPlan{
 		Mode:           "zero-llm",
@@ -36,9 +89,6 @@ func BuildGraphPrePlan(ws config.Workspace, ticket string) *OrchestratorPlan {
 		GeneratedAt:    time.Now().UTC(),
 	}
 
-	maxRisk := 0
-	var summaryParts []string
-
 	hasConcrete := false
 	for _, l := range ws.Layers {
 		if !isOrchestratorRole(l.Role) {
@@ -47,50 +97,76 @@ func BuildGraphPrePlan(ws config.Workspace, ticket string) *OrchestratorPlan {
 		}
 	}
 
-	for _, l := range ws.Layers {
+	type prePlanResult struct {
+		layerID     string
+		task        PlannedLayerTask
+		summaryPart string
+		riskScore   int
+		riskLevel   string
+	}
+	results := make([]prePlanResult, len(ws.Layers))
+	var wg sync.WaitGroup
+	for i, l := range ws.Layers {
 		plan.SelectedLayers = append(plan.SelectedLayers, l.ID)
-		layerDir := resolveLayerExecDir(ws, l)
+		wg.Add(1)
+		go func(idx int, l config.LayerConfig) {
+			defer wg.Done()
+			layerDir := resolveLayerExecDir(ws, l)
 
-		task := PlannedLayerTask{
-			LayerID:   l.ID,
-			Subagent:  strings.TrimSpace(l.AgentProfile),
-			DependsOn: append([]string(nil), l.DependsOn...),
-			RiskLevel: "low",
-		}
-		if task.Subagent == "" {
-			if sp, ok := config.ResolveDefaultSubagentForRole(layerDir, l.Role); ok {
-				task.Subagent = sp.ID
-			} else if sp, ok := config.ResolveDefaultSubagentForRole(ws.Path, l.Role); ok {
-				task.Subagent = sp.ID
+			task := PlannedLayerTask{
+				LayerID:   l.ID,
+				Subagent:  strings.TrimSpace(l.AgentProfile),
+				DependsOn: append([]string(nil), l.DependsOn...),
+				RiskLevel: "low",
 			}
-		}
+			if task.Subagent == "" {
+				if sp, ok := config.ResolveDefaultSubagentForRole(layerDir, l.Role); ok {
+					task.Subagent = sp.ID
+				} else if sp, ok := config.ResolveDefaultSubagentForRole(ws.Path, l.Role); ok {
+					task.Subagent = sp.ID
+				}
+			}
 
-		// Do not build a single-repo codegraph on the Hub/Orchestrator parent directory when concrete repos exist.
-		if !(hasConcrete && isOrchestratorRole(l.Role)) && layerDir != "" && !config.IsProtectedPath(layerDir) {
-			if info, err := os.Stat(layerDir); err == nil && info.IsDir() {
-				if g, err := codegraph.LoadOrBuild(layerDir); err == nil && g != nil && len(g.Nodes) > 0 {
-					gp := codegraph.PlanTaskFromGraph(g, nil, layerDir, ticket, nil, 8)
-					task.RiskLevel = gp.RiskLevel
-					task.RiskScore = gp.RiskScore
-					task.AffectedRoutes = append([]string(nil), gp.AffectedRoutes...)
-					task.AffectedTests = append([]string(nil), gp.AffectedTests...)
-					for _, st := range gp.Steps {
-						if strings.TrimSpace(st.File) != "" {
-							task.FocusFiles = append(task.FocusFiles, st.File)
+			res := prePlanResult{layerID: l.ID, task: task}
+			// Do not build a single-repo codegraph on the Hub/Orchestrator parent directory when concrete repos exist.
+			if !(hasConcrete && isOrchestratorRole(l.Role)) && layerDir != "" && !config.IsProtectedPath(layerDir) {
+				if info, err := os.Stat(layerDir); err == nil && info.IsDir() {
+					if g, err := loadGraphCached(layerDir); err == nil && g != nil && len(g.Nodes) > 0 {
+						gp := codegraph.PlanTaskFromGraph(g, nil, layerDir, ticket, nil, 8)
+						task.RiskLevel = gp.RiskLevel
+						task.RiskScore = gp.RiskScore
+						task.AffectedRoutes = append([]string(nil), gp.AffectedRoutes...)
+						task.AffectedTests = append([]string(nil), gp.AffectedTests...)
+						for _, st := range gp.Steps {
+							if strings.TrimSpace(st.File) != "" {
+								task.FocusFiles = append(task.FocusFiles, st.File)
+							}
 						}
-					}
-					if gp.RiskScore > maxRisk {
-						maxRisk = gp.RiskScore
-						plan.RiskLevel = gp.RiskLevel
-					}
-					if len(task.FocusFiles) > 0 {
-						summaryParts = append(summaryParts, fmt.Sprintf("%s (%d Fokus-Dateien, Risiko %s)", l.Name, len(task.FocusFiles), gp.RiskLevel))
+						res.task = task
+						res.riskScore = gp.RiskScore
+						res.riskLevel = gp.RiskLevel
+						if len(task.FocusFiles) > 0 {
+							res.summaryPart = fmt.Sprintf("%s (%d Fokus-Dateien, Risiko %s)", l.Name, len(task.FocusFiles), gp.RiskLevel)
+						}
 					}
 				}
 			}
-		}
+			results[idx] = res
+		}(i, l)
+	}
+	wg.Wait()
 
-		plan.Tasks[l.ID] = task
+	maxRisk := 0
+	var summaryParts []string
+	for _, r := range results {
+		plan.Tasks[r.layerID] = r.task
+		if r.riskScore > maxRisk {
+			maxRisk = r.riskScore
+			plan.RiskLevel = r.riskLevel
+		}
+		if r.summaryPart != "" {
+			summaryParts = append(summaryParts, r.summaryPart)
+		}
 	}
 
 	plan.RiskScore = maxRisk
@@ -445,7 +521,7 @@ func buildSmartGraphContext(execDir, query string, focusFiles []string) string {
 	if strings.TrimSpace(execDir) == "" || config.IsProtectedPath(execDir) {
 		return ""
 	}
-	if g, err := codegraph.LoadOrBuild(execDir); err == nil && g != nil && len(g.Nodes) > 0 {
+	if g, err := loadGraphCached(execDir); err == nil && g != nil && len(g.Nodes) > 0 {
 		packed := codegraph.PackContext(g, execDir, codegraph.ContextPackRequest{
 			Task:            query,
 			FocusFiles:      focusFiles,
@@ -482,7 +558,13 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 
 	var diffSummaryBuf strings.Builder
 	var layerDiffBlocks strings.Builder
-	diffBudgetRemaining := 16000
+
+	type verifierDiffTarget struct {
+		le        *LayerExecution
+		targetDir string
+		diff      gitops.LayerReviewDiff
+	}
+	var diffTargets []verifierDiffTarget
 
 	for _, id := range snap.LayerOrder {
 		le := snap.Layers[id]
@@ -515,9 +597,43 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 			if targetDir == "" {
 				targetDir = strings.TrimSpace(le.RepoPath)
 			}
+			diffTargets = append(diffTargets, verifierDiffTarget{le: le, targetDir: targetDir})
+		}
+	}
+
+	// Inspect git diffs across all completed repos in parallel for fast multi-repo verification.
+	if len(diffTargets) > 0 {
+		var wg sync.WaitGroup
+		for i := range diffTargets {
+			if diffTargets[i].targetDir == "" {
+				continue
+			}
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				inspectCtx, cancel := context.WithTimeout(runCtx, 8*time.Second)
+				defer cancel()
+				diffTargets[idx].diff = gitops.InspectReviewDiff(inspectCtx, diffTargets[idx].targetDir, diffTargets[idx].le.BaseBranch)
+			}(i)
+		}
+		wg.Wait()
+
+		// Distribute diff budget fairly across all completed repos so later repos are never starved.
+		const totalDiffBudget = 18000
+		perLayerLimit := totalDiffBudget / len(diffTargets)
+		if perLayerLimit > 6000 {
+			perLayerLimit = 6000
+		}
+		if perLayerLimit < 1800 {
+			perLayerLimit = 1800
+		}
+
+		for _, dt := range diffTargets {
+			le := dt.le
+			rd := dt.diff
 			fmt.Fprintf(&layerDiffBlocks, "### Ebene: %s (`%s`)\n", le.LayerName, le.LayerID)
-			if targetDir != "" {
-				fmt.Fprintf(&layerDiffBlocks, "- Arbeitsverzeichnis / Worktree: `%s` (usingWorktree: %v)\n", targetDir, le.UsingWorktree)
+			if dt.targetDir != "" {
+				fmt.Fprintf(&layerDiffBlocks, "- Arbeitsverzeichnis / Worktree: `%s` (usingWorktree: %v)\n", dt.targetDir, le.UsingWorktree)
 			}
 			if le.Branch != "" {
 				if le.BaseBranch != "" {
@@ -526,10 +642,7 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 					fmt.Fprintf(&layerDiffBlocks, "- Branch: `%s`\n", le.Branch)
 				}
 			}
-			if targetDir != "" {
-				inspectCtx, cancel := context.WithTimeout(runCtx, 8*time.Second)
-				rd := gitops.InspectReviewDiff(inspectCtx, targetDir, le.BaseBranch)
-				cancel()
+			if dt.targetDir != "" {
 				if rd.CommitCount > 0 {
 					fmt.Fprintf(&layerDiffBlocks, "- Commits seit Basis-Branch: %d\n", rd.CommitCount)
 				}
@@ -547,13 +660,8 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 				if strings.TrimSpace(rd.DiffStat) != "" {
 					fmt.Fprintf(&layerDiffBlocks, "- Diff-Stat:\n```\n%s\n```\n", truncateText(rd.DiffStat, 1200))
 				}
-				if strings.TrimSpace(rd.Diff) != "" && diffBudgetRemaining > 400 {
-					limit := 6000
-					if diffBudgetRemaining < limit {
-						limit = diffBudgetRemaining
-					}
-					excerpt := truncateText(rd.Diff, limit)
-					diffBudgetRemaining -= len([]rune(excerpt))
+				if strings.TrimSpace(rd.Diff) != "" {
+					excerpt := truncateText(rd.Diff, perLayerLimit)
 					fmt.Fprintf(&layerDiffBlocks, "- Git-Diff (baseBranch...HEAD + Working Tree):\n```diff\n%s\n```\n", excerpt)
 				}
 			}
@@ -633,6 +741,9 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 					vPrompt.WriteString(layerDiffBlocks.String())
 				}
 				vPrompt.WriteString("\nPrüfe die Änderungen strikt im Read-Only-Modus und beginne dein Urteil mit `VERDICT: PASS` oder `VERDICT: CHANGES_REQUESTED`.\n")
+				if len(diffTargets) > 1 {
+					vPrompt.WriteString("Wenn `VERDICT: CHANGES_REQUESTED` zutrifft, gib direkt darunter `AFFECTED_LAYERS: <kommagetrennte Layer-IDs>` an, damit nur die tatsächlich betroffenen Repos nachgebessert werden.\n")
+				}
 
 				vWatchdog := providers.NewIdleWatchdog(runCtx, time.Duration(defaultVerifierTimeoutSec)*time.Second, verifierDir)
 				var vOut strings.Builder
@@ -682,12 +793,13 @@ func (e *Engine) runVerifierAndSynthesize(rt *runRuntime) *SynthesisReport {
 
 				outStr := strings.TrimSpace(vOut.String())
 				report.VerifierOutput = truncateText(outStr, 3000)
-				upperOut := strings.ToUpper(outStr)
-				switch {
-				case strings.Contains(upperOut, "CHANGES_REQUESTED") || strings.Contains(upperOut, "VERDICT: FAIL") || strings.Contains(upperOut, "STATUS: FAILED"):
+				verdict := parseVerifierVerdict(outStr)
+				switch verdict {
+				case "CHANGES_REQUESTED":
 					report.VerifierVerdict = "CHANGES_REQUESTED"
 					report.Verdict = "CHANGES_REQUESTED"
-				case outStr != "":
+					report.AffectedLayers = parseVerifierAffectedLayers(outStr, snap.Layers)
+				case "PASS":
 					report.VerifierVerdict = "PASS"
 				}
 			}
@@ -1016,8 +1128,10 @@ func buildSteuererHubPromptContext(ws config.Workspace, hubCfg config.LayerConfi
 				if shown >= 15 {
 					break
 				}
+				epGroup := strings.ToLower(strings.TrimSpace(ep.Group))
+				epPath := strings.ToLower(strings.TrimSpace(ep.Path))
 				relevant := ep.Status != "matched" ||
-					(ticketLower != "" && (strings.Contains(ticketLower, strings.ToLower(ep.Group)) || strings.Contains(strings.ToLower(ep.Path), strings.TrimSpace(ep.Group))))
+					(ticketLower != "" && ((epGroup != "" && strings.Contains(ticketLower, epGroup)) || (epPath != "" && strings.Contains(ticketLower, epPath))))
 				if !relevant && len(fed.APIConnections.Endpoints) > 15 {
 					continue
 				}
@@ -1044,34 +1158,123 @@ func buildSteuererHubPromptContext(ws config.Workspace, hubCfg config.LayerConfi
 		}
 	}
 
-	sb.WriteString("\n## Steuerer-Handlungsanweisung\n")
+	// Cap only the context section so the mandatory Steuerer instructions and JSON schema are NEVER truncated.
+	contextBlock := truncateText(strings.TrimSpace(sb.String()), 6800)
+
+	var instr strings.Builder
+	instr.WriteString(contextBlock)
+	instr.WriteString("\n\n## Steuerer-Handlungsanweisung\n")
 	if isMediation {
-		sb.WriteString("Du wurdest während eines laufenden Runs zur Cross-Repo-Vermittlung geweckt (siehe Upstream-Anforderung / Ergebnis unten).\n")
-		sb.WriteString("- Wenn ein anderes Spoke-Repo eine Änderung oder Prüfung durchführen muss, delegiere strikt über:\n")
-		sb.WriteString("  STATUS: NEEDS_UPSTREAM\n  TARGET_LAYER: <erlaubte Spoke-ID>\n  REQUEST: <präziser, konkreter Auftrag für dieses Repo>\n")
-		sb.WriteString("- Wenn du die Anfrage direkt aus Read-Only-Inspektion / bereits vorliegenden Ergebnissen beantworten kannst, schließe mit `STATUS: DONE` und einer klaren `SUMMARY:` für den anfragenden Spoke ab.\n")
+		instr.WriteString("Du wurdest während eines laufenden Runs zur Cross-Repo-Vermittlung geweckt (siehe Upstream-Anforderung / Ergebnis unten).\n")
+		instr.WriteString("- Wenn ein anderes Spoke-Repo eine Änderung oder Prüfung durchführen muss, delegiere strikt über:\n")
+		instr.WriteString("  STATUS: NEEDS_UPSTREAM\n  TARGET_LAYER: <erlaubte Spoke-ID>\n  REQUEST: <präziser, konkreter Auftrag für dieses Repo>\n")
+		instr.WriteString("- Wenn du die Anfrage direkt aus Read-Only-Inspektion / bereits vorliegenden Ergebnissen beantworten kannst, schließe mit `STATUS: DONE` und einer klaren `SUMMARY:` für den anfragenden Spoke ab.\n")
 	} else {
-		sb.WriteString("Analysiere das Ticket READ-ONLY über die relevanten Repositories und erstelle einen präzisen JSON-Verteilungsplan für die Spoke-Repos.\n")
-		sb.WriteString("- SPEED-REGEL (Planungsphase): Bleibe strikt schnell — führe KEINE kompletten Test-Suiten aus (`dotnet test`, `go test ./...`, `ng test`, `npm test`). Nutze stattdessen CodeGraph + gezielte Quelltext-Stichproben und liefere den strukturierten JSON-Delegationsplan (mit `tasks`-Map und `\"skip\": true` für unbetroffene Repos) zügig, da die Spoke-Worker und Verifier die Tests selbst ausführen.\n")
-		sb.WriteString("- Markiere Repos, die für dieses Ticket NICHT benötigt werden, explizit mit `\"skip\": true` und einem kurzen `\"skipReason\"`.\n")
-		sb.WriteString("- Alle nicht übersprungenen Repos ohne `dependsOn` starten nach deinem `STATUS: DONE` automatisch PARALLEL in eigenen isolierten Worktrees.\n")
-		sb.WriteString("- Gib GENAU EINEN JSON-Block vor deinem `STATUS: DONE` Block aus:\n")
-		sb.WriteString("```json\n{\n  \"rationale\": \"Kurze Begründung deiner Aufgabenverteilung\",\n  \"tasks\": {\n")
+		instr.WriteString("Analysiere das Ticket READ-ONLY über die relevanten Repositories und erstelle einen präzisen JSON-Verteilungsplan für die Spoke-Repos.\n")
+		instr.WriteString("- SPEED-REGEL (Planungsphase): Bleibe strikt schnell — führe KEINE kompletten Test-Suiten aus (`dotnet test`, `go test ./...`, `ng test`, `npm test`). Nutze stattdessen CodeGraph + gezielte Quelltext-Stichproben und liefere den strukturierten JSON-Delegationsplan (mit `tasks`-Map und `\"skip\": true` für unbetroffene Repos) zügig, da die Spoke-Worker und Verifier die Tests selbst ausführen.\n")
+		instr.WriteString("- Markiere Repos, die für dieses Ticket NICHT benötigt werden, explizit mit `\"skip\": true` und einem kurzen `\"skipReason\"`.\n")
+		instr.WriteString("- Alle nicht übersprungenen Repos ohne `dependsOn` starten nach deinem `STATUS: DONE` automatisch PARALLEL in eigenen isolierten Worktrees.\n")
+		instr.WriteString("- Gib GENAU EINEN JSON-Block vor deinem `STATUS: DONE` Block aus:\n")
+		instr.WriteString("```json\n{\n  \"rationale\": \"Kurze Begründung deiner Aufgabenverteilung\",\n  \"tasks\": {\n")
 		if len(dispatchableIDs) == 0 {
-			sb.WriteString("    \"<layerId>\": {\n      \"subtaskPrompt\": \"Präziser Arbeitsauftrag für dieses Repo\",\n      \"acceptanceCriteria\": [\"Kriterium 1\"],\n      \"dependsOn\": [],\n      \"skip\": false,\n      \"skipReason\": \"\"\n    }\n")
+			instr.WriteString("    \"<layerId>\": {\n      \"subtaskPrompt\": \"Präziser Arbeitsauftrag für dieses Repo\",\n      \"acceptanceCriteria\": [\"Kriterium 1\"],\n      \"dependsOn\": [],\n      \"skip\": false,\n      \"skipReason\": \"\"\n    }\n")
 		} else {
 			for idx, id := range dispatchableIDs {
 				comma := ","
 				if idx == len(dispatchableIDs)-1 {
 					comma = ""
 				}
-				fmt.Fprintf(&sb, "    %q: {\n      \"subtaskPrompt\": \"Präziser Arbeitsauftrag für %s (leer lassen wenn skip=true)\",\n      \"acceptanceCriteria\": [\"Kriterium 1\"],\n      \"dependsOn\": [],\n      \"skip\": false,\n      \"skipReason\": \"\"\n    }%s\n", id, id, comma)
+				fmt.Fprintf(&instr, "    %q: {\n      \"subtaskPrompt\": \"Präziser Arbeitsauftrag für %s (leer lassen wenn skip=true)\",\n      \"acceptanceCriteria\": [\"Kriterium 1\"],\n      \"dependsOn\": [],\n      \"skip\": false,\n      \"skipReason\": \"\"\n    }%s\n", id, id, comma)
 			}
 		}
-		sb.WriteString("  }\n}\n```\n")
-		sb.WriteString("Beende deine Antwort danach zwingend mit `STATUS: DONE` und `SUMMARY: <kurze Übersicht der verteilten Aufgaben>`.\n")
+		instr.WriteString("  }\n}\n```\n")
+		instr.WriteString("Beende deine Antwort danach zwingend mit `STATUS: DONE` und `SUMMARY: <kurze Übersicht der verteilten Aufgaben>`.\n")
 	}
 
-	return truncateText(strings.TrimSpace(sb.String()), 9000)
+	return strings.TrimSpace(instr.String())
+}
+
+// parseVerifierVerdict extracts PASS or CHANGES_REQUESTED while avoiding false positives
+// on negated prose like "No CHANGES_REQUESTED".
+func parseVerifierVerdict(out string) string {
+	trimmed := strings.TrimSpace(out)
+	if trimmed == "" {
+		return ""
+	}
+	for _, rawLine := range strings.Split(trimmed, "\n") {
+		line := strings.ToUpper(strings.TrimSpace(strings.TrimLeft(rawLine, "#*-`> ")))
+		if strings.HasPrefix(line, "VERDICT:") {
+			val := strings.TrimSpace(strings.TrimPrefix(line, "VERDICT:"))
+			if strings.HasPrefix(val, "CHANGES_REQUESTED") || strings.HasPrefix(val, "FAIL") {
+				return "CHANGES_REQUESTED"
+			}
+			if strings.HasPrefix(val, "PASS") || strings.HasPrefix(val, "OK") || strings.HasPrefix(val, "APPROVED") {
+				return "PASS"
+			}
+		}
+		if strings.HasPrefix(line, "STATUS:") {
+			val := strings.TrimSpace(strings.TrimPrefix(line, "STATUS:"))
+			if strings.HasPrefix(val, "FAILED") || strings.HasPrefix(val, "CHANGES_REQUESTED") {
+				return "CHANGES_REQUESTED"
+			}
+		}
+	}
+	upper := strings.ToUpper(trimmed)
+	if strings.Contains(upper, "VERDICT: CHANGES_REQUESTED") || strings.Contains(upper, "VERDICT: FAIL") || strings.Contains(upper, "STATUS: FAILED") {
+		return "CHANGES_REQUESTED"
+	}
+	if strings.Contains(upper, "VERDICT: PASS") {
+		return "PASS"
+	}
+	if strings.Contains(upper, "CHANGES_REQUESTED") && !strings.Contains(upper, "NO CHANGES_REQUESTED") && !strings.Contains(upper, "KEINE CHANGES_REQUESTED") {
+		return "CHANGES_REQUESTED"
+	}
+	return "PASS"
+}
+
+// parseVerifierAffectedLayers extracts valid layer IDs listed after AFFECTED_LAYERS: in verifier output.
+func parseVerifierAffectedLayers(out string, layers map[string]*LayerExecution) []string {
+	if strings.TrimSpace(out) == "" || len(layers) == 0 {
+		return nil
+	}
+	// Map case-insensitive layer IDs and names back to canonical layer IDs.
+	lookup := make(map[string]string, len(layers)*2)
+	for id, le := range layers {
+		lookup[strings.ToLower(strings.TrimSpace(id))] = id
+		if le != nil && strings.TrimSpace(le.LayerName) != "" {
+			lookup[strings.ToLower(strings.TrimSpace(le.LayerName))] = id
+		}
+	}
+
+	var matched []string
+	seen := make(map[string]bool)
+	for _, rawLine := range strings.Split(out, "\n") {
+		clean := strings.TrimSpace(strings.TrimLeft(rawLine, "#*-`> "))
+		upper := strings.ToUpper(clean)
+		if !strings.HasPrefix(upper, "AFFECTED_LAYERS:") {
+			continue
+		}
+		val := strings.TrimSpace(clean[len("AFFECTED_LAYERS:"):])
+		trimTok := func(s string) string {
+			return strings.ToLower(strings.Trim(strings.TrimSpace(s), "`\"'[]()"))
+		}
+		for _, part := range strings.FieldsFunc(val, func(r rune) bool {
+			return r == ',' || r == ';' || r == '|'
+		}) {
+			if canonical, ok := lookup[trimTok(part)]; ok && !seen[canonical] {
+				seen[canonical] = true
+				matched = append(matched, canonical)
+				continue
+			}
+			// Fallback: handle whitespace-separated layer IDs without commas
+			for _, tok := range strings.Fields(part) {
+				if canonical, ok := lookup[trimTok(tok)]; ok && !seen[canonical] {
+					seen[canonical] = true
+					matched = append(matched, canonical)
+				}
+			}
+		}
+	}
+	return matched
 }
 

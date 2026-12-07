@@ -64,6 +64,9 @@ func (e *Engine) ReviewRunWithOptions(ctx context.Context, workspaceID, runID st
 		if (le.Status == StateSkipped || le.Status == StateIdle) && strings.TrimSpace(le.WorktreeRoot) == "" {
 			continue
 		}
+		if isLayerWorktreeCleaned(snap, le) {
+			continue
+		}
 		if filterID != "" && le.LayerID != filterID && id != filterID {
 			continue
 		}
@@ -180,6 +183,26 @@ func inspectReviewDiffStatOnly(ctx context.Context, workDir, baseBranch string) 
 	}
 	if statOut, err := gitCmd(ctx, workDir, "diff", "--stat", diffTarget, "--").Output(); err == nil {
 		out.DiffStat = strings.TrimSpace(string(statOut))
+	}
+	var untracked []string
+	for _, f := range st.ChangedFiles {
+		if f.Status == "??" || f.Status == "?" {
+			untracked = append(untracked, f.Path)
+		}
+	}
+	if len(untracked) > 0 {
+		preview := untracked
+		extra := ""
+		if len(preview) > 3 {
+			extra = fmt.Sprintf(" (+%d weitere)", len(preview)-3)
+			preview = preview[:3]
+		}
+		note := fmt.Sprintf(" + %d untracked: %s%s", len(untracked), strings.Join(preview, ", "), extra)
+		if out.DiffStat != "" {
+			out.DiffStat += "\n" + strings.TrimSpace(note)
+		} else {
+			out.DiffStat = strings.TrimSpace(note)
+		}
 	}
 
 	out.HasChanges = len(out.ChangedFiles) > 0 || out.CommitCount > 0 || out.DiffStat != ""
@@ -816,12 +839,19 @@ func (e *Engine) autoMergeRunToDevelop(workspaceID, runID string) {
 	}
 }
 
+type createdPREntry struct {
+	layerID   string
+	layerName string
+	workDir   string
+	url       string
+}
+
 // CreateLinkedPRs pushes branches and creates cross-referenced GitHub/GitLab Pull/Merge Requests
 // across all changed repos in a pipeline run, ordered so upstream dependencies (e.g. zenit-ui, backend)
 // are opened first and linked from downstream PRs (frontend, daemon, workers).
 // When req.DryRun is true, it returns planned PR preview metadata without pushing or creating any PRs.
 func (e *Engine) CreateLinkedPRs(ctx context.Context, workspaceID, runID string, req CreatePRsRequest) (*LinkedPRsResult, error) {
-	review, err := e.ReviewRun(ctx, workspaceID, runID)
+	review, err := e.ReviewRunWithOptions(ctx, workspaceID, runID, true, "")
 	if err != nil {
 		return nil, err
 	}
@@ -837,6 +867,17 @@ func (e *Engine) CreateLinkedPRs(ctx context.Context, workspaceID, runID string,
 	customPRCreator := e.customPRCreator
 	forgeSvc := e.forgeSvc
 	backlinker := e.prBacklinker
+	layerCfgs := make(map[string]config.LayerConfig, len(rt.layerConfigs))
+	for k, v := range rt.layerConfigs {
+		layerCfgs[k] = v
+	}
+	if e.store != nil {
+		if ws, found := e.store.GetWorkspace(workspaceID); found {
+			for _, lc := range ws.Layers {
+				layerCfgs[lc.ID] = lc
+			}
+		}
+	}
 	e.mu.RUnlock()
 
 	if !req.DryRun && prFn == nil {
@@ -889,12 +930,6 @@ func (e *Engine) CreateLinkedPRs(ctx context.Context, workspaceID, runID string,
 		out.Preview = make([]PRPreviewItem, 0, len(ordered))
 	}
 
-	type createdPREntry struct {
-		layerID   string
-		layerName string
-		workDir   string
-		url       string
-	}
 	var createdEntries []createdPREntry
 	createdURLs := make(map[string]string)
 
@@ -990,10 +1025,38 @@ func (e *Engine) CreateLinkedPRs(ctx context.Context, workspaceID, runID string,
 			continue
 		}
 
-		prRes, prErr := prFn(ctx, lr.WorkDir, lr.Branch, title, body.String(), commitMsg, req.Draft)
+		layerCfg := layerCfgs[lr.LayerID]
+		autoMergeWhenGreen := layerCfg.AutoMergeWhenGreen ||
+			strings.EqualFold(strings.TrimSpace(layerCfg.DeployMode), "gitlab-ci") ||
+			snap.AutoMergeToDevelop
+		if req.AutoMergeWhenGreen != nil {
+			autoMergeWhenGreen = *req.AutoMergeWhenGreen
+		}
+
+		var prRes gitops.PRResult
+		var prErr error
+		targetBranch := strings.TrimSpace(layerCfg.TargetBranch)
+		if !customPRCreator && forgeSvc != nil && targetBranch != "" {
+			prRes, prErr = createForgePRWithTarget(ctx, forgeSvc, lr.WorkDir, targetBranch, lr.Branch, title, body.String(), commitMsg, req.Draft)
+		} else {
+			prRes, prErr = prFn(ctx, lr.WorkDir, lr.Branch, title, body.String(), commitMsg, req.Draft)
+		}
 		prRes.LayerID = lr.LayerID
 		if prErr != nil && prRes.Error == "" {
 			prRes.Error = prErr.Error()
+		}
+		if prRes.URL != "" && !req.Draft && autoMergeWhenGreen && !customPRCreator && forgeSvc != nil {
+			if prNum, okNum := parsePRNumberFromURL(prRes.URL); okNum {
+				if amErr := forgeSvc.EnableAutoMergeForPR(ctx, lr.WorkDir, prNum, true); amErr == nil {
+					if prRes.Message != "" {
+						prRes.Message += " · Auto-Merge aktiv (bei grüner CI)"
+					} else {
+						prRes.Message = "Auto-Merge aktiv (bei grüner CI)"
+					}
+				} else {
+					prRes.Message = strings.TrimSpace(prRes.Message + fmt.Sprintf(" (Auto-Merge Warnung: %v)", amErr))
+				}
+			}
 		}
 		if prRes.URL != "" {
 			createdURLs[lr.LayerID] = prRes.URL
@@ -1054,6 +1117,10 @@ func (e *Engine) CreateLinkedPRs(ctx context.Context, workspaceID, runID string,
 		if len(createdURLs) > 0 {
 			e.notifyRunLifecycle(updatedSnap)
 		}
+	}
+
+	if len(createdEntries) > 0 {
+		e.autoReviewCreatedPRsAsync(workspaceID, runID, createdEntries)
 	}
 
 	return out, nil
@@ -1169,7 +1236,8 @@ func (e *Engine) CleanupWorktrees(ctx context.Context, workspaceID, runID string
 				if le := curRT.run.Layers[t.layerID]; le != nil {
 					le.UsingWorktree = false
 					le.WorktreeRoot = ""
-					le.WorkDir = le.RepoPath
+					le.WorktreeCleaned = true
+					le.WorkDir = ""
 				}
 				e.persistRunLocked(curRT)
 			}
@@ -1187,71 +1255,88 @@ func NewForgePRCreator(forgeSvc *gitforge.Service) PRCreator {
 		return gitops.CreateLinkedPR
 	}
 	return func(ctx context.Context, workDir, branch, title, body, commitMsg string, draft bool) (gitops.PRResult, error) {
-		res := gitops.PRResult{
-			RepoPath: workDir,
-			Branch:   branch,
-			Title:    title,
-		}
-		st := gitops.Status(ctx, workDir)
-		if !st.IsGitRepo {
-			res.Error = "Kein Git-Repository"
-			return res, fmt.Errorf("not a git repository: %s", workDir)
-		}
-		if res.Branch == "" {
-			res.Branch = st.Branch
-		}
+		return createForgePRWithTarget(ctx, forgeSvc, workDir, "", branch, title, body, commitMsg, draft)
+	}
+}
 
-		// Detect whether this repository points to a GitHub/GitLab (or custom) forge
-		detected := forgeSvc.DetectRepo(ctx, workDir)
-		if !detected.Detected {
-			return gitops.CreateLinkedPR(ctx, workDir, res.Branch, title, body, commitMsg, draft)
+func createForgePRWithTarget(ctx context.Context, forgeSvc *gitforge.Service, workDir, targetBranch, branch, title, body, commitMsg string, draft bool) (gitops.PRResult, error) {
+	res := gitops.PRResult{
+		RepoPath: workDir,
+		Branch:   branch,
+		Title:    title,
+	}
+	st := gitops.Status(ctx, workDir)
+	if !st.IsGitRepo {
+		res.Error = "Kein Git-Repository"
+		return res, fmt.Errorf("not a git repository: %s", workDir)
+	}
+	if res.Branch == "" {
+		res.Branch = st.Branch
+	}
+
+	// Detect whether this repository points to a GitHub/GitLab (or custom) forge
+	detected := forgeSvc.DetectRepo(ctx, workDir)
+	if !detected.Detected {
+		return gitops.CreateLinkedPR(ctx, workDir, res.Branch, title, body, commitMsg, draft)
+	}
+
+	// Commit uncommitted worktree changes before pushing
+	if !st.Clean {
+		if strings.TrimSpace(commitMsg) == "" {
+			commitMsg = title
 		}
-
-		// Commit uncommitted worktree changes before pushing
-		if !st.Clean {
-			if strings.TrimSpace(commitMsg) == "" {
-				commitMsg = title
-			}
-			addCmd := gitCmd(ctx, workDir, "add", "-A")
-			if out, err := addCmd.CombinedOutput(); err != nil {
-				res.Error = fmt.Sprintf("git add fehlgeschlagen: %s", strings.TrimSpace(string(out)))
-				return res, err
-			}
-			resetCmd := gitCmd(ctx, workDir, "reset", "HEAD", "--", "state/done_*.md")
-			_ = resetCmd.Run()
-
-			commitCmd := gitCommitCmd(ctx, workDir, commitMsg)
-			if out, err := commitCmd.CombinedOutput(); err != nil {
-				if !strings.Contains(strings.ToLower(string(out)), "nothing to commit") {
-					res.Error = fmt.Sprintf("git commit fehlgeschlagen: %s", strings.TrimSpace(string(out)))
-					return res, err
-				}
-			}
-		}
-
-		pr, err := forgeSvc.CreatePRForWorktree(ctx, workDir, "", res.Branch, title, body, draft)
-		if err != nil {
-			// For standard github.com without a configured PAT, fall back to `gh` CLI
-			if detected.Provider == gitforge.ProviderGitHub && strings.Contains(strings.ToLower(detected.BaseURL), "github.com") {
-				return gitops.CreateLinkedPR(ctx, workDir, res.Branch, title, body, commitMsg, draft)
-			}
-			res.Error = err.Error()
+		addCmd := gitCmd(ctx, workDir, "add", "-A")
+		if out, err := addCmd.CombinedOutput(); err != nil {
+			res.Error = fmt.Sprintf("git add fehlgeschlagen: %s", strings.TrimSpace(string(out)))
 			return res, err
 		}
+		resetCmd := gitCmd(ctx, workDir, "reset", "HEAD", "--", "state/done_*.md")
+		_ = resetCmd.Run()
 
-		res.URL = pr.URL
-		res.Created = true
-		hostLabel := detected.InstanceName
-		if hostLabel == "" {
-			hostLabel = detected.BaseURL
+		commitCmd := gitCommitCmd(ctx, workDir, commitMsg)
+		if out, err := commitCmd.CombinedOutput(); err != nil {
+			if !strings.Contains(strings.ToLower(string(out)), "nothing to commit") {
+				res.Error = fmt.Sprintf("git commit fehlgeschlagen: %s", strings.TrimSpace(string(out)))
+				return res, err
+			}
 		}
-		if detected.Provider == gitforge.ProviderGitLab {
-			res.Message = fmt.Sprintf("GitLab Merge Request !%d (%s) erstellt", pr.Number, hostLabel)
-		} else {
-			res.Message = fmt.Sprintf("GitHub Pull Request #%d (%s) erstellt", pr.Number, hostLabel)
-		}
-		return res, nil
 	}
+
+	// Skip creating a redundant MR if the branch is already completely merged into origin/<targetBranch>.
+	if tb := strings.TrimSpace(targetBranch); tb != "" && !strings.HasPrefix(tb, "-") && !strings.ContainsAny(tb, " \t\r\n\x00") {
+		if cntOut, err := gitCmd(ctx, workDir, "rev-list", "--count", "origin/"+tb+"..HEAD", "--").Output(); err == nil {
+			var ahead int
+			_, _ = fmt.Sscanf(strings.TrimSpace(string(cntOut)), "%d", &ahead)
+			if ahead == 0 {
+				res.Skipped = true
+				res.Message = fmt.Sprintf("Branch %s ist bereits in %s gemerged — kein neuer MR nötig", res.Branch, tb)
+				return res, nil
+			}
+		}
+	}
+
+	pr, err := forgeSvc.CreatePRForWorktree(ctx, workDir, targetBranch, res.Branch, title, body, draft)
+	if err != nil {
+		// For standard github.com without a configured PAT, fall back to `gh` CLI
+		if detected.Provider == gitforge.ProviderGitHub && strings.Contains(strings.ToLower(detected.BaseURL), "github.com") {
+			return gitops.CreateLinkedPR(ctx, workDir, res.Branch, title, body, commitMsg, draft)
+		}
+		res.Error = err.Error()
+		return res, err
+	}
+
+	res.URL = pr.URL
+	res.Created = true
+	hostLabel := detected.InstanceName
+	if hostLabel == "" {
+		hostLabel = detected.BaseURL
+	}
+	if detected.Provider == gitforge.ProviderGitLab {
+		res.Message = fmt.Sprintf("GitLab Merge Request !%d (%s) erstellt", pr.Number, hostLabel)
+	} else {
+		res.Message = fmt.Sprintf("GitHub Pull Request #%d (%s) erstellt", pr.Number, hostLabel)
+	}
+	return res, nil
 }
 
 func gitCommitCmd(ctx context.Context, dir, message string) *exec.Cmd {

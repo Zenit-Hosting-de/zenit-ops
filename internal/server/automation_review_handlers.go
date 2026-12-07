@@ -1,11 +1,15 @@
 package server
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/reviewer"
@@ -50,9 +54,14 @@ func (s *Server) handleCreateAutomation(w http.ResponseWriter, r *http.Request) 
 		Prompt          string                   `json:"prompt"`
 		ScriptID        string                   `json:"scriptId"`
 		Subagent        string                   `json:"subagent"`
-		Provider        string                   `json:"provider"`
-		Model           string                   `json:"model"`
-		Effort          string                   `json:"effort"`
+		Provider         string                   `json:"provider"`
+		Model            string                   `json:"model"`
+		Effort           string                   `json:"effort"`
+		TriggerEvent     string                   `json:"triggerEvent"`
+		OnSuccessTaskID  string                   `json:"onSuccessTaskId"`
+		OnFailureTaskID  string                   `json:"onFailureTaskId"`
+		NotifyWebhookURL string                   `json:"notifyWebhookUrl"`
+		NotifyOn         string                   `json:"notifyOn"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json payload")
@@ -73,9 +82,14 @@ func (s *Server) handleCreateAutomation(w http.ResponseWriter, r *http.Request) 
 		Prompt:          body.Prompt,
 		ScriptID:        body.ScriptID,
 		Subagent:        body.Subagent,
-		Provider:        body.Provider,
-		Model:           body.Model,
-		Effort:          body.Effort,
+		Provider:         body.Provider,
+		Model:            body.Model,
+		Effort:           body.Effort,
+		TriggerEvent:     body.TriggerEvent,
+		OnSuccessTaskID:  body.OnSuccessTaskID,
+		OnFailureTaskID:  body.OnFailureTaskID,
+		NotifyWebhookURL: body.NotifyWebhookURL,
+		NotifyOn:         body.NotifyOn,
 	})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -110,9 +124,14 @@ func (s *Server) handleUpdateAutomation(w http.ResponseWriter, r *http.Request) 
 		Prompt:          patch.Prompt,
 		ScriptID:        patch.ScriptID,
 		Subagent:        patch.Subagent,
-		Provider:        patch.Provider,
-		Model:           patch.Model,
-		Effort:          patch.Effort,
+		Provider:         patch.Provider,
+		Model:            patch.Model,
+		Effort:           patch.Effort,
+		TriggerEvent:     patch.TriggerEvent,
+		OnSuccessTaskID:  patch.OnSuccessTaskID,
+		OnFailureTaskID:  patch.OnFailureTaskID,
+		NotifyWebhookURL: patch.NotifyWebhookURL,
+		NotifyOn:         patch.NotifyOn,
 	})
 	if err != nil {
 		if errors.Is(err, scheduler.ErrNotFound) {
@@ -171,6 +190,103 @@ func (s *Server) handleRunAutomationNow(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"schedule": res})
+}
+
+func (s *Server) handleTriggerAutomationEvent(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	if s.deps.Scheduler == nil {
+		writeErr(w, http.StatusServiceUnavailable, "scheduler not configured")
+		return
+	}
+	var body struct {
+		Event string `json:"event"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	evName := strings.TrimSpace(body.Event)
+	if evName != scheduler.TriggerPipelineCompleted &&
+		evName != scheduler.TriggerDeploySucceeded &&
+		evName != scheduler.TriggerDeployFailed {
+		writeErr(w, http.StatusBadRequest, "unsupported trigger event (allowed: pipeline.completed, deploy.succeeded, deploy.failed)")
+		return
+	}
+	dispatched := s.deps.Scheduler.TriggerEvent(context.Background(), ws.ID, evName)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"event":      evName,
+		"dispatched": dispatched,
+	})
+}
+
+func (s *Server) handleTestAutomationWebhook(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.deps.Store.GetWorkspace(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	var body struct {
+		URL  string `json:"url"`
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	targetURL := strings.TrimSpace(body.URL)
+	if !strings.HasPrefix(targetURL, "http://") && !strings.HasPrefix(targetURL, "https://") {
+		writeErr(w, http.StatusBadRequest, "Webhook-URL muss mit http:// oder https:// beginnen")
+		return
+	}
+	label := strings.TrimSpace(body.Name)
+	if label == "" {
+		label = "Zenit Ops Test-Webhook"
+	}
+	msg := fmt.Sprintf("🔔 [Zenit Ops] Test-Benachrichtigung für %s (%s)", label, ws.Name)
+	payload, _ := json.Marshal(map[string]any{
+		"event":       "automation.test",
+		"workspaceId": ws.ID,
+		"workspace":   ws.Name,
+		"taskName":    label,
+		"ok":          true,
+		"timestamp":   time.Now().UTC().Format(time.RFC3339),
+		"content":     msg,
+		"text":        msg,
+	})
+
+	start := time.Now()
+	reqCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, targetURL, bytes.NewReader(payload))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("ungültige URL: %v", err))
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "Zenit-Ops-Automation/1.0")
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	durMs := time.Since(start).Milliseconds()
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         false,
+			"durationMs": durMs,
+			"error":      err.Error(),
+		})
+		return
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	okResp := resp.StatusCode >= 200 && resp.StatusCode < 300
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         okResp,
+		"statusCode": resp.StatusCode,
+		"durationMs": durMs,
+	})
 }
 
 // --- Pre-Commit Diff Security & AI Code Reviewer ---

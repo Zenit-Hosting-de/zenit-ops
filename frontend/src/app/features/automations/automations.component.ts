@@ -45,7 +45,7 @@ import {
   ScheduledTask,
 } from '../../core/models';
 
-type ExtendedAutomationKind = AutomationKind | 'pipeline' | 'script';
+type ExtendedAutomationKind = AutomationKind | 'pipeline' | 'script' | 'webhook' | 'ssh_check' | 'deploy';
 
 interface ExtendedScheduledTask extends Omit<ScheduledTask, 'kind'> {
   kind: ExtendedAutomationKind;
@@ -69,6 +69,11 @@ interface AutomationCreatePayload {
   provider?: string;
   model?: string;
   effort?: string;
+  triggerEvent?: string;
+  onSuccessTaskId?: string;
+  onFailureTaskId?: string;
+  notifyWebhookUrl?: string;
+  notifyOn?: string;
 }
 
 interface AutomationPatchPayload {
@@ -84,6 +89,18 @@ interface AutomationPatchPayload {
   provider?: string;
   model?: string;
   effort?: string;
+  triggerEvent?: string;
+  onSuccessTaskId?: string;
+  onFailureTaskId?: string;
+  notifyWebhookUrl?: string;
+  notifyOn?: string;
+}
+
+interface WorkflowChainView {
+  root: ExtendedScheduledTask;
+  steps: ExtendedScheduledTask[];
+  failureTargets: string[];
+  hasWebhookAlert: boolean;
 }
 
 interface AutomationPreset {
@@ -99,6 +116,7 @@ interface AutomationPreset {
   model?: string;
   effort?: string;
   prompt?: string;
+  triggerEvent?: string;
 }
 
 interface IntervalOption {
@@ -167,6 +185,31 @@ const AUTOMATION_PRESETS: readonly AutomationPreset[] = [
     effort: 'medium',
     prompt:
       'Analysiere das Projekt auf kritische TODO-, FIXME- und BUG-Kommentare sowie potenzielle Sicherheitsrisiken (z. B. offene Secrets, fehlende Eingabevalidierung, unsichere Defaults oder Berechtigungsfehler). Erstelle eine kompakte, priorisierte Zusammenfassung auf Deutsch mit Dateipfaden und konkreten Empfehlungen.',
+  },
+  {
+    id: 'ssh-health-zenitd-dev',
+    name: 'SSH Health-Check (zenitd-dev)',
+    description:
+      'Prüft alle 15 Minuten per SSH auf zenitd-dev, ob der zenitd-Daemon aktiv läuft (systemctl is-active zenitd).',
+    icon: 'monitor_heart',
+    badge: 'alle 15 Min · SSH',
+    badgeStatus: 'warning',
+    kind: 'ssh_check',
+    intervalMinutes: 15,
+    prompt: 'zenitd-dev | systemctl is-active zenitd',
+  },
+  {
+    id: 'auto-dev-deploy-after-pipeline',
+    name: 'Auto-Dev-Deploy nach Pipeline',
+    description:
+      'Startet nach jedem Pipeline-Abschluss automatisch den Dev-Deploy (Standard: dev:dry-run — im Editor auf „dev“ für Live-Deploy umstellbar).',
+    icon: 'rocket_launch',
+    badge: 'Event: Pipeline → Dev',
+    badgeStatus: 'info',
+    kind: 'deploy',
+    intervalMinutes: 60,
+    triggerEvent: 'pipeline.completed',
+    prompt: 'dev:dry-run',
   },
 ];
 
@@ -463,6 +506,103 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
     }
+
+    .auto-flow-chain {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-2);
+      padding: var(--space-2) var(--space-3);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: var(--radius-sm);
+    }
+
+    .auto-flow-arrow {
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+    }
+
+    .auto-event-sim {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-3);
+      padding: var(--space-3);
+      margin-bottom: var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: var(--radius-md);
+    }
+
+    .auto-event-sim__controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-2);
+    }
+
+    .auto-canvas {
+      display: grid;
+      gap: var(--space-2);
+      margin-bottom: var(--space-3);
+      padding: var(--space-3);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+    }
+
+    .auto-canvas-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding: var(--space-2) var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .auto-canvas-nodes {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-2);
+      min-width: 0;
+      flex: 1 1 320px;
+    }
+
+    .auto-canvas-node {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-2);
+      padding: var(--space-1) var(--space-2);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--border-control);
+      border-radius: var(--radius-sm);
+      max-width: 100%;
+    }
+
+    .auto-canvas-node--trigger {
+      border-left-color: var(--accent);
+    }
+
+    .auto-canvas-node--ok {
+      border-left-color: var(--success);
+    }
+
+    .auto-canvas-node--error {
+      border-left-color: var(--danger);
+    }
+
+    .auto-canvas-node--running {
+      border-left-color: var(--info);
+    }
   `,
   template: `
     <div class="ops-page">
@@ -507,11 +647,12 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
         <!-- 1. 1-Klick Vorlagen („Schnell aktivieren“) -->
         <z-panel title="1-Klick Vorlagen („Schnell aktivieren“)" headingLevel="2">
           <div class="z-cluster" zPanelActions>
-            <z-badge status="neutral">4 Vorlagen · {{ ws.name }}</z-badge>
+            <z-badge status="neutral">{{ presets.length }} Vorlagen · {{ ws.name }}</z-badge>
           </div>
 
           <div class="auto-preset-grid">
             @for (preset of presets; track preset.id) {
+              @let installed = isPresetInstalled(preset);
               <article class="auto-preset-card">
                 <div class="auto-preset-head">
                   <span class="auto-preset-icon" aria-hidden="true">
@@ -527,17 +668,17 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
 
                 <div class="auto-preset-actions">
                   <button
-                    zBtn="primary"
+                    [zBtn]="installed ? 'secondary' : 'primary'"
                     size="sm"
                     type="button"
                     [loading]="creatingPresetId() === preset.id"
                     [disabled]="creatingPresetId() !== ''"
                     (click)="activatePreset(preset)"
                   >
-                    <z-icon name="bolt" size="sm" />
-                    Schnell aktivieren
+                    <z-icon [name]="installed ? 'add' : 'bolt'" size="sm" />
+                    {{ installed ? 'Erneut anlegen' : 'Schnell aktivieren' }}
                   </button>
-                  @if (isPresetInstalled(preset)) {
+                  @if (installed) {
                     <z-badge status="success" [dot]="true">Aktiviert</z-badge>
                   }
                 </div>
@@ -567,7 +708,7 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
                   name="autoName"
                   [ngModel]="formName()"
                   (ngModelChange)="formName.set($event)"
-                  placeholder="z. B. Nächtlicher AI-Readiness-Audit"
+                  placeholder="z. B. zenitd-dev Health-Check"
                   required
                 />
               </z-field>
@@ -587,6 +728,9 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
                     <option value="custom_prompt">Eigener KI-Prompt (custom_prompt)</option>
                     <option value="pipeline">Multi-Repo Pipeline (pipeline)</option>
                     <option value="script">Projekt-Skript (script)</option>
+                    <option value="webhook">Webhook POST / n8n (webhook)</option>
+                    <option value="ssh_check">SSH Health-Check (ssh_check)</option>
+                    <option value="deploy">Auto-Deploy / Release (deploy)</option>
                   </select>
                 </z-select>
               </z-field>
@@ -712,6 +856,60 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
                 }
               </div>
             </div>
+
+            @if (formKind() === 'deploy') {
+              <z-field
+                label="Deploy-Umgebung &amp; Modus"
+                for="auto-deploy-spec"
+                hint="z. B. dev, dev:dry-run, staging, prod:dry-run oder prod | v1.0.0 — nutzt den letzten abgeschlossenen Pipeline-Lauf."
+              >
+                <input
+                  zInput
+                  mono
+                  id="auto-deploy-spec"
+                  name="autoDeploySpec"
+                  [ngModel]="formPrompt()"
+                  (ngModelChange)="formPrompt.set($event)"
+                  placeholder="dev:dry-run"
+                />
+              </z-field>
+            }
+
+            @if (formKind() === 'webhook') {
+              <z-field
+                label="Webhook-URL (HTTP POST JSON)"
+                for="auto-webhook-url"
+                hint="Empfängt ein JSON-Event (taskId, taskName, workspaceId, layerId, timestamp) — ideal für n8n, Slack oder Coolify."
+              >
+                <input
+                  zInput
+                  id="auto-webhook-url"
+                  name="autoWebhookUrl"
+                  [mono]="true"
+                  [ngModel]="formPrompt()"
+                  (ngModelChange)="formPrompt.set($event)"
+                  placeholder="https://n8n.example.com/webhook/zenit-ops"
+                />
+              </z-field>
+            }
+
+            @if (formKind() === 'ssh_check') {
+              <z-field
+                label="SSH-Ziel &amp; Befehl (<Host oder Gruppe> | <Befehl>)"
+                for="auto-ssh-check"
+                hint="Führt einen regelmäßigen Health-Check per SSH auf einem Host/einer Gruppe aus /ssh aus."
+              >
+                <input
+                  zInput
+                  id="auto-ssh-check"
+                  name="autoSshCheck"
+                  [mono]="true"
+                  [ngModel]="formPrompt()"
+                  (ngModelChange)="formPrompt.set($event)"
+                  placeholder="zenitd-dev | systemctl is-active zenitd"
+                />
+              </z-field>
+            }
 
             @if (formKind() === 'custom_prompt') {
               <div class="auto-ai-section">
@@ -928,6 +1126,108 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
               </div>
             }
 
+            <!-- n8n Workflow-Trigger, Verkettung & Alert-Webhook -->
+            <div class="auto-ai-section">
+              <div class="z-cluster">
+                <z-icon name="hub" size="sm" />
+                <span class="title-sm">Workflow-Trigger, Verkettung &amp; Alert-Webhook (n8n-Stil)</span>
+              </div>
+              <div class="ops-form-row">
+                <z-field label="Auslöser (Trigger)" for="auto-trigger-event">
+                  <z-select>
+                    <select
+                      id="auto-trigger-event"
+                      name="autoTriggerEvent"
+                      [ngModel]="formTriggerEvent()"
+                      (ngModelChange)="formTriggerEvent.set($event)"
+                    >
+                      <option value="">Zeitplan / Cron (Standard)</option>
+                      <option value="pipeline.completed">Event: Pipeline abgeschlossen (pipeline.completed)</option>
+                      <option value="deploy.succeeded">Event: Deploy erfolgreich (deploy.succeeded)</option>
+                      <option value="deploy.failed">Event: Deploy fehlgeschlagen (deploy.failed)</option>
+                    </select>
+                  </z-select>
+                </z-field>
+
+                <z-field label="Bei Erfolg weiter zu (On Success)" for="auto-on-success">
+                  <z-select>
+                    <select
+                      id="auto-on-success"
+                      name="autoOnSuccess"
+                      [ngModel]="formOnSuccessTaskId()"
+                      (ngModelChange)="formOnSuccessTaskId.set($event)"
+                    >
+                      <option value="">— Kein Folge-Schritt —</option>
+                      @for (t of schedules(); track t.id) {
+                        <option [value]="t.id">{{ t.name }} ({{ kindLabel(t.kind) }})</option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+
+                <z-field label="Bei Fehler weiter zu (On Failure)" for="auto-on-failure">
+                  <z-select>
+                    <select
+                      id="auto-on-failure"
+                      name="autoOnFailure"
+                      [ngModel]="formOnFailureTaskId()"
+                      (ngModelChange)="formOnFailureTaskId.set($event)"
+                    >
+                      <option value="">— Kein Fehler-Handler —</option>
+                      @for (t of schedules(); track t.id) {
+                        <option [value]="t.id">{{ t.name }} ({{ kindLabel(t.kind) }})</option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+              </div>
+
+              <div class="ops-form-row">
+                <z-field
+                  label="Alert-Webhook URL (optional · Discord / Slack / n8n)"
+                  for="auto-notify-url"
+                >
+                  <div class="ops-inline-input">
+                    <input
+                      zInput
+                      mono
+                      id="auto-notify-url"
+                      name="autoNotifyWebhookUrl"
+                      [ngModel]="formNotifyWebhookUrl()"
+                      (ngModelChange)="formNotifyWebhookUrl.set($event)"
+                      placeholder="https://discord.com/api/webhooks/... oder n8n-Webhook"
+                    />
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [loading]="testingWebhook()"
+                      [disabled]="!formNotifyWebhookUrl().trim() || testingWebhook()"
+                      (click)="testWebhookUrl(formNotifyWebhookUrl(), formName())"
+                    >
+                      <z-icon name="send" size="sm" />
+                      Testen
+                    </button>
+                  </div>
+                </z-field>
+
+                <z-field label="Webhook-Benachrichtigung bei" for="auto-notify-on">
+                  <z-select>
+                    <select
+                      id="auto-notify-on"
+                      name="autoNotifyOn"
+                      [ngModel]="formNotifyOn()"
+                      (ngModelChange)="formNotifyOn.set($event)"
+                    >
+                      <option value="error">Nur bei Fehler (Standard)</option>
+                      <option value="always">Immer (Erfolg &amp; Fehler)</option>
+                      <option value="success">Nur bei Erfolg</option>
+                    </select>
+                  </z-select>
+                </z-field>
+              </div>
+            </div>
+
             <div class="auto-form-actions">
               <div class="auto-toggle-wrap">
                 <z-toggle
@@ -960,8 +1260,105 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
             <z-badge [status]="enabledCount() > 0 ? 'success' : 'neutral'" [dot]="true">
               {{ enabledCount() }} aktiv
             </z-badge>
+            @if (eventDrivenCount() > 0) {
+              <z-badge status="warning">{{ eventDrivenCount() }} Event-Trigger</z-badge>
+            }
             <z-badge status="neutral">{{ schedules().length }} gesamt</z-badge>
           </div>
+
+          @if (eventDrivenCount() > 0) {
+            <div class="auto-event-sim" aria-label="Event-Trigger Simulator">
+              <div class="z-cluster">
+                <z-icon name="bolt" size="sm" />
+                <span class="title-sm">Event-Trigger testen (n8n-Simulator)</span>
+                <span class="caption z-muted">
+                  Löst alle aktivierten Automationen für das gewählte Event inkl. Folge-Ketten aus.
+                </span>
+              </div>
+              <div class="auto-event-sim__controls">
+                <z-select>
+                  <select
+                    aria-label="Test-Event auswählen"
+                    [ngModel]="testEventName()"
+                    (ngModelChange)="testEventName.set($event)"
+                  >
+                    <option value="deploy.succeeded">deploy.succeeded (Deploy OK)</option>
+                    <option value="deploy.failed">deploy.failed (Deploy Fehler)</option>
+                    <option value="pipeline.completed">pipeline.completed (Pipeline fertig)</option>
+                  </select>
+                </z-select>
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [loading]="triggeringEvent()"
+                  (click)="triggerTestEvent()"
+                >
+                  <z-icon name="play_arrow" size="sm" />
+                  Test-Event auslösen
+                </button>
+              </div>
+            </div>
+          }
+
+          @if (workflowChains().length > 0) {
+            <div class="auto-canvas" aria-label="Visuelle Workflow-Ketten">
+              <div class="z-cluster" style="justify-content: space-between;">
+                <div class="z-cluster">
+                  <z-icon name="account_tree" size="sm" />
+                  <span class="title-sm">Visuelle Workflow-Ketten ({{ workflowChains().length }})</span>
+                </div>
+                <span class="caption z-muted">Automatisch aufgelöste Event- &amp; On-Success-Flows</span>
+              </div>
+
+              @for (chain of workflowChains(); track chain.root.id) {
+                <div class="auto-canvas-row">
+                  <div class="auto-canvas-nodes">
+                    <div class="auto-canvas-node auto-canvas-node--trigger">
+                      <z-icon [name]="chain.root.triggerEvent ? 'bolt' : 'schedule'" size="sm" />
+                      <span class="caption z-mono">
+                        {{ chain.root.triggerEvent ? triggerEventLabel(chain.root.triggerEvent) : (chain.root.cronExpr || ('alle ' + chain.root.intervalMinutes + 'm')) }}
+                      </span>
+                    </div>
+
+                    @for (step of chain.steps; track step.id) {
+                      <span class="auto-flow-arrow" aria-hidden="true">→</span>
+                      <div
+                        class="auto-canvas-node"
+                        [class.auto-canvas-node--ok]="step.lastStatus === 'ok'"
+                        [class.auto-canvas-node--error]="step.lastStatus === 'error'"
+                        [class.auto-canvas-node--running]="step.lastStatus === 'running'"
+                      >
+                        <span class="body-sm">{{ step.name }}</span>
+                        <z-badge [status]="statusBadgeStatus(step.lastStatus)" [dot]="true">
+                          {{ statusLabel(step.lastStatus) }}
+                        </z-badge>
+                      </div>
+                    }
+
+                    @for (failName of chain.failureTargets; track failName) {
+                      <z-badge status="danger">Fehler → {{ failName }}</z-badge>
+                    }
+                    @if (chain.hasWebhookAlert) {
+                      <z-badge status="info">Webhook-Alert</z-badge>
+                    }
+                  </div>
+
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    [loading]="runningId() === chain.root.id"
+                    [disabled]="runningId() === chain.root.id || chain.root.lastStatus === 'running'"
+                    (click)="runNow(chain.root)"
+                  >
+                    <z-icon name="play_arrow" size="sm" />
+                    Flow starten
+                  </button>
+                </div>
+              }
+            </div>
+          }
 
           @if (schedules().length === 0) {
             <z-empty-state title="Noch keine Automationen eingerichtet">
@@ -1045,9 +1442,46 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
                         </span>
                         <span class="auto-meta-item z-mono">
                           <z-icon name="schedule" size="sm" />
-                          Nächster Lauf: {{ task.enabled ? formatTimestamp(task.nextRunAt) : 'Pausiert' }}
+                          Nächster Lauf:
+                          {{
+                            task.triggerEvent
+                              ? 'Event-basiert (' + triggerEventLabel(task.triggerEvent) + ')'
+                              : task.enabled
+                                ? formatTimestamp(task.nextRunAt)
+                                : 'Pausiert'
+                          }}
                         </span>
                       </div>
+
+                      @if (task.triggerEvent || task.onSuccessTaskId || task.onFailureTaskId || task.notifyWebhookUrl) {
+                        <div class="auto-flow-chain" aria-label="Workflow-Verkettung">
+                          <z-badge [status]="task.triggerEvent ? 'warning' : 'neutral'">
+                            Trigger: {{ task.triggerEvent ? triggerEventLabel(task.triggerEvent) : (task.cronExpr || ('alle ' + task.intervalMinutes + 'm')) }}
+                          </z-badge>
+                          <span class="auto-flow-arrow" aria-hidden="true">→</span>
+                          <z-badge [status]="kindBadgeStatus(task.kind)">
+                            {{ kindLabel(task.kind) }}
+                          </z-badge>
+                          @if (task.onSuccessTaskId) {
+                            <span class="auto-flow-arrow" aria-hidden="true">→</span>
+                            <z-badge status="success">
+                              OK → {{ taskNameById(task.onSuccessTaskId) }}
+                            </z-badge>
+                          }
+                          @if (task.onFailureTaskId) {
+                            <span class="auto-flow-arrow" aria-hidden="true">→</span>
+                            <z-badge status="danger">
+                              Fehler → {{ taskNameById(task.onFailureTaskId) }}
+                            </z-badge>
+                          }
+                          @if (task.notifyWebhookUrl) {
+                            <span class="auto-flow-arrow" aria-hidden="true">→</span>
+                            <z-badge status="info">
+                              Webhook ({{ task.notifyOn || 'error' }})
+                            </z-badge>
+                          }
+                        </div>
+                      }
                     </div>
 
                     <div class="auto-card__controls">
@@ -1243,9 +1677,19 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
                         </div>
                       </div>
 
-                      @if (task.kind === 'custom_prompt' || task.kind === 'pipeline') {
+                      @if (task.kind === 'custom_prompt' || task.kind === 'pipeline' || task.kind === 'webhook' || task.kind === 'ssh_check' || task.kind === 'deploy') {
                         <z-field
-                          [label]="task.kind === 'pipeline' ? 'Multi-Repo Pipeline Ticket / Prompt' : 'KI-Prompt'"
+                          [label]="
+                            task.kind === 'pipeline'
+                              ? 'Multi-Repo Pipeline Ticket / Prompt'
+                              : task.kind === 'webhook'
+                                ? 'Webhook URL (HTTP POST)'
+                                : task.kind === 'ssh_check'
+                                  ? 'SSH Host &amp; Befehl (host | command)'
+                                  : task.kind === 'deploy'
+                                    ? 'Deploy-Umgebung &amp; Modus (z. B. dev, dev:dry-run, prod:dry-run)'
+                                    : 'KI-Prompt'
+                          "
                           [for]="'edit-prompt-' + task.id"
                         >
                           <textarea
@@ -1400,6 +1844,112 @@ const ANTIGRAVITY_FALLBACK_MODELS: readonly ModelOption[] = [
                         </div>
                       }
 
+                      <!-- n8n Workflow-Trigger, Verkettung & Alert-Webhook (Edit) -->
+                      <div class="auto-ai-section">
+                        <div class="z-cluster">
+                          <z-icon name="hub" size="sm" />
+                          <span class="title-sm">Workflow-Trigger, Verkettung &amp; Alert-Webhook (n8n-Stil)</span>
+                        </div>
+                        <div class="ops-form-row">
+                          <z-field label="Auslöser (Trigger)" [for]="'edit-trigger-' + task.id">
+                            <z-select>
+                              <select
+                                [id]="'edit-trigger-' + task.id"
+                                name="editTriggerEvent"
+                                [ngModel]="editTriggerEvent()"
+                                (ngModelChange)="editTriggerEvent.set($event)"
+                              >
+                                <option value="">Zeitplan / Cron (Standard)</option>
+                                <option value="pipeline.completed">Event: Pipeline abgeschlossen (pipeline.completed)</option>
+                                <option value="deploy.succeeded">Event: Deploy erfolgreich (deploy.succeeded)</option>
+                                <option value="deploy.failed">Event: Deploy fehlgeschlagen (deploy.failed)</option>
+                              </select>
+                            </z-select>
+                          </z-field>
+
+                          <z-field label="Bei Erfolg weiter zu (On Success)" [for]="'edit-on-success-' + task.id">
+                            <z-select>
+                              <select
+                                [id]="'edit-on-success-' + task.id"
+                                name="editOnSuccess"
+                                [ngModel]="editOnSuccessTaskId()"
+                                (ngModelChange)="editOnSuccessTaskId.set($event)"
+                              >
+                                <option value="">— Kein Folge-Schritt —</option>
+                                @for (t of schedules(); track t.id) {
+                                  @if (t.id !== task.id) {
+                                    <option [value]="t.id">{{ t.name }} ({{ kindLabel(t.kind) }})</option>
+                                  }
+                                }
+                              </select>
+                            </z-select>
+                          </z-field>
+
+                          <z-field label="Bei Fehler weiter zu (On Failure)" [for]="'edit-on-failure-' + task.id">
+                            <z-select>
+                              <select
+                                [id]="'edit-on-failure-' + task.id"
+                                name="editOnFailure"
+                                [ngModel]="editOnFailureTaskId()"
+                                (ngModelChange)="editOnFailureTaskId.set($event)"
+                              >
+                                <option value="">— Kein Fehler-Handler —</option>
+                                @for (t of schedules(); track t.id) {
+                                  @if (t.id !== task.id) {
+                                    <option [value]="t.id">{{ t.name }} ({{ kindLabel(t.kind) }})</option>
+                                  }
+                                }
+                              </select>
+                            </z-select>
+                          </z-field>
+                        </div>
+
+                        <div class="ops-form-row">
+                          <z-field
+                            label="Alert-Webhook URL (optional · Discord / Slack / n8n)"
+                            [for]="'edit-notify-url-' + task.id"
+                          >
+                            <div class="ops-inline-input">
+                              <input
+                                zInput
+                                mono
+                                [id]="'edit-notify-url-' + task.id"
+                                name="editNotifyWebhookUrl"
+                                [ngModel]="editNotifyWebhookUrl()"
+                                (ngModelChange)="editNotifyWebhookUrl.set($event)"
+                                placeholder="https://discord.com/api/webhooks/... oder n8n-Webhook"
+                              />
+                              <button
+                                zBtn="secondary"
+                                size="sm"
+                                type="button"
+                                [loading]="testingWebhook()"
+                                [disabled]="!editNotifyWebhookUrl().trim() || testingWebhook()"
+                                (click)="testWebhookUrl(editNotifyWebhookUrl(), editName() || task.name)"
+                              >
+                                <z-icon name="send" size="sm" />
+                                Testen
+                              </button>
+                            </div>
+                          </z-field>
+
+                          <z-field label="Webhook-Benachrichtigung bei" [for]="'edit-notify-on-' + task.id">
+                            <z-select>
+                              <select
+                                [id]="'edit-notify-on-' + task.id"
+                                name="editNotifyOn"
+                                [ngModel]="editNotifyOn()"
+                                (ngModelChange)="editNotifyOn.set($event)"
+                              >
+                                <option value="error">Nur bei Fehler (Standard)</option>
+                                <option value="always">Immer (Erfolg &amp; Fehler)</option>
+                                <option value="success">Nur bei Erfolg</option>
+                              </select>
+                            </z-select>
+                          </z-field>
+                        </div>
+                      </div>
+
                       <div class="auto-form-actions">
                         <div class="auto-toggle-wrap">
                           <z-toggle
@@ -1524,6 +2074,9 @@ export class AutomationsComponent {
   readonly togglingId = signal<string>('');
   readonly runningId = signal<string>('');
   readonly deletingId = signal<string>('');
+  readonly testEventName = signal<string>('deploy.succeeded');
+  readonly triggeringEvent = signal<boolean>(false);
+  readonly testingWebhook = signal<boolean>(false);
   readonly expandedHistory = signal<Record<string, boolean>>({});
 
   // Custom Create form state
@@ -1540,6 +2093,11 @@ export class AutomationsComponent {
   readonly formProvider = signal<string>('');
   readonly formModel = signal<string>('');
   readonly formEffort = signal<string>('');
+  readonly formTriggerEvent = signal<string>('');
+  readonly formOnSuccessTaskId = signal<string>('');
+  readonly formOnFailureTaskId = signal<string>('');
+  readonly formNotifyWebhookUrl = signal<string>('');
+  readonly formNotifyOn = signal<string>('error');
   readonly formEnabled = signal<boolean>(true);
   readonly formError = signal<string>('');
 
@@ -1559,6 +2117,11 @@ export class AutomationsComponent {
   readonly editProvider = signal<string>('');
   readonly editModel = signal<string>('');
   readonly editEffort = signal<string>('');
+  readonly editTriggerEvent = signal<string>('');
+  readonly editOnSuccessTaskId = signal<string>('');
+  readonly editOnFailureTaskId = signal<string>('');
+  readonly editNotifyWebhookUrl = signal<string>('');
+  readonly editNotifyOn = signal<string>('error');
   readonly editEnabled = signal<boolean>(true);
 
   private readonly decimalFmt = new Intl.NumberFormat('de-DE', {
@@ -1576,6 +2139,51 @@ export class AutomationsComponent {
   readonly enabledCount = computed<number>(
     () => this.schedules().filter((s) => s.enabled).length,
   );
+
+  readonly eventDrivenCount = computed<number>(
+    () => this.schedules().filter((s) => !!(s.triggerEvent || '').trim()).length,
+  );
+
+  readonly workflowChains = computed<WorkflowChainView[]>(() => {
+    const all = this.schedules();
+    const byId = new Map<string, ExtendedScheduledTask>();
+    for (const t of all) {
+      byId.set(t.id, t);
+    }
+
+    const chains: WorkflowChainView[] = [];
+    for (const root of all) {
+      const isInteresting =
+        !!(root.triggerEvent || '').trim() ||
+        !!(root.onSuccessTaskId || '').trim() ||
+        !!(root.onFailureTaskId || '').trim() ||
+        !!(root.notifyWebhookUrl || '').trim();
+      if (!isInteresting) continue;
+
+      const steps: ExtendedScheduledTask[] = [];
+      const visited = new Set<string>();
+      const failureTargets: string[] = [];
+      let hasWebhookAlert = false;
+      let cur: ExtendedScheduledTask | undefined = root;
+      while (cur && !visited.has(cur.id) && steps.length < 5) {
+        visited.add(cur.id);
+        steps.push(cur);
+        if ((cur.notifyWebhookUrl || '').trim()) {
+          hasWebhookAlert = true;
+        }
+        const failId = (cur.onFailureTaskId || '').trim();
+        if (failId) {
+          const failTask = byId.get(failId);
+          failureTargets.push(failTask ? failTask.name : failId);
+        }
+        const nextId = (cur.onSuccessTaskId || '').trim();
+        cur = nextId ? byId.get(nextId) : undefined;
+      }
+
+      chains.push({ root, steps, failureTargets, hasWebhookAlert });
+    }
+    return chains;
+  });
 
   readonly effectiveProvider = computed<string>(() => {
     const selected = this.formProvider().trim();
@@ -1792,6 +2400,7 @@ export class AutomationsComponent {
             model: preset.model,
             effort: preset.effort,
             prompt: preset.prompt,
+            triggerEvent: preset.triggerEvent,
           } satisfies AutomationCreatePayload,
         ),
       );
@@ -1909,6 +2518,21 @@ export class AutomationsComponent {
         if (subagent) payload.subagent = subagent;
       } else if (kind === 'script') {
         payload.scriptId = scriptId;
+      } else if (kind === 'webhook' || kind === 'ssh_check' || kind === 'deploy') {
+        if (prompt) payload.prompt = prompt;
+      }
+
+      const triggerEvent = this.formTriggerEvent().trim();
+      const onSuccessTaskId = this.formOnSuccessTaskId().trim();
+      const onFailureTaskId = this.formOnFailureTaskId().trim();
+      const notifyWebhookUrl = this.formNotifyWebhookUrl().trim();
+      const notifyOn = this.formNotifyOn().trim();
+      if (triggerEvent) payload.triggerEvent = triggerEvent;
+      if (onSuccessTaskId) payload.onSuccessTaskId = onSuccessTaskId;
+      if (onFailureTaskId) payload.onFailureTaskId = onFailureTaskId;
+      if (notifyWebhookUrl) {
+        payload.notifyWebhookUrl = notifyWebhookUrl;
+        if (notifyOn) payload.notifyOn = notifyOn;
       }
 
       const res = await firstValueFrom(
@@ -1924,6 +2548,11 @@ export class AutomationsComponent {
       this.formTimeoutMinutes.set('');
       this.formScriptId.set('');
       this.formSubagent.set('');
+      this.formTriggerEvent.set('');
+      this.formOnSuccessTaskId.set('');
+      this.formOnFailureTaskId.set('');
+      this.formNotifyWebhookUrl.set('');
+      this.formNotifyOn.set('error');
       this.toast.success(`Automation „${res.schedule.name}“ erstellt.`);
     } catch (err: unknown) {
       const msg = extractError(err, 'Automation konnte nicht erstellt werden.');
@@ -1957,6 +2586,11 @@ export class AutomationsComponent {
     this.editProvider.set(task.provider ?? '');
     this.editModel.set(task.model ?? '');
     this.editEffort.set(task.effort ?? '');
+    this.editTriggerEvent.set(task.triggerEvent ?? '');
+    this.editOnSuccessTaskId.set(task.onSuccessTaskId ?? '');
+    this.editOnFailureTaskId.set(task.onFailureTaskId ?? '');
+    this.editNotifyWebhookUrl.set(task.notifyWebhookUrl ?? '');
+    this.editNotifyOn.set(task.notifyOn || 'error');
     this.editEnabled.set(task.enabled);
   }
 
@@ -2024,6 +2658,11 @@ export class AutomationsComponent {
       provider: this.editProvider().trim(),
       model: this.editModel().trim(),
       effort: this.editEffort().trim(),
+      triggerEvent: this.editTriggerEvent().trim(),
+      onSuccessTaskId: this.editOnSuccessTaskId().trim(),
+      onFailureTaskId: this.editOnFailureTaskId().trim(),
+      notifyWebhookUrl: this.editNotifyWebhookUrl().trim(),
+      notifyOn: this.editNotifyOn().trim(),
     };
 
     this.editError.set('');
@@ -2175,6 +2814,12 @@ export class AutomationsComponent {
         return 'Multi-Repo Pipeline';
       case 'script':
         return 'Projekt-Skript';
+      case 'webhook':
+        return 'Webhook / n8n';
+      case 'ssh_check':
+        return 'SSH Health-Check';
+      case 'deploy':
+        return 'Auto-Deploy';
     }
   }
 
@@ -2194,6 +2839,12 @@ export class AutomationsComponent {
         return 'info';
       case 'script':
         return 'success';
+      case 'webhook':
+        return 'info';
+      case 'ssh_check':
+        return 'warning';
+      case 'deploy':
+        return 'warning';
     }
   }
 
@@ -2277,6 +2928,91 @@ export class AutomationsComponent {
       minute: '2-digit',
       second: '2-digit',
     });
+  }
+
+  async testWebhookUrl(url: string, taskName?: string): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    const trimmed = (url || '').trim();
+    if (!ws || !trimmed || this.testingWebhook()) return;
+
+    this.testingWebhook.set(true);
+    try {
+      const res = await firstValueFrom(
+        this.http.post<{ ok: boolean; statusCode?: number; durationMs?: number; error?: string }>(
+          `/api/workspaces/${encodeURIComponent(ws.id)}/automations/test-webhook`,
+          { url: trimmed, name: (taskName || '').trim() },
+        ),
+      );
+      if (res.ok) {
+        this.toast.success(
+          `Webhook-Test erfolgreich (HTTP ${res.statusCode ?? 200}, ${res.durationMs ?? 0} ms).`,
+        );
+      } else {
+        this.toast.error(
+          res.error
+            ? `Webhook-Test fehlgeschlagen: ${res.error}`
+            : `Webhook antwortete mit HTTP ${res.statusCode ?? 'Fehler'}.`,
+        );
+      }
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, 'Webhook-Test fehlgeschlagen.'));
+    } finally {
+      this.testingWebhook.set(false);
+    }
+  }
+
+  async triggerTestEvent(): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    const ev = this.testEventName().trim();
+    if (!ws || !ev || this.triggeringEvent()) return;
+
+    this.triggeringEvent.set(true);
+    try {
+      const res = await firstValueFrom(
+        this.http.post<{ event: string; dispatched: number }>(
+          `/api/workspaces/${encodeURIComponent(ws.id)}/automations/trigger`,
+          { event: ev },
+        ),
+      );
+      if (res.dispatched > 0) {
+        this.toast.success(
+          `Event „${res.event}“ ausgelöst — ${res.dispatched} Automation(en) gestartet.`,
+        );
+        setTimeout(() => {
+          if (this.state.selectedWorkspaceIdResolved() === ws.id) {
+            void this.loadSchedules(ws.id, true);
+          }
+        }, 1200);
+      } else {
+        this.toast.info(
+          `Event „${res.event}“ ausgelöst — keine aktive Automation abonniert dieses Event.`,
+        );
+      }
+    } catch (err: unknown) {
+      this.toast.error(extractError(err, 'Test-Event konnte nicht ausgelöst werden.'));
+    } finally {
+      this.triggeringEvent.set(false);
+    }
+  }
+
+  triggerEventLabel(ev?: string): string {
+    switch ((ev || '').trim()) {
+      case 'pipeline.completed':
+        return 'Pipeline fertig';
+      case 'deploy.succeeded':
+        return 'Deploy OK';
+      case 'deploy.failed':
+        return 'Deploy Fehler';
+      default:
+        return ev || 'Zeitplan';
+    }
+  }
+
+  taskNameById(taskId?: string): string {
+    const id = (taskId || '').trim();
+    if (!id) return '–';
+    const found = this.schedules().find((s) => s.id === id);
+    return found ? found.name : id;
   }
 
   private parseOptionalTimeout(raw: string | number | null): { value?: number; error?: string } {

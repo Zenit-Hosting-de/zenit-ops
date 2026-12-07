@@ -257,10 +257,72 @@ Server- & Daemon-Flags:
 		dataDir,
 		eventBus,
 		scheduler.NewExecutorWithOptions(scheduler.ExecutorOptions{
-			Store:   store,
-			Runner:  wsRunner,
-			Handoff: handoffStore,
-			Tracker: tracker,
+			Store:    store,
+			Runner:   wsRunner,
+			Handoff:  handoffStore,
+			Tracker:  tracker,
+			SSHStore: sshStore,
+			DeployRunner: func(ctx context.Context, ws config.Workspace, task scheduler.Task) (string, error) {
+				spec := strings.TrimSpace(task.Prompt)
+				env := "dev"
+				dryRun := false
+				releaseTag := ""
+				if spec != "" {
+					parts := strings.SplitN(spec, "|", 2)
+					envPart := strings.TrimSpace(parts[0])
+					if len(parts) == 2 {
+						releaseTag = strings.TrimSpace(parts[1])
+					}
+					if strings.HasSuffix(strings.ToLower(envPart), ":dry-run") {
+						dryRun = true
+						envPart = strings.TrimSpace(envPart[:len(envPart)-len(":dry-run")])
+					}
+					if envPart != "" {
+						env = strings.ToLower(envPart)
+					}
+				}
+				runs := pipeEngine.ListRuns(ws.ID)
+				var targetRunID string
+				for _, r := range runs {
+					if r.Status == pipeline.RunDone {
+						targetRunID = r.ID
+						break
+					}
+				}
+				if targetRunID == "" {
+					return "", fmt.Errorf("kein abgeschlossener Pipeline-Lauf (DONE) für Workspace %s vorhanden", ws.Name)
+				}
+				var layerIDs []string
+				if lid := strings.TrimSpace(task.LayerID); lid != "" {
+					layerIDs = []string{lid}
+				}
+				results, err := pipeEngine.DeployRunWithOptions(ctx, ws.ID, targetRunID, pipeline.DeployRunOptions{
+					LayerIDs:    layerIDs,
+					Environment: env,
+					ReleaseTag:  releaseTag,
+					DryRun:      dryRun,
+				})
+				if err != nil {
+					return "", err
+				}
+				okCount, failCount := 0, 0
+				for _, res := range results {
+					if res.Status == "failed" {
+						failCount++
+					} else if res.Status == "deployed" || res.Status == "ci_triggered" || res.Status == "dry_run" {
+						okCount++
+					}
+				}
+				modeLabel := env
+				if dryRun {
+					modeLabel += " (Dry-Run)"
+				}
+				summary := fmt.Sprintf("Deploy [%s] für %s: %d OK, %d Fehler", modeLabel, targetRunID, okCount, failCount)
+				if failCount > 0 {
+					return summary, fmt.Errorf("%s", summary)
+				}
+				return summary, nil
+			},
 			PipelineStarter: func(ctx context.Context, ws config.Workspace, task scheduler.Task) (string, error) {
 				ticket := strings.TrimSpace(task.Prompt)
 				if ticket == "" {
@@ -500,9 +562,11 @@ Server- & Daemon-Flags:
 		selfdevMgr.CancelWorkspace(ws.ID)
 	}
 	selfdevMgr.CancelWorkspace("local")
-	shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer shutCancel()
-	_ = httpServer.Shutdown(shutCtx)
+	if err := httpServer.Shutdown(shutCtx); err != nil {
+		_ = httpServer.Close()
+	}
 }
 
 func printStartupBanner(localURL, lanURL string, auth *server.Authenticator, discovered []providers.ProviderStatus) {

@@ -1092,6 +1092,9 @@ func (c *GitLabClient) MergePullRequest(ctx context.Context, fullPath string, nu
 		"squash":                      isSquash,
 		"should_remove_source_branch": req.DeleteBranch,
 	}
+	if req.MergeWhenPipelineSucceeds {
+		payload["merge_when_pipeline_succeeds"] = true
+	}
 	if msg := strings.TrimSpace(req.CommitMessage); msg != "" {
 		payload["merge_commit_message"] = msg
 		if isSquash {

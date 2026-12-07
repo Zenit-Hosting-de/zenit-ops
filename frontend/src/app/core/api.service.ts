@@ -4,6 +4,11 @@ import { firstValueFrom } from 'rxjs';
 import {
   AgentBriefReport,
   AgentFile,
+  BatchPRReviewResult,
+  PRReviewPolicy,
+  PRReviewReport,
+  WorkspaceOpenPR,
+  WorkspacePRReviewConfigResponse,
   AgentMigrationResult,
   APIExecuteRequest,
   APIExecuteResponse,
@@ -97,6 +102,7 @@ import {
   MemorySyncReport,
   PipelineArtifactsResponse,
   PipelineLiveSnapshot,
+  PipelineDeployResponse,
   PipelineMergeResponse,
   PipelineReview,
   PipelineRun,
@@ -844,10 +850,33 @@ export class ApiService {
   createLinkedPRs(
     workspaceId: string,
     runId: string,
-    payload: { titlePrefix?: string; draft?: boolean; layerIds?: string[]; dryRun?: boolean } = {},
+    payload: {
+      titlePrefix?: string;
+      draft?: boolean;
+      layerIds?: string[];
+      dryRun?: boolean;
+      autoMergeWhenGreen?: boolean;
+    } = {},
   ): Promise<LinkedPRsResult> {
     return firstValueFrom(
       this.http.post<LinkedPRsResult>(`/api/workspaces/${workspaceId}/pipeline/${runId}/prs`, payload),
+    );
+  }
+
+  deployPipelineRun(
+    workspaceId: string,
+    runId: string,
+    opts: {
+      layerIds?: string[];
+      environment?: string;
+      releaseTag?: string;
+      dryRun?: boolean;
+      skipWaitForMerge?: boolean;
+      async?: boolean;
+    } = {},
+  ): Promise<PipelineDeployResponse> {
+    return firstValueFrom(
+      this.http.post<PipelineDeployResponse>(`/api/workspaces/${workspaceId}/pipeline/${runId}/deploy`, opts),
     );
   }
 
@@ -2421,6 +2450,90 @@ export class ApiService {
     return firstValueFrom(
       this.http.post<{ sessions: RepoChatSession[]; startedLayers: string[] }>(
         `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats/answer-batch`,
+        body,
+      ),
+    );
+  }
+
+  getGlobalPRReviewConfig(): Promise<{ global: PRReviewPolicy; effective: PRReviewPolicy }> {
+    return firstValueFrom(
+      this.http.get<{ global: PRReviewPolicy; effective: PRReviewPolicy }>('/api/settings/pr-review'),
+    );
+  }
+
+  updateGlobalPRReviewConfig(policy: PRReviewPolicy): Promise<{ global: PRReviewPolicy; effective: PRReviewPolicy }> {
+    return firstValueFrom(
+      this.http.put<{ global: PRReviewPolicy; effective: PRReviewPolicy }>('/api/settings/pr-review', policy),
+    );
+  }
+
+  getWorkspacePRReviewConfig(wsId: string): Promise<WorkspacePRReviewConfigResponse> {
+    return firstValueFrom(
+      this.http.get<WorkspacePRReviewConfigResponse>(
+        `/api/workspaces/${encodeURIComponent(wsId)}/pr-review/config`,
+      ),
+    );
+  }
+
+  updateWorkspacePRReviewConfig(
+    wsId: string,
+    body: { clearOverride?: boolean; policy?: PRReviewPolicy },
+  ): Promise<WorkspacePRReviewConfigResponse> {
+    return firstValueFrom(
+      this.http.put<WorkspacePRReviewConfigResponse>(
+        `/api/workspaces/${encodeURIComponent(wsId)}/pr-review/config`,
+        body,
+      ),
+    );
+  }
+
+  listWorkspaceOpenPRs(wsId: string): Promise<{ prs: WorkspaceOpenPR[]; effective: PRReviewPolicy }> {
+    return firstValueFrom(
+      this.http.get<{ prs: WorkspaceOpenPR[]; effective: PRReviewPolicy }>(
+        `/api/workspaces/${encodeURIComponent(wsId)}/pr-review/open`,
+      ),
+    );
+  }
+
+  listWorkspacePRReviews(wsId: string): Promise<{ reviews: PRReviewReport[] }> {
+    return firstValueFrom(
+      this.http.get<{ reviews: PRReviewReport[] }>(
+        `/api/workspaces/${encodeURIComponent(wsId)}/pr-review/history`,
+      ),
+    );
+  }
+
+  runWorkspacePRReview(
+    wsId: string,
+    body: {
+      layerId?: string;
+      repoPath?: string;
+      instanceId?: string;
+      repoFullPath?: string;
+      prNumber: number;
+      source?: string;
+      provider?: string;
+      model?: string;
+      effort?: string;
+      postComment?: boolean;
+      autoApprove?: boolean;
+    },
+  ): Promise<{ review: PRReviewReport }> {
+    return firstValueFrom(
+      this.http.post<{ review: PRReviewReport }>(
+        `/api/workspaces/${encodeURIComponent(wsId)}/pr-review/run`,
+        body,
+      ),
+    );
+  }
+
+  runWorkspaceBatchPRReview(
+    wsId: string,
+    body: { onlyExternal?: boolean; onlyUnreviewed?: boolean; layerId?: string; maxCount?: number },
+  ): Promise<BatchPRReviewResult> {
+    return firstValueFrom(
+      this.http.post<BatchPRReviewResult>(
+        `/api/workspaces/${encodeURIComponent(wsId)}/pr-review/run-all`,
         body,
       ),
     );

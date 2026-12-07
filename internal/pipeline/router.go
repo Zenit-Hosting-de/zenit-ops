@@ -90,7 +90,7 @@ func ResolveExecutionModel(layer config.LayerConfig, providerID string, retryCou
 // to perform provider-agnostic tier routing and retry escalation across Antigravity,
 // Claude Code, Codex, and Gemini CLI.
 func ResolveExecutionModelWithSpec(layer config.LayerConfig, spec *config.SubagentSpec, providerID string, retryCount int) (model, effort, reason string) {
-	// If layer explicitly specifies model or retryModel, or provider is antigravity without spec override, reuse core resolver.
+	// Combine layer configuration with SubagentSpec overrides.
 	effectiveLayer := layer
 	effectiveRetry := retryCount
 	if spec != nil {
@@ -105,20 +105,21 @@ func ResolveExecutionModelWithSpec(layer config.LayerConfig, spec *config.Subage
 		}
 	}
 
-	m, eff, rsn := ResolveExecutionModel(effectiveLayer, providerID, effectiveRetry)
-	if m != "" || spec == nil || strings.TrimSpace(spec.Tier) == "" {
-		return m, eff, rsn
+	// Honor declarative SubagentSpec.Tier for all providers (including Antigravity) whenever no
+	// explicit model or retryModel overrides it.
+	hasExplicitModel := strings.TrimSpace(effectiveLayer.Model) != ""
+	hasExplicitRetryModel := effectiveRetry > 0 && strings.TrimSpace(effectiveLayer.RetryModel) != ""
+	if !hasExplicitModel && !hasExplicitRetryModel && spec != nil && strings.TrimSpace(spec.Tier) != "" {
+		tm, te, tr := ResolveTierModel(providerID, spec.Tier, effectiveRetry)
+		if strings.TrimSpace(effectiveLayer.Effort) != "" {
+			te = strings.ToLower(strings.TrimSpace(effectiveLayer.Effort))
+		}
+		if tm != "" || te != "" {
+			return tm, te, tr
+		}
 	}
 
-	// Provider-agnostic tier routing driven by SubagentSpec.Tier
-	tm, te, tr := ResolveTierModel(providerID, spec.Tier, effectiveRetry)
-	if eff != "" {
-		te = eff
-	}
-	if tm != "" || te != "" {
-		return tm, te, tr
-	}
-	return m, eff, rsn
+	return ResolveExecutionModel(effectiveLayer, providerID, effectiveRetry)
 }
 
 // ResolveTierModel maps a capability tier (orchestrator, planner, builder, fast, reviewer, verifier)

@@ -47,3 +47,7 @@ func stopProcess(pid int) error {
 	}
 	return nil
 }
+
+func forceKillProcess(pid int) error {
+	return stopProcess(pid)
+}

@@ -206,9 +206,10 @@ type CreatePRRequest struct {
 
 // MergePRRequest defines merge options for a PR/MR.
 type MergePRRequest struct {
-	Method        string `json:"method,omitempty"` // "merge" | "squash" | "rebase"
-	CommitMessage string `json:"commitMessage,omitempty"`
-	DeleteBranch  bool   `json:"deleteBranch,omitempty"`
+	Method                    string `json:"method,omitempty"` // "merge" | "squash" | "rebase"
+	CommitMessage             string `json:"commitMessage,omitempty"`
+	DeleteBranch              bool   `json:"deleteBranch,omitempty"`
+	MergeWhenPipelineSucceeds bool   `json:"mergeWhenPipelineSucceeds,omitempty"`
 }
 
 // PRFileDiff describes one changed file within a Pull Request or Merge Request.

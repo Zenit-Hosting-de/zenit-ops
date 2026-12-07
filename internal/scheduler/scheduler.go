@@ -1,13 +1,16 @@
 package scheduler
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +26,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/quality"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/scripts"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/telemetry"
 )
 
@@ -37,6 +41,22 @@ const (
 	KindCustomPrompt  AutomationKind = "custom_prompt"
 	KindPipeline      AutomationKind = "pipeline"
 	KindScript        AutomationKind = "script"
+	KindWebhook       AutomationKind = "webhook"
+	KindSSHCheck      AutomationKind = "ssh_check"
+	KindDeploy        AutomationKind = "deploy"
+
+	// Event-driven trigger names (empty string = schedule/cron only).
+	TriggerSchedule          = ""
+	TriggerPipelineCompleted = "pipeline.completed"
+	TriggerDeploySucceeded   = "deploy.succeeded"
+	TriggerDeployFailed      = "deploy.failed"
+
+	// NotifyOn modes for per-task NotifyWebhookURL.
+	NotifyOnError   = "error"
+	NotifyOnSuccess = "success"
+	NotifyOnAlways  = "always"
+
+	maxChainDepth = 4
 )
 
 const (
@@ -97,10 +117,15 @@ type Task struct {
 	Prompt          string         `json:"prompt,omitempty"`
 	ScriptID        string         `json:"scriptId,omitempty"`
 	Subagent        string         `json:"subagent,omitempty"`
-	Provider        string         `json:"provider,omitempty"`
-	Model           string         `json:"model,omitempty"`
-	Effort          string         `json:"effort,omitempty"`
-	LastRunAt       *time.Time     `json:"lastRunAt,omitempty"`
+	Provider         string         `json:"provider,omitempty"`
+	Model            string         `json:"model,omitempty"`
+	Effort           string         `json:"effort,omitempty"`
+	TriggerEvent     string         `json:"triggerEvent,omitempty"`     // "", "pipeline.completed", "deploy.succeeded", "deploy.failed"
+	OnSuccessTaskID  string         `json:"onSuccessTaskId,omitempty"`  // Chained task ID triggered when this task succeeds
+	OnFailureTaskID  string         `json:"onFailureTaskId,omitempty"`  // Chained task ID triggered when this task fails
+	NotifyWebhookURL string         `json:"notifyWebhookUrl,omitempty"` // Optional Discord/Slack/n8n alert webhook URL
+	NotifyOn         string         `json:"notifyOn,omitempty"`         // "error" (default), "success", "always"
+	LastRunAt        *time.Time     `json:"lastRunAt,omitempty"`
 	NextRunAt       *time.Time     `json:"nextRunAt,omitempty"`
 	LastStatus      string         `json:"lastStatus,omitempty"` // "ok", "error", "running"
 	LastSummary     string         `json:"lastSummary,omitempty"`
@@ -122,9 +147,14 @@ type TaskPatch struct {
 	Prompt          *string `json:"prompt,omitempty"`
 	ScriptID        *string `json:"scriptId,omitempty"`
 	Subagent        *string `json:"subagent,omitempty"`
-	Provider        *string `json:"provider,omitempty"`
-	Model           *string `json:"model,omitempty"`
-	Effort          *string `json:"effort,omitempty"`
+	Provider         *string `json:"provider,omitempty"`
+	Model            *string `json:"model,omitempty"`
+	Effort           *string `json:"effort,omitempty"`
+	TriggerEvent     *string `json:"triggerEvent,omitempty"`
+	OnSuccessTaskID  *string `json:"onSuccessTaskId,omitempty"`
+	OnFailureTaskID  *string `json:"onFailureTaskId,omitempty"`
+	NotifyWebhookURL *string `json:"notifyWebhookUrl,omitempty"`
+	NotifyOn         *string `json:"notifyOn,omitempty"`
 }
 
 // ExecutorFunc executes a scheduled task and returns a concise summary or error.
@@ -132,6 +162,9 @@ type ExecutorFunc func(ctx context.Context, task Task) (summary string, err erro
 
 // PipelineStarter optionally wires KindPipeline execution to the multi-layer pipeline engine.
 type PipelineStarter func(ctx context.Context, ws config.Workspace, task Task) (summary string, err error)
+
+// DeployRunner optionally wires KindDeploy execution to the pipeline deploy engine.
+type DeployRunner func(ctx context.Context, ws config.Workspace, task Task) (summary string, err error)
 
 // ScriptRunner executes a discovered project script by ID (defaults to scripts.RunByID).
 type ScriptRunner func(ctx context.Context, ws config.Workspace, scriptID string) (scripts.RunResult, error)
@@ -143,7 +176,9 @@ type ExecutorOptions struct {
 	Handoff         *handoff.Store
 	Tracker         *telemetry.Tracker
 	PipelineStarter PipelineStarter
+	DeployRunner    DeployRunner
 	ScriptRunner    ScriptRunner
+	SSHStore        *sshclient.Store
 }
 
 type runningCancel struct {
@@ -264,12 +299,25 @@ func (e *Engine) Start(ctx context.Context) {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
+		var busCh <-chan bus.Event
+		var unsub func()
+		if e.bus != nil {
+			busCh, unsub = e.bus.Subscribe("")
+			defer unsub()
+		}
+
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case now := <-ticker.C:
 				e.Tick(ctx, now.UTC())
+			case ev, ok := <-busCh:
+				if !ok {
+					busCh = nil
+					continue
+				}
+				e.handleBusEvent(ctx, ev)
 			}
 		}
 	}()
@@ -353,13 +401,18 @@ func (e *Engine) Create(workspaceID string, input Task) (Task, error) {
 		Prompt:          strings.TrimSpace(input.Prompt),
 		ScriptID:        strings.TrimSpace(input.ScriptID),
 		Subagent:        strings.TrimSpace(input.Subagent),
-		Provider:        strings.TrimSpace(input.Provider),
-		Model:           strings.TrimSpace(input.Model),
-		Effort:          strings.TrimSpace(input.Effort),
-		RunCount:        0,
-		CreatedAt:       now,
+		Provider:         strings.TrimSpace(input.Provider),
+		Model:            strings.TrimSpace(input.Model),
+		Effort:           strings.TrimSpace(input.Effort),
+		TriggerEvent:     normalizeTriggerEvent(input.TriggerEvent),
+		OnSuccessTaskID:  strings.TrimSpace(input.OnSuccessTaskID),
+		OnFailureTaskID:  strings.TrimSpace(input.OnFailureTaskID),
+		NotifyWebhookURL: strings.TrimSpace(input.NotifyWebhookURL),
+		NotifyOn:         normalizeNotifyOn(input.NotifyOn),
+		RunCount:         0,
+		CreatedAt:        now,
 	}
-	if task.Enabled {
+	if task.Enabled && task.TriggerEvent == "" {
 		next, err := computeNextRun(task, now)
 		if err != nil {
 			return Task{}, fmt.Errorf("%w: %v", ErrInvalidTask, err)
@@ -457,8 +510,27 @@ func (e *Engine) Update(workspaceID, id string, patch TaskPatch) (Task, error) {
 	if patch.Effort != nil {
 		updated.Effort = strings.TrimSpace(*patch.Effort)
 	}
+	if patch.TriggerEvent != nil {
+		norm := normalizeTriggerEvent(*patch.TriggerEvent)
+		if norm != updated.TriggerEvent {
+			updated.TriggerEvent = norm
+			scheduleChanged = true
+		}
+	}
+	if patch.OnSuccessTaskID != nil {
+		updated.OnSuccessTaskID = strings.TrimSpace(*patch.OnSuccessTaskID)
+	}
+	if patch.OnFailureTaskID != nil {
+		updated.OnFailureTaskID = strings.TrimSpace(*patch.OnFailureTaskID)
+	}
+	if patch.NotifyWebhookURL != nil {
+		updated.NotifyWebhookURL = strings.TrimSpace(*patch.NotifyWebhookURL)
+	}
+	if patch.NotifyOn != nil {
+		updated.NotifyOn = normalizeNotifyOn(*patch.NotifyOn)
+	}
 
-	if !updated.Enabled {
+	if !updated.Enabled || updated.TriggerEvent != "" {
 		updated.NextRunAt = nil
 	} else if !wasEnabled || scheduleChanged || updated.NextRunAt == nil {
 		next, err := computeNextRun(updated, now)
@@ -717,7 +789,7 @@ func (e *Engine) executeReservedTask(taskCtx context.Context, taskCancel context
 		t := cloneTask(e.tasks[curIdx])
 		lastRun := effectiveTime
 		t.LastRunAt = &lastRun
-		if t.Enabled {
+		if t.Enabled && t.TriggerEvent == "" {
 			if nextRun, err := computeNextRun(t, effectiveTime); err == nil {
 				t.NextRunAt = &nextRun
 			} else {
@@ -799,6 +871,34 @@ func (e *Engine) executeReservedTask(taskCtx context.Context, taskCancel context
 		}
 	}
 
+	// Fire optional per-task completion webhook notification (Discord/Slack/n8n compatible).
+	if strings.TrimSpace(updated.NotifyWebhookURL) != "" && shouldNotify(updated.NotifyOn, execErr == nil) {
+		e.fireCompletionNotify(updated, execErr == nil, summary, durSec)
+	}
+
+	// Trigger optional n8n-style downstream workflow node (OnSuccessTaskID / OnFailureTaskID).
+	nextTaskID := ""
+	if execErr == nil {
+		nextTaskID = strings.TrimSpace(updated.OnSuccessTaskID)
+	} else {
+		nextTaskID = strings.TrimSpace(updated.OnFailureTaskID)
+	}
+	if nextTaskID != "" && nextTaskID != updated.ID {
+		cs := chainStateFromContext(taskCtx)
+		if cs.depth < maxChainDepth && !cs.visited[nextTaskID] {
+			nextVisited := make(map[string]bool, len(cs.visited)+2)
+			for k, v := range cs.visited {
+				nextVisited[k] = v
+			}
+			nextVisited[updated.ID] = true
+			nextVisited[nextTaskID] = true
+			e.dispatchChainedTask(updated.WorkspaceID, nextTaskID, chainState{
+				depth:   cs.depth + 1,
+				visited: nextVisited,
+			})
+		}
+	}
+
 	if execErr != nil {
 		return updated, execErr
 	}
@@ -806,6 +906,240 @@ func (e *Engine) executeReservedTask(taskCtx context.Context, taskCancel context
 		return updated, saveErr
 	}
 	return updated, nil
+}
+
+type chainStateKeyType struct{}
+
+type chainState struct {
+	depth   int
+	visited map[string]bool
+}
+
+func chainStateFromContext(ctx context.Context) chainState {
+	if ctx != nil {
+		if cs, ok := ctx.Value(chainStateKeyType{}).(chainState); ok {
+			return cs
+		}
+	}
+	return chainState{depth: 0, visited: map[string]bool{}}
+}
+
+func normalizeTriggerEvent(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case TriggerPipelineCompleted:
+		return TriggerPipelineCompleted
+	case TriggerDeploySucceeded:
+		return TriggerDeploySucceeded
+	case TriggerDeployFailed:
+		return TriggerDeployFailed
+	default:
+		return TriggerSchedule
+	}
+}
+
+func normalizeNotifyOn(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case NotifyOnAlways:
+		return NotifyOnAlways
+	case NotifyOnSuccess:
+		return NotifyOnSuccess
+	case NotifyOnError:
+		return NotifyOnError
+	default:
+		return ""
+	}
+}
+
+func shouldNotify(notifyOn string, ok bool) bool {
+	switch normalizeNotifyOn(notifyOn) {
+	case NotifyOnAlways:
+		return true
+	case NotifyOnSuccess:
+		return ok
+	default: // "error" or empty defaults to alert on failure
+		return !ok
+	}
+}
+
+func (e *Engine) handleBusEvent(ctx context.Context, ev bus.Event) {
+	wsID := strings.TrimSpace(ev.WorkspaceID)
+	if wsID == "" || ev.Data == nil {
+		return
+	}
+	if rawEv, ok := ev.Data["event"].(string); ok {
+		evName := normalizeTriggerEvent(rawEv)
+		if evName != "" {
+			e.TriggerEvent(ctx, wsID, evName)
+			return
+		}
+	}
+	if ev.Provider == "pipeline" {
+		if status, ok := ev.Data["pipelineStatus"].(string); ok && strings.EqualFold(strings.TrimSpace(status), "DONE") {
+			e.TriggerEvent(ctx, wsID, TriggerPipelineCompleted)
+		}
+	}
+}
+
+// TriggerEvent dispatches all enabled automations in workspaceID subscribed to eventName.
+// Returns the number of dispatched tasks.
+func (e *Engine) TriggerEvent(ctx context.Context, workspaceID, eventName string) int {
+	wsID := strings.TrimSpace(workspaceID)
+	evName := normalizeTriggerEvent(eventName)
+	if wsID == "" || evName == "" {
+		return 0
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	type queued struct {
+		task       Task
+		prevStatus string
+		ctx        context.Context
+		cancel     context.CancelFunc
+	}
+
+	e.mu.Lock()
+	execFn := e.exec
+	if execFn == nil {
+		e.mu.Unlock()
+		return 0
+	}
+	var items []queued
+	for i := range e.tasks {
+		t := &e.tasks[i]
+		if t.WorkspaceID != wsID || !t.Enabled || t.TriggerEvent != evName || e.running[t.ID] {
+			continue
+		}
+		taskCtx, taskCancel := context.WithCancel(ctx)
+		prevStatus := t.LastStatus
+		e.running[t.ID] = true
+		e.cancelFuncs[t.ID] = runningCancel{wsID: t.WorkspaceID, cancel: taskCancel}
+		t.LastStatus = StatusRunning
+		items = append(items, queued{
+			task:       cloneTask(*t),
+			prevStatus: prevStatus,
+			ctx:        taskCtx,
+			cancel:     taskCancel,
+		})
+	}
+	e.mu.Unlock()
+
+	now := e.now()
+	for _, item := range items {
+		e.activeWG.Add(1)
+		go func(q queued) {
+			defer e.activeWG.Done()
+			select {
+			case e.sem <- struct{}{}:
+				defer func() { <-e.sem }()
+			case <-q.ctx.Done():
+				q.cancel()
+				e.mu.Lock()
+				delete(e.running, q.task.ID)
+				delete(e.cancelFuncs, q.task.ID)
+				if curIdx := e.findIndexLocked(q.task.WorkspaceID, q.task.ID); curIdx >= 0 && e.tasks[curIdx].LastStatus == StatusRunning {
+					e.tasks[curIdx].LastStatus = q.prevStatus
+				}
+				e.mu.Unlock()
+				return
+			}
+			_, _ = e.executeReservedTask(q.ctx, q.cancel, q.task, execFn, now)
+		}(item)
+	}
+	return len(items)
+}
+
+func (e *Engine) dispatchChainedTask(workspaceID, taskID string, nextState chainState) {
+	e.mu.Lock()
+	execFn := e.exec
+	if execFn == nil || e.running[taskID] {
+		e.mu.Unlock()
+		return
+	}
+	idx := e.findIndexLocked(workspaceID, taskID)
+	if idx < 0 || !e.tasks[idx].Enabled {
+		e.mu.Unlock()
+		return
+	}
+	taskCtx, taskCancel := context.WithCancel(context.WithValue(context.Background(), chainStateKeyType{}, nextState))
+	prevStatus := e.tasks[idx].LastStatus
+	e.running[taskID] = true
+	e.cancelFuncs[taskID] = runningCancel{wsID: workspaceID, cancel: taskCancel}
+	e.tasks[idx].LastStatus = StatusRunning
+	snap := cloneTask(e.tasks[idx])
+	e.mu.Unlock()
+
+	now := e.now()
+	e.activeWG.Add(1)
+	go func() {
+		defer e.activeWG.Done()
+		select {
+		case e.sem <- struct{}{}:
+			defer func() { <-e.sem }()
+		case <-taskCtx.Done():
+			taskCancel()
+			e.mu.Lock()
+			delete(e.running, snap.ID)
+			delete(e.cancelFuncs, snap.ID)
+			if curIdx := e.findIndexLocked(snap.WorkspaceID, snap.ID); curIdx >= 0 && e.tasks[curIdx].LastStatus == StatusRunning {
+				e.tasks[curIdx].LastStatus = prevStatus
+			}
+			e.mu.Unlock()
+			return
+		}
+		_, _ = e.executeReservedTask(taskCtx, taskCancel, snap, execFn, now)
+	}()
+}
+
+func (e *Engine) fireCompletionNotify(task Task, ok bool, summary string, durSec float64) {
+	targetURL := strings.TrimSpace(task.NotifyWebhookURL)
+	if !strings.HasPrefix(targetURL, "http://") && !strings.HasPrefix(targetURL, "https://") {
+		return
+	}
+	status := "ok"
+	emoji := "✅"
+	if !ok {
+		status = "error"
+		emoji = "❌"
+	}
+	msg := fmt.Sprintf("%s [Zenit Ops] %s (%s): %s (%.1fs)", emoji, task.Name, task.Kind, summary, durSec)
+	payload, err := json.Marshal(map[string]any{
+		"event":       "automation." + status,
+		"workspaceId": task.WorkspaceID,
+		"taskId":      task.ID,
+		"taskName":    task.Name,
+		"kind":        task.Kind,
+		"status":      status,
+		"ok":          ok,
+		"summary":     summary,
+		"durationSec": durSec,
+		"timestamp":   e.now().Format(time.RFC3339),
+		"content":     msg, // Discord compatible
+		"text":        msg, // Slack compatible
+	})
+	if err != nil {
+		return
+	}
+	e.activeWG.Add(1)
+	go func() {
+		defer e.activeWG.Done()
+		reqCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodPost, targetURL, bytes.NewReader(payload))
+		if reqErr != nil {
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", "Zenit-Ops-Automation/1.0")
+		client := &http.Client{Timeout: 10 * time.Second}
+		resp, doErr := client.Do(req)
+		if doErr != nil {
+			return
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
 }
 
 // DefaultExecutor builds the production ExecutorFunc wired to Zenit Ops' config store,
@@ -856,6 +1190,15 @@ func NewExecutorWithOptions(opts ExecutorOptions) ExecutorFunc {
 			return executePipeline(ctx, ws, task, opts.PipelineStarter)
 		case KindScript:
 			return executeScript(ctx, ws, task, scriptRunner)
+		case KindWebhook:
+			return executeWebhook(ctx, ws, task)
+		case KindSSHCheck:
+			return executeSSHCheck(ctx, opts.SSHStore, task)
+		case KindDeploy:
+			if opts.DeployRunner == nil {
+				return "", errors.New("Deploy-Runner nicht konfiguriert")
+			}
+			return opts.DeployRunner(ctx, ws, task)
 		default:
 			return "", fmt.Errorf("unsupported automation kind: %s", task.Kind)
 		}
@@ -1156,11 +1499,102 @@ func executeScript(ctx context.Context, ws config.Workspace, task Task, runScrip
 // IsValidKind reports whether kind is one of the supported AutomationKind constants.
 func IsValidKind(kind AutomationKind) bool {
 	switch kind {
-	case KindGraphRefresh, KindQualityGate, KindRepoAudit, KindSafetyHandoff, KindCustomPrompt, KindPipeline, KindScript:
+	case KindGraphRefresh, KindQualityGate, KindRepoAudit, KindSafetyHandoff, KindCustomPrompt, KindPipeline, KindScript, KindWebhook, KindSSHCheck, KindDeploy:
 		return true
 	default:
 		return false
 	}
+}
+
+func executeSSHCheck(ctx context.Context, sshStore *sshclient.Store, task Task) (string, error) {
+	if sshStore == nil {
+		return "", errors.New("SSH-Store nicht konfiguriert")
+	}
+	raw := strings.TrimSpace(task.Prompt)
+	if raw == "" {
+		return "", errors.New("ssh_check benötigt '<host> | <befehl>' (z. B. 'zenitd-dev | systemctl is-active zenitd')")
+	}
+	target := raw
+	cmd := "systemctl is-active zenitd"
+	if idx := strings.Index(raw, "|"); idx >= 0 {
+		target = strings.TrimSpace(raw[:idx])
+		if c := strings.TrimSpace(raw[idx+1:]); c != "" {
+			cmd = c
+		}
+	}
+	if target == "" {
+		return "", errors.New("ssh_check Ziel-Host darf nicht leer sein")
+	}
+	for _, h := range sshStore.List() {
+		if h.ID == target || strings.EqualFold(strings.TrimSpace(h.Name), target) || strings.EqualFold(strings.TrimSpace(h.Host), target) {
+			res := sshStore.ExecOnHost(ctx, h.ID, cmd)
+			out := strings.TrimSpace(res.Output)
+			if !res.OK || res.Error != "" {
+				errMsg := res.Error
+				if errMsg == "" {
+					errMsg = out
+				}
+				return "", fmt.Errorf("SSH-Check auf %s fehlgeschlagen: %s", h.Name, errMsg)
+			}
+			return fmt.Sprintf("SSH-Check auf %s OK: %s", h.Name, out), nil
+		}
+	}
+	for _, g := range sshStore.ListGroups() {
+		if g.ID == target || strings.EqualFold(strings.TrimSpace(g.Name), target) {
+			results, err := sshStore.ExecOnGroup(ctx, g.ID, "", cmd)
+			if err != nil {
+				return "", fmt.Errorf("SSH-Gruppen-Check auf %s fehlgeschlagen: %w", g.Name, err)
+			}
+			var failed []string
+			for _, r := range results {
+				if !r.OK || r.Error != "" {
+					failed = append(failed, r.HostName)
+				}
+			}
+			if len(failed) > 0 {
+				return "", fmt.Errorf("SSH-Check auf Gruppe %s fehlgeschlagen (%s)", g.Name, strings.Join(failed, ", "))
+			}
+			return fmt.Sprintf("SSH-Check auf Gruppe %s OK (%d Hosts)", g.Name, len(results)), nil
+		}
+	}
+	return "", fmt.Errorf("SSH-Ziel %q nicht in /ssh gefunden", target)
+}
+
+func executeWebhook(ctx context.Context, ws config.Workspace, task Task) (string, error) {
+	hookURL := strings.TrimSpace(task.Prompt)
+	if !strings.HasPrefix(strings.ToLower(hookURL), "http://") && !strings.HasPrefix(strings.ToLower(hookURL), "https://") {
+		return "", fmt.Errorf("webhook automation requires a valid http(s):// URL, got %q", hookURL)
+	}
+	payload := map[string]any{
+		"event":         "scheduled_webhook",
+		"taskId":        task.ID,
+		"taskName":      task.Name,
+		"workspaceId":   ws.ID,
+		"workspaceName": ws.Name,
+		"layerId":       strings.TrimSpace(task.LayerID),
+		"timestamp":     time.Now().UTC().Format(time.RFC3339),
+	}
+	raw, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, hookURL, bytes.NewReader(raw))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("webhook request failed: %w", err)
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	_ = resp.Body.Close()
+	bodyText := strings.TrimSpace(string(body))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("webhook returned HTTP %d: %s", resp.StatusCode, bodyText)
+	}
+	if bodyText != "" {
+		return fmt.Sprintf("Webhook ausgelöst (HTTP %d): %s", resp.StatusCode, bodyText), nil
+	}
+	return fmt.Sprintf("Webhook ausgelöst (HTTP %d).", resp.StatusCode), nil
 }
 
 func clampInterval(minutes int) int {

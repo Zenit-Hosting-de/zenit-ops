@@ -479,6 +479,15 @@ func (s *Service) CreatePRForWorktree(ctx context.Context, repoPath, baseBranch,
 		return PullRequest{}, fmt.Errorf("git push fehlgeschlagen: %w", err)
 	}
 
+	// Avoid creating duplicate MRs/PRs when an open PR/MR already exists for head -> base.
+	if openPRs, listErr := client.ListPullRequests(ctx, detected.FullPath, "open", 50); listErr == nil {
+		for _, existing := range openPRs {
+			if existing.SourceBranch == head && (base == "" || existing.TargetBranch == base) {
+				return existing, nil
+			}
+		}
+	}
+
 	return client.CreatePullRequest(ctx, detected.FullPath, CreatePRRequest{
 		Title:        prTitle,
 		Body:         body,
@@ -486,6 +495,107 @@ func (s *Service) CreatePRForWorktree(ctx context.Context, repoPath, baseBranch,
 		TargetBranch: base,
 		Draft:        draft,
 	})
+}
+
+// GetPullRequestState fetches the current state ("open", "merged", "closed") of a PR/MR by number.
+func (s *Service) GetPullRequestState(ctx context.Context, repoPath string, number int) (string, error) {
+	dir := strings.TrimSpace(repoPath)
+	if dir == "" || number <= 0 {
+		return "", errors.New("ungültiger Repository-Pfad oder PR/MR-Nummer")
+	}
+	client, detected, err := s.ResolveClient(ctx, dir, "", "")
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(detected.FullPath) == "" {
+		return "", errors.New("Repository-Pfad auf dem Git-Forge konnte nicht bestimmt werden")
+	}
+	pr, err := client.GetPullRequest(ctx, detected.FullPath, number)
+	if err != nil {
+		return "", err
+	}
+	return strings.ToLower(strings.TrimSpace(pr.State)), nil
+}
+
+// GetLatestBranchPipeline returns the most recent CI pipeline for the given branch in repoPath.
+func (s *Service) GetLatestBranchPipeline(ctx context.Context, repoPath, branch string) (*CIPipeline, error) {
+	dir := strings.TrimSpace(repoPath)
+	ref := strings.TrimSpace(branch)
+	if dir == "" || ref == "" {
+		return nil, errors.New("ungültiger Repository-Pfad oder Branch")
+	}
+	client, detected, err := s.ResolveClient(ctx, dir, "", "")
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(detected.FullPath) == "" {
+		return nil, errors.New("Repository-Pfad auf dem Git-Forge konnte nicht bestimmt werden")
+	}
+	pipes, err := client.ListPipelines(ctx, detected.FullPath, 10)
+	if err != nil {
+		return nil, err
+	}
+	for i := range pipes {
+		if strings.EqualFold(strings.TrimSpace(pipes[i].Ref), ref) {
+			cp := pipes[i]
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+// EnableAutoMergeForPR enables auto-merge (GitLab merge_when_pipeline_succeeds / GitHub merge)
+// on an existing PR/MR for repoPath, retrying briefly when GitLab is still computing mergeability.
+func (s *Service) EnableAutoMergeForPR(ctx context.Context, repoPath string, number int, deleteBranch bool) error {
+	dir := strings.TrimSpace(repoPath)
+	if dir == "" {
+		return errors.New("Repository-Pfad fehlt")
+	}
+	if number <= 0 {
+		return errors.New("PR/MR-Nummer muss positiv sein")
+	}
+	client, detected, err := s.ResolveClient(ctx, dir, "", "")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(detected.FullPath) == "" {
+		return errors.New("Repository-Pfad auf dem Git-Forge konnte nicht bestimmt werden")
+	}
+
+	req := MergePRRequest{
+		Method:                    "merge",
+		DeleteBranch:              deleteBranch,
+		MergeWhenPipelineSucceeds: detected.Provider == ProviderGitLab,
+	}
+
+	backoffs := []time.Duration{0, 1200 * time.Millisecond, 2500 * time.Millisecond, 4000 * time.Millisecond}
+	var lastErr error
+	for _, delay := range backoffs {
+		if delay > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+		err := client.MergePullRequest(ctx, detected.FullPath, number, req)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		lower := strings.ToLower(err.Error())
+		// Retry transient GitLab mergeability checks (405/406/422 "branch cannot be merged" / "checking")
+		retryable := detected.Provider == ProviderGitLab &&
+			(strings.Contains(lower, "405") ||
+				strings.Contains(lower, "406") ||
+				strings.Contains(lower, "422") ||
+				strings.Contains(lower, "cannot be merged") ||
+				strings.Contains(lower, "checking"))
+		if !retryable {
+			return err
+		}
+	}
+	return lastErr
 }
 
 func detectGitRemoteURL(ctx context.Context, repoPath string) (remoteName, remoteURL string, err error) {

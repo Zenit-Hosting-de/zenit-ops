@@ -92,6 +92,21 @@ export interface WorkspaceRuntimeState {
   queue: Job[];
 }
 
+export interface DeployProfile {
+  environment: string;
+  mode: '' | 'none' | 'gitlab-ci' | 'ssh' | 'release-tag' | 'webhook';
+  targetBranch?: string;
+  target?: string;
+  preCommand?: string;
+  command?: string;
+  healthCheckUrl?: string;
+  rollbackCommand?: string;
+  autoMerge?: boolean;
+  waitForMerge?: boolean;
+  autoTrigger?: boolean;
+  requireApproval?: boolean;
+}
+
 export interface LayerConfig {
   id: string;
   name: string;
@@ -115,6 +130,19 @@ export interface LayerConfig {
   canRequest: string[];
   requireApproval: boolean;
   autoBranchPrefix?: string;
+  targetBranch?: string;
+  autoMergeWhenGreen?: boolean;
+  deployMode?: '' | 'none' | 'gitlab-ci' | 'ssh' | 'release-tag' | 'webhook';
+  deployEnvironment?: string;
+  deployTarget?: string;
+  deployPreCommand?: string;
+  deployCommand?: string;
+  deployHealthCheckUrl?: string;
+  deployRollbackCommand?: string;
+  deployAfterMerge?: boolean;
+  autoDeploy?: boolean;
+  autoCleanupAfterDeploy?: boolean;
+  deployProfiles?: DeployProfile[];
   maxHops: number;
   timeoutSec?: number;
   maxTokens?: number;
@@ -1446,6 +1474,11 @@ export interface ScheduledTask {
   provider?: string;
   model?: string;
   effort?: string;
+  triggerEvent?: '' | 'pipeline.completed' | 'deploy.succeeded' | 'deploy.failed';
+  onSuccessTaskId?: string;
+  onFailureTaskId?: string;
+  notifyWebhookUrl?: string;
+  notifyOn?: '' | 'error' | 'success' | 'always';
   lastRunAt?: string;
   nextRunAt?: string;
   lastStatus?: 'ok' | 'error' | 'running';
@@ -2996,6 +3029,46 @@ export interface PipelineMergeResponse {
   summary?: string;
 }
 
+export interface PipelineDeployLayerResult {
+  layerId: string;
+  layerName: string;
+  mode: string;
+  environment?: string;
+  target?: string;
+  targetBranch?: string;
+  preCommand?: string;
+  command?: string;
+  healthCheckUrl?: string;
+  rollbackCommand?: string;
+  dryRun?: boolean;
+  phase?: 'waiting_for_mr' | 'waiting_for_ci' | 'pre_command' | 'deploying_ssh' | 'health_check' | 'rolling_back' | 'done';
+  status: 'running' | 'deployed' | 'rolled_back' | 'ci_triggered' | 'dry_run' | 'skipped' | 'failed';
+  host?: string;
+  exitCode?: number;
+  preCommandOutput?: string;
+  stdout?: string;
+  stderr?: string;
+  healthCheckStatus?: 'passed' | 'failed' | 'skipped';
+  healthCheckOutput?: string;
+  rollbackStatus?: 'rolled_back' | 'rollback_failed';
+  rollbackOutput?: string;
+  cleanupDone?: boolean;
+  prUrl?: string;
+  message?: string;
+  error?: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export interface PipelineDeployResponse {
+  runId: string;
+  dryRun?: boolean;
+  async?: boolean;
+  accepted?: boolean;
+  allOk: boolean;
+  results: PipelineDeployLayerResult[];
+}
+
 export interface PipelineArtifactItem {
   name: string;
   path?: string;
@@ -3100,5 +3173,103 @@ export interface RepoChatTerminalResult {
   launched: boolean;
   terminal?: string;
   error?: string;
+}
+
+export interface PRReviewPolicy {
+  autoReviewPipelinePrs: boolean;
+  autoReviewExternalPrs: boolean;
+  provider?: string;
+  model?: string;
+  effort?: string;
+  postComment: boolean;
+  autoApproveIfClean?: boolean;
+  extraInstructions?: string;
+}
+
+export interface WorkspacePRReviewConfigResponse {
+  global: PRReviewPolicy;
+  override?: PRReviewPolicy | null;
+  hasOverride: boolean;
+  effective: PRReviewPolicy;
+}
+
+export interface PRReviewFinding {
+  severity: 'critical' | 'warning' | 'info';
+  file?: string;
+  line?: number;
+  title?: string;
+  message: string;
+  suggestion?: string;
+}
+
+export interface PRReviewReport {
+  id: string;
+  workspaceId: string;
+  layerId?: string;
+  layerName?: string;
+  forgeProvider: 'gitlab' | 'github' | string;
+  instanceId?: string;
+  repoFullPath: string;
+  prNumber: number;
+  prTitle: string;
+  prUrl: string;
+  author?: string;
+  sourceBranch?: string;
+  targetBranch?: string;
+  headSha?: string;
+  source: 'pipeline' | 'external' | string;
+  pipelineRunId?: string;
+  reviewProvider: string;
+  reviewModel?: string;
+  reviewEffort?: string;
+  verdict: 'PASS' | 'CHANGES_REQUESTED' | 'COMMENT' | string;
+  summary: string;
+  findings: PRReviewFinding[];
+  criticalCount: number;
+  warningCount: number;
+  postedToForge: boolean;
+  forgeReviewState?: string;
+  postError?: string;
+  durationSec: number;
+  costUsd?: number;
+  reviewedAt: string;
+}
+
+export interface WorkspaceOpenPR {
+  number: number;
+  title: string;
+  body?: string;
+  state: string;
+  draft: boolean;
+  author?: string;
+  sourceBranch: string;
+  targetBranch: string;
+  url: string;
+  mergeable?: string;
+  labels?: string[];
+  provider: 'gitlab' | 'github' | string;
+  additions?: number;
+  deletions?: number;
+  changedFiles?: number;
+  headSha?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  layerId?: string;
+  layerName?: string;
+  repoPath?: string;
+  instanceId?: string;
+  repoFullPath: string;
+  isPipelinePr: boolean;
+  isExternal: boolean;
+  lastReview?: PRReviewReport | null;
+  needsReReview: boolean;
+}
+
+export interface BatchPRReviewResult {
+  reviewed: number;
+  skipped: number;
+  failed: number;
+  reports: PRReviewReport[];
+  errors?: string[];
 }
 

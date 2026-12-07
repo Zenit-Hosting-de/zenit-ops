@@ -301,7 +301,15 @@ func StopBackground(dataDir string) (int, error) {
 	deadline := time.Now().Add(stopWaitTimeout)
 	for isProcessAlive(pid) {
 		if time.Now().After(deadline) {
-			return pid, fmt.Errorf("Daemon-Prozess (PID %d) wurde nach %s nicht beendet", pid, stopWaitTimeout)
+			_ = forceKillProcess(pid)
+			killDeadline := time.Now().Add(2 * time.Second)
+			for isProcessAlive(pid) {
+				if time.Now().After(killDeadline) {
+					return pid, fmt.Errorf("Daemon-Prozess (PID %d) wurde nach %s nicht beendet", pid, stopWaitTimeout)
+				}
+				time.Sleep(stopPollInterval)
+			}
+			break
 		}
 		time.Sleep(stopPollInterval)
 	}

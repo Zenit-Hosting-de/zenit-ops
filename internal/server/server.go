@@ -383,7 +383,18 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/abort", s.handleAbortPipeline)
 	api.HandleFunc("GET /api/workspaces/{id}/pipeline/{runId}/review", s.handleReviewPipeline)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/prs", s.handleCreateLinkedPRs)
+	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/deploy", s.handleDeployPipeline)
 	api.HandleFunc("POST /api/workspaces/{id}/pipeline/{runId}/cleanup", s.handleCleanupPipelineWorktrees)
+
+	// Automatic & Team GitLab MR / GitHub PR AI Review Workflows (Global + Per-Workspace)
+	api.HandleFunc("GET /api/settings/pr-review", s.handleGetGlobalPRReviewConfig)
+	api.HandleFunc("PUT /api/settings/pr-review", s.handleUpdateGlobalPRReviewConfig)
+	api.HandleFunc("GET /api/workspaces/{id}/pr-review/config", s.handleGetWorkspacePRReviewConfig)
+	api.HandleFunc("PUT /api/workspaces/{id}/pr-review/config", s.handleUpdateWorkspacePRReviewConfig)
+	api.HandleFunc("GET /api/workspaces/{id}/pr-review/open", s.handleListWorkspaceOpenPRs)
+	api.HandleFunc("GET /api/workspaces/{id}/pr-review/history", s.handleListWorkspacePRReviews)
+	api.HandleFunc("POST /api/workspaces/{id}/pr-review/run", s.handleRunWorkspacePRReview)
+	api.HandleFunc("POST /api/workspaces/{id}/pr-review/run-all", s.handleRunWorkspaceBatchPRReview)
 
 	// Git Operations & GitHub Issues/CI Diagnostics
 	api.HandleFunc("GET /api/workspaces/{id}/git/status", s.handleGitStatus)
@@ -565,6 +576,8 @@ func (s *Server) registerRoutes() {
 	api.HandleFunc("PUT /api/workspaces/{id}/automations/{scheduleId}", s.handleUpdateAutomation)
 	api.HandleFunc("DELETE /api/workspaces/{id}/automations/{scheduleId}", s.handleDeleteAutomation)
 	api.HandleFunc("POST /api/workspaces/{id}/automations/{scheduleId}/run", s.handleRunAutomationNow)
+	api.HandleFunc("POST /api/workspaces/{id}/automations/trigger", s.handleTriggerAutomationEvent)
+	api.HandleFunc("POST /api/workspaces/{id}/automations/test-webhook", s.handleTestAutomationWebhook)
 	api.HandleFunc("GET /api/workspaces/{id}/review/diff", s.handleScanDiffReview)
 	api.HandleFunc("POST /api/workspaces/{id}/review/ai", s.handleLaunchAIDiffReview)
 	api.HandleFunc("GET /api/workspaces/{id}/scripts", s.handleListProjectScripts)

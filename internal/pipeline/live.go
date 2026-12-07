@@ -18,7 +18,96 @@ import (
 const (
 	maxLiveOutputTailLines = 40
 	liveMonitorInterval    = 5 * time.Second
+	liveGitCacheActiveTTL  = 2500 * time.Millisecond
+	liveGitCacheFrozenTTL  = 30 * time.Second
+	maxLiveGitCacheEntries = 256
 )
+
+type liveGitCacheEntry struct {
+	files     []LiveFileChange
+	commits   []string
+	fetchedAt time.Time
+}
+
+type liveGitInFlight struct {
+	done    chan struct{}
+	files   []LiveFileChange
+	commits []string
+}
+
+var (
+	liveGitCacheMu       sync.Mutex
+	liveGitCache         = make(map[string]liveGitCacheEntry)
+	liveGitInFlightCalls = make(map[string]*liveGitInFlight)
+)
+
+func cloneLiveGitResult(files []LiveFileChange, commits []string) ([]LiveFileChange, []string) {
+	var fCopy []LiveFileChange
+	if len(files) > 0 {
+		fCopy = make([]LiveFileChange, len(files))
+		copy(fCopy, files)
+	}
+	var cCopy []string
+	if len(commits) > 0 {
+		cCopy = make([]string, len(commits))
+		copy(cCopy, commits)
+	}
+	return fCopy, cCopy
+}
+
+// probeLiveWorktreeGitCached coalesces concurrent git probes for the same (dir, baseBranch)
+// and serves cached results within ttl so UI polling and background monitors share work.
+func probeLiveWorktreeGitCached(dir, baseBranch string, ttl time.Duration) ([]LiveFileChange, []string) {
+	cleanDir := filepath.Clean(strings.TrimSpace(dir))
+	cleanBase := strings.TrimSpace(baseBranch)
+	key := cleanDir + "\x00" + cleanBase
+	now := time.Now()
+
+	liveGitCacheMu.Lock()
+	if ttl > 0 {
+		if entry, ok := liveGitCache[key]; ok && now.Sub(entry.fetchedAt) < ttl {
+			liveGitCacheMu.Unlock()
+			return cloneLiveGitResult(entry.files, entry.commits)
+		}
+	}
+	if call, ok := liveGitInFlightCalls[key]; ok {
+		liveGitCacheMu.Unlock()
+		<-call.done
+		return cloneLiveGitResult(call.files, call.commits)
+	}
+	call := &liveGitInFlight{done: make(chan struct{})}
+	liveGitInFlightCalls[key] = call
+	liveGitCacheMu.Unlock()
+
+	files, commits := probeLiveWorktreeGit(cleanDir, cleanBase)
+
+	liveGitCacheMu.Lock()
+	call.files, call.commits = cloneLiveGitResult(files, commits)
+	close(call.done)
+	delete(liveGitInFlightCalls, key)
+	if len(liveGitCache) >= maxLiveGitCacheEntries {
+		// Evict oldest entry to keep cache bounded.
+		var oldestKey string
+		var oldestTime time.Time
+		for k, v := range liveGitCache {
+			if oldestKey == "" || v.fetchedAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = v.fetchedAt
+			}
+		}
+		if oldestKey != "" {
+			delete(liveGitCache, oldestKey)
+		}
+	}
+	liveGitCache[key] = liveGitCacheEntry{
+		files:     call.files,
+		commits:   call.commits,
+		fetchedAt: time.Now(),
+	}
+	liveGitCacheMu.Unlock()
+
+	return cloneLiveGitResult(files, commits)
+}
 
 func appendLayerOutputTailLocked(rt *runRuntime, layerID, msg string) {
 	trimmed := strings.TrimSpace(msg)
@@ -159,9 +248,10 @@ func (e *Engine) GetLiveSnapshot(workspaceID, runID string) (*PipelineLiveSnapsh
 	}
 
 	type probeTarget struct {
-		idx     int
-		workDir string
-		active  bool
+		idx        int
+		workDir    string
+		baseBranch string
+		active     bool
 	}
 	var probes []probeTarget
 
@@ -223,14 +313,16 @@ func (e *Engine) GetLiveSnapshot(workspaceID, runID string) (*PipelineLiveSnapsh
 			OutputTail:      tailCopy,
 		})
 
-		if dir != "" && (le.Status != StateIdle || le.UsingWorktree) {
+		if dir != "" && !isLayerWorktreeCleaned(rt.run, le) && le.Status != StateSkipped && !isReadOnlyOrchestrator(le.Role, le.Access) && (le.Status != StateIdle || le.UsingWorktree) {
 			probes = append(probes, probeTarget{
-				idx:     idx,
-				workDir: dir,
-				active:  le.Status == StateRunning || le.Status == StateHookRunning,
+				idx:        idx,
+				workDir:    dir,
+				baseBranch: strings.TrimSpace(le.BaseBranch),
+				active:     le.Status == StateRunning || le.Status == StateHookRunning,
 			})
 		}
 	}
+	runHistoryCopy := append([]TransitionRecord(nil), rt.run.History...)
 	e.mu.RUnlock()
 
 	// Probe live git status + recent commits in parallel outside engine lock
@@ -241,7 +333,11 @@ func (e *Engine) GetLiveSnapshot(workspaceID, runID string) (*PipelineLiveSnapsh
 			pt := pt
 			go func() {
 				defer wg.Done()
-				files, commits := probeLiveWorktreeGit(pt.workDir)
+				ttl := liveGitCacheFrozenTTL
+				if pt.active {
+					ttl = liveGitCacheActiveTTL
+				}
+				files, commits := probeLiveWorktreeGitCached(pt.workDir, pt.baseBranch, ttl)
 				if len(files) > 0 {
 					snap.Layers[pt.idx].ChangedFiles = files
 				}
@@ -253,9 +349,10 @@ func (e *Engine) GetLiveSnapshot(workspaceID, runID string) (*PipelineLiveSnapsh
 		wg.Wait()
 	}
 
-	// Collect recent EventBus events scoped to this pipeline run (excluding 5s metric heartbeats)
+	// Collect recent EventBus events scoped to this pipeline run (excluding 5s metric heartbeats).
+	// Cap at 500 so live polling stays strictly in-memory without triggering JSONL disk reads.
 	if e.bus != nil {
-		hist := e.bus.History(workspaceID, 300)
+		hist := e.bus.History(workspaceID, 500)
 		filtered := make([]bus.Event, 0, 80)
 		for _, ev := range hist {
 			if ev.Type == bus.EventMetric {
@@ -269,6 +366,44 @@ func (e *Engine) GetLiveSnapshot(workspaceID, runID string) (*PipelineLiveSnapsh
 			filtered = filtered[len(filtered)-150:]
 		}
 		snap.RecentEvents = filtered
+	}
+
+	// Fallback for historical runs whose EventBus JSONL entries were rotated out or cleared:
+	// synthesize timeline events from persisted run transition history so the stream is never empty.
+	if len(snap.RecentEvents) == 0 && len(runHistoryCopy) > 0 {
+		fallback := make([]bus.Event, 0, len(runHistoryCopy))
+		for i, tr := range runHistoryCopy {
+			evType := bus.EventTask
+			switch tr.State {
+			case StateFailed, StateFailedHook, StateAborted:
+				evType = bus.EventError
+			case StateDone:
+				evType = bus.EventHandoff
+			}
+			ts := tr.Timestamp
+			if ts.IsZero() {
+				ts = now
+			}
+			fallback = append(fallback, bus.Event{
+				ID:          fmt.Sprintf("hist-%s-%d", runID, i),
+				WorkspaceID: workspaceID,
+				AgentName:   "pipeline:" + tr.LayerID,
+				RunID:       runID,
+				Type:        evType,
+				Message:     tr.Message,
+				Data: map[string]any{
+					"pipelineRunId": runID,
+					"layerId":       tr.LayerID,
+					"state":         tr.State,
+					"fromHistory":   true,
+				},
+				Timestamp: ts,
+			})
+		}
+		if len(fallback) > 150 {
+			fallback = fallback[len(fallback)-150:]
+		}
+		snap.RecentEvents = fallback
 	}
 
 	return snap, nil
@@ -294,7 +429,7 @@ func eventMatchesPipelineRun(ev bus.Event, runID string) bool {
 	return false
 }
 
-func probeLiveWorktreeGit(dir string) ([]LiveFileChange, []string) {
+func probeLiveWorktreeGit(dir, baseBranch string) ([]LiveFileChange, []string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
@@ -308,6 +443,7 @@ func probeLiveWorktreeGit(dir string) ([]LiveFileChange, []string) {
 	}
 
 	var files []LiveFileChange
+	seen := make(map[string]bool)
 	for _, rawLine := range strings.Split(string(statusOut), "\n") {
 		if len(rawLine) < 4 {
 			continue
@@ -317,20 +453,59 @@ func probeLiveWorktreeGit(dir string) ([]LiveFileChange, []string) {
 			code = "M"
 		}
 		path := strings.TrimSpace(rawLine[3:])
-		if path == "" {
+		if path == "" || seen[path] {
 			continue
 		}
+		seen[path] = true
 		files = append(files, LiveFileChange{
 			Status: code,
 			Path:   path,
 		})
-		if len(files) >= 60 {
+		if len(files) >= 200 {
 			break
 		}
 	}
 
+	cleanBase := strings.TrimSpace(baseBranch)
+	validBase := cleanBase != "" && !strings.HasPrefix(cleanBase, "-") && !strings.ContainsAny(cleanBase, " \t\r\n\x00")
+
+	if validBase && len(files) < 200 {
+		diffCmd := gitCmd(ctx, dir, "--no-optional-locks", "diff", "--name-status", cleanBase+"...HEAD", "--")
+		diffCmd.Env = append(diffCmd.Env, "GIT_OPTIONAL_LOCKS=0")
+		if diffOut, err := diffCmd.Output(); err == nil {
+			for _, line := range strings.Split(strings.TrimSpace(string(diffOut)), "\n") {
+				fields := strings.Split(line, "\t")
+				if len(fields) < 2 {
+					continue
+				}
+				code := strings.TrimSpace(fields[0])
+				if code == "" {
+					code = "M"
+				}
+				path := strings.TrimSpace(fields[len(fields)-1])
+				if path == "" || seen[path] {
+					continue
+				}
+				seen[path] = true
+				files = append(files, LiveFileChange{
+					Status: code,
+					Path:   path,
+				})
+				if len(files) >= 200 {
+					break
+				}
+			}
+		}
+	}
+
 	var commits []string
-	logCmd := gitCmd(ctx, dir, "--no-optional-locks", "log", "-n", "5", "--oneline")
+	var logCmdArgs []string
+	if validBase {
+		logCmdArgs = []string{"--no-optional-locks", "log", "-n", "5", "--oneline", cleanBase + "..HEAD", "--"}
+	} else {
+		logCmdArgs = []string{"--no-optional-locks", "log", "-n", "5", "--oneline"}
+	}
+	logCmd := gitCmd(ctx, dir, logCmdArgs...)
 	logCmd.Env = append(logCmd.Env, "GIT_OPTIONAL_LOCKS=0")
 	if out, err := logCmd.Output(); err == nil {
 		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
@@ -367,6 +542,13 @@ func (e *Engine) startLayerLiveMonitor(
 		ticker := time.NewTicker(liveMonitorInterval)
 		defer ticker.Stop()
 
+		e.mu.RLock()
+		baseBranch := ""
+		if le := rt.run.Layers[layerID]; le != nil {
+			baseBranch = strings.TrimSpace(le.BaseBranch)
+		}
+		e.mu.RUnlock()
+
 		const idleHeartbeatInterval = 30 * time.Second
 		lastFileSig := ""
 		lastCommitSig := ""
@@ -375,7 +557,7 @@ func (e *Engine) startLayerLiveMonitor(
 		lastTotalTokens := int64(-1)
 		lastHeartbeatAt := time.Now().UTC()
 		if execDir != "" {
-			initFiles, initCommits := probeLiveWorktreeGit(execDir)
+			initFiles, initCommits := probeLiveWorktreeGitCached(execDir, baseBranch, liveGitCacheActiveTTL)
 			if len(initFiles) > 0 {
 				lastFileSig = formatLiveFileSignature(initFiles)
 			}
@@ -394,7 +576,7 @@ func (e *Engine) startLayerLiveMonitor(
 				var files []LiveFileChange
 				var commits []string
 				if execDir != "" {
-					files, commits = probeLiveWorktreeGit(execDir)
+					files, commits = probeLiveWorktreeGitCached(execDir, baseBranch, liveGitCacheActiveTTL)
 				}
 				sig := formatLiveFileSignature(files)
 				commitSig := strings.Join(commits, "|")

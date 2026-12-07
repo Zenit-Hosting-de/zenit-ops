@@ -13,6 +13,23 @@ import (
 	"time"
 )
 
+// DeployProfile defines an environment-specific deployment configuration (e.g. dev, staging, prod)
+// for a pipeline layer, supporting GitLab CI, SSH, Release-Tag, or Webhook automation.
+type DeployProfile struct {
+	Environment     string `json:"environment"`               // "dev" | "staging" | "prod" | custom
+	Mode            string `json:"mode"`                      // "gitlab-ci" | "ssh" | "release-tag" | "webhook" | "none"
+	TargetBranch    string `json:"targetBranch,omitempty"`    // e.g. "develop" for dev, "main" for prod
+	Target          string `json:"target,omitempty"`          // SSH host/group, webhook URL, or CI label
+	PreCommand      string `json:"preCommand,omitempty"`      // local pre-deploy command
+	Command         string `json:"command,omitempty"`         // remote SSH command
+	HealthCheckURL  string `json:"healthCheckUrl,omitempty"`  // http(s)://... or "ssh:<cmd>"
+	RollbackCommand string `json:"rollbackCommand,omitempty"` // automatic SSH rollback on failed health check
+	AutoMerge       bool   `json:"autoMerge,omitempty"`       // enable MWPS on created MR/PR
+	WaitForMerge    bool   `json:"waitForMerge,omitempty"`    // wait for MR merge + post-merge CI build
+	AutoTrigger     bool   `json:"autoTrigger,omitempty"`     // run automatically on green pipeline (typically true for dev, false for prod)
+	RequireApproval bool   `json:"requireApproval,omitempty"` // require UI confirmation (default true for prod)
+}
+
 // LayerConfig defines an architectural layer (often its own Git repository with its own agent)
 // within a multi-repo workspace/solution.
 type LayerConfig struct {
@@ -38,7 +55,20 @@ type LayerConfig struct {
 	CanRequest                  []string `json:"canRequest"`
 	RequireApproval             bool     `json:"requireApproval"`
 	AutoBranchPrefix            string   `json:"autoBranchPrefix,omitempty"`
-	MaxHops                     int      `json:"maxHops"`
+	TargetBranch                string   `json:"targetBranch,omitempty"`         // PR/MR & Auto-Merge target branch (e.g. main, develop)
+	AutoMergeWhenGreen          bool     `json:"autoMergeWhenGreen,omitempty"`   // enable GitLab MWPS / GitHub auto-merge on created MRs/PRs
+	DeployMode                  string   `json:"deployMode,omitempty"`           // "", "none", "gitlab-ci", "ssh"
+	DeployEnvironment           string   `json:"deployEnvironment,omitempty"`    // e.g. "dev", "staging", "prod"
+	DeployTarget                string   `json:"deployTarget,omitempty"`         // SSH host/group ID or name (e.g. "dev", "zenitd-dev") or CI env label
+	DeployPreCommand            string   `json:"deployPreCommand,omitempty"`     // optional local command in repo/worktree before SSH deploy
+	DeployCommand               string   `json:"deployCommand,omitempty"`        // remote shell command executed via SSH when deployMode=="ssh"
+	DeployHealthCheckURL        string   `json:"deployHealthCheckUrl,omitempty"` // optional HTTP(S) URL or "ssh:<cmd>" health check after deploy
+	DeployRollbackCommand       string   `json:"deployRollbackCommand,omitempty"`
+	DeployAfterMerge            bool     `json:"deployAfterMerge,omitempty"`       // wait for MR/PR merge + post-merge CI build before running SSH deploy
+	AutoDeploy                  bool            `json:"autoDeploy,omitempty"`             // automatically run deploy after green pipeline completion
+	AutoCleanupAfterDeploy      bool            `json:"autoCleanupAfterDeploy,omitempty"` // automatically clean up worktrees after successful deploy
+	DeployProfiles              []DeployProfile `json:"deployProfiles,omitempty"`         // multi-environment deploy profiles (dev, staging, prod)
+	MaxHops                     int             `json:"maxHops"`
 	TimeoutSec                  int      `json:"timeoutSec,omitempty"`
 	MaxTokens                   int64    `json:"maxTokens,omitempty"`
 }
@@ -60,9 +90,96 @@ type Workspace struct {
 	HasAgentDir         bool          `json:"hasAgentDir"`
 	HasClaudeDir        bool          `json:"hasClaudeDir"`
 	NeedsAgentMigration bool          `json:"needsAgentMigration"`
-	SSHGroups           []string      `json:"sshGroups,omitempty"`
-	Layers              []LayerConfig `json:"layers"`
-	Policy              *PolicyConfig `json:"policy,omitempty"`
+	SSHGroups           []string        `json:"sshGroups,omitempty"`
+	Layers              []LayerConfig   `json:"layers"`
+	Policy              *PolicyConfig   `json:"policy,omitempty"`
+	PRReview            *PRReviewPolicy `json:"prReview,omitempty"`
+}
+
+// PRReviewPolicy configures automatic AI code review for GitLab MRs and GitHub PRs
+// (both pipeline-created MRs/PRs and external team MRs/PRs). Can be configured globally
+// in Config.PRReview and overridden per project in Workspace.PRReview.
+type PRReviewPolicy struct {
+	AutoReviewPipelinePRs bool   `json:"autoReviewPipelinePrs"`
+	AutoReviewExternalPRs bool   `json:"autoReviewExternalPrs"`
+	Provider              string `json:"provider,omitempty"`
+	Model                 string `json:"model,omitempty"`
+	Effort                string `json:"effort,omitempty"`
+	PostComment           bool   `json:"postComment"`
+	AutoApproveIfClean    bool   `json:"autoApproveIfClean,omitempty"`
+	ExtraInstructions     string `json:"extraInstructions,omitempty"`
+}
+
+// DefaultPRReviewPolicy returns the global defaults for automatic MR/PR AI review.
+func DefaultPRReviewPolicy() PRReviewPolicy {
+	return PRReviewPolicy{
+		AutoReviewPipelinePRs: true,
+		AutoReviewExternalPRs: false,
+		Provider:              "",
+		Model:                 "",
+		Effort:                "high",
+		PostComment:           true,
+		AutoApproveIfClean:    false,
+		ExtraInstructions:     "",
+	}
+}
+
+// DefaultStrongReviewModel returns a stronger/larger model recommendation for deep MR/PR review
+// for a given provider when no explicit model is configured.
+func DefaultStrongReviewModel(providerID string) (model, effort string) {
+	switch strings.ToLower(strings.TrimSpace(providerID)) {
+	case "antigravity":
+		return "gemini-4-neon-xhigh", ""
+	case "claude-code":
+		return "claude-opus-4-6", "high"
+	case "codex":
+		return "o3", "high"
+	case "gemini-cli":
+		return "gemini-2.5-pro", "high"
+	default:
+		return "", "high"
+	}
+}
+
+// ResolvePRReviewPolicy merges global defaults with an optional per-workspace override and
+// fills in a strong review model when no explicit model is set.
+func ResolvePRReviewPolicy(global, wsOverride *PRReviewPolicy, fallbackProvider string) PRReviewPolicy {
+	eff := DefaultPRReviewPolicy()
+	if global != nil {
+		eff = *global
+	}
+	if wsOverride != nil {
+		eff = *wsOverride
+		// Inherit global provider/model/effort/instructions when left empty in workspace override.
+		if global != nil {
+			if strings.TrimSpace(eff.Provider) == "" {
+				eff.Provider = global.Provider
+			}
+			if strings.TrimSpace(eff.Model) == "" && strings.EqualFold(strings.TrimSpace(eff.Provider), strings.TrimSpace(global.Provider)) {
+				eff.Model = global.Model
+			}
+			if strings.TrimSpace(eff.Effort) == "" {
+				eff.Effort = global.Effort
+			}
+			if strings.TrimSpace(eff.ExtraInstructions) == "" {
+				eff.ExtraInstructions = global.ExtraInstructions
+			}
+		}
+	}
+	eff.Provider = strings.TrimSpace(eff.Provider)
+	if eff.Provider == "" {
+		eff.Provider = strings.TrimSpace(fallbackProvider)
+	}
+	eff.Model = strings.TrimSpace(eff.Model)
+	eff.Effort = strings.TrimSpace(eff.Effort)
+	if eff.Model == "" && eff.Provider != "" {
+		m, e := DefaultStrongReviewModel(eff.Provider)
+		eff.Model = m
+		if eff.Effort == "" || strings.HasSuffix(strings.ToLower(m), "-xhigh") {
+			eff.Effort = e
+		}
+	}
+	return eff
 }
 
 // CustomProviderConfig defines a user-configurable CLI agent provider.
@@ -90,6 +207,7 @@ type Config struct {
 	CustomProvider         CustomProviderConfig   `json:"customProvider"`
 	Budgets                map[string]BudgetLimit `json:"budgets"`
 	K8sProtectedNamespaces []string               `json:"k8sProtectedNamespaces,omitempty"`
+	PRReview               *PRReviewPolicy        `json:"prReview,omitempty"`
 }
 
 // Store provides thread-safe access and persistence for Config.
@@ -234,7 +352,80 @@ func (s *Store) Snapshot() Config {
 	if len(s.cfg.K8sProtectedNamespaces) > 0 {
 		cp.K8sProtectedNamespaces = append([]string(nil), s.cfg.K8sProtectedNamespaces...)
 	}
+	if s.cfg.PRReview != nil {
+		prCopy := *s.cfg.PRReview
+		cp.PRReview = &prCopy
+	}
 	return cp
+}
+
+// GetGlobalPRReviewPolicy returns the global PR/MR review policy (falling back to defaults).
+func (s *Store) GetGlobalPRReviewPolicy() PRReviewPolicy {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.cfg.PRReview != nil {
+		return *s.cfg.PRReview
+	}
+	return DefaultPRReviewPolicy()
+}
+
+// SetGlobalPRReviewPolicy updates and persists the global PR/MR review policy.
+func (s *Store) SetGlobalPRReviewPolicy(policy PRReviewPolicy) (PRReviewPolicy, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := policy
+	p.Provider = strings.TrimSpace(p.Provider)
+	p.Model = strings.TrimSpace(p.Model)
+	p.Effort = strings.TrimSpace(p.Effort)
+	p.ExtraInstructions = strings.TrimSpace(p.ExtraInstructions)
+	s.cfg.PRReview = &p
+	if err := s.saveLocked(); err != nil {
+		return PRReviewPolicy{}, err
+	}
+	return p, nil
+}
+
+// SetWorkspacePRReviewPolicy sets or clears (when policy == nil) the per-workspace PR/MR review override.
+func (s *Store) SetWorkspacePRReviewPolicy(wsID string, policy *PRReviewPolicy) (Workspace, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.cfg.Workspaces {
+		if s.cfg.Workspaces[i].ID == wsID {
+			if policy == nil {
+				s.cfg.Workspaces[i].PRReview = nil
+			} else {
+				p := *policy
+				p.Provider = strings.TrimSpace(p.Provider)
+				p.Model = strings.TrimSpace(p.Model)
+				p.Effort = strings.TrimSpace(p.Effort)
+				p.ExtraInstructions = strings.TrimSpace(p.ExtraInstructions)
+				s.cfg.Workspaces[i].PRReview = &p
+			}
+			s.cfg.Workspaces[i].UpdatedAt = time.Now().UTC()
+			if err := s.saveLocked(); err != nil {
+				return Workspace{}, err
+			}
+			return enrichWorkspace(s.cfg.Workspaces[i]), nil
+		}
+	}
+	return Workspace{}, fmt.Errorf("workspace not found: %s", wsID)
+}
+
+// EffectivePRReviewPolicy resolves the effective PR/MR review policy for a workspace
+// (workspace override -> global default -> strong model fallback).
+func (s *Store) EffectivePRReviewPolicy(wsID string) (PRReviewPolicy, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, ws := range s.cfg.Workspaces {
+		if ws.ID == wsID {
+			fallbackProv := strings.TrimSpace(ws.DefaultProvider)
+			if fallbackProv == "" {
+				fallbackProv = strings.TrimSpace(s.cfg.DefaultProvider)
+			}
+			return ResolvePRReviewPolicy(s.cfg.PRReview, ws.PRReview, fallbackProv), true
+		}
+	}
+	return PRReviewPolicy{}, false
 }
 
 // ListWorkspaces returns all configured workspaces with live harness/claude markers.

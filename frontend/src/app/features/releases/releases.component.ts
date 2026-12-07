@@ -7,7 +7,7 @@ import {
   signal,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import {
   ZButton,
   ZEmptyAction,
@@ -56,6 +56,10 @@ import { GitForgeReleaseStudioComponent } from '../git-forge/git-forge-release-s
           </z-select>
         }
 
+        <a zBtn="secondary" size="sm" routerLink="/pipelines">
+          <z-icon name="account_tree" size="sm" />
+          Pipelines &amp; Deploy
+        </a>
         <a zBtn="secondary" size="sm" routerLink="/git-forge">
           <z-icon name="hub" size="sm" />
           GitHub &amp; GitLab
@@ -66,6 +70,7 @@ import { GitForgeReleaseStudioComponent } from '../git-forge/git-forge-release-s
         <app-git-forge-release-studio
           [workspaceId]="ws.id"
           [layerId]="selectedLayerId()"
+          [initialTag]="initialTag()"
           [instances]="instances()"
           [detected]="activeDetected()"
         />
@@ -87,12 +92,15 @@ import { GitForgeReleaseStudioComponent } from '../git-forge/git-forge-release-s
 })
 export class ReleasesComponent {
   readonly state = inject(WorkstationStateService);
+  private readonly route = inject(ActivatedRoute);
   private readonly forgeApi = inject(ForgeApiService);
   private readonly toast = inject(ZToast);
 
   readonly instances = signal<ForgeInstance[]>([]);
   readonly detectedRepos = signal<DetectedForgeRepo[]>([]);
   readonly selectedLayerId = signal<string>('');
+  readonly initialTag = signal<string>('');
+  private requestedLayerId = '';
 
   readonly layerOptions = computed<Array<{ id: string; label: string }>>(() => {
     const ws = this.state.selectedWorkspace();
@@ -129,6 +137,16 @@ export class ReleasesComponent {
   private lastWorkspaceId = '';
 
   constructor() {
+    const qLayer = (this.route.snapshot.queryParamMap.get('layerId') ?? '').trim();
+    const qTag = (this.route.snapshot.queryParamMap.get('tag') ?? '').trim();
+    if (qLayer) {
+      this.requestedLayerId = qLayer;
+      this.selectedLayerId.set(qLayer);
+    }
+    if (qTag) {
+      this.initialTag.set(qTag);
+    }
+
     effect(() => {
       if (!this.instancesLoaded) {
         this.instancesLoaded = true;
@@ -141,7 +159,9 @@ export class ReleasesComponent {
         return;
       }
       this.lastWorkspaceId = wsId;
-      this.selectedLayerId.set(ws?.layers?.[0]?.id ?? '');
+      const requested = this.requestedLayerId;
+      const hasRequested = !!requested && !!ws?.layers?.some((l) => l.id === requested);
+      this.selectedLayerId.set(hasRequested ? requested : (ws?.layers?.[0]?.id ?? ''));
       this.detectedRepos.set([]);
 
       if (wsId) {

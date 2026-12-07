@@ -79,6 +79,7 @@ type layerInputContext = LayerInputContext
 type Engine struct {
 	mu               sync.RWMutex
 	runs             map[string]*runRuntime
+	deployCancels    map[string]context.CancelFunc
 	repoLocksMu      sync.Mutex
 	repoLocks        map[string]*sync.Mutex
 	bus              *bus.Bus
@@ -256,8 +257,34 @@ func (e *Engine) pruneInMemoryRunsLocked() {
 		if len(e.runs) <= maxInMemoryRuns {
 			break
 		}
+		if rt := e.runs[entry.id]; rt != nil {
+			if rt.cancel != nil {
+				rt.cancel()
+			}
+			e.cleanupRunRepoLocksLocked(rt)
+		}
 		delete(e.runs, entry.id)
 	}
+}
+
+func (e *Engine) cleanupRunRepoLocksLocked(rt *runRuntime) {
+	if rt == nil || rt.run == nil {
+		return
+	}
+	var keys []string
+	for _, le := range rt.run.Layers {
+		if le != nil && le.UsingWorktree && strings.TrimSpace(le.WorkDir) != "" {
+			keys = append(keys, filepath.Clean("exec:"+strings.TrimSpace(le.WorkDir)))
+		}
+	}
+	if len(keys) == 0 {
+		return
+	}
+	e.repoLocksMu.Lock()
+	for _, k := range keys {
+		delete(e.repoLocks, k)
+	}
+	e.repoLocksMu.Unlock()
 }
 
 func (e *Engine) acquireRepoLock(key string) func() {
@@ -823,6 +850,7 @@ func (e *Engine) DeleteRun(wsID, runID string) error {
 	if rt.cancel != nil {
 		rt.cancel()
 	}
+	e.cleanupRunRepoLocksLocked(rt)
 	delete(e.runs, runID)
 	e.SaveWorkspaceRunsLocked(wsID)
 	dataDir := ""
@@ -902,6 +930,38 @@ func (e *Engine) launchFromStart(rt *runRuntime, startLayerID string) {
 		e.mu.Lock()
 		rt.run.Plan = plan
 		rt.expectedParents = computeReachableExpectedParents(rt.layerConfigs, startLayerID, plan)
+		// When starting from a non-orchestrator spoke (e.g. "daemon") with an LLM hybrid plan,
+		// any additional non-skipped concrete spoke that the Organisator explicitly scheduled
+		// (non-empty SubtaskPrompt) but did not link via DependsOn/Triggers would otherwise stay
+		// unreachable in IDLE while the run finishes as DONE. Chain such orphaned planned spokes
+		// onto startLayerID so they execute cleanly with startLayerID's upstream artifact.
+		if plan.Mode == "hybrid-llm" && !isOrchestratorRole(rt.layerConfigs[startLayerID].Role) {
+			chainedAny := false
+			for _, id := range rt.run.LayerOrder {
+				if id == startLayerID {
+					continue
+				}
+				cfg := rt.layerConfigs[id]
+				if isOrchestratorRole(cfg.Role) {
+					continue
+				}
+				task, exists := plan.Tasks[id]
+				if !exists || task.Skip || strings.TrimSpace(task.SubtaskPrompt) == "" {
+					continue
+				}
+				if len(rt.expectedParents[id]) > 0 {
+					continue
+				}
+				if !containsStr(task.DependsOn, startLayerID) {
+					task.DependsOn = append(append([]string(nil), task.DependsOn...), startLayerID)
+					plan.Tasks[id] = task
+					chainedAny = true
+				}
+			}
+			if chainedAny {
+				rt.expectedParents = computeReachableExpectedParents(rt.layerConfigs, startLayerID, plan)
+			}
+		}
 		for id, task := range plan.Tasks {
 			le, ok := rt.run.Layers[id]
 			if !ok {
@@ -1608,6 +1668,23 @@ func (e *Engine) AbortAllActive() int {
 	affectedWS := make(map[string]bool)
 
 	e.mu.Lock()
+	for runID, cancelFn := range e.deployCancels {
+		if cancelFn != nil {
+			cancelFn()
+		}
+		delete(e.deployCancels, runID)
+		if rt, ok := e.runs[runID]; ok && rt != nil && rt.run != nil {
+			for i := range rt.run.DeployResults {
+				if rt.run.DeployResults[i].Status == "running" {
+					rt.run.DeployResults[i].Status = "failed"
+					rt.run.DeployResults[i].Phase = "done"
+					rt.run.DeployResults[i].Error = "Deploy durch Server-Shutdown abgebrochen"
+					rt.run.DeployResults[i].FinishedAt = now
+					affectedWS[rt.run.WorkspaceID] = true
+				}
+			}
+		}
+	}
 	for _, rt := range e.runs {
 		if rt == nil || rt.run == nil {
 			continue
@@ -1879,18 +1956,39 @@ func (e *Engine) onWorkerExit(rt *runRuntime, layerID string) {
 			maxLoops := effectiveMaxVerifierFixLoops(rt.run.AutoRetry, rt.run.MaxVerifierFixLoops)
 			withinBudget := rt.run.MaxCostUSD <= 0 || rt.runCostUSD < rt.run.MaxCostUSD
 			if rt.run.AutoRetry && maxLoops > 0 && rt.run.VerifierFixCount < maxLoops && withinBudget {
-				for _, id := range rt.run.LayerOrder {
-					le := rt.run.Layers[id]
-					if le == nil || le.Status != StateDone {
-						continue
+				// Prefer targeted re-runs when the verifier identified specific AFFECTED_LAYERS
+				// in a multi-repo run; otherwise fall back to all completed non-orchestrator layers.
+				affectedSet := make(map[string]bool)
+				if synthesis != nil {
+					for _, aid := range synthesis.AffectedLayers {
+						affectedSet[aid] = true
 					}
-					if isReadOnlyOrchestrator(le.Role, le.Access) {
-						continue
+				}
+				collectTargets := func(filterAffected bool) []string {
+					var targets []string
+					for _, id := range rt.run.LayerOrder {
+						if filterAffected && !affectedSet[id] {
+							continue
+						}
+						le := rt.run.Layers[id]
+						if le == nil || le.Status != StateDone {
+							continue
+						}
+						if isReadOnlyOrchestrator(le.Role, le.Access) {
+							continue
+						}
+						if cfg, ok := rt.layerConfigs[id]; ok && isOrchestratorRole(cfg.Role) {
+							continue
+						}
+						targets = append(targets, id)
 					}
-					if cfg, ok := rt.layerConfigs[id]; ok && isOrchestratorRole(cfg.Role) {
-						continue
-					}
-					fixTargets = append(fixTargets, id)
+					return targets
+				}
+				if len(affectedSet) > 0 {
+					fixTargets = collectTargets(true)
+				}
+				if len(fixTargets) == 0 {
+					fixTargets = collectTargets(false)
 				}
 			}
 
@@ -2008,15 +2106,21 @@ func (e *Engine) onWorkerExit(rt *runRuntime, layerID string) {
 	e.notifyRunLifecycle(finalSnap)
 
 	if !changesRequested && finalSnap.Status == RunDone {
-		if finalSnap.AutoCreatePRs && finalSnap.AutoMergeToDevelop && finalSnap.UseWorktrees {
+		needLayerPRs, needLayerDeploy := e.hasAutoDeployLayers(wsID, runID)
+		shouldPR := finalSnap.AutoCreatePRs || needLayerPRs
+		shouldMerge := finalSnap.AutoMergeToDevelop && finalSnap.UseWorktrees
+		if shouldPR || shouldMerge || needLayerDeploy {
 			go func() {
-				e.autoCreateLinkedPRs(wsID, runID, finalSnap.AutoPRDraft)
-				e.autoMergeRunToDevelop(wsID, runID)
+				if shouldPR {
+					e.autoCreateLinkedPRs(wsID, runID, finalSnap.AutoPRDraft)
+				}
+				if shouldMerge {
+					e.autoMergeRunToDevelop(wsID, runID)
+				}
+				if needLayerDeploy {
+					e.autoDeployRun(wsID, runID)
+				}
 			}()
-		} else if finalSnap.AutoCreatePRs {
-			go e.autoCreateLinkedPRs(wsID, runID, finalSnap.AutoPRDraft)
-		} else if finalSnap.AutoMergeToDevelop && finalSnap.UseWorktrees {
-			go e.autoMergeRunToDevelop(wsID, runID)
 		}
 	}
 }
@@ -2047,8 +2151,10 @@ func (e *Engine) autoCreateLinkedPRs(workspaceID, runID string, draft bool) {
 		return
 	}
 
+	autoMergeWhenGreen := !draft
 	res, err := e.CreateLinkedPRs(ctx, workspaceID, runID, CreatePRsRequest{
-		Draft: draft,
+		Draft:              draft,
+		AutoMergeWhenGreen: &autoMergeWhenGreen,
 	})
 	var errMsgs []string
 	if err != nil {
@@ -2281,6 +2387,8 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 	e.transitionLocked(rt, layerID, StateRunning, fmt.Sprintf("Starte ephemere Session für %s (%s)", layerCfg.Name, startLabel))
 	refreshActiveLayersLocked(rt)
 	snapStart := cloneRun(rt.run)
+	agentProfile := le.AgentProfile
+	usingWorktree := le.UsingWorktree
 	branchFn := e.branchEnsurer
 	worktreeFn := e.worktreeEnsurer
 	hookFn := e.hookRunner
@@ -2309,6 +2417,7 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 
 		if wtErr == nil && wtRes.WorkDir != "" {
 			execDir = wtRes.WorkDir
+			usingWorktree = true
 			e.mu.Lock()
 			le.WorkDir = wtRes.WorkDir
 			le.WorktreeRoot = wtRes.WorktreeRoot
@@ -2330,7 +2439,7 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 				AgentName:   "pipeline:" + layerID,
 				RunID:       runID,
 				SpanID:      spanID,
-				Subagent:    le.AgentProfile,
+				Subagent:    agentProfile,
 				Type:        bus.EventTask,
 				Message:     wtRes.Message,
 			})
@@ -2342,7 +2451,7 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 				AgentName:   "pipeline:" + layerID,
 				RunID:       runID,
 				SpanID:      spanID,
-				Subagent:    le.AgentProfile,
+				Subagent:    agentProfile,
 				Type:        bus.EventTask,
 				Message:     fmt.Sprintf("Worktree-Fallback auf %s (%v)", repoDir, wtErr),
 			})
@@ -2353,7 +2462,7 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 	unlockExec := e.acquireRepoLock("exec:" + execDir)
 	defer unlockExec()
 
-	if !le.UsingWorktree && !isReadOnly && layerCfg.AutoBranchPrefix != "" && branchFn != nil {
+	if !usingWorktree && !isReadOnly && layerCfg.AutoBranchPrefix != "" && branchFn != nil {
 		brRes, brErr := branchFn(runCtx, execDir, layerCfg.AutoBranchPrefix, runID+"-"+layerID)
 		e.mu.Lock()
 		le.Branch = brRes.Branch
@@ -2375,7 +2484,7 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 				AgentName:   "pipeline:" + layerID,
 				RunID:       runID,
 				SpanID:      spanID,
-				Subagent:    le.AgentProfile,
+				Subagent:    agentProfile,
 				Type:        bus.EventError,
 				Message:     fmt.Sprintf("Git Auto-Branch Warnung (%s): %v", layerCfg.Name, brErr),
 			})
@@ -2386,7 +2495,7 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 				AgentName:   "pipeline:" + layerID,
 				RunID:       runID,
 				SpanID:      spanID,
-				Subagent:    le.AgentProfile,
+				Subagent:    agentProfile,
 				Type:        bus.EventTask,
 				Message:     brRes.Message,
 			})
@@ -2464,6 +2573,7 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 	visitCnt := rt.visitCount[layerID]
 	isHubOrchestrator := isOrchestratorRole(layerCfg.Role) && len(rt.workspace.Layers) > 1
 	var hubRunSnap *PipelineRun
+	var multiRepoMapBlock string
 	isHubMediation := inputCtx.UpstreamRequest != "" || inputCtx.UpstreamResult != ""
 	if isHubOrchestrator {
 		hubRunSnap = cloneRun(rt.run)
@@ -2475,6 +2585,8 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 				}
 			}
 		}
+	} else if len(rt.workspace.Layers) > 1 {
+		multiRepoMapBlock = buildMultiRepoSiblingContextLocked(rt, layerID)
 	}
 	e.mu.RUnlock()
 	if len(priorAnswers) > 0 {
@@ -2496,6 +2608,9 @@ func (e *Engine) runLayer(rt *runRuntime, layerID string) {
 		}
 		if graphBlock := buildSmartGraphContext(execDir, ticket, focusFiles); graphBlock != "" {
 			prompt = graphBlock + "\n" + prompt
+		}
+		if multiRepoMapBlock != "" {
+			prompt = multiRepoMapBlock + "\n\n" + prompt
 		}
 		if isoNotice := buildSpokeIsolationNotice(rt.workspace, layerCfg); isoNotice != "" {
 			prompt = isoNotice + "\n\n" + prompt
@@ -3109,7 +3224,7 @@ func (e *Engine) handleDone(
 		healNote := ""
 
 		if !useCustomHook {
-			healed := resolveAutoHealedHook(execDir, hookCmd)
+			healed := resolveAutoHealedHookWithBase(execDir, hookCmd, baseRef)
 			hookDir = healed.Dir
 			hookCmd = healed.Command
 			skipHook = healed.Skip
@@ -3195,7 +3310,7 @@ func (e *Engine) handleDone(
 				e.mu.Lock()
 				le.HookRuntimeSec = hookDurSec
 				le.HookStatus = "FAILED"
-				le.HookOutput = fullErr
+				le.HookOutput = truncateText(fullErr, 8000)
 				le.LastError = failMsg
 				le.FinishedAt = time.Now().UTC()
 				if !le.StartedAt.IsZero() {
@@ -3306,7 +3421,7 @@ func (e *Engine) handleDone(
 	le.CurrentPhase = "done"
 	le.ContractChanged = contractChanged
 	le.ChangedAPIFiles = append([]string(nil), diffRes.ChangedFiles...)
-	le.ContractSnippet = contractExcerpt
+	le.ContractSnippet = truncateText(contractExcerpt, 4000)
 	layerOnlyRetry := le.LayerOnly
 	le.LayerOnly = false
 	doneMsg := fmt.Sprintf("Ebene %s abgeschlossen", layerCfg.Name)
@@ -4988,6 +5103,51 @@ func (e *Engine) emitPipelineEvent(wsID, layerID, provider string, state LayerSt
 	})
 }
 
+// buildMultiRepoSiblingContextLocked renders a compact overview of sibling repositories
+// participating in the current multi-repo pipeline run so each Spoke agent understands
+// what other repos exist, which are active/completed/skipped, and which branches they use.
+func buildMultiRepoSiblingContextLocked(rt *runRuntime, selfLayerID string) string {
+	if rt == nil || rt.run == nil || len(rt.run.LayerOrder) <= 1 {
+		return ""
+	}
+	var sb strings.Builder
+	count := 0
+	for _, id := range rt.run.LayerOrder {
+		if id == selfLayerID {
+			continue
+		}
+		le := rt.run.Layers[id]
+		if le == nil {
+			continue
+		}
+		if count == 0 {
+			sb.WriteString("## Multi-Repo Kontext (weitere Ebenen in diesem Pipeline-Run)\n")
+		}
+		count++
+		role := strings.TrimSpace(le.Role)
+		if role == "" {
+			role = "repo"
+		}
+		fmt.Fprintf(&sb, "- `%s` (%s, Rolle: %s, Status: `%s`", le.LayerID, le.LayerName, role, le.Status)
+		if strings.TrimSpace(le.Branch) != "" {
+			fmt.Fprintf(&sb, ", Branch: `%s`", le.Branch)
+		}
+		sb.WriteString(")")
+		if le.Status == StateDone && strings.TrimSpace(le.Summary) != "" {
+			fmt.Fprintf(&sb, " — %s", truncateText(strings.TrimSpace(le.Summary), 160))
+		} else if le.Status == StateSkipped && rt.run.Plan != nil {
+			if task, ok := rt.run.Plan.Tasks[id]; ok && strings.TrimSpace(task.SkipReason) != "" {
+				fmt.Fprintf(&sb, " — übersprungen: %s", truncateText(strings.TrimSpace(task.SkipReason), 120))
+			}
+		}
+		sb.WriteByte('\n')
+	}
+	if count == 0 {
+		return ""
+	}
+	return truncateText(strings.TrimSpace(sb.String()), 1400)
+}
+
 func buildEphemeralPrompt(
 	layer config.LayerConfig,
 	ticket string,
@@ -5052,16 +5212,16 @@ func buildEphemeralPrompt(
 				fmt.Fprintf(&sb, "- Zusammenfassung: %s\n", art.Summary)
 			}
 			if art.ContractSummary != "" {
-				fmt.Fprintf(&sb, "- Contract-Diff:\n%s\n", art.ContractSummary)
+				fmt.Fprintf(&sb, "- Contract-Diff:\n%s\n", truncateText(art.ContractSummary, 2500))
 			}
 			sb.WriteString("\n")
 		}
 	} else {
 		if ctx.UpstreamResult != "" {
-			fmt.Fprintf(&sb, "## Ergebnis der vorherigen Ebene (%s)\n%s\n\n", ctx.FromLayer, ctx.UpstreamResult)
+			fmt.Fprintf(&sb, "## Ergebnis der vorherigen Ebene (%s)\n%s\n\n", ctx.FromLayer, truncateText(ctx.UpstreamResult, 2500))
 		}
 		if ctx.ContractSummary != "" {
-			fmt.Fprintf(&sb, "## Contract-Auszug (kompakt, kein fremder Quellcode)\n%s\n\n", ctx.ContractSummary)
+			fmt.Fprintf(&sb, "## Contract-Auszug (kompakt, kein fremder Quellcode)\n%s\n\n", truncateText(ctx.ContractSummary, 3500))
 		}
 	}
 	if ctx.WorktreeResumeSummary != "" || ctx.PriorErrorReason != "" || ctx.ContinuationNote != "" {
@@ -5079,20 +5239,31 @@ func buildEphemeralPrompt(
 		sb.WriteString("\n")
 	}
 	if len(ctx.PriorAnswers) > 0 {
-		sb.WriteString("## Bisherige Nutzer-Antworten in diesem Lauf (bereits geklärt — NICHT erneut fragen!)\n")
-		for idx, qa := range ctx.PriorAnswers {
+		contTrimmed := strings.TrimSpace(ctx.ContinuationNote)
+		var renderedAnswers strings.Builder
+		ansIdx := 0
+		for _, qa := range ctx.PriorAnswers {
 			q := strings.TrimSpace(qa.Question)
 			a := strings.TrimSpace(qa.Answer)
 			if a == "" {
 				continue
 			}
+			// Avoid duplicating ContinuationNote when RetryWithOptions recorded it in both fields.
+			if contTrimmed != "" && a == contTrimmed {
+				continue
+			}
+			ansIdx++
 			if q != "" {
-				fmt.Fprintf(&sb, "%d. [%s] Frage: %s\n   Antwort: %s\n", idx+1, qa.LayerID, truncateText(q, 400), a)
+				fmt.Fprintf(&renderedAnswers, "%d. [%s] Frage: %s\n   Antwort: %s\n", ansIdx, qa.LayerID, truncateText(q, 400), truncateText(a, 1200))
 			} else {
-				fmt.Fprintf(&sb, "%d. [%s] Antwort: %s\n", idx+1, qa.LayerID, a)
+				fmt.Fprintf(&renderedAnswers, "%d. [%s] Antwort: %s\n", ansIdx, qa.LayerID, truncateText(a, 1200))
 			}
 		}
-		sb.WriteString("\n")
+		if ansIdx > 0 {
+			sb.WriteString("## Bisherige Nutzer-Antworten in diesem Lauf (bereits geklärt — NICHT erneut fragen!)\n")
+			sb.WriteString(renderedAnswers.String())
+			sb.WriteString("\n")
+		}
 	} else if ctx.HumanAnswer != "" {
 		fmt.Fprintf(&sb, "## Antwort des Nutzers auf deine Rückfrage\n%s\n\n", ctx.HumanAnswer)
 	}

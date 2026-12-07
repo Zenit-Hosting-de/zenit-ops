@@ -38,9 +38,11 @@ import {
 import { ApiService } from '../../core/api.service';
 import { AutopilotApiService } from '../../core/autopilot-api.service';
 import { WorkstationStateService } from '../../core/stream.service';
+import { PipelinePrReviewTabComponent } from './pr-review-tab.component';
 import {
   ApprovalRequest,
   BusEvent,
+  DeployProfile,
   DiffFinding,
   DirEntry,
   LayerConfig,
@@ -52,13 +54,17 @@ import {
   OrchestratorPlan,
   PipelineArtifactItem,
   PipelineArtifactsResponse,
+  PipelineDeployLayerResult,
+  PipelineDeployResponse,
   PipelineLiveSnapshot,
   PipelineMergeResponse,
   PipelineReview,
   PipelineRun,
   ProviderStatus,
   RunCostSummary,
+  ScheduledTask,
   SSHGroup,
+  SSHHost,
   SteuererHubEdge,
   SteuererHubNode,
   SteuererHubView,
@@ -130,6 +136,7 @@ interface RunWorktreeChangesSummary {
     ZTableContainer,
     ZTable,
     ZIcon,
+    PipelinePrReviewTabComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
@@ -234,6 +241,176 @@ interface RunWorktreeChangesSummary {
       border-radius: var(--radius-sm);
       background: var(--surface-raised);
       border: 1px solid var(--border);
+    }
+
+    .pipe-form-section {
+      display: grid;
+      gap: var(--space-3);
+      padding: var(--space-4);
+      border-radius: var(--radius-md);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+    }
+
+    .pipe-form-section__head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding-bottom: var(--space-2);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .pipe-var-chips {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-1);
+    }
+
+    .pipe-deploy-preview-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-2);
+      padding: var(--space-2) var(--space-3);
+      border-radius: var(--radius-sm);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+    }
+
+    .pipe-deploy-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      align-items: start;
+      gap: var(--space-3);
+      min-width: 0;
+    }
+
+    .pipe-flow-canvas {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: stretch;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      border-radius: var(--radius-md);
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    .pipe-flow-node {
+      flex: 1 1 165px;
+      min-width: 0;
+      display: grid;
+      align-content: space-between;
+      gap: var(--space-2);
+      padding: var(--space-2) var(--space-3);
+      border-radius: var(--radius-sm);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-top: 3px solid var(--border-control);
+    }
+
+    .pipe-flow-node--done {
+      border-top-color: var(--success);
+    }
+
+    .pipe-flow-node--active {
+      border-top-color: var(--info);
+    }
+
+    .pipe-flow-node--prod {
+      border-top-color: var(--accent);
+    }
+
+    .pipe-flow-arrow {
+      display: flex;
+      align-items: center;
+      color: var(--text-subtle);
+      flex-shrink: 0;
+    }
+
+    .pipe-deploy-card {
+      display: grid;
+      gap: var(--space-2);
+      padding: var(--space-3);
+      border-radius: var(--radius-md);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--border-control);
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .pipe-deploy-card pre {
+      max-width: 100%;
+      max-height: 220px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .pipe-deploy-card--ssh {
+      border-left-color: var(--warning);
+    }
+
+    .pipe-deploy-card--ci {
+      border-left-color: var(--info);
+    }
+
+    .pipe-deploy-card--ok {
+      border-left-color: var(--success);
+    }
+
+    .pipe-deploy-card--fail {
+      border-left-color: var(--danger);
+    }
+
+    .pipe-deploy-card__head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+    }
+
+    .pipe-deploy-card__meta {
+      display: grid;
+      gap: var(--space-1);
+      color: var(--text-muted);
+    }
+
+    .pipe-cmd-clamp {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      word-break: break-all;
+    }
+
+    .pipe-deploy-card__actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: flex-end;
+      gap: var(--space-2);
+      padding-top: var(--space-2);
+      border-top: 1px solid var(--border);
+    }
+
+    .pipe-auto-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding: var(--space-2) var(--space-3);
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: var(--radius-sm);
     }
 
     .pipe-hub-topology {
@@ -417,6 +594,10 @@ interface RunWorktreeChangesSummary {
       border-radius: var(--radius-sm);
     }
 
+    .pipe-layer-table {
+      width: 100%;
+    }
+
     .pipe-layer-table td {
       vertical-align: top;
     }
@@ -427,17 +608,19 @@ interface RunWorktreeChangesSummary {
     }
 
     .pipe-hook-cell {
-      max-width: 150px;
+      max-width: 220px;
       word-break: break-word;
     }
 
     .pipe-actions-cell {
       white-space: nowrap;
+      width: 1%;
     }
 
     .pipe-actions-row {
-      display: inline-flex;
-      align-items: center;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
       gap: var(--space-1);
     }
 
@@ -767,7 +950,7 @@ interface RunWorktreeChangesSummary {
                         Ohne Antwort neu versuchen
                       </button>
                     </div>
-                  </form>
+                </form>
                 </div>
               }
             </div>
@@ -959,117 +1142,161 @@ interface RunWorktreeChangesSummary {
                   }
 
                   <form class="z-stack" (ngSubmit)="startPipeline()">
-                    <z-field label="Start-Ebene" for="pipe-start-layer">
-                      <z-select>
-                        <select id="pipe-start-layer" name="startLayer" [(ngModel)]="startLayer">
-                          @for (l of layers(); track l.id) {
-                            <option [value]="l.id">{{ l.name }} ({{ l.role || l.id }})</option>
-                          }
-                        </select>
-                      </z-select>
+                    <z-field
+                      label="Ticket / Aufgabenbeschreibung"
+                      for="pipe-ticket"
+                      [hint]="(hubLayer() ? 'Der Steuerer analysiert das Ticket Read-Only über alle Repos, überspringt irrelevante Repos und startet relevante Repos PARALLEL in eigenen Worktrees.' : 'Nachgelagerte Repos starten nach Abschluss automatisch PARALLEL in eigenen Worktrees.') + ' (Strg+Enter / Cmd+Enter zum Starten)'"
+                    >
+                      <textarea
+                        zInput
+                        id="pipe-ticket"
+                        name="ticket"
+                        rows="2"
+                        [(ngModel)]="ticketPrompt"
+                        (keydown.control.enter)="onTicketSubmitShortcut($event)"
+                        (keydown.meta.enter)="onTicketSubmitShortcut($event)"
+                        placeholder="z. B. Neuen API-Endpunkt im Backend bauen, im Service/Daemon umsetzen und im Frontend anzeigen"
+                      ></textarea>
                     </z-field>
 
-                  <z-field
-                    label="Ticket / Aufgabenbeschreibung"
-                    for="pipe-ticket"
-                    [hint]="(hubLayer() ? 'Der Steuerer analysiert das Ticket Read-Only über alle Repos, überspringt irrelevante Repos und startet relevante Repos PARALLEL in eigenen Worktrees.' : 'Nachgelagerte Repos (Frontend, Daemon & alle Worker) starten nach Abschluss automatisch PARALLEL in eigenen Worktrees.') + ' (Strg+Enter / Cmd+Enter zum Starten)'"
-                  >
-                    <textarea
-                      zInput
-                      id="pipe-ticket"
-                      name="ticket"
-                      rows="2"
-                      [(ngModel)]="ticketPrompt"
-                      (keydown.control.enter)="onTicketSubmitShortcut($event)"
-                      (keydown.meta.enter)="onTicketSubmitShortcut($event)"
-                      placeholder="z. B. Neuen API-Endpunkt im Backend bauen, im Service/Daemon umsetzen und im Frontend anzeigen"
-                    ></textarea>
-                  </z-field>
+                    <div class="z-cluster">
+                      <button zBtn="primary" type="submit" [loading]="starting()">
+                        <z-icon name="play_arrow" size="sm" />
+                        Pipeline starten
+                      </button>
+                      <button zBtn="secondary" type="button" size="sm" [loading]="prePlanning()" (click)="previewPrePlan()">
+                        <z-icon name="account_tree" size="sm" />
+                        Pre-Plan (0 Tokens)
+                      </button>
+                      @if (useWorktrees) {
+                        <z-badge status="info">Worktrees</z-badge>
+                      }
+                      @if (autoPlan) {
+                        <z-badge status="info">Auto-Plan</z-badge>
+                      }
+                      @if (enableVerifier) {
+                        <z-badge status="success">Verifier{{ maxVerifierFixLoops > 0 ? ' · ' + maxVerifierFixLoops + '× Auto-Fix' : '' }}</z-badge>
+                      }
+                      @if (autoCreatePRs) {
+                        <z-badge status="success">Auto-MR/PR + KI-Review</z-badge>
+                      }
+                      @if (autoMergeToDevelop) {
+                        <z-badge status="warning">Auto-Merge → {{ autoMergeTargetBranch.trim() || 'develop' }}</z-badge>
+                      }
+                      <button zBtn="ghost" size="sm" type="button" (click)="activeTab = 'pr-review'">
+                        <z-icon name="fact_check" size="sm" />
+                        MR/PR-Review-Regeln
+                      </button>
+                    </div>
 
-                  <div class="z-cluster">
-                    <button zBtn="primary" type="submit" [loading]="starting()">
-                      <z-icon name="play_arrow" size="sm" />
-                      Pipeline starten
-                    </button>
-                    <button zBtn="secondary" type="button" size="sm" [loading]="prePlanning()" (click)="previewPrePlan()">
-                      <z-icon name="account_tree" size="sm" />
-                      Pre-Plan (0 Tokens)
-                    </button>
-                    <z-toggle [(checked)]="useWorktrees" ariaLabel="Isolierte Git-Worktrees verwenden" />
-                    <span class="body-sm z-muted">Isolierte Git-Worktrees</span>
-                    <z-toggle [(checked)]="autoRetry" ariaLabel="Automatischer Retry bei postHook-Fehler" />
-                    <span class="body-sm z-muted">1× Auto-Retry</span>
-                    <z-toggle [(checked)]="autoPlan" ariaLabel="Hybrid Organisator-Agent aktivieren" />
-                    <span class="body-sm z-muted">Organisator-Planer (Auto-Zerlegung)</span>
-                    <z-toggle [(checked)]="enableVerifier" ariaLabel="Read-Only Verifier-Gate am Ende aktivieren" />
-                    <span class="body-sm z-muted">Read-Only Verifier-Gate</span>
-                    <z-toggle [(checked)]="strictOutcome" ariaLabel="Striktes STATUS-Outcome erzwingen" />
-                    <span class="body-sm z-muted">Striktes Outcome</span>
-                  </div>
+                    <z-disclosure summary="Erweiterte Pipeline-Optionen (Start-Ebene, Auto-MR/PR, Auto-Merge, Retries)">
+                      <div class="z-stack" style="padding-top: var(--space-3);">
+                        <z-field label="Start-Ebene" for="pipe-start-layer">
+                          <z-select>
+                            <select id="pipe-start-layer" name="startLayer" [(ngModel)]="startLayer">
+                              @for (l of layers(); track l.id) {
+                                <option [value]="l.id">{{ l.name }} ({{ l.role || l.id }})</option>
+                              }
+                            </select>
+                          </z-select>
+                        </z-field>
 
-                  <div class="z-cluster">
-                    <z-toggle [(checked)]="autoCreatePRs" ariaLabel="Auto-PRs/MRs nach Abschluss erstellen" />
-                    <span class="body-sm z-muted">Auto-PRs/MRs erstellen</span>
-                    @if (autoCreatePRs) {
-                      <z-checkbox [(checked)]="autoPRDraft" ariaLabel="Auto-PRs als Draft erstellen">
-                        Als Draft
-                      </z-checkbox>
+                        <div class="z-cluster">
+                          <z-toggle [(checked)]="useWorktrees" ariaLabel="Isolierte Git-Worktrees verwenden" />
+                          <span class="body-sm z-muted">Isolierte Git-Worktrees</span>
+                          <z-toggle [(checked)]="autoRetry" ariaLabel="Automatischer Retry bei postHook-Fehler" />
+                          <span class="body-sm z-muted">1× Auto-Retry</span>
+                          <z-toggle [(checked)]="autoPlan" ariaLabel="Hybrid Organisator-Agent aktivieren" />
+                          <span class="body-sm z-muted">Organisator-Planer</span>
+                          <z-toggle [(checked)]="enableVerifier" ariaLabel="Read-Only Verifier-Gate am Ende aktivieren" />
+                          <span class="body-sm z-muted">Read-Only Verifier-Gate</span>
+                          <z-toggle [(checked)]="strictOutcome" ariaLabel="Striktes STATUS-Outcome erzwingen" />
+                          <span class="body-sm z-muted">Striktes Outcome</span>
+                        </div>
+
+                        <div class="z-cluster">
+                          <z-toggle [(checked)]="autoCreatePRs" ariaLabel="Auto-PRs/MRs nach Abschluss erstellen" />
+                          <span class="body-sm z-muted">Auto-PRs/MRs erstellen (+ automatisches KI-Review)</span>
+                          @if (autoCreatePRs) {
+                            <z-checkbox [(checked)]="autoPRDraft" ariaLabel="Auto-PRs als Draft erstellen">
+                              Als Draft
+                            </z-checkbox>
+                          }
+                          <z-toggle
+                            [(checked)]="autoMergeToDevelop"
+                            ariaLabel="Nach Verifier-PASS automatisch in Ziel-Branch mergen (geschützte Branches gesperrt)"
+                          />
+                          <span class="body-sm z-muted">Auto-Merge → {{ autoMergeTargetBranch.trim() || 'develop' }}</span>
+                          <div class="z-cluster" style="gap: var(--space-1);">
+                            <label for="pipe-verifier-loops" class="body-sm z-muted">Verifier-Auto-Fix-Loop:</label>
+                            <z-select size="sm" style="width: 110px;">
+                              <select
+                                id="pipe-verifier-loops"
+                                name="maxVerifierFixLoops"
+                                [(ngModel)]="maxVerifierFixLoops"
+                              >
+                                <option [ngValue]="0">0 (Aus)</option>
+                                <option [ngValue]="1">1× Loop</option>
+                                <option [ngValue]="2">2× Loops</option>
+                                <option [ngValue]="3">3× Loops</option>
+                              </select>
+                            </z-select>
+                          </div>
+                        </div>
+
+                        @if (autoMergeToDevelop) {
+                          <div class="ops-form-row">
+                            <z-field
+                              label="Ziel-Branch (Auto-Merge)"
+                              for="pipe-automerge-target"
+                              hint="Branch, in den nach Verifier-PASS automatisch gemergt wird."
+                            >
+                              <input
+                                zInput
+                                id="pipe-automerge-target"
+                                name="autoMergeTargetBranch"
+                                [mono]="true"
+                                [(ngModel)]="autoMergeTargetBranch"
+                                placeholder="develop"
+                              />
+                            </z-field>
+                            <z-field
+                              label="Geschützte Branches (kommagetrennt)"
+                              for="pipe-protected-branches"
+                              hint="Diese Branches (inkl. Wildcards wie release/*) werden niemals automatisch gemergt."
+                            >
+                              <input
+                                zInput
+                                id="pipe-protected-branches"
+                                name="protectedBranchesText"
+                                [mono]="true"
+                                [(ngModel)]="protectedBranchesText"
+                                placeholder="main, master, prod, production, release/*, hotfix/*"
+                              />
+                            </z-field>
+                          </div>
+                        }
+                      </div>
+                    </z-disclosure>
+
+                    @if (configuredDeployLayers().length > 0) {
+                      <div class="pipe-deploy-preview-strip caption">
+                        <z-icon name="rocket_launch" size="sm" />
+                        <strong>Konfigurierte Release-Automation:</strong>
+                        @for (dl of configuredDeployLayers(); track dl.id) {
+                          <z-badge [status]="dl.deployMode === 'ssh' ? 'warning' : 'info'">
+                            {{ dl.id }}:
+                            @if (dl.deployMode === 'ssh') {
+                              SSH → {{ dl.deployTarget || '?' }} ({{ dl.deployEnvironment || 'dev' }})
+                            } @else {
+                              GitLab CI ({{ dl.targetBranch || 'default' }})
+                            }
+                            {{ dl.autoDeploy ? ' · Auto' : '' }}
+                          </z-badge>
+                        }
+                      </div>
                     }
-                    <z-toggle
-                      [(checked)]="autoMergeToDevelop"
-                      ariaLabel="Nach Verifier-PASS automatisch in Ziel-Branch mergen (geschützte Branches gesperrt)"
-                    />
-                    <span class="body-sm z-muted">Auto-Merge → {{ autoMergeTargetBranch.trim() || 'develop' }}</span>
-                    <div class="z-cluster" style="gap: var(--space-1);">
-                      <label for="pipe-verifier-loops" class="body-sm z-muted">Verifier-Auto-Fix-Loop:</label>
-                      <z-select size="sm" style="width: 110px;">
-                        <select
-                          id="pipe-verifier-loops"
-                          name="maxVerifierFixLoops"
-                          [(ngModel)]="maxVerifierFixLoops"
-                        >
-                          <option [ngValue]="0">0 (Aus)</option>
-                          <option [ngValue]="1">1× Loop</option>
-                          <option [ngValue]="2">2× Loops</option>
-                          <option [ngValue]="3">3× Loops</option>
-                        </select>
-                      </z-select>
-                    </div>
-                  </div>
-
-                  @if (autoMergeToDevelop) {
-                    <div class="ops-form-row">
-                      <z-field
-                        label="Ziel-Branch (Auto-Merge)"
-                        for="pipe-automerge-target"
-                        hint="Branch, in den nach Verifier-PASS automatisch gemergt wird."
-                      >
-                        <input
-                          zInput
-                          id="pipe-automerge-target"
-                          name="autoMergeTargetBranch"
-                          [mono]="true"
-                          [(ngModel)]="autoMergeTargetBranch"
-                          placeholder="develop"
-                        />
-                      </z-field>
-                      <z-field
-                        label="Geschützte Branches (kommagetrennt)"
-                        for="pipe-protected-branches"
-                        hint="Diese Branches (inkl. Wildcards wie release/*) werden niemals automatisch gemergt."
-                      >
-                        <input
-                          zInput
-                          id="pipe-protected-branches"
-                          name="protectedBranchesText"
-                          [mono]="true"
-                          [(ngModel)]="protectedBranchesText"
-                          placeholder="main, master, prod, production, release/*, hotfix/*"
-                        />
-                      </z-field>
-                    </div>
-                  }
-                </form>
+                  </form>
 
                 @if (prePlanPreview(); as pp) {
                   <div class="z-stack pipe-preplan-box">
@@ -2161,7 +2388,9 @@ interface RunWorktreeChangesSummary {
                     </z-field>
                     <div class="z-cluster" style="align-self: end;">
                       <z-toggle [(checked)]="prDraft" ariaLabel="Als Draft-PR erstellen" />
-                      <span class="body-sm">Als Draft-PR erstellen</span>
+                      <span class="body-sm">Als Draft-PR</span>
+                      <z-toggle [(checked)]="prAutoMergeWhenGreen" ariaLabel="Auto-Merge aktivieren wenn CI grün ist" />
+                      <span class="body-sm">Auto-Merge wenn grün</span>
                       <button
                         zBtn="secondary"
                         type="button"
@@ -2182,8 +2411,296 @@ interface RunWorktreeChangesSummary {
                         <z-icon name="call_merge" size="sm" />
                         Verknüpfte PRs / MRs erstellen ({{ prActionTargetCount() }} Repos)
                       </button>
+                      @if (hasConfiguredDeployLayers()) {
+                        <button
+                          zBtn="ghost"
+                          type="button"
+                          [disabled]="run.status === 'RUNNING'"
+                          [loading]="deployingRun()"
+                          (click)="deployPipelineRun(run.id, undefined, true)"
+                        >
+                          <z-icon name="visibility" size="sm" />
+                          Deploy Dry-Run
+                        </button>
+                        <button
+                          zBtn="secondary"
+                          type="button"
+                          [disabled]="run.status === 'RUNNING'"
+                          [loading]="deployingRun()"
+                          (click)="deployPipelineRun(run.id)"
+                        >
+                          <z-icon name="rocket_launch" size="sm" />
+                          Alle deployen
+                        </button>
+                      }
                     </div>
                   </div>
+
+                  @if (configuredDeployLayers().length > 0) {
+                    <div class="z-stack" style="gap: var(--space-3);">
+                      <div class="pipe-flow-canvas">
+                        <div class="pipe-flow-node" [class.pipe-flow-node--done]="run.status === 'DONE'" [class.pipe-flow-node--active]="run.status === 'RUNNING'">
+                          <div class="z-cluster" style="justify-content: space-between;">
+                            <span class="caption z-muted">1. Pipeline</span>
+                            <z-badge [status]="run.status === 'DONE' ? 'success' : run.status === 'FAILED' ? 'danger' : 'info'">{{ run.status }}</z-badge>
+                          </div>
+                          <strong class="body-sm">Code &amp; Verifier</strong>
+                          <span class="caption z-muted">{{ runLayerStats(run).done }}/{{ runLayerStats(run).total }} Ebenen</span>
+                        </div>
+
+                        <div class="pipe-flow-arrow" aria-hidden="true">→</div>
+
+                        <div class="pipe-flow-node pipe-flow-node--done">
+                          <div class="z-cluster" style="justify-content: space-between;">
+                            <span class="caption z-muted">2. Merge</span>
+                            <z-badge status="success">Auto-Merge</z-badge>
+                          </div>
+                          <strong class="body-sm">GitLab MR / PR</strong>
+                          <span class="caption z-muted">Merge bei grüner CI</span>
+                        </div>
+
+                        <div class="pipe-flow-arrow" aria-hidden="true">→</div>
+
+                        <div class="pipe-flow-node" [class.pipe-flow-node--done]="hasDeployedEnv(run, 'dev')" [class.pipe-flow-node--active]="!hasDeployedEnv(run, 'dev')">
+                          <div class="z-cluster" style="justify-content: space-between;">
+                            <span class="caption z-muted">3. Dev</span>
+                            <z-badge [status]="hasDeployedEnv(run, 'dev') ? 'success' : 'info'">
+                              {{ hasDeployedEnv(run, 'dev') ? 'Deployed' : 'Auto' }}
+                            </z-badge>
+                          </div>
+                          <strong class="body-sm">Dev-Release</strong>
+                          <div class="z-cluster">
+                            <button zBtn="ghost" size="sm" type="button" [disabled]="run.status === 'RUNNING'" [loading]="deployingRun()" (click)="deployPipelineRun(run.id, undefined, true, false, false, 'dev')">
+                              Dry-Run
+                            </button>
+                            <button zBtn="secondary" size="sm" type="button" [disabled]="run.status === 'RUNNING'" [loading]="deployingRun()" (click)="deployPipelineRun(run.id, undefined, false, true, false, 'dev')">
+                              Dev Deploy
+                            </button>
+                          </div>
+                        </div>
+
+                        <div class="pipe-flow-arrow" aria-hidden="true">→</div>
+
+                        <div class="pipe-flow-node pipe-flow-node--prod">
+                          <div class="z-cluster" style="justify-content: space-between;">
+                            <span class="caption z-muted">4. Prod</span>
+                            <z-badge [status]="hasDeployedEnv(run, 'prod') ? 'success' : 'warning'">
+                              {{ hasDeployedEnv(run, 'prod') ? 'Released' : '1-Klick' }}
+                            </z-badge>
+                          </div>
+                          <strong class="body-sm">Prod-Release</strong>
+                          <input
+                            zInput
+                            name="prodReleaseTag"
+                            [mono]="true"
+                            [(ngModel)]="prodReleaseTag"
+                            placeholder="Tag z. B. v1.0.0-rc.4"
+                          />
+                          <div class="z-cluster">
+                            <button zBtn="ghost" size="sm" type="button" [disabled]="run.status === 'RUNNING'" [loading]="deployingRun()" (click)="triggerProdRelease(run.id, true)">
+                              Dry-Run
+                            </button>
+                            <button zBtn="primary" size="sm" type="button" [disabled]="run.status === 'RUNNING'" [loading]="deployingRun()" (click)="triggerProdRelease(run.id, false)">
+                              <z-icon name="rocket_launch" size="sm" />
+                              Prod-Release
+                            </button>
+                            <a
+                              zBtn="ghost"
+                              size="sm"
+                              [routerLink]="['/releases']"
+                              [queryParams]="{ layerId: primaryProdLayerId() || undefined, tag: prodReleaseTag.trim() || undefined }"
+                            >
+                              <z-icon name="new_releases" size="sm" />
+                              Release-Studio
+                            </a>
+                          </div>
+                        </div>
+                      </div>
+
+                      @if (eventAutomations().length > 0) {
+                        <div class="pipe-auto-strip" aria-label="Verknüpfte Event-Automationen">
+                          <div class="z-cluster">
+                            <z-icon name="bolt" size="sm" />
+                            <span class="caption z-muted">Event-Automationen (n8n):</span>
+                            @for (evAuto of eventAutomations(); track evAuto.id) {
+                              <z-badge [status]="evAuto.lastStatus === 'error' ? 'danger' : evAuto.lastStatus === 'ok' ? 'success' : 'info'">
+                                {{ evAuto.triggerEvent }} → {{ evAuto.name }}{{ evAuto.lastStatus === 'ok' ? ' · OK' : evAuto.lastStatus === 'error' ? ' · Fehler' : '' }}
+                              </z-badge>
+                            }
+                          </div>
+                          <a zBtn="ghost" size="sm" routerLink="/automations">
+                            <z-icon name="hub" size="sm" />
+                            Automationen
+                          </a>
+                        </div>
+                      }
+
+                      <div class="z-cluster" style="justify-content: space-between;">
+                        <span class="title-sm">Release &amp; Deployment-Strategien ({{ configuredDeployLayers().length }} Ebenen)</span>
+                        <div class="z-cluster">
+                          <span class="caption z-muted">Ansicht:</span>
+                          @for (envOpt of ['dev', 'staging', 'prod']; track envOpt) {
+                            <button
+                              [zBtn]="selectedDeployEnv() === envOpt ? 'secondary' : 'ghost'"
+                              size="sm"
+                              type="button"
+                              (click)="selectedDeployEnv.set(envOpt)"
+                            >
+                              {{ envOpt }}
+                            </button>
+                          }
+                        </div>
+                      </div>
+                      <div class="pipe-deploy-grid">
+                        @for (dl of configuredDeployLayers(); track dl.id) {
+                          @let dRes = deployResultForLayer(run, dl.id, selectedDeployEnv());
+                          <div
+                            class="pipe-deploy-card"
+                            [class.pipe-deploy-card--ssh]="!dRes && dl.deployMode === 'ssh'"
+                            [class.pipe-deploy-card--ci]="!dRes && dl.deployMode === 'gitlab-ci'"
+                            [class.pipe-deploy-card--ok]="dRes && (dRes.status === 'deployed' || dRes.status === 'ci_triggered' || dRes.status === 'dry_run')"
+                            [class.pipe-deploy-card--fail]="dRes && dRes.status === 'failed'"
+                          >
+                            <div class="pipe-deploy-card__head">
+                              <div class="z-cluster">
+                                <strong>{{ dl.name || dl.id }}</strong>
+                                <z-badge status="neutral">{{ selectedDeployEnv() }}</z-badge>
+                              </div>
+                              <div class="z-cluster">
+                                @if (dl.autoMergeWhenGreen) {
+                                  <z-badge status="success">Auto-Merge</z-badge>
+                                }
+                                @if (dRes) {
+                                  <z-badge
+                                    [status]="
+                                      dRes.status === 'failed'
+                                        ? 'danger'
+                                        : dRes.status === 'rolled_back'
+                                          ? 'warning'
+                                          : dRes.status === 'dry_run' || dRes.status === 'running'
+                                            ? 'info'
+                                            : 'success'
+                                    "
+                                  >
+                                    {{ deployStatusLabel(dRes) }}
+                                  </z-badge>
+                                  @if (dRes.cleanupDone) {
+                                    <z-badge status="neutral">Cleanup OK</z-badge>
+                                  }
+                                } @else {
+                                  <z-badge [status]="dl.deployMode === 'ssh' ? 'warning' : 'info'">
+                                    {{ dl.deployMode === 'ssh' ? 'SSH' : 'GitLab CI' }}
+                                  </z-badge>
+                                }
+                              </div>
+                            </div>
+
+                            <div class="pipe-deploy-card__meta caption z-mono">
+                              <div>
+                                Ziel-Branch: <strong>{{ dl.targetBranch || 'Repo-Default' }}</strong>
+                                @if (dl.deployMode === 'ssh') {
+                                  · Server: <strong>{{ dl.deployTarget || 'nicht gesetzt' }}</strong>
+                                } @else {
+                                  · Merge &amp; Deploy über CI
+                                }
+                              </div>
+                              @if (dl.deployMode === 'ssh' && dl.deployCommand) {
+                                <div class="pipe-cmd-clamp" [title]="dl.deployCommand">Cmd: {{ dl.deployCommand }}</div>
+                              }
+                              @if (dl.deployHealthCheckUrl) {
+                                <div>
+                                  Health: {{ dl.deployHealthCheckUrl }}
+                                  @if (dl.deployRollbackCommand) {
+                                    · Auto-Rollback
+                                  }
+                                </div>
+                              }
+                              @if (dRes) {
+                                <div>
+                                  @if (dRes.error) {
+                                    Fehler: {{ dRes.error }}
+                                  } @else if (dRes.message) {
+                                    {{ dRes.message }}
+                                  }
+                                  @if (deployDurationLabel(dRes); as dur) {
+                                    <span class="z-muted"> · {{ dur }}</span>
+                                  }
+                                </div>
+                              }
+                            </div>
+
+                            @if (dRes && (dRes.stdout || dRes.preCommandOutput || dRes.healthCheckOutput || dRes.rollbackOutput || dRes.command)) {
+                              <z-disclosure
+                                title="Deploy-Log &amp; Health-Check"
+                                [summary]="dRes.healthCheckStatus === 'passed' ? 'Health OK' : dRes.healthCheckStatus === 'failed' ? 'Health FAIL' : ''"
+                              >
+                                <div class="z-stack caption z-mono" style="gap: var(--space-1);">
+                                  @if (dRes.command) {
+                                    <pre class="pipe-diff-pre">$ {{ dRes.command }}</pre>
+                                  }
+                                  @if (dRes.preCommandOutput) {
+                                    <pre class="pipe-diff-pre">{{ dRes.preCommandOutput }}</pre>
+                                  }
+                                  @if (dRes.stdout) {
+                                    <pre class="pipe-diff-pre">{{ dRes.stdout }}</pre>
+                                  }
+                                  @if (dRes.healthCheckOutput) {
+                                    <div>Health-Check ({{ dRes.healthCheckStatus }}): {{ dRes.healthCheckOutput }}</div>
+                                  }
+                                  @if (dRes.rollbackOutput) {
+                                    <div>Rollback ({{ dRes.rollbackStatus }}): {{ dRes.rollbackOutput }}</div>
+                                  }
+                                </div>
+                              </z-disclosure>
+                            }
+
+                            <div class="pipe-deploy-card__actions">
+                              @let layerPrUrl = dRes?.prUrl || run.layers[dl.id]?.prUrl;
+                              @if (layerPrUrl) {
+                                <a zBtn="ghost" size="sm" [href]="layerPrUrl" target="_blank" rel="noopener">
+                                  {{ prLinkLabel(layerPrUrl) }}
+                                </a>
+                              }
+                              <button
+                                zBtn="ghost"
+                                size="sm"
+                                type="button"
+                                [disabled]="run.status === 'RUNNING'"
+                                [loading]="deployingRun()"
+                                (click)="deployPipelineRun(run.id, [dl.id], true)"
+                              >
+                                Dry-Run
+                              </button>
+                              @if (dl.deployMode === 'ssh' && dl.deployAfterMerge) {
+                                <button
+                                  zBtn="ghost"
+                                  size="sm"
+                                  type="button"
+                                  title="Deployed sofort den aktuellen Stand von {{ dl.targetBranch || 'main' }} ohne auf MR-Merge zu warten"
+                                  [disabled]="run.status === 'RUNNING'"
+                                  [loading]="deployingRun()"
+                                  (click)="deployPipelineRun(run.id, [dl.id], false, true, false)"
+                                >
+                                  Sofort deployen
+                                </button>
+                              }
+                              <button
+                                zBtn="secondary"
+                                size="sm"
+                                type="button"
+                                [disabled]="run.status === 'RUNNING'"
+                                [loading]="deployingRun()"
+                                (click)="deployPipelineRun(run.id, [dl.id], false, false, !!dl.deployAfterMerge)"
+                              >
+                                <z-icon name="rocket_launch" size="sm" />
+                                Deploy
+                              </button>
+                            </div>
+                          </div>
+                        }
+                      </div>
+                    </div>
+                  }
 
                   @if (lastMergeResult(); as mergeRes) {
                     <z-alert
@@ -2319,7 +2836,7 @@ interface RunWorktreeChangesSummary {
                       }
                       @if (lr.prUrl) {
                         <a zBtn="secondary" size="sm" [href]="lr.prUrl" target="_blank" rel="noopener noreferrer">
-                          PR auf GitHub ↗
+                          {{ prLinkLabel(lr.prUrl) }}
                         </a>
                       }
                     </div>
@@ -2358,7 +2875,12 @@ interface RunWorktreeChangesSummary {
           </div>
         </z-tab-panel>
 
-        <!-- TAB 3: No-Code Layer Configurator -->
+        <!-- TAB 3: MR / PR Review Workflow (GitLab MRs & GitHub PRs — Team & Pipeline) -->
+        <z-tab-panel value="pr-review" label="MR / PR Review">
+          <app-pipeline-pr-review-tab [workspaceId]="ws.id" />
+        </z-tab-panel>
+
+        <!-- TAB 4: No-Code Layer Configurator -->
         <z-tab-panel value="config" label="Layer-Konfigurator">
           <div class="z-stack" style="padding-top: var(--space-4);">
             <z-panel title="Konfigurierte Agent-Ebenen (~/.zenit-ops/config.json)">
@@ -2380,19 +2902,17 @@ interface RunWorktreeChangesSummary {
                 <table zTable class="pipe-layer-table">
                   <thead>
                     <tr>
-                      <th>ID / Rolle</th>
-                      <th>Pfad</th>
-                      <th>Eigener Agent</th>
-                      <th>postHook</th>
-                      <th>Triggers / canRequest</th>
-                      <th>Schutz &amp; Isolation</th>
+                      <th>Ebene &amp; Pfad</th>
+                      <th>Agent &amp; Hook</th>
+                      <th>Routing</th>
+                      <th>Schutz &amp; Deploy</th>
                       <th>Aktion</th>
                     </tr>
                   </thead>
                   <tbody>
                     @if (layers().length === 0) {
                       <tr>
-                        <td colspan="7" class="z-muted">Noch keine Ebenen angelegt.</td>
+                        <td colspan="5" class="z-muted">Noch keine Ebenen angelegt.</td>
                       </tr>
                     } @else {
                       @for (l of layers(); track l.id; let idx = $index) {
@@ -2406,9 +2926,8 @@ interface RunWorktreeChangesSummary {
                                 </z-badge>
                               }
                             </div>
-                            <div class="caption z-mono z-subtle">{{ l.id }}</div>
+                            <div class="caption z-mono z-subtle pipe-path-cell">{{ l.id }} · {{ l.path || '.' }}</div>
                           </td>
-                          <td class="z-mono caption pipe-path-cell">{{ l.path || '.' }}</td>
                           <td>
                             <div class="z-cluster">
                               <span class="z-mono caption">{{ l.provider || 'Standard' }}</span>
@@ -2421,8 +2940,12 @@ interface RunWorktreeChangesSummary {
                             @if (l.retryModel) {
                               <div class="caption z-mono z-subtle">Retry → {{ l.retryModel }}</div>
                             }
+                            @if (l.postHook) {
+                              <div class="caption z-mono z-muted pipe-hook-cell pipe-cmd-clamp" [title]="l.postHook">
+                                Hook: {{ l.postHook }}
+                              </div>
+                            }
                           </td>
-                          <td class="z-mono caption pipe-hook-cell">{{ l.postHook || '—' }}</td>
                           <td class="z-mono caption">
                             → {{ l.triggers.join(', ') || '—' }}<br />
                             ↔ {{ l.canRequest.join(', ') || '—' }}
@@ -2443,6 +2966,14 @@ interface RunWorktreeChangesSummary {
                               }
                               @if (l.sshGroups && l.sshGroups.length > 0) {
                                 <z-badge status="info">SSH: {{ sshGroupNames(l.sshGroups) }}</z-badge>
+                              }
+                              @if (l.autoMergeWhenGreen) {
+                                <z-badge status="success">Auto-Merge (CI)</z-badge>
+                              }
+                              @if (l.deployMode === 'gitlab-ci') {
+                                <z-badge status="info">Deploy: GitLab CI{{ l.autoDeploy ? ' (Auto)' : '' }}</z-badge>
+                              } @else if (l.deployMode === 'ssh') {
+                                <z-badge status="warning">Deploy: SSH{{ l.deployTarget ? ' → ' + l.deployTarget : '' }}{{ l.autoDeploy ? ' (Auto)' : '' }}</z-badge>
                               }
                               <z-badge status="neutral">Hops {{ l.maxHops }}</z-badge>
                             </div>
@@ -2629,6 +3160,25 @@ interface RunWorktreeChangesSummary {
                   </z-field>
                 </div>
 
+                @if (availableDependsOnLayers().length > 0) {
+                  <div class="z-stack" style="gap: var(--space-1);">
+                    <span class="title-sm">Abhängigkeiten (<code>dependsOn</code> — wartet auf Abschluss dieser Ebenen)</span>
+                    <div class="z-cluster">
+                      @for (dep of availableDependsOnLayers(); track dep.id) {
+                        <label class="z-cluster body-sm">
+                          <z-checkbox
+                            [checked]="formDependsOn.includes(dep.id)"
+                            (checkedChange)="toggleFormDependsOn(dep.id, $event)"
+                            [ariaLabel]="'Abhängigkeit ' + dep.id"
+                          />
+                          <span>{{ dep.name || dep.id }}</span>
+                          <code class="caption z-muted">{{ dep.id }}</code>
+                        </label>
+                      }
+                    </div>
+                  </div>
+                }
+
                 <z-field
                   label="Rollen-System-Prompt für diesen Agenten (optional)"
                   for="lc-role-prompt"
@@ -2666,6 +3216,223 @@ interface RunWorktreeChangesSummary {
                       }
                     </div>
                   }
+                </div>
+
+                <div class="pipe-form-section">
+                  <div class="pipe-form-section__head">
+                    <div class="z-cluster">
+                      <z-icon name="rocket_launch" size="sm" />
+                      <span class="title-sm">Merge &amp; Deployment-Strategie</span>
+                    </div>
+                    <div class="z-cluster">
+                      <span class="caption z-muted">Schnellvorlage:</span>
+                      <button zBtn="ghost" size="sm" type="button" (click)="applyDeployPreset('gitlab-ci')">
+                        GitLab CI (Auto-Merge → develop)
+                      </button>
+                      <button zBtn="ghost" size="sm" type="button" (click)="applyDeployPreset('ssh-dev')">
+                        SSH Dev-Server (zenitd)
+                      </button>
+                      <button zBtn="ghost" size="sm" type="button" (click)="applyDeployPreset('manual')">
+                        Nur PR / Manuell
+                      </button>
+                    </div>
+                  </div>
+                  <div class="ops-form-row">
+                    <z-field label="Ziel-Branch (PR/MR)" for="lc-target-branch" hint="z. B. main für zenitd, develop für backend/frontend (leer = Repo-Default).">
+                      <input zInput id="lc-target-branch" name="targetBranch" [mono]="true" [(ngModel)]="formTargetBranch" placeholder="main oder develop" />
+                    </z-field>
+                    <z-field label="Deploy-Modus" for="lc-deploy-mode" hint="Wie diese Ebene nach grünem Abschluss deployed wird.">
+                      <z-select>
+                        <select id="lc-deploy-mode" name="deployMode" [(ngModel)]="formDeployMode">
+                          <option value="">Kein automatisches Deploy</option>
+                          <option value="gitlab-ci">GitLab CI / GitHub Actions (Auto-Merge &amp; CI-Deploy)</option>
+                          <option value="ssh">SSH-Server Deploy (selbstständig auf Ziel-Server)</option>
+                          <option value="release-tag">Git Release-Tag (triggert CI-Release &amp; zenitd update)</option>
+                          <option value="webhook">Webhook POST (n8n / Slack / ArgoCD / Coolify)</option>
+                        </select>
+                      </z-select>
+                    </z-field>
+                    @if (formDeployMode === 'ssh' || formDeployMode === 'gitlab-ci') {
+                      <z-field label="Umgebung (Environment)" for="lc-deploy-env" hint="z. B. dev, staging oder prod.">
+                        <input zInput id="lc-deploy-env" name="deployEnvironment" [mono]="true" [(ngModel)]="formDeployEnvironment" placeholder="dev" />
+                      </z-field>
+                    }
+                  </div>
+                  @if (formDeployMode === 'ssh') {
+                    <div class="ops-form-row">
+                      <z-field label="Deploy-Server / SSH-Ziel" for="lc-deploy-target" hint="SSH-Host oder SSH-Gruppe aus /ssh (z. B. dev oder zenitd-dev).">
+                        <input
+                          zInput
+                          id="lc-deploy-target"
+                          name="deployTarget"
+                          list="lc-ssh-targets"
+                          [mono]="true"
+                          [(ngModel)]="formDeployTarget"
+                          placeholder="z. B. dev oder zenitd-dev"
+                        />
+                        <datalist id="lc-ssh-targets">
+                          @for (h of sshHosts(); track h.id) {
+                            <option [value]="h.name">{{ h.name }} ({{ h.host }})</option>
+                          }
+                          @for (g of sshGroups(); track g.id) {
+                            <option [value]="g.name">Gruppe: {{ g.name }}</option>
+                          }
+                        </datalist>
+                      </z-field>
+                      <z-field label="Health-Check nach Deploy (optional)" for="lc-deploy-hc" hint="HTTP(S)-URL oder ssh:<befehl> (z. B. ssh:systemctl is-active zenitd).">
+                        <input
+                          zInput
+                          id="lc-deploy-hc"
+                          name="deployHealthCheckUrl"
+                          [mono]="true"
+                          [(ngModel)]="formDeployHealthCheckUrl"
+                          placeholder="ssh:systemctl is-active zenitd"
+                        />
+                      </z-field>
+                    </div>
+                    <z-field
+                      label="Lokaler Pre-Deploy-Befehl (optional)"
+                      for="lc-deploy-pre"
+                      hint="Wird lokal im Repo/Worktree vor dem SSH-Deploy ausgeführt (z. B. Cross-Build oder Upload)."
+                    >
+                      <input
+                        zInput
+                        id="lc-deploy-pre"
+                        name="deployPreCommand"
+                        [mono]="true"
+                        [(ngModel)]="formDeployPreCommand"
+                        placeholder="z. B. CGO_ENABLED=0 go build -o dist/zenitd ./cmd/zenitd"
+                      />
+                    </z-field>
+                    <z-field
+                      label="SSH Deploy-Befehl"
+                      for="lc-deploy-cmd"
+                      hint="Wird per SSH auf dem gewählten Deploy-Server ausgeführt. Platzhalter anklicken zum Einfügen:"
+                    >
+                      <input
+                        zInput
+                        id="lc-deploy-cmd"
+                        name="deployCommand"
+                        [mono]="true"
+                        [(ngModel)]="formDeployCommand"
+                        placeholder="z. B. cd /opt/zenitd &amp;&amp; git fetch &amp;&amp; git checkout {{ '{{targetBranch}}' }} &amp;&amp; git pull &amp;&amp; systemctl restart zenitd"
+                      />
+                    </z-field>
+                    <z-field
+                      label="Auto-Rollback-Befehl bei fehlgeschlagenem Health-Check (optional)"
+                      for="lc-deploy-rollback"
+                      hint="Wird automatisch per SSH ausgeführt, falls der Health-Check nach dem Deploy fehlschlägt."
+                    >
+                      <input
+                        zInput
+                        id="lc-deploy-rollback"
+                        name="deployRollbackCommand"
+                        [mono]="true"
+                        [(ngModel)]="formDeployRollbackCommand"
+                        placeholder="z. B. mv -f /usr/local/bin/zenitd.prev /usr/local/bin/zenitd &amp;&amp; systemctl restart zenitd"
+                      />
+                    </z-field>
+                    <div class="pipe-var-chips caption">
+                      <span class="z-muted">Variablen:</span>
+                      <button zBtn="ghost" size="sm" type="button" (click)="appendDeployVar('branch')"><code>{{ '{{branch}}' }}</code></button>
+                      <button zBtn="ghost" size="sm" type="button" (click)="appendDeployVar('targetBranch')"><code>{{ '{{targetBranch}}' }}</code></button>
+                      <button zBtn="ghost" size="sm" type="button" (click)="appendDeployVar('commit')"><code>{{ '{{commit}}' }}</code></button>
+                      <button zBtn="ghost" size="sm" type="button" (click)="appendDeployVar('env')"><code>{{ '{{env}}' }}</code></button>
+                      <a zBtn="ghost" size="sm" routerLink="/ssh">SSH-Server verwalten</a>
+                    </div>
+                  }
+                  <div class="z-stack" style="gap: var(--space-2);">
+                    <div class="z-cluster">
+                      <z-toggle [(checked)]="formAutoMergeWhenGreen" ariaLabel="Auto-Merge bei grüner CI aktivieren" />
+                      <span class="body-sm">MR/PR immer auf <strong>Auto-Merge</strong> setzen, sobald CI grün ist (<code>merge_when_pipeline_succeeds</code>)</span>
+                    </div>
+                    @if (formDeployMode === 'webhook') {
+                      <z-field label="Webhook-URL (HTTP POST JSON)" for="lc-deploy-webhook" hint="Empfängt JSON-Payload (runId, layerId, environment, branch, commit, tag, prUrl).">
+                        <input
+                          zInput
+                          id="lc-deploy-webhook"
+                          name="deployTarget"
+                          [mono]="true"
+                          [(ngModel)]="formDeployTarget"
+                          placeholder="https://n8n.example.com/webhook/zenit-deploy"
+                        />
+                      </z-field>
+                    }
+                    @if (formDeployMode === 'ssh') {
+                      <div class="z-cluster">
+                        <z-toggle [(checked)]="formDeployAfterMerge" ariaLabel="Vor SSH-Deploy auf MR-Merge warten" />
+                        <span class="body-sm">Vor SSH-Deploy warten, bis der MR/PR auf GitLab/GitHub <strong>gemerged</strong> wurde (<code>deployAfterMerge</code>)</span>
+                      </div>
+                    }
+                    @if (formDeployMode === 'ssh' || formDeployMode === 'gitlab-ci') {
+                      <div class="z-cluster">
+                        <z-toggle [(checked)]="formAutoDeploy" ariaLabel="Nach grünem Pipeline-Abschluss automatisch deployen" />
+                        <span class="body-sm">Nach grünem Pipeline-Abschluss <strong>selbstständig deployen</strong> (<code>autoDeploy</code>)</span>
+                      </div>
+                      <div class="z-cluster">
+                        <z-toggle [(checked)]="formAutoCleanupAfterDeploy" ariaLabel="Worktree nach erfolgreichem Deploy automatisch aufräumen" />
+                        <span class="body-sm">Worktrees nach erfolgreichem Deploy <strong>automatisch aufräumen</strong> (<code>autoCleanupAfterDeploy</code>)</span>
+                      </div>
+                    }
+                  </div>
+
+                  <div class="z-stack" style="gap: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--border);">
+                    <div class="z-cluster" style="justify-content: space-between;">
+                      <span class="title-sm">Zusätzliche Umgebungs-Profile (<code>staging</code> / <code>prod</code> / Webhooks)</span>
+                      <div class="z-cluster">
+                        <button zBtn="ghost" size="sm" type="button" (click)="addDeployProfilePreset('prod-ci')">+ Prod: GitLab CI</button>
+                        <button zBtn="ghost" size="sm" type="button" (click)="addDeployProfilePreset('prod-tag')">+ Prod: Release-Tag</button>
+                        <button zBtn="ghost" size="sm" type="button" (click)="addDeployProfilePreset('webhook')">+ Webhook (n8n)</button>
+                      </div>
+                    </div>
+                    @if (formDeployProfiles().length === 0) {
+                      <span class="caption z-muted">
+                        Standard: Prod nutzt automatisch <code>develop → main</code> (GitLab CI) bzw. <code>release-tag</code> (Daemon). Hier kannst du eigene <code>staging</code>-/<code>prod</code>- oder Webhook-Profile hinterlegen.
+                      </span>
+                    } @else {
+                      @for (prof of formDeployProfiles(); track $index; let pIdx = $index) {
+                        <div class="pipe-deploy-card">
+                          <div class="pipe-deploy-card__head">
+                            <div class="z-cluster">
+                              <z-badge status="info">{{ prof.environment || 'prod' }}</z-badge>
+                              <z-badge status="neutral">{{ prof.mode }}</z-badge>
+                            </div>
+                            <button zBtn="danger" size="sm" type="button" (click)="removeDeployProfile(pIdx)">Entfernen</button>
+                          </div>
+                          <div class="ops-form-row">
+                            <z-field label="Umgebung" [for]="'dp-env-' + pIdx">
+                              <input zInput [id]="'dp-env-' + pIdx" [name]="'dpEnv' + pIdx" [mono]="true" [ngModel]="prof.environment" (ngModelChange)="updateDeployProfile(pIdx, { environment: $event })" placeholder="prod oder staging" />
+                            </z-field>
+                            <z-field label="Modus" [for]="'dp-mode-' + pIdx">
+                              <z-select>
+                                <select [id]="'dp-mode-' + pIdx" [name]="'dpMode' + pIdx" [ngModel]="prof.mode" (ngModelChange)="updateDeployProfile(pIdx, { mode: $event })">
+                                  <option value="gitlab-ci">GitLab CI</option>
+                                  <option value="ssh">SSH-Server</option>
+                                  <option value="release-tag">Git Release-Tag</option>
+                                  <option value="webhook">Webhook POST</option>
+                                </select>
+                              </z-select>
+                            </z-field>
+                            <z-field label="Ziel-Branch" [for]="'dp-branch-' + pIdx">
+                              <input zInput [id]="'dp-branch-' + pIdx" [name]="'dpBranch' + pIdx" [mono]="true" [ngModel]="prof.targetBranch || ''" (ngModelChange)="updateDeployProfile(pIdx, { targetBranch: $event })" placeholder="main" />
+                            </z-field>
+                          </div>
+                          @if (prof.mode === 'ssh' || prof.mode === 'webhook') {
+                            <div class="ops-form-row">
+                              <z-field [label]="prof.mode === 'webhook' ? 'Webhook-URL' : 'SSH-Ziel'" [for]="'dp-target-' + pIdx">
+                                <input zInput [id]="'dp-target-' + pIdx" [name]="'dpTarget' + pIdx" [mono]="true" [ngModel]="prof.target || ''" (ngModelChange)="updateDeployProfile(pIdx, { target: $event })" [placeholder]="prof.mode === 'webhook' ? 'https://n8n.example.com/webhook/...' : 'zenitd-prod'" />
+                              </z-field>
+                              @if (prof.mode === 'ssh') {
+                                <z-field label="SSH-Befehl" [for]="'dp-cmd-' + pIdx">
+                                  <input zInput [id]="'dp-cmd-' + pIdx" [name]="'dpCmd' + pIdx" [mono]="true" [ngModel]="prof.command || ''" (ngModelChange)="updateDeployProfile(pIdx, { command: $event })" placeholder="zenitd update --ref {{ '{{tag}}' }}" />
+                                </z-field>
+                              }
+                            </div>
+                          }
+                        </div>
+                      }
+                    }
+                  </div>
                 </div>
 
                 <div class="z-stack">
@@ -2708,6 +3475,7 @@ export class PipelinesComponent implements OnDestroy {
   readonly layers = signal<LayerConfig[]>([]);
   readonly providers = signal<ProviderStatus[]>([]);
   readonly sshGroups = signal<SSHGroup[]>([]);
+  readonly sshHosts = signal<SSHHost[]>([]);
   readonly formSSHGroups = signal<string[]>([]);
   readonly selectedRunId = signal<string>('');
   readonly showStartForm = signal<boolean>(false);
@@ -2721,12 +3489,14 @@ export class PipelinesComponent implements OnDestroy {
   readonly previewingPRs = signal<boolean>(false);
   readonly creatingPRs = signal<boolean>(false);
   readonly mergingWorktrees = signal<boolean>(false);
+  readonly deployingRun = signal<boolean>(false);
   readonly cleaningWorktrees = signal<boolean>(false);
   readonly reviewData = signal<PipelineReview | null>(null);
   readonly selectedPRLayerIds = signal<string[]>([]);
   readonly prSelectionCustomized = signal<boolean>(false);
   readonly lastPRResults = signal<LinkedPRsResult | null>(null);
   readonly lastMergeResult = signal<PipelineMergeResponse | null>(null);
+  readonly lastDeployResult = signal<PipelineDeployResponse | null>(null);
 
   // Live observability state
   readonly liveSnapshot = signal<PipelineLiveSnapshot | null>(null);
@@ -2739,17 +3509,17 @@ export class PipelinesComponent implements OnDestroy {
 
   startLayer = '';
   ticketPrompt = '';
-  autoRetry = false;
+  autoRetry = true;
   useWorktrees = true;
-  autoPlan = false;
-  enableVerifier = false;
+  autoPlan = true;
+  enableVerifier = true;
   strictOutcome = false;
-  autoCreatePRs = false;
-  autoPRDraft = true;
+  autoCreatePRs = true;
+  autoPRDraft = false;
   autoMergeToDevelop = false;
   autoMergeTargetBranch = 'develop';
   protectedBranchesText = 'main, master, prod, production, release/*, hotfix/*';
-  maxVerifierFixLoops = 0;
+  maxVerifierFixLoops = 1;
 
   runAutoMergeTarget(run: PipelineRun): string {
     return (run as PipelineRun & { autoMergeTargetBranch?: string }).autoMergeTargetBranch || 'develop';
@@ -2768,6 +3538,7 @@ export class PipelinesComponent implements OnDestroy {
   continuationNote = '';
   prTitlePrefix = '';
   prDraft = false;
+  prAutoMergeWhenGreen = true;
 
   // Layer editor form fields
   formId = '';
@@ -2791,7 +3562,39 @@ export class PipelinesComponent implements OnDestroy {
   formCanRequest = '';
   formRequireApproval = false;
   formAutoBranchPrefix = 'feat/agent-';
+  formTargetBranch = '';
+  formAutoMergeWhenGreen = true;
+  readonly selectedDeployEnv = signal<string>('dev');
+  readonly eventAutomations = signal<ScheduledTask[]>([]);
+  readonly formDeployProfiles = signal<DeployProfile[]>([]);
+  formDeployMode: '' | 'none' | 'gitlab-ci' | 'ssh' | 'release-tag' | 'webhook' = '';
+  prodReleaseTag = '';
+  formDeployEnvironment = 'dev';
+  formDeployTarget = '';
+  formDeployPreCommand = '';
+  formDeployCommand = '';
+  formDeployHealthCheckUrl = '';
+  formDeployRollbackCommand = '';
+  formDeployAfterMerge = false;
+  formAutoDeploy = false;
+  formAutoCleanupAfterDeploy = false;
   formMaxHops = 2;
+
+  readonly configuredDeployLayers = computed<LayerConfig[]>(() =>
+    this.layers().filter(
+      (l) =>
+        l.deployMode === 'ssh' ||
+        l.deployMode === 'gitlab-ci' ||
+        l.deployMode === 'release-tag' ||
+        l.deployMode === 'webhook' ||
+        (l.deployProfiles ?? []).some((p) => p.mode && p.mode !== 'none'),
+    ),
+  );
+
+  readonly availableDependsOnLayers = computed<LayerConfig[]>(() => {
+    const currentId = this.formId.trim();
+    return this.layers().filter((l) => l.id !== currentId && (l.role ?? '').toLowerCase() !== 'orchestrator');
+  });
 
   readonly hubLayer = computed<LayerConfig | null>(() => {
     return (
@@ -3016,8 +3819,10 @@ export class PipelinesComponent implements OnDestroy {
       this.prSelectionCustomized.set(false);
       if (wsId) {
         void this.loadWorkspacePipelineData(wsId);
+        void this.loadEventAutomations(wsId);
       } else {
         this.layers.set([]);
+        this.eventAutomations.set([]);
         this.reviewData.set(null);
         this.liveSnapshot.set(null);
       }
@@ -3091,6 +3896,7 @@ export class PipelinesComponent implements OnDestroy {
 
   ngOnDestroy(): void {
     this.stopLiveTimers();
+    this.stopDeployPhasePolling();
     if (this.visibilityListenerAttached && typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.onVisibilityChange);
       this.visibilityListenerAttached = false;
@@ -3541,13 +4347,15 @@ export class PipelinesComponent implements OnDestroy {
 
   async loadWorkspacePipelineData(workspaceId: string): Promise<void> {
     try {
-      const [layerRes, sshRes] = await Promise.all([
+      const [layerRes, sshRes, hostRes] = await Promise.all([
         this.api.getLayers(workspaceId),
         this.api.listSSHGroups().catch(() => ({ groups: [] as SSHGroup[] })),
+        this.api.listSSHHosts().catch(() => ({ hosts: [] as SSHHost[] })),
         this.state.loadPipelineRuns(workspaceId),
         this.providers().length === 0 ? this.loadProviders() : Promise.resolve(),
       ]);
       this.sshGroups.set(sshRes.groups ?? []);
+      this.sshHosts.set(hostRes.hosts ?? []);
       const list = layerRes.layers ?? [];
       this.layers.set(list);
       if (list.length > 0 && !list.some((l) => l.id === this.startLayer)) {
@@ -3801,6 +4609,7 @@ export class PipelinesComponent implements OnDestroy {
       let changedFiles = 0;
       let commitCount = 0;
       for (const ll of liveLayers) {
+        if (ll.status === 'SKIPPED') continue;
         const fc = ll.changedFiles?.length ?? 0;
         const cc = ll.recentCommits?.length ?? 0;
         if (fc > 0 || cc > 0) {
@@ -4542,19 +5351,302 @@ export class PipelinesComponent implements OnDestroy {
       const res = await this.api.createLinkedPRs(ws.id, runId, {
         titlePrefix: this.prTitlePrefix.trim(),
         draft: this.prDraft,
+        autoMergeWhenGreen: this.prAutoMergeWhenGreen,
         layerIds: selectedIds.length > 0 ? selectedIds : undefined,
       });
       this.lastPRResults.set(res);
       await this.loadReview(runId);
       await this.state.loadPipelineRuns(ws.id);
       const okCount = res.results.filter((r) => !r.error && !r.skipped).length;
-      this.toast.success(`${okCount} verknüpfte GitHub-PR(s) verarbeitet.`);
+      this.toast.success(
+        `${okCount} verknüpfte PR/MR(s) verarbeitet${this.prAutoMergeWhenGreen && !this.prDraft ? ' (Auto-Merge aktiv)' : ''}.`,
+      );
     } catch (err: unknown) {
       const msg = (err as { error?: { error?: string } })?.error?.error ?? 'PR-Erstellung fehlgeschlagen.';
       this.toast.error(msg);
     } finally {
       this.creatingPRs.set(false);
     }
+  }
+
+  hasConfiguredDeployLayers(): boolean {
+    return this.configuredDeployLayers().length > 0;
+  }
+
+  deployResultForLayer(run: PipelineRun, layerId: string, env = 'dev'): PipelineDeployLayerResult | null {
+    const wanted = env.toLowerCase();
+    const matchesEnv = (r: PipelineDeployLayerResult) =>
+      r.layerId === layerId && (r.environment ?? 'dev').toLowerCase() === wanted;
+    const live = this.lastDeployResult();
+    if (live && live.runId === run.id) {
+      const hit = live.results.find(matchesEnv);
+      if (hit) return hit;
+    }
+    const persisted = (run as PipelineRun & { deployResults?: PipelineDeployLayerResult[] }).deployResults ?? [];
+    return persisted.find(matchesEnv) ?? null;
+  }
+
+  addDeployProfilePreset(kind: 'prod-ci' | 'prod-tag' | 'webhook'): void {
+    const next: DeployProfile =
+      kind === 'prod-ci'
+        ? {
+            environment: 'prod',
+            mode: 'gitlab-ci',
+            targetBranch: 'main',
+            autoMerge: true,
+            autoTrigger: false,
+            requireApproval: true,
+          }
+        : kind === 'prod-tag'
+          ? {
+              environment: 'prod',
+              mode: 'release-tag',
+              targetBranch: 'main',
+              autoMerge: true,
+              autoTrigger: false,
+              requireApproval: true,
+            }
+          : {
+              environment: 'prod',
+              mode: 'webhook',
+              targetBranch: 'main',
+              target: '',
+              autoTrigger: false,
+              requireApproval: false,
+            };
+    this.formDeployProfiles.update((list) => [...list, next]);
+  }
+
+  updateDeployProfile(index: number, patch: Partial<DeployProfile>): void {
+    this.formDeployProfiles.update((list) =>
+      list.map((item, i) => (i === index ? { ...item, ...patch } : item)),
+    );
+  }
+
+  removeDeployProfile(index: number): void {
+    this.formDeployProfiles.update((list) => list.filter((_, i) => i !== index));
+  }
+
+  prLinkLabel(url?: string): string {
+    const raw = (url ?? '').toLowerCase();
+    if (raw.includes('merge_requests') || raw.includes('gitlab') || (raw && !raw.includes('github.com'))) {
+      return 'MR auf GitLab ↗';
+    }
+    return 'PR auf GitHub ↗';
+  }
+
+  deployStatusLabel(dRes: PipelineDeployLayerResult): string {
+    if (dRes.status === 'running') {
+      switch (dRes.phase) {
+        case 'waiting_for_mr':
+          return 'Warte auf MR';
+        case 'waiting_for_ci':
+          return 'Warte auf CI-Build';
+        case 'pre_command':
+          return 'Pre-Command';
+        case 'deploying_ssh':
+          return 'SSH-Deploy';
+        case 'health_check':
+          return 'Health-Check';
+        case 'rolling_back':
+          return 'Auto-Rollback';
+        default:
+          return 'Läuft...';
+      }
+    }
+    if (dRes.status === 'rolled_back') return 'Rollback OK';
+    return dRes.status;
+  }
+
+  deployDurationLabel(dRes: PipelineDeployLayerResult): string {
+    if (!dRes.startedAt || !dRes.finishedAt) return '';
+    const ms = new Date(dRes.finishedAt).getTime() - new Date(dRes.startedAt).getTime();
+    if (!Number.isFinite(ms) || ms <= 0) return '';
+    if (ms < 1000) return `${Math.round(ms)} ms`;
+    return `${(ms / 1000).toFixed(1)} s`;
+  }
+
+  private deployPollTimer: ReturnType<typeof setInterval> | null = null;
+
+  private startDeployPhasePolling(workspaceId: string, runId: string): void {
+    this.stopDeployPhasePolling();
+    let ticks = 0;
+    this.deployPollTimer = setInterval(async () => {
+      ticks++;
+      await this.state.loadPipelineRuns(workspaceId);
+      const run = this.state.activePipelineRuns().find((r) => r.id === runId) as
+        | (PipelineRun & { deployResults?: PipelineDeployLayerResult[] })
+        | undefined;
+      const stillRunning = (run?.deployResults ?? []).some((d) => d.status === 'running');
+      if (!stillRunning || ticks >= 180) {
+        this.stopDeployPhasePolling();
+      }
+    }, 4000);
+  }
+
+  private stopDeployPhasePolling(): void {
+    if (this.deployPollTimer !== null) {
+      clearInterval(this.deployPollTimer);
+      this.deployPollTimer = null;
+    }
+  }
+
+  hasDeployedEnv(run: PipelineRun, env: string): boolean {
+    const target = env.toLowerCase();
+    const persisted = (run as PipelineRun & { deployResults?: PipelineDeployLayerResult[] }).deployResults ?? [];
+    const live = this.lastDeployResult();
+    const all = live && live.runId === run.id ? [...live.results, ...persisted] : persisted;
+    return all.some(
+      (r) =>
+        (r.environment ?? 'dev').toLowerCase() === target &&
+        (r.status === 'deployed' || r.status === 'ci_triggered'),
+    );
+  }
+
+  private async loadEventAutomations(workspaceId: string): Promise<void> {
+    try {
+      const res = await this.api.listAutomations(workspaceId);
+      const list = (res.schedules ?? []).filter(
+        (t) => t.enabled && !!(t.triggerEvent || '').trim(),
+      );
+      if (this.lastWorkspaceId === workspaceId) {
+        this.eventAutomations.set(list);
+      }
+    } catch {
+      if (this.lastWorkspaceId === workspaceId) {
+        this.eventAutomations.set([]);
+      }
+    }
+  }
+
+  primaryProdLayerId(): string {
+    const layers = this.configuredDeployLayers();
+    const withProd = layers.find((l) =>
+      (l.deployProfiles ?? []).some((p) => (p.environment || '').toLowerCase() === 'prod'),
+    );
+    if (withProd) return withProd.id;
+    const sshLayer = layers.find((l) => l.deployMode === 'ssh');
+    return sshLayer?.id ?? layers[0]?.id ?? '';
+  }
+
+  async triggerProdRelease(runId: string, dryRun = false): Promise<void> {
+    const tag = this.prodReleaseTag.trim();
+    if (!dryRun) {
+      const confirmed = await firstValueFrom(
+        this.dialog.confirm({
+          title: `Prod-Release auslösen${tag ? ` (${tag})` : ''}?`,
+          body: `Erstellt Prod-Release-MRs (develop → main mit Auto-Merge) für GitLab-CI-Ebenen sowie ${tag ? `Release-Tag „${tag}“` : 'einen Release-Tag'} bzw. konfigurierte Prod-Profile für alle abgeschlossenen Ebenen.`,
+          confirmLabel: 'Prod-Release starten',
+          cancelLabel: 'Abbrechen',
+          danger: false,
+        }),
+      );
+      if (!confirmed) return;
+    }
+    this.selectedDeployEnv.set('prod');
+    await this.deployPipelineRun(runId, undefined, dryRun, false, false, 'prod', tag || undefined);
+  }
+
+  async deployPipelineRun(
+    runId: string,
+    layerIds?: string[],
+    dryRun = false,
+    skipWaitForMerge = false,
+    asyncMode = false,
+    environment?: string,
+    releaseTag?: string,
+  ): Promise<void> {
+    const ws = this.state.selectedWorkspace();
+    if (!ws) return;
+    this.deployingRun.set(true);
+    try {
+      const res = await this.api.deployPipelineRun(ws.id, runId, {
+        layerIds,
+        environment,
+        releaseTag,
+        dryRun,
+        skipWaitForMerge,
+        async: asyncMode,
+      });
+      if (res.async && res.accepted) {
+        this.lastDeployResult.set(null);
+        this.toast.info('Deploy im Hintergrund gestartet — Live-Status erscheint direkt in der Release-Karte.');
+        setTimeout(() => void this.state.loadPipelineRuns(ws.id), 1200);
+        this.startDeployPhasePolling(ws.id, runId);
+        return;
+      }
+      this.lastDeployResult.set(res);
+      if (!dryRun) {
+        await this.state.loadPipelineRuns(ws.id);
+      }
+      if (res.results.length === 0) {
+        this.toast.info('Keine abgeschlossenen Ebenen mit konfiguriertem Deploy-Modus gefunden.');
+      } else if (dryRun) {
+        this.toast.info(`Deploy Dry-Run für ${res.results.length} Ebene(n) abgeschlossen.`);
+      } else if (res.allOk) {
+        this.toast.success(`Deploy für ${res.results.length} Ebene(n) erfolgreich ausgeführt.`);
+      } else {
+        this.toast.show('Deploy mit Fehlern abgeschlossen — Details in den Release-Karten.', { status: 'warning' });
+      }
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string } })?.error?.error ?? 'Deploy fehlgeschlagen.';
+      this.toast.error(msg);
+    } finally {
+      this.deployingRun.set(false);
+    }
+  }
+
+  toggleFormDependsOn(layerId: string, checked: boolean): void {
+    if (checked) {
+      if (!this.formDependsOn.includes(layerId)) {
+        this.formDependsOn = [...this.formDependsOn, layerId];
+      }
+    } else {
+      this.formDependsOn = this.formDependsOn.filter((id) => id !== layerId);
+    }
+  }
+
+  applyDeployPreset(preset: 'gitlab-ci' | 'ssh-dev' | 'manual'): void {
+    if (preset === 'gitlab-ci') {
+      this.formDeployMode = 'gitlab-ci';
+      this.formTargetBranch = this.formTargetBranch || 'develop';
+      this.formDeployEnvironment = 'dev';
+      this.formAutoMergeWhenGreen = true;
+      this.formAutoDeploy = true;
+      this.formDeployAfterMerge = false;
+    } else if (preset === 'ssh-dev') {
+      this.formDeployMode = 'ssh';
+      this.formTargetBranch = this.formTargetBranch || 'main';
+      this.formDeployEnvironment = 'dev';
+      if (!this.formDeployTarget) {
+        const devHost = this.sshHosts().find((h) => h.name.toLowerCase().includes('dev'));
+        this.formDeployTarget = devHost?.name || 'dev';
+      }
+      if (!this.formDeployCommand) {
+        this.formDeployCommand =
+          'cd /opt/zenitd && git fetch && git checkout {{targetBranch}} && git pull && systemctl restart zenitd';
+      }
+      if (!this.formDeployHealthCheckUrl) {
+        this.formDeployHealthCheckUrl = 'ssh:systemctl is-active zenitd';
+      }
+      if (!this.formDeployRollbackCommand) {
+        this.formDeployRollbackCommand =
+          'mv -f /usr/local/bin/zenitd.prev /usr/local/bin/zenitd && systemctl restart zenitd';
+      }
+      this.formAutoMergeWhenGreen = true;
+      this.formDeployAfterMerge = true;
+      this.formAutoDeploy = true;
+    } else {
+      this.formDeployMode = '';
+      this.formAutoDeploy = false;
+      this.formDeployAfterMerge = false;
+      this.formAutoMergeWhenGreen = true;
+    }
+  }
+
+  appendDeployVar(varName: string): void {
+    const token = `{{${varName}}}`;
+    this.formDeployCommand = this.formDeployCommand ? `${this.formDeployCommand} ${token}` : token;
   }
 
   hasMergeErrors(res: PipelineMergeResponse): boolean {
@@ -5398,6 +6490,19 @@ export class PipelinesComponent implements OnDestroy {
     this.formCanRequest = (l.canRequest ?? []).join(', ');
     this.formRequireApproval = l.requireApproval;
     this.formAutoBranchPrefix = l.autoBranchPrefix ?? '';
+    this.formTargetBranch = l.targetBranch ?? '';
+    this.formAutoMergeWhenGreen = l.autoMergeWhenGreen !== false;
+    this.formDeployMode = l.deployMode ?? '';
+    this.formDeployEnvironment = l.deployEnvironment ?? 'dev';
+    this.formDeployTarget = l.deployTarget ?? '';
+    this.formDeployPreCommand = l.deployPreCommand ?? '';
+    this.formDeployCommand = l.deployCommand ?? '';
+    this.formDeployHealthCheckUrl = l.deployHealthCheckUrl ?? '';
+    this.formDeployRollbackCommand = l.deployRollbackCommand ?? '';
+    this.formDeployAfterMerge = Boolean(l.deployAfterMerge);
+    this.formAutoDeploy = Boolean(l.autoDeploy);
+    this.formAutoCleanupAfterDeploy = Boolean(l.autoCleanupAfterDeploy);
+    this.formDeployProfiles.set((l.deployProfiles ?? []).map((p) => ({ ...p })));
     this.formMaxHops = l.maxHops || 2;
   }
 
@@ -5435,6 +6540,39 @@ export class PipelinesComponent implements OnDestroy {
       canRequest: this.splitCSV(this.formCanRequest),
       requireApproval: this.formRequireApproval,
       autoBranchPrefix: this.formAutoBranchPrefix.trim(),
+      targetBranch: this.formTargetBranch.trim() || undefined,
+      autoMergeWhenGreen: this.formAutoMergeWhenGreen,
+      deployMode: this.formDeployMode || undefined,
+      deployEnvironment:
+        this.formDeployMode === 'ssh' || this.formDeployMode === 'gitlab-ci'
+          ? this.formDeployEnvironment.trim() || 'dev'
+          : undefined,
+      deployTarget:
+        this.formDeployMode === 'ssh' || this.formDeployMode === 'webhook'
+          ? this.formDeployTarget.trim() || undefined
+          : undefined,
+      deployPreCommand: this.formDeployMode === 'ssh' ? this.formDeployPreCommand.trim() || undefined : undefined,
+      deployCommand: this.formDeployMode === 'ssh' ? this.formDeployCommand.trim() || undefined : undefined,
+      deployHealthCheckUrl:
+        this.formDeployMode === 'ssh' ? this.formDeployHealthCheckUrl.trim() || undefined : undefined,
+      deployRollbackCommand:
+        this.formDeployMode === 'ssh' ? this.formDeployRollbackCommand.trim() || undefined : undefined,
+      deployAfterMerge: this.formDeployMode === 'ssh' ? this.formDeployAfterMerge : false,
+      autoDeploy: this.formDeployMode === 'ssh' || this.formDeployMode === 'gitlab-ci' ? this.formAutoDeploy : false,
+      autoCleanupAfterDeploy:
+        this.formDeployMode === 'ssh' || this.formDeployMode === 'gitlab-ci'
+          ? this.formAutoCleanupAfterDeploy
+          : false,
+      deployProfiles:
+        this.formDeployProfiles().length > 0
+          ? this.formDeployProfiles().map((p) => ({
+              ...p,
+              environment: (p.environment ?? '').trim() || 'prod',
+              targetBranch: (p.targetBranch ?? '').trim() || undefined,
+              target: (p.target ?? '').trim() || undefined,
+              command: (p.command ?? '').trim() || undefined,
+            }))
+          : undefined,
       maxHops: Number(this.formMaxHops) || 2,
     };
 
@@ -5465,7 +6603,27 @@ export class PipelinesComponent implements OnDestroy {
       }),
     );
     if (!confirmed) return;
-    this.layers.update((list) => list.filter((_, i) => i !== index));
+    this.layers.update((list) =>
+      list
+        .filter((_, i) => i !== index)
+        .map((layer) => ({
+          ...layer,
+          triggers: (layer.triggers ?? []).filter((id) => id !== target.id),
+          canRequest: (layer.canRequest ?? []).filter((id) => id !== target.id),
+          dependsOn: (layer.dependsOn ?? []).filter((id) => id !== target.id),
+        })),
+    );
+    if (this.formId.trim() === target.id) {
+      this.resetForm();
+    } else {
+      this.formDependsOn = this.formDependsOn.filter((id) => id !== target.id);
+      this.formTriggers = this.splitCSV(this.formTriggers)
+        .filter((id) => id !== target.id)
+        .join(', ');
+      this.formCanRequest = this.splitCSV(this.formCanRequest)
+        .filter((id) => id !== target.id)
+        .join(', ');
+    }
     if (this.startLayer === target.id) {
       this.startLayer = this.layers()[0]?.id ?? '';
     }
@@ -5496,6 +6654,19 @@ export class PipelinesComponent implements OnDestroy {
     this.formCanRequest = '';
     this.formRequireApproval = false;
     this.formAutoBranchPrefix = 'feat/agent-';
+    this.formTargetBranch = '';
+    this.formAutoMergeWhenGreen = true;
+    this.formDeployMode = '';
+    this.formDeployEnvironment = 'dev';
+    this.formDeployTarget = '';
+    this.formDeployPreCommand = '';
+    this.formDeployCommand = '';
+    this.formDeployHealthCheckUrl = '';
+    this.formDeployRollbackCommand = '';
+    this.formDeployAfterMerge = false;
+    this.formAutoDeploy = false;
+    this.formAutoCleanupAfterDeploy = false;
+    this.formDeployProfiles.set([]);
     this.formMaxHops = 2;
   }
 

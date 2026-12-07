@@ -235,8 +235,24 @@ func (e *Engine) TickWorkspace(wsID string) TickResult {
 		}
 	}
 
-	// Count queued backlog tasks for observability.
+	// 1b. Reconcile orphaned or shutdown-aborted in_progress tasks so restarts never leave
+	// tasks stuck permanently in "In Arbeit" blocking dependent backlog tasks.
 	allTasks := e.taskStore.List(wsID)
+	var allRuns []*pipeline.PipelineRun
+	runsByID := make(map[string]*pipeline.PipelineRun)
+	if e.pipeEngine != nil {
+		allRuns = e.pipeEngine.ListRuns(wsID)
+		for _, r := range allRuns {
+			if r != nil {
+				runsByID[r.ID] = r
+			}
+		}
+		if e.reconcileOrphanedInProgressTasks(wsID, allTasks, runsByID, goalByID, now) > 0 {
+			allTasks = e.taskStore.List(wsID)
+		}
+	}
+
+	// Count queued backlog tasks for observability.
 	for _, t := range allTasks {
 		if t.Status == tasks.StatusBacklog {
 			res.QueuedTasks++
@@ -255,7 +271,7 @@ func (e *Engine) TickWorkspace(wsID string) TickResult {
 	// 2. Auto-recover budget-blocked runs once budget limits are lifted, and count active runs.
 	activeRuns := 0
 	if e.pipeEngine != nil {
-		for _, r := range e.pipeEngine.ListRuns(wsID) {
+		for _, r := range allRuns {
 			if r == nil {
 				continue
 			}
@@ -278,8 +294,14 @@ func (e *Engine) TickWorkspace(wsID string) TickResult {
 				}
 			}
 			switch r.Status {
-			case pipeline.RunRunning, pipeline.RunAwaitingApproval, pipeline.RunBlocked:
+			case pipeline.RunRunning, pipeline.RunAwaitingApproval:
 				activeRuns++
+			case pipeline.RunBlocked:
+				// Stale blocked runs (>30m without progress and not budget-resumable)
+				// must not permanently starve concurrency slots for independent tasks.
+				if r.UpdatedAt.IsZero() || now.Sub(r.UpdatedAt) <= 30*time.Minute {
+					activeRuns++
+				}
 			}
 		}
 	}
@@ -399,6 +421,140 @@ func (e *Engine) TickWorkspace(wsID string) TickResult {
 		}
 	}
 	return res
+}
+
+func isServerShutdownAbort(run *pipeline.PipelineRun) bool {
+	if run == nil {
+		return false
+	}
+	combined := strings.ToLower(strings.TrimSpace(run.AbortReason) + " " + extractRunError(run))
+	return strings.Contains(combined, "server-shutdown") ||
+		strings.Contains(combined, "graceful shutdown") ||
+		strings.Contains(combined, "server wird beendet") ||
+		strings.Contains(combined, "vor neustart beendet") ||
+		strings.Contains(combined, "server-neustart")
+}
+
+func (e *Engine) reconcileOrphanedInProgressTasks(
+	wsID string,
+	allTasks []tasks.Task,
+	runsByID map[string]*pipeline.PipelineRun,
+	goalByID map[string]Goal,
+	now time.Time,
+) int {
+	const orphanGrace = 2 * time.Minute
+	healed := 0
+	for _, t := range allTasks {
+		if t.Status != tasks.StatusInProgress {
+			continue
+		}
+		runID := strings.TrimSpace(t.PipelineRunID)
+		if runID == "" {
+			// Task is in_progress without any linked pipeline run (orphaned).
+			if t.LastError != "" || (!t.UpdatedAt.IsZero() && now.Sub(t.UpdatedAt) < orphanGrace) {
+				continue
+			}
+			backlog := tasks.StatusBacklog
+			msg := "Autopilot: Verwaister Task ohne aktiven Pipeline-Run zurück in Backlog gesetzt"
+			if _, err := e.taskStore.Update(wsID, t.ID, tasks.TaskPatch{
+				Status:    &backlog,
+				LastError: &msg,
+			}); err == nil {
+				healed++
+				e.publishEvent(bus.Event{
+					WorkspaceID: wsID,
+					Provider:    "autopilot",
+					AgentName:   "autopilot",
+					Type:        bus.EventTask,
+					Message:     fmt.Sprintf("Autopilot: Verwaister Task %q ohne Pipeline-Run zurück in Backlog gesetzt", t.Title),
+					Data: map[string]any{
+						"taskId": t.ID,
+						"status": tasks.StatusBacklog,
+					},
+				})
+			}
+			continue
+		}
+
+		run, exists := runsByID[runID]
+		if !exists {
+			if !t.UpdatedAt.IsZero() && now.Sub(t.UpdatedAt) < orphanGrace {
+				continue
+			}
+			backlog := tasks.StatusBacklog
+			emptyRun := ""
+			msg := fmt.Sprintf("Autopilot: Verknüpfter Pipeline-Run %s existiert nicht mehr — zurück in Backlog", runID)
+			if _, err := e.taskStore.Update(wsID, t.ID, tasks.TaskPatch{
+				Status:        &backlog,
+				PipelineRunID: &emptyRun,
+				LastError:     &msg,
+			}); err == nil {
+				healed++
+			}
+			continue
+		}
+
+		switch run.Status {
+		case pipeline.RunDone:
+			nextStatus := tasks.StatusReview
+			if run.AutoMergeToDevelop && !isChangesRequested(run) {
+				nextStatus = tasks.StatusDone
+			}
+			emptyErr := ""
+			if _, err := e.taskStore.Update(wsID, t.ID, tasks.TaskPatch{
+				Status:    &nextStatus,
+				LastError: &emptyErr,
+			}); err == nil {
+				healed++
+			}
+		case pipeline.RunAborted:
+			if !isServerShutdownAbort(run) {
+				continue
+			}
+			backlog := tasks.StatusBacklog
+			emptyRun := ""
+			msg := fmt.Sprintf("Autopilot: Nach Server-Neustart (Run %s) automatisch wieder in Backlog eingereiht", run.ID)
+			if _, err := e.taskStore.Update(wsID, t.ID, tasks.TaskPatch{
+				Status:        &backlog,
+				PipelineRunID: &emptyRun,
+				LastError:     &msg,
+			}); err == nil {
+				healed++
+				e.publishEvent(bus.Event{
+					WorkspaceID: wsID,
+					Provider:    "autopilot",
+					AgentName:   "autopilot",
+					RunID:       run.ID,
+					Type:        bus.EventTask,
+					Message:     fmt.Sprintf("Autopilot: Task %q nach Server-Neustart automatisch wieder in Backlog eingereiht", t.Title),
+					Data: map[string]any{
+						"taskId": t.ID,
+						"status": tasks.StatusBacklog,
+					},
+				})
+			}
+		case pipeline.RunFailed:
+			maxRetries := 1
+			if g, ok := goalByID[t.GoalID]; ok {
+				maxRetries = g.MaxRetriesPerTask
+			}
+			if t.AutoRetryCount < maxRetries {
+				nextRetry := t.AutoRetryCount + 1
+				backlog := tasks.StatusBacklog
+				emptyRun := ""
+				errMsg := extractRunError(run)
+				if _, err := e.taskStore.Update(wsID, t.ID, tasks.TaskPatch{
+					Status:         &backlog,
+					PipelineRunID:  &emptyRun,
+					AutoRetryCount: &nextRetry,
+					LastError:      &errMsg,
+				}); err == nil {
+					healed++
+				}
+			}
+		}
+	}
+	return healed
 }
 
 func (e *Engine) pickNextTask(wsID string, activeGoals []Goal, allowStandalone bool) (tasks.Task, *Goal, bool) {
@@ -591,7 +747,10 @@ func (e *Engine) OnPipelineUpdate(run *pipeline.PipelineRun) {
 		return
 
 	case pipeline.RunAborted:
+		shutdownAbort := isServerShutdownAbort(run)
 		// Manual abort must NEVER trigger an automatic retry or reset the task to backlog.
+		// Server-shutdown aborts, however, automatically requeue the task so restarts never leave
+		// tasks permanently stuck in "In Arbeit".
 		abortMsg := "Pipeline manuell abgebrochen"
 		if reason := strings.TrimSpace(run.AbortReason); reason != "" && !strings.EqualFold(reason, abortMsg) {
 			abortMsg = fmt.Sprintf("Pipeline manuell abgebrochen (%s)", reason)
@@ -603,6 +762,30 @@ func (e *Engine) OnPipelineUpdate(run *pipeline.PipelineRun) {
 			}
 			// Preserve already completed or in-review tasks.
 			if t.Status == tasks.StatusDone || t.Status == tasks.StatusReview {
+				continue
+			}
+			if shutdownAbort {
+				backlog := tasks.StatusBacklog
+				emptyRun := ""
+				requeueMsg := "Nach Server-Neustart automatisch wieder in Backlog eingereiht"
+				_, _ = e.taskStore.Update(wsID, t.ID, tasks.TaskPatch{
+					Status:        &backlog,
+					PipelineRunID: &emptyRun,
+					LastError:     &requeueMsg,
+				})
+				e.publishEvent(bus.Event{
+					WorkspaceID: wsID,
+					Provider:    "autopilot",
+					AgentName:   "autopilot",
+					RunID:       run.ID,
+					Type:        bus.EventTask,
+					Message:     fmt.Sprintf("Task %q nach Server-Neustart automatisch wieder in Backlog eingereiht", t.Title),
+					Data: map[string]any{
+						"taskId": t.ID,
+						"goalId": t.GoalID,
+						"status": tasks.StatusBacklog,
+					},
+				})
 				continue
 			}
 			// Keep the task out of backlog (in_progress with LastError) so Autopilot will not

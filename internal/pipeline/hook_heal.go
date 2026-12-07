@@ -37,6 +37,10 @@ type minimalPackageJSON struct {
 // defaults (e.g. "npm test" on a Go repo or a package.json without a test script) auto-heal
 // cleanly instead of crashing the pipeline with cryptic exit codes like npm ENOENT (254).
 func resolveAutoHealedHook(execDir, rawCommand string) hookResolution {
+	return resolveAutoHealedHookWithBase(execDir, rawCommand, "")
+}
+
+func resolveAutoHealedHookWithBase(execDir, rawCommand, baseRef string) hookResolution {
 	cmd := strings.TrimSpace(rawCommand)
 	dir := strings.TrimSpace(execDir)
 	res := hookResolution{
@@ -52,15 +56,15 @@ func resolveAutoHealedHook(execDir, rawCommand string) hookResolution {
 	isGo := strings.HasPrefix(lower, "go ")
 
 	if isNPM {
-		return autoHealNPMHook(dir, cmd, lower)
+		return autoHealNPMHook(dir, cmd, lower, baseRef)
 	}
 	if isGo {
-		return autoHealGoHook(dir, cmd)
+		return autoHealGoHook(dir, cmd, baseRef)
 	}
 	return res
 }
 
-func autoHealNPMHook(dir, cmd, lower string) hookResolution {
+func autoHealNPMHook(dir, cmd, lower, baseRef string) hookResolution {
 	pkgPath := filepath.Join(dir, "package.json")
 	if fileExistsRegular(pkgPath) {
 		return validatePackageJSONScript(dir, cmd, lower, pkgPath, false)
@@ -73,7 +77,7 @@ func autoHealNPMHook(dir, cmd, lower string) hookResolution {
 			Command: "go test ./...",
 			Healed:  true,
 			Reason:  fmt.Sprintf("Auto-Heal: kein package.json, aber go.mod erkannt → führe 'go test ./...' statt %q aus", cmd),
-		})
+		}, baseRef)
 	}
 
 	// 2. Check common frontend subdirectories for package.json
@@ -179,9 +183,9 @@ func validatePackageJSONScript(dir, cmd, lower, pkgPath string, fromSubdir bool)
 	return hookResolution{Dir: dir, Command: cmd, Healed: fromSubdir}
 }
 
-func autoHealGoHook(dir, cmd string) hookResolution {
+func autoHealGoHook(dir, cmd, baseRef string) hookResolution {
 	if fileExistsRegular(filepath.Join(dir, "go.mod")) {
-		return applyGoTestScoping(hookResolution{Dir: dir, Command: cmd})
+		return applyGoTestScoping(hookResolution{Dir: dir, Command: cmd}, baseRef)
 	}
 	for _, sub := range []string{"backend", "server", "api", "daemon"} {
 		subDir := filepath.Join(dir, sub)
@@ -191,7 +195,7 @@ func autoHealGoHook(dir, cmd string) hookResolution {
 				Command: cmd,
 				Healed:  true,
 				Reason:  fmt.Sprintf("Auto-Heal: go.mod in Unterordner '%s/' gefunden → führe %q dort aus", sub, cmd),
-			})
+			}, baseRef)
 		}
 	}
 	if fileExistsRegular(filepath.Join(dir, "package.json")) {
@@ -208,11 +212,11 @@ func autoHealGoHook(dir, cmd string) hookResolution {
 
 const gitScopeTimeout = 5 * time.Second
 
-func applyGoTestScoping(res hookResolution) hookResolution {
+func applyGoTestScoping(res hookResolution, baseRef string) hookResolution {
 	if res.Skip || res.Dir == "" || res.Command == "" {
 		return res
 	}
-	scopedCmd, pkgs, ok := scopeGoTestCommand(res.Dir, res.Command)
+	scopedCmd, pkgs, ok := scopeGoTestCommand(res.Dir, res.Command, baseRef)
 	if !ok {
 		return res
 	}
@@ -231,9 +235,10 @@ func applyGoTestScoping(res hookResolution) hookResolution {
 }
 
 // scopeGoTestCommand rewrites a `go test ... ./...` command so that `./...` is replaced
-// with the sorted list of Go packages that contain changed `.go` files in the git worktree.
+// with the sorted list of Go packages that contain changed `.go` files in the git worktree
+// (including committed changes since baseRef if provided).
 // If go.mod/go.sum changed, no `.go` files changed, or git inspection fails, it keeps `./...`.
-func scopeGoTestCommand(dir, cmd string) (string, []string, bool) {
+func scopeGoTestCommand(dir, cmd, baseRef string) (string, []string, bool) {
 	fields := strings.Fields(cmd)
 	if len(fields) < 3 || !strings.EqualFold(fields[0], "go") || !strings.EqualFold(fields[1], "test") {
 		return cmd, nil, false
@@ -253,7 +258,7 @@ func scopeGoTestCommand(dir, cmd string) (string, []string, bool) {
 		return cmd, nil, false
 	}
 
-	pkgs, ok := changedGoPackages(dir)
+	pkgs, ok := changedGoPackages(dir, baseRef)
 	if !ok || len(pkgs) == 0 {
 		return cmd, nil, false
 	}
@@ -269,11 +274,11 @@ func isShellOperator(tok string) bool {
 	return tok == "&&" || tok == "||" || tok == ";" || tok == "|"
 }
 
-func changedGoPackages(dir string) ([]string, bool) {
+func changedGoPackages(dir, baseRef string) ([]string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitScopeTimeout)
 	defer cancel()
 
-	topCmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel")
+	topCmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "rev-parse", "--show-toplevel")
 	topCmd.Dir = dir
 	topOut, err := topCmd.Output()
 	if err != nil {
@@ -290,7 +295,8 @@ func changedGoPackages(dir string) ([]string, bool) {
 		}
 	}
 
-	statusCmd := exec.CommandContext(ctx, "git", "status", "--porcelain", "-uall", "-z")
+	// git status --porcelain -uall -z covers staged, unstaged, and untracked changes relative to HEAD.
+	statusCmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "status", "--porcelain", "-uall", "-z")
 	statusCmd.Dir = dir
 	statusOut, statusErr := statusCmd.Output()
 	if statusErr == nil {
@@ -311,18 +317,25 @@ func changedGoPackages(dir string) ([]string, bool) {
 		}
 	}
 
-	diffCmd := exec.CommandContext(ctx, "git", "diff", "--name-only", "-z", "HEAD")
-	diffCmd.Dir = dir
-	diffOut, diffErr := diffCmd.Output()
-	if diffErr == nil {
-		for _, entry := range bytes.Split(diffOut, []byte{0}) {
-			if len(entry) > 0 {
-				addPath(string(entry))
+	// Also include files committed on the worktree branch since baseRef so agents that commit
+	// before postHook runs still benefit from package-scoped `go test`.
+	var commitDiffErr error
+	cleanBase := strings.TrimSpace(baseRef)
+	if cleanBase != "" && !strings.HasPrefix(cleanBase, "-") && !strings.ContainsAny(cleanBase, " \t\r\n\x00") {
+		commitCmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "diff", "--name-only", "-z", cleanBase+"...HEAD", "--")
+		commitCmd.Dir = dir
+		var commitOut []byte
+		commitOut, commitDiffErr = commitCmd.Output()
+		if commitDiffErr == nil {
+			for _, entry := range bytes.Split(commitOut, []byte{0}) {
+				if len(entry) > 0 {
+					addPath(string(entry))
+				}
 			}
 		}
 	}
 
-	if statusErr != nil && diffErr != nil {
+	if statusErr != nil && (cleanBase == "" || commitDiffErr != nil) {
 		return nil, false
 	}
 	if len(changedPaths) == 0 {

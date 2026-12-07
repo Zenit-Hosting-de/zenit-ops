@@ -459,3 +459,48 @@ func (s *Server) handleCleanupPipelineWorktrees(w http.ResponseWriter, r *http.R
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"removed": removed})
 }
+
+func (s *Server) handleDeployPipeline(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	runID := r.PathValue("runId")
+	var req pipeline.DeployRunOptions
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !req.DryRun {
+		rawDry := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("dryRun")))
+		if rawDry == "true" || rawDry == "1" {
+			req.DryRun = true
+		}
+	}
+	if req.Async && !req.DryRun {
+		if err := s.deps.Pipeline.StartAsyncDeploy(id, runID, req); err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"runId":    runID,
+			"async":    true,
+			"accepted": true,
+			"allOk":    true,
+			"results":  []pipeline.PipelineDeployLayerResult{},
+		})
+		return
+	}
+	results, err := s.deps.Pipeline.DeployRunWithOptions(r.Context(), id, runID, req)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	allOK := true
+	for _, item := range results {
+		if item.Status == "failed" {
+			allOK = false
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"runId":   runID,
+		"dryRun":  req.DryRun,
+		"allOk":   allOK,
+		"results": results,
+	})
+}

@@ -114,6 +114,7 @@ type SynthesisReport struct {
 	VerifierAgent    string    `json:"verifierAgent,omitempty"`
 	VerifierVerdict  string    `json:"verifierVerdict,omitempty"`
 	VerifierOutput   string    `json:"verifierOutput,omitempty"`
+	AffectedLayers   []string  `json:"affectedLayers,omitempty"`
 	GeneratedAt      time.Time `json:"generatedAt"`
 }
 
@@ -174,6 +175,7 @@ type LayerExecution struct {
 	WorkDir              string             `json:"workDir,omitempty"`
 	WorktreeRoot         string             `json:"worktreeRoot,omitempty"`
 	UsingWorktree        bool               `json:"usingWorktree,omitempty"`
+	WorktreeCleaned      bool               `json:"worktreeCleaned,omitempty"`
 	BaseBranch           string             `json:"baseBranch,omitempty"`
 	Status               LayerState         `json:"status"`
 	Provider             string             `json:"provider"`
@@ -351,6 +353,7 @@ type PipelineRun struct {
 	MaxVerifierFixLoops   int                                `json:"maxVerifierFixLoops,omitempty"`
 	VerifierFixCount     int                                `json:"verifierFixCount,omitempty"`
 	AutoPRError          string                             `json:"autoPrError,omitempty"`
+	DeployResults        []PipelineDeployLayerResult        `json:"deployResults,omitempty"`
 	CreatedAt            time.Time                          `json:"createdAt"`
 	UpdatedAt            time.Time                          `json:"updatedAt"`
 	FinishedAt           time.Time                          `json:"finishedAt,omitempty"`
@@ -417,10 +420,11 @@ type PipelineReview struct {
 
 // CreatePRsRequest configures 1-click linked Pull Request creation across a pipeline run.
 type CreatePRsRequest struct {
-	TitlePrefix string   `json:"titlePrefix,omitempty"`
-	Draft       bool     `json:"draft,omitempty"`
-	LayerIDs    []string `json:"layerIds,omitempty"`
-	DryRun      bool     `json:"dryRun,omitempty"`
+	TitlePrefix        string   `json:"titlePrefix,omitempty"`
+	Draft              bool     `json:"draft,omitempty"`
+	LayerIDs           []string `json:"layerIds,omitempty"`
+	DryRun             bool     `json:"dryRun,omitempty"`
+	AutoMergeWhenGreen *bool    `json:"autoMergeWhenGreen,omitempty"`
 }
 
 // PRPreviewItem describes a planned Pull/Merge Request produced during a dry-run preview.
@@ -463,4 +467,36 @@ type PipelineMergeLayerResult struct {
 	BranchDeleted   bool   `json:"branchDeleted,omitempty"`
 	Message         string `json:"message,omitempty"`
 	Error           string `json:"error,omitempty"`
+}
+
+// PipelineDeployLayerResult reports the deployment outcome for one layer in a pipeline run.
+type PipelineDeployLayerResult struct {
+	LayerID           string    `json:"layerId"`
+	LayerName         string    `json:"layerName"`
+	Mode              string    `json:"mode"` // "gitlab-ci" | "ssh" | "none"
+	Environment       string    `json:"environment,omitempty"`
+	Target            string    `json:"target,omitempty"`
+	TargetBranch      string    `json:"targetBranch,omitempty"`
+	PreCommand        string    `json:"preCommand,omitempty"`
+	Command           string    `json:"command,omitempty"`
+	HealthCheckURL    string    `json:"healthCheckUrl,omitempty"`
+	RollbackCommand   string    `json:"rollbackCommand,omitempty"`
+	DryRun            bool      `json:"dryRun,omitempty"`
+	Phase             string    `json:"phase,omitempty"` // "waiting_for_mr" | "waiting_for_ci" | "pre_command" | "deploying_ssh" | "health_check" | "rolling_back" | "done"
+	Status            string    `json:"status"`          // "running" | "deployed" | "rolled_back" | "ci_triggered" | "dry_run" | "skipped" | "failed"
+	Host              string    `json:"host,omitempty"`
+	ExitCode          int       `json:"exitCode,omitempty"`
+	PreCommandOutput  string    `json:"preCommandOutput,omitempty"`
+	Stdout            string    `json:"stdout,omitempty"`
+	Stderr            string    `json:"stderr,omitempty"`
+	HealthCheckStatus string    `json:"healthCheckStatus,omitempty"` // "passed" | "failed" | "skipped"
+	HealthCheckOutput string    `json:"healthCheckOutput,omitempty"`
+	RollbackStatus    string    `json:"rollbackStatus,omitempty"` // "rolled_back" | "rollback_failed"
+	RollbackOutput    string    `json:"rollbackOutput,omitempty"`
+	CleanupDone       bool      `json:"cleanupDone,omitempty"`
+	PRURL             string    `json:"prUrl,omitempty"`
+	Message           string    `json:"message,omitempty"`
+	Error             string    `json:"error,omitempty"`
+	StartedAt         time.Time `json:"startedAt,omitempty"`
+	FinishedAt        time.Time `json:"finishedAt,omitempty"`
 }
