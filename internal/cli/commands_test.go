@@ -183,7 +183,7 @@ func TestRun_Doctor(t *testing.T) {
 	// Test all-tools-present case deterministically
 	var allOut, allErr bytes.Buffer
 	allLookPath := func(bin string) (string, error) {
-		return "/usr/local/bin/" + bin, nil
+		return "/nonexistent/bin/" + bin, nil // never execute tools installed on the test machine
 	}
 	if code := runDoctor(nil, &allOut, &allErr, "0.9.0", dataDir, allLookPath); code != 0 {
 		t.Fatalf("runDoctor all tools returned %d", code)

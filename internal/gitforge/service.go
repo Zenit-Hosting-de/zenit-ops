@@ -544,8 +544,14 @@ func (s *Service) GetLatestBranchPipeline(ctx context.Context, repoPath, branch 
 	return nil, nil
 }
 
-// EnableAutoMergeForPR enables auto-merge (GitLab merge_when_pipeline_succeeds / GitHub merge)
-// on an existing PR/MR for repoPath, retrying briefly when GitLab is still computing mergeability.
+// autoMergeEnabler is implemented by clients whose forge has a dedicated auto-merge operation.
+type autoMergeEnabler interface {
+	EnableAutoMerge(ctx context.Context, fullPath string, number int, req MergePRRequest) error
+}
+
+// EnableAutoMergeForPR merges an existing PR/MR for repoPath as soon as its CI is green (GitLab
+// merge_when_pipeline_succeeds / GitHub auto-merge), retrying briefly when GitLab is still computing
+// mergeability. It never merges while CI is still running or has failed.
 func (s *Service) EnableAutoMergeForPR(ctx context.Context, repoPath string, number int, deleteBranch bool) error {
 	dir := strings.TrimSpace(repoPath)
 	if dir == "" {
@@ -566,6 +572,10 @@ func (s *Service) EnableAutoMergeForPR(ctx context.Context, repoPath string, num
 		Method:                    "merge",
 		DeleteBranch:              deleteBranch,
 		MergeWhenPipelineSucceeds: detected.Provider == ProviderGitLab,
+	}
+
+	if enabler, ok := client.(autoMergeEnabler); ok {
+		return enabler.EnableAutoMerge(ctx, detected.FullPath, number, req)
 	}
 
 	backoffs := []time.Duration{0, 1200 * time.Millisecond, 2500 * time.Millisecond, 4000 * time.Millisecond}

@@ -447,7 +447,7 @@ func (e *Engine) ReviewForgePR(ctx context.Context, ws config.Workspace, req Rev
 		})
 	}
 
-	prompt := buildForgePRReviewPrompt(ws, detected, pr, files, comments, policy.ExtraInstructions)
+	prompt, diffComplete := buildForgePRReviewPrompt(ws, detected, pr, files, comments, policy.ExtraInstructions)
 	startTime := time.Now()
 	reviewWatchdog := providers.NewIdleWatchdog(ctx, time.Duration(prReviewTimeoutSec)*time.Second, repoPath)
 	defer reviewWatchdog.Stop()
@@ -519,6 +519,12 @@ func (e *Engine) ReviewForgePR(ctx context.Context, ws config.Workspace, req Rev
 		verdict = "CHANGES_REQUESTED"
 	}
 
+	// An aborted reviewer has not seen everything: keep its findings, but never report a pass.
+	if runErr != nil && verdict == "PASS" {
+		verdict = "COMMENT"
+		summary = strings.TrimSpace("Review unvollständig (Reviewer wurde vorzeitig beendet). " + summary)
+	}
+
 	report := &PRReviewReport{
 		ID:             fmt.Sprintf("prrev-%d-%d", pr.Number, time.Now().UTC().UnixNano()%1_000_000),
 		WorkspaceID:    ws.ID,
@@ -556,7 +562,7 @@ func (e *Engine) ReviewForgePR(ctx context.Context, ws config.Workspace, req Rev
 		case "CHANGES_REQUESTED":
 			event = "REQUEST_CHANGES"
 		case "PASS":
-			if policy.AutoApproveIfClean && critCount == 0 {
+			if policy.AutoApproveIfClean && critCount == 0 && diffComplete {
 				event = "APPROVE"
 			}
 		}
@@ -764,7 +770,8 @@ func buildForgePRReviewPrompt(
 	files []gitforge.PRFileDiff,
 	comments []gitforge.PRComment,
 	extraInstructions string,
-) string {
+) (prompt string, diffComplete bool) {
+	diffComplete = true
 	var sb strings.Builder
 	sb.WriteString("[Zenit Ops Automatisches Senior-KI MR/PR Code-Review — Read-Only]\n")
 	sb.WriteString("Du prüfst einen GitLab Merge Request / GitHub Pull Request tiefgehend auf Bugs, Sicherheitslücken, Race-Conditions, Breaking Changes, fehlende Tests und Architektur-Qualität.\n")
@@ -800,20 +807,38 @@ func buildForgePRReviewPrompt(
 			continue
 		}
 		patch := strings.TrimSpace(f.Patch)
-		if patch != "" && remaining > 300 {
-			perFile := 4000
-			if remaining < perFile {
-				perFile = remaining
+		if patch == "" {
+			// Forges omit the patch of very large files but still report changed lines.
+			if f.Additions+f.Deletions > 0 {
+				diffComplete = false
+				sb.WriteString("*(Diff nicht verfügbar)*\n")
 			}
-			clipped := truncateText(patch, perFile)
-			remaining -= len([]rune(clipped))
-			fmt.Fprintf(&sb, "```diff\n%s\n```\n", clipped)
+			continue
 		}
+		if remaining <= 300 {
+			diffComplete = false
+			sb.WriteString("*(Diff aus Platzgründen ausgelassen)*\n")
+			continue
+		}
+		perFile := 4000
+		if remaining < perFile {
+			perFile = remaining
+		}
+		clipped := truncateText(patch, perFile)
+		if clipped != patch {
+			diffComplete = false
+		}
+		remaining -= len([]rune(clipped))
+		fmt.Fprintf(&sb, "```diff\n%s\n```\n", clipped)
+	}
+
+	if !diffComplete {
+		sb.WriteString("\nHinweis: Der Diff ist unvollständig. Bewerte nur, was du siehst, und benenne die Lücke in der Zusammenfassung.\n")
 	}
 
 	sb.WriteString("\n## Ausgabeformat (EXAKT EIN JSON-Block)\n")
 	sb.WriteString("```json\n{\n  \"verdict\": \"PASS | CHANGES_REQUESTED | COMMENT\",\n  \"summary\": \"Kompakte Gesamtbewertung auf Deutsch (2-4 Sätze)\",\n  \"findings\": [\n    {\n      \"severity\": \"critical | warning | info\",\n      \"file\": \"pfad/zur/datei.ext\",\n      \"line\": 42,\n      \"title\": \"Kurzer Titel\",\n      \"message\": \"Konkrete Fehler-/Risikobeschreibung\",\n      \"suggestion\": \"Konkreter Fix-Vorschlag\"\n    }\n  ]\n}\n```\n")
-	return sb.String()
+	return sb.String(), diffComplete
 }
 
 func parseForgePRReviewOutput(raw string) (verdict, summary string, findings []PRReviewFinding) {

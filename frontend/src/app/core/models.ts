@@ -1449,7 +1449,10 @@ export type AutomationKind =
   | 'safety_handoff'
   | 'custom_prompt'
   | 'pipeline'
-  | 'script';
+  | 'script'
+  | 'webhook'
+  | 'ssh_check'
+  | 'deploy';
 
 export interface AutomationRunLog {
   timestamp: string;
@@ -1466,6 +1469,7 @@ export interface ScheduledTask {
   intervalMinutes: number;
   cronExpr?: string;
   timeoutMinutes?: number;
+  maxRetries?: number;
   enabled: boolean;
   layerId?: string;
   prompt?: string;

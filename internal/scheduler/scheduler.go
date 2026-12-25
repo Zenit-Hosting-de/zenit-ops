@@ -11,8 +11,10 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -104,19 +106,19 @@ type RunLog struct {
 
 // Task models a persistent scheduled automation belonging to a workspace.
 type Task struct {
-	ID              string         `json:"id"`
-	WorkspaceID     string         `json:"workspaceId"`
-	Name            string         `json:"name"`
-	Kind            AutomationKind `json:"kind"`
-	IntervalMinutes int            `json:"intervalMinutes"`
-	CronExpr        string         `json:"cronExpr,omitempty"`
-	TimeoutMinutes  int            `json:"timeoutMinutes,omitempty"`
-	MaxRetries      int            `json:"maxRetries,omitempty"`
-	Enabled         bool           `json:"enabled"`
-	LayerID         string         `json:"layerId,omitempty"`
-	Prompt          string         `json:"prompt,omitempty"`
-	ScriptID        string         `json:"scriptId,omitempty"`
-	Subagent        string         `json:"subagent,omitempty"`
+	ID               string         `json:"id"`
+	WorkspaceID      string         `json:"workspaceId"`
+	Name             string         `json:"name"`
+	Kind             AutomationKind `json:"kind"`
+	IntervalMinutes  int            `json:"intervalMinutes"`
+	CronExpr         string         `json:"cronExpr,omitempty"`
+	TimeoutMinutes   int            `json:"timeoutMinutes,omitempty"`
+	MaxRetries       int            `json:"maxRetries,omitempty"`
+	Enabled          bool           `json:"enabled"`
+	LayerID          string         `json:"layerId,omitempty"`
+	Prompt           string         `json:"prompt,omitempty"`
+	ScriptID         string         `json:"scriptId,omitempty"`
+	Subagent         string         `json:"subagent,omitempty"`
 	Provider         string         `json:"provider,omitempty"`
 	Model            string         `json:"model,omitempty"`
 	Effort           string         `json:"effort,omitempty"`
@@ -126,27 +128,27 @@ type Task struct {
 	NotifyWebhookURL string         `json:"notifyWebhookUrl,omitempty"` // Optional Discord/Slack/n8n alert webhook URL
 	NotifyOn         string         `json:"notifyOn,omitempty"`         // "error" (default), "success", "always"
 	LastRunAt        *time.Time     `json:"lastRunAt,omitempty"`
-	NextRunAt       *time.Time     `json:"nextRunAt,omitempty"`
-	LastStatus      string         `json:"lastStatus,omitempty"` // "ok", "error", "running"
-	LastSummary     string         `json:"lastSummary,omitempty"`
-	RunCount        int            `json:"runCount"`
-	History         []RunLog       `json:"history,omitempty"`
-	CreatedAt       time.Time      `json:"createdAt"`
+	NextRunAt        *time.Time     `json:"nextRunAt,omitempty"`
+	LastStatus       string         `json:"lastStatus,omitempty"` // "ok", "error", "running"
+	LastSummary      string         `json:"lastSummary,omitempty"`
+	RunCount         int            `json:"runCount"`
+	History          []RunLog       `json:"history,omitempty"`
+	CreatedAt        time.Time      `json:"createdAt"`
 }
 
 // TaskPatch defines partial updates applied to an existing scheduled Task.
 // Nil pointer fields are left untouched.
 type TaskPatch struct {
-	Name            *string `json:"name,omitempty"`
-	IntervalMinutes *int    `json:"intervalMinutes,omitempty"`
-	CronExpr        *string `json:"cronExpr,omitempty"`
-	TimeoutMinutes  *int    `json:"timeoutMinutes,omitempty"`
-	MaxRetries      *int    `json:"maxRetries,omitempty"`
-	Enabled         *bool   `json:"enabled,omitempty"`
-	LayerID         *string `json:"layerId,omitempty"`
-	Prompt          *string `json:"prompt,omitempty"`
-	ScriptID        *string `json:"scriptId,omitempty"`
-	Subagent        *string `json:"subagent,omitempty"`
+	Name             *string `json:"name,omitempty"`
+	IntervalMinutes  *int    `json:"intervalMinutes,omitempty"`
+	CronExpr         *string `json:"cronExpr,omitempty"`
+	TimeoutMinutes   *int    `json:"timeoutMinutes,omitempty"`
+	MaxRetries       *int    `json:"maxRetries,omitempty"`
+	Enabled          *bool   `json:"enabled,omitempty"`
+	LayerID          *string `json:"layerId,omitempty"`
+	Prompt           *string `json:"prompt,omitempty"`
+	ScriptID         *string `json:"scriptId,omitempty"`
+	Subagent         *string `json:"subagent,omitempty"`
 	Provider         *string `json:"provider,omitempty"`
 	Model            *string `json:"model,omitempty"`
 	Effort           *string `json:"effort,omitempty"`
@@ -198,6 +200,7 @@ type Engine struct {
 	sem          chan struct{}
 	activeWG     sync.WaitGroup
 	started      bool
+	baseCtx      context.Context // lifetime of the scheduler; ends every task on shutdown
 	stopDone     chan struct{}
 	tickInterval time.Duration
 	retryBackoff time.Duration
@@ -254,6 +257,19 @@ func (e *Engine) CancelRunning(wsID, taskID string) bool {
 	return true
 }
 
+// newTaskContextLocked derives a cancelable task context that also ends when the scheduler stops.
+func (e *Engine) newTaskContextLocked(ctx context.Context) (context.Context, context.CancelFunc) {
+	taskCtx, cancel := context.WithCancel(ctx)
+	if e.baseCtx == nil {
+		return taskCtx, cancel
+	}
+	stop := context.AfterFunc(e.baseCtx, cancel)
+	return taskCtx, func() {
+		stop()
+		cancel()
+	}
+}
+
 // SetExecutor attaches or replaces the task execution function in a thread-safe manner.
 func (e *Engine) SetExecutor(exec ExecutorFunc) {
 	e.mu.Lock()
@@ -279,6 +295,7 @@ func (e *Engine) Start(ctx context.Context) {
 		return
 	}
 	e.started = true
+	e.baseCtx = ctx
 	interval := e.tickInterval
 	if interval <= 0 {
 		interval = DefaultTickInterval
@@ -292,6 +309,7 @@ func (e *Engine) Start(ctx context.Context) {
 			e.activeWG.Wait()
 			e.mu.Lock()
 			e.started = false
+			e.baseCtx = nil
 			e.mu.Unlock()
 			close(done)
 		}()
@@ -382,25 +400,29 @@ func (e *Engine) Create(workspaceID string, input Task) (Task, error) {
 		}
 	}
 
+	if err := validateNotifyWebhookURL(input.NotifyWebhookURL); err != nil {
+		return Task{}, err
+	}
+
 	interval := clampInterval(input.IntervalMinutes)
 	timeoutMin := clampTimeoutMinutes(input.TimeoutMinutes)
 	maxRetries := clampMaxRetries(input.MaxRetries)
 	now := e.now()
 
 	task := Task{
-		ID:              newTaskID(),
-		WorkspaceID:     wsID,
-		Name:            name,
-		Kind:            kind,
-		IntervalMinutes: interval,
-		CronExpr:        cronExpr,
-		TimeoutMinutes:  timeoutMin,
-		MaxRetries:      maxRetries,
-		Enabled:         input.Enabled,
-		LayerID:         strings.TrimSpace(input.LayerID),
-		Prompt:          strings.TrimSpace(input.Prompt),
-		ScriptID:        strings.TrimSpace(input.ScriptID),
-		Subagent:        strings.TrimSpace(input.Subagent),
+		ID:               newTaskID(),
+		WorkspaceID:      wsID,
+		Name:             name,
+		Kind:             kind,
+		IntervalMinutes:  interval,
+		CronExpr:         cronExpr,
+		TimeoutMinutes:   timeoutMin,
+		MaxRetries:       maxRetries,
+		Enabled:          input.Enabled,
+		LayerID:          strings.TrimSpace(input.LayerID),
+		Prompt:           strings.TrimSpace(input.Prompt),
+		ScriptID:         strings.TrimSpace(input.ScriptID),
+		Subagent:         strings.TrimSpace(input.Subagent),
 		Provider:         strings.TrimSpace(input.Provider),
 		Model:            strings.TrimSpace(input.Model),
 		Effort:           strings.TrimSpace(input.Effort),
@@ -524,6 +546,9 @@ func (e *Engine) Update(workspaceID, id string, patch TaskPatch) (Task, error) {
 		updated.OnFailureTaskID = strings.TrimSpace(*patch.OnFailureTaskID)
 	}
 	if patch.NotifyWebhookURL != nil {
+		if err := validateNotifyWebhookURL(*patch.NotifyWebhookURL); err != nil {
+			return Task{}, err
+		}
 		updated.NotifyWebhookURL = strings.TrimSpace(*patch.NotifyWebhookURL)
 	}
 	if patch.NotifyOn != nil {
@@ -569,6 +594,15 @@ func (e *Engine) Delete(workspaceID, id string) error {
 	nextTasks := make([]Task, 0, len(e.tasks)-1)
 	nextTasks = append(nextTasks, e.tasks[:idx]...)
 	nextTasks = append(nextTasks, e.tasks[idx+1:]...)
+	// Drop workflow links to the deleted task so no chain points into nowhere.
+	for i := range nextTasks {
+		if nextTasks[i].OnSuccessTaskID == id {
+			nextTasks[i].OnSuccessTaskID = ""
+		}
+		if nextTasks[i].OnFailureTaskID == id {
+			nextTasks[i].OnFailureTaskID = ""
+		}
+	}
 	if err := e.saveTasksLocked(nextTasks); err != nil {
 		return err
 	}
@@ -608,7 +642,7 @@ func (e *Engine) RunNow(ctx context.Context, workspaceID, id string) (Task, erro
 
 	taskID := e.tasks[idx].ID
 	taskWSID := e.tasks[idx].WorkspaceID
-	taskCtx, taskCancel := context.WithCancel(ctx)
+	taskCtx, taskCancel := e.newTaskContextLocked(ctx)
 	e.running[taskID] = true
 	e.cancelFuncs[taskID] = runningCancel{wsID: taskWSID, cancel: taskCancel}
 	e.tasks[idx].LastStatus = StatusRunning
@@ -657,7 +691,7 @@ func (e *Engine) Tick(ctx context.Context, now time.Time) int {
 		if e.running[t.ID] {
 			continue
 		}
-		taskCtx, taskCancel := context.WithCancel(ctx)
+		taskCtx, taskCancel := e.newTaskContextLocked(ctx)
 		prevStatus := t.LastStatus
 		e.running[t.ID] = true
 		e.cancelFuncs[t.ID] = runningCancel{wsID: t.WorkspaceID, cancel: taskCancel}
@@ -718,6 +752,18 @@ func (e *Engine) executeReservedTask(taskCtx context.Context, taskCancel context
 	timeout := time.Duration(clampTimeoutMinutes(taskSnap.TimeoutMinutes)) * time.Minute
 	runCtx, cancel := context.WithTimeout(taskCtx, timeout)
 	defer cancel()
+
+	// Everything this task causes (chained tasks, deploy and pipeline events) remembers its ancestry,
+	// so workflows can never trigger one of their own ancestors again.
+	cs := chainStateFromContext(taskCtx)
+	ancestry := make([]string, 0, len(cs.visited)+1)
+	for id := range cs.visited {
+		if id != taskID {
+			ancestry = append(ancestry, id)
+		}
+	}
+	sort.Strings(ancestry)
+	runCtx = bus.WithAutomationOrigin(runCtx, append(ancestry, taskID))
 
 	maxRetries := clampMaxRetries(taskSnap.MaxRetries)
 	e.mu.RLock()
@@ -871,6 +917,11 @@ func (e *Engine) executeReservedTask(taskCtx context.Context, taskCancel context
 		}
 	}
 
+	// A task stopped by the user or by shutdown did not fail: neither alert nor start follow-up tasks.
+	if execErr != nil && taskCtx.Err() != nil {
+		return updated, execErr
+	}
+
 	// Fire optional per-task completion webhook notification (Discord/Slack/n8n compatible).
 	if strings.TrimSpace(updated.NotifyWebhookURL) != "" && shouldNotify(updated.NotifyOn, execErr == nil) {
 		e.fireCompletionNotify(updated, execErr == nil, summary, durSec)
@@ -884,7 +935,6 @@ func (e *Engine) executeReservedTask(taskCtx context.Context, taskCancel context
 		nextTaskID = strings.TrimSpace(updated.OnFailureTaskID)
 	}
 	if nextTaskID != "" && nextTaskID != updated.ID {
-		cs := chainStateFromContext(taskCtx)
 		if cs.depth < maxChainDepth && !cs.visited[nextTaskID] {
 			nextVisited := make(map[string]bool, len(cs.visited)+2)
 			for k, v := range cs.visited {
@@ -966,23 +1016,23 @@ func (e *Engine) handleBusEvent(ctx context.Context, ev bus.Event) {
 	if wsID == "" || ev.Data == nil {
 		return
 	}
-	if rawEv, ok := ev.Data["event"].(string); ok {
-		evName := normalizeTriggerEvent(rawEv)
-		if evName != "" {
-			e.TriggerEvent(ctx, wsID, evName)
-			return
-		}
+	rawEv, _ := ev.Data["event"].(string)
+	evName := normalizeTriggerEvent(rawEv)
+	if evName == "" {
+		return
 	}
-	if ev.Provider == "pipeline" {
-		if status, ok := ev.Data["pipelineStatus"].(string); ok && strings.EqualFold(strings.TrimSpace(status), "DONE") {
-			e.TriggerEvent(ctx, wsID, TriggerPipelineCompleted)
-		}
-	}
+	origin, _ := ev.Data[bus.DataKeyAutomationOrigin].([]string)
+	e.triggerEvent(ctx, wsID, evName, origin)
 }
 
 // TriggerEvent dispatches all enabled automations in workspaceID subscribed to eventName.
 // Returns the number of dispatched tasks.
 func (e *Engine) TriggerEvent(ctx context.Context, workspaceID, eventName string) int {
+	return e.triggerEvent(ctx, workspaceID, eventName, nil)
+}
+
+// triggerEvent additionally skips the automations in origin, because they caused the event themselves.
+func (e *Engine) triggerEvent(ctx context.Context, workspaceID, eventName string, origin []string) int {
 	wsID := strings.TrimSpace(workspaceID)
 	evName := normalizeTriggerEvent(eventName)
 	if wsID == "" || evName == "" {
@@ -990,6 +1040,13 @@ func (e *Engine) TriggerEvent(ctx context.Context, workspaceID, eventName string
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return 0
+	}
+	visited := make(map[string]bool, len(origin))
+	for _, id := range origin {
+		visited[id] = true
 	}
 
 	type queued struct {
@@ -1008,10 +1065,10 @@ func (e *Engine) TriggerEvent(ctx context.Context, workspaceID, eventName string
 	var items []queued
 	for i := range e.tasks {
 		t := &e.tasks[i]
-		if t.WorkspaceID != wsID || !t.Enabled || t.TriggerEvent != evName || e.running[t.ID] {
+		if t.WorkspaceID != wsID || !t.Enabled || t.TriggerEvent != evName || e.running[t.ID] || visited[t.ID] {
 			continue
 		}
-		taskCtx, taskCancel := context.WithCancel(ctx)
+		taskCtx, taskCancel := e.newTaskContextLocked(context.WithValue(ctx, chainStateKeyType{}, chainState{visited: visited}))
 		prevStatus := t.LastStatus
 		e.running[t.ID] = true
 		e.cancelFuncs[t.ID] = runningCancel{wsID: t.WorkspaceID, cancel: taskCancel}
@@ -1062,7 +1119,7 @@ func (e *Engine) dispatchChainedTask(workspaceID, taskID string, nextState chain
 		e.mu.Unlock()
 		return
 	}
-	taskCtx, taskCancel := context.WithCancel(context.WithValue(context.Background(), chainStateKeyType{}, nextState))
+	taskCtx, taskCancel := e.newTaskContextLocked(context.WithValue(context.Background(), chainStateKeyType{}, nextState))
 	prevStatus := e.tasks[idx].LastStatus
 	e.running[taskID] = true
 	e.cancelFuncs[taskID] = runningCancel{wsID: workspaceID, cancel: taskCancel}
@@ -1094,7 +1151,7 @@ func (e *Engine) dispatchChainedTask(workspaceID, taskID string, nextState chain
 
 func (e *Engine) fireCompletionNotify(task Task, ok bool, summary string, durSec float64) {
 	targetURL := strings.TrimSpace(task.NotifyWebhookURL)
-	if !strings.HasPrefix(targetURL, "http://") && !strings.HasPrefix(targetURL, "https://") {
+	if validateNotifyWebhookURL(targetURL) != nil {
 		return
 	}
 	status := "ok"
@@ -1135,11 +1192,47 @@ func (e *Engine) fireCompletionNotify(task Task, ok bool, summary string, durSec
 		client := &http.Client{Timeout: 10 * time.Second}
 		resp, doErr := client.Do(req)
 		if doErr != nil {
+			// *url.Error repeats the URL, which contains the secret for Discord/Slack webhooks.
+			var urlErr *url.Error
+			if errors.As(doErr, &urlErr) {
+				doErr = urlErr.Err
+			}
+			e.reportNotifyFailure(task, doErr.Error())
 			return
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			e.reportNotifyFailure(task, fmt.Sprintf("HTTP %d", resp.StatusCode))
+		}
 	}()
+}
+
+// reportNotifyFailure makes undelivered alerts visible instead of dropping them silently.
+func (e *Engine) reportNotifyFailure(task Task, reason string) {
+	if e.bus == nil {
+		return
+	}
+	e.bus.Publish(bus.Event{
+		WorkspaceID: task.WorkspaceID,
+		Provider:    "zenit-ops",
+		AgentName:   "scheduler",
+		Type:        bus.EventError,
+		Message:     fmt.Sprintf("Benachrichtigung für Automation %q konnte nicht zugestellt werden: %s", task.Name, reason),
+		Data:        map[string]any{"taskId": task.ID, "taskName": task.Name},
+	})
+}
+
+func validateNotifyWebhookURL(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return fmt.Errorf("%w: notifyWebhookUrl muss eine gültige http(s)://-URL sein", ErrInvalidTask)
+	}
+	return nil
 }
 
 // DefaultExecutor builds the production ExecutorFunc wired to Zenit Ops' config store,
@@ -1694,6 +1787,14 @@ func (e *Engine) load() error {
 		}
 		if len(loaded[i].History) > MaxHistoryEntries {
 			loaded[i].History = append([]RunLog(nil), loaded[i].History[len(loaded[i].History)-MaxHistoryEntries:]...)
+		}
+		// Event-driven tasks have no schedule; older versions persisted one for them on restart.
+		if loaded[i].TriggerEvent != "" {
+			if loaded[i].NextRunAt != nil {
+				loaded[i].NextRunAt = nil
+				coalesced = true
+			}
+			continue
 		}
 		// Missed-run coalesce on startup: advance stale NextRunAt cleanly into the future
 		// instead of firing a stampede of missed schedules immediately on daemon restart.

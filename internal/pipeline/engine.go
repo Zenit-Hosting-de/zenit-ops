@@ -50,15 +50,15 @@ type layerRetryOverride struct {
 }
 
 type runRuntime struct {
-	run                  *PipelineRun
-	workspace            config.Workspace
-	layerConfigs         map[string]config.LayerConfig
-	resumeStack          []resumeFrame
-	visitCount           map[string]int
-	activeCount          int
-	runCostUSD           float64
-	cancel               context.CancelFunc
-	ctx                  context.Context
+	run          *PipelineRun
+	workspace    config.Workspace
+	layerConfigs map[string]config.LayerConfig
+	resumeStack  []resumeFrame
+	visitCount   map[string]int
+	activeCount  int
+	runCostUSD   float64
+	cancel       context.CancelFunc
+	ctx          context.Context
 	// Context injected into the next layer execution (contract diffs, upstream answers, retry logs, HITL answers)
 	pendingContext       map[string]layerInputContext
 	pendingInputs        map[string][]UpstreamArtifact
@@ -79,7 +79,7 @@ type layerInputContext = LayerInputContext
 type Engine struct {
 	mu               sync.RWMutex
 	runs             map[string]*runRuntime
-	deployCancels    map[string]context.CancelFunc
+	deployClaims     map[string][]*deployClaim // active deploys by run ID
 	repoLocksMu      sync.Mutex
 	repoLocks        map[string]*sync.Mutex
 	bus              *bus.Bus
@@ -377,34 +377,35 @@ func (e *Engine) StartRun(ws config.Workspace, req StartRequest) (*PipelineRun, 
 	}
 
 	run := &PipelineRun{
-		ID:             runID,
-		WorkspaceID:    ws.ID,
-		Ticket:         ticket,
-		StartLayer:     startLayerID,
-		Status:         RunRunning,
-		UseWorktrees:   useWorktrees,
-		AutoPlan:       req.AutoPlan,
-		EnableVerifier: req.EnableVerifier,
-		VerifierAgent:  strings.TrimSpace(req.VerifierAgent),
-		StrictOutcome:  req.StrictOutcome,
-		MaxCostUSD:     req.MaxCostUSD,
-		TimeoutSec:     req.TimeoutSec,
-		ActiveLayers:   []string{},
-		HopCount:            0,
-		MaxHops:             maxHops,
-		AutoRetry:           req.AutoRetry,
+		ID:                    runID,
+		WorkspaceID:           ws.ID,
+		Ticket:                ticket,
+		StartLayer:            startLayerID,
+		Status:                RunRunning,
+		UseWorktrees:          useWorktrees,
+		AutoPlan:              req.AutoPlan,
+		EnableVerifier:        req.EnableVerifier,
+		VerifierAgent:         strings.TrimSpace(req.VerifierAgent),
+		StrictOutcome:         req.StrictOutcome,
+		MaxCostUSD:            req.MaxCostUSD,
+		TimeoutSec:            req.TimeoutSec,
+		ActiveLayers:          []string{},
+		HopCount:              0,
+		MaxHops:               maxHops,
+		AutoRetry:             req.AutoRetry,
 		AutoCreatePRs:         req.AutoCreatePRs,
 		AutoPRDraft:           req.AutoPRDraft,
 		AutoMergeToDevelop:    req.AutoMergeToDevelop,
+		AutomationOrigin:      append([]string(nil), req.AutomationOrigin...),
 		AutoMergeTargetBranch: strings.TrimSpace(req.AutoMergeTargetBranch),
 		ProtectedBranches:     cleanBranchPatterns(req.ProtectedBranches),
 		MaxVerifierFixLoops:   req.MaxVerifierFixLoops,
-		CreatedAt:           now,
-		UpdatedAt:      now,
-		LayerOrder:     order,
-		Layers:         execMap,
-		HumanAnswers:   []HumanAnswerRecord{},
-		History:        []TransitionRecord{},
+		CreatedAt:             now,
+		UpdatedAt:             now,
+		LayerOrder:            order,
+		Layers:                execMap,
+		HumanAnswers:          []HumanAnswerRecord{},
+		History:               []TransitionRecord{},
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -450,16 +451,16 @@ func (e *Engine) CloneRun(ws config.Workspace, sourceRunID string, overrides Sta
 	src := rt.run
 	useWT := src.UseWorktrees
 	req := StartRequest{
-		StartLayer:          src.StartLayer,
-		Ticket:              src.Ticket,
-		AutoRetry:           src.AutoRetry,
-		UseWorktrees:        &useWT,
-		AutoPlan:            src.AutoPlan,
-		EnableVerifier:      src.EnableVerifier,
-		VerifierAgent:       src.VerifierAgent,
-		StrictOutcome:       src.StrictOutcome,
-		MaxCostUSD:          src.MaxCostUSD,
-		TimeoutSec:          src.TimeoutSec,
+		StartLayer:            src.StartLayer,
+		Ticket:                src.Ticket,
+		AutoRetry:             src.AutoRetry,
+		UseWorktrees:          &useWT,
+		AutoPlan:              src.AutoPlan,
+		EnableVerifier:        src.EnableVerifier,
+		VerifierAgent:         src.VerifierAgent,
+		StrictOutcome:         src.StrictOutcome,
+		MaxCostUSD:            src.MaxCostUSD,
+		TimeoutSec:            src.TimeoutSec,
 		AutoCreatePRs:         src.AutoCreatePRs,
 		AutoPRDraft:           src.AutoPRDraft,
 		AutoMergeToDevelop:    src.AutoMergeToDevelop,
@@ -1668,11 +1669,10 @@ func (e *Engine) AbortAllActive() int {
 	affectedWS := make(map[string]bool)
 
 	e.mu.Lock()
-	for runID, cancelFn := range e.deployCancels {
-		if cancelFn != nil {
-			cancelFn()
+	for runID, claims := range e.deployClaims {
+		for _, claim := range claims {
+			claim.cancel(errDeployInterrupted)
 		}
-		delete(e.deployCancels, runID)
 		if rt, ok := e.runs[runID]; ok && rt != nil && rt.run != nil {
 			for i := range rt.run.DeployResults {
 				if rt.run.DeployResults[i].Status == "running" {
@@ -2117,12 +2117,36 @@ func (e *Engine) onWorkerExit(rt *runRuntime, layerID string) {
 				if shouldMerge {
 					e.autoMergeRunToDevelop(wsID, runID)
 				}
+				e.publishRunCompleted(finalSnap)
 				if needLayerDeploy {
 					e.autoDeployRun(wsID, runID)
 				}
 			}()
+		} else {
+			e.publishRunCompleted(finalSnap)
 		}
 	}
+}
+
+// publishRunCompleted announces a successful run to event-driven automations ("pipeline.completed").
+// It fires after linked PRs were created and merged, so automations see the final state of the run.
+func (e *Engine) publishRunCompleted(run *PipelineRun) {
+	if e.bus == nil || run == nil {
+		return
+	}
+	data := map[string]any{"event": "pipeline.completed"}
+	if len(run.AutomationOrigin) > 0 {
+		data[bus.DataKeyAutomationOrigin] = run.AutomationOrigin
+	}
+	e.bus.Publish(bus.Event{
+		WorkspaceID: run.WorkspaceID,
+		Provider:    "pipeline",
+		AgentName:   "master",
+		RunID:       run.ID,
+		Type:        bus.EventTask,
+		Message:     fmt.Sprintf("Pipeline %s abgeschlossen — Event-Automationen werden benachrichtigt.", run.ID),
+		Data:        data,
+	})
 }
 
 func effectiveMaxVerifierFixLoops(autoRetry bool, configured int) int {
@@ -5585,6 +5609,8 @@ func cloneRun(src *PipelineRun) *PipelineRun {
 	cp := *src
 	cp.LayerOrder = append([]string(nil), src.LayerOrder...)
 	cp.ActiveLayers = append([]string(nil), src.ActiveLayers...)
+	cp.DeployResults = append([]PipelineDeployLayerResult(nil), src.DeployResults...)
+	cp.AutomationOrigin = append([]string(nil), src.AutomationOrigin...)
 	if len(src.ProtectedBranches) > 0 {
 		cp.ProtectedBranches = append([]string(nil), src.ProtectedBranches...)
 	} else {

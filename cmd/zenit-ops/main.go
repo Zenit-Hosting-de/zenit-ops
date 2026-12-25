@@ -307,7 +307,7 @@ Server- & Daemon-Flags:
 				}
 				okCount, failCount := 0, 0
 				for _, res := range results {
-					if res.Status == "failed" {
+					if res.DeployFailed() {
 						failCount++
 					} else if res.Status == "deployed" || res.Status == "ci_triggered" || res.Status == "dry_run" {
 						okCount++
@@ -316,6 +316,9 @@ Server- & Daemon-Flags:
 				modeLabel := env
 				if dryRun {
 					modeLabel += " (Dry-Run)"
+				}
+				if len(results) == 0 {
+					return fmt.Sprintf("Deploy [%s] für %s: keine passende abgeschlossene Ebene — nichts deployt", modeLabel, targetRunID), nil
 				}
 				summary := fmt.Sprintf("Deploy [%s] für %s: %d OK, %d Fehler", modeLabel, targetRunID, okCount, failCount)
 				if failCount > 0 {
@@ -329,12 +332,13 @@ Server- & Daemon-Flags:
 					ticket = "Geplante Automation: " + task.Name
 				}
 				run, err := pipeEngine.StartRun(ws, pipeline.StartRequest{
-					Ticket:         ticket,
-					StartLayer:     strings.TrimSpace(task.LayerID),
-					AutoRetry:      true,
-					AutoPlan:       len(ws.Layers) > 1,
-					EnableVerifier: true,
-					VerifierAgent:  strings.TrimSpace(task.Subagent),
+					Ticket:           ticket,
+					StartLayer:       strings.TrimSpace(task.LayerID),
+					AutoRetry:        true,
+					AutoPlan:         len(ws.Layers) > 1,
+					EnableVerifier:   true,
+					VerifierAgent:    strings.TrimSpace(task.Subagent),
+					AutomationOrigin: bus.AutomationOriginFrom(ctx),
 				})
 				if err != nil {
 					return "", err
@@ -454,34 +458,34 @@ Server- & Daemon-Flags:
 	browserMgr.SetSelfListenAddr(localURL)
 
 	srv := server.New(server.Dependencies{
-		Version:     version,
-		DataDir:     dataDir,
-		Port:        *port,
-		LocalURL:    localURL,
-		LANURL:      lanURL,
-		Auth:        auth,
-		Store:       store,
-		Bus:         eventBus,
-		Registry:    registry,
-		Runner:      wsRunner,
-		Pipeline:    pipeEngine,
-		Autopilot:   autopilotEngine,
-		SelfDev:     selfdevMgr,
-		Tracker:     tracker,
-		Guardian:    guardian,
-		Releases:    relService,
+		Version:      version,
+		DataDir:      dataDir,
+		Port:         *port,
+		LocalURL:     localURL,
+		LANURL:       lanURL,
+		Auth:         auth,
+		Store:        store,
+		Bus:          eventBus,
+		Registry:     registry,
+		Runner:       wsRunner,
+		Pipeline:     pipeEngine,
+		Autopilot:    autopilotEngine,
+		SelfDev:      selfdevMgr,
+		Tracker:      tracker,
+		Guardian:     guardian,
+		Releases:     relService,
 		Kubernetes:   k8sService,
 		SSH:          sshStore,
 		Environments: envStore,
 		Memory:       memStore,
-		Tasks:       taskStore,
-		Handoff:     handoffStore,
-		Scheduler:   schedEngine,
-		Browser:     browserMgr,
-		DevStack:    devstackMgr,
-		GraphEngine: graphEngine,
-		Forge:       forgeService,
-		Updater:     selfUpdater,
+		Tasks:        taskStore,
+		Handoff:      handoffStore,
+		Scheduler:    schedEngine,
+		Browser:      browserMgr,
+		DevStack:     devstackMgr,
+		GraphEngine:  graphEngine,
+		Forge:        forgeService,
+		Updater:      selfUpdater,
 	})
 
 	httpServer := &http.Server{
@@ -737,4 +741,3 @@ func runOpenCommand(args []string, dataDir string) int {
 	fmt.Printf("Öffne Zenit Ops UI: %s (%s)\n", targetURL, mode)
 	return 0
 }
-

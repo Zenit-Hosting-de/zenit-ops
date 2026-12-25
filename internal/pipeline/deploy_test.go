@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -209,13 +210,14 @@ func TestRunPostDeployHealthCheck_HTTP(t *testing.T) {
 func TestIsLayerWorktreeCleanedAndAbortAllActiveCancelsDeploy(t *testing.T) {
 	b := bus.New(t.TempDir())
 	eng := &Engine{
-		bus:           b,
-		runs:          make(map[string]*runRuntime),
-		deployCancels: make(map[string]context.CancelFunc),
+		bus:  b,
+		runs: make(map[string]*runRuntime),
 	}
 
-	canceled := false
-	eng.deployCancels["pipe-async-1"] = func() { canceled = true }
+	var cancelCause error
+	eng.deployClaims = map[string][]*deployClaim{
+		"pipe-async-1": {{cancel: func(cause error) { cancelCause = cause }}},
+	}
 	eng.runs["pipe-async-1"] = &runRuntime{
 		run: &PipelineRun{
 			ID:          "pipe-async-1",
@@ -232,7 +234,7 @@ func TestIsLayerWorktreeCleanedAndAbortAllActiveCancelsDeploy(t *testing.T) {
 	}
 
 	eng.AbortAllActive()
-	if !canceled {
+	if !errors.Is(cancelCause, errDeployInterrupted) {
 		t.Fatalf("expected AbortAllActive to cancel active async deploy")
 	}
 	dr := eng.runs["pipe-async-1"].run.DeployResults[0]

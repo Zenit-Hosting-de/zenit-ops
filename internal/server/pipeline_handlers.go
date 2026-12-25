@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -464,7 +465,12 @@ func (s *Server) handleDeployPipeline(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	runID := r.PathValue("runId")
 	var req pipeline.DeployRunOptions
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	// An empty body means "deploy with defaults". A malformed one must never start a real deploy,
+	// because the caller may have asked for a dry-run or for specific layers only.
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
 	if !req.DryRun {
 		rawDry := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("dryRun")))
 		if rawDry == "true" || rawDry == "1" {
@@ -485,14 +491,15 @@ func (s *Server) handleDeployPipeline(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	results, err := s.deps.Pipeline.DeployRunWithOptions(r.Context(), id, runID, req)
+	// A closed browser tab must not abort a deploy halfway; shutdown still cancels it via the engine.
+	results, err := s.deps.Pipeline.DeployRunWithOptions(context.WithoutCancel(r.Context()), id, runID, req)
 	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
 	allOK := true
 	for _, item := range results {
-		if item.Status == "failed" {
+		if item.DeployFailed() {
 			allOK = false
 			break
 		}

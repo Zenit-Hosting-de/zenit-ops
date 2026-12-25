@@ -40,6 +40,10 @@ func hbGitWithEnv(t *testing.T, dir string, extraEnv []string, args ...string) s
 
 func hbInitTestRepo(t *testing.T) string {
 	t.Helper()
+	// Keep the machine's git config (e.g. url.insteadOf rewrites) out of the tests.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	t.Setenv("GIT_CONFIG_COUNT", "0")
 	dir := t.TempDir()
 	hbGit(t, dir, "init", "-b", "main")
 	hbGit(t, dir, "config", "user.name", "Zenit Tester")

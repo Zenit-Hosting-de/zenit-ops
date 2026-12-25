@@ -6,6 +6,24 @@ Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 
 ---
 
+## [Unreleased]
+
+### Verhaltensänderungen
+- **Deploys liefern nur noch erfolgreich abgeschlossene Ebenen (`DONE`) aus**; fehlgeschlagene und blockierte Ebenen werden übersprungen.
+- **Auto-Deploy nach Pipeline-Ende** läuft nur für Ebenen mit `autoDeploy` oder einem `autoTrigger`-Profil ohne Freigabepflicht. Reine `autoTrigger`-Profile lösen jetzt tatsächlich aus.
+- **GitHub-Auto-Merge wartet auf grüne CI** (natives Auto-Merge; Direkt-Merge nur bei grünen Workflows oder Repos ohne Workflows). Bisher wurde sofort gemerged.
+- **Shell-unsichere Werte in Deploy-Templates** und `{{tag}}` ohne Release-Tag führen zu einem Fehler statt zur Ausführung.
+- **Benachrichtigungs-Webhooks** von Automationen müssen gültige `http(s)`-URLs sein.
+
+### Bugfixes
+- **Deploy (`internal/pipeline/`)**: Keine parallelen Deploys derselben Ebene mehr; Rollback mit eigenem Zeitlimit; veraltete CI-Ergebnisse von vor dem Merge werden ignoriert; beim Absturz laufende Deploys gelten nach dem Neustart als fehlgeschlagen; ein geschlossener Browser-Tab bricht keinen Deploy mehr ab; ungültiges JSON startet keinen Deploy mehr (HTTP 400); Data Race beim Kopieren von Runs behoben.
+- **Automationen (`internal/scheduler/`)**: `pipeline.completed` wird zuverlässig ausgelöst; Automationen können sich nicht mehr über eigene Events endlos selbst starten; Event-Automationen erhalten nach einem Neustart keinen Zeitplan mehr; abgebrochene Tasks lösen weder Folge-Tasks noch Alarme aus; nicht zustellbare Benachrichtigungen werden gemeldet; `maxRetries` wird gespeichert.
+- **KI-PR-Review**: Kein automatisches Approve bei unvollständigem Diff oder abgebrochenem Reviewer.
+- **Oberfläche**: Ein ausgeschalteter Auto-Merge-Schalter wird wieder korrekt geladen.
+- **Abhängigkeiten**: Zwei gemeldete npm-Schwachstellen behoben.
+
+---
+
 ## [v1.21.0] - 2026-12-04
 
 ### Neue Funktion: Vereinheitlichte Aufgaben & Tickets mit KI-Erstell-Hilfe, Auto-Triage & 1-Klick-Fix

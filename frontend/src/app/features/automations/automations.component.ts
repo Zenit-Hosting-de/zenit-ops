@@ -45,19 +45,9 @@ import {
   ScheduledTask,
 } from '../../core/models';
 
-type ExtendedAutomationKind = AutomationKind | 'pipeline' | 'script' | 'webhook' | 'ssh_check' | 'deploy';
-
-interface ExtendedScheduledTask extends Omit<ScheduledTask, 'kind'> {
-  kind: ExtendedAutomationKind;
-  cronExpr?: string;
-  timeoutMinutes?: number;
-  scriptId?: string;
-  subagent?: string;
-}
-
 interface AutomationCreatePayload {
   name: string;
-  kind: ExtendedAutomationKind;
+  kind: AutomationKind;
   intervalMinutes: number;
   cronExpr?: string;
   timeoutMinutes?: number;
@@ -97,8 +87,8 @@ interface AutomationPatchPayload {
 }
 
 interface WorkflowChainView {
-  root: ExtendedScheduledTask;
-  steps: ExtendedScheduledTask[];
+  root: ScheduledTask;
+  steps: ScheduledTask[];
   failureTargets: string[];
   hasWebhookAlert: boolean;
 }
@@ -110,7 +100,7 @@ interface AutomationPreset {
   icon: string;
   badge: string;
   badgeStatus: ZBadgeStatus;
-  kind: ExtendedAutomationKind;
+  kind: AutomationKind;
   intervalMinutes: number;
   provider?: string;
   model?: string;
@@ -2062,7 +2052,7 @@ export class AutomationsComponent {
   readonly intervalOptions = INTERVAL_OPTIONS;
   readonly cronPresets = CRON_PRESETS;
 
-  readonly schedules = signal<ExtendedScheduledTask[]>([]);
+  readonly schedules = signal<ScheduledTask[]>([]);
   readonly loading = signal<boolean>(false);
   readonly loadError = signal<string>('');
 
@@ -2081,7 +2071,7 @@ export class AutomationsComponent {
 
   // Custom Create form state
   readonly formName = signal<string>('');
-  readonly formKind = signal<ExtendedAutomationKind>('graph_refresh');
+  readonly formKind = signal<AutomationKind>('graph_refresh');
   readonly formIntervalPreset = signal<string>('60');
   readonly formCustomInterval = signal<number>(45);
   readonly formCronExpr = signal<string>('');
@@ -2146,7 +2136,7 @@ export class AutomationsComponent {
 
   readonly workflowChains = computed<WorkflowChainView[]>(() => {
     const all = this.schedules();
-    const byId = new Map<string, ExtendedScheduledTask>();
+    const byId = new Map<string, ScheduledTask>();
     for (const t of all) {
       byId.set(t.id, t);
     }
@@ -2160,11 +2150,11 @@ export class AutomationsComponent {
         !!(root.notifyWebhookUrl || '').trim();
       if (!isInteresting) continue;
 
-      const steps: ExtendedScheduledTask[] = [];
+      const steps: ScheduledTask[] = [];
       const visited = new Set<string>();
       const failureTargets: string[] = [];
       let hasWebhookAlert = false;
-      let cur: ExtendedScheduledTask | undefined = root;
+      let cur: ScheduledTask | undefined = root;
       while (cur && !visited.has(cur.id) && steps.length < 5) {
         visited.add(cur.id);
         steps.push(cur);
@@ -2356,7 +2346,7 @@ export class AutomationsComponent {
     }
     try {
       const res = await firstValueFrom(
-        this.http.get<{ schedules: ExtendedScheduledTask[] }>(
+        this.http.get<{ schedules: ScheduledTask[] }>(
           `/api/workspaces/${encodeURIComponent(workspaceId)}/automations`,
         ),
       );
@@ -2389,7 +2379,7 @@ export class AutomationsComponent {
     this.creatingPresetId.set(preset.id);
     try {
       const res = await firstValueFrom(
-        this.http.post<{ schedule: ExtendedScheduledTask }>(
+        this.http.post<{ schedule: ScheduledTask }>(
           `/api/workspaces/${encodeURIComponent(ws.id)}/automations`,
           {
             name: preset.name,
@@ -2415,7 +2405,7 @@ export class AutomationsComponent {
     }
   }
 
-  onKindChange(kind: ExtendedAutomationKind): void {
+  onKindChange(kind: AutomationKind): void {
     this.formKind.set(kind);
     this.formError.set('');
   }
@@ -2536,7 +2526,7 @@ export class AutomationsComponent {
       }
 
       const res = await firstValueFrom(
-        this.http.post<{ schedule: ExtendedScheduledTask }>(
+        this.http.post<{ schedule: ScheduledTask }>(
           `/api/workspaces/${encodeURIComponent(ws.id)}/automations`,
           payload,
         ),
@@ -2563,7 +2553,7 @@ export class AutomationsComponent {
     }
   }
 
-  startEdit(task: ExtendedScheduledTask): void {
+  startEdit(task: ScheduledTask): void {
     this.editingId.set(task.id);
     this.editError.set('');
     this.editName.set(task.name);
@@ -2599,7 +2589,7 @@ export class AutomationsComponent {
     this.editError.set('');
   }
 
-  async saveEdit(task: ExtendedScheduledTask): Promise<void> {
+  async saveEdit(task: ScheduledTask): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws || this.savingEdit()) return;
 
@@ -2669,7 +2659,7 @@ export class AutomationsComponent {
     this.savingEdit.set(true);
     try {
       const res = await firstValueFrom(
-        this.http.put<{ schedule: ExtendedScheduledTask }>(
+        this.http.put<{ schedule: ScheduledTask }>(
           `/api/workspaces/${encodeURIComponent(ws.id)}/automations/${encodeURIComponent(task.id)}`,
           patch,
         ),
@@ -2686,14 +2676,14 @@ export class AutomationsComponent {
     }
   }
 
-  async toggleTaskEnabled(task: ExtendedScheduledTask, enabled: boolean): Promise<void> {
+  async toggleTaskEnabled(task: ScheduledTask, enabled: boolean): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws || this.togglingId() === task.id) return;
 
     this.togglingId.set(task.id);
     try {
       const res = await firstValueFrom(
-        this.http.put<{ schedule: ExtendedScheduledTask }>(
+        this.http.put<{ schedule: ScheduledTask }>(
           `/api/workspaces/${encodeURIComponent(ws.id)}/automations/${encodeURIComponent(task.id)}`,
           { enabled } satisfies AutomationPatchPayload,
         ),
@@ -2714,14 +2704,14 @@ export class AutomationsComponent {
     }
   }
 
-  async runNow(task: ExtendedScheduledTask): Promise<void> {
+  async runNow(task: ScheduledTask): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws || this.runningId() === task.id) return;
 
     this.runningId.set(task.id);
     try {
       const res = await firstValueFrom(
-        this.http.post<{ schedule: ExtendedScheduledTask }>(
+        this.http.post<{ schedule: ScheduledTask }>(
           `/api/workspaces/${encodeURIComponent(ws.id)}/automations/${encodeURIComponent(task.id)}/run`,
           {},
         ),
@@ -2743,7 +2733,7 @@ export class AutomationsComponent {
     }
   }
 
-  async deleteTask(task: ExtendedScheduledTask): Promise<void> {
+  async deleteTask(task: ScheduledTask): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws || this.deletingId() === task.id) return;
 
@@ -2783,7 +2773,7 @@ export class AutomationsComponent {
     this.expandedHistory.update((prev) => ({ ...prev, [taskId]: open }));
   }
 
-  recentHistory(task: ExtendedScheduledTask): AutomationRunLog[] {
+  recentHistory(task: ScheduledTask): AutomationRunLog[] {
     const list = task.history ?? [];
     if (list.length <= 1) return list;
     return [...list].sort(
@@ -2791,14 +2781,14 @@ export class AutomationsComponent {
     );
   }
 
-  historySummary(task: ExtendedScheduledTask): string {
+  historySummary(task: ScheduledTask): string {
     const logs = this.recentHistory(task);
     if (logs.length === 0) return 'Keine Läufe protokolliert';
     const latest = logs[0];
     return `Letzter Eintrag: ${latest.ok ? 'OK' : 'Fehler'} · ${this.formatTimestamp(latest.timestamp)}`;
   }
 
-  kindLabel(kind: ExtendedAutomationKind): string {
+  kindLabel(kind: AutomationKind): string {
     switch (kind) {
       case 'graph_refresh':
         return 'Graph-Refresh';
@@ -2823,7 +2813,7 @@ export class AutomationsComponent {
     }
   }
 
-  kindBadgeStatus(kind: ExtendedAutomationKind): ZBadgeStatus {
+  kindBadgeStatus(kind: AutomationKind): ZBadgeStatus {
     switch (kind) {
       case 'graph_refresh':
         return 'info';
@@ -2848,14 +2838,14 @@ export class AutomationsComponent {
     }
   }
 
-  statusBadgeStatus(status: ExtendedScheduledTask['lastStatus']): ZBadgeStatus {
+  statusBadgeStatus(status: ScheduledTask['lastStatus']): ZBadgeStatus {
     if (status === 'ok') return 'success';
     if (status === 'error') return 'danger';
     if (status === 'running') return 'info';
     return 'neutral';
   }
 
-  statusLabel(status: ExtendedScheduledTask['lastStatus']): string {
+  statusLabel(status: ScheduledTask['lastStatus']): string {
     if (status === 'ok') return 'OK';
     if (status === 'error') return 'Fehler';
     if (status === 'running') return 'Läuft';
@@ -2893,7 +2883,7 @@ export class AutomationsComponent {
     return this.subagents().some((a) => this.subagentId(a) === trimmed);
   }
 
-  formatAiBadge(task: ExtendedScheduledTask): string {
+  formatAiBadge(task: ScheduledTask): string {
     const parts: string[] = [];
     if (task.provider) parts.push(task.provider);
     if (task.model) parts.push(task.model);
@@ -3026,7 +3016,7 @@ export class AutomationsComponent {
     return { value: parsed };
   }
 
-  private upsertSchedule(schedule: ExtendedScheduledTask): void {
+  private upsertSchedule(schedule: ScheduledTask): void {
     this.schedules.update((list) => {
       const idx = list.findIndex((item) => item.id === schedule.id);
       if (idx >= 0) {
