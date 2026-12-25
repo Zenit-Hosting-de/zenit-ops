@@ -184,6 +184,9 @@ func (e *Engine) LoadPersistedRuns() error {
 			}
 
 			normalizeLoadedRun(run)
+			if healStaleDeployResults(run) {
+				healedWorkspaces[run.WorkspaceID] = true
+			}
 			if healStaleRunningRun(run) {
 				healedWorkspaces[run.WorkspaceID] = true
 			}
@@ -264,6 +267,21 @@ func normalizeLoadedRun(run *PipelineRun) {
 
 // healStaleRunningRun converts any run still marked RUNNING (or having active in-flight layers)
 // from before a daemon restart into ABORTED so the UI never displays ghost running pipelines.
+// healStaleDeployResults marks deploys that were still in progress when the process died as failed.
+func healStaleDeployResults(run *PipelineRun) bool {
+	healed := false
+	for i := range run.DeployResults {
+		if res := &run.DeployResults[i]; res.Status == "running" {
+			res.Status = "failed"
+			res.Phase = "done"
+			res.Error = "Deploy durch Neustart unterbrochen — Zustand auf dem Zielsystem bitte prüfen"
+			res.FinishedAt = time.Now().UTC()
+			healed = true
+		}
+	}
+	return healed
+}
+
 func healStaleRunningRun(run *PipelineRun) bool {
 	hasInFlightLayer := false
 	for _, le := range run.Layers {

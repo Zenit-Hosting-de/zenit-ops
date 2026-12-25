@@ -37,45 +37,14 @@ func (e *Engine) DeployRun(ctx context.Context, workspaceID, runID string, layer
 // StartAsyncDeploy launches DeployRunWithOptions in a background goroutine tracked by the engine
 // so graceful daemon shutdown (AbortAllActive) cancels any waiting MR/CI poll cleanly.
 func (e *Engine) StartAsyncDeploy(workspaceID, runID string, opts DeployRunOptions) error {
-	e.mu.Lock()
-	rt, ok := e.runs[runID]
-	if !ok || rt == nil || rt.run == nil || rt.run.WorkspaceID != workspaceID {
-		e.mu.Unlock()
-		return errors.New("pipeline run not found")
+	opts.DryRun = false
+	ctx, claim, release, err := e.beginDeploy(context.Background(), workspaceID, runID, opts)
+	if err != nil {
+		return err
 	}
-	if rt.activeCount > 0 {
-		e.mu.Unlock()
-		return errors.New("cannot deploy while layers are still running")
-	}
-	if !opts.SkipWaitForMerge {
-		for _, prev := range rt.run.DeployResults {
-			if prev.Status == "running" && (len(opts.LayerIDs) == 0 || containsStr(opts.LayerIDs, prev.LayerID)) {
-				e.mu.Unlock()
-				return fmt.Errorf("Deploy für Ebene %q läuft bereits (Phase: %s)", prev.LayerID, prev.Phase)
-			}
-		}
-	}
-	if e.deployCancels == nil {
-		e.deployCancels = make(map[string]context.CancelFunc)
-	}
-	if prevCancel, exists := e.deployCancels[runID]; exists && prevCancel != nil {
-		prevCancel()
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
-	e.deployCancels[runID] = cancel
-	e.mu.Unlock()
-
 	go func() {
-		defer func() {
-			cancel()
-			e.mu.Lock()
-			if cur, exists := e.deployCancels[runID]; exists {
-				_ = cur
-				delete(e.deployCancels, runID)
-			}
-			e.mu.Unlock()
-		}()
-		_, _ = e.DeployRunWithOptions(ctx, workspaceID, runID, opts)
+		defer release()
+		_, _ = e.executeDeploy(ctx, workspaceID, runID, opts, claim)
 	}()
 	return nil
 }
@@ -85,6 +54,22 @@ func (e *Engine) StartAsyncDeploy(workspaceID, runID string, opts DeployRunOptio
 // optional wait-for-MR-merge + post-merge CI build polling, local pre-command, SSH remote deploy,
 // post-deploy health check, automatic rollback on failed health check, and optional worktree cleanup.
 func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID string, opts DeployRunOptions) ([]PipelineDeployLayerResult, error) {
+	if opts.DryRun {
+		return e.executeDeploy(ctx, workspaceID, runID, opts, nil)
+	}
+	deployCtx, claim, release, err := e.beginDeploy(ctx, workspaceID, runID, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return e.executeDeploy(deployCtx, workspaceID, runID, opts, claim)
+}
+
+// executeDeploy runs a deploy. claim is nil for dry-runs, which have no side effects.
+func (e *Engine) executeDeploy(ctx context.Context, workspaceID, runID string, opts DeployRunOptions, claim *deployClaim) ([]PipelineDeployLayerResult, error) {
+	if claim != nil {
+		claim.awaitReplaced()
+	}
 	e.mu.RLock()
 	rt, ok := e.runs[runID]
 	if !ok || rt == nil || rt.run == nil || rt.run.WorkspaceID != workspaceID {
@@ -94,16 +79,6 @@ func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID st
 	if rt.activeCount > 0 {
 		e.mu.RUnlock()
 		return nil, errors.New("cannot deploy while layers are still running")
-	}
-	if !opts.DryRun && !opts.SkipWaitForMerge {
-		for _, prev := range rt.run.DeployResults {
-			if prev.Status == "running" {
-				if len(opts.LayerIDs) == 0 || containsStr(opts.LayerIDs, prev.LayerID) {
-					e.mu.RUnlock()
-					return nil, fmt.Errorf("Deploy für Ebene %q läuft bereits (Phase: %s)", prev.LayerID, prev.Phase)
-				}
-			}
-		}
 	}
 	snap := cloneRun(rt.run)
 	layerCfgs := make(map[string]config.LayerConfig, len(rt.layerConfigs))
@@ -132,19 +107,16 @@ func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID st
 	deployedCount := 0
 	failedCount := 0
 	wantAutoCleanup := false
+	excludedByFilter := false
 
 	for _, id := range snap.LayerOrder {
-		if len(filterSet) > 0 && !filterSet[id] {
-			continue
-		}
 		le := snap.Layers[id]
-		if le == nil {
+		// Only ship work that completed successfully: never failed, blocked or skipped layers.
+		if le == nil || le.Status != StateDone || isReadOnlyOrchestrator(le.Role, le.Access) {
 			continue
 		}
-		if isReadOnlyOrchestrator(le.Role, le.Access) {
-			continue
-		}
-		if le.Status == StateSkipped || le.Status == StateIdle {
+		if len(filterSet) > 0 && !filterSet[id] {
+			excludedByFilter = true
 			continue
 		}
 
@@ -213,6 +185,25 @@ func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID st
 			res.LayerName = cfg.Name
 		}
 
+		templateErr := validateDeployTemplates(tmplVars, prof.PreCommand, prof.Command, prof.HealthCheckURL, prof.RollbackCommand)
+		interrupted := ""
+		if !opts.DryRun {
+			interrupted = deployInterruptReason(ctx)
+		}
+		if templateErr != nil || interrupted != "" {
+			res.Status = "failed"
+			res.Phase = "done"
+			res.ExitCode = 1
+			res.Error = interrupted
+			if templateErr != nil {
+				res.Error = templateErr.Error()
+			}
+			res.FinishedAt = time.Now().UTC()
+			failedCount++
+			results = append(results, res)
+			continue
+		}
+
 		switch mode {
 		case "gitlab-ci":
 			sourceBranch := strings.TrimSpace(cfg.TargetBranch)
@@ -252,6 +243,8 @@ func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID st
 				if prof.AutoMerge && pr.Number > 0 {
 					if amErr := forgeSvc.EnableAutoMergeForPR(ctx, repoDir, pr.Number, false); amErr == nil {
 						autoMergeNote = " · Auto-Merge aktiv"
+					} else {
+						autoMergeNote = fmt.Sprintf(" · Auto-Merge nicht aktiviert: %v", amErr)
 					}
 				}
 				res.Status = "ci_triggered"
@@ -421,7 +414,8 @@ func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID st
 				break
 			}
 
-			resolvedLabel, resolveErr := resolveSSHTargetLabel(sshStore, res.Target)
+			sshTarget, resolveErr := resolveDeploySSHTarget(sshStore, res.Target)
+			resolvedLabel := sshTarget.label
 			res.Host = resolvedLabel
 			if resolveErr != nil {
 				res.Status = "failed"
@@ -459,17 +453,18 @@ func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID st
 			// Phase 1 (optional): wait for MR/PR merge + post-merge CI build pipeline on targetBranch.
 			if prof.WaitForMerge && !opts.SkipWaitForMerge && res.PRURL != "" && forgeSvc != nil {
 				if prNum, okNum := parsePRNumberFromURL(res.PRURL); okNum {
+					var enableAutoMerge func() error
+					autoMergeNote := ""
 					if prof.AutoMerge {
-						if curState, stErr := forgeSvc.GetPullRequestState(ctx, workDir, prNum); stErr == nil && curState == "open" {
-							_ = forgeSvc.EnableAutoMergeForPR(ctx, workDir, prNum, true)
-						}
+						enableAutoMerge = func() error { return forgeSvc.EnableAutoMergeForPR(ctx, workDir, prNum, true) }
+						autoMergeNote = " (mit Auto-Merge bei grüner CI)"
 					}
 					res.Status = "running"
 					res.Phase = "waiting_for_mr"
-					res.Message = fmt.Sprintf("Warte auf Merge von MR/PR #%d (Auto-Merge aktiv)...", prNum)
-					e.publishDeployPhase(workspaceID, runID, res)
+					res.Message = fmt.Sprintf("Warte auf Merge von MR/PR #%d%s...", prNum, autoMergeNote)
+					e.publishDeployPhase(workspaceID, runID, claim, res)
 
-					if waitErr := waitForPRMerged(ctx, forgeSvc, workDir, prNum, 10*time.Minute); waitErr != nil {
+					if waitErr := waitForPRMerged(ctx, forgeSvc, workDir, prNum, 10*time.Minute, enableAutoMerge); waitErr != nil {
 						res.Status = "failed"
 						res.Phase = "done"
 						res.ExitCode = 1
@@ -484,7 +479,7 @@ func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID st
 					mergeAt := time.Now().UTC()
 					res.Phase = "waiting_for_ci"
 					res.Message = fmt.Sprintf("MR #%d gemerged — warte auf grünen CI-Build auf %s...", prNum, targetBranch)
-					e.publishDeployPhase(workspaceID, runID, res)
+					e.publishDeployPhase(workspaceID, runID, claim, res)
 
 					if ciErr := waitForBranchCIPipeline(ctx, forgeSvc, workDir, targetBranch, mergeAt, 10*time.Minute); ciErr != nil {
 						res.Status = "failed"
@@ -498,12 +493,28 @@ func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID st
 				}
 			}
 
+			// From here on the deploy has side effects and can no longer be replaced by a newer one.
+			e.mu.Lock()
+			if claim != nil {
+				claim.waiting = false
+			}
+			e.mu.Unlock()
+			if reason := deployInterruptReason(ctx); reason != "" {
+				res.Status = "failed"
+				res.Phase = "done"
+				res.ExitCode = 1
+				res.Error = reason
+				res.FinishedAt = time.Now().UTC()
+				failedCount++
+				break
+			}
+
 			// Phase 2 (optional): local pre-deploy command.
 			if expandedPre != "" {
 				res.Status = "running"
 				res.Phase = "pre_command"
 				res.Message = "Führe lokalen Pre-Deploy-Befehl aus..."
-				e.publishDeployPhase(workspaceID, runID, res)
+				e.publishDeployPhase(workspaceID, runID, claim, res)
 
 				preOut, preErr := runLocalPreDeployCommand(ctx, workDir, expandedPre)
 				res.PreCommandOutput = truncateRunes(strings.TrimSpace(preOut), 2000, "\n... [gekürzt]")
@@ -522,7 +533,7 @@ func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID st
 			res.Status = "running"
 			res.Phase = "deploying_ssh"
 			res.Message = fmt.Sprintf("Deploye per SSH auf %s (%s)...", resolvedLabel, envName)
-			e.publishDeployPhase(workspaceID, runID, res)
+			e.publishDeployPhase(workspaceID, runID, claim, res)
 
 			execRes, matchedHost, execErr := executeSSHDeploy(ctx, sshStore, res.Target, expandedCmd)
 			res.Host = matchedHost
@@ -555,19 +566,32 @@ func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID st
 			if expandedHealth != "" {
 				res.Phase = "health_check"
 				res.Message = fmt.Sprintf("Prüfe Health-Check (%s)...", expandedHealth)
-				e.publishDeployPhase(workspaceID, runID, res)
+				e.publishDeployPhase(workspaceID, runID, claim, res)
 
 				hcOK, hcOut := runPostDeployHealthCheck(ctx, sshStore, res.Target, expandedHealth)
 				res.HealthCheckOutput = truncateRunes(strings.TrimSpace(hcOut), 1000, "…")
+				if reason := deployInterruptReason(ctx); !hcOK && errors.Is(ctx.Err(), context.Canceled) {
+					// The check was aborted, so nothing is known about the health of the new version.
+					res.Status = "failed"
+					res.Phase = "done"
+					res.ExitCode = 1
+					res.Error = "Deploy ausgeführt, Health-Check aber nicht abgeschlossen: " + reason
+					res.FinishedAt = time.Now().UTC()
+					failedCount++
+					break
+				}
 				if !hcOK {
 					res.HealthCheckStatus = "failed"
 					res.ExitCode = 1
 					if expandedRollback != "" {
 						res.Phase = "rolling_back"
 						res.Message = fmt.Sprintf("Health-Check fehlgeschlagen — führe automatischen Rollback auf %s aus...", matchedHost)
-						e.publishDeployPhase(workspaceID, runID, res)
+						e.publishDeployPhase(workspaceID, runID, claim, res)
 
-						rbRes, _, rbErr := executeSSHDeploy(ctx, sshStore, res.Target, expandedRollback)
+						// The rollback gets its own deadline: a deploy that timed out needs it most.
+						rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), deployRollbackTimeout)
+						rbRes, _, rbErr := executeSSHDeploy(rbCtx, sshStore, res.Target, expandedRollback)
+						rbCancel()
 						res.RollbackOutput = truncateRunes(strings.TrimSpace(rbRes.Output), 2000, "…")
 						if rbErr == nil && rbRes.OK && rbRes.Error == "" {
 							res.RollbackStatus = "rolled_back"
@@ -618,8 +642,9 @@ func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID st
 		return results, nil
 	}
 
-	// Optional: automatic worktree cleanup after all configured layers deployed cleanly.
-	if wantAutoCleanup && failedCount == 0 && deployedCount > 0 {
+	// Optional: automatic worktree cleanup after all configured layers deployed cleanly. Cleanup removes
+	// the worktrees of every layer, so skip it while other layers are excluded or still deploying.
+	if wantAutoCleanup && failedCount == 0 && deployedCount > 0 && !excludedByFilter && !e.hasOtherDeploys(runID, claim) {
 		if _, cleanErr := e.CleanupWorktrees(ctx, workspaceID, runID); cleanErr == nil {
 			for i := range results {
 				results[i].CleanupDone = true
@@ -657,7 +682,8 @@ func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID st
 			msg = fmt.Sprintf("Pipeline-Deploy mit %d Fehler(n) (%d erfolgreich)", failedCount, deployedCount)
 		}
 		eventName := ""
-		if !opts.DryRun && (deployedCount > 0 || failedCount > 0) {
+		// A shutdown or a replacement by a newer deploy is not a deploy failure to react to.
+		if !errors.Is(context.Cause(ctx), errDeployInterrupted) && (deployedCount > 0 || failedCount > 0) {
 			if failedCount > 0 {
 				eventName = "deploy.failed"
 			} else {
@@ -671,6 +697,9 @@ func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID st
 		if eventName != "" {
 			data["event"] = eventName
 			data["environment"] = opts.Environment
+			if origin := mergeAutomationOrigin(updatedSnap.AutomationOrigin, bus.AutomationOriginFrom(ctx)); len(origin) > 0 {
+				data[bus.DataKeyAutomationOrigin] = origin
+			}
 		}
 		e.bus.Publish(bus.Event{
 			WorkspaceID: workspaceID,
@@ -686,8 +715,11 @@ func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID st
 	return results, nil
 }
 
-func (e *Engine) publishDeployPhase(workspaceID, runID string, cur PipelineDeployLayerResult) {
+func (e *Engine) publishDeployPhase(workspaceID, runID string, claim *deployClaim, cur PipelineDeployLayerResult) {
 	e.mu.Lock()
+	if claim != nil {
+		claim.waiting = strings.HasPrefix(cur.Phase, "waiting_")
+	}
 	var snap *PipelineRun
 	if curRT, exists := e.runs[runID]; exists && curRT != nil && curRT.run != nil {
 		curRT.run.DeployResults = mergeDeployResults(curRT.run.DeployResults, []PipelineDeployLayerResult{cur})
@@ -734,6 +766,28 @@ func mergeDeployResults(existing, incoming []PipelineDeployLayerResult) []Pipeli
 	return out
 }
 
+// isAutoTriggerProfile reports whether p may be used without the user choosing its environment.
+func isAutoTriggerProfile(p config.DeployProfile) bool {
+	return p.AutoTrigger && !p.RequireApproval
+}
+
+// DeployFailed reports whether a layer deploy did not leave the new version running.
+func (r PipelineDeployLayerResult) DeployFailed() bool {
+	return r.Status == "failed" || r.Status == "rolled_back"
+}
+
+func mergeAutomationOrigin(lists ...[]string) []string {
+	var out []string
+	for _, list := range lists {
+		for _, id := range list {
+			if !containsStr(out, id) {
+				out = append(out, id)
+			}
+		}
+	}
+	return out
+}
+
 // resolveDeployProfile selects the matching DeployProfile for requestedEnv (e.g. "dev", "staging", "prod"),
 // falling back cleanly to legacy single-environment LayerConfig fields and sensible prod defaults.
 func resolveDeployProfile(cfg config.LayerConfig, requestedEnv, releaseTag string) (config.DeployProfile, bool) {
@@ -742,7 +796,7 @@ func resolveDeployProfile(cfg config.LayerConfig, requestedEnv, releaseTag strin
 	// 1. Explicit match in cfg.DeployProfiles
 	for _, p := range cfg.DeployProfiles {
 		pEnv := strings.ToLower(strings.TrimSpace(p.Environment))
-		if reqEnv == "" && p.AutoTrigger && strings.TrimSpace(p.Mode) != "" && strings.ToLower(strings.TrimSpace(p.Mode)) != "none" {
+		if reqEnv == "" && isAutoTriggerProfile(p) && strings.TrimSpace(p.Mode) != "" && strings.ToLower(strings.TrimSpace(p.Mode)) != "none" {
 			return p, true
 		}
 		if reqEnv != "" && pEnv == reqEnv && strings.TrimSpace(p.Mode) != "" && strings.ToLower(strings.TrimSpace(p.Mode)) != "none" {
@@ -816,13 +870,14 @@ func isLayerWorktreeCleaned(run *PipelineRun, le *LayerExecution) bool {
 	return false
 }
 
-// expandDeployTemplate replaces {{branch}}, {{targetBranch}}, {{commit}}, {{env}}, {{layer}}, {{runId}}.
+// expandDeployTemplate replaces {{branch}}, {{targetBranch}}, {{commit}}, {{env}}, {{layer}}, {{runId}}, {{tag}}
+// in a single pass, so inserted values are never expanded again.
 func expandDeployTemplate(raw string, vars map[string]string) string {
-	out := raw
+	pairs := make([]string, 0, len(vars)*2)
 	for k, v := range vars {
-		out = strings.ReplaceAll(out, "{{"+k+"}}", v)
+		pairs = append(pairs, "{{"+k+"}}", v)
 	}
-	return out
+	return strings.NewReplacer(pairs...).Replace(raw)
 }
 
 func resolveShortHeadCommit(ctx context.Context, dir string) string {
@@ -847,7 +902,10 @@ func runLocalPreDeployCommand(ctx context.Context, dir, command string) (string,
 	return string(out), err
 }
 
-func waitForPRMerged(ctx context.Context, forgeSvc *gitforge.Service, workDir string, prNumber int, timeout time.Duration) error {
+// waitForPRMerged polls until the PR/MR is merged. enableAutoMerge (optional) is retried until it
+// succeeds, because forges reject it while mergeability or CI results are still being computed.
+func waitForPRMerged(ctx context.Context, forgeSvc *gitforge.Service, workDir string, prNumber int, timeout time.Duration, enableAutoMerge func() error) error {
+	var autoMergeErr error
 	deadline := time.Now().Add(timeout)
 	for {
 		state, err := forgeSvc.GetPullRequestState(ctx, workDir, prNumber)
@@ -857,9 +915,18 @@ func waitForPRMerged(ctx context.Context, forgeSvc *gitforge.Service, workDir st
 				return nil
 			case "closed":
 				return fmt.Errorf("MR/PR #%d wurde geschlossen ohne Merge", prNumber)
+			case "open":
+				if enableAutoMerge != nil {
+					if autoMergeErr = enableAutoMerge(); autoMergeErr == nil {
+						enableAutoMerge = nil
+					}
+				}
 			}
 		}
 		if time.Now().After(deadline) {
+			if autoMergeErr != nil {
+				return fmt.Errorf("Timeout nach %s: Auto-Merge für MR/PR #%d nicht möglich: %w", timeout.Round(time.Second), prNumber, autoMergeErr)
+			}
 			return fmt.Errorf("Timeout nach %s beim Warten auf Merge von MR/PR #%d (aktuell: %s)", timeout.Round(time.Second), prNumber, state)
 		}
 		select {
@@ -871,7 +938,8 @@ func waitForPRMerged(ctx context.Context, forgeSvc *gitforge.Service, workDir st
 }
 
 // waitForBranchCIPipeline waits for the latest post-merge CI pipeline on branch to complete with status "success".
-// If no pipeline exists at all for the branch, it returns nil immediately.
+// A result from before the merge (or no pipeline at all) only counts once the forge had enough time to
+// start the post-merge pipeline.
 func waitForBranchCIPipeline(ctx context.Context, forgeSvc *gitforge.Service, workDir, branch string, mergedAt time.Time, timeout time.Duration) error {
 	// Give GitLab/GitHub a brief moment to spawn the post-merge branch pipeline.
 	select {
@@ -884,20 +952,18 @@ func waitForBranchCIPipeline(ctx context.Context, forgeSvc *gitforge.Service, wo
 	for {
 		pipe, err := forgeSvc.GetLatestBranchPipeline(ctx, workDir, branch)
 		if err == nil {
+			settled := time.Since(mergedAt) >= postMergeCIGrace
 			if pipe == nil {
-				return nil
-			}
-			st := strings.ToLower(strings.TrimSpace(pipe.Status))
-			switch st {
-			case "success":
-				// If the pipeline was created before mergeAt and we are still within the first 20s,
-				// poll once more to avoid racing with a newly spawning post-merge pipeline.
-				if created, parseErr := time.Parse(time.RFC3339, pipe.CreatedAt); parseErr == nil && created.Before(mergedAt.Add(-5*time.Second)) && time.Since(mergedAt) < 20*time.Second {
-					break
+				if settled {
+					return nil
 				}
-				return nil
-			case "failed", "canceled":
-				return fmt.Errorf("CI-Pipeline %s auf %s endete mit Status %q (%s)", pipe.ID, branch, st, pipe.URL)
+			} else if settled || !isPipelineOlderThan(pipe, mergedAt.Add(-5*time.Second)) {
+				switch st := strings.ToLower(strings.TrimSpace(pipe.Status)); st {
+				case "success":
+					return nil
+				case "failed", "canceled":
+					return fmt.Errorf("CI-Pipeline %s auf %s endete mit Status %q (%s)", pipe.ID, branch, st, pipe.URL)
+				}
 			}
 		}
 		if time.Now().After(deadline) {
@@ -909,6 +975,14 @@ func waitForBranchCIPipeline(ctx context.Context, forgeSvc *gitforge.Service, wo
 		case <-time.After(10 * time.Second):
 		}
 	}
+}
+
+// postMergeCIGrace is how long a forge may take to start the pipeline for a fresh merge commit.
+const postMergeCIGrace = 20 * time.Second
+
+func isPipelineOlderThan(pipe *gitforge.CIPipeline, t time.Time) bool {
+	created, err := time.Parse(time.RFC3339, pipe.CreatedAt)
+	return err == nil && created.Before(t)
 }
 
 func runPostDeployHealthCheck(ctx context.Context, sshStore *sshclient.Store, sshTarget, checkSpec string) (bool, string) {
@@ -964,85 +1038,58 @@ func runPostDeployHealthCheck(ctx context.Context, sshStore *sshclient.Store, ss
 	return false, fmt.Sprintf("Unbekanntes Health-Check-Format %q (erwartet http(s)://... oder ssh:<befehl>)", spec)
 }
 
-func resolveSSHTargetLabel(sshStore *sshclient.Store, target string) (string, error) {
-	needle := strings.TrimSpace(target)
-	needleFold := strings.ToLower(needle)
-	for _, h := range sshStore.List() {
-		if h.ID == needle || strings.EqualFold(strings.TrimSpace(h.Name), needle) || strings.EqualFold(strings.TrimSpace(h.Host), needle) {
-			if h.Name != "" {
-				return h.Name, nil
-			}
-			return h.Host, nil
-		}
-	}
-	for _, g := range sshStore.ListGroups() {
-		if g.ID == needle || strings.EqualFold(strings.TrimSpace(g.Name), needle) || strings.Contains(strings.ToLower(g.Name), needleFold) {
-			return g.Name, nil
-		}
-	}
-	return needle, fmt.Errorf("SSH-Ziel %q nicht in SSH-Hosts oder -Gruppen gefunden (bitte unter /ssh anlegen)", target)
-}
-
 func executeSSHDeploy(ctx context.Context, sshStore *sshclient.Store, target, command string) (sshclient.ExecResult, string, error) {
-	needle := strings.TrimSpace(target)
-	needleFold := strings.ToLower(needle)
-
-	// 1. Match single SSH host by ID, Name, or Host address.
-	hosts := sshStore.List()
-	for _, h := range hosts {
-		if h.ID == needle || strings.EqualFold(strings.TrimSpace(h.Name), needle) || strings.EqualFold(strings.TrimSpace(h.Host), needle) {
-			label := h.Name
-			if label == "" {
-				label = h.Host
-			}
-			res := sshStore.ExecOnHost(ctx, h.ID, command)
-			return res, label, nil
-		}
+	resolved, err := resolveDeploySSHTarget(sshStore, target)
+	if err != nil {
+		return sshclient.ExecResult{OK: false}, resolved.label, err
+	}
+	if resolved.hostID != "" {
+		return sshStore.ExecOnHost(ctx, resolved.hostID, command), resolved.label, nil
 	}
 
-	// 2. Match SSH group by ID or Name.
-	groups := sshStore.ListGroups()
-	for _, g := range groups {
-		if g.ID == needle || strings.EqualFold(strings.TrimSpace(g.Name), needle) || strings.Contains(strings.ToLower(g.Name), needleFold) {
-			groupRes, err := sshStore.ExecOnGroup(ctx, g.ID, "", command)
-			if err != nil {
-				return sshclient.ExecResult{OK: false, Error: err.Error()}, g.Name, err
-			}
-			if len(groupRes) == 0 {
-				return sshclient.ExecResult{OK: false, Error: "Keine Hosts in SSH-Gruppe " + g.Name}, g.Name, errors.New("keine Hosts in SSH-Gruppe " + g.Name)
-			}
-			var combinedOut []string
-			allOK := true
-			var firstErr string
-			for _, r := range groupRes {
-				if strings.TrimSpace(r.Output) != "" {
-					combinedOut = append(combinedOut, fmt.Sprintf("[%s] %s", r.HostName, strings.TrimSpace(r.Output)))
-				}
-				if !r.OK {
-					allOK = false
-				}
-				if r.Error != "" && firstErr == "" {
-					firstErr = fmt.Sprintf("%s: %s", r.HostName, r.Error)
-				}
-			}
-			return sshclient.ExecResult{
-				HostName: g.Name,
-				OK:       allOK,
-				Output:   strings.Join(combinedOut, "\n"),
-				Error:    firstErr,
-			}, g.Name, nil
+	groupRes, err := sshStore.ExecOnGroup(ctx, resolved.groupID, "", command)
+	if err != nil {
+		return sshclient.ExecResult{OK: false, Error: err.Error()}, resolved.label, err
+	}
+	if len(groupRes) == 0 {
+		err := errors.New("keine Hosts in SSH-Gruppe " + resolved.label)
+		return sshclient.ExecResult{OK: false, Error: err.Error()}, resolved.label, err
+	}
+	var combinedOut []string
+	allOK := true
+	var firstErr string
+	for _, r := range groupRes {
+		if strings.TrimSpace(r.Output) != "" {
+			combinedOut = append(combinedOut, fmt.Sprintf("[%s] %s", r.HostName, strings.TrimSpace(r.Output)))
+		}
+		if !r.OK {
+			allOK = false
+		}
+		if r.Error != "" && firstErr == "" {
+			firstErr = fmt.Sprintf("%s: %s", r.HostName, r.Error)
 		}
 	}
-
-	return sshclient.ExecResult{OK: false}, needle, fmt.Errorf("SSH-Ziel %q nicht in SSH-Hosts oder -Gruppen gefunden (bitte unter /ssh anlegen)", target)
+	return sshclient.ExecResult{
+		HostName: resolved.label,
+		OK:       allOK,
+		Output:   strings.Join(combinedOut, "\n"),
+		Error:    firstErr,
+	}, resolved.label, nil
 }
 
 func (e *Engine) hasAutoDeployLayers(workspaceID, runID string) (needPRs bool, needDeploy bool) {
+	needPRs, layerIDs := e.autoDeployLayers(workspaceID, runID)
+	return needPRs, len(layerIDs) > 0
+}
+
+// autoDeployLayers returns the completed layers that opted in to automatic deploys, either via
+// AutoDeploy or via an AutoTrigger deploy profile that does not require approval.
+func (e *Engine) autoDeployLayers(workspaceID, runID string) (needPRs bool, layerIDs []string) {
 	e.mu.RLock()
+	defer e.mu.RUnlock()
 	rt, ok := e.runs[runID]
 	if !ok || rt == nil || rt.run == nil {
-		e.mu.RUnlock()
-		return false, false
+		return false, nil
 	}
 	layerCfgs := make(map[string]config.LayerConfig, len(rt.layerConfigs))
 	for k, v := range rt.layerConfigs {
@@ -1065,16 +1112,24 @@ func (e *Engine) hasAutoDeployLayers(workspaceID, runID string) (needPRs bool, n
 		if cfg.AutoMergeWhenGreen || mode == "gitlab-ci" {
 			needPRs = true
 		}
-		if cfg.AutoDeploy && mode != "" && mode != "none" {
-			needDeploy = true
+		autoDeploy := cfg.AutoDeploy && mode != "" && mode != "none"
+		for _, p := range cfg.DeployProfiles {
+			profMode := strings.ToLower(strings.TrimSpace(p.Mode))
+			if isAutoTriggerProfile(p) && profMode != "" && profMode != "none" {
+				autoDeploy = true
+			}
+		}
+		if autoDeploy {
+			layerIDs = append(layerIDs, id)
 		}
 	}
-	e.mu.RUnlock()
-	return needPRs, needDeploy
+	return needPRs, layerIDs
 }
 
 func (e *Engine) autoDeployRun(workspaceID, runID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
-	defer cancel()
-	_, _ = e.DeployRunWithOptions(ctx, workspaceID, runID, DeployRunOptions{})
+	_, layerIDs := e.autoDeployLayers(workspaceID, runID)
+	if len(layerIDs) == 0 {
+		return
+	}
+	_, _ = e.DeployRunWithOptions(context.Background(), workspaceID, runID, DeployRunOptions{LayerIDs: layerIDs})
 }

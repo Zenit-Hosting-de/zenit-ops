@@ -6491,7 +6491,8 @@ export class PipelinesComponent implements OnDestroy {
     this.formRequireApproval = l.requireApproval;
     this.formAutoBranchPrefix = l.autoBranchPrefix ?? '';
     this.formTargetBranch = l.targetBranch ?? '';
-    this.formAutoMergeWhenGreen = l.autoMergeWhenGreen !== false;
+    // The API omits false, so a missing value means "off".
+    this.formAutoMergeWhenGreen = Boolean(l.autoMergeWhenGreen);
     this.formDeployMode = l.deployMode ?? '';
     this.formDeployEnvironment = l.deployEnvironment ?? 'dev';
     this.formDeployTarget = l.deployTarget ?? '';

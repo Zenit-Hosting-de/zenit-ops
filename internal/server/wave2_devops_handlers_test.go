@@ -1086,6 +1086,7 @@ func TestWave2AutomationsAndDiffReviewScope(t *testing.T) {
 		"kind":           scheduler.KindScript,
 		"cronExpr":       "*/15 * * * *",
 		"timeoutMinutes": 25,
+		"maxRetries":     2,
 		"scriptId":       "npm:test",
 		"subagent":       "qa-verifier",
 		"enabled":        true,
@@ -1093,7 +1094,7 @@ func TestWave2AutomationsAndDiffReviewScope(t *testing.T) {
 	created := decodeJSON[struct {
 		Schedule scheduler.Task `json:"schedule"`
 	}](t, rawCreate).Schedule
-	if created.CronExpr != "*/15 * * * *" || created.TimeoutMinutes != 25 || created.ScriptID != "npm:test" || created.Subagent != "qa-verifier" {
+	if created.CronExpr != "*/15 * * * *" || created.TimeoutMinutes != 25 || created.MaxRetries != 2 || created.ScriptID != "npm:test" || created.Subagent != "qa-verifier" {
 		t.Fatalf("expected Wave-1 automation fields persisted on create, got %+v", created)
 	}
 
@@ -1101,13 +1102,14 @@ func TestWave2AutomationsAndDiffReviewScope(t *testing.T) {
 	rawUpdate := doDevOpsMuxJSON(t, mux, http.MethodPut, "/api/workspaces/"+ws.ID+"/automations/"+created.ID, map[string]any{
 		"cronExpr":       "0 3 * * *",
 		"timeoutMinutes": 45,
+		"maxRetries":     1,
 		"scriptId":       "npm:build",
 		"subagent":       "release-guard",
 	}, http.StatusOK)
 	updated := decodeJSON[struct {
 		Schedule scheduler.Task `json:"schedule"`
 	}](t, rawUpdate).Schedule
-	if updated.CronExpr != "0 3 * * *" || updated.TimeoutMinutes != 45 || updated.ScriptID != "npm:build" || updated.Subagent != "release-guard" {
+	if updated.CronExpr != "0 3 * * *" || updated.TimeoutMinutes != 45 || updated.MaxRetries != 1 || updated.ScriptID != "npm:build" || updated.Subagent != "release-guard" {
 		t.Fatalf("expected Wave-1 automation fields updated, got %+v", updated)
 	}
 
