@@ -580,6 +580,8 @@ func TestPostgresConnection(ctx context.Context, env Environment, sshStore *sshc
 func ParseTSVResult(raw string, maxRows int) (columns []string, rows [][]string, truncated bool) {
 	if maxRows <= 0 {
 		maxRows = defaultDBMaxRows
+	} else if maxRows > maxDBRowsCap {
+		maxRows = maxDBRowsCap
 	}
 	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
@@ -612,7 +614,14 @@ func ParseTSVResult(raw string, maxRows int) (columns []string, rows [][]string,
 
 	columns = strings.Split(lines[startIdx], "\t")
 	dataLines := lines[startIdx+1 : endIdx]
-	rows = make([][]string, 0, min(len(dataLines), maxRows))
+	capHint := len(dataLines)
+	if capHint > maxRows {
+		capHint = maxRows
+	}
+	if capHint < 0 {
+		capHint = 0
+	}
+	rows = make([][]string, 0, capHint)
 	for _, line := range dataLines {
 		if len(rows) >= maxRows {
 			truncated = true

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -292,7 +293,7 @@ func ParseObfuscatedIPv4(host string) (netip.Addr, bool) {
 		return netip.Addr{}, false
 	}
 
-	vals := make([]uint64, len(parts))
+	vals := make([]uint32, len(parts))
 	for i, part := range parts {
 		v, ok := parseInetAtonPart(part)
 		if !ok {
@@ -304,25 +305,22 @@ func ParseObfuscatedIPv4(host string) (netip.Addr, bool) {
 	var ip uint32
 	switch len(vals) {
 	case 1:
-		if vals[0] > 0xffffffff {
-			return netip.Addr{}, false
-		}
-		ip = uint32(vals[0])
+		ip = vals[0]
 	case 2:
 		if vals[0] > 0xff || vals[1] > 0xffffff {
 			return netip.Addr{}, false
 		}
-		ip = uint32(vals[0]<<24 | vals[1])
+		ip = vals[0]<<24 | vals[1]
 	case 3:
 		if vals[0] > 0xff || vals[1] > 0xff || vals[2] > 0xffff {
 			return netip.Addr{}, false
 		}
-		ip = uint32(vals[0]<<24 | vals[1]<<16 | vals[2])
+		ip = vals[0]<<24 | vals[1]<<16 | vals[2]
 	case 4:
 		if vals[0] > 0xff || vals[1] > 0xff || vals[2] > 0xff || vals[3] > 0xff {
 			return netip.Addr{}, false
 		}
-		ip = uint32(vals[0]<<24 | vals[1]<<16 | vals[2]<<8 | vals[3])
+		ip = vals[0]<<24 | vals[1]<<16 | vals[2]<<8 | vals[3]
 	}
 
 	return netip.AddrFrom4([4]byte{
@@ -494,7 +492,7 @@ func stripSensitiveHeaders(h http.Header) {
 	}
 }
 
-func parseInetAtonPart(part string) (uint64, bool) {
+func parseInetAtonPart(part string) (uint32, bool) {
 	if part == "" {
 		return 0, false
 	}
@@ -509,8 +507,11 @@ func parseInetAtonPart(part string) (uint64, bool) {
 				return 0, false
 			}
 		}
-		v, err := strconv.ParseUint(digits, 16, 64)
-		return v, err == nil
+		v, err := strconv.ParseUint(digits, 16, 32)
+		if err != nil || v > math.MaxUint32 {
+			return 0, false
+		}
+		return uint32(v), true
 	}
 	if len(part) > 1 && part[0] == '0' {
 		for i := 0; i < len(part); i++ {
@@ -518,16 +519,22 @@ func parseInetAtonPart(part string) (uint64, bool) {
 				return 0, false
 			}
 		}
-		v, err := strconv.ParseUint(part, 8, 64)
-		return v, err == nil
+		v, err := strconv.ParseUint(part, 8, 32)
+		if err != nil || v > math.MaxUint32 {
+			return 0, false
+		}
+		return uint32(v), true
 	}
 	for i := 0; i < len(part); i++ {
 		if part[i] < '0' || part[i] > '9' {
 			return 0, false
 		}
 	}
-	v, err := strconv.ParseUint(part, 10, 64)
-	return v, err == nil
+	v, err := strconv.ParseUint(part, 10, 32)
+	if err != nil || v > math.MaxUint32 {
+		return 0, false
+	}
+	return uint32(v), true
 }
 
 func normalizeHost(host string) string {

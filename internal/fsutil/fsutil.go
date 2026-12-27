@@ -2,6 +2,9 @@
 package fsutil
 
 import (
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,7 +40,21 @@ func WriteFileAtomicWithDirNoSync(path string, data []byte, dirPerm, filePerm os
 	return writeFileAtomicWithDir(path, data, dirPerm, filePerm, false)
 }
 
+func validateAtomicPath(path string) (string, error) {
+	if strings.TrimSpace(path) == "" {
+		return "", errors.New("fsutil: path must not be empty")
+	}
+	if strings.ContainsRune(path, 0) {
+		return "", errors.New("fsutil: path must not contain NUL bytes")
+	}
+	return filepath.Clean(path), nil
+}
+
 func writeFileAtomicWithDir(path string, data []byte, dirPerm, filePerm os.FileMode, sync bool) error {
+	cleanPath, err := validateAtomicPath(path)
+	if err != nil {
+		return err
+	}
 	if filePerm == 0 {
 		filePerm = 0o600
 	}
@@ -48,19 +65,23 @@ func writeFileAtomicWithDir(path string, data []byte, dirPerm, filePerm os.FileM
 			dirPerm = 0o755
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(path), dirPerm); err != nil {
+	if err := os.MkdirAll(filepath.Dir(cleanPath), dirPerm); err != nil {
 		return err
 	}
-	return writeFileAtomic(path, data, filePerm, sync)
+	return writeFileAtomic(cleanPath, data, filePerm, sync)
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode, sync bool) error {
+	cleanPath, err := validateAtomicPath(path)
+	if err != nil {
+		return err
+	}
 	if perm == 0 {
 		perm = 0o600
 	}
 
-	dir := filepath.Dir(path)
-	pattern := "." + filepath.Base(path) + ".*.tmp"
+	dir := filepath.Dir(cleanPath)
+	pattern := "." + filepath.Base(cleanPath) + ".*.tmp"
 	tmp, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return err
@@ -106,18 +127,81 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode, sync bool) erro
 		return err
 	}
 
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := os.Rename(tmpPath, cleanPath); err != nil {
 		return err
 	}
 	committed = true
 
-	if perm == 0o600 {
-		if err := os.Chmod(path, perm); err != nil {
-			return err
+	return nil
+}
+
+// SanitizeFileID restricts an identifier to ASCII [A-Za-z0-9_-] characters
+// (max 128 bytes), falling back to "default" if the result is empty.
+func SanitizeFileID(id string) string {
+	trimmed := strings.TrimSpace(id)
+	var b strings.Builder
+	b.Grow(min(len(trimmed), 128))
+	for i := 0; i < len(trimmed) && b.Len() < 128; i++ {
+		c := trimmed[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			b.WriteByte(c)
 		}
 	}
+	if b.Len() == 0 {
+		return "default"
+	}
+	return b.String()
+}
 
-	return nil
+// SafeJoinUnder joins relPath beneath baseDir and verifies the cleaned path
+// remains strictly inside baseDir.
+func SafeJoinUnder(baseDir, relPath string) (string, error) {
+	if strings.TrimSpace(baseDir) == "" || strings.TrimSpace(relPath) == "" {
+		return "", errors.New("fsutil: baseDir and relPath must not be empty")
+	}
+	if strings.ContainsRune(baseDir, 0) || strings.ContainsRune(relPath, 0) {
+		return "", errors.New("fsutil: path must not contain NUL bytes")
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", err
+	}
+	absBase = filepath.Clean(absBase)
+	cleanTarget := filepath.Clean(filepath.Join(absBase, relPath))
+	prefix := absBase + string(filepath.Separator)
+	if !strings.HasPrefix(cleanTarget, prefix) {
+		return "", fmt.Errorf("fsutil: path %q escapes base directory", relPath)
+	}
+	return cleanTarget, nil
+}
+
+// ReadFileInRoot reads relPath inside rootDir using Go 1.24 os.OpenInRoot so
+// traversal and symlink escapes are enforced by the OS root handle. When
+// maxBytes > 0, reading beyond maxBytes returns an error.
+func ReadFileInRoot(rootDir, relPath string, maxBytes int64) ([]byte, error) {
+	if strings.TrimSpace(rootDir) == "" || strings.TrimSpace(relPath) == "" {
+		return nil, errors.New("fsutil: rootDir and relPath must not be empty")
+	}
+	if strings.ContainsRune(rootDir, 0) || strings.ContainsRune(relPath, 0) {
+		return nil, errors.New("fsutil: path must not contain NUL bytes")
+	}
+	f, err := os.OpenInRoot(rootDir, relPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	if maxBytes > 0 {
+		data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(data)) > maxBytes {
+			return nil, fmt.Errorf("fsutil: file %q exceeds max size of %d bytes", relPath, maxBytes)
+		}
+		return data, nil
+	}
+	return io.ReadAll(f)
 }
 
 // ShellQuote wraps s in POSIX single quotes, escaping embedded single quotes.

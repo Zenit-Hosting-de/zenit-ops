@@ -434,3 +434,14 @@ func TestStoreSecretEncryptionLegacyAndDeliveryID(t *testing.T) {
 		}
 	})
 }
+
+func TestStoreFilePathSanitizesTraversal(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	p := store.filePath("../../escape")
+	if filepath.Dir(p) != filepath.Clean(store.dir) {
+		t.Fatalf("expected sanitized path inside %q, got %q", store.dir, p)
+	}
+}

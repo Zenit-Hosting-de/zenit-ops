@@ -561,7 +561,7 @@ func SyncMissing(repoPath string, mcpSpecs []envarch.MCPServerSpec, req SyncRequ
 		SkippedKeys: []string{},
 	}
 
-	relTarget, absTarget, err := resolveSafeEnvTarget(repoPath, req.TargetFile)
+	realRepo, relTarget, absTarget, err := resolveSafeEnvTargetInRoot(repoPath, req.TargetFile)
 	if err != nil {
 		return result, err
 	}
@@ -630,7 +630,7 @@ func SyncMissing(repoPath string, mcpSpecs []envarch.MCPServerSpec, req SyncRequ
 	targetExisted := false
 	var existingBytes []byte
 	existingKeys := map[string]bool{}
-	if data, err := os.ReadFile(absTarget); err == nil {
+	if data, err := fsutil.ReadFileInRoot(realRepo, filepath.FromSlash(relTarget), 0); err == nil {
 		targetExisted = true
 		existingBytes = data
 		for _, e := range parseEnvBytes(data) {
@@ -702,7 +702,7 @@ func SetVariable(repoPath string, req SetVarRequest) error {
 		return errors.New("environment variable value must not contain NUL bytes")
 	}
 
-	relTarget, absTarget, err := resolveSafeEnvTarget(repoPath, req.TargetFile)
+	realRepo, relTarget, absTarget, err := resolveSafeEnvTargetInRoot(repoPath, req.TargetFile)
 	if err != nil {
 		return err
 	}
@@ -720,7 +720,7 @@ func SetVariable(repoPath string, req SetVarRequest) error {
 	formattedVal := formatEnvValue(req.Value)
 
 	var existingBytes []byte
-	if data, err := os.ReadFile(absTarget); err == nil {
+	if data, err := fsutil.ReadFileInRoot(realRepo, filepath.FromSlash(relTarget), 0); err == nil {
 		existingBytes = data
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("read target env file: %w", err)
@@ -741,12 +741,12 @@ func DeleteVariable(repoPath, fileName, key string) error {
 		return fmt.Errorf("invalid environment variable key %q: must match ^[A-Za-z_][A-Za-z0-9_]*$", key)
 	}
 
-	relTarget, absTarget, err := resolveSafeEnvTarget(repoPath, fileName)
+	realRepo, relTarget, absTarget, err := resolveSafeEnvTargetInRoot(repoPath, fileName)
 	if err != nil {
 		return err
 	}
 
-	existingBytes, err := os.ReadFile(absTarget)
+	existingBytes, err := fsutil.ReadFileInRoot(realRepo, filepath.FromSlash(relTarget), 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("env file %q does not exist", relTarget)
@@ -877,93 +877,109 @@ func SyncToExample(repoPath string) (SyncResult, error) {
 // --- Security & path validation helpers ---
 
 func resolveSafeEnvTarget(repoPath, targetFile string) (string, string, error) {
+	_, relTarget, absTarget, err := resolveSafeEnvTargetInRoot(repoPath, targetFile)
+	return relTarget, absTarget, err
+}
+
+func resolveSafeEnvTargetInRoot(repoPath, targetFile string) (string, string, string, error) {
 	if strings.TrimSpace(repoPath) == "" {
-		return "", "", errors.New("repoPath is required")
+		return "", "", "", errors.New("repoPath is required")
 	}
 	if config.IsProtectedPath(repoPath) {
-		return "", "", config.ErrProtectedPath
+		return "", "", "", config.ErrProtectedPath
 	}
 
 	absRepo, err := filepath.Abs(repoPath)
 	if err != nil {
-		return "", "", fmt.Errorf("resolve repo path: %w", err)
+		return "", "", "", fmt.Errorf("resolve repo path: %w", err)
 	}
 	info, err := os.Stat(absRepo)
 	if err != nil || !info.IsDir() {
-		return "", "", fmt.Errorf("repository directory does not exist: %s", repoPath)
+		return "", "", "", fmt.Errorf("repository directory does not exist: %s", repoPath)
 	}
 	realRepo, err := filepath.EvalSymlinks(absRepo)
 	if err != nil {
-		return "", "", fmt.Errorf("resolve repo symlinks: %w", err)
+		return "", "", "", fmt.Errorf("resolve repo symlinks: %w", err)
 	}
+	realRepo = filepath.Clean(realRepo)
 
 	rawTarget := strings.TrimSpace(targetFile)
 	if rawTarget == "" {
 		rawTarget = ".env"
 	}
 	if filepath.IsAbs(rawTarget) {
-		return "", "", fmt.Errorf("targetFile must be a relative path inside repository: %q", targetFile)
+		return "", "", "", fmt.Errorf("targetFile must be a relative path inside repository: %q", targetFile)
 	}
 
 	// Normalize separators and check traversal before joining.
 	slashTarget := filepath.ToSlash(rawTarget)
 	for _, seg := range strings.Split(slashTarget, "/") {
 		if seg == ".." {
-			return "", "", fmt.Errorf("path traversal rejected in targetFile: %q", targetFile)
+			return "", "", "", fmt.Errorf("path traversal rejected in targetFile: %q", targetFile)
 		}
 	}
 
 	cleanRel := filepath.Clean(rawTarget)
 	if cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(filepath.Separator)) {
-		return "", "", fmt.Errorf("path traversal rejected in targetFile: %q", targetFile)
+		return "", "", "", fmt.Errorf("path traversal rejected in targetFile: %q", targetFile)
 	}
 	parentRel := filepath.ToSlash(filepath.Dir(cleanRel))
 	if parentRel != "." && (config.IsProtectedPath(parentRel) || config.IsProtectedPath(parentRel+"/")) {
-		return "", "", config.ErrProtectedPath
+		return "", "", "", config.ErrProtectedPath
 	}
 
 	base := filepath.Base(cleanRel)
 	if !isLocalEnvFilename(base) {
-		return "", "", fmt.Errorf("refusing to write non-local or example file %q: target must be a local .env* file (never .env.example)", cleanRel)
+		return "", "", "", fmt.Errorf("refusing to write non-local or example file %q: target must be a local .env* file (never .env.example)", cleanRel)
 	}
 
-	absTarget := filepath.Join(realRepo, cleanRel)
+	absTarget := filepath.Clean(filepath.Join(realRepo, cleanRel))
+	if !strings.HasPrefix(absTarget, realRepo+string(filepath.Separator)) {
+		return "", "", "", fmt.Errorf("targetFile escapes repository root: %q", targetFile)
+	}
 	relCheck, err := filepath.Rel(realRepo, absTarget)
 	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
-		return "", "", fmt.Errorf("targetFile escapes repository root: %q", targetFile)
+		return "", "", "", fmt.Errorf("targetFile escapes repository root: %q", targetFile)
 	}
 
+	root, err := os.OpenRoot(realRepo)
+	if err != nil {
+		return "", "", "", fmt.Errorf("open repository root: %w", err)
+	}
+	defer root.Close()
+
 	// Verify parent directory exists inside repo and does not symlink outside.
+	parentDirRel := filepath.Dir(cleanRel)
 	parentDir := filepath.Dir(absTarget)
-	parentInfo, err := os.Stat(parentDir)
+	parentInfo, err := root.Stat(parentDirRel)
 	if err != nil || !parentInfo.IsDir() {
-		return "", "", fmt.Errorf("target parent directory does not exist: %s", filepath.Dir(cleanRel))
+		return "", "", "", fmt.Errorf("target parent directory does not exist: %s", filepath.Dir(cleanRel))
 	}
 	realParent, err := filepath.EvalSymlinks(parentDir)
 	if err != nil {
-		return "", "", fmt.Errorf("resolve parent directory symlinks: %w", err)
+		return "", "", "", fmt.Errorf("resolve parent directory symlinks: %w", err)
 	}
 	if !isPathWithinDir(realRepo, realParent) {
-		return "", "", fmt.Errorf("targetFile parent escapes repository via symlink: %q", targetFile)
+		return "", "", "", fmt.Errorf("targetFile parent escapes repository via symlink: %q", targetFile)
 	}
 	if config.IsProtectedPath(realParent) || config.IsProtectedPath(filepath.ToSlash(realParent)+"/") {
-		return "", "", config.ErrProtectedPath
+		return "", "", "", config.ErrProtectedPath
 	}
 
 	// If target itself already exists, verify it is not a directory and does not symlink outside repo.
-	if linfo, err := os.Lstat(absTarget); err == nil {
+	if linfo, err := root.Lstat(cleanRel); err == nil {
 		if linfo.IsDir() {
-			return "", "", fmt.Errorf("targetFile is a directory: %q", cleanRel)
+			return "", "", "", fmt.Errorf("targetFile is a directory: %q", cleanRel)
 		}
 		if linfo.Mode()&os.ModeSymlink != 0 {
 			realTarget, err := filepath.EvalSymlinks(absTarget)
 			if err != nil || !isPathWithinDir(realRepo, realTarget) || config.IsProtectedPath(filepath.ToSlash(filepath.Dir(realTarget))+"/") || !isLocalEnvFilename(filepath.Base(realTarget)) {
-				return "", "", fmt.Errorf("targetFile symlink escapes repository or targets protected path: %q", targetFile)
+				return "", "", "", fmt.Errorf("targetFile symlink escapes repository or targets protected path: %q", targetFile)
 			}
 		}
 	}
 
-	return filepath.ToSlash(cleanRel), absTarget, nil
+	return realRepo, filepath.ToSlash(cleanRel), absTarget, nil
 }
 
 func isPathWithinDir(baseDir, candidate string) bool {
@@ -999,14 +1015,7 @@ func writeFileStrict0600(targetPath string, data []byte) error {
 }
 
 func writeFileModeAtomic(targetPath string, data []byte, mode os.FileMode) error {
-	if err := fsutil.WriteFileAtomic(targetPath, data, mode); err != nil {
-		return err
-	}
-	// fsutil.WriteFileAtomic already enforces post-rename chmod for 0o600 (and 0, which defaults to 0o600).
-	if mode != 0 && mode != 0o600 {
-		return os.Chmod(targetPath, mode)
-	}
-	return nil
+	return fsutil.WriteFileAtomic(targetPath, data, mode)
 }
 
 // --- Workspace discovery & parsing helpers ---

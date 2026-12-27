@@ -988,15 +988,24 @@ export function blockedLayersList(run: PipelineRun): BlockedLayerItem[] {
 }
 
 export function prLinkLabel(url?: string): string {
-  const raw = (url ?? '').toLowerCase();
-  if (
-    raw.includes('merge_requests') ||
-    raw.includes('gitlab') ||
-    (raw && !raw.includes('github.com'))
-  ) {
-    return 'MR auf GitLab ↗';
+  const trimmed = (url ?? '').trim();
+  if (!trimmed) {
+    return 'PR auf GitHub ↗';
   }
-  return 'PR auf GitHub ↗';
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'github.com' || host.endsWith('.github.com')) {
+      return 'PR auf GitHub ↗';
+    }
+    return 'MR auf GitLab ↗';
+  } catch {
+    const lower = trimmed.toLowerCase();
+    if (lower.includes('merge_requests') || lower.includes('gitlab')) {
+      return 'MR auf GitLab ↗';
+    }
+    return 'PR auf GitHub ↗';
+  }
 }
 
 export function deployStatusLabel(dRes: PipelineDeployLayerResult): string {

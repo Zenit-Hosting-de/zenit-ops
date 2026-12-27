@@ -68,7 +68,7 @@ var DefaultProtectedNamespaces = []string{
 // BuildProtectedNamespaceSet merges DefaultProtectedNamespaces with any caller-supplied
 // protected namespaces into a normalized lowercase lookup set.
 func BuildProtectedNamespaceSet(extra []string) map[string]bool {
-	set := make(map[string]bool, len(DefaultProtectedNamespaces)+len(extra))
+	set := make(map[string]bool, len(DefaultProtectedNamespaces))
 	for _, ns := range DefaultProtectedNamespaces {
 		if norm := strings.ToLower(strings.TrimSpace(ns)); norm != "" {
 			set[norm] = true
@@ -301,8 +301,12 @@ func (s *Service) runKubectlOverSSH(ctx context.Context, runner SSHRunner, hostI
 	runCtx, cancel := context.WithTimeout(ctx, defaultKubectlTimeout)
 	defer cancel()
 
-	parts := make([]string, 0, len(args)+1)
-	parts = append(parts, "kubectl")
+	const maxKubectlArgs = 256
+	if len(args) > maxKubectlArgs {
+		return "", &KubectlError{Message: fmt.Sprintf("too many kubectl arguments (%d > %d)", len(args), maxKubectlArgs)}
+	}
+
+	parts := []string{"kubectl"}
 	for _, arg := range args {
 		parts = append(parts, fsutil.ShellQuote(arg))
 	}

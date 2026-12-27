@@ -638,7 +638,7 @@ func loadGraphIfExists(rootPath string) (*CodeGraphSummary, error) {
 		return nil, os.ErrNotExist
 	}
 	graphPath := filepath.Join(cleanRoot, graphDirName, graphJSONName)
-	raw, err := os.ReadFile(graphPath)
+	raw, err := fsutil.ReadFileInRoot(cleanRoot, filepath.Join(graphDirName, graphJSONName), 0)
 	if err != nil {
 		return nil, err
 	}
@@ -718,8 +718,11 @@ func Query(g *CodeGraphSummary, query string, maxNodes int) GraphQueryResult {
 	if g == nil || len(g.Nodes) == 0 {
 		return res
 	}
+	const maxQueryNodes = 500
 	if maxNodes <= 0 {
 		maxNodes = 20
+	} else if maxNodes > maxQueryNodes {
+		maxNodes = maxQueryNodes
 	}
 
 	idx := BuildIndex(g)

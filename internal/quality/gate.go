@@ -215,8 +215,7 @@ func (c CustomQualityConfig) isOverride() bool {
 }
 
 func loadCustomQualityConfig(repoPath string) (CustomQualityConfig, bool) {
-	cfgPath := filepath.Join(repoPath, ".agent", "quality.json")
-	raw, err := os.ReadFile(cfgPath)
+	raw, err := fsutil.ReadFileInRoot(repoPath, filepath.Join(".agent", "quality.json"), 2<<20)
 	if err != nil {
 		return CustomQualityConfig{}, false
 	}
@@ -301,8 +300,7 @@ func detectJSPackageManager(repoPath, pkgDir string) string {
 }
 
 func detectJSChecks(repoPath, pkgDir, subdir, namePrefix string, isAngular bool, addCheck func(name, command string)) {
-	pkgPath := filepath.Join(pkgDir, "package.json")
-	raw, err := os.ReadFile(pkgPath)
+	raw, err := fsutil.ReadFileInRoot(pkgDir, "package.json", 2<<20)
 	if err != nil {
 		return
 	}
@@ -361,7 +359,7 @@ func detectPythonChecks(repoPath string, addCheck func(name, command string)) bo
 
 	pyprojectText := ""
 	if hasPyproject {
-		if raw, err := os.ReadFile(pyprojectPath); err == nil {
+		if raw, err := fsutil.ReadFileInRoot(repoPath, "pyproject.toml", 2<<20); err == nil {
 			pyprojectText = strings.ToLower(string(raw))
 		}
 	}

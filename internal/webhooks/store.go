@@ -60,7 +60,7 @@ func validateWorkspaceID(wsID string) (string, error) {
 }
 
 func (s *Store) filePath(wsID string) string {
-	return filepath.Join(s.dir, wsID+".json")
+	return filepath.Join(s.dir, fsutil.SanitizeFileID(wsID)+".json")
 }
 
 func (s *Store) loadLocked(wsID string) (workspaceState, error) {

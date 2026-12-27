@@ -332,3 +332,75 @@ func TestShellQuote(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteFileAtomicRejectsInvalidPaths(t *testing.T) {
+	if err := WriteFileAtomic("", []byte("x"), 0o600); err == nil {
+		t.Error("expected error for empty path")
+	}
+	if err := WriteFileAtomic("bad\x00path", []byte("x"), 0o600); err == nil {
+		t.Error("expected error for NUL byte path")
+	}
+}
+
+func TestSanitizeFileID(t *testing.T) {
+	if got := SanitizeFileID("../../etc/passwd"); got != "etcpasswd" {
+		t.Errorf("got %q, want etcpasswd", got)
+	}
+	if got := SanitizeFileID("ws_123-abc"); got != "ws_123-abc" {
+		t.Errorf("got %q, want ws_123-abc", got)
+	}
+	if got := SanitizeFileID("../../../..."); got != "default" {
+		t.Errorf("got %q, want default", got)
+	}
+	if got := SanitizeFileID(strings.Repeat("a", 200)); len(got) != 128 {
+		t.Errorf("expected max len 128, got %d", len(got))
+	}
+}
+
+func TestSafeJoinUnder(t *testing.T) {
+	base := t.TempDir()
+	got, err := SafeJoinUnder(base, filepath.Join("sub", "file.json"))
+	if err != nil {
+		t.Fatalf("SafeJoinUnder valid path: %v", err)
+	}
+	if !strings.HasPrefix(got, filepath.Clean(base)+string(filepath.Separator)) {
+		t.Fatalf("expected path inside base, got %q", got)
+	}
+	if _, err := SafeJoinUnder(base, filepath.Join("..", "outside.json")); err == nil {
+		t.Error("expected traversal path to be rejected")
+	}
+	if _, err := SafeJoinUnder(base, "bad\x00file"); err == nil {
+		t.Error("expected NUL path to be rejected")
+	}
+}
+
+func TestReadFileInRoot(t *testing.T) {
+	root := t.TempDir()
+	outsideDir := t.TempDir()
+
+	insideFile := filepath.Join(root, "data.txt")
+	if err := os.WriteFile(insideFile, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(root, "escape.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := ReadFileInRoot(root, "data.txt", 10)
+	if err != nil || string(got) != "hello" {
+		t.Fatalf("ReadFileInRoot(data.txt): got (%q, %v), want (hello, nil)", got, err)
+	}
+	if _, err := ReadFileInRoot(root, "data.txt", 3); err == nil {
+		t.Error("expected maxBytes error for data.txt with limit 3")
+	}
+	if _, err := ReadFileInRoot(root, "escape.txt", 100); err == nil {
+		t.Error("expected symlink escape to be rejected by ReadFileInRoot")
+	}
+	if _, err := ReadFileInRoot(root, filepath.Join("..", filepath.Base(outsideDir), "secret.txt"), 100); err == nil {
+		t.Error("expected parent traversal to be rejected by ReadFileInRoot")
+	}
+}

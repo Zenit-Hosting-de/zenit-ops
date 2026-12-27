@@ -787,3 +787,20 @@ func TestRunCommandGuardrailBypasses(t *testing.T) {
 		})
 	}
 }
+
+func TestRunKubectlOverSSHArgLimit(t *testing.T) {
+	svc := NewService()
+	runner := &fakeSSHRunner{}
+	args := make([]string, 257)
+	for i := range args {
+		args[i] = "pod"
+	}
+	if _, err := svc.runKubectlOverSSH(context.Background(), runner, "host-1", args...); err == nil {
+		t.Fatalf("expected error when passing >256 args to runKubectlOverSSH")
+	} else if !strings.Contains(err.Error(), "too many kubectl arguments") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if runner.lastCmd != "" {
+		t.Fatalf("expected no remote command executed, got %q", runner.lastCmd)
+	}
+}

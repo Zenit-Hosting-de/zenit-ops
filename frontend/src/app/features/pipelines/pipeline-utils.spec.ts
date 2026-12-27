@@ -364,6 +364,11 @@ describe('pipeline-format.util', () => {
       'MR auf GitLab ↗',
     );
     expect(prLinkLabel('https://github.com/org/repo/pull/1')).toBe('PR auf GitHub ↗');
+    expect(prLinkLabel('https://enterprise.github.com/org/repo/pull/2')).toBe('PR auf GitHub ↗');
+    expect(prLinkLabel('https://evil.example/github.com/org/repo/pull/3')).toBe(
+      'MR auf GitLab ↗',
+    );
+    expect(prLinkLabel('')).toBe('PR auf GitHub ↗');
     expect(
       deployStatusLabel({
         layerId: 'daemon',

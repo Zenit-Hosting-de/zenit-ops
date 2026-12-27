@@ -3,6 +3,7 @@ package environments
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -790,5 +791,31 @@ func TestStoreConcurrentAccess(t *testing.T) {
 	wg.Wait()
 	if got := len(store.List(wsID)); got != 8 {
 		t.Fatalf("expected 8 environments, got %d", got)
+	}
+}
+
+func TestParseTSVResultExtremeMaxRows(t *testing.T) {
+	raw := "id\tname\n1\tAlice\n2\tBob\n(2 rows)\n"
+	cols, rows, trunc := ParseTSVResult(raw, math.MaxInt)
+	if len(cols) != 2 || len(rows) != 2 || trunc {
+		t.Fatalf("unexpected result for MaxInt maxRows: cols=%v rows=%v trunc=%v", cols, rows, trunc)
+	}
+}
+
+func TestStoreAndSnippetFilePathSanitizesTraversal(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if p := store.filePath("../../escape"); filepath.Dir(p) != filepath.Clean(store.baseDir) {
+		t.Fatalf("Store.filePath escaped %q: %q", store.baseDir, p)
+	}
+	snips, err := NewSnippetStore(dir)
+	if err != nil {
+		t.Fatalf("NewSnippetStore: %v", err)
+	}
+	if p := snips.filePath("../../escape"); filepath.Dir(p) != filepath.Clean(snips.baseDir) {
+		t.Fatalf("SnippetStore.filePath escaped %q: %q", snips.baseDir, p)
 	}
 }

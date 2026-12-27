@@ -252,6 +252,14 @@ func TestImportKeyPEMAndFilePath(t *testing.T) {
 	if _, err := store.ImportKey("Broken Key", "not-a-valid-pem", ""); err == nil {
 		t.Fatalf("expected error for invalid PEM input")
 	}
+
+	// Path traversal and NUL bytes in existingPath must be rejected
+	if _, err := store.ImportKey("Traversal Key", "", extDir+"/../"+filepath.Base(extDir)+"/id_ed25519_ext"); err == nil {
+		t.Fatalf("expected error for traversal existingPath")
+	}
+	if _, err := store.ImportKey("NUL Key", "", extPath+"\x00.pub"); err == nil {
+		t.Fatalf("expected error for NUL byte existingPath")
+	}
 }
 
 func TestUpsertGroupAndResolveHostKeyPathInheritance(t *testing.T) {

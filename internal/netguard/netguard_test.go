@@ -340,6 +340,10 @@ func TestParseObfuscatedIPv4AndMetadataHelpers(t *testing.T) {
 		}
 	}
 
+	if got, ok := ParseObfuscatedIPv4("0xffffffff"); !ok || got.String() != "255.255.255.255" {
+		t.Errorf("ParseObfuscatedIPv4(0xffffffff): got (%s, %v), want (255.255.255.255, true)", got, ok)
+	}
+
 	notObfuscated := []string{
 		"",
 		"example.com",
@@ -348,6 +352,7 @@ func TestParseObfuscatedIPv4AndMetadataHelpers(t *testing.T) {
 		"93.184.216.34",   // canonical dotted-quad
 		"08.0.0.1",        // invalid octal digit
 		"0x",              // empty hex
+		"0x100000000",     // hex uint32 overflow
 		"4294967296",      // uint32 overflow
 		"1.2.3.4.5",       // too many parts
 		"1.2.3.256",       // octet overflow

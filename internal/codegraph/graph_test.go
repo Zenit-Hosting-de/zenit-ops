@@ -2,6 +2,7 @@ package codegraph
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -725,5 +726,17 @@ describe('UsersComponent', () => {
 	if g2.NodeCount != g1.NodeCount || g2.EdgeCount != g1.EdgeCount {
 		t.Fatalf("2nd incremental build mismatch: got nodes=%d edges=%d, want nodes=%d edges=%d",
 			g2.NodeCount, g2.EdgeCount, g1.NodeCount, g1.EdgeCount)
+	}
+}
+
+func TestQueryClampsMaxNodes(t *testing.T) {
+	root := createFixtureRepo(t)
+	g, err := BuildGraph(root)
+	if err != nil {
+		t.Fatalf("BuildGraph: %v", err)
+	}
+	res := Query(g, "Item", math.MaxInt)
+	if len(res.MatchedNodes) == 0 {
+		t.Fatalf("expected non-empty matches for Query with MaxInt")
 	}
 }

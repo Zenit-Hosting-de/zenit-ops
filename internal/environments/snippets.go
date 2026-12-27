@@ -101,7 +101,7 @@ func NewSnippetStore(dataDir string) (*SnippetStore, error) {
 }
 
 func (s *SnippetStore) filePath(wsID string) string {
-	return filepath.Join(s.baseDir, wsID+"_snippets.json")
+	return filepath.Join(s.baseDir, fsutil.SanitizeFileID(wsID)+"_snippets.json")
 }
 
 func (s *SnippetStore) loadLocked(wsID string) (map[string][]SQLSnippet, error) {
