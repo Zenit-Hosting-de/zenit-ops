@@ -1,0 +1,318 @@
+@let s = session();
+@let isFocused = focused();
+<article
+  #cardEl
+  class="rc-card"
+  [attr.role]="isFocused ? 'tabpanel' : null"
+  [attr.id]="isFocused ? 'rc-panel-' + s.layerId : null"
+  [attr.aria-labelledby]="isFocused ? 'rc-tab-' + s.layerId : null"
+  [attr.data-card-layer-id]="s.layerId"
+  [class.rc-card--focused]="isFocused"
+  [class.rc-card--running]="s.status === 'RUNNING'"
+  [class.rc-card--error]="s.status === 'ERROR'"
+  [class.rc-card--questions]="
+    s.status !== 'RUNNING' &&
+    s.status !== 'ERROR' &&
+    pendingQuestions().length > 0
+  "
+>
+  <header class="rc-card__header">
+    <div class="rc-card__head-top">
+      <div class="rc-card__title-group">
+        <h2 class="title-sm rc-card__title">{{ s.repoName }}</h2>
+        <z-badge status="neutral">{{ layerRoleLabel() }}</z-badge>
+        <z-badge [status]="badgeStatus()" [dot]="true">
+          {{ s.status }}
+        </z-badge>
+        @if (pendingQuestions().length > 0) {
+          <z-badge status="warning" [dot]="true">
+            {{ pendingQuestions().length }}
+            {{ pendingQuestions().length === 1 ? 'Frage' : 'Fragen' }}
+          </z-badge>
+        }
+        @if (s.providerSessionId) {
+          <z-badge
+            status="success"
+            [title]="'Fortlaufende CLI-Session: ' + s.providerSessionId"
+          >
+            Session fortsetzbar
+          </z-badge>
+        }
+      </div>
+
+      <div class="rc-card__actions">
+        @if (!isFocused && totalSessions() > 1) {
+          <button
+            zBtn="ghost"
+            size="sm"
+            [iconOnly]="true"
+            type="button"
+            (click)="focusRepo.emit(s.layerId)"
+            [title]="s.repoName + ' im Einzel-Fokus öffnen'"
+            [attr.aria-label]="s.repoName + ' im Einzel-Fokus öffnen'"
+          >
+            <z-icon name="fullscreen" size="sm" />
+          </button>
+        }
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [loading]="terminalLaunching()"
+          (click)="openInTerminal.emit(s)"
+          [title]="'Chat in lokalem Terminal öffnen (' + s.repoPath + ')'"
+          [attr.aria-label]="'Chat für ' + s.repoName + ' im lokalen Terminal öffnen'"
+        >
+          <z-icon name="terminal" size="sm" />
+          Terminal
+        </button>
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          (click)="copyResumeCommand.emit(s)"
+          [title]="'Befehl kopieren: ' + s.resumeCommand"
+          [attr.aria-label]="'Resume-Befehl für ' + s.repoName + ' kopieren'"
+        >
+          <z-icon name="content_copy" size="sm" />
+          Befehl kopieren
+        </button>
+        @if (s.status === 'RUNNING') {
+          <button
+            zBtn="danger"
+            size="sm"
+            type="button"
+            [loading]="stopping()"
+            (click)="stopSession.emit(s)"
+            title="Laufende Antwort stoppen"
+            [attr.aria-label]="'Laufende Antwort für ' + s.repoName + ' stoppen'"
+          >
+            <z-icon name="stop" size="sm" />
+            Stop
+          </button>
+        }
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          [loading]="resetting()"
+          [disabled]="s.status === 'RUNNING'"
+          (click)="resetSession.emit(s)"
+          title="Neuen Chat für dieses Repo starten"
+          [attr.aria-label]="'Neuen Chat für ' + s.repoName + ' starten'"
+        >
+          <z-icon name="restart_alt" size="sm" />
+          Neu
+        </button>
+      </div>
+    </div>
+
+    <div class="rc-card__meta caption">
+      <span class="rc-card__path mono-sm" [title]="s.repoPath">{{ s.repoPath }}</span>
+      <span class="rc-card__meta-right mono-sm">
+        <span>{{ s.provider }}{{ s.model ? ' · ' + s.model : '' }}</span>
+        @if (s.providerSessionId) {
+          <span class="rc-subtle" [title]="s.providerSessionId">
+            · {{ shortId(s.providerSessionId) }}
+          </span>
+        }
+        @if ((s.totalTokens ?? 0) > 0 || (s.totalCostUsd ?? 0) > 0) {
+          <span>
+            · {{ formatTok(s.totalTokens ?? 0) }}&nbsp;Tok
+            @if ((s.totalCostUsd ?? 0) > 0) {
+              · {{ formatPrice(s.totalCostUsd ?? 0) }}
+            }
+          </span>
+        }
+      </span>
+    </div>
+  </header>
+
+  @if (s.status === 'ERROR' && s.lastError) {
+    <div class="rc-card__error-strip body-sm" role="alert">
+      <z-icon name="error" size="sm" />
+      <span>{{ s.lastError }}</span>
+    </div>
+  }
+
+  <div class="rc-thread-wrap">
+    <div
+      #threadEl
+      class="rc-messages"
+      [class.rc-messages--focused]="isFocused"
+      [attr.data-layer-id]="s.layerId"
+      role="log"
+      tabindex="0"
+      [attr.aria-label]="'Chat-Verlauf für ' + s.repoName"
+      aria-live="polite"
+      (scroll)="onThreadScroll($event)"
+    >
+      @if (s.messages.length === 0) {
+        <div class="rc-empty-thread">
+          <z-icon name="forum" size="md" class="rc-empty-thread__icon" />
+          <p class="body-sm rc-muted">
+            @if (totalSessions() > 1) {
+              Noch keine Nachrichten in „{{ s.repoName }}“ — schreibe unten direkt in diesen Chat oder nutze die Leiste oben für alle Repos.
+            } @else {
+              Noch keine Nachrichten in „{{ s.repoName }}“ — schreibe unten direkt deine Frage oder Aufgabe.
+            }
+          </p>
+        </div>
+      } @else {
+        @for (msg of s.messages; track msg.id; let isLast = $last) {
+          <app-repo-chat-message [session]="s" [message]="msg" [isLast]="isLast" />
+        }
+      }
+
+      @if (s.status !== 'RUNNING' && pendingQuestions().length > 0) {
+        <section
+          class="rc-inline-qa"
+          role="region"
+          [attr.aria-label]="'Rückfragen aus ' + s.repoName"
+        >
+          <div class="rc-inline-qa__head">
+            <div class="rc-inline-qa__lead">
+              <z-icon name="help_outline" size="sm" class="rc-inline-qa__icon" />
+              <span class="body-sm rc-strong">Rückfragen aus diesem Chat</span>
+              <z-badge status="warning">
+                {{ pendingQuestions().length }}
+              </z-badge>
+            </div>
+            @if (answeredCount() > 0) {
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                [disabled]="answering() || submittingBatchAnswers()"
+                (click)="clearQuestionDrafts.emit(s.layerId)"
+              >
+                Auswahl leeren
+              </button>
+            }
+          </div>
+
+          <app-repo-chat-question-list
+            [session]="s"
+            [compact]="true"
+            [questionDrafts]="questionDrafts()"
+            [disabled]="answering() || submittingBatchAnswers()"
+            (optionToggle)="
+              questionOptionToggle.emit({
+                layerId: s.layerId,
+                question: $event.question,
+                option: $event.option,
+              })
+            "
+            (customTextChange)="
+              questionCustomTextChange.emit({
+                layerId: s.layerId,
+                questionId: $event.questionId,
+                value: $event.value,
+              })
+            "
+            (customEnter)="questionCustomEnter.emit({ event: $event, session: s })"
+          />
+
+          <div class="rc-inline-qa__foot">
+            <span class="caption rc-muted">
+              @if (answeredCount() > 0) {
+                {{ answeredCount() }} / {{ pendingQuestions().length }} vorbereitet
+              } @else {
+                Option wählen oder eigene Antwort tippen
+              }
+            </span>
+            <button
+              zBtn="primary"
+              size="sm"
+              type="button"
+              [loading]="answering()"
+              [disabled]="!canSubmitLayer()"
+              (click)="submitLayerAnswers.emit(s)"
+            >
+              <z-icon name="send" size="sm" />
+              {{ pendingQuestions().length === 1 ? 'Antwort' : 'Antworten' }}
+              an {{ s.repoName }} senden
+            </button>
+          </div>
+        </section>
+      }
+    </div>
+
+    @if (scrolledUp() && s.messages.length > 0) {
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        class="rc-scroll-btn"
+        [attr.aria-label]="'Im Chat-Verlauf von ' + s.repoName + ' ganz nach unten scrollen'"
+        (click)="jumpToBottom()"
+      >
+        <z-icon name="vertical_align_bottom" size="sm" />
+        Nach unten
+      </button>
+    }
+  </div>
+
+  @if (fallbackCommand(); as fb) {
+    <div class="rc-card-fallback">
+      <div class="rc-card-fallback__row">
+        <span class="caption rc-muted">Terminal-Befehl kopierbereit:</span>
+        <div class="z-cluster">
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            (click)="
+              copyText.emit({
+                text: fb.command,
+                successMessage: 'Befehl für „' + s.repoName + '“ kopiert',
+              })
+            "
+          >
+            <z-icon name="content_copy" size="sm" />
+            Kopieren
+          </button>
+          <button
+            zBtn="ghost"
+            size="sm"
+            [iconOnly]="true"
+            type="button"
+            aria-label="Befehlszeile ausblenden"
+            (click)="dismissFallback.emit(s.layerId)"
+          >
+            <z-icon name="close" size="sm" />
+          </button>
+        </div>
+      </div>
+      <code class="rc-cmd-code mono-sm">{{ fb.command }}</code>
+    </div>
+  }
+
+  <footer class="rc-reply-bar">
+    <textarea
+      zInput
+      size="sm"
+      rows="2"
+      class="rc-reply-bar__input"
+      [attr.aria-label]="'Direkte Nachricht an ' + s.repoName"
+      [placeholder]="'Direkt an ' + s.repoName + ' schreiben… (' + submitHint() + ')'"
+      [ngModel]="directDraft()"
+      (ngModelChange)="directDraftChange.emit({ layerId: s.layerId, value: $event })"
+      (keydown)="onDirectKeydown($event)"
+    ></textarea>
+    <button
+      zBtn="primary"
+      size="sm"
+      type="button"
+      class="rc-reply-bar__btn"
+      [loading]="sending()"
+      [disabled]="!canSendDirect()"
+      (click)="sendDirect.emit(s)"
+      [title]="'Nachricht direkt an ' + s.repoName + ' senden (' + submitHint() + ')'"
+      [attr.aria-label]="'Nachricht direkt an ' + s.repoName + ' senden'"
+    >
+      <z-icon name="send" size="sm" />
+      Senden
+    </button>
+  </footer>
+</article>

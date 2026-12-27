@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 // AccessMode controls whether agents assigned to an SSH group may only inspect or also modify hosts.
@@ -236,11 +238,7 @@ func (s *Store) saveGroupsLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.groupsFile + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.groupsFile)
+	return fsutil.WriteFileAtomicWithDir(s.groupsFile, raw, 0o700, 0o600)
 }
 
 // ListGroups returns all persisted SSH groups.

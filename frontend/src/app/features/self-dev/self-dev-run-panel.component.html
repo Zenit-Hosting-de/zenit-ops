@@ -1,0 +1,338 @@
+@let currentRun = run();
+<z-panel
+  [title]="runPanelTitle(currentRun)"
+  [headingLevel]="2"
+  [busy]="loadingRunDetail()"
+>
+  <div class="z-cluster" zPanelActions>
+    <z-badge [status]="runStatusBadge(currentRun.status)" dot>
+      {{ runStatusLabel(currentRun.status) }}
+    </z-badge>
+
+    @if (currentRun.iteration && currentRun.maxIterations) {
+      <z-badge status="info">
+        Runde {{ currentRun.iteration }}/{{ currentRun.maxIterations }}
+      </z-badge>
+    }
+
+    @if (activeRunId() && activeRunId() !== currentRun.id) {
+      <button zBtn="secondary" size="sm" type="button" (click)="focusActiveRun.emit()">
+        <z-icon name="sensors" size="sm" />
+        Zum Live-Lauf
+      </button>
+    }
+
+    @if (currentRun.status === 'RUNNING') {
+      <button
+        zBtn="danger"
+        size="sm"
+        type="button"
+        [loading]="cancelingRun()"
+        [disabled]="cancelingRun()"
+        (click)="cancelRun.emit(currentRun.id)"
+      >
+        <z-icon name="stop_circle" size="sm" />
+        Abbrechen
+      </button>
+    }
+  </div>
+
+  <div class="sd-run-body">
+    <!-- Run Metadata Strip -->
+    <div class="sd-run-meta">
+      <span class="mono-sm z-subtle">ID: {{ shortId(currentRun.id) }}</span>
+      @if (currentRun.provider) {
+        <span class="mono-sm z-muted">
+          {{ currentRun.provider }}{{ currentRun.model ? ' / ' + currentRun.model : '' }}
+        </span>
+      }
+      <span class="mono-sm z-muted">{{ formatStepRatio(currentRun) }} Schritte</span>
+      @if (currentRun.durationSec) {
+        <span class="mono-sm z-muted">{{ formatDuration(currentRun.durationSec) }}</span>
+      } @else if (currentRun.status === 'RUNNING') {
+        <span class="caption z-muted">Gestartet {{ formatTimestamp(currentRun.startedAt) }}</span>
+      }
+    </div>
+
+    @if (currentRun.task) {
+      <div class="sd-task-quote">
+        <span class="caption z-subtle">Auftrag</span>
+        <p class="body-sm sd-no-margin">{{ currentRun.task }}</p>
+      </div>
+    }
+
+    @if (currentRun.error) {
+      <z-alert status="danger" icon="error" title="Lauf mit Fehler beendet">
+        {{ currentRun.error }}
+      </z-alert>
+    } @else if (currentRun.summary) {
+      <p class="body-sm z-muted sd-no-margin">{{ currentRun.summary }}</p>
+    }
+
+    <!-- Ready-to-Promote Inline CTA inside Run Panel -->
+    @if (currentRun.status === 'READY_TO_PROMOTE') {
+      <div class="sd-promote-callout">
+        <div class="sd-promote-callout__text">
+          <span class="title-sm">Bereit für sicheres Self-Promote</span>
+          <span class="caption z-muted">
+            Alle Gates wurden erfolgreich verifiziert. Installiert atomar inkl.
+            Backup (*.prev) &amp; Healthcheck.
+          </span>
+        </div>
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="startingPromote()"
+          [disabled]="isAnyRunActive() || startingPromote()"
+          (click)="promoteReadyRun.emit()"
+        >
+          <z-icon name="rocket_launch" size="sm" />
+          Jetzt auf :{{ prodPort() }} promoten
+        </button>
+      </div>
+    }
+
+    <!-- Live Stepper -->
+    <section class="sd-section" aria-label="Ausführungsschritte">
+      <div class="sd-section__head">
+        <span class="title-sm">Schritte &amp; Gates</span>
+        <span class="caption z-subtle mono-sm">
+          {{ formatStepRatio(currentRun) }}
+        </span>
+      </div>
+
+      @if ((currentRun.steps ?? []).length === 0) {
+        <div class="sd-step-empty">
+          @if (currentRun.status === 'RUNNING') {
+            <z-spinner label="Schritte werden vorbereitet" />
+            <span class="body-sm z-muted">Lauf wird initialisiert…</span>
+          } @else {
+            <span class="body-sm z-muted">Keine Einzelschritte protokolliert.</span>
+          }
+        </div>
+      } @else {
+        <ol class="sd-stepper">
+          @for (step of currentRun.steps ?? []; track stepTrackKey(step, $index)) {
+            <li
+              class="sd-step"
+              [class.sd-step--running]="step.status === 'running'"
+              [class.sd-step--passed]="step.status === 'passed'"
+              [class.sd-step--failed]="step.status === 'failed'"
+              [class.sd-step--skipped]="step.status === 'skipped'"
+            >
+              <div class="sd-step__row">
+                <span class="sd-step__icon" aria-hidden="true">
+                  @if (step.status === 'running') {
+                    <z-spinner />
+                  } @else {
+                    <z-icon
+                      [name]="stepStatusIcon(step.status)"
+                      size="sm"
+                      [class]="stepStatusIconClass(step.status)"
+                    />
+                  }
+                </span>
+
+                <div class="sd-step__content">
+                  <div class="sd-step__top">
+                    <span class="title-sm sd-step__name">{{ step.name }}</span>
+                    <div class="z-cluster">
+                      <z-badge [status]="phaseBadgeStatus(step.phase)">
+                        {{ phaseLabel(step.phase) }}
+                      </z-badge>
+                      @if (step.iteration) {
+                        <z-badge status="neutral">Runde {{ step.iteration }}</z-badge>
+                      }
+                      @if (step.status === 'failed' && step.exitCode !== undefined) {
+                        <z-badge status="danger">Exit {{ step.exitCode }}</z-badge>
+                      }
+                      @if (step.durationSec !== undefined && step.durationSec > 0) {
+                        <span class="mono-sm z-subtle">
+                          {{ formatDuration(step.durationSec) }}
+                        </span>
+                      }
+                    </div>
+                  </div>
+
+                  @if (step.command) {
+                    <code class="mono-sm z-subtle sd-step__cmd">
+                      {{ step.command }}
+                    </code>
+                  }
+
+                  @if (step.output && step.output.trim().length > 0) {
+                    <z-disclosure
+                      title="Protokoll-Ausgabe"
+                      [summary]="lineCountLabel(step.output)"
+                      [open]="step.status === 'failed'"
+                    >
+                      <div class="sd-log-wrap">
+                        <div class="sd-log-actions">
+                          <button
+                            zBtn="ghost"
+                            size="sm"
+                            type="button"
+                            (click)="emitCopy(step.output, 'Schritt-Ausgabe kopiert')"
+                          >
+                            <z-icon name="content_copy" size="sm" />
+                            Kopieren
+                          </button>
+                        </div>
+                        <pre class="sd-log-pre mono-sm">{{ step.output }}</pre>
+                      </div>
+                    </z-disclosure>
+                  }
+                </div>
+              </div>
+            </li>
+          }
+        </ol>
+      }
+    </section>
+
+    <!-- Live Streaming Agent Output -->
+    @if (shouldShowAgentStream(currentRun, liveAgentStreamByRun())) {
+      <section class="sd-section" aria-label="KI-Agent Live-Ausgabe">
+        <div class="sd-section__head">
+          <div class="z-cluster">
+            <span class="title-sm">KI-Agent Live-Ausgabe</span>
+            @if (isAgentStepRunning(currentRun)) {
+              <z-badge status="info" dot>Streaming</z-badge>
+            }
+          </div>
+          @if (effectiveAgentOutput(currentRun, liveAgentStreamByRun())) {
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              (click)="emitCopy(effectiveAgentOutput(currentRun, liveAgentStreamByRun()), 'Agent-Ausgabe kopiert')"
+            >
+              <z-icon name="content_copy" size="sm" />
+              Kopieren
+            </button>
+          }
+        </div>
+
+        <pre class="sd-agent-stream mono-sm">{{
+          effectiveAgentOutput(currentRun, liveAgentStreamByRun()) || 'Warte auf Ausgabe des KI-Agenten…'
+        }}</pre>
+      </section>
+    }
+
+    <!-- Browser Audit Score Cards -->
+    @if ((currentRun.browserResults ?? []).length > 0) {
+      <section class="sd-section" aria-label="Browser-Audit Ergebnisse">
+        <div class="sd-section__head">
+          <span class="title-sm">Browser-E2E &amp; A11y-Audit</span>
+          <span class="caption z-muted">
+            {{ browserAvgScoreLabel(currentRun.browserResults ?? []) }}
+          </span>
+        </div>
+
+        <div class="sd-browser-grid">
+          @for (b of currentRun.browserResults ?? []; track b.route + ':' + b.url) {
+            <div
+              class="sd-browser-card"
+              [class.sd-browser-card--pass]="b.passed"
+              [class.sd-browser-card--fail]="!b.passed"
+            >
+              <div class="sd-browser-card__head">
+                <span class="title-sm z-mono sd-break">{{ b.route || b.url }}</span>
+                <z-badge [status]="b.passed ? 'success' : 'danger'" dot>
+                  {{ b.passed ? 'Grün' : 'Fehler' }}
+                </z-badge>
+              </div>
+
+              <div class="sd-browser-card__scores">
+                <span class="sd-score-value z-mono">{{ b.score }}/100</span>
+                <z-badge [status]="gradeBadgeStatus(b.grade, b.passed)">
+                  Note {{ b.grade || '–' }}
+                </z-badge>
+              </div>
+
+              <div class="sd-browser-card__errors">
+                <span
+                  class="caption z-mono"
+                  [class.sd-err-bad]="b.consoleErrors > 0"
+                  [class.sd-err-ok]="b.consoleErrors === 0"
+                >
+                  {{ b.consoleErrors }} Konsole
+                </span>
+                <span
+                  class="caption z-mono"
+                  [class.sd-err-bad]="b.networkErrors > 0"
+                  [class.sd-err-ok]="b.networkErrors === 0"
+                >
+                  {{ b.networkErrors }} Netzwerk
+                </span>
+              </div>
+
+              @if (b.summary) {
+                <p class="caption z-muted sd-no-margin">{{ b.summary }}</p>
+              }
+
+              @if (b.url) {
+                <a
+                  class="caption sd-ext-link"
+                  [href]="b.url"
+                  target="_blank"
+                  rel="noopener"
+                >
+                  {{ b.url }}
+                </a>
+              }
+            </div>
+          }
+        </div>
+      </section>
+    }
+
+    <!-- Promote / Rollback Artifact Details -->
+    @if (
+      currentRun.promotedBinary ||
+      currentRun.backupBinary ||
+      currentRun.rolledBack ||
+      currentRun.healthOk !== undefined
+    ) {
+      <section class="sd-section" aria-label="Promote- und Backup-Details">
+        <span class="title-sm">Installation &amp; Sicherheit</span>
+        <div class="sd-artifact-box">
+          <div class="z-cluster">
+            @if (currentRun.healthOk === true) {
+              <z-badge status="success" dot>Healthcheck bestanden</z-badge>
+            } @else if (currentRun.healthOk === false) {
+              <z-badge status="danger" dot>Healthcheck fehlgeschlagen</z-badge>
+            }
+            @if (currentRun.rolledBack) {
+              <z-badge status="warning" dot>Rollback durchgeführt</z-badge>
+            }
+            @if (currentRun.restartScheduled) {
+              <z-badge status="info" dot>Daemon-Neustart ausgelöst</z-badge>
+            }
+          </div>
+          @if (currentRun.promotedBinary) {
+            <div class="caption z-muted sd-break">
+              Installiert: <span class="z-mono">{{ currentRun.promotedBinary }}</span>
+            </div>
+          }
+          @if (currentRun.backupBinary) {
+            <div class="caption z-muted sd-break">
+              Backup: <span class="z-mono">{{ currentRun.backupBinary }}</span>
+            </div>
+          }
+        </div>
+      </section>
+    }
+
+    <!-- Runner Log Tail -->
+    @if (logTailLineCount(currentRun.logTail) > 0) {
+      <z-disclosure
+        title="Runner-Protokoll (letzte Zeilen)"
+        [summary]="logTailLineCount(currentRun.logTail) + ' Zeilen'"
+      >
+        <pre class="sd-log-pre mono-sm">{{ formatLogTail(currentRun.logTail) }}</pre>
+      </z-disclosure>
+    }
+  </div>
+</z-panel>

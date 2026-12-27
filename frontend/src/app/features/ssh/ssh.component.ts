@@ -838,7 +838,7 @@ const ANSI_OSC_PATTERN = new RegExp('\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u0
                       @if (assigningKeyId() === k.id) {
                         <tr>
                           <td colspan="5">
-                            <div class="z-stack" style="padding: var(--space-3); background: var(--surface-subtle, var(--surface-raised)); border-radius: var(--radius-md); border: 1px solid var(--border);">
+                            <div class="z-stack" style="padding: var(--space-3); background: var(--surface-raised); border-radius: var(--radius-md); border: 1px solid var(--border);">
                               <div class="z-cluster" style="justify-content: space-between;">
                                 <span class="title-sm">Key „{{ k.name }}“ mehreren Servern zuweisen</span>
                                 <div class="z-cluster">
@@ -1332,6 +1332,8 @@ export class SshComponent implements OnInit, OnDestroy {
   private historyDraft = '';
   private terminalProgrammaticScroll = false;
   private socket: WebSocket | null = null;
+  private connectSeq = 0;
+  private destroyed = false;
   private resizeObserver: ResizeObserver | null = null;
   private resizeTimer: ReturnType<typeof setTimeout> | null = null;
   private lastSentCols = 0;
@@ -1427,6 +1429,7 @@ export class SshComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.destroyed = true;
     this.disconnectTerminal();
   }
 
@@ -1687,8 +1690,9 @@ export class SshComponent implements OnInit, OnDestroy {
     }
   }
 
-  connectTerminal(h: SSHHost): void {
+  async connectTerminal(h: SSHHost): Promise<void> {
     this.disconnectTerminal();
+    const seq = ++this.connectSeq;
     this.activeHost.set(h);
     this.terminalExitCode.set(null);
     this.terminalExitMessage.set('');
@@ -1707,9 +1711,24 @@ export class SshComponent implements OnInit, OnDestroy {
       cols: String(initialSize.cols),
       rows: String(initialSize.rows),
     });
-    const tok = this.auth.token();
-    if (tok) {
-      params.set('token', tok);
+    if (!this.auth.isLocal()) {
+      let ticket = '';
+      try {
+        ticket = await this.auth.requestStreamTicket();
+      } catch {
+        ticket = '';
+      }
+      if (seq !== this.connectSeq || this.destroyed || !this.auth.authenticated()) {
+        return;
+      }
+      if (ticket) {
+        params.set('ticket', ticket);
+      } else {
+        const tok = this.auth.token();
+        if (tok) {
+          params.set('token', tok);
+        }
+      }
     }
     const url = `${proto}//${window.location.host}/api/ssh/${encodeURIComponent(h.id)}/ws?${params.toString()}`;
     const ws = new WebSocket(url);
@@ -1866,6 +1885,7 @@ export class SshComponent implements OnInit, OnDestroy {
   }
 
   disconnectTerminal(): void {
+    this.connectSeq++;
     this.stopTerminalResizeObserver();
     const prev = this.socket;
     this.socket = null;

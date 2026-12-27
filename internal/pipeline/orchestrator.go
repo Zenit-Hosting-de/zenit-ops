@@ -14,6 +14,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/codegraph"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/reviewer"
@@ -931,14 +932,9 @@ func (e *Engine) writeBlackboardArtifact(runID, relName string, payload any) {
 		return
 	}
 	full := filepath.Join(e.store.DataDir(), "pipelines", "runs", sanitizeFileToken(runID), filepath.FromSlash(relName))
-	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+	if err := fsutil.WriteFileAtomicWithDir(full, raw, 0o700, 0o600); err != nil {
 		return
 	}
-	tmp := full + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return
-	}
-	_ = os.Rename(tmp, full)
 }
 
 // resolveCommonParentDir computes a shared non-root, non-protected parent directory across
@@ -1277,4 +1273,3 @@ func parseVerifierAffectedLayers(out string, layers map[string]*LayerExecution) 
 	}
 	return matched
 }
-

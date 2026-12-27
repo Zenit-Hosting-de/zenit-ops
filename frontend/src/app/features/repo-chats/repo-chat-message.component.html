@@ -1,0 +1,110 @@
+@let msg = message();
+@let sess = session();
+<div
+  class="rc-msg-row"
+  [class.rc-msg-row--user]="msg.role === 'user'"
+  [class.rc-msg-row--assistant]="msg.role === 'assistant'"
+  [class.rc-msg-row--system]="msg.role === 'system'"
+>
+  <div
+    class="rc-bubble"
+    [class.rc-bubble--user]="msg.role === 'user'"
+    [class.rc-bubble--assistant]="msg.role === 'assistant'"
+    [class.rc-bubble--system]="msg.role === 'system'"
+  >
+    <div class="rc-bubble__head caption">
+      <span class="rc-strong">
+        @if (msg.role === 'user') {
+          Du
+        } @else if (msg.role === 'system') {
+          System
+        } @else {
+          {{ msg.provider || sess.provider }}
+          @if (msg.model) {
+            <span class="rc-muted mono-sm"> · {{ msg.model }}</span>
+          }
+        }
+      </span>
+      <span class="rc-subtle mono-sm">{{ formatTimestamp(msg.createdAt) }}</span>
+    </div>
+
+    @if (msg.toolCalls && msg.toolCalls.length > 0) {
+      <div class="rc-tools-box">
+        <z-disclosure
+          [title]="
+            msg.toolCalls.length +
+            (msg.toolCalls.length === 1 ? ' Tool-Aufruf' : ' Tool-Aufrufe')
+          "
+          [summary]="toolSummary(msg.toolCalls)"
+        >
+          <div class="rc-tool-pills">
+            @for (tc of msg.toolCalls; track $index) {
+              <div class="rc-tool-pill caption">
+                <z-icon name="build" size="sm" />
+                <span class="mono-sm rc-strong">{{ tc.name }}</span>
+                @if (tc.detail) {
+                  <span class="rc-muted rc-tool-pill__detail">{{ tc.detail }}</span>
+                }
+                @if (tc.status) {
+                  <z-badge [status]="toolBadge(tc.status)">{{ tc.status }}</z-badge>
+                }
+                <span class="rc-subtle mono-sm">{{ formatTimestamp(tc.timestamp) }}</span>
+              </div>
+            }
+          </div>
+        </z-disclosure>
+      </div>
+    }
+
+    @if (msg.content) {
+      <div class="rc-bubble__body body-sm">{{ msg.content }}@if (streaming()) {<span class="rc-cursor" aria-hidden="true"></span>}</div>
+    } @else if (streaming()) {
+      <div class="rc-streaming-placeholder caption">
+        <z-spinner />
+        <span>{{ sess.repoName }} denkt &amp; schreibt…</span>
+      </div>
+    }
+
+    @if (answeredQuestions().length > 0) {
+      <div class="rc-answered-strip">
+        @for (aq of answeredQuestions(); track aq.id) {
+          <div class="rc-answered-item caption">
+            <z-icon name="check_circle" size="sm" class="rc-answered-item__icon" />
+            <span class="rc-answered-item__text">
+              <span class="rc-muted">Beantwortet</span>
+              @if (aq.header) {
+                <span class="rc-muted"> · {{ aq.header }}:</span>
+              } @else if (aq.question) {
+                <span class="rc-muted"> · {{ truncate(aq.question, 64) }}:</span>
+              } @else {
+                <span class="rc-muted">:</span>
+              }
+              <span class="rc-strong"> {{ aq.answerText || 'Erledigt' }}</span>
+            </span>
+          </div>
+        }
+      </div>
+    }
+
+    @if (msg.error) {
+      <div class="rc-msg-error body-sm" role="alert">
+        <z-icon name="error" size="sm" />
+        <span>{{ msg.error }}</span>
+      </div>
+    }
+
+    @if (showFooter()) {
+      <footer class="rc-bubble__foot caption mono-sm rc-subtle">
+        @if (msg.durationSec !== undefined && msg.durationSec > 0) {
+          <span>{{ formatDur(msg.durationSec) }}</span>
+        }
+        @if (msg.tokens !== undefined && msg.tokens > 0) {
+          <span>{{ formatTok(msg.tokens) }}&nbsp;Tok</span>
+        }
+        @if (msg.costUsd !== undefined && msg.costUsd > 0) {
+          <span>{{ formatPrice(msg.costUsd) }}</span>
+        }
+      </footer>
+    }
+  </div>
+</div>

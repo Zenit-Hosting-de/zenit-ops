@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 // SSHKey represents metadata for a managed or externally referenced SSH private key.
@@ -66,11 +68,7 @@ func (s *Store) saveKeysLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.keysFile + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.keysFile)
+	return fsutil.WriteFileAtomicWithDir(s.keysFile, raw, 0o700, 0o600)
 }
 
 // ListKeys returns all registered SSH keys (public metadata only + live unlock & saved-passphrase status).

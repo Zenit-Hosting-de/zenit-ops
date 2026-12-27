@@ -1,0 +1,306 @@
+<z-page-header
+  title="Repo-Chats"
+  sub="Persistente KI-Chats pro Repository — direkt im Browser oder im lokalen Terminal fortsetzen"
+>
+  @if (sessions().length > 1) {
+    <z-segment
+      [options]="viewModeOptions"
+      [value]="viewMode()"
+      (valueChange)="setViewMode($event)"
+      ariaLabel="Ansichtsmodus der Repo-Chats"
+    />
+  }
+
+  @if (state.selectedWorkspace()) {
+    @if (sessions().length > 1) {
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="openingAllTerminals()"
+        [disabled]="sessions().length === 0 || openingAllTerminals()"
+        (click)="openAllInTerminals()"
+        title="Ausgewählte (oder alle Code-)Repos direkt im lokalen Terminal öffnen"
+      >
+        <z-icon name="terminal" size="sm" />
+        Alle im Terminal öffnen
+      </button>
+    }
+
+    @if (runningCount() > 0) {
+      <button
+        zBtn="danger"
+        size="sm"
+        type="button"
+        [loading]="stoppingAll()"
+        (click)="stopAll()"
+        title="Alle laufenden Repo-Chats sofort stoppen"
+      >
+        <z-icon name="stop_circle" size="sm" />
+        Alle stoppen ({{ runningCount() }})
+      </button>
+    }
+
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [loading]="loading()"
+      (click)="refresh()"
+      title="Repo-Chats aktualisieren"
+    >
+      <z-icon name="refresh" size="sm" />
+      Aktualisieren
+    </button>
+  }
+</z-page-header>
+
+@if (!state.selectedWorkspace()) {
+  <z-empty-state title="Kein Workspace ausgewählt">
+    Wähle oben einen Workspace aus oder richte zuerst ein Projekt mit Repositories ein, um direkt pro Repo zu chatten.
+    <a zBtn="secondary" routerLink="/setup" zEmptyAction>Projekt einrichten</a>
+  </z-empty-state>
+} @else {
+  @if (loadError()) {
+    <z-alert status="danger" title="Repo-Chats konnten nicht geladen werden" icon="error">
+      {{ loadError() }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="refresh()">
+        Erneut versuchen
+      </button>
+    </z-alert>
+  }
+
+  @if (terminalFallbackResults().length > 0) {
+    <section class="rc-fallback-banner" role="region" aria-label="Kopierbare Terminal-Befehle">
+      <div class="rc-fallback-banner__head">
+        <div class="rc-fallback-banner__lead">
+          <z-icon name="terminal" size="sm" />
+          <span class="title-sm">Terminal-Befehle zum direkten Fortsetzen</span>
+          <z-badge status="info">{{ terminalFallbackResults().length }}</z-badge>
+        </div>
+        <button
+          zBtn="ghost"
+          size="sm"
+          [iconOnly]="true"
+          type="button"
+          aria-label="Hinweis schließen"
+          (click)="dismissTerminalFallbacks()"
+        >
+          <z-icon name="close" size="sm" />
+        </button>
+      </div>
+      <p class="caption rc-muted">
+        Kein lokales Terminal-Fenster automatisch startbar — Befehl wurde in die Zwischenablage kopiert oder kann hier pro Repo direkt kopiert werden:
+      </p>
+      <div class="rc-fallback-list">
+        @for (item of terminalFallbackResults(); track item.layerId) {
+          <div class="rc-fallback-row">
+            <div class="rc-fallback-row__info">
+              <span class="body-sm rc-strong">{{ item.repoName }}</span>
+              @if (item.error) {
+                <span class="caption rc-muted">{{ item.error }}</span>
+              }
+              <code class="rc-cmd-code mono-sm">{{ item.command }}</code>
+            </div>
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              (click)="copyText(item.command, 'Befehl für „' + item.repoName + '“ kopiert')"
+            >
+              <z-icon name="content_copy" size="sm" />
+              Kopieren
+            </button>
+          </div>
+        }
+      </div>
+    </section>
+  }
+
+  @if (loading() && sessions().length === 0) {
+    <z-panel title="Repo-Chats werden geladen" [busy]="true">
+      <div class="rc-skeleton-stack">
+        <z-skeleton width="42%" />
+        <z-skeleton width="100%" />
+        <div class="rc-split-grid">
+          <div class="rc-skeleton-card">
+            <z-skeleton width="55%" />
+            <z-skeleton width="100%" />
+            <z-skeleton width="85%" />
+            <z-skeleton width="70%" />
+          </div>
+          <div class="rc-skeleton-card">
+            <z-skeleton width="50%" />
+            <z-skeleton width="100%" />
+            <z-skeleton width="80%" />
+            <z-skeleton width="65%" />
+          </div>
+        </div>
+      </div>
+    </z-panel>
+  } @else if (sessions().length === 0 && !loadError()) {
+    <z-empty-state title="Noch keine Repositories in diesem Workspace">
+      Füge im Workspace-Setup mindestens ein Repository oder Layer hinzu, damit für jedes Repo ein eigener persistenter Chat bereitsteht.
+      <a zBtn="secondary" routerLink="/repos" zEmptyAction>Workspaces &amp; Repos öffnen</a>
+    </z-empty-state>
+  } @else {
+    <app-repo-chat-broadcast
+      [sessions]="sessions()"
+      [selectedLayerIds]="selectedLayerIds()"
+      [hasReadOnlyRepo]="hasReadOnlyRepo()"
+      [broadcastText]="broadcastText()"
+      [selectedProvider]="selectedProvider()"
+      [selectedModel]="selectedModel()"
+      [availableProviders]="availableProviders()"
+      [defaultProviderLabel]="defaultProviderLabel()"
+      [selectedProviderModels]="selectedProviderModels()"
+      [sendingBroadcast]="sendingBroadcast()"
+      [canSendBroadcast]="canSendBroadcast()"
+      [submitHint]="submitHint"
+      (selectCodeRepos)="selectCodeRepos()"
+      (selectAllRepos)="selectAllRepos()"
+      (clearSelection)="clearSelection()"
+      (toggleLayer)="toggleLayerSelection($event)"
+      (broadcastTextChange)="broadcastText.set($event)"
+      (providerChange)="onProviderOverrideChange($event)"
+      (modelChange)="selectedModel.set($event)"
+      (send)="sendBroadcast()"
+    />
+
+    @if (totalPendingQuestions() > 0) {
+      <app-repo-chat-questions-hub
+        [sessions]="sessionsWithPendingQuestions()"
+        [totalPendingQuestions]="totalPendingQuestions()"
+        [hasAnyRecommendedOption]="hasAnyRecommendedOption()"
+        [preparedBatchCount]="preparedBatchItems().length"
+        [submittingBatchAnswers]="submittingBatchAnswers()"
+        [canSubmitBatchAnswers]="canSubmitBatchAnswers()"
+        [questionDrafts]="questionDrafts()"
+        [answeringLayers]="answeringLayers()"
+        [workspaceReady]="workspaceReady()"
+        (selectAllRecommended)="selectAllRecommended()"
+        (submitBatchAnswers)="submitBatchAnswers()"
+        (openRepoChat)="openRepoChatFromQuestions($event)"
+        (optionToggle)="toggleQuestionOption($event.layerId, $event.question, $event.option)"
+        (customTextChange)="setQuestionCustomText($event.layerId, $event.questionId, $event.value)"
+        (customEnter)="onQuestionCustomEnter($event.event, $event.session)"
+        (clearLayerDrafts)="clearQuestionDraftsForLayer($event)"
+        (submitLayerAnswers)="submitLayerAnswers($event)"
+      />
+    }
+
+    <!-- Chat Views -->
+    @if (viewMode() === 'split') {
+      <div
+        class="rc-split-grid"
+        [class.rc-split-grid--single]="sessions().length === 1"
+      >
+        @for (session of sessions(); track session.layerId) {
+          <app-repo-chat-card
+            [session]="session"
+            [focused]="false"
+            [totalSessions]="sessions().length"
+            [submitHint]="submitHint"
+            [directDraft]="getDirectDraft(session.layerId)"
+            [questionDrafts]="questionDrafts()"
+            [sending]="isSendingLayer(session.layerId)"
+            [answering]="isAnsweringLayer(session.layerId)"
+            [submittingBatchAnswers]="submittingBatchAnswers()"
+            [stopping]="isStoppingLayer(session.layerId)"
+            [resetting]="isResettingLayer(session.layerId)"
+            [terminalLaunching]="isTerminalLaunching(session.layerId)"
+            [workspaceReady]="workspaceReady()"
+            [fallbackCommand]="cardFallbackCommand(session.layerId)"
+            (focusRepo)="focusRepo($event)"
+            (openInTerminal)="openInTerminal($event)"
+            (copyResumeCommand)="copyResumeCommand($event)"
+            (stopSession)="stopSession($event)"
+            (resetSession)="resetSession($event)"
+            (copyText)="copyText($event.text, $event.successMessage)"
+            (dismissFallback)="dismissCardFallback($event)"
+            (directDraftChange)="setDirectDraft($event.layerId, $event.value)"
+            (sendDirect)="sendDirect($event)"
+            (questionOptionToggle)="toggleQuestionOption($event.layerId, $event.question, $event.option)"
+            (questionCustomTextChange)="setQuestionCustomText($event.layerId, $event.questionId, $event.value)"
+            (questionCustomEnter)="onQuestionCustomEnter($event.event, $event.session)"
+            (clearQuestionDrafts)="clearQuestionDraftsForLayer($event)"
+            (submitLayerAnswers)="submitLayerAnswers($event)"
+          />
+        }
+      </div>
+    } @else {
+      <div class="rc-focus-wrap">
+        <nav class="rc-focus-tabs" role="tablist" aria-label="Repository-Chats">
+          @for (s of sessions(); track s.layerId; let idx = $index) {
+            <button
+              type="button"
+              role="tab"
+              [id]="'rc-tab-' + s.layerId"
+              [attr.aria-controls]="'rc-panel-' + s.layerId"
+              class="rc-focus-tab"
+              [class.rc-focus-tab--active]="focusedSession()?.layerId === s.layerId"
+              [attr.aria-selected]="focusedSession()?.layerId === s.layerId"
+              [tabindex]="focusedSession()?.layerId === s.layerId ? 0 : -1"
+              (click)="selectFocusedLayer(s.layerId)"
+              (keydown)="onFocusTabKeydown($event, idx)"
+            >
+              @if (s.status === 'RUNNING') {
+                <span class="rc-live-dot rc-live-dot--running" aria-hidden="true" title="RUNNING"></span>
+              } @else if (pendingCount(s) > 0) {
+                <span class="rc-live-dot rc-live-dot--questions" aria-hidden="true" title="Offene Rückfragen"></span>
+              } @else if (s.providerSessionId) {
+                <span class="rc-live-dot rc-live-dot--session" aria-hidden="true" title="Session fortsetzbar"></span>
+              }
+              <span class="body-sm rc-focus-tab__name">{{ s.repoName }}</span>
+              <span class="caption rc-muted">{{ layerRoleLabel(s) }}</span>
+              @if (s.status === 'RUNNING') {
+                <z-badge status="info" [dot]="true">RUNNING</z-badge>
+              } @else if (s.status === 'ERROR') {
+                <z-badge status="danger" [dot]="true">ERROR</z-badge>
+              } @else if (pendingCount(s) > 0) {
+                <z-badge status="warning" [dot]="true">
+                  {{ pendingCount(s) }}
+                  {{ pendingCount(s) === 1 ? 'Frage' : 'Fragen' }}
+                </z-badge>
+              }
+              <span class="rc-focus-tab__count mono-sm">{{ s.messages.length }}</span>
+            </button>
+          }
+        </nav>
+
+        @if (focusedSession(); as activeSession) {
+          <app-repo-chat-card
+            [session]="activeSession"
+            [focused]="true"
+            [totalSessions]="sessions().length"
+            [submitHint]="submitHint"
+            [directDraft]="getDirectDraft(activeSession.layerId)"
+            [questionDrafts]="questionDrafts()"
+            [sending]="isSendingLayer(activeSession.layerId)"
+            [answering]="isAnsweringLayer(activeSession.layerId)"
+            [submittingBatchAnswers]="submittingBatchAnswers()"
+            [stopping]="isStoppingLayer(activeSession.layerId)"
+            [resetting]="isResettingLayer(activeSession.layerId)"
+            [terminalLaunching]="isTerminalLaunching(activeSession.layerId)"
+            [workspaceReady]="workspaceReady()"
+            [fallbackCommand]="cardFallbackCommand(activeSession.layerId)"
+            (focusRepo)="focusRepo($event)"
+            (openInTerminal)="openInTerminal($event)"
+            (copyResumeCommand)="copyResumeCommand($event)"
+            (stopSession)="stopSession($event)"
+            (resetSession)="resetSession($event)"
+            (copyText)="copyText($event.text, $event.successMessage)"
+            (dismissFallback)="dismissCardFallback($event)"
+            (directDraftChange)="setDirectDraft($event.layerId, $event.value)"
+            (sendDirect)="sendDirect($event)"
+            (questionOptionToggle)="toggleQuestionOption($event.layerId, $event.question, $event.option)"
+            (questionCustomTextChange)="setQuestionCustomText($event.layerId, $event.questionId, $event.value)"
+            (questionCustomEnter)="onQuestionCustomEnter($event.event, $event.session)"
+            (clearQuestionDrafts)="clearQuestionDraftsForLayer($event)"
+            (submitLayerAnswers)="submitLayerAnswers($event)"
+          />
+        }
+      </div>
+    }
+  }
+}

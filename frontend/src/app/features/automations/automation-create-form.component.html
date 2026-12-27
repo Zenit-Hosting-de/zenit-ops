@@ -1,0 +1,433 @@
+<z-panel title="Eigene Automation erstellen" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    <z-badge status="info">{{ getKindLabel(formKind()) }}</z-badge>
+  </div>
+
+  <form class="z-stack" (ngSubmit)="onSubmit()">
+    @if (formError(); as fErr) {
+      <z-alert status="danger" title="Eingabe prüfen" icon="error">
+        {{ fErr }}
+      </z-alert>
+    }
+
+    <div class="ops-form-row">
+      <z-field label="Name der Automation" for="auto-name">
+        <input
+          zInput
+          id="auto-name"
+          name="autoName"
+          [ngModel]="formName()"
+          (ngModelChange)="formName.set($event)"
+          placeholder="z. B. zenitd-dev Health-Check"
+          required
+        />
+      </z-field>
+
+      <z-field label="Typ" for="auto-kind">
+        <z-select>
+          <select
+            id="auto-kind"
+            name="autoKind"
+            [ngModel]="formKind()"
+            (ngModelChange)="onKindChange($event)"
+          >
+            @for (opt of kindOptions; track opt.value) {
+              <option [value]="opt.value">{{ opt.label }}</option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+
+      <z-field label="Intervall (Minuten)" for="auto-interval">
+        <z-select>
+          <select
+            id="auto-interval"
+            name="autoIntervalPreset"
+            [ngModel]="formIntervalPreset()"
+            (ngModelChange)="formIntervalPreset.set($event)"
+          >
+            @for (opt of intervalOptions; track opt.value) {
+              <option [value]="opt.value">{{ opt.label }}</option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+
+      @if (formIntervalPreset() === 'custom') {
+        <z-field
+          label="Freies Intervall (Min.)"
+          for="auto-interval-custom"
+          hint="5 bis 10080 Minuten"
+        >
+          <input
+            zInput
+            mono
+            type="number"
+            min="5"
+            max="10080"
+            id="auto-interval-custom"
+            name="autoCustomInterval"
+            [ngModel]="formCustomInterval()"
+            (ngModelChange)="formCustomInterval.set(+$event)"
+          />
+        </z-field>
+      }
+
+      <z-field
+        label="Timeout (Min., optional)"
+        for="auto-timeout"
+        hint="1–180 Min. (Standard: 15)"
+      >
+        <input
+          zInput
+          mono
+          type="number"
+          min="1"
+          max="180"
+          id="auto-timeout"
+          name="autoTimeoutMinutes"
+          [ngModel]="formTimeoutMinutes()"
+          (ngModelChange)="formTimeoutMinutes.set($event)"
+          placeholder="15"
+        />
+      </z-field>
+
+      @if ((workspace().layers?.length ?? 0) > 0) {
+        <z-field label="Ziel-Ebene / Repo (optional)" for="auto-layer">
+          <z-select>
+            <select
+              id="auto-layer"
+              name="autoLayer"
+              [ngModel]="formLayerId()"
+              (ngModelChange)="formLayerId.set($event)"
+            >
+              <option value="">Gesamt-Projekt ({{ workspace().name }})</option>
+              @for (layer of workspace().layers!; track layer.id) {
+                <option [value]="layer.id">
+                  {{ layer.name }} ({{ layer.role || layer.id }})
+                </option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+      }
+    </div>
+
+    <app-automation-cron-field
+      inputId="auto-cron"
+      inputName="autoCronExpr"
+      label="Cron-Ausdruck (optional — überschreibt Intervall, 5 Felder UTC)"
+      hint="Format: Minute Stunde Tag Monat Wochentag (z. B. 0 9 * * 1-5)"
+      [value]="formCronExpr()"
+      [cronPresets]="cronPresets"
+      (valueChange)="formCronExpr.set($event)"
+    />
+
+    @if (formKind() === 'deploy') {
+      <z-field
+        label="Deploy-Umgebung &amp; Modus"
+        for="auto-deploy-spec"
+        hint="z. B. dev, dev:dry-run, staging, prod:dry-run oder prod | v1.0.0 — nutzt den letzten abgeschlossenen Pipeline-Lauf."
+      >
+        <input
+          zInput
+          mono
+          id="auto-deploy-spec"
+          name="autoDeploySpec"
+          [ngModel]="formPrompt()"
+          (ngModelChange)="formPrompt.set($event)"
+          placeholder="dev:dry-run"
+        />
+      </z-field>
+    }
+
+    @if (formKind() === 'webhook') {
+      <z-field
+        label="Webhook-URL (HTTP POST JSON)"
+        for="auto-webhook-url"
+        hint="Empfängt ein JSON-Event (taskId, taskName, workspaceId, layerId, timestamp) — ideal für n8n, Slack oder Coolify."
+      >
+        <input
+          zInput
+          id="auto-webhook-url"
+          name="autoWebhookUrl"
+          [mono]="true"
+          [ngModel]="formPrompt()"
+          (ngModelChange)="formPrompt.set($event)"
+          placeholder="https://n8n.example.com/webhook/zenit-ops"
+        />
+      </z-field>
+    }
+
+    @if (formKind() === 'ssh_check') {
+      <z-field
+        label="SSH-Ziel &amp; Befehl (<Host oder Gruppe> | <Befehl>)"
+        for="auto-ssh-check"
+        hint="Führt einen regelmäßigen Health-Check per SSH auf einem Host/einer Gruppe aus /ssh aus."
+      >
+        <input
+          zInput
+          id="auto-ssh-check"
+          name="autoSshCheck"
+          [mono]="true"
+          [ngModel]="formPrompt()"
+          (ngModelChange)="formPrompt.set($event)"
+          placeholder="zenitd-dev | systemctl is-active zenitd"
+        />
+      </z-field>
+    }
+
+    @if (formKind() === 'custom_prompt') {
+      <div class="auto-ai-section">
+        <z-field
+          label="KI-Prompt"
+          for="auto-prompt"
+          hint="Wird in jedem geplanten Lauf automatisch im ausgewählten Projekt bzw. Layer ausgeführt."
+        >
+          <textarea
+            zInput
+            id="auto-prompt"
+            name="autoPrompt"
+            rows="3"
+            [ngModel]="formPrompt()"
+            (ngModelChange)="formPrompt.set($event)"
+            placeholder="z. B. Prüfe offene TODOs, veraltete Abhängigkeiten und Sicherheitsrisiken und fasse kritische Funde kurz zusammen."
+          ></textarea>
+        </z-field>
+
+        <div class="ops-form-row">
+          <z-field label="Provider (optional)" for="auto-provider">
+            <z-select>
+              <select
+                id="auto-provider"
+                name="autoProvider"
+                [ngModel]="formProvider()"
+                (ngModelChange)="onProviderChange($event)"
+              >
+                <option value="">Provider: Standard ({{ workspace().defaultProvider || 'Auto' }})</option>
+                @for (opt of providerOptions; track opt.value) {
+                  <option [value]="opt.value">{{ opt.label }}</option>
+                }
+              </select>
+            </z-select>
+          </z-field>
+
+          <z-field label="Modell (optional)" for="auto-model">
+            @if (availableModels().length > 0) {
+              <z-select>
+                <select
+                  id="auto-model"
+                  name="autoModel"
+                  [ngModel]="formModel()"
+                  (ngModelChange)="formModel.set($event)"
+                >
+                  <option value="">Modell: Auto</option>
+                  @if (!hasSelectedModelInList()) {
+                    <option [value]="formModel()">{{ formModel() }}</option>
+                  }
+                  @for (m of availableModels(); track m.id) {
+                    <option [value]="m.id">{{ getModelOptionLabel(m) }}</option>
+                  }
+                </select>
+              </z-select>
+            } @else {
+              <input
+                zInput
+                mono
+                id="auto-model"
+                name="autoModel"
+                [ngModel]="formModel()"
+                (ngModelChange)="formModel.set($event)"
+                placeholder="z. B. gemini-4-hydrogen"
+              />
+            }
+          </z-field>
+
+          <z-field label="Effort (optional)" for="auto-effort">
+            <z-select>
+              <select
+                id="auto-effort"
+                name="autoEffort"
+                [ngModel]="formEffort()"
+                (ngModelChange)="formEffort.set($event)"
+              >
+                @for (opt of effortOptions; track opt.value) {
+                  <option [value]="opt.value">{{ opt.label }}</option>
+                }
+              </select>
+            </z-select>
+          </z-field>
+
+          <z-field label="Subagent (optional)" for="auto-subagent">
+            @if (subagents().length > 0) {
+              <z-select>
+                <select
+                  id="auto-subagent"
+                  name="autoSubagent"
+                  [ngModel]="formSubagent()"
+                  (ngModelChange)="formSubagent.set($event)"
+                >
+                  <option value="">Standard-Agent (kein Subagent)</option>
+                  @if (formSubagent().trim() && !isSubagentInList(formSubagent())) {
+                    <option [value]="formSubagent()">{{ formSubagent() }}</option>
+                  }
+                  @for (ag of subagents(); track getSubagentId(ag)) {
+                    <option [value]="getSubagentId(ag)">{{ getSubagentLabel(ag) }}</option>
+                  }
+                </select>
+              </z-select>
+            } @else {
+              <input
+                zInput
+                mono
+                id="auto-subagent"
+                name="autoSubagent"
+                [ngModel]="formSubagent()"
+                (ngModelChange)="formSubagent.set($event)"
+                placeholder="z. B. verifier oder security-auditor"
+              />
+            }
+          </z-field>
+        </div>
+      </div>
+    }
+
+    @if (formKind() === 'pipeline') {
+      <div class="auto-ai-section">
+        <z-field
+          label="Multi-Repo Pipeline Ticket / Prompt"
+          for="auto-pipe-prompt"
+          hint="Startet eine vollständige Multi-Repo-Pipeline mit diesem Auftrag (Start-Ebene über „Ziel-Ebene“ oben steuerbar)."
+        >
+          <textarea
+            zInput
+            id="auto-pipe-prompt"
+            name="autoPipelinePrompt"
+            rows="3"
+            [ngModel]="formPrompt()"
+            (ngModelChange)="formPrompt.set($event)"
+            placeholder="z. B. Synchronisiere API-Contracts, führe Cross-Repo-Tests aus und prüfe offene Sicherheitsfunde."
+          ></textarea>
+        </z-field>
+
+        <div class="ops-form-row">
+          <z-field label="Verifier-Subagent (optional)" for="auto-pipe-subagent">
+            @if (subagents().length > 0) {
+              <z-select>
+                <select
+                  id="auto-pipe-subagent"
+                  name="autoPipeSubagent"
+                  [ngModel]="formSubagent()"
+                  (ngModelChange)="formSubagent.set($event)"
+                >
+                  <option value="">Standard-Verifier</option>
+                  @if (formSubagent().trim() && !isSubagentInList(formSubagent())) {
+                    <option [value]="formSubagent()">{{ formSubagent() }}</option>
+                  }
+                  @for (ag of subagents(); track getSubagentId(ag)) {
+                    <option [value]="getSubagentId(ag)">{{ getSubagentLabel(ag) }}</option>
+                  }
+                </select>
+              </z-select>
+            } @else {
+              <input
+                zInput
+                mono
+                id="auto-pipe-subagent"
+                name="autoPipeSubagent"
+                [ngModel]="formSubagent()"
+                (ngModelChange)="formSubagent.set($event)"
+                placeholder="z. B. verifier"
+              />
+            }
+          </z-field>
+        </div>
+      </div>
+    }
+
+    @if (formKind() === 'script') {
+      <div class="auto-ai-section">
+        <div class="ops-form-row">
+          <z-field
+            label="Projekt-Skript (erforderlich)"
+            for="auto-script-id"
+            hint="Wählt ein automatisch erkanntes Projekt-Skript (npm, make, go, cargo, python, docker, hook)."
+          >
+            @if (projectScripts().length > 0) {
+              <z-select>
+                <select
+                  id="auto-script-id"
+                  name="autoScriptId"
+                  [ngModel]="formScriptId()"
+                  (ngModelChange)="formScriptId.set($event)"
+                >
+                  <option value="">— Skript auswählen —</option>
+                  @if (formScriptId().trim() && !isScriptInList(formScriptId())) {
+                    <option [value]="formScriptId()">{{ formScriptId() }}</option>
+                  }
+                  @for (sc of projectScripts(); track sc.id) {
+                    <option [value]="sc.id">
+                      {{ sc.layerName }} · {{ sc.name }} ({{ sc.source }}) — {{ sc.command }}
+                    </option>
+                  }
+                </select>
+              </z-select>
+            } @else {
+              <input
+                zInput
+                mono
+                id="auto-script-id"
+                name="autoScriptId"
+                [ngModel]="formScriptId()"
+                (ngModelChange)="formScriptId.set($event)"
+                placeholder="Skript-ID aus Repos &amp; Projekt-Skripte"
+              />
+            }
+          </z-field>
+        </div>
+      </div>
+    }
+
+    <app-automation-workflow-fields
+      mode="create"
+      [schedules]="schedules()"
+      [triggerEvent]="formTriggerEvent()"
+      [onSuccessTaskId]="formOnSuccessTaskId()"
+      [onFailureTaskId]="formOnFailureTaskId()"
+      [notifyWebhookUrl]="formNotifyWebhookUrl()"
+      [notifyOn]="formNotifyOn()"
+      [taskNameForWebhook]="formName()"
+      [testingWebhook]="testingWebhook()"
+      (triggerEventChange)="formTriggerEvent.set($event)"
+      (onSuccessTaskIdChange)="formOnSuccessTaskId.set($event)"
+      (onFailureTaskIdChange)="formOnFailureTaskId.set($event)"
+      (notifyWebhookUrlChange)="formNotifyWebhookUrl.set($event)"
+      (notifyOnChange)="formNotifyOn.set($event)"
+      (testWebhook)="testWebhook.emit($event)"
+    />
+
+    <div class="auto-form-actions">
+      <div class="auto-toggle-wrap">
+        <z-toggle
+          [checked]="formEnabled()"
+          (checkedChange)="formEnabled.set($event)"
+          ariaLabel="Automation direkt nach dem Erstellen aktivieren"
+        />
+        <span class="body-sm z-muted">
+          {{ formEnabled() ? 'Direkt aktiviert' : 'Pausiert anlegen' }}
+        </span>
+      </div>
+
+      <button
+        zBtn="primary"
+        size="sm"
+        type="submit"
+        [loading]="creating()"
+        [disabled]="creating()"
+      >
+        <z-icon name="add_circle" size="sm" />
+        Automation erstellen
+      </button>
+    </div>
+  </form>
+</z-panel>

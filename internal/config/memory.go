@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 const (
@@ -175,38 +177,9 @@ func validateMemoryTarget(workspacePath string) (string, error) {
 }
 
 func writeMemoryFileAtomic(path, content string) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create %s dir: %w", AgentDirName, err)
+	if err := fsutil.WriteFileAtomicWithDirNoSync(path, []byte(content), 0o755, 0o644); err != nil {
+		return fmt.Errorf("write memory file: %w", err)
 	}
-
-	tmp, err := os.CreateTemp(dir, ".memory-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp memory file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmp.Chmod(0o644); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("chmod temp memory file: %w", err)
-	}
-	if _, err := tmp.WriteString(content); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp memory file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp memory file: %w", err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("rename memory file: %w", err)
-	}
-	cleanup = false
 	return nil
 }
 

@@ -1,0 +1,425 @@
+<div class="z-stack">
+  <z-panel title="A11y, Performance &amp; DOM-Hygiene Audit" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      @if (auditReport(); as rep) {
+        <z-badge [status]="auditGradeBadgeStatus(rep.grade)" [dot]="true">
+          Note {{ rep.grade }} · {{ rep.overallScore }}/100
+        </z-badge>
+        <span class="caption z-mono z-muted">{{ rep.durationMs }}&nbsp;ms</span>
+      }
+    </div>
+
+    <div class="z-stack">
+      <div class="br-audit-bar">
+        <z-field
+          label="Ziel-URL für Audit (leer = aktuell geöffnete Browser-Seite)"
+          hint="Prüft Barrierefreiheit (Alt-Texte, Labels, Landmarks, Überschriften), Ladezeiten (TTFB, DOMContentLoaded, Load) und DOM-Hygiene direkt über Headless-Chromium."
+        >
+          <input
+            zInput
+            type="url"
+            placeholder="http://127.0.0.1:4200 (oder leer für aktive Seite)"
+            [ngModel]="auditUrl()"
+            (ngModelChange)="auditUrlChange.emit($event)"
+            (keydown.enter)="runPageAudit()"
+          />
+        </z-field>
+
+        <div class="z-cluster">
+          <button
+            zBtn="primary"
+            type="button"
+            [disabled]="!status()?.available || runningAudit()"
+            [loading]="runningAudit()"
+            (click)="runPageAudit()"
+          >
+            <z-icon name="speed" size="sm" />
+            A11y &amp; Perf Audit starten
+          </button>
+          @if (status()?.running && status()?.currentUrl) {
+            <button
+              zBtn="secondary"
+              type="button"
+              [disabled]="runningAudit()"
+              (click)="runPageAudit(true)"
+            >
+              Aktive Seite prüfen
+            </button>
+          }
+        </div>
+      </div>
+
+      <div class="br-chip-row" role="group" aria-label="Schnellauswahl Audit-URLs">
+        <span class="caption z-muted">Schnell-URLs:</span>
+        @for (qUrl of quickUrls; track qUrl) {
+          <button
+            type="button"
+            class="br-chip caption z-mono"
+            [class.br-chip--active]="auditUrl().trim() === qUrl"
+            (click)="quickUrlSelect.emit(qUrl)"
+          >
+            {{ qUrl }}
+          </button>
+        }
+      </div>
+
+      @if (auditError(); as aErr) {
+        <z-alert status="danger" title="Audit konnte nicht abgeschlossen werden" icon="error">
+          {{ aErr }}
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            zAlertAction
+            [loading]="runningAudit()"
+            (click)="runPageAudit()"
+          >
+            Erneut prüfen
+          </button>
+        </z-alert>
+      }
+    </div>
+  </z-panel>
+
+  @if (auditReport(); as rep) {
+    <!-- Score Overview & Grade -->
+    <z-panel title="Audit-Ergebnis &amp; Scores" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        <z-badge [status]="rep.hasViewport ? 'success' : 'warning'">
+          {{ rep.hasViewport ? 'Viewport OK' : 'Viewport fehlt' }}
+        </z-badge>
+        <z-badge [status]="rep.lang ? 'success' : 'warning'">
+          {{ rep.lang ? 'lang="' + rep.lang + '"' : 'lang fehlt' }}
+        </z-badge>
+        <span class="caption z-mono z-muted">{{ formatTimestamp(rep.auditedAt) }}</span>
+      </div>
+
+      <div class="z-stack">
+        <div class="br-audit-hero">
+          <div class="z-cluster">
+            <div
+              class="br-audit-grade heading-1"
+              [class.br-audit-grade--success]="auditGradeTone(rep.grade) === 'success'"
+              [class.br-audit-grade--info]="auditGradeTone(rep.grade) === 'info'"
+              [class.br-audit-grade--warning]="auditGradeTone(rep.grade) === 'warning'"
+              [class.br-audit-grade--danger]="auditGradeTone(rep.grade) === 'danger'"
+              [attr.aria-label]="'Gesamtnote ' + rep.grade"
+            >
+              {{ rep.grade }}
+            </div>
+            <div class="z-stack">
+              <span class="title-sm">{{ rep.title || 'Unbenannte Seite' }}</span>
+              <span class="mono-sm z-muted br-truncate" [title]="rep.url">{{ rep.url }}</span>
+              @if (rep.summary) {
+                <p class="body-sm br-muted-p">{{ rep.summary }}</p>
+              }
+            </div>
+          </div>
+
+          <div class="z-cluster">
+            <z-badge [status]="auditFindingCounts().critical > 0 ? 'danger' : 'success'">
+              {{ auditFindingCounts().critical }} Kritisch
+            </z-badge>
+            <z-badge [status]="auditFindingCounts().warning > 0 ? 'warning' : 'neutral'">
+              {{ auditFindingCounts().warning }} Warnungen
+            </z-badge>
+            <z-badge status="info">
+              {{ auditFindingCounts().info }} Hinweise
+            </z-badge>
+          </div>
+        </div>
+
+        <z-metrics>
+          <z-metric
+            label="Gesamt-Score"
+            [value]="'' + rep.overallScore"
+            unit="/100"
+            [percent]="clampPercent(rep.overallScore)"
+            [sub]="'Note ' + rep.grade + ' · ' + rep.findings.length + ' Befunde'"
+          />
+          <z-metric
+            label="Barrierefreiheit (A11y)"
+            [value]="'' + rep.a11yScore"
+            unit="/100"
+            [percent]="clampPercent(rep.a11yScore)"
+            [sub]="rep.metrics.missingAltImages + ' ohne Alt · ' + rep.metrics.unlabeledControls + ' ohne Label'"
+          />
+          <z-metric
+            label="Performance"
+            [value]="'' + rep.perfScore"
+            unit="/100"
+            [percent]="clampPercent(rep.perfScore)"
+            [sub]="'TTFB ' + rep.metrics.ttfbMs + ' ms · Load ' + rep.metrics.loadTimeMs + ' ms'"
+          />
+          <z-metric
+            label="DOM-Hygiene"
+            [value]="'' + rep.hygieneScore"
+            unit="/100"
+            [percent]="clampPercent(rep.hygieneScore)"
+            [sub]="rep.metrics.domNodeCount + ' Knoten · ' + rep.metrics.duplicateIdCount + ' doppelte IDs'"
+          />
+        </z-metrics>
+
+        <!-- 1-Click KI-Fix Bar -->
+        <div class="br-audit-fix-bar">
+          <div class="br-finding-head">
+            <div class="z-cluster">
+              <z-icon name="auto_fix_high" size="sm" />
+              <span class="title-sm">1-Klick KI-Behebung für Audit-Befunde</span>
+            </div>
+            @if (workspace(); as ws) {
+              <z-badge status="neutral">Workspace: {{ ws.name }}</z-badge>
+            } @else {
+              <z-badge status="warning">Kein Workspace gewählt</z-badge>
+            }
+          </div>
+
+          <p class="body-sm br-muted-p">
+            Übergibt den vollständigen A11y-, Performance- &amp; Hygiene-Bericht inklusive aller exakten CSS-Selektoren an einen KI-Agenten in Mission Control.
+          </p>
+
+          <div class="br-audit-fix-row">
+            <z-field label="Optionaler Fokus-Hinweis für die KI">
+              <input
+                zInput
+                type="text"
+                placeholder="z. B. Erst alle kritischen A11y-Labels und fehlenden Alt-Attribute beheben"
+                [ngModel]="auditFixFocus()"
+                (ngModelChange)="auditFixFocusChange.emit($event)"
+              />
+            </z-field>
+
+            <div class="z-cluster">
+              <button
+                zBtn="primary"
+                type="button"
+                [disabled]="!workspace() || fixingAuditWithAI()"
+                [loading]="fixingAuditWithAI()"
+                (click)="fixAuditWithAI()"
+              >
+                <z-icon name="auto_fix_high" size="sm" />
+                Audit-Probleme mit KI beheben
+              </button>
+              <a zBtn="secondary" routerLink="/mission-control">
+                <z-icon name="smart_toy" size="sm" />
+                Mission Control
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </z-panel>
+
+    <!-- Performance & DOM KPIs -->
+    <z-panel title="Performance- &amp; DOM-Kennzahlen" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        <z-badge status="neutral">{{ rep.metrics.resourceCount }} Ressourcen</z-badge>
+        <z-badge status="neutral">{{ rep.metrics.imageCount }} Bilder</z-badge>
+        <z-badge status="neutral">{{ rep.metrics.headingCount }} Überschriften ({{ rep.metrics.h1Count }}× H1)</z-badge>
+      </div>
+
+      <div class="br-audit-kpi-grid">
+        <div
+          class="br-audit-kpi"
+          [class.br-audit-kpi--warn]="rep.metrics.ttfbMs >= 400 && rep.metrics.ttfbMs < 800"
+          [class.br-audit-kpi--danger]="rep.metrics.ttfbMs >= 800"
+        >
+          <span class="caption z-muted">TTFB</span>
+          <span class="br-audit-kpi__value mono-lg">{{ rep.metrics.ttfbMs }}&nbsp;ms</span>
+          <span class="caption z-subtle">Time to First Byte</span>
+        </div>
+
+        <div
+          class="br-audit-kpi"
+          [class.br-audit-kpi--warn]="rep.metrics.domContentLoadedMs >= 1200 && rep.metrics.domContentLoadedMs < 2500"
+          [class.br-audit-kpi--danger]="rep.metrics.domContentLoadedMs >= 2500"
+        >
+          <span class="caption z-muted">DOMContentLoaded</span>
+          <span class="br-audit-kpi__value mono-lg">{{ rep.metrics.domContentLoadedMs }}&nbsp;ms</span>
+          <span class="caption z-subtle">HTML &amp; DOM bereit</span>
+        </div>
+
+        <div
+          class="br-audit-kpi"
+          [class.br-audit-kpi--warn]="rep.metrics.loadTimeMs >= 2000 && rep.metrics.loadTimeMs < 4000"
+          [class.br-audit-kpi--danger]="rep.metrics.loadTimeMs >= 4000"
+        >
+          <span class="caption z-muted">Load-Zeit</span>
+          <span class="br-audit-kpi__value mono-lg">{{ rep.metrics.loadTimeMs }}&nbsp;ms</span>
+          <span class="caption z-subtle">Vollständiger Seitenaufbau</span>
+        </div>
+
+        <div
+          class="br-audit-kpi"
+          [class.br-audit-kpi--warn]="rep.metrics.domNodeCount >= 1200 && rep.metrics.domNodeCount < 2500"
+          [class.br-audit-kpi--danger]="rep.metrics.domNodeCount >= 2500"
+        >
+          <span class="caption z-muted">DOM-Knoten</span>
+          <span class="br-audit-kpi__value mono-lg">{{ rep.metrics.domNodeCount }}</span>
+          <span class="caption z-subtle">Zielwert &lt; 1.500</span>
+        </div>
+
+        <div
+          class="br-audit-kpi"
+          [class.br-audit-kpi--danger]="rep.metrics.missingAltImages > 0"
+        >
+          <span class="caption z-muted">Bilder ohne Alt-Text</span>
+          <span class="br-audit-kpi__value mono-lg">{{ rep.metrics.missingAltImages }}</span>
+          <span class="caption z-subtle">von {{ rep.metrics.imageCount }} Bildern</span>
+        </div>
+
+        <div
+          class="br-audit-kpi"
+          [class.br-audit-kpi--danger]="rep.metrics.unlabeledControls > 0"
+        >
+          <span class="caption z-muted">Unbeschriftete Controls</span>
+          <span class="br-audit-kpi__value mono-lg">{{ rep.metrics.unlabeledControls }}</span>
+          <span class="caption z-subtle">Inputs / Buttons ohne Label</span>
+        </div>
+
+        <div
+          class="br-audit-kpi"
+          [class.br-audit-kpi--warn]="rep.metrics.duplicateIdCount > 0"
+        >
+          <span class="caption z-muted">Doppelte IDs</span>
+          <span class="br-audit-kpi__value mono-lg">{{ rep.metrics.duplicateIdCount }}</span>
+          <span class="caption z-subtle">HTML id-Kollisionen</span>
+        </div>
+
+        <div
+          class="br-audit-kpi"
+          [class.br-audit-kpi--danger]="rep.metrics.consoleErrors > 0 || rep.metrics.networkErrors > 0"
+        >
+          <span class="caption z-muted">Console / Netzwerk</span>
+          <span class="br-audit-kpi__value mono-lg">
+            {{ rep.metrics.consoleErrors }} / {{ rep.metrics.networkErrors }}
+          </span>
+          <span class="caption z-subtle">Laufzeit- &amp; HTTP-Fehler</span>
+        </div>
+      </div>
+    </z-panel>
+
+    <!-- Findings List -->
+    <z-panel title="Gefundene Probleme &amp; Empfehlungen" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        <div class="br-chip-row" role="group" aria-label="Befunde nach Schweregrad filtern">
+          <button
+            type="button"
+            class="br-chip caption"
+            [class.br-chip--active]="auditSeverityFilter() === 'all'"
+            (click)="auditSeverityFilterChange.emit('all')"
+          >
+            Alle ({{ rep.findings.length }})
+          </button>
+          <button
+            type="button"
+            class="br-chip caption"
+            [class.br-chip--active]="auditSeverityFilter() === 'critical'"
+            (click)="auditSeverityFilterChange.emit('critical')"
+          >
+            Kritisch ({{ auditFindingCounts().critical }})
+          </button>
+          <button
+            type="button"
+            class="br-chip caption"
+            [class.br-chip--active]="auditSeverityFilter() === 'warning'"
+            (click)="auditSeverityFilterChange.emit('warning')"
+          >
+            Warnung ({{ auditFindingCounts().warning }})
+          </button>
+          <button
+            type="button"
+            class="br-chip caption"
+            [class.br-chip--active]="auditSeverityFilter() === 'info'"
+            (click)="auditSeverityFilterChange.emit('info')"
+          >
+            Info ({{ auditFindingCounts().info }})
+          </button>
+        </div>
+      </div>
+
+      @if (filteredAuditFindings().length === 0) {
+        <z-empty-state
+          [title]="rep.findings.length === 0 ? 'Keine Probleme gefunden' : 'Keine Befunde in diesem Filter'"
+        >
+          @if (rep.findings.length === 0) {
+            Die geprüfte Seite hat alle Barrierefreiheits-, Performance- und DOM-Hygiene-Checks sauber bestanden.
+          } @else {
+            Für den gewählten Schweregrad liegen keine Befunde vor.
+          }
+        </z-empty-state>
+      } @else {
+        <div class="br-finding-list">
+          @for (f of filteredAuditFindings(); track f.id + ':' + $index) {
+            <article
+              class="br-finding-card"
+              [class.br-finding-card--critical]="f.severity === 'critical'"
+              [class.br-finding-card--warning]="f.severity === 'warning'"
+            >
+              <div class="br-finding-head">
+                <div class="z-cluster">
+                  <z-badge [status]="auditSeverityBadgeStatus(f.severity)" [dot]="true">
+                    {{ auditSeverityLabel(f.severity) }}
+                  </z-badge>
+                  <z-badge status="neutral">
+                    {{ auditCategoryLabel(f.category) }}
+                  </z-badge>
+                  @if (f.count && f.count > 1) {
+                    <z-badge status="info">{{ f.count }}× betroffen</z-badge>
+                  }
+                </div>
+                <span class="caption z-mono z-subtle">{{ f.id }}</span>
+              </div>
+
+              <div class="z-stack">
+                <span class="title-sm">{{ f.title }}</span>
+                <p class="body-sm br-muted-p">{{ f.detail }}</p>
+              </div>
+
+              @if (f.selector) {
+                <div class="br-finding-selector">
+                  <code class="mono-sm br-dom-selector">{{ f.selector }}</code>
+                  <div class="z-cluster">
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      (click)="copyText(f.selector, 'CSS-Selektor')"
+                    >
+                      <z-icon name="content_copy" size="sm" />
+                      Kopieren
+                    </button>
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      (click)="adoptFindingSelector(f.selector)"
+                    >
+                      <z-icon name="open_in_browser" size="sm" />
+                      Im Live-Browser nutzen
+                    </button>
+                  </div>
+                </div>
+              }
+            </article>
+          }
+        </div>
+      }
+    </z-panel>
+  } @else {
+    <z-empty-state title="Noch kein A11y &amp; Perf Audit ausgeführt">
+      Starte ein Audit für eine lokale Dev-URL oder die aktive Browser-Seite, um Lighthouse-ähnliche Scores (Note A–F), Ladezeiten, DOM-Metriken und konkrete CSS-Selektor-Befunde zu erhalten.
+      <button
+        zBtn="primary"
+        type="button"
+        zEmptyAction
+        [disabled]="!status()?.available || runningAudit()"
+        [loading]="runningAudit()"
+        (click)="runPageAudit()"
+      >
+        <z-icon name="speed" size="sm" />
+        A11y &amp; Perf Audit starten
+      </button>
+    </z-empty-state>
+  }
+</div>

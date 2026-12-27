@@ -1,0 +1,261 @@
+<z-panel title="Endpoint-Explorer" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [loading]="loadingState()"
+      (click)="scan.emit()"
+    >
+      <z-icon name="radar" size="sm" />
+      Scannen
+    </button>
+  </div>
+
+  <div class="z-stack">
+    <z-segment
+      ariaLabel="Endpoint-Explorer Bereiche"
+      [options]="explorerTabOptions()"
+      [value]="explorerTab()"
+      (valueChange)="explorerTabChange.emit($event)"
+    />
+
+    <!-- TAB 1: AUTO-DISCOVERED ROUTES -->
+    @if (explorerTab() === 'routes') {
+      <div class="api-explorer-filters">
+        <z-input-group icon="search">
+          <input
+            zInput
+            size="sm"
+            type="search"
+            aria-label="Routen durchsuchen"
+            [ngModel]="routeSearch()"
+            (ngModelChange)="routeSearchChange.emit($event)"
+            placeholder="Pfad, Datei, Handler…"
+          />
+        </z-input-group>
+
+        <z-select size="sm">
+          <select
+            aria-label="Nach HTTP-Methode filtern"
+            [ngModel]="routeMethodFilter()"
+            (ngModelChange)="routeMethodFilterChange.emit($event)"
+          >
+            @for (opt of routeMethodFilters; track opt.value) {
+              <option [value]="opt.value">{{ opt.label }}</option>
+            }
+          </select>
+        </z-select>
+      </div>
+
+      @if (loadingState() && routes().length === 0) {
+        <p class="body-sm api-muted-p">Scanne Quellcode &amp; OpenAPI-Spezifikationen nach Endpunkten…</p>
+      } @else if (filteredRoutes().length === 0) {
+        <z-empty-state
+          [title]="routes().length === 0 ? 'Keine Routen entdeckt' : 'Keine passenden Routen'"
+        >
+          @if (routes().length === 0) {
+            Im Workspace wurden keine statisch erkennbaren HTTP-Routen gefunden. Du kannst trotzdem rechts jede beliebige URL testen.
+          } @else {
+            Passe Suchbegriff oder Methoden-Filter an, um alle {{ routes().length }} entdeckten Routen zu sehen.
+          }
+        </z-empty-state>
+      } @else {
+        <div class="api-explorer-list" role="list" aria-label="Entdeckte API-Routen">
+          @for (route of filteredRoutes(); track route.id) {
+            @let isSelected = activeRouteSourceId() === route.id;
+            <button
+              type="button"
+              role="listitem"
+              class="api-item-card"
+              [class.api-item-card--selected]="isSelected"
+              [class.api-item-card--info]="!isSelected && normalizeMethod(route.method) === 'GET'"
+              [class.api-item-card--success]="!isSelected && normalizeMethod(route.method) === 'POST'"
+              [class.api-item-card--warning]="!isSelected && (normalizeMethod(route.method) === 'PUT' || normalizeMethod(route.method) === 'PATCH')"
+              [class.api-item-card--danger]="!isSelected && normalizeMethod(route.method) === 'DELETE'"
+              (click)="selectRoute.emit(route)"
+            >
+              <div class="api-row-between">
+                <div class="z-cluster">
+                  <z-badge [status]="methodBadgeStatus(route.method)">
+                    {{ normalizeMethod(route.method) }}
+                  </z-badge>
+                  <z-badge status="neutral">{{ route.framework }}</z-badge>
+                  @if (route.layerName) {
+                    <z-badge status="neutral">{{ route.layerName }}</z-badge>
+                  }
+                </div>
+              </div>
+
+              <span class="mono-sm api-path-text" [title]="route.path">
+                {{ route.path }}
+              </span>
+
+              <div class="api-row-between">
+                <span
+                  class="caption z-mono api-source-line"
+                  [title]="route.file + ':' + route.line"
+                >
+                  {{ route.file }}:{{ route.line }}
+                </span>
+                @if (route.handler) {
+                  <span class="caption z-muted api-truncate">{{ route.handler }}</span>
+                }
+              </div>
+            </button>
+          }
+        </div>
+      }
+    }
+
+    <!-- TAB 2: SAVED REQUESTS -->
+    @if (explorerTab() === 'saved') {
+      @if (savedRequests().length > 3) {
+        <z-input-group icon="search">
+          <input
+            zInput
+            size="sm"
+            type="search"
+            aria-label="Gespeicherte Requests durchsuchen"
+            [ngModel]="savedSearch()"
+            (ngModelChange)="savedSearchChange.emit($event)"
+            placeholder="Name, URL oder Gruppe…"
+          />
+        </z-input-group>
+      }
+
+      @if (filteredSavedRequests().length === 0) {
+        <z-empty-state
+          [title]="savedRequests().length === 0 ? 'Noch keine gespeicherten Requests' : 'Keine Treffer'"
+        >
+          @if (savedRequests().length === 0) {
+            Konfiguriere rechts einen Request inkl. Headern &amp; Assertions und klicke auf „Speichern“, um ihn als wiederverwendbare Vorlage abzulegen.
+          } @else {
+            Kein gespeicherter Request passt zum aktuellen Suchbegriff.
+          }
+        </z-empty-state>
+      } @else {
+        <div class="api-explorer-list" role="list" aria-label="Gespeicherte API-Requests">
+          @for (req of filteredSavedRequests(); track req.id) {
+            @let isSelected = activeSavedId() === req.id;
+            <div
+              role="listitem"
+              class="api-saved-card"
+              [class.api-saved-card--selected]="isSelected"
+            >
+              <div class="api-row-between">
+                <div class="z-cluster">
+                  <z-badge [status]="methodBadgeStatus(req.method)">
+                    {{ normalizeMethod(req.method) }}
+                  </z-badge>
+                  <span class="title-sm api-truncate">{{ req.name }}</span>
+                </div>
+                @if (req.group) {
+                  <z-badge status="neutral">{{ req.group }}</z-badge>
+                }
+              </div>
+
+              <span class="caption z-mono z-muted api-path-text" [title]="req.url">
+                {{ req.url }}
+              </span>
+
+              <div class="api-row-between">
+                <div class="z-cluster">
+                  @if ((req.assertions ?? []).length > 0) {
+                    <z-badge status="info">
+                      {{ (req.assertions ?? []).length }} Assertion{{ (req.assertions ?? []).length === 1 ? '' : 's' }}
+                    </z-badge>
+                  }
+                  @if (req.auth?.type && req.auth?.type !== 'none') {
+                    <z-badge status="neutral">{{ authLabel(req.auth?.type) }}</z-badge>
+                  }
+                  @if (req.environmentId && environmentNameById(req.environmentId); as envName) {
+                    <z-badge status="neutral">Env: {{ envName }}</z-badge>
+                  }
+                  @if (req.updatedAt) {
+                    <span class="caption z-subtle">{{ formatTime(req.updatedAt) }}</span>
+                  }
+                </div>
+
+                <div class="z-cluster">
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    (click)="loadSaved.emit(req)"
+                  >
+                    <z-icon name="upload" size="sm" />
+                    Laden
+                  </button>
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    aria-label="Gespeicherten Request löschen"
+                    [loading]="deletingSavedId() === req.id"
+                    [disabled]="deletingSavedId() === req.id"
+                    (click)="deleteSaved.emit(req)"
+                  >
+                    <z-icon name="delete" size="sm" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          }
+        </div>
+      }
+    }
+
+    <!-- TAB 3: EXECUTION HISTORY -->
+    @if (explorerTab() === 'history') {
+      @if (historyEntries().length === 0) {
+        <z-empty-state title="Noch kein Ausführungsverlauf">
+          Sende rechts deinen ersten HTTP-Request, um Status-Codes, Latenzen und Assertion-Ergebnisse hier nachzuverfolgen.
+        </z-empty-state>
+      } @else {
+        <div class="api-explorer-list" role="list" aria-label="Verlauf ausgeführter API-Requests">
+          @for (entry of historyEntries(); track entry.id) {
+            <button
+              type="button"
+              role="listitem"
+              class="api-item-card"
+              [class.api-item-card--success]="!entry.error && entry.statusCode >= 200 && entry.statusCode < 300 && entry.allPassed"
+              [class.api-item-card--warning]="!entry.error && entry.statusCode >= 400 && entry.statusCode < 500"
+              [class.api-item-card--danger]="!!entry.error || entry.statusCode >= 500 || entry.statusCode === 0 || !entry.allPassed"
+              (click)="loadHistory.emit(entry)"
+            >
+              <div class="api-row-between">
+                <div class="z-cluster">
+                  <z-badge [status]="methodBadgeStatus(entry.method)">
+                    {{ normalizeMethod(entry.method) }}
+                  </z-badge>
+                  <z-badge [status]="httpStatusBadge(entry.statusCode, entry.error)">
+                    {{ entry.statusCode > 0 ? entry.statusCode : 'Fehler' }}
+                  </z-badge>
+                </div>
+
+                <div class="z-cluster">
+                  @if (hasHistorySnapshot(entry.id)) {
+                    <z-badge status="info">Vollständig</z-badge>
+                  }
+                  <z-badge [status]="entry.allPassed && !entry.error ? 'success' : 'danger'">
+                    {{ entry.allPassed && !entry.error ? 'OK' : 'Fehlgeschlagen' }}
+                  </z-badge>
+                </div>
+              </div>
+
+              <span class="mono-sm api-path-text" [title]="entry.url">
+                {{ entry.url }}
+              </span>
+
+              <div class="api-row-between">
+                <span class="caption z-mono z-muted">{{ formatNum(entry.latencyMs) }}&nbsp;ms</span>
+                <span class="caption z-subtle">{{ formatTime(entry.timestamp) }}</span>
+              </div>
+            </button>
+          }
+        </div>
+      }
+    }
+  </div>
+</z-panel>

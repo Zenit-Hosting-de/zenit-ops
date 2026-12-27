@@ -1,0 +1,340 @@
+@let r = run();
+@let approvalItems = approvals();
+@if (approvalItems.length > 0) {
+  <section class="ops-approval-banner" role="region" aria-label="Upstream-Freigabe erforderlich">
+    <div class="ops-pipe-node__head">
+      <div class="z-cluster">
+        <z-badge status="warning" [dot]="true">
+          {{ approvalItems.length > 1 ? approvalItems.length + ' PARALLELE FREIGABEN ERFORDERLICH' : 'FREIGABE ERFORDERLICH' }}
+        </z-badge>
+        @if (approvalItems.length === 1) {
+          <span class="title-sm">
+            {{ approvalItems[0].fromLayer }} → {{ approvalItems[0].targetLayer }}
+          </span>
+        }
+      </div>
+      <span class="caption z-mono">Hops: {{ r.hopCount }}/{{ r.maxHops }}</span>
+    </div>
+
+    <div class="pipe-parallel-stack">
+      @for (ap of approvalItems; track ap.targetLayer + ':' + ap.id; let idx = $index) {
+        @let primary = isPrimary(ap, idx);
+        <div class="pipe-parallel-card">
+          <div class="ops-pipe-node__head">
+            <div class="z-cluster">
+              <span class="title-sm">{{ ap.fromLayer }} → {{ ap.targetLayer }}</span>
+              @if (ap.targetBranch) {
+                <span class="caption z-mono z-muted">Ziel-Branch: {{ ap.targetBranch }}</span>
+              }
+              @if (approvalItems.length > 1) {
+                <z-badge [status]="primary ? 'warning' : 'info'">
+                  {{ primary ? 'Gezielte Freigabe' : 'Parallel ausstehend' }}
+                </z-badge>
+              }
+            </div>
+          </div>
+
+          <p class="body-sm pipe-reset-margin">
+            <strong>Upstream-Anforderung:</strong> {{ ap.request }}
+          </p>
+
+          <div class="z-cluster">
+            <button
+              zBtn="primary"
+              size="sm"
+              type="button"
+              [loading]="acting()"
+              (click)="decideApproval.emit({ runId: r.id, approved: true, layerId: ap.targetLayer })"
+            >
+              <z-icon name="check_circle" size="sm" />
+              {{ ap.targetLayer }} freigeben &amp; starten
+            </button>
+            <button
+              zBtn="danger"
+              size="sm"
+              type="button"
+              [loading]="acting()"
+              (click)="decideApproval.emit({ runId: r.id, approved: false, layerId: ap.targetLayer })"
+            >
+              <z-icon name="cancel" size="sm" />
+              Ablehnen
+            </button>
+          </div>
+        </div>
+      }
+    </div>
+  </section>
+}
+
+<!-- Prominent Verifier CHANGES_REQUESTED Gate Callout -->
+@if (verifierChangesRequested() && r.synthesis; as syn) {
+  @let reviewFindings = findings();
+  <section class="pipe-verifier-banner" role="region" aria-label="Verifier fordert Änderungen an">
+    <div class="ops-pipe-node__head">
+      <div class="z-cluster">
+        <z-badge status="danger" [dot]="true">
+          VERIFIER: {{ syn.verifierVerdict || syn.verdict || 'CHANGES_REQUESTED' }}
+        </z-badge>
+        @if (syn.verifierAgent) {
+          <span class="title-sm">Qualitäts-Gate ({{ syn.verifierAgent }}) fordert Nachbesserung</span>
+        } @else {
+          <span class="title-sm">Verifier-Gate fordert Änderungen an</span>
+        }
+      </div>
+      <div class="z-cluster">
+        <z-badge [status]="syn.criticalFindings > 0 ? 'danger' : 'neutral'">
+          {{ syn.criticalFindings }} kritisch
+        </z-badge>
+        <z-badge [status]="syn.warningFindings > 0 ? 'warning' : 'neutral'">
+          {{ syn.warningFindings }} Warnungen
+        </z-badge>
+      </div>
+    </div>
+
+    @if (syn.summary) {
+      <p class="body-sm pipe-reset-margin"><strong>Zusammenfassung:</strong> {{ syn.summary }}</p>
+    }
+
+    @if (syn.verifierOutput) {
+      <pre class="ops-pipe-log mono-sm pipe-log-scroll">{{ syn.verifierOutput }}</pre>
+    }
+
+    @if (reviewFindings.length > 0) {
+      <div class="z-stack pipe-tight-stack">
+        <span class="caption"><strong>Aufgedeckte Findings ({{ reviewFindings.length }}):</strong></span>
+        @for (item of reviewFindings.slice(0, 8); track item.layerId + ':' + item.finding.file + ':' + (item.finding.line ?? 0) + ':' + item.finding.message) {
+          <div class="pipe-finding-row caption">
+            <z-badge [status]="item.finding.severity === 'critical' ? 'danger' : item.finding.severity === 'warning' ? 'warning' : 'info'">
+              {{ item.finding.severity }}
+            </z-badge>
+            <z-badge status="neutral">{{ item.layerName }}</z-badge>
+            <span class="z-mono">{{ item.finding.file }}{{ item.finding.line ? ':' + item.finding.line : '' }}</span>
+            <span>{{ item.finding.message }}</span>
+          </div>
+        }
+      </div>
+    }
+
+    <div class="z-cluster">
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [loading]="acting()"
+        (click)="retryLayer.emit({ runId: r.id, layerId: resumableLayer() })"
+      >
+        <z-icon name="build" size="sm" />
+        Mit Verifier-Feedback nachbessern ({{ resumableLayer() || r.startLayer }})
+      </button>
+      <button zBtn="secondary" size="sm" type="button" (click)="openReview.emit()">
+        <z-icon name="difference" size="sm" />
+        Cross-Repo Review &amp; Diffs öffnen
+      </button>
+    </div>
+  </section>
+}
+
+<!-- Interactive Parallel Human-in-the-Loop Banner when 1+ fan-out layers are BLOCKED -->
+@let blocked = blockedList();
+@if (blocked.length > 0) {
+  <section class="ops-approval-banner" role="region" aria-label="Blockierte Ebenen und Agent-Rückfragen">
+    <div class="ops-pipe-node__head">
+      <div class="z-cluster">
+        <z-badge status="warning" [dot]="true">
+          {{ blocked.length > 1 ? blocked.length + ' PARALLELE EBENEN BLOCKIERT (HITL)' : 'RÜCKFRAGE (HUMAN-IN-THE-LOOP)' }}
+        </z-badge>
+        @if (blocked.length === 1) {
+          <span class="title-sm">Ebene: {{ blocked[0].layerName }}</span>
+        }
+      </div>
+      <span class="caption z-muted">Antwort pro Ebene senden → Session läuft unabhängig weiter</span>
+    </div>
+
+    <div class="pipe-parallel-stack">
+      @for (item of blocked; track item.layerId) {
+        <div class="pipe-parallel-card" [class.pipe-parallel-card--danger]="item.isVerifierReview">
+          <div class="ops-pipe-node__head">
+            <div class="z-cluster">
+              <span class="title-sm">{{ item.layerName }}</span>
+              <span class="caption z-mono z-subtle">{{ item.layerId }}</span>
+              @if (item.isVerifierReview) {
+                <z-badge status="danger">CHANGES_REQUESTED</z-badge>
+              }
+            </div>
+          </div>
+
+          <p class="body-sm pipe-pre-wrap">
+            <strong>{{ item.isVerifierReview ? 'Verifier-Befund:' : 'Frage des Agenten:' }}</strong> {{ item.reason }}
+          </p>
+
+          <form class="z-stack" (ngSubmit)="submitAnswer.emit({ runId: r.id, layerId: item.layerId })">
+            <z-field
+              [label]="'Deine Antwort / Anweisung für ' + item.layerName"
+              [for]="'hitl-answer-' + item.layerId"
+              hint="Strg+Enter / Cmd+Enter zum schnellen Absenden."
+            >
+              <textarea
+                zInput
+                [id]="'hitl-answer-' + item.layerId"
+                [name]="'humanAnswer_' + item.layerId"
+                rows="2"
+                [ngModel]="getDraft(item.layerId)"
+                (ngModelChange)="onDraftChange(item.layerId, $event)"
+                (keydown.control.enter)="onHitlSubmitShortcut($event, r.id, item.layerId)"
+                (keydown.meta.enter)="onHitlSubmitShortcut($event, r.id, item.layerId)"
+                placeholder="z. B. Nutze 5s Heartbeat-Intervall mit Exponential Backoff und dokumentiere das Feld in CONTRACTS.md"
+              ></textarea>
+            </z-field>
+            <div class="z-cluster">
+              <button zBtn="primary" size="sm" type="submit" [loading]="acting()">
+                <z-icon name="send" size="sm" />
+                Antwort senden &amp; {{ item.layerName }} fortsetzen
+              </button>
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [loading]="acting()"
+                (click)="retryLayer.emit({ runId: r.id, layerId: item.layerId })"
+              >
+                Ohne Antwort neu versuchen
+              </button>
+            </div>
+          </form>
+        </div>
+      }
+    </div>
+  </section>
+}
+
+@if (r.status === 'FAILED' || r.status === 'ABORTED' || (r.status === 'BLOCKED' && blocked.length === 0)) {
+  @let stats = failedBannerStats();
+  <section class="ops-approval-banner" role="region" aria-label="Pipeline-Lauf fortsetzen">
+    <div class="pipe-resume-compact">
+      <div class="pipe-resume-compact__main">
+        <z-badge [status]="r.status === 'BLOCKED' ? 'warning' : 'danger'" [dot]="true">
+          {{ r.status === 'ABORTED' ? 'UNTERBROCHEN' : r.status === 'BLOCKED' ? 'REVIEW / BLOCKIERT' : 'FEHLGESCHLAGEN / TIMEOUT' }}
+        </z-badge>
+        @if (stats.total > 0) {
+          <z-badge [status]="stats.done > 0 ? 'success' : 'neutral'">
+            {{ stats.done }}/{{ stats.total }} DONE
+          </z-badge>
+        }
+        @if (stats.failed > 0) {
+          <z-badge status="danger">
+            {{ stats.failed }} {{ stats.failedHook === stats.failed ? 'FAILED_HOOK' : 'FAILED' }}
+          </z-badge>
+        }
+        <span
+          class="body-sm pipe-resume-compact__reason"
+          [title]="resumeReasonText() || ('Lauf ' + r.id + ' bereit zum Fortsetzen auf Ebene ' + (resumableLayer() || r.startLayer))"
+        >
+          @if (resumeReasonText()) {
+            {{ resumeReasonText() }}
+          } @else {
+            Lauf <span class="z-mono">{{ r.id }}</span> pausiert · Ebene {{ resumableLayer() || r.startLayer }}
+          }
+        </span>
+      </div>
+
+      <div class="z-cluster">
+        @if (stats.done > 0 && !showResumeForm()) {
+          <button zBtn="secondary" size="sm" type="button" (click)="openReviewDone.emit(r)">
+            <z-icon name="difference" size="sm" />
+            Review ({{ stats.done }} DONE)
+          </button>
+        }
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          [attr.aria-expanded]="showResumeForm()"
+          (click)="toggleResumeForm.emit()"
+        >
+          <z-icon [name]="showResumeForm() ? 'expand_less' : 'expand_more'" size="sm" />
+          {{ showResumeForm() ? 'Hinweis ausblenden' : 'Hinweis & Optionen' }}
+        </button>
+      </div>
+    </div>
+
+    @if (showResumeForm()) {
+      @if (stats.done > 0) {
+        <div class="pipe-partial-callout">
+          <div class="z-cluster">
+            <z-badge status="success" [dot]="true">Teil-Übernahme möglich</z-badge>
+            <span class="body-sm">
+              <strong>{{ stats.done }}/{{ stats.total }} Layer</strong> sind bereits <code>DONE</code> und können unabhängig vom fehlgeschlagenen Layer geprüft und als PR/MR übernommen werden.
+            </span>
+          </div>
+          <div class="z-cluster">
+            <button zBtn="primary" size="sm" type="button" (click)="openReviewDone.emit(r)">
+              <z-icon name="difference" size="sm" />
+              Review &amp; PRs für {{ stats.done }} DONE-Layer
+            </button>
+          </div>
+        </div>
+      }
+
+      @if (failedHookLog(); as hookErr) {
+        <pre class="ops-pipe-log mono-sm pipe-hook-scroll">{{ hookErr }}</pre>
+      }
+
+      <form class="z-stack" (ngSubmit)="continueRun.emit({ runId: r.id, layerId: resumableLayer() })">
+        <z-field
+          label="Optionaler Fortsetzungshinweis (leer lassen zum direkten Weitermachen)"
+          for="resume-note"
+          [hint]="'Worktree & ' + (r.humanAnswers?.length ?? 0) + ' bisherige Antwort(en) werden automatisch übernommen · Strg+Enter / Cmd+Enter zum sofortigen Fortsetzen.'"
+        >
+          <textarea
+            zInput
+            id="resume-note"
+            name="continuationNote"
+            rows="2"
+            [ngModel]="continuationNote()"
+            (ngModelChange)="continuationNote.set($event)"
+            (keydown.control.enter)="onContinueSubmitShortcut($event, r.id, resumableLayer())"
+            (keydown.meta.enter)="onContinueSubmitShortcut($event, r.id, resumableLayer())"
+            placeholder="Optional: z. B. Prüfe den bestehenden Worktree-Stand und setze direkt beim nächsten Schritt fort."
+          ></textarea>
+        </z-field>
+        <div class="z-cluster">
+          <button zBtn="primary" size="sm" type="submit" [loading]="acting()">
+            <z-icon name="play_arrow" size="sm" />
+            In diesem Lauf direkt weitermachen
+          </button>
+          @if (failedCount() > 1) {
+            <button zBtn="secondary" size="sm" type="button" [loading]="acting()" (click)="retryAllFailed.emit(r.id)">
+              <z-icon name="restart_alt" size="sm" />
+              Alle fehlgeschlagenen wiederholen ({{ failedCount() }})
+            </button>
+          }
+          @if (failedHookPresent()) {
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [loading]="acting()"
+              (click)="retryLayerHook.emit({ runId: r.id, layerId: failedHookLayer() })"
+            >
+              <z-icon name="terminal" size="sm" />
+              Nur Hook wiederholen
+            </button>
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [loading]="acting()"
+              (click)="skipHook.emit({ runId: r.id, layerId: failedHookLayer() })"
+            >
+              <z-icon name="check" size="sm" />
+              postHook überspringen &amp; als DONE weiter
+            </button>
+          }
+          <button zBtn="ghost" size="sm" type="button" (click)="closeResumeForm.emit()">
+            Abbrechen
+          </button>
+        </div>
+      </form>
+    }
+  </section>
+}

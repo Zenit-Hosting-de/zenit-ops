@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 const (
@@ -824,7 +825,7 @@ func SaveReport(dataDir string, rep *Report) error {
 	historyMu.Lock()
 	defer historyMu.Unlock()
 
-	if err := writeAtomicJSON(targetPath, ".quality-*.tmp", rep); err != nil {
+	if err := writeAtomicJSON(targetPath, rep); err != nil {
 		return err
 	}
 
@@ -837,7 +838,7 @@ func SaveReport(dataDir string, rep *Report) error {
 	if len(history) > maxHistoryEntries {
 		history = append([]Report(nil), history[len(history)-maxHistoryEntries:]...)
 	}
-	return writeAtomicJSON(histPath, ".quality-history-*.tmp", history)
+	return writeAtomicJSON(histPath, history)
 }
 
 func compactReportSummary(rep *Report) Report {
@@ -856,44 +857,12 @@ func compactReportSummary(rep *Report) Report {
 	}
 }
 
-func writeAtomicJSON(targetPath, tmpPattern string, v any) error {
-	dir := filepath.Dir(targetPath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
+func writeAtomicJSON(targetPath string, v any) error {
 	raw, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-
-	tmp, err := os.CreateTemp(dir, tmpPattern)
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return fsutil.WriteFileAtomicWithDirNoSync(targetPath, raw, 0o700, 0o600)
 }
 
 func reportPath(dataDir, workspaceID string) (string, bool) {

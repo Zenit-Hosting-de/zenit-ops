@@ -1,0 +1,41 @@
+<z-panel title="1-Klick Vorlagen („Schnell aktivieren“)" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    <z-badge status="neutral">{{ presets().length }} Vorlagen · {{ workspaceName() }}</z-badge>
+  </div>
+
+  <div class="auto-preset-grid">
+    @for (preset of presets(); track preset.id) {
+      @let installed = isInstalled(preset);
+      <article class="auto-preset-card">
+        <div class="auto-preset-head">
+          <span class="auto-preset-icon" aria-hidden="true">
+            <z-icon [name]="preset.icon" size="sm" />
+          </span>
+          <z-badge [status]="preset.badgeStatus">{{ preset.badge }}</z-badge>
+        </div>
+
+        <div class="auto-preset-body">
+          <h3 class="title-sm auto-preset-title">{{ preset.name }}</h3>
+          <p class="body-sm auto-preset-desc">{{ preset.description }}</p>
+        </div>
+
+        <div class="auto-preset-actions">
+          <button
+            [zBtn]="installed ? 'secondary' : 'primary'"
+            size="sm"
+            type="button"
+            [loading]="creatingPresetId() === preset.id"
+            [disabled]="creatingPresetId() !== ''"
+            (click)="activate.emit(preset)"
+          >
+            <z-icon [name]="installed ? 'add' : 'bolt'" size="sm" />
+            {{ installed ? 'Erneut anlegen' : 'Schnell aktivieren' }}
+          </button>
+          @if (installed) {
+            <z-badge status="success" [dot]="true">Aktiviert</z-badge>
+          }
+        </div>
+      </article>
+    }
+  </div>
+</z-panel>

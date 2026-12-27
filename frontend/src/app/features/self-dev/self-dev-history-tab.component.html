@@ -1,0 +1,175 @@
+@let s = status();
+<div class="z-stack">
+  <z-panel title="Toolchain &amp; .agent/-Harness" [headingLevel]="2">
+    <div class="z-cluster" zPanelActions>
+      <z-badge [status]="s.harnessReady ? 'success' : 'warning'" dot>
+        {{ s.harnessReady ? 'Harness vollständig' : 'Dateien fehlen' }}
+      </z-badge>
+    </div>
+
+    <div class="sd-form-stack">
+      <div class="sd-toolchain-grid">
+        <div class="sd-tool-card">
+          <div class="sd-tool-card__head">
+            <span class="title-sm">Go</span>
+            <z-badge [status]="s.toolchain.goFound ? 'success' : 'danger'" dot>
+              {{ s.toolchain.goFound ? 'Bereit' : 'Fehlt' }}
+            </z-badge>
+          </div>
+          <span class="mono-sm z-muted">
+            {{ s.toolchain.goVersion || 'Nicht gefunden' }}
+          </span>
+        </div>
+
+        <div class="sd-tool-card">
+          <div class="sd-tool-card__head">
+            <span class="title-sm">Node.js</span>
+            <z-badge [status]="s.toolchain.nodeFound ? 'success' : 'danger'" dot>
+              {{ s.toolchain.nodeFound ? 'Bereit' : 'Fehlt' }}
+            </z-badge>
+          </div>
+          <span class="mono-sm z-muted">
+            {{ s.toolchain.nodeVersion || 'Nicht gefunden' }}
+          </span>
+        </div>
+
+        <div class="sd-tool-card">
+          <div class="sd-tool-card__head">
+            <span class="title-sm">npm</span>
+            <z-badge [status]="s.toolchain.npmFound ? 'success' : 'danger'" dot>
+              {{ s.toolchain.npmFound ? 'Bereit' : 'Fehlt' }}
+            </z-badge>
+          </div>
+          <span class="mono-sm z-muted">
+            {{ s.toolchain.npmVersion || 'Nicht gefunden' }}
+          </span>
+        </div>
+
+        <div class="sd-tool-card">
+          <div class="sd-tool-card__head">
+            <span class="title-sm">frontend/node_modules</span>
+            <z-badge [status]="s.toolchain.hasNodeModules ? 'success' : 'warning'" dot>
+              {{ s.toolchain.hasNodeModules ? 'Installiert' : 'Fehlt' }}
+            </z-badge>
+          </div>
+          <span class="caption z-muted">
+            {{
+              s.toolchain.hasNodeModules
+                ? 'Angular & zenit-ui einsatzbereit'
+                : 'Wird bei Verify automatisch via npm ci installiert'
+            }}
+          </span>
+        </div>
+
+        <div class="sd-tool-card">
+          <div class="sd-tool-card__head">
+            <span class="title-sm">Chrome / Chromium</span>
+            <z-badge [status]="s.toolchain.hasChrome ? 'success' : 'warning'" dot>
+              {{ s.toolchain.hasChrome ? 'Gefunden' : 'Optional' }}
+            </z-badge>
+          </div>
+          <span class="mono-sm z-muted sd-break">
+            {{ s.toolchain.chromePath || 'Kein Headless-Browser erkannt' }}
+          </span>
+        </div>
+
+        <div class="sd-tool-card">
+          <div class="sd-tool-card__head">
+            <span class="title-sm">.agent/-Harness</span>
+            <z-badge [status]="s.harnessReady ? 'success' : 'warning'" dot>
+              {{ s.harnessReady ? 'Bereit' : 'Unvollständig' }}
+            </z-badge>
+          </div>
+          <span class="caption z-muted">
+            AGENTS.md, quality.json, services.json &amp; Regeln
+          </span>
+        </div>
+      </div>
+
+      @if ((s.missingHarnessFiles ?? []).length > 0) {
+        <z-alert
+          status="warning"
+          icon="folder_off"
+          title="Fehlende .agent/-Harness-Dateien"
+        >
+          <div class="z-cluster">
+            @for (file of s.missingHarnessFiles ?? []; track file) {
+              <code class="mono-sm sd-inline-code">{{ file }}</code>
+            }
+          </div>
+        </z-alert>
+      }
+    </div>
+  </z-panel>
+
+  <z-panel title="Letzte Self-Dev-Läufe" [headingLevel]="2">
+    <div class="z-cluster" zPanelActions>
+      <z-badge status="neutral">{{ runs().length }} Läufe</z-badge>
+    </div>
+
+    @if (runs().length === 0) {
+      <z-empty-state title="Noch keine Self-Dev-Läufe aufgezeichnet">
+        Starte einen autonomen Loop oder eine Compiler-Verifikation, um Schritte,
+        Logs und Browser-Scores hier nachzuverfolgen.
+      </z-empty-state>
+    } @else {
+      <div class="sd-history-list">
+        @for (item of runs(); track item.id) {
+          <button
+            type="button"
+            class="sd-history-card"
+            [class.sd-history-card--selected]="selectedRunId() === item.id"
+            [class.sd-history-card--running]="item.status === 'RUNNING'"
+            [class.sd-history-card--failed]="item.status === 'FAILED'"
+            [class.sd-history-card--success]="
+              item.status === 'PASSED' || item.status === 'READY_TO_PROMOTE'
+            "
+            (click)="selectRun.emit(item)"
+          >
+            <div class="sd-history-card__top">
+              <div class="z-cluster">
+                <z-badge status="neutral">{{ runKindLabel(item.kind) }}</z-badge>
+                <z-badge [status]="runStatusBadge(item.status)" dot>
+                  {{ runStatusLabel(item.status) }}
+                </z-badge>
+                @if (item.iteration && item.maxIterations) {
+                  <z-badge status="info">
+                    Runde {{ item.iteration }}/{{ item.maxIterations }}
+                  </z-badge>
+                }
+              </div>
+              <span class="caption z-subtle mono-sm">
+                {{ formatTimestamp(item.startedAt) }}
+              </span>
+            </div>
+
+            @if (item.task || item.summary || item.error) {
+              <p class="body-sm sd-history-card__text">
+                {{ item.task || item.summary || item.error }}
+              </p>
+            }
+
+            <div class="sd-history-card__meta">
+              <span class="caption z-muted mono-sm">
+                {{ formatStepRatio(item) }} Schritte
+              </span>
+              @if (item.durationSec) {
+                <span class="caption z-muted mono-sm">
+                  {{ formatDuration(item.durationSec) }}
+                </span>
+              }
+              @if ((item.browserResults ?? []).length > 0) {
+                <span class="caption z-muted">
+                  Browser: {{ browserAvgScoreLabel(item.browserResults ?? []) }}
+                </span>
+              }
+              @if (item.provider) {
+                <span class="caption z-subtle mono-sm">{{ item.provider }}</span>
+              }
+            </div>
+          </button>
+        }
+      </div>
+    }
+  </z-panel>
+</div>

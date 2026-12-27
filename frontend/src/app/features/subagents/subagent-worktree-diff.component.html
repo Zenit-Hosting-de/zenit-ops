@@ -1,0 +1,108 @@
+@let currentDiff = diff();
+<section class="sa-diff-panel" role="region" aria-label="Worktree-Diff Ansicht">
+  <div class="sa-run-head">
+    <div class="z-cluster">
+      <z-icon name="difference" />
+      <span class="title-sm">Worktree-Diff: {{ currentDiff.subagentId }} ({{ currentDiff.runId }})</span>
+      <z-badge status="info">{{ currentDiff.branch }}</z-badge>
+      @if (currentDiff.baseBranch) {
+        <span class="caption z-mono z-muted">Basis: {{ currentDiff.baseBranch }}</span>
+      }
+      <z-badge [status]="currentDiff.hasChanges ? 'warning' : 'neutral'">
+        {{ currentDiff.changedFiles.length }} Dateien · {{ currentDiff.commitCount }} Commits
+      </z-badge>
+      @if (currentDiff.reviewSafe === true) {
+        <z-badge status="success">Diff-Check OK</z-badge>
+      } @else if (currentDiff.reviewSafe === false) {
+        <z-badge status="danger">Kritische Diff-Findings</z-badge>
+      }
+    </div>
+    <div class="z-cluster">
+      <z-select size="sm">
+        <select
+          aria-label="Merge-Strategie für Worktree"
+          [ngModel]="mergeStrategy()"
+          (ngModelChange)="mergeStrategyChange.emit($event)"
+        >
+          <option value="no-ff">Merge (--no-ff)</option>
+          <option value="squash">Squash</option>
+          <option value="ff-only">Fast-Forward (ff-only)</option>
+        </select>
+      </z-select>
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [loading]="merging()"
+        (click)="merge.emit(currentDiff.runId)"
+      >
+        <z-icon name="call_merge" size="sm" />
+        In Main mergen
+      </button>
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="cleaning()"
+        (click)="cleanup.emit(currentDiff.runId)"
+      >
+        <z-icon name="cleaning_services" size="sm" />
+        Worktree aufräumen
+      </button>
+      <button zBtn="ghost" size="sm" type="button" (click)="closePanel.emit()">
+        <z-icon name="close" size="sm" />
+        Schließen
+      </button>
+    </div>
+  </div>
+
+  @if (currentDiff.changedFiles.length > 0) {
+    <div class="z-cluster">
+      @for (f of currentDiff.changedFiles; track f.status + f.path) {
+        <span class="sa-tag">
+          <strong>{{ f.status }}</strong> {{ f.path }}
+        </span>
+      }
+    </div>
+  }
+
+  @if (currentDiff.reviewFindings && currentDiff.reviewFindings.length > 0) {
+    <div class="z-stack sa-findings-list">
+      <span class="caption"><strong>Statische Diff-Findings ({{ currentDiff.reviewFindings.length }}):</strong></span>
+      @for (rf of currentDiff.reviewFindings; track rf.file + (rf.line ?? 0) + rf.message) {
+        <div class="sa-finding-row caption">
+          <z-badge [status]="rf.severity === 'critical' ? 'danger' : rf.severity === 'warning' ? 'warning' : 'info'">
+            {{ rf.severity }}
+          </z-badge>
+          <span class="z-mono">{{ rf.file }}{{ rf.line ? ':' + rf.line : '' }}</span>
+          <span>{{ rf.message }}</span>
+        </div>
+      }
+    </div>
+  }
+
+  @if (currentDiff.diffStat) {
+    <pre class="ops-pipe-log mono-sm">{{ currentDiff.diffStat }}</pre>
+  }
+
+  @if (parsedDiffLines().length === 0) {
+    <p class="body-sm z-muted sa-no-margin">
+      Keine textuelle Diff-Ausgabe vorhanden (keine Änderungen oder nur binäre Dateien).
+    </p>
+  } @else {
+    <div class="sa-diff-viewer mono-sm" role="region" aria-label="Farbiger Unified Diff">
+      @for (line of parsedDiffLines(); track line.index) {
+        <div
+          class="sa-diff-line"
+          [class.sa-diff-line--add]="line.kind === 'add'"
+          [class.sa-diff-line--del]="line.kind === 'del'"
+          [class.sa-diff-line--hunk]="line.kind === 'hunk'"
+          [class.sa-diff-line--meta]="line.kind === 'meta'"
+        >
+          <span class="sa-diff-line__num">{{ line.index }}</span>
+          <span>{{ line.text || ' ' }}</span>
+        </div>
+      }
+    </div>
+  }
+</section>

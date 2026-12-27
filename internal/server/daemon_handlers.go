@@ -10,7 +10,26 @@ import (
 
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	local := IsLocalRequest(r)
-	tokenValid := s.deps.Auth.Verify(ExtractToken(r))
+	tokenValid := false
+	if local {
+		tokenValid = s.deps.Auth.Verify(ExtractToken(r))
+	} else {
+		if allowed, retryAfter := s.deps.Auth.CheckRateLimit(r); !allowed {
+			s.deps.Auth.WriteRateLimited(w, retryAfter)
+			return
+		}
+		if tok := ExtractToken(r); tok != "" {
+			if !s.deps.Auth.Verify(tok) {
+				if blocked, retryAfter := s.deps.Auth.RecordAuthFailure(r); blocked {
+					s.deps.Auth.WriteRateLimited(w, retryAfter)
+					return
+				}
+			} else {
+				tokenValid = true
+				s.deps.Auth.RecordAuthSuccess(r)
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"local":         local,
 		"authenticated": local || tokenValid,

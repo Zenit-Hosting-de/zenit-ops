@@ -2,14 +2,13 @@ package environments
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/netguard"
 )
 
 const (
@@ -18,10 +17,11 @@ const (
 	healthProbeMaxRedirects = 5
 )
 
-var (
-	_, ipv4LinkLocalNet, _ = net.ParseCIDR("169.254.0.0/16")
-	awsIPv6IMDS            = net.ParseIP("fd00:ec2::254")
-)
+var healthProbeURLPolicy = netguard.URLPolicy{
+	AllowLoopback: true,
+	BlockSelf:     true,
+	BlockMetadata: true,
+}
 
 // HealthProbeResult captures the outcome of a live HTTP health check against an environment.
 type HealthProbeResult struct {
@@ -36,7 +36,7 @@ type HealthProbeResult struct {
 }
 
 // ProbeHealth executes an HTTP GET health check against env.HealthURL (or env.BaseURL as fallback),
-// blocking cloud metadata / IMDS and link-local addresses.
+// delegating SSRF validation (cloud metadata/IMDS, link-local, and Zenit Ops self-targets) to netguard.
 func ProbeHealth(ctx context.Context, env Environment) HealthProbeResult {
 	checkedAt := time.Now().UTC()
 	target := strings.TrimSpace(env.HealthURL)
@@ -53,7 +53,7 @@ func ProbeHealth(ctx context.Context, env Environment) HealthProbeResult {
 		return res
 	}
 
-	if err := validateHealthProbeURL(target); err != nil {
+	if _, err := netguard.ValidateOutboundURL(target, healthProbeURLPolicy); err != nil {
 		res.Error = err.Error()
 		return res
 	}
@@ -64,46 +64,10 @@ func ProbeHealth(ctx context.Context, env Environment) HealthProbeResult {
 	probeCtx, cancel := context.WithTimeout(ctx, healthProbeTimeout)
 	defer cancel()
 
-	dialer := &net.Dialer{
-		Timeout:   5 * time.Second,
-		KeepAlive: 0,
-	}
-	transport := &http.Transport{
-		DisableKeepAlives: true,
-		DialContext: func(dctx context.Context, network, addr string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			if err := validateHealthProbeHost(host); err != nil {
-				return nil, err
-			}
-			ips, err := net.DefaultResolver.LookupIPAddr(dctx, host)
-			if err != nil {
-				return nil, err
-			}
-			if len(ips) == 0 {
-				return nil, fmt.Errorf("failed to resolve host %q", host)
-			}
-			for _, ipAddr := range ips {
-				if isBlockedHealthProbeIP(ipAddr.IP) {
-					return nil, fmt.Errorf("blocked health probe target IP %s (cloud metadata / link-local)", ipAddr.IP.String())
-				}
-			}
-			// Dial the first resolved safe IP directly to prevent DNS rebinding.
-			return dialer.DialContext(dctx, network, net.JoinHostPort(ips[0].IP.String(), port))
-		},
-	}
-
-	client := &http.Client{
-		Timeout:   healthProbeTimeout,
-		Transport: transport,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= healthProbeMaxRedirects {
-				return errors.New("stopped after too many redirects")
-			}
-			return validateHealthProbeURL(req.URL.String())
-		},
+	client := netguard.NewHardenedHTTPClient(healthProbeTimeout, healthProbeMaxRedirects, healthProbeURLPolicy)
+	if tr, ok := client.Transport.(*http.Transport); ok {
+		tr.DisableKeepAlives = true
+		defer tr.CloseIdleConnections()
 	}
 
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, target, nil)
@@ -136,59 +100,4 @@ func ProbeHealth(ctx context.Context, env Environment) HealthProbeResult {
 	}
 	res.OK = resp.StatusCode >= 200 && resp.StatusCode < 400
 	return res
-}
-
-func validateHealthProbeURL(rawURL string) error {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return fmt.Errorf("invalid health url: %w", err)
-	}
-	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
-	if scheme != "http" && scheme != "https" {
-		return fmt.Errorf("unsupported url scheme %q (only http and https are allowed)", u.Scheme)
-	}
-	host := strings.TrimSpace(u.Hostname())
-	if host == "" {
-		return errors.New("health url host is required")
-	}
-	return validateHealthProbeHost(host)
-}
-
-func validateHealthProbeHost(host string) error {
-	clean := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	if clean == "" {
-		return errors.New("health url host is required")
-	}
-	if clean == "169.254.169.254" ||
-		clean == "metadata.google.internal" ||
-		strings.HasSuffix(clean, ".metadata.google.internal") ||
-		clean == "metadata.goog" ||
-		clean == "metadata" {
-		return fmt.Errorf("blocked health probe host %q (cloud metadata / IMDS)", host)
-	}
-	if ip := net.ParseIP(clean); ip != nil {
-		if isBlockedHealthProbeIP(ip) {
-			return fmt.Errorf("blocked health probe IP %q (cloud metadata / link-local)", ip.String())
-		}
-	}
-	return nil
-}
-
-func isBlockedHealthProbeIP(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	if ip4 := ip.To4(); ip4 != nil {
-		if ipv4LinkLocalNet != nil && ipv4LinkLocalNet.Contains(ip4) {
-			return true
-		}
-		return false
-	}
-	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-		return true
-	}
-	if awsIPv6IMDS != nil && ip.Equal(awsIPv6IMDS) {
-		return true
-	}
-	return false
 }

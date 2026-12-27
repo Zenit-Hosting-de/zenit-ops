@@ -1,0 +1,209 @@
+.br-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.br-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.br-chip:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-control);
+  color: var(--text);
+}
+
+.br-chip--active {
+  background: var(--accent-subtle);
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.br-dom-selector {
+  color: var(--info);
+  word-break: break-all;
+}
+
+.br-muted-p {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.br-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.br-audit-bar {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: minmax(0, 1fr);
+  align-items: end;
+}
+
+@media (min-width: 820px) {
+  .br-audit-bar {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+
+.br-audit-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.br-audit-grade {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--space-8) + var(--space-2));
+  height: calc(var(--space-8) + var(--space-2));
+  border-radius: var(--radius-md);
+  border: 2px solid var(--border-control);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.br-audit-grade--success {
+  border-color: var(--success);
+  background: var(--success-subtle);
+  color: var(--success);
+}
+
+.br-audit-grade--info {
+  border-color: var(--info);
+  background: var(--accent-subtle);
+  color: var(--info);
+}
+
+.br-audit-grade--warning {
+  border-color: var(--warning);
+  background: var(--warning-subtle);
+  color: var(--warning);
+}
+
+.br-audit-grade--danger {
+  border-color: var(--danger);
+  background: var(--danger-subtle);
+  color: var(--danger);
+}
+
+.br-audit-kpi-grid {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+}
+
+.br-audit-kpi {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  min-width: 0;
+}
+
+.br-audit-kpi--warn {
+  border-left: 3px solid var(--warning);
+}
+
+.br-audit-kpi--danger {
+  border-left: 3px solid var(--danger);
+}
+
+.br-audit-kpi__value {
+  color: var(--text);
+}
+
+.br-audit-fix-bar {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+}
+
+.br-audit-fix-row {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: minmax(0, 1fr);
+  align-items: end;
+}
+
+@media (min-width: 820px) {
+  .br-audit-fix-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+
+.br-finding-list {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.br-finding-card {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--info);
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
+
+.br-finding-card--critical {
+  border-left-color: var(--danger);
+  background: var(--danger-subtle);
+}
+
+.br-finding-card--warning {
+  border-left-color: var(--warning);
+  background: var(--warning-subtle);
+}
+
+.br-finding-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.br-finding-selector {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}

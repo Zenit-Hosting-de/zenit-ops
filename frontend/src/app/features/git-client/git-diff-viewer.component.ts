@@ -10,6 +10,7 @@ import {
   signal,
 } from '@angular/core';
 import { ZButton, ZEmptyState, ZIcon, ZToast } from 'zenit-ui';
+import { copyToClipboard } from '../../core/utils/clipboard.util';
 
 export type DiffLineKind = 'add' | 'del' | 'hunk' | 'meta' | 'ctx';
 export type DiffHunkActionMode = 'none' | 'unstaged' | 'staged';
@@ -545,32 +546,20 @@ export class GitDiffViewerComponent {
   async copyDiff(): Promise<void> {
     const raw = this.diff();
     if (!raw || !raw.trim()) return;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(raw);
-      } else {
-        const el = document.createElement('textarea');
-        el.value = raw;
-        el.setAttribute('readonly', '');
-        el.style.position = 'fixed';
-        el.style.opacity = '0';
-        document.body.appendChild(el);
-        el.select();
-        document.execCommand('copy');
-        document.body.removeChild(el);
-      }
-      this.copied.set(true);
-      if (this.copyResetTimer !== null) {
-        clearTimeout(this.copyResetTimer);
-      }
-      this.copyResetTimer = setTimeout(() => {
-        this.copyResetTimer = null;
-        this.copied.set(false);
-      }, 1800);
-      this.toast.success('Diff in die Zwischenablage kopiert.');
-    } catch {
+    const ok = await copyToClipboard(raw);
+    if (!ok) {
       this.toast.error('Diff konnte nicht in die Zwischenablage kopiert werden.');
+      return;
     }
+    this.copied.set(true);
+    if (this.copyResetTimer !== null) {
+      clearTimeout(this.copyResetTimer);
+    }
+    this.copyResetTimer = setTimeout(() => {
+      this.copyResetTimer = null;
+      this.copied.set(false);
+    }, 1800);
+    this.toast.success('Diff in die Zwischenablage kopiert.');
   }
 }
 

@@ -160,10 +160,16 @@ import {
   WorktreeListResponse,
   WorktreeMergeResult,
 } from './models';
+import { BrowserApiService } from './browser-api.service';
+import { PipelinesApiService } from './pipelines-api.service';
+import { RepoChatsApiService } from './repo-chats-api.service';
 
 @Injectable({ providedIn: 'root' })
 export class ApiService {
   private readonly http = inject(HttpClient);
+  private readonly pipelinesApi = inject(PipelinesApiService);
+  private readonly browserApi = inject(BrowserApiService);
+  private readonly repoChatsApi = inject(RepoChatsApiService);
 
   getSystemInfo(): Promise<SystemInfo> {
     return firstValueFrom(this.http.get<SystemInfo>('/api/system/info'));
@@ -646,23 +652,19 @@ export class ApiService {
   }
 
   getLayers(workspaceId: string): Promise<{ layers: LayerConfig[] }> {
-    return firstValueFrom(this.http.get<{ layers: LayerConfig[] }>(`/api/workspaces/${workspaceId}/layers`));
+    return this.pipelinesApi.getLayers(workspaceId);
   }
 
   setLayers(workspaceId: string, layers: LayerConfig[]): Promise<{ layers: LayerConfig[] }> {
-    return firstValueFrom(
-      this.http.put<{ layers: LayerConfig[] }>(`/api/workspaces/${workspaceId}/layers`, { layers }),
-    );
+    return this.pipelinesApi.setLayers(workspaceId, layers);
   }
 
   listPipelineRuns(workspaceId: string): Promise<{ runs: PipelineRun[] }> {
-    return firstValueFrom(this.http.get<{ runs: PipelineRun[] }>(`/api/workspaces/${workspaceId}/pipeline/runs`));
+    return this.pipelinesApi.listPipelineRuns(workspaceId);
   }
 
   prePlanPipeline(workspaceId: string, ticket: string): Promise<{ plan: OrchestratorPlan }> {
-    return firstValueFrom(
-      this.http.post<{ plan: OrchestratorPlan }>(`/api/workspaces/${workspaceId}/pipeline/preplan`, { ticket }),
-    );
+    return this.pipelinesApi.prePlanPipeline(workspaceId, ticket);
   }
 
   startPipeline(
@@ -686,9 +688,7 @@ export class ApiService {
       timeoutSec?: number;
     },
   ): Promise<{ run: PipelineRun }> {
-    return firstValueFrom(
-      this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/start`, payload),
-    );
+    return this.pipelinesApi.startPipeline(workspaceId, payload);
   }
 
   approvePipeline(
@@ -698,16 +698,7 @@ export class ApiService {
     reason = '',
     layerId = '',
   ): Promise<{ run: PipelineRun }> {
-    const body: { approved: boolean; reason: string; layerId?: string } = {
-      approved,
-      reason,
-    };
-    if (layerId.trim()) {
-      body.layerId = layerId.trim();
-    }
-    return firstValueFrom(
-      this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/approve`, body),
-    );
+    return this.pipelinesApi.approvePipeline(workspaceId, runId, approved, reason, layerId);
   }
 
   respondPipeline(
@@ -716,12 +707,7 @@ export class ApiService {
     layerId: string,
     answer: string,
   ): Promise<{ run: PipelineRun }> {
-    return firstValueFrom(
-      this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/respond`, {
-        layerId,
-        answer,
-      }),
-    );
+    return this.pipelinesApi.respondPipeline(workspaceId, runId, layerId, answer);
   }
 
   retryPipeline(
@@ -737,40 +723,15 @@ export class ApiService {
       effort?: string;
     },
   ): Promise<{ run: PipelineRun }> {
-    const body: {
-      layerId: string;
-      note?: string;
-      layerOnly?: boolean;
-      allFailed?: boolean;
-      provider?: string;
-      model?: string;
-      effort?: string;
-    } = { layerId };
-    if (note.trim()) {
-      body.note = note.trim();
-    }
-    if (opts?.layerOnly !== undefined) body.layerOnly = opts.layerOnly;
-    if (opts?.allFailed !== undefined) body.allFailed = opts.allFailed;
-    if (opts?.provider?.trim()) body.provider = opts.provider.trim();
-    if (opts?.model?.trim()) body.model = opts.model.trim();
-    if (opts?.effort?.trim()) body.effort = opts.effort.trim();
-    return firstValueFrom(
-      this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/retry`, body),
-    );
+    return this.pipelinesApi.retryPipeline(workspaceId, runId, layerId, note, opts);
   }
 
   retryPipelineHook(workspaceId: string, runId: string, layerId = ''): Promise<{ run: PipelineRun }> {
-    return firstValueFrom(
-      this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/retry-hook`, {
-        layerId,
-      }),
-    );
+    return this.pipelinesApi.retryPipelineHook(workspaceId, runId, layerId);
   }
 
   skipPipelineHook(workspaceId: string, runId: string, layerId = ''): Promise<{ run: PipelineRun }> {
-    return firstValueFrom(
-      this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/skip-hook`, { layerId }),
-    );
+    return this.pipelinesApi.skipPipelineHook(workspaceId, runId, layerId);
   }
 
   clonePipeline(
@@ -795,18 +756,11 @@ export class ApiService {
       timeoutSec?: number;
     },
   ): Promise<{ run: PipelineRun }> {
-    return firstValueFrom(
-      this.http.post<{ run: PipelineRun }>(
-        `/api/workspaces/${workspaceId}/pipeline/${runId}/clone`,
-        overrides ?? {},
-      ),
-    );
+    return this.pipelinesApi.clonePipeline(workspaceId, runId, overrides);
   }
 
   deletePipelineRun(workspaceId: string, runId: string): Promise<{ deleted: string }> {
-    return firstValueFrom(
-      this.http.delete<{ deleted: string }>(`/api/workspaces/${workspaceId}/pipeline/${runId}`),
-    );
+    return this.pipelinesApi.deletePipelineRun(workspaceId, runId);
   }
 
   mergePipelineWorktrees(
@@ -815,36 +769,23 @@ export class ApiService {
     strategy = 'merge',
     cleanupAfterMerge = false,
   ): Promise<PipelineMergeResponse> {
-    return firstValueFrom(
-      this.http.post<PipelineMergeResponse>(`/api/workspaces/${workspaceId}/pipeline/${runId}/merge`, {
-        strategy,
-        cleanupAfterMerge,
-      }),
-    );
+    return this.pipelinesApi.mergePipelineWorktrees(workspaceId, runId, strategy, cleanupAfterMerge);
   }
 
   getPipelineArtifacts(workspaceId: string, runId: string): Promise<PipelineArtifactsResponse> {
-    return firstValueFrom(
-      this.http.get<PipelineArtifactsResponse>(`/api/workspaces/${workspaceId}/pipeline/${runId}/artifacts`),
-    );
+    return this.pipelinesApi.getPipelineArtifacts(workspaceId, runId);
   }
 
   getPipelineLive(workspaceId: string, runId: string): Promise<PipelineLiveSnapshot> {
-    return firstValueFrom(
-      this.http.get<PipelineLiveSnapshot>(`/api/workspaces/${workspaceId}/pipeline/${runId}/live`),
-    );
+    return this.pipelinesApi.getPipelineLive(workspaceId, runId);
   }
 
   abortPipeline(workspaceId: string, runId: string): Promise<{ run: PipelineRun }> {
-    return firstValueFrom(
-      this.http.post<{ run: PipelineRun }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/abort`, {}),
-    );
+    return this.pipelinesApi.abortPipeline(workspaceId, runId);
   }
 
   getPipelineReview(workspaceId: string, runId: string): Promise<PipelineReview> {
-    return firstValueFrom(
-      this.http.get<PipelineReview>(`/api/workspaces/${workspaceId}/pipeline/${runId}/review`),
-    );
+    return this.pipelinesApi.getPipelineReview(workspaceId, runId);
   }
 
   createLinkedPRs(
@@ -858,9 +799,7 @@ export class ApiService {
       autoMergeWhenGreen?: boolean;
     } = {},
   ): Promise<LinkedPRsResult> {
-    return firstValueFrom(
-      this.http.post<LinkedPRsResult>(`/api/workspaces/${workspaceId}/pipeline/${runId}/prs`, payload),
-    );
+    return this.pipelinesApi.createLinkedPRs(workspaceId, runId, payload);
   }
 
   deployPipelineRun(
@@ -875,15 +814,11 @@ export class ApiService {
       async?: boolean;
     } = {},
   ): Promise<PipelineDeployResponse> {
-    return firstValueFrom(
-      this.http.post<PipelineDeployResponse>(`/api/workspaces/${workspaceId}/pipeline/${runId}/deploy`, opts),
-    );
+    return this.pipelinesApi.deployPipelineRun(workspaceId, runId, opts);
   }
 
   cleanupPipelineWorktrees(workspaceId: string, runId: string): Promise<{ removed: number }> {
-    return firstValueFrom(
-      this.http.post<{ removed: number }>(`/api/workspaces/${workspaceId}/pipeline/${runId}/cleanup`, {}),
-    );
+    return this.pipelinesApi.cleanupPipelineWorktrees(workspaceId, runId);
   }
 
   getRulePresets(): Promise<{ presets: RuleItem[] }> {
@@ -938,9 +873,7 @@ export class ApiService {
   }
 
   setupLayerHarness(workspaceId: string, layerId: string): Promise<HarnessResult> {
-    return firstValueFrom(
-      this.http.post<HarnessResult>(`/api/workspaces/${workspaceId}/layers/${encodeURIComponent(layerId)}/harness`, {}),
-    );
+    return this.pipelinesApi.setupLayerHarness(workspaceId, layerId);
   }
 
   runLayerJob(
@@ -948,12 +881,7 @@ export class ApiService {
     layerId: string,
     payload: { provider?: string; model?: string; effort?: string; mode: string; prompt: string; context?: ContextOptions },
   ): Promise<{ job: Job; layer: LayerConfig; runtime: WorkspaceRuntimeState }> {
-    return firstValueFrom(
-      this.http.post<{ job: Job; layer: LayerConfig; runtime: WorkspaceRuntimeState }>(
-        `/api/workspaces/${workspaceId}/layers/${encodeURIComponent(layerId)}/run`,
-        payload,
-      ),
-    );
+    return this.pipelinesApi.runLayerJob(workspaceId, layerId, payload);
   }
 
   setWorkspaceSSHGroups(workspaceId: string, sshGroups: string[]): Promise<{ sshGroups: string[] }> {
@@ -1516,72 +1444,51 @@ export class ApiService {
   // --- Built-in CDP Browser Automation, DevTools & Browser QA Test-Agents ---
 
   getBrowserStatus(): Promise<BrowserStatusInfo> {
-    return firstValueFrom(this.http.get<BrowserStatusInfo>('/api/browser/status'));
+    return this.browserApi.getBrowserStatus();
   }
 
   browserNavigate(payload: { url: string; viewportWidth?: number; viewportHeight?: number }): Promise<BrowserNavigateResult> {
-    return firstValueFrom(this.http.post<BrowserNavigateResult>('/api/browser/navigate', payload));
+    return this.browserApi.browserNavigate(payload);
   }
 
   browserScreenshot(fullPage = false): Promise<{ dataUrl: string; savedPath?: string }> {
-    return firstValueFrom(
-      this.http.post<{ dataUrl: string; savedPath?: string }>('/api/browser/screenshot', { fullPage }),
-    );
+    return this.browserApi.browserScreenshot(fullPage);
   }
 
   browserDOM(maxChars = 4000): Promise<BrowserDOMSnapshot> {
-    return firstValueFrom(this.http.get<BrowserDOMSnapshot>(`/api/browser/dom?maxChars=${maxChars}`));
+    return this.browserApi.browserDOM(maxChars);
   }
 
   browserClick(selector: string): Promise<{ clicked: string; screenshot?: string }> {
-    return firstValueFrom(
-      this.http.post<{ clicked: string; screenshot?: string }>('/api/browser/click', { selector }),
-    );
+    return this.browserApi.browserClick(selector);
   }
 
   browserType(selector: string, text: string, clear = true): Promise<{ typed: boolean; screenshot?: string }> {
-    return firstValueFrom(
-      this.http.post<{ typed: boolean; screenshot?: string }>('/api/browser/type', { selector, text, clear }),
-    );
+    return this.browserApi.browserType(selector, text, clear);
   }
 
   browserEval(expression: string): Promise<{ result: unknown }> {
-    return firstValueFrom(this.http.post<{ result: unknown }>('/api/browser/eval', { expression }));
+    return this.browserApi.browserEval(expression);
   }
 
   browserLogs(): Promise<{ console: BrowserConsoleEntry[]; networkErrors: BrowserNetworkError[] }> {
-    return firstValueFrom(
-      this.http.get<{ console: BrowserConsoleEntry[]; networkErrors: BrowserNetworkError[] }>('/api/browser/logs'),
-    );
+    return this.browserApi.browserLogs();
   }
 
   browserClose(): Promise<{ closed: boolean }> {
-    return firstValueFrom(this.http.post<{ closed: boolean }>('/api/browser/close', {}));
+    return this.browserApi.browserClose();
   }
 
   getBrowserPresets(baseUrl = 'http://127.0.0.1:4200'): Promise<{ scenarios: BrowserTestScenario[] }> {
-    return firstValueFrom(
-      this.http.get<{ scenarios: BrowserTestScenario[] }>(
-        `/api/browser/presets?baseUrl=${encodeURIComponent(baseUrl)}`,
-      ),
-    );
+    return this.browserApi.getBrowserPresets(baseUrl);
   }
 
   listBrowserTests(workspaceId: string, limit = 20): Promise<{ runs: BrowserTestRunResult[] }> {
-    return firstValueFrom(
-      this.http.get<{ runs: BrowserTestRunResult[] }>(
-        `/api/workspaces/${workspaceId}/browser/tests?limit=${limit}`,
-      ),
-    );
+    return this.browserApi.listBrowserTests(workspaceId, limit);
   }
 
   runBrowserTest(workspaceId: string, scenario: BrowserTestScenario): Promise<{ run: BrowserTestRunResult }> {
-    return firstValueFrom(
-      this.http.post<{ run: BrowserTestRunResult }>(
-        `/api/workspaces/${workspaceId}/browser/test`,
-        scenario,
-      ),
-    );
+    return this.browserApi.runBrowserTest(workspaceId, scenario);
   }
 
   launchBrowserTestAgent(
@@ -1596,12 +1503,7 @@ export class ApiService {
       runSmokeFirst?: boolean;
     },
   ): Promise<{ job: Job; smokeRun?: BrowserTestRunResult; runtime: WorkspaceRuntimeState }> {
-    return firstValueFrom(
-      this.http.post<{ job: Job; smokeRun?: BrowserTestRunResult; runtime: WorkspaceRuntimeState }>(
-        `/api/workspaces/${workspaceId}/browser/qa-agent`,
-        payload,
-      ),
-    );
+    return this.browserApi.launchBrowserTestAgent(workspaceId, payload);
   }
 
   // --- v1.1.0: Autonomous AI Environment Architect & Smart MCP Provisioner ---
@@ -1939,21 +1841,14 @@ export class ApiService {
   }
 
   runBrowserAudit(url = ''): Promise<BrowserPageAuditReport> {
-    return firstValueFrom(
-      this.http.post<BrowserPageAuditReport>('/api/browser/audit', { url }),
-    );
+    return this.browserApi.runBrowserAudit(url);
   }
 
   fixBrowserAuditWithAI(
     workspaceId: string,
     payload: { report: BrowserPageAuditReport; focus?: string; provider?: string; model?: string },
   ): Promise<{ job: Job; runtime: WorkspaceRuntimeState }> {
-    return firstValueFrom(
-      this.http.post<{ job: Job; runtime: WorkspaceRuntimeState }>(
-        `/api/workspaces/${workspaceId}/browser/audit-fix`,
-        payload,
-      ),
-    );
+    return this.browserApi.fixBrowserAuditWithAI(workspaceId, payload);
   }
 
   exportWorkspaceSnapshot(workspaceId: string): Promise<WorkspaceBundle> {
@@ -2335,11 +2230,7 @@ export class ApiService {
   // --- v1.16.0: Multi-Repo Chats ---
 
   listRepoChats(wsId: string): Promise<{ sessions: RepoChatSession[] }> {
-    return firstValueFrom(
-      this.http.get<{ sessions: RepoChatSession[] }>(
-        `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats`,
-      ),
-    );
+    return this.repoChatsApi.listRepoChats(wsId);
   }
 
   sendRepoChatMessage(
@@ -2353,39 +2244,19 @@ export class ApiService {
       resetSession?: boolean;
     },
   ): Promise<{ sessions: RepoChatSession[]; startedLayers: string[] }> {
-    return firstValueFrom(
-      this.http.post<{ sessions: RepoChatSession[]; startedLayers: string[] }>(
-        `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats/send`,
-        body,
-      ),
-    );
+    return this.repoChatsApi.sendRepoChatMessage(wsId, body);
   }
 
   stopRepoChat(wsId: string, layerId: string): Promise<{ session: RepoChatSession }> {
-    return firstValueFrom(
-      this.http.post<{ session: RepoChatSession }>(
-        `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats/${encodeURIComponent(layerId)}/stop`,
-        {},
-      ),
-    );
+    return this.repoChatsApi.stopRepoChat(wsId, layerId);
   }
 
   stopAllRepoChats(wsId: string): Promise<{ stopped: number; sessions: RepoChatSession[] }> {
-    return firstValueFrom(
-      this.http.post<{ stopped: number; sessions: RepoChatSession[] }>(
-        `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats/stop-all`,
-        {},
-      ),
-    );
+    return this.repoChatsApi.stopAllRepoChats(wsId);
   }
 
   resetRepoChat(wsId: string, layerId: string): Promise<{ session: RepoChatSession }> {
-    return firstValueFrom(
-      this.http.post<{ session: RepoChatSession }>(
-        `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats/${encodeURIComponent(layerId)}/reset`,
-        {},
-      ),
-    );
+    return this.repoChatsApi.resetRepoChat(wsId, layerId);
   }
 
   openRepoChatTerminal(
@@ -2393,24 +2264,14 @@ export class ApiService {
     layerId: string,
     body?: { provider?: string; model?: string },
   ): Promise<RepoChatTerminalResult> {
-    return firstValueFrom(
-      this.http.post<RepoChatTerminalResult>(
-        `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats/${encodeURIComponent(layerId)}/open-terminal`,
-        body ?? {},
-      ),
-    );
+    return this.repoChatsApi.openRepoChatTerminal(wsId, layerId, body);
   }
 
   openRepoChatTerminals(
     wsId: string,
     body: { layerIds?: string[]; provider?: string; model?: string },
   ): Promise<{ results: RepoChatTerminalResult[]; launchedCount: number }> {
-    return firstValueFrom(
-      this.http.post<{ results: RepoChatTerminalResult[]; launchedCount: number }>(
-        `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats/open-terminals`,
-        body,
-      ),
-    );
+    return this.repoChatsApi.openRepoChatTerminals(wsId, body);
   }
 
   // --- v1.17.0: Interactive Repo-Chat Questions & Answers ---
@@ -2426,12 +2287,7 @@ export class ApiService {
       effort?: string;
     },
   ): Promise<{ session: RepoChatSession }> {
-    return firstValueFrom(
-      this.http.post<{ session: RepoChatSession }>(
-        `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats/${encodeURIComponent(layerId)}/answer`,
-        body,
-      ),
-    );
+    return this.repoChatsApi.answerRepoChatQuestions(wsId, layerId, body);
   }
 
   answerRepoChatQuestionsBatch(
@@ -2447,60 +2303,34 @@ export class ApiService {
       effort?: string;
     },
   ): Promise<{ sessions: RepoChatSession[]; startedLayers: string[] }> {
-    return firstValueFrom(
-      this.http.post<{ sessions: RepoChatSession[]; startedLayers: string[] }>(
-        `/api/workspaces/${encodeURIComponent(wsId)}/repo-chats/answer-batch`,
-        body,
-      ),
-    );
+    return this.repoChatsApi.answerRepoChatQuestionsBatch(wsId, body);
   }
 
   getGlobalPRReviewConfig(): Promise<{ global: PRReviewPolicy; effective: PRReviewPolicy }> {
-    return firstValueFrom(
-      this.http.get<{ global: PRReviewPolicy; effective: PRReviewPolicy }>('/api/settings/pr-review'),
-    );
+    return this.pipelinesApi.getGlobalPRReviewConfig();
   }
 
   updateGlobalPRReviewConfig(policy: PRReviewPolicy): Promise<{ global: PRReviewPolicy; effective: PRReviewPolicy }> {
-    return firstValueFrom(
-      this.http.put<{ global: PRReviewPolicy; effective: PRReviewPolicy }>('/api/settings/pr-review', policy),
-    );
+    return this.pipelinesApi.updateGlobalPRReviewConfig(policy);
   }
 
   getWorkspacePRReviewConfig(wsId: string): Promise<WorkspacePRReviewConfigResponse> {
-    return firstValueFrom(
-      this.http.get<WorkspacePRReviewConfigResponse>(
-        `/api/workspaces/${encodeURIComponent(wsId)}/pr-review/config`,
-      ),
-    );
+    return this.pipelinesApi.getWorkspacePRReviewConfig(wsId);
   }
 
   updateWorkspacePRReviewConfig(
     wsId: string,
     body: { clearOverride?: boolean; policy?: PRReviewPolicy },
   ): Promise<WorkspacePRReviewConfigResponse> {
-    return firstValueFrom(
-      this.http.put<WorkspacePRReviewConfigResponse>(
-        `/api/workspaces/${encodeURIComponent(wsId)}/pr-review/config`,
-        body,
-      ),
-    );
+    return this.pipelinesApi.updateWorkspacePRReviewConfig(wsId, body);
   }
 
   listWorkspaceOpenPRs(wsId: string): Promise<{ prs: WorkspaceOpenPR[]; effective: PRReviewPolicy }> {
-    return firstValueFrom(
-      this.http.get<{ prs: WorkspaceOpenPR[]; effective: PRReviewPolicy }>(
-        `/api/workspaces/${encodeURIComponent(wsId)}/pr-review/open`,
-      ),
-    );
+    return this.pipelinesApi.listWorkspaceOpenPRs(wsId);
   }
 
   listWorkspacePRReviews(wsId: string): Promise<{ reviews: PRReviewReport[] }> {
-    return firstValueFrom(
-      this.http.get<{ reviews: PRReviewReport[] }>(
-        `/api/workspaces/${encodeURIComponent(wsId)}/pr-review/history`,
-      ),
-    );
+    return this.pipelinesApi.listWorkspacePRReviews(wsId);
   }
 
   runWorkspacePRReview(
@@ -2519,24 +2349,14 @@ export class ApiService {
       autoApprove?: boolean;
     },
   ): Promise<{ review: PRReviewReport }> {
-    return firstValueFrom(
-      this.http.post<{ review: PRReviewReport }>(
-        `/api/workspaces/${encodeURIComponent(wsId)}/pr-review/run`,
-        body,
-      ),
-    );
+    return this.pipelinesApi.runWorkspacePRReview(wsId, body);
   }
 
   runWorkspaceBatchPRReview(
     wsId: string,
     body: { onlyExternal?: boolean; onlyUnreviewed?: boolean; layerId?: string; maxCount?: number },
   ): Promise<BatchPRReviewResult> {
-    return firstValueFrom(
-      this.http.post<BatchPRReviewResult>(
-        `/api/workspaces/${encodeURIComponent(wsId)}/pr-review/run-all`,
-        body,
-      ),
-    );
+    return this.pipelinesApi.runWorkspaceBatchPRReview(wsId, body);
   }
 }
 

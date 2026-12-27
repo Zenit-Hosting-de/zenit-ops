@@ -1,0 +1,249 @@
+<div class="ops-page">
+  <z-page-header
+    title="Browser &amp; QA-Test-Agent"
+    sub="Integrierter Headless-Chromium (CDP) für Entwicklung, MCP-Browser-Tools, E2E-Tests &amp; autonome UI-Test-Agenten"
+  >
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [loading]="loadingStatus()"
+      (click)="refreshStatus()"
+    >
+      <z-icon name="refresh" size="sm" />
+      Status aktualisieren
+    </button>
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [disabled]="!status()?.available"
+      [loading]="takingScreenshot()"
+      (click)="takeScreenshot()"
+    >
+      <z-icon name="photo_camera" size="sm" />
+      Screenshot
+    </button>
+    <button
+      zBtn="danger"
+      size="sm"
+      type="button"
+      [disabled]="!status()?.running"
+      [loading]="closingSession()"
+      (click)="closeSession()"
+    >
+      <z-icon name="close" size="sm" />
+      Session beenden
+    </button>
+  </z-page-header>
+
+  <!-- Live Status Bar -->
+  <section class="br-status-bar" aria-label="Browser-Status und Diagnose-Kennzahlen">
+    <div class="br-status-bar__group">
+      @if (status(); as st) {
+        <z-badge [status]="st.available ? 'success' : 'danger'" [dot]="true">
+          {{ st.available ? 'Browser erkannt' : 'Kein Browser erkannt' }}
+        </z-badge>
+        <z-badge [status]="st.running ? 'info' : 'neutral'" [dot]="true">
+          {{ st.running ? 'Session aktiv' : 'Session inaktiv' }}
+        </z-badge>
+        <z-badge [status]="consoleErrorCount() > 0 ? 'danger' : 'success'">
+          Console-Fehler: {{ consoleErrorCount() }}
+        </z-badge>
+        <z-badge [status]="networkErrorCount() > 0 ? 'danger' : 'success'">
+          Netzwerk-Fehler: {{ networkErrorCount() }}
+        </z-badge>
+        @if (st.running && st.viewportWidth > 0 && st.viewportHeight > 0) {
+          <z-badge status="neutral">
+            {{ st.viewportWidth }}×{{ st.viewportHeight }}
+          </z-badge>
+        }
+      } @else {
+        <z-badge status="neutral">Browser-Status wird geprüft…</z-badge>
+      }
+    </div>
+
+    <div class="br-status-bar__group">
+      @if (status()?.binaryPath; as binPath) {
+        <span class="caption z-mono z-muted br-truncate" [title]="binPath">{{ binPath }}</span>
+      }
+      @if (state.selectedWorkspace(); as ws) {
+        <z-badge status="neutral">Projekt: {{ ws.name }}</z-badge>
+      }
+    </div>
+  </section>
+
+  <!-- Missing Chromium Warning -->
+  @if (status() && !status()!.available) {
+    <z-alert
+      status="warning"
+      title="Kein Chromium-, Chrome- oder Edge-Browser gefunden"
+      icon="warning"
+    >
+      Zenit Ops erkennt Google Chrome, Chromium, Brave und Microsoft Edge automatisch in Standard-Pfaden.
+      Falls kein Browser gefunden wird, installiere Chromium oder setze vor dem Start die Umgebungsvariable
+      <code class="mono-sm">ZENIT_BROWSER_BIN</code> (z.&nbsp;B.
+      <code class="mono-sm">ZENIT_BROWSER_BIN=/usr/bin/chromium</code>).
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        zAlertAction
+        [loading]="loadingStatus()"
+        (click)="refreshStatus()"
+      >
+        Erneut prüfen
+      </button>
+    </z-alert>
+  }
+
+  @if (statusError(); as sErr) {
+    <z-alert status="danger" title="Browser-Backend nicht erreichbar" icon="error">
+      {{ sErr }}
+    </z-alert>
+  }
+
+  <!-- 4 Main Tabs -->
+  <div class="br-tab-row">
+    <z-segment
+      ariaLabel="Browser-Bereiche"
+      [options]="mainTabOptions"
+      [value]="activeTab()"
+      (valueChange)="onMainTabChange($event)"
+    />
+    @if (lastNav(); as nav) {
+      <div class="z-cluster">
+        <z-badge [status]="nav.status >= 400 || nav.status === 0 ? 'danger' : 'success'">
+          HTTP {{ nav.status || '—' }}
+        </z-badge>
+        <span class="caption z-mono z-muted">{{ nav.durationMs }}&nbsp;ms</span>
+      </div>
+    }
+  </div>
+
+  @if (activeTab() === 'live') {
+    <app-browser-live-tab
+      [status]="status()"
+      [targetUrl]="targetUrl()"
+      [viewportPreset]="viewportPreset()"
+      [fullPageScreenshot]="fullPageScreenshot()"
+      [takingScreenshot]="takingScreenshot()"
+      [loadingInspector]="loadingInspector()"
+      [screenshotUrl]="screenshotUrl()"
+      [dom]="dom()"
+      [domFilter]="domFilter()"
+      [consoleLogs]="consoleLogs()"
+      [networkErrors]="networkErrors()"
+      [devToolsTab]="devToolsTab()"
+      [actionSelector]="actionSelector()"
+      [typeText]="typeText()"
+      [clearBeforeType]="clearBeforeType()"
+      [evalExpression]="evalExpression()"
+      [evalResultText]="evalResultText()"
+      (targetUrlChange)="targetUrl.set($event)"
+      (quickUrlSelect)="selectQuickUrl($event)"
+      (viewportPresetChange)="viewportPreset.set($event)"
+      (fullPageScreenshotChange)="fullPageScreenshot.set($event)"
+      (devToolsTabChange)="devToolsTab.set($event)"
+      (domFilterChange)="domFilter.set($event)"
+      (actionSelectorChange)="actionSelector.set($event)"
+      (typeTextChange)="typeText.set($event)"
+      (clearBeforeTypeChange)="clearBeforeType.set($event)"
+      (evalExpressionChange)="evalExpression.set($event)"
+      (evalResultTextChange)="evalResultText.set($event)"
+      (takeScreenshotRequest)="takeScreenshot()"
+      (refreshInspectorRequest)="refreshInspector()"
+      (refreshStatusQuietRequest)="refreshStatusQuiet()"
+      (screenshotCaptured)="screenshotUrl.set($event)"
+      (navigated)="onNavigated($event)"
+    />
+  }
+
+  @if (activeTab() === 'tests') {
+    <app-browser-e2e-tab
+      [workspace]="state.selectedWorkspace()"
+      [status]="status()"
+      [targetUrl]="targetUrl()"
+      [presets]="presets()"
+      [loadingPresets]="loadingPresets()"
+      [savedScenarios]="savedScenarios()"
+      [loadingSavedScenarios]="loadingSavedScenarios()"
+      [activeScenarioId]="activeScenarioId()"
+      [testRuns]="testRuns()"
+      [loadingTestRuns]="loadingTestRuns()"
+      [scenarioName]="scenarioName()"
+      [scenarioDescription]="scenarioDescription()"
+      [scenarioBaseUrl]="scenarioBaseUrl()"
+      [scenarioViewportWidth]="scenarioViewportWidth()"
+      [scenarioViewportHeight]="scenarioViewportHeight()"
+      [scenarioSteps]="scenarioSteps()"
+      [expandedScreenshots]="expandedScreenshots()"
+      [launchingQa]="launchingQa()"
+      [launchingFixRunId]="launchingFixRunId()"
+      (refreshPresetsRequest)="loadPresets($event)"
+      (refreshSavedScenariosRequest)="refreshSavedScenarios()"
+      (refreshTestRunsRequest)="refreshTestRuns()"
+      (savedScenariosChange)="savedScenarios.set($event)"
+      (activeScenarioIdChange)="activeScenarioId.set($event)"
+      (scenarioNameChange)="scenarioName.set($event)"
+      (scenarioDescriptionChange)="scenarioDescription.set($event)"
+      (scenarioBaseUrlChange)="scenarioBaseUrl.set($event)"
+      (scenarioViewportWidthChange)="scenarioViewportWidth.set($event)"
+      (scenarioViewportHeightChange)="scenarioViewportHeight.set($event)"
+      (scenarioStepsChange)="scenarioSteps.set($event)"
+      (expandedScreenshotsChange)="expandedScreenshots.set($event)"
+      (testRunRecorded)="onTestRunRecorded($event)"
+      (screenshotCaptured)="screenshotUrl.set($event)"
+      (refreshStatusQuietRequest)="refreshStatusQuiet()"
+      (prepareQaForRun)="prepareQaAgentFromFailedRun($event)"
+      (launchQaForRun)="launchQaAgentDirectlyForRun($event)"
+    />
+  }
+
+  @if (activeTab() === 'audit') {
+    <app-browser-audit-tab
+      [workspace]="state.selectedWorkspace()"
+      [status]="status()"
+      [targetUrl]="targetUrl()"
+      [auditUrl]="auditUrl()"
+      [auditReport]="auditReport()"
+      [auditError]="auditError()"
+      [auditSeverityFilter]="auditSeverityFilter()"
+      [auditFixFocus]="auditFixFocus()"
+      (auditUrlChange)="auditUrl.set($event)"
+      (quickUrlSelect)="selectQuickUrl($event)"
+      (auditReportChange)="auditReport.set($event)"
+      (auditErrorChange)="auditError.set($event)"
+      (auditSeverityFilterChange)="auditSeverityFilter.set($event)"
+      (auditFixFocusChange)="auditFixFocus.set($event)"
+      (adoptSelector)="onAdoptFindingSelector($event)"
+      (refreshStatusQuietRequest)="refreshStatusQuiet()"
+      (refreshInspectorRequest)="refreshInspector()"
+      (refreshWorkspacesRequest)="state.refreshWorkspaces()"
+    />
+  }
+
+  @if (activeTab() === 'qa-agent') {
+    <app-browser-qa-agent-tab
+      [workspace]="state.selectedWorkspace()"
+      [providers]="state.providers()"
+      [activeProvider]="state.activeProvider()"
+      [qaUrl]="qaUrl()"
+      [qaLayerId]="qaLayerId()"
+      [qaFocus]="qaFocus()"
+      [qaProvider]="qaProvider()"
+      [qaModel]="qaModel()"
+      [qaEffort]="qaEffort()"
+      [qaRunSmokeFirst]="qaRunSmokeFirst()"
+      [launchingQa]="launchingQa()"
+      (qaUrlChange)="qaUrl.set($event)"
+      (qaLayerIdChange)="qaLayerId.set($event)"
+      (qaFocusChange)="qaFocus.set($event)"
+      (qaProviderChange)="qaProvider.set($event)"
+      (qaModelChange)="qaModel.set($event)"
+      (qaEffortChange)="qaEffort.set($event)"
+      (qaRunSmokeFirstChange)="qaRunSmokeFirst.set($event)"
+      (launchRequest)="launchQaAgent()"
+    />
+  }
+</div>

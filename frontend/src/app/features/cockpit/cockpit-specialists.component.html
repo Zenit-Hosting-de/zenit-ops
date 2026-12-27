@@ -1,0 +1,49 @@
+<z-panel title="Quick Specialist Audit Bar" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    <z-badge status="info">1-Klick Spezialisten</z-badge>
+    <a zBtn="ghost" size="sm" routerLink="/agents">
+      Alle 12 im Studio
+      <z-icon name="arrow_forward" size="sm" />
+    </a>
+  </div>
+
+  <div class="cp-specialist-bar">
+    @for (spec of specialists(); track spec.id) {
+      <article class="cp-specialist-card">
+        <div class="cp-specialist-card__head">
+          <span class="cp-specialist-card__icon" aria-hidden="true">
+            <z-icon [name]="spec.icon" size="sm" />
+          </span>
+          <z-badge [status]="spec.badgeStatus">{{ spec.badge }}</z-badge>
+        </div>
+
+        <div class="cp-specialist-card__body">
+          <span class="title-sm">{{ spec.title }}</span>
+          <span class="caption z-muted">{{ spec.tagline }}</span>
+        </div>
+
+        <div class="cp-specialist-card__actions">
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [loading]="launchingSpecialistId() === spec.id"
+            [disabled]="launchingSpecialistId() !== ''"
+            (click)="launchSpecialist.emit(spec)"
+          >
+            <z-icon name="play_arrow" size="sm" />
+            Starten
+          </button>
+          <a
+            zBtn="ghost"
+            size="sm"
+            [routerLink]="['/agents']"
+            [queryParams]="{ agent: spec.id }"
+          >
+            Studio
+          </a>
+        </div>
+      </article>
+    }
+  </div>
+</z-panel>

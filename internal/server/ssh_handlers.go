@@ -15,6 +15,57 @@ import (
 
 // --- SSH Host Operations (Key-only) ---
 
+func (s *Server) handleListSSHHosts(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"hosts": s.deps.SSH.List()})
+}
+
+func (s *Server) handleAddSSHHost(w http.ResponseWriter, r *http.Request) {
+	// Strictly decode only allowed fields (never accept passwords)
+	var body struct {
+		Name        string   `json:"name"`
+		Host        string   `json:"host"`
+		Port        int      `json:"port"`
+		User        string   `json:"user"`
+		KeyID       string   `json:"keyId"`
+		KeyPath     string   `json:"keyPath"`
+		GroupIDs    []string `json:"groupIds"`
+		Description string   `json:"description"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	h, err := s.deps.SSH.Add(sshclient.Host{
+		Name:        body.Name,
+		Host:        body.Host,
+		Port:        body.Port,
+		User:        body.User,
+		KeyID:       body.KeyID,
+		KeyPath:     body.KeyPath,
+		GroupIDs:    body.GroupIDs,
+		Description: body.Description,
+	})
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, h)
+}
+
+func (s *Server) handleDeleteSSHHost(w http.ResponseWriter, r *http.Request) {
+	hostID := r.PathValue("hostId")
+	if err := s.deps.SSH.Delete(hostID); err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": hostID})
+}
+
+func (s *Server) handleSSHTerminalWS(w http.ResponseWriter, r *http.Request) {
+	hostID := r.PathValue("hostId")
+	s.deps.SSH.HandleTerminalWS(w, r, hostID)
+}
+
 func (s *Server) handleUpdateSSHHost(w http.ResponseWriter, r *http.Request) {
 	hostID := r.PathValue("hostId")
 	// Strictly decode only allowed fields (never accept passwords)

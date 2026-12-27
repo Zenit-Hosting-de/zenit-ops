@@ -11,13 +11,14 @@ Zenit Ops wird als **Single-Binary** kompiliert (`cmd/zenit-ops`), die das Angul
 | Bereich | Pfad | Verantwortung |
 | --- | --- | --- |
 | Entrypoint & CLI-Dispatch | `cmd/zenit-ops/main.go`, `internal/cli/` | Server-/Daemon-Start, CLI-Subcommands, Exit-Codes |
-| HTTP/WS/SSE API & Auth | `internal/server/`, `internal/bus/` | REST-Handler, Loopback/LAN-Auth, CORS/CSRF, WebSocket & SSE-Replay |
+| HTTP/WS/SSE API & Auth | `internal/server/`, `internal/bus/`, `internal/webhooks/` | REST-Handler, Loopback/LAN-Auth, Stream-Tickets, Security-Headers, Gzip, CORS/CSRF, Webhooks, WebSocket & SSE-Replay |
+| Sicherheits-Core | `internal/fsutil/`, `internal/netguard/`, `internal/secretvault/` | Atomare Datei-Writes (`0600`) & `ShellQuote`, SSRF-/DNS-Rebinding-/Redirect-Schutz (`URLPolicy`), AES-256-GCM `enc:v1:`-Vault |
 | AI-Provider & Runner | `internal/providers/`, `internal/runner/`, `internal/pipeline/`, `internal/repochats/` | CLI-Adapter (`agy`, `claude`, `codex`, `gemini`), Worktree-Lanes, Subagent-Swarm, Pipelines, Repo-Chats |
 | Code-Intelligenz & Wissen | `internal/codegraph/`, `internal/codeindex/`, `internal/memory/`, `internal/handoff/`, `internal/tasks/` | Incremental Parser, Hot `GraphIndex`, API-Contracts, Lockfile-Stores |
-| DevOps, Browser & Qualität | `internal/devstack/`, `internal/browser/`, `internal/quality/`, `internal/apistudio/`, `internal/gitops/`, `internal/gitforge/`, `internal/envvault/`, `internal/worktree/` | Service-Manager, CDP-Browser-QA, Quality-Gate, API-Studio, Git/Forge, EnvVault |
+| DevOps, Browser & Qualität | `internal/devstack/`, `internal/browser/`, `internal/quality/`, `internal/apistudio/`, `internal/gitops/`, `internal/gitforge/`, `internal/envvault/`, `internal/worktree/`, `internal/environments/`, `internal/k8s/` | Service-Manager, CDP-Browser-QA, Quality-Gate, API-Studio, Git/Forge, EnvVault, gehärtete Environments/DB & K8s-over-SSH |
 | Self-Development Studio | `internal/selfdev/`, `frontend/src/app/features/self-dev/` | In-App `/self-dev` Studio, Pure-Go 6-Gate-Verifier, Auto-Improve-Loop, atomarer Self-Promote & Rollback |
-| Konfiguration & Harness | `internal/config/`, `internal/envarch/`, `internal/mcp/` | Atomare `config.json`, `.agent/`-Standard, Subagents, **80 MCP-Tools** (`zenit_self_status`, `zenit_self_verify`, `zenit_self_promote`, …) + Prompts |
-| Embedded Frontend | `frontend/src/app/`, `internal/webui/` | Angular 22 Standalone-Komponenten mit **Signals** (`signal`, `computed`, `effect`), `@zenit-hosting/zenit-ui` Design-System |
+| Konfiguration & Harness | `internal/config/`, `internal/envarch/`, `internal/mcp/` | Atomare `config.json`, `.agent/`-Standard, Subagents, **96 MCP-Tools** (`zenit_self_status`, `zenit_self_verify`, `zenit_self_promote`, …) + Prompts |
+| Embedded Frontend | `frontend/src/app/`, `internal/webui/` | Angular 22 Standalone-Komponenten mit **Signals** (`signal`, `computed`, `effect`), `@zenit-hosting/zenit-ui` Design-System, Vitest (`npm test`) |
 
 ### Wichtige Invarianten
 - **Strict `zenit-ui` CSS-Regeln:** In `frontend/src/styles.css` und `frontend/src/app/` sind ausschließlich semantische `zenit-ui`-Tokens (`var(--...)`) erlaubt — **niemals** Hex-Farben, `rgb()`/`hsl()`, Gradients, `backdrop-filter`, `text-shadow`, `!important` oder `@angular/material` (siehe `.agent/rules/01-zenit-ui-tokens.md`).
@@ -71,7 +72,9 @@ Vor jedem Abschluss einer Aufgabe müssen alle Compiler-, Test- und optionalen B
   - `quality.json` — Alle 6 CI-/Compiler-Checks (CSS-Audit, `ngc`, Angular Build+Embed, `go vet`, `go test -race`, Single-Binary-Build).
   - `services.json` — Isolierte Dev-Services (`:3334` + `:4200`) mit `ZENIT_OPS_HOME=.zenit-dev-home`.
   - `browser-scenarios.json` — 3 fertige E2E-Browser-Szenarien (`zenit-smoke-cockpit`, `zenit-repo-chats-e2e`, `zenit-core-routes-walkthrough`).
-  - `mcp.json` — Portabler MCP-Server-Eintrag (`zenit-ops mcp`, **80 Live-Tools** inkl. `zenit_self_status`, `zenit_self_verify`, `zenit_self_promote` + Prompts).
+  - `mcp.json` — Portabler MCP-Server-Eintrag (`zenit-ops mcp`, **96 Live-Tools** inkl. `zenit_self_status`, `zenit_self_verify`, `zenit_self_promote` + Prompts).
+- **Frontend Unit-Tests (Vitest):** `cd frontend && npm test` (`ng test --watch=false`, 16 Spec-Dateien / 203 Tests; das strikte CSS-Audit prüft auch `.spec.ts`).
+- **Sicherheit & Härtung:** Siehe [docs/SECURITY_HARDENING.md](../docs/SECURITY_HARDENING.md) (`internal/fsutil`, `internal/netguard`, `internal/secretvault`, PostgreSQL-/K8s-Guardrails, Webhooks, Auth/Stream-Tickets, Security-Headers, Gzip & SPA-Caching).
 - **Spezialisten-Subagents (`.agent/agents/`):**
   - `self-improver.md` — Autonomer End-to-End Self-Improvement-Agent (Analyse → Code → Compiler/Tests → Browser-QA → Safe Promote).
   - `qa-browser-tester.md` — Live-Browser-QA & Visual/A11y-Tester für `:4200`/`:3334`.

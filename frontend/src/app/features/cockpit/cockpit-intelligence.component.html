@@ -1,0 +1,200 @@
+<z-panel title="Live Agent Brief" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    @if (agentBrief(); as brief) {
+      <z-badge [status]="readinessBadgeStatus(brief.healthScore)">
+        Note {{ brief.healthGrade }} · {{ brief.healthScore }}&nbsp;%
+      </z-badge>
+      <z-badge status="neutral">~{{ formatNumber(brief.estimatedTokens) }} Tok</z-badge>
+    }
+    @if (showAgentBrief() && agentBrief()?.briefMarkdown) {
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        (click)="copyBrief.emit()"
+      >
+        <z-icon [name]="briefCopied() ? 'check_circle' : 'content_copy'" size="sm" />
+        {{ briefCopied() ? 'Kopiert' : 'Kopieren' }}
+      </button>
+    }
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [attr.aria-expanded]="showAgentBrief()"
+      (click)="toggleBrief.emit()"
+    >
+      <z-icon [name]="showAgentBrief() ? 'expand_less' : 'expand_more'" size="sm" />
+      {{ showAgentBrief() ? 'Einklappen' : 'Anzeigen' }}
+    </button>
+  </div>
+
+  @if (!showAgentBrief()) {
+    <div class="cp-collapsed-summary">
+      <span class="body-sm cp-muted-p">{{ agentBriefSummary() }}</span>
+      <div class="z-cluster">
+        @if (agentBrief()?.briefMarkdown) {
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="copyBrief.emit()"
+          >
+            <z-icon [name]="briefCopied() ? 'check_circle' : 'content_copy'" size="sm" />
+            {{ briefCopied() ? 'Kopiert' : 'Kopieren' }}
+          </button>
+        }
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          [loading]="loadingBrief()"
+          (click)="refreshBrief.emit()"
+          title="Agent Brief neu laden"
+        >
+          <z-icon name="refresh" size="sm" />
+        </button>
+      </div>
+    </div>
+  } @else if (loadingBrief() && !agentBrief()) {
+    <div class="cp-skeleton-stack" role="status" aria-busy="true" aria-label="Live Agent Brief wird geladen">
+      <div class="z-cluster">
+        <z-skeleton width="76px" />
+        <z-skeleton width="88px" />
+        <z-skeleton width="96px" />
+      </div>
+      <z-skeleton width="58%" />
+      <z-skeleton width="94%" />
+      <z-skeleton width="82%" />
+      <z-skeleton width="68%" />
+    </div>
+  } @else if (agentBrief(); as brief) {
+    <div class="z-stack">
+      <div class="cp-brief-meta">
+        <z-badge status="neutral">{{ formatNumber(brief.totalFiles) }} Dateien</z-badge>
+        <z-badge status="neutral">{{ formatNumber(brief.totalNodes) }} Knoten</z-badge>
+        <z-badge status="neutral">{{ formatNumber(brief.totalEdges) }} Kanten</z-badge>
+        <z-badge [status]="brief.cycleCount > 0 ? 'warning' : 'success'">
+          {{ brief.cycleCount }} Zyklen
+        </z-badge>
+        <z-badge [status]="brief.contractCoverage >= 80 ? 'success' : 'info'">
+          API-Coverage {{ brief.contractCoverage }}&nbsp;%
+        </z-badge>
+      </div>
+
+      @if (brief.topGodNodes.length > 0) {
+        <div class="cp-brief-chips">
+          <span class="caption z-subtle">Top-Hubs:</span>
+          @for (node of brief.topGodNodes.slice(0, 5); track node) {
+            <span class="cp-brief-chip">{{ node }}</span>
+          }
+        </div>
+      }
+
+      @if (brief.activeWarnings.length > 0) {
+        <div class="cp-brief-warnings">
+          @for (warn of brief.activeWarnings.slice(0, 3); track warn) {
+            <span class="caption">{{ warn }}</span>
+          }
+        </div>
+      }
+
+      <pre class="cp-brief-pre mono-sm">{{ brief.briefMarkdown }}</pre>
+    </div>
+  } @else {
+    <z-empty-state title="Noch kein Agent Brief verfügbar">
+      {{ briefError() || 'Baue den Code Knowledge Graph, um einen kompakten ~600-Token-Orientierungs-Brief für alle KI-Agenten zu erzeugen.' }}
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        zEmptyAction
+        [loading]="buildingGraph()"
+        (click)="buildGraph.emit()"
+      >
+        <z-icon name="account_tree" size="sm" />
+        Code-Graph jetzt bauen
+      </button>
+    </z-empty-state>
+  }
+</z-panel>
+
+<z-panel title="Architektur &amp; Schnellzugriffe" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    <a zBtn="ghost" size="sm" routerLink="/graph">Alle Graph-Ansichten</a>
+  </div>
+
+  <div class="cp-arch-shortcuts">
+    <a
+      class="cp-feature-link"
+      [routerLink]="['/graph']"
+      [queryParams]="{ tab: 'api' }"
+    >
+      <div class="cp-feature-link__lead">
+        <span class="cp-feature-link__icon" aria-hidden="true">
+          <z-icon name="cable" size="sm" />
+        </span>
+        <div class="cp-feature-link__text">
+          <span class="title-sm">API-Verbindungen &amp; Contract-Drift</span>
+          <span class="caption z-muted">
+            Frontend-Calls ↔ Backend-Routes abgleichen, gebrochene Endpoints &amp; ungenutzte Routen prüfen.
+          </span>
+        </div>
+      </div>
+      <div class="cp-feature-link__end">
+        @if (agentBrief(); as brief) {
+          <z-badge [status]="brief.contractCoverage >= 80 ? 'success' : 'warning'">
+            {{ brief.contractCoverage }}&nbsp;%
+          </z-badge>
+        } @else {
+          <z-badge status="info">API-Map</z-badge>
+        }
+        <z-icon name="arrow_forward" size="sm" />
+      </div>
+    </a>
+
+    <a
+      class="cp-feature-link"
+      [routerLink]="['/graph']"
+      [queryParams]="{ tab: 'multi-project' }"
+    >
+      <div class="cp-feature-link__lead">
+        <span class="cp-feature-link__icon" aria-hidden="true">
+          <z-icon name="hub" size="sm" />
+        </span>
+        <div class="cp-feature-link__text">
+          <span class="title-sm">Multi-Projekt-Graph</span>
+          <span class="caption z-muted">
+            Übergreifende Architektur- und Abhängigkeitskarte über alle Workspaces &amp; Layer hinweg.
+          </span>
+        </div>
+      </div>
+      <div class="cp-feature-link__end">
+        <z-badge status="info">
+          {{ workspacesCount() }}
+          {{ workspacesCount() === 1 ? 'Projekt' : 'Projekte' }}
+        </z-badge>
+        <z-icon name="arrow_forward" size="sm" />
+      </div>
+    </a>
+
+    <div class="cp-mini-grid">
+      @for (tile of compactNavTiles(); track tile.id) {
+        <a
+          class="cp-mini-tile"
+          [routerLink]="[tile.route]"
+          [queryParams]="tile.queryParams ?? null"
+        >
+          <div class="cp-mini-tile__head">
+            <z-icon [name]="tile.icon" size="sm" />
+            @if (tile.badge) {
+              <z-badge [status]="tile.badgeStatus ?? 'neutral'">{{ tile.badge }}</z-badge>
+            }
+          </div>
+          <span class="body-sm cp-mini-tile__title">{{ tile.title }}</span>
+          <span class="caption z-muted">{{ tile.description }}</span>
+        </a>
+      }
+    </div>
+  </div>
+</z-panel>

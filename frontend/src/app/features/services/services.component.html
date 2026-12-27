@@ -1,0 +1,236 @@
+<div class="ops-page">
+  <z-page-header
+    title="Services, Docker &amp; .env Hygiene"
+    sub="Lokaler DevStack, Port-Radar, Live-Logs mit KI-Debugger, Docker Compose Quick-Ops &amp; maskierte Secret-Hygiene"
+  >
+    @if (state.selectedWorkspace()) {
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="refreshingAll()"
+        (click)="refreshAll()"
+      >
+        <z-icon name="refresh" size="sm" />
+        Aktualisieren
+      </button>
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [disabled]="controllingAll() || serviceList().length === 0"
+        [loading]="controllingAllAction() === 'start-all'"
+        (click)="controlAll('start-all')"
+      >
+        <z-icon name="play_arrow" size="sm" />
+        Alle starten
+      </button>
+      <button
+        zBtn="danger"
+        size="sm"
+        type="button"
+        [disabled]="controllingAll() || runningServicesCount() === 0"
+        [loading]="controllingAllAction() === 'stop-all'"
+        (click)="controlAll('stop-all')"
+      >
+        <z-icon name="stop" size="sm" />
+        Alle stoppen
+      </button>
+    }
+  </z-page-header>
+
+  @if (!state.selectedWorkspace()) {
+    <z-empty-state title="Kein Projekt ausgewählt">
+      Wähle links ein Projekt aus oder richte zuerst einen Workspace ein, um lokale Services, Docker-Stacks und die .env-Hygiene zentral zu steuern.
+      <a zBtn="primary" routerLink="/setup" zEmptyAction>Projekt einrichten</a>
+    </z-empty-state>
+  } @else {
+    @let ws = state.selectedWorkspace()!;
+
+    <!-- Workspace Context Bar -->
+    <section class="svc-context-bar" aria-label="Workspace-Kontext und Schnellstatus">
+      <div class="svc-context-group">
+        <z-badge status="info" [dot]="true">Workspace: {{ ws.name }}</z-badge>
+        <span class="caption z-mono z-subtle svc-truncate" [title]="ws.path">{{ ws.path }}</span>
+      </div>
+
+      <div class="svc-context-group">
+        @if (portConflictCount() > 0) {
+          <z-badge status="warning" [dot]="true">
+            {{ portConflictCount() }} Port-Konflikt{{ portConflictCount() === 1 ? '' : 'e' }}
+          </z-badge>
+        }
+        @if (totalServiceErrors() > 0) {
+          <z-badge status="danger" [dot]="true">
+            {{ totalServiceErrors() }} Log-Fehler
+          </z-badge>
+        }
+        @if (secretFindingsCount() > 0) {
+          <z-badge status="danger" [dot]="true">
+            {{ secretFindingsCount() }} Secret-Leak{{ secretFindingsCount() === 1 ? '' : 's' }}
+          </z-badge>
+        }
+        @if (autoRefreshLogs() && selectedServiceId()) {
+          <z-badge status="success" [dot]="true">Live-Polling aktiv (2,5&nbsp;s)</z-badge>
+        }
+      </div>
+    </section>
+
+    <!-- KPI Summary Strip -->
+    <z-metrics>
+      <z-metric
+        label="Laufende Services"
+        [value]="formatNum(runningServicesCount())"
+        [sub]="runningServicesSub()"
+      />
+      <z-metric
+        label="Gesunde Services"
+        [value]="formatNum(healthyServicesCount())"
+        [percent]="healthyServicesPercent()"
+        [sub]="healthyServicesSub()"
+      />
+      <z-metric
+        label="Docker Container"
+        [value]="dockerKpiValue()"
+        [sub]="dockerKpiSub()"
+      />
+      <z-metric
+        label=".env Hygiene Score"
+        [value]="envReport() ? formatNum(envReport()!.healthScore) : '—'"
+        [unit]="envReport() ? '/ 100' : ''"
+        [percent]="envReport() ? clampPercent(envReport()!.healthScore) : null"
+        [sub]="envKpiSub()"
+      />
+    </z-metrics>
+
+    <!-- 3 Main Tabs -->
+    <div class="svc-tab-row">
+      <z-segment
+        ariaLabel="Services, Docker und .env Bereiche"
+        [options]="mainTabOptions()"
+        [value]="activeTab()"
+        (valueChange)="onTabChange($event)"
+      />
+      @if (lastUpdatedAt()) {
+        <span class="caption z-muted">Stand: {{ formatTime(lastUpdatedAt()) }}</span>
+      }
+    </div>
+
+    <!-- TAB 1: Lokale Services & DevStack -->
+    @if (activeTab() === 'services') {
+      <app-services-devstack-tab
+        [workspacePath]="ws.path"
+        [snapshot]="servicesSnapshot()"
+        [loading]="loadingServices()"
+        [error]="servicesError()"
+        [busyServiceId]="busyServiceId()"
+        [busyServiceAction]="busyServiceAction()"
+        [debuggingServiceId]="debuggingServiceId()"
+        [selectedServiceId]="selectedServiceId()"
+        [serviceLogs]="serviceLogs()"
+        [loadingLogs]="loadingLogs()"
+        [logSearchQuery]="logSearchQuery()"
+        [logErrorsOnly]="logErrorsOnly()"
+        [autoRefreshLogs]="autoRefreshLogs()"
+        [logClearedMarker]="logClearedMarker()"
+        [logResetNonce]="logResetNonce()"
+        [customFormDraft]="customFormDraft()"
+        [creatingService]="creatingService()"
+        (reloadServices)="loadServices()"
+        (controlService)="controlService($event.service, $event.action)"
+        (deleteService)="deleteCustomService($event)"
+        (selectServiceLogs)="selectServiceLogs($event)"
+        (debugWithAi)="debugWithAI($event.service, $event.focus)"
+        (logSearchQueryChange)="logSearchQuery.set($event)"
+        (logErrorsOnlyChange)="logErrorsOnly.set($event)"
+        (autoRefreshChange)="onAutoRefreshToggle($event)"
+        (refreshLogs)="loadServiceLogs($event, false)"
+        (clearLogs)="clearServiceLogs()"
+        (copyLogs)="copyServiceLogs($event)"
+        (customFormDraftChange)="customFormDraft.set($event)"
+        (submitCustomService)="submitCustomService()"
+        (resetCustomService)="resetCustomServiceForm()"
+      />
+    }
+
+    <!-- TAB 2: Docker & Compose -->
+    @if (activeTab() === 'docker') {
+      <app-services-docker-tab
+        [overview]="dockerOverview()"
+        [loading]="loadingDocker()"
+        [error]="dockerError()"
+        [busyStackPath]="busyStackPath()"
+        [busyStackAction]="busyStackAction()"
+        [busyContainerId]="busyContainerId()"
+        [busyContainerAction]="busyContainerAction()"
+        [dockerRemoveForce]="dockerRemoveForce()"
+        [lastAction]="lastDockerAction()"
+        [selectedContainer]="selectedContainer()"
+        [detailTab]="dockerDetailTab()"
+        [containerLogs]="containerLogs()"
+        [loadingContainerLogs]="loadingContainerLogs()"
+        [dockerLogTail]="dockerLogTail()"
+        [containerInspect]="containerInspect()"
+        [loadingContainerInspect]="loadingContainerInspect()"
+        [containerInspectError]="containerInspectError()"
+        [containerStats]="containerStats()"
+        [loadingContainerStats]="loadingContainerStats()"
+        [containerStatsError]="containerStatsError()"
+        [dockerExecCommand]="dockerExecCommand()"
+        [runningContainerExec]="runningContainerExec()"
+        [dockerExecError]="dockerExecError()"
+        [dockerExecResult]="dockerExecResult()"
+        (reloadDocker)="loadDocker()"
+        (composeAction)="runComposeAction($event.stack, $event.action)"
+        (clearLastAction)="lastDockerAction.set(null)"
+        (copyContent)="copyText($event.text, $event.label)"
+        (dockerRemoveForceChange)="dockerRemoveForce.set($event)"
+        (controlContainer)="controlContainer($event.container, $event.action)"
+        (removeContainer)="removeDockerContainer($event)"
+        (openContainerDetail)="openContainerDetail($event.container, $event.tab)"
+        (closeContainerDetail)="resetContainerDetailState()"
+        (detailTabChange)="onDockerDetailTabChange($event)"
+        (dockerLogTailChange)="onDockerTailChange($event)"
+        (reloadContainerLogs)="loadContainerLogs($event)"
+        (reloadContainerInspect)="loadContainerInspect($event)"
+        (reloadContainerStats)="loadContainerStats($event)"
+        (dockerExecCommandChange)="dockerExecCommand.set($event)"
+        (runContainerExec)="runContainerExec()"
+      />
+    }
+
+    <!-- TAB 3: .env & Secret Hygiene -->
+    @if (activeTab() === 'env') {
+      <app-services-env-hygiene-tab
+        [workspaceName]="ws.name"
+        [workspaceLayers]="workspaceLayers()"
+        [report]="envReport()"
+        [loading]="loadingEnv()"
+        [error]="envError()"
+        [syncingEnv]="syncingEnv()"
+        [syncingEnvExample]="syncingEnvExample()"
+        [lastEnvSync]="lastEnvSync()"
+        [envSearchQuery]="envSearchQuery()"
+        [envStatusFilter]="envStatusFilter()"
+        [selectedEnvLayerId]="selectedEnvLayerId()"
+        [envFilterBySelectedLayer]="envFilterBySelectedLayer()"
+        [deletingEnvVarKey]="deletingEnvVarKey()"
+        [editorDraft]="envEditorDraft()"
+        [savingEnvVar]="savingEnvVar()"
+        (reloadEnv)="loadEnvReport()"
+        (syncMissingKeys)="syncMissingEnvKeys()"
+        (syncToExample)="syncEnvToExample()"
+        (selectedEnvLayerIdChange)="selectedEnvLayerId.set($event)"
+        (envFilterBySelectedLayerChange)="envFilterBySelectedLayer.set($event)"
+        (envSearchQueryChange)="envSearchQuery.set($event)"
+        (envStatusFilterChange)="envStatusFilter.set($event)"
+        (openNewEditor)="openNewEnvVarEditor()"
+        (openEntryEditor)="openEnvVarEditor($event)"
+        (cancelEditor)="cancelEnvVarEditor()"
+        (editorDraftChange)="envEditorDraft.set($event)"
+        (saveEditor)="saveEnvVar()"
+        (deleteVar)="deleteEnvVariable($event)"
+      />
+    }
+  }
+</div>

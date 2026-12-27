@@ -160,6 +160,29 @@ export class AuthService {
     this.notifyUnauthorized();
   }
 
+  /**
+   * Requests a short-lived, single-use stream ticket for WebSocket/SSE upgrades so the
+   * master access token is not placed in URL query strings. Returns '' for local sessions,
+   * unauthenticated state, older backends (HTTP 404), or transient failures.
+   */
+  async requestStreamTicket(): Promise<string> {
+    if (this.isLocal() || !this.authenticated()) {
+      return '';
+    }
+    try {
+      const res = await firstValueFrom(
+        this.http.post<{ ticket?: string }>('/api/auth/stream-ticket', {}),
+      );
+      return typeof res?.ticket === 'string' ? res.ticket.trim() : '';
+    } catch (err: unknown) {
+      if (err instanceof HttpErrorResponse && err.status === 404) {
+        return '';
+      }
+      // HTTP 401 is handled centrally by authInterceptor; never leave an unhandled rejection.
+      return '';
+    }
+  }
+
   private captureAuthError(err: unknown): void {
     if (err instanceof HttpErrorResponse) {
       if (err.status === 429) {

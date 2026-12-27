@@ -11,6 +11,10 @@
       "command": "cd frontend && npx ngc -p tsconfig.app.json --noEmit"
     },
     {
+      "name": "Angular Unit Tests (Vitest)",
+      "command": "cd frontend && npm test"
+    },
+    {
       "name": "Angular Production Build & Embed",
       "command": "cd frontend && npm run build && cd .. && rm -rf internal/webui/dist && mkdir -p internal/webui/dist && cp -R frontend/dist/zenit-ops/. internal/webui/dist/ && touch internal/webui/dist/.gitkeep"
     },

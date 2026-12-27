@@ -1,0 +1,654 @@
+<div class="z-stack">
+  @if (!workspace()) {
+    <z-alert
+      status="info"
+      title="Projekt auswählen, um E2E-Tests auszuführen und zu speichern"
+      icon="info"
+    >
+      Du kannst Test-Vorlagen bereits ansehen und bearbeiten. Um Testläufe auszuführen und im Projektverlauf zu sichern, wähle links ein Projekt aus.
+      <a zBtn="secondary" size="sm" routerLink="/setup" zAlertAction>Projekt einrichten</a>
+    </z-alert>
+  }
+
+  <!-- Gespeicherte E2E-Szenarien (persistent per Workspace) -->
+  <z-panel
+    [title]="'Gespeicherte E2E-Szenarien (' + savedScenarios().length + ')'"
+    headingLevel="2"
+  >
+    <div class="z-cluster" zPanelActions>
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        [disabled]="!workspace()"
+        [loading]="loadingSavedScenarios()"
+        (click)="refreshSavedScenariosRequest.emit()"
+      >
+        <z-icon name="refresh" size="sm" />
+        Aktualisieren
+      </button>
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [disabled]="!workspace() || scenarioSteps().length === 0 || savingScenario()"
+        [loading]="savingScenario()"
+        (click)="saveEditorScenario()"
+      >
+        <z-icon name="bookmark_add" size="sm" />
+        Szenario speichern
+      </button>
+    </div>
+
+    @if (!workspace()) {
+      <p class="body-sm br-muted-p">
+        Wähle links ein Projekt aus, um benutzerdefinierte E2E-Szenarien dauerhaft zu speichern und beim nächsten Besuch sofort wiederzuverwenden.
+      </p>
+    } @else if (savedScenarios().length === 0 && !loadingSavedScenarios()) {
+      <z-empty-state title="Noch keine gespeicherten E2E-Szenarien">
+        Bearbeite unten eigene E2E-Schritte und klicke auf „Szenario speichern“, um sie dauerhaft im Workspace zu sichern (überlebt Neuladen / F5).
+        <button
+          zBtn="primary"
+          type="button"
+          zEmptyAction
+          [disabled]="scenarioSteps().length === 0 || savingScenario()"
+          [loading]="savingScenario()"
+          (click)="saveEditorScenario()"
+        >
+          Aktuelles Szenario speichern
+        </button>
+      </z-empty-state>
+    } @else {
+      <div class="br-preset-grid">
+        @for (sc of savedScenarios(); track sc.id) {
+          <article
+            class="br-preset-card"
+            [class.br-preset-card--active]="activeScenarioId() === sc.id"
+          >
+            <div class="br-preset-head">
+              <div class="z-cluster">
+                <h3 class="title-sm br-preset-title">{{ sc.name }}</h3>
+                @if (activeScenarioId() === sc.id) {
+                  <z-badge status="info" [dot]="true">Im Editor</z-badge>
+                }
+              </div>
+              <z-badge status="info">{{ sc.steps.length }} Schritte</z-badge>
+            </div>
+
+            <div class="z-stack">
+              @if (sc.description) {
+                <p class="body-sm br-muted-p">{{ sc.description }}</p>
+              }
+              <span class="caption z-mono z-muted br-truncate" [title]="sc.baseUrl">
+                {{ sc.baseUrl }}
+              </span>
+              <div class="z-cluster">
+                @if (sc.viewportWidth && sc.viewportHeight) {
+                  <z-badge status="neutral">
+                    {{ sc.viewportWidth }}×{{ sc.viewportHeight }}
+                  </z-badge>
+                }
+                @for (step of sc.steps.slice(0, 4); track $index) {
+                  <z-badge status="neutral">{{ step.action }}</z-badge>
+                }
+                @if (sc.steps.length > 4) {
+                  <span class="caption z-muted">+{{ sc.steps.length - 4 }} weitere</span>
+                }
+              </div>
+            </div>
+
+            <div class="br-preset-actions">
+              <div class="z-cluster">
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  (click)="loadSavedScenarioIntoEditor(sc)"
+                >
+                  <z-icon name="edit" size="sm" />
+                  Laden
+                </button>
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  aria-label="Gespeichertes Szenario löschen"
+                  [loading]="deletingScenarioId() === sc.id"
+                  [disabled]="deletingScenarioId() === sc.id"
+                  (click)="deleteSavedScenario(sc)"
+                >
+                  <z-icon name="delete" size="sm" />
+                  Löschen
+                </button>
+              </div>
+              <button
+                zBtn="primary"
+                size="sm"
+                type="button"
+                [disabled]="!workspace() || !status()?.available || runningTest()"
+                [loading]="runningPresetId() === sc.id"
+                (click)="runPresetDirectly(sc)"
+              >
+                <z-icon name="play_arrow" size="sm" />
+                Starten
+              </button>
+            </div>
+          </article>
+        }
+      </div>
+    }
+  </z-panel>
+
+  <!-- 1-Klick Test-Vorlagen -->
+  <z-panel title="1-Klick Test-Vorlagen" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      <span class="caption z-mono z-muted">Basis-URL: {{ scenarioBaseUrl() || targetUrl() }}</span>
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        [loading]="loadingPresets()"
+        (click)="refreshPresetsRequest.emit(scenarioBaseUrl() || targetUrl())"
+      >
+        <z-icon name="refresh" size="sm" />
+        Vorlagen aktualisieren
+      </button>
+    </div>
+
+    @if (presets().length === 0 && !loadingPresets()) {
+      <z-empty-state title="Keine Test-Vorlagen geladen">
+        Klicke auf „Vorlagen aktualisieren“, um die integrierten E2E-Szenarien (Smoke-Test, Responsive Check, UI-Health-Check) abzurufen.
+      </z-empty-state>
+    } @else {
+      <div class="br-preset-grid">
+        @for (preset of presets(); track preset.id) {
+          <article class="br-preset-card">
+            <div class="br-preset-head">
+              <h3 class="title-sm br-preset-title">{{ preset.name }}</h3>
+              <z-badge status="info">{{ preset.steps.length }} Schritte</z-badge>
+            </div>
+
+            <div class="z-stack">
+              @if (preset.description) {
+                <p class="body-sm br-muted-p">{{ preset.description }}</p>
+              }
+              <div class="z-cluster">
+                @if (preset.viewportWidth && preset.viewportHeight) {
+                  <z-badge status="neutral">
+                    {{ preset.viewportWidth }}×{{ preset.viewportHeight }}
+                  </z-badge>
+                }
+                @for (step of preset.steps.slice(0, 4); track $index) {
+                  <z-badge status="neutral">{{ step.action }}</z-badge>
+                }
+                @if (preset.steps.length > 4) {
+                  <span class="caption z-muted">+{{ preset.steps.length - 4 }} weitere</span>
+                }
+              </div>
+            </div>
+
+            <div class="br-preset-actions">
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                (click)="loadPresetIntoEditor(preset)"
+              >
+                <z-icon name="playlist_add" size="sm" />
+                Szenario laden
+              </button>
+              <button
+                zBtn="primary"
+                size="sm"
+                type="button"
+                [disabled]="!workspace() || !status()?.available || runningTest()"
+                [loading]="runningPresetId() === preset.id"
+                (click)="runPresetDirectly(preset)"
+              >
+                <z-icon name="play_arrow" size="sm" />
+                Direkt starten
+              </button>
+            </div>
+          </article>
+        }
+      </div>
+    }
+  </z-panel>
+
+  <!-- Szenario-Editor & Ausführen -->
+  <z-panel title="Szenario-Editor &amp; Ausführen" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      @if (activeScenarioId()) {
+        <z-badge status="info" [dot]="true">Gespeichert</z-badge>
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          (click)="startNewScenario()"
+        >
+          <z-icon name="note_add" size="sm" />
+          Neu
+        </button>
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          [loading]="deletingScenarioId() === activeScenarioId()"
+          [disabled]="deletingScenarioId() === activeScenarioId()"
+          (click)="deleteActiveScenario()"
+        >
+          <z-icon name="delete" size="sm" />
+          Löschen
+        </button>
+      }
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [disabled]="!workspace() || scenarioSteps().length === 0 || savingScenario()"
+        [loading]="savingScenario()"
+        (click)="saveEditorScenario()"
+      >
+        <z-icon name="save" size="sm" />
+        Szenario speichern
+      </button>
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        (click)="addStep()"
+      >
+        <z-icon name="add" size="sm" />
+        Schritt hinzufügen
+      </button>
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [disabled]="!workspace() || !status()?.available || scenarioSteps().length === 0"
+        [loading]="runningTest() && !runningPresetId()"
+        (click)="runEditorScenario()"
+      >
+        <z-icon name="science" size="sm" />
+        E2E Browser-Test starten
+      </button>
+    </div>
+
+    <div class="z-stack">
+      <div class="ops-form-row">
+        <z-field label="Szenario-Name">
+          <input
+            zInput
+            type="text"
+            placeholder="z. B. Smoke-Test &amp; Zero-Error Audit"
+            [ngModel]="scenarioName()"
+            (ngModelChange)="scenarioNameChange.emit($event)"
+          />
+        </z-field>
+
+        <z-field label="Base-URL">
+          <input
+            zInput
+            type="url"
+            placeholder="http://127.0.0.1:4200"
+            [ngModel]="scenarioBaseUrl()"
+            (ngModelChange)="scenarioBaseUrlChange.emit($event)"
+          />
+        </z-field>
+
+        <z-field label="Viewport Breite (px)">
+          <input
+            zInput
+            type="number"
+            min="320"
+            max="3840"
+            [ngModel]="scenarioViewportWidth()"
+            (ngModelChange)="scenarioViewportWidthChange.emit(toPositiveInt($event, 1440))"
+          />
+        </z-field>
+
+        <z-field label="Viewport Höhe (px)">
+          <input
+            zInput
+            type="number"
+            min="320"
+            max="2160"
+            [ngModel]="scenarioViewportHeight()"
+            (ngModelChange)="scenarioViewportHeightChange.emit(toPositiveInt($event, 900))"
+          />
+        </z-field>
+      </div>
+
+      <z-field label="Beschreibung (optional)">
+        <input
+          zInput
+          size="sm"
+          type="text"
+          placeholder="Kurze Notiz zum Ablauf dieses E2E-Szenarios…"
+          [ngModel]="scenarioDescription()"
+          (ngModelChange)="scenarioDescriptionChange.emit($event)"
+        />
+      </z-field>
+
+      @if (scenarioSteps().length === 0) {
+        <z-empty-state title="Noch keine Test-Schritte definiert">
+          Lade eine der 1-Klick-Vorlagen oben oder füge deinen ersten E2E-Schritt hinzu.
+          <button zBtn="primary" type="button" zEmptyAction (click)="addStep()">
+            Schritt hinzufügen
+          </button>
+        </z-empty-state>
+      } @else {
+        <div class="br-step-list">
+          @for (step of scenarioSteps(); track $index; let i = $index) {
+            @let meta = stepMeta(step.action);
+            <div class="br-step-row">
+              <div class="br-step-row__head">
+                <div class="z-cluster">
+                  <z-badge status="neutral">Schritt {{ i + 1 }}</z-badge>
+                  <span class="caption z-mono z-muted">{{ step.action }}</span>
+                </div>
+                <div class="z-cluster">
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    [disabled]="i === 0"
+                    aria-label="Schritt nach oben verschieben"
+                    (click)="moveStep(i, -1)"
+                  >
+                    <z-icon name="arrow_upward" size="sm" />
+                  </button>
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    [disabled]="i === scenarioSteps().length - 1"
+                    aria-label="Schritt nach unten verschieben"
+                    (click)="moveStep(i, 1)"
+                  >
+                    <z-icon name="arrow_downward" size="sm" />
+                  </button>
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    aria-label="Schritt entfernen"
+                    (click)="removeStep(i)"
+                  >
+                    <z-icon name="delete" size="sm" />
+                  </button>
+                </div>
+              </div>
+
+              <div class="br-step-fields">
+                <z-field label="Aktion">
+                  <z-select size="sm">
+                    <select
+                      [attr.aria-label]="'Aktion für Schritt ' + (i + 1)"
+                      [ngModel]="step.action"
+                      (ngModelChange)="updateStep(i, { action: $event })"
+                    >
+                      @for (opt of stepActionMeta; track opt.action) {
+                        <option [value]="opt.action">{{ opt.label }}</option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+
+                <z-field label="Ziel (target)">
+                  <input
+                    zInput
+                    type="text"
+                    [placeholder]="meta.targetPlaceholder"
+                    [ngModel]="step.target ?? ''"
+                    (ngModelChange)="updateStep(i, { target: $event })"
+                  />
+                </z-field>
+
+                <z-field label="Wert (value)">
+                  <input
+                    zInput
+                    type="text"
+                    [placeholder]="meta.valuePlaceholder"
+                    [ngModel]="step.value ?? ''"
+                    (ngModelChange)="updateStep(i, { value: $event })"
+                  />
+                </z-field>
+
+                <z-field label="Timeout (ms)">
+                  <input
+                    zInput
+                    type="number"
+                    min="0"
+                    placeholder="5000"
+                    [ngModel]="step.timeoutMs ?? ''"
+                    (ngModelChange)="updateStepTimeout(i, $event)"
+                  />
+                </z-field>
+              </div>
+            </div>
+          }
+        </div>
+      }
+    </div>
+  </z-panel>
+
+  <!-- Test-Ergebnisse & Verlauf -->
+  <z-panel
+    [title]="'Test-Ergebnisse & Verlauf (' + testRuns().length + ')'"
+    headingLevel="2"
+  >
+    <div class="z-cluster" zPanelActions>
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        [disabled]="!workspace()"
+        [loading]="loadingTestRuns()"
+        (click)="refreshTestRunsRequest.emit()"
+      >
+        <z-icon name="refresh" size="sm" />
+        Verlauf laden
+      </button>
+    </div>
+
+    @if (testRuns().length === 0) {
+      <z-empty-state title="Noch keine Browser-Testläufe">
+        Starte eine der 1-Klick-Vorlagen oder dein eigenes Szenario, um Schritt-für-Schritt-Ergebnisse, Screenshots sowie Console- &amp; Netzwerk-Audits hier zu verfolgen.
+      </z-empty-state>
+    } @else {
+      <div class="br-run-list">
+        @for (run of testRuns(); track run.id; let runIdx = $index) {
+          <article
+            class="br-run-card"
+            [class.br-run-card--passed]="run.passed"
+            [class.br-run-card--failed]="!run.passed"
+          >
+            <div class="br-run-head">
+              <div class="z-stack">
+                <div class="z-cluster">
+                  <z-badge [status]="run.passed ? 'success' : 'danger'" [dot]="true">
+                    {{ run.passed ? 'Bestanden' : 'Fehlgeschlagen' }}
+                  </z-badge>
+                  <span class="title-sm">{{ run.scenarioName }}</span>
+                </div>
+                <span class="caption z-mono z-muted">
+                  {{ run.baseUrl }} · {{ formatTimestamp(run.createdAt) }}
+                </span>
+              </div>
+
+              <div class="z-cluster">
+                <z-badge [status]="run.failedSteps > 0 ? 'danger' : 'success'">
+                  {{ run.passedSteps }} / {{ run.totalSteps }} Schritte
+                </z-badge>
+                <z-badge status="neutral">
+                  {{ formatDurationSec(run.durationSec) }}
+                </z-badge>
+                <z-badge [status]="(run.consoleErrors?.length ?? 0) > 0 ? 'danger' : 'neutral'">
+                  Console: {{ run.consoleErrors?.length ?? 0 }}
+                </z-badge>
+                <z-badge [status]="(run.networkErrors?.length ?? 0) > 0 ? 'danger' : 'neutral'">
+                  Netzwerk: {{ run.networkErrors?.length ?? 0 }}
+                </z-badge>
+              </div>
+            </div>
+
+            @if (!run.passed) {
+              <div class="br-run-fix-bar">
+                <div class="z-stack">
+                  <span class="title-sm">E2E-Test fehlgeschlagen — automatische Fehleranalyse verfügbar</span>
+                  <span class="caption z-muted">
+                    Übergebe fehlgeschlagene Schritte, Console- und Netzwerk-Fehler direkt an den autonomen qa-browser Test-Agent.
+                  </span>
+                </div>
+                <div class="z-cluster">
+                  <button
+                    zBtn="primary"
+                    size="sm"
+                    type="button"
+                    (click)="prepareQaForRun.emit(run)"
+                  >
+                    <z-icon name="auto_fix_high" size="sm" />
+                    Fehler mit QA-Test-Agent analysieren &amp; fixen
+                  </button>
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [disabled]="!workspace() || launchingQa()"
+                    [loading]="launchingFixRunId() === run.id"
+                    (click)="launchQaForRun.emit(run)"
+                  >
+                    <z-icon name="rocket_launch" size="sm" />
+                    Sofort starten
+                  </button>
+                </div>
+              </div>
+            }
+
+            @if (run.finalScreenshot; as finalShot) {
+              <div class="br-thumb-wrap">
+                <img
+                  [src]="finalShot"
+                  [alt]="'Abschluss-Screenshot: ' + run.scenarioName"
+                  class="br-thumb-img"
+                  [class.br-thumb-img--expanded]="isRunScreenshotExpanded(run.id)"
+                  (click)="toggleRunScreenshot(run.id)"
+                />
+                <div class="z-stack">
+                  <span class="caption z-muted">Abschluss-Screenshot</span>
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    (click)="toggleRunScreenshot(run.id)"
+                  >
+                    <z-icon name="visibility" size="sm" />
+                    {{ isRunScreenshotExpanded(run.id) ? 'Verkleinern' : 'Vergrößern' }}
+                  </button>
+                </div>
+              </div>
+            }
+
+            <z-disclosure
+              title="Schritt-für-Schritt-Protokoll"
+              [summary]="run.passedSteps + ' von ' + run.totalSteps + ' bestanden'"
+              [open]="runIdx === 0"
+            >
+              <z-table-container ariaLabel="E2E-Testschritte">
+                <table zTable>
+                  <thead>
+                    <tr>
+                      <th>Schritt</th>
+                      <th>Aktion</th>
+                      <th>Ziel / Wert</th>
+                      <th>Status</th>
+                      <th>Ergebnis</th>
+                      <th>Dauer</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (st of run.steps; track st.index) {
+                      <tr>
+                        <td class="z-mono">{{ st.index + 1 }}</td>
+                        <td class="z-mono">{{ st.action }}</td>
+                        <td class="mono-sm z-muted">
+                          {{ formatStepTargetValue(st.target, st.value) }}
+                        </td>
+                        <td>
+                          <z-badge [status]="st.passed ? 'success' : 'danger'">
+                            {{ st.passed ? 'OK' : 'Fehler' }}
+                          </z-badge>
+                        </td>
+                        <td class="body-sm">{{ st.message }}</td>
+                        <td class="z-mono">{{ st.durationMs }}&nbsp;ms</td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </z-table-container>
+            </z-disclosure>
+
+            @if ((run.consoleErrors?.length ?? 0) > 0 || (run.networkErrors?.length ?? 0) > 0) {
+              <z-disclosure
+                title="Aufgezeichnete Console- &amp; Netzwerk-Fehler"
+                [summary]="(run.consoleErrors?.length ?? 0) + ' Console · ' + (run.networkErrors?.length ?? 0) + ' Netzwerk'"
+              >
+                <div class="z-stack">
+                  @for (ce of run.consoleErrors ?? []; track $index) {
+                    <div class="br-log-row br-log-row--danger">
+                      <div class="br-log-row__head">
+                        <z-badge status="danger">Console: {{ ce.level }}</z-badge>
+                        <span class="caption z-mono z-muted">{{ formatTime(ce.timestamp) }}</span>
+                      </div>
+                      <p class="br-log-text mono-sm">{{ ce.text }}</p>
+                    </div>
+                  }
+                  @for (ne of run.networkErrors ?? []; track $index) {
+                    <div class="br-log-row br-log-row--danger">
+                      <div class="br-log-row__head">
+                        <div class="z-cluster">
+                          <z-badge status="neutral">{{ ne.method || 'GET' }}</z-badge>
+                          <z-badge status="danger">
+                            {{ ne.status ? 'HTTP ' + ne.status : 'Netzwerkfehler' }}
+                          </z-badge>
+                        </div>
+                        <span class="caption z-mono z-muted">{{ formatTime(ne.timestamp) }}</span>
+                      </div>
+                      <p class="br-log-text mono-sm">{{ ne.url }}</p>
+                      @if (ne.errorText) {
+                        <span class="caption z-muted">{{ ne.errorText }}</span>
+                      }
+                      @if (networkResponseBody(ne); as respBody) {
+                        <z-disclosure
+                          title="Response-Body (HTTP {{ ne.status || 'Fehler' }})"
+                          [summary]="formatBodySize(respBody)"
+                        >
+                          <div class="br-net-body-box">
+                            <div class="br-log-row__head">
+                              <span class="caption z-muted">Erfasste Antwort</span>
+                              <button
+                                zBtn="ghost"
+                                size="sm"
+                                type="button"
+                                (click)="copyText(formatResponseBodyPreview(respBody), 'Response-Body')"
+                              >
+                                <z-icon name="content_copy" size="sm" />
+                                Kopieren
+                              </button>
+                            </div>
+                            <pre class="ops-code-box mono-sm br-net-body-pre">{{ formatResponseBodyPreview(respBody) }}</pre>
+                          </div>
+                        </z-disclosure>
+                      }
+                    </div>
+                  }
+                </div>
+              </z-disclosure>
+            }
+          </article>
+        }
+      </div>
+    }
+  </z-panel>
+</div>

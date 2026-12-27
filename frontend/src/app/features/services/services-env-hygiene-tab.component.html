@@ -1,0 +1,503 @@
+<div class="z-stack">
+  @if (error(); as eErr) {
+    <z-alert status="danger" icon="error" title=".env-Analyse fehlgeschlagen">
+      {{ eErr }}
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        zAlertAction
+        [loading]="loading()"
+        (click)="reloadEnv.emit()"
+      >
+        Erneut scannen
+      </button>
+    </z-alert>
+  }
+
+  <!-- Security & Secrets Protection Notice -->
+  <z-alert
+    status="info"
+    icon="verified_user"
+    title="Sicherheits- &amp; Geheimnisschutz (.env, .git/) · Lokale Maskierung aktiv"
+  >
+    Sensible System- &amp; Geheimnispfade (<code class="mono-sm">.env</code>, <code class="mono-sm">.git/</code>) sowie die generische <code class="mono-sm">.agent/</code>-Struktur bleiben strikt geschützt. Alle Umgebungsvariablen werden in der Oberfläche zu 100&nbsp;% maskiert angezeigt und niemals im Klartext protokolliert.
+  </z-alert>
+
+  @if (loading() && !report()) {
+    <z-panel title=".env &amp; Secret-Scan läuft">
+      <div class="z-stack" role="status" aria-busy="true" aria-label=".env-Scan läuft">
+        <z-skeleton width="55%" />
+        <z-skeleton width="90%" />
+        <z-skeleton width="70%" />
+      </div>
+    </z-panel>
+  } @else if (report(); as rep) {
+    <!-- Hygiene Status Header & 1-Click Sync -->
+    <z-panel title=".env Hygiene-Status &amp; Schnell-Synchronisation" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [loading]="loading()"
+          (click)="reloadEnv.emit()"
+        >
+          <z-icon name="refresh" size="sm" />
+          Neu scannen
+        </button>
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          title="Schreibt lokale .env-Keys ohne Werte sicher nach .env.example"
+          [loading]="syncingEnvExample()"
+          [disabled]="syncingEnv()"
+          (click)="syncToExample.emit()"
+        >
+          <z-icon name="description" size="sm" />
+          .env.example aktualisieren (Keys ohne Werte)
+        </button>
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="syncingEnv()"
+          [disabled]="syncingEnvExample()"
+          (click)="syncMissingKeys.emit()"
+        >
+          <z-icon name="sync" size="sm" />
+          Fehlende Keys in .env ergänzen
+        </button>
+      </div>
+
+      <div class="z-stack">
+        @if (workspaceLayers().length > 0) {
+          <div class="svc-layer-bar">
+            <z-field
+              label="Ziel-Layer für Sync / Set / Delete (Multi-Repo)"
+              for="svc-env-layer"
+              hint="Bestimmt, in welchem Repo-Verzeichnis .env &amp; .env.example aktualisiert werden."
+            >
+              <z-select size="sm">
+                <select
+                  id="svc-env-layer"
+                  name="selectedEnvLayerId"
+                  aria-label="Ziel-Layer für EnvVault auswählen"
+                  [ngModel]="selectedEnvLayerId()"
+                  (ngModelChange)="selectedEnvLayerIdChange.emit($event)"
+                >
+                  <option value="">Workspace-Root ({{ workspaceName() }})</option>
+                  @for (layer of workspaceLayers(); track layer.id) {
+                    <option [value]="layer.id">
+                      {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+                    </option>
+                  }
+                </select>
+              </z-select>
+            </z-field>
+
+            <div class="z-cluster">
+              <z-badge status="info" [dot]="true">
+                Aktives Ziel: {{ selectedEnvLayerLabel() }}
+              </z-badge>
+              <z-checkbox
+                [checked]="envFilterBySelectedLayer()"
+                (checkedChange)="envFilterBySelectedLayerChange.emit($event)"
+              >
+                Tabelle auf ausgewählten Layer filtern
+              </z-checkbox>
+            </div>
+          </div>
+        }
+
+        <div class="svc-env-summary">
+          <div class="z-cluster">
+            <z-badge [status]="hygieneScoreBadge(rep.healthScore)" [dot]="true">
+              Hygiene Score: {{ rep.healthScore }} / 100
+            </z-badge>
+            <z-badge [status]="rep.gitIgnoreSafe ? 'success' : 'danger'" [dot]="true">
+              {{ rep.gitIgnoreSafe ? '.gitignore schützt .env' : '.env nicht sicher in .gitignore!' }}
+            </z-badge>
+            <z-badge status="info" [dot]="true">.agent/ Standard</z-badge>
+            <z-badge status="success">{{ rep.presentCount }} vorhanden</z-badge>
+            @if (rep.missingCount > 0) {
+              <z-badge status="danger">{{ rep.missingCount }} fehlend</z-badge>
+            }
+            @if (rep.emptyCount > 0) {
+              <z-badge status="warning">{{ rep.emptyCount }} leer</z-badge>
+            }
+          </div>
+
+          @if (rep.repoPath) {
+            <span class="caption z-mono z-subtle">{{ rep.repoPath }}</span>
+          }
+        </div>
+
+        @if (lastEnvSync(); as syncRes) {
+          <z-alert
+            status="success"
+            icon="check_circle"
+            [title]="syncRes.message || '.env-Synchronisation abgeschlossen'"
+          >
+            Zieldatei: <code class="mono-sm">{{ syncRes.targetFile }}</code> ·
+            {{ (syncRes.addedKeys ?? []).length }} Keys ergänzt,
+            {{ (syncRes.skippedKeys ?? []).length }} übersprungen{{ syncRes.gitIgnoreUpdated ? ' · .gitignore automatisch abgesichert' : '' }}.
+          </z-alert>
+        }
+
+        @if ((rep.files ?? []).length > 0) {
+          <div class="z-stack svc-stack-tight">
+            <span class="title-sm">Erkannte .env-Dateien</span>
+            <div class="svc-env-files">
+              @for (f of rep.files ?? []; track f.relPath + '-' + f.repoPath) {
+                <div
+                  class="svc-env-file-chip"
+                  [class.svc-env-file-chip--danger]="f.isTracked && !f.isExample"
+                >
+                  <span class="mono-sm">{{ f.relPath }}</span>
+                  <z-badge status="neutral">{{ f.keyCount }} Keys</z-badge>
+                  @if (f.isExample) {
+                    <z-badge status="info">Vorlage</z-badge>
+                  } @else if (f.isTracked) {
+                    <z-badge status="danger" [dot]="true">Git-getrackt!</z-badge>
+                  } @else if (f.isGitIgnored) {
+                    <z-badge status="success">Ignoriert</z-badge>
+                  } @else {
+                    <z-badge status="warning">Ungeschützt</z-badge>
+                  }
+                </div>
+              }
+            </div>
+          </div>
+        }
+
+        @if ((rep.recommendations ?? []).length > 0) {
+          <div class="z-stack svc-cell-stack">
+            <span class="title-sm">Empfehlungen</span>
+            <ul class="svc-recommendations body-sm">
+              @for (rec of rep.recommendations ?? []; track $index) {
+                <li>{{ rec }}</li>
+              }
+            </ul>
+          </div>
+        }
+      </div>
+    </z-panel>
+
+    <!-- Secret-Leak-Radar -->
+    <z-panel title="Secret-Leak-Radar" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        <z-badge
+          [status]="(rep.secretFindings ?? []).length > 0 ? 'danger' : 'success'"
+          [dot]="true"
+        >
+          {{ (rep.secretFindings ?? []).length }} Fund{{ (rep.secretFindings ?? []).length === 1 ? '' : 'e' }}
+        </z-badge>
+      </div>
+
+      @if ((rep.secretFindings ?? []).length === 0) {
+        <z-alert
+          status="success"
+          icon="verified_user"
+          title="Keine geleakten Secrets in getrackten Dateien gefunden"
+        >
+          Alle überprüften Git-getrackten Dateien sind frei von erkannten API-Keys, Tokens und privaten Schlüsseln.
+        </z-alert>
+      } @else {
+        <div class="svc-leak-panel" role="alert">
+          <div class="z-cluster">
+            <z-icon name="warning" size="sm" />
+            <span class="title-sm">
+              Achtung: {{ (rep.secretFindings ?? []).length }} potenzielle Secret-Leaks in getrackten Dateien erkannt!
+            </span>
+          </div>
+
+          <div class="z-stack svc-stack-tight">
+            @for (finding of rep.secretFindings ?? []; track finding.file + ':' + finding.line + ':' + finding.rule) {
+              <article class="svc-leak-card">
+                <div class="svc-row-between">
+                  <div class="z-cluster">
+                    <z-badge [status]="finding.severity === 'high' ? 'danger' : 'warning'" [dot]="true">
+                      {{ finding.severity === 'high' ? 'Hoch' : finding.severity }}
+                    </z-badge>
+                    <span class="title-sm">{{ finding.rule }}</span>
+                  </div>
+                  <span class="mono-sm z-muted">{{ finding.file }}:{{ finding.line }}</span>
+                </div>
+                <pre class="svc-cmd-box mono-sm">{{ finding.snippet }}</pre>
+              </article>
+            }
+          </div>
+        </div>
+      }
+    </z-panel>
+
+    <!-- Environment Variables Table (100% masked) + Inline Local Setter -->
+    <z-panel title="Umgebungsvariablen (100&nbsp;% maskiert)" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        <z-badge status="neutral">
+          {{ filteredEnvVars().length }} / {{ (rep.variables ?? []).length }} Variablen
+        </z-badge>
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          (click)="openNewEditor.emit()"
+        >
+          <z-icon name="vpn_key" size="sm" />
+          Variable lokal setzen
+        </button>
+      </div>
+
+      <div class="z-stack">
+        <!-- Inline "Lokal setzen" Form -->
+        @let draft = editorDraft();
+        @if (draft.open) {
+          <div class="svc-env-editor" role="group" aria-label="Umgebungsvariable lokal setzen">
+            <div class="svc-row-between">
+              <div class="z-cluster">
+                <z-icon name="lock" size="sm" />
+                <span class="title-sm">
+                  {{ draft.isCustomKey ? 'Neue Umgebungsvariable lokal setzen' : 'Wert lokal setzen für ' + draft.key }}
+                </span>
+                @if (isEditKeySecret()) {
+                  <z-badge status="warning" [dot]="true">Secret (maskierte Eingabe)</z-badge>
+                }
+              </div>
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                (click)="cancelEditor.emit()"
+              >
+                <z-icon name="close" size="sm" />
+                Abbrechen
+              </button>
+            </div>
+
+            <div class="svc-form-grid">
+              <z-field label="Variablen-Key" for="svc-env-key">
+                <input
+                  zInput
+                  id="svc-env-key"
+                  name="editEnvKey"
+                  autocomplete="off"
+                  [readonly]="!draft.isCustomKey"
+                  placeholder="z. B. DATABASE_URL"
+                  [ngModel]="draft.key"
+                  (ngModelChange)="updateEditorDraft({ key: $event })"
+                />
+              </z-field>
+
+              <z-field
+                label="Neuer lokaler Wert"
+                for="svc-env-value"
+                hint="Wird ausschließlich in die lokale .env geschrieben und niemals im Klartext geloggt."
+              >
+                <input
+                  zInput
+                  id="svc-env-value"
+                  name="editEnvValue"
+                  autocomplete="new-password"
+                  [type]="isEditKeySecret() ? 'password' : 'text'"
+                  placeholder="Wert eingeben…"
+                  [ngModel]="draft.value"
+                  (ngModelChange)="updateEditorDraft({ value: $event })"
+                  (keydown.enter)="saveEditor.emit()"
+                />
+              </z-field>
+
+              <z-field
+                label="Zieldatei (optional)"
+                for="svc-env-target"
+                hint="Standard: .env im gewählten Layer/Root"
+              >
+                <input
+                  zInput
+                  id="svc-env-target"
+                  name="editEnvTargetFile"
+                  placeholder=".env"
+                  [ngModel]="draft.targetFile"
+                  (ngModelChange)="updateEditorDraft({ targetFile: $event })"
+                />
+              </z-field>
+
+              @if (workspaceLayers().length > 0) {
+                <z-field label="Ziel-Layer (Multi-Repo)" for="svc-env-edit-layer">
+                  <z-select size="sm">
+                    <select
+                      id="svc-env-edit-layer"
+                      name="editEnvLayerId"
+                      aria-label="Ziel-Layer zum Speichern auswählen"
+                      [ngModel]="draft.layerId"
+                      (ngModelChange)="updateEditorDraft({ layerId: $event })"
+                    >
+                      <option value="">Workspace-Root ({{ workspaceName() }})</option>
+                      @for (layer of workspaceLayers(); track layer.id) {
+                        <option [value]="layer.id">
+                          {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+                        </option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+              }
+            </div>
+
+            <div class="z-cluster">
+              <button
+                zBtn="primary"
+                size="sm"
+                type="button"
+                [disabled]="savingEnvVar() || !draft.key.trim()"
+                [loading]="savingEnvVar()"
+                (click)="saveEditor.emit()"
+              >
+                <z-icon name="lock" size="sm" />
+                Lokal speichern
+              </button>
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                [disabled]="savingEnvVar()"
+                (click)="cancelEditor.emit()"
+              >
+                Abbrechen
+              </button>
+            </div>
+          </div>
+        }
+
+        <!-- Filter Controls -->
+        <div class="svc-env-filter-bar">
+          <z-field label="Variablen suchen">
+            <input
+              zInput
+              type="search"
+              placeholder="Nach Key, Quelle oder Datei filtern…"
+              [ngModel]="envSearchQuery()"
+              (ngModelChange)="envSearchQueryChange.emit($event)"
+            />
+          </z-field>
+
+          <z-field label="Status filtern">
+            <z-select>
+              <select
+                aria-label="Variablen nach Status filtern"
+                [ngModel]="envStatusFilter()"
+                (ngModelChange)="onStatusFilterChange($event)"
+              >
+                @for (opt of envStatusOptions; track opt.value) {
+                  <option [value]="opt.value">{{ opt.label }}</option>
+                }
+              </select>
+            </z-select>
+          </z-field>
+
+          @if (envSearchQuery().trim() || envStatusFilter() !== 'all') {
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              (click)="resetFilters()"
+            >
+              Filter zurücksetzen
+            </button>
+          }
+        </div>
+
+        @if (filteredEnvVars().length === 0) {
+          <z-empty-state title="Keine Umgebungsvariablen gefunden">
+            @if ((rep.variables ?? []).length === 0) {
+              Im Workspace wurden noch keine .env-Keys oder Prozessvariablen erkannt.
+            } @else {
+              Keine Einträge entsprechen dem aktuellen Such- oder Status-Filter.
+            }
+          </z-empty-state>
+        } @else {
+          <z-table-container ariaLabel="Maskierte Umgebungsvariablen">
+            <table zTable>
+              <thead>
+                <tr>
+                  <th scope="col">Key</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Maskierter Wert</th>
+                  <th scope="col">Quellen</th>
+                  <th scope="col">Aktionen</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (v of filteredEnvVars(); track v.key + '-' + (v.layerName || '') + '-' + v.repoPath) {
+                  @let delKeyId = envVarRowKey(v);
+                  <tr>
+                    <td>
+                      <div class="z-stack svc-cell-stack">
+                        <div class="z-cluster">
+                          <span class="mono-sm">{{ v.key }}</span>
+                          @if (v.isSecret) {
+                            <z-badge status="warning">Secret</z-badge>
+                          }
+                          @if (v.layerName) {
+                            <z-badge status="info">{{ v.layerName }}</z-badge>
+                          }
+                        </div>
+                        @if (v.defaultHint) {
+                          <span class="caption z-subtle">Hinweis: {{ v.defaultHint }}</span>
+                        }
+                      </div>
+                    </td>
+                    <td>
+                      <z-badge [status]="envStatusBadge(v.status)" [dot]="true">
+                        {{ envStatusLabel(v.status) }}
+                      </z-badge>
+                    </td>
+                    <td class="mono-sm z-muted">
+                      {{ v.maskedValue || '—' }}
+                    </td>
+                    <td>
+                      <div class="z-cluster">
+                        @for (src of v.sources ?? []; track src) {
+                          <z-badge status="neutral">{{ src }}</z-badge>
+                        }
+                        @for (def of v.definedIn ?? []; track def) {
+                          <span class="caption z-mono z-subtle">{{ def }}</span>
+                        }
+                      </div>
+                    </td>
+                    <td>
+                      <div class="z-cluster">
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          (click)="openEntryEditor.emit(v)"
+                        >
+                          <z-icon name="vpn_key" size="sm" />
+                          Lokal setzen
+                        </button>
+                        <button
+                          zBtn="danger"
+                          size="sm"
+                          type="button"
+                          title="Variable aus lokaler .env-Datei entfernen"
+                          [disabled]="!canDeleteEnvVar(v) || deletingEnvVarKey() === delKeyId"
+                          [loading]="deletingEnvVarKey() === delKeyId"
+                          (click)="deleteVar.emit(v)"
+                        >
+                          <z-icon name="delete" size="sm" />
+                          Variable löschen
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </z-table-container>
+        }
+      </div>
+    </z-panel>
+  }
+</div>

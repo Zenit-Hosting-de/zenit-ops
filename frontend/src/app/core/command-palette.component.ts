@@ -13,6 +13,7 @@ import {
 import { Router } from '@angular/router';
 import { ZBadge, ZBadgeStatus, ZIcon, ZTheme, ZToast } from 'zenit-ui';
 import { ApiService } from './api.service';
+import { FavoritesService, normalizeFavoriteRoute } from './favorites.service';
 import { GlobalSearchHit, UserFavorite } from './models';
 import { NotificationsService } from './notifications.service';
 import { SelfDevApiService } from './selfdev-api.service';
@@ -36,6 +37,7 @@ export interface PaletteCommand {
   subtitle: string;
   category: PaletteCategory;
   icon: string;
+  route?: string;
   keywords: string[];
   badge?: string;
   badgeStatus?: ZBadgeStatus;
@@ -514,6 +516,7 @@ const SPECIALIST_AUDIT_ACTIONS: readonly SpecialistAuditAction[] = [
 export class CommandPaletteComponent {
   private readonly router = inject(Router);
   private readonly api = inject(ApiService);
+  private readonly favoritesService = inject(FavoritesService);
   private readonly selfDevApi = inject(SelfDevApiService);
   private readonly state = inject(WorkstationStateService);
   private readonly notifications = inject(NotificationsService);
@@ -542,12 +545,11 @@ export class CommandPaletteComponent {
   readonly searchLoading = signal<boolean>(false);
   readonly searchHits = signal<GlobalSearchHit[]>([]);
   readonly recentIds = signal<string[]>(this.readMruIds());
-  readonly favorites = signal<UserFavorite[]>([]);
+  readonly favorites = this.favoritesService.favorites.asReadonly();
   readonly togglingFavoriteId = signal<string>('');
 
   private searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private searchSeq = 0;
-  private favoritesLoadSeq = 0;
 
   readonly allCommands = computed<PaletteCommand[]>(() => {
     const selectedWs = this.state.selectedWorkspace();
@@ -688,6 +690,7 @@ export class CommandPaletteComponent {
         subtitle: 'Tages-Übersicht, Live Agent Brief, Spezialisten-Audits & Qualitäts-Gate',
         category: 'Navigation',
         icon: 'dashboard',
+        route: '/cockpit',
         shortcut: 'g c',
         keywords: ['cockpit', 'start', 'home', 'dashboard', 'playbooks', 'übersicht', 'brief'],
         run: () => void this.router.navigateByUrl('/cockpit'),
@@ -698,6 +701,7 @@ export class CommandPaletteComponent {
         subtitle: 'Persistente Chats pro Repository — Nachricht an alle oder einzelne Repos & Terminal-Fortsetzung',
         category: 'Navigation',
         icon: 'forum',
+        route: '/chats',
         shortcut: 'g r',
         keywords: ['chat', 'chats', 'repo', 'repos', 'multi-repo', 'terminal', 'resume', 'nachricht', 'broadcast'],
         badge: 'Multi-Repo',
@@ -710,6 +714,7 @@ export class CommandPaletteComponent {
         subtitle: 'Live-Steuerzentrale, Chat-Stream & Agenten-Status',
         category: 'Navigation',
         icon: 'hub',
+        route: '/mission-control',
         shortcut: 'g m',
         keywords: ['mission', 'control', 'home', 'dashboard', 'chat', 'mc'],
         run: () => void this.router.navigateByUrl('/mission-control'),
@@ -720,6 +725,7 @@ export class CommandPaletteComponent {
         subtitle: '12 kuratierte Spezialisten (Security, Code-Qualität, Performance, UI/UX, API), eigene Personas & Live-Runs',
         category: 'Navigation',
         icon: 'smart_toy',
+        route: '/agents',
         shortcut: 'g a',
         keywords: ['agents', 'subagents', 'studio', 'spezialisten', 'security', 'audit', 'review', 'orchestrator', 'personas'],
         badge: 'Studio',
@@ -732,6 +738,7 @@ export class CommandPaletteComponent {
         subtitle: 'Multi-Layer-Pipelines, Steuerer-Hub, Freigaben & Linked PRs',
         category: 'Navigation',
         icon: 'alt_route',
+        route: '/pipelines',
         shortcut: 'g p',
         keywords: ['pipelines', 'ebenen', 'layers', 'workflow', 'pr', 'approval', 'steuerer'],
         run: () => void this.router.navigateByUrl('/pipelines'),
@@ -742,6 +749,7 @@ export class CommandPaletteComponent {
         subtitle: 'Persistentes Kanban-Board mit 1-Klick-Pipeline-Start',
         category: 'Navigation',
         icon: 'view_kanban',
+        route: '/tasks',
         shortcut: 'g t',
         keywords: ['tasks', 'kanban', 'board', 'tickets', 'sprint', 'aufgaben'],
         run: () => void this.router.navigateByUrl('/tasks'),
@@ -752,6 +760,7 @@ export class CommandPaletteComponent {
         subtitle: 'Periodischer Graph-Refresh, Qualitäts-Gate, Sicherheits-Handoffs & geplante KI-Checks',
         category: 'Navigation',
         icon: 'schedule',
+        route: '/automations',
         keywords: ['automations', 'zeitplan', 'cron', 'schedule', 'hintergrund', 'daemon', 'automatisch'],
         run: () => void this.router.navigateByUrl('/automations'),
       },
@@ -761,6 +770,7 @@ export class CommandPaletteComponent {
         subtitle: 'Isolierter Dev-Stack (:3334/:4200), 6 Compiler-Gates, Autonomer Loop & Safe Self-Promote',
         category: 'Navigation',
         icon: 'auto_fix_high',
+        route: '/self-dev',
         shortcut: 'g i',
         keywords: ['self', 'self-dev', 'self-improve', 'promote', 'verify', 'compiler', 'autoloop', 'zenit-ops'],
         badge: 'Self-Dev',
@@ -773,6 +783,7 @@ export class CommandPaletteComponent {
         subtitle: 'Code Knowledge Graph, Architektur-Analyse, 1-Klick AI-Repo-Setup & Context-Guard Handoffs',
         category: 'Navigation',
         icon: 'account_tree',
+        route: '/graph',
         shortcut: 'g k',
         keywords: ['graph', 'graphify', 'knowledge', 'handoff', 'handout', 'context', 'optimize', 'setup', 'god nodes'],
         run: () => void this.router.navigateByUrl('/graph'),
@@ -805,6 +816,7 @@ export class CommandPaletteComponent {
         subtitle: 'ADRs, Projekt-Wissen, Auto-Extraktion & Projekt Export/Import',
         category: 'Navigation',
         icon: 'psychology',
+        route: '/memory',
         keywords: ['memory', 'langzeit', 'speicher', 'adr', 'wissen', 'blueprint', 'export', 'import'],
         run: () => void this.router.navigateByUrl('/memory'),
       },
@@ -814,6 +826,7 @@ export class CommandPaletteComponent {
         subtitle: 'Cross-Repo-Volltextsuche, Dateivorschau & Entwickler-Prompts',
         category: 'Navigation',
         icon: 'code',
+        route: '/code',
         keywords: ['code', 'suche', 'search', 'todo', 'fixme', 'snippets', 'explorer'],
         run: () => void this.router.navigateByUrl('/code'),
       },
@@ -823,6 +836,7 @@ export class CommandPaletteComponent {
         subtitle: 'Workspace-Guardrails, .agent/rules & Projekt-Gedächtnis',
         category: 'Navigation',
         icon: 'gavel',
+        route: '/rules',
         keywords: ['regeln', 'rules', 'policies', 'guardrails', 'memory', 'sicherheit'],
         run: () => void this.router.navigateByUrl('/rules'),
       },
@@ -832,6 +846,7 @@ export class CommandPaletteComponent {
         subtitle: 'Automatische Stack-Erkennung (Angular, React, Go, Python), passende MCP-Server & Regeln',
         category: 'Navigation',
         icon: 'auto_awesome',
+        route: '/env-setup',
         shortcut: 'g e',
         keywords: ['env', 'umgebung', 'architekt', 'mcp', 'angular', 'react', 'stack', 'init-ai', 'kontext', 'regeln'],
         run: () => void this.router.navigateByUrl('/env-setup'),
@@ -842,6 +857,7 @@ export class CommandPaletteComponent {
         subtitle: 'Token-Verbrauch, Tages-/Wochenbudgets & Systemmetriken',
         category: 'Navigation',
         icon: 'monitoring',
+        route: '/telemetry',
         keywords: ['telemetry', 'telemetrie', 'auslastung', 'kosten', 'budget', 'tokens', 'cpu'],
         run: () => void this.router.navigateByUrl('/telemetry'),
       },
@@ -851,6 +867,7 @@ export class CommandPaletteComponent {
         subtitle: 'Zentraler Git-Hub: Änderungen, Diff-Viewer, Commit/Amend, Historie, Branches, Merge/Rebase & Stash',
         category: 'Navigation',
         icon: 'commit',
+        route: '/git-client',
         shortcut: 'g g',
         keywords: ['git', 'studio', 'client', 'clone', 'klonen', 'init', 'stage', 'unstage', 'commit', 'amend', 'diff', 'log', 'historie', 'branch', 'merge', 'rebase', 'konflikt', 'stash', 'cherry-pick', 'revert', 'reset', 'remote', 'submodule'],
         badge: 'Hub',
@@ -863,6 +880,7 @@ export class CommandPaletteComponent {
         subtitle: 'GitHub.com, GitHub Enterprise & Self-Hosted GitLab: Instanzen, PRs/MRs, Issues, CI/CD & Remote-Klonen',
         category: 'Navigation',
         icon: 'merge_type',
+        route: '/git-forge',
         keywords: ['github', 'gitlab', 'forge', 'enterprise', 'custom', 'instance', 'pr', 'mr', 'merge', 'issues', 'ci', 'actions', 'pipelines', 'clone'],
         run: () => void this.router.navigateByUrl('/git-forge'),
       },
@@ -872,6 +890,7 @@ export class CommandPaletteComponent {
         subtitle: 'Isolierte Parallel-Arbeitsverzeichnisse für KI-Agenten, Live-Diff, Prune & sicherer Merge',
         category: 'Navigation',
         icon: 'fork_right',
+        route: '/worktrees',
         keywords: ['worktree', 'worktrees', 'sandbox', 'git', 'branch', 'parallel', 'agent', 'merge'],
         run: () => void this.router.navigateByUrl('/worktrees'),
       },
@@ -881,6 +900,7 @@ export class CommandPaletteComponent {
         subtitle: 'Release-Planung, Changelog & Checkliste',
         category: 'Navigation',
         icon: 'new_releases',
+        route: '/releases',
         keywords: ['releases', 'tags', 'changelog', 'version', 'deploy'],
         run: () => void this.router.navigateByUrl('/releases'),
       },
@@ -890,6 +910,7 @@ export class CommandPaletteComponent {
         subtitle: 'Lokale Workspaces, Multi-Repo-Status, .agent/-Harness, Diff-Review & Projekt-Skripte',
         category: 'Navigation',
         icon: 'folder_copy',
+        route: '/repos',
         keywords: ['repos', 'workspaces', 'harness', 'scripts', 'git', 'diff'],
         run: () => void this.router.navigateByUrl('/repos'),
       },
@@ -899,6 +920,7 @@ export class CommandPaletteComponent {
         subtitle: 'Lokale Dev-Server starten/überwachen, Live-Logs, Port-Radar, Docker Compose & .env-Prüfung',
         category: 'Navigation',
         icon: 'dns',
+        route: '/services',
         shortcut: 'g s',
         keywords: ['services', 'devstack', 'server', 'docker', 'compose', 'env', 'secret', 'ports', 'logs'],
         run: () => void this.router.navigateByUrl('/services'),
@@ -909,6 +931,7 @@ export class CommandPaletteComponent {
         subtitle: 'Auto-Route-Erkennung (Go, Express, FastAPI, OpenAPI), Live-HTTP-Runner, Assertions & KI-Debug',
         category: 'Navigation',
         icon: 'api',
+        route: '/api-studio',
         keywords: ['api', 'http', 'rest', 'endpoint', 'routes', 'postman', 'curl', 'assertions', 'openapi'],
         run: () => void this.router.navigateByUrl('/api-studio'),
       },
@@ -918,6 +941,7 @@ export class CommandPaletteComponent {
         subtitle: 'Eingebauter Headless-Chromium (CDP), Live-DevTools, E2E-Tests & autonomer Browser-Test-Agent',
         category: 'Navigation',
         icon: 'travel_explore',
+        route: '/browser',
         keywords: ['browser', 'chrome', 'cdp', 'e2e', 'qa', 'test', 'screenshot', 'dom', 'mcp', 'console'],
         run: () => void this.router.navigateByUrl('/browser'),
       },
@@ -927,6 +951,7 @@ export class CommandPaletteComponent {
         subtitle: 'Cluster-Kontexte, Namespaces, Pods & Live-Logs',
         category: 'Navigation',
         icon: 'dns',
+        route: '/kubernetes',
         keywords: ['kubernetes', 'k8s', 'pods', 'cluster', 'kubectl', 'logs'],
         run: () => void this.router.navigateByUrl('/kubernetes'),
       },
@@ -936,6 +961,7 @@ export class CommandPaletteComponent {
         subtitle: 'SSH-Hosts, Schlüsselverwaltung, Gruppen & Terminal',
         category: 'Navigation',
         icon: 'terminal',
+        route: '/ssh',
         keywords: ['ssh', 'keys', 'terminal', 'server', 'hosts', 'shell'],
         run: () => void this.router.navigateByUrl('/ssh'),
       },
@@ -945,6 +971,7 @@ export class CommandPaletteComponent {
         subtitle: 'CLI-Provider, System-Doctor, Daemon-Autostart, Logs & Updates',
         category: 'Navigation',
         icon: 'tune',
+        route: '/providers',
         shortcut: 'g d',
         keywords: ['provider', 'doctor', 'claude', 'codex', 'gemini', 'daemon', 'update', 'einstellungen', 'system'],
         run: () => void this.router.navigateByUrl('/providers'),
@@ -955,6 +982,7 @@ export class CommandPaletteComponent {
         subtitle: 'Workspace oder Multi-Repo-Solution anlegen',
         category: 'Navigation',
         icon: 'add_circle',
+        route: '/setup',
         keywords: ['setup', 'wizard', 'projekt', 'assistent', 'neu', 'onboarding'],
         run: () => void this.router.navigateByUrl('/setup'),
       },
@@ -1304,12 +1332,24 @@ export class CommandPaletteComponent {
     if (!q) {
       const mruOrder = this.recentIds();
       const byId = new Map(commands.map((c) => [c.id, c]));
+      const byRoute = new Map<string, PaletteCommand>();
+      for (const c of commands) {
+        if (c.route) {
+          const norm = normalizeFavoriteRoute(c.route);
+          if (norm && !byRoute.has(norm)) {
+            byRoute.set(norm, c);
+          }
+        }
+      }
       const seen = new Set<string>();
 
       const favoriteItems: PaletteCommand[] = [];
       for (const fav of this.favorites()) {
         const refId = (fav.refId || '').trim();
-        const found = refId ? byId.get(refId) : undefined;
+        const favRoute = normalizeFavoriteRoute(fav.route);
+        const found =
+          (refId ? byId.get(refId) : undefined) ??
+          (fav.kind === 'route' && favRoute ? byRoute.get(favRoute) : undefined);
         if (found && !seen.has(found.id)) {
           seen.add(found.id);
           favoriteItems.push({
@@ -1327,6 +1367,7 @@ export class CommandPaletteComponent {
               subtitle: fav.subtitle || route,
               category: 'Favoriten',
               icon: fav.icon || 'star',
+              route,
               keywords: ['favorit', fav.label, fav.subtitle ?? '', route],
               trackMru: false,
               run: () => void this.router.navigateByUrl(route),
@@ -1413,7 +1454,7 @@ export class CommandPaletteComponent {
     this.searchLoading.set(false);
     this.clearSearchDebounce();
     this.isOpen.set(true);
-    void this.loadFavorites();
+    void this.favoritesService.load();
   }
 
   close(): void {
@@ -1507,36 +1548,46 @@ export class CommandPaletteComponent {
     this.togglingFavoriteId.set(cmd.id);
     try {
       if (existing) {
-        await this.api.removeFavorite(existing.id);
-        this.favorites.update((list) => list.filter((f) => f.id !== existing.id));
-        this.toast.show(`Aus Favoriten entfernt: ${cmd.label}`);
+        const removed = await this.favoritesService.remove(existing.id);
+        if (removed) {
+          this.toast.show(`Aus Favoriten entfernt: ${cmd.label}`);
+        } else {
+          this.toast.error('Favorit konnte nicht entfernt werden.');
+        }
       } else {
-        const res = await this.api.addFavorite({
-          kind: this.favoriteKindForCommand(cmd),
+        const kind = this.favoriteKindForCommand(cmd);
+        const created = await this.favoritesService.add({
+          kind,
           refId: cmd.id,
           label: cmd.label,
           subtitle: cmd.subtitle,
+          route: cmd.route,
           icon: cmd.icon,
-          workspaceId: this.state.selectedWorkspaceIdResolved() || undefined,
+          workspaceId:
+            kind === 'route'
+              ? undefined
+              : this.state.selectedWorkspaceIdResolved() || undefined,
         });
-        if (res?.favorite) {
-          this.favorites.update((list) => [
-            res.favorite,
-            ...list.filter((f) => f.id !== res.favorite.id),
-          ]);
+        if (created) {
+          this.toast.success(`Als Favorit gespeichert: ${cmd.label}`);
+        } else {
+          this.toast.error('Favorit konnte nicht gespeichert werden.');
         }
-        this.toast.success(`Als Favorit gespeichert: ${cmd.label}`);
       }
-    } catch (err: unknown) {
-      this.toast.error(extractError(err, 'Favorit konnte nicht aktualisiert werden.'));
     } finally {
       this.togglingFavoriteId.set('');
     }
   }
 
   private findFavoriteForCommand(cmd: PaletteCommand): UserFavorite | undefined {
+    const cmdRoute = cmd.route ? normalizeFavoriteRoute(cmd.route) : '';
     return this.favorites().find(
-      (f) => f.refId === cmd.id || `fav-${f.id}` === cmd.id,
+      (f) =>
+        f.refId === cmd.id ||
+        `fav-${f.id}` === cmd.id ||
+        (Boolean(cmdRoute) &&
+          f.kind === 'route' &&
+          normalizeFavoriteRoute(f.route) === cmdRoute),
     );
   }
 
@@ -1544,18 +1595,6 @@ export class CommandPaletteComponent {
     if (cmd.id.startsWith('ws-')) return 'workspace';
     if (cmd.id.startsWith('audit-')) return 'agent';
     return 'route';
-  }
-
-  private async loadFavorites(): Promise<void> {
-    const seq = ++this.favoritesLoadSeq;
-    try {
-      const res = await this.api.listFavorites();
-      if (seq !== this.favoritesLoadSeq) return;
-      this.favorites.set(Array.isArray(res?.favorites) ? res.favorites : []);
-    } catch {
-      if (seq !== this.favoritesLoadSeq) return;
-      // keep existing favorites on transient failure
-    }
   }
 
   private scheduleLiveSearch(rawQuery: string): void {

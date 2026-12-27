@@ -1,0 +1,349 @@
+<z-page-header
+  title="Environments &amp; DB Studio"
+  subtitle="Umgebungen, Kubernetes-Namespaces, Browser-QA mit Login-Kontext, PostgreSQL-Studio &amp; persistentes Umgebungs-Wissen"
+>
+  <div class="z-cluster">
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [disabled]="!workspaceId() || loading()"
+      (click)="loadWorkspaceData()"
+    >
+      <z-icon name="refresh" size="sm" />
+      Aktualisieren
+    </button>
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [disabled]="!workspaceId() || creatingPreset()"
+      (click)="togglePresetForm()"
+    >
+      <z-icon name="auto_fix_high" size="sm" />
+      Prod + Dev Preset
+    </button>
+    <button
+      zBtn="primary"
+      size="sm"
+      type="button"
+      [disabled]="!workspaceId()"
+      (click)="startCreateEnvironment()"
+    >
+      <z-icon name="add" size="sm" />
+      Neue Umgebung
+    </button>
+  </div>
+</z-page-header>
+
+@if (!workspaceId()) {
+  <z-empty-state
+    icon="dns"
+    title="Kein Workspace ausgewählt"
+    description="Wähle oben einen Workspace aus, um Umgebungen, Kubernetes-Namespaces, Browser-Tests und Test-Datenbanken zu verwalten."
+  >
+    <a zBtn="primary" routerLink="/repos" zEmptyAction>Workspaces öffnen</a>
+  </z-empty-state>
+} @else {
+  @if (errorMsg()) {
+    <z-alert status="danger" title="Fehler" icon="error">
+      <div class="z-cluster env-row-between">
+        <span>{{ errorMsg() }}</span>
+        <button zBtn="ghost" size="sm" type="button" (click)="errorMsg.set(null)">
+          Schließen
+        </button>
+      </div>
+    </z-alert>
+  }
+
+  @if (showPresetForm()) {
+    <section class="env-preset-panel" aria-label="Prod + Dev Preset erstellen">
+      <div class="z-cluster env-row-between">
+        <div class="z-stack env-stack-tight">
+          <span class="heading-3">Prod + Dev Preset anlegen</span>
+          <span class="caption z-muted">
+            Erstellt automatisch eine geschützte Produktions- und eine Entwicklungs-Umgebung mit konfigurierbaren K8s-Namespaces.
+          </span>
+        </div>
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          (click)="showPresetForm.set(false)"
+        >
+          Schließen
+        </button>
+      </div>
+      <div class="env-grid-3">
+        <z-field label="Projektname (optional)" for="preset-project">
+          <input
+            zInput
+            id="preset-project"
+            type="text"
+            [ngModel]="presetProjectName()"
+            (ngModelChange)="presetProjectName.set($event)"
+            placeholder="z. B. my-app"
+          />
+        </z-field>
+        <z-field label="Prod Namespace" for="preset-prod-ns">
+          <input
+            zInput
+            id="preset-prod-ns"
+            type="text"
+            [ngModel]="presetProdNs()"
+            (ngModelChange)="presetProdNs.set($event)"
+            placeholder="z. B. prod, staging, dev"
+          />
+        </z-field>
+        <z-field label="Dev Namespace" for="preset-dev-ns">
+          <input
+            zInput
+            id="preset-dev-ns"
+            type="text"
+            [ngModel]="presetDevNs()"
+            (ngModelChange)="presetDevNs.set($event)"
+            placeholder="z. B. prod, staging, dev"
+          />
+        </z-field>
+        <z-field label="Prod URL (optional)" for="preset-prod-url">
+          <input
+            zInput
+            id="preset-prod-url"
+            type="url"
+            [ngModel]="presetProdUrl()"
+            (ngModelChange)="presetProdUrl.set($event)"
+            placeholder="https://app.example.com"
+          />
+        </z-field>
+        <z-field label="Dev URL (optional)" for="preset-dev-url">
+          <input
+            zInput
+            id="preset-dev-url"
+            type="url"
+            [ngModel]="presetDevUrl()"
+            (ngModelChange)="presetDevUrl.set($event)"
+            placeholder="https://dev.example.com"
+          />
+        </z-field>
+      </div>
+      <div class="z-cluster">
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [disabled]="creatingPreset()"
+          (click)="bootstrapPreset()"
+        >
+          <z-icon name="rocket_launch" size="sm" />
+          {{ creatingPreset() ? 'Erstelle Preset…' : 'Prod + Dev Preset jetzt erstellen' }}
+        </button>
+      </div>
+    </section>
+  }
+
+  <!-- Environment Switcher Cards -->
+  @if (environments().length === 0 && !isCreatingNew()) {
+    <z-empty-state
+      icon="cloud_queue"
+      title="Noch keine Umgebungen konfiguriert"
+      description="Lege deine erste Umgebung frei an oder starte direkt mit dem Prod + Dev Preset."
+    >
+      <div class="z-cluster" zEmptyAction>
+        <button
+          zBtn="primary"
+          type="button"
+          [disabled]="creatingPreset()"
+          (click)="bootstrapPreset()"
+        >
+          <z-icon name="auto_fix_high" size="sm" />
+          Prod + Dev Preset
+        </button>
+        <button
+          zBtn="secondary"
+          type="button"
+          (click)="startCreateEnvironment()"
+        >
+          <z-icon name="add" size="sm" />
+          Eigene Umgebung anlegen
+        </button>
+      </div>
+    </z-empty-state>
+  } @else {
+    <section class="env-cards-strip" aria-label="Konfigurierte Umgebungen">
+      @for (env of environments(); track env.id) {
+        <button
+          type="button"
+          class="env-card"
+          [class.env-card--active]="!isCreatingNew() && selectedEnvId() === env.id"
+          (click)="selectEnvironment(env.id)"
+        >
+          <div class="env-card__head">
+            <span class="env-card__title">{{ env.name }}</span>
+            <z-badge [status]="kindBadgeStatus(env.kind)" [dot]="true">
+              {{ kindLabel(env.kind) }}
+            </z-badge>
+          </div>
+          <span class="caption z-mono env-card__url">
+            {{ env.baseUrl || env.slug || env.id }}
+          </span>
+          <div class="env-card__meta">
+            @if (env.kubeNamespace) {
+              <z-badge status="neutral">ns: {{ env.kubeNamespace }}</z-badge>
+            }
+            @if (env.database?.enabled) {
+              <z-badge status="info">
+                DB: {{ dbAccessLabel(env.database!.accessMode) }}
+              </z-badge>
+            }
+            @if (env.protected) {
+              <z-badge status="warning">
+                <z-icon name="lock" size="sm" />
+                Geschützt
+              </z-badge>
+            }
+            @if (healthByEnv()[env.id]; as cardHealth) {
+              <z-badge
+                [status]="cardHealth.ok ? 'success' : 'danger'"
+                [dot]="true"
+                [title]="cardHealth.error || cardHealth.finalUrl || cardHealth.url"
+              >
+                {{ healthBadgeText(cardHealth) }}
+              </z-badge>
+            }
+          </div>
+        </button>
+      }
+
+      @if (isCreatingNew()) {
+        <div class="env-card env-card--active" role="status">
+          <div class="env-card__head">
+            <span class="env-card__title">{{ draftName() || 'Neue Umgebung' }}</span>
+            <z-badge status="info" [dot]="true">NEU</z-badge>
+          </div>
+          <span class="caption z-muted">Noch nicht gespeichert</span>
+        </div>
+      }
+    </section>
+
+    <!-- Studio Tabs + Quick Actions on one clean row -->
+    <div class="env-studio-tabs">
+      <z-segment
+        ariaLabel="Umgebungs-Studio Bereiche"
+        [options]="studioTabOptions()"
+        [value]="activeTab()"
+        (valueChange)="onTabChange($event)"
+      />
+      @if (selectedEnv(); as env) {
+        <div class="z-cluster">
+          @if (!isCreatingNew()) {
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [disabled]="probingHealthFor() === env.id || (!env.healthUrl && !env.baseUrl)"
+              (click)="probeSelectedEnvHealth()"
+            >
+              <z-icon name="monitor_heart" size="sm" />
+              {{ probingHealthFor() === env.id ? 'Prüfe…' : 'Health prüfen' }}
+            </button>
+          }
+          @if (env.baseUrl) {
+            <a
+              zBtn="ghost"
+              size="sm"
+              [href]="env.baseUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <z-icon name="open_in_new" size="sm" />
+              App öffnen
+            </a>
+          }
+          <a zBtn="ghost" size="sm" routerLink="/kubernetes">
+            <z-icon name="dns" size="sm" />
+            Kubernetes
+          </a>
+        </div>
+      }
+    </div>
+
+    <app-env-overview-tab
+      [hidden]="activeTab() !== 'overview'"
+      [isCreatingNew]="isCreatingNew()"
+      [selectedEnv]="selectedEnv()"
+      [selectedEnvHealth]="selectedEnvHealth()"
+      [savingEnv]="savingEnv()"
+      [deletingEnv]="deletingEnv()"
+      [draft]="overviewDraft()"
+      [k8sContexts]="k8sContexts()"
+      [k8sNamespaces]="k8sNamespaces()"
+      [sshHosts]="sshHosts()"
+      [workspaceLayers]="workspaceLayers()"
+      [environments]="environments()"
+      (nameChange)="onDraftNameChange($event)"
+      (kindChange)="onDraftKindChange($event)"
+      (kubeContextSelect)="onKubeContextSelected($event)"
+      (draftPatch)="patchOverviewDraft($event)"
+      (linkAdd)="addLink($event)"
+      (linkRemove)="removeLink($event)"
+      (selectEnvByTarget)="selectEnvironmentByTarget($event)"
+      (save)="saveEnvironment()"
+      (cancelCreate)="cancelCreateEnvironment()"
+      (deleteEnv)="deleteSelectedEnvironment()"
+    />
+
+    @if (isTabVisited('k8s')) {
+      <app-env-k8s-tab
+        [hidden]="activeTab() !== 'k8s'"
+        [workspaceId]="workspaceId()"
+        [selectedEnv]="selectedEnv()"
+        [isCreatingNew]="isCreatingNew()"
+        [resetToken]="tabResetToken()"
+        (errorChange)="errorMsg.set($event)"
+      />
+    }
+
+    @if (isTabVisited('browser')) {
+      <app-env-browser-tab
+        [hidden]="activeTab() !== 'browser'"
+        [workspaceId]="workspaceId()"
+        [selectedEnv]="selectedEnv()"
+        [isCreatingNew]="isCreatingNew()"
+        [savingEnv]="savingEnv()"
+        [credentials]="draftCredentials()"
+        [resetToken]="tabResetToken()"
+        (saveCredentials)="saveCredentials($event)"
+        (errorChange)="errorMsg.set($event)"
+      />
+    }
+
+    @if (isTabVisited('database')) {
+      <app-env-database-tab
+        [hidden]="activeTab() !== 'database'"
+        [workspaceId]="workspaceId()"
+        [selectedEnv]="selectedEnv()"
+        [isCreatingNew]="isCreatingNew()"
+        [savingEnv]="savingEnv()"
+        [draftDb]="draftDb()"
+        [sshHosts]="sshHosts()"
+        [isActive]="activeTab() === 'database'"
+        [resetToken]="tabResetToken()"
+        (dbPatch)="patchDb($event)"
+        (saveDb)="saveEnvironment()"
+      />
+    }
+
+    @if (isTabVisited('knowledge')) {
+      <app-env-knowledge-tab
+        [hidden]="activeTab() !== 'knowledge'"
+        [workspaceId]="workspaceId()"
+        [selectedEnv]="selectedEnv()"
+        [isCreatingNew]="isCreatingNew()"
+        (environmentReplaced)="replaceEnvironment($event)"
+        (knowledgeEntryAdded)="onKnowledgeAdded($event)"
+        (knowledgeEntryDeleted)="onKnowledgeDeleted($event)"
+        (errorChange)="errorMsg.set($event)"
+      />
+    }
+  }
+}

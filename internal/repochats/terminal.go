@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 // BuildResumeCommand builds a clean, copy-paste-ready shell command that switches into repoPath
@@ -24,7 +25,7 @@ func buildResumeCommandWithBinary(providerID, customBinary, repoPath, sessionID,
 	if rp == "" {
 		return cliCmd
 	}
-	return fmt.Sprintf("cd %s && %s", shellSingleQuote(rp), cliCmd)
+	return fmt.Sprintf("cd %s && %s", fsutil.ShellQuote(rp), cliCmd)
 }
 
 func buildInteractiveCLICommand(providerID, customBinary, sessionID, model string) string {
@@ -386,10 +387,6 @@ func startDetachedTerminal(cmd *exec.Cmd, repoPath string) error {
 	return nil
 }
 
-func shellSingleQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
 func shellArg(s string) string {
 	if s == "" {
 		return "''"
@@ -401,7 +398,7 @@ func shellArg(s string) string {
 		case r >= '0' && r <= '9':
 		case r == '-' || r == '_' || r == '.' || r == ':' || r == '/' || r == '@' || r == '+':
 		default:
-			return shellSingleQuote(s)
+			return fsutil.ShellQuote(s)
 		}
 	}
 	return s

@@ -12,6 +12,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/secretvault"
 )
 
 const (
@@ -30,6 +33,7 @@ type storeFile struct {
 type Store struct {
 	mu        sync.RWMutex
 	path      string
+	vault     *secretvault.Vault
 	instances []InstanceConfig
 }
 
@@ -43,6 +47,7 @@ func NewStore(dataDir string) (*Store, error) {
 
 	s := &Store{
 		path:      filepath.Join(dir, forgesFileName),
+		vault:     secretvault.New(dir),
 		instances: []InstanceConfig{},
 	}
 
@@ -82,6 +87,13 @@ func (s *Store) load() error {
 
 	s.instances = make([]InstanceConfig, 0, len(loaded))
 	for _, inst := range loaded {
+		if inst.Token != "" {
+			dec, err := s.vault.Decrypt(inst.Token)
+			if err != nil {
+				return fmt.Errorf("decrypt token for forge instance %q: %w", inst.ID, err)
+			}
+			inst.Token = dec
+		}
 		inst.HasToken = strings.TrimSpace(inst.Token) != ""
 		inst.TokenHint = MaskToken(inst.Token)
 		inst.defaultNamespaceSet = false
@@ -501,12 +513,18 @@ func (s *Store) generateUniqueIDLocked() (string, error) {
 }
 
 func (s *Store) saveLocked() error {
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create forge store directory: %w", err)
+	toPersist := cloneInstances(s.instances)
+	for i := range toPersist {
+		if toPersist[i].Token != "" {
+			enc, err := s.vault.Encrypt(toPersist[i].Token)
+			if err != nil {
+				return fmt.Errorf("encrypt forge token: %w", err)
+			}
+			toPersist[i].Token = enc
+		}
 	}
 
-	payload := storeFile{Instances: s.instances}
+	payload := storeFile{Instances: toPersist}
 	if payload.Instances == nil {
 		payload.Instances = []InstanceConfig{}
 	}
@@ -517,41 +535,9 @@ func (s *Store) saveLocked() error {
 	}
 	data = append(data, '\n')
 
-	tmp, err := os.CreateTemp(dir, ".forges-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp forge store file: %w", err)
+	if err := fsutil.WriteFileAtomicWithDir(s.path, data, 0o700, 0o600); err != nil {
+		return fmt.Errorf("write forge store file: %w", err)
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("chmod temp forge store file: %w", err)
-	}
-
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp forge store file: %w", err)
-	}
-
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("sync temp forge store file: %w", err)
-	}
-
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp forge store file: %w", err)
-	}
-
-	if err := os.Rename(tmpPath, s.path); err != nil {
-		return fmt.Errorf("commit forge store file: %w", err)
-	}
-	cleanup = false
 	return nil
 }
 

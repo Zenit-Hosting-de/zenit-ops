@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/netguard"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/reviewer"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/scheduler"
@@ -238,8 +239,18 @@ func (s *Server) handleTestAutomationWebhook(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	targetURL := strings.TrimSpace(body.URL)
-	if !strings.HasPrefix(targetURL, "http://") && !strings.HasPrefix(targetURL, "https://") {
+	if !strings.HasPrefix(strings.ToLower(targetURL), "http://") && !strings.HasPrefix(strings.ToLower(targetURL), "https://") {
 		writeErr(w, http.StatusBadRequest, "Webhook-URL muss mit http:// oder https:// beginnen")
+		return
+	}
+	webhookPolicy := netguard.URLPolicy{
+		AllowLoopback: true,
+		BlockSelf:     true,
+		BlockMetadata: true,
+	}
+	parsedURL, err := netguard.ValidateOutboundURL(targetURL, webhookPolicy)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("Webhook-URL blockiert: %v", err))
 		return
 	}
 	label := strings.TrimSpace(body.Name)
@@ -261,14 +272,17 @@ func (s *Server) handleTestAutomationWebhook(w http.ResponseWriter, r *http.Requ
 	start := time.Now()
 	reqCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, targetURL, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, parsedURL.String(), bytes.NewReader(payload))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("ungültige URL: %v", err))
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "Zenit-Ops-Automation/1.0")
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := netguard.NewHardenedHTTPClient(10*time.Second, 5, webhookPolicy)
+	if tr, ok := client.Transport.(*http.Transport); ok {
+		defer tr.CloseIdleConnections()
+	}
 	resp, err := client.Do(req)
 	durMs := time.Since(start).Milliseconds()
 	if err != nil {

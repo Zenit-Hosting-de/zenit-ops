@@ -1,0 +1,920 @@
+<z-page-header
+  title="Pipelines &amp; Multi-Agent-Workflow"
+  [sub]="state.selectedWorkspace() ? 'Parallele Multi-Repo-Orchestrierung für ' + state.selectedWorkspace()!.name + ' (isolierte git worktrees + Cross-Repo PRs)' : 'Konfigurierbarer Layer-Graph & ephemere Multi-Agent-Pipelines'"
+>
+  @if (state.selectedWorkspace(); as ws) {
+    <button
+      zBtn="primary"
+      size="sm"
+      type="button"
+      [attr.aria-expanded]="isStartFormOpen()"
+      (click)="toggleStartForm()"
+    >
+      <z-icon [name]="isStartFormOpen() && state.activePipelineRuns().length > 0 ? 'close' : 'add'" size="sm" />
+      {{ isStartFormOpen() && state.activePipelineRuns().length > 0 ? 'Formular schließen' : 'Neue Pipeline' }}
+    </button>
+    <button zBtn="secondary" size="sm" type="button" [cdkMenuTriggerFor]="presetMenu">
+      <z-icon name="hub" size="sm" />
+      Topologie-Preset ▾
+    </button>
+    <ng-template #presetMenu>
+      <z-menu>
+        <button zMenuItem icon="hub" (triggered)="applyPreset('steuerer-hub')">
+          Multi-Repo Hub-&amp;-Spoke (Hub → 4 isolierte Repos)
+        </button>
+        <button zMenuItem icon="bolt" (triggered)="applyPreset('antigravity-4')">
+          4 Agenten (Direkt: Backend → FE/Service)
+        </button>
+        <button zMenuItem icon="travel_explore" (triggered)="applyPreset('antigravity-browser-qa')">
+          5 Agenten + Browser QA
+        </button>
+        <z-menu-separator />
+        <button zMenuItem icon="auto_awesome" (triggered)="applyPreset('default-multi-repo')">
+          4 Agenten (Workspace-Standard-Provider)
+        </button>
+      </z-menu>
+    </ng-template>
+    <button zBtn="ghost" size="sm" type="button" (click)="addQuickWorker()">
+      <z-icon name="add" size="sm" />
+      Worker
+    </button>
+    @if (activeRun(); as run) {
+      @if (isRunActive(run)) {
+        <button zBtn="danger" size="sm" type="button" (click)="abortRun(run.id)">
+          <z-icon name="stop_circle" size="sm" />
+          Pipeline abbrechen
+        </button>
+      }
+    }
+  }
+</z-page-header>
+
+@if (!state.selectedWorkspace()) {
+  <z-empty-state title="Kein Workspace ausgewählt">
+    Wähle links einen Workspace aus oder richte ein Multi-Repo-Projekt im Assistenten ein.
+    <a zBtn="primary" routerLink="/setup" zEmptyAction>Multi-Repo Projekt einrichten</a>
+  </z-empty-state>
+} @else {
+  @let ws = state.selectedWorkspace()!;
+
+  <!-- Prominent Banners: Parallel Approvals, Verifier CHANGES_REQUESTED & Parallel HITL Blocked Layers -->
+  @if (activeRun(); as run) {
+    <app-pipeline-attention-banners
+      [run]="run"
+      [acting]="acting()"
+      [showResumeForm]="showResumeForm()"
+      [humanAnswerDrafts]="humanAnswerDrafts()"
+      [(continuationNote)]="continuationNote"
+      (decideApproval)="decideApproval($event.runId, $event.approved, $event.layerId)"
+      (submitAnswer)="submitHumanAnswer($event.runId, $event.layerId)"
+      (humanAnswerChange)="setHumanAnswerDraft($event.layerId, $event.value)"
+      (retryLayer)="retryLayer($event.runId, $event.layerId)"
+      (openReview)="openReviewTab()"
+      (openReviewDone)="openReviewForDoneLayers($event)"
+      (toggleResumeForm)="toggleResumeForm()"
+      (closeResumeForm)="showResumeForm.set(false)"
+      (continueRun)="continueRun($event.runId, $event.layerId)"
+      (retryAllFailed)="retryAllFailed($event)"
+      (retryLayerHook)="retryLayerHook($event.runId, $event.layerId)"
+      (skipHook)="skipHook($event.runId, $event.layerId)"
+    />
+  }
+
+  <z-tab-group ariaLabel="Pipeline Ansichten" [(value)]="activeTab" (valueChange)="onTabChange($event)">
+    <!-- TAB 1: Live Pipeline View -->
+    <z-tab-panel value="live" label="Live-Pipeline-View">
+      <div class="z-stack pipe-live-tab-body">
+        @if (state.activePipelineRuns().length > 0) {
+          <div class="pipe-run-selector-bar">
+            <div class="pipe-run-selector-bar__control">
+              <label for="pipe-run-select" class="caption"><strong>Aktiver Run:</strong></label>
+              <div class="pipe-run-selector-bar__select">
+                <z-select size="sm">
+                  <select
+                    id="pipe-run-select"
+                    [ngModel]="activeRun()?.id ?? ''"
+                    (ngModelChange)="onSelectRun($event)"
+                    name="selectedRun"
+                  >
+                    @for (r of state.activePipelineRuns(); track r.id) {
+                      @let rStats = runLayerStats(r);
+                      <option [value]="r.id">{{ r.id }} · {{ r.status }} ({{ rStats.done }}/{{ rStats.total }} DONE) · {{ r.ticket.slice(0, 48) }}</option>
+                    }
+                  </select>
+                </z-select>
+              </div>
+            </div>
+            <div class="z-cluster">
+              <z-badge status="neutral">{{ state.activePipelineRuns().length }} Runs</z-badge>
+              @if (activeRun(); as run) {
+                <z-badge [status]="runBadgeStatus(run.status)" [dot]="true">{{ run.status }}</z-badge>
+              }
+            </div>
+          </div>
+        }
+
+        <!-- Start New Pipeline Run (collapsed by default when runs exist) -->
+        @if (isStartFormOpen()) {
+          <z-panel title="Neue Multi-Layer-Pipeline starten">
+            @if (state.activePipelineRuns().length > 0) {
+              <div class="z-cluster" zPanelActions>
+                <button zBtn="ghost" size="sm" type="button" (click)="showStartForm.set(false)">
+                  <z-icon name="close" size="sm" />
+                  Schließen
+                </button>
+              </div>
+            }
+            @if (layers().length === 0) {
+              <z-alert status="info" title="Noch keine Ebenen konfiguriert">
+                Klicke oben auf „Topologie-Preset ▾“ (z. B. Steuerer-Hub für einen zentralen Steuerer mit isolierten Repos) oder wechsle zum Tab „Layer-Konfigurator“.
+              </z-alert>
+            } @else {
+              @if (hubLayer(); as hub) {
+                <div class="pipe-hub-callout">
+                  <div class="z-cluster">
+                    <z-badge status="info" [dot]="true">STEUERER-HUB AKTIV</z-badge>
+                    <span class="body-sm">
+                      <strong>{{ hub.name }}</strong> (Read-Only) verteilt Aufgaben gezielt &amp; parallel an:
+                      <span class="z-mono">{{ hub.triggers.join(', ') || 'alle Spokes' }}</span>
+                    </span>
+                  </div>
+                  <span class="caption z-muted">
+                    Strikte Repo-Isolation (Cross-Repo nur über <code>{{ hub.id }}</code>, Ausnahme: <code>frontend ↔ ui-lib</code>)
+                  </span>
+                </div>
+              }
+
+              <form class="z-stack" (ngSubmit)="startPipeline()">
+                <z-field
+                  label="Ticket / Aufgabenbeschreibung"
+                  for="pipe-ticket"
+                  [hint]="(hubLayer() ? 'Der Steuerer analysiert das Ticket Read-Only über alle Repos, überspringt irrelevante Repos und startet relevante Repos PARALLEL in eigenen Worktrees.' : 'Nachgelagerte Repos starten nach Abschluss automatisch PARALLEL in eigenen Worktrees.') + ' (Strg+Enter / Cmd+Enter zum Starten)'"
+                >
+                  <textarea
+                    zInput
+                    id="pipe-ticket"
+                    name="ticket"
+                    rows="2"
+                    [(ngModel)]="ticketPrompt"
+                    (keydown.control.enter)="onTicketSubmitShortcut($event)"
+                    (keydown.meta.enter)="onTicketSubmitShortcut($event)"
+                    placeholder="z. B. Neuen API-Endpunkt im Backend bauen, im Service/Daemon umsetzen und im Frontend anzeigen"
+                  ></textarea>
+                </z-field>
+
+                <div class="z-cluster">
+                  <button zBtn="primary" type="submit" [loading]="starting()">
+                    <z-icon name="play_arrow" size="sm" />
+                    Pipeline starten
+                  </button>
+                  <button zBtn="secondary" type="button" size="sm" [loading]="prePlanning()" (click)="previewPrePlan()">
+                    <z-icon name="account_tree" size="sm" />
+                    Pre-Plan (0 Tokens)
+                  </button>
+                  @if (useWorktrees) {
+                    <z-badge status="info">Worktrees</z-badge>
+                  }
+                  @if (autoPlan) {
+                    <z-badge status="info">Auto-Plan</z-badge>
+                  }
+                  @if (enableVerifier) {
+                    <z-badge status="success">Verifier{{ maxVerifierFixLoops > 0 ? ' · ' + maxVerifierFixLoops + '× Auto-Fix' : '' }}</z-badge>
+                  }
+                  @if (autoCreatePRs) {
+                    <z-badge status="success">Auto-MR/PR + KI-Review</z-badge>
+                  }
+                  @if (autoMergeToDevelop) {
+                    <z-badge status="warning">Auto-Merge → {{ autoMergeTargetBranch.trim() || 'develop' }}</z-badge>
+                  }
+                  <button zBtn="ghost" size="sm" type="button" (click)="activeTab = 'pr-review'">
+                    <z-icon name="fact_check" size="sm" />
+                    MR/PR-Review-Regeln
+                  </button>
+                </div>
+
+                <z-disclosure summary="Erweiterte Pipeline-Optionen (Start-Ebene, Auto-MR/PR, Auto-Merge, Retries)">
+                  <div class="z-stack pipe-disclosure-body">
+                    <z-field label="Start-Ebene" for="pipe-start-layer">
+                      <z-select>
+                        <select id="pipe-start-layer" name="startLayer" [(ngModel)]="startLayer">
+                          @for (l of layers(); track l.id) {
+                            <option [value]="l.id">{{ l.name }} ({{ l.role || l.id }})</option>
+                          }
+                        </select>
+                      </z-select>
+                    </z-field>
+
+                    <div class="z-cluster">
+                      <z-toggle [(checked)]="useWorktrees" ariaLabel="Isolierte Git-Worktrees verwenden" />
+                      <span class="body-sm z-muted">Isolierte Git-Worktrees</span>
+                      <z-toggle [(checked)]="autoRetry" ariaLabel="Automatischer Retry bei postHook-Fehler" />
+                      <span class="body-sm z-muted">1× Auto-Retry</span>
+                      <z-toggle [(checked)]="autoPlan" ariaLabel="Hybrid Organisator-Agent aktivieren" />
+                      <span class="body-sm z-muted">Organisator-Planer</span>
+                      <z-toggle [(checked)]="enableVerifier" ariaLabel="Read-Only Verifier-Gate am Ende aktivieren" />
+                      <span class="body-sm z-muted">Read-Only Verifier-Gate</span>
+                      <z-toggle [(checked)]="strictOutcome" ariaLabel="Striktes STATUS-Outcome erzwingen" />
+                      <span class="body-sm z-muted">Striktes Outcome</span>
+                    </div>
+
+                    <div class="z-cluster">
+                      <z-toggle [(checked)]="autoCreatePRs" ariaLabel="Auto-PRs/MRs nach Abschluss erstellen" />
+                      <span class="body-sm z-muted">Auto-PRs/MRs erstellen (+ automatisches KI-Review)</span>
+                      @if (autoCreatePRs) {
+                        <z-checkbox [(checked)]="autoPRDraft" ariaLabel="Auto-PRs als Draft erstellen">
+                          Als Draft
+                        </z-checkbox>
+                      }
+                      <z-toggle
+                        [(checked)]="autoMergeToDevelop"
+                        ariaLabel="Nach Verifier-PASS automatisch in Ziel-Branch mergen (geschützte Branches gesperrt)"
+                      />
+                      <span class="body-sm z-muted">Auto-Merge → {{ autoMergeTargetBranch.trim() || 'develop' }}</span>
+                      <div class="z-cluster pipe-stack-xs">
+                        <label for="pipe-verifier-loops" class="body-sm z-muted">Verifier-Auto-Fix-Loop:</label>
+                        <z-select size="sm" class="pipe-loops-select">
+                          <select
+                            id="pipe-verifier-loops"
+                            name="maxVerifierFixLoops"
+                            [(ngModel)]="maxVerifierFixLoops"
+                          >
+                            <option [ngValue]="0">0 (Aus)</option>
+                            <option [ngValue]="1">1× Loop</option>
+                            <option [ngValue]="2">2× Loops</option>
+                            <option [ngValue]="3">3× Loops</option>
+                          </select>
+                        </z-select>
+                      </div>
+                    </div>
+
+                    @if (autoMergeToDevelop) {
+                      <div class="ops-form-row">
+                        <z-field
+                          label="Ziel-Branch (Auto-Merge)"
+                          for="pipe-automerge-target"
+                          hint="Branch, in den nach Verifier-PASS automatisch gemergt wird."
+                        >
+                          <input
+                            zInput
+                            id="pipe-automerge-target"
+                            name="autoMergeTargetBranch"
+                            [mono]="true"
+                            [(ngModel)]="autoMergeTargetBranch"
+                            placeholder="develop"
+                          />
+                        </z-field>
+                        <z-field
+                          label="Geschützte Branches (kommagetrennt)"
+                          for="pipe-protected-branches"
+                          hint="Diese Branches (inkl. Wildcards wie release/*) werden niemals automatisch gemergt."
+                        >
+                          <input
+                            zInput
+                            id="pipe-protected-branches"
+                            name="protectedBranchesText"
+                            [mono]="true"
+                            [(ngModel)]="protectedBranchesText"
+                            placeholder="main, master, prod, production, release/*, hotfix/*"
+                          />
+                        </z-field>
+                      </div>
+                    }
+                  </div>
+                </z-disclosure>
+
+                @if (configuredDeployLayers().length > 0) {
+                  <div class="pipe-deploy-preview-strip caption">
+                    <z-icon name="rocket_launch" size="sm" />
+                    <strong>Konfigurierte Release-Automation:</strong>
+                    @for (dl of configuredDeployLayers(); track dl.id) {
+                      <z-badge [status]="dl.deployMode === 'ssh' ? 'warning' : 'info'">
+                        {{ dl.id }}:
+                        @if (dl.deployMode === 'ssh') {
+                          SSH → {{ dl.deployTarget || '?' }} ({{ dl.deployEnvironment || 'dev' }})
+                        } @else {
+                          GitLab CI ({{ dl.targetBranch || 'default' }})
+                        }
+                        {{ dl.autoDeploy ? ' · Auto' : '' }}
+                      </z-badge>
+                    }
+                  </div>
+                }
+              </form>
+
+              @if (prePlanPreview(); as pp) {
+                <div class="z-stack pipe-preplan-box">
+                  <div class="z-cluster">
+                    <z-badge status="info">{{ pp.mode }}</z-badge>
+                    <span class="title-sm">Zero-LLM Pre-Plan Vorschau</span>
+                    @if (pp.riskLevel) {
+                      <z-badge [status]="pp.riskLevel === 'high' ? 'danger' : pp.riskLevel === 'medium' ? 'warning' : 'success'">
+                        Risiko: {{ pp.riskLevel }} ({{ pp.riskScore ?? 0 }})
+                      </z-badge>
+                    }
+                  </div>
+                  @if (pp.rationale) {
+                    <p class="caption z-muted pipe-reset-margin">{{ pp.rationale }}</p>
+                  }
+                </div>
+              }
+            }
+          </z-panel>
+        }
+
+        <!-- Steuerer-Hub Topology, Dispatch Rationale & Mediation Queue -->
+        @if (activeHubView(); as hubView) {
+          <app-pipeline-steuerer-hub
+            [hubView]="hubView"
+            [run]="activeRun()"
+            [hideOrganisatorPlan]="shouldHideOrganisatorPlan(activeRun())"
+          />
+        }
+
+        <!-- Organisator Plan & Synthesis Banners when active run has plan/synthesis -->
+        @if (activeRun(); as run) {
+          @if (run.plan; as plan) {
+            @if (!shouldHideOrganisatorPlan(run)) {
+              <z-panel title="Organisator-Agent Plan">
+                <div class="z-cluster" zPanelActions>
+                  <z-badge status="info">{{ plan.mode }}</z-badge>
+                  @if (plan.riskLevel) {
+                    <z-badge [status]="plan.riskLevel === 'high' ? 'danger' : plan.riskLevel === 'medium' ? 'warning' : 'success'">
+                      Risiko: {{ plan.riskLevel }}
+                    </z-badge>
+                  }
+                  <z-badge status="neutral">{{ plan.selectedLayers.length }} aktive Ebenen</z-badge>
+                </div>
+                @if (plan.rationale && !isDuplicatePlanRationale(plan.rationale)) {
+                  <p class="body-sm z-muted pipe-reset-margin">{{ plan.rationale }}</p>
+                }
+              </z-panel>
+            }
+          }
+
+          @if (run.synthesis; as syn) {
+            @let synFindings = runReviewFindings(run);
+            <z-panel title="Organisator-Synthese &amp; Qualitäts-Gate (SPOC)">
+              <div class="z-cluster" zPanelActions>
+                <z-badge
+                  [status]="syn.verdict === 'PASS' ? 'success' : syn.verdict === 'WARN' ? 'warning' : 'danger'"
+                  [dot]="true"
+                >
+                  {{ syn.verdict }}
+                </z-badge>
+                @if (syn.verifierAgent || syn.verifierVerdict) {
+                  <z-badge [status]="verifierBadgeStatus(syn)" [dot]="isVerifierChangesRequested(run)">
+                    Verifier: {{ syn.verifierAgent || 'verifier' }} ({{ syn.verifierVerdict || syn.verdict || 'OK' }})
+                  </z-badge>
+                }
+                <z-badge [status]="syn.criticalFindings > 0 ? 'danger' : syn.warningFindings > 0 ? 'warning' : 'success'">
+                  Diff-Gate: {{ syn.criticalFindings }} krit. / {{ syn.warningFindings }} Warn.
+                </z-badge>
+              </div>
+              <div class="z-stack">
+                @if (isVerifierChangesRequested(run)) {
+                  <z-alert status="danger" title="Verifier-Gate meldet CHANGES_REQUESTED — Pipeline pausiert zur Nachbesserung">
+                    Bitte prüfe die untenstehenden Verifier-Findings und starte die betroffene Ebene nach Behebung bzw. mit Anweisung neu.
+                  </z-alert>
+                }
+                <p class="body-sm pipe-reset-margin">{{ syn.summary }}</p>
+                @if (syn.verifierOutput) {
+                  <pre class="ops-pipe-log mono-sm">{{ syn.verifierOutput }}</pre>
+                }
+                @if (synFindings.length > 0) {
+                  <div class="z-stack pipe-stack-xs">
+                    <span class="caption"><strong>Diff-Review Findings ({{ synFindings.length }}):</strong></span>
+                    @for (item of synFindings; track item.layerId + ':' + item.finding.file + ':' + (item.finding.line ?? 0) + ':' + item.finding.message) {
+                      <div class="pipe-finding-row caption">
+                        <z-badge [status]="item.finding.severity === 'critical' ? 'danger' : item.finding.severity === 'warning' ? 'warning' : 'info'">
+                          {{ item.finding.severity }}
+                        </z-badge>
+                        <z-badge status="neutral">{{ item.layerName }}</z-badge>
+                        <span class="z-mono">{{ item.finding.file }}{{ item.finding.line ? ':' + item.finding.line : '' }}</span>
+                        <span>{{ item.finding.message }}</span>
+                      </div>
+                    }
+                  </div>
+                }
+              </div>
+            </z-panel>
+          }
+        }
+
+        <!-- Visual Connected Layer Chain -->
+        <z-panel title="Visueller Multi-Agent-Graph (DAG · Fan-Out &amp; Fan-In)">
+          @if (activeRun(); as run) {
+            <div class="z-cluster" zPanelActions>
+              @let runStats = runLayerStats(run);
+              @let runTokens = liveRunTotalTokens(run);
+              @let runCost = liveRunCost(run);
+              <z-badge [status]="runBadgeStatus(run.status)" [dot]="true">{{ run.status }}</z-badge>
+              @if (runStats.total > 0) {
+                <z-badge [status]="runStats.done === runStats.total ? 'success' : runStats.done > 0 ? 'info' : 'neutral'">
+                  {{ runStats.done }}/{{ runStats.total }} DONE
+                </z-badge>
+              }
+              @if (runStats.failed > 0) {
+                <z-badge status="danger" [dot]="true">
+                  {{ runStats.failed }} {{ runStats.failedHook === runStats.failed ? 'FAILED_HOOK' : 'FAILED' }}
+                </z-badge>
+              }
+              @if (runStats.awaitingApproval > 0) {
+                <z-badge status="warning" [dot]="true">
+                  {{ runStats.awaitingApproval }} AWAITING_APPROVAL
+                </z-badge>
+              }
+              @if (run.activeLayers && run.activeLayers.length > 1) {
+                <z-badge status="info">{{ run.activeLayers.length }} parallel aktiv</z-badge>
+              }
+              @if (run.useWorktrees) {
+                <z-badge status="success">Worktrees aktiv</z-badge>
+              }
+              @if (run.autoPlan) {
+                <z-badge status="info">Auto-Plan</z-badge>
+              }
+              @if (run.enableVerifier) {
+                <z-badge status="info">Verifier-Gate</z-badge>
+              }
+              @if (run.autoCreatePRs) {
+                <z-badge status="info">Auto-PRs{{ run.autoPRDraft ? ' (Draft)' : '' }}</z-badge>
+              }
+              @if (run.autoMergeToDevelop) {
+                <z-badge status="success">Auto-Merge → {{ runAutoMergeTarget(run) }}</z-badge>
+              }
+              @if (run.maxVerifierFixLoops && run.maxVerifierFixLoops > 0) {
+                <z-badge status="neutral">
+                  Fix-Loops: {{ run.verifierFixCount ?? 0 }}/{{ run.maxVerifierFixLoops }}
+                </z-badge>
+              }
+              <z-badge status="neutral">Hops: {{ run.hopCount }}/{{ run.maxHops }}</z-badge>
+              <z-badge status="neutral">{{ formatDuration(liveRunDurationSec(run)) }}</z-badge>
+              @if (runTokens > 0) {
+                <z-badge status="neutral">{{ formatTokens(runTokens) }}</z-badge>
+              }
+              <z-badge status="neutral">{{ formatCostUsd(runCost) }}</z-badge>
+              @if (canResumeRun(run)) {
+                <button
+                  zBtn="primary"
+                  size="sm"
+                  type="button"
+                  [loading]="acting()"
+                  [attr.aria-expanded]="showResumeForm()"
+                  (click)="toggleResumeForm()"
+                >
+                  <z-icon name="play_arrow" size="sm" />
+                  Fortsetzen (Resume)
+                </button>
+              }
+              @if (failedLayersCount(run) > 1) {
+                <button zBtn="secondary" size="sm" type="button" [loading]="acting()" (click)="retryAllFailed(run.id)">
+                  <z-icon name="restart_alt" size="sm" />
+                  Alle fehlgeschlagenen wiederholen
+                </button>
+              }
+              @if (!isRunActive(run)) {
+                <button zBtn="secondary" size="sm" type="button" [loading]="acting()" (click)="cloneRun(run)">
+                  <z-icon name="content_copy" size="sm" />
+                  Erneut ausführen (Klonen)
+                </button>
+                <button zBtn="ghost" size="sm" type="button" [loading]="acting()" (click)="deleteRun(run)">
+                  <z-icon name="delete" size="sm" />
+                  Lauf löschen
+                </button>
+              }
+              <button
+                [zBtn]="hasPartialSuccess(run) || (runStats.done > 0 && !isRunActive(run)) ? 'primary' : 'secondary'"
+                size="sm"
+                type="button"
+                (click)="hasPartialSuccess(run) ? openReviewForDoneLayers(run) : openReviewTab()"
+              >
+                <z-icon name="difference" size="sm" />
+                {{ hasPartialSuccess(run) ? 'Review & Teil-PRs (' + runStats.done + ' DONE)' : 'Review & PRs öffnen' }}
+              </button>
+            </div>
+          } @else {
+            <div class="z-cluster" zPanelActions>
+              <z-badge status="neutral">{{ layers().length }} Agenten konfiguriert</z-badge>
+              <z-badge status="neutral">Hops: 0/{{ maxHopsPreview() }}</z-badge>
+            </div>
+          }
+
+          @if (activeRun(); as run) {
+            @let runStats = runLayerStats(run);
+            @let wtChanges = runWorktreeChanges(run);
+            @let runTokens = liveRunTotalTokens(run);
+            @let runCost = liveRunCost(run);
+            @let costSum = liveRunCostSummary(run);
+            <div class="pipe-run-summary caption">
+              <div class="z-cluster">
+                <span class="z-mono">Lauf: <strong>{{ run.id }}</strong></span>
+                <z-badge [status]="runStats.done === runStats.total && runStats.total > 0 ? 'success' : runStats.done > 0 ? 'info' : 'neutral'">
+                  {{ runStats.done }}/{{ runStats.total }} DONE
+                </z-badge>
+                @if (runStats.failed > 0) {
+                  <z-badge status="danger">
+                    {{ runStats.failed }} fehlgeschlagen
+                  </z-badge>
+                }
+                @if (runStats.skipped > 0) {
+                  <z-badge status="neutral">{{ runStats.skipped }} übersprungen</z-badge>
+                }
+                <span class="z-mono z-muted">Dauer: <strong>{{ formatDuration(liveRunDurationSec(run)) }}</strong></span>
+                @if (runTokens > 0) {
+                  <span class="z-mono z-muted">Tokens: <strong>{{ formatTokens(runTokens) }}</strong></span>
+                }
+                <span class="z-mono z-muted">Gesamtkosten: <strong>{{ formatCostUsd(runCost) }}</strong></span>
+              </div>
+              <div class="z-cluster">
+                @if (wtChanges.hasChanges) {
+                  <z-badge status="warning" [dot]="true">
+                    Worktree-Änderungen: {{ wtChanges.changedRepos }} Repo(s){{ wtChanges.changedFiles > 0 ? ' · ' + wtChanges.changedFiles + ' Datei(en)' : wtChanges.commitCount > 0 ? ' · ' + wtChanges.commitCount + ' Commit(s)' : '' }}
+                  </z-badge>
+                } @else if (run.useWorktrees) {
+                  <z-badge status="neutral">Keine Worktree-Änderungen erkannt</z-badge>
+                } @else {
+                  <z-badge status="neutral">Worktrees inaktiv</z-badge>
+                }
+                @if (costSum) {
+                  @if (costSum.neonLayers > 0) {
+                    <z-badge status="info">Neon: {{ costSum.neonLayers }}</z-badge>
+                  }
+                  @if (costSum.hydrogenLayers > 0) {
+                    <z-badge status="success">Hydrogen: {{ costSum.hydrogenLayers }}</z-badge>
+                  }
+                  @if (costSum.otherLayers > 0) {
+                    <z-badge status="neutral">Andere: {{ costSum.otherLayers }}</z-badge>
+                  }
+                  @if (costSum.estimatedQuotaSavedPct > 0) {
+                    <z-badge status="success">~{{ roundPct(costSum.estimatedQuotaSavedPct) }}% Quota gespart</z-badge>
+                  }
+                }
+              </div>
+            </div>
+          }
+
+          @if (layers().length === 0) {
+            <p class="body-sm z-muted pipe-reset-margin">Keine Ebenen definiert.</p>
+          } @else {
+            <div class="ops-pipe-chain">
+              @for (l of layers(); track l.id; let idx = $index; let last = $last) {
+                @let exec = layerExec(l.id);
+                @let activeModel = exec?.model || l.model || '';
+                @let activeEffort = exec?.effort || l.effort || '';
+                @let phase = liveLayerPhase(l.id, exec);
+                @let layerTokens = liveLayerTokens(l.id, exec);
+                @let layerCost = liveLayerCost(l.id, exec);
+                <div class="ops-pipe-step">
+                  <article class="ops-pipe-node" [class]="nodeClass(exec?.status ?? 'IDLE')">
+                    <div class="ops-pipe-node__head">
+                      <div>
+                        <div class="z-cluster">
+                          <span class="title-sm">{{ l.name }}</span>
+                          @if (l.role || exec?.role) {
+                            <z-badge status="info">{{ exec?.role || l.role }}</z-badge>
+                          }
+                          @if (exec?.agentProfile || l.agentProfile) {
+                            <z-badge status="neutral">Persona: {{ exec?.agentProfile || l.agentProfile }}</z-badge>
+                          }
+                          @if ((exec?.access || l.access) === 'read-only') {
+                            <z-badge status="warning">Read-Only</z-badge>
+                          }
+                          @if (activeModel || activeEffort) {
+                            <z-badge
+                              [status]="modelBadgeStatus(activeModel)"
+                              [title]="exec?.routingReason || ''"
+                            >
+                              {{ formatModelEffort(activeModel, activeEffort) }}
+                            </z-badge>
+                          }
+                        </div>
+                        <div class="caption z-mono z-subtle">{{ l.id }} · {{ exec?.provider || l.provider || ws.defaultProvider }}</div>
+                        <div class="caption z-mono z-subtle">{{ exec?.repoPath || l.path }}</div>
+                        @if (exec?.routingReason) {
+                          <div class="caption z-subtle" [title]="exec!.routingReason">
+                            Routing: {{ exec!.routingReason }}
+                          </div>
+                        }
+                      </div>
+                      <div class="z-cluster">
+                        @if (phase) {
+                          <z-badge [status]="phaseBadgeStatus(phase)">{{ phaseLabel(phase) }}</z-badge>
+                        }
+                        <z-badge [status]="layerBadgeStatus(exec?.status ?? 'IDLE')" [dot]="true">
+                          {{ exec?.status ?? 'IDLE' }}
+                        </z-badge>
+                      </div>
+                    </div>
+
+                    <div class="ops-pipe-meta caption">
+                      <div class="z-cluster">
+                        @if (exec?.branch) {
+                          <z-badge status="info">{{ exec!.branch }}</z-badge>
+                        } @else if (l.autoBranchPrefix) {
+                          <span class="z-mono z-subtle">Auto-Branch: {{ l.autoBranchPrefix }}*</span>
+                        }
+                        @if (exec?.usingWorktree || l.useWorktree) {
+                          <z-badge status="success">Worktree</z-badge>
+                        }
+                        @if (liveLayerChangedCount(l.id, exec) > 0) {
+                          <z-badge status="warning">{{ liveLayerChangedCount(l.id, exec) }} Datei(en) geändert</z-badge>
+                        }
+                        @if (exec?.dirtyWarning) {
+                          <z-badge status="warning">Dirty Tree</z-badge>
+                        }
+                        @if (l.requireApproval) {
+                          <z-badge status="warning">Freigabe nötig</z-badge>
+                        }
+                        @if (l.triggerOnlyOnContractChange) {
+                          <z-badge status="neutral">Nur bei API-Änderung</z-badge>
+                        }
+                        @if (exec?.contractChanged) {
+                          <z-badge status="info">API geändert ({{ exec!.changedApiFiles?.length ?? 0 }})</z-badge>
+                        }
+                        @if (exec?.reviewSafe === true) {
+                          <z-badge status="success">Diff-Gate OK</z-badge>
+                        } @else if (exec?.reviewSafe === false) {
+                          <z-badge status="danger">Diff-Gate blockiert</z-badge>
+                        }
+                        @if (exec?.missingOutcomeMarker) {
+                          <z-badge status="warning">Kein STATUS-Marker</z-badge>
+                        }
+                        @if (layerTokens > 0) {
+                          <z-badge status="neutral" [title]="layerTokensTooltip(l.id, exec)">
+                            {{ formatTokens(layerTokens) }}
+                          </z-badge>
+                        }
+                        @if (layerCost > 0) {
+                          <z-badge status="neutral">{{ formatCostUsd(layerCost) }}</z-badge>
+                        }
+                        @if (exec?.prUrl) {
+                          <a [href]="exec!.prUrl" target="_blank" rel="noopener noreferrer" class="caption z-mono">PR öffnen ↗</a>
+                        }
+                      </div>
+
+                      <div class="z-cluster z-muted">
+                        @if (exec && exec.runtimeSec > 0) {
+                          <span class="z-mono">Laufzeit: {{ formatSec(exec.runtimeSec) }}&nbsp;s</span>
+                        }
+                        @if (l.postHook) {
+                          <span class="z-mono">Hook: {{ l.postHook }}</span>
+                        }
+                        @if (l.retryModel) {
+                          <span class="z-mono">Retry → {{ l.retryModel }}</span>
+                        }
+                        @if (exec?.hookStatus) {
+                          <z-badge [status]="exec!.hookStatus === 'PASSED' ? 'success' : exec!.hookStatus === 'FAILED' ? 'danger' : 'info'">
+                            Hook {{ exec!.hookStatus }}
+                          </z-badge>
+                        }
+                      </div>
+
+                      @if (l.triggers.length > 0 || l.canRequest.length > 0 || (l.dependsOn && l.dependsOn.length > 0)) {
+                        <div class="z-cluster z-subtle z-mono">
+                          @if (l.dependsOn && l.dependsOn.length > 0) {
+                            <span>⇐ Fan-In: {{ l.dependsOn.join(', ') }}</span>
+                          }
+                          @if (l.triggers.length > 0) {
+                            <span>→ parallel: {{ l.triggers.join(', ') }}</span>
+                          }
+                          @if (l.canRequest.length > 0) {
+                            <span>↔ req: {{ l.canRequest.join(', ') }}</span>
+                          }
+                        </div>
+                      }
+                    </div>
+
+                    @if (exec && (exec.status === 'RUNNING' || exec.status === 'HOOK_RUNNING' || (exec.eventCount ?? 0) > 0 || (exec.liveChangedFiles?.length ?? 0) > 0)) {
+                      <div class="z-stack pipe-telemetry-box">
+                        <div class="z-cluster">
+                          <z-badge [status]="exec.status === 'RUNNING' ? 'info' : 'neutral'" [dot]="exec.status === 'RUNNING'">
+                            {{ formatDuration(liveElapsedSec(l.id, exec)) }}
+                          </z-badge>
+                          @if (exec.status === 'RUNNING') {
+                            <z-badge [status]="liveIdleSec(l.id, exec) > 120 ? 'warning' : 'success'">
+                              Aktiv · vor {{ formatDuration(liveIdleSec(l.id, exec)) }}
+                            </z-badge>
+                          }
+                          <span class="caption z-mono z-muted">Events: {{ liveLayerEventCount(l.id, exec) }}</span>
+                          <span class="caption z-mono z-muted">Tools: {{ liveLayerToolCount(l.id, exec) }}</span>
+                          <span class="caption z-mono z-muted">Dateien: {{ liveLayerChangedCount(l.id, exec) }}</span>
+                        </div>
+                        @if (liveLayerActivityMsg(l.id, exec); as actMsg) {
+                          <div class="caption z-mono z-muted pipe-ellipsis">{{ actMsg }}</div>
+                        }
+                      </div>
+                    }
+
+                    @if (exec?.subtaskPrompt; as subtask) {
+                      <div class="pipe-subtask-prompt caption z-muted">
+                        <div
+                          class="pipe-subtask-prompt__text"
+                          [class.pipe-subtask-prompt__text--clamped]="!isSubtaskExpanded(l.id)"
+                        >
+                          <strong>Teilauftrag:</strong> {{ subtask }}
+                        </div>
+                        @if (isLongSubtaskPrompt(subtask)) {
+                          <div>
+                            <button
+                              zBtn="ghost"
+                              size="sm"
+                              type="button"
+                              [attr.aria-expanded]="isSubtaskExpanded(l.id)"
+                              (click)="toggleSubtaskExpanded(l.id)"
+                            >
+                              <z-icon [name]="isSubtaskExpanded(l.id) ? 'expand_less' : 'expand_more'" size="sm" />
+                              {{ isSubtaskExpanded(l.id) ? 'Weniger anzeigen' : 'Details anzeigen' }}
+                            </button>
+                          </div>
+                        }
+                      </div>
+                    }
+
+                    @if (exec?.changedApiFiles && exec!.changedApiFiles!.length > 0) {
+                      <div class="caption z-mono z-muted">
+                        API-Dateien: {{ exec!.changedApiFiles!.join(', ') }}
+                      </div>
+                    }
+
+                    @if (exec?.contractChanged && exec?.contractSnippet) {
+                      <pre class="ops-pipe-log mono-sm">{{ exec!.contractSnippet }}</pre>
+                    }
+
+                    @if (exec?.summary) {
+                      <p class="caption z-muted pipe-reset-margin">{{ exec!.summary }}</p>
+                    }
+
+                    @if (exec?.lastError) {
+                      <p class="caption pipe-reset-margin">{{ exec!.lastError }}</p>
+                    }
+
+                    @if (exec?.hookOutput && exec?.hookStatus === 'FAILED') {
+                      <pre class="ops-pipe-log mono-sm">{{ exec!.hookOutput }}</pre>
+                    }
+
+                    @if (activeRun(); as run) {
+                      <div class="z-cluster">
+                        @if (exec && exec.status === 'AWAITING_APPROVAL') {
+                          <button zBtn="primary" size="sm" type="button" [loading]="acting()" (click)="decideApproval(run.id, true, l.id)">
+                            <z-icon name="check_circle" size="sm" />
+                            Freigeben
+                          </button>
+                          <button zBtn="danger" size="sm" type="button" [loading]="acting()" (click)="decideApproval(run.id, false, l.id)">
+                            <z-icon name="cancel" size="sm" />
+                            Ablehnen
+                          </button>
+                        }
+                        @if (exec && (exec.status === 'FAILED_HOOK' || exec.status === 'FAILED' || exec.status === 'BLOCKED' || exec.status === 'ABORTED' || exec.status === 'NEEDS_REVIEW')) {
+                          <button zBtn="primary" size="sm" type="button" [loading]="acting()" (click)="retryLayer(run.id, l.id)">
+                            <z-icon name="replay" size="sm" />
+                            {{ exec.status === 'FAILED_HOOK' ? 'Retry mit Fehler-Log' : 'Ebene direkt fortsetzen' }}
+                          </button>
+                        }
+                        @if (exec && (exec.status === 'FAILED' || exec.status === 'FAILED_HOOK')) {
+                          <button
+                            zBtn="secondary"
+                            size="sm"
+                            type="button"
+                            [loading]="acting()"
+                            title="Führt nur den postHook erneut aus — ohne LLM-Aufruf oder Token-Verbrauch"
+                            (click)="retryLayerHook(run.id, l.id)"
+                          >
+                            <z-icon name="terminal" size="sm" />
+                            Nur Hook wiederholen
+                          </button>
+                          <button
+                            zBtn="secondary"
+                            size="sm"
+                            type="button"
+                            [loading]="acting()"
+                            title="Wiederholt ausschließlich diesen Layer ohne Downstream-Fan-Out"
+                            (click)="retryLayerOnly(run.id, l.id)"
+                          >
+                            <z-icon name="refresh" size="sm" />
+                            Nur diesen Layer wiederholen
+                          </button>
+                        }
+                        @if (exec && exec.status === 'FAILED_HOOK') {
+                          <button zBtn="ghost" size="sm" type="button" [loading]="acting()" (click)="skipHook(run.id, l.id)">
+                            <z-icon name="check" size="sm" />
+                            Hook überspringen
+                          </button>
+                        }
+                        @if (exec && (exec.status === 'RUNNING' || exec.status === 'HOOK_RUNNING' || exec.status === 'WAITING_UPSTREAM')) {
+                          <button zBtn="danger" size="sm" type="button" [loading]="acting()" (click)="abortRun(run.id)">
+                            Abbrechen
+                          </button>
+                        }
+                        @if (exec && (exec.status === 'DONE' || liveLayerChangedCount(l.id, exec) > 0)) {
+                          <button zBtn="secondary" size="sm" type="button" (click)="openReviewTab()">
+                            <z-icon name="difference" size="sm" />
+                            Review &amp; Diff
+                          </button>
+                        }
+                      </div>
+                    }
+                  </article>
+
+                  @if (!last) {
+                    <span class="ops-pipe-connector" aria-hidden="true">{{ connectorSymbol(l, layers()[idx + 1]) }}</span>
+                  }
+                </div>
+              }
+            </div>
+          }
+        </z-panel>
+
+        <!-- Live Telemetry, Agent Stream, Worktree Files, Q&A Log, Artifacts & History -->
+        @if (activeRun(); as run) {
+          <app-pipeline-live-telemetry
+            [run]="run"
+            [wsConnected]="state.wsConnected()"
+            [liveSnapshot]="liveSnapshot()"
+            [liveLayers]="liveLayersList()"
+            [totalLiveChangedFiles]="totalLiveChangedFiles()"
+            [liveFeedEvents]="liveFeedEvents()"
+            [filteredLiveEvents]="filteredLiveEvents()"
+            [liveOutputTailLines]="liveOutputTailLines()"
+            [loadingLive]="loadingLive()"
+            [liveLayerFilter]="liveLayerFilter()"
+            [liveTypeFilter]="liveTypeFilter()"
+            [nowTick]="nowTick()"
+            [artifactsOpen]="artifactsOpen()"
+            [loadingArtifacts]="loadingArtifacts()"
+            [artifactsError]="artifactsError()"
+            [pipelineArtifacts]="pipelineArtifacts()"
+            [expandedArtifactKeys]="expandedArtifactKeys()"
+            (liveLayerFilterChange)="liveLayerFilter.set($event)"
+            (liveTypeFilterChange)="liveTypeFilter.set($event)"
+            (refreshLive)="refreshLiveNow()"
+            (artifactsOpenChange)="onArtifactsDisclosureChange($event.open, $event.runId)"
+            (loadArtifacts)="loadPipelineArtifacts($event)"
+            (toggleArtifact)="toggleArtifactContent($event)"
+          />
+        }
+      </div>
+    </z-tab-panel>
+
+    <!-- TAB 2: Cross-Repo Review Center & 1-Click Linked PRs -->
+    <z-tab-panel value="review" label="Cross-Repo Review & PRs">
+      <app-pipeline-review-tab
+        [run]="activeRun()"
+        [layers]="layers()"
+        [configuredDeployLayers]="configuredDeployLayers()"
+        [reviewData]="reviewData()"
+        [selectedPRLayerIds]="selectedPRLayerIds()"
+        [lastPRResults]="lastPRResults()"
+        [lastMergeResult]="lastMergeResult()"
+        [lastDeployResult]="lastDeployResult()"
+        [liveSnapshot]="liveSnapshot()"
+        [liveLayers]="liveLayersList()"
+        [eventAutomations]="eventAutomations()"
+        [loadingReview]="loadingReview()"
+        [mergingWorktrees]="mergingWorktrees()"
+        [cleaningWorktrees]="cleaningWorktrees()"
+        [previewingPRs]="previewingPRs()"
+        [creatingPRs]="creatingPRs()"
+        [deployingRun]="deployingRun()"
+        [selectedDeployEnv]="selectedDeployEnv()"
+        [(prTitlePrefix)]="prTitlePrefix"
+        [(prDraft)]="prDraft"
+        [(prAutoMergeWhenGreen)]="prAutoMergeWhenGreen"
+        [(prodReleaseTag)]="prodReleaseTag"
+        (reloadReview)="loadReview($event)"
+        (mergeWorktrees)="mergeWorktreesLocally($event)"
+        (cleanupWorktrees)="cleanupWorktrees($event)"
+        (selectDonePRLayers)="selectDoneChangedLayers()"
+        (selectAllPRLayers)="selectAllChangedLayers()"
+        (clearPRLayers)="clearPRLayerSelection()"
+        (togglePRLayer)="togglePRLayerSelection($event.layerId, $event.checked)"
+        (previewPRs)="previewLinkedPRs($event)"
+        (createPRs)="createLinkedPRs($event)"
+        (deployEnvChange)="selectedDeployEnv.set($event)"
+        (deployRun)="handleDeployAction($event)"
+        (prodRelease)="triggerProdRelease($event.runId, $event.dryRun)"
+      />
+    </z-tab-panel>
+
+    <!-- TAB 3: MR / PR Review Workflow (GitLab MRs & GitHub PRs — Team & Pipeline) -->
+    <z-tab-panel value="pr-review" label="MR / PR Review">
+      <app-pipeline-pr-review-tab [workspaceId]="ws.id" />
+    </z-tab-panel>
+
+    <!-- TAB 4: No-Code Layer Configurator -->
+    <z-tab-panel value="config" label="Layer-Konfigurator">
+      <app-pipeline-config-tab
+        [layers]="layers()"
+        [providers]="resolvedProviders()"
+        [defaultProvider]="defaultProviderId()"
+        [sshGroups]="sshGroups()"
+        [sshHosts]="sshHosts()"
+        [savingLayers]="savingLayers()"
+        (autoDetectPaths)="autoDetectLayerPaths()"
+        (addQuickWorker)="addQuickWorker()"
+        (saveLayers)="saveLayers()"
+        (applyPreset)="applyPreset($event)"
+        (upsertLayer)="onUpsertLayer($event)"
+        (removeLayer)="removeLayer($event)"
+      />
+    </z-tab-panel>
+  </z-tab-group>
+}

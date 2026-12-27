@@ -1,0 +1,138 @@
+@if (isCreatingNew() || !selectedEnv()) {
+  <z-alert status="info">
+    Speichere die Umgebung zuerst, um dauerhaftes Umgebungs-Wissen zu pflegen.
+  </z-alert>
+} @else {
+  <z-alert status="info">
+    <strong>Automatischer Agenten-Kontext:</strong> Alle Einträge dieser Umgebungs-Wissensdatenbank werden dauerhaft gespeichert und automatisch in KI Browser-Tests, Subagents und den MCP-Server (<code>zenit_env_knowledge</code>) eingespeist.
+  </z-alert>
+
+  <z-panel title="Neuen Wissenseintrag hinzufügen" headingLevel="2">
+    <div class="z-stack env-stack-3">
+      <div class="env-grid-3">
+        <z-field label="Titel" for="kb-title">
+          <input
+            zInput
+            id="kb-title"
+            type="text"
+            [ngModel]="kbTitle()"
+            (ngModelChange)="kbTitle.set($event)"
+            placeholder="z. B. Seed-Daten &amp; Test-Tenant"
+          />
+        </z-field>
+        <z-field label="Kategorie" for="kb-category">
+          <z-select>
+            <select
+              id="kb-category"
+              [ngModel]="kbCategory()"
+              (ngModelChange)="kbCategory.set($event)"
+            >
+              @for (cat of knowledgeCategories; track cat.value) {
+                <option [value]="cat.value">{{ cat.label }}</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+        <z-field label="Tags (kommagetrennt)" for="kb-tags">
+          <input
+            zInput
+            id="kb-tags"
+            type="text"
+            [ngModel]="kbTags()"
+            (ngModelChange)="kbTags.set($event)"
+            placeholder="login, postgres, seed"
+          />
+        </z-field>
+      </div>
+
+      <z-field label="Inhalt" for="kb-content">
+        <textarea
+          id="kb-content"
+          class="env-textarea"
+          [ngModel]="kbContent()"
+          (ngModelChange)="kbContent.set($event)"
+          placeholder="Wichtige Fakten, Besonderheiten, bekannte Quirks oder Runbook-Schritte für diese Umgebung…"
+        ></textarea>
+      </z-field>
+
+      <div class="z-cluster">
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [disabled]="savingKb() || !kbTitle().trim() || !kbContent().trim()"
+          (click)="addKnowledgeEntry()"
+        >
+          <z-icon name="add" size="sm" />
+          {{ savingKb() ? 'Speichere…' : 'Wissen speichern' }}
+        </button>
+      </div>
+    </div>
+  </z-panel>
+
+  <z-panel title="Gespeichertes Wissen" headingLevel="2">
+    <div class="z-stack env-stack-3">
+      <div class="env-filter-bar">
+        <button
+          [zBtn]="kbFilterCategory() === 'all' ? 'primary' : 'secondary'"
+          size="sm"
+          type="button"
+          (click)="kbFilterCategory.set('all')"
+        >
+          Alle ({{ knowledgeEntries().length }})
+        </button>
+        @for (cat of knowledgeCategories; track cat.value) {
+          <button
+            [zBtn]="kbFilterCategory() === cat.value ? 'primary' : 'secondary'"
+            size="sm"
+            type="button"
+            (click)="kbFilterCategory.set(cat.value)"
+          >
+            {{ cat.label }}
+          </button>
+        }
+      </div>
+
+      @if (filteredKnowledge().length === 0) {
+        <span class="body-sm z-muted">
+          Keine Einträge in dieser Kategorie vorhanden.
+        </span>
+      } @else {
+        <div class="z-stack env-stack-3">
+          @for (entry of filteredKnowledge(); track entry.id) {
+            <article class="env-kb-card">
+              <div class="env-kb-card__head">
+                <div class="z-cluster">
+                  <span class="body-sm env-label-strong">{{ entry.title }}</span>
+                  <z-badge status="info">{{ knowledgeCategoryLabel(entry.category) }}</z-badge>
+                  @if (entry.source) {
+                    <z-badge [status]="sourceBadgeStatus(entry.source)">
+                      {{ entry.source }}
+                    </z-badge>
+                  }
+                </div>
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  title="Eintrag löschen"
+                  (click)="deleteKnowledgeEntry(entry.id)"
+                >
+                  <z-icon name="delete" size="sm" />
+                </button>
+              </div>
+              <p class="body-sm env-kb-content">{{ entry.content }}</p>
+              @if (entry.tags && entry.tags.length > 0) {
+                <div class="z-cluster">
+                  @for (tag of entry.tags; track tag) {
+                    <z-badge status="neutral">#{{ tag }}</z-badge>
+                  }
+                </div>
+              }
+            </article>
+          }
+        </div>
+      }
+    </div>
+  </z-panel>
+}

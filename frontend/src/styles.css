@@ -97,6 +97,12 @@ z-select select {
   flex-shrink: 0;
 }
 
+.ops-topbar__tools .ops-pin-btn--active,
+.ops-topbar__tools .ops-pin-btn--active:hover:not(:disabled) {
+  color: var(--accent);
+  background: var(--accent-subtle);
+}
+
 .ops-bell-btn {
   position: relative;
 }

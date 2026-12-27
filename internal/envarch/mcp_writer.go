@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 const (
@@ -886,37 +887,5 @@ func mcpEnsureOneTimeBackup(path string) error {
 }
 
 func mcpWriteFileAtomic(targetPath string, content []byte, perm fs.FileMode) error {
-	dir := filepath.Dir(targetPath)
-	tmpFile, err := os.CreateTemp(dir, ".zenit-mcp-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp file: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-	success := false
-	defer func() {
-		if !success {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := tmpFile.Write(content); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("write temp file: %w", err)
-	}
-	if err := tmpFile.Sync(); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("sync temp file: %w", err)
-	}
-	if err := tmpFile.Chmod(perm); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("chmod temp file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close temp file: %w", err)
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		return fmt.Errorf("rename temp file to %s: %w", targetPath, err)
-	}
-	success = true
-	return nil
+	return fsutil.WriteFileAtomic(targetPath, content, perm)
 }

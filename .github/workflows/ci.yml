@@ -48,6 +48,7 @@ jobs:
         run: |
           npm ci
           npx ngc -p tsconfig.app.json --noEmit
+          npm test
           npm run build
 
       - name: Copy frontend into go:embed directory

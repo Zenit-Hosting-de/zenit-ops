@@ -236,26 +236,27 @@ func TestDiscoverRoutesLiveZenitOps(t *testing.T) {
 		t.Fatalf("expected many discovered routes in zenit-ops, got %d", len(routes))
 	}
 
-	mustFind := map[string]bool{
-		"GET /api/health":                         false,
-		"GET /api/workspaces":                     false,
-		"POST /api/workspaces":                    false,
-		"GET /api/workspaces/{id}/api-studio/state": false,
+	mustFind := map[string]string{
+		"GET /api/health":                         "internal/server/server.go",
+		"GET /api/workspaces":                     "internal/server/routes_core.go",
+		"POST /api/workspaces":                    "internal/server/routes_core.go",
+		"GET /api/workspaces/{id}/api-studio/state": "internal/server/routes_devops.go",
 	}
+	foundRoutes := make(map[string]bool, len(mustFind))
 	for _, r := range routes {
 		key := r.Method + " " + r.Path
-		if _, tracked := mustFind[key]; tracked {
-			mustFind[key] = true
+		if wantFile, tracked := mustFind[key]; tracked {
+			foundRoutes[key] = true
 			if r.Framework != "go-net-http" {
 				t.Errorf("%s framework = %q, want go-net-http", key, r.Framework)
 			}
-			if r.File != "internal/server/server.go" || r.Line <= 0 {
-				t.Errorf("%s unexpected source %s:%d", key, r.File, r.Line)
+			if r.File != wantFile || r.Line <= 0 {
+				t.Errorf("%s unexpected source %s:%d (want %s)", key, r.File, r.Line, wantFile)
 			}
 		}
 	}
-	for k, found := range mustFind {
-		if !found {
+	for k := range mustFind {
+		if !foundRoutes[k] {
 			t.Errorf("live zenit-ops discovery did not find %q", k)
 		}
 	}

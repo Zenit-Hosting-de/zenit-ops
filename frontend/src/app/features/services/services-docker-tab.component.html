@@ -1,0 +1,717 @@
+<div class="z-stack">
+  @if (error(); as dErr) {
+    <z-alert status="danger" icon="error" title="Docker-Übersicht konnte nicht geladen werden">
+      {{ dErr }}
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        zAlertAction
+        [loading]="loading()"
+        (click)="reloadDocker.emit()"
+      >
+        Erneut prüfen
+      </button>
+    </z-alert>
+  }
+
+  @if (overview(); as dock) {
+    <!-- Graceful Unavailable State -->
+    @if (!dock.status.available) {
+      <z-alert
+        status="info"
+        icon="info"
+        title="Docker ist auf diesem System derzeit nicht verfügbar"
+      >
+        {{ dock.status.message || 'Docker Daemon oder Docker CLI wurden nicht gefunden oder sind aktuell nicht gestartet. Starte Docker Desktop bzw. den Docker-Dienst, um Container und Compose-Stacks direkt aus Zenit Ops zu verwalten.' }}
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          zAlertAction
+          [loading]="loading()"
+          (click)="reloadDocker.emit()"
+        >
+          Erneut prüfen
+        </button>
+      </z-alert>
+    } @else {
+      <!-- Docker Runtime Info Bar -->
+      <div class="svc-context-bar">
+        <div class="svc-context-group">
+          <z-badge status="success" [dot]="true">Docker bereit</z-badge>
+          <z-badge [status]="dock.status.composeV2 ? 'info' : 'warning'">
+            {{ dock.status.composeV2 ? 'Compose V2 verfügbar' : 'Compose V2 nicht erkannt' }}
+          </z-badge>
+          @if (dock.status.clientVersion) {
+            <z-badge status="neutral">Client {{ dock.status.clientVersion }}</z-badge>
+          }
+          @if (dock.status.serverVersion) {
+            <z-badge status="neutral">Engine {{ dock.status.serverVersion }}</z-badge>
+          }
+        </div>
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [loading]="loading()"
+          (click)="reloadDocker.emit()"
+        >
+          <z-icon name="refresh" size="sm" />
+          Docker aktualisieren
+        </button>
+      </div>
+    }
+
+    <!-- Discovered Docker Compose Stacks -->
+    <z-panel title="Erkannte Docker Compose Stacks" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        <z-badge status="neutral">{{ (dock.stacks ?? []).length }} Stacks</z-badge>
+      </div>
+
+      @if ((dock.stacks ?? []).length === 0) {
+        <z-empty-state title="Keine Compose-Dateien im Workspace gefunden">
+          Es wurden keine <code class="mono-sm">docker-compose.yml</code>- oder <code class="mono-sm">compose.yml</code>-Dateien in diesem Workspace entdeckt.
+        </z-empty-state>
+      } @else {
+        <div class="svc-stack-grid">
+          @for (stack of dock.stacks ?? []; track stack.id || stack.filePath) {
+            @let stackBusy = busyStackPath() === stack.filePath;
+            <article class="svc-stack-card">
+              <div class="z-stack svc-stack-tight">
+                <div class="svc-row-between">
+                  <div class="z-cluster">
+                    <z-icon name="layers" size="sm" />
+                    <span class="title-sm">{{ stack.name }}</span>
+                    @if (stack.layerName) {
+                      <z-badge status="info">{{ stack.layerName }}</z-badge>
+                    }
+                  </div>
+                  <z-badge [status]="stack.runningHint > 0 ? 'success' : 'neutral'" [dot]="stack.runningHint > 0">
+                    {{ stack.runningHint > 0 ? stack.runningHint + ' aktiv' : 'Inaktiv' }}
+                  </z-badge>
+                </div>
+
+                <span class="caption z-mono z-subtle" [title]="stack.filePath">{{ stack.filePath }}</span>
+
+                @if ((stack.services ?? []).length > 0) {
+                  <div class="z-cluster">
+                    <span class="caption z-muted">Services:</span>
+                    @for (sName of stack.services ?? []; track sName) {
+                      <z-badge status="neutral">{{ sName }}</z-badge>
+                    }
+                  </div>
+                }
+              </div>
+
+              <div class="z-cluster">
+                <button
+                  zBtn="primary"
+                  size="sm"
+                  type="button"
+                  [disabled]="!dock.status.available || stackBusy"
+                  [loading]="stackBusy && busyStackAction() === 'up'"
+                  (click)="composeAction.emit({ stack, action: 'up' })"
+                >
+                  <z-icon name="play_arrow" size="sm" />
+                  Up
+                </button>
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [disabled]="!dock.status.available || stackBusy"
+                  [loading]="stackBusy && busyStackAction() === 'restart'"
+                  (click)="composeAction.emit({ stack, action: 'restart' })"
+                >
+                  <z-icon name="restart_alt" size="sm" />
+                  Restart
+                </button>
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [disabled]="!dock.status.available || stackBusy"
+                  [loading]="stackBusy && busyStackAction() === 'build'"
+                  (click)="composeAction.emit({ stack, action: 'build' })"
+                >
+                  <z-icon name="build" size="sm" />
+                  Build
+                </button>
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [disabled]="!dock.status.available || stackBusy"
+                  [loading]="stackBusy && busyStackAction() === 'pull'"
+                  (click)="composeAction.emit({ stack, action: 'pull' })"
+                >
+                  <z-icon name="download" size="sm" />
+                  Pull
+                </button>
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [disabled]="!dock.status.available || stackBusy"
+                  [loading]="stackBusy && busyStackAction() === 'logs'"
+                  (click)="composeAction.emit({ stack, action: 'logs' })"
+                >
+                  <z-icon name="terminal" size="sm" />
+                  Logs
+                </button>
+                <button
+                  zBtn="danger"
+                  size="sm"
+                  type="button"
+                  [disabled]="!dock.status.available || stackBusy"
+                  [loading]="stackBusy && busyStackAction() === 'down'"
+                  (click)="composeAction.emit({ stack, action: 'down' })"
+                >
+                  <z-icon name="stop" size="sm" />
+                  Down
+                </button>
+                <button
+                  zBtn="danger"
+                  size="sm"
+                  type="button"
+                  title="Stack stoppen und zugehörige Volumes entfernen (docker compose down -v)"
+                  [disabled]="!dock.status.available || stackBusy"
+                  [loading]="stackBusy && busyStackAction() === 'down_volumes'"
+                  (click)="composeAction.emit({ stack, action: 'down_volumes' })"
+                >
+                  <z-icon name="delete_sweep" size="sm" />
+                  Down (-v)
+                </button>
+              </div>
+            </article>
+          }
+        </div>
+      }
+    </z-panel>
+
+    <!-- Compose / Docker Command Output Viewer -->
+    @if (lastAction(); as actionRes) {
+      <z-panel title="Docker-Befehlsausgabe" headingLevel="2">
+        <div class="z-cluster" zPanelActions>
+          <z-badge [status]="actionRes.ok ? 'success' : 'danger'" [dot]="true">
+            {{ actionRes.ok ? 'Erfolgreich' : 'Fehlgeschlagen' }}
+          </z-badge>
+          <z-badge status="neutral">{{ actionRes.action }} · {{ actionRes.target }}</z-badge>
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="copyContent.emit({ text: actionRes.output || actionRes.message || '', label: 'Docker-Ausgabe' })"
+          >
+            <z-icon name="content_copy" size="sm" />
+            Kopieren
+          </button>
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="clearLastAction.emit()"
+          >
+            <z-icon name="close" size="sm" />
+            Schließen
+          </button>
+        </div>
+
+        <div class="z-stack svc-stack-tight">
+          @if (actionRes.message) {
+            <p class="body-sm svc-muted-p">{{ actionRes.message }}</p>
+          }
+          <pre class="ops-code-box mono-sm">{{ actionRes.output || '(Keine Konsolenausgabe)' }}</pre>
+        </div>
+      </z-panel>
+    }
+
+    <!-- Container Table -->
+    @if (dock.status.available) {
+      <z-panel title="Docker Container" headingLevel="2">
+        <div class="z-cluster" zPanelActions>
+          <z-checkbox
+            [checked]="dockerRemoveForce()"
+            (checkedChange)="dockerRemoveForceChange.emit($event)"
+          >
+            Force (-f) bei Entfernen
+          </z-checkbox>
+          <z-badge status="success" [dot]="dock.status.runningCount > 0">
+            {{ dock.status.runningCount }} laufend
+          </z-badge>
+          <z-badge status="neutral">{{ dock.status.totalCount }} gesamt</z-badge>
+        </div>
+
+        @if ((dock.containers ?? []).length === 0) {
+          <z-empty-state title="Keine Docker Container vorhanden">
+            Starte oben einen Compose-Stack mit „Up“ oder erstelle einen Container, um ihn hier direkt zu steuern und Logs zu inspizieren.
+          </z-empty-state>
+        } @else {
+          <z-table-container ariaLabel="Docker Container Tabelle">
+            <table zTable>
+              <thead>
+                <tr>
+                  <th scope="col">Name</th>
+                  <th scope="col">Image</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Ports</th>
+                  <th scope="col">Aktionen</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (c of dock.containers ?? []; track c.id) {
+                  @let cBusy = busyContainerId() === c.id;
+                  @let cRunning = isContainerRunning(c);
+                  @let cSelected = selectedContainer()?.id === c.id;
+                  <tr>
+                    <td>
+                      <div class="z-stack svc-cell-stack">
+                        <span class="title-sm">{{ c.name }}</span>
+                        @if (c.project || c.service) {
+                          <span class="caption z-muted">
+                            {{ c.project || '' }}{{ c.project && c.service ? ' / ' : '' }}{{ c.service || '' }}
+                          </span>
+                        }
+                      </div>
+                    </td>
+                    <td class="mono-sm z-muted">{{ c.image }}</td>
+                    <td>
+                      <div class="z-stack svc-cell-stack">
+                        <z-badge [status]="containerStateBadge(c.state)" [dot]="true">
+                          {{ containerStateLabel(c.state) }}
+                        </z-badge>
+                        @if (c.status) {
+                          <span class="caption z-muted">{{ c.status }}</span>
+                        }
+                      </div>
+                    </td>
+                    <td class="mono-sm z-muted">{{ c.ports || '—' }}</td>
+                    <td>
+                      <div class="z-cluster">
+                        @if (!cRunning) {
+                          <button
+                            zBtn="primary"
+                            size="sm"
+                            type="button"
+                            [disabled]="cBusy"
+                            [loading]="cBusy && busyContainerAction() === 'start'"
+                            (click)="controlContainer.emit({ container: c, action: 'start' })"
+                          >
+                            Start
+                          </button>
+                        } @else {
+                          <button
+                            zBtn="danger"
+                            size="sm"
+                            type="button"
+                            [disabled]="cBusy"
+                            [loading]="cBusy && busyContainerAction() === 'stop'"
+                            (click)="controlContainer.emit({ container: c, action: 'stop' })"
+                          >
+                            Stop
+                          </button>
+                        }
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          [disabled]="cBusy"
+                          [loading]="cBusy && busyContainerAction() === 'restart'"
+                          (click)="controlContainer.emit({ container: c, action: 'restart' })"
+                        >
+                          Restart
+                        </button>
+                        <button
+                          [zBtn]="cSelected && detailTab() === 'logs' ? 'primary' : 'secondary'"
+                          size="sm"
+                          type="button"
+                          (click)="openContainerDetail.emit({ container: c, tab: 'logs' })"
+                        >
+                          Logs
+                        </button>
+                        <button
+                          [zBtn]="cSelected && detailTab() === 'inspect' ? 'primary' : 'secondary'"
+                          size="sm"
+                          type="button"
+                          (click)="openContainerDetail.emit({ container: c, tab: 'inspect' })"
+                        >
+                          Inspect
+                        </button>
+                        <button
+                          [zBtn]="cSelected && detailTab() === 'stats' ? 'primary' : 'secondary'"
+                          size="sm"
+                          type="button"
+                          (click)="openContainerDetail.emit({ container: c, tab: 'stats' })"
+                        >
+                          Stats
+                        </button>
+                        <button
+                          [zBtn]="cSelected && detailTab() === 'exec' ? 'primary' : 'secondary'"
+                          size="sm"
+                          type="button"
+                          [disabled]="!cRunning"
+                          (click)="openContainerDetail.emit({ container: c, tab: 'exec' })"
+                        >
+                          Exec
+                        </button>
+                        <button
+                          zBtn="danger"
+                          size="sm"
+                          type="button"
+                          title="Container entfernen (docker rm)"
+                          [disabled]="cBusy"
+                          [loading]="cBusy && busyContainerAction() === 'rm'"
+                          (click)="removeContainer.emit(c)"
+                        >
+                          <z-icon name="delete" size="sm" />
+                          Entfernen (rm)
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </z-table-container>
+        }
+      </z-panel>
+
+      <!-- Inline Container Inspector (Logs / Inspect / Stats / Exec) -->
+      @if (selectedContainer(); as activeContainer) {
+        <z-panel [title]="'Container-Inspektor — ' + activeContainer.name" headingLevel="2">
+          <div class="z-cluster" zPanelActions>
+            <z-badge [status]="containerStateBadge(activeContainer.state)" [dot]="true">
+              {{ containerStateLabel(activeContainer.state) }}
+            </z-badge>
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              (click)="closeContainerDetail.emit()"
+            >
+              <z-icon name="close" size="sm" />
+              Schließen
+            </button>
+          </div>
+
+          <div class="z-stack">
+            <div class="svc-row-between">
+              <z-segment
+                ariaLabel="Container-Inspektor Ansicht"
+                [options]="dockerDetailTabOptions"
+                [value]="detailTab()"
+                (valueChange)="detailTabChange.emit($event)"
+              />
+
+              @if (detailTab() === 'logs') {
+                <div class="z-cluster">
+                  <z-select size="sm">
+                    <select
+                      aria-label="Anzahl der Log-Zeilen wählen"
+                      [ngModel]="dockerLogTail()"
+                      (ngModelChange)="onTailChange($event)"
+                    >
+                      @for (t of dockerTailOptions; track t) {
+                        <option [ngValue]="t">Letzte {{ t }} Zeilen</option>
+                      }
+                    </select>
+                  </z-select>
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [loading]="loadingContainerLogs()"
+                    (click)="reloadContainerLogs.emit(activeContainer)"
+                  >
+                    <z-icon name="refresh" size="sm" />
+                    Aktualisieren
+                  </button>
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    (click)="copyContent.emit({ text: containerLogs(), label: 'Container-Logs' })"
+                  >
+                    <z-icon name="content_copy" size="sm" />
+                    Kopieren
+                  </button>
+                </div>
+              }
+
+              @if (detailTab() === 'inspect') {
+                <div class="z-cluster">
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [loading]="loadingContainerInspect()"
+                    (click)="reloadContainerInspect.emit(activeContainer)"
+                  >
+                    <z-icon name="refresh" size="sm" />
+                    Neu inspizieren
+                  </button>
+                  @if (containerInspect(); as ins) {
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      (click)="copyContent.emit({ text: formatInspectJson(ins), label: 'Container-Inspect JSON' })"
+                    >
+                      <z-icon name="content_copy" size="sm" />
+                      JSON kopieren
+                    </button>
+                  }
+                </div>
+              }
+
+              @if (detailTab() === 'stats') {
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [loading]="loadingContainerStats()"
+                  (click)="reloadContainerStats.emit(activeContainer)"
+                >
+                  <z-icon name="refresh" size="sm" />
+                  Stats aktualisieren
+                </button>
+              }
+            </div>
+
+            <!-- Sub-tab 1: Container Logs -->
+            @if (detailTab() === 'logs') {
+              @if (loadingContainerLogs() && !containerLogs()) {
+                <div class="z-stack" role="status" aria-busy="true" aria-label="Container-Logs werden geladen">
+                  <z-skeleton width="75%" />
+                  <z-skeleton width="92%" />
+                  <z-skeleton width="64%" />
+                </div>
+              } @else {
+                <pre class="ops-code-box mono-sm">{{ containerLogs() || '(Keine Container-Logs vorhanden)' }}</pre>
+              }
+            }
+
+            <!-- Sub-tab 2: Container Inspect (secrets redacted) -->
+            @if (detailTab() === 'inspect') {
+              @if (loadingContainerInspect() && !containerInspect()) {
+                <div class="z-stack" role="status" aria-busy="true" aria-label="Container-Metadaten werden geladen">
+                  <z-skeleton width="50%" />
+                  <z-skeleton width="85%" />
+                  <z-skeleton width="70%" />
+                </div>
+              } @else if (containerInspectError(); as insErr) {
+                <z-alert status="danger" icon="error" title="Inspect fehlgeschlagen">
+                  {{ insErr }}
+                </z-alert>
+              } @else if (containerInspect(); as ins) {
+                <div class="z-stack">
+                  <div class="z-cluster">
+                    <z-badge status="info">{{ ins.image }}</z-badge>
+                    <z-badge [status]="containerStateBadge(ins.state)" [dot]="true">{{ ins.state }}</z-badge>
+                    @if (ins.health) {
+                      <z-badge [status]="ins.health === 'healthy' ? 'success' : 'warning'">
+                        Health: {{ ins.health }}
+                      </z-badge>
+                    }
+                    <z-badge status="neutral">Restarts: {{ ins.restartCount }}</z-badge>
+                    @if (ins.workingDir) {
+                      <span class="caption z-mono z-muted">WorkDir: {{ ins.workingDir }}</span>
+                    }
+                  </div>
+
+                  @if ((ins.command ?? []).length > 0) {
+                    <pre class="svc-cmd-box mono-sm">{{ (ins.command ?? []).join(' ') }}</pre>
+                  }
+
+                  <div class="svc-inspect-grid">
+                    <div class="svc-inspect-card">
+                      <span class="title-sm">Netzwerke &amp; Ports</span>
+                      <div class="z-cluster">
+                        @for (net of ins.networks ?? []; track net) {
+                          <z-badge status="info">{{ net }}</z-badge>
+                        }
+                        @if ((ins.networks ?? []).length === 0) {
+                          <span class="caption z-muted">Keine Netzwerke</span>
+                        }
+                      </div>
+                      @if ((ins.ports ?? []).length > 0) {
+                        <div class="svc-kv-list">
+                          @for (pt of ins.ports; track pt.containerPort + '-' + (pt.hostPort || '')) {
+                            <div class="svc-kv-item mono-sm">
+                              <span class="z-subtle">{{ pt.containerPort }}</span>
+                              <span>{{ pt.hostIp || '0.0.0.0' }}:{{ pt.hostPort || '—' }}</span>
+                            </div>
+                          }
+                        </div>
+                      }
+                    </div>
+
+                    <div class="svc-inspect-card">
+                      <span class="title-sm">Mounts &amp; Volumes ({{ (ins.mounts ?? []).length }})</span>
+                      @if ((ins.mounts ?? []).length === 0) {
+                        <span class="caption z-muted">Keine Mounts vorhanden.</span>
+                      } @else {
+                        <div class="svc-kv-list">
+                          @for (m of ins.mounts; track m.source + '->' + m.destination) {
+                            <div class="svc-kv-item mono-sm">
+                              <span class="z-subtle">{{ m.type }} ({{ m.rw ? 'rw' : 'ro' }})</span>
+                              <span>{{ m.source }} → {{ m.destination }}</span>
+                            </div>
+                          }
+                        </div>
+                      }
+                    </div>
+                  </div>
+
+                  <div class="svc-inspect-card">
+                    <div class="svc-row-between">
+                      <span class="title-sm">Umgebungsvariablen (Secrets automatisch redigiert)</span>
+                      <z-badge status="neutral">{{ inspectEnvEntries().length }} Einträge</z-badge>
+                    </div>
+                    @if (inspectEnvEntries().length === 0) {
+                      <span class="caption z-muted">Keine Env-Variablen gesetzt.</span>
+                    } @else {
+                      <div class="svc-kv-list">
+                        @for (kv of inspectEnvEntries(); track kv.key) {
+                          <div class="svc-kv-item mono-sm">
+                            <span class="z-subtle">{{ kv.key }}</span>
+                            <span>{{ kv.value }}</span>
+                          </div>
+                        }
+                      </div>
+                    }
+                  </div>
+                </div>
+              }
+            }
+
+            <!-- Sub-tab 3: Container Stats (CPU/RAM) -->
+            @if (detailTab() === 'stats') {
+              @if (loadingContainerStats() && !containerStats()) {
+                <div class="z-stack" role="status" aria-busy="true" aria-label="Container-Stats werden geladen">
+                  <z-skeleton width="40%" />
+                  <z-skeleton width="80%" />
+                </div>
+              } @else if (containerStatsError(); as stErr) {
+                <z-alert status="danger" icon="error" title="Container-Stats fehlgeschlagen">
+                  {{ stErr }}
+                </z-alert>
+              } @else if (containerStats(); as st) {
+                <z-metrics>
+                  <z-metric
+                    label="CPU-Auslastung"
+                    [value]="st.cpuPerc || '0%'"
+                    sub="Aktueller Snapshot"
+                  />
+                  <z-metric
+                    label="RAM-Nutzung"
+                    [value]="st.memPerc || '0%'"
+                    [sub]="st.memUsage || '—'"
+                  />
+                  <z-metric
+                    label="Netzwerk I/O"
+                    [value]="st.netIO || '—'"
+                    sub="Empfangen / Gesendet"
+                  />
+                  <z-metric
+                    label="Block I/O · PIDs"
+                    [value]="st.pids || '0'"
+                    unit="PIDs"
+                    [sub]="st.blockIO || '—'"
+                  />
+                </z-metrics>
+              }
+            }
+
+            <!-- Sub-tab 4: Container Exec (Command Runner) -->
+            @if (detailTab() === 'exec') {
+              <div class="z-stack">
+                <div class="svc-exec-bar">
+                  <z-field
+                    label="Befehl im Container ausführen (nicht-interaktiv)"
+                    for="svc-docker-exec-cmd"
+                    hint="Beispiel: ls -la /app oder printenv (reine interaktive Shells wie sh/bash werden sicher blockiert)"
+                  >
+                    <input
+                      zInput
+                      mono
+                      id="svc-docker-exec-cmd"
+                      name="dockerExecCommand"
+                      placeholder="z. B. ls -la"
+                      [ngModel]="dockerExecCommand()"
+                      (ngModelChange)="dockerExecCommandChange.emit($event)"
+                      (keydown.enter)="runContainerExec.emit()"
+                    />
+                  </z-field>
+                  <button
+                    zBtn="primary"
+                    type="button"
+                    [disabled]="runningContainerExec() || !dockerExecCommand().trim() || !isContainerRunning(activeContainer)"
+                    [loading]="runningContainerExec()"
+                    (click)="runContainerExec.emit()"
+                  >
+                    <z-icon name="terminal" size="sm" />
+                    Ausführen
+                  </button>
+                </div>
+
+                <div class="z-cluster">
+                  <span class="caption z-muted">Schnellbefehle:</span>
+                  @for (preset of dockerExecPresets; track preset) {
+                    <button
+                      type="button"
+                      class="svc-dep-chip caption z-mono"
+                      (click)="dockerExecCommandChange.emit(preset)"
+                    >
+                      {{ preset }}
+                    </button>
+                  }
+                </div>
+
+                @if (dockerExecError(); as exErr) {
+                  <z-alert status="danger" icon="error" title="Exec fehlgeschlagen">
+                    {{ exErr }}
+                  </z-alert>
+                }
+
+                @if (dockerExecResult(); as exRes) {
+                  <div class="z-stack svc-stack-tight">
+                    <div class="svc-row-between">
+                      <div class="z-cluster">
+                        <z-badge [status]="exRes.ok ? 'success' : 'danger'" [dot]="true">
+                          {{ exRes.ok ? 'Erfolgreich' : 'Fehler' }}
+                        </z-badge>
+                        @if (exRes.message) {
+                          <span class="caption z-muted">{{ exRes.message }}</span>
+                        }
+                      </div>
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        (click)="copyContent.emit({ text: exRes.output || '', label: 'Exec-Ausgabe' })"
+                      >
+                        <z-icon name="content_copy" size="sm" />
+                        Kopieren
+                      </button>
+                    </div>
+                    <pre class="ops-code-box mono-sm">{{ exRes.output || '(Keine Ausgabe)' }}</pre>
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        </z-panel>
+      }
+    }
+  } @else if (loading()) {
+    <z-panel title="Docker &amp; Compose wird geprüft">
+      <div class="z-stack" role="status" aria-busy="true" aria-label="Docker-Übersicht wird geladen">
+        <z-skeleton width="45%" />
+        <z-skeleton width="85%" />
+        <z-skeleton width="65%" />
+      </div>
+    </z-panel>
+  }
+</div>

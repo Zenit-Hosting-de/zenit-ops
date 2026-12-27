@@ -1,0 +1,262 @@
+<div class="ops-page">
+  <z-page-header
+    title="API-Studio &amp; Endpoint-Tester"
+    sub="Auto-Route-Discovery, Live-HTTP-Client, automatisierte Assertions &amp; 1-Klick KI-Debugger"
+  >
+    @if (state.selectedWorkspace()) {
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="loadingState()"
+        (click)="loadStudioState()"
+      >
+        <z-icon name="refresh" size="sm" />
+        Aktualisieren
+      </button>
+    }
+  </z-page-header>
+
+  @if (!state.selectedWorkspace()) {
+    <z-empty-state title="Kein Projekt ausgewählt">
+      Wähle links ein Projekt aus oder richte zuerst einen Workspace ein, um automatisch erkannte API-Routen zu testen, Requests zu speichern und Fehler direkt an einen KI-Debugger zu übergeben.
+      <a zBtn="primary" routerLink="/setup" zEmptyAction>Projekt einrichten</a>
+    </z-empty-state>
+  } @else {
+    @let ws = state.selectedWorkspace()!;
+
+    <!-- Workspace Context & Base-URL Bar -->
+    <section class="api-context-bar" aria-label="Workspace-Kontext und Basis-URL">
+      <div class="api-context-meta">
+        <div class="z-cluster">
+          <z-badge status="info" [dot]="true">Workspace: {{ ws.name }}</z-badge>
+          @if (detectedFrameworks().length > 0) {
+            @for (fw of detectedFrameworks().slice(0, 3); track fw) {
+              <z-badge status="neutral">{{ fw }}</z-badge>
+            }
+          }
+        </div>
+        <span class="caption z-mono z-subtle api-truncate" [title]="ws.path">{{ ws.path }}</span>
+      </div>
+
+      <div class="api-base-url-row">
+        <div class="api-base-url-field">
+          <z-field
+            label="Basis-URL (für entdeckte Routen)"
+            for="api-base-url"
+            [hint]="baseUrlHintText()"
+          >
+            <input
+              zInput
+              size="sm"
+              mono
+              id="api-base-url"
+              name="baseUrl"
+              [ngModel]="baseUrl()"
+              (ngModelChange)="baseUrl.set($event)"
+              placeholder="http://localhost:8080"
+            />
+          </z-field>
+        </div>
+        @if (studioState()?.baseUrlHint && baseUrl() !== studioState()?.baseUrlHint) {
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="resetBaseUrlToHint()"
+          >
+            <z-icon name="restart_alt" size="sm" />
+            Vorschlag
+          </button>
+        }
+      </div>
+    </section>
+
+    <!-- Summary KPI Strip -->
+    <z-metrics>
+      <z-metric
+        label="Entdeckte Routen"
+        [value]="formatNum(routes().length)"
+        [sub]="routesKpiSub()"
+      />
+      <z-metric
+        label="Gespeicherte Requests"
+        [value]="formatNum(savedRequests().length)"
+        sub="Wiederverwendbare Collection"
+      />
+      <z-metric
+        label="Verlauf"
+        [value]="formatNum(historyEntries().length)"
+        [sub]="historyKpiSub()"
+      />
+      <z-metric
+        label="Letzte Latenz / Status"
+        [value]="lastLatencyValue()"
+        [unit]="lastLatencyUnit()"
+        [sub]="lastStatusSub()"
+      />
+    </z-metrics>
+
+    @if (stateError(); as err) {
+      <z-alert status="danger" icon="error" title="API-Studio konnte nicht geladen werden">
+        {{ err }}
+      </z-alert>
+    }
+
+    @if (launchedDebugJob(); as debugJob) {
+      <z-alert
+        status="success"
+        icon="rocket_launch"
+        title="KI-Debugger in Mission Control gestartet"
+      >
+        <div class="z-stack api-alert-stack">
+          <span>
+            Job <span class="z-mono">{{ debugJob.job.id }}</span> analysiert
+            <span class="z-mono">{{ debugJob.method }} {{ debugJob.url }}</span>
+            (HTTP {{ debugJob.statusCode || 'Fehler' }}) auf
+            <span class="z-mono">{{ debugJob.job.provider }}{{ debugJob.job.model ? ' · ' + debugJob.job.model : '' }}</span>.
+          </span>
+          <div class="z-cluster">
+            <a zBtn="primary" size="sm" routerLink="/mission-control">
+              <z-icon name="terminal" size="sm" />
+              In Mission Control öffnen
+            </a>
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              (click)="launchedDebugJob.set(null)"
+            >
+              Hinweis schließen
+            </button>
+          </div>
+        </div>
+      </z-alert>
+    }
+
+    <app-api-studio-environments-panel
+      [environments]="environments()"
+      [activeEnvironmentId]="activeEnvironmentId()"
+      [activeEnvironment]="activeEnvironment()"
+      [activeEnvironmentVars]="activeEnvironmentVars()"
+      [envEditorOpen]="envEditorOpen()"
+      [envEditorId]="envEditorId()"
+      [envEditorName]="envEditorName()"
+      [envEditorRows]="envEditorRows()"
+      [savingEnv]="savingEnv()"
+      [deletingEnvId]="deletingEnvId()"
+      (activeEnvironmentChange)="onActiveEnvironmentChange($event)"
+      (openNew)="openNewEnvEditor()"
+      (openEdit)="openEditEnvEditor($event)"
+      (deleteEnv)="deleteActiveEnvironment($event)"
+      (copyPlaceholder)="copyText($event.text, $event.label)"
+      (closeEditor)="closeEnvEditor()"
+      (saveEditor)="saveEnvEditor()"
+      (editorNameChange)="envEditorName.set($event)"
+      (addVarRow)="addEnvVarRow()"
+      (updateVarRow)="updateEnvVarRow($event)"
+      (updateVarSecret)="updateEnvVarSecret($event)"
+      (removeVarRow)="removeEnvVarRow($event)"
+    />
+
+    <div class="api-workspace-grid">
+      <app-api-studio-explorer-panel
+        [loadingState]="loadingState()"
+        [explorerTab]="explorerTab()"
+        [explorerTabOptions]="explorerTabOptions()"
+        [routes]="routes()"
+        [filteredRoutes]="filteredRoutes()"
+        [routeSearch]="routeSearch()"
+        [routeMethodFilter]="routeMethodFilter()"
+        [activeRouteSourceId]="activeRouteSource()?.id ?? null"
+        [savedRequests]="savedRequests()"
+        [filteredSavedRequests]="filteredSavedRequests()"
+        [savedSearch]="savedSearch()"
+        [activeSavedId]="activeSavedId()"
+        [deletingSavedId]="deletingSavedId()"
+        [environments]="environments()"
+        [historyEntries]="historyEntries()"
+        [historySnapshotIds]="historySnapshotIds()"
+        (scan)="loadStudioState()"
+        (explorerTabChange)="onExplorerTabChange($event)"
+        (routeSearchChange)="routeSearch.set($event)"
+        (routeMethodFilterChange)="routeMethodFilter.set($event)"
+        (selectRoute)="selectDiscoveredRoute($event)"
+        (savedSearchChange)="savedSearch.set($event)"
+        (loadSaved)="loadSavedRequest($event)"
+        (deleteSaved)="deleteSavedRequest($event)"
+        (loadHistory)="loadHistoryEntry($event)"
+      />
+
+      <div class="api-main-col">
+        <app-api-studio-request-builder
+          [activeSavedId]="activeSavedId()"
+          [activeRouteSource]="activeRouteSource()"
+          [method]="method()"
+          [requestUrl]="requestUrl()"
+          [requestName]="requestName()"
+          [requestGroup]="requestGroup()"
+          [timeoutMs]="timeoutMs()"
+          [auth]="auth()"
+          [followRedirects]="followRedirects()"
+          [activeEnvironment]="activeEnvironment()"
+          [requestTab]="requestTab()"
+          [requestTabOptions]="requestTabOptions()"
+          [headerRows]="headerRows()"
+          [requestBody]="requestBody()"
+          [assertionRows]="assertionRows()"
+          [methodSupportsBody]="methodSupportsBody()"
+          [canSendRequest]="canSendRequest()"
+          [sending]="sending()"
+          [savingRequest]="savingRequest()"
+          [exportingCurl]="exportingCurl()"
+          (copyCurl)="copyAsCurl()"
+          (resetBuilder)="resetBuilder()"
+          (dismissRouteSource)="activeRouteSource.set(null)"
+          (methodChange)="onMethodChange($event)"
+          (requestUrlChange)="requestUrl.set($event)"
+          (sendRequest)="sendRequest()"
+          (saveRequest)="saveCurrentRequest()"
+          (requestNameChange)="requestName.set($event)"
+          (requestGroupChange)="requestGroup.set($event)"
+          (timeoutChange)="onTimeoutChange($event)"
+          (authTypeChange)="onAuthTypeChange($event)"
+          (authFieldChange)="onAuthFieldChange($event)"
+          (followRedirectsChange)="followRedirects.set($event)"
+          (requestTabChange)="onRequestTabChange($event)"
+          (headerPresetApply)="applyHeaderPreset($event)"
+          (addHeaderRow)="addHeaderRow()"
+          (updateHeaderRow)="updateHeaderRow($event)"
+          (removeHeaderRow)="removeHeaderRow($event)"
+          (formatJsonBody)="formatJsonBody()"
+          (minifyJsonBody)="minifyJsonBody()"
+          (requestBodyChange)="requestBody.set($event)"
+          (assertionPresetAdd)="addAssertionPreset($event)"
+          (addAssertionRow)="addAssertionRow()"
+          (updateAssertionRow)="updateAssertionRow($event)"
+          (removeAssertionRow)="removeAssertionRow($event)"
+        />
+
+        <app-api-studio-response-panel
+          [sending]="sending()"
+          [method]="method()"
+          [requestUrl]="requestUrl()"
+          [lastResponse]="lastResponse()"
+          [prettyPrintResponse]="prettyPrintResponse()"
+          [canPrettyPrintResponse]="canPrettyPrintResponse()"
+          [formattedResponseBody]="formattedResponseBody()"
+          [responseHeadersList]="responseHeadersList()"
+          [passedAssertionsCount]="passedAssertionsCount()"
+          [shouldHighlightDebugCta]="shouldHighlightDebugCta()"
+          [aiDebugFocus]="aiDebugFocus()"
+          [aiDebugContextHint]="aiDebugContextHint()"
+          [debuggingWithAI]="debuggingWithAI()"
+          (copyBody)="copyText(formattedResponseBody(), 'Response-Body')"
+          (togglePrettyPrint)="prettyPrintResponse.set(!prettyPrintResponse())"
+          (aiDebugFocusChange)="aiDebugFocus.set($event)"
+          (debugWithAI)="debugResponseWithAI()"
+        />
+      </div>
+    </div>
+  }
+</div>

@@ -1,0 +1,215 @@
+<z-panel title="Live-Response &amp; KI-Debugger" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    @if (lastResponse(); as res) {
+      <span class="caption z-subtle">{{ formatTime(res.timestamp) }}</span>
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        (click)="copyBody.emit()"
+      >
+        <z-icon name="content_copy" size="sm" />
+        Body kopieren
+      </button>
+    }
+  </div>
+
+  @if (sending()) {
+    <p class="body-sm api-muted-p">
+      Sende <span class="z-mono">{{ method() }} {{ requestUrl() }}</span>…
+    </p>
+  } @else if (!lastResponse()) {
+    <z-empty-state title="Noch keine Antwort empfangen">
+      Wähle links eine entdeckte Route oder gib oben eine URL ein und klicke auf „Senden“, um Status, Latenz, Assertions und Response-Body live zu prüfen.
+    </z-empty-state>
+  } @else {
+    @let res = lastResponse()!;
+    <div class="z-stack">
+      <!-- Response Status & Metrics Summary -->
+      <div class="api-response-summary">
+        <div class="z-cluster">
+          <z-badge [status]="httpStatusBadge(res.statusCode, res.error)" [dot]="true">
+            {{ responseStatusLabel(res) }}
+          </z-badge>
+          <z-badge status="neutral">
+            {{ formatNum(res.latencyMs) }}&nbsp;ms
+          </z-badge>
+          <z-badge status="neutral">
+            {{ formatBytes(res.sizeBytes) }}
+          </z-badge>
+          @if (res.isJson) {
+            <z-badge status="info">JSON</z-badge>
+          }
+          @if (res.bodyTruncated) {
+            <z-badge status="warning">Body gekürzt</z-badge>
+          }
+          @if ((res.assertions ?? []).length > 0) {
+            <z-badge [status]="res.allPassed ? 'success' : 'danger'" [dot]="true">
+              {{ passedAssertionsCount() }} / {{ (res.assertions ?? []).length }} Assertions bestanden
+            </z-badge>
+          }
+        </div>
+
+        <button
+          [zBtn]="shouldHighlightDebugCta() ? 'primary' : 'secondary'"
+          size="sm"
+          type="button"
+          [loading]="debuggingWithAI()"
+          [disabled]="debuggingWithAI()"
+          (click)="debugWithAI.emit()"
+        >
+          <z-icon name="auto_awesome" size="sm" />
+          Mit KI debuggen
+        </button>
+      </div>
+
+      @if (res.error) {
+        <z-alert status="danger" icon="error" title="HTTP-Ausführung fehlgeschlagen">
+          {{ res.error }}
+        </z-alert>
+      }
+
+      <!-- Optional AI Debug Focus Input + Context Preview -->
+      <div class="api-debug-bar">
+        <div class="api-debug-row">
+          <z-field
+            label="KI-Debugger Fokus (optional)"
+            for="api-ai-focus"
+            [hint]="aiDebugContextHint()"
+          >
+            <input
+              zInput
+              size="sm"
+              id="api-ai-focus"
+              name="aiDebugFocus"
+              [ngModel]="aiDebugFocus()"
+              (ngModelChange)="aiDebugFocusChange.emit($event)"
+              placeholder="z. B. Prüfe Validierung und Datenbank-Query für diesen Endpoint"
+            />
+          </z-field>
+
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [loading]="debuggingWithAI()"
+            [disabled]="debuggingWithAI()"
+            (click)="debugWithAI.emit()"
+          >
+            <z-icon name="smart_toy" size="sm" />
+            An Mission Control senden
+          </button>
+        </div>
+      </div>
+
+      <!-- Assertion Results -->
+      @if ((res.assertions ?? []).length > 0) {
+        <div class="z-stack api-sub-stack">
+          <div class="api-row-between">
+            <span class="title-sm">Assertion-Ergebnisse</span>
+            <z-badge [status]="res.allPassed ? 'success' : 'danger'">
+              {{ res.allPassed ? 'Alle bestanden' : 'Abweichungen erkannt' }}
+            </z-badge>
+          </div>
+
+          <div class="api-assertion-result-list">
+            @for (a of res.assertions; track $index) {
+              <div
+                class="api-assertion-result"
+                [class.api-assertion-result--pass]="a.passed"
+                [class.api-assertion-result--fail]="!a.passed"
+              >
+                <div class="api-row-between">
+                  <div class="z-cluster">
+                    <z-icon
+                      [name]="a.passed ? 'check_circle' : 'cancel'"
+                      size="sm"
+                    />
+                    <span class="title-sm">{{ formatAssertionSpecLabel(a.spec) }}</span>
+                  </div>
+                  <z-badge [status]="a.passed ? 'success' : 'danger'">
+                    {{ a.passed ? 'Bestanden' : 'Fehlgeschlagen' }}
+                  </z-badge>
+                </div>
+
+                <div class="z-cluster">
+                  @if (a.spec.expected) {
+                    <span class="caption z-mono">
+                      Erwartet: {{ a.spec.expected }}
+                    </span>
+                  }
+                  @if (a.actual) {
+                    <span class="caption z-mono z-muted">
+                      Tatsächlich: {{ a.actual }}
+                    </span>
+                  }
+                </div>
+
+                @if (a.message) {
+                  <span class="caption z-muted">{{ a.message }}</span>
+                }
+              </div>
+            }
+          </div>
+        </div>
+      }
+
+      <!-- Formatted Response Body -->
+      <div class="z-stack api-sub-stack">
+        <div class="api-row-between">
+          <span class="title-sm">Response-Body</span>
+          <div class="z-cluster">
+            @if (canPrettyPrintResponse()) {
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                (click)="togglePrettyPrint.emit()"
+              >
+                <z-icon name="data_object" size="sm" />
+                {{ prettyPrintResponse() ? 'Rohansicht' : 'JSON formatieren' }}
+              </button>
+            }
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              [disabled]="!res.body"
+              (click)="copyBody.emit()"
+            >
+              <z-icon name="content_copy" size="sm" />
+              Kopieren
+            </button>
+          </div>
+        </div>
+
+        @if (res.body) {
+          <pre class="ops-code-box mono-sm api-response-pre">{{ formattedResponseBody() }}</pre>
+        } @else {
+          <p class="body-sm api-muted-p">(Leerer Response-Body)</p>
+        }
+      </div>
+
+      <!-- Collapsible Response Headers -->
+      <z-disclosure
+        title="Response-Header"
+        [summary]="responseHeadersList().length + ' Header'"
+      >
+        @if (responseHeadersList().length === 0) {
+          <p class="body-sm api-muted-p api-disclosure-empty">
+            Keine Response-Header empfangen.
+          </p>
+        } @else {
+          <div class="api-headers-list">
+            @for (hdr of responseHeadersList(); track hdr.key) {
+              <div class="api-header-kv mono-sm">
+                <span class="z-subtle">{{ hdr.key }}</span>
+                <span>{{ hdr.value }}</span>
+              </div>
+            }
+          </div>
+        }
+      </z-disclosure>
+    </div>
+  }
+</z-panel>

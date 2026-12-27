@@ -84,6 +84,21 @@
               size="sm"
               [iconOnly]="true"
               type="button"
+              class="ops-pin-btn"
+              [class.ops-pin-btn--active]="isCurrentRoutePinned()"
+              [disabled]="pinningCurrentRoute()"
+              [attr.aria-pressed]="isCurrentRoutePinned()"
+              [attr.aria-label]="pinRouteTooltip()"
+              [title]="pinRouteTooltip()"
+              (click)="toggleCurrentRoutePin()"
+            >
+              <z-icon name="push_pin" size="sm" />
+            </button>
+            <button
+              zBtn="ghost"
+              size="sm"
+              [iconOnly]="true"
+              type="button"
               (click)="cycleTheme()"
               [title]="themeTooltip()"
               [attr.aria-label]="themeTooltip()"
@@ -299,6 +314,52 @@
           </div>
 
           <z-sidebar ariaLabel="Module">
+            @if (favorites.routeFavorites().length > 0) {
+              <!-- 0. Angepinnt -->
+              <section class="ops-nav-group">
+                <button
+                  type="button"
+                  class="ops-nav-group__toggle"
+                  [attr.aria-expanded]="!isGroupCollapsed('pinned')"
+                  aria-controls="nav-group-pinned"
+                  (click)="toggleGroup('pinned')"
+                >
+                  <span class="ops-nav-group__label">
+                    Angepinnt
+                    @if (isGroupCollapsed('pinned') && groupHasActiveRoute('pinned')) {
+                      <span class="ops-nav-group__dot" aria-hidden="true"></span>
+                    }
+                  </span>
+                  <z-icon
+                    class="ops-nav-group__chevron"
+                    [name]="isGroupCollapsed('pinned') ? 'chevron_right' : 'expand_more'"
+                    size="sm"
+                  />
+                </button>
+                <div
+                  id="nav-group-pinned"
+                  class="ops-nav-group__items"
+                  [class.ops-nav-group__items--collapsed]="isGroupCollapsed('pinned')"
+                >
+                  @for (fav of favorites.routeFavorites(); track fav.id) {
+                    <a
+                      zSidebarItem
+                      [icon]="fav.icon || 'push_pin'"
+                      [routerLink]="favoriteRoutePath(fav.route)"
+                      [queryParams]="favoriteRouteQueryParams(fav.route)"
+                      routerLinkActive
+                      #rFav="routerLinkActive"
+                      [routerLinkActiveOptions]="{ exact: true }"
+                      [active]="rFav.isActive"
+                      [title]="fav.label"
+                    >
+                      {{ fav.label }}
+                    </a>
+                  }
+                </div>
+              </section>
+            }
+
             <!-- 1. Steuerzentrale -->
             <section class="ops-nav-group">
               <button

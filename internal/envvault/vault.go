@@ -18,6 +18,7 @@ import (
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/envarch"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 const (
@@ -998,38 +999,14 @@ func writeFileStrict0600(targetPath string, data []byte) error {
 }
 
 func writeFileModeAtomic(targetPath string, data []byte, mode os.FileMode) error {
-	dir := filepath.Dir(targetPath)
-	tmp, err := os.CreateTemp(dir, ".envvault-tmp-*")
-	if err != nil {
+	if err := fsutil.WriteFileAtomic(targetPath, data, mode); err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		return err
+	// fsutil.WriteFileAtomic already enforces post-rename chmod for 0o600 (and 0, which defaults to 0o600).
+	if mode != 0 && mode != 0o600 {
+		return os.Chmod(targetPath, mode)
 	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpName, mode); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, targetPath); err != nil {
-		return err
-	}
-	cleanup = false
-	return os.Chmod(targetPath, mode)
+	return nil
 }
 
 // --- Workspace discovery & parsing helpers ---

@@ -1,19 +1,17 @@
 package sshclient
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/secretvault"
 )
 
 const (
@@ -26,83 +24,11 @@ type passphraseVaultData struct {
 	Entries map[string]string `json:"entries"` // keyID -> base64(nonce || AES-256-GCM ciphertext)
 }
 
-func (s *Store) ensureVaultKeyLocked() ([]byte, error) {
-	if len(s.vaultKey) == 32 {
-		return s.vaultKey, nil
+func (s *Store) passphraseVaultLocked() *secretvault.Vault {
+	if s.vault == nil {
+		s.vault = secretvault.NewWithKeyFile(s.vaultKeyFile)
 	}
-	if raw, err := os.ReadFile(s.vaultKeyFile); err == nil {
-		if decoded, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw))); decErr == nil && len(decoded) == 32 {
-			s.vaultKey = decoded
-			return s.vaultKey, nil
-		}
-		if len(raw) == 32 {
-			s.vaultKey = raw
-			return s.vaultKey, nil
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read vault key: %w", err)
-	}
-
-	if err := os.MkdirAll(filepath.Dir(s.vaultKeyFile), 0o700); err != nil {
-		return nil, fmt.Errorf("create vault key dir: %w", err)
-	}
-	key := make([]byte, 32)
-	if _, err := io.ReadFull(rand.Reader, key); err != nil {
-		return nil, fmt.Errorf("generate vault key: %w", err)
-	}
-	encoded := []byte(base64.StdEncoding.EncodeToString(key) + "\n")
-	tmp := s.vaultKeyFile + ".tmp"
-	if err := os.WriteFile(tmp, encoded, 0o600); err != nil {
-		return nil, fmt.Errorf("write vault key: %w", err)
-	}
-	if err := os.Rename(tmp, s.vaultKeyFile); err != nil {
-		_ = os.Remove(tmp)
-		return nil, fmt.Errorf("commit vault key: %w", err)
-	}
-	s.vaultKey = key
-	return s.vaultKey, nil
-}
-
-func encryptPassphrase(vaultKey []byte, plaintext string) (string, error) {
-	block, err := aes.NewCipher(vaultKey)
-	if err != nil {
-		return "", err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return "", err
-	}
-	sealed := gcm.Seal(nonce, nonce, []byte(plaintext), nil)
-	return base64.StdEncoding.EncodeToString(sealed), nil
-}
-
-func decryptPassphrase(vaultKey []byte, encoded string) (string, error) {
-	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
-	if err != nil {
-		return "", err
-	}
-	block, err := aes.NewCipher(vaultKey)
-	if err != nil {
-		return "", err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-	nonceSize := gcm.NonceSize()
-	if len(raw) < nonceSize {
-		return "", errors.New("invalid ciphertext")
-	}
-	nonce, ciphertext := raw[:nonceSize], raw[nonceSize:]
-	plain, err := gcm.Open(nil, nonce, ciphertext, nil)
-	if err != nil {
-		return "", err
-	}
-	return string(plain), nil
+	return s.vault
 }
 
 func (s *Store) loadPassphrases() error {
@@ -140,19 +66,11 @@ func (s *Store) savePassphrasesLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.passphraseVaultFile + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.passphraseVaultFile)
+	return fsutil.WriteFileAtomicWithDir(s.passphraseVaultFile, raw, 0o700, 0o600)
 }
 
 func (s *Store) storeEncryptedPassphraseLocked(keyID, passphrase string) error {
-	vaultKey, err := s.ensureVaultKeyLocked()
-	if err != nil {
-		return err
-	}
-	enc, err := encryptPassphrase(vaultKey, passphrase)
+	enc, err := s.passphraseVaultLocked().EncryptRaw(passphrase)
 	if err != nil {
 		return fmt.Errorf("encrypt passphrase: %w", err)
 	}
@@ -171,10 +89,7 @@ func (s *Store) autoUnlockSavedPassphrases() {
 	if len(s.savedPassphrases) == 0 {
 		return
 	}
-	vaultKey, err := s.ensureVaultKeyLocked()
-	if err != nil {
-		return
-	}
+	vault := s.passphraseVaultLocked()
 	if s.unlockedSigners == nil {
 		s.unlockedSigners = make(map[string]ssh.Signer)
 	}
@@ -183,7 +98,7 @@ func (s *Store) autoUnlockSavedPassphrases() {
 		if !ok || enc == "" || k.PrivateKeyPath == "" {
 			continue
 		}
-		passphrase, decErr := decryptPassphrase(vaultKey, enc)
+		passphrase, decErr := vault.DecryptRaw(enc)
 		if decErr != nil || passphrase == "" {
 			continue
 		}

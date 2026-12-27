@@ -1,0 +1,174 @@
+<z-panel title="Live-Log-Konsole" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    @if (service(); as sel) {
+      <z-badge status="info">{{ sel.spec.name }}</z-badge>
+      <z-badge [status]="serviceStatusBadge(sel.status)" [dot]="true">
+        {{ serviceStatusLabel(sel.status) }}
+      </z-badge>
+      <z-badge status="neutral">
+        {{ filteredLogs().length }} / {{ visibleLogs().length }} Zeilen
+      </z-badge>
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [disabled]="debugging()"
+        [loading]="debugging()"
+        (click)="onSendErrorsToAi(sel)"
+      >
+        <z-icon name="bug_report" size="sm" />
+        Fehler an KI senden
+      </button>
+    }
+  </div>
+
+  @if (!service()) {
+    <z-empty-state title="Kein Service für Logs ausgewählt">
+      Klicke oben bei einem Service auf „Logs anzeigen“, um stdout/stderr live zu verfolgen, Fehler zu filtern oder Logs direkt an den KI-Debugger zu übergeben.
+    </z-empty-state>
+  } @else {
+    @let sel = service()!;
+    <div class="z-stack">
+      <div class="svc-log-toolbar">
+        <z-field label="Logs durchsuchen">
+          <input
+            zInput
+            type="search"
+            placeholder="Nach Fehlertext, Route oder Stacktrace filtern…"
+            [ngModel]="searchQuery()"
+            (ngModelChange)="searchQueryChange.emit($event)"
+          />
+        </z-field>
+
+        <z-checkbox
+          [checked]="errorsOnly()"
+          (checkedChange)="errorsOnlyChange.emit($event)"
+        >
+          Nur Fehler &amp; Warnungen
+        </z-checkbox>
+
+        <z-checkbox
+          [checked]="autoRefresh()"
+          (checkedChange)="autoRefreshChange.emit($event)"
+        >
+          Auto-Refresh (2,5&nbsp;s)
+        </z-checkbox>
+
+        <z-checkbox
+          [checked]="logAutoScroll()"
+          (checkedChange)="onLogAutoScrollToggle($event)"
+        >
+          Live folgen
+        </z-checkbox>
+      </div>
+
+      <div class="svc-row-between">
+        <div class="z-cluster">
+          @if (logAutoScroll()) {
+            <z-badge status="success" [dot]="true">Live folgen aktiv</z-badge>
+          } @else {
+            <z-badge status="warning" [dot]="true">Auto-Scroll pausiert</z-badge>
+          }
+        </div>
+
+        <div class="z-cluster">
+          <button
+            [zBtn]="!logAtBottom() || !logAutoScroll() ? 'secondary' : 'ghost'"
+            size="sm"
+            type="button"
+            [disabled]="filteredLogs().length === 0"
+            (click)="scrollLogsToBottom(true)"
+          >
+            <z-icon name="vertical_align_bottom" size="sm" />
+            Zum Ende
+          </button>
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            [disabled]="filteredLogs().length === 0"
+            (click)="copyLogs.emit(filteredLogs())"
+          >
+            <z-icon name="content_copy" size="sm" />
+            Kopieren
+          </button>
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            [disabled]="visibleLogs().length === 0"
+            (click)="onClearClick()"
+          >
+            <z-icon name="delete_sweep" size="sm" />
+            Leeren
+          </button>
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [loading]="loading()"
+            (click)="refreshLogs.emit(sel.spec.id)"
+          >
+            <z-icon name="refresh" size="sm" />
+            Logs aktualisieren
+          </button>
+        </div>
+      </div>
+
+      @if (loading() && visibleLogs().length === 0) {
+        <div
+          class="svc-log-console"
+          role="status"
+          aria-busy="true"
+          aria-label="Service-Logs werden geladen"
+        >
+          <z-skeleton width="70%" />
+          <z-skeleton width="92%" />
+          <z-skeleton width="58%" />
+          <z-skeleton width="84%" />
+        </div>
+      } @else if (filteredLogs().length === 0) {
+        <div class="svc-log-console">
+          <p class="body-sm svc-muted-p">
+            @if (visibleLogs().length === 0) {
+              Noch keine Log-Ausgaben für „{{ sel.spec.name }}“ vorhanden. Starte den Service oder klicke auf „Logs aktualisieren“, um Live-Logs zu sehen.
+            } @else {
+              Keine Log-Zeilen entsprechen dem aktuellen Such- oder Fehler-Filter.
+            }
+          </p>
+        </div>
+      } @else {
+        <div
+          #logConsole
+          class="svc-log-console"
+          role="log"
+          aria-live="polite"
+          aria-label="Service-Log-Ausgabe"
+          (scroll)="onLogConsoleScroll()"
+        >
+          @for (line of filteredLogs(); track $index) {
+            <div
+              class="svc-log-row"
+              [class.svc-log-row--error]="line.level === 'error' || line.stream === 'stderr'"
+              [class.svc-log-row--warn]="line.level === 'warn'"
+              [class.svc-log-row--system]="line.stream === 'system'"
+            >
+              <div class="svc-log-row__head">
+                <div class="z-cluster">
+                  <z-badge [status]="logStreamBadge(line.stream)">
+                    {{ line.stream || 'stdout' }}
+                  </z-badge>
+                  <z-badge [status]="logLevelBadge(line.level)">
+                    {{ logLevelLabel(line.level) }}
+                  </z-badge>
+                </div>
+                <span class="caption z-mono z-muted">{{ formatTime(line.timestamp) }}</span>
+              </div>
+              <p class="svc-log-text mono-sm">{{ line.text }}</p>
+            </div>
+          }
+        </div>
+      }
+    </div>
+  }
+</z-panel>

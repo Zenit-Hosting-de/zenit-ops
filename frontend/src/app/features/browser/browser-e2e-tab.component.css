@@ -1,0 +1,207 @@
+.br-log-row {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  min-width: 0;
+}
+
+.br-log-row--danger {
+  border-left-color: var(--danger);
+  background: var(--danger-subtle);
+}
+
+.br-log-row__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.br-log-text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+}
+
+.br-preset-grid {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+}
+
+.br-preset-card {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  min-width: 0;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.br-preset-card:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-control);
+}
+
+.br-preset-card--active {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+}
+
+.br-preset-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.br-preset-title {
+  margin: 0;
+}
+
+.br-preset-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+
+.br-step-list {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.br-step-row {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.br-step-row__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.br-step-fields {
+  display: grid;
+  gap: var(--space-2);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 860px) {
+  .br-step-fields {
+    grid-template-columns: minmax(200px, 1.1fr) minmax(0, 1.1fr) minmax(0, 1fr) 110px;
+  }
+}
+
+.br-run-list {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.br-run-card {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--border-control);
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
+
+.br-run-card--passed {
+  border-left-color: var(--success);
+}
+
+.br-run-card--failed {
+  border-left-color: var(--danger);
+}
+
+.br-run-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.br-run-fix-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--danger-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.br-thumb-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.br-thumb-img {
+  display: block;
+  width: calc(var(--space-9) * 2.4);
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  cursor: pointer;
+}
+
+.br-thumb-img--expanded {
+  width: 100%;
+  max-height: calc(var(--space-9) * 5.8);
+  object-fit: contain;
+}
+
+.br-muted-p {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.br-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.br-net-body-box {
+  display: grid;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+}
+
+.br-net-body-pre {
+  max-height: 240px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

@@ -1,0 +1,230 @@
+@let current = task();
+<article
+  class="auto-card"
+  [class.auto-card--editing]="editing()"
+  [class.auto-card--ok]="current.lastStatus === 'ok'"
+  [class.auto-card--error]="current.lastStatus === 'error'"
+  [class.auto-card--running]="current.lastStatus === 'running'"
+  [class.auto-card--paused]="!current.enabled"
+>
+  <div class="auto-card__head">
+    <div class="auto-card__title-group">
+      <div class="z-cluster">
+        <span class="title-sm">{{ current.name }}</span>
+        <z-badge [status]="getKindBadgeStatus(current.kind)">
+          {{ getKindLabel(current.kind) }}
+        </z-badge>
+        @if (current.cronExpr) {
+          <z-badge status="info">
+            <span class="z-mono">Cron: {{ current.cronExpr }}</span>
+          </z-badge>
+        } @else {
+          <z-badge status="neutral">
+            alle {{ current.intervalMinutes }} Min
+          </z-badge>
+        }
+        @if (current.timeoutMinutes && current.timeoutMinutes > 0) {
+          <z-badge status="neutral">
+            Timeout: {{ current.timeoutMinutes }} Min
+          </z-badge>
+        }
+        <z-badge [status]="getStatusBadgeStatus(current.lastStatus)" [dot]="true">
+          {{ getStatusLabel(current.lastStatus) }}
+        </z-badge>
+        @if (current.layerId) {
+          <z-badge status="neutral">
+            Ebene: {{ getLayerDisplayName(current.layerId) }}
+          </z-badge>
+        }
+        @if (current.scriptId) {
+          <z-badge status="success">
+            Skript: {{ getScriptDisplayName(current.scriptId) }}
+          </z-badge>
+        }
+        @if (current.subagent) {
+          <z-badge status="info">
+            Subagent: {{ current.subagent }}
+          </z-badge>
+        }
+        @if (current.kind === 'custom_prompt' && (current.provider || current.model || current.effort)) {
+          <z-badge status="info">
+            {{ getAiBadge(current) }}
+          </z-badge>
+        }
+      </div>
+
+      <div class="auto-meta-row caption">
+        <span class="auto-meta-item z-mono">
+          <z-icon name="repeat" size="sm" />
+          {{ current.runCount }}× ausgeführt
+        </span>
+        <span class="auto-meta-item z-mono">
+          <z-icon name="history" size="sm" />
+          Letzter Lauf: {{ getTimestamp(current.lastRunAt) }}
+        </span>
+        <span class="auto-meta-item z-mono">
+          <z-icon name="schedule" size="sm" />
+          Nächster Lauf:
+          {{
+            current.triggerEvent
+              ? 'Event-basiert (' + getTriggerEventLabel(current.triggerEvent) + ')'
+              : current.enabled
+                ? getTimestamp(current.nextRunAt)
+                : 'Pausiert'
+          }}
+        </span>
+      </div>
+
+      @if (current.triggerEvent || current.onSuccessTaskId || current.onFailureTaskId || current.notifyWebhookUrl) {
+        <div class="auto-flow-chain" aria-label="Workflow-Verkettung">
+          <z-badge [status]="current.triggerEvent ? 'warning' : 'neutral'">
+            Trigger: {{ current.triggerEvent ? getTriggerEventLabel(current.triggerEvent) : (current.cronExpr || ('alle ' + current.intervalMinutes + 'm')) }}
+          </z-badge>
+          <span class="auto-flow-arrow" aria-hidden="true">→</span>
+          <z-badge [status]="getKindBadgeStatus(current.kind)">
+            {{ getKindLabel(current.kind) }}
+          </z-badge>
+          @if (current.onSuccessTaskId) {
+            <span class="auto-flow-arrow" aria-hidden="true">→</span>
+            <z-badge status="success">
+              OK → {{ getTaskNameById(current.onSuccessTaskId) }}
+            </z-badge>
+          }
+          @if (current.onFailureTaskId) {
+            <span class="auto-flow-arrow" aria-hidden="true">→</span>
+            <z-badge status="danger">
+              Fehler → {{ getTaskNameById(current.onFailureTaskId) }}
+            </z-badge>
+          }
+          @if (current.notifyWebhookUrl) {
+            <span class="auto-flow-arrow" aria-hidden="true">→</span>
+            <z-badge status="info">
+              Webhook ({{ current.notifyOn || 'error' }})
+            </z-badge>
+          }
+        </div>
+      }
+    </div>
+
+    <div class="auto-card__controls">
+      <div class="auto-toggle-wrap">
+        <z-toggle
+          [checked]="current.enabled"
+          [disabled]="toggling()"
+          (checkedChange)="toggleEnabled.emit($event)"
+          [ariaLabel]="'Automation ' + current.name + ' aktivieren oder pausieren'"
+        />
+        <span class="caption z-muted">
+          {{ current.enabled ? 'Aktiv' : 'Pausiert' }}
+        </span>
+      </div>
+
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        (click)="editing() ? cancelEdit.emit() : startEdit.emit()"
+      >
+        <z-icon [name]="editing() ? 'close' : 'edit'" size="sm" />
+        {{ editing() ? 'Schließen' : 'Bearbeiten' }}
+      </button>
+
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="running()"
+        [disabled]="running() || current.lastStatus === 'running'"
+        (click)="runNow.emit()"
+      >
+        <z-icon name="play_arrow" size="sm" />
+        Jetzt ausführen
+      </button>
+
+      <button
+        zBtn="danger"
+        size="sm"
+        type="button"
+        [loading]="deleting()"
+        [disabled]="deleting()"
+        (click)="deleteTask.emit()"
+      >
+        <z-icon name="delete_outline" size="sm" />
+        Löschen
+      </button>
+    </div>
+  </div>
+
+  @if (editing()) {
+    <app-automation-edit-form
+      [task]="current"
+      [workspace]="workspace()"
+      [schedules]="schedules()"
+      [projectScripts]="projectScripts()"
+      [subagents]="subagents()"
+      [providers]="providers()"
+      [activeProvider]="activeProvider()"
+      [saving]="savingEdit()"
+      [editError]="editError()"
+      [testingWebhook]="testingWebhook()"
+      (save)="saveEdit.emit($event)"
+      (cancelEdit)="cancelEdit.emit()"
+      (validationError)="editValidationError.emit($event)"
+      (testWebhook)="testWebhook.emit($event)"
+    />
+  }
+
+  @if (current.lastSummary) {
+    <p
+      class="auto-summary-box body-sm"
+      [class.auto-summary-box--error]="current.lastStatus === 'error'"
+    >
+      {{ current.lastSummary }}
+    </p>
+  }
+
+  @if ((current.kind === 'custom_prompt' || current.kind === 'pipeline') && current.prompt) {
+    <p class="auto-prompt-box caption">
+      <strong>{{ current.kind === 'pipeline' ? 'Pipeline-Ticket:' : 'Prompt:' }}</strong> {{ current.prompt }}
+    </p>
+  }
+
+  <z-disclosure
+    [title]="'Verlauf (' + (current.history?.length ?? 0) + ')'"
+    [summary]="summaryText()"
+    [open]="historyOpen()"
+    (openChange)="historyOpenChange.emit($event)"
+  >
+    @if (logs().length === 0) {
+      <p class="body-sm auto-muted-p">
+        Noch keine Ausführungen protokolliert.
+      </p>
+    } @else {
+      <div class="auto-history-list">
+        @for (entry of logs(); track entry.timestamp + ':' + $index) {
+          <div
+            class="auto-history-row"
+            [class.auto-history-row--error]="!entry.ok"
+          >
+            <div class="auto-history-row__head">
+              <div class="z-cluster">
+                <z-badge [status]="entry.ok ? 'success' : 'danger'" [dot]="true">
+                  {{ entry.ok ? 'OK' : 'Fehler' }}
+                </z-badge>
+                <span class="caption z-mono z-muted">
+                  {{ getTimestamp(entry.timestamp) }}
+                </span>
+              </div>
+              <span class="caption z-mono z-subtle">
+                {{ getDuration(entry.durationSec) }}
+              </span>
+            </div>
+            <p class="auto-history-summary body-sm">
+              {{ entry.summary || '(Keine Zusammenfassung)' }}
+            </p>
+          </div>
+        }
+      </div>
+    }
+  </z-disclosure>
+</article>

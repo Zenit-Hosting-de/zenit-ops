@@ -1,0 +1,460 @@
+<div class="z-stack">
+  <!-- Adressleiste & Viewport-Steuerung -->
+  <z-panel title="Adressleiste &amp; Viewport-Steuerung" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      @if (status()?.currentUrl; as curUrl) {
+        <span class="caption z-mono z-muted br-truncate" [title]="curUrl">{{ curUrl }}</span>
+      }
+    </div>
+
+    <div class="z-stack">
+      <div class="br-url-bar">
+        <z-field label="Ziel-URL">
+          <input
+            zInput
+            type="url"
+            placeholder="http://127.0.0.1:4200"
+            [ngModel]="targetUrl()"
+            (ngModelChange)="targetUrlChange.emit($event)"
+            (keydown.enter)="navigate()"
+          />
+        </z-field>
+
+        <z-field label="Viewport">
+          <z-select>
+            <select
+              aria-label="Viewport-Größe wählen"
+              [ngModel]="viewportPreset()"
+              (ngModelChange)="onViewportPresetChange($event)"
+            >
+              @for (vp of viewportPresets; track vp.id) {
+                <option [value]="vp.id">{{ vp.label }}</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+
+        <button
+          zBtn="primary"
+          type="button"
+          [disabled]="!status()?.available || !targetUrl().trim()"
+          [loading]="navigating()"
+          (click)="navigate()"
+        >
+          <z-icon name="open_in_browser" size="sm" />
+          Öffnen
+        </button>
+      </div>
+
+      <div class="br-chip-row" role="group" aria-label="Schnellzugriff lokale URLs">
+        <span class="caption z-muted">Schnell-URLs:</span>
+        @for (quickUrl of quickUrls; track quickUrl) {
+          <button
+            type="button"
+            class="br-chip mono-sm"
+            [class.br-chip--active]="targetUrl().trim() === quickUrl"
+            (click)="quickUrlSelect.emit(quickUrl)"
+          >
+            {{ quickUrl }}
+          </button>
+        }
+      </div>
+    </div>
+  </z-panel>
+
+  <!-- Interaktive Steuerung (Klick / Eingabe / JS-Eval) -->
+  <z-panel title="Interaktive Steuerung (Klick, Eingabe &amp; JS-Eval)" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      <span class="caption z-muted">
+        Tipp: Klicke rechts auf ein DOM-Element, um dessen Selektor direkt zu übernehmen.
+      </span>
+    </div>
+
+    <div class="z-stack">
+      <div class="br-action-grid">
+        <!-- Click -->
+        <div class="br-action-box">
+          <z-field label="CSS-Selektor oder Text">
+            <input
+              zInput
+              type="text"
+              placeholder='z. B. button[type="submit"] oder Anmelden'
+              [ngModel]="actionSelector()"
+              (ngModelChange)="actionSelectorChange.emit($event)"
+              (keydown.enter)="clickElement()"
+            />
+          </z-field>
+          <div class="z-cluster">
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [disabled]="!status()?.running || !actionSelector().trim()"
+              [loading]="clicking()"
+              (click)="clickElement()"
+            >
+              <z-icon name="touch_app" size="sm" />
+              Klicken
+            </button>
+          </div>
+        </div>
+
+        <!-- Type -->
+        <div class="br-action-box">
+          <z-field label="Text in gewählten Selektor tippen">
+            <input
+              zInput
+              type="text"
+              placeholder="Text eingeben…"
+              [ngModel]="typeText()"
+              (ngModelChange)="typeTextChange.emit($event)"
+              (keydown.enter)="typeIntoElement()"
+            />
+          </z-field>
+          <div class="z-cluster">
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [disabled]="!status()?.running || !actionSelector().trim()"
+              [loading]="typing()"
+              (click)="typeIntoElement()"
+            >
+              <z-icon name="keyboard" size="sm" />
+              Tippen
+            </button>
+            <z-checkbox
+              [checked]="clearBeforeType()"
+              (checkedChange)="clearBeforeTypeChange.emit($event)"
+            >
+              Feld leeren
+            </z-checkbox>
+          </div>
+        </div>
+
+        <!-- JS Eval -->
+        <div class="br-action-box">
+          <z-field label="JavaScript-Ausdruck (Eval)">
+            <input
+              zInput
+              type="text"
+              placeholder="z. B. document.title"
+              [ngModel]="evalExpression()"
+              (ngModelChange)="evalExpressionChange.emit($event)"
+              (keydown.enter)="runEval()"
+            />
+          </z-field>
+          <div class="z-cluster">
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [disabled]="!status()?.running || !evalExpression().trim()"
+              [loading]="evaluating()"
+              (click)="runEval()"
+            >
+              <z-icon name="terminal" size="sm" />
+              Eval
+            </button>
+            @if (evalResultText()) {
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                (click)="evalResultTextChange.emit('')"
+              >
+                Ausgabe leeren
+              </button>
+            }
+          </div>
+        </div>
+      </div>
+
+      @if (evalResultText(); as evalOut) {
+        <div class="br-eval-box">
+          <div class="br-dom-row__head">
+            <span class="title-sm">JS-Eval Ergebnis (JSON)</span>
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              (click)="copyText(evalOut, 'Eval-Ergebnis')"
+            >
+              <z-icon name="content_copy" size="sm" />
+              Kopieren
+            </button>
+          </div>
+          <pre class="ops-code-box mono-sm">{{ evalOut }}</pre>
+        </div>
+      }
+    </div>
+  </z-panel>
+
+  <!-- Split View: Live-Vorschau + Live DevTools Inspector -->
+  <div class="br-split">
+    <!-- Left: Live-Vorschau -->
+    <z-panel title="Live-Vorschau" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        <z-checkbox
+          [checked]="fullPageScreenshot()"
+          (checkedChange)="fullPageScreenshotChange.emit($event)"
+        >
+          Full-Page
+        </z-checkbox>
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [disabled]="!status()?.available"
+          [loading]="takingScreenshot()"
+          (click)="takeScreenshotRequest.emit()"
+        >
+          <z-icon name="photo_camera" size="sm" />
+          Aufnehmen
+        </button>
+      </div>
+
+      @if (screenshotUrl(); as shot) {
+        <div class="br-shot-frame">
+          <img
+            [src]="shot"
+            alt="Live Browser Vorschau"
+            class="br-shot-img"
+          />
+          <div class="br-shot-meta caption">
+            <span class="br-truncate">
+              {{ dom()?.title || status()?.title || 'Geladene Seite' }}
+            </span>
+            <span class="z-mono">
+              {{ activeViewport().width }}×{{ activeViewport().height }}
+              @if (fullPageScreenshot()) {
+                · Full-Page
+              }
+            </span>
+          </div>
+        </div>
+      } @else {
+        <z-empty-state title="Noch keine Live-Vorschau">
+          Öffne eine lokale oder entfernte URL oben in der Adressleiste, um die Seite live in Headless-Chromium zu rendern und mit DOM, Console &amp; Netzwerk zu inspizieren.
+          <button
+            zBtn="primary"
+            type="button"
+            zEmptyAction
+            [disabled]="!status()?.available || !targetUrl().trim()"
+            [loading]="navigating()"
+            (click)="navigate()"
+          >
+            Seite jetzt öffnen
+          </button>
+        </z-empty-state>
+      }
+    </z-panel>
+
+    <!-- Right: Live DevTools Inspector -->
+    <z-panel title="Live DevTools Inspector" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          [disabled]="!status()?.running"
+          [loading]="loadingInspector()"
+          (click)="refreshInspectorRequest.emit()"
+        >
+          <z-icon name="refresh" size="sm" />
+          Aktualisieren
+        </button>
+      </div>
+
+      <div class="z-stack">
+        <z-segment
+          ariaLabel="DevTools-Ansicht wählen"
+          [options]="devToolsTabOptions()"
+          [value]="devToolsTab()"
+          (valueChange)="onDevToolsTabChange($event)"
+        />
+
+        <!-- Sub-view 1: Interaktive Elemente (DOM) -->
+        @if (devToolsTab() === 'dom') {
+          <div class="z-stack">
+            <div class="ops-inline-input">
+              <input
+                zInput
+                type="search"
+                aria-label="DOM-Elemente filtern"
+                placeholder="Elemente nach Tag, Text oder Selektor filtern…"
+                [ngModel]="domFilter()"
+                (ngModelChange)="domFilterChange.emit($event)"
+              />
+              @if (domFilter()) {
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  (click)="domFilterChange.emit('')"
+                >
+                  Zurücksetzen
+                </button>
+              }
+            </div>
+
+            @if (filteredDomElements().length === 0) {
+              <z-empty-state title="Keine interaktiven Elemente">
+                @if (!status()?.running) {
+                  Öffne zuerst eine Seite, um Buttons, Links, Formulare und Selektoren auszulesen.
+                } @else if (domFilter().trim()) {
+                  Keine Elemente entsprechen dem Filter „{{ domFilter().trim() }}“.
+                } @else {
+                  Auf der aktuellen Seite wurden keine interaktiven Elemente erkannt.
+                }
+              </z-empty-state>
+            } @else {
+              <div class="br-inspector-list">
+                @for (el of filteredDomElements(); track el.selector + '-' + $index) {
+                  <button
+                    type="button"
+                    class="br-dom-row"
+                    [class.br-dom-row--selected]="actionSelector() === el.selector"
+                    (click)="pickDomSelector(el)"
+                  >
+                    <div class="br-dom-row__head">
+                      <div class="z-cluster">
+                        <z-badge status="info">{{ el.tag }}</z-badge>
+                        @if (el.type) {
+                          <z-badge status="neutral">{{ el.type }}</z-badge>
+                        } @else if (el.role) {
+                          <z-badge status="neutral">{{ el.role }}</z-badge>
+                        }
+                      </div>
+                      <span class="caption z-muted">Klicken zum Übernehmen</span>
+                    </div>
+
+                    @if (domElementLabel(el); as lbl) {
+                      <span class="body-sm">{{ lbl }}</span>
+                    }
+
+                    <code class="mono-sm br-dom-selector">{{ el.selector }}</code>
+                  </button>
+                }
+              </div>
+            }
+
+            @if (dom(); as snap) {
+              <z-disclosure
+                title="Seiten-Textvorschau &amp; Überschriften"
+                [summary]="snap.headings.length + ' Überschriften · ' + snap.elementCount + ' Elemente'"
+              >
+                <div class="z-stack">
+                  @if (snap.headings.length > 0) {
+                    <div class="z-cluster">
+                      @for (heading of snap.headings; track $index) {
+                        <z-badge status="neutral">{{ heading }}</z-badge>
+                      }
+                    </div>
+                  }
+                  @if (snap.textPreview) {
+                    <pre class="ops-code-box mono-sm">{{ snap.textPreview }}</pre>
+                  }
+                </div>
+              </z-disclosure>
+            }
+          </div>
+        }
+
+        <!-- Sub-view 2: Console & JS-Fehler -->
+        @if (devToolsTab() === 'console') {
+          @if (consoleLogs().length === 0) {
+            <z-empty-state title="Keine Console-Meldungen">
+              Bisher wurden keine Console-Logs oder JavaScript-Fehler in der laufenden Browser-Session aufgezeichnet.
+            </z-empty-state>
+          } @else {
+            <div class="br-inspector-list">
+              @for (entry of consoleLogs(); track entry.timestamp + '-' + $index) {
+                <div
+                  class="br-log-row"
+                  [class.br-log-row--danger]="isConsoleError(entry.level)"
+                  [class.br-log-row--warning]="isConsoleWarning(entry.level)"
+                >
+                  <div class="br-log-row__head">
+                    <z-badge [status]="consoleLevelStatus(entry.level)">
+                      {{ entry.level }}
+                    </z-badge>
+                    <span class="caption z-mono z-muted">
+                      {{ formatTime(entry.timestamp) }}
+                    </span>
+                  </div>
+                  <p class="br-log-text mono-sm">{{ entry.text }}</p>
+                  @if (entry.url) {
+                    <span class="caption z-mono z-muted br-truncate" [title]="entry.url">
+                      {{ entry.url }}{{ entry.line ? ':' + entry.line : '' }}
+                    </span>
+                  }
+                </div>
+              }
+            </div>
+          }
+        }
+
+        <!-- Sub-view 3: Netzwerk-Fehler (4xx/5xx) -->
+        @if (devToolsTab() === 'network') {
+          @if (networkErrors().length === 0) {
+            <z-empty-state title="Keine Netzwerk-Fehler (4xx/5xx)">
+              Alle bisher geladenen Requests waren fehlerfrei oder es wurde noch keine Seite geladen.
+            </z-empty-state>
+          } @else {
+            <div class="br-inspector-list">
+              @for (net of networkErrors(); track net.timestamp + '-' + net.url + '-' + $index) {
+                <div
+                  class="br-log-row"
+                  [class.br-log-row--danger]="!net.status || net.status >= 500"
+                  [class.br-log-row--warning]="!!net.status && net.status >= 400 && net.status < 500"
+                >
+                  <div class="br-log-row__head">
+                    <div class="z-cluster">
+                      <z-badge status="neutral">{{ net.method || 'GET' }}</z-badge>
+                      <z-badge [status]="networkStatusBadge(net.status)">
+                        {{ net.status ? 'HTTP ' + net.status : 'Fehlgeschlagen' }}
+                      </z-badge>
+                      @if (net.resourceType) {
+                        <span class="caption z-muted">{{ net.resourceType }}</span>
+                      }
+                    </div>
+                    <span class="caption z-mono z-muted">
+                      {{ formatTime(net.timestamp) }}
+                    </span>
+                  </div>
+                  <span class="mono-sm br-log-text">{{ net.url }}</span>
+                  @if (net.errorText) {
+                    <span class="caption z-muted">{{ net.errorText }}</span>
+                  }
+                  @if (networkResponseBody(net); as respBody) {
+                    <z-disclosure
+                      title="Response-Body (HTTP {{ net.status || 'Fehler' }})"
+                      [summary]="formatBodySize(respBody)"
+                    >
+                      <div class="br-net-body-box">
+                        <div class="br-log-row__head">
+                          <span class="caption z-muted">Erfasste Antwort (bis 4 KB)</span>
+                          <button
+                            zBtn="ghost"
+                            size="sm"
+                            type="button"
+                            (click)="copyText(formatResponseBodyPreview(respBody), 'Response-Body')"
+                          >
+                            <z-icon name="content_copy" size="sm" />
+                            Kopieren
+                          </button>
+                        </div>
+                        <pre class="ops-code-box mono-sm br-net-body-pre">{{ formatResponseBodyPreview(respBody) }}</pre>
+                      </div>
+                    </z-disclosure>
+                  }
+                </div>
+              }
+            </div>
+          }
+        }
+      </div>
+    </z-panel>
+  </div>
+</div>

@@ -1,0 +1,79 @@
+<z-panel title="Schnellstart — in 1 Klick einsatzbereit" headingLevel="2">
+  @if (welcomeGroups().length > 0) {
+    <div class="z-stack cp-welcome-groups">
+      <div class="z-cluster">
+        <z-badge status="info" [dot]="true">AUTO-ERKANNT</z-badge>
+        <span class="title-sm">Erkannte Multi-Repo-Ordner sofort als Steuerer-Hub einrichten</span>
+      </div>
+      <div class="cp-express-grid">
+        @for (grp of welcomeGroups(); track grp.parentPath) {
+          <article class="cp-express-card">
+            <div class="z-stack cp-express-card__stack">
+              <div class="ops-pipe-node__head">
+                <span class="title-sm">{{ grp.name }}</span>
+                <z-badge status="info">{{ grp.repos.length }} Repos</z-badge>
+              </div>
+              <span class="caption z-mono z-subtle">{{ grp.parentPath }}</span>
+              <div class="z-cluster">
+                @for (r of grp.repos; track r.path) {
+                  <z-badge status="neutral">{{ r.name }} · {{ r.suggestedRole || 'repo' }}</z-badge>
+                }
+              </div>
+            </div>
+            <div class="z-cluster">
+              <button
+                zBtn="primary"
+                size="sm"
+                type="button"
+                [loading]="expressSettingUp() === grp.parentPath"
+                (click)="quickSetupGroup.emit(grp)"
+              >
+                <z-icon name="bolt" size="sm" />
+                Sofort als Steuerer-Hub einrichten
+              </button>
+            </div>
+          </article>
+        }
+      </div>
+    </div>
+  }
+
+  <z-empty-state title="Noch kein Projekt eingerichtet">
+    Verbinde dein erstes lokales Repository oder ein Multi-Repo-Projekt (Steuerer-Hub), um Code Knowledge Graph, Auto-MCP, Spezialisten-Audits und parallele Pipelines per 1-Klick zu nutzen.
+
+    <a zBtn="primary" size="sm" routerLink="/setup" zEmptyAction>
+      <z-icon name="rocket_launch" size="sm" />
+      Projekt-Assistent öffnen
+    </a>
+  </z-empty-state>
+
+  <div class="cp-welcome-steps">
+    <div class="cp-welcome-step">
+      <div class="cp-loop-title">
+        <span class="cp-step-num caption">1</span>
+        <span class="title-sm">Repos automatisch erkennen</span>
+      </div>
+      <p class="body-sm cp-muted-p">
+        Ordner mit mehreren Git-Repos werden automatisch gruppiert und direkt mit Rollen (Backend, Frontend, Daemon, UI-Lib) erkannt.
+      </p>
+    </div>
+    <div class="cp-welcome-step">
+      <div class="cp-loop-title">
+        <span class="cp-step-num caption">2</span>
+        <span class="title-sm">1-Klick Komplett-Setup</span>
+      </div>
+      <p class="body-sm cp-muted-p">
+        Zenit Ops richtet Steuerer-Hub, .agent/ Standard, Code-Graph, Auto-MCP und empfohlene Spezialisten parallel ein.
+      </p>
+    </div>
+    <div class="cp-welcome-step">
+      <div class="cp-loop-title">
+        <span class="cp-step-num caption">3</span>
+        <span class="title-sm">Direkt losarbeiten</span>
+      </div>
+      <p class="body-sm cp-muted-p">
+        Starte Tickets über den Steuerer-Hub, Spezialisten-Audits oder den Live-Chat mit voller Telemetrie.
+      </p>
+    </div>
+  </div>
+</z-panel>

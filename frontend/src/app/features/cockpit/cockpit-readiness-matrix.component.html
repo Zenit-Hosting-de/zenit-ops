@@ -1,0 +1,166 @@
+<z-panel title="Multi-Repo Readiness Matrix" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    @if (auditAll(); as a) {
+      <z-badge [status]="readinessBadgeStatus(a.averageScore)">
+        {{ a.readyRepos }} / {{ a.totalRepos }} Repos bereit
+      </z-badge>
+    }
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [loading]="optimizingAll()"
+      (click)="optimizeAll.emit()"
+    >
+      <z-icon name="auto_fix_high" size="sm" />
+      Alle Repos optimieren
+    </button>
+    <a zBtn="ghost" size="sm" routerLink="/graph">
+      Graph &amp; Details
+    </a>
+  </div>
+
+  @if (lastOptimizeResult(); as opt) {
+    <div class="cp-opt-summary" role="status">
+      <div class="cp-opt-summary__head">
+        <div class="z-cluster">
+          <z-icon name="check_circle" size="sm" />
+          <span class="title-sm">Optimierung abgeschlossen</span>
+          <z-badge status="success">
+            {{ opt.averageScoreBefore }}&nbsp;% → {{ opt.averageScoreAfter }}&nbsp;%
+            @if (opt.averageScoreAfter - opt.averageScoreBefore >= 0) {
+              (+{{ opt.averageScoreAfter - opt.averageScoreBefore }} Punkte)
+            }
+          </z-badge>
+          <z-badge status="info">Note {{ opt.gradeAfter }}</z-badge>
+        </div>
+        <span class="caption z-mono z-muted">
+          {{ formatNumber(opt.totalNodes) }} Knoten · {{ formatNumber(opt.totalEdges) }} Kanten · {{ opt.totalCreated }} erstellt · {{ opt.totalUpdated }} aktualisiert
+        </span>
+      </div>
+      @if (opt.message) {
+        <p class="body-sm cp-muted-p">{{ opt.message }}</p>
+      }
+    </div>
+  }
+
+  @if (auditAll(); as a) {
+    @if (a.layers.length === 0) {
+      <z-empty-state title="Keine Repositories gefunden">
+        Prüfe die Repository-Pfade im Setup oder füge Layer hinzu, um die AI-Readiness pro Repo zu sehen.
+        <a zBtn="secondary" routerLink="/repos" zEmptyAction>Repos verwalten</a>
+      </z-empty-state>
+    } @else {
+      <z-table-container ariaLabel="AI-Readiness Matrix aller verknüpften Repositories">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>Repo / Ebene</th>
+              <th>AI-Readiness</th>
+              <th>Code-Graph</th>
+              <th>Hinweis</th>
+              <th>Aktion</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (entry of a.layers; track entry.layerId + ':' + entry.repoPath) {
+              <tr>
+                <td>
+                  <div class="z-cluster">
+                    <span class="title-sm">{{ entry.layerName }}</span>
+                    @if (entry.role) {
+                      <z-badge status="info">{{ entry.role }}</z-badge>
+                    }
+                  </div>
+                  <div class="caption z-mono z-subtle">{{ entry.repoPath }}</div>
+                </td>
+                <td>
+                  <div class="cp-score-cell">
+                    <div class="z-cluster">
+                      <span class="mono-sm">{{ entry.audit.score }}&nbsp;%</span>
+                      <z-badge [status]="readinessBadgeStatus(entry.audit.score)">
+                        Note {{ entry.audit.grade }}
+                      </z-badge>
+                    </div>
+                    <div
+                      class="cp-progress-track"
+                      role="progressbar"
+                      aria-valuemin="0"
+                      aria-valuemax="100"
+                      [attr.aria-valuenow]="clampPercent(entry.audit.score)"
+                      [attr.aria-label]="'AI-Readiness ' + entry.layerName"
+                    >
+                      <div
+                        class="cp-progress-fill"
+                        [class.cp-progress-fill--success]="entry.audit.score >= 80"
+                        [class.cp-progress-fill--warning]="entry.audit.score >= 50 && entry.audit.score < 80"
+                        [class.cp-progress-fill--danger]="entry.audit.score < 50"
+                        [style.width.%]="clampPercent(entry.audit.score)"
+                      ></div>
+                    </div>
+                  </div>
+                </td>
+                <td>
+                  @if (entry.audit.graphExists) {
+                    <div class="z-cluster">
+                      <z-badge status="success" [dot]="true">Aktuell</z-badge>
+                      @if (entry.audit.graphAgeHours !== undefined) {
+                        <span class="caption z-muted">
+                          vor {{ formatHours(entry.audit.graphAgeHours) }}
+                        </span>
+                      }
+                    </div>
+                  } @else {
+                    <z-badge status="warning" [dot]="true">Fehlt</z-badge>
+                  }
+                </td>
+                <td>
+                  @if (entry.audit.recommendations.length > 0) {
+                    <span class="body-sm z-muted">{{ entry.audit.recommendations[0] }}</span>
+                  } @else {
+                    <span class="body-sm z-muted">Optimal eingerichtet</span>
+                  }
+                </td>
+                <td>
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [loading]="optimizingLayerId() === entry.layerId"
+                    [disabled]="optimizingAll()"
+                    (click)="optimizeLayer.emit(entry)"
+                  >
+                    <z-icon name="auto_fix_high" size="sm" />
+                    Optimieren
+                  </button>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    }
+  } @else if (loadingDashboard()) {
+    <div class="cp-skeleton-stack" role="status" aria-busy="true" aria-label="Multi-Repo AI-Readiness wird geladen">
+      <div class="cp-skeleton-row">
+        <z-skeleton width="65%" />
+        <z-skeleton width="50%" />
+        <z-skeleton width="78%" />
+      </div>
+      <div class="cp-skeleton-row">
+        <z-skeleton width="72%" />
+        <z-skeleton width="44%" />
+        <z-skeleton width="64%" />
+      </div>
+      <div class="cp-skeleton-row">
+        <z-skeleton width="56%" />
+        <z-skeleton width="58%" />
+        <z-skeleton width="70%" />
+      </div>
+    </div>
+  } @else {
+    <p class="body-sm cp-muted-p">
+      Noch keine Audit-Daten geladen. Klicke oben auf „Aktualisieren“.
+    </p>
+  }
+</z-panel>

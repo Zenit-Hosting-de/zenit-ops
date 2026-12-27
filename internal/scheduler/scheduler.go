@@ -23,12 +23,19 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/handoff"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/netguard"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/quality"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/scripts"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/telemetry"
 )
+
+// RegisterSelfListenAddr registers Zenit Ops's own HTTP listen address so
+// scheduler webhooks cannot target Zenit Ops's own admin HTTP API.
+func RegisterSelfListenAddr(addr string) {
+	netguard.RegisterSelfListenAddr(addr)
+}
 
 // AutomationKind enumerates all supported recurring automation task types.
 type AutomationKind string
@@ -1094,7 +1101,16 @@ func (e *Engine) dispatchChainedTask(workspaceID, taskID string, nextState chain
 
 func (e *Engine) fireCompletionNotify(task Task, ok bool, summary string, durSec float64) {
 	targetURL := strings.TrimSpace(task.NotifyWebhookURL)
-	if !strings.HasPrefix(targetURL, "http://") && !strings.HasPrefix(targetURL, "https://") {
+	if targetURL == "" {
+		return
+	}
+	webhookPolicy := netguard.URLPolicy{
+		AllowLoopback: true,
+		BlockSelf:     true,
+		BlockMetadata: true,
+	}
+	parsedURL, err := netguard.ValidateOutboundURL(targetURL, webhookPolicy)
+	if err != nil {
 		return
 	}
 	status := "ok"
@@ -1126,13 +1142,16 @@ func (e *Engine) fireCompletionNotify(task Task, ok bool, summary string, durSec
 		defer e.activeWG.Done()
 		reqCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodPost, targetURL, bytes.NewReader(payload))
+		req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodPost, parsedURL.String(), bytes.NewReader(payload))
 		if reqErr != nil {
 			return
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("User-Agent", "Zenit-Ops-Automation/1.0")
-		client := &http.Client{Timeout: 10 * time.Second}
+		client := netguard.NewHardenedHTTPClient(10*time.Second, 5, webhookPolicy)
+		if tr, ok := client.Transport.(*http.Transport); ok {
+			defer tr.CloseIdleConnections()
+		}
 		resp, doErr := client.Do(req)
 		if doErr != nil {
 			return
@@ -1565,6 +1584,15 @@ func executeWebhook(ctx context.Context, ws config.Workspace, task Task) (string
 	if !strings.HasPrefix(strings.ToLower(hookURL), "http://") && !strings.HasPrefix(strings.ToLower(hookURL), "https://") {
 		return "", fmt.Errorf("webhook automation requires a valid http(s):// URL, got %q", hookURL)
 	}
+	webhookPolicy := netguard.URLPolicy{
+		AllowLoopback: true,
+		BlockSelf:     true,
+		BlockMetadata: true,
+	}
+	parsedURL, err := netguard.ValidateOutboundURL(hookURL, webhookPolicy)
+	if err != nil {
+		return "", fmt.Errorf("webhook URL blocked: %w", err)
+	}
 	payload := map[string]any{
 		"event":         "scheduled_webhook",
 		"taskId":        task.ID,
@@ -1575,12 +1603,15 @@ func executeWebhook(ctx context.Context, ws config.Workspace, task Task) (string
 		"timestamp":     time.Now().UTC().Format(time.RFC3339),
 	}
 	raw, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, hookURL, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, parsedURL.String(), bytes.NewReader(raw))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := netguard.NewHardenedHTTPClient(15*time.Second, 5, webhookPolicy)
+	if tr, ok := client.Transport.(*http.Transport); ok {
+		defer tr.CloseIdleConnections()
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("webhook request failed: %w", err)

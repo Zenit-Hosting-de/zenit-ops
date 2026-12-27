@@ -1,0 +1,459 @@
+<div class="z-stack">
+  @if (error(); as sErr) {
+    <z-alert status="danger" icon="error" title="Services konnten nicht geladen werden">
+      {{ sErr }}
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        zAlertAction
+        [loading]="loading()"
+        (click)="reloadServices.emit()"
+      >
+        Erneut laden
+      </button>
+    </z-alert>
+  }
+
+  <!-- Port-Radar Strip -->
+  <z-panel title="Port-Radar" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      <z-badge status="neutral">{{ trackedPorts().length }} Ports überwacht</z-badge>
+      @if (portConflictCount() > 0) {
+        <z-badge status="warning" [dot]="true">Konflikt erkannt</z-badge>
+      }
+    </div>
+
+    @if (trackedPorts().length === 0) {
+      <p class="body-sm svc-muted-p">
+        Aktuell sind keine Ports für diesen Workspace hinterlegt. Füge unten einen eigenen Service mit Port hinzu oder starte erkannte DevStack-Services.
+      </p>
+    } @else {
+      <div class="svc-port-strip" role="list" aria-label="Überwachte Ports">
+        @for (p of trackedPorts(); track p.port + '-' + (p.serviceId || '')) {
+          <div
+            class="svc-port-pill"
+            role="listitem"
+            [class.svc-port-pill--active]="p.inUse && p.managed"
+            [class.svc-port-pill--external]="p.inUse && !p.managed"
+          >
+            <span class="mono-sm">:{{ p.port }}</span>
+            @if (p.serviceName) {
+              <span class="caption">{{ p.serviceName }}</span>
+            }
+            <z-badge [status]="portBadgeStatus(p)" [dot]="p.inUse">
+              {{ portStatusLabel(p) }}
+            </z-badge>
+          </div>
+        }
+      </div>
+    }
+  </z-panel>
+
+  <!-- Local Services List -->
+  <z-panel title="Lokale Services &amp; DevStack" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      <z-badge status="info" [dot]="runningServicesCount() > 0">
+        {{ runningServicesCount() }} / {{ serviceList().length }} aktiv
+      </z-badge>
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="loading()"
+        (click)="reloadServices.emit()"
+      >
+        <z-icon name="refresh" size="sm" />
+        Neu laden
+      </button>
+    </div>
+
+    @if (loading() && !snapshot()) {
+      <div class="z-stack" role="status" aria-busy="true" aria-label="Lokale Services werden geladen">
+        <z-skeleton width="45%" />
+        <z-skeleton width="85%" />
+        <z-skeleton width="68%" />
+      </div>
+    } @else if (serviceList().length === 0) {
+      <z-empty-state title="Keine Services erkannt">
+        Für diesen Workspace wurden noch keine Start-Skripte oder Custom-Services gefunden. Lege unten einfach einen eigenen Dev-Service an.
+      </z-empty-state>
+    } @else {
+      <div class="svc-list">
+        @for (svc of serviceList(); track svc.spec.id) {
+          @let isSelected = selectedServiceId() === svc.spec.id;
+          @let isBusy = busyServiceId() === svc.spec.id;
+          @let isRunning = isServiceActive(svc);
+          <article
+            class="svc-card"
+            [class.svc-card--selected]="isSelected"
+            [class.svc-card--healthy]="svc.status === 'healthy' || svc.healthOk"
+            [class.svc-card--running]="svc.status === 'running' || svc.status === 'starting'"
+            [class.svc-card--crashed]="svc.status === 'crashed'"
+            [class.svc-card--conflict]="svc.portConflict"
+          >
+            <div class="svc-card-head">
+              <div class="svc-card-meta">
+                <div class="z-cluster">
+                  <span class="title-sm">{{ svc.spec.name }}</span>
+                  <z-badge [status]="serviceStatusBadge(svc.status)" [dot]="true">
+                    {{ serviceStatusLabel(svc.status) }}
+                  </z-badge>
+                  <z-badge status="neutral">
+                    {{ categoryLabel(svc.spec.category) }}
+                  </z-badge>
+                  <z-badge [status]="svc.spec.autoDiscovered ? 'info' : 'neutral'">
+                    {{ svc.spec.autoDiscovered ? 'Auto-erkannt' : 'Benutzerdefiniert' }}
+                  </z-badge>
+
+                  @if (svc.spec.port) {
+                    <z-badge [status]="svc.portConflict ? 'warning' : svc.portInUse ? 'success' : 'neutral'">
+                      Port :{{ svc.spec.port }}
+                    </z-badge>
+                  }
+                  @if (svc.portConflict) {
+                    <z-badge status="warning" [dot]="true">Port-Konflikt</z-badge>
+                  }
+                  @if (svc.healthOk) {
+                    <z-badge status="success" [dot]="true">
+                      Gesund{{ svc.healthLatencyMs != null ? ' · ' + svc.healthLatencyMs + '\u00a0ms' : '' }}
+                    </z-badge>
+                  }
+                  @if (svc.pid && isRunning) {
+                    <z-badge status="neutral">PID {{ svc.pid }}</z-badge>
+                  }
+                  @if (serviceRestartCount(svc) > 0) {
+                    <z-badge status="warning" [dot]="true">
+                      Restarts: {{ serviceRestartCount(svc) }}
+                    </z-badge>
+                  }
+                  @if (serviceRestartPolicy(svc) && serviceRestartPolicy(svc) !== 'never') {
+                    <z-badge status="info">
+                      Auto-Restart: {{ serviceRestartPolicy(svc) }}{{ serviceMaxRestarts(svc) > 0 ? ' (max ' + serviceMaxRestarts(svc) + ')' : '' }}
+                    </z-badge>
+                  }
+                  @if (svc.errorCount > 0) {
+                    <z-badge status="danger">{{ svc.errorCount }} Fehler</z-badge>
+                  }
+                  @if (svc.warnCount > 0) {
+                    <z-badge status="warning">{{ svc.warnCount }} Warnungen</z-badge>
+                  }
+                </div>
+
+                <pre class="svc-cmd-box mono-sm">{{ svc.spec.command }}</pre>
+
+                <div class="z-cluster">
+                  @if (svc.spec.workingDir) {
+                    <span class="caption z-mono z-subtle" [title]="svc.spec.workingDir">
+                      Verzeichnis: {{ svc.spec.workingDir }}
+                    </span>
+                  }
+                  @if (svc.spec.healthUrl) {
+                    <span class="caption z-mono z-muted">
+                      Health: {{ svc.spec.healthUrl }}
+                    </span>
+                  }
+                  @if (serviceDependsOn(svc).length > 0) {
+                    <span class="caption z-mono z-muted">
+                      DependsOn: {{ serviceDependsOn(svc).join(', ') }}
+                    </span>
+                  }
+                  @if (svc.spec.evidence) {
+                    <span class="caption z-subtle">Quelle: {{ svc.spec.evidence }}</span>
+                  }
+                  @if (svc.logCount > 0) {
+                    <span class="caption z-muted">{{ svc.logCount }} Log-Zeilen</span>
+                  }
+                </div>
+
+                @if (svc.lastError) {
+                  <div class="svc-error-line mono-sm">
+                    <strong>Letzter Fehler{{ svc.exitCode != null ? ' (Exit ' + svc.exitCode + ')' : '' }}:</strong>
+                    {{ svc.lastError }}
+                  </div>
+                }
+              </div>
+
+              <div class="svc-card-actions">
+                @if (!isRunning) {
+                  <button
+                    zBtn="primary"
+                    size="sm"
+                    type="button"
+                    [disabled]="isBusy"
+                    [loading]="isBusy && busyServiceAction() === 'start'"
+                    (click)="controlService.emit({ service: svc, action: 'start' })"
+                  >
+                    <z-icon name="play_arrow" size="sm" />
+                    Start
+                  </button>
+                } @else {
+                  <button
+                    zBtn="danger"
+                    size="sm"
+                    type="button"
+                    [disabled]="isBusy"
+                    [loading]="isBusy && busyServiceAction() === 'stop'"
+                    (click)="controlService.emit({ service: svc, action: 'stop' })"
+                  >
+                    <z-icon name="stop" size="sm" />
+                    Stop
+                  </button>
+                }
+
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [disabled]="isBusy"
+                  [loading]="isBusy && busyServiceAction() === 'restart'"
+                  (click)="controlService.emit({ service: svc, action: 'restart' })"
+                >
+                  <z-icon name="restart_alt" size="sm" />
+                  Restart
+                </button>
+
+                <button
+                  [zBtn]="isSelected ? 'primary' : 'secondary'"
+                  size="sm"
+                  type="button"
+                  (click)="selectServiceLogs.emit(svc)"
+                >
+                  <z-icon name="terminal" size="sm" />
+                  Logs anzeigen
+                </button>
+
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [disabled]="debuggingServiceId() === svc.spec.id"
+                  [loading]="debuggingServiceId() === svc.spec.id"
+                  (click)="debugWithAi.emit({ service: svc })"
+                >
+                  <z-icon name="auto_awesome" size="sm" />
+                  Mit KI debuggen
+                </button>
+
+                @if (!svc.spec.autoDiscovered) {
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    aria-label="Benutzerdefinierten Service löschen"
+                    [disabled]="isBusy"
+                    [loading]="isBusy && busyServiceAction() === 'delete'"
+                    (click)="deleteService.emit(svc)"
+                  >
+                    <z-icon name="delete" size="sm" />
+                    Löschen
+                  </button>
+                }
+              </div>
+            </div>
+          </article>
+        }
+      </div>
+    }
+  </z-panel>
+
+  <!-- Live Log Console Panel -->
+  <app-service-log-console
+    [service]="selectedService()"
+    [logs]="serviceLogs()"
+    [loading]="loadingLogs()"
+    [debugging]="!!selectedService() && debuggingServiceId() === selectedService()!.spec.id"
+    [autoRefresh]="autoRefreshLogs()"
+    [searchQuery]="logSearchQuery()"
+    [errorsOnly]="logErrorsOnly()"
+    [clearedMarker]="logClearedMarker()"
+    [scrollResetNonce]="logResetNonce()"
+    (searchQueryChange)="logSearchQueryChange.emit($event)"
+    (errorsOnlyChange)="logErrorsOnlyChange.emit($event)"
+    (autoRefreshChange)="autoRefreshChange.emit($event)"
+    (refreshLogs)="refreshLogs.emit($event)"
+    (clearLogs)="clearLogs.emit()"
+    (copyLogs)="copyLogs.emit($event)"
+    (sendErrorsToAi)="debugWithAi.emit($event)"
+  />
+
+  <!-- Collapsible Custom Service Form -->
+  <z-panel title="Eigenen Service registrieren" headingLevel="2">
+    <z-disclosure
+      title="Formular für benutzerdefinierten Service öffnen"
+      summary="Command, Port, Health-Check &amp; Restart-Policy"
+    >
+      @let draft = customFormDraft();
+      <div class="z-stack svc-disclosure-body">
+        <div class="svc-form-grid">
+          <z-field label="Service-Name" for="svc-new-name">
+            <input
+              zInput
+              id="svc-new-name"
+              name="newServiceName"
+              placeholder="z. B. API-Gateway oder Angular Dev"
+              [ngModel]="draft.name"
+              (ngModelChange)="updateDraft({ name: $event })"
+            />
+          </z-field>
+
+          <z-field label="Kategorie" for="svc-new-category">
+            <z-select>
+              <select
+                id="svc-new-category"
+                name="newServiceCategory"
+                aria-label="Service-Kategorie auswählen"
+                [ngModel]="draft.category"
+                (ngModelChange)="updateDraft({ category: $event })"
+              >
+                @for (cat of serviceCategories; track cat.value) {
+                  <option [value]="cat.value">{{ cat.label }}</option>
+                }
+              </select>
+            </z-select>
+          </z-field>
+
+          <z-field label="Start-Befehl" for="svc-new-command">
+            <input
+              zInput
+              id="svc-new-command"
+              name="newServiceCommand"
+              placeholder="z. B. npm run dev"
+              [ngModel]="draft.command"
+              (ngModelChange)="updateDraft({ command: $event })"
+            />
+          </z-field>
+
+          <z-field label="Port (optional)" for="svc-new-port">
+            <input
+              zInput
+              id="svc-new-port"
+              name="newServicePort"
+              type="number"
+              min="1"
+              max="65535"
+              placeholder="z. B. 4200"
+              [ngModel]="draft.port"
+              (ngModelChange)="onNumericDraftChange('port', $event)"
+            />
+          </z-field>
+
+          <z-field label="Health-URL (optional)" for="svc-new-health">
+            <input
+              zInput
+              id="svc-new-health"
+              name="newServiceHealth"
+              type="url"
+              placeholder="z. B. http://127.0.0.1:4200/health"
+              [ngModel]="draft.healthUrl"
+              (ngModelChange)="updateDraft({ healthUrl: $event })"
+            />
+          </z-field>
+
+          <z-field
+            label="Arbeitsverzeichnis (optional)"
+            for="svc-new-workdir"
+            hint="Leer lassen für Workspace-Root"
+          >
+            <input
+              zInput
+              id="svc-new-workdir"
+              name="newServiceWorkDir"
+              [placeholder]="workspacePath()"
+              [ngModel]="draft.workingDir"
+              (ngModelChange)="updateDraft({ workingDir: $event })"
+            />
+          </z-field>
+
+          <z-field label="Restart-Policy" for="svc-new-restart-policy">
+            <z-select>
+              <select
+                id="svc-new-restart-policy"
+                name="newServiceRestartPolicy"
+                aria-label="Restart-Policy auswählen"
+                [ngModel]="draft.restartPolicy"
+                (ngModelChange)="onRestartPolicyChange($event)"
+              >
+                @for (opt of restartPolicyOptions; track opt.value) {
+                  <option [value]="opt.value">{{ opt.label }}</option>
+                }
+              </select>
+            </z-select>
+          </z-field>
+
+          <z-field
+            label="Max. Neustarts (MaxRestarts)"
+            for="svc-new-max-restarts"
+            hint="0 = Standard/unbegrenzt (bei on-failure / always)"
+          >
+            <input
+              zInput
+              id="svc-new-max-restarts"
+              name="newServiceMaxRestarts"
+              type="number"
+              min="0"
+              max="100"
+              placeholder="z. B. 3"
+              [ngModel]="draft.maxRestarts"
+              (ngModelChange)="onNumericDraftChange('maxRestarts', $event)"
+            />
+          </z-field>
+
+          <z-field
+            label="Abhängigkeiten (DependsOn, CSV)"
+            for="svc-new-depends-on"
+            hint="Service-IDs, die zuerst gestartet werden (kommagetrennt)"
+          >
+            <input
+              zInput
+              mono
+              id="svc-new-depends-on"
+              name="newServiceDependsOn"
+              placeholder="z. B. db, redis"
+              [ngModel]="draft.dependsOn"
+              (ngModelChange)="updateDraft({ dependsOn: $event })"
+            />
+          </z-field>
+        </div>
+
+        @if (serviceList().length > 0) {
+          <div class="z-cluster">
+            <span class="caption z-muted">Vorhandene Services als Abhängigkeit hinzufügen:</span>
+            @for (existing of serviceList(); track existing.spec.id) {
+              <button
+                type="button"
+                class="svc-dep-chip caption z-mono"
+                (click)="appendDependsOn(existing.spec.id)"
+              >
+                + {{ existing.spec.id }}
+              </button>
+            }
+          </div>
+        }
+
+        <div class="z-cluster">
+          <button
+            zBtn="primary"
+            size="sm"
+            type="button"
+            [disabled]="creatingService() || !draft.name.trim() || !draft.command.trim()"
+            [loading]="creatingService()"
+            (click)="submitCustomService.emit()"
+          >
+            <z-icon name="add" size="sm" />
+            Service anlegen
+          </button>
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            [disabled]="creatingService()"
+            (click)="resetCustomService.emit()"
+          >
+            Zurücksetzen
+          </button>
+        </div>
+      </div>
+    </z-disclosure>
+  </z-panel>
+</div>

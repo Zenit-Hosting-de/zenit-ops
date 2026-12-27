@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/handoff"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/k8s"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/netguard"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/pipeline"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/releases"
@@ -447,10 +449,27 @@ Server- & Daemon-Flags:
 	lanIP := server.DetectLANIP()
 	localURL := fmt.Sprintf("http://127.0.0.1:%d", *port)
 	lanURL := fmt.Sprintf("http://%s:%d", lanIP, *port)
+	netguard.RegisterSelfListenAddr(localURL)
+	netguard.RegisterSelfListenAddr(lanURL)
+	scheduler.RegisterSelfListenAddr(localURL)
+	scheduler.RegisterSelfListenAddr(lanURL)
 	apistudio.RegisterSelfListenAddr(localURL)
 	apistudio.RegisterSelfListenAddr(lanURL)
 	browser.RegisterSelfListenAddr(localURL)
 	browser.RegisterSelfListenAddr(lanURL)
+	if bindHost := strings.TrimSpace(*host); bindHost != "" {
+		cleanHost := strings.Trim(bindHost, "[]")
+		ip := net.ParseIP(cleanHost)
+		isWildcard := cleanHost == "0.0.0.0" || cleanHost == "::" || (ip != nil && ip.IsUnspecified())
+		isLoopback := strings.EqualFold(cleanHost, "localhost") || (ip != nil && ip.IsLoopback())
+		if !isWildcard && !isLoopback {
+			bindURL := "http://" + net.JoinHostPort(cleanHost, strconv.Itoa(*port))
+			netguard.RegisterSelfListenAddr(bindURL)
+			scheduler.RegisterSelfListenAddr(bindURL)
+			apistudio.RegisterSelfListenAddr(bindURL)
+			browser.RegisterSelfListenAddr(bindURL)
+		}
+	}
 	browserMgr.SetSelfListenAddr(localURL)
 
 	srv := server.New(server.Dependencies{
@@ -562,7 +581,7 @@ Server- & Daemon-Flags:
 		selfdevMgr.CancelWorkspace(ws.ID)
 	}
 	selfdevMgr.CancelWorkspace("local")
-	shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutCancel()
 	if err := httpServer.Shutdown(shutCtx); err != nil {
 		_ = httpServer.Close()

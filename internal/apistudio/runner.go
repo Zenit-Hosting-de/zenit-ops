@@ -7,10 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -20,8 +18,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/netguard"
 )
 
 const (
@@ -32,17 +32,7 @@ const (
 )
 
 var (
-	selfListenMu    sync.RWMutex
-	selfListenAddrs []string
-
 	reDotEnvKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
-	blockedMetadataPrefixes = []netip.Prefix{
-		netip.MustParsePrefix("169.254.0.0/16"),     // IPv4 link-local & AWS/GCP/Azure IMDS
-		netip.MustParsePrefix("fe80::/10"),          // IPv6 link-local
-		netip.MustParsePrefix("fd00:ec2::254/128"),  // AWS IPv6 IMDS
-		netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud metadata
-	}
 )
 
 // RegisterSelfListenAddr registers Zenit Ops's own HTTP listen address (for example
@@ -50,32 +40,12 @@ var (
 // API Studio and MCP tools from calling Zenit Ops's own admin HTTP API.
 // Passing an empty string clears previously registered addresses.
 func RegisterSelfListenAddr(addr string) {
-	selfListenMu.Lock()
-	defer selfListenMu.Unlock()
-	trimmed := strings.TrimSpace(addr)
-	if trimmed == "" {
-		selfListenAddrs = nil
-		return
-	}
-	for _, existing := range selfListenAddrs {
-		if existing == trimmed {
-			return
-		}
-	}
-	selfListenAddrs = append(selfListenAddrs, trimmed)
+	netguard.RegisterSelfListenAddr(addr)
 }
 
 // IsSelfTarget reports whether u targets Zenit Ops's own HTTP listen address or port.
 func IsSelfTarget(u *url.URL) bool {
-	if u == nil {
-		return false
-	}
-	host := normalizeHost(u.Hostname())
-	if host == "" {
-		return false
-	}
-	port := effectiveURLPort(u)
-	return isSelfHostPort(host, port)
+	return netguard.IsSelfTarget(u)
 }
 
 // interpolateVars replaces {{varName}} placeholders with values from vars.
@@ -198,7 +168,7 @@ func ExportCURL(req ExecuteRequest) string {
 			}
 		case "basic":
 			if auth.Username != "" || auth.Password != "" {
-				parts = append(parts, "-u", shellSingleQuote(auth.Username+":"+auth.Password))
+				parts = append(parts, "-u", fsutil.ShellQuote(auth.Username+":"+auth.Password))
 			}
 		case "api_key":
 			hdr := auth.HeaderName
@@ -233,19 +203,15 @@ func ExportCURL(req ExecuteRequest) string {
 	}
 	sort.Strings(hdrKeys)
 	for _, k := range hdrKeys {
-		parts = append(parts, "-H", shellSingleQuote(k+": "+mergedHeaders[k]))
+		parts = append(parts, "-H", fsutil.ShellQuote(k+": "+mergedHeaders[k]))
 	}
 
 	if body != "" {
-		parts = append(parts, "--data-raw", shellSingleQuote(body))
+		parts = append(parts, "--data-raw", fsutil.ShellQuote(body))
 	}
 
-	parts = append(parts, shellSingleQuote(finalURL))
+	parts = append(parts, fsutil.ShellQuote(finalURL))
 	return strings.Join(parts, " ")
-}
-
-func shellSingleQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func loadWorkspaceDotEnvFallback(wsPath string) map[string]string {
@@ -358,86 +324,32 @@ func Execute(ctx context.Context, req ExecuteRequest, localOnly bool) ExecuteRes
 		}
 	}
 
-	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 15 * time.Second}
-	transport := &http.Transport{
-		Proxy: nil,
-		DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-			host, port, splitErr := net.SplitHostPort(addr)
-			if splitErr != nil {
-				return nil, fmt.Errorf("invalid dial address %q: %w", addr, splitErr)
-			}
-			normHost := normalizeHost(host)
-			if isBlockedMetadataHost(normHost) {
-				return nil, fmt.Errorf("host %q blocked by cloud metadata/link-local SSRF policy", normHost)
-			}
-			if isSelfHostPort(normHost, port) {
-				return nil, fmt.Errorf("target %s:%s blocked by self-SSRF policy", normHost, port)
-			}
-
-			ips, lookupErr := net.DefaultResolver.LookupIPAddr(dialCtx, normHost)
-			if lookupErr != nil {
-				return nil, lookupErr
-			}
-			if len(ips) == 0 {
-				return nil, fmt.Errorf("no IP addresses resolved for %q", normHost)
-			}
-			for _, ipAddr := range ips {
-				parsed, ok := netip.AddrFromSlice(ipAddr.IP)
-				if !ok {
-					continue
-				}
-				unmapped := parsed.Unmap()
-				if isBlockedMetadataAddr(unmapped) {
-					return nil, fmt.Errorf("resolved IP %s for %q blocked by cloud metadata/link-local SSRF policy", unmapped.String(), normHost)
-				}
-				if localOnly && !unmapped.IsLoopback() {
-					return nil, fmt.Errorf("resolved IP %s for %q blocked by localOnly SSRF policy", unmapped.String(), normHost)
-				}
-				if (unmapped.IsLoopback() || unmapped.IsUnspecified()) && isSelfPort(port) {
-					return nil, fmt.Errorf("resolved loopback target %s:%s blocked by self-SSRF policy", unmapped.String(), port)
-				}
-			}
-
-			// Pin the validated IP so DNS rebinding cannot occur between lookup and connect.
-			var lastErr error
-			for _, ipAddr := range ips {
-				conn, dErr := dialer.DialContext(dialCtx, network, net.JoinHostPort(ipAddr.IP.String(), port))
-				if dErr == nil {
-					return conn, nil
-				}
-				lastErr = dErr
-			}
-			return nil, lastErr
-		},
+	policy := netguard.URLPolicy{
+		LocalOnly:     localOnly,
+		AllowLoopback: true,
+		BlockSelf:     true,
+		BlockMetadata: true,
 	}
-	defer transport.CloseIdleConnections()
+	client := netguard.NewHardenedHTTPClient(timeout, maxRedirects, policy)
+	if tr, ok := client.Transport.(*http.Transport); ok {
+		defer tr.CloseIdleConnections()
+	}
 
 	followRedirects := req.FollowRedirects == nil || *req.FollowRedirects
-	client := &http.Client{
-		Timeout:   timeout,
-		Transport: transport,
-		CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
-			if !followRedirects {
-				return http.ErrUseLastResponse
+	baseCheckRedirect := client.CheckRedirect
+	client.CheckRedirect = func(nextReq *http.Request, via []*http.Request) error {
+		if !followRedirects {
+			return http.ErrUseLastResponse
+		}
+		if baseCheckRedirect != nil {
+			if err := baseCheckRedirect(nextReq, via); err != nil {
+				return err
 			}
-			if len(via) >= maxRedirects {
-				return fmt.Errorf("stopped after %d redirects", maxRedirects)
-			}
-			if _, vErr := validateRequestURL(nextReq.URL.String(), localOnly); vErr != nil {
-				return fmt.Errorf("redirect blocked: %w", vErr)
-			}
-			if len(via) > 0 {
-				prevURL := via[len(via)-1].URL
-				origURL := via[0].URL
-				if isCrossHostOrDowngrade(prevURL, nextReq.URL) || isCrossHostOrDowngrade(origURL, nextReq.URL) {
-					nextReq.Header.Del("Authorization")
-					nextReq.Header.Del("Proxy-Authorization")
-					nextReq.Header.Del("Cookie")
-					nextReq.Header.Del("X-API-Key")
-				}
-			}
-			return nil
-		},
+		}
+		if localOnly && !isLoopbackHost(nextReq.URL.Hostname()) {
+			return fmt.Errorf("redirect blocked: host %q blocked by localOnly SSRF policy (only 127.0.0.1, localhost, and ::1 are allowed)", nextReq.URL.Hostname())
+		}
+		return nil
 	}
 
 	start := time.Now()
@@ -514,197 +426,38 @@ func Execute(ctx context.Context, req ExecuteRequest, localOnly bool) ExecuteRes
 }
 
 func validateRequestURL(rawURL string, localOnly bool) (*url.URL, error) {
-	if rawURL == "" {
-		return nil, errors.New("url is required")
+	policy := netguard.URLPolicy{
+		LocalOnly:     localOnly,
+		AllowLoopback: true,
+		BlockSelf:     true,
+		BlockMetadata: true,
 	}
-	u, err := url.Parse(rawURL)
+	u, err := netguard.ValidateOutboundURL(rawURL, policy)
 	if err != nil {
-		return nil, fmt.Errorf("invalid url: %w", err)
+		return nil, err
 	}
-	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
-	if scheme != "http" && scheme != "https" {
-		return nil, fmt.Errorf("unsupported url scheme %q (only http:// and https:// are allowed)", u.Scheme)
-	}
-	host := normalizeHost(u.Hostname())
-	if host == "" {
-		return nil, errors.New("url host is required")
-	}
-	if isBlockedMetadataHost(host) {
-		return nil, fmt.Errorf("host %q blocked by cloud metadata/link-local SSRF policy", host)
-	}
-	if IsSelfTarget(u) {
-		return nil, fmt.Errorf("target %q blocked by self-SSRF policy (Zenit Ops internal API cannot be targeted)", u.Host)
-	}
-	if localOnly && !isLoopbackHost(host) {
-		return nil, fmt.Errorf("host %q blocked by localOnly SSRF policy (only 127.0.0.1, localhost, and ::1 are allowed)", host)
+	if localOnly && !isLoopbackHost(u.Hostname()) {
+		return nil, fmt.Errorf("host %q blocked by localOnly SSRF policy (only 127.0.0.1, localhost, and ::1 are allowed)", u.Hostname())
 	}
 	return u, nil
 }
 
-func normalizeHost(host string) string {
+func isSelfPort(port string) bool {
+	return netguard.IsSelfPort(port)
+}
+
+func isLoopbackHost(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
 	h = strings.TrimPrefix(h, "[")
 	h = strings.TrimSuffix(h, "]")
 	h = strings.TrimRight(h, ".")
-	return h
-}
-
-func effectiveURLPort(u *url.URL) string {
-	if p := strings.TrimSpace(u.Port()); p != "" {
-		return p
-	}
-	if strings.EqualFold(u.Scheme, "https") {
-		return "443"
-	}
-	return "80"
-}
-
-func isBlockedMetadataHost(host string) bool {
-	h := normalizeHost(host)
-	switch h {
-	case "metadata.google.internal", "metadata.goog", "metadata.internal", "instance-data", "169.254.169.254", "100.100.100.200", "fd00:ec2::254":
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
 		return true
 	}
 	if addr, err := netip.ParseAddr(h); err == nil {
-		return isBlockedMetadataAddr(addr)
+		return addr.WithZone("").Unmap().IsLoopback()
 	}
 	return false
-}
-
-func isBlockedMetadataAddr(addr netip.Addr) bool {
-	if !addr.IsValid() {
-		return false
-	}
-	a := addr.Unmap()
-	if a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() {
-		return true
-	}
-	for _, pfx := range blockedMetadataPrefixes {
-		if pfx.Contains(a) {
-			return true
-		}
-	}
-	return false
-}
-
-func isLoopbackOrUnspecifiedHost(host string) bool {
-	h := normalizeHost(host)
-	switch h {
-	case "127.0.0.1", "localhost", "::1", "0.0.0.0", "::":
-		return true
-	}
-	if addr, err := netip.ParseAddr(h); err == nil {
-		a := addr.Unmap()
-		return a.IsLoopback() || a.IsUnspecified()
-	}
-	return false
-}
-
-func parseHostPortSpec(spec string) (host, port string) {
-	s := strings.TrimSpace(spec)
-	if s == "" {
-		return "", ""
-	}
-	if strings.Contains(s, "://") {
-		if u, err := url.Parse(s); err == nil {
-			return normalizeHost(u.Hostname()), effectiveURLPort(u)
-		}
-	}
-	if strings.HasPrefix(s, ":") {
-		return "", strings.TrimPrefix(s, ":")
-	}
-	if h, p, err := net.SplitHostPort(s); err == nil {
-		return normalizeHost(h), strings.TrimSpace(p)
-	}
-	if _, err := strconv.Atoi(s); err == nil {
-		return "", s
-	}
-	return normalizeHost(s), ""
-}
-
-func isCrossHostOrDowngrade(prev, next *url.URL) bool {
-	if prev == nil || next == nil {
-		return false
-	}
-	if normalizeHost(prev.Hostname()) != normalizeHost(next.Hostname()) {
-		return true
-	}
-	if effectiveURLPort(prev) != effectiveURLPort(next) {
-		return true
-	}
-	if strings.EqualFold(prev.Scheme, "https") && strings.EqualFold(next.Scheme, "http") {
-		return true
-	}
-	return false
-}
-
-func isSelfPort(port string) bool {
-	p := strings.TrimSpace(port)
-	if p == "" {
-		return false
-	}
-
-	hasExplicit := false
-	if envPort := strings.TrimSpace(os.Getenv("ZENIT_OPS_PORT")); envPort != "" {
-		hasExplicit = true
-		if p == envPort {
-			return true
-		}
-	}
-	if envURL := strings.TrimSpace(os.Getenv("ZENIT_OPS_URL")); envURL != "" {
-		if _, ep := parseHostPortSpec(envURL); ep != "" {
-			hasExplicit = true
-			if p == ep {
-				return true
-			}
-		}
-	}
-
-	selfListenMu.RLock()
-	for _, spec := range selfListenAddrs {
-		if _, rp := parseHostPortSpec(spec); rp != "" {
-			hasExplicit = true
-			if p == rp {
-				selfListenMu.RUnlock()
-				return true
-			}
-		}
-	}
-	selfListenMu.RUnlock()
-
-	if !hasExplicit {
-		return p == "3333"
-	}
-	return false
-}
-
-func isSelfHostPort(host, port string) bool {
-	normHost := normalizeHost(host)
-	p := strings.TrimSpace(port)
-	if normHost == "" || p == "" {
-		return false
-	}
-	if isLoopbackOrUnspecifiedHost(normHost) && isSelfPort(p) {
-		return true
-	}
-	selfListenMu.RLock()
-	defer selfListenMu.RUnlock()
-	for _, spec := range selfListenAddrs {
-		rh, rp := parseHostPortSpec(spec)
-		if rp != "" && rp == p && rh != "" && rh == normHost {
-			return true
-		}
-	}
-	return false
-}
-
-func isLoopbackHost(host string) bool {
-	switch normalizeHost(host) {
-	case "127.0.0.1", "localhost", "::1":
-		return true
-	default:
-		return false
-	}
 }
 
 func evaluateAssertion(

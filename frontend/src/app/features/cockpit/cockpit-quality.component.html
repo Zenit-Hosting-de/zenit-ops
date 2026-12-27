@@ -1,0 +1,136 @@
+<z-disclosure
+  title="Qualitäts-Check (Tests &amp; Builds über alle Repos)"
+  [summary]="summary()"
+  [open]="open()"
+  (openChange)="openChange.emit($event)"
+>
+  <div class="z-stack cp-quality-body">
+    @if (qualityError(); as qErr) {
+      <z-alert status="danger" title="Qualitäts-Check fehlgeschlagen" icon="error">
+        {{ qErr }}
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          zAlertAction
+          [loading]="runningQuality()"
+          (click)="runQualityChecks.emit()"
+        >
+          Erneut versuchen
+        </button>
+      </z-alert>
+    }
+
+    @if (qualityReport(); as qr) {
+      <div
+        class="cp-quality-summary"
+        [class.cp-quality-summary--failed]="!qr.passed"
+        role="status"
+      >
+        <div class="z-cluster">
+          <z-badge [status]="qr.passed ? 'success' : 'danger'" [dot]="true">
+            {{ qr.passed ? 'Bestanden' : 'Fehlgeschlagen' }}
+          </z-badge>
+          <z-badge [status]="qr.failedChecks > 0 ? 'warning' : 'success'">
+            {{ qr.passedChecks }} / {{ qr.totalChecks }} bestanden
+          </z-badge>
+          @if (qr.failedChecks > 0) {
+            <z-badge status="danger">
+              {{ qr.failedChecks }} fehlgeschlagen
+            </z-badge>
+          }
+          <z-badge status="neutral">
+            Laufzeit {{ formatDurationSec(qr.durationSec) }}
+          </z-badge>
+        </div>
+        <span class="caption z-mono z-muted">
+          Stand: {{ formatTimestamp(qr.createdAt) }}
+        </span>
+      </div>
+
+      @if (qr.checks.length === 0) {
+        <z-empty-state title="Keine automatischen Checks erkannt">
+          In den verbundenen Repositories wurden keine unterstützten Test- oder Build-Skripte gefunden.
+          <button
+            zBtn="secondary"
+            type="button"
+            zEmptyAction
+            [loading]="runningQuality()"
+            (click)="runQualityChecks.emit()"
+          >
+            Erneut prüfen
+          </button>
+        </z-empty-state>
+      } @else {
+        <div class="cp-quality-list">
+          @for (check of qr.checks; track check.id) {
+            <article
+              class="cp-quality-row"
+              [class.cp-quality-row--failed]="!check.passed"
+            >
+              <div class="cp-quality-row__head">
+                <div class="cp-quality-row__info">
+                  <div class="z-cluster">
+                    <span class="title-sm">{{ check.layerName }}</span>
+                    @if (check.stack) {
+                      <z-badge status="info">{{ check.stack }}</z-badge>
+                    }
+                    <z-badge [status]="check.passed ? 'success' : 'danger'" [dot]="true">
+                      {{ check.passed ? 'Bestanden' : 'Fehlgeschlagen' }}
+                    </z-badge>
+                    <span class="caption z-mono z-muted">
+                      {{ formatDurationSec(check.durationSec) }}
+                    </span>
+                    @if (!check.passed) {
+                      <span class="caption z-mono z-subtle">
+                        Exit {{ check.exitCode }}
+                      </span>
+                    }
+                  </div>
+
+                  <div class="z-cluster">
+                    <span class="body-sm">{{ check.name }}</span>
+                    <code class="mono-sm cp-cli-cmd">{{ check.command }}</code>
+                  </div>
+                </div>
+
+                <div class="cp-quality-row__actions">
+                  @if (!check.passed) {
+                    <button
+                      zBtn="primary"
+                      size="sm"
+                      type="button"
+                      [loading]="autofixingCheckId() === check.id"
+                      [disabled]="autofixingCheckId() !== ''"
+                      (click)="autofixCheck.emit(check)"
+                    >
+                      <z-icon name="auto_fix_high" size="sm" />
+                      Mit KI fixen
+                    </button>
+                  }
+                </div>
+              </div>
+
+              @if (check.output || !check.passed) {
+                <z-disclosure
+                  [title]="check.passed ? 'Ausgabe anzeigen' : 'Fehlerausgabe anzeigen'"
+                  [summary]="check.command"
+                  [open]="isCheckOpen(check)"
+                  (openChange)="checkOutputOpenChange.emit({ checkId: check.id, open: $event })"
+                >
+                  <div class="cp-quality-output">
+                    <pre class="ops-pipe-log mono-sm">{{ check.output || '(Keine Konsolenausgabe erfasst)' }}</pre>
+                  </div>
+                </z-disclosure>
+              }
+            </article>
+          }
+        </div>
+      }
+    } @else {
+      <p class="body-sm cp-muted-p">
+        Noch kein Qualitäts-Check ausgeführt. Starte oben „Checks starten“, um Tests &amp; Builds über alle Layer zu prüfen.
+      </p>
+    }
+  </div>
+</z-disclosure>

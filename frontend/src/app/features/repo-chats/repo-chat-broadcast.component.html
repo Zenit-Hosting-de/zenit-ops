@@ -1,0 +1,196 @@
+@if (sessions().length > 1) {
+  <!-- Top Multi-Repo Broadcast Composer (only shown when multiple repos exist) -->
+  <z-panel title="An mehrere Repos gleichzeitig schreiben" [headingLevel]="2">
+    <div class="z-cluster" zPanelActions>
+      <z-badge [status]="selectedLayerIds().length > 0 ? 'info' : 'neutral'">
+        {{ selectedLayerIds().length }} / {{ sessions().length }} ausgewählt
+      </z-badge>
+      <button zBtn="ghost" size="sm" type="button" (click)="selectCodeRepos.emit()">
+        Alle Code-Repos
+      </button>
+      @if (hasReadOnlyRepo()) {
+        <button zBtn="ghost" size="sm" type="button" (click)="selectAllRepos.emit()">
+          Alle inkl. Steuerer
+        </button>
+      }
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        [disabled]="selectedLayerIds().length === 0"
+        (click)="clearSelection.emit()"
+      >
+        Auswahl leeren
+      </button>
+    </div>
+
+    <div class="rc-composer">
+      <div class="rc-chip-row" role="group" aria-label="Ziel-Repositories für die Nachricht">
+        @for (s of sessions(); track s.layerId) {
+          <button
+            type="button"
+            class="rc-repo-chip"
+            [class.rc-repo-chip--selected]="isLayerSelected(s.layerId)"
+            [class.rc-repo-chip--running]="s.status === 'RUNNING'"
+            [class.rc-repo-chip--readonly]="s.readOnly"
+            [attr.aria-pressed]="isLayerSelected(s.layerId)"
+            [attr.aria-label]="chipAriaLabel(s)"
+            (click)="toggleLayer.emit(s.layerId)"
+          >
+            <span class="rc-repo-chip__check" aria-hidden="true">
+              @if (isLayerSelected(s.layerId)) {
+                <z-icon name="check" size="sm" />
+              }
+            </span>
+            @if (s.status === 'RUNNING') {
+              <span class="rc-live-dot rc-live-dot--running" aria-hidden="true" title="Chat läuft"></span>
+            } @else if (s.status === 'ERROR') {
+              <span class="rc-live-dot rc-live-dot--error" aria-hidden="true" title="Fehler"></span>
+            } @else if (pendingCount(s) > 0) {
+              <span
+                class="rc-live-dot rc-live-dot--questions"
+                aria-hidden="true"
+                [title]="pendingCount(s) + ' offene Rückfrage(n)'"
+              ></span>
+            }
+            <span class="rc-repo-chip__name body-sm">{{ s.repoName }}</span>
+            <span class="rc-repo-chip__role caption">{{ layerRoleLabel(s) }}</span>
+            @if (pendingCount(s) > 0 && s.status !== 'RUNNING') {
+              <span
+                class="rc-repo-chip__qcount mono-sm"
+                [title]="pendingCount(s) + ' offene Rückfrage(n)'"
+              >
+                ?{{ pendingCount(s) }}
+              </span>
+            }
+            @if (s.messages.length > 0) {
+              <span class="rc-repo-chip__count mono-sm">{{ s.messages.length }}</span>
+            }
+          </button>
+        }
+      </div>
+
+      <textarea
+        #broadcastInput
+        zInput
+        rows="3"
+        class="rc-composer__textarea"
+        aria-label="Nachricht an ausgewählte Repositories"
+        [placeholder]="
+          'Nachricht eingeben — wird direkt in jeden ausgewählten Repo-Chat geschrieben… (' +
+          submitHint() +
+          ' zum Senden)'
+        "
+        [ngModel]="broadcastText()"
+        (ngModelChange)="broadcastTextChange.emit($event)"
+        (keydown)="onBroadcastKeydown($event)"
+      ></textarea>
+
+      <div class="rc-composer__footer">
+        <div class="rc-composer__options">
+          <z-select size="sm" class="rc-select-compact">
+            <select
+              aria-label="Provider für Repo-Chats"
+              [ngModel]="selectedProvider()"
+              (ngModelChange)="providerChange.emit($event)"
+            >
+              <option value="">Workspace-Standard ({{ defaultProviderLabel() }})</option>
+              @for (p of availableProviders(); track p.id) {
+                <option [value]="p.id">
+                  {{ p.found ? '✓ ' : '✗ ' }}{{ p.name || p.id }}
+                </option>
+              }
+            </select>
+          </z-select>
+
+          @if (selectedProviderModels().length > 0) {
+            <z-select size="sm" class="rc-select-compact">
+              <select
+                aria-label="Modell (optional)"
+                [ngModel]="selectedModel()"
+                (ngModelChange)="modelChange.emit($event)"
+              >
+                <option value="">Standard-Modell</option>
+                @for (m of selectedProviderModels(); track m.id) {
+                  <option [value]="m.id">{{ m.label || m.id }}</option>
+                }
+              </select>
+            </z-select>
+          } @else {
+            <input
+              zInput
+              size="sm"
+              class="rc-model-input"
+              aria-label="Modell (optional)"
+              placeholder="Modell (optional)"
+              [ngModel]="selectedModel()"
+              (ngModelChange)="modelChange.emit($event)"
+            />
+          }
+        </div>
+
+        <div class="rc-composer__submit">
+          <span class="caption rc-subtle mono-sm">{{ submitHint() }}</span>
+          <button
+            zBtn="primary"
+            size="sm"
+            type="button"
+            [loading]="sendingBroadcast()"
+            [disabled]="!canSendBroadcast()"
+            (click)="send.emit()"
+          >
+            <z-icon name="send" size="sm" />
+            An {{ selectedLayerIds().length }}
+            {{ selectedLayerIds().length === 1 ? 'Repo' : 'Repos' }} senden
+          </button>
+        </div>
+      </div>
+    </div>
+  </z-panel>
+} @else {
+  <!-- Compact Single-Repo Provider & Model Bar -->
+  <div class="rc-single-toolbar">
+    <span class="caption z-muted">KI-Konfiguration</span>
+    <div class="rc-composer__options">
+      <z-select size="sm" class="rc-select-compact">
+        <select
+          aria-label="Provider für Repo-Chat"
+          [ngModel]="selectedProvider()"
+          (ngModelChange)="providerChange.emit($event)"
+        >
+          <option value="">Workspace-Standard ({{ defaultProviderLabel() }})</option>
+          @for (p of availableProviders(); track p.id) {
+            <option [value]="p.id">
+              {{ p.found ? '✓ ' : '✗ ' }}{{ p.name || p.id }}
+            </option>
+          }
+        </select>
+      </z-select>
+
+      @if (selectedProviderModels().length > 0) {
+        <z-select size="sm" class="rc-select-compact">
+          <select
+            aria-label="Modell (optional)"
+            [ngModel]="selectedModel()"
+            (ngModelChange)="modelChange.emit($event)"
+          >
+            <option value="">Standard-Modell</option>
+            @for (m of selectedProviderModels(); track m.id) {
+              <option [value]="m.id">{{ m.label || m.id }}</option>
+            }
+          </select>
+        </z-select>
+      } @else {
+        <input
+          zInput
+          size="sm"
+          class="rc-model-input"
+          aria-label="Modell (optional)"
+          placeholder="Modell (optional)"
+          [ngModel]="selectedModel()"
+          (ngModelChange)="modelChange.emit($event)"
+        />
+      }
+    </div>
+  </div>
+}
