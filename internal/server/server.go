@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -77,6 +78,26 @@ type Server struct {
 	dxStore   *config.DXStore
 	repoChats *repochats.Manager
 	selfDev   *selfdev.Manager
+	bgWG      sync.WaitGroup
+}
+
+// WaitBackground blocks until all server-managed background goroutines
+// (such as async task triage) have exited, or until ctx expires.
+func (s *Server) WaitBackground(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	done := make(chan struct{})
+	go func() {
+		s.bgWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 const maxAPIBodyBytes = 10 << 20 // 10 MiB

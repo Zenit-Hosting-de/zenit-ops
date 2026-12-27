@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -157,12 +158,17 @@ func newIntegrationEnv(t *testing.T, token string) *integrationEnv {
 	}
 
 	t.Cleanup(func() {
+		ts.Close()
 		for _, ws := range store.ListWorkspaces() {
 			wsRunner.StopWorkspace(ws.ID, true)
 		}
-		graphEngine.StopWatcher()
+		pipeEngine.AbortAllActive()
+		drainCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = wsRunner.WaitIdle(drainCtx)
+		_ = srv.WaitBackground(drainCtx)
+		graphEngine.Close()
 		devstackMgr.StopAllGlobal()
-		ts.Close()
 		_ = browserMgr.Close()
 	})
 

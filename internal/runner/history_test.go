@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
@@ -32,6 +34,19 @@ func newTestRunnerDeps(t *testing.T, dataDir string) (*Runner, *config.Store, *b
 	collector := telemetry.NewMetricsCollector()
 	reg := providers.NewRegistry(config.CustomProviderConfig{})
 	r := New(evBus, reg, store, tracker, guardian, collector)
+	rWeak := weak.Make(r)
+	t.Cleanup(func() {
+		rr := rWeak.Value()
+		if rr == nil {
+			return
+		}
+		for _, ws := range store.ListWorkspaces() {
+			rr.StopWorkspace(ws.ID, true)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = rr.WaitIdle(ctx)
+	})
 	return r, store, evBus, tracker
 }
 

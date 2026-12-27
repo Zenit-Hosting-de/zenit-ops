@@ -58,6 +58,7 @@ func (r *Runner) workspaceLanes(workspaceID string) []*workspaceLane {
 }
 
 func (r *Runner) processLane(workspaceID string, lane *workspaceLane) {
+	defer r.laneWG.Done()
 	for {
 		lane.mu.Lock()
 		if len(lane.queue) == 0 {
@@ -83,7 +84,6 @@ func (r *Runner) processLane(workspaceID string, lane *workspaceLane) {
 
 			r.RecordJobHistory(failedSnap)
 			r.notifyJobLifecycle(failedSnap)
-			r.updateTrackedJob(failedSnap, true)
 			r.bus.Publish(bus.Event{
 				WorkspaceID:  workspaceID,
 				Provider:     job.Provider,
@@ -96,6 +96,7 @@ func (r *Runner) processLane(workspaceID string, lane *workspaceLane) {
 				Message:      budgetSt.Reason,
 				Data:         map[string]any{"jobId": job.ID},
 			})
+			r.updateTrackedJob(failedSnap, true)
 			continue
 		}
 

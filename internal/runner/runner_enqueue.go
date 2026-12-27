@@ -375,6 +375,7 @@ func (r *Runner) EnqueueWithOptions(ws config.Workspace, opts EnqueueOptions) (*
 	})
 
 	if shouldStart {
+		r.laneWG.Add(1)
 		go r.processLane(ws.ID, lane)
 	} else {
 		r.bus.Publish(bus.Event{

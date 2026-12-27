@@ -156,6 +156,7 @@ type jobTrackerEntry struct {
 // with a visible, manageable FIFO queue and reliable kill-switch.
 type Runner struct {
 	mu                   sync.Mutex
+	laneWG               sync.WaitGroup
 	lanes                map[string]*workspaceLane
 	jobs                 map[string]*jobTrackerEntry
 	subagentsMu          sync.RWMutex
@@ -296,6 +297,25 @@ func (r *Runner) WaitJob(ctx context.Context, jobID string) (Job, bool, error) {
 		cp := entry.job
 		entry.mu.RUnlock()
 		return cp, true, ctx.Err()
+	}
+}
+
+// WaitIdle blocks until all active workspace lane workers have finished
+// executing and persisting history/events, or until ctx expires.
+func (r *Runner) WaitIdle(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	done := make(chan struct{})
+	go func() {
+		r.laneWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
