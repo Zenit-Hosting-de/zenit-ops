@@ -71,6 +71,7 @@ export class SshTerminalPanelComponent implements OnDestroy {
   readonly terminalRows = signal<number>(TERMINAL_DEFAULT_ROWS);
   readonly terminalExitCode = signal<number | null>(null);
   readonly terminalExitMessage = signal<string>('');
+  readonly connectionError = signal<string>('');
   readonly cmdInput = signal<string>('');
 
   private commandHistory: string[] = [];
@@ -111,6 +112,7 @@ export class SshTerminalPanelComponent implements OnDestroy {
     const seq = ++this.connectSeq;
     this.terminalExitCode.set(null);
     this.terminalExitMessage.set('');
+    this.connectionError.set('');
     this.terminalAutoScroll.set(true);
     this.commandHistory = [];
     this.historyIndex = -1;
@@ -123,10 +125,10 @@ export class SshTerminalPanelComponent implements OnDestroy {
     this.terminalRows.set(initialSize.rows);
 
     let ticket = '';
-    let token = '';
     if (!this.auth.isLocal()) {
       try {
-        ticket = await this.auth.requestStreamTicket();
+        const rawTicket = await this.auth.requestStreamTicket();
+        ticket = typeof rawTicket === 'string' ? rawTicket.trim() : '';
       } catch {
         ticket = '';
       }
@@ -134,7 +136,13 @@ export class SshTerminalPanelComponent implements OnDestroy {
         return;
       }
       if (!ticket) {
-        token = this.auth.token() || '';
+        const msg =
+          'Stream-Ticket konnte nicht angefordert werden. WebSocket-Verbindung wurde aus Sicherheitsgründen abgebrochen.';
+        this.connected.set(false);
+        this.connectionError.set(msg);
+        this.appendTerminalOutput(`[error] ${msg}\n`);
+        this.toast.error(msg);
+        return;
       }
     }
 
@@ -144,7 +152,6 @@ export class SshTerminalPanelComponent implements OnDestroy {
       h.id,
       initialSize,
       ticket,
-      token,
     );
     const ws = new WebSocket(url);
     this.socket = ws;
@@ -295,6 +302,7 @@ export class SshTerminalPanelComponent implements OnDestroy {
       }
     }
     this.connected.set(false);
+    this.connectionError.set('');
   }
 
   private sendControlSequence(seq: string, label: string): void {

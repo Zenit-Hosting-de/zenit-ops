@@ -54,6 +54,7 @@ import {
   isConsoleWarning,
   networkResponseBody,
   networkStatusBadge,
+  safeScreenshotDataUrl,
 } from './browser.constants';
 
 @Component({
@@ -131,6 +132,7 @@ export class BrowserLiveTabComponent {
   readonly consoleLevelStatus = consoleLevelStatus;
   readonly networkStatusBadge = networkStatusBadge;
   readonly networkResponseBody = networkResponseBody;
+  readonly safeScreenshotDataUrl = safeScreenshotDataUrl;
   readonly formatBodySize = formatBodySize;
   readonly formatResponseBodyPreview = formatResponseBodyPreview;
   readonly formatTime = formatTime;

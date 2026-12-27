@@ -27,7 +27,7 @@ function createRun(overrides: Partial<SelfDevRun> = {}): SelfDevRun {
         id: 'step-1',
         name: 'CSS Audit',
         phase: 'verify',
-        status: 'passed',
+        status: 'PASSED',
         command: 'make css-audit',
         durationSec: 0.4,
         exitCode: 0,

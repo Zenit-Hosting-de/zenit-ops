@@ -211,7 +211,7 @@ CLI-Befehle (direkt im Terminal & für Git-Hooks nutzbar):
       Verifikation → Auto-Fix → optionaler Safe Self-Promote) direkt im Terminal.
 
   zenit-ops mcp [--workspace <pfad>]
-      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (80 Tools + native MCP
+      Startet den nativen MCP JSON-RPC 2.0 Stdio-Server (96 Tools + native MCP
       Prompts für Code-Graph & Graph Intelligence v2/v3/v4/v5, globale Suche,
       Pipeline-Status, Git-Client, GitHub & GitLab Custom Instances inkl.
       Token-Sync & Release-Publishing, Subagent-Orchestrierung, Langzeit-Speicher,

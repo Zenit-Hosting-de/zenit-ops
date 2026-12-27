@@ -523,9 +523,9 @@ describe('BrowserE2eTabComponent', () => {
 
       findButtonByAriaLabel('Schritt 2 nach unten verschieben').click();
       expect(emitted[1]).toEqual([
-        initialSteps[0],
-        initialSteps[2],
         initialSteps[1],
+        initialSteps[2],
+        initialSteps[0],
       ]);
 
       component.moveStep(0, -1);

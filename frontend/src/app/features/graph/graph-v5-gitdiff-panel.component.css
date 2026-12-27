@@ -124,7 +124,6 @@
 }
 
 .gv5-click-row {
-  cursor: pointer;
   transition: background-color 120ms ease;
 }
 

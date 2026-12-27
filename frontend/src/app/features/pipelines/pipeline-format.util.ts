@@ -568,11 +568,15 @@ export function computeLiveRunTotalTokens(
   for (const lid of run.layerOrder ?? []) {
     layerSum += computeLiveLayerTokens(snap, run.id, lid, run.layers?.[lid]);
   }
+  const snapCostSummaryTokens =
+    (snapMatch?.costSummary?.totalTokensIn ?? 0) + (snapMatch?.costSummary?.totalTokensOut ?? 0);
+  const runCostSummaryTokens =
+    (run.costSummary?.totalTokensIn ?? 0) + (run.costSummary?.totalTokensOut ?? 0);
   return Math.max(
     snapMatch?.totalTokens ?? 0,
-    snapMatch?.costSummary?.totalTokens ?? 0,
+    snapCostSummaryTokens,
     run.totalTokens ?? 0,
-    run.costSummary?.totalTokens ?? 0,
+    runCostSummaryTokens,
     layerSum,
   );
 }

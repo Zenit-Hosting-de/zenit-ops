@@ -7,6 +7,7 @@ import {
   input,
   output,
   signal,
+  untracked,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
@@ -141,26 +142,31 @@ export class GitClonePanelComponent {
   });
 
   private browseReqSeq = 0;
+  private instanceReposReqSeq = 0;
 
   constructor() {
     effect(() => {
       const list = this.instances();
-      const current = this.browserInstanceId();
-      if (list.length === 0) {
-        if (current) {
-          this.browserInstanceId.set('');
+      untracked(() => {
+        const current = this.browserInstanceId();
+        if (list.length === 0) {
+          if (current) {
+            this.browserInstanceId.set('');
+          }
+          return;
         }
-        return;
-      }
-      if (!current || !list.some((inst) => inst.id === current)) {
-        const preferred = list.find((inst) => inst.isDefault) ?? list[0];
-        this.browserInstanceId.set(preferred.id);
-      }
+        if (!current || !list.some((inst) => inst.id === current)) {
+          const preferred = list.find((inst) => inst.isDefault) ?? list[0];
+          this.browserInstanceId.set(preferred.id);
+        }
+      });
     });
   }
 
   onBrowserInstanceChange(instanceId: string): void {
+    this.instanceReposReqSeq++;
     this.browserInstanceId.set(instanceId);
+    this.loadingRepos.set(false);
     this.reposError.set('');
   }
 
@@ -170,19 +176,24 @@ export class GitClonePanelComponent {
       this.toast.warning('Bitte zuerst eine Git-Forge-Instanz auswählen.');
       return;
     }
+    const seq = ++this.instanceReposReqSeq;
     this.loadingRepos.set(true);
     this.reposError.set('');
     try {
       const res = await this.forgeApi.listInstanceRepos(forgeId, this.repoSearch().trim(), 40);
+      if (seq !== this.instanceReposReqSeq || this.browserInstanceId() !== forgeId) return;
       this.remoteRepos.set(res.repos ?? []);
       this.reposLoadedOnce.set(true);
     } catch (err: unknown) {
+      if (seq !== this.instanceReposReqSeq || this.browserInstanceId() !== forgeId) return;
       this.remoteRepos.set([]);
       this.reposError.set(
         extractError(err, 'Remote-Repositories konnten nicht geladen werden.'),
       );
     } finally {
-      this.loadingRepos.set(false);
+      if (seq === this.instanceReposReqSeq) {
+        this.loadingRepos.set(false);
+      }
     }
   }
 

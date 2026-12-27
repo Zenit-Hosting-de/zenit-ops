@@ -773,6 +773,128 @@ func TestRunCommandGuardrailBypasses(t *testing.T) {
 			defaultNS: "sandbox",
 			wantBlock: false,
 		},
+		// Namespace selector / --all bypasses
+		{
+			name:      "delete ns --all blocked",
+			cmd:       "kubectl -n sandbox delete ns --all",
+			defaultNS: "sandbox",
+			wantBlock: true,
+		},
+		{
+			name:      "delete ns --all=true blocked",
+			cmd:       "kubectl -n sandbox delete ns --all=true",
+			defaultNS: "sandbox",
+			wantBlock: true,
+		},
+		{
+			name:      "delete ns -l env=prod blocked",
+			cmd:       "kubectl delete ns -l env=prod",
+			defaultNS: "sandbox",
+			wantBlock: true,
+		},
+		{
+			name:      "delete ns -lenv=prod blocked",
+			cmd:       "kubectl -n sandbox delete ns -lenv=prod",
+			defaultNS: "sandbox",
+			wantBlock: true,
+		},
+		{
+			name:      "delete -l env=prod ns blocked",
+			cmd:       "kubectl -n sandbox delete -l env=prod ns",
+			defaultNS: "sandbox",
+			wantBlock: true,
+		},
+		{
+			name:      "delete ns --selector=env=prod blocked",
+			cmd:       "kubectl -n sandbox delete ns --selector=env=prod",
+			defaultNS: "sandbox",
+			wantBlock: true,
+		},
+		{
+			name:      "delete ns --field-selector metadata.name=kube-system blocked",
+			cmd:       "kubectl -n sandbox delete ns --field-selector metadata.name=kube-system",
+			defaultNS: "sandbox",
+			wantBlock: true,
+		},
+		{
+			name:      "delete ns --field-selector=metadata.name=kube-system blocked",
+			cmd:       "kubectl -n sandbox delete ns --field-selector=metadata.name=kube-system",
+			defaultNS: "sandbox",
+			wantBlock: true,
+		},
+		{
+			name:      "delete ns -A blocked",
+			cmd:       "kubectl -n sandbox delete ns -A",
+			defaultNS: "sandbox",
+			wantBlock: true,
+		},
+		{
+			name:      "label namespace --selector blocked",
+			cmd:       "kubectl -n sandbox label namespace --selector env=prod team=x",
+			defaultNS: "sandbox",
+			wantBlock: true,
+		},
+		{
+			name:      "delete pod -l app=web in sandbox allowed",
+			cmd:       "kubectl -n sandbox delete pod -l app=web",
+			defaultNS: "sandbox",
+			wantBlock: false,
+		},
+		{
+			name:      "delete all --all in sandbox allowed",
+			cmd:       "kubectl -n sandbox delete all --all",
+			defaultNS: "sandbox",
+			wantBlock: false,
+		},
+		// kubectl cp protected local/jump-host paths
+		{
+			name:      "cp ~/.ssh/id_rsa blocked",
+			cmd:       "kubectl cp ~/.ssh/id_rsa sandbox/pod:/tmp/",
+			defaultNS: "sandbox",
+			wantBlock: true,
+		},
+		{
+			name:      "cp .zenit-ops path blocked",
+			cmd:       "kubectl cp /home/ops/.zenit-ops/config.json sandbox/pod:/tmp/",
+			defaultNS: "sandbox",
+			wantBlock: true,
+		},
+		{
+			name:      "cp .gnupg path blocked",
+			cmd:       "kubectl cp ~/.gnupg/secring.gpg sandbox/pod:/tmp/",
+			defaultNS: "sandbox",
+			wantBlock: true,
+		},
+		{
+			name:      "cp /etc/shadow blocked",
+			cmd:       "kubectl cp /etc/shadow sandbox/pod:/tmp/",
+			defaultNS: "sandbox",
+			wantBlock: true,
+		},
+		{
+			name:      "cp /proc path blocked",
+			cmd:       "kubectl cp /proc/self/environ sandbox/pod:/tmp/",
+			defaultNS: "sandbox",
+			wantBlock: true,
+		},
+		{
+			name:      "cp relative traversal to /etc/shadow blocked",
+			cmd:       "kubectl cp ../../../etc/shadow sandbox/pod:/tmp/",
+			defaultNS: "sandbox",
+			wantBlock: true,
+		},
+		{
+			name:      "cp pod to local ~/.ssh blocked",
+			cmd:       "kubectl cp sandbox/pod:/tmp/a ~/.ssh/authorized_keys",
+			defaultNS: "sandbox",
+			wantBlock: true,
+		},
+		{
+			name:      "cp /tmp/a to sandbox pod allowed",
+			cmd:       "kubectl cp /tmp/a sandbox/pod:/tmp/",
+			defaultNS: "sandbox",
+			wantBlock: false,
+		},
 	}
 
 	for _, tc := range tests {

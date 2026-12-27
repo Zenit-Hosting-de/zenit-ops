@@ -86,6 +86,7 @@
 
   @if (agentOpen()) {
     <app-worktree-agent-form
+      [id]="'wt-agent-form-' + wt.id"
       [worktree]="wt"
       [form]="agentForm()"
       [defaultProviderLabel]="defaultProviderLabel()"
@@ -139,6 +140,7 @@
 
   @if (prOpen() && !wt.isMain) {
     <app-worktree-pr-form
+      [id]="'wt-pr-form-' + wt.id"
       [worktree]="wt"
       [form]="prForm()"
       [creating]="creatingPr()"
@@ -211,6 +213,8 @@
         zBtn="primary"
         size="sm"
         type="button"
+        [attr.aria-expanded]="agentOpen()"
+        [attr.aria-controls]="agentOpen() ? 'wt-agent-form-' + wt.id : null"
         (click)="toggleAgentForm.emit()"
       >
         <z-icon name="smart_toy" size="sm" />
@@ -223,6 +227,8 @@
           size="sm"
           type="button"
           [disabled]="wt.isDetached || !wt.branch"
+          [attr.aria-expanded]="prOpen()"
+          [attr.aria-controls]="prOpen() ? 'wt-pr-form-' + wt.id : null"
           (click)="togglePrForm.emit()"
         >
           <z-icon name="merge_type" size="sm" />

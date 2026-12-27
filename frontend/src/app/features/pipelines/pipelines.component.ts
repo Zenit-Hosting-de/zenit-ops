@@ -1,11 +1,13 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   OnDestroy,
   computed,
   effect,
   inject,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { CdkMenuTrigger } from '@angular/cdk/menu';
@@ -168,6 +170,7 @@ export class PipelinesComponent implements OnDestroy {
   private readonly autopilotApi = inject(AutopilotApiService);
   private readonly toast = inject(ZToast);
   private readonly dialog = inject(ZDialog);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly configTab = viewChild(PipelineConfigTabComponent);
 
   activeTab = 'live';
@@ -383,6 +386,10 @@ export class PipelinesComponent implements OnDestroy {
   private lastLiveRunKey = '';
   private livePollInFlight = false;
   private liveSnapshotSeq = 0;
+  private workspaceDataSeq = 0;
+  private artifactsSeq = 0;
+  private reviewSeq = 0;
+  private readonly pendingTimeouts = new Set<ReturnType<typeof setTimeout>>();
   private visibilityListenerAttached = false;
 
   private readonly onVisibilityChange = (): void => {
@@ -401,48 +408,64 @@ export class PipelinesComponent implements OnDestroy {
   };
 
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      for (const id of this.pendingTimeouts) {
+        clearTimeout(id);
+      }
+      this.pendingTimeouts.clear();
+    });
+
     void this.loadProviders();
     effect(() => {
       const wsId = this.state.selectedWorkspaceIdResolved();
-      if (wsId === this.lastWorkspaceId) return;
-      this.lastWorkspaceId = wsId;
-      this.showStartForm.set(false);
-      this.showResumeForm.set(false);
-      this.expandedSubtaskLayers.set({});
-      this.lastPRResults.set(null);
-      this.lastMergeResult.set(null);
-      this.selectedPRLayerIds.set([]);
-      this.prSelectionCustomized.set(false);
-      if (wsId) {
-        void this.loadWorkspacePipelineData(wsId);
-        void this.loadEventAutomations(wsId);
-      } else {
-        this.layers.set([]);
-        this.eventAutomations.set([]);
-        this.reviewData.set(null);
-        this.liveSnapshot.set(null);
-      }
+      untracked(() => {
+        if (wsId === this.lastWorkspaceId) return;
+        this.lastWorkspaceId = wsId;
+        this.showStartForm.set(false);
+        this.showResumeForm.set(false);
+        this.expandedSubtaskLayers.set({});
+        this.lastPRResults.set(null);
+        this.lastMergeResult.set(null);
+        this.selectedPRLayerIds.set([]);
+        this.prSelectionCustomized.set(false);
+        this.workspaceDataSeq++;
+        this.artifactsSeq++;
+        this.reviewSeq++;
+        this.loadingArtifacts.set(false);
+        this.loadingReview.set(false);
+        if (wsId) {
+          void this.loadWorkspacePipelineData(wsId);
+          void this.loadEventAutomations(wsId);
+        } else {
+          this.layers.set([]);
+          this.eventAutomations.set([]);
+          this.reviewData.set(null);
+          this.liveSnapshot.set(null);
+        }
+      });
     });
 
     effect(() => {
       const wsId = this.state.selectedWorkspaceIdResolved();
       const run = this.activeRun();
-      const layerSig = run
-        ? Object.entries(run.layers ?? {})
-            .map(([id, le]) => `${id}:${le.status}:${le.hookStatus ?? ''}:${le.finishedAt ?? ''}`)
-            .sort()
-            .join(',')
-        : '';
-      const runKey = wsId && run ? `${wsId}:${run.id}:${run.status}:${layerSig}` : '';
-      if (runKey === this.lastLiveRunKey) return;
-      const isStatusTransition =
-        Boolean(wsId && run) && this.lastLiveRunKey.startsWith(`${wsId}:${run!.id}:`);
-      this.lastLiveRunKey = runKey;
-      if (wsId && run) {
-        void this.loadLiveSnapshot(wsId, run.id, false, isStatusTransition);
-      } else {
-        this.liveSnapshot.set(null);
-      }
+      untracked(() => {
+        const layerSig = run
+          ? Object.entries(run.layers ?? {})
+              .map(([id, le]) => `${id}:${le.status}:${le.hookStatus ?? ''}:${le.finishedAt ?? ''}`)
+              .sort()
+              .join(',')
+          : '';
+        const runKey = wsId && run ? `${wsId}:${run.id}:${run.status}:${layerSig}` : '';
+        if (runKey === this.lastLiveRunKey) return;
+        const isStatusTransition =
+          Boolean(wsId && run) && this.lastLiveRunKey.startsWith(`${wsId}:${run!.id}:`);
+        this.lastLiveRunKey = runKey;
+        if (wsId && run) {
+          void this.loadLiveSnapshot(wsId, run.id, false, isStatusTransition);
+        } else {
+          this.liveSnapshot.set(null);
+        }
+      });
     });
 
     if (typeof document !== 'undefined') {
@@ -452,6 +475,14 @@ export class PipelinesComponent implements OnDestroy {
     if (typeof document === 'undefined' || !document.hidden) {
       this.startLiveTimers();
     }
+  }
+
+  private scheduleTimeout(fn: () => void, ms: number): void {
+    const id = setTimeout(() => {
+      this.pendingTimeouts.delete(id);
+      fn();
+    }, ms);
+    this.pendingTimeouts.add(id);
   }
 
   private startLiveTimers(): void {
@@ -667,6 +698,7 @@ export class PipelinesComponent implements OnDestroy {
   }
 
   async loadWorkspacePipelineData(workspaceId: string): Promise<void> {
+    const seq = ++this.workspaceDataSeq;
     try {
       const [layerRes, sshRes, hostRes] = await Promise.all([
         this.api.getLayers(workspaceId),
@@ -675,6 +707,9 @@ export class PipelinesComponent implements OnDestroy {
         this.state.loadPipelineRuns(workspaceId),
         this.providers().length === 0 ? this.loadProviders() : Promise.resolve(),
       ]);
+      if (seq !== this.workspaceDataSeq || this.state.selectedWorkspaceIdResolved() !== workspaceId) {
+        return;
+      }
       this.sshGroups.set(sshRes.groups ?? []);
       this.sshHosts.set(hostRes.hosts ?? []);
       const list = layerRes.layers ?? [];
@@ -684,7 +719,9 @@ export class PipelinesComponent implements OnDestroy {
         this.startLayer = hub ? hub.id : list[0].id;
       }
     } catch {
-      this.layers.set([]);
+      if (seq === this.workspaceDataSeq && this.state.selectedWorkspaceIdResolved() === workspaceId) {
+        this.layers.set([]);
+      }
     }
   }
 
@@ -710,6 +747,10 @@ export class PipelinesComponent implements OnDestroy {
     this.artifactsError.set('');
     this.expandedArtifactKeys.set({});
     this.artifactsRunId = '';
+    this.artifactsSeq++;
+    this.reviewSeq++;
+    this.loadingArtifacts.set(false);
+    this.loadingReview.set(false);
     if (this.artifactsOpen() && runId) {
       void this.loadPipelineArtifacts(runId);
     }
@@ -728,18 +769,35 @@ export class PipelinesComponent implements OnDestroy {
   async loadPipelineArtifacts(runId: string): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws || !runId) return;
+    const wsId = ws.id;
+    const seq = ++this.artifactsSeq;
     this.loadingArtifacts.set(true);
     this.artifactsError.set('');
     try {
-      const res = await this.api.getPipelineArtifacts(ws.id, runId);
+      const res = await this.api.getPipelineArtifacts(wsId, runId);
+      if (
+        seq !== this.artifactsSeq ||
+        this.state.selectedWorkspaceIdResolved() !== wsId ||
+        this.activeRun()?.id !== runId
+      ) {
+        return;
+      }
       this.artifactsRunId = runId;
       this.pipelineArtifacts.set(res);
     } catch (err: unknown) {
-      this.artifactsError.set(
-        extractError(err, 'Pipeline-Artefakte konnten nicht geladen werden.'),
-      );
+      if (
+        seq === this.artifactsSeq &&
+        this.state.selectedWorkspaceIdResolved() === wsId &&
+        this.activeRun()?.id === runId
+      ) {
+        this.artifactsError.set(
+          extractError(err, 'Pipeline-Artefakte konnten nicht geladen werden.'),
+        );
+      }
     } finally {
-      this.loadingArtifacts.set(false);
+      if (seq === this.artifactsSeq) {
+        this.loadingArtifacts.set(false);
+      }
     }
   }
 
@@ -1169,16 +1227,33 @@ export class PipelinesComponent implements OnDestroy {
   async loadReview(runId: string, resetSelection = false): Promise<void> {
     const ws = this.state.selectedWorkspace();
     if (!ws) return;
+    const wsId = ws.id;
+    const seq = ++this.reviewSeq;
     this.loadingReview.set(true);
     try {
       const prevRunId = this.reviewData()?.runId;
-      const rev = await this.api.getPipelineReview(ws.id, runId);
+      const rev = await this.api.getPipelineReview(wsId, runId);
+      if (
+        seq !== this.reviewSeq ||
+        this.state.selectedWorkspaceIdResolved() !== wsId ||
+        this.activeRun()?.id !== runId
+      ) {
+        return;
+      }
       this.reviewData.set(rev);
       this.syncDefaultPRLayerSelection(rev, resetSelection || prevRunId !== runId);
     } catch {
-      this.toast.error('Cross-Repo-Diffs konnten nicht geladen werden.');
+      if (
+        seq === this.reviewSeq &&
+        this.state.selectedWorkspaceIdResolved() === wsId &&
+        this.activeRun()?.id === runId
+      ) {
+        this.toast.error('Cross-Repo-Diffs konnten nicht geladen werden.');
+      }
     } finally {
-      this.loadingReview.set(false);
+      if (seq === this.reviewSeq) {
+        this.loadingReview.set(false);
+      }
     }
   }
 
@@ -1341,7 +1416,7 @@ export class PipelinesComponent implements OnDestroy {
         this.toast.info(
           'Deploy im Hintergrund gestartet — Live-Status erscheint direkt in der Release-Karte.',
         );
-        setTimeout(() => void this.state.loadPipelineRuns(ws.id), 1200);
+        this.scheduleTimeout(() => void this.state.loadPipelineRuns(ws.id), 1200);
         this.startDeployPhasePolling(ws.id, runId);
         return;
       }
@@ -1518,7 +1593,7 @@ export class PipelinesComponent implements OnDestroy {
     if (currentConfigTab) {
       currentConfigTab.editLayer(worker);
     } else {
-      setTimeout(() => this.configTab()?.editLayer(worker), 0);
+      this.scheduleTimeout(() => this.configTab()?.editLayer(worker), 0);
     }
     await this.saveLayers();
     this.toast.success(

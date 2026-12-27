@@ -62,7 +62,7 @@
   </z-empty-state>
 } @else {
   @if (loadError()) {
-    <z-alert status="danger" title="Repo-Chats konnten nicht geladen werden" icon="error">
+    <z-alert status="danger" role="alert" title="Repo-Chats konnten nicht geladen werden" icon="error">
       {{ loadError() }}
       <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="refresh()">
         Erneut versuchen

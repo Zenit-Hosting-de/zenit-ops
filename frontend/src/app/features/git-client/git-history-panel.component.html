@@ -116,7 +116,7 @@
             <span>SHA</span>
             <span>Refs &amp; Nachricht</span>
             <span class="ghp-author-col">Autor</span>
-            <span>Datum</span>
+            <span class="ghp-date-col">Datum</span>
           </div>
 
           <cdk-virtual-scroll-viewport class="ghp-viewport" [itemSize]="52">
@@ -144,7 +144,7 @@
                 {{ entry.author }}
               </span>
 
-              <span class="ghp-ellipsis body-sm z-muted" [title]="entry.date">
+              <span class="ghp-date-col ghp-ellipsis body-sm z-muted" [title]="entry.date">
                 {{ entry.relativeDate || entry.date }}
               </span>
             </button>

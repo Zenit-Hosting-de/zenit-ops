@@ -7,6 +7,7 @@ import {
   effect,
   inject,
   signal,
+  untracked,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
@@ -229,14 +230,16 @@ export class KubernetesComponent implements OnInit {
   constructor() {
     effect(() => {
       const selected = this.state.selectedWorkspace();
-      const currentId = this.debugWorkspaceId();
       const all = this.state.workspaces();
-      if (!currentId && selected) {
-        this.debugWorkspaceId.set(selected.id);
-      } else if (currentId && !all.some((w) => w.id === currentId)) {
-        this.debugWorkspaceId.set(selected?.id ?? '');
-        this.debugLayerId.set('');
-      }
+      untracked(() => {
+        const currentId = this.debugWorkspaceId();
+        if (!currentId && selected) {
+          this.debugWorkspaceId.set(selected.id);
+        } else if (currentId && !all.some((w) => w.id === currentId)) {
+          this.debugWorkspaceId.set(selected?.id ?? '');
+          this.debugLayerId.set('');
+        }
+      });
     });
   }
 

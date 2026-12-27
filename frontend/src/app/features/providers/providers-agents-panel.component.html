@@ -1,6 +1,6 @@
 <z-panel title="Erkannte CLI-Agenten &amp; Modelle" headingLevel="2">
   <div class="z-cluster" zPanelActions>
-    <button zBtn="ghost" size="sm" [loading]="scanning()" (click)="rescanRequested.emit()">
+    <button type="button" zBtn="ghost" size="sm" [loading]="scanning()" (click)="rescanRequested.emit()">
       <z-icon name="refresh" size="sm" />
       Modelle neu scannen
     </button>
@@ -35,7 +35,7 @@
             </div>
 
             @if (activeProvider() !== p.id) {
-              <button
+              <button type="button"
                 zBtn="ghost"
                 size="sm"
                 [attr.aria-label]="'Auswählen: ' + p.name"

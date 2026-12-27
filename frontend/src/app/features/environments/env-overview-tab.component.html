@@ -280,22 +280,22 @@
               </button>
             </div>
             <span class="caption z-mono env-link-card__target">{{ link.target }}</span>
-            @if (link.notes) {
-              <span class="caption z-muted">{{ link.notes }}</span>
+            @if (link.description) {
+              <span class="caption z-muted">{{ link.description }}</span>
             }
             <div class="z-cluster">
-              @if (link.url || link.kind === 'url') {
+              @if (safeExternalUrl(link.target); as href) {
                 <a
                   zBtn="secondary"
                   size="sm"
-                  [href]="link.url || link.target"
+                  [href]="href"
                   target="_blank"
                   rel="noopener noreferrer"
                 >
                   <z-icon name="open_in_new" size="sm" />
                   Öffnen
                 </a>
-              } @else if (link.kind === 'ssh' || link.kind === 'ssh_host') {
+              } @else if (link.kind === 'ssh_host' || link.kind === 'ssh') {
                 <a zBtn="secondary" size="sm" routerLink="/ssh">
                   <z-icon name="terminal" size="sm" />
                   SSH öffnen
@@ -333,17 +333,16 @@
                 (ngModelChange)="onNewLinkKindChange($event)"
               >
                 <option value="repo">Repository / Ebene</option>
-                <option value="ssh">SSH-Host</option>
+                <option value="ssh_host">SSH-Host</option>
                 <option value="k8s_service">K8s Service</option>
                 <option value="url">Web-URL / Monitoring</option>
                 <option value="database">Datenbank</option>
                 <option value="environment">Andere Umgebung</option>
-                <option value="custom">Sonstiges</option>
               </select>
             </z-select>
           </z-field>
 
-          @if (newLinkKind() === 'ssh' && sshHosts().length > 0) {
+          @if (newLinkKind() === 'ssh_host' && sshHosts().length > 0) {
             <z-field label="SSH-Host auswählen" for="new-link-ssh-pick">
               <z-select>
                 <select
@@ -400,6 +399,9 @@
                 (ngModelChange)="newLinkTarget.set($event)"
                 placeholder="z. B. https://grafana.local oder svc/api"
               />
+              @if (newLinkKind() === 'url' && newLinkTarget().trim() && !safeExternalUrl(newLinkTarget())) {
+                <span class="caption z-muted">Nur http:// oder https:// URLs erlaubt.</span>
+              }
             </z-field>
           }
 
@@ -415,35 +417,23 @@
           </z-field>
         </div>
 
-        <div class="env-grid-2">
-          <z-field label="Klickbare URL (optional)" for="new-link-url">
-            <input
-              zInput
-              id="new-link-url"
-              type="url"
-              [ngModel]="newLinkUrl()"
-              (ngModelChange)="newLinkUrl.set($event)"
-              placeholder="https://…"
-            />
-          </z-field>
-          <z-field label="Notiz (optional)" for="new-link-notes">
-            <input
-              zInput
-              id="new-link-notes"
-              type="text"
-              [ngModel]="newLinkNotes()"
-              (ngModelChange)="newLinkNotes.set($event)"
-              placeholder="Kurzer Hinweis zur Verknüpfung"
-            />
-          </z-field>
-        </div>
+        <z-field label="Beschreibung (optional)" for="new-link-description">
+          <input
+            zInput
+            id="new-link-description"
+            type="text"
+            [ngModel]="newLinkDescription()"
+            (ngModelChange)="newLinkDescription.set($event)"
+            placeholder="Kurzer Hinweis zur Verknüpfung"
+          />
+        </z-field>
 
         <div class="z-cluster">
           <button
             zBtn="secondary"
             size="sm"
             type="button"
-            [disabled]="!newLinkLabel().trim() || !newLinkTarget().trim()"
+            [disabled]="!newLinkLabel().trim() || !newLinkTarget().trim() || (newLinkKind() === 'url' && !safeExternalUrl(newLinkTarget()))"
             (click)="addLink()"
           >
             <z-icon name="add_link" size="sm" />

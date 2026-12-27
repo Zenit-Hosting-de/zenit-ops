@@ -19,6 +19,8 @@
         zBtn="secondary"
         size="sm"
         type="button"
+        [attr.aria-expanded]="showConfig()"
+        [attr.aria-controls]="showConfig() ? 'prr-config-panel' : null"
         (click)="showConfig.set(!showConfig())"
       >
         <z-icon name="tune" size="sm" />
@@ -50,7 +52,7 @@
 
   <!-- Global + Per-Project Review Policy Config -->
   @if (showConfig()) {
-    <z-panel title="KI-MR/PR-Review Konfiguration (Global &amp; pro Projekt)">
+    <z-panel id="prr-config-panel" title="KI-MR/PR-Review Konfiguration (Global &amp; pro Projekt)">
       <div class="z-cluster" zPanelActions>
         <button
           [zBtn]="configScope() === 'project' ? 'primary' : 'ghost'"

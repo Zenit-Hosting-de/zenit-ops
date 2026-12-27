@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 // secretKeyTokens are case-insensitive substrings indicating a secret environment variable name.
@@ -206,6 +207,19 @@ func scanRepoForSecrets(repoPath, wsRootPath, layerName string, trackedFiles map
 	if limit <= 0 {
 		return nil, true
 	}
+	absRepo, err := filepath.Abs(repoPath)
+	if err != nil {
+		return nil, false
+	}
+	realRepo, err := filepath.EvalSymlinks(absRepo)
+	if err != nil {
+		return nil, false
+	}
+	realRepo = filepath.Clean(realRepo)
+	if config.IsProtectedPath(repoPath) || config.IsProtectedPath(absRepo) || config.IsProtectedPath(realRepo) {
+		return nil, false
+	}
+
 	var findings []SecretFinding
 	scannedFiles := 0
 	truncated := false
@@ -214,7 +228,7 @@ func scanRepoForSecrets(repoPath, wsRootPath, layerName string, trackedFiles map
 		fileCap = maxScanFilesPerRepo
 	}
 
-	_ = filepath.WalkDir(repoPath, func(fullPath string, d fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(realRepo, func(fullPath string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
@@ -223,14 +237,14 @@ func scanRepoForSecrets(repoPath, wsRootPath, layerName string, trackedFiles map
 			return fs.SkipAll
 		}
 
-		rel, relErr := filepath.Rel(repoPath, fullPath)
+		rel, relErr := filepath.Rel(realRepo, fullPath)
 		if relErr != nil || rel == "." {
 			return nil
 		}
 		relSlash := filepath.ToSlash(rel)
 
 		// Strictly skip protected system/secret paths.
-		if config.IsProtectedPath(relSlash) || config.IsProtectedPath(d.Name()) {
+		if config.IsProtectedPath(relSlash) || config.IsProtectedPath(d.Name()) || config.IsProtectedPath(fullPath) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -277,7 +291,7 @@ func scanRepoForSecrets(repoPath, wsRootPath, layerName string, trackedFiles map
 			return fs.SkipAll
 		}
 
-		data, err := os.ReadFile(fullPath)
+		data, err := fsutil.ReadFileInRoot(realRepo, rel, maxScanFileBytes)
 		if err != nil || isBinaryData(data) {
 			return nil
 		}

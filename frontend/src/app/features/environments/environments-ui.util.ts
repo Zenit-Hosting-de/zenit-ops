@@ -111,10 +111,9 @@ export function defaultDbConfig(): EnvDatabaseConfig {
     password: '',
     sslMode: 'prefer',
     readOnly: true,
-    kubeNamespace: '',
-    kubeService: '',
-    kubePodSelector: 'app=postgres',
-    kubeContainer: '',
+    k8sService: '',
+    k8sPodSelector: 'app=postgres',
+    k8sContainer: '',
     notes: '',
   };
 }
@@ -233,4 +232,19 @@ export function formatSqlCell(val: unknown): string {
 
 export function isBuiltInSnippet(snippet: EnvSQLSnippet): boolean {
   return Boolean(snippet.builtIn || snippet.builtin || snippet.id.startsWith('builtin'));
+}
+
+const SAFE_EXTERNAL_URL_RE = /^https?:\/\//i;
+
+export function safeExternalUrl(raw?: string | null): string | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed || !SAFE_EXTERNAL_URL_RE.test(trimmed)) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? trimmed : null;
+  } catch {
+    return null;
+  }
 }

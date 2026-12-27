@@ -2,6 +2,7 @@ package memory
 
 import (
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -303,5 +304,78 @@ func TestReloadWorkspaceUsesOpenHandleStatAndStamps(t *testing.T) {
 				t.Fatalf("unexpected concurrent read result: ok=%v got=%+v", ok, got)
 			}
 		}
+	}
+}
+
+func TestRemoveStaleFileLockChecksTokenAgeAndSameFile(t *testing.T) {
+	lockPath := filepath.Join(t.TempDir(), "stale.lock")
+	staleToken := "424242 1700000000000000000 0102030405060708090a0b0c0d0e0f10"
+
+	// Missing lockfile returns false.
+	if removeStaleFileLock(lockPath, staleToken, 5*time.Second) {
+		t.Fatal("expected false for missing lockfile")
+	}
+
+	if err := os.WriteFile(lockPath, []byte(staleToken+"\n"), 0o600); err != nil {
+		t.Fatalf("write lock: %v", err)
+	}
+
+	// Fresh lock with matching token must NOT be removed.
+	if removeStaleFileLock(lockPath, staleToken, 5*time.Second) {
+		t.Fatal("must not remove fresh lockfile")
+	}
+	if _, err := os.Stat(lockPath); err != nil {
+		t.Fatalf("fresh lockfile should still exist: %v", err)
+	}
+
+	oldTime := time.Now().Add(-30 * time.Second)
+	if err := os.Chtimes(lockPath, oldTime, oldTime); err != nil {
+		t.Fatalf("chtimes stale lock: %v", err)
+	}
+
+	// Stale lock with mismatched token must NOT be removed.
+	if removeStaleFileLock(lockPath, "different-token", 5*time.Second) {
+		t.Fatal("must not remove stale lockfile when token does not match")
+	}
+	if _, err := os.Stat(lockPath); err != nil {
+		t.Fatalf("stale lockfile should still exist after token mismatch: %v", err)
+	}
+
+	// Replacing the lockfile inode (even with the exact same token and stale mtime)
+	// before the os.SameFile check must abort removal and preserve the replacement.
+	replacementPath := filepath.Join(filepath.Dir(lockPath), "replacement.lock")
+	if err := os.WriteFile(replacementPath, []byte(staleToken+"\n"), 0o600); err != nil {
+		t.Fatalf("write replacement lock: %v", err)
+	}
+	if err := os.Chtimes(replacementPath, oldTime, oldTime); err != nil {
+		t.Fatalf("chtimes replacement lock: %v", err)
+	}
+	replacementInfo, err := os.Stat(replacementPath)
+	if err != nil {
+		t.Fatalf("stat replacement lock: %v", err)
+	}
+	removed := removeStaleFileLockWithStat(lockPath, staleToken, 5*time.Second, func(path string) (os.FileInfo, error) {
+		if err := os.Rename(replacementPath, path); err != nil {
+			t.Fatalf("swap lockfile: %v", err)
+		}
+		return os.Stat(path)
+	})
+	if removed {
+		t.Fatal("must not remove lockfile when inode changed before removal (os.SameFile mismatch)")
+	}
+	afterInfo, err := os.Stat(lockPath)
+	if err != nil {
+		t.Fatalf("replacement lockfile should still exist: %v", err)
+	}
+	if !os.SameFile(replacementInfo, afterInfo) {
+		t.Fatal("expected replacement lockfile inode to remain intact")
+	}
+
+	// Stale lock with matching token, age, and same file IS removed.
+	if !removeStaleFileLock(lockPath, staleToken, 5*time.Second) {
+		t.Fatal("expected stale lockfile removal when token, age, and inode match")
+	}
+	if _, err := os.Stat(lockPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected stale lockfile removed, stat err=%v", err)
 	}
 }

@@ -50,7 +50,7 @@ function makeStep(overrides: Partial<SelfDevStep> = {}): SelfDevStep {
     id: 'step-1',
     name: 'CSS Audit',
     phase: 'verify',
-    status: 'passed',
+    status: 'PASSED',
     durationSec: 0.4,
     ...overrides,
   };
@@ -488,7 +488,7 @@ describe('SelfDevComponent', () => {
         id: 'run-stream-1',
         kind: 'auto-loop',
         status: 'RUNNING',
-        steps: [makeStep({ id: 'a1', name: 'Implement Fix', phase: 'agent', status: 'running' })],
+        steps: [makeStep({ id: 'a1', name: 'Implement Fix', phase: 'agent', status: 'RUNNING' })],
       });
       const runEvent: BusEvent = {
         id: 'ev-run',
@@ -594,7 +594,7 @@ describe('SelfDevComponent', () => {
           makeStep({
             id: 's-vet',
             name: 'Go Vet Gate',
-            status: 'failed',
+            status: 'FAILED',
             output: 'unused variable err',
           }),
         ],

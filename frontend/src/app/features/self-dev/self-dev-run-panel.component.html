@@ -116,14 +116,14 @@
           @for (step of currentRun.steps ?? []; track stepTrackKey(step, $index)) {
             <li
               class="sd-step"
-              [class.sd-step--running]="step.status === 'running'"
-              [class.sd-step--passed]="step.status === 'passed'"
-              [class.sd-step--failed]="step.status === 'failed'"
-              [class.sd-step--skipped]="step.status === 'skipped'"
+              [class.sd-step--running]="step.status === 'RUNNING'"
+              [class.sd-step--passed]="step.status === 'PASSED'"
+              [class.sd-step--failed]="step.status === 'FAILED'"
+              [class.sd-step--skipped]="step.status === 'SKIPPED'"
             >
               <div class="sd-step__row">
                 <span class="sd-step__icon" aria-hidden="true">
-                  @if (step.status === 'running') {
+                  @if (step.status === 'RUNNING') {
                     <z-spinner />
                   } @else {
                     <z-icon
@@ -144,7 +144,7 @@
                       @if (step.iteration) {
                         <z-badge status="neutral">Runde {{ step.iteration }}</z-badge>
                       }
-                      @if (step.status === 'failed' && step.exitCode !== undefined) {
+                      @if (step.status === 'FAILED' && step.exitCode !== undefined) {
                         <z-badge status="danger">Exit {{ step.exitCode }}</z-badge>
                       }
                       @if (step.durationSec !== undefined && step.durationSec > 0) {
@@ -165,7 +165,7 @@
                     <z-disclosure
                       title="Protokoll-Ausgabe"
                       [summary]="lineCountLabel(step.output)"
-                      [open]="step.status === 'failed'"
+                      [open]="step.status === 'FAILED'"
                     >
                       <div class="sd-log-wrap">
                         <div class="sd-log-actions">

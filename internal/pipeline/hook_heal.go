@@ -445,6 +445,7 @@ func runStreamingHook(ctx context.Context, layerDir, command string, onLine func
 	}
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
+		_ = stdoutPipe.Close()
 		return defaultHookRunner(wd.Context(), layerDir, command)
 	}
 

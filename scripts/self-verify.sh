@@ -251,21 +251,21 @@ else
   echo "      frontend/node_modules present."
 fi
 
-# Step 3: Angular compiler typecheck + production build
-echo "[3/7] Running Angular typecheck (ngc) & production build..."
+# Step 3: Angular compiler typecheck + unit tests + production build
+echo "[3/7] Running Angular typecheck (ngc), Vitest unit tests & production build..."
 (
   cd "$REPO_ROOT/frontend"
   npx ngc -p tsconfig.app.json --noEmit
+  if [ "$SKIP_TESTS" -ne 1 ]; then
+    npm test
+  fi
   npm run build
 )
 
 # Step 4: Copy built frontend into internal/webui/dist
 echo "[4/7] Embedding built frontend into internal/webui/dist..."
-if [ -d "$REPO_ROOT/frontend/dist/zenit-ops/browser" ]; then
-  DIST_SRC="$REPO_ROOT/frontend/dist/zenit-ops/browser"
-elif [ -d "$REPO_ROOT/frontend/dist/zenit-ops" ]; then
-  DIST_SRC="$REPO_ROOT/frontend/dist/zenit-ops"
-else
+DIST_SRC="$REPO_ROOT/frontend/dist/zenit-ops"
+if [ ! -d "$DIST_SRC" ]; then
   echo "ERROR: Frontend build output not found under frontend/dist/zenit-ops." >&2
   exit 1
 fi
@@ -289,7 +289,7 @@ if [ "$SKIP_TESTS" -eq 1 ]; then
   echo "[6/7] Skipping Go test suite (--skip-tests)."
 elif [ "$FAST_MODE" -eq 1 ]; then
   echo "[6/7] Running Go test suite (fast mode, without -race)..."
-  go test ./...
+  go test -count=1 ./...
 else
   echo "[6/7] Running full Go test suite with race detector (go test -count=1 -race ./...)..."
   go test -count=1 -race ./...

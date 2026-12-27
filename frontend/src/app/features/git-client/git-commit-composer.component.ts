@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
   effect,
   inject,
@@ -69,6 +70,7 @@ export class GitCommitComposerComponent {
 
   private readonly gitApi = inject(GitClientApiService);
   private readonly toast = inject(ZToast);
+  private readonly destroyRef = inject(DestroyRef);
 
   private readonly subjectInput = viewChild<ElementRef<HTMLInputElement>>('subjectInput');
 
@@ -89,8 +91,16 @@ export class GitCommitComposerComponent {
 
   private lastContextKey = '';
   private scanSeq = 0;
+  private prefixFocusTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      if (this.prefixFocusTimer !== null) {
+        clearTimeout(this.prefixFocusTimer);
+        this.prefixFocusTimer = null;
+      }
+    });
+
     effect(() => {
       const key = `${this.workspaceId()}::${this.layerId()}`;
       if (key !== this.lastContextKey) {
@@ -136,7 +146,11 @@ export class GitCommitComposerComponent {
   applyConventionalPrefix(prefix: string): void {
     const nextValue = toggleConventionalPrefix(this.commitSubject(), prefix);
     this.commitSubject.set(nextValue);
-    setTimeout(() => {
+    if (this.prefixFocusTimer !== null) {
+      clearTimeout(this.prefixFocusTimer);
+    }
+    this.prefixFocusTimer = setTimeout(() => {
+      this.prefixFocusTimer = null;
       const el = this.subjectInput()?.nativeElement;
       if (el) {
         el.focus();

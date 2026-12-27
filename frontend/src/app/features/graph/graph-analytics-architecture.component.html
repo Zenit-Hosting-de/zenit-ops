@@ -1,6 +1,6 @@
 <div class="z-stack">
   @if (error(); as err) {
-    <z-alert status="danger" title="Architektur-Analyse konnte nicht geladen werden" icon="error">
+    <z-alert status="danger" role="alert" title="Architektur-Analyse konnte nicht geladen werden" icon="error">
       {{ err }}
     </z-alert>
   }
@@ -101,7 +101,6 @@
                 class="ga-card ga-card--clickable"
                 [class.ga-card--danger]="cycle.severity === 'high'"
                 [class.ga-card--warning]="cycle.severity !== 'high'"
-                (click)="highlightCycle.emit(cycle)"
               >
                 <button
                   type="button"
@@ -316,7 +315,6 @@
               <li
                 class="ga-card ga-card--clickable"
                 [class.ga-card--warning]="!pair.hasCodeEdge"
-                (click)="highlightCoChange.emit(pair)"
               >
                 <button
                   type="button"

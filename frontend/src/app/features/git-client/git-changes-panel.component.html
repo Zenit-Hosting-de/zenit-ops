@@ -222,6 +222,8 @@
               size="sm"
               type="button"
               [loading]="loadingBlame()"
+              [attr.aria-expanded]="blameOpen()"
+              [attr.aria-controls]="blameOpen() ? 'gcp-blame-region' : null"
               (click)="toggleBlame()"
             >
               <z-icon name="history" size="sm" />
@@ -248,7 +250,7 @@
           Klicke links auf eine gestagte, geänderte, neue oder konfliktbehaftete Datei, um den farbigen Unified-Diff anzuzeigen.
         </z-empty-state>
       } @else if (blameOpen()) {
-        <div class="gcp-blame-box" role="region" [attr.aria-label]="'Git Blame für ' + selectedDiffPath()">
+        <div id="gcp-blame-region" class="gcp-blame-box" role="region" [attr.aria-label]="'Git Blame für ' + selectedDiffPath()">
           <div class="gcp-blame-bar">
             <div class="z-cluster">
               <z-icon name="history" size="sm" />

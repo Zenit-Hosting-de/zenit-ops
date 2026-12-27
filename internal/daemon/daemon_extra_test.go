@@ -342,10 +342,22 @@ func TestStopBackgroundEdgeCasesAndForceKill(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start stubborn child: %v", err)
 	}
-	waitDone := make(chan error, 1)
-	go func() { waitDone <- cmd.Wait() }()
+	waitDone := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(waitDone)
+	}()
 	t.Cleanup(func() {
+		select {
+		case <-waitDone:
+			return
+		default:
+		}
 		_ = cmd.Process.Kill()
+		select {
+		case <-waitDone:
+		case <-time.After(time.Second):
+		}
 	})
 	time.Sleep(100 * time.Millisecond)
 
@@ -424,8 +436,16 @@ func TestStartBackgroundLifecycleAndErrors(t *testing.T) {
 		close(waitDone)
 	}
 	t.Cleanup(func() {
-		if isProcessAlive(pid) {
-			_ = forceKillProcess(pid)
+		select {
+		case <-waitDone:
+		default:
+			if isProcessAlive(pid) {
+				_ = forceKillProcess(pid)
+			}
+			select {
+			case <-waitDone:
+			case <-time.After(time.Second):
+			}
 		}
 		ClearPID(dataDir, pid)
 	})

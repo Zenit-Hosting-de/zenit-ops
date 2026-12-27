@@ -47,7 +47,8 @@
 
 .gdv-line {
   display: grid;
-  grid-template-columns: 3.5rem minmax(0, 1fr);
+  grid-template-columns: 3.5rem max-content;
+  min-width: max-content;
   gap: var(--space-2);
   padding: 0 var(--space-3);
   line-height: 1.5;
@@ -56,7 +57,7 @@
 }
 
 .gdv-line--compact {
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: max-content;
 }
 
 .gdv-line__num {

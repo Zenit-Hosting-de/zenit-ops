@@ -97,10 +97,12 @@ export class GitTagsPanelComponent {
   constructor() {
     effect(() => {
       const list = this.instances();
-      const selected = this.selectedInstanceId();
-      if (selected && !list.some((inst) => inst.id === selected)) {
-        this.selectedInstanceId.set('');
-      }
+      untracked(() => {
+        const selected = this.selectedInstanceId();
+        if (selected && !list.some((inst) => inst.id === selected)) {
+          this.selectedInstanceId.set('');
+        }
+      });
     });
 
     effect(() => {

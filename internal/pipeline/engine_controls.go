@@ -681,9 +681,9 @@ func (e *Engine) AbortAllActive() int {
 	affectedWS := make(map[string]bool)
 
 	e.mu.Lock()
-	for runID, cancelFn := range e.deployCancels {
-		if cancelFn != nil {
-			cancelFn()
+	for runID, entry := range e.deployCancels {
+		if entry != nil && entry.cancel != nil {
+			entry.cancel()
 		}
 		delete(e.deployCancels, runID)
 		if rt, ok := e.runs[runID]; ok && rt != nil && rt.run != nil {

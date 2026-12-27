@@ -1,5 +1,5 @@
 export type SelfDevStepPhase = 'agent' | 'verify' | 'browser' | 'promote' | 'rollback';
-export type SelfDevStepStatus = 'pending' | 'running' | 'passed' | 'failed' | 'skipped';
+export type SelfDevStepStatus = 'PENDING' | 'RUNNING' | 'PASSED' | 'FAILED' | 'SKIPPED';
 export type SelfDevRunKind = 'verify' | 'promote' | 'auto-loop' | 'rollback';
 export type SelfDevRunStatus = 'RUNNING' | 'PASSED' | 'READY_TO_PROMOTE' | 'FAILED' | 'CANCELED';
 
@@ -80,7 +80,7 @@ export interface SelfDevRun {
   summary?: string;
   error?: string;
   agentOutput?: string;
-  logTail?: string[];
+  logTail?: string;
   startedAt: string;
   finishedAt?: string;
   durationSec?: number;

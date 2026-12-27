@@ -14,7 +14,7 @@
 
   <!-- Gespeicherte E2E-Szenarien (persistent per Workspace) -->
   <z-panel
-    [title]="'Gespeicherte E2E-Szenarien (' + savedScenarios().length + ')'"
+    [title]="'Gespeicherte E2E-Szenarien (' + localSavedScenarios().length + ')'"
     headingLevel="2"
   >
     <div class="z-cluster" zPanelActions>
@@ -33,7 +33,7 @@
         zBtn="secondary"
         size="sm"
         type="button"
-        [disabled]="!workspace() || scenarioSteps().length === 0 || savingScenario()"
+        [disabled]="!workspace() || localScenarioSteps().length === 0 || savingScenario()"
         [loading]="savingScenario()"
         (click)="saveEditorScenario()"
       >
@@ -46,14 +46,14 @@
       <p class="body-sm br-muted-p">
         Wähle links ein Projekt aus, um benutzerdefinierte E2E-Szenarien dauerhaft zu speichern und beim nächsten Besuch sofort wiederzuverwenden.
       </p>
-    } @else if (savedScenarios().length === 0 && !loadingSavedScenarios()) {
+    } @else if (localSavedScenarios().length === 0 && !loadingSavedScenarios()) {
       <z-empty-state title="Noch keine gespeicherten E2E-Szenarien">
         Bearbeite unten eigene E2E-Schritte und klicke auf „Szenario speichern“, um sie dauerhaft im Workspace zu sichern (überlebt Neuladen / F5).
         <button
           zBtn="primary"
           type="button"
           zEmptyAction
-          [disabled]="scenarioSteps().length === 0 || savingScenario()"
+          [disabled]="localScenarioSteps().length === 0 || savingScenario()"
           [loading]="savingScenario()"
           (click)="saveEditorScenario()"
         >
@@ -62,7 +62,7 @@
       </z-empty-state>
     } @else {
       <div class="br-preset-grid">
-        @for (sc of savedScenarios(); track sc.id) {
+        @for (sc of localSavedScenarios(); track sc.id) {
           <article
             class="br-preset-card"
             [class.br-preset-card--active]="activeScenarioId() === sc.id"
@@ -247,7 +247,7 @@
         zBtn="secondary"
         size="sm"
         type="button"
-        [disabled]="!workspace() || scenarioSteps().length === 0 || savingScenario()"
+        [disabled]="!workspace() || localScenarioSteps().length === 0 || savingScenario()"
         [loading]="savingScenario()"
         (click)="saveEditorScenario()"
       >
@@ -267,7 +267,7 @@
         zBtn="primary"
         size="sm"
         type="button"
-        [disabled]="!workspace() || !status()?.available || scenarioSteps().length === 0"
+        [disabled]="!workspace() || !status()?.available || localScenarioSteps().length === 0"
         [loading]="runningTest() && !runningPresetId()"
         (click)="runEditorScenario()"
       >
@@ -337,7 +337,7 @@
         />
       </z-field>
 
-      @if (scenarioSteps().length === 0) {
+      @if (localScenarioSteps().length === 0) {
         <z-empty-state title="Noch keine Test-Schritte definiert">
           Lade eine der 1-Klick-Vorlagen oben oder füge deinen ersten E2E-Schritt hinzu.
           <button zBtn="primary" type="button" zEmptyAction (click)="addStep()">
@@ -346,7 +346,7 @@
         </z-empty-state>
       } @else {
         <div class="br-step-list">
-          @for (step of scenarioSteps(); track $index; let i = $index) {
+          @for (step of localScenarioSteps(); track $index; let i = $index) {
             @let meta = stepMeta(step.action);
             <div class="br-step-row">
               <div class="br-step-row__head">
@@ -369,7 +369,7 @@
                     zBtn="ghost"
                     size="sm"
                     type="button"
-                    [disabled]="i === scenarioSteps().length - 1"
+                    [disabled]="i === localScenarioSteps().length - 1"
                     [attr.aria-label]="'Schritt ' + (i + 1) + ' nach unten verschieben'"
                     (click)="moveStep(i, 1)"
                   >
@@ -537,14 +537,14 @@
               </div>
             }
 
-            @if (run.finalScreenshot; as finalShot) {
+            @if (safeScreenshotDataUrl(run.finalScreenshot); as finalShot) {
               <div class="br-thumb-wrap">
                 <img
+                  [id]="'br-run-screenshot-' + run.id"
                   [src]="finalShot"
                   [alt]="'Abschluss-Screenshot: ' + run.scenarioName"
                   class="br-thumb-img"
                   [class.br-thumb-img--expanded]="isRunScreenshotExpanded(run.id)"
-                  (click)="toggleRunScreenshot(run.id)"
                 />
                 <div class="z-stack">
                   <span class="caption z-muted">Abschluss-Screenshot</span>
@@ -552,6 +552,8 @@
                     zBtn="ghost"
                     size="sm"
                     type="button"
+                    [attr.aria-expanded]="isRunScreenshotExpanded(run.id)"
+                    [attr.aria-controls]="'br-run-screenshot-' + run.id"
                     (click)="toggleRunScreenshot(run.id)"
                   >
                     <z-icon name="visibility" size="sm" />

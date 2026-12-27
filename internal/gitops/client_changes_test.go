@@ -2,10 +2,14 @@ package gitops
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 )
 
 func chgTestRunGit(t *testing.T, dir string, args ...string) string {
@@ -659,5 +663,121 @@ func TestInitRepository_OptionsValidationAndCIIdentity(t *testing.T) {
 	}
 	if st2 := WorkingStatus(ctx, tildeRes.RepoPath); !st2.IsGitRepo || !st2.Clean || st2.HeadSHA == "" {
 		t.Fatalf("unexpected WorkingStatus for empty initial commit repo: %+v", st2)
+	}
+}
+
+func TestFileDiff_UntrackedSymlinkOutsideRepoNotRead(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink semantics require POSIX permissions on Windows")
+	}
+
+	ctx := context.Background()
+	repo := chgTestInitRepo(t, true)
+	outsideDir := t.TempDir()
+	secretContent := "TOP_SECRET_OUTSIDE_REPO_CONTENT\n"
+	outsideFile := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte(secretContent), 0o600); err != nil {
+		t.Fatalf("write outside secret: %v", err)
+	}
+
+	linkPath := filepath.Join(repo, "leak.txt")
+	if err := os.Symlink(outsideFile, linkPath); err != nil {
+		t.Fatalf("create symlink: %v", err)
+	}
+
+	diff, err := FileDiff(ctx, repo, "leak.txt", false)
+	if err != nil {
+		t.Fatalf("FileDiff untracked symlink returned error: %v", err)
+	}
+	if diff != "" || strings.Contains(diff, "TOP_SECRET") {
+		t.Fatalf("expected empty diff for untracked symlink, got:\n%s", diff)
+	}
+
+	synth, err := chgSynthesizeUntrackedDiff(repo, "leak.txt", linkPath)
+	if err != nil {
+		t.Fatalf("chgSynthesizeUntrackedDiff symlink returned error: %v", err)
+	}
+	if synth != "" || strings.Contains(synth, "TOP_SECRET") {
+		t.Fatalf("expected empty synthesized diff for untracked symlink, got:\n%s", synth)
+	}
+
+	// Ensure os.OpenInRoot also rejects escaping relative paths even for regular files.
+	relEscape, err := filepath.Rel(repo, outsideFile)
+	if err != nil {
+		t.Fatalf("filepath.Rel: %v", err)
+	}
+	if out, err := chgSynthesizeUntrackedDiff(repo, filepath.ToSlash(relEscape), outsideFile); err == nil || strings.Contains(out, "TOP_SECRET") {
+		t.Fatalf("expected os.OpenInRoot error for escaping path %q, got out=%q err=%v", relEscape, out, err)
+	}
+
+	// Symlinked directory escaping repo root must also fail cleanly.
+	escapeDirLink := filepath.Join(repo, "escape-dir")
+	if err := os.Symlink(outsideDir, escapeDirLink); err != nil {
+		t.Fatalf("create escape dir symlink: %v", err)
+	}
+	if out, err := FileDiff(ctx, repo, "escape-dir/secret.txt", false); err == nil || strings.Contains(out, "TOP_SECRET") {
+		t.Fatalf("expected FileDiff error for symlinked dir escape, got out=%q err=%v", out, err)
+	}
+}
+
+func TestInitRepository_RejectsProtectedAndSymlinkedPaths(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink semantics require POSIX permissions on Windows")
+	}
+
+	ctx := context.Background()
+	base := t.TempDir()
+	sshDir := filepath.Join(base, ".ssh")
+	zenitDir := filepath.Join(base, ".zenit-ops")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(zenitDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	parentLink := filepath.Join(base, "harmless-parent")
+	if err := os.Symlink(zenitDir, parentLink); err != nil {
+		t.Fatal(err)
+	}
+	targetLink := filepath.Join(base, "harmless-target")
+	if err := os.Symlink(sshDir, targetLink); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name   string
+		parent string
+		folder string
+	}{
+		{name: "lexical protected parent", parent: sshDir, folder: "new-repo"},
+		{name: "lexical protected target", parent: base, folder: ".zenit-ops"},
+		{name: "symlinked protected parent", parent: parentLink, folder: "new-repo"},
+		{name: "symlinked protected parent with missing child", parent: filepath.Join(parentLink, "nested"), folder: "new-repo"},
+		{name: "symlinked protected target", parent: base, folder: "harmless-target"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := InitRepository(ctx, InitRepoRequest{
+				ParentDir:  tc.parent,
+				FolderName: tc.folder,
+			})
+			if !errors.Is(err, config.ErrProtectedPath) {
+				t.Fatalf("InitRepository(%q, %q) err = %v (res=%+v), want ErrProtectedPath", tc.parent, tc.folder, err, res)
+			}
+			if res.OK {
+				t.Fatalf("expected OK=false for protected path %q/%q", tc.parent, tc.folder)
+			}
+		})
+	}
+	if _, err := os.Stat(filepath.Join(zenitDir, "new-repo")); !os.IsNotExist(err) {
+		t.Fatalf("expected no repo created in .zenit-ops, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(zenitDir, "nested")); !os.IsNotExist(err) {
+		t.Fatalf("expected no nested dir created in .zenit-ops, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sshDir, "new-repo")); !os.IsNotExist(err) {
+		t.Fatalf("expected no repo created in .ssh, stat err=%v", err)
 	}
 }

@@ -220,7 +220,7 @@
         </button>
       </div>
 
-      @if (screenshotUrl(); as shot) {
+      @if (safeScreenshotDataUrl(screenshotUrl()); as shot) {
         <div class="br-shot-frame">
           <img
             [src]="shot"

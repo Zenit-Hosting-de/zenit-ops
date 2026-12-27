@@ -6,6 +6,7 @@ import {
   effect,
   inject,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -135,11 +136,13 @@ export class GitForgeComponent implements OnInit {
       const wsId = ws?.id ?? '';
       if (wsId === this.lastWorkspaceId) return;
       this.lastWorkspaceId = wsId;
-      this.selectedLayerId.set(ws?.layers?.[0]?.id ?? '');
-      this.detectedRepos.set([]);
-      this.prsTab()?.resetForWorkspaceChange();
-      this.issuesTab()?.resetForWorkspaceChange();
-      if (wsId) void this.detectWorkspace(wsId);
+      untracked(() => {
+        this.selectedLayerId.set(ws?.layers?.[0]?.id ?? '');
+        this.detectedRepos.set([]);
+        this.prsTab()?.resetForWorkspaceChange();
+        this.issuesTab()?.resetForWorkspaceChange();
+        if (wsId) void this.detectWorkspace(wsId);
+      });
     });
   }
 

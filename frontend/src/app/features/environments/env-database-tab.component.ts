@@ -101,6 +101,9 @@ export class EnvDatabaseTabComponent {
 
   private lastResetToken = -1;
   private lastLoadedKey = '';
+  private tablesReqSeq = 0;
+  private queryReqSeq = 0;
+  private snippetsReqSeq = 0;
 
   constructor() {
     effect(() => {
@@ -132,6 +135,12 @@ export class EnvDatabaseTabComponent {
   }
 
   private resetTransientState(): void {
+    this.tablesReqSeq++;
+    this.queryReqSeq++;
+    this.snippetsReqSeq++;
+    this.loadingTables.set(false);
+    this.runningQuery.set(false);
+    this.loadingSnippets.set(false);
     this.dbTestResult.set(null);
     this.dbTables.set([]);
     this.dbTablesAccessPath.set('');
@@ -172,22 +181,25 @@ export class EnvDatabaseTabComponent {
     const env = this.selectedEnv();
     if (!wsId || !env) return;
 
+    const seq = ++this.tablesReqSeq;
     this.loadingTables.set(true);
     this.dbTablesError.set(null);
     try {
       const res = await this.api.listDatabaseTables(wsId, env.id);
-      if (this.selectedEnv()?.id !== env.id) return;
+      if (seq !== this.tablesReqSeq || this.selectedEnv()?.id !== env.id) return;
       this.dbTables.set(res.tables ?? []);
       this.dbTablesAccessPath.set(res.accessPath ?? '');
       if (res.error) {
         this.dbTablesError.set(res.error);
       }
     } catch (err: unknown) {
-      if (this.selectedEnv()?.id === env.id) {
+      if (seq === this.tablesReqSeq && this.selectedEnv()?.id === env.id) {
         this.dbTablesError.set(extractError(err));
       }
     } finally {
-      this.loadingTables.set(false);
+      if (seq === this.tablesReqSeq) {
+        this.loadingTables.set(false);
+      }
     }
   }
 
@@ -209,21 +221,24 @@ export class EnvDatabaseTabComponent {
     const query = this.sqlQuery().trim();
     if (!wsId || !env || !query) return;
 
+    const seq = ++this.queryReqSeq;
     this.runningQuery.set(true);
     try {
       const res = await this.api.queryDatabase(wsId, env.id, {
         query,
         maxRows: this.sqlMaxRows() || 100,
       });
-      if (this.selectedEnv()?.id === env.id) {
+      if (seq === this.queryReqSeq && this.selectedEnv()?.id === env.id) {
         this.queryResult.set(res);
       }
     } catch (err: unknown) {
-      if (this.selectedEnv()?.id === env.id) {
+      if (seq === this.queryReqSeq && this.selectedEnv()?.id === env.id) {
         this.queryResult.set({ ok: false, error: extractError(err) });
       }
     } finally {
-      this.runningQuery.set(false);
+      if (seq === this.queryReqSeq) {
+        this.runningQuery.set(false);
+      }
     }
   }
 
@@ -232,19 +247,22 @@ export class EnvDatabaseTabComponent {
     const env = this.selectedEnv();
     if (!wsId || !env) return;
 
+    const seq = ++this.snippetsReqSeq;
     this.loadingSnippets.set(true);
     this.snippetsError.set(null);
     try {
       const res = await this.api.listDBSnippets(wsId, env.id);
-      if (this.selectedEnv()?.id === env.id) {
+      if (seq === this.snippetsReqSeq && this.selectedEnv()?.id === env.id) {
         this.dbSnippets.set(res.snippets ?? []);
       }
     } catch (err: unknown) {
-      if (this.selectedEnv()?.id === env.id) {
+      if (seq === this.snippetsReqSeq && this.selectedEnv()?.id === env.id) {
         this.snippetsError.set(extractError(err));
       }
     } finally {
-      this.loadingSnippets.set(false);
+      if (seq === this.snippetsReqSeq) {
+        this.loadingSnippets.set(false);
+      }
     }
   }
 

@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -300,7 +301,7 @@ func migrateLegacyTree(root, legacyDir, targetDir string, opts AgentMigrationOpt
 			continue
 		}
 		dstLabel := filepath.ToSlash(filepath.Join(AgentDirName, relSlash))
-		if dstInfo, lErr := os.Lstat(dst); lErr == nil && dstInfo.Mode()&os.ModeSymlink != 0 {
+		if err := validateSafeAgentTarget(root, dst); err != nil {
 			res.Skipped = append(res.Skipped, dstLabel+" (Ziel-Symlink übersprungen)")
 			continue
 		}
@@ -434,7 +435,9 @@ func importClaudeIntoAgentDir(root, targetDir string, opts AgentMigrationOptions
 		if raw, err := os.ReadFile(claudeMDPath); err == nil && len(bytes.TrimSpace(raw)) > 0 {
 			dst := filepath.Join(targetDir, "rules", "05-imported-instructions.md")
 			dstLabel := AgentDirName + "/rules/05-imported-instructions.md"
-			if !pathExists(dst) {
+			if err := validateSafeAgentTarget(root, dst); err != nil {
+				res.Skipped = append(res.Skipped, dstLabel+" (Ziel-Symlink übersprungen)")
+			} else if !pathExists(dst) {
 				content := "# Importierte Projekt-Anweisungen (aus CLAUDE.md)\n\n" + strings.TrimSpace(string(raw)) + "\n"
 				if !opts.DryRun {
 					if err := fsutil.WriteFileAtomicWithDir(dst, []byte(content), 0o755, 0o644); err != nil {
@@ -452,11 +455,11 @@ func importClaudeIntoAgentDir(root, targetDir string, opts AgentMigrationOptions
 	}
 
 	// 2. .claude/agents/*.md -> .agent/agents/*.md
-	importMarkdownSubdir(filepath.Join(claudeDir, "agents"), filepath.Join(targetDir, "agents"), "", opts, res)
+	importMarkdownSubdirInRoot(root, filepath.Join(claudeDir, "agents"), filepath.Join(targetDir, "agents"), "", opts, res)
 
 	// 3. .claude/rules/*.md & .claude/commands/*.md -> .agent/rules/imported-*.md
-	importMarkdownSubdir(filepath.Join(claudeDir, "rules"), filepath.Join(targetDir, "rules"), "imported-", opts, res)
-	importMarkdownSubdir(filepath.Join(claudeDir, "commands"), filepath.Join(targetDir, "rules"), "imported-cmd-", opts, res)
+	importMarkdownSubdirInRoot(root, filepath.Join(claudeDir, "rules"), filepath.Join(targetDir, "rules"), "imported-", opts, res)
+	importMarkdownSubdirInRoot(root, filepath.Join(claudeDir, "commands"), filepath.Join(targetDir, "rules"), "imported-cmd-", opts, res)
 
 	// 4. .claude/settings.json mcpServers -> merge into .agent/mcp.json (only missing keys; skip symlinks)
 	settingsPath := filepath.Join(claudeDir, "settings.json")
@@ -465,7 +468,7 @@ func importClaudeIntoAgentDir(root, targetDir string, opts AgentMigrationOptions
 			var parsed map[string]any
 			if json.Unmarshal(raw, &parsed) == nil {
 				if rawServers, ok := parsed["mcpServers"].(map[string]any); ok && len(rawServers) > 0 {
-					mergeMCPServersIntoAgent(filepath.Join(targetDir, "mcp.json"), rawServers, opts, res)
+					mergeMCPServersIntoAgentInRoot(root, filepath.Join(targetDir, "mcp.json"), rawServers, opts, res)
 				}
 			}
 		}
@@ -475,6 +478,10 @@ func importClaudeIntoAgentDir(root, targetDir string, opts AgentMigrationOptions
 }
 
 func importMarkdownSubdir(srcDir, dstDir, prefix string, opts AgentMigrationOptions, res *AgentMigrationResult) {
+	importMarkdownSubdirInRoot(inferWorkspaceRootFromAgentPath(dstDir), srcDir, dstDir, prefix, opts, res)
+}
+
+func importMarkdownSubdirInRoot(wsRoot, srcDir, dstDir, prefix string, opts AgentMigrationOptions, res *AgentMigrationResult) {
 	if !isDirNoSymlink(srcDir) {
 		return
 	}
@@ -492,6 +499,10 @@ func importMarkdownSubdir(srcDir, dstDir, prefix string, opts AgentMigrationOpti
 			continue
 		}
 		relLabel := filepath.ToSlash(filepath.Join(AgentDirName, filepath.Base(dstDir), name))
+		if err := validateSafeAgentTarget(wsRoot, dst); err != nil {
+			res.Skipped = append(res.Skipped, relLabel+" (Ziel-Symlink übersprungen)")
+			continue
+		}
 		if pathExists(dst) {
 			continue
 		}
@@ -509,7 +520,11 @@ func importMarkdownSubdir(srcDir, dstDir, prefix string, opts AgentMigrationOpti
 }
 
 func mergeMCPServersIntoAgent(targetMCPPath string, imported map[string]any, opts AgentMigrationOptions, res *AgentMigrationResult) {
-	if info, lErr := os.Lstat(targetMCPPath); lErr == nil && info.Mode()&os.ModeSymlink != 0 {
+	mergeMCPServersIntoAgentInRoot(inferWorkspaceRootFromAgentPath(targetMCPPath), targetMCPPath, imported, opts, res)
+}
+
+func mergeMCPServersIntoAgentInRoot(wsRoot, targetMCPPath string, imported map[string]any, opts AgentMigrationOptions, res *AgentMigrationResult) {
+	if err := validateSafeAgentTarget(wsRoot, targetMCPPath); err != nil {
 		res.Skipped = append(res.Skipped, AgentDirName+"/mcp.json (Ziel-Symlink übersprungen)")
 		return
 	}
@@ -549,6 +564,94 @@ func mergeMCPServersIntoAgent(targetMCPPath string, imported map[string]any, opt
 		}
 	}
 	res.ClaudeImported = append(res.ClaudeImported, fmt.Sprintf("%s/mcp.json (+%d MCP-Server)", AgentDirName, added))
+}
+
+func inferWorkspaceRootFromAgentPath(p string) string {
+	cur := filepath.Clean(p)
+	for {
+		if filepath.Base(cur) == AgentDirName {
+			return filepath.Dir(cur)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Dir(filepath.Clean(p))
+		}
+		cur = parent
+	}
+}
+
+func validateSafeAgentTarget(wsRoot, targetPath string) error {
+	if strings.TrimSpace(wsRoot) == "" || strings.TrimSpace(targetPath) == "" {
+		return errors.New("invalid target path")
+	}
+	if strings.ContainsRune(wsRoot, 0) || strings.ContainsRune(targetPath, 0) {
+		return errors.New("path contains NUL byte")
+	}
+	absRoot, err := filepath.Abs(wsRoot)
+	if err != nil {
+		return err
+	}
+	absRoot = filepath.Clean(absRoot)
+	resolvedRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return err
+	}
+	resolvedRoot = filepath.Clean(resolvedRoot)
+	if IsProtectedPath(resolvedRoot) {
+		return ErrProtectedPath
+	}
+
+	absTarget, err := filepath.Abs(targetPath)
+	if err != nil {
+		return err
+	}
+	absTarget = filepath.Clean(absTarget)
+	rel, err := filepath.Rel(absRoot, absTarget)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		rel, err = filepath.Rel(resolvedRoot, absTarget)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return errors.New("target path escapes workspace root")
+		}
+	}
+
+	parentRel := filepath.Dir(rel)
+	cur := resolvedRoot
+	if parentRel != "." && parentRel != "" {
+		for _, part := range strings.Split(parentRel, string(filepath.Separator)) {
+			if part == "" || part == "." {
+				continue
+			}
+			cur = filepath.Join(cur, part)
+			info, lErr := os.Lstat(cur)
+			if lErr != nil {
+				if errors.Is(lErr, os.ErrNotExist) {
+					break
+				}
+				return lErr
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("parent directory is a symlink: %s", part)
+			}
+			if !info.IsDir() {
+				return fmt.Errorf("parent path is not a directory: %s", part)
+			}
+			resolvedCur, eErr := filepath.EvalSymlinks(cur)
+			if eErr != nil {
+				return eErr
+			}
+			resolvedCur = filepath.Clean(resolvedCur)
+			checkRel, rErr := filepath.Rel(resolvedRoot, resolvedCur)
+			if rErr != nil || checkRel == "." || checkRel == ".." || strings.HasPrefix(checkRel, ".."+string(filepath.Separator)) || IsProtectedPath(resolvedCur) {
+				return fmt.Errorf("parent directory escapes workspace root: %s", part)
+			}
+		}
+	}
+
+	fullTarget := filepath.Join(resolvedRoot, rel)
+	if dstInfo, lErr := os.Lstat(fullTarget); lErr == nil && dstInfo.Mode()&os.ModeSymlink != 0 {
+		return errors.New("target is a symlink")
+	}
+	return nil
 }
 
 func isRewriteableAgentFile(relSlash string) bool {

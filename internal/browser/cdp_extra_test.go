@@ -402,8 +402,8 @@ func TestBrowserURLAndSelfTargetHelpers(t *testing.T) {
 		t.Errorf("expected loopback IP with nil ctx to succeed, got %v", err)
 	}
 	//nolint:staticcheck // intentionally testing nil context fallback
-	if _, err := mgr.validateNavigationURL(nil, "http://localhost.invalid:4200/"); err != nil {
-		t.Errorf("expected unresolved host to pass best-effort DNS check, got %v", err)
+	if _, err := mgr.validateNavigationURL(nil, "http://localhost.invalid:4200/"); err == nil {
+		t.Error("expected unresolved host to fail closed on DNS lookup error, got nil")
 	}
 }
 

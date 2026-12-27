@@ -1383,7 +1383,10 @@ func TestWave4_ForgeSyncToolsHelpersAndErrors(t *testing.T) {
 	// Release plan on a non-git dir still falls back safely or returns cleanly.
 	srv.workspacePath = t.TempDir()
 	srv.workspaceID = ""
-	_ = srv.dispatchTool(ctx, "zenit_release_plan", json.RawMessage(`{}`))
+	res := srv.dispatchTool(ctx, "zenit_release_plan", json.RawMessage(`{}`))
+	if len(res.Content) == 0 || res.Content[0].Text == "" {
+		t.Fatalf("expected non-empty response from zenit_release_plan on non-git dir, got %+v", res)
+	}
 }
 
 // --- 11. graph_v2..v5 tools ---

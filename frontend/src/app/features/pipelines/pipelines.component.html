@@ -19,17 +19,17 @@
     </button>
     <ng-template #presetMenu>
       <z-menu>
-        <button zMenuItem icon="hub" (triggered)="applyPreset('steuerer-hub')">
+        <button zMenuItem type="button" icon="hub" (triggered)="applyPreset('steuerer-hub')">
           Multi-Repo Hub-&amp;-Spoke (Hub → 4 isolierte Repos)
         </button>
-        <button zMenuItem icon="bolt" (triggered)="applyPreset('antigravity-4')">
+        <button zMenuItem type="button" icon="bolt" (triggered)="applyPreset('antigravity-4')">
           4 Agenten (Direkt: Backend → FE/Service)
         </button>
-        <button zMenuItem icon="travel_explore" (triggered)="applyPreset('antigravity-browser-qa')">
+        <button zMenuItem type="button" icon="travel_explore" (triggered)="applyPreset('antigravity-browser-qa')">
           5 Agenten + Browser QA
         </button>
         <z-menu-separator />
-        <button zMenuItem icon="auto_awesome" (triggered)="applyPreset('default-multi-repo')">
+        <button zMenuItem type="button" icon="auto_awesome" (triggered)="applyPreset('default-multi-repo')">
           4 Agenten (Workspace-Standard-Provider)
         </button>
       </z-menu>

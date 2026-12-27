@@ -34,7 +34,7 @@
 }
 
 .ssh-unlock-input {
-  min-width: 260px;
+  min-width: min(100%, 260px);
 }
 
 .ssh-panel-row-between {

@@ -114,3 +114,15 @@
     display: none;
   }
 }
+
+@media (max-width: 520px) {
+  .ghp-head-row,
+  .ghp-commit-row {
+    grid-template-columns: 4.5rem minmax(0, 1fr);
+    gap: var(--space-2);
+  }
+
+  .ghp-date-col {
+    display: none;
+  }
+}

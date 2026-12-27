@@ -1,7 +1,6 @@
 package environments
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
 )
 
@@ -24,6 +24,11 @@ const (
 	defaultDBMaxRows = 200
 	maxDBRowsCap     = 1000
 	defaultDBTimeout = 30 * time.Second
+)
+
+var (
+	maxLocalPsqlStdoutBytes = 8 * 1024 * 1024 // 8 MiB
+	maxLocalPsqlStderrBytes = 256 * 1024      // 256 KiB
 )
 
 var (
@@ -466,16 +471,17 @@ func RunPostgresQuery(ctx context.Context, env Environment, sshStore *sshclient.
 	}
 
 	var (
-		accessPath string
-		stdout     string
-		stderr     string
-		runErr     error
+		accessPath      string
+		stdout          string
+		stderr          string
+		stdoutTruncated bool
+		runErr          error
 	)
 
 	switch mode {
 	case DBAccessDirect:
 		accessPath = fmt.Sprintf("direct (%s:%d/%s)", host, port, db.Database)
-		stdout, stderr, runErr = runLocalPsql(ctx, host, port, db.Database, db.Username, db.Password, sslMode, query, effectiveReadOnly)
+		stdout, stderr, stdoutTruncated, runErr = runLocalPsql(ctx, host, port, db.Database, db.Username, db.Password, sslMode, query, effectiveReadOnly)
 
 	case DBAccessSSHTunnel:
 		if sshStore == nil {
@@ -499,7 +505,7 @@ func RunPostgresQuery(ctx context.Context, env Environment, sshStore *sshclient.
 			localHost, localPortStr, _ := net.SplitHostPort(localAddr)
 			localPort, _ := strconv.Atoi(localPortStr)
 			accessPath = fmt.Sprintf("ssh_tunnel (%s -> %s)", db.SSHHostID, remoteAddr)
-			stdout, stderr, runErr = runLocalPsql(ctx, localHost, localPort, db.Database, db.Username, db.Password, sslMode, query, effectiveReadOnly)
+			stdout, stderr, stdoutTruncated, runErr = runLocalPsql(ctx, localHost, localPort, db.Database, db.Username, db.Password, sslMode, query, effectiveReadOnly)
 		} else {
 			accessPath = fmt.Sprintf("ssh_remote_psql (%s -> %s)", db.SSHHostID, remoteAddr)
 			remoteCmd, err := buildRemotePsqlCommand(host, port, db.Database, db.Username, db.Password, sslMode, query, effectiveReadOnly)
@@ -550,12 +556,16 @@ func RunPostgresQuery(ctx context.Context, env Environment, sshStore *sshclient.
 			OK:         false,
 			AccessPath: accessPath,
 			DurationMs: durationMs,
+			Truncated:  stdoutTruncated,
 			RawOutput:  truncateRawOutput(stdout),
 			Error:      errMsg,
 		}
 	}
 
 	cols, rows, truncated := ParseTSVResult(stdout, maxRows)
+	if stdoutTruncated {
+		truncated = true
+	}
 	return DBQueryResult{
 		OK:         true,
 		AccessPath: accessPath,
@@ -663,10 +673,10 @@ func ParseTSVResult(raw string, maxRows int) (columns []string, rows [][]string,
 	return columns, rows, truncated
 }
 
-func runLocalPsql(ctx context.Context, host string, port int, database, username, password, sslMode, query string, readOnly bool) (string, string, error) {
+func runLocalPsql(ctx context.Context, host string, port int, database, username, password, sslMode, query string, readOnly bool) (string, string, bool, error) {
 	psqlPath, err := exec.LookPath("psql")
 	if err != nil {
-		return "", "", errors.New("psql binary not found in PATH")
+		return "", "", false, errors.New("psql binary not found in PATH")
 	}
 
 	args := []string{
@@ -690,12 +700,17 @@ func runLocalPsql(ctx context.Context, host string, port int, database, username
 	cmd := exec.CommandContext(ctx, psqlPath, args...)
 	cmd.Env = buildPsqlEnv(os.Environ(), password, sslMode, readOnly)
 
-	var stdoutBuf, stderrBuf bytes.Buffer
-	cmd.Stdout = &stdoutBuf
-	cmd.Stderr = &stderrBuf
+	stdoutBuf := gitops.NewLimitedBuffer(maxLocalPsqlStdoutBytes)
+	stderrBuf := gitops.NewLimitedBuffer(maxLocalPsqlStderrBytes)
+	cmd.Stdout = stdoutBuf
+	cmd.Stderr = stderrBuf
 
 	runErr := cmd.Run()
-	return stdoutBuf.String(), stderrBuf.String(), runErr
+	stderr := stderrBuf.String()
+	if stderrBuf.Truncated() {
+		stderr += "\n... (stderr truncated)"
+	}
+	return stdoutBuf.String(), stderr, stdoutBuf.Truncated(), runErr
 }
 
 func buildPsqlEnv(base []string, password, sslMode string, readOnly bool) []string {

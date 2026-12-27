@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,6 +54,8 @@ type managedService struct {
 	stopping      bool
 	restartCancel context.CancelFunc
 	done          chan struct{}
+	stdoutPipe    io.ReadCloser
+	stderrPipe    io.ReadCloser
 	logs          []LogLine
 	errorCount    int
 	warnCount     int

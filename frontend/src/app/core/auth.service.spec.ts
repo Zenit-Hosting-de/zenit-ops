@@ -1,4 +1,4 @@
-import { provideHttpClient, withInterceptors } from '@angular/common/http';
+import { HttpClient, provideHttpClient, withInterceptors } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { AuthService, authInterceptor } from './auth.service';
@@ -293,6 +293,54 @@ describe('AuthService', () => {
 
       const ticket = await promise;
       expect(ticket).toBe('');
+      expect(service.authenticated()).toBe(false);
+      expect(service.token()).toBe('');
+    });
+  });
+
+  describe('authInterceptor bypass path matching', () => {
+    it('does not trigger unauthorized teardown for exact bypass paths with query strings', async () => {
+      service.isLocal.set(false);
+      service.authenticated.set(true);
+      service.token.set('ACTIVE01');
+
+      const promise = service.verifyStoredToken();
+      const req = httpMock.expectOne('/api/auth/status');
+      req.flush({ error: 'unauthorized' }, { status: 401, statusText: 'Unauthorized' });
+
+      const result = await promise;
+      expect(result).toBe(false);
+      expect(service.token()).toBe('ACTIVE01');
+
+      service.authenticated.set(true);
+      const http = TestBed.inject(HttpClient);
+      const queryPromise = new Promise<void>((resolve) => {
+        http.get('/api/auth/status?check=1').subscribe({
+          error: () => resolve(),
+        });
+      });
+      const queryReq = httpMock.expectOne('/api/auth/status?check=1');
+      queryReq.flush({ error: 'unauthorized' }, { status: 401, statusText: 'Unauthorized' });
+      await queryPromise;
+      expect(service.authenticated()).toBe(true);
+      expect(service.token()).toBe('ACTIVE01');
+    });
+
+    it('triggers unauthorized teardown on prefix-collision paths not in AUTH_BYPASS_PATHS', async () => {
+      service.isLocal.set(false);
+      service.authenticated.set(true);
+      service.token.set('ACTIVE01');
+
+      const http = TestBed.inject(HttpClient);
+      const reqPromise = new Promise<void>((resolve) => {
+        http.get('/api/auth/status-extra').subscribe({
+          error: () => resolve(),
+        });
+      });
+      const req = httpMock.expectOne('/api/auth/status-extra');
+      req.flush({ error: 'unauthorized' }, { status: 401, statusText: 'Unauthorized' });
+      await reqPromise;
+
       expect(service.authenticated()).toBe(false);
       expect(service.token()).toBe('');
     });

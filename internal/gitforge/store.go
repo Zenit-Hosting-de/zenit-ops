@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/netguard"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/secretvault"
 )
 
@@ -162,15 +163,28 @@ func (s *Store) Add(inst InstanceConfig) (InstanceConfig, error) {
 	}
 	inst.Provider = provider
 
+	rawBase := strings.TrimSpace(inst.BaseURL)
+	if hasExplicitNonHTTPScheme(rawBase) {
+		return InstanceConfig{}, fmt.Errorf("invalid forge baseUrl %q: only http:// and https:// are allowed", sanitizeRemoteURLForError(rawBase))
+	}
 	inst.BaseURL = NormalizeBaseURL(inst.Provider, inst.BaseURL)
 	if err := validateBaseURL(inst.BaseURL); err != nil {
 		return InstanceConfig{}, err
 	}
 
 	if api := strings.TrimSpace(inst.APIBaseURL); api != "" {
+		if hasExplicitNonHTTPScheme(api) {
+			return InstanceConfig{}, fmt.Errorf("invalid forge apiBaseUrl %q: only http:// and https:// are allowed", sanitizeRemoteURLForError(api))
+		}
 		inst.APIBaseURL = normalizeAPIBaseURL(api)
+		if err := validateAPIBaseURL(inst.APIBaseURL); err != nil {
+			return InstanceConfig{}, err
+		}
 	} else {
 		inst.APIBaseURL = ResolveAPIBaseURL(inst)
+		if err := validateAPIBaseURL(inst.APIBaseURL); err != nil {
+			return InstanceConfig{}, err
+		}
 	}
 
 	inst.Name = strings.TrimSpace(inst.Name)
@@ -251,7 +265,10 @@ func (s *Store) Update(id string, patch InstanceConfig) (InstanceConfig, error) 
 	}
 
 	baseURLChanged := false
-	if strings.TrimSpace(patch.BaseURL) != "" {
+	if rawBase := strings.TrimSpace(patch.BaseURL); rawBase != "" {
+		if hasExplicitNonHTTPScheme(rawBase) {
+			return InstanceConfig{}, fmt.Errorf("invalid forge baseUrl %q: only http:// and https:// are allowed", sanitizeRemoteURLForError(rawBase))
+		}
 		normalized := NormalizeBaseURL(updated.Provider, patch.BaseURL)
 		if err := validateBaseURL(normalized); err != nil {
 			return InstanceConfig{}, err
@@ -263,10 +280,21 @@ func (s *Store) Update(id string, patch InstanceConfig) (InstanceConfig, error) 
 	}
 
 	if api := strings.TrimSpace(patch.APIBaseURL); api != "" {
-		updated.APIBaseURL = normalizeAPIBaseURL(api)
+		if hasExplicitNonHTTPScheme(api) {
+			return InstanceConfig{}, fmt.Errorf("invalid forge apiBaseUrl %q: only http:// and https:// are allowed", sanitizeRemoteURLForError(api))
+		}
+		normalizedAPI := normalizeAPIBaseURL(api)
+		if err := validateAPIBaseURL(normalizedAPI); err != nil {
+			return InstanceConfig{}, err
+		}
+		updated.APIBaseURL = normalizedAPI
 	} else if baseURLChanged || providerChanged || strings.TrimSpace(updated.APIBaseURL) == "" {
 		updated.APIBaseURL = ""
-		updated.APIBaseURL = ResolveAPIBaseURL(updated)
+		resolvedAPI := ResolveAPIBaseURL(updated)
+		if err := validateAPIBaseURL(resolvedAPI); err != nil {
+			return InstanceConfig{}, err
+		}
+		updated.APIBaseURL = resolvedAPI
 	}
 
 	if patch.Token == TokenClearSentinel {
@@ -551,15 +579,39 @@ func validateProvider(p ProviderType) (ProviderType, error) {
 	}
 }
 
-func validateBaseURL(baseURL string) error {
-	if strings.TrimSpace(baseURL) == "" {
-		return errors.New("forge baseUrl is required")
+func hasExplicitNonHTTPScheme(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.Contains(trimmed, "://") {
+		return false
 	}
-	u, err := url.Parse(baseURL)
+	lower := strings.ToLower(trimmed)
+	return !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")
+}
+
+func validateForgeURL(field, rawURL string) error {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return fmt.Errorf("forge %s is required", field)
+	}
+	if hasExplicitNonHTTPScheme(trimmed) {
+		return fmt.Errorf("invalid forge %s %q: only http:// and https:// are allowed", field, sanitizeRemoteURLForError(trimmed))
+	}
+	u, err := url.Parse(trimmed)
 	if err != nil || u.Hostname() == "" {
-		return fmt.Errorf("invalid forge baseUrl %q", baseURL)
+		return fmt.Errorf("invalid forge %s %q", field, sanitizeRemoteURLForError(trimmed))
+	}
+	if _, err := netguard.ValidateOutboundURL(trimmed, forgeURLPolicy); err != nil {
+		return fmt.Errorf("invalid forge %s: %w", field, err)
 	}
 	return nil
+}
+
+func validateBaseURL(baseURL string) error {
+	return validateForgeURL("baseUrl", baseURL)
+}
+
+func validateAPIBaseURL(apiBaseURL string) error {
+	return validateForgeURL("apiBaseUrl", apiBaseURL)
 }
 
 func normalizeAPIBaseURL(raw string) string {

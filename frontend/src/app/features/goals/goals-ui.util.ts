@@ -289,10 +289,10 @@ export function computeGoalProgress(
   }
   const p = goal.progress;
   if (p) {
-    const total = p.total ?? 0;
-    const done = p.done ?? 0;
+    const total = p.totalTasks ?? 0;
+    const done = p.completedTasks ?? 0;
     const percent = total > 0 ? Math.round(p.percent ?? (done / total) * 100) : 0;
-    return { done, total, inProgress: p.inProgress ?? 0, percent };
+    return { done, total, inProgress: p.inProgressTasks ?? 0, percent };
   }
   return { done: 0, total: 0, inProgress: 0, percent: 0 };
 }

@@ -963,6 +963,11 @@ describe('GraphV5LabComponent', () => {
       const row = getRoot().querySelector<HTMLTableRowElement>('tr.gv5-click-row');
       expect(row).not.toBeNull();
       row?.click();
+      expect(emitted).toEqual([]);
+
+      const fileBtn = row?.querySelector<HTMLButtonElement>('button.gv5-link-btn');
+      expect(fileBtn).not.toBeNull();
+      fileBtn?.click();
       expect(emitted).toEqual(['internal/server/routes.go']);
 
       const rowBtn = findButtonByText(getRoot(), 'Prüfen');

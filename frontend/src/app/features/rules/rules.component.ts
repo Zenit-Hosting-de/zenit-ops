@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
@@ -117,16 +117,24 @@ export class RulesComponent {
   memEntry = '';
 
   private lastWorkspaceId: string | null = null;
+  private policiesReqSeq = 0;
+  private ruleFilesReqSeq = 0;
+  private memoryReqSeq = 0;
 
   constructor() {
     void this.loadPresets();
     effect(() => {
       const wsId = this.state.selectedWorkspaceIdResolved();
-      if (wsId === this.lastWorkspaceId) return;
-      this.lastWorkspaceId = wsId;
-      if (wsId) {
-        void this.loadAll(wsId);
-      }
+      untracked(() => {
+        if (wsId === this.lastWorkspaceId) return;
+        this.lastWorkspaceId = wsId;
+        this.policiesReqSeq++;
+        this.ruleFilesReqSeq++;
+        this.memoryReqSeq++;
+        if (wsId) {
+          void this.loadAll(wsId);
+        }
+      });
     });
   }
 
@@ -158,12 +166,16 @@ export class RulesComponent {
   }
 
   async loadAll(workspaceId: string): Promise<void> {
+    const seq = ++this.policiesReqSeq;
     try {
       const [polRes] = await Promise.all([
         this.api.getPolicies(workspaceId),
         this.loadRuleFiles(workspaceId),
         this.loadMemory(workspaceId),
       ]);
+      if (seq !== this.policiesReqSeq || this.state.selectedWorkspaceIdResolved() !== workspaceId) {
+        return;
+      }
       this.applyLoadedPolicy(polRes.policy, polRes.promptPreview);
     } catch {
       // ignore
@@ -173,10 +185,17 @@ export class RulesComponent {
   async loadMemory(workspaceId?: string): Promise<void> {
     const id = workspaceId ?? this.state.selectedWorkspace()?.id;
     if (!id) return;
+    const seq = ++this.memoryReqSeq;
     try {
       const mem = await this.api.getWorkspaceMemory(id);
+      if (seq !== this.memoryReqSeq || this.state.selectedWorkspaceIdResolved() !== id) {
+        return;
+      }
       this.memoryContent.set(mem.content ?? '');
     } catch {
+      if (seq !== this.memoryReqSeq || this.state.selectedWorkspaceIdResolved() !== id) {
+        return;
+      }
       this.memoryContent.set('');
     }
   }
@@ -345,8 +364,12 @@ export class RulesComponent {
   async loadRuleFiles(workspaceId?: string): Promise<void> {
     const id = workspaceId ?? this.state.selectedWorkspace()?.id;
     if (!id) return;
+    const seq = ++this.ruleFilesReqSeq;
     try {
       const res = await this.api.listRuleFiles(id);
+      if (seq !== this.ruleFilesReqSeq || this.state.selectedWorkspaceIdResolved() !== id) {
+        return;
+      }
       const list = res.rules ?? [];
       this.ruleFiles.set(list);
       const cur = resolveSelectedRuleFile(list, this.selectedFileName());

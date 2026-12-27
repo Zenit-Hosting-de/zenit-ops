@@ -8,6 +8,7 @@ import {
   input,
   output,
   signal,
+  untracked,
 } from '@angular/core';
 import { ZButton, ZEmptyState, ZIcon, ZToast } from 'zenit-ui';
 import { copyToClipboard } from '../../core/utils/clipboard.util';
@@ -74,8 +75,10 @@ export class GitDiffViewerComponent {
       // Reset pending discard confirmation and copied state whenever the diff content or mode changes.
       this.diff();
       this.hunkActionMode();
-      this.confirmDiscardHunkIndex.set(null);
-      this.copied.set(false);
+      untracked(() => {
+        this.confirmDiscardHunkIndex.set(null);
+        this.copied.set(false);
+      });
     });
   }
 

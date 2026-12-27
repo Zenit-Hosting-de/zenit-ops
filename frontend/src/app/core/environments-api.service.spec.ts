@@ -100,10 +100,9 @@ describe('EnvironmentsApiService', () => {
           database: 'app_qa',
           username: 'readonly_user',
           readOnly: true,
-          kubeNamespace: 'app-qa',
-          kubeService: 'postgres',
-          kubePodSelector: 'app=postgres',
-          kubeContainer: 'postgres',
+          k8sService: 'postgres',
+          k8sPodSelector: 'app=postgres',
+          k8sContainer: 'postgres',
         },
         links: [
           {

@@ -18,6 +18,7 @@ import {
   parseKnowledgeTags,
   parseTestRoutesText,
   podPhaseStatus,
+  safeExternalUrl,
   slugifyEnvironmentName,
   sourceBadgeStatus,
 } from './environments-ui.util';
@@ -31,7 +32,10 @@ describe('environments-ui.util', () => {
     expect(cfg.host).toBe('localhost');
     expect(cfg.port).toBe(5432);
     expect(cfg.readOnly).toBe(true);
-    expect(cfg.kubePodSelector).toBe('app=postgres');
+    expect(cfg.k8sService).toBe('');
+    expect(cfg.k8sPodSelector).toBe('app=postgres');
+    expect(cfg.k8sContainer).toBe('');
+    expect('kubeNamespace' in cfg).toBe(false);
     expect(cfg.password).toBe('');
   });
 
@@ -160,5 +164,25 @@ describe('environments-ui.util', () => {
     expect(isBuiltInSnippet({ ...base, builtIn: true })).toBe(true);
     expect(isBuiltInSnippet({ ...base, builtin: true })).toBe(true);
     expect(isBuiltInSnippet({ ...base, id: 'builtin-tables' })).toBe(true);
+  });
+
+  it('validates external URLs and rejects unsafe schemes', () => {
+    expect(safeExternalUrl('https://app.example.com/path?a=1')).toBe(
+      'https://app.example.com/path?a=1',
+    );
+    expect(safeExternalUrl('  HTTP://localhost:3333/healthz  ')).toBe(
+      'HTTP://localhost:3333/healthz',
+    );
+    expect(safeExternalUrl('javascript:alert(1)')).toBeNull();
+    expect(safeExternalUrl('JAVASCRIPT:void(0)')).toBeNull();
+    expect(safeExternalUrl('data:text/html,<script>alert(1)</script>')).toBeNull();
+    expect(safeExternalUrl('vbscript:msgbox(1)')).toBeNull();
+    expect(safeExternalUrl('file:///etc/passwd')).toBeNull();
+    expect(safeExternalUrl('//evil.example.com')).toBeNull();
+    expect(safeExternalUrl('/relative/path')).toBeNull();
+    expect(safeExternalUrl('https://')).toBeNull();
+    expect(safeExternalUrl('   ')).toBeNull();
+    expect(safeExternalUrl(undefined)).toBeNull();
+    expect(safeExternalUrl(null)).toBeNull();
   });
 });

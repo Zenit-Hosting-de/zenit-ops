@@ -2,7 +2,7 @@
   title="Provider, System-Doctor &amp; Setup"
   sub="System-Diagnose, Design- &amp; Theme-Studio, Hintergrund-Daemon, Self-Updates, LAN-Pairing und lokale AI-CLIs"
 >
-  <button zBtn="primary" size="sm" [loading]="scanning()" (click)="rescan()">
+  <button type="button" zBtn="primary" size="sm" [loading]="scanning()" (click)="rescan()">
     <z-icon name="refresh" size="sm" />
     PATH neu scannen
   </button>
@@ -34,7 +34,7 @@
 <!-- Dedicated Antigravity Orchestrator Control Panel -->
 <z-panel title="Antigravity Orchestrator (Gemini 4 Neon + Hydrogen)" headingLevel="2">
   <div class="z-cluster" zPanelActions>
-    <button zBtn="secondary" size="sm" [loading]="scanning()" (click)="rescan()">
+    <button type="button" zBtn="secondary" size="sm" [loading]="scanning()" (click)="rescan()">
       <z-icon name="refresh" size="sm" />
       Modelle neu scannen
     </button>
@@ -42,7 +42,7 @@
       @if (state.activeProvider() === 'antigravity') {
         <z-badge status="success" [dot]="true">Standard-Provider aktiv</z-badge>
       } @else if (agy.found) {
-        <button
+        <button type="button"
           zBtn="primary"
           size="sm"
           [loading]="switchingDefault()"
@@ -263,7 +263,7 @@
   </z-panel>
 
   <z-panel title="Netzwerk, LAN-Zugriff &amp; Persistenz" headingLevel="2">
-    <button
+    <button type="button"
       zBtn="ghost"
       size="sm"
       zPanelActions
@@ -275,7 +275,7 @@
         <z-alert status="info" title="Lokal ohne Code — LAN-Code für Handy &amp; Tablet">
           Lokal (<span class="z-mono">127.0.0.1</span>) brauchst du keinen Code. Über das LAN (<span class="z-mono">{{ state.systemInfo()!.lanUrl }}</span>) lautet dein Zugangscode:
           <strong class="z-mono">{{ lanCode }}</strong>
-          <button zBtn="secondary" size="sm" zAlertAction (click)="copyLanCode(lanCode)">Code kopieren</button>
+          <button type="button" zBtn="secondary" size="sm" zAlertAction (click)="copyLanCode(lanCode)">Code kopieren</button>
         </z-alert>
       }
       <z-spec-list [items]="systemSpecs()" />

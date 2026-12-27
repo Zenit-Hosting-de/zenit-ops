@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 // --- Workspace discovery & parsing helpers ---
@@ -18,7 +19,7 @@ func collectScanTargets(ws config.Workspace) []scanTarget {
 
 	addTarget := func(rawPath, layerName string, isPrimary bool) {
 		p := strings.TrimSpace(rawPath)
-		if p == "" || config.IsProtectedPath(p) {
+		if p == "" {
 			return
 		}
 		if !filepath.IsAbs(p) && ws.Path != "" {
@@ -28,20 +29,24 @@ func collectScanTargets(ws config.Workspace) []scanTarget {
 		if err != nil {
 			return
 		}
-		info, err := os.Stat(absPath)
+		realPath, err := filepath.EvalSymlinks(absPath)
+		if err != nil {
+			return
+		}
+		realPath = filepath.Clean(realPath)
+		if config.IsProtectedPath(p) || config.IsProtectedPath(absPath) || config.IsProtectedPath(realPath) {
+			return
+		}
+		info, err := os.Stat(realPath)
 		if err != nil || !info.IsDir() {
 			return
 		}
-		key := filepath.Clean(absPath)
-		if realPath, err := filepath.EvalSymlinks(absPath); err == nil {
-			key = filepath.Clean(realPath)
-		}
-		if seen[key] {
+		if seen[realPath] {
 			return
 		}
-		seen[key] = true
+		seen[realPath] = true
 		targets = append(targets, scanTarget{
-			repoPath:  absPath,
+			repoPath:  realPath,
 			layerName: layerName,
 			isPrimary: isPrimary,
 		})
@@ -74,11 +79,16 @@ func discoverEnvFiles(repoPath string, isPrimary bool) []discoveredEnvFile {
 
 	if entries, err := os.ReadDir(repoPath); err == nil {
 		for _, e := range entries {
-			if e.IsDir() {
+			if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
 				continue
 			}
 			name := e.Name()
 			if !isEnvFilename(name) {
+				continue
+			}
+			// Re-check via Lstat to skip symlinks and non-regular files even if d.Type() is unknown.
+			linfo, err := os.Lstat(filepath.Join(repoPath, name))
+			if err != nil || !linfo.Mode().IsRegular() {
 				continue
 			}
 			existingSet[name] = true
@@ -128,8 +138,8 @@ func containsString(slice []string, target string) bool {
 	return false
 }
 
-func parseEnvFile(path string) ([]parsedEnvEntry, error) {
-	data, err := os.ReadFile(path)
+func parseEnvFile(rootDir, relPath string) ([]parsedEnvEntry, error) {
+	data, err := fsutil.ReadFileInRoot(rootDir, filepath.FromSlash(relPath), 0)
 	if err != nil {
 		return nil, err
 	}
@@ -393,8 +403,8 @@ type composeEnvRef struct {
 	defaultVal string
 }
 
-func parseComposeEnvRefs(filePath string) ([]composeEnvRef, error) {
-	data, err := os.ReadFile(filePath)
+func parseComposeEnvRefs(rootDir, relPath string) ([]composeEnvRef, error) {
+	data, err := fsutil.ReadFileInRoot(rootDir, filepath.FromSlash(relPath), 0)
 	if err != nil {
 		return nil, err
 	}

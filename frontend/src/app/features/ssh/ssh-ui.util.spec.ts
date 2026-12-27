@@ -343,11 +343,11 @@ describe('ssh-ui.util', () => {
     expect(parseTerminalWsMessage('plain text')).toBeNull();
     expect(parseTerminalWsMessage(JSON.stringify({ foo: 'bar' }))).toBeNull();
 
-    expect(buildTerminalWsUrl('https:', 'ops.example:3333', 'host/1', { cols: 100, rows: 30 }, 'tkt-1', 'tok-1')).toBe(
+    expect(buildTerminalWsUrl('https:', 'ops.example:3333', 'host/1', { cols: 100, rows: 30 }, 'tkt-1')).toBe(
       'wss://ops.example:3333/api/ssh/host%2F1/ws?cols=100&rows=30&ticket=tkt-1',
     );
-    expect(buildTerminalWsUrl('http:', '10.0.0.5:3333', 'h-1', { cols: 80, rows: 24 }, '', 'tok-2')).toBe(
-      'ws://10.0.0.5:3333/api/ssh/h-1/ws?cols=80&rows=24&token=tok-2',
+    expect(buildTerminalWsUrl('http:', '10.0.0.5:3333', 'h-1', { cols: 80, rows: 24 }, '   ')).toBe(
+      'ws://10.0.0.5:3333/api/ssh/h-1/ws?cols=80&rows=24',
     );
     expect(buildTerminalWsUrl('http:', '127.0.0.1:3333', 'h-1', { cols: 80, rows: 24 })).toBe(
       'ws://127.0.0.1:3333/api/ssh/h-1/ws?cols=80&rows=24',

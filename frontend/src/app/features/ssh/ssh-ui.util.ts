@@ -396,17 +396,15 @@ export function buildTerminalWsUrl(
   hostId: string,
   size: SSHTerminalSize,
   ticket = '',
-  token = '',
 ): string {
   const wsProto = protocol === 'https:' ? 'wss:' : 'ws:';
   const params = new URLSearchParams({
     cols: String(size.cols),
     rows: String(size.rows),
   });
-  if (ticket) {
-    params.set('ticket', ticket);
-  } else if (token) {
-    params.set('token', token);
+  const trimmedTicket = ticket.trim();
+  if (trimmedTicket) {
+    params.set('ticket', trimmedTicket);
   }
   return `${wsProto}//${host}/api/ssh/${encodeURIComponent(hostId)}/ws?${params.toString()}`;
 }

@@ -58,6 +58,14 @@
     </button>
   </div>
 
+  @if (connectionError(); as connErr) {
+    <div class="ssh-terminal-exit-banner">
+      <z-alert status="danger" role="alert" title="Verbindung fehlgeschlagen">
+        {{ connErr }}
+      </z-alert>
+    </div>
+  }
+
   @if (terminalExitMessage(); as exitMsg) {
     <div class="ssh-terminal-exit-banner">
       <z-alert

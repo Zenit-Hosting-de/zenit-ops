@@ -1131,7 +1131,7 @@ describe('PipelinePrReviewTabComponent', () => {
   });
 
   describe('workspace switching and out-of-order response behavior', () => {
-    it('re-fetches on workspaceId switch; late ws-1 response currently overwrites ws-2 (no stale-response guard in component)', async () => {
+    it('re-fetches on workspaceId switch and ignores late ws-1 responses after switching to ws-2', async () => {
       fixture.componentRef.setInput('workspaceId', 'ws-1');
       fixture.detectChanges();
 
@@ -1161,8 +1161,8 @@ describe('PipelinePrReviewTabComponent', () => {
       expect(component.configResp()?.effective.provider).toBe('codex');
       expect(component.reviewHistory().map((rev) => rev.id)).toEqual(['ws2-rev']);
 
-      // PipelinePrReviewTabComponent currently lacks a request-sequence / workspaceId guard,
-      // so a late response from ws-1 overwrites ws-2 state (last-response-wins).
+      // PipelinePrReviewTabComponent guards responses by request sequence and workspaceId,
+      // so a late response from ws-1 is ignored and does not overwrite ws-2 state.
       const ws1Config = makeConfigResponse({
         hasOverride: false,
         effective: makePolicy({ provider: 'antigravity', model: 'gemini-4-neon' }),
@@ -1179,9 +1179,9 @@ describe('PipelinePrReviewTabComponent', () => {
       await flushMicrotasks();
       fixture.detectChanges();
 
-      expect(component.openPRs().map((pr) => pr.title)).toEqual(['Stale workspace one PR']);
-      expect(component.configResp()?.effective.provider).toBe('antigravity');
-      expect(component.reviewHistory().map((rev) => rev.id)).toEqual(['ws1-rev']);
+      expect(component.openPRs().map((pr) => pr.title)).toEqual(['Workspace two PR']);
+      expect(component.configResp()?.effective.provider).toBe('codex');
+      expect(component.reviewHistory().map((rev) => rev.id)).toEqual(['ws2-rev']);
       expect(component.loadingPRs()).toBe(false);
     });
   });

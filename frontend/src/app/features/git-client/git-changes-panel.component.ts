@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   ElementRef,
   computed,
   effect,
@@ -74,6 +75,7 @@ export class GitChangesPanelComponent {
   private readonly gitApi = inject(GitClientApiService);
   private readonly toast = inject(ZToast);
   private readonly hostEl = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly destroyRef = inject(DestroyRef);
 
   readonly fileFilter = signal<string>('');
   readonly mutatingFile = signal<string>('');
@@ -177,8 +179,13 @@ export class GitChangesPanelComponent {
   private diffSeq = 0;
   private blameSeq = 0;
   private restoreKeyboardFocusAfterSync = false;
+  private focusTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.clearFocusTimer();
+    });
+
     effect(() => {
       const key = `${this.workspaceId()}::${this.layerId()}`;
       if (key !== this.lastContextKey) {
@@ -509,6 +516,14 @@ export class GitChangesPanelComponent {
     this.closeBlame();
     this.blameLines.set([]);
     this.restoreKeyboardFocusAfterSync = false;
+    this.clearFocusTimer();
+  }
+
+  private clearFocusTimer(): void {
+    if (this.focusTimer !== null) {
+      clearTimeout(this.focusTimer);
+      this.focusTimer = null;
+    }
   }
 
   private syncSelectedDiffAfterStatus(st: WorkingTreeStatus): void {
@@ -545,7 +560,9 @@ export class GitChangesPanelComponent {
 
     if (shouldRestoreFocus && nextStaged !== null) {
       const stagedTarget = nextStaged;
-      setTimeout(() => {
+      this.clearFocusTimer();
+      this.focusTimer = setTimeout(() => {
+        this.focusTimer = null;
         this.focusFileButton(currentPath, stagedTarget);
       }, 0);
     }

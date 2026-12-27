@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
@@ -764,6 +766,7 @@ func blockedKubectlFlag(tok, lower string) string {
 
 func validateMutatingResourceArgs(verb string, args []string, protected map[string]bool) error {
 	sawNS := false
+	nsSelectorFlag := ""
 	inFlags := true
 	for i := 0; i < len(args); i++ {
 		tok := strings.TrimSpace(args[i])
@@ -775,25 +778,37 @@ func validateMutatingResourceArgs(verb string, args []string, protected map[stri
 			continue
 		}
 		if inFlags && strings.HasPrefix(tok, "-") {
+			if flag := namespaceSelectorOrAllFlag(tok); flag != "" {
+				if sawNS {
+					return &KubectlError{Message: fmt.Sprintf("mutating namespace resources with %q (verb %q) is blocked for security", flag, verb)}
+				}
+				nsSelectorFlag = flag
+			}
 			if kubectlMutateFlagTakesValue(tok) && !strings.Contains(tok, "=") && i+1 < len(args) {
 				i++
+			}
+			continue
+		}
+		if verb == "cp" {
+			if colon := strings.IndexByte(tok, ':'); colon > 0 {
+				left := tok[:colon]
+				if isProtectedHostPath(left) {
+					return &KubectlError{Message: fmt.Sprintf("mutating kubectl verb %q is blocked for security on protected host path %q", verb, left)}
+				}
+				if slash := strings.IndexByte(left, '/'); slash > 0 {
+					cpNS := strings.ToLower(strings.TrimSpace(left[:slash]))
+					if protected[cpNS] {
+						return &KubectlError{Message: fmt.Sprintf("mutating kubectl verb %q is blocked for security on protected namespace %q", verb, cpNS)}
+					}
+				}
+			} else if isProtectedHostPath(tok) {
+				return &KubectlError{Message: fmt.Sprintf("mutating kubectl verb %q is blocked for security on protected host path %q", verb, tok)}
 			}
 			continue
 		}
 		// Skip label/annotation/set key=value assignments so values like env=node
 		// are not misclassified as resource kinds.
 		if strings.Contains(tok, "=") {
-			continue
-		}
-		if verb == "cp" {
-			if colon := strings.IndexByte(tok, ':'); colon > 0 {
-				if slash := strings.IndexByte(tok[:colon], '/'); slash > 0 {
-					cpNS := strings.ToLower(strings.TrimSpace(tok[:slash]))
-					if protected[cpNS] {
-						return &KubectlError{Message: fmt.Sprintf("mutating kubectl verb %q is blocked for security on protected namespace %q", verb, cpNS)}
-					}
-				}
-			}
 			continue
 		}
 		for _, part := range strings.Split(strings.ToLower(tok), ",") {
@@ -817,6 +832,9 @@ func validateMutatingResourceArgs(verb string, args []string, protected map[stri
 			}
 			if isNamespaceResourceKind(part) {
 				sawNS = true
+				if nsSelectorFlag != "" {
+					return &KubectlError{Message: fmt.Sprintf("mutating namespace resources with %q (verb %q) is blocked for security", nsSelectorFlag, verb)}
+				}
 				continue
 			}
 			if sawNS && protected[part] {
@@ -825,6 +843,69 @@ func validateMutatingResourceArgs(verb string, args []string, protected map[stri
 		}
 	}
 	return nil
+}
+
+func namespaceSelectorOrAllFlag(tok string) string {
+	lower := strings.ToLower(strings.TrimSpace(tok))
+	switch {
+	case lower == "--all" || strings.HasPrefix(lower, "--all="):
+		return "--all"
+	case tok == "-A":
+		return "-A"
+	case tok == "-l" || strings.HasPrefix(tok, "-l="), strings.HasPrefix(tok, "-l") && len(tok) > 2:
+		return "-l"
+	case lower == "--selector" || strings.HasPrefix(lower, "--selector="):
+		return "--selector"
+	case lower == "--field-selector" || strings.HasPrefix(lower, "--field-selector="):
+		return "--field-selector"
+	}
+	return ""
+}
+
+func isProtectedHostPath(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	norm := strings.ReplaceAll(trimmed, "\\", "/")
+	if config.IsProtectedPath(trimmed) || config.IsProtectedPath(norm) {
+		return true
+	}
+	cleaned := path.Clean(norm)
+	lower := strings.ToLower(cleaned)
+	for _, seg := range strings.Split(lower, "/") {
+		switch seg {
+		case ".ssh", ".zenit-ops", ".gnupg", ".git", ".aws", ".kube":
+			return true
+		}
+	}
+	rel := lower
+	for strings.HasPrefix(rel, "../") {
+		rel = strings.TrimPrefix(rel, "../")
+	}
+	for _, p := range []string{
+		"/etc/shadow",
+		"/etc/shadow-",
+		"/etc/gshadow",
+		"/etc/gshadow-",
+		"/etc/sudoers",
+		"/etc/sudoers.d",
+		"/etc/ssh",
+		"/etc/ssl/private",
+		"/etc/kubernetes",
+		"/proc",
+		"/sys",
+		"/dev",
+	} {
+		if lower == p || strings.HasPrefix(lower, p+"/") {
+			return true
+		}
+		pRel := strings.TrimPrefix(p, "/")
+		if (strings.HasPrefix(lower, "../") || strings.HasPrefix(lower, "./")) && (rel == pRel || strings.HasPrefix(rel, pRel+"/")) {
+			return true
+		}
+	}
+	return false
 }
 
 func argReferencesSecret(tok string) bool {

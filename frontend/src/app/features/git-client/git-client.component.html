@@ -126,7 +126,7 @@
               </button>
             </z-empty-state>
           } @else if (status() && !status()!.isGitRepo) {
-            <z-alert status="warning" title="Kein initialisiertes Git-Repository" icon="warning">
+            <z-alert status="warning" role="alert" title="Kein initialisiertes Git-Repository" icon="warning">
               Der aktuelle Pfad ({{ status()!.repoPath }}) ist kein Git-Repository. Du kannst im Tab „Klonen &amp; Neues Repo“ ein neues Repository initialisieren oder klonen.
               <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="onTabChange('clone')">
                 Zum Klonen-Tab

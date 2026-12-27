@@ -164,6 +164,7 @@ export class AuthService {
    * Requests a short-lived, single-use stream ticket for WebSocket/SSE upgrades so the
    * master access token is not placed in URL query strings. Returns '' for local sessions,
    * unauthenticated state, older backends (HTTP 404), or transient failures.
+   * Callers on remote sessions must fail closed when '' is returned and never fall back to the raw token.
    */
   async requestStreamTicket(): Promise<string> {
     if (this.isLocal() || !this.authenticated()) {
@@ -254,7 +255,7 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
         err instanceof HttpErrorResponse &&
         err.status === 401 &&
         req.url.startsWith('/api/') &&
-        !AUTH_BYPASS_PATHS.some((path) => req.url.startsWith(path))
+        !AUTH_BYPASS_PATHS.includes(req.url.split('?')[0])
       ) {
         auth.handleUnauthorized();
       }

@@ -129,6 +129,7 @@ export class GitClientComponent implements OnInit {
   private lastWorkspaceId = '';
   private userPickedTab = false;
   private statusSeq = 0;
+  private syncStatusSeq = 0;
   private inspectSeq = 0;
 
   constructor() {
@@ -242,12 +243,25 @@ export class GitClientComponent implements OnInit {
     layerId = this.selectedLayerId(),
   ): Promise<void> {
     if (!workspaceId) return;
+    const seq = ++this.syncStatusSeq;
     try {
       const res = await this.syncApi.getSyncStatus(workspaceId, { layerId: layerId || undefined });
-      if (this.state.selectedWorkspaceIdResolved() !== workspaceId) return;
+      if (
+        seq !== this.syncStatusSeq ||
+        this.state.selectedWorkspaceIdResolved() !== workspaceId ||
+        this.selectedLayerId() !== layerId
+      ) {
+        return;
+      }
       this.syncStatus.set(res);
     } catch {
-      if (this.state.selectedWorkspaceIdResolved() !== workspaceId) return;
+      if (
+        seq !== this.syncStatusSeq ||
+        this.state.selectedWorkspaceIdResolved() !== workspaceId ||
+        this.selectedLayerId() !== layerId
+      ) {
+        return;
+      }
       this.syncStatus.set(null);
     }
   }

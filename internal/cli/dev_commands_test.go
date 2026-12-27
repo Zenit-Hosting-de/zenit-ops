@@ -194,7 +194,7 @@ func TestRun_MCPProbeAndHelpDocumentation(t *testing.T) {
 		t.Fatalf("help failed: handled=%v code=%d", handled, code)
 	}
 	hText := helpOut.String()
-	for _, want := range []string{"env-check", "worktree", "mcp-probe", "migrate-agent", "80 Tools"} {
+	for _, want := range []string{"env-check", "worktree", "mcp-probe", "migrate-agent", "96 Tools"} {
 		if !strings.Contains(hText, want) {
 			t.Fatalf("help output missing %q:\n%s", want, hText)
 		}

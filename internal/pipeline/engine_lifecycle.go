@@ -235,10 +235,6 @@ func (e *Engine) CloneRun(ws config.Workspace, sourceRunID string, overrides Sta
 	return e.StartRun(ws, req)
 }
 
-// ResumeRun recovers a FAILED, ABORTED, or BLOCKED multi-repo pipeline run from its last
-// completed checkpoint. All DONE and SKIPPED layers remain intact (preserving their worktrees,
-// summaries, PR URLs, and artifacts). Non-completed layers are reset to IDLE and the frontier
-// layers whose dependencies are satisfied are launched immediately.
 // CanResumeBudgetBlocked returns true when runID is currently BLOCKED due to a
 // provider budget limit AND that provider's budget now allows running again.
 func (e *Engine) CanResumeBudgetBlocked(runID string) bool {
@@ -279,6 +275,10 @@ func (e *Engine) CanResumeBudgetBlocked(runID string) bool {
 	return allowed
 }
 
+// ResumeRun recovers a FAILED, ABORTED, or BLOCKED multi-repo pipeline run from its last
+// completed checkpoint. All DONE and SKIPPED layers remain intact (preserving their worktrees,
+// summaries, PR URLs, and artifacts). Non-completed layers are reset to IDLE and the frontier
+// layers whose dependencies are satisfied are launched immediately.
 func (e *Engine) ResumeRun(ws config.Workspace, runID string) (*PipelineRun, error) {
 	runID = strings.TrimSpace(runID)
 	if runID == "" {

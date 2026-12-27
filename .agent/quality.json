@@ -4,7 +4,7 @@
   "checks": [
     {
       "name": "CSS & zenit-ui Token Audit",
-      "command": "if grep -rnE '#[0-9a-fA-F]{3,8}|rgba?\\(|hsla?\\(|linear-gradient|radial-gradient|backdrop-filter|text-shadow|!important|@angular/material' frontend/src/styles.css frontend/src/app/; then echo 'CSS & zenit-ui token compliance violation detected. Use zenit-ui semantic tokens only.' >&2; exit 1; else rc=$?; [ \"$rc\" -eq 1 ] || exit \"$rc\"; fi"
+      "command": "if grep -rnE '#[0-9a-fA-F]{3,8}|rgba?\\(|hsla?\\(|linear-gradient|radial-gradient|backdrop-filter|text-shadow|!important|@angular/material|::ng-deep' frontend/src/styles.css frontend/src/app/; then echo 'CSS & zenit-ui token compliance violation detected. Use zenit-ui semantic tokens only.' >&2; exit 1; else rc=$?; [ \"$rc\" -eq 1 ] || exit \"$rc\"; fi && if grep -rnE 'var\\(--(border-subtle|surface-1|surface-2|font-sans|text-2xl|text-lg|text-xs)([,\\s\\)]|$)' frontend/src/styles.css frontend/src/app/; then echo 'Undefined CSS pseudo-token detected. Use zenit-ui semantic tokens only.' >&2; exit 1; else rc=$?; [ \"$rc\" -eq 1 ] || exit \"$rc\"; fi"
     },
     {
       "name": "Angular Typecheck (ngc)",

@@ -81,14 +81,14 @@
       </div>
 
       @if (refactorError(); as err) {
-        <z-alert status="danger" title="Refactor-Analyse fehlgeschlagen" icon="error">
+        <z-alert status="danger" role="alert" title="Refactor-Analyse fehlgeschlagen" icon="error">
           {{ err }}
         </z-alert>
       }
 
       @if (refactorPreview(); as rep) {
         @if (rep.nameConflict) {
-          <z-alert status="danger" title="Namenskonflikt erkannt!" icon="warning">
+          <z-alert status="danger" role="alert" title="Namenskonflikt erkannt!" icon="warning">
             {{ rep.conflictDetail || ('Der vorgeschlagene Name „' + (rep.newName || '') + '“ kollidiert mit einem bereits vorhandenen Symbol im selben Scope.') }}
           </z-alert>
         }

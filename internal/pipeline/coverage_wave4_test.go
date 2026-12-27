@@ -209,7 +209,7 @@ func wave4NewTestEngineWithBudget(t *testing.T, layers []config.LayerConfig, sp 
 		return gitops.BranchResult{Branch: prefix + suffix, Created: true}, nil
 	})
 	t.Cleanup(func() {
-		time.Sleep(40 * time.Millisecond)
+		eng.AbortAllActive()
 	})
 	return eng, ws
 }
@@ -2082,7 +2082,7 @@ func TestWave4DeploySSHGroupRollbackGitLabReleaseTagAndAsync(t *testing.T) {
 	}
 	prevCanceled := false
 	eng.mu.Lock()
-	eng.deployCancels = map[string]context.CancelFunc{"run-gl-prod": func() { prevCanceled = true }}
+	eng.deployCancels = map[string]*deployCancelEntry{"run-gl-prod": {cancel: func() { prevCanceled = true }}}
 	eng.mu.Unlock()
 	if err := eng.StartAsyncDeploy(ws.ID, "run-gl-prod", DeployRunOptions{Environment: "dev"}); err != nil {
 		t.Fatalf("StartAsyncDeploy: %v", err)
@@ -2091,20 +2091,25 @@ func TestWave4DeploySSHGroupRollbackGitLabReleaseTagAndAsync(t *testing.T) {
 		t.Fatalf("expected prior deploy cancel func to be called")
 	}
 	deadline := time.Now().Add(2 * time.Second)
+	cleared := false
 	for time.Now().Before(deadline) {
 		eng.mu.RLock()
 		_, still := eng.deployCancels["run-gl-prod"]
 		eng.mu.RUnlock()
 		if !still {
+			cleared = true
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
+	if !cleared {
+		t.Fatalf("timed out waiting for deployCancels[\"run-gl-prod\"] to clear")
+	}
 
 	// 4. autoDeployRun & helper functions
 	eng.autoDeployRun(ws.ID, "run-gl-prod")
-	if _, _, err := func() (bool, bool, error) { a, b := eng.hasAutoDeployLayers(ws.ID, "missing"); return a, b, nil }(); err != nil {
-		t.Fatal(err)
+	if needPRs, needDeploy := eng.hasAutoDeployLayers(ws.ID, "missing"); needPRs || needDeploy {
+		t.Fatalf("expected hasAutoDeployLayers(missing) = (false, false), got (%v, %v)", needPRs, needDeploy)
 	}
 	if _, ok := resolveDeployProfile(config.LayerConfig{DeployProfiles: []config.DeployProfile{{Environment: "staging", Mode: "ssh", AutoTrigger: true}}}, "", ""); !ok {
 		t.Fatalf("expected AutoTrigger profile selected when requestedEnv empty")

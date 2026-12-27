@@ -26,7 +26,7 @@ function makeStep(overrides: Partial<SelfDevStep> = {}): SelfDevStep {
     id: 'step-1',
     name: 'CSS Audit',
     phase: 'verify',
-    status: 'passed',
+    status: 'PASSED',
     durationSec: 0.4,
     ...overrides,
   };
@@ -225,7 +225,7 @@ describe('SelfDevRunPanelComponent', () => {
           maxIterations: 3,
           durationSec: 12,
           task: 'Add unit tests for run panel',
-          logTail: ['line one', 'line two'],
+          logTail: 'line one\nline two',
         }),
       });
 
@@ -414,7 +414,7 @@ describe('SelfDevRunPanelComponent', () => {
           id: 's-pass',
           name: 'CSS Token Audit',
           phase: 'verify',
-          status: 'passed',
+          status: 'PASSED',
           command: 'make css-audit',
           durationSec: 0.4,
           output: 'ok',
@@ -423,7 +423,7 @@ describe('SelfDevRunPanelComponent', () => {
           id: 's-fail',
           name: 'Go Vet',
           phase: 'verify',
-          status: 'failed',
+          status: 'FAILED',
           iteration: 2,
           exitCode: 1,
           durationSec: 3.2,
@@ -433,19 +433,19 @@ describe('SelfDevRunPanelComponent', () => {
           id: 's-run',
           name: 'Implement Patch',
           phase: 'agent',
-          status: 'running',
+          status: 'RUNNING',
         }),
         makeStep({
           id: 's-skip',
           name: 'Browser Audit',
           phase: 'browser',
-          status: 'skipped',
+          status: 'SKIPPED',
         }),
         makeStep({
           id: 's-pend',
           name: 'Self Promote',
           phase: 'promote',
-          status: 'pending',
+          status: 'PENDING',
           exitCode: 0,
         }),
       ];
@@ -518,7 +518,7 @@ describe('SelfDevRunPanelComponent', () => {
 
       renderPanel({
         run: makeRun({
-          steps: [makeStep({ id: 's-out', status: 'failed', output: 'failure trace' })],
+          steps: [makeStep({ id: 's-out', status: 'FAILED', output: 'failure trace' })],
         }),
       });
 
@@ -543,7 +543,7 @@ describe('SelfDevRunPanelComponent', () => {
           kind: 'auto-loop',
           status: 'RUNNING',
           agentOutput: 'short',
-          steps: [makeStep({ id: 'a1', phase: 'agent', status: 'running' })],
+          steps: [makeStep({ id: 'a1', phase: 'agent', status: 'RUNNING' })],
         }),
         liveAgentStreamByRun: {
           'run-agent-1': 'Longer live streamed patch output',
@@ -575,7 +575,7 @@ describe('SelfDevRunPanelComponent', () => {
           kind: 'auto-loop',
           status: 'RUNNING',
           agentOutput: '',
-          steps: [makeStep({ id: 'a1', phase: 'agent', status: 'running' })],
+          steps: [makeStep({ id: 'a1', phase: 'agent', status: 'RUNNING' })],
         }),
         liveAgentStreamByRun: {},
       });

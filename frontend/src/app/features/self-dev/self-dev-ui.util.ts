@@ -241,7 +241,7 @@ export function lastRunMetricValue(run: SelfDevRun | null): string {
   if (!run) return 'Ausstehend';
   const steps = run.steps ?? [];
   if (steps.length > 0) {
-    const passed = steps.filter((st) => st.status === 'passed').length;
+    const passed = steps.filter((st) => st.status === 'PASSED').length;
     return `${passed}/${steps.length} Gates`;
   }
   return runStatusLabel(run.status);
@@ -374,13 +374,13 @@ export function phaseBadgeStatus(phase: SelfDevStepPhase): ZBadgeStatus {
 
 export function stepStatusIcon(status: SelfDevStepStatus): string {
   switch (status) {
-    case 'passed':
+    case 'PASSED':
       return 'check_circle';
-    case 'failed':
+    case 'FAILED':
       return 'cancel';
-    case 'skipped':
+    case 'SKIPPED':
       return 'skip_next';
-    case 'pending':
+    case 'PENDING':
     default:
       return 'schedule';
   }
@@ -388,9 +388,9 @@ export function stepStatusIcon(status: SelfDevStepStatus): string {
 
 export function stepStatusIconClass(status: SelfDevStepStatus): string {
   switch (status) {
-    case 'passed':
+    case 'PASSED':
       return 'sd-icon--success';
-    case 'failed':
+    case 'FAILED':
       return 'sd-icon--danger';
     default:
       return 'sd-icon--muted';
@@ -404,7 +404,7 @@ export function stepTrackKey(step: SelfDevStep, index: number): string {
 export function formatStepRatio(run: SelfDevRun): string {
   const steps = run.steps ?? [];
   if (steps.length === 0) return '0/0';
-  const passed = steps.filter((st) => st.status === 'passed').length;
+  const passed = steps.filter((st) => st.status === 'PASSED').length;
   return `${passed}/${steps.length}`;
 }
 
@@ -419,7 +419,7 @@ export function effectiveAgentOutput(
 
 export function isAgentStepRunning(run: SelfDevRun): boolean {
   if (run.status !== 'RUNNING') return false;
-  return (run.steps ?? []).some((st) => st.phase === 'agent' && st.status === 'running');
+  return (run.steps ?? []).some((st) => st.phase === 'agent' && st.status === 'RUNNING');
 }
 
 export function shouldShowAgentStream(

@@ -71,10 +71,9 @@ function makeDbConfig(overrides: Partial<EnvDatabaseConfig> = {}): EnvDatabaseCo
     hasPassword: false,
     sslMode: 'prefer',
     readOnly: true,
-    kubeNamespace: '',
-    kubeService: '',
-    kubePodSelector: 'app=postgres',
-    kubeContainer: '',
+    k8sService: '',
+    k8sPodSelector: 'app=postgres',
+    k8sContainer: '',
     ...overrides,
   };
 }
@@ -391,9 +390,9 @@ describe('EnvDatabaseTabComponent', () => {
 
       expect(patches).toEqual([
         { sshHostId: 'ssh-eu-1' },
-        { kubeService: 'postgres-primary' },
-        { kubePodSelector: 'app=postgres-primary' },
-        { kubeContainer: 'postgres' },
+        { k8sService: 'postgres-primary' },
+        { k8sPodSelector: 'app=postgres-primary' },
+        { k8sContainer: 'postgres' },
       ]);
     });
 

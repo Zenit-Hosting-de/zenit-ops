@@ -200,10 +200,12 @@ export class TasksComponent {
   private lastEventWorkspaceId = '';
   private lastSeenEventId = '';
   private eventReloadTimer: ReturnType<typeof setTimeout> | null = null;
+  private scrollTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
     this.destroyRef.onDestroy(() => {
       this.cancelEventReloadTimer();
+      this.cancelScrollTimer();
     });
 
     effect(() => {
@@ -250,7 +252,9 @@ export class TasksComponent {
     const next = !this.createFormOpen();
     this.createFormOpen.set(next);
     if (next) {
-      setTimeout(() => {
+      this.cancelScrollTimer();
+      this.scrollTimer = setTimeout(() => {
+        this.scrollTimer = null;
         document
           .getElementById('task-create-panel')
           ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -361,6 +365,13 @@ export class TasksComponent {
     }
   }
 
+  private cancelScrollTimer(): void {
+    if (this.scrollTimer !== null) {
+      clearTimeout(this.scrollTimer);
+      this.scrollTimer = null;
+    }
+  }
+
   private scheduleEventReload(wsId: string): void {
     this.cancelEventReloadTimer();
     this.eventReloadTimer = setTimeout(() => {
@@ -451,7 +462,9 @@ export class TasksComponent {
   startEdit(task: ExtendedProjectTask): void {
     this.editingTaskId.set(task.id);
     this.editDraft.set(taskToEditDraft(task));
-    setTimeout(() => {
+    this.cancelScrollTimer();
+    this.scrollTimer = setTimeout(() => {
+      this.scrollTimer = null;
       document
         .getElementById('task-edit-panel')
         ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });

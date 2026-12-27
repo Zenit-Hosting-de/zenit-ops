@@ -105,7 +105,6 @@
         } @else {
           @for (item of filteredItems(); track item.id) {
             <article
-              tabindex="0"
               class="nd-item"
               [attr.aria-label]="(item.read ? '' : 'Ungelesen: ') + item.title"
               [class.nd-item--unread]="!item.read"
@@ -114,17 +113,23 @@
               [class.nd-item--danger]="item.severity === 'danger'"
               [class.nd-item--info]="item.severity === 'info'"
               (click)="openNotification(item)"
-              (keydown.enter)="openNotification(item)"
-              (keydown.space)="$event.preventDefault(); openNotification(item)"
+              (keydown.enter)="$event.target === $event.currentTarget ? openNotification(item) : null"
+              (keydown.space)="$event.target === $event.currentTarget ? $event.preventDefault() : null; $event.target === $event.currentTarget ? openNotification(item) : null"
             >
               <div class="nd-item__top">
-                <div class="nd-item__title-wrap">
+                <button
+                  type="button"
+                  class="nd-item__title-wrap"
+                  style="flex: 1; min-height: 24px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;"
+                  [attr.aria-label]="(item.read ? '' : 'Ungelesen: ') + item.title"
+                  (click)="$event.stopPropagation(); openNotification(item)"
+                >
                   @if (!item.read) {
                     <span class="nd-item__unread-dot" aria-hidden="true"></span>
                   }
                   <z-icon [name]="categoryIcon(item.category)" size="sm" />
                   <span class="body-sm nd-item__title">{{ item.title }}</span>
-                </div>
+                </button>
                 <button
                   type="button"
                   class="nd-item__dismiss"

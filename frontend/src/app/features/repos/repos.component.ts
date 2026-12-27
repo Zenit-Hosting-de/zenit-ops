@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, effect, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, effect, inject, signal, untracked } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
@@ -112,37 +112,46 @@ export class ReposComponent {
 
   private lastWorkspaceId: string | null = null;
   private diffScanSeq = 0;
+  private multiGitReqSeq = 0;
+  private gitReqSeq = 0;
+  private diffReqSeq = 0;
 
   constructor() {
     effect(() => {
       const wsId = this.state.selectedWorkspaceIdResolved();
-      if (wsId === this.lastWorkspaceId) return;
-      this.lastWorkspaceId = wsId;
-      this.diffScanSeq++;
-      if (wsId) {
-        this.wipMessage.set('');
-        this.diffReview.set(null);
-        this.diffReviewError.set('');
-        this.scanningDiff.set(false);
-        this.scriptResult.set(null);
-        this.runningScriptId.set(null);
-        void this.loadGit(wsId);
-        void this.loadMultiGit(wsId);
-        void this.loadProjectScripts(wsId);
-      } else {
-        this.gitStatus.set(null);
-        this.multiRepos.set([]);
-        this.diffOutput.set('');
-        this.wipMessage.set('');
-        this.diffReview.set(null);
-        this.diffReviewError.set('');
-        this.scanningDiff.set(false);
-        this.projectScripts.set([]);
-        this.scriptsError.set('');
-        this.loadingScripts.set(false);
-        this.runningScriptId.set(null);
-        this.scriptResult.set(null);
-      }
+      untracked(() => {
+        if (wsId === this.lastWorkspaceId) return;
+        this.lastWorkspaceId = wsId;
+        this.diffScanSeq++;
+        this.multiGitReqSeq++;
+        this.gitReqSeq++;
+        this.diffReqSeq++;
+        if (wsId) {
+          this.wipMessage.set('');
+          this.diffReview.set(null);
+          this.diffReviewError.set('');
+          this.scanningDiff.set(false);
+          this.scriptResult.set(null);
+          this.runningScriptId.set(null);
+          void this.loadGit(wsId);
+          void this.loadMultiGit(wsId);
+          void this.loadProjectScripts(wsId);
+        } else {
+          this.gitStatus.set(null);
+          this.multiRepos.set([]);
+          this.loadingMulti.set(false);
+          this.diffOutput.set('');
+          this.wipMessage.set('');
+          this.diffReview.set(null);
+          this.diffReviewError.set('');
+          this.scanningDiff.set(false);
+          this.projectScripts.set([]);
+          this.scriptsError.set('');
+          this.loadingScripts.set(false);
+          this.runningScriptId.set(null);
+          this.scriptResult.set(null);
+        }
+      });
     });
   }
 
@@ -220,32 +229,55 @@ export class ReposComponent {
   }
 
   async loadMultiGit(workspaceId: string): Promise<void> {
+    const seq = ++this.multiGitReqSeq;
     this.loadingMulti.set(true);
     try {
       const res = await this.api.getMultiGitStatus(workspaceId);
+      if (seq !== this.multiGitReqSeq || this.state.selectedWorkspace()?.id !== workspaceId) {
+        return;
+      }
       this.multiRepos.set(res.repos ?? []);
     } catch {
+      if (seq !== this.multiGitReqSeq || this.state.selectedWorkspace()?.id !== workspaceId) {
+        return;
+      }
       this.multiRepos.set([]);
     } finally {
-      this.loadingMulti.set(false);
+      if (seq === this.multiGitReqSeq && this.state.selectedWorkspace()?.id === workspaceId) {
+        this.loadingMulti.set(false);
+      }
     }
   }
 
   async loadGit(workspaceId: string): Promise<void> {
+    const seq = ++this.gitReqSeq;
     try {
       const st = await this.api.getGitStatus(workspaceId);
+      if (seq !== this.gitReqSeq || this.state.selectedWorkspace()?.id !== workspaceId) {
+        return;
+      }
       this.gitStatus.set(st);
       this.diffOutput.set('');
     } catch {
+      if (seq !== this.gitReqSeq || this.state.selectedWorkspace()?.id !== workspaceId) {
+        return;
+      }
       this.gitStatus.set(null);
     }
   }
 
   async loadDiff(workspaceId: string, file: string): Promise<void> {
+    const seq = ++this.diffReqSeq;
     try {
       const res = await this.api.getGitDiff(workspaceId, file);
+      if (seq !== this.diffReqSeq || this.state.selectedWorkspace()?.id !== workspaceId) {
+        return;
+      }
       this.diffOutput.set(res.diff || 'Keine uncommitteten Diff-Änderungen vorhanden.');
     } catch {
+      if (seq !== this.diffReqSeq || this.state.selectedWorkspace()?.id !== workspaceId) {
+        return;
+      }
       this.toast.error('Diff konnte nicht geladen werden.');
     }
   }

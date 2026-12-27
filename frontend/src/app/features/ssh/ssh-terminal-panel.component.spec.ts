@@ -369,26 +369,38 @@ describe('SshTerminalPanelComponent', () => {
       expect(parsed.searchParams.get('token')).toBeNull();
     });
 
-    it('falls back to token query param when remote stream ticket resolves empty', async () => {
+    it('fails closed without opening a WebSocket when remote stream ticket resolves empty', async () => {
       mockAuth.isLocal.set(false);
       mockAuth.requestStreamTicket.mockResolvedValueOnce('');
 
-      const ws = await connectViaSeq(1);
-      const parsed = new URL(ws.url);
+      fixture.componentRef.setInput('sessionSeq', 1);
+      fixture.detectChanges();
+      await flushMicrotasks();
+      fixture.detectChanges();
 
-      expect(parsed.searchParams.get('ticket')).toBeNull();
-      expect(parsed.searchParams.get('token')).toBe('MASTER_TOKEN');
+      expect(createdSockets).toHaveLength(0);
+      expect(component.connected()).toBe(false);
+      expect(component.connectionError()).toContain('Stream-Ticket konnte nicht angefordert werden.');
+      expect(component.terminalOutput()).toContain('[error] Stream-Ticket konnte nicht angefordert werden.');
+      expect(mockToast.error).toHaveBeenCalledWith(component.connectionError());
+      expect(getEl('z-alert.z-alert--danger[role="alert"]')).not.toBeNull();
     });
 
-    it('falls back to token query param when remote stream ticket request rejects', async () => {
+    it('fails closed without opening a WebSocket when remote stream ticket request rejects', async () => {
       mockAuth.isLocal.set(false);
       mockAuth.requestStreamTicket.mockRejectedValueOnce(new Error('ticket unavailable'));
 
-      const ws = await connectViaSeq(1);
-      const parsed = new URL(ws.url);
+      fixture.componentRef.setInput('sessionSeq', 1);
+      fixture.detectChanges();
+      await flushMicrotasks();
+      fixture.detectChanges();
 
-      expect(parsed.searchParams.get('ticket')).toBeNull();
-      expect(parsed.searchParams.get('token')).toBe('MASTER_TOKEN');
+      expect(createdSockets).toHaveLength(0);
+      expect(component.connected()).toBe(false);
+      expect(component.connectionError()).toContain('Stream-Ticket konnte nicht angefordert werden.');
+      expect(component.terminalOutput()).toContain('[error] Stream-Ticket konnte nicht angefordert werden.');
+      expect(mockToast.error).toHaveBeenCalledWith(component.connectionError());
+      expect(getEl('z-alert.z-alert--danger[role="alert"]')).not.toBeNull();
     });
 
     it('aborts pending WebSocket creation when disconnected before ticket resolves', async () => {

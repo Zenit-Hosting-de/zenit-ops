@@ -292,16 +292,16 @@ describe('WorkstationStateService', () => {
       expect(parsed.searchParams.get('token')).toBeNull();
     });
 
-    it('falls back to token query param on remote WS when stream ticket returns empty', async () => {
+    it('fails closed without opening a WebSocket when remote stream ticket returns empty', async () => {
       mockAuth.requestStreamTicket.mockResolvedValueOnce('');
 
       await service.init();
       await flushMicrotasks();
 
-      expect(createdSockets).toHaveLength(1);
-      const parsed = new URL(createdSockets[0].url);
-      expect(parsed.searchParams.get('ticket')).toBeNull();
-      expect(parsed.searchParams.get('token')).toBe('MASTER_TOKEN');
+      expect(mockAuth.requestStreamTicket).toHaveBeenCalledTimes(1);
+      expect(createdSockets).toHaveLength(0);
+      expect(service.wsConnected()).toBe(false);
+      expect(service.streamMode()).toBe('disconnected');
     });
 
     it('omits both ticket and token on local sessions', async () => {
@@ -371,6 +371,29 @@ describe('WorkstationStateService', () => {
       expect(esUrl.searchParams.get('ticket')).toBe('stk-stream-1');
       expect(esUrl.searchParams.get('token')).toBeNull();
       expect(esUrl.searchParams.get('lastEventId')).toBe('evt-77');
+    });
+
+    it('fails closed without opening EventSource when SSE stream ticket returns empty', async () => {
+      mockAuth.requestStreamTicket
+        .mockResolvedValueOnce('stk-ws-1')
+        .mockResolvedValueOnce('stk-ws-2')
+        .mockResolvedValueOnce('stk-ws-3')
+        .mockResolvedValue('');
+
+      await service.init();
+      await flushMicrotasks();
+
+      for (let i = 0; i < 3; i += 1) {
+        const sock = createdSockets[createdSockets.length - 1];
+        expect(sock).toBeDefined();
+        sock.onclose?.({} as CloseEvent);
+        await vi.advanceTimersByTimeAsync(10_000);
+        await flushMicrotasks();
+      }
+
+      expect(createdEventSources).toHaveLength(0);
+      expect(service.wsConnected()).toBe(false);
+      expect(service.streamMode()).toBe('disconnected');
     });
 
     it('disconnects immediately when auth notifies unauthorized', async () => {

@@ -3,7 +3,7 @@
   [sub]="pageSubtitle()"
 >
   @if (state.selectedWorkspace()) {
-    <button zBtn="primary" size="sm" [loading]="saving()" (click)="savePolicy()">
+    <button zBtn="primary" size="sm" type="button" [loading]="saving()" (click)="savePolicy()">
       <z-icon name="save" size="sm" />
       Policies speichern &amp; synchronisieren
     </button>
@@ -125,7 +125,7 @@
               </z-field>
 
               <div>
-                <button zBtn="primary" size="sm" [loading]="saving()" (click)="savePolicy()" title="Speichern (Strg+S / Cmd+S)">
+                <button zBtn="primary" size="sm" type="button" [loading]="saving()" (click)="savePolicy()" title="Speichern (Strg+S / Cmd+S)">
                   Schutzlisten speichern
                 </button>
               </div>
@@ -196,6 +196,7 @@
                       <button
                         zBtn="danger"
                         size="sm"
+                        type="button"
                         [attr.aria-label]="'Entfernen: ' + rule.title"
                         (click)="removeCustomRule(idx)"
                       >
@@ -260,7 +261,7 @@
     <z-tab-panel value="files" label="Markdown-Dateien (.agent/rules/)">
       <div class="z-stack rules-tab-body">
         <z-panel title="Regel-Dateien im Workspace (.agent/rules/*.md)">
-          <button zBtn="ghost" size="sm" zPanelActions (click)="loadRuleFiles()">Neu laden</button>
+          <button zBtn="ghost" size="sm" type="button" zPanelActions (click)="loadRuleFiles()">Neu laden</button>
           <div class="z-stack">
             <div class="ops-inline-input">
               <z-select size="sm">
@@ -295,11 +296,11 @@
                 (keydown)="onRuleFileEditorKeydown($event)"
               ></textarea>
               <div class="z-cluster">
-                <button zBtn="primary" size="sm" (click)="saveCurrentRuleFile()" title="Speichern (Strg+S / Cmd+S)">
+                <button zBtn="primary" size="sm" type="button" (click)="saveCurrentRuleFile()" title="Speichern (Strg+S / Cmd+S)">
                   .agent/rules/{{ selectedFileName() }} speichern
                 </button>
                 @if (!selectedFileProtected()) {
-                  <button zBtn="danger" size="sm" (click)="deleteCurrentRuleFile()">Datei löschen</button>
+                  <button zBtn="danger" size="sm" type="button" (click)="deleteCurrentRuleFile()">Datei löschen</button>
                 } @else {
                   <z-badge status="info">Kern-Regel geschützt</z-badge>
                 }
@@ -357,8 +358,8 @@
 
         <z-panel title=".agent/memory.md bearbeiten">
           <div class="z-cluster" zPanelActions>
-            <button zBtn="secondary" size="sm" (click)="loadMemory()">Neu laden</button>
-            <button zBtn="primary" size="sm" [loading]="savingMemory()" (click)="saveMemory()" title="Speichern (Strg+S / Cmd+S)">
+            <button zBtn="secondary" size="sm" type="button" (click)="loadMemory()">Neu laden</button>
+            <button zBtn="primary" size="sm" type="button" [loading]="savingMemory()" (click)="saveMemory()" title="Speichern (Strg+S / Cmd+S)">
               Memory speichern
             </button>
           </div>

@@ -650,7 +650,10 @@ func runServiceGitConfig(ctx context.Context, dir string, timeout time.Duration,
 	}, args...)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return "", fmt.Errorf("Zeitüberschreitung nach %s", timeout)
+			return "", fmt.Errorf("Zeitüberschreitung nach %s: %w", timeout, context.DeadlineExceeded)
+		}
+		if errors.Is(err, context.Canceled) {
+			return "", fmt.Errorf("Vorgang abgebrochen: %w", context.Canceled)
 		}
 		msg := strings.TrimSpace(res.Stderr)
 		if msg == "" {

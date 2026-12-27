@@ -50,7 +50,7 @@ Vor jedem Abschluss einer Aufgabe müssen alle Compiler-, Test- und optionalen B
    - WebUI: **`/self-dev` Self-Improvement Studio** (Live-Diagnose von Repo, Toolchain, Harness, Dev-Stack, Produktiv-Daemon & `*.prev`-Backup)
    - Cross-Platform CLI (Linux, macOS, Windows — ohne Bash): `zenit-ops self-status [--strict] [--json]`
    - MCP: `zenit_self_status`
-2. **Vollständige Compiler- & CI-Verifikation (6 Gates):**
+2. **Vollständige Compiler- & CI-Verifikation (6 `self-verify`-Gates / 7 `quality.json`-Checks inkl. Vitest):**
    - Cross-Platform CLI: `zenit-ops self-verify [--fast] [--css-only] [--skip-tests] [--browser] [--browser-url <url>]`
    - Autonomer KI-Loop (Implementieren → 6-Gate-Verify → Auto-Fix): `zenit-ops self-improve "<aufgabe>" [--max-iterations 3] [--fast] [--browser] [--auto-promote]` oder direkt im **`/self-dev` Studio**
    - MCP: `zenit_self_verify`
@@ -69,11 +69,11 @@ Vor jedem Abschluss einer Aufgabe müssen alle Compiler-, Test- und optionalen B
   - `01-zenit-ui-tokens.md` — Verbindliche CSS- & `zenit-ui`-Token-Audit-Regeln (exakter CI-Regex).
   - `02-self-improvement-loop.md` — Verbindliches 5-Schritte-Closed-Loop-Protokoll für autonome Änderungen.
 - **Konfigurationen (`.agent/`):**
-  - `quality.json` — Alle 6 CI-/Compiler-Checks (CSS-Audit, `ngc`, Angular Build+Embed, `go vet`, `go test -race`, Single-Binary-Build).
+  - `quality.json` — Alle 7 CI-/Compiler-Checks (CSS-Audit inkl. `::ng-deep` & Pseudo-Tokens, `ngc`, Vitest, Angular Build+Embed, `go vet`, `go test -race`, Single-Binary-Build).
   - `services.json` — Isolierte Dev-Services (`:3334` + `:4200`) mit `ZENIT_OPS_HOME=.zenit-dev-home`.
-  - `browser-scenarios.json` — 3 fertige E2E-Browser-Szenarien (`zenit-smoke-cockpit`, `zenit-repo-chats-e2e`, `zenit-core-routes-walkthrough`).
+  - `browser-scenarios.json` — 4 fertige E2E-Browser-Szenarien (`zenit-smoke-cockpit`, `zenit-repo-chats-e2e`, `zenit-core-routes-walkthrough`, `zenit-self-dev-studio`).
   - `mcp.json` — Portabler MCP-Server-Eintrag (`zenit-ops mcp`, **96 Live-Tools** inkl. `zenit_self_status`, `zenit_self_verify`, `zenit_self_promote` + Prompts).
-- **Frontend Unit-Tests (Vitest):** `cd frontend && npm test` (`ng test --watch=false`, 16 Spec-Dateien / 203 Tests; das strikte CSS-Audit prüft auch `.spec.ts`).
+- **Frontend Unit-Tests (Vitest):** `cd frontend && npm test` (`ng test --watch=false`, **134 Spec-Dateien / 2.304 Tests**; 0 `NG0xxx`-Warnungen; das strikte CSS-Audit prüft auch `.spec.ts`).
 - **Sicherheit & Härtung:** Siehe [docs/SECURITY_HARDENING.md](../docs/SECURITY_HARDENING.md) (`internal/fsutil`, `internal/netguard`, `internal/secretvault`, PostgreSQL-/K8s-Guardrails, Webhooks, Auth/Stream-Tickets, Security-Headers, Gzip & SPA-Caching).
 - **Spezialisten-Subagents (`.agent/agents/`):**
   - `self-improver.md` — Autonomer End-to-End Self-Improvement-Agent (Analyse → Code → Compiler/Tests → Browser-QA → Safe Promote).

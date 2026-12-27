@@ -2,7 +2,9 @@ package pipeline
 
 import (
 	"context"
+	"log"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -64,12 +66,16 @@ const maxInMemoryRuns = 200
 
 type layerInputContext = LayerInputContext
 
+type deployCancelEntry struct {
+	cancel context.CancelFunc
+}
+
 // Engine orchestrates ephemeral multi-layer agent sessions over the central EventBus
 // with true parallel per-repo execution, isolated git worktrees, and human-in-the-loop resume.
 type Engine struct {
 	mu               sync.RWMutex
 	runs             map[string]*runRuntime
-	deployCancels    map[string]context.CancelFunc
+	deployCancels    map[string]*deployCancelEntry
 	repoLocksMu      sync.Mutex
 	repoLocks        map[string]*sync.Mutex
 	bus              *bus.Bus
@@ -191,7 +197,9 @@ func (e *Engine) notifyRunLifecycle(snap *PipelineRun) {
 		return
 	}
 	defer func() {
-		_ = recover()
+		if rec := recover(); rec != nil {
+			log.Printf("[pipeline] panic recovered in run lifecycle callback for run %s: %v\n%s", snap.ID, rec, string(debug.Stack()))
+		}
 	}()
 	cb(cloneRun(snap))
 }

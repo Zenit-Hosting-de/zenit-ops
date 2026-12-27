@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -572,15 +573,72 @@ func TestPsqlCommandHardening(t *testing.T) {
 	t.Setenv("PATH", fakeBinDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("PGOPTIONS", "-c default_transaction_read_only=off")
 
-	stdout, stderr, err := runLocalPsql(context.Background(), "127.0.0.1", 5432, "appdb", "appuser", "secret", "prefer", "SELECT 1", true)
+	stdout, stderr, stdoutTruncated, err := runLocalPsql(context.Background(), "127.0.0.1", 5432, "appdb", "appuser", "secret", "prefer", "SELECT 1", true)
 	if err != nil {
 		t.Fatalf("runLocalPsql failed: %v (stderr=%q)", err, stderr)
+	}
+	if stdoutTruncated {
+		t.Fatalf("expected stdoutTruncated=false for small output")
 	}
 	if !strings.Contains(stdout, "PGOPTIONS=-c default_transaction_read_only=on") {
 		t.Fatalf("expected PGOPTIONS read-only override in local psql env, got:\n%s", stdout)
 	}
 	if !strings.Contains(stdout, "-X --no-psqlrc") || !strings.Contains(stdout, "-c SELECT 1") {
 		t.Fatalf("expected -X and -c SELECT 1 in local psql args, got:\n%s", stdout)
+	}
+}
+
+func TestRunLocalPsqlBoundedBuffers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake psql requires unix shell")
+	}
+	origOut, origErr := maxLocalPsqlStdoutBytes, maxLocalPsqlStderrBytes
+	maxLocalPsqlStdoutBytes = 32
+	maxLocalPsqlStderrBytes = 24
+	t.Cleanup(func() {
+		maxLocalPsqlStdoutBytes = origOut
+		maxLocalPsqlStderrBytes = origErr
+	})
+
+	fakeBinDir := t.TempDir()
+	fakePsql := filepath.Join(fakeBinDir, "psql")
+	script := `#!/bin/sh
+if [ "$TEST_MODE" = "stderr" ]; then
+  printf '0123456789abcdefghijklmnopqrstuvwxyz' >&2
+  exit 2
+fi
+printf 'col\n0123456789abcdefghijklmnopqrstuvwxyz0123456789\n'
+`
+	if err := os.WriteFile(fakePsql, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake psql: %v", err)
+	}
+	t.Setenv("PATH", fakeBinDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	env := Environment{Database: DatabaseConfig{Enabled: true, AccessMode: DBAccessDirect, Database: "appdb", Username: "appuser"}}
+
+	t.Setenv("TEST_MODE", "stdout")
+	stdout, stderr, outTrunc, err := runLocalPsql(context.Background(), "127.0.0.1", 5432, "appdb", "appuser", "", "prefer", "SELECT 1", true)
+	if err != nil {
+		t.Fatalf("runLocalPsql stdout overflow failed: %v (stderr=%q)", err, stderr)
+	}
+	if !outTrunc || len(stdout) != 32 {
+		t.Fatalf("expected stdout truncated at 32 bytes, got trunc=%v len=%d", outTrunc, len(stdout))
+	}
+	res := RunPostgresQuery(context.Background(), env, nil, "SELECT 1", 10)
+	if !res.OK || !res.Truncated {
+		t.Fatalf("expected RunPostgresQuery OK with Truncated=true, got %+v", res)
+	}
+
+	t.Setenv("TEST_MODE", "stderr")
+	_, stderr, outTrunc, err = runLocalPsql(context.Background(), "127.0.0.1", 5432, "appdb", "appuser", "", "prefer", "SELECT 1", true)
+	if err == nil {
+		t.Fatal("expected error from failing fake psql")
+	}
+	if outTrunc {
+		t.Fatal("expected stdoutTruncated=false on stderr-only overflow")
+	}
+	if !strings.Contains(stderr, "... (stderr truncated)") || !strings.HasPrefix(stderr, "0123456789abcdefghijklmn\n") {
+		t.Fatalf("expected capped stderr with truncation marker, got %q", stderr)
 	}
 }
 

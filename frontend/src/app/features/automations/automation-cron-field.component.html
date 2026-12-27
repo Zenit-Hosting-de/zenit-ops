@@ -7,6 +7,7 @@
         [id]="inputId()"
         [name]="inputName()"
         [ngModel]="value()"
+        [ngModelOptions]="{ standalone: true }"
         (ngModelChange)="valueChange.emit($event)"
         placeholder="Leer = Intervall verwenden · z. B. 0 9 * * 1-5"
       />

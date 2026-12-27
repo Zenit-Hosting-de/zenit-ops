@@ -295,6 +295,10 @@ func (b *Bus) Publish(ev Event) Event {
 	if ev.WorkspaceID == "" {
 		ev.WorkspaceID = "global"
 	}
+	ev.Message = redactEventText(ev.Message)
+	if len(ev.Data) > 0 {
+		ev.Data = redactEventData(ev.Data)
+	}
 
 	b.mu.Lock()
 	hist := b.history[ev.WorkspaceID]

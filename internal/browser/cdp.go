@@ -203,6 +203,8 @@ type Manager struct {
 
 	lifecycleMu sync.Mutex
 	sess        *cdpSession
+	closing     bool
+	closeActive int
 
 	stateMu          sync.RWMutex
 	selfListenAddr   string
@@ -344,9 +346,20 @@ func (m *Manager) ensureSession(ctx context.Context) (*cdpSession, error) {
 // Close shuts down the active CDP WebSocket, terminates the browser process, and cleans up its temp profile.
 func (m *Manager) Close() error {
 	m.lifecycleMu.Lock()
+	m.closeActive++
+	m.closing = true
 	sess := m.sess
 	m.sess = nil
 	m.lifecycleMu.Unlock()
+
+	defer func() {
+		m.lifecycleMu.Lock()
+		m.closeActive--
+		if m.closeActive == 0 {
+			m.closing = false
+		}
+		m.lifecycleMu.Unlock()
+	}()
 
 	var err error
 	if sess != nil {

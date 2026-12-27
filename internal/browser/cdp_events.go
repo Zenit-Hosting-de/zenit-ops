@@ -359,10 +359,14 @@ func (m *Manager) handleCDPEvent(sess *cdpSession, method string, params json.Ra
 			delete(m.pendingErrBodies, ev.RequestID)
 		}
 		m.stateMu.Unlock()
-		if ok && sess != nil && !sess.isClosed() {
-			m.pendingBodies.Add(1)
-			m.errBodyWG.Add(1)
-			go m.fetchErrorResponseBody(sess, ev.RequestID, errSeq)
+		if ok && sess != nil {
+			m.lifecycleMu.Lock()
+			if !m.closing && !sess.isClosed() {
+				m.pendingBodies.Add(1)
+				m.errBodyWG.Add(1)
+				go m.fetchErrorResponseBody(sess, ev.RequestID, errSeq)
+			}
+			m.lifecycleMu.Unlock()
 		}
 
 	case "Network.loadingFailed":

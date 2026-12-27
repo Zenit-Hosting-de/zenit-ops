@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -21,6 +22,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/daemon"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/pipeline"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/tasks"
 )
 
 type syncLogBuffer struct {
@@ -123,6 +125,12 @@ if [ ! -t 0 ]; then
   input="$input $stdin_data"
 fi
 case "$input" in
+  *SLEEP_PIPE*)
+    if [ -n "$ZENIT_SLEEP_PIDFILE" ]; then
+      echo $$ > "$ZENIT_SLEEP_PIDFILE.tmp" && mv "$ZENIT_SLEEP_PIDFILE.tmp" "$ZENIT_SLEEP_PIDFILE"
+    fi
+    exec sleep 30
+    ;;
   *FAIL_JOB*)
     echo "simulated job failure" >&2
     exit 1
@@ -142,9 +150,6 @@ case "$input" in
     echo "STATUS: DONE"
     echo "SUMMARY: Implemented JWT RS256 authentication endpoint and verified unit tests."
     exit 0
-    ;;
-  *SLEEP_PIPE*)
-    exec sleep 30
     ;;
   *)
     echo "STATUS: DONE"
@@ -319,6 +324,75 @@ func waitForJobHistoryStatus(client *http.Client, baseURL, wsID, jobID string, w
 	return lastStatus, fmt.Errorf("job %s stayed in status %q (want %v, lastErr=%v)", jobID, lastStatus, want, lastErr)
 }
 
+func waitForTaskStatus(client *http.Client, baseURL, wsID, taskID string, want tasks.Status) (tasks.Status, error) {
+	deadline := time.Now().Add(10 * time.Second)
+	var lastStatus tasks.Status
+	var lastErr error
+	for time.Now().Before(deadline) {
+		var resp struct {
+			Tasks []tasks.Task `json:"tasks"`
+		}
+		code, body, err := doJSONRequest(client, http.MethodGet, baseURL+"/api/workspaces/"+wsID+"/tasks", nil, &resp)
+		if err != nil {
+			lastErr = err
+		} else if code != http.StatusOK {
+			lastErr = fmt.Errorf("GET tasks returned %d: %s", code, body)
+		} else {
+			for _, tk := range resp.Tasks {
+				if tk.ID == taskID {
+					lastStatus = tk.Status
+					if lastStatus == want {
+						return lastStatus, nil
+					}
+				}
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	return lastStatus, fmt.Errorf("task %s stayed in status %q (want %q, lastErr=%v)", taskID, lastStatus, want, lastErr)
+}
+
+func waitForPIDFile(path string) (int, error) {
+	deadline := time.Now().Add(10 * time.Second)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		raw, err := os.ReadFile(path)
+		if err == nil {
+			pid, parseErr := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if parseErr == nil && pid > 0 {
+				return pid, nil
+			}
+			lastErr = parseErr
+		} else {
+			lastErr = err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return 0, fmt.Errorf("pid file %s not ready: %w", path, lastErr)
+}
+
+func waitForProcessAndPipelineAbort(pid int, pipelineFile string) error {
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		pidAlive := false
+		if pid > 0 {
+			err := syscall.Kill(pid, 0)
+			if err == nil || errors.Is(err, syscall.EPERM) {
+				pidAlive = true
+			}
+		}
+		persistedAbort := false
+		if raw, err := os.ReadFile(pipelineFile); err == nil && strings.Contains(string(raw), "Session abgebrochen") {
+			persistedAbort = true
+		}
+		if !pidAlive && persistedAbort {
+			return nil
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return fmt.Errorf("timed out waiting for SLEEP_PIPE pid %d exit and aborted state persistence in %s", pid, pipelineFile)
+}
+
 func createAndRunAutomation(client *http.Client, baseURL, wsID string, payload map[string]any) (lastStatus, lastSummary string, err error) {
 	var created struct {
 		Schedule struct {
@@ -353,6 +427,7 @@ func TestMainServerCallbacksAndLifecycle(t *testing.T) {
 	scriptDir := t.TempDir()
 	scriptPath := writeFakeCLIScript(t, scriptDir)
 	markerPath := filepath.Join(scriptDir, "block.marker")
+	sleepPidPath := filepath.Join(scriptDir, "sleep.pid")
 
 	port := reserveEphemeralPort(t)
 	closedSSHPort := reserveEphemeralPort(t)
@@ -372,7 +447,10 @@ func TestMainServerCallbacksAndLifecycle(t *testing.T) {
 		Command:             scriptPath,
 		Args:                []string{},
 		NonInteractiveFlags: []string{},
-		Env:                 map[string]string{"ZENIT_TEST_MARKER": markerPath},
+		Env: map[string]string{
+			"ZENIT_TEST_MARKER":   markerPath,
+			"ZENIT_SLEEP_PIDFILE": sleepPidPath,
+		},
 	}); err != nil {
 		t.Fatalf("SetCustomProvider: %v", err)
 	}
@@ -481,6 +559,7 @@ func TestMainServerCallbacksAndLifecycle(t *testing.T) {
 	log.SetOutput(logBuf)
 
 	driverErrCh := make(chan error, 1)
+	sleepPIDCh := make(chan int, 1)
 	go func() {
 		defer func() {
 			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
@@ -541,13 +620,14 @@ func TestMainServerCallbacksAndLifecycle(t *testing.T) {
 		}
 
 		// 3. Exercise PipelineStarter closure: empty-prompt error path + valid start.
-		status, _, err = createAndRunAutomation(client, baseURL, wsNoLayers.ID, map[string]any{
+		status, summary, err = createAndRunAutomation(client, baseURL, wsNoLayers.ID, map[string]any{
 			"name":    "EmptyLayersPipe",
 			"kind":    "pipeline",
 			"enabled": false,
 		})
-		if err == nil && status != "error" {
-			driverErrCh <- fmt.Errorf("pipeline empty layers: status=%q err=%v", status, err)
+		if (err == nil && (status != "error" || !strings.Contains(summary, "pipeline automation requires a non-empty prompt"))) ||
+			(err != nil && !strings.Contains(err.Error(), "pipeline automation requires a non-empty prompt")) {
+			driverErrCh <- fmt.Errorf("pipeline empty layers: status=%q summary=%q err=%v", status, summary, err)
 			return
 		}
 
@@ -662,6 +742,12 @@ func TestMainServerCallbacksAndLifecycle(t *testing.T) {
 			driverErrCh <- err
 			return
 		}
+		sleepPID, err := waitForPIDFile(sleepPidPath)
+		if err != nil {
+			driverErrCh <- err
+			return
+		}
+		sleepPIDCh <- sleepPID
 
 		driverErrCh <- nil
 	}()
@@ -692,5 +778,104 @@ func TestMainServerCallbacksAndLifecycle(t *testing.T) {
 	if _, err := os.Stat(config.MemoryFilePath(pipeDir)); err != nil {
 		t.Errorf("expected synced memory markdown at %s: %v", config.MemoryFilePath(pipeDir), err)
 	}
-	time.Sleep(250 * time.Millisecond)
+	if err := waitForProcessAndPipelineAbort(<-sleepPIDCh, filepath.Join(dataDir, "pipelines", wsPipe.ID+".json")); err != nil {
+		t.Errorf("wait for shutdown drain: %v", err)
+	}
+}
+
+func TestMainJobLifecycleCompletedTransitionsTaskToReview(t *testing.T) {
+	scriptDir := t.TempDir()
+	scriptPath := writeFakeCLIScript(t, scriptDir)
+
+	port := reserveEphemeralPort(t)
+	dataDir, _ := setupIsolatedMainEnv(t, []string{
+		"zenit-ops",
+		"-port", strconv.Itoa(port),
+		"-host", "127.0.0.1",
+		"-headless",
+	}, true)
+
+	store, err := config.NewStore(dataDir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if err := store.SetCustomProvider(config.CustomProviderConfig{
+		Label:               "Fake CLI",
+		Command:             scriptPath,
+		Args:                []string{},
+		NonInteractiveFlags: []string{},
+	}); err != nil {
+		t.Fatalf("SetCustomProvider: %v", err)
+	}
+	wsDir := t.TempDir()
+	ws, err := store.AddWorkspace("TaskCallbackWS", wsDir, "Core", "custom")
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+
+	baseURL := "http://127.0.0.1:" + strconv.Itoa(port)
+	client := &http.Client{
+		Timeout:   15 * time.Second,
+		Transport: &http.Transport{DisableKeepAlives: true},
+	}
+
+	logBuf := &syncLogBuffer{}
+	log.SetOutput(logBuf)
+
+	driverErrCh := make(chan error, 1)
+	go func() {
+		defer func() {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		}()
+		if err := waitForServerHealth(client, baseURL); err != nil {
+			driverErrCh <- err
+			return
+		}
+
+		var created tasks.Task
+		code, body, err := doJSONRequest(client, http.MethodPost, baseURL+"/api/workspaces/"+ws.ID+"/tasks", map[string]any{
+			"title": "Verify COMPLETED moves task to review",
+		}, &created)
+		if err != nil || code != http.StatusCreated || created.ID == "" {
+			driverErrCh <- fmt.Errorf("create task: code=%d err=%v body=%s", code, err, body)
+			return
+		}
+
+		var launched struct {
+			Task tasks.Task `json:"task"`
+			Job  struct {
+				ID string `json:"id"`
+			} `json:"job"`
+		}
+		code, body, err = doJSONRequest(client, http.MethodPost, baseURL+"/api/workspaces/"+ws.ID+"/tasks/"+created.ID+"/launch", map[string]any{
+			"mode": "agent",
+		}, &launched)
+		if err != nil || code != http.StatusAccepted || launched.Job.ID == "" {
+			driverErrCh <- fmt.Errorf("launch task: code=%d err=%v body=%s", code, err, body)
+			return
+		}
+		if launched.Task.JobID != launched.Job.ID || launched.Task.Status != tasks.StatusInProgress {
+			driverErrCh <- fmt.Errorf("launched task unexpected state: jobID=%q status=%q wantJobID=%q", launched.Task.JobID, launched.Task.Status, launched.Job.ID)
+			return
+		}
+
+		if _, err := waitForJobHistoryStatus(client, baseURL, ws.ID, launched.Job.ID, "COMPLETED"); err != nil {
+			driverErrCh <- err
+			return
+		}
+		if _, err := waitForTaskStatus(client, baseURL, ws.ID, created.ID, tasks.StatusReview); err != nil {
+			driverErrCh <- err
+			return
+		}
+
+		driverErrCh <- nil
+	}()
+
+	captureOutput(t, func() {
+		main()
+	})
+
+	if err := <-driverErrCh; err != nil {
+		t.Fatalf("completed task callback driver failed: %v\nlogs:\n%s", err, logBuf.String())
+	}
 }

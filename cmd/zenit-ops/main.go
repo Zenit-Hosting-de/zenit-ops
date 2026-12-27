@@ -353,7 +353,7 @@ Server- & Daemon-Flags:
 	devstackMgr := devstack.NewManager(dataDir, eventBus)
 	defer devstackMgr.StopAllGlobal()
 	graphEngine := codegraph.NewEngine(store, eventBus)
-	defer graphEngine.StopWatcher()
+	defer graphEngine.Close()
 	forgeService, err := gitforge.NewService(dataDir)
 	if err != nil {
 		log.Fatalf("init gitforge service: %v", err)
@@ -390,7 +390,7 @@ Server- & Daemon-Flags:
 			return
 		}
 		switch strings.ToLower(strings.TrimSpace(status)) {
-		case "done":
+		case "done", "completed":
 			_, _ = taskStore.UpdateByJobID(wsID, jobID, string(tasks.StatusReview))
 		case "failed", "canceled":
 			_, _ = taskStore.UpdateByJobID(wsID, jobID, string(tasks.StatusBacklog))
@@ -534,7 +534,11 @@ Server- & Daemon-Flags:
 	go server.StartMetricsLoop(bgCtx, wsRunner, eventBus, 5*time.Second)
 	schedEngine.Start(bgCtx)
 	graphEngine.StartWatcher(bgCtx, 6*time.Second)
-	go graphEngine.PreWarmWorkspaces(bgCtx)
+	preWarmDone := make(chan struct{})
+	go func() {
+		defer close(preWarmDone)
+		graphEngine.PreWarmWorkspaces(bgCtx)
+	}()
 	graphEngine.StartBackgroundIntelLoop(bgCtx, 60*time.Second)
 
 	// Launch frameless desktop app window unless --headless (after TCP listener is ready)
@@ -586,6 +590,7 @@ Server- & Daemon-Flags:
 	if err := httpServer.Shutdown(shutCtx); err != nil {
 		_ = httpServer.Close()
 	}
+	<-preWarmDone
 }
 
 func printStartupBanner(localURL, lanURL string, auth *server.Authenticator, discovered []providers.ProviderStatus) {

@@ -175,10 +175,11 @@ export class QuickLaunchModalComponent {
   }
 
   open(tab?: QuickLaunchTab): void {
-    if (!this.isOpen()) {
+    const wasOpen = this.isOpen();
+    this.opened.emit();
+    if (!wasOpen) {
       this.captureOpenerFocus();
     }
-    this.opened.emit();
     if (tab) {
       this.activeTab.set(tab);
     }
@@ -516,7 +517,8 @@ export class QuickLaunchModalComponent {
     if (
       active instanceof HTMLElement &&
       active !== document.body &&
-      active !== document.documentElement
+      active !== document.documentElement &&
+      !this.elementRef.nativeElement.contains(active)
     ) {
       this.openerElement = active;
     } else {
@@ -533,15 +535,29 @@ export class QuickLaunchModalComponent {
     if (!wasOpen) return;
     const opener = this.openerElement;
     this.openerElement = null;
+    if (!restoreFocus || typeof document === 'undefined') {
+      return;
+    }
     if (
-      restoreFocus &&
       opener &&
       opener.isConnected &&
       typeof opener.focus === 'function' &&
-      typeof document !== 'undefined' &&
       !this.elementRef.nativeElement.contains(opener)
     ) {
       opener.focus();
+      return;
+    }
+    const active = document.activeElement;
+    if (
+      !active ||
+      active === document.body ||
+      active === document.documentElement ||
+      this.elementRef.nativeElement.contains(active)
+    ) {
+      const fallback = document.getElementById('inhalt');
+      if (fallback instanceof HTMLElement && typeof fallback.focus === 'function') {
+        fallback.focus();
+      }
     }
   }
 }

@@ -6,6 +6,7 @@ import {
   inject,
   input,
   signal,
+  untracked,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
@@ -122,12 +123,26 @@ export class PipelinePrReviewTabComponent {
     }
   });
 
+  private refreshSeq = 0;
+
   constructor() {
     effect(() => {
       const wsId = this.workspaceId();
-      if (wsId) {
-        void this.refreshAll();
-      }
+      untracked(() => {
+        this.savingConfig.set(false);
+        this.reviewingKey.set(null);
+        this.batchRunning.set(false);
+        if (wsId) {
+          void this.refreshAll();
+        } else {
+          this.refreshSeq++;
+          this.loadingPRs.set(false);
+          this.configResp.set(null);
+          this.openPRs.set([]);
+          this.reviewHistory.set([]);
+          this.errorMsg.set(null);
+        }
+      });
     });
   }
 
@@ -145,25 +160,35 @@ export class PipelinePrReviewTabComponent {
   async refreshAll(): Promise<void> {
     const wsId = this.workspaceId();
     if (!wsId) return;
+    const seq = ++this.refreshSeq;
     this.loadingPRs.set(true);
     this.errorMsg.set(null);
     try {
       const [cfg, openRes, histRes] = await Promise.all([
         this.api.getWorkspacePRReviewConfig(wsId),
         this.api.listWorkspaceOpenPRs(wsId).catch((err: unknown) => {
-          this.errorMsg.set(extractError(err, 'Offene MRs/PRs konnten nicht geladen werden.'));
+          if (seq === this.refreshSeq && this.workspaceId() === wsId) {
+            this.errorMsg.set(extractError(err, 'Offene MRs/PRs konnten nicht geladen werden.'));
+          }
           return { prs: [] as WorkspaceOpenPR[], effective: this.effectivePolicy() };
         }),
         this.api.listWorkspacePRReviews(wsId).catch(() => ({ reviews: [] as PRReviewReport[] })),
       ]);
+      if (seq !== this.refreshSeq || this.workspaceId() !== wsId) {
+        return;
+      }
       this.configResp.set(cfg);
       this.syncEditPolicyFromConfig(cfg);
       this.openPRs.set(openRes.prs ?? []);
       this.reviewHistory.set(histRes.reviews ?? []);
     } catch (err: unknown) {
-      this.errorMsg.set(extractError(err, 'Fehler beim Laden der MR/PR-Review-Daten.'));
+      if (seq === this.refreshSeq && this.workspaceId() === wsId) {
+        this.errorMsg.set(extractError(err, 'Fehler beim Laden der MR/PR-Review-Daten.'));
+      }
     } finally {
-      this.loadingPRs.set(false);
+      if (seq === this.refreshSeq && this.workspaceId() === wsId) {
+        this.loadingPRs.set(false);
+      }
     }
   }
 
@@ -196,18 +221,25 @@ export class PipelinePrReviewTabComponent {
     try {
       if (this.configScope() === 'global') {
         await this.api.updateGlobalPRReviewConfig(this.editPolicy);
+        if (this.workspaceId() !== wsId) return;
         this.toast.success('Globale MR/PR-Review-Konfiguration gespeichert.');
       } else {
         await this.api.updateWorkspacePRReviewConfig(wsId, { policy: this.editPolicy });
+        if (this.workspaceId() !== wsId) return;
         this.toast.success('Projekt-MR/PR-Review-Konfiguration gespeichert.');
       }
       const fresh = await this.api.getWorkspacePRReviewConfig(wsId);
+      if (this.workspaceId() !== wsId) return;
       this.configResp.set(fresh);
       this.syncEditPolicyFromConfig(fresh);
     } catch (err: unknown) {
-      this.toast.error(extractError(err, 'Konfiguration konnte nicht gespeichert werden.'));
+      if (this.workspaceId() === wsId) {
+        this.toast.error(extractError(err, 'Konfiguration konnte nicht gespeichert werden.'));
+      }
     } finally {
-      this.savingConfig.set(false);
+      if (this.workspaceId() === wsId) {
+        this.savingConfig.set(false);
+      }
     }
   }
 
@@ -217,13 +249,18 @@ export class PipelinePrReviewTabComponent {
     this.savingConfig.set(true);
     try {
       const fresh = await this.api.updateWorkspacePRReviewConfig(wsId, { clearOverride: true });
+      if (this.workspaceId() !== wsId) return;
       this.configResp.set(fresh);
       this.syncEditPolicyFromConfig(fresh);
       this.toast.info('Projekt-Override entfernt — nutzt jetzt den globalen Standard.');
     } catch (err: unknown) {
-      this.toast.error(extractError(err, 'Override konnte nicht zurückgesetzt werden.'));
+      if (this.workspaceId() === wsId) {
+        this.toast.error(extractError(err, 'Override konnte nicht zurückgesetzt werden.'));
+      }
     } finally {
-      this.savingConfig.set(false);
+      if (this.workspaceId() === wsId) {
+        this.savingConfig.set(false);
+      }
     }
   }
 
@@ -241,12 +278,17 @@ export class PipelinePrReviewTabComponent {
         prNumber: pr.number,
         source: pr.isExternal ? 'external' : 'pipeline',
       });
+      if (this.workspaceId() !== wsId) return;
       this.toast.success(`KI-Review für #${pr.number} abgeschlossen: ${res.review.verdict}`);
       await this.refreshAll();
     } catch (err: unknown) {
-      this.toast.error(extractError(err, `KI-Review für #${pr.number} fehlgeschlagen.`));
+      if (this.workspaceId() === wsId) {
+        this.toast.error(extractError(err, `KI-Review für #${pr.number} fehlgeschlagen.`));
+      }
     } finally {
-      this.reviewingKey.set(null);
+      if (this.workspaceId() === wsId && this.reviewingKey() === key) {
+        this.reviewingKey.set(null);
+      }
     }
   }
 
@@ -261,12 +303,17 @@ export class PipelinePrReviewTabComponent {
         onlyUnreviewed: true,
         maxCount: 5,
       });
+      if (this.workspaceId() !== wsId) return;
       this.toast.success(`Batch-Review fertig: ${res.reviewed} geprüft, ${res.skipped} übersprungen, ${res.failed} fehlgeschlagen.`);
       await this.refreshAll();
     } catch (err: unknown) {
-      this.toast.error(extractError(err, 'Batch-Review fehlgeschlagen.'));
+      if (this.workspaceId() === wsId) {
+        this.toast.error(extractError(err, 'Batch-Review fehlgeschlagen.'));
+      }
     } finally {
-      this.batchRunning.set(false);
+      if (this.workspaceId() === wsId) {
+        this.batchRunning.set(false);
+      }
     }
   }
 }

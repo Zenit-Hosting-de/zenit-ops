@@ -41,10 +41,10 @@
     </button>
     <ng-template #mcHeaderMenu>
       <z-menu>
-        <button zMenuItem icon="verified" (triggered)="triggerQuickAction('verifier')">
+        <button zMenuItem icon="verified" type="button" (triggered)="triggerQuickAction('verifier')">
           Verifier prüfen
         </button>
-        <button zMenuItem icon="summarize" [disabled]="creatingHandoff()" (triggered)="createQuickHandoff()">
+        <button zMenuItem icon="summarize" type="button" [disabled]="creatingHandoff()" (triggered)="createQuickHandoff()">
           Handoff erstellen
         </button>
         <z-menu-separator />
@@ -58,6 +58,7 @@
         <button
           zMenuItem
           icon="stop_circle"
+          type="button"
           danger
           [disabled]="ws.runtime.status !== 'RUNNING' && ws.runtime.queue.length === 0"
           (triggered)="stopKill(true)"
@@ -97,7 +98,7 @@
       <z-alert status="warning" role="status" aria-live="polite" [title]="'Kontext-Limit naht (' + cp.percentUsed + ' %) — Handoff empfohlen'">
         <div class="z-cluster">
           <span>{{ cp.message }}</span>
-          <button zBtn="primary" size="sm" (click)="createQuickHandoff()" [disabled]="creatingHandoff()">
+          <button zBtn="primary" size="sm" type="button" (click)="createQuickHandoff()" [disabled]="creatingHandoff()">
             Kontext jetzt als Handoff komprimieren
           </button>
           <a zBtn="secondary" size="sm" routerLink="/graph">Handoff-Hub öffnen</a>

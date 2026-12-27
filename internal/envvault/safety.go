@@ -43,6 +43,9 @@ func resolveSafeEnvTargetInRoot(repoPath, targetFile string) (string, string, st
 		return "", "", "", fmt.Errorf("resolve repo symlinks: %w", err)
 	}
 	realRepo = filepath.Clean(realRepo)
+	if config.IsProtectedPath(absRepo) || config.IsProtectedPath(realRepo) {
+		return "", "", "", config.ErrProtectedPath
+	}
 
 	rawTarget := strings.TrimSpace(targetFile)
 	if rawTarget == "" {
@@ -89,8 +92,11 @@ func resolveSafeEnvTargetInRoot(repoPath, targetFile string) (string, string, st
 	}
 	defer root.Close()
 
-	// Verify parent directory exists inside repo and does not symlink outside.
+	// Verify parent directory exists inside repo with no symlink components and is not protected.
 	parentDirRel := filepath.Dir(cleanRel)
+	if err := verifyNoSymlinkParentsInRoot(root, parentDirRel); err != nil {
+		return "", "", "", err
+	}
 	parentDir := filepath.Dir(absTarget)
 	parentInfo, err := root.Stat(parentDirRel)
 	if err != nil || !parentInfo.IsDir() {
@@ -100,27 +106,88 @@ func resolveSafeEnvTargetInRoot(repoPath, targetFile string) (string, string, st
 	if err != nil {
 		return "", "", "", fmt.Errorf("resolve parent directory symlinks: %w", err)
 	}
+	realParent = filepath.Clean(realParent)
 	if !isPathWithinDir(realRepo, realParent) {
 		return "", "", "", fmt.Errorf("targetFile parent escapes repository via symlink: %q", targetFile)
 	}
 	if config.IsProtectedPath(realParent) || config.IsProtectedPath(filepath.ToSlash(realParent)+"/") {
 		return "", "", "", config.ErrProtectedPath
 	}
+	absTarget = filepath.Join(realParent, base)
 
-	// If target itself already exists, verify it is not a directory and does not symlink outside repo.
+	// If target itself already exists, verify it is not a directory and does not escape repo or target protected paths.
 	if linfo, err := root.Lstat(cleanRel); err == nil {
 		if linfo.IsDir() {
 			return "", "", "", fmt.Errorf("targetFile is a directory: %q", cleanRel)
 		}
 		if linfo.Mode()&os.ModeSymlink != 0 {
-			realTarget, err := filepath.EvalSymlinks(absTarget)
-			if err != nil || !isPathWithinDir(realRepo, realTarget) || config.IsProtectedPath(filepath.ToSlash(filepath.Dir(realTarget))+"/") || !isLocalEnvFilename(filepath.Base(realTarget)) {
-				return "", "", "", fmt.Errorf("targetFile symlink escapes repository or targets protected path: %q", targetFile)
+			if err := verifySafeTargetSymlinkInRoot(root, realRepo, cleanRel, targetFile, isLocalEnvFilename); err != nil {
+				return "", "", "", err
 			}
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", "", "", fmt.Errorf("stat targetFile: %w", err)
 	}
 
 	return realRepo, filepath.ToSlash(cleanRel), absTarget, nil
+}
+
+func verifyNoSymlinkParentsInRoot(root *os.Root, parentDirRel string) error {
+	cleanParent := filepath.Clean(parentDirRel)
+	if cleanParent == "." || cleanParent == "" {
+		return nil
+	}
+	cur := ""
+	for _, seg := range strings.Split(filepath.ToSlash(cleanParent), "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			return fmt.Errorf("path traversal rejected in target parent: %q", parentDirRel)
+		}
+		if cur == "" {
+			cur = seg
+		} else {
+			cur = filepath.Join(cur, seg)
+		}
+		info, err := root.Lstat(cur)
+		if err != nil {
+			return fmt.Errorf("target parent directory does not exist: %s", cleanParent)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("targetFile parent symlink rejected: %q", parentDirRel)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("target parent is not a directory: %s", cur)
+		}
+		if config.IsProtectedPath(cur) || config.IsProtectedPath(filepath.ToSlash(cur)+"/") {
+			return config.ErrProtectedPath
+		}
+	}
+	return nil
+}
+
+func verifySafeTargetSymlinkInRoot(root *os.Root, realRepo, relOS, displayTarget string, validBase func(string) bool) error {
+	absTarget := filepath.Join(realRepo, relOS)
+	realTarget, err := filepath.EvalSymlinks(absTarget)
+	if err != nil {
+		return fmt.Errorf("targetFile symlink escapes repository or targets protected path: %q", displayTarget)
+	}
+	realTarget = filepath.Clean(realTarget)
+	if !isPathWithinDir(realRepo, realTarget) || config.IsProtectedPath(filepath.Dir(realTarget)) || config.IsProtectedPath(filepath.ToSlash(filepath.Dir(realTarget))+"/") || !validBase(filepath.Base(realTarget)) {
+		return fmt.Errorf("targetFile symlink escapes repository or targets protected path: %q", displayTarget)
+	}
+	// Enforce OS root containment (rejects absolute symlinks and escapes even within realRepo).
+	f, err := root.Open(relOS)
+	if err != nil {
+		return fmt.Errorf("targetFile symlink rejected by repository root: %w", err)
+	}
+	defer f.Close()
+	finfo, err := f.Stat()
+	if err != nil || !finfo.Mode().IsRegular() {
+		return fmt.Errorf("targetFile symlink does not resolve to a regular file: %q", displayTarget)
+	}
+	return nil
 }
 
 func isPathWithinDir(baseDir, candidate string) bool {
@@ -151,12 +218,60 @@ func isLocalEnvFilename(name string) bool {
 	return isEnvFilename(name) && !isExampleEnvFile(name)
 }
 
-func writeFileStrict0600(targetPath string, data []byte) error {
-	return writeFileModeAtomic(targetPath, data, 0o600)
+func writeFileStrict0600InRoot(realRepo, relTarget string, data []byte) error {
+	return writeFileModeAtomicInRoot(realRepo, relTarget, data, 0o600, isLocalEnvFilename)
 }
 
-func writeFileModeAtomic(targetPath string, data []byte, mode os.FileMode) error {
-	return fsutil.WriteFileAtomic(targetPath, data, mode)
+func writeFileModeAtomicInRoot(realRepo, relTarget string, data []byte, mode os.FileMode, validBase func(string) bool) error {
+	if config.IsProtectedPath(realRepo) {
+		return config.ErrProtectedPath
+	}
+	root, err := os.OpenRoot(realRepo)
+	if err != nil {
+		return fmt.Errorf("open repository root: %w", err)
+	}
+	defer root.Close()
+
+	relOS := filepath.FromSlash(relTarget)
+	parentRel := filepath.Dir(relOS)
+	if err := verifyNoSymlinkParentsInRoot(root, parentRel); err != nil {
+		return err
+	}
+	if linfo, err := root.Lstat(relOS); err == nil {
+		if linfo.IsDir() {
+			return fmt.Errorf("targetFile is a directory: %q", relTarget)
+		}
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			if err := verifySafeTargetSymlinkInRoot(root, realRepo, relOS, relTarget, validBase); err != nil {
+				return err
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	parentRoot, err := root.OpenRoot(parentRel)
+	if err != nil {
+		return fmt.Errorf("open target parent root: %w", err)
+	}
+	defer parentRoot.Close()
+
+	parentDir := realRepo
+	if parentRel != "." {
+		parentDir = filepath.Join(realRepo, parentRel)
+	}
+	if config.IsProtectedPath(parentDir) {
+		return config.ErrProtectedPath
+	}
+	rootInfo, err := parentRoot.Stat(".")
+	if err != nil {
+		return fmt.Errorf("stat target parent root: %w", err)
+	}
+	diskInfo, err := os.Stat(parentDir)
+	if err != nil || !os.SameFile(rootInfo, diskInfo) {
+		return fmt.Errorf("target parent directory changed during write: %q", relTarget)
+	}
+	return fsutil.WriteFileAtomic(filepath.Join(parentDir, filepath.Base(relOS)), data, mode)
 }
 
 // --- .gitignore & Git tracking helpers ---
@@ -173,8 +288,41 @@ type gitIgnoreMatcher struct {
 }
 
 func loadGitIgnoreMatcher(repoPath string) gitIgnoreMatcher {
-	data, err := os.ReadFile(filepath.Join(repoPath, ".gitignore"))
+	absRepo, err := filepath.Abs(repoPath)
 	if err != nil {
+		return gitIgnoreMatcher{}
+	}
+	realRepo, err := filepath.EvalSymlinks(absRepo)
+	if err != nil {
+		return gitIgnoreMatcher{}
+	}
+	realRepo = filepath.Clean(realRepo)
+	if config.IsProtectedPath(repoPath) || config.IsProtectedPath(absRepo) || config.IsProtectedPath(realRepo) {
+		return gitIgnoreMatcher{}
+	}
+
+	gitIgnorePath := filepath.Join(realRepo, ".gitignore")
+	var data []byte
+	if linfo, err := os.Lstat(gitIgnorePath); err == nil {
+		if linfo.IsDir() {
+			return gitIgnoreMatcher{}
+		}
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			realGI, err := filepath.EvalSymlinks(gitIgnorePath)
+			if err != nil || !isPathWithinDir(realRepo, realGI) || config.IsProtectedPath(realGI) || config.IsProtectedPath(filepath.Dir(realGI)) {
+				return gitIgnoreMatcher{}
+			}
+			data, err = os.ReadFile(realGI)
+			if err != nil {
+				return gitIgnoreMatcher{}
+			}
+		} else {
+			data, err = fsutil.ReadFileInRoot(realRepo, ".gitignore", 0)
+			if err != nil {
+				return gitIgnoreMatcher{}
+			}
+		}
+	} else {
 		return gitIgnoreMatcher{}
 	}
 	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
@@ -257,20 +405,45 @@ func (r gitIgnoreRule) matches(clean, base string) bool {
 }
 
 func ensureGitIgnoreEntries(repoPath, targetRel string) (bool, error) {
+	if strings.TrimSpace(repoPath) == "" {
+		return false, errors.New("repoPath is required")
+	}
 	if config.IsProtectedPath(repoPath) {
 		return false, config.ErrProtectedPath
 	}
-	gitIgnorePath := filepath.Join(repoPath, ".gitignore")
-	if linfo, err := os.Lstat(gitIgnorePath); err == nil && linfo.Mode()&os.ModeSymlink != 0 {
-		absRepo, _ := filepath.Abs(repoPath)
-		realRepo, _ := filepath.EvalSymlinks(absRepo)
-		realGI, err := filepath.EvalSymlinks(gitIgnorePath)
-		if err != nil || !isPathWithinDir(realRepo, realGI) || config.IsProtectedPath(realGI) {
-			return false, errors.New("refusing to modify .gitignore symlink outside repository")
-		}
+	absRepo, err := filepath.Abs(repoPath)
+	if err != nil {
+		return false, fmt.Errorf("resolve repo path: %w", err)
+	}
+	realRepo, err := filepath.EvalSymlinks(absRepo)
+	if err != nil {
+		return false, fmt.Errorf("resolve repo symlinks: %w", err)
+	}
+	realRepo = filepath.Clean(realRepo)
+	if config.IsProtectedPath(absRepo) || config.IsProtectedPath(realRepo) {
+		return false, config.ErrProtectedPath
 	}
 
-	matcher := loadGitIgnoreMatcher(repoPath)
+	gitIgnorePath := filepath.Join(realRepo, ".gitignore")
+	isSymlink := false
+	readPath := gitIgnorePath
+	if linfo, err := os.Lstat(gitIgnorePath); err == nil {
+		if linfo.IsDir() {
+			return false, errors.New(".gitignore is a directory")
+		}
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			realGI, err := filepath.EvalSymlinks(gitIgnorePath)
+			if err != nil || !isPathWithinDir(realRepo, realGI) || config.IsProtectedPath(realGI) || config.IsProtectedPath(filepath.Dir(realGI)) {
+				return false, errors.New("refusing to modify .gitignore symlink outside repository")
+			}
+			isSymlink = true
+			readPath = realGI
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("stat .gitignore: %w", err)
+	}
+
+	matcher := loadGitIgnoreMatcher(realRepo)
 	desired := []string{".env", ".env.local"}
 	cleanTarget := filepath.ToSlash(filepath.Clean(targetRel))
 	if cleanTarget != "" && cleanTarget != ".env" && cleanTarget != ".env.local" && isLocalEnvFilename(cleanTarget) {
@@ -288,10 +461,17 @@ func ensureGitIgnoreEntries(repoPath, targetRel string) (bool, error) {
 	}
 
 	var existing []byte
-	if data, err := os.ReadFile(gitIgnorePath); err == nil {
-		existing = data
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return false, fmt.Errorf("read .gitignore: %w", err)
+	var readErr error
+	if isSymlink {
+		existing, readErr = os.ReadFile(readPath)
+	} else {
+		existing, readErr = fsutil.ReadFileInRoot(realRepo, ".gitignore", 0)
+	}
+	if readErr != nil {
+		if !errors.Is(readErr, os.ErrNotExist) {
+			return false, fmt.Errorf("read .gitignore: %w", readErr)
+		}
+		existing = nil
 	}
 
 	var buf bytes.Buffer

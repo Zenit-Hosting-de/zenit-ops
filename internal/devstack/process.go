@@ -94,10 +94,13 @@ func (m *Manager) launchProcessLocked(
 	}
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
+		_ = stdoutPipe.Close()
 		return ServiceRuntime{}, nil, nil, nil, nil, 0, fmt.Errorf("stderr pipe: %w", err)
 	}
 
 	if err := cmd.Start(); err != nil {
+		_ = stdoutPipe.Close()
+		_ = stderrPipe.Close()
 		return ServiceRuntime{}, nil, nil, nil, nil, 0, fmt.Errorf("start service %q: %w", spec.Name, err)
 	}
 
@@ -116,6 +119,8 @@ func (m *Manager) launchProcessLocked(
 	svc.lastError = ""
 	svc.stopping = false
 	svc.done = done
+	svc.stdoutPipe = stdoutPipe
+	svc.stderrPipe = stderrPipe
 	if resetLogs {
 		svc.logs = make([]LogLine, 0, 64)
 		svc.errorCount = 0
@@ -189,6 +194,8 @@ func (m *Manager) monitorProcess(
 		wasStopping := svc.stopping
 		svc.cmd = nil
 		svc.pid = 0
+		svc.stdoutPipe = nil
+		svc.stderrPipe = nil
 		svc.stoppedAt = &now
 		svc.exitCode = exitCode
 		restartSpec = cloneServiceSpec(svc.spec)
@@ -449,6 +456,8 @@ func (m *Manager) Stop(wsID, serviceID string) (ServiceRuntime, error) {
 	svc.stopping = true
 	cmd := svc.cmd
 	done := svc.done
+	stdoutPipe := svc.stdoutPipe
+	stderrPipe := svc.stderrPipe
 	expectedGen := svc.gen
 	m.mu.Unlock()
 
@@ -462,6 +471,16 @@ func (m *Manager) Stop(wsID, serviceID string) (ServiceRuntime, error) {
 			select {
 			case <-done:
 			case <-time.After(stopKillWaitTimeout):
+				if stdoutPipe != nil {
+					_ = stdoutPipe.Close()
+				}
+				if stderrPipe != nil {
+					_ = stderrPipe.Close()
+				}
+				select {
+				case <-done:
+				case <-time.After(stopKillWaitTimeout):
+				}
 			}
 		}
 	}
@@ -471,6 +490,8 @@ func (m *Manager) Stop(wsID, serviceID string) (ServiceRuntime, error) {
 	if svc.cmd == cmd {
 		svc.cmd = nil
 		svc.pid = 0
+		svc.stdoutPipe = nil
+		svc.stderrPipe = nil
 		svc.stoppedAt = &now
 	}
 	if svc.gen == expectedGen {

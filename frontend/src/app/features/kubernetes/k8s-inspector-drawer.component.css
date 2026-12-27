@@ -37,6 +37,10 @@
   gap: var(--space-1);
 }
 
+.k8s-drawer__title {
+  margin: 0;
+}
+
 .k8s-drawer__bar {
   display: flex;
   flex-wrap: wrap;

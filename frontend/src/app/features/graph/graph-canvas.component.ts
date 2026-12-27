@@ -6,6 +6,7 @@ import {
   input,
   output,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import type { ElementRef } from '@angular/core';
@@ -151,8 +152,12 @@ export class GraphCanvasComponent {
 
   constructor() {
     effect(() => {
-      if (!this.canUseFocusMode() && this.focusMode()) {
-        this.focusMode.set(false);
+      if (!this.canUseFocusMode()) {
+        untracked(() => {
+          if (this.focusMode()) {
+            this.focusMode.set(false);
+          }
+        });
       }
     });
   }

@@ -453,6 +453,23 @@ func resolveValidatedDir(rawPath string) (string, error) {
 	return filepath.Clean(resolved), nil
 }
 
+func checkExistingAncestorProtected(p string) error {
+	cur := filepath.Clean(p)
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			if IsProtectedPath(resolved) {
+				return ErrProtectedPath
+			}
+			return nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return nil
+		}
+		cur = parent
+	}
+}
+
 // AddWorkspace validates and adds a local directory as a workspace.
 func (s *Store) AddWorkspace(name, rawPath, group, defaultProvider string) (Workspace, error) {
 	rawPath = strings.TrimSpace(rawPath)
@@ -662,6 +679,9 @@ func (s *Store) SetLayers(workspaceID string, layers []LayerConfig) ([]LayerConf
 		l.AutoBranchPrefix = strings.TrimSpace(l.AutoBranchPrefix)
 		l.AgentProfile = strings.TrimSpace(l.AgentProfile)
 		l.Access = strings.TrimSpace(l.Access)
+		if strings.ContainsRune(l.ContractFile, 0) || strings.ContainsRune(l.Path, 0) {
+			return nil, errors.New("invalid path: contains NUL byte")
+		}
 		if IsProtectedPath(l.ContractFile) || IsProtectedPath(l.Path) {
 			return nil, ErrProtectedPath
 		}
@@ -695,11 +715,32 @@ func (s *Store) SetLayers(workspaceID string, layers []LayerConfig) ([]LayerConf
 					exact = filepath.Join(wsPath, exact)
 				}
 				exact = filepath.Clean(exact)
-				if !isExistingDir(exact) {
+				if _, lstatErr := os.Lstat(exact); lstatErr == nil {
+					resolved, err := resolveValidatedDir(exact)
+					if err != nil {
+						if errors.Is(err, ErrProtectedPath) {
+							return nil, ErrProtectedPath
+						}
+						return nil, fmt.Errorf("layer %s %w", normalized[j].ID, err)
+					}
+					normalized[j].Path = resolved
+				} else if errors.Is(lstatErr, os.ErrNotExist) {
+					if err := checkExistingAncestorProtected(exact); err != nil {
+						return nil, err
+					}
 					healed := ResolveLayerPath(wsPath, raw, normalized[j].Role)
 					if healed != exact && isExistingDir(healed) {
-						normalized[j].Path = healed
+						resolved, err := resolveValidatedDir(healed)
+						if err != nil {
+							if errors.Is(err, ErrProtectedPath) {
+								return nil, ErrProtectedPath
+							}
+							continue
+						}
+						normalized[j].Path = resolved
 					}
+				} else {
+					return nil, fmt.Errorf("layer %s path not accessible: %w", normalized[j].ID, lstatErr)
 				}
 			}
 			s.cfg.Workspaces[i].Layers = normalized

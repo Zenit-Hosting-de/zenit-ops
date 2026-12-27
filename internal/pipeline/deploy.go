@@ -65,21 +65,21 @@ func (e *Engine) StartAsyncDeploy(workspaceID, runID string, opts DeployRunOptio
 		}
 	}
 	if e.deployCancels == nil {
-		e.deployCancels = make(map[string]context.CancelFunc)
+		e.deployCancels = make(map[string]*deployCancelEntry)
 	}
-	if prevCancel, exists := e.deployCancels[runID]; exists && prevCancel != nil {
-		prevCancel()
+	if prevEntry, exists := e.deployCancels[runID]; exists && prevEntry != nil && prevEntry.cancel != nil {
+		prevEntry.cancel()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
-	e.deployCancels[runID] = cancel
+	entry := &deployCancelEntry{cancel: cancel}
+	e.deployCancels[runID] = entry
 	e.mu.Unlock()
 
 	go func() {
 		defer func() {
 			cancel()
 			e.mu.Lock()
-			if cur, exists := e.deployCancels[runID]; exists {
-				_ = cur
+			if cur, exists := e.deployCancels[runID]; exists && cur == entry {
 				delete(e.deployCancels, runID)
 			}
 			e.mu.Unlock()

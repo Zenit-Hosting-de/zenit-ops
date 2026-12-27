@@ -54,6 +54,7 @@ import {
   kindBadgeStatus,
   kindLabel,
   parseTestRoutesText,
+  safeExternalUrl,
   slugifyEnvironmentName,
 } from './environments-ui.util';
 
@@ -94,6 +95,7 @@ export class EnvironmentsComponent {
   readonly kindBadgeStatus = kindBadgeStatus;
   readonly dbAccessLabel = dbAccessLabel;
   readonly healthBadgeText = healthBadgeText;
+  readonly safeExternalUrl = safeExternalUrl;
 
   readonly workspaceId = computed(() => this.state.selectedWorkspaceIdResolved());
   readonly workspaceLayers = computed<LayerConfig[]>(
@@ -118,6 +120,7 @@ export class EnvironmentsComponent {
   readonly k8sNamespaces = signal<string[]>([]);
   readonly k8sContexts = computed(() => this.k8sOverview()?.contexts ?? []);
   private k8sMetadataLoaded = false;
+  private k8sNsReqSeq = 0;
 
   // Preset bootstrap form
   readonly showPresetForm = signal<boolean>(false);
@@ -262,23 +265,28 @@ export class EnvironmentsComponent {
       if (k8sRes?.kubectlAvailable && k8sRes.currentContext) {
         await this.loadNamespacesForContext(k8sRes.currentContext);
       } else {
+        this.k8sNsReqSeq++;
         this.k8sNamespaces.set([]);
       }
     } catch {
+      this.k8sNsReqSeq++;
       this.k8sOverview.set(null);
       this.k8sNamespaces.set([]);
     }
   }
 
   private async loadNamespacesForContext(ctx: string): Promise<void> {
+    const seq = ++this.k8sNsReqSeq;
     if (!ctx.trim()) {
       this.k8sNamespaces.set([]);
       return;
     }
     try {
       const res = await this.coreApi.getK8sNamespaces(ctx);
+      if (seq !== this.k8sNsReqSeq) return;
       this.k8sNamespaces.set(res.namespaces ?? []);
     } catch {
+      if (seq !== this.k8sNsReqSeq) return;
       this.k8sNamespaces.set([]);
     }
   }

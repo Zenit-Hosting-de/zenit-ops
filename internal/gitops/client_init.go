@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
@@ -16,6 +17,9 @@ import (
 func InitRepository(ctx context.Context, req InitRepoRequest) (InitRepoResult, error) {
 	parentDir, err := chgExpandHomeDir(req.ParentDir)
 	if err != nil {
+		return InitRepoResult{OK: false, Error: err.Error()}, err
+	}
+	if err := chgRejectProtectedPath(parentDir); err != nil {
 		return InitRepoResult{OK: false, Error: err.Error()}, err
 	}
 
@@ -44,6 +48,9 @@ func InitRepository(ctx context.Context, req InitRepoRequest) (InitRepoResult, e
 	}
 
 	targetPath := filepath.Join(parentDir, folderName)
+	if err := chgRejectProtectedPath(targetPath); err != nil {
+		return InitRepoResult{OK: false, RepoPath: targetPath, Error: err.Error()}, err
+	}
 	if _, statErr := os.Stat(targetPath); statErr == nil {
 		err := fmt.Errorf("target directory already exists: %s", targetPath)
 		return InitRepoResult{OK: false, RepoPath: targetPath, Error: err.Error()}, err
@@ -113,6 +120,20 @@ func InitRepository(ctx context.Context, req InitRepoRequest) (InitRepoResult, e
 }
 
 // --- Unexported helpers (all strictly prefixed with `chg`) ---
+
+func chgRejectProtectedPath(p string) error {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return fmt.Errorf("resolve path %s: %w", p, err)
+	}
+	if config.IsProtectedPath(abs) {
+		return fmt.Errorf("%w: %s", config.ErrProtectedPath, p)
+	}
+	if resolved := canonicalizePath(abs); config.IsProtectedPath(resolved) {
+		return fmt.Errorf("%w: %s", config.ErrProtectedPath, p)
+	}
+	return nil
+}
 
 func chgExpandHomeDir(dir string) (string, error) {
 	d := strings.TrimSpace(dir)

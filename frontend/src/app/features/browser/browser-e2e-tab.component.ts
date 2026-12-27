@@ -3,6 +3,7 @@ import {
   Component,
   inject,
   input,
+  linkedSignal,
   output,
   signal,
 } from '@angular/core';
@@ -50,6 +51,7 @@ import {
   formatTimestamp,
   getStepActionMeta,
   networkResponseBody,
+  safeScreenshotDataUrl,
   toPositiveInt,
 } from './browser.constants';
 
@@ -123,6 +125,16 @@ export class BrowserE2eTabComponent {
 
   readonly stepActionMeta = STEP_ACTION_META;
 
+  readonly localSavedScenarios = linkedSignal<readonly BrowserTestScenario[]>(() =>
+    this.savedScenarios(),
+  );
+  readonly localScenarioSteps = linkedSignal<readonly BrowserTestStep[]>(() =>
+    this.scenarioSteps(),
+  );
+  readonly localExpandedScreenshots = linkedSignal<Readonly<Record<string, boolean>>>(() =>
+    this.expandedScreenshots(),
+  );
+
   readonly savingScenario = signal<boolean>(false);
   readonly deletingScenarioId = signal<string>('');
   readonly runningTest = signal<boolean>(false);
@@ -130,6 +142,7 @@ export class BrowserE2eTabComponent {
 
   readonly stepMeta = getStepActionMeta;
   readonly networkResponseBody = networkResponseBody;
+  readonly safeScreenshotDataUrl = safeScreenshotDataUrl;
   readonly formatBodySize = formatBodySize;
   readonly formatResponseBodyPreview = formatResponseBodyPreview;
   readonly formatStepTargetValue = formatStepTargetValue;
@@ -145,7 +158,9 @@ export class BrowserE2eTabComponent {
     this.scenarioBaseUrlChange.emit(sc.baseUrl || this.targetUrl());
     this.scenarioViewportWidthChange.emit(sc.viewportWidth || 1440);
     this.scenarioViewportHeightChange.emit(sc.viewportHeight || 900);
-    this.scenarioStepsChange.emit((sc.steps ?? []).map((s) => ({ ...s })));
+    const steps = (sc.steps ?? []).map((s) => ({ ...s }));
+    this.localScenarioSteps.set(steps);
+    this.scenarioStepsChange.emit(steps);
     this.toast.info(`Gespeichertes Szenario „${sc.name}“ geladen.`);
   }
 
@@ -159,7 +174,7 @@ export class BrowserE2eTabComponent {
     const ws = this.workspace();
     if (!ws || this.savingScenario()) return;
 
-    const steps = this.scenarioSteps();
+    const steps = this.localScenarioSteps();
     if (steps.length === 0) {
       this.toast.warning('Bitte mindestens einen Test-Schritt hinzufügen.');
       return;
@@ -183,18 +198,20 @@ export class BrowserE2eTabComponent {
         viewportHeight: this.scenarioViewportHeight(),
         steps: buildNormalizedSteps(steps),
       });
+      if (this.workspace()?.id !== ws.id) return;
       const saved = res.scenario;
       this.activeScenarioIdChange.emit(saved.id);
       this.scenarioNameChange.emit(saved.name);
-      const list = this.savedScenarios();
+      const list = this.localSavedScenarios();
       const exists = list.some((s) => s.id === saved.id);
-      this.savedScenariosChange.emit(
-        exists
-          ? list.map((s) => (s.id === saved.id ? saved : s))
-          : [saved, ...list],
-      );
+      const next = exists
+        ? list.map((s) => (s.id === saved.id ? saved : s))
+        : [saved, ...list];
+      this.localSavedScenarios.set(next);
+      this.savedScenariosChange.emit(next);
       this.toast.success(`Szenario „${saved.name}“ dauerhaft gespeichert.`);
     } catch (err: unknown) {
+      if (this.workspace()?.id !== ws.id) return;
       this.toast.error(
         extractError(err, 'E2E-Szenario konnte nicht gespeichert werden.'),
       );
@@ -210,14 +227,16 @@ export class BrowserE2eTabComponent {
     this.deletingScenarioId.set(sc.id);
     try {
       await this.deepApi.deleteScenario(ws.id, sc.id);
-      this.savedScenariosChange.emit(
-        this.savedScenarios().filter((s) => s.id !== sc.id),
-      );
+      if (this.workspace()?.id !== ws.id) return;
+      const next = this.localSavedScenarios().filter((s) => s.id !== sc.id);
+      this.localSavedScenarios.set(next);
+      this.savedScenariosChange.emit(next);
       if (this.activeScenarioId() === sc.id) {
         this.activeScenarioIdChange.emit('');
       }
       this.toast.success(`Szenario „${sc.name}“ gelöscht.`);
     } catch (err: unknown) {
+      if (this.workspace()?.id !== ws.id) return;
       this.toast.error(
         extractError(err, `Szenario „${sc.name}“ konnte nicht gelöscht werden.`),
       );
@@ -229,7 +248,7 @@ export class BrowserE2eTabComponent {
   async deleteActiveScenario(): Promise<void> {
     const id = this.activeScenarioId();
     if (!id) return;
-    const found = this.savedScenarios().find((s) => s.id === id);
+    const found = this.localSavedScenarios().find((s) => s.id === id);
     if (found) {
       await this.deleteSavedScenario(found);
     }
@@ -242,7 +261,9 @@ export class BrowserE2eTabComponent {
     this.scenarioBaseUrlChange.emit(preset.baseUrl || this.targetUrl());
     this.scenarioViewportWidthChange.emit(preset.viewportWidth || 1440);
     this.scenarioViewportHeightChange.emit(preset.viewportHeight || 900);
-    this.scenarioStepsChange.emit(preset.steps.map((s) => ({ ...s })));
+    const steps = preset.steps.map((s) => ({ ...s }));
+    this.localScenarioSteps.set(steps);
+    this.scenarioStepsChange.emit(steps);
     this.toast.info(`Szenario „${preset.name}“ in den Editor geladen.`);
   }
 
@@ -274,7 +295,7 @@ export class BrowserE2eTabComponent {
       return;
     }
 
-    const steps = this.scenarioSteps();
+    const steps = this.localScenarioSteps();
     if (steps.length === 0) {
       this.toast.warning('Bitte mindestens einen Test-Schritt hinzufügen.');
       return;
@@ -294,34 +315,37 @@ export class BrowserE2eTabComponent {
   }
 
   addStep(): void {
-    this.scenarioStepsChange.emit([
-      ...this.scenarioSteps(),
+    const next: BrowserTestStep[] = [
+      ...this.localScenarioSteps(),
       { action: 'assert_selector', target: 'main' },
-    ]);
+    ];
+    this.localScenarioSteps.set(next);
+    this.scenarioStepsChange.emit(next);
   }
 
   removeStep(index: number): void {
-    this.scenarioStepsChange.emit(
-      this.scenarioSteps().filter((_, i) => i !== index),
-    );
+    const next = this.localScenarioSteps().filter((_, i) => i !== index);
+    this.localScenarioSteps.set(next);
+    this.scenarioStepsChange.emit(next);
   }
 
   moveStep(index: number, delta: -1 | 1): void {
-    const list = this.scenarioSteps();
+    const list = this.localScenarioSteps();
     const targetIndex = index + delta;
     if (targetIndex < 0 || targetIndex >= list.length) return;
     const copy = [...list];
     const [moved] = copy.splice(index, 1);
     copy.splice(targetIndex, 0, moved);
+    this.localScenarioSteps.set(copy);
     this.scenarioStepsChange.emit(copy);
   }
 
   updateStep(index: number, patch: Partial<BrowserTestStep>): void {
-    this.scenarioStepsChange.emit(
-      this.scenarioSteps().map((step, i) =>
-        i === index ? { ...step, ...patch } : step,
-      ),
+    const next = this.localScenarioSteps().map((step, i) =>
+      i === index ? { ...step, ...patch } : step,
     );
+    this.localScenarioSteps.set(next);
+    this.scenarioStepsChange.emit(next);
   }
 
   updateStepTimeout(index: number, raw: string | number): void {
@@ -332,15 +356,17 @@ export class BrowserE2eTabComponent {
   }
 
   toggleRunScreenshot(runId: string): void {
-    const current = this.expandedScreenshots();
-    this.expandedScreenshotsChange.emit({
+    const current = this.localExpandedScreenshots();
+    const next: Record<string, boolean> = {
       ...current,
       [runId]: !current[runId],
-    });
+    };
+    this.localExpandedScreenshots.set(next);
+    this.expandedScreenshotsChange.emit(next);
   }
 
   isRunScreenshotExpanded(runId: string): boolean {
-    return !!this.expandedScreenshots()[runId];
+    return !!this.localExpandedScreenshots()[runId];
   }
 
   async copyText(text: string, label: string): Promise<void> {
@@ -359,6 +385,7 @@ export class BrowserE2eTabComponent {
     this.runningTest.set(true);
     try {
       const res = await this.api.runBrowserTest(workspaceId, scenario);
+      if (this.workspace()?.id !== workspaceId) return;
       const run: DeepBrowserTestRunResult = res.run;
       this.testRunRecorded.emit(run);
       if (run.finalScreenshot) {
@@ -375,6 +402,7 @@ export class BrowserE2eTabComponent {
         );
       }
     } catch (err: unknown) {
+      if (this.workspace()?.id !== workspaceId) return;
       this.toast.error(
         extractError(err, 'E2E-Testlauf konnte nicht ausgeführt werden.'),
       );

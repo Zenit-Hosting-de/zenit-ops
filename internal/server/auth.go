@@ -2,6 +2,7 @@ package server
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -532,10 +533,9 @@ func (a *Authenticator) Verify(candidate string) bool {
 	if c == "" || a.token == "" {
 		return false
 	}
-	if len(c) != len(a.token) {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(c), []byte(a.token)) == 1
+	candSum := sha256.Sum256([]byte(c))
+	tokSum := sha256.Sum256([]byte(a.token))
+	return subtle.ConstantTimeCompare(candSum[:], tokSum[:]) == 1
 }
 
 // ExtractToken extracts the token from Authorization Bearer header, X-Zenit-Token header, or ?token= query param.

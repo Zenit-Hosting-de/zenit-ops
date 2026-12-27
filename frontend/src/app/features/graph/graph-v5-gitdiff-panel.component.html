@@ -162,7 +162,7 @@
               </thead>
               <tbody>
                 @for (delta of rep.fileDeltas ?? []; track delta.file) {
-                  <tr class="gv5-click-row" (click)="nodeSelected.emit(delta.file)">
+                  <tr class="gv5-click-row">
                     <td>
                       <div class="gv5-cell-stack">
                         <button

@@ -117,6 +117,8 @@
               zBtn="secondary"
               size="sm"
               type="button"
+              [attr.aria-expanded]="showCreateNamespace()"
+              [attr.aria-controls]="showCreateNamespace() ? 'k8s-ns-create-panel' : null"
               (click)="toggleCreateNamespace()"
             >
               <z-icon name="add" size="sm" />
@@ -137,7 +139,7 @@
       </div>
 
       @if (showCreateNamespace()) {
-        <div class="k8s-ns-create-row">
+        <div id="k8s-ns-create-panel" class="k8s-ns-create-row">
           <div class="k8s-ns-create-field">
             <z-field label="Neuer Namespace (DNS-1123, z. B. sandbox oder dev-test)" for="k8s-new-ns">
               <input

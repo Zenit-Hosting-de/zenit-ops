@@ -108,6 +108,22 @@ var readOnlyDeniedCommands = map[string]bool{
 	"iptables":     true,
 	"ufw":          true,
 	"firewall-cmd": true,
+	"sh":           true,
+	"bash":         true,
+	"dash":         true,
+	"zsh":          true,
+	"ksh":          true,
+	"python":       true,
+	"python3":      true,
+	"perl":         true,
+	"ruby":         true,
+	"node":         true,
+	"curl":         true,
+	"wget":         true,
+	"rsync":        true,
+	"scp":          true,
+	"sftp":         true,
+	"nc":           true,
 }
 
 var readOnlyDeniedSubcommands = map[string]map[string]bool{
@@ -469,7 +485,26 @@ func checkReadOnlyViolation(command string) (string, bool) {
 		case "env":
 			idx++
 			for idx < len(fields) && (strings.HasPrefix(fields[idx], "-") || isEnvAssignmentToken(fields[idx])) {
-				if fields[idx] == "-u" || fields[idx] == "--unset" || fields[idx] == "-c" || fields[idx] == "--chdir" {
+				envTok := fields[idx]
+				if envTok == "--" {
+					idx++
+					break
+				}
+				if envTok == "--split-string" || strings.HasPrefix(envTok, "--split-string=") {
+					return "env -S", true
+				}
+				if strings.HasPrefix(envTok, "-") && !strings.HasPrefix(envTok, "--") {
+					for j := 1; j < len(envTok); j++ {
+						switch envTok[j] {
+						case 's':
+							return "env -S", true
+						case 'u', 'c':
+							// -u/-C consume the remainder of the short-flag token (or next arg if standalone).
+							j = len(envTok)
+						}
+					}
+				}
+				if envTok == "-u" || envTok == "--unset" || envTok == "-c" || envTok == "--chdir" {
 					idx += 2
 					continue
 				}
@@ -566,16 +601,8 @@ func checkReadOnlyViolation(command string) (string, bool) {
 			return "git " + sub, true
 		}
 	case "sed":
-		for _, a := range args {
-			if a == "--" {
-				break
-			}
-			if a == "-i" || strings.HasPrefix(a, "-i") || a == "--in-place" || strings.HasPrefix(a, "--in-place=") {
-				return "sed -i", true
-			}
-			if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'i') {
-				return "sed -i", true
-			}
+		if denied, ok := checkSedReadOnlyViolation(args); ok {
+			return denied, true
 		}
 	case "find":
 		for _, a := range args {
@@ -593,6 +620,262 @@ func checkReadOnlyViolation(command string) (string, bool) {
 	}
 
 	return "", false
+}
+
+func checkSedReadOnlyViolation(args []string) (string, bool) {
+	sawScript := false
+	inFlags := true
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if inFlags && a == "--" {
+			inFlags = false
+			continue
+		}
+		if inFlags && strings.HasPrefix(a, "-") && a != "-" {
+			if a == "-i" || strings.HasPrefix(a, "-i") || a == "--in-place" || strings.HasPrefix(a, "--in-place=") {
+				return "sed -i", true
+			}
+			if a == "--expression" {
+				sawScript = true
+				if i+1 < len(args) {
+					i++
+					if denied, ok := sedScriptHasExecOrWrite(stripPOSIXQuotes(args[i])); ok {
+						return denied, true
+					}
+				}
+				continue
+			}
+			if strings.HasPrefix(a, "--expression=") {
+				sawScript = true
+				if denied, ok := sedScriptHasExecOrWrite(stripPOSIXQuotes(strings.TrimPrefix(a, "--expression="))); ok {
+					return denied, true
+				}
+				continue
+			}
+			if a == "--file" || a == "--line-length" {
+				if a == "--file" {
+					sawScript = true
+				}
+				i++
+				continue
+			}
+			if strings.HasPrefix(a, "--file=") {
+				sawScript = true
+				continue
+			}
+			if strings.HasPrefix(a, "--") {
+				continue
+			}
+			for j := 1; j < len(a); j++ {
+				switch a[j] {
+				case 'i':
+					return "sed -i", true
+				case 'e':
+					sawScript = true
+					if j+1 < len(a) {
+						if denied, ok := sedScriptHasExecOrWrite(stripPOSIXQuotes(a[j+1:])); ok {
+							return denied, true
+						}
+					} else if i+1 < len(args) {
+						i++
+						if denied, ok := sedScriptHasExecOrWrite(stripPOSIXQuotes(args[i])); ok {
+							return denied, true
+						}
+					}
+					j = len(a)
+				case 'f', 'l':
+					if a[j] == 'f' {
+						sawScript = true
+					}
+					if j+1 >= len(a) {
+						i++
+					}
+					j = len(a)
+				}
+			}
+			continue
+		}
+		if !sawScript {
+			sawScript = true
+			if denied, ok := sedScriptHasExecOrWrite(stripPOSIXQuotes(a)); ok {
+				return denied, true
+			}
+		}
+	}
+	return "", false
+}
+
+func sedScriptHasExecOrWrite(script string) (string, bool) {
+	s := script
+	i := 0
+	for i < len(s) {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r' || s[i] == ';' || s[i] == '}') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		if s[i] == '#' {
+			for i < len(s) && s[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		i = skipSedAddress(s, i)
+		i = skipSedSpaces(s, i)
+		if i < len(s) && s[i] == ',' {
+			i++
+			i = skipSedSpaces(s, i)
+			i = skipSedAddress(s, i)
+			i = skipSedSpaces(s, i)
+		}
+		for i < len(s) && s[i] == '!' {
+			i++
+			i = skipSedSpaces(s, i)
+		}
+		if i >= len(s) {
+			break
+		}
+		cmd := s[i]
+		i++
+		if cmd == '{' || cmd == ';' || cmd == '}' || cmd == '\n' || cmd == '\r' {
+			continue
+		}
+		switch cmd {
+		case 'e':
+			return "sed e", true
+		case 'w':
+			return "sed w", true
+		case 's', 'y':
+			if i >= len(s) {
+				break
+			}
+			delim := s[i]
+			i++
+			i = skipUntilUnescaped(s, i, delim)
+			i = skipUntilUnescaped(s, i, delim)
+			if cmd == 's' {
+				for i < len(s) && s[i] != ';' && s[i] != '\n' && s[i] != '}' {
+					switch s[i] {
+					case 'e':
+						return "sed s///e", true
+					case 'w':
+						return "sed s///w", true
+					}
+					i++
+				}
+			}
+		case 'a', 'i', 'c':
+			for i < len(s) && s[i] != '\n' {
+				if s[i] == '\\' && i+1 < len(s) {
+					i += 2
+					continue
+				}
+				i++
+			}
+		default:
+			for i < len(s) && s[i] != ';' && s[i] != '\n' && s[i] != '}' {
+				i++
+			}
+		}
+	}
+	return "", false
+}
+
+func skipSedSpaces(s string, i int) int {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	return i
+}
+
+func skipSedAddress(s string, i int) int {
+	if i >= len(s) {
+		return i
+	}
+	switch s[i] {
+	case '$':
+		return i + 1
+	case '/':
+		return skipUntilUnescaped(s, i+1, '/')
+	case '\\':
+		if i+1 < len(s) {
+			delim := s[i+1]
+			return skipUntilUnescaped(s, i+2, delim)
+		}
+		return i + 1
+	case '+', '~':
+		i++
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		return i
+	}
+	if s[i] >= '0' && s[i] <= '9' {
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i < len(s) && s[i] == '~' {
+			i++
+			for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+				i++
+			}
+		}
+	}
+	return i
+}
+
+func skipUntilUnescaped(s string, i int, delim byte) int {
+	for i < len(s) {
+		if s[i] == '\\' && i+1 < len(s) {
+			i += 2
+			continue
+		}
+		if s[i] == delim {
+			return i + 1
+		}
+		i++
+	}
+	return i
+}
+
+func stripPOSIXQuotes(tok string) string {
+	if !strings.ContainsAny(tok, `"'`) {
+		return tok
+	}
+	var b strings.Builder
+	b.Grow(len(tok))
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(tok); i++ {
+		ch := tok[i]
+		if inSingle {
+			if ch == '\'' {
+				inSingle = false
+				continue
+			}
+			b.WriteByte(ch)
+			continue
+		}
+		if inDouble {
+			if ch == '"' {
+				inDouble = false
+				continue
+			}
+			b.WriteByte(ch)
+			continue
+		}
+		if ch == '\'' {
+			inSingle = true
+			continue
+		}
+		if ch == '"' {
+			inDouble = true
+			continue
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
 }
 
 func isEnvAssignmentToken(tok string) bool {

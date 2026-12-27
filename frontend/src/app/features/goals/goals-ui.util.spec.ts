@@ -274,7 +274,16 @@ describe('goals-ui.util', () => {
 
       expect(
         computeGoalProgress(
-          makeGoal({ progress: { total: 5, done: 3, inProgress: 1, percent: 60 } }),
+          makeGoal({
+            progress: {
+              totalTasks: 5,
+              completedTasks: 3,
+              inProgressTasks: 1,
+              reviewTasks: 0,
+              backlogTasks: 1,
+              percent: 60,
+            },
+          }),
           [],
         ),
       ).toEqual({

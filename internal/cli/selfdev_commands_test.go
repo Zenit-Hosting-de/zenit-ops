@@ -78,14 +78,14 @@ func TestSelfDev_HelpFlagsAndRootHelp(t *testing.T) {
 		}
 	}
 
-	// Root `help` must document self-verify, self-promote, self-improve, self-status and 80 Tools.
+	// Root `help` must document self-verify, self-promote, self-improve, self-status and 96 Tools.
 	var helpOut, helpErr bytes.Buffer
 	handled, code := Run([]string{"help"}, &helpOut, &helpErr, "1.19.0", dataDir)
 	if !handled || code != 0 {
 		t.Fatalf("help failed: handled=%v code=%d stderr=%q", handled, code, helpErr.String())
 	}
 	hText := helpOut.String()
-	for _, want := range []string{"self-status", "self-verify", "self-promote", "self-improve", "80 Tools"} {
+	for _, want := range []string{"self-status", "self-verify", "self-promote", "self-improve", "96 Tools"} {
 		if !strings.Contains(hText, want) {
 			t.Fatalf("help output missing %q:\n%s", want, hText)
 		}

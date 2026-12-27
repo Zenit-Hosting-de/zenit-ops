@@ -393,10 +393,8 @@ export interface RunCostSummary {
   otherLayers: number;
   estimatedQuotaSavedPct: number;
   layers: LayerModelSummary[];
-  inputTokens?: number;
-  outputTokens?: number;
-  cacheTokens?: number;
-  totalTokens?: number;
+  totalTokensIn?: number;
+  totalTokensOut?: number;
   totalCostUsd?: number;
 }
 

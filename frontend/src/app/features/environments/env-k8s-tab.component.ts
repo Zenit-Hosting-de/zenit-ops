@@ -65,10 +65,15 @@ export class EnvK8sTabComponent {
 
   readonly podPhaseStatus = podPhaseStatus;
 
+  private snapshotReqSeq = 0;
+  private podLogsReqSeq = 0;
+
   constructor() {
     effect(() => {
       this.resetToken();
       untracked(() => {
+        this.snapshotReqSeq++;
+        this.loadingK8s.set(false);
         this.k8sSnapshot.set(null);
         this.closePodLogs();
       });
@@ -80,11 +85,12 @@ export class EnvK8sTabComponent {
     const env = this.selectedEnv();
     if (!wsId || !env) return;
 
+    const seq = ++this.snapshotReqSeq;
     this.loadingK8s.set(true);
     this.errorChange.emit(null);
     try {
       const snap = await this.api.getEnvironmentK8s(wsId, env.id);
-      if (this.selectedEnv()?.id !== env.id) return;
+      if (seq !== this.snapshotReqSeq || this.selectedEnv()?.id !== env.id) return;
       this.k8sSnapshot.set({
         namespace: snap.namespace ?? env.kubeNamespace ?? '',
         kubeContext: snap.kubeContext ?? env.kubeContext ?? '',
@@ -95,11 +101,13 @@ export class EnvK8sTabComponent {
         error: snap.error,
       });
     } catch (err: unknown) {
-      if (this.selectedEnv()?.id === env.id) {
+      if (seq === this.snapshotReqSeq && this.selectedEnv()?.id === env.id) {
         this.errorChange.emit(extractError(err));
       }
     } finally {
-      this.loadingK8s.set(false);
+      if (seq === this.snapshotReqSeq) {
+        this.loadingK8s.set(false);
+      }
     }
   }
 
@@ -108,24 +116,36 @@ export class EnvK8sTabComponent {
     const env = this.selectedEnv();
     if (!wsId || !env || !podName) return;
 
+    const seq = ++this.podLogsReqSeq;
     this.selectedPodLogName.set(podName);
     this.loadingPodLogs.set(true);
     this.podLogsError.set(null);
     try {
       const res = await this.api.getK8sPodLogs(wsId, env.id, podName, tail);
-      if (this.selectedEnv()?.id === env.id && this.selectedPodLogName() === podName) {
+      if (
+        seq === this.podLogsReqSeq &&
+        this.selectedEnv()?.id === env.id &&
+        this.selectedPodLogName() === podName
+      ) {
         this.podLogs.set(res);
       }
     } catch (err: unknown) {
-      if (this.selectedEnv()?.id === env.id && this.selectedPodLogName() === podName) {
+      if (
+        seq === this.podLogsReqSeq &&
+        this.selectedEnv()?.id === env.id &&
+        this.selectedPodLogName() === podName
+      ) {
         this.podLogsError.set(extractError(err));
       }
     } finally {
-      this.loadingPodLogs.set(false);
+      if (seq === this.podLogsReqSeq) {
+        this.loadingPodLogs.set(false);
+      }
     }
   }
 
   closePodLogs(): void {
+    this.podLogsReqSeq++;
     this.selectedPodLogName.set(null);
     this.podLogs.set(null);
     this.podLogsError.set(null);

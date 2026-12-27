@@ -1,4 +1,4 @@
-# Zenit Ops `v1.19.0` (`zenit-ops`)
+# Zenit Ops `v1.20.0` (`zenit-ops`)
 
 **Zenit Ops** ist eine Open-Source **AI-Orchestration- & DevOps-Workstation**: eine eigenständige, als Single-Binary (`//go:embed`) kompilierte Go-Desktop-App (rahmenloses App-Fenster + installierbare PWA) mit netzwerkfähiger Remote-WebUI (`0.0.0.0:3333`), **Goals & Autopilot (`/goals`, `v1.20.0`)** (zielbasierte Multi-Repo-Orchestrierung mit konfigurierbarem Auto-Merge & Protected Branches), **Environments & DB Studio (`/environments`)**, **Kubernetes-over-SSH (`/kubernetes`)**, **Webhooks**, **vollständiger In-App Self-Improvement-Integration (`/self-dev`, `v1.18.0–v1.19.0`)** (plattformübergreifende Go-Core-Engine `internal/selfdev/` ohne Bash-Pflicht, automatische Self-Hosting-Erkennung im Cockpit, autonomer **Code → Compiler/CSS/Tests/Browser-QA → Auto-Fix**-Loop, 1-Klick isolierter Dev-Stack `:3334`/`:4200`, 1-Klick 6-Gate-Verifikation, sicheres Self-Promote inkl. Ephemeral-Healthcheck & `*.prev`-Rollback sowie Go-CLI `self-status`/`self-verify`/`self-promote`/`self-improve` & 3 Self-Dev-MCP-Tools), **Persistenten Multi-Repo-Chats (`/chats`, `v1.16.0–v1.17.0`)** (1 normaler Chat pro Repo mit nativer CLI-Session-Fortsetzung `--resume` / `--conversation`, Parallel-Broadcast an ausgewählte Repos, **automatischer Extraktion offener Rückfragen & klickbarer Antwortoptionen inkl. Multi-Repo-Batch-Antworten** sowie 1-Klick **„Im Terminal fortsetzen“**), **Alltags-DX & Tastatur-Ergonomie (`v1.15.0`)** (`Ctrl+J` Quick-Launch-Modal, `Ctrl+K` Live-Suche + MRU + Quick-Actions, konfliktfreie `g <Taste>`-Chords inkl. `g r` Repo-Chats & `g i` Self-Improve, `/` Suchfokus, `Ctrl+B` einklappbare Sidebar, globale Attention-Bar, **`ZTheme`** Dark/Light/Kontrast/System & 8 Akzentfarben im **Design & Theme Studio** sowie interaktivem **System-Doctor** unter `/providers`), **Pipeline- & Steuerer-Hub-Observability** (Per-Layer Token-/Kosten-/Phasen-Tracking, `SteuererHubView` inkl. Mediations-Queue, granulare Recovery-/Merge-/PR-Dry-Run-Workflows), **Subagent-Studio (`/agents` & `zenit-ops agents`)** mit **12 Spezialisten-Personas** & **Parallel-Swarm (bis zu 20 parallele Subagents)**, **API-Verbindungen-Explorer (`/graph?tab=api`)** & **Multi-Projekt-Graph (`/graph?tab=multi-project`)**, **tiefer DevOps-Integration** (Kubernetes, Docker, API-Studio Environments & cURL-Export, Browser-E2E-Szenarien, EnvVault, 5-Feld-Cron-Automationen, `.agent/quality.json`, Git Studio & GitHub/GitLab Forge inkl. Release-Publishing), **Code Knowledge Graph Engine v5+ (`/graph`)**, **Git Worktree Sandboxes (`/worktrees`)**, **KI-Umgebungs-Architekt (`/env-setup`)** und nativem **96-Tool MCP-Server** inkl. Concurrent `ServeStdio`, **nativen MCP Prompts (`prompts/list`, `prompts/get`)**, **5 MCP Resources** & **Image Content Blocks**.
 
@@ -17,7 +17,7 @@ Zenit Ops richtet komplette AI-Entwicklungsumgebungen für beliebige Repositorie
 
 ---
 
-## Kernfunktionen (`v1.19.0`)
+## Kernfunktionen (`v1.20.0`)
 
 ### 0. Neu in `v1.18.0–v1.19.0`: In-App Self-Improvement Studio (`/self-dev`), Cross-Platform Go-Engine & Autonomer Compile→Fix-Loop
 - **Self-Improvement Studio (`/self-dev`, Sidebar *Steuerzentrale*, `Ctrl+K` & Shortcut `g i`)**: Erkennt ein lokal geclontes `zenit-ops`-Repository automatisch (inkl. Self-Hosting-Banner direkt im `/cockpit`) und steuert den gesamten Entwicklungs-, Compiler-, Browser-QA- und Promote-Zyklus direkt aus der App.
@@ -54,7 +54,7 @@ Zenit Ops richtet komplette AI-Entwicklungsumgebungen für beliebige Repositorie
 - **Multi-Projekt-Graph (`/graph?tab=multi-project` & `zenit-ops graph-federated`)**:
   - Verbindet beliebig viele registrierte Workspaces und Layer zu einem **föderierten Multi-Projekt-Code-Graph** inkl. Projekt-Abhängigkeitsmatrix, Cross-Project-API-/Import-Verbindungen, Unified-Health-Analytik und **Cross-Projekt Blast-Radius-Simulation** (`--impact <target>`) — ergänzt durch `tsconfig.json`-(`paths`/`baseUrl`), `go.work`- & Go-Generics-Parser-Upgrades.
 - **UI-Redesign, Topbar-Switcher & In-App-Notification-Center**:
-  - **Einklappbare 4-Gruppen-Sidebar**: Alle 24 Angular-Routen klar gegliedert in *Steuerzentrale*, *Architektur & Wissen*, *Git & Releases* und *DevOps & Infrastruktur* mit `localStorage`-Persistenz, Active-Route-Indikator und Live-Subagent-/Pipeline-Zählern.
+  - **Einklappbare 4-Gruppen-Sidebar**: Alle 28 Angular-Routen klar gegliedert in *Steuerzentrale*, *Architektur & Wissen*, *Git & Releases* und *DevOps & Infrastruktur* mit `localStorage`-Persistenz, Active-Route-Indikator und Live-Subagent-/Pipeline-Zählern.
   - **Kompakter Topbar-Switcher & Notification-Center**: Direkter Workspace- und Provider-Wechsel in der Topbar, **In-App-Notification-Drawer** mit Ungelesen-Badge & Filterung, überarbeitete Command-Palette (`Ctrl+K`) & Tastenkürzel-Modal (`Shift+?`) sowie automatisches **WebSocket → SSE-Fallback** nach 3 Verbindungsfehlern.
 - **Tiefe DevOps-, Git-, Forge-, MCP- & Qualitäts-Integration**:
   - **Kubernetes (`/kubernetes`)**: Kontext-Wechsel, Workloads-Ansicht, `describe`, YAML-Inspektor, erweiterte Pod-Logs (`container`, `previous`, `tail`), `rollout restart`, `scale` und Pod-Löschen.
@@ -208,21 +208,21 @@ Zenit Ops richtet komplette AI-Entwicklungsumgebungen für beliebige Repositorie
 |  Angular 22 + @zenit-hosting/zenit-ui (ZTheme: Dark/Light/Contrast/Accent,   |
 |  PWA, Ctrl+J Quick-Launch, Ctrl+K Live-Search, g-Chords, Attention-Bar)      |
 |  Topbar-Workspace-/Provider-Switcher, In-App-Notification-Center, WS→SSE     |
-|  24 Angular-Routen (4 einklappbare Gruppen + /setup Wizard + Redirects       |
+|  28 Angular-Routen (4 einklappbare Gruppen + /setup Wizard + Redirects       |
 |  /git-studio → /git-client & /subagents → /agents):                          |
 |  Steuerzentrale: /cockpit | /mission-control | /agents | /pipelines | /tasks |
-|                  /automations (+ /setup)                                     |
+|                  /goals | /chats | /self-dev | /automations (+ /setup)       |
 |  Arch. & Wissen: /graph (?tab=api, ?tab=multi-project) | /memory | /code     |
 |                  /rules | /env-setup | /telemetry                            |
 |  Git & Releases: /git-client | /git-forge | /worktrees | /releases | /repos  |
-|  DevOps & Infra: /services | /api-studio | /browser | /kubernetes | /ssh     |
-|                  /providers (System-Doctor & Design/Theme Studio)            |
+|  DevOps & Infra: /environments | /services | /api-studio | /browser |        |
+|                  /kubernetes | /ssh | /providers (Doctor & Theme Studio)     |
 +--------------------------------------+---------------------------------------+
                                        | REST / WebSocket / SSE (Lokal / LAN-Token)
                                        v
 +------------------------------------------------------------------------------+
 |  Go Single Binary (cmd/zenit-ops + //go:embed internal/webui/dist)           |
-|  35 Go-Pakete unter internal/:                                               |
+|  43 Go-Pakete unter internal/ (44 gesamt inkl. cmd/zenit-ops):               |
 |                                                                              |
 |  [Core, API, Embed & CLI]                                                    |
 |  - internal/server/      Auth-/Rate-Limit-/CORS-/CSRF-/MaxBytes-Middleware,  |
@@ -302,6 +302,13 @@ Zenit Ops richtet komplette AI-Entwicklungsumgebungen für beliebige Repositorie
 |                          Pod-Logs, Rollout-Restart, Scale & Pod-Delete       |
 |  - internal/sshclient/   SSH Key Vault, SSH_AUTH_SOCK, known_hosts/TOFU +    |
 |                          Host-Key-Reset, Gruppen & WS-PTY                    |
+|  - internal/autopilot/   Zielbasierte Multi-Repo-Orchestrierung & Goals      |
+|  - internal/environments/ Environments, DB-Explorer (psql-Hardening) & Health|
+|  - internal/repochats/   Persistente Multi-Repo-Chats & Fragen-Extraktion    |
+|  - internal/webhooks/    Eingehende Webhooks (HMAC, Rate-Limit, Dedupe)      |
+|  - internal/fsutil/      Atomare 0600-Writes, ReadFileInRoot & ShellQuote    |
+|  - internal/netguard/    Zentrale SSRF-, DNS-Rebinding- & Redirect-Abwehr    |
+|  - internal/secretvault/ AES-256-GCM enc:v1: Secret-Vault at rest            |
 +------------------------------------------------------------------------------+
 ```
 

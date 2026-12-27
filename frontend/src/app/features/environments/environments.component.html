@@ -247,11 +247,11 @@
               {{ probingHealthFor() === env.id ? 'Prüfe…' : 'Health prüfen' }}
             </button>
           }
-          @if (env.baseUrl) {
+          @if (safeExternalUrl(env.baseUrl); as safeBaseUrl) {
             <a
               zBtn="ghost"
               size="sm"
-              [href]="env.baseUrl"
+              [href]="safeBaseUrl"
               target="_blank"
               rel="noopener noreferrer"
             >

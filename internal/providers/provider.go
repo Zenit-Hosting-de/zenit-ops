@@ -336,6 +336,7 @@ func runNonInteractive(ctx context.Context, provider AgentProvider, req RunReque
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
+		_ = stdout.Close()
 		return fmt.Errorf("stderr pipe: %w", err)
 	}
 

@@ -490,10 +490,12 @@ func (r *Runner) SpawnSubagent(ctx context.Context, ws config.Workspace, req Spa
 
 		r.subagentsMu.Lock()
 		if cur, exists := r.subagents[subRunID]; exists {
-			cur.Status = finalJob.Status
+			if cur.Status != JobCanceled {
+				cur.Status = finalJob.Status
+				cur.Error = finalJob.Error
+			}
 			cur.Output = finalJob.Output
 			cur.Summary = summary
-			cur.Error = finalJob.Error
 			cur.StartedAt = finalJob.StartedAt
 			cur.FinishedAt = finalJob.FinishedAt
 			cur.RuntimeSec = runtimeSec

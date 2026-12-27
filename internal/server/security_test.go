@@ -588,6 +588,8 @@ func TestSecurityV13SSRFParameterValidation(t *testing.T) {
 		"http://169.254.170.2/v2/credentials",
 		"http://[fe80::1]/",
 		"http://[fd00:ec2::254]/latest/meta-data/",
+		"http://[fd00:ec2::254%25eth0]/latest/meta-data/",
+		"http://[64:ff9b::169.254.169.254]/latest/meta-data/",
 		"http://[::ffff:169.254.169.254]/latest/meta-data/",
 		"http://metadata.google.internal/computeMetadata/v1/",
 		"http://0.0.0.0:3333/api/system/info",

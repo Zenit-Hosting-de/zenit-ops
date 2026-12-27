@@ -128,19 +128,25 @@ export class MemoryComponent {
   // Blueprint import state
   readonly importJsonText = signal<string>('');
 
+  private entriesReqSeq = 0;
+
   constructor() {
     effect(() => {
       const wsId = this.workspaceId();
-      const ws = untracked(() => this.state.selectedWorkspace());
-      if (!wsId || !ws) {
-        this.entries.set([]);
+      untracked(() => {
+        const ws = this.state.selectedWorkspace();
+        this.entriesReqSeq++;
+        if (!wsId || !ws) {
+          this.entries.set([]);
+          this.loadingEntries.set(false);
+          this.exportedBlueprintJson.set('');
+          return;
+        }
+        this.syncMetaForm(ws.description ?? '', ws.group ?? '', ws.tags ?? [], Boolean(ws.pinned));
         this.exportedBlueprintJson.set('');
-        return;
-      }
-      this.syncMetaForm(ws.description ?? '', ws.group ?? '', ws.tags ?? [], Boolean(ws.pinned));
-      this.exportedBlueprintJson.set('');
-      this.resetEntryForm();
-      void this.loadEntries(wsId);
+        this.resetEntryForm();
+        void this.loadEntries(wsId);
+      });
     });
   }
 
@@ -154,17 +160,26 @@ export class MemoryComponent {
   async loadEntries(explicitWorkspaceId?: string): Promise<void> {
     const wsId = explicitWorkspaceId ?? this.workspaceId();
     if (!wsId) return;
+    const seq = ++this.entriesReqSeq;
     this.loadingEntries.set(true);
     try {
       const q = this.searchQuery.trim();
       const res = q
         ? await this.api.searchLTM(wsId, q, this.filterType)
         : await this.api.listLTM(wsId, this.filterType);
+      if (seq !== this.entriesReqSeq || this.workspaceId() !== wsId) {
+        return;
+      }
       this.entries.set(sortMemoryEntries(res.entries ?? []));
     } catch {
+      if (seq !== this.entriesReqSeq || this.workspaceId() !== wsId) {
+        return;
+      }
       this.toast.error('Langzeit-Wissen konnte nicht geladen werden.');
     } finally {
-      this.loadingEntries.set(false);
+      if (seq === this.entriesReqSeq && this.workspaceId() === wsId) {
+        this.loadingEntries.set(false);
+      }
     }
   }
 

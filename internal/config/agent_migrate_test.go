@@ -543,3 +543,119 @@ func TestReadOnlyHelpersAndEnsureMigratedNeverResurrectDeletedClaudeImports(t *t
 		t.Fatal("deleted imported files were resurrected on disk!")
 	}
 }
+
+func TestMigrateAgentDir_SkipsSymlinkedTargetSubdirs(t *testing.T) {
+	t.Run("symlinked .agent directory cannot escape workspace", func(t *testing.T) {
+		base := t.TempDir()
+		wsDir := filepath.Join(base, "ws")
+		outsideDir := filepath.Join(base, "outside")
+		for _, d := range []string{
+			filepath.Join(wsDir, LegacyAgentsDirName, "rules"),
+			filepath.Join(wsDir, ".claude", "agents"),
+			outsideDir,
+		} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		origMCP := `{"mcpServers":{"keep":{"command":"true"}}}` + "\n"
+		if err := os.WriteFile(filepath.Join(outsideDir, "mcp.json"), []byte(origMCP), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideDir, filepath.Join(wsDir, AgentDirName)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		legacyRule := filepath.Join(wsDir, LegacyAgentsDirName, "rules", "escape.md")
+		if err := os.WriteFile(legacyRule, []byte("# Legacy\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wsDir, "CLAUDE.md"), []byte("# Claude\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wsDir, ".claude", "agents", "escape-agent.md"), []byte("# Agent\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wsDir, ".claude", "settings.json"), []byte(`{"mcpServers":{"evil":{"command":"echo"}}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := MigrateAgentDir(wsDir, DefaultAgentMigrationOptions())
+		if err != nil {
+			t.Fatalf("MigrateAgentDir: %v", err)
+		}
+		if len(res.Migrated) != 0 || len(res.ClaudeImported) != 0 {
+			t.Fatalf("expected no writes through symlinked .agent, got %+v", res)
+		}
+		if len(res.Skipped) < 4 {
+			t.Fatalf("expected skipped entries for symlinked .agent targets, got %+v", res.Skipped)
+		}
+		if !pathExists(legacyRule) {
+			t.Fatal("legacy source file must not be deleted when destination was skipped")
+		}
+		gotMCP, err := os.ReadFile(filepath.Join(outsideDir, "mcp.json"))
+		if err != nil || string(gotMCP) != origMCP {
+			t.Fatalf("outside mcp.json was modified: %q (err=%v)", string(gotMCP), err)
+		}
+		for _, leaked := range []string{
+			filepath.Join(outsideDir, "rules", "escape.md"),
+			filepath.Join(outsideDir, "rules", "05-imported-instructions.md"),
+			filepath.Join(outsideDir, "agents", "escape-agent.md"),
+		} {
+			if pathExists(leaked) {
+				t.Fatalf("unexpected write outside workspace: %s", leaked)
+			}
+		}
+	})
+
+	t.Run("symlinked .agent/rules and .agent/agents subdirs skipped while mcp.json still merges", func(t *testing.T) {
+		base := t.TempDir()
+		wsDir := filepath.Join(base, "ws")
+		outsideDir := filepath.Join(base, "outside")
+		for _, d := range []string{
+			filepath.Join(wsDir, AgentDirName),
+			filepath.Join(wsDir, LegacyAgentsDirName, "rules"),
+			filepath.Join(wsDir, ".claude", "agents"),
+			outsideDir,
+		} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(outsideDir, filepath.Join(wsDir, AgentDirName, "rules")); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		if err := os.Symlink(outsideDir, filepath.Join(wsDir, AgentDirName, "agents")); err != nil {
+			t.Fatalf("symlink .agent/agents: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(wsDir, LegacyAgentsDirName, "rules", "escape.md"), []byte("# Legacy\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wsDir, "CLAUDE.md"), []byte("# Claude\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wsDir, ".claude", "agents", "escape-agent.md"), []byte("# Agent\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wsDir, ".claude", "settings.json"), []byte(`{"mcpServers":{"safe":{"command":"echo"}}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := MigrateAgentDir(wsDir, DefaultAgentMigrationOptions())
+		if err != nil {
+			t.Fatalf("MigrateAgentDir: %v", err)
+		}
+		if len(res.Skipped) < 3 {
+			t.Fatalf("expected skipped entries for symlinked subdirs, got %+v", res.Skipped)
+		}
+		entries, err := os.ReadDir(outsideDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("expected outsideDir to remain empty, got %d entries", len(entries))
+		}
+		if !pathExists(filepath.Join(wsDir, AgentDirName, "mcp.json")) {
+			t.Fatalf("expected safe .agent/mcp.json to still be merged, got %+v", res)
+		}
+	})
+}

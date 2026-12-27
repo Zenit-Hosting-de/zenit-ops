@@ -1,7 +1,7 @@
 .wiz-express-grid {
   display: grid;
   gap: var(--space-3);
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
 }
 
 .wiz-express-card {
@@ -13,10 +13,17 @@
   border-left: 3px solid var(--accent);
   border-radius: var(--radius-md);
   align-content: space-between;
+  min-width: 0;
+}
+
+.wiz-express-card .z-mono {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .wiz-stack-tight {
   gap: var(--space-2);
+  min-width: 0;
 }
 
 .wiz-repo-meta {

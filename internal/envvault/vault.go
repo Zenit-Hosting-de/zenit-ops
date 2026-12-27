@@ -158,7 +158,6 @@ func ScanWorkspace(ws config.Workspace, mcpSpecs []envarch.MCPServerSpec) VaultR
 
 		// Process example files first, then local files preserving per-file values and prioritizing .env.local > .env > other .env.*.
 		for _, f := range discoveredFiles {
-			fullPath := filepath.Join(target.repoPath, f.relPath)
 			isExample := isExampleEnvFile(f.relPath)
 			isIgnored := ignoreMatcher.isIgnored(f.relPath)
 			isTracked := trackedFiles[f.relPath]
@@ -173,7 +172,7 @@ func ScanWorkspace(ws config.Workspace, mcpSpecs []envarch.MCPServerSpec) VaultR
 			}
 
 			if f.exists {
-				entries, err := parseEnvFile(fullPath)
+				entries, err := parseEnvFile(target.repoPath, f.relPath)
 				if err == nil {
 					summary.KeyCount = len(entries)
 					if isExample {
@@ -220,11 +219,10 @@ func ScanWorkspace(ws config.Workspace, mcpSpecs []envarch.MCPServerSpec) VaultR
 
 		// Parse docker-compose.yml / compose.yml variable references.
 		for _, composeName := range composeFilenames {
-			composePath := filepath.Join(target.repoPath, composeName)
 			if config.IsProtectedPath(composeName) {
 				continue
 			}
-			refs, err := parseComposeEnvRefs(composePath)
+			refs, err := parseComposeEnvRefs(target.repoPath, composeName)
 			if err != nil {
 				continue
 			}
@@ -370,7 +368,7 @@ func SyncMissing(repoPath string, mcpSpecs []envarch.MCPServerSpec, req SyncRequ
 		SkippedKeys: []string{},
 	}
 
-	realRepo, relTarget, absTarget, err := resolveSafeEnvTargetInRoot(repoPath, req.TargetFile)
+	realRepo, relTarget, _, err := resolveSafeEnvTargetInRoot(repoPath, req.TargetFile)
 	if err != nil {
 		return result, err
 	}
@@ -392,8 +390,7 @@ func SyncMissing(repoPath string, mcpSpecs []envarch.MCPServerSpec, req SyncRequ
 	}
 
 	for _, exName := range []string{".env.example", ".env.local.example", ".env.sample", ".env.template", ".env.dist"} {
-		exPath := filepath.Join(repoPath, exName)
-		entries, err := parseEnvFile(exPath)
+		entries, err := parseEnvFile(realRepo, exName)
 		if err != nil {
 			continue
 		}
@@ -403,7 +400,7 @@ func SyncMissing(repoPath string, mcpSpecs []envarch.MCPServerSpec, req SyncRequ
 	}
 
 	for _, composeName := range composeFilenames {
-		refs, err := parseComposeEnvRefs(filepath.Join(repoPath, composeName))
+		refs, err := parseComposeEnvRefs(realRepo, composeName)
 		if err != nil {
 			continue
 		}
@@ -467,7 +464,7 @@ func SyncMissing(repoPath string, mcpSpecs []envarch.MCPServerSpec, req SyncRequ
 
 	// Ensure .gitignore protects .env & .env.local when requested or when creating a new .env* file.
 	if req.EnsureGitIgnore || !targetExisted {
-		updated, err := ensureGitIgnoreEntries(repoPath, relTarget)
+		updated, err := ensureGitIgnoreEntries(realRepo, relTarget)
 		if err != nil {
 			return result, err
 		}
@@ -488,7 +485,7 @@ func SyncMissing(repoPath string, mcpSpecs []envarch.MCPServerSpec, req SyncRequ
 			buf.WriteString(line)
 			buf.WriteByte('\n')
 		}
-		if err := writeFileStrict0600(absTarget, buf.Bytes()); err != nil {
+		if err := writeFileStrict0600InRoot(realRepo, relTarget, buf.Bytes()); err != nil {
 			return result, fmt.Errorf("write target env file: %w", err)
 		}
 		result.Message = fmt.Sprintf("%d fehlende Variable(n) sicher zu %s hinzugefügt.", len(result.AddedKeys), relTarget)
@@ -511,18 +508,18 @@ func SetVariable(repoPath string, req SetVarRequest) error {
 		return errors.New("environment variable value must not contain NUL bytes")
 	}
 
-	realRepo, relTarget, absTarget, err := resolveSafeEnvTargetInRoot(repoPath, req.TargetFile)
+	realRepo, relTarget, _, err := resolveSafeEnvTargetInRoot(repoPath, req.TargetFile)
 	if err != nil {
 		return err
 	}
 
 	// Security guard: refuse to write secrets into a file that is already tracked by Git!
-	if isGitTrackedFile(repoPath, relTarget) {
+	if isGitTrackedFile(realRepo, relTarget) {
 		return fmt.Errorf("refusing to write secrets to Git-tracked file %q; untrack it first with: git rm --cached %s", relTarget, relTarget)
 	}
 
 	// Ensure .gitignore protects .env (and custom target if applicable) before writing secrets.
-	if _, err := ensureGitIgnoreEntries(repoPath, relTarget); err != nil {
+	if _, err := ensureGitIgnoreEntries(realRepo, relTarget); err != nil {
 		return err
 	}
 
@@ -536,7 +533,7 @@ func SetVariable(repoPath string, req SetVarRequest) error {
 	}
 
 	updatedBytes := upsertEnvLine(existingBytes, key, formattedVal)
-	if err := writeFileStrict0600(absTarget, updatedBytes); err != nil {
+	if err := writeFileStrict0600InRoot(realRepo, relTarget, updatedBytes); err != nil {
 		return fmt.Errorf("write target env file: %w", err)
 	}
 	return nil
@@ -550,7 +547,7 @@ func DeleteVariable(repoPath, fileName, key string) error {
 		return fmt.Errorf("invalid environment variable key %q: must match ^[A-Za-z_][A-Za-z0-9_]*$", key)
 	}
 
-	realRepo, relTarget, absTarget, err := resolveSafeEnvTargetInRoot(repoPath, fileName)
+	realRepo, relTarget, _, err := resolveSafeEnvTargetInRoot(repoPath, fileName)
 	if err != nil {
 		return err
 	}
@@ -567,7 +564,7 @@ func DeleteVariable(repoPath, fileName, key string) error {
 	if !removed {
 		return fmt.Errorf("variable %q not found in %s", key, relTarget)
 	}
-	if err := writeFileStrict0600(absTarget, updatedBytes); err != nil {
+	if err := writeFileStrict0600InRoot(realRepo, relTarget, updatedBytes); err != nil {
 		return fmt.Errorf("write target env file: %w", err)
 	}
 	return nil
@@ -601,18 +598,28 @@ func SyncToExample(repoPath string) (SyncResult, error) {
 	if err != nil {
 		return result, fmt.Errorf("resolve repo symlinks: %w", err)
 	}
+	realRepo = filepath.Clean(realRepo)
+	if config.IsProtectedPath(absRepo) || config.IsProtectedPath(realRepo) {
+		return result, config.ErrProtectedPath
+	}
 
-	examplePath := filepath.Join(realRepo, ".env.example")
-	if linfo, err := os.Lstat(examplePath); err == nil {
+	root, err := os.OpenRoot(realRepo)
+	if err != nil {
+		return result, fmt.Errorf("open repository root: %w", err)
+	}
+	defer root.Close()
+
+	if linfo, err := root.Lstat(".env.example"); err == nil {
 		if linfo.IsDir() {
 			return result, errors.New(".env.example is a directory")
 		}
 		if linfo.Mode()&os.ModeSymlink != 0 {
-			realEx, err := filepath.EvalSymlinks(examplePath)
-			if err != nil || !isPathWithinDir(realRepo, realEx) || config.IsProtectedPath(realEx) {
+			if err := verifySafeTargetSymlinkInRoot(root, realRepo, ".env.example", ".env.example", isExampleEnvFile); err != nil {
 				return result, errors.New("refusing to modify .env.example symlink outside repository")
 			}
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return result, fmt.Errorf("stat .env.example: %w", err)
 	}
 
 	// Collect keys from local .env* files in deterministic order (.env, .env.local, then sorted profiles).
@@ -623,7 +630,7 @@ func SyncToExample(repoPath string) (SyncResult, error) {
 		if !f.exists || isExampleEnvFile(f.relPath) {
 			continue
 		}
-		entries, err := parseEnvFile(filepath.Join(realRepo, f.relPath))
+		entries, err := parseEnvFile(realRepo, f.relPath)
 		if err != nil {
 			continue
 		}
@@ -638,7 +645,7 @@ func SyncToExample(repoPath string) (SyncResult, error) {
 
 	var existingBytes []byte
 	existingKeys := map[string]bool{}
-	if data, err := os.ReadFile(examplePath); err == nil {
+	if data, err := fsutil.ReadFileInRoot(realRepo, ".env.example", 0); err == nil {
 		existingBytes = data
 		for _, e := range parseEnvBytes(data) {
 			existingKeys[e.key] = true
@@ -672,7 +679,7 @@ func SyncToExample(repoPath string) (SyncResult, error) {
 			buf.WriteString(line)
 			buf.WriteByte('\n')
 		}
-		if err := writeFileModeAtomic(examplePath, buf.Bytes(), 0o644); err != nil {
+		if err := writeFileModeAtomicInRoot(realRepo, ".env.example", buf.Bytes(), 0o644, isExampleEnvFile); err != nil {
 			return result, fmt.Errorf("write .env.example: %w", err)
 		}
 		result.Message = fmt.Sprintf("%d fehlende Schlüssel sicher (ohne Werte) in .env.example ergänzt.", len(result.AddedKeys))

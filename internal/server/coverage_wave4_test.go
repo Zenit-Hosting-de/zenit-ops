@@ -488,11 +488,20 @@ func TestWave4EventsWSAndSSEReplayAndFilters(t *testing.T) {
 
 	// Cross-site WS upgrade rejected.
 	hdr := http.Header{"Sec-Fetch-Site": []string{"cross-site"}}
-	if c, resp, err := websocket.DefaultDialer.Dial(wsURL, hdr); err == nil {
+	c, resp, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	if resp != nil {
+		defer resp.Body.Close()
+	}
+	if err == nil {
 		_ = c.Close()
 		t.Fatal("expected cross-site WS dial to fail")
-	} else if resp != nil && resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 for cross-site WS, got %d", resp.StatusCode)
+	}
+	if resp == nil || resp.StatusCode != http.StatusForbidden {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		t.Fatalf("expected 403 for cross-site WS (err=%v), got resp=%v status=%d", err, resp != nil, status)
 	}
 }
 

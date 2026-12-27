@@ -1,6 +1,6 @@
 <z-panel title="Prozess-Lock &amp; Warteschlange">
   @if (runtime().queue.length > 0 || runtime().activeJob) {
-    <button zBtn="danger" size="sm" zPanelActions (click)="stopKill.emit(true)">
+    <button zBtn="danger" size="sm" type="button" zPanelActions (click)="stopKill.emit(true)">
       Alles stoppen
     </button>
   }
@@ -30,6 +30,7 @@
         <button
           zBtn="danger"
           size="sm"
+          type="button"
           [attr.aria-label]="'Kill: ' + job.id + ' (' + job.provider + ')'"
           (click)="stopKill.emit(false)"
         >Kill</button>
@@ -59,6 +60,7 @@
             <button
               zBtn="ghost"
               size="sm"
+              type="button"
               [attr.aria-label]="'Entfernen: ' + q.id + ' (' + q.provider + ')'"
               (click)="cancelQueued.emit(q.id)"
             >Entfernen</button>

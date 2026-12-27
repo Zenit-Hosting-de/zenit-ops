@@ -12,7 +12,7 @@ Dieses Dokument beschreibt die Sicherheitsarchitektur und Härtungsmaßnahmen in
 - **Sicheres Shell-Quoting:** `ShellQuote` kapselt Argumente POSIX-konform in einfachen Anführungszeichen (`'...'` mit Escaping für eingebettete `'`), genutzt u. a. von `internal/environments/db.go` und `internal/k8s/ssh_transport.go`.
 
 ### `internal/netguard` (`internal/netguard/netguard.go`)
-Zentrale SSRF-Verteidigung für ausgehende HTTP-Aufrufe (genutzt u. a. von `internal/apistudio/runner.go`, `internal/environments/health.go`, `internal/scheduler/scheduler.go` und `internal/server/automation_review_handlers.go`):
+Zentrale SSRF-Verteidigung für ausgehende HTTP-Aufrufe (genutzt u. a. von `internal/apistudio/runner.go`, `internal/browser/url_guard.go`, `internal/environments/health.go`, `internal/gitforge/http_client.go`, `internal/scheduler/events.go`, `internal/scheduler/executors.go`, `internal/server/automation_review_handlers.go` und `internal/server/v13_handlers.go`):
 - **`URLPolicy`:** Konfiguriert ausgehende Ziele deklarativ über `LocalOnly`, `AllowLoopback`, `BlockSelf` und `BlockMetadata`.
 - **Metadata- & Obfuskationsschutz:** Blockiert Cloud-Metadata-Hostnamen (`metadata.google.internal`, `*.metadata.google.internal`, `metadata.goog`, `metadata`, `metadata.internal`, `metadata.azure.internal`, `instance-data`), Link-Local-/IMDS-Präfixe (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254/128`, `100.100.100.200/32`), unspezifizierte Adressen (`0.0.0.0`, `::`) sowie nicht-kanonische numerische IPv4-Literale (`ParseObfuscatedIPv4` für dezimal, hexadezimal, oktal und 1–3-teilige `inet_aton`-Schreibweisen).
 - **DNS-Rebinding-Schutz (IP-Pinning):** `NewHardenedTransport` deaktiviert Proxys (`Proxy: nil`), löst DNS über `net.DefaultResolver.LookupIPAddr` auf, validiert **jede** aufgelöste IP (inkl. Unmapping von IPv4-mapped IPv6 und Zone-Stripping) gegen die `URLPolicy` und baut die TCP-Verbindung direkt zur geprüften IP auf.
@@ -66,7 +66,7 @@ Zentrale SSRF-Verteidigung für ausgehende HTTP-Aufrufe (genutzt u. a. von `inte
 - **Verschlüsselt at rest & maskiert:** `webhooks.Store` verschlüsselt das Secret per `secretvault` (`enc:v1:`) in `<dataDir>/webhooks/<wsID>.json` (`0600`, atomar via `fsutil`). API-Antworten geben ausschließlich `••••••••` (`RedactedSecretMask`) zurück.
 - **Verdrahtetes `AutoReviewOnPR`:** Bei PR-Events (`opened`, `reopened`, `synchronize`) wird asynchron `pipeEngine.ReviewForgePR` gestartet (5 min Timeout, In-Flight-Sperre pro `<wsID>:<prNumber>`, Bus-Events für Ergebnis/Fehler; sauberer Skip, wenn Git Forge nicht konfiguriert ist). Bei Issue-Events benachrichtigt `AutoCreateTaskOnIssue` zusätzlich `Autopilot.NotifyWorkspace`.
 
-### Ausgehend (`internal/server/automation_review_handlers.go`, `internal/scheduler/scheduler.go`)
+### Ausgehend (`internal/server/automation_review_handlers.go`, `internal/scheduler/events.go`, `internal/scheduler/executors.go`)
 - Test-Webhooks und geplante Automation-Webhooks nutzen **`netguard`** mit:
   ```go
   netguard.URLPolicy{
@@ -121,8 +121,18 @@ Zentrale SSRF-Verteidigung für ausgehende HTTP-Aufrufe (genutzt u. a. von `inte
 
 ## 7. Frontend Vitest-Suite & striktes CSS-Audit
 
-- **Unit-Tests (`frontend/package.json`):** `cd frontend && npm test` führt `ng test --watch=false` mit **Vitest** (`^4.1.12`) und `jsdom` aus — aktuell **16 Spec-Dateien / 203 Tests**.
-- **Pure-Go CSS- & `zenit-ui`-Token-Audit (`internal/selfdev/css_audit.go`):** Prüft `frontend/src/styles.css` und alle `.ts`-, `.html`-, `.css`- und `.scss`-Dateien unter `frontend/src/app/` (inklusive **`.spec.ts`**) gegen die verbotenen Muster aus `.agent/rules/01-zenit-ui-tokens.md`.
+- **Unit-Tests (`frontend/package.json`):** `cd frontend && npm test` führt `ng test --watch=false` mit **Vitest** (`^4.1.12`) und `jsdom` aus — aktuell **134 Spec-Dateien / 2.304 Tests** (`0` Fehler, `0` `NG0xxx`-Warnungen).
+- **Pure-Go CSS- & `zenit-ui`-Token-Audit (`internal/selfdev/css_audit.go`):** Prüft `frontend/src/styles.css` und alle `.ts`-, `.html`-, `.css`- und `.scss`-Dateien unter `frontend/src/app/` (inklusive **`.spec.ts`**) gegen die verbotenen Muster inkl. `::ng-deep` und definierte `zenit-ui`-Tokens (identisch in `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `.agent/quality.json` und `scripts/self-verify.sh`).
+- **Eingebettetes Produktions-Bundle (`internal/webui/dist/`):** `58` Dateien (`4.7M`), Initial Bundle `802.82 kB` raw / `181.18 kB` transfer, `16` Font-Dateien (`640K`, Latin-only + Material Icons).
+
+---
+
+## 8. Ergänzende Härtung (Wave 5)
+
+- **Fail-Closed Stream-Tickets (Frontend):** `stream.service.ts` (`/api/events/ws`, `/api/events/stream`) und `ssh-terminal-panel.component.ts` (`/api/ssh/:id/ws`) fallen bei Ticket-Fehlern niemals auf `?token=<master_token>` zurück; `authInterceptor` nutzt exaktes Path-Matching auf `AUTH_BYPASS_PATHS`.
+- **EventBus Secret-Redaction (`internal/bus/redact.go`):** `Bus.Publish` redigiert Tokens, API-Keys, PEM-Blöcke und URL-Credentials vor Persistenz (`logs/<ws>.jsonl`) und SSE-/WS-Broadcast.
+- **Erweiterte SSRF- & Auth-Härtung:** `internal/gitforge/` (`netguard.NewHardenedTransport` + Redirect-Stripping + URL-Redaction in `ParseRemoteURL`), `internal/browser/url_guard.go` (`netguard`-Delegation + Fail-Closed-DNS-Prüfung + `errBodyWG`-Shutdown-Synchronisation), `internal/server/v13_handlers.go` (Zone-Stripping/NAT64 via `netguard`) sowie SHA-256 `subtle.ConstantTimeCompare` in `internal/server/auth.go`.
+- **Symlink-, TOCTOU- & Guardrail-Schutz:** `internal/gitops/` (`IsRegular` + `os.OpenInRoot` in `chgSynthesizeUntrackedDiff`, symlink-aufgelöstes `InitRepository`), `internal/envvault/` (`EvalSymlinks` vor `IsProtectedPath`, `fsutil.ReadFileInRoot`, `os.OpenRoot`), `internal/config/` (`resolveValidatedDir` + `fsutil.SafeJoinUnder` + `Sync()`), `internal/memory/` (Token + `os.SameFile` Stale-Lock-Bereinigung), `internal/k8s/ssh_transport.go` (`ns --all`/`-l`/`--selector`-Block & geschützte `kubectl cp`-Pfade), `internal/sshclient/groups.go` (`env -S`, Interpreter, Transfer-Tools & GNU-`sed` `e`/`w` im Read-Only-Modus) sowie begrenzte `psql`-Puffer in `internal/environments/db.go`.
 
 ---
 

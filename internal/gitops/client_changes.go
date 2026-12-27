@@ -65,15 +65,6 @@ func WorkingStatus(ctx context.Context, repoPath string) WorkingTreeStatus {
 
 // --- Unexported helpers (all strictly prefixed with `chg`) ---
 
-func chgIsGitRepo(ctx context.Context, repoPath string) bool {
-	info, err := os.Stat(repoPath)
-	if err != nil || !info.IsDir() {
-		return false
-	}
-	out, err := runGit(ctx, repoPath, "rev-parse", "--is-inside-work-tree")
-	return err == nil && strings.TrimSpace(out) == "true"
-}
-
 func chgHasHead(ctx context.Context, repoPath string) bool {
 	_, err := runGit(ctx, repoPath, "rev-parse", "--verify", "HEAD")
 	return err == nil

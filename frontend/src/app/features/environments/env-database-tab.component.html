@@ -149,8 +149,8 @@
               zInput
               id="db-k8s-svc"
               type="text"
-              [ngModel]="draftDb().kubeService || ''"
-              (ngModelChange)="patchDb({ kubeService: $event })"
+              [ngModel]="draftDb().k8sService || ''"
+              (ngModelChange)="patchDb({ k8sService: $event })"
               placeholder="z. B. postgres"
             />
           </z-field>
@@ -159,8 +159,8 @@
               zInput
               id="db-k8s-sel"
               type="text"
-              [ngModel]="draftDb().kubePodSelector || ''"
-              (ngModelChange)="patchDb({ kubePodSelector: $event })"
+              [ngModel]="draftDb().k8sPodSelector || ''"
+              (ngModelChange)="patchDb({ k8sPodSelector: $event })"
               placeholder="z. B. app=postgres"
             />
           </z-field>
@@ -169,8 +169,8 @@
               zInput
               id="db-k8s-ctr"
               type="text"
-              [ngModel]="draftDb().kubeContainer || ''"
-              (ngModelChange)="patchDb({ kubeContainer: $event })"
+              [ngModel]="draftDb().k8sContainer || ''"
+              (ngModelChange)="patchDb({ k8sContainer: $event })"
               placeholder="postgres"
             />
           </z-field>

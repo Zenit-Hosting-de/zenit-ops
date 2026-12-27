@@ -10,12 +10,28 @@
       Revert
     </button>
 
-    <button zBtn="secondary" size="sm" type="button" [disabled]="!!busy()" (click)="toggleBranchForm()">
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [disabled]="!!busy()"
+      [attr.aria-expanded]="branchFormOpen()"
+      [attr.aria-controls]="branchFormOpen() ? 'gca-branch-form' : null"
+      (click)="toggleBranchForm()"
+    >
       <z-icon name="account_tree" size="sm" />
       Branch ab Commit
     </button>
 
-    <button zBtn="secondary" size="sm" type="button" [disabled]="!!busy()" (click)="toggleTagForm()">
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [disabled]="!!busy()"
+      [attr.aria-expanded]="tagFormOpen()"
+      [attr.aria-controls]="tagFormOpen() ? 'gca-tag-form' : null"
+      (click)="toggleTagForm()"
+    >
       <z-icon name="local_offer" size="sm" />
       Tag ab Commit
     </button>
@@ -58,7 +74,7 @@
   }
 
   @if (branchFormOpen()) {
-    <form class="gca-inline-box" (ngSubmit)="createBranchFromCommit()">
+    <form id="gca-branch-form" class="gca-inline-box" (ngSubmit)="createBranchFromCommit()">
       <span class="title-sm">Neuen Branch ab Commit {{ shortShaFn(commitSha()) }} erstellen</span>
       <div class="gca-form-grid">
         <z-field label="Branch-Name" for="gca-branch-name">
@@ -84,7 +100,7 @@
   }
 
   @if (tagFormOpen()) {
-    <form class="gca-inline-box" (ngSubmit)="createTagFromCommit()">
+    <form id="gca-tag-form" class="gca-inline-box" (ngSubmit)="createTagFromCommit()">
       <span class="title-sm">Tag ab Commit {{ shortShaFn(commitSha()) }} erstellen</span>
       <div class="gca-form-grid">
         <z-field label="Tag-Name" for="gca-tag-name">

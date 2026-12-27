@@ -153,10 +153,12 @@ export class SshComponent implements OnInit {
   constructor() {
     effect(() => {
       const wsId = this.state.selectedWorkspaceIdResolved();
-      if (wsId === this.lastWorkspaceId) return;
-      this.lastWorkspaceId = wsId;
-      const ws = untracked(() => this.state.selectedWorkspace());
-      this.wsSelectedGroupIds.set([...(ws?.sshGroups ?? [])]);
+      untracked(() => {
+        if (wsId === this.lastWorkspaceId) return;
+        this.lastWorkspaceId = wsId;
+        const ws = this.state.selectedWorkspace();
+        this.wsSelectedGroupIds.set([...(ws?.sshGroups ?? [])]);
+      });
     });
   }
 

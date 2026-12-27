@@ -611,8 +611,7 @@ export class WorkstationStateService {
       return;
     }
 
-    const tok = this.auth.token();
-    if (!tok && !this.auth.isLocal()) {
+    if (!this.auth.token() && !this.auth.isLocal()) {
       return;
     }
 
@@ -620,7 +619,7 @@ export class WorkstationStateService {
       this.consecutiveWsFailures >= WS_FAILURES_BEFORE_SSE &&
       typeof EventSource !== 'undefined'
     ) {
-      await this.connectSSE(tok);
+      await this.connectSSE();
       return;
     }
 
@@ -630,13 +629,18 @@ export class WorkstationStateService {
       if (this.disconnected || !this.auth.authenticated() || seq !== this.connectionSeq) {
         return;
       }
+      if (!ticket) {
+        this.wsConnected.set(false);
+        this.streamMode.set('disconnected');
+        this.syncPollingInterval();
+        this.scheduleReconnect();
+        return;
+      }
     }
 
     const params = new URLSearchParams();
     if (ticket) {
       params.set('ticket', ticket);
-    } else if (!this.auth.isLocal() && this.auth.token()) {
-      params.set('token', this.auth.token());
     }
     if (this.lastReceivedEventId) {
       params.set('lastEventId', this.lastReceivedEventId);
@@ -712,7 +716,7 @@ export class WorkstationStateService {
     };
   }
 
-  private async connectSSE(token: string): Promise<void> {
+  private async connectSSE(): Promise<void> {
     const seq = ++this.connectionSeq;
     if (!this.auth.authenticated() || this.disconnected) {
       return;
@@ -724,16 +728,18 @@ export class WorkstationStateService {
       if (this.disconnected || !this.auth.authenticated() || seq !== this.connectionSeq) {
         return;
       }
+      if (!ticket) {
+        this.wsConnected.set(false);
+        this.streamMode.set('disconnected');
+        this.syncPollingInterval();
+        this.scheduleReconnect();
+        return;
+      }
     }
 
     const params = new URLSearchParams();
     if (ticket) {
       params.set('ticket', ticket);
-    } else if (!this.auth.isLocal()) {
-      const fallbackToken = this.auth.token() || token;
-      if (fallbackToken) {
-        params.set('token', fallbackToken);
-      }
     }
     if (this.lastReceivedEventId) {
       params.set('lastEventId', this.lastReceivedEventId);

@@ -709,12 +709,67 @@ func (s *Store) saveWorkspaceLocked(workspaceID string, entries []Entry) error {
 	return nil
 }
 
+const maxFileLockTokenBytes = 1024
+
 func newLockToken() (string, error) {
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("%d %d %s\n", os.Getpid(), time.Now().UTC().UnixNano(), hex.EncodeToString(nonce[:])), nil
+}
+
+func readFileLockState(lockPath string) (string, os.FileInfo, error) {
+	f, err := os.Open(lockPath)
+	if err != nil {
+		return "", nil, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return "", nil, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxFileLockTokenBytes))
+	if err != nil {
+		return "", nil, err
+	}
+	return strings.TrimSpace(string(raw)), info, nil
+}
+
+func releaseFileLock(lockPath, token string) {
+	expected := strings.TrimSpace(token)
+	if expected == "" {
+		return
+	}
+	currentToken, currentInfo, err := readFileLockState(lockPath)
+	if err != nil || currentToken != expected {
+		return
+	}
+	pathInfo, err := os.Stat(lockPath)
+	if err != nil || !os.SameFile(currentInfo, pathInfo) {
+		return
+	}
+	_ = os.Remove(lockPath)
+}
+
+func removeStaleFileLock(lockPath, expectedToken string, staleAfter time.Duration) bool {
+	return removeStaleFileLockWithStat(lockPath, expectedToken, staleAfter, os.Stat)
+}
+
+func removeStaleFileLockWithStat(lockPath, expectedToken string, staleAfter time.Duration, statPath func(string) (os.FileInfo, error)) bool {
+	currentToken, currentInfo, err := readFileLockState(lockPath)
+	if err != nil {
+		return false
+	}
+	if currentToken != expectedToken || time.Since(currentInfo.ModTime()) <= staleAfter {
+		return false
+	}
+	pathInfo, err := statPath(lockPath)
+	if err != nil || !os.SameFile(currentInfo, pathInfo) || time.Since(pathInfo.ModTime()) <= staleAfter {
+		return false
+	}
+	return os.Remove(lockPath) == nil
 }
 
 // acquireFileLock creates an atomic cross-process advisory lockfile using O_CREATE|O_EXCL,
@@ -754,11 +809,7 @@ func acquireFileLock(lockPath string, timeout, staleAfter time.Duration) (func()
 			var once sync.Once
 			return func() {
 				once.Do(func() {
-					raw, readErr := os.ReadFile(lockPath)
-					if readErr != nil || string(raw) != token {
-						return
-					}
-					_ = os.Remove(lockPath)
+					releaseFileLock(lockPath, token)
 				})
 			}, nil
 		}
@@ -766,9 +817,12 @@ func acquireFileLock(lockPath string, timeout, staleAfter time.Duration) (func()
 			return nil, fmt.Errorf("acquire lock %s: %w", filepath.Base(lockPath), err)
 		}
 
-		if info, statErr := os.Stat(lockPath); statErr == nil && time.Since(info.ModTime()) > staleAfter {
-			_ = os.Remove(lockPath)
-			continue
+		// Recover stale locks left behind by crashed processes only when token,
+		// inode identity, and age still match immediately before removal.
+		if observedToken, info, stateErr := readFileLockState(lockPath); stateErr == nil && time.Since(info.ModTime()) > staleAfter {
+			if removeStaleFileLock(lockPath, observedToken, staleAfter) {
+				continue
+			}
 		}
 
 		if time.Now().After(deadline) {

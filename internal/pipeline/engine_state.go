@@ -11,8 +11,6 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/telemetry"
 )
 
-// isDeferredStepLine reports whether a provider adapter intentionally stripped per-step usage
-// from line.Usage because it emits a cumulative aggregate UsageHint at session end.
 func int64FromMap(m map[string]any, key string) int64 {
 	v, ok := m[key]
 	if !ok || v == nil {
@@ -47,6 +45,8 @@ func float64FromMap(m map[string]any, key string) float64 {
 	}
 }
 
+// isDeferredStepLine reports whether a provider adapter intentionally stripped per-step usage
+// from line.Usage because it emits a cumulative aggregate UsageHint at session end.
 func isDeferredStepLine(line providers.ParsedLine) bool {
 	return line.Data != nil && line.Data["stepType"] != nil
 }
@@ -357,6 +357,7 @@ func cloneRun(src *PipelineRun) *PipelineRun {
 	}
 	cp.HumanAnswers = append([]HumanAnswerRecord(nil), src.HumanAnswers...)
 	cp.History = append([]TransitionRecord(nil), src.History...)
+	cp.DeployResults = append([]PipelineDeployLayerResult(nil), src.DeployResults...)
 	if src.ResumeStack != nil {
 		cp.ResumeStack = append([]resumeFrame(nil), src.ResumeStack...)
 	}

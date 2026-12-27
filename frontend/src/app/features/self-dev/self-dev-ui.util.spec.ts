@@ -110,7 +110,7 @@ function makeStep(overrides: Partial<SelfDevStep> = {}): SelfDevStep {
     id: 'step-1',
     name: 'CSS Audit',
     phase: 'verify',
-    status: 'passed',
+    status: 'PASSED',
     ...overrides,
   };
 }
@@ -325,7 +325,7 @@ describe('self-dev-ui.util', () => {
       kind: 'auto-loop',
       status: 'READY_TO_PROMOTE',
       durationSec: 12.4,
-      steps: [makeStep(), makeStep({ id: 's2', status: 'failed' })],
+      steps: [makeStep(), makeStep({ id: 's2', status: 'FAILED' })],
     });
     expect(lastRunMetricValue(runWithSteps)).toBe('1/2 Gates');
     expect(lastRunMetricSub(runWithSteps)).toBe('Autonomer Loop · Bereit für Promote · 12 s');
@@ -371,14 +371,14 @@ describe('self-dev-ui.util', () => {
     expect(phaseBadgeStatus('rollback')).toBe('warning');
     expect(phaseBadgeStatus('verify')).toBe('neutral');
 
-    expect(stepStatusIcon('passed')).toBe('check_circle');
-    expect(stepStatusIcon('failed')).toBe('cancel');
-    expect(stepStatusIcon('skipped')).toBe('skip_next');
-    expect(stepStatusIcon('pending')).toBe('schedule');
+    expect(stepStatusIcon('PASSED')).toBe('check_circle');
+    expect(stepStatusIcon('FAILED')).toBe('cancel');
+    expect(stepStatusIcon('SKIPPED')).toBe('skip_next');
+    expect(stepStatusIcon('PENDING')).toBe('schedule');
 
-    expect(stepStatusIconClass('passed')).toBe('sd-icon--success');
-    expect(stepStatusIconClass('failed')).toBe('sd-icon--danger');
-    expect(stepStatusIconClass('pending')).toBe('sd-icon--muted');
+    expect(stepStatusIconClass('PASSED')).toBe('sd-icon--success');
+    expect(stepStatusIconClass('FAILED')).toBe('sd-icon--danger');
+    expect(stepStatusIconClass('PENDING')).toBe('sd-icon--muted');
 
     expect(stepTrackKey(makeStep({ id: 'abc', iteration: 2 }), 3)).toBe('abc:2:3');
     expect(stepTrackKey(makeStep({ id: '' }), 4)).toBe('step:4');
@@ -390,8 +390,8 @@ describe('self-dev-ui.util', () => {
       status: 'RUNNING',
       agentOutput: 'short',
       steps: [
-        makeStep({ id: 'a1', phase: 'agent', status: 'running' }),
-        makeStep({ id: 'v1', phase: 'verify', status: 'passed' }),
+        makeStep({ id: 'a1', phase: 'agent', status: 'RUNNING' }),
+        makeStep({ id: 'v1', phase: 'verify', status: 'PASSED' }),
       ],
     });
     expect(formatStepRatio(makeRun({ steps: [] }))).toBe('0/0');

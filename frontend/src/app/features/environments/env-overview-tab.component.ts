@@ -33,6 +33,7 @@ import {
   formatLinkKind,
   healthBadgeText,
   makeClientId,
+  safeExternalUrl,
 } from './environments-ui.util';
 
 @Component({
@@ -84,11 +85,11 @@ export class EnvOverviewTabComponent {
   readonly newLinkKind = signal<EnvResourceLinkKind>('url');
   readonly newLinkLabel = signal<string>('');
   readonly newLinkTarget = signal<string>('');
-  readonly newLinkUrl = signal<string>('');
-  readonly newLinkNotes = signal<string>('');
+  readonly newLinkDescription = signal<string>('');
 
   readonly formatLinkKind = formatLinkKind;
   readonly healthBadgeText = healthBadgeText;
+  readonly safeExternalUrl = safeExternalUrl;
 
   patch(update: Partial<EnvOverviewDraft>): void {
     this.draftPatch.emit(update);
@@ -98,7 +99,6 @@ export class EnvOverviewTabComponent {
     this.newLinkKind.set(kind);
     this.newLinkTarget.set('');
     this.newLinkLabel.set('');
-    this.newLinkUrl.set('');
   }
 
   onPickSshHostForLink(hostId: string): void {
@@ -129,19 +129,20 @@ export class EnvOverviewTabComponent {
     const label = this.newLinkLabel().trim();
     const target = this.newLinkTarget().trim();
     if (!label || !target) return;
+    if (this.newLinkKind() === 'url' && !safeExternalUrl(target)) {
+      return;
+    }
 
     const link: EnvResourceLink = {
       id: makeClientId('lnk'),
       kind: this.newLinkKind(),
       label,
       target,
-      url: this.newLinkUrl().trim() || undefined,
-      notes: this.newLinkNotes().trim() || undefined,
+      description: this.newLinkDescription().trim() || undefined,
     };
     this.linkAdd.emit(link);
     this.newLinkLabel.set('');
     this.newLinkTarget.set('');
-    this.newLinkUrl.set('');
-    this.newLinkNotes.set('');
+    this.newLinkDescription.set('');
   }
 }

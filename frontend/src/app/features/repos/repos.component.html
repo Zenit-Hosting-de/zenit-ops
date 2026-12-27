@@ -72,7 +72,7 @@
               <tr>
                 <td>
                   <div class="z-cluster">
-                    <button zBtn="ghost" size="sm" (click)="state.selectWorkspace(ws.id)">
+                    <button zBtn="ghost" size="sm" type="button" (click)="state.selectWorkspace(ws.id)">
                       {{ ws.name }}
                     </button>
                     @if (ws.layers && ws.layers.length > 1) {
@@ -99,10 +99,10 @@
                 </td>
                 <td>
                   <div class="z-cluster">
-                    <button zBtn="secondary" size="sm" [attr.aria-label]="'1-Klick Harness für ' + ws.name" (click)="runHarnessSetup(ws)">
+                    <button zBtn="secondary" size="sm" type="button" [attr.aria-label]="'1-Klick Harness für ' + ws.name" (click)="runHarnessSetup(ws)">
                       1-Klick Harness
                     </button>
-                    <button zBtn="danger" size="sm" [attr.aria-label]="'Entfernen: ' + ws.name" (click)="removeWorkspace(ws)">
+                    <button zBtn="danger" size="sm" type="button" [attr.aria-label]="'Entfernen: ' + ws.name" (click)="removeWorkspace(ws)">
                       Entfernen
                     </button>
                   </div>
@@ -125,7 +125,7 @@
     @if (multiRepos().length > 0) {
       <z-panel [title]="'Verknüpfte Repos im Projekt — ' + activeWs.name + ' (' + multiRepos().length + ' Ebenen)'">
         <div class="z-cluster" zPanelActions>
-          <button zBtn="secondary" size="sm" [loading]="loadingMulti()" (click)="loadMultiGit(activeWs.id)">
+          <button zBtn="secondary" size="sm" type="button" [loading]="loadingMulti()" (click)="loadMultiGit(activeWs.id)">
             Alle Repos aktualisieren
           </button>
           <a zBtn="ghost" size="sm" routerLink="/pipelines">Abhängigkeiten bearbeiten</a>
@@ -205,6 +205,7 @@
                     <button
                       zBtn="secondary"
                       size="sm"
+                      type="button"
                       [attr.aria-label]="'Harness für ' + repo.layer.name + ' einrichten'"
                       [loading]="settingUpLayer() === repo.layer.id"
                       (click)="runLayerHarnessSetup(activeWs.id, repo.layer.id, repo.layer.name)"
@@ -250,10 +251,10 @@
 
     <z-panel [title]="'Primäres Git-Repository — ' + activeWs.name">
       <div class="z-cluster" zPanelActions>
-        <button zBtn="secondary" size="sm" (click)="loadGit(activeWs.id)">Status laden</button>
-        <button zBtn="primary" size="sm" (click)="runGitAction('wip')">WIP-Commit</button>
-        <button zBtn="secondary" size="sm" (click)="runGitAction('pull')">Pull</button>
-        <button zBtn="secondary" size="sm" (click)="runGitAction('push')">Push</button>
+        <button zBtn="secondary" size="sm" type="button" (click)="loadGit(activeWs.id)">Status laden</button>
+        <button zBtn="primary" size="sm" type="button" (click)="runGitAction('wip')">WIP-Commit</button>
+        <button zBtn="secondary" size="sm" type="button" (click)="runGitAction('pull')">Pull</button>
+        <button zBtn="secondary" size="sm" type="button" (click)="runGitAction('push')">Push</button>
       </div>
 
       @if (gitStatus(); as st) {
@@ -309,7 +310,7 @@
                         <td class="z-mono">{{ f.status }}</td>
                         <td class="z-mono">{{ f.path }}</td>
                         <td>
-                          <button zBtn="ghost" size="sm" [attr.aria-label]="'Diff für ' + f.path + ' anzeigen'" (click)="loadDiff(activeWs.id, f.path)">Diff</button>
+                          <button zBtn="ghost" size="sm" type="button" [attr.aria-label]="'Diff für ' + f.path + ' anzeigen'" (click)="loadDiff(activeWs.id, f.path)">Diff</button>
                         </td>
                       </tr>
                     }
@@ -319,7 +320,7 @@
             }
 
             <div class="z-cluster">
-              <button zBtn="ghost" size="sm" (click)="loadDiff(activeWs.id, '')">Gesamten Diff anzeigen</button>
+              <button zBtn="ghost" size="sm" type="button" (click)="loadDiff(activeWs.id, '')">Gesamten Diff anzeigen</button>
             </div>
 
             @if (diffOutput()) {
@@ -467,7 +468,7 @@
         @if (projectScripts().length > 0) {
           <z-badge status="neutral">{{ projectScripts().length }} Skripte</z-badge>
         }
-        <button zBtn="secondary" size="sm" [loading]="loadingScripts()" (click)="loadProjectScripts(activeWs.id)">
+        <button zBtn="secondary" size="sm" type="button" [loading]="loadingScripts()" (click)="loadProjectScripts(activeWs.id)">
           <z-icon name="refresh" size="sm" />
           Aktualisieren
         </button>
@@ -522,6 +523,7 @@
                       <button
                         zBtn="primary"
                         size="sm"
+                        type="button"
                         [attr.aria-label]="'Starten: ' + s.name + ' (' + s.layerName + ')'"
                         [loading]="runningScriptId() === s.id"
                         [disabled]="runningScriptId() !== null && runningScriptId() !== s.id"

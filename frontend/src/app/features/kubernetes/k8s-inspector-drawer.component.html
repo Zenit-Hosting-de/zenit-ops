@@ -1,22 +1,31 @@
 @let activeTarget = target();
 <div
   class="k8s-drawer-backdrop"
-  role="dialog"
-  aria-modal="true"
-  [attr.aria-label]="'Kubernetes Inspektor ' + activeTarget.kind + ' ' + activeTarget.name"
-  (click)="close.emit()"
+  role="presentation"
+  (click)="onBackdropClick($event)"
 >
-  <aside class="k8s-drawer" (click)="$event.stopPropagation()">
+  <aside
+    #drawerPanel
+    class="k8s-drawer"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="k8s-drawer-title"
+    tabindex="-1"
+    cdkTrapFocus
+    (click)="$event.stopPropagation()"
+  >
     <div class="k8s-drawer__head">
       <div class="z-stack k8s-drawer__title-stack">
         <div class="z-cluster">
           <z-badge status="info">{{ resourceKindLabel(activeTarget.kind) }}</z-badge>
-          <span class="title-sm z-mono">{{ activeTarget.namespace }}/{{ activeTarget.name }}</span>
+          <h2 id="k8s-drawer-title" class="title-sm z-mono k8s-drawer__title">
+            {{ activeTarget.namespace }}/{{ activeTarget.name }}
+          </h2>
         </div>
         <span class="caption z-mono z-muted">Kontext: {{ selectedContext() }}</span>
       </div>
 
-      <button zBtn="ghost" size="sm" type="button" (click)="close.emit()">
+      <button #closeButton zBtn="ghost" size="sm" type="button" (click)="close.emit()">
         <z-icon name="close" size="sm" />
         Schließen
       </button>
@@ -58,7 +67,7 @@
 
     <div class="k8s-drawer__body">
       @if (loading()) {
-        <p class="body-sm z-muted k8s-drawer__loading">
+        <p class="body-sm z-muted k8s-drawer__loading" role="status">
           Lade {{ mode() === 'yaml' ? 'YAML-Manifest' : 'kubectl describe' }}…
         </p>
       } @else if (error()) {

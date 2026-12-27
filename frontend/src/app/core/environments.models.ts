@@ -19,13 +19,11 @@ export type EnvKnowledgeCategory =
 
 export type EnvResourceLinkKind =
   | 'repo'
-  | 'layer'
-  | 'ssh'
   | 'k8s_service'
+  | 'ssh_host'
   | 'url'
   | 'database'
-  | 'environment'
-  | 'custom';
+  | 'environment';
 
 export interface EnvCredential {
   id: string;
@@ -65,10 +63,9 @@ export interface EnvDatabaseConfig {
   hasPassword?: boolean;
   sslMode?: string;
   readOnly?: boolean;
-  kubeNamespace?: string;
-  kubeService?: string;
-  kubePodSelector?: string;
-  kubeContainer?: string;
+  k8sService?: string;
+  k8sPodSelector?: string;
+  k8sContainer?: string;
   notes?: string;
 }
 
@@ -77,8 +74,7 @@ export interface EnvResourceLink {
   kind: EnvResourceLinkKind | string;
   label: string;
   target: string;
-  url?: string;
-  notes?: string;
+  description?: string;
 }
 
 export interface Environment {

@@ -495,3 +495,10 @@ export function isQaModelInList(
   const current = modelId.trim();
   return !current || models.some((m) => m.id === current);
 }
+
+const SAFE_SCREENSHOT_DATA_URL_RE = /^data:image\/(png|jpeg|webp);base64,/;
+
+export function safeScreenshotDataUrl(raw: string | null | undefined): string {
+  const value = (raw ?? '').trim();
+  return SAFE_SCREENSHOT_DATA_URL_RE.test(value) ? value : '';
+}

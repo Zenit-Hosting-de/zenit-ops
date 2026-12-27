@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -41,12 +42,12 @@ func FileDiff(ctx context.Context, repoPath, filePath string, staged bool) (stri
 	}
 
 	// Untracked file inside repoPath: synthesize a unified diff preview.
-	return chgSynthesizeUntrackedDiff(cleanRel, absPath)
+	return chgSynthesizeUntrackedDiff(repoPath, cleanRel, absPath)
 }
 
 // --- Unexported helpers (all strictly prefixed with `chg`) ---
 
-func chgSynthesizeUntrackedDiff(cleanRel, absPath string) (string, error) {
+func chgSynthesizeUntrackedDiff(repoRoot, cleanRel, absPath string) (string, error) {
 	info, err := os.Lstat(absPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -54,15 +55,29 @@ func chgSynthesizeUntrackedDiff(cleanRel, absPath string) (string, error) {
 		}
 		return "", err
 	}
-	if info.IsDir() {
+	if !info.Mode().IsRegular() {
 		return "", nil
 	}
 
-	f, err := os.Open(absPath)
+	absRoot, err := filepath.Abs(filepath.Clean(repoRoot))
 	if err != nil {
+		return "", fmt.Errorf("resolve repository root: %w", err)
+	}
+	relPath := filepath.FromSlash(cleanRel)
+	f, err := os.OpenInRoot(absRoot, relPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
 		return "", err
 	}
 	defer f.Close()
+
+	if fi, err := f.Stat(); err != nil {
+		return "", err
+	} else if !fi.Mode().IsRegular() {
+		return "", nil
+	}
 
 	data, err := io.ReadAll(io.LimitReader(f, chgMaxUntrackedDiffBytes+1))
 	if err != nil {
