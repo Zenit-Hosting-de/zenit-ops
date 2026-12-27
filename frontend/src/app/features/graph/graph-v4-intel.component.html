@@ -1,0 +1,132 @@
+<div class="gv4-shell">
+  <div class="gv4-nav-bar">
+    <z-segment
+      ariaLabel="Graph-Engine v4 Intelligence Bereiche"
+      [options]="intelViewOptions"
+      [value]="activeView()"
+      (valueChange)="onViewChange($event)"
+    />
+
+    <div class="z-cluster">
+      @if (contractReport() || bgIntelReport()) {
+        <div class="z-cluster" role="status" aria-live="polite" aria-label="Intelligence-Kennzahlen">
+          @if (contractReport(); as cr) {
+            <z-badge [status]="gradeBadgeStatus(cr.healthGrade)" [dot]="true">
+              Contracts: {{ cr.healthGrade || '—' }} ({{ formatInt(cr.coveragePercent) }} %)
+            </z-badge>
+            @if (methodMismatchCount(cr) > 0) {
+              <z-badge status="danger" [dot]="true">
+                {{ formatInt(methodMismatchCount(cr)) }} Method-Mismatch{{ methodMismatchCount(cr) === 1 ? '' : 'es' }}
+              </z-badge>
+            }
+          }
+          @if (bgIntelReport(); as bi) {
+            <z-badge [status]="healthBadgeStatus(bi.healthScore)" [dot]="true">
+              Intel: {{ bi.healthGrade || '—' }} ({{ (bi.alerts ?? []).length }} Alerts)
+            </z-badge>
+          }
+        </div>
+      }
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        [loading]="isActiveViewLoading()"
+        (click)="refreshActiveView()"
+      >
+        <z-icon name="refresh" size="sm" />
+        Aktualisieren
+      </button>
+    </div>
+  </div>
+
+  @if (activeView() === 'gql') {
+    <app-graph-v4-gql-panel
+      [gqlQuery]="gqlQuery()"
+      [loadingGql]="loadingGql()"
+      [gqlError]="gqlError()"
+      [gqlPresets]="gqlPresets()"
+      [gqlResult]="gqlResult()"
+      (gqlQueryChange)="gqlQuery.set($event)"
+      (runRequested)="runGQL()"
+      (resetRequested)="resetGqlQuery()"
+      (presetApplied)="applyGqlPreset($event)"
+      (highlightMatchesRequested)="highlightGqlMatches($event)"
+      (clearHighlightsRequested)="clearHighlights()"
+      (inspectNode)="onInspectNode($event)"
+    />
+  }
+
+  @if (activeView() === 'contracts') {
+    <app-graph-v4-contracts-panel
+      [loadingContracts]="loadingContracts()"
+      [contractError]="contractError()"
+      [contractReport]="contractReport()"
+      [contractSearch]="contractSearch()"
+      [filteredMatchedContracts]="filteredMatchedContracts()"
+      [unusedRoutesOpen]="unusedRoutesOpen()"
+      (contractSearchChange)="contractSearch.set($event)"
+      (unusedRoutesOpenChange)="unusedRoutesOpen.set($event)"
+      (highlightMethodMismatches)="highlightMethodMismatchNodes($event)"
+      (highlightBrokenCalls)="highlightBrokenContractNodes($event)"
+      (inspectNode)="onInspectNode($event)"
+    />
+  }
+
+  @if (activeView() === 'planner') {
+    <app-graph-v4-planner-panel
+      [planTask]="planTask()"
+      [planFocusFiles]="planFocusFiles()"
+      [planMaxSteps]="planMaxSteps()"
+      [planningTask]="planningTask()"
+      [planError]="planError()"
+      [taskPlan]="taskPlan()"
+      [quickNodeSuggestions]="quickNodeSuggestions()"
+      (planTaskChange)="planTask.set($event)"
+      (planFocusFilesChange)="planFocusFiles.set($event)"
+      (planMaxStepsChange)="onPlanMaxStepsChange($event)"
+      (focusFileAppended)="appendPlanFocusFile($event)"
+      (runRequested)="runTaskPlanner()"
+      (highlightPlanRequested)="highlightPlanNodes($event)"
+      (copyRequested)="copyText($event.text, $event.label)"
+      (downloadRequested)="downloadText($event.content, $event.filename, $event.mimeType)"
+      (inspectNode)="onInspectNode($event)"
+    />
+  }
+
+  @if (activeView() === 'intel') {
+    <div class="z-stack">
+      <app-graph-v4-bg-intel-panel
+        [loadingIntel]="loadingIntel()"
+        [intelError]="intelError()"
+        [bgIntelReport]="bgIntelReport()"
+        (deepSweepRequested)="triggerDeepSweep()"
+        (highlightAlertRequested)="highlightAlertNodes($event)"
+        (highlightHotspotsRequested)="highlightUntestedHotspots($event)"
+        (inspectNode)="onInspectNode($event)"
+      />
+
+      <app-graph-v4-call-chain-panel
+        [callChainFrom]="callChainFrom()"
+        [callChainTo]="callChainTo()"
+        [callChainMaxPaths]="callChainMaxPaths()"
+        [tracingCallChain]="tracingCallChain()"
+        [callChainError]="callChainError()"
+        [callChainReport]="callChainReport()"
+        [quickNodeSuggestions]="quickNodeSuggestions()"
+        (callChainFromChange)="callChainFrom.set($event)"
+        (callChainToChange)="callChainTo.set($event)"
+        (callChainMaxPathsChange)="onCallChainMaxPathsChange($event)"
+        (endpointPicked)="pickCallChainEndpoint($event)"
+        (swapRequested)="swapCallChainEndpoints()"
+        (runRequested)="runCallChainTrace()"
+        (highlightAllRequested)="highlightAllCallChains($event)"
+        (highlightSingleRequested)="highlightSingleCallChain($event)"
+        (clearHighlightsRequested)="clearHighlights()"
+        (copyRequested)="copyText($event.text, $event.label)"
+        (downloadRequested)="downloadText($event.content, $event.filename, $event.mimeType)"
+        (inspectNode)="onInspectNode($event)"
+      />
+    </div>
+  }
+</div>

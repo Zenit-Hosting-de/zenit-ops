@@ -1,0 +1,178 @@
+<div class="sa-page">
+  <z-page-header
+    title="Subagent-Studio"
+    [sub]="
+      state.selectedWorkspace()
+        ? state.selectedWorkspace()!.name +
+          ' — Konfigurierbare Spezialisten (Sicherheit, Qualität, Performance, UI/UX & mehr · bis zu 32 parallel)'
+        : 'Konfigurierbare Subagent-Spezialisten, Editor & Parallel-Swarm'
+    "
+  >
+    <a zBtn="ghost" size="sm" routerLink="/mission-control">
+      <z-icon name="hub" size="sm" />
+      Mission Control
+    </a>
+    <a zBtn="ghost" size="sm" routerLink="/pipelines">
+      <z-icon name="alt_route" size="sm" />
+      Pipelines
+    </a>
+    @if (state.selectedWorkspace(); as ws) {
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="loadingWorkspace()"
+        (click)="reloadAll()"
+      >
+        <z-icon name="refresh" size="sm" />
+        Aktualisieren
+      </button>
+    }
+  </z-page-header>
+
+  @if (!state.selectedWorkspace()) {
+    <z-empty-state title="Kein Workspace ausgewählt">
+      Wähle links in der Sidebar einen Workspace aus oder richte ein neues Projekt ein, um spezialisierte Subagents zu installieren, zu konfigurieren und parallel zu starten.
+      <a zBtn="primary" routerLink="/setup" zEmptyAction>Projekt einrichten</a>
+    </z-empty-state>
+  } @else {
+    @let ws = state.selectedWorkspace()!;
+
+    <!-- Summary Metrics & Main Segment Tabs -->
+    <z-panel>
+      <z-metrics>
+        <z-metric
+          label="Spezialisten-Katalog"
+          [value]="'' + catalogTemplates().length"
+          sub="Kuratierte Vorlagen"
+        />
+        <z-metric
+          label="Im Workspace installiert"
+          [value]="'' + workspaceAgents().length"
+          [sub]="selectedLayerId() ? 'Layer: ' + selectedLayerId() : '.agent/agents/*.md'"
+        />
+        <z-metric
+          label="Parallele Läufe aktiv"
+          [value]="'' + activeRunsCount()"
+          [unit]="'/ ' + maxParallelSwarm"
+          [sub]="activeRunsCount() > 0 ? 'Live-Aktualisierung aktiv' : 'Bereit für Swarm-Start'"
+        />
+        <z-metric
+          label="Aktive Worktrees"
+          [value]="'' + worktreeRunsCount()"
+          sub="Bereit für Diff &amp; Merge"
+        />
+      </z-metrics>
+    </z-panel>
+
+    <div class="sa-toolbar">
+      <z-segment
+        ariaLabel="Subagent-Studio Bereiche"
+        [options]="tabOptions()"
+        [value]="activeTab()"
+        (valueChange)="setActiveTab($event)"
+      />
+
+      @if ((ws.layers?.length ?? 0) > 0) {
+        <div class="z-cluster">
+          <span class="caption z-muted">Ziel-Ebene:</span>
+          <z-select size="sm">
+            <select
+              aria-label="Ziel-Ebene wählen"
+              [ngModel]="selectedLayerId()"
+              (ngModelChange)="onLayerChange($event)"
+            >
+              <option value="">Workspace-Root ({{ ws.name }})</option>
+              @for (l of ws.layers!; track l.id) {
+                <option [value]="l.id">{{ l.name }} ({{ l.role || l.id }})</option>
+              }
+            </select>
+          </z-select>
+        </div>
+      }
+    </div>
+
+    @if (activeTab() === 'catalog') {
+      <app-subagents-catalog-tab
+        [templates]="catalogTemplates()"
+        [categories]="catalogCategories()"
+        [installedIds]="installedIdSet()"
+        [loading]="loadingCatalog()"
+        [category]="catalogCategory()"
+        [search]="catalogSearch()"
+        [installingBulk]="installingBulk()"
+        [installingTemplateId]="installingTemplateId()"
+        [quickLaunchingId]="quickLaunchingId()"
+        (categoryChange)="catalogCategory.set($event)"
+        (searchChange)="catalogSearch.set($event)"
+        (resetFilters)="resetCatalogFilters()"
+        (installAnalysis)="installAnalysisSpecialists()"
+        (installAll)="installAllTemplates()"
+        (installTemplate)="installSingleTemplate($event)"
+        (configureTemplate)="configureFromTemplate($event)"
+        (openAgentEditor)="openAgentInEditor($event)"
+        (quickLaunch)="quickLaunchTemplate($event)"
+      />
+    }
+
+    @if (activeTab() === 'editor') {
+      <app-subagents-editor-tab
+        [workspaceAgents]="workspaceAgents()"
+        [availableRuleFiles]="availableRuleFiles()"
+        [editorSearch]="editorSearch()"
+        [selectedAgentId]="selectedEditorAgentId()"
+        [isNewDraft]="isNewDraft()"
+        [draft]="editorDraft()"
+        [draftRevision]="editorRevision()"
+        [savingSpec]="savingSpec()"
+        [deletingSpec]="deletingSpec()"
+        [testingSpec]="testingSpec()"
+        (editorSearchChange)="editorSearch.set($event)"
+        (goToCatalog)="setActiveTab('catalog')"
+        (startNew)="startNewSubagent()"
+        (selectAgent)="selectInstalledAgent($event)"
+        (draftChange)="editorDraft.set($event)"
+        (saveSpec)="saveCurrentSpec()"
+        (duplicateSpec)="duplicateCurrentSpec()"
+        (testSpec)="testCurrentSpec()"
+        (deleteSpec)="deleteCurrentSpec()"
+      />
+    }
+
+    @if (activeTab() === 'swarm') {
+      <app-subagents-swarm-tab
+        [workspaceAgentsCount]="workspaceAgents().length"
+        [swarmCandidates]="swarmCandidates()"
+        [selectedSwarmIds]="selectedSwarmIds()"
+        [swarmConfig]="swarmConfig()"
+        [launchingSwarm]="launchingSwarm()"
+        [runs]="runs()"
+        [loadingRuns]="loadingRuns()"
+        [runFilter]="runFilter()"
+        [cancelingRunId]="cancelingRunId()"
+        [loadingDiffRunId]="loadingDiffRunId()"
+        [mergingRunId]="mergingRunId()"
+        [cleaningRunId]="cleaningRunId()"
+        [activeDiff]="activeDiff()"
+        [mergeStrategies]="mergeStrategies()"
+        [mergeResults]="mergeResults()"
+        [expandedOutputs]="expandedOutputs()"
+        [nowTick]="nowTick()"
+        (selectPreset)="selectSwarmPreset($event)"
+        (clearSelection)="selectedSwarmIds.set([])"
+        (toggleSelection)="toggleSwarmSelection($event.id, $event.checked)"
+        (swarmConfigChange)="swarmConfig.set($event)"
+        (launchSwarm)="launchSwarm()"
+        (refreshRuns)="refreshRuns($event)"
+        (runFilterChange)="runFilter.set($event)"
+        (cancelRun)="cancelRun($event)"
+        (openWorktreeDiff)="openWorktreeDiff($event)"
+        (closeDiffPanel)="closeDiffPanel()"
+        (mergeStrategyChange)="setMergeStrategy($event.runId, $event.strategy)"
+        (mergeWorktree)="mergeWorktree($event)"
+        (cleanupWorktree)="cleanupWorktree($event)"
+        (toggleOutputExpanded)="toggleOutputExpanded($event)"
+      />
+    }
+  }
+</div>

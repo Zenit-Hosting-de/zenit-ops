@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,8 +14,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/netguard"
 )
 
 func TestCrossHostPATExfiltrationBlocked(t *testing.T) {
@@ -122,11 +125,11 @@ func TestGitURLScopedExtraHeader_MatchingAndIsolation(t *testing.T) {
 	advCloneTestSeedBareRepo(t, projectRoot, "acme/app.git")
 
 	var (
-		mu              sync.Mutex
-		originAuths     []string
-		externalAuths   []string
-		redirectAuths   []string
-		externalServed  atomic.Int32
+		mu             sync.Mutex
+		originAuths    []string
+		externalAuths  []string
+		redirectAuths  []string
+		externalServed atomic.Int32
 	)
 	originHandler := advCloneTestNewSmartHTTPHandler(t, projectRoot, &originAuths, &mu)
 	originSrv := httptest.NewServer(originHandler)
@@ -349,9 +352,9 @@ func TestGitHubClient_MergePullRequest_DeleteBranch(t *testing.T) {
 	ctx := context.Background()
 
 	var (
-		merged      bool
-		deletedRef  string
-		delete422   bool
+		merged     bool
+		deletedRef string
+		delete422  bool
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -525,3 +528,224 @@ func TestRemoteURLSanitizationInForge(t *testing.T) {
 	}
 }
 
+func TestParseRemoteURL_RedactsCredentialsInErrors(t *testing.T) {
+	const secret = "s3cr3tTok3n_9988"
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{name: "url.Parse control char", raw: "https://oauth2:" + secret + "\x7f@gitlab.example.com/org/repo.git"},
+		{name: "url.Parse invalid escape", raw: "https://oauth2:" + secret + "%zz@gitlab.example.com/org/repo.git"},
+		{name: "missing scheme", raw: "://oauth2:" + secret + "@gitlab.example.com/org/repo.git"},
+		{name: "missing host", raw: "https://oauth2:" + secret + "@/org/repo.git"},
+		{name: "unclosed ipv6 bracket", raw: "git:" + secret + "@[::1/org/repo.git"},
+		{name: "missing colon after bracket", raw: "git:" + secret + "@[::1]extra:org/repo.git"},
+		{name: "missing colon", raw: "git:" + secret + "@github.com"},
+		{name: "slash before colon", raw: "org/" + "user:" + secret + "@host:repo.git"},
+		{name: "backslash before colon", raw: `org\` + "user:" + secret + "@host:repo.git"},
+		{name: "extra bracket in host", raw: "git:" + secret + "@[[::1]]:org/repo.git"},
+		{name: "empty scp hostname", raw: "git:" + secret + "@:org/repo.git"},
+		{name: "scp single segment path", raw: "git:" + secret + "@github.com:only-owner"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseRemoteURL(tc.raw)
+			if err == nil {
+				t.Fatalf("ParseRemoteURL(%q) expected error, got nil", tc.name)
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Fatalf("ParseRemoteURL(%s) leaked secret in error: %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestStore_SSRFAndSchemeValidation(t *testing.T) {
+	netguard.ClearSelfListenAddrs()
+	t.Cleanup(netguard.ClearSelfListenAddrs)
+	t.Setenv("ZENIT_OPS_PORT", "")
+	t.Setenv("ZENIT_OPS_URL", "")
+
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	badBaseURLs := []string{
+		"ftp://user:secret_pass@git.example.com",
+		"file:///etc/passwd",
+		"ssh://git.example.com/org/repo.git",
+		"gopher://169.254.169.254/",
+		"http://169.254.169.254/latest/meta-data",
+		"http://metadata.google.internal/computeMetadata/v1",
+		"http://[fd00:ec2::254]/latest/meta-data",
+		"http://[fe80::1]/",
+		"http://100.100.100.200/",
+		"http://2852039166/",
+		"http://0xa9fea9fe/",
+		"http://0.0.0.0:8080",
+		"http://[::]:8080",
+		"http://127.0.0.1:3333",
+		"http://localhost:3333",
+	}
+	for _, raw := range badBaseURLs {
+		_, err := store.Add(InstanceConfig{
+			Provider: ProviderGitLab,
+			BaseURL:  raw,
+		})
+		if err == nil {
+			t.Errorf("Store.Add(BaseURL=%q) expected error, got nil", raw)
+		} else if strings.Contains(err.Error(), "secret_pass") {
+			t.Errorf("Store.Add(BaseURL=%q) leaked credentials in error: %v", raw, err)
+		}
+	}
+
+	// Self-hosted private LAN and valid loopback non-self URLs remain allowed.
+	privateInst, err := store.Add(InstanceConfig{
+		Provider: ProviderGitLab,
+		BaseURL:  "http://10.0.0.5:8080",
+	})
+	if err != nil {
+		t.Fatalf("Store.Add private LAN URL should succeed: %v", err)
+	}
+	if _, err := store.Add(InstanceConfig{
+		Provider: ProviderGitLab,
+		BaseURL:  "http://127.0.0.1:18080",
+	}); err != nil {
+		t.Fatalf("Store.Add non-self loopback URL should succeed: %v", err)
+	}
+
+	// APIBaseURL validation on both Add and Update.
+	for _, badAPI := range []string{
+		"ftp://api.example.com",
+		"http://169.254.169.254/latest/meta-data",
+		"169.254.169.254/latest/meta-data",
+		"http://metadata.google.internal",
+		"http://0.0.0.0:8080",
+		"http://127.0.0.1:3333/api",
+	} {
+		if _, err := store.Add(InstanceConfig{
+			Provider:   ProviderGitLab,
+			BaseURL:    "https://git.example.com",
+			APIBaseURL: badAPI,
+		}); err == nil {
+			t.Errorf("Store.Add(APIBaseURL=%q) expected error, got nil", badAPI)
+		}
+		if _, err := store.Update(privateInst.ID, InstanceConfig{
+			APIBaseURL: badAPI,
+		}); err == nil {
+			t.Errorf("Store.Update(APIBaseURL=%q) expected error, got nil", badAPI)
+		}
+	}
+
+	// Dynamically registered self listen address is also rejected.
+	netguard.RegisterSelfListenAddr("127.0.0.1:49123")
+	if _, err := store.Add(InstanceConfig{
+		Provider: ProviderGitLab,
+		BaseURL:  "http://127.0.0.1:49123",
+	}); err == nil {
+		t.Errorf("expected registered self-listen address to be rejected")
+	}
+	if _, err := store.Update(privateInst.ID, InstanceConfig{
+		BaseURL: "http://127.0.0.1:49123",
+	}); err == nil {
+		t.Errorf("expected Store.Update to reject registered self-listen address")
+	}
+}
+
+func TestHTTPClient_BlocksSSRFRedirectsAndDirectDials(t *testing.T) {
+	netguard.ClearSelfListenAddrs()
+	t.Cleanup(netguard.ClearSelfListenAddrs)
+	t.Setenv("ZENIT_OPS_PORT", "")
+	t.Setenv("ZENIT_OPS_URL", "")
+
+	var selfHits atomic.Int32
+	selfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		selfHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer selfSrv.Close()
+	netguard.RegisterSelfListenAddr(selfSrv.Listener.Addr().String())
+
+	targets := []string{
+		"http://169.254.169.254/latest/meta-data",
+		"http://metadata.google.internal/computeMetadata/v1/",
+		"http://[fd00:ec2::254]/latest/meta-data",
+		"http://0.0.0.0:8080/",
+		"http://2852039166/",
+		"file:///etc/passwd",
+		selfSrv.URL + "/api/health",
+	}
+
+	redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		target := r.URL.Query().Get("to")
+		http.Redirect(w, r, target, http.StatusFound)
+	}))
+	defer redirectSrv.Close()
+
+	client := newHardenedHTTPClient(5*time.Second, false, false)
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok || tr == nil {
+		t.Fatalf("expected *http.Transport, got %T", client.Transport)
+	}
+	if tr.Proxy != nil {
+		t.Fatalf("expected hardened transport Proxy to be nil")
+	}
+
+	for _, target := range targets {
+		t.Run("redirect_"+target, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodGet, redirectSrv.URL+"/?to="+target, nil)
+			if err != nil {
+				t.Fatalf("NewRequest: %v", err)
+			}
+			// Ensure query string stays encoded even for special characters.
+			q := req.URL.Query()
+			q.Set("to", target)
+			req.URL.RawQuery = q.Encode()
+
+			resp, err := client.Do(req)
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			if err == nil || !strings.Contains(err.Error(), "redirect blocked") {
+				t.Fatalf("expected redirect to %q to be blocked, got err=%v", target, err)
+			}
+		})
+	}
+
+	// Direct dial (without redirect) to self-listen address and metadata IP must be blocked at DialContext.
+	for _, direct := range []string{
+		selfSrv.URL + "/api/health",
+		"http://169.254.169.254/latest/meta-data",
+		"http://metadata.google.internal/computeMetadata/v1/",
+	} {
+		resp, err := client.Get(direct)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		if err == nil {
+			t.Fatalf("expected direct request to %q to be blocked by hardened transport", direct)
+		}
+	}
+
+	if hits := selfHits.Load(); hits != 0 {
+		t.Fatalf("self-listen server received %d requests; expected 0", hits)
+	}
+}
+
+func TestRunServiceGitConfig_PreservesContextErrors(t *testing.T) {
+	dir := t.TempDir()
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := runServiceGitConfig(canceledCtx, dir, 5*time.Second, "secret", nil, false, "status"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected errors.Is(err, context.Canceled), got: %v", err)
+	}
+
+	deadlineCtx, cancelDeadline := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelDeadline()
+	if _, err := runServiceGitConfig(deadlineCtx, dir, 5*time.Second, "secret", nil, false, "status"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected errors.Is(err, context.DeadlineExceeded), got: %v", err)
+	}
+}

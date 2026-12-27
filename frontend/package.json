@@ -8,7 +8,8 @@
     "start:dev": "ng serve --port 4200 --proxy-config proxy.dev.json",
     "build": "ng build --configuration production",
     "typecheck": "ngc -p tsconfig.app.json --noEmit",
-    "watch": "ng build --watch --configuration development"
+    "watch": "ng build --watch --configuration development",
+    "test": "ng test --watch=false"
   },
   "dependencies": {
     "@angular/cdk": "^22.1.7",
@@ -30,6 +31,8 @@
     "@angular/build": "^22.1.8",
     "@angular/cli": "^22.1.8",
     "@angular/compiler-cli": "^22.1.0",
-    "typescript": "~6.0.2"
+    "jsdom": "^31.3.0",
+    "typescript": "~6.0.2",
+    "vitest": "^4.1.12"
   }
 }

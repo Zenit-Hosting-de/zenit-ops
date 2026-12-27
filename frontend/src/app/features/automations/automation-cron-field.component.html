@@ -1,0 +1,41 @@
+<div class="auto-cron-block">
+  <z-field [label]="label()" [for]="inputId()" [hint]="hint()">
+    <div class="ops-inline-input">
+      <input
+        zInput
+        mono
+        [id]="inputId()"
+        [name]="inputName()"
+        [ngModel]="value()"
+        [ngModelOptions]="{ standalone: true }"
+        (ngModelChange)="valueChange.emit($event)"
+        placeholder="Leer = Intervall verwenden · z. B. 0 9 * * 1-5"
+      />
+      @if (value().trim()) {
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          (click)="valueChange.emit('')"
+        >
+          Leeren
+        </button>
+      }
+    </div>
+  </z-field>
+
+  <div class="auto-cron-presets" role="group" aria-label="Cron-Vorlagen">
+    <span class="caption z-muted">Schnellauswahl:</span>
+    @for (cp of cronPresets(); track cp.expr) {
+      <button
+        [zBtn]="value().trim() === cp.expr ? 'primary' : 'secondary'"
+        size="sm"
+        type="button"
+        [attr.aria-pressed]="value().trim() === cp.expr"
+        (click)="valueChange.emit(cp.expr)"
+      >
+        {{ cp.label }}
+      </button>
+    }
+  </div>
+</div>

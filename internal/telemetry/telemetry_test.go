@@ -785,7 +785,6 @@ func TestTrackerSkipsEmptyRecordAndMetricsCollectorSafe(t *testing.T) {
 	}
 }
 
-
 func TestBudgetExcludesCacheReadsFromTokenLimit(t *testing.T) {
 	dir := t.TempDir()
 	store, err := config.NewStore(dir)

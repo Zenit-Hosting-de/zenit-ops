@@ -4,10 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 // SSHRunner executes shell commands on a configured SSH host.
@@ -45,6 +50,9 @@ var (
 	reValidDNS1123Label = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	reValidLabelKey     = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_./-]{0,126}[A-Za-z0-9])?$`)
 	reValidLabelVal     = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?$`)
+	reSecretPathSegment = regexp.MustCompile(`/(?:secrets?)(?:$|[/?#.,;=&])`)
+	reShortFlagCluster  = regexp.MustCompile(`^-[a-zA-Z]+$`)
+	reShortVerboseFlag  = regexp.MustCompile(`^-v[0-9]+$`)
 )
 
 // DefaultProtectedNamespaces lists cluster-level system namespaces that cannot be modified
@@ -62,7 +70,7 @@ var DefaultProtectedNamespaces = []string{
 // BuildProtectedNamespaceSet merges DefaultProtectedNamespaces with any caller-supplied
 // protected namespaces into a normalized lowercase lookup set.
 func BuildProtectedNamespaceSet(extra []string) map[string]bool {
-	set := make(map[string]bool, len(DefaultProtectedNamespaces)+len(extra))
+	set := make(map[string]bool, len(DefaultProtectedNamespaces))
 	for _, ns := range DefaultProtectedNamespaces {
 		if norm := strings.ToLower(strings.TrimSpace(ns)); norm != "" {
 			set[norm] = true
@@ -76,24 +84,151 @@ func BuildProtectedNamespaceSet(extra []string) map[string]bool {
 	return set
 }
 
+var readOnlyKubectlVerbs = map[string]bool{
+	"get":           true,
+	"describe":      true,
+	"logs":          true,
+	"top":           true,
+	"events":        true,
+	"explain":       true,
+	"api-resources": true,
+	"api-versions":  true,
+	"version":       true,
+	"cluster-info":  true,
+	"diff":          true,
+	"auth":          true,
+}
+
 var mutatingKubectlVerbs = map[string]bool{
-	"delete":   true,
-	"drain":    true,
+	"delete":    true,
+	"drain":     true,
+	"cordon":    true,
+	"uncordon":  true,
+	"taint":     true,
+	"replace":   true,
+	"patch":     true,
+	"apply":     true,
+	"scale":     true,
+	"rollout":   true,
+	"set":       true,
+	"create":    true,
+	"run":       true,
+	"expose":    true,
+	"annotate":  true,
+	"label":     true,
+	"exec":      true,
+	"cp":        true,
+	"debug":     true,
+	"autoscale": true,
+}
+
+var clusterLevelMutatingVerbs = map[string]bool{
 	"cordon":   true,
 	"uncordon": true,
+	"drain":    true,
 	"taint":    true,
-	"replace":  true,
-	"patch":    true,
-	"edit":     true,
-	"apply":    true,
-	"scale":    true,
-	"rollout":  true,
-	"set":      true,
-	"create":   true,
-	"run":      true,
-	"expose":   true,
-	"annotate": true,
-	"label":    true,
+}
+
+var containerCommandVerbs = map[string]bool{
+	"exec":  true,
+	"run":   true,
+	"debug": true,
+}
+
+var clusterScopedResourceKinds = map[string]bool{
+	"node":                            true,
+	"nodes":                           true,
+	"no":                              true,
+	"clusterrole":                     true,
+	"clusterroles":                    true,
+	"clusterrolebinding":              true,
+	"clusterrolebindings":             true,
+	"crd":                             true,
+	"crds":                            true,
+	"customresourcedefinition":        true,
+	"customresourcedefinitions":       true,
+	"pv":                              true,
+	"persistentvolume":                true,
+	"persistentvolumes":               true,
+	"validatingwebhookconfiguration":  true,
+	"validatingwebhookconfigurations": true,
+	"mutatingwebhookconfiguration":    true,
+	"mutatingwebhookconfigurations":   true,
+	"storageclass":                    true,
+	"storageclasses":                  true,
+	"sc":                              true,
+	"csidriver":                       true,
+	"csidrivers":                      true,
+	"apiservice":                      true,
+	"apiservices":                     true,
+	"priorityclass":                   true,
+	"priorityclasses":                 true,
+}
+
+var blockedKubectlFlags = map[string]bool{
+	"--kubeconfig":            true,
+	"--kuberc":                true,
+	"--as":                    true,
+	"--as-group":              true,
+	"--as-uid":                true,
+	"--server":                true,
+	"--token":                 true,
+	"--username":              true,
+	"--password":              true,
+	"--client-certificate":    true,
+	"--client-key":            true,
+	"--certificate-authority": true,
+	"--log-file":              true,
+	"--log-dir":               true,
+	"--log-flush-frequency":   true,
+	"--log-backtrace-at":      true,
+	"--filename":              true,
+	"--kustomize":             true,
+	"--raw":                   true,
+}
+
+var kubectlGlobalValueFlags = map[string]bool{
+	"-n":                true,
+	"--namespace":       true,
+	"--context":         true,
+	"--cluster":         true,
+	"--user":            true,
+	"--tls-server-name": true,
+	"--request-timeout": true,
+	"--cache-dir":       true,
+	"--profile":         true,
+	"--profile-output":  true,
+	"-v":                true,
+	"--v":               true,
+	"--vmodule":         true,
+}
+
+var kubectlMutateValueFlags = map[string]bool{
+	"--cascade":        true,
+	"--dry-run":        true,
+	"--field-selector": true,
+	"--grace-period":   true,
+	"-o":               true,
+	"--output":         true,
+	"-l":               true,
+	"--selector":       true,
+	"--template":       true,
+	"--timeout":        true,
+	"-p":               true,
+	"--patch":          true,
+	"--type":           true,
+	"--field-manager":  true,
+	"--replicas":       true,
+	"-c":               true,
+	"--container":      true,
+	"--port":           true,
+	"--target-port":    true,
+	"--name":           true,
+	"--image":          true,
+	"--min":            true,
+	"--max":            true,
+	"--cpu-percent":    true,
+	"--overrides":      true,
 }
 
 // SetSSHRunner wires an SSH command runner and optional host-name lookup into the Kubernetes service.
@@ -168,10 +303,14 @@ func (s *Service) runKubectlOverSSH(ctx context.Context, runner SSHRunner, hostI
 	runCtx, cancel := context.WithTimeout(ctx, defaultKubectlTimeout)
 	defer cancel()
 
-	parts := make([]string, 0, len(args)+1)
-	parts = append(parts, "kubectl")
+	const maxKubectlArgs = 256
+	if len(args) > maxKubectlArgs {
+		return "", &KubectlError{Message: fmt.Sprintf("too many kubectl arguments (%d > %d)", len(args), maxKubectlArgs)}
+	}
+
+	parts := []string{"kubectl"}
 	for _, arg := range args {
-		parts = append(parts, shellQuote(arg))
+		parts = append(parts, fsutil.ShellQuote(arg))
 	}
 	cmd := strings.Join(parts, " ")
 	out, stderr, err := runner.RunRemoteCommand(runCtx, hostID, cmd)
@@ -189,13 +328,6 @@ func (s *Service) runKubectlOverSSH(ctx context.Context, runner SSHRunner, hostI
 		out = out[:maxKubectlOutputBytes] + "\n... [output truncated at 2 MiB]"
 	}
 	return out, nil
-}
-
-func shellQuote(s string) string {
-	if s == "" {
-		return "''"
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func (s *Service) overviewOverSSH(ctx context.Context, hostID, hostName string) Overview {
@@ -481,27 +613,100 @@ func (s *Service) RunCommandWithProtected(ctx context.Context, rawCommand, defau
 }
 
 func validateInteractiveKubectlArgs(args []string, defaultNamespace string, extraProtected []string) error {
-	// Block reading raw Kubernetes Secrets via get/describe/edit/patch/etc.
 	verb := ""
+	verbIdx := -1
 	targetNS := strings.TrimSpace(defaultNamespace)
+	allNamespaces := false
+	afterDoubleDash := false
+
 	for i := 0; i < len(args); i++ {
 		tok := strings.TrimSpace(args[i])
 		lower := strings.ToLower(tok)
-		if verb == "" && !strings.HasPrefix(tok, "-") {
-			verb = lower
-		}
-		if lower == "secret" || lower == "secrets" || strings.HasPrefix(lower, "secret/") || strings.HasPrefix(lower, "secrets/") || strings.Contains(lower, ",secret") {
+
+		// Inspect every positional and flag arg (even after --) for secret references.
+		if argReferencesSecret(tok) {
 			return &KubectlError{Message: "reading or modifying Kubernetes Secrets is blocked for security"}
 		}
-		if tok == "-n" || tok == "--namespace" {
-			if i+1 < len(args) {
-				targetNS = strings.TrimSpace(args[i+1])
+
+		if !afterDoubleDash {
+			if tok == "--" {
+				afterDoubleDash = true
+				continue
 			}
-		} else if strings.HasPrefix(tok, "--namespace=") {
-			targetNS = strings.TrimSpace(strings.TrimPrefix(tok, "--namespace="))
-		} else if strings.HasPrefix(tok, "-n=") {
-			targetNS = strings.TrimSpace(strings.TrimPrefix(tok, "-n="))
+			if flag := blockedKubectlFlag(tok, lower); flag != "" {
+				return &KubectlError{Message: fmt.Sprintf("kubectl flag %q is blocked for security", flag)}
+			}
+			if tok == "-A" || lower == "--all-namespaces" {
+				allNamespaces = true
+				continue
+			}
+			if strings.HasPrefix(lower, "--all-namespaces=") {
+				if isTruthyKubectlBool(strings.TrimPrefix(lower, "--all-namespaces=")) {
+					allNamespaces = true
+				}
+				continue
+			}
+			if tok == "-n" || tok == "--namespace" {
+				if i+1 >= len(args) {
+					return &KubectlError{Message: fmt.Sprintf("flag %q requires a namespace value", tok)}
+				}
+				next := strings.TrimSpace(args[i+1])
+				if argReferencesSecret(next) {
+					return &KubectlError{Message: "reading or modifying Kubernetes Secrets is blocked for security"}
+				}
+				targetNS = next
+				i++
+				continue
+			}
+			if strings.HasPrefix(tok, "--namespace=") {
+				targetNS = strings.TrimSpace(strings.TrimPrefix(tok, "--namespace="))
+				continue
+			}
+			if strings.HasPrefix(tok, "-n=") {
+				targetNS = strings.TrimSpace(strings.TrimPrefix(tok, "-n="))
+				continue
+			}
+			if strings.HasPrefix(tok, "-n") && len(tok) > 2 {
+				targetNS = strings.TrimSpace(strings.TrimPrefix(tok, "-n"))
+				continue
+			}
+			if reShortFlagCluster.MatchString(tok) && strings.ContainsRune(tok[1:], 'A') {
+				return &KubectlError{Message: fmt.Sprintf("short flag cluster %q containing -A (--all-namespaces) is blocked for security", tok)}
+			}
+			if verb == "" && strings.HasPrefix(tok, "-") {
+				flagName := lower
+				hasEq := strings.Contains(tok, "=")
+				if hasEq {
+					flagName = strings.SplitN(lower, "=", 2)[0]
+				}
+				if kubectlGlobalValueFlags[flagName] {
+					if !hasEq {
+						if i+1 >= len(args) {
+							return &KubectlError{Message: fmt.Sprintf("flag %q requires a value", tok)}
+						}
+						next := strings.TrimSpace(args[i+1])
+						if argReferencesSecret(next) {
+							return &KubectlError{Message: "reading or modifying Kubernetes Secrets is blocked for security"}
+						}
+						i++
+					}
+					continue
+				}
+				if reShortVerboseFlag.MatchString(tok) {
+					continue
+				}
+				return &KubectlError{Message: fmt.Sprintf("global flag %q before kubectl verb is not allowed for security", flagName)}
+			}
 		}
+
+		if verb == "" {
+			verb = lower
+			verbIdx = i
+		}
+	}
+
+	if verb == "" {
+		return &KubectlError{Message: "kubectl command verb is required"}
 	}
 
 	// Block interactive terminal-only verbs that would hang headless execution.
@@ -509,28 +714,259 @@ func validateInteractiveKubectlArgs(args []string, defaultNamespace string, extr
 		return &KubectlError{Message: fmt.Sprintf("interactive verb %q is not supported in the web console", verb)}
 	}
 
-	// Block mutating commands against protected namespaces (system defaults + user-configured namespaces).
+	if !readOnlyKubectlVerbs[verb] && !mutatingKubectlVerbs[verb] {
+		return &KubectlError{Message: fmt.Sprintf("kubectl verb %q is not allowed in the web console", verb)}
+	}
+
+	// Block mutating commands against all namespaces, empty/implicit namespaces, protected namespaces,
+	// or cluster-scoped resources.
 	if mutatingKubectlVerbs[verb] {
+		if clusterLevelMutatingVerbs[verb] {
+			return &KubectlError{Message: fmt.Sprintf("cluster-level mutating kubectl verb %q is blocked for security", verb)}
+		}
+		if allNamespaces {
+			return &KubectlError{Message: fmt.Sprintf("mutating kubectl verb %q with --all-namespaces/-A is blocked for security", verb)}
+		}
 		protected := BuildProtectedNamespaceSet(extraProtected)
 		nsLower := strings.ToLower(strings.TrimSpace(targetNS))
+		if nsLower == "" {
+			return &KubectlError{Message: fmt.Sprintf("mutating kubectl verb %q requires an explicit non-protected namespace", verb)}
+		}
 		if protected[nsLower] {
 			return &KubectlError{Message: fmt.Sprintf("mutating kubectl verb %q is blocked for security on protected namespace %q (use a non-protected namespace like sandbox)", verb, nsLower)}
 		}
-		// Also block `kubectl delete namespace <protected>`
-		if verb == "delete" {
-			for i := 1; i < len(args)-1; i++ {
-				k := strings.ToLower(args[i])
-				if k == "ns" || k == "namespace" || k == "namespaces" {
-					cand := strings.ToLower(strings.TrimSpace(args[i+1]))
-					if protected[cand] {
-						return &KubectlError{Message: fmt.Sprintf("deleting protected namespace %q is blocked for security", cand)}
-					}
-				}
+		if verbIdx >= 0 {
+			if err := validateMutatingResourceArgs(verb, args[verbIdx+1:], protected); err != nil {
+				return err
 			}
 		}
 	}
 
 	return nil
+}
+
+func blockedKubectlFlag(tok, lower string) string {
+	if strings.HasPrefix(lower, "--") {
+		name := lower
+		if idx := strings.IndexByte(lower, '='); idx >= 0 {
+			name = lower[:idx]
+		}
+		if blockedKubectlFlags[name] {
+			return name
+		}
+		return ""
+	}
+	for _, short := range []string{"-s", "-f", "-k"} {
+		if tok == short || strings.HasPrefix(tok, short+"=") || (strings.HasPrefix(tok, short) && len(tok) > len(short)) {
+			return short
+		}
+	}
+	return ""
+}
+
+func validateMutatingResourceArgs(verb string, args []string, protected map[string]bool) error {
+	sawNS := false
+	nsSelectorFlag := ""
+	inFlags := true
+	for i := 0; i < len(args); i++ {
+		tok := strings.TrimSpace(args[i])
+		if inFlags && tok == "--" {
+			if containerCommandVerbs[verb] {
+				break
+			}
+			inFlags = false
+			continue
+		}
+		if inFlags && strings.HasPrefix(tok, "-") {
+			if flag := namespaceSelectorOrAllFlag(tok); flag != "" {
+				if sawNS {
+					return &KubectlError{Message: fmt.Sprintf("mutating namespace resources with %q (verb %q) is blocked for security", flag, verb)}
+				}
+				nsSelectorFlag = flag
+			}
+			if kubectlMutateFlagTakesValue(tok) && !strings.Contains(tok, "=") && i+1 < len(args) {
+				i++
+			}
+			continue
+		}
+		if verb == "cp" {
+			if colon := strings.IndexByte(tok, ':'); colon > 0 {
+				left := tok[:colon]
+				if isProtectedHostPath(left) {
+					return &KubectlError{Message: fmt.Sprintf("mutating kubectl verb %q is blocked for security on protected host path %q", verb, left)}
+				}
+				if slash := strings.IndexByte(left, '/'); slash > 0 {
+					cpNS := strings.ToLower(strings.TrimSpace(left[:slash]))
+					if protected[cpNS] {
+						return &KubectlError{Message: fmt.Sprintf("mutating kubectl verb %q is blocked for security on protected namespace %q", verb, cpNS)}
+					}
+				}
+			} else if isProtectedHostPath(tok) {
+				return &KubectlError{Message: fmt.Sprintf("mutating kubectl verb %q is blocked for security on protected host path %q", verb, tok)}
+			}
+			continue
+		}
+		// Skip label/annotation/set key=value assignments so values like env=node
+		// are not misclassified as resource kinds.
+		if strings.Contains(tok, "=") {
+			continue
+		}
+		for _, part := range strings.Split(strings.ToLower(tok), ",") {
+			part = strings.TrimSpace(part)
+			if part == "" || strings.Contains(part, "=") {
+				continue
+			}
+			if slash := strings.IndexByte(part, '/'); slash > 0 {
+				kind := part[:slash]
+				name := strings.TrimSpace(part[slash+1:])
+				if isClusterScopedResourceKind(kind) {
+					return &KubectlError{Message: fmt.Sprintf("mutating cluster-scoped resource %q with verb %q is blocked for security", normalizeResourceKind(kind), verb)}
+				}
+				if isNamespaceResourceKind(kind) && protected[name] {
+					return &KubectlError{Message: fmt.Sprintf("mutating protected namespace %q with verb %q is blocked for security", name, verb)}
+				}
+				continue
+			}
+			if isClusterScopedResourceKind(part) {
+				return &KubectlError{Message: fmt.Sprintf("mutating cluster-scoped resource %q with verb %q is blocked for security", normalizeResourceKind(part), verb)}
+			}
+			if isNamespaceResourceKind(part) {
+				sawNS = true
+				if nsSelectorFlag != "" {
+					return &KubectlError{Message: fmt.Sprintf("mutating namespace resources with %q (verb %q) is blocked for security", nsSelectorFlag, verb)}
+				}
+				continue
+			}
+			if sawNS && protected[part] {
+				return &KubectlError{Message: fmt.Sprintf("mutating protected namespace %q with verb %q is blocked for security", part, verb)}
+			}
+		}
+	}
+	return nil
+}
+
+func namespaceSelectorOrAllFlag(tok string) string {
+	lower := strings.ToLower(strings.TrimSpace(tok))
+	switch {
+	case lower == "--all" || strings.HasPrefix(lower, "--all="):
+		return "--all"
+	case tok == "-A":
+		return "-A"
+	case tok == "-l" || strings.HasPrefix(tok, "-l="), strings.HasPrefix(tok, "-l") && len(tok) > 2:
+		return "-l"
+	case lower == "--selector" || strings.HasPrefix(lower, "--selector="):
+		return "--selector"
+	case lower == "--field-selector" || strings.HasPrefix(lower, "--field-selector="):
+		return "--field-selector"
+	}
+	return ""
+}
+
+func isProtectedHostPath(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	norm := strings.ReplaceAll(trimmed, "\\", "/")
+	if config.IsProtectedPath(trimmed) || config.IsProtectedPath(norm) {
+		return true
+	}
+	cleaned := path.Clean(norm)
+	lower := strings.ToLower(cleaned)
+	for _, seg := range strings.Split(lower, "/") {
+		switch seg {
+		case ".ssh", ".zenit-ops", ".gnupg", ".git", ".aws", ".kube":
+			return true
+		}
+	}
+	rel := lower
+	for strings.HasPrefix(rel, "../") {
+		rel = strings.TrimPrefix(rel, "../")
+	}
+	for _, p := range []string{
+		"/etc/shadow",
+		"/etc/shadow-",
+		"/etc/gshadow",
+		"/etc/gshadow-",
+		"/etc/sudoers",
+		"/etc/sudoers.d",
+		"/etc/ssh",
+		"/etc/ssl/private",
+		"/etc/kubernetes",
+		"/proc",
+		"/sys",
+		"/dev",
+	} {
+		if lower == p || strings.HasPrefix(lower, p+"/") {
+			return true
+		}
+		pRel := strings.TrimPrefix(p, "/")
+		if (strings.HasPrefix(lower, "../") || strings.HasPrefix(lower, "./")) && (rel == pRel || strings.HasPrefix(rel, pRel+"/")) {
+			return true
+		}
+	}
+	return false
+}
+
+func argReferencesSecret(tok string) bool {
+	lower := strings.ToLower(strings.TrimSpace(tok))
+	if lower == "" {
+		return false
+	}
+	if reSecretPathSegment.MatchString(lower) {
+		return true
+	}
+	candidates := []string{lower}
+	if strings.Contains(lower, "=") {
+		candidates = append(candidates, strings.Split(lower, "=")...)
+	}
+	for _, cand := range candidates {
+		for _, part := range strings.Split(cand, ",") {
+			p := strings.TrimSpace(part)
+			if p == "" {
+				continue
+			}
+			if reSecretPathSegment.MatchString(p) {
+				return true
+			}
+			if idx := strings.IndexByte(p, '/'); idx >= 0 {
+				p = p[:idx]
+			}
+			if idx := strings.IndexByte(p, '.'); idx >= 0 {
+				p = p[:idx]
+			}
+			if p == "secret" || p == "secrets" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func normalizeResourceKind(raw string) string {
+	kind := strings.ToLower(strings.TrimSpace(raw))
+	if idx := strings.IndexByte(kind, '.'); idx >= 0 {
+		kind = kind[:idx]
+	}
+	return kind
+}
+
+func isNamespaceResourceKind(raw string) bool {
+	kind := normalizeResourceKind(raw)
+	return kind == "ns" || kind == "namespace" || kind == "namespaces"
+}
+
+func isClusterScopedResourceKind(raw string) bool {
+	return clusterScopedResourceKinds[normalizeResourceKind(raw)]
+}
+
+func isTruthyKubectlBool(val string) bool {
+	b, err := strconv.ParseBool(strings.TrimSpace(val))
+	return err == nil && b
+}
+
+func kubectlMutateFlagTakesValue(flag string) bool {
+	return kubectlGlobalValueFlags[flag] || kubectlMutateValueFlags[flag]
 }
 
 func splitKubectlCommand(raw string) ([]string, error) {

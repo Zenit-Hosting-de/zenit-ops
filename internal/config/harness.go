@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 // HarnessResult describes what the 1-Click Harness Setup created, updated, or preserved.
@@ -117,13 +119,13 @@ func SetupHarness(workspacePath string) (*HarnessResult, error) {
 	}
 
 	templates := map[string]string{
-		"AGENTS.md":                                         defaultAgentsMD,
-		"CONTRACTS.md":                                      defaultContractsMD,
-		"HANDOFF.md":                                        defaultHandoffMD,
+		"AGENTS.md":    defaultAgentsMD,
+		"CONTRACTS.md": defaultContractsMD,
+		"HANDOFF.md":   defaultHandoffMD,
 		AgentDirName + "/rules/00-single-point-of-contact.md": defaultSpocRuleMD,
-		AgentDirName + "/agents/master.md":                  defaultMasterAgentMD,
-		AgentDirName + "/agents/builder.md":                 defaultBuilderAgentMD,
-		AgentDirName + "/agents/verifier.md":                defaultVerifierAgentMD,
+		AgentDirName + "/agents/master.md":                    defaultMasterAgentMD,
+		AgentDirName + "/agents/builder.md":                   defaultBuilderAgentMD,
+		AgentDirName + "/agents/verifier.md":                  defaultVerifierAgentMD,
 	}
 
 	// Deterministic order
@@ -139,7 +141,7 @@ func SetupHarness(workspacePath string) (*HarnessResult, error) {
 		}
 		full := filepath.Join(workspacePath, filepath.FromSlash(rel))
 		if _, err := os.Stat(full); errors.Is(err, os.ErrNotExist) {
-			if err := os.WriteFile(full, []byte(templates[rel]), 0o644); err != nil {
+			if err := fsutil.WriteFileAtomicWithDir(full, []byte(templates[rel]), 0o755, 0o644); err != nil {
 				return nil, fmt.Errorf("write %s: %w", rel, err)
 			}
 			res.Created = append(res.Created, rel)
@@ -235,7 +237,7 @@ func ensureIgnoreEntries(filePath string, entries []string) (string, error) {
 		sb.WriteString("\n")
 	}
 
-	if err := os.WriteFile(filePath, []byte(sb.String()), 0o644); err != nil {
+	if err := fsutil.WriteFileAtomicWithDir(filePath, []byte(sb.String()), 0o755, 0o644); err != nil {
 		return "", err
 	}
 	if created {
@@ -281,15 +283,15 @@ func WriteDoc(workspacePath, name, content string) error {
 	agentTarget := filepath.Join(workspacePath, AgentDirName, name)
 	rootTarget := filepath.Join(workspacePath, name)
 	if _, err := os.Stat(agentTarget); err == nil {
-		if err := os.WriteFile(agentTarget, []byte(content), 0o644); err != nil {
+		if err := fsutil.WriteFileAtomicWithDir(agentTarget, []byte(content), 0o755, 0o644); err != nil {
 			return err
 		}
 		if _, rootErr := os.Stat(rootTarget); rootErr == nil {
-			_ = os.WriteFile(rootTarget, []byte(content), 0o644)
+			_ = fsutil.WriteFileAtomicWithDir(rootTarget, []byte(content), 0o755, 0o644)
 		}
 		return nil
 	}
-	return os.WriteFile(rootTarget, []byte(content), 0o644)
+	return fsutil.WriteFileAtomicWithDir(rootTarget, []byte(content), 0o755, 0o644)
 }
 
 // ListSubagents lists all markdown files in .agent/agents/ along with their parsed SubagentSpec.
@@ -353,7 +355,7 @@ func SaveSubagent(workspacePath, fileName, content string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, base), []byte(content), 0o644)
+	return fsutil.WriteFileAtomicWithDir(filepath.Join(dir, base), []byte(content), 0o755, 0o644)
 }
 
 const defaultAgentsMD = `# AGENTS.md — Zenit Ops Workspace Harness

@@ -17,6 +17,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/devstack"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/telemetry"
 )
@@ -627,42 +628,11 @@ func (m *Manager) persistWorkspaceLocked(wsID string) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic0600(dir, ".selfdev-*.tmp", m.runsFilePath(wsID), payload)
+	return fsutil.WriteFileAtomicNoSync(m.runsFilePath(wsID), payload, 0o600)
 }
 
 func (m *Manager) runsFilePath(wsID string) string {
 	return filepath.Join(m.dataDir, "selfdev", sanitizeFileID(wsID)+".json")
-}
-
-func writeFileAtomic0600(dir, pattern, target string, payload []byte) error {
-	tmpFile, err := os.CreateTemp(dir, pattern)
-	if err != nil {
-		return err
-	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := tmpFile.Write(payload); err != nil {
-		_ = tmpFile.Close()
-		return err
-	}
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
 }
 
 func normalizeWorkspaceID(wsID string) string {

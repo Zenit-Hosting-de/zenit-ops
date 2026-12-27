@@ -1,0 +1,137 @@
+<z-panel title="Generischer .agent/-Standard &amp; Auto-Migration" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    @if (workspace().hasAgentDir) {
+      <z-badge status="success" [dot]="true">.agent/ aktiv</z-badge>
+    } @else {
+      <z-badge status="neutral">Noch kein .agent/</z-badge>
+    }
+    @if (workspace().needsAgentMigration) {
+      <z-badge status="warning" [dot]="true">Migration verfügbar</z-badge>
+    }
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [loading]="migratingDryRun()"
+      [disabled]="migratingApply()"
+      (click)="runMigration.emit(true)"
+    >
+      <z-icon name="preview" size="sm" />
+      Dry-Run prüfen
+    </button>
+    <button
+      zBtn="primary"
+      size="sm"
+      type="button"
+      [loading]="migratingApply()"
+      [disabled]="migratingDryRun()"
+      (click)="runMigration.emit(false)"
+    >
+      <z-icon name="drive_file_move" size="sm" />
+      Jetzt auf .agent/ migrieren
+    </button>
+  </div>
+
+  <div class="z-stack">
+    <z-alert
+      status="info"
+      icon="verified_user"
+      title="Generischer .agent/-Standard · Sicherheits- &amp; Geheimnisschutz (.env, .git/)"
+    >
+      Zenit Ops speichert Regeln, Subagents, MCP-Server, Memory &amp; Handoffs herstellerunabhängig unter
+      <span class="z-mono">.agent/</span> und <span class="z-mono">.agentignore</span>.
+      Bestehende Legacy-Ordner (<span class="z-mono">.agents/</span>, <span class="z-mono">.agentsignore</span>) sowie optionale Alt-Konfigurationen lassen sich per 1-Klick nicht-destruktiv migrieren — ohne bestehende Zieldateien zu überschreiben; sensible Pfade (<span class="z-mono">.env</span>, <span class="z-mono">.git/</span>) bleiben dauerhaft geschützt.
+    </z-alert>
+
+    @if (migrationError(); as migErr) {
+      <z-alert status="danger" role="alert" icon="error" title="Migration fehlgeschlagen">
+        {{ migErr }}
+      </z-alert>
+    }
+
+    @if (migrationResult(); as mig) {
+      <z-alert
+        role="status"
+        aria-live="polite"
+        [status]="mig.dryRun ? 'info' : 'success'"
+        [icon]="mig.dryRun ? 'preview' : 'check_circle'"
+        [title]="mig.dryRun ? 'Dry-Run Vorschau (keine Dateien verändert)' : 'Migration auf .agent/ abgeschlossen'"
+      >
+        {{ mig.summary }}
+      </z-alert>
+
+      <div class="z-cluster">
+        <z-badge [status]="mig.migrated.length > 0 ? 'success' : 'neutral'">
+          {{ mig.migrated.length }} migriert
+        </z-badge>
+        <z-badge [status]="mig.merged.length > 0 ? 'info' : 'neutral'">
+          {{ mig.merged.length }} zusammengeführt
+        </z-badge>
+        <z-badge [status]="mig.claudeImported.length > 0 ? 'info' : 'neutral'">
+          {{ mig.claudeImported.length }} importiert
+        </z-badge>
+        <z-badge [status]="mig.removedLegacy.length > 0 ? 'warning' : 'neutral'">
+          {{ mig.removedLegacy.length }} Legacy bereinigt
+        </z-badge>
+        @if (mig.skipped.length > 0) {
+          <z-badge status="neutral">{{ mig.skipped.length }} übersprungen</z-badge>
+        }
+      </div>
+
+      @if (showDetails()) {
+        <div class="es-migration-groups">
+          @if (mig.migrated.length > 0) {
+            <div class="es-migration-group">
+              <span class="caption title-sm">Migriert nach .agent/ ({{ mig.migrated.length }})</span>
+              <ul class="es-migration-list mono-sm">
+                @for (item of mig.migrated; track item) {
+                  <li>{{ item }}</li>
+                }
+              </ul>
+            </div>
+          }
+          @if (mig.merged.length > 0) {
+            <div class="es-migration-group">
+              <span class="caption title-sm">Zusammengeführt ({{ mig.merged.length }})</span>
+              <ul class="es-migration-list mono-sm">
+                @for (item of mig.merged; track item) {
+                  <li>{{ item }}</li>
+                }
+              </ul>
+            </div>
+          }
+          @if (mig.claudeImported.length > 0) {
+            <div class="es-migration-group">
+              <span class="caption title-sm">Importiert ({{ mig.claudeImported.length }})</span>
+              <ul class="es-migration-list mono-sm">
+                @for (item of mig.claudeImported; track item) {
+                  <li>{{ item }}</li>
+                }
+              </ul>
+            </div>
+          }
+          @if (mig.removedLegacy.length > 0) {
+            <div class="es-migration-group">
+              <span class="caption title-sm">Bereinigte Legacy-Pfade ({{ mig.removedLegacy.length }})</span>
+              <ul class="es-migration-list mono-sm">
+                @for (item of mig.removedLegacy; track item) {
+                  <li>{{ item }}</li>
+                }
+              </ul>
+            </div>
+          }
+          @if (mig.skipped.length > 0) {
+            <div class="es-migration-group">
+              <span class="caption title-sm">Übersprungen ({{ mig.skipped.length }})</span>
+              <ul class="es-migration-list mono-sm">
+                @for (item of mig.skipped; track item) {
+                  <li>{{ item }}</li>
+                }
+              </ul>
+            </div>
+          }
+        </div>
+      }
+    }
+  </div>
+</z-panel>

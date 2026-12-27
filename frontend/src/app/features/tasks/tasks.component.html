@@ -1,0 +1,137 @@
+<z-page-header
+  title="Aufgaben &amp; Tickets"
+  [sub]="headerSub()"
+>
+  @if (state.selectedWorkspace()) {
+    <button
+      zBtn="primary"
+      size="sm"
+      type="button"
+      [attr.aria-expanded]="createFormOpen()"
+      [attr.aria-controls]="createFormOpen() ? 'task-create-panel' : null"
+      (click)="toggleCreateForm()"
+    >
+      <z-icon [name]="createFormOpen() ? 'close' : 'add'" size="sm" />
+      {{ createFormOpen() ? 'Erstell-Hilfe schließen' : 'Neue Aufgabe / Ticket' }}
+    </button>
+    <button zBtn="ghost" size="sm" type="button" [loading]="loading()" (click)="loadTasks()">
+      <z-icon name="refresh" size="sm" />
+      Aktualisieren
+    </button>
+  }
+</z-page-header>
+
+@if (!state.selectedWorkspace()) {
+  <z-empty-state title="Kein Projekt ausgewählt">
+    Wähle links ein Projekt aus oder richte ein neues Multi-Repo-Projekt ein, um Aufgaben &amp; Tickets zu verwalten, per KI prüfen zu lassen und per 1-Klick zu fixen.
+    <a zBtn="primary" routerLink="/setup" zEmptyAction>Projekt einrichten</a>
+  </z-empty-state>
+} @else {
+  @let layers = currentLayers();
+
+  <!-- Compact Autopilot Status Bar -->
+  <section
+    class="task-autopilot-bar"
+    [class.task-autopilot-bar--active]="autopilotEnabled()"
+    aria-label="Autopilot-Status"
+  >
+    <div class="z-cluster">
+      <z-toggle
+        [checked]="autopilotEnabled()"
+        [disabled]="togglingAutopilot()"
+        ariaLabel="Autopilot umschalten"
+        (checkedChange)="toggleAutopilot($event)"
+      />
+      <z-badge [status]="autopilotEnabled() ? 'success' : 'neutral'" [dot]="true">
+        Autopilot {{ autopilotEnabled() ? 'AN' : 'AUS' }}
+      </z-badge>
+      <span class="caption z-muted">
+        @if (autopilotEnabled()) {
+          {{ autopilotActiveRuns() }} aktive Pipeline(s) · {{ autopilotQueuedTasks() }} wartend · {{ goals().length }} Goals
+        } @else {
+          Manueller Modus · {{ goals().length }} Goals hinterlegt
+        }
+      </span>
+    </div>
+    <a zBtn="secondary" size="sm" routerLink="/goals">
+      <z-icon name="rocket_launch" size="sm" />
+      Goals &amp; Autopilot öffnen
+    </a>
+  </section>
+
+  <!-- Collapsible Create & AI-Assist Panel -->
+  @if (createFormOpen()) {
+    <app-task-create-panel
+      [draft]="createDraft()"
+      [layers]="layers"
+      [goals]="goals()"
+      [tasks]="tasks()"
+      [assistHints]="assistHints()"
+      [assistAffectedFiles]="assistAffectedFiles()"
+      [assisting]="assisting()"
+      [creating]="creating()"
+      (draftChange)="createDraft.set($event)"
+      (closePanel)="createFormOpen.set(false)"
+      (generateAssist)="generateAssistDraft()"
+      (submitTask)="createTask()"
+    />
+  }
+
+  <!-- Full Ticket Edit & Triage Detail Panel -->
+  @if (editingTask(); as editTask) {
+    <app-task-edit-panel
+      [task]="editTask"
+      [draft]="editDraft()"
+      [layers]="layers"
+      [savingEdit]="savingEdit()"
+      [busyTaskId]="busyTaskId()"
+      [triagingTaskId]="triagingTaskId()"
+      [fixingTaskId]="fixingTaskId()"
+      (draftChange)="editDraft.set($event)"
+      (saveEdit)="saveEdit()"
+      (cancelEdit)="cancelEdit()"
+      (triageTask)="triageTask($event)"
+      (fixTask)="fixTask($event)"
+    />
+  }
+
+  <!-- Live Search, Category, Priority & Layer Filter Bar -->
+  <app-task-filter-bar
+    [searchQuery]="searchQuery()"
+    [categoryFilter]="categoryFilter()"
+    [priorityFilter]="priorityFilter()"
+    [layerFilter]="layerFilter()"
+    [layers]="layers"
+    [totalCount]="tasks().length"
+    [filteredCount]="filteredTasks().length"
+    [inProgressCount]="inProgressCount()"
+    [hasActiveFilters]="hasActiveFilters()"
+    (searchQueryChange)="searchQuery.set($event)"
+    (categoryFilterChange)="categoryFilter.set($event)"
+    (priorityFilterChange)="priorityFilter.set($event)"
+    (layerFilterChange)="layerFilter.set($event)"
+    (clearFilters)="clearFilters()"
+  />
+
+  <!-- 4-Column Responsive Kanban Board with Drag-and-Drop -->
+  <app-task-kanban-board
+    [columnsTasks]="columnsTasks()"
+    [layers]="layers"
+    [goals]="goals()"
+    [hasActiveFilters]="hasActiveFilters()"
+    [busyTaskId]="busyTaskId()"
+    [editingTaskId]="editingTaskId()"
+    [triagingTaskId]="triagingTaskId()"
+    [fixingTaskId]="fixingTaskId()"
+    [launchingTaskId]="launchingTaskId()"
+    [launchMode]="launchMode()"
+    (taskDrop)="onTaskDrop($event)"
+    (toggleAutoTriage)="toggleTaskAutoTriage($event.task, $event.enabled)"
+    (moveTask)="moveTask($event.task, $event.status)"
+    (fixTask)="fixTask($event)"
+    (triageTask)="triageTask($event)"
+    (launchTask)="launchTask($event.task, $event.mode)"
+    (editTask)="startEdit($event)"
+    (deleteTask)="deleteTask($event)"
+  />
+}

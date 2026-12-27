@@ -3,9 +3,11 @@ package runner
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
+	"weak"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
@@ -20,42 +22,81 @@ const (
 	autoHandoffGitTimeout       = 5 * time.Second
 )
 
-var runnerHandoffStates sync.Map // map[*Runner]*autoHandoffState
+// Keyed by weak.Pointer[Runner] with runtime.AddCleanup so ephemeral/deleted
+// Runner instances and their handoff states are reclaimed by GC.
+var runnerHandoffStates sync.Map // map[weak.Pointer[Runner]]*autoHandoffState
+
+type countedMutex struct {
+	mu   sync.Mutex
+	refs int
+}
 
 type autoHandoffState struct {
 	mu      sync.RWMutex
 	store   *handoff.Store
-	wsLocks sync.Map // map[string]*sync.Mutex
+	locksMu sync.Mutex
+	wsLocks map[string]*countedMutex
 }
 
-func (s *autoHandoffState) workspaceLock(wsID string) *sync.Mutex {
-	if v, ok := s.wsLocks.Load(wsID); ok {
-		return v.(*sync.Mutex)
+func (s *autoHandoffState) lockWorkspace(wsID string) func() {
+	s.locksMu.Lock()
+	if s.wsLocks == nil {
+		s.wsLocks = make(map[string]*countedMutex)
 	}
-	m := &sync.Mutex{}
-	actual, _ := s.wsLocks.LoadOrStore(wsID, m)
-	return actual.(*sync.Mutex)
+	entry := s.wsLocks[wsID]
+	if entry == nil {
+		entry = &countedMutex{}
+		s.wsLocks[wsID] = entry
+	}
+	entry.refs++
+	s.locksMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		s.locksMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(s.wsLocks, wsID)
+		}
+		s.locksMu.Unlock()
+	}
 }
 
 func (r *Runner) handoffState() *autoHandoffState {
 	if r == nil {
 		return nil
 	}
-	if v, ok := runnerHandoffStates.Load(r); ok {
+	key := weak.Make(r)
+	if v, ok := runnerHandoffStates.Load(key); ok {
 		return v.(*autoHandoffState)
 	}
 	candidate := &autoHandoffState{}
-	actual, _ := runnerHandoffStates.LoadOrStore(r, candidate)
+	actual, loaded := runnerHandoffStates.LoadOrStore(key, candidate)
+	if !loaded {
+		runtime.AddCleanup(r, func(k weak.Pointer[Runner]) {
+			runnerHandoffStates.Delete(k)
+		}, key)
+	}
 	return actual.(*autoHandoffState)
 }
 
 // SetHandoffStore attaches a persistent handoff store to the Runner for automatic
 // safety handoffs when workspace context utilization becomes critical.
 func (r *Runner) SetHandoffStore(h *handoff.Store) {
-	state := r.handoffState()
-	if state == nil {
+	if r == nil {
 		return
 	}
+	if h == nil {
+		if v, ok := runnerHandoffStates.Load(weak.Make(r)); ok {
+			state := v.(*autoHandoffState)
+			state.mu.Lock()
+			state.store = nil
+			state.mu.Unlock()
+		}
+		return
+	}
+	state := r.handoffState()
 	state.mu.Lock()
 	state.store = h
 	state.mu.Unlock()
@@ -80,9 +121,8 @@ func (r *Runner) maybeAutoHandoff(ws config.Workspace, model string, allowRepoWr
 		return nil, false
 	}
 
-	wsMu := state.workspaceLock(ws.ID)
-	wsMu.Lock()
-	defer wsMu.Unlock()
+	unlockWS := state.lockWorkspace(ws.ID)
+	defer unlockWS()
 
 	now := time.Now().UTC()
 	var since time.Time

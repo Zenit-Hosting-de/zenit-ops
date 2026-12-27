@@ -1,0 +1,382 @@
+<div class="z-stack">
+  <!-- Mode A: Similar Files for Target File -->
+  <z-panel title="Semantische Datei-Ähnlichkeit" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      @if (similarityReport(); as rep) {
+        <z-badge status="info">{{ formatInt(rep.durationMs) }} ms</z-badge>
+        <z-badge [status]="(rep.matches ?? []).length > 0 ? 'success' : 'neutral'">
+          {{ formatInt((rep.matches ?? []).length) }} Treffer
+        </z-badge>
+      }
+    </div>
+
+    <div class="z-stack">
+      <div class="gv5-query-bar--with-select">
+        <z-field label="Zieldatei für Ähnlichkeitssuche" for="gv5-similar-target">
+          <input
+            zInput
+            id="gv5-similar-target"
+            type="text"
+            name="similarTargetFile"
+            class="mono-sm"
+            placeholder="z. B. internal/codegraph/query.go"
+            [ngModel]="similarTargetInput()"
+            (ngModelChange)="similarTargetInputChange.emit($event)"
+            (keydown.enter)="searchSimilar.emit()"
+          />
+        </z-field>
+
+        <z-field label="Max. Treffer" for="gv5-similar-limit">
+          <z-select>
+            <select
+              id="gv5-similar-limit"
+              [ngModel]="similarLimit()"
+              (ngModelChange)="similarLimitChange.emit($event)"
+            >
+              @for (opt of similarLimitOptions; track opt) {
+                <option [ngValue]="opt">Top {{ opt }}</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+
+        <div class="z-cluster">
+          <button
+            zBtn="primary"
+            size="sm"
+            type="button"
+            [loading]="loadingSimilar()"
+            (click)="searchSimilar.emit()"
+          >
+            <z-icon name="search" size="sm" />
+            Ähnliche Dateien finden
+          </button>
+          @if (selectedNodeFile(); as selFile) {
+            @if (selFile !== similarTargetInput().trim()) {
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                (click)="applySelectedNode.emit()"
+              >
+                Aus Auswahl übernehmen
+              </button>
+            }
+          }
+        </div>
+      </div>
+
+      @if (similarityError(); as err) {
+        <z-alert status="danger" title="Ähnlichkeitssuche fehlgeschlagen" icon="error">
+          {{ err }}
+        </z-alert>
+      }
+
+      @if (similarityReport(); as rep) {
+        <z-metrics>
+          <z-metric
+            label="Analysierte Dateien"
+            [value]="formatInt(rep.analyzedFiles)"
+            [sub]="'Ziel: ' + shortPath(rep.targetFile)"
+          />
+          <z-metric
+            label="Ähnliche Treffer"
+            [value]="formatInt((rep.matches ?? []).length)"
+            sub="Nach semantischer Shingle-Ähnlichkeit"
+          />
+          <z-metric
+            label="Höchste Ähnlichkeit"
+            [value]="formatInt(topSimilarityPct())"
+            unit="%"
+            [percent]="clampPercent(topSimilarityPct())"
+            sub="Top-Übereinstimmung im Workspace"
+          />
+          <z-metric
+            label="Analyse-Dauer"
+            [value]="formatInt(rep.durationMs)"
+            unit="ms"
+            sub="MinHash / Token-Shingling"
+          />
+        </z-metrics>
+
+        @if (rep.summary) {
+          <p class="body-sm gv5-muted-p">{{ rep.summary }}</p>
+        }
+
+        @if ((rep.matches ?? []).length === 0) {
+          <z-empty-state title="Keine semantisch ähnlichen Dateien gefunden">
+            Die gewählte Zieldatei besitzt ein eigenständiges Token-Profil ohne nennenswerte Überschneidungen.
+          </z-empty-state>
+        } @else {
+          <div class="gv5-list">
+            @for (match of rep.matches ?? []; track match.file) {
+              <div
+                class="gv5-card"
+                [class.gv5-card--danger]="match.similarityPct >= 75"
+                [class.gv5-card--warning]="match.similarityPct >= 55 && match.similarityPct < 75"
+                [class.gv5-card--info]="match.similarityPct < 55"
+              >
+                <div class="gv5-row-head">
+                  <div class="z-cluster">
+                    <button
+                      type="button"
+                      class="gv5-link-btn mono-sm"
+                      [title]="'Im Graph untersuchen: ' + match.file"
+                      [attr.aria-label]="'Im Graph untersuchen: ' + match.file"
+                      (click)="nodeSelected.emit(match.file)"
+                    >
+                      <z-icon name="open_in_new" size="sm" />
+                      {{ match.file }}
+                    </button>
+                    <z-badge [status]="similarityBadgeStatus(match.similarityPct)">
+                      {{ formatInt(match.similarityPct) }} % Ähnlichkeit
+                    </z-badge>
+                    <z-badge status="neutral">{{ match.subsystem || '—' }}</z-badge>
+                    @if (match.language) {
+                      <z-badge status="neutral">{{ match.language }}</z-badge>
+                    }
+                    <z-badge status="info">{{ formatInt(match.sharedShingles) }} Shingles</z-badge>
+                    <z-badge status="neutral">{{ formatInt(match.lineCount) }} Zeilen</z-badge>
+                  </div>
+
+                  <div class="z-cluster">
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="'Im Graph prüfen: ' + match.file"
+                      (click)="nodeSelected.emit(match.file)"
+                    >
+                      <z-icon name="center_focus_strong" size="sm" />
+                      Im Graph prüfen
+                    </button>
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="'Als Ziel übernehmen: ' + match.file"
+                      (click)="pivotTarget.emit(match.file)"
+                    >
+                      Als Ziel
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  class="gv5-meter"
+                  role="progressbar"
+                  [attr.aria-label]="'Ähnlichkeit mit ' + match.file + ': ' + clampPercent(match.similarityPct) + ' Prozent'"
+                  [attr.aria-valuenow]="clampPercent(match.similarityPct)"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                >
+                  <div
+                    class="gv5-meter__fill"
+                    [class.gv5-meter__fill--high]="match.similarityPct >= 75"
+                    [class.gv5-meter__fill--medium]="match.similarityPct >= 55 && match.similarityPct < 75"
+                    [class.gv5-meter__fill--low]="match.similarityPct < 55"
+                    [style.width.%]="clampPercent(match.similarityPct)"
+                  ></div>
+                </div>
+
+                @if (match.reason) {
+                  <p class="body-sm gv5-muted-p">{{ match.reason }}</p>
+                }
+
+                @if ((match.sharedTokens ?? []).length > 0) {
+                  <div class="gv5-chip-list">
+                    <span class="caption z-muted">Gemeinsame Tokens:</span>
+                    @for (tok of (match.sharedTokens ?? []).slice(0, 14); track tok + $index) {
+                      <span class="gv5-token-pill caption">{{ tok }}</span>
+                    }
+                    @if ((match.sharedTokens ?? []).length > 14) {
+                      <span class="caption z-muted">
+                        +{{ formatInt((match.sharedTokens ?? []).length - 14) }} weitere
+                      </span>
+                    }
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        }
+      } @else if (!loadingSimilar()) {
+        <z-empty-state title="Bereit für semantische Ähnlichkeitssuche">
+          Wähle einen Knoten im Graph aus oder gib einen Dateipfad ein, um strukturell und lexikalisch verwandte Dateien aufzuspüren.
+        </z-empty-state>
+      }
+    </div>
+  </z-panel>
+
+  <!-- Mode B: Duplicate & Clone Radar -->
+  <z-panel title="Duplikat- & Clone-Radar (Workspace-Scan)" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      @if (duplicateReport(); as dr) {
+        <z-badge status="info">{{ formatInt(dr.durationMs) }} ms</z-badge>
+        <z-badge [status]="dr.duplicateCount > 0 ? 'warning' : 'success'">
+          {{ formatInt(dr.duplicateCount) }} Paare
+        </z-badge>
+      }
+    </div>
+
+    <div class="z-stack">
+      <div class="gv5-query-bar">
+        <z-field label="Mindest-Ähnlichkeit (Schwellenwert)" for="gv5-min-similarity">
+          <z-select>
+            <select
+              id="gv5-min-similarity"
+              [ngModel]="minSimilarity()"
+              (ngModelChange)="minSimilarityChange.emit($event)"
+            >
+              @for (opt of duplicateThresholdOptions; track opt.value) {
+                <option [ngValue]="opt.value">{{ opt.label }}</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="loadingDuplicates()"
+          (click)="scanDuplicates.emit()"
+        >
+          <z-icon name="radar" size="sm" />
+          Duplikate / Clones scannen
+        </button>
+      </div>
+
+      @if (duplicateError(); as err) {
+        <z-alert status="danger" title="Clone-Scan fehlgeschlagen" icon="error">
+          {{ err }}
+        </z-alert>
+      }
+
+      @if (duplicateReport(); as rep) {
+        <z-metrics>
+          <z-metric
+            label="Erkannte Duplikat-Paare"
+            [value]="formatInt(rep.duplicateCount)"
+            [sub]="formatInt(highSeverityDuplicateCount()) + ' mit hoher Priorität'"
+          />
+          <z-metric
+            label="Analysierte Dateien"
+            [value]="formatInt(rep.analyzedFiles)"
+            sub="Paarweiser Shingle-Abgleich"
+          />
+          <z-metric
+            label="Schwellenwert"
+            [value]="formatInt(rep.minSimilarity * 100)"
+            unit="%"
+            [percent]="clampPercent(rep.minSimilarity * 100)"
+            sub="Minimale Jaccard-/Shingle-Übereinstimmung"
+          />
+          <z-metric
+            label="Scan-Dauer"
+            [value]="formatInt(rep.durationMs)"
+            unit="ms"
+            sub="Vollständiger Workspace-Durchlauf"
+          />
+        </z-metrics>
+
+        @if (rep.summary) {
+          <p class="body-sm gv5-muted-p">{{ rep.summary }}</p>
+        }
+
+        @if ((rep.pairs ?? []).length === 0) {
+          <z-empty-state title="Keine Near-Duplicates oberhalb des Schwellenwerts">
+            Bei mindestens {{ formatInt(rep.minSimilarity * 100) }} % Ähnlichkeit wurden keine Code-Clones gefunden. Senke optional den Schwellenwert für eine breitere Prüfung.
+          </z-empty-state>
+        } @else {
+          <div class="gv5-list">
+            @for (pair of rep.pairs ?? []; track pair.fileA + '::' + pair.fileB) {
+              <div
+                class="gv5-card"
+                [class.gv5-card--danger]="pair.severity === 'high'"
+                [class.gv5-card--warning]="pair.severity === 'medium'"
+                [class.gv5-card--info]="pair.severity !== 'high' && pair.severity !== 'medium'"
+              >
+                <div class="gv5-row-head">
+                  <div class="z-cluster">
+                    <z-badge status="neutral">Nr. {{ $index + 1 }}</z-badge>
+                    <z-badge [status]="riskBadgeStatus(pair.severity)" [dot]="true">
+                      Priorität: {{ riskLabel(pair.severity) }}
+                    </z-badge>
+                    <z-badge [status]="similarityBadgeStatus(pair.similarityPct)">
+                      {{ formatInt(pair.similarityPct) }} % Ähnlichkeit
+                    </z-badge>
+                    <z-badge status="info">
+                      {{ formatInt(pair.sharedShingles) }} gemeinsame Shingles
+                    </z-badge>
+                  </div>
+                </div>
+
+                <div class="gv5-pair-grid">
+                  <div class="gv5-file-box">
+                    <div class="gv5-cell-stack">
+                      <span class="caption z-muted">Datei A</span>
+                      <button
+                        type="button"
+                        class="gv5-link-btn mono-sm"
+                        [title]="'Im Graph untersuchen: ' + pair.fileA"
+                        [attr.aria-label]="'Im Graph untersuchen: ' + pair.fileA"
+                        (click)="nodeSelected.emit(pair.fileA)"
+                      >
+                        <z-icon name="open_in_new" size="sm" />
+                        {{ pair.fileA }}
+                      </button>
+                    </div>
+                    <z-badge status="neutral">{{ pair.subsystemA || '—' }}</z-badge>
+                  </div>
+
+                  <div class="gv5-file-box">
+                    <div class="gv5-cell-stack">
+                      <span class="caption z-muted">Datei B</span>
+                      <button
+                        type="button"
+                        class="gv5-link-btn mono-sm"
+                        [title]="'Im Graph untersuchen: ' + pair.fileB"
+                        [attr.aria-label]="'Im Graph untersuchen: ' + pair.fileB"
+                        (click)="nodeSelected.emit(pair.fileB)"
+                      >
+                        <z-icon name="open_in_new" size="sm" />
+                        {{ pair.fileB }}
+                      </button>
+                    </div>
+                    <z-badge status="neutral">{{ pair.subsystemB || '—' }}</z-badge>
+                  </div>
+                </div>
+
+                @if ((pair.sharedTokens ?? []).length > 0) {
+                  <div class="gv5-chip-list">
+                    <span class="caption z-muted">Gemeinsame Tokens:</span>
+                    @for (tok of (pair.sharedTokens ?? []).slice(0, 12); track tok + $index) {
+                      <span class="gv5-token-pill caption">{{ tok }}</span>
+                    }
+                    @if ((pair.sharedTokens ?? []).length > 12) {
+                      <span class="caption z-muted">
+                        +{{ formatInt((pair.sharedTokens ?? []).length - 12) }} weitere
+                      </span>
+                    }
+                  </div>
+                }
+
+                @if (pair.suggestion) {
+                  <div class="gv5-suggestion-box">
+                    <z-icon name="auto_fix_high" size="sm" />
+                    <span class="body-sm">{{ pair.suggestion }}</span>
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        }
+      } @else if (!loadingDuplicates()) {
+        <z-empty-state title="Clone-Radar bereit">
+          Starte den Scan, um Fast-Duplikate und kopierte Logik über alle Subsysteme hinweg mit konkreten Refactoring-Empfehlungen aufzudecken.
+        </z-empty-state>
+      }
+    </div>
+  </z-panel>
+</div>

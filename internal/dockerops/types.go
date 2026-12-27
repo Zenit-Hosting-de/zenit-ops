@@ -2,13 +2,13 @@ package dockerops
 
 // DockerStatus reports whether Docker CLI and daemon are available locally.
 type DockerStatus struct {
-	Available      bool   `json:"available"`
-	ComposeV2      bool   `json:"composeV2"`
-	ClientVersion  string `json:"clientVersion,omitempty"`
-	ServerVersion  string `json:"serverVersion,omitempty"`
-	RunningCount   int    `json:"runningCount"`
-	TotalCount     int    `json:"totalCount"`
-	Message        string `json:"message,omitempty"`
+	Available     bool   `json:"available"`
+	ComposeV2     bool   `json:"composeV2"`
+	ClientVersion string `json:"clientVersion,omitempty"`
+	ServerVersion string `json:"serverVersion,omitempty"`
+	RunningCount  int    `json:"runningCount"`
+	TotalCount    int    `json:"totalCount"`
+	Message       string `json:"message,omitempty"`
 }
 
 // ContainerInfo describes a single local Docker container.

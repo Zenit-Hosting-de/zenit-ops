@@ -20,10 +20,12 @@ import {
   ZSidebarItem,
   ZSkipLink,
   ZTheme,
+  ZToast,
   ZToastOutlet,
 } from 'zenit-ui';
 import { AuthService } from './core/auth.service';
 import { CommandPaletteComponent } from './core/command-palette.component';
+import { FavoritesService } from './core/favorites.service';
 import { NotificationDrawerComponent } from './core/notification-drawer.component';
 import { NotificationsService } from './core/notifications.service';
 import { QuickLaunchModalComponent } from './core/quick-launch-modal.component';
@@ -32,7 +34,7 @@ import { WorkstationStateService } from './core/stream.service';
 import { PipelineRun } from './core/models';
 import { LoginComponent } from './features/login/login.component';
 
-type SidebarGroupId = 'control' | 'knowledge' | 'git' | 'infra';
+type SidebarGroupId = 'pinned' | 'control' | 'knowledge' | 'git' | 'infra';
 
 interface ProviderOption {
   id: string;
@@ -45,6 +47,7 @@ const SIDEBAR_PANEL_COLLAPSED_KEY = 'zenit.sidebar.collapsed';
 const THEME_CYCLE = ['dark', 'light', 'contrast', 'system'] as const;
 
 const GROUP_ROUTE_PREFIXES: Readonly<Record<SidebarGroupId, readonly string[]>> = {
+  pinned: [],
   control: [
     '/cockpit',
     '/goals',
@@ -62,6 +65,37 @@ const GROUP_ROUTE_PREFIXES: Readonly<Record<SidebarGroupId, readonly string[]>> 
   knowledge: ['/graph', '/memory', '/code', '/rules', '/env-setup', '/telemetry'],
   git: ['/git-client', '/git-studio', '/git-forge', '/worktrees', '/releases', '/repos'],
   infra: ['/services', '/api-studio', '/browser', '/environments', '/kubernetes', '/ssh', '/providers'],
+};
+
+const ROUTE_ICONS: Readonly<Record<string, string>> = {
+  '/cockpit': 'dashboard',
+  '/goals': 'rocket_launch',
+  '/chats': 'forum',
+  '/mission-control': 'hub',
+  '/agents': 'smart_toy',
+  '/pipelines': 'alt_route',
+  '/tasks': 'view_kanban',
+  '/automations': 'schedule',
+  '/self-dev': 'auto_fix_high',
+  '/graph': 'account_tree',
+  '/memory': 'psychology',
+  '/code': 'code',
+  '/rules': 'gavel',
+  '/env-setup': 'auto_awesome',
+  '/telemetry': 'monitoring',
+  '/git-client': 'commit',
+  '/git-forge': 'merge_type',
+  '/worktrees': 'fork_right',
+  '/releases': 'new_releases',
+  '/repos': 'folder_copy',
+  '/services': 'layers',
+  '/api-studio': 'api',
+  '/browser': 'travel_explore',
+  '/environments': 'storage',
+  '/kubernetes': 'dns',
+  '/ssh': 'terminal',
+  '/providers': 'tune',
+  '/setup': 'add_circle',
 };
 
 @Component({
@@ -85,23 +119,15 @@ const GROUP_ROUTE_PREFIXES: Readonly<Record<SidebarGroupId, readonly string[]>> 
     NotificationDrawerComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  styles: `
-    .ops-attention-bar--info {
-      background: var(--info-subtle);
-      border-left-color: var(--info);
-    }
-
-    .ops-attention-bar--info .ops-attention-bar__icon {
-      color: var(--info);
-    }
-  `,
   templateUrl: './app.html',
 })
 export class App implements OnInit, OnDestroy {
   readonly auth = inject(AuthService);
   readonly state = inject(WorkstationStateService);
   readonly notifications = inject(NotificationsService);
+  readonly favorites = inject(FavoritesService);
   readonly theme = inject(ZTheme);
+  private readonly toast = inject(ZToast);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -115,6 +141,22 @@ export class App implements OnInit, OnDestroy {
   readonly sidebarCollapsed = signal<boolean>(this.readSidebarCollapsed());
   readonly currentPath = signal<string>(this.extractPath(this.router.url));
   readonly currentRouteTitle = signal<string>(this.resolveRouteTitle());
+  readonly pinningCurrentRoute = signal<boolean>(false);
+
+  readonly isCurrentRoutePinned = computed<boolean>(() =>
+    this.favorites.isRoutePinned(this.currentPath()),
+  );
+
+  readonly currentRouteLabel = computed<string>(
+    () => this.currentRouteTitle().replace(/\s+—\s+Zenit Ops$/, '').trim() || 'Seite',
+  );
+
+  readonly pinRouteTooltip = computed<string>(() => {
+    const label = this.currentRouteLabel();
+    return this.isCurrentRoutePinned()
+      ? `${label} aus Angepinnt lösen`
+      : `${label} in Seitenleiste anpinnen`;
+  });
 
   readonly formattedTodayTokens = computed(() => {
     const n = this.state.usageSummary()?.todayTokens ?? 0;
@@ -397,6 +439,7 @@ export class App implements OnInit, OnDestroy {
   async ngOnInit(): Promise<void> {
     const ok = await this.auth.verifyStoredToken();
     if (ok) {
+      void this.favorites.load();
       await this.state.init();
     }
   }
@@ -406,7 +449,47 @@ export class App implements OnInit, OnDestroy {
   }
 
   async onLoggedIn(): Promise<void> {
+    void this.favorites.load(true);
     await this.state.init();
+  }
+
+  async toggleCurrentRoutePin(): Promise<void> {
+    if (this.pinningCurrentRoute()) return;
+    const path = this.currentPath();
+    const label = this.currentRouteLabel();
+    const icon = this.resolveRouteIcon(path);
+    const wasPinned = this.favorites.isRoutePinned(path);
+    this.pinningCurrentRoute.set(true);
+    try {
+      const nowPinned = await this.favorites.toggleRoutePin(path, label, icon);
+      if (nowPinned && !wasPinned) {
+        this.toast.success(`Angepinnt: ${label}`);
+      } else if (!nowPinned && wasPinned) {
+        this.toast.show(`Aus Angepinnt gelöst: ${label}`);
+      } else {
+        this.toast.error('Angepinnte Seite konnte nicht aktualisiert werden.');
+      }
+    } finally {
+      this.pinningCurrentRoute.set(false);
+    }
+  }
+
+  favoriteRoutePath(route: string | undefined): string {
+    return this.extractPath(route || '/cockpit');
+  }
+
+  favoriteRouteQueryParams(route: string | undefined): Record<string, string> | null {
+    if (!route) return null;
+    const qIdx = route.indexOf('?');
+    if (qIdx < 0) return null;
+    const hashIdx = route.indexOf('#', qIdx);
+    const query = hashIdx >= 0 ? route.slice(qIdx + 1, hashIdx) : route.slice(qIdx + 1);
+    if (!query) return null;
+    const params: Record<string, string> = {};
+    for (const [k, v] of new URLSearchParams(query).entries()) {
+      params[k] = v;
+    }
+    return Object.keys(params).length > 0 ? params : null;
   }
 
   onWorkspaceSelect(event: Event): void {
@@ -461,6 +544,12 @@ export class App implements OnInit, OnDestroy {
 
   groupHasActiveRoute(group: SidebarGroupId): boolean {
     const path = this.currentPath();
+    if (group === 'pinned') {
+      return this.favorites.routeFavorites().some((fav) => {
+        const favPath = this.extractPath(fav.route || '');
+        return Boolean(favPath) && (path === favPath || path.startsWith(`${favPath}/`));
+      });
+    }
     return GROUP_ROUTE_PREFIXES[group].some(
       (prefix) => path === prefix || path.startsWith(`${prefix}/`),
     );
@@ -468,8 +557,19 @@ export class App implements OnInit, OnDestroy {
 
   logout(): void {
     this.state.disconnect();
+    this.favorites.clear();
     this.auth.logout();
     void this.router.navigateByUrl('/cockpit');
+  }
+
+  private resolveRouteIcon(path: string): string {
+    const clean = this.extractPath(path);
+    if (ROUTE_ICONS[clean]) return ROUTE_ICONS[clean];
+    const firstSeg = clean.split('/').filter(Boolean)[0];
+    if (firstSeg && ROUTE_ICONS[`/${firstSeg}`]) {
+      return ROUTE_ICONS[`/${firstSeg}`];
+    }
+    return 'push_pin';
   }
 
   private resolveRouteTitle(): string {
@@ -532,6 +632,7 @@ export class App implements OnInit, OnDestroy {
         (prefix) => activePath === prefix || activePath.startsWith(`${prefix}/`),
       );
     const defaults: Record<SidebarGroupId, boolean> = {
+      pinned: false,
       control: false,
       knowledge: !hasActive('knowledge'),
       git: !hasActive('git'),
@@ -542,6 +643,7 @@ export class App implements OnInit, OnDestroy {
       if (!raw) return defaults;
       const parsed = JSON.parse(raw) as Partial<Record<SidebarGroupId, unknown>>;
       return {
+        pinned: Boolean(parsed.pinned),
         control: Boolean(parsed.control),
         knowledge: Boolean(parsed.knowledge),
         git: Boolean(parsed.git),

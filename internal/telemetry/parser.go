@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 )
 
@@ -161,35 +162,7 @@ func (t *Tracker) load() error {
 }
 
 func writeFileAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	tmpFile, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return err
-	}
-	if _, err := tmpFile.Write(data); err != nil {
-		_ = tmpFile.Close()
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return fsutil.WriteFileAtomicNoSync(path, data, 0o600)
 }
 
 func (t *Tracker) saveLocked() error {

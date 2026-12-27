@@ -1,0 +1,209 @@
+<div class="z-stack">
+  @if (auditError(); as aErr) {
+    <z-alert status="danger" role="alert" title="Repo-Audit fehlgeschlagen" icon="error">
+      {{ aErr }}
+    </z-alert>
+  }
+
+  @if (audit(); as a) {
+    <!-- Readiness Score Card -->
+    <z-panel title="AI-Readiness Score &amp; Graph-Engine" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        @if (a.graphifyInstalled) {
+          <z-badge status="success" [dot]="true">graphify CLI erkannt</z-badge>
+        } @else {
+          <z-badge status="info" [dot]="true">Integrierter Go-Graph aktiv (kein Python nötig)</z-badge>
+        }
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          [loading]="loadingAudit()"
+          (click)="reloadAudit.emit()"
+        >
+          <z-icon name="refresh" size="sm" />
+          Neu prüfen
+        </button>
+      </div>
+
+      <div class="z-stack">
+        <div class="gh-score-hero">
+          <div class="gh-score-figure">
+            <span class="display-lg">{{ a.score }}&nbsp;%</span>
+            <z-badge [status]="readinessBadgeStatus(a.score)" [dot]="true">
+              Note {{ a.grade }}
+            </z-badge>
+          </div>
+
+          <div class="z-cluster caption z-muted">
+            <span class="z-mono">{{ a.repoPath }}</span>
+            @if (a.graphExists) {
+              <z-badge status="success">
+                Graph aktiv{{ a.graphAgeHours !== undefined ? ' · vor ' + formatHours(a.graphAgeHours) : '' }}
+              </z-badge>
+            } @else {
+              <z-badge status="warning">Graph noch nicht gebaut</z-badge>
+            }
+          </div>
+        </div>
+
+        <div
+          class="gh-progress-track"
+          role="progressbar"
+          aria-label="AI-Readiness Score"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          [attr.aria-valuenow]="clampPercent(a.score)"
+        >
+          <div
+            class="gh-progress-fill"
+            [class.gh-progress-fill--success]="a.score >= 80"
+            [class.gh-progress-fill--warning]="a.score >= 50 && a.score < 80"
+            [class.gh-progress-fill--danger]="a.score < 50"
+            [style.width.%]="clampPercent(a.score)"
+          ></div>
+        </div>
+
+        @if (a.recommendations && a.recommendations.length > 0) {
+          <div class="z-stack gh-stack-xs">
+            <span class="title-sm">Empfohlene Optimierungen</span>
+            <ul class="gh-steps-list body-sm">
+              @for (rec of a.recommendations; track rec) {
+                <li>{{ rec }}</li>
+              }
+            </ul>
+          </div>
+        }
+      </div>
+    </z-panel>
+
+    <!-- 1-Click Optimizer Controls -->
+    <z-panel title="1-Klick AI-Repo-Optimierung" headingLevel="2">
+      <div class="z-stack">
+        <z-alert status="info" title="Generischer .agent/-Standard · Sicher &amp; nicht-destruktiv" icon="verified_user">
+          Fehlende Dateien (.agentignore, .agent/-Struktur, Contracts-/Agents-Map, Knowledge Graph) werden sauber ergänzt.
+          Bestehende Konfigurationen sowie <strong>.env und .git/</strong> bleiben strikt geschützt und werden niemals überschrieben.
+        </z-alert>
+
+        <div class="gh-head-row">
+          <z-checkbox
+            [checked]="installGitHook()"
+            (checkedChange)="installGitHookChange.emit($event)"
+          >
+            Git post-commit Hook für Graph-Aktualisierung einrichten
+          </z-checkbox>
+
+          <button
+            zBtn="primary"
+            type="button"
+            [loading]="optimizing()"
+            (click)="optimizeRepo.emit()"
+          >
+            <z-icon name="auto_fix_high" size="sm" />
+            1-Klick: Repo jetzt optimal einrichten
+          </button>
+        </div>
+      </div>
+    </z-panel>
+
+    @if (optimizeResult(); as opt) {
+      <z-panel title="Ergebnis der letzten Optimierung" headingLevel="2">
+        <div class="z-stack">
+          <z-alert status="success" [title]="opt.message || 'Repository erfolgreich optimiert'" icon="check_circle">
+            Zielpfad: {{ opt.repoPath }} · Neuer AI-Readiness Score: {{ opt.audit.score }}&nbsp;% (Note {{ opt.audit.grade }}).
+          </z-alert>
+
+          <div class="gh-opt-grid">
+            <div class="gh-opt-bucket">
+              <div class="gh-head-row">
+                <span class="title-sm">Neu erstellt</span>
+                <z-badge status="success">{{ opt.created.length }}</z-badge>
+              </div>
+              @if (opt.created.length === 0) {
+                <span class="caption z-muted">Keine neuen Dateien erstellt.</span>
+              } @else {
+                <ul class="gh-opt-list caption z-mono">
+                  @for (item of opt.created; track item) {
+                    <li>{{ item }}</li>
+                  }
+                </ul>
+              }
+            </div>
+
+            <div class="gh-opt-bucket">
+              <div class="gh-head-row">
+                <span class="title-sm">Aktualisiert</span>
+                <z-badge status="info">{{ opt.updated.length }}</z-badge>
+              </div>
+              @if (opt.updated.length === 0) {
+                <span class="caption z-muted">Keine Dateien aktualisiert.</span>
+              } @else {
+                <ul class="gh-opt-list caption z-mono">
+                  @for (item of opt.updated; track item) {
+                    <li>{{ item }}</li>
+                  }
+                </ul>
+              }
+            </div>
+
+            <div class="gh-opt-bucket">
+              <div class="gh-head-row">
+                <span class="title-sm">Übersprungen / Geschützt</span>
+                <z-badge status="neutral">{{ opt.skipped.length }}</z-badge>
+              </div>
+              @if (opt.skipped.length === 0) {
+                <span class="caption z-muted">Keine übersprungenen Einträge.</span>
+              } @else {
+                <ul class="gh-opt-list caption z-mono">
+                  @for (item of opt.skipped; track item) {
+                    <li>{{ item }}</li>
+                  }
+                </ul>
+              }
+            </div>
+          </div>
+        </div>
+      </z-panel>
+    }
+
+    <!-- Checklist of all audit.checks -->
+    <z-panel title="AI-Readiness Checkliste" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        <z-badge status="success">{{ passedChecksCount() }} bestanden</z-badge>
+        <z-badge status="neutral">{{ a.checks.length }} gesamt</z-badge>
+      </div>
+
+      <div class="z-stack gh-stack-sm">
+        @for (chk of a.checks; track chk.id) {
+          <div
+            class="gh-check-row"
+            [class.gh-check-row--passed]="chk.passed"
+            [class.gh-check-row--failed]="!chk.passed"
+          >
+            <div class="gh-check-main">
+              <div class="z-cluster">
+                <span class="title-sm">{{ chk.title }}</span>
+                <z-badge status="neutral">{{ checkCategoryLabel(chk.category) }}</z-badge>
+              </div>
+              <span class="body-sm z-muted">{{ chk.detail }}</span>
+              @if (chk.filePath) {
+                <span class="caption z-mono z-subtle">{{ chk.filePath }}</span>
+              }
+            </div>
+
+            <div class="z-cluster">
+              <z-badge status="neutral">+{{ chk.weight }}&nbsp;Pkt.</z-badge>
+              <z-badge [status]="chk.passed ? 'success' : 'warning'" [dot]="true">
+                {{ chk.passed ? 'Bestanden' : 'Fehlt' }}
+              </z-badge>
+            </div>
+          </div>
+        }
+      </div>
+    </z-panel>
+  } @else if (loadingAudit()) {
+    <z-panel title="AI-Readiness Audit">
+      <p class="body-sm z-muted gh-note">Prüfe Repository-Konfiguration…</p>
+    </z-panel>
+  }
+</div>

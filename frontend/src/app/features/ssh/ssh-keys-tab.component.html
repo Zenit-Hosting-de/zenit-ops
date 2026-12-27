@@ -1,0 +1,465 @@
+<div class="z-stack ssh-tab-content">
+  <z-alert status="info" title="Sicherer Key-Vault (0600, AES-256-GCM Passphrase-Vault)">
+    Verwaltete Private Keys werden mit <span class="z-mono">0600</span>-Rechten lokal unter
+    <span class="z-mono">~/.zenit-ops/keys/</span> abgelegt. Optionale Key-Passphrases werden getrennt mit
+    <span class="z-mono">AES-256-GCM</span> verschlüsselt gespeichert und niemals im Klartext in JSON-Dateien
+    oder über die API ausgeliefert.
+  </z-alert>
+
+  <div class="ops-grid-equal">
+    <!-- 1-Click Ed25519 Generator -->
+    <z-panel title="Ed25519 Key generieren (1-Klick)">
+      <form class="z-stack" (ngSubmit)="generateKey.emit()">
+        <div class="ops-form-row">
+          <z-field label="Key-Name" for="gen-key-name">
+            <input
+              zInput
+              id="gen-key-name"
+              name="genKeyName"
+              [ngModel]="genForm().name"
+              (ngModelChange)="patchGenForm({ name: $event })"
+              placeholder="z. B. Service Deploy Key"
+            />
+          </z-field>
+          <z-field label="Kommentar (optional)" for="gen-key-comment">
+            <input
+              zInput
+              id="gen-key-comment"
+              name="genKeyComment"
+              [mono]="true"
+              [ngModel]="genForm().comment"
+              (ngModelChange)="patchGenForm({ comment: $event })"
+              placeholder="zenit-ops:daemon"
+            />
+          </z-field>
+        </div>
+        <z-field label="Passphrase (optional)" for="gen-key-passphrase">
+          <input
+            zInput
+            id="gen-key-passphrase"
+            name="genKeyPassphrase"
+            type="password"
+            autocomplete="new-password"
+            [ngModel]="genForm().passphrase"
+            (ngModelChange)="patchGenForm({ passphrase: $event })"
+            placeholder="Leer lassen für unverschlüsselten Key…"
+          />
+        </z-field>
+        @if (genForm().passphrase) {
+          <label class="z-cluster ssh-check-label" for="gen-key-save-passphrase">
+            <input
+              id="gen-key-save-passphrase"
+              type="checkbox"
+              name="genKeySavePassphrase"
+              [ngModel]="genForm().savePassphrase"
+              (ngModelChange)="patchGenForm({ savePassphrase: $event })"
+            />
+            <span class="body-sm">Passphrase verschlüsselt im Vault speichern (Auto-Entsperrung nach Neustart)</span>
+          </label>
+        }
+        <div>
+          <button zBtn="primary" type="submit" [loading]="generatingKey()">
+            <z-icon name="vpn_key" size="sm" />
+            Ed25519 Key generieren
+          </button>
+        </div>
+      </form>
+
+      @if (lastGeneratedKey(); as gk) {
+        <hr class="ops-divider ssh-section-divider" />
+        <div class="z-stack ssh-compact-stack">
+          <div class="z-cluster" role="status" aria-live="polite">
+            <z-badge status="success" [dot]="true">Key erstellt: {{ gk.name }}</z-badge>
+            <z-badge status="neutral">{{ gk.fingerprint }}</z-badge>
+          </div>
+          <span class="caption z-muted">
+            Public Key für <span class="z-mono">~/.ssh/authorized_keys</span> auf dem Zielserver:
+          </span>
+          <pre class="ops-code-box mono-sm">{{ gk.publicKey }}</pre>
+          <div class="z-cluster">
+            <button zBtn="primary" size="sm" type="button" (click)="copyText.emit({ text: gk.publicKey, label: 'Public Key' })">
+              <z-icon name="content_copy" size="sm" />
+              Public Key kopieren
+            </button>
+            <button zBtn="ghost" size="sm" type="button" (click)="dismissGeneratedKey.emit()">
+              Ausblenden
+            </button>
+          </div>
+        </div>
+      }
+    </z-panel>
+
+    <!-- Import Private Key (PEM or Path) -->
+    <z-panel title="Private Key importieren (PEM oder Pfad)">
+      <form class="z-stack" (ngSubmit)="importKey.emit()">
+        <div class="ops-form-row">
+          <z-field label="Key-Name" for="imp-key-name">
+            <input
+              zInput
+              id="imp-key-name"
+              name="importKeyName"
+              [ngModel]="importForm().name"
+              (ngModelChange)="patchImportForm({ name: $event })"
+              placeholder="z. B. Bestehender Prod-Key"
+            />
+          </z-field>
+          <z-field label="Lokaler Dateipfad (optional)" for="imp-key-path">
+            <input
+              zInput
+              id="imp-key-path"
+              name="importKeyPath"
+              [mono]="true"
+              [ngModel]="importForm().path"
+              (ngModelChange)="patchImportForm({ path: $event })"
+              placeholder="~/.ssh/id_ed25519"
+            />
+          </z-field>
+        </div>
+
+        <z-field
+          label="Oder OpenSSH/PEM Private-Key-Inhalt (optional mit Passphrase, wird mit 0600 im Vault gespeichert)"
+          for="imp-key-pem"
+        >
+          <textarea
+            zInput
+            id="imp-key-pem"
+            name="importKeyPem"
+            class="ops-editor"
+            [ngModel]="importForm().pem"
+            (ngModelChange)="patchImportForm({ pem: $event })"
+            placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;..."
+          ></textarea>
+        </z-field>
+
+        <z-field label="Passphrase (optional, für verschlüsselte SSH-Keys)" for="imp-key-passphrase">
+          <input
+            zInput
+            id="imp-key-passphrase"
+            name="importKeyPassphrase"
+            type="password"
+            autocomplete="off"
+            [ngModel]="importForm().passphrase"
+            (ngModelChange)="patchImportForm({ passphrase: $event })"
+            placeholder="Passphrase eingeben, falls der Key geschützt ist…"
+          />
+        </z-field>
+
+        @if (importForm().passphrase) {
+          <label class="z-cluster ssh-check-label" for="imp-key-save-passphrase">
+            <input
+              id="imp-key-save-passphrase"
+              type="checkbox"
+              name="importKeySavePassphrase"
+              [ngModel]="importForm().savePassphrase"
+              (ngModelChange)="patchImportForm({ savePassphrase: $event })"
+            />
+            <span class="body-sm">Passphrase verschlüsselt im Vault speichern (Auto-Entsperrung nach Neustart)</span>
+          </label>
+        }
+
+        <div>
+          <button zBtn="primary" type="submit" [loading]="importingKey()">
+            <z-icon name="upload" size="sm" />
+            Private Key importieren
+          </button>
+        </div>
+      </form>
+    </z-panel>
+  </div>
+
+  <!-- Discover Local ~/.ssh Keys -->
+  <z-panel title="Lokale ~/.ssh Keys scannen">
+    <button
+      zBtn="secondary"
+      size="sm"
+      zPanelActions
+      type="button"
+      [loading]="discoveringKeys()"
+      (click)="discoverKeys.emit()"
+    >
+      <z-icon name="search" size="sm" />
+      Lokale ~/.ssh Keys scannen
+    </button>
+
+    @if (discoveredKeys().length === 0) {
+      <p class="caption z-muted ssh-no-margin">
+        Klicke auf „Lokale ~/.ssh Keys scannen“, um vorhandene Schlüssel aus <span class="z-mono">~/.ssh</span>
+        zu finden und per 1-Klick im Key-Vault zu registrieren.
+      </p>
+    } @else {
+      <z-table-container ariaLabel="Entdeckte lokale SSH-Keys">
+        <table zTable>
+          <thead>
+            <tr>
+              <th scope="col">Datei</th>
+              <th scope="col">Algorithmus</th>
+              <th scope="col">Fingerprint</th>
+              <th scope="col">Status</th>
+              <th scope="col">Aktion</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (dk of discoveredKeys(); track dk.privateKeyPath) {
+              <tr>
+                <td>
+                  <div class="title-sm">{{ dk.name }}</div>
+                  <div class="caption z-mono z-muted">{{ dk.privateKeyPath }}</div>
+                </td>
+                <td class="z-mono">{{ dk.algorithm || '—' }}</td>
+                <td class="z-mono caption">{{ dk.fingerprint || '—' }}</td>
+                <td>
+                  @if (dk.encrypted) {
+                    <z-badge status="warning">Passphrase-geschützt</z-badge>
+                  } @else if (isRegistered(dk.privateKeyPath)) {
+                    <z-badge status="neutral">Registriert</z-badge>
+                  } @else {
+                    <z-badge status="success" [dot]="true">Bereit</z-badge>
+                  }
+                </td>
+                <td>
+                  <button
+                    zBtn="primary"
+                    size="sm"
+                    type="button"
+                    [disabled]="isRegistered(dk.privateKeyPath)"
+                    [loading]="registeringKeyPath() === dk.privateKeyPath"
+                    (click)="registerDiscoveredKey.emit(dk)"
+                  >
+                    {{ dk.encrypted ? 'Mit Passphrase registrieren' : 'Registrieren' }}
+                  </button>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    }
+  </z-panel>
+
+  <!-- Vault Keys Table -->
+  <z-panel [title]="'Key-Vault (' + keys().length + ')'">
+    <z-table-container ariaLabel="Registrierte SSH-Keys">
+      <table zTable>
+        <thead>
+          <tr>
+            <th scope="col">Name</th>
+            <th scope="col">Algorithmus</th>
+            <th scope="col">Verwendet auf Servern</th>
+            <th scope="col">Fingerprint</th>
+            <th scope="col">Aktionen</th>
+          </tr>
+        </thead>
+        <tbody>
+          @if (keys().length === 0) {
+            <tr>
+              <td colspan="5" class="z-muted">
+                Noch keine SSH-Keys im Vault. Generiere einen neuen Ed25519-Key, füge deinen Private Key oben ein oder scanne <span class="z-mono">~/.ssh</span>.
+              </td>
+            </tr>
+          } @else {
+            @for (k of keys(); track k.id) {
+              <tr>
+                <td>
+                  <div class="z-cluster">
+                    <span class="title-sm">{{ k.name }}</span>
+                    <z-badge [status]="k.managed ? 'info' : 'neutral'">
+                      {{ k.managed ? 'Vault (0600)' : 'Extern' }}
+                    </z-badge>
+                    @if (getKeyStatusBadge(k); as statusBadge) {
+                      <z-badge [status]="statusBadge.status">{{ statusBadge.label }}</z-badge>
+                    }
+                  </div>
+                </td>
+                <td class="z-mono">{{ k.algorithm }}</td>
+                <td>
+                  @let usedHosts = getHostsUsingKey(k.id);
+                  @if (usedHosts.length === 0) {
+                    <span class="caption z-muted">Noch keinem Server zugewiesen</span>
+                  } @else {
+                    <div class="z-cluster">
+                      @for (uh of usedHosts; track uh.id) {
+                        <z-badge status="success">{{ uh.name }}</z-badge>
+                      }
+                    </div>
+                  }
+                </td>
+                <td class="z-mono caption">{{ k.fingerprint }}</td>
+                <td>
+                  <div class="z-cluster">
+                    @if (k.unlocked) {
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        (click)="lockKey.emit(k)"
+                      >
+                        Sperren
+                      </button>
+                      @if (k.encrypted && !k.hasSavedPassphrase) {
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          (click)="toggleUnlockKey.emit(k)"
+                        >
+                          Passphrase speichern
+                        </button>
+                      }
+                    } @else if (k.encrypted) {
+                      <button
+                        zBtn="primary"
+                        size="sm"
+                        type="button"
+                        (click)="toggleUnlockKey.emit(k)"
+                      >
+                        Entsperren (Passphrase)
+                      </button>
+                    }
+                    @if (k.hasSavedPassphrase) {
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        (click)="deleteSavedPassphrase.emit(k)"
+                      >
+                        Passphrase entfernen
+                      </button>
+                    }
+                    <button
+                      zBtn="primary"
+                      size="sm"
+                      type="button"
+                      (click)="toggleAssignKey.emit(k)"
+                    >
+                      Servern zuweisen
+                    </button>
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      (click)="newHostWithKey.emit(k)"
+                    >
+                      + Server
+                    </button>
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      (click)="copyText.emit({ text: k.publicKey, label: 'Public Key (' + k.name + ')' })"
+                    >
+                      <z-icon name="content_copy" size="sm" />
+                      Public Key
+                    </button>
+                    <button zBtn="danger" size="sm" type="button" (click)="deleteKey.emit(k)">Löschen</button>
+                  </div>
+                </td>
+              </tr>
+              @if (unlockingKeyId() === k.id) {
+                <tr>
+                  <td colspan="5">
+                    <form
+                      class="z-stack ssh-inline-panel ssh-compact-stack"
+                      (ngSubmit)="submitUnlockKey.emit(k)"
+                    >
+                      <div class="z-cluster ssh-wrap-cluster">
+                        <label class="title-sm" [attr.for]="'unlock-key-passphrase-' + k.id">
+                          Passphrase für Key „{{ k.name }}“:
+                        </label>
+                        <input
+                          zInput
+                          [id]="'unlock-key-passphrase-' + k.id"
+                          class="ssh-unlock-input"
+                          type="password"
+                          name="unlockPassphrase"
+                          autocomplete="off"
+                          [ngModel]="unlockPassphrase()"
+                          (ngModelChange)="unlockPassphraseChange.emit($event)"
+                          placeholder="SSH-Key Passphrase eingeben…"
+                        />
+                        <button
+                          zBtn="primary"
+                          size="sm"
+                          type="submit"
+                          [disabled]="unlockingKey() || !unlockPassphrase()"
+                        >
+                          {{ unlockingKey() ? 'Prüfe…' : (unlockRememberPassphrase() ? 'Entsperren & speichern' : 'Nur im RAM entsperren') }}
+                        </button>
+                        <button zBtn="ghost" size="sm" type="button" (click)="cancelUnlockKey.emit()">
+                          Abbrechen
+                        </button>
+                      </div>
+                      <label class="z-cluster ssh-check-label" [attr.for]="'unlock-key-remember-' + k.id">
+                        <input
+                          [id]="'unlock-key-remember-' + k.id"
+                          type="checkbox"
+                          name="unlockRememberPassphrase"
+                          [ngModel]="unlockRememberPassphrase()"
+                          (ngModelChange)="unlockRememberPassphraseChange.emit($event)"
+                        />
+                        <span class="caption z-muted">
+                          Passphrase verschlüsselt (AES-256-GCM) im lokalen Vault speichern — Key wird nach Neustart automatisch entsperrt
+                        </span>
+                      </label>
+                    </form>
+                  </td>
+                </tr>
+              }
+              @if (assigningKeyId() === k.id) {
+                <tr>
+                  <td colspan="5">
+                    <div class="z-stack ssh-inline-panel">
+                      <div class="z-cluster ssh-panel-row-between">
+                        <span class="title-sm">Key „{{ k.name }}“ mehreren Servern zuweisen</span>
+                        <div class="z-cluster">
+                          <button zBtn="ghost" size="sm" type="button" (click)="selectAllHostsForAssign.emit()">
+                            Alle auswählen
+                          </button>
+                          <button zBtn="ghost" size="sm" type="button" (click)="cancelAssignKey.emit()">
+                            Schließen
+                          </button>
+                        </div>
+                      </div>
+                      @if (hosts().length === 0) {
+                        <div class="z-cluster">
+                          <span class="body-sm z-muted">Noch keine SSH-Server angelegt.</span>
+                          <button zBtn="primary" size="sm" type="button" (click)="newHostWithKey.emit(k)">
+                            Ersten Server mit diesem Key anlegen
+                          </button>
+                        </div>
+                      } @else {
+                        <div class="z-cluster ssh-assign-host-list">
+                          @for (h of hosts(); track h.id) {
+                            <label class="z-cluster ssh-assign-host-chip" [attr.for]="'assign-key-' + k.id + '-host-' + h.id">
+                              <input
+                                [id]="'assign-key-' + k.id + '-host-' + h.id"
+                                type="checkbox"
+                                [checked]="assignHostSelection().includes(h.id)"
+                                (change)="onAssignHostCheckboxChange(h.id, $event)"
+                              />
+                              <span class="body-sm"><strong>{{ h.name }}</strong> ({{ h.user }}&#64;{{ h.host }})</span>
+                            </label>
+                          }
+                        </div>
+                        <div class="z-cluster">
+                          <button
+                            zBtn="primary"
+                            size="sm"
+                            type="button"
+                            [disabled]="assigningKey() || assignHostSelection().length === 0"
+                            (click)="submitAssignKey.emit(k)"
+                          >
+                            {{ assigningKey() ? 'Wird zugewiesen…' : 'Key auf ' + assignHostSelection().length + ' Server(n) setzen' }}
+                          </button>
+                        </div>
+                      }
+                    </div>
+                  </td>
+                </tr>
+              }
+            }
+          }
+        </tbody>
+      </table>
+    </z-table-container>
+  </z-panel>
+</div>

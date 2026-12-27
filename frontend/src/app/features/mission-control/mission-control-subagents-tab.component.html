@@ -1,0 +1,166 @@
+<div class="z-stack mc-tab-body">
+  <div class="ops-check-row">
+    <div class="z-stack mc-subagent-intro">
+      <span class="title-sm">12 konfigurierbare Spezialisten &amp; Parallel-Swarm</span>
+      <span class="caption z-muted">Sicherheit, Code-Qualität, Performance, UI/UX, API &amp; bis zu 20 parallele Subagents</span>
+    </div>
+    <a zBtn="primary" size="sm" routerLink="/agents">
+      <z-icon name="groups" size="sm" />
+      Subagent-Studio &amp; Spezialisten
+    </a>
+  </div>
+
+  <div class="ops-inline-input">
+    <z-select size="sm">
+      <select
+        aria-label="Subagent auswählen"
+        [ngModel]="selectedAgentName()"
+        (ngModelChange)="selectAgent.emit($event)"
+      >
+        @for (a of subagents(); track a.name) {
+          <option [value]="a.name">{{ a.name }}</option>
+        }
+      </select>
+    </z-select>
+    <input
+      zInput
+      size="sm"
+      id="mc-new-agent-name"
+      aria-label="Dateiname für neuen Subagent"
+      [ngModel]="newAgentName()"
+      (ngModelChange)="newAgentNameChange.emit($event)"
+      placeholder="neuer-agent.md"
+    />
+    <button zBtn="secondary" size="sm" type="button" (click)="createSubagent.emit()">Neu</button>
+  </div>
+
+  @if (selectedAgentSpec(); as spec) {
+    <div class="z-cluster">
+      @if (spec.tier) {
+        <z-badge status="info">Tier: {{ spec.tier }}</z-badge>
+      }
+      @if (spec.access) {
+        <z-badge [status]="spec.access === 'read-only' ? 'warning' : 'success'">
+          {{ spec.access }}
+        </z-badge>
+      }
+      @if (spec.timeoutSec) {
+        <z-badge status="neutral">Timeout: {{ spec.timeoutSec }}s</z-badge>
+      }
+      @if (spec.rules && spec.rules.length > 0) {
+        <z-badge status="neutral">{{ spec.rules.length }} Regeln</z-badge>
+      }
+      @if (spec.allowedMcpTools && spec.allowedMcpTools.length > 0) {
+        <z-badge status="neutral">{{ spec.allowedMcpTools.length }} MCP-Tools</z-badge>
+      }
+    </div>
+  }
+
+  @if (selectedAgentName()) {
+    <div class="z-stack mc-spawn-box">
+      <label for="mc-subagent-spawn-prompt" class="caption z-muted">
+        <strong>Subagent direkt delegieren (Spawn)</strong>
+      </label>
+      <input
+        zInput
+        size="sm"
+        id="mc-subagent-spawn-prompt"
+        [ngModel]="subagentSpawnPrompt()"
+        (ngModelChange)="subagentSpawnPromptChange.emit($event)"
+        placeholder="Fokussierten Teilauftrag für diesen Subagenten eingeben..."
+      />
+      <div class="z-cluster">
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="spawningSubagent()"
+          (click)="spawnSelectedSubagent.emit()"
+        >
+          <z-icon name="bolt" size="sm" />
+          {{ stripMdExtension(selectedAgentName()) }} starten
+        </button>
+        <z-checkbox
+          [checked]="subagentUseWorktree()"
+          (checkedChange)="subagentUseWorktreeChange.emit($event)"
+        >
+          Isolierter Worktree
+        </z-checkbox>
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          (click)="refreshSubagentRuns.emit()"
+        >
+          <z-icon name="refresh" size="sm" />
+          Runs ({{ subagentRuns().length }})
+        </button>
+      </div>
+    </div>
+
+    @if (subagentRuns().length > 0) {
+      <div class="z-stack">
+        @for (sr of visibleSubagentRuns(); track sr.id) {
+          <div class="mc-subagent-run">
+            <div class="z-cluster mc-subagent-run__head">
+              <div class="z-cluster">
+                <z-badge [status]="jobStatusBadge(sr.status)" [dot]="true">{{ sr.status }}</z-badge>
+                <span class="title-sm">{{ sr.subagentId }}</span>
+                @if (sr.access === 'read-only') {
+                  <z-badge status="warning">read-only</z-badge>
+                }
+                @if (sr.usingWorktree) {
+                  <z-badge status="success">Worktree</z-badge>
+                }
+                @if (sr.reviewSafe === true) {
+                  <z-badge status="success">Diff OK</z-badge>
+                } @else if (sr.reviewSafe === false) {
+                  <z-badge status="danger">Diff kritisch</z-badge>
+                }
+              </div>
+              <div class="z-cluster">
+                <span class="caption z-mono z-subtle">{{ sr.id }}</span>
+                @if (sr.status === 'RUNNING' || sr.status === 'QUEUED') {
+                  <button
+                    zBtn="danger"
+                    size="sm"
+                    type="button"
+                    [attr.aria-label]="'Stopp: ' + sr.subagentId + ' (' + sr.id + ')'"
+                    (click)="cancelSubagentRun.emit(sr.id)"
+                  >
+                    Stopp
+                  </button>
+                }
+              </div>
+            </div>
+            @if (sr.summary || sr.error) {
+              <p class="caption z-muted mc-subagent-run__msg">
+                {{ sr.error || sr.summary }}
+              </p>
+            }
+          </div>
+        }
+      </div>
+    }
+
+    <textarea
+      zInput
+      id="mc-subagent-editor"
+      [attr.aria-label]="'Subagent-Definition ' + selectedAgentName() + ' bearbeiten'"
+      class="ops-editor"
+      [ngModel]="selectedAgentContent()"
+      (ngModelChange)="selectedAgentContentChange.emit($event)"
+      (keydown)="onSubagentEditorKeydown($event)"
+    ></textarea>
+    <div class="z-cluster">
+      <button zBtn="primary" size="sm" type="button" (click)="saveSubagent.emit()">
+        .agent/agents/{{ selectedAgentName() }} speichern
+      </button>
+      <span class="caption z-subtle">Strg+S</span>
+    </div>
+  } @else {
+    <p class="body-sm z-muted mc-empty-note">
+      Keine Subagent-Dateien gefunden. Führe das 1-Klick Harness-Setup unter „Repos &amp; Git“ aus oder lege einen neuen Subagent an.
+    </p>
+  }
+</div>

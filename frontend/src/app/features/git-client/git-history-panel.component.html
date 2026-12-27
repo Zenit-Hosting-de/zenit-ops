@@ -1,0 +1,186 @@
+<div class="ghp-stack">
+  <z-panel title="Commit-Historie">
+    <div class="z-cluster" zPanelActions>
+      <z-badge status="neutral">{{ commits().length }} Commit(s)</z-badge>
+      @if (logFile().trim()) {
+        <z-badge status="info">--follow: {{ logFile().trim() }}</z-badge>
+      }
+      <button zBtn="secondary" size="sm" type="button" [loading]="loadingLog()" (click)="loadLog()">
+        <z-icon name="refresh" size="sm" />
+        Aktualisieren
+      </button>
+    </div>
+
+    <div class="ghp-section">
+      <form class="ghp-filter-grid" (ngSubmit)="loadLog()">
+        <z-field label="Suche" for="ghp-log-query">
+          <input
+            zInput
+            id="ghp-log-query"
+            name="logQuery"
+            type="text"
+            placeholder="Nachricht oder Stichwort..."
+            [ngModel]="logQuery()"
+            (ngModelChange)="logQuery.set($event)"
+          />
+        </z-field>
+
+        <z-field label="Dateipfad (--follow)" for="ghp-log-file">
+          <input
+            zInput
+            id="ghp-log-file"
+            name="logFile"
+            type="text"
+            [mono]="true"
+            placeholder="z. B. src/app/main.ts"
+            [ngModel]="logFile()"
+            (ngModelChange)="logFile.set($event)"
+          />
+        </z-field>
+
+        <z-field label="Branch-Filter" for="ghp-log-branch">
+          <z-select>
+            <select
+              id="ghp-log-branch"
+              name="logBranch"
+              [ngModel]="logBranch()"
+              (ngModelChange)="onLogBranchChange($event)"
+            >
+              <option value="">Aktueller Branch (HEAD)</option>
+              <option value="--all">Alle Branches (--all)</option>
+              @for (b of branches(); track b.fullRef) {
+                <option [value]="b.name">
+                  {{ b.name }}{{ b.current ? ' (aktiv)' : '' }}{{ b.remote ? ' [remote]' : '' }}
+                </option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+
+        <z-field label="Autor" for="ghp-log-author">
+          <input
+            zInput
+            id="ghp-log-author"
+            name="logAuthor"
+            type="text"
+            placeholder="Name oder E-Mail..."
+            [ngModel]="logAuthor()"
+            (ngModelChange)="logAuthor.set($event)"
+          />
+        </z-field>
+
+        <z-field label="Anzahl pro Seite" for="ghp-log-limit">
+          <z-select>
+            <select
+              id="ghp-log-limit"
+              name="logLimit"
+              [ngModel]="logLimit()"
+              (ngModelChange)="onLogLimitChange($event)"
+            >
+              <option [ngValue]="30">30 Commits</option>
+              <option [ngValue]="60">60 Commits</option>
+              <option [ngValue]="120">120 Commits</option>
+              <option [ngValue]="250">250 Commits</option>
+              <option [ngValue]="500">500 Commits</option>
+            </select>
+          </z-select>
+        </z-field>
+
+        <div class="ghp-row-actions">
+          <button zBtn="primary" size="sm" type="submit" [loading]="loadingLog()">
+            <z-icon name="search" size="sm" />
+            Filtern
+          </button>
+          @if (hasLogFilters()) {
+            <button zBtn="ghost" size="sm" type="button" (click)="resetLogFilters()">
+              <z-icon name="close" size="sm" />
+              Zurücksetzen
+            </button>
+          }
+        </div>
+      </form>
+
+      @if (logError()) {
+        <z-alert status="danger" role="alert" title="Commit-Historie konnte nicht geladen werden" icon="error">
+          {{ logError() }}
+        </z-alert>
+      }
+
+      @if (commits().length === 0 && !loadingLog()) {
+        <z-empty-state title="Keine Commits gefunden">
+          Für die aktuellen Filterkriterien wurden keine Commits gefunden.
+        </z-empty-state>
+      } @else if (commits().length > 0) {
+        <div class="ghp-list-shell" role="region" aria-label="Commit-Historie">
+          <div class="ghp-head-row caption">
+            <span>SHA</span>
+            <span>Refs &amp; Nachricht</span>
+            <span class="ghp-author-col">Autor</span>
+            <span class="ghp-date-col">Datum</span>
+          </div>
+
+          <cdk-virtual-scroll-viewport class="ghp-viewport" [itemSize]="52">
+            <button
+              *cdkVirtualFor="let entry of commits(); trackBy: trackCommit"
+              type="button"
+              class="ghp-commit-row"
+              [class.ghp-commit-row--selected]="selectedCommitSha() === entry.hash"
+              [attr.aria-current]="selectedCommitSha() === entry.hash ? 'true' : null"
+              (click)="selectedCommitSha.set(entry.hash)"
+            >
+              <span class="mono-sm" [title]="entry.hash">{{ entry.short || shortShaFn(entry.hash) }}</span>
+
+              <span class="ghp-subject-cell">
+                @for (refBadge of parseRefs(entry.refs); track $index) {
+                  <z-badge [status]="refBadge.status">{{ refBadge.label }}</z-badge>
+                }
+                <span class="ghp-subject-text body-sm" [title]="entry.subject">{{ entry.subject }}</span>
+                @if ((entry.parents?.length ?? 0) > 1) {
+                  <z-badge status="neutral">Merge</z-badge>
+                }
+              </span>
+
+              <span class="ghp-author-col ghp-ellipsis body-sm z-muted" [title]="entry.email || entry.author">
+                {{ entry.author }}
+              </span>
+
+              <span class="ghp-date-col ghp-ellipsis body-sm z-muted" [title]="entry.date">
+                {{ entry.relativeDate || entry.date }}
+              </span>
+            </button>
+          </cdk-virtual-scroll-viewport>
+
+          <div class="ghp-pagination">
+            <span class="caption z-muted">
+              {{ commits().length }} Commit(s) geladen{{ hasMoreCommits() ? '' : ' (Ende der Historie erreicht)' }}
+            </span>
+            @if (hasMoreCommits()) {
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [loading]="loadingMore()"
+                [disabled]="loadingLog() || loadingMore()"
+                (click)="loadMoreLog()"
+              >
+                <z-icon name="expand_more" size="sm" />
+                Mehr laden (+{{ logLimit() }})
+              </button>
+            }
+          </div>
+        </div>
+      }
+    </div>
+  </z-panel>
+
+  @if (selectedCommitSha()) {
+    <app-git-commit-inspector
+      [workspaceId]="workspaceId()"
+      [layerId]="layerId()"
+      [commitSha]="selectedCommitSha()"
+      (selectCommit)="selectedCommitSha.set($event)"
+      (closed)="selectedCommitSha.set('')"
+      (mutated)="onCommitMutated()"
+    />
+  }
+</div>

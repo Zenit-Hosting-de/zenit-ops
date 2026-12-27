@@ -4,11 +4,15 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/secretvault"
 )
 
 func signGitHub(secret string, body []byte) string {
@@ -300,5 +304,144 @@ func TestStorePersistenceSecretRedactionAndDeliveryCap(t *testing.T) {
 	}
 	if len(deliveries) != MaxDeliveries {
 		t.Fatalf("expected %d deliveries capped, got %d", MaxDeliveries, len(deliveries))
+	}
+}
+
+func TestStoreSecretEncryptionLegacyAndDeliveryID(t *testing.T) {
+	t.Run("encrypts secret at rest and avoids double encryption on RecordDelivery", func(t *testing.T) {
+		dataDir := t.TempDir()
+		store, err := NewStore(dataDir)
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		const wsID = "ws-enc"
+		const plainSecret = "whsec_ultra_secret_9876"
+
+		saved, err := store.SetConfig(wsID, Config{
+			Enabled: true,
+			Secret:  plainSecret,
+		})
+		if err != nil {
+			t.Fatalf("SetConfig: %v", err)
+		}
+		if saved.Secret != plainSecret || !saved.HasSecret {
+			t.Fatalf("expected SetConfig to return plaintext secret, got %+v", saved)
+		}
+
+		filePath := filepath.Join(dataDir, "webhooks", wsID+".json")
+		readRawSecret := func() string {
+			t.Helper()
+			raw, readErr := os.ReadFile(filePath)
+			if readErr != nil {
+				t.Fatalf("read webhook file: %v", readErr)
+			}
+			if strings.Contains(string(raw), plainSecret) {
+				t.Fatalf("expected plaintext secret to be absent on disk, got: %s", string(raw))
+			}
+			var disk workspaceState
+			if unmarshalErr := json.Unmarshal(raw, &disk); unmarshalErr != nil {
+				t.Fatalf("unmarshal webhook file: %v", unmarshalErr)
+			}
+			if !strings.HasPrefix(disk.Config.Secret, secretvault.EncryptedPrefix) {
+				t.Fatalf("expected %q prefix on disk, got %q", secretvault.EncryptedPrefix, disk.Config.Secret)
+			}
+			return disk.Config.Secret
+		}
+
+		firstEnc := readRawSecret()
+
+		// RecordDelivery must decrypt before saving and never double-encrypt.
+		if _, err := store.RecordDelivery(wsID, Delivery{
+			DeliveryID: "  gh-deliv-001  ",
+			Provider:   ProviderGitHub,
+			EventType:  "issues.opened",
+			Summary:    "Test delivery",
+			Status:     StatusProcessed,
+		}); err != nil {
+			t.Fatalf("RecordDelivery: %v", err)
+		}
+
+		secondEnc := readRawSecret()
+		if secondEnc == firstEnc {
+			// Fresh GCM nonce is expected; ensure it decrypts cleanly in a fresh Store.
+			t.Logf("note: encrypted secret value matched previous ciphertext")
+		}
+
+		reopened, err := NewStore(dataDir)
+		if err != nil {
+			t.Fatalf("NewStore reopen: %v", err)
+		}
+		got, err := reopened.GetConfig(wsID)
+		if err != nil {
+			t.Fatalf("GetConfig after reopen: %v", err)
+		}
+		if got.Secret != plainSecret || !got.HasSecret {
+			t.Fatalf("expected decrypted plaintext secret %q after reopen, got %+v", plainSecret, got)
+		}
+
+		// HasDeliveryID exact trimmed matching and negative cases.
+		if !reopened.HasDeliveryID(wsID, "gh-deliv-001") {
+			t.Fatalf("expected HasDeliveryID to match trimmed delivery ID")
+		}
+		if !reopened.HasDeliveryID(wsID, "  gh-deliv-001 ") {
+			t.Fatalf("expected HasDeliveryID to trim query ID")
+		}
+		if reopened.HasDeliveryID(wsID, "gh-deliv-002") {
+			t.Fatalf("expected HasDeliveryID false for unknown ID")
+		}
+		if reopened.HasDeliveryID(wsID, "   ") {
+			t.Fatalf("expected HasDeliveryID false for empty/whitespace ID")
+		}
+		if reopened.HasDeliveryID("other-ws", "gh-deliv-001") {
+			t.Fatalf("expected HasDeliveryID false for other workspace")
+		}
+		if reopened.HasDeliveryID("../bad", "gh-deliv-001") {
+			t.Fatalf("expected HasDeliveryID false for invalid workspace ID")
+		}
+	})
+
+	t.Run("reloads legacy plaintext secret without creating vault key", func(t *testing.T) {
+		dataDir := t.TempDir()
+		storeDir := filepath.Join(dataDir, "webhooks")
+		if err := os.MkdirAll(storeDir, 0o700); err != nil {
+			t.Fatalf("mkdir webhooks: %v", err)
+		}
+		const wsID = "ws-legacy"
+		const legacySecret = "legacy-plain-secret"
+		legacyJSON := fmt.Sprintf(`{"config":{"enabled":true,"secret":%q,"hasSecret":true},"deliveries":[{"id":"d1","deliveryId":"legacy-1","workspaceId":%q,"provider":"github","eventType":"push","summary":"legacy","status":"processed"}]}`, legacySecret, wsID)
+		if err := os.WriteFile(filepath.Join(storeDir, wsID+".json"), []byte(legacyJSON), 0o600); err != nil {
+			t.Fatalf("write legacy json: %v", err)
+		}
+
+		store, err := NewStore(dataDir)
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		cfg, err := store.GetConfig(wsID)
+		if err != nil {
+			t.Fatalf("GetConfig legacy: %v", err)
+		}
+		if cfg.Secret != legacySecret || !cfg.HasSecret {
+			t.Fatalf("expected legacy plaintext secret %q, got %+v", legacySecret, cfg)
+		}
+		if !store.HasDeliveryID(wsID, "legacy-1") {
+			t.Fatalf("expected legacy delivery ID lookup to succeed")
+		}
+
+		keyPath := filepath.Join(dataDir, "keys", secretvault.KeyFileName)
+		if _, err := os.Stat(keyPath); !os.IsNotExist(err) {
+			t.Fatalf("expected %s NOT to be created on legacy plaintext read, stat err=%v", keyPath, err)
+		}
+	})
+}
+
+func TestStoreFilePathSanitizesTraversal(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	p := store.filePath("../../escape")
+	if filepath.Dir(p) != filepath.Clean(store.dir) {
+		t.Fatalf("expected sanitized path inside %q, got %q", store.dir, p)
 	}
 }

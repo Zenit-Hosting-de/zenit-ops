@@ -526,4 +526,3 @@ func TestGraphV2ProtectedPathRejected(t *testing.T) {
 	}, http.StatusForbidden)
 	env.doJSON(t, http.MethodGet, "/api/workspaces/"+ws.ID+"/graph/symbol?layer=secret&q=main", nil, http.StatusForbidden)
 }
-

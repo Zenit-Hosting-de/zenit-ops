@@ -1,0 +1,167 @@
+<!-- 1. Sync-Status & Token-Authentifizierung -->
+<z-panel title="Git Sync-Status &amp; Token-Authentifizierung">
+  <div class="z-cluster" zPanelActions>
+    @if (effectiveFullPath()) {
+      <z-badge status="neutral">
+        {{ effectiveProviderLabel() }} · {{ effectiveFullPath() }}
+      </z-badge>
+    }
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      aria-label="Aktualisieren: Sync-Status und Branches"
+      [loading]="loading()"
+      [disabled]="!workspaceId()"
+      (click)="refresh.emit()"
+    >
+      <z-icon name="refresh" size="sm" />
+      Aktualisieren
+    </button>
+  </div>
+
+  <div class="sync-section-stack">
+    @if (!workspaceId()) {
+      <z-empty-state title="Kein Workspace ausgewählt">
+        Wähle zuerst einen Workspace aus, um den Git-Synchronisationsstatus, Branches und Tags zu verwalten.
+      </z-empty-state>
+    } @else {
+      @if (statusError()) {
+        <z-alert
+          status="danger"
+          role="alert"
+          title="Sync-Status konnte nicht geladen werden"
+          icon="error"
+        >
+          {{ statusError() }}
+        </z-alert>
+      }
+
+      @if (syncStatus(); as st) {
+        @if (!st.isGitRepo) {
+          <z-alert
+            status="warning"
+            role="status"
+            aria-live="polite"
+            title="Kein Git-Repository erkannt"
+            icon="warning"
+          >
+            {{ st.error || 'Der ausgewählte Workspace-Pfad ist kein initialisiertes Git-Repository.' }}
+          </z-alert>
+        } @else {
+          @if (st.error) {
+            <z-alert
+              status="warning"
+              role="status"
+              aria-live="polite"
+              title="Hinweis zum Repository-Status"
+              icon="warning"
+            >
+              {{ st.error }}
+            </z-alert>
+          }
+
+          <div class="sync-status-card">
+            <div class="sync-badge-row" role="group" aria-label="Git-Status-Übersicht">
+              <z-badge status="info">
+                Branch: {{ st.branch || 'HEAD detached' }}
+              </z-badge>
+
+              <z-badge [status]="st.upstream ? 'neutral' : 'warning'">
+                Upstream: {{ st.upstream || 'Kein Upstream' }}
+              </z-badge>
+
+              <z-badge [status]="st.ahead > 0 ? 'info' : 'neutral'">
+                ↑ {{ st.ahead }}
+              </z-badge>
+
+              <z-badge [status]="st.behind > 0 ? 'warning' : 'neutral'">
+                ↓ {{ st.behind }}
+              </z-badge>
+
+              <z-badge
+                [status]="st.clean && st.dirtyCount === 0 ? 'success' : 'warning'"
+                [dot]="true"
+              >
+                {{ st.clean && st.dirtyCount === 0 ? 'Sauber' : st.dirtyCount + ' geändert' }}
+              </z-badge>
+
+              <z-badge [status]="st.latestTag ? 'info' : 'neutral'">
+                Tag: {{ st.latestTag || 'Kein Tag' }}
+              </z-badge>
+
+              <z-badge [status]="authModeBadgeStatus(st.authMode)" [dot]="true">
+                {{ authModeLabel(st.authMode) }}
+              </z-badge>
+            </div>
+
+            <div class="sync-meta-row">
+              <div class="z-cluster">
+                <span class="caption z-muted">
+                  Remote ({{ st.remoteName || 'origin' }}):
+                </span>
+                <span class="mono-sm sync-remote-url">
+                  {{ st.remoteUrl || 'Kein Remote konfiguriert' }}
+                </span>
+              </div>
+
+              <div class="z-cluster">
+                @if (st.instanceName) {
+                  <z-badge status="neutral">{{ st.instanceName }}</z-badge>
+                }
+                @if (st.webUrl) {
+                  <a
+                    class="sync-link mono-sm"
+                    [href]="st.webUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    [attr.aria-label]="'Remote öffnen: ' + (st.fullPath || st.remoteName || 'origin') + ' (öffnet in neuem Tab)'"
+                  >
+                    Remote öffnen
+                    <z-icon name="open_in_new" size="sm" />
+                  </a>
+                }
+              </div>
+            </div>
+          </div>
+        }
+      }
+
+      <div class="sync-form-grid">
+        <z-field
+          label="Forge-Instanz (Override)"
+          for="sync-instance-override"
+          hint="Standardmäßig wird die passende GitHub-/GitLab-Instanz automatisch über die Remote-URL erkannt."
+        >
+          <z-select>
+            <select
+              id="sync-instance-override"
+              name="selectedInstanceId"
+              [ngModel]="selectedInstanceId()"
+              (ngModelChange)="instanceOverrideChange.emit($event)"
+            >
+              <option value="">Standard: Automatisch erkannt</option>
+              @for (inst of instances(); track inst.id) {
+                <option [value]="inst.id">
+                  {{ inst.name }} ({{ inst.provider }} · {{ inst.baseUrl }}){{ inst.hasToken ? '' : ' · ohne Token' }}
+                </option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+
+        <div class="sync-auth-box">
+          <z-checkbox
+            [checked]="useTokenHttps()"
+            (checkedChange)="useTokenHttpsChange.emit($event)"
+          >
+            Token-Auth über HTTPS erzwingen
+          </z-checkbox>
+          <p class="caption sync-hint">
+            Ermöglicht Fetch, Pull, Push und Tag-Push auch für per SSH geklonte Repositories direkt über den gespeicherten GitHub-/GitLab-PAT.
+          </p>
+        </div>
+      </div>
+    }
+  </div>
+</z-panel>

@@ -1,0 +1,323 @@
+<div class="ops-page sd-page">
+  <z-page-header
+    title="Self-Improvement Studio"
+    sub="Isolierte Go/Angular-Weiterentwicklung (:3334/:4200), 6 Compiler-Gates, Live-Browser-E2E &amp; Rollback-sicheres Self-Promote"
+  >
+    <a zBtn="ghost" size="sm" routerLink="/services">
+      <z-icon name="dns" size="sm" />
+      Services
+    </a>
+    <a zBtn="ghost" size="sm" routerLink="/browser">
+      <z-icon name="language" size="sm" />
+      Browser-QA
+    </a>
+    @if (state.selectedWorkspace()) {
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="loading()"
+        (click)="refreshStatus(false)"
+      >
+        <z-icon name="refresh" size="sm" />
+        Aktualisieren
+      </button>
+    }
+  </z-page-header>
+
+  @if (!state.selectedWorkspace()) {
+    <z-empty-state title="Kein Workspace ausgewählt">
+      Wähle oben einen Workspace aus oder richte zuerst das lokale
+      <span class="z-mono">zenit-ops</span> Repository ein, um das Self-Improvement Studio zu
+      nutzen.
+      <a zBtn="primary" routerLink="/setup" zEmptyAction>zenit-ops Repo hinzufügen</a>
+    </z-empty-state>
+  } @else if (loading() && !status()) {
+    <z-panel title="Self-Dev-Umgebung wird analysiert" [busy]="true">
+      <div class="sd-skeleton-stack">
+        <z-skeleton width="38%" />
+        <div class="sd-skeleton-grid">
+          <z-skeleton width="100%" />
+          <z-skeleton width="100%" />
+          <z-skeleton width="100%" />
+          <z-skeleton width="100%" />
+        </div>
+        <z-skeleton width="72%" />
+        <z-skeleton width="100%" />
+      </div>
+    </z-panel>
+  } @else if (loadError() && !status()) {
+    <z-alert status="danger" role="alert" icon="error" title="Self-Dev-Status konnte nicht geladen werden">
+      {{ loadError() }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="refreshStatus(false)">
+        Erneut versuchen
+      </button>
+    </z-alert>
+  } @else if (status(); as s) {
+    @if (loadError()) {
+      <z-alert status="warning" role="status" aria-live="polite" icon="warning" title="Letzte Aktualisierung fehlgeschlagen">
+        {{ loadError() }}
+        <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="refreshStatus(false)">
+          Erneut laden
+        </button>
+      </z-alert>
+    }
+
+    @if (!s.isZenitOpsRepo) {
+      <z-empty-state title="Aktueller Workspace ist kein zenit-ops Repository">
+        Der ausgewählte Workspace
+        <strong>{{ state.selectedWorkspace()?.name }}</strong>
+        (<span class="z-mono">{{ s.repoPath || state.selectedWorkspace()?.path }}</span>)
+        enthält nicht das Zenit-Ops-Quellcode-Repository. Wechsle auf deinen
+        <span class="z-mono">zenit-ops</span> Workspace oder füge das Repository im Assistenten
+        hinzu.
+        <div class="z-cluster" zEmptyAction>
+          @if (zenitOpsCandidateWorkspace(); as candidate) {
+            <button
+              zBtn="primary"
+              type="button"
+              (click)="switchToWorkspace(candidate)"
+            >
+              <z-icon name="swap_horiz" size="sm" />
+              Zu zenit-ops Workspace wechseln ({{ candidate.name }})
+            </button>
+          }
+          <a
+            [zBtn]="zenitOpsCandidateWorkspace() ? 'secondary' : 'primary'"
+            routerLink="/setup"
+          >
+            <z-icon name="add" size="sm" />
+            zenit-ops Repo hinzufügen
+          </a>
+        </div>
+      </z-empty-state>
+    } @else {
+      @if (restartBannerActive()) {
+        <z-alert
+          status="info"
+          role="status"
+          aria-live="polite"
+          aria-atomic="false"
+          icon="restart_alt"
+          [title]="'Neustart auf :' + (s.prod.port || 3333) + ' geplant — neue Binary übernimmt'"
+        >
+          Die aktualisierte Zenit-Ops-Binary wurde installiert und ein sicherer Daemon-Neustart
+          ausgelöst.
+          @if (reconnectSecondsLeft() > 0) {
+            <span aria-live="off">
+              Automatische Aktualisierung in
+              <strong class="z-mono">{{ reconnectSecondsLeft() }} s</strong>.
+            </span>
+          } @else {
+            Prüfe Verbindung oder lade die Oberfläche neu, sobald die neue Instanz antwortet.
+          }
+          <div class="z-cluster" zAlertAction>
+            <button zBtn="primary" size="sm" type="button" (click)="reloadPage()">
+              <z-icon name="refresh" size="sm" />
+              Jetzt neu laden
+            </button>
+            @if (reconnectSecondsLeft() > 0) {
+              <button zBtn="ghost" size="sm" type="button" (click)="stopReconnectTimer()">
+                Countdown stoppen
+              </button>
+            }
+          </div>
+        </z-alert>
+      }
+
+      @if (readyToPromoteRun(); as readyRun) {
+        <z-alert
+          status="success"
+          role="status"
+          aria-live="polite"
+          icon="verified"
+          title="Alle Compiler- &amp; Qualitäts-Gates grün — bereit für sicheres Self-Promote"
+        >
+          {{ readyRun.summary || 'Alle Verifikationsschritte bestanden.' }}
+          @if (formatStepRatio(readyRun)) {
+            ({{ formatStepRatio(readyRun) }} Schritte
+            @if (readyRun.durationSec) {
+              · {{ formatDuration(readyRun.durationSec) }}
+            })
+          }
+          <button
+            zAlertAction
+            zBtn="primary"
+            size="sm"
+            type="button"
+            [loading]="startingPromote()"
+            [disabled]="isAnyRunActive() || startingPromote()"
+            (click)="promoteReadyRun()"
+          >
+            <z-icon name="rocket_launch" size="sm" />
+            Jetzt sicher auf :{{ s.prod.port || 3333 }} promoten
+          </button>
+        </z-alert>
+      }
+
+      <!-- KPI Metrics Row -->
+      <z-panel flush>
+        <z-metrics>
+          <z-metric
+            label="Self-Hosting &amp; Git"
+            [value]="formatVersion(s.currentVersion)"
+            [sub]="gitMetricSub(s)"
+          />
+          <z-metric
+            label="Isolierter Dev-Stack"
+            [value]="devStackMetricValue(s)"
+            [sub]="devStackMetricSub(s)"
+          />
+          <z-metric
+            label="Letzte Verifikation"
+            [value]="lastRunMetricValue(lastRunSummary())"
+            [sub]="lastRunMetricSub(lastRunSummary())"
+          />
+          <z-metric
+            label="Produktiv-Binary &amp; Backup"
+            [value]="s.hasBackup ? 'Rollback bereit' : 'Kein Backup'"
+            [sub]="prodMetricSub(s)"
+          />
+        </z-metrics>
+      </z-panel>
+
+      <!-- View Switcher Bar -->
+      <div class="sd-toolbar">
+        <z-segment
+          [options]="viewTabOptions"
+          [value]="activeTab()"
+          (valueChange)="setActiveTab($event)"
+          ariaLabel="Bereiche im Self-Improvement Studio"
+        />
+
+        <div class="z-cluster">
+          @if (activeRun(); as live) {
+            <z-badge status="info" dot>
+              {{ runKindLabel(live.kind) }} läuft
+              @if (live.iteration && live.maxIterations) {
+                · Runde {{ live.iteration }}/{{ live.maxIterations }}
+              }
+            </z-badge>
+          } @else if (!s.harnessReady) {
+            <z-badge status="warning" dot>
+              .agent/-Harness unvollständig ({{ (s.missingHarnessFiles ?? []).length }})
+            </z-badge>
+          } @else {
+            <z-badge status="success" dot>Harness &amp; Sandbox bereit</z-badge>
+          }
+
+          @if (displayedRun()) {
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              (click)="toggleWideRunView()"
+              [title]="wideRunView() ? 'Geteilte Studio-Ansicht aktivieren' : 'Live-Lauf in voller Breite anzeigen'"
+            >
+              <z-icon [name]="wideRunView() ? 'view_sidebar' : 'open_in_full'" size="sm" />
+              {{ wideRunView() ? 'Geteilte Ansicht' : 'Breite Ansicht' }}
+            </button>
+          }
+        </div>
+      </div>
+
+      <!-- Studio Workspace Grid: Active Tab + Prominent Live-Run Progress Panel -->
+      <div
+        class="sd-studio-grid"
+        [class.sd-studio-grid--split]="displayedRun() !== null && !wideRunView()"
+      >
+        <div class="sd-main-col">
+          @if (activeTab() === 'loop') {
+            <app-self-dev-loop-tab
+              [status]="s"
+              [availableProviders]="availableProviders()"
+              [defaultProviderLabel]="defaultProviderLabel()"
+              [selectedProviderModels]="selectedProviderModels()"
+              [loopTask]="loopTask()"
+              [selectedPresetId]="selectedPresetId()"
+              [loopProvider]="loopProvider()"
+              [loopModel]="loopModel()"
+              [loopMaxIterations]="loopMaxIterations()"
+              [loopFastVerify]="loopFastVerify()"
+              [loopWithBrowser]="loopWithBrowser()"
+              [loopAutoPromote]="loopAutoPromote()"
+              [startingAutoLoop]="startingAutoLoop()"
+              [canStartAutoLoop]="canStartAutoLoop()"
+              [isAnyRunActive]="isAnyRunActive()"
+              [cancelingRun]="cancelingRun()"
+              [submitHint]="submitHint"
+              (presetApplied)="applyTaskPreset($event)"
+              (loopTaskChange)="onLoopTaskChange($event)"
+              (loopProviderChange)="onLoopProviderChange($event)"
+              (loopModelChange)="loopModel.set($event)"
+              (loopMaxIterationsChange)="setLoopMaxIterations($event)"
+              (loopFastVerifyChange)="loopFastVerify.set($event)"
+              (loopWithBrowserChange)="loopWithBrowser.set($event)"
+              (loopAutoPromoteChange)="loopAutoPromote.set($event)"
+              (startLoop)="startAutoLoop()"
+              (cancelRun)="cancelActiveRun()"
+            />
+          }
+
+          @if (activeTab() === 'controls') {
+            <app-self-dev-controls-tab
+              [status]="s"
+              [startingDevStack]="startingDevStack()"
+              [stoppingDevStack]="stoppingDevStack()"
+              [startingVerifyPreset]="startingVerifyPreset()"
+              [isAnyRunActive]="isAnyRunActive()"
+              [promotePort]="promotePort()"
+              [promotePortNumber]="promotePortNumber()"
+              [promoteSkipVerify]="promoteSkipVerify()"
+              [promoteNoRestart]="promoteNoRestart()"
+              [promoteWithBrowser]="promoteWithBrowser()"
+              [startingPromote]="startingPromote()"
+              [startingRollback]="startingRollback()"
+              (startDevStack)="startDevStack()"
+              (stopDevStack)="stopDevStack()"
+              (startVerify)="onVerifyTrigger($event)"
+              (promotePortChange)="onPromotePortChange($event)"
+              (promoteSkipVerifyChange)="promoteSkipVerify.set($event)"
+              (promoteNoRestartChange)="promoteNoRestart.set($event)"
+              (promoteWithBrowserChange)="promoteWithBrowser.set($event)"
+              (promote)="confirmAndPromote(false)"
+              (rollback)="confirmAndRollback()"
+            />
+          }
+
+          @if (activeTab() === 'history') {
+            <app-self-dev-history-tab
+              [status]="s"
+              [runs]="allRuns()"
+              [selectedRunId]="displayedRun()?.id ?? null"
+              (selectRun)="selectRun($event)"
+            />
+          }
+        </div>
+
+        @if (displayedRun(); as run) {
+          <aside
+            class="sd-run-col"
+            [class.sd-run-col--sticky]="!wideRunView()"
+            aria-label="Details zum aktiven oder ausgewählten Self-Dev-Lauf"
+          >
+            <app-self-dev-run-panel
+              [run]="run"
+              [prodPort]="s.prod.port || 3333"
+              [activeRunId]="activeRun()?.id ?? null"
+              [loadingRunDetail]="loadingRunDetail()"
+              [cancelingRun]="cancelingRun()"
+              [startingPromote]="startingPromote()"
+              [isAnyRunActive]="isAnyRunActive()"
+              [liveAgentStreamByRun]="liveAgentStreamByRun()"
+              (focusActiveRun)="focusActiveRun()"
+              (cancelRun)="cancelRunById($event)"
+              (promoteReadyRun)="promoteReadyRun()"
+              (copyRequested)="onCopyRequested($event)"
+            />
+          </aside>
+        }
+      </div>
+    }
+  }
+</div>

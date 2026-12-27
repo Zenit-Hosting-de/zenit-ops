@@ -1,0 +1,189 @@
+@if (notifications.drawerOpen()) {
+  <div class="nd-backdrop" role="presentation" (click)="onBackdropClick($event)">
+    <aside
+      #drawerPanel
+      class="nd-drawer"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="nd-drawer-title"
+      cdkTrapFocus
+      (click)="$event.stopPropagation()"
+    >
+      <header class="nd-header">
+        <div class="nd-header__lead">
+          <z-icon name="notifications" size="sm" />
+          <h2 id="nd-drawer-title" class="title-sm nd-header__title">Benachrichtigungen</h2>
+          @if (notifications.unreadCount() > 0) {
+            <z-badge status="info">{{ notifications.unreadCount() }} neu</z-badge>
+          }
+        </div>
+        <div class="nd-header__actions">
+          <button
+            #closeButton
+            zBtn="ghost"
+            size="sm"
+            [iconOnly]="true"
+            type="button"
+            aria-label="Benachrichtigungen schließen"
+            (click)="close()"
+          >
+            <z-icon name="close" size="sm" />
+          </button>
+        </div>
+      </header>
+
+      <div class="nd-toolbar">
+        <div class="nd-filters" role="tablist" aria-label="Benachrichtigungen filtern">
+          @for (tab of filterTabs; track tab.id; let idx = $index) {
+            <button
+              type="button"
+              role="tab"
+              [id]="'nd-tab-' + tab.id"
+              aria-controls="nd-notification-panel"
+              class="nd-filter-btn caption"
+              [class.nd-filter-btn--active]="activeFilter() === tab.id"
+              [attr.aria-selected]="activeFilter() === tab.id"
+              [tabindex]="activeFilter() === tab.id ? 0 : -1"
+              (click)="activeFilter.set(tab.id)"
+              (keydown)="onFilterTabKeydown($event, idx)"
+            >
+              <span>{{ tab.label }}</span>
+              @if (filterCount(tab.id) > 0) {
+                <span class="mono-sm">({{ filterCount(tab.id) }})</span>
+              }
+            </button>
+          }
+        </div>
+
+        <div class="nd-bulk-row">
+          <span class="caption z-subtle">
+            {{ filteredItems().length }} von {{ notifications.items().length }} Einträgen
+          </span>
+          <div class="z-cluster">
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              [disabled]="notifications.unreadCount() === 0"
+              (click)="notifications.markAllRead()"
+            >
+              Alle gelesen
+            </button>
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              [disabled]="notifications.items().length === 0"
+              (click)="notifications.clearAll()"
+            >
+              Leeren
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div
+        id="nd-notification-panel"
+        class="nd-list"
+        role="tabpanel"
+        [attr.aria-labelledby]="'nd-tab-' + activeFilter()"
+      >
+        @if (filteredItems().length === 0) {
+          <div class="nd-empty">
+            <z-icon name="notifications_none" size="md" />
+            <p class="body-sm">
+              @if (notifications.items().length === 0) {
+                Keine Benachrichtigungen vorhanden.
+              } @else {
+                Keine Einträge für diesen Filter.
+              }
+            </p>
+            <p class="caption z-subtle">
+              Pipelines, Agenten, Subagents, DevStack-Services, Budgets und Automationen melden sich hier automatisch in Echtzeit.
+            </p>
+          </div>
+        } @else {
+          @for (item of filteredItems(); track item.id) {
+            <article
+              class="nd-item"
+              [attr.aria-label]="(item.read ? '' : 'Ungelesen: ') + item.title"
+              [class.nd-item--unread]="!item.read"
+              [class.nd-item--success]="item.severity === 'success'"
+              [class.nd-item--warning]="item.severity === 'warning'"
+              [class.nd-item--danger]="item.severity === 'danger'"
+              [class.nd-item--info]="item.severity === 'info'"
+              (click)="openNotification(item)"
+              (keydown.enter)="$event.target === $event.currentTarget ? openNotification(item) : null"
+              (keydown.space)="$event.target === $event.currentTarget ? $event.preventDefault() : null; $event.target === $event.currentTarget ? openNotification(item) : null"
+            >
+              <div class="nd-item__top">
+                <button
+                  type="button"
+                  class="nd-item__title-wrap"
+                  style="flex: 1; min-height: 24px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;"
+                  [attr.aria-label]="(item.read ? '' : 'Ungelesen: ') + item.title"
+                  (click)="$event.stopPropagation(); openNotification(item)"
+                >
+                  @if (!item.read) {
+                    <span class="nd-item__unread-dot" aria-hidden="true"></span>
+                  }
+                  <z-icon [name]="categoryIcon(item.category)" size="sm" />
+                  <span class="body-sm nd-item__title">{{ item.title }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="nd-item__dismiss"
+                  aria-label="Meldung entfernen"
+                  (click)="dismissNotification($event, item.id)"
+                >
+                  <z-icon name="close" size="sm" />
+                </button>
+              </div>
+
+              @if (item.body) {
+                <p class="caption nd-item__body">{{ item.body }}</p>
+              }
+
+              <div class="nd-item__meta">
+                <div class="z-cluster">
+                  <z-badge [status]="severityBadge(item.severity)">
+                    {{ categoryLabel(item.category) }}
+                  </z-badge>
+                  @if (item.workspaceName) {
+                    <z-badge status="neutral">{{ item.workspaceName }}</z-badge>
+                  }
+                </div>
+                <span class="caption mono-sm z-subtle">{{ formatTime(item.timestamp) }}</span>
+              </div>
+            </article>
+          }
+        }
+      </div>
+
+      <footer class="nd-footer">
+        <div class="nd-footer__push">
+          <span class="caption nd-footer__push-title">Desktop / Browser-Push</span>
+          <span class="caption z-subtle">
+            @if (!notifications.supported || !notifications.isSecureBrowserContext) {
+              In-App aktiv · Browser-Push benötigt localhost/HTTPS
+            } @else if (notifications.enabled()) {
+              Browser-Push zusätzlich aktiv
+            } @else {
+              Optional zusätzlich aktivierbar
+            }
+          </span>
+        </div>
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [disabled]="!notifications.supported || !notifications.isSecureBrowserContext"
+          (click)="toggleBrowserPush()"
+        >
+          <z-icon [name]="notifications.enabled() ? 'notifications_active' : 'notifications_off'" size="sm" />
+          {{ notifications.enabled() ? 'Push An' : 'Push Aus' }}
+        </button>
+      </footer>
+    </aside>
+  </div>
+}

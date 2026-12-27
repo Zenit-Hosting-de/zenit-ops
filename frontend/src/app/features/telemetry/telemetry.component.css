@@ -1,0 +1,104 @@
+.tel-budget-note {
+  margin: 0 0 var(--space-3) 0;
+}
+
+.tel-eff-banner {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-left: var(--space-1) solid var(--success);
+  border-radius: var(--radius-md);
+}
+
+.tel-eff-banner__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.tel-eff-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.tel-share {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: calc(var(--space-9) * 1.4);
+}
+
+.tel-share__pct {
+  min-width: calc(var(--space-6) + var(--space-4));
+  text-align: right;
+}
+
+.tel-bar {
+  flex: 1 1 auto;
+  height: var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.tel-bar__fill {
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  transition: width 150ms ease;
+}
+
+.tel-bar__fill--fast {
+  background: var(--success);
+}
+
+.tel-bar__fill--planner {
+  background: var(--info);
+}
+
+.tel-bar__fill--deep {
+  background: var(--warning);
+}
+
+.tel-attr-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: var(--space-4);
+}
+
+.tel-attr-card {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  align-content: start;
+}
+
+.tel-attr-row {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.tel-attr-row__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.tel-top-runs {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}

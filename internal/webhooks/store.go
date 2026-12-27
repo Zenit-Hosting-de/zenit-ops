@@ -11,6 +11,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/secretvault"
 )
 
 var (
@@ -25,9 +28,11 @@ type workspaceState struct {
 
 // Store persists per-workspace webhook configuration and recent delivery logs
 // atomically under <dataDir>/webhooks/<wsID>.json with 0600 permissions.
+// Webhook secrets are encrypted at rest via secretvault.
 type Store struct {
-	mu  sync.RWMutex
-	dir string
+	mu    sync.RWMutex
+	dir   string
+	vault *secretvault.Vault
 }
 
 // NewStore creates or opens a webhook store under <dataDir>/webhooks.
@@ -40,7 +45,10 @@ func NewStore(dataDir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("webhooks: create store directory: %w", err)
 	}
-	return &Store{dir: dir}, nil
+	return &Store{
+		dir:   dir,
+		vault: secretvault.New(dataDir),
+	}, nil
 }
 
 func validateWorkspaceID(wsID string) (string, error) {
@@ -52,7 +60,7 @@ func validateWorkspaceID(wsID string) (string, error) {
 }
 
 func (s *Store) filePath(wsID string) string {
-	return filepath.Join(s.dir, wsID+".json")
+	return filepath.Join(s.dir, fsutil.SanitizeFileID(wsID)+".json")
 }
 
 func (s *Store) loadLocked(wsID string) (workspaceState, error) {
@@ -75,62 +83,48 @@ func (s *Store) loadLocked(wsID string) (workspaceState, error) {
 	if st.Deliveries == nil {
 		st.Deliveries = []Delivery{}
 	}
+	if s.vault != nil && st.Config.Secret != "" {
+		plain, err := s.vault.Decrypt(st.Config.Secret)
+		if err != nil {
+			return workspaceState{}, fmt.Errorf("webhooks: decrypt secret for %s: %w", wsID, err)
+		}
+		st.Config.Secret = plain
+	}
 	st.Config.HasSecret = strings.TrimSpace(st.Config.Secret) != ""
 	return st, nil
 }
 
 func (s *Store) saveLocked(wsID string, st workspaceState) error {
-	if st.Deliveries == nil {
-		st.Deliveries = []Delivery{}
+	diskState := st
+	if diskState.Deliveries == nil {
+		diskState.Deliveries = []Delivery{}
 	}
-	if len(st.Deliveries) > MaxDeliveries {
-		st.Deliveries = st.Deliveries[:MaxDeliveries]
+	if len(diskState.Deliveries) > MaxDeliveries {
+		diskState.Deliveries = diskState.Deliveries[:MaxDeliveries]
 	}
-	st.Config.HasSecret = strings.TrimSpace(st.Config.Secret) != ""
+	if secret := strings.TrimSpace(diskState.Config.Secret); secret != "" {
+		diskState.Config.HasSecret = true
+		if s.vault != nil {
+			enc, err := s.vault.Encrypt(secret)
+			if err != nil {
+				return fmt.Errorf("webhooks: encrypt secret for %s: %w", wsID, err)
+			}
+			diskState.Config.Secret = enc
+		}
+	} else {
+		diskState.Config.Secret = ""
+		diskState.Config.HasSecret = false
+	}
 
-	data, err := json.MarshalIndent(st, "", "  ")
+	data, err := json.MarshalIndent(diskState, "", "  ")
 	if err != nil {
 		return fmt.Errorf("webhooks: encode state for %s: %w", wsID, err)
 	}
 	data = append(data, '\n')
 
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
-		return fmt.Errorf("webhooks: ensure store directory: %w", err)
+	if err := fsutil.WriteFileAtomicWithDir(s.filePath(wsID), data, 0o700, 0o600); err != nil {
+		return fmt.Errorf("webhooks: write state for %s: %w", wsID, err)
 	}
-
-	tmp, err := os.CreateTemp(s.dir, wsID+".tmp.*")
-	if err != nil {
-		return fmt.Errorf("webhooks: create temp file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("webhooks: chmod temp file: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("webhooks: write temp file: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("webhooks: sync temp file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("webhooks: close temp file: %w", err)
-	}
-
-	target := s.filePath(wsID)
-	if err := os.Rename(tmpPath, target); err != nil {
-		return fmt.Errorf("webhooks: rename temp file: %w", err)
-	}
-	cleanup = false
 	return nil
 }
 
@@ -235,6 +229,32 @@ func (s *Store) ListDeliveries(wsID string) ([]Delivery, error) {
 	out := make([]Delivery, len(st.Deliveries))
 	copy(out, st.Deliveries)
 	return out, nil
+}
+
+// HasDeliveryID reports whether a delivery with the given provider delivery ID
+// has already been recorded for wsID (trimmed, exact match).
+func (s *Store) HasDeliveryID(wsID, deliveryID string) bool {
+	id, err := validateWorkspaceID(wsID)
+	if err != nil {
+		return false
+	}
+	deliveryID = strings.TrimSpace(deliveryID)
+	if deliveryID == "" {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	st, err := s.loadLocked(id)
+	if err != nil {
+		return false
+	}
+	for _, d := range st.Deliveries {
+		if strings.TrimSpace(d.DeliveryID) == deliveryID {
+			return true
+		}
+	}
+	return false
 }
 
 func newDeliveryID() string {

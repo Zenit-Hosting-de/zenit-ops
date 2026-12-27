@@ -25,6 +25,9 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/crypto/ssh/knownhosts"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/secretvault"
 )
 
 // Host defines a persisted SSH target. Plaintext passwords are NEVER stored.
@@ -54,12 +57,20 @@ type Store struct {
 	passphraseVaultFile string
 	vaultKeyFile        string
 	knownHostsPath      string // optional override (defaults to ~/.ssh/known_hosts)
+	originChecker       func(*http.Request) bool
 	hosts               []Host
 	keys                []SSHKey
 	groups              []SSHGroup
 	unlockedSigners     map[string]ssh.Signer // in-memory signers (populated on unlock or auto-unlock from encrypted vault)
 	savedPassphrases    map[string]string     // keyID -> AES-256-GCM encrypted base64 passphrase
-	vaultKey            []byte                // 32-byte AES-256 key loaded from keys/.vault.key (0600)
+	vault               *secretvault.Vault
+}
+
+// SetOriginChecker overrides the WebSocket Origin validator used by HandleTerminalWS.
+func (s *Store) SetOriginChecker(fn func(*http.Request) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.originChecker = fn
 }
 
 // NewStore opens or creates SSH hosts, keys, and groups stores inside dataDir.
@@ -68,13 +79,15 @@ func NewStore(dataDir string) (*Store, error) {
 		return nil, err
 	}
 	keysDir := filepath.Join(dataDir, "keys")
+	vaultKeyFile := filepath.Join(keysDir, vaultKeyFileName)
 	s := &Store{
 		filePath:            filepath.Join(dataDir, "hosts.json"),
 		keysDir:             keysDir,
 		keysFile:            filepath.Join(dataDir, "ssh_keys.json"),
 		groupsFile:          filepath.Join(dataDir, "ssh_groups.json"),
 		passphraseVaultFile: filepath.Join(dataDir, passphraseVaultFileName),
-		vaultKeyFile:        filepath.Join(keysDir, vaultKeyFileName),
+		vaultKeyFile:        vaultKeyFile,
+		vault:               secretvault.NewWithKeyFile(vaultKeyFile),
 		hosts:               []Host{},
 		keys:                []SSHKey{},
 		groups:              []SSHGroup{},
@@ -121,11 +134,7 @@ func (s *Store) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.filePath + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.filePath)
+	return fsutil.WriteFileAtomicWithDir(s.filePath, raw, 0o700, 0o600)
 }
 
 // List returns all saved SSH hosts.
@@ -437,11 +446,19 @@ func (s *Store) HandleTerminalWS(w http.ResponseWriter, r *http.Request, hostID 
 
 	cols, rows := parseTerminalSize(r)
 
-	conn, err := wsUpgrader.Upgrade(w, r, nil)
+	upgrader := wsUpgrader
+	s.mu.RLock()
+	if s.originChecker != nil {
+		upgrader.CheckOrigin = s.originChecker
+	}
+	s.mu.RUnlock()
+
+	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	defer conn.Close()
+	conn.SetReadLimit(256 * 1024)
 
 	var writeMu sync.Mutex
 	var wsClosed atomic.Bool
@@ -451,6 +468,7 @@ func (s *Store) HandleTerminalWS(w http.ResponseWriter, r *http.Request, hostID 
 		if wsClosed.Load() {
 			return
 		}
+		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		_ = conn.WriteJSON(msg)
 	}
 	sendClose := func(reason string) {
@@ -557,10 +575,11 @@ func (s *Store) HandleTerminalWS(w http.ResponseWriter, r *http.Request, hostID 
 	go pumpOut(stderr)
 
 	// Periodic SSH keepalive to detect dead connections and keep NAT/firewall mappings alive.
+	keepaliveInterval := sshKeepaliveInterval
 	keepaliveDone := make(chan struct{})
 	go func() {
 		defer close(keepaliveDone)
-		interval := sshKeepaliveInterval
+		interval := keepaliveInterval
 		if interval <= 0 {
 			return
 		}

@@ -1025,3 +1025,30 @@ func trimTailUTF8(s string, maxBytes int) string {
 	}
 	return "... [gekürzt]\n" + s[start:]
 }
+
+// --- DevOps Module 2: Kubernetes ---
+
+func (s *Server) handleK8sOverview(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.deps.Kubernetes.Overview(r.Context()))
+}
+
+func (s *Server) handleK8sNamespaces(w http.ResponseWriter, r *http.Request) {
+	ctxName := r.URL.Query().Get("context")
+	ns, err := s.deps.Kubernetes.Namespaces(r.Context(), ctxName)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"namespaces": ns})
+}
+
+func (s *Server) handleK8sPods(w http.ResponseWriter, r *http.Request) {
+	ctxName := r.URL.Query().Get("context")
+	ns := r.URL.Query().Get("namespace")
+	pods, err := s.deps.Kubernetes.Pods(r.Context(), ctxName, ns)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"pods": pods})
+}

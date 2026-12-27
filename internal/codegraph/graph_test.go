@@ -2,6 +2,7 @@ package codegraph
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -444,9 +445,9 @@ def load_user(uid):
 def list_users():
     return load_user(1)
 `,
-		"generated/skip_me.py": "def should_not_appear():\n    pass\n",
-		"pyapp/noise.gen.py":   "def also_ignored():\n    pass\n",
-		"rustsvc/src/lib.rs":   "pub mod engine;\npub fn boot() {}\n",
+		"generated/skip_me.py":  "def should_not_appear():\n    pass\n",
+		"pyapp/noise.gen.py":    "def also_ignored():\n    pass\n",
+		"rustsvc/src/lib.rs":    "pub mod engine;\npub fn boot() {}\n",
 		"rustsvc/src/engine.rs": "pub struct Engine;\npub fn run() {}\n",
 		"specs/openapi.yaml": `openapi: 3.0.3
 info:
@@ -725,5 +726,17 @@ describe('UsersComponent', () => {
 	if g2.NodeCount != g1.NodeCount || g2.EdgeCount != g1.EdgeCount {
 		t.Fatalf("2nd incremental build mismatch: got nodes=%d edges=%d, want nodes=%d edges=%d",
 			g2.NodeCount, g2.EdgeCount, g1.NodeCount, g1.EdgeCount)
+	}
+}
+
+func TestQueryClampsMaxNodes(t *testing.T) {
+	root := createFixtureRepo(t)
+	g, err := BuildGraph(root)
+	if err != nil {
+		t.Fatalf("BuildGraph: %v", err)
+	}
+	res := Query(g, "Item", math.MaxInt)
+	if len(res.MatchedNodes) == 0 {
+		t.Fatalf("expected non-empty matches for Query with MaxInt")
 	}
 }

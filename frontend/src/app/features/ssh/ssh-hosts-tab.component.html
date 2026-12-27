@@ -1,0 +1,304 @@
+<div class="z-stack ssh-tab-content">
+  <z-alert status="info" title="Nur SSH-Key-Authentifizierung (Key-only)">
+    Zenit Ops speichert niemals Passwörter im Klartext. Wähle einen Key aus dem Key-Vault, erbe den Standard-Key
+    über eine SSH-Gruppe oder gib einen lokalen Key-Pfad an (z. B. <span class="z-mono">~/.ssh/id_ed25519</span>).
+  </z-alert>
+
+  @if (lockedKeys().length > 0) {
+    <z-alert status="warning" role="status" aria-live="polite" title="Passphrase-geschützte SSH-Keys sind gesperrt">
+      <div class="z-cluster ssh-locked-alert-row">
+        <span>
+          Gesperrte Keys:
+          @for (lk of lockedKeys(); track lk.id; let last = $last) {
+            <strong class="z-mono">{{ lk.name }}</strong>{{ last ? '' : ', ' }}
+          }
+          — bitte im Key-Vault per Passphrase entsperren (optional verschlüsselt im Vault speichern), damit SSH &amp; Kubernetes-over-SSH funktionieren.
+        </span>
+        <button zBtn="primary" size="sm" type="button" (click)="jumpToUnlockKey.emit(lockedKeys()[0])">
+          <z-icon name="lock_open" size="sm" />
+          Key entsperren
+        </button>
+      </div>
+    </z-alert>
+  }
+
+  <z-panel [title]="editingHostId() ? 'SSH-Host bearbeiten' : 'Neuen SSH-Host anlegen'">
+    @if (editingHostId()) {
+      <button zBtn="ghost" size="sm" zPanelActions type="button" (click)="cancelEditHost.emit()">
+        Abbrechen
+      </button>
+    }
+    <form class="z-stack" (ngSubmit)="saveHost.emit()">
+      <div class="ops-form-row">
+        <z-field label="Anzeigename" for="ssh-name">
+          <input
+            zInput
+            id="ssh-name"
+            name="name"
+            [ngModel]="hostForm().name"
+            (ngModelChange)="patchForm({ name: $event })"
+            placeholder="Prod Node 01"
+          />
+        </z-field>
+        <z-field label="Host / IP" for="ssh-host">
+          <input
+            zInput
+            id="ssh-host"
+            name="host"
+            [mono]="true"
+            [ngModel]="hostForm().host"
+            (ngModelChange)="patchForm({ host: $event })"
+            placeholder="10.0.10.5"
+          />
+        </z-field>
+        <z-field label="Port" for="ssh-port">
+          <input
+            zInput
+            id="ssh-port"
+            name="port"
+            type="number"
+            [mono]="true"
+            [ngModel]="hostForm().port"
+            (ngModelChange)="patchForm({ port: $event ?? '' })"
+          />
+        </z-field>
+        <z-field label="Benutzer" for="ssh-user">
+          <input
+            zInput
+            id="ssh-user"
+            name="user"
+            [mono]="true"
+            [ngModel]="hostForm().user"
+            (ngModelChange)="patchForm({ user: $event })"
+            placeholder="deploy"
+          />
+        </z-field>
+      </div>
+
+      <div class="ops-form-row">
+        <z-field label="Key aus Key-Vault (optional)" for="ssh-key-id">
+          <z-select>
+            <select
+              id="ssh-key-id"
+              name="hostKeyId"
+              [ngModel]="hostForm().keyId"
+              (ngModelChange)="patchForm({ keyId: $event })"
+            >
+              <option value="">Kein Vault-Key (Gruppen-Key oder Pfad nutzen)</option>
+              @for (k of keys(); track k.id) {
+                <option [value]="k.id">{{ k.name }} ({{ k.algorithm }})</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+
+        <z-field label="Fallback SSH-Key-Pfad" for="ssh-key-path">
+          <input
+            zInput
+            id="ssh-key-path"
+            name="keyPath"
+            [mono]="true"
+            [ngModel]="hostForm().keyPath"
+            (ngModelChange)="patchForm({ keyPath: $event })"
+            placeholder="~/.ssh/id_ed25519"
+          />
+        </z-field>
+
+        <z-field label="Beschreibung (optional)" for="ssh-desc">
+          <input
+            zInput
+            id="ssh-desc"
+            name="hostDescription"
+            [ngModel]="hostForm().description"
+            (ngModelChange)="patchForm({ description: $event })"
+            placeholder="z. B. EU-West Game Daemon"
+          />
+        </z-field>
+      </div>
+
+      @if (groups().length > 0) {
+        <div class="z-stack ssh-compact-stack">
+          <span class="caption z-muted">SSH-Gruppen zuweisen</span>
+          <div class="z-cluster">
+            @for (g of groups(); track g.id) {
+              <z-checkbox
+                [checked]="hostForm().groupIds.includes(g.id)"
+                (checkedChange)="hostGroupToggle.emit({ groupId: g.id, checked: $event })"
+                [ariaLabel]="'Gruppe ' + g.name"
+              >
+                {{ g.name }}
+              </z-checkbox>
+            }
+          </div>
+        </div>
+      }
+
+      <div class="z-cluster">
+        <button zBtn="primary" type="submit" [loading]="savingHost()">
+          <z-icon [name]="editingHostId() ? 'save' : 'add'" size="sm" />
+          {{ editingHostId() ? 'Host aktualisieren' : 'Host speichern' }}
+        </button>
+        @if (editingHostId()) {
+          <button zBtn="secondary" type="button" (click)="cancelEditHost.emit()">Abbrechen</button>
+        }
+      </div>
+    </form>
+  </z-panel>
+
+  @if (lastHostTest(); as res) {
+    <z-panel [title]="'Verbindungstest — ' + (res.hostName || res.hostId)">
+      <div class="z-cluster" zPanelActions>
+        <z-badge [status]="res.ok ? 'success' : 'danger'" [dot]="true">
+          {{ res.ok ? 'Erfolgreich' : 'Fehlgeschlagen' }}
+        </z-badge>
+        <z-badge status="neutral">{{ res.latencyMs }} ms</z-badge>
+        <button zBtn="ghost" size="sm" type="button" (click)="dismissLastHostTest.emit()">Schließen</button>
+      </div>
+      <div class="z-stack">
+        <div class="caption z-muted">
+          Ziel: <span class="z-mono">{{ res.address }}</span> · Befehl: <span class="z-mono">{{ res.command }}</span>
+        </div>
+        @if (res.error) {
+          <z-alert status="danger" role="alert" title="Verbindungsfehler">{{ res.error }}</z-alert>
+        }
+        @if (res.output) {
+          <pre class="ops-code-box mono-sm">{{ res.output }}</pre>
+        }
+      </div>
+    </z-panel>
+  }
+
+  <z-panel [title]="'Gespeicherte Hosts (' + hosts().length + ')'">
+    <div class="z-cluster" zPanelActions>
+      @if (fleetSummary(); as fs) {
+        <z-badge [status]="fs.online === fs.total ? 'success' : (fs.online > 0 ? 'warning' : 'danger')" [dot]="true">
+          {{ fs.online }}/{{ fs.total }} Online
+        </z-badge>
+      }
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="testingFleet()"
+        [disabled]="hosts().length === 0 || testingFleet()"
+        (click)="testAllHosts.emit()"
+      >
+        <z-icon name="network_check" size="sm" />
+        Alle Hosts testen
+      </button>
+    </div>
+    <z-table-container ariaLabel="SSH Hosts">
+      <table zTable>
+        <thead>
+          <tr>
+            <th scope="col">Name</th>
+            <th scope="col">Verbindung</th>
+            <th scope="col">Aktiver SSH-Key</th>
+            <th scope="col">Gruppen</th>
+            <th scope="col">Aktionen</th>
+          </tr>
+        </thead>
+        <tbody>
+          @if (hosts().length === 0) {
+            <tr>
+              <td colspan="5" class="z-muted">Noch keine SSH-Hosts gespeichert.</td>
+            </tr>
+          } @else {
+            @for (h of hosts(); track h.id) {
+              <tr>
+                <td>
+                  <div class="z-cluster">
+                    <div class="title-sm">{{ h.name }}</div>
+                    @if (hostHealth()[h.id]; as health) {
+                      <z-badge
+                        [status]="health.ok ? 'success' : 'danger'"
+                        [dot]="true"
+                        [title]="health.error || ('Online (' + health.latencyMs + ' ms)')"
+                      >
+                        {{ health.ok ? ('Online · ' + health.latencyMs + ' ms') : 'Offline' }}
+                      </z-badge>
+                    }
+                  </div>
+                  @if (h.description) {
+                    <div class="caption z-muted">{{ h.description }}</div>
+                  }
+                  @if (getHostKeyFingerprint(h); as fp) {
+                    <div class="caption z-mono z-subtle" [title]="'Gepinnter Host-Key: ' + fp">
+                      Host-Key: {{ fp }}
+                    </div>
+                  }
+                </td>
+                <td class="z-mono">{{ h.user }}&#64;{{ h.host }}:{{ h.port }}</td>
+                <td class="z-mono caption">{{ getHostKeyLabel(h) }}</td>
+                <td>
+                  <div class="z-cluster">
+                    @if (!h.groupIds || h.groupIds.length === 0) {
+                      <span class="caption z-muted">—</span>
+                    } @else {
+                      @for (gid of h.groupIds; track gid) {
+                        <z-badge status="info">{{ getGroupName(gid) }}</z-badge>
+                      }
+                    }
+                  </div>
+                </td>
+                <td>
+                  <div class="z-cluster">
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [loading]="testingHostId() === h.id"
+                      (click)="testHost.emit(h)"
+                    >
+                      <z-icon name="network_check" size="sm" />
+                      Test
+                    </button>
+                    <button zBtn="primary" size="sm" type="button" (click)="connectTerminal.emit(h)">
+                      Terminal öffnen
+                    </button>
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      title="Kubernetes-Ansicht mit kubectl über diesen SSH-Host öffnen"
+                      [loading]="openingK8sHostId() === h.id"
+                      (click)="openInKubernetes.emit(h)"
+                    >
+                      Kubernetes (SSH)
+                    </button>
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      title="Gepinnten SSH Host-Key entfernen (Re-Pin für neu aufgesetzte Server)"
+                      [loading]="resettingHostKeyId() === h.id"
+                      [disabled]="resettingHostKeyId() === h.id"
+                      (click)="resetHostKey.emit(h)"
+                    >
+                      <z-icon name="key_off" size="sm" />
+                      Host-Key zurücksetzen (Re-Pin)
+                    </button>
+                    <button zBtn="ghost" size="sm" type="button" (click)="startEditHost.emit(h)">
+                      Bearbeiten
+                    </button>
+                    <button zBtn="danger" size="sm" type="button" (click)="deleteHost.emit(h)">
+                      Entfernen
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            }
+          }
+        </tbody>
+      </table>
+    </z-table-container>
+  </z-panel>
+
+  @if (activeHost(); as ah) {
+    <app-ssh-terminal-panel
+      [host]="ah"
+      [sessionSeq]="terminalSessionSeq()"
+      (copyRequested)="copyText.emit($event)"
+    />
+  }
+</div>

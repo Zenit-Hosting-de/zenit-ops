@@ -1,0 +1,118 @@
+<z-page-header
+  title="Code-Explorer &amp; Dev-Snippets"
+  [sub]="headerSubtitle()"
+>
+  @if (state.selectedWorkspace()) {
+    <a zBtn="ghost" size="sm" routerLink="/mission-control">
+      <z-icon name="hub" size="sm" />
+      Mission Control
+    </a>
+    <a zBtn="ghost" size="sm" routerLink="/pipelines">
+      <z-icon name="alt_route" size="sm" />
+      Pipelines
+    </a>
+  }
+</z-page-header>
+
+@if (!state.selectedWorkspace()) {
+  <z-empty-state title="Kein Projekt ausgewählt">
+    Wähle links ein Projekt aus oder starte den Einrichtungs-Assistenten, um Cross-Repo Code-Suche, TODO-Radar und Entwickler-Prompts zu nutzen.
+    <a zBtn="primary" routerLink="/setup" zEmptyAction>Projekt einrichten</a>
+  </z-empty-state>
+} @else {
+  @let ws = state.selectedWorkspace()!;
+
+  <z-tab-group
+    ariaLabel="Code-Explorer Bereiche"
+    [(value)]="activeTab"
+    (valueChange)="onTabChange($event)"
+  >
+    <z-tab-panel value="search" label="Cross-Repo Code-Suche">
+      <app-code-explorer-search-tab
+        class="ce-tab-body"
+        [workspaceName]="ws.name"
+        [layers]="layers()"
+        [searchQuery]="searchQuery()"
+        [selectedLayer]="selectedLayer()"
+        [searchPathGlob]="searchPathGlob()"
+        [searchRegex]="searchRegex()"
+        [searchCaseSensitive]="searchCaseSensitive()"
+        [searching]="searching()"
+        [searchPerformed]="searchPerformed()"
+        [lastSearchQuery]="lastSearchQuery()"
+        [lastSearchRegex]="lastSearchRegex()"
+        [lastSearchCaseSensitive]="lastSearchCaseSensitive()"
+        [lastSearchPathGlob]="lastSearchPathGlob()"
+        [searchError]="searchError()"
+        [matches]="matches()"
+        [dispatchingKey]="dispatchingKey()"
+        [preview]="preview()"
+        [previewStartLine]="previewStartLine()"
+        [previewLayerLabel]="previewLayerLabel()"
+        [previewHighlightLine]="previewHighlightLine()"
+        [previewRangeLabel]="previewRangeLabel()"
+        [formattedPreviewContent]="formattedPreviewContent()"
+        [previewError]="previewError()"
+        [loadingPreviewKey]="loadingPreviewKey()"
+        [loadingPreviewPage]="loadingPreviewPage()"
+        [sendingPreviewToAgent]="sendingPreviewToAgent()"
+        (searchQueryChange)="searchQuery.set($event)"
+        (selectedLayerChange)="selectedLayer.set($event)"
+        (searchPathGlobChange)="searchPathGlob.set($event)"
+        (searchRegexChange)="searchRegex.set($event)"
+        (searchCaseSensitiveChange)="searchCaseSensitive.set($event)"
+        (searchSubmit)="runSearch()"
+        (clearSearch)="clearSearch()"
+        (openPreview)="openPreview($event.file, $event.layerId, $event.layerName, $event.line)"
+        (editMatchWithAgent)="editMatchWithAgent($event.match, $event.index)"
+        (sendPreviewToAgent)="sendPreviewFileToAgent($event)"
+        (closePreview)="closePreview()"
+        (loadPreviewPage)="loadPreviewPage($event)"
+        (loadPreviousPreviewPage)="loadPreviousPreviewPage()"
+        (loadNextPreviewPage)="loadNextPreviewPage()"
+      />
+    </z-tab-panel>
+
+    <z-tab-panel value="todos" label="TODO / FIXME Radar">
+      <app-code-explorer-todos-tab
+        class="ce-tab-body"
+        [workspaceName]="ws.name"
+        [layers]="layers()"
+        [selectedTodoLayer]="selectedTodoLayer()"
+        [todoKindFilter]="todoKindFilter()"
+        [scanningTodos]="scanningTodos()"
+        [todosScanned]="todosScanned()"
+        [todoError]="todoError()"
+        [todos]="todos()"
+        [filteredTodos]="filteredTodos()"
+        [todoCounts]="todoCounts()"
+        [creatingTaskKey]="creatingTaskKey()"
+        [fixingTodoKey]="fixingTodoKey()"
+        [createdTaskKeys]="createdTaskKeys()"
+        (selectedTodoLayerChange)="onTodoLayerChange($event)"
+        (todoKindFilterChange)="todoKindFilter.set($event)"
+        (scanTodos)="scanTodos()"
+        (createTaskFromTodo)="createTaskFromTodo($event)"
+        (fixTodoImmediately)="fixTodoImmediately($event)"
+      />
+    </z-tab-panel>
+
+    <z-tab-panel value="prompts" label="Entwickler Prompt-Bibliothek">
+      <app-code-explorer-prompts-tab
+        class="ce-tab-body"
+        [workspaceName]="ws.name"
+        [layers]="layers()"
+        [powerPrompts]="powerPrompts"
+        [promptTarget]="promptTarget()"
+        [pipelineStartLayer]="pipelineStartLayer()"
+        [promptFocus]="promptFocus()"
+        [targetLabel]="currentTargetLabel()"
+        [runningPromptId]="runningPromptId()"
+        (promptTargetChange)="promptTarget.set($event)"
+        (pipelineStartLayerChange)="pipelineStartLayer.set($event)"
+        (promptFocusChange)="promptFocus.set($event)"
+        (runPowerPrompt)="runPowerPrompt($event)"
+      />
+    </z-tab-panel>
+  </z-tab-group>
+}

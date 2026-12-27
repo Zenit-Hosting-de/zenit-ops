@@ -65,8 +65,8 @@ Du bist der spezialisierte End-to-End-Entwicklungsagent für die Weiterentwicklu
 2. **Saubere Implementierung:**
    - **Backend (Go 1.24):** Thread-safe, keine Data Races, atomare Writes, `config.IsProtectedPath` respektieren, Secrets redigieren, deterministische Unit- & Race-Tests ergänzen.
    - **Frontend (Angular 22 + `zenit-ui`):** Standalone Components, `OnPush`, Signals (`signal`/`computed`/`effect`), strikte Einhaltung von `.agent/rules/01-zenit-ui-tokens.md` (0 verbotene CSS-Patterns).
-3. **Volle Compiler- & CI-Verifikation (6 Gates, plattformübergreifend):**
-   - Führe `zenit_self_verify` (MCP) bzw. `zenit-ops self-verify` (plattformübergreifend ohne Bash; alternativ `zenit_quality_run` oder `./scripts/self-verify.sh`) aus: CSS-Token-Audit, `ngc`, Angular Production Build + Embed nach `internal/webui/dist/`, `go vet ./...`, `go test -count=1 -race ./...`, Single-Binary-Compiler-Check.
+3. **Volle Compiler- & CI-Verifikation (6 `self-verify`-Gates / 7 `quality.json`-Checks inkl. Vitest, plattformübergreifend):**
+   - Führe `zenit_self_verify` (MCP) bzw. `zenit-ops self-verify` (plattformübergreifend ohne Bash; alternativ `zenit_quality_run` oder `./scripts/self-verify.sh`) aus: CSS-Token-Audit, `ngc`, Vitest (`npm test` in `quality.json`/`self-verify.sh`), Angular Production Build + Embed nach `internal/webui/dist/`, `go vet ./...`, `go test -count=1 -race ./...`, Single-Binary-Compiler-Check.
    - Behebe jeden Fehler an der Root-Cause — deaktiviere niemals Checks oder Tests.
 4. **Live-Browser-QA auf isoliertem Dev-Stack (`:4200` → `:3334`):**
    - Prüfe laufende Dev-Services (`zenit-dev-backend` auf `:3334` mit `ZENIT_OPS_HOME=.zenit-dev-home`, `zenit-dev-frontend` auf `:4200`) über `zenit_self_status`, `zenit_service_list` oder `./scripts/self-dev.sh`.

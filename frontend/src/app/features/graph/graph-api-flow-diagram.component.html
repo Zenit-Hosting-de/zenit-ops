@@ -1,0 +1,417 @@
+<z-panel
+  title="Interaktiver 3-Tier API-Datenfluss (Frontend → API-Endpoint → Backend)"
+  headingLevel="2"
+>
+  <div class="z-cluster" zPanelActions>
+    <z-badge status="info">
+      {{ formatInt(endpoints().length) }} / {{ formatInt(filteredCount()) }} Endpoints im Diagramm
+    </z-badge>
+    <z-badge status="neutral">
+      {{ formatInt(flowDiagram().frontends.length) }} FE-Caller ·
+      {{ formatInt(flowDiagram().backends.length) }} BE-Handler
+    </z-badge>
+    @if (totalDiagramPages() > 1) {
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [disabled]="diagramPage() <= 0"
+        (click)="prevPage.emit()"
+      >
+        <z-icon name="chevron_left" size="sm" aria-hidden="true" />
+        Zurück
+      </button>
+      <span class="caption z-mono z-muted" aria-live="polite">
+        Seite {{ diagramPage() + 1 }} / {{ totalDiagramPages() }}
+      </span>
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [disabled]="diagramPage() + 1 >= totalDiagramPages()"
+        (click)="nextPage.emit()"
+      >
+        Weiter
+        <z-icon name="chevron_right" size="sm" aria-hidden="true" />
+      </button>
+    }
+  </div>
+
+  @if (filteredCount() === 0) {
+    <z-empty-state title="Keine API-Verbindungen für die aktuellen Filter">
+      @if (allEndpointsCount() === 0) {
+        Im aktuellen Repository wurden keine HTTP-API-Routen oder Frontend-HTTP-Aufrufe erkannt.
+        Schalte ggf. oben auf „Federated Cross-Repo“ um.
+      } @else {
+        Passe Suchbegriff, Gruppen-Filter oder Status-Filter an, um Endpunkte anzuzeigen.
+      }
+    </z-empty-state>
+  } @else {
+    <div class="z-stack">
+      @if (filteredCount() > maxDiagramEndpoints) {
+        <span class="caption z-muted">
+          Hinweis: Für maximale Übersichtlichkeit zeigt das Flussdiagramm bis zu
+          {{ maxDiagramEndpoints }} Endpunkte gleichzeitig (aktuell {{ diagramRangeLabel() }}).
+          Wähle oben eine Domain-Gruppe für fokussierte Analyse.
+        </span>
+      }
+
+      <div
+        class="gac-flow-viewport"
+        role="region"
+        tabindex="0"
+        aria-label="Scrollbares 3-Tier API-Flussdiagramm"
+      >
+        <svg
+          class="gac-flow-svg"
+          [attr.viewBox]="'0 0 ' + flowDiagram().width + ' ' + flowDiagram().height"
+          role="group"
+          aria-label="3-Tier API-Flussdiagramm: Frontend Caller zu API-Endpoints zu Backend Handlern"
+          (mouseleave)="clearFlowHover()"
+        >
+          <desc>
+            Interaktive Knoten in drei Spalten: Frontend Caller, API Endpoints und Backend Handler.
+            Nutze Tab, Enter oder Leertaste, um Verbindungen hervorzuheben und Details zu öffnen.
+          </desc>
+
+          <!-- Column Background Lanes -->
+          <rect
+            [attr.x]="col1X - 8"
+            y="8"
+            [attr.width]="col1W + 16"
+            [attr.height]="flowDiagram().height - 16"
+            rx="10"
+            fill="var(--surface)"
+            fill-opacity="0.45"
+            stroke="var(--border)"
+            stroke-dasharray="3 3"
+          />
+          <rect
+            [attr.x]="col2X - 8"
+            y="8"
+            [attr.width]="col2W + 16"
+            [attr.height]="flowDiagram().height - 16"
+            rx="10"
+            fill="var(--surface)"
+            fill-opacity="0.45"
+            stroke="var(--border)"
+            stroke-dasharray="3 3"
+          />
+          <rect
+            [attr.x]="col3X - 8"
+            y="8"
+            [attr.width]="col3W + 16"
+            [attr.height]="flowDiagram().height - 16"
+            rx="10"
+            fill="var(--surface)"
+            fill-opacity="0.45"
+            stroke="var(--border)"
+            stroke-dasharray="3 3"
+          />
+
+          <!-- Column Headers -->
+          <text
+            [attr.x]="col1X + 4"
+            y="30"
+            fill="var(--text)"
+            font-family="var(--font-display)"
+            font-size="12"
+            font-weight="700"
+          >
+            1. FRONTEND CALLER ({{ flowDiagram().frontends.length }})
+          </text>
+          <text
+            [attr.x]="col2X + 4"
+            y="30"
+            fill="var(--text)"
+            font-family="var(--font-display)"
+            font-size="12"
+            font-weight="700"
+          >
+            2. API ENDPOINTS ({{ flowDiagram().endpoints.length }})
+          </text>
+          <text
+            [attr.x]="col3X + 4"
+            y="30"
+            fill="var(--text)"
+            font-family="var(--font-display)"
+            font-size="12"
+            font-weight="700"
+          >
+            3. BACKEND HANDLER ({{ flowDiagram().backends.length }})
+          </text>
+
+          <!-- Curved Bezier Flow Edges -->
+          @for (edge of flowDiagram().edges; track edge.key) {
+            <path
+              class="gac-flow-edge"
+              [class.gac-flow-edge--active]="isFlowEdgeActive(edge.key)"
+              [class.gac-flow-edge--dimmed]="isFlowEdgeDimmed(edge.key)"
+              [attr.d]="edge.pathD"
+              [attr.stroke]="edge.stroke"
+              [attr.stroke-dasharray]="edge.dashed ? '5 4' : null"
+            >
+              <title>{{ edge.label }}</title>
+            </path>
+          }
+
+          <!-- Column 1: Frontend Caller Nodes -->
+          @for (fe of flowDiagram().frontends; track fe.id) {
+            <g
+              class="gac-flow-node"
+              [class.gac-flow-node--active]="isFlowNodeActive('frontend', fe.id)"
+              [class.gac-flow-node--dimmed]="isFlowNodeDimmed('frontend', fe.id)"
+              [class.gac-flow-node--problem]="fe.hasProblem"
+              role="button"
+              tabindex="0"
+              [attr.aria-label]="'Frontend Caller: ' + fe.file"
+              (mouseenter)="setFlowHover('frontend', fe.id)"
+              (mouseleave)="clearFlowHover()"
+              (focus)="setFlowHover('frontend', fe.id)"
+              (blur)="clearFlowHover()"
+              (click)="onClickFrontendNode(fe.id)"
+              (keydown.enter)="onClickFrontendNode(fe.id)"
+              (keydown.space)="$event.preventDefault()"
+              (keyup.space)="onClickFrontendNode(fe.id)"
+            >
+              <title>
+                {{ fe.layer ? '[' + fe.layer + '] ' : '' }}{{ fe.file }} ({{ fe.callCount }}
+                API-Calls)
+              </title>
+              <rect
+                class="gac-flow-card"
+                [attr.x]="fe.x"
+                [attr.y]="fe.y"
+                [attr.width]="fe.w"
+                [attr.height]="fe.h"
+                rx="7"
+              />
+              <rect
+                [attr.x]="fe.x"
+                [attr.y]="fe.y"
+                width="4"
+                [attr.height]="fe.h"
+                rx="2"
+                [attr.fill]="fe.hasProblem ? 'var(--danger)' : 'var(--info)'"
+              />
+              <text
+                [attr.x]="fe.x + 12"
+                [attr.y]="fe.y + 18"
+                fill="var(--text)"
+                font-family="var(--font-mono)"
+                font-size="11"
+                font-weight="600"
+              >
+                {{ fe.shortLabel }}
+              </text>
+              <text
+                [attr.x]="fe.x + 12"
+                [attr.y]="fe.y + 33"
+                fill="var(--text-muted)"
+                font-family="var(--font-mono)"
+                font-size="9.5"
+              >
+                {{ fe.layer ? fe.layer + ' · ' : '' }}{{ fe.callCount }}
+                {{ fe.callCount === 1 ? 'Call' : 'Calls' }}
+              </text>
+              <circle
+                [attr.cx]="fe.x + fe.w"
+                [attr.cy]="fe.cy"
+                r="3.5"
+                [attr.fill]="fe.hasProblem ? 'var(--danger)' : 'var(--info)'"
+              />
+            </g>
+          }
+
+          <!-- Column 2: API Endpoint Nodes -->
+          @for (ep of flowDiagram().endpoints; track ep.id) {
+            <g
+              class="gac-flow-node"
+              [class.gac-flow-node--active]="isFlowNodeActive('endpoint', ep.id)"
+              [class.gac-flow-node--selected]="selectedEndpointId() === ep.id"
+              [class.gac-flow-node--dimmed]="isFlowNodeDimmed('endpoint', ep.id)"
+              [class.gac-flow-node--problem]="ep.hasMismatch"
+              role="button"
+              tabindex="0"
+              [attr.aria-pressed]="selectedEndpointId() === ep.id"
+              [attr.aria-label]="
+                'Endpoint inspizieren: ' + (ep.endpoint.method || 'ANY') + ' ' + ep.endpoint.path
+              "
+              (mouseenter)="setFlowHover('endpoint', ep.id)"
+              (mouseleave)="clearFlowHover()"
+              (focus)="setFlowHover('endpoint', ep.id)"
+              (blur)="clearFlowHover()"
+              (click)="selectEndpoint.emit(ep.endpoint)"
+              (keydown.enter)="selectEndpoint.emit(ep.endpoint)"
+              (keydown.space)="$event.preventDefault()"
+              (keyup.space)="selectEndpoint.emit(ep.endpoint)"
+            >
+              <title>
+                {{ ep.endpoint.method }} {{ ep.endpoint.path }} [{{ statusLabel(ep.endpoint.status) }}]
+              </title>
+              <rect
+                class="gac-flow-card"
+                [attr.x]="ep.x"
+                [attr.y]="ep.y"
+                [attr.width]="ep.w"
+                [attr.height]="ep.h"
+                rx="7"
+              />
+              <rect
+                [attr.x]="ep.x + 8"
+                [attr.y]="ep.y + 9"
+                width="52"
+                height="22"
+                rx="4"
+                [attr.fill]="ep.verbColor"
+              />
+              <text
+                [attr.x]="ep.x + 34"
+                [attr.y]="ep.y + 23.5"
+                text-anchor="middle"
+                fill="var(--bg)"
+                font-family="var(--font-mono)"
+                font-size="10"
+                font-weight="700"
+              >
+                {{ ep.endpoint.method || 'ANY' }}
+              </text>
+              <text
+                [attr.x]="ep.x + 68"
+                [attr.y]="ep.y + 24"
+                fill="var(--text)"
+                font-family="var(--font-mono)"
+                font-size="11"
+                font-weight="500"
+              >
+                {{ ep.shortPath }}
+              </text>
+              <circle
+                [attr.cx]="ep.x + ep.w - 14"
+                [attr.cy]="ep.cy"
+                r="5"
+                [attr.fill]="ep.statusColor"
+              />
+              <circle
+                [attr.cx]="ep.x"
+                [attr.cy]="ep.cy"
+                r="3"
+                [attr.fill]="ep.statusColor"
+              />
+              <circle
+                [attr.cx]="ep.x + ep.w"
+                [attr.cy]="ep.cy"
+                r="3"
+                [attr.fill]="ep.statusColor"
+              />
+            </g>
+          }
+
+          <!-- Column 3: Backend Handler Nodes -->
+          @for (be of flowDiagram().backends; track be.id) {
+            <g
+              class="gac-flow-node"
+              [class.gac-flow-node--active]="isFlowNodeActive('backend', be.id)"
+              [class.gac-flow-node--dimmed]="isFlowNodeDimmed('backend', be.id)"
+              [class.gac-flow-node--problem]="be.hasProblem"
+              role="button"
+              tabindex="0"
+              [attr.aria-label]="'Backend Handler: ' + be.shortTitle"
+              (mouseenter)="setFlowHover('backend', be.id)"
+              (mouseleave)="clearFlowHover()"
+              (focus)="setFlowHover('backend', be.id)"
+              (blur)="clearFlowHover()"
+              (click)="onClickBackendNode(be.id)"
+              (keydown.enter)="onClickBackendNode(be.id)"
+              (keydown.space)="$event.preventDefault()"
+              (keyup.space)="onClickBackendNode(be.id)"
+            >
+              <title>
+                {{ be.layer ? '[' + be.layer + '] ' : '' }}{{ be.handler || be.file }} —
+                {{ formatFileLine(be.file, be.line) }}
+              </title>
+              <rect
+                class="gac-flow-card"
+                [attr.x]="be.x"
+                [attr.y]="be.y"
+                [attr.width]="be.w"
+                [attr.height]="be.h"
+                rx="7"
+              />
+              <rect
+                [attr.x]="be.x + be.w - 4"
+                [attr.y]="be.y"
+                width="4"
+                [attr.height]="be.h"
+                rx="2"
+                [attr.fill]="be.hasProblem ? 'var(--warning)' : 'var(--success)'"
+              />
+              <text
+                [attr.x]="be.x + 12"
+                [attr.y]="be.y + 18"
+                fill="var(--text)"
+                font-family="var(--font-mono)"
+                font-size="11"
+                font-weight="600"
+              >
+                {{ be.shortTitle }}
+              </text>
+              <text
+                [attr.x]="be.x + 12"
+                [attr.y]="be.y + 33"
+                fill="var(--text-muted)"
+                font-family="var(--font-mono)"
+                font-size="9.5"
+              >
+                {{ be.shortSubtitle }}
+              </text>
+              <circle
+                [attr.cx]="be.x"
+                [attr.cy]="be.cy"
+                r="3.5"
+                [attr.fill]="be.hasProblem ? 'var(--warning)' : 'var(--success)'"
+              />
+            </g>
+          }
+        </svg>
+      </div>
+
+      <!-- Compact Legend -->
+      <div class="gac-flow-legend caption">
+        <div class="gac-legend-group">
+          <span class="gac-legend-item">
+            <span class="gac-verb-pill gac-verb-pill--get">GET</span>
+          </span>
+          <span class="gac-legend-item">
+            <span class="gac-verb-pill gac-verb-pill--post">POST</span>
+          </span>
+          <span class="gac-legend-item">
+            <span class="gac-verb-pill gac-verb-pill--put">PUT/PATCH</span>
+          </span>
+          <span class="gac-legend-item">
+            <span class="gac-verb-pill gac-verb-pill--delete">DELETE</span>
+          </span>
+        </div>
+
+        <div class="gac-legend-group">
+          <span class="gac-legend-item">
+            <span class="gac-pill__dot gac-pill__dot--success" aria-hidden="true"></span>
+            Verbunden
+          </span>
+          <span class="gac-legend-item">
+            <span class="gac-pill__dot gac-pill__dot--warning" aria-hidden="true"></span>
+            Method-Mismatch
+          </span>
+          <span class="gac-legend-item">
+            <span class="gac-pill__dot gac-pill__dot--danger" aria-hidden="true"></span>
+            Defekter Aufruf
+          </span>
+          <span class="gac-legend-item">
+            <span class="gac-pill__dot gac-pill__dot--neutral" aria-hidden="true"></span>
+            Ungenutzte Route
+          </span>
+        </div>
+      </div>
+    </div>
+  }
+</z-panel>

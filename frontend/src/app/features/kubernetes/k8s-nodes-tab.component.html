@@ -1,0 +1,49 @@
+<z-table-container ariaLabel="Kubernetes Cluster Nodes">
+  <table zTable>
+    <thead>
+      <tr>
+        <th scope="col">Node</th>
+        <th scope="col">Status</th>
+        <th scope="col">Rollen</th>
+        <th scope="col">Version</th>
+        <th scope="col">Internal IP</th>
+        <th scope="col">OS / Runtime</th>
+      </tr>
+    </thead>
+    <tbody>
+      @if (nodes().length === 0) {
+        <tr>
+          <td colspan="6" class="z-muted">
+            {{ loadingResources() ? 'Lade Nodes…' : (podError() ? 'Keine Nodes verfügbar (siehe Hinweis oben).' : 'Keine Nodes gefunden.') }}
+          </td>
+        </tr>
+      } @else {
+        @for (node of nodes(); track node.name) {
+          <tr>
+            <td class="z-mono">{{ node.name }}</td>
+            <td>
+              <z-badge [status]="node.status === 'Ready' ? 'success' : 'danger'" [dot]="true">
+                {{ node.status }}
+              </z-badge>
+            </td>
+            <td>
+              <div class="z-cluster">
+                @for (r of node.roles; track r) {
+                  <z-badge [status]="r === 'control-plane' ? 'info' : 'neutral'">{{ r }}</z-badge>
+                }
+              </div>
+            </td>
+            <td class="z-mono">{{ node.version || '—' }}</td>
+            <td class="z-mono">{{ node.internalIP || '—' }}</td>
+            <td class="caption z-muted">
+              {{ node.osImage || '—' }}
+              @if (node.runtime) {
+                · <span class="z-mono">{{ node.runtime }}</span>
+              }
+            </td>
+          </tr>
+        }
+      }
+    </tbody>
+  </table>
+</z-table-container>

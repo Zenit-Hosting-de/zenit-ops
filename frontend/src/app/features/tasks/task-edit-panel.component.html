@@ -1,0 +1,262 @@
+@let editTask = task();
+<z-panel id="task-edit-panel" [title]="'Ticket bearbeiten — ' + editTask.title" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    <z-badge [status]="categoryBadgeStatus(editTask.category)">
+      {{ categoryLabel(editTask.category) }}
+    </z-badge>
+    @if (editTask.triageStatus) {
+      <z-badge
+        [status]="triageBadgeStatus(editTask.triageStatus)"
+        [dot]="editTask.triageStatus === 'running'"
+      >
+        {{ triageStatusLabel(editTask.triageStatus) }}
+      </z-badge>
+    }
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [loading]="triagingTaskId() === editTask.id || editTask.triageStatus === 'running'"
+      [disabled]="busyTaskId() === editTask.id"
+      (click)="triageTask.emit(editTask)"
+    >
+      <z-icon name="psychology" size="sm" />
+      KI prüfen
+    </button>
+    <button
+      zBtn="primary"
+      size="sm"
+      type="button"
+      [loading]="fixingTaskId() === editTask.id"
+      [disabled]="busyTaskId() === editTask.id"
+      (click)="fixTask.emit(editTask)"
+    >
+      <z-icon name="build" size="sm" />
+      Fix starten
+    </button>
+    <button zBtn="ghost" size="sm" type="button" (click)="cancelEdit.emit()">
+      <z-icon name="close" size="sm" />
+      Abbrechen
+    </button>
+  </div>
+
+  <div class="z-stack">
+    @if (hasTriageInfo(editTask)) {
+      <div
+        class="task-triage-box"
+        [class.task-triage-box--done]="editTask.triageStatus === 'done'"
+        [class.task-triage-box--failed]="editTask.triageStatus === 'failed'"
+      >
+        <div class="z-cluster">
+          <z-icon name="psychology" size="sm" />
+          <span class="title-sm">KI-Triage-Befund</span>
+          @if (editTask.triageStatus) {
+            <z-badge
+              [status]="triageBadgeStatus(editTask.triageStatus)"
+              [dot]="editTask.triageStatus === 'running'"
+              role="status"
+              aria-live="polite"
+            >
+              {{ triageStatusLabel(editTask.triageStatus) }}
+            </z-badge>
+          }
+        </div>
+
+        @if (editTask.triageError) {
+          <div class="task-triage-box__row" role="alert">
+            <span class="caption"><strong>Fehler:</strong></span>
+            <p class="caption task-triage-box__text">{{ editTask.triageError }}</p>
+          </div>
+        }
+        @if (editTask.triageSummary) {
+          <div class="task-triage-box__row">
+            <span class="caption"><strong>Ist-Zustand:</strong></span>
+            <p class="body-sm task-triage-box__text">{{ editTask.triageSummary }}</p>
+          </div>
+        }
+        @if (editTask.triageRootCause) {
+          <div class="task-triage-box__row">
+            <span class="caption"><strong>Ursache:</strong></span>
+            <p class="body-sm task-triage-box__text">{{ editTask.triageRootCause }}</p>
+          </div>
+        }
+        @if (editTask.triageFixPlan) {
+          <div class="task-triage-box__row">
+            <span class="caption"><strong>Fix-Vorschlag:</strong></span>
+            <p class="body-sm task-triage-box__text">{{ editTask.triageFixPlan }}</p>
+          </div>
+        }
+        @if (editTask.triageAffectedFiles && editTask.triageAffectedFiles.length > 0) {
+          <div class="task-triage-box__row">
+            <span class="caption"><strong>Betroffene Dateien:</strong></span>
+            <div class="task-triage-box__files">
+              @for (file of editTask.triageAffectedFiles; track file) {
+                <z-badge status="neutral"><span class="z-mono">{{ file }}</span></z-badge>
+              }
+            </div>
+          </div>
+        }
+      </div>
+    }
+
+    <form class="z-stack" (ngSubmit)="saveEdit.emit()" [attr.aria-label]="'Ticket bearbeiten: ' + editTask.title">
+      <div class="ops-form-row">
+        <z-field label="Titel" for="edit-task-title">
+          <input
+            zInput
+            id="edit-task-title"
+            name="editTitle"
+            [ngModel]="draft().title"
+            (ngModelChange)="patchDraft({ title: $event })"
+            required
+            placeholder="Ticket-Titel"
+          />
+        </z-field>
+
+        <z-field label="Kategorie" for="edit-task-category">
+          <z-select>
+            <select
+              id="edit-task-category"
+              name="editCategory"
+              [ngModel]="draft().category"
+              (ngModelChange)="patchDraft({ category: $event })"
+            >
+              @for (cat of categoryOptions; track cat.value) {
+                <option [value]="cat.value">{{ cat.label }}</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+
+        <z-field label="Status" for="edit-task-status">
+          <z-select>
+            <select
+              id="edit-task-status"
+              name="editStatus"
+              [ngModel]="draft().status"
+              (ngModelChange)="onStatusChange($event)"
+            >
+              <option value="backlog">Backlog</option>
+              <option value="in_progress">In Arbeit</option>
+              <option value="review">Review</option>
+              <option value="done">Erledigt</option>
+            </select>
+          </z-select>
+        </z-field>
+
+        <z-field label="Priorität" for="edit-task-priority">
+          <z-select>
+            <select
+              id="edit-task-priority"
+              name="editPriority"
+              [ngModel]="draft().priority"
+              (ngModelChange)="onPriorityChange($event)"
+            >
+              <option value="low">Niedrig</option>
+              <option value="medium">Mittel</option>
+              <option value="high">Hoch</option>
+              <option value="critical">Kritisch</option>
+            </select>
+          </z-select>
+        </z-field>
+
+        <z-field label="Ziel-Layer" for="edit-task-layer">
+          <z-select>
+            <select
+              id="edit-task-layer"
+              name="editTargetLayer"
+              [ngModel]="draft().targetLayer"
+              (ngModelChange)="patchDraft({ targetLayer: $event })"
+            >
+              <option value="">Gesamt-Projekt</option>
+              @for (layer of layers(); track layer.id) {
+                <option [value]="layer.id">
+                  {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+                </option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+      </div>
+
+      <div class="ops-form-row">
+        <z-field label="Tags (kommagetrennt)" for="edit-task-tags">
+          <input
+            zInput
+            id="edit-task-tags"
+            name="editTags"
+            [ngModel]="draft().tagsText"
+            (ngModelChange)="patchDraft({ tagsText: $event })"
+            placeholder="api, frontend, sprint"
+          />
+        </z-field>
+
+        <z-field label="Branch (optional)" for="edit-task-branch">
+          <input
+            zInput
+            [mono]="true"
+            id="edit-task-branch"
+            name="editBranch"
+            [ngModel]="draft().branch"
+            (ngModelChange)="patchDraft({ branch: $event })"
+            placeholder="z. B. feat/task-editor"
+          />
+        </z-field>
+
+        <z-field label="Forge-Issue-Link (GitHub / GitLab)" for="edit-task-forge-url">
+          <input
+            zInput
+            [mono]="true"
+            id="edit-task-forge-url"
+            name="editForgeIssueUrl"
+            [ngModel]="draft().forgeIssueUrl"
+            (ngModelChange)="patchDraft({ forgeIssueUrl: $event })"
+            placeholder="https://github.com/org/repo/issues/42"
+          />
+        </z-field>
+      </div>
+
+      <z-field
+        label="Beschreibung / Akzeptanzkriterien"
+        for="edit-task-desc"
+        hint="Strg+Enter / Cmd+Enter zum Speichern"
+      >
+        <textarea
+          zInput
+          id="edit-task-desc"
+          name="editDescription"
+          rows="3"
+          [ngModel]="draft().description"
+          (ngModelChange)="patchDraft({ description: $event })"
+          (keydown)="onTextareaKeydown($event)"
+          placeholder="Spezifikation, Akzeptanzkriterien oder Notizen..."
+        ></textarea>
+      </z-field>
+
+      <div class="task-triage-toggle">
+        <div class="task-triage-toggle__text">
+          <span class="body-sm"><strong>KI automatisch prüfen lassen (Auto-Triage)</strong></span>
+          <span class="caption z-muted" id="edit-task-auto-triage-hint">
+            Prüft bei Änderungen oder Eingang automatisch Ist-Zustand, Ursache &amp; Fix-Vorschlag
+          </span>
+        </div>
+        <z-toggle
+          [checked]="draft().autoTriage"
+          ariaLabel="Auto-Triage für dieses Ticket umschalten"
+          ariaDescribedby="edit-task-auto-triage-hint"
+          (checkedChange)="patchDraft({ autoTriage: $event })"
+        />
+      </div>
+
+      <div class="task-edit-actions">
+        <button zBtn="primary" size="sm" type="submit" [loading]="savingEdit()">
+          <z-icon name="save" size="sm" />
+          Änderungen speichern
+        </button>
+        <button zBtn="ghost" size="sm" type="button" [disabled]="savingEdit()" (click)="cancelEdit.emit()">
+          Abbrechen
+        </button>
+      </div>
+    </form>
+  </div>
+</z-panel>

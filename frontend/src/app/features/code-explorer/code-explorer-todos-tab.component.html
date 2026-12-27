@@ -1,0 +1,145 @@
+<z-panel title="TODO / FIXME Radar über alle Repos">
+  <div class="z-cluster" zPanelActions>
+    <z-select size="sm">
+      <select
+        aria-label="Repo-Filter für TODO-Scan"
+        [ngModel]="selectedTodoLayer()"
+        (ngModelChange)="selectedTodoLayerChange.emit($event)"
+      >
+        <option value="">Alle Repos</option>
+        @for (layer of layers(); track layer.id) {
+          <option [value]="layer.id">
+            {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+          </option>
+        }
+      </select>
+    </z-select>
+
+    <z-select size="sm">
+      <select
+        aria-label="Marker-Typ filtern"
+        [ngModel]="todoKindFilter()"
+        (ngModelChange)="onKindFilterChange($event)"
+      >
+        <option value="ALL">Alle Typen</option>
+        <option value="BUG">Nur BUG</option>
+        <option value="FIXME">Nur FIXME</option>
+        <option value="HACK">Nur HACK</option>
+        <option value="TODO">Nur TODO</option>
+      </select>
+    </z-select>
+
+    <button
+      zBtn="primary"
+      size="sm"
+      type="button"
+      [loading]="scanningTodos()"
+      (click)="scanTodos.emit()"
+    >
+      <z-icon name="radar" size="sm" />
+      Alle Repos scannen
+    </button>
+  </div>
+
+  <div class="z-stack">
+    <div class="z-cluster">
+      <z-badge status="danger" [dot]="true">BUG: {{ todoCounts().BUG }}</z-badge>
+      <z-badge status="danger" [dot]="true">FIXME: {{ todoCounts().FIXME }}</z-badge>
+      <z-badge status="warning" [dot]="true">HACK: {{ todoCounts().HACK }}</z-badge>
+      <z-badge status="info" [dot]="true">TODO: {{ todoCounts().TODO }}</z-badge>
+      <z-badge status="neutral">Gesamt: {{ todos().length }}</z-badge>
+    </div>
+
+    @if (todoError(); as tErr) {
+      <z-alert status="danger" role="alert" title="TODO-Scan fehlgeschlagen">
+        {{ tErr }}
+      </z-alert>
+    }
+
+    <z-table-container ariaLabel="Gefundene TODO-, FIXME-, HACK- und BUG-Marker">
+      <table zTable>
+        <thead>
+          <tr>
+            <th scope="col">Marker</th>
+            <th scope="col">Repo / Layer</th>
+            <th scope="col">Datei : Zeile</th>
+            <th scope="col">Hinweis</th>
+            <th scope="col">Aktionen</th>
+          </tr>
+        </thead>
+        <tbody>
+          @if (scanningTodos() && !todosScanned()) {
+            <tr>
+              <td colspan="5" class="z-muted">
+                Scanne Repositories nach TODO-, FIXME-, HACK- und BUG-Markern…
+              </td>
+            </tr>
+          } @else if (filteredTodos().length === 0) {
+            <tr>
+              <td colspan="5" class="z-muted">
+                @if (todos().length === 0 && todosScanned()) {
+                  Keine TODO-, FIXME-, HACK- oder BUG-Marker gefunden.
+                } @else if (todos().length > 0) {
+                  Keine Marker für den aktiven Typ-Filter „{{ todoKindFilter() }}“.
+                } @else {
+                  Klicke auf „Alle Repos scannen“, um offene Code-Marker zu erfassen.
+                }
+              </td>
+            </tr>
+          } @else {
+            @for (todo of filteredTodos(); track todoKey(todo, $index)) {
+              <tr>
+                <td>
+                  <z-badge [status]="todoKindBadgeStatus(todo.kind)">
+                    {{ todo.kind }}
+                  </z-badge>
+                </td>
+                <td>
+                  <z-badge [status]="layerBadgeStatus(todo.layerId)">
+                    {{ todo.layerName || todo.layerId || workspaceName() }}
+                  </z-badge>
+                </td>
+                <td class="z-mono caption">
+                  {{ todo.file }}:{{ todo.line }}
+                </td>
+                <td>
+                  <span class="body-sm ce-todo-text">{{ todo.text }}</span>
+                </td>
+                <td>
+                  <div class="z-cluster">
+                    @if (isTaskCreated(todo)) {
+                      <z-badge status="success">Task angelegt</z-badge>
+                    } @else {
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        [attr.aria-label]="'Als Task anlegen: ' + todo.file + ':' + todo.line"
+                        [loading]="creatingTaskKey() === todoIdentity(todo)"
+                        (click)="createTaskFromTodo.emit(todo)"
+                      >
+                        <z-icon name="add_task" size="sm" />
+                        Als Task anlegen
+                      </button>
+                    }
+                    <button
+                      zBtn="primary"
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="'Sofort fixen: ' + todo.file + ':' + todo.line"
+                      [loading]="fixingTodoKey() === todoIdentity(todo)"
+                      (click)="fixTodoImmediately.emit(todo)"
+                    >
+                      <z-icon name="build" size="sm" />
+                      Sofort fixen
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            }
+          }
+        </tbody>
+      </table>
+    </z-table-container>
+  </div>
+</z-panel>

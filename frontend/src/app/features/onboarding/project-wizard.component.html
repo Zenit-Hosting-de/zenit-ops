@@ -1,0 +1,133 @@
+<z-page-header
+  title="Projekt schnell einrichten"
+  sub="1-Klick-Express-Setup für Multi-Repo-Projekte (Steuerer-Hub) &amp; Einzel-Repos — inkl. .agent/, CodeGraph, Auto-MCP &amp; Spezialisten"
+>
+  <button zBtn="secondary" size="sm" type="button" [loading]="scanningRepos()" (click)="scanRepos()">
+    <z-icon name="refresh" size="sm" />
+    Lokale Repos neu scannen
+  </button>
+</z-page-header>
+
+@if (submitting() && provisioningSteps().length > 0) {
+  <section class="wiz-progress-panel" role="status" aria-live="polite">
+    <div class="ops-pipe-node__head">
+      <div class="z-cluster">
+        <z-badge status="info" [dot]="true">EINRICHTUNG LÄUFT</z-badge>
+        <span class="title-sm">{{ projectName() || 'Projekt' }} wird automatisch vorbereitet…</span>
+      </div>
+      <span class="caption z-muted">Parallele Provisionierung (Graph + MCP gleichzeitig)</span>
+    </div>
+    @for (ps of provisioningSteps(); track ps.id) {
+      <div class="wiz-progress-row">
+        <div class="z-cluster">
+          <z-badge
+            [status]="provisionStatusBadge(ps.status)"
+            [dot]="ps.status === 'running'"
+          >
+            {{ provisionStatusLabel(ps.status) }}
+          </z-badge>
+          <span class="body-sm">{{ ps.label }}</span>
+        </div>
+        @if (ps.detail) {
+          <span class="caption z-mono z-muted">{{ ps.detail }}</span>
+        }
+      </div>
+    }
+  </section>
+}
+
+<z-stepper [steps]="steps" [current]="step()" />
+
+@if (step() === 0) {
+  <app-wizard-repo-step
+    [modeOptions]="modeOptions"
+    [wizardMode]="wizardMode()"
+    [solutionGroups]="solutionGroups()"
+    [workspaces]="state.workspaces()"
+    [providers]="state.providers()"
+    [solutionRepos]="solutionRepos()"
+    [browseResult]="browseResult()"
+    [manualPath]="manualPath()"
+    [repoFilter]="repoFilter()"
+    [scannedRepos]="scannedRepos()"
+    [scanningRepos]="scanningRepos()"
+    [submitting]="submitting()"
+    [selectedSinglePath]="selectedSinglePath()"
+    (wizardModeChange)="wizardMode.set($event)"
+    (manualPathChange)="manualPath.set($event)"
+    (repoFilterChange)="repoFilter.set($event)"
+    (quickSetupGroup)="quickSetupSolutionGroup($event)"
+    (loadGroupIntoWizard)="loadSolutionGroupIntoWizard($event)"
+    (pickExistingWorkspace)="pickExistingWorkspace($event)"
+    (expressFinishCart)="expressFinishCurrentCart()"
+    (proceedToIntegration)="proceedToIntegration()"
+    (repoRoleChange)="onRepoRoleChange($event)"
+    (repoProviderChange)="onRepoProviderChange($event)"
+    (removeRepo)="removeSolutionRepo($event)"
+    (browsePath)="browse($event)"
+    (addAllBrowsedRepos)="addAllBrowsedGitRepos()"
+    (pickDirEntry)="onPickDirEntry($event)"
+  />
+}
+
+@if (step() === 1) {
+  <app-wizard-topology-step
+    [wizardMode]="wizardMode()"
+    [projectName]="projectName()"
+    [projectGroup]="projectGroup()"
+    [selectedProvider]="selectedProvider()"
+    [providers]="state.providers()"
+    [solutionTopology]="solutionTopology()"
+    [allowFrontendToUILib]="allowFrontendToUILib()"
+    [triggerOnlyOnAPI]="triggerOnlyOnAPI()"
+    [computedLayers]="computedSolutionLayers()"
+    [autoTargetClientLabels]="autoTargetClientLabels()"
+    [advancedOpen]="advancedOpen()"
+    [runHarness]="runHarness()"
+    [autoOptimizeRepos]="autoOptimizeRepos()"
+    [installRecommendedSubagents]="installRecommendedSubagents()"
+    [useWorktrees]="useWorktrees()"
+    [autoProvisionAIEnv]="autoProvisionAIEnv()"
+    [launchAIArchitect]="launchAIArchitect()"
+    [selectedWizardStacks]="selectedWizardStacks()"
+    [projectHint]="projectHint()"
+    [submitting]="submitting()"
+    (projectNameChange)="projectName.set($event)"
+    (projectGroupChange)="projectGroup.set($event)"
+    (selectedProviderChange)="selectedProvider.set($event)"
+    (solutionTopologyChange)="solutionTopology.set($event)"
+    (allowFrontendToUILibChange)="allowFrontendToUILib.set($event)"
+    (triggerOnlyOnAPIChange)="triggerOnlyOnAPI.set($event)"
+    (advancedOpenChange)="advancedOpen.set($event)"
+    (runHarnessChange)="runHarness.set($event)"
+    (autoOptimizeReposChange)="autoOptimizeRepos.set($event)"
+    (installRecommendedSubagentsChange)="installRecommendedSubagents.set($event)"
+    (useWorktreesChange)="useWorktrees.set($event)"
+    (autoProvisionAIEnvChange)="autoProvisionAIEnv.set($event)"
+    (launchAIArchitectChange)="launchAIArchitect.set($event)"
+    (toggleStack)="toggleWizardStack($event)"
+    (clearStacks)="clearWizardStacks()"
+    (projectHintChange)="projectHint.set($event)"
+    (back)="step.set(0)"
+    (finishNow)="finishAndStart('none')"
+    (next)="step.set(2)"
+  />
+}
+
+@if (step() === 2) {
+  <app-wizard-launch-step
+    [wizardMode]="wizardMode()"
+    [solutionTopology]="solutionTopology()"
+    [existingWorkspaceId]="existingWorkspaceId()"
+    [hasAnyAvailableProvider]="hasAnyAvailableProvider()"
+    [templates]="templates"
+    [selectedTemplateId]="selectedTemplateId()"
+    [sessionPrompt]="sessionPrompt()"
+    [submitting]="submitting()"
+    (pickTemplate)="pickTemplate($event)"
+    (sessionPromptChange)="sessionPrompt.set($event)"
+    (backToTopology)="step.set(1)"
+    (changeExistingWorkspace)="changeExistingWorkspace()"
+    (finish)="finishAndStart($event)"
+  />
+}

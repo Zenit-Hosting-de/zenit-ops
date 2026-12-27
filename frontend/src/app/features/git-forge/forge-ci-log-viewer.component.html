@@ -1,0 +1,131 @@
+@if (selectedJobMeta(); as jobMeta) {
+  @let jobLog = selectedJobLog();
+  @let effectiveJobStatus = jobLog?.status || jobMeta.job.status;
+  @let effectiveJobStage = jobLog?.stage || jobMeta.job.stage;
+  <div class="forge-ci-log-box" role="region" aria-label="Einzelner CI-Job Log-Viewer">
+    <div class="forge-ci-log-head">
+      <div class="z-cluster">
+        <z-icon name="terminal" size="sm" />
+        <span class="title-sm">
+          Job-Log · {{ jobLog?.jobName || jobMeta.job.name }} (Job {{ jobMeta.job.id }})
+        </span>
+        @if (effectiveJobStage) {
+          <z-badge status="neutral">{{ effectiveJobStage }}</z-badge>
+        }
+        <z-badge
+          [status]="pipelineBadgeStatus(effectiveJobStatus, jobMeta.job.conclusion)"
+          [dot]="isRunningStatus(effectiveJobStatus)"
+        >
+          {{ formatPipelineStatus(effectiveJobStatus, jobMeta.job.conclusion) }}
+        </z-badge>
+        @if (jobLog?.truncated) {
+          <z-badge status="warning">Gekürzt</z-badge>
+        }
+      </div>
+      <div class="z-cluster">
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [loading]="loadingJobLogId() === jobMeta.job.id"
+          aria-label="Job-Log neu laden"
+          (click)="reloadJobLog.emit(jobMeta)"
+        >
+          <z-icon name="refresh" size="sm" />
+          Neu laden
+        </button>
+        @if (jobLog?.log; as jobLogText) {
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            aria-label="Job-Log kopieren"
+            (click)="copyLog.emit({ text: jobLogText, label: 'Job-Log' })"
+          >
+            <z-icon name="content_copy" size="sm" />
+            Kopieren
+          </button>
+        }
+        @if (jobMeta.job.url) {
+          <a
+            zBtn="ghost"
+            size="sm"
+            [href]="jobMeta.job.url"
+            target="_blank"
+            rel="noopener noreferrer"
+            [attr.aria-label]="'Extern öffnen: Job ' + jobMeta.job.name"
+          >
+            <z-icon name="open_in_new" size="sm" />
+            Extern
+          </a>
+        }
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          aria-label="Job-Log schließen"
+          (click)="closeJobLog.emit()"
+        >
+          <z-icon name="close" size="sm" />
+          Schließen
+        </button>
+      </div>
+    </div>
+
+    @if (jobLogError()) {
+      <z-alert status="danger" role="alert" title="Job-Log konnte nicht geladen werden" icon="error">
+        {{ jobLogError() }}
+      </z-alert>
+    } @else if (loadingJobLogId() === jobMeta.job.id && !jobLog) {
+      <p class="body-sm z-muted forge-ci-status-text" role="status" aria-live="polite">
+        Lade Log für Job {{ jobMeta.job.name }} …
+      </p>
+    } @else {
+      <pre class="forge-ci-log-pre mono-sm">{{ jobLog?.log || 'Keine Job-Log-Ausgabe vorhanden.' }}</pre>
+    }
+  </div>
+}
+
+@if (selectedLogPipeline(); as logPipe) {
+  <div class="forge-ci-log-box" role="region" aria-label="Pipeline-Log-Viewer">
+    <div class="forge-ci-log-head">
+      <div class="z-cluster">
+        <z-icon name="terminal" size="sm" />
+        <span class="title-sm">
+          Pipeline-Logs · {{ logPipe.name || 'Pipeline' }} (ID {{ logPipe.id }})
+        </span>
+        <z-badge
+          [status]="pipelineBadgeStatus(logPipe.status, logPipe.conclusion)"
+          [dot]="isRunningStatus(logPipe.status)"
+        >
+          {{ formatPipelineStatus(logPipe.status, logPipe.conclusion) }}
+        </z-badge>
+      </div>
+      <div class="z-cluster">
+        @if (pipelineLog()) {
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            aria-label="Pipeline-Log kopieren"
+            (click)="copyLog.emit({ text: pipelineLog(), label: 'Pipeline-Log' })"
+          >
+            <z-icon name="content_copy" size="sm" />
+            Kopieren
+          </button>
+        }
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          aria-label="Pipeline-Logs schließen"
+          (click)="closePipelineLogs.emit()"
+        >
+          <z-icon name="close" size="sm" />
+          Schließen
+        </button>
+      </div>
+    </div>
+    <pre class="forge-ci-log-pre mono-sm">{{ pipelineLog() || 'Keine Log-Ausgabe vorhanden.' }}</pre>
+  </div>
+}

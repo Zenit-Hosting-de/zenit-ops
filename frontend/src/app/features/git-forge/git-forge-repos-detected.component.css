@@ -1,0 +1,17 @@
+.forge-cell-stack {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.forge-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.forge-link:hover {
+  text-decoration: underline;
+}

@@ -1,0 +1,362 @@
+<div class="z-stack">
+  <z-panel title="Schritt 2: Architektur &amp; Standard-Einstellungen">
+    <div class="z-stack">
+      <div class="ops-form-row">
+        <z-field label="Projektname (z. B. Mein-Projekt)" for="wiz-name">
+          <input
+            zInput
+            id="wiz-name"
+            name="projectName"
+            [ngModel]="projectName()"
+            (ngModelChange)="projectNameChange.emit($event)"
+            placeholder="Mein-Projekt"
+          />
+        </z-field>
+        <z-field label="Gruppe" for="wiz-group">
+          <input
+            zInput
+            id="wiz-group"
+            name="projectGroup"
+            [ngModel]="projectGroup()"
+            (ngModelChange)="projectGroupChange.emit($event)"
+            placeholder="Produkte / Kunden"
+          />
+        </z-field>
+        <z-field label="Standard AI-Provider" for="wiz-provider">
+          <z-select>
+            <select
+              id="wiz-provider"
+              name="selectedProvider"
+              [ngModel]="selectedProvider()"
+              (ngModelChange)="selectedProviderChange.emit($event)"
+            >
+              @for (p of providers(); track p.id) {
+                <option [value]="p.id">
+                  {{ p.name }} ({{ p.found ? 'verfügbar' : 'nicht im PATH' }})
+                </option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+      </div>
+
+      @if (wizardMode() === 'solution') {
+        <div class="z-stack wiz-stack-tight">
+          <div class="title-sm">Orchestrierungs-Topologie wählen</div>
+          <div class="wiz-topo-grid" role="group" aria-label="Orchestrierungs-Topologie wählen">
+            <button
+              type="button"
+              class="wiz-topo-card"
+              [class.wiz-topo-card--active]="solutionTopology() === 'steuerer-hub'"
+              [attr.aria-pressed]="solutionTopology() === 'steuerer-hub'"
+              (click)="solutionTopologyChange.emit('steuerer-hub')"
+            >
+              <div class="ops-pipe-node__head">
+                <span class="title-sm">Steuerer-Hub (Hub-and-Spoke)</span>
+                <z-badge status="success">Empfohlen</z-badge>
+              </div>
+              <p class="body-sm z-muted wiz-card-copy">
+                Ein zentraler <strong>Read-Only-Steuerer</strong> analysiert alle Repos, überspringt
+                irrelevante Repos und verteilt gezielte Aufgaben parallel. Repos kommunizieren
+                <strong>nie direkt untereinander</strong> — nur über den Steuerer.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              class="wiz-topo-card"
+              [class.wiz-topo-card--active]="solutionTopology() === 'direct'"
+              [attr.aria-pressed]="solutionTopology() === 'direct'"
+              (click)="solutionTopologyChange.emit('direct')"
+            >
+              <div class="ops-pipe-node__head">
+                <span class="title-sm">Direkte Kette (Backend → FE/Daemon)</span>
+                <z-badge status="neutral">Klassisch</z-badge>
+              </div>
+              <p class="body-sm z-muted wiz-card-copy">
+                Startet im Backend und triggert nachgelagerte Repos direkt nach
+                API-/Contract-Änderungen.
+              </p>
+            </button>
+          </div>
+
+          @if (solutionTopology() === 'steuerer-hub') {
+            <div class="ops-check-row">
+              <div class="z-cluster">
+                <z-checkbox
+                  [checked]="allowFrontendToUILib()"
+                  (checkedChange)="allowFrontendToUILibChange.emit($event)"
+                  ariaLabel="Ausnahme erlauben: Frontend darf UI-Library direkt anfragen"
+                />
+                <div>
+                  <div class="title-sm">Direkte Ausnahme erlauben: Frontend ↔ UI-Library (ui-lib)</div>
+                  <div class="caption z-muted">
+                    Alle anderen Repos bleiben strikt über den Steuerer isoliert; die UI-Library
+                    bleibt per Freigabe geschützt.
+                  </div>
+                </div>
+              </div>
+              <z-badge status="info">Hub-Isolation</z-badge>
+            </div>
+          } @else {
+            <div class="ops-check-row">
+              <div class="z-cluster">
+                <z-checkbox
+                  [checked]="triggerOnlyOnAPI()"
+                  (checkedChange)="triggerOnlyOnAPIChange.emit($event)"
+                  ariaLabel="Downstream nur bei echten API-Änderungen triggern"
+                />
+                <div>
+                  <div class="title-sm">
+                    Smart-Trigger: Nachgelagerte Repos nur bei API-/Contract-Änderung starten
+                  </div>
+                  <div class="caption z-muted">
+                    Spart Tokens bei internen Backend-Refaktorings ohne API-Änderung.
+                  </div>
+                </div>
+              </div>
+              <z-badge status="info">API-Diff</z-badge>
+            </div>
+          }
+        </div>
+
+        <div class="z-stack wiz-stack-tight">
+          <div class="title-sm">
+            Vorschau der automatisch verdrahteten Ebenen ({{ computedLayers().length }})
+          </div>
+          <div class="ops-pipe-chain">
+            @for (l of computedLayers(); track l.id; let last = $last) {
+              <div class="ops-pipe-step">
+                <article class="ops-pipe-node">
+                  <div class="ops-pipe-node__head">
+                    <span class="title-sm">{{ l.name }}</span>
+                    <z-badge [status]="l.role === 'orchestrator' ? 'warning' : 'info'">
+                      {{ l.role === 'orchestrator' ? 'Hub / Steuerer' : (l.role || 'repo') }}
+                    </z-badge>
+                  </div>
+                  <span class="caption z-mono z-subtle">{{ l.path }}</span>
+                  <div class="z-cluster caption z-mono">
+                    <z-badge status="neutral">
+                      {{ l.provider || selectedProvider() }}{{ l.model ? ' · ' + l.model : '' }}
+                    </z-badge>
+                    @if (l.access === 'read-only') {
+                      <z-badge status="info">Read-Only</z-badge>
+                    }
+                    @if (l.useWorktree) {
+                      <z-badge status="success">Worktree</z-badge>
+                    }
+                    @if (l.requireApproval) {
+                      <z-badge status="warning">Freigabe</z-badge>
+                    }
+                  </div>
+                  <div class="caption z-mono z-muted">
+                    @if (l.triggers.length > 0) {
+                      <div><span aria-hidden="true">→</span> Verteilt an: {{ l.triggers.join(', ') }}</div>
+                    }
+                    @if (l.canRequest.length > 0) {
+                      <div><span aria-hidden="true">↔</span> Darf anfragen: {{ l.canRequest.join(', ') }}</div>
+                    }
+                  </div>
+                </article>
+                @if (!last) {
+                  <span class="ops-pipe-connector" aria-hidden="true">→</span>
+                }
+              </div>
+            }
+          </div>
+        </div>
+      }
+
+      <div class="wiz-express-summary">
+        <z-badge status="success" [dot]="true">Automatisch inklusive</z-badge>
+        <span class="caption">
+          @if (runHarness()) {
+            <span>.agent/ Harness · </span>
+          }
+          @if (useWorktrees() && wizardMode() === 'solution') {
+            <span>Isolierte Worktrees · </span>
+          }
+          @if (autoOptimizeRepos()) {
+            <span>CodeGraph &amp; AI-Readiness · </span>
+          }
+          @if (autoProvisionAIEnv()) {
+            <span>Auto-MCP ({{ autoTargetClientLabels() }}) · </span>
+          }
+          @if (installRecommendedSubagents()) {
+            <span>Empfohlene Spezialisten-Subagents</span>
+          }
+        </span>
+      </div>
+
+      <z-disclosure
+        title="Erweiterte Setup-, Stack- &amp; KI-Optionen anpassen"
+        summary="Harness, Worktrees, MCP-Provisionierung, Stack-Chips &amp; KI-Architekt"
+        [open]="advancedOpen()"
+        (openChange)="advancedOpenChange.emit($event)"
+      >
+        <div class="z-stack wiz-disclosure-body">
+          <div class="ops-check-list">
+            <div class="ops-check-row">
+              <div class="z-cluster">
+                <z-checkbox
+                  [checked]="runHarness()"
+                  (checkedChange)="runHarnessChange.emit($event)"
+                  ariaLabel="1-Klick Harness in allen Repos anlegen"
+                />
+                <div>
+                  <div class="title-sm">1-Klick Harness (.agent/, AGENTS.md, HANDOFF.md, CONTRACTS.md)</div>
+                  <div class="caption z-muted">
+                    Nicht-destruktive Standard-Dateien in allen beteiligten Repos anlegen.
+                  </div>
+                </div>
+              </div>
+              <z-badge status="success">.agent/</z-badge>
+            </div>
+
+            <div class="ops-check-row">
+              <div class="z-cluster">
+                <z-checkbox
+                  [checked]="autoOptimizeRepos()"
+                  (checkedChange)="autoOptimizeReposChange.emit($event)"
+                  ariaLabel="Code Knowledge Graph und AI-Readiness einrichten"
+                />
+                <div>
+                  <div class="title-sm">Code Knowledge Graph &amp; AI-Readiness (.zenit-graph/, .agentignore)</div>
+                  <div class="caption z-muted">Baut den Graph direkt parallel beim Einrichten auf.</div>
+                </div>
+              </div>
+              <z-badge status="info">Graph</z-badge>
+            </div>
+
+            <div class="ops-check-row">
+              <div class="z-cluster">
+                <z-checkbox
+                  [checked]="installRecommendedSubagents()"
+                  (checkedChange)="installRecommendedSubagentsChange.emit($event)"
+                  ariaLabel="Empfohlene Spezialisten-Subagents installieren"
+                />
+                <div>
+                  <div class="title-sm">Empfohlene Spezialisten-Subagents automatisch installieren</div>
+                  <div class="caption z-muted">
+                    Installiert Security-Auditor, Code-Quality, API-Architekt &amp; Co. nach .agent/agents/.
+                  </div>
+                </div>
+              </div>
+              <z-badge status="info">Subagents</z-badge>
+            </div>
+
+            @if (wizardMode() === 'solution') {
+              <div class="ops-check-row">
+                <div class="z-cluster">
+                  <z-checkbox
+                    [checked]="useWorktrees()"
+                    (checkedChange)="useWorktreesChange.emit($event)"
+                    ariaLabel="Isolierte git worktrees pro Agent aktivieren"
+                  />
+                  <div>
+                    <div class="title-sm">Isolierte git worktrees + echte Parallelität pro Repo</div>
+                    <div class="caption z-muted">
+                      Dein lokaler Editor bleibt sauber während mehrere Agenten parallel arbeiten.
+                    </div>
+                  </div>
+                </div>
+                <z-badge status="success">Worktrees</z-badge>
+              </div>
+            }
+
+            <div class="ops-check-row">
+              <div class="z-cluster">
+                <z-checkbox
+                  [checked]="autoProvisionAIEnv()"
+                  (checkedChange)="autoProvisionAIEnvChange.emit($event)"
+                  ariaLabel="MCP-Server und Stack-Regeln automatisch einrichten"
+                />
+                <div>
+                  <div class="title-sm">MCP-Server, Stack-Regeln &amp; Memory automatisch einrichten</div>
+                  <div class="caption z-muted">
+                    Konfiguriert .agent/, Cursor und automatisch alle erkannten lokalen AI-CLIs
+                    ({{ autoTargetClientLabels() }}).
+                  </div>
+                </div>
+              </div>
+              <z-badge status="success">Auto-MCP</z-badge>
+            </div>
+
+            <div class="ops-check-row" [class.wiz-check-row--disabled]="!autoProvisionAIEnv()">
+              <div class="z-cluster">
+                <z-checkbox
+                  [checked]="launchAIArchitect()"
+                  (checkedChange)="launchAIArchitectChange.emit($event)"
+                  [disabled]="!autoProvisionAIEnv()"
+                  ariaLabel="Zusätzlich autonomen KI-Architekt starten"
+                />
+                <div>
+                  <div class="title-sm">
+                    Zusätzlich autonomen KI-Architekt (<span class="z-mono">env-architect</span>) starten
+                  </div>
+                  <div class="caption z-muted">
+                    Verfeinert CONTRACTS.md und Stack-Regeln per Hintergrund-Agent.
+                  </div>
+                </div>
+              </div>
+              <z-badge status="neutral">Optional</z-badge>
+            </div>
+          </div>
+
+          <div class="z-stack wiz-stack-tight">
+            <div class="ops-pipe-node__head">
+              <span class="caption z-muted">Optional Projekt-Stack markieren (leer = Auto-Erkennung):</span>
+              @if (selectedWizardStacks().length > 0) {
+                <button zBtn="ghost" size="sm" type="button" (click)="clearStacks.emit()">
+                  Zurücksetzen
+                </button>
+              }
+            </div>
+            <div class="wiz-chip-group" role="group" aria-label="Projekt-Stack auswählen">
+              @for (chip of wizardStackChips; track chip.id) {
+                <button
+                  type="button"
+                  class="wiz-chip body-sm"
+                  [class.wiz-chip--active]="isStackSelected(chip.id)"
+                  [attr.aria-pressed]="isStackSelected(chip.id)"
+                  (click)="toggleStack.emit(chip.id)"
+                >
+                  @if (isStackSelected(chip.id)) {
+                    <z-icon name="check" size="sm" />
+                  }
+                  <span>{{ chip.label }}</span>
+                </button>
+              }
+            </div>
+          </div>
+
+          <z-field label="Projekt-Hinweis (optional)" for="wiz-project-hint">
+            <input
+              zInput
+              id="wiz-project-hint"
+              name="projectHint"
+              [ngModel]="projectHint()"
+              (ngModelChange)="projectHintChange.emit($event)"
+              placeholder="z. B. Web-Frontend + Go REST API + Worker/Daemon — leer lassen für Auto-Erkennung"
+            />
+          </z-field>
+        </div>
+      </z-disclosure>
+
+      <div class="z-cluster">
+        <button zBtn="secondary" type="button" (click)="back.emit()">
+          <z-icon name="arrow_back" size="sm" />
+          Zurück
+        </button>
+        <button zBtn="primary" type="button" [loading]="submitting()" (click)="finishNow.emit()">
+          <z-icon name="bolt" size="sm" />
+          Jetzt komplett einrichten
+        </button>
+        <button zBtn="secondary" type="button" [disabled]="submitting()" (click)="next.emit()">
+          Weiter: Direkt ersten Auftrag starten
+          <z-icon name="arrow_forward" size="sm" />
+        </button>
+      </div>
+    </div>
+  </z-panel>
+</div>

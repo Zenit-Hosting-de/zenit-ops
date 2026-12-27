@@ -252,6 +252,14 @@ func TestImportKeyPEMAndFilePath(t *testing.T) {
 	if _, err := store.ImportKey("Broken Key", "not-a-valid-pem", ""); err == nil {
 		t.Fatalf("expected error for invalid PEM input")
 	}
+
+	// Path traversal and NUL bytes in existingPath must be rejected
+	if _, err := store.ImportKey("Traversal Key", "", extDir+"/../"+filepath.Base(extDir)+"/id_ed25519_ext"); err == nil {
+		t.Fatalf("expected error for traversal existingPath")
+	}
+	if _, err := store.ImportKey("NUL Key", "", extPath+"\x00.pub"); err == nil {
+		t.Fatalf("expected error for NUL byte existingPath")
+	}
 }
 
 func TestUpsertGroupAndResolveHostKeyPathInheritance(t *testing.T) {
@@ -1300,3 +1308,100 @@ func TestSavedPassphraseVaultAutoUnlockAndZeroPlaintext(t *testing.T) {
 	}
 }
 
+func TestSetOriginCheckerOverride(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := store.Add(Host{
+		Name: "Origin Host",
+		Host: "127.0.0.1",
+		Port: 2222,
+		User: "deploy",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	store.SetOriginChecker(func(r *http.Request) bool {
+		return r.Header.Get("Origin") == "https://trusted.zenit.example"
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		store.HandleTerminalWS(w, r, h.ID)
+	}))
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
+
+	// Same-host origin rejected by custom override
+	badHdr := http.Header{}
+	badHdr.Set("Origin", srv.URL)
+	if conn, resp, err := websocket.DefaultDialer.Dial(wsURL, badHdr); err == nil {
+		_ = conn.Close()
+		t.Fatal("expected custom originChecker to reject srv.URL origin")
+	} else if resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 from custom originChecker, got resp=%v err=%v", resp, err)
+	}
+
+	// Explicitly trusted origin accepted by custom override
+	goodHdr := http.Header{}
+	goodHdr.Set("Origin", "https://trusted.zenit.example")
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, goodHdr)
+	if err != nil {
+		t.Fatalf("expected custom originChecker to allow trusted origin, got resp=%v err=%v", resp, err)
+	}
+	_ = conn.Close()
+}
+
+func TestPassphraseVaultSecretVaultCompatibility(t *testing.T) {
+	dir := t.TempDir()
+	keysDir := filepath.Join(dir, "keys")
+	if err := os.MkdirAll(keysDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Generate a passphrase-protected Ed25519 key directly and store its passphrase using secretvault-compatible format.
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pass = "compat-secret-2026"
+	key, err := store.GenerateEd25519KeyWithPassphrase("Compat Key", "compat@zenit", pass, true)
+	if err != nil {
+		t.Fatalf("GenerateEd25519KeyWithPassphrase: %v", err)
+	}
+
+	// Decrypt via secretvault.NewWithKeyFile directly to confirm byte-for-byte format compatibility.
+	rawVault, err := os.ReadFile(filepath.Join(dir, passphraseVaultFileName))
+	if err != nil {
+		t.Fatalf("read passphrase vault: %v", err)
+	}
+	if !strings.Contains(string(rawVault), `"version": 1`) {
+		t.Fatalf("expected version 1 vault JSON, got %s", string(rawVault))
+	}
+	v := store.passphraseVaultLocked()
+	store.mu.RLock()
+	enc := store.savedPassphrases[key.ID]
+	store.mu.RUnlock()
+	if strings.HasPrefix(enc, "enc:v1:") {
+		t.Fatalf("expected unprefixed EncryptRaw format for backwards compatibility, got %q", enc)
+	}
+	dec, err := v.DecryptRaw(enc)
+	if err != nil {
+		t.Fatalf("DecryptRaw: %v", err)
+	}
+	if dec != pass {
+		t.Fatalf("DecryptRaw = %q, want %q", dec, pass)
+	}
+
+	// Reload with fresh Store instance and verify auto-unlock succeeds.
+	reloaded, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore reload: %v", err)
+	}
+	k, ok := reloaded.GetKey(key.ID)
+	if !ok || !k.Unlocked || !k.HasSavedPassphrase {
+		t.Fatalf("expected key auto-unlocked on reload, got ok=%v key=%+v", ok, k)
+	}
+}

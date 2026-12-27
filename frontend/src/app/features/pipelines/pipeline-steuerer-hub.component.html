@@ -1,0 +1,159 @@
+@let hv = hubView();
+@let root = hubRoot();
+@let spokes = spokeNodes();
+@let direct = directEdges();
+@let mediation = mediationEdges();
+@let hubPlan = run()?.plan;
+
+<z-panel title="Steuerer-Hub Verteilung &amp; Vermittlung">
+  <div class="z-cluster" zPanelActions>
+    <z-badge status="info" [dot]="true">Hub: {{ hv.hubLayerId }}</z-badge>
+    <z-badge status="neutral">{{ spokes.length }} Spokes</z-badge>
+    @if (hubPlan && hideOrganisatorPlan()) {
+      <z-badge status="info">{{ hubPlan.mode }}</z-badge>
+      @if (hubPlan.riskLevel) {
+        <z-badge [status]="hubPlan.riskLevel === 'high' ? 'danger' : hubPlan.riskLevel === 'medium' ? 'warning' : 'success'">
+          Risiko: {{ hubPlan.riskLevel }}
+        </z-badge>
+      }
+    }
+    @if (hv.queuedMediations && hv.queuedMediations.length > 0) {
+      <z-badge status="warning" [dot]="true">
+        {{ hv.queuedMediations.length }} Vermittlung(en) in Warteschlange
+      </z-badge>
+    }
+    @if (hv.parseWarning) {
+      <z-badge status="warning" [dot]="true">Plan-Warnung</z-badge>
+    }
+  </div>
+
+  <div class="pipe-hub-topology">
+    @if (hv.parseWarning) {
+      <z-alert status="warning" title="Steuerer-Plan-Warnung (Fallback-Verteilung aktiv)">
+        {{ hv.parseWarning }}
+      </z-alert>
+    }
+
+    @if (hv.planRationale) {
+      <div class="pipe-hub-rationale">
+        <span class="caption z-subtle"><strong>Auswahl- &amp; Verteilungsbegründung:</strong></span>
+        <p class="body-sm pipe-reset-margin">{{ hv.planRationale }}</p>
+      </div>
+    }
+
+    @if (root) {
+      <div class="pipe-hub-root">
+        <div class="z-cluster">
+          <z-icon name="hub" size="sm" />
+          <span class="title-sm">{{ root.name }}</span>
+          <span class="caption z-mono z-subtle">{{ root.id }}</span>
+          @if (root.role) {
+            <z-badge status="info">{{ root.role }}</z-badge>
+          }
+          @if (root.access) {
+            <z-badge [status]="root.access === 'read-only' ? 'warning' : 'neutral'">{{ root.access }}</z-badge>
+          }
+        </div>
+        <div class="z-cluster">
+          <span class="caption z-muted">↓ verteilt an {{ spokes.length }} Repo-Spoke(s)</span>
+          <z-badge [status]="hubNodeBadgeStatus(root.status)" [dot]="isLayerActiveStatus(root.status)">
+            {{ root.status }}
+          </z-badge>
+        </div>
+      </div>
+    }
+
+    @if (spokes.length > 0) {
+      <div class="pipe-hub-spokes-grid">
+        @for (node of spokes; track node.id) {
+          @let dStatus = dispatchStatus(node.id);
+          <div class="pipe-hub-node" [class]="hubNodeClass(node.status)">
+            <div class="ops-pipe-node__head">
+              <div class="z-cluster">
+                <span class="title-sm">{{ node.name }}</span>
+                <span class="caption z-mono z-subtle">{{ node.id }}</span>
+              </div>
+              <z-badge [status]="hubNodeBadgeStatus(node.status)" [dot]="isLayerActiveStatus(node.status)">
+                {{ node.status }}
+              </z-badge>
+            </div>
+
+            <div class="z-cluster">
+              @if (node.role) {
+                <z-badge status="info">{{ node.role }}</z-badge>
+              }
+              @if (node.access) {
+                <z-badge [status]="node.access === 'read-only' ? 'warning' : 'neutral'">{{ node.access }}</z-badge>
+              }
+              @if (dStatus) {
+                <z-badge [status]="hubEdgeBadgeStatus(dStatus)">Dispatch: {{ dStatus }}</z-badge>
+              }
+            </div>
+
+            @if (node.skippedReason) {
+              <div class="caption z-muted">
+                <strong>Übersprungen:</strong> {{ node.skippedReason }}
+              </div>
+            }
+          </div>
+        }
+      </div>
+    }
+
+    @if (direct.length > 0 || mediation.length > 0) {
+      <div class="pipe-hub-edges">
+        @if (direct.length > 0) {
+          <div class="z-cluster">
+            <span class="caption z-muted"><strong>Direkte Spoke-Ausnahmen:</strong></span>
+            @for (edge of direct; track edge.from + ':' + edge.to + ':' + (edge.status ?? '')) {
+              <span class="pipe-edge-pill caption z-mono">
+                <span>{{ edge.from }} ↔ {{ edge.to }}</span>
+                @if (edge.status) {
+                  <z-badge [status]="hubEdgeBadgeStatus(edge.status)">{{ edge.status }}</z-badge>
+                }
+              </span>
+            }
+          </div>
+        }
+
+        @if (mediation.length > 0) {
+          <div class="z-cluster">
+            <span class="caption z-muted"><strong>Aktive Hub-Vermittlungen:</strong></span>
+            @for (edge of mediation; track edge.from + ':' + edge.to + ':' + (edge.status ?? '')) {
+              <span class="pipe-edge-pill caption z-mono">
+                <span>{{ edge.from }} → {{ edge.to }}</span>
+                @if (edge.status) {
+                  <z-badge [status]="hubEdgeBadgeStatus(edge.status)">{{ edge.status }}</z-badge>
+                }
+              </span>
+            }
+          </div>
+        }
+      </div>
+    }
+
+    @if (hv.queuedMediations && hv.queuedMediations.length > 0) {
+      <div class="pipe-mediation-queue" role="region" aria-label="Warteschlange für Hub-Vermittlungen">
+        <div class="ops-pipe-node__head">
+          <div class="z-cluster">
+            <z-badge status="warning" [dot]="true">
+              Warteschlange für Hub-Vermittlungen ({{ hv.queuedMediations.length }})
+            </z-badge>
+            <span class="caption z-muted">Spokes warten auf sequenzielle Vermittlung durch den Steuerer</span>
+          </div>
+        </div>
+        <div class="z-stack pipe-mediation-stack">
+          @for (qm of hv.queuedMediations; track qm.fromLayerId + ':' + qm.targetLayerId + ':' + $index) {
+            <div class="pipe-mediation-item">
+              <div class="z-cluster caption z-mono">
+                <z-badge status="neutral">#{{ $index + 1 }}</z-badge>
+                <strong>{{ qm.fromLayerId }} → {{ qm.targetLayerId }}</strong>
+              </div>
+              <p class="caption z-muted pipe-pre-wrap">{{ qm.request }}</p>
+            </div>
+          }
+        </div>
+      </div>
+    }
+  </div>
+</z-panel>

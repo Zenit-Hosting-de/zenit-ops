@@ -1,0 +1,434 @@
+<div class="z-stack">
+  <!-- Context Packer Form -->
+  <z-panel title="Smart Context Packer Lab" headingLevel="2">
+    <div class="z-stack">
+      <z-field label="Aufgabenbeschreibung (Task für den KI-Agenten)" for="ga-context-task">
+        <textarea
+          id="ga-context-task"
+          zInput
+          rows="3"
+          name="contextPackTask"
+          placeholder="z. B. Graph-Impact-Endpunkt um Co-Change-Gewichtung erweitern und Unit-Tests ergänzen"
+          [ngModel]="taskInput()"
+          (ngModelChange)="taskInputChange.emit($event)"
+        ></textarea>
+      </z-field>
+
+      <div class="ops-form-row">
+        <z-field label="Optionale Fokus-Dateien (kommagetrennt)" for="ga-context-focus">
+          <input
+            id="ga-context-focus"
+            zInput
+            type="text"
+            name="contextPackFocus"
+            placeholder="z. B. internal/graph/impact.go, frontend/src/app/core/api.service.ts"
+            [ngModel]="focusFilesInput()"
+            (ngModelChange)="focusFilesInputChange.emit($event)"
+          />
+        </z-field>
+
+        <z-field label="Token-Budget" for="ga-context-budget">
+          <z-select>
+            <select
+              id="ga-context-budget"
+              [ngModel]="tokenBudget()"
+              (ngModelChange)="tokenBudgetChange.emit($event)"
+            >
+              @for (budget of tokenBudgetOptions; track budget) {
+                <option [ngValue]="budget">{{ formatInt(budget) }} Tokens</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+      </div>
+
+      <div class="ga-check-group">
+        <z-checkbox
+          [checked]="includeSnippets()"
+          (checkedChange)="includeSnippetsChange.emit($event)"
+        >
+          Code-Auszüge einbetten
+        </z-checkbox>
+
+        <z-checkbox
+          [checked]="includeTests()"
+          (checkedChange)="includeTestsChange.emit($event)"
+        >
+          Tests einbeziehen
+        </z-checkbox>
+      </div>
+
+      <div class="z-cluster">
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="packing()"
+          (click)="runPack.emit()"
+        >
+          <z-icon name="inventory_2" size="sm" />
+          Kontext optimal packen
+        </button>
+
+        @if (packResult(); as pr) {
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            (click)="copyText.emit({ text: pr.promptMarkdown, label: 'Prompt-Markdown' })"
+          >
+            <z-icon name="content_copy" size="sm" />
+            Prompt-Markdown kopieren
+          </button>
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="highlightPackedFiles.emit(pr)"
+          >
+            <z-icon name="hub" size="sm" />
+            Im Graph markieren
+          </button>
+        }
+      </div>
+
+      @if (packError(); as err) {
+        <z-alert status="danger" title="Context-Packer fehlgeschlagen" icon="error">
+          {{ err }}
+        </z-alert>
+      }
+    </div>
+  </z-panel>
+
+  @if (packResult(); as pr) {
+    <!-- Token Savings KPI Strip -->
+    <z-panel title="Gepacktes Kontext-Budget &amp; Ersparnis" headingLevel="3">
+      <div class="z-cluster" zPanelActions>
+        <z-badge status="success" [dot]="true">
+          Ersparnis: {{ formatPercent(pr.savingsPercent) }}&nbsp;%
+        </z-badge>
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          (click)="copyText.emit({ text: pr.promptMarkdown, label: 'Prompt-Markdown' })"
+        >
+          <z-icon name="content_copy" size="sm" />
+          Prompt kopieren
+        </button>
+      </div>
+
+      <div class="z-stack">
+        <z-metrics>
+          <z-metric
+            label="Token-Budget"
+            [value]="formatInt(pr.tokenBudget)"
+            unit="Tokens"
+          />
+          <z-metric
+            label="Gepackte Tokens"
+            [value]="formatInt(pr.estimatedTokens)"
+            unit="Tokens"
+            [sub]="formatPercent(budgetUtilization(pr)) + '\u00a0% vom Budget'"
+            [percent]="budgetUtilization(pr)"
+          />
+          <z-metric
+            label="Vollständiges Repo"
+            [value]="formatInt(pr.fullRepoTokens)"
+            unit="Tokens"
+          />
+          <z-metric
+            label="Token-Ersparnis"
+            [value]="formatPercent(pr.savingsPercent)"
+            unit="%"
+            sub="gegenüber Voll-Repo"
+            [percent]="pr.savingsPercent"
+          />
+        </z-metrics>
+
+        @if ((pr.coChangeWarnings ?? []).length > 0) {
+          <z-alert status="warning" title="Temporale Co-Change-Hinweise" icon="warning">
+            Folgende Dateien ändern sich historisch oft mit:
+            <span class="z-mono">{{ (pr.coChangeWarnings ?? []).join(', ') }}</span>
+          </z-alert>
+        }
+
+        @if ((pr.relatedRoutes ?? []).length > 0 || (pr.relatedTests ?? []).length > 0) {
+          <div class="ga-chip-list">
+            @for (route of pr.relatedRoutes ?? []; track route) {
+              <z-badge status="info">Route: {{ route }}</z-badge>
+            }
+            @for (testFile of pr.relatedTests ?? []; track testFile) {
+              <z-badge status="success">Test: {{ shortPath(testFile) }}</z-badge>
+            }
+          </div>
+        }
+
+        <!-- Ranked Packed Files -->
+        <ul class="ga-list ga-plain-list" role="list">
+          @for (f of pr.files ?? []; track f.nodeId; let idx = $index) {
+            <li class="ga-card ga-card--accent">
+              <div class="ga-row-head">
+                <div class="z-cluster">
+                  <z-badge status="info">Rang {{ idx + 1 }}</z-badge>
+                  <button
+                    type="button"
+                    class="ga-link-btn mono-sm"
+                    (click)="inspectNode.emit(f.nodeId)"
+                  >
+                    {{ f.file || f.nodeId }}
+                  </button>
+                </div>
+
+                <div class="z-cluster">
+                  <z-badge status="neutral">{{ f.kind }}</z-badge>
+                  <z-badge status="neutral">{{ f.subsystem }}</z-badge>
+                  <z-badge status="success">
+                    Relevanz: {{ formatPercent(f.relevanceScore) }}
+                  </z-badge>
+                  <z-badge status="info">
+                    {{ formatInt(f.estimatedTokens) }}&nbsp;Tokens
+                  </z-badge>
+                </div>
+              </div>
+
+              <p class="body-sm ga-muted-p">{{ f.reason }}</p>
+
+              @if (f.symbols && f.symbols.length > 0) {
+                <div class="ga-chip-list">
+                  @for (sym of f.symbols.slice(0, 8); track sym) {
+                    <button
+                      type="button"
+                      class="ga-chip-btn mono-sm"
+                      (click)="quickLookupSymbol.emit(sym)"
+                    >
+                      {{ sym }}
+                    </button>
+                  }
+                </div>
+              }
+
+              @if (f.excerpt) {
+                <z-disclosure
+                  title="Code-Auszug anzeigen"
+                  [summary]="formatInt(f.estimatedTokens) + '\u00a0Tokens'"
+                >
+                  <pre class="ops-code-box mono-sm ga-wrap-code ga-excerpt-pre">{{ f.excerpt }}</pre>
+                </z-disclosure>
+              }
+            </li>
+          }
+        </ul>
+
+        @if (pr.promptMarkdown) {
+          <z-disclosure
+            title="Generiertes Prompt-Markdown anzeigen"
+            [summary]="formatInt(pr.estimatedTokens) + '\u00a0Tokens'"
+          >
+            <div class="z-stack ga-disclosure-body">
+              <div class="z-cluster">
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  (click)="copyText.emit({ text: pr.promptMarkdown, label: 'Prompt-Markdown' })"
+                >
+                  <z-icon name="content_copy" size="sm" />
+                  Markdown kopieren
+                </button>
+              </div>
+              <pre class="ops-code-box mono-sm ga-wrap-code">{{ pr.promptMarkdown }}</pre>
+            </div>
+          </z-disclosure>
+        }
+      </div>
+    </z-panel>
+  }
+
+  <!-- 1-Click Symbol Lookup Panel -->
+  <z-panel title="1-Klick Symbol-Suche (Definition, Callers, Callees &amp; Tests)" headingLevel="2">
+    <div class="z-stack">
+      <div class="ops-inline-input">
+        <input
+          id="ga-symbol-lookup"
+          zInput
+          type="text"
+          name="symbolLookupQuery"
+          aria-label="Symbolname suchen"
+          placeholder="Symbolname eingeben, z. B. BuildCodeGraph, ApiService, AnalyzeImpact"
+          [ngModel]="symbolQueryInput()"
+          (ngModelChange)="symbolQueryInputChange.emit($event)"
+          (keydown.enter)="runSymbolLookup.emit()"
+        />
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="lookingUpSymbol()"
+          (click)="runSymbolLookup.emit()"
+        >
+          <z-icon name="manage_search" size="sm" />
+          Symbol suchen
+        </button>
+      </div>
+
+      @if (quickSymbolSuggestions().length > 0) {
+        <div class="ga-chip-list">
+          <span class="caption z-muted">1-Klick Top-Symbole:</span>
+          @for (sym of quickSymbolSuggestions(); track sym) {
+            <button
+              type="button"
+              class="ga-chip-btn mono-sm"
+              (click)="quickLookupSymbol.emit(sym)"
+            >
+              {{ sym }}
+            </button>
+          }
+        </div>
+      }
+
+      @if (symbolError(); as err) {
+        <z-alert status="danger" title="Symbol-Suche fehlgeschlagen" icon="error">
+          {{ err }}
+        </z-alert>
+      }
+
+      @if (symbolResult(); as sr) {
+        @if (!sr.found && (sr.matches ?? []).length === 0) {
+          <z-alert status="neutral" title="Kein passendes Symbol gefunden" icon="search_off">
+            Für „{{ sr.query }}“ wurden keine Definitionen im aktuellen Graph gefunden.
+          </z-alert>
+        } @else {
+          <div class="z-stack">
+            <div class="ga-row-head">
+              <div class="z-cluster">
+                <z-badge status="success">{{ (sr.matches ?? []).length }} Definitionen</z-badge>
+                <z-badge status="info">{{ (sr.callers ?? []).length }} Callers</z-badge>
+                <z-badge status="neutral">{{ (sr.callees ?? []).length }} Callees</z-badge>
+                <z-badge status="success">{{ (sr.tests ?? []).length }} Tests</z-badge>
+              </div>
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                (click)="highlightSymbolResult.emit(sr)"
+              >
+                <z-icon name="hub" size="sm" />
+                Auf Graph markieren
+              </button>
+            </div>
+
+            <!-- Exact file:line definitions -->
+            <ul class="ga-list ga-plain-list" role="list">
+              @for (m of sr.matches ?? []; track m.file + ':' + m.line + ':' + m.name) {
+                <li class="ga-card ga-card--accent">
+                  <div class="ga-row-head">
+                    <div class="z-cluster">
+                      <span class="title-sm z-mono">{{ m.name }}</span>
+                      <z-badge status="info">{{ m.kind }}</z-badge>
+                      @if (m.exported) {
+                        <z-badge status="success">exported</z-badge>
+                      }
+                      @if (m.receiver) {
+                        <z-badge status="neutral">{{ m.receiver }}</z-badge>
+                      }
+                    </div>
+                    <button
+                      type="button"
+                      class="ga-chip-btn mono-sm"
+                      (click)="inspectNode.emit(m.file)"
+                    >
+                      {{ m.file }}:{{ m.line }}
+                    </button>
+                  </div>
+                  @if (m.signature) {
+                    <code class="mono-sm z-muted ga-wrap-code">{{ m.signature }}</code>
+                  }
+                </li>
+              }
+            </ul>
+
+            <!-- Callers / Callees / Owners / Tests -->
+            <div class="ga-symbol-grid">
+              <div class="ga-symbol-col">
+                <h3 class="title-sm ga-symbol-heading">Callers ({{ (sr.callers ?? []).length }})</h3>
+                @if ((sr.callers ?? []).length === 0) {
+                  <span class="caption z-muted">Keine eingehenden Aufrufer erfasst.</span>
+                } @else {
+                  <div class="ga-chip-list">
+                    @for (c of sr.callers ?? []; track c.id) {
+                      <button
+                        type="button"
+                        class="ga-chip-btn mono-sm"
+                        (click)="inspectNode.emit(c.id)"
+                      >
+                        {{ shortPath(c.id) }}
+                      </button>
+                    }
+                  </div>
+                }
+              </div>
+
+              <div class="ga-symbol-col">
+                <h3 class="title-sm ga-symbol-heading">Callees ({{ (sr.callees ?? []).length }})</h3>
+                @if ((sr.callees ?? []).length === 0) {
+                  <span class="caption z-muted">Keine ausgehenden Aufrufe erfasst.</span>
+                } @else {
+                  <div class="ga-chip-list">
+                    @for (c of sr.callees ?? []; track c.id) {
+                      <button
+                        type="button"
+                        class="ga-chip-btn mono-sm"
+                        (click)="inspectNode.emit(c.id)"
+                      >
+                        {{ shortPath(c.id) }}
+                      </button>
+                    }
+                  </div>
+                }
+              </div>
+
+              <div class="ga-symbol-col">
+                <h3 class="title-sm ga-symbol-heading">Eigentümer-Knoten ({{ (sr.ownerNodes ?? []).length }})</h3>
+                @if ((sr.ownerNodes ?? []).length === 0) {
+                  <span class="caption z-muted">Keine Eigentümer-Dateien zugeordnet.</span>
+                } @else {
+                  <div class="ga-chip-list">
+                    @for (o of sr.ownerNodes ?? []; track o.id) {
+                      <button
+                        type="button"
+                        class="ga-chip-btn mono-sm"
+                        (click)="inspectNode.emit(o.id)"
+                      >
+                        {{ shortPath(o.id) }}
+                      </button>
+                    }
+                  </div>
+                }
+              </div>
+
+              <div class="ga-symbol-col">
+                <h3 class="title-sm ga-symbol-heading">Verknüpfte Tests ({{ (sr.tests ?? []).length }})</h3>
+                @if ((sr.tests ?? []).length === 0) {
+                  <span class="caption z-muted">Keine verknüpften Test-Dateien gefunden.</span>
+                } @else {
+                  <div class="ga-chip-list">
+                    @for (t of sr.tests ?? []; track t.id) {
+                      <button
+                        type="button"
+                        class="ga-chip-btn mono-sm"
+                        (click)="inspectNode.emit(t.id)"
+                      >
+                        {{ shortPath(t.id) }}
+                      </button>
+                    }
+                  </div>
+                }
+              </div>
+            </div>
+          </div>
+        }
+      }
+    </div>
+  </z-panel>
+</div>

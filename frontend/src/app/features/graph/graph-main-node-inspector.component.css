@@ -1,0 +1,64 @@
+.gh-inspector-panel {
+  border-left: 3px solid var(--accent);
+}
+
+.gh-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.gh-node-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+  max-width: 100%;
+}
+
+.gh-node-chip:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-control);
+}
+
+.gh-node-chip:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.gh-edge-list {
+  display: grid;
+  gap: var(--space-2);
+  max-height: calc(var(--space-9) * 3);
+  overflow-y: auto;
+}
+
+.gh-edge-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.gh-stack-xs {
+  gap: var(--space-1);
+}
+
+.gh-stack-sm {
+  gap: var(--space-2);
+}
+
+.gh-note {
+  margin: 0;
+}

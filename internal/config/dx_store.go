@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 const (
@@ -535,33 +537,9 @@ func (s *DXStore) saveLocked() error {
 		return fmt.Errorf("marshal dx state: %w", err)
 	}
 
-	tmpFile, err := os.CreateTemp(dir, "dx_state-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp dx state file: %w", err)
+	if err := fsutil.WriteFileAtomic(s.path, raw, 0o600); err != nil {
+		return fmt.Errorf("write dx state file: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("chmod temp dx state file: %w", err)
-	}
-	if _, err := tmpFile.Write(raw); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("write temp dx state file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close temp dx state file: %w", err)
-	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
-		return fmt.Errorf("rename dx state file: %w", err)
-	}
-	cleanup = false
 	if info, err := os.Stat(s.path); err == nil {
 		s.lastMod = info.ModTime()
 		s.lastSize = info.Size()

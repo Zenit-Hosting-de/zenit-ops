@@ -23,11 +23,11 @@ type WorktreeInfo struct {
 
 // CreateRequest configures creation of a new isolated Git worktree sandbox.
 type CreateRequest struct {
-	Name       string `json:"name"`                 // human slug, e.g. "feature-auth" or "agent-qa"
-	Branch     string `json:"branch,omitempty"`     // branch name (defaults to "agent/<name>")
-	BaseRef    string `json:"baseRef,omitempty"`    // starting commit/branch (defaults to HEAD)
-	Existing   bool   `json:"existing,omitempty"`   // checkout existing branch instead of creating a new one
-	LayerID    string `json:"layerId,omitempty"`    // optional multi-repo layer target
+	Name     string `json:"name"`               // human slug, e.g. "feature-auth" or "agent-qa"
+	Branch   string `json:"branch,omitempty"`   // branch name (defaults to "agent/<name>")
+	BaseRef  string `json:"baseRef,omitempty"`  // starting commit/branch (defaults to HEAD)
+	Existing bool   `json:"existing,omitempty"` // checkout existing branch instead of creating a new one
+	LayerID  string `json:"layerId,omitempty"`  // optional multi-repo layer target
 }
 
 // DiffSummary captures changed files and a bounded unified diff for a worktree.

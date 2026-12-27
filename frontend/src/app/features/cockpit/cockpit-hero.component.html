@@ -1,0 +1,255 @@
+@if (setupGaps().length > 0 && !dismissedSetupStrip()) {
+  <section class="cp-readiness-strip" role="region" aria-label="Einrichtungs-Checkliste">
+    <div class="z-stack cp-readiness-strip__body">
+      <div class="z-cluster">
+        <z-badge status="warning" [dot]="true">EINRICHTUNG VERVOLLSTÄNDIGEN</z-badge>
+        <span class="title-sm">{{ setupGaps().length }} Schnell-Optimierung(en) verfügbar</span>
+      </div>
+      <div class="z-cluster">
+        @for (gap of setupGaps(); track gap.id) {
+          <z-badge status="neutral">{{ gap.label }}</z-badge>
+        }
+      </div>
+    </div>
+    <div class="z-cluster">
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [loading]="autoCompletingSetup()"
+        (click)="autoCompleteSetup.emit()"
+      >
+        <z-icon name="bolt" size="sm" />
+        1-Klick Komplett-Setup
+      </button>
+      @if (needsSteuererHubHint()) {
+        <a zBtn="secondary" size="sm" routerLink="/pipelines">
+          <z-icon name="hub" size="sm" />
+          Steuerer-Hub aktivieren
+        </a>
+      }
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        (click)="dismissSetupStrip.emit()"
+      >
+        Ausblenden
+      </button>
+    </div>
+  </section>
+}
+
+@if (selfDevStatus(); as sd) {
+  @if (sd.isZenitOpsRepo) {
+    <z-alert
+      status="info"
+      icon="auto_fix_high"
+      title="Zenit Ops Self-Hosting erkannt"
+    >
+      <div class="cp-selfdev-meta">
+        <div class="z-cluster">
+          <z-badge status="neutral">{{ selfDevVersionBadge(sd) }}</z-badge>
+          <z-badge [status]="selfDevStackBadgeStatus(sd)" [dot]="true">
+            Dev-Stack :3334/:4200 {{ selfDevStackBadgeLabel(sd) }}
+          </z-badge>
+          <z-badge [status]="sd.harnessReady ? 'success' : 'warning'" [dot]="true">
+            {{ sd.harnessReady ? 'Harness bereit' : 'Harness unvollständig' }}
+          </z-badge>
+          @if (sd.hasBackup) {
+            <z-badge status="info">*.prev Backup bereit</z-badge>
+          }
+        </div>
+      </div>
+      <div class="z-cluster" zAlertAction>
+        <a zBtn="primary" size="sm" routerLink="/self-dev">
+          <z-icon name="auto_fix_high" size="sm" />
+          Self-Improvement Studio öffnen
+        </a>
+        @if (!isSelfDevStackRunning(sd)) {
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [loading]="startingSelfDevStack()"
+            [disabled]="startingSelfDevStack()"
+            (click)="startSelfDevStack.emit()"
+          >
+            <z-icon name="play_arrow" size="sm" />
+            Dev-Stack starten
+          </button>
+        }
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [loading]="startingSelfDevVerify()"
+          [disabled]="startingSelfDevVerify() || sd.activeRun?.status === 'RUNNING'"
+          (click)="startSelfDevVerify.emit()"
+        >
+          <z-icon name="verified" size="sm" />
+          6-Gate Verify starten
+        </button>
+      </div>
+    </z-alert>
+  }
+}
+
+<section class="cp-kpi-strip" aria-label="Projekt-Kennzahlen">
+  <div class="cp-kpi-strip__head">
+    <div class="z-cluster">
+      <span class="title-sm">{{ workspace().name }}</span>
+      <z-badge
+        [status]="
+          workspace().runtime.status === 'RUNNING'
+            ? 'info'
+            : workspace().runtime.status === 'BLOCKED'
+              ? 'danger'
+              : 'success'
+        "
+        [dot]="true"
+      >
+        {{ workspace().runtime.status }}
+      </z-badge>
+    </div>
+    <div class="z-cluster">
+      <a zBtn="ghost" size="sm" routerLink="/agents">
+        <z-icon name="smart_toy" size="sm" />
+        Subagent-Studio
+      </a>
+      <a zBtn="ghost" size="sm" routerLink="/graph">
+        <z-icon name="account_tree" size="sm" />
+        Graph &amp; Handoff
+      </a>
+    </div>
+  </div>
+
+  <z-metrics>
+    <z-metric
+      label="AI-Readiness"
+      [value]="auditAll() ? '' + auditAll()!.averageScore : '—'"
+      [unit]="auditAll() ? '%' : ''"
+      [sub]="readinessSub()"
+    />
+    <z-metric
+      label="Kontext-Wächter"
+      [value]="pressure() ? formatPercent(pressure()!.percentUsed) : '—'"
+      [unit]="pressure() ? '%' : ''"
+      [percent]="pressure() ? clampPercent(pressure()!.percentUsed) : null"
+      [sub]="pressureSub()"
+    />
+    <z-metric
+      label="Offene Tasks"
+      [value]="'' + openTasksCount()"
+      [sub]="tasksSub()"
+    />
+  </z-metrics>
+</section>
+
+<ng-content />
+
+@if (workspace().runtime.activeJob || workspace().runtime.queue.length > 0 || activeRunningPipelines().length > 0) {
+  <section class="cp-active-strip" role="status" aria-label="Aktive Jobs und Pipelines">
+    <div class="z-cluster">
+      <z-badge status="info" [dot]="true">AKTIV</z-badge>
+      @if (workspace().runtime.activeJob; as job) {
+        <span class="body-sm">
+          <strong>{{ job.agentName || 'master' }}</strong>
+          <span class="z-mono z-muted"> · {{ job.provider }}</span>
+        </span>
+      }
+      @if (workspace().runtime.queue.length > 0) {
+        <z-badge status="neutral">{{ workspace().runtime.queue.length }} in Queue</z-badge>
+      }
+      @for (run of activeRunningPipelines().slice(0, 2); track run.id) {
+        <z-badge [status]="run.status === 'AWAITING_APPROVAL' ? 'warning' : 'info'" [dot]="true">
+          Pipeline {{ run.id }} · {{ run.status }}
+        </z-badge>
+      }
+    </div>
+    <div class="z-cluster">
+      @if (activeRunningPipelines().length > 0) {
+        <a zBtn="secondary" size="sm" routerLink="/pipelines">
+          <z-icon name="alt_route" size="sm" />
+          Pipelines öffnen
+        </a>
+      }
+      @if (workspace().runtime.activeJob || workspace().runtime.queue.length > 0) {
+        <a zBtn="secondary" size="sm" routerLink="/mission-control">
+          <z-icon name="hub" size="sm" />
+          Live-Stream
+        </a>
+      }
+    </div>
+  </section>
+}
+
+@if (auditError() || showReadinessBanner() || pressure()?.recommendHandoff || lastHandoff()) {
+  <div class="cp-alerts-stack">
+    @if (auditError(); as err) {
+      <z-alert status="danger" title="Status konnte nicht vollständig geladen werden" icon="error" role="alert">
+        {{ err }}
+        <button zBtn="secondary" size="sm" type="button" zAlertAction (click)="refresh.emit()">
+          Erneut laden
+        </button>
+      </z-alert>
+    }
+
+    @if (showReadinessBanner() && auditAll(); as a) {
+      <z-alert
+        [status]="readinessAlertStatus(a.averageScore)"
+        [title]="formatReadinessAlertTitle(a)"
+        icon="auto_fix_high"
+        aria-live="polite"
+      >
+        Erstellt automatisch Code Knowledge Graph, .agentignore, .agent/HANDOFF.md und Contracts über alle Layer — .env und .git/ bleiben geschützt.
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          zAlertAction
+          [loading]="optimizingAll()"
+          (click)="optimizeAll.emit()"
+        >
+          Alle Repos jetzt optimieren
+        </button>
+      </z-alert>
+    }
+
+    @if (pressure()?.recommendHandoff && pressure(); as p) {
+      <z-alert
+        [status]="pressureAlertStatus(p.level)"
+        [title]="'Kontext-Fenster bei ' + formatPercent(p.percentUsed) + '\u00a0% — frisches Handoff empfohlen'"
+        icon="warning"
+        [attr.role]="p.level === 'critical' ? 'alert' : null"
+        [attr.aria-live]="p.level === 'critical' ? null : 'polite'"
+      >
+        {{ p.message }} Komprimiere den aktuellen Stand jetzt als Handoff für eine frische, schnelle Session.
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          zAlertAction
+          [loading]="creatingHandoff()"
+          (click)="quickHandoff.emit()"
+        >
+          Handoff erstellen
+        </button>
+      </z-alert>
+    }
+
+    @if (lastHandoff(); as h) {
+      <z-alert
+        status="success"
+        [title]="'Handoff gespeichert: ' + (h.title || 'Aktueller Projektstand')"
+        icon="check_circle"
+        aria-live="polite"
+      >
+        Kompaktes .agent/HANDOFF.md erstellt (~{{ formatNumber(h.tokenEstimate) }} Tokens, ca. {{ formatNumber(h.savedTokensEstimate) }} Tokens eingespart).
+        <a zBtn="secondary" size="sm" routerLink="/graph" zAlertAction>
+          Im Handoff-Hub öffnen
+        </a>
+      </z-alert>
+    }
+  </div>
+}

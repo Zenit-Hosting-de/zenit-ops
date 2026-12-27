@@ -1,0 +1,66 @@
+:host {
+  display: block;
+}
+
+.gv5-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.gv5-heading {
+  margin: 0;
+}
+
+.gv5-muted-p {
+  margin: 0;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.gv5-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.gv5-token-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-1) var(--space-2);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.gv5-brief-pre {
+  white-space: pre-wrap;
+}
+
+.gv5-latency-grid {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+}
+
+.gv5-latency-card {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
+
+.gv5-latency-value {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--text);
+}

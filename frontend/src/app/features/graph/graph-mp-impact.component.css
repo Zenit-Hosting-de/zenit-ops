@@ -1,0 +1,140 @@
+:host {
+  display: block;
+  min-width: 0;
+}
+
+.gmp-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.gmp-stack-sm {
+  gap: var(--space-2);
+}
+
+.gmp-node-meta {
+  gap: 2px;
+  min-width: 0;
+}
+
+.gmp-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.gmp-endpoint-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 3px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  max-width: 100%;
+  word-break: break-all;
+  transition: border-color 110ms ease, background-color 110ms ease;
+}
+
+.gmp-endpoint-pill:hover {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+}
+
+.gmp-endpoint-pill:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.gmp-impact-form {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: minmax(0, 1fr);
+  align-items: end;
+}
+
+@media (min-width: 820px) {
+  .gmp-impact-form {
+    grid-template-columns: minmax(0, 1fr) 150px auto;
+  }
+}
+
+.gmp-impact-groups {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 900px) {
+  .gmp-impact-groups {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.gmp-impact-group-card {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warning);
+  border-radius: var(--radius-md);
+  align-content: start;
+  min-width: 0;
+}
+
+.gmp-impact-group-card--seed {
+  border-left-color: var(--danger);
+}
+
+.gmp-impact-group-card--ripple {
+  border-left-color: var(--accent);
+}
+
+.gmp-impact-node-list {
+  display: grid;
+  gap: var(--space-1);
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.gmp-impact-node-list:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.gmp-impact-node-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.gmp-cmd-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.gmp-break {
+  word-break: break-word;
+}

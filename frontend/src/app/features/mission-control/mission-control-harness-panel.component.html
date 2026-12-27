@@ -1,0 +1,97 @@
+<z-panel title="Harness-Dateien, Subagents &amp; Job-Historie">
+  <button zBtn="ghost" size="sm" type="button" zPanelActions (click)="reloadDocs.emit()">Neu laden</button>
+
+  <z-tab-group
+    ariaLabel="Harness-Dokumente und Job-Historie"
+    [value]="activeDocTab()"
+    (valueChange)="activeDocTabChange.emit($event)"
+  >
+    <z-tab-panel value="handoff" label="HANDOFF.md">
+      <div class="z-stack mc-tab-body">
+        <textarea
+          zInput
+          id="mc-handoff-editor"
+          aria-label="HANDOFF.md Inhalt"
+          class="ops-editor mc-harness-editor"
+          [ngModel]="handoffContent()"
+          (ngModelChange)="handoffContentChange.emit($event)"
+          (keydown)="onDocEditorKeydown($event, 'HANDOFF.md')"
+          placeholder="# HANDOFF.md"
+        ></textarea>
+        <div class="z-cluster">
+          <button
+            zBtn="primary"
+            size="sm"
+            type="button"
+            (click)="saveDoc.emit({ name: 'HANDOFF.md', content: handoffContent() })"
+          >
+            HANDOFF.md speichern
+          </button>
+          <span class="caption z-subtle">Strg+S</span>
+        </div>
+      </div>
+    </z-tab-panel>
+
+    <z-tab-panel value="contracts" label="CONTRACTS.md">
+      <div class="z-stack mc-tab-body">
+        <textarea
+          zInput
+          id="mc-contracts-editor"
+          aria-label="CONTRACTS.md Inhalt"
+          class="ops-editor mc-harness-editor"
+          [ngModel]="contractsContent()"
+          (ngModelChange)="contractsContentChange.emit($event)"
+          (keydown)="onDocEditorKeydown($event, 'CONTRACTS.md')"
+          placeholder="# CONTRACTS.md"
+        ></textarea>
+        <div class="z-cluster">
+          <button
+            zBtn="primary"
+            size="sm"
+            type="button"
+            (click)="saveDoc.emit({ name: 'CONTRACTS.md', content: contractsContent() })"
+          >
+            CONTRACTS.md speichern
+          </button>
+          <span class="caption z-subtle">Strg+S</span>
+        </div>
+      </div>
+    </z-tab-panel>
+
+    <z-tab-panel value="subagents" label="Subagents">
+      <app-mission-control-subagents-tab
+        [subagents]="subagents()"
+        [subagentRuns]="subagentRuns()"
+        [selectedAgentName]="selectedAgentName()"
+        [selectedAgentContent]="selectedAgentContent()"
+        [selectedAgentSpec]="selectedAgentSpec()"
+        [newAgentName]="newAgentName()"
+        [subagentSpawnPrompt]="subagentSpawnPrompt()"
+        [subagentUseWorktree]="subagentUseWorktree()"
+        [spawningSubagent]="spawningSubagent()"
+        (selectAgent)="selectAgent.emit($event)"
+        (newAgentNameChange)="newAgentNameChange.emit($event)"
+        (createSubagent)="createSubagent.emit()"
+        (subagentSpawnPromptChange)="subagentSpawnPromptChange.emit($event)"
+        (subagentUseWorktreeChange)="subagentUseWorktreeChange.emit($event)"
+        (spawnSelectedSubagent)="spawnSelectedSubagent.emit()"
+        (refreshSubagentRuns)="refreshSubagentRuns.emit()"
+        (cancelSubagentRun)="cancelSubagentRun.emit($event)"
+        (selectedAgentContentChange)="selectedAgentContentChange.emit($event)"
+        (saveSubagent)="saveSubagent.emit()"
+      />
+    </z-tab-panel>
+
+    <z-tab-panel value="history" label="Job-Historie">
+      <app-mission-control-history-tab
+        [jobs]="jobHistory()"
+        [loading]="loadingJobHistory()"
+        [rerunningJobId]="rerunningJobId()"
+        (refresh)="refreshJobHistory.emit()"
+        (rerunJob)="rerunJob.emit($event)"
+        (escalateJob)="escalateJob.emit($event)"
+        (replayJob)="replayJob.emit($event)"
+      />
+    </z-tab-panel>
+  </z-tab-group>
+</z-panel>

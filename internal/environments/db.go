@@ -1,7 +1,6 @@
 package environments
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -9,11 +8,15 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
 )
 
@@ -24,6 +27,13 @@ const (
 )
 
 var (
+	maxLocalPsqlStdoutBytes = 8 * 1024 * 1024 // 8 MiB
+	maxLocalPsqlStderrBytes = 256 * 1024      // 256 KiB
+)
+
+var (
+	metaCmdArgPattern = regexp.MustCompile(`^[A-Za-z0-9_.*"?-]+$`)
+
 	readOnlyAllowedStarts = map[string]bool{
 		"SELECT":  true,
 		"WITH":    true,
@@ -49,41 +59,91 @@ var (
 		"CALL":     true,
 		"DO":       true,
 	}
+	readOnlyBlockedFunctions = map[string]bool{
+		"PG_READ_FILE":               true,
+		"PG_READ_BINARY_FILE":        true,
+		"PG_LS_DIR":                  true,
+		"PG_STAT_FILE":               true,
+		"PG_WRITE_FILE":              true,
+		"PG_TERMINATE_BACKEND":       true,
+		"PG_CANCEL_BACKEND":          true,
+		"PG_RELOAD_CONF":             true,
+		"PG_ROTATE_LOGFILE":          true,
+		"PG_LOGICAL_EMIT_MESSAGE":    true,
+		"LO_IMPORT":                  true,
+		"LO_EXPORT":                  true,
+		"LO_UNLINK":                  true,
+		"DBLINK":                     true,
+		"DBLINK_EXEC":                true,
+		"DBLINK_CONNECT":             true,
+		"DBLINK_CONNECT_U":           true,
+		"DBLINK_SEND_QUERY":          true,
+		"DBLINK_GET_RESULT":          true,
+		"DBLINK_IS_BUSY":             true,
+		"DBLINK_DISCONNECT":          true,
+		"DBLINK_OPEN":                true,
+		"DBLINK_FETCH":               true,
+		"QUERY_TO_XML":               true,
+		"QUERY_TO_XML_AND_XMLSCHEMA": true,
+		"QUERY_TO_XMLSCHEMA":         true,
+		"TABLE_TO_XML":               true,
+		"TABLE_TO_XML_AND_XMLSCHEMA": true,
+		"SCHEMA_TO_XML":              true,
+		"DATABASE_TO_XML":            true,
+		"CURSOR_TO_XML":              true,
+		"SETVAL":                     true,
+		"NEXTVAL":                    true,
+		"SET_CONFIG":                 true,
+	}
 )
 
 // ValidateSQLSafety checks that a SQL query is non-empty, contains no multi-statement semicolon chains,
-// and when readOnly is true only permits safe read-only statements without any mutating keywords.
+// rejects psql backslash meta-commands (except standalone single-line \d, \dt, \d+, \dt+ with safe args),
+// and when readOnly is true only permits safe read-only statements without mutating keywords or functions.
 func ValidateSQLSafety(sql string, readOnly bool) error {
 	trimmed := strings.TrimSpace(sql)
 	if trimmed == "" {
 		return errors.New("SQL query is empty")
 	}
 
-	// Allow psql read-only meta-commands (\d, \dt, \d+, \dt+) when single-line without semicolons.
+	// Allow psql read-only meta-commands (\d, \dt, \d+, \dt+) ONLY as standalone single-line commands.
 	if strings.HasPrefix(trimmed, `\`) {
-		if strings.ContainsAny(trimmed, "\n\r;") {
-			return errors.New("multi-line or chained psql meta-commands are not allowed")
+		if strings.ContainsAny(sql, "\r\v\f") || strings.ContainsAny(trimmed, "\n;") || strings.Contains(trimmed, `\!`) {
+			return errors.New("multi-line, chained, or shell psql meta-commands are not allowed")
 		}
 		fields := strings.Fields(trimmed)
 		cmd := fields[0]
 		if cmd == `\d` || cmd == `\dt` || cmd == `\d+` || cmd == `\dt+` {
-			return nil
+			if len(fields) == 1 {
+				return nil
+			}
+			if len(fields) == 2 && metaCmdArgPattern.MatchString(fields[1]) {
+				return nil
+			}
+			return fmt.Errorf("invalid argument for psql meta-command %q", cmd)
 		}
 		if readOnly {
 			return fmt.Errorf("psql meta-command %q is not permitted in read-only mode", cmd)
 		}
+		return fmt.Errorf("psql meta-command %q is not allowed", cmd)
 	}
 
-	stripped := stripSQLCommentsAndLiterals(trimmed)
+	stripped, quotedIdents, hasUnicodeIdent, trailingSemiIdx := scanSQLCommentsAndLiterals(trimmed)
 	cleaned := strings.TrimSpace(stripped)
 	if cleaned == "" {
 		return errors.New("SQL query contains no executable statement")
 	}
 
-	// Reject multi-statement semicolon chains (allow at most one trailing semicolon).
-	withoutTrailing := strings.TrimRight(cleaned, " \t\n\r")
-	if strings.HasSuffix(withoutTrailing, ";") {
-		withoutTrailing = strings.TrimSpace(strings.TrimSuffix(withoutTrailing, ";"))
+	// Reject any backslash outside comments/literals (blocks \!, \gexec, \copy, \o, \i, \w, \setenv, etc.).
+	if strings.Contains(cleaned, `\`) {
+		return errors.New("psql backslash meta-commands are not allowed")
+	}
+
+	// Reject multi-statement semicolon chains (allow at most one trailing semicolon
+	// followed only by whitespace and closed comments).
+	withoutTrailing := cleaned
+	if trailingSemiIdx >= 0 {
+		withoutTrailing = strings.TrimSpace(stripped[:trailingSemiIdx])
 	}
 	if strings.Contains(withoutTrailing, ";") {
 		return errors.New("multiple SQL statements (semicolon chaining) are not allowed")
@@ -94,6 +154,10 @@ func ValidateSQLSafety(sql string, readOnly bool) error {
 
 	if !readOnly {
 		return nil
+	}
+
+	if hasUnicodeIdent {
+		return errors.New(`Unicode-escaped identifiers (U&"...") are not allowed in read-only mode`)
 	}
 
 	tokens := tokenizeSQLIdentifiers(withoutTrailing)
@@ -111,17 +175,31 @@ func ValidateSQLSafety(sql string, readOnly bool) error {
 		if readOnlyBlockedKeywords[upper] {
 			return fmt.Errorf("keyword %q is blocked in read-only mode", upper)
 		}
+		if readOnlyBlockedFunctions[upper] {
+			return fmt.Errorf("function %q is blocked in read-only mode", upper)
+		}
+	}
+	for _, ident := range quotedIdents {
+		upper := strings.ToUpper(ident)
+		if readOnlyBlockedFunctions[upper] {
+			return fmt.Errorf("function %q is blocked in read-only mode", upper)
+		}
 	}
 	return nil
 }
 
-// stripSQLCommentsAndLiterals removes SQL comments (-- and /* */) and replaces string literals
-// ('...', $$...$$) and quoted identifiers ("...") with spaces so keyword and semicolon scanning
-// cannot be bypassed or triggered by literal contents.
-func stripSQLCommentsAndLiterals(s string) string {
+// scanSQLCommentsAndLiterals removes SQL comments (-- and /* */) and replaces string literals
+// ('...', E'...', U&'...', $$...$$) and quoted identifiers ("...", U&"...") with spaces so keyword,
+// backslash, and semicolon scanning cannot be bypassed or triggered by literal contents. It also
+// extracts unquoted double-quoted identifier names, reports Unicode-escaped identifiers (U&"..."),
+// and returns trailingSemiIdx in stripped when there is exactly one semicolon followed only by
+// whitespace, line comments, and properly closed block comments (otherwise -1).
+func scanSQLCommentsAndLiterals(s string) (stripped string, quotedIdents []string, hasUnicodeIdent bool, trailingSemiIdx int) {
 	var b strings.Builder
 	b.Grow(len(s))
 	n := len(s)
+	semiCount := 0
+	trailingSemiIdx = -1
 	for i := 0; i < n; {
 		// Line comment --
 		if i+1 < n && s[i] == '-' && s[i+1] == '-' {
@@ -147,11 +225,78 @@ func stripSQLCommentsAndLiterals(s string) string {
 					i++
 				}
 			}
+			if depth > 0 {
+				trailingSemiIdx = -1
+			}
+			b.WriteByte(' ')
+			continue
+		}
+		// PostgreSQL C-style escape string E'...' / e'...'
+		if (s[i] == 'E' || s[i] == 'e') && i+1 < n && s[i+1] == '\'' && !isPrecededBySQLIdentChar(s, i) {
+			trailingSemiIdx = -1
+			i += 2
+			for i < n {
+				if s[i] == '\\' {
+					if i+1 < n {
+						i += 2
+						continue
+					}
+					i++
+					continue
+				}
+				if s[i] == '\'' {
+					if i+1 < n && s[i+1] == '\'' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			b.WriteByte(' ')
+			continue
+		}
+		// PostgreSQL Unicode escape string U&'...' / u&'...'
+		if (s[i] == 'U' || s[i] == 'u') && i+2 < n && s[i+1] == '&' && s[i+2] == '\'' && !isPrecededBySQLIdentChar(s, i) {
+			trailingSemiIdx = -1
+			i += 3
+			for i < n {
+				if s[i] == '\'' {
+					if i+1 < n && s[i+1] == '\'' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			b.WriteByte(' ')
+			continue
+		}
+		// PostgreSQL Unicode escape identifier U&"..." / u&"..."
+		if (s[i] == 'U' || s[i] == 'u') && i+2 < n && s[i+1] == '&' && s[i+2] == '"' && !isPrecededBySQLIdentChar(s, i) {
+			trailingSemiIdx = -1
+			hasUnicodeIdent = true
+			i += 3
+			for i < n {
+				if s[i] == '"' {
+					if i+1 < n && s[i+1] == '"' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
 			b.WriteByte(' ')
 			continue
 		}
 		// Single-quoted string literal '...'
 		if s[i] == '\'' {
+			trailingSemiIdx = -1
 			i++
 			for i < n {
 				if s[i] == '\'' {
@@ -169,17 +314,24 @@ func stripSQLCommentsAndLiterals(s string) string {
 		}
 		// Double-quoted identifier "..."
 		if s[i] == '"' {
+			trailingSemiIdx = -1
 			i++
+			var ident strings.Builder
 			for i < n {
 				if s[i] == '"' {
 					if i+1 < n && s[i+1] == '"' {
+						ident.WriteByte('"')
 						i += 2
 						continue
 					}
 					i++
 					break
 				}
+				ident.WriteByte(s[i])
 				i++
+			}
+			if ident.Len() > 0 {
+				quotedIdents = append(quotedIdents, ident.String())
 			}
 			b.WriteByte(' ')
 			continue
@@ -187,10 +339,24 @@ func stripSQLCommentsAndLiterals(s string) string {
 		// Dollar-quoted string $tag$...$tag$
 		if s[i] == '$' {
 			endTag := i + 1
-			for endTag < n && (unicode.IsLetter(rune(s[endTag])) || unicode.IsDigit(rune(s[endTag])) || s[endTag] == '_') {
-				endTag++
+			if endTag < n {
+				firstR, _ := utf8.DecodeRuneInString(s[endTag:])
+				if firstR != '$' && !(unicode.IsLetter(firstR) || firstR == '_') {
+					trailingSemiIdx = -1
+					b.WriteByte(s[i])
+					i++
+					continue
+				}
+			}
+			for endTag < n {
+				r, size := utf8.DecodeRuneInString(s[endTag:])
+				if r == '$' || !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_') {
+					break
+				}
+				endTag += size
 			}
 			if endTag < n && s[endTag] == '$' {
+				trailingSemiIdx = -1
 				tag := s[i : endTag+1]
 				closeIdx := strings.Index(s[endTag+1:], tag)
 				if closeIdx >= 0 {
@@ -202,10 +368,34 @@ func stripSQLCommentsAndLiterals(s string) string {
 				break
 			}
 		}
-		b.WriteByte(s[i])
-		i++
+		// Statement separator ;
+		if s[i] == ';' {
+			semiCount++
+			if semiCount == 1 {
+				trailingSemiIdx = b.Len()
+			} else {
+				trailingSemiIdx = -1
+			}
+			b.WriteByte(';')
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if !unicode.IsSpace(r) {
+			trailingSemiIdx = -1
+		}
+		b.WriteString(s[i : i+size])
+		i += size
 	}
-	return b.String()
+	return b.String(), quotedIdents, hasUnicodeIdent, trailingSemiIdx
+}
+
+func isPrecededBySQLIdentChar(s string, i int) bool {
+	if i <= 0 {
+		return false
+	}
+	r, _ := utf8.DecodeLastRuneInString(s[:i])
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '$'
 }
 
 func tokenizeSQLIdentifiers(s string) []string {
@@ -281,16 +471,17 @@ func RunPostgresQuery(ctx context.Context, env Environment, sshStore *sshclient.
 	}
 
 	var (
-		accessPath string
-		stdout     string
-		stderr     string
-		runErr     error
+		accessPath      string
+		stdout          string
+		stderr          string
+		stdoutTruncated bool
+		runErr          error
 	)
 
 	switch mode {
 	case DBAccessDirect:
 		accessPath = fmt.Sprintf("direct (%s:%d/%s)", host, port, db.Database)
-		stdout, stderr, runErr = runLocalPsql(ctx, host, port, db.Database, db.Username, db.Password, sslMode, query)
+		stdout, stderr, stdoutTruncated, runErr = runLocalPsql(ctx, host, port, db.Database, db.Username, db.Password, sslMode, query, effectiveReadOnly)
 
 	case DBAccessSSHTunnel:
 		if sshStore == nil {
@@ -314,10 +505,18 @@ func RunPostgresQuery(ctx context.Context, env Environment, sshStore *sshclient.
 			localHost, localPortStr, _ := net.SplitHostPort(localAddr)
 			localPort, _ := strconv.Atoi(localPortStr)
 			accessPath = fmt.Sprintf("ssh_tunnel (%s -> %s)", db.SSHHostID, remoteAddr)
-			stdout, stderr, runErr = runLocalPsql(ctx, localHost, localPort, db.Database, db.Username, db.Password, sslMode, query)
+			stdout, stderr, stdoutTruncated, runErr = runLocalPsql(ctx, localHost, localPort, db.Database, db.Username, db.Password, sslMode, query, effectiveReadOnly)
 		} else {
 			accessPath = fmt.Sprintf("ssh_remote_psql (%s -> %s)", db.SSHHostID, remoteAddr)
-			remoteCmd := buildRemotePsqlCommand(host, port, db.Database, db.Username, db.Password, sslMode, query)
+			remoteCmd, err := buildRemotePsqlCommand(host, port, db.Database, db.Username, db.Password, sslMode, query, effectiveReadOnly)
+			if err != nil {
+				return DBQueryResult{
+					OK:         false,
+					AccessPath: accessPath,
+					DurationMs: time.Since(start).Milliseconds(),
+					Error:      err.Error(),
+				}
+			}
 			stdout, stderr, runErr = sshStore.RunRemoteCommand(ctx, db.SSHHostID, remoteCmd)
 		}
 
@@ -333,7 +532,15 @@ func RunPostgresQuery(ctx context.Context, env Environment, sshStore *sshclient.
 			ns = "default"
 		}
 		accessPath = fmt.Sprintf("ssh_k8s_exec (%s -> ns/%s)", db.SSHHostID, ns)
-		remoteCmd := buildK8sExecPsqlCommand(env, query)
+		remoteCmd, err := buildK8sExecPsqlCommand(env, query, effectiveReadOnly)
+		if err != nil {
+			return DBQueryResult{
+				OK:         false,
+				AccessPath: accessPath,
+				DurationMs: time.Since(start).Milliseconds(),
+				Error:      err.Error(),
+			}
+		}
 		stdout, stderr, runErr = sshStore.RunRemoteCommand(ctx, db.SSHHostID, remoteCmd)
 	}
 
@@ -349,12 +556,16 @@ func RunPostgresQuery(ctx context.Context, env Environment, sshStore *sshclient.
 			OK:         false,
 			AccessPath: accessPath,
 			DurationMs: durationMs,
+			Truncated:  stdoutTruncated,
 			RawOutput:  truncateRawOutput(stdout),
 			Error:      errMsg,
 		}
 	}
 
 	cols, rows, truncated := ParseTSVResult(stdout, maxRows)
+	if stdoutTruncated {
+		truncated = true
+	}
 	return DBQueryResult{
 		OK:         true,
 		AccessPath: accessPath,
@@ -410,6 +621,8 @@ func TestPostgresConnection(ctx context.Context, env Environment, sshStore *sshc
 func ParseTSVResult(raw string, maxRows int) (columns []string, rows [][]string, truncated bool) {
 	if maxRows <= 0 {
 		maxRows = defaultDBMaxRows
+	} else if maxRows > maxDBRowsCap {
+		maxRows = maxDBRowsCap
 	}
 	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
@@ -442,7 +655,14 @@ func ParseTSVResult(raw string, maxRows int) (columns []string, rows [][]string,
 
 	columns = strings.Split(lines[startIdx], "\t")
 	dataLines := lines[startIdx+1 : endIdx]
-	rows = make([][]string, 0, min(len(dataLines), maxRows))
+	capHint := len(dataLines)
+	if capHint > maxRows {
+		capHint = maxRows
+	}
+	if capHint < 0 {
+		capHint = 0
+	}
+	rows = make([][]string, 0, capHint)
 	for _, line := range dataLines {
 		if len(rows) >= maxRows {
 			truncated = true
@@ -453,13 +673,14 @@ func ParseTSVResult(raw string, maxRows int) (columns []string, rows [][]string,
 	return columns, rows, truncated
 }
 
-func runLocalPsql(ctx context.Context, host string, port int, database, username, password, sslMode, query string) (string, string, error) {
+func runLocalPsql(ctx context.Context, host string, port int, database, username, password, sslMode, query string, readOnly bool) (string, string, bool, error) {
 	psqlPath, err := exec.LookPath("psql")
 	if err != nil {
-		return "", "", errors.New("psql binary not found in PATH")
+		return "", "", false, errors.New("psql binary not found in PATH")
 	}
 
 	args := []string{
+		"-X",
 		"--no-psqlrc",
 		"-v", "ON_ERROR_STOP=1",
 		"-A",
@@ -474,81 +695,152 @@ func runLocalPsql(ctx context.Context, host string, port int, database, username
 	if database != "" {
 		args = append(args, "-d", database)
 	}
+	args = append(args, "-c", query)
 
 	cmd := exec.CommandContext(ctx, psqlPath, args...)
-	cmd.Stdin = strings.NewReader(query + "\n")
-	envVars := append([]string(nil), os.Environ()...)
+	cmd.Env = buildPsqlEnv(os.Environ(), password, sslMode, readOnly)
+
+	stdoutBuf := gitops.NewLimitedBuffer(maxLocalPsqlStdoutBytes)
+	stderrBuf := gitops.NewLimitedBuffer(maxLocalPsqlStderrBytes)
+	cmd.Stdout = stdoutBuf
+	cmd.Stderr = stderrBuf
+
+	runErr := cmd.Run()
+	stderr := stderrBuf.String()
+	if stderrBuf.Truncated() {
+		stderr += "\n... (stderr truncated)"
+	}
+	return stdoutBuf.String(), stderr, stdoutBuf.Truncated(), runErr
+}
+
+func buildPsqlEnv(base []string, password, sslMode string, readOnly bool) []string {
+	envVars := make([]string, 0, len(base)+3)
+	for _, entry := range base {
+		if password != "" && strings.HasPrefix(entry, "PGPASSWORD=") {
+			continue
+		}
+		if sslMode != "" && strings.HasPrefix(entry, "PGSSLMODE=") {
+			continue
+		}
+		if readOnly && strings.HasPrefix(entry, "PGOPTIONS=") {
+			continue
+		}
+		envVars = append(envVars, entry)
+	}
 	if password != "" {
 		envVars = append(envVars, "PGPASSWORD="+password)
 	}
 	if sslMode != "" {
 		envVars = append(envVars, "PGSSLMODE="+sslMode)
 	}
-	cmd.Env = envVars
-
-	var stdoutBuf, stderrBuf bytes.Buffer
-	cmd.Stdout = &stdoutBuf
-	cmd.Stderr = &stderrBuf
-
-	runErr := cmd.Run()
-	return stdoutBuf.String(), stderrBuf.String(), runErr
+	if readOnly {
+		envVars = append(envVars, "PGOPTIONS=-c default_transaction_read_only=on")
+	}
+	return envVars
 }
 
-func buildRemotePsqlCommand(host string, port int, database, username, password, sslMode, query string) string {
-	b64SQL := base64.StdEncoding.EncodeToString([]byte(query + "\n"))
+func buildRemotePsqlCommand(host string, port int, database, username, password, sslMode, query string, readOnly bool) (string, error) {
+	b64SQL := base64.StdEncoding.EncodeToString([]byte(query))
+	parts := make([]string, 0, 5)
 	var envParts []string
 	if password != "" {
-		envParts = append(envParts, "PGPASSWORD="+shellQuote(password))
+		var err error
+		pgHost := "*"
+		if host != "" {
+			pgHost, err = escapePgpassField(host)
+			if err != nil {
+				return "", fmt.Errorf("invalid pgpass host: %w", err)
+			}
+		}
+		pgPort := "*"
+		if port > 0 {
+			pgPort = strconv.Itoa(port)
+		}
+		pgDB := "*"
+		if database != "" {
+			pgDB, err = escapePgpassField(database)
+			if err != nil {
+				return "", fmt.Errorf("invalid pgpass database: %w", err)
+			}
+		}
+		pgUser := "*"
+		if username != "" {
+			pgUser, err = escapePgpassField(username)
+			if err != nil {
+				return "", fmt.Errorf("invalid pgpass username: %w", err)
+			}
+		}
+		pgPassword, err := escapePgpassField(password)
+		if err != nil {
+			return "", fmt.Errorf("invalid pgpass password: %w", err)
+		}
+		pgpassLine := fmt.Sprintf("%s:%s:%s:%s:%s", pgHost, pgPort, pgDB, pgUser, pgPassword)
+		parts = append(parts,
+			"umask 077",
+			`PGPASS=$(mktemp) || exit 1`,
+			`trap 'rm -f "$PGPASS"' EXIT INT TERM HUP`,
+			fmt.Sprintf(`printf '%%s\n' %s > "$PGPASS" || exit 1`, fsutil.ShellQuote(pgpassLine)),
+		)
+		envParts = append(envParts, `PGPASSFILE="$PGPASS"`)
 	}
 	if sslMode != "" {
-		envParts = append(envParts, "PGSSLMODE="+shellQuote(sslMode))
+		envParts = append(envParts, "PGSSLMODE="+fsutil.ShellQuote(sslMode))
 	}
+	if readOnly {
+		envParts = append(envParts, "PGOPTIONS="+fsutil.ShellQuote("-c default_transaction_read_only=on"))
+	}
+
+	parts = append(parts, fmt.Sprintf(`SQL=$(printf '%%s' %s | base64 -d) || exit 1`, fsutil.ShellQuote(b64SQL)))
+
 	var psqlArgs []string
 	psqlArgs = append(psqlArgs,
-		"psql", "--no-psqlrc",
+		"psql", "-X", "--no-psqlrc",
 		"-v", "ON_ERROR_STOP=1",
 		"-A", "-F", `"$(printf '\t')"`,
 		"-P", "footer=off",
-		"-h", shellQuote(host),
-		"-p", shellQuote(strconv.Itoa(port)),
+		"-h", fsutil.ShellQuote(host),
+		"-p", fsutil.ShellQuote(strconv.Itoa(port)),
 	)
 	if username != "" {
-		psqlArgs = append(psqlArgs, "-U", shellQuote(username))
+		psqlArgs = append(psqlArgs, "-U", fsutil.ShellQuote(username))
 	}
 	if database != "" {
-		psqlArgs = append(psqlArgs, "-d", shellQuote(database))
+		psqlArgs = append(psqlArgs, "-d", fsutil.ShellQuote(database))
 	}
-	prefix := ""
+	psqlArgs = append(psqlArgs, "-c", `"$SQL"`)
+
+	psqlCmd := strings.Join(psqlArgs, " ") + " </dev/null"
 	if len(envParts) > 0 {
-		prefix = "env " + strings.Join(envParts, " ") + " "
+		psqlCmd = strings.Join(envParts, " ") + " " + psqlCmd
 	}
-	return fmt.Sprintf("printf '%%s' %s | base64 -d | %s%s", shellQuote(b64SQL), prefix, strings.Join(psqlArgs, " "))
+	parts = append(parts, psqlCmd)
+	return strings.Join(parts, "; "), nil
 }
 
-func buildK8sExecPsqlCommand(env Environment, query string) string {
+func buildK8sExecPsqlCommand(env Environment, query string, readOnly bool) (string, error) {
 	db := env.Database
 	ns := strings.TrimSpace(env.KubeNamespace)
 	if ns == "" {
 		ns = "default"
 	}
-	b64SQL := base64.StdEncoding.EncodeToString([]byte(query + "\n"))
+	b64SQL := base64.StdEncoding.EncodeToString([]byte(query))
 
 	kubectlBase := "kubectl"
 	if ctxName := strings.TrimSpace(env.KubeContext); ctxName != "" {
-		kubectlBase += " --context " + shellQuote(ctxName)
+		kubectlBase += " --context " + fsutil.ShellQuote(ctxName)
 	}
-	kubectlBase += " -n " + shellQuote(ns)
+	kubectlBase += " -n " + fsutil.ShellQuote(ns)
 
 	// Resolve target pod safely on the jump host.
 	var resolvePod string
 	switch {
 	case strings.TrimSpace(db.K8sPodSelector) != "":
 		resolvePod = fmt.Sprintf(`POD=$(%s get pods -l %s --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')`,
-			kubectlBase, shellQuote(db.K8sPodSelector))
+			kubectlBase, fsutil.ShellQuote(db.K8sPodSelector))
 	case strings.TrimSpace(db.K8sService) != "":
 		svc := strings.TrimSpace(db.K8sService)
 		resolvePod = fmt.Sprintf(`POD=$(%s get pods -l %s --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}'); if [ -z "$POD" ]; then POD=%s; fi`,
-			kubectlBase, shellQuote("app="+svc), shellQuote("svc/"+svc))
+			kubectlBase, fsutil.ShellQuote("app="+svc), fsutil.ShellQuote("svc/"+svc))
 	default:
 		resolvePod = fmt.Sprintf(`POD=$(%s get pods -l app=postgres --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')`,
 			kubectlBase)
@@ -556,49 +848,97 @@ func buildK8sExecPsqlCommand(env Environment, query string) string {
 
 	containerFlag := ""
 	if c := strings.TrimSpace(db.K8sContainer); c != "" {
-		containerFlag = " -c " + shellQuote(c)
+		containerFlag = " -c " + fsutil.ShellQuote(c)
 	}
 
-	var envArgs []string
+	innerParts := make([]string, 0, 6)
+	var envVars []string
 	if db.Password != "" {
-		envArgs = append(envArgs, "PGPASSWORD="+shellQuote(db.Password))
+		innerParts = append(innerParts,
+			"umask 077",
+			`PGPASS=$(mktemp) || exit 1`,
+			`trap 'rm -f "$PGPASS"' EXIT INT TERM HUP`,
+			`cat > "$PGPASS" || exit 1`,
+		)
+		envVars = append(envVars, `PGPASSFILE="$PGPASS"`)
 	}
 	if db.SSLMode != "" {
-		envArgs = append(envArgs, "PGSSLMODE="+shellQuote(db.SSLMode))
+		envVars = append(envVars, "PGSSLMODE="+fsutil.ShellQuote(db.SSLMode))
 	}
+	if readOnly {
+		envVars = append(envVars, "PGOPTIONS="+fsutil.ShellQuote("-c default_transaction_read_only=on"))
+	}
+
+	innerParts = append(innerParts, fmt.Sprintf(`SQL=$(printf '%%s' %s | base64 -d) || exit 1`, fsutil.ShellQuote(b64SQL)))
 
 	var psqlArgs []string
 	psqlArgs = append(psqlArgs,
-		"psql", "--no-psqlrc",
+		"psql", "-X", "--no-psqlrc",
 		"-v", "ON_ERROR_STOP=1",
 		"-A", "-F", `"$(printf '\t')"`,
 		"-P", "footer=off",
 	)
 	if db.Username != "" {
-		psqlArgs = append(psqlArgs, "-U", shellQuote(db.Username))
+		psqlArgs = append(psqlArgs, "-U", fsutil.ShellQuote(db.Username))
 	}
 	if db.Database != "" {
-		psqlArgs = append(psqlArgs, "-d", shellQuote(db.Database))
+		psqlArgs = append(psqlArgs, "-d", fsutil.ShellQuote(db.Database))
 	}
+	psqlArgs = append(psqlArgs, "-c", `"$SQL"`)
 
-	envPrefix := ""
-	if len(envArgs) > 0 {
-		envPrefix = "env " + strings.Join(envArgs, " ") + " "
+	psqlCmd := strings.Join(psqlArgs, " ") + " </dev/null"
+	if len(envVars) > 0 {
+		psqlCmd = strings.Join(envVars, " ") + " " + psqlCmd
 	}
+	innerParts = append(innerParts, psqlCmd)
+	innerScript := strings.Join(innerParts, "; ")
 
-	return fmt.Sprintf(`%s; if [ -z "$POD" ]; then echo %s >&2; exit 1; fi; printf '%%s' %s | base64 -d | %s exec -i "$POD"%s -- %s%s`,
+	if db.Password != "" {
+		var err error
+		pgDB := "*"
+		if db.Database != "" {
+			pgDB, err = escapePgpassField(db.Database)
+			if err != nil {
+				return "", fmt.Errorf("invalid pgpass database: %w", err)
+			}
+		}
+		pgUser := "*"
+		if db.Username != "" {
+			pgUser, err = escapePgpassField(db.Username)
+			if err != nil {
+				return "", fmt.Errorf("invalid pgpass username: %w", err)
+			}
+		}
+		pgPassword, err := escapePgpassField(db.Password)
+		if err != nil {
+			return "", fmt.Errorf("invalid pgpass password: %w", err)
+		}
+		pgpassLine := fmt.Sprintf("*:*:%s:%s:%s", pgDB, pgUser, pgPassword)
+		return fmt.Sprintf(`%s; if [ -z "$POD" ]; then echo %s >&2; exit 1; fi; printf '%%s\n' %s | %s exec -i "$POD"%s -- sh -c %s`,
+			resolvePod,
+			fsutil.ShellQuote("no running postgres pod found in namespace "+ns),
+			fsutil.ShellQuote(pgpassLine),
+			kubectlBase,
+			containerFlag,
+			fsutil.ShellQuote(innerScript),
+		), nil
+	}
+	return fmt.Sprintf(`%s; if [ -z "$POD" ]; then echo %s >&2; exit 1; fi; %s exec "$POD"%s -- sh -c %s`,
 		resolvePod,
-		shellQuote("no running postgres pod found in namespace "+ns),
-		shellQuote(b64SQL),
+		fsutil.ShellQuote("no running postgres pod found in namespace "+ns),
 		kubectlBase,
 		containerFlag,
-		envPrefix,
-		strings.Join(psqlArgs, " "),
-	)
+		fsutil.ShellQuote(innerScript),
+	), nil
 }
 
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+func escapePgpassField(s string) (string, error) {
+	if strings.ContainsAny(s, "\r\n") {
+		return "", errors.New("pgpass field must not contain newline characters")
+	}
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, ":", `\:`)
+	return s, nil
 }
 
 func truncateRawOutput(s string) string {

@@ -524,3 +524,103 @@ func TestStorePersistenceAcrossReload(t *testing.T) {
 		t.Errorf("reloaded raw instance mismatch: %+v", got)
 	}
 }
+
+func TestStoreEncryptsTokensAtRestAndLegacyPlaintext(t *testing.T) {
+	t.Run("encrypts tokens on disk and preserves real TokenHint on reload", func(t *testing.T) {
+		dir := t.TempDir()
+		store1, err := NewStore(dir)
+		if err != nil {
+			t.Fatalf("NewStore(1) failed: %v", err)
+		}
+
+		const plainToken = "glpat-superSecretAtRest4321"
+		added, err := store1.Add(InstanceConfig{
+			Name:     "Encrypted GitLab",
+			Provider: ProviderGitLab,
+			BaseURL:  "https://git.internal.example",
+			Token:    plainToken,
+		})
+		if err != nil {
+			t.Fatalf("Add failed: %v", err)
+		}
+
+		// In-memory store stays plaintext.
+		rawMem, ok := store1.GetRaw(added.ID)
+		if !ok || rawMem.Token != plainToken {
+			t.Fatalf("expected plaintext token in memory, got ok=%v token=%q", ok, rawMem.Token)
+		}
+
+		// Disk file must contain enc:v1: and never the raw token.
+		diskBytes, err := os.ReadFile(filepath.Join(dir, "forges.json"))
+		if err != nil {
+			t.Fatalf("read forges.json: %v", err)
+		}
+		diskStr := string(diskBytes)
+		if strings.Contains(diskStr, plainToken) {
+			t.Fatalf("forges.json leaked plaintext token on disk")
+		}
+		if !strings.Contains(diskStr, `"enc:v1:`) {
+			t.Fatalf("expected encrypted token prefix enc:v1: in forges.json, got:\n%s", diskStr)
+		}
+
+		// Reloading decrypts before computing HasToken and TokenHint.
+		store2, err := NewStore(dir)
+		if err != nil {
+			t.Fatalf("NewStore(2) failed: %v", err)
+		}
+		masked, ok := store2.Get(added.ID)
+		if !ok {
+			t.Fatalf("reloaded instance missing")
+		}
+		wantHint := MaskToken(plainToken)
+		if !masked.HasToken || masked.Token != "" || masked.TokenHint != wantHint {
+			t.Fatalf("reloaded masked metadata mismatch: hasToken=%v token=%q hint=%q wantHint=%q", masked.HasToken, masked.Token, masked.TokenHint, wantHint)
+		}
+		if strings.HasPrefix(masked.TokenHint, "enc:") {
+			t.Fatalf("TokenHint must reflect real token, not ciphertext: %q", masked.TokenHint)
+		}
+		rawReload, ok := store2.GetRaw(added.ID)
+		if !ok || rawReload.Token != plainToken {
+			t.Fatalf("reloaded raw token mismatch: ok=%v token=%q", ok, rawReload.Token)
+		}
+	})
+
+	t.Run("legacy plaintext loads cleanly without creating vault key", func(t *testing.T) {
+		dir := t.TempDir()
+		const legacyToken = "ghp_legacyPlaintextToken5678"
+		legacyJSON := `{
+  "instances": [
+    {
+      "id": "forge-legacy01",
+      "name": "Legacy GitHub",
+      "provider": "github",
+      "baseUrl": "https://github.com",
+      "apiBaseUrl": "https://api.github.com",
+      "token": "` + legacyToken + `"
+    }
+  ]
+}
+`
+		if err := os.WriteFile(filepath.Join(dir, "forges.json"), []byte(legacyJSON), 0o600); err != nil {
+			t.Fatalf("write legacy forges.json: %v", err)
+		}
+
+		store, err := NewStore(dir)
+		if err != nil {
+			t.Fatalf("NewStore(legacy) failed: %v", err)
+		}
+		masked, ok := store.Get("forge-legacy01")
+		if !ok || !masked.HasToken || masked.TokenHint != MaskToken(legacyToken) {
+			t.Fatalf("unexpected legacy masked instance: ok=%v inst=%+v", ok, masked)
+		}
+		raw, ok := store.GetRaw("forge-legacy01")
+		if !ok || raw.Token != legacyToken {
+			t.Fatalf("unexpected legacy raw instance: ok=%v inst=%+v", ok, raw)
+		}
+
+		keyPath := filepath.Join(dir, "keys", ".vault.key")
+		if _, err := os.Stat(keyPath); !os.IsNotExist(err) {
+			t.Fatalf("expected .vault.key NOT to be created on legacy plaintext load, stat err=%v", err)
+		}
+	})
+}

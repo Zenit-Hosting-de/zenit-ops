@@ -1,0 +1,88 @@
+<section class="cp-quick-launcher" aria-label="Schnellstart für Pipeline, Agent-Prompt oder Quick-Task">
+  <div class="cp-quick-launcher__head">
+    <div class="cp-quick-launcher__lead">
+      <div class="z-cluster">
+        <z-icon name="bolt" size="sm" />
+        <span class="title-sm">Schnellstart</span>
+      </div>
+      <z-segment
+        ariaLabel="Schnellstart-Modus"
+        [options]="quickModeOptions"
+        [value]="mode()"
+        (valueChange)="modeChange.emit($event)"
+      />
+    </div>
+
+    <div class="cp-quick-launcher__target">
+      @if (isHubSelected() && mode() !== 'task') {
+        <z-badge status="info" [dot]="true">Steuerer-Hub</z-badge>
+      }
+      @if (layers().length > 0) {
+        <div class="cp-quick-launcher__select">
+          <z-select size="sm">
+            <select
+              aria-label="Ziel-Layer oder Steuerer auswählen"
+              [ngModel]="layerId()"
+              (ngModelChange)="layerIdChange.emit($event)"
+            >
+              @if (mode() !== 'pipeline') {
+                <option value="">Master-Orchestrator ({{ workspaceName() }})</option>
+              }
+              @for (layer of layers(); track layer.id) {
+                <option [value]="layer.id">
+                  {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+                </option>
+              }
+            </select>
+          </z-select>
+        </div>
+      }
+    </div>
+  </div>
+
+  @if (mode() === 'pipeline' && layers().length === 0) {
+    <div class="cp-quick-launcher__foot">
+      <span class="body-sm cp-muted-p">
+        Für Multi-Repo-Pipelines sind noch keine Layer konfiguriert — wechsle auf „Agent-Prompt“ oder richte Layer ein.
+      </span>
+      <a zBtn="secondary" size="sm" routerLink="/pipelines">
+        <z-icon name="alt_route" size="sm" />
+        Layer konfigurieren
+      </a>
+    </div>
+  } @else {
+    <div class="cp-quick-launcher__row">
+      <textarea
+        zInput
+        rows="2"
+        class="cp-quick-launcher__textarea"
+        aria-label="Auftrag, Ticket oder Quick-Task eingeben"
+        [placeholder]="placeholder()"
+        [ngModel]="promptText()"
+        (ngModelChange)="promptTextChange.emit($event)"
+        (keydown)="onComposerKeydown($event)"
+      ></textarea>
+      <div class="z-cluster">
+        <button
+          zBtn="primary"
+          type="button"
+          [loading]="submitting()"
+          [disabled]="!canSubmit()"
+          (click)="submitAction.emit()"
+        >
+          <z-icon [name]="submitIcon()" size="sm" />
+          {{ submitLabel() }}
+        </button>
+      </div>
+    </div>
+
+    <div class="cp-quick-launcher__foot">
+      <span class="caption z-subtle">
+        Strg+Enter zum {{ mode() === 'task' ? 'Anlegen' : 'Starten' }} · {{ targetHint() }}
+      </span>
+      @if (error(); as qErr) {
+        <span class="caption cp-quick-launcher__error" role="alert">{{ qErr }}</span>
+      }
+    </div>
+  }
+</section>

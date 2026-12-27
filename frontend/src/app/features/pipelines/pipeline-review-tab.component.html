@@ -1,0 +1,627 @@
+<div class="z-stack pipe-tab-body">
+  @if (!run()) {
+    <z-alert status="info" title="Noch kein Pipeline-Run ausgewählt">
+      Starte zuerst eine Pipeline im Tab „Live-Pipeline-View“, um hier alle geänderten Repos gemeinsam zu prüfen und verknüpfte PRs / MRs zu erstellen.
+    </z-alert>
+  } @else {
+    @let r = run()!;
+    @let stats = revStats()!;
+    @let wt = revWt()!;
+    @let rev = reviewData();
+    @let deployLayers = configuredDeployLayers();
+    <z-panel [title]="'Cross-Repo Review-Center — ' + r.id">
+      <div class="z-cluster" zPanelActions>
+        <button zBtn="secondary" size="sm" type="button" [loading]="loadingReview()" (click)="reloadReview.emit(r.id)">
+          Diffs aktualisieren
+        </button>
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [disabled]="isRunActive(r)"
+          [loading]="mergingWorktrees()"
+          (click)="mergeWorktrees.emit(r.id)"
+        >
+          <z-icon name="merge" size="sm" />
+          Lokal mergen
+        </button>
+        <button zBtn="ghost" size="sm" type="button" [loading]="cleaningWorktrees()" (click)="cleanupWorktrees.emit(r.id)">
+          Worktrees aufräumen
+        </button>
+      </div>
+
+      <div class="z-stack">
+        <div class="pipe-run-summary caption">
+          <div class="z-cluster">
+            <z-badge [status]="runBadgeStatus(r.status)" [dot]="true">{{ r.status }}</z-badge>
+            <z-badge [status]="stats.done === stats.total && stats.total > 0 ? 'success' : stats.done > 0 ? 'info' : 'neutral'">
+              {{ stats.done }}/{{ stats.total }} DONE
+            </z-badge>
+            @if (stats.failed > 0) {
+              <z-badge status="danger" [dot]="true">
+                {{ stats.failed }} {{ stats.failedHook === stats.failed ? 'FAILED_HOOK' : 'FAILED' }}
+              </z-badge>
+            }
+            @if (stats.awaitingApproval > 0) {
+              <z-badge status="warning" [dot]="true">{{ stats.awaitingApproval }} AWAITING_APPROVAL</z-badge>
+            }
+            <span class="z-mono z-muted">Gesamtkosten: <strong>{{ formatCostUsd(runCost()) }}</strong></span>
+          </div>
+          <div class="z-cluster">
+            @if (wt.hasChanges) {
+              <z-badge status="warning" [dot]="true">
+                Worktree-Änderungen: {{ wt.changedRepos }} Repo(s){{ wt.changedFiles > 0 ? ' · ' + wt.changedFiles + ' Datei(en)' : '' }}
+              </z-badge>
+            } @else {
+              <z-badge status="neutral">Keine Worktree-Änderungen</z-badge>
+            }
+          </div>
+        </div>
+
+        @if (partialSuccess()) {
+          <div class="pipe-partial-callout">
+            <div class="z-cluster">
+              <z-badge status="success" [dot]="true">Teil-Übernahme</z-badge>
+              <span class="body-sm">
+                <strong>{{ stats.done }}/{{ stats.total }} Layer</strong> sind <code>DONE</code>, während {{ stats.failed > 0 ? stats.failed + ' Layer fehlgeschlagen' : 'weitere Layer noch offen' }} sind. Grüne Layer mit Änderungen sind vorausgewählt — du kannst PRs/MRs gezielt ohne fehlgeschlagene Repos erstellen.
+              </span>
+            </div>
+          </div>
+        }
+
+        @if (rev && rev.changedRepos > 0) {
+          <div class="pipe-pr-selection-bar caption">
+            <div class="z-cluster">
+              <span class="z-mono">
+                Auswahl für PRs/MRs: <strong>{{ selectedPRLayerIds().length }} / {{ rev.changedRepos }}</strong> geänderte Repo(s)
+              </span>
+            </div>
+            <div class="z-cluster">
+              @if (doneChangedReviewLayersCount() > 0) {
+                <button zBtn="secondary" size="sm" type="button" (click)="selectDonePRLayers.emit()">
+                  Nur DONE auswählen ({{ doneChangedReviewLayersCount() }})
+                </button>
+              }
+              <button zBtn="ghost" size="sm" type="button" (click)="selectAllPRLayers.emit()">
+                Alle geänderten ({{ rev.changedRepos }})
+              </button>
+              <button zBtn="ghost" size="sm" type="button" (click)="clearPRLayers.emit()">
+                Keine
+              </button>
+            </div>
+          </div>
+        }
+
+        <div class="ops-form-row">
+          <z-field label="Optionales PR-Titel-Präfix" for="pr-prefix">
+            <input
+              zInput
+              id="pr-prefix"
+              name="prTitlePrefix"
+              [ngModel]="prTitlePrefix()"
+              (ngModelChange)="prTitlePrefix.set($event)"
+              placeholder="z. B. feat(app):"
+            />
+          </z-field>
+          <div class="z-cluster pipe-align-end">
+            <z-toggle [checked]="prDraft()" (checkedChange)="prDraft.set($event)" ariaLabel="Als Draft-PR erstellen" />
+            <span class="body-sm">Als Draft-PR</span>
+            <z-toggle
+              [checked]="prAutoMergeWhenGreen()"
+              (checkedChange)="prAutoMergeWhenGreen.set($event)"
+              ariaLabel="Auto-Merge aktivieren wenn CI grün ist"
+            />
+            <span class="body-sm">Auto-Merge wenn grün</span>
+            <button
+              zBtn="secondary"
+              type="button"
+              [disabled]="!canCreateOrPreviewPRs()"
+              [loading]="previewingPRs()"
+              (click)="previewPRs.emit(r.id)"
+            >
+              <z-icon name="visibility" size="sm" />
+              PR-Vorschau (Dry-Run)
+            </button>
+            <button
+              zBtn="primary"
+              type="button"
+              [disabled]="!canCreateOrPreviewPRs()"
+              [loading]="creatingPRs()"
+              (click)="createPRs.emit(r.id)"
+            >
+              <z-icon name="call_merge" size="sm" />
+              Verknüpfte PRs / MRs erstellen ({{ prActionTargetCount() }} Repos)
+            </button>
+            @if (hasConfiguredDeployLayers()) {
+              <button
+                zBtn="ghost"
+                type="button"
+                [disabled]="r.status === 'RUNNING'"
+                [loading]="deployingRun()"
+                (click)="deployRun.emit({ runId: r.id, dryRun: true })"
+              >
+                <z-icon name="visibility" size="sm" />
+                Deploy Dry-Run
+              </button>
+              <button
+                zBtn="secondary"
+                type="button"
+                [disabled]="r.status === 'RUNNING'"
+                [loading]="deployingRun()"
+                (click)="deployRun.emit({ runId: r.id })"
+              >
+                <z-icon name="rocket_launch" size="sm" />
+                Alle deployen
+              </button>
+            }
+          </div>
+        </div>
+
+        @if (deployLayers.length > 0) {
+          <div class="z-stack pipe-stack-md">
+            <div class="pipe-flow-canvas">
+              <div class="pipe-flow-node" [class.pipe-flow-node--done]="r.status === 'DONE'" [class.pipe-flow-node--active]="r.status === 'RUNNING'">
+                <div class="z-cluster pipe-between">
+                  <span class="caption z-muted">1. Pipeline</span>
+                  <z-badge [status]="r.status === 'DONE' ? 'success' : r.status === 'FAILED' ? 'danger' : 'info'">{{ r.status }}</z-badge>
+                </div>
+                <strong class="body-sm">Code &amp; Verifier</strong>
+                <span class="caption z-muted">{{ stats.done }}/{{ stats.total }} Ebenen</span>
+              </div>
+
+              <div class="pipe-flow-arrow" aria-hidden="true">→</div>
+
+              <div class="pipe-flow-node pipe-flow-node--done">
+                <div class="z-cluster pipe-between">
+                  <span class="caption z-muted">2. Merge</span>
+                  <z-badge status="success">Auto-Merge</z-badge>
+                </div>
+                <strong class="body-sm">GitLab MR / PR</strong>
+                <span class="caption z-muted">Merge bei grüner CI</span>
+              </div>
+
+              <div class="pipe-flow-arrow" aria-hidden="true">→</div>
+
+              <div class="pipe-flow-node" [class.pipe-flow-node--done]="hasDeployedEnv(r, 'dev')" [class.pipe-flow-node--active]="!hasDeployedEnv(r, 'dev')">
+                <div class="z-cluster pipe-between">
+                  <span class="caption z-muted">3. Dev</span>
+                  <z-badge [status]="hasDeployedEnv(r, 'dev') ? 'success' : 'info'">
+                    {{ hasDeployedEnv(r, 'dev') ? 'Deployed' : 'Auto' }}
+                  </z-badge>
+                </div>
+                <strong class="body-sm">Dev-Release</strong>
+                <div class="z-cluster">
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    [disabled]="r.status === 'RUNNING'"
+                    [loading]="deployingRun()"
+                    (click)="deployRun.emit({ runId: r.id, dryRun: true, environment: 'dev' })"
+                  >
+                    Dry-Run
+                  </button>
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [disabled]="r.status === 'RUNNING'"
+                    [loading]="deployingRun()"
+                    (click)="deployRun.emit({ runId: r.id, skipWaitForMerge: true, environment: 'dev' })"
+                  >
+                    Dev Deploy
+                  </button>
+                </div>
+              </div>
+
+              <div class="pipe-flow-arrow" aria-hidden="true">→</div>
+
+              <div class="pipe-flow-node pipe-flow-node--prod">
+                <div class="z-cluster pipe-between">
+                  <span class="caption z-muted">4. Prod</span>
+                  <z-badge [status]="hasDeployedEnv(r, 'prod') ? 'success' : 'warning'">
+                    {{ hasDeployedEnv(r, 'prod') ? 'Released' : '1-Klick' }}
+                  </z-badge>
+                </div>
+                <strong class="body-sm">Prod-Release</strong>
+                <input
+                  zInput
+                  id="pipe-prod-release-tag"
+                  name="prodReleaseTag"
+                  aria-label="Prod-Release-Tag"
+                  [mono]="true"
+                  [ngModel]="prodReleaseTag()"
+                  (ngModelChange)="prodReleaseTag.set($event)"
+                  placeholder="Tag z. B. v1.0.0-rc.4"
+                />
+                <div class="z-cluster">
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    [disabled]="r.status === 'RUNNING'"
+                    [loading]="deployingRun()"
+                    (click)="prodRelease.emit({ runId: r.id, dryRun: true })"
+                  >
+                    Dry-Run
+                  </button>
+                  <button
+                    zBtn="primary"
+                    size="sm"
+                    type="button"
+                    [disabled]="r.status === 'RUNNING'"
+                    [loading]="deployingRun()"
+                    (click)="prodRelease.emit({ runId: r.id, dryRun: false })"
+                  >
+                    <z-icon name="rocket_launch" size="sm" />
+                    Prod-Release
+                  </button>
+                  <a
+                    zBtn="ghost"
+                    size="sm"
+                    [routerLink]="['/releases']"
+                    [queryParams]="{ layerId: primaryProdLayerId() || undefined, tag: prodReleaseTag().trim() || undefined }"
+                  >
+                    <z-icon name="new_releases" size="sm" />
+                    Release-Studio
+                  </a>
+                </div>
+              </div>
+            </div>
+
+            @if (eventAutomations().length > 0) {
+              <div class="pipe-auto-strip" aria-label="Verknüpfte Event-Automationen">
+                <div class="z-cluster">
+                  <z-icon name="bolt" size="sm" />
+                  <span class="caption z-muted">Event-Automationen (n8n):</span>
+                  @for (evAuto of eventAutomations(); track evAuto.id) {
+                    <z-badge [status]="evAuto.lastStatus === 'error' ? 'danger' : evAuto.lastStatus === 'ok' ? 'success' : 'info'">
+                      {{ evAuto.triggerEvent }} → {{ evAuto.name }}{{ evAuto.lastStatus === 'ok' ? ' · OK' : evAuto.lastStatus === 'error' ? ' · Fehler' : '' }}
+                    </z-badge>
+                  }
+                </div>
+                <a zBtn="ghost" size="sm" routerLink="/automations">
+                  <z-icon name="hub" size="sm" />
+                  Automationen
+                </a>
+              </div>
+            }
+
+            <div class="z-cluster pipe-between">
+              <span class="title-sm">Release &amp; Deployment-Strategien ({{ deployLayers.length }} Ebenen)</span>
+              <div class="z-cluster">
+                <span class="caption z-muted">Ansicht:</span>
+                @for (envOpt of ['dev', 'staging', 'prod']; track envOpt) {
+                  <button
+                    [zBtn]="selectedDeployEnv() === envOpt ? 'secondary' : 'ghost'"
+                    size="sm"
+                    type="button"
+                    (click)="deployEnvChange.emit(envOpt)"
+                  >
+                    {{ envOpt }}
+                  </button>
+                }
+              </div>
+            </div>
+            <div class="pipe-deploy-grid">
+              @for (dl of deployLayers; track dl.id) {
+                @let dRes = deployResultForLayer(r, dl.id, selectedDeployEnv());
+                <div
+                  class="pipe-deploy-card"
+                  [class.pipe-deploy-card--ssh]="!dRes && dl.deployMode === 'ssh'"
+                  [class.pipe-deploy-card--ci]="!dRes && dl.deployMode === 'gitlab-ci'"
+                  [class.pipe-deploy-card--ok]="dRes && (dRes.status === 'deployed' || dRes.status === 'ci_triggered' || dRes.status === 'dry_run')"
+                  [class.pipe-deploy-card--fail]="dRes && dRes.status === 'failed'"
+                >
+                  <div class="pipe-deploy-card__head">
+                    <div class="z-cluster">
+                      <strong>{{ dl.name || dl.id }}</strong>
+                      <z-badge status="neutral">{{ selectedDeployEnv() }}</z-badge>
+                    </div>
+                    <div class="z-cluster">
+                      @if (dl.autoMergeWhenGreen) {
+                        <z-badge status="success">Auto-Merge</z-badge>
+                      }
+                      @if (dRes) {
+                        <z-badge
+                          [status]="
+                            dRes.status === 'failed'
+                              ? 'danger'
+                              : dRes.status === 'rolled_back'
+                                ? 'warning'
+                                : dRes.status === 'dry_run' || dRes.status === 'running'
+                                  ? 'info'
+                                  : 'success'
+                          "
+                        >
+                          {{ deployStatusLabel(dRes) }}
+                        </z-badge>
+                        @if (dRes.cleanupDone) {
+                          <z-badge status="neutral">Cleanup OK</z-badge>
+                        }
+                      } @else {
+                        <z-badge [status]="dl.deployMode === 'ssh' ? 'warning' : 'info'">
+                          {{ dl.deployMode === 'ssh' ? 'SSH' : 'GitLab CI' }}
+                        </z-badge>
+                      }
+                    </div>
+                  </div>
+
+                  <div class="pipe-deploy-card__meta caption z-mono">
+                    <div>
+                      Ziel-Branch: <strong>{{ dl.targetBranch || 'Repo-Default' }}</strong>
+                      @if (dl.deployMode === 'ssh') {
+                        · Server: <strong>{{ dl.deployTarget || 'nicht gesetzt' }}</strong>
+                      } @else {
+                        · Merge &amp; Deploy über CI
+                      }
+                    </div>
+                    @if (dl.deployMode === 'ssh' && dl.deployCommand) {
+                      <div class="pipe-cmd-clamp" [title]="dl.deployCommand">Cmd: {{ dl.deployCommand }}</div>
+                    }
+                    @if (dl.deployHealthCheckUrl) {
+                      <div>
+                        Health: {{ dl.deployHealthCheckUrl }}
+                        @if (dl.deployRollbackCommand) {
+                          · Auto-Rollback
+                        }
+                      </div>
+                    }
+                    @if (dRes) {
+                      <div>
+                        @if (dRes.error) {
+                          Fehler: {{ dRes.error }}
+                        } @else if (dRes.message) {
+                          {{ dRes.message }}
+                        }
+                        @if (deployDurationLabel(dRes); as dur) {
+                          <span class="z-muted"> · {{ dur }}</span>
+                        }
+                      </div>
+                    }
+                  </div>
+
+                  @if (dRes && (dRes.stdout || dRes.preCommandOutput || dRes.healthCheckOutput || dRes.rollbackOutput || dRes.command)) {
+                    <z-disclosure
+                      title="Deploy-Log &amp; Health-Check"
+                      [summary]="dRes.healthCheckStatus === 'passed' ? 'Health OK' : dRes.healthCheckStatus === 'failed' ? 'Health FAIL' : ''"
+                    >
+                      <div class="z-stack caption z-mono pipe-stack-xs">
+                        @if (dRes.command) {
+                          <pre class="pipe-diff-pre">$ {{ dRes.command }}</pre>
+                        }
+                        @if (dRes.preCommandOutput) {
+                          <pre class="pipe-diff-pre">{{ dRes.preCommandOutput }}</pre>
+                        }
+                        @if (dRes.stdout) {
+                          <pre class="pipe-diff-pre">{{ dRes.stdout }}</pre>
+                        }
+                        @if (dRes.healthCheckOutput) {
+                          <div>Health-Check ({{ dRes.healthCheckStatus }}): {{ dRes.healthCheckOutput }}</div>
+                        }
+                        @if (dRes.rollbackOutput) {
+                          <div>Rollback ({{ dRes.rollbackStatus }}): {{ dRes.rollbackOutput }}</div>
+                        }
+                      </div>
+                    </z-disclosure>
+                  }
+
+                  <div class="pipe-deploy-card__actions">
+                    @let layerPrUrl = dRes?.prUrl || r.layers[dl.id]?.prUrl;
+                    @if (layerPrUrl) {
+                      <a zBtn="ghost" size="sm" [href]="layerPrUrl" target="_blank" rel="noopener noreferrer">
+                        {{ prLinkLabel(layerPrUrl) }}
+                      </a>
+                    }
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      [disabled]="r.status === 'RUNNING'"
+                      [loading]="deployingRun()"
+                      (click)="deployRun.emit({ runId: r.id, layerIds: [dl.id], dryRun: true })"
+                    >
+                      Dry-Run
+                    </button>
+                    @if (dl.deployMode === 'ssh' && dl.deployAfterMerge) {
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        title="Deployed sofort den aktuellen Stand von {{ dl.targetBranch || 'main' }} ohne auf MR-Merge zu warten"
+                        [disabled]="r.status === 'RUNNING'"
+                        [loading]="deployingRun()"
+                        (click)="deployRun.emit({ runId: r.id, layerIds: [dl.id], skipWaitForMerge: true })"
+                      >
+                        Sofort deployen
+                      </button>
+                    }
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [disabled]="r.status === 'RUNNING'"
+                      [loading]="deployingRun()"
+                      (click)="deployRun.emit({ runId: r.id, layerIds: [dl.id], asyncMode: !!dl.deployAfterMerge })"
+                    >
+                      <z-icon name="rocket_launch" size="sm" />
+                      Deploy
+                    </button>
+                  </div>
+                </div>
+              }
+            </div>
+          </div>
+        }
+
+        @if (lastMergeResult(); as mergeRes) {
+          <z-alert
+            [status]="hasMergeErrors(mergeRes) ? 'warning' : 'success'"
+            title="Lokales Merge-Ergebnis (--no-ff)"
+          >
+            <div class="z-stack pipe-stack-xs">
+              @for (m of mergeRes.results; track m.layerId) {
+                <div class="z-cluster caption z-mono">
+                  <z-badge [status]="m.error ? 'danger' : m.merged ? 'success' : 'neutral'">
+                    {{ m.layerName || m.layerId }}
+                  </z-badge>
+                  <span>{{ m.sourceBranch }} → {{ m.targetBranch || 'main' }}</span>
+                  @if (m.commitSha) {
+                    <span class="z-subtle">{{ m.commitSha.slice(0, 8) }}</span>
+                  }
+                  @if (m.error) {
+                    <span>{{ m.error }}</span>
+                  } @else if (m.message) {
+                    <span class="z-muted">{{ m.message }}</span>
+                  }
+                </div>
+              }
+            </div>
+          </z-alert>
+        }
+
+        @if (lastPRResults(); as prRes) {
+          @if (prRes.dryRun) {
+            <z-alert status="info" title="PR-Vorschau (Dry-Run — noch nichts gepusht oder erstellt)">
+              <div class="z-stack pipe-stack-sm">
+                @if (prRes.preview && prRes.preview.length > 0) {
+                  @for (item of prRes.preview; track item.layerId) {
+                    <div class="pipe-pr-preview-card">
+                      <div class="ops-pipe-node__head">
+                        <div class="z-cluster">
+                          <z-badge status="info">{{ item.layerName || item.layerId }}</z-badge>
+                          @if (item.role) {
+                            <z-badge status="neutral">{{ item.role }}</z-badge>
+                          }
+                          @if (item.draft) {
+                            <z-badge status="warning">Draft</z-badge>
+                          }
+                          <span class="caption z-mono">{{ item.branch }} → {{ item.baseBranch || 'main' }}</span>
+                        </div>
+                        <span class="caption z-mono z-muted">
+                          {{ item.changedFiles?.length ?? 0 }} Dateien · {{ item.commitCount ?? 0 }} Commits
+                        </span>
+                      </div>
+                      <div class="body-sm"><strong>{{ item.title }}</strong></div>
+                      <div class="caption z-mono z-subtle">Repo: {{ item.repoPath }}</div>
+                      @if (item.diffStat || item.body) {
+                        <z-disclosure title="PR-Body &amp; Diff-Stat anzeigen" [summary]="item.commitMsg || ''">
+                          <div class="z-stack pipe-stack-sm">
+                            @if (item.diffStat) {
+                              <pre class="ops-pipe-log mono-sm">{{ item.diffStat }}</pre>
+                            }
+                            @if (item.body) {
+                              <pre class="ops-pipe-log mono-sm">{{ item.body }}</pre>
+                            }
+                          </div>
+                        </z-disclosure>
+                      }
+                    </div>
+                  }
+                }
+                @if (prRes.results && prRes.results.length > 0) {
+                  @for (item of prRes.results; track item.layerId) {
+                    @if (item.error || item.skipped) {
+                      <div class="z-cluster caption z-mono">
+                        <z-badge [status]="item.error ? 'danger' : 'neutral'">{{ item.layerId }}</z-badge>
+                        <span>{{ item.error || item.message }}</span>
+                      </div>
+                    }
+                  }
+                }
+                @if ((!prRes.preview || prRes.preview.length === 0) && (!prRes.results || prRes.results.length === 0)) {
+                  <span class="caption z-muted">Keine geänderten Repositories für Pull Requests gefunden.</span>
+                }
+              </div>
+            </z-alert>
+          } @else {
+            <z-alert status="success" title="Cross-Repo PR-Ergebnis">
+              <div class="z-stack pipe-stack-xs">
+                @for (item of prRes.results; track item.layerId) {
+                  <div class="z-cluster caption z-mono">
+                    <z-badge [status]="item.error ? 'danger' : item.skipped ? 'neutral' : 'success'">
+                      {{ item.layerId }}
+                    </z-badge>
+                    @if (item.url) {
+                      <a [href]="item.url" target="_blank" rel="noopener noreferrer">{{ item.url }}</a>
+                    } @else {
+                      <span>{{ item.error || item.message }}</span>
+                    }
+                  </div>
+                }
+              </div>
+            </z-alert>
+          }
+        }
+      </div>
+    </z-panel>
+
+    @if (rev) {
+      @for (lr of rev.layers; track lr.layerId) {
+        @let revExec = r.layers?.[lr.layerId];
+        @let revLayerCost = liveLayerCost(r.id, lr.layerId, revExec);
+        <z-panel [title]="lr.layerName + ' (' + (lr.role || lr.layerId) + ')'">
+          <div class="z-cluster" zPanelActions>
+            @if (revExec) {
+              <z-badge [status]="layerBadgeStatus(revExec.status)" [dot]="true">{{ revExec.status }}</z-badge>
+            }
+            @if (revLayerCost > 0) {
+              <z-badge status="neutral">{{ formatCostUsd(revLayerCost) }}</z-badge>
+            }
+            @if (lr.branch) {
+              <z-badge status="info">{{ lr.branch }}</z-badge>
+            }
+            @if (lr.usingWorktree) {
+              <z-badge status="success">Worktree</z-badge>
+            }
+            @if (lr.hasChanges) {
+              <z-badge status="warning">{{ lr.changedFiles.length }} Dateien · {{ lr.commitCount }} Commits</z-badge>
+              <z-checkbox
+                [checked]="isPRLayerSelected(lr.layerId)"
+                (checkedChange)="togglePRLayer.emit({ layerId: lr.layerId, checked: $event })"
+                [ariaLabel]="'Layer ' + lr.layerName + ' für PR/MR auswählen'"
+              >
+                Für PR/MR
+              </z-checkbox>
+            } @else {
+              <z-badge status="neutral">Keine Änderungen</z-badge>
+            }
+            @if (lr.prUrl) {
+              <a zBtn="secondary" size="sm" [href]="lr.prUrl" target="_blank" rel="noopener noreferrer">
+                {{ prLinkLabel(lr.prUrl) }}
+              </a>
+            }
+          </div>
+
+          <div class="z-stack">
+            <div class="caption z-mono z-subtle">
+              Repo: {{ lr.repoPath }}
+              @if (lr.usingWorktree) {
+                · Worktree: {{ lr.workDir }}
+              }
+            </div>
+
+            @if (revExec && (revExec.status === 'FAILED' || revExec.status === 'FAILED_HOOK') && lr.hasChanges && !isPRLayerSelected(lr.layerId)) {
+              <p class="caption z-muted pipe-reset-margin">
+                Status <strong>{{ revExec.status }}</strong> — standardmäßig für Teil-Übernahme abgewählt. Aktiviere „Für PR/MR“, um diesen Branch dennoch einzuschließen.
+              </p>
+            }
+
+            @if (lr.error) {
+              <p class="caption z-muted pipe-reset-margin">{{ lr.error }}</p>
+            } @else if (!lr.hasChanges) {
+              <p class="caption z-muted pipe-reset-margin">In diesem Repository wurden bisher keine Änderungen vorgenommen.</p>
+            } @else {
+              @if (lr.diffStat) {
+                <pre class="ops-pipe-log mono-sm">{{ lr.diffStat }}</pre>
+              }
+              @if (lr.diff) {
+                <pre class="ops-code-box mono-sm">{{ lr.diff }}</pre>
+              }
+            }
+          </div>
+        </z-panel>
+      }
+    }
+  }
+</div>

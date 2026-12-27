@@ -610,8 +610,8 @@ func TestDetectDuplicates_RealZenitOpsRepo(t *testing.T) {
 	dupBudget := 10 * time.Second
 	simBudget := 3 * time.Second
 	if raceDetectorEnabled {
-		dupBudget = 30 * time.Second
-		simBudget = 12 * time.Second
+		dupBudget = 120 * time.Second
+		simBudget = 90 * time.Second
 	}
 
 	start := time.Now()

@@ -8,12 +8,15 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 // SSHKey represents metadata for a managed or externally referenced SSH private key.
@@ -66,11 +69,7 @@ func (s *Store) saveKeysLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.keysFile + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.keysFile)
+	return fsutil.WriteFileAtomicWithDir(s.keysFile, raw, 0o700, 0o600)
 }
 
 // ListKeys returns all registered SSH keys (public metadata only + live unlock & saved-passphrase status).
@@ -272,10 +271,10 @@ func (s *Store) GenerateEd25519KeyWithPassphrase(name, comment, passphrase strin
 	}
 	privPath := filepath.Join(s.keysDir, keyID)
 	pubPath := privPath + ".pub"
-	if err := os.WriteFile(privPath, privBytes, 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(privPath, privBytes, 0o600); err != nil {
 		return SSHKey{}, fmt.Errorf("write private key: %w", err)
 	}
-	_ = os.WriteFile(pubPath, []byte(pubLine+"\n"), 0o644)
+	_ = fsutil.WriteFileAtomic(pubPath, []byte(pubLine+"\n"), 0o644)
 
 	stored := SSHKey{
 		ID:             keyID,
@@ -342,20 +341,24 @@ func (s *Store) ImportKeyWithPassphrase(name, rawPrivateKey, existingPath, passp
 	keyID := newKeyID()
 	var privBytes []byte
 	var finalPath string
+	var managedPath string
 	var managed bool
 	var encrypted bool
 	var pubKey ssh.PublicKey
 	var pubLine string
 	var unlockedSigner ssh.Signer
 
+	readCompanionPub := func(keyFile string) ([]byte, error) {
+		return fsutil.ReadFileInRoot(filepath.Dir(keyFile), filepath.Base(keyFile)+".pub", maxSSHKeyImportBytes)
+	}
+
 	if rawPrivateKey != "" {
 		privBytes = []byte(rawPrivateKey + "\n")
 		managed = true
 	} else {
-		resolved := expandKeyPath(existingPath)
-		raw, err := os.ReadFile(resolved)
+		resolved, raw, err := readExistingKeyFile(existingPath)
 		if err != nil {
-			return SSHKey{}, fmt.Errorf("read key file %s: %w", resolved, err)
+			return SSHKey{}, err
 		}
 		privBytes = raw
 		finalPath = resolved
@@ -376,14 +379,14 @@ func (s *Store) ImportKeyWithPassphrase(name, rawPrivateKey, existingPath, passp
 				pubKey = decSigner.PublicKey()
 				pubLine = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pubKey)))
 				if !managed {
-					if pubRaw, pErr := os.ReadFile(finalPath + ".pub"); pErr == nil && strings.TrimSpace(string(pubRaw)) != "" {
+					if pubRaw, pErr := readCompanionPub(finalPath); pErr == nil && strings.TrimSpace(string(pubRaw)) != "" {
 						pubLine = strings.TrimSpace(string(pubRaw))
 					}
 				}
 			} else if !managed {
 				// Passphrase-protected local key without passphrase supplied at import time:
 				// derive public key metadata from the companion .pub file so it can be unlocked later.
-				pubRaw, pErr := os.ReadFile(finalPath + ".pub")
+				pubRaw, pErr := readCompanionPub(finalPath)
 				if pErr != nil || strings.TrimSpace(string(pubRaw)) == "" {
 					return SSHKey{}, fmt.Errorf("Passphrase-geschützter Key benötigt entweder die Passphrase beim Import oder eine %s.pub Datei: %w", finalPath, err)
 				}
@@ -403,7 +406,7 @@ func (s *Store) ImportKeyWithPassphrase(name, rawPrivateKey, existingPath, passp
 		pubKey = signer.PublicKey()
 		pubLine = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pubKey)))
 		if !managed {
-			if pubRaw, pErr := os.ReadFile(finalPath + ".pub"); pErr == nil && strings.TrimSpace(string(pubRaw)) != "" {
+			if pubRaw, pErr := readCompanionPub(finalPath); pErr == nil && strings.TrimSpace(string(pubRaw)) != "" {
 				pubLine = strings.TrimSpace(string(pubRaw))
 			}
 		}
@@ -413,11 +416,12 @@ func (s *Store) ImportKeyWithPassphrase(name, rawPrivateKey, existingPath, passp
 		if err := os.MkdirAll(s.keysDir, 0o700); err != nil {
 			return SSHKey{}, fmt.Errorf("create keys dir: %w", err)
 		}
-		finalPath = filepath.Join(s.keysDir, keyID)
-		if err := os.WriteFile(finalPath, privBytes, 0o600); err != nil {
+		managedPath = filepath.Join(s.keysDir, keyID)
+		finalPath = managedPath
+		if err := fsutil.WriteFileAtomic(managedPath, privBytes, 0o600); err != nil {
 			return SSHKey{}, fmt.Errorf("write imported private key: %w", err)
 		}
-		_ = os.WriteFile(finalPath+".pub", []byte(pubLine+"\n"), 0o644)
+		_ = fsutil.WriteFileAtomic(managedPath+".pub", []byte(pubLine+"\n"), 0o644)
 	}
 
 	stored := SSHKey{
@@ -436,9 +440,9 @@ func (s *Store) ImportKeyWithPassphrase(name, rawPrivateKey, existingPath, passp
 	defer s.mu.Unlock()
 	if encrypted && passphrase != "" && savePassphrase {
 		if err := s.storeEncryptedPassphraseLocked(keyID, passphrase); err != nil {
-			if managed && finalPath != "" {
-				_ = os.Remove(finalPath)
-				_ = os.Remove(finalPath + ".pub")
+			if managedPath != "" {
+				_ = os.Remove(managedPath)
+				_ = os.Remove(managedPath + ".pub")
 			}
 			return SSHKey{}, fmt.Errorf("save encrypted passphrase: %w", err)
 		}
@@ -565,6 +569,8 @@ func DiscoverLocalKeys() []DiscoveredKey {
 	return out
 }
 
+const maxSSHKeyImportBytes = 256 * 1024
+
 func expandKeyPath(rawPath string) string {
 	p := strings.TrimSpace(rawPath)
 	if strings.HasPrefix(p, "~/") {
@@ -573,6 +579,51 @@ func expandKeyPath(rawPath string) string {
 		}
 	}
 	return p
+}
+
+func readExistingKeyFile(existingPath string) (string, []byte, error) {
+	trimmed := strings.TrimSpace(existingPath)
+	if trimmed == "" {
+		return "", nil, errors.New("SSH key path must not be empty")
+	}
+	if strings.ContainsRune(trimmed, 0) {
+		return "", nil, errors.New("SSH key path must not contain NUL bytes")
+	}
+	for _, seg := range strings.Split(filepath.ToSlash(trimmed), "/") {
+		if seg == ".." {
+			return "", nil, fmt.Errorf("SSH key path must not contain traversal segments: %q", existingPath)
+		}
+	}
+	expanded := expandKeyPath(trimmed)
+	abs, err := filepath.Abs(expanded)
+	if err != nil {
+		return "", nil, fmt.Errorf("resolve key path %q: %w", existingPath, err)
+	}
+	resolved := filepath.Clean(abs)
+	f, err := os.OpenInRoot(filepath.Dir(resolved), filepath.Base(resolved))
+	if err != nil {
+		return "", nil, fmt.Errorf("open key file %s: %w", resolved, err)
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return "", nil, fmt.Errorf("stat key file %s: %w", resolved, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", nil, fmt.Errorf("SSH key path %s is not a regular file", resolved)
+	}
+	if info.Size() > maxSSHKeyImportBytes {
+		return "", nil, fmt.Errorf("SSH key file %s exceeds max size (%d bytes)", resolved, maxSSHKeyImportBytes)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxSSHKeyImportBytes+1))
+	if err != nil {
+		return "", nil, fmt.Errorf("read key file %s: %w", resolved, err)
+	}
+	if int64(len(raw)) > maxSSHKeyImportBytes {
+		return "", nil, fmt.Errorf("SSH key file %s exceeds max size (%d bytes)", resolved, maxSSHKeyImportBytes)
+	}
+	return resolved, raw, nil
 }
 
 func sanitizeKeyName(s string) string {

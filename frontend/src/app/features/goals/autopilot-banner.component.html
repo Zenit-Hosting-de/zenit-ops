@@ -1,0 +1,247 @@
+<section
+  class="ap-banner"
+  [class.ap-banner--enabled]="autopilot().enabled"
+  aria-label="Autopilot-Steuerung"
+>
+  <div class="ap-banner__head">
+    <div class="ap-banner__master">
+      <z-toggle
+        [checked]="autopilot().enabled"
+        [disabled]="savingConfig()"
+        ariaLabel="Autopilot aktivieren oder pausieren"
+        (checkedChange)="toggleEnabled.emit($event)"
+      />
+      <div class="z-stack ap-banner__title-stack">
+        <div class="z-cluster">
+          <span class="heading-3">
+            Autopilot {{ autopilot().enabled ? 'AN' : 'AUS' }}
+          </span>
+          <z-badge [status]="autopilot().enabled ? 'success' : 'neutral'" [dot]="true">
+            {{ autopilot().enabled ? 'Aktiv · automatische Ausführung' : 'Pausiert · manueller Betrieb' }}
+          </z-badge>
+        </div>
+        <span class="caption z-muted">
+          Arbeitet aktive Goals und bereite Tickets automatisch in Multi-Repo-Pipelines ab.
+        </span>
+      </div>
+    </div>
+
+    <div class="z-cluster">
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [loading]="ticking()"
+        (click)="runTick.emit()"
+      >
+        <z-icon name="bolt" size="sm" />
+        Jetzt prüfen (Tick)
+      </button>
+    </div>
+  </div>
+
+  <div class="ap-stats-grid">
+    <div class="ap-stat-card">
+      <span class="caption z-muted">Aktive Pipelines</span>
+      <span class="ap-stat-card__value z-mono">
+        {{ activeRuns() }} / {{ autopilot().maxConcurrentPipelines || 1 }}
+      </span>
+    </div>
+    <div class="ap-stat-card">
+      <span class="caption z-muted">Wartende Tickets</span>
+      <span class="ap-stat-card__value z-mono">{{ queuedTasks() }}</span>
+    </div>
+    <div class="ap-stat-card">
+      <span class="caption z-muted">Aktive Goals</span>
+      <span class="ap-stat-card__value z-mono">
+        {{ activeGoalsCount() }} / {{ totalGoalsCount() }}
+      </span>
+    </div>
+    <div class="ap-stat-card">
+      <span class="caption z-muted">Letzte Aktion</span>
+      <span
+        class="body-sm ap-stat-card__clamp"
+        [title]="lastActionMessage() || 'Noch kein Tick ausgeführt'"
+      >
+        {{ lastActionMessage() || 'Noch kein Tick ausgeführt' }}
+      </span>
+    </div>
+  </div>
+
+  <div class="ap-config-bar">
+    <div class="ap-config-bar__summary">
+      <span class="caption"><strong>Autopilot-Konfiguration</strong></span>
+      <span class="caption z-muted">{{ configSummary() }}</span>
+    </div>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [attr.aria-expanded]="showConfig()"
+      [attr.aria-controls]="showConfig() ? 'ap-config-grid' : null"
+      (click)="showConfigChange.emit(!showConfig())"
+    >
+      <z-icon [name]="showConfig() ? 'expand_less' : 'expand_more'" size="sm" />
+      {{ showConfig() ? 'Konfiguration ausblenden' : 'Konfiguration einblenden' }}
+    </button>
+  </div>
+
+  @if (showConfig()) {
+    <div id="ap-config-grid" class="ap-config-grid">
+      <z-field label="Max. parallele Pipelines (1–10)" for="ap-max-concurrent">
+        <z-select size="sm">
+          <select
+            id="ap-max-concurrent"
+            name="maxConcurrentPipelines"
+            [ngModel]="autopilot().maxConcurrentPipelines"
+            [disabled]="savingConfig()"
+            (ngModelChange)="onMaxConcurrentChange($event)"
+          >
+            <option [ngValue]="1">1 Pipeline gleichzeitig</option>
+            <option [ngValue]="2">2 Pipelines gleichzeitig</option>
+            <option [ngValue]="3">3 Pipelines gleichzeitig</option>
+            <option [ngValue]="4">4 Pipelines gleichzeitig</option>
+            <option [ngValue]="5">5 Pipelines gleichzeitig</option>
+            <option [ngValue]="6">6 Pipelines gleichzeitig</option>
+            <option [ngValue]="8">8 Pipelines gleichzeitig</option>
+            <option [ngValue]="10">10 Pipelines gleichzeitig</option>
+          </select>
+        </z-select>
+      </z-field>
+
+      <z-field label="Verifier-Fix-Loops" for="ap-fix-loops">
+        <z-select size="sm">
+          <select
+            id="ap-fix-loops"
+            name="maxVerifierFixLoops"
+            [ngModel]="autopilot().maxVerifierFixLoops"
+            [disabled]="savingConfig()"
+            (ngModelChange)="onMaxFixLoopsChange($event)"
+          >
+            <option [ngValue]="0">0 (Kein Auto-Fix)</option>
+            <option [ngValue]="1">1 Fix-Loop</option>
+            <option [ngValue]="2">2 Fix-Loops</option>
+            <option [ngValue]="3">3 Fix-Loops</option>
+          </select>
+        </z-select>
+      </z-field>
+
+      <div class="ap-toggle-card">
+        <div class="ap-toggle-card__text">
+          <span class="body-sm"><strong>Auto-PRs / MRs</strong></span>
+          <span class="caption z-muted">Erstellt nach Erfolg automatisch PRs/MRs</span>
+        </div>
+        <z-toggle
+          [checked]="autopilot().autoCreatePRs"
+          [disabled]="savingConfig()"
+          ariaLabel="Auto-PRs/MRs aktivieren"
+          (checkedChange)="configPatch.emit({ autoCreatePRs: $event })"
+        />
+      </div>
+
+      <div class="ap-toggle-card">
+        <div class="ap-toggle-card__text">
+          <span class="body-sm"><strong>Als Draft</strong></span>
+          <span class="caption z-muted">Auto-PRs/MRs als Entwurf anlegen</span>
+        </div>
+        <z-toggle
+          [checked]="autopilot().autoPRDraft"
+          [disabled]="savingConfig() || !autopilot().autoCreatePRs"
+          ariaLabel="Auto-PRs als Draft erstellen"
+          (checkedChange)="configPatch.emit({ autoPRDraft: $event })"
+        />
+      </div>
+
+      <div class="ap-toggle-card">
+        <div class="ap-toggle-card__text">
+          <span class="body-sm"><strong>Auto-Merge nach Verifier-PASS</strong></span>
+          <span class="caption z-muted">Nach Verifier-PASS automatisch in den Ziel-Branch mergen</span>
+        </div>
+        <z-toggle
+          [checked]="!!autopilot().autoMergeToDevelop"
+          [disabled]="savingConfig()"
+          ariaLabel="Auto-Merge nach Verifier-PASS aktivieren"
+          (checkedChange)="configPatch.emit({ autoMergeToDevelop: $event })"
+        />
+      </div>
+
+      <z-field label="Ziel-Branch" for="ap-auto-merge-target">
+        <input
+          zInput
+          [mono]="true"
+          id="ap-auto-merge-target"
+          name="autoMergeTargetBranch"
+          [value]="autopilot().autoMergeTargetBranch || 'develop'"
+          [disabled]="savingConfig()"
+          placeholder="z. B. develop"
+          (change)="updateAutoMergeTarget($event)"
+        />
+      </z-field>
+
+      <z-field label="Geschützte Branches (kommagetrennt)" for="ap-protected-branches">
+        <input
+          zInput
+          [mono]="true"
+          id="ap-protected-branches"
+          name="protectedBranches"
+          [value]="formatProtectedBranches(autopilot().protectedBranches)"
+          [disabled]="savingConfig()"
+          placeholder="main, master, prod, production, release/*, hotfix/*"
+          (change)="updateProtectedBranches($event)"
+        />
+      </z-field>
+
+      <div class="ap-toggle-card">
+        <div class="ap-toggle-card__text">
+          <span class="body-sm"><strong>Isolierte Worktrees</strong></span>
+          <span class="caption z-muted">Jede Pipeline arbeitet in eigenem Worktree</span>
+        </div>
+        <z-toggle
+          [checked]="autopilot().useWorktrees"
+          [disabled]="savingConfig()"
+          ariaLabel="Isolierte Worktrees aktivieren"
+          (checkedChange)="configPatch.emit({ useWorktrees: $event })"
+        />
+      </div>
+
+      <div class="ap-toggle-card">
+        <div class="ap-toggle-card__text">
+          <span class="body-sm"><strong>Verifier-Gate</strong></span>
+          <span class="caption z-muted">Automatische Qualitätsprüfung vor Abschluss</span>
+        </div>
+        <z-toggle
+          [checked]="autopilot().enableVerifier"
+          [disabled]="savingConfig()"
+          ariaLabel="Verifier-Gate aktivieren"
+          (checkedChange)="configPatch.emit({ enableVerifier: $event })"
+        />
+      </div>
+
+      <div class="ap-toggle-card">
+        <div class="ap-toggle-card__text">
+          <span class="body-sm"><strong>Organisator-Planer</strong></span>
+          <span class="caption z-muted">Automatische Cross-Repo-Zerlegung je Pipeline</span>
+        </div>
+        <z-toggle
+          [checked]="autopilot().autoPlan"
+          [disabled]="savingConfig()"
+          ariaLabel="Organisator-Planer aktivieren"
+          (checkedChange)="configPatch.emit({ autoPlan: $event })"
+        />
+      </div>
+
+      <div class="ap-toggle-card">
+        <div class="ap-toggle-card__text">
+          <span class="body-sm"><strong>Bei Fehler pausieren</strong></span>
+          <span class="caption z-muted">Stoppt weitere Läufe bei fehlgeschlagener Pipeline</span>
+        </div>
+        <z-toggle
+          [checked]="autopilot().pauseOnFailure"
+          [disabled]="savingConfig()"
+          ariaLabel="Bei Fehler pausieren"
+          (checkedChange)="configPatch.emit({ pauseOnFailure: $event })"
+        />
+      </div>
+    </div>
+  }
+</section>

@@ -20,6 +20,8 @@ const WS_STORAGE_KEY = 'zenit.selectedWorkspaceId';
 const RECONNECT_BACKOFF_MS = [2000, 4000, 8000, 16000, 30000] as const;
 const WS_FAILURES_BEFORE_SSE = 3;
 const EVENT_REFRESH_DEBOUNCE_MS = 500;
+const POLL_INTERVAL_LIVE_MS = 60_000;
+const POLL_INTERVAL_DISCONNECTED_MS = 6_000;
 const SSE_EVENT_TYPES: readonly (EventType | 'message')[] = [
   'chat',
   'task',
@@ -32,10 +34,99 @@ const SSE_EVENT_TYPES: readonly (EventType | 'message')[] = [
   'message',
 ];
 
-function workspacesStructurallyEqual(a: Workspace | null, b: Workspace | null): boolean {
+function stringArraysEqual(a?: readonly string[], b?: readonly string[]): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function deepStructurallyEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepStructurallyEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  let definedCountA = 0;
+  for (const key in objA) {
+    if (!Object.prototype.hasOwnProperty.call(objA, key)) continue;
+    const valA = objA[key];
+    if (valA === undefined) continue;
+    definedCountA += 1;
+    if (!deepStructurallyEqual(valA, objB[key])) return false;
+  }
+  let definedCountB = 0;
+  for (const key in objB) {
+    if (!Object.prototype.hasOwnProperty.call(objB, key)) continue;
+    if (objB[key] !== undefined) {
+      definedCountB += 1;
+    }
+  }
+  return definedCountA === definedCountB;
+}
+
+export function workspacesStructurallyEqual(a: Workspace | null, b: Workspace | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
-  return JSON.stringify(a) === JSON.stringify(b);
+  if (
+    a.id !== b.id ||
+    a.name !== b.name ||
+    a.path !== b.path ||
+    a.group !== b.group ||
+    a.description !== b.description ||
+    a.pinned !== b.pinned ||
+    a.archived !== b.archived ||
+    a.defaultProvider !== b.defaultProvider ||
+    a.createdAt !== b.createdAt ||
+    a.updatedAt !== b.updatedAt ||
+    a.hasHarness !== b.hasHarness ||
+    a.hasAgentDir !== b.hasAgentDir ||
+    a.needsAgentMigration !== b.needsAgentMigration ||
+    a.hasClaudeDir !== b.hasClaudeDir ||
+    !stringArraysEqual(a.tags, b.tags) ||
+    !stringArraysEqual(a.sshGroups, b.sshGroups)
+  ) {
+    return false;
+  }
+  const rtA = a.runtime;
+  const rtB = b.runtime;
+  if (rtA !== rtB) {
+    if (!rtA || !rtB) return false;
+    if (
+      rtA.workspaceId !== rtB.workspaceId ||
+      rtA.status !== rtB.status ||
+      rtA.blockReason !== rtB.blockReason ||
+      rtA.queue?.length !== rtB.queue?.length ||
+      rtA.activeJob?.id !== rtB.activeJob?.id ||
+      rtA.activeJob?.status !== rtB.activeJob?.status ||
+      rtA.activeJobs?.length !== rtB.activeJobs?.length
+    ) {
+      return false;
+    }
+  }
+  // Recursive fallback catches nested layers, job details, and wire-only fields (e.g. policy, prReview).
+  return deepStructurallyEqual(a, b);
+}
+
+function workspaceListsStructurallyEqual(a: readonly Workspace[], b: readonly Workspace[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (!workspacesStructurallyEqual(a[i], b[i])) return false;
+  }
+  return true;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -102,12 +193,14 @@ export class WorkstationStateService {
   private telemetryDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private pollingActive = false;
   private disconnected = false;
+  private connectionSeq = 0;
+  private activePollIntervalMs = 0;
   private reconnectAttempt = 0;
   private consecutiveWsFailures = 0;
   private consecutiveSseFailures = 0;
   private hasConnectedOnce = false;
   private loadedInitialWorkspaceId = '';
-  private lastWorkspacesJson = '';
+  private lastWorkspaces: Workspace[] = [];
   private lastReceivedEventId = '';
   private visibilityListenerAttached = false;
 
@@ -162,7 +255,7 @@ export class WorkstationStateService {
     await this.refreshAll();
     void this.refreshUpdateStatus();
     if (this.auth.authenticated() && !this.disconnected) {
-      this.connectStream();
+      void this.connectStream();
       this.pollingActive = true;
       this.attachVisibilityListener();
       if (typeof document === 'undefined' || !document.hidden) {
@@ -183,8 +276,14 @@ export class WorkstationStateService {
     this.visibilityListenerAttached = false;
   }
 
+  private currentPollIntervalMs(): number {
+    return this.wsConnected() ? POLL_INTERVAL_LIVE_MS : POLL_INTERVAL_DISCONNECTED_MS;
+  }
+
   private startPollingTimer(): void {
     this.stopPollingTimer();
+    const intervalMs = this.currentPollIntervalMs();
+    this.activePollIntervalMs = intervalMs;
     this.pollTimer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) {
         return;
@@ -193,7 +292,15 @@ export class WorkstationStateService {
         void this.refreshWorkspaces();
         void this.refreshTelemetry();
       }
-    }, 6000);
+    }, intervalMs);
+  }
+
+  private syncPollingInterval(): void {
+    if (!this.pollingActive) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (this.activePollIntervalMs !== this.currentPollIntervalMs()) {
+      this.startPollingTimer();
+    }
   }
 
   private stopPollingTimer(): void {
@@ -201,6 +308,7 @@ export class WorkstationStateService {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    this.activePollIntervalMs = 0;
   }
 
   private clearReconnectTimer(): void {
@@ -232,6 +340,7 @@ export class WorkstationStateService {
   }
 
   disconnect(): void {
+    this.connectionSeq += 1;
     this.disconnected = true;
     this.pollingActive = false;
     this.detachVisibilityListener();
@@ -306,9 +415,8 @@ export class WorkstationStateService {
     try {
       const res = await this.api.listWorkspaces();
       const list = res.workspaces ?? [];
-      const serialized = JSON.stringify(list);
-      if (serialized !== this.lastWorkspacesJson) {
-        this.lastWorkspacesJson = serialized;
+      if (!workspaceListsStructurallyEqual(this.lastWorkspaces, list)) {
+        this.lastWorkspaces = list;
         this.workspaces.set(list);
         this.pruneDeletedWorkspaces(new Set(list.map((w) => w.id)));
       }
@@ -489,11 +597,12 @@ export class WorkstationStateService {
       if (!this.auth.authenticated() || this.disconnected) {
         return;
       }
-      this.connectStream();
+      void this.connectStream();
     }, delay);
   }
 
-  private connectStream(): void {
+  private async connectStream(): Promise<void> {
+    const seq = ++this.connectionSeq;
     this.clearReconnectTimer();
     this.closeSocket();
     this.closeEventSource();
@@ -502,8 +611,7 @@ export class WorkstationStateService {
       return;
     }
 
-    const tok = this.auth.token();
-    if (!tok && !this.auth.isLocal()) {
+    if (!this.auth.token() && !this.auth.isLocal()) {
       return;
     }
 
@@ -511,13 +619,35 @@ export class WorkstationStateService {
       this.consecutiveWsFailures >= WS_FAILURES_BEFORE_SSE &&
       typeof EventSource !== 'undefined'
     ) {
-      this.connectSSE(tok);
+      await this.connectSSE();
       return;
     }
 
+    let ticket = '';
+    if (!this.auth.isLocal()) {
+      ticket = await this.auth.requestStreamTicket();
+      if (this.disconnected || !this.auth.authenticated() || seq !== this.connectionSeq) {
+        return;
+      }
+      if (!ticket) {
+        this.wsConnected.set(false);
+        this.streamMode.set('disconnected');
+        this.syncPollingInterval();
+        this.scheduleReconnect();
+        return;
+      }
+    }
+
+    const params = new URLSearchParams();
+    if (ticket) {
+      params.set('ticket', ticket);
+    }
+    if (this.lastReceivedEventId) {
+      params.set('lastEventId', this.lastReceivedEventId);
+    }
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const qs = tok ? `?token=${encodeURIComponent(tok)}` : '';
-    const url = `${proto}//${window.location.host}/api/events/ws${qs}`;
+    const qs = params.toString();
+    const url = `${proto}//${window.location.host}/api/events/ws${qs ? `?${qs}` : ''}`;
 
     let socket: WebSocket;
     try {
@@ -526,6 +656,7 @@ export class WorkstationStateService {
       this.consecutiveWsFailures += 1;
       this.wsConnected.set(false);
       this.streamMode.set('disconnected');
+      this.syncPollingInterval();
       this.scheduleReconnect();
       return;
     }
@@ -550,6 +681,7 @@ export class WorkstationStateService {
       this.consecutiveSseFailures = 0;
       this.wsConnected.set(true);
       this.streamMode.set('ws');
+      this.syncPollingInterval();
       if (isReconnect) {
         this.triggerCatchUpRefresh();
       }
@@ -565,6 +697,7 @@ export class WorkstationStateService {
       this.ws = null;
       this.wsConnected.set(false);
       this.streamMode.set('disconnected');
+      this.syncPollingInterval();
       if (!opened) {
         this.consecutiveWsFailures += 1;
       }
@@ -583,10 +716,30 @@ export class WorkstationStateService {
     };
   }
 
-  private connectSSE(token: string): void {
+  private async connectSSE(): Promise<void> {
+    const seq = ++this.connectionSeq;
+    if (!this.auth.authenticated() || this.disconnected) {
+      return;
+    }
+
+    let ticket = '';
+    if (!this.auth.isLocal()) {
+      ticket = await this.auth.requestStreamTicket();
+      if (this.disconnected || !this.auth.authenticated() || seq !== this.connectionSeq) {
+        return;
+      }
+      if (!ticket) {
+        this.wsConnected.set(false);
+        this.streamMode.set('disconnected');
+        this.syncPollingInterval();
+        this.scheduleReconnect();
+        return;
+      }
+    }
+
     const params = new URLSearchParams();
-    if (token) {
-      params.set('token', token);
+    if (ticket) {
+      params.set('ticket', ticket);
     }
     if (this.lastReceivedEventId) {
       params.set('lastEventId', this.lastReceivedEventId);
@@ -598,6 +751,9 @@ export class WorkstationStateService {
     try {
       es = new EventSource(url);
     } catch {
+      this.wsConnected.set(false);
+      this.streamMode.set('disconnected');
+      this.syncPollingInterval();
       this.consecutiveSseFailures += 1;
       if (this.consecutiveSseFailures >= 2) {
         this.consecutiveWsFailures = 0;
@@ -620,6 +776,7 @@ export class WorkstationStateService {
       this.consecutiveSseFailures = 0;
       this.wsConnected.set(true);
       this.streamMode.set('sse');
+      this.syncPollingInterval();
       if (isReconnect) {
         this.triggerCatchUpRefresh();
       }
@@ -643,6 +800,7 @@ export class WorkstationStateService {
       this.closeEventSource();
       this.wsConnected.set(false);
       this.streamMode.set('disconnected');
+      this.syncPollingInterval();
       this.consecutiveSseFailures += 1;
       // Periodically allow upgrading back to WebSocket after SSE drops.
       if (this.consecutiveSseFailures >= 2) {

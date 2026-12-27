@@ -211,11 +211,11 @@ func TestIsLayerWorktreeCleanedAndAbortAllActiveCancelsDeploy(t *testing.T) {
 	eng := &Engine{
 		bus:           b,
 		runs:          make(map[string]*runRuntime),
-		deployCancels: make(map[string]context.CancelFunc),
+		deployCancels: make(map[string]*deployCancelEntry),
 	}
 
 	canceled := false
-	eng.deployCancels["pipe-async-1"] = func() { canceled = true }
+	eng.deployCancels["pipe-async-1"] = &deployCancelEntry{cancel: func() { canceled = true }}
 	eng.runs["pipe-async-1"] = &runRuntime{
 		run: &PipelineRun{
 			ID:          "pipe-async-1",

@@ -1,0 +1,167 @@
+:host {
+  display: block;
+  min-width: 0;
+}
+
+.rc-strong {
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* Interactive Question Items & Clickable Options */
+.rc-q-list {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.rc-q-list--compact {
+  gap: var(--space-2);
+}
+
+.rc-q-item {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  min-width: 0;
+  transition: border-color 120ms ease;
+}
+
+.rc-q-item--answered {
+  border-color: var(--accent);
+}
+
+.rc-q-item__head {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.rc-q-item__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.rc-q-item__num {
+  color: var(--text-muted);
+  font-weight: 600;
+  margin-right: var(--space-1);
+}
+
+.rc-q-item__prompt {
+  margin: 0;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.rc-q-options {
+  display: grid;
+  gap: var(--space-2);
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+}
+
+.rc-q-options--compact {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.rc-q-option {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.rc-q-option:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--accent);
+}
+
+.rc-q-option:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.rc-q-option:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.rc-q-option--recommended {
+  border-color: var(--success);
+}
+
+.rc-q-option--selected {
+  background: var(--accent-subtle);
+  border-color: var(--accent);
+}
+
+.rc-q-option__indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-control);
+  background: var(--surface);
+  color: var(--on-accent);
+  flex-shrink: 0;
+}
+
+.rc-q-option__indicator--multi {
+  border-radius: var(--radius-sm);
+}
+
+.rc-q-option--selected .rc-q-option__indicator {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.rc-q-option__content {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.rc-q-option__title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.rc-q-option__label {
+  font-weight: 500;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.rc-q-option__desc {
+  color: var(--text-muted);
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.rc-q-custom {
+  display: flex;
+  min-width: 0;
+}
+
+.rc-q-custom__input {
+  width: 100%;
+  min-width: 0;
+}

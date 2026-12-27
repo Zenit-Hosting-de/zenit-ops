@@ -1,0 +1,140 @@
+<z-panel
+  class="gh-inspector-panel"
+  [title]="explainedNode() ? 'Node-Inspector — ' + explainedNode()!.node.label : 'Node-Inspector'"
+  headingLevel="2"
+>
+  <div class="z-cluster" zPanelActions>
+    @if (explainedNode(); as ex) {
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        (click)="setPathFrom.emit(ex.node.id)"
+      >
+        Als Pfad-Start
+      </button>
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        (click)="setPathTo.emit(ex.node.id)"
+      >
+        Als Pfad-Ziel
+      </button>
+    }
+    <button zBtn="ghost" size="sm" type="button" (click)="closePanel.emit()">
+      Schließen
+    </button>
+  </div>
+
+  @if (loading()) {
+    <p class="body-sm z-muted gh-note">Lade Knoten-Details und Abhängigkeiten…</p>
+  } @else if (error(); as exErr) {
+    <z-alert status="danger" role="alert" title="Knoten konnte nicht inspiziert werden">
+      {{ exErr }}
+    </z-alert>
+  } @else if (explainedNode(); as ex) {
+    <div class="z-stack">
+      <div class="z-cluster">
+        <z-badge status="info">{{ ex.node.kind }}</z-badge>
+        <z-badge status="neutral">Subsystem: {{ ex.node.subsystem }}</z-badge>
+        @if (ex.node.language) {
+          <z-badge status="neutral">{{ ex.node.language }}</z-badge>
+        }
+        <z-badge status="success">
+          Grad: {{ ex.node.degree }} (In {{ ex.node.inDegree }} / Out {{ ex.node.outDegree }})
+        </z-badge>
+        @if (ex.node.file) {
+          <span class="caption z-mono z-muted">
+            {{ formatFileLine(ex.node.file, ex.node.line) }}
+          </span>
+        }
+      </div>
+
+      @if (ex.node.symbols && ex.node.symbols.length > 0) {
+        <div class="z-stack gh-stack-xs">
+          <span class="caption z-muted">Exportierte Symbole ({{ ex.node.symbols.length }})</span>
+          <div class="gh-chip-list">
+            @for (sym of ex.node.symbols.slice(0, 20); track sym) {
+              <z-badge status="neutral">{{ sym }}</z-badge>
+            }
+          </div>
+        </div>
+      }
+
+      <div class="ops-grid-equal">
+        <div class="z-stack gh-stack-sm">
+          <span class="title-sm">Eingehende Aufrufer / Imports ({{ ex.incoming.length }})</span>
+          @if (ex.incoming.length === 0) {
+            <p class="body-sm z-muted gh-note">Keine eingehenden Beziehungen erfasst.</p>
+          } @else {
+            <div class="gh-edge-list">
+              @for (edge of ex.incoming; track edgeKey(edge, $index)) {
+                <div class="gh-edge-row">
+                  <button
+                    type="button"
+                    class="gh-node-chip mono-sm"
+                    (click)="inspectNode.emit(edge.from)"
+                  >
+                    {{ shortNodeId(edge.from) }}
+                  </button>
+                  <div class="z-cluster">
+                    <z-badge status="neutral">{{ edge.relation }}</z-badge>
+                    <z-badge [status]="confidenceBadgeStatus(edge.confidence)">
+                      {{ edge.confidence }}
+                    </z-badge>
+                  </div>
+                </div>
+              }
+            </div>
+          }
+        </div>
+
+        <div class="z-stack gh-stack-sm">
+          <span class="title-sm">Ausgehende Abhängigkeiten ({{ ex.outgoing.length }})</span>
+          @if (ex.outgoing.length === 0) {
+            <p class="body-sm z-muted gh-note">Keine ausgehenden Beziehungen erfasst.</p>
+          } @else {
+            <div class="gh-edge-list">
+              @for (edge of ex.outgoing; track edgeKey(edge, $index)) {
+                <div class="gh-edge-row">
+                  <button
+                    type="button"
+                    class="gh-node-chip mono-sm"
+                    (click)="inspectNode.emit(edge.to)"
+                  >
+                    {{ shortNodeId(edge.to) }}
+                  </button>
+                  <div class="z-cluster">
+                    <z-badge status="neutral">{{ edge.relation }}</z-badge>
+                    <z-badge [status]="confidenceBadgeStatus(edge.confidence)">
+                      {{ edge.confidence }}
+                    </z-badge>
+                  </div>
+                </div>
+              }
+            </div>
+          }
+        </div>
+      </div>
+
+      @if (ex.neighbors.length > 0) {
+        <div class="z-stack gh-stack-sm">
+          <span class="title-sm">Direkte Nachbar-Knoten ({{ ex.neighbors.length }})</span>
+          <div class="gh-chip-list">
+            @for (nb of ex.neighbors; track nb.id) {
+              <button
+                type="button"
+                class="gh-node-chip mono-sm"
+                (click)="inspectNode.emit(nb.id)"
+              >
+                <span>{{ nb.label }}</span>
+                <span class="caption z-subtle">{{ nb.subsystem }}</span>
+              </button>
+            }
+          </div>
+        </div>
+      }
+    </div>
+  }
+</z-panel>

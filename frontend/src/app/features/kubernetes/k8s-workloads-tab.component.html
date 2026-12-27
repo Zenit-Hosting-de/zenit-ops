@@ -1,0 +1,242 @@
+@if (workloadError()) {
+  <z-alert status="warning" role="status" aria-live="polite" title="Workloads konnten nicht geladen werden">
+    {{ workloadError() }}
+  </z-alert>
+}
+
+<div class="z-stack">
+  <!-- Deployments -->
+  <div class="z-stack k8s-section-stack">
+    <div class="z-cluster">
+      <span class="title-sm">Deployments</span>
+      <z-badge status="info">{{ deployments().length }}</z-badge>
+    </div>
+
+    <z-table-container ariaLabel="Kubernetes Deployments">
+      <table zTable>
+        <thead>
+          <tr>
+            <th scope="col">Deployment</th>
+            <th scope="col">Namespace</th>
+            <th scope="col">Replicas (Ready / Desired)</th>
+            <th scope="col" zNum>Updated</th>
+            <th scope="col" zNum>Available</th>
+            <th scope="col">Aktionen</th>
+          </tr>
+        </thead>
+        <tbody>
+          @if (deployments().length === 0) {
+            <tr>
+              <td colspan="6" class="z-muted">
+                {{ loadingResources() ? 'Lade Deployments…' : (workloadError() ? 'Keine Deployments verfügbar (siehe Hinweis oben).' : 'Keine Deployments gefunden.') }}
+              </td>
+            </tr>
+          } @else {
+            @for (dep of deployments(); track dep.namespace + '/' + dep.name) {
+              @let depId = resourceKey(dep.namespace, dep.name);
+              <tr>
+                <td class="z-mono">{{ dep.name }}</td>
+                <td class="z-mono">{{ dep.namespace }}</td>
+                <td>
+                  <div class="k8s-scale-controls">
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="'Replicas verringern für ' + dep.namespace + '/' + dep.name"
+                      [disabled]="dep.desired <= 0 || scalingDepKey() === depId"
+                      (click)="scale.emit({ dep, replicas: dep.desired - 1 })"
+                    >
+                      −
+                    </button>
+                    <span class="k8s-scale-val z-mono">
+                      <z-badge [status]="deploymentStatus(dep)" [dot]="true">
+                        {{ dep.ready }}/{{ dep.desired }}
+                      </z-badge>
+                    </span>
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="'Replicas erhöhen für ' + dep.namespace + '/' + dep.name"
+                      [disabled]="scalingDepKey() === depId"
+                      (click)="scale.emit({ dep, replicas: dep.desired + 1 })"
+                    >
+                      +
+                    </button>
+                  </div>
+                </td>
+                <td zNum>{{ dep.updated }}</td>
+                <td zNum>{{ dep.available }}</td>
+                <td>
+                  <div class="z-cluster">
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="'Rollout Restart für Deployment ' + dep.namespace + '/' + dep.name"
+                      [loading]="restartingDepKey() === depId"
+                      [disabled]="restartingDepKey() === depId"
+                      (click)="rolloutRestart.emit(dep)"
+                    >
+                      @if (restartingDepKey() !== depId) {
+                        <z-icon name="restart_alt" size="sm" />
+                      }
+                      Rollout Restart
+                    </button>
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="'Describe für Deployment ' + dep.namespace + '/' + dep.name"
+                      (click)="inspectResource('deployment', dep.namespace, dep.name, 'describe')"
+                    >
+                      Describe
+                    </button>
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="'YAML für Deployment ' + dep.namespace + '/' + dep.name"
+                      (click)="inspectResource('deployment', dep.namespace, dep.name, 'yaml')"
+                    >
+                      YAML
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            }
+          }
+        </tbody>
+      </table>
+    </z-table-container>
+  </div>
+
+  <!-- Services -->
+  <div class="z-stack k8s-section-stack">
+    <div class="z-cluster">
+      <span class="title-sm">Services</span>
+      <z-badge status="info">{{ services().length }}</z-badge>
+    </div>
+
+    <z-table-container ariaLabel="Kubernetes Services">
+      <table zTable>
+        <thead>
+          <tr>
+            <th scope="col">Service</th>
+            <th scope="col">Namespace</th>
+            <th scope="col">Typ</th>
+            <th scope="col">Cluster-IP</th>
+            <th scope="col">External-IP</th>
+            <th scope="col">Ports</th>
+            <th scope="col">Inspektor</th>
+          </tr>
+        </thead>
+        <tbody>
+          @if (services().length === 0) {
+            <tr>
+              <td colspan="7" class="z-muted">Keine Services gefunden.</td>
+            </tr>
+          } @else {
+            @for (svc of services(); track svc.namespace + '/' + svc.name) {
+              <tr>
+                <td class="z-mono">{{ svc.name }}</td>
+                <td class="z-mono">{{ svc.namespace }}</td>
+                <td>
+                  <z-badge status="neutral">{{ svc.type || 'ClusterIP' }}</z-badge>
+                </td>
+                <td class="z-mono caption">{{ svc.clusterIP || '—' }}</td>
+                <td class="z-mono caption">{{ svc.externalIP || '—' }}</td>
+                <td class="z-mono caption">{{ (svc.ports ?? []).join(', ') || '—' }}</td>
+                <td>
+                  <div class="z-cluster">
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="'Describe für Service ' + svc.namespace + '/' + svc.name"
+                      (click)="inspectResource('service', svc.namespace, svc.name, 'describe')"
+                    >
+                      Describe
+                    </button>
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="'YAML für Service ' + svc.namespace + '/' + svc.name"
+                      (click)="inspectResource('service', svc.namespace, svc.name, 'yaml')"
+                    >
+                      YAML
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            }
+          }
+        </tbody>
+      </table>
+    </z-table-container>
+  </div>
+
+  <!-- Ingresses -->
+  <div class="z-stack k8s-section-stack">
+    <div class="z-cluster">
+      <span class="title-sm">Ingresses</span>
+      <z-badge status="info">{{ ingresses().length }}</z-badge>
+    </div>
+
+    <z-table-container ariaLabel="Kubernetes Ingresses">
+      <table zTable>
+        <thead>
+          <tr>
+            <th scope="col">Ingress</th>
+            <th scope="col">Namespace</th>
+            <th scope="col">Class</th>
+            <th scope="col">Hosts</th>
+            <th scope="col">Addresses</th>
+            <th scope="col">Inspektor</th>
+          </tr>
+        </thead>
+        <tbody>
+          @if (ingresses().length === 0) {
+            <tr>
+              <td colspan="6" class="z-muted">Keine Ingresses gefunden.</td>
+            </tr>
+          } @else {
+            @for (ing of ingresses(); track ing.namespace + '/' + ing.name) {
+              <tr>
+                <td class="z-mono">{{ ing.name }}</td>
+                <td class="z-mono">{{ ing.namespace }}</td>
+                <td class="z-mono caption">{{ ing.className || '—' }}</td>
+                <td class="z-mono caption">{{ (ing.hosts ?? []).join(', ') || '—' }}</td>
+                <td class="z-mono caption">{{ (ing.addresses ?? []).join(', ') || '—' }}</td>
+                <td>
+                  <div class="z-cluster">
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="'Describe für Ingress ' + ing.namespace + '/' + ing.name"
+                      (click)="inspectResource('ingress', ing.namespace, ing.name, 'describe')"
+                    >
+                      Describe
+                    </button>
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="'YAML für Ingress ' + ing.namespace + '/' + ing.name"
+                      (click)="inspectResource('ingress', ing.namespace, ing.name, 'yaml')"
+                    >
+                      YAML
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            }
+          }
+        </tbody>
+      </table>
+    </z-table-container>
+  </div>
+</div>

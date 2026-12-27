@@ -1,0 +1,310 @@
+@let r = run();
+@let filteredEvents = filteredLiveEvents();
+@let liveLayersList = liveLayers();
+@let tailLines = liveOutputTailLines();
+@let artRes = pipelineArtifacts();
+
+<div class="z-stack">
+  <z-panel title="Live-Daten: Agent-Stream, Tool-Calls &amp; Worktree-Dateien">
+    <div class="z-cluster" zPanelActions>
+      <z-badge [status]="wsConnected() ? 'success' : 'warning'" [dot]="true">
+        {{ wsConnected() ? 'WebSocket Live' : 'Polling' }}
+      </z-badge>
+      <z-select>
+        <select
+          aria-label="Ebene filtern"
+          [ngModel]="liveLayerFilter()"
+          (ngModelChange)="liveLayerFilterChange.emit($event)"
+        >
+          <option value="">Alle Ebenen</option>
+          @for (lid of r.layerOrder; track lid) {
+            <option [value]="lid">{{ lid }}</option>
+          }
+        </select>
+      </z-select>
+      <z-select>
+        <select
+          aria-label="Event-Typ filtern"
+          [ngModel]="liveTypeFilter()"
+          (ngModelChange)="liveTypeFilterChange.emit($event)"
+        >
+          <option value="all">Alle Events</option>
+          <option value="tools">Tool-Calls</option>
+          <option value="output">Chat &amp; Output</option>
+          <option value="files">Worktree-Dateien</option>
+          <option value="errors">Fehler &amp; Stderr</option>
+          <option value="metrics">Heartbeats &amp; Metriken</option>
+        </select>
+      </z-select>
+      <button zBtn="secondary" size="sm" type="button" [loading]="loadingLive()" (click)="refreshLive.emit()">
+        <z-icon name="refresh" size="sm" />
+        Aktualisieren
+      </button>
+    </div>
+
+    <!-- Live KPI Summary Bar -->
+    <div class="z-cluster pipe-kpi-bar">
+      <z-badge [status]="runBadgeStatus(r.status)" [dot]="r.status === 'RUNNING'">
+        {{ r.status }}
+      </z-badge>
+      <span class="caption z-mono">Laufzeit: <strong>{{ formatDuration(runDurationSec()) }}</strong></span>
+      <span class="caption z-mono">Events: <strong>{{ liveFeedEvents().length }}</strong></span>
+      <span class="caption z-mono">Tools: <strong>{{ runToolCalls() }}</strong></span>
+      <span class="caption z-mono">Geänderte Dateien: <strong>{{ totalLiveChangedFiles() }}</strong></span>
+      @if (runTotalTokens() > 0) {
+        <span class="caption z-mono">Tokens: <strong>{{ formatTokens(runTotalTokens()) }}</strong></span>
+      }
+      <span class="caption z-mono">Kosten: <strong>{{ formatCostUsd(runCost()) }}</strong></span>
+      @if (liveSnapshot()?.updatedAt; as upd) {
+        <span class="caption z-muted z-mono">Stand: {{ formatTime(upd) }}</span>
+      }
+    </div>
+
+    <!-- 2-Column Live Grid: Stream Left + Worktree Files & Commits Right (collapses < 1024px) -->
+    <div class="pipe-live-grid">
+      <!-- Left: Real-Time Agent Stream -->
+      <div class="z-stack pipe-stack-sm">
+        <div class="ops-pipe-node__head">
+          <span class="title-sm">Live Agent-Stream ({{ filteredEvents.length }})</span>
+          <span class="caption z-muted">Neueste Events zuerst · Echtzeit via Event-Bus</span>
+        </div>
+
+        @if (filteredEvents.length === 0) {
+          @if (tailLines.length > 0) {
+            <pre class="ops-pipe-log mono-sm pipe-tail-log">{{ tailLines.join('\n') }}</pre>
+          } @else {
+            <div class="caption z-muted pipe-stream-empty">
+              Noch keine Stream-Events für diesen Filter eingetroffen. Bei gepufferten CLIs (z. B. <code>agy</code>) erscheinen Worktree-Dateiänderungen und 5s-Heartbeats automatisch hier und rechts.
+            </div>
+          }
+        } @else {
+          <div class="pipe-stream-list">
+            @for (ev of filteredEvents; track ev.id) {
+              <div class="pipe-stream-item">
+                <div class="z-cluster">
+                  <span class="caption z-mono z-muted">{{ formatTime(ev.timestamp) }}</span>
+                  <z-badge [status]="liveEventBadgeStatus(ev)">{{ liveEventLabel(ev) }}</z-badge>
+                  @if (eventLayerId(ev); as lid) {
+                    <span class="caption z-mono">{{ lid }}</span>
+                  }
+                  @if (ev.subagent) {
+                    <span class="caption z-muted">· {{ ev.subagent }}</span>
+                  }
+                </div>
+                <div class="caption z-mono pipe-pre-wrap">{{ ev.message }}</div>
+              </div>
+            }
+          </div>
+        }
+      </div>
+
+      <!-- Right: Live Worktree Files, Watchdog & Commits -->
+      <div class="z-stack pipe-stack-md">
+        <span class="title-sm">Worktree-Status &amp; Dateien (Live)</span>
+
+        @if (liveLayersList.length === 0) {
+          <div class="caption z-muted">Lade Live-Worktree-Daten…</div>
+        } @else {
+          @for (ll of liveLayersList; track ll.layerId) {
+            <div class="pipe-worktree-card">
+              <div class="ops-pipe-node__head">
+                <span class="title-sm">{{ ll.layerName }}</span>
+                <div class="z-cluster">
+                  @if (ll.currentPhase) {
+                    <z-badge [status]="phaseBadgeStatus(ll.currentPhase)">{{ phaseLabel(ll.currentPhase) }}</z-badge>
+                  }
+                  <z-badge [status]="layerBadgeStatus(ll.status)" [dot]="ll.status === 'RUNNING'">{{ ll.status }}</z-badge>
+                </div>
+              </div>
+
+              <div class="z-cluster">
+                @if (ll.branch) {
+                  <span class="caption z-mono z-muted">{{ ll.branch }}</span>
+                }
+                <span class="caption z-mono z-muted">Laufzeit: {{ formatDuration(ll.elapsedSec) }}</span>
+                @if ((ll.totalTokens ?? 0) > 0) {
+                  <span class="caption z-mono z-muted">{{ formatTokens(ll.totalTokens!) }}</span>
+                }
+                @if ((ll.costUsd ?? 0) > 0) {
+                  <span class="caption z-mono z-muted">{{ formatCostUsd(ll.costUsd!) }}</span>
+                }
+                @if (ll.status === 'RUNNING' && (ll.timeoutSec ?? 0) > 0) {
+                  <span class="caption z-mono z-muted">
+                    Watchdog: {{ formatDuration(ll.idleSec) }} / {{ formatDuration(ll.timeoutSec!) }}
+                  </span>
+                }
+              </div>
+
+              @if (ll.lastActivityMsg) {
+                <div class="caption z-mono pipe-ellipsis">{{ ll.lastActivityMsg }}</div>
+              }
+
+              @if (ll.changedFiles.length > 0) {
+                <div class="z-stack pipe-stack-xs">
+                  <span class="caption"><strong>Geänderte Dateien ({{ ll.changedFiles.length }}):</strong></span>
+                  <div class="pipe-files-scroll">
+                    @for (f of ll.changedFiles; track f.status + f.path) {
+                      <div class="caption z-mono pipe-break-all">
+                        <z-badge [status]="f.status === '?' || f.status === 'A' ? 'success' : f.status === 'D' ? 'danger' : 'info'">{{ f.status }}</z-badge>
+                        {{ f.path }}
+                      </div>
+                    }
+                  </div>
+                </div>
+              } @else {
+                <span class="caption z-muted">Keine uncommitteten Dateiänderungen im Worktree.</span>
+              }
+
+              @if (ll.recentCommits.length > 0) {
+                <div class="z-stack pipe-stack-xs">
+                  <span class="caption"><strong>Letzte Commits:</strong></span>
+                  @for (c of ll.recentCommits; track c) {
+                    <div class="caption z-mono z-muted pipe-ellipsis">{{ c }}</div>
+                  }
+                </div>
+              }
+            </div>
+          }
+        }
+      </div>
+    </div>
+  </z-panel>
+
+  <!-- Human-in-the-Loop Q&A Log -->
+  @if (r.humanAnswers && r.humanAnswers.length > 0) {
+    <z-panel title="Beantwortete Agent-Rückfragen (Human-in-the-Loop)">
+      <z-table-container ariaLabel="Beantwortete Rückfragen">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>Zeit</th>
+              <th>Ebene</th>
+              <th>Rückfrage</th>
+              <th>Deine Antwort</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (qa of r.humanAnswers; track qa.timestamp + qa.layerId) {
+              <tr>
+                <td class="z-mono caption">{{ formatTime(qa.timestamp) }}</td>
+                <td class="z-mono">{{ qa.layerId }}</td>
+                <td>{{ qa.question }}</td>
+                <td><strong>{{ qa.answer }}</strong></td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    </z-panel>
+  }
+
+  <!-- Pipeline Artifacts (Collapsible Blackboard / Handoff Inspector) -->
+  <z-panel title="Pipeline-Artefakte (Blackboard &amp; Handoffs)">
+    <div class="z-cluster" zPanelActions>
+      @if (artRes) {
+        <z-badge status="neutral">{{ artRes.artifacts.length }} Datei(en)</z-badge>
+      }
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="loadingArtifacts()"
+        (click)="loadArtifacts.emit(r.id)"
+      >
+        <z-icon name="refresh" size="sm" />
+        Artefakte laden
+      </button>
+    </div>
+
+    <z-disclosure
+      [title]="
+        artRes
+          ? 'Pipeline-Artefakte anzeigen (' + artRes.artifacts.length + ')'
+          : 'Pipeline-Artefakte inspizieren'
+      "
+      [open]="artifactsOpen()"
+      (openChange)="artifactsOpenChange.emit({ open: $event, runId: r.id })"
+    >
+      <div class="z-stack pipe-disclosure-body">
+        @if (artifactsError()) {
+          <z-alert status="danger" role="alert" title="Artefakte konnten nicht geladen werden">
+            {{ artifactsError() }}
+          </z-alert>
+        } @else if (loadingArtifacts() && !artRes) {
+          <p class="body-sm z-muted pipe-reset-margin">Lade Pipeline-Artefakte …</p>
+        } @else if (!artRes || artRes.artifacts.length === 0) {
+          <p class="body-sm z-muted pipe-reset-margin">
+            Keine Blackboard- oder Handoff-Artefakte für diesen Lauf gefunden.
+          </p>
+        } @else {
+          @for (art of artRes.artifacts; track art.name + ':' + (art.layerId ?? '') + ':' + $index) {
+            <div class="pipe-worktree-card">
+              <div class="ops-pipe-node__head">
+                <div class="z-cluster">
+                  <span class="title-sm z-mono">{{ art.name }}</span>
+                  @if (art.layerId) {
+                    <z-badge status="info">{{ art.layerId }}</z-badge>
+                  }
+                  @if (art.kind) {
+                    <z-badge status="neutral">{{ art.kind }}</z-badge>
+                  }
+                  @if (art.sizeBytes !== undefined) {
+                    <span class="caption z-mono z-muted">{{ formatBytes(art.sizeBytes) }}</span>
+                  }
+                </div>
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  (click)="toggleArtifact.emit(art)"
+                >
+                  <z-icon
+                    [name]="isArtifactExpanded(art) ? 'expand_less' : 'expand_more'"
+                    size="sm"
+                  />
+                  {{ isArtifactExpanded(art) ? 'Ausblenden' : 'Inhalt anzeigen' }}
+                </button>
+              </div>
+              @if (art.summary) {
+                <p class="caption z-muted pipe-reset-margin">{{ art.summary }}</p>
+              }
+              @if (isArtifactExpanded(art)) {
+                <pre class="ops-pipe-log mono-sm pipe-artifact-log">{{ formatArtifactContent(art.content) }}</pre>
+              }
+            </div>
+          }
+        }
+      </div>
+    </z-disclosure>
+  </z-panel>
+
+  <!-- Transition History -->
+  @if (r.history.length > 0) {
+    <z-panel title="Zustandsübergänge (Event-Bus-Protokoll)">
+      <z-table-container ariaLabel="Pipeline Zustandsübergänge">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>Zeit</th>
+              <th>Ebene</th>
+              <th>Status</th>
+              <th>Meldung</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (h of r.history; track h.timestamp + h.layerId + h.state + h.message) {
+              <tr>
+                <td class="z-mono caption">{{ formatTime(h.timestamp) }}</td>
+                <td class="z-mono">{{ h.layerId }}</td>
+                <td>
+                  <z-badge [status]="layerBadgeStatus(h.state)">{{ h.state }}</z-badge>
+                </td>
+                <td>{{ h.message }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    </z-panel>
+  }
+</div>

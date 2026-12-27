@@ -1,0 +1,133 @@
+<div class="gv3-shell">
+  <!-- Top Studio Sub-View Navigation -->
+  <div class="gv3-nav-bar">
+    <z-segment
+      ariaLabel="Graph-Engine v3 Studio Bereiche"
+      [options]="studioViewOptions"
+      [value]="activeView()"
+      (valueChange)="onViewChange($event)"
+    />
+
+    <div class="z-cluster">
+      @if (guardReport(); as gr) {
+        <z-badge [status]="gr.passed ? 'success' : 'danger'" [dot]="true">
+          Guardrails: {{ gr.grade || '—' }} ({{ gr.complianceScore }}/100)
+        </z-badge>
+      }
+      @if (communityReport(); as cr) {
+        <z-badge [status]="modularityBadgeStatus(cr.modularity)">
+          Q = {{ formatDecimal3(cr.modularity) }}
+        </z-badge>
+      }
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        [loading]="isActiveViewLoading()"
+        (click)="refreshActiveView()"
+      >
+        <z-icon name="refresh" size="sm" />
+        Aktualisieren
+      </button>
+    </div>
+  </div>
+
+  <!-- VIEW 1: ARCHITEKTUR-GUARDRAILS -->
+  @if (activeView() === 'guard') {
+    <app-graph-v3-guard-panel
+      [guardReport]="guardReport()"
+      [loadingGuard]="loadingGuard()"
+      [savingRules]="savingRules()"
+      [guardError]="guardError()"
+      [editableRules]="editableRules()"
+      [rulesDirty]="rulesDirty()"
+      [newRuleName]="newRuleName()"
+      [newRuleKind]="newRuleKind()"
+      [newRuleSeverity]="newRuleSeverity()"
+      [newRuleFromPattern]="newRuleFromPattern()"
+      [newRuleToPattern]="newRuleToPattern()"
+      [newRuleThreshold]="newRuleThreshold()"
+      (newRuleNameChange)="newRuleName.set($event)"
+      (newRuleKindChange)="onNewRuleKindChange($event)"
+      (newRuleSeverityChange)="onNewRuleSeverityChange($event)"
+      (newRuleFromPatternChange)="newRuleFromPattern.set($event)"
+      (newRuleToPatternChange)="newRuleToPattern.set($event)"
+      (newRuleThresholdChange)="newRuleThreshold.set($event)"
+      (addRuleRequest)="addRule()"
+      (resetRules)="resetEditableRules()"
+      (saveRules)="saveArchRules()"
+      (toggleRule)="toggleRuleEnabled($event.ruleId, $event.enabled)"
+      (deleteRuleRequest)="deleteRule($event)"
+      (highlightViolation)="highlightViolation($event)"
+      (highlightAllViolations)="highlightAllViolations($event)"
+      (inspectNode)="onInspectNode($event)"
+    />
+  }
+
+  <!-- VIEW 2: COMMUNITIES & FEHLPLATZIERTE DATEIEN -->
+  @if (activeView() === 'communities') {
+    <app-graph-v3-communities-panel
+      [communityReport]="communityReport()"
+      [loadingCommunities]="loadingCommunities()"
+      [communityError]="communityError()"
+      (clearHighlights)="clearHighlights()"
+      (highlightCommunity)="highlightCommunity($event)"
+      (highlightMisplaced)="highlightMisplaced($event)"
+      (highlightBridgeNodes)="highlightBridgeNodes($event)"
+      (inspectNode)="onInspectNode($event)"
+    />
+  }
+
+  <!-- VIEW 3: VERLAUF & ARCHITEKTUR-DRIFT -->
+  @if (activeView() === 'history') {
+    <app-graph-v3-history-panel
+      [historyReport]="historyReport()"
+      [loadingHistory]="loadingHistory()"
+      [historyError]="historyError()"
+      [historyChronological]="historyChronological()"
+      [historyNewestFirst]="historyNewestFirst()"
+      [selectedCheckpointTs]="selectedCheckpointTs()"
+      (selectCheckpoint)="selectCheckpoint($event)"
+      (highlightNewHubs)="highlightNewHubs($event)"
+      (inspectNode)="onInspectNode($event)"
+    />
+  }
+
+  <!-- VIEW 4: K-HOP SUBGRAPH & DIAGRAMM-EXPORT -->
+  @if (activeView() === 'export') {
+    <app-graph-v3-export-panel
+      [subgraphSeedsInput]="subgraphSeedsInput()"
+      [subgraphDirection]="subgraphDirection()"
+      [subgraphHops]="subgraphHops()"
+      [extractingSubgraph]="extractingSubgraph()"
+      [subgraphError]="subgraphError()"
+      [subgraphResult]="subgraphResult()"
+      [quickSeedSuggestions]="quickSeedSuggestions()"
+      [availableSubsystems]="availableSubsystems()"
+      [exportFormat]="exportFormat()"
+      [exportFocusInput]="exportFocusInput()"
+      [exportSubsystem]="exportSubsystem()"
+      [exportClusterBy]="exportClusterBy()"
+      [exportMaxNodes]="exportMaxNodes()"
+      [exportingDiagram]="exportingDiagram()"
+      [exportError]="exportError()"
+      [exportResult]="exportResult()"
+      (subgraphSeedsInputChange)="subgraphSeedsInput.set($event)"
+      (subgraphDirectionChange)="onSubgraphDirectionChange($event)"
+      (subgraphHopsChange)="onSubgraphHopsChange($event)"
+      (appendSubgraphSeed)="appendSubgraphSeed($event)"
+      (runSubgraphExtract)="runSubgraphExtract()"
+      (emitSubgraphHighlights)="emitSubgraphHighlights($event)"
+      (exportFormatChange)="onExportFormatChange($event)"
+      (exportClusterByChange)="onExportClusterByChange($event)"
+      (exportMaxNodesChange)="onExportMaxNodesChange($event)"
+      (exportFocusInputChange)="exportFocusInput.set($event)"
+      (exportSubsystemChange)="exportSubsystem.set($event)"
+      (runDiagramExport)="runDiagramExport()"
+      (inspectNode)="onInspectNode($event)"
+      (copyText)="copyText($event.text, $event.label)"
+      (downloadText)="downloadText($event.content, $event.filename, $event.mimeType)"
+      (downloadExportedDiagram)="downloadExportedDiagram($event)"
+    />
+  }
+</div>

@@ -1,0 +1,316 @@
+@if (isCreatingNew() || !selectedEnv()) {
+  <z-alert status="info">
+    Speichere die Umgebung zuerst, um Login-Profile und Browser-Tests auszuführen.
+  </z-alert>
+} @else if (selectedEnv(); as env) {
+  <z-panel title="Login-Zugangsdaten &amp; Kontext" headingLevel="2">
+    <div class="z-stack env-stack-4">
+      <span class="caption z-muted">
+        Hinterlege Test-Accounts, Rollen und Login-Hinweise. Passwörter bleiben serverseitig geschützt — leer lassen beim Bearbeiten behält das gespeicherte Passwort.
+      </span>
+
+      @if (credentials().length > 0) {
+        <div class="z-stack env-stack-2">
+          @for (cred of credentials(); track cred.id) {
+            <div class="env-cred-card">
+              <div class="env-cred-card__head">
+                <div class="z-cluster">
+                  <span class="body-sm env-label-strong">{{ cred.label }}</span>
+                  @if (cred.role) {
+                    <z-badge status="info">{{ cred.role }}</z-badge>
+                  }
+                  <z-badge [status]="cred.hasPassword || cred.password ? 'success' : 'neutral'">
+                    {{ cred.hasPassword || cred.password ? 'Passwort hinterlegt' : 'Ohne Passwort' }}
+                  </z-badge>
+                </div>
+                <div class="z-cluster">
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    (click)="editCredential(cred)"
+                  >
+                    <z-icon name="edit" size="sm" />
+                    Bearbeiten
+                  </button>
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    title="Zugangsdaten löschen"
+                    aria-label="Zugangsdaten löschen"
+                    (click)="deleteCredential(cred.id)"
+                  >
+                    <z-icon name="delete" size="sm" />
+                  </button>
+                </div>
+              </div>
+              <div class="z-cluster caption z-mono z-muted">
+                <span>User: {{ cred.username }}</span>
+                @if (cred.loginUrl) {
+                  <span>· Login: {{ cred.loginUrl }}</span>
+                }
+              </div>
+              @if (cred.context || cred.notes) {
+                <p class="caption z-muted env-text-reset">
+                  {{ cred.context || cred.notes }}
+                </p>
+              }
+            </div>
+          }
+        </div>
+      } @else {
+        <span class="body-sm z-muted">Noch keine Login-Profile gespeichert.</span>
+      }
+
+      <z-disclosure
+        [summary]="editingCredId() ? 'Login-Profil bearbeiten' : 'Neues Login-Profil hinzufügen'"
+        [open]="editingCredId() !== null || credentials().length === 0"
+      >
+        <div class="z-stack env-stack-3 env-disclosure-body">
+          <div class="env-grid-3">
+            <z-field label="Label" for="cred-label">
+              <input
+                zInput
+                id="cred-label"
+                type="text"
+                [ngModel]="credLabel()"
+                (ngModelChange)="credLabel.set($event)"
+                placeholder="z. B. Admin-Testkonto"
+              />
+            </z-field>
+            <z-field label="Rolle" for="cred-role">
+              <input
+                zInput
+                id="cred-role"
+                type="text"
+                [ngModel]="credRole()"
+                (ngModelChange)="credRole.set($event)"
+                placeholder="z. B. admin, customer, editor"
+              />
+            </z-field>
+            <z-field label="Benutzername / E-Mail" for="cred-user">
+              <input
+                zInput
+                id="cred-user"
+                type="text"
+                [ngModel]="credUsername()"
+                (ngModelChange)="credUsername.set($event)"
+                placeholder="qa-admin@example.com"
+              />
+            </z-field>
+          </div>
+
+          <div class="env-grid-2">
+            <z-field label="Passwort" for="cred-pass">
+              <input
+                zInput
+                id="cred-pass"
+                type="password"
+                autocomplete="new-password"
+                [ngModel]="credPassword()"
+                (ngModelChange)="credPassword.set($event)"
+                [placeholder]="editingCredId() ? 'Leer lassen, um bestehendes Passwort zu behalten' : 'Passwort eingeben'"
+              />
+            </z-field>
+            <z-field label="Login-URL (optional)" for="cred-login-url">
+              <input
+                zInput
+                id="cred-login-url"
+                type="url"
+                [ngModel]="credLoginUrl()"
+                (ngModelChange)="credLoginUrl.set($event)"
+                [placeholder]="env.loginUrl || env.baseUrl || 'https://…/login'"
+              />
+            </z-field>
+          </div>
+
+          <z-field label="Kontext / Hinweise für Browser &amp; KI-Agent" for="cred-context">
+            <textarea
+              id="cred-context"
+              class="env-textarea"
+              [ngModel]="credContext()"
+              (ngModelChange)="credContext.set($event)"
+              placeholder="z. B. Nach dem Login Tenant 'Acme' wählen; 2FA ist auf Dev deaktiviert."
+            ></textarea>
+          </z-field>
+
+          <div class="z-cluster">
+            <button
+              zBtn="primary"
+              size="sm"
+              type="button"
+              [disabled]="savingEnv() || !credLabel().trim() || !credUsername().trim()"
+              (click)="saveCredential()"
+            >
+              <z-icon name="save" size="sm" />
+              {{ editingCredId() ? 'Profil aktualisieren' : 'Login-Profil speichern' }}
+            </button>
+            @if (editingCredId()) {
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                (click)="resetCredentialForm()"
+              >
+                Abbrechen
+              </button>
+            }
+          </div>
+        </div>
+      </z-disclosure>
+    </div>
+  </z-panel>
+
+  <z-panel title="Browser-Test starten" headingLevel="2">
+    <div class="z-stack env-stack-3">
+      <div class="env-grid-3">
+        <z-field label="Ziel-URL" for="bt-url">
+          <input
+            zInput
+            id="bt-url"
+            type="url"
+            [ngModel]="browserTestUrl()"
+            (ngModelChange)="browserTestUrl.set($event)"
+            [placeholder]="env.baseUrl || 'https://…'"
+          />
+        </z-field>
+        <z-field label="Login-Profil (optional)" for="bt-cred">
+          <z-select>
+            <select
+              id="bt-cred"
+              [ngModel]="browserTestCredId()"
+              (ngModelChange)="browserTestCredId.set($event)"
+            >
+              <option value="">Ohne Login (anonym)</option>
+              @for (cred of credentials(); track cred.id) {
+                <option [value]="cred.id">
+                  {{ cred.label }}{{ cred.role ? ' (' + cred.role + ')' : '' }}
+                </option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+        <z-field label="Test-Modus" for="bt-mode">
+          <z-select>
+            <select
+              id="bt-mode"
+              [ngModel]="browserTestMode()"
+              (ngModelChange)="browserTestMode.set($event)"
+            >
+              <option value="audit">Headless Browser Audit</option>
+              <option value="ai_qa">KI Browser-QA Agent mit Login &amp; Wissen</option>
+            </select>
+          </z-select>
+        </z-field>
+      </div>
+
+      <z-field label="Test-Anweisungen (optional)" for="bt-instructions">
+        <textarea
+          id="bt-instructions"
+          class="env-textarea"
+          [ngModel]="browserTestInstructions()"
+          (ngModelChange)="browserTestInstructions.set($event)"
+          placeholder="z. B. Melde dich an, prüfe das Dashboard auf Konsolenfehler und teste den Checkout-Flow."
+        ></textarea>
+      </z-field>
+
+      <div class="z-cluster">
+        <button
+          zBtn="primary"
+          type="button"
+          [disabled]="runningBrowserTest()"
+          (click)="runBrowserTest()"
+        >
+          <z-icon name="travel_explore" size="sm" />
+          {{ runningBrowserTest() ? 'Browser-Test läuft…' : 'Anwendung im Browser testen' }}
+        </button>
+        <a zBtn="ghost" size="sm" routerLink="/browser">
+          Browser &amp; QA öffnen
+        </a>
+      </div>
+
+      @if (browserTestResult(); as res) {
+        <div class="z-stack env-result-block">
+          <z-alert
+            [status]="res.status === 'failed' || res.status === 'error' ? 'danger' : 'success'"
+            [attr.role]="res.status === 'failed' || res.status === 'error' ? 'alert' : 'status'"
+            [attr.aria-live]="res.status === 'failed' || res.status === 'error' ? null : 'polite'"
+          >
+            <div class="z-cluster">
+              <strong>{{ res.mode === 'ai_qa' ? 'KI Browser-QA Agent' : 'Headless Browser Audit' }}</strong>
+              <z-badge status="neutral">{{ res.status }}</z-badge>
+              @if (res.jobId) {
+                <span class="z-mono caption">Job: {{ res.jobId }}</span>
+                <a zBtn="ghost" size="sm" routerLink="/mission-control">
+                  In Mission Control ansehen
+                </a>
+              }
+            </div>
+            @if (res.message) {
+              <div class="body-sm env-message-line">{{ res.message }}</div>
+            }
+          </z-alert>
+
+          @if (res.auditReport; as report) {
+            <div class="env-score-strip">
+              <div class="env-score-box">
+                <span class="caption z-muted">Gesamt</span>
+                <span class="heading-2 z-mono">{{ report.overallScore }} ({{ report.grade }})</span>
+              </div>
+              <div class="env-score-box">
+                <span class="caption z-muted">A11y</span>
+                <span class="heading-3 z-mono">{{ report.a11yScore }}</span>
+              </div>
+              <div class="env-score-box">
+                <span class="caption z-muted">Performance</span>
+                <span class="heading-3 z-mono">{{ report.perfScore }}</span>
+              </div>
+              <div class="env-score-box">
+                <span class="caption z-muted">Hygiene</span>
+                <span class="heading-3 z-mono">{{ report.hygieneScore }}</span>
+              </div>
+              <div class="env-score-box">
+                <span class="caption z-muted">Ladezeit</span>
+                <span class="heading-3 z-mono">{{ report.durationMs }} ms</span>
+              </div>
+            </div>
+
+            @if (report.summary) {
+              <p class="body-sm env-text-reset">{{ report.summary }}</p>
+            }
+
+            @if (report.findings && report.findings.length > 0) {
+              <z-table-container>
+                <table zTable>
+                  <thead>
+                    <tr>
+                      <th>Severity</th>
+                      <th>Kategorie</th>
+                      <th>Finding</th>
+                      <th>Detail</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (f of report.findings; track f.id) {
+                      <tr>
+                        <td>
+                          <z-badge [status]="findingSeverityStatus(f.severity)">
+                            {{ f.severity }}
+                          </z-badge>
+                        </td>
+                        <td class="caption z-mono">{{ f.category }}</td>
+                        <td class="env-label-medium">{{ f.title }}</td>
+                        <td class="caption z-muted">{{ f.detail }}</td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </z-table-container>
+            }
+          }
+        </div>
+      }
+    </div>
+  </z-panel>
+}

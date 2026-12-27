@@ -256,7 +256,9 @@ func (r *Runner) SpawnSubagent(ctx context.Context, ws config.Workspace, req Spa
 				branch = wtRes.Branch
 				baseBranch = wtRes.BaseBranch
 			} else {
-				_ = os.RemoveAll(wtBase)
+				if isStrictSubagentWorktreeDir(r.store.DataDir(), wtBase) {
+					_ = os.RemoveAll(wtBase)
+				}
 				if access == config.AccessWorktreeWrite {
 					if wtErr == nil {
 						wtErr = errors.New("empty worktree path returned")
@@ -330,7 +332,7 @@ func (r *Runner) SpawnSubagent(ctx context.Context, ws config.Workspace, req Spa
 	})
 	if err != nil {
 		if usingWorktree {
-			cleanupSubagentWorktreeDir(targetDir, worktreeRoot, wtBase)
+			cleanupSubagentWorktreeDir(r.dataDir(), targetDir, worktreeRoot, wtBase)
 		}
 		return nil, err
 	}
@@ -376,12 +378,13 @@ func (r *Runner) SpawnSubagent(ctx context.Context, ws config.Workspace, req Spa
 	snap := cloneSubagentRun(sr)
 	r.subagentsMu.Unlock()
 
+	dataDir := r.dataDir()
 	if len(evicted) > 0 {
-		go func(items []worktreeCleanupTarget) {
+		go func(items []worktreeCleanupTarget, dir string) {
 			for _, it := range items {
-				cleanupSubagentWorktreeDir(it.repoPath, it.wtRoot, it.wtBase)
+				cleanupSubagentWorktreeDir(dir, it.repoPath, it.wtRoot, it.wtBase)
 			}
-		}(evicted)
+		}(evicted, dataDir)
 	}
 
 	go func() {
@@ -389,7 +392,7 @@ func (r *Runner) SpawnSubagent(ctx context.Context, ws config.Workspace, req Spa
 		finalJob, ok, _ := r.WaitJob(context.Background(), job.ID)
 		if !ok {
 			if usingWorktree && !req.KeepWorktree {
-				cleanupSubagentWorktreeDir(targetDir, worktreeRoot, wtBase)
+				cleanupSubagentWorktreeDir(dataDir, targetDir, worktreeRoot, wtBase)
 			}
 			return
 		}
@@ -475,7 +478,7 @@ func (r *Runner) SpawnSubagent(ctx context.Context, ws config.Workspace, req Spa
 		hasWork := len(changedFiles) > 0 || hasCommittedChanges
 		cleaned := false
 		if usingWorktree && !req.KeepWorktree && (finalJob.Status != JobCompleted || !hasWork) {
-			cleanupSubagentWorktreeDir(targetDir, worktreeRoot, wtBase)
+			cleanupSubagentWorktreeDir(dataDir, targetDir, worktreeRoot, wtBase)
 			cleaned = true
 		}
 
@@ -487,10 +490,12 @@ func (r *Runner) SpawnSubagent(ctx context.Context, ws config.Workspace, req Spa
 
 		r.subagentsMu.Lock()
 		if cur, exists := r.subagents[subRunID]; exists {
-			cur.Status = finalJob.Status
+			if cur.Status != JobCanceled {
+				cur.Status = finalJob.Status
+				cur.Error = finalJob.Error
+			}
 			cur.Output = finalJob.Output
 			cur.Summary = summary
-			cur.Error = finalJob.Error
 			cur.StartedAt = finalJob.StartedAt
 			cur.FinishedAt = finalJob.FinishedAt
 			cur.RuntimeSec = runtimeSec
@@ -723,8 +728,12 @@ func (r *Runner) MergeSubagentWorktree(ctx context.Context, ws config.Workspace,
 		case <-time.After(3 * time.Second):
 		}
 	}
-	if !cp.UsingWorktree || cp.WorktreeCleaned || strings.TrimSpace(cp.WorkDir) == "" || strings.TrimSpace(cp.Branch) == "" {
+	branch := strings.TrimSpace(cp.Branch)
+	if !cp.UsingWorktree || cp.WorktreeCleaned || strings.TrimSpace(cp.WorkDir) == "" || branch == "" {
 		return nil, errors.New("subagent run has no active worktree branch to merge")
+	}
+	if strings.HasPrefix(branch, "-") {
+		return nil, fmt.Errorf("invalid source branch %q", cp.Branch)
 	}
 
 	normStrategy := strings.ToLower(strings.TrimSpace(strategy))
@@ -740,12 +749,15 @@ func (r *Runner) MergeSubagentWorktree(ctx context.Context, ws config.Workspace,
 	default:
 		return nil, fmt.Errorf("invalid merge strategy %q (supported: merge, squash, ff-only, cherry-pick)", strategy)
 	}
+	if normStrategy == "cherry-pick" && strings.HasPrefix(strings.TrimSpace(cp.BaseBranch), "-") {
+		return nil, fmt.Errorf("invalid base branch %q", cp.BaseBranch)
+	}
 
 	res := &SubagentMergeResult{
 		RunID:        cp.ID,
 		SubagentID:   cp.SubagentID,
 		RepoPath:     cp.RepoPath,
-		SourceBranch: cp.Branch,
+		SourceBranch: branch,
 		Strategy:     normStrategy,
 	}
 
@@ -785,8 +797,8 @@ func (r *Runner) MergeSubagentWorktree(ctx context.Context, ws config.Workspace,
 		return res, errors.New("target repository is in detached HEAD state and cannot be merged")
 	}
 	res.TargetBranch = targetBranch
-	if cp.Branch == targetBranch {
-		return res, fmt.Errorf("source branch %q is identical to target branch %q", cp.Branch, targetBranch)
+	if branch == targetBranch {
+		return res, fmt.Errorf("source branch %q is identical to target branch %q", branch, targetBranch)
 	}
 
 	mainStatus := gitops.Status(repoCtx, cp.RepoPath)
@@ -800,14 +812,14 @@ func (r *Runner) MergeSubagentWorktree(ctx context.Context, ws config.Workspace,
 
 	switch normStrategy {
 	case "merge":
-		gitOut, mergeErr = gitops.RunGit(repoCtx, gitops.RunOptions{Dir: cp.RepoPath, Mutating: true}, "merge", "--no-ff", cp.Branch, "-m", mergeMsg)
+		gitOut, mergeErr = gitops.RunGit(repoCtx, gitops.RunOptions{Dir: cp.RepoPath, Mutating: true}, "merge", "--no-ff", branch, "-m", mergeMsg)
 		if mergeErr != nil {
 			_, _ = gitops.RunGit(repoCtx, gitops.RunOptions{Dir: cp.RepoPath, Mutating: true}, "merge", "--abort")
 		}
 	case "ff-only":
-		gitOut, mergeErr = gitops.RunGit(repoCtx, gitops.RunOptions{Dir: cp.RepoPath, Mutating: true}, "merge", "--ff-only", cp.Branch)
+		gitOut, mergeErr = gitops.RunGit(repoCtx, gitops.RunOptions{Dir: cp.RepoPath, Mutating: true}, "merge", "--ff-only", branch)
 	case "squash":
-		gitOut, mergeErr = gitops.RunGit(repoCtx, gitops.RunOptions{Dir: cp.RepoPath, Mutating: true}, "merge", "--squash", cp.Branch)
+		gitOut, mergeErr = gitops.RunGit(repoCtx, gitops.RunOptions{Dir: cp.RepoPath, Mutating: true}, "merge", "--squash", branch)
 		if mergeErr != nil {
 			_, _ = gitops.RunGit(repoCtx, gitops.RunOptions{Dir: cp.RepoPath, Mutating: true}, "reset", "--merge")
 		} else {
@@ -823,7 +835,10 @@ func (r *Runner) MergeSubagentWorktree(ctx context.Context, ws config.Workspace,
 		if base == "" {
 			base = targetBranch
 		}
-		rangeSpec := base + ".." + cp.Branch
+		if strings.HasPrefix(base, "-") || strings.HasPrefix(branch, "-") {
+			return res, fmt.Errorf("invalid cherry-pick branch reference: base=%q branch=%q", base, branch)
+		}
+		rangeSpec := base + ".." + branch
 		gitOut, mergeErr = gitops.RunGit(repoCtx, gitops.RunOptions{Dir: cp.RepoPath, Mutating: true}, "cherry-pick", rangeSpec)
 		if mergeErr != nil {
 			_, _ = gitops.RunGit(repoCtx, gitops.RunOptions{Dir: cp.RepoPath, Mutating: true}, "cherry-pick", "--abort")
@@ -892,7 +907,7 @@ func (r *Runner) CleanupSubagentWorktree(workspaceID, runID string) error {
 	sr.WorktreeCleaned = true
 	r.subagentsMu.Unlock()
 
-	cleanupSubagentWorktreeDir(repoPath, wtRoot, wtBase)
+	cleanupSubagentWorktreeDir(r.dataDir(), repoPath, wtRoot, wtBase)
 	return nil
 }
 
@@ -902,7 +917,8 @@ func (r *Runner) PruneSubagentWorktrees(maxAge time.Duration) int {
 	if r == nil || r.store == nil {
 		return 0
 	}
-	subagentsRoot := filepath.Join(r.store.DataDir(), "worktrees", "subagents")
+	dataDir := r.store.DataDir()
+	subagentsRoot := filepath.Join(dataDir, "worktrees", "subagents")
 
 	// 1. Collect active/tracked IDs and enforce bounded retention on inactive tracked worktrees.
 	var toClean []worktreeCleanupTarget
@@ -955,7 +971,7 @@ func (r *Runner) PruneSubagentWorktrees(maxAge time.Duration) int {
 				toClean = append(toClean, worktreeCleanupTarget{
 					repoPath: sr.RepoPath,
 					wtRoot:   sr.WorktreeRoot,
-					wtBase:   filepath.Join(subagentsRoot, sr.ID),
+					wtBase:   r.subagentWorktreeBaseDir(sr.ID),
 				})
 				sr.UsingWorktree = false
 				sr.WorktreeRoot = ""
@@ -970,7 +986,7 @@ func (r *Runner) PruneSubagentWorktrees(maxAge time.Duration) int {
 
 	removed := 0
 	for _, target := range toClean {
-		cleanupSubagentWorktreeDir(target.repoPath, target.wtRoot, target.wtBase)
+		cleanupSubagentWorktreeDir(dataDir, target.repoPath, target.wtRoot, target.wtBase)
 		removed++
 	}
 
@@ -993,6 +1009,9 @@ func (r *Runner) PruneSubagentWorktrees(maxAge time.Duration) int {
 			}
 		}
 		fullDir := filepath.Join(subagentsRoot, name)
+		if !isStrictSubagentWorktreeDir(dataDir, fullDir) {
+			continue
+		}
 		if rmErr := os.RemoveAll(fullDir); rmErr == nil {
 			removed++
 		}
@@ -1000,20 +1019,76 @@ func (r *Runner) PruneSubagentWorktrees(maxAge time.Duration) int {
 	return removed
 }
 
+func (r *Runner) dataDir() string {
+	if r == nil || r.store == nil {
+		return ""
+	}
+	return r.store.DataDir()
+}
+
 func (r *Runner) subagentWorktreeBaseDir(subRunID string) string {
 	if r == nil || r.store == nil || strings.TrimSpace(subRunID) == "" {
 		return ""
 	}
-	return filepath.Join(r.store.DataDir(), "worktrees", "subagents", subRunID)
+	if strings.ContainsAny(subRunID, `/\`) || subRunID == "." || subRunID == ".." {
+		return ""
+	}
+	dataDir := r.store.DataDir()
+	candidate := filepath.Join(dataDir, "worktrees", "subagents", subRunID)
+	if !isStrictSubagentWorktreeDir(dataDir, candidate) {
+		return ""
+	}
+	return candidate
 }
 
-func cleanupSubagentWorktreeDir(repoPath, wtRoot, wtBase string) {
+func isStrictSubagentWorktreeDir(dataDir, target string) bool {
+	dataDir = strings.TrimSpace(dataDir)
+	target = strings.TrimSpace(target)
+	if dataDir == "" || target == "" {
+		return false
+	}
+	subagentsRoot := filepath.Join(dataDir, "worktrees", "subagents")
+	absRoot, err := filepath.Abs(subagentsRoot)
+	if err != nil {
+		return false
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	if !isStrictSubpath(absRoot, absTarget) {
+		return false
+	}
+	if realRoot, errRoot := filepath.EvalSymlinks(absRoot); errRoot == nil {
+		if realTarget, errTarget := filepath.EvalSymlinks(absTarget); errTarget == nil {
+			if !isStrictSubpath(realRoot, realTarget) {
+				return false
+			}
+		} else if realParent, errParent := filepath.EvalSymlinks(filepath.Dir(absTarget)); errParent == nil {
+			candidate := filepath.Join(realParent, filepath.Base(absTarget))
+			if !isStrictSubpath(realRoot, candidate) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isStrictSubpath(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+func cleanupSubagentWorktreeDir(dataDir, repoPath, wtRoot, wtBase string) {
 	if strings.TrimSpace(wtRoot) != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		_ = gitops.RemoveWorktree(ctx, repoPath, wtRoot)
 		cancel()
 	}
-	if strings.TrimSpace(wtBase) != "" {
+	if isStrictSubagentWorktreeDir(dataDir, wtBase) {
 		_ = os.RemoveAll(wtBase)
 	}
 }
@@ -1137,7 +1212,7 @@ func resolveRunnerLayerPath(wsPath, layerPath string, roleHint ...string) string
 }
 
 func newSubagentRunID() string {
-	var b [4]byte
+	var b [8]byte
 	_, _ = rand.Read(b[:])
 	return "sub-" + hex.EncodeToString(b[:])
 }

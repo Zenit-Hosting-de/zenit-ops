@@ -1,0 +1,32 @@
+.gbd-box {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.gbd-box--danger {
+  background: var(--danger-subtle);
+  border-color: var(--danger);
+}
+
+.gbd-form-grid {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  align-items: end;
+}
+
+.gbd-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.gbd-hint {
+  margin: 0;
+  color: var(--text-muted);
+}

@@ -1,0 +1,275 @@
+<div class="gac-shell">
+  <!-- Controls & Filter Bar -->
+  <section class="gac-controls" aria-label="Steuerung für API-Verbindungen">
+    <div class="gac-controls__top">
+      <div class="z-cluster">
+        @if (!isEmbedded()) {
+          <z-segment
+            ariaLabel="API-Verbindungs-Bereich"
+            [options]="scopeOptions"
+            [value]="scopeMode()"
+            (valueChange)="onScopeChange($event)"
+          />
+        } @else {
+          <z-badge status="info" [dot]="true">Multi-Projekt API-Verbindungs-Map</z-badge>
+        }
+
+        @if (apiMap()?.summary; as sum) {
+          <z-badge [status]="gradeBadgeStatus(sum.healthGrade)" [dot]="true">
+            Note {{ sum.healthGrade || '—' }} · {{ formatInt(sum.coveragePercent) }}&nbsp;% Abdeckung
+          </z-badge>
+          @if (sum.methodMismatchCount > 0) {
+            <z-badge status="danger" [dot]="true">
+              {{ formatInt(sum.methodMismatchCount) }}
+              Method-Mismatch{{ sum.methodMismatchCount === 1 ? '' : 'es' }}
+            </z-badge>
+          }
+          @if (sum.brokenCallCount > 0) {
+            <z-badge status="danger">
+              {{ formatInt(sum.brokenCallCount) }} Defekte Aufrufe
+            </z-badge>
+          }
+        }
+      </div>
+
+      <div class="z-cluster">
+        @if (!isEmbedded()) {
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [loading]="loading()"
+            (click)="loadConnections()"
+          >
+            <z-icon name="refresh" size="sm" aria-hidden="true" />
+            Aktualisieren
+          </button>
+        }
+      </div>
+    </div>
+
+    <div class="gac-controls__filters">
+      <z-field label="API-Suche (Pfad, Datei, Handler, Query-Param, DTO)" for="api-conn-search">
+        <input
+          zInput
+          id="api-conn-search"
+          type="text"
+          name="apiConnSearch"
+          class="mono-sm"
+          placeholder="z. B. /api/workspaces, handleGraph, api.service.ts, search, Workspace…"
+          [ngModel]="searchQuery()"
+          (ngModelChange)="onSearchChange($event)"
+        />
+      </z-field>
+
+      <z-field label="Status-Filter">
+        <z-select size="sm">
+          <select
+            aria-label="API-Status filtern"
+            [ngModel]="statusFilter()"
+            (ngModelChange)="onStatusFilterChange($event)"
+          >
+            @for (opt of statusFilterOptions; track opt.value) {
+              <option [value]="opt.value">{{ opt.label }}</option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+
+      <div class="z-cluster">
+        @if (hasActiveFilters()) {
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="resetFilters()"
+          >
+            <z-icon name="filter_alt_off" size="sm" aria-hidden="true" />
+            Filter zurücksetzen
+          </button>
+        }
+      </div>
+    </div>
+
+    <!-- Domain / Route Prefix Group Filter Pills -->
+    @if (groups().length > 0) {
+      <div class="gac-group-pills" role="group" aria-label="API-Domain-Gruppen">
+        <button
+          type="button"
+          class="gac-pill caption"
+          [class.gac-pill--active]="selectedGroup() === ''"
+          [attr.aria-pressed]="selectedGroup() === ''"
+          (click)="selectGroup('')"
+        >
+          <span>Alle Gruppen</span>
+          <z-badge status="neutral">{{ formatInt(allEndpoints().length) }}</z-badge>
+        </button>
+
+        @for (grp of groups(); track grp.group) {
+          <button
+            type="button"
+            class="gac-pill caption"
+            [class.gac-pill--active]="selectedGroup() === grp.group"
+            [attr.aria-pressed]="selectedGroup() === grp.group"
+            [title]="groupTooltip(grp)"
+            (click)="selectGroup(grp.group)"
+          >
+            @if (grp.brokenCallCount > 0 || grp.methodMismatchCount > 0) {
+              <span class="gac-pill__dot gac-pill__dot--danger" aria-hidden="true"></span>
+            } @else if (grp.unusedRouteCount > 0 && grp.matchedCount === 0) {
+              <span class="gac-pill__dot gac-pill__dot--warning" aria-hidden="true"></span>
+            } @else {
+              <span class="gac-pill__dot gac-pill__dot--success" aria-hidden="true"></span>
+            }
+            <span class="z-mono">{{ grp.group }}</span>
+            <span class="gac-sr-only"> ({{ groupStatusLabel(grp) }})</span>
+            <z-badge
+              [status]="grp.brokenCallCount > 0 || grp.methodMismatchCount > 0 ? 'danger' : 'neutral'"
+            >
+              {{ formatInt(grp.totalEndpoints) }}
+            </z-badge>
+          </button>
+        }
+      </div>
+    }
+  </section>
+
+  @if (error(); as err) {
+    <z-alert status="danger" title="API-Verbindungen konnten nicht geladen werden" icon="error">
+      {{ err }}
+    </z-alert>
+  }
+
+  @if (loading() && !apiMap()) {
+    <z-panel title="API-Verbindungen werden analysiert…" headingLevel="2" aria-busy="true">
+      <p class="body-sm gac-muted-p">
+        Scanne Backend-Routen, Frontend-HTTP-Aufrufe, Query-Parameter und Cross-Repo-Verknüpfungen…
+      </p>
+    </z-panel>
+  } @else if (apiMap(); as data) {
+    <!-- KPI Metrics Strip -->
+    <z-panel title="API-Verbindungs-Übersicht &amp; Contract-Gesundheit" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        <z-badge [status]="gradeBadgeStatus(data.summary.healthGrade)" [dot]="true">
+          Health-Note {{ data.summary.healthGrade || '—' }}
+        </z-badge>
+        @if (data.summary.methodMismatchCount > 0) {
+          <button
+            zBtn="danger"
+            size="sm"
+            type="button"
+            (click)="statusFilter.set('method_mismatch')"
+          >
+            <z-icon name="warning" size="sm" aria-hidden="true" />
+            {{ formatInt(data.summary.methodMismatchCount) }}
+            Method-Mismatch{{ data.summary.methodMismatchCount === 1 ? '' : 'es' }} prüfen
+          </button>
+        }
+        @if (problemCount() > 0 && statusFilter() !== 'problems') {
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            (click)="statusFilter.set('problems')"
+          >
+            <z-icon name="bug_report" size="sm" aria-hidden="true" />
+            Alle {{ formatInt(problemCount()) }} Probleme zeigen
+          </button>
+        }
+      </div>
+
+      <div class="z-stack">
+        <z-metrics>
+          <z-metric
+            label="Gesamt-Endpoints"
+            [value]="formatInt(data.summary.totalEndpoints)"
+            [sub]="
+              formatInt(data.summary.totalBackendRoutes) +
+              ' Backend · ' +
+              formatInt(data.summary.totalFrontendCalls) +
+              ' FE-Calls'
+            "
+          />
+          <z-metric
+            label="Verbunden (OK)"
+            [value]="formatInt(data.summary.matchedCount)"
+            sub="Verifizierte API-Contracts"
+          />
+          <z-metric
+            label="Method-Mismatches"
+            [value]="formatInt(data.summary.methodMismatchCount)"
+            sub="HTTP-Verb Konflikte"
+          />
+          <z-metric
+            label="Defekte Aufrufe"
+            [value]="formatInt(data.summary.brokenCallCount)"
+            sub="Frontend ohne Backend-Route"
+          />
+          <z-metric
+            label="Ungenutzte Routen"
+            [value]="formatInt(data.summary.unusedRouteCount)"
+            sub="Backend ohne FE-Aufruf"
+          />
+          <z-metric
+            label="Cross-Repo"
+            [value]="formatInt(data.summary.crossRepoConnections)"
+            sub="Projektübergreifend"
+          />
+          <z-metric
+            label="Coverage"
+            [value]="formatInt(data.summary.coveragePercent)"
+            unit="%"
+            [percent]="clampPercent(data.summary.coveragePercent)"
+            [sub]="'Health-Note ' + (data.summary.healthGrade || '—')"
+          />
+        </z-metrics>
+
+        @if (data.summary.summary) {
+          <p class="body-sm gac-muted-p">{{ data.summary.summary }}</p>
+        }
+
+        @if (data.summary.methodMismatchCount > 0 || data.summary.brokenCallCount > 0) {
+          <z-alert status="danger" [title]="problemBannerTitle(data.summary)" icon="error">
+            Klicke im Flussdiagramm oder in der Tabelle unten auf einen markierten Endpunkt, um
+            exakte Zeilennummern, HTTP-Methoden, Query-Parameter und DTO-Typen zu prüfen.
+          </z-alert>
+        }
+      </div>
+    </z-panel>
+
+    <!-- Interactive 3-Tier API Flow SVG Diagram -->
+    <app-graph-api-flow-diagram
+      [endpoints]="diagramEndpoints()"
+      [filteredCount]="filteredEndpoints().length"
+      [allEndpointsCount]="allEndpoints().length"
+      [selectedEndpointId]="selectedEndpointId()"
+      [diagramPage]="diagramPage()"
+      [totalDiagramPages]="totalDiagramPages()"
+      [diagramRangeLabel]="diagramRangeLabel()"
+      (selectEndpoint)="selectEndpoint($event)"
+      (prevPage)="prevDiagramPage()"
+      (nextPage)="nextDiagramPage()"
+    />
+
+    <!-- Endpoint Detail Inspector -->
+    @if (selectedEndpoint(); as ep) {
+      <app-graph-api-endpoint-inspector
+        [endpoint]="ep"
+        (openApiStudio)="openInApiStudio($event)"
+        (checkWithArchitect)="checkWithApiArchitect($event)"
+        (inspectNode)="onInspectNode($event)"
+        (closeInspector)="selectedEndpointId.set('')"
+      />
+    }
+
+    <!-- Searchable Endpoint Table -->
+    <app-graph-api-endpoints-table
+      [endpoints]="filteredEndpoints()"
+      [totalCount]="allEndpoints().length"
+      [selectedEndpointId]="selectedEndpointId()"
+      (selectEndpoint)="selectEndpoint($event)"
+      (openApiStudio)="openInApiStudio($event)"
+      (checkWithArchitect)="checkWithApiArchitect($event)"
+    />
+  }
+</div>

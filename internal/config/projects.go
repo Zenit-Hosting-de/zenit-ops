@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 // ProjectBlueprintSchemaVersion identifies the portable Zenit Ops project blueprint format.
@@ -150,33 +152,9 @@ func (s *Store) SaveBackupSnapshot(workspaceID string, bp ProjectBlueprint) (str
 	}
 
 	targetPath := filepath.Join(backupDir, safeID+".json")
-	tmpFile, err := os.CreateTemp(backupDir, safeID+".*.tmp")
-	if err != nil {
-		return "", fmt.Errorf("create temp backup file: %w", err)
+	if err := fsutil.WriteFileAtomic(targetPath, raw, 0o600); err != nil {
+		return "", fmt.Errorf("write backup snapshot: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return "", fmt.Errorf("chmod temp backup file: %w", err)
-	}
-	if _, err := tmpFile.Write(raw); err != nil {
-		_ = tmpFile.Close()
-		return "", fmt.Errorf("write temp backup file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return "", fmt.Errorf("close temp backup file: %w", err)
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		return "", fmt.Errorf("rename backup snapshot: %w", err)
-	}
-	cleanupTmp = false
 	return targetPath, nil
 }
 
@@ -196,20 +174,9 @@ func (s *Store) ImportBlueprint(bp ProjectBlueprint) (Workspace, error) {
 		return Workspace{}, ErrProtectedPath
 	}
 
-	absRoot, err := filepath.Abs(expandHome(rawRoot))
+	absRoot, err := resolveValidatedDir(rawRoot)
 	if err != nil {
-		return Workspace{}, fmt.Errorf("invalid workspace path: %w", err)
-	}
-	if isProtectedBlueprintPath(absRoot) {
-		return Workspace{}, ErrProtectedPath
-	}
-
-	info, err := os.Stat(absRoot)
-	if err != nil {
-		return Workspace{}, fmt.Errorf("workspace path not accessible: %w", err)
-	}
-	if !info.IsDir() {
-		return Workspace{}, errors.New("workspace path must be a directory")
+		return Workspace{}, err
 	}
 
 	isSolution := len(bw.Layers) > 0
@@ -309,6 +276,9 @@ func normalizeBlueprintLayers(absRoot string, layers []LayerConfig) ([]LayerConf
 		l.AutoBranchPrefix = strings.TrimSpace(l.AutoBranchPrefix)
 
 		rawPath := strings.TrimSpace(l.Path)
+		if strings.ContainsRune(l.ContractFile, 0) || strings.ContainsRune(rawPath, 0) {
+			return nil, errors.New("invalid path: contains NUL byte")
+		}
 		if isProtectedBlueprintPath(l.ContractFile) || isProtectedBlueprintPath(rawPath) {
 			return nil, ErrProtectedPath
 		}
@@ -317,27 +287,52 @@ func normalizeBlueprintLayers(absRoot string, layers []LayerConfig) ([]LayerConf
 			l.Path = absRoot
 		} else {
 			expanded := expandHome(rawPath)
-			candidate := expanded
-			if !filepath.IsAbs(candidate) {
-				joined := filepath.Join(absRoot, candidate)
-				if st, err := os.Stat(joined); err == nil {
-					if !st.IsDir() {
-						return nil, fmt.Errorf("layer %s path must be a directory: %s", l.ID, joined)
-					}
-					candidate = joined
+			if !filepath.IsAbs(expanded) {
+				if filepath.Clean(expanded) == "." {
+					l.Path = absRoot
 				} else {
-					candidate = filepath.Clean(expanded)
+					joined, joinErr := fsutil.SafeJoinUnder(absRoot, expanded)
+					if joinErr != nil {
+						return nil, fmt.Errorf("layer %s invalid path: %w", l.ID, joinErr)
+					}
+					if _, lstatErr := os.Lstat(joined); lstatErr == nil {
+						resolved, err := resolveValidatedDir(joined)
+						if err != nil {
+							if errors.Is(err, ErrProtectedPath) {
+								return nil, ErrProtectedPath
+							}
+							return nil, fmt.Errorf("layer %s %w", l.ID, err)
+						}
+						l.Path = resolved
+					} else if errors.Is(lstatErr, os.ErrNotExist) {
+						if err := checkExistingAncestorProtected(joined); err != nil {
+							return nil, err
+						}
+						l.Path = filepath.Clean(expanded)
+					} else {
+						return nil, fmt.Errorf("layer %s path not accessible: %w", l.ID, lstatErr)
+					}
 				}
 			} else {
-				candidate = filepath.Clean(candidate)
-				if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
-					return nil, fmt.Errorf("layer %s path must be a directory: %s", l.ID, candidate)
+				candidate := filepath.Clean(expanded)
+				if _, lstatErr := os.Lstat(candidate); lstatErr == nil {
+					resolved, err := resolveValidatedDir(candidate)
+					if err != nil {
+						if errors.Is(err, ErrProtectedPath) {
+							return nil, ErrProtectedPath
+						}
+						return nil, fmt.Errorf("layer %s %w", l.ID, err)
+					}
+					l.Path = resolved
+				} else if errors.Is(lstatErr, os.ErrNotExist) {
+					if err := checkExistingAncestorProtected(candidate); err != nil {
+						return nil, err
+					}
+					l.Path = candidate
+				} else {
+					return nil, fmt.Errorf("layer %s path not accessible: %w", l.ID, lstatErr)
 				}
 			}
-			if isProtectedBlueprintPath(candidate) {
-				return nil, ErrProtectedPath
-			}
-			l.Path = candidate
 		}
 
 		if l.MaxHops <= 0 {

@@ -278,11 +278,13 @@ func (s *Server) startTaskTriageAsync(ws config.Workspace, task tasks.Task, prov
 		})
 	}
 
+	s.bgWG.Add(1)
 	go s.runTaskTriage(ws, updated, providerID, model, effort)
 	return updated, nil
 }
 
 func (s *Server) runTaskTriage(ws config.Workspace, task tasks.Task, providerID, model, effort string) {
+	defer s.bgWG.Done()
 	defer func() {
 		if rec := recover(); rec != nil {
 			s.persistTaskTriageFailure(ws.ID, task.ID, task.Title, fmt.Sprintf("Triage panic: %v", rec))

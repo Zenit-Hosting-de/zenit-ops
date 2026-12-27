@@ -1,0 +1,39 @@
+:host {
+  display: block;
+}
+
+.login-title,
+.login-subtitle,
+.login-intro {
+  margin: 0;
+}
+
+.login-intro-group {
+  display: grid;
+  gap: 0;
+  min-width: 0;
+}
+
+.login-error-region {
+  min-width: 0;
+}
+
+.login-alert {
+  margin-block-start: var(--space-5);
+}
+
+.login-password-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.login-password-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.login-visibility-btn {
+  flex: 0 0 auto;
+}

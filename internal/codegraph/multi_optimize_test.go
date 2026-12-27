@@ -103,10 +103,10 @@ func TestAuditWorkspace_MultiRepoDedupAndOrder(t *testing.T) {
 		Name: "Zenit Platform",
 		Path: base,
 		Layers: []config.LayerConfig{
-			{ID: "api", Name: "Backend API", Role: "backend", Path: "api"},             // relative path
-			{ID: "api-dup", Name: "API Duplicate", Role: "worker", Path: apiDir},     // duplicate absolute path -> must be deduplicated
-			{ID: "web", Name: "Web Frontend", Role: "frontend", Path: "./web"},       // relative ./ path
-			{ID: "worker", Name: "Async Worker", Role: "worker", Path: workerDir},    // absolute path
+			{ID: "api", Name: "Backend API", Role: "backend", Path: "api"},        // relative path
+			{ID: "api-dup", Name: "API Duplicate", Role: "worker", Path: apiDir},  // duplicate absolute path -> must be deduplicated
+			{ID: "web", Name: "Web Frontend", Role: "frontend", Path: "./web"},    // relative ./ path
+			{ID: "worker", Name: "Async Worker", Role: "worker", Path: workerDir}, // absolute path
 		},
 	}
 
@@ -353,4 +353,3 @@ func TestOptimizeWorkspace_SmartSiblingLayerResolution(t *testing.T) {
 		}
 	}
 }
-

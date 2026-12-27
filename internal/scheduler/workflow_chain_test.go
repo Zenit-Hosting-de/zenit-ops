@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -205,5 +206,76 @@ func TestKindDeployIsValidAndExecutesDeployRunner(t *testing.T) {
 	}
 	if calledSpec != "dev:dry-run" || updated.LastStatus != StatusOK {
 		t.Fatalf("unexpected deploy result: spec=%q status=%q", calledSpec, updated.LastStatus)
+	}
+}
+
+func TestFireCompletionNotify_SSRFBlocked(t *testing.T) {
+	var selfHits atomic.Int32
+	selfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		selfHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer selfSrv.Close()
+
+	RegisterSelfListenAddr("")
+	RegisterSelfListenAddr(selfSrv.URL)
+	t.Cleanup(func() { RegisterSelfListenAddr("") })
+
+	var okHits atomic.Int32
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		okHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer okSrv.Close()
+
+	eng, err := NewEngine(t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+
+	blocked := []string{
+		"http://169.254.169.254/latest/meta-data/",
+		"http://metadata.google.internal/computeMetadata/v1/",
+		selfSrv.URL + "/api/health",
+	}
+	for _, target := range blocked {
+		eng.fireCompletionNotify(Task{
+			ID:               "task-ssrf",
+			WorkspaceID:      "ws-1",
+			Name:             "SSRF Test",
+			Kind:             KindWebhook,
+			NotifyWebhookURL: target,
+		}, true, "ok", 0.1)
+	}
+
+	// Redirect to self port must also be blocked.
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, selfSrv.URL+"/api/system/info", http.StatusFound)
+	}))
+	defer redirSrv.Close()
+	eng.fireCompletionNotify(Task{
+		ID:               "task-redir",
+		WorkspaceID:      "ws-1",
+		Name:             "Redirect SSRF Test",
+		Kind:             KindWebhook,
+		NotifyWebhookURL: redirSrv.URL,
+	}, true, "ok", 0.1)
+
+	// Legitimate loopback webhook on another port must still work.
+	eng.fireCompletionNotify(Task{
+		ID:               "task-ok",
+		WorkspaceID:      "ws-1",
+		Name:             "Allowed Loopback",
+		Kind:             KindWebhook,
+		NotifyWebhookURL: okSrv.URL,
+	}, true, "ok", 0.1)
+
+	eng.WaitIdle()
+
+	if selfHits.Load() != 0 {
+		t.Fatalf("expected 0 completion notify hits to registered self server, got %d", selfHits.Load())
+	}
+	if okHits.Load() != 1 {
+		t.Fatalf("expected 1 completion notify hit to allowed loopback server, got %d", okHits.Load())
 	}
 }

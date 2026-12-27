@@ -1,0 +1,192 @@
+<z-panel title="Schritt 1: Projekt-Typ &amp; Stack beschreiben / bestätigen" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    <z-badge status="info" [dot]="true">{{ analyzeResult().profile.projectType || 'Projekt erkannt' }}</z-badge>
+    @if (detectedTechs().length > 0) {
+      <z-badge status="neutral">{{ detectedTechs().length }} Technologien</z-badge>
+    }
+    @if (selectedStacks().length > 0) {
+      <z-badge status="success">{{ selectedStacks().length }} Stack-Presets aktiv</z-badge>
+    }
+  </div>
+
+  <div class="z-stack">
+    <div class="es-hero-bar">
+      <div class="es-hero-main">
+        <div class="z-cluster">
+          <z-icon name="architecture" size="sm" />
+          <span class="title-sm">{{ workspace().name }}</span>
+          <z-badge status="info" [dot]="true">{{ analyzeResult().profile.projectType || 'Allgemeines Projekt' }}</z-badge>
+          @if (analyzeResult().profile.hasFrontend) {
+            <z-badge status="neutral">Frontend</z-badge>
+          }
+          @if (analyzeResult().profile.hasBackend) {
+            <z-badge status="neutral">Backend</z-badge>
+          }
+          @if (analyzeResult().profile.hasDocker) {
+            <z-badge status="neutral">Docker</z-badge>
+          }
+          @if (analyzeResult().profile.hasKubernetes) {
+            <z-badge status="neutral">Kubernetes</z-badge>
+          }
+          @if (analyzeResult().profile.hasGitHub) {
+            <z-badge status="neutral">GitHub</z-badge>
+          }
+        </div>
+        @if (analyzeResult().profile.summary) {
+          <p class="body-sm es-muted-line">{{ analyzeResult().profile.summary }}</p>
+        }
+        <span class="caption z-mono z-subtle">{{ analyzeResult().profile.rootPath || workspace().path }}</span>
+      </div>
+
+      @if (analyzeResult().profile.detectedAt) {
+        <span class="caption z-muted">Stand: {{ formatTimestamp(analyzeResult().profile.detectedAt) }}</span>
+      }
+    </div>
+
+    @if (detectedTechs().length > 0) {
+      <div class="z-stack es-stack-tight">
+        <span class="title-sm">Automatisch erkannte Technologien</span>
+        <div class="es-chip-list">
+          @for (tech of detectedTechs(); track tech.id + '-' + tech.name) {
+            <div class="es-tech-chip" [attr.title]="tech.evidence || tech.category">
+              <span class="body-sm">{{ tech.name }}</span>
+              @if (tech.version) {
+                <span class="mono-sm z-muted">{{ tech.version }}</span>
+              }
+              <z-badge status="neutral">{{ techCategoryLabel(tech.category) }}</z-badge>
+              <z-badge [status]="confidenceBadgeStatus(tech.confidence)">
+                {{ confidenceLabel(tech.confidence) }}
+              </z-badge>
+            </div>
+          }
+        </div>
+      </div>
+    }
+
+    @if (stackPresets().length > 0) {
+      <div class="z-stack es-stack-tight">
+        <div class="es-section-heading">
+          <span class="title-sm">1-Klick Stack-Auswahl (aktualisiert MCP-Server &amp; Regeln live)</span>
+          @if (selectedStacks().length > 0) {
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              [disabled]="analyzing()"
+              (click)="stacksClear.emit()"
+            >
+              Auswahl zurücksetzen
+            </button>
+          }
+        </div>
+        <div class="es-preset-grid">
+          @for (preset of stackPresets(); track preset.id) {
+            @let active = isStackSelected(preset.id);
+            <button
+              type="button"
+              class="es-preset-chip"
+              [class.es-preset-chip--active]="active"
+              [attr.aria-pressed]="active"
+              [disabled]="analyzing()"
+              (click)="stackToggle.emit(preset.id)"
+            >
+              <div class="es-row-between">
+                <span class="title-sm">{{ preset.label }}</span>
+                <z-badge [status]="active ? 'success' : 'neutral'" [dot]="active">
+                  {{ active ? 'Aktiv' : preset.category }}
+                </z-badge>
+              </div>
+              <span class="caption z-muted">{{ preset.description }}</span>
+            </button>
+          }
+        </div>
+      </div>
+    }
+
+    <div class="ops-grid-2">
+      <z-field
+        label="Projekt-Beschreibung / Hinweis für die KI"
+        for="es-project-hint"
+        hint="Beschreibe Besonderheiten, Architektur, Datenbanken oder Design-Systeme — MCPs &amp; Kontext passen sich direkt an."
+      >
+        <textarea
+          zInput
+          id="es-project-hint"
+          name="projectHint"
+          rows="2"
+          [ngModel]="projectHint()"
+          (ngModelChange)="projectHintChange.emit($event)"
+          placeholder="z. B. Web-Frontend mit Design-System, Go REST API, PostgreSQL und Docker"
+        ></textarea>
+      </z-field>
+
+      <z-field
+        label="Dev-Server URL"
+        for="es-dev-url"
+        hint="Wird automatisch aus dem Stack erkannt und für Browser-QA &amp; MCP-Tools hinterlegt."
+      >
+        <input
+          zInput
+          id="es-dev-url"
+          name="devServerUrl"
+          [ngModel]="devServerUrl()"
+          (ngModelChange)="devServerUrlChange.emit($event)"
+          placeholder="http://127.0.0.1:4200"
+        />
+      </z-field>
+    </div>
+
+    <div class="z-cluster">
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="analyzing()"
+        (click)="reanalyze.emit()"
+      >
+        <z-icon name="manage_search" size="sm" />
+        Mit Hinweis neu analysieren
+      </button>
+      @if (projectHint().trim()) {
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          [disabled]="analyzing()"
+          (click)="clearHintAndReanalyze.emit()"
+        >
+          Hinweis entfernen
+        </button>
+      }
+    </div>
+
+    @if (profileLayers().length > 0) {
+      <z-disclosure
+        title="Erkannte Layer-Profile anzeigen"
+        [summary]="profileLayers().length + '\u00a0Layer'"
+      >
+        <div class="es-client-grid es-disclosure-body">
+          @for (layer of profileLayers(); track layer.layerId) {
+            <div class="es-client-card">
+              <div class="es-row-between">
+                <span class="title-sm">{{ layer.layerName }}</span>
+                <z-badge status="info">{{ layer.primaryStack || layer.role || 'Layer' }}</z-badge>
+              </div>
+              <span class="caption z-mono z-subtle">{{ layer.repoPath }}</span>
+              @if (layer.buildCommand || layer.testCommand) {
+                <div class="z-cluster">
+                  @if (layer.buildCommand) {
+                    <z-badge status="neutral">Build: {{ layer.buildCommand }}</z-badge>
+                  }
+                  @if (layer.testCommand) {
+                    <z-badge status="neutral">Test: {{ layer.testCommand }}</z-badge>
+                  }
+                </div>
+              }
+            </div>
+          }
+        </div>
+      </z-disclosure>
+    }
+  </div>
+</z-panel>

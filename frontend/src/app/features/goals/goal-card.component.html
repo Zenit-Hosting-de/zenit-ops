@@ -1,0 +1,282 @@
+@let g = goal();
+@let tasks = linkedTasks();
+@let prog = progress();
+<article
+  class="goal-card"
+  [class.goal-card--active]="g.status === 'active'"
+>
+  <div class="goal-card__head">
+    <div class="goal-card__title-block">
+      <div class="z-cluster">
+        <span class="heading-3">{{ g.title }}</span>
+        <z-badge [status]="goalStatusBadge(g.status)" [dot]="g.status === 'active'">
+          {{ goalStatusLabel(g.status) }}
+        </z-badge>
+        <z-badge [status]="priorityBadgeStatus(g.priority)">
+          {{ priorityLabel(g.priority) }}
+        </z-badge>
+        @if (g.targetReleaseTag) {
+          <z-badge status="info">
+            <span class="z-mono">{{ g.targetReleaseTag }}</span>
+          </z-badge>
+        }
+      </div>
+
+      @if (g.description) {
+        <p class="body-sm z-muted goal-card__desc">{{ g.description }}</p>
+      }
+    </div>
+
+    <div class="z-cluster">
+      @if (g.status !== 'active' && g.status !== 'completed') {
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="busy()"
+          [attr.aria-label]="'Starten: ' + g.title"
+          (click)="start.emit(g)"
+        >
+          <z-icon name="play_arrow" size="sm" />
+          Starten
+        </button>
+      }
+      @if (g.status === 'active') {
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [loading]="busy()"
+          [attr.aria-label]="'Pausieren: ' + g.title"
+          (click)="pause.emit(g)"
+        >
+          <z-icon name="pause" size="sm" />
+          Pausieren
+        </button>
+      }
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="busy()"
+        [attr.aria-label]="'In Tickets zerlegen: ' + g.title"
+        (click)="decompose.emit(g)"
+      >
+        <z-icon name="account_tree" size="sm" />
+        In Tickets zerlegen
+      </button>
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        [disabled]="busy()"
+        [attr.aria-expanded]="addingTicket()"
+        [attr.aria-controls]="addingTicket() ? 'inline-ticket-form-' + g.id : null"
+        [attr.aria-label]="'Ticket hinzufügen: ' + g.title"
+        (click)="toggleInlineTicket.emit(g.id)"
+      >
+        <z-icon name="add" size="sm" />
+        Ticket hinzufügen
+      </button>
+      <button
+        zBtn="danger"
+        size="sm"
+        type="button"
+        [disabled]="busy()"
+        [attr.aria-label]="'Löschen: ' + g.title"
+        (click)="requestDelete.emit(g)"
+      >
+        <z-icon name="delete" size="sm" />
+        Löschen
+      </button>
+    </div>
+  </div>
+
+  <!-- Inline Goal Delete Confirmation -->
+  @if (confirmDelete()) {
+    <div class="goal-delete-confirm" role="alert">
+      <span class="body-sm">
+        <strong>Goal löschen:</strong>
+        @if (tasks.length > 0) {
+          Sollen die {{ tasks.length }} verknüpften Tickets im Task-Board erhalten bleiben oder mitgelöscht werden?
+        } @else {
+          Wie soll das Goal „{{ g.title }}“ gelöscht werden?
+        }
+      </span>
+      <div class="z-cluster">
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [loading]="busy()"
+          (click)="confirmDeleteGoal.emit({ goal: g, deleteTasks: false })"
+        >
+          Nur Goal löschen
+        </button>
+        <button
+          zBtn="danger"
+          size="sm"
+          type="button"
+          [loading]="busy()"
+          (click)="confirmDeleteGoal.emit({ goal: g, deleteTasks: true })"
+        >
+          Goal + alle Tickets löschen
+        </button>
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          [disabled]="busy()"
+          (click)="cancelDelete.emit()"
+        >
+          Abbrechen
+        </button>
+      </div>
+    </div>
+  }
+
+  <!-- Visual Progress Bar -->
+  <div class="goal-progress">
+    <div class="goal-progress__meta caption">
+      <span>
+        <strong>{{ prog.done }} / {{ prog.total }} Tickets</strong> · {{ prog.percent }}%
+      </span>
+      <span class="z-muted">
+        @if (prog.inProgress > 0) {
+          {{ prog.inProgress }} in Arbeit
+        } @else if (prog.total === 0) {
+          Noch keine Tickets verknüpft
+        } @else if (prog.done === prog.total) {
+          Alle Tickets abgeschlossen
+        } @else {
+          Bereit für Autopilot
+        }
+      </span>
+    </div>
+    <div
+      class="goal-progress__bar"
+      role="progressbar"
+      [attr.aria-valuenow]="prog.percent"
+      aria-valuemin="0"
+      aria-valuemax="100"
+      [attr.aria-label]="'Fortschritt für ' + g.title"
+    >
+      <div
+        class="goal-progress__fill"
+        [class.goal-progress__fill--done]="prog.total > 0 && prog.done === prog.total"
+        [style.width.%]="prog.percent"
+      ></div>
+    </div>
+  </div>
+
+  <!-- Inline "+ Ticket hinzufügen" Form -->
+  @if (addingTicket()) {
+    <form class="goal-inline-ticket" [id]="'inline-ticket-form-' + g.id" (ngSubmit)="submitInlineTicket.emit(g)">
+      <div class="goal-form__grid">
+        <z-field label="Ticket-Titel" [for]="'inline-ticket-title-' + g.id">
+          <input
+            zInput
+            size="sm"
+            [id]="'inline-ticket-title-' + g.id"
+            name="inlineTicketTitle"
+            [ngModel]="inlineTicketDraft().title"
+            (ngModelChange)="inlineTicketDraftChange.emit({ title: $event })"
+            required
+            placeholder="z. B. Billing-Endpoints in API ergänzen"
+          />
+        </z-field>
+
+        <z-field label="Kategorie" [for]="'inline-ticket-category-' + g.id">
+          <z-select size="sm">
+            <select
+              [id]="'inline-ticket-category-' + g.id"
+              name="inlineTicketCategory"
+              [ngModel]="inlineTicketDraft().category"
+              (ngModelChange)="onInlineCategoryChange($event)"
+            >
+              @for (cat of goalTicketCategories; track cat.value) {
+                <option [value]="cat.value">{{ cat.label }}</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+
+        <z-field label="Ziel-Layer" [for]="'inline-ticket-layer-' + g.id">
+          <z-select size="sm">
+            <select
+              [id]="'inline-ticket-layer-' + g.id"
+              name="inlineTicketLayer"
+              [ngModel]="inlineTicketDraft().targetLayer"
+              (ngModelChange)="inlineTicketDraftChange.emit({ targetLayer: $event })"
+            >
+              <option value="">Gesamt-Projekt</option>
+              @for (layer of layers(); track layer.id) {
+                <option [value]="layer.id">
+                  {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+                </option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+
+        <z-field label="Abhängigkeit (optional)" [for]="'inline-ticket-dep-' + g.id">
+          <z-select size="sm">
+            <select
+              [id]="'inline-ticket-dep-' + g.id"
+              name="inlineTicketDependsOn"
+              [ngModel]="inlineTicketDraft().dependsOn"
+              (ngModelChange)="inlineTicketDraftChange.emit({ dependsOn: $event })"
+            >
+              <option value="">Keine Abhängigkeit</option>
+              @for (existing of tasks; track existing.id) {
+                <option [value]="existing.id">
+                  {{ existing.title }}
+                </option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+      </div>
+
+      <div class="z-cluster">
+        <z-checkbox
+          [checked]="inlineTicketDraft().autoTriage"
+          (checkedChange)="inlineTicketDraftChange.emit({ autoTriage: $event })"
+        >
+          KI-Triage
+        </z-checkbox>
+        <button zBtn="primary" size="sm" type="submit" [loading]="savingInlineTicket()">
+          <z-icon name="add" size="sm" />
+          Ticket speichern
+        </button>
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          [disabled]="savingInlineTicket()"
+          (click)="cancelInlineTicket.emit()"
+        >
+          Abbrechen
+        </button>
+      </div>
+    </form>
+  }
+
+  <!-- Linked Tickets in Execution Order -->
+  @if (tasks.length > 0) {
+    <div class="goal-ticket-list">
+      @for (task of tasks; track task.id; let idx = $index) {
+        <app-goal-ticket-row
+          [task]="task"
+          [index]="idx"
+          [layers]="layers()"
+          [siblingTasks]="tasks"
+          [triagingTaskId]="triagingTaskId()"
+          [fixingTaskId]="fixingTaskId()"
+          (triage)="triageTask.emit($event)"
+          (fix)="fixTask.emit($event)"
+        />
+      }
+    </div>
+  }
+</article>

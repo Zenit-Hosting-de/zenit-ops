@@ -1,0 +1,140 @@
+<!-- 4. Branches verwalten -->
+<z-panel title="Branches verwalten">
+  <div class="z-cluster" zPanelActions>
+    @if (activeBranchName()) {
+      <z-badge status="info">Aktiv: {{ activeBranchName() }}</z-badge>
+    }
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      aria-label="Branches laden"
+      [loading]="loadingBranches()"
+      (click)="refreshBranches.emit()"
+    >
+      <z-icon name="refresh" size="sm" />
+      Branches laden
+    </button>
+  </div>
+
+  <div class="sync-section-stack">
+    <form class="sync-form-grid" (ngSubmit)="createBranch.emit()">
+      <z-field
+        label="Neuer Branch-Name"
+        for="sync-new-branch"
+        hint="Erstellt den Branch lokal und wechselt direkt dorthin"
+      >
+        <input
+          zInput
+          id="sync-new-branch"
+          name="newBranchName"
+          type="text"
+          placeholder="feature/neues-feature"
+          [ngModel]="newBranchName()"
+          (ngModelChange)="newBranchNameChange.emit($event)"
+        />
+      </z-field>
+
+      <z-field
+        label="Startpunkt / Basis-Ref (optional)"
+        for="sync-branch-startpoint"
+        hint="Leer lassen für aktuellen HEAD"
+      >
+        <input
+          zInput
+          id="sync-branch-startpoint"
+          name="startPoint"
+          type="text"
+          placeholder="main"
+          [ngModel]="startPoint()"
+          (ngModelChange)="startPointChange.emit($event)"
+        />
+      </z-field>
+
+      <div class="sync-actions-row">
+        <button
+          zBtn="primary"
+          type="submit"
+          [loading]="creatingBranch()"
+          [disabled]="!canCreateBranch()"
+        >
+          <z-icon name="add" size="sm" />
+          Erstellen &amp; wechseln
+        </button>
+      </div>
+    </form>
+
+    @if (branchesError()) {
+      <z-alert
+        status="warning"
+        role="status"
+        aria-live="polite"
+        title="Remote-Branches eingeschränkt"
+        icon="warning"
+      >
+        {{ branchesError() }}
+      </z-alert>
+    }
+
+    @if (branchRows().length === 0 && !loadingBranches()) {
+      <z-empty-state title="Keine Branches gefunden">
+        Für dieses Repository wurden weder lokale noch Remote-Branches ermittelt.
+      </z-empty-state>
+    } @else if (branchRows().length > 0) {
+      <z-table-container ariaLabel="Lokale und Remote-Branches">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>Branch</th>
+              <th>Herkunft</th>
+              <th>Commit</th>
+              <th>Aktion</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of branchRows(); track row.name) {
+              <tr>
+                <td>
+                  <div class="z-cluster">
+                    <span class="mono-sm">{{ row.name }}</span>
+                    @if (row.isCurrent) {
+                      <z-badge status="success" [dot]="true">Aktiv</z-badge>
+                    }
+                    @if (row.isDefault) {
+                      <z-badge status="info">Standard</z-badge>
+                    }
+                    @if (row.protected) {
+                      <z-badge status="warning">Geschützt</z-badge>
+                    }
+                  </div>
+                </td>
+                <td>
+                  <z-badge [status]="row.isLocal && row.isRemote ? 'info' : 'neutral'">
+                    {{ branchOriginLabel(row) }}
+                  </z-badge>
+                </td>
+                <td class="mono-sm z-muted">
+                  {{ row.commitSha ? shortSha(row.commitSha) : '—' }}
+                </td>
+                <td>
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [attr.aria-label]="row.isCurrent ? 'Aktiv: Branch ' + row.name : 'Wechseln zu Branch ' + row.name"
+                    [loading]="switchingBranch() === row.name"
+                    [disabled]="row.isCurrent || !!switchingBranch() || creatingBranch()"
+                    (click)="switchBranch.emit(row.name)"
+                  >
+                    <z-icon name="swap_horiz" size="sm" />
+                    {{ row.isCurrent ? 'Aktiv' : 'Wechseln' }}
+                  </button>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    }
+  </div>
+</z-panel>

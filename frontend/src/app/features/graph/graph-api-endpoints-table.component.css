@@ -1,0 +1,88 @@
+.gac-muted-p {
+  margin: 0;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.gac-stack-2xs {
+  gap: 2px;
+}
+
+.gac-route-missing {
+  color: var(--danger);
+}
+
+.gac-table-row {
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.gac-table-row:hover {
+  background: var(--surface-hover);
+}
+
+.gac-table-row:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.gac-table-row--selected {
+  background: var(--accent-subtle);
+}
+
+.gac-verb-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 54px;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  color: var(--bg);
+}
+
+.gac-verb-pill--get {
+  background: var(--info);
+}
+
+.gac-verb-pill--post {
+  background: var(--success);
+}
+
+.gac-verb-pill--put,
+.gac-verb-pill--patch {
+  background: var(--warning);
+}
+
+.gac-verb-pill--delete {
+  background: var(--danger);
+}
+
+.gac-verb-pill--other {
+  background: var(--text-subtle);
+}
+
+.gac-break {
+  word-break: break-word;
+}
+
+.gac-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gac-table-row {
+    transition: none;
+  }
+}

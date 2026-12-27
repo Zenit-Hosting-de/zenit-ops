@@ -1,0 +1,85 @@
+:host {
+  display: block;
+  min-width: 0;
+}
+
+.api-env-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.api-env-select-wrap {
+  flex: 1 1 240px;
+  max-width: 380px;
+  min-width: 0;
+}
+
+.api-env-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.api-env-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text);
+  cursor: pointer;
+  max-width: 100%;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.api-env-chip:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent);
+}
+
+.api-env-editor {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+}
+
+.api-env-var-row {
+  display: grid;
+  gap: var(--space-2);
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+}
+
+@media (min-width: 680px) {
+  .api-env-var-row {
+    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.3fr) auto auto;
+  }
+}
+
+.api-row-between {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.api-kv-list {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.api-muted-p {
+  margin: 0;
+  color: var(--text-muted);
+}

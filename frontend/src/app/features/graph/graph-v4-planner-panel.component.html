@@ -1,0 +1,359 @@
+<div class="z-stack">
+  <z-panel title="KI-Aufgaben-Planer (Deterministisch aus Graph)" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      <z-badge status="info">0 LLM-Calls</z-badge>
+    </div>
+
+    <div class="z-stack">
+      <z-field label="Ticket- oder Aufgabenbeschreibung">
+        <textarea
+          zInput
+          rows="3"
+          name="plannerTask"
+          aria-label="Ticket- oder Aufgabenbeschreibung"
+          placeholder="z. B. Neuen Endpunkt für Contract-Drift-Auswertung im Backend ergänzen, API-Service im Frontend erweitern und Unit-Tests hinzufügen"
+          [ngModel]="planTask()"
+          (ngModelChange)="planTaskChange.emit($event)"
+        ></textarea>
+      </z-field>
+
+      <div class="ops-form-row">
+        <z-field label="Optionale Fokus-Dateien (komma- oder zeilengetrennt)">
+          <input
+            zInput
+            type="text"
+            name="plannerFocusFiles"
+            aria-label="Optionale Fokus-Dateien (komma- oder zeilengetrennt)"
+            placeholder="z. B. internal/codegraph/v4_types.go, frontend/src/app/core/api.service.ts"
+            [ngModel]="planFocusFiles()"
+            (ngModelChange)="planFocusFilesChange.emit($event)"
+            (keydown.enter)="runRequested.emit()"
+          />
+        </z-field>
+
+        <z-field label="Max. Umsetzungsschritte">
+          <z-select>
+            <select
+              aria-label="Maximale Anzahl Umsetzungsschritte"
+              [ngModel]="planMaxSteps()"
+              (ngModelChange)="planMaxStepsChange.emit($event)"
+            >
+              @for (opt of planMaxStepsOptions; track opt) {
+                <option [ngValue]="opt">{{ opt }} Schritte</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+      </div>
+
+      @if (quickNodeSuggestions().length > 0) {
+        <div class="gv4-chip-list" role="group" aria-label="Schnell-Fokus aus Graph-Hubs">
+          <span class="caption z-muted">Schnell-Fokus aus Graph-Hubs:</span>
+          @for (hub of quickNodeSuggestions(); track hub.id) {
+            <button
+              type="button"
+              class="gv4-chip-btn mono-sm"
+              [attr.aria-label]="'+ ' + shortPath(hub.id) + ' als Fokus-Datei hinzufügen'"
+              (click)="focusFileAppended.emit(hub.id)"
+            >
+              + {{ shortPath(hub.id) }}
+            </button>
+          }
+        </div>
+      }
+
+      <div class="z-cluster" role="group" aria-label="Planer-Aktionen">
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="planningTask()"
+          (click)="runRequested.emit()"
+        >
+          <z-icon name="account_tree" size="sm" />
+          Umsetzungsplan aus Graph berechnen
+        </button>
+        @if (taskPlan(); as plan) {
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            aria-label="Kopieren: Umsetzungsplan (Markdown)"
+            (click)="copyRequested.emit({ text: plan.planMarkdown, label: 'Umsetzungsplan (Markdown)' })"
+          >
+            <z-icon name="content_copy" size="sm" />
+            Kopieren
+          </button>
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            (click)="highlightPlanRequested.emit(plan)"
+          >
+            <z-icon name="center_focus_strong" size="sm" />
+            Im Graph markieren
+          </button>
+        }
+      </div>
+
+      @if (planError(); as err) {
+        <z-alert status="danger" role="alert" title="Umsetzungsplan konnte nicht berechnet werden" icon="error">
+          {{ err }}
+        </z-alert>
+      }
+    </div>
+  </z-panel>
+
+  @if (taskPlan(); as plan) {
+    <z-panel title="Berechneter Umsetzungsplan" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        <z-badge [status]="riskBadgeStatus(plan.riskLevel)" [dot]="true">
+          Risiko: {{ riskLabel(plan.riskLevel) }} ({{ formatInt(plan.riskScore) }}/100)
+        </z-badge>
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          aria-label="Kopieren: berechneter Umsetzungsplan (Markdown)"
+          (click)="copyRequested.emit({ text: plan.planMarkdown, label: 'Umsetzungsplan (Markdown)' })"
+        >
+          <z-icon name="content_copy" size="sm" />
+          Kopieren
+        </button>
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          aria-label=".md herunterladen: Umsetzungsplan"
+          (click)="downloadRequested.emit({ content: plan.planMarkdown, filename: 'graph-task-plan.md', mimeType: 'text/markdown;charset=utf-8' })"
+        >
+          <z-icon name="download" size="sm" />
+          .md
+        </button>
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          (click)="highlightPlanRequested.emit(plan)"
+        >
+          <z-icon name="center_focus_strong" size="sm" />
+          Im Graph markieren
+        </button>
+      </div>
+
+      <div class="z-stack">
+        <z-metrics>
+          <z-metric
+            label="Risiko-Stufe"
+            [value]="riskLabel(plan.riskLevel)"
+            [sub]="'Score ' + formatInt(plan.riskScore) + ' / 100'"
+          />
+          <z-metric
+            label="Risiko-Score"
+            [value]="formatInt(plan.riskScore)"
+            unit="/ 100"
+            [percent]="clampPercent(plan.riskScore)"
+            [sub]="riskLabel(plan.riskLevel)"
+          />
+          <z-metric
+            label="Geschätzte Dateien"
+            [value]="formatInt(plan.estimatedFiles)"
+            [sub]="formatInt((plan.steps ?? []).length) + ' geordnete Schritte'"
+          />
+          <z-metric
+            label="Routen & Tests"
+            [value]="formatInt((plan.affectedRoutes ?? []).length) + ' / ' + formatInt((plan.affectedTests ?? []).length)"
+            sub="Betroffene Routen · Tests"
+          />
+        </z-metrics>
+
+        @if (plan.summary) {
+          <p class="body-sm gv4-muted-p">{{ plan.summary }}</p>
+        }
+
+        @if ((plan.steps ?? []).length === 0) {
+          <z-empty-state title="Keine konkreten Schritte abgeleitet">
+            Formuliere die Aufgabe etwas spezifischer oder gib 1–2 Fokus-Dateien an.
+          </z-empty-state>
+        } @else {
+          <div class="gv4-list" role="list" aria-label="Geordnete Umsetzungsschritte">
+            @for (step of plan.steps ?? []; track step.order + '-' + step.nodeId) {
+              <div
+                class="gv4-card"
+                role="listitem"
+                [class.gv4-card--accent]="step.phase === 'types_contracts'"
+                [class.gv4-card--info]="step.phase === 'backend_domain'"
+                [class.gv4-card--warning]="step.phase === 'backend_api'"
+                [class.gv4-card--success]="step.phase === 'frontend_ui'"
+              >
+                <div class="gv4-row-head">
+                  <div class="z-cluster">
+                    <z-badge status="neutral">Schritt {{ step.order }}</z-badge>
+                    <z-badge [status]="phaseBadgeStatus(step.phase)">
+                      {{ phaseLabel(step.phase) }}
+                    </z-badge>
+                    <z-badge [status]="riskBadgeStatus(step.risk)">
+                      Risiko: {{ riskLabel(step.risk) }}
+                    </z-badge>
+                    @if (step.subsystem) {
+                      <z-badge status="neutral">{{ step.subsystem }}</z-badge>
+                    }
+                  </div>
+
+                  <button
+                    type="button"
+                    class="gv4-link-btn mono-sm"
+                    [attr.aria-label]="(step.file || step.nodeId) + ' im Graph inspizieren'"
+                    (click)="inspectNode.emit(step.nodeId || step.file)"
+                  >
+                    <z-icon name="open_in_new" size="sm" />
+                    {{ step.file || step.nodeId }}
+                  </button>
+                </div>
+
+                <div class="body-sm">
+                  <strong>{{ step.action }}</strong>
+                </div>
+                @if (step.reason) {
+                  <p class="caption gv4-muted-p">{{ step.reason }}</p>
+                }
+
+                @if ((step.keySymbols ?? []).length > 0) {
+                  <div class="gv4-chip-list" role="group" [attr.aria-label]="'Schlüssel-Symbole für Schritt ' + step.order">
+                    <span class="caption z-muted">Schlüssel-Symbole:</span>
+                    @for (sym of step.keySymbols ?? []; track sym) {
+                      <span class="gv4-term-pill mono-sm">{{ sym }}</span>
+                    }
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        }
+
+        <div class="ops-grid-equal">
+          <div class="gv4-card gv4-card--info">
+            <div class="gv4-row-head">
+              <span class="title-sm">Betroffene Routen</span>
+              <z-badge status="info">{{ (plan.affectedRoutes ?? []).length }}</z-badge>
+            </div>
+            @if ((plan.affectedRoutes ?? []).length === 0) {
+              <span class="caption z-muted">Keine API-Routen direkt betroffen.</span>
+            } @else {
+              <div class="gv4-chip-list" role="group" aria-label="Betroffene Routen">
+                @for (route of plan.affectedRoutes ?? []; track route) {
+                  <button
+                    type="button"
+                    class="gv4-chip-btn mono-sm"
+                    [attr.aria-label]="route + ' im Graph inspizieren'"
+                    (click)="inspectNode.emit(route)"
+                  >
+                    {{ route }}
+                  </button>
+                }
+              </div>
+            }
+          </div>
+
+          <div class="gv4-card gv4-card--success">
+            <div class="gv4-row-head">
+              <span class="title-sm">Betroffene Tests</span>
+              <z-badge status="success">{{ (plan.affectedTests ?? []).length }}</z-badge>
+            </div>
+            @if ((plan.affectedTests ?? []).length === 0) {
+              <span class="caption z-muted">Keine verknüpften Test-Dateien im Graph gefunden.</span>
+            } @else {
+              <div class="gv4-chip-list" role="group" aria-label="Betroffene Tests">
+                @for (testFile of plan.affectedTests ?? []; track testFile) {
+                  <button
+                    type="button"
+                    class="gv4-chip-btn mono-sm"
+                    [attr.aria-label]="shortPath(testFile) + ' im Graph inspizieren'"
+                    (click)="inspectNode.emit(testFile)"
+                  >
+                    {{ shortPath(testFile) }}
+                  </button>
+                }
+              </div>
+            }
+          </div>
+
+          <div class="gv4-card gv4-card--warning">
+            <div class="gv4-row-head">
+              <span class="title-sm">Co-Change-Checkliste</span>
+              <z-badge status="warning">{{ (plan.coChangeChecklist ?? []).length }}</z-badge>
+            </div>
+            @if ((plan.coChangeChecklist ?? []).length === 0) {
+              <span class="caption z-muted">Keine häufig gemeinsam geänderten Dateien erkannt.</span>
+            } @else {
+              <div class="gv4-chip-list" role="group" aria-label="Co-Change-Checkliste">
+                @for (coFile of plan.coChangeChecklist ?? []; track coFile) {
+                  <button
+                    type="button"
+                    class="gv4-chip-btn mono-sm"
+                    [attr.aria-label]="shortPath(coFile) + ' im Graph inspizieren'"
+                    (click)="inspectNode.emit(coFile)"
+                  >
+                    {{ shortPath(coFile) }}
+                  </button>
+                }
+              </div>
+            }
+          </div>
+
+          <div class="gv4-card gv4-card--accent">
+            <div class="gv4-row-head">
+              <span class="title-sm">Empfohlene Befehle</span>
+              <z-badge status="neutral">{{ (plan.recommendedCommands ?? []).length }}</z-badge>
+            </div>
+            @if ((plan.recommendedCommands ?? []).length === 0) {
+              <span class="caption z-muted">Keine spezifischen Verifikationsbefehle hinterlegt.</span>
+            } @else {
+              <div class="z-stack" role="group" aria-label="Empfohlene Befehle">
+                @for (cmd of plan.recommendedCommands ?? []; track cmd) {
+                  <div class="gv4-cmd-row">
+                    <code class="mono-sm gv4-cmd-code">{{ cmd }}</code>
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="'Kopieren: Befehl ' + cmd"
+                      (click)="copyRequested.emit({ text: cmd, label: 'Befehl' })"
+                    >
+                      <z-icon name="content_copy" size="sm" />
+                      Kopieren
+                    </button>
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        </div>
+
+        @if (plan.planMarkdown) {
+          <z-disclosure
+            title="Markdown-Plan anzeigen"
+            summary="Kopierfertiger Ausführungsplan für Agenten oder Tickets"
+          >
+            <div class="z-stack">
+              <div class="gv4-row-head">
+                <span class="caption z-muted">Direkt nutzbar als Agent-Prompt oder Issue-Checkliste</span>
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  aria-label="Kopieren: Markdown-Plan"
+                  (click)="copyRequested.emit({ text: plan.planMarkdown, label: 'Markdown-Plan' })"
+                >
+                  <z-icon name="content_copy" size="sm" />
+                  Kopieren
+                </button>
+              </div>
+              <pre class="mono-sm gv4-code-pre" tabindex="0" aria-label="Markdown-Ausführungsplan">{{ plan.planMarkdown }}</pre>
+            </div>
+          </z-disclosure>
+        }
+      </div>
+    </z-panel>
+  }
+</div>

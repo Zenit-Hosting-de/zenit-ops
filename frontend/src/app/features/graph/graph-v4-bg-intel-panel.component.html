@@ -1,0 +1,214 @@
+<z-panel title="Proaktive Hintergrund-Intelligenz" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    @if (bgIntelReport(); as rep) {
+      <span class="caption z-muted">
+        Stand: {{ formatTimestamp(rep.updatedAt) }}
+      </span>
+    }
+    <button
+      zBtn="primary"
+      size="sm"
+      type="button"
+      [loading]="loadingIntel()"
+      (click)="deepSweepRequested.emit()"
+    >
+      <z-icon name="radar" size="sm" />
+      Deep-Sweep jetzt
+    </button>
+  </div>
+
+  <div class="z-stack">
+    @if (intelError(); as err) {
+      <z-alert status="danger" role="alert" title="Hintergrund-Intelligenz konnte nicht geladen werden" icon="error">
+        {{ err }}
+      </z-alert>
+    }
+
+    @if (!bgIntelReport() && !loadingIntel()) {
+      <z-empty-state title="Noch kein Background-Sweep vorhanden">
+        Starte einen Deep-Sweep, um proaktive Architektur-Alerts, Contract-Abdeckung, Guard-Compliance und ungetestete Hotspots zu analysieren.
+      </z-empty-state>
+    } @else if (bgIntelReport(); as rep) {
+      <z-metrics>
+        <z-metric
+          label="Architektur-Note"
+          [value]="rep.healthGrade || '—'"
+          [sub]="'Health-Score ' + formatInt(rep.healthScore) + ' / 100'"
+        />
+        <z-metric
+          label="Modularität"
+          [value]="formatDecimal3(rep.modularity)"
+          [sub]="modularityQualityLabel(rep.modularity)"
+        />
+        <z-metric
+          label="Guard-Compliance"
+          [value]="formatInt(rep.guardCompliance)"
+          unit="%"
+          [percent]="clampPercent(rep.guardCompliance)"
+          sub="Architektur-Regeln"
+        />
+        <z-metric
+          label="Contract-Abdeckung"
+          [value]="formatInt(rep.contractCoverage)"
+          unit="%"
+          [percent]="clampPercent(rep.contractCoverage)"
+          sub="Frontend ↔ Backend"
+        />
+        <z-metric
+          label="Background-Sweeps"
+          [value]="formatInt(rep.totalSweeps)"
+          [sub]="'Sweep-Dauer: ' + formatInt(rep.sweepDurationMs) + ' ms'"
+        />
+      </z-metrics>
+
+      @if (rep.summary) {
+        <p class="body-sm gv4-muted-p">{{ rep.summary }}</p>
+      }
+
+      <section class="z-stack" aria-label="Proaktive Architektur-Alerts">
+        <div class="gv4-row-head">
+          <span class="title-sm">Proaktive Architektur-Alerts</span>
+          <z-badge [status]="(rep.alerts ?? []).length > 0 ? 'warning' : 'success'">
+            {{ formatInt((rep.alerts ?? []).length) }} Meldungen
+          </z-badge>
+        </div>
+
+        @if ((rep.alerts ?? []).length === 0) {
+          <z-alert
+            status="success"
+            role="status"
+            aria-live="polite"
+            title="Keine aktiven Hintergrund-Warnungen"
+            icon="check_circle"
+          >
+            Der letzte Deep-Sweep hat keine kritischen Architektur-Abweichungen gemeldet.
+          </z-alert>
+        } @else {
+          <div class="gv4-list" role="list" aria-label="Liste aktiver Architektur-Alerts">
+            @for (alert of rep.alerts ?? []; track alert.id) {
+              <div
+                class="gv4-card"
+                role="listitem"
+                [class.gv4-card--danger]="alert.severity === 'critical'"
+                [class.gv4-card--warning]="alert.severity === 'warning'"
+                [class.gv4-card--info]="alert.severity !== 'critical' && alert.severity !== 'warning'"
+              >
+                <div class="gv4-row-head">
+                  <div class="z-cluster">
+                    <z-badge [status]="severityBadgeStatus(alert.severity)" [dot]="true">
+                      {{ severityLabel(alert.severity) }}
+                    </z-badge>
+                    <z-badge status="neutral">{{ alertCategoryLabel(alert.category) }}</z-badge>
+                    <span class="title-sm">{{ alert.title }}</span>
+                  </div>
+
+                  <div class="z-cluster">
+                    <span class="caption z-muted">{{ formatTimestamp(alert.detectedAt) }}</span>
+                    @if ((alert.nodes ?? []).length > 0) {
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        [attr.aria-label]="'Im Graph zeigen: Alert ' + alert.title"
+                        (click)="highlightAlertRequested.emit(alert)"
+                      >
+                        <z-icon name="center_focus_strong" size="sm" />
+                        Im Graph zeigen
+                      </button>
+                    }
+                  </div>
+                </div>
+
+                @if (alert.detail) {
+                  <p class="body-sm gv4-muted-p">{{ alert.detail }}</p>
+                }
+
+                @if ((alert.nodes ?? []).length > 0) {
+                  <div class="gv4-chip-list" role="group" [attr.aria-label]="'Betroffene Knoten für ' + alert.title">
+                    @for (nodeId of alert.nodes ?? []; track nodeId) {
+                      <button
+                        type="button"
+                        class="gv4-chip-btn mono-sm"
+                        [attr.aria-label]="shortPath(nodeId) + ' im Graph inspizieren'"
+                        (click)="inspectNode.emit(nodeId)"
+                      >
+                        {{ shortPath(nodeId) }}
+                      </button>
+                    }
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        }
+      </section>
+
+      <section class="z-stack" aria-label="Ungetestete Hotspots">
+        <div class="gv4-row-head">
+          <div class="z-cluster">
+            <span class="title-sm">Ungetestete Hotspots</span>
+            <z-badge [status]="(rep.untestedHotspots ?? []).length > 0 ? 'warning' : 'success'">
+              {{ formatInt((rep.untestedHotspots ?? []).length) }} Dateien
+            </z-badge>
+          </div>
+
+          @if ((rep.untestedHotspots ?? []).length > 0) {
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              (click)="highlightHotspotsRequested.emit(rep)"
+            >
+              <z-icon name="center_focus_strong" size="sm" />
+              Hotspots im Graph zeigen
+            </button>
+          }
+        </div>
+
+        @if ((rep.untestedHotspots ?? []).length === 0) {
+          <span class="body-sm z-muted">
+            Keine ungetesteten Hochrisiko-Hotspots im aktuellen Sweep erkannt.
+          </span>
+        } @else {
+          <z-table-container ariaLabel="Ungetestete Hotspots">
+            <table zTable>
+              <thead>
+                <tr>
+                  <th scope="col">Knoten / Datei</th>
+                  <th scope="col">Subsystem</th>
+                  <th scope="col" zNum>Degree</th>
+                  <th scope="col" zNum>PageRank</th>
+                  <th scope="col" zNum>Complexity</th>
+                  <th scope="col" zNum>Commits</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (node of rep.untestedHotspots ?? []; track node.id) {
+                  <tr
+                    class="gv4-click-row"
+                    tabindex="0"
+                    [attr.aria-label]="'Knoten ' + node.id + ' inspizieren'"
+                    (click)="inspectNode.emit(node.id)"
+                    (keydown.enter)="inspectNode.emit(node.id)"
+                    (keydown.space)="$event.preventDefault(); inspectNode.emit(node.id)"
+                  >
+                    <td>
+                      <span class="mono-sm gv4-mono-break">{{ node.id }}</span>
+                    </td>
+                    <td>
+                      <z-badge status="neutral">{{ node.subsystem || '—' }}</z-badge>
+                    </td>
+                    <td zNum>{{ formatInt(node.degree) }}</td>
+                    <td zNum>{{ formatDecimal3(node.pageRank) }}</td>
+                    <td zNum>{{ formatInt(node.complexity) }}</td>
+                    <td zNum>{{ formatInt(node.commitCount) }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </z-table-container>
+        }
+      </section>
+    }
+  </div>
+</z-panel>

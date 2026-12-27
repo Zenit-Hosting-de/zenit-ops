@@ -1,0 +1,51 @@
+<div class="ops-page">
+  <z-page-header
+    title="Release-Planung &amp; Publishing"
+    sub="Git-Tags, SemVer-Vorschläge, Conventional-Commits-Changelog, CHANGELOG.md &amp; 1-Klick GitHub-/GitLab-Release mit Token-Push"
+  >
+    @if (layerOptions().length > 0) {
+      <z-select>
+        <select
+          aria-label="Layer auswählen"
+          [ngModel]="selectedLayerId()"
+          (ngModelChange)="onLayerChange($event)"
+        >
+          @for (opt of layerOptions(); track opt.id) {
+            <option [value]="opt.id">{{ opt.label }}</option>
+          }
+        </select>
+      </z-select>
+    }
+
+    <a zBtn="secondary" size="sm" routerLink="/pipelines">
+      <z-icon name="account_tree" size="sm" />
+      Pipelines &amp; Deploy
+    </a>
+    <a zBtn="secondary" size="sm" routerLink="/git-forge">
+      <z-icon name="hub" size="sm" />
+      GitHub &amp; GitLab
+    </a>
+  </z-page-header>
+
+  @if (state.selectedWorkspace(); as ws) {
+    <app-git-forge-release-studio
+      [workspaceId]="ws.id"
+      [layerId]="selectedLayerId()"
+      [initialTag]="initialTag()"
+      [instances]="instances()"
+      [detected]="activeDetected()"
+    />
+  } @else {
+    <z-empty-state title="Kein Workspace gewählt">
+      Wähle in der Seitenleiste ein Git-Repository aus, um Git-Tags, SemVer-Vorschläge,
+      Changelog-Entwürfe und GitHub-/GitLab-Releases zu verwalten.
+      <div class="z-cluster" zEmptyAction>
+        <a zBtn="primary" routerLink="/repos">Repos verwalten</a>
+        <a zBtn="secondary" routerLink="/git-forge">
+          <z-icon name="hub" size="sm" />
+          GitHub &amp; GitLab
+        </a>
+      </div>
+    </z-empty-state>
+  }
+</div>

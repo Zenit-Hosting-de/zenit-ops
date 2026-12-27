@@ -1,0 +1,292 @@
+<div class="z-stack">
+  <z-panel title="Symbol-Refactor-Vorschau (Dry-Run &amp; Risikoanalyse)" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      @if (refactorPreview(); as rep) {
+        <z-badge [status]="riskBadgeStatus(rep.riskLevel)" [dot]="true">
+          Risiko: {{ riskLabel(rep.riskLevel) }} ({{ formatInt(rep.riskScore) }}/100)
+        </z-badge>
+        @if (rep.nameConflict) {
+          <z-badge status="danger" [dot]="true">Namenskonflikt</z-badge>
+        }
+      }
+    </div>
+
+    <div class="z-stack">
+      <div class="ops-form-row">
+        <z-field label="Symbol" for="gv5-refactor-symbol">
+          <input
+            zInput
+            id="gv5-refactor-symbol"
+            type="text"
+            name="refactorSymbol"
+            class="mono-sm"
+            placeholder="z. B. BuildCodeGraph"
+            [ngModel]="refactorSymbolInput()"
+            (ngModelChange)="refactorSymbolInputChange.emit($event)"
+            (keydown.enter)="runPreview.emit()"
+          />
+        </z-field>
+
+        <z-field label="Neuer Name (Dry-Run, optional)" for="gv5-refactor-new-name">
+          <input
+            zInput
+            id="gv5-refactor-new-name"
+            type="text"
+            name="refactorNewName"
+            class="mono-sm"
+            placeholder="z. B. BuildWorkspaceGraph"
+            [ngModel]="refactorNewNameInput()"
+            (ngModelChange)="refactorNewNameInputChange.emit($event)"
+            (keydown.enter)="runPreview.emit()"
+          />
+        </z-field>
+      </div>
+
+      @if (selectedNodeSymbols().length > 0) {
+        <div class="gv5-chip-list" role="group" aria-label="Symbole aus ausgewähltem Knoten">
+          <span class="caption z-muted">Symbole aus ausgewähltem Knoten:</span>
+          @for (sym of selectedNodeSymbols(); track sym) {
+            <button
+              type="button"
+              class="gv5-chip-btn mono-sm"
+              (click)="pickSymbol.emit(sym)"
+            >
+              {{ sym }}
+            </button>
+          }
+        </div>
+      }
+
+      <div class="z-cluster">
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="loadingRefactor()"
+          (click)="runPreview.emit()"
+        >
+          <z-icon name="find_replace" size="sm" />
+          Referenzen &amp; Risiko prüfen
+        </button>
+        @if (refactorPreview()) {
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="clearPreview.emit()"
+          >
+            Zurücksetzen
+          </button>
+        }
+      </div>
+
+      @if (refactorError(); as err) {
+        <z-alert status="danger" role="alert" title="Refactor-Analyse fehlgeschlagen" icon="error">
+          {{ err }}
+        </z-alert>
+      }
+
+      @if (refactorPreview(); as rep) {
+        @if (rep.nameConflict) {
+          <z-alert status="danger" role="alert" title="Namenskonflikt erkannt!" icon="warning">
+            {{ rep.conflictDetail || ('Der vorgeschlagene Name „' + (rep.newName || '') + '“ kollidiert mit einem bereits vorhandenen Symbol im selben Scope.') }}
+          </z-alert>
+        }
+
+        <z-metrics>
+          <z-metric
+            label="Referenzen gesamt"
+            [value]="formatInt(rep.totalReferences)"
+            [sub]="'Typ: ' + (rep.kind || 'symbol')"
+          />
+          <z-metric
+            label="Betroffene Dateien"
+            [value]="formatInt(rep.affectedFiles)"
+            [sub]="'Subsystem: ' + (rep.subsystem || '—')"
+          />
+          <z-metric
+            label="Betroffene Tests"
+            [value]="formatInt(rep.affectedTestFiles)"
+            [sub]="formatInt((rep.recommendedTests ?? []).length) + ' empfohlene Testläufe'"
+          />
+          <z-metric
+            label="Risiko-Score"
+            [value]="formatInt(rep.riskScore)"
+            unit="/ 100"
+            [percent]="clampPercent(rep.riskScore)"
+            [sub]="'Stufe: ' + riskLabel(rep.riskLevel)"
+          />
+        </z-metrics>
+
+        <!-- Definition Location Bar -->
+        <div class="gv5-def-bar">
+          <div class="z-cluster">
+            <span class="caption z-muted">Definition:</span>
+            @if (rep.definedIn) {
+              <button
+                type="button"
+                class="gv5-link-btn mono-sm"
+                [title]="'Definition im Graph untersuchen: ' + rep.definedIn"
+                [attr.aria-label]="'Definition im Graph untersuchen: ' + formatFileLine(rep.definedIn, rep.definedLine)"
+                (click)="nodeSelected.emit(rep.definedIn)"
+              >
+                <z-icon name="open_in_new" size="sm" />
+                {{ formatFileLine(rep.definedIn, rep.definedLine) }}
+              </button>
+            } @else {
+              <span class="mono-sm z-muted">Nicht eindeutig aufgelöst</span>
+            }
+            <z-badge status="info">{{ rep.kind || 'symbol' }}</z-badge>
+            <z-badge status="neutral">{{ rep.subsystem || '—' }}</z-badge>
+          </div>
+
+          <z-badge [status]="riskBadgeStatus(rep.riskLevel)" [dot]="true">
+            Risiko: {{ riskLabel(rep.riskLevel) }}
+          </z-badge>
+        </div>
+
+        @if (rep.summary) {
+          <p class="body-sm gv5-muted-p">{{ rep.summary }}</p>
+        }
+
+        <!-- Occurrences List with optional Dry-Run previewLine -->
+        <div class="z-stack">
+          <div class="gv5-row-head">
+            <h3 class="title-sm gv5-heading">
+              Exakte Fundstellen ({{ formatInt((rep.occurrences ?? []).length) }})
+            </h3>
+            @if (rep.newName) {
+              <z-badge status="success">
+                Dry-Run: {{ rep.symbol }} → {{ rep.newName }}
+              </z-badge>
+            }
+          </div>
+
+          @if ((rep.occurrences ?? []).length === 0) {
+            <z-empty-state title="Keine Fundstellen für dieses Symbol">
+              Im aktuellen Graph-Scope wurden keine Referenzen für „{{ rep.symbol }}“ gefunden.
+            </z-empty-state>
+          } @else {
+            <div class="gv5-list">
+              @for (occ of rep.occurrences ?? []; track occ.file + ':' + occ.line + ':' + occ.column + '-' + $index) {
+                <div
+                  class="gv5-card"
+                  [class.gv5-card--info]="occ.isDefinition"
+                  [class.gv5-card--success]="!occ.isDefinition && occ.isTest"
+                  [class.gv5-card--accent]="!occ.isDefinition && !occ.isTest"
+                >
+                  <div class="gv5-row-head">
+                    <div class="z-cluster">
+                      <button
+                        type="button"
+                        class="gv5-link-btn mono-sm"
+                        [title]="'Im Graph untersuchen: ' + occ.file"
+                        [attr.aria-label]="'Im Graph untersuchen: ' + formatFileLineCol(occ.file, occ.line, occ.column)"
+                        (click)="nodeSelected.emit(occ.file)"
+                      >
+                        <z-icon name="open_in_new" size="sm" />
+                        {{ formatFileLineCol(occ.file, occ.line, occ.column) }}
+                      </button>
+                      @if (occ.isDefinition) {
+                        <z-badge status="info">DEF</z-badge>
+                      }
+                      @if (occ.isTest) {
+                        <z-badge status="success">TEST</z-badge>
+                      }
+                    </div>
+
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="'Im Graph öffnen: ' + formatFileLineCol(occ.file, occ.line, occ.column)"
+                      (click)="nodeSelected.emit(occ.file)"
+                    >
+                      Im Graph
+                    </button>
+                  </div>
+
+                  <div
+                    class="gv5-snippet-grid"
+                    [class.gv5-snippet-grid--split]="!!(rep.newName && occ.previewLine)"
+                  >
+                    <div class="gv5-code-strip" [class.gv5-code-strip--before]="!!(rep.newName && occ.previewLine)">
+                      <span class="caption z-muted">
+                        {{ rep.newName && occ.previewLine ? 'Original' : 'Quelltext-Zeile' }}
+                      </span>
+                      <pre class="gv5-code-line caption">{{ occ.snippet }}</pre>
+                    </div>
+
+                    @if (rep.newName && occ.previewLine) {
+                      <div class="gv5-code-strip gv5-code-strip--after">
+                        <span class="caption z-muted">Vorschau ({{ rep.newName }})</span>
+                        <pre class="gv5-code-line caption">{{ occ.previewLine }}</pre>
+                      </div>
+                    }
+                  </div>
+                </div>
+              }
+            </div>
+          }
+        </div>
+
+        <!-- Recommended Tests & Blast Radius Files -->
+        <div class="ops-grid-equal">
+          <div class="gv5-sub-box">
+            <div class="gv5-row-head">
+              <h3 class="title-sm gv5-heading">Empfohlene Tests</h3>
+              <z-badge status="success">{{ formatInt((rep.recommendedTests ?? []).length) }}</z-badge>
+            </div>
+            @if ((rep.recommendedTests ?? []).length === 0) {
+              <span class="caption z-muted">Keine spezifischen Test-Dateien im direkten Radius gefunden.</span>
+            } @else {
+              <div class="gv5-chip-list">
+                @for (testFile of rep.recommendedTests ?? []; track testFile) {
+                  <button
+                    type="button"
+                    class="gv5-chip-btn mono-sm"
+                    [title]="'Im Graph untersuchen: ' + testFile"
+                    [attr.aria-label]="'Im Graph untersuchen: ' + testFile"
+                    (click)="nodeSelected.emit(testFile)"
+                  >
+                    <z-icon name="open_in_new" size="sm" />
+                    {{ testFile }}
+                  </button>
+                }
+              </div>
+            }
+          </div>
+
+          <div class="gv5-sub-box">
+            <div class="gv5-row-head">
+              <h3 class="title-sm gv5-heading">Blast-Radius-Dateien</h3>
+              <z-badge status="warning">{{ formatInt((rep.blastRadiusFiles ?? []).length) }}</z-badge>
+            </div>
+            @if ((rep.blastRadiusFiles ?? []).length === 0) {
+              <span class="caption z-muted">Keine zusätzlichen indirekt betroffenen Dateien ermittelt.</span>
+            } @else {
+              <div class="gv5-chip-list">
+                @for (file of rep.blastRadiusFiles ?? []; track file) {
+                  <button
+                    type="button"
+                    class="gv5-chip-btn mono-sm"
+                    [title]="'Im Graph untersuchen: ' + file"
+                    [attr.aria-label]="'Im Graph untersuchen: ' + file"
+                    (click)="nodeSelected.emit(file)"
+                  >
+                    <z-icon name="open_in_new" size="sm" />
+                    {{ file }}
+                  </button>
+                }
+              </div>
+            }
+          </div>
+        </div>
+      } @else if (!loadingRefactor()) {
+        <z-empty-state title="Symbol-Refactor-Vorschau bereit">
+          Gib ein Symbol ein (optional mit neuem Namen für den Dry-Run), um alle Fundstellen, Namenskonflikte, betroffene Tests und den Blast-Radius vorab zu prüfen.
+        </z-empty-state>
+      }
+    </div>
+  </z-panel>
+</div>

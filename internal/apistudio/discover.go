@@ -73,8 +73,8 @@ var (
 	// Python FastAPI / Flask direct method decorator: @app.get("/...") or @router.post('/...')
 	rePyMethodDecorator = regexp.MustCompile(`^\s*@([A-Za-z0-9_.]+)\.(get|post|put|patch|delete|head|options)\s*\(\s*['"]([^'"]*)['"]`)
 
-	// Python Flask @app.route("/...", methods=["GET", "POST"])
-	rePyFlaskRoute = regexp.MustCompile(`^\s*@([A-Za-z0-9_.]+)\.route\s*\(\s*['"]([^'"]*)['"]([^)]*)\)`)
+	// Python Flask @app.route("/...", methods=["GET", "POST"]) or methods=("GET", "POST")
+	rePyFlaskRoute = regexp.MustCompile(`^\s*@([A-Za-z0-9_.]+)\.route\s*\(\s*['"]([^'"]*)['"]((?:[^()]|\([^)]*\))*)\)`)
 
 	// Python methods=[...] extractor inside @app.route(...)
 	rePyMethodsList = regexp.MustCompile(`methods\s*=\s*[\[\(]([^\]\)]+)[\]\)]`)
@@ -396,9 +396,10 @@ func extractRoutesFromFile(relPath, fileName string, raw []byte, layerName strin
 }
 
 type chiRouteScope struct {
-	paramName  string
-	fullPrefix string
-	braceDepth int
+	paramName   string
+	fullPrefix  string
+	braceDepth  int
+	pendingOpen bool
 }
 
 func countCodeBraces(line string) (opens, closes int) {
@@ -496,13 +497,16 @@ func extractGoRoutes(relPath, content, layerName string) []DiscoveredRoute {
 				innerVar := cm[3]
 				parentPrefix := lookupGoPrefix(parentVar)
 				targetDepth := braceDepth + opens
+				pendingOpen := false
 				if opens == 0 {
 					targetDepth = braceDepth + 1
+					pendingOpen = true
 				}
 				chiScopes = append(chiScopes, chiRouteScope{
-					paramName:  innerVar,
-					fullPrefix: joinRoutePaths(parentPrefix, seg),
-					braceDepth: targetDepth,
+					paramName:   innerVar,
+					fullPrefix:  joinRoutePaths(parentPrefix, seg),
+					braceDepth:  targetDepth,
+					pendingOpen: pendingOpen,
 				})
 				pushedChi = true
 			}
@@ -609,8 +613,23 @@ func extractGoRoutes(relPath, content, layerName string) []DiscoveredRoute {
 		if braceDepth < 0 {
 			braceDepth = 0
 		}
-		for len(chiScopes) > 0 && braceDepth < chiScopes[len(chiScopes)-1].braceDepth {
-			chiScopes = chiScopes[:len(chiScopes)-1]
+		for len(chiScopes) > 0 {
+			top := &chiScopes[len(chiScopes)-1]
+			if top.pendingOpen {
+				if opens > 0 && !pushedChi {
+					top.pendingOpen = false
+				} else if braceDepth < top.braceDepth-1 {
+					chiScopes = chiScopes[:len(chiScopes)-1]
+					continue
+				} else {
+					break
+				}
+			}
+			if braceDepth < top.braceDepth {
+				chiScopes = chiScopes[:len(chiScopes)-1]
+				continue
+			}
+			break
 		}
 	}
 

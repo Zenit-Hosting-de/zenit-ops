@@ -181,15 +181,18 @@ func copyFile(src, dst string, mode fs.FileMode) error {
 	return out.Close()
 }
 
-// embedFrontendDist locates the Angular build output (browser/ subdir or flat dist/)
-// and copies it cleanly into internal/webui/dist/ with a .gitkeep marker.
+// embedFrontendDist locates the Angular build output (flat dist/ first, legacy
+// browser/ subdir fallback only if flat index.html is absent) and copies it
+// cleanly into internal/webui/dist/ with a .gitkeep marker.
 func embedFrontendDist(repoPath string) (string, error) {
-	browserDir := filepath.Join(repoPath, "frontend", "dist", "zenit-ops", "browser")
 	flatDir := filepath.Join(repoPath, "frontend", "dist", "zenit-ops")
+	browserDir := filepath.Join(flatDir, "browser")
 
 	var srcDir string
 	switch {
-	case dirExists(browserDir):
+	case fileExists(filepath.Join(flatDir, "index.html")):
+		srcDir = flatDir
+	case fileExists(filepath.Join(browserDir, "index.html")):
 		srcDir = browserDir
 	case dirExists(flatDir):
 		srcDir = flatDir

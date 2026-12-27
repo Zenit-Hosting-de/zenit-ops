@@ -1,0 +1,80 @@
+<div class="sync-stack">
+  <app-forge-sync-status-panel
+    [workspaceId]="workspaceId()"
+    [instances]="instances()"
+    [syncStatus]="syncStatus()"
+    [loading]="loadingStatus() || loadingBranches()"
+    [statusError]="statusError()"
+    [effectiveFullPath]="effectiveFullPath()"
+    [effectiveProviderLabel]="effectiveProviderLabel()"
+    [selectedInstanceId]="selectedInstanceId()"
+    [useTokenHttps]="useTokenHttps()"
+    (refresh)="refreshAll()"
+    (instanceOverrideChange)="onInstanceOverrideChange($event)"
+    (useTokenHttpsChange)="useTokenHttps.set($event)"
+  />
+
+  @if (workspaceId() && isGitRepoReady()) {
+    <app-forge-sync-operations-panel
+      [pullRebase]="pullRebase()"
+      [pullAutostash]="pullAutostash()"
+      [fetchPrune]="fetchPrune()"
+      [fetching]="fetching()"
+      [pulling]="pulling()"
+      [commitMessage]="commitMessage()"
+      [commitMessageHint]="commitMessageHint()"
+      [pushSetUpstream]="pushSetUpstream()"
+      [pushTags]="pushTags()"
+      [pushForceWithLease]="pushForceWithLease()"
+      [pushing]="pushing()"
+      [busySync]="busySync()"
+      [lastResult]="lastResult()"
+      (pullRebaseChange)="pullRebase.set($event)"
+      (pullAutostashChange)="pullAutostash.set($event)"
+      (fetchPruneChange)="fetchPrune.set($event)"
+      (fetchAction)="runFetch()"
+      (pullAction)="runPull()"
+      (commitMessageChange)="commitMessage.set($event)"
+      (pushSetUpstreamChange)="pushSetUpstream.set($event)"
+      (pushTagsChange)="pushTags.set($event)"
+      (pushForceWithLeaseChange)="pushForceWithLease.set($event)"
+      (pushAction)="runPush()"
+      (clearLastResult)="clearLastResult()"
+    />
+
+    <app-forge-sync-branches-panel
+      [activeBranchName]="activeBranchName()"
+      [loadingBranches]="loadingBranches()"
+      [branchesError]="branchesError()"
+      [branchRows]="branchRows()"
+      [switchingBranch]="switchingBranch()"
+      [newBranchName]="newBranchName()"
+      [startPoint]="startPoint()"
+      [creatingBranch]="creatingBranch()"
+      [canCreateBranch]="canCreateBranch()"
+      (refreshBranches)="loadBranches()"
+      (newBranchNameChange)="newBranchName.set($event)"
+      (startPointChange)="startPoint.set($event)"
+      (createBranch)="createAndSwitchBranch()"
+      (switchBranch)="switchToBranch($event)"
+    />
+
+    <app-forge-sync-tags-panel
+      [localTags]="localTags()"
+      [latestTag]="syncStatus()?.latestTag ?? ''"
+      [tagName]="tagName()"
+      [tagMessage]="tagMessage()"
+      [tagAnnotated]="tagAnnotated()"
+      [tagPush]="tagPush()"
+      [creatingTag]="creatingTag()"
+      [canCreateTag]="canCreateTag()"
+      [lastTagResult]="lastTagResult()"
+      (tagNameChange)="tagName.set($event)"
+      (tagMessageChange)="tagMessage.set($event)"
+      (tagAnnotatedChange)="tagAnnotated.set($event)"
+      (tagPushChange)="tagPush.set($event)"
+      (createTag)="runCreateTag()"
+      (clearLastTagResult)="lastTagResult.set(null)"
+    />
+  }
+</div>

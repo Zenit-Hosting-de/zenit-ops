@@ -1,0 +1,202 @@
+<z-panel [title]="envPanelTitle" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    @if (activeEnvironment(); as env) {
+      <z-badge status="info" [dot]="true">
+        Aktiv: {{ env.name }} ({{ objectKeysCount(env.variables) }})
+      </z-badge>
+    } @else {
+      <z-badge status="neutral">Keine Umgebung aktiv</z-badge>
+    }
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      (click)="openNew.emit()"
+    >
+      <z-icon name="add" size="sm" />
+      Neue Umgebung
+    </button>
+  </div>
+
+  <div class="z-stack">
+    <div class="api-env-toolbar">
+      <div class="api-env-select-wrap">
+        <z-field
+          label="Aktive Umgebung"
+          for="api-active-env-select"
+          [hint]="envSyntaxHint"
+        >
+          <z-select size="sm">
+            <select
+              id="api-active-env-select"
+              name="activeEnvironmentId"
+              [ngModel]="activeEnvironmentId()"
+              (ngModelChange)="activeEnvironmentChange.emit($event)"
+            >
+              <option value="">Keine Umgebung</option>
+              @for (env of environments(); track env.id) {
+                <option [value]="env.id">
+                  {{ env.name }} ({{ objectKeysCount(env.variables) }} Vars)
+                </option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+      </div>
+
+      @if (activeEnvironment(); as env) {
+        <div class="z-cluster">
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            (click)="openEdit.emit(env)"
+          >
+            <z-icon name="edit" size="sm" />
+            Bearbeiten
+          </button>
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            [loading]="deletingEnvId() === env.id"
+            [disabled]="deletingEnvId() === env.id"
+            (click)="deleteEnv.emit(env)"
+          >
+            <z-icon name="delete" size="sm" />
+            Löschen
+          </button>
+        </div>
+      }
+    </div>
+
+    @if (activeEnvironmentVars().length > 0) {
+      <div class="api-env-chips" role="group" aria-label="Variablen der aktiven Umgebung">
+        <span class="caption z-muted">Variablen (Klick kopiert Platzhalter):</span>
+        @for (v of activeEnvironmentVars(); track v.key) {
+          <button
+            type="button"
+            class="api-env-chip mono-sm"
+            [title]="v.isSecret ? 'Secret-Wert maskiert' : v.value"
+            (click)="copyPlaceholder.emit({ text: formatVarPlaceholder(v.key), label: 'Platzhalter ' + formatVarPlaceholder(v.key) })"
+          >
+            @if (v.isSecret) {
+              <z-icon name="lock" size="sm" />
+            }
+            <span>{{ formatVarPlaceholder(v.key) }}</span>
+            <span class="caption z-subtle">= {{ v.displayValue }}</span>
+          </button>
+        }
+      </div>
+    } @else if (environments().length === 0 && !envEditorOpen()) {
+      <p class="body-sm api-muted-p">
+        Noch keine Umgebungen angelegt. Lege z.&nbsp;B. „Lokal“ oder „Staging“ mit Variablen wie
+        <span class="z-mono">{{ formatVarPlaceholder('baseUrl') }}</span> und
+        <span class="z-mono">{{ formatVarPlaceholder('token') }}</span> an — Secrets bleiben maskiert und werden erst beim Ausführen serverseitig aufgelöst.
+      </p>
+    }
+
+    @if (envEditorOpen()) {
+      <div class="api-env-editor">
+        <div class="api-row-between">
+          <span class="title-sm">
+            {{ envEditorId() ? 'Umgebung bearbeiten' : 'Neue Umgebung anlegen' }}
+          </span>
+          <div class="z-cluster">
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              (click)="addVarRow.emit()"
+            >
+              <z-icon name="add" size="sm" />
+              Variable
+            </button>
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              (click)="closeEditor.emit()"
+            >
+              Abbrechen
+            </button>
+            <button
+              zBtn="primary"
+              size="sm"
+              type="button"
+              [loading]="savingEnv()"
+              [disabled]="!envEditorName().trim() || savingEnv()"
+              (click)="saveEditor.emit()"
+            >
+              <z-icon name="save" size="sm" />
+              Speichern
+            </button>
+          </div>
+        </div>
+
+        <z-field
+          label="Umgebungsname"
+          for="api-env-editor-name"
+          hint="z. B. Lokal, Staging, Produktion"
+        >
+          <input
+            zInput
+            size="sm"
+            id="api-env-editor-name"
+            name="envEditorName"
+            [ngModel]="envEditorName()"
+            (ngModelChange)="editorNameChange.emit($event)"
+            placeholder="Staging"
+          />
+        </z-field>
+
+        <div class="api-kv-list">
+          @for (row of envEditorRows(); track row.id) {
+            <div class="api-env-var-row">
+              <input
+                zInput
+                size="sm"
+                mono
+                [attr.aria-label]="'Variablenname Zeile ' + row.id"
+                [ngModel]="row.key"
+                (ngModelChange)="updateVarRow.emit({ id: row.id, field: 'key', value: $event })"
+                placeholder="Schlüssel (z. B. token, baseUrl)"
+              />
+              <input
+                zInput
+                size="sm"
+                mono
+                [type]="row.isSecret ? 'password' : 'text'"
+                autocomplete="off"
+                [attr.aria-label]="'Variablenwert Zeile ' + row.id"
+                [ngModel]="row.value"
+                (ngModelChange)="updateVarRow.emit({ id: row.id, field: 'value', value: $event })"
+                [placeholder]="row.isSecret ? 'Secret (bleibt maskiert)' : 'Wert'"
+              />
+              <z-checkbox
+                [checked]="row.isSecret"
+                (checkedChange)="updateVarSecret.emit({ id: row.id, checked: $event })"
+              >
+                Secret
+              </z-checkbox>
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                aria-label="Variable entfernen"
+                (click)="removeVarRow.emit(row.id)"
+              >
+                <z-icon name="delete" size="sm" />
+              </button>
+            </div>
+          }
+        </div>
+
+        <span class="caption z-subtle">
+          Hinweis: Bestehende maskierte Secret-Werte bleiben beim Speichern erhalten, solange sie unverändert bleiben.
+          Nutze <span class="z-mono">{{ bearerTokenTemplate }}</span> im Authorization-Header oder Auth-Helper, damit gespeicherte Requests jederzeit wiederholbar bleiben.
+        </span>
+      </div>
+    }
+  </div>
+</z-panel>

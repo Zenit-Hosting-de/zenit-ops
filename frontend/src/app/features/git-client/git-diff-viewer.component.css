@@ -1,0 +1,124 @@
+.gdv-wrap {
+  display: grid;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.gdv-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  background: var(--surface-raised);
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-body);
+}
+
+.gdv-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-family: var(--font-mono);
+}
+
+.gdv-stat-add {
+  color: var(--success);
+}
+
+.gdv-stat-del {
+  color: var(--danger);
+}
+
+.gdv-stat-meta {
+  color: var(--text-subtle);
+}
+
+.gdv-viewer {
+  background: var(--bg);
+  font-family: var(--font-mono);
+  overflow: auto;
+  max-height: calc(var(--space-9) * 9.5);
+  min-height: calc(var(--space-9) * 3.5);
+}
+
+.gdv-line {
+  display: grid;
+  grid-template-columns: 3.5rem max-content;
+  min-width: max-content;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
+  line-height: 1.5;
+  white-space: pre;
+  color: var(--text);
+}
+
+.gdv-line--compact {
+  grid-template-columns: max-content;
+}
+
+.gdv-line__num {
+  color: var(--text-muted);
+  text-align: right;
+  user-select: none;
+  padding-right: var(--space-2);
+  border-right: 1px solid var(--border);
+}
+
+.gdv-line__code {
+  white-space: pre;
+}
+
+.gdv-line--add {
+  background: var(--success-subtle);
+  color: var(--success);
+}
+
+.gdv-line--del {
+  background: var(--danger-subtle);
+  color: var(--danger);
+}
+
+.gdv-line--hunk {
+  background: var(--info-subtle);
+  color: var(--info);
+}
+
+.gdv-line--meta {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.gdv-hunk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  background: var(--info-subtle);
+  color: var(--info);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-mono);
+}
+
+.gdv-hunk-bar__header {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.gdv-hunk-bar__actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+  font-family: var(--font-body);
+}

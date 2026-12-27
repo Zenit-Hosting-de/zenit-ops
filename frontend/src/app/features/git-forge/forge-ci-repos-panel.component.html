@@ -1,0 +1,209 @@
+<z-panel title="Remote-Repositories durchsuchen &amp; 1-Klick Klonen">
+  <div class="forge-ci-section-stack">
+    @if (instances().length === 0) {
+      <z-alert
+        status="info"
+        title="Keine Git-Forge-Instanzen konfiguriert"
+        icon="info"
+      >
+        Konfiguriere zuerst mindestens eine GitHub-, GitLab- oder Self-Hosted-Instanz, um Remote-Repositories zu durchsuchen und zu klonen.
+      </z-alert>
+    } @else {
+      <form class="forge-ci-form-grid" (ngSubmit)="loadRepos.emit()">
+        <z-field label="Git-Forge-Instanz" for="forge-remote-instance">
+          <z-select>
+            <select
+              id="forge-remote-instance"
+              name="selectedInstanceId"
+              [ngModel]="selectedInstanceId()"
+              (ngModelChange)="instanceChange.emit($event)"
+            >
+              @for (inst of instances(); track inst.id) {
+                <option [value]="inst.id">
+                  {{ inst.name }} ({{ inst.provider }} · {{ inst.baseUrl }})
+                </option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+
+        <z-field label="Repository suchen" for="forge-remote-search">
+          <input
+            zInput
+            id="forge-remote-search"
+            name="repoSearch"
+            type="text"
+            placeholder="Name, Gruppe oder Beschreibung..."
+            [ngModel]="repoSearch()"
+            (ngModelChange)="repoSearchChange.emit($event)"
+          />
+        </z-field>
+
+        <div class="z-cluster">
+          <button
+            zBtn="primary"
+            type="submit"
+            [loading]="loadingRepos()"
+            [disabled]="!selectedInstanceId()"
+          >
+            <z-icon name="search" size="sm" />
+            Repositories laden
+          </button>
+        </div>
+      </form>
+
+      @if (reposError()) {
+        <z-alert status="danger" role="alert" title="Repositories konnten nicht geladen werden" icon="error">
+          {{ reposError() }}
+        </z-alert>
+      }
+
+      @if (remoteRepos().length > 0) {
+        <z-table-container ariaLabel="Remote-Repositories">
+          <table zTable>
+            <thead>
+              <tr>
+                <th>Repository</th>
+                <th>Branch</th>
+                <th>Sterne</th>
+                <th>Aktionen</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (repo of remoteRepos(); track repo.id) {
+                <tr>
+                  <td>
+                    <div class="z-cluster">
+                      <span class="title-sm mono">{{ repo.fullPath }}</span>
+                      <z-badge [status]="repo.private ? 'warning' : 'neutral'">
+                        {{ repo.private ? 'Privat' : 'Öffentlich' }}
+                      </z-badge>
+                    </div>
+                    @if (repo.description) {
+                      <p class="body-sm forge-ci-repo-desc">{{ truncate(repo.description, 160) }}</p>
+                    }
+                  </td>
+                  <td class="mono-sm">{{ repo.defaultBranch || 'main' }}</td>
+                  <td class="mono-sm">{{ repo.stars }}</td>
+                  <td>
+                    <div class="forge-ci-actions-cell">
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        [attr.aria-label]="'Klonen: ' + repo.fullPath"
+                        (click)="selectRepo.emit(repo)"
+                      >
+                        <z-icon name="download" size="sm" />
+                        Klonen
+                      </button>
+                      @if (repo.webUrl) {
+                        <a
+                          zBtn="ghost"
+                          size="sm"
+                          [href]="repo.webUrl"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          [attr.aria-label]="'Web öffnen: ' + repo.fullPath"
+                        >
+                          <z-icon name="open_in_new" size="sm" />
+                          Web
+                        </a>
+                      }
+                    </div>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      } @else if (reposLoadedOnce() && !loadingRepos() && !reposError()) {
+        <z-empty-state title="Keine passenden Repositories gefunden">
+          Passe den Suchbegriff an oder wähle eine andere GitHub-/GitLab-Instanz.
+        </z-empty-state>
+      }
+
+      <hr class="ops-divider" />
+
+      <form class="forge-ci-section-stack" (ngSubmit)="cloneSubmit.emit()">
+        <div class="title-sm">Repository lokal klonen</div>
+
+        <div class="forge-ci-form-grid">
+          <z-field label="Clone-URL (HTTPS oder SSH)" for="forge-clone-url">
+            <input
+              zInput
+              id="forge-clone-url"
+              name="cloneUrl"
+              type="text"
+              placeholder="https://github.com/org/repo.git"
+              [ngModel]="cloneUrl()"
+              (ngModelChange)="cloneUrlChange.emit($event)"
+            />
+          </z-field>
+
+          <z-field
+            label="Zielverzeichnis"
+            for="forge-clone-target"
+            hint="Basisordner auf dem Host, z. B. ~/projects"
+          >
+            <input
+              zInput
+              id="forge-clone-target"
+              name="cloneTargetDir"
+              type="text"
+              placeholder="z. B. ~/projects"
+              [ngModel]="cloneTargetDir()"
+              (ngModelChange)="cloneTargetDirChange.emit($event)"
+            />
+          </z-field>
+
+          <z-field
+            label="Ordnername (optional)"
+            for="forge-clone-folder"
+            hint="Leer lassen für Standard-Repository-Name"
+          >
+            <input
+              zInput
+              id="forge-clone-folder"
+              name="cloneFolderName"
+              type="text"
+              placeholder="mein-projekt"
+              [ngModel]="cloneFolderName()"
+              (ngModelChange)="cloneFolderNameChange.emit($event)"
+            />
+          </z-field>
+        </div>
+
+        <div class="forge-ci-toggle-row">
+          <div class="forge-ci-toggle-item">
+            <z-toggle
+              [checked]="addAsWorkspace()"
+              (checkedChange)="addAsWorkspaceChange.emit($event)"
+              ariaLabel="Direkt als Workspace in Zenit Ops registrieren"
+            />
+            <span class="body-sm">Direkt als Workspace in Zenit Ops registrieren</span>
+          </div>
+
+          <button
+            zBtn="primary"
+            type="submit"
+            [loading]="cloning()"
+            [disabled]="!canClone()"
+          >
+            <z-icon name="cloud_download" size="sm" />
+            Repository klonen
+          </button>
+        </div>
+
+        @if (lastCloneResult(); as cloned) {
+          <z-alert status="success" role="status" title="Repository erfolgreich geklont" icon="check_circle">
+            Zielpfad: <code class="mono-sm">{{ cloned.repoPath }}</code>
+            @if (cloned.branch) {
+              · Branch: <code class="mono-sm">{{ cloned.branch }}</code>
+            }
+          </z-alert>
+        }
+      </form>
+    }
+  </div>
+</z-panel>

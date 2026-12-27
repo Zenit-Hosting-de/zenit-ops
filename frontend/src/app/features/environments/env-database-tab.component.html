@@ -1,0 +1,509 @@
+@if (isCreatingNew() || !selectedEnv()) {
+  <z-alert status="info">
+    Speichere die Umgebung zuerst, um PostgreSQL-Verbindungen und SQL-Abfragen auszuführen.
+  </z-alert>
+} @else if (selectedEnv(); as env) {
+  <z-panel title="PostgreSQL &amp; Verbindungs-Konfiguration" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [disabled]="savingEnv()"
+        (click)="saveDb.emit()"
+      >
+        <z-icon name="save" size="sm" />
+        {{ savingEnv() ? 'Speichere…' : 'DB-Konfiguration speichern' }}
+      </button>
+    </div>
+
+    <div class="z-stack env-stack-4">
+      <div class="env-toggle-row">
+        <div class="z-stack env-stack-tight">
+          <span class="body-sm env-label-strong">PostgreSQL-Integration aktivieren</span>
+          <span class="caption z-muted">
+            Ermöglicht Verbindungstests, Schema-Browser und SQL-Abfragen über Direct TCP, SSH-Tunnel oder K8s über SSH.
+          </span>
+        </div>
+        <z-toggle
+          [checked]="draftDb().enabled"
+          ariaLabel="Datenbank aktivieren"
+          (checkedChange)="patchDb({ enabled: $event })"
+        />
+      </div>
+
+      @if (env.kind === 'prod' || env.protected) {
+        <z-alert status="warning" role="status" aria-live="polite">
+          <strong>Produktions-Schutz aktiv:</strong> Diese Umgebung ist als Produktion / geschützt markiert. Halte „ReadOnly“ aktiviert, um Schreib-Queries zu verhindern.
+        </z-alert>
+      }
+
+      <div class="env-grid-2">
+        <z-field label="Zugriffsmodus (AccessMode)" for="db-access-mode">
+          <z-select>
+            <select
+              id="db-access-mode"
+              [ngModel]="draftDb().accessMode"
+              (ngModelChange)="patchDb({ accessMode: $event })"
+            >
+              <option value="direct">Direkt (TCP / psql)</option>
+              <option value="ssh_tunnel">Automatisch über SSH-Tunnel</option>
+              <option value="ssh_k8s_exec">K8s-intern automatisch über SSH + kubectl</option>
+            </select>
+          </z-select>
+        </z-field>
+
+        @if (draftDb().accessMode === 'ssh_tunnel' || draftDb().accessMode === 'ssh_k8s_exec') {
+          <z-field label="Zenit Ops SSH-Host" for="db-ssh-host">
+            <z-select>
+              <select
+                id="db-ssh-host"
+                [ngModel]="draftDb().sshHostId || ''"
+                (ngModelChange)="patchDb({ sshHostId: $event })"
+              >
+                <option value="">SSH-Host auswählen…</option>
+                @for (host of sshHosts(); track host.id) {
+                  <option [value]="host.id">
+                    {{ host.name }} ({{ host.user }}&#64;{{ host.host }}:{{ host.port }})
+                  </option>
+                }
+              </select>
+            </z-select>
+          </z-field>
+        }
+      </div>
+
+      <div class="env-grid-3">
+        <z-field label="Host" for="db-host">
+          <input
+            zInput
+            id="db-host"
+            type="text"
+            [ngModel]="draftDb().host || ''"
+            (ngModelChange)="patchDb({ host: $event })"
+            placeholder="localhost oder postgres.dev.svc"
+          />
+        </z-field>
+        <z-field label="Port" for="db-port">
+          <input
+            zInput
+            id="db-port"
+            type="number"
+            [ngModel]="draftDb().port ?? 5432"
+            (ngModelChange)="patchDb({ port: +$event || 5432 })"
+            placeholder="5432"
+          />
+        </z-field>
+        <z-field label="Datenbankname" for="db-name">
+          <input
+            zInput
+            id="db-name"
+            type="text"
+            [ngModel]="draftDb().database || ''"
+            (ngModelChange)="patchDb({ database: $event })"
+            placeholder="app_dev"
+          />
+        </z-field>
+        <z-field label="Benutzername" for="db-user">
+          <input
+            zInput
+            id="db-user"
+            type="text"
+            [ngModel]="draftDb().username || ''"
+            (ngModelChange)="patchDb({ username: $event })"
+            placeholder="postgres"
+          />
+        </z-field>
+        <z-field label="Passwort" for="db-pass">
+          <input
+            zInput
+            id="db-pass"
+            type="password"
+            autocomplete="new-password"
+            [ngModel]="draftDb().password || ''"
+            (ngModelChange)="patchDb({ password: $event })"
+            [placeholder]="draftDb().hasPassword ? 'Gespeichert (leer lassen zum Behalten)' : 'Passwort eingeben'"
+          />
+        </z-field>
+        <z-field label="SSL-Modus" for="db-ssl">
+          <z-select>
+            <select
+              id="db-ssl"
+              [ngModel]="draftDb().sslMode || 'prefer'"
+              (ngModelChange)="patchDb({ sslMode: $event })"
+            >
+              <option value="prefer">prefer</option>
+              <option value="disable">disable</option>
+              <option value="require">require</option>
+              <option value="verify-ca">verify-ca</option>
+              <option value="verify-full">verify-full</option>
+            </select>
+          </z-select>
+        </z-field>
+      </div>
+
+      @if (draftDb().accessMode === 'ssh_k8s_exec') {
+        <div class="env-grid-3">
+          <z-field label="K8s Service" for="db-k8s-svc">
+            <input
+              zInput
+              id="db-k8s-svc"
+              type="text"
+              [ngModel]="draftDb().k8sService || ''"
+              (ngModelChange)="patchDb({ k8sService: $event })"
+              placeholder="z. B. postgres"
+            />
+          </z-field>
+          <z-field label="K8s Pod-Selector" for="db-k8s-sel">
+            <input
+              zInput
+              id="db-k8s-sel"
+              type="text"
+              [ngModel]="draftDb().k8sPodSelector || ''"
+              (ngModelChange)="patchDb({ k8sPodSelector: $event })"
+              placeholder="z. B. app=postgres"
+            />
+          </z-field>
+          <z-field label="K8s Container (optional)" for="db-k8s-ctr">
+            <input
+              zInput
+              id="db-k8s-ctr"
+              type="text"
+              [ngModel]="draftDb().k8sContainer || ''"
+              (ngModelChange)="patchDb({ k8sContainer: $event })"
+              placeholder="postgres"
+            />
+          </z-field>
+        </div>
+      }
+
+      <div class="env-toggle-row">
+        <div class="z-stack env-stack-tight">
+          <span class="body-sm env-label-strong">Read-Only Modus</span>
+          <span class="caption z-muted">
+            Blockiert schreibende SQL-Anweisungen (INSERT/UPDATE/DELETE/DDL). Für Prod dringend empfohlen.
+          </span>
+        </div>
+        <z-toggle
+          [checked]="draftDb().readOnly ?? true"
+          ariaLabel="Datenbank Read-Only"
+          (checkedChange)="patchDb({ readOnly: $event })"
+        />
+      </div>
+    </div>
+  </z-panel>
+
+  <!-- SQL Query Console & Tables -->
+  <z-panel title="SQL Query Console &amp; Tabellen" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [disabled]="testingDb()"
+        (click)="testDbConnection()"
+      >
+        <z-icon name="cable" size="sm" />
+        {{ testingDb() ? 'Teste…' : 'Verbindung testen' }}
+      </button>
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [disabled]="loadingTables()"
+        (click)="loadDbTables()"
+      >
+        <z-icon name="table_chart" size="sm" />
+        {{ loadingTables() ? 'Lade Tabellen…' : 'Tabellen laden' }}
+      </button>
+    </div>
+
+    <div class="z-stack env-stack-3">
+      @if (dbTestResult(); as testRes) {
+        <z-alert
+          [status]="testRes.ok ? 'success' : 'danger'"
+          [attr.role]="testRes.ok ? 'status' : 'alert'"
+          [attr.aria-live]="testRes.ok ? 'polite' : null"
+        >
+          <div class="z-cluster">
+            <strong>{{ testRes.ok ? 'Verbindung erfolgreich' : 'Verbindung fehlgeschlagen' }}</strong>
+            @if (testRes.accessPath) {
+              <z-badge status="info">{{ testRes.accessPath }}</z-badge>
+            }
+            @if (testRes.durationMs !== undefined) {
+              <span class="caption z-mono">{{ testRes.durationMs }} ms</span>
+            }
+          </div>
+          @if (testRes.error) {
+            <div class="caption z-mono env-error-line">{{ testRes.error }}</div>
+          }
+        </z-alert>
+      }
+
+      <div class="env-db-layout">
+        <!-- Left: Tables list -->
+        <div class="z-stack env-stack-2">
+          <div class="z-cluster env-row-between">
+            <span class="body-sm env-label-strong">Tabellen ({{ dbTables().length }})</span>
+            @if (dbTablesAccessPath()) {
+              <z-badge status="neutral">{{ dbTablesAccessPath() }}</z-badge>
+            }
+          </div>
+          @if (dbTablesError()) {
+            <z-alert status="danger" role="alert">{{ dbTablesError() }}</z-alert>
+          }
+          @if (dbTables().length === 0) {
+            <span class="caption z-muted">
+              Klicke auf „Tabellen laden“, um das Schema anzuzeigen.
+            </span>
+          } @else {
+            <div class="env-db-table-list">
+              @for (tbl of dbTables(); track (tbl.schema || 'public') + '.' + tbl.name) {
+                <button
+                  type="button"
+                  class="env-db-table-btn"
+                  (click)="selectDbTable(tbl)"
+                >
+                  <span class="z-mono env-db-table-name">
+                    {{ tbl.schema && tbl.schema !== 'public' ? tbl.schema + '.' : '' }}{{ tbl.name }}
+                  </span>
+                  @if (tbl.rowEstimate !== undefined) {
+                    <span class="caption z-muted z-mono">~{{ tbl.rowEstimate }}</span>
+                  }
+                </button>
+              }
+            </div>
+          }
+        </div>
+
+        <!-- Right: SQL Console + Result -->
+        <div class="z-stack env-stack-3-min">
+          <!-- Saved SQL Snippets -->
+          <div class="env-snippet-bar">
+            <div class="z-cluster env-row-between">
+              <div class="z-cluster">
+                <span class="caption env-label-strong">
+                  SQL Snippets ({{ dbSnippets().length }})
+                </span>
+                @if (loadingSnippets()) {
+                  <span class="caption z-muted">Lade…</span>
+                }
+              </div>
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                [disabled]="loadingSnippets()"
+                (click)="loadDbSnippets()"
+                title="Snippets neu laden"
+                aria-label="Snippets neu laden"
+              >
+                <z-icon name="refresh" size="sm" />
+              </button>
+            </div>
+
+            @if (snippetsError()) {
+              <z-alert status="danger" role="alert">{{ snippetsError() }}</z-alert>
+            }
+
+            @if (dbSnippets().length === 0 && !loadingSnippets()) {
+              <span class="caption z-muted">
+                Keine SQL-Snippets vorhanden. Speichere deine häufigsten Abfragen als Snippet.
+              </span>
+            } @else if (dbSnippets().length > 0) {
+              <div class="env-snippet-chips">
+                @for (snippet of dbSnippets(); track snippet.id) {
+                  <div
+                    class="env-snippet-chip"
+                    [class.env-snippet-chip--custom]="!isBuiltInSnippet(snippet)"
+                  >
+                    <button
+                      type="button"
+                      class="env-snippet-chip__main"
+                      [title]="snippet.description ? snippet.description + ' — ' + snippet.query : snippet.query"
+                      (click)="applySnippet(snippet)"
+                    >
+                      <span>{{ snippet.name }}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="env-snippet-chip__action"
+                      title="Snippet direkt ausführen"
+                      aria-label="Snippet direkt ausführen"
+                      [disabled]="runningQuery()"
+                      (click)="applyAndRunSnippet(snippet)"
+                    >
+                      <z-icon name="play_arrow" size="sm" />
+                    </button>
+                    @if (!isBuiltInSnippet(snippet)) {
+                      <button
+                        type="button"
+                        class="env-snippet-chip__action"
+                        title="Snippet löschen"
+                        aria-label="Snippet löschen"
+                        [disabled]="deletingSnippetId() === snippet.id"
+                        (click)="deleteDbSnippet(snippet)"
+                      >
+                        <z-icon name="close" size="sm" />
+                      </button>
+                    }
+                  </div>
+                }
+              </div>
+            }
+          </div>
+
+          <z-field label="SQL-Abfrage (Strg+Enter zum Ausführen)" for="sql-query-input">
+            <textarea
+              id="sql-query-input"
+              class="env-textarea env-textarea--mono"
+              [ngModel]="sqlQuery()"
+              (ngModelChange)="sqlQuery.set($event)"
+              (keydown)="onSqlKeydown($event)"
+              placeholder="SELECT now() AS server_time, current_database();"
+            ></textarea>
+          </z-field>
+
+          <div class="z-cluster env-row-between">
+            <div class="z-cluster">
+              <button
+                zBtn="primary"
+                size="sm"
+                type="button"
+                [disabled]="runningQuery() || !sqlQuery().trim()"
+                (click)="runSqlQuery()"
+              >
+                <z-icon name="play_arrow" size="sm" />
+                {{ runningQuery() ? 'Führe aus…' : 'Query ausführen' }}
+              </button>
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [disabled]="!sqlQuery().trim()"
+                (click)="toggleSaveSnippetForm()"
+              >
+                <z-icon name="bookmark_add" size="sm" />
+                Aktuelle Query als Snippet speichern
+              </button>
+              <label class="z-cluster caption z-muted" for="sql-max-rows">
+                <span>Max. Zeilen:</span>
+                <input
+                  zInput
+                  id="sql-max-rows"
+                  type="number"
+                  class="env-max-rows-input"
+                  [ngModel]="sqlMaxRows()"
+                  (ngModelChange)="sqlMaxRows.set(+$event || 100)"
+                />
+              </label>
+            </div>
+            @if (queryResult(); as qr) {
+              <div class="z-cluster caption">
+                @if (qr.accessPath) {
+                  <z-badge status="info">{{ qr.accessPath }}</z-badge>
+                }
+                @if (qr.rowCount !== undefined) {
+                  <z-badge status="neutral">{{ qr.rowCount }} Zeilen</z-badge>
+                }
+                @if (qr.durationMs !== undefined) {
+                  <span class="z-mono z-muted">{{ qr.durationMs }} ms</span>
+                }
+                @if (qr.truncated) {
+                  <z-badge status="warning">Gekürzt</z-badge>
+                }
+              </div>
+            }
+          </div>
+
+          @if (showSaveSnippetForm()) {
+            <div class="env-snippet-save-form">
+              <div class="env-grid-3">
+                <z-field label="Snippet-Name" for="snippet-name-input">
+                  <input
+                    zInput
+                    id="snippet-name-input"
+                    type="text"
+                    [ngModel]="snippetName()"
+                    (ngModelChange)="snippetName.set($event)"
+                    placeholder="z. B. Aktive Nutzer (24h)"
+                  />
+                </z-field>
+                <z-field label="Kategorie (optional)" for="snippet-category-input">
+                  <input
+                    zInput
+                    id="snippet-category-input"
+                    type="text"
+                    [ngModel]="snippetCategory()"
+                    (ngModelChange)="snippetCategory.set($event)"
+                    placeholder="custom"
+                  />
+                </z-field>
+                <z-field label="Beschreibung (optional)" for="snippet-desc-input">
+                  <input
+                    zInput
+                    id="snippet-desc-input"
+                    type="text"
+                    [ngModel]="snippetDescription()"
+                    (ngModelChange)="snippetDescription.set($event)"
+                    placeholder="Kurzer Hinweis zur Query"
+                  />
+                </z-field>
+              </div>
+              <div class="z-cluster">
+                <button
+                  zBtn="primary"
+                  size="sm"
+                  type="button"
+                  [disabled]="savingSnippet() || !snippetName().trim() || !sqlQuery().trim()"
+                  (click)="saveCurrentQueryAsSnippet()"
+                >
+                  <z-icon name="save" size="sm" />
+                  {{ savingSnippet() ? 'Speichere…' : 'Snippet speichern' }}
+                </button>
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  (click)="showSaveSnippetForm.set(false)"
+                >
+                  Abbrechen
+                </button>
+              </div>
+            </div>
+          }
+
+          @if (queryResult(); as qr) {
+            @if (!qr.ok || qr.error) {
+              <z-alert status="danger" role="alert">{{ qr.error || 'Query fehlgeschlagen' }}</z-alert>
+            }
+            @if (qr.columns && qr.columns.length > 0) {
+              <div class="env-sql-result-scroll">
+                <table zTable>
+                  <thead>
+                    <tr>
+                      @for (col of qr.columns; track col) {
+                        <th class="z-mono">{{ col }}</th>
+                      }
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (row of qr.rows || []; track $index) {
+                      <tr>
+                        @for (cell of row; track $index) {
+                          <td class="z-mono caption">{{ formatCell(cell) }}</td>
+                        }
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            } @else if (qr.rawOutput) {
+              <pre class="env-pre">{{ qr.rawOutput }}</pre>
+            }
+          }
+        </div>
+      </div>
+    </div>
+  </z-panel>
+}

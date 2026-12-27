@@ -1,0 +1,306 @@
+<z-panel title="Code über alle Repositories durchsuchen">
+  <form class="z-stack" (ngSubmit)="searchSubmit.emit()">
+    <div class="ops-form-row">
+      <z-field
+        label="Suchbegriff (Text, Symbol oder Regex — Enter zum Suchen)"
+        for="ce-search-query"
+      >
+        <input
+          zInput
+          id="ce-search-query"
+          name="searchQuery"
+          [mono]="true"
+          [ngModel]="searchQuery()"
+          (ngModelChange)="searchQueryChange.emit($event)"
+          placeholder="z. B. runLayerJob, AuthMiddleware, TODO, /api/workspaces"
+        />
+      </z-field>
+
+      <z-field label="Repo / Layer-Filter" for="ce-search-layer">
+        <z-select>
+          <select
+            id="ce-search-layer"
+            name="selectedLayer"
+            [ngModel]="selectedLayer()"
+            (ngModelChange)="selectedLayerChange.emit($event)"
+          >
+            <option value="">
+              Alle Repos ({{ layers().length > 0 ? layers().length + ' Ebenen' : workspaceName() }})
+            </option>
+            @for (layer of layers(); track layer.id) {
+              <option [value]="layer.id">
+                {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+              </option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+
+      <z-field
+        label="Pfad-Glob (optional)"
+        for="ce-search-glob"
+        hint="z. B. *.go, frontend/**/*.ts, internal/**"
+      >
+        <input
+          zInput
+          id="ce-search-glob"
+          name="searchPathGlob"
+          [mono]="true"
+          [ngModel]="searchPathGlob()"
+          (ngModelChange)="searchPathGlobChange.emit($event)"
+          placeholder="*.go oder frontend/**/*.ts"
+        />
+      </z-field>
+    </div>
+
+    <div class="ce-search-toggles">
+      <z-checkbox
+        [checked]="searchRegex()"
+        (checkedChange)="searchRegexChange.emit($event)"
+      >
+        Regex (Regulärer Ausdruck)
+      </z-checkbox>
+      <z-checkbox
+        [checked]="searchCaseSensitive()"
+        (checkedChange)="searchCaseSensitiveChange.emit($event)"
+      >
+        Groß-/Kleinschreibung beachten (Case-Sensitive)
+      </z-checkbox>
+    </div>
+
+    <div class="ce-search-actions">
+      <button
+        zBtn="primary"
+        type="submit"
+        [loading]="searching()"
+      >
+        <z-icon name="search" size="sm" />
+        Suchen
+      </button>
+      @if (searchPerformed() || searchQuery().trim().length > 0 || searchPathGlob().trim().length > 0 || searchRegex() || searchCaseSensitive()) {
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          (click)="clearSearch.emit()"
+        >
+          Zurücksetzen
+        </button>
+      }
+      @if (searchPerformed()) {
+        <z-badge status="neutral" role="status" aria-live="polite" aria-atomic="true">
+          {{ matches().length }} Treffer für „{{ lastSearchQuery() }}“
+        </z-badge>
+        @if (lastSearchRegex()) {
+          <z-badge status="info">Regex</z-badge>
+        }
+        @if (lastSearchCaseSensitive()) {
+          <z-badge status="info">Case-Sensitive</z-badge>
+        }
+        @if (lastSearchPathGlob(); as glob) {
+          <z-badge status="neutral">
+            <span class="z-mono">Glob: {{ glob }}</span>
+          </z-badge>
+        }
+      }
+    </div>
+  </form>
+</z-panel>
+
+@if (searchError(); as err) {
+  <z-alert status="danger" role="alert" title="Code-Suche fehlgeschlagen">
+    {{ err }}
+  </z-alert>
+}
+
+<z-panel
+  [title]="searchPerformed() ? 'Suchergebnisse (' + matches().length + ' Treffer)' : 'Suchergebnisse'"
+>
+  <z-table-container ariaLabel="Cross-Repo Code-Suchergebnisse">
+    <table zTable>
+      <thead>
+        <tr>
+          <th scope="col">Repo / Layer</th>
+          <th scope="col">Datei : Zeile</th>
+          <th scope="col">Code-Treffer</th>
+          <th scope="col">Aktionen</th>
+        </tr>
+      </thead>
+      <tbody>
+        @if (!searchPerformed()) {
+          <tr>
+            <td colspan="4" class="z-muted">
+              Gib oben einen Suchbegriff ein und drücke Enter oder klicke auf „Suchen“, um alle Repos in {{ workspaceName() }} zu durchsuchen.
+            </td>
+          </tr>
+        } @else if (matches().length === 0) {
+          <tr>
+            <td colspan="4" class="z-muted">
+              Keine Treffer für „{{ lastSearchQuery() }}“ gefunden.
+            </td>
+          </tr>
+        } @else {
+          @for (m of matches(); track matchKey(m, $index)) {
+            <tr>
+              <td>
+                <z-badge [status]="layerBadgeStatus(m.layerId)">
+                  {{ m.layerName || m.layerId || workspaceName() }}
+                </z-badge>
+              </td>
+              <td class="z-mono caption">
+                {{ m.file }}:{{ m.line }}
+              </td>
+              <td>
+                <code class="mono-sm ce-snippet" [title]="m.text">{{ m.text }}</code>
+              </td>
+              <td>
+                <div class="z-cluster">
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [attr.aria-label]="'Vorschau: ' + m.file + ':' + m.line"
+                    [loading]="loadingPreviewKey() === previewKey(m.layerId, m.file)"
+                    (click)="openPreview.emit({ file: m.file, layerId: m.layerId, layerName: m.layerName, line: m.line })"
+                  >
+                    <z-icon name="visibility" size="sm" />
+                    Vorschau
+                  </button>
+                  <button
+                    zBtn="primary"
+                    size="sm"
+                    type="button"
+                    [attr.aria-label]="'Mit Agent bearbeiten: ' + m.file + ':' + m.line"
+                    [loading]="dispatchingKey() === matchKey(m, $index)"
+                    (click)="editMatchWithAgent.emit({ match: m, index: $index })"
+                  >
+                    <z-icon name="smart_toy" size="sm" />
+                    Mit Agent bearbeiten
+                  </button>
+                </div>
+              </td>
+            </tr>
+          }
+        }
+      </tbody>
+    </table>
+  </z-table-container>
+</z-panel>
+
+@if (previewError(); as pErr) {
+  <z-alert status="danger" role="alert" title="Dateivorschau fehlgeschlagen">
+    {{ pErr }}
+  </z-alert>
+}
+
+@if (preview(); as pv) {
+  <z-panel [title]="'Dateivorschau (Read-only) — ' + pv.file">
+    <div class="z-cluster" zPanelActions>
+      <z-badge [status]="layerBadgeStatus(pv.layerId)">
+        {{ previewLayerLabel() || pv.layerId || workspaceName() }}
+      </z-badge>
+      <z-badge status="neutral">{{ previewRangeLabel() }}</z-badge>
+      @if (pv.truncated) {
+        <z-badge status="warning">Weitere Zeilen verfügbar</z-badge>
+      }
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [loading]="sendingPreviewToAgent()"
+        (click)="sendPreviewToAgent.emit(pv)"
+      >
+        <z-icon name="send" size="sm" />
+        Datei an Agent senden
+      </button>
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        (click)="closePreview.emit()"
+      >
+        Schließen
+      </button>
+    </div>
+
+    <div class="z-stack">
+      <div class="ce-preview-pager">
+        <div class="z-cluster caption z-muted">
+          <span class="z-mono">{{ pv.file }}</span>
+          @if (previewHighlightLine(); as hl) {
+            <span>· Fundstelle: Zeile {{ hl }}</span>
+          }
+          <span>· {{ previewRangeLabel() }}</span>
+        </div>
+
+        @if (previewStartLine() > 1 || pv.truncated) {
+          <div class="z-cluster">
+            @if (previewStartLine() > 1) {
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                [disabled]="loadingPreviewPage()"
+                (click)="loadPreviewPage.emit(1)"
+              >
+                « Anfang
+              </button>
+            }
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [disabled]="previewStartLine() <= 1 || loadingPreviewPage()"
+              (click)="loadPreviousPreviewPage.emit()"
+            >
+              <z-icon name="chevron_left" size="sm" />
+              Vorherige
+            </button>
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [loading]="loadingPreviewPage()"
+              [disabled]="!pv.truncated || loadingPreviewPage()"
+              (click)="loadNextPreviewPage.emit()"
+            >
+              Nächste {{ previewPageSize }} Zeilen
+              <z-icon name="chevron_right" size="sm" />
+            </button>
+          </div>
+        }
+      </div>
+
+      <pre class="ops-code-box mono-sm">{{ formattedPreviewContent() }}</pre>
+
+      @if (previewStartLine() > 1 || pv.truncated) {
+        <div class="ce-preview-pager">
+          <span class="caption z-muted z-mono">{{ previewRangeLabel() }}</span>
+          <div class="z-cluster">
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [disabled]="previewStartLine() <= 1 || loadingPreviewPage()"
+              (click)="loadPreviousPreviewPage.emit()"
+            >
+              <z-icon name="chevron_left" size="sm" />
+              Vorherige
+            </button>
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [loading]="loadingPreviewPage()"
+              [disabled]="!pv.truncated || loadingPreviewPage()"
+              (click)="loadNextPreviewPage.emit()"
+            >
+              Nächste {{ previewPageSize }} Zeilen
+              <z-icon name="chevron_right" size="sm" />
+            </button>
+          </div>
+        </div>
+      }
+    </div>
+  </z-panel>
+}

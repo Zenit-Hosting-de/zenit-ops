@@ -1,0 +1,134 @@
+<div class="ops-page">
+  <z-page-header
+    title="Automationen &amp; Zeitpläne"
+    sub="Hintergrund-Jobs für Code-Graph-Updates, Cross-Repo-Qualitäts-Checks, Sicherheits-Handoffs &amp; wiederkehrende KI-Prüfungen"
+  >
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [loading]="loading()"
+      (click)="refresh()"
+    >
+      <z-icon name="refresh" size="sm" />
+      Aktualisieren
+    </button>
+  </z-page-header>
+
+  @if (!state.selectedWorkspace()) {
+    <z-panel title="Kein Projekt ausgewählt" headingLevel="2">
+      <z-empty-state title="Wähle zuerst ein Projekt aus">
+        Um Hintergrund-Automationen und Zeitpläne einzurichten, wähle links ein Projekt oder lege ein neues Projekt im Assistenten an.
+        <a zBtn="primary" routerLink="/setup" zEmptyAction>
+          <z-icon name="rocket_launch" size="sm" />
+          Projekt einrichten
+        </a>
+      </z-empty-state>
+    </z-panel>
+  } @else {
+    @let ws = state.selectedWorkspace()!;
+
+    @if (loadError(); as err) {
+      <z-alert status="danger" role="alert" title="Automationen konnten nicht geladen werden" icon="error">
+        {{ err }}
+        <button zBtn="secondary" size="sm" type="button" zAlertAction (click)="refresh()">
+          Erneut laden
+        </button>
+      </z-alert>
+    }
+
+    <app-automation-presets-panel
+      [presets]="presets"
+      [workspaceName]="ws.name"
+      [schedules]="schedules()"
+      [creatingPresetId]="creatingPresetId()"
+      (activate)="activatePreset($event)"
+    />
+
+    <app-automation-create-form
+      [workspace]="ws"
+      [schedules]="schedules()"
+      [projectScripts]="projectScripts()"
+      [subagents]="subagents()"
+      [providers]="state.providers()"
+      [activeProvider]="state.activeProvider()"
+      [creating]="creatingCustom()"
+      [formError]="formError()"
+      [testingWebhook]="testingWebhook()"
+      [resetToken]="createResetToken()"
+      (create)="createCustomAutomation($event)"
+      (validationError)="formError.set($event)"
+      (testWebhook)="testWebhookUrl($event)"
+    />
+
+    <z-panel title="Aktive &amp; geplante Automationen" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        <z-badge [status]="enabledCount() > 0 ? 'success' : 'neutral'" [dot]="true">
+          {{ enabledCount() }} aktiv
+        </z-badge>
+        @if (eventDrivenCount() > 0) {
+          <z-badge status="warning">{{ eventDrivenCount() }} Event-Trigger</z-badge>
+        }
+        <z-badge status="neutral">{{ schedules().length }} gesamt</z-badge>
+      </div>
+
+      <app-automation-workflow-canvas
+        [eventDrivenCount]="eventDrivenCount()"
+        [workflowChains]="workflowChains()"
+        [testEventName]="testEventName()"
+        [triggeringEvent]="triggeringEvent()"
+        [runningId]="runningId()"
+        (testEventNameChange)="testEventName.set($event)"
+        (triggerTestEvent)="triggerTestEvent()"
+        (runChain)="runNow($event)"
+      />
+
+      @if (schedules().length === 0) {
+        <z-empty-state title="Noch keine Automationen eingerichtet">
+          Nutze eine der 1-Klick Vorlagen oben oder erstelle deinen eigenen Zeitplan für Graph-Updates, Qualitäts-Gates, Sicherheits-Handoffs, Pipelines, Projekt-Skripte oder KI-Prüfungen.
+          <button
+            zBtn="primary"
+            type="button"
+            zEmptyAction
+            [loading]="creatingPresetId() === presets[0].id"
+            (click)="activatePreset(presets[0])"
+          >
+            <z-icon name="bolt" size="sm" />
+            Stündlichen Graph-Refresh aktivieren
+          </button>
+        </z-empty-state>
+      } @else {
+        <div class="auto-list">
+          @for (task of schedules(); track task.id) {
+            <app-automation-task-card
+              [task]="task"
+              [workspace]="ws"
+              [schedules]="schedules()"
+              [projectScripts]="projectScripts()"
+              [subagents]="subagents()"
+              [providers]="state.providers()"
+              [activeProvider]="state.activeProvider()"
+              [editing]="editingId() === task.id"
+              [savingEdit]="savingEdit()"
+              [editError]="editError()"
+              [toggling]="togglingId() === task.id"
+              [running]="runningId() === task.id"
+              [deleting]="deletingId() === task.id"
+              [testingWebhook]="testingWebhook()"
+              [historyOpen]="isHistoryOpen(task.id)"
+              (toggleEnabled)="toggleTaskEnabled(task, $event)"
+              (startEdit)="startEdit(task)"
+              (cancelEdit)="cancelEdit()"
+              (saveEdit)="saveEdit(task, $event)"
+              (editValidationError)="editError.set($event)"
+              (runNow)="runNow(task)"
+              (deleteTask)="deleteTask(task)"
+              (historyOpenChange)="setHistoryOpen(task.id, $event)"
+              (testWebhook)="testWebhookUrl($event)"
+            />
+          }
+        </div>
+      }
+    </z-panel>
+  }
+</div>

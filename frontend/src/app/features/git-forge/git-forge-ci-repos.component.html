@@ -1,0 +1,79 @@
+@if (mode() === 'ci') {
+  <div class="forge-ci-stack">
+    <app-forge-ci-pipelines
+      [workspaceId]="workspaceId()"
+      [detected]="detected()"
+      [pipelines]="pipelines()"
+      [loadingPipelines]="loadingPipelines()"
+      [pipelineError]="pipelineError()"
+      [loadingLogId]="loadingLogId()"
+      [selectedJobId]="selectedJobMeta()?.job?.id ?? null"
+      [loadingJobLogId]="loadingJobLogId()"
+      [retryingId]="retryingId()"
+      [cancelingId]="cancelingId()"
+      [debuggingId]="debuggingId()"
+      (refreshPipelines)="loadPipelines()"
+      (openJobLog)="loadJobLog($event.pipeline, $event.job)"
+      (openPipelineLogs)="loadPipelineLogs($event)"
+      (cancelPipeline)="cancelPipeline($event)"
+      (retryPipeline)="retryPipeline($event)"
+      (debugPipeline)="debugPipelineWithAI($event)"
+    >
+      <app-forge-ci-log-viewer
+        [selectedJobMeta]="selectedJobMeta()"
+        [selectedJobLog]="selectedJobLog()"
+        [loadingJobLogId]="loadingJobLogId()"
+        [jobLogError]="jobLogError()"
+        [selectedLogPipeline]="selectedLogPipeline()"
+        [pipelineLog]="pipelineLog()"
+        (reloadJobLog)="loadJobLog($event.pipeline, $event.job)"
+        (copyLog)="copyLogText($event.text, $event.label)"
+        (closeJobLog)="closeJobLog()"
+        (closePipelineLogs)="closePipelineLogs()"
+      />
+    </app-forge-ci-pipelines>
+  </div>
+} @else {
+  <div class="forge-ci-stack">
+    <app-forge-ci-repos-panel
+      [instances]="instances()"
+      [selectedInstanceId]="selectedInstanceId()"
+      [repoSearch]="repoSearch()"
+      [remoteRepos]="remoteRepos()"
+      [loadingRepos]="loadingRepos()"
+      [reposLoadedOnce]="reposLoadedOnce()"
+      [reposError]="reposError()"
+      [cloneUrl]="cloneUrl()"
+      [cloneTargetDir]="cloneTargetDir()"
+      [cloneFolderName]="cloneFolderName()"
+      [addAsWorkspace]="addAsWorkspace()"
+      [cloning]="cloning()"
+      [canClone]="canClone()"
+      [lastCloneResult]="lastCloneResult()"
+      (instanceChange)="onInstanceChange($event)"
+      (repoSearchChange)="repoSearch.set($event)"
+      (loadRepos)="loadInstanceRepos()"
+      (selectRepo)="selectRepoForClone($event)"
+      (cloneUrlChange)="cloneUrl.set($event)"
+      (cloneTargetDirChange)="cloneTargetDir.set($event)"
+      (cloneFolderNameChange)="cloneFolderName.set($event)"
+      (addAsWorkspaceChange)="addAsWorkspace.set($event)"
+      (cloneSubmit)="cloneSelectedRepo()"
+    />
+
+    <z-panel title="Releases &amp; Changelog">
+      <div class="forge-ci-release-head">
+        <div class="forge-ci-release-copy">
+          <span class="title-sm">Release Studio (Single Source of Truth)</span>
+          <span class="body-sm z-muted">
+            SemVer-Tags, Conventional-Commits-Changelogs, Release-Checklisten und GitHub-/GitLab-Veröffentlichungen werden zentral im Release Studio verwaltet.
+          </span>
+        </div>
+        <a zBtn="primary" size="sm" routerLink="/releases">
+          <z-icon name="new_releases" size="sm" />
+          Zum Release Studio
+        </a>
+      </div>
+    </z-panel>
+  </div>
+}

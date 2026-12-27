@@ -1,0 +1,84 @@
+<div class="rc-q-list" [class.rc-q-list--compact]="compact()">
+  @for (q of pendingQuestions(); track q.id; let qIdx = $index) {
+    <div class="rc-q-item" [class.rc-q-item--answered]="hasDraft(q.id)">
+      <div class="rc-q-item__head">
+        <div class="rc-q-item__meta">
+          @if (pendingQuestions().length > 1) {
+            <span class="rc-q-item__num mono-sm">{{ qIdx + 1 }}.</span>
+          }
+          @if (q.header) {
+            <z-badge status="neutral">{{ q.header }}</z-badge>
+          }
+          <z-badge [status]="q.source === 'tool' ? 'info' : 'neutral'">
+            {{ sourceLabel(q.source) }}
+          </z-badge>
+          @if (q.multiSelect) {
+            <z-badge status="info">Mehrfachauswahl</z-badge>
+          }
+        </div>
+        <p class="rc-q-item__prompt body-sm rc-strong">{{ q.question }}</p>
+      </div>
+
+      @if (q.options.length > 0) {
+        <div
+          class="rc-q-options"
+          [class.rc-q-options--compact]="compact()"
+          role="group"
+          [attr.aria-label]="'Antwortoptionen für: ' + q.question"
+        >
+          @for (opt of q.options; track opt.id || opt.label) {
+            <button
+              type="button"
+              class="rc-q-option"
+              [class.rc-q-option--selected]="isSelected(q.id, opt.label)"
+              [class.rc-q-option--recommended]="!!opt.recommended"
+              [attr.aria-pressed]="isSelected(q.id, opt.label)"
+              [disabled]="disabled()"
+              (click)="optionToggle.emit({ question: q, option: opt })"
+            >
+              <span
+                class="rc-q-option__indicator"
+                [class.rc-q-option__indicator--multi]="!!q.multiSelect"
+                aria-hidden="true"
+              >
+                @if (isSelected(q.id, opt.label)) {
+                  <z-icon name="check" size="sm" />
+                }
+              </span>
+              <span class="rc-q-option__content">
+                <span class="rc-q-option__title-row">
+                  <span class="body-sm rc-q-option__label">{{ opt.label }}</span>
+                  @if (opt.recommended) {
+                    <z-badge status="success">Empfohlen</z-badge>
+                  }
+                </span>
+                @if (opt.description) {
+                  <span class="caption rc-q-option__desc">{{ opt.description }}</span>
+                }
+              </span>
+            </button>
+          }
+        </div>
+      }
+
+      <div class="rc-q-custom">
+        <input
+          zInput
+          size="sm"
+          type="text"
+          class="rc-q-custom__input"
+          [attr.aria-label]="'Eigene Antwort zu: ' + q.question"
+          [placeholder]="
+            q.options.length > 0
+              ? 'Eigene Antwort schreiben… (Enter sendet sofort)'
+              : 'Antwort schreiben… (Enter sendet sofort)'
+          "
+          [disabled]="disabled()"
+          [ngModel]="customTextFor(q.id)"
+          (ngModelChange)="customTextChange.emit({ questionId: q.id, value: $event })"
+          (keydown.enter)="customEnter.emit($event)"
+        />
+      </div>
+    </div>
+  }
+</div>

@@ -1,0 +1,239 @@
+<z-panel
+  class="gac-inspector"
+  [class.gac-inspector--danger]="
+    endpoint().status === 'broken_call' || endpoint().status === 'method_mismatch'
+  "
+  [class.gac-inspector--warning]="
+    endpoint().status === 'unused_route' ||
+    (endpoint().status === 'matched' && (endpoint().mismatchDetails ?? []).length > 0)
+  "
+  [class.gac-inspector--success]="
+    endpoint().status === 'matched' && (endpoint().mismatchDetails ?? []).length === 0
+  "
+  [title]="'Endpoint-Inspector — ' + (endpoint().method || 'ANY') + ' ' + endpoint().path"
+  headingLevel="2"
+>
+  <div class="z-cluster" zPanelActions>
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      (click)="openApiStudio.emit(endpoint())"
+    >
+      <z-icon name="api" size="sm" aria-hidden="true" />
+      Im API-Studio testen
+    </button>
+    <button
+      zBtn="primary"
+      size="sm"
+      type="button"
+      (click)="checkWithArchitect.emit(endpoint())"
+    >
+      <z-icon name="psychology" size="sm" aria-hidden="true" />
+      Mit API-Architekt prüfen
+    </button>
+    @if (endpoint().backendFile || endpoint().graphNodeId) {
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        (click)="inspectNode.emit(endpoint().backendFile || endpoint().graphNodeId || '')"
+      >
+        <z-icon name="account_tree" size="sm" aria-hidden="true" />
+        Im Graph
+      </button>
+    }
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      (click)="closeInspector.emit()"
+    >
+      Schließen
+    </button>
+  </div>
+
+  <div class="z-stack">
+    <div class="z-cluster">
+      <span [class]="verbPillClass(endpoint().method)">{{ endpoint().method || 'ANY' }}</span>
+      <span class="title-sm z-mono gac-break">{{ endpoint().path }}</span>
+      <z-badge [status]="endpointStatusBadge(endpoint().status)" [dot]="true">
+        {{ statusLabel(endpoint().status) }}
+      </z-badge>
+      <z-badge status="neutral">{{ endpoint().group }}</z-badge>
+      @if (endpoint().normPath && endpoint().normPath !== endpoint().path) {
+        <span class="caption z-mono z-muted">Normalisiert: {{ endpoint().normPath }}</span>
+      }
+    </div>
+
+    <!-- Highlighted Mismatch Warnings -->
+    @if ((endpoint().mismatchDetails ?? []).length > 0) {
+      <div class="gac-mismatch-box" role="alert">
+        <div class="z-cluster">
+          <z-icon name="warning" size="sm" aria-hidden="true" />
+          <span class="title-sm">
+            Erkannte Contract- &amp; Parameter-Konflikte
+            ({{ (endpoint().mismatchDetails ?? []).length }})
+          </span>
+        </div>
+        <ul class="gac-mismatch-list body-sm">
+          @for (warn of endpoint().mismatchDetails ?? []; track $index) {
+            <li>{{ warn }}</li>
+          }
+        </ul>
+      </div>
+    }
+
+    <div class="gac-inspector-grid">
+      <!-- Backend Handler Panel -->
+      <div class="gac-detail-box">
+        <div class="gac-row-head">
+          <h3 class="title-sm gac-box-heading">Backend-Handler</h3>
+          @if (endpoint().backendLayer) {
+            <z-badge status="info">{{ endpoint().backendLayer }}</z-badge>
+          }
+        </div>
+
+        @if (endpoint().backendFile || endpoint().backendHandler) {
+          <div class="z-stack gac-stack-sm">
+            @if (endpoint().backendHandler) {
+              <div class="z-cluster">
+                <span class="caption z-muted">Symbol:</span>
+                <span class="mono-sm">{{ endpoint().backendHandler }}</span>
+              </div>
+            }
+            @if (endpoint().backendFile; as backendFile) {
+              <div class="z-cluster">
+                <span class="caption z-muted">Datei:</span>
+                <button
+                  type="button"
+                  class="gac-link-btn mono-sm"
+                  (click)="inspectNode.emit(backendFile)"
+                >
+                  <z-icon name="open_in_new" size="sm" aria-hidden="true" />
+                  {{ formatFileLine(backendFile, endpoint().backendLine) }}
+                </button>
+              </div>
+            }
+
+            <div class="z-stack gac-stack-xs">
+              <span class="caption z-muted">
+                Erkannte Backend Query-Parameter ({{ (endpoint().backendQueryParams ?? []).length }})
+              </span>
+              @if ((endpoint().backendQueryParams ?? []).length > 0) {
+                <div class="gac-chip-row">
+                  @for (qp of endpoint().backendQueryParams ?? []; track $index) {
+                    <span class="gac-param-chip">?{{ qp }}=</span>
+                  }
+                </div>
+              } @else {
+                <span class="caption z-muted">
+                  Keine statisch gelesenen Query-Parameter erkannt.
+                </span>
+              }
+            </div>
+          </div>
+        } @else {
+          <z-alert status="danger" title="Kein registrierter Backend-Handler" icon="error">
+            Für diesen Frontend-Aufruf existiert keine passende Route im gescannten Backend-Graph.
+          </z-alert>
+        }
+      </div>
+
+      <!-- Frontend Callers Panel -->
+      <div class="gac-detail-box">
+        <div class="gac-row-head">
+          <h3 class="title-sm gac-box-heading">
+            Frontend-Caller ({{ (endpoint().frontendCallers ?? []).length }})
+          </h3>
+          <z-badge [status]="(endpoint().frontendCallers ?? []).length > 0 ? 'info' : 'neutral'">
+            {{ (endpoint().frontendCallers ?? []).length }}
+            Aufrufstelle{{ (endpoint().frontendCallers ?? []).length === 1 ? '' : 'n' }}
+          </z-badge>
+        </div>
+
+        @if ((endpoint().frontendCallers ?? []).length === 0) {
+          <span class="body-sm z-muted">
+            Kein Frontend-Aufruf für diese Backend-Route gefunden (möglicherweise
+            CLI-/Webhook-/interner Endpunkt oder ungenutzte Route).
+          </span>
+        } @else {
+          <div class="z-stack gac-stack-sm">
+            @for (caller of endpoint().frontendCallers ?? []; track callerKey(caller, $index)) {
+              <article
+                class="gac-caller-card"
+                [class.gac-caller-card--mismatch]="caller.status === 'method_mismatch' || !!caller.note"
+                [class.gac-caller-card--broken]="caller.status === 'broken_call'"
+              >
+                <div class="gac-row-head">
+                  <div class="z-cluster">
+                    <span [class]="verbPillClass(caller.method || endpoint().method)">
+                      {{ caller.method || endpoint().method || 'ANY' }}
+                    </span>
+                    <button
+                      type="button"
+                      class="gac-link-btn mono-sm"
+                      (click)="inspectNode.emit(caller.file)"
+                    >
+                      {{ formatFileLine(caller.file, caller.line) }}
+                    </button>
+                  </div>
+
+                  <div class="z-cluster">
+                    @if (caller.layer) {
+                      <z-badge status="info">{{ caller.layer }}</z-badge>
+                    }
+                    <z-badge [status]="endpointStatusBadge(caller.status)">
+                      {{ statusLabel(caller.status) }}
+                    </z-badge>
+                  </div>
+                </div>
+
+                @if (caller.rawUrl) {
+                  <div class="caption z-mono z-muted gac-break">URL: {{ caller.rawUrl }}</div>
+                }
+
+                @if (caller.requestType || caller.responseType) {
+                  <div class="gac-chip-row">
+                    @if (caller.requestType) {
+                      <z-badge status="neutral">Req: {{ caller.requestType }}</z-badge>
+                    }
+                    @if (caller.responseType) {
+                      <z-badge status="info">Res: {{ caller.responseType }}</z-badge>
+                    }
+                  </div>
+                }
+
+                @if ((caller.queryParams ?? []).length > 0) {
+                  <div class="gac-chip-row">
+                    <span class="caption z-muted">Query-Params:</span>
+                    @for (qp of caller.queryParams ?? []; track $index) {
+                      <span
+                        class="gac-param-chip"
+                        [class.gac-param-chip--warn]="isQueryParamMismatched(endpoint(), qp)"
+                        [title]="
+                          isQueryParamMismatched(endpoint(), qp)
+                            ? 'Parameter wird im Backend-Handler nicht gelesen!'
+                            : 'Query-Parameter'
+                        "
+                      >
+                        ?{{ qp }}=
+                        @if (isQueryParamMismatched(endpoint(), qp)) {
+                          <span class="gac-sr-only"> (wird im Backend-Handler nicht gelesen)</span>
+                        }
+                      </span>
+                    }
+                  </div>
+                }
+
+                @if (caller.note) {
+                  <span class="caption gac-caller-note">{{ caller.note }}</span>
+                }
+              </article>
+            }
+          </div>
+        }
+      </div>
+    </div>
+  </div>
+</z-panel>

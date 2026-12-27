@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	graphV2GitCommitWindow  = 200
-	graphV2GitCountTimeout  = 2 * time.Second
+	graphV2GitCommitWindow = 200
+	graphV2GitCountTimeout = 2 * time.Second
 )
 
 type graphAnalyticsResponse struct {

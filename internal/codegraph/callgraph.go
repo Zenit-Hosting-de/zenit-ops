@@ -46,9 +46,9 @@ func resolveCallAndTestEdgesWithContext(
 	// Go symbol indexes
 	goPkgNameByDir := make(map[string]string)
 	goNonTestDirFiles := make(map[string][]*parsedFile)
-	goSymOwner := make(map[string]string)                      // pkgDir::ExportedSym -> relPath
-	goLocalSymOwner := make(map[string]string)                 // pkgDir::Sym -> relPath
-	goTypeOwner := make(map[string]string)                     // pkgDir::ExportedType -> relPath
+	goSymOwner := make(map[string]string)                              // pkgDir::ExportedSym -> relPath
+	goLocalSymOwner := make(map[string]string)                         // pkgDir::Sym -> relPath
+	goTypeOwner := make(map[string]string)                             // pkgDir::ExportedType -> relPath
 	goPkgStructFields := make(map[string]map[string]map[string]string) // pkgDir -> structName -> fieldName -> fieldType
 	goUniqueTypeOwner := make(map[string]string)
 	goUniqueFuncOwner := make(map[string]string)

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 // DeployProfile defines an environment-specific deployment configuration (e.g. dev, staging, prod)
@@ -33,63 +35,63 @@ type DeployProfile struct {
 // LayerConfig defines an architectural layer (often its own Git repository with its own agent)
 // within a multi-repo workspace/solution.
 type LayerConfig struct {
-	ID                          string   `json:"id"`
-	Name                        string   `json:"name"`
-	Role                        string   `json:"role,omitempty"` // backend, frontend, daemon, worker, ui-lib, infra, service
-	RolePrompt                  string   `json:"rolePrompt,omitempty"`
-	AgentProfile                string   `json:"agentProfile,omitempty"` // optional .agent/agents/<name>.md reference
-	Access                      string   `json:"access,omitempty"`       // read-only, workspace-write, worktree-write
-	Path                        string   `json:"path"`
-	Provider                    string   `json:"provider,omitempty"`
-	Model                       string   `json:"model,omitempty"`
-	Effort                      string   `json:"effort,omitempty"` // low, medium, high, xhigh
-	RetryModel                  string   `json:"retryModel,omitempty"`
-	PostHook                    string   `json:"postHook,omitempty"`
-	ContractFile                string   `json:"contractFile,omitempty"`
-	WatchPatterns               []string `json:"watchPatterns,omitempty"`
-	TriggerOnlyOnContractChange bool     `json:"triggerOnlyOnContractChange,omitempty"`
-	UseWorktree                 bool     `json:"useWorktree,omitempty"`
-	SSHGroups                   []string `json:"sshGroups,omitempty"`
-	Triggers                    []string `json:"triggers"`
-	DependsOn                   []string `json:"dependsOn,omitempty"` // explicit upstream dependencies (Fan-In barrier)
-	CanRequest                  []string `json:"canRequest"`
-	RequireApproval             bool     `json:"requireApproval"`
-	AutoBranchPrefix            string   `json:"autoBranchPrefix,omitempty"`
-	TargetBranch                string   `json:"targetBranch,omitempty"`         // PR/MR & Auto-Merge target branch (e.g. main, develop)
-	AutoMergeWhenGreen          bool     `json:"autoMergeWhenGreen,omitempty"`   // enable GitLab MWPS / GitHub auto-merge on created MRs/PRs
-	DeployMode                  string   `json:"deployMode,omitempty"`           // "", "none", "gitlab-ci", "ssh"
-	DeployEnvironment           string   `json:"deployEnvironment,omitempty"`    // e.g. "dev", "staging", "prod"
-	DeployTarget                string   `json:"deployTarget,omitempty"`         // SSH host/group ID or name (e.g. "dev", "zenitd-dev") or CI env label
-	DeployPreCommand            string   `json:"deployPreCommand,omitempty"`     // optional local command in repo/worktree before SSH deploy
-	DeployCommand               string   `json:"deployCommand,omitempty"`        // remote shell command executed via SSH when deployMode=="ssh"
-	DeployHealthCheckURL        string   `json:"deployHealthCheckUrl,omitempty"` // optional HTTP(S) URL or "ssh:<cmd>" health check after deploy
-	DeployRollbackCommand       string   `json:"deployRollbackCommand,omitempty"`
-	DeployAfterMerge            bool     `json:"deployAfterMerge,omitempty"`       // wait for MR/PR merge + post-merge CI build before running SSH deploy
+	ID                          string          `json:"id"`
+	Name                        string          `json:"name"`
+	Role                        string          `json:"role,omitempty"` // backend, frontend, daemon, worker, ui-lib, infra, service
+	RolePrompt                  string          `json:"rolePrompt,omitempty"`
+	AgentProfile                string          `json:"agentProfile,omitempty"` // optional .agent/agents/<name>.md reference
+	Access                      string          `json:"access,omitempty"`       // read-only, workspace-write, worktree-write
+	Path                        string          `json:"path"`
+	Provider                    string          `json:"provider,omitempty"`
+	Model                       string          `json:"model,omitempty"`
+	Effort                      string          `json:"effort,omitempty"` // low, medium, high, xhigh
+	RetryModel                  string          `json:"retryModel,omitempty"`
+	PostHook                    string          `json:"postHook,omitempty"`
+	ContractFile                string          `json:"contractFile,omitempty"`
+	WatchPatterns               []string        `json:"watchPatterns,omitempty"`
+	TriggerOnlyOnContractChange bool            `json:"triggerOnlyOnContractChange,omitempty"`
+	UseWorktree                 bool            `json:"useWorktree,omitempty"`
+	SSHGroups                   []string        `json:"sshGroups,omitempty"`
+	Triggers                    []string        `json:"triggers"`
+	DependsOn                   []string        `json:"dependsOn,omitempty"` // explicit upstream dependencies (Fan-In barrier)
+	CanRequest                  []string        `json:"canRequest"`
+	RequireApproval             bool            `json:"requireApproval"`
+	AutoBranchPrefix            string          `json:"autoBranchPrefix,omitempty"`
+	TargetBranch                string          `json:"targetBranch,omitempty"`         // PR/MR & Auto-Merge target branch (e.g. main, develop)
+	AutoMergeWhenGreen          bool            `json:"autoMergeWhenGreen,omitempty"`   // enable GitLab MWPS / GitHub auto-merge on created MRs/PRs
+	DeployMode                  string          `json:"deployMode,omitempty"`           // "", "none", "gitlab-ci", "ssh"
+	DeployEnvironment           string          `json:"deployEnvironment,omitempty"`    // e.g. "dev", "staging", "prod"
+	DeployTarget                string          `json:"deployTarget,omitempty"`         // SSH host/group ID or name (e.g. "dev", "zenitd-dev") or CI env label
+	DeployPreCommand            string          `json:"deployPreCommand,omitempty"`     // optional local command in repo/worktree before SSH deploy
+	DeployCommand               string          `json:"deployCommand,omitempty"`        // remote shell command executed via SSH when deployMode=="ssh"
+	DeployHealthCheckURL        string          `json:"deployHealthCheckUrl,omitempty"` // optional HTTP(S) URL or "ssh:<cmd>" health check after deploy
+	DeployRollbackCommand       string          `json:"deployRollbackCommand,omitempty"`
+	DeployAfterMerge            bool            `json:"deployAfterMerge,omitempty"`       // wait for MR/PR merge + post-merge CI build before running SSH deploy
 	AutoDeploy                  bool            `json:"autoDeploy,omitempty"`             // automatically run deploy after green pipeline completion
 	AutoCleanupAfterDeploy      bool            `json:"autoCleanupAfterDeploy,omitempty"` // automatically clean up worktrees after successful deploy
 	DeployProfiles              []DeployProfile `json:"deployProfiles,omitempty"`         // multi-environment deploy profiles (dev, staging, prod)
 	MaxHops                     int             `json:"maxHops"`
-	TimeoutSec                  int      `json:"timeoutSec,omitempty"`
-	MaxTokens                   int64    `json:"maxTokens,omitempty"`
+	TimeoutSec                  int             `json:"timeoutSec,omitempty"`
+	MaxTokens                   int64           `json:"maxTokens,omitempty"`
 }
 
 // Workspace represents a managed local Git repository or multi-repo project.
 type Workspace struct {
-	ID              string        `json:"id"`
-	Name            string        `json:"name"`
-	Path            string        `json:"path"`
-	Group           string        `json:"group"`
-	Description     string        `json:"description,omitempty"`
-	Tags            []string      `json:"tags,omitempty"`
-	Pinned          bool          `json:"pinned,omitempty"`
-	Archived        bool          `json:"archived,omitempty"`
-	DefaultProvider string        `json:"defaultProvider"`
-	CreatedAt       time.Time     `json:"createdAt"`
-	UpdatedAt       time.Time     `json:"updatedAt,omitempty"`
-	HasHarness          bool          `json:"hasHarness"`
-	HasAgentDir         bool          `json:"hasAgentDir"`
-	HasClaudeDir        bool          `json:"hasClaudeDir"`
-	NeedsAgentMigration bool          `json:"needsAgentMigration"`
+	ID                  string          `json:"id"`
+	Name                string          `json:"name"`
+	Path                string          `json:"path"`
+	Group               string          `json:"group"`
+	Description         string          `json:"description,omitempty"`
+	Tags                []string        `json:"tags,omitempty"`
+	Pinned              bool            `json:"pinned,omitempty"`
+	Archived            bool            `json:"archived,omitempty"`
+	DefaultProvider     string          `json:"defaultProvider"`
+	CreatedAt           time.Time       `json:"createdAt"`
+	UpdatedAt           time.Time       `json:"updatedAt,omitempty"`
+	HasHarness          bool            `json:"hasHarness"`
+	HasAgentDir         bool            `json:"hasAgentDir"`
+	HasClaudeDir        bool            `json:"hasClaudeDir"`
+	NeedsAgentMigration bool            `json:"needsAgentMigration"`
 	SSHGroups           []string        `json:"sshGroups,omitempty"`
 	Layers              []LayerConfig   `json:"layers"`
 	Policy              *PolicyConfig   `json:"policy,omitempty"`
@@ -301,37 +303,9 @@ func (s *Store) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(s.cfgPath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create config directory: %w", err)
+	if err := fsutil.WriteFileAtomicWithDir(s.cfgPath, raw, 0o700, 0o600); err != nil {
+		return fmt.Errorf("save config file: %w", err)
 	}
-	tmpFile, err := os.CreateTemp(dir, "config-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp config file: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("chmod temp config file: %w", err)
-	}
-	if _, err := tmpFile.Write(raw); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("write temp config file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close temp config file: %w", err)
-	}
-	if err := os.Rename(tmpPath, s.cfgPath); err != nil {
-		return fmt.Errorf("rename config file: %w", err)
-	}
-	cleanup = false
 	return nil
 }
 
@@ -451,28 +425,60 @@ func (s *Store) GetWorkspace(id string) (Workspace, bool) {
 	return Workspace{}, false
 }
 
+func resolveValidatedDir(rawPath string) (string, error) {
+	if strings.ContainsRune(rawPath, 0) {
+		return "", errors.New("invalid path: contains NUL byte")
+	}
+	absPath, err := filepath.Abs(expandHome(rawPath))
+	if err != nil {
+		return "", fmt.Errorf("invalid path: %w", err)
+	}
+	if IsProtectedPath(absPath) {
+		return "", ErrProtectedPath
+	}
+	resolved, err := filepath.EvalSymlinks(absPath)
+	if err != nil {
+		return "", fmt.Errorf("path not accessible: %w", err)
+	}
+	if IsProtectedPath(resolved) {
+		return "", ErrProtectedPath
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", fmt.Errorf("path not accessible: %w", err)
+	}
+	if !info.IsDir() {
+		return "", errors.New("workspace path must be a directory")
+	}
+	return filepath.Clean(resolved), nil
+}
+
+func checkExistingAncestorProtected(p string) error {
+	cur := filepath.Clean(p)
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			if IsProtectedPath(resolved) {
+				return ErrProtectedPath
+			}
+			return nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return nil
+		}
+		cur = parent
+	}
+}
+
 // AddWorkspace validates and adds a local directory as a workspace.
 func (s *Store) AddWorkspace(name, rawPath, group, defaultProvider string) (Workspace, error) {
 	rawPath = strings.TrimSpace(rawPath)
 	if rawPath == "" {
 		return Workspace{}, errors.New("workspace path is required")
 	}
-	absPath, err := filepath.Abs(expandHome(rawPath))
+	absPath, err := resolveValidatedDir(rawPath)
 	if err != nil {
-		return Workspace{}, fmt.Errorf("invalid path: %w", err)
-	}
-	if IsProtectedPath(absPath) {
-		return Workspace{}, ErrProtectedPath
-	}
-	if resolved, evalErr := filepath.EvalSymlinks(absPath); evalErr == nil && IsProtectedPath(resolved) {
-		return Workspace{}, ErrProtectedPath
-	}
-	info, err := os.Stat(absPath)
-	if err != nil {
-		return Workspace{}, fmt.Errorf("path not accessible: %w", err)
-	}
-	if !info.IsDir() {
-		return Workspace{}, errors.New("workspace path must be a directory")
+		return Workspace{}, err
 	}
 
 	name = strings.TrimSpace(name)
@@ -673,6 +679,9 @@ func (s *Store) SetLayers(workspaceID string, layers []LayerConfig) ([]LayerConf
 		l.AutoBranchPrefix = strings.TrimSpace(l.AutoBranchPrefix)
 		l.AgentProfile = strings.TrimSpace(l.AgentProfile)
 		l.Access = strings.TrimSpace(l.Access)
+		if strings.ContainsRune(l.ContractFile, 0) || strings.ContainsRune(l.Path, 0) {
+			return nil, errors.New("invalid path: contains NUL byte")
+		}
 		if IsProtectedPath(l.ContractFile) || IsProtectedPath(l.Path) {
 			return nil, ErrProtectedPath
 		}
@@ -706,11 +715,32 @@ func (s *Store) SetLayers(workspaceID string, layers []LayerConfig) ([]LayerConf
 					exact = filepath.Join(wsPath, exact)
 				}
 				exact = filepath.Clean(exact)
-				if !isExistingDir(exact) {
+				if _, lstatErr := os.Lstat(exact); lstatErr == nil {
+					resolved, err := resolveValidatedDir(exact)
+					if err != nil {
+						if errors.Is(err, ErrProtectedPath) {
+							return nil, ErrProtectedPath
+						}
+						return nil, fmt.Errorf("layer %s %w", normalized[j].ID, err)
+					}
+					normalized[j].Path = resolved
+				} else if errors.Is(lstatErr, os.ErrNotExist) {
+					if err := checkExistingAncestorProtected(exact); err != nil {
+						return nil, err
+					}
 					healed := ResolveLayerPath(wsPath, raw, normalized[j].Role)
 					if healed != exact && isExistingDir(healed) {
-						normalized[j].Path = healed
+						resolved, err := resolveValidatedDir(healed)
+						if err != nil {
+							if errors.Is(err, ErrProtectedPath) {
+								return nil, ErrProtectedPath
+							}
+							continue
+						}
+						normalized[j].Path = resolved
 					}
+				} else {
+					return nil, fmt.Errorf("layer %s path not accessible: %w", normalized[j].ID, lstatErr)
 				}
 			}
 			s.cfg.Workspaces[i].Layers = normalized
@@ -779,19 +809,12 @@ func (s *Store) AddSolutionWorkspace(name, group, defaultProvider string, layers
 	if rootPath == "" {
 		return Workspace{}, errors.New("first repository layer must specify a valid local path")
 	}
-	absRoot, err := filepath.Abs(expandHome(rootPath))
+	absRoot, err := resolveValidatedDir(rootPath)
 	if err != nil {
-		return Workspace{}, fmt.Errorf("invalid root path: %w", err)
-	}
-	if IsProtectedPath(absRoot) {
-		return Workspace{}, ErrProtectedPath
-	}
-	if resolved, evalErr := filepath.EvalSymlinks(absRoot); evalErr == nil && IsProtectedPath(resolved) {
-		return Workspace{}, ErrProtectedPath
-	}
-	info, err := os.Stat(absRoot)
-	if err != nil || !info.IsDir() {
-		return Workspace{}, fmt.Errorf("repository path not accessible: %s", absRoot)
+		if errors.Is(err, ErrProtectedPath) {
+			return Workspace{}, err
+		}
+		return Workspace{}, fmt.Errorf("repository %w", err)
 	}
 
 	name = strings.TrimSpace(name)
@@ -810,19 +833,12 @@ func (s *Store) AddSolutionWorkspace(name, group, defaultProvider string, layers
 			layers[i].Path = absRoot
 			continue
 		}
-		absP, err := filepath.Abs(expandHome(p))
+		absP, err := resolveValidatedDir(p)
 		if err != nil {
-			return Workspace{}, fmt.Errorf("invalid path for layer %s: %w", layers[i].ID, err)
-		}
-		if IsProtectedPath(absP) {
-			return Workspace{}, ErrProtectedPath
-		}
-		if resolved, evalErr := filepath.EvalSymlinks(absP); evalErr == nil && IsProtectedPath(resolved) {
-			return Workspace{}, ErrProtectedPath
-		}
-		st, err := os.Stat(absP)
-		if err != nil || !st.IsDir() {
-			return Workspace{}, fmt.Errorf("layer %s path not accessible: %s", layers[i].ID, absP)
+			if errors.Is(err, ErrProtectedPath) {
+				return Workspace{}, err
+			}
+			return Workspace{}, fmt.Errorf("layer %s %w", layers[i].ID, err)
 		}
 		layers[i].Path = absP
 	}
@@ -900,22 +916,36 @@ func (s *Store) SetPolicy(workspaceID string, policy PolicyConfig) (PolicyConfig
 }
 
 func enrichWorkspace(ws Workspace) Workspace {
-	ws.HasHarness = pathExists(filepath.Join(ws.Path, "AGENTS.md")) ||
-		pathExists(filepath.Join(ws.Path, AgentDirName, "AGENT.md")) ||
-		pathExists(filepath.Join(ws.Path, AgentDirName, "AGENTS.md"))
+	ws.HasHarness = false
+	ws.HasAgentDir = false
+	ws.HasClaudeDir = false
+	ws.NeedsAgentMigration = false
 
-	if info, err := os.Stat(filepath.Join(ws.Path, AgentDirName)); err == nil && info.IsDir() {
-		ws.HasAgentDir = true
-	} else {
-		ws.HasAgentDir = false
+	cleanPath := strings.TrimSpace(ws.Path)
+	if cleanPath != "" && !strings.ContainsRune(cleanPath, 0) && !IsProtectedPath(cleanPath) {
+		if resolved, err := filepath.EvalSymlinks(cleanPath); err == nil && !IsProtectedPath(resolved) {
+			if root, err := os.OpenRoot(resolved); err == nil {
+				defer root.Close()
+				rootPathExists := func(rel string) bool {
+					_, err := root.Stat(rel)
+					return err == nil
+				}
+				ws.HasHarness = rootPathExists("AGENTS.md") ||
+					rootPathExists(filepath.Join(AgentDirName, "AGENT.md")) ||
+					rootPathExists(filepath.Join(AgentDirName, "AGENTS.md"))
+
+				if info, err := root.Stat(AgentDirName); err == nil && info.IsDir() {
+					ws.HasAgentDir = true
+				}
+
+				ws.HasClaudeDir = rootPathExists(".claude") || rootPathExists("CLAUDE.md")
+
+				hasLegacyAgents := rootPathExists(LegacyAgentsDirName) ||
+					rootPathExists(LegacyAgentsIgnoreFileName)
+				ws.NeedsAgentMigration = hasLegacyAgents || (ws.HasClaudeDir && !ws.HasAgentDir)
+			}
+		}
 	}
-
-	ws.HasClaudeDir = pathExists(filepath.Join(ws.Path, ".claude")) ||
-		pathExists(filepath.Join(ws.Path, "CLAUDE.md"))
-
-	hasLegacyAgents := pathExists(filepath.Join(ws.Path, LegacyAgentsDirName)) ||
-		pathExists(filepath.Join(ws.Path, LegacyAgentsIgnoreFileName))
-	ws.NeedsAgentMigration = hasLegacyAgents || (ws.HasClaudeDir && !ws.HasAgentDir)
 
 	if ws.Layers == nil {
 		ws.Layers = []LayerConfig{}

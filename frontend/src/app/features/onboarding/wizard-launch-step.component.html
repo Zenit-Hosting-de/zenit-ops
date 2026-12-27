@@ -1,0 +1,108 @@
+<div class="z-stack">
+  @if (!hasAnyAvailableProvider()) {
+    <z-alert
+      status="warning"
+      role="status"
+      aria-live="polite"
+      title="Hinweis: Noch keine AI-CLI im PATH erkannt"
+    >
+      Du kannst das Projekt trotzdem vollständig einrichten und später unter „Provider &amp; Setup“
+      eine CLI hinzufügen.
+    </z-alert>
+  }
+
+  <z-panel title="Schritt 3: Ersten Auftrag starten (optional)">
+    <div class="z-stack">
+      <div class="ops-repo-grid" role="group" aria-label="Auftragsvorlage wählen">
+        @for (tpl of templates(); track tpl.id) {
+          <button
+            type="button"
+            class="ops-repo-card"
+            [class.ops-repo-card--selected]="selectedTemplateId() === tpl.id"
+            [attr.aria-pressed]="selectedTemplateId() === tpl.id"
+            (click)="pickTemplate.emit(tpl)"
+          >
+            <div class="ops-pipe-node__head">
+              <span class="title-sm">{{ tpl.label }}</span>
+              <z-badge status="info">{{ tpl.mode }}</z-badge>
+            </div>
+            <span class="caption z-muted">{{ tpl.description }}</span>
+          </button>
+        }
+      </div>
+
+      <z-field
+        label="Auftrag / Feature-Ticket (leer lassen, um Projekt nur einzurichten)"
+        for="wiz-prompt"
+      >
+        <textarea
+          zInput
+          id="wiz-prompt"
+          name="sessionPrompt"
+          rows="3"
+          [ngModel]="sessionPrompt()"
+          (ngModelChange)="sessionPromptChange.emit($event)"
+          placeholder="z. B. Überprüfe die Service-Integration über Backend, Worker/Daemon und Frontend"
+        ></textarea>
+      </z-field>
+
+      <div class="z-cluster">
+        @if (!existingWorkspaceId()) {
+          <button zBtn="secondary" type="button" (click)="backToTopology.emit()">
+            <z-icon name="arrow_back" size="sm" />
+            Zurück
+          </button>
+        } @else {
+          <button zBtn="secondary" type="button" (click)="changeExistingWorkspace.emit()">
+            <z-icon name="arrow_back" size="sm" />
+            Anderes Projekt wählen
+          </button>
+        }
+
+        @if (wizardMode() === 'solution' && !existingWorkspaceId()) {
+          <button
+            zBtn="primary"
+            type="button"
+            [loading]="submitting()"
+            (click)="finish.emit('pipeline')"
+          >
+            <z-icon name="hub" size="sm" />
+            {{
+              solutionTopology() === 'steuerer-hub'
+                ? 'Einrichten & Steuerer-Hub starten'
+                : 'Einrichten & Pipeline starten'
+            }}
+          </button>
+          <button
+            zBtn="secondary"
+            type="button"
+            [loading]="submitting()"
+            (click)="finish.emit('none')"
+          >
+            Nur Projekt einrichten
+          </button>
+        } @else {
+          <button
+            zBtn="primary"
+            type="button"
+            [loading]="submitting()"
+            (click)="finish.emit('chat')"
+          >
+            <z-icon name="rocket_launch" size="sm" />
+            {{ existingWorkspaceId() ? 'Session jetzt starten' : 'Projekt einrichten & Session starten' }}
+          </button>
+          @if (!existingWorkspaceId()) {
+            <button
+              zBtn="secondary"
+              type="button"
+              [loading]="submitting()"
+              (click)="finish.emit('none')"
+            >
+              Nur Projekt einrichten
+            </button>
+          }
+        }
+      </div>
+    </div>
+  </z-panel>
+</div>

@@ -1,0 +1,203 @@
+<div class="ops-page">
+  <z-page-header
+    title="GitHub &amp; GitLab Integration"
+    sub="GitHub.com, GitHub Enterprise, GitLab.com &amp; Self-Hosted Custom-Instanzen — PRs/MRs, Issues, CI &amp; Releases"
+  >
+    @if (layerOptions().length > 1) {
+      <z-select>
+        <select
+          aria-label="Layer auswählen"
+          [ngModel]="selectedLayerId()"
+          (ngModelChange)="onLayerChange($event)"
+        >
+          @for (opt of layerOptions(); track opt.id) {
+            <option [value]="opt.id">{{ opt.label }}</option>
+          }
+        </select>
+      </z-select>
+    }
+
+    <button zBtn="secondary" size="sm" type="button" [loading]="refreshing()" (click)="refreshAll()">
+      <z-icon name="refresh" size="sm" />
+      Aktualisieren
+    </button>
+  </z-page-header>
+
+  @if (state.selectedWorkspace(); as ws) {
+    <section class="forge-status-bar" aria-label="Erkannte Forge-Verbindung">
+      <div class="z-cluster">
+        <span class="title-sm">{{ ws.name }}</span>
+        @if (activeDetected(); as det) {
+          @if (det.detected && det.provider) {
+            <z-badge [status]="providerBadgeStatus(det.provider)">
+              {{ providerLabel(det.provider) }}
+            </z-badge>
+            <span class="body-sm z-muted">
+              {{ det.instanceName || hostFromUrl(det.baseUrl) }}
+            </span>
+            @if (det.fullPath) {
+              @if (det.webUrl) {
+                <a
+                  class="forge-link mono-sm"
+                  [href]="det.webUrl"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {{ det.fullPath }}
+                  <z-icon name="open_in_new" size="sm" />
+                </a>
+              } @else {
+                <span class="mono-sm">{{ det.fullPath }}</span>
+              }
+            }
+            <z-badge [status]="det.hasAuth ? 'success' : 'warning'" [dot]="true">
+              {{ det.hasAuth ? 'Authentifiziert' : 'Kein Token' }}
+            </z-badge>
+          } @else {
+            <z-badge status="warning" [dot]="true">Kein Forge-Remote erkannt</z-badge>
+            @if (det.error) {
+              <span class="caption z-muted">{{ det.error }}</span>
+            }
+          }
+        } @else if (detectingWorkspace()) {
+          <z-badge status="info">Erkenne Remote …</z-badge>
+        } @else {
+          <z-badge status="neutral">Noch nicht geprüft</z-badge>
+        }
+      </div>
+
+      <div class="z-cluster">
+        <span class="caption z-muted">
+          {{ instances().length }} Instanz(en) konfiguriert
+        </span>
+      </div>
+    </section>
+  }
+
+  <z-tab-group
+    ariaLabel="GitHub und GitLab Bereiche"
+    [value]="activeTab()"
+    (valueChange)="onTabChange($event)"
+  >
+    <!-- TAB 1: Instances (GitHub & GitLab) -->
+    <z-tab-panel value="instances" label="Instanzen (GitHub &amp; GitLab)">
+      <app-git-forge-instances-tab
+        [instances]="instances()"
+        [loadingInstances]="loadingInstances()"
+        [savingInstance]="savingInstance()"
+        [testingInstanceId]="testingInstanceId()"
+        [deletingInstanceId]="deletingInstanceId()"
+        [lastTestResult]="lastTestResult()"
+        [editingInstanceId]="editingInstanceId()"
+        [instanceForm]="instanceForm()"
+        [workspaceId]="state.selectedWorkspace()?.id ?? ''"
+        [detectedRepos]="detectedRepos()"
+        [detectingWorkspace]="detectingWorkspace()"
+        [activeDetected]="activeDetected()"
+        (dismissTestResult)="lastTestResult.set(null)"
+        (providerChange)="onProviderChange($event)"
+        (instanceFormPatch)="patchInstanceForm($event)"
+        (saveInstance)="saveInstance()"
+        (cancelEdit)="resetInstanceForm()"
+        (reloadInstances)="loadInstances()"
+        (testInstance)="testInstance($event)"
+        (editInstance)="startEditInstance($event)"
+        (deleteInstance)="deleteInstance($event)"
+        (redetectWorkspace)="detectWorkspace($event)"
+        (selectLayer)="onLayerChange($event)"
+      />
+    </z-tab-panel>
+
+    <!-- TAB 2: Pull & Merge Requests -->
+    <z-tab-panel value="prs" label="Pull &amp; Merge Requests">
+      <app-git-forge-prs-tab
+        [workspaceId]="state.selectedWorkspace()?.id ?? ''"
+        [layerId]="selectedLayerId()"
+        [activeDetected]="activeDetected()"
+        (openInstancesTab)="onTabChange('instances')"
+      />
+    </z-tab-panel>
+
+    <!-- TAB 3: Issues -->
+    <z-tab-panel value="issues" label="Issues">
+      <app-git-forge-issues-tab
+        [workspaceId]="state.selectedWorkspace()?.id ?? ''"
+        [layerId]="selectedLayerId()"
+        [activeDetected]="activeDetected()"
+        (openInstancesTab)="onTabChange('instances')"
+      />
+    </z-tab-panel>
+
+    <!-- TAB 4: CI / Pipelines -->
+    <z-tab-panel value="ci" label="CI / Pipelines">
+      @if (activeTab() === 'ci') {
+        <div class="forge-tab-body">
+          <app-git-forge-ci-repos
+            mode="ci"
+            [workspaceId]="state.selectedWorkspaceIdResolved()"
+            [layerId]="selectedLayerId()"
+            [instances]="instances()"
+            [detected]="activeDetected()"
+          />
+        </div>
+      }
+    </z-tab-panel>
+
+    <!-- TAB 5: Git Sync (Pull / Push / Branches / Tags mit Token) -->
+    <z-tab-panel value="sync" label="Git Sync (Pull &amp; Push)">
+      @if (activeTab() === 'sync') {
+        <div class="forge-tab-body">
+          @if (state.selectedWorkspace(); as ws) {
+            <app-git-forge-sync
+              [workspaceId]="ws.id"
+              [layerId]="selectedLayerId()"
+              [instances]="instances()"
+              [detected]="activeDetected()"
+            />
+          } @else {
+            <z-empty-state title="Kein Workspace gewählt">
+              Wähle links ein Git-Repository aus, um mit deinem GitHub-/GitLab-Token zu fetchen, pullen, pushen und Branches/Tags zu verwalten.
+              <a zBtn="primary" routerLink="/repos" zEmptyAction>Repos verwalten</a>
+            </z-empty-state>
+          }
+        </div>
+      }
+    </z-tab-panel>
+
+    <!-- TAB 6: Release-Planung, Tags & Changelog -->
+    <z-tab-panel value="release-studio" label="Release-Planung &amp; Changelog">
+      @if (activeTab() === 'release-studio') {
+        <div class="forge-tab-body">
+          @if (state.selectedWorkspace(); as ws) {
+            <app-git-forge-release-studio
+              [workspaceId]="ws.id"
+              [layerId]="selectedLayerId()"
+              [instances]="instances()"
+              [detected]="activeDetected()"
+            />
+          } @else {
+            <z-empty-state title="Kein Workspace gewählt">
+              Wähle links ein Git-Repository aus, um SemVer-Tags, Conventional-Commits-Changelogs und GitHub-/GitLab-Releases in 1 Klick zu veröffentlichen.
+              <a zBtn="primary" routerLink="/repos" zEmptyAction>Repos verwalten</a>
+            </z-empty-state>
+          }
+        </div>
+      }
+    </z-tab-panel>
+
+    <!-- TAB 7: Remote-Repos & Klonen -->
+    <z-tab-panel value="repos" label="Remote-Repos &amp; Klonen">
+      @if (activeTab() === 'repos') {
+        <div class="forge-tab-body">
+          <app-git-forge-ci-repos
+            mode="repos-releases"
+            [workspaceId]="state.selectedWorkspaceIdResolved()"
+            [layerId]="selectedLayerId()"
+            [instances]="instances()"
+            [detected]="activeDetected()"
+          />
+        </div>
+      }
+    </z-tab-panel>
+  </z-tab-group>
+</div>

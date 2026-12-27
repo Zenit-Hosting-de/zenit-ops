@@ -1,0 +1,205 @@
+<div class="z-stack">
+  <!-- Overview Panel explaining MCP Browser Tools -->
+  <z-panel title="Wie der autonome qa-browser Test-Agent arbeitet" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      <z-badge status="info">{{ mcpBrowserTools.length }} native MCP-Browser-Tools</z-badge>
+      <z-badge status="success">Closed-Loop: Testen → Fixen → Verifizieren</z-badge>
+    </div>
+
+    <div class="z-stack">
+      <p class="body-sm br-muted-p">
+        Der spezialisierte <code class="mono-sm">qa-browser</code>-Agent steuert den integrierten
+        Headless-Chromium direkt über die nativen Zenit-MCP-Browser-Tools. Er öffnet deine Web-App,
+        navigiert durch Flows, erkennt JavaScript-Console-Fehler, 4xx/5xx-API-Probleme und UI-Regressionen,
+        korrigiert die Ursache im Repository und verifiziert den Fix anschließend live im Browser.
+      </p>
+
+      <div class="br-mcp-grid">
+        @for (tool of mcpBrowserTools; track tool.name) {
+          <div class="br-mcp-card">
+            <code class="mono-sm">{{ tool.name }}</code>
+            <span class="caption z-muted">{{ tool.summary }}</span>
+          </div>
+        }
+      </div>
+    </div>
+  </z-panel>
+
+  <!-- Launch Form -->
+  @if (!workspace()) {
+    <z-empty-state title="Kein Projekt ausgewählt">
+      Wähle links ein Projekt aus, um den autonomen Browser-Test-Agent auf dein Repository und deine laufende Web-App loszulassen.
+      <a zBtn="primary" routerLink="/setup" zEmptyAction>Projekt einrichten</a>
+    </z-empty-state>
+  } @else {
+    @let ws = workspace()!;
+    <z-panel title="Autonomen Browser-Test-Agent starten" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        <z-badge status="neutral">Workspace: {{ ws.name }}</z-badge>
+        @if (effectiveQaProvider(); as effProv) {
+          <z-badge status="info">
+            {{ effProv }}{{ qaModel() ? ' · ' + qaModel() : '' }}
+          </z-badge>
+        }
+      </div>
+
+      <div class="z-stack">
+        <div class="ops-form-row">
+          <z-field label="Ziel-URL der Web-App" for="br-qa-url">
+            <input
+              zInput
+              id="br-qa-url"
+              type="url"
+              placeholder="http://127.0.0.1:4200"
+              [ngModel]="qaUrl()"
+              (ngModelChange)="qaUrlChange.emit($event)"
+            />
+          </z-field>
+
+          @if (workspaceLayers().length > 0) {
+            <z-field label="Ziel-Layer (optional)" for="br-qa-layer">
+              <z-select>
+                <select
+                  id="br-qa-layer"
+                  aria-label="Ziel-Layer für den QA-Test-Agent auswählen"
+                  [ngModel]="qaLayerId()"
+                  (ngModelChange)="qaLayerIdChange.emit($event)"
+                >
+                  <option value="">Gesamter Workspace ({{ ws.name }})</option>
+                  @for (layer of workspaceLayers(); track layer.id) {
+                    <option [value]="layer.id">
+                      {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+                    </option>
+                  }
+                </select>
+              </z-select>
+            </z-field>
+          }
+        </div>
+
+        <!-- Quick Focus Chips -->
+        <div class="z-stack">
+          <div class="br-chip-row" role="group" aria-label="Schnellauswahl Test-Fokus">
+            <span class="caption z-muted">Schnell-Fokus:</span>
+            @for (chip of qaFocusChips; track chip) {
+              <button
+                type="button"
+                class="br-chip caption"
+                [class.br-chip--active]="qaFocus().trim() === chip"
+                [attr.aria-pressed]="qaFocus().trim() === chip"
+                (click)="applyFocusChip(chip)"
+              >
+                {{ chip }}
+              </button>
+            }
+          </div>
+
+          <z-field
+            label="Test-Fokus &amp; Auftrag an den QA-Agent"
+            for="br-qa-focus"
+            hint="Beschreibe konkrete User-Flows, Seiten oder bekannte Fehler. Bei Fehlern aus E2E-Tests wird dieser Bereich automatisch vorausgefüllt."
+          >
+            <textarea
+              zInput
+              id="br-qa-focus"
+              rows="4"
+              placeholder="z. B. Prüfe alle Hauptseiten, Formulare und API-Aufrufe auf Console- oder Netzwerk-Fehler, behebe gefundene Bugs im Code und verifiziere den Fix im Browser."
+              [ngModel]="qaFocus()"
+              (ngModelChange)="qaFocusChange.emit($event)"
+            ></textarea>
+          </z-field>
+        </div>
+
+        <!-- Provider / Model / Effort Override -->
+        <div class="ops-form-row">
+          <z-field label="KI-Provider" for="br-qa-provider">
+            <z-select>
+              <select
+                id="br-qa-provider"
+                aria-label="KI-Provider für den QA-Agent auswählen"
+                [ngModel]="qaProvider()"
+                (ngModelChange)="onQaProviderChange($event)"
+              >
+                <option value="">
+                  Workspace-Standard ({{ ws.defaultProvider || activeProvider() }})
+                </option>
+                @for (prov of providers(); track prov.id) {
+                  <option [value]="prov.id">
+                    {{ prov.name }}{{ prov.found ? '' : ' (nicht erkannt)' }}
+                  </option>
+                }
+              </select>
+            </z-select>
+          </z-field>
+
+          <z-field label="Modell (optional)" for="br-qa-model">
+            @if (qaAvailableModels().length > 0) {
+              <z-select>
+                <select
+                  id="br-qa-model"
+                  aria-label="Modell für den QA-Agent auswählen"
+                  [ngModel]="qaModel()"
+                  (ngModelChange)="qaModelChange.emit($event)"
+                >
+                  <option value="">Provider-Standard</option>
+                  @for (model of qaAvailableModels(); track model.id) {
+                    <option [value]="model.id">
+                      {{ model.label }}{{ model.tier ? ' · ' + model.tier : '' }}
+                    </option>
+                  }
+                  @if (qaModel() && !qaModelInList()) {
+                    <option [value]="qaModel()">{{ qaModel() }}</option>
+                  }
+                </select>
+              </z-select>
+            } @else {
+              <input
+                zInput
+                id="br-qa-model"
+                type="text"
+                placeholder="z. B. gemini-4-neon"
+                [ngModel]="qaModel()"
+                (ngModelChange)="qaModelChange.emit($event)"
+              />
+            }
+          </z-field>
+
+          <z-field label="Reasoning-Aufwand (Effort)" for="br-qa-effort">
+            <z-select>
+              <select
+                id="br-qa-effort"
+                aria-label="Effort-Stufe auswählen"
+                [ngModel]="qaEffort()"
+                (ngModelChange)="qaEffortChange.emit($event)"
+              >
+                @for (eff of effortOptions; track eff.value) {
+                  <option [value]="eff.value">{{ eff.label }}</option>
+                }
+              </select>
+            </z-select>
+          </z-field>
+        </div>
+
+        <div class="br-qa-footer">
+          <z-checkbox
+            [checked]="qaRunSmokeFirst()"
+            (checkedChange)="qaRunSmokeFirstChange.emit($event)"
+          >
+            Vorab automatisch Smoke-Test im Browser ausführen (Ergebnis geht direkt an den Agent)
+          </z-checkbox>
+
+          <button
+            zBtn="primary"
+            type="button"
+            [disabled]="!qaUrl().trim() || launchingQa()"
+            [loading]="launchingQa()"
+            (click)="launchRequest.emit()"
+          >
+            <z-icon name="smart_toy" size="sm" />
+            Autonomen Browser-Test-Agent starten
+          </button>
+        </div>
+      </div>
+    </z-panel>
+  }
+</div>

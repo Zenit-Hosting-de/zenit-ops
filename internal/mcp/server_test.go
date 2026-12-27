@@ -1251,19 +1251,19 @@ func TestServeStdioEnvToolsEndToEnd(t *testing.T) {
     "typescript": "^5.8.0"
   }
 }`,
-		"backend/go.mod":                   "module example.com/zenit-api\n\ngo 1.24.0\n\nrequire github.com/jackc/pgx/v5 v5.7.0\n",
-		".agent/AGENTS.md":                "# Agents\n",
-		".agent/CONTRACTS.md":             "# Contracts\n",
-		".agent/HANDOFF.md":               "# Handoff\n",
-		".agent/memory.md":                "# Memory\n",
-		".agent/mcp.json":                 `{"mcpServers":{"zenit-ops":{"command":"zenit-ops","args":["mcp"]}}}` + "\n",
-		".agent/rules/angular-zenit.md":   "# Angular Zenit UI\n",
-		".agent/rules/go-backend.md":      "# Go Backend\n",
-		".agent/agents/frontend-dev.md":   "# Frontend Dev\n",
-		".agent/agents/backend-dev.md":    "# Backend Dev\n",
-		".agent/agents/qa-browser.md":     "# QA Browser\n",
-		".claude/settings.json":            `{"keep":"strictly-untouched"}` + "\n",
-		"CLAUDE.md":                        "# Protected\n",
+		"backend/go.mod":                "module example.com/zenit-api\n\ngo 1.24.0\n\nrequire github.com/jackc/pgx/v5 v5.7.0\n",
+		".agent/AGENTS.md":              "# Agents\n",
+		".agent/CONTRACTS.md":           "# Contracts\n",
+		".agent/HANDOFF.md":             "# Handoff\n",
+		".agent/memory.md":              "# Memory\n",
+		".agent/mcp.json":               `{"mcpServers":{"zenit-ops":{"command":"zenit-ops","args":["mcp"]}}}` + "\n",
+		".agent/rules/angular-zenit.md": "# Angular Zenit UI\n",
+		".agent/rules/go-backend.md":    "# Go Backend\n",
+		".agent/agents/frontend-dev.md": "# Frontend Dev\n",
+		".agent/agents/backend-dev.md":  "# Backend Dev\n",
+		".agent/agents/qa-browser.md":   "# QA Browser\n",
+		".claude/settings.json":         `{"keep":"strictly-untouched"}` + "\n",
+		"CLAUDE.md":                     "# Protected\n",
 	}
 	for rel, content := range fixtureFiles {
 		full := filepath.Join(repoDir, filepath.FromSlash(rel))
@@ -3237,11 +3237,11 @@ func TestMigrateAgentToolJSONRPC(t *testing.T) {
 
 	// Seed legacy .agents/, .agentsignore, CLAUDE.md, and .claude/settings.json
 	seedFiles := map[string]string{
-		".agents/AGENTS.md":        "# Legacy Agents\nSee .agents/rules/custom.md and .agentsignore\n",
-		".agents/rules/custom.md":  "# Custom Rule\n",
-		".agentsignore":            "node_modules/\n.claude/\nCLAUDE.md\ncustom-cache/\n",
-		"CLAUDE.md":                "# Existing Claude Instructions\nKeep read-only.\n",
-		".claude/settings.json":    `{"mcpServers":{"claude-custom":{"command":"node","args":["server.js"]}}}` + "\n",
+		".agents/AGENTS.md":       "# Legacy Agents\nSee .agents/rules/custom.md and .agentsignore\n",
+		".agents/rules/custom.md": "# Custom Rule\n",
+		".agentsignore":           "node_modules/\n.claude/\nCLAUDE.md\ncustom-cache/\n",
+		"CLAUDE.md":               "# Existing Claude Instructions\nKeep read-only.\n",
+		".claude/settings.json":   `{"mcpServers":{"claude-custom":{"command":"node","args":["server.js"]}}}` + "\n",
 	}
 	for rel, content := range seedFiles {
 		full := filepath.Join(repoDir, filepath.FromSlash(rel))
@@ -3387,7 +3387,3 @@ func TestMigrateAgentToolJSONRPC(t *testing.T) {
 		t.Fatal("ServeStdio did not exit after closing stdin pipe")
 	}
 }
-
-
-
-

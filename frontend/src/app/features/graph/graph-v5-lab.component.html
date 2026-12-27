@@ -1,0 +1,110 @@
+<div class="gv5-shell">
+  <!-- Top v5 Intelligence Lab Navigation -->
+  <div class="gv5-nav-bar">
+    <z-segment
+      ariaLabel="Graph-Engine v5 Intelligence Lab Bereiche"
+      [options]="labViewOptions"
+      [value]="activeView()"
+      (valueChange)="onViewChange($event)"
+    />
+
+    <div class="z-cluster">
+      @if (selectedNodeFile(); as selFile) {
+        <z-badge status="info" [dot]="true">
+          Fokus: {{ shortPath(selFile) }}
+        </z-badge>
+      }
+      @if (duplicateReport(); as dr) {
+        <z-badge [status]="dr.duplicateCount > 0 ? 'warning' : 'success'">
+          {{ formatInt(dr.duplicateCount) }} Clones
+        </z-badge>
+      }
+      @if (gitDiffReport(); as gd) {
+        <z-badge [status]="riskBadgeStatus(gd.riskLevel)" [dot]="true">
+          Diff-Risiko: {{ riskLabel(gd.riskLevel) }}
+        </z-badge>
+      }
+      @if (benchmarkReport(); as br) {
+        <z-badge [status]="benchmarkGradeStatus(br.grade)" [dot]="true">
+          Benchmark: Note {{ br.grade || '—' }}
+        </z-badge>
+      }
+    </div>
+  </div>
+
+  @if (activeView() === 'similarity') {
+    <app-graph-v5-similarity-panel
+      [selectedNodeFile]="selectedNodeFile()"
+      [similarTargetInput]="similarTargetInput()"
+      [similarLimit]="similarLimit()"
+      [loadingSimilar]="loadingSimilar()"
+      [similarityError]="similarityError()"
+      [similarityReport]="similarityReport()"
+      [topSimilarityPct]="topSimilarityPct()"
+      [minSimilarity]="minSimilarity()"
+      [loadingDuplicates]="loadingDuplicates()"
+      [duplicateError]="duplicateError()"
+      [duplicateReport]="duplicateReport()"
+      [highSeverityDuplicateCount]="highSeverityDuplicateCount()"
+      (similarTargetInputChange)="similarTargetInput.set($event)"
+      (similarLimitChange)="onSimilarLimitChange($event)"
+      (searchSimilar)="runSimilaritySearch()"
+      (applySelectedNode)="applySelectedNodeToSimilarity()"
+      (pivotTarget)="pivotSimilarityTarget($event)"
+      (minSimilarityChange)="onMinSimilarityChange($event)"
+      (scanDuplicates)="runDuplicateScan()"
+      (nodeSelected)="onSelectNode($event)"
+    />
+  }
+
+  @if (activeView() === 'gitdiff') {
+    <app-graph-v5-gitdiff-panel
+      [gitBaseRefInput]="gitBaseRefInput()"
+      [loadingGitDiff]="loadingGitDiff()"
+      [gitDiffError]="gitDiffError()"
+      [gitDiffReport]="gitDiffReport()"
+      (gitBaseRefInputChange)="gitBaseRefInput.set($event)"
+      (applyPreset)="applyGitRefPreset($event)"
+      (runDiff)="runGitArchDiff()"
+      (nodeSelected)="onSelectNode($event)"
+    />
+  }
+
+  @if (activeView() === 'refactor') {
+    <app-graph-v5-refactor-panel
+      [refactorSymbolInput]="refactorSymbolInput()"
+      [refactorNewNameInput]="refactorNewNameInput()"
+      [selectedNodeSymbols]="selectedNodeSymbols()"
+      [loadingRefactor]="loadingRefactor()"
+      [refactorError]="refactorError()"
+      [refactorPreview]="refactorPreview()"
+      (refactorSymbolInputChange)="refactorSymbolInput.set($event)"
+      (refactorNewNameInputChange)="refactorNewNameInput.set($event)"
+      (pickSymbol)="pickRefactorSymbol($event)"
+      (runPreview)="runRefactorPreview()"
+      (clearPreview)="clearRefactorPreview()"
+      (nodeSelected)="onSelectNode($event)"
+    />
+  }
+
+  @if (activeView() === 'bench') {
+    <app-graph-v5-bench-panel
+      [briefMaxTokens]="briefMaxTokens()"
+      [loadingBrief]="loadingBrief()"
+      [writingBrief]="writingBrief()"
+      [briefError]="briefError()"
+      [agentBrief]="agentBrief()"
+      [syncingMemory]="syncingMemory()"
+      [memorySyncError]="memorySyncError()"
+      [memorySyncReport]="memorySyncReport()"
+      [runningBenchmark]="runningBenchmark()"
+      [benchmarkError]="benchmarkError()"
+      [benchmarkReport]="benchmarkReport()"
+      (briefMaxTokensChange)="onBriefMaxTokensChange($event)"
+      (loadBrief)="loadAgentBrief($event)"
+      (copyRequested)="copyText($event.text, $event.label)"
+      (runMemorySync)="runMemorySync()"
+      (runBenchmark)="runBenchmark()"
+    />
+  }
+</div>

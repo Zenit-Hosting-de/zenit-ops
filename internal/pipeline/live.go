@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -537,7 +539,9 @@ func (e *Engine) startLayerLiveMonitor(
 
 	go func() {
 		defer func() {
-			_ = recover()
+			if rec := recover(); rec != nil {
+				log.Printf("[pipeline] panic recovered in live monitor for layer %s: %v\n%s", layerID, rec, string(debug.Stack()))
+			}
 		}()
 		ticker := time.NewTicker(liveMonitorInterval)
 		defer ticker.Stop()

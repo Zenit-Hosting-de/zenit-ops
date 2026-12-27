@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitforge"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
@@ -586,6 +588,8 @@ func TestSecurityV13SSRFParameterValidation(t *testing.T) {
 		"http://169.254.170.2/v2/credentials",
 		"http://[fe80::1]/",
 		"http://[fd00:ec2::254]/latest/meta-data/",
+		"http://[fd00:ec2::254%25eth0]/latest/meta-data/",
+		"http://[64:ff9b::169.254.169.254]/latest/meta-data/",
 		"http://[::ffff:169.254.169.254]/latest/meta-data/",
 		"http://metadata.google.internal/computeMetadata/v1/",
 		"http://0.0.0.0:3333/api/system/info",
@@ -641,4 +645,311 @@ func TestSecurityV13SSRFParameterValidation(t *testing.T) {
 	env.doJSON(t, http.MethodPost, "/api/workspaces/"+ws.ID+"/git/pull", map[string]any{
 		"layerId": "unknown-layer",
 	}, http.StatusNotFound)
+}
+
+func TestSecurityAuthStatusRateLimitBehavior(t *testing.T) {
+	const secret = "STAT9999"
+	env := newIntegrationEnv(t, secret)
+	handler := env.srv.Handler()
+
+	// Empty token MUST never penalize or lock out a LAN user (e.g., refreshing login page).
+	cleanIP := "192.168.60.10:50000"
+	for i := 0; i < 10; i++ {
+		req := httptest.NewRequest(http.MethodGet, "http://192.168.1.50:3333/api/auth/status", nil)
+		req.RemoteAddr = cleanIP
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("empty token request %d: got %d, want 200 (body=%s)", i+1, rec.Code, rec.Body.String())
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode status: %v", err)
+		}
+		if payload["authenticated"] != false || payload["tokenRequired"] != true {
+			t.Fatalf("unexpected empty-token payload: %+v", payload)
+		}
+	}
+
+	// Invalid tokens MUST trigger rate limiting (429) at threshold.
+	bruteIP := "192.168.60.20:50001"
+	for i := 1; i < defaultAuthMaxFailures; i++ {
+		req := httptest.NewRequest(http.MethodGet, "http://192.168.1.50:3333/api/auth/status", nil)
+		req.RemoteAddr = bruteIP
+		req.Header.Set("X-Zenit-Token", "WRONG000")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("invalid token attempt %d: got %d, want 200", i, rec.Code)
+		}
+	}
+	reqBlock := httptest.NewRequest(http.MethodGet, "http://192.168.1.50:3333/api/auth/status", nil)
+	reqBlock.RemoteAddr = bruteIP
+	reqBlock.Header.Set("X-Zenit-Token", "WRONG000")
+	recBlock := httptest.NewRecorder()
+	handler.ServeHTTP(recBlock, reqBlock)
+	if recBlock.Code != http.StatusTooManyRequests {
+		t.Fatalf("threshold invalid token attempt on /api/auth/status: got %d, want 429", recBlock.Code)
+	}
+	if recBlock.Header().Get("Retry-After") == "" {
+		t.Fatal("expected Retry-After header on 429 response")
+	}
+
+	// Valid token resets counter before threshold.
+	resetIP := "192.168.60.30:50002"
+	for i := 1; i < defaultAuthMaxFailures; i++ {
+		req := httptest.NewRequest(http.MethodGet, "http://192.168.1.50:3333/api/auth/status", nil)
+		req.RemoteAddr = resetIP
+		req.Header.Set("Authorization", "Bearer BAD"+strconv.Itoa(i))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("resetIP fail %d: got %d, want 200", i, rec.Code)
+		}
+	}
+	reqValid := httptest.NewRequest(http.MethodGet, "http://192.168.1.50:3333/api/auth/status", nil)
+	reqValid.RemoteAddr = resetIP
+	reqValid.Header.Set("Authorization", "Bearer "+secret)
+	recValid := httptest.NewRecorder()
+	handler.ServeHTTP(recValid, reqValid)
+	if recValid.Code != http.StatusOK {
+		t.Fatalf("resetIP valid: got %d, want 200", recValid.Code)
+	}
+	reqNextFail := httptest.NewRequest(http.MethodGet, "http://192.168.1.50:3333/api/auth/status", nil)
+	reqNextFail.RemoteAddr = resetIP
+	reqNextFail.Header.Set("Authorization", "Bearer BADAFTER")
+	recNextFail := httptest.NewRecorder()
+	handler.ServeHTTP(recNextFail, reqNextFail)
+	if recNextFail.Code != http.StatusOK {
+		t.Fatalf("expected failure counter reset after valid token, got %d", recNextFail.Code)
+	}
+}
+
+func TestSecurityStreamTicketEndpointSingleUseWSAndSSE(t *testing.T) {
+	const secret = "STKT1234"
+	env := newIntegrationEnv(t, secret)
+	handler := env.srv.Handler()
+
+	// Unauthenticated LAN request cannot mint a ticket
+	unauthReq := httptest.NewRequest(http.MethodPost, "http://192.168.1.50:3333/api/auth/stream-ticket", nil)
+	unauthReq.RemoteAddr = "192.168.70.1:12345"
+	unauthRec := httptest.NewRecorder()
+	handler.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated ticket request: got %d, want 401", unauthRec.Code)
+	}
+
+	issueTicket := func(t *testing.T) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "http://192.168.1.50:3333/api/auth/stream-ticket", nil)
+		req.RemoteAddr = "192.168.70.1:12346"
+		req.Header.Set("Authorization", "Bearer "+secret)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("issue ticket: got %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Ticket       string `json:"ticket"`
+			ExpiresInSec int    `json:"expiresInSec"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode ticket response: %v", err)
+		}
+		if resp.Ticket == "" || resp.ExpiresInSec != 30 {
+			t.Fatalf("unexpected ticket response: %+v", resp)
+		}
+		return resp.Ticket
+	}
+
+	// SSE accepts ticket once (via X-Forwarded-For so IsLocalRequest is false) and rejects replay.
+	sseTicket := issueTicket(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	sseReq, err := http.NewRequestWithContext(ctx, http.MethodGet, env.ts.URL+"/api/events/stream?ticket="+url.QueryEscape(sseTicket), nil)
+	if err != nil {
+		t.Fatalf("new sse req: %v", err)
+	}
+	sseReq.Header.Set("X-Forwarded-For", "192.168.70.99")
+	sseResp, err := env.client.Do(sseReq)
+	if err != nil {
+		cancel()
+		t.Fatalf("sse request: %v", err)
+	}
+	if sseResp.StatusCode != http.StatusOK {
+		_ = sseResp.Body.Close()
+		cancel()
+		t.Fatalf("sse with valid ticket: got %d, want 200", sseResp.StatusCode)
+	}
+	if cc := sseResp.Header.Get("Cache-Control"); cc != "no-cache" {
+		_ = sseResp.Body.Close()
+		cancel()
+		t.Fatalf("SSE Cache-Control = %q, want no-cache", cc)
+	}
+	_ = sseResp.Body.Close()
+	cancel()
+
+	// Replay on SSE fails with 401.
+	sseReplayReq, _ := http.NewRequest(http.MethodGet, env.ts.URL+"/api/events/stream?ticket="+url.QueryEscape(sseTicket), nil)
+	sseReplayReq.Header.Set("X-Forwarded-For", "192.168.70.99")
+	sseReplayResp, err := env.client.Do(sseReplayReq)
+	if err != nil {
+		t.Fatalf("sse replay request: %v", err)
+	}
+	_ = sseReplayResp.Body.Close()
+	if sseReplayResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("sse ticket replay: got %d, want 401", sseReplayResp.StatusCode)
+	}
+
+	// WS accepts ticket once and rejects replay with 401.
+	wsTicket := issueTicket(t)
+	wsURL := "ws" + strings.TrimPrefix(env.ts.URL, "http") + "/api/events/ws?ticket=" + url.QueryEscape(wsTicket)
+	hdr := http.Header{}
+	hdr.Set("X-Forwarded-For", "192.168.70.99")
+	conn, wsResp, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	if err != nil {
+		t.Fatalf("ws with valid ticket failed: err=%v resp=%v", err, wsResp)
+	}
+	_ = conn.Close()
+
+	connReplay, wsReplayResp, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	if err == nil {
+		_ = connReplay.Close()
+		t.Fatal("expected replayed WS ticket to fail")
+	}
+	if wsReplayResp == nil || wsReplayResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("ws ticket replay: got resp=%v err=%v, want 401", wsReplayResp, err)
+	}
+}
+
+func TestSecurityHeadersAndSSECacheControl(t *testing.T) {
+	env := newIntegrationEnv(t, "HDRTOK11")
+	handler := env.srv.Handler()
+
+	// 1. Plain HTTP API response sets hardening headers and Cache-Control: no-store, NO HSTS.
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3333/api/health", nil)
+	req.RemoteAddr = "127.0.0.1:45000"
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("health: got %d, want 200", rec.Code)
+	}
+	wantHeaders := map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"X-Frame-Options":        "SAMEORIGIN",
+		"Referrer-Policy":        "no-referrer",
+		"Permissions-Policy":     "camera=(), microphone=(), geolocation=(), payment=()",
+		"Cache-Control":          "no-store",
+	}
+	for k, want := range wantHeaders {
+		if got := rec.Header().Get(k); got != want {
+			t.Errorf("header %s = %q, want %q", k, got, want)
+		}
+	}
+	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'self'") || !strings.Contains(csp, "object-src 'none'") {
+		t.Errorf("unexpected CSP header: %q", csp)
+	}
+	if hsts := rec.Header().Get("Strict-Transport-Security"); hsts != "" {
+		t.Errorf("plain HTTP must not emit HSTS, got %q", hsts)
+	}
+
+	// 2. Trusted reverse proxy with X-Forwarded-Proto: https DOES emit HSTS.
+	tlsProxyReq := httptest.NewRequest(http.MethodGet, "http://ops.example/api/health", nil)
+	tlsProxyReq.RemoteAddr = "127.0.0.1:45001"
+	tlsProxyReq.Header.Set("X-Forwarded-Proto", "https")
+	tlsProxyRec := httptest.NewRecorder()
+	handler.ServeHTTP(tlsProxyRec, tlsProxyReq)
+	if got := tlsProxyRec.Header().Get("Strict-Transport-Security"); got != "max-age=31536000; includeSubDomains" {
+		t.Errorf("trusted HTTPS proxy HSTS = %q, want max-age=31536000; includeSubDomains", got)
+	}
+
+	// 3. SSE endpoint preserves Cache-Control: no-cache.
+	ctx, cancel := context.WithCancel(context.Background())
+	sseReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, env.ts.URL+"/api/events/stream", nil)
+	sseResp, err := env.client.Do(sseReq)
+	if err != nil {
+		cancel()
+		t.Fatalf("sse request: %v", err)
+	}
+	defer func() {
+		_ = sseResp.Body.Close()
+		cancel()
+	}()
+	if got := sseResp.Header.Get("Cache-Control"); got != "no-cache" {
+		t.Fatalf("SSE Cache-Control = %q, want no-cache", got)
+	}
+}
+
+func TestSecurityEventsWSLastEventIDReplay(t *testing.T) {
+	env := newIntegrationEnv(t, "WSREPLAY")
+	ev1 := env.srv.deps.Bus.Publish(bus.Event{WorkspaceID: "ws-replay", Type: bus.EventTask, Message: "first"})
+	ev2 := env.srv.deps.Bus.Publish(bus.Event{WorkspaceID: "ws-replay", Type: bus.EventTask, Message: "second"})
+	ev3 := env.srv.deps.Bus.Publish(bus.Event{WorkspaceID: "ws-replay", Type: bus.EventTask, Message: "third"})
+
+	wsURL := "ws" + strings.TrimPrefix(env.ts.URL, "http") + "/api/events/ws?workspaceId=ws-replay&lastEventId=" + url.QueryEscape(ev1.ID)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("ws dial: %v", err)
+	}
+	defer conn.Close()
+
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var got []bus.Event
+	for len(got) < 2 {
+		var ev bus.Event
+		if err := conn.ReadJSON(&ev); err != nil {
+			t.Fatalf("read replayed event %d: %v", len(got), err)
+		}
+		got = append(got, ev)
+	}
+	if got[0].ID != ev2.ID || got[1].ID != ev3.ID {
+		t.Fatalf("replayed event IDs = [%s, %s], want [%s, %s]", got[0].ID, got[1].ID, ev2.ID, ev3.ID)
+	}
+
+	// Verify live event arrives after replay without duplicates.
+	ev4 := env.srv.deps.Bus.Publish(bus.Event{WorkspaceID: "ws-replay", Type: bus.EventTask, Message: "fourth"})
+	var live bus.Event
+	if err := conn.ReadJSON(&live); err != nil {
+		t.Fatalf("read live event: %v", err)
+	}
+	if live.ID != ev4.ID {
+		t.Fatalf("live event ID = %s, want %s", live.ID, ev4.ID)
+	}
+}
+
+func TestSecurityPanicRecoveryNoLeakAndPostHeaderSafe(t *testing.T) {
+	env := newIntegrationEnv(t, "PANICTOK")
+	const secretPanic = "TOP-SECRET-DB-PASSWORD-PANIC"
+
+	// 1. Panic before writing headers returns 500 JSON without leaking panic details.
+	env.srv.mux.HandleFunc("GET /api/test-panic-before", func(w http.ResponseWriter, r *http.Request) {
+		panic(secretPanic)
+	})
+	// 2. Panic after headers/body were written does NOT overwrite status or append error JSON.
+	env.srv.mux.HandleFunc("GET /api/test-panic-after", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte("partial-ok"))
+		panic(secretPanic)
+	})
+
+	handler := env.srv.Handler()
+
+	req1 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3333/api/test-panic-before", nil)
+	rec1 := httptest.NewRecorder()
+	handler.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusInternalServerError {
+		t.Fatalf("panic-before status = %d, want 500", rec1.Code)
+	}
+	if strings.Contains(rec1.Body.String(), secretPanic) {
+		t.Fatalf("panic recovery leaked raw panic value: %s", rec1.Body.String())
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3333/api/test-panic-after", nil)
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusPartialContent {
+		t.Fatalf("panic-after status = %d, want 206", rec2.Code)
+	}
+	if rec2.Body.String() != "partial-ok" {
+		t.Fatalf("panic-after corrupted body: got %q, want %q", rec2.Body.String(), "partial-ok")
+	}
 }

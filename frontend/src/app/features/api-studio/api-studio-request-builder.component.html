@@ -1,0 +1,528 @@
+<z-panel title="Request Builder" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    @if (activeSavedId()) {
+      <z-badge status="info" [dot]="true">Gespeichert</z-badge>
+    }
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [loading]="exportingCurl()"
+      [disabled]="!requestUrl().trim() || exportingCurl()"
+      (click)="copyCurl.emit()"
+    >
+      <z-icon name="terminal" size="sm" />
+      Als cURL kopieren
+    </button>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      (click)="resetBuilder.emit()"
+    >
+      <z-icon name="add" size="sm" />
+      Neuer Request
+    </button>
+  </div>
+
+  <div class="z-stack">
+    <!-- Linked discovered route source banner -->
+    @if (activeRouteSource(); as src) {
+      <div class="api-source-banner">
+        <div class="z-cluster">
+          <z-icon name="code" size="sm" />
+          <span class="caption">Entdeckte Quelle:</span>
+          <span class="mono-sm">{{ src.file }}:{{ src.line }}</span>
+          @if (src.handler) {
+            <z-badge status="neutral">{{ src.handler }}</z-badge>
+          }
+          <z-badge status="info">{{ src.framework }}</z-badge>
+        </div>
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          aria-label="Quellcode-Verknüpfung entfernen"
+          (click)="dismissRouteSource.emit()"
+        >
+          <z-icon name="close" size="sm" />
+        </button>
+      </div>
+    }
+
+    <!-- Primary Method + URL + Send + Save Bar -->
+    <div class="api-url-bar">
+      <z-field label="Methode" for="api-req-method">
+        <z-select>
+          <select
+            id="api-req-method"
+            name="requestMethod"
+            [ngModel]="method()"
+            (ngModelChange)="methodChange.emit($event)"
+          >
+            @for (m of httpMethods; track m) {
+              <option [value]="m">{{ m }}</option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+
+      <z-field label="Ziel-URL" for="api-req-url">
+        <input
+          zInput
+          mono
+          id="api-req-url"
+          name="requestUrl"
+          [ngModel]="requestUrl()"
+          (ngModelChange)="requestUrlChange.emit($event)"
+          (keydown.enter)="sendRequest.emit()"
+          placeholder="http://localhost:8080/api/health"
+        />
+      </z-field>
+
+      <button
+        zBtn="primary"
+        type="button"
+        [loading]="sending()"
+        [disabled]="!canSendRequest()"
+        (click)="sendRequest.emit()"
+      >
+        <z-icon name="send" size="sm" />
+        Senden
+      </button>
+
+      <button
+        zBtn="secondary"
+        type="button"
+        [loading]="savingRequest()"
+        [disabled]="!canSendRequest()"
+        (click)="saveRequest.emit()"
+      >
+        <z-icon name="bookmark_add" size="sm" />
+        Speichern
+      </button>
+    </div>
+
+    <!-- Optional Request Name, Group & Timeout Row -->
+    <div class="api-save-meta-row">
+      <z-field
+        label="Request-Name (optional)"
+        for="api-req-name"
+        hint="Für Collection &amp; Verlauf (sonst automatisch aus Methode + Pfad)."
+      >
+        <input
+          zInput
+          size="sm"
+          id="api-req-name"
+          name="requestName"
+          [ngModel]="requestName()"
+          (ngModelChange)="requestNameChange.emit($event)"
+          placeholder="z. B. Health-Check oder Benutzer anlegen"
+        />
+      </z-field>
+
+      <z-field
+        label="Gruppe (optional)"
+        for="api-req-group"
+        hint="z. B. Auth, Billing, Admin"
+      >
+        <input
+          zInput
+          size="sm"
+          id="api-req-group"
+          name="requestGroup"
+          [ngModel]="requestGroup()"
+          (ngModelChange)="requestGroupChange.emit($event)"
+          placeholder="Allgemein"
+        />
+      </z-field>
+
+      <z-field
+        label="Timeout (ms)"
+        for="api-req-timeout"
+        hint="Standard: 15.000 ms"
+      >
+        <input
+          zInput
+          size="sm"
+          mono
+          type="number"
+          min="500"
+          max="120000"
+          step="500"
+          id="api-req-timeout"
+          name="requestTimeoutMs"
+          [ngModel]="timeoutMs()"
+          (ngModelChange)="timeoutChange.emit($event)"
+        />
+      </z-field>
+    </div>
+
+    <!-- Auth-Helper & Redirect Options -->
+    <div class="api-auth-box">
+      <div class="api-auth-top">
+        <div class="api-auth-type-wrap">
+          <z-field label="Auth-Helper" for="api-auth-type">
+            <z-select size="sm">
+              <select
+                id="api-auth-type"
+                name="authType"
+                [ngModel]="auth().type"
+                (ngModelChange)="authTypeChange.emit($event)"
+              >
+                @for (opt of authTypeOptions; track opt.value) {
+                  <option [value]="opt.value">{{ opt.label }}</option>
+                }
+              </select>
+            </z-select>
+          </z-field>
+        </div>
+
+        <div class="z-cluster">
+          <z-checkbox
+            [checked]="followRedirects()"
+            (checkedChange)="followRedirectsChange.emit($event)"
+          >
+            Redirects folgen
+          </z-checkbox>
+          @if (activeEnvironment(); as env) {
+            <z-badge status="info">Env: {{ env.name }}</z-badge>
+          }
+        </div>
+      </div>
+
+      @if (auth().type === 'bearer') {
+        <div class="api-auth-fields">
+          <z-field
+            label="Bearer Token"
+            for="api-auth-token"
+            [hint]="authVarHint"
+          >
+            <input
+              zInput
+              size="sm"
+              mono
+              [type]="isTemplateRef(auth().token) ? 'text' : 'password'"
+              autocomplete="off"
+              id="api-auth-token"
+              name="authToken"
+              [ngModel]="auth().token"
+              (ngModelChange)="authFieldChange.emit({ field: 'token', value: $event })"
+              [placeholder]="formatVarPlaceholder('token')"
+            />
+          </z-field>
+        </div>
+      }
+
+      @if (auth().type === 'basic') {
+        <div class="api-auth-fields">
+          <z-field label="Benutzername" for="api-auth-username">
+            <input
+              zInput
+              size="sm"
+              mono
+              id="api-auth-username"
+              name="authUsername"
+              [ngModel]="auth().username"
+              (ngModelChange)="authFieldChange.emit({ field: 'username', value: $event })"
+              [placeholder]="formatVarPlaceholder('username')"
+            />
+          </z-field>
+          <z-field label="Passwort" for="api-auth-password">
+            <input
+              zInput
+              size="sm"
+              mono
+              [type]="isTemplateRef(auth().password) ? 'text' : 'password'"
+              autocomplete="off"
+              id="api-auth-password"
+              name="authPassword"
+              [ngModel]="auth().password"
+              (ngModelChange)="authFieldChange.emit({ field: 'password', value: $event })"
+              [placeholder]="formatVarPlaceholder('password')"
+            />
+          </z-field>
+        </div>
+      }
+
+      @if (auth().type === 'api_key') {
+        <div class="api-auth-fields">
+          <z-field label="Header-Name" for="api-auth-header">
+            <input
+              zInput
+              size="sm"
+              mono
+              id="api-auth-header"
+              name="authHeaderName"
+              [ngModel]="auth().headerName"
+              (ngModelChange)="authFieldChange.emit({ field: 'headerName', value: $event })"
+              placeholder="X-API-Key"
+            />
+          </z-field>
+          <z-field label="API-Key Wert" for="api-auth-value">
+            <input
+              zInput
+              size="sm"
+              mono
+              [type]="isTemplateRef(auth().apiKeyValue) ? 'text' : 'password'"
+              autocomplete="off"
+              id="api-auth-value"
+              name="authApiKeyValue"
+              [ngModel]="auth().apiKeyValue"
+              (ngModelChange)="authFieldChange.emit({ field: 'apiKeyValue', value: $event })"
+              [placeholder]="formatVarPlaceholder('apiKey')"
+            />
+          </z-field>
+        </div>
+      }
+    </div>
+
+    <!-- Request Sub-Tabs: Headers / JSON Body / Assertions -->
+    <div class="api-row-between">
+      <z-segment
+        ariaLabel="Request-Konfiguration"
+        [options]="requestTabOptions()"
+        [value]="requestTab()"
+        (valueChange)="requestTabChange.emit($event)"
+      />
+
+      @if (requestTab() === 'headers') {
+        <div class="z-cluster">
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="headerPresetApply.emit({ key: 'Content-Type', value: 'application/json' })"
+          >
+            + JSON-Header
+          </button>
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="headerPresetApply.emit({ key: 'Authorization', value: bearerTokenTemplate })"
+          >
+            + Bearer Auth
+          </button>
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            (click)="addHeaderRow.emit()"
+          >
+            <z-icon name="add" size="sm" />
+            Header
+          </button>
+        </div>
+      }
+
+      @if (requestTab() === 'body') {
+        <div class="z-cluster">
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [disabled]="!requestBody().trim()"
+            (click)="formatJsonBody.emit()"
+          >
+            <z-icon name="data_object" size="sm" />
+            JSON formatieren
+          </button>
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            [disabled]="!requestBody().trim()"
+            (click)="minifyJsonBody.emit()"
+          >
+            Minimieren
+          </button>
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            [disabled]="!requestBody()"
+            (click)="requestBodyChange.emit('')"
+          >
+            Leeren
+          </button>
+        </div>
+      }
+
+      @if (requestTab() === 'assertions') {
+        <div class="z-cluster">
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="assertionPresetAdd.emit({ type: 'status_2xx' })"
+          >
+            + Status 2xx
+          </button>
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="assertionPresetAdd.emit({ type: 'latency_lt_ms', target: '', expected: '500' })"
+          >
+            + &lt; 500&nbsp;ms
+          </button>
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            (click)="addAssertionRow.emit()"
+          >
+            <z-icon name="add" size="sm" />
+            Assertion
+          </button>
+        </div>
+      }
+    </div>
+
+    <!-- SUB-TAB: HEADERS -->
+    @if (requestTab() === 'headers') {
+      @if (headerRows().length === 0) {
+        <p class="body-sm api-muted-p">
+          Noch keine Request-Header definiert. Nutze „+ Header“ oder einen Schnell-Preset wie JSON-Header oder Bearer Auth.
+        </p>
+      } @else {
+        <div class="api-kv-list">
+          @for (row of headerRows(); track row.id) {
+            <div class="api-kv-row">
+              <input
+                zInput
+                size="sm"
+                mono
+                [attr.aria-label]="'Header-Name Zeile ' + row.id"
+                [ngModel]="row.key"
+                (ngModelChange)="updateHeaderRow.emit({ id: row.id, field: 'key', value: $event })"
+                placeholder="Header-Name (z. B. Accept)"
+              />
+              <input
+                zInput
+                size="sm"
+                mono
+                [attr.aria-label]="'Header-Wert Zeile ' + row.id"
+                [ngModel]="row.value"
+                (ngModelChange)="updateHeaderRow.emit({ id: row.id, field: 'value', value: $event })"
+                placeholder="Wert (z. B. application/json)"
+              />
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                aria-label="Header entfernen"
+                (click)="removeHeaderRow.emit(row.id)"
+              >
+                <z-icon name="delete" size="sm" />
+              </button>
+            </div>
+          }
+        </div>
+      }
+    }
+
+    <!-- SUB-TAB: JSON BODY -->
+    @if (requestTab() === 'body') {
+      @if (!methodSupportsBody()) {
+        <z-alert status="info" role="status" aria-live="polite" icon="info" title="Body bei {{ method() }}-Requests">
+          HTTP-{{ method() }}-Requests senden in der Regel keinen Request-Body. Für JSON-Payloads wechsle auf POST, PUT oder PATCH.
+        </z-alert>
+      }
+
+      <z-field
+        label="Request-Body (JSON / Text)"
+        for="api-req-body"
+        hint="Tipp: Mit „JSON formatieren“ wird das JSON validiert und sauber eingerückt."
+      >
+        <textarea
+          zInput
+          mono
+          id="api-req-body"
+          class="ops-editor"
+          rows="8"
+          [ngModel]="requestBody()"
+          (ngModelChange)="requestBodyChange.emit($event)"
+          placeholder='{"key": "value"}'
+        ></textarea>
+      </z-field>
+    }
+
+    <!-- SUB-TAB: AUTOMATED ASSERTIONS -->
+    @if (requestTab() === 'assertions') {
+      @if (assertionRows().length === 0) {
+        <p class="body-sm api-muted-p">
+          Füge automatisierte Assertions hinzu, um Status-Codes, JSON-Felder, Header oder Antwortzeiten bei jedem Request automatisch zu prüfen.
+        </p>
+      } @else {
+        <div class="api-kv-list">
+          @for (row of assertionRows(); track row.id) {
+            @let meta = getAssertionMeta(row.type);
+            <div class="api-assertion-row">
+              <div class="api-assertion-grid">
+                <z-field label="Prüfungstyp" [for]="'api-assert-type-' + row.id">
+                  <z-select size="sm">
+                    <select
+                      [id]="'api-assert-type-' + row.id"
+                      [ngModel]="row.type"
+                      (ngModelChange)="updateAssertionRow.emit({ id: row.id, field: 'type', value: $event })"
+                    >
+                      @for (aType of assertionTypes; track aType.value) {
+                        <option [value]="aType.value">{{ aType.label }}</option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+
+                @if (meta.needsTarget) {
+                  <z-field [label]="meta.targetLabel" [for]="'api-assert-target-' + row.id">
+                    <input
+                      zInput
+                      size="sm"
+                      mono
+                      [id]="'api-assert-target-' + row.id"
+                      [ngModel]="row.target"
+                      (ngModelChange)="updateAssertionRow.emit({ id: row.id, field: 'target', value: $event })"
+                      [placeholder]="meta.targetPlaceholder"
+                    />
+                  </z-field>
+                } @else {
+                  <div>
+                    <span class="caption z-subtle">{{ meta.hint }}</span>
+                  </div>
+                }
+
+                @if (meta.needsExpected) {
+                  <z-field [label]="meta.expectedLabel" [for]="'api-assert-expected-' + row.id">
+                    <input
+                      zInput
+                      size="sm"
+                      mono
+                      [id]="'api-assert-expected-' + row.id"
+                      [ngModel]="row.expected"
+                      (ngModelChange)="updateAssertionRow.emit({ id: row.id, field: 'expected', value: $event })"
+                      [placeholder]="meta.expectedPlaceholder"
+                    />
+                  </z-field>
+                } @else {
+                  <div></div>
+                }
+
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  aria-label="Assertion entfernen"
+                  (click)="removeAssertionRow.emit(row.id)"
+                >
+                  <z-icon name="delete" size="sm" />
+                </button>
+              </div>
+            </div>
+          }
+        </div>
+      }
+    }
+  </div>
+</z-panel>

@@ -1,0 +1,345 @@
+<div class="z-stack">
+  <z-panel title="Blast-Radius &amp; Change-Impact Simulator" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      @if (report()) {
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          (click)="clearHighlights.emit()"
+        >
+          <z-icon name="layers_clear" size="sm" />
+          Graph-Markierung leeren
+        </button>
+      }
+    </div>
+
+    <div class="z-stack">
+      <div class="ops-form-row">
+        <z-field label="Ziele (Dateien, Symbole oder Routen — kommagetrennt)" for="ga-impact-targets">
+          <input
+            id="ga-impact-targets"
+            zInput
+            type="text"
+            name="impactTargets"
+            placeholder="z. B. internal/api/server.go, AuthService, /api/workspaces"
+            [ngModel]="targetsInput()"
+            (ngModelChange)="targetsInputChange.emit($event)"
+            (keydown.enter)="runAnalysis.emit(false)"
+          />
+        </z-field>
+
+        <z-field label="Maximale Tiefe (Hops)" for="ga-impact-max-hops">
+          <z-select>
+            <select
+              id="ga-impact-max-hops"
+              [ngModel]="maxHops()"
+              (ngModelChange)="maxHopsChange.emit($event)"
+            >
+              @for (hop of maxHopsOptions; track hop) {
+                <option [ngValue]="hop">{{ hop }} {{ hop === 1 ? 'Hop' : 'Hops' }}</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+      </div>
+
+      @if (quickTargetSuggestions().length > 0) {
+        <div class="ga-chip-list">
+          <span class="caption z-muted">Schnellauswahl (Top-Hubs):</span>
+          @for (node of quickTargetSuggestions(); track node.id) {
+            <button
+              type="button"
+              class="ga-chip-btn mono-sm"
+              (click)="appendTarget.emit(node.id)"
+            >
+              + {{ shortPath(node.id) }}
+            </button>
+          }
+        </div>
+      }
+
+      <div class="z-cluster">
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="running()"
+          (click)="runAnalysis.emit(false)"
+        >
+          <z-icon name="radar" size="sm" />
+          Impact analysieren
+        </button>
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [loading]="running()"
+          (click)="runAnalysis.emit(true)"
+        >
+          <z-icon name="difference" size="sm" />
+          Aktuellen Git-Diff prüfen
+        </button>
+      </div>
+
+      @if (error(); as err) {
+        <z-alert status="danger" title="Impact-Analyse fehlgeschlagen" icon="error">
+          {{ err }}
+        </z-alert>
+      }
+    </div>
+  </z-panel>
+
+  @if (report(); as rep) {
+    <!-- Impact KPI Strip -->
+    <z-panel title="Blast-Radius Ergebnis" headingLevel="3">
+      <div class="z-cluster" zPanelActions>
+        <z-badge [status]="riskBadgeStatus(rep.riskLevel)" [dot]="true">
+          Risiko: {{ riskLabel(rep.riskLevel) }} ({{ rep.riskScore }}/100)
+        </z-badge>
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          (click)="emitHighlights.emit(rep)"
+        >
+          <z-icon name="hub" size="sm" />
+          Auf Graph hervorheben
+        </button>
+      </div>
+
+      <div class="z-stack">
+        <z-metrics>
+          <z-metric
+            label="Risiko-Score"
+            [value]="formatInt(rep.riskScore)"
+            unit="/ 100"
+            [sub]="'Stufe: ' + riskLabel(rep.riskLevel)"
+            [percent]="rep.riskScore"
+          />
+          <z-metric
+            label="Direkt betroffen"
+            [value]="formatInt(rep.directCount)"
+            sub="Abstand 1 Hop"
+          />
+          <z-metric
+            label="Transitiv betroffen"
+            [value]="formatInt(rep.transitiveCount)"
+            [sub]="'Bis ' + rep.maxHops + ' Hops'"
+          />
+          <z-metric
+            label="Betroffene Routen"
+            [value]="formatInt((rep.affectedRoutes ?? []).length)"
+            sub="API / UI Endpunkte"
+          />
+          <z-metric
+            label="Betroffene Tests"
+            [value]="formatInt((rep.affectedTests ?? []).length)"
+            sub="Verknüpfte Test-Dateien"
+          />
+        </z-metrics>
+
+        @if (rep.summary) {
+          <z-alert [status]="riskAlertStatus(rep.riskLevel)" title="Zusammenfassung" icon="analytics">
+            {{ rep.summary }}
+          </z-alert>
+        }
+
+        @if ((rep.resolvedSeeds ?? []).length > 0) {
+          <div class="ga-chip-list">
+            <span class="caption z-muted">Aufgelöste Seed-Knoten:</span>
+            @for (seed of rep.resolvedSeeds ?? []; track seed.id) {
+              <button
+                type="button"
+                class="ga-chip-btn mono-sm"
+                (click)="inspectNode.emit(seed.id)"
+              >
+                <z-badge status="danger">Seed</z-badge>
+                {{ shortPath(seed.id) }}
+              </button>
+            }
+          </div>
+        }
+
+        @if ((rep.affectedSubsystems ?? []).length > 0) {
+          <div class="ga-chip-list">
+            <span class="caption z-muted">Betroffene Subsysteme:</span>
+            @for (sub of rep.affectedSubsystems ?? []; track sub) {
+              <z-badge status="neutral">{{ sub }}</z-badge>
+            }
+          </div>
+        }
+      </div>
+    </z-panel>
+
+    <!-- Affected Routes & Affected Tests -->
+    <div class="ops-grid-equal">
+      <z-panel title="Betroffene Routen" headingLevel="3">
+        <z-badge zPanelActions [status]="(rep.affectedRoutes ?? []).length > 0 ? 'warning' : 'neutral'">
+          {{ (rep.affectedRoutes ?? []).length }}
+        </z-badge>
+
+        @if ((rep.affectedRoutes ?? []).length === 0) {
+          <p class="body-sm ga-muted-p">Keine betroffenen API- oder UI-Routen im Radius.</p>
+        } @else {
+          <ul class="ga-scroll-list ga-plain-list" role="list">
+            @for (route of rep.affectedRoutes ?? []; track route.id) {
+              <li>
+                <button
+                  type="button"
+                  class="ga-card ga-card--clickable ga-card--info"
+                  (click)="inspectNode.emit(route.id)"
+                >
+                  <span class="ga-row-head">
+                    <span class="mono-sm">{{ route.label || route.id }}</span>
+                    <z-badge status="info">{{ route.subsystem }}</z-badge>
+                  </span>
+                  <span class="caption z-mono z-muted">{{ route.id }}</span>
+                </button>
+              </li>
+            }
+          </ul>
+        }
+      </z-panel>
+
+      <z-panel title="Betroffene Tests (Klick zum Inspizieren)" headingLevel="3">
+        <z-badge zPanelActions [status]="(rep.affectedTests ?? []).length > 0 ? 'success' : 'neutral'">
+          {{ (rep.affectedTests ?? []).length }}
+        </z-badge>
+
+        @if ((rep.affectedTests ?? []).length === 0) {
+          <p class="body-sm ga-muted-p">Keine direkt verknüpften Test-Dateien im Blast-Radius gefunden.</p>
+        } @else {
+          <ul class="ga-scroll-list ga-plain-list" role="list">
+            @for (testNode of rep.affectedTests ?? []; track testNode.id) {
+              <li>
+                <button
+                  type="button"
+                  class="ga-card ga-card--clickable ga-card--success"
+                  (click)="inspectNode.emit(testNode.id)"
+                >
+                  <span class="ga-row-head">
+                    <span class="mono-sm">{{ testNode.file || testNode.label || testNode.id }}</span>
+                    <z-badge status="success">Test</z-badge>
+                  </span>
+                  <span class="caption z-muted">{{ testNode.subsystem }} · Grad {{ testNode.degree }}</span>
+                </button>
+              </li>
+            }
+          </ul>
+        }
+      </z-panel>
+    </div>
+
+    <!-- Co-Change Warnings & Recommended Test Commands -->
+    <div class="ops-grid-equal">
+      <z-panel title="Co-Change-Warnungen" headingLevel="3">
+        <z-badge zPanelActions [status]="(rep.coChangeFiles ?? []).length > 0 ? 'warning' : 'neutral'">
+          {{ (rep.coChangeFiles ?? []).length }}
+        </z-badge>
+
+        @if ((rep.coChangeFiles ?? []).length === 0) {
+          <p class="body-sm ga-muted-p">Keine zusätzlichen temporären Co-Change-Warnungen.</p>
+        } @else {
+          <div class="z-stack">
+            <p class="caption ga-muted-p">
+              Diese Dateien wurden in der Git-Historie häufig zusammen mit den Ziel-Dateien geändert:
+            </p>
+            <div class="ga-chip-list">
+              @for (file of rep.coChangeFiles ?? []; track file) {
+                <button
+                  type="button"
+                  class="ga-chip-btn mono-sm"
+                  (click)="inspectNode.emit(file)"
+                >
+                  <z-icon name="warning" size="sm" />
+                  {{ file }}
+                </button>
+              }
+            </div>
+          </div>
+        }
+      </z-panel>
+
+      <z-panel title="Empfohlene Test-Kommandos" headingLevel="3">
+        @if ((rep.recommendedCommands ?? []).length > 1) {
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            zPanelActions
+            (click)="copyText.emit({ text: (rep.recommendedCommands ?? []).join('\n'), label: 'Alle Test-Kommandos' })"
+          >
+            <z-icon name="content_copy" size="sm" />
+            Alle kopieren
+          </button>
+        }
+
+        @if ((rep.recommendedCommands ?? []).length === 0) {
+          <p class="body-sm ga-muted-p">Keine spezifischen Test-Kommandos abgeleitet.</p>
+        } @else {
+          <ul class="ga-list ga-plain-list" role="list">
+            @for (cmd of rep.recommendedCommands ?? []; track cmd) {
+              <li class="ga-cmd-row">
+                <code class="mono-sm ga-cmd-text">{{ cmd }}</code>
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  (click)="copyText.emit({ text: cmd, label: 'Test-Kommando' })"
+                >
+                  <z-icon name="content_copy" size="sm" />
+                  Kopieren<span class="z-visually-hidden">: {{ cmd }}</span>
+                </button>
+              </li>
+            }
+          </ul>
+        }
+      </z-panel>
+    </div>
+
+    <!-- Detailed Affected Nodes Table -->
+    @if ((rep.affectedNodes ?? []).length > 0) {
+      <z-panel title="Betroffene Knoten im Detail" headingLevel="3">
+        <z-badge zPanelActions status="neutral">{{ (rep.affectedNodes ?? []).length }} Knoten</z-badge>
+        <z-table-container ariaLabel="Betroffene Knoten der Blast-Radius-Analyse">
+          <table zTable>
+            <caption class="z-visually-hidden">Betroffene Knoten der Blast-Radius-Analyse</caption>
+            <thead>
+              <tr>
+                <th scope="col">Knoten</th>
+                <th scope="col">Art</th>
+                <th scope="col" zNum>Hops</th>
+                <th scope="col">Via</th>
+                <th scope="col" zNum>Score</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (item of (rep.affectedNodes ?? []).slice(0, 60); track item.node.id + '-' + item.distance) {
+                <tr>
+                  <td>
+                    <button
+                      type="button"
+                      class="ga-link-btn mono-sm"
+                      (click)="inspectNode.emit(item.node.id)"
+                    >
+                      {{ item.node.file || item.node.id }}
+                    </button>
+                  </td>
+                  <td>
+                    <z-badge [status]="impactKindBadgeStatus(item.impactKind)">
+                      {{ impactKindLabel(item.impactKind) }}
+                    </z-badge>
+                  </td>
+                  <td zNum>{{ item.distance }}</td>
+                  <td class="mono-sm z-muted">{{ shortPath(item.via) }}</td>
+                  <td zNum>{{ formatPercent(item.score) }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      </z-panel>
+    }
+  }
+</div>

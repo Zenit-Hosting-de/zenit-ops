@@ -1,0 +1,327 @@
+@let item = task();
+<div class="task-card__head">
+  <div class="task-card__title-wrap">
+    <z-icon name="drag_indicator" size="sm" class="task-card__grip" aria-hidden="true" />
+    <span class="title-sm task-card__title" role="heading" aria-level="3">{{ item.title }}</span>
+  </div>
+  <z-badge [status]="priorityBadgeStatus(item.priority)">
+    {{ priorityLabel(item.priority) }}
+  </z-badge>
+</div>
+
+@if (item.description) {
+  <p class="caption z-muted task-card__desc">{{ item.description }}</p>
+}
+
+<!-- Metadata: Category, Triage Status, Target Layer, Goal, Dependencies, Branch, Forge Issue, Tags -->
+<div class="task-card__section">
+  <z-badge [status]="categoryBadgeStatus(item.category)">
+    {{ categoryLabel(item.category) }}
+  </z-badge>
+
+  @if (item.triageStatus) {
+    <z-badge
+      [status]="triageBadgeStatus(item.triageStatus)"
+      [dot]="item.triageStatus === 'running'"
+    >
+      {{ triageStatusLabel(item.triageStatus) }}
+    </z-badge>
+  }
+
+  <z-badge [status]="item.targetLayer ? 'info' : 'neutral'">
+    {{ layerLabel(item.targetLayer, layers()) }}
+  </z-badge>
+
+  @if (item.goalId) {
+    <a class="task-badge-link" routerLink="/goals">
+      <z-badge status="info">
+        Goal: {{ resolveGoalLabel(item.goalId, goals()) }}
+      </z-badge>
+    </a>
+  }
+
+  @if (item.dependsOn && item.dependsOn.length > 0) {
+    <z-badge status="warning">
+      {{ item.dependsOn.length }} {{ item.dependsOn.length === 1 ? 'Abhängigkeit' : 'Abhängigkeiten' }}
+    </z-badge>
+  }
+
+  @if (item.branch) {
+    <z-badge status="neutral">
+      <span class="z-mono">{{ item.branch }}</span>
+    </z-badge>
+  }
+
+  @if (safeExternalUrl(item.forgeIssueUrl); as issueUrl) {
+    <a
+      class="task-badge-link"
+      [href]="issueUrl"
+      target="_blank"
+      rel="noopener noreferrer"
+      [attr.aria-label]="forgeIssueLabel(item) + ' (öffnet in neuem Tab)'"
+    >
+      <z-badge status="info">{{ forgeIssueLabel(item) }} ↗</z-badge>
+    </a>
+  } @else if (item.githubIssue) {
+    <z-badge status="neutral">Issue #{{ item.githubIssue }}</z-badge>
+  }
+
+  @for (tag of item.tags; track tag) {
+    <z-badge status="neutral">{{ tag }}</z-badge>
+  }
+</div>
+
+<!-- Compact Triage Findings on Card -->
+@if (hasTriageInfo(item)) {
+  <div
+    class="task-triage-box"
+    [class.task-triage-box--done]="item.triageStatus === 'done'"
+    [class.task-triage-box--failed]="item.triageStatus === 'failed'"
+  >
+    @if (item.triageError) {
+      <p class="caption task-triage-box__text" role="alert">
+        <strong>Triage-Fehler:</strong> {{ item.triageError }}
+      </p>
+    }
+    @if (item.triageSummary) {
+      <div class="task-triage-box__row">
+        <span class="caption"><strong>Ist-Zustand:</strong> {{ item.triageSummary }}</span>
+      </div>
+    }
+    @if (item.triageRootCause) {
+      <div class="task-triage-box__row">
+        <span class="caption z-muted"><strong>Ursache:</strong> {{ item.triageRootCause }}</span>
+      </div>
+    }
+    @if (item.triageFixPlan) {
+      <div class="task-triage-box__row">
+        <span class="caption z-muted"><strong>Fix-Vorschlag:</strong> {{ item.triageFixPlan }}</span>
+      </div>
+    }
+    @if (item.triageAffectedFiles && item.triageAffectedFiles.length > 0) {
+      <div class="task-triage-box__files">
+        @for (file of item.triageAffectedFiles.slice(0, 3); track file) {
+          <z-badge status="neutral"><span class="z-mono">{{ file }}</span></z-badge>
+        }
+        @if (item.triageAffectedFiles.length > 3) {
+          <z-badge status="neutral">+{{ item.triageAffectedFiles.length - 3 }} Dateien</z-badge>
+        }
+      </div>
+    }
+  </div>
+}
+
+<!-- Inline Auto-Triage Switch per Ticket -->
+<div class="task-card__triage-switch">
+  <span class="caption z-muted">Auto-Triage</span>
+  <z-toggle
+    [checked]="!!item.autoTriage"
+    [disabled]="busyTaskId() === item.id"
+    [ariaLabel]="'Auto-Triage für ' + item.title"
+    (checkedChange)="toggleAutoTriage.emit({ task: item, enabled: $event })"
+  />
+</div>
+
+<!-- Linked Execution Badges: Job, Pipeline Run, PR URLs -->
+@if (item.jobId || item.pipelineRunId || (item.prUrls && item.prUrls.length > 0)) {
+  <div class="task-card__section">
+    @if (item.jobId) {
+      <a class="task-badge-link" routerLink="/mission-control">
+        <z-badge status="info">
+          <span class="z-mono">Job {{ item.jobId.slice(0, 8) }} <span aria-hidden="true">↗</span></span>
+        </z-badge>
+      </a>
+    }
+    @if (item.pipelineRunId) {
+      <a
+        class="task-badge-link"
+        routerLink="/pipelines"
+        [queryParams]="{ runId: item.pipelineRunId }"
+      >
+        <z-badge status="info">
+          <span class="z-mono">Pipeline {{ item.pipelineRunId.slice(0, 8) }} <span aria-hidden="true">↗</span></span>
+        </z-badge>
+      </a>
+    }
+    @if (item.prUrls && item.prUrls.length > 0) {
+      @for (prUrl of item.prUrls; track prUrl; let prIdx = $index) {
+        @if (safeExternalUrl(prUrl); as safePrUrl) {
+          <a
+            class="task-badge-link"
+            [href]="safePrUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            [attr.aria-label]="prBadgeLabel(safePrUrl, prIdx) + ' (öffnet in neuem Tab)'"
+          >
+            <z-badge status="success">{{ prBadgeLabel(safePrUrl, prIdx) }} ↗</z-badge>
+          </a>
+        }
+      }
+    }
+  </div>
+}
+
+<!-- Quick Status Move Buttons -->
+<div class="task-card__section">
+  @if (item.status === 'backlog') {
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [attr.aria-label]="'In Arbeit: ' + item.title"
+      [disabled]="busyTaskId() === item.id"
+      (click)="moveTask.emit({ task: item, status: 'in_progress' })"
+    >
+      → In Arbeit
+    </button>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [attr.aria-label]="'Erledigt: ' + item.title"
+      [disabled]="busyTaskId() === item.id"
+      (click)="moveTask.emit({ task: item, status: 'done' })"
+    >
+      ✓ Erledigt
+    </button>
+  } @else if (item.status === 'in_progress') {
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [attr.aria-label]="'Backlog: ' + item.title"
+      [disabled]="busyTaskId() === item.id"
+      (click)="moveTask.emit({ task: item, status: 'backlog' })"
+    >
+      ← Backlog
+    </button>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [attr.aria-label]="'Review: ' + item.title"
+      [disabled]="busyTaskId() === item.id"
+      (click)="moveTask.emit({ task: item, status: 'review' })"
+    >
+      → Review
+    </button>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [attr.aria-label]="'Erledigt: ' + item.title"
+      [disabled]="busyTaskId() === item.id"
+      (click)="moveTask.emit({ task: item, status: 'done' })"
+    >
+      ✓ Erledigt
+    </button>
+  } @else if (item.status === 'review') {
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [attr.aria-label]="'In Arbeit: ' + item.title"
+      [disabled]="busyTaskId() === item.id"
+      (click)="moveTask.emit({ task: item, status: 'in_progress' })"
+    >
+      ← In Arbeit
+    </button>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [attr.aria-label]="'Erledigt: ' + item.title"
+      [disabled]="busyTaskId() === item.id"
+      (click)="moveTask.emit({ task: item, status: 'done' })"
+    >
+      ✓ Erledigt
+    </button>
+  } @else {
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [attr.aria-label]="'Review: ' + item.title"
+      [disabled]="busyTaskId() === item.id"
+      (click)="moveTask.emit({ task: item, status: 'review' })"
+    >
+      ← Review
+    </button>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [attr.aria-label]="'Backlog: ' + item.title"
+      [disabled]="busyTaskId() === item.id"
+      (click)="moveTask.emit({ task: item, status: 'backlog' })"
+    >
+      ↺ Backlog
+    </button>
+  }
+</div>
+
+<!-- Fix, Triage, Agent, Edit & Delete Actions -->
+<div class="task-card__actions">
+  <button
+    zBtn="primary"
+    size="sm"
+    type="button"
+    [attr.aria-label]="'Fix starten: ' + item.title"
+    [loading]="fixingTaskId() === item.id"
+    [disabled]="busyTaskId() === item.id"
+    (click)="fixTask.emit(item)"
+  >
+    <z-icon name="build" size="sm" />
+    Fix starten
+  </button>
+
+  <button
+    zBtn="secondary"
+    size="sm"
+    type="button"
+    [attr.aria-label]="'KI prüfen: ' + item.title"
+    [loading]="triagingTaskId() === item.id || item.triageStatus === 'running'"
+    [disabled]="busyTaskId() === item.id"
+    (click)="triageTask.emit(item)"
+  >
+    <z-icon name="psychology" size="sm" />
+    KI prüfen
+  </button>
+
+  <button
+    zBtn="ghost"
+    size="sm"
+    type="button"
+    [attr.aria-label]="'Agent: ' + item.title"
+    [loading]="launchingTaskId() === item.id && launchMode() === 'agent'"
+    [disabled]="busyTaskId() === item.id"
+    (click)="launchTask.emit({ task: item, mode: 'agent' })"
+  >
+    <z-icon name="send" size="sm" />
+    Agent
+  </button>
+
+  <button
+    zBtn="ghost"
+    size="sm"
+    type="button"
+    [attr.aria-label]="'Bearbeiten: ' + item.title"
+    [disabled]="busyTaskId() === item.id"
+    (click)="editTask.emit(item)"
+  >
+    <z-icon name="edit" size="sm" />
+    Bearbeiten
+  </button>
+
+  <button
+    zBtn="danger"
+    size="sm"
+    type="button"
+    [attr.aria-label]="'Löschen: ' + item.title"
+    [disabled]="busyTaskId() === item.id"
+    (click)="deleteTask.emit(item)"
+  >
+    <z-icon name="delete" size="sm" />
+    Löschen
+  </button>
+</div>

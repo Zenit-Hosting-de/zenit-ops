@@ -1,0 +1,94 @@
+@if (eventDrivenCount() > 0) {
+  <div class="auto-event-sim" role="group" aria-label="Event-Trigger Simulator">
+    <div class="z-cluster">
+      <z-icon name="bolt" size="sm" />
+      <span class="title-sm">Event-Trigger testen (n8n-Simulator)</span>
+      <span class="caption z-muted">
+        Löst alle aktivierten Automationen für das gewählte Event inkl. Folge-Ketten aus.
+      </span>
+    </div>
+    <div class="auto-event-sim__controls">
+      <z-select>
+        <select
+          aria-label="Test-Event auswählen"
+          [ngModel]="testEventName()"
+          (ngModelChange)="testEventNameChange.emit($event)"
+        >
+          @for (opt of testEventOptions; track opt.value) {
+            <option [value]="opt.value">{{ opt.label }}</option>
+          }
+        </select>
+      </z-select>
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="triggeringEvent()"
+        (click)="triggerTestEvent.emit()"
+      >
+        <z-icon name="play_arrow" size="sm" />
+        Test-Event auslösen
+      </button>
+    </div>
+  </div>
+}
+
+@if (workflowChains().length > 0) {
+  <div class="auto-canvas" role="group" aria-label="Visuelle Workflow-Ketten">
+    <div class="z-cluster auto-canvas-head">
+      <div class="z-cluster">
+        <z-icon name="account_tree" size="sm" />
+        <span class="title-sm">Visuelle Workflow-Ketten ({{ workflowChains().length }})</span>
+      </div>
+      <span class="caption z-muted">Automatisch aufgelöste Event- &amp; On-Success-Flows</span>
+    </div>
+
+    @for (chain of workflowChains(); track chain.root.id) {
+      <div class="auto-canvas-row">
+        <div class="auto-canvas-nodes">
+          <div class="auto-canvas-node auto-canvas-node--trigger">
+            <z-icon [name]="chain.root.triggerEvent ? 'bolt' : 'schedule'" size="sm" />
+            <span class="caption z-mono">
+              {{ chain.root.triggerEvent ? getTriggerEventLabel(chain.root.triggerEvent) : (chain.root.cronExpr || ('alle ' + chain.root.intervalMinutes + 'm')) }}
+            </span>
+          </div>
+
+          @for (step of chain.steps; track step.id) {
+            <span class="auto-flow-arrow" aria-hidden="true">→</span>
+            <div
+              class="auto-canvas-node"
+              [class.auto-canvas-node--ok]="step.lastStatus === 'ok'"
+              [class.auto-canvas-node--error]="step.lastStatus === 'error'"
+              [class.auto-canvas-node--running]="step.lastStatus === 'running'"
+            >
+              <span class="body-sm">{{ step.name }}</span>
+              <z-badge [status]="getStatusBadgeStatus(step.lastStatus)" [dot]="true">
+                {{ getStatusLabel(step.lastStatus) }}
+              </z-badge>
+            </div>
+          }
+
+          @for (failName of chain.failureTargets; track failName) {
+            <z-badge status="danger">Fehler → {{ failName }}</z-badge>
+          }
+          @if (chain.hasWebhookAlert) {
+            <z-badge status="info">Webhook-Alert</z-badge>
+          }
+        </div>
+
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          [attr.aria-label]="'Flow starten: ' + chain.root.name"
+          [loading]="runningId() === chain.root.id"
+          [disabled]="runningId() === chain.root.id || chain.root.lastStatus === 'running'"
+          (click)="runChain.emit(chain.root)"
+        >
+          <z-icon name="play_arrow" size="sm" />
+          Flow starten
+        </button>
+      </div>
+    }
+  </div>
+}

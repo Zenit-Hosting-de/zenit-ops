@@ -1,0 +1,503 @@
+@let cfg = swarmConfig();
+<div class="z-stack">
+  <!-- Section A: Multi-Specialist Swarm Launcher -->
+  <z-panel title="1-Klick Multi-Spezialisten-Swarm (bis zu 32 Subagents parallel)">
+    <div class="z-cluster" zPanelActions>
+      <z-badge
+        [status]="activeRunsCount() >= maxParallelSwarm ? 'danger' : activeRunsCount() > 0 ? 'info' : 'success'"
+        [dot]="activeRunsCount() > 0"
+      >
+        {{ activeRunsCount() }} / {{ maxParallelSwarm }} parallel aktiv
+      </z-badge>
+      <z-badge status="neutral">{{ selectedSwarmIds().length }} ausgewählt</z-badge>
+    </div>
+
+    <div class="z-stack">
+      <div class="sa-preset-strip">
+        <span class="caption z-muted">Swarm-Presets:</span>
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          (click)="selectPreset.emit('full-audit')"
+        >
+          <z-icon name="auto_awesome" size="sm" />
+          Voll-Audit: Security + Qualität + Perf + UI + API
+        </button>
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          (click)="selectPreset.emit('quality-tests')"
+        >
+          Qualität + Tests + Refactoring
+        </button>
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          (click)="selectPreset.emit('installed')"
+        >
+          Alle installierten ({{ workspaceAgentsCount() }})
+        </button>
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          (click)="clearSelection.emit()"
+        >
+          Auswahl leeren
+        </button>
+      </div>
+
+      @if (swarmCandidates().length === 0) {
+        <z-empty-state title="Keine Spezialisten verfügbar">
+          Lade den Katalog neu oder lege eigene Subagents an.
+        </z-empty-state>
+      } @else {
+        <div class="sa-swarm-grid">
+          @for (cand of swarmCandidates(); track cand.id) {
+            @let selected = selectedSwarmIds().includes(cand.id);
+            <label
+              class="sa-swarm-card"
+              [class.sa-swarm-card--selected]="selected"
+            >
+              <z-checkbox
+                [checked]="selected"
+                (checkedChange)="toggleSelection.emit({ id: cand.id, checked: $event })"
+                [ariaLabel]="cand.title + ' für Parallel-Swarm auswählen'"
+              />
+              <div class="sa-swarm-card__body">
+                <div class="z-cluster sa-swarm-card__head">
+                  <div class="z-cluster sa-swarm-card__title-wrap">
+                    <z-icon [name]="cand.icon" size="sm" />
+                    <span class="title-sm">{{ cand.title }}</span>
+                  </div>
+                  @if (!cand.installed) {
+                    <z-badge status="neutral">Auto-Install</z-badge>
+                  }
+                </div>
+                <div class="z-cluster">
+                  <span class="caption z-mono z-subtle">{{ cand.id }}</span>
+                  <z-badge [status]="accessBadgeStatus(cand.access)">{{ cand.access }}</z-badge>
+                  @if (cand.model) {
+                    <z-badge [status]="modelBadgeStatus(cand.model)">
+                      {{ formatModelEffort(cand.model, cand.effort) }}
+                    </z-badge>
+                  }
+                </div>
+              </div>
+            </label>
+          }
+        </div>
+      }
+
+      <div class="ops-form-row">
+        <z-field label="Provider-Override (optional)" for="swarm-provider">
+          <z-select>
+            <select
+              id="swarm-provider"
+              name="swarmProvider"
+              [ngModel]="cfg.provider"
+              (ngModelChange)="patchSwarmConfig({ provider: $event })"
+            >
+              <option value="">Spezialist-Spec / Workspace-Standard</option>
+              <option value="antigravity">Antigravity (agy)</option>
+              <option value="claude-code">Claude Code (claude)</option>
+              <option value="codex">Codex CLI (codex)</option>
+              <option value="gemini-cli">Gemini CLI (gemini)</option>
+              <option value="custom">Custom CLI</option>
+            </select>
+          </z-select>
+        </z-field>
+
+        <z-field label="Modell-Override (optional)" for="swarm-model">
+          <input
+            zInput
+            id="swarm-model"
+            name="swarmModel"
+            [mono]="true"
+            [ngModel]="cfg.model"
+            (ngModelChange)="patchSwarmConfig({ model: $event })"
+            placeholder="Leer = Spec-Modell, oder z. B. gemini-4-hydrogen"
+          />
+        </z-field>
+
+        <z-field label="Effort-Override (optional)" for="swarm-effort">
+          <z-select>
+            <select
+              id="swarm-effort"
+              name="swarmEffort"
+              [ngModel]="cfg.effort"
+              (ngModelChange)="patchSwarmConfig({ effort: $event })"
+            >
+              <option value="">Spezialist-Spec / Auto</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+              <option value="xhigh">xhigh</option>
+            </select>
+          </z-select>
+        </z-field>
+      </div>
+
+      <div class="sa-preset-strip">
+        <span class="caption z-muted">Modell-Override Schnellwahl:</span>
+        <button
+          [zBtn]="cfg.provider === 'antigravity' && cfg.model === 'gemini-4-hydrogen' && cfg.effort === 'high' ? 'primary' : 'secondary'"
+          size="sm"
+          type="button"
+          [attr.aria-pressed]="cfg.provider === 'antigravity' && cfg.model === 'gemini-4-hydrogen' && cfg.effort === 'high'"
+          (click)="applySwarmModelPreset('antigravity', 'gemini-4-hydrogen', 'high')"
+        >
+          <z-icon name="bolt" size="sm" />
+          gemini-4-hydrogen · high (4x Quota · empfohlen für Swarm)
+        </button>
+        <button
+          [zBtn]="cfg.provider === 'antigravity' && cfg.model === 'gemini-4-neon' && cfg.effort === 'high' ? 'primary' : 'secondary'"
+          size="sm"
+          type="button"
+          [attr.aria-pressed]="cfg.provider === 'antigravity' && cfg.model === 'gemini-4-neon' && cfg.effort === 'high'"
+          (click)="applySwarmModelPreset('antigravity', 'gemini-4-neon', 'high')"
+        >
+          gemini-4-neon · high
+        </button>
+        <button
+          [zBtn]="cfg.provider === 'antigravity' && cfg.model === 'gemini-4-neon-xhigh' ? 'primary' : 'secondary'"
+          size="sm"
+          type="button"
+          [attr.aria-pressed]="cfg.provider === 'antigravity' && cfg.model === 'gemini-4-neon-xhigh'"
+          (click)="applySwarmModelPreset('antigravity', 'gemini-4-neon-xhigh', '')"
+        >
+          gemini-4-neon-xhigh
+        </button>
+        @if (cfg.provider || cfg.model || cfg.effort) {
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="applySwarmModelPreset('', '', '')"
+          >
+            Spec-Standard
+          </button>
+        }
+      </div>
+
+      <z-field
+        label="Optionales gemeinsames Ziel / Fokus-Prompt"
+        for="swarm-prompt"
+        hint="Leer lassen, um für jeden Spezialisten automatisch seinen konfigurierten Default-Prompt zu nutzen. Strg+Enter / Cmd+Enter startet den Swarm."
+      >
+        <textarea
+          zInput
+          id="swarm-prompt"
+          name="swarmPrompt"
+          rows="2"
+          [ngModel]="cfg.prompt"
+          (ngModelChange)="patchSwarmConfig({ prompt: $event })"
+          (keydown)="onSwarmPromptKeydown($event)"
+          placeholder="z. B. Prüfe alle kürzlich geänderten Dateien im Bereich Auth, Pipelines und Subagents auf Schwachstellen, Performance-Engpässe und UI-Konsistenz."
+        ></textarea>
+      </z-field>
+
+      <div class="z-cluster">
+        <button
+          zBtn="primary"
+          type="button"
+          [loading]="launchingSwarm()"
+          [disabled]="selectedSwarmIds().length === 0"
+          (click)="launchSwarm.emit()"
+          title="Parallel-Swarm starten (Strg+Enter / Cmd+Enter im Prompt)"
+        >
+          <z-icon name="rocket_launch" size="sm" />
+          Ausgewählte parallel starten ({{ selectedSwarmIds().length }})
+        </button>
+        <z-checkbox
+          [checked]="cfg.keepWorktree"
+          (checkedChange)="patchSwarmConfig({ keepWorktree: $event })"
+        >
+          Worktrees für Diff &amp; Merge behalten
+        </z-checkbox>
+      </div>
+    </div>
+  </z-panel>
+
+  <!-- Inline Worktree Diff Viewer Panel -->
+  @if (activeDiff(); as diff) {
+    <app-subagent-worktree-diff
+      [diff]="diff"
+      [mergeStrategy]="getMergeStrategy(diff.runId)"
+      [merging]="mergingRunId() === diff.runId"
+      [cleaning]="cleaningRunId() === diff.runId"
+      (mergeStrategyChange)="mergeStrategyChange.emit({ runId: diff.runId, strategy: $event })"
+      (merge)="mergeWorktree.emit($event)"
+      (cleanup)="cleanupWorktree.emit($event)"
+      (closePanel)="closeDiffPanel.emit()"
+    />
+  }
+
+  <!-- Section B: Live Subagent Runs Dashboard -->
+  <z-panel [title]="'Live Subagent-Läufe (' + runs().length + ')'">
+    <div class="z-cluster" zPanelActions>
+      @if (hasActiveRuns()) {
+        <z-badge status="info" [dot]="true">Auto-Refresh 3s</z-badge>
+      }
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="loadingRuns()"
+        (click)="refreshRuns.emit(true)"
+      >
+        <z-icon name="refresh" size="sm" />
+        Aktualisieren
+      </button>
+    </div>
+
+    <div class="z-stack">
+      <div class="sa-filter-pills" role="group" aria-label="Läufe nach Status filtern">
+        <button
+          type="button"
+          class="sa-pill"
+          [class.sa-pill--active]="runFilter() === 'all'"
+          [attr.aria-pressed]="runFilter() === 'all'"
+          (click)="runFilterChange.emit('all')"
+        >
+          Alle ({{ runs().length }})
+        </button>
+        <button
+          type="button"
+          class="sa-pill"
+          [class.sa-pill--active]="runFilter() === 'active'"
+          [attr.aria-pressed]="runFilter() === 'active'"
+          (click)="runFilterChange.emit('active')"
+        >
+          Aktiv ({{ activeRunsCount() }})
+        </button>
+        <button
+          type="button"
+          class="sa-pill"
+          [class.sa-pill--active]="runFilter() === 'completed'"
+          [attr.aria-pressed]="runFilter() === 'completed'"
+          (click)="runFilterChange.emit('completed')"
+        >
+          Abgeschlossen ({{ completedRunsCount() }})
+        </button>
+        <button
+          type="button"
+          class="sa-pill"
+          [class.sa-pill--active]="runFilter() === 'failed'"
+          [attr.aria-pressed]="runFilter() === 'failed'"
+          (click)="runFilterChange.emit('failed')"
+        >
+          Fehlgeschlagen ({{ failedRunsCount() }})
+        </button>
+        <button
+          type="button"
+          class="sa-pill"
+          [class.sa-pill--active]="runFilter() === 'worktree'"
+          [attr.aria-pressed]="runFilter() === 'worktree'"
+          (click)="runFilterChange.emit('worktree')"
+        >
+          Mit Worktree ({{ worktreeRunsCount() }})
+        </button>
+      </div>
+
+      @if (filteredRuns().length === 0) {
+        <z-empty-state title="Keine Subagent-Läufe vorhanden">
+          Wähle oben ein oder mehrere Spezialisten aus und klicke auf „Ausgewählte parallel starten“, um sie gleichzeitig auszuführen.
+        </z-empty-state>
+      } @else {
+        <div class="sa-run-list">
+          @for (run of filteredRuns(); track run.id) {
+            @let isActive = isActiveRunStatus(run.status);
+            @let hasActiveWT = hasActiveWorktree(run);
+            @let merged = mergeResults()[run.id];
+            <article class="sa-run-card" [class]="runCardClass(run.status)">
+              <div class="sa-run-head">
+                <div class="z-cluster">
+                  <z-badge [status]="runStatusBadge(run.status)" [dot]="true">
+                    {{ run.status }}
+                  </z-badge>
+                  <span class="title-sm">{{ run.subagentTitle || run.subagentId }}</span>
+                  <span class="caption z-mono z-subtle">{{ run.subagentId }} · {{ run.id }}</span>
+                  @if (run.access) {
+                    <z-badge [status]="accessBadgeStatus(run.access)">{{ run.access }}</z-badge>
+                  }
+                  @if (run.model || run.effort) {
+                    <z-badge [status]="modelBadgeStatus(run.model)">
+                      {{ formatModelEffort(run.model, run.effort) }}
+                    </z-badge>
+                  } @else {
+                    <z-badge status="neutral">{{ run.provider }}</z-badge>
+                  }
+                  @if (run.layerId) {
+                    <z-badge status="neutral">Layer: {{ run.layerId }}</z-badge>
+                  }
+                </div>
+
+                <div class="z-cluster">
+                  <span class="caption z-mono z-muted">
+                    {{ formatDuration(runElapsedSec(run, nowTick())) }}
+                  </span>
+                  <span class="caption z-mono z-subtle">
+                    {{ formatTime(run.createdAt) }}
+                  </span>
+                </div>
+              </div>
+
+              @if (run.usingWorktree || run.branch || (run.changedFiles?.length ?? 0) > 0 || run.reviewSafe !== undefined) {
+                <div class="z-cluster">
+                  @if (run.branch) {
+                    <z-badge status="info">{{ run.branch }}</z-badge>
+                  }
+                  @if (hasActiveWT) {
+                    <z-badge status="success">Worktree aktiv</z-badge>
+                  } @else if (run.worktreeCleaned) {
+                    <z-badge status="neutral">Worktree aufgeräumt</z-badge>
+                  }
+                  @if ((run.changedFiles?.length ?? 0) > 0) {
+                    <z-badge status="warning">{{ run.changedFiles!.length }} geänderte Datei(en)</z-badge>
+                  }
+                  @if (run.reviewSafe === true) {
+                    <z-badge status="success">Diff OK</z-badge>
+                  } @else if (run.reviewSafe === false) {
+                    <z-badge status="danger">Diff kritisch</z-badge>
+                  }
+                </div>
+              }
+
+              <div class="caption z-muted">
+                <strong>Auftrag:</strong> {{ truncateText(run.prompt, 240) }}
+              </div>
+
+              @if (run.error) {
+                <z-alert status="danger" role="alert" title="Fehler im Subagent-Lauf">
+                  {{ run.error }}
+                </z-alert>
+              }
+
+              @if (merged) {
+                <z-alert status="success" role="status" aria-live="polite" [title]="'In ' + merged.targetBranch + ' gemergt (' + merged.strategy + ')'">
+                  {{ merged.message || ('Commit ' + (merged.commitSha || '') + ' erfolgreich übernommen.') }}
+                </z-alert>
+              }
+
+              @if (run.summary || run.output) {
+                <div class="z-stack sa-run-detail">
+                  @if (run.summary && !expandedOutputs().has(run.id)) {
+                    <p class="body-sm sa-run-summary">
+                      {{ run.summary }}
+                    </p>
+                  }
+                  @if (expandedOutputs().has(run.id) && (run.output || run.summary)) {
+                    <pre [id]="'sa-run-output-' + run.id" class="sa-run-output mono-sm" tabindex="0">{{ run.output || run.summary }}</pre>
+                  }
+                  @if (run.output && run.output !== run.summary) {
+                    <div>
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        [attr.aria-expanded]="expandedOutputs().has(run.id)"
+                        [attr.aria-controls]="expandedOutputs().has(run.id) ? 'sa-run-output-' + run.id : null"
+                        [attr.aria-label]="(expandedOutputs().has(run.id) ? 'Ausgabe einklappen' : 'Vollständigen Bericht anzeigen') + ': ' + (run.subagentTitle || run.subagentId) + ' (' + run.id + ')'"
+                        (click)="toggleOutputExpanded.emit(run.id)"
+                      >
+                        <z-icon [name]="expandedOutputs().has(run.id) ? 'expand_less' : 'expand_more'" size="sm" />
+                        {{ expandedOutputs().has(run.id) ? 'Ausgabe einklappen' : 'Vollständigen Bericht anzeigen' }}
+                      </button>
+                    </div>
+                  }
+                </div>
+              }
+
+              @if (run.reviewFindings && run.reviewFindings.length > 0) {
+                <div class="z-stack sa-run-detail">
+                  <span class="caption"><strong>Diff-Review Findings ({{ run.reviewFindings.length }}):</strong></span>
+                  @for (f of run.reviewFindings.slice(0, 5); track f.file + (f.line ?? 0) + f.message) {
+                    <div class="sa-finding-row caption">
+                      <z-badge [status]="f.severity === 'critical' ? 'danger' : f.severity === 'warning' ? 'warning' : 'info'">
+                        {{ f.severity }}
+                      </z-badge>
+                      <span class="z-mono">{{ f.file }}{{ f.line ? ':' + f.line : '' }}</span>
+                      <span>{{ f.message }}</span>
+                    </div>
+                  }
+                </div>
+              }
+
+              <div class="z-cluster">
+                @if (isActive) {
+                  <button
+                    zBtn="danger"
+                    size="sm"
+                    type="button"
+                    [loading]="cancelingRunId() === run.id"
+                    [attr.aria-label]="'Abbrechen: ' + (run.subagentTitle || run.subagentId) + ' (' + run.id + ')'"
+                    (click)="cancelRun.emit(run.id)"
+                  >
+                    <z-icon name="stop_circle" size="sm" />
+                    Abbrechen
+                  </button>
+                }
+
+                @if (hasActiveWT) {
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [loading]="loadingDiffRunId() === run.id"
+                    [attr.aria-label]="'Worktree-Diff ansehen: ' + (run.subagentTitle || run.subagentId) + ' (' + run.id + ')'"
+                    (click)="openWorktreeDiff.emit(run.id)"
+                  >
+                    <z-icon name="difference" size="sm" />
+                    Worktree-Diff ansehen
+                  </button>
+
+                  @if (!isActive) {
+                    <z-select size="sm">
+                      <select
+                        [attr.aria-label]="'Merge-Strategie für ' + (run.subagentTitle || run.subagentId) + ' (' + run.id + ')'"
+                        [ngModel]="getMergeStrategy(run.id)"
+                        (ngModelChange)="mergeStrategyChange.emit({ runId: run.id, strategy: $event })"
+                      >
+                        <option value="no-ff">no-ff</option>
+                        <option value="squash">squash</option>
+                        <option value="ff-only">ff-only</option>
+                      </select>
+                    </z-select>
+
+                    <button
+                      zBtn="primary"
+                      size="sm"
+                      type="button"
+                      [loading]="mergingRunId() === run.id"
+                      [attr.aria-label]="'In Main mergen: ' + (run.subagentTitle || run.subagentId) + ' (' + run.id + ')'"
+                      (click)="mergeWorktree.emit(run.id)"
+                    >
+                      <z-icon name="call_merge" size="sm" />
+                      In Main mergen
+                    </button>
+
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      [loading]="cleaningRunId() === run.id"
+                      [attr.aria-label]="'Worktree aufräumen: ' + (run.subagentTitle || run.subagentId) + ' (' + run.id + ')'"
+                      (click)="cleanupWorktree.emit(run.id)"
+                    >
+                      <z-icon name="cleaning_services" size="sm" />
+                      Worktree aufräumen
+                    </button>
+                  }
+                }
+              </div>
+            </article>
+          }
+        </div>
+      }
+    </div>
+  </z-panel>
+</div>

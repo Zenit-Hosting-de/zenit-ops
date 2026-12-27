@@ -1,0 +1,38 @@
+:host {
+  display: block;
+}
+
+.z-stack.k8s-console-stack {
+  gap: var(--space-3);
+}
+
+.z-stack.k8s-console-result {
+  gap: var(--space-2);
+}
+
+.k8s-guardrail-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+}
+
+.k8s-console-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.k8s-console-input {
+  flex: 1 1 320px;
+  min-width: 220px;
+  font-family: var(--font-mono);
+}
+
+.k8s-console-note {
+  margin: 0;
+}

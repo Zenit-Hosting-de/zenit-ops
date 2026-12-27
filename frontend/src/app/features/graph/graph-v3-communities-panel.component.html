@@ -1,0 +1,250 @@
+<div class="z-stack">
+  @if (communityError(); as err) {
+    <z-alert status="danger" title="Community-Analyse konnte nicht geladen werden" icon="error">
+      {{ err }}
+    </z-alert>
+  }
+
+  @if (!communityReport() && !loadingCommunities()) {
+    <z-panel title="Communities &amp; Fehlplatzierte Dateien" headingLevel="2">
+      <z-empty-state title="Noch keine Community-Daten geladen">
+        Erkenne natürliche Code-Cluster über den Abhängigkeitsgraph, prüfe die Modularität Q und finde Dateien mit starker Fremd-Affinität.
+      </z-empty-state>
+    </z-panel>
+  } @else if (communityReport(); as rep) {
+    <!-- Community KPIs -->
+    <z-panel title="Modularität &amp; Cluster-Übersicht" headingLevel="2" [busy]="loadingCommunities()">
+      <div class="z-cluster" zPanelActions>
+        <z-badge [status]="modularityBadgeStatus(rep.modularity)" [dot]="true">
+          Modularität Q: {{ formatDecimal3(rep.modularity) }}
+        </z-badge>
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          (click)="clearHighlights.emit()"
+        >
+          Markierung zurücksetzen
+        </button>
+      </div>
+
+      <div class="z-stack">
+        <z-metrics>
+          <z-metric
+            label="Modularität Q"
+            [value]="formatDecimal3(rep.modularity)"
+            [sub]="modularityQualityLabel(rep.modularity)"
+            [percent]="clampPercent(rep.modularity * 100)"
+          />
+          <z-metric
+            label="Communities"
+            [value]="formatInt(rep.communityCount)"
+            sub="Erkannte Code-Cluster"
+          />
+          <z-metric
+            label="Brücken-Knoten"
+            [value]="formatInt((rep.bridgeNodes ?? []).length)"
+            sub="Cluster-übergreifende Hubs"
+          />
+          <z-metric
+            label="Fehlplatzierte Dateien"
+            [value]="formatInt((rep.misplacedFiles ?? []).length)"
+            sub="Kandidaten für Umzug"
+          />
+        </z-metrics>
+
+        @if (rep.summary) {
+          <z-alert status="info" title="Cluster-Bewertung" icon="hub">
+            {{ rep.summary }}
+          </z-alert>
+        }
+      </div>
+    </z-panel>
+
+    <!-- Community Cards -->
+    <z-panel title="Erkannte Communities (Klick markiert im Graph)" headingLevel="3" [busy]="loadingCommunities()">
+      <z-badge zPanelActions status="neutral">{{ (rep.communities ?? []).length }} Cluster</z-badge>
+
+      @if ((rep.communities ?? []).length === 0) {
+        <z-empty-state title="Keine Communities gefunden">
+          Der Graph enthält zu wenige Kanten für eine Community-Clusterung.
+        </z-empty-state>
+      } @else {
+        <div class="gv3-comm-grid">
+          @for (comm of rep.communities ?? []; track comm.id) {
+            <article class="gv3-card gv3-card--interactive gv3-card--accent">
+              <div class="gv3-row-head">
+                <div class="z-cluster">
+                  <button
+                    type="button"
+                    class="gv3-card-primary-btn title-sm"
+                    (click)="highlightCommunity.emit(comm)"
+                  >
+                    {{ comm.label || comm.id }}
+                    <span class="gv3-sr-only"> im Graph markieren</span>
+                  </button>
+                  <z-badge status="info">{{ comm.dominantSubsystem || 'Unbekannt' }}</z-badge>
+                </div>
+                <span class="caption z-muted">
+                  {{ formatInt(comm.nodeCount) }} Knoten · Kohäsion {{ formatRatioPercent(comm.cohesion) }}&nbsp;%
+                </span>
+              </div>
+
+              <div class="gv3-meter-wrap">
+                <span class="caption z-muted">Kohäsion</span>
+                <progress
+                  class="gv3-meter"
+                  [class.gv3-meter--success]="ratioAsPercent(comm.cohesion) >= 65"
+                  [class.gv3-meter--warning]="ratioAsPercent(comm.cohesion) < 40"
+                  max="100"
+                  [value]="clampPercent(ratioAsPercent(comm.cohesion))"
+                  [attr.aria-label]="'Kohäsion ' + (comm.label || comm.id) + ': ' + formatRatioPercent(comm.cohesion) + ' Prozent'"
+                ></progress>
+                <span class="caption z-mono">
+                  {{ formatInt(comm.internalEdges) }} intern / {{ formatInt(comm.externalEdges) }} extern
+                </span>
+              </div>
+
+              @if ((comm.topNodes ?? []).length > 0) {
+                <div class="gv3-chip-list">
+                  <span class="caption z-muted">Top-Knoten:</span>
+                  @for (nodeId of (comm.topNodes ?? []).slice(0, 5); track nodeId) {
+                    <button
+                      type="button"
+                      class="gv3-chip-btn mono-sm"
+                      (click)="inspectNode.emit(nodeId)"
+                    >
+                      {{ shortPath(nodeId) }}
+                      <span class="gv3-sr-only"> inspizieren</span>
+                    </button>
+                  }
+                </div>
+              }
+
+              @if ((comm.bridgeNodes ?? []).length > 0) {
+                <div class="gv3-chip-list">
+                  <span class="caption z-muted">Brücken:</span>
+                  @for (bridgeId of (comm.bridgeNodes ?? []).slice(0, 4); track bridgeId) {
+                    <button
+                      type="button"
+                      class="gv3-chip-btn mono-sm"
+                      (click)="inspectNode.emit(bridgeId)"
+                    >
+                      <z-badge status="warning">Bridge</z-badge>
+                      {{ shortPath(bridgeId) }}
+                      <span class="gv3-sr-only"> inspizieren</span>
+                    </button>
+                  }
+                </div>
+              }
+            </article>
+          }
+        </div>
+      }
+    </z-panel>
+
+    <!-- Misplaced Files & Bridge Nodes -->
+    <div class="ops-grid-equal">
+      <!-- Misplaced Files -->
+      <z-panel title="Fehlplatzierte Dateien (MisplacedFiles)" headingLevel="3" [busy]="loadingCommunities()">
+        <z-badge
+          zPanelActions
+          [status]="(rep.misplacedFiles ?? []).length > 0 ? 'warning' : 'success'"
+        >
+          {{ (rep.misplacedFiles ?? []).length }} Kandidaten
+        </z-badge>
+
+        @if ((rep.misplacedFiles ?? []).length === 0) {
+          <z-alert status="success" title="Keine fehlplatzierten Dateien erkannt" icon="check_circle">
+            Alle Dateien liegen strukturell passend zu ihren stärksten Abhängigkeiten.
+          </z-alert>
+        } @else {
+          <div class="gv3-scroll-list">
+            @for (mf of rep.misplacedFiles ?? []; track mf.nodeId + '-' + $index) {
+              <div class="gv3-card gv3-card--warning">
+                <div class="gv3-row-head">
+                  <button
+                    type="button"
+                    class="gv3-link-btn mono-sm"
+                    (click)="inspectNode.emit(mf.nodeId)"
+                  >
+                    {{ mf.file || mf.nodeId }}
+                    <span class="gv3-sr-only"> inspizieren</span>
+                  </button>
+                  <z-badge status="warning">
+                    Fremd-Affinität {{ formatRatioPercent(mf.externalAffinity) }}&nbsp;%
+                  </z-badge>
+                </div>
+
+                <div class="gv3-row-head">
+                  <div class="z-cluster">
+                    <z-badge status="neutral">{{ mf.currentSubsystem }}</z-badge>
+                    <span class="caption z-muted" aria-hidden="true">→</span>
+                    <span class="gv3-sr-only"> nach </span>
+                    <z-badge status="info">{{ mf.suggestedSubsystem }}</z-badge>
+                  </div>
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    (click)="highlightMisplaced.emit(mf)"
+                  >
+                    <z-icon name="my_location" size="sm" />
+                    Im Graph zeigen
+                    <span class="gv3-sr-only"> für {{ mf.file || mf.nodeId }}</span>
+                  </button>
+                </div>
+
+                @if (mf.reason) {
+                  <p class="body-sm gv3-muted-p">{{ mf.reason }}</p>
+                }
+              </div>
+            }
+          </div>
+        }
+      </z-panel>
+
+      <!-- Bridge Nodes -->
+      <z-panel title="Globale Brücken-Knoten" headingLevel="3" [busy]="loadingCommunities()">
+        <div class="z-cluster" zPanelActions>
+          <z-badge status="info">{{ (rep.bridgeNodes ?? []).length }}</z-badge>
+          @if ((rep.bridgeNodes ?? []).length > 0) {
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              (click)="highlightBridgeNodes.emit(rep.bridgeNodes ?? [])"
+            >
+              <z-icon name="hub" size="sm" />
+              Alle markieren
+            </button>
+          }
+        </div>
+
+        @if ((rep.bridgeNodes ?? []).length === 0) {
+          <p class="body-sm gv3-muted-p">
+            Keine ausgeprägten Cluster-Brücken-Knoten vorhanden.
+          </p>
+        } @else {
+          <div class="gv3-scroll-list">
+            @for (bn of rep.bridgeNodes ?? []; track bn.id) {
+              <button
+                type="button"
+                class="gv3-card gv3-card--clickable gv3-card--info"
+                (click)="inspectNode.emit(bn.id)"
+              >
+                <div class="gv3-row-head">
+                  <span class="mono-sm">{{ bn.file || bn.label || bn.id }}</span>
+                  <z-badge status="neutral">{{ bn.subsystem }}</z-badge>
+                </div>
+                <span class="caption z-muted">
+                  Grad {{ formatInt(bn.degree) }} (In {{ formatInt(bn.inDegree) }} · Out {{ formatInt(bn.outDegree) }})
+                </span>
+              </button>
+            }
+          </div>
+        }
+      </z-panel>
+    </div>
+  }
+</div>

@@ -1,0 +1,32 @@
+.rel-matrix-body {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  padding-top: var(--space-2);
+}
+
+.rel-note {
+  margin: 0;
+}
+
+.rel-layer-cell {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rel-matrix-notes {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rel-matrix-blocker {
+  color: var(--danger);
+}
+
+.rel-matrix-warning {
+  color: var(--warning);
+}

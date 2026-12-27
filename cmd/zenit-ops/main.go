@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/handoff"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/k8s"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/memory"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/netguard"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/pipeline"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/providers"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/releases"
@@ -351,7 +353,7 @@ Server- & Daemon-Flags:
 	devstackMgr := devstack.NewManager(dataDir, eventBus)
 	defer devstackMgr.StopAllGlobal()
 	graphEngine := codegraph.NewEngine(store, eventBus)
-	defer graphEngine.StopWatcher()
+	defer graphEngine.Close()
 	forgeService, err := gitforge.NewService(dataDir)
 	if err != nil {
 		log.Fatalf("init gitforge service: %v", err)
@@ -388,7 +390,7 @@ Server- & Daemon-Flags:
 			return
 		}
 		switch strings.ToLower(strings.TrimSpace(status)) {
-		case "done":
+		case "done", "completed":
 			_, _ = taskStore.UpdateByJobID(wsID, jobID, string(tasks.StatusReview))
 		case "failed", "canceled":
 			_, _ = taskStore.UpdateByJobID(wsID, jobID, string(tasks.StatusBacklog))
@@ -447,41 +449,58 @@ Server- & Daemon-Flags:
 	lanIP := server.DetectLANIP()
 	localURL := fmt.Sprintf("http://127.0.0.1:%d", *port)
 	lanURL := fmt.Sprintf("http://%s:%d", lanIP, *port)
+	netguard.RegisterSelfListenAddr(localURL)
+	netguard.RegisterSelfListenAddr(lanURL)
+	scheduler.RegisterSelfListenAddr(localURL)
+	scheduler.RegisterSelfListenAddr(lanURL)
 	apistudio.RegisterSelfListenAddr(localURL)
 	apistudio.RegisterSelfListenAddr(lanURL)
 	browser.RegisterSelfListenAddr(localURL)
 	browser.RegisterSelfListenAddr(lanURL)
+	if bindHost := strings.TrimSpace(*host); bindHost != "" {
+		cleanHost := strings.Trim(bindHost, "[]")
+		ip := net.ParseIP(cleanHost)
+		isWildcard := cleanHost == "0.0.0.0" || cleanHost == "::" || (ip != nil && ip.IsUnspecified())
+		isLoopback := strings.EqualFold(cleanHost, "localhost") || (ip != nil && ip.IsLoopback())
+		if !isWildcard && !isLoopback {
+			bindURL := "http://" + net.JoinHostPort(cleanHost, strconv.Itoa(*port))
+			netguard.RegisterSelfListenAddr(bindURL)
+			scheduler.RegisterSelfListenAddr(bindURL)
+			apistudio.RegisterSelfListenAddr(bindURL)
+			browser.RegisterSelfListenAddr(bindURL)
+		}
+	}
 	browserMgr.SetSelfListenAddr(localURL)
 
 	srv := server.New(server.Dependencies{
-		Version:     version,
-		DataDir:     dataDir,
-		Port:        *port,
-		LocalURL:    localURL,
-		LANURL:      lanURL,
-		Auth:        auth,
-		Store:       store,
-		Bus:         eventBus,
-		Registry:    registry,
-		Runner:      wsRunner,
-		Pipeline:    pipeEngine,
-		Autopilot:   autopilotEngine,
-		SelfDev:     selfdevMgr,
-		Tracker:     tracker,
-		Guardian:    guardian,
-		Releases:    relService,
+		Version:      version,
+		DataDir:      dataDir,
+		Port:         *port,
+		LocalURL:     localURL,
+		LANURL:       lanURL,
+		Auth:         auth,
+		Store:        store,
+		Bus:          eventBus,
+		Registry:     registry,
+		Runner:       wsRunner,
+		Pipeline:     pipeEngine,
+		Autopilot:    autopilotEngine,
+		SelfDev:      selfdevMgr,
+		Tracker:      tracker,
+		Guardian:     guardian,
+		Releases:     relService,
 		Kubernetes:   k8sService,
 		SSH:          sshStore,
 		Environments: envStore,
 		Memory:       memStore,
-		Tasks:       taskStore,
-		Handoff:     handoffStore,
-		Scheduler:   schedEngine,
-		Browser:     browserMgr,
-		DevStack:    devstackMgr,
-		GraphEngine: graphEngine,
-		Forge:       forgeService,
-		Updater:     selfUpdater,
+		Tasks:        taskStore,
+		Handoff:      handoffStore,
+		Scheduler:    schedEngine,
+		Browser:      browserMgr,
+		DevStack:     devstackMgr,
+		GraphEngine:  graphEngine,
+		Forge:        forgeService,
+		Updater:      selfUpdater,
 	})
 
 	httpServer := &http.Server{
@@ -515,7 +534,11 @@ Server- & Daemon-Flags:
 	go server.StartMetricsLoop(bgCtx, wsRunner, eventBus, 5*time.Second)
 	schedEngine.Start(bgCtx)
 	graphEngine.StartWatcher(bgCtx, 6*time.Second)
-	go graphEngine.PreWarmWorkspaces(bgCtx)
+	preWarmDone := make(chan struct{})
+	go func() {
+		defer close(preWarmDone)
+		graphEngine.PreWarmWorkspaces(bgCtx)
+	}()
 	graphEngine.StartBackgroundIntelLoop(bgCtx, 60*time.Second)
 
 	// Launch frameless desktop app window unless --headless (after TCP listener is ready)
@@ -562,11 +585,12 @@ Server- & Daemon-Flags:
 		selfdevMgr.CancelWorkspace(ws.ID)
 	}
 	selfdevMgr.CancelWorkspace("local")
-	shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutCancel()
 	if err := httpServer.Shutdown(shutCtx); err != nil {
 		_ = httpServer.Close()
 	}
+	<-preWarmDone
 }
 
 func printStartupBanner(localURL, lanURL string, auth *server.Authenticator, discovered []providers.ProviderStatus) {
@@ -737,4 +761,3 @@ func runOpenCommand(args []string, dataDir string) int {
 	fmt.Printf("Öffne Zenit Ops UI: %s (%s)\n", targetURL, mode)
 	return 0
 }
-

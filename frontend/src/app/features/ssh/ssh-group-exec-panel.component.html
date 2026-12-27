@@ -1,0 +1,98 @@
+<z-panel title="Paralleler Multi-Host Befehlstester">
+  @if (selectedTestGroup(); as tg) {
+    <z-badge [status]="tg.accessMode === 'read-only' ? 'success' : 'warning'" zPanelActions>
+      {{ tg.name }} · {{ tg.accessMode }}
+    </z-badge>
+  }
+  <form class="z-stack" (ngSubmit)="runCommand.emit()">
+    <div class="ops-form-row">
+      <z-field label="Ziel-SSH-Gruppe" for="exec-group">
+        <z-select>
+          <select
+            id="exec-group"
+            name="testGroupId"
+            [ngModel]="testGroupId()"
+            (ngModelChange)="testGroupChange.emit($event)"
+          >
+            <option value="">-- Gruppe wählen --</option>
+            @for (g of groups(); track g.id) {
+              <option [value]="g.id">{{ g.name }} ({{ g.hostIds.length }} Hosts · {{ g.accessMode }})</option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+
+      <z-field label="Host-Filter (optional)" for="exec-host">
+        <z-select>
+          <select
+            id="exec-host"
+            name="testHostFilter"
+            [ngModel]="testHostFilter()"
+            (ngModelChange)="testHostFilterChange.emit($event)"
+          >
+            <option value="">Alle Hosts der Gruppe (parallel)</option>
+            @for (hid of selectedTestGroup()?.hostIds ?? []; track hid) {
+              <option [value]="hid">{{ getHostLabel(hid) }}</option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+
+      <z-field label="SSH-Befehl" for="exec-cmd">
+        <input
+          zInput
+          id="exec-cmd"
+          name="testCommand"
+          [mono]="true"
+          [ngModel]="testCommand()"
+          (ngModelChange)="testCommandChange.emit($event)"
+          placeholder="uptime"
+        />
+      </z-field>
+    </div>
+
+    <div class="z-cluster">
+      <button
+        zBtn="primary"
+        type="submit"
+        [disabled]="!testGroupId()"
+        [loading]="execRunning()"
+      >
+        <z-icon name="play_arrow" size="sm" />
+        Parallel ausführen
+      </button>
+      <button zBtn="ghost" size="sm" type="button" (click)="testCommandChange.emit('uptime')">uptime</button>
+      <button zBtn="ghost" size="sm" type="button" (click)="testCommandChange.emit('uname -a')">uname -a</button>
+      <button zBtn="ghost" size="sm" type="button" (click)="testCommandChange.emit('df -h')">df -h</button>
+    </div>
+  </form>
+
+  @if (execError()) {
+    <div class="ssh-exec-error-wrap">
+      <z-alert status="danger" role="alert" title="Ausführung abgelehnt / fehlgeschlagen">{{ execError() }}</z-alert>
+    </div>
+  }
+
+  @if (execResults().length > 0) {
+    <div class="z-stack ssh-exec-results">
+      @for (r of execResults(); track r.hostId) {
+        <div class="z-stack ssh-exec-result-card">
+          <div class="z-cluster">
+            <span class="title-sm">{{ r.hostName || r.hostId }}</span>
+            <span class="z-mono caption z-muted">{{ r.address }}</span>
+            <z-badge [status]="r.ok ? 'success' : 'danger'" [dot]="true">
+              {{ r.ok ? 'OK' : 'Fehler' }}
+            </z-badge>
+            <z-badge status="neutral">{{ r.latencyMs }} ms</z-badge>
+          </div>
+          @if (r.error) {
+            <div class="caption ssh-exec-result-error" role="alert">{{ r.error }}</div>
+          }
+          @if (r.output) {
+            <pre class="ops-code-box mono-sm">{{ r.output }}</pre>
+          }
+        </div>
+      }
+    </div>
+  }
+</z-panel>

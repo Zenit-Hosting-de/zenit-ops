@@ -1,0 +1,204 @@
+<z-panel title="Schritt 4: Ausführen — Deterministisch ODER Autonom per KI-Architekt" headingLevel="2">
+  <div class="z-stack">
+    <z-field
+      label="Zusatzauftrag / Ziel für den autonomen KI-Architekten (optional)"
+      for="es-ai-goal"
+      hint="Wird direkt an den autonomen env-architect Agenten übergeben, nachdem das Grund-Setup angewendet wurde."
+    >
+      <textarea
+        zInput
+        id="es-ai-goal"
+        name="aiGoal"
+        rows="3"
+        [ngModel]="aiGoal()"
+        (ngModelChange)="aiGoalChange.emit($event)"
+        placeholder="z. B. Analysiere alle API-Endpunkte, schreibe präzise CONTRACTS.md und erstelle passende Browser-E2E-Tests"
+      ></textarea>
+    </z-field>
+
+    <div class="ops-form-row">
+      <z-field label="KI-Provider" for="es-ai-provider">
+        <z-select size="sm">
+          <select
+            id="es-ai-provider"
+            name="aiProvider"
+            [ngModel]="aiProvider()"
+            (ngModelChange)="aiProviderChange.emit($event)"
+          >
+            <option value="">Workspace-Standard ({{ workspace().defaultProvider || activeProviderFallback() }})</option>
+            @for (prov of availableProviders(); track prov.id) {
+              <option [value]="prov.id">
+                {{ prov.name }}{{ prov.found ? '' : ' (nicht gefunden)' }}
+              </option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+
+      <z-field label="Modell" for="es-ai-model">
+        <z-select size="sm">
+          <select
+            id="es-ai-model"
+            name="aiModel"
+            [ngModel]="aiModel()"
+            (ngModelChange)="aiModelChange.emit($event)"
+          >
+            <option value="">Provider-Standardmodell</option>
+            @for (m of activeModelOptions(); track m.id) {
+              <option [value]="m.id">{{ m.label }}</option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+
+      <z-field label="Reasoning-Aufwand (Effort)" for="es-ai-effort">
+        <z-select size="sm">
+          <select
+            id="es-ai-effort"
+            name="aiEffort"
+            [ngModel]="aiEffort()"
+            (ngModelChange)="aiEffortChange.emit($event)"
+          >
+            @for (eff of effortOptions; track eff.value) {
+              <option [value]="eff.value">{{ eff.label }}</option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+    </div>
+
+    <div class="es-exec-actions">
+      <div class="es-exec-card">
+        <div class="z-stack es-stack-xs">
+          <div class="es-row-between">
+            <span class="title-sm">Deterministisches 1-Klick Setup</span>
+            <z-badge status="neutral">Sofort (&lt;1&nbsp;s)</z-badge>
+          </div>
+          <p class="body-sm es-muted-line">
+            Schreibt alle geplanten MCP-Client-Konfigs, Regeln, Subagents, Policies, Stack-ADRs und baut optional den Code Knowledge Graph — vollständig ohne LLM-Kosten.
+          </p>
+        </div>
+
+        <div>
+          <button
+            zBtn="secondary"
+            type="button"
+            [loading]="applying()"
+            [disabled]="launchingAI() || analyzing()"
+            (click)="applySetup.emit()"
+          >
+            <z-icon name="bolt" size="sm" />
+            Umgebung sofort einrichten (&lt;1&nbsp;s)
+          </button>
+        </div>
+      </div>
+
+      <div class="es-exec-card es-exec-card--primary">
+        <div class="z-stack es-stack-xs">
+          <div class="es-row-between">
+            <span class="title-sm">Autonomer KI-Umgebungs-Architekt</span>
+            <z-badge status="info" [dot]="true">{{ aiModel() || 'gemini-4-neon' }}</z-badge>
+          </div>
+          <p class="body-sm es-muted-line">
+            Führt zuerst das deterministische Setup aus und startet direkt danach den autonomen <span class="z-mono">env-architect</span> Agenten, um Verträge, Regeln &amp; Tests tiefgehend an dein Repository anzupassen.
+          </p>
+        </div>
+
+        <div>
+          <button
+            zBtn="primary"
+            type="button"
+            [loading]="launchingAI()"
+            [disabled]="applying() || analyzing()"
+            (click)="launchAIArchitect.emit()"
+          >
+            <z-icon name="auto_awesome" size="sm" />
+            KI-Architekt selbstständig einrichten &amp; verfeinern lassen
+          </button>
+        </div>
+      </div>
+    </div>
+
+    @if (applyError(); as appErr) {
+      <z-alert status="danger" role="alert" icon="error" title="Einrichtung fehlgeschlagen">
+        {{ appErr }}
+      </z-alert>
+    }
+
+    @if (applyResult(); as applied) {
+      <div class="es-result-box">
+        <z-alert
+          status="success"
+          role="status"
+          aria-live="polite"
+          icon="check_circle"
+          [title]="applied.message || 'KI-Umgebung erfolgreich eingerichtet'"
+        >
+          Readiness Score: {{ applied.readinessScore }}&nbsp;% (Note {{ applied.readinessGrade }}) · {{ applied.createdCount }} neu erstellt, {{ applied.updatedCount }} aktualisiert, {{ applied.skippedCount }} übersprungen.
+        </z-alert>
+
+        <z-metrics>
+          <z-metric
+            label="AI-Readiness Score"
+            [value]="formatNumber(applied.readinessScore)"
+            unit="%"
+            [percent]="applied.readinessScore"
+            [sub]="'Note ' + (applied.readinessGrade || '—')"
+          />
+          <z-metric
+            label="Dateien erstellt / aktualisiert"
+            [value]="formatNumber(applied.createdCount) + ' / ' + formatNumber(applied.updatedCount)"
+            [sub]="formatNumber(applied.skippedCount) + ' übersprungen'"
+          />
+          <z-metric
+            label="MCP-Clients geschrieben"
+            [value]="formatNumber((applied.writtenClients ?? []).length)"
+            [sub]="formatNumber((applied.appliedMcps ?? []).length) + ' MCP-Server aktiv'"
+          />
+          <z-metric
+            label="Code Knowledge Graph"
+            [value]="formatNumber(applied.graphNodes)"
+            [sub]="formatNumber(applied.graphEdges) + ' Kanten'"
+          />
+          <z-metric
+            label="Langzeit-Speicher"
+            [value]="formatNumber(applied.memorySeededCount)"
+            sub="Stack-ADRs initialisiert"
+          />
+        </z-metrics>
+
+        @if ((applied.writtenClients ?? []).length > 0) {
+          <div class="z-stack es-stack-xs">
+            <span class="caption z-muted">Geschriebene MCP-Client-Konfigurationen</span>
+            <div class="es-chip-list">
+              @for (clientPath of applied.writtenClients ?? []; track clientPath) {
+                <z-badge status="success" [dot]="true">{{ clientPath }}</z-badge>
+              }
+            </div>
+          </div>
+        }
+
+        @if ((applied.files ?? []).length > 0) {
+          <z-disclosure
+            title="Verarbeitete Dateien anzeigen"
+            [summary]="(applied.files ?? []).length + '\u00a0Dateien'"
+          >
+            <div class="es-file-list es-disclosure-body">
+              @for (f of applied.files ?? []; track f.path) {
+                <div class="ops-check-row">
+                  <div class="z-cluster">
+                    <z-badge [status]="fileActionBadgeStatus(f.action)">
+                      {{ fileActionLabel(f.action) }}
+                    </z-badge>
+                    <span class="mono-sm">{{ f.path }}</span>
+                  </div>
+                  <span class="caption z-muted">{{ f.summary }}</span>
+                </div>
+              }
+            </div>
+          </z-disclosure>
+        }
+      </div>
+    }
+  </div>
+</z-panel>

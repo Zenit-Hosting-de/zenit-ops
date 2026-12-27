@@ -1,0 +1,176 @@
+<div class="z-stack">
+  <z-panel title="Spezialisten-Katalog &amp; Schnell-Installation">
+    <div class="z-cluster" zPanelActions>
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [loading]="installingBulk() === 'analysis'"
+        [disabled]="installingBulk() !== ''"
+        (click)="installAnalysis.emit()"
+      >
+        <z-icon name="auto_awesome" size="sm" />
+        Alle Analyse-Spezialisten installieren
+      </button>
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="installingBulk() === 'all'"
+        [disabled]="installingBulk() !== ''"
+        (click)="installAll.emit()"
+      >
+        <z-icon name="download" size="sm" />
+        Alle {{ templates().length || 12 }} installieren
+      </button>
+    </div>
+
+    <div class="z-stack">
+      <div class="sa-toolbar">
+        <div class="sa-filter-pills" role="group" aria-label="Kategorie filtern">
+          <button
+            type="button"
+            class="sa-pill"
+            [class.sa-pill--active]="category() === 'all'"
+            [attr.aria-pressed]="category() === 'all'"
+            (click)="categoryChange.emit('all')"
+          >
+            Alle ({{ templates().length }})
+          </button>
+          @for (cat of categories(); track cat.id) {
+            <button
+              type="button"
+              class="sa-pill"
+              [class.sa-pill--active]="category() === cat.id"
+              [attr.aria-pressed]="category() === cat.id"
+              (click)="categoryChange.emit(cat.id)"
+            >
+              @if (cat.icon) {
+                <z-icon [name]="cat.icon" size="sm" />
+              }
+              {{ cat.label }} ({{ categoryCount(cat.id) }})
+            </button>
+          }
+        </div>
+
+        <input
+          zInput
+          size="sm"
+          [ngModel]="search()"
+          (ngModelChange)="searchChange.emit($event)"
+          placeholder="Spezialist oder Tag suchen..."
+          aria-label="Spezialisten durchsuchen"
+        />
+      </div>
+
+      @if (loading() && templates().length === 0) {
+        <p class="body-sm z-muted sa-no-margin">Lade Spezialisten-Katalog…</p>
+      } @else if (filteredTemplates().length === 0) {
+        <z-empty-state title="Keine passenden Spezialisten gefunden">
+          Ändere Kategorie-Filter oder Suchbegriff, oder lege im Tab „Konfigurator“ einen eigenen Spezialisten an.
+          <button zBtn="secondary" type="button" zEmptyAction (click)="resetFilters.emit()">
+            Filter zurücksetzen
+          </button>
+        </z-empty-state>
+      } @else {
+        <div class="sa-catalog-grid">
+          @for (tpl of filteredTemplates(); track tpl.id) {
+            @let installed = isInstalled(tpl.id);
+            <article class="sa-card" [class.sa-card--installed]="installed">
+              <div class="z-stack sa-card__content">
+                <div class="sa-card__head">
+                  <div class="sa-card__title-wrap">
+                    <z-icon [name]="tpl.icon || 'smart_toy'" />
+                    <div class="z-stack sa-card__titles">
+                      <span class="title-sm">{{ tpl.title }}</span>
+                      <span class="caption z-mono z-subtle">{{ tpl.id }}</span>
+                    </div>
+                  </div>
+                  <z-badge [status]="installed ? 'success' : 'neutral'" [dot]="installed">
+                    {{ installed ? 'Installiert' : 'Vorlage' }}
+                  </z-badge>
+                </div>
+
+                <div class="z-cluster">
+                  <z-badge status="neutral">{{ categoryLabel(tpl.category) }}</z-badge>
+                  <z-badge [status]="accessBadgeStatus(tpl.spec.access)">
+                    {{ tpl.spec.access || 'read-only' }}
+                  </z-badge>
+                  @if (tpl.spec.model || tpl.spec.effort) {
+                    <z-badge [status]="modelBadgeStatus(tpl.spec.model)">
+                      {{ formatModelEffort(tpl.spec.model, tpl.spec.effort) }}
+                    </z-badge>
+                  }
+                  <z-badge status="neutral">
+                    {{ tpl.spec.allowedMcpTools?.length ?? 0 }} MCP-Tools
+                  </z-badge>
+                </div>
+
+                <p class="body-sm sa-card__desc">{{ tpl.description }}</p>
+
+                @if (tpl.tags.length > 0) {
+                  <div class="z-cluster">
+                    @for (tag of tpl.tags; track tag) {
+                      <span class="sa-tag">#{{ tag }}</span>
+                    }
+                  </div>
+                }
+              </div>
+
+              <div class="sa-card__footer">
+                <div class="z-cluster">
+                  @if (!installed) {
+                    <button
+                      zBtn="primary"
+                      size="sm"
+                      type="button"
+                      [loading]="installingTemplateId() === tpl.id"
+                      [attr.aria-label]="'Installieren: ' + tpl.title"
+                      (click)="installTemplate.emit(tpl)"
+                    >
+                      <z-icon name="download" size="sm" />
+                      Installieren
+                    </button>
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="'Konfigurieren: ' + tpl.title"
+                      (click)="configureTemplate.emit(tpl)"
+                    >
+                      <z-icon name="tune" size="sm" />
+                      Konfigurieren
+                    </button>
+                  } @else {
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="'Konfigurieren: ' + tpl.title"
+                      (click)="openAgentEditor.emit(tpl.id)"
+                    >
+                      <z-icon name="tune" size="sm" />
+                      Konfigurieren
+                    </button>
+                  }
+                </div>
+
+                <button
+                  [zBtn]="installed ? 'primary' : 'secondary'"
+                  size="sm"
+                  type="button"
+                  [loading]="quickLaunchingId() === tpl.id"
+                  [attr.aria-label]="'Direkt starten: ' + tpl.title"
+                  (click)="quickLaunch.emit(tpl)"
+                >
+                  <z-icon name="bolt" size="sm" />
+                  Direkt starten
+                </button>
+              </div>
+            </article>
+          }
+        </div>
+      }
+    </div>
+  </z-panel>
+</div>

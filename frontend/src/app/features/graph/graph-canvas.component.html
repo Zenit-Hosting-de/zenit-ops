@@ -1,0 +1,384 @@
+<div class="gc-shell">
+  <!-- Filter & Zoom Toolbar -->
+  <div class="gc-toolbar" role="toolbar" aria-label="Graph-Filter und Zoom-Steuerung">
+    <div class="gc-toolbar__group">
+      <div class="gc-select">
+        <z-select size="sm">
+          <select
+            aria-label="Knoten-Typ filtern"
+            [ngModel]="kindFilter()"
+            (ngModelChange)="kindFilter.set($event)"
+          >
+            @for (opt of nodeKindOptions; track opt.value) {
+              <option [value]="opt.value">{{ opt.label }}</option>
+            }
+          </select>
+        </z-select>
+      </div>
+
+      <div class="gc-select">
+        <z-select size="sm">
+          <select
+            aria-label="Kanten-Relation filtern"
+            [ngModel]="relationFilter()"
+            (ngModelChange)="relationFilter.set($event)"
+          >
+            @for (opt of edgeRelationOptions; track opt.value) {
+              <option [value]="opt.value">{{ opt.label }}</option>
+            }
+          </select>
+        </z-select>
+      </div>
+
+      <div class="gc-select--compact">
+        <z-select size="sm">
+          <select
+            aria-label="Maximale Knoten-Anzahl"
+            [ngModel]="nodeLimit()"
+            (ngModelChange)="onNodeLimitChange($event)"
+          >
+            @for (lim of nodeLimitOptions; track lim) {
+              <option [ngValue]="lim">{{ lim }} Knoten</option>
+            }
+          </select>
+        </z-select>
+      </div>
+
+      <button
+        [zBtn]="focusMode() ? 'primary' : 'secondary'"
+        size="sm"
+        type="button"
+        [disabled]="!canUseFocusMode()"
+        [attr.aria-pressed]="focusMode()"
+        (click)="toggleFocusMode()"
+      >
+        <z-icon name="center_focus_strong" size="sm" />
+        Nur Nachbarschaft
+      </button>
+    </div>
+
+    <div class="gc-toolbar__group">
+      <z-badge status="info">
+        {{ scene().nodes.length }} / {{ scene().totalMatchingNodes }} Knoten
+      </z-badge>
+      <z-badge status="neutral">
+        {{ scene().edges.length }} Kanten
+      </z-badge>
+
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        aria-label="Herauszoomen"
+        [disabled]="zoom() <= minZoom"
+        (click)="zoomOut()"
+      >
+        <z-icon name="remove" size="sm" />
+      </button>
+
+      <span class="mono-sm gc-zoom-readout">{{ zoomPercentLabel() }}</span>
+
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        aria-label="Hineinzoomen"
+        [disabled]="zoom() >= maxZoom"
+        (click)="zoomIn()"
+      >
+        <z-icon name="add" size="sm" />
+      </button>
+
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        (click)="resetView()"
+      >
+        <z-icon name="restart_alt" size="sm" />
+        Reset
+      </button>
+    </div>
+  </div>
+
+  <!-- Interactive SVG Viewport -->
+  <div class="gc-viewport">
+    @if (scene().nodes.length === 0) {
+      <div class="gc-empty" role="status">
+        <div class="z-stack">
+          <span class="title-sm">Keine Knoten für die aktuellen Filter sichtbar</span>
+          <span class="body-sm z-muted">
+            Passe Typ-Filter, Kanten-Relation oder Fokus-Modus an, um Knoten im Code Knowledge Graph anzuzeigen.
+          </span>
+        </div>
+      </div>
+    } @else {
+      <svg
+        #svgEl
+        class="gc-svg"
+        [class.gc-svg--panning]="isPanning()"
+        [attr.viewBox]="viewBox()"
+        role="group"
+        aria-label="Interaktiver Code Knowledge Graph mit Zoom, Pan, Subsystem-Clustern und PageRank-Gewichtung"
+        (wheel)="onSvgWheel($event)"
+        (pointerdown)="onPointerDown($event)"
+        (pointermove)="onPointerMove($event)"
+        (pointerup)="onPointerUp($event)"
+        (pointercancel)="onPointerUp($event)"
+        (pointerleave)="onPointerLeave()"
+      >
+        <!-- Subsystem Cluster Halos -->
+        <g aria-hidden="true">
+          @for (cluster of scene().clusters; track cluster.name) {
+            <g>
+              <circle
+                [attr.cx]="cluster.cx"
+                [attr.cy]="cluster.cy"
+                [attr.r]="cluster.r"
+                fill="var(--surface)"
+                fill-opacity="0.7"
+                stroke="var(--border)"
+                stroke-width="1"
+                stroke-dasharray="4 4"
+              />
+              <text
+                [attr.x]="cluster.labelX"
+                [attr.y]="cluster.labelY"
+                text-anchor="middle"
+                fill="var(--text-subtle)"
+                font-family="var(--font-mono)"
+                font-size="11"
+              >
+                {{ cluster.name }} ({{ cluster.count }})
+              </text>
+            </g>
+          }
+        </g>
+
+        <!-- Graph Edges -->
+        <g aria-hidden="true">
+          @for (edge of scene().edges; track edge.key) {
+            <path
+              class="gc-edge"
+              [class.gc-edge--active]="isEdgeActive(edge)"
+              [class.gc-edge--dimmed]="isEdgeDimmed(edge)"
+              [attr.d]="edge.pathD"
+              fill="none"
+              [attr.stroke]="edge.strokeVar"
+              [attr.stroke-width]="edge.strokeWidth"
+              [attr.stroke-opacity]="edge.strokeOpacity"
+              [attr.stroke-dasharray]="edge.dashed ? '4 3' : null"
+            >
+              <title>{{ edge.from }} —[{{ edge.relation }} · {{ edge.confidence }}]→ {{ edge.to }}</title>
+            </path>
+          }
+        </g>
+
+        <!-- Graph Nodes -->
+        @for (item of scene().nodes; track item.node.id) {
+          <g
+            class="gc-node"
+            [class.gc-node--dimmed]="isNodeDimmed(item)"
+            role="button"
+            tabindex="0"
+            [attr.aria-pressed]="item.isSelected"
+            [attr.aria-label]="'Knoten auswählen: ' + item.node.label + ' (' + item.node.subsystem + ')'"
+            (mouseenter)="hoveredNodeId.set(item.node.id)"
+            (mouseleave)="onNodeMouseLeave(item.node.id)"
+            (click)="onNodeClick($event, item.node)"
+            (keydown.enter)="selectNode(item.node)"
+            (keydown.space)="$event.preventDefault()"
+            (keyup.space)="selectNode(item.node)"
+          >
+            <title>{{ nodeAriaSummary(item.node) }}</title>
+
+            <!-- God Node Halo -->
+            @if (item.isGodNode && !item.isSeed && !item.isSelected) {
+              <circle
+                [attr.cx]="item.x"
+                [attr.cy]="item.y"
+                [attr.r]="item.r + 4"
+                fill="none"
+                stroke="var(--chart-4)"
+                stroke-width="1.5"
+                stroke-dasharray="3 2"
+              />
+            }
+
+            <!-- Highlighted / Impacted Ring -->
+            @if (item.isHighlighted && !item.isSeed) {
+              <circle
+                [attr.cx]="item.x"
+                [attr.cy]="item.y"
+                [attr.r]="item.r + 5.5"
+                fill="var(--warning)"
+                fill-opacity="0.16"
+                stroke="var(--warning)"
+                stroke-width="2"
+              />
+            }
+
+            <!-- Seed Node Ring -->
+            @if (item.isSeed) {
+              <circle
+                [attr.cx]="item.x"
+                [attr.cy]="item.y"
+                [attr.r]="item.r + 6.5"
+                fill="var(--danger)"
+                fill-opacity="0.2"
+                stroke="var(--danger)"
+                stroke-width="2.4"
+              />
+            }
+
+            <!-- Hovered Node Lightweight Ring -->
+            @if (isNodeHovered(item.node.id) && !item.isSelected) {
+              <circle
+                [attr.cx]="item.x"
+                [attr.cy]="item.y"
+                [attr.r]="item.r + 7.5"
+                fill="none"
+                stroke="var(--accent)"
+                stroke-width="1.8"
+                stroke-opacity="0.85"
+              />
+            }
+
+            <!-- Selected Node Focus Ring -->
+            @if (item.isSelected) {
+              <circle
+                [attr.cx]="item.x"
+                [attr.cy]="item.y"
+                [attr.r]="item.r + 8.5"
+                fill="none"
+                stroke="var(--accent)"
+                stroke-width="2.2"
+              />
+            }
+
+            <!-- Core Node Circle -->
+            <circle
+              [attr.cx]="item.x"
+              [attr.cy]="item.y"
+              [attr.r]="item.r"
+              [attr.fill]="item.isSeed ? 'var(--danger)' : item.colorVar"
+              [attr.stroke]="item.isSelected || isNodeHovered(item.node.id) ? 'var(--focus)' : 'var(--bg)'"
+              [attr.stroke-width]="item.isSelected || isNodeHovered(item.node.id) ? 2 : 1.5"
+            />
+
+            <!-- Node Label -->
+            @if (shouldShowLabel(item)) {
+              <text
+                class="gc-node-label"
+                [attr.x]="item.x"
+                [attr.y]="item.y + item.r + 12"
+                text-anchor="middle"
+                [attr.fill]="item.isSelected || item.isSeed || item.isHighlighted || isNodeHovered(item.node.id) ? 'var(--text)' : 'var(--text-muted)'"
+                font-family="var(--font-mono)"
+                [attr.font-size]="item.isSelected || item.isSeed || isNodeHovered(item.node.id) ? 10.5 : 9.5"
+                [attr.font-weight]="item.isSelected || item.isSeed || item.isGodNode || isNodeHovered(item.node.id) ? 600 : 400"
+              >
+                {{ item.shortLabel }}
+              </text>
+            }
+          </g>
+        }
+      </svg>
+    }
+  </div>
+
+  <!-- Hover / Selected Node Tooltip Bar -->
+  @if (inspectedTooltipNode(); as node) {
+    <div
+      class="gc-tooltip-bar"
+      [class.gc-tooltip-bar--active]="selectedNodeId() === node.id"
+      [class.gc-tooltip-bar--seed]="seedSet().has(node.id)"
+      [class.gc-tooltip-bar--highlighted]="highlightedSet().has(node.id) && !seedSet().has(node.id)"
+    >
+      <div class="gc-tooltip-head">
+        <div class="z-cluster">
+          <span class="mono-sm gc-tooltip-id">{{ node.id }}</span>
+          <z-badge [status]="kindBadgeStatus(node.kind)">{{ node.kind }}</z-badge>
+          <z-badge status="neutral">{{ node.subsystem || 'root' }}</z-badge>
+          @if (seedSet().has(node.id)) {
+            <z-badge status="danger">Seed-Knoten</z-badge>
+          } @else if (highlightedSet().has(node.id)) {
+            <z-badge status="warning">Betroffen / Pfad</z-badge>
+          }
+        </div>
+        <span class="caption z-muted">
+          {{ hoveredNodeId() === node.id ? 'Hover-Vorschau' : 'Ausgewählter Knoten' }}
+        </span>
+      </div>
+
+      <div class="gc-tooltip-stats caption">
+        <span>
+          PageRank: <strong class="z-mono">{{ formatPageRank(node.pageRank) }}</strong>
+        </span>
+        <span>
+          Grad: <strong class="z-mono">{{ node.degree }}</strong>
+          (In {{ node.inDegree }} / Out {{ node.outDegree }})
+        </span>
+        <span>
+          Commits: <strong class="z-mono">{{ formatInt(node.commitCount) }}</strong>
+        </span>
+        <span>
+          Komplexität: <strong class="z-mono">{{ formatInt(node.complexity) }}</strong>
+        </span>
+        @if (node.language) {
+          <span>
+            Sprache: <strong class="z-mono">{{ node.language }}</strong>
+          </span>
+        }
+      </div>
+
+      @if (topSymbolsFor(node).length > 0) {
+        <div class="gc-tooltip-symbols">
+          <span class="caption z-muted">Top-Symbole:</span>
+          @for (sym of topSymbolsFor(node); track sym) {
+            <z-badge status="neutral">{{ sym }}</z-badge>
+          }
+        </div>
+      }
+    </div>
+  } @else {
+    <div class="gc-tooltip-bar">
+      <span class="caption z-muted">
+        Tipp: Mausrad zum Zoomen, Hintergrund ziehen zum Verschieben, Knoten bewegen oder anklicken für PageRank-, Commit- und Symbol-Details.
+      </span>
+    </div>
+  }
+
+  <!-- Legend -->
+  <div class="gc-legend">
+    @if (scene().legendSubsystems.length > 0) {
+      <ul class="gc-legend-list caption" role="list" aria-label="Subsystem-Legende">
+        @for (sub of scene().legendSubsystems; track sub.name) {
+          <li class="gc-legend-item">
+            <span class="gc-dot" aria-hidden="true" [style.background]="sub.colorVar"></span>
+            <span class="z-mono">{{ sub.name }}</span>
+          </li>
+        }
+      </ul>
+    }
+
+    <ul class="gc-legend-list caption" role="list" aria-label="Knotenstatus-Legende">
+      <li class="gc-legend-item">
+        <span class="gc-ring-dot gc-ring-dot--god" aria-hidden="true"></span>
+        God-Node
+      </li>
+      <li class="gc-legend-item">
+        <span class="gc-ring-dot gc-ring-dot--selected" aria-hidden="true"></span>
+        Auswahl
+      </li>
+      <li class="gc-legend-item">
+        <span class="gc-ring-dot gc-ring-dot--seed" aria-hidden="true"></span>
+        Seed
+      </li>
+      <li class="gc-legend-item">
+        <span class="gc-ring-dot gc-ring-dot--highlight" aria-hidden="true"></span>
+        Impact / Pfad
+      </li>
+    </ul>
+  </div>
+</div>

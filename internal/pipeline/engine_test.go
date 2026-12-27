@@ -525,12 +525,12 @@ func TestPipelineStrictDependencyIsolationBackendCannotRequestUI(t *testing.T) {
 			MaxHops:    2,
 		},
 		{
-			ID:         "zenit-ui",
-			Name:       "zenit-ui",
-			Role:       "ui-lib",
-			Path:       t.TempDir(),
-			Provider:   "scripted",
-			MaxHops:    2,
+			ID:       "zenit-ui",
+			Name:     "zenit-ui",
+			Role:     "ui-lib",
+			Path:     t.TempDir(),
+			Provider: "scripted",
+			MaxHops:  2,
 		},
 	}
 
@@ -851,5 +851,3 @@ func TestPipelineHumanInTheLoopRespondBlocked(t *testing.T) {
 		t.Fatalf("expected resumed prompt to contain human answer and rolePrompt, got:\n%s", gotPrompt)
 	}
 }
-
-

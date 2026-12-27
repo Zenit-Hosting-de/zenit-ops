@@ -1,0 +1,205 @@
+<z-page-header
+  title="Mission Control"
+  [sub]="state.selectedWorkspace() ? state.selectedWorkspace()!.name + ' — ' + state.selectedWorkspace()!.path : 'Multi-Agent-Orchestrierung & Live-Comms-Bus'"
+>
+  @if (state.selectedWorkspace(); as ws) {
+    @if (contextPressure(); as cp) {
+      <a
+        zBtn="ghost"
+        size="sm"
+        routerLink="/graph"
+        [title]="cp.message"
+      >
+        <z-badge [status]="contextPressureBadgeStatus(cp.level)" [dot]="true">
+          Kontext {{ cp.percentUsed }}&nbsp;%
+        </z-badge>
+      </a>
+    }
+    <button zBtn="primary" size="sm" type="button" (click)="triggerQuickAction('round')">
+      <z-icon name="play_arrow" size="sm" />
+      Runde starten
+    </button>
+    <button
+      zBtn="danger"
+      size="sm"
+      type="button"
+      [disabled]="ws.runtime.status !== 'RUNNING' && ws.runtime.queue.length === 0"
+      (click)="stopKill(false)"
+    >
+      <z-icon name="stop_circle" size="sm" />
+      Stop / Kill
+    </button>
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      aria-label="Weitere Mission-Control-Aktionen"
+      [cdkMenuTriggerFor]="mcHeaderMenu"
+    >
+      <z-icon name="more_vert" size="sm" />
+      Aktionen
+    </button>
+    <ng-template #mcHeaderMenu>
+      <z-menu>
+        <button zMenuItem icon="verified" type="button" (triggered)="triggerQuickAction('verifier')">
+          Verifier prüfen
+        </button>
+        <button zMenuItem icon="summarize" type="button" [disabled]="creatingHandoff()" (triggered)="createQuickHandoff()">
+          Handoff erstellen
+        </button>
+        <z-menu-separator />
+        <a zMenuItem icon="groups" routerLink="/agents">
+          Subagent-Studio &amp; Spezialisten
+        </a>
+        <a zMenuItem icon="add_circle" routerLink="/setup">
+          Projekt &amp; Session
+        </a>
+        <z-menu-separator />
+        <button
+          zMenuItem
+          icon="stop_circle"
+          type="button"
+          danger
+          [disabled]="ws.runtime.status !== 'RUNNING' && ws.runtime.queue.length === 0"
+          (triggered)="stopKill(true)"
+        >
+          Prozess &amp; Queue stoppen
+        </button>
+      </z-menu>
+    </ng-template>
+  } @else {
+    <a zBtn="primary" size="sm" routerLink="/setup">
+      <z-icon name="add_circle" size="sm" />
+      Projekt &amp; Session
+    </a>
+    <a zBtn="secondary" size="sm" routerLink="/agents">
+      <z-icon name="groups" size="sm" />
+      Subagent-Studio &amp; Spezialisten
+    </a>
+  }
+</z-page-header>
+
+@if (!state.selectedWorkspace()) {
+  <z-empty-state title="Willkommen bei Zenit Ops">
+    Richte dein erstes Projekt in 3 geführten Schritten ein — inkl. automatischer Git-Repo-Suche, generischem .agent/-Setup und fertiger Session-Vorlagen.
+    <a zBtn="primary" routerLink="/setup" zEmptyAction>Geführte Einrichtung starten</a>
+  </z-empty-state>
+} @else {
+  @let ws = state.selectedWorkspace()!;
+
+  @if (ws.runtime.status === 'BLOCKED' && ws.runtime.blockReason) {
+    <z-alert status="danger" role="alert" title="Workspace pausiert (Budget-Wächter)">
+      {{ ws.runtime.blockReason }}
+    </z-alert>
+  }
+
+  @if (contextPressure(); as cp) {
+    @if (cp.recommendHandoff) {
+      <z-alert status="warning" role="status" aria-live="polite" [title]="'Kontext-Limit naht (' + cp.percentUsed + ' %) — Handoff empfohlen'">
+        <div class="z-cluster">
+          <span>{{ cp.message }}</span>
+          <button zBtn="primary" size="sm" type="button" (click)="createQuickHandoff()" [disabled]="creatingHandoff()">
+            Kontext jetzt als Handoff komprimieren
+          </button>
+          <a zBtn="secondary" size="sm" routerLink="/graph">Handoff-Hub öffnen</a>
+        </div>
+      </z-alert>
+    }
+  }
+
+  <div class="mc-layout-grid">
+    <div class="z-stack">
+      <app-mission-control-stream-panel
+        [workspaceId]="ws.id"
+        [events]="filteredEvents()"
+        [typeFilter]="typeFilter()"
+        [searchQuery]="searchQuery()"
+        [followLive]="followLive()"
+        (typeFilterChange)="typeFilter.set($event)"
+        (searchQueryChange)="searchQuery.set($event)"
+        (followLiveChange)="followLive.set($event)"
+        (exportMarkdown)="exportSessionMarkdown()"
+      />
+
+      <app-mission-control-composer-panel
+        [workspace]="ws"
+        [targetLayerId]="targetLayerId()"
+        [selectedProvider]="selectedProvider()"
+        [effectiveProvider]="effectiveProvider()"
+        [chatMode]="chatMode()"
+        [selectedModel]="selectedModel()"
+        [selectedEffort]="selectedEffort()"
+        [availableModels]="availableModels()"
+        [effortDisabled]="effortDisabled()"
+        [workflowTemplates]="workflowTemplates()"
+        [chatPrompt]="chatPrompt()"
+        [ctxPolicies]="ctxPolicies()"
+        [ctxMemory]="ctxMemory()"
+        [ctxGraph]="ctxGraph()"
+        [ctxSSH]="ctxSSH()"
+        [contextPreview]="contextPreview()"
+        [loadingPreview]="loadingPreview()"
+        [sending]="sending()"
+        (targetLayerChange)="onTargetLayerChange($event)"
+        (providerChange)="onProviderChange($event)"
+        (chatModeChange)="chatMode.set($event)"
+        (modelChange)="onModelChange($event)"
+        (effortChange)="selectedEffort.set($event)"
+        (antigravityPresetApply)="applyAntigravityPreset($event.modelId, $event.effort)"
+        (quickPromptApply)="applyQuickPrompt($event.mode, $event.prompt)"
+        (workflowTemplateApply)="applyWorkflowTemplate($event)"
+        (chatPromptChange)="chatPrompt.set($event)"
+        (contextOptionToggle)="toggleContextOption($event.key, $event.checked)"
+        (previewContext)="loadContextPreview()"
+        (submitChat)="sendChat()"
+        (startPipeline)="startCrossRepoPipeline()"
+        (clearComposer)="clearComposer()"
+      />
+    </div>
+
+    <div class="z-stack">
+      <app-mission-control-queue-panel
+        [runtime]="ws.runtime"
+        (stopKill)="stopKill($event)"
+        (cancelQueued)="cancelQueued($event)"
+      />
+
+      <app-mission-control-harness-panel
+        [activeDocTab]="activeDocTab()"
+        [handoffContent]="handoffContent()"
+        [contractsContent]="contractsContent()"
+        [subagents]="subagents()"
+        [subagentRuns]="subagentRuns()"
+        [selectedAgentName]="selectedAgentName()"
+        [selectedAgentContent]="selectedAgentContent()"
+        [selectedAgentSpec]="selectedAgentSpec()"
+        [newAgentName]="newAgentName()"
+        [subagentSpawnPrompt]="subagentSpawnPrompt()"
+        [subagentUseWorktree]="subagentUseWorktree()"
+        [spawningSubagent]="spawningSubagent()"
+        [jobHistory]="jobHistory()"
+        [loadingJobHistory]="loadingJobHistory()"
+        [rerunningJobId]="rerunningJobId()"
+        (activeDocTabChange)="activeDocTab.set($event)"
+        (reloadDocs)="loadDocs(ws.id)"
+        (handoffContentChange)="handoffContent.set($event)"
+        (contractsContentChange)="contractsContent.set($event)"
+        (saveDoc)="saveDoc($event.name, $event.content)"
+        (selectAgent)="selectAgent($event)"
+        (newAgentNameChange)="newAgentName.set($event)"
+        (createSubagent)="createSubagent()"
+        (subagentSpawnPromptChange)="subagentSpawnPrompt.set($event)"
+        (subagentUseWorktreeChange)="subagentUseWorktree.set($event)"
+        (spawnSelectedSubagent)="spawnSelectedSubagent()"
+        (refreshSubagentRuns)="refreshSubagentRuns()"
+        (cancelSubagentRun)="cancelSubagentRun($event)"
+        (selectedAgentContentChange)="selectedAgentContent.set($event)"
+        (saveSubagent)="saveSubagent()"
+        (refreshJobHistory)="refreshJobHistory()"
+        (rerunJob)="rerunJobNow($event)"
+        (escalateJob)="escalateJobWithNeon($event)"
+        (replayJob)="replayJob($event)"
+      />
+    </div>
+  </div>
+}

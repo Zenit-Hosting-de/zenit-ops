@@ -1,12 +1,12 @@
-/* Self-hosted fonts as specified by zenit-ui */
+/* Self-hosted fonts as specified by zenit-ui (Latin-only covers German umlauts/ß) */
 @import 'material-icons/iconfont/filled.css' layer(schriften);
-@import '@fontsource/inter/400.css';
-@import '@fontsource/inter/500.css';
-@import '@fontsource/inter/600.css';
-@import '@fontsource/space-grotesk/600.css';
-@import '@fontsource/space-grotesk/700.css';
-@import '@fontsource/jetbrains-mono/400.css';
-@import '@fontsource/jetbrains-mono/600.css';
+@import '@fontsource/inter/latin-400.css';
+@import '@fontsource/inter/latin-500.css';
+@import '@fontsource/inter/latin-600.css';
+@import '@fontsource/space-grotesk/latin-600.css';
+@import '@fontsource/space-grotesk/latin-700.css';
+@import '@fontsource/jetbrains-mono/latin-400.css';
+@import '@fontsource/jetbrains-mono/latin-600.css';
 
 /* Full-width workstation container to minimize empty margins and horizontal scrolling */
 :root {
@@ -75,12 +75,6 @@
   flex-shrink: 1;
 }
 
-.ops-topbar__ws select,
-z-select select {
-  padding-right: var(--space-7);
-  text-overflow: ellipsis;
-}
-
 .ops-topbar__provider {
   width: 152px;
   min-width: 136px;
@@ -97,8 +91,10 @@ z-select select {
   flex-shrink: 0;
 }
 
-.ops-bell-btn {
-  position: relative;
+.ops-topbar__tools .ops-pin-btn--active,
+.ops-topbar__tools .ops-pin-btn--active:hover:not(:disabled) {
+  color: var(--accent);
+  background: var(--accent-subtle);
 }
 
 .ops-bell-badge {
@@ -155,7 +151,7 @@ z-select select {
   min-width: 0;
 }
 
-@media (min-width: 1360px) {
+@media (min-width: 1520px) {
   .ops-topbar__inner,
   .ops-topbar__brand-row,
   .ops-topbar__stats {
@@ -189,34 +185,46 @@ z-select select {
   outline-offset: 2px;
 }
 
-.ops-topbar a.ops-budget-pill,
 .ops-budget-pill {
+  position: relative;
   display: grid;
   gap: 2px;
   min-width: 152px;
   padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-sm);
   color: var(--text);
-  text-decoration: none;
   white-space: nowrap;
   flex-shrink: 0;
   transition: background-color 120ms ease;
 }
 
-.ops-topbar a.ops-budget-pill:hover {
+.ops-budget-pill:hover {
   background: var(--surface-hover);
 }
 
-.ops-topbar a.ops-budget-pill:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-
-.ops-budget-pill__row {
+.ops-topbar a.ops-budget-pill__row {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: var(--space-2);
+  color: var(--text);
+  text-decoration: none;
+  border-radius: var(--radius-sm);
+}
+
+.ops-topbar a.ops-budget-pill__row::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.ops-topbar a.ops-budget-pill__row:hover {
+  text-decoration: none;
+}
+
+.ops-topbar a.ops-budget-pill__row:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 
 .ops-bar {
@@ -276,6 +284,15 @@ z-select select {
   overflow-wrap: anywhere;
 }
 
+.ops-attention-bar--info {
+  background: var(--info-subtle);
+  border-left-color: var(--info);
+}
+
+.ops-attention-bar--info .ops-attention-bar__icon {
+  color: var(--info);
+}
+
 /* Main workspace frame: Sidebar + Content */
 .ops-workspace-frame {
   padding-block: var(--space-3) var(--space-5);
@@ -318,6 +335,13 @@ z-select select {
     overflow-y: auto;
     overflow-x: hidden;
     scrollbar-width: thin;
+  }
+}
+
+@media (min-width: 900px) and (max-width: 1359.98px) {
+  .ops-sidebar-col {
+    top: calc(var(--header) * 2 + var(--space-2));
+    max-height: calc(100vh - var(--header) * 2 - var(--space-4));
   }
 }
 
@@ -905,7 +929,6 @@ textarea.z-input {
 .z-root .z-select select,
 .z-root z-select select {
   appearance: none;
-  -webkit-appearance: none;
   -moz-appearance: none;
   background-image: none;
   line-height: normal;
@@ -920,11 +943,3 @@ textarea.z-input {
 .z-root z-select select::picker-icon {
   display: none;
 }
-
-.z-root .z-select select::-ms-expand,
-.z-root z-select select::-ms-expand {
-  display: none;
-}
-
-
-

@@ -26,18 +26,28 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version-file: go.mod
           cache: true
 
       - name: CSS & zenit-ui Token Compliance Audit
         run: |
-          if grep -rnE "#[0-9a-fA-F]{3,8}|rgba?\(|hsla?\(|linear-gradient|radial-gradient|backdrop-filter|text-shadow|!important|@angular/material" frontend/src/styles.css frontend/src/app/; then
+          if grep -rnE "#[0-9a-fA-F]{3,8}|rgba?\(|hsla?\(|linear-gradient|radial-gradient|backdrop-filter|text-shadow|!important|@angular/material|::ng-deep" frontend/src/styles.css frontend/src/app/; then
             echo "::error::CSS & zenit-ui token compliance violation detected. Use zenit-ui semantic tokens only."
             exit 1
           else
             rc=$?
             if [ "$rc" -ne 1 ]; then
               echo "::error::CSS compliance audit grep failed with exit code ${rc}."
+              exit "$rc"
+            fi
+          fi
+          if grep -rnE "var\(--(border-subtle|surface-1|surface-2|font-sans|text-2xl|text-lg|text-xs)([,\s\)]|$)" frontend/src/styles.css frontend/src/app/; then
+            echo "::error::Undefined CSS pseudo-token detected. Use zenit-ui semantic tokens only."
+            exit 1
+          else
+            rc=$?
+            if [ "$rc" -ne 1 ]; then
+              echo "::error::CSS undefined-token grep failed with exit code ${rc}."
               exit "$rc"
             fi
           fi
@@ -48,6 +58,7 @@ jobs:
         run: |
           npm ci
           npx ngc -p tsconfig.app.json --noEmit
+          npm test
           npm run build
 
       - name: Copy frontend into go:embed directory

@@ -1,0 +1,64 @@
+<z-panel title="Design &amp; Theme Studio" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    <z-badge status="info">{{ statusSummary() }}</z-badge>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [disabled]="defaultTheme()"
+      (click)="resetRequested.emit()"
+    >
+      Standard
+    </button>
+  </div>
+
+  <div class="ops-theme-grid">
+    <div class="ops-theme-section">
+      <span class="title-sm">Farbschema</span>
+      <z-segment
+        [options]="schemeOptions()"
+        [value]="scheme()"
+        (valueChange)="schemeChange.emit($event)"
+        ariaLabel="Farbschema auswählen"
+      />
+      <p class="caption z-muted ops-text-reset">
+        @if (scheme() === 'system') {
+          Folgt der Betriebssystem-Einstellung — aktuell aktiv:
+          <strong>{{ schemeLabel(resolvedScheme()) }}</strong>.
+        } @else {
+          Änderungen werden sofort übernommen und lokal im Browser gespeichert.
+        }
+      </p>
+    </div>
+
+    <div class="ops-theme-section">
+      <span class="title-sm">Akzentfarbe</span>
+      <div class="z-cluster" role="group" aria-label="Akzentfarbe auswählen">
+        @for (acc of accentOptions(); track acc.id) {
+          <button
+            [zBtn]="accent() === acc.id ? 'primary' : 'secondary'"
+            size="sm"
+            type="button"
+            [attr.aria-pressed]="accent() === acc.id"
+            (click)="accentChange.emit(acc.id)"
+          >
+            @if (accent() === acc.id) {
+              <z-icon name="check" size="sm" />
+            } @else {
+              <span
+                class="ops-accent-swatch"
+                [attr.data-theme]="resolvedScheme()"
+                [attr.data-accent]="acc.id === 'rot' ? null : acc.id"
+                aria-hidden="true"
+              ></span>
+            }
+            <span>{{ acc.label }}</span>
+          </button>
+        }
+      </div>
+      <p class="caption z-muted ops-text-reset">
+        Steuert primäre Aktionen, aktive Navigation und Fokus-Akzente mit WCAG-geprüftem Kontrast.
+      </p>
+    </div>
+  </div>
+</z-panel>

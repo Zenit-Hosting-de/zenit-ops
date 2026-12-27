@@ -1,0 +1,465 @@
+<div class="z-stack">
+  @if (error(); as err) {
+    <z-alert status="danger" role="alert" title="Architektur-Analyse konnte nicht geladen werden" icon="error">
+      {{ err }}
+    </z-alert>
+  }
+
+  @if (refactorJobId(); as jobId) {
+    <z-alert
+      status="success"
+      title="KI-Architektur-Refactoring wurde gestartet"
+      icon="auto_fix_high"
+    >
+      Job <span class="z-mono">{{ jobId }}</span> bearbeitet die Architektur-Findings im Hintergrund.
+      <a
+        zBtn="secondary"
+        size="sm"
+        routerLink="/mission-control"
+        zAlertAction
+      >
+        Im Mission Control verfolgen
+      </a>
+    </z-alert>
+  }
+
+  @if (!analytics() && !loading()) {
+    <z-panel title="Architektur-Analyse noch nicht verfügbar" headingLevel="2">
+      <z-empty-state title="Keine Analytics-Daten vorhanden">
+        Lade die Architektur-Analyse oder baue den Code Knowledge Graph neu, um Zyklen, Danger-Hotspots, Kopplungsmetriken und Orphan-Kandidaten zu sehen.
+      </z-empty-state>
+    </z-panel>
+  } @else if (analytics(); as a) {
+    <!-- KPI Strip -->
+    <z-panel title="Architektur-Gesundheit &amp; Kennzahlen" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        <span class="caption z-muted">
+          Stand: {{ formatTimestamp(a.computedAt) }}
+        </span>
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="refactoringAI()"
+          (click)="refactorRequest.emit(undefined)"
+        >
+          <z-icon name="auto_fix_high" size="sm" />
+          Architektur mit KI refactoren
+        </button>
+      </div>
+
+      <z-metrics>
+        <z-metric
+          label="Architektur-Note"
+          [value]="a.healthGrade || '—'"
+          [sub]="a.healthScore + ' / 100 Punkte'"
+          [percent]="a.healthScore"
+        />
+        <z-metric
+          label="Zirkuläre Abhängigkeiten"
+          [value]="formatInt(a.cycleCount)"
+          sub="Tarjan SCC-Zyklen"
+        />
+        <z-metric
+          label="Test-Verknüpfung"
+          [value]="formatPercent(a.testCoverageHint)"
+          unit="%"
+          sub="Dateien mit Test-Kante"
+          [percent]="a.testCoverageHint"
+        />
+        <z-metric
+          label="Danger-Hotspots"
+          [value]="formatInt(hotspots().length)"
+          sub="Git Churn × PageRank"
+        />
+        <z-metric
+          label="Verwaiste Dateien"
+          [value]="formatInt(orphans().length)"
+          sub="Orphan-Kandidaten"
+        />
+      </z-metrics>
+    </z-panel>
+
+    <!-- Tarjan Circular Dependencies & Architecture Findings -->
+    <div class="ops-grid-equal">
+      <!-- Tarjan Cycles -->
+      <z-panel title="Tarjan Zirkuläre Abhängigkeiten" headingLevel="3">
+        <div class="z-cluster" zPanelActions>
+          <z-badge [status]="cycles().length > 0 ? 'danger' : 'success'">
+            {{ cycles().length }} Zyklen
+          </z-badge>
+        </div>
+
+        @if (cycles().length === 0) {
+          <z-alert status="success" title="Keine zirkulären Abhängigkeiten erkannt" icon="check_circle">
+            Der Import- und Aufrufgraph ist frei von stark zusammenhängenden Zyklen.
+          </z-alert>
+        } @else {
+          <ul class="ga-scroll-list ga-plain-list" role="list">
+            @for (cycle of cycles(); track cycle.id) {
+              <li
+                class="ga-card ga-card--clickable"
+                [class.ga-card--danger]="cycle.severity === 'high'"
+                [class.ga-card--warning]="cycle.severity !== 'high'"
+              >
+                <button
+                  type="button"
+                  class="ga-card-trigger"
+                  (click)="$event.stopPropagation(); highlightCycle.emit(cycle)"
+                >
+                  <span class="ga-row-head">
+                    <span class="z-cluster">
+                      <span class="title-sm z-mono">{{ cycle.id }}</span>
+                      <z-badge [status]="cycle.severity === 'high' ? 'danger' : 'warning'">
+                        {{ cycle.length }} Knoten · {{ cycle.severity }}
+                      </z-badge>
+                    </span>
+                    <span class="caption z-muted">Im Graph markieren</span>
+                  </span>
+
+                  @if (cycle.summary) {
+                    <span class="body-sm ga-muted-p">{{ cycle.summary }}</span>
+                  }
+                </button>
+
+                <div class="ga-chain">
+                  @for (nodeId of cycle.nodes ?? []; track nodeId + '-' + $index; let last = $last) {
+                    <button
+                      type="button"
+                      class="ga-chip-btn mono-sm"
+                      (click)="$event.stopPropagation(); inspectNode.emit(nodeId)"
+                    >
+                      {{ shortPath(nodeId) }}
+                    </button>
+                    @if (!last) {
+                      <span class="caption z-muted" aria-hidden="true">→</span>
+                    }
+                  }
+                </div>
+              </li>
+            }
+          </ul>
+        }
+      </z-panel>
+
+      <!-- Architecture Findings -->
+      <z-panel title="Architektur-Findings &amp; Empfehlungen" headingLevel="3">
+        <div class="z-cluster" zPanelActions>
+          <z-badge [status]="findings().length > 0 ? 'warning' : 'success'">
+            {{ findings().length }} Hinweise
+          </z-badge>
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [loading]="refactoringAI()"
+            (click)="refactorRequest.emit(undefined)"
+          >
+            <z-icon name="auto_fix_high" size="sm" />
+            Mit KI refactoren
+          </button>
+        </div>
+
+        @if (findings().length === 0) {
+          <z-alert status="success" title="Keine kritischen Architektur-Findings" icon="verified">
+            Alle strukturellen Prüfungen liegen im gesunden Bereich.
+          </z-alert>
+        } @else {
+          <ul class="ga-scroll-list ga-plain-list" role="list">
+            @for (f of findings(); track f.title + '-' + $index) {
+              <li
+                class="ga-card"
+                [class.ga-card--danger]="f.severity === 'critical'"
+                [class.ga-card--warning]="f.severity === 'warning'"
+                [class.ga-card--info]="f.severity !== 'critical' && f.severity !== 'warning'"
+              >
+                <div class="ga-row-head">
+                  <div class="z-cluster">
+                    <z-badge [status]="severityBadgeStatus(f.severity)">{{ f.severity }}</z-badge>
+                    <z-badge status="neutral">{{ findingCategoryLabel(f.category) }}</z-badge>
+                  </div>
+                  <div class="z-cluster">
+                    @if (f.nodes && f.nodes.length > 0) {
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        (click)="highlightFinding.emit(f)"
+                      >
+                        <z-icon name="visibility" size="sm" />
+                        Im Graph<span class="z-visually-hidden">: {{ f.title }}</span>
+                      </button>
+                    }
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      [loading]="refactoringAI()"
+                      (click)="refactorRequest.emit(f.title + ': ' + f.detail)"
+                    >
+                      <z-icon name="auto_fix_high" size="sm" />
+                      Fix<span class="z-visually-hidden">: {{ f.title }}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <span class="title-sm">{{ f.title }}</span>
+                <p class="body-sm ga-muted-p">{{ f.detail }}</p>
+
+                @if (f.nodes && f.nodes.length > 0) {
+                  <div class="ga-chip-list">
+                    @for (nodeId of f.nodes.slice(0, 6); track nodeId) {
+                      <button
+                        type="button"
+                        class="ga-chip-btn mono-sm"
+                        (click)="inspectNode.emit(nodeId)"
+                      >
+                        {{ shortPath(nodeId) }}
+                      </button>
+                    }
+                  </div>
+                }
+              </li>
+            }
+          </ul>
+        }
+      </z-panel>
+    </div>
+
+    <!-- Git Churn x PageRank Danger-Hotspots -->
+    <z-panel title="Git Churn × PageRank Danger-Hotspots" headingLevel="3">
+      <div class="z-cluster" zPanelActions>
+        <z-badge status="neutral">{{ hotspots().length }} Hotspots</z-badge>
+      </div>
+
+      @if (hotspots().length === 0) {
+        <p class="body-sm ga-muted-p">
+          Keine Git-Hotspots erkannt. Stelle sicher, dass Git-Historie im Repository vorhanden ist.
+        </p>
+      } @else {
+        <z-table-container ariaLabel="Danger-Hotspots nach Git Churn und PageRank">
+          <table zTable>
+            <caption class="z-visually-hidden">Danger-Hotspots nach Git Churn und PageRank</caption>
+            <thead>
+              <tr>
+                <th scope="col">Datei</th>
+                <th scope="col" zNum>Commits</th>
+                <th scope="col" zNum>Autoren</th>
+                <th scope="col" zNum>PageRank</th>
+                <th scope="col" zNum>Hotspot-Score</th>
+                <th scope="col">Risiko</th>
+                <th scope="col">Aktion</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (h of hotspots(); track h.nodeId) {
+                <tr>
+                  <td>
+                    <button
+                      type="button"
+                      class="ga-link-btn mono-sm"
+                      (click)="inspectNode.emit(h.nodeId)"
+                    >
+                      {{ h.file || h.nodeId }}
+                    </button>
+                    <div class="caption z-muted">{{ h.subsystem }}</div>
+                  </td>
+                  <td zNum>{{ formatInt(h.commitCount) }}</td>
+                  <td zNum>{{ formatInt(h.authorCount) }}</td>
+                  <td zNum>{{ formatDecimal3(h.pageRank) }}</td>
+                  <td zNum>{{ formatPercent(h.hotspotScore) }}</td>
+                  <td>
+                    <z-badge [status]="riskBadgeStatus(h.riskLevel)">
+                      {{ riskLabel(h.riskLevel) }}
+                    </z-badge>
+                  </td>
+                  <td>
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      (click)="highlightHotspot.emit(h)"
+                    >
+                      <z-icon name="my_location" size="sm" />
+                      Fokus<span class="z-visually-hidden">: {{ h.file || h.nodeId }}</span>
+                    </button>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      }
+    </z-panel>
+
+    <!-- Temporal Coupling (CO_CHANGES_WITH) & Orphans -->
+    <div class="ops-grid-equal">
+      <!-- Temporal Coupling -->
+      <z-panel title="Temporale Kopplung (CO_CHANGES_WITH)" headingLevel="3">
+        <div class="z-cluster" zPanelActions>
+          <z-badge status="neutral">{{ coChanges().length }} Paare</z-badge>
+          @if (hiddenCouplingCount() > 0) {
+            <z-badge status="warning">
+              {{ hiddenCouplingCount() }} versteckte Kopplungen
+            </z-badge>
+          }
+        </div>
+
+        @if (coChanges().length === 0) {
+          <p class="body-sm ga-muted-p">
+            Keine signifikanten Co-Change-Paare in der Git-Historie gefunden.
+          </p>
+        } @else {
+          <ul class="ga-scroll-list ga-plain-list" role="list">
+            @for (pair of coChanges(); track pair.fileA + '|' + pair.fileB) {
+              <li
+                class="ga-card ga-card--clickable"
+                [class.ga-card--warning]="!pair.hasCodeEdge"
+              >
+                <button
+                  type="button"
+                  class="ga-card-trigger"
+                  (click)="$event.stopPropagation(); highlightCoChange.emit(pair)"
+                >
+                  <span class="ga-row-head">
+                    <span class="z-cluster">
+                      <z-badge status="info">{{ formatInt(pair.coCommits) }} Co-Commits</z-badge>
+                      <z-badge status="neutral">
+                        Konfidenz: {{ formatRatioPercent(pair.confidence) }}&nbsp;%
+                      </z-badge>
+                    </span>
+                    @if (!pair.hasCodeEdge) {
+                      <z-badge status="warning" [dot]="true">Versteckte Kopplung</z-badge>
+                    } @else {
+                      <z-badge status="success">Code-Kante aktiv</z-badge>
+                    }
+                  </span>
+                  <span class="z-visually-hidden">
+                    — Co-Change-Paar {{ shortPath(pair.fileA) }} und {{ shortPath(pair.fileB) }} im Graph markieren
+                  </span>
+                </button>
+
+                <div class="ga-chain">
+                  <button
+                    type="button"
+                    class="ga-chip-btn mono-sm"
+                    (click)="$event.stopPropagation(); inspectNode.emit(pair.fileA)"
+                  >
+                    {{ shortPath(pair.fileA) }}
+                  </button>
+                  <span class="caption z-muted" aria-hidden="true">⇄</span>
+                  <button
+                    type="button"
+                    class="ga-chip-btn mono-sm"
+                    (click)="$event.stopPropagation(); inspectNode.emit(pair.fileB)"
+                  >
+                    {{ shortPath(pair.fileB) }}
+                  </button>
+                </div>
+              </li>
+            }
+          </ul>
+        }
+      </z-panel>
+
+      <!-- Orphan Candidates -->
+      <z-panel title="Verwaiste Kandidaten (Orphans)" headingLevel="3">
+        <div class="z-cluster" zPanelActions>
+          <z-badge [status]="orphans().length > 0 ? 'warning' : 'success'">
+            {{ orphans().length }} Kandidaten
+          </z-badge>
+        </div>
+
+        @if (orphans().length === 0) {
+          <z-alert status="success" title="Keine verwaisten Dateien entdeckt" icon="check_circle">
+            Alle relevanten Dateien sind im Abhängigkeitsgraphen eingebunden.
+          </z-alert>
+        } @else {
+          <ul class="ga-scroll-list ga-plain-list" role="list">
+            @for (o of orphans(); track o.nodeId) {
+              <li class="ga-card">
+                <div class="ga-row-head">
+                  <button
+                    type="button"
+                    class="ga-link-btn mono-sm"
+                    (click)="inspectNode.emit(o.nodeId)"
+                  >
+                    {{ o.file || o.nodeId }}
+                  </button>
+                  <div class="z-cluster">
+                    <z-badge status="neutral">{{ o.subsystem }}</z-badge>
+                    @if (o.language) {
+                      <z-badge status="info">{{ o.language }}</z-badge>
+                    }
+                  </div>
+                </div>
+                <div class="ga-row-head caption z-muted">
+                  <span>{{ o.reason }}</span>
+                  <span class="z-mono">Out-Grad: {{ o.outDegree }}</span>
+                </div>
+              </li>
+            }
+          </ul>
+        }
+      </z-panel>
+    </div>
+
+    <!-- Subsystem Stability & Coupling Table -->
+    <z-panel title="Subsystem-Stabilität &amp; Kopplung (Robert C. Martin Metriken)" headingLevel="3">
+      <div class="z-cluster" zPanelActions>
+        <z-badge status="neutral">{{ subsystems().length }} Subsysteme</z-badge>
+      </div>
+
+      @if (subsystems().length === 0) {
+        <p class="body-sm ga-muted-p">Keine Subsystem-Metriken berechnet.</p>
+      } @else {
+        <z-table-container ariaLabel="Subsystem-Stabilität und Kopplung">
+          <table zTable>
+            <caption class="z-visually-hidden">Subsystem-Stabilität und Kopplung</caption>
+            <thead>
+              <tr>
+                <th scope="col">Subsystem</th>
+                <th scope="col" zNum>Ca (Eingehend)</th>
+                <th scope="col" zNum>Ce (Ausgehend)</th>
+                <th scope="col" zNum>Instabilität</th>
+                <th scope="col" zNum>Kohäsion</th>
+                <th scope="col">Top-Hub</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (sub of subsystems(); track sub.name) {
+                <tr>
+                  <td>
+                    <span class="title-sm z-mono">{{ sub.name }}</span>
+                    <div class="caption z-muted">{{ formatInt(sub.nodeCount) }} Knoten</div>
+                  </td>
+                  <td zNum>{{ formatInt(sub.afferentCoupling) }}</td>
+                  <td zNum>{{ formatInt(sub.efferentCoupling) }}</td>
+                  <td zNum>
+                    <z-badge [status]="instabilityBadgeStatus(sub.instability)">
+                      {{ formatDecimal2(sub.instability) }}
+                    </z-badge>
+                  </td>
+                  <td zNum>{{ formatRatioPercent(sub.cohesion) }}&nbsp;%</td>
+                  <td>
+                    @if (sub.topHub) {
+                      <button
+                        type="button"
+                        class="ga-link-btn mono-sm"
+                        (click)="inspectNode.emit(sub.topHub)"
+                      >
+                        {{ shortPath(sub.topHub) }}
+                      </button>
+                    } @else {
+                      <span class="caption z-muted">—</span>
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      }
+    </z-panel>
+  }
+</div>

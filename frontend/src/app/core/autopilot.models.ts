@@ -5,12 +5,11 @@ export type GoalStatus = 'draft' | 'active' | 'paused' | 'completed' | 'failed';
 export type GoalDecomposeMode = 'instant' | 'ai' | 'none';
 
 export interface GoalProgress {
-  total: number;
-  done: number;
-  inProgress: number;
-  review?: number;
-  backlog?: number;
-  failed?: number;
+  totalTasks: number;
+  completedTasks: number;
+  inProgressTasks: number;
+  reviewTasks: number;
+  backlogTasks: number;
   percent: number;
 }
 

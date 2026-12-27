@@ -127,11 +127,8 @@ if [ ! -f "$REPO_ROOT/internal/webui/dist/index.html" ]; then
     cd "$REPO_ROOT/frontend"
     npm run build
   )
-  if [ -d "$REPO_ROOT/frontend/dist/zenit-ops/browser" ]; then
-    DIST_SRC="$REPO_ROOT/frontend/dist/zenit-ops/browser"
-  elif [ -d "$REPO_ROOT/frontend/dist/zenit-ops" ]; then
-    DIST_SRC="$REPO_ROOT/frontend/dist/zenit-ops"
-  else
+  DIST_SRC="$REPO_ROOT/frontend/dist/zenit-ops"
+  if [ ! -d "$DIST_SRC" ]; then
     echo "ERROR: Frontend build output not found under frontend/dist/zenit-ops." >&2
     exit 1
   fi
@@ -142,17 +139,24 @@ if [ ! -f "$REPO_ROOT/internal/webui/dist/index.html" ]; then
 fi
 
 mkdir -p "$ZENIT_OPS_HOME"
+ABS_ZENIT_OPS_HOME="$(cd "$ZENIT_OPS_HOME" && pwd)"
+HEALTH_HOST="$DEV_HOST"
+if [ "$HEALTH_HOST" = "0.0.0.0" ] || [ "$HEALTH_HOST" = "::" ] || [ -z "$HEALTH_HOST" ]; then
+  HEALTH_HOST="127.0.0.1"
+elif echo "$HEALTH_HOST" | grep -q ':'; then
+  HEALTH_HOST="[${HEALTH_HOST}]"
+fi
 
 # 3. Start isolated Go Dev-Backend
-echo "[self-dev] Starting Go dev backend on http://${DEV_HOST}:${DEV_PORT} (ZENIT_OPS_HOME=${ZENIT_OPS_HOME})..."
+echo "[self-dev] Starting Go dev backend on http://${HEALTH_HOST}:${DEV_PORT} (ZENIT_OPS_HOME=${ABS_ZENIT_OPS_HOME})..."
 (
   cd "$REPO_ROOT"
-  ZENIT_OPS_HOME="$ZENIT_OPS_HOME" go run ./cmd/zenit-ops --headless --host "$DEV_HOST" --port "$DEV_PORT"
+  ZENIT_OPS_HOME="$ABS_ZENIT_OPS_HOME" go run ./cmd/zenit-ops --headless --host "$DEV_HOST" --port "$DEV_PORT"
 ) &
 BACKEND_PID=$!
 
 # 4. Wait for /api/health
-echo "[self-dev] Waiting for http://127.0.0.1:${DEV_PORT}/api/health ..."
+echo "[self-dev] Waiting for http://${HEALTH_HOST}:${DEV_PORT}/api/health ..."
 READY=0
 ATTEMPT=0
 while [ "$ATTEMPT" -lt 120 ]; do
@@ -160,7 +164,7 @@ while [ "$ATTEMPT" -lt 120 ]; do
     echo "ERROR: Go dev backend exited before becoming healthy." >&2
     exit 1
   fi
-  if curl -fsS --max-time 2 "http://127.0.0.1:${DEV_PORT}/api/health" >/dev/null 2>&1; then
+  if curl -fsS --max-time 2 "http://${HEALTH_HOST}:${DEV_PORT}/api/health" >/dev/null 2>&1; then
     READY=1
     break
   fi
@@ -169,7 +173,7 @@ while [ "$ATTEMPT" -lt 120 ]; do
 done
 
 if [ "$READY" -ne 1 ]; then
-  echo "ERROR: Timed out waiting for Go dev backend at http://127.0.0.1:${DEV_PORT}/api/health." >&2
+  echo "ERROR: Timed out waiting for Go dev backend at http://${HEALTH_HOST}:${DEV_PORT}/api/health." >&2
   exit 1
 fi
 
@@ -178,25 +182,25 @@ echo "================================================================"
 echo "  Zenit Ops Isolated Self-Dev Environment Ready"
 echo "================================================================"
 echo "  Angular Live-Reload UI:  http://127.0.0.1:${UI_PORT}"
-echo "  Go Dev Backend API:      http://127.0.0.1:${DEV_PORT}"
-echo "  Isolated Data Home:      ${ZENIT_OPS_HOME}"
+echo "  Go Dev Backend API:      http://${HEALTH_HOST}:${DEV_PORT}"
+echo "  Isolated Data Home:      ${ABS_ZENIT_OPS_HOME}"
 echo "  Press Ctrl+C to stop both processes cleanly."
 echo "================================================================"
 echo ""
 
 # 5. Start Angular Live-Reload dev server
-if [ "$DEV_PORT" = "3334" ] && [ "$UI_PORT" = "4200" ]; then
+if [ "$DEV_PORT" = "3334" ] && [ "$UI_PORT" = "4200" ] && [ "$HEALTH_HOST" = "127.0.0.1" ]; then
   (
     cd "$REPO_ROOT/frontend"
     npm run start:dev
   ) &
   UI_PID=$!
 else
-  CUSTOM_PROXY="$ZENIT_OPS_HOME/proxy.dev.json"
+  CUSTOM_PROXY="$ABS_ZENIT_OPS_HOME/proxy.dev.json"
   cat >"$CUSTOM_PROXY" <<EOF
 {
   "/api": {
-    "target": "http://127.0.0.1:${DEV_PORT}",
+    "target": "http://${HEALTH_HOST}:${DEV_PORT}",
     "secure": false,
     "ws": true
   }

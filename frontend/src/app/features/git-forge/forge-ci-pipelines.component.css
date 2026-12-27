@@ -1,0 +1,81 @@
+.forge-ci-section-stack {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.forge-ci-jobs-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+}
+
+.forge-ci-job-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  font-size: inherit;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.forge-ci-job-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent);
+}
+
+.forge-ci-job-btn--active {
+  background: var(--accent-subtle);
+  border-color: var(--accent);
+}
+
+.forge-ci-job-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.forge-ci-actions-cell {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  align-items: center;
+}
+
+.forge-ci-skeleton-stack {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.forge-ci-skeleton-row {
+  height: 36px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-hover);
+  animation: forge-ci-shimmer 1.4s infinite ease-in-out;
+}
+
+@keyframes forge-ci-shimmer {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .forge-ci-skeleton-row {
+    animation: none;
+    opacity: 0.7;
+  }
+}

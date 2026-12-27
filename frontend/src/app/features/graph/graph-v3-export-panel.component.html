@@ -1,0 +1,374 @@
+<div class="z-stack">
+  <!-- Panel A: K-Hop Subgraph Extractor -->
+  <z-panel title="K-Hop Subgraph-Extraktor" headingLevel="2" [busy]="extractingSubgraph()">
+    <div class="z-stack">
+      <div class="ops-form-row">
+        <z-field
+          label="Seed-Knoten (kommagetrennt — Dateien, Symbole oder Routen)"
+          [for]="idPrefix + '-subgraph-seeds'"
+        >
+          <input
+            zInput
+            type="text"
+            [id]="idPrefix + '-subgraph-seeds'"
+            name="subgraphSeeds"
+            placeholder="z. B. internal/api/server.go, GraphService"
+            [ngModel]="subgraphSeedsInput()"
+            (ngModelChange)="subgraphSeedsInputChange.emit($event)"
+            (keydown.enter)="runSubgraphExtract.emit()"
+          />
+        </z-field>
+
+        <z-field label="Richtung" [for]="idPrefix + '-subgraph-direction'">
+          <z-select>
+            <select
+              [id]="idPrefix + '-subgraph-direction'"
+              name="subgraphDirection"
+              [ngModel]="subgraphDirection()"
+              (ngModelChange)="subgraphDirectionChange.emit($event)"
+            >
+              <option value="both">Beide Richtungen (both)</option>
+              <option value="callers">Aufrufer / Eingehend (callers)</option>
+              <option value="callees">Aufgerufene / Ausgehend (callees)</option>
+            </select>
+          </z-select>
+        </z-field>
+
+        <z-field label="Tiefe (Hops)" [for]="idPrefix + '-subgraph-hops'">
+          <z-select>
+            <select
+              [id]="idPrefix + '-subgraph-hops'"
+              name="subgraphHops"
+              [ngModel]="subgraphHops()"
+              (ngModelChange)="subgraphHopsChange.emit($event)"
+            >
+              @for (h of subgraphHopsOptions; track h) {
+                <option [ngValue]="h">{{ h }} {{ h === 1 ? 'Hop' : 'Hops' }}</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+      </div>
+
+      @if (quickSeedSuggestions().length > 0) {
+        <div class="gv3-chip-list">
+          <span class="caption z-muted">Schnellauswahl (Top-Hubs):</span>
+          @for (node of quickSeedSuggestions(); track node.id) {
+            <button
+              type="button"
+              class="gv3-chip-btn mono-sm"
+              (click)="appendSubgraphSeed.emit(node.id)"
+            >
+              + {{ shortPath(node.id) }}
+              <span class="gv3-sr-only"> als Seed hinzufügen</span>
+            </button>
+          }
+        </div>
+      }
+
+      <div class="z-cluster">
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="extractingSubgraph()"
+          (click)="runSubgraphExtract.emit()"
+        >
+          <z-icon name="account_tree" size="sm" />
+          Subgraph extrahieren
+        </button>
+        @if (subgraphResult(); as sub) {
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            (click)="emitSubgraphHighlights.emit(sub)"
+          >
+            <z-icon name="hub" size="sm" />
+            Im Graph hervorheben
+          </button>
+        }
+      </div>
+
+      @if (subgraphError(); as err) {
+        <z-alert status="danger" title="Subgraph-Extraktion fehlgeschlagen" icon="error">
+          {{ err }}
+        </z-alert>
+      }
+
+      @if (subgraphResult(); as sub) {
+        <div class="z-stack">
+          <z-metrics>
+            <z-metric
+              label="Extrahierte Knoten"
+              [value]="formatInt((sub.nodes ?? []).length)"
+              [sub]="sub.direction + ' · ' + sub.maxHops + ' Hops'"
+            />
+            <z-metric
+              label="Kanten"
+              [value]="formatInt((sub.edges ?? []).length)"
+              sub="Im Teilgraph"
+            />
+            <z-metric
+              label="Entry-Points"
+              [value]="formatInt((sub.entryPoints ?? []).length)"
+              sub="Ohne eingehende Kante"
+            />
+            <z-metric
+              label="Leaf-Knoten"
+              [value]="formatInt((sub.leafNodes ?? []).length)"
+              sub="Ohne ausgehende Kante"
+            />
+          </z-metrics>
+
+          @if (sub.summary) {
+            <p class="body-sm gv3-muted-p">{{ sub.summary }}</p>
+          }
+
+          <div class="ops-grid-equal">
+            <div class="gv3-card gv3-card--info">
+              <div class="gv3-row-head">
+                <span class="title-sm">Entry-Points</span>
+                <z-badge status="info">{{ (sub.entryPoints ?? []).length }}</z-badge>
+              </div>
+              @if ((sub.entryPoints ?? []).length === 0) {
+                <span class="caption z-muted">Keine eindeutigen Entry-Points im Subgraph.</span>
+              } @else {
+                <div class="gv3-chip-list">
+                  @for (ep of sub.entryPoints ?? []; track ep) {
+                    <button
+                      type="button"
+                      class="gv3-chip-btn mono-sm"
+                      (click)="inspectNode.emit(ep)"
+                    >
+                      {{ shortPath(ep) }}
+                      <span class="gv3-sr-only"> inspizieren</span>
+                    </button>
+                  }
+                </div>
+              }
+            </div>
+
+            <div class="gv3-card gv3-card--success">
+              <div class="gv3-row-head">
+                <span class="title-sm">Leaf-Knoten</span>
+                <z-badge status="success">{{ (sub.leafNodes ?? []).length }}</z-badge>
+              </div>
+              @if ((sub.leafNodes ?? []).length === 0) {
+                <span class="caption z-muted">Keine Leaf-Knoten im Subgraph.</span>
+              } @else {
+                <div class="gv3-chip-list">
+                  @for (leaf of sub.leafNodes ?? []; track leaf) {
+                    <button
+                      type="button"
+                      class="gv3-chip-btn mono-sm"
+                      (click)="inspectNode.emit(leaf)"
+                    >
+                      {{ shortPath(leaf) }}
+                      <span class="gv3-sr-only"> inspizieren</span>
+                    </button>
+                  }
+                </div>
+              }
+            </div>
+          </div>
+
+          @if (sub.mermaid) {
+            <div class="z-stack">
+              <div class="gv3-row-head">
+                <span class="title-sm">Subgraph Mermaid-Diagramm</span>
+                <div class="z-cluster">
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    (click)="copyText.emit({ text: sub.mermaid, label: 'Subgraph Mermaid-Diagramm' })"
+                  >
+                    <z-icon name="content_copy" size="sm" />
+                    Kopieren
+                    <span class="gv3-sr-only"> (Subgraph Mermaid-Diagramm)</span>
+                  </button>
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    (click)="downloadText.emit({ content: sub.mermaid, filename: 'graph-subgraph.mmd', mimeType: 'text/plain;charset=utf-8' })"
+                  >
+                    <z-icon name="download" size="sm" />
+                    Herunterladen (.mmd)
+                    <span class="gv3-sr-only"> (Subgraph Mermaid-Diagramm)</span>
+                  </button>
+                </div>
+              </div>
+              <pre
+                class="mono-sm gv3-export-pre"
+                tabindex="0"
+                role="region"
+                aria-label="Subgraph Mermaid-Diagramm"
+              >{{ sub.mermaid }}</pre>
+            </div>
+          }
+        </div>
+      }
+    </div>
+  </z-panel>
+
+  <!-- Panel B: Diagram Exporter -->
+  <z-panel title="Diagramm-Exporter (Mermaid / Graphviz DOT / Markdown)" headingLevel="2" [busy]="exportingDiagram()">
+    <div class="z-stack">
+      <div class="ops-form-row">
+        <z-field label="Export-Format" [for]="idPrefix + '-export-format'">
+          <z-select>
+            <select
+              [id]="idPrefix + '-export-format'"
+              name="exportFormat"
+              [ngModel]="exportFormat()"
+              (ngModelChange)="exportFormatChange.emit($event)"
+            >
+              <option value="mermaid">Mermaid (.mmd)</option>
+              <option value="dot">Graphviz DOT (.dot)</option>
+              <option value="markdown">Markdown-Dokument (.md)</option>
+            </select>
+          </z-select>
+        </z-field>
+
+        <z-field label="Gruppierung (clusterBy)" [for]="idPrefix + '-export-cluster-by'">
+          <z-select>
+            <select
+              [id]="idPrefix + '-export-cluster-by'"
+              name="exportClusterBy"
+              [ngModel]="exportClusterBy()"
+              (ngModelChange)="exportClusterByChange.emit($event)"
+            >
+              <option value="subsystem">Nach Subsystem (subsystem)</option>
+              <option value="community">Nach Community (community)</option>
+              <option value="none">Keine Gruppierung (none)</option>
+            </select>
+          </z-select>
+        </z-field>
+
+        <z-field label="Max. Knoten" [for]="idPrefix + '-export-max-nodes'">
+          <z-select>
+            <select
+              [id]="idPrefix + '-export-max-nodes'"
+              name="exportMaxNodes"
+              [ngModel]="exportMaxNodes()"
+              (ngModelChange)="exportMaxNodesChange.emit($event)"
+            >
+              @for (maxN of exportMaxNodesOptions; track maxN) {
+                <option [ngValue]="maxN">{{ maxN }} Knoten</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+      </div>
+
+      <div class="ops-form-row">
+        <z-field label="Optionaler Fokus-Knoten (focus)" [for]="idPrefix + '-export-focus'">
+          <input
+            zInput
+            type="text"
+            [id]="idPrefix + '-export-focus'"
+            name="exportFocus"
+            placeholder="z. B. internal/api/server.go"
+            [ngModel]="exportFocusInput()"
+            (ngModelChange)="exportFocusInputChange.emit($event)"
+            (keydown.enter)="runDiagramExport.emit()"
+          />
+        </z-field>
+
+        <z-field label="Optionales Subsystem" [for]="idPrefix + '-export-subsystem'">
+          @if (availableSubsystems().length > 0) {
+            <z-select>
+              <select
+                [id]="idPrefix + '-export-subsystem'"
+                name="exportSubsystem"
+                [ngModel]="exportSubsystem()"
+                (ngModelChange)="exportSubsystemChange.emit($event)"
+              >
+                <option value="">Alle Subsysteme</option>
+                @for (subName of availableSubsystems(); track subName) {
+                  <option [value]="subName">{{ subName }}</option>
+                }
+              </select>
+            </z-select>
+          } @else {
+            <input
+              zInput
+              type="text"
+              [id]="idPrefix + '-export-subsystem'"
+              name="exportSubsystemInput"
+              placeholder="z. B. api, graph, frontend"
+              [ngModel]="exportSubsystem()"
+              (ngModelChange)="exportSubsystemChange.emit($event)"
+            />
+          }
+        </z-field>
+      </div>
+
+      <div class="z-cluster">
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="exportingDiagram()"
+          (click)="runDiagramExport.emit()"
+        >
+          <z-icon name="code" size="sm" />
+          Diagramm generieren
+        </button>
+      </div>
+
+      @if (exportError(); as err) {
+        <z-alert status="danger" title="Diagramm-Export fehlgeschlagen" icon="error">
+          {{ err }}
+        </z-alert>
+      }
+
+      @if (exportResult(); as exp) {
+        <div class="z-stack">
+          <div class="gv3-row-head">
+            <div class="z-cluster">
+              <z-badge status="info">{{ exp.format.toUpperCase() }}</z-badge>
+              <z-badge status="neutral">{{ formatInt(exp.nodeCount) }} Knoten</z-badge>
+              <z-badge status="neutral">{{ formatInt(exp.edgeCount) }} Kanten</z-badge>
+              @if (exp.truncated) {
+                <z-badge status="warning">Auf Limit gekürzt</z-badge>
+              }
+            </div>
+
+            <div class="z-cluster">
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                (click)="copyText.emit({ text: exp.content, label: 'Exportiertes Diagramm' })"
+              >
+                <z-icon name="content_copy" size="sm" />
+                Kopieren
+                <span class="gv3-sr-only"> (Exportiertes Diagramm)</span>
+              </button>
+              <button
+                zBtn="primary"
+                size="sm"
+                type="button"
+                (click)="downloadExportedDiagram.emit(exp)"
+              >
+                <z-icon name="download" size="sm" />
+                Herunterladen ({{ exportExtension(exp.format) }})
+                <span class="gv3-sr-only"> (Exportiertes Diagramm)</span>
+              </button>
+            </div>
+          </div>
+
+          <pre
+            class="mono-sm gv3-export-pre"
+            tabindex="0"
+            role="region"
+            [attr.aria-label]="'Exportiertes Diagramm im Format ' + exp.format.toUpperCase()"
+          >{{ exp.content }}</pre>
+        </div>
+      }
+    </div>
+  </z-panel>
+</div>

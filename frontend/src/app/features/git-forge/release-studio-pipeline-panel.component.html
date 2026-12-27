@@ -1,0 +1,323 @@
+<z-panel title="1-Klick End-to-End Release-Pipeline">
+  <div class="z-cluster" zPanelActions>
+    <z-badge status="info">
+      {{ enabledStepCount() }} Schritte aktiv
+    </z-badge>
+  </div>
+
+  <div class="rel-section">
+    @if (activeLayerConfig(); as lcfg) {
+      @if ((lcfg.deployMode && lcfg.deployMode !== 'none') || (lcfg.deployProfiles?.length ?? 0) > 0) {
+        <div class="rel-deploy-bar">
+          <div class="z-cluster">
+            <span class="caption z-muted">Deploy-Strategie:</span>
+            @if (lcfg.deployMode && lcfg.deployMode !== 'none') {
+              <z-badge status="info">
+                {{ lcfg.deployEnvironment || 'dev' }}: {{ lcfg.deployMode }}{{ lcfg.deployTarget ? ' → ' + lcfg.deployTarget : '' }}
+              </z-badge>
+            }
+            @for (prof of lcfg.deployProfiles ?? []; track prof.environment + '-' + prof.mode) {
+              <z-badge [status]="prof.environment === 'prod' ? 'warning' : 'neutral'">
+                {{ prof.environment }}: {{ prof.mode }}{{ prof.target ? ' → ' + prof.target : '' }}
+              </z-badge>
+            }
+            @if (lcfg.autoMergeWhenGreen) {
+              <z-badge status="success">Auto-Merge</z-badge>
+            }
+            @if (lcfg.deployRollbackCommand) {
+              <z-badge status="success">Rollback bereit</z-badge>
+            }
+          </div>
+          <a zBtn="ghost" size="sm" routerLink="/pipelines">
+            <z-icon name="rocket_launch" size="sm" />
+            Im Release-Flow deployen
+          </a>
+        </div>
+      }
+    }
+
+    @if (dirtyCount() > 0) {
+      <z-alert
+        status="warning"
+        [title]="dirtyCount() + ' uncommittete Datei(en) im Arbeitsbaum'"
+        icon="warning"
+      >
+        Prüfe offene Änderungen vor dem Veröffentlichen, damit der Release-Commit sauber bleibt.
+      </z-alert>
+    }
+
+    <div class="rel-pipeline-grid">
+      <div class="rel-check-card">
+        <z-checkbox
+          [checked]="writeChangelogFile()"
+          (checkedChange)="writeChangelogFileChange.emit($event)"
+          ariaLabel="CHANGELOG.md erstellen oder aktualisieren"
+        />
+        <div class="rel-check-text">
+          <span class="body-sm">CHANGELOG.md erstellen/aktualisieren</span>
+          <span class="caption z-muted">
+            Schreibt den neuen Versionsabschnitt an den Anfang der CHANGELOG.md
+          </span>
+        </div>
+      </div>
+
+      <div
+        class="rel-check-card"
+        [class.rel-check-card--disabled]="!writeChangelogFile()"
+      >
+        <z-checkbox
+          [checked]="commitChangelog()"
+          [disabled]="!writeChangelogFile()"
+          (checkedChange)="commitChangelogChange.emit($event)"
+          ariaLabel="CHANGELOG.md committen"
+        />
+        <div class="rel-check-text">
+          <span class="body-sm">CHANGELOG.md committen</span>
+          <span class="caption z-muted">
+            Erstellt einen sauberen Release-Commit für die aktualisierte CHANGELOG.md
+          </span>
+        </div>
+      </div>
+
+      <div class="rel-check-card">
+        <z-checkbox
+          [checked]="pushBranch()"
+          (checkedChange)="pushBranchChange.emit($event)"
+          ariaLabel="Branch mit Token zum Remote pushen"
+        />
+        <div class="rel-check-text">
+          <span class="body-sm">Branch mit Token zum Remote pushen</span>
+          <span class="caption z-muted">
+            Überträgt den Ziel-Branch vor dem Tagging zum Remote-Repository
+          </span>
+        </div>
+      </div>
+
+      <div class="rel-check-card">
+        <z-checkbox
+          [checked]="createTag()"
+          (checkedChange)="createTagChange.emit($event)"
+          ariaLabel="Annotierten Git-Tag erstellen"
+        />
+        <div class="rel-check-text">
+          <span class="body-sm">Annotierten Git-Tag erstellen</span>
+          <span class="caption z-muted">
+            Erzeugt lokal einen annotierten Git-Tag für {{ tagName() || 'die Zielversion' }}
+          </span>
+        </div>
+      </div>
+
+      <div class="rel-check-card">
+        <z-checkbox
+          [checked]="pushTag()"
+          (checkedChange)="pushTagChange.emit($event)"
+          ariaLabel="Git-Tag mit Token zum Remote pushen"
+        />
+        <div class="rel-check-text">
+          <span class="body-sm">Git-Tag mit Token zum Remote pushen</span>
+          <span class="caption z-muted">
+            Pusht den neuen Git-Tag authentifiziert zum Remote
+          </span>
+        </div>
+      </div>
+
+      <div class="rel-check-card">
+        <z-checkbox
+          [checked]="publishForgeRelease()"
+          (checkedChange)="publishForgeReleaseChange.emit($event)"
+          ariaLabel="GitHub oder GitLab Release veröffentlichen"
+        />
+        <div class="rel-check-text">
+          <span class="body-sm">GitHub / GitLab Release veröffentlichen</span>
+          <span class="caption z-muted">
+            Erstellt das offizielle Release inkl. Markdown-Changelog über die Forge-API
+          </span>
+        </div>
+      </div>
+
+      <div class="rel-check-card">
+        <z-checkbox
+          [checked]="draft()"
+          (checkedChange)="draftChange.emit($event)"
+          ariaLabel="Als Draft speichern"
+        />
+        <div class="rel-check-text">
+          <span class="body-sm">Als Draft speichern</span>
+          <span class="caption z-muted">
+            Release zunächst unveröffentlicht als Entwurf anlegen
+          </span>
+        </div>
+      </div>
+
+      <div class="rel-check-card">
+        <z-checkbox
+          [checked]="prerelease()"
+          (checkedChange)="prereleaseChange.emit($event)"
+          ariaLabel="Als Pre-Release markieren"
+        />
+        <div class="rel-check-text">
+          <span class="body-sm">Als Pre-Release markieren</span>
+          <span class="caption z-muted">
+            Kennzeichnet die Version als Vorabversion (z. B. rc / beta)
+          </span>
+        </div>
+      </div>
+
+      <div class="rel-check-card">
+        <z-checkbox
+          [checked]="useTokenHttps()"
+          (checkedChange)="useTokenHttpsChange.emit($event)"
+          ariaLabel="Token-Auth über HTTPS erzwingen"
+        />
+        <div class="rel-check-text">
+          <span class="body-sm">Token-Auth über HTTPS erzwingen</span>
+          <span class="caption z-muted">
+            Nutzt den gespeicherten PAT per HTTPS auch bei konfiguriertem SSH-Remote
+          </span>
+        </div>
+      </div>
+    </div>
+
+    @if (writeChangelogFile() && commitChangelog()) {
+      <z-field
+        label="Commit-Nachricht für CHANGELOG.md (optional)"
+        for="rel-commit-msg"
+        [hint]="'Standard: chore(release): ' + (tagName() || 'v1.0.0')"
+      >
+        <input
+          zInput
+          id="rel-commit-msg"
+          name="commitMessage"
+          type="text"
+          [placeholder]="'chore(release): ' + (tagName() || 'v1.0.0')"
+          [ngModel]="commitMessage()"
+          (ngModelChange)="commitMessageChange.emit($event)"
+        />
+      </z-field>
+    }
+
+    <div class="z-cluster">
+      <button
+        zBtn="primary"
+        type="button"
+        [loading]="publishing()"
+        [disabled]="!canPublish()"
+        (click)="publish.emit()"
+      >
+        <z-icon name="rocket_launch" size="sm" />
+        Release jetzt veröffentlichen
+      </button>
+
+      <button
+        zBtn="secondary"
+        type="button"
+        [loading]="creatingTagOnly()"
+        [disabled]="!canCreateTagOnly()"
+        (click)="createTagOnly.emit()"
+      >
+        <z-icon name="local_offer" size="sm" />
+        Nur Git-Tag erstellen{{ pushTag() ? ' & pushen' : '' }}
+      </button>
+    </div>
+
+    @if (lastTagResult(); as tagRes) {
+      <z-alert
+        [status]="tagRes.ok ? 'success' : 'danger'"
+        [attr.role]="tagRes.ok ? 'status' : 'alert'"
+        [title]="
+          tagRes.ok
+            ? 'Git-Tag ' + tagRes.tagName + ' erstellt'
+            : 'Git-Tag ' + tagRes.tagName + ' fehlgeschlagen'
+        "
+        [icon]="tagRes.ok ? 'check_circle' : 'error'"
+      >
+        @if (tagRes.ok) {
+          Commit <code class="mono-sm">{{ shortSha(tagRes.commitSha || '') || 'HEAD' }}</code>
+          · {{ tagRes.annotated ? 'Annotiert' : 'Lightweight' }}
+          · {{ tagRes.pushed ? 'Zum Remote gepusht' : 'Nur lokal erstellt' }}
+          @if (tagRes.authUsed) {
+            · Auth: <code class="mono-sm">{{ authLabel(tagRes.authUsed) }}</code>
+          }
+        } @else {
+          {{ tagRes.error || tagRes.output || 'Unbekannter Fehler beim Tagging.' }}
+        }
+      </z-alert>
+    }
+
+    @if (publishResult(); as res) {
+      <div class="rel-result-box">
+        <z-alert
+          [status]="res.ok ? 'success' : 'danger'"
+          [attr.role]="res.ok ? 'status' : 'alert'"
+          [title]="
+            res.ok
+              ? 'Release ' + res.tagName + ' erfolgreich veröffentlicht'
+              : 'Release-Pipeline für ' + res.tagName + ' mit Fehlern beendet'
+          "
+          [icon]="res.ok ? 'check_circle' : 'error'"
+        >
+          @if (res.ok) {
+            Alle ausgewählten Schritte für <strong>{{ res.releaseName || res.tagName }}</strong> wurden abgeschlossen.
+          } @else {
+            {{ res.error || 'Ein oder mehrere Pipeline-Schritte sind fehlgeschlagen.' }}
+          }
+        </z-alert>
+
+        <div class="rel-release-head">
+          <div class="z-cluster">
+            <z-badge status="info">{{ res.tagName }}</z-badge>
+            @if (res.branch) {
+              <z-badge status="neutral">Branch: {{ res.branch }}</z-badge>
+            }
+            @if (res.commitSha) {
+              <z-badge status="neutral">
+                Commit: {{ shortSha(res.commitSha) }}
+              </z-badge>
+            }
+            @if (res.authUsed) {
+              <z-badge status="success">
+                Auth: {{ authLabel(res.authUsed) }}
+              </z-badge>
+            }
+          </div>
+
+          @if (res.webUrl) {
+            <a
+              zBtn="primary"
+              size="sm"
+              [href]="res.webUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <z-icon name="open_in_new" size="sm" />
+              Release auf GitHub / GitLab öffnen
+            </a>
+          }
+        </div>
+
+        @if (res.steps && res.steps.length > 0) {
+          <div class="rel-step-list">
+            @for (step of res.steps; track step.step + '-' + $index) {
+              <div
+                class="rel-step-row"
+                [class.rel-step-row--ok]="step.status === 'ok'"
+                [class.rel-step-row--failed]="step.status === 'failed'"
+                [class.rel-step-row--skipped]="step.status === 'skipped'"
+              >
+                <div class="z-cluster">
+                  <span class="title-sm">{{ stepLabel(step.step) }}</span>
+                  @if (step.message) {
+                    <span class="body-sm z-muted">{{ step.message }}</span>
+                  }
+                </div>
+                <z-badge [status]="stepBadgeStatus(step)">
+                  {{ stepStatusLabel(step.status) }}
+                </z-badge>
+              </div>
+            }
+          </div>
+        }
+      </div>
+    }
+  </div>
+</z-panel>

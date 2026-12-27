@@ -1,0 +1,89 @@
+<div class="task-filter-bar" role="search" aria-label="Aufgaben und Tickets filtern">
+  <div class="task-filter-bar__search">
+    <z-input-group icon="search">
+      <input
+        zInput
+        size="sm"
+        type="search"
+        data-page-search
+        aria-label="Aufgaben und Tickets durchsuchen"
+        placeholder="Suchen (Titel, Beschreibung, Befund, Tag, Branch)…"
+        [ngModel]="searchQuery()"
+        (ngModelChange)="searchQueryChange.emit($event)"
+        (keydown.escape)="searchQueryChange.emit('')"
+      />
+    </z-input-group>
+  </div>
+
+  <div class="task-filter-bar__chips" role="group" aria-label="Kategoriefilter">
+    @for (chip of categoryFilterChips; track chip.value) {
+      <button
+        type="button"
+        class="task-chip caption"
+        [class.task-chip--active]="categoryFilter() === chip.value"
+        [attr.aria-pressed]="categoryFilter() === chip.value"
+        (click)="categoryFilterChange.emit(chip.value)"
+      >
+        {{ chip.label }}
+      </button>
+    }
+  </div>
+
+  <div class="task-filter-bar__chips" role="group" aria-label="Prioritätsfilter">
+    @for (chip of priorityFilterChips; track chip.value) {
+      <button
+        type="button"
+        class="task-chip caption"
+        [class.task-chip--active]="priorityFilter() === chip.value"
+        [attr.aria-pressed]="priorityFilter() === chip.value"
+        (click)="priorityFilterChange.emit(chip.value)"
+      >
+        {{ chip.label }}
+      </button>
+    }
+  </div>
+
+  @if (layers().length > 0) {
+    <div class="task-filter-bar__layer">
+      <z-select size="sm">
+        <select
+          aria-label="Nach Ziel-Layer filtern"
+          [ngModel]="layerFilter()"
+          (ngModelChange)="layerFilterChange.emit($event)"
+        >
+          <option value="">Alle Layer</option>
+          <option value="__root__">Gesamt-Projekt</option>
+          @for (layer of layers(); track layer.id) {
+            <option [value]="layer.id">
+              {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+            </option>
+          }
+        </select>
+      </z-select>
+    </div>
+  }
+
+  <div class="task-filter-bar__meta">
+    <z-badge
+      [status]="hasActiveFilters() ? 'info' : 'neutral'"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+    >
+      @if (hasActiveFilters()) {
+        {{ filteredCount() }} / {{ totalCount() }} Tickets
+      } @else {
+        {{ totalCount() }} Tickets
+      }
+    </z-badge>
+    @if (inProgressCount() > 0) {
+      <z-badge status="info" [dot]="true">{{ inProgressCount() }} in Arbeit</z-badge>
+    }
+    @if (hasActiveFilters()) {
+      <button zBtn="ghost" size="sm" type="button" (click)="clearFilters.emit()">
+        <z-icon name="close" size="sm" />
+        Filter zurücksetzen
+      </button>
+    }
+  </div>
+</div>

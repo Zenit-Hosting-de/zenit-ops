@@ -1,0 +1,10 @@
+:host {
+  display: block;
+  min-width: 0;
+}
+
+.sync-stack {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}

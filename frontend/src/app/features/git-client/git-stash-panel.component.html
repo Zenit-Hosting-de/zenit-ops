@@ -1,0 +1,217 @@
+<z-panel title="Stash-Manager">
+  <div class="z-cluster" zPanelActions>
+    <z-badge status="neutral">{{ stashes().length }} Stash(es)</z-badge>
+    <button zBtn="secondary" size="sm" type="button" [loading]="loadingStashes()" (click)="loadStashes()">
+      <z-icon name="refresh" size="sm" />
+      Aktualisieren
+    </button>
+  </div>
+
+  <div class="gsp-section">
+    <form class="gsp-section" (ngSubmit)="runCreateStash()">
+      <div class="gsp-form-grid">
+        <z-field
+          label="Stash-Nachricht (optional)"
+          for="gsp-stash-message"
+          hint="Hilft beim späteren Wiederfinden gespeicherter Arbeitsstände"
+        >
+          <input
+            zInput
+            id="gsp-stash-message"
+            name="stashMessage"
+            type="text"
+            placeholder="WIP: Zwischenstand vor Branch-Wechsel"
+            [ngModel]="stashMessage()"
+            (ngModelChange)="stashMessage.set($event)"
+          />
+        </z-field>
+
+        <div class="gsp-row">
+          <button
+            zBtn="primary"
+            type="submit"
+            [loading]="creatingStash()"
+            [disabled]="creatingStash() || !!stashActionKey()"
+          >
+            <z-icon name="archive" size="sm" />
+            Änderungen stashen
+          </button>
+        </div>
+      </div>
+
+      <div class="gsp-row" role="group" aria-label="Stash-Optionen">
+        <z-checkbox [checked]="stashIncludeUntracked()" (checkedChange)="stashIncludeUntracked.set($event)">
+          Untracked-Dateien einschließen (-u)
+        </z-checkbox>
+        <z-checkbox [checked]="stashKeepIndex()" (checkedChange)="stashKeepIndex.set($event)">
+          Gestagte Änderungen im Index behalten (--keep-index)
+        </z-checkbox>
+      </div>
+    </form>
+
+    @if (stashesError()) {
+      <z-alert status="danger" title="Stashes konnten nicht geladen werden" icon="error" role="alert">
+        {{ stashesError() }}
+      </z-alert>
+    }
+
+    @if (confirmDropStashRef(); as dropRef) {
+      <div class="gsp-inline-box gsp-inline-box--danger" role="alertdialog" aria-label="Stash verwerfen">
+        <span class="title-sm">Stash {{ dropRef }} dauerhaft verwerfen?</span>
+        <p class="body-sm gsp-hint">
+          Der gespeicherte Stash wird unwiderruflich aus der Stash-Liste gelöscht.
+        </p>
+        <div class="gsp-row">
+          <button
+            zBtn="danger"
+            size="sm"
+            type="button"
+            [loading]="stashActionKey() === 'drop:' + dropRef"
+            (click)="runStashAction(dropRef, 'drop')"
+          >
+            <z-icon name="delete" size="sm" />
+            Drop bestätigen
+          </button>
+          <button zBtn="ghost" size="sm" type="button" (click)="confirmDropStashRef.set('')">Abbrechen</button>
+        </div>
+      </div>
+    }
+
+    @if (stashFeedback(); as fb) {
+      <div class="gsp-output-box" role="region" aria-label="Stash-Aktionsausgabe">
+        <div class="gsp-output-head">
+          <div class="z-cluster">
+            <z-icon name="terminal" size="sm" />
+            <span class="title-sm">{{ fb.title }}</span>
+            <z-badge [status]="fb.ok ? 'success' : 'danger'" [dot]="true">
+              {{ fb.ok ? 'Erfolgreich' : 'Fehlgeschlagen' }}
+            </z-badge>
+          </div>
+          <button zBtn="ghost" size="sm" type="button" (click)="stashFeedback.set(null)">
+            <z-icon name="close" size="sm" />
+            Schließen
+          </button>
+        </div>
+        @if (fb.error) {
+          <z-alert status="danger" title="Fehler" icon="error" role="alert">{{ fb.error }}</z-alert>
+        }
+        @if (fb.output) {
+          <pre class="gsp-output-pre mono-sm">{{ fb.output }}</pre>
+        }
+      </div>
+    }
+
+    @if (stashes().length === 0 && !loadingStashes()) {
+      <z-empty-state title="Keine Stashes vorhanden">
+        Aktuell sind keine zwischengespeicherten Arbeitsstände in diesem Repository vorhanden.
+      </z-empty-state>
+    } @else if (stashes().length > 0) {
+      <z-table-container ariaLabel="Git-Stashes">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>Ref</th>
+              <th>Branch</th>
+              <th>Nachricht</th>
+              <th>Datum</th>
+              <th>Aktionen</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (st of stashes(); track st.ref) {
+              <tr>
+                <td class="mono-sm">{{ st.ref }}</td>
+                <td>
+                  @if (st.branch) {
+                    <z-badge status="info">{{ st.branch }}</z-badge>
+                  } @else {
+                    <span class="z-muted">—</span>
+                  }
+                </td>
+                <td>{{ st.message }}</td>
+                <td class="body-sm z-muted">{{ st.date || '—' }}</td>
+                <td>
+                  <div class="gsp-row">
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [loading]="loadingStashDiff() && selectedStashRef() === st.ref"
+                      (click)="viewStashDiff(st.ref)"
+                    >
+                      <z-icon name="visibility" size="sm" />
+                      Diff
+                    </button>
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [loading]="stashActionKey() === 'apply:' + st.ref"
+                      [disabled]="!!stashActionKey()"
+                      (click)="runStashAction(st.ref, 'apply')"
+                    >
+                      <z-icon name="unarchive" size="sm" />
+                      Apply
+                    </button>
+                    <button
+                      zBtn="primary"
+                      size="sm"
+                      type="button"
+                      [loading]="stashActionKey() === 'pop:' + st.ref"
+                      [disabled]="!!stashActionKey()"
+                      (click)="runStashAction(st.ref, 'pop')"
+                    >
+                      <z-icon name="play_arrow" size="sm" />
+                      Pop
+                    </button>
+                    <button
+                      zBtn="danger"
+                      size="sm"
+                      type="button"
+                      [disabled]="!!stashActionKey()"
+                      (click)="confirmDropStashRef.set(st.ref)"
+                    >
+                      <z-icon name="delete" size="sm" />
+                      Drop
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    }
+
+    @if (selectedStashRef()) {
+      <div class="gsp-inline-box" role="region" aria-label="Stash-Diff">
+        <div class="gsp-output-head">
+          <div class="z-cluster">
+            <span class="title-sm">Stash-Diff</span>
+            <z-badge status="info">{{ selectedStashRef() }}</z-badge>
+          </div>
+          <button zBtn="ghost" size="sm" type="button" (click)="closeStashDiff()">
+            <z-icon name="close" size="sm" />
+            Schließen
+          </button>
+        </div>
+
+        @if (stashDiffError()) {
+          <z-alert status="danger" title="Stash-Diff konnte nicht geladen werden" icon="error" role="alert">
+            {{ stashDiffError() }}
+          </z-alert>
+        } @else if (loadingStashDiff()) {
+          <p class="body-sm gsp-hint">Lade Stash-Diff…</p>
+        } @else {
+          <app-git-diff-viewer
+            [diff]="stashDiffText()"
+            [ariaLabel]="'Stash-Diff ' + selectedStashRef()"
+            [showLineNumbers]="false"
+            emptyTitle="Kein Stash-Diff"
+            emptyMessage="Keine Diff-Ausgabe für diesen Stash vorhanden."
+          />
+        }
+      </div>
+    }
+  </div>
+</z-panel>

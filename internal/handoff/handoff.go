@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 const (
@@ -133,11 +134,12 @@ func (s *Store) loadAll() error {
 			continue
 		}
 		name := entry.Name()
-		if !strings.HasSuffix(name, ".json") {
+		if !strings.HasSuffix(name, ".json") || strings.HasPrefix(name, ".") {
 			continue
 		}
-		wsID := strings.TrimSuffix(name, ".json")
-		if wsID == "" {
+		rawWSID := strings.TrimSuffix(name, ".json")
+		wsID, err := validateWorkspaceID(rawWSID)
+		if err != nil || wsID != rawWSID {
 			continue
 		}
 		raw, err := os.ReadFile(filepath.Join(s.dir, name))
@@ -667,45 +669,83 @@ func writePromptNumberedSection(b *strings.Builder, heading string, items []stri
 	}
 }
 
+func isStrictlyWithinRoot(root, candidate string) bool {
+	rel, err := filepath.Rel(root, candidate)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func validateRepoChildPath(resolvedRepo, path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("inspect %s: %w", path, err)
+	}
+	isSymlink := info.Mode()&os.ModeSymlink != 0
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		if isSymlink {
+			return fmt.Errorf("symlink %s escapes or cannot be resolved within repository root: %w", path, err)
+		}
+		return fmt.Errorf("resolve %s: %w", path, err)
+	}
+	resolved = filepath.Clean(resolved)
+	if config.IsProtectedPath(resolved) {
+		return config.ErrProtectedPath
+	}
+	if !isStrictlyWithinRoot(resolvedRepo, resolved) {
+		return fmt.Errorf("path %s resolves outside repository root", path)
+	}
+	return nil
+}
+
 func writeRepoHandoff(repoPath, markdown string) error {
 	cleanRepo := filepath.Clean(repoPath)
 	if config.IsProtectedPath(cleanRepo) {
 		return config.ErrProtectedPath
 	}
-	_ = config.EnsureAgentDirMigrated(cleanRepo)
-	agentDir := filepath.Join(cleanRepo, config.AgentDirName)
-	if err := os.MkdirAll(agentDir, 0o755); err != nil {
-		return fmt.Errorf("create %s directory: %w", config.AgentDirName, err)
-	}
-	target := filepath.Join(agentDir, "HANDOFF.md")
-
-	tmpFile, err := os.CreateTemp(agentDir, "HANDOFF.*.tmp")
+	absRepo, err := filepath.Abs(cleanRepo)
 	if err != nil {
-		return fmt.Errorf("create temp HANDOFF.md: %w", err)
+		return fmt.Errorf("resolve repository path: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
+	resolvedRepo, err := filepath.EvalSymlinks(absRepo)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			resolvedRepo = absRepo
+		} else {
+			return fmt.Errorf("resolve repository path: %w", err)
 		}
-	}()
+	}
+	resolvedRepo = filepath.Clean(resolvedRepo)
+	if config.IsProtectedPath(resolvedRepo) {
+		return config.ErrProtectedPath
+	}
 
-	if err := tmpFile.Chmod(0o644); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("chmod temp HANDOFF.md: %w", err)
+	agentDir := filepath.Join(resolvedRepo, config.AgentDirName)
+	target := filepath.Join(agentDir, "HANDOFF.md")
+	if err := validateRepoChildPath(resolvedRepo, agentDir); err != nil {
+		return err
 	}
-	if _, err := tmpFile.WriteString(markdown); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("write temp HANDOFF.md: %w", err)
+	if err := validateRepoChildPath(resolvedRepo, target); err != nil {
+		return err
 	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close temp HANDOFF.md: %w", err)
+
+	_ = config.EnsureAgentDirMigrated(resolvedRepo)
+
+	if err := validateRepoChildPath(resolvedRepo, agentDir); err != nil {
+		return err
 	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		return fmt.Errorf("rename HANDOFF.md: %w", err)
+	if err := validateRepoChildPath(resolvedRepo, target); err != nil {
+		return err
 	}
-	cleanup = false
+
+	if err := fsutil.WriteFileAtomicWithDir(target, []byte(markdown), 0o755, 0o644); err != nil {
+		return fmt.Errorf("write HANDOFF.md: %w", err)
+	}
 	return nil
 }
 
@@ -718,34 +758,9 @@ func (s *Store) saveWorkspaceLocked(workspaceID string, list []HandoffRecord) er
 		return fmt.Errorf("marshal handoffs: %w", err)
 	}
 	target := filepath.Join(s.dir, workspaceID+".json")
-
-	tmpFile, err := os.CreateTemp(s.dir, workspaceID+".*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp handoff file: %w", err)
+	if err := fsutil.WriteFileAtomicWithDir(target, raw, 0o700, 0o600); err != nil {
+		return fmt.Errorf("write handoff file: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("chmod temp handoff file: %w", err)
-	}
-	if _, err := tmpFile.Write(raw); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("write temp handoff file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close temp handoff file: %w", err)
-	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		return fmt.Errorf("rename handoff file: %w", err)
-	}
-	cleanup = false
 	return nil
 }
 

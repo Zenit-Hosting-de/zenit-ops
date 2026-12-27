@@ -1,0 +1,79 @@
+@let wt = worktree();
+@let current = form();
+<div class="wt-pr-box">
+  <div class="wt-row-between">
+    <span class="title-sm">
+      PR / MR für <span class="z-mono">{{ wt.branch || wt.path }}</span> erstellen
+    </span>
+    <button
+      zBtn="ghost"
+      size="sm"
+      [iconOnly]="true"
+      type="button"
+      title="PR-Formular schließen"
+      aria-label="PR-Formular schließen"
+      (click)="closeForm.emit()"
+    >
+      <z-icon name="close" size="sm" />
+    </button>
+  </div>
+
+  <z-field label="Titel" [for]="'wt-pr-title-' + wt.id">
+    <input
+      zInput
+      [id]="'wt-pr-title-' + wt.id"
+      type="text"
+      [ngModel]="current.title"
+      (ngModelChange)="titleChange.emit($event)"
+      placeholder="z. B. feat: OAuth2-Login implementieren"
+    />
+  </z-field>
+
+  <z-field label="Beschreibung (optional)" [for]="'wt-pr-body-' + wt.id">
+    <textarea
+      zInput
+      [id]="'wt-pr-body-' + wt.id"
+      rows="3"
+      [ngModel]="current.body"
+      (ngModelChange)="bodyChange.emit($event)"
+      placeholder="Zusammenfassung der Änderungen, Tests oder Hinweise für das Review…"
+    ></textarea>
+  </z-field>
+
+  <div class="wt-pr-toggle">
+    <z-toggle
+      [checked]="current.draft"
+      (checkedChange)="draftChange.emit($event)"
+      ariaLabel="Als Draft erstellen"
+    />
+    <span class="body-sm">Als Draft</span>
+  </div>
+
+  @if (errorMessage()) {
+    <z-alert status="danger" icon="error" title="PR / MR fehlgeschlagen" role="alert">
+      {{ errorMessage() }}
+    </z-alert>
+  }
+
+  <div class="z-cluster">
+    <button
+      zBtn="primary"
+      size="sm"
+      type="button"
+      [loading]="creating()"
+      [disabled]="!canSubmit()"
+      (click)="submitPr.emit()"
+    >
+      <z-icon name="merge_type" size="sm" />
+      PR / MR erstellen
+    </button>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      (click)="closeForm.emit()"
+    >
+      Abbrechen
+    </button>
+  </div>
+</div>

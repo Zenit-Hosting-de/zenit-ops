@@ -901,4 +901,3 @@ diff --git a/deploy/config.yaml b/deploy/config.yaml
 		}
 	})
 }
-

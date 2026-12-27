@@ -1,0 +1,229 @@
+<z-disclosure
+  title="Team-Blueprint (Export &amp; Import)"
+  summary="Secret-freies JSON-Bundle für Policies, ADRs, Services &amp; API-Requests"
+  [open]="open()"
+  (openChange)="openChange.emit($event)"
+>
+  <div class="z-stack cp-blueprint-body">
+    <p class="body-sm cp-muted-p">
+      Teile dein Workspace-Setup sauber im Team oder als Backup — garantiert <strong>ohne</strong> Tokens, API-Keys, Passwörter, SSH-Schlüssel oder <code class="mono-sm">.env</code>-Werte.
+    </p>
+
+    <div class="cp-blueprint-grid">
+      <section class="cp-blueprint-card" aria-label="Team-Blueprint exportieren">
+        <div class="cp-blueprint-head">
+          <div class="z-cluster">
+            <z-icon name="download" size="sm" />
+            <h3 class="title-sm cp-blueprint-title">Blueprint exportieren</h3>
+          </div>
+          @if (exportedBundle(); as eb) {
+            <z-badge status="info">{{ eb.schemaVersion }}</z-badge>
+          }
+        </div>
+
+        <p class="body-sm cp-muted-p">
+          Erzeugt einen portablen Snapshot für <code class="mono-sm">{{ workspaceName() }}</code> als
+          <code class="mono-sm">{{ downloadFilename() }}</code>.
+        </p>
+
+        <div class="z-cluster">
+          <button
+            zBtn="primary"
+            size="sm"
+            type="button"
+            [loading]="exportingBlueprint()"
+            [disabled]="exportingBlueprint()"
+            (click)="exportBlueprint.emit()"
+          >
+            <z-icon name="download" size="sm" />
+            Blueprint exportieren (JSON)
+          </button>
+          @if (exportedBlueprintJson()) {
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              (click)="copyExportedBlueprint.emit()"
+            >
+              <z-icon name="content_copy" size="sm" />
+              JSON kopieren
+            </button>
+          }
+        </div>
+
+        @if (blueprintExportError(); as expErr) {
+          <z-alert status="danger" title="Export fehlgeschlagen" icon="error" role="alert">
+            {{ expErr }}
+          </z-alert>
+        }
+
+        @if (exportedBundle(); as eb) {
+          <div class="z-cluster">
+            <z-badge status="neutral">{{ eb.layers.length }} Layer</z-badge>
+            <z-badge status="neutral">{{ eb.pinnedMemory.length }} gepinnte ADRs</z-badge>
+            <z-badge status="neutral">{{ eb.customServices.length }} Services</z-badge>
+            <z-badge status="neutral">{{ eb.savedRequests.length }} API-Requests</z-badge>
+          </div>
+
+          @if (eb.redactedNotes && eb.redactedNotes.length > 0) {
+            <z-alert status="info" title="Automatisch geschwärzte / ausgeschlossene Daten" icon="shield" aria-live="polite">
+              <ul class="cp-blueprint-notes body-sm">
+                @for (note of eb.redactedNotes; track $index) {
+                  <li>{{ note }}</li>
+                }
+              </ul>
+            </z-alert>
+          }
+
+          <z-disclosure
+            title="Exportierte JSON-Vorschau"
+            [summary]="downloadFilename()"
+            [open]="exportPreviewOpen()"
+            (openChange)="exportPreviewOpenChange.emit($event)"
+          >
+            <pre class="cp-blueprint-pre mono-sm">{{ exportedBlueprintJson() }}</pre>
+          </z-disclosure>
+        }
+      </section>
+
+      <section class="cp-blueprint-card" aria-label="Team-Blueprint importieren">
+        <div class="cp-blueprint-head">
+          <div class="z-cluster">
+            <z-icon name="upload" size="sm" />
+            <h3 class="title-sm cp-blueprint-title">Blueprint importieren</h3>
+          </div>
+          @if (importFileName()) {
+            <z-badge status="info">{{ importFileName() }}</z-badge>
+          }
+        </div>
+
+        <div class="cp-blueprint-file-row">
+          <input
+            #blueprintFileInput
+            type="file"
+            accept=".json,application/json"
+            class="cp-blueprint-file-input"
+            aria-label="Blueprint JSON-Datei auswählen"
+            (change)="onFileInputChange($event)"
+          />
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            (click)="blueprintFileInput.click()"
+          >
+            <z-icon name="upload_file" size="sm" />
+            JSON-Datei wählen
+          </button>
+          @if (importJsonText().trim()) {
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              (click)="clearImport.emit()"
+            >
+              Zurücksetzen
+            </button>
+          }
+        </div>
+
+        <z-field
+          label="Blueprint-JSON (Datei laden oder direkt einfügen)"
+          for="cp-blueprint-json"
+          hint="Vor dem Anwenden kannst du jederzeit einen risikofreien Trockenlauf starten."
+        >
+          <textarea
+            zInput
+            id="cp-blueprint-json"
+            rows="5"
+            class="mono-sm"
+            placeholder='{"schemaVersion": "zenit-ops-blueprint/v1", ...}'
+            [ngModel]="importJsonText()"
+            (ngModelChange)="importJsonTextChange.emit($event)"
+          ></textarea>
+        </z-field>
+
+        <div class="cp-blueprint-checks" role="group" aria-label="Zu importierende Bestandteile">
+          <z-checkbox [checked]="importPolicy()" (checkedChange)="importPolicyChange.emit($event)">
+            Policies
+          </z-checkbox>
+          <z-checkbox [checked]="importMemory()" (checkedChange)="importMemoryChange.emit($event)">
+            Memory-ADRs
+          </z-checkbox>
+          <z-checkbox [checked]="importServices()" (checkedChange)="importServicesChange.emit($event)">
+            Services
+          </z-checkbox>
+          <z-checkbox [checked]="importApiRequests()" (checkedChange)="importApiRequestsChange.emit($event)">
+            API-Requests
+          </z-checkbox>
+        </div>
+
+        <div class="z-cluster">
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [disabled]="!canRunBlueprintImport() || importingBlueprint()"
+            [loading]="importingBlueprint() && importingDryRun()"
+            (click)="runImport.emit(true)"
+          >
+            <z-icon name="visibility" size="sm" />
+            Trockenlauf (Vorschau)
+          </button>
+          <button
+            zBtn="primary"
+            size="sm"
+            type="button"
+            [disabled]="!canRunBlueprintImport() || importingBlueprint()"
+            [loading]="importingBlueprint() && !importingDryRun()"
+            (click)="runImport.emit(false)"
+          >
+            <z-icon name="publish" size="sm" />
+            Jetzt importieren
+          </button>
+        </div>
+
+        @if (blueprintImportError(); as impErr) {
+          <z-alert status="danger" title="Import-Fehler" icon="error" role="alert">
+            {{ impErr }}
+          </z-alert>
+        }
+
+        @if (importResult(); as res) {
+          <div
+            class="cp-blueprint-result"
+            [class.cp-blueprint-result--dry]="res.dryRun"
+            role="status"
+          >
+            <div class="z-cluster">
+              <z-badge [status]="res.dryRun ? 'info' : 'success'" [dot]="true">
+                {{ res.dryRun ? 'Trockenlauf (Vorschau)' : 'Import angewendet' }}
+              </z-badge>
+              <z-badge [status]="res.policyUpdated ? 'success' : 'neutral'">
+                Policies: {{ res.policyUpdated ? 'aktualisiert' : 'unverändert' }}
+              </z-badge>
+            </div>
+
+            <div class="z-cluster">
+              <z-badge status="neutral">ADRs: +{{ res.memoryImported }} ({{ res.memorySkipped }} übersprungen)</z-badge>
+              <z-badge status="neutral">Services: +{{ res.servicesAdded }}</z-badge>
+              <z-badge status="neutral">API-Requests: +{{ res.requestsAdded }}</z-badge>
+            </div>
+
+            @if (res.message) {
+              <p class="body-sm cp-muted-p">{{ res.message }}</p>
+            }
+
+            @if (res.warnings && res.warnings.length > 0) {
+              <ul class="cp-blueprint-notes caption">
+                @for (warn of res.warnings; track $index) {
+                  <li>{{ warn }}</li>
+                }
+              </ul>
+            }
+          </div>
+        }
+      </section>
+    </div>
+  </div>
+</z-disclosure>

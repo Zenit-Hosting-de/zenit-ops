@@ -407,5 +407,3 @@ func TestRunLayerDiffGate_UntrackedSecretsAndLocaleHelpers(t *testing.T) {
 		t.Fatalf("expected findings for untracked .env")
 	}
 }
-
-

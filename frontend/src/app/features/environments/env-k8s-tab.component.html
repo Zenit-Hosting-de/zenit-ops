@@ -1,0 +1,256 @@
+@if (isCreatingNew() || !selectedEnv()) {
+  <z-alert status="info">
+    Speichere die Umgebung zuerst im Tab „Übersicht &amp; Konfiguration“, um Kubernetes-Live-Daten abzurufen.
+  </z-alert>
+} @else if (selectedEnv(); as env) {
+  <z-panel title="Kubernetes &amp; Live-Daten" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      <a zBtn="ghost" size="sm" routerLink="/kubernetes">
+        <z-icon name="open_in_new" size="sm" />
+        Volles K8s-Studio
+      </a>
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [disabled]="loadingK8s()"
+        (click)="loadK8sSnapshot()"
+      >
+        <z-icon name="cloud_sync" size="sm" />
+        {{ loadingK8s() ? 'Lade Namespace…' : 'K8s Namespace laden' }}
+      </button>
+    </div>
+
+    <div class="z-stack env-stack-4">
+      <div class="z-cluster">
+        <z-badge status="neutral">
+          Context: {{ env.kubeContext || 'default' }}
+        </z-badge>
+        <z-badge [status]="env.kubeNamespace ? 'info' : 'warning'">
+          Namespace: {{ env.kubeNamespace || 'nicht konfiguriert' }}
+        </z-badge>
+      </div>
+
+      @if (!env.kubeNamespace) {
+        <z-alert status="warning" role="status" aria-live="polite">
+          Kein Kubernetes-Namespace für diese Umgebung gesetzt. Trage im Tab „Übersicht &amp; Konfiguration“ einen Namespace (z. B. <code>prod</code>, <code>staging</code> oder <code>dev</code>) ein.
+        </z-alert>
+      }
+
+      @if (k8sSnapshot(); as snap) {
+        @if (snap.error) {
+          <z-alert status="danger" role="alert">{{ snap.error }}</z-alert>
+        }
+
+        <!-- Pods -->
+        <div class="z-stack env-stack-2">
+          <div class="z-cluster">
+            <span class="heading-3">Pods</span>
+            <z-badge status="neutral">{{ snap.pods.length }}</z-badge>
+          </div>
+          @if (snap.pods.length === 0) {
+            <span class="caption z-muted">Keine Pods im Namespace „{{ snap.namespace }}“ gefunden.</span>
+          } @else {
+            <z-table-container>
+              <table zTable>
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Status</th>
+                    <th>Ready</th>
+                    <th>Restarts</th>
+                    <th>Node</th>
+                    <th>Logs</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (pod of snap.pods; track pod.name) {
+                    <tr>
+                      <td class="z-mono">{{ pod.name }}</td>
+                      <td>
+                        <z-badge [status]="podPhaseStatus(pod.phase)" [dot]="true">
+                          {{ pod.phase }}
+                        </z-badge>
+                      </td>
+                      <td class="z-mono">{{ pod.ready }}</td>
+                      <td class="z-mono">{{ pod.restarts }}</td>
+                      <td class="caption z-muted">{{ pod.node || '—' }}</td>
+                      <td>
+                        <button
+                          zBtn="ghost"
+                          size="sm"
+                          type="button"
+                          [disabled]="loadingPodLogs() && selectedPodLogName() === pod.name"
+                          (click)="loadPodLogs(pod.name)"
+                        >
+                          <z-icon name="article" size="sm" />
+                          {{ loadingPodLogs() && selectedPodLogName() === pod.name ? 'Lade…' : 'Logs' }}
+                        </button>
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </z-table-container>
+
+            @if (selectedPodLogName(); as logPod) {
+              <section class="env-log-card" aria-label="Pod-Logs">
+                <div class="env-log-card__head">
+                  <div class="z-cluster">
+                    <z-icon name="article" size="sm" />
+                    <span class="body-sm z-mono env-label-strong">{{ logPod }}</span>
+                    @if (podLogs(); as pl) {
+                      <z-badge status="neutral">ns: {{ pl.namespace }}</z-badge>
+                      <z-badge status="info">tail: {{ pl.tail }}</z-badge>
+                    }
+                  </div>
+                  <div class="z-cluster">
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [disabled]="loadingPodLogs()"
+                      (click)="loadPodLogs(logPod)"
+                    >
+                      <z-icon name="refresh" size="sm" />
+                      {{ loadingPodLogs() ? 'Lade…' : 'Aktualisieren' }}
+                    </button>
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      (click)="closePodLogs()"
+                    >
+                      <z-icon name="close" size="sm" />
+                      Schließen
+                    </button>
+                  </div>
+                </div>
+
+                @if (podLogsError()) {
+                  <z-alert status="danger" role="alert">{{ podLogsError() }}</z-alert>
+                } @else if (podLogs()?.error) {
+                  <z-alert status="danger" role="alert">{{ podLogs()!.error }}</z-alert>
+                }
+
+                @if (loadingPodLogs() && !podLogs()) {
+                  <span class="caption z-muted">Lade Pod-Logs…</span>
+                } @else if (podLogs(); as pl) {
+                  <pre class="env-pre env-log-viewer">{{ pl.logs || '(Keine Log-Ausgabe vorhanden)' }}</pre>
+                }
+              </section>
+            }
+          }
+        </div>
+
+        <!-- Deployments -->
+        <div class="z-stack env-stack-2">
+          <div class="z-cluster">
+            <span class="heading-3">Deployments</span>
+            <z-badge status="neutral">{{ snap.deployments.length }}</z-badge>
+          </div>
+          @if (snap.deployments.length === 0) {
+            <span class="caption z-muted">Keine Deployments gefunden.</span>
+          } @else {
+            <z-table-container>
+              <table zTable>
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Ready / Desired</th>
+                    <th>Available</th>
+                    <th>Updated</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (dep of snap.deployments; track dep.name) {
+                    <tr>
+                      <td class="z-mono">{{ dep.name }}</td>
+                      <td>
+                        <z-badge [status]="dep.ready >= dep.desired && dep.desired > 0 ? 'success' : 'warning'">
+                          {{ dep.ready }} / {{ dep.desired }}
+                        </z-badge>
+                      </td>
+                      <td class="z-mono">{{ dep.available }}</td>
+                      <td class="z-mono">{{ dep.updated }}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </z-table-container>
+          }
+        </div>
+
+        <!-- Services -->
+        <div class="z-stack env-stack-2">
+          <div class="z-cluster">
+            <span class="heading-3">Services</span>
+            <z-badge status="neutral">{{ snap.services.length }}</z-badge>
+          </div>
+          @if (snap.services.length === 0) {
+            <span class="caption z-muted">Keine Services gefunden.</span>
+          } @else {
+            <z-table-container>
+              <table zTable>
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Typ</th>
+                    <th>ClusterIP</th>
+                    <th>Ports</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (svc of snap.services; track svc.name) {
+                    <tr>
+                      <td class="z-mono">{{ svc.name }}</td>
+                      <td><z-badge status="neutral">{{ svc.type }}</z-badge></td>
+                      <td class="z-mono">{{ svc.clusterIP || '—' }}</td>
+                      <td class="z-mono caption">{{ (svc.ports || []).join(', ') || '—' }}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </z-table-container>
+          }
+        </div>
+
+        <!-- Ingresses -->
+        <div class="z-stack env-stack-2">
+          <div class="z-cluster">
+            <span class="heading-3">Ingresses</span>
+            <z-badge status="neutral">{{ snap.ingresses.length }}</z-badge>
+          </div>
+          @if (snap.ingresses.length === 0) {
+            <span class="caption z-muted">Keine Ingresses gefunden.</span>
+          } @else {
+            <z-table-container>
+              <table zTable>
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Class</th>
+                    <th>Hosts</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (ing of snap.ingresses; track ing.name) {
+                    <tr>
+                      <td class="z-mono">{{ ing.name }}</td>
+                      <td class="caption">{{ ing.className || '—' }}</td>
+                      <td class="z-mono caption">{{ (ing.hosts || []).join(', ') || '—' }}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </z-table-container>
+          }
+        </div>
+      } @else {
+        <span class="body-sm z-muted">
+          Klicke auf „K8s Namespace laden“, um Live-Pods, Deployments, Services und Ingresses dieser Umgebung abzurufen.
+        </span>
+      }
+    </div>
+  </z-panel>
+}

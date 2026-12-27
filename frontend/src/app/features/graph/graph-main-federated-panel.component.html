@@ -1,0 +1,117 @@
+<z-panel
+  class="gh-federated-panel"
+  title="Federated Multi-Repo Graph &amp; Cross-Layer Links"
+  headingLevel="2"
+>
+  <div class="z-cluster" zPanelActions>
+    @if (federatedGraph()?.unified) {
+      <button
+        [zBtn]="useUnifiedCanvas() ? 'primary' : 'secondary'"
+        size="sm"
+        type="button"
+        (click)="toggleUnifiedCanvas.emit()"
+      >
+        <z-icon name="lan" size="sm" />
+        {{ useUnifiedCanvas() ? 'Unified-Graph aktiv' : 'Im Canvas anzeigen' }}
+      </button>
+    }
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [loading]="loading()"
+      (click)="refresh.emit()"
+    >
+      <z-icon name="refresh" size="sm" />
+      Aktualisieren
+    </button>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      (click)="closePanel.emit()"
+    >
+      Schließen
+    </button>
+  </div>
+
+  @if (error(); as fErr) {
+    <z-alert
+      status="danger"
+      role="alert"
+      title="Federated Graph konnte nicht geladen werden"
+      icon="error"
+    >
+      {{ fErr }}
+    </z-alert>
+  } @else if (loading() && !federatedGraph()) {
+    <p class="body-sm z-muted gh-note">
+      Aggregiere Multi-Repo Layer-Graphen und Cross-Layer API-Verknüpfungen…
+    </p>
+  } @else if (federatedGraph(); as fg) {
+    <div class="z-stack">
+      <z-metrics>
+        <z-metric label="Layer" [value]="formatNumber(fg.layerCount)" />
+        <z-metric label="Dateien gesamt" [value]="formatNumber(fg.totalFiles)" />
+        <z-metric label="Knoten gesamt" [value]="formatNumber(fg.totalNodes)" />
+        <z-metric label="Kanten gesamt" [value]="formatNumber(fg.totalEdges)" />
+        <z-metric
+          label="Cross-Layer Links"
+          [value]="formatNumber(fg.crossLayerLinks.length)"
+          sub="API- &amp; Modul-Brücken"
+        />
+      </z-metrics>
+
+      <div class="z-stack gh-stack-sm">
+        <span class="title-sm">
+          Cross-Layer API- &amp; Abhängigkeits-Links ({{ fg.crossLayerLinks.length }})
+        </span>
+        @if (fg.crossLayerLinks.length === 0) {
+          <p class="body-sm z-muted gh-note">
+            Keine direkten Cross-Layer API- oder Paket-Brücken zwischen den Layern erkannt.
+          </p>
+        } @else {
+          <div class="gh-cross-link-list">
+            @for (link of fg.crossLayerLinks; track crossLinkKey(link, $index)) {
+              <div class="gh-cross-link-row">
+                <div class="gh-cross-link-endpoints mono-sm">
+                  <z-badge status="info">{{ link.fromLayer }}</z-badge>
+                  <span>{{ shortNodeId(link.fromNode) }}</span>
+                  <span class="z-muted">→</span>
+                  <z-badge status="success">{{ link.toLayer }}</z-badge>
+                  <span>{{ shortNodeId(link.toNode) }}</span>
+                </div>
+                <div class="z-cluster">
+                  <z-badge status="neutral">{{ link.relation }}</z-badge>
+                  @if (link.route) {
+                    <z-badge status="info">{{ link.route }}</z-badge>
+                  }
+                </div>
+              </div>
+            }
+          </div>
+        }
+      </div>
+
+      @if (fg.layers && fg.layers.length > 0) {
+        <div class="z-stack gh-stack-sm">
+          <span class="title-sm">Enthaltene Layer-Graphen ({{ fg.layers.length }})</span>
+          <div class="gh-chip-list">
+            @for (lg of fg.layers; track lg.layerId || lg.rootPath) {
+              <button
+                type="button"
+                class="gh-node-chip caption"
+                [class.gh-node-chip--active]="selectedLayer() === (lg.layerId || '')"
+                (click)="focusLayer.emit(lg.layerId || '')"
+              >
+                <span class="z-mono">{{ lg.layerName || lg.layerId || 'Root' }}</span>
+                <z-badge status="neutral">{{ formatNumber(lg.nodeCount) }} Nodes</z-badge>
+                <z-badge status="neutral">{{ formatNumber(lg.edgeCount) }} Edges</z-badge>
+              </button>
+            }
+          </div>
+        </div>
+      }
+    </div>
+  }
+</z-panel>

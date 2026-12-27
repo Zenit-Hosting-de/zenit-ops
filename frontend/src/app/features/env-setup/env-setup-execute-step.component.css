@@ -1,0 +1,68 @@
+.es-exec-actions {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 820px) {
+  .es-exec-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.es-exec-card {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  align-content: space-between;
+}
+
+.es-exec-card--primary {
+  border-left: 3px solid var(--accent);
+}
+
+.es-stack-xs {
+  gap: var(--space-1);
+}
+
+.es-disclosure-body {
+  padding-top: var(--space-2);
+}
+
+.es-row-between {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.es-muted-line {
+  margin: 0;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.es-result-box {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--success);
+  border-radius: var(--radius-md);
+}
+
+.es-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.es-file-list {
+  display: grid;
+  gap: var(--space-2);
+}

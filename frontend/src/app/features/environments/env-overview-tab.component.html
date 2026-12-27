@@ -1,0 +1,446 @@
+<z-panel
+  [title]="isCreatingNew() ? 'Neue Umgebung konfigurieren' : 'Übersicht & Konfiguration'"
+  headingLevel="2"
+>
+  <div class="z-cluster" zPanelActions>
+    @if (!isCreatingNew() && selectedEnv()) {
+      <button
+        zBtn="danger"
+        size="sm"
+        type="button"
+        [disabled]="savingEnv() || deletingEnv()"
+        (click)="deleteEnv.emit()"
+      >
+        <z-icon name="delete" size="sm" />
+        {{ deletingEnv() ? 'Lösche…' : 'Löschen' }}
+      </button>
+    }
+    @if (isCreatingNew()) {
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        (click)="cancelCreate.emit()"
+      >
+        Abbrechen
+      </button>
+    }
+    <button
+      zBtn="primary"
+      size="sm"
+      type="button"
+      [disabled]="savingEnv() || !draft().name.trim()"
+      (click)="save.emit()"
+    >
+      <z-icon name="save" size="sm" />
+      {{ savingEnv() ? 'Speichere…' : (isCreatingNew() ? 'Umgebung anlegen' : 'Änderungen speichern') }}
+    </button>
+  </div>
+
+  <div class="z-stack env-stack-4">
+    @if (!isCreatingNew()) {
+      @if (selectedEnvHealth(); as health) {
+        @if (!health.ok || health.error) {
+          <z-alert status="danger" role="alert">
+            <div class="z-cluster env-row-between">
+              <div class="z-cluster">
+                <strong>Health-Check fehlgeschlagen</strong>
+                <z-badge status="danger">{{ healthBadgeText(health) }}</z-badge>
+              </div>
+              <span class="caption z-mono z-muted">{{ health.finalUrl || health.url }}</span>
+            </div>
+            @if (health.error) {
+              <div class="caption z-mono env-error-line">{{ health.error }}</div>
+            }
+          </z-alert>
+        }
+      }
+    }
+
+    <div class="env-grid-3">
+      <z-field label="Name" for="env-name">
+        <input
+          zInput
+          id="env-name"
+          type="text"
+          [ngModel]="draft().name"
+          (ngModelChange)="nameChange.emit($event)"
+          placeholder="z. B. Produktion, Dev-Cluster, Staging EU"
+        />
+      </z-field>
+      <z-field label="Slug (optional)" for="env-slug">
+        <input
+          zInput
+          id="env-slug"
+          type="text"
+          [ngModel]="draft().slug"
+          (ngModelChange)="patch({ slug: $event })"
+          placeholder="z. B. prod, staging, dev"
+        />
+      </z-field>
+      <z-field label="Umgebungs-Typ (Kind)" for="env-kind">
+        <z-select>
+          <select
+            id="env-kind"
+            [ngModel]="draft().kind"
+            (ngModelChange)="kindChange.emit($event)"
+          >
+            <option value="prod">Produktion (prod)</option>
+            <option value="staging">Staging (staging)</option>
+            <option value="dev">Entwicklung (dev)</option>
+            <option value="qa">QA / Testing (qa)</option>
+            <option value="custom">Benutzerdefiniert (custom)</option>
+          </select>
+        </z-select>
+      </z-field>
+    </div>
+
+    <div class="env-toggle-row">
+      <div class="z-stack env-stack-tight">
+        <span class="body-sm env-label-strong">
+          Produktions-Schutz (Protected)
+        </span>
+        <span class="caption z-muted">
+          Schützt vor versehentlichen Schreibzugriffen in der DB-Konsole und warnt KI-Agenten bei Änderungen.
+        </span>
+      </div>
+      <z-toggle
+        [checked]="draft().protected"
+        ariaLabel="Umgebung schützen"
+        (checkedChange)="patch({ protected: $event })"
+      />
+    </div>
+
+    <div class="env-grid-3">
+      <z-field label="Base-URL" for="env-base-url">
+        <input
+          zInput
+          id="env-base-url"
+          type="url"
+          [ngModel]="draft().baseUrl"
+          (ngModelChange)="patch({ baseUrl: $event })"
+          placeholder="https://dev.example.com"
+        />
+      </z-field>
+      <z-field label="Health-URL" for="env-health-url">
+        <input
+          zInput
+          id="env-health-url"
+          type="url"
+          [ngModel]="draft().healthUrl"
+          (ngModelChange)="patch({ healthUrl: $event })"
+          placeholder="https://dev.example.com/healthz"
+        />
+      </z-field>
+      <z-field label="Login-URL" for="env-login-url">
+        <input
+          zInput
+          id="env-login-url"
+          type="url"
+          [ngModel]="draft().loginUrl"
+          (ngModelChange)="patch({ loginUrl: $event })"
+          placeholder="https://dev.example.com/login"
+        />
+      </z-field>
+    </div>
+
+    <div class="env-grid-2">
+      <z-field label="Beschreibung" for="env-desc">
+        <textarea
+          id="env-desc"
+          rows="2"
+          class="env-textarea env-textarea--compact"
+          [ngModel]="draft().description"
+          (ngModelChange)="patch({ description: $event })"
+          placeholder="Zweck, Cluster, Besonderheiten oder Deployment-Hinweise dieser Umgebung…"
+        ></textarea>
+      </z-field>
+      <z-field
+        label="Test-Routen (komma- oder zeilengetrennt)"
+        for="env-test-routes"
+      >
+        <textarea
+          id="env-test-routes"
+          rows="2"
+          class="env-textarea env-textarea--compact"
+          [ngModel]="draft().testRoutesText"
+          (ngModelChange)="patch({ testRoutesText: $event })"
+          placeholder="/&#10;/dashboard&#10;/settings"
+        ></textarea>
+      </z-field>
+    </div>
+
+    <div class="env-grid-2">
+      <z-field label="Kubernetes Context" for="env-k8s-ctx">
+        @if (k8sContexts().length > 0) {
+          <div class="z-stack env-stack-2">
+            <z-select>
+              <select
+                id="env-k8s-ctx"
+                [ngModel]="draft().kubeContext"
+                (ngModelChange)="kubeContextSelect.emit($event)"
+              >
+                <option value="">Standard-Context verwenden</option>
+                @for (ctx of k8sContexts(); track ctx.name) {
+                  <option [value]="ctx.name">
+                    {{ ctx.name }}{{ ctx.current ? ' (aktiv)' : '' }}
+                  </option>
+                }
+              </select>
+            </z-select>
+            <input
+              zInput
+              id="env-k8s-ctx-input"
+              aria-label="Kubernetes Context manuell eingeben"
+              type="text"
+              [ngModel]="draft().kubeContext"
+              (ngModelChange)="patch({ kubeContext: $event })"
+              placeholder="Oder Context-Namen frei eingeben"
+            />
+          </div>
+        } @else {
+          <input
+            zInput
+            id="env-k8s-ctx"
+            type="text"
+            [ngModel]="draft().kubeContext"
+            (ngModelChange)="patch({ kubeContext: $event })"
+            placeholder="z. B. prod-cluster (optional)"
+          />
+        }
+      </z-field>
+
+      <z-field label="Kubernetes Namespace" for="env-k8s-ns">
+        @if (k8sNamespaces().length > 0) {
+          <div class="z-stack env-stack-2">
+            <z-select>
+              <select
+                id="env-k8s-ns-select"
+                aria-label="Kubernetes Namespace auswählen"
+                [ngModel]="draft().kubeNamespace"
+                (ngModelChange)="patch({ kubeNamespace: $event })"
+              >
+                <option value="">Namespace wählen…</option>
+                @for (ns of k8sNamespaces(); track ns) {
+                  <option [value]="ns">{{ ns }}</option>
+                }
+              </select>
+            </z-select>
+            <input
+              zInput
+              id="env-k8s-ns"
+              type="text"
+              [ngModel]="draft().kubeNamespace"
+              (ngModelChange)="patch({ kubeNamespace: $event })"
+              placeholder="z. B. prod, staging, dev"
+            />
+          </div>
+        } @else {
+          <input
+            zInput
+            id="env-k8s-ns"
+            type="text"
+            [ngModel]="draft().kubeNamespace"
+            (ngModelChange)="patch({ kubeNamespace: $event })"
+            placeholder="z. B. prod, staging, dev"
+          />
+        }
+      </z-field>
+    </div>
+  </div>
+</z-panel>
+
+<!-- Verknüpfungen (Links) Panel -->
+<z-panel title="Verknüpfungen (Links)" headingLevel="2">
+  <div class="z-stack env-stack-4">
+    <span class="caption z-muted">
+      Verknüpfe Repos/Ebenen, SSH-Hosts, K8s-Services, externe URLs, Datenbanken oder verwandte Umgebungen.
+    </span>
+
+    @if (draft().links.length === 0) {
+      <span class="body-sm z-muted">Noch keine Verknüpfungen hinzugefügt.</span>
+    } @else {
+      <div class="env-links-grid">
+        @for (link of draft().links; track link.id) {
+          <div class="env-link-card">
+            <div class="env-link-card__head">
+              <div class="z-stack env-stack-min">
+                <z-badge status="neutral">{{ formatLinkKind(link.kind) }}</z-badge>
+                <span class="body-sm env-label-strong">{{ link.label }}</span>
+              </div>
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                title="Verknüpfung entfernen"
+                aria-label="Verknüpfung entfernen"
+                (click)="linkRemove.emit(link.id)"
+              >
+                <z-icon name="close" size="sm" />
+              </button>
+            </div>
+            <span class="caption z-mono env-link-card__target">{{ link.target }}</span>
+            @if (link.description) {
+              <span class="caption z-muted">{{ link.description }}</span>
+            }
+            <div class="z-cluster">
+              @if (safeExternalUrl(link.target); as href) {
+                <a
+                  zBtn="secondary"
+                  size="sm"
+                  [href]="href"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <z-icon name="open_in_new" size="sm" />
+                  Öffnen
+                </a>
+              } @else if (link.kind === 'ssh_host' || link.kind === 'ssh') {
+                <a zBtn="secondary" size="sm" routerLink="/ssh">
+                  <z-icon name="terminal" size="sm" />
+                  SSH öffnen
+                </a>
+              } @else if (link.kind === 'k8s_service' || link.kind.startsWith('k8s')) {
+                <a zBtn="secondary" size="sm" routerLink="/kubernetes">
+                  <z-icon name="dns" size="sm" />
+                  K8s öffnen
+                </a>
+              } @else if (link.kind === 'environment') {
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  (click)="selectEnvByTarget.emit(link.target)"
+                >
+                  <z-icon name="swap_horiz" size="sm" />
+                  Wechseln
+                </button>
+              }
+            </div>
+          </div>
+        }
+      </div>
+    }
+
+    <z-disclosure summary="Verknüpfung hinzufügen" [open]="draft().links.length === 0">
+      <div class="z-stack env-stack-3 env-disclosure-body">
+        <div class="env-grid-3">
+          <z-field label="Typ" for="new-link-kind">
+            <z-select>
+              <select
+                id="new-link-kind"
+                [ngModel]="newLinkKind()"
+                (ngModelChange)="onNewLinkKindChange($event)"
+              >
+                <option value="repo">Repository / Ebene</option>
+                <option value="ssh_host">SSH-Host</option>
+                <option value="k8s_service">K8s Service</option>
+                <option value="url">Web-URL / Monitoring</option>
+                <option value="database">Datenbank</option>
+                <option value="environment">Andere Umgebung</option>
+              </select>
+            </z-select>
+          </z-field>
+
+          @if (newLinkKind() === 'ssh_host' && sshHosts().length > 0) {
+            <z-field label="SSH-Host auswählen" for="new-link-ssh-pick">
+              <z-select>
+                <select
+                  id="new-link-ssh-pick"
+                  [ngModel]="newLinkTarget()"
+                  (ngModelChange)="onPickSshHostForLink($event)"
+                >
+                  <option value="">Host wählen…</option>
+                  @for (h of sshHosts(); track h.id) {
+                    <option [value]="h.id">
+                      {{ h.name }} ({{ h.user }}&#64;{{ h.host }}:{{ h.port }})
+                    </option>
+                  }
+                </select>
+              </z-select>
+            </z-field>
+          } @else if (newLinkKind() === 'repo' && workspaceLayers().length > 0) {
+            <z-field label="Workspace-Repo / Ebene" for="new-link-layer-pick">
+              <z-select>
+                <select
+                  id="new-link-layer-pick"
+                  [ngModel]="newLinkTarget()"
+                  (ngModelChange)="onPickLayerForLink($event)"
+                >
+                  <option value="">Ebene wählen…</option>
+                  @for (l of workspaceLayers(); track l.id) {
+                    <option [value]="l.id">{{ l.name }} ({{ l.role }})</option>
+                  }
+                </select>
+              </z-select>
+            </z-field>
+          } @else if (newLinkKind() === 'environment' && environments().length > 0) {
+            <z-field label="Ziel-Umgebung" for="new-link-env-pick">
+              <z-select>
+                <select
+                  id="new-link-env-pick"
+                  [ngModel]="newLinkTarget()"
+                  (ngModelChange)="onPickEnvForLink($event)"
+                >
+                  <option value="">Umgebung wählen…</option>
+                  @for (e of environments(); track e.id) {
+                    <option [value]="e.id">{{ e.name }} ({{ e.slug }})</option>
+                  }
+                </select>
+              </z-select>
+            </z-field>
+          } @else {
+            <z-field label="Ziel / Identifier" for="new-link-target">
+              <input
+                zInput
+                id="new-link-target"
+                type="text"
+                [ngModel]="newLinkTarget()"
+                (ngModelChange)="newLinkTarget.set($event)"
+                placeholder="z. B. https://grafana.local oder svc/api"
+              />
+              @if (newLinkKind() === 'url' && newLinkTarget().trim() && !safeExternalUrl(newLinkTarget())) {
+                <span class="caption z-muted">Nur http:// oder https:// URLs erlaubt.</span>
+              }
+            </z-field>
+          }
+
+          <z-field label="Anzeigename (Label)" for="new-link-label">
+            <input
+              zInput
+              id="new-link-label"
+              type="text"
+              [ngModel]="newLinkLabel()"
+              (ngModelChange)="newLinkLabel.set($event)"
+              placeholder="z. B. Grafana Dashboard, Bastion SSH"
+            />
+          </z-field>
+        </div>
+
+        <z-field label="Beschreibung (optional)" for="new-link-description">
+          <input
+            zInput
+            id="new-link-description"
+            type="text"
+            [ngModel]="newLinkDescription()"
+            (ngModelChange)="newLinkDescription.set($event)"
+            placeholder="Kurzer Hinweis zur Verknüpfung"
+          />
+        </z-field>
+
+        <div class="z-cluster">
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [disabled]="!newLinkLabel().trim() || !newLinkTarget().trim() || (newLinkKind() === 'url' && !safeExternalUrl(newLinkTarget()))"
+            (click)="addLink()"
+          >
+            <z-icon name="add_link" size="sm" />
+            Verknüpfung hinzufügen
+          </button>
+        </div>
+      </div>
+    </z-disclosure>
+  </div>
+</z-panel>

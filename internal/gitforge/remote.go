@@ -6,7 +6,44 @@ import (
 	"net"
 	"net/url"
 	"strings"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 )
+
+func sanitizeRemoteURLForError(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	sanitized := gitops.SanitizeURL(trimmed)
+	if sanitized != trimmed {
+		return sanitized
+	}
+	// gitops.SanitizeURL returns trimmed unchanged when url.Parse fails (e.g. control
+	// characters, invalid percent-escapes, or empty scheme like "://user:pass@host/repo")
+	// or when SCP-style input contains a slash before '@'. Strip userinfo heuristically.
+	if schemeIdx := strings.Index(sanitized, "://"); schemeIdx >= 0 {
+		prefix := sanitized[:schemeIdx+3]
+		rest := sanitized[schemeIdx+3:]
+		pathStart := strings.IndexAny(rest, "/?#")
+		authority := rest
+		tail := ""
+		if pathStart >= 0 {
+			authority = rest[:pathStart]
+			tail = rest[pathStart:]
+		}
+		if atIdx := strings.LastIndex(authority, "@"); atIdx >= 0 {
+			return prefix + authority[atIdx+1:] + tail
+		}
+		return sanitized
+	}
+	if atIdx := strings.LastIndex(sanitized, "@"); atIdx >= 0 {
+		if colonIdx := strings.IndexByte(sanitized[:atIdx], ':'); colonIdx >= 0 {
+			return sanitized[:colonIdx] + sanitized[atIdx:]
+		}
+	}
+	return sanitized
+}
 
 // ParseRemoteURL parses SSH SCP-style, ssh://, git://, and HTTP/HTTPS Git remote URLs
 // for GitHub and GitLab (including self-hosted instances with custom ports and nested subgroups).
@@ -28,17 +65,17 @@ func ParseRemoteURL(raw string) (ParsedRemote, error) {
 	if strings.Contains(trimmed, "://") {
 		u, err := url.Parse(trimmed)
 		if err != nil {
-			return ParsedRemote{}, fmt.Errorf("invalid remote URL %q: %w", trimmed, err)
+			return ParsedRemote{}, fmt.Errorf("invalid remote URL %q", sanitizeRemoteURLForError(trimmed))
 		}
 
 		scheme = strings.ToLower(strings.TrimSpace(u.Scheme))
 		if scheme == "" {
-			return ParsedRemote{}, fmt.Errorf("remote URL %q is missing a scheme", trimmed)
+			return ParsedRemote{}, fmt.Errorf("remote URL %q is missing a scheme", sanitizeRemoteURLForError(trimmed))
 		}
 
 		hostname = strings.ToLower(strings.TrimSpace(u.Hostname()))
 		if hostname == "" {
-			return ParsedRemote{}, fmt.Errorf("remote URL %q is missing a host", trimmed)
+			return ParsedRemote{}, fmt.Errorf("remote URL %q is missing a host", sanitizeRemoteURLForError(trimmed))
 		}
 
 		port := u.Port()
@@ -70,31 +107,59 @@ func ParseRemoteURL(raw string) (ParsedRemote, error) {
 			return ParsedRemote{}, fmt.Errorf("unsupported remote URL scheme %q", scheme)
 		}
 	} else {
-		// SCP-style SSH URL: [user@]host:owner/repo[.git]
-		colonIdx := strings.Index(trimmed, ":")
-		if colonIdx <= 0 {
-			return ParsedRemote{}, fmt.Errorf("invalid remote URL %q", trimmed)
+		// SCP-style SSH URL: [user[:pass]@]host:owner/repo[.git]
+		// Skip past any [user[:pass]@] prefix before locating the host:path colon or IPv6 brackets.
+		hostStart := 0
+		authorityEnd := strings.IndexAny(trimmed, `/\`)
+		if authorityEnd < 0 {
+			authorityEnd = len(trimmed)
+		}
+		if atIdx := strings.LastIndex(trimmed[:authorityEnd], "@"); atIdx >= 0 {
+			hostStart = atIdx + 1
+		}
+		hostAndPath := trimmed[hostStart:]
+
+		relColon := strings.Index(hostAndPath, ":")
+		if openIdx := strings.Index(hostAndPath, "["); openIdx >= 0 && (relColon < 0 || openIdx < relColon) {
+			closeRel := strings.Index(hostAndPath[openIdx:], "]")
+			if closeRel < 0 {
+				return ParsedRemote{}, fmt.Errorf("invalid remote URL %q", sanitizeRemoteURLForError(trimmed))
+			}
+			afterBracket := openIdx + closeRel + 1
+			if afterBracket >= len(hostAndPath) || hostAndPath[afterBracket] != ':' {
+				return ParsedRemote{}, fmt.Errorf("invalid remote URL %q", sanitizeRemoteURLForError(trimmed))
+			}
+			relColon = afterBracket
+		}
+		if relColon < 0 {
+			return ParsedRemote{}, fmt.Errorf("invalid remote URL %q", sanitizeRemoteURLForError(trimmed))
+		}
+		if relColon == 0 {
+			return ParsedRemote{}, fmt.Errorf("remote URL %q is missing a host", sanitizeRemoteURLForError(trimmed))
 		}
 
-		left := trimmed[:colonIdx]
-		rawPath = trimmed[colonIdx+1:]
+		left := hostAndPath[:relColon]
+		rawPath = hostAndPath[relColon+1:]
 		if strings.Contains(left, "/") || strings.Contains(left, "\\") {
-			return ParsedRemote{}, fmt.Errorf("invalid remote URL %q", trimmed)
+			return ParsedRemote{}, fmt.Errorf("invalid remote URL %q", sanitizeRemoteURLForError(trimmed))
 		}
 
-		if atIdx := strings.LastIndex(left, "@"); atIdx >= 0 {
-			left = left[atIdx+1:]
-		}
 		hostname = strings.ToLower(strings.TrimSpace(left))
-		hostname = strings.TrimPrefix(hostname, "[")
-		hostname = strings.TrimSuffix(hostname, "]")
+		if strings.HasPrefix(hostname, "[") && strings.HasSuffix(hostname, "]") {
+			hostname = strings.TrimPrefix(hostname, "[")
+			hostname = strings.TrimSuffix(hostname, "]")
+		}
+		if strings.ContainsAny(hostname, "[]") {
+			return ParsedRemote{}, fmt.Errorf("invalid remote URL %q", sanitizeRemoteURLForError(trimmed))
+		}
 		if hostname == "" {
-			return ParsedRemote{}, fmt.Errorf("remote URL %q is missing a host", trimmed)
+			return ParsedRemote{}, fmt.Errorf("remote URL %q is missing a host", sanitizeRemoteURLForError(trimmed))
 		}
 
 		scheme = "ssh"
 		host = hostname
 		baseURL = "https://" + formatHostnameForURL(hostname)
+		cleanRaw = sanitizeRemoteURLForError(trimmed)
 	}
 
 	providerGuess := guessProviderFromHost(hostname)
@@ -113,7 +178,7 @@ func ParseRemoteURL(raw string) (ParsedRemote, error) {
 
 	owner, repo, fullPath, err := splitRepoPath(rawPath)
 	if err != nil {
-		return ParsedRemote{}, fmt.Errorf("invalid remote URL path in %q: %w", cleanRaw, err)
+		return ParsedRemote{}, fmt.Errorf("invalid remote URL path in %q: %w", sanitizeRemoteURLForError(cleanRaw), err)
 	}
 
 	return ParsedRemote{

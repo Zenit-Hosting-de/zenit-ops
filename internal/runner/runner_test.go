@@ -15,11 +15,11 @@ import (
 
 // mockBlockingProvider simulates a long-running agent to verify mutex locking & kill-switch.
 type mockBlockingProvider struct {
-	id         string
-	running    atomic.Int32
-	maxConc    atomic.Int32
-	startedCh  chan string
-	releaseCh  chan struct{}
+	id        string
+	running   atomic.Int32
+	maxConc   atomic.Int32
+	startedCh chan string
+	releaseCh chan struct{}
 }
 
 func (m *mockBlockingProvider) ID() string     { return m.id }

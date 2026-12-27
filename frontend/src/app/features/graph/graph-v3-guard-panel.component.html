@@ -1,0 +1,391 @@
+<div class="z-stack">
+  @if (guardError(); as err) {
+    <z-alert status="danger" title="Architektur-Guardrails konnten nicht geladen werden" icon="error">
+      {{ err }}
+    </z-alert>
+  }
+
+  @if (!guardReport() && !loadingGuard()) {
+    <z-panel title="Architektur-Guardrails" headingLevel="2">
+      <z-empty-state title="Noch kein Guardrail-Bericht geladen">
+        Prüfe Architektur-Regeln gegen den Code Knowledge Graph, um verbotene Kanten, Zyklus-Limits, Fan-Out-Grenzen und fehlende Tests sofort aufzudecken.
+      </z-empty-state>
+    </z-panel>
+  } @else if (guardReport(); as rep) {
+    <!-- KPI Strip & Persistence Bar -->
+    <z-panel title="Architektur-Compliance &amp; Regelquelle" headingLevel="2" [busy]="loadingGuard() || savingRules()">
+      <div class="z-cluster" zPanelActions>
+        <span class="caption z-muted">
+          Geprüft: {{ formatTimestamp(rep.checkedAt) }}
+        </span>
+        @if (rulesDirty()) {
+          <z-badge status="warning" [dot]="true">Ungespeicherte Änderungen</z-badge>
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            [disabled]="savingRules()"
+            (click)="resetRules.emit()"
+          >
+            Verwerfen
+          </button>
+        }
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="savingRules()"
+          (click)="saveRules.emit()"
+        >
+          <z-icon name="save" size="sm" />
+          Regeln in .agent/arch-rules.json speichern
+        </button>
+      </div>
+
+      <div class="z-stack">
+        <z-metrics>
+          <z-metric
+            label="Compliance-Note"
+            [value]="rep.grade || '—'"
+            [sub]="rep.complianceScore + ' / 100 Punkte'"
+            [percent]="rep.complianceScore"
+          />
+          <z-metric
+            label="Status"
+            [value]="rep.passed ? 'Bestanden' : 'Verstöße'"
+            [sub]="formatInt((rep.violations ?? []).length) + ' aktive Verstöße'"
+          />
+          <z-metric
+            label="Regeln"
+            [value]="formatInt(rep.passedRules) + ' / ' + formatInt(rep.totalRules)"
+            [sub]="formatInt(rep.failedRules) + ' fehlgeschlagen'"
+            [percent]="rep.totalRules > 0 ? (rep.passedRules / rep.totalRules) * 100 : 100"
+          />
+          <z-metric
+            label="Kritisch / Warnungen"
+            [value]="formatInt(rep.criticalCount) + ' / ' + formatInt(rep.warningCount)"
+            sub="Kritisch · Warnungen"
+          />
+        </z-metrics>
+
+        <div class="gv3-source-bar">
+          <div class="z-cluster">
+            <z-badge [status]="rep.source === 'project_file' ? 'success' : 'info'" [dot]="true">
+              {{ rep.source === 'project_file' ? 'Projektdatei (.agent/arch-rules.json)' : 'Smart-Defaults (automatisch)' }}
+            </z-badge>
+            @if (rep.configPath) {
+              <span class="mono-sm z-muted">{{ rep.configPath }}</span>
+            }
+          </div>
+          @if (rep.summary) {
+            <span class="body-sm z-muted">{{ rep.summary }}</span>
+          }
+        </div>
+      </div>
+    </z-panel>
+
+    <!-- Violations Table -->
+    <z-panel title="Verstöße-Tabelle" headingLevel="3" [busy]="loadingGuard()">
+      <div class="z-cluster" zPanelActions>
+        <z-badge [status]="(rep.violations ?? []).length === 0 ? 'success' : 'danger'">
+          {{ (rep.violations ?? []).length }} Verstöße
+        </z-badge>
+        @if ((rep.violations ?? []).length > 0) {
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="highlightAllViolations.emit(rep.violations ?? [])"
+          >
+            <z-icon name="hub" size="sm" />
+            Alle im Graph zeigen
+          </button>
+        }
+      </div>
+
+      @if ((rep.violations ?? []).length === 0) {
+        <z-alert status="success" title="Alle Architektur-Guardrails bestanden" icon="verified">
+          Es wurden keine Regelverstöße im aktuellen Code Knowledge Graph erkannt.
+        </z-alert>
+      } @else {
+        <z-table-container ariaLabel="Tabelle der Architektur-Regelverstöße">
+          <table zTable>
+            <caption class="gv3-sr-only">Architektur-Regelverstöße</caption>
+            <thead>
+              <tr>
+                <th scope="col">Schweregrad</th>
+                <th scope="col">Regel</th>
+                <th scope="col">Von <span class="gv3-sr-only">und </span><span aria-hidden="true">→ </span>Nach</th>
+                <th scope="col">Relation</th>
+                <th scope="col">Meldung &amp; Empfehlung</th>
+                <th scope="col">Aktion</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (v of rep.violations ?? []; track v.ruleId + '-' + v.from + '-' + (v.to ?? '') + '-' + $index) {
+                <tr>
+                  <td>
+                    <z-badge [status]="severityBadgeStatus(v.severity)">
+                      {{ severityLabel(v.severity) }}
+                    </z-badge>
+                  </td>
+                  <td>
+                    <div class="gv3-violation-msg">
+                      <span class="title-sm">{{ v.ruleName }}</span>
+                      <span class="caption z-mono z-muted">{{ v.ruleId }}</span>
+                    </div>
+                  </td>
+                  <td>
+                    <div class="gv3-chip-list">
+                      <button
+                        type="button"
+                        class="gv3-link-btn mono-sm"
+                        (click)="inspectNode.emit(v.from)"
+                      >
+                        {{ shortPath(v.from) }}
+                        <span class="gv3-sr-only"> inspizieren</span>
+                      </button>
+                      @if (v.to) {
+                        <span class="caption z-muted" aria-hidden="true">→</span>
+                        <span class="gv3-sr-only"> nach </span>
+                        <button
+                          type="button"
+                          class="gv3-link-btn mono-sm"
+                          (click)="inspectNode.emit(v.to)"
+                        >
+                          {{ shortPath(v.to) }}
+                          <span class="gv3-sr-only"> inspizieren</span>
+                        </button>
+                      }
+                    </div>
+                  </td>
+                  <td>
+                    @if (v.relation) {
+                      <z-badge status="neutral">{{ v.relation }}</z-badge>
+                    } @else {
+                      <span class="caption z-muted">—</span>
+                    }
+                  </td>
+                  <td>
+                    <div class="gv3-violation-msg">
+                      <span class="body-sm">{{ v.message }}</span>
+                      @if (v.suggestion) {
+                        <span class="caption z-muted">Tipp: {{ v.suggestion }}</span>
+                      }
+                    </div>
+                  </td>
+                  <td>
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      (click)="highlightViolation.emit(v)"
+                    >
+                      <z-icon name="my_location" size="sm" />
+                      Im Graph zeigen
+                      <span class="gv3-sr-only"> für {{ v.ruleName }} ({{ shortPath(v.from) }})</span>
+                    </button>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      }
+    </z-panel>
+
+    <!-- Inline Add New Rule Form -->
+    <z-panel title="Neue Regel hinzufügen" headingLevel="3">
+      <form class="z-stack" (ngSubmit)="addRuleRequest.emit()" novalidate>
+        <div class="ops-form-row">
+          <z-field label="Regelname" [for]="idPrefix + '-rule-name'">
+            <input
+              zInput
+              type="text"
+              [id]="idPrefix + '-rule-name'"
+              name="newRuleName"
+              placeholder="z. B. Keine UI-zu-Datenbank-Importe"
+              [ngModel]="newRuleName()"
+              (ngModelChange)="newRuleNameChange.emit($event)"
+            />
+          </z-field>
+
+          <z-field label="Regeltyp (Kind)" [for]="idPrefix + '-rule-kind'">
+            <z-select>
+              <select
+                [id]="idPrefix + '-rule-kind'"
+                name="newRuleKind"
+                [ngModel]="newRuleKind()"
+                (ngModelChange)="newRuleKindChange.emit($event)"
+              >
+                <option value="forbid_edge">Kante verbieten (forbid_edge)</option>
+                <option value="max_cycles">Max. Zyklen (max_cycles)</option>
+                <option value="max_fan_out">Max. Fan-Out (max_fan_out)</option>
+                <option value="max_complexity">Max. Komplexität (max_complexity)</option>
+                <option value="require_tests">Tests erforderlich (require_tests)</option>
+              </select>
+            </z-select>
+          </z-field>
+
+          <z-field label="Schweregrad" [for]="idPrefix + '-rule-severity'">
+            <z-select>
+              <select
+                [id]="idPrefix + '-rule-severity'"
+                name="newRuleSeverity"
+                [ngModel]="newRuleSeverity()"
+                (ngModelChange)="newRuleSeverityChange.emit($event)"
+              >
+                <option value="critical">Kritisch (critical)</option>
+                <option value="warning">Warnung (warning)</option>
+                <option value="info">Info (info)</option>
+              </select>
+            </z-select>
+          </z-field>
+        </div>
+
+        <div class="ops-form-row">
+          <z-field
+            [label]="newRuleKind() === 'forbid_edge' ? 'Quell-Muster (fromPattern)' : 'Ziel-Muster / Scope (fromPattern, optional)'"
+            [for]="idPrefix + '-rule-from'"
+          >
+            <input
+              zInput
+              type="text"
+              [id]="idPrefix + '-rule-from'"
+              name="newRuleFromPattern"
+              placeholder="z. B. frontend/** oder internal/api/**"
+              [ngModel]="newRuleFromPattern()"
+              (ngModelChange)="newRuleFromPatternChange.emit($event)"
+            />
+          </z-field>
+
+          <z-field label="Ziel-Muster (toPattern, für forbid_edge)" [for]="idPrefix + '-rule-to'">
+            <input
+              zInput
+              type="text"
+              [id]="idPrefix + '-rule-to'"
+              name="newRuleToPattern"
+              placeholder="z. B. internal/db/** oder internal/store/**"
+              [disabled]="newRuleKind() !== 'forbid_edge'"
+              [ngModel]="newRuleToPattern()"
+              (ngModelChange)="newRuleToPatternChange.emit($event)"
+            />
+          </z-field>
+
+          <z-field label="Schwellenwert (threshold)" [for]="idPrefix + '-rule-threshold'">
+            <input
+              zInput
+              type="number"
+              [id]="idPrefix + '-rule-threshold'"
+              name="newRuleThreshold"
+              min="0"
+              placeholder="z. B. 0, 15, 25"
+              [disabled]="newRuleKind() === 'forbid_edge'"
+              [ngModel]="newRuleThreshold()"
+              (ngModelChange)="onThresholdChange($event)"
+            />
+          </z-field>
+        </div>
+
+        <div class="z-cluster">
+          <button zBtn="secondary" size="sm" type="submit">
+            <z-icon name="add" size="sm" />
+            Regel zur Liste hinzufügen
+          </button>
+          <span class="caption z-muted">
+            Nach Änderungen auf „Regeln in .agent/arch-rules.json speichern“ klicken, um dauerhaft zu übernehmen und neu zu prüfen.
+          </span>
+        </div>
+      </form>
+    </z-panel>
+
+    <!-- Active & Editable Rules List -->
+    <z-panel title="Konfigurierte Architektur-Regeln" headingLevel="3" [busy]="savingRules()">
+      <div class="z-cluster" zPanelActions>
+        <z-badge status="neutral">{{ editableRules().length }} Regeln</z-badge>
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="savingRules()"
+          (click)="saveRules.emit()"
+        >
+          <z-icon name="save" size="sm" />
+          Speichern &amp; prüfen
+        </button>
+      </div>
+
+      @if (editableRules().length === 0) {
+        <z-empty-state title="Keine Regeln konfiguriert">
+          Füge oben eine neue Architektur-Regel hinzu und speichere sie in .agent/arch-rules.json.
+        </z-empty-state>
+      } @else {
+        <div class="gv3-list">
+          @for (rule of editableRules(); track rule.id + '-' + $index) {
+            <div
+              class="gv3-rule-row"
+              [class.gv3-rule-row--critical]="rule.severity === 'critical'"
+              [class.gv3-rule-row--warning]="rule.severity === 'warning'"
+              [class.gv3-rule-row--info]="rule.severity !== 'critical' && rule.severity !== 'warning'"
+              [class.gv3-card--disabled]="!rule.enabled"
+            >
+              <div class="gv3-rule-main">
+                <div class="z-cluster">
+                  <span class="title-sm">{{ rule.name }}</span>
+                  <z-badge [status]="severityBadgeStatus(rule.severity)">
+                    {{ severityLabel(rule.severity) }}
+                  </z-badge>
+                  <z-badge status="neutral">{{ ruleKindLabel(rule.kind) }}</z-badge>
+                  <span class="caption z-mono z-muted">{{ rule.id }}</span>
+                </div>
+
+                @if (rule.description) {
+                  <p class="body-sm gv3-muted-p">{{ rule.description }}</p>
+                }
+
+                <div class="gv3-chip-list">
+                  @if (rule.fromPattern) {
+                    <span class="caption z-mono z-muted">
+                      Von: {{ rule.fromPattern }}
+                    </span>
+                  }
+                  @if (rule.toPattern) {
+                    <span class="caption z-mono z-muted">
+                      <span aria-hidden="true">→ </span>Nach: {{ rule.toPattern }}
+                    </span>
+                  }
+                  @if (rule.threshold !== undefined && rule.threshold !== null && rule.kind !== 'forbid_edge') {
+                    <z-badge status="info">Limit: {{ rule.threshold }}</z-badge>
+                  }
+                  @if ((rule.relations ?? []).length > 0) {
+                    <span class="caption z-muted">
+                      Relationen: {{ (rule.relations ?? []).join(', ') }}
+                    </span>
+                  }
+                </div>
+              </div>
+
+              <div class="gv3-rule-actions">
+                <z-toggle
+                  [checked]="rule.enabled"
+                  [ariaLabel]="'Regel ' + rule.name + ' aktivieren oder deaktivieren'"
+                  (checkedChange)="toggleRule.emit({ ruleId: rule.id, enabled: $event })"
+                />
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  (click)="deleteRuleRequest.emit(rule.id)"
+                >
+                  <z-icon name="delete_outline" size="sm" />
+                  Löschen
+                  <span class="gv3-sr-only"> der Regel {{ rule.name }}</span>
+                </button>
+              </div>
+            </div>
+          }
+        </div>
+      }
+    </z-panel>
+  }
+</div>

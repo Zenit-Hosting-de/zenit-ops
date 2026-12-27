@@ -54,6 +54,7 @@ func (c Config) Redacted() Config {
 // Delivery records a single inbound webhook delivery and the action taken.
 type Delivery struct {
 	ID          string    `json:"id"`
+	DeliveryID  string    `json:"deliveryId,omitempty"`
 	WorkspaceID string    `json:"workspaceId"`
 	Provider    string    `json:"provider"`
 	EventType   string    `json:"eventType"`

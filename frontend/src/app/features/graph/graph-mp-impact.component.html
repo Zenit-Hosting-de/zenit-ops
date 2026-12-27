@@ -1,0 +1,225 @@
+<z-panel title="Cross-Projekt Blast-Radius Simulator" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    @if (impactReport(); as imp) {
+      <z-badge [status]="riskBadgeStatus(imp.riskLevel)" [dot]="true">
+        Risiko: {{ riskLabel(imp.riskLevel) }} ({{ formatInt(imp.riskScore) }}/100)
+      </z-badge>
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        (click)="highlightOnCanvas.emit(imp)"
+      >
+        <z-icon name="center_focus_strong" size="sm" />
+        Im Unified-Graph markieren
+      </button>
+    }
+  </div>
+
+  <div class="z-stack">
+    <datalist id="gmp-impact-suggestions">
+      @for (s of impactTargetSuggestions(); track s.value) {
+        <option [value]="s.value">{{ s.label }}</option>
+      }
+    </datalist>
+
+    <div class="gmp-impact-form">
+      <z-field label="Ziel-Knoten, Datei, Symbol oder HTTP-Route" for="gmp-impact-target">
+        <input
+          id="gmp-impact-target"
+          zInput
+          type="text"
+          name="multiImpactTarget"
+          class="mono-sm"
+          list="gmp-impact-suggestions"
+          placeholder="z. B. GET /api/workspaces/{id}/graph oder backend::internal/server/server.go"
+          [ngModel]="impactTarget()"
+          (ngModelChange)="onTargetChange($event)"
+          (keydown.enter)="runSimulation.emit()"
+        />
+      </z-field>
+
+      <z-field label="Max. Hops" for="gmp-impact-depth">
+        <z-select size="sm">
+          <select
+            id="gmp-impact-depth"
+            aria-label="Maximale Hop-Tiefe für Blast-Radius"
+            [ngModel]="impactMaxDepth()"
+            (ngModelChange)="onDepthChange($event)"
+          >
+            @for (d of impactDepthOptions; track d) {
+              <option [ngValue]="d">{{ d }} {{ d === 1 ? 'Hop' : 'Hops' }}</option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [loading]="simulatingImpact()"
+        (click)="runSimulation.emit()"
+      >
+        <z-icon name="bolt" size="sm" />
+        Blast-Radius simulieren
+      </button>
+    </div>
+
+    @if (quickImpactPills().length > 0) {
+      <div class="gmp-chip-list" role="group" aria-label="Schnellauswahl für Blast-Radius-Ziele">
+        <span class="caption z-muted">Schnellauswahl (API-Routen &amp; zentrale Hubs):</span>
+        @for (pill of quickImpactPills(); track pill.value) {
+          <button
+            type="button"
+            class="gmp-endpoint-pill"
+            [attr.aria-label]="'Blast-Radius simulieren für ' + pill.label"
+            (click)="simulateTarget.emit(pill.value)"
+          >
+            {{ pill.label }}
+          </button>
+        }
+      </div>
+    }
+
+    @if (impactError(); as iErr) {
+      <z-alert status="danger" title="Blast-Radius-Simulation fehlgeschlagen" icon="error">
+        {{ iErr }}
+      </z-alert>
+    }
+
+    @if (impactReport(); as imp) {
+      <div class="z-stack">
+        <z-metrics>
+          <z-metric
+            label="Risiko-Score"
+            [value]="formatInt(imp.riskScore)"
+            unit="/100"
+            [percent]="clampPercent(imp.riskScore)"
+            [sub]="'Stufe: ' + riskLabel(imp.riskLevel)"
+          />
+          <z-metric
+            label="Betroffene Projekte"
+            [value]="formatInt(impactProjectGroups().length)"
+            [sub]="crossProjectRippleCount() + ' externe Folge-Projekte'"
+          />
+          <z-metric
+            label="Direkt betroffen"
+            [value]="formatInt(imp.directCount)"
+            [sub]="formatInt(imp.transitiveCount) + ' transitiv betroffen'"
+          />
+          <z-metric
+            label="Betroffene Routen"
+            [value]="formatInt((imp.affectedRoutes ?? []).length)"
+            [sub]="formatInt((imp.affectedTests ?? []).length) + ' relevante Tests'"
+          />
+        </z-metrics>
+
+        @if (imp.summary) {
+          <z-alert
+            [status]="riskAlertStatus(imp.riskLevel)"
+            [title]="'Cross-Projekt Impact-Ergebnis (' + riskLabel(imp.riskLevel) + ')'"
+            icon="analytics"
+          >
+            {{ imp.summary }}
+          </z-alert>
+        }
+
+        <!-- Affected Files Grouped by Project / Layer -->
+        @if (impactProjectGroups().length > 0) {
+          <div class="z-stack gmp-stack-sm">
+            <span class="title-sm">
+              Betroffene Dateien nach Projekt / Layer ({{ formatInt((imp.affectedNodes ?? []).length) }})
+            </span>
+            <div class="gmp-impact-groups">
+              @for (grp of impactProjectGroups(); track grp.layerId) {
+                <article
+                  class="gmp-impact-group-card"
+                  [class.gmp-impact-group-card--seed]="grp.isSeedProject"
+                  [class.gmp-impact-group-card--ripple]="!grp.isSeedProject"
+                  [attr.aria-label]="grp.layerName + ' (' + (grp.isSeedProject ? 'Ausgangs-Projekt' : 'Cross-Projekt-Ripple') + ')'"
+                >
+                  <div class="gmp-row-head">
+                    <div class="z-cluster">
+                      <span class="title-sm">{{ grp.layerName }}</span>
+                      <z-badge [status]="grp.isSeedProject ? 'danger' : 'warning'">
+                        {{ grp.isSeedProject ? 'Ausgangs-Projekt' : 'Cross-Projekt-Ripple' }}
+                      </z-badge>
+                    </div>
+                    <z-badge status="neutral">{{ grp.items.length }} Knoten</z-badge>
+                  </div>
+
+                  <div
+                    class="gmp-impact-node-list"
+                    role="region"
+                    tabindex="0"
+                    [attr.aria-label]="'Betroffene Knoten in ' + grp.layerName"
+                  >
+                    @for (item of grp.items; track item.node.id + ':' + item.distance) {
+                      <div class="gmp-impact-node-row caption">
+                        <div class="z-stack gmp-node-meta">
+                          <span class="mono-sm gmp-break">
+                            {{ stripLayerPrefix(item.node.file || item.node.id) }}
+                          </span>
+                          @if (item.via) {
+                            <span class="caption z-muted">via {{ item.via }}</span>
+                          }
+                        </div>
+                        <div class="z-cluster">
+                          <z-badge [status]="item.distance <= 1 ? 'danger' : 'warning'">
+                            Hop {{ item.distance }}
+                          </z-badge>
+                          <z-badge status="neutral">{{ item.impactKind }}</z-badge>
+                        </div>
+                      </div>
+                    }
+                  </div>
+                </article>
+              }
+            </div>
+          </div>
+        }
+
+        <!-- Recommended Verification Tests & Commands -->
+        @if ((imp.affectedTests ?? []).length > 0 || (imp.recommendedCommands ?? []).length > 0) {
+          <div class="ops-grid-equal">
+            @if ((imp.affectedTests ?? []).length > 0) {
+              <div class="z-stack gmp-stack-sm">
+                <span class="title-sm">
+                  Empfohlene Verifikations-Tests ({{ (imp.affectedTests ?? []).length }})
+                </span>
+                <div class="gmp-chip-list">
+                  @for (t of imp.affectedTests ?? []; track t.id) {
+                    <z-badge status="success">{{ stripLayerPrefix(t.file || t.id) }}</z-badge>
+                  }
+                </div>
+              </div>
+            }
+
+            @if ((imp.recommendedCommands ?? []).length > 0) {
+              <div class="z-stack gmp-stack-sm">
+                <span class="title-sm">Empfohlene Prüf-Befehle</span>
+                @for (cmd of imp.recommendedCommands ?? []; track cmd) {
+                  <div class="gmp-cmd-row">
+                    <span class="mono-sm gmp-break">{{ cmd }}</span>
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      [iconOnly]="true"
+                      type="button"
+                      title="Prüf-Befehl kopieren"
+                      [attr.aria-label]="'Prüf-Befehl kopieren: ' + cmd"
+                      (click)="copyCommand.emit(cmd)"
+                    >
+                      <z-icon name="content_copy" size="sm" />
+                    </button>
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        }
+      </div>
+    }
+  </div>
+</z-panel>

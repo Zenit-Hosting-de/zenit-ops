@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/netguard"
 )
 
 func TestBuiltInPostgresSnippetsReadOnlySafe(t *testing.T) {
@@ -296,5 +298,47 @@ func TestProbeHealthLiveHTTPServer(t *testing.T) {
 	})
 	if resDown.OK || resDown.StatusCode != http.StatusServiceUnavailable || resDown.StatusText != "Service Unavailable" {
 		t.Fatalf("expected unhealthy 503 result, got %+v", resDown)
+	}
+}
+
+func TestProbeHealthBlocksSelfAndMetadataWhileAllowingLoopbackServer(t *testing.T) {
+	selfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer selfSrv.Close()
+
+	otherSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer otherSrv.Close()
+
+	netguard.ClearSelfListenAddrs()
+	netguard.RegisterSelfListenAddr(selfSrv.Listener.Addr().String())
+	t.Cleanup(netguard.ClearSelfListenAddrs)
+
+	// Self-target must be blocked.
+	resSelf := ProbeHealth(context.Background(), Environment{HealthURL: selfSrv.URL})
+	if resSelf.OK || !strings.Contains(strings.ToLower(resSelf.Error), "self-ssrf") {
+		t.Fatalf("expected self-target blocked by self-SSRF policy, got %+v", resSelf)
+	}
+
+	// Metadata (including obfuscated numeric IPv4) must be blocked.
+	for _, raw := range []string{
+		"http://169.254.169.254/latest/meta-data/",
+		"http://2852039166/latest/meta-data/",
+		"http://0xA9FEA9FE/latest/meta-data/",
+		"http://100.100.100.200/latest/meta-data/",
+		"http://0.0.0.0:8080/health",
+	} {
+		resMeta := ProbeHealth(context.Background(), Environment{HealthURL: raw})
+		if resMeta.OK || !strings.Contains(strings.ToLower(resMeta.Error), "blocked") {
+			t.Errorf("expected metadata/unspecified target %q blocked, got %+v", raw, resMeta)
+		}
+	}
+
+	// Non-self loopback httptest server must still be allowed.
+	resOther := ProbeHealth(context.Background(), Environment{HealthURL: otherSrv.URL})
+	if !resOther.OK || resOther.StatusCode != http.StatusOK {
+		t.Fatalf("expected non-self loopback server allowed, got %+v", resOther)
 	}
 }

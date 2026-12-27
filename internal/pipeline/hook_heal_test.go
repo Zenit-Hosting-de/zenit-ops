@@ -105,4 +105,3 @@ func TestSkipFailedHook_AdvancesRunWithoutRerunningAgent(t *testing.T) {
 		t.Fatalf("expected LLM called exactly once (no re-run on skip-hook), got %d", calls)
 	}
 }
-

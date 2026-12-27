@@ -11,12 +11,17 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 )
 
 // DefaultChangelogMaxBytes is the default read cap for ReadExistingChangelog.
 const DefaultChangelogMaxBytes = 16384
+
+const maxChangelogFileBytes = 8 << 20 // 8 MiB
 
 // BumpSuggestion holds SemVer version candidates and the recommended bump with a German explanation.
 type BumpSuggestion struct {
@@ -236,6 +241,15 @@ func escapeTagForPath(tag string) string {
 	return strings.Join(parts, "/")
 }
 
+func containsWhitespace(s string) bool {
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
+}
+
 // BuildCompareURL builds a provider-specific compare URL for GitHub or GitLab.
 // Returns an empty string if required inputs are missing or the provider is unsupported.
 func BuildCompareURL(provider, baseURL, fullPath, fromTag, toTag string) string {
@@ -250,15 +264,8 @@ func BuildCompareURL(provider, baseURL, fullPath, fromTag, toTag string) string 
 	if repoPath == "" || from == "" || to == "" || from == to {
 		return ""
 	}
-
-	if prov == "" && base != "" {
-		lowerBase := strings.ToLower(base)
-		switch {
-		case strings.Contains(lowerBase, "gitlab"):
-			prov = "gitlab"
-		case strings.Contains(lowerBase, "github"):
-			prov = "github"
-		}
+	if strings.Contains(repoPath, "..") || strings.ContainsAny(repoPath, "?#\\") || containsWhitespace(repoPath) {
+		return ""
 	}
 
 	if base == "" {
@@ -270,8 +277,40 @@ func BuildCompareURL(provider, baseURL, fullPath, fromTag, toTag string) string 
 		default:
 			return ""
 		}
-	} else if !strings.Contains(base, "://") {
-		base = "https://" + base
+	} else {
+		if strings.HasPrefix(base, "//") || containsWhitespace(base) {
+			return ""
+		}
+		if !strings.Contains(base, "://") {
+			// Reject explicit non-http(s) schemes without "://" such as data:, javascript:, or file:.
+			if rawParsed, err := url.Parse(base); err == nil && rawParsed.Scheme != "" {
+				return ""
+			}
+			base = "https://" + base
+		}
+	}
+
+	parsedBase, err := url.Parse(base)
+	if err != nil {
+		return ""
+	}
+	scheme := strings.ToLower(parsedBase.Scheme)
+	if (scheme != "http" && scheme != "https") || parsedBase.Host == "" || parsedBase.Hostname() == "" {
+		return ""
+	}
+	if parsedBase.User != nil || parsedBase.RawQuery != "" || parsedBase.Fragment != "" {
+		return ""
+	}
+	base = strings.TrimRight(parsedBase.String(), "/")
+
+	if prov == "" {
+		lowerHost := strings.ToLower(parsedBase.Hostname())
+		switch {
+		case strings.Contains(lowerHost, "gitlab"):
+			prov = "gitlab"
+		case strings.Contains(lowerHost, "github"):
+			prov = "github"
+		}
 	}
 
 	escapedFrom := escapeTagForPath(from)
@@ -396,6 +435,9 @@ func resolveSafeChangelogPath(repoPath string, allowSymlinkInsideRepo bool) (str
 	if err != nil {
 		return "", fmt.Errorf("repoPath konnte nicht aufgelöst werden: %w", err)
 	}
+	if config.IsProtectedPath(trimmed) || config.IsProtectedPath(absRepo) {
+		return "", fmt.Errorf("%w: %s", config.ErrProtectedPath, absRepo)
+	}
 
 	repoInfo, err := os.Stat(absRepo)
 	if err != nil {
@@ -409,11 +451,17 @@ func resolveSafeChangelogPath(repoPath string, allowSymlinkInsideRepo bool) (str
 	if err != nil {
 		return "", fmt.Errorf("repoPath Symlink-Prüfung fehlgeschlagen: %w", err)
 	}
+	if config.IsProtectedPath(realRepo) {
+		return "", fmt.Errorf("%w: %s", config.ErrProtectedPath, realRepo)
+	}
 
 	targetPath := filepath.Join(realRepo, "CHANGELOG.md")
 	rel, err := filepath.Rel(realRepo, targetPath)
 	if err != nil || rel != "CHANGELOG.md" {
 		return "", errors.New("ungültiger CHANGELOG.md Zielpfad außerhalb von repoPath")
+	}
+	if config.IsProtectedPath(targetPath) {
+		return "", fmt.Errorf("%w: %s", config.ErrProtectedPath, targetPath)
 	}
 
 	fi, err := os.Lstat(targetPath)
@@ -436,13 +484,21 @@ func resolveSafeChangelogPath(repoPath string, allowSymlinkInsideRepo bool) (str
 		if evalErr != nil {
 			return "", evalErr
 		}
+		if config.IsProtectedPath(realTarget) {
+			return "", fmt.Errorf("%w: %s", config.ErrProtectedPath, realTarget)
+		}
 		targetRel, relErr := filepath.Rel(realRepo, realTarget)
 		if relErr != nil || targetRel == ".." || strings.HasPrefix(targetRel, ".."+string(filepath.Separator)) || filepath.IsAbs(targetRel) {
 			return "", errors.New("CHANGELOG.md Symlink verweist außerhalb von repoPath")
 		}
-		if tInfo, sErr := os.Stat(realTarget); sErr != nil || tInfo.IsDir() {
+		if tInfo, sErr := os.Stat(realTarget); sErr != nil || tInfo.IsDir() || !tInfo.Mode().IsRegular() {
 			return "", errors.New("CHANGELOG.md Ziel ist keine reguläre Datei")
 		}
+		return realTarget, nil
+	}
+
+	if !fi.Mode().IsRegular() {
+		return "", errors.New("CHANGELOG.md ist keine reguläre Datei")
 	}
 
 	return targetPath, nil
@@ -550,7 +606,7 @@ func mergeChangelogContent(existing, section string) string {
 // PrependChangelogFile safely creates or prepends CHANGELOG.md inside repoPath.
 // It never writes outside repoPath, preserves any top-level "# Changelog" intro header,
 // stays idempotent if a heading for tagName is already present, and writes atomically
-// via a unique temp file and os.Rename.
+// via fsutil.WriteFileAtomic.
 func PrependChangelogFile(repoPath, tagName, sectionMarkdown string) (ChangelogFileResult, error) {
 	section := strings.TrimSpace(sectionMarkdown)
 	if section == "" {
@@ -568,14 +624,44 @@ func PrependChangelogFile(repoPath, tagName, sectionMarkdown string) (ChangelogF
 		filePerm      os.FileMode = 0o644
 	)
 	if info, statErr := os.Lstat(targetPath); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return ChangelogFileResult{}, errors.New("CHANGELOG.md darf kein Symlink sein")
+		}
+		if info.IsDir() || !info.Mode().IsRegular() {
+			return ChangelogFileResult{}, errors.New("CHANGELOG.md ist keine reguläre Datei")
+		}
+		if info.Size() > maxChangelogFileBytes {
+			return ChangelogFileResult{}, fmt.Errorf("CHANGELOG.md überschreitet maximale Größe von %d Bytes", maxChangelogFileBytes)
+		}
 		existed = true
 		filePerm = info.Mode().Perm()
 		if filePerm == 0 {
 			filePerm = 0o644
 		}
-		existingBytes, err = os.ReadFile(targetPath)
+		f, openErr := os.Open(targetPath)
+		if openErr != nil {
+			return ChangelogFileResult{}, fmt.Errorf("CHANGELOG.md konnte nicht gelesen werden: %w", openErr)
+		}
+		fInfo, fStatErr := f.Stat()
+		if fStatErr != nil {
+			_ = f.Close()
+			return ChangelogFileResult{}, fmt.Errorf("CHANGELOG.md konnte nicht geprüft werden: %w", fStatErr)
+		}
+		if !os.SameFile(info, fInfo) || !fInfo.Mode().IsRegular() {
+			_ = f.Close()
+			return ChangelogFileResult{}, errors.New("CHANGELOG.md wurde während des Zugriffs verändert")
+		}
+		if fInfo.Size() > maxChangelogFileBytes {
+			_ = f.Close()
+			return ChangelogFileResult{}, fmt.Errorf("CHANGELOG.md überschreitet maximale Größe von %d Bytes", maxChangelogFileBytes)
+		}
+		existingBytes, err = io.ReadAll(io.LimitReader(f, maxChangelogFileBytes+1))
+		_ = f.Close()
 		if err != nil {
 			return ChangelogFileResult{}, fmt.Errorf("CHANGELOG.md konnte nicht gelesen werden: %w", err)
+		}
+		if int64(len(existingBytes)) > maxChangelogFileBytes {
+			return ChangelogFileResult{}, fmt.Errorf("CHANGELOG.md überschreitet maximale Größe von %d Bytes", maxChangelogFileBytes)
 		}
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return ChangelogFileResult{}, statErr
@@ -599,36 +685,9 @@ func PrependChangelogFile(repoPath, tagName, sectionMarkdown string) (ChangelogF
 	}
 
 	data := []byte(finalContent)
-	tmp, err := os.CreateTemp(filepath.Dir(targetPath), ".CHANGELOG-*.tmp")
-	if err != nil {
-		return ChangelogFileResult{}, fmt.Errorf("temporäre CHANGELOG.md konnte nicht erstellt werden: %w", err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(filePerm); err != nil {
-		_ = tmp.Close()
-		return ChangelogFileResult{}, fmt.Errorf("temporäre CHANGELOG.md Berechtigungen fehlgeschlagen: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return ChangelogFileResult{}, fmt.Errorf("temporäre CHANGELOG.md konnte nicht geschrieben werden: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return ChangelogFileResult{}, fmt.Errorf("temporäre CHANGELOG.md Sync fehlgeschlagen: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return ChangelogFileResult{}, fmt.Errorf("temporäre CHANGELOG.md konnte nicht geschlossen werden: %w", err)
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
+	if err := fsutil.WriteFileAtomic(targetPath, data, filePerm); err != nil {
 		return ChangelogFileResult{}, fmt.Errorf("CHANGELOG.md konnte nicht atomar aktualisiert werden: %w", err)
 	}
-	cleanup = false
 
 	return ChangelogFileResult{
 		Path:           targetPath,

@@ -1,0 +1,103 @@
+<z-panel title="Lokale Git-Tags vs. Veröffentlichte Releases">
+  <div class="z-cluster" zPanelActions>
+    <z-badge status="neutral">Lokale Tags: {{ localTags().length }}</z-badge>
+    <z-badge status="info">
+      Remote Releases: {{ remoteReleases().length }}
+    </z-badge>
+    @if (unpublishedLocalTagsCount() > 0) {
+      <z-badge status="warning">
+        {{ unpublishedLocalTagsCount() }} nur lokal
+      </z-badge>
+    }
+  </div>
+
+  <div class="rel-section">
+    <div class="rel-section">
+      <span class="title-sm">Lokale Git-Tags</span>
+      @if (localTags().length === 0) {
+        <p class="body-sm z-muted rel-note">
+          Noch keine lokalen Git-Tags in diesem Repository vorhanden.
+        </p>
+      } @else {
+        <div class="rel-tag-wrap">
+          @for (tag of localTags(); track tag) {
+            <z-badge [status]="isTagPublishedRemotely(tag) ? 'success' : 'neutral'">
+              {{ tag }}{{ isTagPublishedRemotely(tag) ? ' · veröffentlicht' : '' }}
+            </z-badge>
+          }
+        </div>
+      }
+    </div>
+
+    <hr class="ops-divider" />
+
+    <div class="rel-section">
+      <span class="title-sm">Veröffentlichte GitHub / GitLab Releases</span>
+
+      @if (remoteReleasesError()) {
+        <z-alert
+          status="warning"
+          role="alert"
+          title="Remote-Releases nicht abrufbar"
+          icon="warning"
+        >
+          {{ remoteReleasesError() }}
+        </z-alert>
+      }
+
+      @if (remoteReleases().length === 0) {
+        @if (!remoteReleasesError()) {
+          <p class="body-sm z-muted rel-note">
+            Noch keine Releases auf GitHub oder GitLab veröffentlicht.
+          </p>
+        }
+      } @else {
+        <div class="rel-section">
+          @for (rel of remoteReleases(); track rel.id || rel.tagName) {
+            <div class="rel-release-card">
+              <div class="rel-release-head">
+                <div class="z-cluster">
+                  <z-badge status="info">{{ rel.tagName }}</z-badge>
+                  <span class="title-sm">{{ rel.name || rel.tagName }}</span>
+                  @if (rel.draft) {
+                    <z-badge status="warning">Entwurf</z-badge>
+                  }
+                  @if (rel.prerelease) {
+                    <z-badge status="neutral">Pre-Release</z-badge>
+                  }
+                  @if (!hasLocalTag(rel.tagName)) {
+                    <z-badge status="warning">Fehlt lokal</z-badge>
+                  }
+                </div>
+                <div class="z-cluster">
+                  @if (rel.publishedAt) {
+                    <span class="mono-sm z-muted">
+                      {{ formatDate(rel.publishedAt) }}
+                    </span>
+                  }
+                  @if (rel.url) {
+                    <a
+                      zBtn="ghost"
+                      size="sm"
+                      [href]="rel.url"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <z-icon name="open_in_new" size="sm" />
+                      Öffnen
+                    </a>
+                  }
+                </div>
+              </div>
+              @if (rel.body) {
+                <p class="body-sm rel-release-body">
+                  {{ truncate(rel.body, 260) }}
+                </p>
+              }
+            </div>
+          }
+        </div>
+      }
+    </div>
+  </div>
+</z-panel>

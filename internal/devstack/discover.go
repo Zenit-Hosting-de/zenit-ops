@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/netguard"
 )
 
 var (
@@ -26,20 +27,28 @@ var (
 	reMakeTarget     = regexp.MustCompile(`^([a-zA-Z0-9][a-zA-Z0-9_.-]*)\s*:(?:[^=]|$)`)
 	reSlugUnsafe     = regexp.MustCompile(`[^a-z0-9]+`)
 	reCleanServiceID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+	reSafeGoCmdName  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
-	sharedHealthTransport = &http.Transport{
-		DialContext: (&net.Dialer{
-			Timeout:   2 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-		MaxIdleConns:        32,
-		MaxIdleConnsPerHost: 4,
-		IdleConnTimeout:     30 * time.Second,
+	healthURLPolicy = netguard.URLPolicy{
+		LocalOnly:     true,
+		AllowLoopback: true,
+		BlockSelf:     true,
+		BlockMetadata: true,
 	}
-	sharedHealthClient = &http.Client{
-		Transport: sharedHealthTransport,
-	}
+
+	sharedHealthClient    = newHealthHTTPClient()
+	sharedHealthTransport = sharedHealthClient.Transport.(*http.Transport)
 )
+
+func newHealthHTTPClient() *http.Client {
+	client := netguard.NewHardenedHTTPClient(2*time.Second, 3, healthURLPolicy)
+	if tr, ok := client.Transport.(*http.Transport); ok {
+		tr.MaxIdleConns = 32
+		tr.MaxIdleConnsPerHost = 4
+		tr.IdleConnTimeout = 30 * time.Second
+	}
+	return client
+}
 
 type discoveryTarget struct {
 	dir       string
@@ -121,7 +130,7 @@ func DiscoverServices(ws config.Workspace) []ServiceSpec {
 	}
 
 	for _, t := range targets {
-		if !dirExists(t.dir) {
+		if !dirExists(t.dir) || isProtectedDirPath(t.dir) {
 			continue
 		}
 
@@ -173,6 +182,9 @@ func loadRepoServicesConfig(dir string) (repoServicesConfig, bool) {
 }
 
 func discoverRepoServices(t discoveryTarget, seenPkgDirs map[string]bool, register func(ServiceSpec, bool, ...string)) bool {
+	if isProtectedDirPath(t.dir) {
+		return false
+	}
 	cfg, ok := loadRepoServicesConfig(t.dir)
 	if !ok {
 		return false
@@ -208,6 +220,16 @@ func discoverRepoServices(t discoveryTarget, seenPkgDirs map[string]bool, regist
 			workDir = filepath.Join(t.dir, workDir)
 		}
 		workDir = cleanAbsPath(workDir)
+		if isProtectedDirPath(workDir) {
+			continue
+		}
+
+		healthURL := strings.TrimSpace(raw.HealthURL)
+		if healthURL != "" {
+			if _, err := netguard.ValidateOutboundURL(healthURL, healthURLPolicy); err != nil {
+				healthURL = ""
+			}
+		}
 
 		port := raw.Port
 		if port < 0 || port > 65535 {
@@ -253,7 +275,7 @@ func discoverRepoServices(t discoveryTarget, seenPkgDirs map[string]bool, regist
 			WorkingDir:    workDir,
 			LayerID:       layerID,
 			Port:          port,
-			HealthURL:     strings.TrimSpace(raw.HealthURL),
+			HealthURL:     healthURL,
 			Env:           env,
 			RestartPolicy: restartPolicy,
 			MaxRestarts:   maxRestarts,
@@ -609,7 +631,7 @@ func discoverGoServices(t discoveryTarget, add func(ServiceSpec, ...string)) {
 	if err == nil {
 		names := make([]string, 0, len(entries))
 		for _, e := range entries {
-			if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			if e.IsDir() && reSafeGoCmdName.MatchString(e.Name()) {
 				names = append(names, e.Name())
 			}
 		}
@@ -1019,6 +1041,9 @@ func ProbeHealthURL(ctx context.Context, rawURL string) (ok bool, latencyMs int6
 	if rawURL == "" {
 		return false, 0
 	}
+	if _, err := netguard.ValidateOutboundURL(rawURL, healthURLPolicy); err != nil {
+		return false, 0
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1037,6 +1062,7 @@ func ProbeHealthURL(ctx context.Context, rawURL string) (ok bool, latencyMs int6
 	resp, err := sharedHealthClient.Do(req)
 	elapsed := time.Since(start).Milliseconds()
 	if err != nil {
+		sharedHealthClient.CloseIdleConnections()
 		return false, elapsed
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -1074,6 +1100,28 @@ func cleanAbsPath(p string) string {
 		return filepath.Clean(abs)
 	}
 	return filepath.Clean(p)
+}
+
+func isProtectedDirPath(p string) bool {
+	cleaned := cleanAbsPath(p)
+	if cleaned == "" {
+		return false
+	}
+	if config.IsProtectedPath(cleaned) {
+		return true
+	}
+	cur := cleaned
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			return config.IsProtectedPath(resolved)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return false
 }
 
 func dirExists(p string) bool {

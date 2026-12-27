@@ -1,0 +1,175 @@
+<z-panel title="Autonomer Self-Improve-Loop" [headingLevel]="2">
+  <div class="z-cluster" zPanelActions>
+    <z-badge status="neutral">Isoliert auf :3334 / :4200</z-badge>
+    @if (status().gitDirty) {
+      <z-badge status="warning" dot>{{ changedFilesCount(status()) }} lokal geändert</z-badge>
+    } @else {
+      <z-badge status="success" dot>Working Tree sauber</z-badge>
+    }
+  </div>
+
+  <div class="sd-form-stack">
+    <div class="sd-preset-section">
+      <span class="caption z-muted">Schnell-Vorlagen</span>
+      <div class="sd-preset-row" role="group" aria-label="Aufgaben-Vorlagen">
+        @for (preset of taskPresets; track preset.id) {
+          <button
+            type="button"
+            class="sd-preset-chip"
+            [class.sd-preset-chip--active]="selectedPresetId() === preset.id"
+            (click)="presetApplied.emit(preset)"
+          >
+            <z-icon [name]="preset.icon" size="sm" />
+            <span class="body-sm">{{ preset.label }}</span>
+          </button>
+        }
+      </div>
+    </div>
+
+    <z-field
+      label="Verbesserungsauftrag für Zenit Ops"
+      for="sd-loop-task"
+      [hint]="
+        'Beschreibe das Ziel möglichst konkret. Der Agent ändert Code, führt die 6 Compiler-Gates aus und repariert Fehler iterativ (' +
+        submitHint() +
+        ' zum Starten).'
+      "
+    >
+      <textarea
+        zInput
+        id="sd-loop-task"
+        rows="4"
+        class="sd-task-textarea"
+        placeholder="z. B. Ergänze eine Export-Funktion im Cockpit, prüfe alle zenit-ui Tokens und schreibe Go-Race-Tests…"
+        [ngModel]="loopTask()"
+        (ngModelChange)="loopTaskChange.emit($event)"
+        (keydown)="onTaskKeydown($event)"
+      ></textarea>
+    </z-field>
+
+    <div class="ops-form-row">
+      <z-field label="KI-Provider" for="sd-loop-provider">
+        <z-select>
+          <select
+            id="sd-loop-provider"
+            [ngModel]="loopProvider()"
+            (ngModelChange)="loopProviderChange.emit($event)"
+          >
+            <option value="">Standard ({{ defaultProviderLabel() }})</option>
+            @for (p of availableProviders(); track p.id) {
+              <option [value]="p.id">
+                {{ p.found ? '✓ ' : '✗ ' }}{{ p.name || p.id }}
+              </option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+
+      <z-field
+        label="Modell (optional)"
+        for="sd-loop-model"
+        hint="Leer lassen für Provider-Standard."
+      >
+        <input
+          zInput
+          id="sd-loop-model"
+          list="sd-loop-model-suggestions"
+          placeholder="Standard-Modell"
+          [ngModel]="loopModel()"
+          (ngModelChange)="loopModelChange.emit($event)"
+        />
+        <datalist id="sd-loop-model-suggestions">
+          @for (m of selectedProviderModels(); track m.id) {
+            <option [value]="m.id">{{ m.label || m.id }}</option>
+          }
+        </datalist>
+      </z-field>
+
+      <z-field
+        label="Max. Auto-Fix-Runden"
+        for="sd-loop-max-iterations"
+        hint="Bei Fehlern wird die exakte Gate-Ausgabe zurückgespielt."
+      >
+        <z-select>
+          <select
+            id="sd-loop-max-iterations"
+            [ngModel]="loopMaxIterations()"
+            (ngModelChange)="loopMaxIterationsChange.emit($event)"
+          >
+            @for (opt of maxIterationChoices; track opt.value) {
+              <option [value]="opt.value">{{ opt.label }}</option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+    </div>
+
+    <div class="sd-checks-box">
+      <z-checkbox
+        [checked]="loopFastVerify()"
+        (checkedChange)="loopFastVerifyChange.emit($event)"
+      >
+        Schnelle Zwischen-Tests (final immer <span class="z-mono">-race</span>)
+      </z-checkbox>
+
+      <z-checkbox
+        [checked]="loopWithBrowser()"
+        (checkedChange)="loopWithBrowserChange.emit($event)"
+      >
+        Live-Browser-E2E &amp; A11y-Audit nach Build
+      </z-checkbox>
+
+      <div class="sd-autopromote-group">
+        <z-checkbox
+          [checked]="loopAutoPromote()"
+          (checkedChange)="loopAutoPromoteChange.emit($event)"
+        >
+          Bei 100 % Grün automatisch promoten
+        </z-checkbox>
+        <p
+          class="caption sd-autopromote-note"
+          [class.sd-autopromote-note--warn]="loopAutoPromote()"
+        >
+          @if (loopAutoPromote()) {
+            Achtung: Installiert bei 100 % bestandenen Gates automatisch die neue
+            Binary auf :{{ status().prod.port || 3333 }} inkl. Backup (*.prev),
+            Healthcheck &amp; automatischem Rollback bei Fehler.
+          } @else {
+            Empfohlen: Aus lassen — bei grünem Ergebnis erscheint ein 1-Klick-Banner
+            zum manuellen Promoten.
+          }
+        </p>
+      </div>
+    </div>
+
+    <div class="sd-action-bar">
+      <div class="z-cluster">
+        <button
+          zBtn="primary"
+          type="button"
+          [loading]="startingAutoLoop()"
+          [disabled]="!canStartAutoLoop()"
+          (click)="startLoop.emit()"
+        >
+          <z-icon name="play_arrow" size="sm" />
+          Autonomen Loop starten
+        </button>
+
+        @if (isAnyRunActive()) {
+          <button
+            zBtn="danger"
+            type="button"
+            [loading]="cancelingRun()"
+            [disabled]="cancelingRun()"
+            (click)="cancelRun.emit()"
+          >
+            <z-icon name="stop_circle" size="sm" />
+            Abbrechen
+          </button>
+        }
+      </div>
+
+      <span class="caption z-subtle mono-sm">{{ submitHint() }}</span>
+    </div>
+  </div>
+</z-panel>

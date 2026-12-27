@@ -343,3 +343,130 @@ func TestImportBlueprintValidationAndPathProtection(t *testing.T) {
 		t.Fatal("expected error for path traversal workspaceID in SaveBackupSnapshot")
 	}
 }
+
+func TestImportBlueprintAndSetLayersRejectSymlinksAndTraversal(t *testing.T) {
+	base := t.TempDir()
+	protectedDir := filepath.Join(base, ".zenit-ops")
+	validDir := filepath.Join(base, "repo")
+	siblingDir := filepath.Join(base, "sibling")
+	for _, d := range []string{protectedDir, validDir, siblingDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	absLink := filepath.Join(base, "harmless-link")
+	if err := os.Symlink(protectedDir, absLink); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	relLink := filepath.Join(validDir, "rel-link")
+	if err := os.Symlink(protectedDir, relLink); err != nil {
+		t.Fatalf("symlink rel-link: %v", err)
+	}
+
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	// Blueprint root symlink -> .zenit-ops
+	if _, err := store.ImportBlueprint(ProjectBlueprint{
+		Workspace: ProjectBlueprintWorkspace{Name: "LinkRoot", Path: absLink},
+	}); !errors.Is(err, ErrProtectedPath) {
+		t.Fatalf("ImportBlueprint(symlink root) = %v, want ErrProtectedPath", err)
+	}
+
+	// Blueprint root fallback via Layers[0].Path symlink -> .zenit-ops
+	if _, err := store.ImportBlueprint(ProjectBlueprint{
+		Workspace: ProjectBlueprintWorkspace{
+			Name:   "LinkLayerRoot",
+			Layers: []LayerConfig{{ID: "l1", Path: absLink}},
+		},
+	}); !errors.Is(err, ErrProtectedPath) {
+		t.Fatalf("ImportBlueprint(symlink layer root) = %v, want ErrProtectedPath", err)
+	}
+
+	// Blueprint absolute layer symlink -> .zenit-ops
+	if _, err := store.ImportBlueprint(ProjectBlueprint{
+		Workspace: ProjectBlueprintWorkspace{
+			Name:   "AbsLayerLink",
+			Path:   validDir,
+			Layers: []LayerConfig{{ID: "l1", Path: absLink}},
+		},
+	}); !errors.Is(err, ErrProtectedPath) {
+		t.Fatalf("ImportBlueprint(abs layer symlink) = %v, want ErrProtectedPath", err)
+	}
+
+	// Blueprint relative layer symlink -> .zenit-ops
+	if _, err := store.ImportBlueprint(ProjectBlueprint{
+		Workspace: ProjectBlueprintWorkspace{
+			Name:   "RelLayerLink",
+			Path:   validDir,
+			Layers: []LayerConfig{{ID: "l1", Path: "rel-link"}},
+		},
+	}); !errors.Is(err, ErrProtectedPath) {
+		t.Fatalf("ImportBlueprint(rel layer symlink) = %v, want ErrProtectedPath", err)
+	}
+
+	// Blueprint relative layer with symlinked protected ancestor
+	if _, err := store.ImportBlueprint(ProjectBlueprint{
+		Workspace: ProjectBlueprintWorkspace{
+			Name:   "RelAncestorLink",
+			Path:   validDir,
+			Layers: []LayerConfig{{ID: "l1", Path: "rel-link/nonexistent"}},
+		},
+	}); !errors.Is(err, ErrProtectedPath) {
+		t.Fatalf("ImportBlueprint(rel layer symlink ancestor) = %v, want ErrProtectedPath", err)
+	}
+
+	// Blueprint relative layer escaping workspace root must be rejected via SafeJoinUnder
+	if _, err := store.ImportBlueprint(ProjectBlueprint{
+		Workspace: ProjectBlueprintWorkspace{
+			Name:   "RelEscape",
+			Path:   validDir,
+			Layers: []LayerConfig{{ID: "l1", Path: "../sibling"}},
+		},
+	}); err == nil {
+		t.Fatal("expected ImportBlueprint relative layer path traversal ../sibling to fail")
+	}
+
+	// Blueprint "." relative layer resolves cleanly to absRoot
+	dotWS, err := store.ImportBlueprint(ProjectBlueprint{
+		Workspace: ProjectBlueprintWorkspace{
+			Name:   "DotLayer",
+			Path:   validDir,
+			Layers: []LayerConfig{{ID: "l1", Path: "."}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ImportBlueprint(dot layer): %v", err)
+	}
+	if dotWS.Layers[0].Path != dotWS.Path {
+		t.Fatalf("dot layer path = %q, want %q", dotWS.Layers[0].Path, dotWS.Path)
+	}
+
+	// SetLayers rejects absolute symlink, relative symlink, symlinked ancestor, and healed symlink -> .zenit-ops
+	ws := dotWS
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"abs symlink", absLink},
+		{"rel symlink", "rel-link"},
+		{"rel parent symlink", "../harmless-link"},
+		{"symlink ancestor", "rel-link/missing"},
+	} {
+		if _, err := store.SetLayers(ws.ID, []LayerConfig{{ID: "l1", Path: tc.path}}); !errors.Is(err, ErrProtectedPath) {
+			t.Fatalf("SetLayers(%s %q) = %v, want ErrProtectedPath", tc.name, tc.path, err)
+		}
+	}
+
+	// Healed sibling named "frontend" pointing to .zenit-ops must also be rejected
+	frontendLink := filepath.Join(base, "frontend")
+	if err := os.Symlink(protectedDir, frontendLink); err != nil {
+		t.Fatalf("symlink frontend -> .zenit-ops: %v", err)
+	}
+	if _, err := store.SetLayers(ws.ID, []LayerConfig{{ID: "fe", Role: "frontend", Path: "../acme-frontend"}}); !errors.Is(err, ErrProtectedPath) {
+		t.Fatalf("SetLayers(healed symlink -> .zenit-ops) = %v, want ErrProtectedPath", err)
+	}
+}

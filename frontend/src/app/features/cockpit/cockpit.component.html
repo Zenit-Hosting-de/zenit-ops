@@ -1,0 +1,178 @@
+<div class="ops-page">
+  <z-page-header title="Projekt-Cockpit" [sub]="headerSubtitle()">
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [loading]="loadingDashboard()"
+      (click)="refreshCockpit()"
+    >
+      <z-icon name="refresh" size="sm" />
+      Aktualisieren
+    </button>
+
+    <a zBtn="primary" size="sm" routerLink="/setup">
+      <z-icon name="add_circle" size="sm" />
+      Projekt
+    </a>
+  </z-page-header>
+
+  @if (!state.selectedWorkspace()) {
+    <app-cockpit-welcome
+      [welcomeGroups]="welcomeGroups()"
+      [expressSettingUp]="expressSettingUp()"
+      (quickSetupGroup)="quickSetupGroupFromWelcome($event)"
+    />
+  } @else {
+    @let ws = state.selectedWorkspace()!;
+
+    <app-cockpit-hero
+      [workspace]="ws"
+      [setupGaps]="setupGaps()"
+      [dismissedSetupStrip]="dismissedSetupStrip()"
+      [autoCompletingSetup]="autoCompletingSetup()"
+      [needsSteuererHubHint]="needsSteuererHubHint()"
+      [selfDevStatus]="selfDevStatus()"
+      [startingSelfDevStack]="startingSelfDevStack()"
+      [startingSelfDevVerify]="startingSelfDevVerify()"
+      [auditAll]="auditAll()"
+      [pressure]="pressure()"
+      [openTasksCount]="openTasksCount()"
+      [readinessSub]="readinessSub()"
+      [pressureSub]="pressureSub()"
+      [tasksSub]="tasksSub()"
+      [activeRunningPipelines]="activeRunningPipelines()"
+      [auditError]="auditError()"
+      [showReadinessBanner]="showReadinessBanner()"
+      [optimizingAll]="optimizingAll()"
+      [creatingHandoff]="creatingHandoff()"
+      [lastHandoff]="lastHandoff()"
+      (autoCompleteSetup)="quickAutoCompleteSetup()"
+      (dismissSetupStrip)="dismissedSetupStrip.set(true)"
+      (startSelfDevStack)="startSelfDevStackFromCockpit()"
+      (startSelfDevVerify)="startSelfDevVerifyFromCockpit()"
+      (refresh)="refreshCockpit()"
+      (optimizeAll)="optimizeAll()"
+      (quickHandoff)="quickHandoff()"
+    >
+      <app-cockpit-quick-launcher
+        [workspaceName]="ws.name"
+        [layers]="workspaceLayers()"
+        [mode]="quickMode()"
+        [layerId]="quickLayerId()"
+        [promptText]="quickInput()"
+        [submitting]="submittingQuick()"
+        [error]="quickError()"
+        [canSubmit]="canSubmitQuick()"
+        [isHubSelected]="isQuickHubSelected()"
+        [placeholder]="quickComposerPlaceholder()"
+        [submitLabel]="quickSubmitLabel()"
+        [submitIcon]="quickSubmitIcon()"
+        [targetHint]="quickTargetHint()"
+        (modeChange)="onQuickModeChange($event)"
+        (layerIdChange)="quickLayerId.set($event)"
+        (promptTextChange)="quickInput.set($event)"
+        (submitAction)="submitQuickAction()"
+      />
+    </app-cockpit-hero>
+
+    <app-cockpit-specialists
+      [specialists]="specialistAudits"
+      [launchingSpecialistId]="launchingSpecialistId()"
+      (launchSpecialist)="launchSpecialistAudit($event)"
+    />
+
+    <app-cockpit-intelligence
+      [agentBrief]="agentBrief()"
+      [loadingBrief]="loadingBrief()"
+      [buildingGraph]="buildingGraph()"
+      [briefError]="briefError()"
+      [briefCopied]="briefCopied()"
+      [showAgentBrief]="showAgentBrief()"
+      [agentBriefSummary]="agentBriefSummary()"
+      [workspacesCount]="state.workspaces().length"
+      [compactNavTiles]="compactNavTiles"
+      (toggleBrief)="showAgentBrief.set(!showAgentBrief())"
+      (copyBrief)="copyAgentBrief()"
+      (refreshBrief)="refreshAgentBrief()"
+      (buildGraph)="buildGraphForBrief()"
+    />
+
+    <app-cockpit-readiness-matrix
+      [auditAll]="auditAll()"
+      [loadingDashboard]="loadingDashboard()"
+      [optimizingAll]="optimizingAll()"
+      [optimizingLayerId]="optimizingLayerId()"
+      [lastOptimizeResult]="lastOptimizeResult()"
+      (optimizeAll)="optimizeAll()"
+      (optimizeLayer)="optimizeLayer($event)"
+    />
+
+    <app-cockpit-diagnostics
+      [badgeStatus]="diagnosticsBadgeStatus()"
+      [headerSummary]="diagnosticsHeaderSummary()"
+      [collapsedSummary]="diagnosticsCollapsedSummary()"
+      [runningQuality]="runningQuality()"
+      [showDiagnostics]="showDiagnostics()"
+      [doctorReport]="doctorReport()"
+      [doctorPillStatus]="doctorPillStatus()"
+      [doctorPillLabel]="doctorPillLabel()"
+      [cliDisclosureOpen]="cliDisclosureOpen()"
+      [copiedCommand]="copiedCommand()"
+      [dailyLoopSteps]="dailyLoopSteps"
+      [cliCommands]="cliCommands"
+      (runQualityChecks)="runQualityChecks()"
+      (toggleDiagnostics)="showDiagnostics.set(!showDiagnostics())"
+      (cliDisclosureOpenChange)="cliDisclosureOpen.set($event)"
+      (copyCliCommand)="copyCliCommand($event)"
+    >
+      <app-cockpit-quality
+        [qualityReport]="qualityReport()"
+        [qualityError]="qualityError()"
+        [runningQuality]="runningQuality()"
+        [autofixingCheckId]="autofixingCheckId()"
+        [open]="qualityDisclosureOpen()"
+        [expandedChecks]="expandedQualityChecks()"
+        [summary]="qualityDisclosureSummary()"
+        (openChange)="qualityDisclosureOpen.set($event)"
+        (runQualityChecks)="runQualityChecks()"
+        (autofixCheck)="autofixCheck($event)"
+        (checkOutputOpenChange)="setQualityCheckOpen($event.checkId, $event.open)"
+      />
+
+      <app-cockpit-blueprint
+        [workspaceName]="ws.name"
+        [open]="blueprintDisclosureOpen()"
+        [downloadFilename]="blueprintDownloadFilename()"
+        [exportingBlueprint]="exportingBlueprint()"
+        [exportedBundle]="exportedBundle()"
+        [exportedBlueprintJson]="exportedBlueprintJson()"
+        [exportPreviewOpen]="exportPreviewOpen()"
+        [blueprintExportError]="blueprintExportError()"
+        [importJsonText]="importJsonText()"
+        [importFileName]="importFileName()"
+        [importPolicy]="importPolicy()"
+        [importMemory]="importMemory()"
+        [importServices]="importServices()"
+        [importApiRequests]="importApiRequests()"
+        [importingBlueprint]="importingBlueprint()"
+        [importingDryRun]="importingDryRun()"
+        [blueprintImportError]="blueprintImportError()"
+        [importResult]="importResult()"
+        [canRunBlueprintImport]="canRunBlueprintImport()"
+        (openChange)="blueprintDisclosureOpen.set($event)"
+        (exportBlueprint)="exportBlueprint()"
+        (copyExportedBlueprint)="copyExportedBlueprint()"
+        (exportPreviewOpenChange)="exportPreviewOpen.set($event)"
+        (fileChosen)="onBlueprintFileChosen($event)"
+        (importJsonTextChange)="onImportJsonTextChange($event)"
+        (clearImport)="clearBlueprintImport()"
+        (importPolicyChange)="importPolicy.set($event)"
+        (importMemoryChange)="importMemory.set($event)"
+        (importServicesChange)="importServices.set($event)"
+        (importApiRequestsChange)="importApiRequests.set($event)"
+        (runImport)="runBlueprintImport($event)"
+      />
+    </app-cockpit-diagnostics>
+  }
+</div>

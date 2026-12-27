@@ -20,6 +20,7 @@ import (
 
 const (
 	maxScanFileSize        = 512 * 1024 // 512 KB
+	maxIgnoreFileSize      = 512 * 1024 // 512 KB
 	defaultSearchLimit     = 100
 	maxSearchLimit         = 300
 	maxContextLines        = 10
@@ -493,18 +494,33 @@ func PreviewFileWithOptions(repoPath, layerID, relPath string, opts PreviewOptio
 	if err != nil {
 		return FilePreview{}, fmt.Errorf("resolve repository path: %w", err)
 	}
+	if config.IsProtectedPath(absRepo) {
+		return FilePreview{}, config.ErrProtectedPath
+	}
 	evalRepo, err := filepath.EvalSymlinks(absRepo)
 	if err != nil {
 		return FilePreview{}, fmt.Errorf("repository path not accessible: %w", err)
 	}
+	if config.IsProtectedPath(evalRepo) {
+		return FilePreview{}, config.ErrProtectedPath
+	}
 
-	joined := filepath.Join(absRepo, cleanRel)
-	relLex, err := filepath.Rel(absRepo, joined)
+	root, err := os.OpenRoot(evalRepo)
+	if err != nil {
+		return FilePreview{}, fmt.Errorf("repository path not accessible: %w", err)
+	}
+	defer root.Close()
+
+	joined := filepath.Join(evalRepo, cleanRel)
+	relLex, err := filepath.Rel(evalRepo, joined)
 	if err != nil || relLex == ".." || strings.HasPrefix(relLex, ".."+string(filepath.Separator)) {
 		return FilePreview{}, ErrPathTraversal
 	}
 
-	if _, err := os.Lstat(joined); err != nil {
+	if _, err := root.Lstat(cleanRel); err != nil {
+		if isRootEscapeError(err) {
+			return FilePreview{}, ErrPathTraversal
+		}
 		return FilePreview{}, err
 	}
 
@@ -520,15 +536,24 @@ func PreviewFileWithOptions(repoPath, layerID, relPath string, opts PreviewOptio
 	if config.IsProtectedPath(realSlash) {
 		return FilePreview{}, config.ErrProtectedPath
 	}
-
-	info, err := os.Stat(evalTarget)
-	if err != nil {
-		return FilePreview{}, err
-	}
-	if info.IsDir() {
+	if relReal == "." {
 		return FilePreview{}, errors.New("path refers to a directory, not a file")
 	}
-	if !info.Mode().IsRegular() {
+
+	linfo, err := root.Lstat(relReal)
+	if err != nil {
+		if isRootEscapeError(err) {
+			return FilePreview{}, ErrPathTraversal
+		}
+		return FilePreview{}, err
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return FilePreview{}, ErrPathTraversal
+	}
+	if linfo.IsDir() {
+		return FilePreview{}, errors.New("path refers to a directory, not a file")
+	}
+	if !linfo.Mode().IsRegular() {
 		return FilePreview{}, errors.New("path is not a regular file")
 	}
 
@@ -544,11 +569,25 @@ func PreviewFileWithOptions(repoPath, layerID, relPath string, opts PreviewOptio
 		maxLines = maxPreviewMaxLines
 	}
 
-	f, err := os.Open(evalTarget)
+	f, err := root.Open(relReal)
 	if err != nil {
+		if isRootEscapeError(err) {
+			return FilePreview{}, ErrPathTraversal
+		}
 		return FilePreview{}, err
 	}
 	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return FilePreview{}, err
+	}
+	if info.IsDir() {
+		return FilePreview{}, errors.New("path refers to a directory, not a file")
+	}
+	if !info.Mode().IsRegular() {
+		return FilePreview{}, errors.New("path is not a regular file")
+	}
 
 	// Fast path for StartLine == 1 preserves exact 64 KiB cap semantics for huge single-line files.
 	if startLine == 1 {
@@ -694,16 +733,28 @@ type ignoreMatcher struct {
 	rules []ignoreRule
 }
 
-func loadIgnoreMatcher(repoRoot string) *ignoreMatcher {
+func loadIgnoreMatcher(root *os.Root) *ignoreMatcher {
 	m := &ignoreMatcher{}
-	m.loadFile(filepath.Join(repoRoot, ".gitignore"), "")
-	m.loadFile(filepath.Join(repoRoot, ".agentignore"), "")
+	m.loadFileFromRoot(root, ".gitignore", "")
+	m.loadFileFromRoot(root, ".agentignore", "")
 	return m
 }
 
 func (m *ignoreMatcher) loadFile(filePath, baseDir string) {
-	raw, err := os.ReadFile(filePath)
+	if strings.TrimSpace(filePath) == "" {
+		return
+	}
+	root, err := os.OpenRoot(filepath.Dir(filePath))
 	if err != nil {
+		return
+	}
+	defer root.Close()
+	m.loadFileFromRoot(root, filepath.Base(filePath), baseDir)
+}
+
+func (m *ignoreMatcher) loadFileFromRoot(root *os.Root, relPath, baseDir string) {
+	raw, err := readRegularFileFromRoot(root, relPath, maxIgnoreFileSize)
+	if err != nil || len(raw) == 0 {
 		return
 	}
 	for _, rawLine := range strings.Split(string(raw), "\n") {
@@ -885,21 +936,32 @@ func walkRepoTextFiles(ctx context.Context, repoPath string, pathFilter *globMat
 	if err != nil {
 		return nil
 	}
-	info, err := os.Stat(absRoot)
-	if err != nil || !info.IsDir() {
+	if config.IsProtectedPath(absRoot) {
+		return config.ErrProtectedPath
+	}
+	evalRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
 		return nil
 	}
+	if config.IsProtectedPath(evalRoot) {
+		return config.ErrProtectedPath
+	}
+	root, err := os.OpenRoot(evalRoot)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
 
-	ignore := loadIgnoreMatcher(absRoot)
+	ignore := loadIgnoreMatcher(root)
 
-	return filepath.WalkDir(absRoot, func(p string, d fs.DirEntry, walkErr error) error {
+	return filepath.WalkDir(evalRoot, func(p string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if walkErr != nil {
 			return nil
 		}
-		if p == absRoot {
+		if p == evalRoot {
 			return nil
 		}
 
@@ -911,8 +973,8 @@ func walkRepoTextFiles(ctx context.Context, repoPath string, pathFilter *globMat
 			return nil
 		}
 
-		rel, err := filepath.Rel(absRoot, p)
-		if err != nil {
+		rel, err := filepath.Rel(evalRoot, p)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return nil
 		}
 		relSlash := filepath.ToSlash(rel)
@@ -934,7 +996,7 @@ func walkRepoTextFiles(ctx context.Context, repoPath string, pathFilter *globMat
 				return filepath.SkipDir
 			}
 			// Load nested .gitignore if present inside this directory.
-			ignore.loadFile(filepath.Join(p, ".gitignore"), relSlash)
+			ignore.loadFileFromRoot(root, filepath.Join(rel, ".gitignore"), relSlash)
 			return nil
 		}
 
@@ -960,7 +1022,7 @@ func walkRepoTextFiles(ctx context.Context, repoPath string, pathFilter *globMat
 			return nil
 		}
 
-		data, err := os.ReadFile(p)
+		data, err := readRegularFileFromRoot(root, rel, maxScanFileSize)
 		if err != nil || len(data) == 0 {
 			return nil
 		}
@@ -970,6 +1032,46 @@ func walkRepoTextFiles(ctx context.Context, repoPath string, pathFilter *globMat
 
 		return fn(relSlash, data)
 	})
+}
+
+func readRegularFileFromRoot(root *os.Root, relPath string, maxBytes int64) ([]byte, error) {
+	if root == nil || strings.TrimSpace(relPath) == "" || maxBytes <= 0 {
+		return nil, errors.New("invalid bounded root read arguments")
+	}
+	linfo, err := root.Lstat(relPath)
+	if err != nil {
+		return nil, err
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+		return nil, errors.New("path is not a regular file")
+	}
+	if linfo.Size() == 0 || linfo.Size() > maxBytes {
+		return nil, nil
+	}
+
+	f, err := root.Open(relPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil, errors.New("path is not a regular file")
+	}
+	if fi.Size() == 0 || fi.Size() > maxBytes {
+		return nil, nil
+	}
+
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || int64(len(data)) > maxBytes {
+		return nil, err
+	}
+	return data, nil
+}
+
+func isRootEscapeError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "escapes from parent")
 }
 
 func matchTodoLine(line string) (kind string, text string, ok bool) {

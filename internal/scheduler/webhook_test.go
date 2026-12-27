@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
@@ -51,6 +52,59 @@ func TestExecuteWebhook_SuccessAndValidation(t *testing.T) {
 
 	if _, err := executeWebhook(context.Background(), ws, Task{Kind: KindWebhook, Prompt: "ftp://bad"}); err == nil {
 		t.Fatalf("expected invalid URL error")
+	}
+}
+
+func TestExecuteWebhook_SSRFBlocked(t *testing.T) {
+	var selfHits atomic.Int32
+	selfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		selfHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer selfSrv.Close()
+
+	RegisterSelfListenAddr("")
+	RegisterSelfListenAddr(selfSrv.URL)
+	t.Cleanup(func() { RegisterSelfListenAddr("") })
+
+	var okHits atomic.Int32
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		okHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer okSrv.Close()
+
+	ws := config.Workspace{ID: "ws-ssrf", Name: "backend"}
+	blocked := []string{
+		"http://169.254.169.254/latest/meta-data/",
+		"http://metadata.google.internal/computeMetadata/v1/",
+		selfSrv.URL + "/api/health",
+	}
+	for _, target := range blocked {
+		if _, err := executeWebhook(context.Background(), ws, Task{Kind: KindWebhook, Prompt: target}); err == nil {
+			t.Errorf("expected executeWebhook to block %q", target)
+		}
+	}
+
+	// Redirect to self port must also be blocked.
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, selfSrv.URL+"/api/system/info", http.StatusFound)
+	}))
+	defer redirSrv.Close()
+	if _, err := executeWebhook(context.Background(), ws, Task{Kind: KindWebhook, Prompt: redirSrv.URL}); err == nil {
+		t.Errorf("expected executeWebhook to block redirect to self port %q", selfSrv.URL)
+	}
+
+	if selfHits.Load() != 0 {
+		t.Fatalf("expected 0 requests to registered self server, got %d", selfHits.Load())
+	}
+
+	// Legitimate loopback server on another port must remain allowed.
+	if _, err := executeWebhook(context.Background(), ws, Task{Kind: KindWebhook, Prompt: okSrv.URL}); err != nil {
+		t.Fatalf("expected loopback webhook on non-self port to succeed, got %v", err)
+	}
+	if okHits.Load() != 1 {
+		t.Fatalf("expected 1 request to allowed loopback server, got %d", okHits.Load())
 	}
 }
 

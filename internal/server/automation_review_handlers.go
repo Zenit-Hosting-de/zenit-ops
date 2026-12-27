@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/netguard"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/reviewer"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/runner"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/scheduler"
@@ -44,16 +45,16 @@ func (s *Server) handleCreateAutomation(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var body struct {
-		Name            string                   `json:"name"`
-		Kind            scheduler.AutomationKind `json:"kind"`
-		IntervalMinutes int                      `json:"intervalMinutes"`
-		CronExpr        string                   `json:"cronExpr"`
-		TimeoutMinutes  int                      `json:"timeoutMinutes"`
-		Enabled         *bool                    `json:"enabled"`
-		LayerID         string                   `json:"layerId"`
-		Prompt          string                   `json:"prompt"`
-		ScriptID        string                   `json:"scriptId"`
-		Subagent        string                   `json:"subagent"`
+		Name             string                   `json:"name"`
+		Kind             scheduler.AutomationKind `json:"kind"`
+		IntervalMinutes  int                      `json:"intervalMinutes"`
+		CronExpr         string                   `json:"cronExpr"`
+		TimeoutMinutes   int                      `json:"timeoutMinutes"`
+		Enabled          *bool                    `json:"enabled"`
+		LayerID          string                   `json:"layerId"`
+		Prompt           string                   `json:"prompt"`
+		ScriptID         string                   `json:"scriptId"`
+		Subagent         string                   `json:"subagent"`
 		Provider         string                   `json:"provider"`
 		Model            string                   `json:"model"`
 		Effort           string                   `json:"effort"`
@@ -72,16 +73,16 @@ func (s *Server) handleCreateAutomation(w http.ResponseWriter, r *http.Request) 
 		enabled = *body.Enabled
 	}
 	created, err := s.deps.Scheduler.Create(ws.ID, scheduler.Task{
-		Name:            body.Name,
-		Kind:            body.Kind,
-		IntervalMinutes: body.IntervalMinutes,
-		CronExpr:        body.CronExpr,
-		TimeoutMinutes:  body.TimeoutMinutes,
-		Enabled:         enabled,
-		LayerID:         body.LayerID,
-		Prompt:          body.Prompt,
-		ScriptID:        body.ScriptID,
-		Subagent:        body.Subagent,
+		Name:             body.Name,
+		Kind:             body.Kind,
+		IntervalMinutes:  body.IntervalMinutes,
+		CronExpr:         body.CronExpr,
+		TimeoutMinutes:   body.TimeoutMinutes,
+		Enabled:          enabled,
+		LayerID:          body.LayerID,
+		Prompt:           body.Prompt,
+		ScriptID:         body.ScriptID,
+		Subagent:         body.Subagent,
 		Provider:         body.Provider,
 		Model:            body.Model,
 		Effort:           body.Effort,
@@ -115,15 +116,15 @@ func (s *Server) handleUpdateAutomation(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	updated, err := s.deps.Scheduler.Update(ws.ID, scheduleID, scheduler.TaskPatch{
-		Name:            patch.Name,
-		IntervalMinutes: patch.IntervalMinutes,
-		CronExpr:        patch.CronExpr,
-		TimeoutMinutes:  patch.TimeoutMinutes,
-		Enabled:         patch.Enabled,
-		LayerID:         patch.LayerID,
-		Prompt:          patch.Prompt,
-		ScriptID:        patch.ScriptID,
-		Subagent:        patch.Subagent,
+		Name:             patch.Name,
+		IntervalMinutes:  patch.IntervalMinutes,
+		CronExpr:         patch.CronExpr,
+		TimeoutMinutes:   patch.TimeoutMinutes,
+		Enabled:          patch.Enabled,
+		LayerID:          patch.LayerID,
+		Prompt:           patch.Prompt,
+		ScriptID:         patch.ScriptID,
+		Subagent:         patch.Subagent,
 		Provider:         patch.Provider,
 		Model:            patch.Model,
 		Effort:           patch.Effort,
@@ -238,8 +239,18 @@ func (s *Server) handleTestAutomationWebhook(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	targetURL := strings.TrimSpace(body.URL)
-	if !strings.HasPrefix(targetURL, "http://") && !strings.HasPrefix(targetURL, "https://") {
+	if !strings.HasPrefix(strings.ToLower(targetURL), "http://") && !strings.HasPrefix(strings.ToLower(targetURL), "https://") {
 		writeErr(w, http.StatusBadRequest, "Webhook-URL muss mit http:// oder https:// beginnen")
+		return
+	}
+	webhookPolicy := netguard.URLPolicy{
+		AllowLoopback: true,
+		BlockSelf:     true,
+		BlockMetadata: true,
+	}
+	parsedURL, err := netguard.ValidateOutboundURL(targetURL, webhookPolicy)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("Webhook-URL blockiert: %v", err))
 		return
 	}
 	label := strings.TrimSpace(body.Name)
@@ -261,14 +272,17 @@ func (s *Server) handleTestAutomationWebhook(w http.ResponseWriter, r *http.Requ
 	start := time.Now()
 	reqCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, targetURL, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, parsedURL.String(), bytes.NewReader(payload))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("ungültige URL: %v", err))
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "Zenit-Ops-Automation/1.0")
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := netguard.NewHardenedHTTPClient(10*time.Second, 5, webhookPolicy)
+	if tr, ok := client.Transport.(*http.Transport); ok {
+		defer tr.CloseIdleConnections()
+	}
 	resp, err := client.Do(req)
 	durMs := time.Since(start).Milliseconds()
 	if err != nil {

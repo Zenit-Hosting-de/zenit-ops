@@ -1,0 +1,101 @@
+<main class="ops-login-wrap">
+  <div class="ops-login-card z-stack">
+    <div class="z-cluster">
+      <span class="ops-brand__mark" aria-hidden="true">Z</span>
+      <div>
+        <h1 class="heading-1 login-title">Zenit Ops</h1>
+        <p class="body-sm z-muted login-subtitle">DevOps &amp; Multi-Agent Workstation</p>
+      </div>
+    </div>
+
+    <z-panel title="Netzwerk-Zugangscode erforderlich" [headingLevel]="2">
+      <form class="z-stack" method="post" (ngSubmit)="submit()" novalidate>
+        <div class="login-intro-group">
+          <p class="body-sm z-muted login-intro">
+            Du greifst über das Netzwerk zu. Gib den 8-stelligen LAN-Code aus Zenit Ops (lokal unter
+            <span class="z-mono">127.0.0.1</span> ist kein Code nötig) oder aus
+            <span class="z-mono">~/.zenit-ops/.access_token</span> ein.
+          </p>
+
+          <div
+            class="login-error-region"
+            [attr.role]="cooldownSec() > 0 ? null : 'alert'"
+            [attr.aria-live]="cooldownSec() > 0 ? 'off' : 'assertive'"
+            aria-atomic="true"
+          >
+            @if (displayError()) {
+              <z-alert
+                id="zenit-login-error"
+                class="login-alert"
+                [status]="cooldownSec() > 0 ? 'warning' : 'danger'"
+                [title]="cooldownSec() > 0 ? 'Zu viele Anmeldeversuche (HTTP 429)' : 'Anmeldung fehlgeschlagen'"
+              >
+                {{ displayError() }}
+              </z-alert>
+            }
+          </div>
+
+          <span class="z-visually-hidden" role="status" aria-live="polite" aria-atomic="true">{{ cooldownAnnouncement() }}</span>
+        </div>
+
+        <z-field
+          label="Zugangscode"
+          for="zenit-token"
+          hint="Wird lokal im Browser gespeichert (localStorage)."
+        >
+          <div class="login-password-row">
+            <input
+              #codeInput
+              zInput
+              id="zenit-token"
+              name="token"
+              class="login-password-input"
+              [type]="showCode() ? 'text' : 'password'"
+              autocomplete="current-password"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              enterkeyhint="done"
+              required
+              [mono]="true"
+              [invalid]="hasFieldError()"
+              [attr.aria-invalid]="hasFieldError() ? 'true' : 'false'"
+              [attr.aria-describedby]="displayError() ? 'zenit-login-error' : null"
+              [ngModel]="code()"
+              (ngModelChange)="onCodeChange($event)"
+              placeholder="z. B. K7M9P2X4"
+            />
+            <button
+              zBtn="secondary"
+              type="button"
+              [iconOnly]="true"
+              class="login-visibility-btn"
+              aria-controls="zenit-token"
+              [attr.aria-pressed]="showCode()"
+              [attr.aria-label]="showCode() ? 'Zugangscode verbergen' : 'Zugangscode anzeigen'"
+              [title]="showCode() ? 'Zugangscode verbergen' : 'Zugangscode anzeigen'"
+              (click)="toggleCodeVisibility()"
+            >
+              <z-icon [name]="showCode() ? 'visibility_off' : 'visibility'" size="sm" />
+            </button>
+          </div>
+        </z-field>
+
+        <button
+          zBtn="primary"
+          type="submit"
+          [block]="true"
+          [loading]="auth.checking()"
+          [disabled]="cooldownSec() > 0"
+        >
+          <z-icon [name]="cooldownSec() > 0 ? 'hourglass_top' : 'lock_open'" size="sm" />
+          @if (cooldownSec() > 0) {
+            Bitte {{ cooldownSec() }}&nbsp;s warten…
+          } @else {
+            Workstation entsperren
+          }
+        </button>
+      </form>
+    </z-panel>
+  </div>
+</main>

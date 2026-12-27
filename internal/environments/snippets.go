@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 var (
@@ -99,7 +101,7 @@ func NewSnippetStore(dataDir string) (*SnippetStore, error) {
 }
 
 func (s *SnippetStore) filePath(wsID string) string {
-	return filepath.Join(s.baseDir, wsID+"_snippets.json")
+	return filepath.Join(s.baseDir, fsutil.SanitizeFileID(wsID)+"_snippets.json")
 }
 
 func (s *SnippetStore) loadLocked(wsID string) (map[string][]SQLSnippet, error) {
@@ -137,24 +139,11 @@ func (s *SnippetStore) loadLocked(wsID string) (map[string][]SQLSnippet, error) 
 }
 
 func (s *SnippetStore) saveLocked(wsID string, byEnv map[string][]SQLSnippet) error {
-	if err := os.MkdirAll(s.baseDir, 0o700); err != nil {
-		return err
-	}
 	raw, err := json.MarshalIndent(byEnv, "", "  ")
 	if err != nil {
 		return err
 	}
-	target := s.filePath(wsID)
-	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
+	if err := fsutil.WriteFileAtomicWithDir(s.filePath(wsID), raw, 0o700, 0o600); err != nil {
 		return err
 	}
 	s.cache[wsID] = byEnv

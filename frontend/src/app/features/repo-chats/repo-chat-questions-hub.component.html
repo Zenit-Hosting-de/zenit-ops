@@ -1,0 +1,137 @@
+<section
+  class="rc-qa-hub"
+  role="region"
+  aria-label="Offene Rückfragen aus deinen Repos"
+>
+  <header class="rc-qa-hub__header">
+    <div class="rc-qa-hub__lead">
+      <z-icon name="help_outline" size="sm" class="rc-qa-hub__icon" />
+      <h2 class="title-sm rc-qa-hub__title">
+        Offene Rückfragen aus deinen Repos ({{ totalPendingQuestions() }})
+      </h2>
+      <z-badge status="warning" [dot]="true">
+        {{ totalPendingQuestions() }}
+        {{ totalPendingQuestions() === 1 ? 'offene Frage' : 'offene Fragen' }}
+        in {{ sessions().length }}
+        {{ sessions().length === 1 ? 'Repo' : 'Repos' }}
+      </z-badge>
+    </div>
+
+    <div class="rc-qa-hub__actions">
+      @if (hasAnyRecommendedOption()) {
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          [disabled]="submittingBatchAnswers()"
+          (click)="selectAllRecommended.emit()"
+          title="Alle empfohlenen Antwortoptionen vorauswählen"
+        >
+          <z-icon name="auto_awesome" size="sm" />
+          Empfohlene wählen
+        </button>
+      }
+      @if (preparedBatchCount() > 0) {
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="submittingBatchAnswers()"
+          [disabled]="!canSubmitBatchAnswers()"
+          (click)="submitBatchAnswers.emit()"
+        >
+          <z-icon name="send" size="sm" />
+          Alle vorbereiteten Antworten senden ({{ preparedBatchCount() }}
+          {{ preparedBatchCount() === 1 ? 'Repo' : 'Repos' }})
+        </button>
+      }
+    </div>
+  </header>
+
+  <div
+    class="rc-qa-hub__grid"
+    [class.rc-qa-hub__grid--single]="sessions().length === 1"
+  >
+    @for (qSession of sessions(); track qSession.layerId) {
+      <article class="rc-qa-repo-card">
+        <div class="rc-qa-repo-card__head">
+          <div class="rc-qa-repo-card__title-group">
+            <span class="title-sm rc-qa-repo-card__name">{{ qSession.repoName }}</span>
+            <z-badge status="neutral">{{ layerRoleLabel(qSession) }}</z-badge>
+            <z-badge status="warning">
+              {{ pendingCount(qSession) }}
+              {{ pendingCount(qSession) === 1 ? 'Frage' : 'Fragen' }}
+            </z-badge>
+          </div>
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="openRepoChat.emit(qSession.layerId)"
+            [title]="qSession.repoName + ' im Chat öffnen'"
+          >
+            <z-icon name="forum" size="sm" />
+            Im Chat öffnen
+          </button>
+        </div>
+
+        <app-repo-chat-question-list
+          [session]="qSession"
+          [compact]="false"
+          [questionDrafts]="questionDrafts()"
+          [disabled]="isAnswering(qSession.layerId) || submittingBatchAnswers()"
+          (optionToggle)="
+            optionToggle.emit({
+              layerId: qSession.layerId,
+              question: $event.question,
+              option: $event.option,
+            })
+          "
+          (customTextChange)="
+            customTextChange.emit({
+              layerId: qSession.layerId,
+              questionId: $event.questionId,
+              value: $event.value,
+            })
+          "
+          (customEnter)="customEnter.emit({ event: $event, session: qSession })"
+        />
+
+        <footer class="rc-qa-repo-card__foot">
+          <span class="caption rc-muted">
+            @if (answeredCount(qSession) > 0) {
+              {{ answeredCount(qSession) }} / {{ pendingCount(qSession) }} vorbereitet
+            } @else {
+              Option anklicken oder eigene Antwort tippen
+            }
+          </span>
+          <div class="rc-qa-repo-card__foot-actions">
+            @if (answeredCount(qSession) > 0) {
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                [disabled]="isAnswering(qSession.layerId) || submittingBatchAnswers()"
+                (click)="clearLayerDrafts.emit(qSession.layerId)"
+              >
+                Auswahl leeren
+              </button>
+            }
+            <button
+              zBtn="primary"
+              size="sm"
+              type="button"
+              [loading]="isAnswering(qSession.layerId)"
+              [disabled]="!canSubmitLayer(qSession)"
+              (click)="submitLayerAnswers.emit(qSession)"
+            >
+              <z-icon name="send" size="sm" />
+              {{ pendingCount(qSession) === 1 ? 'Antwort' : 'Antworten' }}
+              an {{ qSession.repoName }} senden
+            </button>
+          </div>
+        </footer>
+      </article>
+    }
+  </div>
+</section>

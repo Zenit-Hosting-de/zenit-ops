@@ -3,9 +3,8 @@
 package devstack
 
 import (
-	"fmt"
 	"os/exec"
-	"strings"
+	"strconv"
 	"syscall"
 )
 
@@ -23,7 +22,7 @@ func terminateProcGroup(cmd *exec.Cmd) error {
 	if cmd == nil || cmd.Process == nil {
 		return nil
 	}
-	_ = exec.Command("taskkill", "/T", "/PID", fmt.Sprintf("%d", cmd.Process.Pid)).Run()
+	_ = exec.Command("taskkill", "/T", "/PID", strconv.Itoa(cmd.Process.Pid)).Run()
 	return nil
 }
 
@@ -31,7 +30,7 @@ func killProcGroup(cmd *exec.Cmd) error {
 	if cmd == nil || cmd.Process == nil {
 		return nil
 	}
-	if err := exec.Command("taskkill", "/F", "/T", "/PID", fmt.Sprintf("%d", cmd.Process.Pid)).Run(); err != nil {
+	if err := exec.Command("taskkill", "/F", "/T", "/PID", strconv.Itoa(cmd.Process.Pid)).Run(); err != nil {
 		return cmd.Process.Kill()
 	}
 	return nil
@@ -41,10 +40,10 @@ func isProcessAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	pidStr := fmt.Sprintf("%d", pid)
-	out, err := exec.Command("tasklist", "/FI", "PID eq "+pidStr).Output()
+	pidStr := strconv.Itoa(pid)
+	out, err := exec.Command("tasklist", "/FI", "PID eq "+pidStr, "/FO", "CSV", "/NH").Output()
 	if err != nil {
 		return false
 	}
-	return strings.Contains(string(out), pidStr)
+	return tasklistMatchesPID(string(out), pid)
 }

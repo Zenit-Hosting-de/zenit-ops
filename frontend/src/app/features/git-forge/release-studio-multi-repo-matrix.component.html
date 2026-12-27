@@ -1,0 +1,123 @@
+<z-panel title="Multi-Repo Release-Matrix">
+  <div class="z-cluster" zPanelActions>
+    @if (multiPlan(); as mp) {
+      <z-badge [status]="mp.allReady ? 'success' : 'warning'" [dot]="true">
+        {{ mp.allReady ? 'Alle Repos bereit' : 'Blocker vorhanden' }}
+      </z-badge>
+      <z-badge status="neutral">{{ mp.layers.length }} Repos</z-badge>
+    }
+    <button
+      zBtn="primary"
+      size="sm"
+      type="button"
+      [loading]="loadingMultiPlan()"
+      (click)="analyze.emit()"
+    >
+      <z-icon name="hub" size="sm" />
+      Alle Repos analysieren
+    </button>
+  </div>
+
+  <z-disclosure
+    title="Release-Reihenfolge &amp; Bereitschafts-Matrix"
+    [summary]="multiMatrixSummary()"
+    [open]="open()"
+    (openChange)="openChange.emit($event)"
+  >
+    <div class="rel-matrix-body">
+      @if (multiPlanError()) {
+        <z-alert status="danger" role="alert" title="Multi-Repo-Analyse fehlgeschlagen" icon="error">
+          {{ multiPlanError() }}
+        </z-alert>
+      }
+
+      @if (multiPlan(); as mp) {
+        @if (mp.layers.length === 0) {
+          <p class="body-sm z-muted rel-note">
+            Keine Multi-Repo-Layer in diesem Workspace gefunden.
+          </p>
+        } @else {
+          <z-table-container ariaLabel="Multi-Repo Release-Matrix">
+            <table zTable aria-label="Multi-Repo Release-Matrix">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Repo &amp; Rolle</th>
+                  <th>Aktueller Tag</th>
+                  <th>Vorschlag &amp; Bump</th>
+                  <th>Commits</th>
+                  <th>Dirty Files</th>
+                  <th>Readiness</th>
+                  <th>Blocker &amp; Warnungen</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (layer of mp.layers; track layer.layerId; let idx = $index) {
+                  <tr>
+                    <td class="z-mono">{{ idx + 1 }}</td>
+                    <td>
+                      <div class="rel-layer-cell">
+                        <span class="title-sm">{{ layer.name || layer.layerId }}</span>
+                        @if (layer.role) {
+                          <z-badge status="neutral">{{ layer.role }}</z-badge>
+                        }
+                      </div>
+                    </td>
+                    <td class="z-mono">{{ layer.currentTag || '—' }}</td>
+                    <td>
+                      <div class="z-cluster">
+                        <span class="z-mono"><strong>{{ layer.suggestedTag || '—' }}</strong></span>
+                        @if (layer.bumpType) {
+                          <z-badge [status]="bumpTypeBadgeStatus(layer.bumpType)">
+                            {{ layer.bumpType }}
+                          </z-badge>
+                        }
+                      </div>
+                    </td>
+                    <td class="z-mono">{{ layer.commitsCount }}</td>
+                    <td>
+                      <z-badge [status]="layer.dirtyFiles > 0 ? 'warning' : 'success'">
+                        {{ layer.dirtyFiles }}
+                      </z-badge>
+                    </td>
+                    <td>
+                      <div class="z-cluster">
+                        <z-badge
+                          [status]="layer.ready ? 'success' : layer.score >= 50 ? 'warning' : 'danger'"
+                          [dot]="true"
+                        >
+                          {{ layer.score }}%
+                        </z-badge>
+                        <span class="caption z-muted">
+                          {{ layer.ready ? 'Bereit' : 'Blockiert' }}
+                        </span>
+                      </div>
+                    </td>
+                    <td>
+                      @if ((layer.blockers?.length ?? 0) === 0 && (layer.warnings?.length ?? 0) === 0) {
+                        <span class="caption z-muted">Keine</span>
+                      } @else {
+                        <ul class="rel-matrix-notes caption">
+                          @for (b of layer.blockers ?? []; track b) {
+                            <li class="rel-matrix-blocker">• {{ b }}</li>
+                          }
+                          @for (w of layer.warnings ?? []; track w) {
+                            <li class="rel-matrix-warning">• {{ w }}</li>
+                          }
+                        </ul>
+                      }
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </z-table-container>
+        }
+      } @else if (!multiPlanError()) {
+        <p class="body-sm z-muted rel-note">
+          Klicke auf „Alle Repos analysieren“, um alle Workspace-Repos in Release-Reihenfolge (z. B. ui-lib → backend → frontend) auf Tags, Commits, Dirty Files und Blocker zu prüfen.
+        </p>
+      }
+    </div>
+  </z-disclosure>
+</z-panel>

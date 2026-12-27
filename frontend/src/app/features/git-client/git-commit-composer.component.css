@@ -1,0 +1,141 @@
+.gcc-composer {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.gcc-subject-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.gcc-prefix-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.gcc-prefix-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--surface-raised);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.gcc-prefix-chip:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-control);
+  color: var(--text);
+}
+
+.gcc-prefix-chip--active {
+  background: var(--accent-subtle);
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.gcc-char-count {
+  color: var(--text-subtle);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  margin-left: auto;
+}
+
+.gcc-char-count--warning {
+  color: var(--warning);
+}
+
+.gcc-char-count--danger {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.gcc-textarea {
+  width: 100%;
+  min-height: calc(var(--space-9) * 1.6);
+  resize: vertical;
+  font-family: var(--font-mono);
+}
+
+.gcc-checks {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.gcc-shortcut-hint {
+  color: var(--text-subtle);
+}
+
+.gcc-scan-box {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.gcc-scan-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.gcc-stat-add {
+  color: var(--success);
+}
+
+.gcc-stat-del {
+  color: var(--danger);
+}
+
+.gcc-scan-empty {
+  margin: 0;
+}
+
+.gcc-finding-list {
+  display: grid;
+  gap: var(--space-2);
+  max-height: calc(var(--space-9) * 3.5);
+  overflow-y: auto;
+}
+
+.gcc-finding-row {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.gcc-finding-row--critical {
+  border-left: 3px solid var(--danger);
+}
+
+.gcc-finding-row--warning {
+  border-left: 3px solid var(--warning);
+}
+
+.gcc-snippet {
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  background: var(--surface-raised);
+  border-radius: var(--radius-sm);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--text-muted);
+}

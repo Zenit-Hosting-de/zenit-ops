@@ -1,0 +1,268 @@
+<div class="forge-tab-body">
+  @if (!workspaceId()) {
+    <z-empty-state title="Kein Workspace ausgewählt">
+      Wähle links einen Workspace aus, um Issues anzuzeigen oder per KI lösen zu lassen.
+      <a zBtn="primary" routerLink="/repos" zEmptyAction>Workspaces anzeigen</a>
+    </z-empty-state>
+  } @else {
+    @if (activeDetected(); as det) {
+      @if (!det.detected) {
+        <z-alert
+          status="warning"
+          title="Kein GitHub- oder GitLab-Remote für diese Ebene erkannt"
+        >
+          {{ det.error || 'Prüfe die Git-Remote-URL oder lege eine passende Custom-Instanz im Tab „Instanzen“ an.' }}
+          <button
+            zAlertAction
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            (click)="openInstancesTab.emit()"
+          >
+            Instanzen öffnen
+          </button>
+        </z-alert>
+      }
+    }
+
+    @if (issuesError()) {
+      <z-alert status="danger" role="alert" title="Issues konnten nicht geladen werden">
+        {{ issuesError() }}
+      </z-alert>
+    }
+
+    <z-panel
+      [title]="
+        activeDetected()?.fullPath
+          ? 'Issues — ' + activeDetected()?.fullPath
+          : 'Issues'
+      "
+    >
+      <div class="z-cluster" zPanelActions>
+        <z-select>
+          <select
+            aria-label="Issue-Status filtern"
+            [ngModel]="issueStateFilter()"
+            (ngModelChange)="onIssueFilterChange($event)"
+          >
+            <option value="open">Offen</option>
+            <option value="closed">Geschlossen</option>
+            <option value="all">Alle</option>
+          </select>
+        </z-select>
+
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [loading]="loadingIssues()"
+          (click)="loadIssues()"
+        >
+          <z-icon name="refresh" size="sm" />
+          Aktualisieren
+        </button>
+      </div>
+
+      @if (issues().length === 0 && !loadingIssues()) {
+        <z-empty-state title="Keine Issues gefunden">
+          Für den aktuellen Filter ({{ filterLabel(issueStateFilter()) }}) liegen keine Issues vor.
+        </z-empty-state>
+      } @else {
+        <z-table-container ariaLabel="Forge Issues">
+          <table zTable>
+            <thead>
+              <tr>
+                <th>Nr.</th>
+                <th>Titel &amp; Labels</th>
+                <th>Autor</th>
+                <th>Status</th>
+                <th>Aktionen</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (issue of issues(); track issue.number) {
+                <tr>
+                  <td class="mono-sm">#{{ issue.number }}</td>
+                  <td>
+                    <div class="forge-cell-stack">
+                      @if (issue.url) {
+                        <a
+                          class="forge-link title-sm"
+                          [href]="issue.url"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          {{ issue.title }}
+                          <z-icon name="open_in_new" size="sm" />
+                        </a>
+                      } @else {
+                        <span class="title-sm">{{ issue.title }}</span>
+                      }
+                      @if (issue.labels && issue.labels.length > 0) {
+                        <div class="forge-labels">
+                          @for (lbl of issue.labels; track lbl) {
+                            <z-badge status="neutral">{{ lbl }}</z-badge>
+                          }
+                        </div>
+                      }
+                    </div>
+                  </td>
+                  <td class="body-sm">{{ issue.author || '—' }}</td>
+                  <td>
+                    <z-badge
+                      [status]="issue.state === 'open' ? 'success' : 'neutral'"
+                      [dot]="true"
+                    >
+                      {{ issue.state }}
+                    </z-badge>
+                  </td>
+                  <td>
+                    <div class="z-cluster">
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        [loading]="updatingIssueStateNumber() === issue.number"
+                        (click)="toggleIssueState(issue)"
+                      >
+                        <z-icon
+                          [name]="issue.state === 'open' ? 'check_circle' : 'replay'"
+                          size="sm"
+                        />
+                        {{ issue.state === 'open' ? 'Schließen' : 'Wiederöffnen' }}
+                      </button>
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        [loading]="creatingTaskIssueNumber() === issue.number"
+                        (click)="sendIssueToTaskBoard(issue)"
+                      >
+                        <z-icon name="view_kanban" size="sm" />
+                        {{ isIssueSentToTasks(issue.number) ? 'Im Task-Board ✓' : '→ Task-Board' }}
+                      </button>
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        (click)="toggleIssueComment(issue.number)"
+                      >
+                        <z-icon name="comment" size="sm" />
+                        Kommentieren
+                      </button>
+                      <button
+                        zBtn="primary"
+                        size="sm"
+                        type="button"
+                        [loading]="solvingIssueNumber() === issue.number"
+                        (click)="solveIssueWithAI(issue)"
+                      >
+                        <z-icon name="auto_fix_high" size="sm" />
+                        Mit KI lösen
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+
+                @if (commentingIssueNumber() === issue.number) {
+                  <tr>
+                    <td colspan="5">
+                      <form
+                        class="forge-inline-comment"
+                        (ngSubmit)="submitIssueComment(issue)"
+                      >
+                        <z-field
+                          [label]="'Kommentar zu Issue Nr. ' + issue.number"
+                          [for]="'issue-comment-' + issue.number"
+                        >
+                          <textarea
+                            zInput
+                            [id]="'issue-comment-' + issue.number"
+                            name="issueCommentBody"
+                            rows="2"
+                            [ngModel]="issueCommentBody()"
+                            (ngModelChange)="issueCommentBody.set($event)"
+                            placeholder="Status-Update oder Rückfrage zum Issue schreiben …"
+                          ></textarea>
+                        </z-field>
+                        <div class="z-cluster">
+                          <button
+                            zBtn="primary"
+                            size="sm"
+                            type="submit"
+                            [loading]="submittingIssueComment()"
+                          >
+                            <z-icon name="send" size="sm" />
+                            Kommentar senden
+                          </button>
+                          <button
+                            zBtn="ghost"
+                            size="sm"
+                            type="button"
+                            (click)="cancelIssueComment()"
+                          >
+                            Abbrechen
+                          </button>
+                        </div>
+                      </form>
+                    </td>
+                  </tr>
+                }
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      }
+    </z-panel>
+
+    <z-panel title="Neues Issue erstellen">
+      <form class="z-stack" (ngSubmit)="createIssue()">
+        <div class="ops-form-row">
+          <z-field label="Titel" for="issue-new-title">
+            <input
+              zInput
+              id="issue-new-title"
+              name="newIssueTitle"
+              [ngModel]="newIssueForm().title"
+              (ngModelChange)="patchNewIssue({ title: $event })"
+              placeholder="z. B. Bug: Timeout bei Self-Hosted GitLab CI-Logs"
+            />
+          </z-field>
+
+          <z-field
+            label="Labels (kommagetrennt, optional)"
+            for="issue-new-labels"
+          >
+            <input
+              zInput
+              id="issue-new-labels"
+              name="newIssueLabels"
+              [ngModel]="newIssueForm().labels"
+              (ngModelChange)="patchNewIssue({ labels: $event })"
+              placeholder="z. B. bug, backend, high-priority"
+            />
+          </z-field>
+        </div>
+
+        <z-field label="Beschreibung" for="issue-new-body">
+          <textarea
+            zInput
+            id="issue-new-body"
+            name="newIssueBody"
+            rows="3"
+            [ngModel]="newIssueForm().body"
+            (ngModelChange)="patchNewIssue({ body: $event })"
+            placeholder="Schritte zur Reproduktion, Akzeptanzkriterien oder Details …"
+          ></textarea>
+        </z-field>
+
+        <div>
+          <button zBtn="primary" size="sm" type="submit" [loading]="creatingIssue()">
+            <z-icon name="add" size="sm" />
+            Issue erstellen
+          </button>
+        </div>
+      </form>
+    </z-panel>
+  }
+</div>

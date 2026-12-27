@@ -1,0 +1,557 @@
+@let activePR = pr();
+<z-panel
+  [title]="'PR / MR Review — ' + prPrefix(activePR) + activePR.number + ' ' + activePR.title"
+>
+  <div class="z-cluster" zPanelActions>
+    <z-badge [status]="prStateBadgeStatus(activePR.state)" [dot]="true">
+      {{ activePR.state }}
+    </z-badge>
+    @if (activePR.draft) {
+      <z-badge status="warning">Entwurf</z-badge>
+    }
+    @if (activePR.mergeable) {
+      <z-badge [status]="mergeableBadgeStatus(activePR.mergeable)" [dot]="true">
+        {{ mergeableLabel(activePR.mergeable) }}
+      </z-badge>
+    }
+    <span class="forge-stat-add">+{{ activePR.additions ?? totalAdditions() }}</span>
+    <span class="forge-stat-del">-{{ activePR.deletions ?? totalDeletions() }}</span>
+    <z-badge status="neutral">
+      {{ activePR.changedFiles ?? files().length }} Datei(en)
+    </z-badge>
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [loading]="loadingDetail()"
+      (click)="reloadDetail.emit()"
+    >
+      <z-icon name="refresh" size="sm" />
+      Aktualisieren
+    </button>
+    @if (activePR.url) {
+      <a
+        zBtn="ghost"
+        size="sm"
+        [href]="activePR.url"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        <z-icon name="open_in_new" size="sm" />
+        Extern
+      </a>
+    }
+    <button zBtn="ghost" size="sm" type="button" (click)="closeDetail.emit()">
+      <z-icon name="close" size="sm" />
+      Schließen
+    </button>
+  </div>
+
+  <div class="forge-pr-detail">
+    @if (detailError()) {
+      <z-alert status="danger" role="alert" title="PR/MR Details teilweise nicht ladbar" icon="error">
+        {{ detailError() }}
+      </z-alert>
+    }
+
+    <div class="forge-pr-meta">
+      <div class="z-cluster">
+        <span class="mono-sm">
+          {{ activePR.sourceBranch }} → {{ activePR.targetBranch }}
+        </span>
+        @if (activePR.author) {
+          <span class="body-sm z-muted">von {{ activePR.author }}</span>
+        }
+        @if (activePR.headSha) {
+          <z-badge status="neutral">HEAD {{ shortSha(activePR.headSha) }}</z-badge>
+        }
+      </div>
+      @if (activePR.updatedAt) {
+        <span class="caption z-muted">
+          Aktualisiert: {{ formatDate(activePR.updatedAt) }}
+        </span>
+      }
+    </div>
+
+    @if (activePR.body?.trim()) {
+      <pre class="forge-pr-body body-sm">{{ activePR.body }}</pre>
+    }
+
+    <!-- AI PR / MR Review & Auto-Fix Toolbar -->
+    <div class="forge-ai-bar" role="region" aria-label="KI-Review und Auto-Fix">
+      <div class="forge-row-between">
+        <div class="z-cluster">
+          <z-icon name="smart_toy" size="sm" />
+          <span class="title-sm">KI-Review &amp; Auto-Fix</span>
+          @if (aiReviewResult(); as aiRev) {
+            <z-badge
+              [status]="
+                (aiRev.criticalCount ?? 0) > 0
+                  ? 'danger'
+                  : (aiRev.warningCount ?? 0) > 0
+                    ? 'warning'
+                    : 'success'
+              "
+              [dot]="true"
+            >
+              Statik-Check: {{ aiRev.criticalCount ?? 0 }} krit. /
+              {{ aiRev.warningCount ?? 0 }} Warn.
+              @if (aiRev.verdict) {
+                · {{ aiRev.verdict }}
+              }
+            </z-badge>
+          }
+          @if (prNeedsAttention(activePR)) {
+            <z-badge status="warning" [dot]="true">
+              Konflikte / Änderungen angefordert
+            </z-badge>
+          }
+        </div>
+
+        <div class="z-cluster">
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [loading]="runningAIReview()"
+            (click)="runAIReview.emit(activePR)"
+          >
+            <z-icon name="auto_awesome" size="sm" />
+            Mit KI reviewen
+          </button>
+          <button
+            [zBtn]="prNeedsAttention(activePR) ? 'primary' : 'secondary'"
+            size="sm"
+            type="button"
+            [loading]="runningAIFix()"
+            (click)="toggleAIFixPanel.emit()"
+          >
+            <z-icon name="build" size="sm" />
+            Mit KI fixen / Konflikte lösen
+          </button>
+        </div>
+      </div>
+
+      @if (showAIFixInput()) {
+        <div class="z-stack forge-stack-sm">
+          <z-field
+            label="Optionale Anweisungen für den KI-Fix"
+            for="pr-ai-fix-instructions"
+            hint="z. B. Merge-Konflikte auflösen, Review-Feedback umsetzen oder fehlschlagende Tests reparieren."
+          >
+            <input
+              zInput
+              id="pr-ai-fix-instructions"
+              name="aiFixInstructions"
+              [ngModel]="aiFixInstructions()"
+              (ngModelChange)="aiFixInstructionsChange.emit($event)"
+              placeholder="Optionale Fix-Anweisungen …"
+            />
+          </z-field>
+          <div class="z-cluster">
+            <button
+              zBtn="primary"
+              size="sm"
+              type="button"
+              [loading]="runningAIFix()"
+              (click)="runAIFix.emit(activePR)"
+            >
+              <z-icon name="play_arrow" size="sm" />
+              KI-Fix jetzt starten
+            </button>
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              (click)="closeAIFixPanel.emit()"
+            >
+              Abbrechen
+            </button>
+          </div>
+        </div>
+      }
+
+      @if (aiReviewResult(); as aiRev) {
+        @if (aiRev.job?.id || aiRev.jobId) {
+          <z-alert status="info" role="status" title="KI-Reviewer-Job gestartet">
+            Job <code class="mono-sm">{{ aiRev.job?.id || aiRev.jobId }}</code> wurde in die Warteschlange eingereiht.
+            @if (aiRev.summary) {
+              {{ aiRev.summary }}
+            }
+          </z-alert>
+        } @else if (aiRev.summary) {
+          <p class="body-sm z-muted forge-m-0">{{ aiRev.summary }}</p>
+        }
+
+        @if (aiRev.findings && aiRev.findings.length > 0) {
+          <div class="z-stack forge-stack-xs">
+            <span class="caption z-muted">
+              <strong>Sofort-Befunde ({{ aiRev.findings.length }}):</strong>
+            </span>
+            @for (f of aiRev.findings.slice(0, 10); track $index) {
+              <div class="forge-ai-finding-row caption">
+                <z-badge
+                  [status]="
+                    f.severity === 'critical' || f.severity === 'high'
+                      ? 'danger'
+                      : f.severity === 'warning' || f.severity === 'medium'
+                        ? 'warning'
+                        : 'info'
+                  "
+                >
+                  {{ f.severity }}
+                </z-badge>
+                @if (f.file) {
+                  <span class="z-mono">
+                    {{ f.file }}{{ f.line ? ':' + f.line : '' }}
+                  </span>
+                }
+                <span>{{ f.message }}</span>
+              </div>
+            }
+          </div>
+        }
+      }
+
+      @if (aiFixResult(); as aiFix) {
+        <z-alert status="success" role="status" title="KI-Auto-Fix gestartet">
+          {{
+            aiFix.message ||
+              'Auto-Fix-Auftrag wurde gestartet (' +
+                (aiFix.job?.id || aiFix.jobId || aiFix.run?.id || aiFix.runId || 'aktiv') +
+                ').'
+          }}
+        </z-alert>
+      }
+    </div>
+
+    <!-- Changed Files with Expandable Patch Diffs -->
+    <div class="forge-files-stack">
+      <div class="forge-pr-meta forge-files-header">
+        <span class="title-sm">
+          Geänderte Dateien ({{ files().length }})
+        </span>
+        @if (files().length > 0) {
+          <div class="z-cluster">
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              (click)="expandAllFiles.emit()"
+            >
+              Alle aufklappen
+            </button>
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              (click)="collapseAllFiles.emit()"
+            >
+              Alle zuklappen
+            </button>
+          </div>
+        }
+      </div>
+
+      @if (loadingDetail() && files().length === 0) {
+        <p class="body-sm z-muted forge-m-0">Lade geänderte Dateien und Diffs …</p>
+      } @else if (files().length === 0) {
+        <p class="body-sm z-muted forge-m-0">
+          Keine geänderten Dateien gemeldet.
+        </p>
+      } @else {
+        @for (file of files(); track file.path) {
+          @let expanded = isFileExpanded(file.path);
+          <div class="forge-file-card">
+            <div class="forge-file-header-row">
+              <button
+                type="button"
+                class="forge-file-toggle"
+                [attr.aria-expanded]="expanded"
+                (click)="toggleFileExpand.emit(file.path)"
+              >
+                <div class="z-cluster">
+                  <z-icon [name]="expanded ? 'expand_more' : 'chevron_right'" size="sm" />
+                  <z-badge [status]="prFileStatusBadge(file.status)">
+                    {{ file.status }}
+                  </z-badge>
+                  <span class="mono-sm">
+                    @if (file.oldPath && file.oldPath !== file.path) {
+                      <span class="z-muted">{{ file.oldPath }} → </span>
+                    }
+                    {{ file.path }}
+                  </span>
+                  @if (file.binary) {
+                    <z-badge status="neutral">Binär</z-badge>
+                  }
+                  @if (file.truncated) {
+                    <z-badge status="warning">Gekürzt</z-badge>
+                  }
+                </div>
+                <div class="z-cluster">
+                  <span class="forge-stat-add mono-sm">+{{ file.additions }}</span>
+                  <span class="forge-stat-del mono-sm">-{{ file.deletions }}</span>
+                </div>
+              </button>
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                (click)="prefillInlineComment.emit(file.path)"
+                [title]="'Inline-Kommentar für ' + file.path + ' hinzufügen'"
+              >
+                <z-icon name="add_comment" size="sm" />
+                + Inline-Kommentar
+              </button>
+            </div>
+
+            @if (expanded) {
+              <div class="forge-file-diff-wrap">
+                @if (file.binary) {
+                  <p class="caption z-muted forge-m-0">
+                    Binärdatei — kein Text-Diff verfügbar.
+                  </p>
+                } @else if (file.patch) {
+                  <app-git-diff-viewer
+                    [diff]="file.patch"
+                    [showLineNumbers]="false"
+                    [ariaLabel]="'PR Diff für ' + file.path"
+                    emptyTitle="Kein Patch verfügbar"
+                    emptyMessage="Für diese Datei wurde kein Patch-Ausschnitt geliefert."
+                  />
+                } @else {
+                  <p class="caption z-muted forge-m-0">
+                    Kein Patch-Diff für diese Datei verfügbar (z. B. reine Umbenennung oder zu groß).
+                  </p>
+                }
+              </div>
+            }
+          </div>
+        }
+      }
+    </div>
+
+    <!-- Comments List -->
+    <div class="forge-comments-list">
+      <span class="title-sm">Kommentare &amp; Review-Verlauf ({{ comments().length }})</span>
+      @if (loadingDetail() && comments().length === 0) {
+        <p class="body-sm z-muted forge-m-0">Lade Kommentare …</p>
+      } @else if (comments().length === 0) {
+        <p class="body-sm z-muted forge-m-0">
+          Noch keine Kommentare zu diesem Pull / Merge Request vorhanden.
+        </p>
+      } @else {
+        @for (comment of comments(); track comment.id) {
+          <div class="forge-comment-card">
+            <div class="forge-row-between">
+              <div class="z-cluster">
+                <span class="title-sm">{{ comment.author || 'Unbekannt' }}</span>
+                @if (comment.path) {
+                  <z-badge status="info">
+                    {{ comment.path }}{{ comment.line ? ':' + comment.line : '' }}
+                  </z-badge>
+                }
+              </div>
+              <div class="z-cluster">
+                @if (comment.createdAt) {
+                  <span class="caption z-muted">{{ formatDate(comment.createdAt) }}</span>
+                }
+                @if (comment.url) {
+                  <a
+                    class="forge-link caption z-muted"
+                    [href]="comment.url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Kommentar auf Forge öffnen"
+                    aria-label="Kommentar auf Forge öffnen"
+                  >
+                    <z-icon name="open_in_new" size="sm" />
+                  </a>
+                }
+              </div>
+            </div>
+            <pre class="forge-comment-body body-sm">{{ comment.body }}</pre>
+          </div>
+        }
+      }
+    </div>
+
+    <!-- Formal Review Submission Form -->
+    <form class="forge-review-form" (ngSubmit)="submitReview.emit(activePR)">
+      <span class="title-sm">Review abgeben</span>
+      <div class="z-cluster" role="group" aria-label="Review-Entscheidung">
+        <button
+          [zBtn]="reviewDraft().event === 'APPROVE' ? 'primary' : 'secondary'"
+          size="sm"
+          type="button"
+          [attr.aria-pressed]="reviewDraft().event === 'APPROVE'"
+          (click)="patchReview({ event: 'APPROVE' })"
+        >
+          <z-icon name="check_circle" size="sm" />
+          Approve
+        </button>
+        <button
+          [zBtn]="reviewDraft().event === 'REQUEST_CHANGES' ? 'danger' : 'secondary'"
+          size="sm"
+          type="button"
+          [attr.aria-pressed]="reviewDraft().event === 'REQUEST_CHANGES'"
+          (click)="patchReview({ event: 'REQUEST_CHANGES' })"
+        >
+          <z-icon name="edit_note" size="sm" />
+          Request Changes
+        </button>
+        <button
+          [zBtn]="reviewDraft().event === 'COMMENT' ? 'primary' : 'secondary'"
+          size="sm"
+          type="button"
+          [attr.aria-pressed]="reviewDraft().event === 'COMMENT'"
+          (click)="patchReview({ event: 'COMMENT' })"
+        >
+          <z-icon name="comment" size="sm" />
+          Comment
+        </button>
+      </div>
+
+      <z-field
+        label="Review-Nachricht"
+        for="pr-review-body"
+        [hint]="
+          reviewDraft().event === 'APPROVE'
+            ? 'Optional bei Approve — z. B. LGTM oder kurze Hinweise.'
+            : 'Erforderlich für Request Changes und Comment (oder mindestens 1 Inline-Kommentar).'
+        "
+      >
+        <textarea
+          zInput
+          id="pr-review-body"
+          name="prReviewBody"
+          rows="3"
+          [ngModel]="reviewDraft().body"
+          (ngModelChange)="patchReview({ body: $event })"
+          placeholder="Review-Feedback, Änderungswünsche oder Freigabe-Notiz …"
+        ></textarea>
+      </z-field>
+
+      <!-- Inline Diff Comments Builder -->
+      <div class="forge-inline-queue">
+        <div class="forge-row-between">
+          <span class="title-sm">
+            Inline-Diff-Kommentare ({{ reviewDraft().inlineComments.length }})
+          </span>
+          <span class="caption z-muted">
+            Werden gesammelt mit diesem Review übermittelt
+          </span>
+        </div>
+
+        <div class="ops-form-row">
+          <z-field label="Dateipfad" for="pr-inline-path">
+            @if (files().length > 0) {
+              <z-select size="sm">
+                <select
+                  id="pr-inline-path"
+                  name="inlineCommentPath"
+                  [ngModel]="reviewDraft().inlinePath"
+                  (ngModelChange)="patchReview({ inlinePath: $event })"
+                >
+                  <option value="">Datei wählen …</option>
+                  @for (file of files(); track file.path) {
+                    <option [value]="file.path">{{ file.path }}</option>
+                  }
+                </select>
+              </z-select>
+            } @else {
+              <input
+                zInput
+                size="sm"
+                id="pr-inline-path"
+                name="inlineCommentPath"
+                [mono]="true"
+                [ngModel]="reviewDraft().inlinePath"
+                (ngModelChange)="patchReview({ inlinePath: $event })"
+                placeholder="z. B. src/app/main.ts"
+              />
+            }
+          </z-field>
+
+          <z-field label="Zeile" for="pr-inline-line">
+            <input
+              zInput
+              size="sm"
+              id="pr-inline-line"
+              name="inlineCommentLine"
+              type="number"
+              min="1"
+              [ngModel]="reviewDraft().inlineLine"
+              (ngModelChange)="patchReview({ inlineLine: $event })"
+              placeholder="z. B. 42"
+            />
+          </z-field>
+
+          <z-field label="Inline-Kommentar" for="pr-inline-body">
+            <input
+              zInput
+              size="sm"
+              id="pr-inline-body"
+              name="inlineCommentBody"
+              [ngModel]="reviewDraft().inlineBody"
+              (ngModelChange)="patchReview({ inlineBody: $event })"
+              placeholder="Hinweis zu dieser Zeile …"
+            />
+          </z-field>
+        </div>
+
+        <div class="z-cluster">
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            (click)="addInlineComment.emit()"
+          >
+            <z-icon name="add_comment" size="sm" />
+            Inline-Kommentar vormerken
+          </button>
+        </div>
+
+        @if (reviewDraft().inlineComments.length > 0) {
+          <div class="z-stack forge-stack-xs">
+            @for (ic of reviewDraft().inlineComments; track $index) {
+              <div class="forge-inline-queue-item">
+                <div class="z-stack forge-inline-queue-meta">
+                  <div class="z-cluster">
+                    <z-badge status="info">{{ ic.path }}:{{ ic.line }}</z-badge>
+                  </div>
+                  <span class="body-sm">{{ ic.body }}</span>
+                </div>
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  aria-label="Inline-Kommentar entfernen"
+                  (click)="removeInlineComment.emit($index)"
+                >
+                  <z-icon name="close" size="sm" />
+                </button>
+              </div>
+            }
+          </div>
+        }
+      </div>
+
+      <div class="z-cluster">
+        <button
+          zBtn="primary"
+          size="sm"
+          type="submit"
+          [loading]="submittingReview()"
+        >
+          <z-icon name="send" size="sm" />
+          Review absenden ({{ prReviewEventLabel(reviewDraft().event) }}
+          @if (reviewDraft().inlineComments.length > 0) {
+            · {{ reviewDraft().inlineComments.length }} Inline
+          }
+          )
+        </button>
+      </div>
+    </form>
+  </div>
+</z-panel>

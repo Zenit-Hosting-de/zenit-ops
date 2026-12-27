@@ -1,0 +1,105 @@
+<div class="auto-ai-section">
+  <div class="z-cluster">
+    <z-icon name="hub" size="sm" />
+    <span class="title-sm">Workflow-Trigger, Verkettung &amp; Alert-Webhook (n8n-Stil)</span>
+  </div>
+  <div class="ops-form-row">
+    <z-field label="Auslöser (Trigger)" [for]="triggerId()">
+      <z-select>
+        <select
+          [id]="triggerId()"
+          [name]="triggerName()"
+          [ngModel]="triggerEvent()"
+          [ngModelOptions]="{ standalone: true }"
+          (ngModelChange)="triggerEventChange.emit($event)"
+        >
+          @for (opt of triggerEventOptions; track opt.value) {
+            <option [value]="opt.value">{{ opt.label }}</option>
+          }
+        </select>
+      </z-select>
+    </z-field>
+
+    <z-field label="Bei Erfolg weiter zu (On Success)" [for]="onSuccessId()">
+      <z-select>
+        <select
+          [id]="onSuccessId()"
+          [name]="onSuccessName()"
+          [ngModel]="onSuccessTaskId()"
+          [ngModelOptions]="{ standalone: true }"
+          (ngModelChange)="onSuccessTaskIdChange.emit($event)"
+        >
+          <option value="">— Kein Folge-Schritt —</option>
+          @for (t of targetSchedules(); track t.id) {
+            <option [value]="t.id">{{ t.name }} ({{ getKindLabel(t.kind) }})</option>
+          }
+        </select>
+      </z-select>
+    </z-field>
+
+    <z-field label="Bei Fehler weiter zu (On Failure)" [for]="onFailureId()">
+      <z-select>
+        <select
+          [id]="onFailureId()"
+          [name]="onFailureName()"
+          [ngModel]="onFailureTaskId()"
+          [ngModelOptions]="{ standalone: true }"
+          (ngModelChange)="onFailureTaskIdChange.emit($event)"
+        >
+          <option value="">— Kein Fehler-Handler —</option>
+          @for (t of targetSchedules(); track t.id) {
+            <option [value]="t.id">{{ t.name }} ({{ getKindLabel(t.kind) }})</option>
+          }
+        </select>
+      </z-select>
+    </z-field>
+  </div>
+
+  <div class="ops-form-row">
+    <z-field
+      label="Alert-Webhook URL (optional · Discord / Slack / n8n)"
+      [for]="notifyUrlId()"
+    >
+      <div class="ops-inline-input">
+        <input
+          zInput
+          mono
+          [id]="notifyUrlId()"
+          [name]="notifyUrlName()"
+          [ngModel]="notifyWebhookUrl()"
+          [ngModelOptions]="{ standalone: true }"
+          (ngModelChange)="notifyWebhookUrlChange.emit($event)"
+          placeholder="https://discord.com/api/webhooks/... oder n8n-Webhook"
+        />
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [attr.aria-label]="taskNameForWebhook().trim() ? 'Testen: Alert-Webhook für ' + taskNameForWebhook().trim() : 'Testen: Alert-Webhook'"
+          [loading]="testingWebhook()"
+          [disabled]="!notifyWebhookUrl().trim() || testingWebhook()"
+          (click)="onTestWebhook()"
+        >
+          <z-icon name="send" size="sm" />
+          Testen
+        </button>
+      </div>
+    </z-field>
+
+    <z-field label="Webhook-Benachrichtigung bei" [for]="notifyOnId()">
+      <z-select>
+        <select
+          [id]="notifyOnId()"
+          [name]="notifyOnName()"
+          [ngModel]="notifyOn()"
+          [ngModelOptions]="{ standalone: true }"
+          (ngModelChange)="notifyOnChange.emit($event)"
+        >
+          @for (opt of notifyOnOptions; track opt.value) {
+            <option [value]="opt.value">{{ opt.label }}</option>
+          }
+        </select>
+      </z-select>
+    </z-field>
+  </div>
+</div>

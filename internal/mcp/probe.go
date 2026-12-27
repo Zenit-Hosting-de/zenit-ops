@@ -615,50 +615,50 @@ func loadWorkspaceProbeTargets(wsPath, binPath string) ([]ProbeTarget, []ProbeRe
 				Servers    map[string]mcpJSONEntry `json:"servers"`
 			}
 			if jsonErr := json.Unmarshal(raw, &parsed); jsonErr == nil {
-					entries := parsed.MCPServers
-					if len(entries) == 0 && len(parsed.Servers) > 0 {
-						entries = parsed.Servers
+				entries := parsed.MCPServers
+				if len(entries) == 0 && len(parsed.Servers) > 0 {
+					entries = parsed.Servers
+				}
+				ids := make([]string, 0, len(entries))
+				for id := range entries {
+					ids = append(ids, id)
+				}
+				sort.Slice(ids, func(i, j int) bool {
+					if ids[i] == serverName && ids[j] != serverName {
+						return true
 					}
-					ids := make([]string, 0, len(entries))
-					for id := range entries {
-						ids = append(ids, id)
+					if ids[j] == serverName && ids[i] != serverName {
+						return false
 					}
-					sort.Slice(ids, func(i, j int) bool {
-						if ids[i] == serverName && ids[j] != serverName {
-							return true
-						}
-						if ids[j] == serverName && ids[i] != serverName {
-							return false
-						}
-						return ids[i] < ids[j]
-					})
+					return ids[i] < ids[j]
+				})
 
-					for _, id := range ids {
-						entry := entries[id]
-						cleanID := strings.TrimSpace(id)
-						if cleanID == "" {
-							continue
-						}
-						if strings.EqualFold(cleanID, serverName) {
-							hasZenit = true
-						}
+				for _, id := range ids {
+					entry := entries[id]
+					cleanID := strings.TrimSpace(id)
+					if cleanID == "" {
+						continue
+					}
+					if strings.EqualFold(cleanID, serverName) {
+						hasZenit = true
+					}
 
-						cmd := strings.TrimSpace(entry.Command)
-						if strings.EqualFold(cleanID, serverName) && cmd == serverName && isGoTestBinary(binPath) {
-							cmd = binPath
-						}
-						if cmd == "" && strings.TrimSpace(entry.URL) != "" {
-							nonStdio = append(nonStdio, ProbeResult{
-								ID:      cleanID,
-								Name:    cleanID,
-								Command: strings.TrimSpace(entry.URL),
-								Args:    []string{},
-								OK:      false,
-								Tools:   []string{},
-								Error:   "HTTP/SSE-Server werden vom Stdio-Handshake-Prober nicht direkt geprüft.",
-							})
-							continue
-						}
+					cmd := strings.TrimSpace(entry.Command)
+					if strings.EqualFold(cleanID, serverName) && cmd == serverName && isGoTestBinary(binPath) {
+						cmd = binPath
+					}
+					if cmd == "" && strings.TrimSpace(entry.URL) != "" {
+						nonStdio = append(nonStdio, ProbeResult{
+							ID:      cleanID,
+							Name:    cleanID,
+							Command: strings.TrimSpace(entry.URL),
+							Args:    []string{},
+							OK:      false,
+							Tools:   []string{},
+							Error:   "HTTP/SSE-Server werden vom Stdio-Handshake-Prober nicht direkt geprüft.",
+						})
+						continue
+					}
 
 					targets = append(targets, ProbeTarget{
 						ID:      cleanID,

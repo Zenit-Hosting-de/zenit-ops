@@ -1,0 +1,167 @@
+<div class="ops-page">
+  <z-page-header
+    title="KI-Umgebungs-Architekt"
+    sub="Generischer .agent/-Standard · Automatische Stack-Erkennung, passende MCP-Server, maßgeschneiderter Kontext, Regeln &amp; Subagents — per 1-Klick oder autonom per KI"
+  >
+    @if (state.selectedWorkspace()) {
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="analyzing()"
+        (click)="analyze()"
+      >
+        <z-icon name="refresh" size="sm" />
+        Neu analysieren
+      </button>
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="applying()"
+        [disabled]="launchingAI() || analyzing()"
+        (click)="applySetup()"
+      >
+        <z-icon name="bolt" size="sm" />
+        Sofort einrichten
+      </button>
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [loading]="launchingAI()"
+        [disabled]="applying() || analyzing()"
+        (click)="launchAIArchitect()"
+      >
+        <z-icon name="auto_awesome" size="sm" />
+        KI-Architekt starten (Autonom)
+      </button>
+    }
+  </z-page-header>
+
+  @if (!state.selectedWorkspace()) {
+    <z-empty-state title="Kein Projekt ausgewählt">
+      Wähle links ein Projekt aus oder richte zuerst einen Workspace ein, damit der KI-Umgebungs-Architekt deinen Stack analysieren und MCP-Server, Regeln &amp; Kontext automatisch vorbereiten kann.
+      <a zBtn="primary" routerLink="/setup" zEmptyAction>Projekt einrichten</a>
+    </z-empty-state>
+  } @else {
+    @let ws = state.selectedWorkspace()!;
+
+    <app-env-setup-migration-panel
+      [workspace]="ws"
+      [migratingDryRun]="migratingDryRun()"
+      [migratingApply]="migratingApply()"
+      [migrationError]="migrationError()"
+      [migrationResult]="migrationResult()"
+      (runMigration)="runAgentMigration($event)"
+    />
+
+    @if (analyzeError(); as errMsg) {
+      <z-alert status="danger" role="alert" icon="error" title="Projekt-Analyse fehlgeschlagen">
+        {{ errMsg }}
+      </z-alert>
+    }
+
+    @if (analyzing() && !analyzeResult()) {
+      <z-panel title="Projekt-Stack wird analysiert" headingLevel="2">
+        <p class="body-sm z-muted es-note">
+          Durchsuche {{ ws.name }} ({{ ws.path }}) nach Frameworks, Sprachen, Build-Tools, Tests, Docker/Kubernetes und passenden MCP-Servern…
+        </p>
+      </z-panel>
+    } @else if (analyzeResult(); as res) {
+      <app-env-setup-stack-step
+        [workspace]="ws"
+        [analyzeResult]="res"
+        [detectedTechs]="detectedTechs()"
+        [profileLayers]="profileLayers()"
+        [stackPresets]="stackPresets()"
+        [selectedStacks]="selectedStacks()"
+        [projectHint]="projectHint()"
+        [devServerUrl]="devServerUrl()"
+        [analyzing]="analyzing()"
+        (projectHintChange)="projectHint.set($event)"
+        (devServerUrlChange)="onDevServerUrlInput($event)"
+        (stackToggle)="toggleStack($event)"
+        (stacksClear)="clearSelectedStacks()"
+        (reanalyze)="analyze()"
+        (clearHintAndReanalyze)="clearHintAndReanalyze()"
+      />
+
+      <app-env-setup-mcp-step
+        [allMcps]="allMcps()"
+        [selectedMcpIds]="selectedMcpIds()"
+        [customMcps]="customMcps()"
+        [availableClients]="availableClients()"
+        [selectedClientIds]="selectedClientIds()"
+        [loadingMcpPreview]="loadingMcpPreview()"
+        [mcpPreviewCount]="mcpPreviewFiles().length"
+        (mcpToggle)="onMcpToggle($event)"
+        (customMcpAdd)="onCustomMcpAdd($event)"
+        (customMcpRemove)="removeCustomMcp($event)"
+        (customMcpWarning)="onCustomMcpWarning($event)"
+        (clientToggle)="onClientToggle($event)"
+        (loadMcpPreview)="loadMcpPreview()"
+      />
+
+      <app-env-setup-preview-step
+        [buildCodeGraph]="buildCodeGraph()"
+        [seedMemory]="seedMemory()"
+        [applyPolicyPreset]="applyPolicyPreset()"
+        [installGitHook]="installGitHook()"
+        [recommendedRules]="recommendedRules()"
+        [recommendedAgents]="recommendedAgents()"
+        [allPreviewFiles]="allPreviewFiles()"
+        (buildCodeGraphChange)="buildCodeGraph.set($event)"
+        (seedMemoryChange)="seedMemory.set($event)"
+        (applyPolicyPresetChange)="applyPolicyPreset.set($event)"
+        (installGitHookChange)="installGitHook.set($event)"
+        (copyPreview)="copyText($event.text, $event.label)"
+      />
+
+      <app-env-setup-execute-step
+        [workspace]="ws"
+        [activeProviderFallback]="state.activeProvider()"
+        [availableProviders]="availableProviders()"
+        [activeModelOptions]="activeModelOptions()"
+        [aiGoal]="aiGoal()"
+        [aiProvider]="aiProvider()"
+        [aiModel]="aiModel()"
+        [aiEffort]="aiEffort()"
+        [analyzing]="analyzing()"
+        [applying]="applying()"
+        [launchingAI]="launchingAI()"
+        [applyError]="applyError()"
+        [applyResult]="applyResult()"
+        (aiGoalChange)="aiGoal.set($event)"
+        (aiProviderChange)="onProviderChange($event)"
+        (aiModelChange)="aiModel.set($event)"
+        (aiEffortChange)="aiEffort.set($event)"
+        (applySetup)="applySetup()"
+        (launchAIArchitect)="launchAIArchitect()"
+      />
+    }
+
+    <app-env-setup-mcp-tools-panel
+      [probingMcp]="probingMcp()"
+      [probeError]="probeError()"
+      [probeResults]="probeResults()"
+      [probeOkCount]="probeOkCount()"
+      [probeErrorCount]="probeErrorCount()"
+      [loadingMcpInfo]="loadingMcpInfo()"
+      [mcpTools]="mcpTools()"
+      [selectedPlaygroundTool]="selectedPlaygroundTool()"
+      [selectedPlaygroundToolInfo]="selectedPlaygroundToolInfo()"
+      [playgroundArgsJson]="playgroundArgsJson()"
+      [runningPlaygroundTool]="runningPlaygroundTool()"
+      [playgroundError]="playgroundError()"
+      [playgroundResult]="playgroundResult()"
+      (runMcpProbe)="runMcpProbe()"
+      (loadMcpTools)="loadMcpTools()"
+      (playgroundToolChange)="onPlaygroundToolChange($event)"
+      (playgroundArgsJsonChange)="playgroundArgsJson.set($event)"
+      (runPlaygroundTool)="runPlaygroundTool()"
+      (resetPlaygroundArgs)="resetPlaygroundArgs()"
+      (copyOutput)="copyText($event.text, $event.label)"
+    />
+  }
+</div>

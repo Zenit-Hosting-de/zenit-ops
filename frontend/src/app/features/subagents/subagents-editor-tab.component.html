@@ -1,0 +1,575 @@
+@let current = draft();
+<div class="sa-editor-split">
+  <!-- Left Sidebar: Installed Subagents -->
+  <z-panel [title]="'Installierte Subagents (' + workspaceAgents().length + ')'">
+    <button
+      zBtn="primary"
+      size="sm"
+      type="button"
+      zPanelActions
+      (click)="startNew.emit()"
+    >
+      <z-icon name="add" size="sm" />
+      Neuer Subagent
+    </button>
+
+    <div class="z-stack">
+      <input
+        zInput
+        size="sm"
+        [ngModel]="editorSearch()"
+        (ngModelChange)="editorSearchChange.emit($event)"
+        placeholder="Installierte filtern..."
+        aria-label="Installierte Subagents filtern"
+      />
+
+      @if (filteredInstalledAgents().length === 0) {
+        <z-empty-state title="Noch keine Subagents">
+          Installiere Spezialisten aus dem Katalog oder lege einen eigenen Subagent an.
+          <button zBtn="secondary" type="button" zEmptyAction (click)="goToCatalog.emit()">
+            Zum Katalog
+          </button>
+        </z-empty-state>
+      } @else {
+        <div class="sa-agent-list" role="group" aria-label="Installierte Subagents">
+          @for (agent of filteredInstalledAgents(); track agent.name) {
+            @let spec = agent.spec;
+            @let aid = spec?.id || stripMd(agent.name);
+            <button
+              type="button"
+              class="sa-agent-item"
+              [class.sa-agent-item--active]="!isNewDraft() && selectedAgentId() === aid"
+              [attr.aria-pressed]="!isNewDraft() && selectedAgentId() === aid"
+              (click)="selectAgent.emit(agent)"
+            >
+              <div class="z-cluster sa-agent-item__row">
+                <div class="z-cluster sa-agent-item__title-wrap">
+                  <z-icon [name]="spec?.icon || 'smart_toy'" size="sm" />
+                  <span class="title-sm sa-ellipsis">
+                    {{ spec?.title || aid }}
+                  </span>
+                </div>
+              </div>
+              <div class="z-cluster">
+                <span class="caption z-mono z-subtle">{{ aid }}</span>
+                @if (spec?.access) {
+                  <z-badge [status]="accessBadgeStatus(spec!.access)">{{ spec!.access }}</z-badge>
+                }
+                @if (spec?.model) {
+                  <z-badge [status]="modelBadgeStatus(spec!.model)">{{ spec!.model }}</z-badge>
+                }
+              </div>
+            </button>
+          }
+        </div>
+      }
+    </div>
+  </z-panel>
+
+  <!-- Right: Structured Spec Editor -->
+  <z-panel
+    [title]="
+      isNewDraft()
+        ? 'Neuer Subagent' + (current.id ? ': ' + current.id + '.md' : '')
+        : 'Konfigurator: .agent/agents/' + (current.id || 'subagent') + '.md'
+    "
+  >
+    <div class="z-cluster" zPanelActions>
+      @if (isNewDraft()) {
+        <z-badge status="info">Entwurf</z-badge>
+      } @else if (current.builtin) {
+        <z-badge status="neutral">Katalog-Vorlage</z-badge>
+      }
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [loading]="savingSpec()"
+        (click)="saveSpec.emit()"
+        title="Speichern (Strg+S / Cmd+S)"
+      >
+        <z-icon name="save" size="sm" />
+        Speichern
+      </button>
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        (click)="duplicateSpec.emit()"
+      >
+        <z-icon name="content_copy" size="sm" />
+        Duplizieren
+      </button>
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="testingSpec()"
+        (click)="testSpec.emit()"
+      >
+        <z-icon name="bolt" size="sm" />
+        Direkt testen/starten
+      </button>
+      @if (!isNewDraft() && selectedAgentId()) {
+        <button
+          zBtn="danger"
+          size="sm"
+          type="button"
+          [loading]="deletingSpec()"
+          (click)="deleteSpec.emit()"
+        >
+          <z-icon name="delete" size="sm" />
+          Löschen
+        </button>
+      }
+    </div>
+
+    <form class="z-stack" (ngSubmit)="saveSpec.emit()" (keydown)="onEditorKeydown($event)">
+      <datalist id="sa-model-datalist">
+        <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Fast 4x)</option>
+        <option value="gemini-4-neon">Gemini 4 Neon (Planner)</option>
+        <option value="gemini-4-neon-xhigh">Gemini 4 Neon (xhigh)</option>
+        <option value="claude-sonnet-4-6">Claude Sonnet 4.6</option>
+        <option value="claude-opus-4-6">Claude Opus 4.6</option>
+      </datalist>
+
+      <!-- Section 1: Identity & Metadata -->
+      <div class="sa-section">
+        <div class="title-sm">1. Identität &amp; Metadaten</div>
+        <div class="ops-form-row">
+          <z-field
+            label="Subagent-ID (Dateiname ohne .md)"
+            for="sa-id"
+            hint="Nur Kleinbuchstaben, Ziffern, Bindestrich (z. B. security-auditor)"
+          >
+            <input
+              zInput
+              id="sa-id"
+              name="formId"
+              [mono]="true"
+              [ngModel]="current.id"
+              (ngModelChange)="patchDraft({ id: $event })"
+              [readonly]="!isNewDraft()"
+              placeholder="z. B. security-auditor"
+            />
+          </z-field>
+
+          <z-field label="Anzeigename / Titel" for="sa-title">
+            <input
+              zInput
+              id="sa-title"
+              name="formTitle"
+              [ngModel]="current.title"
+              (ngModelChange)="patchDraft({ title: $event })"
+              placeholder="z. B. Sicherheits-Auditor"
+            />
+          </z-field>
+
+          <z-field label="Kategorie" for="sa-category">
+            <z-select>
+              <select
+                id="sa-category"
+                name="formCategory"
+                [ngModel]="current.category"
+                (ngModelChange)="patchDraft({ category: $event })"
+              >
+                @for (cat of allCategories; track cat.id) {
+                  <option [value]="cat.id">{{ cat.label }}</option>
+                }
+              </select>
+            </z-select>
+          </z-field>
+
+          <z-field label="Material-Icon" for="sa-icon">
+            <div class="z-cluster sa-nowrap">
+              <span class="sa-icon-preview" aria-hidden="true">
+                <z-icon [name]="current.icon || 'smart_toy'" />
+              </span>
+              <input
+                zInput
+                id="sa-icon"
+                name="formIcon"
+                [mono]="true"
+                [ngModel]="current.icon"
+                (ngModelChange)="patchDraft({ icon: $event })"
+                placeholder="shield"
+              />
+            </div>
+          </z-field>
+        </div>
+
+        <div class="z-cluster">
+          <span class="caption z-muted">Icon-Schnellwahl:</span>
+          @for (ic of iconPresets; track ic) {
+            <button
+              type="button"
+              class="sa-pill"
+              [class.sa-pill--active]="current.icon === ic"
+              [attr.aria-pressed]="current.icon === ic"
+              [attr.aria-label]="'Icon ' + ic + ' wählen'"
+              (click)="patchDraft({ icon: ic })"
+              [title]="ic"
+            >
+              <z-icon [name]="ic" size="sm" />
+            </button>
+          }
+        </div>
+
+        <div class="ops-form-row">
+          <z-field label="Kurzbeschreibung" for="sa-desc">
+            <input
+              zInput
+              id="sa-desc"
+              name="formDescription"
+              [ngModel]="current.description"
+              (ngModelChange)="patchDraft({ description: $event })"
+              placeholder="Was prüft oder implementiert dieser Spezialist?"
+            />
+          </z-field>
+
+          <z-field label="Tags (kommagetrennt)" for="sa-tags">
+            <input
+              zInput
+              id="sa-tags"
+              name="formTagsInput"
+              [mono]="true"
+              [ngModel]="current.tagsInput"
+              (ngModelChange)="patchDraft({ tagsInput: $event })"
+              placeholder="security, owasp, audit, appsec"
+            />
+          </z-field>
+        </div>
+      </div>
+
+      <!-- Section 2: Access, Model & Resource Limits -->
+      <div class="sa-section">
+        <div class="title-sm">2. Zugriffsmodus, Modell &amp; Limits</div>
+
+        <div class="ops-form-row">
+          <z-field label="Zugriffsmodus" for="sa-access">
+            <z-select>
+              <select
+                id="sa-access"
+                name="formAccess"
+                [ngModel]="current.access"
+                (ngModelChange)="onAccessChange($event)"
+              >
+                <option value="read-only">read-only (strikt schreibgeschützt)</option>
+                <option value="worktree-write">worktree-write (isolierter git worktree)</option>
+                <option value="workspace-write">workspace-write (direkt im Workspace)</option>
+              </select>
+            </z-select>
+          </z-field>
+
+          <z-field label="Tier / Rolle" for="sa-tier">
+            <z-select>
+              <select
+                id="sa-tier"
+                name="formTier"
+                [ngModel]="current.tier"
+                (ngModelChange)="patchDraft({ tier: $event })"
+              >
+                <option value="reviewer">reviewer</option>
+                <option value="verifier">verifier</option>
+                <option value="planner">planner</option>
+                <option value="builder">builder</option>
+                <option value="fast">fast</option>
+                <option value="orchestrator">orchestrator</option>
+              </select>
+            </z-select>
+          </z-field>
+
+          <z-field label="Provider" for="sa-provider">
+            <z-select>
+              <select
+                id="sa-provider"
+                name="formProvider"
+                [ngModel]="current.provider"
+                (ngModelChange)="patchDraft({ provider: $event })"
+              >
+                <option value="">Workspace-Standard verwenden</option>
+                <option value="antigravity">Antigravity (agy)</option>
+                <option value="claude-code">Claude Code (claude)</option>
+                <option value="codex">Codex CLI (codex)</option>
+                <option value="gemini-cli">Gemini CLI (gemini)</option>
+                <option value="custom">Custom CLI</option>
+              </select>
+            </z-select>
+          </z-field>
+        </div>
+
+        <div class="ops-form-row">
+          <z-field label="Modell" for="sa-model">
+            <input
+              zInput
+              id="sa-model"
+              name="formModel"
+              list="sa-model-datalist"
+              [mono]="true"
+              [ngModel]="current.model"
+              (ngModelChange)="patchDraft({ model: $event })"
+              placeholder="z. B. gemini-4-hydrogen"
+            />
+          </z-field>
+
+          <z-field label="Effort" for="sa-effort">
+            <z-select>
+              <select
+                id="sa-effort"
+                name="formEffort"
+                [ngModel]="current.effort"
+                (ngModelChange)="patchDraft({ effort: $event })"
+              >
+                <option value="">Auto</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="xhigh">xhigh</option>
+              </select>
+            </z-select>
+          </z-field>
+
+          <z-field label="Timeout (Sek.)" for="sa-timeout">
+            <input
+              zInput
+              id="sa-timeout"
+              name="formTimeoutSec"
+              type="number"
+              min="30"
+              max="3600"
+              [mono]="true"
+              [ngModel]="current.timeoutSec"
+              (ngModelChange)="patchDraft({ timeoutSec: $event })"
+            />
+          </z-field>
+
+          <z-field label="Max-Tokens" for="sa-max-tokens">
+            <input
+              zInput
+              id="sa-max-tokens"
+              name="formMaxTokens"
+              type="number"
+              min="0"
+              step="10000"
+              [mono]="true"
+              [ngModel]="current.maxTokens"
+              (ngModelChange)="patchDraft({ maxTokens: $event })"
+            />
+          </z-field>
+        </div>
+
+        <div class="sa-preset-strip">
+          <span class="caption z-muted">Modell-Schnellwahl:</span>
+          @for (preset of modelQuickPresets; track preset.label) {
+            <button
+              [zBtn]="current.model === preset.model && current.effort === preset.effort ? 'primary' : 'secondary'"
+              size="sm"
+              type="button"
+              [attr.aria-pressed]="current.model === preset.model && current.effort === preset.effort"
+              (click)="applyModelPreset(preset.provider, preset.model, preset.effort)"
+            >
+              {{ preset.label }}
+            </button>
+          }
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="applyModelPreset('', '', '')"
+          >
+            Auto
+          </button>
+        </div>
+
+        <div class="z-cluster">
+          <z-toggle
+            [checked]="current.worktree"
+            (checkedChange)="patchDraft({ worktree: $event })"
+            [disabled]="current.access === 'read-only'"
+            ariaLabel="Isolierter git worktree"
+          />
+          <span class="body-sm">
+            Isolierter <code>git worktree</code>
+            @if (current.access === 'read-only') {
+              <span class="caption z-muted">(im Read-Only-Modus deaktiviert)</span>
+            }
+          </span>
+
+          <z-checkbox
+            [checked]="current.escalateOnRetry"
+            (checkedChange)="patchDraft({ escalateOnRetry: $event })"
+          >
+            Escalate on Retry (z. B. Hydrogen → Neon)
+          </z-checkbox>
+        </div>
+      </div>
+
+      <!-- Section 3: MCP Tools, Rules & Default Prompt -->
+      <div class="sa-section">
+        <div class="title-sm">3. Erlaubte MCP-Tools, Regeln &amp; Standard-Prompt</div>
+
+        <div class="z-stack sa-compact-stack">
+          <span class="caption z-muted">Erlaubte MCP-Tools ({{ current.allowedMcpTools.length }})</span>
+          <div class="z-cluster">
+            @if (current.allowedMcpTools.length === 0) {
+              <span class="caption z-subtle">Keine Einschränkung — alle Workspace-MCP-Tools erlaubt.</span>
+            } @else {
+              @for (tool of current.allowedMcpTools; track tool) {
+                <span class="sa-tag">
+                  {{ tool }}
+                  <button
+                    type="button"
+                    class="sa-chip-remove"
+                    [attr.aria-label]="tool + ' entfernen'"
+                    (click)="removeMcpTool(tool)"
+                  >
+                    ×
+                  </button>
+                </span>
+              }
+            }
+          </div>
+
+          <div class="ops-inline-input">
+            <input
+              zInput
+              size="sm"
+              name="mcpToolDraft"
+              aria-label="MCP-Tools hinzufügen (kommagetrennt)"
+              [mono]="true"
+              [ngModel]="mcpToolDraft()"
+              (ngModelChange)="mcpToolDraft.set($event)"
+              placeholder="MCP-Tools hinzufügen (kommagetrennt, z. B. zenit_graph_query, zenit_api_routes)"
+              (keydown.enter)="$event.preventDefault(); addMcpToolDraft()"
+            />
+            <button zBtn="secondary" size="sm" type="button" (click)="addMcpToolDraft()">
+              Hinzufügen
+            </button>
+            @if (current.allowedMcpTools.length > 0) {
+              <button zBtn="ghost" size="sm" type="button" (click)="clearMcpTools()">
+                Leeren
+              </button>
+            }
+          </div>
+
+          <div class="z-cluster">
+            <span class="caption z-muted">Tool-Vorlagen:</span>
+            @for (tp of mcpToolPresets; track tp.label) {
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                (click)="applyMcpToolPreset(tp.tools)"
+              >
+                + {{ tp.label }}
+              </button>
+            }
+          </div>
+        </div>
+
+        <div class="z-stack sa-compact-stack">
+          <span class="caption z-muted">Verknüpfte Regeln (<code>.agent/rules/*.md</code>)</span>
+          <div class="z-cluster">
+            @if (current.rules.length === 0) {
+              <span class="caption z-subtle">Keine zusätzlichen Regeln verknüpft.</span>
+            } @else {
+              @for (rule of current.rules; track rule) {
+                <span class="sa-tag">
+                  {{ rule }}
+                  <button
+                    type="button"
+                    class="sa-chip-remove"
+                    [attr.aria-label]="rule + ' entfernen'"
+                    (click)="removeRule(rule)"
+                  >
+                    ×
+                  </button>
+                </span>
+              }
+            }
+          </div>
+
+          <div class="ops-inline-input">
+            <input
+              zInput
+              size="sm"
+              name="ruleDraft"
+              aria-label="Regel-Dateiname hinzufügen"
+              [mono]="true"
+              [ngModel]="ruleDraft()"
+              (ngModelChange)="ruleDraft.set($event)"
+              placeholder="Regel-Dateiname, z. B. 00-single-point-of-contact.md"
+              (keydown.enter)="$event.preventDefault(); addRuleDraft()"
+            />
+            <button zBtn="secondary" size="sm" type="button" (click)="addRuleDraft()">
+              Regel hinzufügen
+            </button>
+          </div>
+
+          @if (availableRuleFiles().length > 0) {
+            <div class="z-cluster">
+              <span class="caption z-muted">Workspace-Regeln:</span>
+              @for (rf of availableRuleFiles(); track rf.name) {
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  [disabled]="current.rules.includes(rf.name)"
+                  (click)="addRule(rf.name)"
+                >
+                  + {{ rf.name }}
+                </button>
+              }
+            </div>
+          }
+        </div>
+
+        <z-field
+          label="Standard-Prompt (für 1-Klick-Start &amp; Parallel-Swarm)"
+          for="sa-default-prompt"
+        >
+          <textarea
+            zInput
+            id="sa-default-prompt"
+            name="formDefaultPrompt"
+            rows="2"
+            [ngModel]="current.defaultPrompt"
+            (ngModelChange)="patchDraft({ defaultPrompt: $event })"
+            placeholder="Standard-Auftrag, wenn kein individueller Prompt angegeben wird..."
+          ></textarea>
+        </z-field>
+      </div>
+
+      <!-- Section 4: Markdown System Instructions -->
+      <div class="sa-section">
+        <z-field
+          label="System-Instruktionen (Markdown Body)"
+          for="sa-body"
+          hint="Wird direkt unterhalb des YAML-Frontmatters in .agent/agents/<id>.md gespeichert. Strg+S / Cmd+S zum Speichern."
+        >
+          <textarea
+            zInput
+            id="sa-body"
+            name="formBody"
+            class="ops-editor"
+            rows="10"
+            [ngModel]="current.body"
+            (ngModelChange)="patchDraft({ body: $event })"
+            placeholder="# Spezialist&#10;&#10;Beschreibe Prüfschwerpunkte, Arbeitsweise und Ausgabeformat..."
+          ></textarea>
+        </z-field>
+      </div>
+
+      <div class="z-cluster">
+        <button zBtn="primary" type="submit" [loading]="savingSpec()" title="Speichern (Strg+S / Cmd+S)">
+          <z-icon name="save" size="sm" />
+          Spezifikation speichern
+        </button>
+        <button zBtn="secondary" type="button" [loading]="testingSpec()" (click)="testSpec.emit()">
+          <z-icon name="bolt" size="sm" />
+          Speichern &amp; direkt starten
+        </button>
+      </div>
+    </form>
+  </z-panel>
+</div>

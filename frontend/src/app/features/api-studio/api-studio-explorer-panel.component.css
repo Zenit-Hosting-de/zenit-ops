@@ -1,0 +1,125 @@
+:host {
+  display: block;
+  min-width: 0;
+}
+
+.api-explorer-filters {
+  display: grid;
+  gap: var(--space-2);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 520px) {
+  .api-explorer-filters {
+    grid-template-columns: minmax(0, 1fr) 150px;
+  }
+}
+
+.api-explorer-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  max-height: calc(var(--space-9) * 6.4);
+  overflow-y: auto;
+  padding-right: var(--space-1);
+}
+
+.api-explorer-item {
+  min-width: 0;
+}
+
+.api-item-card {
+  display: grid;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-control);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.api-item-card:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-control);
+}
+
+.api-item-card--selected {
+  background: var(--accent-subtle);
+  border-color: var(--accent);
+  border-left-color: var(--accent);
+}
+
+.api-item-card--success {
+  border-left-color: var(--success);
+}
+
+.api-item-card--warning {
+  border-left-color: var(--warning);
+}
+
+.api-item-card--danger {
+  border-left-color: var(--danger);
+}
+
+.api-item-card--info {
+  border-left-color: var(--info);
+}
+
+.api-saved-card {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-control);
+  border-radius: var(--radius-md);
+  min-width: 0;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.api-saved-card--selected {
+  background: var(--accent-subtle);
+  border-color: var(--accent);
+  border-left-color: var(--accent);
+}
+
+.api-row-between {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.api-path-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  color: var(--text);
+}
+
+.api-source-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-subtle);
+}
+
+.api-muted-p {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.api-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}

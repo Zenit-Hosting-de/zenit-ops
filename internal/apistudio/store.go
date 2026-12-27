@@ -21,11 +21,11 @@ const (
 )
 
 var (
-	reTemplateVar       = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*\}\}`)
-	reAuthSchemePrefix  = regexp.MustCompile(`(?i)^\s*(?:bearer|basic|token|apikey|api-key|digest)\s+`)
-	reCookieKeyPrefix   = regexp.MustCompile(`(?i)(?:^|;\s*)[A-Za-z0-9_.-]+=`)
-	reURICredsValue     = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@`)
-	reHighSignalSecret  = regexp.MustCompile(`(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{10,}|glpat-[A-Za-z0-9_-]{20,}|(?:sk|rk)_live_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[A-Za-z0-9-]{10,})`)
+	reTemplateVar      = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*\}\}`)
+	reAuthSchemePrefix = regexp.MustCompile(`(?i)^\s*(?:bearer|basic|token|apikey|api-key|digest)\s+`)
+	reCookieKeyPrefix  = regexp.MustCompile(`(?i)(?:^|;\s*)[A-Za-z0-9_.-]+=`)
+	reURICredsValue    = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@`)
+	reHighSignalSecret = regexp.MustCompile(`(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{10,}|glpat-[A-Za-z0-9_-]{20,}|(?:sk|rk)_live_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[A-Za-z0-9-]{10,})`)
 )
 
 type persistedWorkspace struct {
@@ -42,11 +42,14 @@ type Store struct {
 }
 
 // NewStore creates a Store rooted at <dataDir>/apistudio with 0700 permissions.
+// If dataDir is blank, the returned Store leaves dir empty and rejects writes.
 func NewStore(dataDir string) *Store {
-	dir := filepath.Join(strings.TrimSpace(dataDir), "apistudio")
-	if strings.TrimSpace(dataDir) != "" {
-		_ = os.MkdirAll(dir, 0o700)
+	trimmed := strings.TrimSpace(dataDir)
+	if trimmed == "" {
+		return &Store{}
 	}
+	dir := filepath.Join(trimmed, "apistudio")
+	_ = os.MkdirAll(dir, 0o700)
 	return &Store{dir: dir}
 }
 
@@ -375,6 +378,9 @@ func (s *Store) AppendHistory(wsID string, resp ExecuteResponse) error {
 }
 
 func (s *Store) filePathForWorkspace(wsID string) (string, error) {
+	if s == nil || strings.TrimSpace(s.dir) == "" {
+		return "", errors.New("store directory is not configured")
+	}
 	safe := sanitizeWorkspaceID(wsID)
 	if safe == "" {
 		return "", errors.New("invalid workspace id")
@@ -413,7 +419,7 @@ func (s *Store) loadLocked(wsID string) persistedWorkspace {
 }
 
 func (s *Store) saveLocked(wsID string, data persistedWorkspace) error {
-	if s.dir == "" {
+	if s == nil || strings.TrimSpace(s.dir) == "" {
 		return errors.New("store directory is not configured")
 	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {

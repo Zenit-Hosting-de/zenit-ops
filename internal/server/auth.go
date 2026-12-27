@@ -2,7 +2,9 @@ package server
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"math"
@@ -16,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 const tokenAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // unambiguous 8-char code
@@ -161,6 +165,11 @@ func (l *authRateLimiter) maybeCleanupLocked(now time.Time) {
 	}
 }
 
+const (
+	streamTicketTTL        = 30 * time.Second
+	maxActiveStreamTickets = 256
+)
+
 // Authenticator manages the 8-character access token and protects network API/stream routes.
 // Direct loopback requests (127.0.0.1 / ::1 without proxy headers) are trusted locally without a token.
 type Authenticator struct {
@@ -169,6 +178,9 @@ type Authenticator struct {
 	fromEnv   bool
 	limiterMu sync.Mutex
 	limiter   *authRateLimiter
+	ticketsMu sync.Mutex
+	tickets   map[string]time.Time
+	ticketNow func() time.Time
 }
 
 // NewAuthenticator loads or generates the access token in dataDir/.access_token
@@ -204,7 +216,7 @@ func NewAuthenticator(dataDir string) (*Authenticator, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(tokenPath, []byte(tok+"\n"), 0o600); err != nil {
+	if err := fsutil.WriteFileAtomicWithDir(tokenPath, []byte(tok+"\n"), 0o700, 0o600); err != nil {
 		return nil, err
 	}
 	return &Authenticator{
@@ -231,6 +243,81 @@ func (a *Authenticator) rateLimiter() *authRateLimiter {
 	return a.limiter
 }
 
+func (a *Authenticator) now() time.Time {
+	if a != nil && a.ticketNow != nil {
+		return a.ticketNow()
+	}
+	return time.Now()
+}
+
+// IssueStreamTicket creates a cryptographically random, short-lived, single-use ticket
+// for authenticating WebSocket and SSE streams without placing the master token in URLs.
+func (a *Authenticator) IssueStreamTicket() (string, error) {
+	if a == nil {
+		return "", errors.New("authenticator is nil")
+	}
+	var buf [32]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	ticket := base64.RawURLEncoding.EncodeToString(buf[:])
+
+	a.ticketsMu.Lock()
+	defer a.ticketsMu.Unlock()
+	if a.tickets == nil {
+		a.tickets = make(map[string]time.Time)
+	}
+	now := a.now()
+	for k, exp := range a.tickets {
+		if !now.Before(exp) {
+			delete(a.tickets, k)
+		}
+	}
+	for len(a.tickets) >= maxActiveStreamTickets {
+		var oldestKey string
+		var oldestExp time.Time
+		first := true
+		for k, exp := range a.tickets {
+			if first || exp.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = exp
+				first = false
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(a.tickets, oldestKey)
+	}
+	a.tickets[ticket] = now.Add(streamTicketTTL)
+	return ticket, nil
+}
+
+// ConsumeStreamTicket atomically deletes and validates a single-use stream ticket.
+func (a *Authenticator) ConsumeStreamTicket(ticket string) bool {
+	if a == nil {
+		return false
+	}
+	t := strings.TrimSpace(ticket)
+	if t == "" {
+		return false
+	}
+	a.ticketsMu.Lock()
+	defer a.ticketsMu.Unlock()
+	exp, ok := a.tickets[t]
+	if !ok {
+		return false
+	}
+	delete(a.tickets, t)
+	return a.now().Before(exp)
+}
+
+func isStreamAuthRoute(path string) bool {
+	return path == "/api/events/ws" ||
+		path == "/api/events/stream" ||
+		(strings.HasPrefix(path, "/api/ssh/") && strings.HasSuffix(path, "/ws"))
+}
+
 // Token returns the active access code.
 func (a *Authenticator) Token() string {
 	return a.token
@@ -241,11 +328,24 @@ func (a *Authenticator) TokenPath() string {
 	return a.tokenPath
 }
 
-// clientRateLimitKey extracts the TCP peer IP from RemoteAddr.
-// Never trusts attacker-controlled forwarding headers as rate-limit keys.
+// clientRateLimitKey extracts the client IP used as rate-limit key.
+// Forwarding headers are honored only when the TCP peer is a trusted reverse proxy;
+// X-Forwarded-For is parsed right-to-left (preferring the rightmost non-loopback hop)
+// and X-Real-IP is only used as fallback when X-Forwarded-For contains no valid IP.
+// Otherwise RemoteAddr is used strictly.
 func clientRateLimitKey(r *http.Request) string {
 	if r == nil {
 		return ""
+	}
+	if isTrustedReverseProxy(r) {
+		if xffIP := forwardedClientIP(r.Header.Values("X-Forwarded-For")); xffIP != "" {
+			return xffIP
+		}
+		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+			if ip := net.ParseIP(strings.Trim(realIP, "[]")); ip != nil {
+				return ip.String()
+			}
+		}
 	}
 	host := strings.TrimSpace(r.RemoteAddr)
 	if h, _, err := net.SplitHostPort(host); err == nil {
@@ -256,6 +356,42 @@ func clientRateLimitKey(r *http.Request) string {
 		return ip.String()
 	}
 	return host
+}
+
+// forwardedClientIP parses X-Forwarded-For values from right to left and returns
+// the rightmost valid non-loopback IP, falling back to the rightmost valid loopback IP
+// if every valid hop is loopback.
+func forwardedClientIP(values []string) string {
+	var fallbackLoopback string
+	for i := len(values) - 1; i >= 0; i-- {
+		parts := strings.Split(values[i], ",")
+		for j := len(parts) - 1; j >= 0; j-- {
+			candidate := strings.TrimSpace(parts[j])
+			if candidate == "" {
+				continue
+			}
+			ip := net.ParseIP(strings.Trim(candidate, "[]"))
+			if ip == nil {
+				continue
+			}
+			if !ip.IsLoopback() {
+				return ip.String()
+			}
+			if fallbackLoopback == "" {
+				fallbackLoopback = ip.String()
+			}
+		}
+	}
+	return fallbackLoopback
+}
+
+func hasHeaderValue(h http.Header, name string) bool {
+	for _, v := range h.Values(name) {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // CheckRateLimit checks whether the requesting IP is currently allowed to attempt authentication.
@@ -304,9 +440,11 @@ func IsLocalRequest(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	if strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" ||
-		strings.TrimSpace(r.Header.Get("X-Real-IP")) != "" ||
-		strings.TrimSpace(r.Header.Get("Forwarded")) != "" {
+	if hasHeaderValue(r.Header, "X-Forwarded-For") ||
+		hasHeaderValue(r.Header, "X-Forwarded-Host") ||
+		hasHeaderValue(r.Header, "X-Forwarded-Proto") ||
+		hasHeaderValue(r.Header, "X-Real-IP") ||
+		hasHeaderValue(r.Header, "Forwarded") {
 		return false
 	}
 	return isLoopbackRemoteAddr(r.RemoteAddr)
@@ -395,10 +533,9 @@ func (a *Authenticator) Verify(candidate string) bool {
 	if c == "" || a.token == "" {
 		return false
 	}
-	if len(c) != len(a.token) {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(c), []byte(a.token)) == 1
+	candSum := sha256.Sum256([]byte(c))
+	tokSum := sha256.Sum256([]byte(a.token))
+	return subtle.ConstantTimeCompare(candSum[:], tokSum[:]) == 1
 }
 
 // ExtractToken extracts the token from Authorization Bearer header, X-Zenit-Token header, or ?token= query param.
@@ -432,6 +569,24 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 		if allowed, retryAfter := a.CheckRateLimit(r); !allowed {
 			a.WriteRateLimited(w, retryAfter)
 			return
+		}
+		if isStreamAuthRoute(r.URL.Path) {
+			if t := strings.TrimSpace(r.URL.Query().Get("ticket")); t != "" {
+				if a.ConsumeStreamTicket(t) {
+					next.ServeHTTP(w, r)
+					return
+				}
+				if blocked, retryAfter := a.RecordAuthFailure(r); blocked {
+					a.WriteRateLimited(w, retryAfter)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error": "unauthorized: invalid or expired stream ticket",
+				})
+				return
+			}
 		}
 		tok := ExtractToken(r)
 		if !a.Verify(tok) {

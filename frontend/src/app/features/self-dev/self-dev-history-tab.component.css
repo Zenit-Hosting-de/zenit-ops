@@ -1,0 +1,116 @@
+:host {
+  display: block;
+}
+
+.sd-break {
+  overflow-wrap: anywhere;
+}
+
+.sd-form-stack {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.sd-toolchain-grid {
+  display: grid;
+  gap: var(--space-2);
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+}
+
+.sd-tool-card {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
+
+.sd-tool-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.sd-inline-code {
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.sd-history-list {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.sd-history-card {
+  display: grid;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-control);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.sd-history-card:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-control);
+}
+
+.sd-history-card:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.sd-history-card--running {
+  border-left-color: var(--info);
+}
+
+.sd-history-card--success {
+  border-left-color: var(--success);
+}
+
+.sd-history-card--failed {
+  border-left-color: var(--danger);
+}
+
+.sd-history-card--selected {
+  background: var(--accent-subtle);
+  border-color: var(--accent);
+  border-left-color: var(--accent);
+}
+
+.sd-history-card__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.sd-history-card__text {
+  margin: 0;
+  color: var(--text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.sd-history-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}

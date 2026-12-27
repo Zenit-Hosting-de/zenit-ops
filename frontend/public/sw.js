@@ -1,4 +1,4 @@
-const CACHE_NAME = 'zenit-ops-shell-v1';
+const CACHE_NAME = 'zenit-ops-shell-v2';
 const SHELL_ASSETS = ['/', '/manifest.webmanifest', '/icons/icon.svg'];
 
 self.addEventListener('install', (event) => {

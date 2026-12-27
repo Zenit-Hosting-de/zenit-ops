@@ -1,0 +1,297 @@
+<div class="z-stack ssh-tab-content">
+  <!-- Create / Edit SSH Group Form -->
+  <z-panel [title]="editingGroupId() ? 'SSH-Gruppe bearbeiten' : 'Neue SSH-Gruppe erstellen'">
+    @if (editingGroupId()) {
+      <button zBtn="ghost" size="sm" zPanelActions type="button" (click)="cancelEditGroup.emit()">
+        Abbrechen
+      </button>
+    }
+    <form class="z-stack" (ngSubmit)="saveGroup.emit()">
+      <div class="ops-form-row">
+        <z-field label="Gruppenname" for="grp-name">
+          <input
+            zInput
+            id="grp-name"
+            name="groupName"
+            [ngModel]="groupForm().name"
+            (ngModelChange)="patchForm({ name: $event })"
+            placeholder="z. B. Daemon-Nodes Prod"
+          />
+        </z-field>
+
+        <z-field label="Beschreibung (optional)" for="grp-desc">
+          <input
+            zInput
+            id="grp-desc"
+            name="groupDescription"
+            [ngModel]="groupForm().description"
+            (ngModelChange)="patchForm({ description: $event })"
+            placeholder="z. B. Produktive Game-Server Nodes"
+          />
+        </z-field>
+
+        <z-field label="Standard-Key (Vault)" for="grp-key">
+          <z-select>
+            <select
+              id="grp-key"
+              name="groupDefaultKeyId"
+              [ngModel]="groupForm().defaultKeyId"
+              (ngModelChange)="patchForm({ defaultKeyId: $event })"
+            >
+              <option value="">Kein Standard-Key</option>
+              @for (k of keys(); track k.id) {
+                <option [value]="k.id">{{ k.name }} ({{ k.algorithm }})</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+
+        <z-field label="Zugriffsmodus" for="grp-mode">
+          <z-select>
+            <select
+              id="grp-mode"
+              name="groupAccessMode"
+              [ngModel]="groupForm().accessMode"
+              (ngModelChange)="onAccessModeChange($event)"
+            >
+              <option value="read-only">read-only (Diagnose / sicher)</option>
+              <option value="read-write">read-write (Deploy / Restart erlaubt)</option>
+            </select>
+          </z-select>
+        </z-field>
+      </div>
+
+      <div class="ops-form-row">
+        <z-field
+          label="Erlaubte Befehl-Präfixe (CSV, optional — leer = alle gemäß Modus)"
+          for="grp-allowed"
+        >
+          <input
+            zInput
+            id="grp-allowed"
+            name="groupAllowedCsv"
+            [mono]="true"
+            [ngModel]="groupForm().allowedCsv"
+            (ngModelChange)="patchForm({ allowedCsv: $event })"
+            placeholder="uname, uptime, journalctl, docker ps"
+          />
+        </z-field>
+
+        <z-field label="Verbotene Befehle / Muster (CSV, optional)" for="grp-blocked">
+          <input
+            zInput
+            id="grp-blocked"
+            name="groupBlockedCsv"
+            [mono]="true"
+            [ngModel]="groupForm().blockedCsv"
+            (ngModelChange)="patchForm({ blockedCsv: $event })"
+            placeholder="reboot, shutdown, drop database"
+          />
+        </z-field>
+      </div>
+
+      <div class="z-stack ssh-compact-stack">
+        <span class="caption z-muted">Zugehörige SSH-Hosts</span>
+        @if (hosts().length === 0) {
+          <span class="caption z-muted">
+            Noch keine Hosts angelegt. Erstelle zuerst Hosts im Tab „Hosts &amp; Terminal“.
+          </span>
+        } @else {
+          <div class="ops-check-list">
+            @for (h of hosts(); track h.id) {
+              <div class="ops-check-row">
+                <z-checkbox
+                  [checked]="groupForm().hostIds.includes(h.id)"
+                  (checkedChange)="groupHostToggle.emit({ hostId: h.id, checked: $event })"
+                  [ariaLabel]="'Host ' + h.name"
+                >
+                  {{ h.name }}
+                </z-checkbox>
+                <span class="z-mono caption z-muted">{{ h.user }}&#64;{{ h.host }}:{{ h.port }}</span>
+              </div>
+            }
+          </div>
+        }
+      </div>
+
+      <div class="z-cluster">
+        <button zBtn="primary" type="submit" [loading]="savingGroup()">
+          <z-icon [name]="editingGroupId() ? 'save' : 'add'" size="sm" />
+          {{ editingGroupId() ? 'Gruppe speichern' : 'SSH-Gruppe anlegen' }}
+        </button>
+        @if (editingGroupId()) {
+          <button zBtn="secondary" type="button" (click)="cancelEditGroup.emit()">Abbrechen</button>
+        }
+      </div>
+    </form>
+  </z-panel>
+
+  <!-- SSH Groups Table -->
+  <z-panel [title]="'SSH-Gruppen (' + groups().length + ')'">
+    <z-table-container ariaLabel="SSH-Gruppen">
+      <table zTable>
+        <thead>
+          <tr>
+            <th scope="col">Gruppe</th>
+            <th scope="col">Hosts</th>
+            <th scope="col">Modus</th>
+            <th scope="col">Zugewiesene Agent-Layer</th>
+            <th scope="col">Aktionen</th>
+          </tr>
+        </thead>
+        <tbody>
+          @if (groups().length === 0) {
+            <tr>
+              <td colspan="5" class="z-muted">Noch keine SSH-Gruppen konfiguriert.</td>
+            </tr>
+          } @else {
+            @for (g of groups(); track g.id) {
+              <tr>
+                <td>
+                  <div class="title-sm">{{ g.name }}</div>
+                  @if (g.description) {
+                    <div class="caption z-muted">{{ g.description }}</div>
+                  }
+                  @if (g.defaultKeyId) {
+                    <div class="caption z-mono z-muted">Key: {{ getKeyName(g.defaultKeyId) }}</div>
+                  }
+                </td>
+                <td>
+                  <z-badge status="neutral">{{ g.hostIds.length }} Host(s)</z-badge>
+                </td>
+                <td>
+                  <z-badge [status]="g.accessMode === 'read-only' ? 'success' : 'warning'" [dot]="true">
+                    {{ g.accessMode }}
+                  </z-badge>
+                </td>
+                <td>
+                  <div class="z-cluster">
+                    @if (groupAssignmentsMap()[g.id]?.length) {
+                      @for (label of groupAssignmentsMap()[g.id]; track label) {
+                        <z-badge status="info">{{ label }}</z-badge>
+                      }
+                    } @else {
+                      <span class="caption z-muted">Kein Agent zugewiesen</span>
+                    }
+                  </div>
+                </td>
+                <td>
+                  <div class="z-cluster">
+                    <button zBtn="secondary" size="sm" type="button" (click)="startEditGroup.emit(g)">Bearbeiten</button>
+                    <button zBtn="primary" size="sm" type="button" (click)="selectGroupForTester.emit(g)">
+                      <z-icon name="terminal" size="sm" />
+                      Befehl testen
+                    </button>
+                    <button zBtn="danger" size="sm" type="button" (click)="deleteGroup.emit(g)">Löschen</button>
+                  </div>
+                </td>
+              </tr>
+            }
+          }
+        </tbody>
+      </table>
+    </z-table-container>
+  </z-panel>
+
+  <!-- Parallel Multi-Host Command Tester -->
+  <app-ssh-group-exec-panel
+    [groups]="groups()"
+    [hosts]="hosts()"
+    [selectedTestGroup]="selectedTestGroup()"
+    [testGroupId]="testGroupId()"
+    [testHostFilter]="testHostFilter()"
+    [testCommand]="testCommand()"
+    [execRunning]="execRunning()"
+    [execError]="execError()"
+    [execResults]="execResults()"
+    (testGroupChange)="testGroupChange.emit($event)"
+    (testHostFilterChange)="testHostFilterChange.emit($event)"
+    (testCommandChange)="testCommandChange.emit($event)"
+    (runCommand)="runGroupCommand.emit()"
+  />
+
+  <!-- Quick Agent Access Assignment for Selected Workspace -->
+  <z-panel [title]="getWorkspacePanelTitle()">
+    <a zBtn="secondary" size="sm" zPanelActions routerLink="/pipelines">
+      <z-icon name="account_tree" size="sm" />
+      Per-Layer Zuweisung (/pipelines)
+    </a>
+
+    @if (selectedWorkspace(); as ws) {
+      <div class="z-stack">
+        <p class="caption z-muted ssh-no-margin">
+          Lege fest, auf welche SSH-Gruppen direkte Agent-Sessions im Workspace
+          <strong>{{ ws.name }}</strong> zugreifen dürfen. Für strikte Layer-Isolation (z. B. nur
+          <span class="z-mono">daemon</span> oder <span class="z-mono">backend</span>) konfiguriere die
+          SSH-Gruppen pro Ebene in <a routerLink="/pipelines">/pipelines</a>.
+        </p>
+
+        @if (groups().length === 0) {
+          <p class="caption z-muted ssh-no-margin">
+            Erstelle zuerst eine SSH-Gruppe oben, um Agent-Freigaben zu vergeben.
+          </p>
+        } @else {
+          <div class="ops-check-list">
+            @for (g of groups(); track g.id) {
+              <div class="ops-check-row">
+                <z-checkbox
+                  [checked]="wsSelectedGroupIds().includes(g.id)"
+                  (checkedChange)="workspaceGroupToggle.emit({ groupId: g.id, checked: $event })"
+                  [ariaLabel]="'Workspace-Freigabe ' + g.name"
+                >
+                  {{ g.name }}
+                </z-checkbox>
+                <div class="z-cluster">
+                  <z-badge [status]="g.accessMode === 'read-only' ? 'success' : 'warning'">
+                    {{ g.accessMode }}
+                  </z-badge>
+                  <z-badge status="neutral">{{ g.hostIds.length }} Hosts</z-badge>
+                </div>
+              </div>
+            }
+          </div>
+
+          <div class="z-cluster">
+            <button
+              zBtn="primary"
+              size="sm"
+              type="button"
+              [loading]="savingWsGroups()"
+              (click)="saveWorkspaceGroups.emit()"
+            >
+              <z-icon name="save" size="sm" />
+              Workspace-SSH-Freigaben speichern
+            </button>
+            <a zBtn="ghost" size="sm" routerLink="/pipelines">
+              Layer-spezifische SSH-Gruppen (daemon / backend) in Pipelines verwalten
+            </a>
+          </div>
+        }
+
+        @if (ws.layers && ws.layers.length > 0) {
+          <hr class="ops-divider" />
+          <div class="z-stack ssh-compact-stack">
+            <span class="caption z-muted">Aktive Layer-Freigaben in {{ ws.name }}:</span>
+            <div class="z-cluster">
+              @for (layer of ws.layers; track layer.id) {
+                <z-badge [status]="layer.sshGroups && layer.sshGroups.length > 0 ? 'info' : 'neutral'">
+                  {{ layer.name }}:
+                  {{
+                    layer.sshGroups && layer.sshGroups.length > 0
+                      ? getFormattedGroupNames(layer.sshGroups)
+                      : 'keine Layer-Gruppen'
+                  }}
+                </z-badge>
+              }
+            </div>
+          </div>
+        }
+      </div>
+    } @else {
+      <p class="caption z-muted ssh-no-margin">
+        Kein Workspace ausgewählt. Wähle in der Seitenleiste ein Projekt aus oder öffne
+        <a routerLink="/pipelines">/pipelines</a>, um SSH-Gruppen zuzuweisen.
+      </p>
+    }
+  </z-panel>
+</div>

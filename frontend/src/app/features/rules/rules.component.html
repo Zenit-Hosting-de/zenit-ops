@@ -1,0 +1,379 @@
+<z-page-header
+  title="Regeln &amp; Policies"
+  [sub]="pageSubtitle()"
+>
+  @if (state.selectedWorkspace()) {
+    <button zBtn="primary" size="sm" type="button" [loading]="saving()" (click)="savePolicy()">
+      <z-icon name="save" size="sm" />
+      Policies speichern &amp; synchronisieren
+    </button>
+  }
+</z-page-header>
+
+@if (!state.selectedWorkspace()) {
+  <z-empty-state title="Kein Projekt ausgewählt">
+    Wähle links ein Projekt aus oder starte den Einrichtungs-Assistenten, um individuelle Regeln &amp; Policies zu konfigurieren.
+    <a zBtn="primary" routerLink="/setup" zEmptyAction>Projekt einrichten</a>
+  </z-empty-state>
+} @else {
+  <z-tab-group ariaLabel="Regel-Bereiche" [value]="activeTab()" (valueChange)="onTabChange($event)">
+    <!-- TAB 1: Structured No-Code Policies -->
+    <z-tab-panel value="policies" label="Guardrails & Policies">
+      <div class="z-stack rules-tab-body" (keydown)="onPoliciesKeydown($event)">
+        <z-alert status="info" title="Generischer .agent/-Standard · Sicherheits- &amp; Geheimnisschutz aktiv">
+          Sensible System- &amp; Geheimnispfade (<strong>.env, .git/</strong>) sind dauerhaft geschützt und
+          <strong>Single-Point-of-Contact (SPOC)</strong> über den Master-Orchestrator ist fest verankert.
+          Alle unten konfigurierten Regeln werden live in jede Session &amp; Pipeline injiziert und nach
+          <span class="z-mono">.agent/rules/10-zenit-ops-policies.md</span> synchronisiert.
+        </z-alert>
+
+        <div class="ops-grid-equal">
+          <z-panel title="Arbeitsweise &amp; Qualitäts-Gates">
+            <div class="z-stack">
+              <z-setting
+                title="Tests vor Abschluss verlangen"
+                key="requireTestsBeforeDone"
+                description="Agent muss vor DONE Build- und Unit-Tests ausführen und das Ergebnis melden."
+              >
+                <z-toggle
+                  [checked]="policy().requireTestsBeforeDone"
+                  (checkedChange)="patchPolicy({ requireTestsBeforeDone: $event })"
+                  ariaLabel="Tests vor Abschluss verlangen"
+                />
+              </z-setting>
+
+              <z-setting
+                title="HANDOFF.md automatisch pflegen"
+                key="requireHandoffUpdate"
+                description="Agent dokumentiert erledigte Schritte & offene Punkte am Ende jeder Runde in HANDOFF.md."
+              >
+                <z-toggle
+                  [checked]="policy().requireHandoffUpdate"
+                  (checkedChange)="patchPolicy({ requireHandoffUpdate: $event })"
+                  ariaLabel="HANDOFF.md automatisch pflegen"
+                />
+              </z-setting>
+
+              <z-setting
+                title="Eigenständiges git push erlauben"
+                key="allowDirectPush"
+                description="Standardmäßig deaktiviert — Agent pusht nicht selbstständig auf Remote-Branches."
+              >
+                <z-toggle
+                  [checked]="policy().allowDirectPush"
+                  (checkedChange)="patchPolicy({ allowDirectPush: $event })"
+                  ariaLabel="Eigenständiges git push erlauben"
+                />
+              </z-setting>
+
+              <div class="ops-form-row">
+                <z-field label="Antwort- &amp; Doku-Sprache" for="pol-lang">
+                  <z-select>
+                    <select
+                      id="pol-lang"
+                      [ngModel]="policy().responseLanguage"
+                      (ngModelChange)="onResponseLanguageChange($event)"
+                    >
+                      <option value="de">Deutsch</option>
+                      <option value="en">Englisch</option>
+                    </select>
+                  </z-select>
+                </z-field>
+
+                <z-field label="Git Commit-Stil" for="pol-commit">
+                  <z-select>
+                    <select
+                      id="pol-commit"
+                      [ngModel]="policy().commitStyle"
+                      (ngModelChange)="onCommitStyleChange($event)"
+                    >
+                      <option value="conventional">Conventional Commits (feat/fix/chore)</option>
+                      <option value="freeform">Frei</option>
+                    </select>
+                  </z-select>
+                </z-field>
+              </div>
+            </div>
+          </z-panel>
+
+          <z-panel title="Schutzlisten (Pfade &amp; blockierte Befehle)">
+            <div class="z-stack">
+              <z-field
+                label="Geschützte Pfade (kommagetrennt, z. B. .env, .git/, secrets/)"
+                for="pol-paths"
+              >
+                <input
+                  zInput
+                  id="pol-paths"
+                  [mono]="true"
+                  [(ngModel)]="protectedPathsText"
+                  placeholder=".env, .git/, secrets/"
+                />
+              </z-field>
+
+              <z-field
+                label="Blockierte Shell-Befehle (kommagetrennt — auch im Pipeline-postHook aktiv blockiert)"
+                for="pol-cmds"
+              >
+                <input
+                  zInput
+                  id="pol-cmds"
+                  [mono]="true"
+                  [(ngModel)]="blockedCommandsText"
+                  placeholder="rm -rf /, git push --force, DROP TABLE"
+                />
+              </z-field>
+
+              <div>
+                <button zBtn="primary" size="sm" type="button" [loading]="saving()" (click)="savePolicy()" title="Speichern (Strg+S / Cmd+S)">
+                  Schutzlisten speichern
+                </button>
+              </div>
+            </div>
+          </z-panel>
+        </div>
+
+        <!-- Rule Presets Library -->
+        <z-panel title="1-Klick Regel-Presets (Vorlagen-Bibliothek)">
+          <div class="ops-repo-grid">
+            @for (preset of presets(); track preset.id) {
+              <div class="ops-repo-card">
+                <div class="ops-pipe-node__head">
+                  <span class="title-sm">{{ preset.title }}</span>
+                  <z-badge [status]="severityBadge(preset.severity)">
+                    {{ severityLabel(preset.severity) }}
+                  </z-badge>
+                </div>
+                <span class="caption z-muted">{{ preset.instruction }}</span>
+                <div class="z-cluster">
+                  <z-badge status="neutral">{{ preset.category }}</z-badge>
+                  @if (hasRule(preset.id)) {
+                    <z-badge status="success">Aktiv</z-badge>
+                  } @else {
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [attr.aria-label]="'+ Hinzufügen: ' + preset.title"
+                      (click)="addPreset(preset)"
+                    >
+                      + Hinzufügen
+                    </button>
+                  }
+                </div>
+              </div>
+            }
+          </div>
+        </z-panel>
+
+        <!-- Custom Rules List + Form -->
+        <div class="ops-grid-2">
+          <z-panel [title]="'Aktive Workspace-Regeln (' + activeRulesCount() + ')'">
+            @if (activeRulesCount() === 0) {
+              <p class="body-sm z-muted rules-empty-note">
+                Noch keine eigenen Regeln hinzugefügt. Nutze oben ein 1-Klick-Preset oder erstelle rechts eine eigene Regel.
+              </p>
+            } @else {
+              <div class="ops-check-list">
+                @for (rule of policy().customRules; track rule.id; let idx = $index) {
+                  <div class="ops-check-row">
+                    <div class="z-stack rules-item-meta">
+                      <div class="z-cluster">
+                        <span class="title-sm">{{ rule.title }}</span>
+                        <z-badge [status]="severityBadge(rule.severity)">
+                          {{ severityLabel(rule.severity) }}
+                        </z-badge>
+                        <z-badge status="neutral">{{ rule.category }}</z-badge>
+                      </div>
+                      <span class="caption z-muted">{{ rule.instruction }}</span>
+                    </div>
+                    <div class="z-cluster">
+                      <z-toggle
+                        [checked]="rule.enabled"
+                        (checkedChange)="toggleCustomRule(idx, $event)"
+                        [ariaLabel]="'Regel ' + rule.title + ' umschalten'"
+                      />
+                      <button
+                        zBtn="danger"
+                        size="sm"
+                        type="button"
+                        [attr.aria-label]="'Entfernen: ' + rule.title"
+                        (click)="removeCustomRule(idx)"
+                      >
+                        Entfernen
+                      </button>
+                    </div>
+                  </div>
+                }
+              </div>
+            }
+          </z-panel>
+
+          <z-panel title="Eigene Regel hinzufügen">
+            <form class="z-stack" (ngSubmit)="addCustomRule()">
+              <z-field label="Titel" for="nr-title">
+                <input zInput id="nr-title" name="title" [(ngModel)]="newTitle" placeholder="z. B. Keine externen CDN-Fonts" />
+              </z-field>
+              <div class="ops-form-row">
+                <z-field label="Kategorie" for="nr-cat">
+                  <z-select>
+                    <select id="nr-cat" name="category" [(ngModel)]="newCategory">
+                      @for (opt of categoryOptions; track opt.value) {
+                        <option [value]="opt.value">{{ opt.label }}</option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+                <z-field label="Verbindlichkeit" for="nr-sev">
+                  <z-select>
+                    <select id="nr-sev" name="severity" [(ngModel)]="newSeverity">
+                      @for (opt of severityOptions; track opt.value) {
+                        <option [value]="opt.value">{{ opt.label }}</option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+              </div>
+              <z-field label="Konkrete Anweisung an den Agenten" for="nr-inst" hint="Strg+Enter zum Hinzufügen · Strg+S zum Speichern">
+                <textarea
+                  zInput
+                  id="nr-inst"
+                  name="instruction"
+                  rows="3"
+                  [(ngModel)]="newInstruction"
+                  (keydown)="onCustomRuleKeydown($event)"
+                  placeholder="Beschreibe klar, was der Agent einhalten oder vermeiden muss..."
+                ></textarea>
+              </z-field>
+              <button zBtn="primary" type="submit">Regel hinzufügen &amp; speichern</button>
+            </form>
+          </z-panel>
+        </div>
+
+        <!-- Live Prompt Preview -->
+        <z-panel title="Live-Vorschau (wird automatisch in jede Agent-Session injiziert)">
+          <pre class="ops-code-box mono-sm">{{ promptPreview() }}</pre>
+        </z-panel>
+      </div>
+    </z-tab-panel>
+
+    <!-- TAB 2: .agent/rules/*.md Editor -->
+    <z-tab-panel value="files" label="Markdown-Dateien (.agent/rules/)">
+      <div class="z-stack rules-tab-body">
+        <z-panel title="Regel-Dateien im Workspace (.agent/rules/*.md)">
+          <button zBtn="ghost" size="sm" type="button" zPanelActions (click)="loadRuleFiles()">Neu laden</button>
+          <div class="z-stack">
+            <div class="ops-inline-input">
+              <z-select size="sm">
+                <select
+                  aria-label="Regeldatei auswählen"
+                  [ngModel]="selectedFileName()"
+                  (ngModelChange)="selectRuleFile($event)"
+                >
+                  @for (f of ruleFiles(); track f.name) {
+                    <option [value]="f.name">{{ f.name }}{{ f.protected ? ' (geschützt)' : '' }}</option>
+                  }
+                </select>
+              </z-select>
+              <input
+                zInput
+                size="sm"
+                aria-label="Dateiname für neue Regeldatei"
+                [(ngModel)]="newRuleFileName"
+                placeholder="20-projekt-regeln.md"
+              />
+              <button zBtn="secondary" size="sm" type="button" (click)="createRuleFile()">Neue Datei</button>
+            </div>
+
+            @if (selectedFileName()) {
+              <textarea
+                zInput
+                class="ops-editor"
+                [attr.aria-label]="'Inhalt von .agent/rules/' + selectedFileName()"
+                aria-describedby="rules-file-save-hint"
+                [ngModel]="selectedFileContent()"
+                (ngModelChange)="selectedFileContent.set($event)"
+                (keydown)="onRuleFileEditorKeydown($event)"
+              ></textarea>
+              <div class="z-cluster">
+                <button zBtn="primary" size="sm" type="button" (click)="saveCurrentRuleFile()" title="Speichern (Strg+S / Cmd+S)">
+                  .agent/rules/{{ selectedFileName() }} speichern
+                </button>
+                @if (!selectedFileProtected()) {
+                  <button zBtn="danger" size="sm" type="button" (click)="deleteCurrentRuleFile()">Datei löschen</button>
+                } @else {
+                  <z-badge status="info">Kern-Regel geschützt</z-badge>
+                }
+                <span class="caption z-subtle" id="rules-file-save-hint">Strg+S / Cmd+S zum Speichern</span>
+              </div>
+            } @else {
+              <p class="body-sm z-muted rules-empty-note">
+                Keine Regeldateien gefunden. Lege oben eine neue Datei an oder richte das 1-Klick Harness ein.
+              </p>
+            }
+          </div>
+        </z-panel>
+      </div>
+    </z-tab-panel>
+
+    <!-- TAB 3: Persistent Project Memory (.agent/memory.md) -->
+    <z-tab-panel value="memory" label="Projekt-Gedächtnis (Memory)">
+      <div class="z-stack rules-tab-body">
+        <z-alert status="info" title="Persistentes Wissen für ephemere Agent-Sessions">
+          Alle Einträge in <span class="z-mono">.agent/memory.md</span> werden automatisch kompakt in jede
+          Session und Multi-Repo-Pipeline injiziert — so vergessen ephemere Agenten keine Architektur-Entscheidungen
+          oder Build-Besonderheiten nach dem generischen <span class="z-mono">.agent/</span>-Standard.
+        </z-alert>
+
+        <z-panel title="Schnell-Learning merken">
+          <form class="z-stack" (ngSubmit)="appendMemory()">
+            <div class="ops-form-row">
+              <z-field label="Kategorie" for="mem-cat">
+                <z-select>
+                  <select id="mem-cat" name="memCategory" [(ngModel)]="memCategory">
+                    @for (cat of memoryCategoryOptions; track cat) {
+                      <option [value]="cat">{{ cat }}</option>
+                    }
+                  </select>
+                </z-select>
+              </z-field>
+              <z-field label="Erkenntnis / Konvention" for="mem-entry">
+                <input
+                  zInput
+                  id="mem-entry"
+                  name="memEntry"
+                  [(ngModel)]="memEntry"
+                  placeholder="z. B. Daemon-API nutzt gRPC auf Port 9090, immer mit go test -race prüfen"
+                />
+              </z-field>
+            </div>
+            <div>
+              <button zBtn="primary" size="sm" type="submit" [loading]="savingMemory()">
+                <z-icon name="add" size="sm" />
+                Ins Projekt-Gedächtnis übernehmen
+              </button>
+            </div>
+          </form>
+        </z-panel>
+
+        <z-panel title=".agent/memory.md bearbeiten">
+          <div class="z-cluster" zPanelActions>
+            <button zBtn="secondary" size="sm" type="button" (click)="loadMemory()">Neu laden</button>
+            <button zBtn="primary" size="sm" type="button" [loading]="savingMemory()" (click)="saveMemory()" title="Speichern (Strg+S / Cmd+S)">
+              Memory speichern
+            </button>
+          </div>
+          <textarea
+            zInput
+            class="ops-editor"
+            aria-label="Inhalt von .agent/memory.md"
+            [ngModel]="memoryContent()"
+            (ngModelChange)="memoryContent.set($event)"
+            (keydown)="onMemoryEditorKeydown($event)"
+            placeholder="# Projekt-Gedächtnis&#10;&#10;- Wichtige Architektur-Entscheidungen, Build-Tipps und Konventionen..."
+          ></textarea>
+        </z-panel>
+      </div>
+    </z-tab-panel>
+  </z-tab-group>
+}

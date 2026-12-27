@@ -1,0 +1,211 @@
+<z-panel title="Schritt 2: Empfohlene MCP-Server &amp; Ziel-Clients" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    <z-badge status="info" [dot]="true">{{ selectedMcpIds().length }} MCP ausgewählt</z-badge>
+    <z-badge status="neutral">{{ selectedClientIds().length }} Clients</z-badge>
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [loading]="loadingMcpPreview()"
+      (click)="loadMcpPreview.emit()"
+    >
+      <z-icon name="preview" size="sm" />
+      MCP-Konfig-Vorschau laden
+    </button>
+  </div>
+
+  <div class="z-stack">
+    @if (allMcps().length === 0) {
+      <z-empty-state title="Keine MCP-Server gefunden">
+        Wähle oben einen Stack aus oder füge unten einen eigenen MCP-Server hinzu.
+      </z-empty-state>
+    } @else {
+      <div class="es-mcp-grid">
+        @for (m of allMcps(); track m.id) {
+          @let checked = isMcpSelected(m.id);
+          <article class="es-mcp-card" [class.es-mcp-card--selected]="checked">
+            <div class="es-row-between">
+              <z-checkbox
+                [checked]="checked"
+                (checkedChange)="mcpToggle.emit({ id: m.id, checked: $event })"
+              >
+                <span class="title-sm">{{ m.name }}</span>
+              </z-checkbox>
+
+              <div class="z-cluster">
+                <z-badge status="neutral">{{ m.category || 'MCP' }}</z-badge>
+                @if (m.installedLocally) {
+                  <z-badge status="success" [dot]="true">Lokal bereit</z-badge>
+                } @else if (m.transport === 'http') {
+                  <z-badge status="info">HTTP</z-badge>
+                } @else {
+                  <z-badge status="neutral">npx</z-badge>
+                }
+                @if (isCustomMcp(m.id)) {
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    [attr.aria-label]="'Eigenen MCP-Server ' + m.name + ' entfernen'"
+                    (click)="customMcpRemove.emit(m.id)"
+                  >
+                    <z-icon name="close" size="sm" />
+                  </button>
+                }
+              </div>
+            </div>
+
+            @if (m.description) {
+              <p class="body-sm es-muted-line">{{ m.description }}</p>
+            }
+
+            @if (m.reason) {
+              <div class="es-reason-box caption">
+                <strong>Warum gewählt:</strong> {{ m.reason }}
+              </div>
+            }
+
+            <pre class="es-cmd-line mono-sm">{{ formatMcpCommand(m) }}</pre>
+
+            @if ((m.requiredEnv ?? []).length > 0) {
+              <div class="z-cluster">
+                <span class="caption z-muted">Benötigte Env-Variablen:</span>
+                @for (envKey of m.requiredEnv ?? []; track envKey) {
+                  <z-badge status="warning" [dot]="true">{{ envKey }}</z-badge>
+                }
+              </div>
+            }
+          </article>
+        }
+      </div>
+    }
+
+    <z-disclosure
+      title="Eigenen MCP-Server hinzufügen"
+      [summary]="customMcps().length > 0 ? customMcps().length + '\u00a0eigene' : 'Optional'"
+    >
+      <div class="z-stack es-disclosure-body-lg">
+        <div class="es-form-grid-4">
+          <z-field label="Server-ID" for="es-custom-mcp-id">
+            <input
+              zInput
+              id="es-custom-mcp-id"
+              name="customMcpId"
+              [ngModel]="customMcpId()"
+              (ngModelChange)="customMcpId.set($event)"
+              placeholder="z. B. company-docs"
+            />
+          </z-field>
+
+          <z-field label="Anzeigename" for="es-custom-mcp-name">
+            <input
+              zInput
+              id="es-custom-mcp-name"
+              name="customMcpName"
+              [ngModel]="customMcpName()"
+              (ngModelChange)="customMcpName.set($event)"
+              placeholder="z. B. Firmen-Docs MCP"
+            />
+          </z-field>
+
+          <z-field label="Befehl (Command)" for="es-custom-mcp-cmd">
+            <input
+              zInput
+              id="es-custom-mcp-cmd"
+              name="customMcpCommand"
+              [ngModel]="customMcpCommand()"
+              (ngModelChange)="customMcpCommand.set($event)"
+              placeholder="z. B. npx oder node"
+            />
+          </z-field>
+
+          <z-field label="Argumente (Leerzeichen-getrennt)" for="es-custom-mcp-args">
+            <input
+              zInput
+              id="es-custom-mcp-args"
+              name="customMcpArgs"
+              [ngModel]="customMcpArgs()"
+              (ngModelChange)="customMcpArgs.set($event)"
+              placeholder="z. B. -y @acme/mcp-server"
+            />
+          </z-field>
+        </div>
+
+        <div class="z-cluster">
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            (click)="addCustomMcp()"
+          >
+            <z-icon name="add" size="sm" />
+            Eigenen MCP-Server hinzufügen
+          </button>
+        </div>
+      </div>
+    </z-disclosure>
+
+    <hr class="ops-divider" />
+
+    <div class="z-stack es-stack-tight">
+      <div class="es-section-heading">
+        <span class="title-sm">Ziel-Clients zum Eintragen</span>
+        <span class="caption z-muted">
+          Bestehende Konfigurationen werden sicher gemergt — vorhandene Server bleiben erhalten.
+        </span>
+      </div>
+
+      @if (availableClients().length === 0) {
+        <p class="body-sm z-muted es-note">Keine Ziel-Clients verfügbar.</p>
+      } @else {
+        <div class="es-client-grid">
+          @for (client of availableClients(); track client.id) {
+            @let selected = isClientSelected(client.id);
+            <div class="es-client-card" [class.es-client-card--selected]="selected">
+              <div class="es-row-between">
+                <z-checkbox
+                  [checked]="selected"
+                  (checkedChange)="clientToggle.emit({ id: client.id, checked: $event })"
+                >
+                  <span class="title-sm">{{ client.label }}</span>
+                </z-checkbox>
+
+                <div class="z-cluster">
+                  <z-badge [status]="client.scope === 'workspace' ? 'info' : 'neutral'">
+                    {{ client.scope === 'workspace' ? 'Workspace' : 'Benutzer' }}
+                  </z-badge>
+                  <z-badge [status]="client.exists ? 'success' : 'neutral'" [dot]="client.exists">
+                    {{ client.exists ? 'Existiert (Merge)' : 'Neu' }}
+                  </z-badge>
+                </div>
+              </div>
+
+              <span class="mono-sm z-subtle">{{ client.configPath }}</span>
+              @if (client.description) {
+                <span class="caption z-muted">{{ client.description }}</span>
+              }
+            </div>
+          }
+        </div>
+      }
+
+      <div class="z-cluster">
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [loading]="loadingMcpPreview()"
+          (click)="loadMcpPreview.emit()"
+        >
+          <z-icon name="preview" size="sm" />
+          MCP-Konfig-Vorschau laden
+        </button>
+        @if (mcpPreviewCount() > 0) {
+          <z-badge status="success" [dot]="true">
+            {{ mcpPreviewCount() }} MCP-Konfig-Vorschauen geladen
+          </z-badge>
+        }
+      </div>
+    </div>
+  </div>
+</z-panel>

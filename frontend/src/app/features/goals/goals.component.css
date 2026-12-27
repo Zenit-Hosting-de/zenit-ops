@@ -1,0 +1,44 @@
+:host {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.goal-list {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.goal-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  margin-bottom: var(--space-3);
+}
+
+.goal-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--surface-raised);
+  color: var(--text-muted);
+  font-family: var(--font-body);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.goal-chip:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-control);
+  color: var(--text);
+}
+
+.goal-chip--active {
+  background: var(--accent-subtle);
+  border-color: var(--accent);
+  color: var(--text);
+}

@@ -1,0 +1,94 @@
+<z-panel title="Diagnose, Team-Blueprint &amp; CLI-Werkzeuge" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    <z-badge [status]="badgeStatus()" [dot]="true">
+      {{ headerSummary() }}
+    </z-badge>
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [loading]="runningQuality()"
+      [disabled]="runningQuality()"
+      (click)="runQualityChecks.emit()"
+    >
+      <z-icon name="fact_check" size="sm" />
+      Checks starten
+    </button>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [attr.aria-expanded]="showDiagnostics()"
+      (click)="toggleDiagnostics.emit()"
+    >
+      <z-icon [name]="showDiagnostics() ? 'expand_less' : 'expand_more'" size="sm" />
+      {{ showDiagnostics() ? 'Einklappen' : 'Öffnen' }}
+    </button>
+  </div>
+
+  @if (!showDiagnostics()) {
+    <div class="cp-collapsed-summary">
+      <span class="body-sm cp-muted-p">{{ collapsedSummary() }}</span>
+      @if (doctorReport(); as doc) {
+        <a
+          zBtn="ghost"
+          size="sm"
+          routerLink="/providers"
+          [title]="'System-Doctor: ' + doc.summary.pass + ' OK, ' + doc.summary.warn + ' Warnungen, ' + doc.summary.fail + ' Fehler'"
+        >
+          <z-badge [status]="doctorPillStatus()" [dot]="true">
+            {{ doctorPillLabel() }}
+          </z-badge>
+        </a>
+      }
+    </div>
+  } @else {
+    <div class="cp-secondary-stack">
+      <ng-content />
+
+      <z-disclosure
+        title="Schnellstart-Guide (4-Schritte Daily Loop) &amp; CLI-Befehle"
+        summary="doctor · optimize · graph · handoff"
+        [open]="cliDisclosureOpen()"
+        (openChange)="cliDisclosureOpenChange.emit($event)"
+      >
+        <div class="cp-cli-section">
+          <div class="cp-loop-grid">
+            @for (item of dailyLoopSteps(); track item.step) {
+              <div class="cp-loop-card">
+                <div class="cp-loop-title">
+                  <span class="cp-step-num caption">{{ item.step }}</span>
+                  <span class="title-sm">{{ item.title }}</span>
+                </div>
+                <p class="body-sm cp-muted-p">{{ item.detail }}</p>
+              </div>
+            }
+          </div>
+
+          <div class="cp-cli-list">
+            @for (item of cliCommands(); track item.command) {
+              <div class="cp-cli-row">
+                <div class="cp-cli-info">
+                  <code class="mono-sm cp-cli-cmd">{{ item.command }}</code>
+                  <span class="caption z-muted">{{ item.description }}</span>
+                </div>
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  (click)="copyCliCommand.emit(item.command)"
+                >
+                  <z-icon
+                    [name]="copiedCommand() === item.command ? 'check_circle' : 'content_copy'"
+                    size="sm"
+                  />
+                  {{ copiedCommand() === item.command ? 'Kopiert' : 'Kopieren' }}
+                </button>
+              </div>
+            }
+          </div>
+        </div>
+      </z-disclosure>
+    </div>
+  }
+</z-panel>

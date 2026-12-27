@@ -1,0 +1,901 @@
+<div class="ops-page">
+  <z-page-header
+    title="Code Knowledge Graph &amp; Handoff Hub"
+    [sub]="headerSubtitle()"
+  >
+    @if (state.selectedWorkspace()) {
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="buildingGraph()"
+        (click)="buildGraph()"
+      >
+        <z-icon name="account_tree" size="sm" />
+        Graph neu bauen
+      </button>
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="optimizing()"
+        (click)="runOptimizeRepo()"
+      >
+        <z-icon name="auto_fix_high" size="sm" />
+        Repo optimal einrichten
+      </button>
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [loading]="creatingHandoff()"
+        (click)="jumpOrCreateHandoff()"
+      >
+        <z-icon name="sync_alt" size="sm" />
+        Handoff erstellen
+      </button>
+    }
+  </z-page-header>
+
+  @if (!state.selectedWorkspace()) {
+    <z-empty-state title="Kein Projekt ausgewählt">
+      Wähle links ein Projekt aus oder starte den Einrichtungs-Assistenten, um den Code Knowledge Graph, das AI-Repo-Setup und das Context-Guard Handoff-System zu nutzen.
+      <a zBtn="primary" routerLink="/setup" zEmptyAction>Projekt einrichten</a>
+    </z-empty-state>
+  } @else {
+    @let ws = state.selectedWorkspace()!;
+
+    <!-- Context-Guard Status Bar & Workspace/Layer Switcher -->
+    <section class="gh-status-bar" aria-label="Statusleiste für Workspace, AI-Readiness und Kontext-Druck">
+      <div class="gh-status-bar__left">
+        <div class="z-cluster">
+          <z-icon name="folder_special" size="sm" />
+          <span class="title-sm">{{ ws.name }}</span>
+        </div>
+
+        @if (layers().length > 0) {
+          <div class="gh-layer-select">
+            <z-select size="sm">
+              <select
+                aria-label="Repo oder Layer auswählen"
+                [ngModel]="selectedLayer()"
+                (ngModelChange)="onLayerChange($event)"
+              >
+                <option value="">Alle / Root-Repo ({{ ws.name }})</option>
+                @for (layer of layers(); track layer.id) {
+                  <option [value]="layer.id">
+                    {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+                  </option>
+                }
+              </select>
+            </z-select>
+          </div>
+        } @else {
+          <span class="caption z-mono z-muted">{{ ws.path }}</span>
+        }
+      </div>
+
+      <div class="gh-status-bar__right">
+        @if (audit(); as a) {
+          <z-badge [status]="healthBadgeStatus(a.score)" [dot]="true">
+            AI-Readiness: {{ a.score }}&nbsp;% (Note {{ a.grade }})
+          </z-badge>
+        } @else if (loadingAudit()) {
+          <z-badge status="neutral">Audit lädt…</z-badge>
+        }
+
+        @if (pressure(); as p) {
+          <z-badge [status]="pressureBadgeStatus(p.level)" [dot]="true">
+            Kontext: {{ formatPercent(p.percentUsed) }}&nbsp;% · {{ pressureLevelLabel(p.level) }}
+          </z-badge>
+        } @else if (loadingPressure()) {
+          <z-badge status="neutral">Kontext prüft…</z-badge>
+        }
+
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          [loading]="refreshingAll()"
+          (click)="refreshActiveWorkspace()"
+        >
+          <z-icon name="refresh" size="sm" />
+          Aktualisieren
+        </button>
+      </div>
+    </section>
+
+    @if (pressure()?.recommendHandoff && activeTab() !== 'handoff') {
+      <z-alert
+        [status]="pressureAlertStatus(pressure()!.level)"
+        [attr.role]="pressureAlertStatus(pressure()!.level) === 'danger' ? 'alert' : 'status'"
+        title="Kontext-Fenster stark ausgelastet — frisches Handoff empfohlen"
+        icon="warning"
+      >
+        {{ pressure()!.message }} ({{ formatPercent(pressure()!.percentUsed) }}&nbsp;% von {{ formatNumber(pressure()!.contextWindow) }} Tokens belegt).
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          zAlertAction
+          (click)="setActiveTab('handoff')"
+        >
+          Zum Handoff-Hub
+        </button>
+      </z-alert>
+    }
+
+    <!-- 2-Tier Hub Navigation: 4 Primary Groups + Secondary Sub-Bar -->
+    <nav class="gh-nav" aria-label="Code Graph, Analyse, Repo-Setup und Handoff Bereiche">
+      <div class="gh-tab-bar">
+        <z-segment
+          ariaLabel="Hauptbereiche im Graph Hub"
+          [options]="groupOptions"
+          [value]="activeGroup()"
+          (valueChange)="onGroupSegmentChange($event)"
+        />
+        @if (graph(); as g) {
+          <span class="caption z-muted">
+            Graph-Stand: {{ formatTimestamp(g.generatedAt) }}
+          </span>
+        }
+      </div>
+
+      @if (activeSubTabs().length > 0) {
+        <div
+          class="gh-subtab-bar"
+          role="tablist"
+          [attr.aria-label]="activeGroup() === 'explore' ? 'Graph- und Karten-Ansichten' : 'Analyse- und Lab-Werkzeuge'"
+        >
+          @for (sub of activeSubTabs(); track sub.value; let i = $index) {
+            <button
+              type="button"
+              role="tab"
+              class="gh-subtab body-sm"
+              [class.gh-subtab--active]="activeTab() === sub.value"
+              [attr.aria-selected]="activeTab() === sub.value"
+              [attr.tabindex]="activeTab() === sub.value ? 0 : -1"
+              (click)="setActiveTab(sub.value)"
+              (keydown)="onSubTabKeydown($event, i)"
+            >
+              <z-icon [name]="sub.icon" size="sm" />
+              <span>{{ sub.label }}</span>
+            </button>
+          }
+        </div>
+      }
+    </nav>
+
+    <!-- ================================================================= -->
+    <!-- TAB 1: CODE KNOWLEDGE GRAPH (GRAPH ENGINE v2)                      -->
+    <!-- ================================================================= -->
+    @if (activeTab() === 'graph') {
+      <div class="z-stack">
+        <!-- Live Background Graph Watcher & Build-Stats Strip -->
+        <section
+          class="gh-watcher-strip"
+          aria-label="Live Background Graph Watcher und Build-Statistiken"
+        >
+          <div class="gh-watcher-strip__meta">
+            @if (isWatcherActive()) {
+              <z-badge status="success" [dot]="true">Live-Watcher aktiv</z-badge>
+            } @else {
+              <z-badge status="neutral" [dot]="true">Pausiert</z-badge>
+            }
+
+            @if (displayCacheHitRate() !== null) {
+              <z-badge [status]="cacheHitBadgeStatus(displayCacheHitRate()!)">
+                Cache-Hit: {{ displayCacheHitRate() }}&nbsp;%
+              </z-badge>
+            }
+
+            @if (displayBuildDurationMs() !== null) {
+              <z-badge status="neutral">
+                Build: {{ formatNumber(displayBuildDurationMs()) }}&nbsp;ms{{ graph()?.buildStats?.incremental ? ' · Inkrementell' : '' }}
+              </z-badge>
+            }
+
+            @if (graph()?.analytics; as ga) {
+              <button
+                type="button"
+                class="gh-node-chip caption"
+                title="Architektur- &amp; Impact-Analyse öffnen"
+                (click)="setActiveTab('analytics')"
+              >
+                <z-badge [status]="healthBadgeStatus(ga.healthScore)" [dot]="true">
+                  Architektur: {{ ga.healthGrade }} ({{ ga.healthScore }}/100)
+                </z-badge>
+              </button>
+            }
+
+            @if (liveSyncState() === 'pending') {
+              <z-badge status="info" [dot]="true">Live-Update empfangen · aktualisiere…</z-badge>
+            } @else if (liveSyncState() === 'synced' && lastLiveEventMessage()) {
+              <z-badge status="success" [dot]="true" [title]="lastLiveEventMessage()">
+                Live synchronisiert
+              </z-badge>
+            }
+
+            @if (watcherStatus(); as wStat) {
+              @if (wStat.watchedRepos > 0) {
+                <span class="caption z-muted">
+                  {{ formatNumber(wStat.watchedRepos) }} Repos überwacht · {{ formatNumber(wStat.totalAutoBuilds) }} Auto-Builds
+                </span>
+              }
+            }
+          </div>
+
+          <div class="gh-watcher-strip__actions">
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              (click)="setActiveTab('api')"
+            >
+              <z-icon name="api" size="sm" />
+              API-Verbindungen
+            </button>
+
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              (click)="setActiveTab('multi-project')"
+            >
+              <z-icon name="hub" size="sm" />
+              Multi-Projekt
+            </button>
+
+            @if (layers().length > 1) {
+              <button
+                [zBtn]="federatedOpen() ? 'primary' : 'secondary'"
+                size="sm"
+                type="button"
+                [loading]="loadingFederated()"
+                (click)="toggleFederatedView()"
+              >
+                <z-icon name="layers" size="sm" />
+                Solution-Layer ({{ layers().length }})
+              </button>
+            }
+
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [loading]="togglingWatcher()"
+              (click)="toggleWatcher()"
+            >
+              <z-icon [name]="watcherStatus()?.enabled ? 'pause_circle' : 'play_circle'" size="sm" />
+              {{ watcherStatus()?.enabled ? 'Watcher Aus' : 'Watcher An' }}
+            </button>
+
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [loading]="syncingWatcher()"
+              (click)="triggerWatcherSync()"
+            >
+              <z-icon name="sync" size="sm" />
+              Jetzt synchronisieren
+            </button>
+          </div>
+        </section>
+
+        @if (watcherStatus()?.lastError; as wErr) {
+          <z-alert status="warning" title="Live-Watcher Hinweis" icon="warning">
+            {{ wErr }}
+          </z-alert>
+        }
+
+        <!-- Federated Multi-Repo Graph Drawer / Panel -->
+        @if (federatedOpen() && layers().length > 1) {
+          <app-graph-main-federated-panel
+            [federatedGraph]="federatedGraph()"
+            [loading]="loadingFederated()"
+            [error]="federatedError()"
+            [useUnifiedCanvas]="useUnifiedCanvas()"
+            [selectedLayer]="selectedLayer()"
+            (toggleUnifiedCanvas)="toggleUnifiedCanvas()"
+            (refresh)="loadFederatedGraph()"
+            (closePanel)="closeFederatedView()"
+            (focusLayer)="focusFederatedLayer($event)"
+          />
+        }
+
+        @if (graphError(); as gErr) {
+          <z-alert
+            status="danger"
+            role="alert"
+            title="Code Knowledge Graph konnte nicht geladen werden"
+            icon="error"
+          >
+            {{ gErr }}
+          </z-alert>
+        }
+
+        @if (!graph() && !loadingGraph()) {
+          <z-panel title="Code Knowledge Graph noch nicht erstellt">
+            <z-empty-state title="Kein Knowledge Graph vorhanden">
+              Erstelle jetzt den strukturellen Code Knowledge Graph für {{ activeScopeLabel() }}, um Architektur-Hubs, Abhängigkeiten, Pfad-Tracer und kompakte AI-Kontext-Snippets zu nutzen.
+              <button
+                zBtn="primary"
+                type="button"
+                zEmptyAction
+                [loading]="buildingGraph()"
+                (click)="buildGraph()"
+              >
+                Graph jetzt bauen
+              </button>
+            </z-empty-state>
+          </z-panel>
+        } @else if (graph(); as g) {
+          <!-- Stats Row -->
+          <z-panel title="Graph-Übersicht &amp; Token-Effizienz" headingLevel="2">
+            <div class="z-cluster" zPanelActions>
+              @for (lang of languageEntries(); track lang.name) {
+                <z-badge status="neutral">{{ lang.name }}: {{ formatNumber(lang.count) }}</z-badge>
+              }
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [loading]="buildingGraph()"
+                (click)="buildGraph()"
+              >
+                <z-icon name="refresh" size="sm" />
+                Neu indizieren
+              </button>
+            </div>
+
+            <z-metrics>
+              <z-metric label="Dateien" [value]="formatNumber(g.fileCount)" />
+              <z-metric label="Knoten (Nodes)" [value]="formatNumber(g.nodeCount)" />
+              <z-metric label="Beziehungen (Edges)" [value]="formatNumber(g.edgeCount)" />
+              <z-metric label="Subsysteme" [value]="formatNumber(g.subsystemCount)" />
+              <z-metric
+                label="Geschätzte Token-Ersparnis"
+                [value]="g.estimatedTokenSavings || '—'"
+                sub="durch kompakte Graph-Abfragen"
+              />
+            </z-metrics>
+          </z-panel>
+
+          <!-- Interactive Graph Canvas (Graph Engine v2) -->
+          <z-panel
+            [title]="useUnifiedCanvas() && federatedGraph()?.unified ? 'Interaktive Architektur-Karte (Federated Unified Graph)' : 'Interaktive Architektur-Karte (Zoom, Pan, PageRank &amp; Filter)'"
+            headingLevel="2"
+          >
+            <div class="z-cluster" zPanelActions>
+              @if (useUnifiedCanvas() && federatedGraph()?.unified) {
+                <z-badge status="info" [dot]="true">Federated Unified</z-badge>
+                <button zBtn="ghost" size="sm" type="button" (click)="useUnifiedCanvas.set(false)">
+                  Einzel-Graph zeigen
+                </button>
+              }
+              @if (hasCanvasHighlights()) {
+                <z-badge status="warning" [dot]="true">
+                  {{ highlightSourceLabel() }}: {{ effectiveSeedNodeIds().length }} Seeds · {{ effectiveHighlightedNodeIds().length }} markiert
+                </z-badge>
+                <button zBtn="ghost" size="sm" type="button" (click)="clearCanvasHighlights()">
+                  <z-icon name="layers_clear" size="sm" />
+                  Markierung leeren
+                </button>
+              }
+              @if (selectedNodeId()) {
+                <button zBtn="ghost" size="sm" type="button" (click)="closeInspector()">
+                  Auswahl aufheben
+                </button>
+              }
+            </div>
+
+            <app-graph-canvas
+              [graph]="activeCanvasGraph()"
+              [selectedNodeId]="selectedNodeId() || null"
+              [highlightedNodeIds]="effectiveHighlightedNodeIds()"
+              [seedNodeIds]="effectiveSeedNodeIds()"
+              (nodeSelected)="onSelectNode($event)"
+            />
+          </z-panel>
+
+          <!-- Inline Node-Inspector -->
+          @if (loadingExplain() || explainedNode() || explainError()) {
+            <app-graph-main-node-inspector
+              [loading]="loadingExplain()"
+              [explainedNode]="explainedNode()"
+              [error]="explainError()"
+              (setPathFrom)="setPathFromNode($event)"
+              (setPathTo)="setPathToNode($event)"
+              (inspectNode)="explainNode($event)"
+              (closePanel)="closeInspector()"
+            />
+          }
+
+          <!-- Collapsible Autonomous Agent Brief (Zero-LLM) -->
+          <app-graph-main-agent-brief
+            [workspaceId]="ws.id"
+            [agentBrief]="agentBrief()"
+            [loading]="loadingBrief()"
+            [writing]="writingBrief()"
+            [error]="briefError()"
+            [briefOpen]="briefOpen()"
+            [briefMaxTokens]="briefMaxTokens()"
+            [summaryLabel]="agentBriefSummaryLabel()"
+            (refreshBrief)="loadAgentBrief(false, true)"
+            (writeBrief)="loadAgentBrief(true, true)"
+            (copyBrief)="copyText($event, 'Agent-Brief Markdown')"
+            (briefOpenChange)="onBriefOpenChange($event)"
+            (briefMaxTokensChange)="onBriefMaxTokensChange($event)"
+          />
+
+          <!-- Graph Query & Pfad-Tracer Side-by-Side -->
+          <div class="ops-grid-equal">
+            <!-- Left: Graph-Abfrage -->
+            <z-panel title="Graph-Abfrage (Symbol, Datei, Route oder Konzept)" headingLevel="2">
+              <form class="z-stack" (ngSubmit)="runGraphQuery()">
+                <z-field label="Suchbegriff im Knowledge Graph" for="gh-query-input">
+                  <div class="ops-inline-input">
+                    <input
+                      zInput
+                      id="gh-query-input"
+                      name="graphQuery"
+                      data-page-search
+                      [mono]="true"
+                      [(ngModel)]="graphQueryInput"
+                      placeholder="z. B. AuthService, /api/workspaces, Pipeline, handler"
+                    />
+                    <button
+                      zBtn="primary"
+                      size="sm"
+                      type="submit"
+                      [loading]="queryingGraph()"
+                    >
+                      <z-icon name="search" size="sm" />
+                      Abfragen
+                    </button>
+                  </div>
+                </z-field>
+              </form>
+
+              @if (queryError(); as qErr) {
+                <div class="gh-mt-3">
+                  <z-alert status="danger" role="alert" title="Graph-Abfrage fehlgeschlagen">{{ qErr }}</z-alert>
+                </div>
+              }
+
+              @if (queryResult(); as qr) {
+                <div class="z-stack gh-mt-4">
+                  <div class="z-cluster">
+                    <z-badge status="info">{{ qr.matchedNodes.length }} Treffer-Knoten</z-badge>
+                    <z-badge status="neutral">{{ qr.relatedEdges.length }} Beziehungen</z-badge>
+                  </div>
+
+                  @if (qr.matchedNodes.length === 0) {
+                    <p class="body-sm z-muted gh-note">
+                      Keine passenden Knoten für „{{ qr.query }}“ gefunden.
+                    </p>
+                  } @else {
+                    <div class="z-stack gh-stack-sm">
+                      <span class="caption z-muted">Gefundene Knoten (Klick öffnet Inspector)</span>
+                      <div class="gh-chip-list">
+                        @for (node of qr.matchedNodes; track node.id) {
+                          <button
+                            type="button"
+                            class="gh-node-chip mono-sm"
+                            [class.gh-node-chip--active]="selectedNodeId() === node.id"
+                            (click)="explainNode(node.id)"
+                          >
+                            <span>{{ node.label }}</span>
+                            <span class="caption z-subtle">({{ node.degree }})</span>
+                          </button>
+                        }
+                      </div>
+                    </div>
+                  }
+
+                  @if (qr.relatedEdges.length > 0) {
+                    <div class="z-stack gh-stack-sm">
+                      <span class="caption z-muted">Verknüpfte Kanten</span>
+                      <div class="gh-edge-list">
+                        @for (edge of qr.relatedEdges.slice(0, 20); track edgeKey(edge, $index)) {
+                          <div class="gh-edge-row caption">
+                            <span class="z-mono">{{ shortNodeId(edge.from) }} → {{ shortNodeId(edge.to) }}</span>
+                            <div class="z-cluster">
+                              <z-badge status="neutral">{{ edge.relation }}</z-badge>
+                              <z-badge [status]="confidenceBadgeStatus(edge.confidence)">
+                                {{ edge.confidence }}
+                              </z-badge>
+                            </div>
+                          </div>
+                        }
+                      </div>
+                    </div>
+                  }
+
+                  @if (qr.contextSnippet) {
+                    <div class="z-stack gh-stack-sm">
+                      <div class="gh-hub-head">
+                        <span class="title-sm">Kompaktes AI-Kontext-Snippet</span>
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          (click)="copyText(qr.contextSnippet, 'AI-Kontext-Snippet')"
+                        >
+                          <z-icon name="content_copy" size="sm" />
+                          Kopieren
+                        </button>
+                      </div>
+                      <pre class="ops-code-box mono-sm gh-wrap-code">{{ qr.contextSnippet }}</pre>
+                    </div>
+                  }
+                </div>
+              }
+            </z-panel>
+
+            <!-- Right: Pfad-Tracer (A -> B) -->
+            <z-panel title="Pfad-Tracer (A → B)" headingLevel="2">
+              <datalist id="gh-node-suggestions">
+                @for (n of g.nodes.slice(0, 160); track n.id) {
+                  <option [value]="n.id">{{ n.label }} ({{ n.subsystem }})</option>
+                }
+              </datalist>
+
+              <form class="z-stack" (ngSubmit)="runPathTrace()">
+                <div class="ops-form-row">
+                  <z-field label="Start-Knoten (A)" for="gh-path-from">
+                    <input
+                      zInput
+                      id="gh-path-from"
+                      name="pathFrom"
+                      list="gh-node-suggestions"
+                      [mono]="true"
+                      [(ngModel)]="pathFromInput"
+                      placeholder="Knoten-ID oder Dateiname"
+                    />
+                  </z-field>
+
+                  <z-field label="Ziel-Knoten (B)" for="gh-path-to">
+                    <input
+                      zInput
+                      id="gh-path-to"
+                      name="pathTo"
+                      list="gh-node-suggestions"
+                      [mono]="true"
+                      [(ngModel)]="pathToInput"
+                      placeholder="Ziel-Knoten oder Symbol"
+                    />
+                  </z-field>
+                </div>
+
+                <div class="z-cluster">
+                  <button
+                    zBtn="primary"
+                    size="sm"
+                    type="submit"
+                    [loading]="tracingPath()"
+                  >
+                    <z-icon name="route" size="sm" />
+                    Pfad verfolgen
+                  </button>
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    (click)="swapPathEndpoints()"
+                  >
+                    <z-icon name="swap_horiz" size="sm" />
+                    Tauschen
+                  </button>
+                </div>
+              </form>
+
+              @if (pathError(); as pErr) {
+                <div class="gh-mt-3">
+                  <z-alert status="danger" role="alert" title="Pfad-Analyse fehlgeschlagen">{{ pErr }}</z-alert>
+                </div>
+              }
+
+              @if (pathResult(); as pr) {
+                <div class="z-stack gh-mt-4">
+                  <div class="z-cluster">
+                    @if (pr.found) {
+                      <z-badge status="success" [dot]="true">Pfad gefunden</z-badge>
+                      <z-badge status="info">{{ pr.hops }} {{ pr.hops === 1 ? 'Hop' : 'Hops' }}</z-badge>
+                    } @else {
+                      <z-badge status="warning" [dot]="true">Kein direkter Pfad</z-badge>
+                    }
+                  </div>
+
+                  @if (pr.found && pr.nodes.length > 0) {
+                    <div class="gh-path-chain">
+                      @for (node of pr.nodes; track node.id; let idx = $index) {
+                        <button
+                          type="button"
+                          class="gh-node-chip mono-sm"
+                          [class.gh-node-chip--active]="selectedNodeId() === node.id"
+                          (click)="explainNode(node.id)"
+                        >
+                          <span>{{ node.label }}</span>
+                          <span class="caption z-subtle">{{ node.subsystem }}</span>
+                        </button>
+
+                        @if (idx < pr.edges.length) {
+                          <span class="gh-path-hop caption">
+                            <span>→</span>
+                            <z-badge status="neutral">{{ pr.edges[idx].relation }}</z-badge>
+                            <z-badge [status]="confidenceBadgeStatus(pr.edges[idx].confidence)">
+                              {{ pr.edges[idx].confidence }}
+                            </z-badge>
+                            <span>→</span>
+                          </span>
+                        }
+                      }
+                    </div>
+                  } @else if (!pr.found) {
+                    <p class="body-sm z-muted gh-note">
+                      Zwischen „{{ pr.from }}“ und „{{ pr.to }}“ existiert im aktuellen Graph keine Verbindung.
+                    </p>
+                  }
+                </div>
+              }
+            </z-panel>
+          </div>
+
+          <!-- God Nodes (Architecture Hubs) & Subsystems -->
+          <div class="ops-grid-2">
+            <z-panel title="God Nodes (Architektur-Hubs)" headingLevel="2">
+              <div class="z-cluster" zPanelActions>
+                <z-badge status="info">{{ g.godNodes.length }} Hubs</z-badge>
+              </div>
+
+              @if (g.godNodes.length === 0) {
+                <p class="body-sm z-muted gh-note">
+                  Keine zentralen Architektur-Hubs erkannt.
+                </p>
+              } @else {
+                <div class="gh-hub-list">
+                  @for (hub of g.godNodes; track hub.id) {
+                    <button
+                      type="button"
+                      class="gh-hub-item"
+                      [class.gh-hub-item--selected]="selectedNodeId() === hub.id"
+                      (click)="explainNode(hub.id)"
+                    >
+                      <div class="gh-hub-head">
+                        <span class="title-sm z-mono">{{ hub.label }}</span>
+                        <div class="z-cluster">
+                          <z-badge status="info">{{ hub.subsystem }}</z-badge>
+                          <z-badge status="neutral">Grad {{ hub.degree }}</z-badge>
+                          <z-badge status="success">In {{ hub.inDegree }}</z-badge>
+                          <z-badge status="neutral">Out {{ hub.outDegree }}</z-badge>
+                        </div>
+                      </div>
+
+                      @if (hub.file) {
+                        <span class="caption z-mono z-muted">{{ hub.file }}</span>
+                      }
+
+                      @if (hub.symbols && hub.symbols.length > 0) {
+                        <div class="gh-chip-list">
+                          @for (sym of hub.symbols.slice(0, 6); track sym) {
+                            <z-badge status="neutral">{{ sym }}</z-badge>
+                          }
+                        </div>
+                      }
+                    </button>
+                  }
+                </div>
+              }
+            </z-panel>
+
+            <z-panel title="Subsysteme &amp; Modul-Cluster" headingLevel="2">
+              <div class="z-cluster" zPanelActions>
+                <z-badge status="neutral">{{ g.subsystems.length }} Bereiche</z-badge>
+              </div>
+
+              @if (g.subsystems.length === 0) {
+                <p class="body-sm z-muted gh-note">
+                  Keine Subsysteme gefunden.
+                </p>
+              } @else {
+                <div class="gh-subsystem-grid">
+                  @for (sub of g.subsystems; track sub.name) {
+                    <article class="gh-subsystem-card">
+                      <div class="gh-hub-head">
+                        <span class="title-sm">{{ sub.name }}</span>
+                        <div class="z-cluster">
+                          <z-badge status="neutral">{{ sub.nodeCount }} Knoten</z-badge>
+                          <z-badge status="neutral">{{ sub.edgeCount }} Kanten</z-badge>
+                        </div>
+                      </div>
+
+                      @if (sub.topNodes && sub.topNodes.length > 0) {
+                        <div class="gh-chip-list">
+                          @for (topId of sub.topNodes; track topId) {
+                            <button
+                              type="button"
+                              class="gh-node-chip caption z-mono"
+                              [class.gh-node-chip--active]="selectedNodeId() === topId"
+                              (click)="explainNode(topId)"
+                            >
+                              {{ shortNodeId(topId) }}
+                            </button>
+                          }
+                        </div>
+                      }
+                    </article>
+                  }
+                </div>
+              }
+            </z-panel>
+          </div>
+        }
+      </div>
+    }
+
+    <!-- ================================================================= -->
+    <!-- TAB 2: API-VERBINDUNGEN (DEEP API FLOW & CONTRACT EXPLORER)        -->
+    <!-- ================================================================= -->
+    @if (activeTab() === 'api') {
+      <app-graph-api-connections
+        [workspaceId]="ws.id"
+        [layerId]="selectedLayer()"
+        [hasLayers]="layers().length > 1"
+        [graphStamp]="graphRevisionStamp()"
+        (inspectNode)="onAnalyticsInspectNode($event)"
+      />
+    }
+
+    <!-- ================================================================= -->
+    <!-- TAB 3: MULTI-PROJEKT-GRAPH & CROSS-REPO ANALYZER                   -->
+    <!-- ================================================================= -->
+    @if (activeTab() === 'multi-project') {
+      <app-graph-multi-project
+        [activeWorkspaceId]="ws.id"
+        (inspectNode)="onAnalyticsInspectNode($event)"
+      />
+    }
+
+    <!-- ================================================================= -->
+    <!-- TABS 4–6: ARCHITEKTUR, GUARDRAILS & GQL/PLANER (SHARED HIGHLIGHT)  -->
+    <!-- ================================================================= -->
+    @if (activeTab() === 'analytics' || activeTab() === 'guardrails' || activeTab() === 'intel') {
+      <div class="z-stack">
+        @if (hasCanvasHighlights()) {
+          <section class="gh-highlight-bar" aria-label="Synchronisierte Graph-Markierungen">
+            <div class="z-cluster">
+              <z-badge status="warning" [dot]="true">
+                {{ effectiveSeedNodeIds().length }} Seeds · {{ effectiveHighlightedNodeIds().length }} Knoten im Canvas markiert
+              </z-badge>
+              <span class="caption z-muted">{{ highlightTabHint() }}</span>
+            </div>
+            <div class="z-cluster">
+              <button
+                zBtn="primary"
+                size="sm"
+                type="button"
+                (click)="setActiveTab('graph')"
+              >
+                <z-icon name="account_tree" size="sm" />
+                Im visuellen Graph anzeigen
+              </button>
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                (click)="clearCanvasHighlights()"
+              >
+                <z-icon name="layers_clear" size="sm" />
+                Leeren
+              </button>
+            </div>
+          </section>
+        }
+
+        @switch (activeTab()) {
+          @case ('analytics') {
+            <app-graph-analytics
+              [workspaceId]="ws.id"
+              [layerId]="selectedLayer()"
+              [graph]="graph()"
+              (highlightNodes)="onAnalyticsHighlight($event)"
+              (inspectNode)="onAnalyticsInspectNode($event)"
+            />
+          }
+          @case ('guardrails') {
+            <app-graph-v3-studio
+              [workspaceId]="ws.id"
+              [layerId]="selectedLayer()"
+              [graph]="graph()"
+              (highlightNodes)="onAnalyticsHighlight($event)"
+              (inspectNode)="onAnalyticsInspectNode($event)"
+            />
+          }
+          @case ('intel') {
+            <app-graph-v4-intel
+              [workspaceId]="ws.id"
+              [layerId]="selectedLayer()"
+              [graph]="graph()"
+              (highlightNodes)="onAnalyticsHighlight($event)"
+              (inspectNode)="onAnalyticsInspectNode($event)"
+            />
+          }
+        }
+      </div>
+    }
+
+    <!-- ================================================================= -->
+    <!-- TAB 7: SIMILARITY, GIT-DIFF, REFACTOR & BENCHMARK (ENGINE v5)      -->
+    <!-- ================================================================= -->
+    @if (activeTab() === 'lab') {
+      <app-graph-v5-lab
+        [workspaceId]="ws.id"
+        [layer]="selectedLayer()"
+        [selectedNode]="selectedNode()"
+        (nodeSelected)="onAnalyticsInspectNode($event)"
+      />
+    }
+
+    <!-- ================================================================= -->
+    <!-- TAB 8: OPTIMALES AI-REPO-SETUP                                     -->
+    <!-- ================================================================= -->
+    @if (activeTab() === 'optimizer') {
+      <app-graph-main-optimizer-tab
+        [audit]="audit()"
+        [loadingAudit]="loadingAudit()"
+        [auditError]="auditError()"
+        [installGitHook]="installGitHook()"
+        [optimizing]="optimizing()"
+        [optimizeResult]="optimizeResult()"
+        [passedChecksCount]="passedChecksCount()"
+        (reloadAudit)="loadAudit()"
+        (installGitHookChange)="installGitHook.set($event)"
+        (optimizeRepo)="runOptimizeRepo()"
+      />
+    }
+
+    <!-- ================================================================= -->
+    <!-- TAB 9: CONTEXT-GUARD & HANDOFF-SYSTEM ("HANDOUT")                  -->
+    <!-- ================================================================= -->
+    @if (activeTab() === 'handoff') {
+      <app-graph-main-handoff-tab
+        [scopeLabel]="activeScopeLabel()"
+        [defaultProviderLabel]="ws.defaultProvider || state.activeProvider()"
+        [pressureModel]="pressureModel()"
+        [pressure]="pressure()"
+        [loadingPressure]="loadingPressure()"
+        [pressureError]="pressureError()"
+        [allKnownModels]="allKnownModels()"
+        [handoffTitle]="handoffTitle()"
+        [handoffSummary]="handoffSummary()"
+        [handoffNextStepsText]="handoffNextStepsText()"
+        [creatingHandoff]="creatingHandoff()"
+        [handoffs]="handoffs()"
+        [loadingHandoffs]="loadingHandoffs()"
+        [handoffError]="handoffError()"
+        [deletingHandoffId]="deletingHandoffId()"
+        [resumingHandoffId]="resumingHandoffId()"
+        [resumeProvider]="resumeProvider()"
+        [resumeModel]="resumeModel()"
+        [availableProviders]="availableProviders()"
+        [resumeModelOptions]="resumeModelOptions()"
+        (pressureModelChange)="onPressureModelChange($event)"
+        (reloadPressure)="loadPressure()"
+        (createHandoff)="createHandoff()"
+        (createThresholdHandoff)="createHandoff('context_threshold')"
+        (handoffTitleChange)="handoffTitle.set($event)"
+        (handoffSummaryChange)="handoffSummary.set($event)"
+        (handoffNextStepsTextChange)="handoffNextStepsText.set($event)"
+        (resetHandoffForm)="resetHandoffForm()"
+        (reloadHandoffs)="loadHandoffs()"
+        (resumeProviderChange)="onResumeProviderChange($event)"
+        (resumeModelChange)="resumeModel.set($event)"
+        (copyText)="copyText($event.text, $event.label)"
+        (deleteHandoff)="deleteHandoff($event)"
+        (resumeHandoff)="resumeHandoff($event)"
+      />
+    }
+  }
+</div>

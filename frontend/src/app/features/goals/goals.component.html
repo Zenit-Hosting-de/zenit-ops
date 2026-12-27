@@ -1,0 +1,161 @@
+<z-page-header
+  title="Goals &amp; Autopilot"
+  [sub]="headerSub()"
+>
+  @if (state.selectedWorkspace()) {
+    <button
+      zBtn="primary"
+      size="sm"
+      type="button"
+      [attr.aria-expanded]="isCreateGoalOpen()"
+      [attr.aria-controls]="isCreateGoalOpen() ? 'goal-intake-panel' : null"
+      (click)="toggleCreateGoal()"
+    >
+      <z-icon [name]="isCreateGoalOpen() && goals().length > 0 ? 'close' : 'add'" size="sm" />
+      {{ isCreateGoalOpen() && goals().length > 0 ? 'Formular schließen' : 'Neues Goal' }}
+    </button>
+    <a zBtn="ghost" size="sm" routerLink="/tasks">
+      <z-icon name="view_kanban" size="sm" />
+      Aufgaben &amp; Tickets
+    </a>
+    <a zBtn="ghost" size="sm" routerLink="/pipelines">
+      <z-icon name="alt_route" size="sm" />
+      Pipelines
+    </a>
+    <button zBtn="secondary" size="sm" type="button" [loading]="loading()" (click)="loadAll()">
+      <z-icon name="refresh" size="sm" />
+      Aktualisieren
+    </button>
+  }
+</z-page-header>
+
+@if (!state.selectedWorkspace()) {
+  <z-empty-state title="Kein Workspace ausgewählt">
+    Wähle links einen Workspace aus oder richte ein Multi-Repo-Projekt ein, um Goals anzulegen und den Autopilot zu steuern.
+    <a zBtn="primary" routerLink="/setup" zEmptyAction>Projekt einrichten</a>
+  </z-empty-state>
+} @else {
+  @let ws = state.selectedWorkspace()!;
+  @let layers = ws.layers ?? [];
+
+  @if (loadError()) {
+    <z-alert status="danger" role="alert" title="Autopilot-Daten konnten nicht geladen werden" icon="error">
+      {{ loadError() }}
+    </z-alert>
+  }
+
+  <!-- 1. Autopilot Control Banner -->
+  <app-autopilot-banner
+    [autopilot]="autopilot()"
+    [activeRuns]="activeRuns()"
+    [queuedTasks]="queuedTasks()"
+    [activeGoalsCount]="activeGoalsCount()"
+    [totalGoalsCount]="goals().length"
+    [lastActionMessage]="lastActionMessage()"
+    [savingConfig]="savingConfig()"
+    [ticking]="ticking()"
+    [showConfig]="showAutopilotConfig()"
+    (toggleEnabled)="toggleAutopilot($event)"
+    (configPatch)="updateAutopilotPatch($event)"
+    (runTick)="runTick()"
+    (showConfigChange)="showAutopilotConfig.set($event)"
+  />
+
+  <!-- 2. Goal & Ticket Intake Card (collapsible; auto-open when no goals exist) -->
+  @if (isCreateGoalOpen()) {
+    <app-goal-intake-panel
+      id="goal-intake-panel"
+      [draft]="goalDraft()"
+      [goals]="goals()"
+      [layers]="layers"
+      [creatingGoal]="creatingGoal()"
+      [bulkTicketsText]="bulkTicketsText()"
+      [bulkGoalId]="bulkGoalId()"
+      [bulkPriority]="bulkPriority()"
+      [importingBulk]="importingBulk()"
+      (draftChange)="patchGoalDraft($event)"
+      (submitGoal)="createGoal()"
+      (closePanel)="showCreateGoal.set(false)"
+      (bulkTicketsTextChange)="bulkTicketsText.set($event)"
+      (bulkGoalIdChange)="bulkGoalId.set($event)"
+      (bulkPriorityChange)="bulkPriority.set($event)"
+      (submitBulkImport)="importBulkTickets()"
+    />
+  }
+
+  <!-- 3. Goals List & Live Execution Tracker -->
+  <z-panel title="Goals &amp; Live-Ausführung" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      <z-badge status="neutral">
+        @if (statusFilter() !== 'all') {
+          {{ filteredGoals().length }} / {{ goals().length }} Goals
+        } @else {
+          {{ goals().length }} Goals
+        }
+      </z-badge>
+      @if (activeGoalsCount() > 0) {
+        <z-badge status="success" [dot]="true">{{ activeGoalsCount() }} aktiv</z-badge>
+      }
+    </div>
+
+    @if (goals().length === 0) {
+      <z-empty-state title="Noch keine Goals angelegt">
+        Erstelle oben ein neues Goal, um es automatisch in Multi-Repo-Tickets zu zerlegen und vom Autopilot abarbeiten zu lassen.
+      </z-empty-state>
+    } @else {
+      <!-- Goal Status Filter Bar -->
+      <div class="goal-filter-bar" role="group" aria-label="Goals nach Status filtern">
+        @for (chip of goalStatusFilterChips; track chip.value) {
+          <button
+            type="button"
+            class="goal-chip caption"
+            [class.goal-chip--active]="statusFilter() === chip.value"
+            [attr.aria-pressed]="statusFilter() === chip.value"
+            (click)="statusFilter.set(chip.value)"
+          >
+            <span>{{ chip.label }}</span>
+            <span class="z-mono z-muted">{{ goalCountForFilter(chip.value) }}</span>
+          </button>
+        }
+      </div>
+
+      @if (filteredGoals().length === 0) {
+        <z-empty-state title="Keine passenden Goals">
+          Für den ausgewählten Statusfilter sind aktuell keine Goals vorhanden.
+          <button zBtn="secondary" size="sm" type="button" zEmptyAction (click)="statusFilter.set('all')">
+            Alle Goals anzeigen
+          </button>
+        </z-empty-state>
+      } @else {
+        <div class="goal-list">
+          @for (goal of filteredGoals(); track goal.id) {
+            <app-goal-card
+              [goal]="goal"
+              [linkedTasks]="tasksForGoal(goal)"
+              [layers]="layers"
+              [busy]="busyGoalId() === goal.id"
+              [confirmDelete]="confirmDeleteGoalId() === goal.id"
+              [addingTicket]="addingTicketGoalId() === goal.id"
+              [inlineTicketDraft]="inlineTicketDraft()"
+              [savingInlineTicket]="savingInlineTicket()"
+              [triagingTaskId]="triagingTaskId()"
+              [fixingTaskId]="fixingTaskId()"
+              (start)="startGoal($event)"
+              (pause)="pauseGoal($event)"
+              (decompose)="decomposeGoal($event)"
+              (toggleInlineTicket)="toggleInlineTicketForm($event)"
+              (cancelInlineTicket)="cancelInlineTicketForm()"
+              (inlineTicketDraftChange)="patchInlineTicketDraft($event)"
+              (submitInlineTicket)="submitInlineTicket($event)"
+              (requestDelete)="requestDeleteGoal($event)"
+              (confirmDeleteGoal)="confirmDeleteGoal($event.goal, $event.deleteTasks)"
+              (cancelDelete)="cancelDeleteGoal()"
+              (triageTask)="triageGoalTask($event)"
+              (fixTask)="fixGoalTask($event)"
+            />
+          }
+        </div>
+      }
+    }
+  </z-panel>
+}

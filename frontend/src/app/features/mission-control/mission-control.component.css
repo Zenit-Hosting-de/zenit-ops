@@ -1,0 +1,12 @@
+.mc-layout-grid {
+  display: grid;
+  gap: var(--space-5);
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+
+@media (min-width: 1280px) {
+  .mc-layout-grid {
+    grid-template-columns: minmax(0, 1.45fr) minmax(380px, 1fr);
+  }
+}

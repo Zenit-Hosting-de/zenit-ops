@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 const (
@@ -78,7 +80,7 @@ func WritePID(dataDir string, pid int) error {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(PIDFilePath(dataDir), []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(PIDFilePath(dataDir), []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
 		return err
 	}
 	if existing, err := ReadMetadata(dataDir); err == nil && existing.PID == pid && existing.Mode == ModeBackground {
@@ -96,7 +98,7 @@ func WriteDaemonPID(dataDir string, pid int, host string, port int) error {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(PIDFilePath(dataDir), []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(PIDFilePath(dataDir), []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
 		return err
 	}
 	return writeMetadata(dataDir, Metadata{
@@ -113,7 +115,7 @@ func WriteForegroundPID(dataDir string, pid int, host string, port int) error {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(PIDFilePath(dataDir), []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(PIDFilePath(dataDir), []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
 		return err
 	}
 	return writeMetadata(dataDir, Metadata{
@@ -144,7 +146,7 @@ func writeMetadata(dataDir string, meta Metadata) error {
 		return err
 	}
 	raw = append(raw, '\n')
-	return os.WriteFile(MetaFilePath(dataDir), raw, 0o600)
+	return fsutil.WriteFileAtomic(MetaFilePath(dataDir), raw, 0o600)
 }
 
 // ClearPID removes the PID and metadata files if they match pid (or unconditionally if pid <= 0).
@@ -386,9 +388,6 @@ func InstallAutostart(exePath, host string, port int) (string, error) {
 	switch runtime.GOOS {
 	case "windows":
 		path := windowsAutostartPath()
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return "", err
-		}
 		// Hidden VBScript starts zenit-ops.exe in background without flashing a console window
 		escapedExe := strings.ReplaceAll(exePath, `"`, `""`)
 		vbs := fmt.Sprintf(
@@ -396,16 +395,13 @@ func InstallAutostart(exePath, host string, port int) (string, error) {
 				"WshShell.Run \"\"\"%s\"\" --headless --host %s --port %d\", 0, False\r\n",
 			escapedExe, host, port,
 		)
-		if err := os.WriteFile(path, []byte(vbs), 0o644); err != nil {
+		if err := fsutil.WriteFileAtomicWithDir(path, []byte(vbs), 0o755, 0o644); err != nil {
 			return "", err
 		}
 		return path, nil
 
 	case "darwin":
 		path := macAutostartPath()
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return "", err
-		}
 		home, _ := os.UserHomeDir()
 		logPath := filepath.Join(home, ".zenit-ops", "daemon.log")
 		plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
@@ -434,7 +430,7 @@ func InstallAutostart(exePath, host string, port int) (string, error) {
 </dict>
 </plist>
 `, exePath, host, port, logPath, logPath)
-		if err := os.WriteFile(path, []byte(plist), 0o644); err != nil {
+		if err := fsutil.WriteFileAtomicWithDir(path, []byte(plist), 0o755, 0o644); err != nil {
 			return "", err
 		}
 		_ = exec.Command("launchctl", "unload", path).Run()
@@ -443,9 +439,6 @@ func InstallAutostart(exePath, host string, port int) (string, error) {
 
 	default: // linux
 		unitPath := linuxSystemdPath()
-		if err := os.MkdirAll(filepath.Dir(unitPath), 0o755); err != nil {
-			return "", err
-		}
 		unit := fmt.Sprintf(`[Unit]
 Description=Zenit Ops DevOps & AI Workstation Daemon
 After=network.target
@@ -459,7 +452,7 @@ RestartSec=3
 [Install]
 WantedBy=default.target
 `, exePath, host, port)
-		if err := os.WriteFile(unitPath, []byte(unit), 0o644); err != nil {
+		if err := fsutil.WriteFileAtomicWithDir(unitPath, []byte(unit), 0o755, 0o644); err != nil {
 			return "", err
 		}
 		if _, err := exec.LookPath("systemctl"); err == nil {

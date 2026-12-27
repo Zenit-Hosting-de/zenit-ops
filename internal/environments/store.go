@@ -12,6 +12,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/secretvault"
 )
 
 var (
@@ -21,10 +24,11 @@ var (
 )
 
 // Store persists per-workspace environments atomically under <dataDir>/environments/<wsID>.json
-// with 0600 file permissions (credentials and DB passwords are stored strictly locally).
+// with 0600 file permissions and encrypts credentials and DB passwords at rest via secretvault.
 type Store struct {
 	mu      sync.RWMutex
 	baseDir string
+	vault   *secretvault.Vault
 	cache   map[string][]Environment
 }
 
@@ -39,6 +43,7 @@ func NewStore(dataDir string) (*Store, error) {
 	}
 	return &Store{
 		baseDir: baseDir,
+		vault:   secretvault.New(dataDir),
 		cache:   make(map[string][]Environment),
 	}, nil
 }
@@ -55,7 +60,7 @@ func sanitizeWorkspaceID(wsID string) (string, error) {
 }
 
 func (s *Store) filePath(wsID string) string {
-	return filepath.Join(s.baseDir, wsID+".json")
+	return filepath.Join(s.baseDir, fsutil.SanitizeFileID(wsID)+".json")
 }
 
 func (s *Store) loadLocked(wsID string) ([]Environment, error) {
@@ -81,6 +86,24 @@ func (s *Store) loadLocked(wsID string) ([]Environment, error) {
 		loaded = []Environment{}
 	}
 	for i := range loaded {
+		if s.vault != nil {
+			if loaded[i].Database.Password != "" {
+				plain, decErr := s.vault.Decrypt(loaded[i].Database.Password)
+				if decErr != nil {
+					return nil, fmt.Errorf("decrypt database password for environment %q: %w", loaded[i].ID, decErr)
+				}
+				loaded[i].Database.Password = plain
+			}
+			for j := range loaded[i].Credentials {
+				if loaded[i].Credentials[j].Password != "" {
+					plain, decErr := s.vault.Decrypt(loaded[i].Credentials[j].Password)
+					if decErr != nil {
+						return nil, fmt.Errorf("decrypt credential password for environment %q: %w", loaded[i].ID, decErr)
+					}
+					loaded[i].Credentials[j].Password = plain
+				}
+			}
+		}
 		loaded[i] = normalizeStoredEnv(wsID, loaded[i])
 	}
 	s.cache[wsID] = loaded
@@ -88,24 +111,34 @@ func (s *Store) loadLocked(wsID string) ([]Environment, error) {
 }
 
 func (s *Store) saveLocked(wsID string, envs []Environment) error {
-	if err := os.MkdirAll(s.baseDir, 0o700); err != nil {
-		return err
+	toPersist := make([]Environment, len(envs))
+	for i, e := range envs {
+		cloned := e.Clone()
+		if s.vault != nil {
+			if cloned.Database.Password != "" {
+				enc, err := s.vault.Encrypt(cloned.Database.Password)
+				if err != nil {
+					return fmt.Errorf("encrypt database password for environment %q: %w", cloned.ID, err)
+				}
+				cloned.Database.Password = enc
+			}
+			for j := range cloned.Credentials {
+				if cloned.Credentials[j].Password != "" {
+					enc, err := s.vault.Encrypt(cloned.Credentials[j].Password)
+					if err != nil {
+						return fmt.Errorf("encrypt credential password for environment %q: %w", cloned.ID, err)
+					}
+					cloned.Credentials[j].Password = enc
+				}
+			}
+		}
+		toPersist[i] = cloned
 	}
-	raw, err := json.MarshalIndent(envs, "", "  ")
+	raw, err := json.MarshalIndent(toPersist, "", "  ")
 	if err != nil {
 		return err
 	}
-	target := s.filePath(wsID)
-	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
+	if err := fsutil.WriteFileAtomicWithDir(s.filePath(wsID), raw, 0o700, 0o600); err != nil {
 		return err
 	}
 	s.cache[wsID] = envs
@@ -430,7 +463,7 @@ func BuildAgentContextBlock(env Environment, includePasswords bool) string {
 			mode = DBAccessDirect
 		}
 		readOnlyLabel := "read-write"
-		if env.Database.ReadOnly || env.Kind == KindProd {
+		if env.Database.ReadOnly || env.Kind == KindProd || env.Protected {
 			readOnlyLabel = "read-only"
 		}
 		fmt.Fprintf(&sb, "- **Engine:** `%s` | **Access Mode:** `%s` | **Safety:** `%s`\n", engine, mode, readOnlyLabel)

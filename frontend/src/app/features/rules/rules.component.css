@@ -1,0 +1,16 @@
+:host {
+  display: block;
+}
+
+.rules-tab-body {
+  padding-top: var(--space-4);
+}
+
+.rules-empty-note {
+  margin: 0;
+}
+
+.rules-item-meta {
+  gap: var(--space-1);
+  flex: 1;
+}

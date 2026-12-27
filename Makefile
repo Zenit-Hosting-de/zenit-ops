@@ -12,15 +12,13 @@ frontend:
 embed: frontend
 	rm -rf $(EMBED_DIST)
 	mkdir -p $(EMBED_DIST)
-	@if [ -d "$(FRONTEND_DIR)/dist/zenit-ops/browser" ]; then \
-		cp -R $(FRONTEND_DIR)/dist/zenit-ops/browser/. $(EMBED_DIST)/; \
-	else \
-		cp -R $(FRONTEND_DIR)/dist/zenit-ops/. $(EMBED_DIST)/; \
-	fi
+	cp -R $(FRONTEND_DIR)/dist/zenit-ops/. $(EMBED_DIST)/
 	touch $(EMBED_DIST)/.gitkeep
 
 test:
-	go test -race ./...
+	cd $(FRONTEND_DIR) && npm test
+	go vet ./...
+	go test -count=1 -race ./...
 
 build: embed test
 	go build -trimpath -ldflags="-s -w" -o $(BINARY) ./cmd/zenit-ops

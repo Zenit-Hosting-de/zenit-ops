@@ -1,0 +1,243 @@
+<z-panel title="Multi-Path Call-Chain Tracer" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    @if (callChainReport(); as cc) {
+      @if (cc.found) {
+        <z-badge status="success">{{ formatInt(cc.pathCount) }} Pfade gefunden</z-badge>
+      }
+    }
+  </div>
+
+  <div class="z-stack">
+    <div class="ops-form-row">
+      <z-field label="Start-Knoten (from)">
+        <input
+          zInput
+          type="text"
+          name="callChainFrom"
+          class="mono-sm"
+          aria-label="Start-Knoten (from)"
+          placeholder="z. B. frontend/src/app/core/api.service.ts"
+          [ngModel]="callChainFrom()"
+          (ngModelChange)="callChainFromChange.emit($event)"
+          (keydown.enter)="runRequested.emit()"
+        />
+      </z-field>
+
+      <z-field label="Ziel-Knoten (to)">
+        <input
+          zInput
+          type="text"
+          name="callChainTo"
+          class="mono-sm"
+          aria-label="Ziel-Knoten (to)"
+          placeholder="z. B. internal/codegraph/graph.go"
+          [ngModel]="callChainTo()"
+          (ngModelChange)="callChainToChange.emit($event)"
+          (keydown.enter)="runRequested.emit()"
+        />
+      </z-field>
+
+      <z-field label="Max. Pfade (1–5)">
+        <z-select>
+          <select
+            aria-label="Maximale Anzahl Call-Chain-Pfade"
+            [ngModel]="callChainMaxPaths()"
+            (ngModelChange)="callChainMaxPathsChange.emit($event)"
+          >
+            @for (opt of callChainMaxPathsOptions; track opt) {
+              <option [ngValue]="opt">{{ opt }} {{ opt === 1 ? 'Pfad' : 'Pfade' }}</option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+    </div>
+
+    @if (quickNodeSuggestions().length > 0) {
+      <div class="gv4-chip-list" role="group" aria-label="Schnellauswahl für Start- und Ziel-Knoten">
+        <span class="caption z-muted">Schnellauswahl (füllt Start, dann Ziel):</span>
+        @for (hub of quickNodeSuggestions(); track hub.id) {
+          <button
+            type="button"
+            class="gv4-chip-btn mono-sm"
+            [attr.aria-label]="shortPath(hub.id) + ' als Call-Chain-Endpunkt wählen'"
+            (click)="endpointPicked.emit(hub.id)"
+          >
+            {{ shortPath(hub.id) }}
+          </button>
+        }
+      </div>
+    }
+
+    <div class="z-cluster" role="group" aria-label="Call-Chain-Aktionen">
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [loading]="tracingCallChain()"
+        (click)="runRequested.emit()"
+      >
+        <z-icon name="timeline" size="sm" />
+        Call-Chains verfolgen
+      </button>
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        [disabled]="!callChainFrom().trim() && !callChainTo().trim()"
+        (click)="swapRequested.emit()"
+      >
+        <z-icon name="swap_horiz" size="sm" />
+        Start ↔ Ziel tauschen
+      </button>
+    </div>
+
+    @if (callChainError(); as err) {
+      <z-alert status="danger" role="alert" title="Call-Chain-Analyse fehlgeschlagen" icon="error">
+        {{ err }}
+      </z-alert>
+    }
+
+    @if (callChainReport(); as cc) {
+      @if (!cc.found || (cc.paths ?? []).length === 0) {
+        <z-alert
+          status="warning"
+          role="status"
+          aria-live="polite"
+          title="Keine Call-Chain zwischen Start und Ziel gefunden"
+          icon="info"
+        >
+          {{ cc.summary || 'Zwischen den gewählten Knoten existiert im aktuellen Graph kein Verbindungspfad.' }}
+        </z-alert>
+      } @else {
+        <div class="z-stack">
+          <div class="gv4-row-head">
+            <div class="z-cluster">
+              <z-badge status="success">{{ formatInt(cc.pathCount) }} Pfade</z-badge>
+              @if (cc.fromNode) {
+                <span class="caption mono-sm">{{ shortPath(cc.fromNode.id) }}</span>
+              }
+              <span class="caption z-muted">→</span>
+              @if (cc.toNode) {
+                <span class="caption mono-sm">{{ shortPath(cc.toNode.id) }}</span>
+              }
+            </div>
+
+            <div class="z-cluster" role="group" aria-label="Call-Chain-Markierungen">
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                (click)="highlightAllRequested.emit(cc)"
+              >
+                <z-icon name="center_focus_strong" size="sm" />
+                Alle Pfade im Graph markieren
+              </button>
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                (click)="clearHighlightsRequested.emit()"
+              >
+                Markierung leeren
+              </button>
+            </div>
+          </div>
+
+          @if (cc.summary) {
+            <p class="body-sm gv4-muted-p">{{ cc.summary }}</p>
+          }
+
+          <div class="gv4-list" role="list" aria-label="Gefundene Call-Chain-Pfade">
+            @for (path of cc.paths ?? []; track $index) {
+              <div
+                class="gv4-card"
+                role="listitem"
+                [class.gv4-card--success]="path.directed"
+                [class.gv4-card--info]="!path.directed"
+              >
+                <div class="gv4-row-head">
+                  <div class="z-cluster">
+                    <z-badge status="neutral">Pfad {{ $index + 1 }}</z-badge>
+                    <z-badge status="info">{{ formatInt(path.hops) }} Hops</z-badge>
+                    <z-badge [status]="path.directed ? 'success' : 'warning'">
+                      {{ path.directed ? 'Gerichteter Aufrufpfad' : 'Architektur-Verbindung' }}
+                    </z-badge>
+                  </div>
+
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [attr.aria-label]="'Im Graph zeigen: Pfad ' + ($index + 1)"
+                    (click)="highlightSingleRequested.emit(path)"
+                  >
+                    <z-icon name="center_focus_strong" size="sm" />
+                    Im Graph zeigen
+                  </button>
+                </div>
+
+                <div class="gv4-chain-flow" role="group" [attr.aria-label]="'Knotenfolge für Pfad ' + ($index + 1)">
+                  @for (node of path.nodes ?? []; track node.id + '-' + $index) {
+                    <button
+                      type="button"
+                      class="gv4-chip-btn mono-sm"
+                      [title]="node.id + ' (' + node.kind + ')'"
+                      [attr.aria-label]="shortPath(node.id) + ' im Graph inspizieren'"
+                      (click)="inspectNode.emit(node.id)"
+                    >
+                      {{ shortPath(node.id) }}
+                    </button>
+
+                    @if ($index < (path.nodes ?? []).length - 1) {
+                      <span class="gv4-chain-edge caption">
+                        <span aria-hidden="true">→</span>
+                        @if (edgeForStep(path, $index); as edge) {
+                          <z-badge status="neutral">{{ edge.relation }}</z-badge>
+                        }
+                      </span>
+                    }
+                  }
+                </div>
+
+                @if (path.summary) {
+                  <p class="caption gv4-muted-p">{{ path.summary }}</p>
+                }
+              </div>
+            }
+          </div>
+
+          @if (cc.mermaid) {
+            <section class="z-stack" aria-label="Call-Chain Mermaid-Diagramm">
+              <div class="gv4-row-head">
+                <span class="title-sm">Call-Chain Mermaid-Diagramm</span>
+                <div class="z-cluster">
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    aria-label="Kopieren: Call-Chain Mermaid-Diagramm"
+                    (click)="copyRequested.emit({ text: cc.mermaid, label: 'Call-Chain Mermaid-Diagramm' })"
+                  >
+                    <z-icon name="content_copy" size="sm" />
+                    Kopieren
+                  </button>
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    aria-label="Herunterladen (.mmd): Call-Chain Mermaid-Diagramm"
+                    (click)="downloadRequested.emit({ content: cc.mermaid, filename: 'graph-callchain.mmd', mimeType: 'text/plain;charset=utf-8' })"
+                  >
+                    <z-icon name="download" size="sm" />
+                    Herunterladen (.mmd)
+                  </button>
+                </div>
+              </div>
+              <pre class="mono-sm gv4-code-pre" tabindex="0" aria-label="Call-Chain Mermaid-Diagramm">{{ cc.mermaid }}</pre>
+            </section>
+          }
+        </div>
+      }
+    }
+  </div>
+</z-panel>

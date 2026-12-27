@@ -1,0 +1,320 @@
+<form
+  class="auto-edit-box"
+  (ngSubmit)="onSubmit()"
+  [attr.aria-label]="'Automation bearbeiten: ' + task().name"
+>
+  <div class="z-cluster">
+    <span class="title-sm">Automation bearbeiten</span>
+    <z-badge [status]="getKindBadgeStatus(task().kind)">{{ getKindLabel(task().kind) }}</z-badge>
+  </div>
+
+  @if (editError(); as eErr) {
+    <z-alert status="danger" role="alert" title="Eingabe prüfen" icon="error">
+      {{ eErr }}
+    </z-alert>
+  }
+
+  <div class="ops-form-row">
+    <z-field label="Name" [for]="'edit-name-' + task().id">
+      <input
+        zInput
+        [id]="'edit-name-' + task().id"
+        name="editName"
+        [ngModel]="editName()"
+        (ngModelChange)="editName.set($event)"
+        required
+      />
+    </z-field>
+
+    <z-field label="Intervall (Minuten)" [for]="'edit-interval-' + task().id">
+      <z-select>
+        <select
+          [id]="'edit-interval-' + task().id"
+          name="editIntervalPreset"
+          [ngModel]="editIntervalPreset()"
+          (ngModelChange)="editIntervalPreset.set($event)"
+        >
+          @for (opt of intervalOptions; track opt.value) {
+            <option [value]="opt.value">{{ opt.label }}</option>
+          }
+        </select>
+      </z-select>
+    </z-field>
+
+    @if (editIntervalPreset() === 'custom') {
+      <z-field
+        label="Freies Intervall (Min.)"
+        [for]="'edit-interval-custom-' + task().id"
+        hint="5 bis 10080 Minuten"
+      >
+        <input
+          zInput
+          mono
+          type="number"
+          min="5"
+          max="10080"
+          [id]="'edit-interval-custom-' + task().id"
+          name="editCustomInterval"
+          [ngModel]="editCustomInterval()"
+          (ngModelChange)="editCustomInterval.set(+$event)"
+        />
+      </z-field>
+    }
+
+    <z-field
+      label="Timeout (Min.)"
+      [for]="'edit-timeout-' + task().id"
+      hint="1–180 Min."
+    >
+      <input
+        zInput
+        mono
+        type="number"
+        min="1"
+        max="180"
+        [id]="'edit-timeout-' + task().id"
+        name="editTimeoutMinutes"
+        [ngModel]="editTimeoutMinutes()"
+        (ngModelChange)="editTimeoutMinutes.set($event)"
+        placeholder="15"
+      />
+    </z-field>
+
+    @if ((workspace().layers?.length ?? 0) > 0) {
+      <z-field label="Ziel-Ebene / Repo" [for]="'edit-layer-' + task().id">
+        <z-select>
+          <select
+            [id]="'edit-layer-' + task().id"
+            name="editLayerId"
+            [ngModel]="editLayerId()"
+            (ngModelChange)="editLayerId.set($event)"
+          >
+            <option value="">Gesamt-Projekt ({{ workspace().name }})</option>
+            @for (layer of workspace().layers!; track layer.id) {
+              <option [value]="layer.id">
+                {{ layer.name }} ({{ layer.role || layer.id }})
+              </option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+    }
+  </div>
+
+  <app-automation-cron-field
+    [inputId]="'edit-cron-' + task().id"
+    inputName="editCronExpr"
+    label="Cron-Ausdruck (optional — überschreibt Intervall)"
+    [value]="editCronExpr()"
+    [cronPresets]="cronPresets"
+    (valueChange)="editCronExpr.set($event)"
+  />
+
+  @if (task().kind === 'custom_prompt' || task().kind === 'pipeline' || task().kind === 'webhook' || task().kind === 'ssh_check' || task().kind === 'deploy') {
+    <z-field
+      [label]="getPromptLabel(task().kind)"
+      [for]="'edit-prompt-' + task().id"
+    >
+      <textarea
+        zInput
+        [id]="'edit-prompt-' + task().id"
+        name="editPrompt"
+        rows="3"
+        [ngModel]="editPrompt()"
+        (ngModelChange)="editPrompt.set($event)"
+      ></textarea>
+    </z-field>
+  }
+
+  @if (task().kind === 'script') {
+    <z-field label="Projekt-Skript" [for]="'edit-script-' + task().id">
+      @if (projectScripts().length > 0) {
+        <z-select>
+          <select
+            [id]="'edit-script-' + task().id"
+            name="editScriptId"
+            [ngModel]="editScriptId()"
+            (ngModelChange)="editScriptId.set($event)"
+          >
+            <option value="">— Skript auswählen —</option>
+            @if (editScriptId().trim() && !isScriptInList(editScriptId())) {
+              <option [value]="editScriptId()">{{ editScriptId() }}</option>
+            }
+            @for (sc of projectScripts(); track sc.id) {
+              <option [value]="sc.id">
+                {{ sc.layerName }} · {{ sc.name }} ({{ sc.source }}) — {{ sc.command }}
+              </option>
+            }
+          </select>
+        </z-select>
+      } @else {
+        <input
+          zInput
+          mono
+          [id]="'edit-script-' + task().id"
+          name="editScriptId"
+          [ngModel]="editScriptId()"
+          (ngModelChange)="editScriptId.set($event)"
+          placeholder="Skript-ID"
+        />
+      }
+    </z-field>
+  }
+
+  @if (task().kind === 'custom_prompt' || task().kind === 'pipeline') {
+    <div class="ops-form-row">
+      @if (task().kind === 'custom_prompt') {
+        <z-field label="Provider (optional)" [for]="'edit-provider-' + task().id">
+          <z-select>
+            <select
+              [id]="'edit-provider-' + task().id"
+              name="editProvider"
+              [ngModel]="editProvider()"
+              (ngModelChange)="onProviderChange($event)"
+            >
+              <option value="">Provider: Standard ({{ workspace().defaultProvider || 'Auto' }})</option>
+              @for (opt of providerOptions; track opt.value) {
+                <option [value]="opt.value">{{ opt.label }}</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+
+        <z-field label="Modell (optional)" [for]="'edit-model-' + task().id">
+          @if (availableModels().length > 0) {
+            <z-select>
+              <select
+                [id]="'edit-model-' + task().id"
+                name="editModel"
+                [ngModel]="editModel()"
+                (ngModelChange)="editModel.set($event)"
+              >
+                <option value="">Modell: Auto</option>
+                @if (!hasSelectedModelInList()) {
+                  <option [value]="editModel()">{{ editModel() }}</option>
+                }
+                @for (m of availableModels(); track m.id) {
+                  <option [value]="m.id">{{ getModelOptionLabel(m) }}</option>
+                }
+              </select>
+            </z-select>
+          } @else {
+            <input
+              zInput
+              mono
+              [id]="'edit-model-' + task().id"
+              name="editModel"
+              [ngModel]="editModel()"
+              (ngModelChange)="editModel.set($event)"
+              placeholder="z. B. gemini-4-hydrogen"
+            />
+          }
+        </z-field>
+
+        <z-field label="Effort (optional)" [for]="'edit-effort-' + task().id">
+          <z-select>
+            <select
+              [id]="'edit-effort-' + task().id"
+              name="editEffort"
+              [ngModel]="editEffort()"
+              (ngModelChange)="editEffort.set($event)"
+            >
+              @for (opt of effortOptions; track opt.value) {
+                <option [value]="opt.value">{{ opt.label }}</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+      }
+
+      <z-field
+        [label]="task().kind === 'pipeline' ? 'Verifier-Subagent (optional)' : 'Subagent (optional)'"
+        [for]="'edit-subagent-' + task().id"
+      >
+        @if (subagents().length > 0) {
+          <z-select>
+            <select
+              [id]="'edit-subagent-' + task().id"
+              name="editSubagent"
+              [ngModel]="editSubagent()"
+              (ngModelChange)="editSubagent.set($event)"
+            >
+              <option value="">Standard-Agent (kein Subagent)</option>
+              @if (editSubagent().trim() && !isSubagentInList(editSubagent())) {
+                <option [value]="editSubagent()">{{ editSubagent() }}</option>
+              }
+              @for (ag of subagents(); track getSubagentId(ag)) {
+                <option [value]="getSubagentId(ag)">{{ getSubagentLabel(ag) }}</option>
+              }
+            </select>
+          </z-select>
+        } @else {
+          <input
+            zInput
+            mono
+            [id]="'edit-subagent-' + task().id"
+            name="editSubagent"
+            [ngModel]="editSubagent()"
+            (ngModelChange)="editSubagent.set($event)"
+            placeholder="z. B. verifier"
+          />
+        }
+      </z-field>
+    </div>
+  }
+
+  <app-automation-workflow-fields
+    mode="edit"
+    [taskId]="task().id"
+    [schedules]="schedules()"
+    [excludeTaskId]="task().id"
+    [triggerEvent]="editTriggerEvent()"
+    [onSuccessTaskId]="editOnSuccessTaskId()"
+    [onFailureTaskId]="editOnFailureTaskId()"
+    [notifyWebhookUrl]="editNotifyWebhookUrl()"
+    [notifyOn]="editNotifyOn()"
+    [taskNameForWebhook]="editName() || task().name"
+    [testingWebhook]="testingWebhook()"
+    (triggerEventChange)="editTriggerEvent.set($event)"
+    (onSuccessTaskIdChange)="editOnSuccessTaskId.set($event)"
+    (onFailureTaskIdChange)="editOnFailureTaskId.set($event)"
+    (notifyWebhookUrlChange)="editNotifyWebhookUrl.set($event)"
+    (notifyOnChange)="editNotifyOn.set($event)"
+    (testWebhook)="testWebhook.emit($event)"
+  />
+
+  <div class="auto-form-actions">
+    <div class="auto-toggle-wrap">
+      <z-toggle
+        [checked]="editEnabled()"
+        (checkedChange)="editEnabled.set($event)"
+        [ariaLabel]="'Automation ' + task().name + ' aktivieren'"
+      />
+      <span class="body-sm z-muted">
+        {{ editEnabled() ? 'Aktiviert' : 'Pausiert' }}
+      </span>
+    </div>
+
+    <div class="z-cluster">
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        [disabled]="saving()"
+        (click)="cancelEdit.emit()"
+      >
+        Abbrechen
+      </button>
+      <button
+        zBtn="primary"
+        size="sm"
+        type="submit"
+        [loading]="saving()"
+        [disabled]="saving()"
+      >
+        <z-icon name="save" size="sm" />
+        Änderungen speichern
+      </button>
+    </div>
+  </div>
+</form>

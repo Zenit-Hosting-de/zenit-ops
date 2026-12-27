@@ -1,0 +1,128 @@
+@if (isOpen()) {
+  <div
+    class="cp-backdrop"
+    role="presentation"
+    (click)="onBackdropClick($event)"
+  >
+    <div
+      class="cp-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Befehlspalette"
+      tabindex="-1"
+      cdkTrapFocus
+      (click)="$event.stopPropagation()"
+    >
+      <div class="cp-search">
+        <z-icon name="search" size="md" class="cp-search__icon" />
+        <input
+          #searchInput
+          type="text"
+          class="cp-search__input body-sm"
+          role="combobox"
+          aria-label="Befehle, Workspaces und Aktionen suchen"
+          aria-expanded="true"
+          aria-autocomplete="list"
+          aria-controls="cp-command-list"
+          [attr.aria-activedescendant]="activeOptionId()"
+          [placeholder]="searchPlaceholder"
+          [value]="query()"
+          (input)="onQueryInput($event)"
+        />
+        <span class="cp-kbd mono-sm">{{ shortcutHint }}</span>
+        <span class="cp-kbd mono-sm">ESC</span>
+      </div>
+
+      <div
+        #listContainer
+        id="cp-command-list"
+        class="cp-list"
+        role="listbox"
+        aria-label="Verfügbare Befehle und Suchtreffer"
+      >
+        @if (filteredCommands().length === 0) {
+          <div class="cp-empty">
+            <z-icon name="search_off" size="md" />
+            <p class="body-sm">Keine passenden Befehle oder Treffer für „{{ query() }}“ gefunden.</p>
+          </div>
+        } @else {
+          @for (cmd of filteredCommands(); track cmd.id; let idx = $index) {
+            @if (!query().trim() && cmd.category === 'Favoriten' && idx === 0) {
+              <div class="cp-section-label caption">★ Favoriten</div>
+            }
+            <div
+              class="cp-item"
+              [id]="'cp-opt-' + idx"
+              role="option"
+              tabindex="-1"
+              [attr.aria-selected]="idx === activeIndex()"
+              [class.cp-item--active]="idx === activeIndex()"
+              (mouseenter)="setActiveIndex(idx)"
+              (click)="executeCommand(cmd)"
+            >
+              <span class="cp-item__lead">
+                <span class="cp-item__icon">
+                  <z-icon [name]="cmd.icon" size="sm" />
+                </span>
+                <span class="cp-item__text">
+                  <span class="cp-item__label body-sm">{{ cmd.label }}</span>
+                  <span class="cp-item__subtitle caption">{{ cmd.subtitle }}</span>
+                </span>
+              </span>
+
+              <span class="cp-item__meta">
+                @if (cmd.badge) {
+                  <z-badge [status]="cmd.badgeStatus ?? 'neutral'">{{ cmd.badge }}</z-badge>
+                }
+                @if (cmd.shortcut) {
+                  <kbd class="cp-kbd mono-sm">{{ cmd.shortcut }}</kbd>
+                }
+                <span class="cp-category mono-sm">{{ cmd.category }}</span>
+                @if (canFavorite(cmd)) {
+                  <button
+                    type="button"
+                    class="cp-star-btn"
+                    [class.cp-star-btn--active]="isFavorite(cmd)"
+                    [disabled]="togglingFavoriteId() === cmd.id"
+                    [attr.aria-label]="
+                      isFavorite(cmd)
+                        ? 'Aus Favoriten entfernen: ' + cmd.label
+                        : 'Als Favorit merken: ' + cmd.label
+                    "
+                    [title]="isFavorite(cmd) ? 'Aus Favoriten entfernen' : 'Als Favorit merken'"
+                    (click)="toggleFavorite($event, cmd)"
+                  >
+                    {{ isFavorite(cmd) ? '★' : '☆' }}
+                  </button>
+                }
+              </span>
+            </div>
+            @if (
+              !query().trim() &&
+              cmd.category === 'Favoriten' &&
+              idx === favoriteSectionEndIndex()
+            ) {
+              <div class="cp-section-divider" aria-hidden="true"></div>
+            }
+          }
+        }
+      </div>
+
+      <footer class="cp-footer caption">
+        <span class="cp-footer__hint">
+          <span class="cp-kbd mono-sm">↑↓</span> Navigieren
+          <span class="cp-kbd mono-sm">↵</span> Ausführen
+          <span class="cp-kbd mono-sm">Esc</span> Schließen
+        </span>
+        <span class="mono-sm">
+          @if (searchLoading()) {
+            Live-Suche… ·
+          } @else if (searchHits().length > 0) {
+            {{ searchHits().length }} Live ·
+          }
+          {{ filteredCommands().length }} Treffer
+        </span>
+      </footer>
+    </div>
+  </div>
+}

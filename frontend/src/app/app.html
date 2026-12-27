@@ -13,6 +13,7 @@
             [iconOnly]="true"
             type="button"
             class="ops-sidebar-toggle"
+            aria-controls="ops-sidebar"
             [attr.aria-expanded]="!sidebarCollapsed()"
             [attr.aria-label]="
               sidebarCollapsed()
@@ -30,7 +31,7 @@
           </button>
 
           <a routerLink="/cockpit" class="ops-brand">
-            <span class="ops-brand__mark">Z</span>
+            <span class="ops-brand__mark" aria-hidden="true">Z</span>
             <span class="heading-2">Zenit Ops</span>
             @if (state.wsConnected()) {
               <z-badge status="success" [dot]="true">
@@ -46,7 +47,6 @@
               <z-select size="sm">
                 <select
                   aria-label="Aktiver Workspace"
-                  [value]="state.selectedWorkspaceIdResolved()"
                   (change)="onWorkspaceSelect($event)"
                 >
                   @for (ws of state.workspaces(); track ws.id) {
@@ -72,12 +72,28 @@
               zBtn="ghost"
               size="sm"
               type="button"
+              aria-haspopup="dialog"
               (click)="palette.open()"
               [title]="'Command-Palette öffnen (' + paletteShortcut + ')'"
               [attr.aria-label]="'Command-Palette öffnen (' + paletteShortcut + ')'"
             >
               <z-icon name="search" size="sm" />
               <span class="caption z-mono" aria-hidden="true">{{ paletteShortcut }}</span>
+            </button>
+            <button
+              zBtn="ghost"
+              size="sm"
+              [iconOnly]="true"
+              type="button"
+              class="ops-pin-btn"
+              [class.ops-pin-btn--active]="isCurrentRoutePinned()"
+              [disabled]="pinningCurrentRoute()"
+              [attr.aria-pressed]="isCurrentRoutePinned()"
+              [attr.aria-label]="pinRouteTooltip()"
+              [title]="pinRouteTooltip()"
+              (click)="toggleCurrentRoutePin()"
+            >
+              <z-icon name="push_pin" size="sm" />
             </button>
             <button
               zBtn="ghost"
@@ -94,6 +110,7 @@
               zBtn="ghost"
               size="sm"
               type="button"
+              aria-haspopup="dialog"
               (click)="shortcuts.open()"
               title="Tastenkürzel anzeigen (?)"
               aria-label="Tastenkürzel anzeigen (?)"
@@ -106,14 +123,26 @@
               size="sm"
               type="button"
               class="ops-bell-btn"
+              aria-haspopup="dialog"
+              aria-controls="ops-notification-drawer"
               (click)="notifications.toggleDrawer()"
               [attr.aria-label]="
-                notifications.unreadCount() > 0
-                  ? 'Benachrichtigungen öffnen (' + notifications.unreadCount() + ' ungelesen)'
-                  : 'Benachrichtigungen öffnen'
+                (notifications.drawerOpen()
+                  ? 'Benachrichtigungen schließen'
+                  : 'Benachrichtigungen öffnen') +
+                (notifications.unreadCount() > 0
+                  ? ' (' + notifications.unreadCount() + ' ungelesen)'
+                  : '')
               "
               [attr.aria-expanded]="notifications.drawerOpen()"
-              title="Benachrichtigungen öffnen"
+              [title]="
+                (notifications.drawerOpen()
+                  ? 'Benachrichtigungen schließen'
+                  : 'Benachrichtigungen öffnen') +
+                (notifications.unreadCount() > 0
+                  ? ' (' + notifications.unreadCount() + ' ungelesen)'
+                  : '')
+              "
             >
               <z-icon
                 [name]="notifications.unreadCount() > 0 ? 'notifications_active' : 'notifications'"
@@ -140,7 +169,11 @@
             [title]="activePipelineCount() ? 'Aktive Pipelines öffnen' : 'Mission Control öffnen'"
             [attr.aria-label]="
               (state.systemMetrics()?.activeProcesses ?? 0) +
-              ' aktive Prozesse — ' +
+              ' aktive Prozesse' +
+              ((state.systemMetrics()?.queueLength ?? 0) > 0
+                ? ', ' + (state.systemMetrics()?.queueLength ?? 0) + ' in Queue'
+                : '') +
+              ' — ' +
               (activePipelineCount() ? 'Aktive Pipelines öffnen' : 'Mission Control öffnen')
             "
           >
@@ -156,7 +189,6 @@
             <z-select size="sm">
               <select
                 aria-label="Aktiver AI-Provider"
-                [value]="state.activeProvider()"
                 (change)="onProviderChange($event)"
               >
                 @for (opt of providerOptions(); track opt.id) {
@@ -168,25 +200,27 @@
             </z-select>
           </div>
 
-          <a
-            class="ops-budget-pill"
-            routerLink="/telemetry"
-            title="Tokens, Kosten & Budgets öffnen"
-            [attr.aria-label]="
-              'Tokens, Kosten und Budgets öffnen: ' +
-              formattedTodayTokens() +
-              ' Tokens heute, ' +
-              state.weeklyBudgetPercent() +
-              ' Prozent Wochenbudget'
-            "
-          >
-            <div class="ops-budget-pill__row caption">
+          <div class="ops-budget-pill">
+            <a
+              class="ops-budget-pill__row caption"
+              routerLink="/telemetry"
+              title="Tokens, Kosten & Budgets öffnen"
+              [attr.aria-label]="
+                'Tokens, Kosten und Budgets öffnen: ' +
+                formattedTodayTokens() +
+                ' Tokens heute, $' +
+                formattedTodayCost() +
+                ', ' +
+                state.weeklyBudgetPercent() +
+                ' Prozent Wochenbudget'
+              "
+            >
               <span class="z-mono">{{ formattedTodayTokens() }}&nbsp;Tok</span>
               <span class="z-mono z-muted">${{ formattedTodayCost() }}</span>
               @if (state.weeklyBudgetPercent() > 0) {
                 <span class="z-mono">{{ state.weeklyBudgetPercent() }}&nbsp;%</span>
               }
-            </div>
+            </a>
             <div
               class="ops-bar"
               role="progressbar"
@@ -203,7 +237,7 @@
                 [style.width]="weeklyBudgetWidth()"
               ></div>
             </div>
-          </a>
+          </div>
 
           @if (auth.isLocal()) {
             <z-badge status="success" [dot]="true">Lokal</z-badge>
@@ -217,75 +251,98 @@
     </header>
 
     <div class="z-container ops-workspace-frame">
-      @if (primaryAttentionRun(); as run) {
-        <div class="ops-attention-bar" role="status" aria-live="polite">
-          <div class="ops-attention-bar__lead">
-            <z-icon
-              class="ops-attention-bar__icon"
-              [name]="run.status === 'AWAITING_APPROVAL' ? 'pending_actions' : 'warning'"
-              size="sm"
-            />
-            <z-badge status="warning" [dot]="true">
-              {{ run.status === 'AWAITING_APPROVAL' ? 'Freigabe erforderlich' : 'Eingabe erforderlich' }}
-            </z-badge>
-            <span class="body-sm ops-attention-bar__text">{{ attentionSummary(run) }}</span>
-            @if (attentionPipelines().length > 1) {
-              <z-badge status="neutral">+{{ attentionPipelines().length - 1 }} weitere</z-badge>
-            }
-          </div>
-          <a zBtn="secondary" size="sm" routerLink="/pipelines">
-            Jetzt prüfen
-          </a>
-        </div>
-      }
-
-      @if (pendingRepoChatQuestionCount() > 0 && !isOnRepoChatsRoute()) {
-        <div class="ops-attention-bar" role="status" aria-live="polite">
-          <div class="ops-attention-bar__lead">
-            <z-icon class="ops-attention-bar__icon" name="help_outline" size="sm" />
-            <z-badge status="warning" [dot]="true">Rückfragen</z-badge>
-            <span class="body-sm ops-attention-bar__text">
-              {{ pendingRepoChatQuestionCount() }}
-              {{ pendingRepoChatQuestionCount() === 1 ? 'offene Rückfrage' : 'offene Rückfragen' }}
-              in Repo-Chats
-              @if (pendingRepoChatReposSummary()) {
-                · {{ pendingRepoChatReposSummary() }}
-              }
-            </span>
-          </div>
-          <a zBtn="secondary" size="sm" routerLink="/chats">
-            Antworten
-          </a>
-        </div>
-      }
-
       @if (
-        readyToPromoteSelfDev() &&
-        !isOnSelfDevRoute() &&
-        !primaryAttentionRun() &&
-        !(pendingRepoChatQuestionCount() > 0 && !isOnRepoChatsRoute())
+        primaryAttentionRun() ||
+        (pendingRepoChatQuestionCount() > 0 && !isOnRepoChatsRoute()) ||
+        (readyToPromoteSelfDev() && !isOnSelfDevRoute())
       ) {
-        <div class="ops-attention-bar ops-attention-bar--info" role="status" aria-live="polite">
-          <div class="ops-attention-bar__lead">
-            <z-icon class="ops-attention-bar__icon" name="verified" size="sm" />
-            <z-badge status="info" [dot]="true">Self-Improve bereit</z-badge>
-            <span class="body-sm ops-attention-bar__text">
-              Self-Improvement 100&nbsp;% verifiziert — bereit für Safe Self-Promote auf :3333
-            </span>
-          </div>
-          <a zBtn="secondary" size="sm" routerLink="/self-dev">
-            Self-Improve öffnen
-          </a>
-        </div>
+        <section aria-label="Systemhinweise">
+          @if (primaryAttentionRun(); as run) {
+            <div class="ops-attention-bar" role="status" aria-live="polite">
+              <div class="ops-attention-bar__lead">
+                <z-icon
+                  class="ops-attention-bar__icon"
+                  [name]="run.status === 'AWAITING_APPROVAL' ? 'pending_actions' : 'warning'"
+                  size="sm"
+                />
+                <z-badge status="warning" [dot]="true">
+                  {{ run.status === 'AWAITING_APPROVAL' ? 'Freigabe erforderlich' : 'Eingabe erforderlich' }}
+                </z-badge>
+                <span class="body-sm ops-attention-bar__text">{{ attentionSummary(run) }}</span>
+                @if (attentionPipelines().length > 1) {
+                  <z-badge status="neutral">+{{ attentionPipelines().length - 1 }} weitere</z-badge>
+                }
+              </div>
+              <a
+                zBtn="secondary"
+                size="sm"
+                routerLink="/pipelines"
+                [attr.aria-label]="
+                  run.status === 'AWAITING_APPROVAL'
+                    ? 'Pipeline-Freigabe jetzt prüfen'
+                    : 'Blockierte Pipeline jetzt prüfen'
+                "
+              >
+                Jetzt prüfen
+              </a>
+            </div>
+          }
+
+          @if (pendingRepoChatQuestionCount() > 0 && !isOnRepoChatsRoute()) {
+            <div class="ops-attention-bar" role="status" aria-live="polite">
+              <div class="ops-attention-bar__lead">
+                <z-icon class="ops-attention-bar__icon" name="help_outline" size="sm" />
+                <z-badge status="warning" [dot]="true">Rückfragen</z-badge>
+                <span class="body-sm ops-attention-bar__text">
+                  {{ pendingRepoChatQuestionCount() }}
+                  {{ pendingRepoChatQuestionCount() === 1 ? 'offene Rückfrage' : 'offene Rückfragen' }}
+                  in Repo-Chats
+                  @if (pendingRepoChatReposSummary()) {
+                    · {{ pendingRepoChatReposSummary() }}
+                  }
+                </span>
+              </div>
+              <a
+                zBtn="secondary"
+                size="sm"
+                routerLink="/chats"
+                aria-label="Auf offene Rückfragen in Repo-Chats antworten"
+              >
+                Antworten
+              </a>
+            </div>
+          }
+
+          @if (
+            readyToPromoteSelfDev() &&
+            !isOnSelfDevRoute() &&
+            !primaryAttentionRun() &&
+            !(pendingRepoChatQuestionCount() > 0 && !isOnRepoChatsRoute())
+          ) {
+            <div class="ops-attention-bar ops-attention-bar--info" role="status" aria-live="polite">
+              <div class="ops-attention-bar__lead">
+                <z-icon class="ops-attention-bar__icon" name="verified" size="sm" />
+                <z-badge status="info" [dot]="true">Self-Improve bereit</z-badge>
+                <span class="body-sm ops-attention-bar__text">
+                  Self-Improvement 100&nbsp;% verifiziert — bereit für Safe Self-Promote auf :3333
+                </span>
+              </div>
+              <a zBtn="secondary" size="sm" routerLink="/self-dev">
+                Self-Improve öffnen
+              </a>
+            </div>
+          }
+        </section>
       }
 
       <div class="ops-layout" [class.ops-layout--sidebar-collapsed]="sidebarCollapsed()">
-        <aside class="ops-sidebar-col" aria-label="Seitenleiste">
+        <aside id="ops-sidebar" class="ops-sidebar-col" aria-label="Seitenleiste">
           <div class="ops-sidebar-actions">
             <button
               zBtn="primary"
               size="sm"
               type="button"
+              aria-haspopup="dialog"
               [title]="'Schnellstart öffnen (' + quickLaunchShortcut + ')'"
               (click)="quickLaunch.open()"
             >
@@ -299,8 +356,55 @@
           </div>
 
           <z-sidebar ariaLabel="Module">
+            @if (favorites.routeFavorites().length > 0) {
+              <!-- 0. Angepinnt -->
+              <div class="ops-nav-group">
+                <button
+                  type="button"
+                  class="ops-nav-group__toggle"
+                  [attr.aria-expanded]="!isGroupCollapsed('pinned')"
+                  aria-controls="nav-group-pinned"
+                  (click)="toggleGroup('pinned')"
+                >
+                  <span class="ops-nav-group__label">
+                    Angepinnt
+                    @if (isGroupCollapsed('pinned') && groupHasActiveRoute('pinned')) {
+                      <span class="ops-nav-group__dot" aria-hidden="true"></span>
+                      <span class="z-visually-hidden">, enthält aktive Seite</span>
+                    }
+                  </span>
+                  <z-icon
+                    class="ops-nav-group__chevron"
+                    [name]="isGroupCollapsed('pinned') ? 'chevron_right' : 'expand_more'"
+                    size="sm"
+                  />
+                </button>
+                <div
+                  id="nav-group-pinned"
+                  class="ops-nav-group__items"
+                  [class.ops-nav-group__items--collapsed]="isGroupCollapsed('pinned')"
+                >
+                  @for (fav of favorites.routeFavorites(); track fav.id) {
+                    <a
+                      zSidebarItem
+                      [icon]="fav.icon || 'push_pin'"
+                      [routerLink]="favoriteRoutePath(fav.route)"
+                      [queryParams]="favoriteRouteQueryParams(fav.route)"
+                      routerLinkActive
+                      #rFav="routerLinkActive"
+                      [routerLinkActiveOptions]="{ exact: true }"
+                      [active]="rFav.isActive"
+                      [title]="fav.label"
+                    >
+                      {{ fav.label }}
+                    </a>
+                  }
+                </div>
+              </div>
+            }
+
             <!-- 1. Steuerzentrale -->
-            <section class="ops-nav-group">
+            <div class="ops-nav-group">
               <button
                 type="button"
                 class="ops-nav-group__toggle"
@@ -312,6 +416,7 @@
                   Steuerzentrale
                   @if (isGroupCollapsed('control') && groupHasActiveRoute('control')) {
                     <span class="ops-nav-group__dot" aria-hidden="true"></span>
+                    <span class="z-visually-hidden">, enthält aktive Seite</span>
                   }
                 </span>
                 <z-icon
@@ -420,10 +525,10 @@
                   Self-Improve
                 </a>
               </div>
-            </section>
+            </div>
 
             <!-- 2. Architektur & Wissen -->
-            <section class="ops-nav-group">
+            <div class="ops-nav-group">
               <button
                 type="button"
                 class="ops-nav-group__toggle"
@@ -435,6 +540,7 @@
                   Architektur &amp; Wissen
                   @if (isGroupCollapsed('knowledge') && groupHasActiveRoute('knowledge')) {
                     <span class="ops-nav-group__dot" aria-hidden="true"></span>
+                    <span class="z-visually-hidden">, enthält aktive Seite</span>
                   }
                 </span>
                 <z-icon
@@ -509,10 +615,10 @@
                   Tokens &amp; Kosten
                 </a>
               </div>
-            </section>
+            </div>
 
             <!-- 3. Git & Releases -->
-            <section class="ops-nav-group">
+            <div class="ops-nav-group">
               <button
                 type="button"
                 class="ops-nav-group__toggle"
@@ -524,6 +630,7 @@
                   Git &amp; Releases
                   @if (isGroupCollapsed('git') && groupHasActiveRoute('git')) {
                     <span class="ops-nav-group__dot" aria-hidden="true"></span>
+                    <span class="z-visually-hidden">, enthält aktive Seite</span>
                   }
                 </span>
                 <z-icon
@@ -589,10 +696,10 @@
                   Workspaces
                 </a>
               </div>
-            </section>
+            </div>
 
             <!-- 4. DevOps & Infrastruktur -->
-            <section class="ops-nav-group">
+            <div class="ops-nav-group">
               <button
                 type="button"
                 class="ops-nav-group__toggle"
@@ -604,6 +711,7 @@
                   DevOps &amp; Infrastruktur
                   @if (isGroupCollapsed('infra') && groupHasActiveRoute('infra')) {
                     <span class="ops-nav-group__dot" aria-hidden="true"></span>
+                    <span class="z-visually-hidden">, enthält aktive Seite</span>
                   }
                 </span>
                 <z-icon
@@ -688,7 +796,7 @@
                   Provider &amp; System
                 </a>
               </div>
-            </section>
+            </div>
           </z-sidebar>
         </aside>
 
@@ -715,7 +823,10 @@
     (toggleSidebar)="toggleSidebar()"
     (openQuickLaunch)="quickLaunch.toggle()"
   />
-  <app-notification-drawer (opened)="palette.close(); shortcuts.close(); quickLaunch.close()" />
+  <app-notification-drawer
+    id="ops-notification-drawer"
+    (opened)="palette.close(); shortcuts.close(); quickLaunch.close()"
+  />
 }
 
 <z-toast-outlet />

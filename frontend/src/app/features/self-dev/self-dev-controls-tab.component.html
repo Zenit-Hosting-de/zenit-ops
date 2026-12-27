@@ -1,0 +1,297 @@
+@let s = status();
+<div class="z-stack">
+  <!-- Isolierter Dev-Stack Panel -->
+  <z-panel title="Isolierter Dev-Stack (:3334 + :4200)" [headingLevel]="2">
+    <div class="z-cluster" zPanelActions>
+      <z-badge [status]="devStackBadgeStatus(s)" dot>
+        {{ devStackMetricValue(s) }}
+      </z-badge>
+    </div>
+
+    <div class="sd-form-stack">
+      <p class="body-sm z-muted sd-no-margin">
+        Läuft vollständig getrennt von deiner produktiven Instanz
+        (<span class="z-mono">:{{ s.prod.port || 3333 }}</span>) im eigenen
+        Datenverzeichnis <span class="z-mono">.zenit-dev-home</span>.
+      </p>
+
+      <div class="ops-grid-equal">
+        <div class="sd-service-card">
+          <div class="sd-service-card__head">
+            <span class="title-sm z-mono">zenit-dev-backend</span>
+            <z-badge
+              [status]="
+                serviceBadgeStatus(
+                  s.devStack.backendRunning,
+                  s.devStack.backendHealthy
+                )
+              "
+              dot
+            >
+              {{
+                serviceBadgeLabel(
+                  s.devStack.backendRunning,
+                  s.devStack.backendHealthy
+                )
+              }}
+            </z-badge>
+          </div>
+          <span class="mono-sm z-muted">{{ devBackendUrl(s) }}</span>
+          <span class="caption z-subtle">
+            ZENIT_OPS_HOME=.zenit-dev-home · Go API &amp; WS/SSE
+          </span>
+        </div>
+
+        <div class="sd-service-card">
+          <div class="sd-service-card__head">
+            <span class="title-sm z-mono">zenit-dev-frontend</span>
+            <z-badge
+              [status]="
+                serviceBadgeStatus(
+                  s.devStack.frontendRunning,
+                  s.devStack.frontendHealthy
+                )
+              "
+              dot
+            >
+              {{
+                serviceBadgeLabel(
+                  s.devStack.frontendRunning,
+                  s.devStack.frontendHealthy
+                )
+              }}
+            </z-badge>
+          </div>
+          <span class="mono-sm z-muted">{{ devFrontendUrl(s) }}</span>
+          <span class="caption z-subtle">
+            Angular Live-Reload-Proxy → :3334
+          </span>
+        </div>
+      </div>
+
+      <div class="z-cluster">
+        <button
+          [zBtn]="isDevStackAnyRunning(s) ? 'secondary' : 'primary'"
+          type="button"
+          [loading]="startingDevStack()"
+          [disabled]="startingDevStack() || stoppingDevStack()"
+          (click)="startDevStack.emit()"
+        >
+          <z-icon name="play_arrow" size="sm" />
+          Dev-Stack starten
+        </button>
+
+        <button
+          zBtn="secondary"
+          type="button"
+          [loading]="stoppingDevStack()"
+          [disabled]="!isDevStackAnyRunning(s) || startingDevStack() || stoppingDevStack()"
+          (click)="stopDevStack.emit()"
+        >
+          <z-icon name="stop" size="sm" />
+          Dev-Stack stoppen
+        </button>
+
+        <a
+          zBtn="secondary"
+          [href]="devFrontendUrl(s)"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <z-icon name="open_in_new" size="sm" />
+          Dev-UI (:4200) öffnen
+        </a>
+
+        <a zBtn="ghost" size="sm" routerLink="/browser">
+          <z-icon name="language" size="sm" />
+          Browser-QA
+        </a>
+
+        <a zBtn="ghost" size="sm" routerLink="/services">
+          <z-icon name="dns" size="sm" />
+          Services
+        </a>
+      </div>
+    </div>
+  </z-panel>
+
+  <!-- Compiler- & CI-Verifikation Panel -->
+  <z-panel title="Compiler- &amp; CI-Verifikation (6 Gates)" [headingLevel]="2">
+    <div class="z-cluster" zPanelActions>
+      <z-badge status="neutral">CI-Parität</z-badge>
+    </div>
+
+    <div class="sd-form-stack">
+      <p class="body-sm z-muted sd-no-margin">
+        Prüft lokal exakt dieselben Gates wie die CI-Pipeline: zenit-ui CSS-Audit,
+        <span class="z-mono">ngc</span>, Angular-Production-Build + Embed,
+        <span class="z-mono">go vet</span>,
+        <span class="z-mono">go test -count=1 -race</span> und Single-Binary-Compile.
+      </p>
+
+      <div class="sd-verify-grid">
+        <button
+          zBtn="primary"
+          type="button"
+          [loading]="startingVerifyPreset() === 'full'"
+          [disabled]="isAnyRunActive() || startingVerifyPreset() !== null"
+          (click)="emitVerify('full', {})"
+        >
+          <z-icon name="verified" size="sm" />
+          Voll-Verifikation (6 Gates, -race)
+        </button>
+
+        <button
+          zBtn="secondary"
+          type="button"
+          [loading]="startingVerifyPreset() === 'full-browser'"
+          [disabled]="isAnyRunActive() || startingVerifyPreset() !== null"
+          (click)="emitVerify('full-browser', { withBrowser: true })"
+        >
+          <z-icon name="travel_explore" size="sm" />
+          Voll-Verifikation + Browser-E2E
+        </button>
+
+        <button
+          zBtn="secondary"
+          type="button"
+          [loading]="startingVerifyPreset() === 'fast'"
+          [disabled]="isAnyRunActive() || startingVerifyPreset() !== null"
+          (click)="emitVerify('fast', { fast: true })"
+        >
+          <z-icon name="bolt" size="sm" />
+          Schnell-Verify (ohne -race)
+        </button>
+
+        <button
+          zBtn="secondary"
+          type="button"
+          [loading]="startingVerifyPreset() === 'css'"
+          [disabled]="isAnyRunActive() || startingVerifyPreset() !== null"
+          (click)="emitVerify('css', { cssOnly: true })"
+        >
+          <z-icon name="style" size="sm" />
+          Nur CSS &amp; zenit-ui Audit
+        </button>
+      </div>
+    </div>
+  </z-panel>
+
+  <!-- Safe Self-Promote & Rollback Panel -->
+  <z-panel title="Safe Self-Promote &amp; Rollback" [headingLevel]="2">
+    <div class="z-cluster" zPanelActions>
+      <z-badge [status]="prodBadgeStatus(s)" dot>
+        {{ prodBadgeLabel(s) }}
+      </z-badge>
+      @if (s.hasBackup) {
+        <z-badge status="info">*.prev Backup aktiv</z-badge>
+      }
+    </div>
+
+    <div class="sd-form-stack">
+      <div class="sd-meta-grid">
+        <div class="sd-meta-item">
+          <span class="caption z-subtle">Ziel-Binary</span>
+          <span class="mono-sm sd-break">
+            {{ s.targetBinary || 'Automatisch (aktive Installation)' }}
+          </span>
+        </div>
+        <div class="sd-meta-item">
+          <span class="caption z-subtle">Backup-Binary (*.prev)</span>
+          <span class="mono-sm sd-break">
+            {{ s.backupBinary || 'Wird beim Promote angelegt' }}
+          </span>
+        </div>
+        <div class="sd-meta-item">
+          <span class="caption z-subtle">Produktiv-Daemon</span>
+          <span class="mono-sm">
+            Port :{{ s.prod.port || 3333 }}
+            @if (s.prod.mode) {
+              · {{ s.prod.mode }}
+            }
+            @if (s.prod.pid) {
+              · PID {{ s.prod.pid }}
+            }
+          </span>
+        </div>
+        <div class="sd-meta-item">
+          <span class="caption z-subtle">Laufende Executable</span>
+          <span class="mono-sm sd-break">
+            {{ s.runningExecutable || 'Nicht erkannt' }}
+          </span>
+        </div>
+      </div>
+
+      <div class="ops-form-row">
+        <z-field
+          label="Ziel-Port (Healthcheck &amp; Neustart)"
+          for="sd-promote-port"
+          hint="Standard: 3333"
+        >
+          <input
+            zInput
+            mono
+            id="sd-promote-port"
+            type="number"
+            min="1024"
+            max="65535"
+            [ngModel]="promotePort()"
+            (ngModelChange)="promotePortChange.emit($event)"
+          />
+        </z-field>
+      </div>
+
+      <div class="sd-checks-box">
+        <z-checkbox
+          [checked]="promoteSkipVerify()"
+          (checkedChange)="promoteSkipVerifyChange.emit($event)"
+        >
+          Verifikation vor Promote überspringen (nur wenn gerade grün)
+        </z-checkbox>
+
+        <z-checkbox
+          [checked]="promoteNoRestart()"
+          (checkedChange)="promoteNoRestartChange.emit($event)"
+        >
+          Ohne automatischen Daemon-Neustart installieren
+        </z-checkbox>
+
+        <z-checkbox
+          [checked]="promoteWithBrowser()"
+          (checkedChange)="promoteWithBrowserChange.emit($event)"
+        >
+          Browser-E2E vor Promote prüfen
+        </z-checkbox>
+      </div>
+
+      <div class="z-cluster">
+        <button
+          zBtn="primary"
+          type="button"
+          [loading]="startingPromote()"
+          [disabled]="isAnyRunActive() || startingPromote() || startingRollback()"
+          (click)="promote.emit()"
+        >
+          <z-icon name="rocket_launch" size="sm" />
+          Sicher auf :{{ promotePortNumber() }} promoten
+        </button>
+
+        <button
+          zBtn="danger"
+          type="button"
+          [loading]="startingRollback()"
+          [disabled]="
+            !s.hasBackup ||
+            isAnyRunActive() ||
+            startingRollback() ||
+            startingPromote()
+          "
+          (click)="rollback.emit()"
+        >
+          <z-icon name="history" size="sm" />
+          Rollback auf *.prev
+        </button>
+      </div>
+    </div>
+  </z-panel>
+</div>

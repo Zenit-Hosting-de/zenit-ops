@@ -1,0 +1,133 @@
+<!-- 5. Git-Tags schnell erstellen & pushen -->
+<z-panel title="Git-Tags schnell erstellen &amp; pushen">
+  <div class="z-cluster" zPanelActions>
+    <z-badge status="neutral">
+      {{ localTags().length }} Tag(s) lokal
+    </z-badge>
+  </div>
+
+  <div class="sync-section-stack">
+    @if (localTags().length > 0) {
+      <div class="sync-tag-list" role="group" aria-label="Lokale Git-Tags">
+        @for (tag of localTags(); track tag) {
+          <z-badge [status]="latestTag() && tag === latestTag() ? 'info' : 'neutral'">
+            {{ tag }}
+          </z-badge>
+        }
+      </div>
+    } @else {
+      <p class="body-sm sync-hint">
+        Noch keine lokalen Git-Tags in diesem Repository vorhanden.
+      </p>
+    }
+
+    <form class="sync-section-stack" (ngSubmit)="createTag.emit()">
+      <div class="sync-form-grid">
+        <z-field label="Tag-Name" for="sync-tag-name" hint="z. B. v1.2.0">
+          <input
+            zInput
+            id="sync-tag-name"
+            name="tagName"
+            type="text"
+            placeholder="v1.0.0"
+            [ngModel]="tagName()"
+            (ngModelChange)="tagNameChange.emit($event)"
+          />
+        </z-field>
+
+        <z-field
+          label="Tag-Nachricht (optional)"
+          for="sync-tag-message"
+          hint="Empfohlen für Annotated Tags"
+        >
+          <input
+            zInput
+            id="sync-tag-message"
+            name="tagMessage"
+            type="text"
+            placeholder="Release v1.0.0"
+            [ngModel]="tagMessage()"
+            (ngModelChange)="tagMessageChange.emit($event)"
+          />
+        </z-field>
+      </div>
+
+      <div class="sync-checks-row" role="group" aria-label="Tag-Optionen">
+        <z-checkbox
+          [checked]="tagAnnotated()"
+          (checkedChange)="tagAnnotatedChange.emit($event)"
+        >
+          Annotated Tag (-a)
+        </z-checkbox>
+
+        <z-checkbox
+          [checked]="tagPush()"
+          (checkedChange)="tagPushChange.emit($event)"
+        >
+          Direkt zum Remote pushen (mit Token)
+        </z-checkbox>
+      </div>
+
+      <div class="sync-actions-row">
+        <button
+          zBtn="primary"
+          type="submit"
+          [loading]="creatingTag()"
+          [disabled]="!canCreateTag()"
+        >
+          <z-icon name="local_offer" size="sm" />
+          {{ tagPush() ? 'Tag erstellen &amp; pushen' : 'Tag lokal erstellen' }}
+        </button>
+      </div>
+    </form>
+
+    @if (lastTagResult(); as tagRes) {
+      <div class="sync-output-box" role="region" aria-label="Tag-Ergebnis">
+        <div class="sync-output-head">
+          <div class="z-cluster">
+            <z-icon name="local_offer" size="sm" />
+            <span class="title-sm">Tag {{ tagRes.tagName }}</span>
+            <z-badge [status]="tagRes.ok ? 'success' : 'danger'" [dot]="true">
+              {{ tagRes.ok ? (tagRes.pushed ? 'Erstellt &amp; gepusht' : 'Lokal erstellt') : 'Fehlgeschlagen' }}
+            </z-badge>
+            @if (tagRes.authUsed) {
+              <z-badge [status]="authUsedBadgeStatus(tagRes.authUsed)">
+                Auth: {{ authUsedLabel(tagRes.authUsed) }}
+              </z-badge>
+            }
+            @if (tagRes.commitSha) {
+              <z-badge status="info" [title]="tagRes.commitSha">
+                Commit: {{ shortSha(tagRes.commitSha) }}
+              </z-badge>
+            }
+          </div>
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            aria-label="Schließen: Tag-Ergebnis"
+            (click)="clearLastTagResult.emit()"
+          >
+            <z-icon name="close" size="sm" />
+            Schließen
+          </button>
+        </div>
+
+        @if (!tagRes.ok || tagRes.error) {
+          <z-alert
+            status="danger"
+            role="alert"
+            title="Tag-Aktion fehlgeschlagen"
+            icon="error"
+          >
+            {{ tagRes.error || 'Der Tag konnte nicht erstellt oder gepusht werden.' }}
+          </z-alert>
+        }
+
+        @if (tagRes.output) {
+          <pre class="sync-output-pre mono-sm">{{ tagRes.output }}</pre>
+        }
+      </div>
+    }
+  </div>
+</z-panel>

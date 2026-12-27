@@ -1,0 +1,105 @@
+@let wt = worktree();
+@let current = form();
+<div class="wt-agent-box">
+  <div class="wt-row-between">
+    <span class="title-sm">
+      Isolierten Agenten in <span class="z-mono">{{ wt.branch || wt.path }}</span> starten
+    </span>
+    <button
+      zBtn="ghost"
+      size="sm"
+      [iconOnly]="true"
+      type="button"
+      title="Agenten-Formular schließen"
+      aria-label="Agenten-Formular schließen"
+      (click)="closeForm.emit()"
+    >
+      <z-icon name="close" size="sm" />
+    </button>
+  </div>
+
+  <z-field
+    label="Aufgabe / Prompt für den Agenten"
+    [for]="'wt-prompt-' + wt.id"
+    hint="Der Agent arbeitet ausschließlich in diesem Worktree-Verzeichnis und auf diesem Branch."
+  >
+    <textarea
+      zInput
+      [id]="'wt-prompt-' + wt.id"
+      rows="3"
+      [ngModel]="current.prompt"
+      (ngModelChange)="promptChange.emit($event)"
+      placeholder="z. B. Implementiere OAuth2-Login inkl. Unit-Tests und prüfe den Build."
+    ></textarea>
+  </z-field>
+
+  <div class="ops-form-row">
+    <z-field label="Provider (optional)" [for]="'wt-prov-' + wt.id">
+      <z-select size="sm">
+        <select
+          [id]="'wt-prov-' + wt.id"
+          [ngModel]="current.provider"
+          (ngModelChange)="providerChange.emit($event)"
+        >
+          <option value="">Workspace-Standard ({{ defaultProviderLabel() }})</option>
+          @for (prov of availableProviders(); track prov.id) {
+            <option [value]="prov.id">
+              {{ prov.name }}{{ prov.found ? '' : ' (nicht gefunden)' }}
+            </option>
+          }
+        </select>
+      </z-select>
+    </z-field>
+
+    <z-field label="Modell (optional)" [for]="'wt-model-' + wt.id">
+      <z-select size="sm">
+        <select
+          [id]="'wt-model-' + wt.id"
+          [ngModel]="current.model"
+          (ngModelChange)="modelChange.emit($event)"
+        >
+          <option value="">Provider-Standardmodell</option>
+          @for (model of availableModels(); track model.id) {
+            <option [value]="model.id">{{ model.label }}</option>
+          }
+        </select>
+      </z-select>
+    </z-field>
+
+    <z-field label="Effort (optional)" [for]="'wt-effort-' + wt.id">
+      <z-select size="sm">
+        <select
+          [id]="'wt-effort-' + wt.id"
+          [ngModel]="current.effort"
+          (ngModelChange)="effortChange.emit($event)"
+        >
+          @for (option of effortOptions; track option.value) {
+            <option [value]="option.value">{{ option.label }}</option>
+          }
+        </select>
+      </z-select>
+    </z-field>
+  </div>
+
+  <div class="z-cluster">
+    <button
+      zBtn="primary"
+      size="sm"
+      type="button"
+      [loading]="launching()"
+      [disabled]="!canLaunch()"
+      (click)="launch.emit()"
+    >
+      <z-icon name="play_arrow" size="sm" />
+      Agent im Worktree starten
+    </button>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      (click)="closeForm.emit()"
+    >
+      Abbrechen
+    </button>
+  </div>
+</div>
