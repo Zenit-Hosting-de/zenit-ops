@@ -1,8 +1,11 @@
 package webui
 
 import (
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -122,5 +125,36 @@ func TestHandlerMissingIndexReturns503(t *testing.T) {
 				t.Errorf("GET %s Content-Type = %q, want text/plain prefix", reqPath, got)
 			}
 		})
+	}
+}
+
+func TestEmbeddedIndexHTMLStrictCSPCompatible(t *testing.T) {
+	raw, err := fs.ReadFile(embeddedFiles, "dist/index.html")
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			t.Skip("embedded dist/index.html not built yet")
+		}
+		t.Fatalf("read embedded dist/index.html: %v", err)
+	}
+	html := string(raw)
+	if !strings.Contains(html, `rel="stylesheet"`) {
+		t.Error("expected embedded dist/index.html to contain a stylesheet link")
+	}
+	if strings.Contains(html, "data-beasties-media") {
+		t.Error("embedded dist/index.html must not contain data-beasties-media (blocked by strict script-src 'self' CSP)")
+	}
+	if strings.Contains(html, `media="print"`) {
+		t.Error("embedded dist/index.html must not defer stylesheets with media=\"print\"")
+	}
+	scriptPattern := regexp.MustCompile(`(?is)<script\b([^>]*)>(.*?)</script>`)
+	srcAttrPattern := regexp.MustCompile(`(?i)\bsrc\s*=`)
+	for _, match := range scriptPattern.FindAllStringSubmatch(html, -1) {
+		attrs, body := match[1], match[2]
+		if !srcAttrPattern.MatchString(attrs) {
+			t.Errorf("embedded dist/index.html contains inline <script> without src attribute: %s", match[0])
+		}
+		if strings.TrimSpace(body) != "" {
+			t.Errorf("embedded dist/index.html contains non-empty <script> body: %q", body)
+		}
 	}
 }

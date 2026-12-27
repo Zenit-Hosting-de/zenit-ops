@@ -392,8 +392,7 @@ describe('GitForgeIssuesTabComponent', () => {
       const unsafeLink = getIssueRow(13).querySelector<HTMLAnchorElement>('a.forge-link');
       expect(unsafeLink).not.toBeNull();
       const sanitizedHref = unsafeLink?.getAttribute('href') ?? '';
-      expect(sanitizedHref.startsWith('javascript:')).toBe(false);
-      expect(sanitizedHref).toContain('unsafe:');
+      expect(sanitizedHref).toMatch(/^unsafe:/);
       expect(unsafeLink?.getAttribute('target')).toBe('_blank');
       expect(unsafeLink?.getAttribute('rel')).toBe('noopener noreferrer');
       expect(warnSpy).toHaveBeenCalled();
