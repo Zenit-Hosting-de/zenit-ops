@@ -2001,3 +2001,154 @@ func TestHandleTerminalWSRejectionPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestGroupCommandPOSIXBackslashEscapes(t *testing.T) {
+	ro := SSHGroup{Name: "RO", AccessMode: AccessReadOnly}
+	rw := SSHGroup{
+		Name:            "RW",
+		AccessMode:      AccessReadWrite,
+		BlockedCommands: []string{"kubectl delete", "drop database"},
+	}
+
+	// Read-only bypass vectors using POSIX backslash escapes MUST be blocked.
+	deniedRO := []string{
+		`\rm -rf /`,
+		`r\m -rf /`,
+		`\rm /tmp/a`,
+		`r\m /tmp/a`,
+		`\\rm -rf /`,
+		`\\rm /tmp/a`,
+		`\\\rm /tmp/a`,
+		`s\udo rm -rf /`,
+		`s\udo ls`,
+		`\\s\udo ls`,
+		`c\hmod 777 /tmp/a`,
+		`/bin/\rm -rf /`,
+		`/bin/\rm /tmp/a`,
+		`/bin/\\rm /tmp/a`,
+		`d\d of=/tmp/x`,
+		`m\kfs /dev/sda`,
+		`sh\utdown -h now`,
+		`re\boot`,
+		`e\nv -u FOO s\udo \rm /tmp/a`,
+		`t\imeout 5 sh\utdown -h now`,
+		`c\ommand \rm /tmp/a`,
+		`n\ice -n 5 c\hmod 755 /tmp/a`,
+		`LANG=C r\m /tmp/a`,
+		`systemctl re\start nginx`,
+		`docker com\pose d\own`,
+		`kubectl -n prod \delete pod api`,
+		`git -C /srv/app p\ush`,
+		`sed \-i 's/a/b/' /tmp/f`,
+		`sed -r\i 's/a/b/' /tmp/f`,
+		`find /tmp -d\elete`,
+		`crontab \-e`,
+	}
+	for _, cmd := range deniedRO {
+		if err := CheckGroupCommandAllowed(ro, cmd); err == nil {
+			t.Errorf("read-only group MUST block backslash-escaped %q, but it was allowed", cmd)
+		}
+	}
+
+	// Read-write global and group blocklist bypass vectors MUST be blocked.
+	deniedRW := []string{
+		`\rm -rf /`,
+		`r\m -rf /`,
+		`r\m -rf /*`,
+		`\\rm -rf /`,
+		`s\udo r\m -rf /`,
+		`/bin/\rm -rf /`,
+		`rm \-rf \/`,
+		`m\kfs /dev/sda`,
+		`m\kfs.ext4 /dev/sda1`,
+		`d\d i\f=/dev/zero of=/dev/sda`,
+		"r\\\nm -rf /",
+		`echo "ok\\" && r\m -rf /`,
+		`echo 'ok\\' && m\kfs /dev/sda`,
+		`k\ubectl d\elete pod api`,
+	}
+	for _, cmd := range deniedRW {
+		if err := CheckGroupCommandAllowed(rw, cmd); err == nil {
+			t.Errorf("read-write group MUST block backslash-escaped %q, but it was allowed", cmd)
+		}
+	}
+
+	// Safe commands with quoted escapes, regex backslashes, or escaped paths MUST be allowed.
+	allowedRO := []string{
+		`echo "hello\nworld"`,
+		`echo 'hello\nworld'`,
+		`echo "a\\nb"`,
+		`printf "line1\nline2\n"`,
+		`grep -E 'a\+b' /var/log/syslog`,
+		`grep 'r\m' /var/log/syslog`,
+		`ls /tmp/my\ dir`,
+		`cat /etc/pa\sswd`,
+		`cat "/tmp/file\name"`,
+		`systemctl status re\boot-guard`,
+		`find /tmp -name "foo\ -delete"`,
+		`find /tmp -name foo\ -delete`,
+	}
+	for _, cmd := range allowedRO {
+		if err := CheckGroupCommandAllowed(ro, cmd); err != nil {
+			t.Errorf("read-only group should allow safe command %q, got: %v", cmd, err)
+		}
+	}
+
+	allowedRW := []string{
+		`echo "hello\nworld"`,
+		`echo 'r\m -rf /'`,
+		`echo "r\m -rf /"`,
+		`echo 'm\kfs'`,
+		`echo "m\kfs"`,
+		`echo "drop da\tabase"`,
+	}
+	for _, cmd := range allowedRW {
+		if err := CheckGroupCommandAllowed(rw, cmd); err != nil {
+			t.Errorf("read-write group should allow safe command %q, got: %v", cmd, err)
+		}
+	}
+
+	// Direct normalization checks for unquoted escapes, escaped pairs, quotes, and line continuations.
+	escapeCases := []struct {
+		in   string
+		want string
+	}{
+		{`\rm`, `rm`},
+		{`r\m`, `rm`},
+		{`s\udo`, `sudo`},
+		{`c\hmod`, `chmod`},
+		{`/bin/\rm`, `/bin/rm`},
+		{`\\rm`, `\rm`},
+		{`a\\b`, `a\b`},
+		{`echo "hello\nworld"`, `echo "hello\nworld"`},
+		{`echo "a\\nb"`, `echo "a\nb"`},
+		{`echo "a\"b"`, `echo "a"b"`},
+		{`echo 'r\m'`, `echo 'r\m'`},
+		{`echo 'a\\b'`, `echo 'a\\b'`},
+		{"r\\\nm", `rm`},
+		{"echo \"a\\\nb\"", `echo "ab"`},
+		{`foo\`, `foo\`},
+	}
+	for _, tc := range escapeCases {
+		if got := normalizePOSIXEscapes(tc.in); got != tc.want {
+			t.Errorf("normalizePOSIXEscapes(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// Direct tokenizer checks for Windows drive paths and escaped whitespace.
+	tokenCases := []struct {
+		in   string
+		want []string
+	}{
+		{`c:\windows\system32\rm /tmp/a`, []string{`c:\windows\system32\rm`, `/tmp/a`}},
+		{`ls /tmp/my\ dir`, []string{`ls`, `/tmp/my dir`}},
+		{`echo "hello\nworld"`, []string{`echo`, `"hello\nworld"`}},
+		{`echo "foo\\" r\m`, []string{`echo`, `"foo\"`, `rm`}},
+		{`\\rm /tmp/a`, []string{`\rm`, `/tmp/a`}},
+	}
+	for _, tc := range tokenCases {
+		if got := splitAndNormalizePOSIXTokens(tc.in); !slices.Equal(got, tc.want) {
+			t.Errorf("splitAndNormalizePOSIXTokens(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

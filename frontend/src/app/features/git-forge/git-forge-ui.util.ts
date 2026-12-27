@@ -12,7 +12,7 @@ import type {
   ForgePullRequest,
 } from '../../core/forge.models';
 
-export { shortSha } from '../git-client/git-ui.utils';
+export { shortSha } from '../git-client/git-client-ui.util';
 
 // ---- Shared ----
 

@@ -390,14 +390,16 @@ func CheckGroupCommandAllowed(g SSHGroup, command string) error {
 		return errors.New("SSH-Befehl enthält ungültige NUL-Bytes")
 	}
 	lower := strings.ToLower(cmd)
+	normLower := normalizePOSIXEscapes(lower)
 
 	for _, blk := range defaultBlockedSSHPatterns {
-		if strings.Contains(lower, strings.ToLower(blk)) {
+		b := strings.ToLower(blk)
+		if strings.Contains(lower, b) || strings.Contains(normLower, b) {
 			return fmt.Errorf("SSH-Befehl durch globale Sicherheitsregel blockiert (%q)", blk)
 		}
 	}
 	for _, blk := range g.BlockedCommands {
-		if b := strings.ToLower(strings.TrimSpace(blk)); b != "" && strings.Contains(lower, b) {
+		if b := strings.ToLower(strings.TrimSpace(blk)); b != "" && (strings.Contains(lower, b) || strings.Contains(normLower, b)) {
 			return fmt.Errorf("SSH-Befehl durch Gruppen-Regel (%s) blockiert (%q)", g.Name, blk)
 		}
 	}
@@ -449,7 +451,7 @@ func hasCommandWordBoundaryPrefix(cmd, prefix string) bool {
 // so mutating commands and subcommands are blocked without false positives on filenames or service names
 // such as `cat /etc/passwd` or `systemctl status reboot-guard`.
 func checkReadOnlyViolation(command string) (string, bool) {
-	fields := strings.Fields(strings.ToLower(strings.TrimSpace(command)))
+	fields := splitAndNormalizePOSIXTokens(strings.ToLower(strings.TrimSpace(command)))
 	if len(fields) == 0 {
 		return "", false
 	}
@@ -608,6 +610,143 @@ func isEnvAssignmentToken(tok string) bool {
 		}
 	}
 	return true
+}
+
+// splitAndNormalizePOSIXTokens splits a lowercased command on unquoted, unescaped ASCII whitespace
+// and normalizes POSIX backslash escapes within each token while preserving Windows drive paths
+// (e.g. `c:\windows\system32\rm`), single-quoted literals, non-special double-quoted escapes
+// (e.g. `\n` in `echo "hello\nworld"`), and escaped backslash pairs (`\\` -> `\`).
+func splitAndNormalizePOSIXTokens(lower string) []string {
+	var out []string
+	inSingle := false
+	inDouble := false
+	start := -1
+
+	flush := func(end int) {
+		if start == -1 {
+			return
+		}
+		tok := lower[start:end]
+		start = -1
+		unquoted := strings.Trim(tok, `"'`)
+		if !isWindowsDrivePath(unquoted) {
+			tok = normalizePOSIXEscapes(tok)
+		}
+		out = append(out, tok)
+	}
+
+	for i := 0; i < len(lower); i++ {
+		ch := lower[i]
+		if inSingle {
+			if ch == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		if inDouble {
+			if ch == '\\' && i+1 < len(lower) {
+				i++
+				continue
+			}
+			if ch == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\v' || ch == '\f' {
+			flush(i)
+			continue
+		}
+		if start == -1 {
+			start = i
+		}
+		switch ch {
+		case '\'':
+			inSingle = true
+		case '"':
+			inDouble = true
+		case '\\':
+			if i+1 < len(lower) {
+				i++
+			}
+		}
+	}
+	flush(len(lower))
+	return out
+}
+
+// normalizePOSIXEscapes strips unquoted POSIX backslash escapes (and double-quoted escapes for
+// $, `, ", \, and line continuations) while preserving literal backslashes inside single quotes,
+// non-special double-quoted escapes such as `\n`, and escaped backslash pairs (`\\` -> `\`).
+func normalizePOSIXEscapes(s string) string {
+	if !strings.ContainsRune(s, '\\') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inSingle {
+			if ch == '\'' {
+				inSingle = false
+			}
+			b.WriteByte(ch)
+			continue
+		}
+		if inDouble {
+			if ch == '"' {
+				inDouble = false
+				b.WriteByte(ch)
+				continue
+			}
+			if ch == '\\' && i+1 < len(s) {
+				next := s[i+1]
+				if next == '\n' {
+					i++
+					continue
+				}
+				if next == '$' || next == '`' || next == '"' || next == '\\' {
+					b.WriteByte(next)
+					i++
+					continue
+				}
+			}
+			b.WriteByte(ch)
+			continue
+		}
+		switch ch {
+		case '\'':
+			inSingle = true
+			b.WriteByte(ch)
+		case '"':
+			inDouble = true
+			b.WriteByte(ch)
+		case '\\':
+			if i+1 < len(s) {
+				next := s[i+1]
+				if next == '\n' {
+					i++
+					continue
+				}
+				b.WriteByte(next)
+				i++
+				continue
+			}
+			b.WriteByte(ch)
+		default:
+			b.WriteByte(ch)
+		}
+	}
+	return b.String()
+}
+
+func isWindowsDrivePath(tok string) bool {
+	return len(tok) >= 3 &&
+		((tok[0] >= 'a' && tok[0] <= 'z') || (tok[0] >= 'A' && tok[0] <= 'Z')) &&
+		tok[1] == ':' &&
+		tok[2] == '\\'
 }
 
 func commandBasename(tok string) string {

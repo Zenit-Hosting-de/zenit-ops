@@ -90,7 +90,8 @@ func (e *Engine) MergeRunWorktrees(ctx context.Context, ws config.Workspace, run
 			}
 			_ = gitCmd(ctx, workDir, "reset", "HEAD", "--", "state/done_*.md", ".zenit-graph").Run()
 			if cOut, cErr := gitCommitCmd(ctx, workDir, commitMsg).CombinedOutput(); cErr != nil {
-				if !strings.Contains(strings.ToLower(string(cOut)), "nothing to commit") {
+				lcOut := strings.ToLower(string(cOut))
+				if !strings.Contains(lcOut, "nothing to commit") && !strings.Contains(lcOut, "nothing added to commit") {
 					res.Error = fmt.Sprintf("git commit fehlgeschlagen: %s", strings.TrimSpace(string(cOut)))
 					results = append(results, res)
 					continue
@@ -485,7 +486,8 @@ func (e *Engine) AutoMergeRunToDevelop(ctx context.Context, workspaceID, runID s
 			}
 			_ = gitCmd(ctx, workDir, "reset", "HEAD", "--", "state/done_*.md", ".zenit-graph").Run()
 			if cOut, cErr := gitCommitCmd(ctx, workDir, commitMsg).CombinedOutput(); cErr != nil {
-				if !strings.Contains(strings.ToLower(string(cOut)), "nothing to commit") {
+				lcOut := strings.ToLower(string(cOut))
+				if !strings.Contains(lcOut, "nothing to commit") && !strings.Contains(lcOut, "nothing added to commit") {
 					res.Error = fmt.Sprintf("git commit fehlgeschlagen: %s", strings.TrimSpace(string(cOut)))
 					results = append(results, res)
 					continue

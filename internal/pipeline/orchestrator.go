@@ -61,7 +61,7 @@ func loadGraphCached(dir string) (*codegraph.CodeGraphSummary, error) {
 	}
 
 	graphCacheMu.Lock()
-	if len(graphCache) >= maxGraphCacheEntries {
+	for len(graphCache) >= maxGraphCacheEntries {
 		var oldestKey string
 		var oldestTime time.Time
 		for k, v := range graphCache {

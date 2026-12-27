@@ -41,7 +41,7 @@ import {
 
 describe('git-forge-ui.util', () => {
   describe('shared helpers', () => {
-    it('re-exports shortSha from git-ui.utils', () => {
+    it('re-exports shortSha from git-client-ui.util', () => {
       expect(shortSha(undefined)).toBe('');
       expect(shortSha('')).toBe('');
       expect(shortSha('abc1234')).toBe('abc1234');

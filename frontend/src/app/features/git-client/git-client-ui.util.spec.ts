@@ -57,7 +57,6 @@ import {
   trackStatusBadge,
   truncateText,
 } from './git-client-ui.util';
-import * as legacyUtils from './git-ui.utils';
 
 function makeFileChange(overrides: Partial<GitFileChange> & Pick<GitFileChange, 'path'>): GitFileChange {
   return {
@@ -139,19 +138,7 @@ function makeWorkspace(overrides: Partial<Workspace> = {}): Workspace {
 }
 
 describe('git-client-ui.util', () => {
-  describe('migrated git-ui.utils helpers and re-export compatibility', () => {
-    it('re-exports migrated functions from git-ui.utils', () => {
-      expect(legacyUtils.shortSha).toBe(shortSha);
-      expect(legacyUtils.parseRefBadges).toBe(parseRefBadges);
-      expect(legacyUtils.fileStatusBadge).toBe(fileStatusBadge);
-      expect(legacyUtils.resetModeDescription).toBe(resetModeDescription);
-      expect(legacyUtils.trackStatusBadge).toBe(trackStatusBadge);
-      expect(legacyUtils.submoduleStatusBadge).toBe(submoduleStatusBadge);
-      expect(legacyUtils.submoduleStatusLabel).toBe(submoduleStatusLabel);
-      expect(legacyUtils.stripRemotePrefix).toBe(stripRemotePrefix);
-      expect(legacyUtils.extractRemoteName).toBe(extractRemoteName);
-    });
-
+  describe('core git-client-ui.util helpers', () => {
     it('shortens commit SHAs safely', () => {
       expect(shortSha()).toBe('');
       expect(shortSha('')).toBe('');
